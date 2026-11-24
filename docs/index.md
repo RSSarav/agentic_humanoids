@@ -58,6 +58,7 @@ Errors never cross a module boundary as bare exceptions: they come back as an `E
 | [agent](modules/agent.md) | replayed LLM agent: tools from the registry, parsing, validation, grounding | any (CPU) |
 | [orchestrator](modules/orchestrator.md) | re-grounding, API-2, API-3 state machine, retry policy, run reports, CLI | sonic + GPU |
 | [eval](modules/eval.md) | metrics, statistics, gates, experiment protocol and sweep runner, figures, regression | any |
+| [deploy](modules/deploy.md) | reference stream to SONIC's deployment binary (ZMQ); not run against the binary yet | any (CPU) |
 
 Other top-level folders: `configs/` (every tunable number), `services/motiongen_server/` (API-1 launcher),
 `scripts/` (experiments, setup, demos), `tests/{unit,contract,gpu,sim}/`, `schemas/json/` (exported JSON Schemas).

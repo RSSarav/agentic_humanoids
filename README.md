@@ -44,7 +44,7 @@ Modules: [common](src/agentic_humanoids/common/README.md) ·
 [adapter](src/agentic_humanoids/adapter/README.md) · [motiongen](src/agentic_humanoids/motiongen/README.md) ·
 [tracking](src/agentic_humanoids/tracking/README.md) · [orchestrator](src/agentic_humanoids/orchestrator/README.md) ·
 [perception](src/agentic_humanoids/perception/README.md) · [agent](src/agentic_humanoids/agent/README.md) ·
-[eval](src/agentic_humanoids/eval/README.md)
+[eval](src/agentic_humanoids/eval/README.md) · [deploy](src/agentic_humanoids/deploy/README.md)
 
 ## Environments
 
@@ -110,6 +110,7 @@ that produced the measured results. Experiments read local data that a fresh clo
 | Agent | replayed LLM agent: tools, parsing, validation, grounding | any, CPU | `configs/agent/agent.yaml`, `configs/skill_semantics.yaml` | [agent](docs/modules/agent.md) |
 | Orchestrator | API-2 `execute_skill`, API-3 `execute_instruction`, `ah.sh` CLI | sonic + GPU (fake runtime: CPU) | `configs/orchestrator.yaml`, `configs/orchestrator_retry.yaml` | [orchestrator](docs/modules/orchestrator.md) |
 | Eval | metrics, protocol, sweep runner, analysis and aggregation, figures, regression | any (sweep workers: GPU) | `configs/experiments/`, `configs/eval_gates.yaml`, `configs/eval_regression.yaml` | [eval](docs/modules/eval.md) |
+| Deploy | reference stream to SONIC's deployment binary (ZMQ protocol v1); not run against the binary yet | any, CPU | `configs/deploy.yaml` | [deploy](docs/modules/deploy.md) |
 | GPU job runner | one idle GPU per job, headless env, log + exit code; opt-in sharing | shell | env vars | [getting_started §4](docs/getting_started.md#4-running-on-a-gpu) |
 | Demo video | joins existing clips, title cards and cited numbers into one mp4 | sonic, CPU | `configs/demo_v1.yaml` | docstring of `scripts/demo/build_demo.py` |
 
