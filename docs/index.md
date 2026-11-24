@@ -92,5 +92,7 @@ detail.
 More: [architecture.md](architecture.md) (processes, pipeline, frames, data flow, API state machines, design
 choices) and [reproduce.md](reproduce.md) (fresh machine to every measured result).
 
+Hardware: [hardware_integration.md](hardware_integration.md) lists the gaps to a real G1 (scoping only).
+
 Presenting the project: [DEMO.md](DEMO.md) (commands with measured times and expected output, talk track for the
 end-to-end demo video, limitations).
