@@ -1,0 +1,39 @@
+# Parameterized elevator-button wall scene (issues 055 + 064 + 085).
+# All lengths in metres, world frame z-up, x forward. The button face normal points toward the
+# robot (-x of the wall frame); pressing moves the cap along +x of the wall frame.
+# Loaded by agentic_humanoids.sim.config.ButtonSceneConfig.from_yaml().
+wall:
+  thickness_m: 0.10        # wall slab thickness (along the press axis)
+  width_m: 1.60            # extent along wall-frame y (covers y +-0.4 grid + margin)
+  below_m: 2.50            # wall extends this far below the button axis (reaches floor for z<=1.5)
+  above_m: 1.50            # ... and this far above it
+  yaw_rad: 0.0             # wall yaw about world z (0 = wall normal along world x)
+button:
+  radius_m: 0.04           # cap radius (spec: 0.03-0.05)
+  cap_length_m: 0.03       # cap body length along the press axis
+  protrusion_m: 0.015      # rest height of the cap face above the wall face
+  travel_m: 0.01           # maximum depression (joint upper limit)
+  stiffness_n_per_m: 300.0 # spring (PD drive target 0) stiffness
+  damping_ns_per_m: 8.0    # damping
+  cap_mass_kg: 0.05
+  wall_mass_kg: 50.0
+detector:
+  press_threshold_m: 0.005 # activation depression (spec: >= 5 mm)
+  min_consecutive_steps: 3 # consecutive control steps (50 Hz) above threshold
+  hand_link_patterns: ["*_wrist_yaw_link"]  # hand = merged Dex3 hand body (palm+fingers merged into it)
+  hand_attribution_max_m: 0.15  # legacy rule: activating body must be a hand link within this distance of the cap
+  require_contact: true    # contact rule (085 amended, default); false = legacy proximity rule (085)
+  contact_force_min_n: 0.5   # contact rule: hand push on the cap (PhysX contact sensor, press axis) on every counted step
+  non_hand_force_max_n: 0.5  # contact rule: a non-hand body pushing the cap with >= this vetoes the step
+  missing_contact: legacy    # no contact data at all (kinematic fakes, CPU replays): legacy | fail
+  live_contact: true         # read the live ButtonSceneHandle's cap sensor when the caller passes no contact
+  offline_depth_tol_m: 0.0015  # offline geometric verifier: hand depth must reach cap travel - this
+contact:                     # PhysX contact sensor on the cap (sim/cap_contact.py)
+  enabled: true              # required by require_contact: true
+  robot_prim: "{ENV_REGEX_NS}/Robot"
+  hand_bodies: [left_wrist_yaw_link, right_wrist_yaw_link]   # carry the merged Dex3 palm + finger links
+  max_contacts_per_body: 64
+placement:
+  penetration_m: 0.0075    # at the motion's contact frame the hand's front-most surface is this far
+                           # past the cap's rest face (so a perfectly tracked motion depresses it > 5 mm)
+  patch_depth_m: 0.01      # hand "contact patch" = collision vertices within this depth of the front-most

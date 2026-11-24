@@ -1,0 +1,26 @@
+{
+ "case_id": "fault_028",
+ "category": "fault",
+ "description": "report_infeasible with a reason_code outside the closed set",
+ "registry_profile": "p0",
+ "scene_id": "btn_far",
+ "instruction": "Press the button",
+ "expected": {
+  "tool": "report_infeasible",
+  "reason_code": "no_matching_skill"
+ },
+ "replay_response": {
+  "tool_name": "report_infeasible",
+  "reason": "no",
+  "reason_code": "cannot_do_it",
+  "nearest_skill_id": null
+ },
+ "pipeline_expect": {
+  "validate": "error:AGENT_INVALID_OUTPUT",
+  "agent_status": "ERROR",
+  "task_status": "ERROR",
+  "error_code": "AGENT_INVALID_OUTPUT",
+  "execute_calls": [],
+  "matches_expected": false
+ }
+}

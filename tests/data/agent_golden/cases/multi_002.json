@@ -1,0 +1,71 @@
+{
+ "case_id": "multi_002",
+ "category": "multi_step",
+ "description": "R4 E7",
+ "registry_profile": "all_skills",
+ "scene_id": "kick_sit",
+ "instruction": "Kick the ball, then sit on the chair",
+ "expected": {
+  "tool": "plan_sequence",
+  "steps": [
+   {
+    "skill_id": "kick_ball",
+    "object_id": "ball_1"
+   },
+   {
+    "skill_id": "sit",
+    "object_id": "chair_1"
+   }
+  ]
+ },
+ "replay_response": {
+  "tool_name": "plan_sequence",
+  "steps": [
+   {
+    "step_id": "s1",
+    "skill_id": "kick_ball",
+    "object_id": "ball_1",
+    "slow_down_factor": 1.0,
+    "depends_on": [],
+    "rationale": ""
+   },
+   {
+    "step_id": "s2",
+    "skill_id": "sit",
+    "object_id": "chair_1",
+    "slow_down_factor": 1.0,
+    "depends_on": [
+     "s1"
+    ],
+    "rationale": ""
+   }
+  ],
+  "assumptions": [],
+  "rationale": ""
+ },
+ "pipeline_expect": {
+  "validate": "ok",
+  "agent_status": "PLAN",
+  "task_status": "SUCCEEDED",
+  "error_code": null,
+  "execute_calls": [
+   "kick_ball",
+   "sit"
+  ],
+  "grounded_targets": {
+   "ball_1": [
+    1.2,
+    0.0,
+    0.11
+   ],
+   "chair_1": [
+    2.5,
+    0.5,
+    0.45
+   ]
+  }
+ },
+ "fake_executor": {
+  "allow_plan_only": true
+ }
+}

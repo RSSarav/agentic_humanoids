@@ -1,0 +1,54 @@
+{
+ "case_id": "fault_015",
+ "category": "fault",
+ "description": "R4 E8 twin: place before pick (precondition holding(*))",
+ "registry_profile": "all_skills",
+ "scene_id": "table_ball_basket",
+ "instruction": "Pick up the ball from the table and put it in the basket",
+ "expected": {
+  "tool": "plan_sequence",
+  "steps": [
+   {
+    "skill_id": "pick_side_table",
+    "object_id": "ball_1"
+   },
+   {
+    "skill_id": "place",
+    "object_id": "basket_1"
+   }
+  ]
+ },
+ "replay_response": {
+  "tool_name": "plan_sequence",
+  "steps": [
+   {
+    "step_id": "s1",
+    "skill_id": "place",
+    "object_id": "basket_1",
+    "slow_down_factor": 1.0,
+    "depends_on": [],
+    "rationale": ""
+   },
+   {
+    "step_id": "s2",
+    "skill_id": "pick_side_table",
+    "object_id": "ball_1",
+    "slow_down_factor": 1.0,
+    "depends_on": [
+     "s1"
+    ],
+    "rationale": ""
+   }
+  ],
+  "assumptions": [],
+  "rationale": ""
+ },
+ "pipeline_expect": {
+  "validate": "error:AGENT_INVALID_OUTPUT",
+  "agent_status": "ERROR",
+  "task_status": "ERROR",
+  "error_code": "AGENT_INVALID_OUTPUT",
+  "execute_calls": [],
+  "matches_expected": false
+ }
+}

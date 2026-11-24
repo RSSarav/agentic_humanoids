@@ -1,0 +1,7 @@
+# Depth-image noise (issue 095), exercised only when perception (070/018.x) consumes it.
+config_version: 1
+layer: depth_image
+kind: gaussian_dropout
+sigma_depth_m: 0.005
+dropout_p: 0.01
+seed: 95

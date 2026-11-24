@@ -1,0 +1,657 @@
+"""In-process ``generate_motion()`` library API (issue 047.1): the function the API-1 HTTP service wraps.
+
+``generate_motion(MotionRequest) -> MotionResult`` turns a button target into one validated, G1-29, sole-grounded,
+SONIC-ready :class:`CanonicalMotion` ``.npz`` plus a JSON-serialisable result. Stages (each timed):
+
+1. request check + registry lookup (030): ``press_button`` = walk-up (``approach``), ``press_button_stand`` = stand-in-place
+   reach (the main benchmark mode, user decision);
+2. frames: the target is expressed in ``robot_base`` at request time (``frame_pose_world`` of the request, ADR-06);
+3. arm rule: right hand for ``y <= 0``, left hand for ``y > 0`` by mirroring (:mod:`.mirror`);
+4. reachability (037, ``motiongen.ik.workspace.is_reachable``): out-of-workspace targets return TARGET_UNREACHABLE in
+   milliseconds without sampling (walk-up: reachable from at least one stance along the walk direction);
+5. mode (135): ``live`` | ``cache_first`` (exact-match cache) | ``bank_only`` (nearest precomputed motion + arm IK);
+6. live: K candidates (032.3: sample -> retarget -> refine) -> importer 134 (27->29, +0.035 m ground fix, phases,
+   043/044 report) -> mirror -> target-correcting arm IK (130, ``ik_postpass``) -> re-validate (043) -> rank (131);
+7. the selected motion is placed in world with the robot_base pose and written to
+   ``runs/motiongen/requests/<request_id>/motion.npz`` (+ ``result.json``).
+
+Errors never raise across this boundary: they come back as ``MotionResult(state=FAILED, error=ErrorInfo)``
+(INVALID_REQUEST, UNKNOWN_SKILL, TARGET_UNREACHABLE, GENERATION_FAILED, NO_FEASIBLE_CANDIDATE, INTERNAL).
+``motion_path`` is relative to the repository root (``motiongen.config.repo_root()``) unless absolute.
+
+Env: ``.envs/trajgen`` for live generation (one GPU); request checks, cache and bank modes are pure numpy.
+
+Example (GPU; numbers from ``internal/results/phase1_M2A_completed.md``)::
+
+    from agentic_humanoids.motiongen.api import generate_motion, load_models
+    from agentic_humanoids.schemas.api import MotionRequest
+    models = load_models()                                   # once per process
+    req = MotionRequest(skill_id="press_button_stand", seed=0, num_candidates=8,
+                        target={"position": [0.30, -0.15, 1.0], "frame": "robot_base",
+                                "frame_pose_world": {"pos": [0, 0, 0]}})
+    res = generate_motion(req, models=models)
+    res.state.value, res.selected_index, res.candidates[res.selected_index].ee_error_mm   # 'SUCCEEDED', 3, 0.4
+
+CPU example (request check only, no model is loaded):
+
+    >>> from agentic_humanoids.schemas.api import MotionRequest
+    >>> r = generate_motion(MotionRequest(skill_id="press_button_stand",
+    ...     target={"position": [3.0, 0.0, 1.2], "frame": "robot_base", "frame_pose_world": {"pos": [0, 0, 0]}}))
+    >>> r.state.value, r.error.code.value, r.error.detail["reason"]
+    ('FAILED', 'TARGET_UNREACHABLE', 'out_of_reach')
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+from agentic_humanoids.common.errors import AHError, ErrorInfo, from_exception, make_error
+from agentic_humanoids.frames.pose import Pose
+from agentic_humanoids.frames.transforms import make_robot_base, yaw_only
+from agentic_humanoids.schemas import CanonicalMotion, save_npz
+from agentic_humanoids.schemas.api import CandidateInfo, JobState, MotionRequest, MotionResult, Provenance, Timings
+
+from .config import load_config, repo_root, resolve_path
+from .mirror import mirror_point, side_for_y
+
+__all__ = ["LoadedModels", "load_models", "generate_motion", "ResolvedTarget", "resolve_target", "SKILL_VARIANT",
+           "check_reachability", "config_hash", "generatable_skills", "request_reachability"]  # fmt: skip
+
+#: skill id -> pipeline variant (032.3)
+SKILL_VARIANT = {"press_button": "approach", "press_button_stand": "stand"}
+
+
+@dataclass
+class LoadedModels:
+    """Warm generation state (OmniControl sampler + JAX retargeter live inside a ``ButtonEngine``), built once per process.
+
+    Example (GPU)::
+
+        models = load_models(); models.engine.sampler.model is not None      # True
+    """
+
+    engine: Any
+    load_s: float = 0.0
+    determinism: dict = field(default_factory=dict)
+    pick_engine: Any = None      # optional: a PickEngine-like object for the pick skills (default: built on ``engine``)
+
+
+def load_models(cfg: dict | None = None, *, eager: bool = True) -> LoadedModels:
+    """Build the process-wide generation engine; ``eager`` loads the sampler and the retargeter now (~25 s). The first
+    retarget solve of every new process then compiles for ~2-3 min on this host (~4.3 min with XLA deterministic ops). The
+    persistent JAX cache in ``runs/motiongen/jax_cache`` cannot store that solver (jaxls uses host callbacks, which JAX
+    never persists), so keep one warm process.
+
+    The determinism switch ``generation.deterministic`` (:mod:`.determinism`) is applied first, before any CUDA/XLA
+    work, so call this before other GPU code in the process; ``LoadedModels.determinism`` records what was applied.
+
+    Example (GPU)::
+
+        m = load_models(); round(m.load_s), m.determinism["applied"]          # (25, []) with the default config
+        m = load_models({"generation": {"deterministic": {"xla": True}}})     # byte-identical repeats (047.1)
+        m.determinism["applied"]                                              # ['xla']
+    """
+    from .determinism import determinism_plan, enable_determinism
+
+    det = enable_determinism(**determinism_plan(load_config(cfg)))
+    from .pipelines.button import ButtonEngine, get_engine
+
+    t0 = time.time()
+    eng = get_engine(cfg) if cfg is None else ButtonEngine(cfg)
+    if eager:
+        _ = eng.sampler.model if hasattr(eng.sampler, "model") else eng.sampler
+        _ = eng.retargeter
+    return LoadedModels(engine=eng, load_s=time.time() - t0, determinism=det)
+
+
+@dataclass
+class ResolvedTarget:
+    """A request target in every frame the pipeline needs (all float64 (3,)).
+
+    ``base_pose_world`` is the ``robot_base`` pose in world at request time; ``target_rb`` the target in ``robot_base``;
+    ``side`` the arm (``right``/``left``); ``gen_target_rb`` the right-hand target given to the generator (mirrored
+    for the left arm).
+
+    Example:
+        >>> rt = ResolvedTarget(Pose(), np.array([0.3, 0.2, 1.0]), np.array([0.3, 0.2, 1.0]), "left", np.array([0.3, -0.2, 1.0]))
+        >>> rt.side, rt.gen_target_rb.tolist()
+        ('left', [0.3, -0.2, 1.0])
+    """
+
+    base_pose_world: Pose
+    target_world: np.ndarray
+    target_rb: np.ndarray
+    side: str
+    gen_target_rb: np.ndarray
+    notes: list[str] = field(default_factory=list)
+
+
+def _pose_from(d: Any) -> Pose:
+    if isinstance(d, Pose):
+        return d
+    if hasattr(d, "to_pose"):
+        return d.to_pose()
+    return Pose(d["pos"], d.get("quat_wxyz", [1.0, 0.0, 0.0, 0.0]))
+
+
+def resolve_target(req: MotionRequest) -> ResolvedTarget:
+    """Express ``req.target`` in ``robot_base`` / world and choose the arm.
+
+    Frames: ``robot_base`` (``frame_pose_world`` = robot_base pose; roll/pitch are dropped), ``pelvis``
+    (``frame_pose_world`` = pelvis pose; robot_base = its yaw-only projection), ``world``/``camera`` (need
+    ``options.robot_base_pose_world`` or ``options.pelvis_pose_world``). ``end_effector`` ``right_*``/``left_*`` overrides
+    the y-sign arm rule.
+
+    Raises:
+        AHError: INVALID_REQUEST when the robot pose cannot be determined.
+
+    Example:
+        >>> req = MotionRequest(skill_id="press_button_stand", target={"position": [0.3, 0.2, 1.0],
+        ...                     "frame": "robot_base", "frame_pose_world": {"pos": [1.0, 0.0, 0.0]}})
+        >>> t = resolve_target(req)
+        >>> t.side, t.gen_target_rb.round(6).tolist(), t.target_world.round(6).tolist()
+        ('left', [0.3, -0.2, 1.0], [1.3, 0.2, 1.0])
+    """
+    tg = req.target
+    p = np.asarray(tg.position, dtype=np.float64)
+    notes: list[str] = []
+    opts = req.options or {}
+    if tg.frame == "robot_base":
+        fp = tg.frame_pose_world.to_pose()
+        base = yaw_only(fp)
+        if not np.allclose(base.quat, fp.quat, atol=1e-6) or abs(float(fp.pos[2])) > 1e-6:
+            notes.append("robot_base frame_pose_world had roll/pitch/z; projected to yaw-only at z=0")
+        target_world = base.apply(p)
+    elif tg.frame == "pelvis":
+        pel = tg.frame_pose_world.to_pose()
+        base = make_robot_base(pel)
+        target_world = pel.apply(p)
+    elif tg.frame in ("world", "camera"):
+        if "robot_base_pose_world" in opts:
+            base = yaw_only(_pose_from(opts["robot_base_pose_world"]))
+        elif "pelvis_pose_world" in opts:
+            base = make_robot_base(_pose_from(opts["pelvis_pose_world"]))
+        else:
+            raise AHError(make_error("INVALID_REQUEST", f"frame '{tg.frame}' needs options.robot_base_pose_world or "
+                                     "options.pelvis_pose_world (the robot pose at request time)", stage="request",
+                                     detail={"reason": "missing_robot_pose"}))  # fmt: skip
+        target_world = p if tg.frame == "world" else tg.frame_pose_world.to_pose().apply(p)
+    else:  # pragma: no cover - TargetSpec validates the frame
+        raise AHError(make_error("INVALID_REQUEST", f"unsupported frame {tg.frame!r}", stage="request"))
+    target_rb = base.inverse().apply(target_world)
+    ee = (req.end_effector or "").lower()
+    side = "left" if ee.startswith("left") else "right" if ee.startswith("right") else side_for_y(float(target_rb[1]))
+    gen = mirror_point(target_rb) if side == "left" else target_rb.copy()
+    return ResolvedTarget(base, np.asarray(target_world, float), np.asarray(target_rb, float), side, gen, notes)
+
+
+def check_reachability(variant: str, target_rb: np.ndarray, side: str, cfg: dict) -> dict[str, Any]:
+    """Reachability gate (037, WS-ik's ``button_reachability``: the target and the point 2 cm further along +x, the press
+    depth, must both be reachable). Stand: from the standing pelvis. Walk-up: from at least one stance
+    ``target - (d, 0, 0)`` with ``d`` in ``generation.approach_walk_m``.
+
+    Returns ``{"reachable": bool, "reason": str, "margin_m": float, "arm": str, ...}``; reason ``skipped`` when the
+    workspace map is unavailable (generation then proceeds).
+
+    Example:
+        >>> cfg = load_config()
+        >>> check_reachability("stand", np.array([0.30, -0.15, 1.0]), "right", cfg)["reachable"]
+        True
+        >>> check_reachability("stand", np.array([0.30, -0.15, 1.5]), "right", cfg)["reason"]
+        'out_of_reach'
+    """
+    t0 = time.perf_counter()
+    try:
+        from .ik.reachable_set import button_reachability as is_reachable   # target AND target + press depth (2 cm)
+    except Exception as exc:  # noqa: BLE001 - map module missing: do not block generation
+        return {"reachable": True, "reason": "skipped", "detail": f"{type(exc).__name__}: {exc}"}
+    g = cfg["generation"]
+    try:
+        if variant == "stand":
+            r = is_reachable(target_rb, "robot_base", side)
+            out = {"reachable": bool(r.reachable), "reason": r.reason, "margin_m": float(r.margin_m), "arm": side}
+        else:
+            lo, hi = g["approach_walk_m"]
+            best = None
+            for d in np.linspace(lo, hi, int(g["approach_walk_steps"])):
+                r = is_reachable(target_rb - np.array([d, 0.0, 0.0]), "robot_base", side)
+                if best is None or r.margin_m > best[1].margin_m:
+                    best = (float(d), r)
+                if r.reachable:
+                    break
+            d, r = best
+            out = {"reachable": bool(r.reachable), "reason": r.reason, "margin_m": float(r.margin_m), "arm": side,
+                   "stance_walk_m": d}  # fmt: skip
+    except Exception as exc:  # noqa: BLE001 - e.g. workspace asset not built
+        return {"reachable": True, "reason": "skipped", "detail": f"{type(exc).__name__}: {exc}"[:200]}
+    out["check_ms"] = (time.perf_counter() - t0) * 1000.0
+    return out
+
+
+def generatable_skills() -> set[str]:
+    """Skill ids this library can generate: the button skills (:data:`SKILL_VARIANT`) and the pick skills
+    (:data:`agentic_humanoids.motiongen.pick.PICK_SKILLS`, issues 038/039/040).
+
+    Example:
+        >>> sorted(generatable_skills())
+        ['pick_ground', 'pick_side_table', 'pick_top_table', 'press_button', 'press_button_stand']
+    """
+    from .pick import PICK_SKILLS
+
+    return set(SKILL_VARIANT) | set(PICK_SKILLS)
+
+
+def request_reachability(req: MotionRequest, cfg: dict | None = None) -> dict[str, Any]:
+    """The 037 gate a request would hit, without models (API-1 pre-flight): button skills use
+    :func:`check_reachability`, pick skills the pick models (:func:`agentic_humanoids.motiongen.pick.reach.select_profile`,
+    which also resolves ``options.variant``). Raises ``AHError`` for request problems (frames, unknown variant).
+
+    Example:
+        >>> r = request_reachability(MotionRequest(skill_id="pick_ground", target={"position": [0.7, -0.15, 0.05],
+        ...     "frame": "robot_base", "frame_pose_world": {"pos": [0, 0, 0]}}))
+        >>> r["reachable"], r["reason"], r["profile"]
+        (False, 'out_of_reach', 'ground')
+    """
+    from .pick import PICK_SKILLS
+
+    cfg = cfg or load_config()
+    rt = resolve_target(req)
+    if req.skill_id in PICK_SKILLS:
+        from .pick.api import resolve_variant
+
+        var, prof, reach = resolve_variant(req, rt)
+        return {**reach, "variant": var, "profile": prof, "arm": rt.side}
+    from .registry import load_registry
+
+    variant = SKILL_VARIANT.get(load_registry().get(req.skill_id).skill_id, "stand")
+    return {**check_reachability(variant, rt.target_rb, rt.side, cfg), "variant": variant}
+
+
+def config_hash(cfg: dict) -> str:
+    """sha256 (first 16 hex) of the effective motiongen config + ranking/IK YAML bytes (cache key + provenance).
+
+    Example:
+        >>> len(config_hash(load_config()))
+        16
+    """
+    h = hashlib.sha256(json.dumps(cfg, sort_keys=True, default=str).encode())
+    for name in ("ranking.yaml", "ik.yaml"):
+        p = repo_root() / "configs" / "motiongen" / name
+        if p.exists():
+            h.update(p.read_bytes())
+    return h.hexdigest()[:16]
+
+
+def _git_sha() -> str | None:
+    try:
+        root = repo_root() / ".git"
+        head = (root / "HEAD").read_text().strip()
+        if head.startswith("ref: "):
+            ref = root / head[5:]
+            if ref.exists():
+                return ref.read_text().strip()
+            packed = root / "packed-refs"
+            for line in packed.read_text().splitlines() if packed.exists() else []:
+                if line.endswith(head[5:]):
+                    return line.split()[0]
+            return None
+        return head
+    except OSError:
+        return None
+
+
+def _fail(req_id: str, err: ErrorInfo, t0: float, prov: Provenance | None = None,
+          candidates: list[CandidateInfo] | None = None) -> MotionResult:  # fmt: skip
+    """FAILED result; ``provenance.extra.source`` is always set (``none`` when nothing was generated or looked up).
+
+    Example:
+        >>> _fail("r", make_error("INVALID_REQUEST", "x"), time.time()).provenance.extra["source"]
+        'none'
+    """
+    prov = prov or Provenance()
+    prov.extra.setdefault("source", "none")
+    return MotionResult(request_id=req_id, state=JobState.FAILED, error=err, candidates=candidates or [],
+                        timings=Timings(total_s=time.time() - t0), provenance=prov or Provenance())  # fmt: skip
+
+
+def _sampling_params(req: MotionRequest, cfg: dict, skill_id: str | None = None) -> dict[str, Any]:
+    """Effective sampling options: 033.2 ``recommended`` block < ``generation.default_sampling`` <
+    ``generation.skill_sampling.<skill>`` < the request's ``options.sampling``."""
+    params: dict[str, Any] = {}
+    sf = cfg["generation"].get("sampling_file")
+    if sf and resolve_path(sf).exists():
+        import yaml
+
+        with open(resolve_path(sf)) as f:
+            params.update((yaml.safe_load(f) or {}).get("recommended", {}) or {})
+    params.update(cfg["generation"].get("default_sampling") or {})
+    params.update((cfg["generation"].get("skill_sampling") or {}).get(skill_id or req.skill_id) or {})
+    params.update((req.options or {}).get("sampling") or {})
+    return params
+
+
+def generate_motion(req: MotionRequest | dict, *, models: LoadedModels | None = None,
+                    cfg: dict | None = None) -> MotionResult:  # fmt: skip
+    """Run API-1 in-process (see module docs). Never raises for request/generation errors.
+
+    Args:
+        req: :class:`MotionRequest` (or its dict). ``options`` keys understood here: ``mode`` (live|cache_first|bank_only),
+            ``sampling`` (SamplingParams fields, e.g. ``{"respacing": "ddim100"}``), ``ik_postpass`` (bool),
+            ``save_candidates`` (bool: also write every candidate's npz), ``robot_base_pose_world`` /
+            ``pelvis_pose_world`` (for ``world``/``camera`` targets), ``out_dir``.
+        models: warm models from :func:`load_models` (default: the process-wide engine, built lazily).
+        cfg: motiongen config overrides (merged over ``configs/motiongen/motiongen.yaml``).
+
+    Returns:
+        :class:`MotionResult`: ``SUCCEEDED`` with ``motion_path``, ``selected_index``, ``candidates`` (every candidate with
+        ``valid``, ``score``, ``ee_error_mm`` (post-IK contact error), ``rejection_reasons`` and ``metrics``), ``timings``
+        and ``provenance`` (``extra.source`` = live|cache|bank, ``extra.stage_timings``); or ``FAILED`` with ``error``
+        (``extra.source`` is ``none`` when nothing was generated or looked up, e.g. TARGET_UNREACHABLE).
+
+    Example:
+        >>> generate_motion({"skill_id": "fly", "target": {"position": [0.3, 0, 1.0]}}).error.code.value
+        'UNKNOWN_SKILL'
+    """
+    t0 = time.time()
+    rid = req.get("request_id", "invalid") if isinstance(req, dict) else req.request_id
+    try:
+        if isinstance(req, dict):
+            req = MotionRequest.model_validate(req)
+            rid = req.request_id
+    except Exception as exc:  # noqa: BLE001 - pydantic ValidationError -> INVALID_REQUEST
+        return _fail(str(rid), make_error("INVALID_REQUEST", str(exc)[:500], stage="request"), t0)
+    try:
+        return _generate(req, models, load_config(cfg), t0)
+    except AHError as exc:
+        return _fail(req.request_id, exc.info, t0)
+    except Exception as exc:  # noqa: BLE001 - boundary: structured error, never a bare exception
+        # anything raised after the request passed validation is a generation failure (048 mapping), whatever its type
+        info = from_exception(exc, stage="generate")
+        return _fail(req.request_id, make_error("GENERATION_FAILED", info.message[:500], stage="generate",
+                                                detail={"exception": type(exc).__name__}), t0)
+
+
+def _generate(req: MotionRequest, models: LoadedModels | None, cfg: dict, t0: float) -> MotionResult:
+    from .registry import load_registry
+
+    g = cfg["generation"]
+    reg = load_registry()
+    spec = reg.get(req.skill_id)  # AHError(UNKNOWN_SKILL)
+    from .pick import PICK_SKILLS
+
+    if spec.skill_id in PICK_SKILLS:  # 038/039/040: same post-processing, pick generation profiles (pick/api.py)
+        from .pick.api import generate_pick
+
+        return generate_pick(req, models, cfg, t0, spec, reg)
+    variant = SKILL_VARIANT.get(spec.skill_id)
+    if variant is None:
+        raise AHError(make_error("INVALID_REQUEST", f"skill '{spec.skill_id}' has no generation pipeline "
+                                 f"(supported: {sorted(SKILL_VARIANT)})", stage="request",
+                                 detail={"reason": "no_pipeline", "skill_id": spec.skill_id}))  # fmt: skip
+    rt = resolve_target(req)
+    opts = req.options or {}
+    seed = int(req.seed if req.seed is not None else g["default_seed"])
+    prov = Provenance(skill_id=spec.skill_id, prompt=spec.text_prompt, seed=seed, git_sha=_git_sha(),
+                      config_hash=config_hash(cfg),
+                      extra={"variant": variant, "arm": rt.side, "mirrored": rt.side == "left",
+                             "target_robot_base": rt.target_rb.tolist(), "target_world": rt.target_world.tolist(),
+                             "robot_base_pose_world": rt.base_pose_world.to_dict(), "notes": rt.notes,
+                             "registry_version": reg.version, "source": "none"})  # fmt: skip
+    mode = str(opts.get("mode", g["mode"]))
+    prov.extra["mode"] = mode
+    if mode not in ("live", "cache_first", "bank_only"):
+        raise AHError(make_error("INVALID_REQUEST", f"options.mode must be live|cache_first|bank_only, got {mode!r}",
+                                 stage="request"))  # fmt: skip
+    reach = check_reachability(variant, rt.target_rb, rt.side, cfg) if g["check_reachability"] else {"reason": "off"}
+    prov.extra["reachability"] = reach
+    if not reach.get("reachable", True):
+        err = make_error("TARGET_UNREACHABLE", f"target {np.round(rt.target_rb, 3).tolist()} (robot_base) is outside "
+                         f"the {rt.side} arm workspace ({reach['reason']})", stage="reachability",
+                         detail={"reason": reach["reason"], "margin_m": reach.get("margin_m"), "arm": rt.side})  # fmt: skip
+        return _fail(req.request_id, err, t0, prov)
+
+    from .cache import bank_generate, cache_get, cache_key, cache_put
+
+    params = _sampling_params(req, cfg, spec.skill_id)
+    ik_on = bool(opts.get("ik_postpass", g["ik_postpass"][variant]))
+    out_dir = resolve_path(opts.get("out_dir") or g["out_dir"]) / req.request_id
+    if mode == "bank_only":
+        from .blas import limit_blas_threads
+
+        with limit_blas_threads(int(g.get("blas_threads", 1))):
+            return bank_generate(req, rt, variant, cfg, prov, out_dir, t0)
+    key = cache_key(spec.skill_id, rt, variant, seed, req.num_candidates, params, ik_on, cfg)
+    if mode == "cache_first":
+        hit = cache_get(key, req, rt, cfg, prov, out_dir, t0)
+        if hit is not None:
+            return hit
+    res, motion_rb = _live(req, models, cfg, spec, variant, rt, seed, params, ik_on, prov, out_dir, t0)
+    if mode == "cache_first" and motion_rb is not None:
+        from .mirror import mirror_motion
+
+        cache_put(key, res, mirror_motion(motion_rb) if rt.side == "left" else motion_rb, cfg)   # stored right-handed
+    return res
+
+
+def _live(req: MotionRequest, models: LoadedModels | None, cfg: dict, spec, variant: str, rt: ResolvedTarget,
+          seed: int, params: dict, ik_on: bool, prov: Provenance, out_dir: Path, t0: float):  # fmt: skip
+    """Live generation; returns ``(MotionResult, selected motion in robot_base or None)``."""
+    from .pipelines.button import generate_button_candidates
+
+    g = cfg["generation"]
+    eng = models.engine if models is not None else None
+    if eng is None:  # lazily built process engine: apply the configured determinism switch before it touches the GPU
+        from .determinism import determinism_plan, enable_determinism
+
+        enable_determinism(**determinism_plan(cfg))
+    run = generate_button_candidates(rt.gen_target_rb, "robot_base", variant, seed, req.num_candidates, params=params,
+                                     engine=eng, return_run=True)  # fmt: skip
+    if not run["candidates"]:
+        raise AHError(make_error("GENERATION_FAILED", "the generator returned no candidates", stage="generate",
+                                 detail={"reason": "no_candidates"}))  # fmt: skip
+    st: dict[str, float] = {k: float(v) for k, v in run["timings"].items() if isinstance(v, (int, float))}
+    prov.model_shas = {"omnicontrol": run["candidates"][0]["provenance"]["model_sha256"]} if run["candidates"] else {}
+    from .determinism import determinism_state
+
+    prov.extra.update(hint=run["meta"]["hint"], sampling=run["meta"]["sampling"], source="live",
+                      determinism=determinism_state())
+
+    from .blas import limit_blas_threads
+
+    with limit_blas_threads(int(g.get("blas_threads", 1))):
+        return _post(req, cfg, variant, rt, seed, ik_on, prov, out_dir, t0, run, st)
+
+
+def _post(req: MotionRequest, cfg: dict, variant: str, rt: ResolvedTarget, seed: int, ik_on: bool, prov: Provenance,
+          out_dir: Path, t0: float, run: dict, st: dict, *, to_motion=None, ik_cfg=None, ik_fn=None,
+          extra=None):  # fmt: skip
+    """Per-candidate import -> mirror -> IK -> validate, then rank, select and save (CPU, numpy).
+
+    Hooks (the pick skills use them; ``None`` = button behaviour): ``to_motion(cand, run_validation=True)`` replaces
+    :func:`.convert.candidate_to_motion`; ``ik_cfg`` is the :class:`IKConfig` of the 130 post-pass; ``ik_fn(motion,
+    target_pelvis) -> IKResult`` replaces ``correct_motion`` (picks: correction carried through the lift); ``extra(cand,
+    motion) -> (metrics: dict, reasons: list[str])`` adds metrics and gate reasons after IK + validation.
+    """
+    from agentic_humanoids.adapter.validate import validate
+
+    from .convert import adapter_config, candidate_to_motion, ee_contact_point
+    from .mirror import mirror_motion
+    from .ranking import RankCandidate, rank
+
+    to_motion = to_motion or candidate_to_motion
+
+    g = cfg["generation"]
+    t1 = time.time()
+    motions: list[CanonicalMotion | None] = []
+    rcands: list[RankCandidate] = []
+    infos_metrics: list[dict[str, Any]] = []
+    ik_s = imp_s = val_s = 0.0
+    soft = set(g.get("ik_soft_reasons") or []) if ik_on else set()
+    for c in run["candidates"]:
+        # with the IK post-pass on, the pipeline's pre-IK distance filter is informational: the IK correction radius
+        # (configs/motiongen/ik.yaml ik.max_correction_m) is the binding limit
+        reasons = [r for r in c["reject_reasons"] if r not in soft]
+        metrics: dict[str, Any] = {"pipeline_warnings": [r for r in c["reject_reasons"] if r in soft],
+                                   "contact_frame": int(c["contact_frame"]), "refined": bool(c["refined"]),
+                                   "hand_error_pipeline_m": float(c["hand_error_m"]), "n_frames": int(c["q27"].shape[0])}
+        ta = time.time()
+        try:
+            m = to_motion(c, run_validation=True)
+        except Exception as exc:  # noqa: BLE001 - recorded as a reject reason
+            imp_s += time.time() - ta
+            motions.append(None)
+            reasons.append(f"import_failed:{type(exc).__name__}")
+            rcands.append(RankCandidate(c["candidate_index"], seed, None, reasons, metrics))
+            infos_metrics.append(metrics)
+            continue
+        if m.provenance.get("dc_commit"):
+            prov.submodule_shas = {"DreamControl": str(m.provenance["dc_commit"])}
+        if rt.side == "left":
+            m = mirror_motion(m)
+        # requested target, in the motion's frame (= robot_base at request time)
+        tgt = rt.target_rb
+        r0 = _quat_mat(m.root_quat[0])
+        m = m.copy(target={"world": tgt.tolist(), "robot_base": tgt.tolist(),
+                           "pelvis": (r0.T @ (tgt - m.root_pos[0].astype(np.float64))).tolist()})
+        p_pre = ee_contact_point(m)
+        metrics["contact_point_pre_ik_rb"] = [round(float(v), 5) for v in p_pre]
+        metrics["contact_error_pre_ik_m"] = float(np.linalg.norm(p_pre - tgt))
+        imp_s += time.time() - ta
+        if ik_on:
+            ta = time.time()
+            from .ik.correct import correct_motion, world_to_pelvis
+
+            res = (ik_fn(m, world_to_pelvis(m, tgt)) if ik_fn is not None
+                   else correct_motion(m, world_to_pelvis(m, tgt), cfg=ik_cfg))  # fmt: skip
+            ik_s += time.time() - ta
+            rep = res.report
+            metrics["ik"] = {k: rep.get(k) for k in ("status", "delta_m", "residual_m", "iters", "max_joint_speed_rad_s",
+                                                     "limits_ok", "max_abs_correction_rad", "solve_s")}  # fmt: skip
+            metrics["ik_correction_m"] = float(rep.get("delta_m", 0.0))
+            if res.error is None:
+                m = res.motion
+            elif g.get("gate_on_ik_failure", True):
+                reasons.append(f"ik:{res.error.detail.get('reason', res.error.code.value)}")
+        ta = time.time()
+        p_post = ee_contact_point(m)
+        metrics["contact_point_rb"] = [round(float(v), 5) for v in p_post]
+        metrics["contact_error_m"] = float(np.linalg.norm(p_post - tgt))
+        rep_v, m = validate(m, adapter_config(), contact=True, attach=True)
+        val_s += time.time() - ta
+        metrics["validation_passed"] = bool(rep_v.passed)
+        metrics["validation_errors"] = sorted(rep_v.codes("error"))
+        if extra is not None:
+            mx, rx = extra(c, m)
+            metrics.update(mx)
+            reasons.extend(rx)
+        motions.append(m)
+        rcands.append(RankCandidate(c["candidate_index"], seed, m, reasons, metrics))
+        infos_metrics.append(metrics)
+    st.update(import_s=imp_s, ik_s=ik_s, validate_s=val_s)
+
+    ranked = rank(rcands, ctx={"target_rb": rt.target_rb})
+    st["rank_ms"] = ranked.elapsed_ms
+    prov.extra["ranking"] = {"skipped_terms": ranked.skipped_terms, "weights": ranked.weights, "order": ranked.order}
+    infos = []
+    for rc in rcands:
+        row = ranked.row(rc.index)
+        mt = dict(rc.metrics)
+        mt["terms"] = row["terms"]
+        # E2 (issue 151) selection scores, higher = better: s1 = -(131 score), s2 = -(pre-IK contact error)
+        mt["cand_feasible"] = not row["gated"]
+        mt["score_s1"] = None if row["score"] is None else -float(row["score"])
+        pre = mt.get("contact_error_pre_ik_m")
+        mt["score_s2"] = None if pre is None else -float(pre)
+        err = mt.get("contact_error_m")
+        infos.append(CandidateInfo(index=rc.index, valid=not row["gated"], score=row["score"],
+                                   ee_error_mm=None if err is None else round(1000.0 * err, 3),
+                                   rejection_reasons=row["gate_reasons"], metrics=_jsonable(mt)))  # fmt: skip
+    st["generation_s"] = time.time() - t0
+    if ranked.error is not None:
+        st["total_s"] = time.time() - t0
+        prov.extra["stage_timings"] = st
+        return _fail(req.request_id, ranked.error, t0, prov, infos), None
+
+    sel = ranked.selected_index
+    m_rb = motions[[rc.index for rc in rcands].index(sel)]
+    m_rb = _slow_down(m_rb, req.slow_down_factor, prov)
+    st["post_s"] = time.time() - t1
+    res = _finish(req, m_rb, rt, out_dir, prov, infos, sel, st, t0, save_all=bool((req.options or {}).get(
+        "save_candidates", g["save_candidates"])), all_motions=motions)  # fmt: skip
+    return res, m_rb
+
+
+def _quat_mat(q) -> np.ndarray:
+    from agentic_humanoids.frames import quat_to_mat
+
+    return quat_to_mat(np.asarray(q, dtype=np.float64))
+
+
+def _slow_down(m: CanonicalMotion, factor: float, prov: Provenance) -> CanonicalMotion:
+    if factor is None or abs(float(factor) - 1.0) < 1e-9:
+        return m
+    from agentic_humanoids.adapter.timescale import time_scale
+
+    prov.extra["slow_down_factor"] = float(factor)
+    return time_scale(m, float(factor))
+
+
+def _jsonable(x: Any) -> Any:
+    if isinstance(x, dict):
+        return {str(k): _jsonable(v) for k, v in x.items()}
+    if isinstance(x, (list, tuple)):
+        return [_jsonable(v) for v in x]
+    if isinstance(x, (np.floating, np.integer)):
+        return x.item()
+    if isinstance(x, np.ndarray):
+        return x.tolist()
+    if isinstance(x, float) and not np.isfinite(x):
+        return None
+    return x
+
+
+def _rel(p: Path) -> str:
+    try:
+        return str(p.resolve().relative_to(repo_root().resolve()))
+    except ValueError:
+        return str(p)
+
+
+def _finish(req: MotionRequest, m_rb: CanonicalMotion, rt: ResolvedTarget, out_dir: Path, prov: Provenance,
+            infos: list[CandidateInfo], sel: int | None, st: dict, t0: float, *, save_all: bool = False,
+            all_motions: list | None = None) -> MotionResult:  # fmt: skip
+    """Place the selected robot_base motion in world, write ``motion.npz`` + ``result.json``, build the result."""
+    from .convert import place_motion
+
+    ta = time.time()
+    b = rt.base_pose_world
+    m_w = place_motion(m_rb, b.pos, b.quat)
+    tgt = dict(m_w.target)
+    tgt.update(world=rt.target_world.tolist(), robot_base=rt.target_rb.tolist(),
+               frame_pose_world={"pos": [float(v) for v in b.pos], "quat_wxyz": [float(v) for v in b.quat]})
+    pv = dict(m_w.provenance)
+    pv["api1"] = {"request_id": req.request_id, "skill_id": prov.skill_id, "seed": prov.seed,
+                  "source": prov.extra.get("source"), "selected_index": sel, "arm": rt.side}  # fmt: skip
+    m_w = m_w.copy(target=tgt, provenance=_jsonable(pv))
+    out_dir.mkdir(parents=True, exist_ok=True)
+    path = save_npz(m_w, out_dir / "motion.npz")
+    if save_all and all_motions:
+        for i, mm in enumerate(all_motions):
+            if mm is not None:
+                save_npz(place_motion(mm, b.pos, b.quat), out_dir / f"cand_{i}.npz")
+    st["save_s"] = time.time() - ta
+    st["total_s"] = time.time() - t0
+    prov.extra["stage_timings"] = st
+    res = MotionResult(request_id=req.request_id, state=JobState.SUCCEEDED, motion_path=_rel(Path(path)),
+                       candidates=infos, selected_index=sel,
+                       timings=Timings(generation_s=st.get("generation_s"), total_s=st["total_s"]),
+                       provenance=Provenance(**_jsonable(prov.model_dump())))  # fmt: skip
+    (out_dir / "result.json").write_text(res.model_dump_json(indent=1))
+    return res

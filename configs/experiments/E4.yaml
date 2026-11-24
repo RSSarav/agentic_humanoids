@@ -1,0 +1,50 @@
+# E4 (issues 095/096): target-noise sensitivity, open vs closed loop -- tests H4. Noise is injected at the target layer
+# (agentic_humanoids.eval.noise, configs/experiments/noise/target_iso.yaml): the noisy target is what API-2 receives; the
+# button stays at the TRUE target. Success is the button press (so against the true target). EE error: the execute_skill
+# backend recomputes the hand tip at API-2's contact step against the TRUE contact point (column
+# ee_err_world_at_contact_mm, ee_err_ref = true_target); API-2's own value, measured against the noisy request target, is
+# kept as ee_err_request_at_contact_mm. Runs where the recompute was impossible say ee_err_ref = request_target and are
+# counted in the report.
+# Two noise series (096 step 1): isotropic (main curves; the H4 verdict uses only this series) and depth-axis only. sigma 0
+# is axis-independent, so it is run once (iso) and shared by both series (factor_skip).
+config_version: 1
+id: E4
+issue: "096"
+hypothesis: H4
+title: "Success and EE error vs injected target noise sigma (isotropic and depth-axis series), arms A (open loop) and B (closed loop)"
+unit: cell
+backend: execute_skill
+arms_required: [A, B]
+arms_optional: [Ab]
+cells: {smoke: smoke, full: smoke, m4: smoke, m4h: smoke,          # 10 reachable cells (117 H4 sample)
+        m4a3: smoke, m4a5: smoke, m4r3: smoke_right, m4r5: smoke_right, m4ha: smoke, m4hr: smoke_right}
+factors:
+  sigma_cm: {smoke: [0, 2, 8], full: [0, 1, 2, 4, 8], m4: [0, 1, 2, 4, 8], m4h: [0, 1, 2, 4, 8], m4a3: [0, 1, 2, 4, 8],
+             m4a5: [0, 1, 2, 4, 8], m4r3: [0, 1, 2, 4, 8], m4r5: [0, 1, 2, 4, 8], m4ha: [0, 1, 2, 4, 8], m4hr: [0, 1, 2, 4, 8]}
+  noise_axis: {smoke: [iso], full: [iso, depth], tiny: [iso, depth], m4: [iso], m4h: [iso],
+               m4a3: [iso], m4a5: [iso], m4r3: [iso], m4r5: [iso], m4ha: [iso], m4hr: [iso]}   # smoke keeps the 096 "smallest experiment" (iso, 120 runs)
+factor_skip:
+  - {sigma_cm: 0, noise_axis: depth}
+noise: experiments/noise/target_iso.yaml
+# Amendment 3: E4 runs its arms on the MOTION BANK (135), explicitly. The generated clip must be generated toward the
+# NOISY target the robot plans for; the stored candidate sets are generated toward the true target (one request per
+# (cell, seed, skill)), so replaying them here would leak the true target into the motion. Noise-specific API-1 requests
+# (4 sigma > 0 x 50 units x 2 arms = 400 more, about 14.8 GPU-h) are not part of the M4 plan. H4 therefore measures the closed loop's
+# sensitivity to target error with bank clips; the arms' generated-motion behaviour is E1's.
+motion_source_override:
+  source: bank
+  reason: "target-noise study: generated clips would have to be generated toward each noisy target; the stored sets are true-target"
+metrics:
+  primary: success
+  secondary: [ee_err_world_at_contact_mm]
+  guard: [fell_int]
+  report: [ee_err_request_at_contact_mm, ee_err_pelvis_at_contact_mm]
+analysis:
+  pairs: [[A, B]]
+  verdict: H4
+  group_factors: [noise_axis, sigma_cm]
+  verdict_filter: {noise_axis: iso}
+  monotonic: {factor: sigma_cm, series: [noise_axis], baseline_level: 0}
+  boundary_margin_m: 0.03
+# full: iso 5 sigma x 2 arms x 10 cells x 5 seeds x 2 DR = 1000, + depth 4 sigma x 2 x 10 x 5 x 2 = 800
+expected_runs: {smoke: 120, full: 1800, m4: 600, m4h: 500, m4a3: 600, m4a5: 1000, m4r3: 600, m4r5: 1000, m4ha: 500, m4hr: 500}

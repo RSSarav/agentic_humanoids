@@ -1,0 +1,40 @@
+{
+ "case_id": "fault_001",
+ "category": "fault",
+ "description": "unknown skill id",
+ "registry_profile": "p0",
+ "scene_id": "btn_far",
+ "instruction": "Press the button",
+ "expected": {
+  "tool": "plan_sequence",
+  "steps": [
+   {
+    "skill_id": "press_button",
+    "object_id": "button_1"
+   }
+  ]
+ },
+ "replay_response": {
+  "tool_name": "plan_sequence",
+  "steps": [
+   {
+    "step_id": "s1",
+    "skill_id": "press_lever",
+    "object_id": "button_1",
+    "slow_down_factor": 1.0,
+    "depends_on": [],
+    "rationale": ""
+   }
+  ],
+  "assumptions": [],
+  "rationale": ""
+ },
+ "pipeline_expect": {
+  "validate": "error:UNKNOWN_SKILL",
+  "agent_status": "ERROR",
+  "task_status": "TASK_FAILED",
+  "error_code": "UNKNOWN_SKILL",
+  "execute_calls": [],
+  "matches_expected": false
+ }
+}

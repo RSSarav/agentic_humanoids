@@ -1,0 +1,247 @@
+"""Tool definitions generated from the skill registry (issue 072).
+
+``build_tools(registry, scene_graph)`` emits provider-neutral JSON Schema (draft 2020-12) tool specs:
+``plan_sequence`` (1..N steps), ``select_skill`` (1-step alias), ``ask_clarification``, ``report_infeasible``.
+Enums are filled per request: ``skill_id`` from the *enabled* skills of the profile, ``object_id`` from the scene
+graph ids. There is no coordinate field in the default tools (ADR-09); ``coordinate_source="llm"`` swaps
+``select_skill`` for the H5 variant carrying ``target_xyz``. Adapters give OpenAI-style and Anthropic-style dicts
+(pure dicts, no SDK import).
+
+Example:
+    >>> from agentic_humanoids.agent.semantics import load_agent_registry
+    >>> from agentic_humanoids.schemas import SceneGraph
+    >>> g = SceneGraph.model_validate({"stamp_s": 0, "objects": [{"object_id": "button_1", "class": "button",
+    ...      "centroid": [1.6, 0.1, 1.2], "extents": [.04, .04, .02], "distance_m": 1.6, "bearing_deg": 4}]})
+    >>> tools = build_tools(load_agent_registry("p0"), g)
+    >>> [t.name for t in tools]
+    ['plan_sequence', 'select_skill', 'ask_clarification', 'report_infeasible']
+    >>> tools[0].parameters["properties"]["steps"]["items"]["properties"]["skill_id"]["enum"]
+    ['press_button', 'press_button_stand']
+    >>> sorted(tools[1].to_anthropic())
+    ['description', 'input_schema', 'name']
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from agentic_humanoids.agent.config import AgentConfig, load_agent_config
+from agentic_humanoids.agent.models import CLARIFY_REASONS, INFEASIBLE_CODES
+from agentic_humanoids.agent.semantics import AgentRegistry
+from agentic_humanoids.schemas import SceneGraph
+from agentic_humanoids.schemas.base import AHModel
+
+__all__ = ["ToolSpec", "build_tools", "validate_tool_schemas", "catalogue_text"]
+
+SCHEMA_URI = "https://json-schema.org/draft/2020-12/schema"
+
+
+class ToolSpec(AHModel):
+    """Provider-neutral tool spec with adapters.
+
+    Example:
+        >>> t = ToolSpec(name="x", description="d", parameters={"type": "object", "properties": {}})
+        >>> t.to_openai()["function"]["name"], t.to_anthropic()["input_schema"]["type"]
+        ('x', 'object')
+    """
+
+    name: str
+    description: str
+    parameters: dict[str, Any]
+
+    def to_neutral(self) -> dict[str, Any]:
+        """Neutral dict (what the prompt hash covers).
+
+        Example:
+            >>> ToolSpec(name="x", description="d", parameters={}).to_neutral()["name"]
+            'x'
+        """
+        return {"name": self.name, "description": self.description, "parameters": self.parameters}
+
+    def to_openai(self) -> dict[str, Any]:
+        """OpenAI-style ``{"type": "function", "function": {...}}``.
+
+        Example:
+            >>> ToolSpec(name="x", description="d", parameters={}).to_openai()["type"]
+            'function'
+        """
+        return {"type": "function", "function": self.to_neutral()}
+
+    def to_anthropic(self) -> dict[str, Any]:
+        """Anthropic-style ``{"name", "description", "input_schema"}``.
+
+        Example:
+            >>> sorted(ToolSpec(name="x", description="d", parameters={}).to_anthropic())
+            ['description', 'input_schema', 'name']
+        """
+        return {"name": self.name, "description": self.description, "input_schema": self.parameters}
+
+
+def catalogue_text(registry: AgentRegistry) -> str:
+    """Human-readable skill catalogue for the prompt (generated, never hand-written).
+
+    Example:
+        >>> from agentic_humanoids.agent.semantics import load_agent_registry
+        >>> catalogue_text(load_agent_registry("p0")).splitlines()[0][:40]
+        '- press_button: Walk up to a wall button'
+    """
+    lines = []
+    for s in registry.enabled():
+        lines.append(
+            f"- {s.skill_id}: {s.description} accepts={list(s.accepts_classes)} "
+            f"requires={list(s.requires)} effects={list(s.effects)} slow_down_factor={list(s.slow_down_range)}"
+        )
+    return "\n".join(lines)
+
+
+def _enum(values: list[Any], strict: bool) -> dict[str, Any]:
+    return {"enum": values} if strict else {}
+
+
+def build_tools(
+    registry: AgentRegistry,
+    scene_graph: SceneGraph,
+    provider_format: str = "neutral",
+    *,
+    cfg: AgentConfig | None = None,
+    strict_enums: bool = True,
+) -> list[ToolSpec] | list[dict[str, Any]]:
+    """Generate the tool list for one request.
+
+    ``provider_format``: ``neutral`` (list of :class:`ToolSpec`), ``openai`` or ``anthropic`` (list of dicts).
+    ``strict_enums=False`` drops the skill/object enums (used for *structural* parsing so that an out-of-enum
+    skill id is reported as ``UNKNOWN_SKILL`` by the validator instead of a generic schema error).
+
+    Example:
+        >>> from agentic_humanoids.agent.semantics import load_agent_registry
+        >>> from agentic_humanoids.schemas import SceneGraph
+        >>> tools = build_tools(load_agent_registry("p0"), SceneGraph(stamp_s=0.0), "openai")
+        >>> tools[0]["function"]["name"]
+        'plan_sequence'
+        >>> "target_xyz" in str(tools)
+        False
+    """
+    cfg = cfg or load_agent_config()
+    skills = registry.enabled_ids()
+    objs: list[Any] = [*scene_graph.ids(), None]
+    lo = min((registry.get(k).slow_down_range[0] for k in skills), default=1.0)
+    hi = max((registry.get(k).slow_down_range[1] for k in skills), default=3.0)
+    slow = {"type": "number", "minimum": lo, "maximum": hi, "default": 1.0}
+    sid = {"type": "string", **_enum(skills, strict_enums)}
+    oid = {"type": ["string", "null"], **_enum(objs, strict_enums)}
+
+    plan = ToolSpec(
+        name="plan_sequence",
+        description=(
+            f"Return an ordered plan of 1..{cfg.max_steps} steps (one action = one step). Each step names a catalogue "
+            "skill and a scene-graph object_id; never coordinates. Preconditions/effects are owned by the catalogue."
+        ),
+        parameters={
+            "$schema": SCHEMA_URI,
+            "type": "object",
+            "properties": {
+                "steps": {
+                    "type": "array", "minItems": 1, "maxItems": cfg.max_steps,
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "step_id": {"type": "string", "pattern": r"^s[1-9][0-9]?$"},
+                            "skill_id": sid,
+                            "object_id": oid,
+                            "slow_down_factor": slow,
+                            "depends_on": {"type": "array", "items": {"type": "string"}},
+                            "rationale": {"type": "string", "maxLength": 200},
+                        },
+                        "required": ["step_id", "skill_id", "object_id"],
+                        "additionalProperties": False,
+                    },
+                },
+                "assumptions": {"type": "array", "items": {"type": "string"}},
+                "rationale": {"type": "string", "maxLength": 300},
+            },
+            "required": ["steps"],
+            "additionalProperties": False,
+        },
+    )  # fmt: skip
+    if cfg.coordinate_source == "llm":
+        select = ToolSpec(
+            name="select_skill",
+            description="H5 ablation: choose a skill and emit the target position target_xyz in robot_base (metres).",
+            parameters={
+                "$schema": SCHEMA_URI, "type": "object",
+                "properties": {
+                    "skill_id": sid,
+                    "target_xyz": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3},
+                    "slow_down_factor": slow,
+                    "rationale": {"type": "string"},
+                },
+                "required": ["skill_id", "target_xyz"], "additionalProperties": False,
+            },
+        )  # fmt: skip
+    else:
+        select = ToolSpec(
+            name="select_skill",
+            description="One-step alias of plan_sequence: choose one catalogue skill and one scene-graph object_id.",
+            parameters={
+                "$schema": SCHEMA_URI, "type": "object",
+                "properties": {
+                    "skill_id": sid, "object_id": oid, "slow_down_factor": slow,
+                    "rationale": {"type": "string"},
+                },
+                "required": ["skill_id", "object_id"], "additionalProperties": False,
+            },
+        )  # fmt: skip
+    ask = ToolSpec(
+        name="ask_clarification",
+        description="The instruction is ambiguous or missing a referent: ask one question instead of guessing.",
+        parameters={
+            "$schema": SCHEMA_URI, "type": "object",
+            "properties": {
+                "question": {"type": "string", "minLength": 1},
+                "reason": {"type": "string", "enum": list(CLARIFY_REASONS)},
+                "candidate_object_ids": {
+                    "type": "array",
+                    "items": {"type": "string", **_enum(scene_graph.ids(), strict_enums)},
+                },
+            },
+            "required": ["question"], "additionalProperties": False,
+        },
+    )  # fmt: skip
+    infeasible = ToolSpec(
+        name="report_infeasible",
+        description="No catalogue skill / scene object can satisfy the instruction.",
+        parameters={
+            "$schema": SCHEMA_URI, "type": "object",
+            "properties": {
+                "reason": {"type": "string", "minLength": 1},
+                "reason_code": {"type": "string", "enum": list(INFEASIBLE_CODES)},
+                "nearest_skill_id": {"type": ["string", "null"], **_enum([*skills, None], strict_enums)},
+            },
+            "required": ["reason"], "additionalProperties": False,
+        },
+    )  # fmt: skip
+    tools = [plan]
+    if cfg.expose_select_skill:
+        tools.append(select)
+    tools += [ask, infeasible]
+    if provider_format == "neutral":
+        return tools
+    if provider_format == "openai":
+        return [t.to_openai() for t in tools]
+    if provider_format == "anthropic":
+        return [t.to_anthropic() for t in tools]
+    raise ValueError(f"unknown provider_format {provider_format!r}")
+
+
+def validate_tool_schemas(tools: list[ToolSpec]) -> None:
+    """Assert every tool's parameters are a valid JSON Schema (draft 2020-12).
+
+    Example:
+        >>> from agentic_humanoids.agent.semantics import load_agent_registry
+        >>> from agentic_humanoids.schemas import SceneGraph
+        >>> validate_tool_schemas(build_tools(load_agent_registry("p0"), SceneGraph(stamp_s=0.0)))
+    """
+    import jsonschema
+
+    for t in tools:
+        jsonschema.Draft202012Validator.check_schema(t.parameters)

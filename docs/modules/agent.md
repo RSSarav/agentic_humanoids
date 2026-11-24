@@ -1,0 +1,86 @@
+# agent: replayed LLM agent
+
+> Interface as of this snapshot (the golden fixtures are still being extended).
+
+`src/agentic_humanoids/agent/`. **Env:** pure Python (pydantic v2, pyyaml, jsonschema), tested in trajgen and
+sonic. **CPU only: no GPU, no network, no LLM SDK, no API key.**
+
+## Purpose
+
+The agent maps an instruction plus a `SceneGraph` to a validated plan of subgoals (`skill_id` + `object_id`), a
+clarification question, or a typed error. The language model is **not called live**: a **replay provider**
+returns pre-built tool calls keyed by case id. Results are labelled `agent_source: "replay (pre-built outputs)"`.
+They show that tools, parsing, validation and grounding work; they say nothing about how accurate a model is.
+
+## How it works
+
+```
+instruction + SceneGraph -> tools generated from the skill registry -> prompt (configs/agent/prompts/v1.md)
+ -> provider (replay) -> schema-enforced parse (one repair round) -> list[Subgoal]
+ -> validate_plan (skill -> object -> ambiguity -> ranges -> preconditions -> reachability) -> AgentResult
+```
+
+* The LLM chooses only `skill_id` and `object_id`. **Numeric targets come from `ground()` (perception), never from
+  the model.** Numeric coordinates in a tool call are rejected with `AGENT_INVALID_OUTPUT`.
+* Tools: `plan_sequence` (1..N steps), `select_skill` (a 1-step alias), `ask_clarification`, `report_infeasible`.
+  They are exported in neutral, OpenAI or Anthropic tool format.
+* Ambiguity: same class, then a colour filter, then spatial words (left = +y from the robot's viewpoint, nearest,
+  top, ...). The default policy `ask` returns `CLARIFICATION` with `AMBIGUOUS_INSTRUCTION`. The `pick_nearest`
+  policy picks the nearest object and records an assumption.
+* Replan: at most `max_replans` (1) per task, and only after a retryable step failure.
+* The skill registry merges `configs/skills.yaml` with `configs/skill_semantics.yaml` (requires, effects, accepted
+  classes, `agent_enabled`). Profiles: `p0` (agent-enabled skills: `press_button`, `press_button_stand`) and
+  `all_skills`.
+
+## Public interface
+
+```python
+from agentic_humanoids.agent import AgentDriver, ReplayProvider, GoldenSet, ground, build_tools, validate_plan
+AgentDriver(provider, registry=None, cfg=None, reachability=None)        # reachability(skill_id, SceneObject) -> bool | None
+  .run(instruction, scene_graph, *, robot_state=None, case_id=None, scene_id=None, turn=0, user_reply=None,
+       previous_question=None, failures=None, replans_used=0) -> AgentResult            # never raises
+ground(step, scene_graph, frame_pose_world=None, *, observation=None, coordinate_source="perception",
+       llm_xyz=None, held_object_id=None, perception_tier="gt", seed=None) -> GroundResult   # .request: SkillRequest | .error
+build_tools(registry, scene_graph, provider_format="neutral", *, cfg=None, strict_enums=True)
+validate_plan(plan, scene_graph, instruction, registry, cfg, *, robot_state=None, reachability=None) -> ValidationReport
+```
+
+`AgentResult`: `status` (`PLAN | CLARIFICATION | INFEASIBLE | ERROR`), `ok`, `error_code`, `errors[ErrorInfo]`,
+`plan.steps[Subgoal(step_id, skill_id, object_id, slow_down_factor, depends_on, rationale)]`, `decisions`,
+`assumptions`, and `.to_task_result(instruction, status)`.
+
+```python
+gs = GoldenSet.load(); c = gs.get("spatial_001")                 # "Press the left button"
+res = AgentDriver(ReplayProvider(store=gs)).run(c.instruction, gs.scene(c), case_id=c.case_id)
+res.status.value, [(d.skill_id, d.object_id) for d in res.decisions]     # ('PLAN', [('press_button', 'button_1')])
+```
+
+Errors (typed, never raised): `AGENT_INVALID_OUTPUT`, `AMBIGUOUS_INSTRUCTION`, `TARGET_UNREACHABLE`,
+`UNKNOWN_SKILL`, `PERCEPTION_FAILED` (for `report_infeasible(no_matching_object)`), `TIMEOUT`,
+`SERVICE_UNAVAILABLE`, `INVALID_REQUEST`, `INTERNAL`.
+
+Golden fixtures (`tests/data/agent_golden/`): scenes, 101 cases (one JSON per case, with `expected` kept separate
+from `replay_response`, including fault-injection cases), registry profiles, a hash cassette and golden tool files.
+Regenerate them with `scripts/agent/gen_golden.py`, then `scripts/agent/record_cassette.py` and
+`scripts/agent/gen_tool_goldens.py`.
+
+## Configs read
+
+`configs/agent/agent.yaml` (policies, replans, profiles), `configs/agent/prompts/v1.md`, `configs/skills.yaml`,
+`configs/skill_semantics.yaml`.
+
+## Tests
+
+```bash
+for e in trajgen sonic; do .envs/$e/bin/python -m pytest tests/unit/test_agent_*.py --doctest-modules src/agentic_humanoids/agent -q; done
+.envs/sonic/bin/python scripts/agent/run_demo.py      # decision table of 10 representative cases
+```
+
+## Limitations
+
+* There is no live LLM, so the results prove the pipeline, not model accuracy.
+* The validator has no distance-band check, so the choice between `press_button` (walk up) and
+  `press_button_stand` is made by the model (the fixture).
+* `place` is not a registered skill yet, so ball-to-basket validates and grounds as a plan but is not executed
+  (status ABORTED, plan_only). `kick_ball` and `sit` have no generator.
+* No images are given to the agent; it sees only the scene graph.

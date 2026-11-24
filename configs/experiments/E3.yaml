@@ -1,0 +1,22 @@
+# E3 (issue 147): IK-only (non-generative) reach baseline -- tests H3 (non-inferiority of C3 vs C5).
+config_version: 1
+id: E3
+issue: "147"
+hypothesis: H3
+title: "DreamControl + re-grounding (B = C3) vs IK-only reach (G = C5), stand-in-place"
+unit: cell
+backend: execute_skill
+arms_required: [B, G]
+arms_optional: []
+cells: {smoke: smoke, full: reachable, m4: reachable_primary, m4h: smoke,
+        m4a3: reachable, m4a5: reachable, m4r3: reachable_right, m4r5: reachable_right, m4ha: smoke, m4hr: smoke_right}
+factors: {}
+metrics:
+  primary: success
+  secondary: [ee_err_world_at_contact_mm, jitter_rms_jerk]
+  guard: [fell_int]
+  report: [mpjpe_l_mm, generation_s, ref_max_joint_speed_rad_s]
+analysis:
+  pairs: [[G, B]]          # difference = B - G = C3 - C5
+  verdict: H3
+expected_runs: {smoke: 40, full: 700, m4: 252, m4h: 100, m4a3: 264, m4a5: 440, m4r3: 168, m4r5: 280, m4ha: 100, m4hr: 100}

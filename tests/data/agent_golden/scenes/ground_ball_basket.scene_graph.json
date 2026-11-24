@@ -1,0 +1,47 @@
+{
+ "schema_version": "1",
+ "stamp_s": 0.0,
+ "frame": "robot_base",
+ "objects": [
+  {
+   "object_id": "ball_1",
+   "class": "ball",
+   "centroid": [
+    0.9,
+    0.1,
+    0.05
+   ],
+   "extents": [
+    0.1,
+    0.1,
+    0.1
+   ],
+   "distance_m": 0.907,
+   "bearing_deg": 6.34,
+   "reachable": true,
+   "visible_fraction": 1.0
+  },
+  {
+   "object_id": "basket_1",
+   "class": "basket",
+   "centroid": [
+    1.3,
+    -0.3,
+    0.15
+   ],
+   "extents": [
+    0.3,
+    0.3,
+    0.3
+   ],
+   "distance_m": 1.343,
+   "bearing_deg": -12.99,
+   "reachable": true,
+   "visible_fraction": 1.0
+  }
+ ],
+ "robot": {
+  "pelvis_height": 0.79,
+  "heading_rad": 0.0
+ }
+}

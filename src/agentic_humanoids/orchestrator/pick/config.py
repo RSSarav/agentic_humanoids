@@ -1,0 +1,311 @@
+"""Pick / place execution configuration (``configs/orchestrator_pick.yaml``) as a validated pydantic model.
+
+Every number of :mod:`agentic_humanoids.orchestrator.pick` lives in that file (grasp style + offsets, the executed block
+after the generated reach, the pick servo, the table approach, the place carry, scenes and the seeded task grids).
+
+Example:
+    >>> cfg = load_pick_config(["reference.lift_m=0.2"])
+    >>> cfg.reference.lift_m, cfg.grasp.style, cfg.skills["pick_ground"], cfg.motion_source.mode
+    (0.2, 'side_back', 'ground', 'bank_only')
+    >>> sorted(cfg.tasks), cfg.tasks["t061"].targets
+    (['t061', 't062', 't082', 't083'], ['mug_red', 'box_blue', 'ball_green'])
+"""
+
+from __future__ import annotations
+
+from typing import Any, Literal, Sequence
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from agentic_humanoids.common.config import ConfigModel, load_config
+
+__all__ = ["PickConfig", "load_pick_config", "GraspCfg", "ReferenceCfg", "PickServoCfg", "PickApproachCfg", "PlaceCfg",
+           "TaskCfg", "ScenesCfg"]  # fmt: skip
+
+
+class _Sub(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class SourceCfg(_Sub):
+    """API-1 as the reference source (step 1 pick generation).
+
+    Example:
+        >>> SourceCfg().mode, SourceCfg().variant
+        ('bank_only', 'stand')
+    """
+
+    transport: Literal["library", "http"] = "library"
+    mode: Literal["bank_only", "cache_first", "live"] = "bank_only"
+    variant: str = "stand"
+    url: str | None = None
+    timeout_s: float = 900.0
+    num_candidates: int = 4
+    start_offset_iters: int = 2
+    retreat_m: float = 0.05
+
+
+class GraspIkCfg(_Sub):
+    """Waypoint IK (position + fingers + palm normal).
+
+    Example:
+        >>> GraspIkCfg().restarts
+        24
+    """
+
+    w_finger: float = 0.6
+    w_palm: float = 0.4
+    iters: int = 200
+    restarts: int = 24
+    max_err_m: float = 0.01
+    path_max_err_m: float = 0.03
+    max_orient_err_rad: float = 0.6
+    joint_margin_rad: float = 0.05
+    w_posture: float = 0.03
+
+
+class GraspCfg(_Sub):
+    """Grasp style and offsets (see the yaml header for the hand geometry behind ``side_back``).
+
+    Example:
+        >>> GraspCfg().back_offset_m, GraspCfg().pre_back_m
+        (0.024, 0.12)
+    """
+
+    style: Literal["side_back", "side_back_down", "top_back"] = "side_back"
+    palm_height: Literal["support_clearance", "center"] = "support_clearance"
+    support_clearance_m: float = 0.069
+    max_height_frac: float = 0.9
+    lateral_gap_m: float = -0.01
+    lead_m: float = 0.02
+    top_gap_m: float = -0.005
+    lift_back_m: float = 0.0
+    back_offset_m: float = 0.024
+    side_split_y_m: float = 0.0
+    pre_back_m: float = 0.12
+    reach_x_m: float = 0.38
+    max_short_m: float = 0.02
+    stroke_up_m: float = 0.0
+    pre_out_m: float = 0.025
+    pre_up_m: float = 0.08
+    api1_target: Literal["hi", "grasp"] = "grasp"
+    after_dwell: Literal["ik_lift", "clip_retract"] = "ik_lift"
+    finger_len_m: float = 0.176
+    transit_margin_m: float = 0.03
+    transit_pitch_deg: float = 50.0
+    transit_pitches_deg: list[float] = Field(default_factory=lambda: [-40.0, -60.0, 50.0, 25.0, 0.0])
+    ik: GraspIkCfg = GraspIkCfg()
+    profiles: dict[str, dict[str, Any]] = Field(default_factory=dict)
+
+    def for_profile(self, profile: str | None) -> GraspCfg:
+        """This config with ``profiles[profile]`` merged over it.
+
+        Example:
+            >>> GraspCfg(profiles={"ground": {"style": "side_back_down", "pre_back_m": 0.0}}).for_profile("ground").style
+            'side_back_down'
+        """
+        ov = dict(self.profiles.get(profile or "", {}))
+        if "ik" in ov:
+            ov["ik"] = self.ik.model_copy(update=dict(ov["ik"]))
+        return self.model_copy(update=ov | {"profiles": {}}) if ov else self
+
+
+class ReferenceCfg(_Sub):
+    """Executed block after the generated reach (settle, descent, stroke, dwell, lift, hold).
+
+    Example:
+        >>> ReferenceCfg().lift_m, ReferenceCfg().window_open
+        (0.15, 'contact')
+    """
+
+    min_ramp_frames: int = 20
+    transit_speed_mps: float = 0.25
+    transit_rot_frac: float = 0.4
+    transit_max_err_m: float = 0.025
+    transit_blend_s: float = 0.4
+    retract_blend_s: float = 0.5
+    keepout_margin_x_m: float = 0.02
+    cut_margin_x_m: float = 0.08
+    keepout_margin_z_m: float = 0.03
+    settle_s: float = 1.2
+    descend_speed_mps: float = 0.10
+    stroke_speed_mps: float = 0.08
+    dwell_s: float = 0.5
+    lift_m: float = 0.15
+    lift_speed_mps: float = 0.08
+    end_hold_s: float = 2.5
+    window_open: Literal["stroke_start", "contact"] = "contact"
+
+
+class PickServoCfg(_Sub):
+    """Pick servo (re-solve the block from the measured pelvis + arm during the settle hold).
+
+    Example:
+        >>> PickServoCfg().max_updates
+        3
+    """
+
+    enabled: bool = True
+    wait_s: float = 0.4
+    period_s: float = 0.3
+    max_updates: int = 3
+    gain: float = 1.0
+    max_offset_m: float = 0.12
+    min_update_m: float = 0.004
+    max_ik_err_m: float = 0.03
+    max_joint_jump_rad: float = 0.25
+    swap_lead_s: float = 0.3
+
+
+class PickApproachCfg(_Sub):
+    """Walk-bank approach to the table pick stance.
+
+    Example:
+        >>> PickApproachCfg().standoff_x_m
+        0.3
+    """
+
+    enabled: bool = True
+    standoff_x_m: float = 0.30
+    reach_box_x: tuple[float, float] = (0.28, 0.38)
+    reach_box_y: tuple[float, float] = (-0.40, 0.40)
+    max_iterations: int = 4
+    min_walk_m: float = 0.08
+    max_match_cost_m: float = 0.45
+    settle_s: float = 0.8
+
+
+class PlaceCfg(_Sub):
+    """Engineering place (IK carry over a container + release).
+
+    Example:
+        >>> PlaceCfg().post_release_hold_s
+        3.0
+    """
+
+    release_height_m: float = 0.55
+    release_heights_m: list[float] = Field(default_factory=lambda: [0.55, 0.45, 0.35])
+    opening_margin_m: float = 0.03
+    move_s: float = 2.5
+    pre_release_hold_s: float = 0.6
+    post_release_hold_s: float = 3.0
+    w_finger: float = 0.15
+    w_palm: float = 0.10
+
+
+class ExecCfg(_Sub):
+    """Holds around the planned segments.
+
+    Example:
+        >>> ExecCfg().generation_hold_s
+        1.0
+    """
+
+    object_settle_s: float = 0.6
+    generation_hold_s: float = 1.0
+    max_segment_s: float = 40.0
+    hold_after_s: float = 0.0
+
+
+class ClearanceCfg(_Sub):
+    """Kinematic plan pre-check.
+
+    Example:
+        >>> ClearanceCfg().gate
+        False
+    """
+
+    gate: bool = False
+    table_tol_m: float = 0.01
+    decimate: int = 25
+
+
+class ScenesCfg(_Sub):
+    """Scene pieces for the pick tasks (table, objects, platform, basket).
+
+    Example:
+        >>> ScenesCfg.model_validate({"table": {}, "objects": {}}).strip_x
+        (0.045, 0.075)
+    """
+
+    table: dict[str, Any] = Field(default_factory=dict)
+    strip_x: tuple[float, float] = (0.045, 0.075)
+    min_gap_m: float = 0.05
+    target_clear_m: float = 0.23
+    yaw_range_rad: tuple[float, float] = (-0.6, 0.6)
+    objects: dict[str, dict[str, Any]] = Field(default_factory=dict)
+    platform: dict[str, Any] = Field(default_factory=lambda: {"size": [0.2, 0.2, 0.26], "color_name": "gray"})
+    basket: dict[str, Any] = Field(default_factory=dict)
+
+
+class TaskCfg(_Sub):
+    """One seeded task grid (scripts/orchestrator/pick_run.py).
+
+    Example:
+        >>> TaskCfg(scene="table").seeds
+        [0]
+    """
+
+    scene: Literal["table", "ground", "ball_basket"]
+    objects: list[str] = Field(default_factory=list)
+    targets: list[str] = Field(default_factory=list)
+    target: str | None = None
+    ball: str | None = None
+    positions: list[list[float]] = Field(default_factory=list)
+    floor_cells: list[list[float]] = Field(default_factory=list)
+    layouts: list[int] = Field(default_factory=lambda: [0])
+    seeds: list[int] = Field(default_factory=lambda: [0])
+    y_range: tuple[float, float] = (-0.30, 0.30)
+    ball_y_range: tuple[float, float] | None = None
+    target_y_abs: tuple[float, float] = (0.06, 0.20)
+    spawn_xy_yaw: tuple[float, float, float] = (0.0, 0.0, 0.0)
+    case_id: str | None = None
+    plan_only_case: str | None = None
+    instruction: str | None = None
+    perception_backend: str | None = None
+
+
+class ExperimentCfg(_Sub):
+    """Spawn perturbation per seed (seed 0 nominal) and the runs directory.
+
+    Example:
+        >>> ExperimentCfg().rng_offset
+        1000
+    """
+
+    perturb_xy_m: float = 0.05
+    perturb_yaw_rad: float = 0.10
+    rng_offset: int = 1000
+    runs_dir: str = "runs/orchestrator/pick"
+
+
+class PickConfig(ConfigModel):
+    """Whole ``configs/orchestrator_pick.yaml``.
+
+    Example:
+        >>> load_pick_config().approach.reach_box_x
+        (0.28, 0.38)
+    """
+
+    skills: dict[str, str]
+    motion_source: SourceCfg = SourceCfg()
+    grasp: GraspCfg = GraspCfg()
+    reference: ReferenceCfg = ReferenceCfg()
+    servo: PickServoCfg = PickServoCfg()
+    approach: PickApproachCfg = PickApproachCfg()
+    place: PlaceCfg = PlaceCfg()
+    execution: ExecCfg = ExecCfg()
+    clearance: ClearanceCfg = ClearanceCfg()
+    scenes: ScenesCfg
+    tasks: dict[str, TaskCfg] = Field(default_factory=dict)
+    experiment: ExperimentCfg = ExperimentCfg()
+
+
+def load_pick_config(overrides: Sequence[str] | None = None) -> PickConfig:
+    """Load ``configs/orchestrator_pick.yaml`` with dotted ``a.b=value`` overrides.
+
+    Example:
+        >>> load_pick_config(["servo.enabled=false"]).servo.enabled
+        False
+    """
+    return load_config("orchestrator_pick", overrides, model=PickConfig)  # type: ignore[return-value]

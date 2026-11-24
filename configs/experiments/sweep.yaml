@@ -1,0 +1,63 @@
+# Sweep runner settings (issue 094). Loaded by agentic_humanoids.eval.sweep_config.load_sweep_config().
+# All paths are relative to the repo root (AH_ROOT or derived from the package location); AH_RUNS_DIR overrides runs_root.
+config_version: 1
+runs_root: runs
+python: .envs/sonic/bin/python           # interpreter for worker processes (Isaac Sim 5.1 / Isaac Lab 2.3.2 / SONIC)
+run_job: scripts/remote/clifford/run_job.sh   # one GPU per process; refuses busy GPUs; log ends with "[run_job] EXIT_CODE=<n>"
+log_dir: logs
+log_prefix: eval_                        # logs/eval_<exp>_<profile>_<job>.log
+gpus: [4, 5, 6, 7, 9]                    # the GPU host GPUs assigned to the eval sweeps (0, 8 = other_job; 2, 3 = motiongen; 1 = stream 2)
+spare_gpus: []                           # tried (in order) only when every gpu above is busy
+max_procs: 10                            # at most this many worker processes of ours at once (len(gpus) x jobs_per_gpu)
+jobs_per_gpu: 2                          # up to this many of OUR sweep jobs share one GPU (run_job.sh AH_GPU_SHARE); a GPU running
+                                         # any other process (also another project of the same unix user) is refused; 1 = idle GPUs only
+gpu_min_free_mib: 6000                   # run_job.sh AH_GPU_MIN_FREE_MIB: free GPU memory a packed job needs (reserved per starting job)
+runs_per_job: 12                         # runs executed sequentially by one worker process (one sim process reused)
+poll_s: 10.0
+busy_retry_s: 60.0                       # a GPU refused as busy is not retried before this many seconds
+per_run_timeout_s: 600.0                 # (proposed) wall clock per run inside the worker -> TIMEOUT (a result, not an exclusion)
+job_retries: 1                           # a worker process that dies is relaunched once (crash isolation)
+isolate: ""                              # "bwrap" (AH_ISOLATE) for Isaac RTX camera rendering, e.g. perception arms
+
+# Feature probes: an arm runs only when every module in its requires_features exists (importlib.util.find_spec, no import).
+features:
+  execute_skill: agentic_humanoids.orchestrator.execute_skill     # 060.2 (API-2)
+  regrounding: agentic_humanoids.orchestrator.regrounding         # 139
+  drift_warp: agentic_humanoids.orchestrator.drift_warp           # 152
+  perception: agentic_humanoids.perception.backends               # 070 / 154 pluggable backends
+  agent: agentic_humanoids.agent.pipeline                         # 075 replay agent
+  ik_reach: agentic_humanoids.orchestrator.ik_reach               # 147 (C5 lives in the orchestrator, stream 1)
+  rank: agentic_humanoids.motiongen.ranking                       # 131 candidate scores (lower is better)
+  motion_bank: agentic_humanoids.motiongen.cache                  # 135 motion cache / bank
+  sonic_tracker: agentic_humanoids.tracking.sonic_tracker         # 054
+  smpl_converter: agentic_humanoids.adapter.smpl_converter        # 148 (T2 also needs the backend to pass the SMPL track; eval.md request)
+  native29: agentic_humanoids.adapter.native29                    # 153 (adapter owns the native free-waist retarget)
+
+backends:
+  execute_skill:
+    entry: "agentic_humanoids.orchestrator.execute_skill:execute_skill"          # execute_skill(SkillRequest, runtime, run_dir=...) -> ExecutionResult
+    runtime_factory: "agentic_humanoids.eval.backends.orchestrator_adapter:make_orchestrator_runtime"  # -> OrchestratorRuntime.from_config(...) (one per worker)
+    runtime_close: close                                                         # optional method called at worker exit
+    adapter: orchestrator                 # per run: reset(sim seed), arm switches -> runtime.cfg copy, button at the TRUE target
+    reset_each_run: true                  # reset(sim seed, spawn of the generation seed) + settle, from the protocol's fixed_settings
+    hard_exit: false                      # true for RTX-camera (bwrap) jobs: os._exit after the job (the Isaac RTX kit does not exit)
+    place_button: self                    # self = eval places it at the true target (E4 noise); orchestrator = API-2 places it at the request target
+    candidate_cache: runs/M4_candidates   # generated-motion arms (candidate_set: precomputed; amendment 3: A, Ab, B, BS, D, H, ...):
+                                          # stored API-1 live K=8 sets per (cell, seed, skill), shared by all arms and experiments
+    runtime: {fake: false, perception_pose: false, target_perception: false, perception_backend: oracle}   # fake: true = orchestrator.fakes
+                                          # KinematicRuntime (CPU); perception_pose / target_perception: make_c3p_runtime (RTX, isolate: bwrap)
+    spawn_pose_world: {pos: [0.0, 0.0, 0.0], quat_wxyz: [1.0, 0.0, 0.0, 0.0]}   # robot_base of the cells = spawn pose (env origin, facing +x)
+  track_motion:
+    tracker: "agentic_humanoids.tracking.sonic_tracker:SonicTracker"
+    tracker_config: "agentic_humanoids.tracking.config:TrackerConfig"
+    max_s: 30.0
+    joint_groups:                       # R153 noise targets (MuJoCo/SDK joint order)
+      unused6: [19, 20, 21, 26, 27, 28]   # wrist roll/pitch/yaw, both sides (legacy id "unused6": the references DO move the wrists)
+      waist: [13, 14]                     # waist roll/pitch (zero-padded by the 27 -> 29 adapter)
+  stub:                                 # SYNTHETIC outcomes for CI / dry runs (eval.backends.stub); the numbers only exercise the code
+    ee_median_mm: {A: 330.0, Ab: 120.0, B: 28.0, BS: 22.0, C: 150.0, D: 45.0, E: 55.0, F: 90.0, G: 30.0, H: 32.0, I: 40.0, J: 30.0, K: 34.0, L: 42.0, M: 44.0}
+    mpjpe_l_mm: {T0: 21.6, T2: 40.0, R27: 21.6, R29: 21.4}
+    success_mid_mm: 35.0
+    success_scale_mm: 8.0
+    fall_rate: 0.02
+    sigma_gain: 1.0

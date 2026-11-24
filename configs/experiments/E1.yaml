@@ -1,0 +1,22 @@
+# E1 (issue 146): open-loop vs closed-loop re-grounding vs drift warp -- tests H1. Validated by eval.protocol.ExperimentCfg.
+config_version: 1
+id: E1
+issue: "146"
+hypothesis: H1
+title: "Open loop (A walk-up, Ab stand) vs closed-loop re-grounding (B = C3) vs re-grounding + arm servo (BS = C3+S2, API default) vs drift warp (C), C3p (D), no IK post-pass (I)"
+unit: cell
+backend: execute_skill
+arms_required: [A, Ab, B, BS]   # BS added by amendment 1 (user decision: C3+S2 is the API default)
+arms_optional: [C, D, I]        # run when their prerequisite is merged, else reported "not run: <missing>"
+cells: {smoke: smoke, full: reachable, m4: reachable_primary, m4h: smoke,   # amendment 2 profiles (grid v2) below
+        m4a3: reachable, m4a5: reachable, m4r3: reachable_right, m4r5: reachable_right, m4ha: smoke, m4hr: smoke_right}
+factors: {}
+metrics:
+  primary: ee_err_world_at_contact_mm
+  secondary: [success]
+  guard: [fell_int]
+  report: [ee_err_pelvis_at_contact_mm, drift_mm, tracking_err_mm, predicted_error_mm, max_travel_mm, mpjpe_l_mm, min_ee_target_dist_mm]   # amendment 1: API-2's error split (139 step 5)
+analysis:
+  pairs: [[A, B], [Ab, B], [B, BS], [A, BS], [Ab, BS], [B, C], [B, D], [B, I]]   # [baseline, treatment]; difference = treatment - baseline
+  verdict: H1
+expected_runs: {smoke: 80, full: 1400, m4: 504, m4h: 200, m4a3: 528, m4a5: 880, m4r3: 336, m4r5: 560, m4ha: 200, m4hr: 200}   # required arms only (optional arms add 20 / 350 each); amendment 1: + arm BS

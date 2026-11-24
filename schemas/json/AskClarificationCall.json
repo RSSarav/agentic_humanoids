@@ -1,0 +1,28 @@
+{
+  "additionalProperties": false,
+  "description": "Tool call: the instruction is ambiguous; ask a question (optionally listing candidate objects).\n\nExample:\n    >>> AskClarificationCall(question=\"Which button?\", candidate_object_ids=[\"button_1\", \"button_2\"]).tool_name\n    'ask_clarification'",
+  "properties": {
+    "candidate_object_ids": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Candidate Object Ids",
+      "type": "array"
+    },
+    "question": {
+      "minLength": 1,
+      "title": "Question",
+      "type": "string"
+    },
+    "tool_name": {
+      "default": "ask_clarification",
+      "title": "Tool Name",
+      "type": "string"
+    }
+  },
+  "required": [
+    "question"
+  ],
+  "title": "AskClarificationCall",
+  "type": "object"
+}

@@ -1,0 +1,12 @@
+# Arm config (issue 097). Validated by agentic_humanoids.eval.arms.ArmConfig. No grid or seeds here (those are in protocol_v1.yaml).
+config_version: 1
+arm_id: R29
+condition: null
+hypothesis: null
+kind: track
+description: "Native 29-DOF retarget with a free waist from the same SMPL result (153)."
+encoder: g1
+reference_set: native29
+motion_glob: "runs/R153_inputs/native29/{sample_id}.npz"
+requires: ["054", "153"]
+requires_features: [sonic_tracker, native29]

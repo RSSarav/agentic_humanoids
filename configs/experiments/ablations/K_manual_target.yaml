@@ -1,0 +1,19 @@
+# Arm config (issue 097). Validated by agentic_humanoids.eval.arms.ArmConfig. No grid or seeds here (those are in protocol_v1.yaml).
+config_version: 1
+arm_id: K
+condition: C3          # amendment 1: "B settings" named explicitly (API-2 default is now C3+S2)
+hypothesis: null
+kind: skill
+description: "Manual target: the cell's nominal coordinate typed in robot_base at scenario definition (the proposal's target_coordinate JSON), never read from the simulator; otherwise arm B."
+skill_id: press_button_stand
+variant: stand
+execution_mode: closed_loop
+pose_source: gt
+ik_postpass: "on"
+target_source: manual
+selector: s1
+num_candidates: 8
+motion_source: fresh          # newly generated DreamControl motion (amendment 3: API-1 live, never the bank)
+candidate_set: precomputed    # the stored API-1 K = 8 set of (cell, seed, skill), shared by every arm (eval.candidate_cache)
+requires: ["060.2", "139"]
+requires_features: [execute_skill, regrounding]

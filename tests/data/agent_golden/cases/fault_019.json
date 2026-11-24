@@ -1,0 +1,48 @@
+{
+ "case_id": "fault_019",
+ "category": "fault",
+ "description": "depends_on references a later step",
+ "registry_profile": "p0",
+ "scene_id": "btn_lr",
+ "instruction": "Press the left button and then the right button",
+ "expected": {
+  "tool": "plan_sequence",
+  "steps": [
+   {
+    "skill_id": "press_button",
+    "object_id": "button_1"
+   },
+   {
+    "skill_id": "press_button",
+    "object_id": "button_2"
+   }
+  ]
+ },
+ "replay_response": {
+  "tool_name": "plan_sequence",
+  "steps": [
+   {
+    "step_id": "s1",
+    "skill_id": "press_button",
+    "object_id": "button_1",
+    "depends_on": [
+     "s2"
+    ]
+   },
+   {
+    "step_id": "s2",
+    "skill_id": "press_button",
+    "object_id": "button_2",
+    "depends_on": []
+   }
+  ]
+ },
+ "pipeline_expect": {
+  "validate": "error:AGENT_INVALID_OUTPUT",
+  "agent_status": "ERROR",
+  "task_status": "ERROR",
+  "error_code": "AGENT_INVALID_OUTPUT",
+  "execute_calls": [],
+  "matches_expected": false
+ }
+}

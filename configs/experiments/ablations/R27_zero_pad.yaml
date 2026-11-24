@@ -1,0 +1,12 @@
+# Arm config (issue 097). Validated by agentic_humanoids.eval.arms.ArmConfig. No grid or seeds here (those are in protocol_v1.yaml).
+config_version: 1
+arm_id: R27
+condition: null
+hypothesis: null
+kind: track
+description: "Pipeline retarget: 27-DOF DreamControl + zeros at waist roll/pitch (MuJoCo idx 13,14)."
+encoder: g1
+reference_set: dc27_zero_pad
+motion_glob: "runs/R153_inputs/dc27/{sample_id}.npz"
+requires: ["054", "134"]
+requires_features: [sonic_tracker]

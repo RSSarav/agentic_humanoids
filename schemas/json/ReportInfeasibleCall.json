@@ -1,0 +1,21 @@
+{
+  "additionalProperties": false,
+  "description": "Tool call: no available skill/object can satisfy the instruction.\n\nExample:\n    >>> ReportInfeasibleCall(reason=\"no button in view\").tool_name\n    'report_infeasible'",
+  "properties": {
+    "reason": {
+      "minLength": 1,
+      "title": "Reason",
+      "type": "string"
+    },
+    "tool_name": {
+      "default": "report_infeasible",
+      "title": "Tool Name",
+      "type": "string"
+    }
+  },
+  "required": [
+    "reason"
+  ],
+  "title": "ReportInfeasibleCall",
+  "type": "object"
+}

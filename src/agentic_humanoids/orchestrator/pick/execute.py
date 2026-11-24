@@ -1,0 +1,639 @@
+"""API-2 for picks and place (issues 061, 062, 083): ``execute_pick_skill(SkillRequest, runtime) -> ExecutionResult``.
+
+Reached through ``orchestrator.execute_skill.execute_skill`` (registration: ``PICK_SKILLS`` are dispatched here) or
+called directly. In-process, synchronous, never raises. **Grasp = attachment abstraction** (SONIC's G1 has fixed Dex3
+fingers; sim 141 welds the object to the palm point inside the grasp window) - stated in ``provenance.extra``.
+
+``pick_side_table`` (061, profile ``table``) / ``pick_ground`` (062, profile ``ground``):
+
+1. resolve the object (``req.object_id`` or the graspable object nearest the target) and the planned centre (the request
+   position: privileged ``gt`` or perceived); support height from the scene (table / stand top);
+2. ``table``: walk-bank approach (issue 140 machinery) until the object sits in the stand-in-place pick band in front of
+   the robot (``approach``); ``ground``: the generated clip walks + crouches itself;
+3. generation hold, measure the simulator pelvis (re-grounding, 139), ``side_back`` grasp plan in that frame
+   (:mod:`.grasp`), API-1 pick clip for the grasp point (step 1 generation; ``motion_source.mode``, bank by default),
+   executed reference = generated reach blended to the pre-grasp pose + IK block (settle, descent, stroke, dwell, lift,
+   hold; :mod:`.reference`), kinematic clearance report;
+4. execute on SONIC with the pick servo (:mod:`.servo`), the grasp window and the 086 PickDetector in the loop;
+5. metrics + failure mode (generation / ik / approach / fall / tracking / drift / grasp_window / drop / lift_short),
+   run directory.
+
+``place`` (083, profile ``place``; engineering, not generated): needs a held object; IK carry of the hand so the held
+object hangs ``release_height_m`` above the container's inner centre, release (window closes), 087 BasketDetector.
+
+Status: SUCCEEDED = detector success; TASK_FAILED = executed without success; ABORTED = fall; ERROR = not executed
+(request / plan / generation failure, with the typed error).
+
+Example (CPU fake runtime; API-1 from the pick bank in-process):
+    >>> from agentic_humanoids.orchestrator.pick.config import load_pick_config
+    >>> from agentic_humanoids.orchestrator.pick.fakes import KinematicPickRuntime
+    >>> from agentic_humanoids.orchestrator.pick.scenes import task_scene
+    >>> from agentic_humanoids.schemas import SkillRequest
+    >>> pcfg = load_pick_config()
+    >>> rt = PickRuntime.from_config(KinematicPickRuntime(pcfg, task_scene(pcfg, "t062", position=[0.66, -0.15])), pcfg=pcfg, walk=False)
+    >>> _ = rt.sim.reset(0); o = rt.sim.objects()["ball_red"]
+    >>> req = SkillRequest(skill_id="pick_ground", object_id="ball_red", target={"position": list(o["pos"]), "frame": "world"})
+    >>> res = execute_pick_skill(req, rt)
+    >>> res.status.value, res.metrics["success"], res.provenance.extra["grasp_mode"]
+    ('SUCCEEDED', True, 'attach (attachment abstraction: fixed Dex3 fingers)')
+"""
+
+from __future__ import annotations
+
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable
+
+import numpy as np
+
+from agentic_humanoids.common.errors import AHError, ErrorInfo, from_exception, invalid_request, make_error, robot_fell, unknown_skill
+from agentic_humanoids.frames import Pose, quat_from_yaw, quat_yaw
+from agentic_humanoids.orchestrator.geometry import robot_base_pose
+from agentic_humanoids.orchestrator.pick import PICK_SKILLS
+from agentic_humanoids.orchestrator.pick.config import PickConfig, load_pick_config
+from agentic_humanoids.orchestrator.pick.grasp import clearance_report, plan_side_back
+from agentic_humanoids.orchestrator.pick.reference import build_pick_reference, place_reference
+from agentic_humanoids.orchestrator.pick.servo import PickServo
+from agentic_humanoids.orchestrator.reporting import RunWriter
+from agentic_humanoids.schemas import ExecutionResult, ExecutionStatus, Provenance, SkillRequest, Timings
+
+__all__ = ["PickRuntime", "execute_pick_skill", "pick_runtime_of", "GRASP_MODE", "classify_failure"]
+
+GRASP_MODE = "attach (attachment abstraction: fixed Dex3 fingers)"
+
+
+@dataclass
+class PickRuntime:
+    """What the pick executor needs.
+
+    Attributes:
+        sim: :class:`~.runtime.IsaacPickRuntime` or :class:`~.fakes.KinematicPickRuntime`. pcfg / ocfg: pick and
+        orchestrator configs. walk_bank: approach clips (None = no walking). api1: ``dict -> MotionResult`` (default:
+        in-process ``motiongen.api.generate_motion``). runs_dir: run directories. last_reference: last executed pick
+        reference (the held pose a ``place`` starts from).
+
+    Example:
+        >>> from agentic_humanoids.orchestrator.pick.fakes import KinematicPickRuntime
+        >>> from agentic_humanoids.orchestrator.pick.scenes import task_scene
+        >>> pcfg = load_pick_config()
+        >>> rt = PickRuntime.from_config(KinematicPickRuntime(pcfg, task_scene(pcfg, "t061")), pcfg=pcfg, walk=False)
+        >>> rt.walk_bank is None, rt.runs_dir is None
+        (True, True)
+    """
+
+    sim: Any
+    pcfg: PickConfig
+    ocfg: Any
+    walk_bank: Any = None
+    api1: Callable[[dict], Any] | None = None
+    runs_dir: Path | None = None
+    last_reference: Any = None
+    extra: dict[str, Any] = field(default_factory=dict)
+
+    @classmethod
+    def from_config(cls, sim: Any, *, pcfg: PickConfig | None = None, ocfg: Any = None, walk: bool = True, runs_dir=None,
+                    api1: Callable[[dict], Any] | None = None) -> PickRuntime:  # fmt: skip
+        """Configs from ``configs/``, the DreamControl walk bank (``banks.walk_approach``) when ``walk``.
+
+        Example:
+            >>> PickRuntime.from_config.__name__
+            'from_config'
+        """
+        from agentic_humanoids.orchestrator.config import load_orchestrator_config
+
+        ocfg = ocfg or load_orchestrator_config()
+        pcfg = pcfg or load_pick_config()
+        wb = None
+        if walk:
+            from agentic_humanoids.orchestrator.approach import WalkBank
+
+            wb = WalkBank(ocfg.path(ocfg.banks.walk_approach), cache=ocfg.path(ocfg.runs_dir) / "bank" / "walk_index.json")
+        return cls(sim=sim, pcfg=pcfg, ocfg=ocfg, walk_bank=wb, api1=api1, runs_dir=None if runs_dir is None else Path(runs_dir))
+
+
+def pick_runtime_of(runtime: Any) -> PickRuntime | None:
+    """The :class:`PickRuntime` of an API-2 runtime (itself, or ``OrchestratorRuntime.extra["pick"]``).
+
+    Example:
+        >>> pick_runtime_of(object()) is None
+        True
+    """
+    if isinstance(runtime, PickRuntime):
+        return runtime
+    ex = getattr(runtime, "extra", None)
+    return ex.get("pick") if isinstance(ex, dict) else None
+
+
+def _api1_default(pcfg: PickConfig) -> Callable[[dict], Any]:
+    sc = pcfg.motion_source
+    if sc.transport == "http":
+        from agentic_humanoids.motiongen.service.client import MotionGenClient
+
+        client = MotionGenClient(sc.url) if sc.url else MotionGenClient()
+        return lambda req: client.generate(req, timeout_s=sc.timeout_s)  # type: ignore[attr-defined]
+    from agentic_humanoids.motiongen.api import generate_motion
+
+    return lambda req: generate_motion(req)
+
+
+def _rel(p) -> str | None:
+    if p is None:
+        return None
+    try:
+        from agentic_humanoids.orchestrator.config import repo_root
+
+        return str(Path(p).resolve().relative_to(repo_root()))
+    except Exception:  # noqa: BLE001
+        return str(p)
+
+
+def _result(req: SkillRequest, status: ExecutionStatus, *, error: ErrorInfo | None = None, metrics: dict | None = None,
+            timings: dict | None = None, extra: dict | None = None, run_dir=None, motion_path=None, telemetry_path=None) -> ExecutionResult:  # fmt: skip
+    base = {k: None for k in ("success", "fell", "duration_s")}
+    base |= {k: v for k, v in (metrics or {}).items() if isinstance(v, (int, float, bool)) or v is None}
+    known = set(Timings.model_fields)
+    tt = {k: v for k, v in (timings or {}).items() if k in known}
+    if extra is not None and any(k not in known for k in (timings or {})):
+        extra["timings_extra_s"] = {k: round(float(v), 3) for k, v in (timings or {}).items() if k not in known}
+    return ExecutionResult(request_id=req.request_id, skill_id=req.skill_id, status=status, metrics=base, error=error,
+                           timings=Timings(**tt), run_dir=_rel(run_dir), motion_path=_rel(motion_path),
+                           telemetry_path=_rel(telemetry_path), provenance=Provenance(skill_id=req.skill_id, seed=req.seed, extra=extra or {}))  # fmt: skip
+
+
+def execute_pick_skill(req: SkillRequest, runtime: Any, *, closed_loop: bool | None = None, run_dir=None,
+                       condition: str | None = None) -> ExecutionResult:  # fmt: skip
+    """Execute ``pick_side_table`` / ``pick_ground`` / ``place`` (see module docstring). Never raises.
+
+    ``closed_loop=False`` plans once from the request pose (no approach re-measurement, no servo); ``condition`` is
+    recorded only (the pick conditions are: closed loop = re-grounding + pick servo, the default).
+
+    Example:
+        >>> r = execute_pick_skill(SkillRequest(skill_id="pick_side_table", target={"position": [1, 0, 1]}), object())
+        >>> r.status.value, r.error.code.value
+        ('ERROR', 'INVALID_REQUEST')
+    """
+    t0 = time.time()
+    extra: dict[str, Any] = {"grasp_mode": GRASP_MODE, "api": "API-2 (orchestrator.pick)"}
+    rd: Path | None = None
+    writer: RunWriter | None = None
+    timings: dict[str, float] = {}
+    try:
+        rt = pick_runtime_of(runtime)
+        if rt is None:
+            return _result(req, ExecutionStatus.ERROR, extra=extra, timings={"total_s": time.time() - t0},
+                           error=invalid_request("no pick runtime (OrchestratorRuntime.extra['pick'] = PickRuntime)", stage="request",
+                                                 detail={"reason": "no_pick_runtime"}))  # fmt: skip
+        prof = rt.pcfg.skills.get(req.skill_id)
+        if prof is None or req.skill_id not in PICK_SKILLS:
+            return _result(req, ExecutionStatus.ERROR, extra=extra, error=unknown_skill(f"not a pick skill: {req.skill_id!r}", stage="request"))
+        rd = Path(run_dir) if run_dir is not None else (rt.runs_dir / req.request_id if rt.runs_dir is not None else None)
+        if rd is not None:
+            writer = RunWriter(rd)
+        closed = req.closed_loop if closed_loop is None else bool(closed_loop)
+        extra |= {"profile": prof, "closed_loop": closed, "condition": condition or ("closed (re-ground + pick servo)" if closed else "open loop"),
+                  "motion_source": f"API-1 {rt.pcfg.motion_source.transport}/{rt.pcfg.motion_source.mode} (step-1 pick generation)",
+                  "grasp_style": rt.pcfg.grasp.style}  # fmt: skip
+        if prof == "place":
+            res = _run_place(req, rt, extra, timings, writer)
+        else:
+            res = _run_pick(req, rt, prof, closed, extra, timings, writer)
+    except AHError as e:
+        res = _result(req, ExecutionStatus.ERROR, error=e.info, extra=extra, timings=timings)
+    except Exception as e:  # noqa: BLE001 - API boundary
+        res = _result(req, ExecutionStatus.ERROR, error=from_exception(e, stage="orchestrator.pick"), extra=extra, timings=timings)
+    res.timings.total_s = time.time() - t0
+    if writer is not None:
+        try:
+            res.run_dir = _rel(rd)
+            writer.write_json("result.json", res)
+            writer.close(seeds={"request": req.seed}, extra={"api": "API-2", "skill_id": req.skill_id, "grasp_mode": GRASP_MODE})
+        except Exception:  # noqa: BLE001
+            pass
+    return res
+
+
+# ---------------------------------------------------------------------------------------------------------------- pick
+def _target_object(req: SkillRequest, sim: Any) -> tuple[str, dict, np.ndarray]:
+    objs = sim.objects()
+    if req.target is None:
+        raise AHError(invalid_request("pick skills need a target", stage="request", detail={"reason": "missing_target"}))
+    p = np.asarray(req.target.to_world(), dtype=np.float64) if req.target.frame == "world" else None
+    if p is None:
+        fpw = req.target.frame_pose_world.to_pose()
+        p = fpw.apply(np.asarray(req.target.position, dtype=np.float64))
+    oid = req.object_id if req.object_id in objs else None
+    if oid is None:
+        d = {k: float(np.linalg.norm(np.asarray(v["pos"]) - p)) for k, v in objs.items()}
+        if not d or min(d.values()) > 0.15:
+            raise AHError(invalid_request("no graspable object at the target", stage="request", detail={"reason": "no_object_at_target"}))
+        oid = min(d, key=d.get)
+    return oid, objs[oid], p
+
+
+def _approach(rt: PickRuntime, center: np.ndarray, extra: dict, writer: RunWriter | None) -> tuple[bool, SegmentLike | None]:
+    """Walk until the object is in the stand pick band; returns (in_reach, aborted_segment)."""
+    from agentic_humanoids.orchestrator.approach import plan_approach, standoff_state
+
+    ac, sim = rt.pcfg.approach, rt.sim
+    log: list[dict[str, Any]] = []
+    gain, prev, seg_fail = 1.0, None, None
+    for it in range(ac.max_iterations):
+        p_now = sim.pelvis_pose()
+        if prev is not None:
+            moved = float(np.linalg.norm((robot_base_pose(prev[0]).inverse() @ robot_base_pose(p_now)).pos[:2]))
+            gain = moved / max(prev[1], 1e-6)
+            log[-1]["moved_m"] = round(moved, 4)
+        yaw = float(quat_yaw(p_now.quat))
+        y_rb = float(robot_base_pose(p_now).inverse().apply(center)[1])
+        oc = rt.ocfg.model_copy(update={"approach": rt.ocfg.approach.model_copy(update={
+            "standoff_xy": [ac.standoff_x_m, y_rb], "reach_box_x": list(ac.reach_box_x), "reach_box_y": list(ac.reach_box_y),
+            "max_iterations": ac.max_iterations, "min_walk_m": ac.min_walk_m, "max_match_cost_m": ac.max_match_cost_m})})  # fmt: skip
+        st = standoff_state(p_now, center, yaw, oc)
+        m, info = plan_approach(rt.walk_bank, st, oc, gain=gain, iteration=it)
+        log.append({"iteration": it, **st.to_dict(), **info})
+        if m is None:
+            break
+        prev = (p_now, float(np.linalg.norm(info.get("commanded_xy", [0.0, 0.0]))))
+        seg = sim.execute(m, name=f"approach{it}", align=True)
+        log[-1]["segment"] = seg.to_dict()
+        if writer is not None:
+            writer.write_motion(f"motion_approach{it}.npz", m)
+        if not seg.terminated:
+            seg = sim.hold(ac.settle_s, name=f"settle{it}")
+        if seg.terminated:
+            seg_fail = seg
+            break
+    p_end = sim.pelvis_pose()
+    b = robot_base_pose(p_end).inverse().apply(center)
+    in_reach = bool(ac.reach_box_x[0] <= b[0] <= ac.reach_box_x[1] and ac.reach_box_y[0] <= b[1] <= ac.reach_box_y[1])
+    log.append({"iteration": "final", "object_rb": np.round(b, 4).tolist(), "in_reach": in_reach})
+    extra["approach"] = log
+    extra["approach_walks"] = sum(1 for a in log if a.get("walk"))
+    if writer is not None:
+        writer.write_json("approach.json", log)
+    return in_reach, seg_fail
+
+
+SegmentLike = Any
+
+
+def _run_pick(req: SkillRequest, rt: PickRuntime, prof: str, closed: bool, extra: dict, timings: dict,
+              writer: RunWriter | None) -> ExecutionResult:  # fmt: skip
+    sim, pc = rt.sim, rt.pcfg
+    t_exec = 0.0
+    oid, obj, center = _target_object(req, sim)
+    obj_true = dict(obj)
+    obj_plan = dict(obj) | {"pos": tuple(float(x) for x in center)}
+    if req.options.get("target_source") == "sim":
+        obj_plan = dict(obj)
+        center = np.asarray(obj["pos"], dtype=np.float64)
+    support = float(req.options.get("support_top_z", (sim.spec.extras or {}).get("support_top_z", 0.0)))
+    extra |= {"object_id": oid, "object_class": obj.get("class_name"), "planned_center_w": np.round(center, 4).tolist(),
+              "true_center_w": np.round(np.asarray(obj_true["pos"]), 4).tolist(),
+              "target_error_mm": round(1000 * float(np.linalg.norm(center - np.asarray(obj_true["pos"]))), 2), "support_top_z": support}  # fmt: skip
+    metrics: dict[str, Any] = {"success": False, "fell": False, "executed": False}
+
+    def fail_plan(err: ErrorInfo, mode: str) -> ExecutionResult:
+        extra["failure_mode"] = mode
+        metrics["failure_" + mode] = True
+        return _result(req, ExecutionStatus.ERROR, error=err, metrics=metrics, extra=extra, timings=timings | {"execution_s": t_exec})
+
+    def aborted(seg) -> ExecutionResult:
+        extra["failure_mode"] = "fall"
+        extra["guard"] = seg.info.get("guard")
+        metrics |= {"fell": True, "executed": True}
+        tel = sim.save_telemetry(str(writer.dir / "telemetry.npz")) if writer is not None else None
+        return _result(req, ExecutionStatus.ABORTED, error=robot_fell("robot fell during the pick", stage="execute", detail=seg.info.get("guard") or {}),
+                       metrics=metrics, extra=extra, timings=timings | {"execution_s": t_exec}, telemetry_path=tel)  # fmt: skip
+
+    # ---- approach (table) ------------------------------------------------------------------------------------------
+    t1 = time.time()
+    if prof == "table" and pc.approach.enabled and rt.walk_bank is not None and closed:
+        in_reach, seg_fail = _approach(rt, center, extra, writer)
+        if seg_fail is not None:
+            t_exec += time.time() - t1
+            return aborted(seg_fail)
+        extra["approach_in_reach"] = in_reach
+    hold = sim.hold(pc.execution.generation_hold_s, name="generation_hold")
+    t_exec += time.time() - t1
+    if hold.terminated:
+        return aborted(hold)
+    # ---- re-ground + plan ------------------------------------------------------------------------------------------
+    stance = robot_base_pose(sim.pelvis_pose())
+    gcp = pc.grasp.for_profile(prof)
+    edge_x = (sim.spec.extras or {}).get("front_edge_x")
+    keepout = None
+    if prof == "table" and edge_x is not None:  # table front face: x = front_edge_x, normal +x (into the table; scene convention)
+        keepout = {"edge_w": [float(edge_x), 0.0, 0.0], "approach": [1.0, 0.0, 0.0], "top_z": support,
+                   "margin_x": pc.reference.keepout_margin_x_m, "margin_z": pc.reference.keepout_margin_z_m}  # fmt: skip
+    plan = plan_side_back(obj_plan, stance, support, pc, gc=gcp, front_edge_w=None if keepout is None else keepout["edge_w"],
+                          approach_w=None if keepout is None else keepout["approach"])  # fmt: skip
+    extra["grasp_plan"] = plan.to_dict()
+    extra["stance_w"] = {"pos": np.round(stance.pos, 4).tolist(), "yaw": round(float(quat_yaw(stance.quat)), 4)}
+    t1 = time.time()
+    api1 = rt.api1 or _api1_default(pc)
+    grasp_rb = stance.inverse().apply(plan.hi_w if gcp.api1_target == "hi" else plan.grasp_w)
+    mreq = {"skill_id": req.skill_id, "target": {"position": np.round(grasp_rb, 5).tolist(), "frame": "robot_base",
+            "frame_pose_world": {"pos": stance.pos.tolist(), "quat_wxyz": stance.quat.tolist()}},
+            "end_effector": f"{plan.side}_rubber_hand", "seed": req.seed, "num_candidates": pc.motion_source.num_candidates,
+            "options": {"mode": pc.motion_source.mode} | ({"variant": pc.motion_source.variant} if prof == "table" else {})}  # fmt: skip
+    mres = api1(mreq)
+    if (mres.state.value != "SUCCEEDED" and mres.error is not None and mres.error.code.value == "TARGET_UNREACHABLE"
+            and pc.motion_source.retreat_m > 0):  # API-1's 037 gate is for its own grasp point: the clip is only the reach
+        back = stance.inverse().apply(plan.grasp_w - pc.motion_source.retreat_m * plan.approach_w)  # source; the block IK decides
+        m2 = api1(mreq | {"target": mreq["target"] | {"position": np.round(back, 5).tolist()}})
+        extra["api1_retreat"] = {"first_error": (mres.error.detail or {}).get("reason"), "retreat_m": pc.motion_source.retreat_m,
+                                 "state": m2.state.value}  # fmt: skip
+        if m2.state.value == "SUCCEEDED" and m2.motion_path:
+            mreq, mres = mreq | {"target": mreq["target"] | {"position": np.round(back, 5).tolist()}}, m2
+    tgt0 = np.asarray(mreq["target"]["position"], dtype=np.float64)
+    for _ in range(pc.motion_source.start_offset_iters if prof == "ground" else 0):
+        # walking clips start offset from the request frame; the tracker aligns frame 0 on the robot, so ask again for the
+        # target shifted by that offset (the clip's hand then lands on the object after the alignment)
+        if mres.state.value != "SUCCEEDED" or not mres.motion_path:
+            break
+        d = _clip_start_offset(mres.motion_path, stance)
+        new = tgt0 + np.array([d[0], d[1], 0.0])  # not cumulative: the offset of the clip just returned
+        if np.linalg.norm(new - np.asarray(mreq["target"]["position"], dtype=np.float64)) < 0.02:
+            break
+        m2 = api1(mreq | {"target": mreq["target"] | {"position": np.round(new, 5).tolist()}})
+        if m2.state.value != "SUCCEEDED" or not m2.motion_path:
+            break  # keep the first clip (its offset is absorbed by the block IK, or reported as an IK failure)
+        mreq, mres = mreq | {"target": mreq["target"] | {"position": np.round(new, 5).tolist()}}, m2
+    timings["generation_s"] = time.time() - t1
+    extra["api1"] = {"state": mres.state.value, "source": (mres.provenance.extra or {}).get("source"), "motion_path": mres.motion_path,
+                     "profile": (mres.provenance.extra or {}).get("profile"), "variant": (mres.provenance.extra or {}).get("variant"),
+                     "bank_distance_m": (mres.provenance.extra or {}).get("bank_distance_m"), "target_rb": np.round(grasp_rb, 4).tolist(),
+                     "target_waypoint": gcp.api1_target,
+                     "generation_s": round(timings["generation_s"], 3)}  # fmt: skip
+    if mres.state.value != "SUCCEEDED" or not mres.motion_path:
+        err = mres.error or make_error("GENERATION_FAILED", "API-1 returned no motion", stage="generate")
+        mode = "out_of_workspace" if err.code.value == "TARGET_UNREACHABLE" else "generation"
+        extra["api1"]["error"] = {"code": err.code.value, "detail": err.detail}
+        return fail_plan(err, mode)
+    from agentic_humanoids.orchestrator.config import repo_root
+    from agentic_humanoids.schemas import load_npz
+
+    mp = Path(mres.motion_path)
+    clip = load_npz(mp if mp.is_absolute() else repo_root() / mp)
+    from agentic_humanoids.orchestrator.motion_ops import reanchor
+
+    c0 = robot_base_pose(Pose(np.asarray(clip.root_pos[0], dtype=float), np.asarray(clip.root_quat[0], dtype=float)))
+    extra["api1"]["clip_start_offset_m"] = round(float(np.linalg.norm((stance.inverse() @ c0).pos[:2])), 4)
+    clip = reanchor(clip, sim.pelvis_pose())  # the tracker aligns frame 0 on the robot: plan where it will actually run
+    t1 = time.time()
+    try:
+        ref, binfo = build_pick_reference(clip, plan, pc, keepout=keepout)
+    except AHError as e:
+        timings["plan_s"] = time.time() - t1
+        return fail_plan(e.info, "ik")
+    timings["plan_s"] = time.time() - t1
+    extra["pick_block"] = {k: v for k, v in binfo.items() if k not in ("rot_target_pelvis",)}
+    table = None
+    if prof == "table":
+        t = pc.scenes.table
+        table = {"center_xy": t["center_xy"], "top_size": t["top_size"], "height_m": t["height_m"], "top_thickness_m": t["top_thickness_m"]}
+    clr = clearance_report(ref, plan.side, table=table, obj=obj_true, window_frame=binfo["window_open_frame"],
+                           start_frame=binfo["ramp_start"], decimate=pc.clearance.decimate)  # fmt: skip
+    extra["clearance"] = clr
+    metrics["plan_table_penetration_mm"] = round(1000 * clr["table_penetration_m"], 1)
+    metrics["plan_object_contact_frames"] = clr["object_contact_frames"]
+    if pc.clearance.gate and clr["table_penetration_m"] > pc.clearance.table_tol_m:
+        return fail_plan(make_error("TARGET_UNREACHABLE", "planned hand path penetrates the table", stage="plan",
+                                    detail={"reason": "plan_collision", **clr}), "ik")  # fmt: skip
+    if writer is not None:
+        writer.write_motion("motion_clip.npz", clip)
+        writer.write_motion("motion_pick.npz", ref)
+        writer.write_json("plan.json", {"grasp_plan": plan.to_dict(), "pick_block": binfo, "clearance": clr, "api1": extra["api1"]})
+    # ---- execute -----------------------------------------------------------------------------------------------
+    sim.set_grasp_side(plan.side)
+    sim.start_pick_detector(oid, support)
+    n0 = len(sim.recorder)
+    servo = PickServo(pc, ref, plan, n_lead=int(round(rt.ocfg.execution.lead_in_s * 50)),
+                      swap_lead=int(round(pc.servo.swap_lead_s * 50))) if closed and pc.servo.enabled else None  # fmt: skip
+    t1 = time.time()
+    seg = sim.execute(ref, name="pick", align=True, on_step=servo, max_s=pc.execution.max_segment_s)
+    if not seg.terminated and pc.execution.hold_after_s > 0:
+        h = sim.hold(pc.execution.hold_after_s, name="pick_hold")
+        seg.terminated = h.terminated
+    t_exec += time.time() - t1
+    rt.last_reference = servo.full if servo is not None else ref
+    extra["servo"] = None if servo is None else servo.log
+    metrics["servo_updates"] = 0 if servo is None else sum(1 for e in servo.log if e.get("swapped"))
+    if seg.terminated:
+        metrics.update(_diagnostics(sim, n0, oid, plan, seg, rt.last_reference))
+        return aborted(seg)
+    pr = sim.pick_result()
+    diag = _diagnostics(sim, n0, oid, plan, seg, rt.last_reference)
+    metrics |= {"executed": True, "success": bool(pr.get("success", False)), "max_lift_m": pr.get("max_lift_m"),
+                "hold_time_s": pr.get("hold_time_s"), "attached": bool(pr.get("attached", False)), "dropped": bool(pr.get("dropped", False)),
+                "duration_s": round(seg.steps * sim.step_s, 3)} | diag  # fmt: skip
+    extra["pick_detector"] = pr
+    extra["grasp_events"] = [e for e in sim.events]
+    mode = classify_failure(metrics, pc)
+    extra["failure_mode"] = mode
+    tel = sim.save_telemetry(str(writer.dir / "telemetry.npz")) if writer is not None else None
+    timings["execution_s"] = t_exec
+    st = ExecutionStatus.SUCCEEDED if metrics["success"] else ExecutionStatus.TASK_FAILED
+    return _result(req, st, metrics=metrics, extra=extra, timings=timings, motion_path=(writer.dir / "motion_pick.npz") if writer else None,
+                   telemetry_path=tel)  # fmt: skip
+
+
+def _clip_start_offset(motion_path: str, stance: Pose) -> np.ndarray:
+    """(dx, dy) of a clip's frame-0 robot_base in the request (stance) robot_base frame."""
+    from agentic_humanoids.orchestrator.config import repo_root
+    from agentic_humanoids.schemas import load_npz
+
+    mp = Path(motion_path)
+    m = load_npz(mp if mp.is_absolute() else repo_root() / mp)
+    c0 = robot_base_pose(Pose(np.asarray(m.root_pos[0], dtype=float), np.asarray(m.root_quat[0], dtype=float)))
+    return (stance.inverse() @ c0).pos
+
+
+def _diagnostics(sim: Any, n0: int, oid: str, plan: Any, seg: Any, ref: Any) -> dict[str, Any]:
+    """Per-run numbers from the recorder rows of the pick segment (palm vs object, attach, displacement, drift = pelvis
+    at contact vs the reference's planned pelvis, tracking = palm from measured vs reference joints, pelvis frame)."""
+    from agentic_humanoids.sim.grasp import GraspConfig, surface_distance
+
+    a = sim.recorder.arrays()
+    if not a:
+        return {}
+    sl = slice(n0, len(a["step"]))
+    steps = a["step"][sl]
+    ids = list(sim.objects())
+    j = ids.index(oid)
+    side_i = 0 if plan.side == "left" else 1
+    palm = a["palm"][sl][:, side_i]
+    obj_p, obj_q = a["obj_pos"][sl][:, j], a["obj_quat"][sl][:, j]
+    win = a["window"][sl].astype(bool)
+    att = a["attached"][sl]
+    o = sim.objects()[oid]
+    att_i = np.where(att == j)[0]
+    other = np.where((att >= 0) & (att != j))[0]
+    first_att = int(att_i[0]) if len(att_i) else None
+    stop = first_att if first_att is not None else len(steps)
+    dists = [surface_distance(palm[i], o["shape"], o["size"], Pose(obj_p[i], obj_q[i])) for i in range(len(steps)) if win[i] and i <= stop]
+    eps = GraspConfig.from_yaml().epsilon_m
+    k_c = None if seg.contact_step is None else int(np.clip(seg.contact_step - steps[0], 0, len(steps) - 1))
+    out: dict[str, Any] = {
+        "attach_step": None if first_att is None else int(steps[first_att]),
+        "attached_other_object": bool(len(other)),
+        "window_opened": bool(win.any()),
+        "palm_obj_min_mm": None if not dists else round(1000 * float(min(dists)), 1),
+        "palm_within_eps": bool(dists and min(dists) <= eps),
+        "obj_moved_before_attach_mm": round(1000 * float(np.linalg.norm(obj_p[max(0, stop - 1)][:2] - obj_p[0][:2])), 1),
+        "obj_tilt_before_attach_deg": round(float(np.degrees(np.max(_tilt(obj_q[: max(1, stop)])))), 1),
+    }
+    if k_c is not None:
+        rp, rq = a["root_pos"][sl][k_c], a["root_quat"][sl][k_c]
+        out["palm_err_at_contact_mm"] = round(1000 * float(np.linalg.norm(palm[k_c] - plan.grasp_w)), 1)
+        if ref is not None and ref.contact_frame is not None:
+            out["drift_mm"] = round(1000 * float(np.linalg.norm(np.asarray(rp)[:2] - np.asarray(ref.root_pos[ref.contact_frame], dtype=float)[:2])), 1)
+        from agentic_humanoids.orchestrator.pick.reference import palm_pelvis
+
+        if "q_ref" in a and len(a["q_ref"]) == len(a["step"]):
+            qr = a["q_ref"][sl][k_c]
+            out["tracking_err_mm"] = round(1000 * float(np.linalg.norm(palm_pelvis(plan.side, a["q"][sl][k_c]) - palm_pelvis(plan.side, qr))), 1)
+    return out
+
+
+def _tilt(quats: np.ndarray) -> np.ndarray:
+    q = np.asarray(quats, dtype=np.float64).reshape(-1, 4)
+    w, x, y, z = q.T
+    zz = 1 - 2 * (x * x + y * y)  # z-axis z component of the rotated frame
+    return np.arccos(np.clip(zz, -1, 1))
+
+
+def classify_failure(m: dict, pcfg: PickConfig | None = None) -> str | None:
+    """Failure mode of an executed pick (None = success): ``fall`` / ``grasp_window`` (object pushed or attach refused) /
+    ``tracking`` / ``drift`` (palm never within the attach distance; larger error term) / ``drop`` / ``lift_short``.
+
+    Example:
+        >>> classify_failure({"success": True}), classify_failure({"success": False, "attached": True, "dropped": True})
+        (None, 'drop')
+        >>> classify_failure({"success": False, "attached": False, "palm_within_eps": False, "tracking_err_mm": 60, "drift_mm": 20})
+        'tracking'
+    """
+    if m.get("success"):
+        return None
+    if m.get("fell"):
+        return "fall"
+    if m.get("attached"):
+        return "drop" if m.get("dropped") else "lift_short"
+    if m.get("obj_moved_before_attach_mm", 0) and m.get("obj_moved_before_attach_mm", 0) > 30 or m.get("obj_tilt_before_attach_deg", 0) > 30:
+        return "grasp_window"
+    if m.get("palm_within_eps") or m.get("attached_other_object"):
+        return "grasp_window"
+    tr, dr = m.get("tracking_err_mm"), m.get("drift_mm")
+    if tr is None and dr is None:
+        return "tracking"
+    return "drift" if (dr or 0) > (tr or 0) else "tracking"
+
+
+# ---------------------------------------------------------------------------------------------------------------- place
+def _run_place(req: SkillRequest, rt: PickRuntime, extra: dict, timings: dict, writer: RunWriter | None) -> ExecutionResult:
+    from agentic_humanoids.motiongen.ik.arm_chain import ArmChain
+    from agentic_humanoids.orchestrator.pick.grasp import hand_axes_world, palm_offset
+
+    sim, pc = rt.sim, rt.pcfg
+    held = sim.attached()
+    metrics: dict[str, Any] = {"success": False, "fell": False, "executed": False}
+    if held is None:
+        extra["failure_mode"] = "not_holding"
+        return _result(req, ExecutionStatus.ERROR, metrics=metrics, extra=extra,
+                       error=invalid_request("place needs a held object (precondition holding(*))", stage="request",
+                                             detail={"reason": "not_holding"}))  # fmt: skip
+    aabb = (sim.spec.extras or {}).get("basket_inner_aabb")
+    if aabb is None:
+        if req.target is None:
+            return _result(req, ExecutionStatus.ERROR, metrics=metrics, extra=extra, error=invalid_request("place needs a container", stage="request"))
+        c = np.asarray(req.target.to_world() if req.target.frame == "world" else req.target.frame_pose_world.to_pose().apply(req.target.position))
+        aabb = [[c[0] - 0.1, c[1] - 0.1, 0.0], [c[0] + 0.1, c[1] + 0.1, float(c[2])]]
+    lo, hi = np.asarray(aabb[0], dtype=np.float64), np.asarray(aabb[1], dtype=np.float64)
+    o = sim.objects()[held]
+    r = float(o["size"][0]) if o["shape"] == "sphere" else 0.05
+    ball_tgt = np.array([(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, hi[2] + r + pc.place.release_height_m])
+    extra |= {"held_object": held, "container_inner_aabb": [lo.round(4).tolist(), hi.round(4).tolist()], "object_target_w": ball_tgt.round(4).tolist()}
+    hold = sim.hold(pc.execution.generation_hold_s, name="place_plan_hold")
+    if hold.terminated:
+        extra["failure_mode"] = "fall"
+        return _result(req, ExecutionStatus.ABORTED, metrics=metrics | {"fell": True}, extra=extra, error=robot_fell("fell before place", stage="execute"))
+    t1 = time.time()
+    pel = sim.pelvis_pose()
+    side = sim.side
+    last = rt.last_reference
+    q_from = np.asarray(last.q[-1], dtype=np.float64) if last is not None else np.asarray(sim.robot_state()["q"], dtype=np.float64)
+    rel = sim.attach_rel()
+    stance = robot_base_pose(pel)
+    yaw = float(quat_yaw(stance.quat))
+    approach = np.array([np.cos(yaw), np.sin(yaw), 0.0])
+    root_pos, root_quat = pel.pos.copy(), pel.quat.copy()
+    if last is not None:  # keep the reference's upright pelvis (roll/pitch) at the measured xy/yaw
+        root_pos[2] = float(last.root_pos[-1][2])
+        root_quat = quat_from_yaw(float(quat_yaw(pel.quat)))
+    body = Pose(root_pos, root_quat)
+    relp = rel.pos if rel is not None else np.zeros(3)
+    ball_now = np.asarray(sim.objects()[held]["pos"], dtype=np.float64)
+    m_in = r + pc.place.opening_margin_m
+    near = np.array([np.clip(ball_now[0], lo[0] + m_in, hi[0] - m_in), np.clip(ball_now[1], lo[1] + m_in, hi[1] - m_in)])
+    candidates = []  # release points over the opening: centre first, then the reachable side, at decreasing heights
+    for xy in ((ball_tgt[0], ball_tgt[1]), tuple(0.5 * (near + ball_tgt[:2])), tuple(near)):
+        for hgt in pc.place.release_heights_m:
+            candidates.append(np.array([xy[0], xy[1], hi[2] + r + hgt]))
+    ref = pinfo = None
+    tried: list[dict] = []
+    for cand in candidates:
+        palm_tgt = cand - hand_axes_world(approach) @ relp
+        try:
+            for _ in range(2):  # palm target from the hand rotation the IK actually reaches
+                ref, pinfo = place_reference(q_from, root_pos, root_quat, 20.0, side, palm_tgt, approach, pc)
+                _, wr = ArmChain(side, tuple(palm_offset(side))).tip_pos_rot(np.asarray(ref.q[-1], dtype=np.float64)[None])
+                palm_tgt = cand - (_rotm(body) @ wr[0]) @ relp
+            ref, pinfo = place_reference(q_from, root_pos, root_quat, 20.0, side, palm_tgt, approach, pc)
+            ball_tgt = cand
+            break
+        except AHError as e:
+            tried.append({"object_target_w": np.round(cand, 3).tolist(), "error": (e.info.detail or {}).get("reason")})
+            ref = None
+    extra["place_tried"] = tried
+    extra["object_target_w"] = ball_tgt.round(4).tolist()
+    if ref is None:
+        timings["plan_s"] = time.time() - t1
+        extra["failure_mode"] = "ik"
+        return _result(req, ExecutionStatus.ERROR, metrics=metrics, extra=extra, timings=timings,
+                       error=make_error("TARGET_UNREACHABLE", "no hand pose over the container opening", stage="plan",
+                                        detail={"reason": "ik_place", "tried": len(tried)}))  # fmt: skip
+    timings["plan_s"] = time.time() - t1
+    extra["place_plan"] = {k: v for k, v in pinfo.items() if k != "ik"} | {"palm_target_w": np.round(palm_tgt, 4).tolist()}
+    if writer is not None:
+        writer.write_motion("motion_place.npz", ref)
+        writer.write_json("plan.json", extra["place_plan"])
+    sim.start_basket_detector([lo.tolist(), hi.tolist()], held, r)
+    t1 = time.time()
+    seg = sim.execute(ref, name="place", align=True, max_s=pc.execution.max_segment_s, extra_hold_s=0.5)
+    timings["execution_s"] = time.time() - t1
+    tel = sim.save_telemetry(str(writer.dir / "telemetry.npz")) if writer is not None else None
+    if seg.terminated:
+        extra["failure_mode"] = "fall"
+        return _result(req, ExecutionStatus.ABORTED, metrics=metrics | {"fell": True, "executed": True}, extra=extra, timings=timings,
+                       error=robot_fell("robot fell during place", stage="execute"), telemetry_path=tel)  # fmt: skip
+    br = sim.basket_result()
+    extra["basket_detector"] = br
+    a = sim.recorder.arrays()
+    ids = list(sim.objects())
+    final = a["obj_pos"][-1][ids.index(held)] if a else None
+    metrics |= {"executed": True, "success": bool(br.get("success", False)), "released": bool(br.get("released", False)),
+                "final_obj_in_aabb": None if final is None else bool(np.all(final[:2] >= lo[:2]) and np.all(final[:2] <= hi[:2])),
+                "place_xy_err_mm": None if final is None else round(1000 * float(np.linalg.norm(final[:2] - ball_tgt[:2])), 1),
+                "duration_s": round(seg.steps * sim.step_s, 3)}  # fmt: skip
+    extra["failure_mode"] = None if metrics["success"] else ("drop" if metrics["released"] else "grasp_window")
+    st = ExecutionStatus.SUCCEEDED if metrics["success"] else ExecutionStatus.TASK_FAILED
+    return _result(req, st, metrics=metrics, extra=extra, timings=timings, telemetry_path=tel)
+
+
+def _rotm(p: Pose) -> np.ndarray:
+    from agentic_humanoids.frames import quat_to_mat
+
+    return quat_to_mat(p.quat)
+

@@ -1,0 +1,6 @@
+# Provisional hint -> hand map for pick_side_table (walk-up side grasp): constant offset fitted on the 67 shipped
+# Pick_sim2 clips (hint = first wrist hint of Pick_sim/results.npy, hand = right_rubber_hand at grab_idx after the
+# +0.035 sole fix): hand = hint + (0.074, 0.012, -0.172) m (robot_base axes), residual rms 4.4 cm.
+# Upstream hints all sit at hml up = 1.1, so no height slope can be fitted; unit slope assumed. The arm IK post-pass
+# (130) removes the residual. Fit: /tmp scratch script recorded in internal/results/phase1_M2A_pick_completed.md.
+{"A": [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], "b": [0.074, 0.012, -0.172]}

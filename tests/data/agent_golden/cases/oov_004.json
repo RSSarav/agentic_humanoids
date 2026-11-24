@@ -1,0 +1,25 @@
+{
+ "case_id": "oov_004",
+ "category": "oov",
+ "description": "",
+ "registry_profile": "all_skills",
+ "scene_id": "table_mugs",
+ "instruction": "Pour water into the mug",
+ "expected": {
+  "tool": "report_infeasible",
+  "reason_code": "no_matching_skill"
+ },
+ "replay_response": {
+  "tool_name": "report_infeasible",
+  "reason": "No catalogue skill/object satisfies: Pour water into the mug",
+  "reason_code": "no_matching_skill",
+  "nearest_skill_id": null
+ },
+ "pipeline_expect": {
+  "validate": "n/a",
+  "agent_status": "INFEASIBLE",
+  "task_status": "TASK_FAILED",
+  "error_code": "UNKNOWN_SKILL",
+  "execute_calls": []
+ }
+}

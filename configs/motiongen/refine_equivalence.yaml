@@ -1,0 +1,46 @@
+# 032.3 stand-refine upstream equivalence (src/agentic_humanoids/motiongen/refine_equivalence.py,
+# tests/gpu/test_motiongen_pipeline.py, scripts/motiongen/refine_equivalence_probe.py).
+# Kept OUT of motiongen.yaml on purpose: the motion cache key hashes motiongen.yaml, and nothing here changes generation.
+# Paths are relative to the repository root.
+stand:
+  upstream_script: submodules/DreamControl/TrajGen/sample/Button_Press_real1/refine_motions.py   # read-only, run verbatim
+  base_pkl: submodules/DreamControl/TrajGen/sample/Button_Press_real1/base.pkl                    # the input the shipped file was made from
+  shipped_pkl: submodules/DreamControl/TrajGen/sample/Button_Press_real2/2_0_0_0.pkl              # first loop iteration, shift (0, 0, 0)
+  window: [-10, 20]            # upstream cost window around grab_idx (refine_motions.py:111-116), refine frames
+  upstream_max_iters: 10000    # refine_motions.py:195 (our runtime cap refine.stand.max_iters = 2000 is NOT used here)
+  snapshot_iters: [0, 1, 2, 3, 5, 10, 25, 50, 100, 200, 400, 600, 800, 1000, 1200, 1400]
+  perturb_rad: 1.0e-7          # probe only: N(0, perturb_rad) added to the base joints (float32 rounding scale)
+  omp_threads: 8
+  timeout_s: 1800
+  # (1) port check: our refine_stand vs the UNMODIFIED upstream script run on the same host, device and input.
+  #     This is the code-equivalence test (measured 0.0 rad, same iteration count, CPU and GPU).
+  port_bounds:
+    max_abs_joint_rad: 1.0e-6
+    max_abs_root_m: 1.0e-9
+    n_iters_abs_diff: 0
+  # (2) the shipped file (committed 2025-11-03) was made on CUDA with pytorch_kinematics 0.7.x: 0.7.6 (2025-10-12) was
+  #     the latest release then, 0.7.5 (2025-01-06) the one before, 0.8.0 came 2026-03; our env has 0.10.0. 0.7.6 only
+  #     added joint velocity/effort limits (same FK code) and runs bit-identically to 0.7.5 (measured, CPU and GPU), so
+  #     0.7.5 stands for both. On that stack (GPU) the verbatim upstream script AND our refine_stand reproduce the file
+  #     bit for bit (max |dq| 0.0), so the spec's bounds apply literally there. The stack lives outside the env (never
+  #     merged into .envs/trajgen):
+  upstream_stack:
+    pk_path: .tmp/pk_0.7.5
+    pytorch_kinematics: 0.7.5
+    install: "~/.local/bin/uv pip install --python .envs/trajgen/bin/python --target .tmp/pk_0.7.5 --no-deps --link-mode=copy pytorch-kinematics==0.7.5"
+  upstream_stack_bounds:               # spec bounds (032.3), applied on the upstream stack (GPU)
+    max_abs_joint_rad: 0.036
+    max_abs_root_m: 1.1e-3
+  # (3) our default stack (pytorch_kinematics 0.10.0) vs the shipped file. FK rounding differs (<= 6e-8 m, same links), the
+  #     cost's L1 step terms start exactly at their kink and Adam takes lr-sized steps on sign changes, so the run
+  #     stops at another, equally good point: the verbatim upstream script itself lands 0.04-0.10 rad from the shipped
+  #     file under such changes (internal/results/phase1_M2A_refine_equivalence.md). Bounds = max over the 20 measured
+  #     float environments of the verbatim upstream script (CPU/GPU, pk 0.10/0.7.5, 1e-7 rad input noise), rounded up.
+  shipped_bounds:
+    max_abs_root_m: 1.1e-3             # spec bound (measured 0.0)
+    hold_max_abs_joint_rad: 1.0e-6     # the 10 default-pose hold frames are not optimised (measured 0.0)
+    final_cost_abs_diff: 2.0e-5        # upstream cost of ours vs of the shipped trajectory (max measured 8.4e-6)
+    window_wrist_max_m: 0.010          # right wrist position in the press window, grab-10 .. grab+20 (max 7.1 mm)
+    hand_rot_max_deg: 5.0              # right hand orientation, all frames (max 4.2 deg)
+    max_abs_joint_rad: 0.12            # replaces the spec's 0.036 on this stack only (max 0.101 rad; planner review)
+  spec_max_abs_joint_rad: 0.036        # the spec's proposed bound: reported next to the measurement

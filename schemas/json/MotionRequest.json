@@ -1,0 +1,188 @@
+{
+  "$defs": {
+    "PoseModel": {
+      "additionalProperties": false,
+      "description": "JSON pose: position (m) + quaternion wxyz. Converts to/from :class:`~agentic_humanoids.frames.Pose`.\n\nExample:\n    >>> p = PoseModel(pos=[1, 2, 3])\n    >>> p.quat_wxyz, p.to_pose().pos.tolist()\n    ([1.0, 0.0, 0.0, 0.0], [1.0, 2.0, 3.0])",
+      "properties": {
+        "pos": {
+          "items": {
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "title": "Pos",
+          "type": "array"
+        },
+        "quat_wxyz": {
+          "items": {
+            "type": "number"
+          },
+          "maxItems": 4,
+          "minItems": 4,
+          "title": "Quat Wxyz",
+          "type": "array"
+        }
+      },
+      "required": [
+        "pos"
+      ],
+      "title": "PoseModel",
+      "type": "object"
+    },
+    "TargetSpec": {
+      "additionalProperties": false,
+      "description": "A target point with its frame. ``frame_pose_world`` is the world pose of ``frame`` at request time\n(mandatory unless ``frame == 'world'``; a bare xyz in a non-world frame is rejected).\n\nExample:\n    >>> t = TargetSpec(position=[0.4, 0, 0.9], frame=\"robot_base\",\n    ...                frame_pose_world={\"pos\": [1, 0, 0], \"quat_wxyz\": [1, 0, 0, 0]})\n    >>> t.to_world().tolist()\n    [1.4, 0.0, 0.9]",
+      "properties": {
+        "approach_normal": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Approach Normal"
+        },
+        "frame": {
+          "default": "world",
+          "title": "Frame",
+          "type": "string"
+        },
+        "frame_pose_world": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PoseModel"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "position": {
+          "items": {
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "title": "Position",
+          "type": "array"
+        }
+      },
+      "required": [
+        "position"
+      ],
+      "title": "TargetSpec",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "API-1 request: generate a reference motion for a skill + target.\n\n``initial_q`` (29, MuJoCo order) optionally gives the measured joint state to blend from.\n\nExample:\n    >>> MotionRequest(skill_id=\"press_button\", target={\"position\": [0.5, 0, 1.0]},\n    ...               num_candidates=4, seed=1).num_candidates\n    4\n\n``slow_down_factor=0.5`` or ``num_candidates=33`` raise a validation error.",
+  "properties": {
+    "end_effector": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "End Effector"
+    },
+    "initial_q": {
+      "anyOf": [
+        {
+          "items": {
+            "type": "number"
+          },
+          "maxItems": 29,
+          "minItems": 29,
+          "type": "array"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Initial Q"
+    },
+    "num_candidates": {
+      "default": 8,
+      "maximum": 32,
+      "minimum": 1,
+      "title": "Num Candidates",
+      "type": "integer"
+    },
+    "options": {
+      "additionalProperties": true,
+      "title": "Options",
+      "type": "object"
+    },
+    "request_id": {
+      "minLength": 1,
+      "title": "Request Id",
+      "type": "string"
+    },
+    "schema_version": {
+      "const": "1",
+      "default": "1",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "seed": {
+      "anyOf": [
+        {
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Seed"
+    },
+    "skill_id": {
+      "minLength": 1,
+      "title": "Skill Id",
+      "type": "string"
+    },
+    "slow_down_factor": {
+      "default": 1.0,
+      "maximum": 3.0,
+      "minimum": 1.0,
+      "title": "Slow Down Factor",
+      "type": "number"
+    },
+    "target": {
+      "$ref": "#/$defs/TargetSpec"
+    },
+    "timeout_s": {
+      "anyOf": [
+        {
+          "exclusiveMinimum": 0,
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Timeout S"
+    }
+  },
+  "required": [
+    "skill_id",
+    "target"
+  ],
+  "title": "MotionRequest",
+  "type": "object"
+}

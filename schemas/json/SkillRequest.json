@@ -1,0 +1,183 @@
+{
+  "$defs": {
+    "PoseModel": {
+      "additionalProperties": false,
+      "description": "JSON pose: position (m) + quaternion wxyz. Converts to/from :class:`~agentic_humanoids.frames.Pose`.\n\nExample:\n    >>> p = PoseModel(pos=[1, 2, 3])\n    >>> p.quat_wxyz, p.to_pose().pos.tolist()\n    ([1.0, 0.0, 0.0, 0.0], [1.0, 2.0, 3.0])",
+      "properties": {
+        "pos": {
+          "items": {
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "title": "Pos",
+          "type": "array"
+        },
+        "quat_wxyz": {
+          "items": {
+            "type": "number"
+          },
+          "maxItems": 4,
+          "minItems": 4,
+          "title": "Quat Wxyz",
+          "type": "array"
+        }
+      },
+      "required": [
+        "pos"
+      ],
+      "title": "PoseModel",
+      "type": "object"
+    },
+    "TargetSpec": {
+      "additionalProperties": false,
+      "description": "A target point with its frame. ``frame_pose_world`` is the world pose of ``frame`` at request time\n(mandatory unless ``frame == 'world'``; a bare xyz in a non-world frame is rejected).\n\nExample:\n    >>> t = TargetSpec(position=[0.4, 0, 0.9], frame=\"robot_base\",\n    ...                frame_pose_world={\"pos\": [1, 0, 0], \"quat_wxyz\": [1, 0, 0, 0]})\n    >>> t.to_world().tolist()\n    [1.4, 0.0, 0.9]",
+      "properties": {
+        "approach_normal": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Approach Normal"
+        },
+        "frame": {
+          "default": "world",
+          "title": "Frame",
+          "type": "string"
+        },
+        "frame_pose_world": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PoseModel"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "position": {
+          "items": {
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "title": "Position",
+          "type": "array"
+        }
+      },
+      "required": [
+        "position"
+      ],
+      "title": "TargetSpec",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "API-2 request: execute one skill in simulation.\n\nExample:\n    >>> SkillRequest(skill_id=\"press_button\", target={\"position\": [0.5, 0, 1.0]}).closed_loop\n    True",
+  "properties": {
+    "closed_loop": {
+      "default": true,
+      "title": "Closed Loop",
+      "type": "boolean"
+    },
+    "num_candidates": {
+      "default": 8,
+      "maximum": 32,
+      "minimum": 1,
+      "title": "Num Candidates",
+      "type": "integer"
+    },
+    "object_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Object Id"
+    },
+    "options": {
+      "additionalProperties": true,
+      "title": "Options",
+      "type": "object"
+    },
+    "request_id": {
+      "minLength": 1,
+      "title": "Request Id",
+      "type": "string"
+    },
+    "schema_version": {
+      "const": "1",
+      "default": "1",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "seed": {
+      "anyOf": [
+        {
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Seed"
+    },
+    "skill_id": {
+      "minLength": 1,
+      "title": "Skill Id",
+      "type": "string"
+    },
+    "slow_down_factor": {
+      "default": 1.0,
+      "maximum": 3.0,
+      "minimum": 1.0,
+      "title": "Slow Down Factor",
+      "type": "number"
+    },
+    "target": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/TargetSpec"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "timeout_s": {
+      "anyOf": [
+        {
+          "exclusiveMinimum": 0,
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Timeout S"
+    }
+  },
+  "required": [
+    "skill_id"
+  ],
+  "title": "SkillRequest",
+  "type": "object"
+}

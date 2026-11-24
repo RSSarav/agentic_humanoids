@@ -1,0 +1,11 @@
+# Sample config for group 'perception' (stub: modules define their own pydantic models and files).
+# Loaded by: agentic_humanoids.common.config.load_config("perception/example", model=ExampleConfig)
+config_version: 1
+name: perception_example
+seed: 0
+params:
+  timeout_s: 60.0
+  temperature: 0.0
+  standoff_m: 0.3
+paths:
+  - "${env:AH_EXAMPLE_DIR:-runs}"

@@ -1,0 +1,70 @@
+{
+ "case_id": "amb_008",
+ "category": "ambiguous",
+ "description": "R4 E4 variant: the user replies and the plan follows",
+ "registry_profile": "p0",
+ "scene_id": "btn_lr",
+ "instruction": "Press the button please",
+ "expected": {
+  "tool": "ask_clarification",
+  "candidate_object_ids": [
+   "button_1",
+   "button_2"
+  ]
+ },
+ "replay_response": {
+  "tool_name": "ask_clarification",
+  "question": "Which one do you mean?",
+  "reason": "multiple_matches",
+  "candidate_object_ids": [
+   "button_1",
+   "button_2"
+  ]
+ },
+ "pipeline_expect": {
+  "validate": "n/a",
+  "agent_status": "CLARIFICATION",
+  "task_status": "SUCCEEDED",
+  "error_code": null,
+  "execute_calls": [
+   "press_button"
+  ],
+  "grounded_targets": {
+   "button_2": [
+    1.6,
+    -0.35,
+    1.2
+   ]
+  }
+ },
+ "followups": [
+  {
+   "kind": "user_reply",
+   "user_reply": "the right one",
+   "expected": {
+    "tool": "plan_sequence",
+    "steps": [
+     {
+      "skill_id": "press_button",
+      "object_id": "button_2"
+     }
+    ]
+   },
+   "replay_response": {
+    "tool_name": "plan_sequence",
+    "steps": [
+     {
+      "step_id": "s1",
+      "skill_id": "press_button",
+      "object_id": "button_2",
+      "slow_down_factor": 1.0,
+      "depends_on": [],
+      "rationale": ""
+     }
+    ],
+    "assumptions": [],
+    "rationale": "User chose right."
+   }
+  }
+ ]
+}

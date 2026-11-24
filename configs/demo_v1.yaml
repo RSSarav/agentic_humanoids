@@ -1,0 +1,171 @@
+# Storyboard of the first simulation demo video (issue 120, draft v1). Built by:
+#   .envs/sonic/bin/python scripts/demo/build_demo.py --config configs/demo_v1.yaml
+# Every measured number shown in the video sits in a `numbers` / `labels` / card line with a `source`:
+#   * a Markdown results file (internal/results/*.md): every numeric token of the line must appear in that file
+#     (checked by `build_demo.py --check` and by tests/unit/test_demo_build.py);
+#   * a run's JSON file (result.json / summary.json): the values are READ from the file at build time through `fields`
+#     (name -> dotted path, list indices allowed) and formatted into `text` ({name} or {name:.1f}).
+# Clips are EXISTING artifacts only: internal/results/*_completed.mp4 and runs/demo/v1/rerender/*.mp4 (a 640x480-per-panel
+# MuJoCo EGL re-render of recorded telemetry made by scripts/demo/rerender_v1.sh; `fallback` is used when it is absent).
+# cuts: [start_s, end_s] windows of the source clip (end null = clip end); speed > 1 plays faster; hold_s freezes the last frame.
+schema: demo/1
+name: demo_v1
+output:
+  video: internal/results/demo_v1.mp4
+  manifest: internal/results/demo_v1.manifest.json
+  work_dir: runs/demo/v1/build
+  width: 1280
+  height: 720
+  fps: 25
+  crf: 19
+  threads: 4
+  preset: medium
+  max_mb: 40
+style:
+  fonts: [DejaVuSans.ttf, LiberationSans-Regular.ttf]
+  fonts_bold: [DejaVuSans-Bold.ttf, LiberationSans-Bold.ttf]
+  bg: "#0f1419"
+  panel: "#18212b"
+  fg: "#e6edf3"
+  dim: "#8b98a5"
+  accent: "#4fb3ff"
+  good: "#5cd17a"
+  bad: "#ff6b6b"
+  title_px: 32
+  subtitle_px: 19
+  text_px: 19
+  small_px: 14
+  fade_s: 0.3
+disclosure: >-
+  Simulation only. Physics: Isaac Lab 2.3.2 + pretrained SONIC tracker, headless, domain randomisation off.
+  Video: MuJoCo EGL replay of the recorded Isaac states (no re-simulation). Agent: replayed pre-built outputs, no live LLM.
+segments:
+  - id: title
+    kind: card
+    duration_s: 7
+    title: Agentic Humanoids
+    subtitle: "Simulation demo, draft v1: language → perception → motion generation → whole-body tracking"
+    lines:
+      - "Pipeline: natural-language instruction → replayed LLM agent → torso-camera perception and 3D grounding →
+        DreamControl motion generation (OmniControl diffusion + PyRoki retarget) → adapter → pretrained SONIC whole-body tracker →
+        Isaac Lab simulation → success detector"
+      - "Robot: Unitree G1 in simulation. No hardware, no sim-to-real."
+      - "This draft uses existing results only. Picking footage will be added in a later version."
+
+  - id: m3a_scenes
+    kind: clip
+    title: "Task scenes and success detectors (M3A)"
+    subtitle: "Isaac Lab scenes with ground truth and detectors. The pick is the attachment-grasp abstraction driven by a scripted
+      palm probe, not by the robot hand."
+    clip: {path: internal/results/phase3_M3A_completed.mp4, cuts: [[0.0, 7.5], [15.3, 28.0]], speed: 1.25}
+    disclosure_extra: "Grasp = attachment abstraction (the G1 asset has fixed Dex3 fingers)."
+    numbers:
+      - text: "Tabletop pick (box 0.2 kg, mug 0.25 kg, ball 0.1 kg): attach, lift 0.15 m, hold 2 s, lower, release; PickDetector success"
+        source: internal/results/phase3_M3A_completed.md
+      - text: "Ball carried and released 0.30 m above the basket floor: BasketDetector success"
+        source: internal/results/phase3_M3A_completed.md
+      - text: "Scripted-env verdicts vs expected outcome: 18 / 18 (tabletop 8, ball_basket 4, kick 4, sit 2); no robot fell"
+        source: internal/results/phase3_M3A_completed.md
+
+  - id: m2d_tracking
+    kind: clip
+    title: "Whole-body tracking chain (M2D)"
+    subtitle: "Pretrained SONIC tracks DreamControl Kick 11, then Button_Press 12, chained without reset.
+      Opaque robot = executed in Isaac Lab; green ghost = reference at its own root (shows world drift); bar = cap depression."
+    clip: {path: internal/results/phase2_M2D_completed.mp4, cuts: [[0.0, null]], speed: 1.25}
+    numbers:
+      - text: "Joint tracking error mpjpe_l: Kick 20.6 mm, Button_Press 18.6 mm; no guard trip, no SONIC termination"
+        source: internal/results/phase2_M2D_completed.md
+      - text: "In-loop ButtonDetector: pressed, max cap depression 10.0 mm (bottomed); 1240 steps, no reset (one run, not a success rate)"
+        source: internal/results/phase2_M2D_completed.md
+      - text: "Determinism: run A vs run B in fresh processes are bitwise identical on all 32 telemetry channels"
+        source: internal/results/phase2_M2D_completed.md
+
+  - id: drift_card
+    kind: card
+    duration_s: 9
+    title: "Why closed loop: SONIC tracks joints, not world position"
+    subtitle: "SONIC has no root-position input, so a pre-planned walk-up press misses by the walking drift."
+    lines:
+      - text: "First open-loop simulation (issue 060.1): pressed 1/6"
+        source: internal/results/phase2_M2E_first_sim.md
+      - text: "Walk-up, open loop C1: pressed 0/18; median at contact: tracking 25.8 mm, but drift 537.7 mm"
+        source: internal/results/phase2_M2E_completed.md
+      - text: "SONIC walks 0.4-0.7 of the commanded distance: the robot stops 0.54 m (median) short of the intended standoff"
+        source: internal/results/phase2_M2E_completed.md
+      - "Fix: re-plan the reach in the measured pelvis frame + target-correcting arm IK (C3), optionally an online arm servo (C3+S2)."
+
+  - id: m2e_open_vs_closed
+    kind: clip
+    title: "Open loop vs closed loop: same button, same seed (M2E)"
+    subtitle: "Walk-up press of button bp_10, seed 0. Left: open loop C1. Right: closed loop C3 (re-grounding + arm IK). Bar = cap travel."
+    clip:
+      path: runs/demo/v1/rerender/m2e_open_vs_closed.mp4
+      fallback: internal/results/phase2_M2E_completed.mp4
+      cuts: [[0.0, null]]
+      speed: 1.0
+      hold_s: 1.5
+    labels:
+      - text: "C1: {status} · hand {err:.1f} mm from target at contact · cap travel {travel:.1f} mm"
+        source: runs/integration/closed_loop_button/walkup_v4/open_bp_10_s0/result.json
+        fields: {status: status, err: metrics.ee_err_world_mm_at_contact, travel: metrics.max_travel_mm}
+        x: 0.25
+        color: bad
+      - text: "C3: {status} · hand {err:.1f} mm from target at contact · cap travel {travel:.1f} mm"
+        source: runs/integration/closed_loop_button/walkup_v4/closed_bp_10_s0/result.json
+        fields: {status: status, err: metrics.ee_err_world_mm_at_contact, travel: metrics.max_travel_mm}
+        x: 0.75
+        color: good
+    numbers:
+      - text: "Walk-up grid, 6 targets x 3 seeds: pressed C1 0/18, C3 15/18, C3+S2 16/18; median drift C1 537.7 mm, C3 19.8 mm"
+        source: internal/results/phase2_M2E_completed.md
+      - text: "Stand-in-place grid, 5 targets x 3 seeds: pressed C1b 3/15, C3 5/15, C3+S2 15/15 (the arm servo removes SONIC's raised-arm error)"
+        source: internal/results/phase2_M2E_completed.md
+      - text: "n = 15-18 per arm: pipeline results, not a benchmark claim (that is 146)"
+        source: internal/results/phase2_M2E_completed.md
+
+  - id: m3b_perception
+    kind: clip
+    title: "Torso-camera perception with pluggable backends (M3B)"
+    subtitle: "Left: MuJoCo third-person view. Middle: Isaac RTX torso-camera image. Right: MuJoCo twin, same camera.
+      Coloured crosses = backend estimates, green = ground truth, boxes = learned detector."
+    clip: {path: internal/results/phase3_M3B_completed.mp4, cuts: [[0.0, 6.0], [12.75, 16.5]], speed: 0.75}
+    disclosure_extra: "oracle = renderer segmentation ids (oracle segmentation)."
+    numbers:
+      - text: "Isaac RTX grid set, 33 captures, median 3D button error: oracle 0.3 mm, OWLv2 + SAM 2.1 (hybrid) 0.5 mm, Grounding DINO + SAM 2.1 0.4 mm"
+        source: internal/results/phase3_M3B_completed.md
+      - text: "Learned backend with monocular metric depth instead of sensor depth: 234.2 mm median, 33/33 detected"
+        source: internal/results/phase3_M3B_completed.md
+
+  - id: m3d_nl_press
+    kind: clip
+    title: "Natural-language button press, end to end (M3D)"
+    subtitle: "\"Press the elevator button\" → perceive → replayed agent → ground → execute_skill (C3+S2) → SONIC in Isaac Lab → detector"
+    clip:
+      path: runs/demo/v1/rerender/m3d_nl_press.mp4
+      fallback: internal/results/phase3_M3D_completed.mp4
+      cuts: [[0.0, null]]
+      speed: 1.0
+      hold_s: 1.5
+    disclosure_extra: "Perception tier gt (simulator button pose) in this run."
+    numbers:
+      - text: "This run (seed {seed}): decision {skill}({obj}) → {status}; cap travel {travel:.1f} mm; hand error at contact {err:.1f} mm"
+        source: runs/orchestrator/m3d/nl_button_s1b/seed9/result.json
+        fields: {seed: provenance.seed, skill: decisions.0.skill_id, obj: decisions.0.object_id, status: status,
+                 travel: step_results.0.metrics.max_travel_mm, err: step_results.0.metrics.ee_err_world_mm_at_contact}
+        color: good
+      - text: "10 seeded buttons, API default C3+S2: 9/10 SUCCEEDED (Wilson 95% [0.60, 0.98]); n = 10 is a pipeline check, not a claim"
+        source: internal/results/phase3_M3D_completed.md
+
+  - id: closing
+    kind: card
+    duration_s: 9
+    title: "Draft v1: what the numbers say so far"
+    lines:
+      - text: "Closed-loop re-grounding: walk-up presses go from 0/18 (open loop C1) to 15/18 (C3) and 16/18 (C3+S2)"
+        source: internal/results/phase2_M2E_completed.md
+      - text: "Standing at the button: 15/15 with the arm servo (C3+S2) vs 3/15 open loop (C1b)"
+        source: internal/results/phase2_M2E_completed.md
+      - text: "Language to press: 9/10 seeds SUCCEEDED with the API default C3+S2 (replayed agent, gt perception tier)"
+        source: internal/results/phase3_M3D_completed.md
+      - "Coming next: picking footage and the E1-E4 benchmark results."

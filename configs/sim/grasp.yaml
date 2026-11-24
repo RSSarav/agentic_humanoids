@@ -1,0 +1,8 @@
+# Attachment grasp (issue 141, ADR-08). SONIC's G1 asset has FIXED Dex3 fingers, so picking welds the object to the palm.
+# Every result that uses it must say "attachment grasp". Loaded by agentic_humanoids.sim.grasp.GraspConfig.from_yaml().
+grasp_mode: attach
+epsilon_m: 0.04            # attach only if the palm point is within this distance of the object's surface (box/sphere/cylinder)
+max_rel_speed_mps: 0.25    # ... and the palm-object relative speed is below this
+apply_weight: true         # robot hand: apply the object's weight (m*g, world -z) to the hand body while attached
+palm_offset_m: [0.0415, -0.003, 0.0]   # palm point in the *_wrist_yaw_link frame (== DreamControl rubber_hand frame)
+gravity_off_while_attached: true       # the attached object is driven kinematically (pose + velocity written each step)

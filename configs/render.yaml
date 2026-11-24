@@ -1,0 +1,26 @@
+# Render module defaults (src/agentic_humanoids/render). All numbers here are overridable per call.
+mjcf: submodules/GR00T-WholeBodyControl/gear_sonic/data/assets/robot_description/mjcf/g1_29dof_rev_1_0.xml
+# Hand geometry of the replayed robot. dex3: replace the MJCF rubber hand by the 8 Dex3 link STLs of SONIC's Isaac
+# asset as fixed visual geoms on <side>_wrist_yaw_link (offsets from dex3_urdf; nq stays 36). Matches what touches the
+# button in Isaac (fingertip 0.217 m ahead of the wrist vs 0.1733 m rubber). rubber: the MJCF as shipped (old behaviour).
+hand: dex3                # dex3 | rubber
+dex3_urdf: submodules/GR00T-WholeBodyControl/gear_sonic/data/assets/robot_description/urdf/g1/main.urdf
+dex3_rgba: null           # null = URDF material colour (black); or [r, g, b, a]
+size: [320, 240]          # (width, height)
+out_fps: 25               # output video fps (input motion is resampled to this)
+max_out_fps: 30
+crf: 28                   # libx264 quality (higher = smaller file)
+camera:
+  track: true             # follow the root xy (smoothed)
+  distance: 3.0
+  azimuth: 135.0          # degrees, mujoco convention
+  elevation: -15.0
+  lookat_z: 0.8
+  smooth_s: 0.5           # camera smoothing window (seconds of motion time)
+ghost:
+  alpha: 0.35
+  rgb: [0.2, 0.9, 0.3]    # tint of the reference ghost
+overlay:
+  font_size: 12
+  text_rgb: [255, 255, 255]
+max_clip_bytes: 3000000

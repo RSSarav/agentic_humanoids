@@ -1,0 +1,78 @@
+{
+ "candidates": [
+  {
+   "ee_error_mm": null,
+   "index": 0,
+   "metrics": {},
+   "rejection_reasons": [
+    "hand_error_exceeds_max"
+   ],
+   "score": null,
+   "valid": false
+  },
+  {
+   "ee_error_mm": null,
+   "index": 1,
+   "metrics": {},
+   "rejection_reasons": [
+    "validation_failed:SKATE"
+   ],
+   "score": null,
+   "valid": false
+  }
+ ],
+ "error": {
+  "code": "NO_FEASIBLE_CANDIDATE",
+  "detail": {
+   "candidates": [
+    {
+     "contact_error_m": 0.2,
+     "index": 0,
+     "reasons": [
+      "hand_error_exceeds_max"
+     ]
+    },
+    {
+     "contact_error_m": 0.11,
+     "index": 1,
+     "reasons": [
+      "validation_failed:SKATE"
+     ]
+    }
+   ],
+   "n_candidates": 2
+  },
+  "message": "0 of 2 candidates are feasible",
+  "retryable": true,
+  "stage": "generation"
+ },
+ "job_id": "0123456789ac",
+ "motion_b64": null,
+ "motion_path": null,
+ "provenance": {
+  "config_hash": null,
+  "extra": {},
+  "git_sha": null,
+  "model": null,
+  "model_shas": {},
+  "prompt": null,
+  "prompt_version": null,
+  "provider": null,
+  "seed": null,
+  "skill_id": null,
+  "submodule_shas": {}
+ },
+ "request_id": "golden-req-2",
+ "schema_version": "1",
+ "selected_index": null,
+ "state": "FAILED",
+ "timings": {
+  "adapt_s": null,
+  "execution_s": null,
+  "generation_s": null,
+  "llm_s": null,
+  "perception_s": null,
+  "queue_s": null,
+  "total_s": null
+ }
+}

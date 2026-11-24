@@ -1,0 +1,23 @@
+# ABL (issues 097/118): target-source ablation -- manual (K) vs ground truth (B) vs perception (L) vs agent-selected (M),
+# all with the simulator pelvis pose and closed loop; plus C3 vs C3p (B vs D, pelvis pose from perception). Descriptive deltas
+# with paired CIs; n = 10 cells x 5 seeds = 50 per arm in the full profile.
+config_version: 1
+id: ABL
+issue: "118"
+hypothesis: none
+title: "Target source (manual / gt / perception / agent) and pelvis source (C3 vs C3p) ablation"
+unit: cell
+backend: execute_skill
+arms_required: [B]
+arms_optional: [K, L, M, D]
+cells: {smoke: smoke, full: smoke, m4: smoke, m4h: smoke, m4a3: smoke, m4a5: smoke, m4r3: smoke_right, m4r5: smoke_right, m4ha: smoke, m4hr: smoke_right}
+factors: {}
+metrics:
+  primary: ee_err_world_at_contact_mm
+  secondary: [success]
+  guard: [fell_int]
+  report: [target_err_mm, ee_err_pelvis_at_contact_mm]
+analysis:
+  pairs: [[B, K], [B, L], [B, M], [B, D]]
+  verdict: none
+expected_runs: {smoke: 20, full: 100, m4: 60, m4h: 50, m4a3: 60, m4a5: 100, m4r3: 60, m4r5: 100, m4ha: 50, m4hr: 50}   # required arm B only (each optional arm adds 20 / 100)

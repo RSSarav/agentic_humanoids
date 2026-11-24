@@ -1,0 +1,35 @@
+# API-1 generation service (issues 047.1 library, 047.2 HTTP job service, 047.3 client, 048 errors/timeouts).
+# Loaded by agentic_humanoids.motiongen.service.config.load_service_config(). Owner: WS-api1.
+# Paths are relative to the repository root (AH_ROOT or derived from the package location). Times in seconds.
+config_version: 1
+
+server:
+  host: 127.0.0.1               # localhost only: no auth, no TLS (047.2)
+  port: 8765                    # 0 = pick a free port (tests); the chosen port is logged and written to ready_file
+  backend: real                 # real = OmniControl + PyRoki (trajgen env, one GPU) | fake = CPU stub (contract tests)
+  load_models_at_startup: true  # /healthz reports ready=false until loading finished
+  warmup: false                 # also run one tiny stand request at startup to fill the JAX/torch caches
+  jobs_dir: runs/motiongen/jobs # one folder per job: request.json, job.json, motion.npz
+  max_queue: 16                 # QUEUED jobs above this are refused with SERVICE_UNAVAILABLE (HTTP 503)
+  watchdog_s: 0.25              # how often deadlines are checked
+  max_body_bytes: 1048576       # larger POST bodies -> 413 INVALID_REQUEST
+  keep_finished_jobs: 256       # in-memory job records (older ones are still on disk)
+  deterministic: false          # true: torch deterministic algorithms + CUBLAS_WORKSPACE_CONFIG + XLA deterministic ops
+                                # (047.1 byte-identical-joints flag; two identical requests differed by 0.103 rad without it)
+
+api:                            # generation itself (defaults, sampling, IK, ranking) is configured by WS-motiongen in
+                                # configs/motiongen/motiongen.yaml 'generation:'; this layer only validates and times out
+  default_timeout_s: 1800.0     # per-request deadline when MotionRequest.timeout_s is null (generation takes minutes)
+  supported_end_effectors: [right_rubber_hand, left_rubber_hand]
+  allowed_options: [mode, sampling, ik_postpass, save_candidates, robot_base_pose_world, pelvis_pose_world, out_dir, fake, variant]   # variant: pick skills (stand | approach | auto)
+
+client:
+  base_url: http://127.0.0.1:8765
+  connect_timeout_s: 2.0        # server down -> SERVICE_UNAVAILABLE within this
+  request_timeout_s: 30.0       # per HTTP call (read/write); generation itself is polled
+  poll_initial_s: 0.2
+  poll_max_s: 2.0               # exponential back-off cap (047.3)
+  poll_factor: 1.5
+  default_timeout_s: 1800.0     # client deadline when neither the call nor the request gives one
+  deadline_grace_s: 5.0         # client deadline = request.timeout_s + grace (the server times out first)
+  download_dir: runs/motiongen/client

@@ -1,0 +1,157 @@
+{
+  "$defs": {
+    "RobotSummary": {
+      "additionalProperties": false,
+      "description": "Robot state summary inside a scene graph.\n\nExample:\n    >>> RobotSummary(pelvis_height=0.79, heading_rad=0.0).pelvis_height\n    0.79",
+      "properties": {
+        "heading_rad": {
+          "default": 0.0,
+          "title": "Heading Rad",
+          "type": "number"
+        },
+        "pelvis_height": {
+          "default": 0.79,
+          "title": "Pelvis Height",
+          "type": "number"
+        }
+      },
+      "title": "RobotSummary",
+      "type": "object"
+    },
+    "SceneObject": {
+      "additionalProperties": false,
+      "description": "One object in the scene graph (``robot_base`` frame, metres).\n\nExample:\n    >>> SceneObject(object_id=\"mug_red\", class_name=\"mug\", color_name=\"red\", centroid=[0.4, 0.1, 0.8],\n    ...             extents=[0.08, 0.08, 0.1], distance_m=0.45, bearing_deg=14.0).reachable is None\n    True",
+      "properties": {
+        "bearing_deg": {
+          "title": "Bearing Deg",
+          "type": "number"
+        },
+        "centroid": {
+          "items": {
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "title": "Centroid",
+          "type": "array"
+        },
+        "class_name": {
+          "title": "Class Name",
+          "type": "string"
+        },
+        "color_name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Color Name"
+        },
+        "distance_m": {
+          "minimum": 0,
+          "title": "Distance M",
+          "type": "number"
+        },
+        "extents": {
+          "items": {
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "title": "Extents",
+          "type": "array"
+        },
+        "normal": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Normal"
+        },
+        "object_id": {
+          "minLength": 1,
+          "title": "Object Id",
+          "type": "string"
+        },
+        "reachable": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reachable"
+        },
+        "visible_fraction": {
+          "default": 1.0,
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Visible Fraction",
+          "type": "number"
+        }
+      },
+      "required": [
+        "object_id",
+        "class_name",
+        "centroid",
+        "extents",
+        "distance_m",
+        "bearing_deg"
+      ],
+      "title": "SceneObject",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "What the agent sees: objects in ``robot_base`` plus robot summary. Deterministic order = given order.\n\nExample:\n    >>> SceneGraph(stamp_s=0.0).frame\n    'robot_base'",
+  "properties": {
+    "frame": {
+      "const": "robot_base",
+      "default": "robot_base",
+      "title": "Frame",
+      "type": "string"
+    },
+    "objects": {
+      "items": {
+        "$ref": "#/$defs/SceneObject"
+      },
+      "title": "Objects",
+      "type": "array"
+    },
+    "robot": {
+      "$ref": "#/$defs/RobotSummary"
+    },
+    "schema_version": {
+      "const": "1",
+      "default": "1",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "stamp_s": {
+      "title": "Stamp S",
+      "type": "number"
+    }
+  },
+  "required": [
+    "stamp_s"
+  ],
+  "title": "SceneGraph",
+  "type": "object"
+}

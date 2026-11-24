@@ -1,0 +1,164 @@
+# Pick generation (issues 038 side grasp, 039 top grasp, 040 ground pick): every tunable number of
+# src/agentic_humanoids/motiongen/pick/. Loaded by agentic_humanoids.motiongen.pick.config.load_pick_config().
+# Kept apart from motiongen.yaml so the button cache keys (config hash of motiongen.yaml) do not change.
+# Axes: robot_base = x forward, y left, z up (sole at z = 0); HumanML3D (hml) = x lateral, y up, z forward (human scale).
+# GRASP = ATTACHMENT ABSTRACTION (SONIC's G1 has fixed Dex3 fingers): the "grasp point" is the right_rubber_hand origin
+# (= the sim palm point, configs/sim/grasp.yaml palm_offset_m in the wrist_yaw_link frame); fingers never close.
+config_version: 1
+
+skills:                        # registry id -> generation profiles (variant -> profile) and the default variant
+  pick_side_table:
+    variants: {stand: side_stand, approach: side_approach}
+    default: auto              # auto = stand when the target passes the stand reachability gate, else approach
+  pick_top_table:
+    variants: {stand: top_stand}
+    default: stand
+  pick_ground:
+    variants: {approach: ground}
+    default: approach
+
+profiles:                      # one generation pipeline each (the registry owns the prompt unless text_prompt is set here)
+  side_stand:                  # MAIN table mode (stand-in-place reach + arm IK, like press_button_stand); upstream Pick_real
+    kind: side                 # side | top | ground (grasp classification + gates)
+    variant: stand             # stand | approach (adapter variant, IK/validation semantics)
+    text_prompt: "a person stands in place, grabs the cup from side and lifts up"   # text_control_example.py:1254 (verbatim)
+    hint_template: wrist_lift_stand
+    hint_box_hml: {lo: [-0.2, 1.25, 0.25], hi: [0.1, 1.25, 0.35]}   # wrist_text_lift_real sampling grid
+    retarget: stand            # retarget weights (motiongen.yaml retarget.weights_<x>)
+    freeze_for: 10             # Pick_real/retarget.py FREEZE_FOR
+    contact_search_frames: 140 # upstream dists[:140]: contact = frame where the SMPL wrist is nearest the grasp hint
+    max_pick_dist_hml_m: 0.15  # upstream "Pick distance is too far" (human scale)
+    min_wrist_height_hml_m: 0.70   # upstream "min height of right hand is too low" (null = off)
+    hold_root: true            # Pick_real1 refine: pelvis held at the start pose, legs at the default pose
+    hold_left_arm: true        # Pick refines overwrite the left arm with the constant default pose (13..19)
+    reach: stand               # reachability model (section reach)
+  side_approach:               # walk-up side grasp (upstream Pick_sim, 038 spec target); drift ablation like press_button
+    kind: side
+    variant: approach
+    text_prompt: null          # registry pick_side_table prompt (Pick_sim)
+    hint_template: wrist_hold_lift
+    hint_box_hml: {lo: [-0.4, 1.1, 1.0], hi: [0.4, 1.1, 1.2]}
+    retarget: approach
+    freeze_for: 10
+    contact_search_frames: 140
+    max_pick_dist_hml_m: 0.15
+    min_wrist_height_hml_m: 0.70
+    max_heading_deg: 45.0      # Pick_sim/retarget.py: acos(x_axis.x) > pi/4 -> reject
+    forward_margin_m: 0.15     # Pick_sim/retarget.py: max_pos_x + 0.15 > grab_x -> reject ("moving forward after grabbing")
+    hold_root: false
+    hold_left_arm: true
+    reach: approach
+  top_stand:                   # 039: top approach (no upstream diffusion generator; Pick_Top_real1 is an Adam re-optimisation)
+    kind: top
+    variant: stand
+    ik_orientation: palm_down  # 039 fallback (diffusion alone gave 0/16 top approaches in the first 2 targets): the 130 IK
+                               # also turns the hand palm-down over the contact window (pick/ik_carry.py); null = off
+    text_prompt: null          # registry pick_top_table prompt (the stand pick prompt; no upstream top prompt exists)
+    hint_template: wrist_top_lift_stand
+    hint_box_hml: null
+    retarget: stand
+    freeze_for: 10
+    contact_search_frames: 140
+    max_pick_dist_hml_m: 0.15
+    min_wrist_height_hml_m: 0.70
+    hold_root: true
+    hold_left_arm: true
+    reach: stand
+  ground:                      # 040: walk forward, bend down, pick (upstream Ground_Pick_sim retarget: stand weights, no filters)
+    kind: ground
+    variant: approach
+    text_prompt: null          # registry pick_ground prompt
+    hint_template: wrist_ground_pick
+    hint_box_hml: null
+    retarget: stand            # Ground_Pick_sim/retarget.py uses root_smoothness/foot_skating 1.0 (= weights_stand)
+    freeze_for: 10             # Ground_Pick_sim FREEZE_FOR (Ground_Pick_Top: 30)
+    contact_search_frames: 196 # upstream used a fixed frame (100 / 40); here the nearest frame to the hint over the clip
+    max_pick_dist_hml_m: 0.15
+    min_wrist_height_hml_m: null
+    max_heading_deg: 60.0      # not upstream (no filter there); keeps the walk roughly straight
+    hold_root: false
+    hold_left_arm: false       # Ground_Pick_sim1 refine keeps both arms
+    max_contact_pelvis_z_m: 0.65   # 040: the robot must crouch (pelvis origin, sole at 0); 0.778 = standing
+    sole_reground: true        # lift the root per frame so no sole point is below the floor (crouch: tilted feet; the first
+    sole_reground_smooth_frames: 5   # run had 8/8 candidates fail 044 PENETRATION; shipped Ground_Pick clips: 28-46 mm)
+    reach: ground
+
+hint_templates:                # human-scale HumanML3D numbers of the new / generalised templates (hints.TEMPLATES)
+  wrist_lift_stand:            # generalises wrist_text_lift_real (text_control_example.py:1227) to any target
+    t_contact: 30
+    hold_frames: 40            # wrist at the target on [t, t+40) (lift ramp on the last 20)
+    lift_ramp_frames: 20
+    lift_m: 0.15
+    elbow_frames: 20
+    elbow_offset_m: 0.26       # elbow = wrist - 0.26 (cos 45, sin 45) in (lateral, forward): side grasp
+    elbow_angle_deg: 45.0
+    pelvis_height_m: 0.95      # pelvis (0, 0.95, 0) every frame (stand in place)
+  wrist_top_lift_stand:        # 039 (new): wrist hovers above the object, descends, grasps, lifts; elbow ABOVE the wrist
+    t_contact: 30
+    hover_m: 0.12              # pre-grasp wrist hint this far above the target ...
+    hover_frames: 10           # ... on [t - descend - hover, t - descend)
+    descend_frames: 5          # linear descent to the target on [t - descend, t)
+    hold_frames: 40
+    lift_ramp_frames: 20
+    lift_m: 0.15
+    elbow_up_m: 0.20           # spec 039: elbow ~0.2 m above the wrist target over the pre-grasp + grasp window
+    elbow_lateral_m: -0.05     # slightly outward (hml x negative = robot right)
+    elbow_forward_m: 0.0
+    elbow_from: -10            # elbow window [t + elbow_from, t + elbow_to)
+    elbow_to: 20
+    pelvis_height_m: 0.95
+  wrist_ground_pick:           # 040 (new): wrist at the ground target, pelvis low and behind it, then stand up holding
+    t_base: 60                 # contact frame t = t_base + t_per_m * (forward - fwd_ref), clipped to [t_min, t_max]
+    t_per_m: 40.0
+    fwd_ref_m: 0.6
+    t_min: 45
+    t_max: 130
+    hold_frames: 20            # wrist + pelvis hinted on [t, t + hold)
+    pelvis_height_m: 0.55      # spec 040: pelvis <= 0.6 m (human scale) in the contact window
+    pelvis_back_m: 0.35        # pelvis this far behind the wrist target (hml z)
+    pelvis_lateral_m: 0.15     # ... and this far toward the body midline (hml +x for the right hand)
+    lift_after_frames: 40      # from t + this: wrist at the target + lift (standing up with the object)
+    lift_m: 0.45
+
+hint_frame:                    # per-profile human_from_robot maps (motiongen.hint_frame profiles; robot_hand = A hint + b)
+  side_stand: {profile: file, calibration_file: configs/motiongen/calib_pick_side_stand.yaml}
+  side_approach: {profile: file, calibration_file: configs/motiongen/calib_pick_side_approach.yaml}
+  top_stand: {profile: file, calibration_file: configs/motiongen/calib_pick_top_stand.yaml}
+  ground: {profile: file, calibration_file: configs/motiongen/calib_pick_ground.yaml}
+
+reach:                         # 037 logic per skill (motiongen.ik.workspace.is_reachable; voxel maps, waist fixed)
+  lift_check_m: 0.10           # the point this far ABOVE the grasp point (lift / top hover) must be reachable too
+  approach_walk_m: [0.5, 1.5]  # walk-up: stances target - (d, 0, 0) tried (Pick_sim2 walks 0.8-1.2 m to the cup)
+  approach_walk_steps: 11
+  ground_pelvis_poses:         # crouched contact pelvis poses (height of the pelvis origin, forward pitch deg) tried
+    - {height_m: 0.415, pitch_deg: 27.0}    # measured: shipped Ground_Pick_sim2/0_n.pkl at grab_idx
+    - {height_m: 0.45, pitch_deg: 40.0}
+  ground_stance_dx_m: [0.0, 0.35]  # hand target minus contact pelvis x (forward offset)
+  ground_stance_dy_m: [-0.3, 0.1]  # hand target minus contact pelvis y (right hand; mirrored for left)
+  ground_stance_steps: 8
+  ground_walk_max_m: 1.4       # contact pelvis x (walk distance) must be within [0, this]
+
+generation:
+  ik_postpass: true            # 130 target-correcting arm IK after import (gated on failure like the button skills)
+  ik_overrides:                # 130 IK on the clip up to the end of the contact window: full correction over the window
+    - ik.hold_after_frames=10  # (= freeze_for); pick/ik_carry.py then CARRIES the correction through the lift (object attached)
+  ik_carry_iters: 20           # warm-started DLS iterations per lift frame (holding it with the trajectory solver over the
+                               # whole lift took 50-110 s per candidate, measured; the carry takes milliseconds)
+  ik_carry_max_residual_m: 0.03    # gate (ik:carry_residual) when a lift frame cannot follow the shifted path this closely
+  profile_sampling:            # merged over the 033.2 recommendation (ddim100), like generation.skill_sampling for buttons
+    side_stand: {guidance_scale: 0.5}   # pelvis hinted every frame: same choice as press_button_stand
+    top_stand: {guidance_scale: 0.5}
+  top_gate: true               # pick_top_table: gate candidates that are not a top approach (classifier below)
+  top_rot_weight: 40.0         # IK weight of the palm-down orientation target (ik.w_rot = 3 holds the original one)
+
+grasp_metrics:                 # classification of the grasp at the contact frame (pick/metrics.py)
+  top_palm_down_z: -0.8        # palm normal (right hand +y of the wrist_yaw frame) world z <= this -> palm-down top grasp
+  top_fingers_down_z: -0.8     # spec 039: unit vector wrist_yaw_link -> rubber_hand world z <= this -> fingers-down top
+  approach_frames: 10          # approach direction = grasp-point displacement over this many frames before contact
+  lift_frames: 40              # lift height = grasp-point z rise over this many frames after the contact window
+
+bank:                          # 135-style fallback for picks (right-handed robot_base motions + arm IK to the target)
+  dir: runs/motiongen/bank_pick
+  version: v1
+  max_distance_m: 0.15
+  max_contact_error_m: 0.02

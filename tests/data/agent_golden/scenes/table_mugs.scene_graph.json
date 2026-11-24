@@ -1,0 +1,86 @@
+{
+ "schema_version": "1",
+ "stamp_s": 0.0,
+ "frame": "robot_base",
+ "objects": [
+  {
+   "object_id": "table_1",
+   "class": "table",
+   "centroid": [
+    1.1,
+    0.0,
+    0.4
+   ],
+   "extents": [
+    0.6,
+    1.2,
+    0.8
+   ],
+   "distance_m": 1.17,
+   "bearing_deg": 0.0,
+   "reachable": true,
+   "visible_fraction": 1.0
+  },
+  {
+   "object_id": "mug_red",
+   "class": "mug",
+   "centroid": [
+    1.0,
+    -0.25,
+    0.85
+   ],
+   "extents": [
+    0.08,
+    0.08,
+    0.1
+   ],
+   "distance_m": 1.336,
+   "bearing_deg": -14.04,
+   "reachable": true,
+   "visible_fraction": 1.0,
+   "color_name": "red"
+  },
+  {
+   "object_id": "mug_blue",
+   "class": "mug",
+   "centroid": [
+    1.0,
+    0.0,
+    0.85
+   ],
+   "extents": [
+    0.08,
+    0.08,
+    0.1
+   ],
+   "distance_m": 1.312,
+   "bearing_deg": 0.0,
+   "reachable": true,
+   "visible_fraction": 1.0,
+   "color_name": "blue"
+  },
+  {
+   "object_id": "mug_green",
+   "class": "mug",
+   "centroid": [
+    1.0,
+    0.25,
+    0.85
+   ],
+   "extents": [
+    0.08,
+    0.08,
+    0.1
+   ],
+   "distance_m": 1.336,
+   "bearing_deg": 14.04,
+   "reachable": true,
+   "visible_fraction": 1.0,
+   "color_name": "green"
+  }
+ ],
+ "robot": {
+  "pelvis_height": 0.79,
+  "heading_rad": 0.0
+ }
+}

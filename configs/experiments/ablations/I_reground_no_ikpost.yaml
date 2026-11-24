@@ -1,0 +1,19 @@
+# Arm config (issue 097). Validated by agentic_humanoids.eval.arms.ArmConfig. No grid or seeds here (those are in protocol_v1.yaml).
+config_version: 1
+arm_id: I
+condition: C4
+hypothesis: H1
+kind: skill
+description: "C3 without the 130 IK post-pass (139 ik_postpass=off); with B forms the 130 on/off ablation."
+skill_id: press_button_stand
+variant: stand
+execution_mode: closed_loop
+pose_source: gt
+ik_postpass: "off"
+target_source: gt
+selector: s1
+num_candidates: 8
+motion_source: fresh          # newly generated DreamControl motion (amendment 3: API-1 live, never the bank)
+candidate_set: precomputed    # the stored API-1 K = 8 set of (cell, seed, skill), shared by every arm (eval.candidate_cache)
+requires: ["060.2", "139"]
+requires_features: [execute_skill, regrounding]

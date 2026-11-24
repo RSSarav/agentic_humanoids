@@ -1,0 +1,226 @@
+"""Skill registry (issue 030): ``configs/skills.yaml`` -> validated :class:`SkillSpec` objects.
+
+Single source of truth for generation (prompt, hint template, pipeline), execution (effector, contact semantics),
+success detection (detector id) and the agent (``list(for_agent=True)``). Pure python (pydantic + pyyaml): importable
+in all three environments, no numpy/torch/jax.
+
+Example:
+    >>> from agentic_humanoids.motiongen.registry import load_registry
+    >>> reg = load_registry()
+    >>> sorted(s.skill_id for s in reg.list(for_agent=True))
+    ['press_button', 'press_button_stand']
+    >>> reg.get("press_button").text_prompt.startswith("a person walks towards")
+    True
+    >>> reg.get("kick").skill_id            # alias lookup
+    'kick_ball'
+    >>> len(reg.version)
+    64
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import sys
+from pathlib import Path
+from typing import Any, Literal
+
+import yaml
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from agentic_humanoids.common.errors import AHError, unknown_skill
+
+from .config import repo_root
+
+__all__ = ["SkillSpec", "Registry", "load_registry", "default_skills_path"]
+
+
+class HintBox(BaseModel):
+    """Axis-aligned box in HumanML3D axes (x lateral, y up, z forward), metres, human scale.
+
+    Example:
+        >>> b = HintBox(lo=(-0.5, 0.9, 0.3), hi=(0.0, 1.4, 0.6))
+        >>> round(b.hi[1] - b.lo[1], 3), b.lo
+        (0.5, (-0.5, 0.9, 0.3))
+    """
+
+    model_config = ConfigDict(extra="forbid")
+    lo: tuple[float, float, float]
+    hi: tuple[float, float, float]
+
+
+class SkillSpec(BaseModel):
+    """One skill. Fields follow issue 030; extras ``variants``, ``required_inputs``, ``hint_box_hml`` are ours.
+
+    Example:
+        >>> reg = load_registry()
+        >>> s = reg.get("press_button_stand")
+        >>> s.variant, s.controlled_joints, s.hint_template
+        ('stand', [21, 0], 'wrist_press_stand')
+        >>> s.hint_box_hml.hi
+        (0.0, 1.2, 0.45)
+    """
+
+    model_config = ConfigDict(extra="forbid")
+    skill_id: str
+    status: Literal["supported", "experimental", "unsupported"]
+    status_reason: str | None = None
+    agent_enabled: bool = False
+    text_prompt: str | None = None
+    upstream_source: str | None = None
+    variant: Literal["stand", "approach"] | None = None
+    variants: list[str] = Field(default_factory=list)
+    controlled_joints: list[int] = Field(default_factory=list)
+    hint_template: str | None = None
+    pipeline: str | None = None
+    effector: dict[str, Any]
+    contact_semantics: str
+    target_kind: str
+    required_inputs: list[str] = Field(default_factory=list)
+    hint_box_hml: HintBox | None = None
+    workspace: str | None = None
+    default_slow_down_factor: float = 1.0
+    slow_down_range: tuple[float, float] = (1.0, 3.0)
+    success_detector: str | None = None
+    aliases: list[str] = Field(default_factory=list)
+    agent: dict[str, Any] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def _reason_required(self) -> SkillSpec:
+        if self.status != "supported" and not self.status_reason:
+            raise ValueError(f"{self.skill_id}: status_reason is required when status != supported")
+        if self.status == "unsupported" and self.agent_enabled:
+            raise ValueError(f"{self.skill_id}: unsupported skills cannot be agent_enabled")
+        return self
+
+
+def default_skills_path() -> Path:
+    """Path of ``configs/skills.yaml``.
+
+    Example:
+        >>> default_skills_path().name
+        'skills.yaml'
+    """
+    return repo_root() / "configs" / "skills.yaml"
+
+
+class Registry:
+    """Loaded skill registry.
+
+    Attributes:
+        skills: ``{skill_id: SkillSpec}`` in file order.
+        version: sha256 hex of the YAML bytes (recorded in motion provenance).
+
+    Example:
+        >>> reg = load_registry()
+        >>> reg.list(for_agent=True, include_experimental=True)[0].skill_id
+        'press_button'
+        >>> try:
+        ...     reg.get("fly")
+        ... except AHError as e:
+        ...     e.code.value
+        'UNKNOWN_SKILL'
+    """
+
+    def __init__(self, skills: dict[str, SkillSpec], version: str, source: Path):
+        self.skills = skills
+        self.version = version
+        self.source = source
+        self._alias = {a.lower(): sid for sid, s in skills.items() for a in [sid, *s.aliases]}
+        self._alias.update({"kick": "kick_ball"} if "kick_ball" in skills else {})
+
+    def get(self, skill_id: str) -> SkillSpec:
+        """Look up a skill by id or alias; raises ``AHError(UNKNOWN_SKILL)`` when absent.
+
+        Example:
+            >>> load_registry().get("press_button").pipeline
+            'button_approach'
+        """
+        sid = self._alias.get(str(skill_id).lower())
+        if sid is None:
+            raise AHError(unknown_skill(f"unknown skill '{skill_id}'", stage="request",
+                                        detail={"known": sorted(self.skills)}))
+        return self.skills[sid]
+
+    def list(self, for_agent: bool = False, include_experimental: bool = False) -> list[SkillSpec]:
+        """All skills, or the agent-visible subset.
+
+        ``for_agent=True`` returns ``status == supported and agent_enabled``; experimental skills are included only
+        with ``include_experimental=True`` (and still need ``agent_enabled``).
+
+        Example:
+            >>> [s.skill_id for s in load_registry().list(for_agent=True)]
+            ['press_button', 'press_button_stand']
+            >>> len(load_registry().list())
+            8
+        """
+        out = list(self.skills.values())
+        if not for_agent:
+            return out
+        ok = {"supported"} | ({"experimental"} if include_experimental else set())
+        return [s for s in out if s.status in ok and s.agent_enabled]
+
+    def validate_refs(self) -> dict[str, list[str]]:
+        """Check that ``hint_template`` and ``pipeline`` ids resolve; return ``{"unresolved": [...], "external": [...]}``.
+
+        Unresolved ids are tolerated only for ``status == unsupported``; for others a ``ValueError`` is raised.
+        ``success_detector`` / ``workspace`` belong to other modules and are listed under ``external`` unchecked.
+
+        Example:
+            >>> r = load_registry().validate_refs()
+            >>> "kick_ball:pipeline=None" in r["unresolved"], any(u.startswith("press_button") for u in r["unresolved"])
+            (True, False)
+        """
+        from . import hints as _hints  # lazy name tables (numpy only)
+        from .pipelines import PIPELINE_IDS
+
+        unresolved, external, bad = [], [], []
+        for s in self.skills.values():
+            for kind, val, table in (("hint_template", s.hint_template, set(_hints.TEMPLATES)),
+                                     ("pipeline", s.pipeline, set(PIPELINE_IDS))):
+                if val in table:
+                    continue
+                unresolved.append(f"{s.skill_id}:{kind}={val}")
+                if s.status != "unsupported" and not (kind == "pipeline" and s.status == "experimental"):
+                    bad.append(f"{s.skill_id}:{kind}={val}")
+            for kind in ("success_detector", "workspace"):
+                if getattr(s, kind):
+                    external.append(f"{s.skill_id}:{kind}={getattr(s, kind)}")
+        if bad:
+            raise ValueError(f"unresolved refs on non-unsupported skills: {bad}")
+        return {"unresolved": unresolved, "external": external}
+
+    def dump(self) -> dict[str, Any]:
+        """Sorted JSON-able dump incl. the version hash (``--dump`` CLI).
+
+        Example:
+            >>> d = load_registry().dump()
+            >>> sorted(d)[:2], len(d["skills"])
+            (['skills', 'version'], 8)
+        """
+        return {"version": self.version,
+                "skills": {k: v.model_dump(mode="json") for k, v in sorted(self.skills.items())}}
+
+
+def load_registry(path: str | Path | None = None) -> Registry:
+    """Load and validate ``configs/skills.yaml`` (or ``path``).
+
+    Example:
+        >>> reg = load_registry()
+        >>> len(reg.skills), reg.get("sit").status
+        (8, 'unsupported')
+    """
+    p = Path(path) if path else default_skills_path()
+    raw = p.read_bytes()
+    doc = yaml.safe_load(raw)
+    skills = {sid: SkillSpec(skill_id=sid, **body) for sid, body in doc["skills"].items()}
+    return Registry(skills, hashlib.sha256(raw).hexdigest(), p)
+
+
+if __name__ == "__main__":  # python -m agentic_humanoids.motiongen.registry --dump
+    reg = load_registry()
+    if "--dump" in sys.argv:
+        print(json.dumps(reg.dump(), indent=1, sort_keys=True))
+    else:
+        for s in reg.list():
+            print(f"{s.skill_id:20s} {s.status:12s} agent={s.agent_enabled}")

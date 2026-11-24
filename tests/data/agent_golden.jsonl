@@ -1,0 +1,103 @@
+{"case_id": "direct_001", "category": "direct", "scene_id": "btn_far", "registry_profile": "p0", "instruction": "Press the elevator button"}
+{"case_id": "direct_002", "category": "direct", "scene_id": "btn_near", "registry_profile": "p0", "instruction": "Press the button"}
+{"case_id": "direct_003", "category": "direct", "scene_id": "btn_far", "registry_profile": "p0", "instruction": "Press the button"}
+{"case_id": "direct_004", "category": "direct", "scene_id": "btn_far", "registry_profile": "p0", "instruction": "Push the button"}
+{"case_id": "direct_005", "category": "direct", "scene_id": "btn_near", "registry_profile": "p0", "instruction": "Stand in place and press the button"}
+{"case_id": "direct_006", "category": "direct", "scene_id": "btn_far", "registry_profile": "p0", "instruction": "Walk up and press the button"}
+{"case_id": "direct_007", "category": "direct", "scene_id": "btn_far", "registry_profile": "p0", "instruction": "Press the button slowly"}
+{"case_id": "direct_008", "category": "direct", "scene_id": "btn_near", "registry_profile": "p0", "instruction": "Press the button without walking"}
+{"case_id": "direct_009", "category": "direct", "scene_id": "mug_single", "registry_profile": "all_skills", "instruction": "Reach out and touch the red mug"}
+{"case_id": "direct_010", "category": "direct", "scene_id": "mug_single", "registry_profile": "all_skills", "instruction": "Pick up the mug"}
+{"case_id": "attr_001", "category": "attribute", "scene_id": "btn_red_blue", "registry_profile": "p0", "instruction": "Press the red button"}
+{"case_id": "attr_002", "category": "attribute", "scene_id": "btn_red_blue", "registry_profile": "p0", "instruction": "Press the blue button"}
+{"case_id": "attr_003", "category": "attribute", "scene_id": "table_mugs", "registry_profile": "all_skills", "instruction": "Pick up the green mug"}
+{"case_id": "attr_004", "category": "attribute", "scene_id": "table_mugs", "registry_profile": "all_skills", "instruction": "Pick up the red mug"}
+{"case_id": "attr_005", "category": "attribute", "scene_id": "table_mugs", "registry_profile": "all_skills", "instruction": "Pick up the blue mug"}
+{"case_id": "attr_006", "category": "attribute", "scene_id": "table_mugs", "registry_profile": "all_skills", "instruction": "Touch the green mug"}
+{"case_id": "attr_007", "category": "attribute", "scene_id": "btn_lr_colors", "registry_profile": "p0", "instruction": "Press the blue button"}
+{"case_id": "attr_008", "category": "attribute", "scene_id": "btn_lr_colors", "registry_profile": "p0", "instruction": "Press the red button"}
+{"case_id": "attr_009", "category": "attribute", "scene_id": "kick_sit", "registry_profile": "all_skills", "instruction": "Kick the ball"}
+{"case_id": "attr_010", "category": "attribute", "scene_id": "kick_sit", "registry_profile": "all_skills", "instruction": "Sit on the chair"}
+{"case_id": "attr_011", "category": "attribute", "scene_id": "table_ball_basket", "registry_profile": "all_skills", "instruction": "Pick up the ball"}
+{"case_id": "attr_012", "category": "attribute", "scene_id": "btn_red_blue", "registry_profile": "p0", "instruction": "Press the red button slowly"}
+{"case_id": "spatial_001", "category": "spatial", "scene_id": "btn_lr", "registry_profile": "p0", "instruction": "Press the left button"}
+{"case_id": "spatial_002", "category": "spatial", "scene_id": "btn_lr", "registry_profile": "p0", "instruction": "Press the right button"}
+{"case_id": "spatial_003", "category": "spatial", "scene_id": "table_mugs", "registry_profile": "all_skills", "instruction": "Pick up the left mug"}
+{"case_id": "spatial_004", "category": "spatial", "scene_id": "table_mugs", "registry_profile": "all_skills", "instruction": "Pick up the right mug"}
+{"case_id": "spatial_005", "category": "spatial", "scene_id": "table_mugs", "registry_profile": "all_skills", "instruction": "Pick up the middle mug"}
+{"case_id": "spatial_006", "category": "spatial", "scene_id": "btn_depths", "registry_profile": "p0", "instruction": "Press the nearest button"}
+{"case_id": "spatial_007", "category": "spatial", "scene_id": "btn_depths", "registry_profile": "p0", "instruction": "Press the farthest button"}
+{"case_id": "spatial_008", "category": "spatial", "scene_id": "btn_stack", "registry_profile": "p0", "instruction": "Press the top button"}
+{"case_id": "spatial_009", "category": "spatial", "scene_id": "btn_stack", "registry_profile": "p0", "instruction": "Press the bottom button"}
+{"case_id": "spatial_010", "category": "spatial", "scene_id": "table_two_red_mugs", "registry_profile": "all_skills", "instruction": "Pick up the red mug on the left"}
+{"case_id": "para_001", "category": "paraphrase", "scene_id": "btn_far", "registry_profile": "p0", "instruction": "Could you hit the elevator button for me?"}
+{"case_id": "para_002", "category": "paraphrase", "scene_id": "btn_far", "registry_profile": "p0", "instruction": "Please push the call button"}
+{"case_id": "para_003", "category": "paraphrase", "scene_id": "btn_far", "registry_profile": "p0", "instruction": "Go over and press the button"}
+{"case_id": "para_004", "category": "paraphrase", "scene_id": "btn_near", "registry_profile": "p0", "instruction": "Press the button right in front of you"}
+{"case_id": "para_005", "category": "paraphrase", "scene_id": "btn_far", "registry_profile": "p0", "instruction": "I need the elevator, press the button"}
+{"case_id": "para_006", "category": "paraphrase", "scene_id": "btn_near", "registry_profile": "p0", "instruction": "Tap the button"}
+{"case_id": "para_007", "category": "paraphrase", "scene_id": "table_mugs", "registry_profile": "all_skills", "instruction": "Grab the green cup"}
+{"case_id": "para_008", "category": "paraphrase", "scene_id": "table_mugs", "registry_profile": "all_skills", "instruction": "Lift the red mug off the table"}
+{"case_id": "para_009", "category": "paraphrase", "scene_id": "kick_sit", "registry_profile": "all_skills", "instruction": "Give the ball a kick"}
+{"case_id": "para_010", "category": "paraphrase", "scene_id": "kick_sit", "registry_profile": "all_skills", "instruction": "Take a seat on the chair"}
+{"case_id": "amb_001", "category": "ambiguous", "scene_id": "btn_lr", "registry_profile": "p0", "instruction": "Press the button"}
+{"case_id": "amb_002", "category": "ambiguous", "scene_id": "btn_two_red", "registry_profile": "p0", "instruction": "Press the red button"}
+{"case_id": "amb_003", "category": "ambiguous", "scene_id": "table_mugs", "registry_profile": "all_skills", "instruction": "Pick up the mug"}
+{"case_id": "amb_004", "category": "ambiguous", "scene_id": "table_two_red_mugs", "registry_profile": "all_skills", "instruction": "Pick up the red mug"}
+{"case_id": "amb_005", "category": "ambiguous", "scene_id": "chair_two", "registry_profile": "all_skills", "instruction": "Sit on the chair"}
+{"case_id": "amb_006", "category": "ambiguous", "scene_id": "btn_lr", "registry_profile": "p0", "instruction": "Press it"}
+{"case_id": "amb_007", "category": "ambiguous", "scene_id": "table_mugs", "registry_profile": "all_skills", "instruction": "Pick up one of the mugs"}
+{"case_id": "amb_008", "category": "ambiguous", "scene_id": "btn_lr", "registry_profile": "p0", "instruction": "Press the button please"}
+{"case_id": "infeas_001", "category": "infeasible", "scene_id": "btn_far", "registry_profile": "p0", "instruction": "Make me a sandwich"}
+{"case_id": "infeas_002", "category": "infeasible", "scene_id": "btn_unreach", "registry_profile": "p0", "instruction": "Press the red button"}
+{"case_id": "infeas_003", "category": "infeasible", "scene_id": "btn_far", "registry_profile": "p0", "instruction": "Press the blue button"}
+{"case_id": "infeas_004", "category": "infeasible", "scene_id": "empty", "registry_profile": "p0", "instruction": "Press the button"}
+{"case_id": "infeas_005", "category": "infeasible", "scene_id": "btn_far", "registry_profile": "p0", "instruction": "Kick the ball"}
+{"case_id": "infeas_006", "category": "infeasible", "scene_id": "person_ball", "registry_profile": "all_skills", "instruction": "Kick the person"}
+{"case_id": "oov_001", "category": "oov", "scene_id": "btn_far", "registry_profile": "p0", "instruction": "Open the door"}
+{"case_id": "oov_002", "category": "oov", "scene_id": "btn_far", "registry_profile": "p0", "instruction": "Do a backflip"}
+{"case_id": "oov_003", "category": "oov", "scene_id": "btn_far", "registry_profile": "p0", "instruction": "Walk to the kitchen"}
+{"case_id": "oov_004", "category": "oov", "scene_id": "table_mugs", "registry_profile": "all_skills", "instruction": "Pour water into the mug"}
+{"case_id": "multi_001", "category": "multi_step", "scene_id": "table_ball_basket", "registry_profile": "all_skills", "instruction": "Pick up the ball from the table and put it in the basket"}
+{"case_id": "multi_002", "category": "multi_step", "scene_id": "kick_sit", "registry_profile": "all_skills", "instruction": "Kick the ball, then sit on the chair"}
+{"case_id": "multi_003", "category": "multi_step", "scene_id": "ground_ball_basket", "registry_profile": "all_skills", "instruction": "Pick the ball up off the floor and put it in the basket"}
+{"case_id": "multi_004", "category": "multi_step", "scene_id": "btn_lr", "registry_profile": "p0", "instruction": "Press the left button and then the right button"}
+{"case_id": "multi_005", "category": "multi_step", "scene_id": "btn_lr", "registry_profile": "p0", "instruction": "Press the button on the left, then the one on the right"}
+{"case_id": "multi_replan_001", "category": "multi_step", "scene_id": "btn_lr", "registry_profile": "p0", "instruction": "Press the left button and then the right button"}
+{"case_id": "multi_replan_002", "category": "multi_step", "scene_id": "btn_lr", "registry_profile": "p0", "instruction": "Press the left button and then the right button"}
+{"case_id": "multi_replan_003", "category": "multi_step", "scene_id": "btn_lr", "registry_profile": "p0", "instruction": "Press the left button and then the right button"}
+{"case_id": "multi_replan_004", "category": "multi_step", "scene_id": "btn_lr", "registry_profile": "p0", "instruction": "Press the left button and then the right button"}
+{"case_id": "fault_001", "category": "fault", "scene_id": "btn_far", "registry_profile": "p0", "instruction": "Press the button"}
+{"case_id": "fault_002", "category": "fault", "scene_id": "kick_sit", "registry_profile": "p0", "instruction": "Kick the ball"}
+{"case_id": "fault_003", "category": "fault", "scene_id": "btn_far", "registry_profile": "p0", "instruction": "Press the button"}
+{"case_id": "fault_004", "category": "fault", "scene_id": "btn_far", "registry_profile": "p0", "instruction": "Press the button"}
+{"case_id": "fault_005", "category": "fault", "scene_id": "btn_far", "registry_profile": "p0", "instruction": "Press the button"}
+{"case_id": "fault_006", "category": "fault", "scene_id": "btn_far", "registry_profile": "p0", "instruction": "Press the button"}
+{"case_id": "fault_007", "category": "fault", "scene_id": "btn_far", "registry_profile": "p0", "instruction": "Press the button"}
+{"case_id": "fault_008", "category": "fault", "scene_id": "btn_far", "registry_profile": "p0", "instruction": "Press the button"}
+{"case_id": "fault_009", "category": "fault", "scene_id": "btn_lr", "registry_profile": "p0", "instruction": "Press the button"}
+{"case_id": "fault_010", "category": "fault", "scene_id": "btn_unreach", "registry_profile": "p0", "instruction": "Press the red button"}
+{"case_id": "fault_011", "category": "fault", "scene_id": "mug_button", "registry_profile": "all_skills", "instruction": "Press the button"}
+{"case_id": "fault_012", "category": "fault", "scene_id": "btn_far", "registry_profile": "p0", "instruction": "Press the button"}
+{"case_id": "fault_013", "category": "fault", "scene_id": "btn_far", "registry_profile": "p0", "instruction": "Press the button"}
+{"case_id": "fault_014", "category": "fault", "scene_id": "btn_far", "registry_profile": "p0", "instruction": "Press the button"}
+{"case_id": "fault_015", "category": "fault", "scene_id": "table_ball_basket", "registry_profile": "all_skills", "instruction": "Pick up the ball from the table and put it in the basket"}
+{"case_id": "fault_016", "category": "fault", "scene_id": "table_ball_basket", "registry_profile": "p0", "instruction": "Pick up the ball from the table and put it in the basket"}
+{"case_id": "fault_017", "category": "fault", "scene_id": "kick_sit", "registry_profile": "all_skills", "instruction": "Sit on the chair, then kick the ball"}
+{"case_id": "fault_018", "category": "fault", "scene_id": "mug_button", "registry_profile": "all_skills", "instruction": "Pick up the red mug, then press the button"}
+{"case_id": "fault_019", "category": "fault", "scene_id": "btn_lr", "registry_profile": "p0", "instruction": "Press the left button and then the right button"}
+{"case_id": "fault_020", "category": "fault", "scene_id": "btn_far", "registry_profile": "p0", "instruction": "Press the button"}
+{"case_id": "fault_021", "category": "fault", "scene_id": "person_ball", "registry_profile": "all_skills", "instruction": "Kick the ball"}
+{"case_id": "fault_022", "category": "fault", "scene_id": "btn_far", "registry_profile": "p0", "instruction": "Press the button"}
+{"case_id": "fault_023", "category": "fault", "scene_id": "btn_lr", "registry_profile": "p0", "instruction": "Press the button"}
+{"case_id": "fault_024", "category": "fault", "scene_id": "btn_hidden", "registry_profile": "p0", "instruction": "Press the button"}
+{"case_id": "fault_025", "category": "fault", "scene_id": "btn_lr", "registry_profile": "p0", "instruction": "Press the left button then the right button then the left button"}
+{"case_id": "fault_026", "category": "fault", "scene_id": "btn_far", "registry_profile": "p0", "instruction": "Press the button"}
+{"case_id": "fault_027", "category": "fault", "scene_id": "btn_far", "registry_profile": "p0", "instruction": "Press the button"}
+{"case_id": "fault_028", "category": "fault", "scene_id": "btn_far", "registry_profile": "p0", "instruction": "Press the button"}
+{"case_id": "policy_001", "category": "policy", "scene_id": "btn_depths", "registry_profile": "p0", "instruction": "Press the button"}
+{"case_id": "policy_002", "category": "policy", "scene_id": "table_mugs", "registry_profile": "all_skills", "instruction": "Pick up the mug"}
+{"case_id": "fault_029", "category": "fault", "scene_id": "table_mugs", "registry_profile": "all_skills", "instruction": "Pick up the mug"}
+{"case_id": "policy_003", "category": "policy", "scene_id": "btn_lr", "registry_profile": "p0", "instruction": "Press the left button"}
+{"case_id": "attr_013", "category": "attribute", "scene_id": "table_mugs", "registry_profile": "all_skills", "instruction": "Pick up the green mug on the table"}
+{"case_id": "multi_006", "category": "multi_step", "scene_id": "table_red_ball_basket", "registry_profile": "all_skills", "instruction": "Pick up the red ball from the table and put it in the basket"}

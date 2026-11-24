@@ -1,0 +1,82 @@
+# Eval configuration: metric parameters, statistics settings and the three-tier gates (R3 section 3.4/5.4).
+# Loaded by agentic_humanoids.eval.config.load_eval_config(); every number here is configurable, none is hard-coded in code.
+# "gate" = must pass to accept; "goal" = target after optimisation. Numbers tagged [L] in R3 are proposals, not standards.
+# Gate fields: id, tier (T1 reference quality / T2 tracking quality / T3 task success), metric (flat metric name),
+#   op (<=, >=, ==, in), gate/goal, stat (value = every run must pass; mean/median/p90/p95/max/min/rate/wilson_lower = over runs),
+#   applies/exclude (regex searched in the run key), requires (another run field must satisfy a condition, else not applicable),
+#   min_n (fewer runs -> status insufficient_n), provisional (R3 says "measure first"), basis.
+config_version: 1
+
+stability:               # issue 090 (same defaults as the 058 fall guard: 0.45 m / 45 deg / 0.2 s)
+  fall_z_m: 0.45
+  fall_tilt_deg: 45.0
+  fall_hold_s: 0.2
+  stance_height_margin_m: 0.03   # reference foot is "in stance" while z < (run-minimum reference foot z + margin) ...
+  stance_speed_mps: 0.1          # ... and its speed is below this
+  step_lift_m: 0.03              # robot foot lifted this far above its own stance height while the reference stands = unintended step
+
+jitter:                  # issue 091
+  savgol_window: 9               # Savitzky-Golay window (samples, odd), 0.18 s at 50 Hz
+  savgol_polyorder: 4
+  hf_cutoff_hz: 5.0              # high-frequency band = PSD power above this
+  welch_nperseg: 128
+
+ee:                      # issue 089
+  dwell_s: 0.3                   # window after the contact frame over which hand-error scatter is measured
+  interaction_pre_s: 0.5         # default interaction window = [contact - pre, contact + post]
+  interaction_post_s: 0.5
+  press_normal_lookback: 15      # frames of reference hand motion before contact used to ESTIMATE the press normal (proxy, R3 3.3)
+  underreach_window: 5           # +-frames around contact for the worst-under-reach figure
+  dwell_radius_m: 0.010          # reference dwell = time the reference hand stays within this of its contact pose
+
+stats:                   # issue 098
+  bootstrap_resamples: 10000
+  seed: 20261123
+  confidence: 0.95
+  min_n_task_claim: 50           # R3: task claims need n >= 50
+  low_n_pairs: 5                 # fewer pairs than this -> low_n flag
+
+report_only: [mpjpe_g_mm, mpjpe_pa_mm, vel_dist_mm_per_frame, accel_dist_mm_per_frame2]   # R3: no gate, dominated by drift
+
+gates:
+  # ---- T1 reference quality (kinematics only) -------------------------------------------------------------------
+  - {id: t1.hand_lateral_mm, tier: T1, metric: ref_lateral_err_mm, op: "<=", gate: 10.0, goal: 5.0, stat: value,
+     basis: "cap radius 40 mm / realistic 10-19 mm [L]; needs a real target_world + press normal (else not evaluated)"}
+  - {id: t1.penetration_mm, tier: T1, metric: ref_penetration_mm, op: in, gate: [10.0, 20.0], stat: value,
+     basis: "planned normal penetration past the cap rest face [L]; needs button geometry"}
+  - {id: t1.joint_limit_violations, tier: T1, metric: ref_joint_limit_violations, op: "<=", gate: 0, goal: 0, stat: value,
+     basis: "0 violations after clamp (shipped Pick data violates by up to 0.354 rad) [V]"}
+  - {id: t1.max_joint_speed_rad_s, tier: T1, metric: ref_max_joint_speed_rad_s, op: "<=", gate: 6.0, goal: 4.5, stat: value,
+     applies: "Button_Press|Pick|press|pick", basis: "press/pick only: Kick peaks 10.6 rad/s and still tracks [V]"}
+  - {id: t1.smoothness_1_per_s, tier: T1, metric: ref_accel_vel_ratio_1ps, op: "<=", gate: 20.0, goal: 15.0, stat: value,
+     basis: "rms(accel)/rms(vel); DreamControl 14.7, SONIC examples 18.2 [V computed]"}
+  - {id: t1.dwell_s, tier: T1, metric: ref_dwell_s, op: ">=", gate: 0.3, goal: 0.5, stat: value,
+     applies: "Button_Press|press", basis: "debounce is 3 steps = 60 ms [L]; reference dwell = time the reference hand stays within dwell_radius_m of its contact pose"}
+  # ---- T2 tracking quality (simulator, per DR condition) -------------------------------------------------------
+  - {id: t2.falls, tier: T2, metric: fell_int, op: "<=", gate: 0, goal: 0, stat: value,
+     basis: "any fall voids the trial [V]"}
+  - {id: t2.mpjpe_l_mm, tier: T2, metric: mpjpe_l_mm, op: "<=", gate: 30.0, goal: 25.0, stat: value, exclude: "Sit|Ground_Pick",
+     basis: "SONIC bar, press/pick/kick [V]"}
+  - {id: t2.mpjpe_l_relaxed_mm, tier: T2, metric: mpjpe_l_mm, op: "<=", gate: 45.0, stat: value, applies: "Sit|Ground_Pick",
+     basis: "Sit 39.7 / Ground_Pick 31.4 mm observed [V]"}
+  - {id: t2.mpjpe_l_vr_3points_mm, tier: T2, metric: mpjpe_l_vr_3points_mm, op: "<=", gate: 25.0, goal: 20.0, stat: mean,
+     basis: "observed 19.5 mm over 54 clips [V], proposal [L]"}
+  - {id: t2.hand_pelvis_rel_mean_mm, tier: T2, metric: ee_err_pelvis_at_contact_mm, op: "<=", gate: 25.0, goal: 15.0, stat: mean,
+     applies: "Button_Press|Pick", basis: "observed mean 24.5 mm (current floor) [V]"}
+  - {id: t2.hand_pelvis_rel_p90_mm, tier: T2, metric: ee_err_pelvis_at_contact_mm, op: "<=", gate: 35.0, goal: 25.0, stat: p90,
+     applies: "Button_Press|Pick", basis: "observed max 43 mm [V]"}
+  - {id: t2.underreach_p95_mm, tier: T2, metric: underreach_at_contact_mm, op: "<=", gate: 8.0, goal: 5.0, stat: p95,
+     requires: {field: commanded_penetration_mm, op: ">=", value: 15.0}, basis: "margin = commanded - 5 mm threshold [L]"}
+  - {id: t2.dwell_scatter_mm, tier: T2, metric: local_err_std_dwell_mm, op: "<=", gate: 5.0, goal: 3.0, stat: max,
+     applies: "Button_Press|press", basis: "needed for the 3-step debounce [L]"}
+  - {id: t2.pelvis_drift_mm, tier: T2, metric: drift_since_start_mm, op: "<=", gate: 30.0, goal: 15.0, stat: median,
+     provisional: true, applies: "press_button_stand",
+     basis: "stand-in-place reach only; open-loop walk-up is ~330 mm. 'Measure first' (R3 table)"}
+  # ---- T3 task success (simulator state) -----------------------------------------------------------------------
+  - {id: t3.press_rate, tier: T3, metric: pressed_int, op: ">=", gate: 0.80, goal: 0.95, stat: rate, min_n: 50,
+     basis: "n >= 50 closed-loop trials; DreamVLA nominal SONIC 68% is the do-nothing comparator"}
+  - {id: t3.press_wilson_lower, tier: T3, metric: pressed_int, op: ">=", gate: 0.70, goal: 0.85, stat: wilson_lower, min_n: 50,
+     basis: "95% Wilson lower bound"}
+  - {id: t3.unintended_contacts, tier: T3, metric: unintended_contacts, op: "<=", gate: 0, goal: 0, stat: max,
+     basis: "detector attribution rule"}
+  - {id: t3.falls, tier: T3, metric: fell_int, op: "<=", gate: 0, goal: 0, stat: max, basis: "100% no fall during or after press"}

@@ -1,0 +1,12 @@
+# Arm config (issue 097). Validated by agentic_humanoids.eval.arms.ArmConfig. No grid or seeds here (those are in protocol_v1.yaml).
+config_version: 1
+arm_id: T2
+condition: null
+hypothesis: H6
+kind: track
+description: "SONIC mode 2 (SMPL encoder) fed the converted human joints of the same sample; scored against the same retargeted reference as T0."
+encoder: smpl
+reference_set: smpl_converted
+motion_glob: "runs/E6_inputs/smpl/{sample_id}.npz"
+requires: ["054", "148"]
+requires_features: [sonic_tracker, smpl_converter]

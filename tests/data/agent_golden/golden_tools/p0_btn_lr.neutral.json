@@ -1,0 +1,197 @@
+[
+ {
+  "description": "Return an ordered plan of 1..6 steps (one action = one step). Each step names a catalogue skill and a scene-graph object_id; never coordinates. Preconditions/effects are owned by the catalogue.",
+  "name": "plan_sequence",
+  "parameters": {
+   "$schema": "https://json-schema.org/draft/2020-12/schema",
+   "additionalProperties": false,
+   "properties": {
+    "assumptions": {
+     "items": {
+      "type": "string"
+     },
+     "type": "array"
+    },
+    "rationale": {
+     "maxLength": 300,
+     "type": "string"
+    },
+    "steps": {
+     "items": {
+      "additionalProperties": false,
+      "properties": {
+       "depends_on": {
+        "items": {
+         "type": "string"
+        },
+        "type": "array"
+       },
+       "object_id": {
+        "enum": [
+         "button_1",
+         "button_2",
+         null
+        ],
+        "type": [
+         "string",
+         "null"
+        ]
+       },
+       "rationale": {
+        "maxLength": 200,
+        "type": "string"
+       },
+       "skill_id": {
+        "enum": [
+         "press_button",
+         "press_button_stand"
+        ],
+        "type": "string"
+       },
+       "slow_down_factor": {
+        "default": 1.0,
+        "maximum": 3.0,
+        "minimum": 1.0,
+        "type": "number"
+       },
+       "step_id": {
+        "pattern": "^s[1-9][0-9]?$",
+        "type": "string"
+       }
+      },
+      "required": [
+       "step_id",
+       "skill_id",
+       "object_id"
+      ],
+      "type": "object"
+     },
+     "maxItems": 6,
+     "minItems": 1,
+     "type": "array"
+    }
+   },
+   "required": [
+    "steps"
+   ],
+   "type": "object"
+  }
+ },
+ {
+  "description": "One-step alias of plan_sequence: choose one catalogue skill and one scene-graph object_id.",
+  "name": "select_skill",
+  "parameters": {
+   "$schema": "https://json-schema.org/draft/2020-12/schema",
+   "additionalProperties": false,
+   "properties": {
+    "object_id": {
+     "enum": [
+      "button_1",
+      "button_2",
+      null
+     ],
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "rationale": {
+     "type": "string"
+    },
+    "skill_id": {
+     "enum": [
+      "press_button",
+      "press_button_stand"
+     ],
+     "type": "string"
+    },
+    "slow_down_factor": {
+     "default": 1.0,
+     "maximum": 3.0,
+     "minimum": 1.0,
+     "type": "number"
+    }
+   },
+   "required": [
+    "skill_id",
+    "object_id"
+   ],
+   "type": "object"
+  }
+ },
+ {
+  "description": "The instruction is ambiguous or missing a referent: ask one question instead of guessing.",
+  "name": "ask_clarification",
+  "parameters": {
+   "$schema": "https://json-schema.org/draft/2020-12/schema",
+   "additionalProperties": false,
+   "properties": {
+    "candidate_object_ids": {
+     "items": {
+      "enum": [
+       "button_1",
+       "button_2"
+      ],
+      "type": "string"
+     },
+     "type": "array"
+    },
+    "question": {
+     "minLength": 1,
+     "type": "string"
+    },
+    "reason": {
+     "enum": [
+      "multiple_matches",
+      "missing_referent",
+      "underspecified_skill"
+     ],
+     "type": "string"
+    }
+   },
+   "required": [
+    "question"
+   ],
+   "type": "object"
+  }
+ },
+ {
+  "description": "No catalogue skill / scene object can satisfy the instruction.",
+  "name": "report_infeasible",
+  "parameters": {
+   "$schema": "https://json-schema.org/draft/2020-12/schema",
+   "additionalProperties": false,
+   "properties": {
+    "nearest_skill_id": {
+     "enum": [
+      "press_button",
+      "press_button_stand",
+      null
+     ],
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "reason": {
+     "minLength": 1,
+     "type": "string"
+    },
+    "reason_code": {
+     "enum": [
+      "no_matching_skill",
+      "no_matching_object",
+      "out_of_workspace",
+      "skill_not_enabled",
+      "unsafe_request"
+     ],
+     "type": "string"
+    }
+   },
+   "required": [
+    "reason"
+   ],
+   "type": "object"
+  }
+ }
+]

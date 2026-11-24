@@ -1,0 +1,326 @@
+# Experiment protocol v1 (issue 084) + pre-registration (issue 117), machine-readable half.
+# Human-readable half: internal/results/phase4_M4_protocol.md (rationale, H1-H6 table, run counts, bundle hash).
+# Loaded by agentic_humanoids.eval.protocol.load_protocol(); expanded by agentic_humanoids.eval.expand.expand().
+# FREEZE RULE: thresholds tagged "proposed" are proposals for the user. Once the user approves, status becomes "frozen"
+# and the bundle hash (this file + cells + experiment files + arm files) is recorded; after the first sweep result no
+# threshold, grid or seed list changes except as a numbered amendment appended at the end of this file.
+config_version: 1
+protocol_version: "1.3"     # amendment 3 (1.2 = amendment 2, 1.1 = amendment 1)
+status: draft            # draft -> frozen (user approval only)
+
+grid:
+  cells_file: experiments/cells_button_v1.yaml   # explicit cell list from issue 037 (scripts/eval/build_protocol_cells.py)
+  frame: robot_base                             # target = [depth, y, z]; z is height above the floor
+  unreachable_policy: report_separately         # "out of workspace": listed, never run, never counted as failures
+
+seeds:
+  generation: [0, 1, 2, 3, 4]   # full sweep = 5 generation seeds per reachable cell; smoke = the first 2
+  sim_offset: 1000              # per-run sim reset seed = sim_offset + generation seed (identical across arms -> paired design)
+  sample_seed: 0                # tracking-only experiments (E6, R153) use one generation-independent seed
+
+profiles:
+  tiny:  {generation_seeds: 2, dr: ["on", "off"], cells_override: tiny, max_factor_levels: 2, max_samples: 2}   # infrastructure dry-run only
+  smoke: {generation_seeds: 2, dr: ["on"]}          # headline DR condition only (084 smoke counts)
+  full:  {generation_seeds: 5, dr: ["on", "off"]}   # every claim reported under DR on (headline) and DR off
+  m4:    {generation_seeds: 3, dr: ["on", "off"]}   # amendment 1 (GPU time, §6 reduction order): E1/E3 on the depth-0.30 reachable cells (21) x 3 seeds -> n = 63 per arm per DR
+  m4h:   {generation_seeds: 5, dr: ["on"]}          # amendment 1: headline DR only, 10 smoke cells x 5 seeds (E2, E4 iso, ABL) -> n = 50 per (arm, level)
+  # amendment 2: grid v2 (API-2's own workspace query). a = all cells (both hands), r = right-hand cells only; 3 / 5 seeds.
+  # E1 / E3 / ABL use m4<a|r><3|5> (DR on + off); E2 / E4 use m4h<a|r> (DR on, 5 seeds). The variant is chosen at the code freeze.
+  m4a3:  {generation_seeds: 3, dr: ["on", "off"], cells_file: experiments/cells_button_v2.yaml}   # E1/E3: 22 cells -> n = 66
+  m4a5:  {generation_seeds: 5, dr: ["on", "off"], cells_file: experiments/cells_button_v2.yaml}   # E1/E3: 22 cells -> n = 110
+  m4r3:  {generation_seeds: 3, dr: ["on", "off"], cells_file: experiments/cells_button_v2.yaml}   # E1/E3: 14 cells -> n = 42 (< 50)
+  m4r5:  {generation_seeds: 5, dr: ["on", "off"], cells_file: experiments/cells_button_v2.yaml}   # E1/E3: 14 cells -> n = 70
+  m4ha:  {generation_seeds: 5, dr: ["on"], cells_file: experiments/cells_button_v2.yaml}          # E4/ABL: smoke (10, both hands); E2: smoke_right
+  m4hr:  {generation_seeds: 5, dr: ["on"], cells_file: experiments/cells_button_v2.yaml}          # E2/E4/ABL: smoke_right (10 right-hand cells)
+
+dr:
+  headline: "on"
+  conditions:
+    "on":  {domain_randomization: true,  push_events: false, note: "SONIC startup DR (friction 0.3-1.6, joint offsets +-0.01 rad, torso COM, wrist/torso mass x0.8-1.5); amendment 1: re-drawn at EVERY reset from the run's sim seed (tracking dr_per_reset: true; values + draw_hash in the telemetry meta), so every (cell, seed) run has its own draw, identical across arms; process_seed only seeds the worker's startup draw, which no run uses"}
+    "off": {domain_randomization: false, push_events: false, note: "nominal; deterministic at a fixed seed (R3) -> differences are real but not generalisable"}
+
+fixed_settings:
+  use_encoder: g1                 # SONIC mode 0 (E6 varies it)
+  observation_corruption: false
+  push_events: false
+  physics_dt_s: 0.005
+  decimation: 4                   # 50 Hz control
+  ground_fix_m: 0.035             # applied once (adapter import)
+  target_noise: none              # only E4 varies it
+  button_tier: generous           # r 40 mm, travel 10 mm, threshold 5 mm (configs/scenes/button.yaml)
+  commanded_penetration_mm: [15, 20]
+  press_dwell_s: [0.3, 0.5]
+  main_press_mode: stand_in_place_reach_with_arm_ik   # press_button_stand; walk-up is the drift ablation (arm A)
+  num_candidates: 8
+  selector: s1
+  attachment_grasp_disclosed: true   # every pick result carries the "attachment grasp" label (ADR-08)
+  # ---- amendment 1: how a cell becomes an API-2 request (read by eval.backends.execute_skill_backend.request_mapping) ----
+  cell_point: palm                # cells are 037 rubber_hand (palm) points, NOT button faces
+  button_face_offset_m: 0.1545    # button face = cell + this along +x (orchestrator reach.palm_to_patch_m 0.172 - press.penetration_m 0.0175),
+                                  # so API-2's own 037 query point (contact point - 0.172 m) is exactly the cell
+  walkup_extra_m: 1.15            # walk-up arms (variant walk_up: A, C): the button is this much further ahead, so the robot walks
+                                  # ~1.15-1.2 m to the 0.45 m standoff first (060.1 scale); stand arms press from the spawn
+  spawn_jitter_xy_m: 0.05         # generation seed g >= 1: robot spawn xy uniform in a disc of this radius, rng default_rng(1000 + g)
+  spawn_jitter_yaw_rad: 0.10      # ... and yaw uniform in [-this, this]; g = 0 = nominal spawn (orchestrator experiment convention).
+                                  # Same draw in every arm (pairing). Without it DR-off seeds are bitwise repeats (bank clips ignore the seed)
+  settle_after_reset_s: 1.0       # robot stands still this long after every reset, before the request (orchestrator regrounding.settle_s)
+
+success:
+  button: "detector 085 contact rule (amendment 2): button travel >= 5 mm for >= 3 consecutive 50 Hz steps AND a PhysX contact sensor on the cap reports a hand link pushing it with >= 0.5 N on those steps AND no non-hand body pushing it with >= 0.5 N (sim.detector.ButtonDetector, detector.rule = contact); the offline geometric press check (eval.press_verify) is reported next to it as a cross-check"
+  pick: "detector 086: lifted >= 10 cm above rest height for >= 1 s without table contact (attachment grasp, disclosed)"
+  basket: "detector 087: object inside the basket volume at episode end (plan-only fixture until the place skill exists)"
+  fell: "issue 090: pelvis z < 0.45 m or tilt > 45 deg for > 0.2 s, OR SONIC termination flag (metric fell_int)"
+
+metrics:
+  primary_continuous: ee_err_world_at_contact_mm
+  success_column: success
+  guard: fell_int
+  report: [ee_err_pelvis_at_contact_mm, drift_since_start_mm, mpjpe_l_mm, min_ee_target_dist_mm]
+
+statistics:
+  rates: wilson_95                 # never a bare percentage
+  continuous: median_with_percentile_bootstrap_95
+  bootstrap_resamples: 10000
+  bootstrap_seed: 20261123
+  pairing_keys: [cell, generation_seed, dr]   # + experiment factors (sigma_cm, candidate_index, ...) when present
+  min_n_task_claim: 50             # R3: a task-success claim needs n >= 50 per arm (headline DR condition)
+  multiple_comparisons: none       # each hypothesis has one pre-registered primary comparison
+
+exclusion_rule:
+  excludable_codes: [SIM_ERROR, SERVICE_UNAVAILABLE]   # excluded only after automatic_reruns re-runs with the same seeds
+  automatic_reruns: 1
+  result_codes: [ROBOT_FELL, TRACKING_FAULT, TIMEOUT, TARGET_UNREACHABLE, NO_FEASIBLE_CANDIDATE, GENERATION_FAILED,
+                 PERCEPTION_FAILED, AGENT_INVALID_OUTPUT, AMBIGUOUS_INSTRUCTION]   # outcomes = task failures, never excluded
+  infrastructure_codes: [INVALID_REQUEST, UNKNOWN_SKILL, INTERNAL]   # bugs: counted in the crash rate, fixed and re-run
+
+stopping_rules:
+  early_stopping_on_results: false     # no run is stopped or skipped because of its outcome
+  drop_cells_after_results: false      # the cell list is fixed before the first result
+  max_infra_crash_rate: 0.10           # (proposed) > 10 % runs with status error (+ excluded) in a sweep -> fix and re-run, no analysis
+  max_missing_fraction: 0.02           # amendment 3 (proposed): planned runs (_plan.json) without a final result / planned runs, overall
+                                       # or among the verdict's headline rows, > 2 % -> no claim (missing runs are always listed)
+  max_provenance_mismatch_fraction: 0.0   # amendment 3: any completed run whose executed clip contradicts its arm's motion source
+                                          # (e.g. a bank clip in a generated-motion arm) -> no claim
+  amendments_only_before_first_result: true
+
+reporting:
+  first_attempt: true
+  with_retry: true                     # retry policy = issue 079 (not built): until it lands with_retry == first_attempt
+  dr_headline_first: true
+  out_of_workspace_table: true
+  not_run_arms_listed: true            # "not run: <missing issue>"
+
+hypotheses:
+  H1:
+    status: confirmatory
+    experiment: E1
+    claim: "Closed-loop re-grounding (C3, arm B) gives lower world-frame EE error at contact and higher press success than open-loop walk-up (C1, arm A)."
+    primary_metric: ee_err_world_at_contact_mm
+    comparison: {baseline: A, treatment: B}
+    sample: "every reachable cell x 5 generation seeds (full; smoke 10 cells x 2 seeds), per DR condition"
+    test: "paired bootstrap (10k resamples) 95% CI of the median paired difference B-A; Wilson 95% CIs of success"
+    support: "paired-bootstrap 95% CI of the median difference excludes 0, AND C3 success >= C1 success with non-overlapping Wilson CIs, AND median reduction >= 20 mm (proposed threshold)"
+    reject: "CI of the median difference includes 0"
+    thresholds: {median_reduction_mm: 20.0}
+  H2:
+    status: confirmatory
+    experiment: E2
+    claim: "Best-of-K selection with the 131 score (S2) raises success over a random feasible candidate (S0) at K = 8."
+    primary_metric: success
+    comparison: {baseline: S0, treatment: S2, k: 8}
+    sample: "same cells x 5 seeds; all 8 candidates executed, selection replayed offline"
+    test: "paired success difference S2-S0 at K = 8 with bootstrap 95% CI"
+    support: "paired success difference >= +10 pp (proposed threshold) with bootstrap 95% CI excluding 0"
+    reject: "CI includes 0"
+    thresholds: {min_success_gain: 0.10}
+  H3:
+    status: confirmatory
+    experiment: E3
+    claim: "DreamControl + re-grounding (C3, arm B) is non-inferior to IK-only reach (C5, arm G) on success."
+    primary_metric: success
+    comparison: {baseline: G, treatment: B}
+    sample: "same cells x 5 seeds"
+    test: "lower bound of the paired bootstrap 95% CI of (C3 - C5) success"
+    support: "non-inferiority: lower bound of the 95% CI of (C3 - C5) success > -10 pp (proposed threshold); 'better naturalness' only if jitter (091) is lower with CI excluding 0"
+    reject: "lower bound <= -10 pp; if IK matches or beats DC on all metrics, report that and reframe"
+    thresholds: {noninferiority_margin: 0.10}
+  H4:
+    status: confirmatory
+    experiment: E4
+    claim: "Success falls with injected target noise sigma in {0,1,2,4,8} cm; the closed-loop (B) curve stays above open-loop (A) at every sigma."
+    primary_metric: success
+    comparison: {baseline: A, treatment: B, factor: sigma_cm}
+    sample: "10 reachable cells (proposed) x 5 seeds x 5 sigma"
+    test: "Spearman rho(sigma, success) with a permutation p-value (10k permutations); Wilson CIs per (arm, sigma)"
+    support: "Spearman rho(sigma, success) < 0 for both conditions (permutation p < 0.05, proposed) AND C3 point estimate >= C1 at all five sigma"
+    reject: "C3 below C1 with non-overlapping CIs at any sigma"
+    thresholds: {perm_p: 0.05, permutations: 10000}
+  H5:
+    status: exploratory
+    experiment: E5
+    claim: "LLM + scene-graph tools beat an xyz-emitting VLM on skill/object accuracy and target error (golden set 145, >= 60 instructions, xyz-emitting VLM arm F required). Replay provider only."
+    primary_metric: agent_accuracy
+    comparison: {baseline: F, treatment: E}
+    sample: "golden set 145 (>= 60 instructions incl. ambiguous cases)"
+    test: descriptive only
+    support: "exploratory: no pass/fail claim"
+    reject: "exploratory: no pass/fail claim"
+  H6:
+    status: exploratory
+    experiment: E6
+    claim: "SONIC's SMPL encoder (mode 2) can track DreamControl's human joints directly, skipping retarget/refine."
+    primary_metric: mpjpe_l_mm
+    comparison: {baseline: T0, treatment: T2}
+    sample: "10 button samples (minimum 4)"
+    test: "descriptive only (feasibility verdict per 148: works if >= 8/10 complete without fall and median mpjpe_l(mode 2) <= 2 x mode 0, proposed)"
+    support: "exploratory: no pass/fail claim"
+    reject: "exploratory: no pass/fail claim"
+  H0:
+    status: context
+    experiment: none
+    claim: "SONIC tracks generated references zero-shot (measured: 14/14, mpjpe_l 21.6 mm). Replication, not a contribution."
+    primary_metric: mpjpe_l_mm
+    comparison: {}
+    sample: "14 baseline clips"
+    test: "none"
+    support: "context only"
+    reject: "context only"
+
+# Runnable experiment configs (one file each; arms live in experiments/ablations/*.yaml).
+experiments:
+  E1: experiments/E1.yaml        # 146 open vs closed loop (H1)
+  E2: experiments/E2.yaml        # 151 best-of-K (H2)
+  E3: experiments/E3.yaml        # 147 IK-only baseline (H3)
+  E4: experiments/E4.yaml        # 095/096 target noise (H4)
+  E6: experiments/E6.yaml        # 148 SMPL encoder (H6, exploratory)
+  R153: experiments/R153.yaml    # 153 retarget robustness 27+zeros vs native 29-DOF (descriptive)
+  ABL: experiments/ABL.yaml      # 097/118 target-source ablation (manual / gt / perception / agent) + C3 vs C3p
+
+# Amendments (append-only, numbered; each states the reason, the date-free version bump and the changed run counts).
+amendments:
+  - number: 1
+    version: "1.1"
+    when: "before the first sweep result (only an infrastructure pilot had run: runs/M4_pilot, 2 cells x 2 seeds, not analysed)"
+    reason: >-
+      (a) User decision: C3+S2 (re-grounding + arm servo) is the API-2/API-3 default closed-loop condition, so E1 adds arm BS
+      (C3+S2) as a required arm; the pre-registered H1 comparison stays B (C3) vs A (C1). Arms H, J, K, L, M ("B settings")
+      name condition C3 explicitly because API-2 runs C3+S2 when no condition is named.
+      (b) Request mapping: the 037 cells are rubber_hand (palm) points, not button faces. API-2 classifies a request with
+      button_reachability of (commanded contact point - 0.172 m), so the face is placed at cell + 0.1545 m (0.172 - 0.0175 m
+      penetration): API-2's query point is then exactly the cell (fixed_settings.button_face_offset_m). Walk-up arms (A, C)
+      get the button walkup_extra_m = 1.15 m further ahead so the robot walks ~1.15-1.2 m first (060.1 scale), as issue 146
+      requires (arm A world error of the order of 150-690 mm).
+      (c) Seeds: with DR off the bank clips ignore the seed and PhysX is bitwise deterministic, so the generation seed now also
+      perturbs the spawn (g >= 1: 5 cm disc, +-0.1 rad, rng 1000 + g; orchestrator experiment convention; same draw in
+      every arm), and the robot stands settle_after_reset_s = 1.0 s after each reset (as in the orchestrator's experiments).
+      DR on is drawn per reset from the sim seed (tracking dr_per_reset), not per worker process.
+      (d) GPU time: profiles m4 (E1, E3: the depth-0.30 reachable cells (21) x 3 seeds x DR on + off, the protocol's §6
+      reduction order, n = 63 per arm per DR) and m4h (E2, E4 isotropic series, ABL: headline DR on only, the 10 smoke
+      cells x 5 seeds, n = 50 per arm and level). E1 optional arms C, I and the E4 depth-axis series / DR off are not run.
+      C3 vs C3p (B vs D) runs in ABL m4 (10 smoke cells x 3 seeds x DR on + off): [corrected by amendment 3] in the
+      infrastructure pilot (8 arm-D runs: 2 cells x 2 seeds x DR on + off) the C3p pelvis estimator found no usable
+      landmark in all 4 DR-on runs (PERCEPTION_FAILED) and in both DR-off runs at the left-hand cell z1.30 y+0.20; only the
+      two DR-off runs at z0.90 y-0.20 pressed (2/8 overall), so C3p works in neither condition reliably today; both DR
+      conditions are run and reported. Arm B runs are shared between E1, E3 and ABL (sweep --reuse-from; identical requests
+      and seeds).
+      (e) API-2 refusals of protocol cells (TARGET_UNREACHABLE out_of_workspace from its own 037 check) stay results
+      (success = false, exclusion rule unchanged) and are listed separately in the failure-mode table (failure_modes.yaml).
+    run_counts:
+      E1: {profile: m4, required: 504, n_per_arm_per_dr: 63, full_was: 1400}
+      E3: {profile: m4, required: 252, n_per_arm_per_dr: 63, full_was: 700, shared_with_E1: "arm B (126)"}
+      E2: {profile: m4h, required: 400, n_units: 50, full_was: 2800}
+      E4: {profile: m4h, required: 500, n_per_arm_sigma: 50, full_was: 1800, shared_with_E1: none}
+      ABL: {profile: m4, required: 60, optional_run: [D], n_per_arm_per_dr: 30, full_was: 100, shared_with_E1: "arm B (60)"}
+  - number: 2
+    version: "1.2"
+    when: >-
+      before the headline benchmark run, AFTER pilot data were seen: runs/M4_pilot (infrastructure pilots, 2 cells x 2 seeds,
+      53 runs) and the 410 runs (DR on + off) of a discarded E1 sweep (runs/M4_discarded/E1_m4_mixed_code; its first 156 DR-on
+      runs, one code version, are copied to runs/M4_pilot/E1_m4_v0_subset and analysed as a pilot, no protocol claim). Each run
+      is counted once (the copies are byte-identical). The pilot showed API-2 refusing protocol cells as out_of_workspace in
+      the stand arms (z 1.20 y +-0.40 in 11/24 runs, z 1.00 y +-0.40 in 13/30, z 1.10 y +0.40 in 1/12; the walk-up arm A was
+      not refused there, 0/30) and left-hand cells failing before any motion (API-2 had no left-hand press). No threshold,
+      hypothesis, comparison or statistic changes.
+    reason: >-
+      (a) Grid v2 (experiments/cells_button_v2.yaml, scripts/eval/build_protocol_cells.py): the 70 grid cells classified with
+      API-2's own workspace query (orchestrator.regrounding.workspace_verdict = motiongen button_reachability of the commanded
+      contact point minus reach.palm_to_patch_m, including its 2 cm press-depth check) for the stand stance (spawn pose) and the
+      walk-up stance (approach.standoff_xy), with a stand margin >= 0.02 m (one 2 cm voxel): API-2 queries from the measured
+      stance after the reset + settle (pilot: median 28 mm, max 56 mm from the nominal spawn), and pilot refusals happened only
+      at cells with a nominal margin below 0.02 m (largest refused margin 0.0163 m; no refusal in the 248 stand-arm runs, 346
+      with arm A, at cells with margin >= 0.018 m). 22 cells pass (14 at depth 0.30, 8 at 0.35; 14 right-hand, 8 left-hand);
+      the other 48 stay listed with their reason (out_of_reach 40,
+      below_stance_margin 8) and are reported as out of workspace. Both standoff depths are used again (the 0.30-only reduction of
+      amendment 1 would leave 14 / 9 cells, below n = 50 at 3 seeds).
+      (b) Two headline variants, chosen at the code freeze (left-hand presses are being enabled in API-2): all = every grid-v2
+      cell (profiles m4a3 / m4a5 for E1, E3, ABL and m4ha for E2, E4), right = right-hand cells only (m4r3 / m4r5 and m4hr).
+      n per arm per DR in E1 / E3: all 66 (3 seeds) / 110 (5 seeds); right 42 (3 seeds, below the n >= 50 claim rule, so the
+      right variant needs 5 seeds) / 70. E2 and E4 keep 10 cells x 5 seeds x DR on (n = 50); ABL 10 cells x 3 / 5 seeds x DR on
+      + off (n = 30 / 50, descriptive).
+      (c) Success (085 amended by the sim module, user requirement): the headline success is API-2's live detector with the
+      contact rule (travel >= 5 mm for >= 3 consecutive steps AND a PhysX contact sensor on the cap reports a hand link pushing
+      with >= 0.5 N AND no other body pushing; detector.rule = contact). The offline geometric press check (eval.press_verify)
+      is reported next to it as a cross-check column with its own verdict (press_verify.yaml headline_success: detector).
+      (d) E2 (H2) candidates come from API-1 live diffusion (K = 8; arm H motion_source api1, candidate_set precomputed) so
+      score_s1 exists: one API-1 request per (cell, seed) is generated before the sweep (scripts/eval/precompute_e2_candidates.py)
+      and every candidate run of that unit replays the stored set. API-1's stand generator is right-handed, so E2 uses the 10
+      right-hand smoke cells (smoke_right) in both variants.
+    run_counts:
+      E1: {m4a3: 528, m4a5: 880, m4r3: 336, m4r5: 560, n_per_arm_per_dr: {m4a3: 66, m4a5: 110, m4r3: 42, m4r5: 70}}
+      E3: {m4a3: 264, m4a5: 440, m4r3: 168, m4r5: 280, shared_with_E1: "arm B (half of each count)"}
+      E2: {m4ha: 400, m4hr: 400, n_units: 50, precomputed_api1_requests: 50}
+      E4: {m4ha: 500, m4hr: 500, n_per_arm_sigma: 50}
+      ABL: {m4a3: 60, m4a5: 100, m4r3: 60, m4r5: 100, optional_run: [D], shared_with_E1: "arm B"}
+    files_hash: f573026c9bbdcd2b     # bundle hash over every bundle file except this one (eval.protocol.amendment_files_hash)
+  - number: 3
+    version: "1.3"
+    when: >-
+      before the headline benchmark run (none exists), at the code-freeze preparation, after the same pilot data as amendment 2
+      were seen (runs/M4_pilot, runs/M4_discarded/E1_m4_mixed_code). Triggered by an independent check of the pilot report and
+      of the run provenance. No threshold, hypothesis, primary comparison, statistic, exclusion or grid changes; the two new
+      rules below only withhold claims.
+    corrections:
+      - amendment: 1
+        field: "reason (d)"
+        was: "the infrastructure pilot showed the C3p pelvis estimator sees no landmark after a DR-on reset (DR re-draw; 4/4 pilot runs PERCEPTION_FAILED, 2/2 DR-off runs fine), so DR off is the condition where C3p works today"
+        now: >-
+          the pilot had 8 arm-D runs (runs/M4_pilot/ABL_tiny: z0.90 y-0.20 and the left-hand cell z1.30 y+0.20, seeds 0-1, DR on
+          + off). DR on: 4/4 PERCEPTION_FAILED ("no landmark usable"). DR off: 2/4: both z0.90 y-0.20 runs pressed (12.5, 17.3 mm),
+          both z1.30 y+0.20 runs also failed PERCEPTION_FAILED (button_1 partly visible, visible fraction 0.11, cut by the image
+          border / not seen; marker_1 not seen). C3p pressed 2/8: it works in neither condition reliably. The text of amendment 1
+          is corrected in place; the bundle hashes recorded for 1.1 (ad6fdab6fd098594) and 1.2 (42977926ca69cfa0) are those
+          bundles as they were. The ABL design is unchanged (both DR conditions were already run and reported).
+    reason: >-
+      (a) C3p pilot correction: see corrections.
+      (b) Generated motion for every arm that says so. In the pilot every "fresh" arm executed motion-bank clips (API-2 reads
+      the word "fresh" as its bank-first chain): 147 of the 156 analysed E1 pilot runs carry a bank clip label, the other 9 none.
+      Arms A, Ab, B, BS, C, D, I, K, L, M (and E, F) now declare candidate_set: precomputed; eval sends API-2 an explicit
+      motion_source (api1 / bank / ik, eval.motion_provenance) and replays ONE stored API-1 live K = 8 set per (cell,
+      generation seed, skill) to every arm and experiment that needs it (scripts/eval/precompute_candidates.py, stage CAND
+      before E1): stand arms (Ab, B, BS, D, H) share the set of the request at the seed's spawn, walk-up arms (A) the set of
+      the request at the planned standoff stance; selector-S1 arms execute API-1's selected clip, E2's H all 8. Every run
+      records cand_set_sha16. Arm J stays the intentional motion-bank arm. E4 uses the motion bank explicitly
+      (E4.yaml motion_source_override): its clips would have to be generated toward each noisy target (the stored sets are
+      true-target). API-2 serves API-1 clips to the right hand only, so stand units of left-hand cells have no generated
+      motion: such runs are refused at preflight (the "all" variant cannot launch until API-2 serves left-hand API-1 clips;
+      request filed with the orchestrator); the "right" variant is unaffected.
+      (c) Plan vs results: the analysis reports every run of _plan.json as ok / failed / excluded / missing (no silent drop:
+      missing runs are counted in the tables and listed in verdict.json, report.md and missing.csv) and makes no claim when
+      missing planned runs exceed stopping_rules.max_missing_fraction (0.02, proposed), overall or among the verdict's
+      headline rows, or when no _plan.json exists, or when a completed run's executed clip contradicts its arm's motion source
+      (max_provenance_mismatch_fraction 0).
+      (d) H3's naturalness metric is defined: jitter_rms_jerk = 091 robot jerk RMS over all 29 joints (rad/s^3), computed for
+      every API-2 run from <run>/orchestrator/telemetry.npz (before this amendment no real run carried it: the loader did not
+      read API-2's layout).
+      (e) E6 lists its pre-registered sample explicitly (10 DreamControl button samples: s004-s007 DC Button_Press, s014-s019
+      G2A cells); E6 and R153 never run s013 / s027 (misaligned study inputs). The tracking-stream E6 / R153 studies ran outside
+      the sweep runner with another sample; internal/results/phase4_M4_E6_R153.md states that departure.
+    run_counts:
+      E1: {m4a3: 528, m4a5: 880, m4r3: 336, m4r5: 560, refused_at_preflight: {m4a3: 144, m4a5: 240, m4r3: 0, m4r5: 0}}
+      E3: {m4a3: 264, m4a5: 440, m4r3: 168, m4r5: 280, shared_with_E1: "arm B (half of each count)"}
+      E2: {m4ha: 400, m4hr: 400, n_units: 50}
+      E4: {m4ha: 500, m4hr: 500, n_per_arm_sigma: 50, motion: bank}
+      ABL: {m4a3: 60, m4a5: 100, m4r3: 60, m4r5: 100, optional_run: [D], refused_at_preflight: {m4a3: 30, m4a5: 50}}
+      CAND: {api1_requests: {m4a3: 128, m4a5: 180, m4r3: 104, m4r5: 140}, unservable_left_hand_units: {m4a3: 24, m4a5: 40},
+             gpu_h_at_133_s: {m4a3: 4.93, m4a5: 6.85, m4r3: 4.05, m4r5: 5.38}}
+    files_hash: 6e35b26166100800     # bundle hash over every bundle file except this one (eval.protocol.amendment_files_hash)

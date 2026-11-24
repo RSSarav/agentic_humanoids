@@ -1,0 +1,25 @@
+# Failure handling / retry policy (issue 079). Loaded by agentic_humanoids.orchestrator.retry.load_retry_policy().
+# One row per canonical ErrorCode (a unit test fails when a code has no row). action:
+#   retry       - same request again (new seed when regenerate: true), up to max_attempts total attempts
+#   recapture   - perceive again after backoff_s (settle), up to max_attempts
+#   repair      - ask the agent again once (it already did one structured repair round)
+#   backoff     - health check / wait backoff_s[i] before attempt i+1 (bounded)
+#   abort       - stop; benchmark resets the scene; no retry by default (retries would hide failures in metrics)
+#   terminal    - stop now (request/scene problems); clarify -> NEEDS_CLARIFICATION
+config_version: 1
+benchmark_mode: false        # true: no retries at all (094 sweeps); reported first-attempt vs with-retry separately (084)
+policies:
+  INVALID_REQUEST:       {action: terminal}
+  UNKNOWN_SKILL:         {action: terminal}
+  TARGET_UNREACHABLE:    {action: terminal}
+  GENERATION_FAILED:     {action: retry, regenerate: true, max_attempts: 3}
+  NO_FEASIBLE_CANDIDATE: {action: retry, regenerate: true, max_attempts: 3}
+  TIMEOUT:               {action: retry, max_attempts: 2}
+  SERVICE_UNAVAILABLE:   {action: backoff, max_attempts: 3, backoff_s: [1.0, 2.0, 4.0]}
+  TRACKING_FAULT:        {action: abort}
+  ROBOT_FELL:            {action: abort}
+  SIM_ERROR:             {action: terminal}
+  PERCEPTION_FAILED:     {action: recapture, max_attempts: 2, backoff_s: [0.5]}
+  AGENT_INVALID_OUTPUT:  {action: repair, max_attempts: 2}
+  AMBIGUOUS_INSTRUCTION: {action: clarify}
+  INTERNAL:              {action: terminal}

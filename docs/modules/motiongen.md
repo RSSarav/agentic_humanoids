@@ -1,0 +1,138 @@
+# motiongen: target-conditioned DreamControl generation (API-1 core)
+
+> Interface as of this snapshot. This module is still being extended; the docstrings carry runnable examples.
+
+`src/agentic_humanoids/motiongen/`. **Env:** `.envs/trajgen` (py3.10, torch, JAX, PyRoki) plus one GPU for live
+generation. The pure-Python parts import in every env: `registry`, `hint_frame`, `hints`, `sampling`, `config`,
+`mirror`, `convert`, `ranking`, `cache`, `bench`, `latency`, and the request-checking, cache and bank paths of
+`api`. The upstream tree `submodules/DreamControl/TrajGen` is read but never edited.
+
+Sub-pages: [motiongen/ik](motiongen_ik.md) (reachability + arm IK) and
+[motiongen/service](motiongen_service.md) (HTTP service and client).
+
+## Purpose
+
+This module turns "press the button at (x, y, z)" into one validated, SONIC-ready G1-29 `CanonicalMotion`, plus
+K ranked candidates.
+
+## How it works
+
+```
+MotionRequest -> resolve target to robot_base + choose arm (right y <= 0 | left y > 0: generate mirrored target)
+  -> reachability gate (ik.workspace, ms) -> TARGET_UNREACHABLE without sampling
+  -> mode: cache_first (exact key) | bank_only (nearest precomputed motion + IK) | live:
+     hint_frame (robot target -> HumanML3D hint, per-skill offset) -> hints.build_hint
+     -> OmniControlSampler (K candidates in one batch) -> PyRoki retarget + task filters -> refine
+     -> adapter importer (27->29, +0.035 m, phases) -> mirror (left arm) -> arm IK (ik.correct)
+     -> adapter validation -> ranking (best of K) -> place in world -> runs/motiongen/requests/<id>/{motion.npz,result.json}
+```
+
+* **Main press mode:** `press_button_stand`, a stand-in-place reach with the pelvis held, followed by arm IK.
+  `press_button` (walk up, then press) is the root-drift ablation.
+* The generator alone misses the target by centimetres to decimetres. The arm IK post-pass removes the miss
+  when the correction is at most `ik.max_correction_m` (0.30 m).
+* Ranking (`ranking.py`, `configs/motiongen/ranking.yaml`): hard gates plus weighted, saturating score terms.
+  Lower is better.
+
+## Public interface
+
+```python
+from agentic_humanoids.motiongen.api import generate_motion, load_models
+models = load_models()           # load_models(cfg: dict | None = None, *, eager: bool = True) -> LoadedModels; once per process
+res = generate_motion({"skill_id": "press_button_stand", "seed": 0, "num_candidates": 8,
+                       "target": {"position": [0.30, -0.15, 1.0], "frame": "robot_base",
+                                  "frame_pose_world": {"pos": [0, 0, 0]}}}, models=models)
+res.state.value, res.selected_index, res.motion_path   # 'SUCCEEDED', i, 'runs/motiongen/requests/<id>/motion.npz'
+res.candidates[res.selected_index].ee_error_mm         # FK contact error after IK (mm)
+```
+
+`generate_motion(req, *, models=None, cfg=None) -> MotionResult` never raises for request or generation errors.
+It returns `FAILED` with INVALID_REQUEST, UNKNOWN_SKILL, TARGET_UNREACHABLE (`detail.reason` out_of_reach |
+near_limit | below_floor), GENERATION_FAILED or NO_FEASIBLE_CANDIDATE. Request and response fields are in
+[apis.md](../apis.md#api-1-generate_motion). It handles one request at a time per process.
+
+Lower-level entry points: `pipelines.button.generate_button_candidates(target, frame, variant, seed, K,
+params=...)` (raw 27-DoF candidates, no IK or ranking), `ranking.rank(list[RankCandidate]) -> RankedResult`,
+`cache.MotionBank`, `mirror.mirror_motion`, `registry` (skill lookup and aliases).
+
+### Skills (`configs/skills.yaml`)
+
+| skill_id | status | agent | note |
+|---|---|---|---|
+| `press_button` | supported | yes | walk up, press, retract (upstream Button_Press_sim) |
+| `press_button_stand` | supported | yes | pelvis held, stand in place (upstream Button_Press_real) |
+| `reach` | experimental | no | press schedule without the retract |
+| `pick_side_table` | experimental | no | `options.variant`: `stand` (main table mode), `approach` (walk up), `auto` |
+| `pick_top_table` | experimental | no | top approach, palm-down IK fallback |
+| `pick_ground` | experimental | no | walk + crouch; grasp points at least about 0.25 m above the floor |
+| `kick_ball`, `sit` | unsupported | no | scene and detector only, no generator |
+
+Picks use the **attachment grasp**: the palm point reaches the grasp point, and the simulator welds the object.
+
+### Sampling parameters (`MotionRequest.options.sampling`)
+
+`seed` (0), `num_candidates` K 1..32 (8), `respacing` (`ddimN` or a list; the default is `ddim100` from
+`configs/motiongen/sampling.yaml`), `guidance_scale` (0, 10] (the stand skill uses 0.5), `guide_steps`,
+`cfg_scale` (2.5).
+
+### Modes
+
+`live` (the default; every headline number), `cache_first` (exact-match replay of an earlier live request;
+same skill, mm-rounded target, seed, K, config and model), and `bank_only` (nearest precomputed motion,
+re-targeted by IK, gated like a live candidate; for interactive demos only). Every result records
+`provenance.extra.source`, which is `live | cache | bank | none`. Build a bank from a benchmark run:
+`.envs/sonic/bin/python scripts/motiongen/build_bank.py --from-bench runs/bench/generation/v1 --version v1`.
+
+### Determinism
+
+`generation.deterministic` in `configs/motiongen/motiongen.yaml` defaults to off. With `xla: true`, two identical
+requests give byte-identical joints, at the cost of a retarget about 4.6x slower (measured). Without it, only the
+PyRoki/JAX retarget is non-deterministic (about 1e-4 rad), and the refine amplifies that to about 0.04 rad.
+Call `load_models` before any other GPU code in the process.
+
+## Configs read
+
+`configs/motiongen/motiongen.yaml` (paths, sampler, hint frame, refine, IK post-pass, cache/bank dirs),
+`configs/skills.yaml`, `configs/motiongen/{sampling,ranking,ik,pick,bench}.yaml`,
+`configs/motiongen/calib_*.yaml` (provisional hint calibrations, the defaults), `configs/motiongen/hint_calibration.yaml`
+(031.2 calibration set; read only when switched on with `motiongen.calibration.calibration_overrides` /
+`with_calibration`, or when a `hint_frame` entry names it with `calibration_key`), `configs/adapter/adapter.yaml`. The OmniControl
+checkpoint path is `paths.checkpoint` (`assets/dreamcontrol/omnicontrol_ckpt/model_humanml3d.pt`).
+
+## Scripts
+
+`scripts/motiongen/run_generate.py` (one request from the command line), `bench_generation.py` (benchmark grid),
+`build_bank.py` / `bank_eval.py`, `exp_latency_sweep.py`, `calibrate_hint.py`, `determinism_probe.py`,
+`render_m2a.py` (clip, sonic env), `calib_study.py` + `calib_report.py` (031.2 hint -> hand calibration study).
+
+```bash
+services/motiongen_server/run_gpu.sh <gpu> logs/motiongen_demo.log .envs/trajgen/bin/python \
+  scripts/motiongen/run_generate.py --skill press_button_stand --target 0.30 0.20 1.1
+```
+
+## Tests
+
+```bash
+# CPU (sonic or trajgen; about 1.5 min) + doctests of the pure modules
+PYTHONDONTWRITEBYTECODE=1 .envs/sonic/bin/python -m pytest -p no:cacheprovider -o addopts='' -q tests/unit/test_motiongen_*.py
+# GPU (trajgen, minutes): sampler == upstream CLI, pipeline regressions, determinism
+services/motiongen_server/run_gpu.sh <gpu> logs/motiongen_gpu_tests.log .envs/trajgen/bin/python -m pytest -p no:cacheprovider \
+  -o addopts='' -q -rA tests/gpu/test_motiongen_sampler.py tests/gpu/test_motiongen_pipeline.py tests/gpu/test_motiongen_pipeline_determinism.py -m gpu
+```
+
+The sampler equivalence test needs a reference made on the same machine by the unmodified upstream CLI
+(`scripts/motiongen/ref_generate.py`), because different GPUs give different diffusion numerics.
+
+## Limitations
+
+* Latency: a live K=8 request took 133 s (median, stand) and 76 s (walk-up) on an RTX 3090 under host load
+  (measured). The first retarget in a process compiles JAX for 2-3 min, and the persistent cache cannot store it
+  (host callbacks), so keep one warm process (the API-1 server).
+* The stand refine differs from the shipped upstream file by up to 0.060 rad, above the proposed 0.036 rad bound
+  (the GPU test is `xfail`). The walk-up refine reproduces its file (0.014 rad).
+* Hint calibrations (`calib_*.yaml`) are provisional fits. Targets outside the upstream hint boxes are
+  extrapolated and corrected by the IK. The 031.2 study (`scripts/motiongen/calib_study.py`) measures the hint -> hand map
+  per skill; its set is opt-in and its maps clip hints to the measured range.
+* `pick_top_table` needs the palm-down IK fallback (0/10 from diffusion alone, measured). `pick_ground` fails for
+  grasp points 0.9 m or more ahead. Table clearance is not modelled.
+* Default mode is not bitwise deterministic (see above).

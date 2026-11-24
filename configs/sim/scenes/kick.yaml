@@ -1,0 +1,14 @@
+# Kick scene (issue 067.1). One dynamic ball placed from the reference RIGHT-FOOT forward kinematics at the kick frame
+# (DreamControl's kick_pos tag is mislabelled: it is the right-hand position). Env-local world frame, metres.
+ball:
+  object_id: ball_kick
+  radius_m: 0.07
+  mass_kg: 0.30
+  color_name: orange
+  linear_damping: 0.3
+  angular_damping: 0.5
+  restitution: 0.3
+foot_body: right_ankle_roll_link
+clearance_m: 0.005           # gap between the foot's front-most geometry and the ball surface at the kick frame
+default_center_xy: [0.30, -0.12]   # used when no reference motion is given
+release_disp_m: 0.005           # a floating ball gets gravity back once it moved this far (first touch)

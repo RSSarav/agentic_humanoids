@@ -1,0 +1,18 @@
+# Arm config (issue 097). Validated by agentic_humanoids.eval.arms.ArmConfig. No grid or seeds here (those are in protocol_v1.yaml).
+config_version: 1
+arm_id: G
+condition: C5
+hypothesis: H3
+kind: skill
+description: "IK-only reach (147): arm B with the generator replaced by min-jerk interpolation to an IK solution; deterministic generator, so num_candidates/selector do not apply."
+skill_id: press_button_stand
+variant: stand
+execution_mode: closed_loop
+pose_source: gt
+ik_postpass: na
+target_source: gt
+selector: none
+num_candidates: 1
+motion_source: ik
+requires: ["060.2", "139", "147"]
+requires_features: [execute_skill, regrounding, ik_reach]

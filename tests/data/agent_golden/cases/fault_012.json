@@ -1,0 +1,28 @@
+{
+ "case_id": "fault_012",
+ "category": "fault",
+ "description": "provider timeout",
+ "registry_profile": "p0",
+ "scene_id": "btn_far",
+ "instruction": "Press the button",
+ "expected": {
+  "tool": "plan_sequence",
+  "steps": [
+   {
+    "skill_id": "press_button",
+    "object_id": "button_1"
+   }
+  ]
+ },
+ "replay_response": {
+  "__fault__": "timeout"
+ },
+ "pipeline_expect": {
+  "validate": "error:TIMEOUT",
+  "agent_status": "ERROR",
+  "task_status": "ERROR",
+  "error_code": "TIMEOUT",
+  "execute_calls": [],
+  "matches_expected": false
+ }
+}

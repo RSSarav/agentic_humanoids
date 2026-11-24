@@ -1,0 +1,18 @@
+# Arm config (issue 097). Validated by agentic_humanoids.eval.arms.ArmConfig. No grid or seeds here (those are in protocol_v1.yaml).
+config_version: 1
+arm_id: J
+condition: C3          # amendment 1: "B settings" named explicitly (API-2 default is now C3+S2)
+hypothesis: null
+kind: skill
+description: "Arm B with the motion taken from the motion bank (135) instead of fresh generation."
+skill_id: press_button_stand
+variant: stand
+execution_mode: closed_loop
+pose_source: gt
+ik_postpass: "on"
+target_source: gt
+selector: s1
+num_candidates: 8
+motion_source: cache          # INTENTIONALLY the motion bank (135), the bank-vs-generation arm; never generated motion
+requires: ["060.2", "139", "135"]
+requires_features: [execute_skill, regrounding, motion_bank]

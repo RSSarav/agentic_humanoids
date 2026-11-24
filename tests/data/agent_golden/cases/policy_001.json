@@ -1,0 +1,45 @@
+{
+ "case_id": "policy_001",
+ "category": "policy",
+ "description": "ambiguous instruction, policy pick_nearest: plan + recorded assumption",
+ "registry_profile": "p0",
+ "scene_id": "btn_depths",
+ "instruction": "Press the button",
+ "expected": {
+  "tool": "plan_sequence",
+  "steps": [
+   {
+    "skill_id": "press_button_stand",
+    "object_id": "button_1"
+   }
+  ]
+ },
+ "replay_response": {
+  "tool_name": "plan_sequence",
+  "steps": [
+   {
+    "step_id": "s1",
+    "skill_id": "press_button_stand",
+    "object_id": "button_1",
+    "slow_down_factor": 1.0,
+    "depends_on": [],
+    "rationale": ""
+   }
+  ],
+  "assumptions": [
+   "Two buttons match; chose the nearest (button_1)"
+  ],
+  "rationale": ""
+ },
+ "pipeline_expect": {
+  "validate": "ok",
+  "agent_status": "PLAN",
+  "task_status": "SUCCEEDED",
+  "error_code": null,
+  "execute_calls": [
+   "press_button_stand"
+  ],
+  "assumptions_min": 1
+ },
+ "ambiguity_policy": "pick_nearest"
+}

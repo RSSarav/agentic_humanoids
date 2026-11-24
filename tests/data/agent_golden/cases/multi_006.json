@@ -1,0 +1,67 @@
+{
+ "case_id": "multi_006",
+ "category": "multi_step",
+ "description": "083 ball-to-basket, executed variant: pick_side_table(ball_red) -> place(basket); PLAN-ONLY here (place is not in skills.yaml); orchestrator.pick runs it with its engineering place marked executable in-process",
+ "registry_profile": "all_skills",
+ "scene_id": "table_red_ball_basket",
+ "instruction": "Pick up the red ball from the table and put it in the basket",
+ "expected": {
+  "tool": "plan_sequence",
+  "steps": [
+   {
+    "skill_id": "pick_side_table",
+    "object_id": "ball_red"
+   },
+   {
+    "skill_id": "place",
+    "object_id": "basket"
+   }
+  ]
+ },
+ "replay_response": {
+  "tool_name": "plan_sequence",
+  "steps": [
+   {
+    "step_id": "s1",
+    "skill_id": "pick_side_table",
+    "object_id": "ball_red",
+    "slow_down_factor": 1.0,
+    "depends_on": [],
+    "rationale": ""
+   },
+   {
+    "step_id": "s2",
+    "skill_id": "place",
+    "object_id": "basket",
+    "slow_down_factor": 1.0,
+    "depends_on": [
+     "s1"
+    ],
+    "rationale": ""
+   }
+  ],
+  "assumptions": [],
+  "rationale": ""
+ },
+ "pipeline_expect": {
+  "validate": "ok",
+  "agent_status": "PLAN",
+  "task_status": "ABORTED",
+  "error_code": null,
+  "execute_calls": [],
+  "grounded_targets": {
+   "ball_red": [
+    1.11,
+    -0.2,
+    0.9
+   ],
+   "basket": [
+    0.86,
+    -0.42,
+    0.081
+   ]
+  },
+  "executable": false,
+  "plan_only": true
+ }
+}

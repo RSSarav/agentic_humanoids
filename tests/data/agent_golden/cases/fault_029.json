@@ -1,0 +1,50 @@
+{
+ "case_id": "fault_029",
+ "category": "fault",
+ "description": "model chose a non-nearest mug on an ambiguous instruction: the driver overrides to the nearest and records why",
+ "registry_profile": "all_skills",
+ "scene_id": "table_mugs",
+ "instruction": "Pick up the mug",
+ "expected": {
+  "tool": "plan_sequence",
+  "steps": [
+   {
+    "skill_id": "pick_side_table",
+    "object_id": "mug_blue"
+   }
+  ]
+ },
+ "replay_response": {
+  "tool_name": "plan_sequence",
+  "steps": [
+   {
+    "step_id": "s1",
+    "skill_id": "pick_side_table",
+    "object_id": "mug_green",
+    "slow_down_factor": 1.0,
+    "depends_on": [],
+    "rationale": ""
+   }
+  ],
+  "assumptions": [],
+  "rationale": ""
+ },
+ "pipeline_expect": {
+  "validate": "ok",
+  "agent_status": "PLAN",
+  "task_status": "SUCCEEDED",
+  "error_code": null,
+  "execute_calls": [
+   "pick_side_table"
+  ],
+  "assumptions_min": 1,
+  "grounded_targets": {
+   "mug_blue": [
+    1.0,
+    0.0,
+    0.85
+   ]
+  }
+ },
+ "ambiguity_policy": "pick_nearest"
+}

@@ -1,0 +1,30 @@
+# R153 (issue 153): retarget robustness, 27-DOF + zero pad (pipeline) vs native free-waist 29-DOF retarget, plus joint-noise
+# stress on the six wrist joints (roll/pitch/yaw x 2; level ids "unused6_*" are legacy names: the references DO move the
+# wrists: per-clip max |q| up to 1.9 rad, median over clips 0-0.54 rad per joint) and on waist roll/pitch (the two
+# joints the 27-DOF retarget pads with 0).
+# Descriptive.
+config_version: 1
+id: R153
+issue: "153"
+hypothesis: none
+title: "27+zeros vs native 29-DOF retarget (20 paired motions), noise sigma in {0.01, 0.03, 0.1} rad"
+unit: sample
+backend: track_motion
+arms_required: [R27, R29]
+arms_optional: []
+samples: {smoke: 4, full: 20}
+exclude_samples:     # amendment 3: never run (misaligned study inputs; same as the retarget-study exclusions)
+  s013: "Ground_Pick 0: the shipped clip was not made from its human sample (27-DOF leg residual 0.70 rad)"
+  s027: "G2A y -0.2 z 1.2: waist-yaw alignment residual 0.20 rad > 0.15 rad tolerance"
+factors:
+  joint_noise: {smoke: [none], full: [none, unused6_0.01, unused6_0.03, unused6_0.10, waist_0.01, waist_0.03, waist_0.10]}
+metrics:
+  primary: ee_err_pelvis_at_contact_mm
+  secondary: [mpjpe_l_mm, success]
+  guard: [fell_int]
+  report: [waist_rp_excursion_rad]
+analysis:
+  pairs: [[R27, R29]]
+  verdict: none
+  group_factors: [joint_noise]
+expected_runs: {smoke: 8, full: 560}

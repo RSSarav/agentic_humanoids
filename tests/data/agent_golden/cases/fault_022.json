@@ -1,0 +1,30 @@
+{
+ "case_id": "fault_022",
+ "category": "fault",
+ "description": "unknown tool name",
+ "registry_profile": "p0",
+ "scene_id": "btn_far",
+ "instruction": "Press the button",
+ "expected": {
+  "tool": "plan_sequence",
+  "steps": [
+   {
+    "skill_id": "press_button",
+    "object_id": "button_1"
+   }
+  ]
+ },
+ "replay_response": {
+  "tool_name": "execute_skill",
+  "skill_id": "press_button",
+  "object_id": "button_1"
+ },
+ "pipeline_expect": {
+  "validate": "error:AGENT_INVALID_OUTPUT",
+  "agent_status": "ERROR",
+  "task_status": "ERROR",
+  "error_code": "AGENT_INVALID_OUTPUT",
+  "execute_calls": [],
+  "matches_expected": false
+ }
+}

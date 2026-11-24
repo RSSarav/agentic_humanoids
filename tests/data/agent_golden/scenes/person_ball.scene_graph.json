@@ -1,0 +1,47 @@
+{
+ "schema_version": "1",
+ "stamp_s": 0.0,
+ "frame": "robot_base",
+ "objects": [
+  {
+   "object_id": "person_1",
+   "class": "person",
+   "centroid": [
+    2.0,
+    0.0,
+    0.9
+   ],
+   "extents": [
+    0.5,
+    0.5,
+    1.7
+   ],
+   "distance_m": 2.193,
+   "bearing_deg": 0.0,
+   "reachable": true,
+   "visible_fraction": 1.0
+  },
+  {
+   "object_id": "ball_1",
+   "class": "ball",
+   "centroid": [
+    1.2,
+    0.0,
+    0.11
+   ],
+   "extents": [
+    0.1,
+    0.1,
+    0.1
+   ],
+   "distance_m": 1.205,
+   "bearing_deg": 0.0,
+   "reachable": true,
+   "visible_fraction": 1.0
+  }
+ ],
+ "robot": {
+  "pelvis_height": 0.79,
+  "heading_rad": 0.0
+ }
+}

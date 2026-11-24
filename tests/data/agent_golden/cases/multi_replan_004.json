@@ -1,0 +1,62 @@
+{
+ "case_id": "multi_replan_004",
+ "category": "multi_step",
+ "description": "non-retryable failure (ROBOT_FELL): no replan",
+ "registry_profile": "p0",
+ "scene_id": "btn_lr",
+ "instruction": "Press the left button and then the right button",
+ "expected": {
+  "tool": "plan_sequence",
+  "steps": [
+   {
+    "skill_id": "press_button",
+    "object_id": "button_1"
+   },
+   {
+    "skill_id": "press_button",
+    "object_id": "button_2"
+   }
+  ]
+ },
+ "replay_response": {
+  "tool_name": "plan_sequence",
+  "steps": [
+   {
+    "step_id": "s1",
+    "skill_id": "press_button",
+    "object_id": "button_1",
+    "slow_down_factor": 1.0,
+    "depends_on": [],
+    "rationale": ""
+   },
+   {
+    "step_id": "s2",
+    "skill_id": "press_button",
+    "object_id": "button_2",
+    "slow_down_factor": 1.0,
+    "depends_on": [
+     "s1"
+    ],
+    "rationale": ""
+   }
+  ],
+  "assumptions": [],
+  "rationale": ""
+ },
+ "pipeline_expect": {
+  "validate": "ok",
+  "agent_status": "PLAN",
+  "task_status": "TASK_FAILED",
+  "error_code": "ROBOT_FELL",
+  "replans_used": 0,
+  "execute_calls": [
+   "press_button",
+   "press_button"
+  ]
+ },
+ "fake_executor": {
+  "outcomes": {
+   "s2": "fail:ROBOT_FELL"
+  }
+ }
+}

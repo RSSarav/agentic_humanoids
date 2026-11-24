@@ -1,0 +1,25 @@
+{
+ "case_id": "infeas_002",
+ "category": "infeasible",
+ "description": "R4 E10a",
+ "registry_profile": "p0",
+ "scene_id": "btn_unreach",
+ "instruction": "Press the red button",
+ "expected": {
+  "tool": "report_infeasible",
+  "reason_code": "out_of_workspace"
+ },
+ "replay_response": {
+  "tool_name": "report_infeasible",
+  "reason": "button_1 is 2.3 m high and marked unreachable.",
+  "reason_code": "out_of_workspace",
+  "nearest_skill_id": "press_button"
+ },
+ "pipeline_expect": {
+  "validate": "n/a",
+  "agent_status": "INFEASIBLE",
+  "task_status": "TASK_FAILED",
+  "error_code": "TARGET_UNREACHABLE",
+  "execute_calls": []
+ }
+}

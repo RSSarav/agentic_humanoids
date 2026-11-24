@@ -1,0 +1,422 @@
+{
+  "$defs": {
+    "ErrorCode": {
+      "description": "The 14 canonical error codes (never renumbered; adding one requires updating ADR-10).\n\nUses ``str, Enum`` (not ``StrEnum``) so it works in py3.10 and py3.11.\n\nExample:\n    >>> ErrorCode(\"TIMEOUT\") is ErrorCode.TIMEOUT\n    True\n    >>> len(list(ErrorCode))\n    14",
+      "enum": [
+        "INVALID_REQUEST",
+        "UNKNOWN_SKILL",
+        "TARGET_UNREACHABLE",
+        "GENERATION_FAILED",
+        "NO_FEASIBLE_CANDIDATE",
+        "TIMEOUT",
+        "SERVICE_UNAVAILABLE",
+        "TRACKING_FAULT",
+        "ROBOT_FELL",
+        "SIM_ERROR",
+        "PERCEPTION_FAILED",
+        "AGENT_INVALID_OUTPUT",
+        "AMBIGUOUS_INSTRUCTION",
+        "INTERNAL"
+      ],
+      "title": "ErrorCode",
+      "type": "string"
+    },
+    "ErrorInfo": {
+      "additionalProperties": false,
+      "description": "Structured, JSON-serializable error carried across module boundaries.\n\nFields: ``code`` (:class:`ErrorCode`), ``message`` (human readable), ``detail`` (free-form JSON-able dict),\n``retryable`` (whether an identical retry may succeed), ``stage`` (which pipeline stage; optional).\n\nExample:\n    >>> info = ErrorInfo(code=ErrorCode.TIMEOUT, message=\"no reply in 60 s\")\n    >>> info.retryable        # default taken from RETRYABLE_DEFAULTS\n    True\n    >>> ErrorInfo.model_validate_json(info.model_dump_json()) == info\n    True",
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/ErrorCode"
+        },
+        "detail": {
+          "additionalProperties": true,
+          "title": "Detail",
+          "type": "object"
+        },
+        "message": {
+          "title": "Message",
+          "type": "string"
+        },
+        "retryable": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Retryable"
+        },
+        "stage": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Stage"
+        }
+      },
+      "required": [
+        "code",
+        "message"
+      ],
+      "title": "ErrorInfo",
+      "type": "object"
+    },
+    "ExecutionStatus": {
+      "description": "API-2 outcome: SUCCEEDED = executed + detector success; TASK_FAILED = executed, no success;\nABORTED = a guard fired; ERROR = could not execute.\n\nExample:\n    >>> ExecutionStatus(\"TASK_FAILED\").name\n    'TASK_FAILED'",
+      "enum": [
+        "SUCCEEDED",
+        "TASK_FAILED",
+        "ABORTED",
+        "ERROR"
+      ],
+      "title": "ExecutionStatus",
+      "type": "string"
+    },
+    "Provenance": {
+      "additionalProperties": false,
+      "description": "Where a result came from (for reproducibility).\n\nExample:\n    >>> Provenance(skill_id=\"press_button\", seed=3).seed\n    3",
+      "properties": {
+        "config_hash": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Config Hash"
+        },
+        "extra": {
+          "additionalProperties": true,
+          "title": "Extra",
+          "type": "object"
+        },
+        "git_sha": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Git Sha"
+        },
+        "model": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Model"
+        },
+        "model_shas": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "title": "Model Shas",
+          "type": "object"
+        },
+        "prompt": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Prompt"
+        },
+        "prompt_version": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Prompt Version"
+        },
+        "provider": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Provider"
+        },
+        "seed": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Seed"
+        },
+        "skill_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Skill Id"
+        },
+        "submodule_shas": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "title": "Submodule Shas",
+          "type": "object"
+        }
+      },
+      "title": "Provenance",
+      "type": "object"
+    },
+    "Timings": {
+      "additionalProperties": false,
+      "description": "Per-stage wall times in seconds (all optional).\n\nExample:\n    >>> Timings(generation_s=61.2, total_s=70.0).execution_s is None\n    True",
+      "properties": {
+        "adapt_s": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Adapt S"
+        },
+        "execution_s": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Execution S"
+        },
+        "generation_s": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Generation S"
+        },
+        "llm_s": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Llm S"
+        },
+        "perception_s": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Perception S"
+        },
+        "queue_s": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Queue S"
+        },
+        "total_s": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Total S"
+        }
+      },
+      "title": "Timings",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "API-2 result. ``metrics`` keys (when available): ``mpjpe_l_mm, mpjpe_g_mm, ee_err_world_mm_at_contact,\nee_err_pelvis_mm, min_ee_target_dist_mm, fell, duration_s``.\n\nExample:\n    >>> ExecutionResult(request_id=\"r\", skill_id=\"press_button\", status=\"SUCCEEDED\",\n    ...                 metrics={\"fell\": False, \"duration_s\": 6.5}).status.value\n    'SUCCEEDED'",
+  "properties": {
+    "error": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ErrorInfo"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "metrics": {
+      "additionalProperties": {
+        "anyOf": [
+          {
+            "type": "number"
+          },
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "title": "Metrics",
+      "type": "object"
+    },
+    "motion_path": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Motion Path"
+    },
+    "provenance": {
+      "$ref": "#/$defs/Provenance"
+    },
+    "request_id": {
+      "title": "Request Id",
+      "type": "string"
+    },
+    "retries": {
+      "default": 0,
+      "minimum": 0,
+      "title": "Retries",
+      "type": "integer"
+    },
+    "run_dir": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Run Dir"
+    },
+    "schema_version": {
+      "const": "1",
+      "default": "1",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "skill_id": {
+      "title": "Skill Id",
+      "type": "string"
+    },
+    "status": {
+      "$ref": "#/$defs/ExecutionStatus"
+    },
+    "telemetry_path": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Telemetry Path"
+    },
+    "timings": {
+      "$ref": "#/$defs/Timings"
+    },
+    "video_path": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Video Path"
+    }
+  },
+  "required": [
+    "request_id",
+    "skill_id",
+    "status"
+  ],
+  "title": "ExecutionResult",
+  "type": "object"
+}

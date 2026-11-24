@@ -1,0 +1,30 @@
+# E6 (issue 148): SMPL-encoder (SONIC mode 2) feasibility -- H6, exploratory (no pass/fail claim).
+config_version: 1
+id: E6
+issue: "148"
+hypothesis: H6
+title: "Mode 0 (g1) vs mode 2 (smpl) on the same DreamControl button samples, scored against the same retargeted reference"
+unit: sample
+backend: track_motion
+arms_required: [T0, T2]
+arms_optional: []
+samples: {smoke: 4, full: 10}
+# Amendment 3: the pre-registered sample is DreamControl BUTTON samples; the study inputs (runs/E6_inputs, one id per input
+# sample, shared with R153) mix Pick / Button / Kick / Sit / Ground_Pick clips, so the ids are listed explicitly: the 4 DC
+# Button_Press clips, then the first G2A button cells in id order (s013 and s027 are excluded below).
+sample_ids:
+  smoke: [s004, s005, s006, s007]
+  full: [s004, s005, s006, s007, s014, s015, s016, s017, s018, s019]
+exclude_samples:
+  s013: "Ground_Pick 0: the shipped clip was not made from its human sample (27-DOF leg residual 0.70 rad)"
+  s027: "G2A y -0.2 z 1.2: waist-yaw alignment residual 0.20 rad > 0.15 rad tolerance"
+factors: {}
+metrics:
+  primary: mpjpe_l_mm
+  secondary: [success, mpjpe_g_mm]
+  guard: [fell_int]
+  report: [conversion_s]
+analysis:
+  pairs: [[T0, T2]]
+  verdict: none
+expected_runs: {smoke: 8, full: 40}

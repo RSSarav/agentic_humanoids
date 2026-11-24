@@ -1,0 +1,7 @@
+# Noise spec for E4 (issue 095). Loaded by agentic_humanoids.eval.noise.NoiseSpec. sigma comes from the run's sigma_cm factor.
+config_version: 1
+layer: target          # target | depth_image | extrinsics
+kind: gaussian
+axis: iso              # iso | x | y | z | depth (depth = camera forward projected on robot_base; x for a level torso camera)
+sigma_m: 0.0           # overridden per run by sigma_cm / 100
+seed: 95               # spec seed; the draw is default_rng([seed, generation_seed, cell_hash]) -> same draw in every arm

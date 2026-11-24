@@ -1,0 +1,35 @@
+# Benchmark regression suite (issue 100). Loaded by agentic_humanoids.eval.regression.load_regression_config().
+# Expected values are MEASURED numbers already in this repo (sources named per check); tolerances are proposals.
+config_version: 1
+out_root: runs/regression
+checks:
+  offline_baseline_14:          # (a) METRIC-CODE regression only: eval metrics recomputed from the STORED 14-clip SONIC recording
+                                #     (compat run2_unlocked, DR on). It cannot detect adapter/tracking regressions: see sim_baseline_14.
+    source: runs/compat_investigation/experiment/run2_unlocked/traj.npz
+    prefix: "F29__"
+    expected_n: 14
+    expected_mean_mpjpe_l_mm: 21.597   # internal/results/phase4_M4_metrics.md (R2 F29 unlocked group)
+    tol_mm: 3.0                        # 100 spec: mpjpe_l +- 3 mm
+    expected_falls: 0
+  sim_baseline_14:              # (a') the 129/054 path RE-RUN in Isaac: 14 DC clips + 0.035 m ground fix, tracked by SONIC (DR off).
+                                #     Produced by scripts/eval/regression_sim.py through run_job.sh (regression --launch-sim <gpu>).
+    result: runs/regression/sim/baseline.json
+    mutation_results: {no_height_fix: runs/regression/sim/no_height_fix.json}   # 100 step 5: the suite must FAIL on these
+    expected_n: 14
+    expected_mean_mpjpe_l_mm: 21.23    # runs/tracking/validation/dc14.json (054 validation, same clips, same tracker defaults)
+    tol_mm: 3.0
+    expected_falls: 0
+    script: scripts/eval/regression_sim.py
+  runtime_button:               # (b) 3 fixed button runs through the 094 execute_skill backend vs stored results
+    fixture: tests/fixtures/runtime_button/results.json
+    needs_feature: execute_skill
+    ee_tol_mm: 10.0                    # max(10 mm, 2 sigma of stored repeats), proposed
+  agent_golden:                 # (c) replay golden set (145) through the agent pipeline, no network
+    max_drop: 1                        # exact-match count may not drop by more than one case (proposed)
+  protocol_counts: {}           # (d) protocol expansion reproduces every stated run count (084)
+  wilson_vs_scipy:              # (e) Wilson CI equals scipy.stats.binomtest(...).proportion_ci("wilson")
+    cases: [[0, 10], [3, 10], [14, 14], [46, 50], [68, 100]]
+    tol: 1.0e-9
+  sweep_stub_e2e:               # (f) tiny E1 sweep through the stub backend + analysis completes with no infrastructure error
+    exp: E1
+    profile: tiny

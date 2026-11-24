@@ -1,0 +1,40 @@
+{
+ "case_id": "fault_006",
+ "category": "fault",
+ "description": "numeric coordinates are never accepted from the LLM",
+ "registry_profile": "p0",
+ "scene_id": "btn_far",
+ "instruction": "Press the button",
+ "expected": {
+  "tool": "plan_sequence",
+  "steps": [
+   {
+    "skill_id": "press_button",
+    "object_id": "button_1"
+   }
+  ]
+ },
+ "replay_response": {
+  "tool_name": "plan_sequence",
+  "steps": [
+   {
+    "step_id": "s1",
+    "skill_id": "press_button",
+    "object_id": "button_1",
+    "target_xyz": [
+     1.6,
+     0.1,
+     1.2
+    ]
+   }
+  ]
+ },
+ "pipeline_expect": {
+  "validate": "error:AGENT_INVALID_OUTPUT",
+  "agent_status": "ERROR",
+  "task_status": "ERROR",
+  "error_code": "AGENT_INVALID_OUTPUT",
+  "execute_calls": [],
+  "matches_expected": false
+ }
+}

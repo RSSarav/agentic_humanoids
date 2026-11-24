@@ -1,0 +1,187 @@
+# Orchestrator (APIs 2/3, closed-loop re-grounding). Loaded by agentic_humanoids.orchestrator.config.load_orchestrator_config().
+# Lengths m, angles rad, times s. Paths are relative to the repo root.
+config_version: 1
+# API default closed-loop condition = C3+S2 (re-grounding + arm servo; user decision): the switches below are set to it.
+# Any condition of the `conditions` table can be requested by name (execute_skill(condition=...), SkillRequest
+# options["condition"], `condition:` here, CLI --condition); provenance.extra.condition always states what ran.
+condition: null                  # named condition applied when a request names none; null = the switches as set in this file (C3+S2)
+press:
+  penetration_m: 0.0175          # commanded press depth past the cap rest face (user decision: 15-20 mm)
+  dwell_s: 0.4                   # hold the contact pose this long (user decision: 0.3-0.5 s)
+  patch_depth_m: 0.01            # hand contact patch = collision vertices within this depth of the front-most one
+  allow_left_mirror: false       # left-arm presses (y > 0) need a mirrored bank; not built yet -> right arm only
+  search_before_frames: 25       # press frame = deepest hand front in [contact - before, contact + after] (DC grab_idx is not it)
+  search_after_frames: 6
+  ik_ramp_frames: 20             # IK correction ramps in over this many frames before the press frame (20 fps)
+  standoff_m: 0.06               # DreamControl reach is corrected to a pre-press point this far in front of the target ...
+  settle_s: 0.9                  # ... held this long (SONIC's arm overshoots 7-10 cm during the fast rise; the servo works here) ...
+  stroke_speed_mps: 0.15         # ... then a straight IK stroke along the press direction at this speed
+  retract_s: 0.4                 # back to the pre-press pose after the dwell, then the clip's own retract
+  clearance_m: 0.03              # reach lead-in fix: the hand's front-most point stays >= this behind the button face plane
+                                 # on the way to the pre-press point (arm IK pulls violating frames back; the stroke is the
+                                 # only motion toward the cap, along the press normal); 0 = off (pre-fix). Planned paths so
+                                 # far keep 39-44 mm, so this is a guard, not an active correction
+regrounding:
+  pose_source: gt                # gt (simulator pelvis, condition C3) | perception (C3p, needs perception backend) | nominal (open loop, C1b)
+  plan_frame: yaw_only           # measured pelvis xyz + yaw; roll/pitch dropped (SONIC tracks the clip's upright pelvis) | full
+  ik_postpass: true              # false = condition C4 (no target-correcting arm IK)
+  motion_source: auto            # auto = DC stand bank, escalating per `reach` | bank (no escalation) | api1 | ik (C5, issue 147)
+  max_contact_error_m: 0.03      # TARGET_UNREACHABLE when the predicted contact error exceeds this (issue 139 step 3)
+  ik_max_correction_m: 0.25      # orchestrator override of motiongen/ik max_correction_m (bank clips are 0-25 cm off)
+  max_arm_correction_rad: 1.7    # posture gate (140): reject a plan whose IK moves any arm joint more than this (executed
+                                 # plans so far <= 1.47 rad; the contorted too-close stop of API-3 seed 2 needed 1.99 rad)
+  ik_patch_iters: 2              # IK solves with the contact patch re-computed after each solve
+  settle_s: 1.0                  # stand still this long after reset / before measuring
+  generation_hold_s: 2.0         # simulated hold while a generation job runs (sim is paused while we wait); hold test: 12 s
+  bank_top_k: 3                  # bank candidates tried (nearest contact patch first) before giving up
+  contact_window_s: 0.3          # 'at contact' = closest tip-to-target step in [planned contact, + dwell + this] (SONIC lags ~0.15 s)
+  late_reground: true            # reach lead-in fix: after the whole-body lead-in settles, re-measure the pelvis and re-fit the
+                                 # reach (approach to the pre-press point + stroke) there (execution.reach_leadin=whole_body)
+execution:
+  lead_in_s: 0.5                 # tracker blend-in from the measured pose
+  extra_hold_s: 1.0              # keep stepping after the reference finished
+  max_segment_s: 40.0            # safety cap per executed segment (sim seconds)
+  ground_fix_m: 0.0              # CanonicalMotion from the adapter is already sole-grounded (+0.035 applied at import)
+  reach_arm_blend_s: 1.0         # approach-arm fix: the reach's arms start at the *measured* arm joints and blend into the
+                                 # clip over this time (within its pre-reach hold); 0 = pre-fix (tracker 0.5 s lead-in only)
+  reach_leadin: whole_body       # reach lead-in fix (internal/results/phase2_M2E_reach_leadin_fix.md): the hold before the reach
+                                 # keeps the walk clip's stop-frame pelvis pitch (86_n@36: -3.2 deg, 76_n@65: +8.5 deg); the reach
+                                 # clip is upright, SONIC tracks pelvis orientation but not root xy, so the pelvis swung 15-41 mm
+                                 # along the press axis after the plan. whole_body = a pre-pose segment blends every joint +
+                                 # pelvis z/tilt from the measured state to the reach clip's frame 0 and holds it, then the
+                                 # reach (re-planned when regrounding.late_reground) starts from the measured state (all joints);
+                                 # arms = arm-fix-only behaviour (reach_arm_blend_s, tracker lead-in for the rest)
+  reach_body_blend_s: 1.0        # whole-body blend duration of the pre-pose segment (adapter.blend_from_state, quintic)
+  reach_leadin_settle_s: 1.0     # hold the reach clip's frame-0 pose this long after the blend before re-measuring
+  reach_leadin_after: walk       # walk = whole_body only when an approach / corrective walk ran (the pitched stop pose comes
+                                 # from the walk clip; a stand-in-place reach starts from SONIC's upright standing pose and
+                                 # keeps the arm-only lead-in); always = also for press_button_stand / no-walk walk-ups
+drift_warp:
+  enabled: false                 # issue 152; enabling it turns the servo off (one online correction at a time)
+  regrounding: false             # false = C2 (open-loop plan + warp, no re-grounding); true = C3+152 (re-ground, then warp)
+  mode: arm_reik                 # arm_reik | heading
+  period_s: 0.5                  # re-measure the pelvis this often during the reach
+  min_offset_m: 0.005            # re-solve only when the pelvis moved more than this since the plan
+  lead_in_s: 0.1                 # blend-in of the warped remaining reference
+  heading_ramp_s: 0.5            # heading warp: the yaw correction ramps in over this time (a constant offset would be re-anchored away)
+  max_dyaw_rad: 0.3              # heading warp: at most this turn per warp (the stand-in-place legs do not step)
+servo:                           # closed-loop arm correction during the pre-press hold (proprioceptive hand error + pelvis drift)
+  enabled: true                  # API default (user decision): true = condition 'C3+S2'; false = pre-registered C3 (plan once)
+  period_s: 0.3                  # SONIC needs ~0.2-0.3 s to follow a swapped reference (servo test: faster updates chased lag)
+  gain: 0.8
+  max_offset_m: 0.12             # |commanded - target| bound
+  min_update_m: 0.005
+  max_updates: 3
+  wait_frames: 3                 # let the arm arrive at the pre-press pose first (20 fps frames)
+  clearance_guard: true          # reach lead-in fix: keep the *measured* hand front press.clearance_m behind the face plane
+                                 # from the reach start to the stroke (the plan-only check let it come to -3..+28 mm, median
+                                 # 19.5): every guard_period_s compare the measured hand and the reference pre-press pose on
+                                 # the measured pelvis; retreat the pre-press point (the stroke then starts further back and
+                                 # still ends at the target). false, or press.clearance_m=0 = previous behaviour
+  clearance_guard_after: walk    # walk: only after an approach / corrective walk (the stand skill is unchanged); always
+  guard_period_s: 0.1
+  guard_margin_m: 0.005          # arm overshoot allowance while the hand is still behind its reference (10 mm: longer
+                                 # strokes, 1 of 3 sim runs ended shallow)
+  guard_lookahead_s: 0.3         # + pelvis speed toward the face x this (the pelvis leans 7-41 mm into the reach)
+  guard_lookahead_max_m: 0.01    # ... capped (a speed spike must not use up the retreat)
+  guard_min_update_m: 0.005
+  guard_max_retreat_m: 0.04      # total pre-press retreat (stroke 60 -> at most 100 mm, kept at press.stroke_speed_mps:
+                                 # it starts earlier in the settle hold; the contact frame is unchanged)
+  guard_max_updates: 6           # each swap delays the clip by drift_warp.lead_in_s
+approach:
+  enabled: true                  # issue 140: walk toward the standoff when the target is out of reach
+  standoff_xy: [0.45, -0.20]     # desired button face in the robot_base frame after the approach (m). Bank press-frame
+                                 # patches sit 0.43-0.54 m ahead (pre-press point 6 cm before the face) -> faces 0.47-0.58 need
+                                 # no forward/backward IK. SONIC stops 5-15 cm short of the aim, so 0.45 lands in that band;
+                                 # 0.43 (v4) left little margin for an overshoot, 0.47 (+5 cm aim-short) landed at 0.61-0.69
+                                 # (out of reach) in 3 of 10 API-3 seeds
+  reach_box_x: [0.38, 0.60]      # button x (robot_base) accepted without walking (closer = too close: no walk can step back)
+  reach_box_y: [-0.33, -0.06]    # button y (robot_base) accepted without walking (right arm; bank patches y -0.29..-0.04)
+  max_iterations: 4              # retry budget (commands are more conservative than before, see gain_min / aim_short_m)
+  min_walk_m: 0.12               # smaller residuals are left to the arm IK
+  max_yaw_err_rad: 0.35          # walk when the robot faces the wall worse than this
+  gain_min: 0.67                 # walk command = need / max(gain_min, measured gain): at most 1.5x the need (was 2x: a 1.2 m
+                                 # command for a 0.6 m need overshot (bp_11 s1) or fell (bp_12 s2))
+  aim_short_m: 0.0               # walks after the first aim this much short of the standoff (0 = off; never below min_walk_m)
+  max_match_cost_m: 0.45         # skip a walk whose best bank clip matches the need worse than this (forward clips cannot step
+                                 # back or sideways: costs 0.47-0.93 m moved 0.07-0.47 m the wrong way; forward needs of ~0.2 m
+                                 # match at 0.29-0.32 m (the shortest bank walks are ~0.45 m) and still help, so they run)
+  arm_pose: walking              # approach-arm fix: arms follow the walk clip until the arm-raise onset, then blend to the
+                                 # standing arm pose (= every reach clip's frame 0) and stay there through settle/generation.
+                                 # reach_freeze = pre-fix: arms frozen at the stop frame (86_n stop 36: right wrist held
+                                 # +0.15 m above the pelvis ~6 s, then a 0.19 m drop + 30 mm pelvis lurch in the reach lead-in)
+  arm_rise_m: 0.05               # arm-raise onset: a wrist rises this much above its frame-0 height (pelvis-relative)
+  arm_blend_s: 0.5               # arms blend from the onset pose to the standing arm pose over this time
+  stand_tilt: false              # option (reach lead-in fix study): the walk's stand blend also takes the pelvis roll/pitch from
+                                 # the stop frame to the clip's upright frame 0, so the robot straightens during settle, before
+                                 # it is measured. Measured (21 runs): the lurch moves into the approach, but the walk sequence
+                                 # changes (5/21 stops at the far reach-box edge vs 2/21, one too close), 19/21 success -> off
+  corrective:                    # reach lead-in fix (bp_12 case): a plan that misses the 30 mm contact gate by a small margin
+                                 # takes a short corrective step toward the standoff and re-plans instead of refusing
+    enabled: true                # false = refuse as before
+    margin_m: 0.03               # step when predicted error <= regrounding.max_contact_error_m + this; refuse beyond it
+    max_retries: 2               # bounded: at most this many corrective steps per request
+    min_step_m: 0.05             # standoff residual below this: stepping cannot help -> refuse
+    max_step_m: 0.25             # step command clipped to this length
+    min_frac: 0.0                # walk-clip stop may be any double-support frame (the first steps of a walk-up clip)
+    settle_s: 1.0                # stand this long after the step before re-planning
+banks:
+  press_stand: runs/orchestrator/bank/press_stand     # CanonicalMotion .npz + index.json (DreamControl stand-in-place clips)
+  walk_approach: runs/import_dc/Button_Press          # DreamControl walk-up clips (CanonicalMotion .npz) for the approach prefix
+api1:                            # API-1 source (press_button_stand): reach escalation step `api1`, motion_source=api1, E2 candidates
+  enabled: true
+  transport: library             # library = in-process motiongen.api.generate_motion (sonic env: bank_only / cache_first only)
+                                 # http = MotionGenClient to the API-1 service (live diffusion, best-of-K; needs a running server)
+  mode: bank_only                # live | cache_first | bank_only (135 bank over the 037 reachable set, ~0.1-0.5 s)
+  url: null                      # http transport base URL (null = $AH_MOTIONGEN_URL or http://127.0.0.1:8765)
+  timeout_s: 900.0               # client deadline per generation request (API-1 source)
+  num_candidates: 4              # K of a live request (API-1 ranks and returns the best; E2 passes its own K)
+  palm_to_patch_m: 0.172         # API-1 hint = rubber_hand point = fingertip contact patch - this along the press direction
+reach:                           # buttons the bank + 25 cm IK radius cannot reach (z above ~1.2-1.25 m)
+  escalation: [ext_radius, api1] # tried in order when the bank plan fails (motion_source auto); [] = previous behaviour
+  ext_ik_max_correction_m: 0.30  # motiongen/ik G2A radius (19/19; SONIC 0 falls up to 35 cm)
+  workspace_check: true          # 037 classification before planning: outside button_reachability -> TARGET_UNREACHABLE
+                                 # reason out_of_workspace (never executed, never a failure); inside -> plan + escalate
+  palm_to_patch_m: 0.172         # 037 tip (rubber_hand) = commanded contact point - this along the press direction (bank median)
+ik_reach:                        # IK-only reach reference (issue 147, condition C5): stand, min-jerk reach, hold, retract
+  hold_s: 1.0
+  reach_s: 2.0
+  contact_hold_s: 1.0
+  retract_s: 2.0
+  end_hold_s: 0.5
+  fps: 20.0
+  restarts: 32                   # random multi-start seeds of the static arm IK (rng 0: deterministic)
+  max_err_m: 0.002               # accepted IK tip error
+  w_orient: 0.5                  # solution choice: fingers along the press direction ...
+  w_reg: 0.002                   # ... and close to the seed posture
+  seed_elbow_rad: 1.2            # first seed: standing pose with the elbow bent
+cli:                             # offline pre-validation of `ah run-skill` (issue 077), before any simulator start
+  slow_down_range: [1.0, 3.0]
+  stand_z_range: [0.65, 1.35]    # press_button_stand: button height (m, robot_base)
+  stand_x_margin_m: 0.05         # stand reach box x upper edge widened by this
+  walk_max_dist_m: 4.0           # press_button: horizontal distance limit (the approach walks the rest)
+  walk_z_range: [0.5, 1.6]
+experiment:                      # experiment scripts: per-seed spawn perturbation (seed 0 = nominal spawn)
+  spawn_jitter_xy_m: 0.05        # seeds >= 1: spawn xy offset drawn uniformly in a disc of this radius (rng 1000 + seed)
+  spawn_jitter_yaw_rad: 0.10     # ... and spawn yaw uniformly in [-this, this]
+state_timeouts_s:                # API-3 per-state budgets (issue 078; wall seconds; missing state = no limit)
+  PERCEIVE: 120.0
+  DECIDE: 60.0
+  GROUND: 10.0
+  VALIDATE: 10.0
+  EXECUTE_SKILL: 900.0
+  VERIFY: 10.0
+conditions:                      # named H1 conditions (each sets every switch it depends on; label checked after applying)
+  C1:     {closed_loop: false, set: [approach.enabled=true, servo.enabled=false, drift_warp.enabled=false, regrounding.motion_source=auto, regrounding.ik_postpass=true]}
+  C1b:    {closed_loop: false, set: [approach.enabled=false, servo.enabled=false, drift_warp.enabled=false, regrounding.motion_source=auto, regrounding.ik_postpass=true]}
+  C2:     {set: [drift_warp.enabled=true, drift_warp.regrounding=false, servo.enabled=false, regrounding.pose_source=gt, regrounding.ik_postpass=true, regrounding.motion_source=auto]}
+  C3:     {set: [servo.enabled=false, drift_warp.enabled=false, regrounding.pose_source=gt, regrounding.ik_postpass=true, regrounding.motion_source=auto]}
+  C3+S2:  {set: [servo.enabled=true, drift_warp.enabled=false, regrounding.pose_source=gt, regrounding.ik_postpass=true, regrounding.motion_source=auto]}
+  C3p:    {set: [servo.enabled=false, drift_warp.enabled=false, regrounding.pose_source=perception, regrounding.ik_postpass=true, regrounding.motion_source=auto]}
+  C3p+S2: {set: [servo.enabled=true, drift_warp.enabled=false, regrounding.pose_source=perception, regrounding.ik_postpass=true, regrounding.motion_source=auto]}
+  C3+152: {set: [drift_warp.enabled=true, drift_warp.regrounding=true, servo.enabled=false, regrounding.pose_source=gt, regrounding.ik_postpass=true, regrounding.motion_source=auto]}
+  C4:     {set: [servo.enabled=false, drift_warp.enabled=false, regrounding.pose_source=gt, regrounding.ik_postpass=false, regrounding.max_contact_error_m=1.0, regrounding.motion_source=auto]}
+  C5:     {set: [servo.enabled=false, drift_warp.enabled=false, regrounding.pose_source=gt, regrounding.ik_postpass=true, regrounding.motion_source=ik]}
+  C5+S2:  {set: [servo.enabled=true, drift_warp.enabled=false, regrounding.pose_source=gt, regrounding.ik_postpass=true, regrounding.motion_source=ik]}
+runs_dir: runs/orchestrator
+tracker_overrides: {}            # forwarded to TrackerConfig.load(overrides=...), e.g. {gpu: 6}

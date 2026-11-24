@@ -1,0 +1,22 @@
+# Task success detectors computed from simulator state (issues 086, 087, 067.1, 067.2). All are echoed into results.
+# Loaded by agentic_humanoids.sim.detectors.DetectorsConfig.from_yaml(). Control rate 50 Hz (dt_s 0.02).
+dt_s: 0.02
+pick:                         # 086: lifted >= lift_m above rest for >= hold_s, off the table, attached or in hand contact
+  lift_m: 0.10
+  hold_s: 1.0
+  hysteresis_m: 0.01          # a drop is declared only below lift_m - hysteresis while the hand is not holding it
+  table_clearance_m: 0.002    # "off the table" = object lowest point above table top + this
+basket:                       # 087: ball centre inside the inner AABB (shrunk by the radius) for window_s after release
+  window_s: 2.0
+  max_final_speed_mps: 0.05
+  top_open: true              # the volume above the rim counts (a ball dropped from 0.3 m is inside while falling)
+  floor_tolerance_m: 0.003    # contact penetration allowance at the basket floor
+kick:                         # 067.1: ball displaced HORIZONTALLY along the kick direction's horizontal part (a fall never counts)
+  min_displacement_m: 0.10
+sit:                          # 067.2: pelvis over the seat, low and still (and seat force if measured) for >= min_seated_s
+  min_seated_s: 1.0
+  xy_margin_m: 0.05           # grows the seat rectangle, tested in the seat's own (yawed) frame
+  height_margin_m: 0.03       # pelvis origin may be at most (reference pelvis origin above the seat top) + this above the seat
+  fallback_pelvis_above_seat_m: 0.166   # reference used when the scene has none (Sit_sim2 0: 0.566 - 0.400 m)
+  max_speed_mps: 0.05
+  min_seat_force_n: 50.0

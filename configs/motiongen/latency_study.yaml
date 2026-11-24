@@ -1,0 +1,55 @@
+# Issue 033.2 full latency-reduction study (EXPERIMENT config; generate_motion never reads this file, library
+# defaults are unchanged). Driver: scripts/motiongen/latency_study.py; helpers: motiongen/latency_study.py.
+#
+# Quality arm: every (config, seed) samples all targets x K in large sampler batches, retargets per request, refines the
+# stand candidates of all targets in one batched Adam loop (refine_stand_batch: per-candidate costs, equal to the
+# per-request loop), then REPLAYS each request through the real generate_motion (import 134 -> arm IK 130 -> validation
+# 043/044 -> ranking 131), so every metric is the robot-space metric of an API-1 request.
+# Latency arm: real, unmodified K = 8 generate_motion requests (no replay), round-robin over the configs.
+study_id: v2
+out: runs/gen_latency/v2
+skill: press_button_stand          # main mode (user decision); the spec names the walk-up skill -> walkup check below
+num_candidates: 8
+seeds: [0, 1, 2]
+targets:
+  n: 20
+  rng_seed: 2033
+  box_robot_base: {x: [0.25, 0.35], y: [-0.40, 0.0], z: [0.90, 1.30]}   # 049 benchmark range, right arm; draws
+                                                                       # failing the 037 reachability gate are skipped
+reference: 1000/default            # spec reference arm: upstream 1000 steps, upstream guide schedule
+current_default: ddim100/default   # what generate_motion uses today (configs/motiongen/sampling.yaml)
+configs:                           # "<respacing>/<guide variant>", variants in motiongen/latency.py
+  - 1000/default
+  - ddim100/default
+  - ddim100/scaled
+  - ddim100/noburst
+  - ddim50/default
+  - ddim50/scaled
+  - ddim50/noburst
+  - ddim25/default
+  - ddim25/scaled
+  - ddim25/noburst
+  - ddim10/default
+  - ddim10/scaled
+  - ddim10/noburst
+latency:
+  n_targets: 4                     # real K=8 requests per config: targets 0..n-1, seed below
+  seed: 0
+profile:                           # model-forward vs guide-gradient split of one K=8 sampler call (cuda-synchronised timers)
+  configs: [1000/default, ddim100/default, ddim100/noburst, ddim10/noburst]
+  n: 8
+batch:
+  refine_chunk: 160                # candidates per batched stand-refine loop (all 20 x 8 of one (config, seed))
+  sampler_vram_mb_per_sample: 300  # experiment-only sampler.vram_mb_per_sample (chunk size guard; library: 600)
+tolerance:                         # "quality loss within tolerance" vs the reference (proposed thresholds)
+  max_delta_err_m: 0.02            # spec: median pre-IK contact error of the selected candidate, +2 cm
+  max_delta_infeasible: 0.10       # spec: share of K gated (rejection), +10 percentage points
+  max_delta_fail_rate: 0.05        # requests without any feasible candidate, +5 pp (3 of 60)
+  max_rel_accel: 0.20              # median peak joint acceleration of the selected motion, +20 %
+  max_rel_speed: 0.20              # median peak joint speed (fraction of URDF limit) of the selected motion, +20 %
+  min_speedup: 2.0                 # spec go/no-go: sampling-stage speedup vs the reference
+  hypothesis_speedup: 5.0          # spec hypothesis (>= 5x within +2 cm / +10 pp)
+walkup_check:                      # spec skill (press_button), reduced: reference, current default, recommendation
+  skill: press_button
+  out: runs/gen_latency/v2_walkup
+  box_robot_base: {x: [1.45, 1.85], y: [-0.40, 0.0], z: [0.90, 1.10]}

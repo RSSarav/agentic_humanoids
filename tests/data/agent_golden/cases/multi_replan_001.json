@@ -1,0 +1,92 @@
+{
+ "case_id": "multi_replan_001",
+ "category": "multi_step",
+ "description": "s2 fails retryable -> one replan -> success",
+ "registry_profile": "p0",
+ "scene_id": "btn_lr",
+ "instruction": "Press the left button and then the right button",
+ "expected": {
+  "tool": "plan_sequence",
+  "steps": [
+   {
+    "skill_id": "press_button",
+    "object_id": "button_1"
+   },
+   {
+    "skill_id": "press_button",
+    "object_id": "button_2"
+   }
+  ]
+ },
+ "replay_response": {
+  "tool_name": "plan_sequence",
+  "steps": [
+   {
+    "step_id": "s1",
+    "skill_id": "press_button",
+    "object_id": "button_1",
+    "slow_down_factor": 1.0,
+    "depends_on": [],
+    "rationale": ""
+   },
+   {
+    "step_id": "s2",
+    "skill_id": "press_button",
+    "object_id": "button_2",
+    "slow_down_factor": 1.0,
+    "depends_on": [
+     "s1"
+    ],
+    "rationale": ""
+   }
+  ],
+  "assumptions": [],
+  "rationale": ""
+ },
+ "pipeline_expect": {
+  "validate": "ok",
+  "agent_status": "PLAN",
+  "task_status": "SUCCEEDED",
+  "error_code": null,
+  "replans_used": 1,
+  "execute_calls": [
+   "press_button",
+   "press_button",
+   "press_button"
+  ]
+ },
+ "fake_executor": {
+  "outcomes": {
+   "s2": "fail:GENERATION_FAILED:retryable"
+  }
+ },
+ "followups": [
+  {
+   "kind": "replan",
+   "expected": {
+    "tool": "plan_sequence",
+    "steps": [
+     {
+      "skill_id": "press_button",
+      "object_id": "button_2"
+     }
+    ]
+   },
+   "replay_response": {
+    "tool_name": "plan_sequence",
+    "steps": [
+     {
+      "step_id": "s1",
+      "skill_id": "press_button",
+      "object_id": "button_2",
+      "slow_down_factor": 1.5,
+      "depends_on": [],
+      "rationale": ""
+     }
+    ],
+    "assumptions": [],
+    "rationale": "Retry the remaining step slower."
+   }
+  }
+ ]
+}

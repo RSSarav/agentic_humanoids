@@ -1,0 +1,36 @@
+# Native free-waist 29-DOF retarget (issue 153, eval arm R29). Read by agentic_humanoids.adapter.native29.
+# The retarget objective is DreamControl's PyRoki solve_retargeting, imported unchanged; only the robot model differs.
+config_version: 1
+urdf_27: submodules/DreamControl/Training/HumanoidVerse/humanoidverse/data/robots/g1/g1_27dof.urdf
+urdf_29: submodules/DreamControl/Training/HumanoidVerse/humanoidverse/data/robots/g1/g1_29dof.urdf   # same links; waist roll/pitch revolute
+rot_mat: [[0, 0, 1], [1, 0, 0], [0, 1, 0]]   # robot world = rot_mat . hml3d (retarget.py)
+foot_thres: 0.002                           # foot_detect threshold (retarget.py)
+right_hand_index: 21                        # SMPL right wrist, used for the upstream pick_point quirk
+jax_cache_dir: runs/motiongen/jax_cache     # persistent XLA compilation cache shared with motiongen (null = off)
+# Retarget weights per task (copied from each upstream <Task>_sim/retarget.py; "stand" = Button_Press_real/retarget.py =
+# motiongen configs weights_stand).
+weights:
+  Button_Press: {local_alignment: 2.0, global_alignment: 1.0, floor_contact: 1.0, root_smoothness: 2.0, foot_skating: 2.0, world_collision: 1.0}
+  Pick: {local_alignment: 2.0, global_alignment: 1.0, floor_contact: 1.0, root_smoothness: 2.0, foot_skating: 2.0, world_collision: 1.0}
+  Kick: {local_alignment: 2.0, global_alignment: 1.0, floor_contact: 1.0, root_smoothness: 2.0, foot_skating: 2.0, world_collision: 1.0}
+  Sit: {local_alignment: 2.0, global_alignment: 1.0, floor_contact: 1.0, root_smoothness: 1.0, foot_skating: 1.0, world_collision: 1.0}
+  Ground_Pick: {local_alignment: 2.0, global_alignment: 1.0, floor_contact: 1.0, root_smoothness: 1.0, foot_skating: 1.0, world_collision: 1.0}
+  stand: {local_alignment: 2.0, global_alignment: 1.0, floor_contact: 1.0, root_smoothness: 1.0, foot_skating: 1.0, world_collision: 1.0}
+# Pipeline frame layout (DreamControl refine / motiongen refine): hold P frames at the default pose, blend over I frames,
+# then the retarget output from frame `start_from` on; the retarget post-process holds the grab frame for `freeze` frames.
+layout:
+  pause: 10
+  interp: 10
+  approach: {start_from: 0, freeze_candidates: [0, 10]}   # DC tasks: Button/Pick/Ground_Pick freeze 10, Kick/Sit 0 (picked by residual)
+  stand: {start_from: 10, freeze_candidates: [20]}         # motiongen retarget.freeze_for.stand / refine.stand.start_from
+# Which joints of the pipeline reference take the free-waist difference (A29 - A27 of the same human motion, same solver):
+#   approach (DC clips): every joint and the root, i.e. R29 = the native 29-DOF solve wherever the refine copied the retarget.
+#   stand (G2A): legs, pelvis and left arm are pipeline constants and the right arm is re-optimised + IK-corrected, so only
+#   the waist (yaw, roll, pitch) takes the difference; the arm IK (motiongen.ik, same radius) is then re-applied.
+transfer:
+  approach: {joints: all, root: true}
+  stand: {joints: [12, 13, 14], root: false}
+ground_match_frames: 5          # re-ground R29 so its lowest foot sole over the first frames matches R27 (adapter FK)
+alignment_warn_rad:             # RMS residual (A27 vs pipeline reference) above this = the sample is NOT aligned (excluded)
+  approach: 0.05                 # leg joints: DreamControl's refine copies them, so a large value means a different human motion
+  stand: 0.15                    # waist yaw: motiongen's stand refine re-optimises it, so only a gross mismatch is flagged

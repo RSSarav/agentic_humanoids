@@ -1,0 +1,19 @@
+# Arm config (issue 097). Validated by agentic_humanoids.eval.arms.ArmConfig. No grid or seeds here (those are in protocol_v1.yaml).
+config_version: 1
+arm_id: C
+condition: C2
+hypothesis: H1
+kind: skill
+description: "GT target, reference-space drift warp (152) on the walk-up reference; paired with A."
+skill_id: press_button
+variant: walk_up
+execution_mode: drift_warp
+pose_source: gt
+ik_postpass: "on"
+target_source: gt
+selector: s1
+num_candidates: 8
+motion_source: fresh          # newly generated DreamControl motion (amendment 3: API-1 live, never the bank)
+candidate_set: precomputed    # the stored API-1 K = 8 set of (cell, seed, skill), shared by every arm (eval.candidate_cache)
+requires: ["060.2", "152"]
+requires_features: [execute_skill, drift_warp]

@@ -1,0 +1,84 @@
+# M3A scene smoke runs (issues 065, 066, 067.1, 067.2, 141, 086, 087 + button tiers). One Isaac launch per run.
+# Generated into runs/sim/scenes_m3a/<run>.json by scripts/sim/make_m3a_configs.py; launched by scripts/sim/run_m3a_smoke.sh.
+# motion: SONIC motion-lib PKL the robot tracks (standing for the scripted tests); envs: one entry per Isaac env.
+standing_motion: runs/sim/clips_v1/standing.pkl
+out_root: runs/sim/scenes_m3a
+gt_steps: [0, 99]
+scripted:                          # scripted probe / pelvis proxy (agentic_humanoids.sim.smoke_config.ScriptedConfig)
+  probe_size_m: [0.08, 0.08, 0.08] # kinematic palm probe cube (contact-free except in the kick scene, where it pushes)
+  proxy_size_m: [0.30, 0.25, 0.12] # pelvis-sized proxy box for the sit scene
+  proxy_mass_kg: 10.0
+  proxy_park: [-0.8, 0.9, 0.061]   # proxy resting pose in envs that do not use it
+  proxy_drop_gap_m: 0.05           # proxy spawns this far above the seat (or the floor) and falls
+  proxy_beside_m: 0.6              # "beside" drop: offset from the seat centre along the chair's width axis
+  drop_height_m: 0.30              # 066 acceptance: ball released 0.3 m above the basket floor
+  lift_m: 0.15                     # script defaults (an env's script block may override them)
+  hold_s: 2.0
+  pass_by_offset_m: 0.10
+  push_m: 0.30
+acceptance:                        # scene_analysis verdicts (agentic_humanoids.sim.smoke_config.AcceptanceConfig)
+  settle_step: 99                  # record index of t = 2.0 s (records start after the first control step)
+  settle_max_disp_m: 0.005         # 065: |displacement| < 5 mm after 2 s
+  settle_max_penetration_m: 0.002  # 065: penetration into the support < 2 mm
+  ball_speed_from_step: 49         # 066: ball speed measured from t = 1 s to the settle step ...
+  settle_max_ball_speed_mps: 0.01  # ... must stay < 1 cm/s
+  max_follow_err_m: 0.005          # 141: object-to-palm follow error while attached < 5 mm
+  basket_stay_s: 3.0               # 066: ball stays inside the basket for 3 s after release
+runs:
+  tabletop:
+    scene: tabletop
+    envs:
+      - {seed: 0, script: {type: grasp_lift, object: box_blue}, expect: pick_success}
+      - {seed: 1, script: {type: pass_by, object: box_blue, offset_m: 0.10}, expect: no_attach}
+      - {seed: 2, script: {type: grasp_lift, object: mug_red}, expect: pick_success}
+      - {seed: 3, script: {type: grasp_lift, object: ball_green}, expect: pick_success}
+      - {seed: 4, script: {type: idle}, expect: settle}
+      - {seed: 5, script: {type: idle}, expect: settle}
+      - {seed: 6, script: {type: idle}, expect: settle}
+      - {seed: 7, script: {type: idle}, expect: settle}
+  ball_basket:
+    scene: ball_basket
+    envs:
+      - {seed: 0, script: {type: carry_drop, object: ball_red, drop_height_m: 0.30}, expect: basket_success}
+      - {seed: 1, script: {type: carry_drop, object: ball_blue, drop_height_m: 0.30}, expect: basket_success}
+      - {seed: 2, script: {type: idle}, expect: settle}
+      - {seed: 3, script: {type: idle}, expect: settle}
+  kick:
+    scene: kick
+    envs:
+      - {placement: default, script: {type: idle}, expect: not_kicked}
+      - {placement: default, script: {type: push, push_m: 0.3}, expect: kicked}
+      - {placement: runs/import_dc/Kick/11_n.npz, script: {type: idle}, expect: not_kicked}
+      - {placement: runs/import_dc/Kick/11_n.npz, script: {type: push, push_m: 0.3}, expect: kicked}
+  sit:
+    scene: sit
+    envs:
+      - {placement: runs/import_dc/Sit/0_n.npz, script: {type: drop_proxy, where: seat}, expect: seated}
+      - {placement: runs/import_dc/Sit/0_n.npz, script: {type: drop_proxy, where: beside}, expect: not_seated}
+  kick_demo:                       # SONIC tracks the shipped Kick_sim2 clip 11 with the ball placed from its foot FK
+    scene: kick
+    motion: runs/sim/scenes_m3a/kick_11.pkl
+    envs:
+      - {placement: runs/import_dc/Kick/11_n.npz, script: {type: idle}, expect: demo}
+  sit_demo:                        # SONIC tracks the shipped Sit_sim2 clip 0 with the chair placed under its pelvis
+    scene: sit
+    motion: runs/sim/scenes_m3a/sit_0.pkl
+    envs:
+      - {placement: runs/import_dc/Sit/0_n.npz, script: {type: idle}, expect: demo}
+button_tiers:                      # probe-mode verification of both tiers with a per-env stiffness column
+  point: [0.60, 0.0, 1.25]
+  probe: {settle: 100, park: 0.25, approach_speed: 0.15, hold: 20, retract_speed: 0.5}
+  main: {press_depth_m: 0.009}
+  stress: {press_depth_m: 0.0022}
+clip:                              # internal/results/phase3_M3A_completed.mp4 (MuJoCo EGL kinematic replay of sim states)
+  size: [480, 360]
+  fps: 25
+  segments:
+    - {run: tabletop, env: 0, t: [1.5, 9.5], lookat: [0.75, 0.0, 0.9], distance: 2.0, azimuth: 150, elevation: -20, title: "065 tabletop + 141 attachment grasp + 086 pick detector"}
+    - {run: tabletop, env: 1, t: [1.8, 6.0], lookat: [0.75, 0.0, 0.9], distance: 2.0, azimuth: 150, elevation: -20, title: "141: palm passes 0.10 m away -> no attach"}
+    - {run: ball_basket, env: 0, t: [1.5, 13.0], lookat: [0.7, -0.1, 0.6], distance: 2.9, azimuth: 200, elevation: -20, title: "066 ball on table -> basket + 087 basket detector"}
+    - {run: kick, env: 1, t: [1.8, 4.0], lookat: [0.45, -0.12, 0.2], distance: 1.6, azimuth: 120, elevation: -15, title: "067.1 kick scene: ground ball, scripted push"}
+    - {run: kick, env: 3, t: [1.8, 4.5], lookat: [1.0, 0.1, 0.4], distance: 2.0, azimuth: 120, elevation: -15, title: "067.1 kick scene: ball at the reference foot (floating until touched)"}
+    - {run: sit, env: 0, t: [0.0, 3.0], lookat: [1.13, 0.9, 0.4], distance: 2.2, azimuth: 150, elevation: -20, title: "067.2 sit scene: pelvis proxy on the seat -> seated"}
+    - {run: kick_demo, env: 0, t: [0.0, 11.0], track: true, distance: 2.6, azimuth: 135, elevation: -15, title: "067.1 open loop: SONIC tracks Kick 11, ball at the REFERENCE foot"}
+    - {run: sit_demo, env: 0, t: [0.0, 11.0], track: true, distance: 2.6, azimuth: 135, elevation: -15, title: "067.2 open loop: SONIC tracks Sit 0, chair under the REFERENCE pelvis"}

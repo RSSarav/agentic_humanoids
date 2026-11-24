@@ -1,0 +1,54 @@
+# motiongen/ik: reachability map (issue 037) + target-correcting arm IK (issue 130). Loaded by
+# agentic_humanoids.motiongen.ik.config.load_ik_config(). All lengths in metres, angles in rad, times in frames @ motion fps.
+config_version: 1
+workspace:
+  tip: rubber_hand            # rubber_hand (DC hit_pos origin) | palm (= rubber_hand + 8 cm along hand x)
+  voxel_m: 0.02
+  n_samples: 2000000          # random in-limit configurations per (arm, waist mode)
+  chunk: 200000
+  seed: 0
+  joint_margin_rad: 0.05      # margin to the hard joint limits required for "reachable" ("5 cm" in the brief read as 0.05 rad)
+  refine_tol_m: 0.004         # boundary-voxel IK accepted when the tip is within this of the voxel centre
+  refine_shells: 8            # BFS shells of IK refinement beyond the sampled set
+  refine_iters: 40
+  grid_min: [-0.50, -0.90, -0.90]   # pelvis frame, m
+  grid_max: [0.90, 0.90, 0.90]
+  pelvis_height_stand_m: 0.778      # DC hold pose (sole z=0) after the +0.035 fix; MJCF default pose is 0.793
+  pelvis_heights_m: [0.778, 0.70, 0.65]   # stand + the two squat heights of the spec
+  floor_clearance_m: 0.0
+  asset_dir: assets/workspace
+ik:
+  max_correction_m: 0.30      # reject larger corrections (TARGET_CORRECTION_TOO_LARGE): regenerate instead (issues 131/139).
+                              # Chosen from the SONIC radius experiment (runs/ik/radius_sonic_b): 0 falls up to 35 cm in every direction;
+                              # hand-local tracking error at contact grows 29 -> 44 mm (median, upward) up to 30 cm, 63 mm at 35 cm.
+  residual_tol_m: 0.005       # accept when contact-frame tip error <= this
+  joint_margin_rad: 0.05
+  use_waist_yaw: false        # leg/waist untouched by default
+  ramp_in_frames: 20          # fallback if the clip has no 'reach' phase
+  hold_before_frames: 0       # keep the full shift for this many frames before the contact frame
+  hold_after_frames: 2        # ... and after it (dwell at the target)
+  ramp_out_frames: 20         # shift decays to 0 over this many frames after the hold
+  w_contact: 2000.0           # 1/m weight of the contact-window position residual (error of 1 mm costs 2.0)
+  w_track: 100.0              # 1/m weight of tracking the shifted reference trajectory elsewhere in the window
+  w_rot: 3.0                  # per unit Frobenius error: hold the original hand orientation (pelvis frame) over the window
+  w_reg: 0.05                 # per rad: deviation of the correction from zero (keeps the original style)
+  w_vel: 0.5                  # smoothness: first difference of the correction (rad/frame)
+  w_acc: 4.0                  # smoothness: second difference of the correction (rad/frame^2)
+  w_vlim: 50.0                # velocity-bound violation penalty (per rad/s)
+  vel_gain: 1.2               # speed bound = vel_gain * original peak speed + vel_add
+  vel_add_rad_s: 0.5
+  vel_cap_frac: 0.9           # never above this fraction of the URDF velocity limit
+  max_iters: 120
+  tol_step: 1.0e-10
+  restart_seeds: 64           # if the contact error stays > residual_tol: re-seed from a multi-start static IK (0 = off)
+  blas_threads: 1             # cap OpenBLAS threads during a solve (0 = leave as is); multithreaded BLAS thrashed on a loaded host
+benchmark:                    # issue 037 reachable button set (the benchmark grid) + exit gate G2A
+  standoff_m: 0.30            # tip (rubber_hand origin) x at contact, robot_base frame (pelvis xy, yaw-only); the wall sits further out by the hand's front extent
+  standoffs_report_m: [0.25, 0.30, 0.35, 0.40]   # extra depth slices written to the reachable-set JSON (information only)
+  heights_m: [0.9, 1.0, 1.1, 1.2, 1.3, 1.4, 1.5] # z above the floor: user range ~0.9-1.3 plus the proposal's 1.4/1.5 (expected out of workspace)
+  lateral_m: [-0.4, -0.2, 0.0, 0.2, 0.4]          # y; right hand for y <= 0, mirrored left hand for y > 0 (user rule)
+  press_depth_m: 0.02         # the point press_depth_m beyond the target along +x (commanded 15-20 mm penetration) must be reachable too
+  spatial_margin_m: 0.0       # required signed distance inside the reachable set (voxel 2 cm => boundary uncertainty ~1 voxel)
+  arms: auto                  # auto (mirror rule) | right
+  g2a_threshold_m: 0.02       # G2A: kinematic target error after IK <= this ...
+  g2a_min_fraction: 0.80      # ... on at least this fraction of reachable cells

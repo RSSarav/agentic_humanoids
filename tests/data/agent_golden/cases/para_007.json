@@ -1,0 +1,48 @@
+{
+ "case_id": "para_007",
+ "category": "paraphrase",
+ "description": "",
+ "registry_profile": "all_skills",
+ "scene_id": "table_mugs",
+ "instruction": "Grab the green cup",
+ "expected": {
+  "tool": "plan_sequence",
+  "steps": [
+   {
+    "skill_id": "pick_side_table",
+    "object_id": "mug_green"
+   }
+  ]
+ },
+ "replay_response": {
+  "tool_name": "plan_sequence",
+  "steps": [
+   {
+    "step_id": "s1",
+    "skill_id": "pick_side_table",
+    "object_id": "mug_green",
+    "slow_down_factor": 1.0,
+    "depends_on": [],
+    "rationale": ""
+   }
+  ],
+  "assumptions": [],
+  "rationale": ""
+ },
+ "pipeline_expect": {
+  "validate": "ok",
+  "agent_status": "PLAN",
+  "task_status": "SUCCEEDED",
+  "error_code": null,
+  "execute_calls": [
+   "pick_side_table"
+  ],
+  "grounded_targets": {
+   "mug_green": [
+    1.0,
+    0.25,
+    0.85
+   ]
+  }
+ }
+}

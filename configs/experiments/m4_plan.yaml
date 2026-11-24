@@ -1,0 +1,17 @@
+# M4 headline launch planner settings (agentic_humanoids.eval.m4_plan): run-time model for the wall-time estimate.
+# Not part of the protocol bundle (it changes no run, only the estimate). Paths are relative to the repo root.
+config_version: 1
+run_time_s:                 # measured per-run wall (result.json wall_s, median; one run per GPU; internal pilot, protocol amendment 1)
+  A: 115.0                  # C1 walk-up
+  Ab: 70.0                  # C1b stand
+  B: 72.0                   # C3
+  BS: 75.0                  # C3+S2
+  G: 58.0                   # C5 IK-only
+  D: 100.0                  # C3p (RTX torso camera, bwrap)
+  H: 69.0                   # E2 candidate execution
+default_run_time_s: 100.0   # an arm without a measurement
+job_start_s: 120.0          # Isaac start + first reset per worker job (a 12-run A job took 23-26 min for 12 x 115 s = 23 min)
+packed_slowdown: 1.0        # per-run time factor when jobs share a GPU; 1.0 = not measured yet (the estimate is then a lower bound)
+api1_live_k8_s: 133.0       # API-1 live K = 8 stand request (ddim100, loaded host; motiongen 049 benchmark median)
+api1_first_request_s: 147.0 # first request of a generation process (JAX retarget compile), added once per shard
+e2c_shards: 5               # precompute processes (one idle GPU each, never packed)

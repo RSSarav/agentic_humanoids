@@ -1,0 +1,69 @@
+# Adapter (DreamControl -> CanonicalMotion -> SONIC) tunables. Read by agentic_humanoids.adapter.config.
+# Every threshold marked "proposed" in the issue specs lives here, never inline in code.
+config_version: 1
+waist_fill: 0.0            # value for waist_roll/pitch (DC has them fixed) when mapping 27 -> 29; must be 0 (strict, see below)
+ground:
+  method: constant         # constant (+offset_m, reproduces the verified 14/14 SONIC result) | sole (FK sole height)
+  offset_m: 0.035          # ankle_roll origin -> foot sole (4 spheres at z=-0.03, r=0.005); DC motion_lib_base.py:285
+importer:
+  dc_fps: 20.0
+  hold_frames: 10          # DC frames 0-9: default pose (refine PAUSE_AMT)
+  blend_frames: 10         # DC frames 10-19: blend in (refine INTERP_AMT)
+  approach_lead_frames: 20 # reach = [contact-20, contact]
+  tasks:                   # task folder prefix -> tag key, effector, tag_tol_m (TARGET_MISMATCH warning above it; default 0.005)
+    Button_Press: {tag_key: hit_pos, effector: right_rubber_hand}
+    Pick: {tag_key: grab_pos, effector: right_rubber_hand, tag_tol_m: 0.06}   # tag is 21-55 mm from the hand origin (WRIST_TO_COLLISION)
+    Ground_Pick: {tag_key: ground_grab_pos, effector: right_rubber_hand}
+    Ground_Pick_Top: {tag_key: ground_grab_pos, effector: right_rubber_hand}
+    Punch: {tag_key: punch_pos, effector: right_rubber_hand}
+    Kick: {tag_key: kick_pos, effector: right_rubber_hand}   # tag name is mislabeled upstream: it is the RIGHT HAND, not a foot
+    Sit: {tag_key: sit_pos, effector: pelvis, tag_tol_m: 0.2}
+    Open_Drawer: {tag_key: open_drawer_pos, effector: right_rubber_hand, tag_tol_m: 0.06}
+validation:                # proposed starting values (issue 043)
+  limit_margin_warn_rad: 0.02
+  limit_tol_rad: 0.001      # overshoot <= 1 mrad is numerical noise (reproduces the dreamcontrol.md 9.6 file counts exactly)
+  vel_warn_fraction: 0.8   # warning above this fraction of the per-joint velocity limit
+  vel_limit_source: urdf   # per-joint velocity limits (20-37 rad/s) come from the DC URDF
+  jump_speed_factor: 2.0   # JUMP: single-frame |dq|*fps above factor * the velocity limit
+  acc_warn_rad_s2: 800.0   # JOINT_ACC warning level (no error level: acceleration is advisory)
+  root_lin_speed_max_m_s: 3.0
+  root_ang_speed_max_rad_s: 6.0
+  duration_min_s: 2.0
+  duration_max_s: 30.0
+  repair_max_overshoot_rad: 0.1
+contact:                   # proposed starting values (issue 044)
+  height_contact_m: 0.02
+  speed_contact_m_s: 0.05   # planted-foot speed; 0.2 labels swing start/end as contact (tuned on shipped data, see results)
+  penetration_warn_m: 0.005
+  penetration_err_m: 0.02
+  skate_warn_m: 0.05
+  skate_err_m: 0.15            # SONIC tolerates drift (penetration is what makes it fall); DC feet slide ~5 cm median
+  stand_drift_err_m: 0.03
+resample:
+  method: linear           # linear (== SONIC loader) | cubic
+  fps_out: 50.0
+timescale:
+  min_factor: 1.0
+  max_factor: 3.0
+  ramp_s: 0.2              # C1 cosine ramp between phase factors
+blend:
+  duration_s: 1.0
+  max_joint_speed_rad_s: 2.0   # blend is lengthened so the peak joint speed stays below this
+strict:                    # binding user decision "adapter strict" (00_PROTOCOL.md; R1 suggestion 2): 27 + zeros only
+  waist_tol_rad: 1.0e-4    # |waist_roll|, |waist_pitch| (MuJoCo idx 13, 14) above this = non-zero (< 0.1 mm hand shift)
+  waist_policy: reject     # reject (WaistNonZeroError, INVALID_REQUEST) | arm_reik (zero the waist, re-solve both arms)
+  allow_measured_blend: true   # blend_from_state frames start at the robot's measured waist: WAIST_NONZERO warning, not error
+  reik:                    # used only by waist_policy=arm_reik
+    max_iters: 200
+    damping: 0.05          # initial Levenberg-Marquardt lambda (per frame and arm; adapts by accept/reject)
+    damping_up: 4.0        # lambda x this when a step does not lower the error (rejected)
+    damping_down: 0.5      # lambda x this after an accepted step
+    damping_min: 1.0e-4
+    damping_max: 10.0
+    rot_weight_m: 0.2      # orientation error weight (m per rad) against hand-position error
+    max_step_rad: 0.2      # per-iteration cap on the largest arm-joint change
+    joint_reg_m_per_rad: 0.003  # pull towards the input arm angles (1 rad costs like 3 mm of hand error; bias <= 0.1 mm when reachable)
+    tol_pos_m: 1.0e-5
+    tol_rot_rad: 1.0e-4
+    max_residual_m: 0.02   # R1 E-R5 pass level (re-IK hand displacement <= 20 mm); above -> waist_reik_failed
+    max_residual_rad: 0.1

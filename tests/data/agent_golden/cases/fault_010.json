@@ -1,0 +1,35 @@
+{
+ "case_id": "fault_010",
+ "category": "fault",
+ "description": "R4 E10b: model ignored reachable=false",
+ "registry_profile": "p0",
+ "scene_id": "btn_unreach",
+ "instruction": "Press the red button",
+ "expected": {
+  "tool": "report_infeasible",
+  "reason_code": "out_of_workspace"
+ },
+ "replay_response": {
+  "tool_name": "plan_sequence",
+  "steps": [
+   {
+    "step_id": "s1",
+    "skill_id": "press_button",
+    "object_id": "button_1",
+    "slow_down_factor": 1.0,
+    "depends_on": [],
+    "rationale": ""
+   }
+  ],
+  "assumptions": [],
+  "rationale": ""
+ },
+ "pipeline_expect": {
+  "validate": "error:TARGET_UNREACHABLE",
+  "agent_status": "ERROR",
+  "task_status": "TASK_FAILED",
+  "error_code": "TARGET_UNREACHABLE",
+  "execute_calls": [],
+  "matches_expected": false
+ }
+}

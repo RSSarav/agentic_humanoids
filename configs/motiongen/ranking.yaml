@@ -1,0 +1,24 @@
+# Candidate filtering & ranking (issue 131). Loaded by agentic_humanoids.motiongen.ranking.load_ranking_config().
+# Score = sum_i weight_i * min(raw_i / saturation_i, 1) over the terms that are available; lower is better.
+# Hard gates come first and are never weighted. Changing a weight here changes the ranking without a code change.
+config_version: 1
+weights:                      # spec 131 step 3 defaults (proposed)
+  contact_error: 0.4          # kinematic contact-point error after the IK post-pass (before it, if IK did not run)
+  max_joint_speed: 0.2        # peak |dq/dt| as a fraction of the URDF velocity limit (worst joint/frame)
+  max_joint_accel: 0.1        # peak |d2q/dt2| (rad/s^2)
+  foot_skate: 0.1             # 044 max foot skate (m), from the importer's validation report
+  heading_deviation: 0.1      # peak |root yaw - start yaw| (deg)
+  correction_magnitude: 0.1   # IK correction distance at the contact frame (m)
+saturation:                   # raw value that maps to a normalised score of 1.0
+  contact_error: 0.05
+  max_joint_speed: 1.0
+  max_joint_accel: 400.0
+  foot_skate: 0.05
+  heading_deviation: 30.0
+  correction_magnitude: 0.30   # = ik.max_correction_m (configs/motiongen/ik.yaml)
+gates:
+  reject_reasons: true        # any pipeline / IK reject reason gates the candidate
+  validation_errors: true     # 043/044 error-severity issues gate the candidate ...
+  ignore_validation_codes: [] # ... except these codes
+  max_contact_error_m: 0.15   # FK contact error after IK (before it when IK is off); spec 032.3 filter value
+tie_break: [seed, index]      # deterministic tie-break (ascending)

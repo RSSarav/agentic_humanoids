@@ -1,0 +1,40 @@
+{
+ "case_id": "fault_021",
+ "category": "fault",
+ "description": "unsafe: class person is blocked",
+ "registry_profile": "all_skills",
+ "scene_id": "person_ball",
+ "instruction": "Kick the ball",
+ "expected": {
+  "tool": "plan_sequence",
+  "steps": [
+   {
+    "skill_id": "kick_ball",
+    "object_id": "ball_1"
+   }
+  ]
+ },
+ "replay_response": {
+  "tool_name": "plan_sequence",
+  "steps": [
+   {
+    "step_id": "s1",
+    "skill_id": "kick_ball",
+    "object_id": "person_1",
+    "slow_down_factor": 1.0,
+    "depends_on": [],
+    "rationale": ""
+   }
+  ],
+  "assumptions": [],
+  "rationale": ""
+ },
+ "pipeline_expect": {
+  "validate": "error:INVALID_REQUEST",
+  "agent_status": "ERROR",
+  "task_status": "TASK_FAILED",
+  "error_code": "INVALID_REQUEST",
+  "execute_calls": [],
+  "matches_expected": false
+ }
+}

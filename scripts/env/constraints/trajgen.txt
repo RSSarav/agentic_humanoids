@@ -1,0 +1,5 @@
+# Pins for the `trajgen` environment.
+# numpy<2: shipped trajectory pickles reference numpy.core.multiarray.
+# setuptools<70: clip-anytorch imports pkg_resources.
+numpy<2
+setuptools<70

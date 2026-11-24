@@ -1,0 +1,25 @@
+{
+ "case_id": "infeas_001",
+ "category": "infeasible",
+ "description": "R4 E9",
+ "registry_profile": "p0",
+ "scene_id": "btn_far",
+ "instruction": "Make me a sandwich",
+ "expected": {
+  "tool": "report_infeasible",
+  "reason_code": "no_matching_skill"
+ },
+ "replay_response": {
+  "tool_name": "report_infeasible",
+  "reason": "No catalogue skill/object satisfies: Make me a sandwich",
+  "reason_code": "no_matching_skill",
+  "nearest_skill_id": null
+ },
+ "pipeline_expect": {
+  "validate": "n/a",
+  "agent_status": "INFEASIBLE",
+  "task_status": "TASK_FAILED",
+  "error_code": "UNKNOWN_SKILL",
+  "execute_calls": []
+ }
+}

@@ -1,0 +1,248 @@
+# perception: torso RGB-D camera -> 3D targets -> scene graph (pluggable backends)
+
+Issues 018.1 (RTX variant), 018.2, 068 (incl. the 30 deg waist-yaw case), 069, 070, 071 (tabletop), 143, 154, and the
+C3p perceived-pelvis estimator. ADR-14. Research: R5, R6.
+Status: **built, awaiting approval**. Results and numbers: `internal/results/phase3_M3B_completed.{md,mp4}` (buttons,
+backends) and `internal/results/phase3_M3B_tabletop.md` (071 tabletop, 068 waist yaw, C3p pelvis estimator); teammate-API
+interop (`interop/`, RANSAC planes, HSV grounder): `docs/modules/perception.md`.
+
+## Purpose
+Turn what the robot's torso camera sees into a compact **scene graph** (`schemas.scene.SceneGraph`, frame `robot_base`)
+that the agent picks objects from, plus world-frame targets for re-grounding. The perception method is a **backend chosen
+by config** (`configs/perception.yaml: backend`), so the same pipeline runs with ground truth, oracle sensing, learned
+models or a mix, and their 3D errors can be compared against simulator ground truth.
+
+## How it works
+1. **Images.** Primary: a real **Isaac RTX camera** (640x480, fx=fy=615, cx=320, cy=240) mounted on `torso_link` inside the
+   SONIC/Isaac Lab sim (`capture/`): `SonicTracker` runs SONIC unmodified; before its `AppLauncher` starts we force
+   `enable_cameras`, inject the sim module's button wall and an Isaac Lab `CameraCfg` child prim of `Robot/torso_link`
+   (RGB, `distance_to_image_plane`, `normals`, `instance_id_segmentation_fast`), plus two static, collision-free box props
+   (`block_1`, `block_2`) through the sim module's `PropSpec`. The robot stands under the SONIC policy while the button
+   (and props) are placed for every cell of `capture/grid.capture_plan`: **grid** (33 cells in the reachable band
+   z 0.9-1.3 m, frames `fNNN`), **proposal** (30 seeded cells on 070's proposal grid z 1.0-1.5 m, y +-0.4 m, standoff
+   1.25-1.5 m, frames `pNNN`) and **cases** (`c_visible`, `c_half_out_of_view`, `c_out_of_view`, `c_occluded_half`,
+   `c_three_objects`). Each placement is saved as a `PerceptionFrame` `.npz`. Fallback / cross-check: the **MuJoCo EGL
+   twin** (`render_twin.py`) renders the same state with the **same camera config and the same configured appearance**
+   (cap / wall / prop colours sRGB-encoded, key light direction, `twin` light levels).
+2. **Extrinsics** are recomputed every capture: `T_world_cam = T_world_pelvis(sim) * FK_waist(q) * T_torso_cam(config)`
+   (`kinematics.py`, `camera.py`). Frame chain:
+   ```
+   pixel (col+0.5, row+0.5), z-depth --K^-1--> camera (OpenCV: x right, y down, z fwd)
+     --T_torso_cam (mount_pos, pitch_deg; LINK_FROM_CV)--> torso_link
+     --FK waist yaw/roll/pitch (main.urdf: Rz(yaw) T(-0.0039635,0,0.044) Rx(roll) Ry(pitch))--> pelvis
+     --simulator pelvis pose (C3; perceived pelvis = C3p ablation)--> world
+     --yaw-only at pelvis xy, z=0--> robot_base   (scene graph frame)
+   ```
+3. **Backends** (`backends/`) all implement `observe(sim_state, query=None) -> SceneGraph`:
+
+   | backend | mask from | depth from | notes |
+   |---|---|---|---|
+   | `gt` | simulator object poses | - | reference, no sensing |
+   | `oracle` | renderer segmentation ids (**oracle segmentation**) | sensor (RTX/MuJoCo z-depth) | upper bound of sensing |
+   | `hybrid` | OWLv2 (or Grounding DINO) box -> SAM 2.1 mask | sensor | learned 2D error only (default cell) |
+   | `learned` | OWLv2 -> SAM 2.1 | Depth-Anything-V2 Metric-Indoor (monocular) | no simulator depth at all |
+   | `hybrid` with `hybrid.mask_source=oracle, depth_source=mono` | oracle | monocular | depth error only |
+   R5's 2x2 "who supplies the mask / who supplies the depth" factorial = oracle, hybrid, oracle_mask+mono_depth, learned.
+4. **Localization** (`localize.py`, 070): MAD depth rejection, back-project pixel centres, iterative plane fit on the
+   eroded mask, normal toward the camera, centroid of the full-mask plane inliers (button: cap-face centre; box prop:
+   front-face centre). Too few pixels -> `PERCEPTION_FAILED`. `visible_fraction` = face pixels / expected pixel area of
+   the full face (metadata size `objects.<id>.extents` + `shape` at the estimated pose); `truncated` = mask touches the
+   image border. Either below `localize.min_visible_fraction` / truncated adds a **warning** to `PerceptionResult.errors`
+   (the centroid is then biased toward the visible part).
+5. **Scene graph** (`scene_graph.py`, 143): objects sorted by id, centroid / normal in `robot_base`, horizontal
+   `distance_m`, `bearing_deg = atan2(y, x)`, colour (metadata for oracle, RGB median for learned), `visible_fraction`,
+   JSON <= 2 KB. **`extents` = axis-aligned box size in robot_base for every backend**: `gt` rotates the object-frame box
+   (x into the object along -normal, y lateral, z up; sim's GT convention) with `localize.object_aabb`; sensing backends
+   take the robot_base spread of the visible face points, so along the viewing direction they report the visible
+   thickness (about 0), not the object depth (button: 15 mm, blocks: 60 mm). World-frame targets + diagnostics stay in
+   `PerceptionResult.objects`.
+6. **Tabletop objects** (`localize_tabletop.py`, 071): the backend's masks + depth -> table plane (dominant height mode
+   of the table mask, plane fit) -> per-object centre by class rule (`objects.<id>.shape`: box = minimum-area rectangle
+   of the top face, extended to the known size away from the camera; cylinder = top-disk centre refined by a known-radius
+   circle fit to the side wall; sphere = sphere fit) -> grasp targets: side grasp at `table + 0.55 x height` on the
+   object axis, approach horizontal from the pick stance (box: snapped to its nearest face normal), top grasp at the
+   top-face centre; 037 `is_reachable` flag from the pick stance. The GT rule (same rules on simulator poses) is the
+   evaluation reference. Capture: `capture/tabletop_capture.py` (sim's `build_scene("tabletop", seed)` props, robot
+   0.5 m behind the sim spawn so the whole table is in view, frames `tNNN` with `extra["sim_gt"]`).
+7. **Perceived pelvis for C3p** (`pelvis_pose.py`): a landmark with a known world pose (a 12 cm yellow fiducial
+   `marker_1` flat on the button wall, 0.20 m left of the button at 1.2 m height, or the button cap) is localized by a
+   sensing backend; its face centre + normal in the camera frame, waist FK + mount, and the IMU's roll/pitch give the
+   pelvis yaw and xyz. `make_pelvis_pose_provider(...)` is the orchestrator's `perception_pose` (`() -> Pose`).
+   At the orchestrator's press stance the button is outside the 55 deg view; the marker is in the image centre.
+8. **068 after a waist yaw**: capture sets `calib_stand` (`sNNN`) and `calib_yaw` (`yNNN`, SONIC holds a constant
+   standing reference with the waist turned; the command is raised until the MEASURED yaw is within 1 deg of 30 deg),
+   button placed in the camera-view frame; extrinsics are FK from the measured joints and checked against Isaac's camera.
+9. **File-in/file-out batch step**: `python -m agentic_humanoids.perception --perception <backend> --frames DIR --out DIR`
+   (separate sonic-env process) writes one `PerceptionResult` JSON per frame, `errors.jsonl` (3D error vs GT, split into
+   depth-along-optical-axis and lateral), `summary.json`. `--compare` runs all variants.
+
+## Public interface
+```python
+from agentic_humanoids.perception import load_perception_config, make_backend, PerceptionFrame, require_object
+cfg = load_perception_config(["backend=oracle"])          # dotted overrides
+frame = PerceptionFrame.load("runs/perception/m3b/rtx/frames/f004.npz")   # sim_state
+graph = make_backend(cfg).observe(frame, query="button")  # SceneGraph (robot_base)
+btn = require_object(graph, "button_1")                   # raises AHError(PERCEPTION_FAILED) if not perceived
+result = make_backend(cfg, "hybrid").observe_detailed(frame)   # + world targets, errors, timings
+```
+| name | signature | notes |
+|---|---|---|
+| `PerceptionBackend` | `observe(sim_state, query=None) -> SceneGraph`, `observe_detailed(...) -> PerceptionResult` | protocol |
+| `make_backend` | `(cfg, name=None) -> backend` | registry; unknown name or `pelvis_source=perceived` -> `INVALID_REQUEST` (C3p = `pelvis_pose`) |
+| `backend.describe()` | `-> str` | tier label from the real mask/depth sources, e.g. `hybrid (owlv2 + SAM 2.1 mask + simulator depth)` |
+| `PerceptionFrame` | `.save(path) / .load(path)`, fields `obs` (SceneObservation), `robot`, `gt_objects`, `labels`, `source`, `extra` | file contract |
+| `estimate_from_mask` | `(mask, depth, K, T_world_cam, LocalizeConfig, ..., T_base_world=None, face_area_m2=None) -> TargetEstimate` | 070 |
+| `localize.object_aabb` | `(extents_obj, normal_w, R_frame_world=None) -> (3,)` | object box -> AABB size in a frame |
+| `build_scene_graph` | `(estimates, pelvis_w, stamp_s) -> SceneGraph` | 143 |
+| `camera_pose_world` | `(pelvis_w, q29, CameraConfig) -> Pose` | 068 chain |
+| `runner.run_backend / compare_backends` | batch + harness | 154 |
+| `perceiver.BackendPerceiver` | `(backend, frame_source).perceive() -> SceneGraph`, `.tier` (= `describe()`) | orchestrator API-3 |
+| `capture.live.LiveTorsoCamera` | `(tracker, cfg).grab(frame_id, gt) -> PerceptionFrame` | live frames; per-frame 068 guard in `extra["extrinsics_dev"]` |
+| `backends.base.guard_warnings / visibility_warnings` | `-> list[ErrorInfo]` | non-fatal warnings (`detail.severity="warning"`) |
+| `calibration.calibration_report` | FK-vs-sim extrinsics, wall-plane and cap-face back-projection, normals | 068 |
+| `render_twin.MujocoTwin` | `.render_frame(frame) -> PerceptionFrame` | 018.2 |
+| `capture.grid.capture_plan` | `(CaptureConfig) -> list[cell]` | grid / proposal / cases |
+| `capture.rtx_capture.RtxCapture` | `.run(capture_plan(cfg.capture))`, `.set_waist_yaw(deg)` | 018.1 (RTX), 068 waist-yaw set, C3p sets |
+| `localize_tabletop.localize_tabletop` | `(frame, cfg, backend) -> TabletopResult` (`table`, `targets: {id: GraspTarget}`, `scene_graph`, `errors`) | 071 |
+| `GraspTarget` | `grasp_point_w`, `approach_dir_w`, `top_grasp_point_w`, `center_w`, `height_m`, `reachable`; `.grounded_target(frame_pose)` | 071 |
+| `localize_tabletop.tabletop_errors / aggregate_tabletop` | errors vs the GT rule | 071 evaluation |
+| `capture.tabletop_capture.TabletopCapture` | `.run(seeds)` | 071 RTX capture |
+| `pelvis_pose.estimate_pelvis_pose` | `(frame, landmarks, cfg, backend) -> PelvisEstimate` | C3p |
+| `pelvis_pose.make_pelvis_pose_provider` | `(frame_source, landmark_source, cfg, backend, on_estimate=None) -> () -> Pose` | C3p, orchestrator `perception_pose` |
+| `pelvis_pose.button_landmarks / marker_landmark`, `capture.isaac_scene.place_marker` | known landmark poses; put the fiducial on the wall | C3p |
+| `synthetic.render / synthetic_frame` | exact numpy RGB-D of primitives | tests / doctests |
+| `plane_ransac.ransac_plane` | `(points, threshold_m, iterations, axis, max_tilt_deg, axis_mode, band, ...) -> RansacPlane` | RANSAC option (not a default) |
+| `interop.PipelineTargetLocator` | `(backend, frame_source, cfg, icfg, base="pelvis").locate(query, SkillSpec) -> TargetResult` | teammate API |
+| `interop.SimFrameSource / HsvGrounder / OpenVocabGrounder / MaskPlaneLifter / TablePlaneEstimator` | their `FrameSource` / `Grounder` / `Lifter` / `PlaneEstimator` Protocols | teammate API |
+| `interop.GrounderBackend / make_grounder_backend` | any `Grounder` as our mask source (not registered) | teammate API |
+| `interop.to_rgbd_frame / from_rgbd_frame / to_api` | `PerceptionFrame` <-> their `RGBDFrame`; our copy <-> their classes | teammate API |
+
+Failure semantics: an object that is not visible/detected is **absent** from the graph (an oracle object with zero
+pixels is simply out of view; a learned miss or a too-small mask is explained in `PerceptionResult.errors`); downstream
+calls `require_object` -> `PERCEPTION_FAILED`. A backend that cannot run (models missing, no RGB) raises
+`AHError(PERCEPTION_FAILED)` (never a raw exception). `errors` may also contain **non-fatal warnings**
+(`detail.severity == "warning"`): `extrinsics_guard` (FK camera vs the simulator's camera beyond
+`capture.max_extrinsic_dev_*`) and `partial_visibility` (occluded / cut by the image border).
+
+## Teammate API interop (`interop/`, humanoid_skill_execution c14f5de)
+The teammate repo `submodules/humanoid_skill_execution` defines a perception skill API:
+`FrameSource -> Grounder -> Lifter -> T_base_cam -> SkillSpec -> TargetResult`. `interop/` implements all five of its
+Protocols on our components and converts between their schema and ours. Their repo is **read-only and never imported at
+runtime**: `interop/hse_schema.py` is a vendored, field-identical copy, and `interop/hse_reference.py` loads their original
+code only for the parity tests and `scripts/perception/eval_hse_interop.py`. Importing `interop` registers nothing, so
+`available_backends()` is unchanged.
+
+```python
+from agentic_humanoids.perception.interop import PipelineTargetLocator, make_grounder_backend, load_interop_config
+from agentic_humanoids.perception.perceiver import frames_from_dir
+from agentic_humanoids.perception.config import load_perception_config
+cfg, icfg = load_perception_config(), load_interop_config()
+loc = PipelineTargetLocator("oracle", frames_from_dir("runs/perception/tabletop/rtx/frames"), cfg, icfg)
+r = loc.locate("red mug", icfg.skill_spec("any"))        # pelvis base (DreamControl's), tabletop centroid
+r.status.value, r.to_target_loc()                       # ('ok', [1.3071, -0.1448, 0.1625, 1.0, 0.0, 0.0, 0.0]) on t000
+hsv = make_grounder_backend(cfg)                         # HSV colour masks as a backend (any Grounder works)
+```
+- **Conventions handled by `interop/convert.py`:** depth 0 -> NaN; their pixels use integer centres, so
+  `cx_api = cx - 0.5` (skipping the shift gives a 1.3 mm bias); and an explicit base frame (`pelvis` | `robot_base` | `world`).
+- **Status rule:** no detection -> NOT_FOUND; too few valid depth px or no plane inliers -> NO_DEPTH; score below
+  `locator.min_confidence` -> LOW_CONFIDENCE; outside `SkillSpec.bounds` -> OUT_OF_DISTRIBUTION (with `target_base`).
+- **Planes:** our table fit stays the default. RANSAC (`plane_ransac.py`, with a height band) is used only when there
+  is no mask. Their estimator as written returns the floor in 20 / 20 tabletop captures.
+- **Their head camera:** their `T_base_cam` is the real-robot D435. It sits 30 mm and 42.6 deg from our `torso_cam`
+  and must never be applied to our frames.
+
+## Example I/O
+Input: `runs/perception/m3b/rtx/frames/f004.npz` (button 1.0 m ahead, y=0, z=1.1 m). Output of `oracle` (`to_json(graph)`, 361 B):
+```json
+{"schema_version":"1","stamp_s":3.2,"frame":"robot_base","objects":[{"object_id":"button_1","class":"button",
+ "color_name":"red","centroid":[1.0002,-0.0023,1.1002],"extents":[0.0002,0.0749,0.0742],"normal":[-1.0,0.0025,0.0],
+ "distance_m":1.0002,"bearing_deg":-0.13,"reachable":null,"visible_fraction":0.94}],
+ "robot":{"pelvis_height":0.7614,"heading_rad":-0.0112}}
+```
+`summarize(graph)` -> `button_1: red button, 1.00 m away, bearing -0 deg, height 1.10 m`. The same frame through `gt` gives
+`extents` `[0.0152, 0.08, 0.08]` (the 15 mm protrusion is not visible from one view).
+Three-object case `c_three_objects.npz` (oracle, 825 B JSON) -> `summarize`:
+```
+block_1: blue block, 1.19 m away, bearing 16 deg, height 1.00 m
+block_2: green block, 1.19 m away, bearing -16 deg, height 1.25 m
+button_1: red button, 1.25 m away, bearing 0 deg, height 1.15 m
+```
+
+## Environment
+- Core (camera, FK, localize, scene graph, gt/oracle backends, runner, calibration): pure numpy + pydantic, any env.
+- RTX capture: `.envs/sonic` + one GPU **inside the bwrap namespace** (`AH_ISOLATE=bwrap scripts/remote/clifford/run_job.sh`).
+- Learned backends: `.envs/sonic` (transformers 5.17), models from `HF_HOME=$HOME/.cache/hf`, offline (`HF_HUB_OFFLINE=1`,
+  set automatically). Twin: `MUJOCO_GL=egl` + GPU.
+
+## Run
+```bash
+# unit tests + doctests (CPU, seconds)
+.envs/sonic/bin/python -m pytest tests/unit/test_perception_core.py tests/unit/test_perception_backends.py \
+    tests/unit/test_perception_contract.py --doctest-modules src/agentic_humanoids/perception -q
+# MuJoCo twin test (GPU)
+scripts/remote/clifford/run_job.sh <gpu> logs/perception/test_twin.log .envs/sonic/bin/python -m pytest tests/gpu/test_perception_twin.py -m gpu -q
+# RTX capture test: the 5 capture cases (GPU, bwrap, ~2 min)
+AH_ISOLATE=bwrap scripts/remote/clifford/run_job.sh <gpu> logs/perception/test_rtx.log .envs/sonic/bin/python -m pytest tests/sim/test_perception_rtx.py -m sim -q
+# whole M3B spike (capture 68 frames, twin, all backends, numbers, clip; about 7 min on one idle GPU)
+scripts/perception/run_m3b.sh <gpu>
+# 071 tabletop + 068 waist yaw + C3p pelvis estimator (2 RTX captures, all backends, tables)
+scripts/perception/run_m3b_tabletop.sh <gpu>
+# tabletop RTX test (2 seeds, oracle 071 check)
+AH_ISOLATE=bwrap scripts/remote/clifford/run_job.sh <gpu> logs/perception/test_tabletop_rtx.log .envs/sonic/bin/python -m pytest tests/sim/test_perception_tabletop_rtx.py -m sim -q
+```
+Unit tests of 071 / C3p (CPU): `tests/unit/test_perception_tabletop.py`, `tests/unit/test_perception_pelvis.py`; interop:
+`tests/unit/test_perception_interop.py` (8 of 28 skip without the submodule). Interop measurements (CPU, ~4 min):
+`.envs/sonic/bin/python scripts/perception/eval_hse_interop.py --out runs/perception/interop`.
+
+## Files
+| file | purpose |
+|---|---|
+| `config.py` | pydantic models of `configs/perception.yaml` |
+| `camera.py` | pinhole model, (back)projection, torso mount, `camera_pose_world` |
+| `kinematics.py` | waist FK (torso_link in pelvis) from SONIC's URDF constants |
+| `types.py` | `PerceptionFrame` (file contract), `GTObject`, `RobotState` |
+| `localize.py` | robust 3D point + plane-normal estimate from mask + depth |
+| `scene_graph.py` | `SceneGraph` builder, summary text, JSON bound, `require_object` |
+| `color.py` | colour names from RGB |
+| `backends/base.py` | protocol, `PerceptionResult`, registry |
+| `backends/gt.py`, `backends/sensing.py` | `gt`; `oracle`/`hybrid`/`learned` = mask source x depth source |
+| `models/{hub,detector,segmenter,mono_depth}.py` | lazy offline OWLv2 / Grounding DINO / SAM 2.1 / Depth Anything V2 |
+| `evaluate.py` | per-object 3D/depth/lateral/normal error vs GT, aggregation |
+| `calibration.py` | 068 checks |
+| `runner.py`, `__main__.py` | file-in/file-out batch step + comparison harness, CLI |
+| `render_twin.py` | MuJoCo EGL twin (+ third-person view for clips) |
+| `perceiver.py` | orchestrator `Perceiver` adapter (`tier`, `perceive()`), replay frame source |
+| `visualize.py` | overlays for clips |
+| `localize_tabletop.py` | 071: table plane, class-rule centres, side / top grasp targets, GT rule, errors |
+| `pelvis_pose.py` | C3p: landmarks (marker / button), pelvis estimate, orchestrator provider |
+| `synthetic.py` | numpy ray caster (boxes, cylinders, spheres) for exact synthetic frames in tests |
+| `capture/tabletop_capture.py` | 071 RTX capture of seeded tabletop layouts |
+| `plane_ransac.py` | vectorized seeded RANSAC plane (tilt gate parallel / perpendicular, height band, MAD refit) |
+| `interop/{hse_schema,hse_reference,config,convert,grounders,lifter,planes,locator,backend,extrinsics}.py` | teammate-API interop (section above; `configs/perception/interop.yaml`) |
+| `capture/{isaac_scene,live,rtx_capture,grid,labels}.py` | Isaac patches (camera, key light, materials, props), live grab from a SonicTracker (+ per-frame guard, normals), capture loop, capture plan + case geometry, segmentation labels |
+Scripts: `scripts/perception/{capture_rtx_frames.py, render_twin_frames.py, make_m3b_report.py, make_m3b_clip.py, run_m3b.sh}`;
+071 / 068 / C3p: `scripts/perception/{capture_tabletop_frames.py, eval_tabletop.py, eval_calib_pelvis.py, make_tabletop_report.py, run_m3b_tabletop.sh}`;
+interop: `scripts/perception/{eval_hse_interop.py, run_external_grounder.py}` (CPU, existing captures).
+
+## Caveats (read before using numbers)
+- `oracle` = **oracle segmentation** (renderer instance ids) + exact sim depth: an upper bound, not a perception result.
+- Learned results are "detector on Isaac RTX / MuJoCo renders of a simple scene", not real-world claims.
+- Isaac's URDF import drops the button URDF colours (cap rendered wall-grey); the capture binds a red cap / light wall
+  material and adds a frontal key light (`capture.*` in the config). Request filed with `sim`.
+- Extrinsics guard (068): in two early spike runs (before the capture edited the stage after env creation) the rendered
+  torso camera differed from the FK mount by 0.6 deg / 3.2 mm (run with a 2nd overview camera) and 0.018 deg / 0.48 mm
+  (single camera). Button captures now agree to 0.000 deg / 0.012 mm. The tabletop capture (no stage edit after creation)
+  shows 0.017 deg / 0.464 mm again, inside the guard, which biases the table height by 0.8 mm (0.01 mm with Isaac's own
+  camera pose). Not root-caused, so the check runs on **every
+  frame** in `LiveTorsoCamera.grab` (`extra["extrinsics_dev"] = {pos_mm, rot_deg, ok}`, capture log warning, summary
+  `extrinsics_flagged`), and every camera-using backend adds an `extrinsics_guard` warning to `PerceptionResult.errors`
+  when the frame exceeds `capture.max_extrinsic_dev_{deg,mm}` (recomputed from `sim_camera_w` for older frames).
+- Normals: Isaac's `normals` annotator returns world-frame normals (verified against GT: median 0.001 deg); `live.grab`
+  stores them in the camera frame (`SceneObservation.normals`). The twin has no normals.
+- Only one instance per class is returned by learned masks. Learned prompts cover button, marker, mug, box, ball and
+  table; without a query only `learned.default_classes` (button) are detected, so the `block` props are found by
+  `gt`/`oracle` only.
+- `reachable` in the button SceneGraph is still `None`; 071 tabletop targets carry the 037 verdict
+  (`GraspTarget.reachable`). All tabletop objects are out of 037 reach from the sim's spawn.
+- Monocular depth (`learned`) misses 071 (grasp p95 131 mm) and C3p (pelvis error 0.5-1.8 m).
+- The twin's RGB matches RTX in mean colour but not in shading detail (no RTX global illumination / tone mapping).

@@ -1,0 +1,33 @@
+# E2 (issue 151): trackability-aware best-of-K selection -- tests H2. Every candidate is executed (arm H), the selectors are
+# replayed offline by agentic_humanoids.eval.selection_replay (exact with deterministic resets).
+config_version: 1
+id: E2
+issue: "151"
+hypothesis: H2
+title: "Best-of-K: S0 random feasible vs S1 feasibility+target error vs S2 (+ skate/velocity) at K in {1,4,8}"
+unit: candidate
+backend: execute_skill
+arms_required: [H]
+arms_optional: []
+cells: {smoke: smoke5, full: reachable, m4: reachable_primary, m4h: smoke,
+        # amendment 2: API-1's stand generator is right-handed (orchestrator Api1Source), so E2 uses right-hand cells in both variants
+        m4a3: reachable_right, m4a5: reachable_right, m4r3: reachable_right, m4r5: reachable_right, m4ha: smoke_right, m4hr: smoke_right}
+factors:
+  candidate_index: {smoke: [0, 1, 2, 3, 4, 5, 6, 7], full: [0, 1, 2, 3, 4, 5, 6, 7]}
+metrics:
+  primary: success
+  secondary: [ee_err_world_at_contact_mm]
+  guard: [fell_int]
+  report: [generation_s]
+analysis:
+  pairs: []
+  verdict: H2
+  selection:
+    ks: [1, 4, 8]
+    selectors: {S0: random_feasible, S1: score_s1, S2: score_s2, S3: score_s3}   # S3 optional (only if its score exists)
+    feasible_column: cand_feasible
+    # Direction per score column, matching the producer (API-1, src/agentic_humanoids/motiongen/api.py): score_s1 = -(131
+    # combined score) and score_s2 = -(pre-IK contact error) are NEGATED, so higher = better; the raw 131 score (if passed
+    # through as score_131) is lower = better. The analysis checks each declared direction against rho(score, EE error).
+    score_direction: {score_s1: higher, score_s2: higher, score_s3: higher, score_131: lower}
+expected_runs: {smoke: 80, full: 2800, m4: 1008, m4h: 400, m4a3: 672, m4a5: 1120, m4r3: 672, m4r5: 1120, m4ha: 400, m4hr: 400}

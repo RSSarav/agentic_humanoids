@@ -1,0 +1,45 @@
+{
+  "additionalProperties": false,
+  "description": "Tool call: pick a registry skill and a scene object (``object_id`` may be None for target-free skills).\n\nExample:\n    >>> SelectSkillCall(skill_id=\"kick_ball\", object_id=\"ball_1\").slow_down_factor\n    1.0",
+  "properties": {
+    "object_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Object Id"
+    },
+    "rationale": {
+      "default": "",
+      "title": "Rationale",
+      "type": "string"
+    },
+    "skill_id": {
+      "minLength": 1,
+      "title": "Skill Id",
+      "type": "string"
+    },
+    "slow_down_factor": {
+      "default": 1.0,
+      "maximum": 3.0,
+      "minimum": 1.0,
+      "title": "Slow Down Factor",
+      "type": "number"
+    },
+    "tool_name": {
+      "default": "select_skill",
+      "title": "Tool Name",
+      "type": "string"
+    }
+  },
+  "required": [
+    "skill_id"
+  ],
+  "title": "SelectSkillCall",
+  "type": "object"
+}

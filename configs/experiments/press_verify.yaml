@@ -1,0 +1,17 @@
+# Offline geometric re-verification of button presses from a run's telemetry (eval.press_verify): the headline for runs recorded
+# with the legacy proximity detector, a cross-check for runs with the live contact rule (085: travel >= 5 mm for 3 steps AND the nearest body to the cap is a hand link within 0.15 m).
+# User requirement (CLIFFORD_DECISIONS): a press counts only when the HAND is in contact with the cap while the cap travels
+# >= the press threshold; earlier results are re-verified offline from telemetry. Not part of the protocol bundle hash.
+config_version: 1
+headline_success: detector           # detector | contact_verified: which success column the analysis uses for rates, pairs,
+                                     # verdicts, figures (the other one is always reported next to it, incl. a cross-check verdict).
+                                     # Protocol amendment 2: detector = API-2's live 085 contact rule (PhysX contact sensor on the cap,
+                                     # detector.rule = contact); this geometric check is the cross-check column (success_contact)
+press_threshold_m: 0.005             # = configs/scenes/button.yaml press_threshold_m (unit test checks)
+min_consecutive_steps: 3             # = button.yaml min_consecutive_steps (50 Hz control steps)
+cap_radius_m: 0.04                   # = button.yaml radius_m (generous tier)
+lateral_margin_m: 0.010              # the pressing hand's contact-patch marker may sit this far outside the cap rim
+depth_tol_m: 0.015                   # |(marker depth past the cap's rest face) - travel| <= this: the patch is AT the depressed face
+                                     # (pilot presses: marker 4-7 mm behind the depressed face, lateral 7-30 mm)
+force_threshold_n: 0.5               # = the 085 contact rule's hand-force threshold; used by the press-contact stability columns
+                                     # (eval.metrics.contact_stability_metrics: press steps with cap force >= this)

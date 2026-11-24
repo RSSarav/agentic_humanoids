@@ -1,0 +1,50 @@
+# SonicTracker defaults (src/agentic_humanoids/tracking/config.py reads this; every key maps to a TrackerConfig field).
+gpu: null                      # physical GPU for CUDA_VISIBLE_DEVICES when the caller did not set it (run_job.sh sets it); null = AH_GPU
+seed: 0
+use_encoder: g1                # SONIC universal-token encoder used for the reference (g1 = joint-angle reference)
+observation_corruption: false  # SONIC observation noise (policy + tokenizer groups)
+domain_randomization: false    # startup DR (friction, mass, COM, default joint pos); see dr below
+dr_per_reset: true             # DR on: every reset(seed) re-creates PhysX and re-draws the startup DR from the seed
+                               #   (reset(dr_seed=...) decouples the draw from the episode seed): same seed -> same draw
+                               #   and bitwise-identical episode, different seeds -> independent draws; drawn values in
+                               #   telemetry meta `dr`. false = legacy: one draw at launch for the whole process (no
+                               #   PhysX re-creation, same-process repeats not bitwise). Ignored when DR is off
+push_events: false             # random push_robot interval event
+sonic_terminations: true       # SONIC eval terminations (anchor/ee/foot error > 0.25-0.5 m, tilt > 1 rad). false = only the
+                               #   library time_out stays; falls are then caught by our own fall guard (guards.fall_*)
+num_envs: 1                    # Isaac envs; env 0 is driven and recorded (2 = determinism check of issue 138 only)
+deterministic_physics: true    # PhysX enable_enhanced_determinism (same seed + same calls in a fresh process -> bitwise identical)
+reset_physics: true            # DR off: reset() re-creates the PhysX scene (2nd reset on): same seed -> bitwise-identical episode in one process (~3 s); DR on: see dr_per_reset
+settle_s: 0.0                  # reset(): seconds to step on the standing reference after the reset (017 spec: 1.0; 0 keeps
+                               #   the call sequence the orchestrator/eval rely on)
+contact_force_threshold_n: 1.0 # telemetry foot_contact / hand_contact flag: net contact force on the body above this (N)
+enable_cameras: false          # Isaac camera sensors (perception RTX capture); sets SONIC's manager_env.config.enable_cameras
+dr:                            # only used when domain_randomization: true
+  friction_static: [0.3, 1.6]
+  friction_dynamic: [0.3, 1.2]
+  mass_scale: [0.8, 1.5]
+  joint_default_pos: [-0.01, 0.01]
+ground_fix_m: 0.0              # m added to pelvis z. CanonicalMotion is sole-at-0 = SONIC's convention -> 0. Raw DreamControl arrays: 0.035
+height_check: true             # set_motion(): reject a CanonicalMotion whose foot soles start below the floor (raw DC = -0.036 m)
+height_check_tol_m: 0.02       # allowed sole penetration over the first frames before INVALID_REQUEST
+end_hold_s: 20.0               # last-frame hold appended so the env never hits end-of-library (which would teleport the robot)
+lead_in_s: 0.5                 # quintic lead-in used by set_reference()/set_motion() (chain) from the robot's measured pose
+placeholder_s: 4.0             # length of the standing placeholder library
+velocity_source: loader        # loader (SONIC's finite differences, proven parity) | analytic (spline derivative)
+checkpoint: submodules/GR00T-WholeBodyControl/sonic_release/last.pt
+checkpoint_sha256: e6bdab3f64a39336b3d41877d4f497d05f58af275f288ec0e6746c283ded8909  # HF nvidia/GEAR-SONIC last.pt as installed here; null = skip the check
+scene: null                    # null = SONIC's plain ground plane; else a sim scene YAML, e.g. configs/scenes/button.yaml
+props: []                      # extra primitive props for the scene (sim.scene_builder.PropSpec kwargs)
+max_wall_s: null               # wall-clock budget per run_until_ref_done/execute call (null = none); exceeded -> TIMEOUT
+guards:                        # execution guards (issue 058); keys = tracking.guards.GuardConfig fields
+  fall_z_m: 0.45               # pelvis below this ...
+  fall_tilt_deg: 45.0          # ... or torso tilt above this ...
+  fall_hold_s: 0.2             # ... continuously for this long -> ROBOT_FELL
+  fall_ref_margin_m: 0.2       # and the robot pelvis is this much lower than the reference pelvis (a commanded squat is not a fall)
+  fall_ref_tilt_deg: 30.0      # or this much more tilted than the reference
+  limit_margin_rad: 0.05       # joint beyond its MJCF limit by more than this ...
+  limit_hold_s: 0.1            # ... continuously for this long -> TRACKING_FAULT
+  check_nan: true              # NaN/Inf in action or state -> TRACKING_FAULT
+  on_trip: stop                # stop (refuse further steps until reset) | hold (freeze the reference at the current pose, keep stepping)
+work_dir: runs/tracking
+log_dir: logs

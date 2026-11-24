@@ -1,0 +1,24 @@
+# Button tiers + press command + penetration x stiffness sweep grid (user decision, HANDOFF_STATE section 3).
+# Each tier is a set of overrides applied on top of configs/scenes/button.yaml (the main-tier base file).
+# Loaded by agentic_humanoids.sim.button_tiers (tier_config, sweep_cells). Lengths in metres.
+tiers:
+  main:                       # generous main tier: radius 40 mm, travel 10 mm, threshold 5 mm
+    button: {radius_m: 0.040, travel_m: 0.010, protrusion_m: 0.015, stiffness_n_per_m: 300.0, damping_ns_per_m: 8.0,
+             cap_mass_kg: 0.05, cap_length_m: 0.03}
+    detector: {press_threshold_m: 0.005}
+    radius_range_m: [0.030, 0.050]
+    travel_range_m: [0.010, 0.010]
+    sweep_stiffness_n_per_m: [150.0, 300.0, 600.0, 1200.0]
+  stress:                     # realistic stress tier: radius 10-19 mm, travel 2-3 mm
+    button: {radius_m: 0.015, travel_m: 0.0025, protrusion_m: 0.006, stiffness_n_per_m: 1000.0, damping_ns_per_m: 8.9,
+             cap_mass_kg: 0.02, cap_length_m: 0.02}
+    detector: {press_threshold_m: 0.0015}   # 60 % of travel (assumption, see internal/Docs/memory/sim.md)
+    radius_range_m: [0.010, 0.019]
+    travel_range_m: [0.002, 0.003]
+    sweep_stiffness_n_per_m: [500.0, 1000.0, 2000.0, 4000.0]
+press_command:                # what the motion side commands (orchestrator/eval read these)
+  penetration_m: [0.015, 0.0175, 0.020]     # hand front past the cap's rest face at the contact frame
+  dwell_s: [0.3, 0.5]                       # hold at full penetration
+sweep:
+  damping_ratio: 1.0          # damping = 2 * ratio * sqrt(k * cap_mass) for each swept stiffness
+  dwell_s: 0.4

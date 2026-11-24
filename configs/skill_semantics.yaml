@@ -1,0 +1,75 @@
+# Agent-facing skill semantics (issues 072/076). OWNED BY THE AGENT MODULE; configs/skills.yaml is owned by motiongen.
+# The registry (skills.yaml) owns generation/execution facts; this file owns what the *agent* may assume:
+#   agent_enabled   - may the agent see/choose this skill in profile p0? (ANDed with the registry: an `unsupported`
+#                     registry skill is never enabled in p0 even if listed true here)
+#   accepts_classes - scene-graph class_name values the skill can target ("*" = any)
+#   requires/effects- closed predicate vocabulary below; the LLM never authors these, the validator executes them
+#   planned         - skill is NOT in skills.yaml yet (plan-only; visible only in the all_skills profile)
+# Predicate syntax: name | name(arg,...) | !name (effects only: negation = remove).  Args: $obj (the step's object_id),
+# $held (the object currently held; implicit, never named by the LLM), * (any), or a literal id.
+config_version: 1
+
+predicates:          # name: arity
+  standing: 0
+  seated: 0
+  hand_free: 0
+  holding: 1
+  visible: 1         # scene-based (scene graph); checked against the scene graph, not the running state
+  reachable: 1       # scene-based; checked by the injected reachability callback (issue 037), last
+  pressed: 1
+  kicked: 1
+  reached: 1
+  in: 2
+
+skills:
+  press_button:
+    agent_enabled: true
+    accepts_classes: [button]
+    requires: [standing, hand_free, "visible($obj)", "reachable($obj)"]
+    effects: ["pressed($obj)"]
+  press_button_stand:
+    agent_enabled: true
+    accepts_classes: [button]
+    requires: [standing, hand_free, "visible($obj)", "reachable($obj)"]
+    effects: ["pressed($obj)"]
+  reach:
+    agent_enabled: false
+    accepts_classes: ["*"]
+    requires: [standing, hand_free, "visible($obj)", "reachable($obj)"]
+    effects: ["reached($obj)"]
+  pick_side_table:
+    agent_enabled: false
+    accepts_classes: [mug, ball, bottle]
+    requires: [standing, hand_free, "visible($obj)", "reachable($obj)"]
+    effects: ["holding($obj)"]
+  pick_top_table:
+    agent_enabled: false
+    accepts_classes: [mug, ball, bottle, box]
+    requires: [standing, hand_free, "visible($obj)", "reachable($obj)"]
+    effects: ["holding($obj)"]
+  pick_ground:
+    agent_enabled: false
+    accepts_classes: [ball, mug, bottle, box]
+    requires: [standing, hand_free, "visible($obj)"]
+    effects: ["holding($obj)"]
+  kick_ball:
+    agent_enabled: false
+    accepts_classes: [ball]
+    requires: [standing, "visible($obj)", "reachable($obj)"]
+    effects: ["kicked($obj)"]
+  sit:
+    agent_enabled: false
+    accepts_classes: [chair]
+    requires: [standing, "visible($obj)", "reachable($obj)"]
+    effects: [seated, "!standing"]
+  place:                       # DOES NOT EXIST in skills.yaml yet (plan-only; no upstream place/drop generator)
+    planned: true
+    agent_enabled: false
+    description: "Place the held object into a container (basket/box/bin) in front of the robot, then release it."
+    accepts_classes: [basket, box, bin]
+    requires: [standing, "holding(*)", "visible($obj)", "reachable($obj)"]
+    effects: ["in($held,$obj)", "!holding($held)"]
+
+profiles:
+  p0: "skills enabled as shipped (agent_enabled true here AND in the registry)"
+  all_skills: "every skill forced visible to the agent, including experimental, unsupported and planned (mock profile for fixtures)"

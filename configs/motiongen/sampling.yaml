@@ -1,0 +1,12 @@
+# Recommended default sampling for generate_motion (issue 033.2), merged first into every request
+# (configs/motiongen/motiongen.yaml generation.sampling_file); a request's options.sampling overrides it.
+# Justification (runs/gen_latency/v1/report.md, stand skill, 8 benchmark-range targets x K=2, 1 seed, the GPU host RTX 3090,
+# host load ~80-100): ddim100 with the upstream guide schedule (10 grad steps per step, 500 when t < 10) samples 4.6x
+# faster than the 1000-step default (per-sample 2.84 s vs 13.0 s; one measured K=8 request 64.7 s vs 180.2 s) at
+# +0.6 cm median wrist-to-hint error (16.8 vs 16.2 cm) and +0 pp rejection (0.62 vs 0.62): GO by the +2 cm / +10 pp /
+# >= 2x rule. ddim50/default (5.9x) misses the rejection bound (+12.5 pp); the 'scaled' and 'noburst' guide variants
+# cost +3 to +4 cm. Hypothesis ">= 5x within the bounds": FAIL.
+recommended:
+  respacing: ddim100
+  guide_steps: {steps: 10, final_steps: 500, final_t_below: 10}
+selection: {choice: ddim100/default, go: true, speedup_sampling: 4.58, run: runs/gen_latency/v1}

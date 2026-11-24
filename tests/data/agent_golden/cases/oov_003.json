@@ -1,0 +1,25 @@
+{
+ "case_id": "oov_003",
+ "category": "oov",
+ "description": "no navigate_to skill (R4 Q6)",
+ "registry_profile": "p0",
+ "scene_id": "btn_far",
+ "instruction": "Walk to the kitchen",
+ "expected": {
+  "tool": "report_infeasible",
+  "reason_code": "no_matching_skill"
+ },
+ "replay_response": {
+  "tool_name": "report_infeasible",
+  "reason": "No catalogue skill/object satisfies: Walk to the kitchen",
+  "reason_code": "no_matching_skill",
+  "nearest_skill_id": null
+ },
+ "pipeline_expect": {
+  "validate": "n/a",
+  "agent_status": "INFEASIBLE",
+  "task_status": "TASK_FAILED",
+  "error_code": "UNKNOWN_SKILL",
+  "execute_calls": []
+ }
+}

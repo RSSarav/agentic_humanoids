@@ -1,0 +1,19 @@
+# Arm config (issue 097). Validated by agentic_humanoids.eval.arms.ArmConfig. No grid or seeds here (those are in protocol_v1.yaml).
+config_version: 1
+arm_id: D
+condition: C3p
+hypothesis: H1
+kind: skill
+description: "GT target, closed-loop re-grounding with the pelvis pose estimated by perception (139 pose_source=perception + 070). C3 vs C3p = B vs D."
+skill_id: press_button_stand
+variant: stand
+execution_mode: closed_loop
+pose_source: perception
+ik_postpass: "on"
+target_source: gt
+selector: s1
+num_candidates: 8
+motion_source: fresh          # newly generated DreamControl motion (amendment 3: API-1 live, never the bank)
+candidate_set: precomputed    # the stored API-1 K = 8 set of (cell, seed, skill), shared by every arm (eval.candidate_cache)
+requires: ["060.2", "139", "070", "154"]
+requires_features: [execute_skill, regrounding, perception]

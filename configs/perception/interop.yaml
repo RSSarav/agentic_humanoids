@@ -1,0 +1,49 @@
+# Teammate perception-API interop (src/agentic_humanoids/perception/interop/; results:
+# `docs/modules/perception.md`). New file: nothing in configs/perception.yaml changes.
+# Loaded by: agentic_humanoids.perception.interop.config.load_interop_config(["key=value", ...])
+config_version: 1
+hse_path: submodules/humanoid_skill_execution   # teammate repo (read-only; only tests / the eval script load it)
+hse_commit: c14f5de                             # commit the vendored copy (interop/hse_schema.py) was taken from
+base_frame: pelvis          # their base = pelvis (DreamControl rel_pose_object); also robot_base | world
+camera_id: torso_cam        # RGBDFrame.camera_id of our frames (theirs: "head", the D435 mount)
+query_text: prompt          # GrounderBackend text per class: prompt = learned.prompts[class][0], class = the class name
+grounder:                   # GrounderBackend (any Grounder as the mask source of our pipeline; not registered by default)
+  spec: null                # "module:Class" of a Grounder taking no arguments; null = interop.grounders.HsvGrounder
+  mask_fallback: box_inner  # detection without a mask: box_inner (inner crop of its box) | disc (around uv)
+  inner_crop: 0.5
+  disc_radius_px: 6
+  table_fallback: ransac    # no table detection -> table mask = RANSAC plane inliers (height band below) | none
+  depth_source: sensor      # sensor (sim depth) | mono (Depth Anything V2)
+  tabletop_shrink_px: 1     # erode masks of tabletop.graspable_classes: anti-aliased edge pixels carry the depth of the
+                            #   surface behind (HSV ball grasp error 3.6 -> 1.3 mm median); button masks stay full (the
+                            #   centroid of an eroded off-axis cap face is biased: 0.0 -> 0.9 mm vs oracle)
+locator:                    # PipelineTargetLocator (TargetLocator over our backends)
+  mode: auto                # auto: tabletop for tabletop.graspable_classes, else object | object | tabletop
+  target: centroid          # tabletop target point: centroid | side_grasp | top_grasp
+  min_confidence: 0.10      # below -> LOW_CONFIDENCE (learned.score_threshold is 0.10 as well)
+ransac:                     # plane_ransac.ransac_plane (option, not a default; adapted from their RansacPlaneEstimator)
+  threshold_m: 0.004        # theirs 0.010: object bottoms / edges inside 10 mm biased the table by -0.6 mm
+  iterations: 300
+  max_tilt_deg: 15.0
+  max_points: 20000
+  min_inliers: 500
+  seed: 0
+  refine_tol_m: 0.002       # MAD-adaptive refit tolerance (= localize.plane_tol_m)
+  z_band_m: [0.3, 1.5]      # candidate heights above the ground; without it the floor wins (more pixels than the table)
+  pelvis_height_m: 0.76     # shifts z_band_m into the pelvis frame
+hsv:                        # HsvGrounder (model-free colour masks; hue bins = perception.color.HUE_BINS)
+  min_sat: 0.15             # shaded side of the green ball has s 0.16-0.25 (IoU 0.71 at 0.25, 0.97 at 0.15; chosen on the
+                            #   tabletop RTX captures, no held-out set); the beige table (s 0.15) is in no red/green/blue bin
+  min_val: 0.15
+  open_px: 1                # morphological opening (drops 1-px speckle)
+  close_px: 0
+  shrink_px: 0              # erode every returned mask (0: the GrounderBackend erodes tabletop masks itself, see grounder)
+  min_area_px: 30           # = localize.min_pixels
+  max_detections: 5
+skills:                     # SkillSpec presets (null bound = unbounded)
+  button_press:             # DreamControl deploy_mujoco_Button_Press_UB.py: rel_pose_object ranges (pelvis frame)
+    frame: pelvis
+    bounds: [[0.43, 0.54], [-0.27, -0.04], [0.13, 0.29]]
+  any:                      # no distribution check (always OK when found)
+    frame: pelvis
+    bounds: [[null, null], [null, null], [null, null]]

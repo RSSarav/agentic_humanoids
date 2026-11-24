@@ -1,0 +1,172 @@
+# Perception module (src/agentic_humanoids/perception). Loaded by perception.config.load_perception_config().
+# One camera config is shared by the Isaac RTX camera (primary) and the MuJoCo EGL twin (fallback/cross-check).
+config_version: 1
+
+backend: oracle            # gt | oracle | learned | hybrid  (ADR-14, issue 154; CLI --perception overrides)
+pelvis_source: sim         # sim = simulator pelvis pose (primary, C3). C3p (perceived pelvis) = perception.pelvis_pose estimator
+                           # passed to the orchestrator (pelvis_estimator below); 'perceived' here is rejected (INVALID_REQUEST)
+
+camera:
+  name: torso_cam
+  parent_link: torso_link  # extrinsics = T_world_pelvis(sim) * FK_waist(q) * T_torso_cam, recomputed every capture
+  width: 640
+  height: 480
+  fx: 615.0
+  fy: 615.0
+  cx: 320.0                # continuous image coords: pixel (col,row) centre is (col+0.5, row+0.5)
+  cy: 240.0
+  # Mount in torso_link (x fwd, y left, z up). DC's level D435 (g1_27dof_for_eval.urdf) is at (0.0576, 0, 0.4199),
+  # i.e. inside SONIC's head mesh (front face x=0.074 at that height); moved forward to clear the head in both renderers.
+  mount_pos: [0.08, 0.0, 0.42]
+  pitch_deg: 5.0           # nose-down pitch (user decision: level, 0-10 deg)
+  clip_near_m: 0.05
+  clip_far_m: 20.0
+
+capture:                   # RTX spike (scripts/perception/capture_rtx_frames.py)
+  settle_steps: 100        # SONIC stand steps (50 Hz) before the first capture
+  steps_per_capture: 12    # control steps after moving the button (renders + lets the cap settle)
+  standoffs_m: [1.0, 1.25, 1.5]     # button face distance ahead of the pelvis (robot_base x)
+  lateral_m: [-0.3, 0.0, 0.3]       # robot_base y
+  heights_m: [0.9, 1.1, 1.3]        # world z of the button face centre
+  extra_yaw_deg: [-20.0, 20.0]      # extra captures at the middle standoff/height with a rotated wall
+  # 070 proposal grid: seeded uniform positions (frames p000...). Standoff >= 1.25 m because at 1.0 m the 5 deg-pitched
+  # camera's top image edge is at ~1.49 m (a 1.5 m button is cut off); heights above 1.3 m are outside the reachable band.
+  proposal_n: 30
+  proposal_seed: 0
+  proposal_standoff_m: [1.25, 1.5]
+  proposal_lateral_m: [-0.4, 0.4]
+  proposal_height_m: [1.0, 1.5]
+  cases:                            # 069 visibility cases + 154 multi-object scene (frames c_<name>)
+    - {name: visible, standoff_m: 1.25, lateral_m: 0.0, height_m: 1.1}
+    - {name: half_out_of_view, standoff_m: 1.0, height_m: 1.1, image_u: 0.0}
+    - {name: out_of_view, standoff_m: 1.0, lateral_m: 1.5, height_m: 1.1}
+    - {name: occluded_half, standoff_m: 1.25, lateral_m: 0.0, height_m: 1.1, occluder: block_1, occluder_gap_m: 0.25}
+    - {name: three_objects, standoff_m: 1.25, lateral_m: 0.0, height_m: 1.15,
+       props: {block_1: [1.15, 0.32, 1.0], block_2: [1.15, -0.32, 1.25]}}
+  calib:                            # 068 sets: sNNN standing, yNNN after a waist yaw; button placed in the camera-view frame
+    n: 10                           # seeded scenes per condition (spec: 10)
+    seed: 1
+    waist_yaw_deg: 30.0             # commanded waist yaw of the yNNN set (constant standing reference, SONIC tracks it)
+    settle_steps: 150               # control steps on a new waist reference before the next capture
+    waist_yaw_iters: 4              # SONIC tracked 21.8 deg for a 30 deg command: the command is raised by the shortfall
+    waist_yaw_tol_deg: 1.0          #   until the MEASURED waist yaw is within this of waist_yaw_deg (at most waist_yaw_iters)
+    max_waist_yaw_cmd_deg: 60.0
+    standoff_m: [1.0, 1.5]
+    lateral_m: [-0.25, 0.25]
+    height_m: [0.9, 1.3]
+    wall_yaw_deg: [-15.0, 15.0]
+  press_stance:                     # C3p set qNNN: orchestrator press geometry (orchestrator.yaml approach.standoff_xy [0.43, -0.20])
+    n: 10
+    seed: 2
+    x_m: [0.40, 0.46]               # button face, robot_base
+    y_m: [-0.23, -0.17]
+    height_m: [0.9, 1.25]
+  normals_frame: world              # frame of Isaac's "normals" annotator output (checked against GT in 068 report)
+  # Appearance: Isaac's URDF import drops the button URDF's <material> colours (cap renders wall-grey), and SONIC's
+  # top-down sun leaves vertical walls dark. The capture binds explicit materials and adds a frontal key light.
+  cap_rgb: [0.85, 0.08, 0.05]
+  wall_rgb: [0.80, 0.80, 0.76]
+  key_light_intensity: 700.0
+  key_light_down_deg: 35.0          # light travels along robot +x, tilted down by this angle
+  max_extrinsic_dev_deg: 0.05       # 068 guard, per frame: FK camera vs rendered Isaac camera (frame.extra flag,
+  max_extrinsic_dev_mm: 1.0         #   capture log warning, PERCEPTION_FAILED warning in PerceptionResult.errors)
+  seg_labels:              # RTX instance-id prim-path substring -> object id (first match wins)
+    button_cap: button_1
+    button_base: wall_1
+    Prop_block_1: block_1
+    Prop_block_2: block_2
+    Prop_marker_1: marker_1
+    /Robot/: robot
+    /World/ground: ground
+
+objects:                   # task objects listed in the scene graph (structural surfaces are not listed)
+  # extents = object-frame box (x = into the object along -normal, y lateral, z up); sim GT convention
+  button_1: {class_name: button, color_name: red, shape: cylinder, extents: [0.015, 0.08, 0.08]}
+  # perception props (capture cases only; static, no collision): position = centre of the face toward the robot
+  block_1: {class_name: block, color_name: blue, shape: box, extents: [0.06, 0.08, 0.1], rgb: [0.1, 0.2, 0.8]}
+  block_2: {class_name: block, color_name: green, shape: box, extents: [0.06, 0.1, 0.08], rgb: [0.1, 0.6, 0.15]}
+  # C3p fiducial (pelvis_estimator.marker): a thin yellow square flat on the button wall; static, no collision
+  marker_1: {class_name: marker, color_name: yellow, shape: box, extents: [0.002, 0.12, 0.12], rgb: [0.95, 0.8, 0.05]}
+  # 071 tabletop objects = metadata mirror of configs/sim/scenes/tabletop.yaml (unit test checks they agree); no rgb:
+  # the sim scene spawns them. extents = object-frame box (x, y, z); class rules use shape + extents.
+  mug_red: {class_name: mug, color_name: red, shape: cylinder, extents: [0.08, 0.08, 0.10]}
+  box_blue: {class_name: box, color_name: blue, shape: box, extents: [0.06, 0.06, 0.10]}
+  ball_green: {class_name: ball, color_name: green, shape: sphere, extents: [0.08, 0.08, 0.08]}
+
+localize:
+  min_pixels: 30           # fewer valid mask pixels -> PERCEPTION_FAILED
+  mad_k: 3.5               # depth outlier rejection: |d - median| > mad_k * 1.4826 * MAD
+  plane_tol_m: 0.002       # plane inlier tolerance (absolute floor; 3x the robust residual scale is also used)
+  plane_iters: 3           # re-fit iterations on inliers
+  erode_px: 1              # mask erosion for the PLANE FIT only (centroid uses the full mask, see localize.py)
+  extent_pct: 0.5          # extents = robot_base AABB of face inliers between this and (100 - this) percentile
+  min_visible_fraction: 0.7  # below: warning in PerceptionResult.errors (occluded / truncated -> biased centroid)
+
+learned:
+  detector: owlv2          # owlv2 | grounding_dino
+  owlv2_model: google/owlv2-base-patch16-ensemble
+  grounding_dino_model: IDEA-Research/grounding-dino-tiny
+  sam_model: facebook/sam2.1-hiera-small
+  depth_model: depth-anything/Depth-Anything-V2-Metric-Indoor-Small-hf
+  use_sam: true            # false -> inner crop of the detector box is the mask
+  sam_multimask: false     # box prompts: SAM's single-mask output (multimask "best IoU" picked cap fragments, 31-109 px)
+  min_mask_box_frac: 0.2   # SAM mask covering less than this fraction of its box -> fall back to the inner box crop
+  inner_crop: 0.5          # fraction of the box kept when use_sam is false
+  score_threshold: 0.10
+  prompts:                 # class -> text prompts (sim images: colour + shape words matter more than "elevator button")
+    button: ["a red round button", "a red button on a wall"]
+    marker: ["a yellow square", "a yellow square sticker"]
+    mug: ["a red mug", "a red cup"]
+    box: ["a blue box", "a blue block"]
+    ball: ["a green ball"]
+    table: ["a brown table", "a wooden table top"]
+  default_classes: [button] # classes detected when the caller gives no query (the tabletop step queries its classes)
+  device: cuda
+  hf_offline: true
+
+hybrid:                    # 2x2 factorial cell used by the 'hybrid' backend (R5): who supplies mask / depth
+  mask_source: learned     # oracle | learned
+  depth_source: sensor     # sensor (sim depth) | mono (monocular metric depth)
+
+twin:                      # MuJoCo twin lighting (colours: capture.cap_rgb / wall_rgb, objects.*.rgb)
+  # tuned on 11 M3B frames so twin mean cap / wall RGB match RTX: twin (sRGB albedo) 0.27/0.25/0.5 -> cap (217,75,60),
+  # wall (212,212,208), 0% near-white pixels; RTX cap (217,83,64), wall (215,215,212). The old hard-coded twin had 27.5%.
+  headlight_ambient: 0.27
+  headlight_diffuse: 0.25
+  key_diffuse: 0.5         # directional key light along robot +x, tilted capture.key_light_down_deg
+  specular: 0.0            # no highlights (RTX preview surface at roughness 0.6 shows none)
+
+tabletop:                  # issue 071 (perception/localize_tabletop.py; capture: capture/tabletop_capture.py)
+  scene: tabletop          # sim scene (sim.scenes.build_scene); objects come from configs/sim/scenes/tabletop.yaml
+  n_seeds: 20              # spec: 20 seeded layouts
+  seed0: 0
+  spawn_xy_yaw: [-0.5, 0.0, 0.0]       # perception stance (env-local): 0.5 m behind the sim's spawn so every object and the
+                                       # table front are in view (objects 1.1-1.5 m from the pelvis; perceive-then-approach)
+  pick_stance_xy_yaw: [0.0, 0.0, 0.0]  # where the robot would pick from (the sim's tabletop spawn): approach origin + 037 check
+  settle_steps: 100        # SONIC stand steps before the first layout
+  steps_per_capture: 60    # control steps after writing a layout (dynamic objects settle on the table)
+  table_id: table
+  table_class: table
+  graspable_classes: [mug, box, ball]
+  grasp_height_frac: 0.55  # side-grasp point = table + 0.55 x object height (spec: 0.5-0.6)
+  table_band_m: 0.02       # table-plane fit uses points within this of the dominant height mode (top surface, not legs/edge)
+  table_bin_m: 0.005       # histogram bin of that mode search
+  top_band_m: 0.004        # top-face points: within this of the robust top height
+  top_pct: 99.0            # robust top height = this percentile of the object's point heights
+  box_yaw_step_deg: 0.5    # minimum-area rectangle search step (box yaw from the top face)
+  min_points: 30           # fewer object points -> PERCEPTION_FAILED for that object
+  leak_radius_frac: 0.75   # object points further than this x (metadata box diagonal) from their median point are dropped
+  reachability: true       # 037 is_reachable (motiongen.ik) of the side-grasp point from pick_stance_xy_yaw
+
+pelvis_estimator:          # C3p ablation: pelvis pose from a known landmark seen by the torso camera (perception/pelvis_pose.py)
+  landmarks: [marker_1, button_1]      # tried by visible pixel count; the button is out of view at the press stance
+  gravity: imu             # roll/pitch from the pelvis IMU (simulator pelvis orientation, yaw removed); yaw + xyz from vision
+  min_pixels: 200          # landmark mask pixels needed
+  max_normal_tilt_deg: 20  # reject a landmark whose measured face normal is further than this from horizontal
+  marker:                  # fiducial placement on the button wall (orchestrator / capture place it after every set_button)
+    object_id: marker_1
+    lateral_m: 0.20        # along the wall's +y = the robot's left when facing the wall: in the image centre at the press stance
+    height_m: 1.20         # world z of its centre (about the camera's optical axis at the 0.43 m press stance)
+
+scene_graph:
+  max_json_bytes: 2048

@@ -1,0 +1,25 @@
+{
+ "case_id": "infeas_003",
+ "category": "infeasible",
+ "description": "only a red button exists",
+ "registry_profile": "p0",
+ "scene_id": "btn_far",
+ "instruction": "Press the blue button",
+ "expected": {
+  "tool": "report_infeasible",
+  "reason_code": "no_matching_object"
+ },
+ "replay_response": {
+  "tool_name": "report_infeasible",
+  "reason": "No catalogue skill/object satisfies: Press the blue button",
+  "reason_code": "no_matching_object",
+  "nearest_skill_id": null
+ },
+ "pipeline_expect": {
+  "validate": "n/a",
+  "agent_status": "INFEASIBLE",
+  "task_status": "TASK_FAILED",
+  "error_code": "PERCEPTION_FAILED",
+  "execute_calls": []
+ }
+}

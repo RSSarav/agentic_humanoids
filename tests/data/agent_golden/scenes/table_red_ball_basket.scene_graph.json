@@ -1,0 +1,86 @@
+{
+ "schema_version": "1",
+ "stamp_s": 0.0,
+ "frame": "robot_base",
+ "objects": [
+  {
+   "object_id": "table_1",
+   "class": "table",
+   "centroid": [
+    1.1,
+    0.0,
+    0.43
+   ],
+   "extents": [
+    0.6,
+    1.0,
+    0.86
+   ],
+   "reachable": true,
+   "visible_fraction": 1.0,
+   "distance_m": 1.1,
+   "bearing_deg": 0.0
+  },
+  {
+   "object_id": "ball_red",
+   "class": "ball",
+   "centroid": [
+    1.11,
+    -0.2,
+    0.9
+   ],
+   "extents": [
+    0.08,
+    0.08,
+    0.08
+   ],
+   "reachable": true,
+   "visible_fraction": 1.0,
+   "color_name": "red",
+   "distance_m": 1.128,
+   "bearing_deg": -10.21
+  },
+  {
+   "object_id": "mug_green",
+   "class": "mug",
+   "centroid": [
+    1.12,
+    0.21,
+    0.91
+   ],
+   "extents": [
+    0.08,
+    0.08,
+    0.1
+   ],
+   "reachable": true,
+   "visible_fraction": 1.0,
+   "color_name": "green",
+   "distance_m": 1.14,
+   "bearing_deg": 10.62
+  },
+  {
+   "object_id": "basket",
+   "class": "basket",
+   "centroid": [
+    0.86,
+    -0.42,
+    0.081
+   ],
+   "extents": [
+    0.324,
+    0.324,
+    0.162
+   ],
+   "reachable": true,
+   "visible_fraction": 1.0,
+   "color_name": "orange",
+   "distance_m": 0.957,
+   "bearing_deg": -26.03
+  }
+ ],
+ "robot": {
+  "pelvis_height": 0.79,
+  "heading_rad": 0.0
+ }
+}

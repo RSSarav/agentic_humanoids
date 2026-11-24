@@ -1,0 +1,8 @@
+# Provisional hint->hand calibration for press_button_stand (scripts/motiongen/calibrate_hint.py --model height_affine; NOT the
+# 031.2 study). robot_hand = A @ hint + b (robot_base axes, sole at z=0); hint for a target = A^-1 (target - b).
+# Run runs/motiongen/calib_stand_v1: 64 refined candidates, 8 hint points (ddim100, guidance_scale 0.5, K=8, seed 0).
+# Model: unit slope forward/lateral (constant offset), affine in height (slope 0.3718). Leave-one-hint-out
+# 9.7 cm (p90 16.0 cm); the full 3x3 affine fits 7.7 cm in LOO
+# but its forward slope (0.2353) inverts to implausible hints, so it is not used; a constant offset gives 19.4 cm.
+# The arm IK post-pass removes the residual.
+{"A": [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 0.3718]], "b": [-0.1336, -0.0306, 0.5378]}

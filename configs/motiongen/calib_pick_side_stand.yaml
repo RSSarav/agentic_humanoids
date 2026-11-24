@@ -1,0 +1,6 @@
+# Provisional hint -> hand calibration for pick profile side_stand (scripts/motiongen/pick_experiments.py calib,
+# run runs/motiongen/pick/v1/calib; K=8 seed 0, 5 hint points, identity map; NOT the 031.2 study).
+# robot_hand = A @ hint + b (robot_base axes, sole at z=0): unit forward/lateral slope, affine height (fitted slope
+# 0.6733, used 0.6733); n=40 candidates, rms 0.1068 m,
+# leave-one-hint-out median 0.0924 m. The arm IK post-pass (130) removes the residual.
+{"A": [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 0.6732789890946086]], "b": [-0.1131, -0.0188, 0.1601]}

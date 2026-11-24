@@ -1,0 +1,20 @@
+# Arm config (issue 097). Validated by agentic_humanoids.eval.arms.ArmConfig. No grid or seeds here (those are in protocol_v1.yaml).
+config_version: 1
+arm_id: H
+condition: C3          # amendment 1: "B settings" named explicitly (API-2 default is now C3+S2)
+hypothesis: H2
+kind: skill
+description: "Execute EVERY one of K = 8 candidates (arm B settings) so selectors S0-S3 and K in {1,4,8} are replayed offline (151)."
+skill_id: press_button_stand
+variant: stand
+execution_mode: closed_loop
+pose_source: gt
+ik_postpass: "on"
+target_source: gt
+selector: all
+num_candidates: 8
+motion_source: api1     # amendment 2: candidates from API-1 live diffusion (K = 8) so score_s1 (-(131 score)) exists
+candidate_set: precomputed   # one stored set per (cell, seed, skill) (scripts/eval/precompute_candidates.py), replayed by all 8 runs
+                             # and by every other generated-motion arm of the same unit (amendment 3)
+requires: ["060.2", "139", "131", "151"]
+requires_features: [execute_skill, regrounding, rank]

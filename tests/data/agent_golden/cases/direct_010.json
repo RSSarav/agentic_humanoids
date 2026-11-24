@@ -1,0 +1,48 @@
+{
+ "case_id": "direct_010",
+ "category": "direct",
+ "description": "",
+ "registry_profile": "all_skills",
+ "scene_id": "mug_single",
+ "instruction": "Pick up the mug",
+ "expected": {
+  "tool": "plan_sequence",
+  "steps": [
+   {
+    "skill_id": "pick_side_table",
+    "object_id": "mug_red"
+   }
+  ]
+ },
+ "replay_response": {
+  "tool_name": "plan_sequence",
+  "steps": [
+   {
+    "step_id": "s1",
+    "skill_id": "pick_side_table",
+    "object_id": "mug_red",
+    "slow_down_factor": 1.0,
+    "depends_on": [],
+    "rationale": ""
+   }
+  ],
+  "assumptions": [],
+  "rationale": ""
+ },
+ "pipeline_expect": {
+  "validate": "ok",
+  "agent_status": "PLAN",
+  "task_status": "SUCCEEDED",
+  "error_code": null,
+  "execute_calls": [
+   "pick_side_table"
+  ],
+  "grounded_targets": {
+   "mug_red": [
+    1.0,
+    -0.1,
+    0.85
+   ]
+  }
+ }
+}

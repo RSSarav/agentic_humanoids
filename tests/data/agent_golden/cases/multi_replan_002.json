@@ -1,0 +1,100 @@
+{
+ "case_id": "multi_replan_002",
+ "category": "multi_step",
+ "description": "object disappears between steps (button_2 relabelled button_3) -> replan",
+ "registry_profile": "p0",
+ "scene_id": "btn_lr",
+ "instruction": "Press the left button and then the right button",
+ "expected": {
+  "tool": "plan_sequence",
+  "steps": [
+   {
+    "skill_id": "press_button",
+    "object_id": "button_1"
+   },
+   {
+    "skill_id": "press_button",
+    "object_id": "button_2"
+   }
+  ]
+ },
+ "replay_response": {
+  "tool_name": "plan_sequence",
+  "steps": [
+   {
+    "step_id": "s1",
+    "skill_id": "press_button",
+    "object_id": "button_1",
+    "slow_down_factor": 1.0,
+    "depends_on": [],
+    "rationale": ""
+   },
+   {
+    "step_id": "s2",
+    "skill_id": "press_button",
+    "object_id": "button_2",
+    "slow_down_factor": 1.0,
+    "depends_on": [
+     "s1"
+    ],
+    "rationale": ""
+   }
+  ],
+  "assumptions": [],
+  "rationale": ""
+ },
+ "pipeline_expect": {
+  "validate": "ok",
+  "agent_status": "PLAN",
+  "task_status": "SUCCEEDED",
+  "error_code": null,
+  "replans_used": 1,
+  "execute_calls": [
+   "press_button",
+   "press_button"
+  ],
+  "grounded_targets": {
+   "button_3": [
+    1.6,
+    -0.4,
+    1.2
+   ]
+  }
+ },
+ "fake_executor": {
+  "reperceive": {
+   "s2": "btn_lr_moved"
+  }
+ },
+ "followups": [
+  {
+   "kind": "replan",
+   "expected": {
+    "tool": "plan_sequence",
+    "steps": [
+     {
+      "skill_id": "press_button",
+      "object_id": "button_3"
+     }
+    ]
+   },
+   "replay_response": {
+    "tool_name": "plan_sequence",
+    "steps": [
+     {
+      "step_id": "s1",
+      "skill_id": "press_button",
+      "object_id": "button_3",
+      "slow_down_factor": 1.0,
+      "depends_on": [],
+      "rationale": ""
+     }
+    ],
+    "assumptions": [
+     "button_3 is the button that was button_2"
+    ],
+    "rationale": ""
+   }
+  }
+ ]
+}

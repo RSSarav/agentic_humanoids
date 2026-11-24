@@ -1,0 +1,137 @@
+# 031.2 hint -> robot-hand calibration set (scripts/motiongen/calib_study.py --stages fit --write; fit code
+# src/agentic_humanoids/motiongen/calibration.py; report internal/results/phase1_M2A_calibration.md).
+# NOT ACTIVE BY DEFAULT: generation keeps motiongen.yaml hint_frame.per_skill and pick.yaml hint_frame. Switch on with
+# agentic_humanoids.motiongen.calibration.calibration_overrides() / with_calibration() (file profile + calibration_key).
+# Fit target: contact_pre_ik (robot_base, sole at z=0) at the hint of each candidate; leave-one-hint-out CV.
+# press_button_stand: affine, n=714 at 62 hints, leave-one-hint-out mean 10.7 cm; on the main-grid samples 10.9 cm vs the current calibration 15.2 cm
+# press_button: affine, n=429 at 27 hints, leave-one-hint-out mean 6.0 cm; on the main-grid samples 6.0 cm vs the current calibration 10.4 cm
+# pick:side_stand: affine, n=615 at 53 hints, leave-one-hint-out mean 5.7 cm; on the main-grid samples 4.2 cm vs the current calibration 8.6 cm
+# pick:top_stand: per_axis, n=606 at 53 hints, leave-one-hint-out mean 7.2 cm; on the main-grid samples 5.1 cm vs the current calibration 7.9 cm
+# pick:ground: height_affine, n=189 at 27 hints, leave-one-hint-out mean 6.9 cm; on the main-grid samples 6.9 cm vs the current calibration 7.5 cm
+version: 1
+convention: robot_hand = A @ hint + b; robot_base axes (x forward, y left, z up, sole at z=0); hint in robot axes (ROT_MAT
+  @ hml); hint for a target = A^-1 (target - b)
+study:
+  out: runs/calib_hint/v1
+  k: 8                         # candidates per request (spec 031.2 proposed K=4; a K=8 request takes the same time here)
+  seeds: [0, 1]                # generation seeds per grid cell
+  grids:                       # robot_base TARGETS (right arm, y <= 0); hints = the CURRENT calibration's hint for each target;
+                               # cells outside the 037 reachable set are dropped (listed in fit.json)
+    press_button_stand: {skill: press_button_stand, x: [0.22, 0.28, 0.33], y: [-0.30, -0.15, -0.03], z: [0.90, 1.05, 1.20, 1.30]}
+    press_button: {skill: press_button, x: [1.40, 1.60, 1.80], y: [-0.35, -0.15, 0.0], z: [0.90, 1.05, 1.20]}
+    pick:side_stand: {skill: pick_side_table, variant: stand, x: [0.22, 0.27, 0.32], y: [-0.30, -0.15, -0.03], z: [0.84, 0.93, 1.02]}
+    pick:top_stand: {skill: pick_top_table, x: [0.22, 0.27, 0.32], y: [-0.30, -0.15, -0.03], z: [0.84, 0.93, 1.02]}
+    pick:ground: {skill: pick_ground, x: [0.50, 0.75, 1.00], y: [-0.30, -0.15, 0.0], z: [0.25, 0.35, 0.45]}
+  wide:                        # HINT-space grids (robot axes, identity map, engine level: no 037 gate, no IK), one seed: cover
+                               # the hints an inverse map asks for where the generator's hand gain is far from 1 (stand skills)
+    press_button_stand: {x: [0.25, 0.45, 0.65], y: [-0.40, -0.10, 0.20], z: [1.00, 1.50, 2.00], seeds: [0]}
+    pick:side_stand: {x: [0.25, 0.45, 0.65], y: [-0.40, -0.10, 0.20], z: [0.90, 1.15, 1.40], seeds: [0]}
+    pick:top_stand: {x: [0.25, 0.45, 0.65], y: [-0.40, -0.10, 0.20], z: [0.90, 1.15, 1.40], seeds: [0]}
+  fit:
+    target: contact_pre_ik     # contact_pre_ik (imported motion, what the 130 IK corrects) | hand_refined | hand_retarget
+    tie_m: 0.005               # a simpler model wins when its leave-one-hint-out mean error is within this of the best
+    min_slope: 0.2             # usable inverse: diagonal slopes in [min_slope, max_slope], condition number < max_cond
+    max_slope: 2.0
+    max_cond: 10.0
+    hypothesis_rms_m: 0.03     # spec 031.2: affine map explains contact position with residual RMS <= 3 cm
+  validate:                    # A/B through generate_motion (live, IK on): current calibration vs this set, same targets/seeds
+    k: 8
+    seed: 2                    # first validation seed (not used by the sweep)
+    seeds: [2, 3]              # paired requests per target and seed
+    targets:                   # held out (off-grid), drawn uniformly in the grid box and kept if 037-reachable (rng 31002)
+      press_button_stand: [[0.26, -0.22, 0.94], [0.25, -0.21, 0.96], [0.28, -0.06, 1.12], [0.29, -0.19, 1.18], [0.26, -0.07, 1.25], [0.31, -0.18, 0.97]]
+      press_button: [[1.76, -0.02, 1.13], [1.60, -0.17, 1.18], [1.41, -0.33, 1.04], [1.51, -0.23, 0.98], [1.54, -0.20, 0.99], [1.80, -0.25, 1.00]]
+      pick:side_stand: [[0.25, -0.12, 0.89], [0.26, -0.16, 0.96], [0.25, -0.05, 1.00], [0.30, -0.26, 0.96], [0.31, -0.27, 1.00], [0.30, -0.13, 0.92]]
+      pick:top_stand: [[0.30, -0.28, 0.89], [0.26, -0.28, 0.85], [0.31, -0.15, 0.99], [0.28, -0.26, 0.90], [0.26, -0.19, 0.84], [0.26, -0.26, 0.88]]
+      pick:ground: [[0.73, -0.17, 0.31], [0.87, -0.19, 0.34], [0.99, -0.20, 0.32], [0.70, -0.30, 0.35], [0.71, -0.07, 0.31], [0.97, 0.0, 0.33]]
+maps:
+  press_button_stand:
+    model: affine
+    A:
+    - [0.3155, 0.12654, 0.06191]
+    - [0.01009, 0.39276, -0.05683]
+    - [0.41491, -0.04776, 0.29347]
+    b: [0.07509, -0.08278, 0.40738]
+    n: 714
+    n_hints: 62
+    loho_mean_m: 0.1073
+    loho_p90_m: 0.1655
+    loho_hint_mean_m: 0.0703
+    train_rms_m: 0.1139
+    current_err_mean_m: 0.1521
+    source: runs/calib_hint/v1 (contact_pre_ik)
+    hint_clip:
+      lo: [0.25, -0.4, 0.9742]
+      hi: [0.65, 0.2, 2.05]
+  press_button:
+    model: affine
+    A:
+    - [1.04829, -0.01499, -0.23893]
+    - [0.00052, 0.96213, 0.09486]
+    - [0.04567, -0.04391, 0.69812]
+    b: [0.23156, -0.0865, 0.07847]
+    n: 429
+    n_hints: 27
+    loho_mean_m: 0.0598
+    loho_p90_m: 0.103
+    loho_hint_mean_m: 0.0117
+    train_rms_m: 0.0679
+    current_err_mean_m: 0.1039
+    source: runs/calib_hint/v1 (contact_pre_ik)
+    hint_clip:
+      lo: [1.32, -0.363, 1.072]
+      hi: [1.72, -0.013, 1.372]
+  pick:side_stand:
+    model: affine
+    A:
+    - [0.25119, 0.03027, 0.20856]
+    - [-0.19449, 0.23172, 0.16171]
+    - [0.18609, -0.01906, 0.60545]
+    b: [-0.04706, -0.23823, 0.17041]
+    n: 615
+    n_hints: 53
+    loho_mean_m: 0.0569
+    loho_p90_m: 0.1098
+    loho_hint_mean_m: 0.0478
+    train_rms_m: 0.0723
+    current_err_mean_m: 0.0857
+    source: runs/calib_hint/v1 (contact_pre_ik)
+    hint_clip:
+      lo: [0.25, -0.4, 0.9]
+      hi: [0.65, 0.2, 1.4]
+  pick:top_stand:
+    model: per_axis
+    A:
+    - [0.34639, 0.0, 0.0]
+    - [0.0, 0.27402, 0.0]
+    - [0.0, 0.0, 0.70475]
+    b: [0.1443, -0.13068, 0.16003]
+    n: 606
+    n_hints: 53
+    loho_mean_m: 0.0718
+    loho_p90_m: 0.1467
+    loho_hint_mean_m: 0.0605
+    train_rms_m: 0.09
+    current_err_mean_m: 0.0793
+    source: runs/calib_hint/v1 (contact_pre_ik)
+    hint_clip:
+      lo: [0.25, -0.4, 0.9]
+      hi: [0.65, 0.2, 1.4]
+  pick:ground:
+    model: height_affine
+    A:
+    - [1.0, 0.0, 0.0]
+    - [0.0, 1.0, 0.0]
+    - [0.0, 0.0, 0.80143]
+    b: [0.03322, 0.01705, 0.20983]
+    n: 189
+    n_hints: 27
+    loho_mean_m: 0.0692
+    loho_p90_m: 0.1061
+    loho_hint_mean_m: 0.03
+    train_rms_m: 0.0745
+    current_err_mean_m: 0.0754
+    source: runs/calib_hint/v1 (contact_pre_ik)
+    hint_clip:
+      lo: [0.4705, -0.2947, 0.057]
+      hi: [0.9705, 0.0053, 0.3529]

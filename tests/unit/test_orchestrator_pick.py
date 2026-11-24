@@ -1,0 +1,242 @@
+"""orchestrator.pick (061 / 062 / 082 / 083): CPU tests with the kinematic fake runtime and a stub API-1 (synthetic clips).
+
+Grasp = attachment abstraction (SONIC's G1 has fixed Dex3 fingers); these tests check the planning, the grasp window,
+the detectors and the API-2 / API-3 wiring, not physics (that is the GPU run, scripts/orchestrator/pick_run.py).
+"""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+from agentic_humanoids.frames import Pose
+from agentic_humanoids.orchestrator.pick import PICK_SKILLS
+from agentic_humanoids.orchestrator.pick.config import load_pick_config
+from agentic_humanoids.orchestrator.pick.execute import GRASP_MODE, PickRuntime, classify_failure, execute_pick_skill
+from agentic_humanoids.orchestrator.pick.fakes import KinematicPickRuntime
+from agentic_humanoids.orchestrator.pick.grasp import hand_axes_world, plan_side_back
+from agentic_humanoids.orchestrator.pick.reference import build_pick_reference, palm_pelvis, resolve_block
+from agentic_humanoids.orchestrator.pick.scenes import target_of, task_scene
+from agentic_humanoids.orchestrator.pick.servo import PickServo, remaining_pick
+from agentic_humanoids.schemas import CanonicalMotion, Phase, SkillRequest, save_npz
+
+KO = {"edge_w": [0.55, 0, 0], "approach": [1, 0, 0], "top_z": 0.86, "margin_x": 0.02, "margin_z": 0.03}
+
+
+@pytest.fixture(scope="module")
+def pcfg():
+    return load_pick_config(["grasp.ik.restarts=12"])
+
+
+def synth_clip(side: str = "right", T: int = 120, c: int = 54, root=(0.0, 0.0), crouch: bool = False) -> CanonicalMotion:
+    """Stand-in for an API-1 pick clip: arm swings forward to the contact frame (pelvis held)."""
+    m = CanonicalMotion.standing(T)
+    q = np.asarray(m.q, dtype=np.float64).copy()
+    s = np.clip((np.arange(T) - 20) / (c - 20), 0, 1)
+    s = 3 * s**2 - 2 * s**3
+    sh, el = (22, 25) if side == "right" else (15, 18)
+    q[:, sh], q[:, el] = -1.1 * s, 0.4 * s
+    rp = np.asarray(m.root_pos, dtype=np.float64).copy()
+    rp[:, 0] += root[0]
+    rp[:, 1] += root[1]
+    rp[:, 2] = 0.778
+    return m.copy(q=q.astype(np.float32), root_pos=rp.astype(np.float32), contact_frame=c, end_effector=f"{side}_rubber_hand",
+                  phases=[Phase("hold", 0, 20), Phase("reach", 20, c), Phase("contact", c, c + 10), Phase("retract", c + 10, T)])  # fmt: skip
+
+
+class StubApi1:
+    """``dict -> MotionResult-like``: synthetic clip at the request's robot_base pose (records the requests)."""
+
+    def __init__(self, tmp_path, fail: str | None = None) -> None:
+        self.tmp, self.fail, self.calls = tmp_path, fail, []
+
+    def __call__(self, req: dict):
+        self.calls.append(req)
+        if self.fail:
+            err = SimpleNamespace(code=SimpleNamespace(value=self.fail), detail={"reason": "out_of_reach"}, message="stub")
+            return SimpleNamespace(state=SimpleNamespace(value="FAILED"), motion_path=None, error=err, provenance=SimpleNamespace(extra={}))
+        fp = req["target"]["frame_pose_world"]["pos"]
+        side = "left" if req["end_effector"].startswith("left") else "right"
+        p = self.tmp / f"clip{len(self.calls)}.npz"
+        save_npz(synth_clip(side, root=(fp[0], fp[1])), p)
+        return SimpleNamespace(state=SimpleNamespace(value="SUCCEEDED"), motion_path=str(p), error=None,
+                               provenance=SimpleNamespace(extra={"source": "stub", "profile": "side_stand"}))  # fmt: skip
+
+
+def _rt(pcfg, task: str, tmp_path, *, layout=0, position=None, walk=False, **fake_kw) -> PickRuntime:
+    spec = task_scene(pcfg, task, layout=layout, position=position)
+    return PickRuntime.from_config(KinematicPickRuntime(pcfg, spec, **fake_kw), pcfg=pcfg, walk=walk, api1=StubApi1(tmp_path))
+
+
+def _req(rt: PickRuntime, oid: str, sid: str = "pick_side_table", **kw) -> SkillRequest:
+    o = rt.sim.objects()[oid]
+    return SkillRequest(skill_id=sid, object_id=oid, target={"position": list(o["pos"]), "frame": "world"}, seed=0, **kw)
+
+
+# ---------------------------------------------------------------------------------------------------------- config / scenes
+def test_config_profiles_and_registry(pcfg):
+    assert set(pcfg.skills) == set(PICK_SKILLS)
+    g = pcfg.grasp.for_profile("ground")
+    assert (g.style, g.palm_height, g.pre_back_m) == ("side_back_down", "center", 0.0)
+    assert pcfg.grasp.for_profile("table").style == "side_back"
+
+
+def test_layouts_deterministic_target_side_and_clearance(pcfg):
+    for L in range(4):
+        s = task_scene(pcfg, "t061", layout=L)
+        tgt, yr = target_of(pcfg, "t061", L)
+        t = np.asarray(s.get(tgt).pos)
+        assert yr[0] <= t[1] <= yr[1] and (t[1] < 0) == (L % 2 == 0)
+        front = s.extras["front_edge_x"]
+        for o in s.objects[1:]:
+            assert front + pcfg.scenes.strip_x[0] - 1e-9 <= o.pos[0] <= front + pcfg.scenes.strip_x[1] + 1e-9
+            if o.object_id != tgt:
+                assert np.linalg.norm(np.asarray(o.pos[:2]) - t[:2]) >= pcfg.scenes.target_clear_m - 1e-9
+        assert task_scene(pcfg, "t061", layout=L).get(tgt).pos == s.get(tgt).pos
+
+
+# ---------------------------------------------------------------------------------------------------------- grasp geometry
+def test_side_back_plan_attach_distance_and_transit(pcfg):
+    from agentic_humanoids.sim.grasp import GraspConfig
+
+    obj = {"object_id": "mug", "shape": "cylinder", "size": (0.04, 0.10, 0.0), "pos": (0.61, -0.2, 0.911), "yaw": 0.0}
+    g = plan_side_back(obj, Pose([0.26, 0.0, 0.0]), 0.86, pcfg, front_edge_w=[0.55, 0, 0], approach_w=[1, 0, 0])
+    assert g.side == "right" and g.surface_dist_m < GraspConfig.from_yaml().epsilon_m
+    assert g.grasp_w[1] > obj["pos"][1]  # right hand passes on the object's left (back of the hand toward it)
+    assert g.extra["transit_w"][0] < 0.55 and g.hi_w[2] > 0.86 + 0.10
+    R = hand_axes_world([1, 0, 0])
+    assert np.allclose(R @ [0, 1, 0], [0, 1, 0])  # palm normal (+y wrist) = left of the approach
+
+
+@pytest.mark.parametrize("ko", [None, KO])
+def test_reference_hits_waypoints_and_window_at_contact(pcfg, ko):
+    obj = {"object_id": "mug", "shape": "cylinder", "size": (0.04, 0.10, 0.0), "pos": (0.61, -0.2, 0.911), "yaw": 0.0}
+    g = plan_side_back(obj, Pose([0.26, 0.0, 0.0]), 0.86, pcfg, front_edge_w=None if ko is None else ko["edge_w"], approach_w=[1, 0, 0])
+    ref, info = build_pick_reference(synth_clip(root=(0.26, 0.0)), g, pcfg, keepout=ko)
+    c = info["contact_frame"]
+    pel = Pose(np.asarray(ref.root_pos[c], dtype=float), np.asarray(ref.root_quat[c], dtype=float))
+    assert np.linalg.norm(pel.apply(palm_pelvis("right", ref.q[c])) - g.grasp_w) < 2e-3
+    assert ref.provenance["grasp_window"]["open_frame"] == c == ref.contact_frame
+    assert info["reach_mode"] == ("blend" if ko is None else "cut_transit")
+    lift = pel.apply(palm_pelvis("right", ref.q[info["lift_start"] + info["counts"]["lift"] - 1]))
+    assert lift[2] - g.grasp_w[2] > 0.14
+
+
+def test_resolve_block_and_remaining_pick(pcfg):
+    obj = {"object_id": "mug", "shape": "cylinder", "size": (0.04, 0.10, 0.0), "pos": (0.61, -0.2, 0.911), "yaw": 0.0}
+    g = plan_side_back(obj, Pose([0.26, 0.0, 0.0]), 0.86, pcfg, approach_w=[1, 0, 0])
+    ref, info = build_pick_reference(synth_clip(root=(0.26, 0.0)), g, pcfg)
+    f = info["pre_grasp_frame"] + 5
+    r2 = resolve_block(ref, f, [0.0, 0.0, -0.02], pcfg)
+    c = info["contact_frame"]
+    dz = palm_pelvis("right", r2.q[c])[2] - palm_pelvis("right", ref.q[c])[2]
+    assert abs(dz + 0.02) < 2e-3 and r2.num_frames == ref.num_frames
+    assert remaining_pick(ref, f).provenance["grasp_window"]["open_frame"] == c - f
+
+
+def test_pick_servo_swaps_on_arm_bias(pcfg):
+    obj = {"object_id": "mug", "shape": "cylinder", "size": (0.04, 0.10, 0.0), "pos": (0.61, -0.2, 0.911), "yaw": 0.0}
+    g = plan_side_back(obj, Pose([0.26, 0.0, 0.0]), 0.86, pcfg, approach_w=[1, 0, 0])
+    ref, info = build_pick_reference(synth_clip(root=(0.26, 0.0)), g, pcfg)
+    sv = PickServo(pcfg, ref, g, n_lead=0)
+    f = info["pre_grasp_frame"] + 12
+    q = np.asarray(ref.q[f], dtype=float).copy()
+    q[25] += 0.15  # elbow bias -> hand error of several cm
+    st = {"q": q, "root_pos": np.asarray(ref.root_pos[f], dtype=float), "root_quat": np.asarray(ref.root_quat[f], dtype=float)}
+    out = sv(None, int(np.ceil(f * 50 / 20)), st)
+    assert out is not None and sv.log[-1].get("swapped") and np.linalg.norm(sv.log[-1]["err_mm"]) > 10
+
+
+# ---------------------------------------------------------------------------------------------------------- API-2
+def _need_bank():
+    from agentic_humanoids.orchestrator.config import repo_root
+
+    if not (repo_root() / "runs/motiongen/bank_pick/v1/index.json").exists():
+        pytest.skip("pick bank runs/motiongen/bank_pick/v1 not built (step 1)")
+
+
+def test_api2_ground_pick_succeeds_on_the_fake(pcfg, tmp_path):
+    _need_bank()  # the crouch comes from the real API-1 ground clip (bank_only, in-process); a synthetic stand clip cannot reach
+    rt = _rt(pcfg, "t062", tmp_path, position=[0.62, -0.18])
+    rt.api1 = None
+    rt.sim.reset(0)
+    res = execute_pick_skill(_req(rt, "ball_red", "pick_ground"), rt, run_dir=tmp_path / "g")
+    assert res.status.value == "SUCCEEDED" and res.metrics["success"] and res.metrics["attached"]
+    assert res.provenance.extra["grasp_mode"] == GRASP_MODE and res.provenance.extra["grasp_plan"]["style"] == "side_back_down"
+    assert (tmp_path / "g" / "plan.json").exists() and (tmp_path / "g" / "result.json").exists()
+    assert res.provenance.extra["api1"]["profile"] == "ground"
+
+
+def test_api2_table_pick_via_execute_skill_dispatch(pcfg, tmp_path):
+    from agentic_humanoids.orchestrator.execute_skill import OrchestratorRuntime, execute_skill, validate_request
+
+    rt = _rt(pcfg, "t061", tmp_path)
+    tgt = target_of(pcfg, "t061", 0)[0]
+    o = rt.sim.objects()[tgt]
+    rt.sim.reset(0, (float(o["pos"][0]) - pcfg.approach.standoff_x_m, 0.0, 0.0))  # at the pick stance (no walk bank here)
+    req = _req(rt, tgt)
+    assert validate_request(req) == ("pick_side_table", None)
+    orch = OrchestratorRuntime(sim=rt.sim, cfg=rt.ocfg, press_source=None, extra={"pick": rt})  # type: ignore[arg-type]
+    res = execute_skill(req, orch)
+    assert res.status.value == "SUCCEEDED", res.provenance.extra.get("failure_mode")
+    assert res.provenance.extra["pick_block"]["reach_mode"] == "cut_transit"
+    assert res.metrics["max_lift_m"] >= 0.10 and res.metrics["hold_time_s"] >= 1.0
+
+
+def test_api2_failures_are_typed(pcfg, tmp_path):
+    rt = _rt(pcfg, "t061", tmp_path)
+    tgt = target_of(pcfg, "t061", 0)[0]
+    o = rt.sim.objects()[tgt]
+    rt.sim.reset(0, (float(o["pos"][0]) - pcfg.approach.standoff_x_m, 0.0, 0.0))
+    p = list(o["pos"])
+    p[1] += 0.09  # target layer 9 cm off (e.g. perception): the palm never comes within the 4 cm attach distance
+    res = execute_pick_skill(SkillRequest(skill_id="pick_side_table", object_id=tgt, target={"position": p, "frame": "world"}), rt)
+    assert res.status.value == "TASK_FAILED" and res.provenance.extra["failure_mode"] in ("tracking", "grasp_window", "drift")
+    rt2 = _rt(pcfg, "t062", tmp_path, position=[0.62, -0.18])
+    rt2.api1 = StubApi1(tmp_path, fail="TARGET_UNREACHABLE")
+    r2 = execute_pick_skill(_req(rt2, "ball_red", "pick_ground"), rt2)
+    assert r2.status.value == "ERROR" and r2.provenance.extra["failure_mode"] == "out_of_workspace"
+    r3 = execute_pick_skill(SkillRequest(skill_id="place", object_id="basket", target={"position": [0.4, -0.4, 0.1]}), rt2)
+    assert r3.error.code.value == "INVALID_REQUEST" and r3.error.detail["reason"] == "not_holding"
+
+
+def test_classify_failure_table():
+    assert classify_failure({"success": False, "fell": True}) == "fall"
+    assert classify_failure({"success": False, "attached": True, "dropped": False}) == "lift_short"
+    assert classify_failure({"success": False, "attached": False, "obj_moved_before_attach_mm": 45.0}) == "grasp_window"
+    assert classify_failure({"success": False, "attached": False, "palm_within_eps": False, "drift_mm": 80, "tracking_err_mm": 20}) == "drift"
+
+
+# ---------------------------------------------------------------------------------------------------------- API-3
+def test_api3_ball_to_basket_and_plan_only(pcfg, tmp_path):
+    from agentic_humanoids.agent import GoldenSet
+    from agentic_humanoids.orchestrator.execute_instruction import execute_instruction
+    from agentic_humanoids.orchestrator.pick.instruction import GTPickPerceiver, make_pick_instruction_runtime
+
+    rt = _rt(pcfg, "t083", tmp_path)
+    b = rt.sim.objects()["ball_red"]
+    rt.sim.reset(0, (float(b["pos"][0]) - pcfg.approach.standoff_x_m, 0.0, 0.0))
+    irt = make_pick_instruction_runtime(rt, GTPickPerceiver(rt.sim), place_executable=True)
+    res = execute_instruction("Pick up the red ball from the table and put it in the basket", None, irt, {"case_id": "multi_006"})
+    assert res.status.value == "SUCCEEDED", [s.provenance.extra.get("failure_mode") for s in res.step_results]
+    assert [s.skill_id for s in res.step_results] == ["pick_side_table", "place"]
+    assert res.step_results[1].metrics["success"] and res.provenance.extra["agent_source"] == "replay (pre-built outputs)"
+    gs = GoldenSet.load()
+    c = gs.get("multi_001")
+    r0 = execute_instruction(c.instruction, gs.scene(c), make_pick_instruction_runtime(rt, GTPickPerceiver(rt.sim)), {"case_id": "multi_001"})
+    assert r0.status.value == "ABORTED" and r0.provenance.extra.get("plan_only") and not r0.step_results
+
+
+def test_api3_nl_green_mug_selects_the_right_object(pcfg, tmp_path):
+    from agentic_humanoids.orchestrator.execute_instruction import execute_instruction
+    from agentic_humanoids.orchestrator.pick.instruction import GTPickPerceiver, make_pick_instruction_runtime
+
+    rt = _rt(pcfg, "t082", tmp_path, layout=1)
+    m = rt.sim.objects()["mug_green"]
+    rt.sim.reset(0, (float(m["pos"][0]) - pcfg.approach.standoff_x_m, 0.0, 0.0))
+    res = execute_instruction("Pick up the green mug on the table", None, make_pick_instruction_runtime(rt, GTPickPerceiver(rt.sim)),
+                              {"case_id": "attr_013"})  # fmt: skip
+    assert [d.object_id for d in res.decisions] == ["mug_green"]
+    assert res.status.value == "SUCCEEDED" and res.step_results[0].provenance.extra["grasp_plan"]["side"] == "left"

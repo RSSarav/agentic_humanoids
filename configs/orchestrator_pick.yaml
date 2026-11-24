@@ -1,0 +1,226 @@
+# Pick / place execution through SONIC (orchestrator.pick; issues 061 tabletop side pick, 062 ground pick,
+# 082 NL tabletop pick via API-3, 083 ball-to-basket). Loaded by agentic_humanoids.orchestrator.pick.config.
+#
+# GRASP = ATTACHMENT ABSTRACTION (sim 141, configs/sim/grasp.yaml): SONIC's G1 has FIXED Dex3 fingers. Inside the
+# motion's grasp window the object is welded to the palm point (wrist_yaw + palm_offset_m) once that point is within
+# epsilon_m (4 cm) of the object's surface with a relative speed below 0.25 m/s. Every result says so.
+#
+# Hand geometry that drives the grasp style (measured on configs/sim/hand_collision_vertices.npz, right hand, wrist_yaw
+# frame): fingers plate x 0..0.217 m, 8.8 cm wide (z), back surface ~2.4 cm behind the palm point (-y); the fixed THUMB
+# sticks 11 cm out of the palm (+y) at x 0.05-0.08. Any palm-facing approach hits the object with the thumb first, so
+# the default style is "side_back": fingers forward along the approach, hand plate vertical, BACK of the hand beside the
+# object, palm point next to the object centre (surface distance ~2.4 cm < 4 cm).
+
+config_version: 1
+
+skills:                         # API-2 skill id -> execution profile (anything else is not routed here)
+  pick_side_table: table        # walk-bank approach -> stand-in-place pick clip (API-1) re-planned in the measured pelvis frame
+  pick_ground: ground           # API-1 ground pick clip (walk + crouch) from the measured stance
+  place: place                  # engineering place: IK carry of the held object over a container, release (not generated)
+
+motion_source:                  # API-1 (step 1 pick generation) as the reference source
+  transport: library            # library = in-process motiongen.api.generate_motion | http = API-1 service (live diffusion)
+  mode: bank_only               # bank_only (pick bank runs/motiongen/bank_pick/v1, 1-7 s in the sonic env) | cache_first | live
+  variant: stand                # pick_side_table variant requested after the approach (stand-in-place = main table mode)
+  url: null                     # http: null = $AH_MOTIONGEN_URL or http://127.0.0.1:8765
+  timeout_s: 900.0
+  num_candidates: 4             # K of a live request
+  start_offset_iters: 2         # ground clips start 7-11 cm off the request frame (they walk in); the target is re-requested shifted
+                                # by that offset so the hand lands on the object once the tracker aligns frame 0 on the robot
+  retreat_m: 0.05               # API-1 TARGET_UNREACHABLE for the grasp point -> ask once for a point this far back along the approach
+                                # (the clip is only the reach source; the pick block's own IK decides; smoke t061_v3 L0 s0: out_of_reach)
+
+grasp:
+  style: side_back
+  support_clearance_m: 0.069    # palm point height above the support top (hand plate half width 0.044 + 0.025 clearance)
+  max_height_frac: 0.9          # ... but at most this fraction of the object height above the support
+  lateral_gap_m: -0.010        # back-of-hand surface vs object surface along the lateral axis (< 0: biased into contact; too far =
+                                # no attach, too close = a small sideways push that still attaches)
+  lead_m: 0.02                  # side_back: palm point aimed this far past the object centre along the approach (beside the side
+                                # wall, same 4 cm rule); SONIC's hand stopped 2.6 cm short in smoke run t061_v2 L0 s0 (missed by 2.5 mm)
+  top_gap_m: -0.005             # top_back: back of the hand this far into the object's top at the stroke end (pressing contact)
+  back_offset_m: 0.024          # palm point -> back-of-hand surface (vertices: y -0.021..-0.027 behind the palm point)
+  side_split_y_m: 0.0           # object robot_base y <= this -> right hand, else the mirrored left hand
+  palm_height: support_clearance   # support_clearance: support top + support_clearance_m | center: object centre height
+  pre_back_m: 0.12              # stroke start: this far behind the grasp point along the approach (fingers clear the object)
+  reach_x_m: 0.38               # objects further than this ahead of the stance (robot_base x) are grasped up to max_short_m nearer
+  max_short_m: 0.02             # their back side (palm-to-surface < 4 cm; 3.5 cm + SONIC's 2.6 cm short missed); walks land 0.33-0.41 m
+  stroke_up_m: 0.0              # ... and this far above it (a vertical stroke when pre_back_m = 0)
+  pre_out_m: 0.025              # ... and this far further out laterally (the hand plate descends beside the object with clearance,
+                                # the stroke slides forward + inward to contact; with 0 the fingers came down on the object's top edge)
+  pre_up_m: 0.08                # reach ends this far above the stroke start, then a vertical descent (the pitched-finger transit keeps
+                                # the fingertips off the table edge; 0.15 put the hand at shoulder height, where SONIC's arm sagged)
+  after_dwell: ik_lift          # ik_lift: straight IK lift + hold | clip_retract: the clip's own retract (generated lift)
+  api1_target: grasp            # API-1 request point (grasp | hi); the table profile keeps the generated reach only while the hand is
+                                # in front of / above the table (keep-out), then an IK transit takes it to the reach end (below)
+  finger_len_m: 0.176           # fixed Dex3 fingers beyond the palm point (vertices: x to 0.217 m, palm point x 0.0415)
+  transit_margin_m: 0.03        # transit point: palm this far + finger_len*cos(pitch) in front of the table edge, reach-end height
+  transit_pitch_deg: 50.0       # fingers pitched up at the transit point (level fingers there put the palm 8 cm ahead of the pelvis:
+                                # IK residual 46-63 mm; pitched 45-60 deg: 0 mm in the IK probe), levelled while moving over the table
+  transit_pitches_deg: [-40.0, -60.0, 50.0, 25.0, 0.0]   # transit variants tried after rise_first (first with IK <= tol and no
+                                # keep-out frame wins; + = fingers up, - = down: tips below the palm stay behind the edge while rising)
+  profiles:                     # per execution profile overrides
+    # top_back (palm up, back of the hand onto the object's top) is implemented (grasp.style top_back) but NOT used: with the
+    # fingers forward the palm-up hand left the IK reach at the reach end / lift for 3 of 4 kinematic test layouts (13-40 mm).
+    ground:                     # 062: from the generated crouch the fingers-forward pose is out of reach for 2 of 3 bank clips
+      style: side_back_down     # (21 / 58 mm IK residual, measured); fingers DOWN, back of the hand beside the ball, vertical
+      palm_height: center       # stroke: reachable from all three crouches (0-3 mm); needs a stand narrower than the hand offset
+      pre_back_m: 0.0
+      stroke_up_m: 0.05
+      ik: {max_err_m: 0.015}     # deep crouches (pelvis 0.34 m) leave the arm 10-11 mm short 5-7 cm above the ball
+      pre_up_m: 0.0
+      pre_out_m: 0.0
+      api1_target: grasp        # the crouch clip is generated for the grasp point (10 cm higher is outside the crouch workspace)
+      after_dwell: clip_retract # after the dwell the clip's own stand-up (generated lift ~0.45 m) carries the ball up: a 15 cm IK lift
+                                # in the deep crouch missed by 25-44 mm in the IK check
+  ik:
+    w_finger: 0.6               # weight of "fingers along the approach" (wrist x)
+    w_palm: 0.4                 # weight of "palm normal = left of the approach" (wrist y: back of the hand toward the object)
+    iters: 200
+    restarts: 24                # random restarts when the warm start misses (rng 0)
+    max_err_m: 0.01             # position residual accepted for a waypoint
+    path_max_err_m: 0.03        # ... and for the frames between waypoints (descent / stroke / lift); the grasp pose is held to max_err_m
+                                # (runs t061_v4: 4 of 6 plans failed on 10 mm path residuals after the measured, yawed stances)
+    max_orient_err_rad: 0.6     # orientation residual accepted (larger -> plan error ik_orientation)
+    joint_margin_rad: 0.05
+    w_posture: 0.03             # posture term toward the generated clip's grasp posture (without it the IK chose a hyper-extended
+                                # elbow + 1.4 rad wrist pitch at the reach end; SONIC then missed by 13 cm, smoke run t061_L0_s1)
+
+reference:                      # executed block after the clip's reach (engineering, like the press stroke): IK per frame
+  min_ramp_frames: 20           # ground profile: the clip's reach is blended toward the reach-end pose over >= this many frames
+  transit_rot_frac: 0.4         # first transit leg: the hand rotation completes at this fraction of the rise (spread over the whole
+                                # rise it swung the fingertips 4-9 cm under the table edge in the kinematic check)
+  transit_max_err_m: 0.025      # a collision-free transit may miss its path by this much (it only has to clear the table) ...
+  transit_blend_s: 0.4          # ... the exact reach-end pose is then blended in over this time
+  retract_blend_s: 0.5          # clip_retract: the arm is blended back to the clip's contact pose over this time, then the clip resumes
+  transit_speed_mps: 0.25       # table profile: generated reach kept until the hand would enter the keep-out box (table footprint
+  keepout_margin_x_m: 0.02      # grown by margin_x, below top + margin_z), then IK transit: rise in front of the edge to the reach-end
+  cut_margin_x_m: 0.08          # the generated reach is cut while its hand is still this far behind the edge plane (more room to
+                                # pitch the fingers up during the rise; the transit itself is checked against the edge with no margin)
+  keepout_margin_z_m: 0.03      # height (orientation slerped to side_back), forward to the reach end (measured: the generated reach
+                                # rises ~45 deg with the fingers 17.5 cm ahead, which put them through the table top)
+  settle_s: 1.2                 # hold above the pre-grasp point (servo window)
+  descend_speed_mps: 0.10
+  stroke_speed_mps: 0.08        # peak ~1.6x this (cosine profile): below the 0.25 m/s attach speed limit
+  dwell_s: 0.5
+  lift_m: 0.15                  # straight IK lift (PickDetector needs >= 0.10 m for 1 s; generated side lifts are 4-8 cm)
+  lift_speed_mps: 0.08
+  end_hold_s: 2.5
+  window_open: contact          # grasp window opens at the stroke end (contact frame, the clip contract) and stays open (held)
+                                # until a place releases; stroke_start attached 3-5 cm early and carried the object along the stroke
+
+servo:                          # S2-light for picks: during the settle hold re-measure pelvis + arm, re-solve the block
+  enabled: true
+  wait_s: 0.4
+  period_s: 0.3
+  max_updates: 3
+  gain: 1.0
+  max_offset_m: 0.12
+  min_update_m: 0.004
+  max_ik_err_m: 0.03            # a servo re-solve may miss its shifted waypoints by this much (partial correction instead of none)
+  max_joint_jump_rad: 0.25      # ... and may not move any arm joint more than this at the swap (warm-started, no restarts): an IK
+                                # branch change swung the hand 25 cm in 0.1 s and knocked the mug off (t061_v6 L0 s0 / s2)
+  swap_lead_s: 0.3              # tracker lead-in of a servo hot-swap (the press warp uses 0.1 s; slower here: the arm is near objects)
+
+approach:                       # walk-bank approach (issue 140 machinery) to the table pick stance
+  enabled: true
+  standoff_x_m: 0.30            # aimed object x in robot_base after the walk (SONIC stops 4-9 cm short: aim 0.34 ended at 0.38-0.43 in
+                                # t061_v2/v4, beyond the arm; the transit point (palm 0.2 m in front of the edge) must stay ahead of the torso
+  reach_box_x: [0.28, 0.38]     # object x (robot_base) accepted without walking = the arm's band (0.43 let 0.40-0.42 stops through:
+                                # 11 of 11 plan failures in t061_v4 / t082_v1 came from such stops or |y| > 0.3)
+  reach_box_y: [-0.40, 0.40]
+  max_iterations: 4
+  min_walk_m: 0.08              # smaller residuals are left to the arm (max_short_m); smoke: 2-3 walks of 0.27-0.37 m stop 0.38-0.41 m
+  max_match_cost_m: 0.45
+  settle_s: 0.8
+
+place:
+  release_height_m: 0.55        # held object centre this far above the container rim at release: the right hand reaches the basket
+                                # side (robot_base x 0.05-0.15, y -0.25..-0.40) only at z >= 0.8 m (IK scan: 0 mm; z 0.6-0.7: 23-143 mm)
+  release_heights_m: [0.55, 0.45, 0.35]   # tried in order at the opening centre, half-way to the hand's side, at the near edge
+  opening_margin_m: 0.03        # release point at least ball radius + this inside the opening (BasketDetector needs it inside at release)
+  move_s: 2.5
+  pre_release_hold_s: 0.6
+  post_release_hold_s: 3.0      # BasketDetector window 2 s after release
+  w_finger: 0.15                # weak orientation terms (position dominates)
+  w_palm: 0.10
+
+execution:
+  object_settle_s: 0.6          # objects settle on their support after a layout is written
+  generation_hold_s: 1.0        # hold while API-1 answers (sim paused; bank 1-7 s wall)
+  max_segment_s: 40.0
+  hold_after_s: 0.0
+
+clearance:                      # kinematic pre-check of the planned reference (hand vertices vs table / object)
+  gate: false                   # true: refuse plans that penetrate the table by > table_tol_m (report only by default)
+  table_tol_m: 0.01
+  decimate: 25
+
+scenes:
+  table: {center_xy: [0.85, 0.0], top_size: [0.60, 1.00], top_thickness_m: 0.04, height_m: 0.86, leg_size_m: 0.05, color_name: brown}
+  strip_x: [0.045, 0.075]       # object centres this far behind the table's front edge: the side-grasp band. The fixed Dex3 fingers
+                                # stick 17.5 cm ahead of the palm point and the torso keeps the palm >= ~0.15 m ahead of the pelvis,
+                                # so the stroke must start with the fingertips over the table; deeper objects (065 region 0.08-0.40 m)
+                                # are outside this pick's workspace (kinematic check: hand through the table top / object)
+  min_gap_m: 0.05              # surface gap between objects
+  target_clear_m: 0.23          # neighbours of the pick target: centre distance >= this (hand plate + the 11 cm thumb sweep beside
+                                # the target must miss them)
+  yaw_range_rad: [-0.6, 0.6]
+  objects:                      # id -> primitive (sim SceneObjectSpec fields)
+    mug_red: {class_name: mug, color_name: red, shape: cylinder, size: [0.04, 0.10, 0.0], mass_kg: 0.25}
+    mug_green: {class_name: mug, color_name: green, shape: cylinder, size: [0.04, 0.10, 0.0], mass_kg: 0.25}
+    box_blue: {class_name: box, color_name: blue, shape: box, size: [0.06, 0.06, 0.10], mass_kg: 0.20}
+    ball_green: {class_name: ball, color_name: green, shape: sphere, size: [0.04, 0.0, 0.0], mass_kg: 0.10, linear_damping: 0.5, angular_damping: 2.0}
+    ball_red: {class_name: ball, color_name: red, shape: sphere, size: [0.04, 0.0, 0.0], mass_kg: 0.10, linear_damping: 0.5, angular_damping: 2.0, restitution: 0.2}
+  platform: {size: [0.06, 0.06, 0.26], color_name: gray}   # 062: narrow low stand under the ball (ground-level balls are out of the
+                                # workspace); narrower than the hand's lateral offset so the fingers pass beside it
+  basket: {center_xy: [0.36, -0.42], inner_size: [0.30, 0.30, 0.15], wall_thickness_m: 0.012, floor_thickness_m: 0.012, color_name: orange}
+
+tasks:                          # seeded runs (scripts/orchestrator/pick_run.py)
+  t061:                         # tabletop side pick: 3 layouts x 3 spawn seeds, target cycles mug / box / ball
+    scene: table
+    objects: [mug_red, box_blue, ball_green]
+    targets: [mug_red, box_blue, ball_green]
+    layouts: [0, 1, 2]
+    seeds: [0, 1, 2]
+    y_range: [-0.40, 0.40]       # distractors
+    target_y_abs: [0.06, 0.20]    # target |y| (robot_base at the spawn): even layouts right of the robot (right hand), odd left;
+                                  # walks add 5-15 cm of lateral offset (heading drift), |y| > 0.3 is out of the arm's reach
+    spawn_xy_yaw: [-0.5, 0.0, 0.0]
+  t062:                         # ground pick: ball on a 0.26 m stand at 3 positions x 2 seeds; + floor-level cells (gate only)
+    scene: ground
+    ball: ball_red
+    positions: [[0.62, -0.18], [0.70, -0.12], [0.78, -0.22]]
+    seeds: [0, 1]
+    floor_cells: [[0.62, -0.18], [0.70, -0.12], [0.78, -0.22]]
+    spawn_xy_yaw: [0.0, 0.0, 0.0]
+  t082:                         # NL "Pick up the green mug on the table" via API-3 (replay case attr_013), live perception
+    scene: table
+    objects: [mug_green, mug_red, box_blue]
+    target: mug_green
+    case_id: attr_013
+    instruction: "Pick up the green mug on the table"
+    layouts: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+    seeds: [0]
+    y_range: [-0.40, 0.40]
+    target_y_abs: [0.06, 0.20]
+    spawn_xy_yaw: [-0.5, 0.0, 0.0]
+    perception_backend: oracle  # configured backend (configs/perception.yaml backend: oracle), live RTX torso camera
+  t083:                         # ball-to-basket: plan-only fixture multi_001, then executed pick -> place (case multi_006)
+    scene: ball_basket
+    objects: [ball_red, mug_green]
+    target: ball_red
+    plan_only_case: multi_001
+    case_id: multi_006
+    instruction: "Pick up the red ball from the table and put it in the basket"
+    layouts: [0, 1, 2, 3, 4, 5]
+    seeds: [0]
+    y_range: [-0.25, 0.25]
+    ball_y_range: [-0.20, -0.06]
+    spawn_xy_yaw: [-0.5, 0.0, 0.0]
+
+experiment:                     # spawn perturbation per seed (button-experiment convention): seed 0 nominal
+  perturb_xy_m: 0.05
+  perturb_yaw_rad: 0.10
+  rng_offset: 1000
+  runs_dir: runs/orchestrator/pick

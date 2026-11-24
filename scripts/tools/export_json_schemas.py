@@ -1,0 +1,76 @@
+#!/usr/bin/env python
+"""Export JSON Schemas of the API models to schemas/json/*.json (contract artifacts, issue 007).
+
+Usage:  python scripts/tools/export_json_schemas.py            # (re)write
+        python scripts/tools/export_json_schemas.py --check    # exit 1 if checked-in files differ
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+from agentic_humanoids.schemas import (
+    ExecutionResult,
+    MotionRequest,
+    MotionResult,
+    SceneGraph,
+    SkillRequest,
+    TaskRequest,
+    TaskResult,
+)
+from agentic_humanoids.schemas.agent import (
+    AskClarificationCall,
+    ReportInfeasibleCall,
+    SelectSkillCall,
+)
+
+OUT = Path(__file__).resolve().parents[2] / "schemas" / "json"
+MODELS = [
+    MotionRequest,
+    MotionResult,
+    SkillRequest,
+    ExecutionResult,
+    TaskRequest,
+    TaskResult,
+    SceneGraph,
+    SelectSkillCall,
+    AskClarificationCall,
+    ReportInfeasibleCall,
+]
+
+
+def render() -> dict[str, str]:
+    """Return ``{filename: json_text}`` for every exported model.
+
+    Example:
+        >>> sorted(render())[0]
+        'AskClarificationCall.json'
+    """
+    return {
+        m.__name__ + ".json": json.dumps(m.model_json_schema(), indent=2, sort_keys=True) + "\n"
+        for m in MODELS
+    }
+
+
+def main() -> int:
+    """CLI entry."""
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--check", action="store_true")
+    a = ap.parse_args()
+    files = render()
+    if a.check:
+        bad = [n for n, t in files.items() if not (OUT / n).exists() or (OUT / n).read_text() != t]
+        print("OK" if not bad else f"DIFF: {bad}")
+        return 1 if bad else 0
+    OUT.mkdir(parents=True, exist_ok=True)
+    for n, t in files.items():
+        (OUT / n).write_text(t)
+    print(f"wrote {len(files)} schemas to {OUT}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

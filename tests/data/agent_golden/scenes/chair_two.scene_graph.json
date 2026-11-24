@@ -1,0 +1,47 @@
+{
+ "schema_version": "1",
+ "stamp_s": 0.0,
+ "frame": "robot_base",
+ "objects": [
+  {
+   "object_id": "chair_1",
+   "class": "chair",
+   "centroid": [
+    2.0,
+    0.6,
+    0.45
+   ],
+   "extents": [
+    0.5,
+    0.5,
+    0.9
+   ],
+   "distance_m": 2.136,
+   "bearing_deg": 16.7,
+   "reachable": true,
+   "visible_fraction": 1.0
+  },
+  {
+   "object_id": "chair_2",
+   "class": "chair",
+   "centroid": [
+    2.0,
+    -0.6,
+    0.45
+   ],
+   "extents": [
+    0.5,
+    0.5,
+    0.9
+   ],
+   "distance_m": 2.136,
+   "bearing_deg": -16.7,
+   "reachable": true,
+   "visible_fraction": 1.0
+  }
+ ],
+ "robot": {
+  "pelvis_height": 0.79,
+  "heading_rad": 0.0
+ }
+}

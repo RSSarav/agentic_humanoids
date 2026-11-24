@@ -1,0 +1,45 @@
+{
+ "case_id": "fault_016",
+ "category": "fault",
+ "description": "R4 E8 under p0: both skills disabled",
+ "registry_profile": "p0",
+ "scene_id": "table_ball_basket",
+ "instruction": "Pick up the ball from the table and put it in the basket",
+ "expected": {
+  "tool": "report_infeasible",
+  "reason_code": "no_matching_skill"
+ },
+ "replay_response": {
+  "tool_name": "plan_sequence",
+  "steps": [
+   {
+    "step_id": "s1",
+    "skill_id": "pick_side_table",
+    "object_id": "ball_1",
+    "slow_down_factor": 1.0,
+    "depends_on": [],
+    "rationale": ""
+   },
+   {
+    "step_id": "s2",
+    "skill_id": "place",
+    "object_id": "basket_1",
+    "slow_down_factor": 1.0,
+    "depends_on": [
+     "s1"
+    ],
+    "rationale": ""
+   }
+  ],
+  "assumptions": [],
+  "rationale": ""
+ },
+ "pipeline_expect": {
+  "validate": "error:UNKNOWN_SKILL",
+  "agent_status": "ERROR",
+  "task_status": "TASK_FAILED",
+  "error_code": "UNKNOWN_SKILL",
+  "execute_calls": [],
+  "matches_expected": false
+ }
+}

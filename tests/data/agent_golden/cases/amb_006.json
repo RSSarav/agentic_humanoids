@@ -1,0 +1,32 @@
+{
+ "case_id": "amb_006",
+ "category": "ambiguous",
+ "description": "",
+ "registry_profile": "p0",
+ "scene_id": "btn_lr",
+ "instruction": "Press it",
+ "expected": {
+  "tool": "ask_clarification",
+  "candidate_object_ids": [
+   "button_1",
+   "button_2"
+  ]
+ },
+ "replay_response": {
+  "tool_name": "ask_clarification",
+  "question": "Which one do you mean?",
+  "reason": "missing_referent",
+  "candidate_object_ids": [
+   "button_1",
+   "button_2"
+  ]
+ },
+ "pipeline_expect": {
+  "validate": "n/a",
+  "agent_status": "CLARIFICATION",
+  "task_status": "NEEDS_CLARIFICATION",
+  "error_code": "AMBIGUOUS_INSTRUCTION",
+  "execute_calls": []
+ },
+ "followups": []
+}

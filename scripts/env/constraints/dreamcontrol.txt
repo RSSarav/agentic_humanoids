@@ -1,0 +1,6 @@
+# Pins for the `dreamcontrol` environment (Isaac Sim 4.5 / Isaac Lab 2.1 fork).
+# Applied to every pip call via PIP_CONSTRAINT.
+numpy<2
+torch==2.5.1
+torchvision==0.20.1
+setuptools<70

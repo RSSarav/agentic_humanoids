@@ -1,0 +1,19 @@
+# Tabletop manipulation scene (issue 065). Env-local world frame: robot spawns at the origin facing +x, z-up, metres.
+# Loaded by agentic_humanoids.sim.scenes.tabletop.TabletopConfig.from_yaml(); build with build_tabletop(cfg, seed).
+table:
+  center_xy: [0.85, 0.0]     # table centre (object frame origin = centre of its bounding box)
+  top_size: [0.60, 1.00]     # top slab depth (x) and width (y)
+  top_thickness_m: 0.04
+  height_m: 0.86             # table-top height = DreamControl Pick OFFSET_Z
+  leg_size_m: 0.05
+  color_name: brown
+objects:                     # 1-4 graspable objects (+ optional distractors with graspable: false)
+  - {object_id: mug_red, class_name: mug, color_name: red, shape: cylinder, size: [0.04, 0.10, 0.0], mass_kg: 0.25, graspable: true}
+  - {object_id: box_blue, class_name: box, color_name: blue, shape: box, size: [0.06, 0.06, 0.10], mass_kg: 0.20, graspable: true}
+  - {object_id: ball_green, class_name: ball, color_name: green, shape: sphere, size: [0.04, 0.0, 0.0], mass_kg: 0.10, graspable: true, linear_damping: 0.5, angular_damping: 2.0}
+region:                      # sampling region of object centres, relative to the table centre (x toward the robot is negative)
+  lo: [-0.22, -0.40]
+  hi: [0.10, 0.40]
+min_gap_m: 0.03              # clearance between object footprints
+yaw_range_rad: [-0.6, 0.6]   # random yaw of boxes/cylinders
+spawn_clearance_m: 0.001     # objects spawn this far above the table top

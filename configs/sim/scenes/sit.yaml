@@ -1,0 +1,14 @@
+# Sit scene (issue 067.2). A static box chair whose seat top is `clearance_m` below the reference pelvis lowest point.
+# Env-local world frame, metres. Qualitative demo only (one shipped Sit trajectory).
+chair:
+  object_id: chair
+  seat_size: [0.42, 0.45, 0.04]    # depth (along the chair's facing direction), width, thickness
+  back_height_m: 0.45              # back rest above the seat top
+  back_thickness_m: 0.04
+  leg_size_m: 0.04
+  color_name: gray
+clearance_m: 0.015               # pelvis lowest point - seat top (acceptance: 0-3 cm)
+seat_back_offset_m: 0.05         # seat centre is this far behind the pelvis (along -heading)
+default_seat_top_z: 0.45         # used when no reference motion is given
+default_center_xy: [-0.30, 0.0]  # ... chair behind the robot, facing +x
+pelvis_body: pelvis

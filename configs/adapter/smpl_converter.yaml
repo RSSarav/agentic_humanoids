@@ -1,0 +1,16 @@
+# SMPL converter (issue 148, E6): DreamControl / HumanML3D human joints -> the SMPL inputs of SONIC's SMPL encoder (mode 2).
+# Read by agentic_humanoids.adapter.smpl_converter. Every number used by the converter lives here.
+config_version: 1
+# SONIC's own SMPL-X skeleton (rest joints J (55,3) + parents), the one its FK (compute_human_joints) uses to build the
+# encoder's smpl_joints. Small upstream file (4 kB) inside the pinned submodule; NOT the 32 GB SMPL archive.
+skeleton_file: submodules/GR00T-WholeBodyControl/gear_sonic/data/human/human_joints_info.pkl
+# HumanML3D (y-up, z-forward) -> robot world (z-up, x-forward); DreamControl's retarget rot_mat and ADR frames.
+hml_to_world: [[0, 0, 1], [1, 0, 0], [0, 1, 0]]
+# SONIC's encoder joint list: SMPL body joints 0-21 + the two thumb tips (SMPL-X indices 39, 54; compute_human_joints)
+thumb_joint_indices: [39, 54]
+# Kabsch weights for joints with several children (pelvis: hips + spine1; spine3: neck + collars). 1.0 = unit bone directions.
+kabsch_unit_vectors: true
+# SONIC's motion library uses this frame rate for SMPL data (target_fps); the tracker resamples the track to it.
+target_fps: 50.0
+# Validation tolerances (report only, never a silent fix): bone-direction residual above this is flagged in the fit report.
+warn_bone_dir_deg: 10.0

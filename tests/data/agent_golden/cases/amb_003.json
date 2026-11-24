@@ -1,0 +1,34 @@
+{
+ "case_id": "amb_003",
+ "category": "ambiguous",
+ "description": "",
+ "registry_profile": "all_skills",
+ "scene_id": "table_mugs",
+ "instruction": "Pick up the mug",
+ "expected": {
+  "tool": "ask_clarification",
+  "candidate_object_ids": [
+   "mug_red",
+   "mug_blue",
+   "mug_green"
+  ]
+ },
+ "replay_response": {
+  "tool_name": "ask_clarification",
+  "question": "Which one do you mean?",
+  "reason": "multiple_matches",
+  "candidate_object_ids": [
+   "mug_red",
+   "mug_blue",
+   "mug_green"
+  ]
+ },
+ "pipeline_expect": {
+  "validate": "n/a",
+  "agent_status": "CLARIFICATION",
+  "task_status": "NEEDS_CLARIFICATION",
+  "error_code": "AMBIGUOUS_INSTRUCTION",
+  "execute_calls": []
+ },
+ "followups": []
+}

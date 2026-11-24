@@ -1,0 +1,58 @@
+{
+ "error": {
+  "code": "UNKNOWN_SKILL",
+  "detail": {
+   "known": [
+    "press_button",
+    "press_button_stand"
+   ]
+  },
+  "message": "unknown skill 'fly'",
+  "retryable": false,
+  "stage": "request"
+ },
+ "result": {
+  "candidates": [],
+  "error": {
+   "code": "UNKNOWN_SKILL",
+   "detail": {
+    "known": [
+     "press_button",
+     "press_button_stand"
+    ]
+   },
+   "message": "unknown skill 'fly'",
+   "retryable": false,
+   "stage": "request"
+  },
+  "job_id": null,
+  "motion_b64": null,
+  "motion_path": null,
+  "provenance": {
+   "config_hash": null,
+   "extra": {},
+   "git_sha": null,
+   "model": null,
+   "model_shas": {},
+   "prompt": null,
+   "prompt_version": null,
+   "provider": null,
+   "seed": null,
+   "skill_id": null,
+   "submodule_shas": {}
+  },
+  "request_id": "golden-req-4",
+  "schema_version": "1",
+  "selected_index": null,
+  "state": "FAILED",
+  "timings": {
+   "adapt_s": null,
+   "execution_s": null,
+   "generation_s": null,
+   "llm_s": null,
+   "perception_s": null,
+   "queue_s": null,
+   "total_s": null
+  }
+ }
+}

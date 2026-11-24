@@ -1,0 +1,38 @@
+{
+ "case_id": "fault_009",
+ "category": "fault",
+ "description": "model guessed on an ambiguous instruction",
+ "registry_profile": "p0",
+ "scene_id": "btn_lr",
+ "instruction": "Press the button",
+ "expected": {
+  "tool": "ask_clarification",
+  "candidate_object_ids": [
+   "button_1",
+   "button_2"
+  ]
+ },
+ "replay_response": {
+  "tool_name": "plan_sequence",
+  "steps": [
+   {
+    "step_id": "s1",
+    "skill_id": "press_button",
+    "object_id": "button_1",
+    "slow_down_factor": 1.0,
+    "depends_on": [],
+    "rationale": ""
+   }
+  ],
+  "assumptions": [],
+  "rationale": ""
+ },
+ "pipeline_expect": {
+  "validate": "error:AMBIGUOUS_INSTRUCTION",
+  "agent_status": "CLARIFICATION",
+  "task_status": "NEEDS_CLARIFICATION",
+  "error_code": "AMBIGUOUS_INSTRUCTION",
+  "execute_calls": [],
+  "matches_expected": false
+ }
+}

@@ -1,0 +1,51 @@
+{
+ "case_id": "para_009",
+ "category": "paraphrase",
+ "description": "",
+ "registry_profile": "all_skills",
+ "scene_id": "kick_sit",
+ "instruction": "Give the ball a kick",
+ "expected": {
+  "tool": "plan_sequence",
+  "steps": [
+   {
+    "skill_id": "kick_ball",
+    "object_id": "ball_1"
+   }
+  ]
+ },
+ "replay_response": {
+  "tool_name": "plan_sequence",
+  "steps": [
+   {
+    "step_id": "s1",
+    "skill_id": "kick_ball",
+    "object_id": "ball_1",
+    "slow_down_factor": 1.0,
+    "depends_on": [],
+    "rationale": ""
+   }
+  ],
+  "assumptions": [],
+  "rationale": ""
+ },
+ "pipeline_expect": {
+  "validate": "ok",
+  "agent_status": "PLAN",
+  "task_status": "SUCCEEDED",
+  "error_code": null,
+  "execute_calls": [
+   "kick_ball"
+  ],
+  "grounded_targets": {
+   "ball_1": [
+    1.2,
+    0.0,
+    0.11
+   ]
+  }
+ },
+ "fake_executor": {
+  "allow_plan_only": true
+ }
+}

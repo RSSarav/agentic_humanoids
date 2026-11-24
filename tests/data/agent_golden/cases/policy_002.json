@@ -1,0 +1,45 @@
+{
+ "case_id": "policy_002",
+ "category": "policy",
+ "description": "pick_nearest with the model following the policy",
+ "registry_profile": "all_skills",
+ "scene_id": "table_mugs",
+ "instruction": "Pick up the mug",
+ "expected": {
+  "tool": "plan_sequence",
+  "steps": [
+   {
+    "skill_id": "pick_side_table",
+    "object_id": "mug_blue"
+   }
+  ]
+ },
+ "replay_response": {
+  "tool_name": "plan_sequence",
+  "steps": [
+   {
+    "step_id": "s1",
+    "skill_id": "pick_side_table",
+    "object_id": "mug_blue",
+    "slow_down_factor": 1.0,
+    "depends_on": [],
+    "rationale": ""
+   }
+  ],
+  "assumptions": [
+   "Three mugs match; chose the nearest (mug_blue)"
+  ],
+  "rationale": ""
+ },
+ "pipeline_expect": {
+  "validate": "ok",
+  "agent_status": "PLAN",
+  "task_status": "SUCCEEDED",
+  "error_code": null,
+  "execute_calls": [
+   "pick_side_table"
+  ],
+  "assumptions_min": 1
+ },
+ "ambiguity_policy": "pick_nearest"
+}

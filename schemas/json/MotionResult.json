@@ -1,0 +1,462 @@
+{
+  "$defs": {
+    "CandidateInfo": {
+      "additionalProperties": false,
+      "description": "One generated candidate motion and why it was kept/rejected.\n\nExample:\n    >>> CandidateInfo(index=2, valid=False, rejection_reasons=[\"wrist_limit\"]).score is None\n    True",
+      "properties": {
+        "ee_error_mm": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Ee Error Mm"
+        },
+        "index": {
+          "minimum": 0,
+          "title": "Index",
+          "type": "integer"
+        },
+        "metrics": {
+          "additionalProperties": true,
+          "title": "Metrics",
+          "type": "object"
+        },
+        "rejection_reasons": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Rejection Reasons",
+          "type": "array"
+        },
+        "score": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Score"
+        },
+        "valid": {
+          "default": true,
+          "title": "Valid",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "index"
+      ],
+      "title": "CandidateInfo",
+      "type": "object"
+    },
+    "ErrorCode": {
+      "description": "The 14 canonical error codes (never renumbered; adding one requires updating ADR-10).\n\nUses ``str, Enum`` (not ``StrEnum``) so it works in py3.10 and py3.11.\n\nExample:\n    >>> ErrorCode(\"TIMEOUT\") is ErrorCode.TIMEOUT\n    True\n    >>> len(list(ErrorCode))\n    14",
+      "enum": [
+        "INVALID_REQUEST",
+        "UNKNOWN_SKILL",
+        "TARGET_UNREACHABLE",
+        "GENERATION_FAILED",
+        "NO_FEASIBLE_CANDIDATE",
+        "TIMEOUT",
+        "SERVICE_UNAVAILABLE",
+        "TRACKING_FAULT",
+        "ROBOT_FELL",
+        "SIM_ERROR",
+        "PERCEPTION_FAILED",
+        "AGENT_INVALID_OUTPUT",
+        "AMBIGUOUS_INSTRUCTION",
+        "INTERNAL"
+      ],
+      "title": "ErrorCode",
+      "type": "string"
+    },
+    "ErrorInfo": {
+      "additionalProperties": false,
+      "description": "Structured, JSON-serializable error carried across module boundaries.\n\nFields: ``code`` (:class:`ErrorCode`), ``message`` (human readable), ``detail`` (free-form JSON-able dict),\n``retryable`` (whether an identical retry may succeed), ``stage`` (which pipeline stage; optional).\n\nExample:\n    >>> info = ErrorInfo(code=ErrorCode.TIMEOUT, message=\"no reply in 60 s\")\n    >>> info.retryable        # default taken from RETRYABLE_DEFAULTS\n    True\n    >>> ErrorInfo.model_validate_json(info.model_dump_json()) == info\n    True",
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/ErrorCode"
+        },
+        "detail": {
+          "additionalProperties": true,
+          "title": "Detail",
+          "type": "object"
+        },
+        "message": {
+          "title": "Message",
+          "type": "string"
+        },
+        "retryable": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Retryable"
+        },
+        "stage": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Stage"
+        }
+      },
+      "required": [
+        "code",
+        "message"
+      ],
+      "title": "ErrorInfo",
+      "type": "object"
+    },
+    "JobState": {
+      "description": "Generation-job states (API-1 HTTP service); serialized upper-case.\n\nExample:\n    >>> JobState(\"TIMED_OUT\").value\n    'TIMED_OUT'",
+      "enum": [
+        "QUEUED",
+        "RUNNING",
+        "SUCCEEDED",
+        "FAILED",
+        "CANCELLED",
+        "TIMED_OUT"
+      ],
+      "title": "JobState",
+      "type": "string"
+    },
+    "Provenance": {
+      "additionalProperties": false,
+      "description": "Where a result came from (for reproducibility).\n\nExample:\n    >>> Provenance(skill_id=\"press_button\", seed=3).seed\n    3",
+      "properties": {
+        "config_hash": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Config Hash"
+        },
+        "extra": {
+          "additionalProperties": true,
+          "title": "Extra",
+          "type": "object"
+        },
+        "git_sha": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Git Sha"
+        },
+        "model": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Model"
+        },
+        "model_shas": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "title": "Model Shas",
+          "type": "object"
+        },
+        "prompt": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Prompt"
+        },
+        "prompt_version": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Prompt Version"
+        },
+        "provider": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Provider"
+        },
+        "seed": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Seed"
+        },
+        "skill_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Skill Id"
+        },
+        "submodule_shas": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "title": "Submodule Shas",
+          "type": "object"
+        }
+      },
+      "title": "Provenance",
+      "type": "object"
+    },
+    "Timings": {
+      "additionalProperties": false,
+      "description": "Per-stage wall times in seconds (all optional).\n\nExample:\n    >>> Timings(generation_s=61.2, total_s=70.0).execution_s is None\n    True",
+      "properties": {
+        "adapt_s": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Adapt S"
+        },
+        "execution_s": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Execution S"
+        },
+        "generation_s": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Generation S"
+        },
+        "llm_s": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Llm S"
+        },
+        "perception_s": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Perception S"
+        },
+        "queue_s": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Queue S"
+        },
+        "total_s": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Total S"
+        }
+      },
+      "title": "Timings",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "API-1 result. The motion is referenced by ``motion_path`` (a CanonicalMotion ``.npz``) or inlined\nas base64 (``motion_b64``, capped at :data:`MAX_INLINE_MOTION_B64_CHARS`).\n\nExample:\n    >>> r = MotionResult(request_id=\"r1\", state=\"SUCCEEDED\", motion_path=\"runs/x/motion.npz\")\n    >>> r.state is JobState.SUCCEEDED\n    True",
+  "properties": {
+    "candidates": {
+      "items": {
+        "$ref": "#/$defs/CandidateInfo"
+      },
+      "title": "Candidates",
+      "type": "array"
+    },
+    "error": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ErrorInfo"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "job_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Job Id"
+    },
+    "motion_b64": {
+      "anyOf": [
+        {
+          "maxLength": 4194304,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Motion B64"
+    },
+    "motion_path": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Motion Path"
+    },
+    "provenance": {
+      "$ref": "#/$defs/Provenance"
+    },
+    "request_id": {
+      "title": "Request Id",
+      "type": "string"
+    },
+    "schema_version": {
+      "const": "1",
+      "default": "1",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "selected_index": {
+      "anyOf": [
+        {
+          "minimum": 0,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Selected Index"
+    },
+    "state": {
+      "$ref": "#/$defs/JobState"
+    },
+    "timings": {
+      "$ref": "#/$defs/Timings"
+    }
+  },
+  "required": [
+    "request_id",
+    "state"
+  ],
+  "title": "MotionResult",
+  "type": "object"
+}

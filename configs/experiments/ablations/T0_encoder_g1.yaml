@@ -1,0 +1,12 @@
+# Arm config (issue 097). Validated by agentic_humanoids.eval.arms.ArmConfig. No grid or seeds here (those are in protocol_v1.yaml).
+config_version: 1
+arm_id: T0
+condition: null
+hypothesis: H6
+kind: track
+description: "SONIC mode 0 (g1 joint-angle encoder) tracking the retargeted reference of a DreamControl sample (E6 baseline)."
+encoder: g1
+reference_set: dc27_zero_pad
+motion_glob: "runs/E6_inputs/g1/{sample_id}.npz"
+requires: ["054"]
+requires_features: [sonic_tracker]

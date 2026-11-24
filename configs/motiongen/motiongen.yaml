@@ -1,0 +1,113 @@
+# motiongen module configuration (every tunable number lives here, not in code).
+# Paths are relative to the repository root unless absolute.
+paths:
+  trajgen_root: submodules/DreamControl/TrajGen          # read-only upstream copy (never edited)
+  training_root: submodules/DreamControl/Training
+  g1_urdf: submodules/DreamControl/Training/HumanoidVerse/humanoidverse/data/robots/g1/g1_27dof.urdf
+  checkpoint: assets/dreamcontrol/omnicontrol_ckpt/model_humanml3d.pt
+  run_dir: runs/motiongen
+
+sampler:
+  n_frames: 196              # upstream hard-codes 196 frames at 20 Hz (sample/generate.py:33)
+  fps: 20
+  dataset: humanml
+  cfg_scale: 2.5             # classifier-free guidance (--guidance_param default)
+  max_batch: 32              # per-chunk batch cap (VRAM guard); also the max num_candidates
+  vram_mb_per_sample: 600    # rough estimate used only to pick a chunk size
+  default_num_candidates: 8
+  guide_steps: {steps: 10, final_steps: 500, final_t_below: 10}   # gaussian_diffusion.py:466-470
+
+hint_frame:
+  # human_from_robot map: hint_hml = map(robot_base target); identity by default (031.1)
+  profile: identity            # identity | shipped_affine_v0 | file
+  scale_xy: 1.0
+  scale_z: 1.0
+  offset_xyz: [0.0, 0.0, 0.0]  # robot-frame offset added before the axis permutation
+  calibration_file: null       # 031.2 plugs in here
+  # Per-skill overrides (any key above). Constant offsets, robot_base axes, hint = target + offset_xyz:
+  #  * press_button (walk-up): R2 recommendation 1 (n=96 regenerated clips, offset-only fit as good as an affine in LOO):
+  #    hand = hint + (+0.08, +0.013, -0.207) in the clip start-pelvis frame, +0.035 sole fix -> hint = target + below.
+  #  * press_button_stand: provisional calibration file (scripts/motiongen/calibrate_hint.py, run runs/motiongen/calib_stand_v1:
+  #    8 hint points x K=8 with ddim100 + guidance_scale 0.5): hand = A hint + b with unit forward/lateral slope and height
+  #    slope 0.37 (a constant offset is NOT adequate here: leave-one-out 19.4 cm vs 9.7 cm). 031.2 owns the real study;
+  #    the arm IK post-pass (130) removes the residual.
+  per_skill:
+    press_button:
+      offset_xyz: [-0.08, -0.013, 0.172]
+    press_button_stand:
+      profile: file
+      calibration_file: configs/motiongen/calib_press_button_stand.yaml
+  # Affine map robot_hand = A * hint_world + b fitted on the 96 shipped Button_Press_sim2 samples
+  # (hint in robot-world axes -> retargeted right_rubber_hand position). Used only when
+  # profile == shipped_affine_v0; its inverse converts a desired hand position into a hint.
+  shipped_affine_v0:
+    A: [[1.022, -0.015, -0.305], [0.058, 0.984, 0.281], [-0.061, -0.017, 0.655]]
+    b: [0.330, -0.377, 0.284]
+
+retarget:
+  rot_mat: [[0, 0, 1], [1, 0, 0], [0, 1, 0]]       # robot world = rot_mat . hml3d (retarget.py:62)
+  foot_thres: 0.002
+  jax_cache_dir: runs/motiongen/jax_cache         # persistent XLA compilation cache (null to disable)
+  right_hand_index: 21                              # SMPL right wrist
+  right_hand_joint_index: 38                        # right_rubber_hand in the pytorch_kinematics chain
+  ground_offset_m: 0.035                            # add to DC root/hand z so foot soles sit at z=0 (ADR-05 / protocol)
+  weights_approach: {local_alignment: 2.0, global_alignment: 1.0, floor_contact: 1.0,
+                     root_smoothness: 2.0, foot_skating: 2.0, world_collision: 1.0}
+  weights_stand:    {local_alignment: 2.0, global_alignment: 1.0, floor_contact: 1.0,
+                     root_smoothness: 1.0, foot_skating: 1.0, world_collision: 1.0}
+  freeze_for: {approach: 10, stand: 20}
+  max_heading_deg_approach: 60.0       # upstream: acos(x_axis.x) > pi/3 -> reject
+  forward_margin_m_approach: 0.05      # upstream: max_pos_x + 0.05 > grab_x -> reject ("moves after press")
+
+filters:
+  max_hand_error_m: 0.15      # spec: reject when the hand ends > 0.15 m from the (mapped) target
+  max_press_frame_approach: 130   # refine_motions.py:`button_press_t > 130` (post-prepend index)
+
+refine:
+  pause_amt: 10
+  interp_amt: 10
+  back_to_base_time: 30
+  press_hold: 10
+  init_joint_angles: [-0.2, 0., 0., 0.42, -0.23, 0., -0.2, 0., 0., 0.42, -0.23, 0., 0.,
+                      0.35, 0.16, 0., 0.87, 0., 0., 0., 0.35, -0.16, 0., 0.87, 0., 0., 0.]
+  stand:
+    start_from: 10
+    grab_idx: 19
+    max_iters: 2000             # upstream 10000; capped for latency (batched K=8 refine ~25-60 s instead of 70-100 s on this host);
+                               # the arm IK post-pass fixes the contact point, so a less straightened wrist path is accepted
+    cost_stop: 0.016
+    lr: 0.001
+    omp_threads: 8
+    batched: true              # one batched Adam loop for all K candidates (refine_stand_batch); false = upstream-style loop
+
+generation:                   # 047.1 generate_motion(): the library API-1 wraps
+  mode: live                  # live | cache_first | bank_only (135); a request's options.mode overrides
+  default_seed: 0             # used when MotionRequest.seed is None
+  deterministic:              # 047.1 byte-identical repeats (motiongen/determinism.py, applied by load_models before CUDA/XLA start)
+    xla: false                # XLA deterministic ops: the ONLY switch needed (probe runs/motiongen/determinism/{off,xla}.json:
+                              # retarget differs ~1e-4 rad without it, full request 0.037 rad); costs ~4.6x retarget time
+                              # (K=8 ~+40 s) and +2 min first compile, so off by default (same choice as API-1's server flag);
+                              # turn on for benchmark / regression runs (bench_generation.py --deterministic, the GPU test)
+    torch: false              # torch deterministic algorithms: not needed (sampler and batched refine repeat bit-exactly)
+  out_dir: runs/motiongen/requests   # <out_dir>/<request_id>/{motion.npz,result.json}
+  save_candidates: false      # also write every candidate's npz (cand_<i>.npz)
+  ik_postpass: {stand: true, approach: true}   # 130 target-correcting arm IK after import
+  gate_on_ik_failure: true    # a candidate whose IK correction fails (too large / unreachable / residual) is gated
+  ik_soft_reasons: [hand_error_exceeds_max]   # pipeline reasons that do NOT gate when the IK post-pass runs (the IK radius decides)
+  check_reachability: true    # 037 gate before sampling (TARGET_UNREACHABLE in milliseconds)
+  blas_threads: 1             # OpenBLAS pool during import/IK/validate/rank (64 threads -> ~6 s per small IK solve on a loaded host)
+  approach_walk_m: [1.0, 1.7] # walk-up: stances tried by the reachability gate (target - d*x); DC walks 1.31 +/- 0.18 m (R2)
+  approach_walk_steps: 8
+  sampling_file: configs/motiongen/sampling.yaml   # 033.2 recommendation ('recommended:' block), merged first
+  default_sampling: {}        # then these,
+  skill_sampling:             # then per skill, then the request's options.sampling
+    press_button_stand: {guidance_scale: 0.5}   # upstream 20/196 = 0.10 (pelvis hinted every frame); 0.5 raises the hand
+                                                # ~5 cm at high hints (probe runs/motiongen/calib_probe_g*, see motiongen.md)
+cache:                        # 135 (a): exact-match cache, content-addressed
+  dir: runs/motiongen/cache
+bank:                         # 135 (b): precomputed motion bank + arm IK to the exact target
+  dir: runs/motiongen/bank
+  version: v1
+  max_distance_m: 0.15        # nearest bank entry must be within this (the IK correction radius ik.max_correction_m is
+                              # 0.30 m, configs/motiongen/ik.yaml; 0.15 m keeps bank IK corrections small)
+  max_contact_error_m: 0.02   # bank result is gated (NO_FEASIBLE_CANDIDATE) above this post-IK contact error (135 bound)

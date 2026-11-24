@@ -1,0 +1,25 @@
+{
+ "case_id": "infeas_005",
+ "category": "infeasible",
+ "description": "kick_ball is not agent-enabled in p0",
+ "registry_profile": "p0",
+ "scene_id": "btn_far",
+ "instruction": "Kick the ball",
+ "expected": {
+  "tool": "report_infeasible",
+  "reason_code": "no_matching_skill"
+ },
+ "replay_response": {
+  "tool_name": "report_infeasible",
+  "reason": "No catalogue skill/object satisfies: Kick the ball",
+  "reason_code": "no_matching_skill",
+  "nearest_skill_id": null
+ },
+ "pipeline_expect": {
+  "validate": "n/a",
+  "agent_status": "INFEASIBLE",
+  "task_status": "TASK_FAILED",
+  "error_code": "UNKNOWN_SKILL",
+  "execute_calls": []
+ }
+}

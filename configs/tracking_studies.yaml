@@ -1,0 +1,48 @@
+# Tracking-level studies E6 (issue 148: SONIC SMPL encoder vs g1 encoder) and R153 (issue 153: 27+zeros vs native
+# free-waist 29-DOF retarget). Read by scripts/tracking/build_study_inputs.py (trajgen env) and
+# scripts/tracking/run_retarget_studies.py (sonic env). Pre-registered design: configs/experiments/{E6,R153}.yaml.
+config_version: 1
+out_dir: runs/retarget_studies           # inputs/<sample>/..., runs/<dr>/<arm>/<sample>[__<noise>].json, summary.json
+# Samples: the 14 DreamControl clips the tracker gates on (dc14 stage) + the 19 generated G2A references.
+samples:
+  dc14:
+    folder: submodules/DreamControl/TrajGen/sample     # <Task>_sim/results.npy (human) + <Task>_sim2/<i>_n.pkl (pipeline ref)
+    clips: [[Pick, 10], [Pick, 13], [Pick, 14], [Pick, 17], [Button_Press, 0], [Button_Press, 10], [Button_Press, 11],
+            [Button_Press, 12], [Kick, 0], [Kick, 11], [Kick, 13], [Kick, 14], [Sit, 0], [Ground_Pick, 0]]
+  g2a:
+    reachable_set: runs/ik/reachable_set.json           # the 19 reachable benchmark cells (037)
+    gen_dir: runs/ik/gen                                 # stored candidates (cand_<k>.npz) + done.json (seed, K, respacing)
+    ref_dir: runs/ik/g2a_generated/motions/r30           # selected references after the 130 arm IK (+ refs/ pre-IK)
+    radius_m: 0.30                                       # ik.max_correction_m used for G2A
+    variant: stand
+    reproduce_tol_rad: 1.0e-3                            # regenerated candidate == stored candidate if max |dq| below this
+# Eval-runner inputs (configs/experiments/ablations/{T0,T2,R27,R29}.yaml motion_glob): sample ids s000.. in the order
+# dc14 then g2a; written by the builder so `python -m agentic_humanoids.eval.sweep` finds them.
+eval_inputs:
+  E6_g1: runs/E6_inputs/g1
+  E6_smpl: runs/E6_inputs/smpl
+  R153_dc27: runs/R153_inputs/dc27
+  R153_native29: runs/R153_inputs/native29
+# Run design (protocol_v1.yaml): one sim seed per sample (sim_offset 1000 + sample_seed 0), identical in every arm (paired);
+# DR on (headline) and off; R153 joint-noise levels as in R153.yaml (full profile); E6 noise none.
+sim_seed: 1000
+dr: ["on", "off"]
+max_s: 30.0                      # simulated-time budget per run (run_until_ref_done; same as sweep.yaml track_motion.max_s)
+noise_levels: [none, unused6_0.01, unused6_0.03, unused6_0.10, waist_0.01, waist_0.03, waist_0.10]
+noise_samples: 20                # joint-noise levels run on the first N usable samples (R153.yaml full: 20 paired motions);
+                                 #   noise "none" runs on every usable sample
+joint_groups:                    # same definition as sweep.yaml backends.track_motion.joint_groups (MuJoCo order)
+  unused6: [19, 20, 21, 26, 27, 28]
+  waist: [13, 14]
+arms:                            # arm -> (encoder, reference set); T0 and R27 are the same run (g1 encoder, pipeline ref)
+  T0: {encoder: g1, reference: r27}
+  T2: {encoder: smpl, reference: r27}      # SMPL encoder fed the human joints; library robot reference = R27 (init/terminations/wrists, scoring)
+  R27: {encoder: g1, reference: r27}
+  R29: {encoder: g1, reference: r29}
+  # diagnostic (not pre-registered): T2 with SONIC's eval terminations off. SONIC terminates when a body's height differs
+  # from the ROBOT reference by > 0.25 m; for T2 the human arms legitimately differ from R27 (refine arm return, stand
+  # left arm at default), so terminations there are not falls. Our reference-aware fall guard still catches real falls.
+  T2nt: {encoder: smpl, reference: r27, tracker_overrides: {sonic_terminations: false}}
+keep_telemetry: none_only        # telemetry .npz kept for noise=none runs only (metrics JSON for every run)
+bootstrap_resamples: 10000       # protocol statistics
+bootstrap_seed: 20261123

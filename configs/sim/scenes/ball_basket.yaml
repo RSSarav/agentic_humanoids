@@ -1,0 +1,28 @@
+# Ball-and-basket scene (issue 066), ball-on-a-table first (user decision). Env-local world frame, metres.
+# Loaded by agentic_humanoids.sim.scenes.ball_basket.BallBasketConfig.from_yaml(); build with build_ball_basket(cfg, seed).
+table:
+  center_xy: [0.80, 0.30]
+  top_size: [0.50, 0.70]
+  top_thickness_m: 0.04
+  height_m: 0.75
+  leg_size_m: 0.05
+  color_name: brown
+balls:
+  count: 3
+  radius_m: 0.04             # >= 4 cm so the attachment grasp at the palm point is plausible
+  mass_kg: 0.10
+  colors: [red, green, blue]
+  linear_damping: 0.5
+  angular_damping: 2.0       # stops rolling
+  restitution: 0.2
+region:                      # ball centres on the table, relative to the table centre
+  lo: [-0.15, -0.25]
+  hi: [0.15, 0.25]
+min_gap_m: 0.03
+basket:
+  center_xy: [0.75, -0.45]   # on the floor, to the robot's right
+  inner_size: [0.30, 0.30, 0.15]   # inner x, y, wall height above the floor top
+  wall_thickness_m: 0.012
+  floor_thickness_m: 0.012
+  color_name: orange
+spawn_clearance_m: 0.001

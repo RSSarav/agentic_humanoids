@@ -1,0 +1,48 @@
+{
+ "case_id": "attr_012",
+ "category": "attribute",
+ "description": "",
+ "registry_profile": "p0",
+ "scene_id": "btn_red_blue",
+ "instruction": "Press the red button slowly",
+ "expected": {
+  "tool": "plan_sequence",
+  "steps": [
+   {
+    "skill_id": "press_button",
+    "object_id": "button_red"
+   }
+  ]
+ },
+ "replay_response": {
+  "tool_name": "plan_sequence",
+  "steps": [
+   {
+    "step_id": "s1",
+    "skill_id": "press_button",
+    "object_id": "button_red",
+    "slow_down_factor": 2.0,
+    "depends_on": [],
+    "rationale": ""
+   }
+  ],
+  "assumptions": [],
+  "rationale": ""
+ },
+ "pipeline_expect": {
+  "validate": "ok",
+  "agent_status": "PLAN",
+  "task_status": "SUCCEEDED",
+  "error_code": null,
+  "execute_calls": [
+   "press_button"
+  ],
+  "grounded_targets": {
+   "button_red": [
+    1.6,
+    -0.3,
+    1.2
+   ]
+  }
+ }
+}

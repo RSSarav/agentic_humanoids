@@ -1,0 +1,20 @@
+# Arm config (issue 097). Validated by agentic_humanoids.eval.arms.ArmConfig. No grid or seeds here (those are in protocol_v1.yaml).
+# Added by protocol amendment 1 (user decision: C3+S2 is the API-2 / API-3 default closed-loop condition, so E1 reports it).
+config_version: 1
+arm_id: BS
+condition: C3+S2
+hypothesis: H1
+kind: skill
+description: "Arm B plus the online arm servo (S2): re-grounding on the simulator pelvis + IK + servo re-solving the press block from the measured joints. API-2/API-3 default (user decision); reported next to B, never replacing B in the pre-registered H1 comparison."
+skill_id: press_button_stand
+variant: stand
+execution_mode: closed_loop
+pose_source: gt
+ik_postpass: "on"
+target_source: gt
+selector: s1
+num_candidates: 8
+motion_source: fresh          # newly generated DreamControl motion (amendment 3: API-1 live, never the bank)
+candidate_set: precomputed    # the stored API-1 K = 8 set of (cell, seed, skill), shared by every arm (eval.candidate_cache)
+requires: ["060.2", "139", "130"]
+requires_features: [execute_skill, regrounding]

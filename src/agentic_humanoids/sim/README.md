@@ -1,0 +1,155 @@
+# sim: task scenes, attachment grasp, success detectors, ground truth, SONIC scene runner
+
+Issues: 055 (scene injection), 064 (button wall) + button tiers, 085 (button detector), 060.1 (first open-loop sim),
+141 (attachment grasp), 065 (tabletop), 066 (ball-and-basket, ball on a table first), 067.1 (kick), 067.2 (sit),
+086 (pick detector), 087 (basket detector); ground truth for perception's `gt`/`oracle` backends (ADR-14, 154).
+Env: **sonic** (`.envs/sonic`, Isaac Lab 2.3.2) for everything that touches Isaac (`scene_builder`, `scene_handle`,
+`grasp_isaac`, `sonic_runner`, `scene_runner`) and for `kinematics.py` (MuJoCo FK); `motion_prep.py` runs in
+**trajgen**; everything else is pure numpy/pydantic and runs anywhere. Nothing under `submodules/` is edited.
+Paths: the repo root is `$AH_ROOT` or derived from `__file__` (`paths.py`); no host-specific paths.
+
+## How it works
+1. **Scenes are specs.** `scenes/` builds a `SceneSpec` (objects with id, class, colour, primitive shape or compound
+   parts, pose, physics, `instance_id`) from `configs/sim/scenes/<name>.yaml` + a seed. Tabletop/ball-basket sample object
+   xy with seeded non-overlap rejection; kick/sit place the ball/chair from forward kinematics of a reference motion.
+2. **Injection.** `scene_builder.install_scene_patch(button_cfg | None, props)` wraps SONIC's `MySceneCfg.__init__` after
+   the app starts and appends `scene["button_scene"]` (wall + spring cap articulation) and/or `scene["prop_<name>"]` rigid
+   props. The same prop set exists in every env; `scene_handle.PropSceneHandle.apply_layouts(specs)` writes each env's own
+   layout before the first policy step.
+3. **Runs.** `sonic_runner` executes SONIC's own `eval_agent_trl.py` unmodified (robot tracks a motion PKL) with our
+   hooks: mode `clips` (open-loop button presses), `probe` (button verification, per-env spring), `scene` (`scene_runner`:
+   task scenes + scripted kinematic probe + attachment grasp + telemetry + ground truth).
+4. **Attachment grasp** (ADR-08; Dex3 fingers are fixed joints): `grasp.AttachGrasp` attaches the object nearest the palm
+   point when the grasp window is open, the palm is within 4 cm of its surface and the relative speed is < 0.25 m/s, and
+   detaches when the window closes. `grasp_isaac.IsaacAttachDriver` turns gravity off for the attached object, writes its
+   pose (`palm @ rel`) every control step and (robot hands) applies its weight to the hand body. Events carry
+   `grasp_mode="attach"`; every result using it must say "attachment grasp".
+5. **Detectors** (pure, `update`/`result`, thresholds echoed): button (`detector.py`), pick / basket / kick / seated
+   (`detectors/`). **Button = contact rule (085 amended, default `detector.require_contact: true`):** pressed iff the cap
+   travel is >= the threshold for >= 3 consecutive 50 Hz steps AND on those steps a hand body pushes the cap with
+   >= `contact_force_min_n` (0.5 N) AND no non-hand body pushes it with >= `non_hand_force_max_n` (0.5 N). The contact
+   comes from a PhysX contact sensor on the cap link (`cap_contact.py`, `scene["button_cap_contact"]`): net force from any
+   body + a force matrix filtered to `left/right_wrist_yaw_link` (each carries its merged Dex3 palm + fingers); every
+   contact point is attributed to the Dex3 link whose collision hull (`dex3_hulls.py`, 64-vertex hulls like PhysX) is
+   nearest, which gives `activating_link` (e.g. `right_hand_index_1_link`). The detector reads the live
+   `ButtonSceneHandle`'s sensor itself when the caller passes no `SimState.contact` (that is how the orchestrator runtime
+   gets it). The legacy proximity rule (nearest body is a hand within 15 cm) is kept (`require_contact: false`) and its
+   verdict is always reported (`success_legacy`). Without any contact data (kinematic fakes, CPU replays) the result
+   falls back to the legacy verdict, flagged `rule: proximity_fallback_no_contact_data` (`missing_contact: fail` turns
+   that off); a live scene without the sensor never falls back. Recorded runs without sensor data are checked
+   geometrically by `contact_offline.verify_press_offline` (Dex3 hulls at the recorded wrist pose must reach the moved
+   cap face inside the footprint for 3 consecutive steps; non-hand bodies via MuJoCo FK). `scene_analysis.py` replays them over recorded telemetry. The kick is measured in the horizontal
+   plane along the horizontal part of the scene's kick direction (a nudged floating ball that falls is not a kick); the
+   seated test checks the pelvis against the seat rectangle in the seat's own frame and a height limit derived from the
+   reference Sit motion (reference pelvis origin above the seat + 3 cm).
+6. **Ground truth** (`ground_truth.py`): `SceneGroundTruth` (`sim_gt/1` JSON) = per object id, class, colour,
+   `instance_id` (scene-spec index 1..N, not an Isaac segmentation id), rigid-body prim paths (props
+   `/World/envs/env_<e>/Prop_<name>`, button `/World/envs/env_<e>/ButtonScene/button_cap`), pose / centroid / AABB in world
+   (env-local) and `robot_base`, plus pelvis pose and extras; `.to_scene_graph()` = the exact `SceneGraph` a perfect
+   perception backend returns; `.object_for_prim(path)` labels a segmentation prim path (prefix match).
+
+## Public interface (sample I/O in each docstring)
+| call | what |
+|---|---|
+| `build_scene(name, seed, **kw) -> SceneSpec` | `tabletop`, `ball_basket`, `kick` (`center`, `direction`), `sit` (`placement`) |
+| `kick_placement_from_motion(load_canonical_npz(p))`, `sit_placement_from_motion(...)` | ball / chair from reference FK |
+| `compute_ground_truth(spec, poses_w, pelvis_w) -> SceneGroundTruth`; `.to_scene_graph()`, `.save_json()`, `.instance_map()`, `.object_for_prim(path)` | GT (pure) |
+| `PropSceneHandle(scene, props, robot).ground_truth(env, spec)` | live GT inside Isaac |
+| `button_scene_spec(face_center, yaw, r, protrusion)` | button as a GT object (normal toward the robot, cap-link prim path) |
+| `tier_config("main"\|"stress", **overrides)`, `sweep_cells(tier)`, `press_command()` | button tiers + sweep grid |
+| `ButtonSceneHandle(scene).set_spring(env_ids, k, c)`; `.button_contact_force()` (estimate k*x + c*v), `.button_joint_force_physx()` (PhysX) | per-env spring at run time, cap force |
+| `AttachGrasp(cfg, objects).update(step, active, palm_pose, palm_vel, obj_poses, obj_vels) -> [GraspEvent]` | grasp state machine |
+| `PickDetector`, `BasketDetector`, `KickDetector(direction)`, `SeatedDetector(seat_box)` / `SeatedDetector.from_spec(spec)`, `ButtonDetector` | detectors |
+| `ButtonDetector(cfg, env_id=0).update(SimState(..., contact=CapContact or None))`; `.result()` adds `rule, contact_data, success_contact, success_legacy, activating_link, peak_hand_force_n, peak_total_force_n, peak_non_hand_push_n, hand_contact_steps, uncontacted_travel_steps`; `.contact_trace()` | contact-verified button rule |
+| `ButtonSceneHandle(scene).cap_contact(env_id) -> CapContact`, `.cap_contact_arrays(env_ids)`, `.has_contact_sensor` | live cap contact (PhysX) |
+| `CapContact(hand_push_n, total_push_n, total_force_n, non_hand_push_n, non_hand_force_n, hand_body_push_n, link_force_n)`, `contact_from_forces`, `attribute_links`, `contact_arrays` | contact record (pure) |
+| `verify_press_offline(tel, cfg, radius_m, check_non_hand=True) -> {contact_verified_offline, activating_link, depth_mm, travel_mm, gap_mm, max_gap_mm, reason, ...}` | geometric verifier for recorded runs |
+| `load_link_hulls()`, `nearest_link(pts_wrist, side)`, `HAND_LINKS` | Dex3 per-link hulls (wrist frame) |
+| `analyze_env(dir)`, `analyze_probe_env(dir, thr, settle)`, `analyze_run(tel, target)` | offline analysis |
+| `SmokeConfig.from_yaml()` (`.scripted`, `.acceptance`) | smoke-run probe/proxy numbers and verdict thresholds |
+
+```python
+>>> from agentic_humanoids.sim.scenes import build_scene
+>>> from agentic_humanoids.sim.ground_truth import compute_ground_truth
+>>> from agentic_humanoids.frames import Pose
+>>> s = build_scene("tabletop", seed=0)
+>>> gt = compute_ground_truth(s, {}, Pose([0, 0, 0.79]))
+>>> gt.get("box_blue").instance_id, [round(v, 3) for v in gt.get("box_blue").centroid_rb]
+(3, [0.682, -0.346, 0.911])
+>>> gt.to_scene_graph(exclude_classes=("table",)).ids()
+['mug_red', 'box_blue', 'ball_green']
+```
+
+## Scene YAML (`configs/sim/scenes/tabletop.yaml`, excerpt)
+```yaml
+table: {center_xy: [0.85, 0.0], top_size: [0.60, 1.00], height_m: 0.86}
+objects:
+  - {object_id: box_blue, class_name: box, color_name: blue, shape: box, size: [0.06, 0.06, 0.10], mass_kg: 0.20, graspable: true}
+region: {lo: [-0.22, -0.40], hi: [0.10, 0.40]}   # relative to the table centre
+```
+GT output (`gt_step0000.json`, one object):
+`{"object_id": "box_blue", "class_name": "box", "instance_id": 3, "prim_paths": ["/World/envs/env_0/Prop_box_blue"],
+"pos_w": [...], "quat_w": [...], "centroid_w": [...], "aabb_w": [[...], [...]], "extents": [0.06, 0.06, 0.1],
+"pos_rb": [...], "centroid_rb": [...], "normal_w": null, ...}`.
+
+## Configs
+`configs/scenes/button.yaml` (button base = main tier), `configs/sim/button_tiers.yaml` (main r 40 mm / travel 10 mm /
+threshold 5 mm; stress r 15 mm (10-19) / travel 2.5 mm (2-3) / threshold 1.5 mm; command 15-20 mm, 0.3-0.5 s; stiffness
+grids), `configs/sim/scenes/*.yaml`, `configs/sim/grasp.yaml`, `configs/sim/detectors.yaml`, `configs/sim/m3a_smoke.yaml`
+(smoke runs + clip), `configs/sim/hand_collision_vertices.npz`, `configs/sim/dex3_link_hulls.npz` (per-link 64-vertex
+Dex3 hulls, built by `scripts/sim/build_dex3_link_hulls.py`). Contact rule + sensor keys: `configs/scenes/button.yaml`
+`detector.{require_contact, contact_force_min_n, non_hand_force_max_n, missing_contact, live_contact, offline_depth_tol_m}`
+and `contact.{enabled, robot_prim, hand_bodies, max_contacts_per_body}`. `m3a_smoke.yaml` also holds the `scripted` block (probe / pelvis-proxy size,
+mass, park pose, drop height, script defaults) and the `acceptance` block (settle step, settle / penetration / ball-speed /
+follow-error thresholds, basket stay time) read by `smoke_config.py`.
+
+## Run
+```bash
+# unit tests + doctests (no GPU)
+.envs/sonic/bin/python -m pytest tests/unit/test_sim_detector_placement.py tests/unit/test_detector_pick_basket.py \
+  tests/unit/test_detector_kick_sit.py tests/unit/test_grasp_attach.py tests/unit/test_scene_specs.py \
+  tests/unit/test_sim_doctest_data.py --doctest-modules src/agentic_humanoids/sim
+# kick placement statistics over all imported Kick clips (MuJoCo FK)
+.envs/sonic/bin/python scripts/sim/measure_kick_placements.py > logs/sim_kick68_measure.log
+# M3A scene smoke runs (one Isaac launch per run, ~2.5 min each) + analysis, then the clip
+scripts/remote/clifford/run_job.sh 7 logs/sim_m3a_smoke.log scripts/sim/run_m3a_smoke.sh
+scripts/remote/clifford/run_job.sh 7 logs/sim_m3a_clip.log .envs/sonic/bin/python scripts/sim/render_m3a_clip.py
+# sim tests on the produced runs (re-runs missing ones); run_m3a_smoke.sh exits non-zero if any run fails or writes
+# fewer telemetry files than it has envs
+scripts/remote/clifford/run_job.sh 7 logs/sim_scenes_test.log .envs/sonic/bin/python -m pytest tests/sim/test_scenes_sim.py tests/sim/test_button_scene_sim.py -m sim -q
+# first open-loop DreamControl -> SONIC button sim (060.1)
+scripts/integration/run_open_loop_button.sh open_loop_v1
+# contact rule: CPU unit tests, the Isaac probe (hand / forearm / box near the hand / untouched), re-verification of runs
+.envs/sonic/bin/python -m pytest tests/unit/test_sim_contact_rule.py tests/unit/test_tracking_cap_contact.py -q
+scripts/remote/clifford/run_job.sh <gpu> logs/sim_contact_test.log .envs/sonic/bin/python -m pytest tests/sim/test_button_contact_sim.py -m sim -q
+.envs/sonic/bin/python scripts/sim/reverify_press_contact.py --out runs/sim/contact_reverify      # CPU, all recorded press sets
+```
+Contact rule numbers: `internal/results/phase2_M2E_contact_verified.md`.
+Results: `internal/results/phase3_M3A_completed.md` (scenes, grasp, detectors), `internal/results/phase2_M2E_first_sim.md`.
+
+## Telemetry
+Button runs (`<run>/<clip>/telemetry.npz`, 50 Hz, env-local): `t, q_ref, q` (29, MuJoCo order), `root_pos, root_quat`
+(wxyz), `bodies_pos, bodies_quat` (30 bodies), `ref_bodies_pos/quat` (14), `button_travel, button_force` (estimate k*x + c*v),
+`button_force_physx` (PhysX slide-joint force), with the cap sensor `cap_hand_force_n` (N,2 press-axis [left, right]),
+`cap_total_force_n`, `cap_non_hand_force_n`, `cap_non_hand_push_n`, `cap_link_force_n` (18, columns `dex3_hulls.HAND_LINKS`), `frame, valid,
+terminated, button_pos, button_yaw, button_stiffness, button_damping, alignment_json` + `gt_step0000.json`.
+Scene runs (`<run>/env<e>/`): `telemetry.npz` (`t, q, root_pos, root_quat, bodies_pos, body_names, prop_<name>_pos/_quat/_vel`
+for dynamic props, `prop_probe_*`, `grasp_active`, `attached` (object index + 1, map in `object_index_json`), `terminated`),
+`events.json`, `gt_step0000.json`, `gt_step0099.json`, `gt_final.json`, `plan.json`.
+
+## Known limits
+- **Attachment grasp, not a finger grasp**: the object is driven kinematically while attached (gravity off, pose written
+  every 20 ms); disclose in every result. Scripted smoke tests use a kinematic palm probe, not the robot hand.
+- Kick: at the kick frame of the 68 shipped Kick_sim2 imports the right_ankle_roll_link origin is 0.29-0.87 m above the
+  ground (lowest foot point 0.24-0.82 m; `scripts/sim/measure_kick_placements.py`), an aerial target, so the
+  motion-placed ball floats (gravity off until first touch); the foot velocity points steeply down in 39/68 clips.
+- Sit: one shipped trajectory; the sim seated test uses a 10 kg pelvis-sized proxy box, the robot demo is qualitative.
+  Seat contact force is not measured, so "seated" is geometric: pelvis over the seat (5 cm margin, seat frame) and at
+  most reference height + 3 cm above the seat top (0.197 m for Sit_sim2 0), still for 1 s.
+- Button detector: contact-verified by default (PhysX cap sensor). The Dex3 link is attributed geometrically from the
+  PhysX contact points (the hand is ONE PhysX body). The legacy proximity attribution is still available.
+- The MuJoCo render model's hand is SONIC's short `rubber_hand` (front 173 mm ahead of the wrist) while the Isaac
+  physics hand is the Dex3 (fingertips 217 mm ahead): videos show the hand ~44 mm short of the cap at a real press.
+- Skipped doctests: 27 need a live Isaac app, 6 need the trajgen env (verified there), 6 need files under `runs/`
+  (run with the skip removed by `tests/unit/test_sim_doctest_data.py`).
+- Videos are MuJoCo kinematic replays of recorded Isaac states (ADR-07).

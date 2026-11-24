@@ -1,0 +1,19 @@
+# Arm config (issue 097). Validated by agentic_humanoids.eval.arms.ArmConfig. No grid or seeds here (those are in protocol_v1.yaml).
+config_version: 1
+arm_id: Ab
+condition: C1b
+hypothesis: H1
+kind: skill
+description: "GT target, open loop, stand-in-place reach, no re-grounding. Tabulated next to A, never pooled."
+skill_id: press_button_stand
+variant: stand
+execution_mode: open_loop
+pose_source: none
+ik_postpass: "on"
+target_source: gt
+selector: s1
+num_candidates: 8
+motion_source: fresh          # newly generated DreamControl motion (amendment 3: API-1 live, never the bank)
+candidate_set: precomputed    # the stored API-1 K = 8 set of (cell, seed, skill), shared by every arm (eval.candidate_cache)
+requires: ["060.2", "130"]
+requires_features: [execute_skill]

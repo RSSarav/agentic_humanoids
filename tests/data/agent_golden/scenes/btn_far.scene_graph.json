@@ -1,0 +1,35 @@
+{
+ "schema_version": "1",
+ "stamp_s": 0.0,
+ "frame": "robot_base",
+ "objects": [
+  {
+   "object_id": "button_1",
+   "class": "button",
+   "centroid": [
+    1.6,
+    0.1,
+    1.2
+   ],
+   "extents": [
+    0.04,
+    0.04,
+    0.02
+   ],
+   "distance_m": 2.002,
+   "bearing_deg": 3.58,
+   "reachable": true,
+   "visible_fraction": 1.0,
+   "color_name": "red",
+   "normal": [
+    -1,
+    0,
+    0
+   ]
+  }
+ ],
+ "robot": {
+  "pelvis_height": 0.79,
+  "heading_rad": 0.0
+ }
+}

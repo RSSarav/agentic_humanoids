@@ -1,0 +1,4 @@
+# Registry profiles used by the golden fixtures (R4 section 5.7).
+profiles:
+  p0: "skills enabled as shipped: only agent_enabled skills (press_button, press_button_stand)"
+  all_skills: "every skill forced visible (mock): reach, pick_*, kick_ball, sit, and the not-yet-existing place; fixtures that need them are plan-only"

@@ -1,0 +1,89 @@
+{
+ "finished_at": 1795432967.6,
+ "job_id": "0123456789ab",
+ "request_id": "golden-req-1",
+ "result": {
+  "candidates": [
+   {
+    "ee_error_mm": 3.1,
+    "index": 0,
+    "metrics": {
+     "contact_error_m": 0.0031,
+     "contact_error_pre_ik_m": 0.087,
+     "contact_frame": 39,
+     "hand_error_pipeline_m": 0.087,
+     "refined": true,
+     "validation_errors": [],
+     "validation_warnings": [
+      "PENETRATION"
+     ]
+    },
+    "rejection_reasons": [],
+    "score": 0.0031,
+    "valid": true
+   },
+   {
+    "ee_error_mm": 171.9,
+    "index": 1,
+    "metrics": {
+     "contact_error_m": 0.1719,
+     "hand_error_pipeline_m": 0.172
+    },
+    "rejection_reasons": [
+     "hand_error_exceeds_max"
+    ],
+    "score": null,
+    "valid": false
+   }
+  ],
+  "error": null,
+  "job_id": "0123456789ab",
+  "motion_b64": null,
+  "motion_path": "runs/motiongen/jobs/0123456789ab/motion.npz",
+  "provenance": {
+   "config_hash": "0123456789abcdef",
+   "extra": {
+    "backend": "real",
+    "contact_error_m": 0.0031,
+    "ik_postpass": true,
+    "source": "live",
+    "stage_timings_s": {
+     "generation_s": 95.2,
+     "preflight_s": 0.02
+    },
+    "variant": "stand"
+   },
+   "git_sha": "faf02e5",
+   "model": null,
+   "model_shas": {
+    "omnicontrol": "abababababababababababababababababababababababababababababababab"
+   },
+   "prompt": "a person stands in place, presses elevator button",
+   "prompt_version": null,
+   "provider": null,
+   "seed": 7,
+   "skill_id": "press_button_stand",
+   "submodule_shas": {
+    "DreamControl": "ec28b508"
+   }
+  },
+  "request_id": "golden-req-1",
+  "schema_version": "1",
+  "selected_index": 0,
+  "state": "SUCCEEDED",
+  "timings": {
+   "adapt_s": 1.4,
+   "execution_s": null,
+   "generation_s": 95.2,
+   "llm_s": null,
+   "perception_s": null,
+   "queue_s": 0.01,
+   "total_s": 97.0
+  }
+ },
+ "stage": "finish",
+ "started_at": 1795432870.6,
+ "state": "SUCCEEDED",
+ "status": "SUCCEEDED",
+ "submitted_at": 1795432870.5
+}

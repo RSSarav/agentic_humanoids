@@ -1,0 +1,60 @@
+{
+ "case_id": "fault_025",
+ "category": "fault",
+ "description": "P0 dependency must be [] or the previous step",
+ "registry_profile": "p0",
+ "scene_id": "btn_lr",
+ "instruction": "Press the left button then the right button then the left button",
+ "expected": {
+  "tool": "plan_sequence",
+  "steps": [
+   {
+    "skill_id": "press_button",
+    "object_id": "button_1"
+   },
+   {
+    "skill_id": "press_button",
+    "object_id": "button_2"
+   },
+   {
+    "skill_id": "press_button",
+    "object_id": "button_1"
+   }
+  ]
+ },
+ "replay_response": {
+  "tool_name": "plan_sequence",
+  "steps": [
+   {
+    "step_id": "s1",
+    "skill_id": "press_button",
+    "object_id": "button_1",
+    "depends_on": []
+   },
+   {
+    "step_id": "s2",
+    "skill_id": "press_button",
+    "object_id": "button_1",
+    "depends_on": [
+     "s1"
+    ]
+   },
+   {
+    "step_id": "s3",
+    "skill_id": "press_button",
+    "object_id": "button_1",
+    "depends_on": [
+     "s1"
+    ]
+   }
+  ]
+ },
+ "pipeline_expect": {
+  "validate": "error:AGENT_INVALID_OUTPUT",
+  "agent_status": "ERROR",
+  "task_status": "ERROR",
+  "error_code": "AGENT_INVALID_OUTPUT",
+  "execute_calls": [],
+  "matches_expected": false
+ }
+}

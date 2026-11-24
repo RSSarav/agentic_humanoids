@@ -1,0 +1,78 @@
+# orchestrator.pick — picking and placing through SONIC (issues 061, 062, 082, 083)
+
+**GRASP = ATTACHMENT ABSTRACTION.** SONIC's G1 asset has fixed Dex3 fingers. The simulator (sim 141) welds the object to
+the palm point (`*_wrist_yaw_link` + `palm_offset_m`, DreamControl's `rubber_hand`) once that point is within 4 cm of the
+object's surface with a relative speed < 0.25 m/s while the motion's grasp window is open. Fingers never close. Every
+result says so (`provenance.extra.grasp_mode`).
+
+Env: sonic (py3.11). The simulator part needs one GPU (headless); planning, fakes and tests are CPU.
+
+## How it works
+
+`execute_pick_skill(SkillRequest, runtime) -> ExecutionResult` (API-2; also reached through
+`orchestrator.execute_skill.execute_skill`, which dispatches `PICK_SKILLS` here). Never raises.
+
+| skill | profile | pipeline |
+|---|---|---|
+| `pick_side_table` (061, 082) | `table` | walk-bank approach until the object is in the stand pick band -> generation hold -> measure the simulator pelvis -> `side_back` grasp plan -> API-1 pick clip (step-1 generation, pick bank by default) -> generated reach kept until the hand would enter the table keep-out box, IK transit over the table edge, settle (pick servo), descent, stroke, dwell (window opens at contact), IK lift, hold -> SONIC + PickDetector |
+| `pick_ground` (062) | `ground` | API-1 ground clip (walks + crouches) re-anchored on the robot -> `side_back_down` plan (fingers down beside the ball on a low stand) -> settle (servo), vertical stroke, dwell -> the clip's own stand-up carries the ball -> PickDetector |
+| `place` (083) | `place` | needs a held object; IK carry so the held object hangs `release_height_m` over the container centre, release (window closes), BasketDetector. Engineering, not generated. |
+
+Why `side_back` (measured on the hand mesh): the fixed thumb sticks 11 cm out of the palm, so a palm-facing approach
+hits the object with the thumb. The back of the hand goes beside the object (palm point ~2 cm from its surface), the
+fingers along the approach. The fingers stick 17.5 cm ahead of the palm point, so the generated reach (which rises at
+~45 deg) would push them through the table top; the reach is cut before that and an IK transit (fingers pitched,
+searched over variants, kinematically checked against the table) brings the hand over the table edge.
+
+Closed loop: re-grounding on the simulator pelvis before planning (139), the pick servo (re-solves the block from the
+measured pelvis + arm during the settle hold, like the press ArmServo), and for walking clips the target is re-requested
+for the clip's start offset (the tracker aligns frame 0 on the robot).
+
+API-3 (`instruction.py`): `make_pick_instruction_runtime(prt, perceiver)` -> the unchanged
+`orchestrator.execute_instruction.execute_instruction`; perceivers `GTPickPerceiver` (privileged) and
+`LiveTabletopPerceiver` (perception 071 `localize_tabletop` on a live Isaac RTX torso-camera frame, configured backend).
+The replayed agent cases are `attr_013` ("Pick up the green mug on the table") and `multi_006` (red ball -> basket); the
+plan-only fixture is `multi_001`. For the executed 083 the engineering `place` is marked executable in-process.
+
+## Files
+
+| file | purpose |
+|---|---|
+| `__init__.py` | `PICK_SKILLS` (dispatch list) |
+| `config.py` | pydantic model of `configs/orchestrator_pick.yaml` (`load_pick_config`) |
+| `scenes.py` | seeded layouts: table (objects in the side-grasp strip), ground stand, ball + basket; spawn perturbation per seed |
+| `grasp.py` | palm offset, `side_back` / `side_back_down` waypoints, hand-pose IK (position + fingers + palm normal + posture), kinematic clearance report |
+| `reference.py` | executed reference from a generated clip (cut + transit / blend, block IK, clip retract), `resolve_block` (servo), `place_reference` |
+| `servo.py` | `PickServo` on_step callback; `remaining_pick` (window-aware hot-swap) |
+| `runtime.py` | `IsaacPickRuntime`: SONIC + props + attach driver + Pick/Basket detectors, sticky grasp window, telemetry |
+| `fakes.py` | `KinematicPickRuntime` (CPU stand-in, same interface) |
+| `execute.py` | API-2 pick / place, diagnostics, failure classification, run directories |
+| `instruction.py` | API-3 perceivers, agent registry (place executable), `make_pick_instruction_runtime` |
+
+Scripts: `scripts/orchestrator/pick_run.py` (seeded grids, rows.jsonl + summary.json with Wilson CIs),
+`pick_report.py` (markdown tables), `pick_render_clip.py` (MuJoCo EGL clip from telemetry).
+
+## Example
+
+```python
+from agentic_humanoids.orchestrator.pick.config import load_pick_config
+from agentic_humanoids.orchestrator.pick.execute import PickRuntime, execute_pick_skill
+from agentic_humanoids.orchestrator.pick.fakes import KinematicPickRuntime
+from agentic_humanoids.orchestrator.pick.scenes import task_scene
+from agentic_humanoids.schemas import SkillRequest
+pcfg = load_pick_config()
+rt = PickRuntime.from_config(KinematicPickRuntime(pcfg, task_scene(pcfg, "t062", position=[0.66, -0.15])), pcfg=pcfg, walk=False)
+rt.sim.reset(0); o = rt.sim.objects()["ball_red"]
+res = execute_pick_skill(SkillRequest(skill_id="pick_ground", object_id="ball_red", target={"position": list(o["pos"]), "frame": "world"}), rt)
+res.status.value, res.metrics["success"]          # ('SUCCEEDED', True)  (kinematic fake; Isaac: IsaacPickRuntime)
+```
+
+## Tests / runs
+
+```bash
+CUDA_VISIBLE_DEVICES= .envs/sonic/bin/python -m pytest -q -o addopts="" tests/unit/test_orchestrator_pick.py --doctest-modules src/agentic_humanoids/orchestrator/pick
+scripts/remote/clifford/run_job.sh 2 logs/pick_t061_v1.log .envs/sonic/bin/python scripts/orchestrator/pick_run.py --task t061 --out runs/orchestrator/pick/t061_v1
+```
+
+Numbers and re-run commands: `internal/results/phase2_M2E_pick_completed.md` (061/062), `phase3_M3D_pick_completed.md` (082/083).
+Contract / decisions: `internal/Docs/memory/orchestrator.md`, section pick.

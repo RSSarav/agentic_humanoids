@@ -1,0 +1,102 @@
+"""Configuration of the task detectors (``configs/sim/detectors.yaml``).
+
+Example:
+    >>> c = DetectorsConfig.from_yaml()
+    >>> c.pick.lift_m, c.pick.hold_s, c.basket.window_s, c.dt_s
+    (0.1, 1.0, 2.0, 0.02)
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import yaml
+from pydantic import BaseModel
+
+from ..paths import repo_root
+
+DEFAULT_YAML = repo_root() / "configs" / "sim" / "detectors.yaml"
+
+
+class PickDetectorConfig(BaseModel):
+    """Issue 086 thresholds.
+
+    Example:
+        >>> PickDetectorConfig().lift_m
+        0.1
+    """
+
+    lift_m: float = 0.10
+    hold_s: float = 1.0
+    hysteresis_m: float = 0.01
+    table_clearance_m: float = 0.002
+
+
+class BasketDetectorConfig(BaseModel):
+    """Issue 087 thresholds.
+
+    Example:
+        >>> BasketDetectorConfig().top_open
+        True
+    """
+
+    window_s: float = 2.0
+    max_final_speed_mps: float = 0.05
+    top_open: bool = True
+    floor_tolerance_m: float = 0.003
+
+
+class KickDetectorConfig(BaseModel):
+    """Issue 067.1 threshold (horizontal displacement along the kick direction's horizontal part).
+
+    Example:
+        >>> KickDetectorConfig().min_displacement_m
+        0.1
+    """
+
+    min_displacement_m: float = 0.10
+
+
+class SitDetectorConfig(BaseModel):
+    """Issue 067.2 thresholds.
+
+    The pelvis-height limit is ``reference pelvis origin above the seat top + height_margin_m``; the reference comes
+    from the Sit motion the chair was placed from (``fallback_pelvis_above_seat_m`` when the scene has none).
+
+    Example:
+        >>> c = SitDetectorConfig(); c.min_seated_s, round(c.fallback_pelvis_above_seat_m + c.height_margin_m, 3)
+        (1.0, 0.196)
+    """
+
+    min_seated_s: float = 1.0
+    xy_margin_m: float = 0.05
+    height_margin_m: float = 0.03
+    fallback_pelvis_above_seat_m: float = 0.166
+    max_speed_mps: float = 0.05
+    min_seat_force_n: float = 50.0
+
+
+class DetectorsConfig(BaseModel):
+    """All detector configs + the control period.
+
+    Example:
+        >>> DetectorsConfig().sit.xy_margin_m
+        0.05
+    """
+
+    dt_s: float = 0.02
+    pick: PickDetectorConfig = PickDetectorConfig()
+    basket: BasketDetectorConfig = BasketDetectorConfig()
+    kick: KickDetectorConfig = KickDetectorConfig()
+    sit: SitDetectorConfig = SitDetectorConfig()
+
+    @classmethod
+    def from_yaml(cls, path: str | Path = DEFAULT_YAML) -> DetectorsConfig:
+        """Load the YAML config.
+
+        Example:
+            >>> DetectorsConfig.from_yaml().kick.min_displacement_m
+            0.1
+        """
+        with open(path) as f:
+            return cls(**(yaml.safe_load(f) or {}))

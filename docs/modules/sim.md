@@ -1,0 +1,106 @@
+# sim: task scenes, attachment grasp, success detectors, ground truth
+
+`src/agentic_humanoids/sim/`. **Env:** `.envs/sonic` for anything that touches Isaac (`scene_builder`,
+`scene_handle`, `grasp_isaac`, `sonic_runner`, `scene_runner`) and for `kinematics.py` (MuJoCo FK).
+`motion_prep.py` runs in trajgen. Everything else is pure numpy/pydantic and runs anywhere. The repo root is
+`$AH_ROOT`, or else it is derived from `__file__` (`paths.py`).
+
+## Purpose
+
+This module provides the simulated tasks: a parameterised button wall, tabletop, ball-and-basket, kick and sit
+scenes; the **attachment grasp** that replaces finger grasping; pure success detectors; and the ground truth that
+perception's `gt` and `oracle` backends use.
+
+## How it works
+
+1. **Scenes are specs.** `build_scene(name, seed)` builds a `SceneSpec` from `configs/sim/scenes/<name>.yaml`.
+   Each object has an id, class, colour, shape, pose, physics and `instance_id`. Tabletop and ball-basket layouts
+   are sampled with seeded non-overlap rejection. Kick and sit place the ball or chair from the FK of a reference
+   motion.
+2. **Injection.** `scene_builder.install_scene_patch(button_cfg, props)` wraps SONIC's scene config after the app
+   starts, appending the button wall (a spring-loaded cap articulation) and rigid props. SONIC itself is not
+   modified.
+3. **Attachment grasp.** Dex3 fingers are fixed joints in SONIC's asset. `AttachGrasp` attaches the object
+   nearest the palm when the grasp window is open, the palm is within 4 cm of the object's surface, and the
+   relative speed is below 0.25 m/s. While attached, gravity is off for the object and its pose is written every
+   control step. Every result that uses it must say "attachment grasp".
+4. **Detectors** are pure `update` / `result` state machines that echo their thresholds: button (**contact rule**, the
+   default: cap travel at least the threshold for 3 consecutive steps while a PhysX contact sensor on the cap reports
+   the robot's hand pushing it with at least 0.5 N and no other body pushing it; the legacy proximity rule, nearest
+   body is a hand within 15 cm, stays selectable with `detector.require_contact: false`), pick, basket, kick (horizontal displacement along the kick
+   direction) and seated (pelvis over the seat, geometric).
+5. **Ground truth** (`sim_gt/1` JSON) records each object's id, class, colour, prim paths, pose, centroid and AABB
+   in world and in `robot_base`. `.to_scene_graph()` returns the exact `SceneGraph` a perfect perception backend
+   would.
+
+## Public interface
+
+| Call | What |
+|---|---|
+| `build_scene(name, seed=0, config_path=None, **kw) -> SceneSpec` | `tabletop`, `ball_basket`, `kick`, `sit` |
+| `compute_ground_truth(spec, poses_w, pelvis_w) -> SceneGroundTruth` | `.to_scene_graph()`, `.save_json()`, `.instance_map()`, `.object_for_prim(path)` |
+| `PropSceneHandle(...).ground_truth(env, spec)` | live ground truth inside Isaac |
+| `button_scene_spec(face_center, yaw, r, protrusion)` | the button as a ground-truth object |
+| `tier_config("main" | "stress", **overrides)`, `sweep_cells(tier)`, `press_command()` | button tiers and sweep grid |
+| `ButtonSceneHandle(scene).set_spring(env_ids, k, c)`, `.button_contact_force()` | per-env spring, cap force |
+| `AttachGrasp(cfg, objects).update(step, active, palm_pose, palm_vel, obj_poses, obj_vels) -> [GraspEvent]` | grasp state machine |
+| `ButtonDetector`, `PickDetector`, `BasketDetector`, `KickDetector(direction)`, `SeatedDetector.from_spec(spec)` | detectors |
+| `ButtonDetector.result()` keys `rule`, `contact_data`, `success_contact`, `success_legacy`, `activating_link`, `peak_hand_force_n` (added; `success` follows the configured rule) | contact-verified button press |
+| `ButtonSceneHandle(scene).cap_contact(env_id)` -> `CapContact` (hand / total / non-hand force, force per Dex3 link) | live cap contact sensor |
+| `verify_press_offline(telemetry)` -> `contact_verified_offline`, `activating_link`, depth numbers | geometric check of recorded runs |
+| `analyze_env(dir)`, `analyze_run(tel, target)` | offline analysis of recorded telemetry |
+
+```python
+>>> from agentic_humanoids.sim.scenes import build_scene
+>>> from agentic_humanoids.sim.ground_truth import compute_ground_truth
+>>> from agentic_humanoids.frames import Pose
+>>> gt = compute_ground_truth(build_scene("tabletop", seed=0), {}, Pose([0, 0, 0.79]))
+>>> gt.get("box_blue").instance_id, [round(v, 3) for v in gt.get("box_blue").centroid_rb]
+(3, [0.682, -0.346, 0.911])
+>>> gt.to_scene_graph(exclude_classes=("table",)).ids()
+['mug_red', 'box_blue', 'ball_green']
+```
+
+Button tiers: **main** (radius 40 mm, travel 10 mm, press threshold 5 mm) and **stress** (radius 10-19 mm,
+travel 2-3 mm). The commanded press goes 15-20 mm past the face with a 0.3-0.5 s dwell.
+
+## Configs read
+
+`configs/scenes/button.yaml` (button base = main tier), `configs/sim/button_tiers.yaml`,
+`configs/sim/scenes/*.yaml`, `configs/sim/grasp.yaml`, `configs/sim/detectors.yaml`, `configs/sim/m3a_smoke.yaml`
+(smoke runs, scripted probe, acceptance thresholds), `configs/sim/hand_collision_vertices.npz`,
+`configs/sim/dex3_link_hulls.npz` (per-link Dex3 hulls for contact attribution and the offline verifier).
+
+## Tests and runs
+
+```bash
+.envs/sonic/bin/python -m pytest tests/unit/test_sim_detector_placement.py tests/unit/test_detector_pick_basket.py \
+  tests/unit/test_detector_kick_sit.py tests/unit/test_grasp_attach.py tests/unit/test_scene_specs.py \
+  --doctest-modules src/agentic_humanoids/sim -q                                  # CPU
+services/motiongen_server/run_gpu.sh <gpu> logs/sim_m3a_smoke.log scripts/sim/run_m3a_smoke.sh   # 8 Isaac launches + analysis
+services/motiongen_server/run_gpu.sh <gpu> logs/sim_scenes_test.log .envs/sonic/bin/python -m pytest \
+  tests/sim/test_scenes_sim.py tests/sim/test_button_scene_sim.py -m sim -q
+scripts/integration/run_open_loop_button.sh open_loop_v1                         # first open-loop DreamControl -> SONIC button sim
+.envs/sonic/bin/python -m pytest tests/unit/test_sim_contact_rule.py -q                       # contact rule (CPU)
+scripts/remote/clifford/run_job.sh <gpu> logs/sim_contact_test.log .envs/sonic/bin/python -m pytest \
+  tests/sim/test_button_contact_sim.py -m sim -q                                  # hand / forearm / box / untouched in PhysX
+.envs/sonic/bin/python scripts/sim/reverify_press_contact.py                       # re-check recorded presses offline
+```
+
+The smoke runs read imported DreamControl clips from `runs/import_dc/{Kick,Sit}`
+([getting_started](../getting_started.md#3-local-data-some-modules-read-built-from-the-submodules)).
+
+## Limitations
+
+* **Attachment grasp, not a finger grasp.** The object is driven kinematically while attached. The scripted smoke
+  tests use a kinematic palm probe, not the robot hand.
+* Kick: at the kick frame of the 68 shipped Kick clips the foot is 0.24-0.82 m above the ground (measured), so a
+  motion-placed ball floats (gravity off until first touch).
+* Sit: there is one shipped trajectory. The seated test uses a 10 kg pelvis-sized proxy box, and "seated" is
+  geometric because seat contact force is not measured.
+* The button press is contact-verified (PhysX cap sensor); the finger link is attributed from the contact points,
+  because SONIC's asset merges the Dex3 hand into one PhysX body per side.
+* Videos use the MuJoCo render model, whose hand is shorter than the Isaac physics hand (about 44 mm), so a real
+  press looks short in a clip.
+* Some doctests are skipped because they need a live Isaac app, the trajgen env, or files under `runs/`.
+* Videos are MuJoCo kinematic replays of recorded Isaac states.

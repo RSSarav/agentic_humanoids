@@ -1,0 +1,42 @@
+# Agent module config (issues 072-076, 145). Loaded with load_config("agent/agent", model=AgentConfig).
+config_version: 1
+name: agent_replay
+registry_profile: p0            # p0 | all_skills
+ambiguity_policy: ask           # ask (default) | pick_nearest (choose the nearest candidate and record an assumption)
+coordinate_source: perception   # perception (default) | llm (H5 ablation only; never the default)
+expose_select_skill: true       # also expose select_skill (1-step alias) next to plan_sequence
+max_steps: 6                    # plan_sequence length limit
+max_replans: 1                  # replans allowed per task, each with a structured failure record
+repair_rounds: 1                # extra provider call after a malformed (non-schema) response
+temperature: 0.0
+model: replay-v1
+prompt_version: v1
+prompt_path: configs/agent/prompts/v1.md
+min_visible_fraction: 0.2       # object below this visible_fraction is rejected (AGENT_INVALID_OUTPUT)
+spatial_tolerance_m: 0.05       # two candidates closer than this on the spatial axis are NOT separated by left/right/near/...
+unknown_reachability: allow     # allow | reject when the callback returns None and the scene says reachable=null
+blocked_classes: [person, human, child, animal, dog, cat]
+class_synonyms:
+  button: [button, buzzer, switch]
+  mug: [mug, cup]
+  ball: [ball]
+  basket: [basket, bin, container]
+  chair: [chair, seat]
+  table: [table, desk]
+  box: [box, crate]
+  bottle: [bottle]
+colors: [red, green, blue, yellow, black, white, orange, purple, pink, gray, grey, brown]
+# left/right are from the ROBOT's viewpoint: left = +y in robot_base (x forward, y left, z up)
+spatial_words:
+  left: [left, leftmost]
+  right: [right, rightmost]
+  nearest: [nearest, closest]
+  farthest: [farthest, furthest]
+  top: [top, upper, highest]
+  bottom: [bottom, lower, lowest]
+  middle: [middle, center, centre]
+ignore_phrases: [right in front, right now, right away, right there, right next]
+clause_separators: [" and then ", ", then ", " then ", ";"]
+paths:
+  golden_dir: tests/data/agent_golden
+  semantics: configs/skill_semantics.yaml

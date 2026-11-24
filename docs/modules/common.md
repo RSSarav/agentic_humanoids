@@ -1,0 +1,98 @@
+# common: errors, logging, GPU helpers, config, run manifests
+
+`src/agentic_humanoids/common/`. **Env:** any (`trajgen` py3.10 or `sonic` py3.11). Dependencies are pydantic v2,
+numpy, pyyaml and the standard library.
+
+## Purpose
+
+These are the shared pieces every module uses: one error taxonomy, structured JSONL logs, a GPU picker that
+respects the one-GPU-per-process rule, a versioned YAML config loader with overrides, and a manifest for every
+run directory.
+
+## Errors
+
+Errors cross module boundaries as `ErrorInfo` JSON, never as bare exceptions. Inside a process, raise
+`AHError(info)`.
+
+| Code | Typical stage | Meaning | Retryable |
+|---|---|---|---|
+| INVALID_REQUEST | request | schema or value validation failed | no |
+| UNKNOWN_SKILL | request / agent | skill id not in the registry | no |
+| TARGET_UNREACHABLE | request / perception | target outside the reachable workspace | no |
+| GENERATION_FAILED | generation | diffusion / IK pipeline raised or produced garbage | yes |
+| NO_FEASIBLE_CANDIDATE | generation / adapter | every candidate rejected by validation | yes |
+| TIMEOUT | any | a stage exceeded its deadline | yes |
+| SERVICE_UNAVAILABLE | any | generation server / GPU / provider unreachable | yes |
+| TRACKING_FAULT | tracking | tracker diverged, a guard fired | no |
+| ROBOT_FELL | tracking / sim | fall detected | no |
+| SIM_ERROR | sim | simulator crashed or misbehaved | no |
+| PERCEPTION_FAILED | perception | target not detected or depth invalid | yes |
+| AGENT_INVALID_OUTPUT | agent | malformed or non-schema tool call | yes |
+| AMBIGUOUS_INSTRUCTION | agent | needs a clarification, not a retry | no |
+| INTERNAL | any | bug or unexpected exception | no |
+
+```python
+from agentic_humanoids.common.errors import target_unreachable, AHError, from_exception
+e = target_unreachable("button 2.4 m away", stage="request", detail={"dist_m": 2.4})
+e.model_dump_json()
+# {"code":"TARGET_UNREACHABLE","message":"button 2.4 m away","detail":{"dist_m":2.4},"retryable":false,"stage":"request"}
+from_exception(TimeoutError("x")).code      # ErrorCode.TIMEOUT
+```
+
+## Public interface
+
+| Area | Signature / call | Notes |
+|---|---|---|
+| errors | `ErrorCode`, `ErrorInfo(code, message, detail={}, retryable=None, stage=None)`, `AHError(info)` (`.to_json()`, `AHError.from_json()`), `make_error(code, msg, stage=, detail=, retryable=)`, one constructor per code (`invalid_request`, `target_unreachable`, ...), `from_exception(exc)` | `retryable` defaults come from the table above |
+| logging | `configure_logging(jsonl_path=None, level="INFO", stderr_level="WARNING")`, `get_logger(name)` (-> `ah.<name>`), `request_context(request_id, stage=, run_id=)`, `log_event(logger, level, msg, **fields)` | JSONL to file, quiet stderr |
+| gpu | `pick_gpu(min_free_gb=20.0, prefer=(8, 9), *, gpus=None, environ=None) -> int`, `query_gpus()`, `isaac_env(gpu)`, `jax_env(gpu)`, `apply_env`, `ensure_isaac_lock_permissions()` | `AH_GPU=n` overrides the choice. Shell twin: `source scripts/env/host_env.sh isaac|jax <gpu>` |
+| config | `load_config(name, overrides=None, *, model=None, root=None, environ=None)`, `ConfigModel`, `ConfigError`, `dump_resolved`, `config_hash`, `deep_merge`, `apply_overrides`, `interpolate_env` | see below |
+| runs | `RunContext(experiment, config=, seeds=, gpu_id=)` (context manager), `run.path(...)`, `run.write_metrics({...})`, `write_manifest`, `append_index` | see below |
+
+Log line example:
+`{"ts": "...", "level": "INFO", "logger": "ah.motiongen", "msg": "candidate scored", "run_id": "...", "request_id": "req123", "stage": "generation", "fields": {"idx": 2, "score": 0.91}}`
+
+### Config
+
+Layout is `configs/<group>/<name>.yaml`, plus some top-level files such as `configs/tracking.yaml`. Every file
+needs an integer `config_version`. `extends: group/base` deep-merges (dicts merge, lists and scalars replace).
+Overrides are `dotted.key=value`, with the value parsed by `yaml.safe_load` (`x=true`, `x=1e-3`, `x=[1,2]`,
+`x=null`). `${env:VAR}` and `${env:VAR:-default}` are interpolated. A `ConfigError` (code INVALID_REQUEST) names
+the offending key in `detail["key"]`. Units go in key names (`standoff_m`, `timeout_s`).
+
+```python
+from agentic_humanoids.common.config import load_config
+cfg = load_config("tracking/example", ["params.timeout_s=30"])      # dict, or a validated ConfigModel with model=
+```
+
+### Run directories
+
+`runs/<exp>/<run_id>/{manifest.json, config_resolved.yaml, metrics.json, motions/, telemetry/, media/, logs/}`
+and `runs/<exp>/index.jsonl`. `run_id = YYYYMMDDTHHMMSSZ-<8hex>`. The manifest records the git SHA and dirty flag,
+the submodule SHAs, package versions, the resolved config and its hash, seeds, GPU, the command and the status. It
+is written atomically at start (`running`) and again at exit (`ok` | `error`).
+
+```python
+from agentic_humanoids.common.runs import RunContext
+with RunContext("exp", config=cfg, seeds={"global": 0}, gpu_id=0) as run:
+    run.write_metrics({"success": 1.0})       # -> runs/exp/<run_id>/metrics.json
+```
+
+## Configs read
+
+`configs/<group>/*.yaml` on behalf of the caller. Every group has an `example.yaml` stub.
+
+## Tests
+
+```bash
+for e in trajgen sonic; do .envs/$e/bin/python -m pytest tests/unit/test_errors.py tests/unit/test_common_infra.py \
+  --doctest-modules src/agentic_humanoids/common -q; done
+scripts/ci/run_checks.sh [-e sonic] [-p "test paths"] [-l "lint paths"] [--sim]     # local quality gate
+```
+
+## Limitations
+
+* `pick_gpu`'s default `prefer=(8, 9)` and `host_env.sh`'s default GPU 8 come from the development machine. Pass
+  your own `prefer` list, or set `AH_GPU`, or use the job runner, which sets `CUDA_VISIBLE_DEVICES`.
+* `configs/versions.yaml` (checkpoint and version manifest) is not read here yet.
+* No pyright/mypy gate. Ruff is optional: `run_checks.sh` falls back to `compileall`.

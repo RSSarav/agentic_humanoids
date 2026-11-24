@@ -1,0 +1,48 @@
+{
+ "case_id": "para_003",
+ "category": "paraphrase",
+ "description": "",
+ "registry_profile": "p0",
+ "scene_id": "btn_far",
+ "instruction": "Go over and press the button",
+ "expected": {
+  "tool": "plan_sequence",
+  "steps": [
+   {
+    "skill_id": "press_button",
+    "object_id": "button_1"
+   }
+  ]
+ },
+ "replay_response": {
+  "tool_name": "plan_sequence",
+  "steps": [
+   {
+    "step_id": "s1",
+    "skill_id": "press_button",
+    "object_id": "button_1",
+    "slow_down_factor": 1.0,
+    "depends_on": [],
+    "rationale": ""
+   }
+  ],
+  "assumptions": [],
+  "rationale": ""
+ },
+ "pipeline_expect": {
+  "validate": "ok",
+  "agent_status": "PLAN",
+  "task_status": "SUCCEEDED",
+  "error_code": null,
+  "execute_calls": [
+   "press_button"
+  ],
+  "grounded_targets": {
+   "button_1": [
+    1.6,
+    0.1,
+    1.2
+   ]
+  }
+ }
+}

@@ -1,0 +1,331 @@
+# Storyboard of the end-to-end presentation video (internal/results/demo_e2e.mp4). Built by:
+#   .envs/sonic/bin/python scripts/demo_e2e/build_e2e_demo.py            (--check: provenance only; --run <dir>: another run)
+# Part 1 = ONE fresh API-3 run (scripts/demo_e2e/run_e2e.sh) shown stage by stage; its numbers are READ at build time from
+# {run}/stages/numbers.json (written by scripts/demo_e2e/render_stages.py from the run's JSON files) through `fields`.
+# Part 2 = appendix of earlier measured results: every numeric token of a Markdown-sourced line must appear in that file.
+# {run} = run_dir below (or --run). Clips: cuts [start_s, end_s] (end null = clip end); speed > 1 plays faster; hold_s freezes.
+schema: demo_e2e/1
+name: demo_e2e
+run_dir: runs/demo/e2e/20261123T193008Z
+output:
+  video: internal/results/demo_e2e.mp4
+  manifest: internal/results/demo_e2e.manifest.json
+  work_dir: runs/demo/e2e_build
+  width: 1280
+  height: 720
+  fps: 25
+  crf: 20
+  threads: 4
+  preset: medium
+  max_mb: 60
+  min_s: 180
+  max_s: 300
+style:
+  fonts: [DejaVuSans.ttf, LiberationSans-Regular.ttf]
+  fonts_bold: [DejaVuSans-Bold.ttf, LiberationSans-Bold.ttf]
+  bg: "#0f1419"
+  panel: "#18212b"
+  fg: "#e6edf3"
+  dim: "#8b98a5"
+  accent: "#4fb3ff"
+  good: "#5cd17a"
+  bad: "#ff6b6b"
+  cmd: "#f0c674"
+  title_px: 28
+  subtitle_px: 17
+  text_px: 18
+  small_px: 13
+  mono_px: 14
+  fade_s: 0.3
+disclosure: >-
+  Simulation only (Isaac Lab 2.3.2 + pretrained SONIC, headless, domain randomisation off). Robot videos are MuJoCo EGL
+  replays of recorded states. Agent = replayed pre-built tool calls, no live LLM.
+diagram:
+  boxes:
+    - {id: instr, label: "Instruction", sub: "\"Press the elevator button\"", xy: [0.00, 0.05], wh: [0.17, 0.22], color: "#4fb3ff"}
+    - {id: percep, label: "Perception", sub: "Isaac RTX torso camera RGB-D + seg -> backend (oracle / hybrid / learned) -> scene graph", xy: [0.25, 0.05], wh: [0.22, 0.22], color: "#4fb3ff"}
+    - {id: agent, label: "Agent (replayed)", sub: "tool call plan_sequence: press_button(button_1)", xy: [0.55, 0.05], wh: [0.18, 0.22], color: "#4fb3ff"}
+    - {id: ground, label: "Grounding", sub: "object id -> numeric target (robot_base)", xy: [0.81, 0.05], wh: [0.19, 0.22], color: "#4fb3ff"}
+    - {id: approach, label: "Approach walks", sub: "DreamControl walk clips, measured pelvis after each", xy: [0.81, 0.40], wh: [0.19, 0.22], color: "#5cd17a"}
+    - {id: reground, label: "Re-ground", sub: "plan the reach in the MEASURED pelvis frame", xy: [0.55, 0.40], wh: [0.18, 0.22], color: "#5cd17a"}
+    - {id: api1, label: "API-1 generate_motion", sub: "OmniControl diffusion K=8 -> PyRoki retarget -> IK -> rank best-of-K", xy: [0.25, 0.40], wh: [0.22, 0.22], color: "#f0a040"}
+    - {id: pressik, label: "Press clip", sub: "target-correcting arm IK + straight press stroke", xy: [0.00, 0.40], wh: [0.17, 0.22], color: "#5cd17a"}
+    - {id: sonic, label: "SONIC whole-body tracker", sub: "Isaac Lab, 50 Hz, + online arm servo (C3+S2)", xy: [0.00, 0.75], wh: [0.30, 0.22], color: "#5cd17a"}
+    - {id: detector, label: "ButtonDetector", sub: "cap travel >= 5 mm", xy: [0.40, 0.75], wh: [0.22, 0.22], color: "#5cd17a"}
+    - {id: result, label: "TaskResult", sub: "status, metrics, timings, run dir", xy: [0.72, 0.75], wh: [0.28, 0.22], color: "#4fb3ff"}
+  edges:
+    - [instr, percep]
+    - [percep, agent]
+    - [agent, ground]
+    - [ground, approach, "API-2"]
+    - [approach, reground]
+    - [reground, api1]
+    - [api1, pressik]
+    - [pressik, sonic]
+    - [sonic, detector]
+    - [detector, result]
+
+segments:
+  - id: title
+    kind: card
+    duration_s: 9
+    title: Agentic Humanoids
+    subtitle: "Natural language → perception → motion generation → whole-body control, on a simulated Unitree G1"
+    lines:
+      - "Part 1: ONE fresh end-to-end run of \"Press the elevator button\", every stage captured as it happened."
+      - "Part 2: the measured results behind it (open vs closed loop, tracking, perception, scenes, picking)."
+      - "Robot: Unitree G1 (29 DoF) in Isaac Lab. Simulation only: no hardware, no sim-to-real."
+      - "Agent: replayed pre-built tool calls (no live LLM). Grasping: attachment abstraction (fixed Dex3 fingers)."
+
+  - id: architecture
+    kind: diagram
+    duration_s: 16
+    title: "Architecture: three APIs, one closed loop"
+    subtitle: "Blue = Phase 3 agentic orchestration (API-3 execute_instruction) · orange = Phase 1 guided motion synthesis (API-1) ·
+      green = Phase 2 SONIC execution with closed-loop re-grounding (API-2 execute_skill)"
+
+  - id: s1_instruction
+    kind: card
+    duration_s: 10
+    stage: 1
+    module: "orchestrator: API-3 execute_instruction"
+    command: "scripts/demo_e2e/run_e2e.sh 3   # API-1 service + Isaac Lab run on one GPU"
+    title: "Stage 1 of 6 · Instruction and scene"
+    subtitle: "Fresh run for this presentation; robot starts at the origin facing the wall (+x)"
+    lines:
+      - text: "Instruction: \"Press the elevator button\"; button face at world {b} m (height {bz} m)"
+        source: "{run}/stages/numbers.json"
+        fields: {b: button_world, bz: button_world.2}
+      - text: "Closed-loop condition {c} (API default); reach clip source: {ms}"
+        source: "{run}/stages/numbers.json"
+        fields: {c: condition, ms: motion_source}
+      - text: "Perception: {t}"
+        source: "{run}/stages/numbers.json"
+        fields: {t: perception_tier}
+      - "States: OBSERVE → PERCEIVE → DECIDE → GROUND → VALIDATE → EXECUTE_SKILL → VERIFY → DONE"
+
+  - id: s2_perception
+    kind: image
+    duration_s: 15
+    stage: 2
+    module: "perception (live Isaac RTX torso camera)"
+    command: "scripts/demo_e2e/run_e2e.sh 3 ; scripts/demo_e2e/render_stages.py --parts perception  # hybrid re-run on the saved frame"
+    title: "Perception: torso camera → button → 3D point → scene graph"
+    image: "{run}/stages/s2_perception.png"
+    disclosure_extra: "oracle = renderer segmentation ids + sensor depth (an upper bound). Green cross = simulator ground truth."
+    numbers:
+      - text: "Configured backend {be}: button 3D error vs simulator ground truth {e:.1f} mm; perceived at {p} m (robot_base)"
+        source: "{run}/stages/numbers.json"
+        fields: {be: perception_backend, e: perception_err_mm, p: perceived_button_rb}
+      - text: "Same frame through hybrid (OWLv2 box + SAM 2.1 mask + sensor depth): {h:.1f} mm, {hl:.0f} ms on CPU (offline re-run)"
+        source: "{run}/stages/numbers.json"
+        fields: {h: hybrid_err_mm, hl: hybrid_latency_ms}
+
+  - id: s3_agent
+    kind: image
+    duration_s: 11
+    stage: 3
+    module: "agent (replay provider) + agent.grounding"
+    command: "scripts/demo_e2e/run_e2e.sh 3   # replay case direct_001; same agent offline: .envs/sonic/bin/python scripts/agent/run_demo.py"
+    title: "Decision: replayed tool call → grounded numeric target"
+    image: "{run}/stages/s3_agent.png"
+    disclosure_extra: "The tool call is a pre-built replay output (golden case direct_001); the target numbers come from perception, never from the LLM."
+    numbers:
+      - text: "Decision {d}; grounded target {p} m (robot_base, from the scene graph); agent stage {t:.2f} s"
+        source: "{run}/stages/numbers.json"
+        fields: {d: decision.0, p: perceived_button_rb, t: t_agent_s}
+
+  - id: s4_candidates
+    kind: clip
+    stage: 4
+    module: "motiongen: API-1 generate_motion (HTTP job service, live)"
+    command: "services/motiongen_server/start_server.sh 3 8799 ; regrounding.motion_source=api1 api1.mode=live api1.num_candidates=8"
+    title: "Generation: K = 8 DreamControl diffusion candidates"
+    subtitle: "Requested after the walks, in the measured pelvis frame. Red sphere = hand target sent to API-1. Each panel: one candidate."
+    clip: {path: "{run}/stages/s4_candidates.mp4", cuts: [[0.0, null]], speed: 1.0, hold_s: 1.0}
+    numbers:
+      - text: "{v} of {k} candidates feasible; selected #{s}: contact error {pre:.1f} mm before API-1's IK, {post:.2f} mm after"
+        source: "{run}/stages/numbers.json"
+        fields: {v: api1_valid, k: api1_k, s: api1_selected, pre: api1_sel_pre_ik_mm, post: api1_sel_post_ik_mm}
+      - text: "Live generation {w:.1f} s wall (diffusion sampling {smp:.1f} s; server warm, its first-call compile was in the warm-up)"
+        source: "{run}/stages/numbers.json"
+        fields: {w: api1_client_wall_s, smp: api1_sample_s}
+
+  - id: s4_ranking
+    kind: image
+    duration_s: 10
+    stage: 4
+    module: "motiongen: ranking (issue 131) + arm IK post-pass (issue 130)"
+    command: "scripts/demo_e2e/run_e2e.sh 3   # API-1 response saved in attempt*/generation/api1_call*_result.json"
+    title: "Generation: ranking and selection"
+    image: "{run}/stages/s4_ranking.png"
+    numbers:
+      - text: "Selected candidate #{s} of {k}; API-1 server time {t:.1f} s"
+        source: "{run}/stages/numbers.json"
+        fields: {s: api1_selected, k: api1_k, t: api1_server_total_s}
+
+  - id: s4_ik
+    kind: clip
+    stage: 4
+    module: "orchestrator: re-grounding (139) + press clip IK (130)"
+    command: "scripts/demo_e2e/render_stages.py --parts ik   # from generation/call*_motion.npz and step0_press_button/motion_reach.npz"
+    title: "Before vs after IK: generated clip → executed reference"
+    subtitle: "Left: API-1's selected clip as generated (nominal standing frame). Right: the same reach re-planned at the measured pelvis,
+      arm IK to a pre-press point, straight 15 mm-deep stroke into the button."
+    clip: {path: "{run}/stages/s4_ik.mp4", cuts: [[0.0, null]], speed: 1.0, hold_s: 0.5}
+    numbers:
+      - text: "Plan at the measured pelvis: contact error {pre:.1f} mm before the orchestrator's arm IK, {post:.2f} mm predicted after"
+        source: "{run}/stages/numbers.json"
+        fields: {pre: pre_ik_err_mm, post: predicted_err_mm}
+
+  - id: s5_execution
+    kind: clip
+    stage: 5
+    module: "orchestrator API-2 execute_skill + tracking (SONIC) + sim (ButtonDetector)"
+    command: "scripts/demo_e2e/run_e2e.sh 3   # replay: scripts/demo_e2e/render_stages.py --parts execution"
+    title: "Execution: SONIC in Isaac Lab, closed loop"
+    subtitle: "Robot = recorded Isaac state; green ghost = SONIC's reference joints at the measured root; bar = button cap travel."
+    clip: {path: "{run}/stages/s5_execution.mp4", cuts: [[0.0, null]], speed: 1.5, hold_s: 1.5}
+    numbers:
+      - text: "{n} approach walk(s), moved {m} m; pelvis re-measured at {p} m before the reach was planned"
+        source: "{run}/stages/numbers.json"
+        fields: {n: walks, m: walk_moved_m, p: pelvis_at_plan_w}
+      - text: "ButtonDetector: {st}; cap travel {tr:.1f} mm (threshold 5 mm); hand error at contact {e:.1f} mm; arm servo updates {su}"
+        source: "{run}/stages/numbers.json"
+        fields: {st: status, tr: max_travel_mm, e: hand_err_contact_mm, su: servo_updates}
+        color: good
+
+  - id: s6_result
+    kind: image
+    duration_s: 11
+    stage: 6
+    module: "orchestrator: TaskResult + run directory (issue 080)"
+    command: "cat runs/demo/e2e/<stamp>/attempt*/result.json ; scripts/demo_e2e/render_stages.py --parts result"
+    title: "Result: TaskResult and per-stage wall times"
+    image: "{run}/stages/s6_result.png"
+    numbers:
+      - text: "{st}: perception {tp:.2f} s, agent {ta:.2f} s, generation {tg:.1f} s, execution {te:.1f} s, total {tt:.1f} s"
+        source: "{run}/stages/numbers.json"
+        fields: {st: status, tp: t_perception_s, ta: t_agent_s, tg: t_generation_s, te: t_execution_s, tt: t_total_s}
+
+  - id: results_card
+    kind: card
+    duration_s: 12
+    title: "This run, in numbers"
+    lines:
+      - text: "Status {st}; button pressed with {tr:.1f} mm cap travel; hand {e:.1f} mm from the target at contact"
+        source: "{run}/stages/numbers.json"
+        fields: {st: status, tr: max_travel_mm, e: hand_err_contact_mm}
+        color: good
+      - text: "Perception error {pe:.1f} mm ({be}); {w} approach walk(s); condition {c}"
+        source: "{run}/stages/numbers.json"
+        fields: {pe: perception_err_mm, be: perception_backend, w: walks, c: condition}
+      - text: "Live API-1 generation: {v}/{k} feasible candidates, {g:.1f} s; contact error {pre:.1f} → {post:.2f} mm by IK"
+        source: "{run}/stages/numbers.json"
+        fields: {v: api1_valid, k: api1_k, g: api1_client_wall_s, pre: api1_sel_pre_ik_mm, post: api1_sel_post_ik_mm}
+      - text: "Wall time: API-3 total {tt:.1f} s (execution {te:.1f} s), plus {il:.1f} s Isaac launch and a {wu:.0f} s cold warm-up of API-1"
+        source: "{run}/stages/numbers.json"
+        fields: {tt: t_total_s, te: t_execution_s, il: isaac_launch_s, wu: warmup_wall_s}
+      - text: "Context (bank clips, gt perception): the same instruction over 10 seeded buttons, C3+S2: 9/10 SUCCEEDED"
+        source: internal/results/phase3_M3D_completed.md
+
+  - id: appendix_card
+    kind: card
+    duration_s: 5
+    title: "Appendix: measured results behind the demo"
+    lines:
+      - "A. open vs closed loop · B. tracking chain · C. perception backends · D. task scenes · E. pick generation · F. benchmarks status"
+
+  - id: a_open_closed
+    kind: clip
+    title: "A. Open loop vs closed loop (Phase 2, M2E)"
+    subtitle: "Walk-up press of button bp_10, seed 0. Left: open loop C1. Right: closed loop C3 (re-grounding + arm IK). Bar = cap travel."
+    clip:
+      path: runs/demo/v1/rerender/m2e_open_vs_closed.mp4
+      fallback: internal/results/phase2_M2E_completed.mp4
+      cuts: [[0.0, null]]
+      speed: 1.0
+      hold_s: 1.0
+    numbers:
+      - text: "First open-loop simulation (issue 060.1): pressed 1/6; every miss was root drift"
+        source: internal/results/phase2_M2E_first_sim.md
+      - text: "Walk-up, 6 targets x 3 seeds: pressed C1 0/18, C3 15/18, C3+S2 16/18; median drift C1 537.7 mm, C3 19.8 mm"
+        source: internal/results/phase2_M2E_completed.md
+      - text: "Stand-in-place, 5 targets x 3 seeds: pressed C1b 3/15, C3 5/15, C3+S2 15/15 (the arm servo removes SONIC's raised-arm error)"
+        source: internal/results/phase2_M2E_completed.md
+
+  - id: b_tracking
+    kind: clip
+    title: "B. Whole-body tracking chain (Phase 2, M2D / G2D)"
+    subtitle: "Pretrained SONIC tracks DreamControl Kick 11, then Button_Press 12, chained without reset. Green ghost = reference at its own root."
+    clip: {path: internal/results/phase2_M2D_completed.mp4, cuts: [[0.0, null]], speed: 1.5}
+    numbers:
+      - text: "Joint tracking error mpjpe_l: Kick 20.6 mm, Button_Press 18.6 mm; no guard trip, no SONIC termination"
+        source: internal/results/phase2_M2D_completed.md
+      - text: "In-loop ButtonDetector: pressed, max cap depression 10.0 mm (bottomed); 1240 steps, no reset (one run, not a success rate)"
+        source: internal/results/phase2_M2D_completed.md
+
+  - id: c_perception
+    kind: clip
+    title: "C. Perception backends, same frames (Phase 3, M3B)"
+    subtitle: "Left: third-person view. Middle: Isaac RTX torso camera. Right: MuJoCo twin. Crosses = backend estimates, green = ground truth."
+    clip: {path: internal/results/phase3_M3B_completed.mp4, cuts: [[0.0, 6.0], [12.75, 16.5]], speed: 0.8}
+    disclosure_extra: "oracle = renderer segmentation ids (oracle segmentation)."
+    numbers:
+      - text: "Isaac RTX grid set, 33 captures, median 3D button error: oracle 0.3 mm, OWLv2 + SAM 2.1 (hybrid) 0.5 mm, Grounding DINO + SAM 2.1 0.4 mm"
+        source: internal/results/phase3_M3B_completed.md
+      - text: "Learned backend with monocular metric depth instead of sensor depth: 234.2 mm median, 33/33 detected"
+        source: internal/results/phase3_M3B_completed.md
+      - text: "Tabletop grasp points (071), p95 vs the GT rule: oracle 1.7 mm, hybrid 3.7 mm, learned (monocular depth) 131 mm"
+        source: internal/results/phase3_M3B_tabletop.md
+
+  - id: d_scenes
+    kind: clip
+    title: "D. Task scenes and success detectors: tabletop pick, ball to basket, kick, sit (M3A)"
+    subtitle: "Isaac Lab scenes with ground truth and detectors. The pick here is driven by a scripted palm probe, not by the robot hand."
+    clip: {path: internal/results/phase3_M3A_completed.mp4, cuts: [[0.0, 7.5], [15.3, 28.0]], speed: 1.25}
+    disclosure_extra: "Grasp = attachment abstraction (the G1 asset has fixed Dex3 fingers)."
+    numbers:
+      - text: "Tabletop pick (box 0.2 kg, mug 0.25 kg, ball 0.1 kg): attach, lift 0.15 m, hold 2 s, lower, release; PickDetector success"
+        source: internal/results/phase3_M3A_completed.md
+      - text: "Scripted-env verdicts vs expected outcome: 18 / 18 (tabletop 8, ball_basket 4, kick 4, sit 2); no robot fell"
+        source: internal/results/phase3_M3A_completed.md
+
+  - id: e_pick_gen
+    kind: clip
+    title: "E. Target-conditioned pick generation (Phase 1, M2A pick)"
+    subtitle: "Side grasp standing, side grasp walk-up, top grasp, ground pick. Red sphere = grasp point; it follows the palm after contact."
+    clip: {path: internal/results/phase1_M2A_pick_completed.mp4, cuts: [[0.0, null]], speed: 1.0, hold_s: 1.0}
+    disclosure_extra: "GRASP = ATTACHMENT ABSTRACTION: kinematic generation only; fingers never close; picks were not executed by SONIC here."
+    numbers:
+      - text: "K = 8 live generation, SUCCEEDED requests: side grasp standing 8 of 8 (64/64 candidates valid), top grasp + palm-down IK 10 of 10, ground pick 6 of 10"
+        source: internal/results/phase1_M2A_pick_completed.md
+      - text: "Pick bank (bank_only): 60/60 SUCCEEDED, latency median 0.62 s"
+        source: internal/results/phase1_M2A_pick_completed.md
+
+  - id: f_benchmarks
+    kind: card
+    duration_s: 10
+    title: "F. Benchmarks and studies: status"
+    lines:
+      - text: "Button generation benchmark (049): 81 reachable requests, 81 SUCCEEDED; post-IK error max 0.04 mm (stand)"
+        source: internal/results/phase1_M2A_completed.md
+      - text: "Reachable-set IK gate G2A: 19 / 19 cells within 2 cm at the 0.30 m correction radius"
+        source: internal/results/phase1_M2A_ik_completed.md
+      - "E6 (SONIC SMPL encoder) and R153 (27+zeros vs native 29-DOF retarget): runs in progress, no numbers yet."
+      - "E1-E4 benchmark (open vs closed loop, best-of-K, IK-only, target noise): pilot runs in progress; no results yet."
+      - "Picking execution with SONIC (attachment grasp): not run yet; pick footage above is generation only."
+
+  - id: closing
+    kind: card
+    duration_s: 12
+    title: "Done vs in progress"
+    lines:
+      - "Done (built, measured, awaiting approval): API-1 generation service (button + pick skills), API-2 closed-loop execute_skill,
+        API-3 execute_instruction, pluggable perception on Isaac RTX, task scenes + detectors, replayed agent over 101 golden cases."
+      - text: "Closed loop is what makes it work: walk-up 0/18 (C1) → 16/18 (C3+S2); standing 15/15 with the arm servo"
+        source: internal/results/phase2_M2E_completed.md
+        color: good
+      - "In progress: E1-E4 benchmarks at full n, E6 / R153 studies, picking execution, left-arm presses."
+      - "Limits: simulation only; replayed agent; attachment grasp; buttons above about 1.25 m are marginal; button ~0.4 m to the side
+        still fails (walk clips only walk forward)."

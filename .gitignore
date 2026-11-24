@@ -1,0 +1,96 @@
+# --- Root-anchored: non-source trees (leading "/" so src/**/assets etc. stay tracked) ---
+/assets/
+/.tmp/
+/internal/
+/logs/
+/.envs/
+/runs/
+# Upstream clones; pinned commits live in scripts/remote/clifford/submodules.pins
+# (scripts/remote/clifford/05_finalize_after_unpack.sh re-clones from it).
+/submodules/
+/from_clifford/
+/.claude/
+
+# --- Python / tooling caches and build outputs (anywhere) ---
+__pycache__/
+*.pyc
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+build/
+dist/
+.ipynb_checkpoints/
+
+# --- Logs, pid files, OS cruft (anywhere) ---
+*.log
+*.pid
+.DS_Store
+*.out
+nohup.out
+
+# --- Editor / OS / local-tool cruft (anywhere) ---
+*.swp
+*.swo
+*~
+*.orig
+*.rej
+*.bak
+Thumbs.db
+.vscode/
+.idea/
+.coverage
+.coverage.*
+htmlcov/
+.hypothesis/
+.venv/
+venv/
+.env
+.env.*
+
+# --- Local outputs that tools drop into the working directory ---
+# Hydra / Isaac Lab write outputs/ and multirun/ in the cwd; uv/pip/HF caches belong in $HOME, not here.
+/outputs/
+/multirun/
+/.cache/
+
+# --- Large binaries: generated data, checkpoints, clips, bundles (fetched or regenerated, never committed) ---
+# Small data that IS needed stays tracked via the negations below (configs/**, tests/**).
+*.pkl
+*.pt
+*.pth
+*.ckpt
+*.safetensors
+*.onnx
+*.h5
+*.npy
+*.npz
+!/configs/**/*.npz
+!/tests/**/*.npz
+!/tests/**/*.npy
+*.mp4
+*.avi
+*.mov
+*.webm
+!/docs/**/*.mp4
+*.tar
+*.tar.gz
+*.tgz
+*.zip
+
+# --- Private, host-specific helpers (not useful outside the original workstation) ---
+# research scratch scripts (hard-coded host paths, superseded by scripts/analysis/* and src/)
+/scripts/analysis/research_scratch/
+# plan-backlog tools: they only read/write internal/Plans (internal/ is not published)
+/scripts/plan_tools/
+
+# benchmark code snapshots written by the eval sweep (generated; reproducibility copies)
+/.snapshots/
+
+# personal host-transfer and host-specific tooling (kept locally, not published)
+/scripts/remote/make_clifford_bundle.sh
+/scripts/remote/clifford/00_check_host.sh
+/scripts/remote/clifford/01_sync_repo.md
+/scripts/remote/clifford/04_fetch_results.md
+/scripts/remote/clifford/05_finalize_after_unpack.sh
+/scripts/ops/gpu9_guard.sh

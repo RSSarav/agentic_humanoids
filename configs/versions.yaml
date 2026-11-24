@@ -1,0 +1,750 @@
+# Version & checkpoint manifest (issue 002). GENERATED: do not edit by hand.
+# Regenerate: python3 scripts/tools/versions_manifest.py --write
+# Check:      python3 scripts/tools/versions_manifest.py --check [--fast]
+# Paths are relative to the repo root, ~ (home) or ${HF_HOME} (default ~/.cache/hf).
+# sha256 is null (hashed: false) for files >= hash_limit_bytes (2 GiB): listed by size only.
+schema: ah-versions/1
+generator: scripts/tools/versions_manifest.py --write
+hash_limit_bytes: 2147483648
+envs:
+  trajgen:
+    python_exe: .envs/trajgen/bin/python
+    present: true
+    python: 3.10.22
+    packages:
+      torch: 2.8.0+cu126
+      torchvision: 0.23.0+cu126
+      jax: 0.6.2
+      jaxlib: 0.6.2
+      jax-cuda12-plugin: 0.6.2
+      jaxlie: 1.5.0
+      jaxls: 0.0.0
+      pyroki: 0.0.0
+      pytorch_kinematics: 0.10.0
+      numpy: 1.26.4
+      scipy: 1.15.3
+      clip-anytorch: 2.6.0
+      smplx: 0.1.28
+      spacy: 3.8.18
+      pydantic: 2.14.4
+      pyyaml: 6.0.4
+      viser: 1.1.1
+      yourdfpy: 0.0.60
+      trimesh: 5.2.2
+      setuptools: 69.5.1
+      pytest: 9.2.0
+      isaac_utils: 0.0.1
+      agentic_humanoids: 0.1.0
+    vcs:
+      pyroki:
+        url: https://github.com/chungmin99/pyroki.git
+        commit: 388e43e1fc0d0ee382968d3dd72970fd62a0450c
+      jaxls:
+        url: https://github.com/brentyi/jaxls.git
+        commit: 50a58be88c5ef74532f09e3f55268b4f02c490e3
+    editable:
+      isaac_utils: submodules/DreamControl/Training/isaac_utils
+      agentic_humanoids: .
+  sonic:
+    python_exe: .envs/sonic/bin/python
+    present: true
+    python: 3.11.18
+    packages:
+      torch: 2.7.0
+      torchvision: 0.22.0
+      numpy: 1.26.4
+      scipy: 1.15.3
+      isaacsim: 5.1.0.0
+      isaacsim-kernel: 5.1.0.0
+      isaaclab: 2.3.2.post1
+      gear_sonic: 0.1.0
+      rsl-rl-lib: 3.0.1
+      warp-lang: 1.8.1
+      mujoco: 4.0.1
+      transformers: 5.17.0
+      huggingface_hub: 1.16.1
+      safetensors: 0.8.0
+      onnx: 1.23.2
+      opencv-python: 4.11.0.86
+      smplx: 0.1.28
+      smpl_sim: 0.0.1
+      vector_quantize_pytorch: 1.31.6
+      pydantic: 2.11.10
+      pyyaml: 6.0.2
+      fastapi: 0.115.7
+      uvicorn: 0.29.0
+      httpx: 0.28.1
+      imageio: 2.37.0
+      trimesh: 4.5.1
+      pytest: 9.1.1
+      agentic_humanoids: 0.1.0
+    vcs:
+      smplx:
+        url: https://github.com/ZhengyiLuo/smplx.git
+        commit: a5b8e4ac14f79f3f33fd2cf2a16e6f507146b813
+      smpl_sim:
+        url: https://github.com/ZhengyiLuo/SMPLSim.git
+        commit: b5c08720503ad5fff64050c4d289c42d947fcf8d
+    editable:
+      gear_sonic: submodules/GR00T-WholeBodyControl/gear_sonic
+      agentic_humanoids: .
+  dreamcontrol:
+    python_exe: .envs/dreamcontrol/bin/python
+    present: false
+upstream:
+  DreamControl:
+    path: submodules/DreamControl
+    url: https://github.com/GenRobo/DreamControl.git
+    pin: ec28b508313d6837de52c68247fbc8cf81fe4935
+    head: ec28b508313d6837de52c68247fbc8cf81fe4935
+  GR00T-WholeBodyControl:
+    path: submodules/GR00T-WholeBodyControl
+    url: https://github.com/NVlabs/GR00T-WholeBodyControl.git
+    pin: 1e1ec4f5f27e6c3e03048f693bd7c60cce04afda
+    head: 1e1ec4f5f27e6c3e03048f693bd7c60cce04afda
+files:
+- name: sonic_last
+  kind: checkpoint
+  source: HF nvidia/GEAR-SONIC via download_from_hf.py --training --no-smpl (scripts/env/install_sonic_env.sh)
+  path: submodules/GR00T-WholeBodyControl/sonic_release/last.pt
+  size: 469418283
+  sha256: e6bdab3f64a39336b3d41877d4f497d05f58af275f288ec0e6746c283ded8909
+  hashed: true
+- name: sonic_step_041550
+  kind: checkpoint
+  source: HF nvidia/GEAR-SONIC (same download)
+  path: submodules/GR00T-WholeBodyControl/sonic_release/model_step_041550.pt
+  size: 469418283
+  sha256: e6bdab3f64a39336b3d41877d4f497d05f58af275f288ec0e6746c283ded8909
+  hashed: true
+- name: sonic_config
+  kind: config
+  source: HF nvidia/GEAR-SONIC (same download)
+  path: submodules/GR00T-WholeBodyControl/sonic_release/config.yaml
+  size: 28331
+  sha256: f08187795fa16a839a28bc1c18e0555d38d9420e03733744341cdcb56ab629c7
+  hashed: true
+- name: omnicontrol_humanml3d
+  kind: checkpoint
+  source: Google Drive id in DreamControl TrajGen README (scripts/dreamcontrol/stage_trajgen_workspace.sh)
+  path: assets/dreamcontrol/omnicontrol_ckpt/model_humanml3d.pt
+  size: 174792507
+  sha256: 886b722e95496f4ceafd704c4e1d0578888733d12ce67429677b80a91a9c36d0
+  hashed: true
+- name: glove_data
+  kind: embedding
+  source: GloVe subset (same script)
+  path: assets/dreamcontrol/glove/our_vab_data.npy
+  size: 10077728
+  sha256: 73ed9b73ee5bc5ab683661c132b9f98fe305672dffdf70ceeac1bc447543d668
+  hashed: true
+- name: glove_idx
+  kind: embedding
+  source: GloVe subset (same script)
+  path: assets/dreamcontrol/glove/our_vab_idx.pkl
+  size: 79811
+  sha256: d85dce83d2c27a92bb94bb51dc1f55a04fcaa328c359d23eccf648e296c16493
+  hashed: true
+- name: glove_words
+  kind: embedding
+  source: GloVe subset (same script)
+  path: assets/dreamcontrol/glove/our_vab_words.pkl
+  size: 67470
+  sha256: fac88da1be6f00d36b72b88c9745c8ac35a94a7bd6ccf1fa3bab380faf8c2e0d
+  hashed: true
+- name: clip_vit_b32
+  kind: checkpoint
+  source: OpenAI CLIP, fetched by clip-anytorch on first OmniControl load
+  path: ~/.cache/clip/ViT-B-32.pt
+  size: 353976522
+  sha256: 40d365715913c9da98579312b702a82c18be219cc2a73407c4526f58eba950af
+  hashed: true
+- name: ik_workspace_right
+  kind: derived
+  source: project-generated arm workspace map (motiongen/ik)
+  path: assets/workspace/g1_29_right_rubber_hand_waist-fixed.npz
+  size: 1332891
+  sha256: 972b40f63a3a127b30a8e0a4b60f92487c6200494bcb710d402eab1c5b8a8600
+  hashed: true
+- name: ik_workspace_left
+  kind: derived
+  source: project-generated arm workspace map (motiongen/ik)
+  path: assets/workspace/g1_29_left_rubber_hand_waist-fixed.npz
+  size: 1332808
+  sha256: ca5d87ba2ec6c3b9f85be42f09c7eba567fb3e9f58743119f7dc9872d0c9febb
+  hashed: true
+hf_models:
+  google/owlv2-base-patch16-ensemble:
+    revision: cfd3195ba4ea9592eec887ded089f4c08eff231d
+    files:
+    - path: ${HF_HOME}/hub/models--google--owlv2-base-patch16-ensemble/snapshots/cfd3195ba4ea9592eec887ded089f4c08eff231d/added_tokens.json
+      size: 67
+      sha256: e5dc0da35d20111e8ff3fdfc03682beca23d5f94ed74331bce81786b2636a24f
+      hashed: true
+    - path: ${HF_HOME}/hub/models--google--owlv2-base-patch16-ensemble/snapshots/cfd3195ba4ea9592eec887ded089f4c08eff231d/config.json
+      size: 414
+      sha256: ba9df8c25a4b8461887dd0a93d9252c9cd84697fe8d49a9d8794ce409af9acb2
+      hashed: true
+    - path: ${HF_HOME}/hub/models--google--owlv2-base-patch16-ensemble/snapshots/cfd3195ba4ea9592eec887ded089f4c08eff231d/merges.txt
+      size: 524619
+      sha256: 9fd691f7c8039210e0fced15865466c65820d09b63988b0174bfe25de299051a
+      hashed: true
+    - path: ${HF_HOME}/hub/models--google--owlv2-base-patch16-ensemble/snapshots/cfd3195ba4ea9592eec887ded089f4c08eff231d/model.safetensors
+      size: 619918824
+      sha256: e1e130b9e404cf91a75ad45644c1da9d7fa5284085eecc864266a6923efb99e7
+      hashed: true
+    - path: ${HF_HOME}/hub/models--google--owlv2-base-patch16-ensemble/snapshots/cfd3195ba4ea9592eec887ded089f4c08eff231d/preprocessor_config.json
+      size: 425
+      sha256: cf3e396635b797ee1a464e1b2836e98748f8edac19e89aaa2c93b55ac15b0064
+      hashed: true
+    - path: ${HF_HOME}/hub/models--google--owlv2-base-patch16-ensemble/snapshots/cfd3195ba4ea9592eec887ded089f4c08eff231d/special_tokens_map.json
+      size: 121
+      sha256: d6e2b9cf664efbad2d22998b8d3da986abcbeed3e0825ad33605c9401f9cf73e
+      hashed: true
+    - path: ${HF_HOME}/hub/models--google--owlv2-base-patch16-ensemble/snapshots/cfd3195ba4ea9592eec887ded089f4c08eff231d/tokenizer_config.json
+      size: 1100
+      sha256: b55cda6198e152ded427c8a9b3faf1cccf27a7fa080697a62f6ff143f511f44f
+      hashed: true
+    - path: ${HF_HOME}/hub/models--google--owlv2-base-patch16-ensemble/snapshots/cfd3195ba4ea9592eec887ded089f4c08eff231d/vocab.json
+      size: 1059962
+      sha256: e089ad92ba36837a0d31433e555c8f45fe601ab5c221d4f607ded32d9f7a4349
+      hashed: true
+  IDEA-Research/grounding-dino-tiny:
+    revision: a2bb814dd30d776dcf7e30523b00659f4f141c71
+    files:
+    - path: ${HF_HOME}/hub/models--IDEA-Research--grounding-dino-tiny/snapshots/a2bb814dd30d776dcf7e30523b00659f4f141c71/added_tokens.json
+      size: 82
+      sha256: 909e96cb32d92ce728a01bc99850cbba26196d74115c17ebeb019275412588f2
+      hashed: true
+    - path: ${HF_HOME}/hub/models--IDEA-Research--grounding-dino-tiny/snapshots/a2bb814dd30d776dcf7e30523b00659f4f141c71/config.json
+      size: 1644
+      sha256: eec82c5ab66e16df12a9a212e68ac011779927c2536cf9078658e35d85f0c67a
+      hashed: true
+    - path: ${HF_HOME}/hub/models--IDEA-Research--grounding-dino-tiny/snapshots/a2bb814dd30d776dcf7e30523b00659f4f141c71/model.safetensors
+      size: 689359096
+      sha256: 1a2412ef99bd74bcd3c2a246fa1e48581f8889a1300c9051974741314fc042f3
+      hashed: true
+    - path: ${HF_HOME}/hub/models--IDEA-Research--grounding-dino-tiny/snapshots/a2bb814dd30d776dcf7e30523b00659f4f141c71/preprocessor_config.json
+      size: 457
+      sha256: 8454179ba95e2ad22947835aad7b45862a601fc0055ab88bf1ee70892d3aea60
+      hashed: true
+    - path: ${HF_HOME}/hub/models--IDEA-Research--grounding-dino-tiny/snapshots/a2bb814dd30d776dcf7e30523b00659f4f141c71/special_tokens_map.json
+      size: 125
+      sha256: b6d346be366a7d1d48332dbc9fdf3bf8960b5d879522b7799ddba59e76237ee3
+      hashed: true
+    - path: ${HF_HOME}/hub/models--IDEA-Research--grounding-dino-tiny/snapshots/a2bb814dd30d776dcf7e30523b00659f4f141c71/tokenizer.json
+      size: 711396
+      sha256: d241a60d5e8f04cc1b2b3e9ef7a4921b27bf526d9f6050ab90f9267a1f9e5c66
+      hashed: true
+    - path: ${HF_HOME}/hub/models--IDEA-Research--grounding-dino-tiny/snapshots/a2bb814dd30d776dcf7e30523b00659f4f141c71/tokenizer_config.json
+      size: 1237
+      sha256: d40ab645b68211910b9170d22433d43186a6ec8ee6fd10ba170524b25bf4fb56
+      hashed: true
+    - path: ${HF_HOME}/hub/models--IDEA-Research--grounding-dino-tiny/snapshots/a2bb814dd30d776dcf7e30523b00659f4f141c71/vocab.txt
+      size: 231508
+      sha256: 07eced375cec144d27c900241f3e339478dec958f92fddbc551f295c992038a3
+      hashed: true
+  facebook/sam2.1-hiera-small:
+    revision: ee5bba1d82bb8749febdf90f45e84b687142ba03
+    files:
+    - path: ${HF_HOME}/hub/models--facebook--sam2.1-hiera-small/snapshots/ee5bba1d82bb8749febdf90f45e84b687142ba03/config.json
+      size: 5698
+      sha256: 97ff9f65b76d107acda4247885f0a5555d0048850ae3c5f97183df289aaecde9
+      hashed: true
+    - path: ${HF_HOME}/hub/models--facebook--sam2.1-hiera-small/snapshots/ee5bba1d82bb8749febdf90f45e84b687142ba03/model.safetensors
+      size: 184305280
+      sha256: 0a4067b11ce1e23d5229203f11c718a823060d15a4b23fa2372a7d4b77cbbc60
+      hashed: true
+    - path: ${HF_HOME}/hub/models--facebook--sam2.1-hiera-small/snapshots/ee5bba1d82bb8749febdf90f45e84b687142ba03/preprocessor_config.json
+      size: 683
+      sha256: 6ebf229ee259368ce4a8d4f2fe893a72b053023710853e257253939e601f583d
+      hashed: true
+    - path: ${HF_HOME}/hub/models--facebook--sam2.1-hiera-small/snapshots/ee5bba1d82bb8749febdf90f45e84b687142ba03/processor_config.json
+      size: 95
+      sha256: f8a68e865cfad115c1c2763f3d93eca7b1c622da06da2a9273eb437fb2389b6d
+      hashed: true
+    - path: ${HF_HOME}/hub/models--facebook--sam2.1-hiera-small/snapshots/ee5bba1d82bb8749febdf90f45e84b687142ba03/sam2.1_hiera_s.yaml
+      size: 3761
+      sha256: 632e5cd0104f5ab6cd4f9d2dfd80a8e7240e481ad7960a13cad2ae3504b88dbd
+      hashed: true
+    - path: ${HF_HOME}/hub/models--facebook--sam2.1-hiera-small/snapshots/ee5bba1d82bb8749febdf90f45e84b687142ba03/video_preprocessor_config.json
+      size: 705
+      sha256: 9fccfe5f464ec38c2f236d0e6a68e95511c80c22132fc2fa4b9f7b65f24fad95
+      hashed: true
+  depth-anything/Depth-Anything-V2-Small-hf:
+    revision: 5426e4f0f36572d16453bbda7a8389317b1bef99
+    files:
+    - path: ${HF_HOME}/hub/models--depth-anything--Depth-Anything-V2-Small-hf/snapshots/5426e4f0f36572d16453bbda7a8389317b1bef99/config.json
+      size: 950
+      sha256: c56698d3643dde1f83ea2212759e6b31a22b8f827246a36dd007ee8a22b3ff75
+      hashed: true
+    - path: ${HF_HOME}/hub/models--depth-anything--Depth-Anything-V2-Small-hf/snapshots/5426e4f0f36572d16453bbda7a8389317b1bef99/model.safetensors
+      size: 99173660
+      sha256: 3152477ce0d8d6978d76b995120de97cb5b928701fd0f817769f59e249a16b70
+      hashed: true
+    - path: ${HF_HOME}/hub/models--depth-anything--Depth-Anything-V2-Small-hf/snapshots/5426e4f0f36572d16453bbda7a8389317b1bef99/preprocessor_config.json
+      size: 775
+      sha256: d41175c0d889477ca8fc67191e540faef14baf6275157b3fdecf78469e6bbf84
+      hashed: true
+  depth-anything/Depth-Anything-V2-Metric-Indoor-Small-hf:
+    revision: 8078d68a9c75a972131914f6afd0c1723be0da7f
+    files:
+    - path: ${HF_HOME}/hub/models--depth-anything--Depth-Anything-V2-Metric-Indoor-Small-hf/snapshots/8078d68a9c75a972131914f6afd0c1723be0da7f/config.json
+      size: 1063
+      sha256: 0b1d9fc591693d16b864249a9cfcf5264c8c00be999c1643fa1c64dc105d55f8
+      hashed: true
+    - path: ${HF_HOME}/hub/models--depth-anything--Depth-Anything-V2-Metric-Indoor-Small-hf/snapshots/8078d68a9c75a972131914f6afd0c1723be0da7f/model.safetensors
+      size: 99173660
+      sha256: e990eb82fbf11b05b7813261196a2b841bdcf5a05f64396724a8987fa90504a3
+      hashed: true
+    - path: ${HF_HOME}/hub/models--depth-anything--Depth-Anything-V2-Metric-Indoor-Small-hf/snapshots/8078d68a9c75a972131914f6afd0c1723be0da7f/preprocessor_config.json
+      size: 437
+      sha256: 533b16a60445d7cab5086d39b45f92be45624b977972c62d5984d93e98366063
+      hashed: true
+remote_revisions:
+  nvidia/GEAR-SONIC:
+    revision: 6733128a3d8a523b1418b06bca3cdf61c8b0987f
+    source: internal/Investigations/Incompatibilty_test/evidence/sonic_model.md
+host:
+  nvidia_driver: 570.133.07
+  uv: uv 0.13.9 (x86_64-unknown-linux-gnu)
+env_freeze:
+  trajgen:
+  - absl-py==2.5.1
+  - agentic_humanoids==0.1.0
+  - annotated-doc==0.0.6
+  - annotated-types==0.8.0
+  - anyio==4.16.0
+  - arm_pytorch_utilities==0.5.0
+  - attrs==26.1.0
+  - beautifulsoup4==4.15.0
+  - blis==1.3.4
+  - blobfile==3.3.0
+  - catalogue==2.0.10
+  - certifi==2026.11.20
+  - charset-normalizer==3.5.3
+  - click==8.5.1
+  - clip-anytorch==2.6.0
+  - cloudpathlib==0.26.0
+  - cloudpickle==3.1.3
+  - colorlog==6.12.0
+  - confection==1.3.4
+  - contourpy==1.3.2
+  - cycler==0.12.1
+  - cymem==2.0.16
+  - docstring_parser==0.18.0
+  - easydict==1.14
+  - embreex==4.4.0.post1
+  - exceptiongroup==1.3.2
+  - filelock==4.1.0
+  - fonttools==4.65.0
+  - fsspec==2026.9.0
+  - ftfy==6.3.1
+  - gdown==6.5.2
+  - gitdb==4.0.12
+  - GitPython==3.2.1
+  - h11==0.16.0
+  - h5py==3.16.0
+  - httpcore==1.0.9
+  - httpx==0.28.1
+  - idna==3.20
+  - imageio-ffmpeg==0.8.1
+  - ImageIO==2.38.0
+  - iniconfig==2.3.1
+  - isaac_utils==0.0.1
+  - jax-cuda12-pjrt==0.6.2
+  - jax-cuda12-plugin==0.6.2
+  - jax==0.6.2
+  - jax_dataclasses==1.6.3
+  - jaxlib==0.6.2
+  - jaxlie==1.5.0
+  - jaxls==0.0.0
+  - jaxtyping==0.3.7
+  - Jinja2==3.1.6
+  - joblib==1.6.0
+  - jsonschema-specifications==2025.9.1
+  - jsonschema==4.26.0
+  - kiwisolver==1.5.1
+  - llvmlite==0.50.0
+  - loguru==0.8.0
+  - lxml==6.1.3
+  - manifold3d==3.5.5
+  - mapbox_earcut==2.1.0
+  - markdown-it-py==4.3.0
+  - MarkupSafe==3.0.3
+  - matplotlib==3.10.9
+  - mdurl==0.1.2
+  - ml_dtypes==0.5.4
+  - mpmath==1.3.0
+  - msgspec==0.22.0
+  - murmurhash==1.0.16
+  - networkx==3.4.2
+  - numba==0.68.1
+  - numpy==1.26.4
+  - nvidia-cublas-cu12==12.6.4.1
+  - nvidia-cuda-cccl-cu12==12.9.27
+  - nvidia-cuda-cupti-cu12==12.6.80
+  - nvidia-cuda-nvcc-cu12==12.9.86
+  - nvidia-cuda-nvrtc-cu12==12.6.77
+  - nvidia-cuda-runtime-cu12==12.6.77
+  - nvidia-cudnn-cu12==9.10.2.21
+  - nvidia-cufft-cu12==11.3.0.4
+  - nvidia-cufile-cu12==1.11.1.6
+  - nvidia-curand-cu12==10.3.7.77
+  - nvidia-cusolver-cu12==11.7.1.2
+  - nvidia-cusparse-cu12==12.5.4.2
+  - nvidia-cusparselt-cu12==0.7.1
+  - nvidia-nccl-cu12==2.27.3
+  - nvidia-nvjitlink-cu12==12.6.85
+  - nvidia-nvshmem-cu12==3.8.0
+  - nvidia-nvtx-cu12==12.6.77
+  - opt_einsum==3.4.0
+  - packaging==26.3
+  - pillow==12.3.0
+  - pluggy==1.7.0
+  - preshed==3.0.15
+  - psutil==7.2.2
+  - pycollada==0.9.3
+  - pycryptodomex==3.24.2
+  - pydantic==2.14.4
+  - pydantic_core==2.50.5
+  - Pygments==2.21.0
+  - pyliblzfse==0.4.1
+  - pyparsing==3.3.3
+  - pyroki==0.0.0
+  - PySocks==1.7.1
+  - pytest==9.2.0
+  - python-dateutil==3.0.0
+  - pytorch-seed==0.2.0
+  - pytorch_kinematics==0.10.0
+  - PyYAML==6.0.4
+  - referencing==0.37.0
+  - regex==2026.9.29
+  - requests==2.34.2
+  - rich==14.3.4
+  - robot_descriptions==3.3.0
+  - rpds-py==0.30.0
+  - rtree==1.4.1
+  - scipy==1.15.3
+  - setuptools==69.5.1
+  - shapely==2.1.2
+  - shellingham==1.5.4
+  - six==1.17.0
+  - smart_open==10.0.0
+  - smmap==5.0.3
+  - smplx==0.1.28
+  - soupsieve==2.10
+  - spacy-legacy==3.0.12
+  - spacy-loggers==1.0.5
+  - spacy==3.8.18
+  - srsly==2.5.6
+  - svg.path==7.1
+  - sympy==1.14.0
+  - termcolor==3.3.0
+  - thinc==8.3.14
+  - tomli==2.5.0
+  - torch==2.8.0+cu126
+  - torchvision==0.23.0+cu126
+  - tqdm==4.70.1
+  - trimesh==5.2.2
+  - triton==3.4.0
+  - typeguard==4.6.1
+  - typer==0.29.1
+  - typing-inspection==0.4.5
+  - typing_extensions==4.16.0
+  - tyro==1.0.17
+  - tzdata==2026.6
+  - urllib3==2.8.0
+  - vhacdx==0.1.1
+  - viser==1.1.1
+  - wadler_lindig==0.1.8
+  - wasabi==1.1.3
+  - wcwidth==0.9.5
+  - weasel==1.0.1
+  - websockets==16.1.1
+  - wrapt==2.5.2
+  - xxhash==4.1.0
+  - yourdfpy==0.0.60
+  - zstandard==0.25.0
+  sonic:
+  - absl-py==2.5.1
+  - accelerate==1.16.0
+  - agentic_humanoids==0.1.0
+  - aioboto3==15.1.0
+  - aiobotocore==2.24.0
+  - aiodns==3.1.1
+  - aiofiles==23.2.1
+  - aiohappyeyeballs==2.4.4
+  - aiohttp==3.11.11
+  - aioitertools==0.11.0
+  - aiosignal==1.3.2
+  - annotated-doc==0.0.7
+  - annotated-types==0.8.0
+  - antlr4-python3-runtime==4.9.3
+  - anyio==4.14.2
+  - asteval==1.0.6
+  - asttokens==3.0.2
+  - async-timeout==5.0.1
+  - attrs==25.1.0
+  - awscrt==0.23.8
+  - azure-core==1.28.0
+  - azure-identity==1.13.0
+  - azure-storage-blob==12.17.0
+  - blinker==1.9.0
+  - boto3==1.39.11
+  - botocore==1.39.11
+  - certifi==2026.11.20
+  - cffi==2.1.1
+  - charset-normalizer==3.3.2
+  - click==8.5.1
+  - cloudpickle==3.1.3
+  - comm==0.2.3
+  - ConfigArgParse==1.10.2
+  - contourpy==1.3.1
+  - coverage==7.4.4
+  - cryptography==44.0.0
+  - cwevals==0.0.1b3
+  - cycler==0.11.0
+  - dash==4.5.1
+  - datasets==5.0.1
+  - decorator==5.3.2
+  - dill==0.4.1
+  - distro==1.9.0
+  - easydict==1.14
+  - einops==0.8.2
+  - einx==0.4.3
+  - executing==2.3.0
+  - Farama-Notifications==0.0.6
+  - fastapi==0.115.7
+  - fastjsonschema==2.22.3
+  - filelock==3.13.1
+  - flaky==3.8.1
+  - Flask==3.1.3
+  - flatdict==4.0.0
+  - fonttools==4.55.3
+  - frozendict==2.5.1
+  - frozenlist==1.5.0
+  - fsspec==2024.6.1
+  - gear_sonic==0.1.0
+  - gitdb==4.0.12
+  - GitPython==3.2.1
+  - glfw==2.11.0
+  - grpcio==1.85.3
+  - gunicorn==23.0.0
+  - gymnasium==1.2.0
+  - h11==0.16.0
+  - h5py==3.16.0
+  - hf-xet==1.8.0
+  - hidapi==0.14.0.post2
+  - httpcore==1.0.9
+  - httptools==0.6.1
+  - httpx==0.28.1
+  - huggingface_hub==1.16.1
+  - hydra-core==1.3.2
+  - idna-ssl==1.1.0
+  - idna==3.10
+  - imageio-ffmpeg==0.8.1
+  - imageio==2.37.0
+  - importlib_metadata==10.2.0
+  - iniconfig==2.3.1
+  - ipython==9.19.1
+  - ipython_pygments_lexers==1.1.1
+  - ipywidgets==8.1.9
+  - isaaclab==2.3.2.post1
+  - isaacsim-app==5.1.0.0
+  - isaacsim-asset==5.1.0.0
+  - isaacsim-benchmark==5.1.0.0
+  - isaacsim-code-editor==5.1.0.0
+  - isaacsim-core==5.1.0.0
+  - isaacsim-cortex==5.1.0.0
+  - isaacsim-example==5.1.0.0
+  - isaacsim-extscache-kit-sdk==5.1.0.0
+  - isaacsim-extscache-kit==5.1.0.0
+  - isaacsim-extscache-physics==5.1.0.0
+  - isaacsim-gui==5.1.0.0
+  - isaacsim-kernel==5.1.0.0
+  - isaacsim-replicator==5.1.0.0
+  - isaacsim-rl==5.1.0.0
+  - isaacsim-robot-motion==5.1.0.0
+  - isaacsim-robot-setup==5.1.0.0
+  - isaacsim-robot==5.1.0.0
+  - isaacsim-ros1==5.1.0.0
+  - isaacsim-ros2==5.1.0.0
+  - isaacsim-sensor==5.1.0.0
+  - isaacsim-storage==5.1.0.0
+  - isaacsim-template==5.1.0.0
+  - isaacsim-test==5.1.0.0
+  - isaacsim-utils==5.1.0.0
+  - isaacsim==5.1.0.0
+  - isodate==0.6.1
+  - itsdangerous==2.2.0
+  - janus==2.1.1
+  - jedi==0.20.1
+  - Jinja2==3.1.6
+  - jmespath==1.0.1
+  - joblib==1.6.0
+  - jsonschema-specifications==2025.9.1
+  - jsonschema==4.26.0
+  - junitparser==5.0.3
+  - jupyter_core==5.9.1
+  - jupyterlab_widgets==3.0.17
+  - kiwisolver==1.4.4
+  - lazy-importer==0.1.0
+  - llvmlite==0.42.0
+  - loguru==0.8.0
+  - lxml==6.1.3
+  - markdown-it-py==4.3.0
+  - Markdown==3.11.3
+  - MarkupSafe==2.1.3
+  - matplotlib-inline==0.2.2
+  - matplotlib==3.10.3
+  - mdurl==0.1.2
+  - mediapy==1.2.7
+  - ml_dtypes==0.5.4
+  - moviepy==2.2.1
+  - mpmath==1.3.0
+  - msal-extensions==1.0.0
+  - msal==1.27.0
+  - mujoco-core==4.0.1
+  - mujoco-studio-wasm==4.0.1
+  - mujoco-studio==4.0.1
+  - mujoco==4.0.1
+  - multidict==6.1.0
+  - multiprocess==0.70.19
+  - narwhals==2.29.0
+  - nbformat==5.11.1
+  - nest-asyncio==1.5.6
+  - networkx==3.3
+  - numba==0.59.1
+  - numpy-stl==4.1.4
+  - numpy==1.26.4
+  - nvidia-cublas-cu12==12.6.4.1
+  - nvidia-cuda-cupti-cu12==12.6.80
+  - nvidia-cuda-nvrtc-cu12==12.6.77
+  - nvidia-cuda-runtime-cu12==12.6.77
+  - nvidia-cudnn-cu12==9.5.1.17
+  - nvidia-cufft-cu12==11.3.0.4
+  - nvidia-cufile-cu12==1.11.1.6
+  - nvidia-curand-cu12==10.3.7.77
+  - nvidia-cusolver-cu12==11.7.1.2
+  - nvidia-cusparse-cu12==12.5.4.2
+  - nvidia-cusparselt-cu12==0.6.3
+  - nvidia-nccl-cu12==2.26.2
+  - nvidia-nvjitlink-cu12==12.6.85
+  - nvidia-nvtx-cu12==12.6.77
+  - oauthlib==3.2.2
+  - omegaconf==2.3.1
+  - onnx-ir==1.1.0
+  - onnx==1.23.2
+  - onnxscript==0.7.2
+  - open3d==0.20.0
+  - opencv-python-headless==4.11.0.86
+  - opencv-python==4.11.0.86
+  - opentelemetry-api==1.45.2
+  - opentelemetry-exporter-otlp-proto-common==1.45.2
+  - opentelemetry-proto==1.45.2
+  - opentelemetry-sdk==1.45.2
+  - opentelemetry-semantic-conventions==0.66b2
+  - orjson==3.13.0
+  - osqp==0.6.7.post3
+  - packaging==23.0
+  - pandas==3.0.6
+  - parso==0.8.7
+  - pexpect==4.9.0
+  - pillow==11.3.0
+  - Pint==0.20.1
+  - platformdirs==4.14.8
+  - plotly==7.1.0
+  - pluggy==1.7.0
+  - portalocker==2.7.0
+  - prettytable==3.3.0
+  - proglog==0.1.12
+  - prompt_toolkit==3.0.53
+  - propcache==0.2.1
+  - protobuf==7.36.2
+  - psutil==7.2.2
+  - ptyprocess==0.7.0
+  - pure_eval==0.2.4
+  - pyarrow==21.0.0
+  - pycares==4.8.0
+  - pycparser==3.12
+  - pydantic==2.11.10
+  - pydantic_core==2.33.2
+  - pyglet==1.5.31
+  - Pygments==2.21.0
+  - PyJWT==2.15.1
+  - PyOpenGL==3.1.10
+  - pyparsing==3.0.9
+  - pyperclip==1.8.0
+  - pypng==0.20220715.0
+  - pytest-mock==3.17.0
+  - pytest==9.1.1
+  - python-dateutil==2.9.0.post0
+  - python-dotenv==1.2.4
+  - python-multipart==0.0.20
+  - python-utils==4.2.2
+  - pytz==2024.1
+  - pyvers==0.2.3
+  - PyYAML==6.0.2
+  - qdldl==0.1.7.post5
+  - qrcode==7.4.2
+  - referencing==0.37.0
+  - regex==2026.11.19
+  - requests-oauthlib==1.3.1
+  - requests==2.32.3
+  - retrying==1.4.2
+  - rich==15.0.0
+  - rpds-py==2026.9.1
+  - rsl-rl-lib==3.0.1
+  - Rtree==1.3.0
+  - s3transfer==0.13.1
+  - safetensors==0.8.0
+  - scipy==1.15.3
+  - sentry-sdk==2.29.1
+  - setuptools==84.2.1
+  - shellingham==1.5.4
+  - six==1.17.0
+  - skrl==2.1.2
+  - smmap==5.0.3
+  - smpl_sim==0.0.1
+  - smplx==0.1.28
+  - sniffio==1.3.1
+  - stable_baselines3==2.8.0
+  - stack-data==0.6.3
+  - starlette==0.45.3
+  - sympy==1.13.3
+  - tensorboard-data-server==0.7.2
+  - tensorboard==2.21.0
+  - tensordict==0.14.3
+  - tokenizers==0.23.3
+  - toml==0.10.2
+  - torch-einops-utils==0.2.9
+  - torch==2.7.0
+  - torchaudio==2.7.0
+  - torchgeometry==0.1.2
+  - torchvision==0.22.0
+  - tornado==6.5.1
+  - tqdm==4.70.1
+  - traitlets==5.16.1
+  - transformers==5.17.0
+  - trimesh==4.5.1
+  - triton==3.3.0
+  - trl==0.28.0
+  - typer==0.29.2
+  - typing-inspection==0.4.2
+  - typing_extensions==4.16.0
+  - urllib3==2.8.0
+  - uvicorn==0.29.0
+  - vector-quantize-pytorch==1.31.6
+  - vtk==9.7.2
+  - wandb==0.31.2
+  - warp-lang==1.8.1
+  - watchdog==4.0.0
+  - wcwidth==0.9.5
+  - websockets==17.4
+  - Werkzeug==3.1.9
+  - widgetsnbextension==4.0.16
+  - wrapt==1.16.0
+  - xxhash==4.1.0
+  - yarl==1.18.3
+  - zipp==4.1.2
