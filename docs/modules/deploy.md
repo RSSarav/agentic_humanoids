@@ -69,60 +69,50 @@ command line: it holds a pose, and with `--motion` plays the motion once when En
 
 ## Bring-up on an Ubuntu machine
 
-Taken from upstream's deployment docs and `g1_deploy_onnx_ref.cpp` at the pinned commit. None of it has been
-run here. The binary needs an NVIDIA GPU, CUDA and TensorRT 10.13 on x86_64; upstream says other versions give
-wrong inference.
+Three scripts in `scripts/deploy/` wrap upstream's install and its `deploy.sh`. They were written from
+upstream's scripts, docs and `g1_deploy_onnx_ref.cpp` at the pinned commit and exercised only against stand-ins
+for the Ubuntu tools and for the SONIC repository. They have not been run on Ubuntu, with the binary, or with a
+robot.
 
-Once, from the repository root (TensorRT is a manual download from NVIDIA: the TAR package, unpacked to
-`~/TensorRT`, with `export TensorRT_ROOT=$HOME/TensorRT` in `~/.bashrc`):
-
-```bash
-git clone https://github.com/NVlabs/GR00T-WholeBodyControl.git submodules/GR00T-WholeBodyControl
-cd submodules/GR00T-WholeBodyControl
-git checkout "$(awk '$1 == "GR00T-WholeBodyControl" {print $3}' ../../scripts/remote/clifford/submodules.pins)"
-(cd gear_sonic_deploy && bash scripts/install_deps.sh)   # apt packages incl. git-lfs, just, ONNX Runtime (sudo)
-git lfs pull                                          # example motions and meshes
-bash install_scripts/install_mujoco_sim.sh            # .venv_sim for the MuJoCo simulator; installs uv if missing
-cd ../..
-uv venv .envs/deploy --python 3.11                    # uv not found: open a new shell
-uv pip install --python .envs/deploy/bin/python -e '.[deploy]' huggingface_hub
-(cd submodules/GR00T-WholeBodyControl && ../../.envs/deploy/bin/python download_from_hf.py)   # policy and planner ONNX
-scripts/deploy/preflight.sh sim
-```
-
-The released checkpoint on upstream's example motions, without the stream, two terminals:
+The machine needs an NVIDIA GPU with its driver, internet and sudo. TensorRT is the one manual download: the
+TAR package of TensorRT 10.13 for x86_64 from NVIDIA (account needed), left in `~/Downloads`. Upstream says
+other versions give wrong inference.
 
 ```bash
-(cd submodules/GR00T-WholeBodyControl && source .venv_sim/bin/activate && python gear_sonic/scripts/run_sim_loop.py)
-(cd submodules/GR00T-WholeBodyControl/gear_sonic_deploy && bash deploy.sh sim)
+scripts/deploy/setup_sonic.sh      # once; re-run after a failure, finished steps are skipped
+scripts/deploy/run_sonic.sh warmup # once, nothing connected: the first launch converts the models for this GPU
+scripts/deploy/run_sonic.sh sim    # optional rehearsal; start run_sim_loop.py first, as the script prints
+scripts/deploy/run_sonic.sh real   # the G1
 ```
 
-In the `deploy.sh` terminal `]` starts the policy; `9` in the MuJoCo window drops the robot to the ground; `T`
-plays the current example motion, `N` and `P` select the next and previous one, `R` returns to its first frame;
-`O` stops.
+* `setup_sonic.sh [--no-sim] [--tensorrt-tar <file>]` unpacks TensorRT to `~/TensorRT`, clones SONIC at the
+  pin into `submodules/`, runs upstream's `install_deps.sh` (apt, `just`, ONNX Runtime, CUDA; sudo), pulls the
+  LFS files, builds the binary, creates `.envs/deploy`, downloads the released checkpoint and, without
+  `--no-sim`, installs the MuJoCo simulator environment. Log: `logs/deploy_setup.log`.
+* `preflight.sh build|sim|real [--stream]` is read-only and prints one `[OK  ]`/`[WARN]`/`[FAIL]` line per check:
+  checkout at the pin, model files, example motions, TensorRT version, GPU, build tools, binary, cached
+  engines; for `real`, no simulator or second binary running, port 5557 free, exactly one interface on
+  `192.168.123.x`, ping to the G1. `run_sonic.sh` runs it first and does not start on a `FAIL`.
+* `run_sonic.sh warmup|sim|real [--stream [--zmq-host <publisher address>]]` starts `deploy.sh`. Without
+  `--stream` the binary plays upstream's example motions from the keyboard: `]` starts the policy, `T` plays
+  the current motion, `N` and `P` select the next and previous one, `R` returns to its first frame, `O` stops.
+  In `sim`, `9` in the MuJoCo window drops the robot to the ground after `]`. With `--stream`, Enter in that
+  terminal switches the binary to the stream, and Enter in the terminal of
+  `.envs/deploy/bin/python scripts/deploy/publish_reference.py --motion <CanonicalMotion .npz>` plays the motion.
 
-With the stream: `bash deploy.sh --input-type zmq sim` as the second command, and in a third terminal
-
-```bash
-.envs/deploy/bin/python scripts/deploy/publish_reference.py --motion <CanonicalMotion .npz>
-```
-
-After `]` and `9`, Enter in the `deploy.sh` terminal switches it to the stream and Enter in the publisher
-terminal plays the motion.
-
-Robot: connect the wired interface to the G1 and give it a static address on `192.168.123.0/24` (upstream uses
-`192.168.123.222`), stop the simulator, run `scripts/deploy/preflight.sh real`, then the same `deploy.sh`
-commands with `real` in place of `sim`.
+Robot: cable a wired interface to the G1 and give it a static address, `sudo ip addr add 192.168.123.222/24
+dev <interface>` (the address upstream uses; `preflight.sh real` lists the interfaces). `run_sonic.sh real` asks
+for the word `hoist` before it starts, because of the first point below.
 
 * The binary moves the robot before any key is pressed: once it receives robot state it releases Unitree's
   motion service and ramps every joint to the default standing angles over 3 s. `O` (and any error) ends in a
   damping-only command, so the robot does not hold itself up afterwards. Have it on the hoist for both.
 * `deploy.sh real` takes the interface that holds a `192.168.123.x` address and, finding none, any other
-  interface with only a warning.
+  interface with only a warning. `preflight.sh real` fails in that case.
 * `deploy.sh` forwards `--zmq-host` but not `--zmq-port` or `--zmq-topic`, so `port` and `topic` must stay at
   their defaults when the binary is started through it.
-* Publisher and binary on different machines: `bind_host=<publisher address>` here, `--zmq-host <publisher
-  address>` on `deploy.sh`.
+* Publisher and binary on different machines: `bind_host=<publisher address>` for the publisher,
+  `run_sonic.sh real --stream --zmq-host <publisher address>` for the binary.
 
 ## Limits
 

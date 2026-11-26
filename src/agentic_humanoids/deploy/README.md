@@ -10,8 +10,8 @@ binary yet. Interface, the binary behaviour it is built around, and limits: [doc
 | `publisher.py` | `ReferencePublisher`: one look-ahead window per 50 Hz tick over a ZMQ PUB socket |
 | `config.py` | `StreamConfig`, `load_stream_config` (`configs/deploy.yaml`) |
 
-Entry point: `scripts/deploy/publish_reference.py`; `scripts/deploy/preflight.sh sim|real` checks a machine before a
-run against the binary. `pyzmq` is imported only when the publisher opens its own
+Entry point: `scripts/deploy/publish_reference.py`; `scripts/deploy/setup_sonic.sh`, `preflight.sh` and
+`run_sonic.sh` install, check and start the binary on an Ubuntu machine (`docs/modules/deploy.md`). `pyzmq` is imported only when the publisher opens its own
 socket (`pip install -e '.[deploy]'`); tests inject `send=` and a clock instead.
 
 ```bash
