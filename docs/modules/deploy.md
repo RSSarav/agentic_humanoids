@@ -1,7 +1,7 @@
 # deploy: reference stream to SONIC's deployment binary
 
-`src/agentic_humanoids/deploy/`. **Env:** any, CPU. Needs `pyzmq` for the socket (`pip install -e '.[deploy]'`);
-everything else is numpy.
+`src/agentic_humanoids/deploy/`. **Env:** any, CPU. `pip install -e '.[deploy]'` adds `pyzmq` for the socket and
+`scipy`, which the entry script needs to resample a motion to 50 Hz; the module itself is numpy.
 
 **Status:** tested against upstream's Python packer and a port of the binary's merge logic. It has not been run
 against the deployment binary itself, in MuJoCo or on a robot.
