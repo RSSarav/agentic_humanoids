@@ -67,6 +67,63 @@ with ReferencePublisher(ReferenceTimeline(DEFAULT_STAND_Q, [1.0, 0, 0, 0])) as p
 `scripts/deploy/publish_reference.py [--motion <CanonicalMotion .npz>] [key=value ...]` does the same from the
 command line: it holds a pose, and with `--motion` plays the motion once when Enter is pressed.
 
+## Bring-up on an Ubuntu machine
+
+Taken from upstream's deployment docs and `g1_deploy_onnx_ref.cpp` at the pinned commit. None of it has been
+run here. The binary needs an NVIDIA GPU, CUDA and TensorRT 10.13 on x86_64; upstream says other versions give
+wrong inference.
+
+Once, from the repository root (TensorRT is a manual download from NVIDIA: the TAR package, unpacked to
+`~/TensorRT`, with `export TensorRT_ROOT=$HOME/TensorRT` in `~/.bashrc`):
+
+```bash
+git clone https://github.com/NVlabs/GR00T-WholeBodyControl.git submodules/GR00T-WholeBodyControl
+cd submodules/GR00T-WholeBodyControl
+git checkout "$(awk '$1 == "GR00T-WholeBodyControl" {print $3}' ../../scripts/remote/clifford/submodules.pins)"
+(cd gear_sonic_deploy && bash scripts/install_deps.sh)   # apt packages incl. git-lfs, just, ONNX Runtime (sudo)
+git lfs pull                                          # example motions and meshes
+bash install_scripts/install_mujoco_sim.sh            # .venv_sim for the MuJoCo simulator; installs uv if missing
+cd ../..
+uv venv .envs/deploy --python 3.11                    # uv not found: open a new shell
+uv pip install --python .envs/deploy/bin/python -e '.[deploy]' huggingface_hub
+(cd submodules/GR00T-WholeBodyControl && ../../.envs/deploy/bin/python download_from_hf.py)   # policy and planner ONNX
+scripts/deploy/preflight.sh sim
+```
+
+The released checkpoint on upstream's example motions, without the stream, two terminals:
+
+```bash
+(cd submodules/GR00T-WholeBodyControl && source .venv_sim/bin/activate && python gear_sonic/scripts/run_sim_loop.py)
+(cd submodules/GR00T-WholeBodyControl/gear_sonic_deploy && bash deploy.sh sim)
+```
+
+In the `deploy.sh` terminal `]` starts the policy; `9` in the MuJoCo window drops the robot to the ground; `T`
+plays the current example motion, `N` and `P` select the next and previous one, `R` returns to its first frame;
+`O` stops.
+
+With the stream: `bash deploy.sh --input-type zmq sim` as the second command, and in a third terminal
+
+```bash
+.envs/deploy/bin/python scripts/deploy/publish_reference.py --motion <CanonicalMotion .npz>
+```
+
+After `]` and `9`, Enter in the `deploy.sh` terminal switches it to the stream and Enter in the publisher
+terminal plays the motion.
+
+Robot: connect the wired interface to the G1 and give it a static address on `192.168.123.0/24` (upstream uses
+`192.168.123.222`), stop the simulator, run `scripts/deploy/preflight.sh real`, then the same `deploy.sh`
+commands with `real` in place of `sim`.
+
+* The binary moves the robot before any key is pressed: once it receives robot state it releases Unitree's
+  motion service and ramps every joint to the default standing angles over 3 s. `O` (and any error) ends in a
+  damping-only command, so the robot does not hold itself up afterwards. Have it on the hoist for both.
+* `deploy.sh real` takes the interface that holds a `192.168.123.x` address and, finding none, any other
+  interface with only a warning.
+* `deploy.sh` forwards `--zmq-host` but not `--zmq-port` or `--zmq-topic`, so `port` and `topic` must stay at
+  their defaults when the binary is started through it.
+* Publisher and binary on different machines: `bind_host=<publisher address>` here, `--zmq-host <publisher
+  address>` on `deploy.sh`.
+
 ## Limits
 
 * No safety checks. Whatever is spliced in is streamed, and the binary moves straight to it: the caller must
