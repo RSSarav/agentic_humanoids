@@ -2,6 +2,24 @@
 
 Newest first. Status values: running, built (awaiting approval), blocked. Nothing here is accepted until the user approves it.
 
+## 143 — scene graph fills `reachable` for buttons from 037 — built (awaiting approval)
+
+- **Problem (audit D):** the perception scene graph set `reachable = None` for every object, so it did not match 037
+  and the agent validator's reachability check had nothing to read.
+- **Files:** `src/agentic_humanoids/perception/scene_graph.py` (new `button_reach_after_approach`; `build_scene_graph`
+  fills `reachable` for buttons, `reachability=False` turns the lookup off); `tests/unit/test_perception_scene_graph_reach.py`
+  (new); `src/agentic_humanoids/perception/README.md`, `docs/modules/perception.md` (example JSON and limitation updated).
+- **Decision:** `reachable` means *reachable after the standard forward approach*: the button is checked with
+  `button_reachability` at the 037 benchmark standoff (`benchmark.standoff_m`, 0.30 m) with its current lateral offset and
+  height. Reachability from the current stance would reject every walk-up press (buttons start about 1.5 m away). The
+  approach clips walk only forward, so a button far to the side is reported unreachable, matching API-2's known
+  limitation. Other classes stay `None` (tabletop objects already carry their own 071 verdict).
+- **Measured:** the new test 2 passed (all 35 benchmark cells match 037; the grid has both outcomes); scene-graph doctests
+  6 passed; perception + agent + orchestrator CPU suites 555 passed, 12 skipped (missing local data), 0 failed.
+- **Question for the user:** is "reachable after a forward approach" the meaning you want, or should it be "reachable
+  from the current stance"? (Suggested: the approach meaning, since the agent uses it to accept or reject a skill.)
+- **Re-run:** `.envs/sonic/bin/python -m pytest -q -o addopts="" tests/unit/test_perception_scene_graph_reach.py`
+
 ## 090 — fall metric and runtime fall guard kept consistent — built (awaiting approval)
 
 - **Problem (audit E):** the fall thresholds live in two configs, `configs/eval_gates.yaml` (`stability.*`, the `fell`

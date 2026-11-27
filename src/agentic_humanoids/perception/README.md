@@ -192,7 +192,7 @@ Input: `runs/perception/m3b/rtx/frames/f004.npz` (button 1.0 m ahead, y=0, z=1.1
 ```json
 {"schema_version":"1","stamp_s":3.2,"frame":"robot_base","objects":[{"object_id":"button_1","class":"button",
  "color_name":"red","centroid":[1.0002,-0.0023,1.1002],"extents":[0.0002,0.0749,0.0742],"normal":[-1.0,0.0025,0.0],
- "distance_m":1.0002,"bearing_deg":-0.13,"reachable":null,"visible_fraction":0.94}],
+ "distance_m":1.0002,"bearing_deg":-0.13,"reachable":true,"visible_fraction":0.94}],
  "robot":{"pelvis_height":0.7614,"heading_rad":-0.0112}}
 ```
 `summarize(graph)` -> `button_1: red button, 1.00 m away, bearing -0 deg, height 1.10 m`. The same frame through `gt` gives
@@ -280,7 +280,8 @@ interop: `scripts/perception/{eval_hse_interop.py, run_external_grounder.py}` (C
 - Only one instance per class is returned by learned masks. Learned prompts cover button, marker, mug, box, ball and
   table; without a query only `learned.default_classes` (button) are detected, so the `block` props are found by
   `gt`/`oracle` only.
-- `reachable` in the button SceneGraph is still `None`; 071 tabletop targets carry the 037 verdict
+- `reachable` for buttons is the 037 verdict after the standard forward approach (issue 143,
+  `scene_graph.button_reach_after_approach`); other classes stay `None`. 071 tabletop targets carry the 037 verdict
   (`GraspTarget.reachable`). All tabletop objects are out of 037 reach from the sim's spawn.
 - Monocular depth (`learned`) misses 071 (grasp p95 131 mm) and C3p (pelvis error 0.5-1.8 m).
 - The twin's RGB matches RTX in mean colour but not in shading detail (no RTX global illumination / tone mapping).

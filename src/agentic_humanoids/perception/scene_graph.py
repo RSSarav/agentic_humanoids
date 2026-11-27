@@ -8,6 +8,12 @@ by ``object_id`` so the JSON is deterministic. ``extents`` is an axis-aligned bo
 spread of the visible face points). ``visible_fraction`` comes from the estimate (1.0 for ``gt``). World coordinates of
 each target are kept in ``PerceptionResult`` (re-grounding re-expresses them later in the measured pelvis frame).
 
+``reachable`` (issue 143, from issue 037): for buttons it is the reachability **after the standard forward approach**,
+i.e. :func:`motiongen.ik.reachable_set.button_reachability` of the tip at ``benchmark.standoff_m`` ahead with the
+button's current lateral offset and height. The approach clips walk straight forward, so lateral offset is kept: a
+button far to the side is reported unreachable, matching API-2's known limitation. ``None`` for other classes (tabletop
+objects carry their own verdict in ``localize_tabletop``) and when the IK package cannot load.
+
 Example:
     >>> import numpy as np
     >>> from agentic_humanoids.frames import Pose
@@ -37,10 +43,12 @@ def _r(v, nd: int = 4) -> list[float]:
     return [round(float(x), nd) + 0.0 for x in np.asarray(v).reshape(-1)]
 
 
-def build_scene_graph(estimates: list[TargetEstimate], pelvis_w: Pose, stamp_s: float) -> SceneGraph:
+def build_scene_graph(estimates: list[TargetEstimate], pelvis_w: Pose, stamp_s: float, *,
+                      reachability: bool = True) -> SceneGraph:
     """Express estimates in ``robot_base`` (from ``pelvis_w``) and wrap them into a ``SceneGraph``.
 
     Positions and normals are rotated from world; ``extents`` and ``visible_fraction`` are taken as they are.
+    ``reachability=False`` leaves every ``reachable`` as ``None`` (no IK lookup).
 
     Example:
         >>> build_scene_graph([], Pose([0, 0, 0.76]), 0.0).robot.pelvis_height
@@ -54,10 +62,32 @@ def build_scene_graph(estimates: list[TargetEstimate], pelvis_w: Pose, stamp_s: 
         objs.append(SceneObject(
             object_id=e.object_id, class_name=e.class_name, color_name=e.color_name, centroid=_r(c),
             extents=_r(np.abs(e.extents)), normal=n, distance_m=round(float(np.hypot(c[0], c[1])), 4),
-            bearing_deg=round(float(np.degrees(np.arctan2(c[1], c[0]))), 2), reachable=None,
+            bearing_deg=round(float(np.degrees(np.arctan2(c[1], c[0]))), 2),
+            reachable=button_reach_after_approach(c) if (reachability and e.class_name == "button") else None,
             visible_fraction=round(float(np.clip(e.visible_fraction, 0.0, 1.0)), 3)))
     robot = RobotSummary(pelvis_height=round(float(pelvis_w.pos[2]), 4), heading_rad=round(float(quat_yaw(pelvis_w.quat)), 4))
     return SceneGraph(stamp_s=float(stamp_s), objects=objs, robot=robot)
+
+
+def button_reach_after_approach(centroid_rb) -> bool | None:
+    """Issue 143 reachability of a button (``robot_base`` centroid) after the standard forward approach (issue 037).
+
+    The tip is placed ``benchmark.standoff_m`` ahead (``configs/motiongen/ik.yaml``) with the button's lateral offset
+    and height, and checked with ``button_reachability`` (right hand for y <= 0, mirrored left hand for y > 0).
+    Returns ``None`` if the IK package cannot load.
+
+    Example:
+        >>> button_reach_after_approach([1.6, -0.2, 1.0]), button_reach_after_approach([1.6, -0.2, 1.5])
+        (True, False)
+    """
+    try:
+        from agentic_humanoids.motiongen.ik.config import default_config
+        from agentic_humanoids.motiongen.ik.reachable_set import button_reachability
+    except Exception:  # noqa: BLE001  (optional dependency path; perception must still run)
+        return None
+    c = np.asarray(centroid_rb, dtype=np.float64).reshape(3)
+    tip = [default_config().benchmark.standoff_m, float(c[1]), float(c[2])]
+    return bool(button_reachability(tip, "robot_base", "auto").reachable)
 
 
 def summarize(graph: SceneGraph) -> str:

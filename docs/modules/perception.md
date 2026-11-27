@@ -56,7 +56,7 @@ Example output (`oracle`, button 1.0 m ahead at z 1.1 m, 361 B JSON):
 ```json
 {"schema_version":"1","stamp_s":3.2,"frame":"robot_base","objects":[{"object_id":"button_1","class":"button",
  "color_name":"red","centroid":[1.0002,-0.0023,1.1002],"extents":[0.0002,0.0749,0.0742],"normal":[-1.0,0.0025,0.0],
- "distance_m":1.0002,"bearing_deg":-0.13,"reachable":null,"visible_fraction":0.94}],"robot":{"pelvis_height":0.7614,"heading_rad":-0.0112}}
+ "distance_m":1.0002,"bearing_deg":-0.13,"reachable":true,"visible_fraction":0.94}],"robot":{"pelvis_height":0.7614,"heading_rad":-0.0112}}
 ```
 
 Other entry points: `estimate_from_mask(mask, depth, K, T_world_cam, LocalizeConfig, ...) -> TargetEstimate`,
@@ -119,7 +119,9 @@ scripts/perception/run_m3b_tabletop.sh <gpu>   # tabletop, 30 deg waist-yaw cali
 * Learned masks return one instance per class, and the default learned classes are buttons only.
 * Isaac's URDF import drops the button colours, so the capture binds materials and adds a key light. The MuJoCo
   twin matches mean colour but not RTX shading.
-* `reachable` in the button scene graph is still `None`. Tabletop targets carry the reachability verdict.
+* `reachable` for buttons is the 037 verdict **after the standard forward approach** (tip at `benchmark.standoff_m`,
+  same lateral offset and height), so a button far to the side reads unreachable. Other classes stay `None`;
+  tabletop targets carry their own verdict.
 * The teammate API's base frame is the pelvis and its pixel centres are integers, while ours are continuous
   (`cx_api = cx - 0.5`). Their head-camera `T_base_cam` is the real-robot D435, 30 mm and 42.6 deg from our `torso_cam`,
   and must not be applied to our frames. Numbers: `docs/modules/perception.md`.
