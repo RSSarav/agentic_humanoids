@@ -129,8 +129,8 @@ leaving one hint out (LOHO). Numbers below are the fit statistics stored with th
   Before IK, the best-of-4 miss was 124.5 mm (median).
 * Those 19 IK-corrected references tracked by SONIC: 19/19 without a fall. Pelvis-relative hand error was 19.9 mm
   median (p90 48.7, max 66.0), and world hand error 47.3 mm median. This SONIC step
-  (`scripts/motiongen_ik/exp_radius_sonic.py`) still calls an evaluation wrapper that is not in the repository,
-  so it cannot be re-run from a clone yet.
+  (`scripts/motiongen_ik/exp_radius_sonic.py`) runs SONIC's evaluation through the in-repo recorder
+  `scripts/sonic/run_sonic_eval_record.sh`, so it can be re-run from a clone.
 * IK sweep over 40 shipped clips (4,800 solves): residual < 5 mm on 99.6 % (stand) / 98.9 % (walk) of in-workspace
   solves up to 15 cm.
 

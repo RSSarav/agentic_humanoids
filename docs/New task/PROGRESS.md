@@ -2,6 +2,26 @@
 
 Newest first. Status values: running, built (awaiting approval), blocked. Nothing here is accepted until the user approves it.
 
+## 130 — SONIC evaluation recorder moved into the repository — built (awaiting approval); GPU smoke pending
+
+- **Problem:** `scripts/motiongen_ik/exp_radius_sonic.py` (the SONIC step of 130) launched SONIC's evaluation through a
+  wrapper that only existed in the git-ignored private notes, so the study could not be re-run from a clone.
+- **Files:**
+  - `scripts/sonic/sonic_eval_record.py` (new): runs SONIC's `eval_agent_trl.py` unmodified and records per-step robot/
+    reference joints, the 14 tracked bodies, motion ids, frames and terminations to `traj.npz` (the layout
+    `eval.telemetry.load_compat_traj` reads). Repo-relative paths (`AH_ROOT` or `__file__`); docstrings with samples.
+  - `scripts/sonic/run_sonic_eval_record.sh` (new): same flags, GPU pinning and lock handling as `run_sonic_eval.sh`.
+  - `scripts/motiongen_ik/exp_radius_sonic.py`: usage now calls the in-repo wrapper (the `nolock` argument is gone).
+  - `tests/unit/test_sonic_eval_record.py` (new): buffer layout, repo-relative paths, wrapper usage/exit code.
+  - `docs/results.md`: the Reachability note no longer says the wrapper is missing.
+- **Decision:** the private copy's 23-DoF joint-locking mode was dropped (hardware emulation, out of scope); only
+  trajectory recording is kept.
+- **Measured:** `tests/unit/test_sonic_eval_record.py` 3 passed; doctests 3 passed; IK/radius unit tests 33 passed (CPU).
+- **Not yet done:** a GPU smoke run of the wrapper and the 130 table (SONIC success per displacement 0/5/10/15/25 cm).
+  Both GPUs are busy with the R153/E6 chains; run when one frees:
+  `scripts/remote/clifford/run_job.sh <gpu> logs/ik_radius_sonic.log scripts/sonic/run_sonic_eval_record.sh "$PWD/runs/ik/radius_sonic/motions.pkl" runs/ik/radius_sonic/eval <num_motions> '++manager_env.commands.motion.motion_lib_cfg.smpl_motion_file=dummy' '++use_encoder=g1'`
+  (after `exp_radius_sonic.py make --out runs/ik/radius_sonic`).
+
 ## 114 — documentation gate — built (awaiting approval); the gate itself still FAILS (real gaps listed)
 
 - **Files:** `scripts/dev/check_readmes.py` (new), `tests/unit/test_check_readmes.py` (new; the spec's failure cases:

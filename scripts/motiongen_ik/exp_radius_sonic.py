@@ -13,14 +13,14 @@ Stages (data crosses envs as a SONIC motion-lib pkl + JSON index):
 
 Generated G2A references only (19 generated + 19 bank cells, radius 0.30, no sweep; the phase1_M2A_ik result):
     .envs/trajgen/bin/python scripts/motiongen_ik/exp_radius_sonic.py make --out runs/ik/radius_sonic_c --no-sweep --g2a-radius 30
-    scripts/remote/clifford/run_job.sh <gpu> logs/ik_radius_sonic_c.log internal/Investigations/Incompatibilty_test/scripts/run_sonic_eval_patched.sh \
-        "$PWD/runs/ik/radius_sonic_c/motions.pkl" runs/ik/radius_sonic_c/eval 38 nolock \
+    scripts/remote/clifford/run_job.sh <gpu> logs/ik_radius_sonic_c.log scripts/sonic/run_sonic_eval_record.sh \
+        "$PWD/runs/ik/radius_sonic_c/motions.pkl" runs/ik/radius_sonic_c/eval 38 \
         '++manager_env.commands.motion.motion_lib_cfg.smpl_motion_file=dummy' '++use_encoder=g1'
     .envs/sonic/bin/python scripts/motiongen_ik/exp_radius_sonic.py report --out runs/ik/radius_sonic_c > logs/ik/radius_sonic_c_report.log 2>&1
 
     .envs/trajgen/bin/python scripts/motiongen_ik/exp_radius_sonic.py make --out runs/ik/radius_sonic > logs/ik/radius_make.log 2>&1
-    scripts/remote/clifford/run_job.sh 9 logs/ik_radius_sonic.log internal/Investigations/Incompatibilty_test/scripts/run_sonic_eval_patched.sh \
-        runs/ik/radius_sonic/motions.pkl runs/ik/radius_sonic/eval <num_motions> nolock \
+    scripts/remote/clifford/run_job.sh 9 logs/ik_radius_sonic.log scripts/sonic/run_sonic_eval_record.sh \
+        runs/ik/radius_sonic/motions.pkl runs/ik/radius_sonic/eval <num_motions> \
         '++manager_env.commands.motion.motion_lib_cfg.smpl_motion_file=dummy' '++use_encoder=g1'
     .envs/sonic/bin/python scripts/motiongen_ik/exp_radius_sonic.py report --out runs/ik/radius_sonic > logs/ik/radius_report.log 2>&1
 """
