@@ -53,6 +53,30 @@ render_motion(q, pos, quat, 20, "/tmp/stand.mp4", label="standing",
   (idx 1484, travel 10.0 mm) the Dex3 mesh reaches 11.0 mm past the rest face inside the cap footprint (still:
   `runs/demo/dex3_check_E3.png`). `dex3_rgba` overrides the URDF black.
 
+## SMPL-22 skeleton of raw DreamControl samples (ticket 026.2)
+
+`agentic_humanoids.render.smpl_skeleton` renders one OmniControl sample from a DreamControl `results.npy`
+(HumanML3D frame, human scale) as a capsule skeleton (22 joints, 21 bones of the t2m chain) with the spatial hint targets
+as red spheres, after the shared `frames.world_from_hml3d` transform (identical to DreamControl's retarget `rot_mat`).
+
+| Function | Purpose |
+|---|---|
+| `load_dc_results(path, idx)` | `(joints (T,22,3), hint (T,22,3), hint_mask (T,22))` in the HumanML3D frame (the file is a pickle: only our own or shipped files) |
+| `skeleton_world(points_hml)` | HumanML3D -> robot world |
+| `render_skeleton_frames(joints_w, hint_w, hint_mask, fps, size)` | frames `(T,H,W,3)` uint8 |
+| `render_skeleton(results_path, idx, out_path)` | mp4 of the sample |
+| `render_skeleton_vs_robot(results_path, idx, motion_npz, out_path)` | side by side: human sample, retargeted G1 `CanonicalMotion` |
+
+```bash
+CUDA_VISIBLE_DEVICES=<gpu> MUJOCO_GL=egl MUJOCO_EGL_DEVICE_ID=0 .envs/sonic/bin/python -c "
+from agentic_humanoids.render.smpl_skeleton import render_skeleton_vs_robot
+render_skeleton_vs_robot('submodules/DreamControl/TrajGen/sample/Button_Press_sim/results.npy', 0,
+                         'runs/adapter/shipped/Button_Press/0_n.npz', 'internal/results/phase0_M1_skeleton_vs_g1_completed.mp4')"
+```
+Measured: both clips of Button_Press sample 0 (215 frames, 320x240 per panel) in 6.8 s wall on one RTX 6000 Ada.
+Known issue: the skeleton panel's ground plane does not show (cosmetic). Tests: `tests/unit/test_smpl_skeleton.py`
+(chain shape, transform round trip, hint-marker transform within 1e-6 m on the shipped sample; EGL smoke test with `MUJOCO_GL=egl`).
+
 ## Tests / demo
 ```bash
 .envs/sonic/bin/python -m pytest -m "not sim and not gpu" tests/unit/test_render_math.py tests/unit/test_render_dex3.py   # CPU

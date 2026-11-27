@@ -2,6 +2,21 @@
 
 Newest first. Status values: running, built (awaiting approval), blocked. Nothing here is accepted until the user approves it.
 
+## 026.2 — SMPL-22 skeleton renderer — built (awaiting approval)
+
+- **Files:**
+  - `src/agentic_humanoids/render/smpl_skeleton.py` (new): `load_dc_results`, `skeleton_world` (shared HumanML3D->world
+    transform), `render_skeleton_frames` (joints as spheres, 21 bones as capsules, hint targets as red spheres; MuJoCo EGL,
+    pelvis-tracking camera), `render_skeleton`, `render_skeleton_vs_robot` (side by side with the retargeted G1).
+  - `tests/unit/test_smpl_skeleton.py` (new): 22 joints / 21 bones, transform round trip, hint marker within 1e-6 m of
+    the transformed stored hint on the shipped Button_Press sample, EGL render smoke test.
+  - `src/agentic_humanoids/render/README.md`: new section with interface, re-run command and numbers.
+- **Measured:** tests 6 passed on CPU (3 EGL/doctest skips) and 4 passed with `MUJOCO_GL=egl` on GPU 8. Both clips of
+  Button_Press sample 0 (215 frames) rendered in 6.8 s: `internal/results/phase0_M1_skeleton_completed.mp4`,
+  `internal/results/phase0_M1_skeleton_vs_g1_completed.mp4` (local, git-ignored). Visual check: the red hint sits at the
+  right wrist at the press.
+- **Known issue:** the skeleton panel's ground plane does not render (cosmetic).
+
 ## 134 / 044 — shipped DreamControl sets through the adapter — built (awaiting approval)
 
 - **Files:** `scripts/adapter/run_shipped_import.py` (new: bulk import + validation summary of the shipped
