@@ -71,7 +71,8 @@ Columns: `check` (what is tested), `value`, `unit`, `where` (implementing config
 ## Notes
 
 - **Two fall definitions on purpose.** S-23 to S-27 are the runtime guard that stops a simulation; S-46 to S-48 are the
-  metric `fell` reported in results. Their thresholds currently coincide (0.45 m, 45 deg, 0.2 s).
+  metric `fell` reported in results. Their shared thresholds (0.45 m, 45 deg, 0.2 s) must stay equal:
+  `tests/unit/test_eval_fall_consistency.py` fails if S-23..S-25 and S-46..S-48 diverge.
 - **SONIC's own thresholds** (S-34 to S-40) are quoted for reference; the tracker keeps SONIC's eval terminations on
   (S-33), and our guards (S-23 to S-31) are an additional layer.
 - **Single file vs per-module configs.** The ticket proposed one `configs/tracking/safety.yaml`. The implementation keeps

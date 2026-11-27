@@ -2,6 +2,19 @@
 
 Newest first. Status values: running, built (awaiting approval), blocked. Nothing here is accepted until the user approves it.
 
+## 090 — fall metric and runtime fall guard kept consistent — built (awaiting approval)
+
+- **Problem (audit E):** the fall thresholds live in two configs, `configs/eval_gates.yaml` (`stability.*`, the `fell`
+  metric) and `configs/tracking.yaml` (`guards.*`, the runtime guard that stops a run), and no test caught a mismatch.
+- **Files:** `tests/unit/test_eval_fall_consistency.py` (new: fails if `fall_z_m`, `fall_tilt_deg` or `fall_hold_s`
+  differ between the two); `docs/safety_feasibility.md` (the "two fall definitions" note now names the test).
+- **Decision:** keep the two configs (guard and metric are owned by different modules) but require the shared
+  thresholds to be equal; the guard's reference-relative extras (`fall_ref_margin_m`, `fall_ref_tilt_deg`) have no
+  metric counterpart and are not compared.
+- **Measured:** the new test 3 passed (values equal: 0.45 m, 45 deg, 0.2 s); `tests/regression/test_safety_spec.py`
+  3 passed.
+- **Re-run:** `.envs/sonic/bin/python -m pytest -q -o addopts="" tests/unit/test_eval_fall_consistency.py`
+
 ## 130 — SONIC evaluation recorder moved into the repository — built (awaiting approval); GPU smoke pending
 
 - **Problem:** `scripts/motiongen_ik/exp_radius_sonic.py` (the SONIC step of 130) launched SONIC's evaluation through a
