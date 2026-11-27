@@ -1,0 +1,38 @@
+# `agentic_humanoids.sim.detectors`
+
+Task success detectors from simulator state (ADR-12): pick (086), basket (087), kick (067.1), seated (067.2).
+
+Every detector has ``reset()``, ``update(...)`` (one call per 50 Hz control step) and ``result() -> dict`` with
+its thresholds echoed, mirroring the button detector (085, ``agentic_humanoids.sim.detector``).
+Thresholds: ``configs/sim/detectors.yaml`` (:class:`DetectorsConfig`). Pure numpy; any env.
+
+Example:
+
+    >>> from agentic_humanoids.sim.detectors import DetectorsConfig, PickDetector, BasketDetector
+    >>> cfg = DetectorsConfig.from_yaml()
+    >>> PickDetector(cfg.pick, dt_s=cfg.dt_s).result()["success"]
+    False
+
+Part of the [`sim` module](../README.md). This README is drafted from the code's own docstrings (`scripts/dev/draft_dir_readmes.py`).
+
+## Files
+
+| File | Purpose (first docstring line) |
+|---|---|
+| `basket.py` | Basket placement detector (issue 087). |
+| `config.py` | Configuration of the task detectors (``configs/sim/detectors.yaml``). |
+| `kick_sit.py` | Kick (067.1) and seated (067.2) detectors from simulator state. |
+| `pick.py` | Picking success detector (issue 086), same ``update`` / ``result`` shape as the button detector (085). |
+
+## Environment
+
+Any env (pure Python / numpy) for the package itself; some files may need more (see below).
+
+## Tests
+
+- `tests/unit/test_detector_kick_sit.py`
+- `tests/unit/test_detector_pick_basket.py`
+
+```bash
+.envs/sonic/bin/python -m pytest -q -m "not sim and not gpu" tests/unit/test_detector_kick_sit.py tests/unit/test_detector_pick_basket.py
+```

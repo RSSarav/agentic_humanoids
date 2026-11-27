@@ -2,6 +2,20 @@
 
 Newest first. Status values: running, built (awaiting approval), blocked. Nothing here is accepted until the user approves it.
 
+## 114 (part 2) — READMEs for every source sub-package — built (awaiting approval); configs/ and scripts/ folders remain
+
+- **Files:** `scripts/dev/draft_dir_readmes.py` (new: drafts a README from the code's own docstrings — package
+  purpose, one line per file, environment note, the tests that import the package; never overwrites; doctests 2 passed);
+  13 new READMEs: `src/agentic_humanoids/README.md` and `agent/llm`, `eval/backends`, `eval/figures`, `motiongen/pick`,
+  `motiongen/pipelines`, `motiongen/upstream_adapted`, `perception/backends`, `perception/capture`,
+  `perception/interop`, `perception/models`, `sim/detectors`, `sim/scenes`.
+- **Decision:** generated from docstrings only, so nothing is invented; each README says so. The package docstring's own
+  environment statement wins over keywords found in individual files.
+- **Measured** (`python3 scripts/dev/check_readmes.py`): README presence 34/68 directories (was 21/68). Still missing:
+  21 `configs/*` folders and 13 `scripts/*` folders; 5 module READMEs have section gaps; 70 public items lack a sample.
+  The gate still FAILS until those are done.
+- **Re-run:** `python3 scripts/dev/check_readmes.py`
+
 ## 063 — native vs DreamControl tracking table — built (awaiting approval); API-1-generated row pending a GPU
 
 - **Files:** `scripts/eval/native_vs_dc_tracking.py` (new; per-motion split with `eval.telemetry.load_compat_traj`,
