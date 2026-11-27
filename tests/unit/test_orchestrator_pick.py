@@ -240,3 +240,16 @@ def test_api3_nl_green_mug_selects_the_right_object(pcfg, tmp_path):
                               {"case_id": "attr_013"})  # fmt: skip
     assert [d.object_id for d in res.decisions] == ["mug_green"]
     assert res.status.value == "SUCCEEDED" and res.step_results[0].provenance.extra["grasp_plan"]["side"] == "left"
+
+
+def test_api2_fall_during_pick_is_aborted_not_a_crash(pcfg, tmp_path):
+    """A fall mid-pick returns ABORTED + ROBOT_FELL (regression: the abort handler raised UnboundLocalError)."""
+    rt = _rt(pcfg, "t061", tmp_path, fall_after_s=0.5)
+    tgt = target_of(pcfg, "t061", 0)[0]
+    o = rt.sim.objects()[tgt]
+    rt.sim.reset(0, (float(o["pos"][0]) - pcfg.approach.standoff_x_m, 0.0, 0.0))
+    res = execute_pick_skill(_req(rt, tgt), rt, run_dir=tmp_path / "fall")
+    assert res.status.value == "ABORTED", (res.status, res.error)
+    assert res.error is not None and res.error.code.value == "ROBOT_FELL"
+    assert res.metrics["fell"] is True and res.metrics["executed"] is True
+    assert res.provenance.extra["failure_mode"] == "fall"

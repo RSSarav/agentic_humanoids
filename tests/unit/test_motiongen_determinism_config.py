@@ -7,7 +7,11 @@ from pathlib import Path
 import pytest
 
 from agentic_humanoids.motiongen.config import load_config
-from agentic_humanoids.motiongen.determinism import XLA_DET_FLAG, determinism_plan, enable_determinism
+from agentic_humanoids.motiongen.determinism import (
+    XLA_DET_FLAG,
+    determinism_plan,
+    enable_determinism,
+)
 
 REPO = Path(__file__).resolve().parents[2]
 

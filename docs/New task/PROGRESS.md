@@ -2,6 +2,29 @@
 
 Newest first. Status values: running, built (awaiting approval), blocked. Nothing here is accepted until the user approves it.
 
+## 009 — CI gate fixes, plus a real bug in pick execution — built (awaiting approval); full gate run in progress
+
+- **CI gate (`scripts/ci/run_checks.sh`):** the default stage selected `-m "not sim and not llm"`, so GPU-marked tests ran
+  on CPU-only checks. Now `-m "not sim and not gpu and not llm"` with no GPU visible (`CUDA_VISIBLE_DEVICES=`), plus a new
+  `--gpu` flag for `-m "gpu and not sim"`. E501 stays ignored (documented choice in `pyproject.toml`).
+- **Full-tree collection was broken in both envs (pre-existing):** `tests/unit/test_motiongen_pipeline_determinism.py`
+  and `tests/gpu/test_motiongen_pipeline_determinism.py` shared a basename, so pytest could not import both. The CPU one is
+  renamed to `tests/unit/test_motiongen_determinism_config.py`. `tests/unit/test_smpl_skeleton.py` (026.2, this run)
+  imported mujoco in the trajgen env; it now skips there without importing mujoco (sonic 4 passed, trajgen 1 skipped).
+  Collection after the fix: sonic 1802 tests selected, 81 deselected, 0 errors.
+- **Real bug found by lint (F823), fixed:** `src/agentic_humanoids/orchestrator/pick/execute.py`, the abort handler used
+  `metrics |= {...}` inside a nested function, which made `metrics` local: **every fall during a pick returned an
+  `INTERNAL` error ("UnboundLocalError") instead of `ABORTED` + `ROBOT_FELL`**. Now `metrics.update(...)`. Regression
+  test `test_api2_fall_during_pick_is_aborted_not_a_crash` in `tests/unit/test_orchestrator_pick.py`: passes with the fix,
+  fails with the `UnboundLocalError` without it (checked both).
+- **Lint baseline (pre-existing, not fixed here):** `ruff check src tests scripts` reports 449 findings (339 auto-fixable),
+  mostly style; largest files `render/core.py` (76), `render/scene.py` (29). Other possibly-real findings left as is:
+  F811 `orchestrator/drift_warp.py:565` (redefined `quat_yaw`), several F841 unused locals.
+- **Question for the user:** apply `ruff --fix` across the repo (339 automatic style fixes; touches many modules at
+  once), or fix lint per module as each is reviewed? (Suggested: per module, so each review diff stays readable.)
+- **Full CI gate:** a first run was stopped by a tool time limit (lint FAIL as above; trajgen CPU tests at 68 % with no
+  failures). Re-launched detached; result in `logs/r13_ci_summary.log`, to be recorded next round.
+
 ## 060.2 — API-2 stage timings checked against wall time — built (awaiting approval)
 
 - **Problem (audit D):** the 060.2 criterion "per-stage timings sum to within 5 % of wall time" was untested; only

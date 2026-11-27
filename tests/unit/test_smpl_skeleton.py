@@ -1,13 +1,24 @@
 """Ticket 026.2: SMPL-22 skeleton loader / transform tests (CPU) and a tiny EGL render smoke test (skipped without EGL)."""
+import importlib.util
 import os
 from pathlib import Path
 
 import numpy as np
 import pytest
 
-from agentic_humanoids.frames import hml3d_from_world
-from agentic_humanoids.render.smpl_skeleton import (SMPL22_BONES, SMPL22_PARENTS, load_dc_results,
-                                                     render_skeleton_frames, skeleton_world)
+# The render package needs mujoco (sonic env; the trajgen env has none). Check without importing it, so the render code
+# can still choose its EGL backend before mujoco loads.
+if importlib.util.find_spec("mujoco") is None:
+    pytest.skip("mujoco is not installed in this env", allow_module_level=True)
+
+from agentic_humanoids.frames import hml3d_from_world  # noqa: E402
+from agentic_humanoids.render.smpl_skeleton import (  # noqa: E402
+    SMPL22_BONES,
+    SMPL22_PARENTS,
+    load_dc_results,
+    render_skeleton_frames,
+    skeleton_world,
+)
 
 REPO = Path(__file__).resolve().parents[2]
 BP = REPO / "submodules/DreamControl/TrajGen/sample/Button_Press_sim/results.npy"

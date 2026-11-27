@@ -302,7 +302,7 @@ def _run_pick(req: SkillRequest, rt: PickRuntime, prof: str, closed: bool, extra
     def aborted(seg) -> ExecutionResult:
         extra["failure_mode"] = "fall"
         extra["guard"] = seg.info.get("guard")
-        metrics |= {"fell": True, "executed": True}
+        metrics.update({"fell": True, "executed": True})  # update(): `|=` would make `metrics` local (UnboundLocalError)
         tel = sim.save_telemetry(str(writer.dir / "telemetry.npz")) if writer is not None else None
         return _result(req, ExecutionStatus.ABORTED, error=robot_fell("robot fell during the pick", stage="execute", detail=seg.info.get("guard") or {}),
                        metrics=metrics, extra=extra, timings=timings | {"execution_s": t_exec}, telemetry_path=tel)  # fmt: skip
