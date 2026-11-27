@@ -1,0 +1,24 @@
+# `configs/motiongen/`
+
+Configuration files (YAML, validated by the owning module's pydantic models). Every tunable number lives in `configs/`; the owning module is named in each file's header comment.
+
+This README is drafted from each file's own docstring or header comment (`scripts/dev/draft_dir_readmes.py`).
+
+| File | Purpose (from the file) |
+|---|---|
+| `bench.yaml` | Generation benchmark (issue 049) target grids. Loaded by agentic_humanoids.motiongen.bench.load_bench_config(). |
+| `calib_pick_ground.yaml` | Provisional hint -> hand calibration for pick profile ground (scripts/motiongen/pick_experiments.py calib, |
+| `calib_pick_side_approach.yaml` | Provisional hint -> hand map for pick_side_table (walk-up side grasp): constant offset fitted on the 67 shipped |
+| `calib_pick_side_stand.yaml` | Provisional hint -> hand calibration for pick profile side_stand (scripts/motiongen/pick_experiments.py calib, |
+| `calib_pick_top_stand.yaml` | Provisional hint -> hand calibration for pick profile top_stand (scripts/motiongen/pick_experiments.py calib, |
+| `calib_press_button_stand.yaml` | Provisional hint->hand calibration for press_button_stand (scripts/motiongen/calibrate_hint.py --model height_affine; NOT the |
+| `example.yaml` | Sample config for group 'motiongen' (stub: modules define their own pydantic models and files). |
+| `hint_calibration.yaml` | 031.2 hint -> robot-hand calibration set (scripts/motiongen/calib_study.py --stages fit --write; fit code |
+| `ik.yaml` | motiongen/ik: reachability map (issue 037) + target-correcting arm IK (issue 130). Loaded by |
+| `latency_study.yaml` | Issue 033.2 full latency-reduction study (EXPERIMENT config; generate_motion never reads this file, library |
+| `motiongen.yaml` | motiongen module configuration (every tunable number lives here, not in code). |
+| `pick.yaml` | Pick generation (issues 038 side grasp, 039 top grasp, 040 ground pick): every tunable number of |
+| `pick_bench.yaml` | Pick benchmark grid (issues 038/039/040) for scripts/motiongen/pick_experiments.py. robot_base targets (x forward, |
+| `ranking.yaml` | Candidate filtering & ranking (issue 131). Loaded by agentic_humanoids.motiongen.ranking.load_ranking_config(). |
+| `refine_equivalence.yaml` | 032.3 stand-refine upstream equivalence (src/agentic_humanoids/motiongen/refine_equivalence.py, |
+| `sampling.yaml` | Recommended default sampling for generate_motion (issue 033.2), merged first into every request |

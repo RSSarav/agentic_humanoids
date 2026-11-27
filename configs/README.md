@@ -1,0 +1,33 @@
+# `configs/`
+
+Configuration files (YAML, validated by the owning module's pydantic models). Every tunable number lives in `configs/`; the owning module is named in each file's header comment.
+
+This README is drafted from each file's own docstring or header comment (`scripts/dev/draft_dir_readmes.py`).
+
+| File | Purpose (from the file) |
+|---|---|
+| `demo_e2e.yaml` | Storyboard of the end-to-end presentation video (internal/results/demo_e2e.mp4). Built by: |
+| `demo_v1.yaml` | Storyboard of the first simulation demo video (issue 120, draft v1). Built by: |
+| `eval_gates.yaml` | Eval configuration: metric parameters, statistics settings and the three-tier gates (R3 section 3.4/5.4). |
+| `eval_regression.yaml` | Benchmark regression suite (issue 100). Loaded by agentic_humanoids.eval.regression.load_regression_config(). |
+| `motiongen_service.yaml` | API-1 generation service (issues 047.1 library, 047.2 HTTP job service, 047.3 client, 048 errors/timeouts). |
+| `orchestrator.yaml` | Orchestrator (APIs 2/3, closed-loop re-grounding). Loaded by agentic_humanoids.orchestrator.config.load_orchestrator_config(). |
+| `orchestrator_pick.yaml` | Pick / place execution through SONIC (orchestrator.pick; issues 061 tabletop side pick, 062 ground pick, |
+| `orchestrator_retry.yaml` | Failure handling / retry policy (issue 079). Loaded by agentic_humanoids.orchestrator.retry.load_retry_policy(). |
+| `perception.yaml` | Perception module (src/agentic_humanoids/perception). Loaded by perception.config.load_perception_config(). |
+| `render.yaml` | Render module defaults (src/agentic_humanoids/render). All numbers here are overridable per call. |
+| `skill_semantics.yaml` | Agent-facing skill semantics (issues 072/076). OWNED BY THE AGENT MODULE; configs/skills.yaml is owned by motiongen. |
+| `skills.yaml` | Skill registry: the single source of truth for generation, execution, success detection and the agent (issue 030). |
+| `tracking.yaml` | SonicTracker defaults (src/agentic_humanoids/tracking/config.py reads this; every key maps to a TrackerConfig field). |
+| `tracking_studies.yaml` | Tracking-level studies E6 (issue 148: SONIC SMPL encoder vs g1 encoder) and R153 (issue 153: 27+zeros vs native |
+| `versions.yaml` | Version & checkpoint manifest (issue 002). GENERATED: do not edit by hand. |
+| `adapter/` | see `adapter/README.md` |
+| `agent/` | see `agent/README.md` |
+| `demo/` | see `demo/README.md` |
+| `eval/` | see `eval/README.md` |
+| `experiments/` | see `experiments/README.md` |
+| `motiongen/` | see `motiongen/README.md` |
+| `perception/` | see `perception/README.md` |
+| `scenes/` | see `scenes/README.md` |
+| `sim/` | see `sim/README.md` |
+| `tracking/` | see `tracking/README.md` |

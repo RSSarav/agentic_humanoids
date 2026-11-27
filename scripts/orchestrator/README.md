@@ -1,0 +1,29 @@
+# `scripts/orchestrator/`
+
+Entry-point scripts (run from the repository root). Long output goes to `logs/`; GPU jobs go through `scripts/remote/clifford/run_job.sh <gpu> logs/<name>.log <command...>`.
+
+This README is drafted from each file's own docstring or header comment (`scripts/dev/draft_dir_readmes.py`).
+
+| File | Purpose (from the file) |
+|---|---|
+| `ah.sh` | Manual invocation (issue 077): thin wrapper around `python -m agentic_humanoids.orchestrator.cli` in the sonic env. |
+| `analyze_approach_arm.py` | Approach-arm diagnostics of walk-up press runs (API-2 run directories with ``telemetry.npz`` + ``result.json``). |
+| `analyze_handoff.py` | Segment hand-off diagnostics of button-press runs (``run_button_experiment.py`` directories: ``rows.jsonl`` + |
+| `build_press_bank.py` | Build the stand-in-place press bank used by the orchestrator (trajgen env: DreamControl pickles need jax/torch). |
+| `diag_c3p_landmarks.py` | C3p landmark diagnostics: why does perception's pelvis estimator see no landmark (DR on, left-hand cells)? |
+| `pick_compare.py` | Old-vs-new table for pick run roots (rows.jsonl + per-run result.json / plan.json / telemetry.npz of pick_run.py). |
+| `pick_ground_workspace.py` | 062 evidence: how low can the palm go from the generated crouches with the waist fixed (G1 29-DoF, 27 + zeros)? |
+| `pick_render_clip.py` | Render executed pick / place runs side by side from their SONIC telemetry (sonic env, MuJoCo EGL, headless, small mp4). |
+| `pick_report.py` | Markdown tables from pick run directories (rows.jsonl + summary.json written by scripts/orchestrator/pick_run.py). |
+| `pick_run.py` | Seeded pick / place runs through SONIC (061 tabletop side pick, 062 ground pick, 082 NL pick via API-3, 083 ball-to-basket). |
+| `pick_walk_calibration.py` | Measured SONIC walk displacements per walk-bank prefix (clip, stop frame), from executed approach logs. |
+| `probe_runtime.py` | Smoke probe of the orchestrator runtime (sonic env, one GPU): stand, place a button in front, plan a stand-in-place |
+| `render_press_clip.py` | Render orchestrator run directories (``telemetry.npz``) side by side as a small MuJoCo EGL clip (sonic env, headless). |
+| `run_button_experiment.py` | Closed- vs open-loop button presses through API-2 (``execute_skill``) on SONIC + Isaac Lab (sonic env, one GPU). |
+| `run_checks_gpu.sh` | GPU checks of the orchestrator on ONE GPU (launch via scripts/remote/clifford/run_job.sh): |
+| `run_m2e_m3d.sh` | Orchestrator GPU experiments, sequential on ONE GPU (launch via scripts/remote/clifford/run_job.sh): |
+| `run_nl_button.py` | API-3 natural-language button press (issue 081) over seeded button positions (sonic env, one GPU). |
+| `smoke_api1_live.sh` | Live API-1 check of the reach escalation path: start the API-1 service (trajgen env, live diffusion) and run the |
+| `smoke_execute_skill.py` | Script-only API-2 smoke test (060.2 acceptance call; no CLI, no agent): runs ``execute_skill`` and checks the result schema. |
+| `smoke_stream1.py` | Smoke runs of the API-2 / API-3 switches added in stream 1 (sonic env, one GPU, one Isaac process per group). |
+| `summarize_runs.py` | Print markdown tables from orchestrator experiment ``summary.json`` files (run_button_experiment / run_nl_button). |

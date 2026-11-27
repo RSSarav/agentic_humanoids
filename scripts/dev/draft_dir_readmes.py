@@ -86,6 +86,54 @@ def find_tests(dotted: str) -> list[str]:
     return out
 
 
+def header_comment(path: Path) -> str:
+    r"""First meaningful header line of a non-Python file: the first ``#`` comment (after any shebang) of a shell/YAML file.
+
+    >>> import tempfile, pathlib
+    >>> f = pathlib.Path(tempfile.mkdtemp()) / "a.yaml"; _ = f.write_text("# Tracker config (issue 054).\nfps: 50\n")
+    >>> header_comment(f)
+    'Tracker config (issue 054).'
+    """
+    try:
+        lines = path.read_text().splitlines()
+    except (UnicodeDecodeError, FileNotFoundError):
+        return ""
+    for line in lines[:40]:
+        t = line.strip()
+        if t.startswith("#!") or t in ("#", "# ---", "---") or set(t) <= {"#", "-", "=", " "}:
+            continue
+        if t.startswith("#"):
+            return t.lstrip("#").strip()
+        if t:
+            return ""
+    return ""
+
+
+def file_purpose(path: Path) -> str:
+    """Purpose line of any file: Python docstring, else header comment, else empty."""
+    if path.suffix == ".py":
+        return first_line(module_doc(path)) or header_comment(path)
+    return header_comment(path)
+
+
+def draft_folder(d: Path) -> str:
+    """Markdown README for a non-package folder (``configs/...``, ``scripts/...``): one line per file and sub-folder."""
+    rel = d.relative_to(REPO)
+    kind = rel.parts[0]
+    intro = {"configs": "Configuration files (YAML, validated by the owning module's pydantic models). Every tunable "
+                        "number lives in `configs/`; the owning module is named in each file's header comment.",
+             "scripts": "Entry-point scripts (run from the repository root). Long output goes to `logs/`; GPU jobs go "
+                        "through `scripts/remote/clifford/run_job.sh <gpu> logs/<name>.log <command...>`."}.get(kind, "")
+    files = sorted(p for p in d.iterdir() if p.is_file() and p.name != "README.md" and not p.name.endswith(".pyc"))
+    subs = sorted(p for p in d.iterdir() if p.is_dir() and p.name != "__pycache__")
+    lines = [f"# `{rel}/`", "", intro, "",
+             "This README is drafted from each file's own docstring or header comment (`scripts/dev/draft_dir_readmes.py`).",
+             "", "| File | Purpose (from the file) |", "|---|---|"]
+    lines += [f"| `{p.name}` | {file_purpose(p) or '(no header)'} |" for p in files]
+    lines += [f"| `{p.name}/` | see `{p.name}/README.md` |" for p in subs]
+    return "\n".join(lines) + "\n"
+
+
 def draft(d: Path) -> str:
     """Markdown README text for directory ``d`` (a package under ``src/``)."""
     rel = d.relative_to(REPO)
@@ -123,7 +171,7 @@ def main() -> int:
         if target.exists():
             print(f"skip (exists): {raw}")
             continue
-        text = draft(d)
+        text = draft(d) if d.relative_to(REPO).parts[0] == "src" else draft_folder(d)
         if a.dry_run:
             print(text)
         else:

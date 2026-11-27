@@ -2,6 +2,18 @@
 
 Newest first. Status values: running, built (awaiting approval), blocked. Nothing here is accepted until the user approves it.
 
+## 114 (part 3) — READMEs for every config and script folder — built (awaiting approval)
+
+- **Files:** `scripts/dev/draft_dir_readmes.py` gains a folder mode for `configs/` and `scripts/` (one line per file from
+  its own docstring or header comment; doctests 3 passed); 34 new READMEs: `configs/README.md`, 20 `configs/*` folders and
+  13 `scripts/*` folders.
+- **Measured** (`python3 scripts/dev/check_readmes.py`): **README presence 68/68 directories OK** (was 34/68). Two files in
+  `configs/sim/` have no header comment and are listed as "(no header)". No host paths or user names in the new READMEs
+  (grep checked).
+- **Still open for the gate:** 5 module READMEs have section gaps (eval 2, frames 2, motiongen 1, schemas 1,
+  services/motiongen_server 2) and 70 public items have a docstring without a sample input/output.
+- **Re-run:** `python3 scripts/dev/check_readmes.py`
+
 ## 114 (part 2) — READMEs for every source sub-package — built (awaiting approval); configs/ and scripts/ folders remain
 
 - **Files:** `scripts/dev/draft_dir_readmes.py` (new: drafts a README from the code's own docstrings — package

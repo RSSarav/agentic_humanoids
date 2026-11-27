@@ -1,0 +1,12 @@
+# `scripts/tools/`
+
+Entry-point scripts (run from the repository root). Long output goes to `logs/`; GPU jobs go through `scripts/remote/clifford/run_job.sh <gpu> logs/<name>.log <command...>`.
+
+This README is drafted from each file's own docstring or header comment (`scripts/dev/draft_dir_readmes.py`).
+
+| File | Purpose (from the file) |
+|---|---|
+| `export_json_schemas.py` | Export JSON Schemas of the API models to schemas/json/*.json (contract artifacts, issue 007). |
+| `gen_g1_constants.py` | Regenerate src/agentic_humanoids/schemas/g1_limits.py from the SONIC G1 MJCF (issue 008). |
+| `gen_g1_kinematics.py` | Generate ``src/agentic_humanoids/adapter/g1_kinematics.py`` (issue 041). |
+| `versions_manifest.py` | Write or check ``configs/versions.yaml``: env versions, upstream pins, checkpoint hashes (issue 002). |
