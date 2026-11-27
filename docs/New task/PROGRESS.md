@@ -2,6 +2,20 @@
 
 Newest first. Status values: running, built (awaiting approval), blocked. Nothing here is accepted until the user approves it.
 
+## 153 / 148 — round 3: GPU 9 chain was being killed; guard fixed; chain relaunched — running
+
+- **Problem found:** the round-2 GPU 9 chain died 10 s after start (`EXIT_CODE=143`). Cause: an old GPU-9 guard process
+  (started days earlier, when GPU 9 hosted the user's RL job) stopped every project process on GPU 9 unconditionally.
+  A first replacement matched the text `rl_tacmap` anywhere in a command line, so routine RL checks themselves
+  triggered it and the chain was killed a second time.
+- **Fix:** `scripts/ops/gpu9_guard.sh` (host-local; git-ignored by `.gitignore`, so not committed) now acts only while a real process under `0_projects/rl_tacmap/`
+  exists (grep and shell-snapshot lines excluded), and then stops only this project's processes on GPU 9, writing the
+  reason into their logs. Exactly one guard instance runs (`logs/gpu9_guard.log`).
+- **Instruction fix:** the RL check in `GAPS_OVERNIGHT.md` rule 2 is now
+  `ps -eo args | grep -v -e grep -e shell-snapshots | grep -c "[0]_projects/rl_tacmap/"`.
+- **Relaunched** the GPU 9 chain at 21:33 (gated: rl=0, GPU 9 idle); it is past the point of the earlier kills
+  (first cell in retargeting). DR-on study on GPU 8 is still running (`logs/r153_chain_on.log`).
+
 ## 153 / 148 — round 2: G2A references regenerated for the second half of the studies — running
 
 - **DR on (GPU 8, `logs/r153_chain_on.log`):** the 14-clip (dc14) inputs were built (`runs/R153_inputs/`,
