@@ -2,6 +2,25 @@
 
 Newest first. Status values: running, built (awaiting approval), blocked. Nothing here is accepted until the user approves it.
 
+## 151 — E2 rank correlation: reporting gap fixed; the number itself needs clifford's runs — built (awaiting approval), partly blocked
+
+- **Finding:** the correlation is already computed. `eval/selection_replay.score_correlations` (Spearman rho of each
+  selector score vs per-candidate world EE error and vs success, cluster-bootstrap CI over cells, plus a direction
+  check) runs in `eval/analysis.py` and writes `score_correlations.csv` into the experiment's `_analysis/` folder. The
+  results snapshot never copied that file, so the number was never reported.
+- **File:** `configs/eval/results_doc.yaml` — `score_correlations.csv` added to `analysis_files`, so
+  `scripts/eval/results_doc.py snapshot` copies it into `docs/results_data/E2/` (and records it as absent elsewhere).
+  `tests/unit/test_eval_results_doc.py` 19 passed.
+- **Blocked here:** the per-candidate E2 rows (arm H, 400 runs) live in the experiment folder on the other host
+  (`runs/E2_*`, git-ignored); this host has only the per-selector summaries, so rho cannot be computed here without
+  re-running arm H on a GPU.
+- **To finish (on the host that has the E2 runs):** `scripts/eval/results_doc.py snapshot`, then add one line to the E2
+  section of `docs/results_data/benchmark.md.in` with the S1/S2 `rho_ee` [`rho_ee_lo`, `rho_ee_hi`], `rho_success` and
+  `direction_check` from `E2/score_correlations.csv`, then `render`. (Not added now: a template line over a missing
+  file makes `render` fail.)
+- **Question for the user:** copy the E2 run folder (`runs/E2_*`) here, or finish this on the host that has it?
+  (Suggested: on that host — the snapshot is one command there.)
+
 ## 114 (part 4) — module README section gaps closed — built (awaiting approval)
 
 - **Files:** sections appended (real content, examples run before writing them):

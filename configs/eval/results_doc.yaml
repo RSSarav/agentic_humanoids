@@ -14,7 +14,7 @@ experiments:
   ABL: runs/ABL_m4r5
   E1W: runs/E1W_m4hr
 analysis_files: [verdict.json, analysis.json, success_definitions.csv, failure_modes.csv, selection_summary.csv,
-                 monotonicity.csv, dr_on/summary.csv, dr_on/paired.csv, dr_off/summary.csv, dr_off/paired.csv]
+                 score_correlations.csv, monotonicity.csv, dr_on/summary.csv, dr_on/paired.csv, dr_off/summary.csv, dr_off/paired.csv]
 
 # snapshot alias -> report directory and the files copied from it
 reports:
