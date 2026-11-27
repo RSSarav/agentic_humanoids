@@ -76,6 +76,19 @@ class SitDetectorConfig(BaseModel):
     min_seat_force_n: float = 50.0
 
 
+class SquatDetectorConfig(BaseModel):
+    """Issue 161 thresholds (proposals until the user approves them).
+
+    Example:
+        >>> c = SquatDetectorConfig(); c.min_drop_m, c.recover_margin_m, c.recover_hold_s
+        (0.15, 0.05, 0.5)
+    """
+
+    min_drop_m: float = 0.15
+    recover_margin_m: float = 0.05
+    recover_hold_s: float = 0.5
+
+
 class DetectorsConfig(BaseModel):
     """All detector configs + the control period.
 
@@ -89,6 +102,7 @@ class DetectorsConfig(BaseModel):
     basket: BasketDetectorConfig = BasketDetectorConfig()
     kick: KickDetectorConfig = KickDetectorConfig()
     sit: SitDetectorConfig = SitDetectorConfig()
+    squat: SquatDetectorConfig = SquatDetectorConfig()
 
     @classmethod
     def from_yaml(cls, path: str | Path = DEFAULT_YAML) -> DetectorsConfig:

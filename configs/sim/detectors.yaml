@@ -20,3 +20,7 @@ sit:                          # 067.2: pelvis over the seat, low and still (and 
   fallback_pelvis_above_seat_m: 0.166   # reference used when the scene has none (Sit_sim2 0: 0.566 - 0.400 m)
   max_speed_mps: 0.05
   min_seat_force_n: 50.0
+squat:                        # 161 (proposed thresholds): pelvis drops >= min_drop_m below its standing height (or below an
+  min_drop_m: 0.15            #   explicit target height), then returns to within recover_margin_m of standing for
+  recover_margin_m: 0.05      #   >= recover_hold_s. SONIC's squat_001__A359 clip: pelvis 0.793 -> 0.278 -> 0.791 m
+  recover_hold_s: 0.5

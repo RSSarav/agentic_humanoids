@@ -2,6 +2,21 @@
 
 Newest first. Status values: running, built (awaiting approval), blocked. Nothing here is accepted until the user approves it.
 
+## 161 (part 2) — squat success detector — built (awaiting approval)
+
+- **Files:** `src/agentic_humanoids/sim/detectors/squat.py` (new `SquatDetector`: `squatted` = pelvis origin at least
+  `min_drop_m` below its standing height, or below an explicit `target_z`; `recovered` = afterwards within
+  `recover_margin_m` of standing for `recover_hold_s`; `success` = both; doctests); `sim/detectors/config.py`
+  (`SquatDetectorConfig`), `configs/sim/detectors.yaml` (`squat`: 0.15 m / 0.05 m / 0.5 s, **proposed** thresholds);
+  `tests/unit/test_sim_squat_detector.py` (new, 6 tests); detectors README.
+- **Measured:** on the reference pelvis track of SONIC's `squat_001__A359` clip the detector reports success with a
+  0.515 m drop (pelvis 0.793 -> 0.278 -> 0.791 m). A 0.09 m dip, staying down, and a 0.2 s return are all rejected.
+  Detector tests + detector doctests: 61 passed.
+- **Question for the user:** are 0.15 m drop / 0.05 m recovery / 0.5 s hold the thresholds you want for "squat"?
+  (Suggested: yes for now; the DreamControl squat prompt asks only for "squats in place and stands up".)
+- **Still open for 161:** generated squat motions (GPU), wiring the detector into an Isaac run, >= 20 runs.
+- **Re-run:** `CUDA_VISIBLE_DEVICES= .envs/sonic/bin/python -m pytest -q -o addopts="" tests/unit/test_sim_squat_detector.py`
+
 ## 160 / 161 (part 1) — punch and squat hint templates, bit-exact against upstream — built (awaiting approval)
 
 - **Files:** `src/agentic_humanoids/motiongen/hints.py` (3 templates added to `TEMPLATES`: `pelvis_squat` and
@@ -438,6 +453,7 @@ Collected from the entries above (each entry has the detail and a suggested answ
   Isaac runs exist; (b) register it and regenerate the golden files, while leaving the recorded cassettes untouched
   and agent-disabled. Suggested: (a) now, with (b) as part of 167 (agent coverage), since only you can approve
   replacing recorded agent outputs.
+- **161 squat thresholds:** 0.15 m drop / 0.05 m recovery / 0.5 s hold (suggested: keep)?
 - **Protocol freeze:** regenerate the stale button cell files against the 037 model (CI entry)?
 - **147:** accept "reached within 1 mm or refused" as the acceptance?
 - **151:** copy the E2 run folder here, or finish on clifford?

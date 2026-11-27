@@ -22,6 +22,7 @@ Part of the [`sim` module](../README.md). This README is drafted from the code's
 | `basket.py` | Basket placement detector (issue 087). |
 | `config.py` | Configuration of the task detectors (``configs/sim/detectors.yaml``). |
 | `kick_sit.py` | Kick (067.1) and seated (067.2) detectors from simulator state. |
+| `squat.py` | Squat detector (issue 161) from simulator pelvis height: drop >= 0.15 m below standing (or below a target height), then back within 0.05 m of standing for 0.5 s (proposed thresholds, `configs/sim/detectors.yaml` `squat`). |
 | `pick.py` | Picking success detector (issue 086), same ``update`` / ``result`` shape as the button detector (085). |
 
 ## Environment
@@ -31,8 +32,9 @@ Any env (pure Python / numpy) for the package itself; some files may need more (
 ## Tests
 
 - `tests/unit/test_detector_kick_sit.py`
+- `tests/unit/test_sim_squat_detector.py`
 - `tests/unit/test_detector_pick_basket.py`
 
 ```bash
-.envs/sonic/bin/python -m pytest -q -m "not sim and not gpu" tests/unit/test_detector_kick_sit.py tests/unit/test_detector_pick_basket.py
+.envs/sonic/bin/python -m pytest -q -m "not sim and not gpu" tests/unit/test_detector_kick_sit.py tests/unit/test_detector_pick_basket.py tests/unit/test_sim_squat_detector.py
 ```
