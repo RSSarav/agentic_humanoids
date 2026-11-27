@@ -4,6 +4,8 @@
 #   tmux new -d -s ah_gaps 'bash scripts/ops/run_gaps_overnight.sh'      # attach: tmux attach -t ah_gaps
 # Logs: logs/gaps_overnight/round_<n>.log. Stop early: touch logs/gaps_overnight/STOP
 set -u
+# The VS Code SSH-agent socket goes stale when the laptop disconnects and makes git/ssh hang; use the local key instead.
+export SSH_AUTH_SOCK=
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"; cd "$ROOT"
 CLAUDE_BIN="${CLAUDE_BIN:-$(ls -d "$HOME"/.vscode-server/extensions/anthropic.claude-code-*-linux-x64/resources/native-binary/claude 2>/dev/null | sort -V | tail -1)}"
 MAX_ROUNDS="${MAX_ROUNDS:-30}"
