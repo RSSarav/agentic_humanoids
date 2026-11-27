@@ -2,6 +2,19 @@
 
 Newest first. Status values: running, built (awaiting approval), blocked. Nothing here is accepted until the user approves it.
 
+## 160 / 161 (part 1) — punch and squat hint templates, bit-exact against upstream — built (awaiting approval)
+
+- **Files:** `src/agentic_humanoids/motiongen/hints.py` (3 templates added to `TEMPLATES`: `pelvis_squat` and
+  `pelvis_squat_short` from upstream `pelvis_squat_real` :654 — pelvis joint 0 held at the target on frames [36,44) /
+  [38,42), the two hold widths upstream uses for indices 0-4 / 5-9 — and `wrist_punch` from `wrist_boxing` :1132, right
+  wrist joint 21 on [20,40)); `tests/unit/test_motiongen_hints_squat_punch.py` (new); motiongen README.
+- **Measured:** squat hint equal bit for bit to upstream for all 10 upstream squat indices; punch hint equal for
+  20 cases (4 seeds x 5 indices, the same sampling as the existing press/kick bit-exact test). Motiongen hint, registry
+  and pick tests: 64 passed (trajgen); the new file also passes in sonic (3 passed).
+- **Not done (needs a decision or a GPU):** the skills are not registered in `configs/skills.yaml` (same agent-replay
+  question as `play_motion`), no motions generated (diffusion needs a GPU; both busy), no scene or detector yet.
+- **Re-run:** `CUDA_VISIBLE_DEVICES= JAX_PLATFORMS=cpu .envs/trajgen/bin/python -m pytest -q -o addopts="" tests/unit/test_motiongen_hints_squat_punch.py`
+
 ## CI gate result (sonic CPU stage) — recorded; 155 registry entry tried and reverted
 
 - **Sonic CPU tests (same run `logs/ci_20261127T221658Z.log`): 1764 passed, 10 failed, 46 skipped** (17 m 38 s). The 10

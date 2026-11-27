@@ -15,6 +15,11 @@ template           upstream function (line)                          schedule (f
                                                                      in x,z) on ``[t,t+20)``; wrist from ``t+40`` = target
                                                                      with y + 0.2; ``t = int(50 + (z-1) 10/0.2)``
 ``foot_kick``      ``foot_kick`` (:800)                              joint 11 = (0, y, z) on frames ``[17,40)``
+``pelvis_squat``   ``pelvis_squat_real`` (:654), indices 0-4         joint 0 (pelvis) = target on ``[36,44)``; upstream
+                                                                     targets (0, 0.4, z), z in {-0.2,...,0}
+``pelvis_squat_short`` ``pelvis_squat_real`` (:654), indices 5-9     joint 0 = target on ``[38,42)``
+``wrist_punch``    ``wrist_boxing`` (:1132)                          joint 21 = target on ``[20,40)``; upstream box
+                                                                     x [-0.2,0], y [1.0,1.5], z [1.2,1.5]
 ``wrist_reach_hold`` (new, no upstream function)                     joint 21 = target on ``[t, 196)``, same ``t`` as
                                                                      ``wrist_press`` (press without the z - 0.2 retract)
 ``wrist_lift_stand`` / ``wrist_top_lift_stand`` / ``wrist_ground_pick``  pick templates (038/039/040), defined in
@@ -162,6 +167,20 @@ def _wrist_reach_hold(target: np.ndarray, n_frames: int):
     return np.stack([hint]), np.array([21]), t
 
 
+def _pelvis_squat_hold(half: int):
+    def tmpl(target: np.ndarray, n_frames: int):
+        hint = np.zeros((n_frames, 3))
+        hint[40 - half:40 + half] = [float(v) for v in target]
+        return np.stack([hint]), np.array([0]), 40
+    return tmpl
+
+
+def _wrist_punch(target: np.ndarray, n_frames: int):
+    hint = np.zeros((n_frames, 3))
+    hint[20:40] = [float(v) for v in target]
+    return np.stack([hint]), np.array([21]), 30
+
+
 #: template id -> function(target (3,), n_frames) -> (control (J,n,3), joint_ids (J,), t_contact)
 TEMPLATES: dict[str, Callable] = {
     "wrist_press": _wrist_press,
@@ -169,6 +188,9 @@ TEMPLATES: dict[str, Callable] = {
     "wrist_hold_lift": _wrist_hold_lift,
     "foot_kick": _foot_kick,
     "wrist_reach_hold": _wrist_reach_hold,
+    "pelvis_squat": _pelvis_squat_hold(4),        # 161 (upstream squat indices 0-4)
+    "pelvis_squat_short": _pelvis_squat_hold(2),  # 161 (upstream squat indices 5-9)
+    "wrist_punch": _wrist_punch,                  # 160
 }
 
 # pick templates (issues 038/039/040; numbers in configs/motiongen/pick.yaml): wrist_lift_stand, wrist_top_lift_stand,

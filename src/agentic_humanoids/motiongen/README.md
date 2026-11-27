@@ -188,6 +188,11 @@ the calibration report).
 | pick_ground | experimental | no | wrist_ground_pick | pick_ground | 040 research skill; grasp points >= ~0.25 m only |
 | kick_ball, sit | unsupported | no | foot_kick / none | none | scene + detector only |
 
+Hint templates ready for skills not yet registered (bit-exact against upstream, `tests/unit/test_motiongen_hints_squat_punch.py`):
+`pelvis_squat` / `pelvis_squat_short` (161, upstream `pelvis_squat_real` indices 0-4 / 5-9: pelvis held at the target
+on frames [36,44) / [38,42); prompt "A person squats in place and stands up.") and `wrist_punch` (160, upstream
+`wrist_boxing`: right wrist at the target on [20,40); prompt "a person performs a single boxing punch with his right hand").
+
 Add a skill: add a block to `configs/skills.yaml` (prompt copied verbatim from upstream; a test greps for it), add a
 template to `hints.TEMPLATES` if needed, add a pipeline id to `pipelines.PIPELINE_IDS`, run the unit tests.
 
