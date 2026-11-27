@@ -2,6 +2,24 @@
 
 Newest first. Status values: running, built (awaiting approval), blocked. Nothing here is accepted until the user approves it.
 
+## CI gate result (trajgen CPU stage) + host-local demo tests made portable — built (awaiting approval)
+
+- **CI (`scripts/ci/run_checks.sh`, run `logs/ci_20261127T221658Z.log`):** lint FAIL (449 pre-existing findings, see the
+  009 entry); **trajgen CPU tests: 1740 passed, 10 failed, 38 skipped** (14 m 53 s). The sonic stage was still running
+  when this was written. The 10 failures, classified:
+  - **8 — tests that read host-local, git-ignored artifacts** (`tests/unit/test_demo_build.py` x5,
+    `tests/unit/test_demo_e2e.py` x3): the demo storyboards cite clips and result notes under `internal/results/` and
+    `runs/` that exist only on the host that produced them. **Fixed:** these tests now skip with the reason and the
+    count of missing inputs when any input is absent (helper `_skip_without_inputs`); the doctest checks are guarded only
+    for the script whose examples read those files. Result: 22 passed, 8 skipped in both trajgen and sonic.
+  - **1 — transient** (`test_eval_m4_amendment3.py::test_e6_runs_button_samples_and_excluded_samples_never_run`,
+    `KeyError 's014'`): it reads `runs/retarget_studies/inputs/manifest.json`, which the G2A chain on this host is still
+    building (cells s014 onward). Expected to pass when the chain finishes; no change.
+  - **1 — known open question** (`test_eval_protocol.py::test_cells_file_is_up_to_date_with_037_model`): the button cell
+    files predate the current reachability model; regenerating them changes the pre-registered protocol inputs, so it
+    waits for the user's protocol-freeze decision.
+- **Files:** `tests/unit/test_demo_build.py`, `tests/unit/test_demo_e2e.py`.
+
 ## 057 — tracking-error plots (joint heat map, hand error, pelvis drift) — built (awaiting approval)
 
 - **Gap (audit C):** no per-joint tracking-error plot module (the overlay video part of 057 already existed).

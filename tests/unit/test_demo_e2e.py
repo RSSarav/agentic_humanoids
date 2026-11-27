@@ -33,6 +33,38 @@ def sb(be):
     return be.load_storyboard(CFG)
 
 
+def _local_inputs(storyboard) -> list[str]:
+    """Repo-relative input paths the storyboard reads from git-ignored, host-local folders (``internal/``, ``runs/``)."""
+    out: list[str] = []
+
+    def walk(x, key=""):
+        if key == "output":
+            return
+        if isinstance(x, dict):
+            for k, v in x.items():
+                walk(v, k)
+        elif isinstance(x, list):
+            for v in x:
+                walk(v, key)
+        elif isinstance(x, str) and x.startswith(("internal/", "runs/")):
+            out.append(x)
+
+    walk(storyboard)
+    return sorted(set(out))
+
+
+def _missing_inputs(storyboard) -> list[str]:
+    return [p for p in _local_inputs(storyboard) if not (REPO / p).exists()]
+
+
+def _skip_without_inputs(storyboard) -> None:
+    """These tests check provenance against clips and result notes that exist only on the host that produced them
+    (``internal/`` and ``runs/`` are git-ignored), so they skip cleanly elsewhere instead of failing."""
+    miss = _missing_inputs(storyboard)
+    if miss:
+        pytest.skip(f"{len(miss)} host-local demo input(s) absent (e.g. {miss[0]}); run on the host with the results")
+
+
 def test_storyboard_valid_and_run_substituted(be, sb):
     assert be.validate_storyboard(sb) == []
     assert "{run}" not in str(sb)
@@ -69,6 +101,7 @@ def test_run_numbers_are_read_from_json_not_typed(sb):
 
 def test_markdown_provenance(be, sb):
     """Every number on a Markdown-sourced line appears in its results file (run JSON files may be absent in a clone)."""
+    _skip_without_inputs(sb)
     if not (REPO / "internal/results").is_dir():
         pytest.skip("internal/ not present in this clone")
     problems = be.bd.verify_numbers(sb, REPO, skip_missing_runs=True)
@@ -103,6 +136,7 @@ def test_validator_rejects_bad_storyboards(be, sb):
 
 def test_planned_duration_in_range(be, sb):
     """With nominal durations for the run clips (8, 6 and 30 s at speed 1), the plan stays within 3-5 min."""
+    _skip_without_inputs(sb)
     nominal = {"s4_candidates": 8.0, "s4_ik": 6.0, "s5_execution": 30.0}
 
     def probe(path):
@@ -134,6 +168,8 @@ def test_planned_duration_in_range(be, sb):
 @pytest.mark.parametrize("rel", ["scripts/demo_e2e/build_e2e_demo.py", "scripts/demo_e2e/run_e2e.py",
                                  "scripts/demo_e2e/render_stages.py", "scripts/demo_e2e/api1_request.py"])
 def test_doctests(rel):
+    if rel.endswith("build_e2e_demo.py"):  # its examples read the host-local demo inputs
+        _skip_without_inputs(_load("build_e2e_demo_sb", rel).load_storyboard(CFG))
     mod = _load(Path(rel).stem + "_dt", rel)
     r = doctest.testmod(mod, optionflags=doctest.ELLIPSIS)
     assert r.failed == 0

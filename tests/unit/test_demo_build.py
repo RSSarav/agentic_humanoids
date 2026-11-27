@@ -37,6 +37,38 @@ def sb() -> dict:
     return bd.load_storyboard(CFG)
 
 
+def _local_inputs(storyboard) -> list[str]:
+    """Repo-relative input paths the storyboard reads from git-ignored, host-local folders (``internal/``, ``runs/``)."""
+    out: list[str] = []
+
+    def walk(x, key=""):
+        if key == "output":
+            return
+        if isinstance(x, dict):
+            for k, v in x.items():
+                walk(v, k)
+        elif isinstance(x, list):
+            for v in x:
+                walk(v, key)
+        elif isinstance(x, str) and x.startswith(("internal/", "runs/")):
+            out.append(x)
+
+    walk(storyboard)
+    return sorted(set(out))
+
+
+def _missing_inputs(storyboard) -> list[str]:
+    return [p for p in _local_inputs(storyboard) if not (REPO / p).exists()]
+
+
+def _skip_without_inputs(storyboard) -> None:
+    """These tests check provenance against clips and result notes that exist only on the host that produced them
+    (``internal/`` and ``runs/`` are git-ignored), so they skip cleanly elsewhere instead of failing."""
+    miss = _missing_inputs(storyboard)
+    if miss:
+        pytest.skip(f"{len(miss)} host-local demo input(s) absent (e.g. {miss[0]}); run on the host with the results")
+
+
 def _ffmpeg() -> str | None:
     try:
         return bd.find_ffmpeg()
@@ -74,6 +106,7 @@ def test_disclosure_present_on_every_segment(sb):
 
 
 def test_every_clip_segment_cites_sources_relative_to_root(sb):
+    _skip_without_inputs(sb)
     for s in sb["segments"]:
         sourced = [e for e in s.get("numbers", []) if isinstance(e, dict)]
         if s["kind"] == "clip":
@@ -86,10 +119,12 @@ def test_every_clip_segment_cites_sources_relative_to_root(sb):
 
 
 def test_number_provenance_of_the_storyboard(sb):
+    _skip_without_inputs(sb)
     assert bd.verify_numbers(sb, REPO, skip_missing_runs=True) == []
 
 
 def test_invented_number_is_caught(sb):
+    _skip_without_inputs(sb)
     bad = copy.deepcopy(sb)
     seg = next(s for s in bad["segments"] if s["id"] == "m2e_open_vs_closed")
     seg["numbers"][0]["text"] = seg["numbers"][0]["text"].replace("15/18", "17/18")
@@ -121,6 +156,7 @@ def test_validation_rejects_bad_storyboards(mutate, expect, tmp_path):
 
 
 def test_plan_durations_and_fallback(sb):
+    _skip_without_inputs(sb)
     fake = {"duration": 10.0, "width": 640, "height": 480, "fps": 20.0}
     d = copy.deepcopy(sb)
     for s in d["segments"]:
@@ -146,6 +182,7 @@ def test_helpers():
 
 
 def test_doctests_pass():
+    _skip_without_inputs(bd.load_storyboard(CFG))  # the module's examples read the host-local demo inputs
     res = doctest.testmod(bd, optionflags=doctest.ELLIPSIS)
     assert res.failed == 0 and res.attempted >= 20
 
