@@ -2,6 +2,23 @@
 
 Newest first. Status values: running, built (awaiting approval), blocked. Nothing here is accepted until the user approves it.
 
+## 012 — safety & feasibility spec — built (awaiting approval)
+
+- **Problem:** `tests/regression/test_safety_spec.py` (2 of its 3 tests) failed in every clone: it parsed
+  `internal/Docs/SAFETY_FEASIBILITY.md`, which only existed in another host's git-ignored `internal/` folder.
+- **Files:**
+  - `docs/safety_feasibility.md` (new, tracked): the threshold table S-01..S-54 (check, value, unit, where implemented,
+    action on violation, consumer ticket, validate_in ticket) plus notes on the two fall definitions and SONIC's own
+    thresholds. Every value was taken from the live configs (adapter, tracking, scenes, orchestrator, retry, eval) and
+    SONIC's release config.
+  - `tests/regression/test_safety_spec.py`: now reads `docs/safety_feasibility.md`.
+- **Measured:** `.envs/sonic/bin/python -m pytest tests/regression/test_safety_spec.py -q -o addopts=""` → 3 passed.
+- **Decision:** thresholds stay in their owning module configs; the table + drift test is the single source of truth,
+  instead of the ticket's proposed single `configs/tracking/safety.yaml`.
+- **Question for the user:** keep per-module configs with this drift-checked table (suggested), or consolidate into one
+  `safety.yaml`?
+- GPU jobs meanwhile: DR-on study at 10/26 runs (GPU 8); G2A regeneration still on its first cells (GPU 9).
+
 ## 153 / 148 — round 3: GPU 9 chain was being killed; guard fixed; chain relaunched — running
 
 - **Problem found:** the round-2 GPU 9 chain died 10 s after start (`EXIT_CODE=143`). Cause: an old GPU-9 guard process

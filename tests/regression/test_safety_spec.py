@@ -1,4 +1,4 @@
-"""Doc-vs-code drift test for internal/Docs/SAFETY_FEASIBILITY.md (issue 012).
+"""Doc-vs-code drift test for docs/safety_feasibility.md (issue 012).
 
 Every row ``| S-NN | check | value | unit | where | on violation | consumer | validate_in |`` of the threshold table is
 parsed; each numeric / flag / mode value is compared with the live value from the config file or config model that
@@ -15,7 +15,7 @@ import pytest
 import yaml
 
 REPO = Path(os.environ.get("AH_ROOT") or Path(__file__).resolve().parents[2])
-DOC = REPO / "internal/Docs/SAFETY_FEASIBILITY.md"
+DOC = REPO / "docs/safety_feasibility.md"
 SONIC = REPO / "submodules/GR00T-WholeBodyControl"
 ROW = re.compile(r"^\| (S-\d\d) \|(.*)\|\s*$")
 
