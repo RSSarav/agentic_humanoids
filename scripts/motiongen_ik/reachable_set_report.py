@@ -99,7 +99,7 @@ def plot(js: dict, path: Path) -> None:
         ax.set_title(title, fontsize=8, color=INK, loc="left")
         ax.set_aspect("equal")
     legend = [Patch(facecolor=GOOD, label=f"reachable, error after IK <= {thr:.0f} mm" if g2a else "reachable"),
-              Patch(facecolor=CRIT, label=f"reachable, error > {thr:.0f} mm"),
+              Patch(facecolor=CRIT, label=f"reachable, error > {thr:.0f} mm" if g2a else "reachable"),
               Patch(facecolor=NEUTRAL, edgecolor=BASELINE, label="out = out of workspace (not counted)")]  # fmt: skip
     meta = js["meta"]
     fig.legend(handles=legend if g2a else [legend[0], legend[2]], loc="upper center", ncol=3, fontsize=7, frameon=False,
