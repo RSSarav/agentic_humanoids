@@ -2,6 +2,24 @@
 
 Newest first. Status values: running, built (awaiting approval), blocked. Nothing here is accepted until the user approves it.
 
+## 147 — IK-only reach (E3 arm G): endpoint accuracy over 20 targets and fail-closed refusals — built (awaiting approval)
+
+- **Gap (audit E):** the endpoint test covered 1 target (spec: 20 random reachable targets, <= 1 mm) and nothing checked
+  that unreachable targets are refused with `TARGET_UNREACHABLE`.
+- **File:** `tests/unit/test_orchestrator_ik_only_endpoint.py` (new; seeded; 7.5 s).
+- **Measured** (seed 147; targets classified by 037 `is_reachable`, right arm; inside = >= 3 cm margin, outside = >= 10 cm
+  beyond; boundary band excluded): **16/20 inside targets solved, endpoint error max 0.122 mm, median 0.065 mm**; the 4
+  others were refused (`ik_failed`, best error 2.1-28.9 mm): three are within 0.1 m of the pelvis in x (a forward press
+  is awkward there), one at (0.28, -0.19, 0.28) pelvis frame. **10/10 outside targets refused with TARGET_UNREACHABLE.**
+- **Finding:** the spec's "<= 1 mm over 20 reachable targets" does not hold as written: the IK-only press reaches a
+  subset of 037's set (037 tracks the rubber-hand origin; the press puts the contact patch ~0.21 m further out, fingers
+  forward). What holds, and is now tested: every target is either reached within 1 mm or refused — never executed with
+  a larger error.
+- **Question for the user:** accept "reached within 1 mm or refused" as 147's acceptance, or should arm G use a
+  reachability check matched to the contact patch so its refusals are predicted before IK? (Suggested: the former for
+  E3, since both arms B and G see the same cells and a refusal counts as a failure.)
+- **Re-run:** `.envs/sonic/bin/python -m pytest -q -o addopts="" tests/unit/test_orchestrator_ik_only_endpoint.py`
+
 ## 151 — E2 rank correlation: reporting gap fixed; the number itself needs clifford's runs — built (awaiting approval), partly blocked
 
 - **Finding:** the correlation is already computed. `eval/selection_replay.score_correlations` (Spearman rho of each
