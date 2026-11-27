@@ -1,0 +1,69 @@
+#!/usr/bin/env bash
+#
+# One entry point for setup checks, tests and smoke runs (issue 013). Each subcommand only calls an existing script;
+# nothing here installs, downloads or rebuilds anything.
+#
+# Usage (repo root or anywhere):
+#   scripts/ah setup [check_setup.sh flags]     # read-only setup check  -> last line "SETUP_CHECK: PASS (...)"
+#   scripts/ah test  [run_checks.sh flags]      # lint + CPU tests in trajgen and sonic (no GPU visible)
+#   scripts/ah smoke <gpu> [--tasks]            # Isaac Sim 5.1 boot in the sonic env on one idle GPU -> SMOKE_OK;
+#                                               #   --tasks also runs the DreamControl task smoke (dreamcontrol env,
+#                                               #   Isaac Sim 4.5) -> TASK_SMOKE_OK per task in runs/ah_smoke/tasks/
+#   scripts/ah sim-test <gpu>                   # `pytest -m sim` in the sonic env on one idle GPU
+#   scripts/ah help
+#
+# GPU subcommands go through scripts/remote/clifford/run_job.sh (refuses a busy GPU, pins CUDA_VISIBLE_DEVICES, logs to
+# logs/ah_<cmd>.log, ends with "[run_job] EXIT_CODE=<n>"). Read logs with tail/grep.
+# AH_DRY_RUN=1 prints the commands instead of running them.
+#
+# Example:
+#   AH_DRY_RUN=1 scripts/ah smoke 8
+#   -> scripts/remote/clifford/run_job.sh 8 logs/ah_smoke.log .envs/sonic/bin/python scripts/sim/smoke_test_isaacsim.py ...
+set -uo pipefail
+
+AH_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "${AH_ROOT}" || exit 2
+RUN_JOB="scripts/remote/clifford/run_job.sh"
+SONIC_KIT=".envs/sonic/lib/python3.11/site-packages/isaaclab/apps/isaaclab.python.headless.kit"
+
+usage() { sed -n '3,20p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
+
+run() {  # run <command...>: execute, or print under AH_DRY_RUN=1
+  if [[ "${AH_DRY_RUN:-0}" == "1" ]]; then
+    echo "$*"
+  else
+    "$@"
+  fi
+}
+
+need_gpu() {  # need_gpu <value>: exit 2 unless it is a non-negative integer
+  if [[ ! "${1:-}" =~ ^[0-9]+$ ]]; then
+    echo "error: give one GPU index (check nvidia-smi for an idle one)" >&2
+    exit 2
+  fi
+}
+
+cmd="${1:-help}"
+shift || true
+case "${cmd}" in
+  setup) run scripts/setup/check_setup.sh "$@" ;;
+  test) run scripts/ci/run_checks.sh "$@" ;;
+  smoke)
+    need_gpu "${1:-}"
+    gpu="$1"; shift
+    boot=".envs/sonic/bin/python scripts/sim/smoke_test_isaacsim.py --experience ${SONIC_KIT} --vulkan-gpu ${gpu}"
+    if [[ "${1:-}" == "--tasks" ]]; then  # one job (the runner refuses a GPU it is already using): boot, then tasks
+      run "${RUN_JOB}" "${gpu}" logs/ah_smoke.log bash -c \
+        "${boot} && DC_GPU=${gpu} scripts/dreamcontrol/smoke_test_tasks.sh runs/ah_smoke/tasks"
+    else
+      # shellcheck disable=SC2086
+      run "${RUN_JOB}" "${gpu}" logs/ah_smoke.log ${boot}
+    fi
+    ;;
+  sim-test)
+    need_gpu "${1:-}"
+    run "${RUN_JOB}" "$1" logs/ah_sim_test.log .envs/sonic/bin/python -m pytest -m sim tests
+    ;;
+  help|-h|--help) usage ;;
+  *) echo "unknown subcommand: ${cmd}" >&2; usage >&2; exit 2 ;;
+esac

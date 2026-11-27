@@ -30,6 +30,7 @@ says so. Documentation starts at [docs/index.md](docs/index.md); measured result
 | `configs/` | every tunable number (YAML); `configs/versions.yaml` = env / pin / checkpoint manifest |
 | `scripts/` | runnable entry points by area; `scripts/remote/clifford/` = host setup + the GPU job runner `run_job.sh` |
 | `scripts/setup/` | `check_setup.sh` (read-only setup check), `check_doc_paths.py` (guide path check) |
+| `scripts/ah` | one entry point: `setup` (runs `check_setup.sh`), `test` (`scripts/ci/run_checks.sh`), `smoke <gpu> [--tasks]` (Isaac boot -> `SMOKE_OK`, DreamControl tasks -> `TASK_SMOKE_OK`), `sim-test <gpu>`; `AH_DRY_RUN=1` prints the commands |
 | `tests/{unit,contract,gpu,sim}/` | pytest; markers `sim`, `gpu`, `llm` (never selected), `slow` |
 | `schemas/json/` | exported JSON schemas of the API models |
 | `docs/` | documentation: getting started, APIs, architecture, one page per module, measured results, reproduction guide |

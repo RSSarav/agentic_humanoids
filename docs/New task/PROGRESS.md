@@ -2,6 +2,19 @@
 
 Newest first. Status values: running, built (awaiting approval), blocked. Nothing here is accepted until the user approves it.
 
+## 013 — `scripts/ah` entry point (setup / test / smoke / sim-test) — built (awaiting approval)
+
+- **Gap (013 spec):** the proposed `scripts/ah` entry points did not exist.
+- **Files:** `scripts/ah` (new bash dispatcher that only calls existing scripts: `setup` -> `scripts/setup/check_setup.sh`,
+  `test` -> `scripts/ci/run_checks.sh`, `smoke <gpu> [--tasks]` -> Isaac Sim 5.1 boot in the sonic env (`SMOKE_OK`) and,
+  with `--tasks`, the DreamControl task smoke in the same GPU job (`TASK_SMOKE_OK`), `sim-test <gpu>` -> `pytest -m sim`;
+  GPU commands go through `scripts/remote/clifford/run_job.sh`; `AH_DRY_RUN=1` prints instead of running);
+  `tests/unit/test_ah_entrypoint.py` (new, dry-run only: 3 passed); `README.md` (layout row).
+- **Not measured yet:** `scripts/ah smoke` itself was not run (GPUs 8 and 9 are busy with the R153 and G2A chains);
+  the 013 rebuild-from-empty `.envs/` items are unchanged.
+- **Re-run:** `.envs/sonic/bin/python -m pytest -q -o addopts="" tests/unit/test_ah_entrypoint.py`;
+  `AH_DRY_RUN=1 scripts/ah smoke 8 --tasks`
+
 ## CI gate result (trajgen CPU stage) + host-local demo tests made portable — built (awaiting approval)
 
 - **CI (`scripts/ci/run_checks.sh`, run `logs/ci_20261127T221658Z.log`):** lint FAIL (449 pre-existing findings, see the
