@@ -7,3 +7,4 @@ This README is drafted from each file's own docstring or header comment (`script
 | File | Purpose (from the file) |
 |---|---|
 | `example.yaml` | Sample config for group 'tracking' (stub: modules define their own pydantic models and files). |
+| `example_clips.yaml` | SONIC example clip catalogue (issue 155, read by src/agentic_humanoids/tracking/example_clips.py). |

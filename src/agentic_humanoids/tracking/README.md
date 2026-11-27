@@ -146,6 +146,15 @@ and frame conventions, contact bodies, button pose, props. Telemetry lives in me
 `scripts/tracking/metrics_from_telemetry.py <telemetry.npz>` computes eval's 088 (tracking), 089 (end effector) and
 090 (fall/stability) metrics from the file alone.
 
+### SONIC example clips (`example_clips.py`, issue 155)
+`list_example_clips()` / `clip_info(name)` / `load_example_clip(name) -> CanonicalMotion` read the 13 shipped clips
+straight from `gear_sonic_deploy/reference/example/<name>/*.csv` (no PKL conversion needed): joints Isaac Lab -> MuJoCo
+order, root = body 0 (pelvis), wxyz, fps 50 from `configs/tracking/example_clips.yaml`. Measured: all 13 equal SONIC's
+motion-lib conversion (`runs/tracking/motions/deploy_examples.pkl`) to < 1e-5. Clips (`_M` = mirrored; two lunges ship
+only mirrored): dance 9.94 s (+M), forward_lunge_M 7.98 s, macarena 27.50 s (+M), neutral_kick 3.30 s (+M), squat 8.48 s,
+tired_forward_lunge_M 16.20 s, tired_one_leg_jumping 10.00 s (+M), walking_quip_360 9.10 s (+M). This is the motion
+source for the planned `play_motion(name)` skill; it is not yet registered in `configs/skills.yaml` or executable.
+
 ### Ground fix (`ground_fix_m`, default 0.0)
 `CanonicalMotion` is sole-at-0 = SONIC's convention, and the adapter already applied DreamControl's +0.035 m at
 import. Pass `ground_fix_m=0.035` only for **raw** DreamControl arrays (ankle-origin convention; 0/14 survive without).
@@ -167,7 +176,7 @@ GPU choice: `CUDA_VISIBLE_DEVICES` set by the caller (`run_job.sh`), else `track
 ## Run the tests
 ```bash
 # CPU (seconds, either env)
-.envs/sonic/bin/python -m pytest tests/unit/test_tracking_reference.py tests/unit/test_tracking_runtime.py tests/unit/test_tracking_fixpass.py tests/unit/test_tracking_dr.py tests/unit/test_tracking_smpl.py tests/unit/test_tracking_studies.py -q
+.envs/sonic/bin/python -m pytest tests/unit/test_tracking_reference.py tests/unit/test_tracking_runtime.py tests/unit/test_tracking_fixpass.py tests/unit/test_tracking_dr.py tests/unit/test_tracking_smpl.py tests/unit/test_tracking_studies.py tests/unit/test_tracking_example_clips.py -q
 .envs/sonic/bin/python -m pytest --doctest-modules src/agentic_humanoids/tracking -q
 # GPU (each stage launches Isaac once; 1-20 min). Through the wrapper on an idle GPU:
 scripts/remote/clifford/run_job.sh 1 logs/tracking_pytest_sim.log .envs/sonic/bin/python -m pytest tests/sim/test_tracking_sim.py -m sim -q

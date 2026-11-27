@@ -2,6 +2,22 @@
 
 Newest first. Status values: running, built (awaiting approval), blocked. Nothing here is accepted until the user approves it.
 
+## 155 (part 1) — SONIC example clips: catalogue + loader to `CanonicalMotion` — built (awaiting approval)
+
+- **Gap:** `play_motion(name)` needs the 13 shipped SONIC example clips as motions; until now they were only reachable
+  through a host-local PKL conversion (`runs/tracking/motions/deploy_examples.pkl`).
+- **Files:** `src/agentic_humanoids/tracking/example_clips.py` (new: `list_example_clips`, `clip_info`,
+  `load_example_clip` reading the upstream CSVs directly; Isaac Lab -> MuJoCo joint order, root = pelvis body, wxyz;
+  doctests 6 passed); `configs/tracking/example_clips.yaml` (clip dir, fps 50, mirror suffix);
+  `tests/unit/test_tracking_example_clips.py` (new: 4 passed in sonic and trajgen); tracking and configs/tracking READMEs.
+- **Measured:** 13 clips, 7 mirrored (`forward_lunge_R_001__A359_M` and `tired_forward_lunge_R_001__A359_M` ship only
+  mirrored), 165–1375 frames (3.30–27.50 s at 50 fps). All 13 equal SONIC's own motion-lib conversion: joints, root
+  position and root quaternion within 1e-5 (the CSV joint columns are in Isaac Lab order; read as MuJoCo order they
+  differ by up to 3.3 rad, which is what the reorder fixes).
+- **Still open for 155:** register `play_motion` in `configs/skills.yaml` (touches the registry schema and agent tests),
+  the API-2 dispatch (open loop, fall guards), >= 3 seeds per clip on a GPU, agent golden cases.
+- **Re-run:** `.envs/sonic/bin/python -m pytest -q -o addopts="" tests/unit/test_tracking_example_clips.py --doctest-modules src/agentic_humanoids/tracking/example_clips.py`
+
 ## 013 — `scripts/ah` entry point (setup / test / smoke / sim-test) — built (awaiting approval)
 
 - **Gap (013 spec):** the proposed `scripts/ah` entry points did not exist.

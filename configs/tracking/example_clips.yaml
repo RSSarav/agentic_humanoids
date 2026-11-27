@@ -1,0 +1,5 @@
+# SONIC example clip catalogue (issue 155, read by src/agentic_humanoids/tracking/example_clips.py).
+# The clips ship with GR00T-WholeBodyControl as per-clip CSV folders; nothing is copied or modified.
+clip_dir: submodules/GR00T-WholeBodyControl/gear_sonic_deploy/reference/example   # relative to the repo root
+fps: 50.0                  # not stored in the CSVs; the SONIC motion-lib conversion of the same clips records 50
+mirror_suffix: "_M"        # upstream naming: <name>_M is the left-right mirror of <name>
