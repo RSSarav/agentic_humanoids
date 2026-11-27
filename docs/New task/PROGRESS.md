@@ -2,6 +2,19 @@
 
 Newest first. Status values: running, built (awaiting approval), blocked. Nothing here is accepted until the user approves it.
 
+## 063 — native vs DreamControl tracking table — built (awaiting approval); API-1-generated row pending a GPU
+
+- **Files:** `scripts/eval/native_vs_dc_tracking.py` (new; per-motion split with `eval.telemetry.load_compat_traj`,
+  errors with `eval.metrics.tracking_per_frame`, docstrings with samples), `docs/results_data/063/native_vs_dc.json`,
+  `docs/results_data/063/README.md` (table + reading + re-run command).
+- **Measured** (existing recording `runs/compat_investigation/experiment/run2_unlocked/traj.npz`, one seed):
+  native 13 motions 13/13 survived, mpjpe_l 29.64 mm, mpjpe_g 136.48 mm;
+  shipped DreamControl 14 motions 14/14, mpjpe_l 21.6 mm, mpjpe_g 310.73 mm.
+  These reproduce the earlier compatibility numbers (21.6 / 311 mm) through the project's own metric code. Arms: 16-24 mm
+  (DC) vs 35-45 mm (native); ankles 50-51 mm (DC) vs 44-46 mm (native).
+- **Not done:** the API-1-generated row (needs a GPU run of generated references with `scripts/sonic/run_sonic_eval_record.sh`).
+- **Re-run:** see `docs/results_data/063/README.md`; doctests 2 passed.
+
 ## 009 — CI gate fixes, plus a real bug in pick execution — built (awaiting approval); full gate run in progress
 
 - **CI gate (`scripts/ci/run_checks.sh`):** the default stage selected `-m "not sim and not llm"`, so GPU-marked tests ran

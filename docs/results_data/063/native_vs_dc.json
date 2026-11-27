@@ -1,0 +1,75 @@
+{
+ "source": "runs/compat_investigation/experiment/run2_unlocked/traj.npz",
+ "body_names": [
+  "pelvis",
+  "left_hip_roll_link",
+  "left_knee_link",
+  "left_ankle_roll_link",
+  "right_hip_roll_link",
+  "right_knee_link",
+  "right_ankle_roll_link",
+  "torso_link",
+  "left_shoulder_roll_link",
+  "left_elbow_link",
+  "left_wrist_yaw_link",
+  "right_shoulder_roll_link",
+  "right_elbow_link",
+  "right_wrist_yaw_link"
+ ],
+ "groups": {
+  "native": {
+   "n": 13,
+   "survived": "13/13",
+   "mpjpe_l_mm": 29.64,
+   "mpjpe_l_mm_range": [
+    21.16,
+    36.72
+   ],
+   "mpjpe_g_mm": 136.48,
+   "per_body_mpjpe_l_mm": [
+    0.0,
+    8.89,
+    34.71,
+    46.37,
+    8.53,
+    33.64,
+    43.46,
+    2.74,
+    45.23,
+    37.34,
+    38.34,
+    42.8,
+    35.4,
+    37.5
+   ],
+   "key_prefix": "EX__"
+  },
+  "shipped_dc": {
+   "n": 14,
+   "survived": "14/14",
+   "mpjpe_l_mm": 21.6,
+   "mpjpe_l_mm_range": [
+    15.15,
+    39.65
+   ],
+   "mpjpe_g_mm": 310.73,
+   "per_body_mpjpe_l_mm": [
+    0.0,
+    8.65,
+    32.01,
+    49.93,
+    8.8,
+    35.92,
+    51.43,
+    1.99,
+    15.92,
+    19.43,
+    23.95,
+    16.11,
+    16.88,
+    21.34
+   ],
+   "key_prefix": "F29__"
+  }
+ }
+}
