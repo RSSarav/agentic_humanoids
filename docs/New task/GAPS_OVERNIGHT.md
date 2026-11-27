@@ -6,8 +6,8 @@ record it, and stop. Read `CLAUDE.md` and `docs/New task/README.md` first (rules
 
 ## Hard rules
 1. Work only on branch `gaps-overnight`. Never commit to, merge into, or push `main`. Commit after each finished unit
-   with a clear message ending in `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`, then
-   `git push origin gaps-overnight` (that branch only).
+   with a plain, clear message, then `git push origin gaps-overnight` (that branch only). **Never add a Co-Authored-By
+   line, and never mention Claude, Anthropic or AI assistance in commit messages, code, comments or docs.**
 2. GPUs: only 8 and 9. Before **every** GPU launch run `nvidia-smi` and `ps -eo args | grep rl_tacmap`: the user's
    `rl_tacmap` training has priority. If any rl_tacmap process exists or the GPU shows another user's job, do not use
    that GPU; if rl_tacmap starts while you run, stop your job on that GPU. One GPU per process, headless, logs to `logs/`.
