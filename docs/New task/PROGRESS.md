@@ -2,6 +2,15 @@
 
 Newest first. Status values: running, built (awaiting approval), blocked. Nothing here is accepted until the user approves it.
 
+## CI gate result (sonic CPU stage) — recorded; 155 registry entry tried and reverted
+
+- **Sonic CPU tests (same run `logs/ci_20261127T221658Z.log`): 1764 passed, 10 failed, 46 skipped** (17 m 38 s). The 10
+  failures are the same 10 as the trajgen stage (classified in the CI entry below): 8 host-local demo tests, already
+  made to skip by af95626 (this run predates that commit), plus the transient E6 manifest test and the stale cell file
+  test. No sonic-only failure.
+- **155 registry:** adding `play_motion` to `configs/skills.yaml` broke 10 registry / agent tests, including the
+  recorded agent replays; reverted, and recorded as a question below. `play_motion` stays reachable through API-2 only.
+
 ## 155 (part 2) — `play_motion` executable through API-2 (fake runtime); pick doctests made host-portable — built (awaiting approval)
 
 - **Files:** `src/agentic_humanoids/orchestrator/play_motion.py` (new: `validate_play_motion`, `execute_play_motion`;
@@ -405,4 +414,23 @@ Newest first. Status values: running, built (awaiting approval), blocked. Nothin
   `scripts/eval/retarget_study_subsets.py`.
 
 ## Questions for the user
-- (none yet)
+
+Collected from the entries above (each entry has the detail and a suggested answer):
+
+- **155 `play_motion` registry entry (new):** registering `play_motion` in `configs/skills.yaml` was tried and
+  reverted. It breaks 10 tests (`logs/r_registry_tests.log`): the registry tests pin the skill count and the upstream
+  prompts; `validate_refs` requires a `hint_template` on every non-unsupported skill; the agent tool golden file lists
+  every skill; and the agent's recorded replay cassettes no longer replay identically (case `amb_003`), because the
+  agent sees a new skill. Options: (a) keep `play_motion` API-2-only (outside the registry and the agent) until the
+  Isaac runs exist; (b) register it and regenerate the golden files, while leaving the recorded cassettes untouched
+  and agent-disabled. Suggested: (a) now, with (b) as part of 167 (agent coverage), since only you can approve
+  replacing recorded agent outputs.
+- **Protocol freeze:** regenerate the stale button cell files against the 037 model (CI entry)?
+- **147:** accept "reached within 1 mm or refused" as the acceptance?
+- **151:** copy the E2 run folder here, or finish on clifford?
+- **009 lint:** `ruff --fix` repo-wide, or per module at review (suggested: per module)?
+- **060.2:** report first-call setup as its own `setup_s` timing field?
+- **143:** "reachable after a forward approach" as the meaning of `reachable`?
+- **134 / 044:** accept 13–16 mm sole penetration with disclosure, or open a per-frame grounding ticket?
+- **031.2:** is the stored-statistics report enough, or re-run the full sweep?
+- **012:** keep per-module safety configs with the drift-checked table (suggested), or consolidate into one `safety.yaml`?
