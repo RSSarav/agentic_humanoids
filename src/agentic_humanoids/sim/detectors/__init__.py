@@ -1,4 +1,4 @@
-"""Task success detectors from simulator state (ADR-12): pick (086), basket (087), kick (067.1), seated (067.2), squat (161).
+"""Task success detectors from simulator state (ADR-12): pick (086), basket (087), kick (067.1), seated (067.2), squat (161), punch (160).
 
 Every detector has ``reset()``, ``update(...)`` (one call per 50 Hz control step) and ``result() -> dict`` with
 its thresholds echoed, mirroring the button detector (085, ``agentic_humanoids.sim.detector``).
@@ -17,13 +17,15 @@ from .config import (
     DetectorsConfig,
     KickDetectorConfig,
     PickDetectorConfig,
+    PunchDetectorConfig,
     SitDetectorConfig,
     SquatDetectorConfig,
 )
 from .kick_sit import KickDetector, SeatedDetector
 from .pick import PickDetector, PickState
+from .punch import PunchDetector
 from .squat import SquatDetector
 
 __all__ = ["BasketDetector", "BasketState", "BasketDetectorConfig", "DetectorsConfig", "KickDetector",
            "KickDetectorConfig", "PickDetector", "PickDetectorConfig", "PickState", "SeatedDetector",
-           "SitDetectorConfig", "SquatDetector", "SquatDetectorConfig"]
+           "SitDetectorConfig", "SquatDetector", "SquatDetectorConfig", "PunchDetector", "PunchDetectorConfig"]

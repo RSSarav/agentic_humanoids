@@ -2,6 +2,21 @@
 
 Newest first. Status values: running, built (awaiting approval), blocked. Nothing here is accepted until the user approves it.
 
+## 160 (part 2) — punch hit detector — built (awaiting approval)
+
+- **Files:** `src/agentic_humanoids/sim/detectors/punch.py` (new `PunchDetector`: pad = face centre, outward normal,
+  face size; **hand hit** = hand inside the face rectangle (+ margin), within `contact_m` in front of the face and moving
+  into it at >= `min_hand_speed_mps`; **pad hit** = pad centre pushed >= `min_pad_displacement_m` along the punch
+  direction; `hit` = either; doctests); `sim/detectors/config.py` (`PunchDetectorConfig`); `configs/sim/detectors.yaml`
+  (`punch`: 0.03 m / 1.0 m/s / 0.02 m, **proposed**); `tests/unit/test_sim_punch_detector.py` (new, 8 tests); detectors README.
+- **Measured (synthetic hand tracks only):** a 2 m/s straight punch hits; a 0.5 m/s touch, a pass 0.25 m beside a
+  0.2 m face, and a hand retracting from the face do not; a pushed pad counts with no hand hit; a 30-degree yawed pad
+  works. All detector tests: 40 passed; detector doctests 48 passed.
+- **Question for the user:** 1.0 m/s minimum hand speed and 2 cm pad push as "a punch landed"? (Suggested: yes for
+  now; revisit once the punch motions are generated and their wrist speeds measured.)
+- **Still open for 160:** the pad scene (Isaac), generated punch motions (GPU), >= 20 runs.
+- **Re-run:** `CUDA_VISIBLE_DEVICES= .envs/sonic/bin/python -m pytest -q -o addopts="" tests/unit/test_sim_punch_detector.py`
+
 ## 161 (part 2) — squat success detector — built (awaiting approval)
 
 - **Files:** `src/agentic_humanoids/sim/detectors/squat.py` (new `SquatDetector`: `squatted` = pelvis origin at least
@@ -453,6 +468,7 @@ Collected from the entries above (each entry has the detail and a suggested answ
   Isaac runs exist; (b) register it and regenerate the golden files, while leaving the recorded cassettes untouched
   and agent-disabled. Suggested: (a) now, with (b) as part of 167 (agent coverage), since only you can approve
   replacing recorded agent outputs.
+- **160 punch thresholds:** 1.0 m/s hand speed into the pad / 2 cm pad push (suggested: keep until punch motions are measured)?
 - **161 squat thresholds:** 0.15 m drop / 0.05 m recovery / 0.5 s hold (suggested: keep)?
 - **Protocol freeze:** regenerate the stale button cell files against the 037 model (CI entry)?
 - **147:** accept "reached within 1 mm or refused" as the acceptance?

@@ -24,3 +24,7 @@ squat:                        # 161 (proposed thresholds): pelvis drops >= min_d
   min_drop_m: 0.15            #   explicit target height), then returns to within recover_margin_m of standing for
   recover_margin_m: 0.05      #   >= recover_hold_s. SONIC's squat_001__A359 clip: pelvis 0.793 -> 0.278 -> 0.791 m
   recover_hold_s: 0.5
+punch:                        # 160 (proposed thresholds): a hit = the hand reaches the pad face (within contact_m in front
+  contact_m: 0.03             #   of it, inside the pad's face rectangle) moving INTO the pad at >= min_hand_speed_mps,
+  min_hand_speed_mps: 1.0     #   or the pad centre is pushed >= min_pad_displacement_m along the punch direction
+  min_pad_displacement_m: 0.02

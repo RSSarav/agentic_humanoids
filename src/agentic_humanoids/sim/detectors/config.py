@@ -89,6 +89,19 @@ class SquatDetectorConfig(BaseModel):
     recover_hold_s: float = 0.5
 
 
+class PunchDetectorConfig(BaseModel):
+    """Issue 160 thresholds (proposals until the user approves them).
+
+    Example:
+        >>> c = PunchDetectorConfig(); c.contact_m, c.min_hand_speed_mps, c.min_pad_displacement_m
+        (0.03, 1.0, 0.02)
+    """
+
+    contact_m: float = 0.03
+    min_hand_speed_mps: float = 1.0
+    min_pad_displacement_m: float = 0.02
+
+
 class DetectorsConfig(BaseModel):
     """All detector configs + the control period.
 
@@ -103,6 +116,7 @@ class DetectorsConfig(BaseModel):
     kick: KickDetectorConfig = KickDetectorConfig()
     sit: SitDetectorConfig = SitDetectorConfig()
     squat: SquatDetectorConfig = SquatDetectorConfig()
+    punch: PunchDetectorConfig = PunchDetectorConfig()
 
     @classmethod
     def from_yaml(cls, path: str | Path = DEFAULT_YAML) -> DetectorsConfig:
