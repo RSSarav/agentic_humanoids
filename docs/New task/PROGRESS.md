@@ -2,6 +2,21 @@
 
 Newest first. Status values: running, built (awaiting approval), blocked. Nothing here is accepted until the user approves it.
 
+## 031.2 — hint calibration report — built (awaiting approval), partial evidence
+
+- **Files:** `docs/results.md` — new section "Hint calibration (ticket 031.2)": per-skill model, samples/hints, training
+  RMS, leave-one-hint-out mean and p90, per-hint mean, baseline calibration error, and the pass/fail of the spec's
+  hypothesis (affine map explains the contact point to RMS <= 3 cm).
+- **Measured (from the fit statistics stored in `configs/motiongen/hint_calibration.yaml`, run `runs/calib_hint/v1`):**
+  the hypothesis **fails for all five skills** (training RMS 6.8-11.4 cm; LOHO mean 5.7-10.7 cm). Fitted maps beat the
+  baseline calibration everywhere (standing press 10.7 vs 15.2 cm). The residual is mostly sample spread at a fixed hint.
+- **Missing (acceptance not fully met):** per-seed variance, rejection rate and the held-out A/B are only in the
+  original run directory, which is not on this host. Re-running `scripts/motiongen/calib_study.py --stages sweep fit validate report`
+  would regenerate them (GPU); queued behind the GPU studies, not started.
+- **Question for the user:** is the stored-statistics report enough for 031.2, or should the full sweep be re-run here
+  to recover seed variance and the A/B? (Suggested: re-run only if a paper claim depends on it; the arm IK makes the
+  hint error irrelevant for task success.)
+
 ## 012 — safety & feasibility spec — built (awaiting approval)
 
 - **Problem:** `tests/regression/test_safety_spec.py` (2 of its 3 tests) failed in every clone: it parsed

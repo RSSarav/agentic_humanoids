@@ -92,6 +92,34 @@ services/motiongen_server/run_gpu.sh <gpu> logs/pick_experiments.log .envs/trajg
   --out runs/motiongen/pick/v1 --stages calib,bench,bank,bank_eval
 ```
 
+## Hint calibration: where the DreamControl target hint puts the robot hand (ticket 031.2)
+
+A grid sweep generated candidates at known hints and recorded the retargeted robot contact point before arm IK
+(`contact_pre_ik`, robot_base, sole at z = 0); a map `robot_hand = f(hint)` was fitted per skill and cross-validated by
+leaving one hint out (LOHO). Numbers below are the fit statistics stored with the maps in
+`configs/motiongen/hint_calibration.yaml` (run `runs/calib_hint/v1`, K = 8, seeds 0 and 1).
+
+| skill | model | samples / hints | train RMS | LOHO mean [p90] | LOHO per-hint mean | baseline calibration error | hypothesis RMS <= 3 cm |
+|---|---|---|---|---|---|---|---|
+| press_button_stand | affine | 714 / 62 | 11.4 cm | 10.7 [16.6] cm | 7.0 cm | 15.2 cm | **fails** |
+| press_button (walk-up) | affine | 429 / 27 | 6.8 cm | 6.0 [10.3] cm | 1.2 cm | 10.4 cm | **fails** |
+| pick_side_table (stand) | affine | 615 / 53 | 7.2 cm | 5.7 [11.0] cm | 4.8 cm | 8.6 cm | **fails** |
+| pick_top_table | per-axis | 606 / 53 | 9.0 cm | 7.2 [14.7] cm | 6.1 cm | 7.9 cm | **fails** |
+| pick_ground | height-affine | 189 / 27 | 7.5 cm | 6.9 [10.6] cm | 3.0 cm | 7.5 cm | **fails** |
+
+* **The 3 cm hypothesis fails for every skill.** No fitted map explains the contact point to within 3 cm RMS; the residual
+  is dominated by sample-to-sample spread at a fixed hint (per-hint means are 1.2-7.0 cm, single samples 5.7-10.7 cm).
+* The fitted maps still beat the baseline calibration on every skill (for example 10.7 vs 15.2 cm for the standing press).
+* This is why the pipeline relies on best-of-K selection and the target-correcting arm IK (ticket 130): after IK the
+  contact error is at most about 1 mm for reachable targets (see Generation above), regardless of the hint error.
+* **Not recoverable from tracked files:** per-seed variance, the generation rejection rate and the held-out A/B through
+  API-1 were in the run directory, which is not in the repository. Re-run with
+  `scripts/motiongen/calib_study.py --stages sweep fit validate report` (GPU for sweep and validate) to regenerate them.
+
+```bash
+.envs/sonic/bin/python -c "import yaml; d=yaml.safe_load(open('configs/motiongen/hint_calibration.yaml'))['maps']; [print(k, v['model'], v['n'], v['n_hints'], v['train_rms_m'], v['loho_mean_m'], v['loho_p90_m'], v['current_err_mean_m']) for k, v in d.items()]"
+```
+
 ## Reachability and arm IK
 
 * Reachable button set (hand tip 0.30 m ahead, y -0.4..0.4, z 0.9..1.5 m): **19 of 35** cells reachable
