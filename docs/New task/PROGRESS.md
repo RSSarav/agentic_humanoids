@@ -2,6 +2,21 @@
 
 Newest first. Status values: running, built (awaiting approval), blocked. Nothing here is accepted until the user approves it.
 
+## 160 (part 3) — punch pad scene — built (awaiting approval)
+
+- **Files:** `src/agentic_humanoids/sim/scenes/punch.py` (new: `place_pad_from_wrist` puts the pad face 0.02 m short of
+  the reference wrist's furthest point along the horizontal punch direction; `build_punch` returns a yawed box pad and
+  `extras["pad"]` for `PunchDetector`; doctests); `configs/sim/scenes/punch.yaml` (pad 0.10 x 0.20 x 0.30 m, static by
+  default, `contact_offset_m` 0.02); `sim/scenes/__init__.py` (`"punch"` in `SCENES` / `build_scene`);
+  `tests/unit/test_sim_punch_scene.py` (new, 6 tests); scenes READMEs.
+- **Measured (synthetic wrist paths):** a pad placed from a 0.35 m, 0.6 s punch path is hit when the same path is
+  replayed (straight, and yawed 25 and -40 degrees); the same pad is missed by a punch 0.10 m shorter. Scene doctests:
+  55 passed, 2 skipped.
+- **Found:** the hand slows down near the end of a punch, so the 1.0 m/s threshold and the 0.02 m face offset interact.
+  A 1.2 s punch with the same reach (peak 0.9 m/s) never counts. Both numbers need checking on generated punch motions.
+- **Not modelled:** a sprung or hanging pad (the dynamic option is a free box); no Isaac run yet.
+- **Re-run:** `CUDA_VISIBLE_DEVICES= .envs/sonic/bin/python -m pytest -q -o addopts="" tests/unit/test_sim_punch_scene.py`
+
 ## 160 (part 2) — punch hit detector — built (awaiting approval)
 
 - **Files:** `src/agentic_humanoids/sim/detectors/punch.py` (new `PunchDetector`: pad = face centre, outward normal,

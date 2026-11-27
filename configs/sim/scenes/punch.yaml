@@ -1,0 +1,14 @@
+# Punch scene (issue 160). One pad (box) placed from the reference RIGHT-WRIST path of the punch motion: the pad face is
+# put contact_offset_m short of the wrist's furthest point along the punch direction, so a tracked punch reaches it.
+# Env-local world frame, metres. The pad is static by default (hits are detected from the hand; see PunchDetector).
+pad:
+  object_id: punch_pad
+  depth_m: 0.10                # along the punch direction
+  width_m: 0.20                # face width
+  height_m: 0.30               # face height
+  color_name: red
+  static: true                 # false = a free dynamic box (pad-push detection); no stand / spring is modelled
+  mass_kg: 1.0
+wrist_body: right_wrist_yaw_link
+contact_offset_m: 0.02         # face this far before the wrist's furthest point along the punch direction
+default_face_center: [0.45, -0.15, 1.05]   # used when no reference motion is given (robot at the origin facing +x)
