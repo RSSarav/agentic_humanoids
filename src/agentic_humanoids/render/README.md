@@ -20,6 +20,7 @@ primitive scene objects, a time/label/phase text overlay, and encodes H.264 mp4 
 | `scene.build_robot_spec(cfg)`, `scene.apply_hand(spec, cfg)`, `scene.dex3_hand_geoms(side)`, `scene.hand_points(model, side)` | robot MjSpec with the configured hand; Dex3 offsets from `main.urdf`; hand vertices in the wrist frame |
 | `render_canonical(CanonicalMotion, out_path)` | convenience wrapper (phases overlay, target sphere) |
 | `dc27_to_29`, `reorder_joints`, `quat_*`, `MotionArrays`, `write_video` | helpers |
+| `tracking_plots.plot_tracking(telemetry, out_png)`, `tracking_plots.tracking_series(telemetry)` | issue 057: joint-error heat map, hand error (world vs pelvis-relative) and pelvis drift for one run (matplotlib, Agg); the series are pure numpy |
 
 Scene object: `{"name","type": box|sphere|cylinder|capsule,"pos":[x,y,z],"size":[...],"rgba":[...],"quat":wxyz,"travel_axis":[...]}`.
 `object_travel={"button": (T,) metres}` slides an object along its `travel_axis`; `render_telemetry` does this automatically

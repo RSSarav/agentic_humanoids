@@ -2,6 +2,19 @@
 
 Newest first. Status values: running, built (awaiting approval), blocked. Nothing here is accepted until the user approves it.
 
+## 057 — tracking-error plots (joint heat map, hand error, pelvis drift) — built (awaiting approval)
+
+- **Gap (audit C):** no per-joint tracking-error plot module (the overlay video part of 057 already existed).
+- **Files:** `src/agentic_humanoids/render/tracking_plots.py` (new: `tracking_series` pure numpy + `plot_tracking` PNG,
+  doctests 3 passed); `tests/unit/test_render_tracking_plots.py` (new: injected 0.5 m pelvis shift -> drift and world hand
+  error 500 mm, pelvis-relative 0, joint error 2 deg; PNG written; 2 passed); `src/agentic_humanoids/render/README.md`
+  (interface row); example figure `docs/results_data/057/button_press_0_tracking.png`.
+- **Measured on a real recording** (DreamControl Button_Press_0 tracked by SONIC, compat run2, 534 rows): hand world error
+  up to 698.6 mm while the pelvis-relative error stays at 12.9 mm median; pelvis drift up to 694.9 mm — the figure shows
+  the drift problem in one picture.
+- **Still open for 057:** render time at 640x480 not measured (the overlay clips are 320x240).
+- **Re-run:** `MUJOCO_GL=egl .envs/sonic/bin/python -m pytest -q -o addopts="" tests/unit/test_render_tracking_plots.py`
+
 ## 001.2 — package install script and per-env import test — built (awaiting approval)
 
 - **Files:** `scripts/env/install_ah_package.sh` (new: editable `--no-deps` install into the chosen envs; records
