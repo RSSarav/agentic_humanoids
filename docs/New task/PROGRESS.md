@@ -2,7 +2,24 @@
 
 Newest first. Status values: running, built (awaiting approval), blocked. Nothing here is accepted until the user approves it.
 
-## 153 / 148 — retarget robustness (R153) and SMPL-encoder (E6) studies — running
+## 153 / 148 — round 2: G2A references regenerated for the second half of the studies — running
+
+- **DR on (GPU 8, `logs/r153_chain_on.log`):** the 14-clip (dc14) inputs were built (`runs/R153_inputs/`,
+  `runs/E6_inputs/`) and the study workers are tracking them. The g2a input stage failed as expected
+  (`G2A_INPUTS_FAILED`: no `runs/ik/gen/*/done.json` on this host).
+- **New chain on GPU 9 (`logs/g2a_chain_off.log`), started after checking GPU 9 idle and no rl_tacmap process:**
+  1. `scripts/motiongen_ik/gen_reachable_grid.py --k 4 --respacing ddim50 --out runs/ik/gen` (19 reachable cells);
+  2. `scripts/motiongen_ik/eval_reachable_grid.py --source generated --gen-dir runs/ik/gen --out runs/ik/g2a_generated --radii 0.15 0.25 0.30 0.35`
+     (the G2A gate; also the IK side of ticket 130);
+  3. `scripts/tracking/build_study_inputs.py --stage g2a`;
+  4. `scripts/tracking/run_retarget_studies.sh off` (DR off, dc14 + g2a samples).
+- **Decision:** these G2A references are regenerated here with the same settings as clifford (K 4, ddim50, seed base 0),
+  but they are not byte-identical to clifford's (default generation mode is not deterministic). The study reports
+  them as this host's G2A set.
+- **Next round:** when GPU 8 finishes, re-run the DR-on study (`run_retarget_studies.sh on`, resumable: finished runs are
+  skipped) so the g2a samples are covered with DR on too; then summarise with `scripts/eval/retarget_study_subsets.py`.
+
+## 153 / 148 — retarget robustness (R153) and SMPL-encoder (E6) studies — round 1
 
 - **Started:** input build (dc14 stage, then g2a stage) followed by the DR-on study workers, one GPU job on GPU 8:
   `scripts/remote/clifford/run_job.sh 8 logs/r153_chain_on.log bash -c '<build dc14>; <build g2a> || echo G2A_INPUTS_FAILED; scripts/tracking/run_retarget_studies.sh on'`.
