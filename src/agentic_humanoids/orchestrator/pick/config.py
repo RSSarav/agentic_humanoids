@@ -8,7 +8,7 @@ Example:
     >>> cfg.reference.lift_m, cfg.grasp.style, cfg.skills["pick_ground"], cfg.motion_source.mode
     (0.2, 'side_back', 'ground', 'bank_only')
     >>> sorted(cfg.tasks), cfg.tasks["t061"].targets
-    (['t061', 't062', 't082', 't083'], ['mug_red', 'box_blue', 'ball_green'])
+    (['t061', 't062', 't062_stand26', 't082', 't083'], ['mug_red', 'box_blue', 'ball_green'])
 """
 
 from __future__ import annotations
@@ -19,8 +19,8 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from agentic_humanoids.common.config import ConfigModel, load_config
 
-__all__ = ["PickConfig", "load_pick_config", "GraspCfg", "ReferenceCfg", "PickServoCfg", "PickApproachCfg", "PlaceCfg",
-           "TaskCfg", "ScenesCfg"]  # fmt: skip
+__all__ = ["PickConfig", "load_pick_config", "GraspCfg", "ReferenceCfg", "PickServoCfg", "PickApproachCfg", "CorrectiveStepCfg",
+           "PlaceCfg", "TaskCfg", "ScenesCfg"]  # fmt: skip
 
 
 class _Sub(BaseModel):
@@ -62,6 +62,8 @@ class GraspIkCfg(_Sub):
     max_orient_err_rad: float = 0.6
     joint_margin_rad: float = 0.05
     w_posture: float = 0.03
+    path_iters: int = 60
+    stop_rel: float = 0.0
 
 
 class GraspCfg(_Sub):
@@ -90,6 +92,7 @@ class GraspCfg(_Sub):
     pre_up_m: float = 0.08
     api1_target: Literal["hi", "grasp"] = "grasp"
     after_dwell: Literal["ik_lift", "clip_retract"] = "ik_lift"
+    window_open: Literal["inherit", "stroke_start", "contact"] = "inherit"
     finger_len_m: float = 0.176
     transit_margin_m: float = 0.03
     transit_pitch_deg: float = 50.0
@@ -135,17 +138,34 @@ class ReferenceCfg(_Sub):
     lift_speed_mps: float = 0.08
     end_hold_s: float = 2.5
     window_open: Literal["stroke_start", "contact"] = "contact"
+    skip_precheck_block: bool = False
 
 
 class PickServoCfg(_Sub):
-    """Pick servo (re-solve the block from the measured pelvis + arm during the settle hold).
+    """Pick servo: ``mode: settle`` re-solves the block from the measured pelvis + arm during the settle hold only (the
+    earlier behaviour); ``mode: grasp`` is the closed-loop grasp (:mod:`.grasp_servo`: also through the descent, stroke
+    and dwell until the object is attached, dwell extended while the palm is off the grasp point).
 
     Example:
-        >>> PickServoCfg().max_updates
-        3
+        >>> PickServoCfg().max_updates, PickServoCfg().mode
+        (3, 'settle')
     """
 
     enabled: bool = True
+    mode: Literal["settle", "grasp"] = "settle"
+    measure: Literal["fk", "sim"] = "fk"
+    track_period_s: float = 0.4
+    track_gain: float = 0.7
+    lag_s: float = 0.10
+    max_track_updates: int = 12
+    track_swap_lead_s: float = 0.1
+    grasp_tol_m: float = 0.015
+    max_extra_dwell_s: float = 1.5
+    extend_s: float = 0.5
+    corr_speed_mps: float = 0.06
+    ik_stride: int = 2
+    ik_stop_rel: float = 1e-6
+    rot_measured: bool = True
     wait_s: float = 0.4
     period_s: float = 0.3
     max_updates: int = 3
@@ -157,15 +177,35 @@ class PickServoCfg(_Sub):
     swap_lead_s: float = 0.3
 
 
-class PickApproachCfg(_Sub):
-    """Walk-bank approach to the table pick stance.
+class CorrectiveStepCfg(_Sub):
+    """Bounded corrective steps of ``approach.mode: corrective`` (:mod:`.stance`).
 
     Example:
-        >>> PickApproachCfg().standoff_x_m
-        0.3
+        >>> CorrectiveStepCfg().max_step_m, CorrectiveStepCfg().backward
+        (0.25, True)
+    """
+
+    max_step_m: float = 0.25
+    min_step_m: float = 0.04
+    min_frac: float = 0.0
+    max_match_cost_m: float = 0.10
+    backward: bool = True
+    hold_s: float = 0.8
+    end_hold_s: float = 0.4
+
+
+class PickApproachCfg(_Sub):
+    """Walk-bank approach to the table pick stance: ``mode: walk_loop`` = forward walks until the object is in
+    ``reach_box`` (the earlier behaviour); ``mode: corrective`` = first walk, then bounded corrective steps (forward or
+    backward) until the object is in ``band_x`` x ``band_y_abs`` (:mod:`.stance`).
+
+    Example:
+        >>> PickApproachCfg().standoff_x_m, PickApproachCfg().mode
+        (0.3, 'walk_loop')
     """
 
     enabled: bool = True
+    mode: Literal["walk_loop", "corrective"] = "walk_loop"
     standoff_x_m: float = 0.30
     reach_box_x: tuple[float, float] = (0.28, 0.38)
     reach_box_y: tuple[float, float] = (-0.40, 0.40)
@@ -173,10 +213,27 @@ class PickApproachCfg(_Sub):
     min_walk_m: float = 0.08
     max_match_cost_m: float = 0.45
     settle_s: float = 0.8
+    standoff_y_abs_m: float = 0.20
+    band_x: tuple[float, float] = (0.27, 0.40)
+    band_y_abs: tuple[float, float] = (0.10, 0.30)
+    max_yaw_err_rad: float = 0.25
+    face_heading: Literal["table", "current"] = "table"
+    long_walk_min_m: float = 0.35
+    first_walk_gain: float = 1.0
+    corrective: CorrectiveStepCfg = CorrectiveStepCfg()
+    walk_select: Literal["reference", "calibrated"] = "reference"
+    walk_calibration: str | None = "runs/orchestrator/pick/walk_sonic_calibration.json"
+    calib_min_n: int = 3
+    calib_max_spread_m: float = 0.08
+    calib_target_x_m: float = 0.33
+    calib_pad_m: float = 0.01
+    calib_min_gain_m: float = 0.03
+    calib_w_lateral: float = 0.5
 
 
 class PlaceCfg(_Sub):
-    """Engineering place (IK carry over a container + release).
+    """Engineering place (IK carry over a container + release); ``fallback: closest_reachable`` = when no ordered release
+    point has an exact hand pose, release at the reachable point over the opening nearest its centre (:mod:`.place_search`).
 
     Example:
         >>> PlaceCfg().post_release_hold_s
@@ -191,6 +248,12 @@ class PlaceCfg(_Sub):
     post_release_hold_s: float = 3.0
     w_finger: float = 0.15
     w_palm: float = 0.10
+    fallback: Literal["none", "closest_reachable"] = "none"
+    search_grid: int = 3
+    search_heights_m: list[float] = Field(default_factory=lambda: [0.55, 0.45, 0.35, 0.25])
+    search_max_err_m: float = 0.05
+    search_stop_rel: float = 1e-6
+    min_clear_m: float = 0.05
 
 
 class ExecCfg(_Sub):
@@ -263,6 +326,7 @@ class TaskCfg(_Sub):
     plan_only_case: str | None = None
     instruction: str | None = None
     perception_backend: str | None = None
+    platform_height_m: float | None = None
 
 
 class ExperimentCfg(_Sub):

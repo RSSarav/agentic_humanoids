@@ -192,6 +192,10 @@ def repo_path(p: str | os.PathLike) -> Path:
 def repo_relative(p: str | os.PathLike) -> str:
     """``p`` as a repo-relative string when it lies under the repo root, else unchanged (no host paths in results).
 
+    Lexical comparison first, so a path inside a code snapshot (``AH_ROOT`` = the snapshot, whose ``runs/`` is a symlink
+    to the shared outputs) stays ``runs/...``; then the resolved paths. A lexical match that climbs out with ``..`` does
+    not count. Relative inputs are returned unchanged.
+
     Example:
         >>> repo_relative(repo_root() / "runs" / "x" / "motion.npz")
         'runs/x/motion.npz'
@@ -201,7 +205,12 @@ def repo_relative(p: str | os.PathLike) -> str:
     q = Path(p)
     if not q.is_absolute():
         return str(q)
-    try:
-        return str(q.resolve().relative_to(repo_root().resolve()))
-    except ValueError:
-        return str(q)
+    root = repo_root()
+    for a, b in ((q, root), (q.resolve(), root.resolve())):
+        try:
+            r = a.relative_to(b)
+        except ValueError:
+            continue
+        if ".." not in r.parts:
+            return str(r)
+    return str(q)

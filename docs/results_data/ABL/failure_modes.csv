@@ -1,0 +1,5 @@
+approach,arm,contact,dr,drift,failures,fall,generation,ik,infrastructure,n,other,out_of_workspace,success,timeout,tracking,unverified_press
+0,B,0,off,0,26,0,4,0,0,50,2,0,24,0,20,0
+0,D,0,off,0,28,0,4,0,0,50,3,0,22,0,21,0
+0,B,0,on,0,27,0,5,0,0,50,2,0,23,0,20,0
+0,D,0,on,0,29,0,4,0,0,50,11,1,21,0,13,0

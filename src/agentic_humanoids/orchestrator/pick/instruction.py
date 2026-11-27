@@ -17,13 +17,17 @@ Both set ``reachable`` with :func:`pick_reachable` (the pick skill walks up firs
 The agent registry is the ``all_skills`` profile; for the executed ball-to-basket the orchestrator's engineering
 ``place`` is marked executable in-process (:func:`agent_registry`; ``place`` is not in ``skills.yaml``).
 
-Example (CPU fake runtime, replayed case ``multi_006`` = pick the red ball, place it in the basket):
+Example (CPU fake runtime, replayed case ``multi_006`` = pick the red ball, place it in the basket). The kinematic fake
+walks exactly the reference distance, so the example selects walks by their reference displacement at gain 1.0; the
+shipped ``approach.walk_select: calibrated`` and ``first_walk_gain`` model SONIC, which walks short:
     >>> from agentic_humanoids.orchestrator.execute_instruction import execute_instruction
     >>> from agentic_humanoids.orchestrator.pick.config import load_pick_config
     >>> from agentic_humanoids.orchestrator.pick.execute import PickRuntime
     >>> from agentic_humanoids.orchestrator.pick.fakes import KinematicPickRuntime
     >>> from agentic_humanoids.orchestrator.pick.scenes import task_scene
     >>> pcfg = load_pick_config()
+    >>> pcfg = pcfg.model_copy(update={"approach": pcfg.approach.model_copy(update={"walk_select": "reference",
+    ...                                                                             "first_walk_gain": 1.0})})
     >>> prt = PickRuntime.from_config(KinematicPickRuntime(pcfg, task_scene(pcfg, "t083", layout=0)), pcfg=pcfg, walk=True)
     >>> _ = prt.sim.reset(0, (-0.5, 0.0, 0.0))
     >>> rt = make_pick_instruction_runtime(prt, GTPickPerceiver(prt.sim), place_executable=True)

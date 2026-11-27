@@ -23,13 +23,17 @@ from agentic_humanoids.common.config import ConfigModel, load_config
 
 __all__ = [
     "PressCfg", "RegroundCfg", "ExecutionCfg", "CorrectiveStepCfg", "DriftWarpCfg", "ServoCfg", "ApproachCfg", "BankCfg", "Api1Cfg", "CliCfg",
-    "ExperimentCfg", "ReachCfg", "IkReachCfg", "ConditionPreset", "OrchestratorConfig", "load_orchestrator_config", "repo_root",
-    "condition_label", "apply_condition", "MOTION_SOURCE_ALIASES",
+    "ExperimentCfg", "ReachCfg", "IkReachCfg", "C3pCfg", "ConditionPreset", "OrchestratorConfig", "load_orchestrator_config", "repo_root",
+    "condition_label", "apply_condition", "MOTION_SOURCE_ALIASES", "AMBIGUOUS_MOTION_SOURCES",
 ]
 
 #: ``SkillRequest.options["motion_source"]`` values (eval arm vocabulary -> orchestrator source): ``fresh`` = the default
 #: chain (bank + IK, escalating per ``reach.escalation``), ``cache`` = API-1's precomputed bank (135), ``ik`` = C5.
+#: ``fresh`` / ``cache`` read the opposite way in eval's arm vocabulary (fresh = newly generated, cache = motion bank),
+#: so with ``regrounding.motion_source_aliases: strict`` (default since the pre-freeze round) they are refused
+#: (:data:`AMBIGUOUS_MOTION_SOURCES`); ``legacy`` keeps this mapping.
 MOTION_SOURCE_ALIASES = {"auto": "auto", "fresh": "auto", "bank": "bank", "api1": "api1", "cache": "api1", "ik": "ik"}
+AMBIGUOUS_MOTION_SOURCES = ("fresh", "cache")
 
 
 def repo_root() -> Path:
@@ -60,7 +64,11 @@ class PressCfg(_Sub):
     penetration_m: float = Field(0.0175, ge=0.0, le=0.05)
     dwell_s: float = Field(0.4, ge=0.0, le=2.0)
     patch_depth_m: float = Field(0.01, gt=0.0)
-    allow_left_mirror: bool = False
+    # left-hand presses (pre-freeze round): a button on the robot's left (y > left_min_y_m in the plan frame) is pressed
+    # with the left hand; its clip is the right-handed source's clip for the mirrored target, mirrored back
+    # (regrounding.MirroredSource); false = right hand only (previous behaviour)
+    allow_left_mirror: bool = True
+    left_min_y_m: float = 0.0  # press_button_stand: left hand when the target's y in the request pelvis frame exceeds this
     search_before_frames: int = Field(25, ge=0)
     search_after_frames: int = Field(6, ge=0)
     ik_ramp_frames: int = Field(20, ge=2)
@@ -92,6 +100,12 @@ class RegroundCfg(_Sub):
     bank_top_k: int = Field(3, ge=1)
     contact_window_s: float = Field(0.3, ge=0.0)
     late_reground: bool = True  # re-measure + re-plan after the whole-body reach lead-in (execution.reach_leadin=whole_body)
+    # options["motion_source"] words: strict = auto | bank | api1 | ik (fresh / cache -> INVALID_REQUEST, eval request:
+    # they read the opposite way in eval's vocabulary); legacy = also fresh -> auto, cache -> api1 (previous)
+    motion_source_aliases: Literal["strict", "legacy"] = "strict"
+    # E2 candidate_index: api1_index = execute the clip whose provenance.api1_candidate.index equals the index (missing ->
+    # NO_FEASIBLE_CANDIDATE candidate_missing; eval request); position = the i-th returned clip (previous)
+    candidate_match: Literal["api1_index", "position"] = "api1_index"
 
 
 class ExecutionCfg(_Sub):
@@ -100,9 +114,18 @@ class ExecutionCfg(_Sub):
     Example:
         >>> ExecutionCfg().lead_in_s, ExecutionCfg().reach_arm_blend_s, ExecutionCfg().reach_leadin
         (0.5, 1.0, 'whole_body')
+        >>> ExecutionCfg().lead_in_from, ExecutionCfg().reach_arm_blend_fit
+        ('measured', 'cut')
     """
 
     lead_in_s: float = Field(0.5, ge=0.0)
+    # where every segment's lead-in starts (holds, walks, reach; online warps excluded): measured = the robot's measured
+    # state (tracker lead-in; M4 results: the reference steps by SONIC's tracking error at each hand-off); reference = the
+    # reference frame SONIC tracked last (motion_ops.handoff_reference: continuous reference across the hand-off)
+    lead_in_from: Literal["measured", "reference"] = "measured"
+    # pre-reach hold shorter than reach_arm_blend_s: cut = the arm lead-in ends at the reach start (M4 results);
+    # pad = hold the clip's frame 0 for the missing frames first (motion_ops.blend_arms_from(fit="pad"))
+    reach_arm_blend_fit: Literal["cut", "pad"] = "cut"
     extra_hold_s: float = Field(1.0, ge=0.0)
     max_segment_s: float = Field(40.0, gt=0.0)
     ground_fix_m: float = 0.0
@@ -148,9 +171,11 @@ class ServoCfg(_Sub):
     min_update_m: float = Field(0.005, ge=0.0)
     max_updates: int = Field(3, ge=0)
     wait_frames: int = Field(3, ge=0)
-    # executed clearance guard (reach lead-in fix, verifier finding): keep the *measured* hand front press.clearance_m
-    # behind the face plane until the stroke by retreating the pre-press point (press.clearance_m = 0 also turns it off)
-    clearance_guard: bool = True
+    # executed clearance guard (reach lead-in fix, verifier finding; opt-in): keep the *measured* hand front
+    # press.clearance_m behind the face plane until the stroke by retreating the pre-press point (press.clearance_m = 0
+    # also turns it off). Measured (21 runs): executed minimum median 19.4 -> 30.7 mm, 0 crossings, but 8/20 still
+    # < 30 mm, strokes 10-40 mm longer, 19/21 vs 20/21 -> off by default
+    clearance_guard: bool = False
     clearance_guard_after: Literal["walk", "always"] = "walk"  # walk: only reaches after an approach / corrective walk
     guard_period_s: float = Field(0.1, gt=0.0)
     guard_margin_m: float = Field(0.005, ge=0.0)  # allowance for the arm overshooting its reference (while it is not measured)
@@ -159,6 +184,20 @@ class ServoCfg(_Sub):
     guard_min_update_m: float = Field(0.005, ge=0.0)
     guard_max_retreat_m: float = Field(0.04, ge=0.0)  # total; the stroke grows by at most this much
     guard_max_updates: int = Field(6, ge=0)
+    # stroke servo (pre-freeze round, fix 3): from the stroke start to the dwell end the press depth follows the measured
+    # pelvis (the pelvis moves back while the hand pushes), so the commanded penetration holds on the measured pelvis;
+    # false = the stroke is the one of the last settle-hold update (previous behaviour)
+    stroke_follow: bool = True
+    stroke_period_s: float = Field(0.1, gt=0.0)  # re-measure the pelvis this often during the stroke and dwell
+    stroke_min_update_m: float = Field(0.002, ge=0.0)  # re-solve only when the depth command moves more than this
+    stroke_max_extra_m: float = Field(0.03, ge=0.0)  # depth added to the planned stroke at most (|pelvis back-drift|)
+    stroke_max_updates: int = Field(8, ge=0)
+    stroke_lead_frames: int = Field(1, ge=0)  # the first update comes this many clip frames before the stroke starts
+    # dwell updates: depth = deepen while the measured hand front is < stroke_hand_depth_m past the face (by the larger of
+    # the pelvis' back-drift and the shortfall); follow = pelvis back-drift only, no gate (first variant: runaway push);
+    # off = only the stroke-start update
+    stroke_dwell: Literal["depth", "follow", "off"] = "depth"
+    stroke_hand_depth_m: float = Field(0.008, ge=0.0)  # cap travel stops at 10 mm; the detector needs 5 mm
 
 
 class CorrectiveStepCfg(_Sub):
@@ -176,6 +215,11 @@ class CorrectiveStepCfg(_Sub):
     max_step_m: float = Field(0.25, gt=0.0)  # the step command is clipped to this length
     min_frac: float = Field(0.0, ge=0.0, le=1.0)  # walk-clip stop may be any double-support frame (first steps)
     settle_s: float = Field(1.0, ge=0.0)
+    # pre-freeze round, fix 4: match the step to the need with the clip's FOOT displacement (ankle midpoint) at stops
+    # where both feet have moved >= min_foot_move_m (a completed step); pelvis = the clip's pelvis displacement (a
+    # stop after the first steps leans the pelvis ~5 cm forward without moving the feet: bp_12 s0) = previous behaviour
+    stop_by: Literal["feet", "pelvis"] = "feet"
+    min_foot_move_m: float = Field(0.05, ge=0.0)
 
 
 class ApproachCfg(_Sub):
@@ -200,6 +244,13 @@ class ApproachCfg(_Sub):
     arm_rise_m: float = Field(0.05, gt=0.0)
     arm_blend_s: float = Field(0.5, ge=0.0)
     corrective: CorrectiveStepCfg = CorrectiveStepCfg()
+    # left-hand walk-up (pre-freeze round, with press.allow_left_mirror): the approach aims for the mirrored standoff
+    # (x, -y) and the left hand presses when the button is further left of the robot than this (wall-facing frame at
+    # request time); buttons near the centre line keep the right-hand standoff (forward walk clips drift left)
+    left_min_lateral_m: float = 0.10
+    # left-hand walk-ups: mirrored = the walk-up clips mirrored (they walk up to a right-hand press and drift left);
+    # as_is = the right-hand clips (first variant: overshot left, 1 of 3 runs stopped with the button on the right)
+    left_walks: Literal["mirrored", "as_is"] = "mirrored"
     stand_tilt: bool = False  # option: the post-walk hold also straightens the pelvis (stop pitch -> upright); off: changed the walks
 
 
@@ -294,6 +345,26 @@ class IkReachCfg(_Sub):
     seed_elbow_rad: float = 1.2
 
 
+class C3pCfg(_Sub):
+    """C3p runtime wiring (``live_perception.make_c3p_runtime``): where the wall fiducial goes.
+
+    ``marker_placement: view`` (pre-freeze round, fix 2) re-places it before every estimate at the wall offset that is
+    closest to the camera's view centre from the robot's current pose (``perception.pelvis_pose.marker_offset_for_view``:
+    0.20 m left / right of the button, or above it); ``fixed`` = perception's configured offset (0.20 m to the wall's +y),
+    which leaves the fiducial out of view for buttons on the robot's left (previous behaviour).
+
+    Example:
+        >>> C3pCfg().marker_placement, C3pCfg().marker_alt_dz_m
+        ('view', 0.1)
+    """
+
+    marker_placement: Literal["view", "fixed"] = "view"
+    marker_alt_dz_m: float = Field(0.10, ge=0.0)
+    marker_clearance_m: float = Field(0.02, ge=0.0)
+    capture_retries: int = Field(2, ge=0)  # extra render + re-grab rounds when no landmark is usable (fresh frame each)
+    capture_retry_s: float = Field(0.2, ge=0.0)
+
+
 class ConditionPreset(_Sub):
     """One named H1 condition: ``closed_loop`` + dotted switch overrides applied on top of the config.
 
@@ -326,6 +397,7 @@ class OrchestratorConfig(ConfigModel):
     experiment: ExperimentCfg = ExperimentCfg()
     reach: ReachCfg = ReachCfg()
     ik_reach: IkReachCfg = IkReachCfg()
+    c3p: C3pCfg = C3pCfg()
     condition: str | None = None
     conditions: dict[str, ConditionPreset] = {}
     state_timeouts_s: dict[str, float] = {}

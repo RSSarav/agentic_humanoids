@@ -1,0 +1,22 @@
+# Opt-in perception backend 'hsv_ransac' (src/agentic_humanoids/perception/interop/hsv_ransac.py): the adapted
+# external perception API pipeline end to end on our frames:
+#   SimFrameSource -> HsvGrounder (colour mask) -> RansacPlaneLifter (mask pixels + depth -> 3D points -> RANSAC plane
+#   -> centroid of the plane inliers) -> T_base_cam -> ComposedTargetLocator -> TargetResult -> SceneGraph.
+# New file: configs/perception.yaml and configs/perception/interop.yaml are unchanged. HSV thresholds and the
+# detection -> mask fallbacks come from configs/perception/interop.yaml (hsv, grounder).
+# Loaded by: agentic_humanoids.perception.interop.hsv_ransac.load_hsv_ransac_config(["key=value", ...])
+config_version: 1
+base_frame: world          # locator base frame: world, so TargetResult.raw_base is the world target (no extra transform)
+skill: any                 # interop.yaml skill preset of the TargetResult status (any = no bounds check)
+min_confidence: 0.10       # = interop.yaml locator.min_confidence
+min_pixels: 30             # valid depth pixels under the mask (= localize.min_pixels)
+depth_mad_k: 3.5           # depth outlier rejection before RANSAC (= localize.mad_k): drops wall pixels at the cap edge
+ransac:                    # plane_ransac.ransac_plane on the camera-frame mask points
+  threshold_m: 0.002       # inlier distance (cap face; the cap side wall and mixed edge pixels are further away)
+  iterations: 300
+  axis_mode: perpendicular # face normal near horizontal (button on a wall); parallel = table-like; none = no tilt gate
+  max_tilt_deg: 20.0       # gate: normal within this angle of the horizontal plane (perpendicular) / of up (parallel)
+  max_points: 20000
+  min_inliers: 30
+  seed: 0
+  refine_tol_m: 0.002      # MAD-adaptive least-squares refit tolerance (= localize.plane_tol_m)

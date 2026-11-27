@@ -97,16 +97,19 @@ def button_landmark(face_w, wall_yaw: float, object_id: str = "button_1") -> Lan
     return Landmark(object_id, np.asarray(face_w, float), -np.array([np.cos(wall_yaw), np.sin(wall_yaw), 0.0]))
 
 
-def marker_landmark(button_face_w, wall_yaw: float, cfg: PerceptionConfig, protrusion_m: float | None = None
-                    ) -> Landmark:
+def marker_landmark(button_face_w, wall_yaw: float, cfg: PerceptionConfig, protrusion_m: float | None = None, *,
+                    lateral_m: float | None = None, height_m: float | None = None) -> Landmark:
     """Fiducial pose for a button at ``button_face_w`` (rest-face centre) on a wall of yaw ``wall_yaw``: flat on the wall
     front face (``protrusion_m`` behind the cap face; default from ``configs/scenes/button.yaml``), ``marker.lateral_m``
-    along the wall's +y, centre at world height ``marker.height_m``.
+    along the wall's +y, centre at world height ``marker.height_m``. ``lateral_m`` / ``height_m`` override the configured
+    offset (:func:`marker_offset_for_view` picks one that stays in the camera's view).
 
     Example:
         >>> lm = marker_landmark([1.0, -0.2, 1.0], 0.0, load_perception_config(), protrusion_m=0.015)
         >>> np.round(lm.position_w, 4).tolist(), (lm.normal_w + 0.0).tolist(), np.round(lm.prop_pose_w.pos, 4).tolist()
         ([1.013, 0.0, 1.2], [-1.0, 0.0, 0.0], [1.014, 0.0, 1.2])
+        >>> np.round(marker_landmark([1.0, 0.2, 1.0], 0.0, load_perception_config(), 0.015, lateral_m=-0.2).position_w, 4).tolist()
+        [1.013, 0.0, 1.2]
     """
     if protrusion_m is None:
         from agentic_humanoids.sim.config import ButtonSceneConfig
@@ -116,21 +119,75 @@ def marker_landmark(button_face_w, wall_yaw: float, cfg: PerceptionConfig, protr
     thick = float(cfg.objects[mk.object_id].extents[0])
     d = np.array([np.cos(wall_yaw), np.sin(wall_yaw), 0.0])     # press direction (into the wall)
     left = np.array([-np.sin(wall_yaw), np.cos(wall_yaw), 0.0])  # wall +y
-    wall = np.asarray(button_face_w, float) + protrusion_m * d + mk.lateral_m * left
-    wall[2] = mk.height_m
+    lat = float(mk.lateral_m if lateral_m is None else lateral_m)
+    wall = np.asarray(button_face_w, float) + protrusion_m * d + lat * left
+    wall[2] = float(mk.height_m if height_m is None else height_m)
     return Landmark(mk.object_id, wall - thick * d, -d, Pose(wall - 0.5 * thick * d, quat_from_yaw(wall_yaw)))
 
 
-def button_landmarks(button_face_w, wall_yaw: float, cfg: PerceptionConfig, protrusion_m: float | None = None
-                     ) -> list[Landmark]:
-    """``[marker, button]`` landmarks of a button scene (the configured ``pelvis_estimator.landmarks`` order).
+def marker_offset_for_view(button_face_w, wall_yaw: float, stance: Pose, cfg: PerceptionConfig, *, alt_dz_m: float = 0.10,
+                           clearance_m: float = 0.02) -> dict:
+    """Where on the wall to put the C3p fiducial so the torso camera sees it from ``stance`` (the robot's
+    ``robot_base`` pose, or its pelvis: only xy + yaw are used).
+
+    The configured placement (``marker.lateral_m`` = 0.20 m to the wall's +y, the robot's left, at ``marker.height_m``)
+    puts the fiducial in the image centre when the button is on the robot's right (the right-hand press stance). For a
+    button on the robot's left it lands 0.40 m to the left, outside the 55 deg field of view. Candidates, in this order:
+    ``(+lateral, height)``, ``(-lateral, height)``, ``(0, height)``, ``(0, height + alt_dz_m)``, ``(0, height - alt_dz_m)``;
+    a candidate whose square comes closer than ``clearance_m`` to the button cap (radius 0.04 m) is dropped; the
+    remaining one whose centre is closest to the robot's forward axis (``|y|`` in the stance frame, plus the height
+    change) wins (ties keep the earlier candidate). Equivalent to a row of fiducials on the wall of which the camera uses
+    the one in view.
+
+    Returns ``{"lateral_m", "height_m", "y_stance_m", "candidate"}``.
+
+    Example:
+        >>> cfg = load_perception_config()
+        >>> [marker_offset_for_view([0.45, y, 1.0], 0.0, Pose(), cfg)["lateral_m"] for y in (-0.2, 0.2)]   # right / left button
+        [0.2, -0.2]
+        >>> o = marker_offset_for_view([0.45, 0.0, 1.0], 0.0, Pose(), cfg); o["lateral_m"], o["height_m"]   # centre button, low
+        (0.0, 1.2)
+        >>> o = marker_offset_for_view([0.45, 0.0, 1.1], 0.0, Pose(), cfg); o["lateral_m"], o["height_m"]   # centre, at 1.1 m
+        (0.0, 1.3)
+    """
+    mk = cfg.pelvis_estimator.marker
+    half = 0.5 * float(cfg.objects[mk.object_id].extents[1])
+    lat0, h0 = float(mk.lateral_m), float(mk.height_m)
+    cands = [(lat0, h0), (-lat0, h0), (0.0, h0), (0.0, h0 + alt_dz_m), (0.0, h0 - alt_dz_m)]
+    face = np.asarray(button_face_w, float)
+    left = np.array([-np.sin(wall_yaw), np.cos(wall_yaw), 0.0])
+    yaw_s = float(quat_yaw(stance.quat))
+    best = None
+    for i, (lat, h) in enumerate(cands):
+        # square (half side ``half``) at wall offset (lat, h - z_button) vs the cap disc (radius 0.04): box-circle distance
+        dx, dz = abs(lat), abs(h - float(face[2]))
+        gap = float(np.hypot(max(dx - half, 0.0), max(dz - half, 0.0))) - 0.04
+        if gap < clearance_m:
+            continue
+        c = face + lat * left
+        rel = c[:2] - np.asarray(stance.pos, float)[:2]
+        y_s = float(-np.sin(yaw_s) * rel[0] + np.cos(yaw_s) * rel[1])
+        cost = abs(y_s) + abs(h - h0)
+        if best is None or cost < best[0] - 1e-9:
+            best = (cost, i, lat, h, y_s)
+    if best is None:  # nothing clears the cap: keep the configured placement
+        return {"lateral_m": lat0, "height_m": h0, "y_stance_m": None, "candidate": 0}
+    _, i, lat, h, y_s = best
+    return {"lateral_m": round(lat, 4) + 0.0, "height_m": round(h, 4), "y_stance_m": round(y_s, 4), "candidate": i}
+
+
+def button_landmarks(button_face_w, wall_yaw: float, cfg: PerceptionConfig, protrusion_m: float | None = None, *,
+                     lateral_m: float | None = None, height_m: float | None = None) -> list[Landmark]:
+    """``[marker, button]`` landmarks of a button scene (the configured ``pelvis_estimator.landmarks`` order);
+    ``lateral_m`` / ``height_m``: marker offset override (see :func:`marker_landmark`).
 
     Example:
         >>> [l.object_id for l in button_landmarks([1.0, 0, 1.0], 0.0, load_perception_config(), 0.015)]
         ['marker_1', 'button_1']
     """
     by_id = {"button_1": button_landmark(button_face_w, wall_yaw)}
-    by_id[cfg.pelvis_estimator.marker.object_id] = marker_landmark(button_face_w, wall_yaw, cfg, protrusion_m)
+    by_id[cfg.pelvis_estimator.marker.object_id] = marker_landmark(button_face_w, wall_yaw, cfg, protrusion_m,
+                                                                   lateral_m=lateral_m, height_m=height_m)
     return [by_id[k] for k in cfg.pelvis_estimator.landmarks if k in by_id]
 
 

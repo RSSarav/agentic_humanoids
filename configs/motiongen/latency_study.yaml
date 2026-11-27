@@ -17,7 +17,8 @@ targets:
   box_robot_base: {x: [0.25, 0.35], y: [-0.40, 0.0], z: [0.90, 1.30]}   # 049 benchmark range, right arm; draws
                                                                        # failing the 037 reachability gate are skipped
 reference: 1000/default            # spec reference arm: upstream 1000 steps, upstream guide schedule
-current_default: ddim100/default   # what generate_motion uses today (configs/motiongen/sampling.yaml)
+current_default: ddim100/default   # the shared schedule generate_motion uses (configs/motiongen/sampling.yaml); press_button_stand
+                                   # overrides it with the short burst = ddim100/scaled (motiongen.yaml skill_sampling)
 configs:                           # "<respacing>/<guide variant>", variants in motiongen/latency.py
   - 1000/default
   - ddim100/default

@@ -1,0 +1,9 @@
+threshold,base,scale,value,label_changes,rule_changes,transitions
+drift_mm,100.0,0.75,75.0,0,1,{}
+drift_mm,100.0,1.25,125.0,0,4,{}
+tracking_mm,50.0,0.75,37.5,0,17,{}
+tracking_mm,50.0,1.25,62.5,0,24,{}
+generation_mm,30.0,0.75,22.5,0,1,{}
+generation_mm,30.0,1.25,37.5,0,0,{}
+contact_mm,30.0,0.75,22.5,1,1,"{""contact->tracking"": 1}"
+contact_mm,30.0,1.25,37.5,9,9,"{""generation->contact"": 1, ""tracking->contact"": 8}"

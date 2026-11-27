@@ -114,7 +114,9 @@ class SimRuntime(Protocol):
 
     Attributes: ``recorder`` (StepRecorder), ``step_s`` (control period, 0.02), ``detector_result()`` (dict),
     ``button`` (dict ``face_world, yaw`` or None). Optional: ``tracker_telemetry()`` (dict with ``ref_q``) for the
-    tracking term of the error split. Implementations: ``fakes.KinematicRuntime`` (CPU), ``isaac_runtime.IsaacButtonRuntime``.
+    tracking term of the error split; ``reference_frame()`` (``q``, ``root_pos``, ``root_quat`` of the reference tracked
+    at the last step, or None) for ``execution.lead_in_from: reference`` (without it the lead-ins start at the measured
+    state). Implementations: ``fakes.KinematicRuntime`` (CPU), ``isaac_runtime.IsaacButtonRuntime``.
     The method examples below use the CPU fake (``from agentic_humanoids.orchestrator.fakes import KinematicRuntime``).
 
     Example:

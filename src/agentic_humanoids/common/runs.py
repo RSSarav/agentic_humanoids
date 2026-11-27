@@ -7,8 +7,11 @@
   exit, so a killed run leaves a valid ``running`` manifest, never a partial file.
 * On clean exit ``status: "ok"`` and one line is appended to ``runs/<experiment>/index.jsonl`` (single ``os.write`` on
   an ``O_APPEND`` fd -> line-atomic). On exception ``status: "error"`` with the :class:`ErrorInfo`.
-* Manifest keys: ``run_id, experiment, status, started_utc, finished_utc, git_sha, git_dirty, submodule_shas, versions,
-  config (resolved), config_hash, seeds, host, gpu_id, command, parent_run_id, error, schema_version``.
+* Manifest keys: ``run_id, experiment, status, started_utc, finished_utc, git_sha, git_dirty, code_snapshot, submodule_shas,
+  versions, config (resolved), config_hash, seeds, host, gpu_id, command, parent_run_id, error, schema_version``.
+* Code snapshots (``scripts/eval/snapshot_code.sh``): a snapshot root holds ``SNAPSHOT.json`` (:func:`code_snapshot`). Runs
+  from it record its id as ``code_snapshot`` (:func:`code_snapshot_id`, ``None`` in a normal checkout), and ``git_sha`` /
+  ``git_dirty`` are the parent repository's values recorded when the snapshot was taken (:func:`git_info`).
 
 Example:
     >>> import tempfile
@@ -42,9 +45,12 @@ __all__ = [
     "RunContext",
     "new_run_id",
     "git_info",
+    "code_snapshot",
+    "code_snapshot_id",
     "submodule_shas",
     "write_manifest",
     "append_index",
+    "read_jsonl",
     "dir_size_bytes",
     "MANIFEST_KEYS",
     "SIZE_WARN_BYTES",
@@ -52,6 +58,8 @@ __all__ = [
 ]
 
 MANIFEST_SCHEMA_VERSION = "1"
+SNAPSHOT_FILE = "SNAPSHOT.json"  # written last by scripts/eval/snapshot_code.sh into a code snapshot's root
+SNAPSHOT_ENV = "AH_CODE_SNAPSHOT"  # the snapshot id, exported by the snapshot's scripts/eval/run_m4_benchmarks.sh
 SIZE_WARN_BYTES = 2 * 1024**3
 SUBDIRS = ("motions", "telemetry", "media", "logs")
 MANIFEST_KEYS = (
@@ -63,6 +71,7 @@ MANIFEST_KEYS = (
     "finished_utc",
     "git_sha",
     "git_dirty",
+    "code_snapshot",
     "submodule_shas",
     "versions",
     "config",
@@ -77,7 +86,12 @@ MANIFEST_KEYS = (
 
 
 def repo_root() -> Path:
-    """The repository root (``$AH_ROOT`` or two levels above ``src/``)."""
+    """The repository root (``$AH_ROOT`` or two levels above ``src/``); a code snapshot's own root when run from one.
+
+    Example:
+        >>> (repo_root() / "src" / "agentic_humanoids").is_dir()
+        True
+    """
     env = os.environ.get("AH_ROOT")
     return Path(env) if env else Path(__file__).resolve().parents[3]
 
@@ -100,18 +114,89 @@ def _git(args: list[str], cwd: Path) -> str | None:
     return r.stdout.strip() if r.returncode == 0 else None
 
 
-def git_info(root: Path | None = None) -> dict[str, Any]:
-    """``{"git_sha": str|None, "git_dirty": bool|None}``; ``None`` if there is no HEAD (empty repo/not a repo).
+def code_snapshot(root: str | os.PathLike | None = None) -> dict[str, Any] | None:
+    """The code-snapshot record ``<root>/SNAPSHOT.json`` (default root :func:`repo_root`), or ``None`` in a normal checkout.
+
+    ``scripts/eval/snapshot_code.sh`` writes it last, so it also marks the snapshot complete. Keys: ``id`` (``m4_<hash12>``),
+    ``hash``, ``trees``, ``parent_git_sha`` (str or None), ``parent_git_dirty`` (bool or None), ``created_utc``. A file that is
+    not a readable JSON object gives ``{}``: the root is still a snapshot, but its id and parent commit are unknown.
+
+    Example:
+        >>> import tempfile
+        >>> d = Path(tempfile.mkdtemp()); code_snapshot(d) is None
+        True
+        >>> _ = (d / "SNAPSHOT.json").write_text(json.dumps({"id": "m4_0123456789ab", "hash": "0123456789ab"}))
+        >>> code_snapshot(d)
+        {'id': 'm4_0123456789ab', 'hash': '0123456789ab'}
+    """
+    p = Path(root if root is not None else repo_root()) / SNAPSHOT_FILE
+    if not (p.exists() or p.is_symlink()):
+        return None
+    try:
+        rec = json.loads(p.read_text())
+    except (OSError, ValueError):
+        return {}
+    return rec if isinstance(rec, dict) else {}
+
+
+def code_snapshot_id(root: str | os.PathLike | None = None) -> str | None:
+    """Id of the code snapshot the code runs from (``m4_<hash12>``), ``None`` in a normal checkout.
+
+    With ``root=None``: ``$AH_CODE_SNAPSHOT`` when set, else the ``id`` in ``<repo_root()>/SNAPSHOT.json``. With an explicit
+    ``root``: that root's ``SNAPSHOT.json`` only.
+
+    Example:
+        >>> import tempfile
+        >>> d = Path(tempfile.mkdtemp()); _ = (d / "SNAPSHOT.json").write_text(json.dumps({"id": "m4_0123456789ab"}))
+        >>> code_snapshot_id(d), code_snapshot_id(tempfile.mkdtemp())
+        ('m4_0123456789ab', None)
+    """
+    if root is None and os.environ.get(SNAPSHOT_ENV):
+        return os.environ[SNAPSHOT_ENV]
+    sid = (code_snapshot(root) or {}).get("id")
+    return str(sid) if sid else None
+
+
+def _same_dir(a: str | os.PathLike, b: str | os.PathLike) -> bool:
+    try:
+        return os.path.samefile(a, b)
+    except OSError:
+        return False
+
+
+def git_info(root: str | os.PathLike | None = None) -> dict[str, Any]:
+    """``{"git_sha": str|None, "git_dirty": bool|None}`` of the code at ``root`` (default :func:`repo_root`).
+
+    * In a code snapshot (``<root>/SNAPSHOT.json``, :func:`code_snapshot`): the parent repository's HEAD and dirty flag
+      recorded when the snapshot was taken. Git is not asked: a snapshot has no ``.git``, so git would answer for the
+      parent's CURRENT worktree.
+    * Otherwise ``git rev-parse HEAD`` and ``git status --porcelain`` (non-empty = dirty). Both are ``None`` when ``root`` is
+      not the top level of a git work tree (not a repo, or a directory inside another repo) or has no HEAD (empty repo).
 
     Example:
         >>> sorted(git_info())
         ['git_dirty', 'git_sha']
+        >>> import tempfile
+        >>> d = Path(tempfile.mkdtemp()); git_info(d)
+        {'git_sha': None, 'git_dirty': None}
+        >>> rec = {"id": "m4_0123456789ab", "parent_git_sha": "f932144", "parent_git_dirty": True}
+        >>> _ = (d / "SNAPSHOT.json").write_text(json.dumps(rec)); git_info(d)
+        {'git_sha': 'f932144', 'git_dirty': True}
     """
-    root = root or repo_root()
-    sha = _git(["rev-parse", "HEAD"], root)
+    root = Path(root) if root is not None else repo_root()
+    snap = code_snapshot(root)
+    if snap is not None:
+        sha, dirty = snap.get("parent_git_sha"), snap.get("parent_git_dirty")
+        return {
+            "git_sha": sha if isinstance(sha, str) and sha else None,
+            "git_dirty": dirty if isinstance(dirty, bool) else None,
+        }
+    top = _git(["rev-parse", "--show-toplevel"], root)
+    sha = _git(["rev-parse", "HEAD"], root) if top is not None and _same_dir(top, root) else None
     if sha is None:
         return {"git_sha": None, "git_dirty": None}
-    return {"git_sha": sha, "git_dirty": bool(_git(["status", "--porcelain"], root))}
+    status = _git(["--no-optional-locks", "status", "--porcelain"], root)
+    return {"git_sha": sha, "git_dirty": None if status is None else bool(status)}
 
 
 def submodule_shas(
@@ -182,6 +267,29 @@ def append_index(index_path: str | os.PathLike, record: Mapping[str, Any]) -> No
         os.write(fd, line)
     finally:
         os.close(fd)
+
+
+def read_jsonl(path: str | os.PathLike) -> list[dict[str, Any]]:
+    """Records of a JSON-lines file (empty when the file is absent); unreadable lines (e.g. one cut off when a process
+    was killed mid-write) are skipped.
+
+    Example:
+        >>> import tempfile, os
+        >>> p = os.path.join(tempfile.mkdtemp(), "rows.jsonl"); append_index(p, {"run_id": "a"})
+        >>> _ = open(p, "a").write('{"run_id": "b"')
+        >>> read_jsonl(p), read_jsonl(p + ".none")
+        ([{'run_id': 'a'}], [])
+    """
+    p = Path(path)
+    if not p.is_file():
+        return []
+    out = []
+    for line in p.read_text().splitlines():
+        try:
+            out.append(json.loads(line))
+        except ValueError:
+            continue
+    return out
 
 
 def dir_size_bytes(path: str | os.PathLike) -> int:
@@ -263,6 +371,7 @@ class RunContext:
             "finished_utc": None,
             "git_sha": gi["git_sha"],
             "git_dirty": gi["git_dirty"],
+            "code_snapshot": code_snapshot_id(),
             "submodule_shas": submodule_shas(),
             "versions": _versions(),
             "config": cfg_plain,

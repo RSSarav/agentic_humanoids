@@ -19,6 +19,8 @@ module              what it provides
                     ``ComposedTargetLocator`` (their pipeline from any Protocol components)
 ``backend``         ``GrounderBackend`` (any Grounder as our mask source; not registered), ``make_grounder_backend``
 ``extrinsics``      their head-camera ``T_base_cam`` vs our torso-camera chain (documentation / parity only)
+``hsv_ransac``      opt-in backend ``hsv_ransac``: SimFrameSource -> HsvGrounder -> ``RansacPlaneLifter`` -> their
+                    ComposedTargetLocator (imported lazily by ``make_backend``; not imported by this package)
 ``config``          ``configs/perception/interop.yaml``
 =================== ================================================================================================
 

@@ -7,7 +7,7 @@ Configs: `configs/eval_gates.yaml` (thresholds, statistics, T1/T2/T3 gates), `co
 noise, runner settings), `configs/eval_regression.yaml` (regression suite). Nothing numeric is hard-coded in code.
 
 ## Experiment infrastructure (M4: issues 084, 117, 094, 095, 097, 098, 099, 100, E1-E6, 153)
-Human-readable protocol + pre-registration: `internal/results/phase4_M4_protocol.md`; dry-run report: `internal/results/phase4_M4_dryrun.md`.
+Protocol + pre-registration: `configs/experiments/protocol_v1.yaml` and the experiment files below; results: [M4 headline runs](#m4-headline-runs-e1-e4-abl).
 ```
 configs/experiments/protocol_v1.yaml ─┐ cells_button_v1.yaml (037)  E1..E6/R153/ABL.yaml   ablations/*.yaml (arms)   sweep.yaml
                                       └─> expand.expand(exp, profile) -> Plan{runs: [RunSpec], out_of_workspace, blocked_required, not_run}
@@ -18,7 +18,7 @@ sweep.run_sweep: refuse blocked/preflight-failing required arms (optional ones -
    manifest running -> backend.run under timeout -> classify code -> result/metrics/manifest -> index -> release claim)
 analysis.analyze(exp_dir) -> _analysis/{runs.csv, dr_on|dr_off/{summary,paired,failures}, out_of_workspace, not_run, excluded, errors,
    selection*, monotonicity (E4), boundary_037, verdict.json, analysis.json, report.md}
-   figures.make_all -> _figures/*.png|pdf + results_table.{md,tex}
+   figures.make_all -> _figures/<figure>_dr<dr>[_<factor level>].png|pdf + results_table_dr<dr>.{md,tex}
 ```
 
 **Restart safety.** Workers started by `run_job.sh` (`nohup setsid`) outlive a killed launcher. A restarted `sweep run` lists the processes
@@ -27,10 +27,11 @@ exits 2 (`--orphans refuse`); a worker claims each run exclusively (`<exp_dir>/_
 twice at once and a partial dir held by a live process is never deleted; a claim of a dead process is taken over. New launches get new
 job ids, so job, status and log files are never shared.
 
-**DR draws.** SONIC's startup DR is drawn once per worker process. Each job gets `process_seed` = a hash of (experiment, process key, its
-run ids): distinct per worker process, reproducible for the same job, passed to the runtime/tracker as `seed`, and recorded in every run
-manifest as `seeds.process`. About `runs_per_job` (12) runs share one draw until tracking re-draws DR per reset. The per-run reset seed is
-`sim_seed` = 1000 + generation seed (same in every arm).
+**DR draws.** Each job gets `process_seed` = a hash of (experiment, process key, its run ids): distinct per worker process, reproducible
+for the same job, passed to the runtime/tracker as `seed`, and recorded in every run manifest as `seeds.process`. With DR on, tracking
+re-draws every startup DR term at each reset from the run's seed (`configs/tracking.yaml` `dr_per_reset: true`), so no run uses the
+per-process startup draw. The per-run reset seed is `sim_seed` = 1000 + generation seed (same in every arm). Runs record the seed but not
+the draw itself, so "the same draw in every arm" follows from the shared `sim_seed` and is not stored per run.
 
 **EE error against the true target (095).** API-2 measures `ee_err_world_mm_at_contact` against the target it was sent (the noisy one in
 E4). With `adapter: orchestrator` the backend recomputes the hand tip at API-2's `contact_step` (side from `plan.json`) against the true
@@ -52,7 +53,9 @@ default is an error. `score_correlations.csv` checks each declared direction aga
   are rubber_hand (palm) points, so the button FACE is placed at `cell + button_face_offset_m` (0.1545 m = the orchestrator's
   `reach.palm_to_patch_m` 0.172 - `press.penetration_m` 0.0175; API-2's own 037 query point is then exactly the cell; a unit test
   checks the identity against `configs/orchestrator.yaml`). Walk-up arms (A, C) get the button `walkup_extra_m` = 1.15 m further
-  ahead, so the robot walks ~1.15-1.2 m to the 0.45 m standoff first (issue 146: arm A must show the 150-690 mm drift regime).
+  ahead, so the robot is commanded to walk ~1.15-1.2 m to the 0.45 m standoff first (issue 146: arm A must show the 150-690 mm
+  drift regime). Measured in E1: SONIC covers a median 0.56 m (0.21-1.01 m) of it and presses from about 0.6 m short of the
+  standoff (138/140 runs); that shortfall is arm A's world error.
 * **Seeds**: generation seed `g >= 1` perturbs the spawn (`spawn_for`: 5 cm disc, +-0.1 rad, `default_rng(1000 + g)`, the
   orchestrator's experiment convention; identical in every arm), and the robot stands `settle_after_reset_s` (1 s) after each
   reset. Without this, DR-off seeds would be bitwise repeats (bank clips ignore the seed). DR on is drawn per reset from the sim
@@ -100,6 +103,17 @@ then `42977926ca69cfa0`; `files_hash` `f573026c9bbdcd2b`).**
   set, a generated-motion arm without `candidate_set: precomputed`, and stand runs at left-hand cells (API-2's API-1 source is
   right-handed: the `all` variant is refused, 24 / 40 unservable units, until API-2 serves left-hand API-1 clips). Per run:
   `motion_source_eval`, `cand_set_sha16`, `cand_set_skill`, `cand_selected_index`, `cand_request_offset_mm`.
+  **Stale sets.** `runs/M4_candidates` is shared by every code snapshot, so `entry_status` reports state `stale` (`ok`
+  False, the reason names the mismatch) when `entry.json`'s request (ignoring `options.out_dir`) differs from
+  `nominal_request_for(cell, seed, k=k, skill=skill)` now; when the recorded API-1 `config_hash` (`result.json` provenance, else
+  `entry.json`) differs from `motiongen.api.expected_config_hash(request)` now; when the recorded `hint_files_sha16` (the
+  bytes of the hint-calibration files the request read, which the config hash only names) differs from
+  `motiongen.api.hint_files_sha16(request)` now; or when either is not recorded. CAND's skip filter, the sweep preflight
+  and `CachedApi1Client` all use `entry_status`: CAND regenerates stale sets (moving the unit's previous attempt to
+  `<unit>.prev`, one kept per unit), the preflight refuses them. `entry.json` records `config_hash`, `hint_files_sha16`
+  and `code_snapshot` (`AH_CODE_SNAPSHOT`, else the `SNAPSHOT.json` id); `CachedApi1Client.last_info` adds `config_hash`;
+  `plan` notes stale sets and counts them in "to generate". A stored set has ONE K: `units_for` raises when arms that
+  share a unit ask for different `num_candidates`.
 * **Plan vs results** (`reconcile.py`): the analysis reports every run of `_plan.json` as `ok` / `failed` / `excluded` /
   `missing` (placeholder rows for runs without a directory, so `summary.csv` `n` / `n_planned` / `n_missing` count them;
   `reconciliation.csv`, `missing.csv`, `verdict.json` `reconciliation` + `missing_runs`, a report section). The verdict is
@@ -107,21 +121,24 @@ then `42977926ca69cfa0`; `files_hash` `f573026c9bbdcd2b`).**
   verdict's headline rows, when there is no `_plan.json`, or when any completed run's executed clip contradicts its arm
   (`max_provenance_mismatch_fraction` 0; `motion_provenance.csv`). A result whose `config_hash` differs from the plan is stale = missing.
 * **API-2 telemetry** (`telemetry.py` layout `api2`, `api2_telemetry.py`, `metrics.contact_stability_metrics` /
-  `telemetry_row`): every API-2 run's `<run>/orchestrator/telemetry.npz` gives `tel_*` columns (088 tracking from FK bodies,
-  089 pressing wrist vs the reference wrist at API-2's `contact_step`, 090 falls / tilt / foot slip, 091 jitter, press-contact
-  stability: press steps, episodes, longest press, force, travel std, tip scatter) and H3's `jitter_rms_jerk` (robot jerk RMS,
-  all 29 joints). Columns that are zero by construction without a reference root (mpjpe_g, drift) are dropped. The analysis
+  `telemetry_row`): every API-2 run's `<run>/orchestrator/telemetry.npz` gives `tel_*` columns (088 tracking from FK bodies
+  in the pelvis frame, which is not SONIC's `mpjpe_l` (see Definitions), 089 pressing wrist vs the reference wrist at API-2's
+  `contact_step`, 090 falls / tilt / foot slip, 091 jitter, press-contact stability: press steps, episodes, longest press,
+  force, travel std, tip scatter) and H3's `jitter_rms_jerk` (robot jerk RMS, all 29 joints). Columns that are zero by
+  construction without a reference root (mpjpe_g, drift) are dropped. The analysis
   fills them offline for runs recorded before (pilot: 129 of 156 runs have telemetry).
 * **E6 / R153 samples**: `sample_ids` (E6 = 10 DreamControl button samples) and `exclude_samples` (s013, s027) in the experiment files.
 
 **GPU packing.** `sweep.yaml` `jobs_per_gpu: 2` (+ `gpu_min_free_mib`, `max_procs: 10`): `launcher.fan_out` keys running jobs by
 slot `(gpu, k)`, fills slot 0 of every GPU first, and `RunJobLauncher` passes `AH_GPU_SHARE` / `AH_GPU_MIN_FREE_MIB`
 (`SweepConfig.share_env`) to `run_job.sh`, which starts a job only on a GPU whose every compute process is a job of this
-checkout (cwd under the repo root and `AH_ROOT` set to it; another project of the same unix user is refused), below the cap
+checkout (cwd under the repo root or one of the data dirs its top-level links point to, and `AH_ROOT` set to it; another
+project of the same unix user is refused; a snapshot's own SONIC job running under its `runs/` or `submodules/` link
+counts as the snapshot's job), below the cap
 and the memory floor; anything else is exit 3 = busy, backed off for `busy_retry_s`. `--set jobs_per_gpu=1` = idle GPUs only
 (also when the shell exported `AH_GPU_SHARE`). A code snapshot is its own checkout: its jobs pack with each other only.
-Co-tenancy has not been measured yet: before trusting packed numbers, re-run the `sim_baseline_14` regression 2 per GPU and
-compare with the unpacked run (`m4_plan.yaml packed_slowdown` stays 1.0 until then).
+Co-tenancy is measured: the `sim_baseline_14` regression from the frozen code took 538 s alone and 752 / 765 s with two jobs
+on one GPU (`m4_plan.yaml packed_slowdown: 1.41`), with identical outcomes per clip (mean mpjpe_l 21.226 mm, 0 falls).
 
 **Launch plan** (`m4_plan.py`): `python -m agentic_humanoids.eval.m4_plan --matrix` prints, per variant and seed count, the
 stages of `scripts/eval/run_m4_benchmarks.sh` with executed / reused runs, n per arm per DR, GPU hours and a wall-time estimate
@@ -141,19 +158,42 @@ figures per stage) in the background (`logs/eval_m4_driver.log`).
 **Frozen code (`scripts/eval/snapshot_code.sh`).** Other streams edit the orchestrator / sim / tracking code while sweeps run, and
 every worker process imports the code at its own start, so a long sweep silently mixes versions (it happened: the first E1
 sweep spanned the contact-rule detector change and the orchestrator reach lead-in fix; discarded, `runs/M4_discarded/`).
-`snapshot_code.sh` copies `src/`, `configs/`, `scripts/`, `tests/` into `.snapshots/m4_<hash>/` (hash over `src/` + `configs/`)
-and links the data dirs back; the snapshot's own `scripts/eval/run_m4_benchmarks.sh` sets `AH_ROOT` + `PYTHONPATH` to it, so
-every launcher and worker imports the frozen copy (run manifests stay `runs/...`-relative). Record the snapshot hash with
-the results.
+`snapshot_code.sh` copies `src/`, `configs/`, `scripts/`, `tests/`, `schemas/` and `pyproject.toml` into `.snapshots/m4_<hash>/`
+(`<hash>` over every copied file, so a change in any of them gives a new name) and links the data dirs back. It builds in
+`m4_<hash>.partial.<pid>/` (removed on failure), writes `SNAPSHOT.json` last (`id`, `hash`, `trees`, `parent_git_sha` /
+`parent_git_dirty` = the repo's HEAD and dirty flag at snapshot time, `created_utc`) and renames it into place; an existing
+`m4_<hash>/` is reused only when complete and unmodified, anything else there is refused. The snapshot's own
+`scripts/eval/run_m4_benchmarks.sh` sets `AH_ROOT` + `PYTHONPATH` to it (every launcher and worker imports the frozen copy;
+run manifests stay `runs/...`-relative) and exports `AH_CODE_SNAPSHOT` (the id). Run manifests record it as `code_snapshot`
+(`null` outside a snapshot), with the recorded parent `git_sha` / `git_dirty` instead of git's answer for the parent's
+current worktree.
 
 **Failure modes (119-style, `failure_modes.py`, rules `configs/experiments/failure_modes.yaml`).** One label per run, first match
 wins: success / infrastructure / out_of_workspace (API-2's 037 refusal before anything moves; still a TARGET_UNREACHABLE result,
-success = false) / fall / timeout / approach (closed-loop walk-up stopped outside the reach box) / generation (no clip) / ik (plan
-rejected: beyond IK reach, contorted posture, predicted contact error) / executed misses: contact (hand < 30 mm, no press) or the
-DOMINANT term of API-2's error split at contact: generation (plan error `predicted_error_mm`), tracking (`tracking_err_mm`, SONIC
-joint tracking) or drift (`drift_mm`). Analysis writes `failure_modes.csv` (+ `failure_mode` per run in `runs.csv`) and, per DR,
-`summary_by_hand.csv` (the cell's 037 hand; API-2 presses left-hand cells with the right hand today); figures add
-`failure_modes_dr<dr>` and use API-2's split in `drift_decomposition`.
+success = false) / perception (`PERCEPTION_FAILED`) / fall / timeout / approach (closed-loop walk-up stopped outside the reach
+box) / generation (no clip) / ik (plan rejected: outside the reachable set from the measured stance, beyond IK reach, contorted
+posture, predicted contact error) / executed misses: contact (hand < 30 mm, no press) or the DOMINANT term of API-2's error
+split at contact: generation (plan error `predicted_error_mm`), tracking (`tracking_err_mm`, SONIC joint tracking) or drift
+(`drift_mm`). Analysis writes `failure_modes.csv` (+ `failure_mode` per run in `runs.csv`) and, per DR, `summary_by_hand.csv`
+(the cell's 037 hand; API-2 presses left-hand cells with the right hand today); figures add `failure_modes_dr<dr>` and use
+API-2's split in `drift_decomposition`.
+
+The rule table has two versions (`rules_version`): v1, frozen in `failure_modes_v1.yaml`, labelled every M4 analysis; v2
+(the live file, thresholds unchanged) adds the `perception` label and the `out_of_reach` reason, which v1 left as `other`.
+
+**Pooled failure report (`failure_report.py`, `scripts/eval/failure_report.py`).** Re-labels the runs of several experiments
+from their `_analysis/runs.csv` with v1 and v2. It first checks that v1 reproduces the stored labels, then writes these
+outputs to `runs/failure_analysis/`:
+
+* the named share per experiment and pooled, with each copied run counted once;
+* a per-arm histogram;
+* a threshold sensitivity table (each threshold ×0.75 and ×1.25);
+* 119's original executed-miss rule next to the dominant-term rule;
+* success vs API-2's `mpjpe_l_mm`, per experiment and within each arm and DR setting;
+* a blind-review packet: `review/` holds the plots and no labels, and `review_key.csv` sits outside it.
+
+`score --answers` reports a reviewer's agreement and confusion matrix. Results for E1-E4 and ABL are under "M4 failure modes"
+below.
 
 **Statistics.** Analysis and verdicts use the protocol's `statistics` block (bootstrap resamples and seed, Wilson confidence, n >= 50),
 which is inside the bundle hash, not `configs/eval_gates.yaml`; a test checks that the two files agree.
@@ -163,7 +203,7 @@ which is inside the bundle hash, not `configs/eval_gates.yaml`; a test checks th
 | `scripts/eval/run_sweep.sh E1 smoke [--gpus 8,2] [--limit N] [--shard i/n] [--required-only] [--set key=val]` | background sweep (logs `logs/eval_sweep_E1_smoke.log`, worker logs `logs/eval_E1_smoke_L<launch>_jNNN.log`, progress `runs/E1_smoke/status.json`) |
 | `-m agentic_humanoids.eval.sweep run E1 --profile tiny --backend stub --launcher inline` | CPU-only synthetic sweep (CI); `--launcher local` = subprocess per job without run_job.sh |
 | `-m agentic_humanoids.eval.analysis runs/E1_smoke` | analysis + pre-registered verdict (headline DR on, DR off reported too) |
-| `scripts/eval/make_figures.sh runs/E1_smoke [--dr all]` | the six 099 figures + results tables, from the analysis tables only |
+| `scripts/eval/make_figures.sh runs/E1_smoke [--dr all]` | the six 099 figures + results tables, from the analysis tables only; one set per DR condition (`*_dron`, `*_droff`), E4 heatmaps one per factor level |
 | `scripts/eval/run_regression.sh [--quick] [--mutate no_height_fix]` | issue-100 suite -> `runs/regression/<UTC stamp>/report.{json,md}`; with `--mutate` the sim check runs on the no-ground-fix re-run and the suite must FAIL |
 | `-m agentic_humanoids.eval.regression --launch-sim 8` | starts `scripts/eval/regression_sim.py` (14 DC clips re-tracked in Isaac, with and without the 0.035 m fix) through run_job.sh; outputs `runs/regression/sim/{baseline,no_height_fix}.json` |
 | `scripts/eval/build_protocol_cells.py [--check]` | regenerate / check grid v1 (037 `is_reachable`) and grid v2 (API-2's workspace query, amendment 2) |
@@ -189,18 +229,168 @@ resets the sim per run with the run's sim seed and places the button at the TRUE
 **Pairing rule:** arms are compared on identical `(cell or sample, generation_seed)` within one DR condition (and factor level); the noise draw of
 E4 is `default_rng([spec.seed, generation_seed, crc32(cell)])`, identical in every arm. **Figures** (`figures/`): fixed colour + marker per arm
 id (validated 8-slot palette), unreachable cells hatched, n and CI type in every footer, PNG/PDF byte-reproducible; each figure reads
-`_analysis/runs.csv` / `dr_<dr>/summary.csv` only (tracking example: a run's telemetry). **Regression** (issue 100): to refresh a fixture value,
+`_analysis/runs.csv` / `dr_<dr>/summary.csv` only (tracking example: a run's telemetry). Outputs:
+* Every output of one DR condition ends in `_dr<dr>`: `success_heatmap_dron.png`, `results_table_dron.{md,tex}`,
+  `tracking_example_dron.png` (arm B's first run at that DR; E4 picks `B__..__dron__axiso__sig0`), and so on. `--dr all` therefore
+  keeps both conditions, and a single-DR run (`--dr on`, e.g. `E2_m4hr`, `E4_m4hr`: profile `m4hr` is DR on only) writes only its
+  own files.
+* The success heatmap is never pooled over factor levels. It is drawn once per level of the factors the analysis groups by (the
+  factor columns of `dr_<dr>/summary.csv`), named with the run-id tokens of the level: E4 gives `success_heatmap_dr<dr>_ax<axis>_sig<s>`
+  (`m4hr`: `_axiso_sig0`, `_sig1`, `_sig2`, `_sig4`, `_sig8`; n = 100 runs each). `_axiso_sig0` is the analysis's baseline level
+  (`E4.yaml` `monotonic.baseline_level`, used by `boundary_037.csv`) and is shared by both noise series. Every level's figure has
+  the same arm columns. Experiments without grouping factors (E1, E3, ABL; E2 pools `candidate_index` like its summary) get one
+  `success_heatmap_dr<dr>`. Only factors registered in `expand.FACTOR_ABBREV` (their run-id token) are recognised, so a new group
+  factor must be added there, or the heatmap pools its levels; a unit test checks the `analysis.group_factors` of every
+  experiment in the protocol.
+* Heatmap titles are wrapped to the figure width (constrained layout keeps title, panels, colour bar and footer apart), so the
+  one-arm (E2) and two-arm (E3, E4, ABL) figures are not clipped.
+
+**Regression** (issue 100): to refresh a fixture value,
 re-measure it and edit `configs/eval_regression.yaml` (expected value + source); skipped checks are reported as skipped, never as passes.
 `offline_baseline_14` is a METRIC-CODE regression only (it re-reads the recording that defined its expected value); adapter/tracking
 regressions are caught by `sim_baseline_14` (the 14 clips re-tracked in Isaac; measured 21.226 mm, 0 falls vs 21.23 expected) and the
 `no_height_fix` mutation makes the suite fail (measured: 14/14 falls).
 
-## Files
+## M4 headline runs (E1-E4, ABL)
+
+One launch from code snapshot `m4_908ee7322708` (protocol bundle `8486c72e342eddea`, protocol status draft), 0 crashes and 0
+missing runs in every experiment. Success = API-2's live contact detector (headline); the offline geometric press check is
+reported next to it in every `report.md` and gives the same verdicts in E1-E4.
+
+| Exp (issue, hypothesis) | Arms | Profile, runs | Pre-registered verdict (DR on) | Headline numbers (DR on) |
+|---|---|---|---|---|
+| E1 (146, H1) | A, Ab, B, BS | `m4r5`: 14 right-hand cells x 5 seeds x DR on/off, 560 | supported | success A 0/70, Ab 29/70, B 35/70, BS 60/70; world EE error at contact, paired B - A: median -542 mm [-557, -524] |
+| E3 (147, H3) | B (from E1), G | `m4r5`, 280 | success non-inferiority supported; naturalness not supported | B 35/70 vs G 28/70, diff +0.10 [-0.057, 0.257] |
+| E2 (151, H2) | H (all 8 candidates of a unit) | `m4hr`: 10 right-hand cells x 5 seeds, DR on, 400 | not supported | at K = 8: random feasible pick 0.423 vs pre-IK contact-error ranking (`score_s2`) 0.400, diff -0.023 [-0.099, 0.051] |
+| E4 (096, H4) | A, B | `m4hr`, isotropic sigma 0/1/2/4/8 cm, motion bank, 500 | inconclusive (A is 0/50 at every sigma, so its trend is undefined) | B 0.58 / 0.42 / 0.28 / 0.20 / 0.08, Spearman rho -0.37, permutation p 1e-4; B >= A at every sigma |
+| ABL (118) | B (from E1), D | `m4r5` on the 10 smoke cells, 200 | descriptive | B 23/50 vs D 21/50, paired diff -0.04 [-0.14, 0.06]; D: 9/50 PERCEPTION_FAILED with DR on, 1/50 with DR off |
+
+**Reading E1 / E4.** The walk-up arm A presses from about 0.6 m short of its standoff (above), while B, BS, D and G stand in
+place at the standoff (`press_button_stand`). B - A therefore mixes stance with the loop; B - Ab isolates re-grounding (E1, DR on:
++8.6 points) and BS - B the arm servo (+35.7 points); standing instead of walking, open loop (Ab - A), is +41.4 points. The
+post hoc E1W (below) closes the loop after the walk-up.
+
+**E1W (post hoc, descriptive; 146).** Bw (C3) and BSw (C3+S2) send arm A's walk-up request closed loop on E1's 70 DR-on units
+and A's stored candidate sets; A, B and BS are E1's runs, copied (350 runs, 0 errors, snapshot `m4_83fb07d6c2de` = E1's plus
+eval-only files).
+
+| arm | success (Wilson 95 %) | walk stop from standoff, median | refused before the reach | success of executed reaches |
+|---|---|---|---|---|
+| A (open-loop walk-up) | 0/70 [0, 0.052] | 0.597 m | 0 | 0/70 |
+| Bw (walk-up, C3) | 26/70 [0.268, 0.489] | 0.076 m | 20 | 26/50 |
+| BSw (walk-up, C3+S2) | 48/70 [0.570, 0.782] | 0.072 m | 15 | 48/55 |
+| B / BS (stand, from E1) | 35/70 / 60/70 | - | 9 / 9 | 35/61 / 60/61 |
+
+* Closing the loop partly recovers the walk-up: re-planned walks (2-4 per executed run) stop a median 7 cm from the standoff, and paired
+  success vs A is +0.371 [0.257, 0.486] (Bw) and +0.686 [0.571, 0.800] (BSw).
+* Walking up first still costs 13-17 points vs pressing in place: Bw - B -0.129 [-0.243, -0.014], BSw - BS -0.171
+  [-0.314, -0.029]. Most of it is plans refused after the walk (18 Bw and 12 BSw units executed standing but were refused
+  after walking), led by `TARGET_CORRECTION_TOO_LARGE`: the needed IK correction lands just over the orchestrator's
+  0.25 m cap (`ik_max_correction_m`; 0.25-0.35 m in these runs).
+* The walk-up takes 29.6 s of simulated time to the press (median) vs 7.5 s standing.
+
+Outputs: `runs/E1W_m4hr/_analysis/`, `runs/E1W_m4hr/_figures/`, and new-run-only v2 failure labels and timing in
+`runs/failure_analysis_E1W/`, `runs/timing_analysis_E1W/`.
+
+```bash
+scripts/eval/run_m4_benchmarks.sh --variant right --seeds 5 --gpus <ids> [CAND E1 E3 E2 E4 ABL]   # GPU, idle GPUs only, from a code snapshot
+.envs/sonic/bin/python -m agentic_humanoids.eval.analysis runs/E1_m4r5 [--out <dir>]                # CPU; -> runs/E1_m4r5/_analysis/
+scripts/eval/make_figures.sh runs/E1_m4r5 --dr on                                                  # CPU; -> runs/E1_m4r5/_figures/*_dron.*
+```
+Outputs per experiment: `_analysis/{report.md, verdict.json, analysis.json, runs.csv, failure_modes.csv, success_definitions.csv}`
+(+ `selection.csv` for E2, `monotonicity.csv` for E4), figures and `results_table_dr<dr>.{md,tex}` in `_figures/` (E4: one heatmap
+per sigma level).
+
+### M4 failure modes
+
+`scripts/eval/failure_report.py build` over E1-E4 and ABL: 1,700 distinct runs (E3's and ABL's arm B are copies of E1's B
+and are counted once), 1,098 failures. A failure excludes successes and the 19 out-of-workspace refusals. Re-labelling with
+v1 reproduces all 1,940 stored labels.
+
+* **Named share.** Pooled: v1 95.6 %, v2 100 %. Per experiment, v1 ranges from 83.5 % (ABL) to 100 % (E4).
+  * v1's 48 `other` runs: 10 `PERCEPTION_FAILED` (ABL, arm D) and 38 `out_of_reach`.
+  * The 38 `out_of_reach` runs come from three stored API-1 candidate sets, all with generation seed 1. Every arm that
+    replays one of these sets fails in the same way: 18 runs in E1, 16 in E2 and 4 in ABL's arm D.
+  * API-1's reachable-set gate placed these requests 0.1-8.6 mm outside the right arm's workspace. API-2's own 037 check,
+    which queries a different point (example: (0.373, -0.165, 1.0) vs API-1's (0.400, -0.161, 1.0)), had passed with a
+    1.1-4.7 cm margin. Near the workspace boundary the two gates disagree (Known limits).
+* **Categories (v2, pooled):**
+
+  | Category | Share of failures |
+  |---|---|
+  | tracking | 46.4 % |
+  | drift | 33.8 % |
+  | generation | 10.8 % |
+  | ik | 7.9 % |
+  | perception | 0.9 % |
+  | contact | 0.1 % |
+
+* **Threshold sensitivity.** Scaling one threshold by 0.75 or 1.25 changes at most 9 labels (0.8 %). The change comes from
+  `contact_mm` at 37.5 mm, which moves 8 tracking runs and 1 generation run to contact. The other thresholds only change
+  the `_small` suffix of rule ids.
+* **119's original executed-miss rule.** It agrees with the dominant-term rule on 559 of 883 executed misses (63.3 %).
+  * 267 runs that the dominant-term rule calls drift, 119's rule calls tracking. All of them are arm A, the open-loop
+    walk-up (117 in E1, 150 in E4).
+  * In those runs the pelvis is off by a median 588 mm (10th-90th percentile 382-687 mm), and the pelvis-frame hand error
+    is a median 85 mm, above 119's 50 mm bar.
+  * This is why v1 replaced 119's rule.
+* **Success vs MPJPE-L.**
+  * Pooled over arms, failures track the body less closely: point-biserial r = -0.36 [-0.40, -0.33]; mean 14.8 mm vs
+    12.7 mm.
+  * Within one arm and DR setting, r is near 0 for most arms, and the intervals include 0. The pooled value mostly
+    reflects which arm ran.
+  * The exceptions are IK-only G (r = -0.40 with DR off, -0.46 with DR on), B with DR off (-0.34) and E4's B (-0.19).
+* **Open.**
+  * Blind review: a person who has not seen the labels needs to label the 24 sampled failures in
+    `runs/failure_analysis/review/`.
+  * Case-study renders: these need a free GPU for MuJoCo EGL.
+
+### M4 execution time
+
+`scripts/eval/timing_report.py build` (`timing_report.py`) covers the same 1,700 distinct runs and writes
+`runs/timing_analysis/`.
+
+* **Robot time.** Simulated seconds from the start of the run (50 Hz recorder).
+  * Standing arms press after a median of 7.3-8.0 s (successful runs; 10th-90th percentile about 6.1-10.0 s). The IK-only
+    arm G presses after 8.4 s.
+  * The open-loop walk-up arm A reaches its "at contact" row after 15.9 s and never presses.
+  * Across target cells, the per-cell median time to press stays within 6.1-12.3 s.
+* **Wall time per run.** These are packed (two jobs per GPU, about 1.4x a single-tenant run).
+  * Median 88-97 s for the standing arms, 68-70 s for G, 141-144 s for A, and 116-119 s for D.
+  * D takes about 28 s more than B per run. API-2 records no separate perception time, so this extra cost is measured but
+    not attributed to a stage.
+* **Generation.** The sweeps replayed stored candidate sets, so per-run generation time is a cache read.
+  * API-1's live single-tenant latency on E2's schedule (ddim100/scaled) is a median 47.5 / 79.2 / 82.8 s at
+    K = 1 / 4 / 8 (`runs/gen_latency/e2_scaled_k*/`).
+* **Not in the hashed protocol.** Adding execution time to the protocol's `metrics.report` lists is a protocol amendment,
+  left to the protocol freeze.
+
+### Results write-up (`results_doc.py`)
+
+The "Pre-registered benchmark" section of `docs/results.md` is generated: its template
+`docs/results_data/benchmark.md.in` holds no typed numbers, only placeholders resolved against a tracked snapshot of the
+analysis outputs (`docs/results_data/`, listed in `MANIFEST.json` with a sha16 and source path per file). `runs/` is not
+tracked, so the snapshot is what makes the doc reproducible from the repository. Config: `configs/eval/results_doc.yaml`.
+
+* **Placeholders.** `{{summary:<file>#<key>|<fmt>}}`: JSON keys are dotted paths (`E1/verdict.json#median_ci.0|.1f`);
+  CSV files take a row selector that must match exactly one row (`E1/dr_on/summary.csv[arm=B]#successes|d`), and
+  `<column>.<i>` indexes a `lo;hi` cell. `{{lit:<text>}}` marks a deliberate literal (counted by the check).
+* **Check** (`scripts/dev/trace_numbers.py`, exit 1 on any problem): every placeholder resolves, no table body cell holds
+  a hand-typed number, the doc matches a fresh render, and every snapshot file matches its manifest hash.
+* Current state: 327 placeholders, 0 literals, 0 hand-typed table numbers; 57 snapshot files (about 260 KB with the template). The verdicts are
+  rendered from `verdict.json`, so they follow the protocol status (draft until the freeze).
+
+```bash
+.envs/sonic/bin/python scripts/eval/results_doc.py snapshot   # after re-running analyses / failure_report / timing_report
+.envs/sonic/bin/python scripts/eval/results_doc.py render     # template -> docs/results.md section
+.envs/sonic/bin/python scripts/dev/trace_numbers.py           # -> "... 0 unresolved, 0 hand-typed table numbers, up to date; ... -> OK"
+```
+
 | File | Purpose |
 |---|---|
 | `telemetry.py` | `Telemetry` dataclass; loaders for the sim layout (`runs/sim/*/telemetry.npz`), the foundation layout (`schemas.telemetry`), API-2's recorder (`<run>/orchestrator/telemetry.npz`, bodies by numpy FK, reference at the measured pelvis) and the compat SONIC recording (`traj.npz`, split per motion, joints re-ordered to MuJoCo order) |
 | `metrics.py` | 088 `tracking_metrics`, 089 `ee_metrics`, 090 `stability_metrics`, 091 `jitter_metrics`, T1 `reference_quality`, press `contact_stability_metrics`, `evaluate_run`, `flatten_metrics`, `telemetry_row`, `to_execution_metrics` |
-| `api2_telemetry.py` | amendment 3: `run_telemetry_metrics(run_dir)` (`tel_*` + `jitter_rms_jerk` of one API-2 run), `enrich_rows` (analysis, offline) |
+| `api2_telemetry.py` | amendment 3: `run_telemetry_metrics(run_dir)` (`tel_*` + the unprefixed `UNPREFIXED` columns `jitter_rms_jerk` and `ref_max_joint_speed_rad_s` of one API-2 run), `enrich_rows` (analysis, offline; also fills a missing unprefixed column from its `tel_` twin) |
 | `motion_provenance.py` | amendment 3: `effective_motion(arm, experiment)` (generated / bank / ik + API-2's word), `provenance_mismatch` |
 | `reconcile.py` | amendment 3: plan vs results (`reconcile`, `placeholder_rows`, `reconciliation_table`, `missing_fraction`) |
 | `latency.py` | 092 `latency_rows`, `latency_summary` (reads recorded `timings`; times nothing) |
@@ -211,12 +401,12 @@ regressions are caught by `sim_baseline_14` (the 14 clips re-tracked in Isaac; m
 | `config.py` | pydantic view of `configs/eval_gates.yaml` (`load_eval_config`) |
 | `protocol.py` | 084/117: `Protocol`, `CellsFile`, `ExperimentCfg`, `load_protocol`, `load_cells(protocol, profile)`, `cells_file_for`, `load_experiment_cfg`, `bundle_hash`, `amendment_files_hash` |
 | `grid.py` | amendment 2: `classify_cell`, `api2_queries` (API-2's `workspace_verdict`, stand + walk-up), `STANCE_MARGIN_M`, `spread` |
-| `candidate_cache.py` | amendments 2-3: `nominal_request(..., skill)`, `entry_dir`, `entry_status`, `units_for`, `CachedApi1Client` (stored API-1 sets per (cell, seed, skill), shared by all generated-motion arms) |
+| `candidate_cache.py` | amendments 2-3: `nominal_request(..., skill)`, `nominal_request_for(cell_id, generation_seed, *, k=8, skill='press_button_stand', fixed_settings=None, orch_cfg=None, mode='live')`, `entry_dir`, `entry_status` (states incl. `stale`; returns `config_hash`), `units_for`, `CachedApi1Client` (stored API-1 sets per (cell, seed, skill), shared by all generated-motion arms) |
 | `m4_plan.py` | M4 launch stages (CAND first), run counts, API-1 requests and wall-time estimate (`stages`, `sweep_pairs`, `candidate_units`, `estimate`, `makespan`, `profiles_for`; CLI) |
 | `arms.py` | 097: `ArmConfig`, `load_arms`, `blocked_reason` (feature probes, no imports) |
 | `expand.py` | 094 step 1: `RunSpec`, `Plan`, `expand`, `shard`, `make_run_id` |
 | `sweep_config.py` | `SweepConfig` (`configs/experiments/sweep.yaml`), `runs_root` |
-| `rundir.py` | run-dir lifecycle: `start_run`, `finish_run`, `completed_ok`, `reset_partial`, `rebuild_index`, `status_counts`; restart safety: `claim_run`, `release_claim`, `live_claims`, `register_worker`, `live_workers` |
+| `rundir.py` | run-dir lifecycle: `start_run` (manifest provenance: `git_sha`, `git_dirty`, `code_snapshot`, `submodule_shas`, `versions`), `finish_run`, `completed_ok`, `reset_partial`, `rebuild_index`, `status_counts`; restart safety: `claim_run`, `release_claim`, `live_claims`, `register_worker`, `live_workers` |
 | `worker.py` | one job in one process: resume, claim, timeout (`RunTimeout`, a `TimeoutError`), re-run-on-excludable, classification (`execute_one`, `run_job`, `process_seed`) |
 | `launcher.py` | GPU fan-out: `fan_out` (slots `(gpu, k)`, `jobs_per_gpu`), `RunJobLauncher` (run_job.sh, env incl. `AH_GPU_SHARE`), `LocalLauncher`; `LaunchResult.pid`, `JobOutcome.slot` |
 | `sweep.py` | CLI `plan / run / worker / status`, `run_sweep`, `build_jobs`, `next_launch`, orphan wait/refuse |
@@ -226,17 +416,55 @@ regressions are caught by `sim_baseline_14` (the 14 clips re-tracked in Isaac; m
 | `selection_replay.py` | 151: best-of-K replay (`select`, `replay`, `selection_summary`, `paired_selector_diff`, `spearman`, `score_correlations`) |
 | `verdicts.py` | 117 decision rules H1-H4 (`verdict_h1..h4`, `apply_verdict`, `permutation_p_spearman`) |
 | `analysis.py` | 098 on a sweep dir: DR split (headline first), all pairs, exclusions, out-of-workspace, plan vs results, motion provenance, verdict (+ amendment-3 refusals), `report.md`; CLI |
-| `figures/` | 099: `style.py` (palette, deterministic save), `plots.py` (6 figures + `results_table.{md,tex}`; the tracking example reads API-2's `<run>/orchestrator/telemetry.npz`, the heatmap the profile's grid), CLI `python -m agentic_humanoids.eval.figures` |
+| `figures/` | 099: `style.py` (palette, deterministic save, `wrap_title`, `footer`), `plots.py` (6 figures + `results_table_dr<dr>.{md,tex}`, every output per DR condition; the tracking example reads API-2's `<run>/orchestrator/telemetry.npz`, the heatmap the profile's grid, one map per factor level), CLI `python -m agentic_humanoids.eval.figures` |
 | `regression.py` | 100: checks + `report.{json,md}`; CLI `python -m agentic_humanoids.eval.regression [--quick] [--mutate no_height_fix] [--launch-sim GPU]` |
-| `failure_modes.py` | 119-style first-pass failure labels (`classify`, `label_rows`, `failure_table`); rules in `configs/experiments/failure_modes.yaml` |
+| `failure_modes.py` | 119-style failure labels (`classify`, `label_rows`, `failure_table`); rules in `configs/experiments/failure_modes.yaml` (v2) and `failure_modes_v1.yaml` (frozen v1) |
+| `failure_report.py` | pooled failure report: `read_runs_csv`, `named_share`, `threshold_sensitivity`, `spec_rule_agreement`, `review_sample`, `score_review`, `success_metric_correlation`; CLI `scripts/eval/failure_report.py` |
+| `figures/review.py` | `review_panel`: the four-plot blind-review panel of one run's telemetry |
+| `timing_report.py` | execution time: `run_times` (robot time to contact / press, recording length, API-2 wall timings), `quantiles`, `time_table`, `latency_table` (API-1 latency study); CLI `scripts/eval/timing_report.py` |
+| `results_doc.py` | results write-up: `snapshot` (analysis outputs -> `docs/results_data/` + manifest), `render` / `resolve` / `parse_placeholder` (placeholders), `bare_table_numbers`, `splice` / `section_text` (generated doc sections), `check`; CLI `scripts/eval/results_doc.py`, check `scripts/dev/trace_numbers.py` |
 | `../../../scripts/eval/run_m4_benchmarks.sh` | the M4 benchmark driver: E1 -> E3 -> E2C -> E2 -> E4 -> ABL (sweep + analysis + figures), packed, background, `logs/eval_m4_driver.log` |
 | `../../../scripts/eval/regression_sim.py` | sim part of 100 (Isaac, run through run_job.sh): 14 DC clips with / without the 0.035 m ground fix |
 
 ## Definitions (SONIC code lines read in this repo)
 * `mpjpe_g`: per-body world distance, mean over the 14 bodies (`smpl_eval.py:71`). `mpjpe_l`: after subtracting the pelvis (body 0) from both sets, translation only (`:77-81`).
   `mpjpe_pa`: Procrustes with scale (`:98-118`, bit-identical to `smpl_sim.p_mpjpe` on identical arrays).
+* An API-2 analysis row has two MPJPE-L columns:
+  * `mpjpe_l_mm` is API-2's own value (`ExecutionResult.metrics`, from `tracking.telemetry.mpjpe_l` on the tracker's record),
+    the 088 metric. It follows SONIC's definition above: robot bodies vs the reference bodies at the reference's own root
+    (`motion_command.body_pos_w`, the array SONIC's eval reads), with the pelvis translation removed. Its rows are the motion
+    rows of every reference segment of the run (holds, walks and the reach); each segment's lead-in blend and end-hold pad,
+    and terminated rows, are left out.
+  * `tel_mpjpe_l_mm` comes from API-2's recorder, which stores no reference root and no reference cursor. The reference is
+    posed at the robot's measured pelvis pose, and every row before the first termination counts. It is the pelvis-frame
+    joint-position error.
+  * Reports: API-2's `mpjpe_l_mm` is in the `report` lists of `E1.yaml`, `E3.yaml` and the post hoc `E1W.yaml`, and so in
+    the paired tables of their `report.md`. No report uses `tel_mpjpe_l_mm`; it is only in `runs.csv`. E6 and R153
+    (`track_motion` backend) report that backend's own `mpjpe_l_mm`: this module's 088 metric on the tracker's telemetry,
+    which records the reference root.
+  * E1 (all 510 runs with telemetry; a CPU rebuild of the tracker's reference reproduces API-2's value to <= 0.01 mm, its
+    rounding, and the `tel_` value exactly): API-2's value is higher in every run, by a median 3.22 mm (range 0.57 to 10.94).
+    Each cause measured on its own (medians):
+    * The pelvis orientation error, which the `tel_` column leaves out: +2.86 mm (same rows). The reference pelvis stays
+      nearly upright (median tilt 0.03 deg) while the robot's tilts (median 1.22 deg), with a median 0.68 deg of yaw
+      mismatch. The error is mostly in the legs (72 % of it in the median run) and largest at the ankles (+8.5 / +9.2 mm,
+      left / right).
+    * The lead-in and end-hold rows, which the `tel_` column includes (median 121 of 900 rows): +0.27 mm (same reference).
+    * Nothing else: both columns use the same 14 bodies, units (mm) and row timing. The `tel_` bodies come from FK and
+      API-2's from Isaac: FK reproduces the Isaac wrist positions the recorder stores to 0.036 mm (max over every row of the
+      510 runs), and the FK-based rebuild above matches API-2's value to its 2-dp rounding.
+  * The same two causes apply to `tel_mpjpe_l_<subset>`, `_median` and `_max`. `tel_mpjpe_pa*` is rotation invariant, so it
+    differs only by the rows. `tel_vel_dist*` and `tel_accel_dist*` differ in another way (see `vel_dist` below).
 * Subsets `vr_3points`, `legs`, `other_upper_bodies`, `foot` are computed inside the subset, so the subset's first body is its root (`vr_3points` is torso-relative): `im_eval_callback.py:553-640`.
 * `vel_dist` / `accel_dist`: mean-over-bodies norm of the 1st / 2nd difference of (robot - reference), mm per frame / frame^2; the per-run value is the sum divided by the frame count N (SONIC's convention, copied).
+  They use world positions with no root subtraction (`smpl_eval.py:74-75`, before the root subtraction at `:77-78`).
+  * In the `tel_` columns the reference moves with the robot's measured pelvis. They leave out the robot-vs-reference pelvis
+    velocity and acceleration error (translation and rotation) and pick up the robot's own pelvis motion on the bodies that
+    do not move with it (the knees and feet of a standing robot), so they can be lower or higher than SONIC's values.
+  * E1 medians (510 runs, same rows, differences across a tracker segment start left out), `tel_` vs the reference at its own
+    root: `vel_dist` 0.58 vs 0.62 mm/frame (arm A, which walks up open loop: 0.64 vs 1.49), `accel_dist` 0.34 vs 0.28
+    mm/frame^2. Per body, `tel_` is lower at the pelvis, hips and torso and higher at the knees and ankles. The stored `tel_`
+    columns also keep the differences across segment starts (medians 0.61 and 0.41).
 * Per-run value = mean over frames; averaging over runs is the caller's choice (macro per clip or micro weighted by `n_frames`; SONIC's `eval/success/*` is micro).
 * End effector (089), with `p` the hand marker (wrist link, optionally plus a rigid offset in the wrist frame), `tgt` the target (default: the reference hand at contact):
   `e_world = p_rob - tgt`, `drift = pelvis_rob - pelvis_ref`, `local = (p_rob - pelvis_rob) - (p_ref - pelvis_ref)`, `gen = p_ref - tgt`, and `e_world = drift + local + gen` exactly.
@@ -290,25 +518,33 @@ analyze("/tmp/e3")["verdict"]["hypothesis"]   # 'H3'  (numbers are SYNTHETIC wit
 ## Run
 ```bash
 .envs/sonic/bin/python -m pytest tests/unit/test_eval_*.py tests/contract/test_eval_regression.py --doctest-modules src/agentic_humanoids/eval -q   # also in .envs/trajgen (figures need matplotlib: sonic only)
-.envs/sonic/bin/python scripts/eval/m4_metrics.py       # regression note: internal/results/phase4_M4_metrics.md, numbers in runs/eval/m4/results.json
+.envs/sonic/bin/python -m pytest tests/unit/test_code_snapshot.py -q   # snapshot_code.sh on a scratch repo + provenance readers
+.envs/sonic/bin/python scripts/eval/m4_metrics.py       # numbers in runs/eval/m4/results.json (+ a regression note)
 ```
 
 ## Known limits
-* GPU packing (2 sweep jobs per GPU) is unit-tested and smoke-tested with stub jobs only; its effect on run time and on outcomes
-  (co-tenancy) is not measured yet, so the packed wall-time estimate is a lower bound.
+* GPU packing (2 sweep jobs per GPU) makes each run 1.41x slower (measured on `sim_baseline_14`, outcomes identical per clip),
+  so per-run wall times from a packed sweep are not single-tenant latencies; report latency from unpacked runs.
 * Generated motion exists for right-hand stand targets only (API-2's `Api1Source`); the `all` grid variant is refused at preflight
-  until API-2 serves left-hand API-1 clips (request in `internal/Docs/memory/orchestrator.md`). E4 runs on the motion bank (override).
+  until API-2 serves left-hand API-1 clips (an open request to the orchestrator). E4 runs on the motion bank (override).
 * API-2 telemetry has no reference root: `tel_*` tracking / hand columns are pelvis-frame (local) only; world-frame EE error and
-  drift come from API-2's own metrics and the true-target recompute.
-* E2: API-2 maps `candidate_index` i to the i-th candidate FILE API-1 stored; when API-1 drops a candidate (no npz), later
-  indices shift (request filed with the orchestrator). `entry_status` reports sets with fewer than K files.
-* The headline M4 benchmarks have not been run yet (pilot runs only on GPU, `internal/results/phase4_M4_pilot.md`); before that the
-  runner was dry-run with the stub backend and with the orchestrator's kinematic fake runtime only
-  (`internal/results/phase4_M4_dryrun.md`). E2/E3/E6/R153 and the L/M/D/E/F/G/H/J arms are refused until their executors expose the switches
-  (see eval memory "Requests"). SONIC's startup DR is drawn once per worker process (a distinct, recorded `process_seed` per process;
-  about 12 runs share one draw), not per run.
+  drift come from API-2's own metrics and the true-target recompute, and SONIC's `mpjpe_l` comes from API-2's `mpjpe_l_mm`
+  (Definitions). If the recorder (orchestrator `save_telemetry`) also stored the tracker's reference root, cursor and segment
+  table (proposed), the `tel_` tracking columns could use SONIC's definition.
+* E2: API-2 maps `candidate_index` i to the stored clip whose `provenance.api1_candidate.index` is i
+  (`regrounding.candidate_match: api1_index`). API-1 stores no file for a candidate it drops, so that run ends
+  `NO_FEASIBLE_CANDIDATE` (`candidate_missing`), a task failure under the exclusion rule, not a missing run.
+  `entry_status` reports sets with fewer than K files.
+* Arms E, F and M (agent-selected and VLM-xyz target sources) are refused by the sweep backend until their executors expose the
+  switches; I, J, K and L were not scheduled in the M4 launch. With DR on, every startup DR term is re-drawn at each reset from the
+  run's sim seed (`dr_per_reset`), so no run uses the per-process startup draw (`process_seed`).
 * The true-target EE recompute needs `runtime.sim.recorder` and API-2's `contact_step`; API-2 picks that step as the closest tip-to-REQUEST-target
   step in a window, so under noise "at contact" is API-2's definition.
 * `aggregate.py` expects `manifest.json / result.json / metrics.json` per run dir (field lookup rules in its docstring); no parquet output (no pyarrow in the trajgen env).
 * Press normal from the compat data is a proxy (reference hand motion), not the real button normal; T1 lateral/penetration gates need a real `target_world` and button geometry and are `NOT_EVALUATED` otherwise.
 * Foot-sole-at-z=0 (T1) is not implemented (needs the ankle-to-sole offset); contact metrics 093 (forces, unintended contacts) are not implemented here: `unintended_contacts` must be supplied by the sim detector.
+* Two reachability gates disagree near the workspace boundary: API-2's 037 check (`orchestrator.regrounding.workspace_verdict`)
+  and API-1's reachable-set gate (`motiongen.api.check_reachability`) query different points. In M4 three stored candidate
+  sets (generation seed 1) passed API-2's check with a 1.1-4.7 cm margin and were refused by API-1 (0.1-8.6 mm outside),
+  costing 38 runs (labelled `ik`, M4 failure modes). Aligning the two gates is an open request to the orchestrator and
+  motiongen modules.

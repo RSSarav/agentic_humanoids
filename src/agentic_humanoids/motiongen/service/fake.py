@@ -155,7 +155,8 @@ class FakeEngine:
             "timings": {"sample_s": t1 - t0, "retarget_s": t2 - t1, "refine_s": t3 - t2, "total_s": t3 - t0,
                         "sampler_load_s": 0.0},
             "meta": {"hint": {"hml3d": [0.0, 0.0, 0.0], "robot_base": target.tolist(), "in_box": True,
-                              "box_distance_m": 0.0, "t_contact": self.num_frames // 2, "extrapolation": False},
+                              "box_distance_m": 0.0, "t_contact": self.num_frames // 2, "extrapolation": False,
+                              "clipped": False},
                      "n_accepted": sum(c["accepted"] for c in cands), "num_candidates": int(num_candidates),
                      "variant": variant, "sampling": {"seed": int(seed), "num_candidates": int(num_candidates), **p}},
         }  # fmt: skip

@@ -29,11 +29,17 @@ CASES = [
 ]
 
 
+#: examples that run MuJoCo forward kinematics (sim.kinematics.G1Kinematics; the sonic env has mujoco, trajgen does not)
+NEEDS_MUJOCO = {"kick_placement_from_motion", "sit_placement_from_motion"}
+
+
 @pytest.mark.parametrize("module,func,needs", CASES, ids=[c[1] for c in CASES])
 def test_data_doctest_runs(module, func, needs):
     missing = [p for p in needs if not (repo_root() / p).exists()]
     if missing:
         pytest.skip(f"data missing: {missing}")
+    if func in NEEDS_MUJOCO:
+        pytest.importorskip("mujoco")
     mod = importlib.import_module(module)
     found = [t for t in doctest.DocTestFinder().find(mod, module=mod) if t.name == f"{module}.{func}"]
     assert len(found) == 1, func

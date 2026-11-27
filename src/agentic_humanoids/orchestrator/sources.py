@@ -46,6 +46,7 @@ class Api1Source:
         client: a ``MotionGenClient`` (or anything with ``generate_motion(dict) -> MotionResult``).
         skill_id: generation skill (default ``press_button_stand``).
         timeout_s: client deadline per request. press_dir_pelvis: assumed press direction for the palm offset.
+        left_mirror: serve left-hand targets by mirroring (default; ``False`` = right hand only, the previous behaviour).
 
     Example:
         >>> class Fake:
@@ -60,23 +61,34 @@ class Api1Source:
 
     def __init__(self, client: Any, skill_id: str = "press_button_stand", timeout_s: float = 900.0, num_candidates: int = 4,
                  stand_pelvis_z: float = 0.778, palm_to_patch_m: float = 0.17, press_dir_pelvis: Sequence[float] = (1.0, 0.0, 0.0),
-                 mode: str | None = None) -> None:  # fmt: skip
+                 mode: str | None = None, left_mirror: bool = True) -> None:  # fmt: skip
         self.client, self.skill_id, self.timeout_s, self.k = client, skill_id, timeout_s, num_candidates
         self.z, self.off, self.d = stand_pelvis_z, palm_to_patch_m, np.asarray(press_dir_pelvis, dtype=np.float64)
         self.mode = mode
+        self.left_mirror = bool(left_mirror)
         self.last_error: ErrorInfo | None = None
         self.last_result: Any = None
 
-    def request_for(self, target_pelvis, seed: int | None, k: int | None = None, save_candidates: bool = False) -> dict[str, Any]:
+    def request_for(self, target_pelvis, seed: int | None, k: int | None = None, save_candidates: bool = False,
+                    side: str = "right") -> dict[str, Any]:  # fmt: skip
         """The API-1 request dict for a pelvis-frame contact-patch target (``options.mode`` when a mode is set).
+
+        ``side="left"`` (left-hand press): the request is for the MIRRORED target ``(x, -y, z)``, i.e. what API-2 sends to
+        the right-handed generator before mirroring the clip back (:meth:`candidates`); eval's stored sets for left-hand
+        cells use this request.
 
         Example:
             >>> Api1Source(None).request_for([0.48, -0.16, 0.18], 0)["target"]["position"]
             [0.31, -0.16, 0.958]
+            >>> Api1Source(None).request_for([0.48, 0.16, 0.18], 0, side="left")["target"]["position"]
+            [0.31, -0.16, 0.958]
             >>> Api1Source(None, mode="bank_only").request_for([0.48, -0.16, 0.18], 0, k=8, save_candidates=True)["options"]
             {'mode': 'bank_only', 'save_candidates': True}
         """
-        p = np.asarray(target_pelvis, dtype=np.float64) - self.off * self.d + np.array([0.0, 0.0, self.z])
+        t = np.asarray(target_pelvis, dtype=np.float64).copy()
+        if side == "left":
+            t[1] = -t[1]
+        p = t - self.off * self.d + np.array([0.0, 0.0, self.z])
         req: dict[str, Any] = {"skill_id": self.skill_id, "seed": seed, "num_candidates": int(k or self.k),
                                "target": {"position": [round(float(x), 4) for x in p], "frame": "robot_base",
                                           "frame_pose_world": {"pos": [0.0, 0.0, 0.0], "quat_wxyz": [1.0, 0.0, 0.0, 0.0]}}}  # fmt: skip
@@ -90,12 +102,23 @@ class Api1Source:
 
         Default: API-1's selected (best-of-K) clip ``[(motion, "api1:<job>")]``. ``all_candidates=True`` (E2): every
         candidate API-1 saved, in index order, labelled ``api1:<job>#<i>``, each with ``provenance["api1_candidate"]``.
-        Right arm only (the stand-in-place generator is right-handed).
+        The stand-in-place generator is right-handed: ``side="left"`` (with ``left_mirror``, the default) requests the
+        mirrored target and mirrors every right-hand clip back (``provenance["left_mirror"]``); a clip that is already
+        left-handed (API-1 mirrored it itself) is used as is. ``left_mirror=False``: ``[]`` for the left hand (previous).
 
         Example:
-            >>> Api1Source(None).candidates(np.zeros(3), "left", 1)
+            >>> Api1Source(None, left_mirror=False).candidates(np.zeros(3), "left", 1)
             []
         """
+        if side == "left":
+            if not self.left_mirror:
+                return []
+            from agentic_humanoids.orchestrator.left_hand import mirror_clip_to
+
+            tm = np.asarray(target_pelvis, dtype=np.float64).copy()
+            tm[1] = -tm[1]
+            out = self.candidates(tm, "right", k, seed=seed, all_candidates=all_candidates, **kw)
+            return [(mirror_clip_to(m, "left", target_pelvis_mirrored=tm), lab) for m, lab in out]
         if side != "right":
             return []
         res = self.client.generate_motion(self.request_for(target_pelvis, seed, k if all_candidates else None, all_candidates),

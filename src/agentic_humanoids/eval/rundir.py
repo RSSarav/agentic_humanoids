@@ -38,6 +38,7 @@ from agentic_humanoids.common.runs import (
     SUBDIRS,
     _versions,
     append_index,
+    code_snapshot_id,
     git_info,
     submodule_shas,
     write_manifest,
@@ -61,6 +62,7 @@ __all__ = [
     "live_workers",
     "proc_identity",
     "identity_alive",
+    "reused_from",
 ]
 
 
@@ -70,8 +72,17 @@ def _now() -> str:
 
 @lru_cache(maxsize=1)
 def _provenance() -> dict[str, Any]:
+    """Code provenance of this process (computed once): in a code snapshot (``scripts/eval/snapshot_code.sh``)
+    ``code_snapshot`` is its id (``$AH_CODE_SNAPSHOT``, else ``<repo_root()>/SNAPSHOT.json``) and ``git_sha`` / ``git_dirty``
+    are the parent repository's values recorded at snapshot time; in a normal checkout ``code_snapshot`` is ``None``."""
     gi = git_info()
-    return {"git_sha": gi["git_sha"], "git_dirty": gi["git_dirty"], "submodule_shas": submodule_shas(), "versions": _versions()}
+    return {
+        "git_sha": gi["git_sha"],
+        "git_dirty": gi["git_dirty"],
+        "code_snapshot": code_snapshot_id(),
+        "submodule_shas": submodule_shas(),
+        "versions": _versions(),
+    }
 
 
 def write_json_atomic(path: str | Path, obj: Any) -> Path:
@@ -165,6 +176,21 @@ def _index_record(man: dict, metrics: dict | None) -> dict[str, Any]:
     return {"run_id": man.get("run_id"), "status": man.get("status"), "excluded": man.get("excluded", False),
             "config_hash": man.get("config_hash"), "manifest": f"{man.get('run_id')}/manifest.json",
             "metrics": {k: (metrics or {}).get(k) for k in keys}}  # fmt: skip
+
+
+def reused_from(run_dir: str | Path) -> str | None:
+    """``<source exp dir name>/<run_id>`` when the sweep copied this run from another experiment (manifest ``reused_from``,
+    see ``sweep``), else ``None`` (also for a missing or unreadable manifest).
+
+    Example:
+        >>> import tempfile
+        >>> d = Path(tempfile.mkdtemp())
+        >>> _ = write_json_atomic(d / "manifest.json", {"reused_from": {"exp_dir": "runs/E1_m4r5", "run_id": "B__c__g0__dron"}})
+        >>> reused_from(d), reused_from(d / "missing")
+        ('E1_m4r5/B__c__g0__dron', None)
+    """
+    src = (read_json(Path(run_dir) / "manifest.json") or {}).get("reused_from")
+    return f"{Path(str(src['exp_dir'])).name}/{src['run_id']}" if isinstance(src, dict) and "exp_dir" in src else None
 
 
 def completed_ok(exp_dir: str | Path, run_id: str, config_hash: str) -> bool:

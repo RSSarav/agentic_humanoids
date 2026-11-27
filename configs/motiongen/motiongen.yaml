@@ -24,16 +24,17 @@ hint_frame:
   scale_z: 1.0
   offset_xyz: [0.0, 0.0, 0.0]  # robot-frame offset added before the axis permutation
   calibration_file: null       # 031.2 plugs in here
-  # Per-skill overrides (any key above). Constant offsets, robot_base axes, hint = target + offset_xyz:
-  #  * press_button (walk-up): R2 recommendation 1 (n=96 regenerated clips, offset-only fit as good as an affine in LOO):
-  #    hand = hint + (+0.08, +0.013, -0.207) in the clip start-pelvis frame, +0.035 sole fix -> hint = target + below.
+  # Per-skill overrides (any key above):
+  #  * press_button (walk-up): 031.2 calibration set, key press_button (affine inverse + clip of the hint to the measured
+  #    hint box; held-out A/B: selected pre-IK median 8.6 -> 4.4 cm, internal/results/phase1_M2A_calibration.md). Adopted at
+  #    the code freeze; it replaced the R2 constant offset [-0.08, -0.013, 0.172]. The config hash covers this file, not the
+  #    calibration file's bytes: clear the press_button cache entries after re-fitting the set.
   #  * press_button_stand: provisional calibration file (scripts/motiongen/calibrate_hint.py, run runs/motiongen/calib_stand_v1:
   #    8 hint points x K=8 with ddim100 + guidance_scale 0.5): hand = A hint + b with unit forward/lateral slope and height
   #    slope 0.37 (a constant offset is NOT adequate here: leave-one-out 19.4 cm vs 9.7 cm). 031.2 owns the real study;
   #    the arm IK post-pass (130) removes the residual.
   per_skill:
-    press_button:
-      offset_xyz: [-0.08, -0.013, 0.172]
+    press_button: {profile: file, calibration_file: configs/motiongen/hint_calibration.yaml, calibration_key: press_button}
     press_button_stand:
       profile: file
       calibration_file: configs/motiongen/calib_press_button_stand.yaml
@@ -101,8 +102,11 @@ generation:                   # 047.1 generate_motion(): the library API-1 wraps
   sampling_file: configs/motiongen/sampling.yaml   # 033.2 recommendation ('recommended:' block), merged first
   default_sampling: {}        # then these,
   skill_sampling:             # then per skill, then the request's options.sampling
-    press_button_stand: {guidance_scale: 0.5}   # upstream 20/196 = 0.10 (pelvis hinted every frame); 0.5 raises the hand
-                                                # ~5 cm at high hints (probe runs/motiongen/calib_probe_g*, see motiongen.md)
+    # guidance_scale: upstream 20/196 = 0.10 (pelvis hinted every frame); 0.5 raises the hand ~5 cm at high hints (probe
+    # runs/motiongen/calib_probe_g*, see motiongen.md). guide_steps: 033.2 short burst, stand only, adopted at the code
+    # freeze (1,090 instead of 5,900 guide gradient steps per sample, ~30-50 s less per request at +<=2 cm pre-IK error,
+    # internal/results/phase1_M2A_latency.md); walk-up keeps the shared schedule (the short burst loses walk-up requests).
+    press_button_stand: {guidance_scale: 0.5, guide_steps: {steps: 10, final_steps: 100, final_t_below: 1}}
 cache:                        # 135 (a): exact-match cache, content-addressed
   dir: runs/motiongen/cache
 bank:                         # 135 (b): precomputed motion bank + arm IK to the exact target

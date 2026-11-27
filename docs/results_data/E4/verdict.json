@@ -1,0 +1,139 @@
+{
+  "base": "A",
+  "crosscheck_column": "success_contact",
+  "dr": "on",
+  "hypothesis": "H4",
+  "missing_runs": [],
+  "n_min_per_sigma": 50,
+  "per_sigma": [
+    {
+      "base": [
+        50,
+        0.0,
+        0.0,
+        0.07134759913335868
+      ],
+      "sigma": 0,
+      "treat": [
+        50,
+        0.58,
+        0.4423344176857824,
+        0.7062499664528801
+      ]
+    },
+    {
+      "base": [
+        50,
+        0.0,
+        0.0,
+        0.07134759913335868
+      ],
+      "sigma": 1,
+      "treat": [
+        50,
+        0.42,
+        0.2937500335471198,
+        0.5576655823142176
+      ]
+    },
+    {
+      "base": [
+        50,
+        0.0,
+        0.0,
+        0.07134759913335868
+      ],
+      "sigma": 2,
+      "treat": [
+        50,
+        0.28,
+        0.17474170665911226,
+        0.4166512369595656
+      ]
+    },
+    {
+      "base": [
+        50,
+        0.0,
+        0.0,
+        0.07134759913335868
+      ],
+      "sigma": 4,
+      "treat": [
+        50,
+        0.2,
+        0.11243750015776112,
+        0.33037105932225413
+      ]
+    },
+    {
+      "base": [
+        50,
+        0.0,
+        0.0,
+        0.07134759913335868
+      ],
+      "sigma": 8,
+      "treat": [
+        50,
+        0.08,
+        0.031549514088592974,
+        0.18838246918342832
+      ]
+    }
+  ],
+  "protocol_hash": "8486c72e342eddea",
+  "reason": "neither the support nor the reject condition holds",
+  "reconciliation": {
+    "excluded": 0,
+    "failed": 0,
+    "headline_missing": 0,
+    "headline_missing_fraction": 0.0,
+    "headline_planned": 500,
+    "max_missing_fraction": 0.02,
+    "max_provenance_mismatch_fraction": 0.0,
+    "missing": 0,
+    "missing_fraction": 0.0,
+    "ok": 500,
+    "planned": 500,
+    "provenance_checked": 500,
+    "provenance_mismatch": 0,
+    "unplanned": 0
+  },
+  "sigmas": [
+    0,
+    1,
+    2,
+    4,
+    8
+  ],
+  "spearman": {
+    "A": {
+      "n": 250,
+      "p": null,
+      "rho": null
+    },
+    "B": {
+      "n": 250,
+      "p": 9.999000099990002e-05,
+      "rho": -0.3723945465104471
+    }
+  },
+  "success_column": "detector",
+  "synthetic": false,
+  "treat": "B",
+  "verdict": "inconclusive",
+  "verdict_crosscheck": {
+    "ci": null,
+    "diff": null,
+    "n_min": null,
+    "n_pairs": null,
+    "reason": "neither the support nor the reject condition holds",
+    "success_base": null,
+    "success_treat": null,
+    "verdict": "inconclusive"
+  },
+  "verdict_rows": {
+    "noise_axis": "iso"
+  }
+}

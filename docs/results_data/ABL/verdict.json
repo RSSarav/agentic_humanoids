@@ -1,0 +1,27 @@
+{
+  "dr": "on",
+  "hypothesis": "none",
+  "missing_runs": [],
+  "protocol_hash": "8486c72e342eddea",
+  "reconciliation": {
+    "excluded": 0,
+    "failed": 0,
+    "headline_missing": 0,
+    "headline_missing_fraction": 0.0,
+    "headline_planned": 100,
+    "max_missing_fraction": 0.02,
+    "max_provenance_mismatch_fraction": 0.0,
+    "missing": 0,
+    "missing_fraction": 0.0,
+    "ok": 200,
+    "planned": 200,
+    "provenance_checked": 200,
+    "provenance_mismatch": 0,
+    "unplanned": 0
+  },
+  "synthetic": false,
+  "verdict": "descriptive",
+  "warnings": [
+    "9 (cell, seed, skill) unit(s) were served by more than one stored candidate set (regenerated mid-sweep?), e.g. z0.90_y+0.00_d0.30__g2__press_button_stand"
+  ]
+}

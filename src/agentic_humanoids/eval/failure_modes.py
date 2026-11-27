@@ -10,13 +10,15 @@ Rules (thresholds and code lists in ``configs/experiments/failure_modes.yaml``; 
 2. ``infrastructure``     the run itself errored (``run_status == "error"``: INTERNAL / INVALID_REQUEST / excluded codes).
 3. ``out_of_workspace``   API-2 refused before moving: ``TARGET_UNREACHABLE`` with ``error_reason == "out_of_workspace"``
                           (037 ``button_reachability`` of the commanded contact point from the request / standoff stance).
+3b. ``perception``        a code in ``perception_codes`` (``PERCEPTION_FAILED``: the target was not perceived; rule table v2).
 4. ``fall``               ``ROBOT_FELL`` or ``fell``.
 5. ``timeout``            ``TIMEOUT`` (``TRACKING_FAULT`` goes to ``tracking``).
 6. ``approach``           a closed-loop walk-up ended outside the reach box (``approach_in_reach is False``), whatever
                           happened next (open-loop conditions, ``open_loop_conditions``, never correct the walk: their
                           stop error is drift and goes to rule 9).
 7. ``generation``         ``GENERATION_FAILED`` / ``NO_FEASIBLE_CANDIDATE`` (no usable clip / candidate).
-8. ``ik``                 ``TARGET_UNREACHABLE`` with an IK / posture / predicted-error reason (plan rejected, nothing pressed).
+8. ``ik``                 ``TARGET_UNREACHABLE`` with a reachable-set / IK / posture / predicted-error reason (``ik_reasons``;
+                          plan rejected, nothing pressed).
 9. executed, not pressed: ``contact`` if the world EE error < ``contact_mm`` (hand at the button, no press); otherwise the
    DOMINANT term of API-2's error split at contact -- ``generation`` (plan: ``predicted_error_mm``), ``tracking``
    (``tracking_err_mm``) or ``drift`` (``drift_mm``); the rule id says ``_small`` when that term is below its threshold;
@@ -27,6 +29,8 @@ Example:
     'success'
     >>> classify({"success": False, "error_code": "TARGET_UNREACHABLE", "error_reason": "out_of_workspace"})["label"]
     'out_of_workspace'
+    >>> classify({"success": False, "error_code": "PERCEPTION_FAILED"})["label"]
+    'perception'
     >>> classify({"success": False, "drift_mm": 420.0, "ee_err_pelvis_at_contact_mm": 30.0, "tracking_err_mm": 20.0})["label"]
     'drift'
     >>> classify({"success": False, "drift_mm": 354.0, "tracking_err_mm": 140.0, "ee_err_pelvis_at_contact_mm": 110.0})["label"]
@@ -46,17 +50,21 @@ __all__ = ["FailureRules", "load_failure_rules", "classify", "label_rows", "fail
 
 
 class FailureRules(ConfigModel):
-    """``configs/experiments/failure_modes.yaml``.
+    """``configs/experiments/failure_modes.yaml`` (v2; the frozen v1 table is ``experiments/failure_modes_v1``).
 
     Example:
-        >>> r = load_failure_rules(); r.thresholds["drift_mm"], r.categories[0]
-        (100.0, 'success')
+        >>> r = load_failure_rules(); r.rules_version, r.thresholds["drift_mm"], r.categories[0], r.perception_codes
+        (2, 100.0, 'success', ['PERCEPTION_FAILED'])
+        >>> v1 = load_failure_rules("experiments/failure_modes_v1"); v1.rules_version, v1.perception_codes
+        (1, [])
     """
 
+    rules_version: int = 1  # rule-table revision (v1 frozen in failure_modes_v1.yaml); config_version is the schema
     thresholds: dict[str, float]
     categories: list[str]
     ik_reasons: list[str]
     generation_codes: list[str]
+    perception_codes: list[str] = []
     open_loop_conditions: list[str] = []
 
 
@@ -105,6 +113,8 @@ def classify(row: dict[str, Any], rules: FailureRules | None = None) -> dict[str
         return {"label": "infrastructure", "rule": f"run_status=error:{code}", "evidence": {"error_code": code}}
     if code == "TARGET_UNREACHABLE" and reason == "out_of_workspace":
         return {"label": "out_of_workspace", "rule": "target_unreachable:out_of_workspace", "evidence": {"error_reason": reason}}
+    if code in r.perception_codes:
+        return {"label": "perception", "rule": f"code:{code}", "evidence": {"error_reason": reason}}
     if code == "ROBOT_FELL" or row.get("fell") is True or row.get("fell_int") in (1, 1.0):
         return {"label": "fall", "rule": "fell", "evidence": {"error_code": code}}
     if code == "TIMEOUT":

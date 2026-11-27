@@ -22,7 +22,7 @@
 #   * Exports the same variables as scripts/env/common.sh / host_env.sh /
 #     agentic_humanoids.common.gpu (CUDA_VISIBLE_DEVICES, CUDA_DEVICE_ORDER=
 #     PCI_BUS_ID, OMNI_KIT_ACCEPT_EULA, WANDB_MODE, XLA_PYTHON_CLIENT_PREALLOCATE,
-#     MUJOCO_GL, TMPDIR=<repo>/.tmp) and AH_GPU/SONIC_GPU/TRAJGEN_GPU/DC_GPU so
+#     MUJOCO_GL, TMPDIR=<repo>/.tmp resolved, see scripts/env/tmpdir.sh) and AH_GPU/SONIC_GPU/TRAJGEN_GPU/DC_GPU so
 #     the repo wrappers do not fall back to their another host default GPU.
 #   * Starts the job with nohup+setsid, so it survives the ssh session closing.
 #
@@ -32,8 +32,10 @@
 #
 # Optional, OFF unless set: AH_GPU_SHARE=<max_jobs> packs several of OUR jobs
 # on one GPU. Instead of the idle check, the GPU is accepted if every compute
-# process on it belongs to THIS repo checkout (cwd under the repo root AND
-# AH_ROOT=<repo root> in its environment; uid is not enough), fewer than
+# process on it belongs to THIS repo checkout (cwd under the repo root, or under
+# a dir one of its top-level links points to, e.g. a code snapshot's runs/ or
+# submodules/, AND AH_ROOT=<repo root> in its environment; uid is not enough:
+# AH_ROOT keeps a snapshot's jobs and the repository's jobs apart), fewer than
 # <max_jobs> of our jobs are on it or still starting, and at least
 # AH_GPU_MIN_FREE_MIB (default 6000) MiB stay free. Any other process -> exit 3.
 #   AH_GPU_SHARE=2 scripts/remote/clifford/run_job.sh 4 logs/a.log <cmd...>
@@ -41,7 +43,8 @@
 #   -> both start on GPU 4; a third launch there exits 3 ("already has 2 of
 #      our jobs"). AH_GPU_SHARE that is not a positive integer -> exit 2.
 #
-# Exit codes: 0 started, 2 usage / bad AH_GPU_SHARE, 3 GPU refused.
+# Exit codes: 0 started, 2 usage / bad AH_GPU_SHARE / job environment not
+# preparable (e.g. no usable TMPDIR, see scripts/env/tmpdir.sh), 3 GPU refused.
 #
 # Note: without AH_GPU_SHARE, two people starting a job on the same GPU in the
 # same second can both pass the idle check. Pick different GPUs. (Shared
@@ -54,7 +57,7 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
 main() {
   if [[ $# -lt 3 ]]; then
-    sed -n '3,46p' "$0" >&2
+    sed -n '3,/^$/p' "$0" >&2  # the whole header comment (up to the first blank line)
     exit 2
   fi
   local gpu="$1" logfile="$2"
@@ -80,7 +83,7 @@ main() {
     ah_gpu_lock "${gpu}" || exit 3
     ah_gpu_check_share "${gpu}" "${share}" || exit 3
   fi
-  ah_export_job_env "${gpu}"
+  ah_export_job_env "${gpu}" || { ah_log "cannot prepare the job environment (TMPDIR; see the message above)"; exit 2; }
 
   local -a prefix=()
   if [[ "${AH_ISOLATE:-}" == "bwrap" ]]; then

@@ -45,9 +45,10 @@ from_exception(TimeoutError("x")).code      # ErrorCode.TIMEOUT
 |---|---|---|
 | errors | `ErrorCode`, `ErrorInfo(code, message, detail={}, retryable=None, stage=None)`, `AHError(info)` (`.to_json()`, `AHError.from_json()`), `make_error(code, msg, stage=, detail=, retryable=)`, one constructor per code (`invalid_request`, `target_unreachable`, ...), `from_exception(exc)` | `retryable` defaults come from the table above |
 | logging | `configure_logging(jsonl_path=None, level="INFO", stderr_level="WARNING")`, `get_logger(name)` (-> `ah.<name>`), `request_context(request_id, stage=, run_id=)`, `log_event(logger, level, msg, **fields)` | JSONL to file, quiet stderr |
-| gpu | `pick_gpu(min_free_gb=20.0, prefer=(8, 9), *, gpus=None, environ=None) -> int`, `query_gpus()`, `isaac_env(gpu)`, `jax_env(gpu)`, `apply_env`, `ensure_isaac_lock_permissions()` | `AH_GPU=n` overrides the choice. Shell twin: `source scripts/env/host_env.sh isaac|jax <gpu>` |
+| gpu | `pick_gpu(min_free_gb=20.0, prefer=(8, 9), *, gpus=None, environ=None) -> int`, `query_gpus()`, `isaac_env(gpu)`, `jax_env(gpu)`, `apply_env`, `ensure_isaac_lock_permissions()`, `job_tmpdir(root) -> Path` | `AH_GPU=n` overrides the choice. Shell twin: `source scripts/env/host_env.sh isaac|jax <gpu>`. `job_tmpdir` returns `<root>/.tmp` with symlinks resolved (falls back to `/tmp/ah-<uid>` if longer than 75 bytes), so `mp.Manager()` sockets fit Linux's 107-byte path limit even in a code snapshot; shell twin: `scripts/env/tmpdir.sh` |
 | config | `load_config(name, overrides=None, *, model=None, root=None, environ=None)`, `ConfigModel`, `ConfigError`, `dump_resolved`, `config_hash`, `deep_merge`, `apply_overrides`, `interpolate_env` | see below |
-| runs | `RunContext(experiment, config=, seeds=, gpu_id=)` (context manager), `run.path(...)`, `run.write_metrics({...})`, `write_manifest`, `append_index` | see below |
+| runs | `RunContext(experiment, config=, seeds=, gpu_id=)` (context manager), `run.path(...)`, `run.write_metrics({...})`, `write_manifest`, `append_index`, `read_jsonl(path) -> list[dict]`, `git_info(root=None)`, `code_snapshot(root=None) -> dict \| None`, `code_snapshot_id(root=None) -> str \| None` | see below |
+| watchdog | `RunWatchdog(timeout_s, *, on_timeout=None, exit_code=75, poll_s=5.0)`, `with wd.guard(key): ...`, `STALL_EXIT_CODE` | ends the process when one guarded step exceeds `timeout_s`, even if the main thread is blocked in native code; `on_timeout(key, elapsed_s)` runs first (e.g. to record a TIMEOUT row); `timeout_s <= 0` disables it |
 
 Log line example:
 `{"ts": "...", "level": "INFO", "logger": "ah.motiongen", "msg": "candidate scored", "run_id": "...", "request_id": "req123", "stage": "generation", "fields": {"idx": 2, "score": 0.91}}`
@@ -69,8 +70,14 @@ cfg = load_config("tracking/example", ["params.timeout_s=30"])      # dict, or a
 
 `runs/<exp>/<run_id>/{manifest.json, config_resolved.yaml, metrics.json, motions/, telemetry/, media/, logs/}`
 and `runs/<exp>/index.jsonl`. `run_id = YYYYMMDDTHHMMSSZ-<8hex>`. The manifest records the git SHA and dirty flag,
-the submodule SHAs, package versions, the resolved config and its hash, seeds, GPU, the command and the status. It
-is written atomically at start (`running`) and again at exit (`ok` | `error`).
+the code snapshot id (`code_snapshot`), the submodule SHAs, package versions, the resolved config and its hash, seeds,
+GPU, the command and the status. It is written atomically at start (`running`) and again at exit (`ok` | `error`).
+
+A code snapshot (`scripts/eval/snapshot_code.sh`) is a frozen copy of the code trees whose root holds `SNAPSHOT.json`
+(`id`, `hash`, `trees`, `parent_git_sha`, `parent_git_dirty`, `created_utc`). Runs from it record `code_snapshot` =
+`$AH_CODE_SNAPSHOT` or the record's `id` (`null` in a normal checkout), and `git_sha` / `git_dirty` = the parent
+repository's values recorded at snapshot time: git is not asked there, since it would describe the parent's
+current worktree.
 
 ```python
 from agentic_humanoids.common.runs import RunContext
@@ -86,7 +93,7 @@ with RunContext("exp", config=cfg, seeds={"global": 0}, gpu_id=0) as run:
 
 ```bash
 for e in trajgen sonic; do .envs/$e/bin/python -m pytest tests/unit/test_errors.py tests/unit/test_common_infra.py \
-  --doctest-modules src/agentic_humanoids/common -q; done
+  tests/unit/test_code_snapshot.py --doctest-modules src/agentic_humanoids/common -q; done
 scripts/ci/run_checks.sh [-e sonic] [-p "test paths"] [-l "lint paths"] [--sim]     # local quality gate
 ```
 

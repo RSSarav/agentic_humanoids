@@ -2,7 +2,7 @@
 
 | script | issue | what it does |
 |---|---|---|
-| `check_arch_paths.py` | 115, 122 | Checks `internal/Docs/architecture/README.md` and `internal/Docs/writeup/methods_draft.md` against the repository (details below). |
+| `check_arch_paths.py` | 115, 122 | Checks Markdown docs against the repository; by default the architecture write-up and the methods draft, which are not part of the published repository (details below). |
 
 `check_arch_paths.py` runs these checks:
 
@@ -20,7 +20,7 @@
 
 ```bash
 .envs/sonic/bin/python scripts/dev/check_arch_paths.py            # all checks; prints one summary line, exit 1 on problems
-python3 scripts/dev/check_arch_paths.py --sync                    # after editing internal/Docs/architecture/diagrams/*.mmd
+python3 scripts/dev/check_arch_paths.py --sync                    # after editing a diagrams/*.mmd source
 .envs/sonic/bin/python scripts/dev/check_arch_paths.py --check-runs   # also require the cited run artifacts (this host)
 # tests (CPU):
 .envs/sonic/bin/python -m pytest -p no:cacheprovider tests/unit/test_check_arch_paths.py --doctest-modules scripts/dev/check_arch_paths.py -q

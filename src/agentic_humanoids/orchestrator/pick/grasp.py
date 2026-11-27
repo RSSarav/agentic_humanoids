@@ -30,6 +30,7 @@ Example:
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from functools import lru_cache
 from typing import Any
 
 import numpy as np
@@ -44,17 +45,23 @@ _ARM = {"right": slice(22, 29), "left": slice(15, 22)}
 
 def palm_offset(side: str) -> np.ndarray:
     """Palm point in the ``<side>_wrist_yaw_link`` frame (``configs/sim/grasp.yaml``; y mirrored for the left hand).
+    The yaml is read once per process (the planners call this hundreds of times per pick).
 
     Example:
         >>> palm_offset("right").tolist(), palm_offset("left").tolist()
         ([0.0415, -0.003, 0.0], [0.0415, 0.003, 0.0])
     """
-    from agentic_humanoids.sim.grasp import GraspConfig
-
-    p = np.asarray(GraspConfig.from_yaml().palm_offset_m, dtype=np.float64).copy()
+    p = np.asarray(_palm_offset_m(), dtype=np.float64).copy()
     if side == "left":
         p[1] = -p[1]
     return p + 0.0
+
+
+@lru_cache(maxsize=1)
+def _palm_offset_m() -> tuple[float, float, float]:
+    from agentic_humanoids.sim.grasp import GraspConfig
+
+    return tuple(float(x) for x in GraspConfig.from_yaml().palm_offset_m)  # type: ignore[return-value]
 
 
 def obj_pose(obj: dict) -> Pose:
@@ -220,6 +227,8 @@ def plan_side_back(obj: dict, stance: Pose, support_top_z: float, cfg: Any, side
     sd = surface_distance(grasp, obj["shape"], obj["size"], obj_pose(obj))
     ex: dict[str, Any] = {"style": gc.style, "lateral_offset_m": round(float(d_lat), 4), "short_m": round(short, 4), "lead_m": round(lead, 4),
                           "after_dwell": gc.after_dwell, "ik_tol_m": gc.ik.max_err_m}
+    if getattr(gc, "window_open", "inherit") != "inherit":  # per-profile grasp window (else reference.window_open)
+        ex["window_open"] = gc.window_open
     if front_edge_w is not None:
         pt = float(np.radians(gc.transit_pitch_deg))
         over = float((hi - np.asarray(front_edge_w, dtype=np.float64)) @ a) + gc.finger_len_m * np.cos(pt) + gc.transit_margin_m
@@ -240,13 +249,16 @@ def to_pelvis_dir(pelvis: Pose, d_world) -> np.ndarray:
 
 def solve_hand_pose(side: str, q_init, target_pelvis, rot_target_pelvis=None, *, w_finger: float = 0.6, w_palm: float = 0.4,
                     iters: int = 200, restarts: int = 0, margin: float = 0.05, max_err_m: float = 0.01, seed: int = 0,
-                    tip=None, q_nom=None, w_reg: float = 0.0) -> tuple[np.ndarray, dict[str, Any]]:  # fmt: skip
+                    tip=None, q_nom=None, w_reg: float = 0.0, stop_rel: float = 0.0) -> tuple[np.ndarray, dict[str, Any]]:  # fmt: skip
     """Arm IK (7 joints of ``side``): palm point on ``target_pelvis`` and wrist axes x / y toward the columns of
     ``rot_target_pelvis`` (weights ``w_finger`` / ``w_palm``; None = position only). Warm start ``q_init`` (29,), plus
     ``restarts`` uniform restarts (rng ``seed``) when the warm start's position error exceeds ``max_err_m``.
 
     ``q_nom`` (29,) + ``w_reg`` add a posture term pulling the 7 arm joints toward a nominal configuration (e.g. the
     generated clip's natural grasp posture), so the solver does not pick contorted branches SONIC cannot track.
+
+    ``stop_rel`` > 0 ends the Levenberg-Marquardt loop early once every start has gone 4 iterations without lowering its
+    cost by more than ``stop_rel`` (relative); 0 (default) runs all ``iters`` iterations.
 
     Returns ``(q (29,), info)`` with ``pos_err_m``, ``finger_err_rad``, ``palm_err_rad``, ``restart_used``.
 
@@ -291,6 +303,7 @@ def solve_hand_pose(side: str, q_init, target_pelvis, rot_target_pelvis=None, *,
         cost = np.sum(r**2, axis=1)
         lam = np.full(len(q), 0.05)
         m = r.shape[1]
+        stall = np.zeros(len(q), dtype=np.int64)
         for _ in range(iters):
             jjt = jac @ np.transpose(jac, (0, 2, 1)) + (lam**2)[:, None, None] * np.eye(m)
             dx = np.einsum("nji,nj->ni", jac, np.linalg.solve(jjt, r[..., None])[..., 0])
@@ -300,12 +313,16 @@ def solve_hand_pose(side: str, q_init, target_pelvis, rot_target_pelvis=None, *,
             rn, jn = resid(qn)
             cn = np.sum(rn**2, axis=1)
             ok = cn < cost
+            if stop_rel > 0:
+                stall = np.where(ok & (cost - cn > stop_rel * np.maximum(cost, 1e-300)), 0, stall + 1)
             x = np.where(ok[:, None], xn, x)
             q[:, ch.free_idx] = x
             r = np.where(ok[:, None], rn, r)
             jac = np.where(ok[:, None, None], jn, jac)
             cost = np.where(ok, cn, cost)
             lam = np.where(ok, np.maximum(lam * 0.5, 1e-4), np.minimum(lam * 4.0, 10.0))
+            if stop_rel > 0 and bool((stall >= 4).all()):
+                break
         p, rot = ch.tip_pos_rot(q)
         return q, np.linalg.norm(tgt[None] - p, axis=1), rot
 
@@ -331,10 +348,11 @@ def solve_hand_pose(side: str, q_init, target_pelvis, rot_target_pelvis=None, *,
         if tr[i] < tot[0]:
             q, err, fe, pe, used = qr[i : i + 1], er[i : i + 1], fr[i : i + 1], pr[i : i + 1], True
     if x_nom is not None and w_reg > 0:  # the posture term picks the branch; refine without it for an exact pose
-        q2, e2 = solve_hand_pose(side, q[0], tgt, R_t, w_finger=w_finger, w_palm=w_palm, iters=iters, margin=margin, tip=tip)
+        q2, e2 = solve_hand_pose(side, q[0], tgt, R_t, w_finger=w_finger, w_palm=w_palm, iters=iters, margin=margin, tip=tip,
+                                 stop_rel=stop_rel)  # fmt: skip
         if e2["pos_err_m"] > max_err_m:  # the preferred branch cannot reach: feasibility first (no posture term)
             q3, e3 = solve_hand_pose(side, q0, tgt, R_t, w_finger=w_finger, w_palm=w_palm, iters=iters, restarts=restarts, margin=margin,
-                                     max_err_m=max_err_m, seed=seed, tip=tip)  # fmt: skip
+                                     max_err_m=max_err_m, seed=seed, tip=tip, stop_rel=stop_rel)  # fmt: skip
             if e3["pos_err_m"] < e2["pos_err_m"]:
                 return q3, e3 | {"posture_refined": False}
         return q2, e2 | {"restart_used": used, "posture_refined": True}

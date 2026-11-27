@@ -1,0 +1,20 @@
+# POST HOC arm (experiment E1W, configs/experiments/post_hoc/registry.yaml): not pre-registered. Validated by
+# agentic_humanoids.eval.arms.ArmConfig. Same request as arm A (skill_id + variant), same loop settings as arm B.
+config_version: 1
+arm_id: Bw
+condition: C3
+hypothesis: null
+kind: skill
+description: "POST HOC (E1W): arm A's walk-up request (press_button, button walkup_extra_m further ahead, A's stored press_button set) run closed loop: the approach loop re-measures the pelvis between walks, then C3 re-grounds the reach on the simulator pelvis with the IK post-pass, no arm servo."
+skill_id: press_button        # as arm A (walk-up); arm B uses press_button_stand
+variant: walk_up
+execution_mode: closed_loop   # as arm B; arm A is open_loop
+pose_source: gt
+ik_postpass: "on"
+target_source: gt
+selector: s1
+num_candidates: 8
+motion_source: fresh          # newly generated DreamControl motion: API-1 live, never the bank
+candidate_set: precomputed    # the stored API-1 K = 8 set of (cell, seed, press_button), the one arm A replays
+requires: ["060.2", "139", "140", "130"]
+requires_features: [execute_skill, regrounding]

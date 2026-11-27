@@ -22,8 +22,10 @@ Example:
     (True, True)
     >>> task_scene(cfg, "t061", layout=0).get("mug_red").pos == s.get("mug_red").pos   # deterministic
     True
-    >>> g = task_scene(cfg, "t062", position=[0.7, -0.12]); round(g.get("ball_red").pos[2], 3), g.extras["support_top_z"]
+    >>> g = task_scene(cfg, "t062_stand26", position=[0.7, -0.12]); round(g.get("ball_red").pos[2], 3), g.extras["support_top_z"]
     (0.301, 0.26)
+    >>> task_scene(cfg, "t062", position=[0.7, -0.12]).extras["support_top_z"]
+    0.36
     >>> spawn_for_seed(cfg, (0.0, 0.0, 0.0), 0), spawn_for_seed(cfg, (0.0, 0.0, 0.0), 1) != (0.0, 0.0, 0.0)
     ((0.0, 0.0, 0.0), True)
 """
@@ -129,16 +131,19 @@ def table_scene(cfg: PickConfig, objects: Sequence[str], layout: int, y_range=(-
     return SceneSpec(name=name, seed=int(layout), objects=objs, extras=extras)
 
 
-def ground_scene(cfg: PickConfig, ball_id: str, xy, name: str = "pick_ground") -> SceneSpec:
-    """Ball on a low static stand at ``xy`` (062).
+def ground_scene(cfg: PickConfig, ball_id: str, xy, name: str = "pick_ground", height_m: float | None = None) -> SceneSpec:
+    """Ball on a low static stand at ``xy`` (062); ``height_m`` overrides the stand height of ``scenes.platform``.
 
     Example:
         >>> from agentic_humanoids.orchestrator.pick.config import load_pick_config
         >>> s = ground_scene(load_pick_config(), "ball_red", [0.6, -0.1]); [o.object_id for o in s.objects]
         ['stand', 'ball_red']
+        >>> ground_scene(load_pick_config(), "ball_red", [0.6, -0.1], height_m=0.36).extras["support_top_z"]
+        0.36
     """
     pc = cfg.scenes.platform
     sx, sy, sz = (float(v) for v in pc["size"])
+    sz = sz if height_m is None else float(height_m)
     stand = SceneObjectSpec(object_id="stand", class_name="stand", color_name=pc.get("color_name", "gray"), shape="box",
                             size=(sx, sy, sz), pos=(float(xy[0]), float(xy[1]), sz / 2), static=True)  # fmt: skip
     ball = object_spec(cfg, ball_id)
@@ -157,7 +162,7 @@ def task_scene(cfg: PickConfig, task: str, *, layout: int = 0, position=None) ->
     tc = cfg.tasks[task]
     if tc.scene == "ground":
         pos = position if position is not None else tc.positions[0]
-        return ground_scene(cfg, tc.ball or "ball_red", pos)
+        return ground_scene(cfg, tc.ball or "ball_red", pos, height_m=tc.platform_height_m)
     first, fyr = target_of(cfg, task, layout)
     return table_scene(cfg, tc.objects, layout, tc.y_range, first=first, first_y_range=fyr,
                        basket=tc.scene == "ball_basket", name=f"pick_{task}")  # fmt: skip

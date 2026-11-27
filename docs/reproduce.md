@@ -161,8 +161,8 @@ scripts/eval/run_sweep.sh E1 smoke && scripts/eval/make_figures.sh runs/E1_smoke
 .envs/sonic/bin/python scripts/demo/build_demo.py --config configs/demo_v1.yaml
 ```
 
-Some report and clip scripts default to writing into `internal/results/`, a folder that is not in the repository.
-Where a script takes `--out`, point it under `runs/`.
+Some report and clip scripts default to writing into `internal/`, a git-ignored folder that a fresh clone does not
+have. Where a script takes `--out`, point it under `runs/`.
 
 ## 8. Measured wall-clock
 

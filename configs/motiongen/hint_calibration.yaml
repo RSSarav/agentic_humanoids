@@ -1,13 +1,19 @@
 # 031.2 hint -> robot-hand calibration set (scripts/motiongen/calib_study.py --stages fit --write; fit code
 # src/agentic_humanoids/motiongen/calibration.py; report internal/results/phase1_M2A_calibration.md).
-# NOT ACTIVE BY DEFAULT: generation keeps motiongen.yaml hint_frame.per_skill and pick.yaml hint_frame. Switch on with
-# agentic_humanoids.motiongen.calibration.calibration_overrides() / with_calibration() (file profile + calibration_key).
+# ACTIVE BY DEFAULT ONLY FOR press_button (named by motiongen.yaml hint_frame.per_skill.press_button); every other
+# key is opt-in (motiongen.yaml hint_frame.per_skill / pick.yaml hint_frame keep their own maps). Switch those on with
+# agentic_humanoids.motiongen.calibration.calibration_overrides() / with_calibration() (file profile + calibration_key);
+# pass generate_motion(..., cfg=calibration_cfg()) too, so provenance config_hash and cache keys differ from the default.
+# A --write changes the live press_button map at once, and the config hash does not cover this file's bytes: clear the
+# press_button cache entries (motiongen.yaml cache.dir) after re-fitting.
 # Fit target: contact_pre_ik (robot_base, sole at z=0) at the hint of each candidate; leave-one-hint-out CV.
-# press_button_stand: affine, n=714 at 62 hints, leave-one-hint-out mean 10.7 cm; on the main-grid samples 10.9 cm vs the current calibration 15.2 cm
-# press_button: affine, n=429 at 27 hints, leave-one-hint-out mean 6.0 cm; on the main-grid samples 6.0 cm vs the current calibration 10.4 cm
-# pick:side_stand: affine, n=615 at 53 hints, leave-one-hint-out mean 5.7 cm; on the main-grid samples 4.2 cm vs the current calibration 8.6 cm
-# pick:top_stand: per_axis, n=606 at 53 hints, leave-one-hint-out mean 7.2 cm; on the main-grid samples 5.1 cm vs the current calibration 7.9 cm
-# pick:ground: height_affine, n=189 at 27 hints, leave-one-hint-out mean 6.9 cm; on the main-grid samples 6.9 cm vs the current calibration 7.5 cm
+# A better cross-validated fit is NOT a better inverse: use only the maps the results document recommends after
+# its held-out A/B (baseline vs fitted map through API-1; study.baseline = the defaults the study ran with).
+# press_button_stand: affine, n=714 at 62 hints, leave-one-hint-out mean 10.7 cm; on the main-grid samples 10.9 cm vs the baseline calibration 15.2 cm
+# press_button: affine, n=429 at 27 hints, leave-one-hint-out mean 6.0 cm; on the main-grid samples 6.0 cm vs the baseline calibration 10.4 cm
+# pick:side_stand: affine, n=615 at 53 hints, leave-one-hint-out mean 5.7 cm; on the main-grid samples 4.2 cm vs the baseline calibration 8.6 cm
+# pick:top_stand: per_axis, n=606 at 53 hints, leave-one-hint-out mean 7.2 cm; on the main-grid samples 5.1 cm vs the baseline calibration 7.9 cm
+# pick:ground: height_affine, n=189 at 27 hints, leave-one-hint-out mean 6.9 cm; on the main-grid samples 6.9 cm vs the baseline calibration 7.5 cm
 version: 1
 convention: robot_hand = A @ hint + b; robot_base axes (x forward, y left, z up, sole at z=0); hint in robot axes (ROT_MAT
   @ hml); hint for a target = A^-1 (target - b)
@@ -15,8 +21,17 @@ study:
   out: runs/calib_hint/v1
   k: 8                         # candidates per request (spec 031.2 proposed K=4; a K=8 request takes the same time here)
   seeds: [0, 1]                # generation seeds per grid cell
-  grids:                       # robot_base TARGETS (right arm, y <= 0); hints = the CURRENT calibration's hint for each target;
-                               # cells outside the 037 reachable set are dropped (listed in fit.json)
+  baseline:                    # the "current calibration" of this run: overrides merged over motiongen.yaml / pick.yaml that
+                               # restore the defaults v1 ran with, before the code freeze made the press_button map below
+                               # and the stand's short guide burst the defaults. calib_study.py uses it for the sweep's
+                               # hints, the fit's current map, the validate 'current' arm and the pinned sampling of every
+                               # stage, so re-running v1 reproduces v1. Empty = today's defaults (a new study).
+    motiongen:
+      hint_frame: {per_skill: {press_button: {profile: identity, offset_xyz: [-0.08, -0.013, 0.172]}}}   # R2 constant offset
+      generation: {skill_sampling: {press_button_stand: {guide_steps: {steps: 10, final_steps: 500, final_t_below: 10}}}}
+    pick: {}                   # pick.yaml maps and sampling are unchanged since v1
+  grids:                       # robot_base TARGETS (right arm, y <= 0); hints = the BASELINE calibration's hint for each
+                               # target (study.baseline); cells outside the 037 reachable set are dropped (listed in fit.json)
     press_button_stand: {skill: press_button_stand, x: [0.22, 0.28, 0.33], y: [-0.30, -0.15, -0.03], z: [0.90, 1.05, 1.20, 1.30]}
     press_button: {skill: press_button, x: [1.40, 1.60, 1.80], y: [-0.35, -0.15, 0.0], z: [0.90, 1.05, 1.20]}
     pick:side_stand: {skill: pick_side_table, variant: stand, x: [0.22, 0.27, 0.32], y: [-0.30, -0.15, -0.03], z: [0.84, 0.93, 1.02]}
@@ -34,7 +49,8 @@ study:
     max_slope: 2.0
     max_cond: 10.0
     hypothesis_rms_m: 0.03     # spec 031.2: affine map explains contact position with residual RMS <= 3 cm
-  validate:                    # A/B through generate_motion (live, IK on): current calibration vs this set, same targets/seeds
+  validate:                    # A/B through generate_motion (live, IK on): baseline (current) calibration vs this set, same
+                               # targets/seeds
     k: 8
     seed: 2                    # first validation seed (not used by the sweep)
     seeds: [2, 3]              # paired requests per target and seed

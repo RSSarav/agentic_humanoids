@@ -43,6 +43,10 @@ missing planned runs (overall or among the verdict's headline rows) above ``max_
 all, or motion-provenance contradictions above ``max_provenance_mismatch_fraction`` replace the verdict by ``REFUSED: ...``
 (the rule's value is kept as ``verdict_unrefused``).
 
+Post hoc experiments (:mod:`.post_hoc`, e.g. E1W; not in ``protocol_v1.yaml``): ``verdict.json`` gets
+``post_hoc = {label, after, reason, files_hash}`` and ``report.md`` a POST HOC banner and the heading "Verdict (post hoc: no
+pre-registered rule)"; the verdict is ``descriptive``. The outputs of pre-registered experiments do not change.
+
 Example:
     >>> import tempfile
     >>> from agentic_humanoids.eval.sweep import run_sweep
@@ -69,6 +73,7 @@ from .failure_modes import failure_table, label_rows, load_failure_rules
 from .press_verify import load_press_verify_config, verify_rows
 from .stats import wilson_interval
 from .noise_study import boundary_vs_037, monotonicity
+from .post_hoc import post_hoc_record
 from .protocol import ExperimentCfg, Protocol, load_cells, load_experiment_cfg, load_protocol
 from .reconcile import missing_fraction, placeholder_rows, reconcile, reconciliation_table
 from .report import fmt, md_table, summary_md
@@ -172,6 +177,7 @@ def analyze(exp_dir: str | Path, exp_id: str | None = None, *, out_dir: str | Pa
     if not exp:
         raise ValueError(f"{ed}: no _plan.json; pass exp_id")
     ec = load_experiment_cfg(exp, p)
+    ph = None if exp in p.experiments else post_hoc_record(exp, p)   # post hoc (outside the pre-registration): labelled
     out = Path(out_dir) if out_dir else ed / "_analysis"
     out.mkdir(parents=True, exist_ok=True)
     rules = load_failure_rules()
@@ -307,6 +313,8 @@ def analyze(exp_dir: str | Path, exp_id: str | None = None, *, out_dir: str | Pa
         verdict = {**verdict, "verdict": f"STOP: infrastructure crash rate {crash:.1%} > {p.stopping_rules.max_infra_crash_rate:.0%} (fix and re-run)"}
     verdict = _refusals(verdict, rec, rows, prov, p, vf)
     verdict = {**verdict, "dr": p.dr.headline, "synthetic": synthetic, "protocol_hash": plan.get("protocol_hash")}
+    if ph is not None:
+        verdict["post_hoc"] = ph
     if vf:
         verdict["verdict_rows"] = vf
     if warnings:
@@ -497,6 +505,11 @@ def _clean(o: Any) -> Any:
 
 def _report(exp, plan, ec, p, counts, crash, verdict, per_dr, group, metrics, sel_md, oow, synthetic) -> str:
     L = [f"# {exp} ({plan.get('profile', '?')}) — {ec.title}", ""]
+    ph = verdict.get("post_hoc")
+    if ph:
+        L += [f"> **{ph['label']}.** Never pooled with {ph['after']} and never used to revise its hypothesis. Post hoc files "
+              f"hash `{ph['files_hash']}` (configs/experiments/post_hoc/, outside the protocol bundle).", ">",
+              f"> Why: {ph['reason']}", ""]  # fmt: skip
     if synthetic:
         L += ["> **SYNTHETIC DATA (stub backend): these numbers exercise the pipeline only; they are not experimental results.**", ""]
     L += [f"Issue {ec.issue}; hypothesis {ec.hypothesis}; protocol bundle hash `{plan.get('protocol_hash')}`; unit `{ec.unit}`; "
@@ -506,7 +519,8 @@ def _report(exp, plan, ec, p, counts, crash, verdict, per_dr, group, metrics, se
                                   [[counts.get("plan_planned"), counts["runs"], counts["ok"], counts["excluded"], counts["error"], counts["other"],
                                     f"{crash:.1%}", f"> {p.stopping_rules.max_infra_crash_rate:.0%} -> stop"]]), ""]  # fmt: skip
     v = verdict
-    L += ["## Pre-registered verdict (117 rule, headline DR)", "", f"**{v.get('verdict')}**" + (f" — {v['reason']}" if v.get("reason") else ""), ""]
+    head = "## Verdict (post hoc: no pre-registered rule)" if ph else "## Pre-registered verdict (117 rule, headline DR)"
+    L += [head, "", f"**{v.get('verdict')}**" + (f" — {v['reason']}" if v.get("reason") else ""), ""]
     keys = [k for k in ("n_min", "n_pairs", "median_diff", "median_ci", "diff", "ci", "success_base", "success_treat", "spearman") if k in v]
     if keys:
         L += [md_table(["quantity", "value"], [[k, v[k] if not isinstance(v[k], float) else fmt(v[k])] for k in keys], 3), ""]

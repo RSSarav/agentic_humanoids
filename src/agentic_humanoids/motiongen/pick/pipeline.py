@@ -194,7 +194,7 @@ class PickEngine:
                                "hint_hml3d": [float(v) for v in hp.hint], "seed": int(seed), "candidate_index": i,
                                "sampling": p.effective(), "model_sha256": ckpt_sha, "grasp_mode": "attach",
                                "registry_version": self.registry.version, "hint_map": hp.profile,
-                               "in_box": hp.in_box, "extrapolation": hr.meta["extrapolation"]},
+                               "in_box": hp.in_box, "extrapolation": hr.meta["extrapolation"], "clipped": hp.clipped},
             })
         refine_s = time.time() - t1
         timings = {"sample_s": sample_s, "retarget_s": retarget_s, "refine_s": refine_s,
@@ -202,7 +202,8 @@ class PickEngine:
                    "sampler": {k: v for k, v in s_tim.items() if k != "effective"}}
         meta = {"hint": {"hml3d": hp.hint.tolist(), "robot_base": target_rb.tolist(), "in_box": hp.in_box,
                          "box_distance_m": hp.box_distance_m, "t_contact": hr.meta["t_contact"],
-                         "extrapolation": hr.meta["extrapolation"], "template": hr.meta["template"]},
+                         "extrapolation": hr.meta["extrapolation"], "template": hr.meta["template"],
+                         "clipped": hp.clipped},   # a calibration-set map's hint_clip moved the hint (HintPoint.clipped)
                 "n_accepted": sum(c["accepted"] for c in cands), "num_candidates": K, "variant": spec.variant,
                 "skill_id": skill_id, "profile": profile, "sampling": p.effective()}
         return {"candidates": cands, "timings": timings, "meta": meta}

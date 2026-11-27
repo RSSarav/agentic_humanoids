@@ -11,6 +11,9 @@ readonly LOGS_DIR="${AH_ROOT}/logs"
 readonly DREAMCONTROL_DIR="${AH_ROOT}/submodules/DreamControl"
 readonly SONIC_DIR="${AH_ROOT}/submodules/GR00T-WholeBodyControl"
 readonly CONSTRAINTS_DIR="${AH_ROOT}/scripts/env/constraints"
+# ah_job_tmpdir (the job TMPDIR, short enough for multiprocessing's AF_UNIX sockets).
+# shellcheck source=scripts/env/tmpdir.sh
+source "$(dirname "${BASH_SOURCE[0]}")/tmpdir.sh"
 
 # uv: $UV if set, else the one on PATH, else the default uv installer location.
 readonly UV="${UV:-$(command -v uv 2>/dev/null || echo "${HOME}/.local/bin/uv")}"

@@ -29,14 +29,14 @@ MotionRequest ──api.resolve_target──► target in robot_base + arm (righ
    │ api.check_reachability (ik.workspace.is_reachable, ~ms) ──► TARGET_UNREACHABLE (no sampling)
    │ mode: cache_first ─► cache.cache_get (exact key) | bank_only ─► cache.bank_generate (nearest + IK)
    ▼ live
-hint_frame.to_hint_frame (per-skill offset) ─► hints.build_hint ─► sampler.OmniControlSampler (K in one batch)
+hint_frame.to_hint_frame (per-skill map, hint clip) ─► hints.build_hint ─► sampler.OmniControlSampler (K in one batch)
    ─► upstream_adapted.button_retarget (PyRoki, filters) ─► button_refine (approach | batched stand refine)
    ─► convert.candidate_to_motion (adapter importer 134) ─► mirror.mirror_motion (left arm)
    ─► ik.correct.correct_motion (130) ─► adapter.validate (043/044) ─► ranking.rank (131)
    ─► convert.place_motion (robot_base -> world) ─► runs/motiongen/requests/<id>/{motion.npz,result.json}
 ```
 
-## Public interface (full contract: `internal/Docs/memory/motiongen.md`, section generation)
+## Public interface
 
 ```python
 from agentic_humanoids.motiongen.api import generate_motion, load_models
@@ -50,6 +50,18 @@ res.candidates[res.selected_index].ee_error_mm             # FK contact error af
 Errors come back as `res.state == FAILED` + `res.error` (INVALID_REQUEST, UNKNOWN_SKILL, TARGET_UNREACHABLE,
 GENERATION_FAILED, NO_FEASIBLE_CANDIDATE); nothing raises across the boundary. CPU example (no model):
 `generate_motion({..., "target": {"position": [3.0, 0, 1.2], ...}})` -> `FAILED TARGET_UNREACHABLE` in milliseconds.
+
+Config fingerprints (no model, any env): `expected_config_hash(req, cfg=None) -> str` is the `provenance.config_hash`
+that `generate_motion(req, cfg=cfg)` records (button skills hash `load_config(cfg)`; pick skills the same config with
+`pick.yaml` attached; both add the bytes of `ranking.yaml`, `ik.yaml`, the sampling file and `configs/skills.yaml`). It
+raises `AHError` INVALID_REQUEST (does not validate / skill without a generation pipeline) or UNKNOWN_SKILL; otherwise
+it returns the hash of the config `generate_motion` runs with, also for failed results that record none
+(GENERATION_FAILED, target / option errors). `hint_files_sha16(req, cfg=None) -> str | None` digests the BYTES of the
+hint-calibration files (the config hash only names them; `None` when the map reads no file): for button skills the file
+of the skill's effective hint map, for pick skills every calibration file named in `pick.yaml` `hint_frame` (all
+profiles; `cfg` not applied). `eval.candidate_cache` compares both to mark
+stored candidate sets stale. Paths in results stay repo-relative (`runs/...`) also when `AH_ROOT` is a code snapshot
+whose `runs/` is a link; in a snapshot `provenance.git_sha` is the `parent_git_sha` of its `SNAPSHOT.json`.
 
 Determinism (047.1): `generation.deterministic` in `configs/motiongen/motiongen.yaml` (default `{xla: false, torch:
 false}` for latency) is applied by `load_models` before any CUDA/XLA work. With `xla: true`, two identical requests in one
@@ -75,12 +87,13 @@ Lower-level entry points: `pipelines.button.generate_button_candidates(target, f
 | `convert.py` | pipeline candidate -> CanonicalMotion via the adapter importer; rigid placement; FK contact point |
 | `bench.py` + `configs/motiongen/bench.yaml` | generation benchmark grid, CSV rows, summary (049) |
 | `latency.py` | 033.2 guide-schedule variants, Pareto front, go/no-go rule |
+| `latency_study.py` + `configs/motiongen/latency_study.yaml` | 033.2 full study (experiment only, never read by `generate_motion`): config names, targets, per-request rows from API-1 results, per-config aggregates, paired bootstrap deltas, "fastest within tolerance" rule |
 | `blas.py` | limits numpy's OpenBLAS pool around small IK solves (64 threads cost ~6 s per solve on a loaded host) |
 | `determinism.py` | `generation.deterministic` switch (XLA deterministic ops / torch deterministic algorithms), applied by `load_models` |
 | `config.py` | loads `configs/motiongen/motiongen.yaml`, repo/TrajGen paths |
 | `registry.py` + `configs/skills.yaml` | skill registry (issue 030): 8 skills, status, prompts, templates, aliases, version hash (pick variants: `configs/motiongen/pick.yaml`) |
-| `hint_frame.py` | robot_base/world/pelvis target <-> HumanML3D hint frame, per-skill human_from_robot offsets, boxes (031.1); `file` profile + optional `calibration_key` (a map of a multi-map set) |
-| `calibration.py` + `configs/motiongen/hint_calibration.yaml` | 031.2 hint -> hand calibration: map fits (offset / height_affine / per_axis / affine / height_quadratic), leave-one-hint-out CV, inverse checks, the calibration set and its opt-in loader switch (`calibration_overrides`, `with_calibration`; OFF by default) |
+| `hint_frame.py` | robot_base/world/pelvis target <-> HumanML3D hint frame, per-skill human_from_robot maps, boxes (031.1); `file` profile + optional `calibration_key` (a map of a multi-map set) and its `hint_clip` (`HintPoint.clipped`) |
+| `calibration.py` + `configs/motiongen/hint_calibration.yaml` | 031.2 hint -> hand calibration: map fits (offset / height_affine / per_axis / affine / height_quadratic), leave-one-hint-out CV, inverse checks, the calibration set and its loader switch (`calibration_overrides`, `with_calibration`; opt-in for every key except `press_button`; `default_keys` lists the keys the default configs read) |
 | `hints.py` | bit-exact port of the upstream hint functions as templates (032.1) |
 | `sampling.py` | `SamplingParams` validators + documented step totals (033.1) |
 | `sampler.py` | `OmniControlSampler`: model loaded once, SMPL-free (032.2) |
@@ -91,18 +104,22 @@ Lower-level entry points: `pipelines.button.generate_button_candidates(target, f
 | `refine_equivalence.py` + `configs/motiongen/refine_equivalence.yaml` | 032.3 stand-refine equivalence: runs the upstream `Button_Press_real1/refine_motions.py` verbatim (subprocess), our refine on another pytorch_kinematics, joint / task-space / cost metrics and bounds (test + probe only, never used at runtime) |
 | `pipelines/button.py` | `generate_button_candidates`, `ButtonEngine` (032.3) |
 | `pick/` + `configs/motiongen/pick.yaml` | pick skills 038/039/040 (section "Pick skills"): `config`, `hint_templates`, `reach`, `metrics`, `convert`, `retarget`, `refine`, `pipeline` (`PickEngine`), `ik_carry` (130 IK + correction carried through the lift), `api` (API-1 branch), bank via `cache.MotionBank` |
-| `ik/` | reachability map (037) and target-correcting arm IK (130); owned by WS-ik, see its section of the memory file |
+| `ik/` | reachability map (037) and target-correcting arm IK (130); owned by WS-ik, see `ik/README.md` |
 | `service/` | API-1 client/server glue; owned by WS-api1 |
 
 Scripts (`scripts/motiongen/`): `run_generate.py` (API-1 library CLI), `bench_generation.py` (049; `--rebuild`
-re-derives CSV rows from saved results), `build_bank.py` / `bank_eval.py` (135), `exp_latency_sweep.py` (033.2;
-`main(argv, engine)` for a mocked dry run), `calibrate_hint.py` (provisional stand calibration, `--model height_affine`
+re-derives CSV rows from saved results), `build_bank.py` / `bank_eval.py` (135), `exp_latency_sweep.py` (033.2
+reduced sweep; `main(argv, engine)` for a mocked dry run), `latency_study.py` (033.2 full study: batched sampling /
+retarget / refine replayed request by request through the real `generate_motion`, a real-request latency arm, a
+sampler profile and the report; `main(argv, engine=, refine_fn=, models=)` for CPU dry runs), `latency_sonic.py`
+(033.2 optional SONIC open-loop check of the study's saved motions, sonic env), `calibrate_hint.py` (provisional stand calibration, `--model height_affine`
 writes the shipped file), `determinism_probe.py` (per-stage GPU determinism check), `render_m2a.py` (clip of API-1
-results, sonic env), `m2a_report.py` (writes `internal/results/phase1_M2A_completed.md` incl. exact re-run commands),
-`run_button_pipeline.py` / `render_candidates.py` (raw 27-DoF candidates), `ref_generate.py` (upstream CLI reference
-for the sampler test), `smoke_retarget.py`, `calib_study.py` (031.2: grid sweep through API-1, wide hint-space grid,
-fit, held-out A/B; `main(argv, models)` for a CPU dry run) + `calib_report.py` (writes
-`internal/results/phase1_M2A_calibration.md`).
+results, sonic env), `m2a_report.py` (writes the M2A results report incl. exact re-run commands),
+`run_button_pipeline.py` / `render_candidates.py` (raw 27-DoF candidates; `--profile` / `--offset` replace the hint map
+of the variant's skill, `hint_frame.per_skill.<skill>`, and `summary.json` records the profile the candidates used),
+`ref_generate.py` (upstream CLI reference for the sampler test), `smoke_retarget.py`, `calib_study.py` (031.2: grid sweep through API-1, wide hint-space grid,
+fit, held-out A/B against `study.baseline`; `main(argv, models)` for a CPU dry run) + `calib_report.py` (writes
+the calibration report).
 
 ## Arm rule, frames and outputs
 
@@ -110,23 +127,43 @@ fit, held-out A/B; `main(argv, models)` for a CPU dry run) + `calib_report.py` (
   result is mirrored (`mirror.py`; FK-verified: left-hand FK of the mirrored motion = reflected right-hand FK, 1e-4 m).
 * The output motion is placed in **world** with the request's robot_base pose (`frame_pose_world`); `motion.target` =
   `{world, robot_base, pelvis, frame_pose_world}`. `root_pos` is sole-grounded (+0.035 m applied once, by the importer).
-* Hint calibration (`hint_frame.per_skill`): walk-up = constant offset `hint = target + (-0.08, -0.013, +0.172)` (R2);
-  stand = calibration file `configs/motiongen/calib_press_button_stand.yaml` (`hand = A hint + b`, unit forward/lateral
+* Hint calibration (`hint_frame.per_skill`): walk-up = the 031.2 set's `press_button` map (affine inverse + hint clip,
+  `configs/motiongen/hint_calibration.yaml`; default since the code freeze, it replaced the R2 constant offset
+  `(-0.08, -0.013, +0.172)`); stand = calibration file `configs/motiongen/calib_press_button_stand.yaml` (`hand = A hint + b`, unit forward/lateral
   slope, height slope 0.372; written by `scripts/motiongen/calibrate_hint.py`; provisional, 031.2 owns the study).
   The arm IK removes the residual (max correction `ik.max_correction_m` = 0.30 m in `configs/motiongen/ik.yaml`, WS-ik).
 * 031.2 calibration set (`configs/motiongen/hint_calibration.yaml`, `maps.<key>` for `press_button_stand`,
-  `press_button`, `pick:<profile>`): NOT used by default. Opt in per process without touching the defaults:
+  `press_button`, `pick:<profile>`): the default only for `press_button` (walk-up, see above); every other key is opt-in.
+  Opt in per process without touching the defaults:
   ```python
-  from agentic_humanoids.motiongen.calibration import calibration_overrides, with_calibration
-  res = generate_motion(req, models=with_calibration(models))      # same warm sampler/retargeter, new hint maps
+  from agentic_humanoids.motiongen.calibration import calibration_cfg, calibration_overrides, with_calibration
+  res = generate_motion(req, models=with_calibration(models),      # same warm sampler/retargeter, new hint maps
+                        cfg=calibration_cfg())                     # own provenance config_hash + cache key
   ov = calibration_overrides()   # {"motiongen": {...per_skill...}, "pick": {...}} for load_config / load_pick_config
   ```
-  To make it the default (code freeze), point `hint_frame.per_skill.<skill>` (motiongen.yaml) / `hint_frame.<profile>`
-  (pick.yaml) at `{profile: file, calibration_file: configs/motiongen/hint_calibration.yaml, calibration_key: <key>}`;
-  results and the per-skill recommendation: `internal/results/phase1_M2A_calibration.md`.
-* Sampling defaults: `configs/motiongen/sampling.yaml` (033.2: ddim100, upstream guide schedule) for both skills, plus
-  `guidance_scale: 0.5` for the stand skill (`generation.skill_sampling`; upstream 0.10 because the pelvis is hinted every
-  frame). Stand refine capped at 2000 Adam iterations (`refine.stand.max_iters`, upstream 10000).
+  `with_calibration` changes only the engines; without `cfg=calibration_cfg()` a switched result carries the DEFAULT
+  config hash and a `cache_first` request shares the default map's cache entries. `bank_only` serves the motion bank
+  (built with the default maps) whatever the switch says.
+  A key becomes the default by pointing `hint_frame.per_skill.<skill>` (motiongen.yaml) / `hint_frame.<profile>`
+  (pick.yaml) at `{profile: file, calibration_file: configs/motiongen/hint_calibration.yaml, calibration_key: <key>}`
+  (done for `press_button` at the code freeze; the config hash covers motiongen.yaml, not the set file's bytes, so clear
+  that skill's cache entries after re-fitting the set); `calibration.default_keys()` lists the keys the default configs
+  read, so a re-fit of those (`calib_study.py --stages fit --write`) changes live generation at once. The study compares
+  against `study.baseline` (in the set file: the defaults v1 ran with, i.e. the R2 walk-up offset and the stand's
+  upstream guide schedule), so re-running v1 reproduces v1's hints, pinned sampling and current map;
+  results and the per-skill recommendation (calibration report from `calib_report.py`; held-out A/B: the walk-up
+  map halves the pre-IK error, 8.6 -> 4.4 cm selected median, and is recommended; the stand button got worse with its
+  fitted map and the pick maps gave no clear gain, so those keep the current files). Maps carry `hint_clip` (the hint
+  range they were measured on): `to_hint_frame` clips to it (`HintPoint.clipped`), so an inverse never extrapolates;
+  the 031.1 round trip (< 1e-9 m) therefore holds only for hints inside that box (a clipped hint maps back to the
+  predicted hand at the box edge). Adopting the walk-up map departs from the spec's fallback (rely on the IK alone
+  when the 3 cm affine hypothesis fails); it rests on the held-out A/B.
+* Sampling defaults: `configs/motiongen/sampling.yaml` (033.2: ddim100, upstream guide schedule) for both skills; the
+  stand skill overrides it in `generation.skill_sampling` with `guidance_scale: 0.5` (upstream 0.10 because the pelvis is
+  hinted every frame) and, since the code freeze, the 033.2 short final burst
+  `guide_steps: {steps: 10, final_steps: 100, final_t_below: 1}` (1,090 instead of 5,900 guide gradient steps per
+  sample; a request with another `respacing` and no `guide_steps` drops it, see "Sampling parameters"). Stand refine capped at
+  2000 Adam iterations (`refine.stand.max_iters`, upstream 10000).
 
 ## Modes (135) and when each is allowed
 
@@ -187,7 +224,7 @@ generate_motion({"skill_id": "pick_ground", "target": {"position": [0.7, -0.15, 
 # -> FAILED TARGET_UNREACHABLE detail {reason: out_of_reach, profile: ground, variant: approach} in ~ms (out of workspace)
 ```
 
-Decisions (details and numbers: `internal/results/phase1_M2A_pick_completed.md`, memory file section generation):
+Decisions (pick numbers: `docs/results.md`, Generation):
 * No new registry id: the agent's golden tool files enumerate every registry skill, so the stand-in-place side grasp is
   a variant of `pick_side_table` (`pick.yaml skills.pick_side_table.variants`), not a skill of its own.
 * Light refine instead of the upstream Adam re-optimisation (3000 / 10000 / 1500 iterations per motion, toward shifted
@@ -209,20 +246,30 @@ Decisions (details and numbers: `internal/results/phase1_M2A_pick_completed.md`,
 
 `robot_base` = yaw-only frame at the pelvis xy (z=0), captured at request time; it equals DreamControl's generation
 world at motion start. HumanML3D axes (x lateral, y up, z forward): `hml = (robot_y, robot_z, robot_x)`.
-Upstream hint boxes are human scale (SMPL 1.74 m vs G1 1.32 m). The global map is the identity; the two button skills
-override it with a constant offset (`hint_frame.per_skill`, see above); `hint_frame.profile: shipped_affine_v0` inverts
-an affine fit of 96 shipped samples (kept for comparison only: its off-diagonal terms are not identified, R2).
-Upstream sampling boxes, and the robot_base target box whose hints fall inside them (with the per-skill offsets):
+Upstream hint boxes are human scale (SMPL 1.74 m vs G1 1.32 m). The global map is the identity; each button skill
+overrides it in `hint_frame.per_skill` (see above): `press_button` uses the 031.2 set's map (affine inverse + `hint_clip`),
+`press_button_stand` its calibration file (affine, no clip). `hint_frame.profile: shipped_affine_v0` inverts an affine fit
+of 96 shipped samples (kept for comparison only: its off-diagonal terms are not identified, R2). Upstream sampling
+boxes, and the robot_base target box whose hints fall inside them through each skill's default map (`hint_box(skill)`):
 
 | skill | HumanML3D box (x, y, z) | hint box in robot axes (x fwd, y left, z up) | target box (robot_base) |
 |---|---|---|---|
-| press_button | [-0.4, 0.4] x [1.1, 1.2] x [1.4, 1.8] | [1.4, 1.8] x [-0.4, 0.4] x [1.1, 1.2] | [1.48, 1.88] x [-0.39, 0.41] x [0.93, 1.03] |
-| press_button_stand | [-0.2, 0.0] x [1.05, 1.2] x [0.35, 0.45] | [0.35, 0.45] x [-0.2, 0.0] x [1.05, 1.2] | [0.23, 0.33] x [-0.23, -0.03] x [0.86, 1.01] |
-| pick_side_table | [-0.4, 0.4] x [1.1, 1.1] x [1.0, 1.2] | [1.0, 1.2] x [-0.4, 0.4] x [1.1, 1.1] | (identity) |
+| press_button | [-0.4, 0.4] x [1.1, 1.2] x [1.4, 1.8] | [1.4, 1.8] x [-0.4, 0.4] x [1.1, 1.2] | [1.41, 1.86] x [-0.37, 0.41] x [0.89, 1.02] |
+| press_button_stand | [-0.2, 0.0] x [1.05, 1.2] x [0.35, 0.45] | [0.35, 0.45] x [-0.2, 0.0] x [1.05, 1.2] | [0.22, 0.32] x [-0.23, -0.03] x [0.93, 0.98] |
+| pick_side_table | [-0.4, 0.4] x [1.1, 1.1] x [1.0, 1.2] | [1.0, 1.2] x [-0.4, 0.4] x [1.1, 1.1] | (identity; the pick profiles' maps are in `pick.yaml`) |
 
-The target-box column assumes the constant offsets; the stand skill now uses the calibration file (its targets
-x 0.30, y -0.2, z 0.9-1.1 map to hints forward 0.43, lateral -0.17, height 0.97-1.51). Targets outside the boxes are hint
-extrapolations; they are generated anyway (`in_box=False` in provenance) and corrected by the arm IK when within its radius (0.30 m).
+The stand file's height slope (0.372) makes its target box flat in height: the stand's working targets (x 0.30,
+y -0.2, z 0.9-1.1) map to hints forward 0.43, lateral -0.17, height 0.97-1.51 (the upstream box spans 1.05-1.2).
+Walk-up hints outside the map's `hint_clip` (the hint range the 031.2 set was measured on: forward 1.32-1.72, lateral
+-0.363 to -0.013, height 1.072-1.372 m, robot axes) are CLIPPED to it, not extrapolated (`HintPoint.clipped`, `clipped`
+in the hint provenance and in `provenance.extra.hint`); `in_box` and `box_distance_m` then describe the clipped hint.
+The clip range is not the upstream box, so a walk-up hint, clipped or not, can still lie outside it (`in_box=False`,
+`extrapolation=True`). Maps without `hint_clip` (the stand and pick files) do not clamp: targets outside their boxes are
+hint extrapolations, generated anyway (`in_box=False` in provenance for the stand). Pick candidates: `in_box` is always
+True (their hint-frame call has no skill box); `extrapolation=True` marks hints outside the profile's `hint_box_hml`
+(side_stand / side_approach, whose boxes have a zero height span, so nearly every target is flagged); top_stand and
+ground have no box and are never flagged. Either way the arm IK corrects the residual when it is within its
+radius (0.30 m).
 
 ## Sampling parameters (033.1)
 
@@ -237,6 +284,30 @@ extrapolations; they are generated anyway (`in_box=False` in provenance) and cor
 
 `final_t_below` keys on the respaced index: with `ddim50` the last 10 of 50 steps run 500 gradient steps each. Guide
 gradient steps per sample (computed): 14,900 (default), 5,900 (ddim100), 5,400 (ddim50).
+
+Through API-1 the effective values are `configs/motiongen/sampling.yaml` (`recommended`: ddim100, 10 / 500 / 10) <
+`generation.default_sampling` < `generation.skill_sampling.<skill>` (stand: `guidance_scale` 0.5 and the short burst
+10 / 100 / 1) < the request's `options.sampling` (button skills; pick skills use `pick.yaml`
+`generation.profile_sampling.<profile>` in place of `skill_sampling`, without the respacing rule below). A `skill_sampling` `guide_steps` schedule is tied to the respacing it
+was validated with (the respacing in effect at the skill level: `ddim100` for the stand). A request whose
+`options.sampling.respacing` differs from it and that sets no `guide_steps` drops the skill's schedule and gets the
+lower levels' one (`sampling.yaml` / `default_sampling`: 10 / 500 / 10); the skill's other keys still apply (stand
+`guidance_scale` 0.5). Stand: the default gives `ddim100` + 10 / 100 / 1 (1,090 guide steps); `{respacing: ddim50}` gives
+`ddim50` + 10 / 500 / 10 (5,400; `ddim50` with the burst, 590, was rated infeasible in 033.2); `{respacing: ddim100}`
+keeps the burst. Pass `guide_steps` to choose a schedule explicitly.
+
+033.2 full study (run `runs/gen_latency/v2`; stand skill, 20 reachable targets
+x 3 seeds x K=8, every request measured in robot space after retarget + refine + import + arm IK): today's default
+(ddim100, upstream guide schedule) matches 1000 steps (pre-IK contact error +0.1 cm, feasible share -1.3 pp) at 3.0x
+faster sampling, and its sampling time is 84 % guide gradients. Shortening the final burst to 100 steps on the last
+step (`guide_steps: {steps: 10, final_steps: 100, final_t_below: 1}`, "scaled") is the fastest setting within the stated
+tolerance (+2 cm error, +10 pp gated, +20 % peak joint accel/speed vs 1000 steps): sampling 15.6 s vs 66.6 s per K=8
+request, stand request 79 s vs 121 s, at +1.4 cm pre-IK error and -7.9 pp feasible share (post-IK error unchanged).
+It is the recommended change for the code freeze, for the STAND skill only (per-skill override
+`generation.skill_sampling.press_button_stand.guide_steps`); applied at the code freeze (`configs/motiongen/motiongen.yaml`;
+`sampling.yaml` unchanged). On the walk-up skill (reduced check, 2 seeds) it fails the error bound (+2.2 cm, 4 of 40 requests without a
+feasible candidate: the press lands too late), so the shared default stays. Without any burst 20-32 pp more candidates are gated; ddim50/ddim25 with the upstream schedule also pass
+but sample in 49-56 s (the 500-step burst still lands on 10 steps); 10 steps cost 3.6-5.3 cm.
 
 ## Differences from upstream (details in each file header)
 
@@ -262,18 +333,27 @@ gradient steps per sample (computed): 14,900 (default), 5,900 (ddim100), 5,400 (
   executables with host callbacks. The first retarget solve of every new process compiles for ~2-3 min (~4.3 min with
   XLA deterministic ops); later calls in the same process take ~1-2 s per motion. Keep one warm process (API-1 server).
 
+## Requests from other modules
+
+- From eval (failure modes): `check_reachability` and API-2's 037 check (`orchestrator.regrounding.workspace_verdict`)
+  query different points near the workspace boundary. In M4, three stored candidate sets (generation seed 1) passed API-2's
+  check and were refused here as `out_of_reach`, 0.1-8.6 mm outside the right arm's set. This cost 38 runs. Aligning the two
+  gates is open; the orchestrator README records the same request.
+
 ## Tests
 
 ```bash
 # CPU unit tests (sonic or trajgen env; every motiongen unit test file, ~1.5 min) + doctests (~5 s)
-PYTHONDONTWRITEBYTECODE=1 .envs/sonic/bin/python -m pytest -p no:cacheprovider -o addopts='' -q tests/unit/test_motiongen_*.py
+PYTHONDONTWRITEBYTECODE=1 .envs/sonic/bin/python -m pytest -p no:cacheprovider -o addopts='' -q tests/unit/test_motiongen_*.py \
+  tests/unit/test_run_button_pipeline_cli.py
 PYTHONDONTWRITEBYTECODE=1 .envs/sonic/bin/python -m pytest -p no:cacheprovider -o addopts='' -q --doctest-modules \
-  src/agentic_humanoids/motiongen/{config,registry,hint_frame,hints,sampling,api,cache,ranking,convert,mirror,bench,latency,blas,determinism,sampler,calibration}.py \
+  src/agentic_humanoids/motiongen/{config,registry,hint_frame,hints,sampling,api,cache,ranking,convert,mirror,bench,latency,latency_study,blas,determinism,sampler,calibration}.py \
   src/agentic_humanoids/motiongen/pipelines/{__init__,button}.py \
   src/agentic_humanoids/motiongen/pick/{__init__,config,hint_templates,reach,metrics,convert,pipeline,api,ik_carry}.py
 # pick skills only (CPU, fake pick engine; includes the bit-exact wrist_text_lift_real check)
 PYTHONDONTWRITEBYTECODE=1 .envs/sonic/bin/python -m pytest -p no:cacheprovider -o addopts='' -q tests/unit/test_motiongen_pick.py
-# 031.2 calibration only (CPU: fit/CV/loader switch + a fake-engine dry run of calib_study.py / calib_report.py)
+# 031.2 calibration only (CPU: fit/CV/loader switch + fake-engine dry runs of calib_study.py / calib_report.py, incl.
+# the study.baseline reproduction check)
 PYTHONDONTWRITEBYTECODE=1 .envs/sonic/bin/python -m pytest -p no:cacheprovider -o addopts='' -q tests/unit/test_motiongen_calib.py
 # GPU tests (trajgen env, minutes): sampler == upstream CLI (bit-exact), same-seed sampler determinism, guidance spy;
 # retarget/refine regression vs shipped upstream files (walk-up; stand: port check vs the verbatim upstream script,
@@ -283,8 +363,7 @@ scripts/remote/clifford/run_job.sh <gpu> logs/motiongen_gpu_tests.log .envs/traj
   -p no:cacheprovider -o addopts='' -q -rA tests/gpu/test_motiongen_sampler.py tests/gpu/test_motiongen_pipeline.py \
   tests/gpu/test_motiongen_pipeline_determinism.py -m gpu
 ```
-Stand-refine equivalence (032.3): reference stack (once) and the probe behind the numbers
-(`internal/results/phase1_M2A_refine_equivalence.md`); the CPU port check is `tests/unit/test_motiongen_refine_equivalence.py`
+Stand-refine equivalence (032.3): reference stack (once) and the probe behind the numbers; the CPU port check is `tests/unit/test_motiongen_refine_equivalence.py`
 (slow, trajgen):
 ```bash
 ~/.local/bin/uv pip install --python .envs/trajgen/bin/python --target .tmp/pk_0.7.5 --no-deps --link-mode=copy pytorch-kinematics==0.7.5
@@ -292,11 +371,10 @@ CUDA_VISIBLE_DEVICES= .envs/trajgen/bin/python scripts/motiongen/refine_equivale
   --device cpu --jobs 3 --pk-path pk075=.tmp/pk_0.7.5 --variants ours upstream upstream@pk075 ours@pk075 upstream+pert0
 ```
 The sampler equivalence test needs `runs/motiongen/ref_n4_s10` made on the SAME host by the unmodified upstream CLI
-(`scripts/motiongen/ref_generate.py`, run from a symlinked TrajGen workspace that adds `glove/`, see
-`internal/results/phase1_M2A_completed.md`): different GPUs give different diffusion numerics.
+(`scripts/motiongen/ref_generate.py`, run from a symlinked TrajGen workspace that adds `glove/`): different GPUs give different diffusion numerics.
 
 ## Demo
 
-`internal/results/phase1_M2A_completed.mp4` (+ `.md` with the exact re-run commands and the measured numbers).
-Picks (038/039/040): `internal/results/phase1_M2A_pick_completed.{mp4,md}` (scripts `scripts/motiongen/pick_experiments.py`,
-`pick_report.py`, `render_pick_clip.py`; grid `configs/motiongen/pick_bench.yaml`).
+M2A clip: `scripts/motiongen/render_m2a.py`; report with the exact re-run commands and the measured numbers:
+`scripts/motiongen/m2a_report.py`. Picks (038/039/040): clip and report from `scripts/motiongen/pick_experiments.py`,
+`pick_report.py`, `render_pick_clip.py` (grid `configs/motiongen/pick_bench.yaml`).

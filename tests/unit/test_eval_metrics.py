@@ -113,6 +113,47 @@ def test_sim_dict_roundtrip():
     )
 
 
+def test_api2_mpjpe_l_is_pelvis_frame_not_sonic():
+    """API-2's recorder has no reference root, so the api2 row poses the reference at the measured pelvis pose: a pelvis
+    tilt with exact joints costs 0 there and every recorder row counts. API-2's own ``mpjpe_l_mm`` is
+    ``tracking.telemetry.mpjpe_l`` on the tracker's record (the reference at its own root, translation-only root
+    subtraction: SONIC's ``mpjpe_l``): it counts the tilt and leaves out each segment's lead-in and end-hold rows. This
+    module's 088 metric gives the same value on those rows when the layout records the reference root; mpjpe_pa ignores
+    the tilt."""
+    from agentic_humanoids.adapter.fk import BODY_NAMES, fk_bodies
+    from agentic_humanoids.eval.telemetry import SONIC_BODY_NAMES, synthetic_api2_arrays
+    from agentic_humanoids.tracking.telemetry import mpjpe_l
+
+    T, th = 20, np.radians(2.0)
+    a = synthetic_api2_arrays(T=T)
+    a["root_quat"] = np.tile([np.cos(th / 2), 0.0, np.sin(th / 2), 0.0], (T, 1))  # robot pelvis pitched 2 deg
+    row = M.telemetry_row(from_arrays(a))
+    assert row["mpjpe_l_mm"] == 0.0 and row["n_frames"] == T and row["mpjpe_pa_mm"] == pytest.approx(0.0, abs=1e-6)
+    idx = [list(BODY_NAMES).index(n) for n in SONIC_BODY_NAMES]  # 14 bodies in SONIC order
+    rob = fk_bodies(a["q"], a["root_pos"], a["root_quat"])[0][:, idx]
+    ref = fk_bodies(a["q_ref"], a["root_pos"], np.tile([1.0, 0.0, 0.0, 0.0], (T, 1)))[0][:, idx]  # upright reference root
+    rel = ref[0] - ref[0, :1]  # pelvis-relative bodies; the robot's are the same, rotated
+    rot = np.array([[np.cos(th), 0.0, np.sin(th)], [0.0, 1.0, 0.0], [-np.sin(th), 0.0, np.cos(th)]])
+    err = rel @ (rot - np.eye(3)).T  # per-body error of a motion row
+    want = float(np.linalg.norm(err, axis=1).mean()) * 1000.0
+    assert want > 5.0
+    # the tracker's record, one segment: rows 0-4 lead-in blend, 5-14 motion, 15-19 end-hold pad; the right wrist is
+    # 50 mm off in the lead-in and end-hold rows only
+    w = SONIC_BODY_NAMES.index("right_wrist_yaw_link")
+    off = np.zeros((T, 14, 3))
+    off[:5, w, 0] = off[15:, w, 0] = 0.05
+    trk = {"segment_id": np.zeros(T, int), "ref_idx": np.arange(T), "terminated": np.zeros(T, bool), "ref_body_pos": ref,
+           "robot_body_pos": rob + off, "segments": [{"segment_id": 0, "n_lead_in": 5, "n_motion": 15}]}
+    assert mpjpe_l(trk) == pytest.approx(want, rel=1e-9)  # tilt counted, lead-in and end-hold rows left out
+    lead = float(np.linalg.norm(err + off[0], axis=1).mean()) * 1000.0
+    assert mpjpe_l(trk, skip_lead_in=False) == pytest.approx((5 * lead + 10 * want) / 15, rel=1e-9) and lead > want
+    sonic = synthetic_telemetry(T=10)  # this module's metric on a layout with the reference root, the motion rows
+    sonic.body_pos, sonic.ref_body_pos = rob[5:15], ref[5:15]
+    m = M.tracking_metrics(sonic)
+    assert m["mpjpe_l_mm"] == pytest.approx(mpjpe_l(trk), rel=1e-9) and m["n_frames"] == 10
+    assert m["mpjpe_pa_mm"] == pytest.approx(0.0, abs=1e-6)
+
+
 # ---- 089 end effector ------------------------------------------------------------------------------------------------
 def _tel_with_hand_motion(T=60):
     tel = synthetic_telemetry(T=T)

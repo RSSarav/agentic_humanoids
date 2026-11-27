@@ -133,7 +133,22 @@ def test_report_on_synthetic_csvs(tmp_path):
     assert d["n"] == 18 and d["lo"] > 0.03
     txt = (tmp_path / "report.md").read_text()
     assert "**GO** -> `ddim100/default`" in txt and "fail: err" in txt
+    # 3.0x on the sampling stage, (180 + 62) / (60 + 62) = 1.98x on the whole request: both below the 5x hypothesis
+    assert sel["speedup_total"] == 1.98 and sel["hypothesis_pass_total"] is False
+    assert "sampling stage: **FAIL**" in txt and "whole request (`ddim100/default`, 1.98x): **FAIL**" in txt
     assert json.loads((tmp_path / "summary.json").read_text())["selection_vs_reference"]["choice"] == "ddim100/default"
+
+
+def test_paired_savings_lists_every_pair():
+    mod = _script()
+    rows = [{"config": "today", "target_index": t, "seed": 0, "sample_s": 66.0, "total_s": tot}
+            for t, tot in enumerate([138.0, 114.0, 110.0, 128.0])]
+    rows += [{"config": "fast", "target_index": t, "seed": 0, "sample_s": 16.0, "total_s": tot}
+             for t, tot in enumerate([64.0, 86.0, 72.0, ""])]  # last fast request has no total: dropped from total_s
+    s = mod.paired_savings(rows, "today", "fast")
+    assert s["sample_s"]["per_pair"] == [50.0] * 4 and s["sample_s"]["n"] == 4
+    assert s["total_s"]["per_pair"] == [74.0, 28.0, 38.0] and s["total_s"]["median"] == 38.0
+    assert s["total_s"]["n"] == 3 and abs(s["total_s"]["median_rel"] - 38.0 / 110.0) < 1e-9
 
 
 # ------------------------------------------------------------------------------------------------ latency phase (stub)

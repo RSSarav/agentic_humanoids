@@ -1,10 +1,18 @@
-# First-pass failure taxonomy (issue 119 style) for the M4 button sweeps. Read by agentic_humanoids.eval.failure_modes.
+# Failure taxonomy (issue 119 style) for the M4 button sweeps. Read by agentic_humanoids.eval.failure_modes.
 # One label per run, first matching rule wins (order in failure_modes.py / README). Executed misses get the DOMINANT term
 # of API-2's own error split (plan / SONIC joint tracking / pelvis drift at contact); 119's "drift > 100 mm with local
 # < 50 mm" rule was replaced by this after the infrastructure pilot (runs/M4_pilot, before any benchmark result was
 # analysed) showed open-loop walk-ups with 350-460 mm drift and 140 mm tracking, which 119's rule would call "tracking".
 # The thresholds below only mark a dominant term that is still small ("_small" suffix in the rule id).
+#
+# Version 2 (the one allowed revision; v1 is frozen in failure_modes_v1.yaml and reported next to this one):
+#   * PERCEPTION_FAILED -> perception (119's mapping, missing from v1, which labelled these runs "other");
+#   * TARGET_UNREACHABLE with reason out_of_reach -> ik: API-1's reachable-set gate refused the request (in M4: three
+#     stored candidate sets, generation seed 1, 0.1-8.6 mm outside the right arm's set, replayed by every arm), although
+#     API-2's own 037 check, which queries a different point, had passed with a 1.1-4.7 cm margin.
+# Thresholds are unchanged from v1.
 config_version: 1
+rules_version: 2
 thresholds:
   drift_mm: 100.0          # 119 drift threshold
   tracking_mm: 50.0        # 119 local/tracking threshold (SONIC joint-tracking term at contact, tracking_err_mm)
@@ -13,10 +21,13 @@ thresholds:
 # Labels (report order). success = not a failure; out_of_workspace = API-2's 037 refusal before anything moved (listed
 # separately; under the pre-registered exclusion rule it is still a TARGET_UNREACHABLE result, i.e. success = false).
 # unverified_press = the legacy detector said pressed but the offline contact check (press_verify.yaml) did not find the hand
-# at the depressed cap face (user requirement: only a hand push counts).
-categories: [success, unverified_press, infrastructure, out_of_workspace, fall, timeout, approach, generation, ik, drift, tracking, contact, other]
-# API-2 error reasons (error.detail.reason) that mean "the plan was rejected by the IK / posture / predicted-error gates".
-ik_reasons: [beyond_ik_reach, beyond_bank_ik_reach, contorted_ik, predicted_contact_error, ik_failed]
+# at the depressed cap face (only a hand push counts as a press).
+categories: [success, unverified_press, infrastructure, out_of_workspace, perception, fall, timeout, approach, generation, ik, drift, tracking, contact, other]
+# Error codes meaning "the target could not be perceived" (nothing moved).
+perception_codes: [PERCEPTION_FAILED]
+# API-2 / API-1 error reasons (error.detail.reason) that mean "the plan was rejected by the reachable-set / IK / posture /
+# predicted-error gates".
+ik_reasons: [beyond_ik_reach, beyond_bank_ik_reach, contorted_ik, predicted_contact_error, ik_failed, out_of_reach]
 generation_codes: [GENERATION_FAILED, NO_FEASIBLE_CANDIDATE]
 # Open-loop conditions: the walk is never corrected, so a stop outside the reach box is drift during the walk (rule 9),
 # not an approach-controller failure (rule 6 applies to closed-loop walk-ups only).

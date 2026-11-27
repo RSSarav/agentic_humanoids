@@ -1,0 +1,11 @@
+{
+ "exps": [
+  "E1_m4r5",
+  "E2_m4hr",
+  "E3_m4r5",
+  "E4_m4hr",
+  "ABL_m4r5"
+ ],
+ "runs": 1700,
+ "copies_skipped": 240
+}

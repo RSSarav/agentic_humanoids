@@ -1,0 +1,26 @@
+# Demo clip v2 layout and timing (scripts/demo_e2e/build_stage_clip_v2.py). Presentation only; no pipeline code reads it.
+config_version: 1
+size: [1280, 720]            # whole frame; the side panel takes panel_width on the right, the main view the rest
+panel_width: 380
+fps: 25
+crf: 26                      # libx264 quality
+# Fixed third-person view: v1 azimuth / elevation, pulled back and aimed higher (v1: distance 3.2, lookat_z 0.8) so the
+# robot and the button sit below the torso-camera inset band (v1 framing put the press under a top-right inset).
+main_camera: {distance: 3.8, azimuth: 60.0, elevation: -12.0, lookat_z: 1.1}
+hand: dex3                   # replay hand geometry (render module; main view and torso-camera inset)
+inset:
+  size: [384, 288]           # torso-camera inset
+  corner: top_right          # top_right | top_left (top_left covers the robot at the spawn in this framing)
+  margin: 14
+  magnifier_px: 104          # perception steps: zoom box around the target (inset pixels; 0 = off)
+  magnifier_src_px: 40       # source square (camera pixels) shown in the zoom box
+holds_s:                     # stages that were not robot motion are holds on the robot's pose at that moment
+  instruction: 2.0
+  perception_step: 1.5       # each of the 5 perception steps (raw image, detection, depth, 3D points + plane, target)
+  agent: 2.4
+  reground: 2.4
+  result: 3.0
+event_linger_s: 0.6          # press-event banner stays this long after the event ends
+push_min_mm: 5.0             # a contact-verified hand push of at least this travel counts (any phase)
+contact_min_mm: 0.5          # cap travel above this = in contact (event detection, contacting finger link)
+footer_prefix: "Simulation; agent replayed"   # + "; <camera overlay label>" when the run used a demo camera overlay

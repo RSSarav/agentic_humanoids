@@ -88,7 +88,8 @@ def _solve_end(side: str, q_from: np.ndarray, p: np.ndarray, R: np.ndarray | Non
     """Waypoint pose: warm start from ``q_from`` (keeps the arm branch), restarts only when that misses; posture term
     toward ``q_nom`` (``ik.w_posture``)."""
     return solve_hand_pose(side, q_from, p, R, w_finger=w[0], w_palm=w[1], iters=ik.iters, restarts=ik.restarts,
-                           margin=ik.joint_margin_rad, max_err_m=ik.max_err_m, q_nom=q_nom, w_reg=ik.w_posture)  # fmt: skip
+                           margin=ik.joint_margin_rad, max_err_m=ik.max_err_m, q_nom=q_nom, w_reg=ik.w_posture,
+                           stop_rel=getattr(ik, "stop_rel", 0.0))  # fmt: skip
 
 
 def _ik_path(side: str, q0: np.ndarray, p0: np.ndarray, p1: np.ndarray, n: int, Rt: np.ndarray | None, ik: Any,
@@ -107,9 +108,12 @@ def _ik_path(side: str, q0: np.ndarray, p0: np.ndarray, p1: np.ndarray, n: int, 
     for s in _cos_path(n):
         R = Rt if qa is None else quat_to_mat(quat_slerp(qa[0], qa[1], min(1.0, s / max(rot_frac, 1e-3))))
         q_init = q0 + s * (q1 - q0)
-        q, info = solve_hand_pose(side, q_init, p0 + s * (p1 - p0), R, w_finger=w[0], w_palm=w[1], iters=60, margin=ik.joint_margin_rad)
+        sr = getattr(ik, "stop_rel", 0.0)
+        q, info = solve_hand_pose(side, q_init, p0 + s * (p1 - p0), R, w_finger=w[0], w_palm=w[1], iters=getattr(ik, "path_iters", 60),
+                                  margin=ik.joint_margin_rad, stop_rel=sr)  # fmt: skip
         if info["pos_err_m"] > ik.max_err_m and out:  # warm start from the previous frame instead of the joint interpolation
-            q2, i2 = solve_hand_pose(side, out[-1], p0 + s * (p1 - p0), R, w_finger=w[0], w_palm=w[1], iters=150, margin=ik.joint_margin_rad)
+            q2, i2 = solve_hand_pose(side, out[-1], p0 + s * (p1 - p0), R, w_finger=w[0], w_palm=w[1], iters=150, margin=ik.joint_margin_rad,
+                                     stop_rel=sr)  # fmt: skip
             if i2["pos_err_m"] < info["pos_err_m"]:
                 q, info = q2, i2
         out.append(q.copy())
@@ -251,7 +255,8 @@ def _solve_block(side: str, q_start: np.ndarray, wps: dict[str, np.ndarray], Rt:
     tol = ik.max_err_m if max_err_m is None else max_err_m
     q_hi, inf = solve_hand_pose(side, q_start, wps["hi"], Rt, w_finger=w[0], w_palm=w[1], iters=ik.iters,
                                 restarts=ik.restarts if restarts is None else restarts,
-                                margin=ik.joint_margin_rad, max_err_m=ik.max_err_m, q_nom=q_nom, w_reg=ik.w_posture)  # fmt: skip
+                                margin=ik.joint_margin_rad, max_err_m=ik.max_err_m, q_nom=q_nom, w_reg=ik.w_posture,
+                                stop_rel=getattr(ik, "stop_rel", 0.0))  # fmt: skip
     if inf["pos_err_m"] > tol or inf["finger_err_rad"] + inf["palm_err_rad"] > ik.max_orient_err_rad:
         raise plan_error("ik_waypoint", f"no hand pose at the reach-end waypoint (err {1000 * inf['pos_err_m']:.1f} mm, "
                          f"orientation {inf['finger_err_rad'] + inf['palm_err_rad']:.2f} rad)", waypoint="hi", ik=inf)  # fmt: skip
@@ -309,14 +314,18 @@ def build_pick_reference(m: CanonicalMotion, plan: GraspPlan, cfg: Any, keepout:
     q_nom = q_c  # the generated grasp posture: every IK solution is pulled toward it (ik.w_posture)
     clip_retract = plan.extra.get("after_dwell") == "clip_retract"
     tol = plan.extra.get("ik_tol_m")
-    block, binfo = _solve_block(side, q_c, wps, Rt, cfg, fps, q_nom=q_nom, lift=not clip_retract, max_err_m=tol)
-    q_hi = block[0]
+    tw = plan.extra.get("transit_w")
+    cut_mode = keepout is not None and tw is not None
+    if cut_mode and getattr(cfg.reference, "skip_precheck_block", False):
+        block = binfo = q_hi = None  # cut + transit: the block is solved after the transit (the pre-check result is discarded)
+    else:
+        block, binfo = _solve_block(side, q_c, wps, Rt, cfg, fps, q_nom=q_nom, lift=not clip_retract, max_err_m=tol)
+        q_hi = block[0]
     reach = next((p for p in m.phases if p.name == "reach"), None)
     r0 = int(reach.start) if reach is not None else max(0, c - cfg.reference.min_ramp_frames)
     r0 = max(0, min(r0, c - cfg.reference.min_ramp_frames))
-    tw = plan.extra.get("transit_w")
     mode, r_cut, n_tr, e_tr, tinfo = "blend", None, 0, 0.0, None
-    if keepout is not None and tw is not None:
+    if cut_mode:
         from agentic_humanoids.motiongen.ik.arm_chain import ArmChain
 
         mode = "cut_transit"
@@ -377,13 +386,15 @@ def build_pick_reference(m: CanonicalMotion, plan: GraspPlan, cfg: Any, keepout:
     ph = [Phase(p.name, p.start, min(p.end, r0)) for p in m.phases if p.start < r0 and p.name not in ("reach", "contact", "retract")]
     ph = [p for p in ph if p.end > p.start]
     ph += [Phase("reach", r0, c + 1), Phase("approach", c + 1, contact), Phase("contact", contact, lift0), Phase("retract", lift0, T)]
-    win = s0 if cfg.reference.window_open == "stroke_start" else contact
+    win_mode = plan.extra.get("window_open") or cfg.reference.window_open
+    win = s0 if win_mode == "stroke_start" else contact
     info = {"side": side, "pre_grasp_frame": c, "ramp_start": r0, "stroke_start": s0, "contact_frame": contact, "lift_start": lift0,
             "frames": T, "block_frames": n_b, "counts": k, "ik_err_max_mm": round(1000 * binfo["ik_err_m"], 3),
             "waypoints_pelvis": {kk: np.round(v, 4).tolist() for kk, v in wps.items()},
             "rot_target_pelvis": np.round(Rt, 5).tolist(), "window_open_frame": win, "dc_contact_frame": int(m.contact_frame),
             "q_nom_arm": np.round(q_nom[arm], 5).tolist(), "reach_mode": mode, "cut_frame": r_cut,
             "after_dwell": "clip_retract" if clip_retract else "ik_lift", "clip_retract_frames": n_ret, "transit_frames": n_tr, "transit_ik_err_mm": round(1000 * e_tr, 3),
+            "window_mode": win_mode,
             "transit": tinfo}  # fmt: skip
     prov = dict(m.provenance)
     prov["pick_block"] = info
@@ -429,10 +440,11 @@ def resolve_block(m: CanonicalMotion, f: int, offset_pelvis, cfg: Any) -> Canoni
 
 
 def place_reference(q_from, root_pos, root_quat, fps: float, side: str, palm_target_w, approach_w, cfg: Any,
-                    ) -> tuple[CanonicalMotion, dict[str, Any]]:  # fmt: skip
+                    max_err_m: float | None = None, stop_rel: float = 0.0) -> tuple[CanonicalMotion, dict[str, Any]]:  # fmt: skip
     """083 place (engineering, not generated): from the held pose ``q_from`` (body fixed at ``root_pos``/``root_quat``),
     min-jerk arm move to the IK pose that puts the palm on ``palm_target_w`` (weak side_back orientation), hold,
-    release (window ``release_frame``), hold for the basket detector.
+    release (window ``release_frame``), hold for the basket detector. ``max_err_m`` (default ``grasp.ik.max_err_m``) is
+    the accepted palm position residual (a relaxed value lets a caller take the reachable pose nearest the target).
 
     Example:
         >>> from agentic_humanoids.orchestrator.pick.config import load_pick_config
@@ -451,10 +463,10 @@ def place_reference(q_from, root_pos, root_quat, fps: float, side: str, palm_tar
     q0 = np.asarray(q_from, dtype=np.float64).reshape(29)
     tgt = pel.inverse().apply(np.asarray(palm_target_w, dtype=np.float64))
     q1, inf = solve_hand_pose(side, q0, tgt, Rt, w_finger=pc.w_finger, w_palm=pc.w_palm, iters=ik.iters, restarts=ik.restarts,
-                              margin=ik.joint_margin_rad, max_err_m=ik.max_err_m)  # fmt: skip
-    q1, inf2 = solve_hand_pose(side, q1, tgt, None, iters=ik.iters, margin=ik.joint_margin_rad)  # exact position, orientation kept nearby
+                              margin=ik.joint_margin_rad, max_err_m=ik.max_err_m, stop_rel=stop_rel)  # fmt: skip
+    q1, inf2 = solve_hand_pose(side, q1, tgt, None, iters=ik.iters, margin=ik.joint_margin_rad, stop_rel=stop_rel)  # exact position
     inf = inf | {"pos_err_m": inf2["pos_err_m"]}
-    if inf["pos_err_m"] > ik.max_err_m:
+    if inf["pos_err_m"] > (ik.max_err_m if max_err_m is None else max_err_m):
         raise plan_error("ik_place", f"no hand pose over the container (err {1000 * inf['pos_err_m']:.1f} mm)", ik=inf)
     arm = ARM_SLICE[side]
     n_mv = max(2, int(round(pc.move_s * fps)))

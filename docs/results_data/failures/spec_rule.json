@@ -1,0 +1,22 @@
+{
+ "n": 883,
+ "agree": 559,
+ "agreement_pct": 63.3,
+ "confusion": {
+  "contact": {
+   "contact": 1
+  },
+  "drift": {
+   "drift": 100,
+   "tracking": 267,
+   "unclassified": 4
+  },
+  "generation": {
+   "unclassified": 1
+  },
+  "tracking": {
+   "tracking": 458,
+   "unclassified": 52
+  }
+ }
+}

@@ -1,0 +1,75 @@
+{
+  "base": "A",
+  "crosscheck_column": "success_contact",
+  "dr": "on",
+  "hypothesis": "H1",
+  "median_ci": [
+    -556.97,
+    -524.01
+  ],
+  "median_diff": -542.2099999999999,
+  "missing_runs": [],
+  "n_min": 70,
+  "n_pairs": 61,
+  "protocol_hash": "8486c72e342eddea",
+  "reason": "CI excludes 0, reduction 542.2 >= 20.0 mm, success CIs non-overlapping",
+  "reconciliation": {
+    "excluded": 0,
+    "failed": 0,
+    "headline_missing": 0,
+    "headline_missing_fraction": 0.0,
+    "headline_planned": 280,
+    "max_missing_fraction": 0.02,
+    "max_provenance_mismatch_fraction": 0.0,
+    "missing": 0,
+    "missing_fraction": 0.0,
+    "ok": 560,
+    "planned": 560,
+    "provenance_checked": 560,
+    "provenance_mismatch": 0,
+    "unplanned": 0
+  },
+  "success_base": [
+    0,
+    70,
+    0.0,
+    3.2889556966430207e-18,
+    0.05202306241026689
+  ],
+  "success_column": "detector",
+  "success_treat": [
+    35,
+    70,
+    0.5,
+    0.3859571764530239,
+    0.614042823546976
+  ],
+  "synthetic": false,
+  "treat": "B",
+  "verdict": "supported",
+  "verdict_crosscheck": {
+    "ci": null,
+    "diff": null,
+    "n_min": 70,
+    "n_pairs": 61,
+    "reason": "CI excludes 0, reduction 542.2 >= 20.0 mm, success CIs non-overlapping",
+    "success_base": [
+      0,
+      70,
+      0.0,
+      3.2889556966430207e-18,
+      0.05202306241026689
+    ],
+    "success_treat": [
+      25,
+      70,
+      0.35714285714285715,
+      0.2550333927163484,
+      0.47411605368658494
+    ],
+    "verdict": "supported"
+  },
+  "warnings": [
+    "2 (cell, seed, skill) unit(s) were served by more than one stored candidate set (regenerated mid-sweep?), e.g. z0.90_y+0.00_d0.30__g1__press_button_stand"
+  ]
+}

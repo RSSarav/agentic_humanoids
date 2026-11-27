@@ -126,8 +126,11 @@ main() {
   fi
 
   # Same variables as scripts/env/common.sh; no CUDA_VISIBLE_DEVICES because the
-  # one visible GPU is ordinal 0 in both CUDA and Vulkan (R6).
-  ah_export_job_env "${GPU}"
+  # one visible GPU is ordinal 0 in both CUDA and Vulkan (R6). If the job TMPDIR
+  # cannot be prepared (ah_job_tmpdir in scripts/env/tmpdir.sh), refuse before
+  # starting Kit (run_job.sh stops there too); the reason goes to the log.
+  ah_export_job_env "${GPU}" 2>>"${LOGFILE}" \
+    || finish REFUSED "cannot prepare the job environment (TMPDIR); not starting Isaac (log ${LOGFILE})" 3
   unset CUDA_VISIBLE_DEVICES
   ah_log "starting Isaac Sim 5.1 render smoke test on GPU ${GPU} (limit ${TIME_LIMIT_S}s)"
   cd "${AH_ROOT}" || finish REFUSED "cannot cd to ${AH_ROOT}" 3

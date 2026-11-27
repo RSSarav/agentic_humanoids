@@ -17,7 +17,12 @@ actually is and re-plans the reach there. It also implements API-2 (`execute_ski
 
 1. **Validate and resolve:** registry alias -> skill id; target frame -> world button face; the press direction is
    `-approach_normal` (else the robot heading).
-2. **Workspace check:** classify the target with the reachable set (`motiongen.ik`). Outside it, return
+2. **Pressing hand and workspace check:** a button on the robot's left is pressed with the left hand
+   (`press.allow_left_mirror`, default true; stand skill: the target's side in the pelvis frame; walk-up skill: more
+   than `approach.left_min_lateral_m` = 0.10 m to the left in the wall-facing frame at request time). Every clip source
+   is right-handed, so a left-hand clip is the source's clip for the mirrored target `(x, -y, z)`, mirrored back across
+   the robot's sagittal plane (joints, root, phases; `provenance.left_mirror`). The walk-up approach then aims for the
+   mirrored standoff. Classify the target with the reachable set (`motiongen.ik`) for that hand. Outside it, return
    `TARGET_UNREACHABLE` with `reason: out_of_workspace` before anything moves (reported separately, never counted
    as a failure).
 3. **Approach** (walk-up skill only): pick a DreamControl walk-up clip prefix that matches the needed
@@ -26,7 +31,9 @@ actually is and re-plans the reach there. It also implements API-2 (`execute_ski
    (`approach.arm_pose: walking`; `reach_freeze` = the earlier freeze at the stop frame, which could hold a
    half-raised arm through the standstill). If the reach plan later misses the 30 mm contact gate by at most 30 mm,
    the robot takes a short corrective step toward the standoff and re-plans, at most twice
-   (`approach.corrective`); beyond that margin the request is still refused.
+   (`approach.corrective`); beyond that margin the request is still refused. The step's stop is matched on the walk
+   clip's foot displacement at a completed step (`corrective.stop_by: feet`); matching the pelvis displacement
+   (`pelvis`, the earlier rule) could pick a stop where the pelvis leans forward while the feet stay put.
 4. **Re-ground:** hold, measure the pelvis (`pose_source`: `gt` = simulator, `perception` = estimator, `nominal` =
    open loop), and express the contact point (button face + 15-20 mm penetration) in that frame. Take a
    stand-in-place press clip (`auto`: the DreamControl `Button_Press_real2` bank, nearest contact first; `api1`;
@@ -34,13 +41,34 @@ actually is and re-plans the reach there. It also implements API-2 (`execute_ski
    posture gate rejects plans whose IK moves an arm joint more than 1.7 rad.
 5. **Press clip:** arm IK to a pre-press point 6 cm in front of the button, a 0.9 s hold, a straight IK stroke at
    0.15 m/s, a 0.3-0.5 s dwell, then retract. A predicted contact error above 30 mm gives `TARGET_UNREACHABLE`.
-   Before the pre-press point the hand's front stays at least `press.clearance_m` (30 mm) behind the button's face
-   plane (arm IK pulls violating frames back), so the stroke along the press normal is the only motion toward the cap.
+   In the **plan**, the hand's front stays at least `press.clearance_m` (30 mm) behind the button's face plane before
+   the pre-press point (arm IK pulls violating frames back), so the stroke along the press normal is the only planned
+   motion toward the cap. This is a property of the reference: in execution the pelvis leans into the reach and the arm
+   overshoots, and the measured hand came to a median of 19 mm from the face plane before the stroke (20 walk-up runs).
 6. **Execute:** hot-swap into `tracking.SonicTracker` (no reset), with `sim.ButtonDetector` in the loop. The
    default **C3+S2** adds an **arm servo** during the pre-press hold: every 0.3 s it compares the measured hand
-   tip with the reference and re-solves the press so that command + SONIC's arm bias lands on the target. The
+   tip with the reference and re-solves the press so that command + SONIC's arm bias lands on the target. An opt-in
+   **executed clearance guard** in the same servo (`servo.clearance_guard: true`, default false) measures the hand
+   against the face plane from the reach start to the stroke and moves the pre-press point back when the hand would
+   come closer than `press.clearance_m` (the stroke then starts further back, at the same speed, and ends at the same
+   target). The servo's **stroke follow** (`servo.stroke_follow`, default true) adds a full update just before the
+   stroke and, during the dwell, pushes deeper only while the measured hand front is less than 8 mm past the cap face
+   (the pelvis moves back a few millimetres while the hand pushes, which left some strokes shallow); `false` restores
+   the earlier servo. The
    reach's arms start at the measured arm joints and blend into the clip during its pre-reach hold
-   (`execution.reach_arm_blend_s`, 1.0 s; 0 = off).
+   (`execution.reach_arm_blend_s`, 1.0 s; 0 = off). When that hold is shorter, the blend ends at the reach start
+   (`execution.reach_arm_blend_fit: cut`, default); `pad` first holds the clip's first frame for the missing frames, so
+   the blend always takes the full time (the reach starts that much later). `pad` applies to this arm blend only; the
+   whole-body blend after a walk keeps the cut.
+   Each segment's lead-in starts at the robot's measured state (`execution.lead_in_from: measured`, default), so the
+   reference SONIC follows jumps by SONIC's tracking error at every hand-off (0.17-0.24 rad at a knee while standing);
+   `reference` starts it at the reference frame SONIC followed last, which keeps the reference continuous (open-loop
+   segments, which are not re-grounded, also blend the pelvis position and heading from that frame). Both
+   options are off by default; the default is what the M4 results were measured with. In a simulator check (button
+   presses, DR on, standing and walk-up, 70 paired runs), `reference` removed the jump (median 0.18 to 0.0003 rad) but
+   changed the robot's own motion little (robot jerk RMS within about 1 %), and success was unchanged standing
+   (closed-loop walk-up 15/18 vs 16/18). On motion-bank clips `pad` added only 1-2 frames, with no measurable effect;
+   it has not been run on API-1 clips.
    After a walk, the reach starts with a **whole-body lead-in** (`execution.reach_leadin: whole_body`): the hold after
    a walk keeps the walk clip's last pelvis pitch, while the reach clip is upright, and SONIC follows pelvis
    orientation but not position, so the pelvis used to swing 15-40 mm along the press axis after the reach was
@@ -61,7 +89,7 @@ Conditions (`condition=` argument, `SkillRequest.options["condition"]`, or `--co
 | C3 | re-ground + arm IK, plan once (the pre-registered condition) |
 | C1 / C1b | open loop, walk-up / stand-in-place |
 | C2, C3+152 | drift warp of the remaining reference (no re-grounding / after re-grounding) |
-| C3p, C3p+S2 | C3 / C3+S2 on perception's pelvis estimate |
+| C3p, C3p+S2 | C3 / C3+S2 on perception's pelvis estimate (a wall fiducial, placed where the torso camera sees it) |
 | C4 | C3 without the IK post-pass |
 | C5, C5+S2 | C3 with an IK-only reach reference instead of DreamControl |
 
@@ -115,7 +143,11 @@ Experiment scripts: `scripts/orchestrator/run_m2e_m3d.sh` (re-grounding grids, h
 
 ## Limitations
 
-* Right-arm presses only (`allow_left_mirror: false`). Buttons to the left are put on the right by the approach.
+* Left-hand presses are mirrored right-hand clips (the generators and banks are right-handed). A walk-up to a
+  left-hand button uses mirrored walk-up clips; a button within 0.10 m of the robot's centre line keeps the
+  right-hand standoff.
+* Pressing above about 1.25 m needs the arm servo: without it (C3, C3p) SONIC's raised-arm tracking error of
+  100-140 mm misses the cap on either side at z 1.30.
 * The approach reuses DreamControl walk-up clips, which only walk forward. A button far to the side (about 0.4 m
   lateral after the first walk) is not recovered.
 * Above about 1.25 m the press is marginal: SONIC's raised-arm tracking error is 110-220 mm, and the servo removes
@@ -124,7 +156,7 @@ Experiment scripts: `scripts/orchestrator/run_m2e_m3d.sh` (re-grounding grids, h
   per request. `provenance.extra.motion_source` records the source of each run.
 * Measured success rates use n = 10-18 per arm, below the protocol's n >= 50 for task claims. See
   [results.md](../results.md).
-* After the whole-body lead-in, 3 of 20 walk-up strokes ended shallow (< 5 mm cap travel) because the pelvis drifted
-  7-19 mm away from the wall during the reach; those presses activated only after the planned stroke. A corrective
-  step from a short walk-clip stop moves about 5 cm and can be undone when the pelvis straightens.
+* The stroke follow keeps pushing during the dwell until the measured hand is 8 mm past the cap face; when it never
+  gets there the push runs to its 30 mm bound and the pelvis moves back up to about 27 mm (1 of 21 walk-up runs).
+  Lateral misses (the stroke sliding past the cap edge) are not corrected.
 * The fake runtime is a kinematic model for control-flow tests, not a physics claim.

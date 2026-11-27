@@ -53,7 +53,9 @@ main() {
   export CUDA_DEVICE_ORDER=PCI_BUS_ID
   export OMNI_KIT_ACCEPT_EULA=YES
   export WANDB_MODE=disabled
-  export TMPDIR="${AH_ROOT}/.tmp"  # URDF->USD cache, kept out of shared /tmp.
+  # URDF->USD cache, kept out of shared /tmp: <repo>/.tmp, symlinks resolved (scripts/env/tmpdir.sh).
+  TMPDIR="$(ah_job_tmpdir "${AH_ROOT}")"
+  export TMPDIR
 
   log "SONIC eval: motions=${motion_dir} envs=${num_envs} out=${output_dir}"
   cd "${SONIC_DIR}"  # eval_agent_trl.py requires the repo root as cwd.

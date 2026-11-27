@@ -238,6 +238,24 @@ def register_backend(name: str) -> Callable:
     return deco
 
 
+#: Opt-in backends: selectable by name (``make_backend(cfg, name)`` / ``backend=<name>``) but imported only on first use
+#: and never listed by :func:`available_backends`, so the backend sweeps and every default stay as they were.
+#: name -> ``"module:factory"`` (factory: ``(PerceptionConfig) -> BackendBase``).
+OPTIONAL_BACKENDS: dict[str, str] = {
+    "hsv_ransac": "agentic_humanoids.perception.interop.hsv_ransac:make_hsv_ransac_backend",
+}
+
+
+def optional_backends() -> list[str]:
+    """Names of the opt-in backends (:data:`OPTIONAL_BACKENDS`), sorted.
+
+    Example:
+        >>> optional_backends(), "hsv_ransac" in available_backends()
+        (['hsv_ransac'], False)
+    """
+    return sorted(OPTIONAL_BACKENDS)
+
+
 def available_backends() -> list[str]:
     """Public registered backend names, sorted (import ``agentic_humanoids.perception.backends`` first).
 
@@ -254,15 +272,24 @@ def make_backend(cfg: PerceptionConfig, name: str | None = None) -> BackendBase:
     Raises:
         AHError: ``INVALID_REQUEST`` for an unknown backend name or ``pelvis_source != "sim"``.
 
+    Opt-in names (:data:`OPTIONAL_BACKENDS`) are imported on first use and are not added to the registry.
+
     Example:
         >>> from agentic_humanoids.perception.config import PerceptionConfig
         >>> make_backend(PerceptionConfig(config_version=1), "gt").name
         'gt'
+        >>> make_backend(PerceptionConfig(config_version=1), "hsv_ransac").name, available_backends()
+        ('hsv_ransac', ['gt', 'hybrid', 'learned', 'oracle'])
     """
     import agentic_humanoids.perception.backends  # noqa: F401  (registers the built-ins)
 
     key = name or cfg.backend
+    if key not in _REGISTRY and key in OPTIONAL_BACKENDS:  # opt-in: resolved lazily, not added to the registry
+        import importlib
+
+        mod, _, attr = OPTIONAL_BACKENDS[key].partition(":")
+        return getattr(importlib.import_module(mod), attr)(cfg)
     if key not in _REGISTRY:
         raise AHError(invalid_request(f"unknown perception backend {key!r}", stage="perception",
-                                      detail={"available": sorted(_REGISTRY)}))
+                                      detail={"available": sorted(_REGISTRY), "optional": optional_backends()}))
     return _REGISTRY[key](cfg)

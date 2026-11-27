@@ -177,8 +177,11 @@ AH_GPU_SHARE=2 scripts/remote/clifford/run_job.sh 8 logs/d.log <command...>   # 
 
 A GPU is accepted only if **every** compute process on it is a job of this checkout. Because the
 `other_job` runs use the same unix user, the owner (uid) is not used. A process counts as ours only if
-**both** hold: its working directory (`/proc/<pid>/cwd`) is the repo root or a folder inside it, and its
-environment has `AH_ROOT` set to this repo root. `run_job.sh` exports `AH_ROOT` and `cd`s to the root, so
+**both** hold: its working directory (`/proc/<pid>/cwd`) is the repo root or a folder inside it, or a folder
+that one of the root's own top-level symlinks points to or a folder inside that one (a code snapshot's `runs/`, `submodules/`, ... link back to the
+repository; a link to `/` or to a parent of the root does not count), and its environment has `AH_ROOT` set to this
+repo root. `AH_ROOT` is what keeps checkouts apart: a snapshot's jobs and the repository's jobs can both work under the
+repository's `runs/`, but each is foreign to the other. `run_job.sh` exports `AH_ROOT` and `cd`s to the root, so
 every job it started qualifies, including jobs started before this option existed. Anything that cannot
 be inspected (other user, other container, pid gone, `[N/A]`) is treated as foreign, and the GPU is
 refused. Further refusals (exit 3): memory used on the GPU exceeds what its listed processes use by more

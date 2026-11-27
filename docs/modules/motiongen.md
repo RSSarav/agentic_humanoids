@@ -21,7 +21,7 @@ K ranked candidates.
 MotionRequest -> resolve target to robot_base + choose arm (right y <= 0 | left y > 0: generate mirrored target)
   -> reachability gate (ik.workspace, ms) -> TARGET_UNREACHABLE without sampling
   -> mode: cache_first (exact key) | bank_only (nearest precomputed motion + IK) | live:
-     hint_frame (robot target -> HumanML3D hint, per-skill offset) -> hints.build_hint
+     hint_frame (robot target -> HumanML3D hint, per-skill map) -> hints.build_hint
      -> OmniControlSampler (K candidates in one batch) -> PyRoki retarget + task filters -> refine
      -> adapter importer (27->29, +0.035 m, phases) -> mirror (left arm) -> arm IK (ik.correct)
      -> adapter validation -> ranking (best of K) -> place in world -> runs/motiongen/requests/<id>/{motion.npz,result.json}
@@ -51,6 +51,12 @@ It returns `FAILED` with INVALID_REQUEST, UNKNOWN_SKILL, TARGET_UNREACHABLE (`de
 near_limit | below_floor), GENERATION_FAILED or NO_FEASIBLE_CANDIDATE. Request and response fields are in
 [apis.md](../apis.md#api-1-generate_motion). It handles one request at a time per process.
 
+`expected_config_hash(req, cfg=None) -> str` returns the hash of the configuration `generate_motion` runs a request with
+(its `provenance.config_hash` when the result records one; it covers the config plus the ranking, IK, sampling and
+skill-registry files), and `hint_files_sha16(req, cfg=None) -> str | None` a digest of the bytes of the hint-calibration
+files (button skills: the skill's map file; pick skills: every file named in `pick.yaml`; the hash only names them). Both run without a model in either environment; the benchmark's candidate cache
+uses them to refuse stored candidate sets made with another configuration.
+
 Lower-level entry points: `pipelines.button.generate_button_candidates(target, frame, variant, seed, K,
 params=...)` (raw 27-DoF candidates, no IK or ranking), `ranking.rank(list[RankCandidate]) -> RankedResult`,
 `cache.MotionBank`, `mirror.mirror_motion`, `registry` (skill lookup and aliases).
@@ -72,8 +78,13 @@ Picks use the **attachment grasp**: the palm point reaches the grasp point, and 
 ### Sampling parameters (`MotionRequest.options.sampling`)
 
 `seed` (0), `num_candidates` K 1..32 (8), `respacing` (`ddimN` or a list; the default is `ddim100` from
-`configs/motiongen/sampling.yaml`), `guidance_scale` (0, 10] (the stand skill uses 0.5), `guide_steps`,
-`cfg_scale` (2.5).
+`configs/motiongen/sampling.yaml`), `guidance_scale` (0, 10] (the stand skill uses 0.5), `guide_steps` (the stand
+skill uses the short final burst `{steps: 10, final_steps: 100, final_t_below: 1}`, about 30 % faster per request; the
+walk-up keeps the upstream schedule), `cfg_scale` (2.5). A skill's `guide_steps` schedule
+(`generation.skill_sampling`) is tied to the respacing it was validated with (`ddim100` for the stand): a request whose
+`options.sampling.respacing` differs from it and that sets no `guide_steps` drops the stand's short burst and gets the
+shared `sampling.yaml` schedule (10 / 500 / 10; `ddim50` with the burst was rated infeasible in 033.2); an explicit
+`{respacing: ddim100}` keeps the burst. Pass `guide_steps` to choose a schedule explicitly.
 
 ### Modes
 
@@ -95,8 +106,11 @@ Call `load_models` before any other GPU code in the process.
 `configs/motiongen/motiongen.yaml` (paths, sampler, hint frame, refine, IK post-pass, cache/bank dirs),
 `configs/skills.yaml`, `configs/motiongen/{sampling,ranking,ik,pick,bench}.yaml`,
 `configs/motiongen/calib_*.yaml` (provisional hint calibrations, the defaults), `configs/motiongen/hint_calibration.yaml`
-(031.2 calibration set; read only when switched on with `motiongen.calibration.calibration_overrides` /
-`with_calibration`, or when a `hint_frame` entry names it with `calibration_key`), `configs/adapter/adapter.yaml`. The OmniControl
+(031.2 calibration set; the walk-up skill `press_button` uses its map by default (its `hint_frame.per_skill` entry names
+it with `calibration_key`; `motiongen.calibration.default_keys()` lists the keys the default configs read, and re-fitting
+one of them changes live generation at once); other keys are read only when switched on with
+`motiongen.calibration.calibration_overrides` / `with_calibration` (pass `generate_motion(..., cfg=calibration_cfg())`
+as well, so switched results get their own config hash and cache keys)), `configs/adapter/adapter.yaml`. The OmniControl
 checkpoint path is `paths.checkpoint` (`assets/dreamcontrol/omnicontrol_ckpt/model_humanml3d.pt`).
 
 ## Scripts
@@ -114,7 +128,8 @@ services/motiongen_server/run_gpu.sh <gpu> logs/motiongen_demo.log .envs/trajgen
 
 ```bash
 # CPU (sonic or trajgen; about 1.5 min) + doctests of the pure modules
-PYTHONDONTWRITEBYTECODE=1 .envs/sonic/bin/python -m pytest -p no:cacheprovider -o addopts='' -q tests/unit/test_motiongen_*.py
+PYTHONDONTWRITEBYTECODE=1 .envs/sonic/bin/python -m pytest -p no:cacheprovider -o addopts='' -q tests/unit/test_motiongen_*.py \
+  tests/unit/test_run_button_pipeline_cli.py
 # GPU (trajgen, minutes): sampler == upstream CLI, pipeline regressions, determinism
 services/motiongen_server/run_gpu.sh <gpu> logs/motiongen_gpu_tests.log .envs/trajgen/bin/python -m pytest -p no:cacheprovider \
   -o addopts='' -q -rA tests/gpu/test_motiongen_sampler.py tests/gpu/test_motiongen_pipeline.py tests/gpu/test_motiongen_pipeline_determinism.py -m gpu
@@ -126,13 +141,18 @@ The sampler equivalence test needs a reference made on the same machine by the u
 ## Limitations
 
 * Latency: a live K=8 request took 133 s (median, stand) and 76 s (walk-up) on an RTX 3090 under host load
-  (measured). The first retarget in a process compiles JAX for 2-3 min, and the persistent cache cannot store it
-  (host callbacks), so keep one warm process (the API-1 server).
+  (measured). The stand figure was measured with the upstream guide schedule, before the stand skill switched to the
+  short final burst; in the 033.2 study the timed stand requests took 79 s with the burst vs 121 s with the upstream
+  schedule (medians of 4 requests per setting; about 30 to 50 s saved per request). The first retarget in a process
+  compiles JAX for 2-3 min, and the persistent cache cannot store it (host callbacks), so keep one warm process (the
+  API-1 server).
 * The stand refine differs from the shipped upstream file by up to 0.060 rad, above the proposed 0.036 rad bound
   (the GPU test is `xfail`). The walk-up refine reproduces its file (0.014 rad).
 * Hint calibrations (`calib_*.yaml`) are provisional fits. Targets outside the upstream hint boxes are
   extrapolated and corrected by the IK. The 031.2 study (`scripts/motiongen/calib_study.py`) measures the hint -> hand map
-  per skill; its set is opt-in and its maps clip hints to the measured range.
+  per skill; its maps clip hints to the measured range (`clipped` in `provenance.extra.hint`). The walk-up skill uses
+  its map by default (held-out A/B: pre-IK error 8.6 -> 4.4 cm); the stand and pick skills keep their files (no gain
+  from the fitted maps).
 * `pick_top_table` needs the palm-down IK fallback (0/10 from diffusion alone, measured). `pick_ground` fails for
   grasp points 0.9 m or more ahead. Table clearance is not modelled.
 * Default mode is not bitwise deterministic (see above).

@@ -10,7 +10,7 @@ import pytest
 import yaml
 
 from agentic_humanoids.common.config import config_root
-from agentic_humanoids.eval.arms import blocked_reason, load_arms
+from agentic_humanoids.eval.arms import ARMS_DIR, blocked_reason, load_arms
 from agentic_humanoids.eval.expand import ALL_PRESENT, expand, make_run_id, shard
 from agentic_humanoids.eval.protocol import bundle_hash, load_cells, load_experiment_cfg, load_protocol, protocol_files
 
@@ -64,13 +64,16 @@ def test_target_source_ablation_arms_differ_from_b_only_in_target_source():
     assert ARMS["B"].target_source == "gt"
 
 
-def test_ablation_readme_table_matches_yaml():
-    text = (config_root() / "experiments" / "ablations" / "README.md").read_text()
+@pytest.mark.parametrize("arm_dir, readme", [(ARMS_DIR, f"{ARMS_DIR}/README.md"),                    # pre-registered arms
+                                             ("experiments/post_hoc/arms", "experiments/post_hoc/README.md")])   # post hoc (E1W)
+def test_ablation_readme_table_matches_yaml(arm_dir, readme):
+    arms = load_arms(config_root() / arm_dir)                  # load_arms() alone returns both sets
+    text = (config_root() / readme).read_text()
     rows = re.findall(r"^\| `?([A-Za-z0-9]+)`? \| ([^|]*) \|", text, flags=re.M)
     table = {a.strip(): c.strip() for a, c in rows if a.strip() in ARMS}
-    assert set(table) == set(ARMS)
+    assert arms and set(table) == set(arms)
     for a, cond in table.items():
-        assert cond == (ARMS[a].condition or "-"), a
+        assert cond == (arms[a].condition or "-"), a
 
 
 def test_arm_requires_ids_exist_in_backlog_index():

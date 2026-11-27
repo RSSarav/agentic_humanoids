@@ -44,5 +44,5 @@ Regenerate: `scripts/agent/gen_golden.py`, then `scripts/agent/record_cassette.p
 ```
 .envs/sonic/bin/python -m pytest tests/unit/test_agent_*.py --doctest-modules src/agentic_humanoids/agent -q
 .envs/trajgen/bin/python -m pytest tests/unit/test_agent_*.py --doctest-modules src/agentic_humanoids/agent -q
-.envs/sonic/bin/python scripts/agent/run_demo.py      # writes internal/results/phase3_M3C_completed.md
+.envs/sonic/bin/python scripts/agent/run_demo.py      # -> "101 cases, 0 mismatches"; also writes the M3C results summary
 ```

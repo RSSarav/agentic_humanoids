@@ -11,9 +11,13 @@ are listed as unservable and not requested (API-2's API-1 source serves right-ha
 Subcommands:
 * ``plan [--variant all|right --seeds 3|5 | --exp E --profile P]``    units, how many are stored, GPU-time estimate
   (requests x ``api1_live_k8_s`` + ``api1_first_request_s`` per process; any env, CPU).
-* ``run ... [--shard i/n]``    generate the missing / failed units of shard i (trajgen env, ONE GPU: start it through
-  ``scripts/remote/clifford/run_job.sh``). Writes ``<root>/<cell>__g<seed>[__press_button]/{<request_id>/motion.npz,
-  cand_<i>.npz, result.json, entry.json}``.
+* ``run ... [--shard i/n]``    generate the missing / failed / stale units of shard i (trajgen env, ONE GPU: start it
+  through ``scripts/remote/clifford/run_job.sh``). Writes ``<root>/<cell>__g<seed>[__press_button]/{<request_id>/motion.npz,
+  cand_<i>.npz, result.json, entry.json}``; ``entry.json`` records the request, API-1's ``config_hash``, the
+  ``hint_files_sha16`` digest of the hint-calibration files the request read and the
+  ``code_snapshot`` id (``AH_CODE_SNAPSHOT``, else ``SNAPSHOT.json``), which ``entry_status`` checks (``stale`` sets are
+  regenerated). A previous attempt in the unit's directory is moved to ``<dir>.prev`` first, so no old candidate file
+  mixes into the new set.
 * ``launch ... [--gpus 4,5,6,7,9] [--shards n]``    start ``run`` shards on idle GPUs through ``run_job.sh``
   (``eval.launcher.fan_out``, never packed: a live generation process fills a GPU), wait, then print ``plan``.
 
@@ -33,6 +37,8 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import os
+import shutil
 import sys
 import time
 from collections import Counter
@@ -72,12 +78,60 @@ def _root(a) -> str:
     return (load_sweep_config().backends.get("execute_skill") or {}).get("candidate_cache") or DEFAULT_ROOT
 
 
+def _settings() -> dict:
+    """The request settings ``entry_status`` / ``nominal_request`` need, loaded once: ``{fixed_settings, orch_cfg}``.
+
+    Example:
+        >>> sorted(_settings())       # doctest: +SKIP
+        ['fixed_settings', 'orch_cfg']
+    """
+    from agentic_humanoids.eval.protocol import load_protocol
+    from agentic_humanoids.orchestrator.config import load_orchestrator_config
+
+    return {"fixed_settings": load_protocol().fixed_settings, "orch_cfg": load_orchestrator_config()}
+
+
+def _code_snapshot() -> str | None:
+    """Id of the code snapshot this process runs from: ``AH_CODE_SNAPSHOT``, else ``<repo root>/SNAPSHOT.json`` ``id``,
+    else ``None`` (a plain checkout).
+
+    Example:
+        >>> _code_snapshot()          # doctest: +SKIP
+        'm4_0123456789ab'
+    """
+    env = os.environ.get("AH_CODE_SNAPSHOT")
+    if env:
+        return env
+    from agentic_humanoids.common.runs import repo_root
+
+    try:
+        return json.loads((repo_root() / "SNAPSHOT.json").read_text()).get("id") or None
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
+def _set_aside(d: Path) -> None:
+    """Move a previous attempt of a unit (stale / incomplete) to ``<d>.prev`` (replacing an older one), so the new set
+    starts from an empty directory.
+
+    Example:
+        >>> _set_aside(Path("/nonexistent/unit"))      # nothing there: no-op
+    """
+    if not d.exists():
+        return
+    prev = d.with_name(d.name + ".prev")
+    if prev.exists():
+        shutil.rmtree(prev)
+    d.rename(prev)
+
+
 def cmd_plan(a) -> int:
     from agentic_humanoids.eval.m4_plan import load_plan_times
 
     u = units(a)
     us, root = u["units"], _root(a)
-    st = [entry_status(root, x["cell"], x["seed"], x["k"], x["skill"]) for x in us]
+    kw = _settings() if us else {}
+    st = [entry_status(root, x["cell"], x["seed"], x["k"], x["skill"], **kw) for x in us]
     n_s = sum(1 for s in st if s["state"] == "succeeded")
     n_f = sum(1 for s in st if s["state"] == "failed_result")
     todo = len(us) - n_s - n_f
@@ -93,42 +147,64 @@ def cmd_plan(a) -> int:
     short = [s for s in st if s["state"] == "succeeded" and s["reason"] != "ok"]
     if short:
         print(f"note: {len(short)} stored set(s) have fewer than K candidates, e.g. {short[0]['dir']}: {short[0]['reason']}")
+    stale = [s for s in st if s["state"] == "stale"]
+    if stale:
+        print(f"note: {len(stale)} stored set(s) are stale (counted in 'to generate'), e.g. {stale[0]['dir']}: {stale[0]['reason']}")
     return 0 if todo == 0 or a.cmd == "plan" else 1
 
 
 def cmd_run(a) -> int:
     from agentic_humanoids.common.runs import repo_root
-    from agentic_humanoids.eval.protocol import load_protocol
-    from agentic_humanoids.motiongen.api import generate_motion, load_models
+    from agentic_humanoids.motiongen.api import expected_config_hash, generate_motion, hint_files_sha16, load_models
 
     root = _root(a)
-    fs = load_protocol().fixed_settings
+    kw = _settings()
+    fs = kw["fixed_settings"]
     us = units(a)["units"]
     i, n = (int(x) for x in a.shard.split("/"))
-    mine = [u for k, u in enumerate(us) if k % n == i and not entry_status(root, u["cell"], u["seed"], u["k"], u["skill"])["ok"]]
+    mine = [u for k, u in enumerate(us)
+            if k % n == i and not entry_status(root, u["cell"], u["seed"], u["k"], u["skill"], **kw)["ok"]]  # fmt: skip
     print(f"[cand] shard {i}/{n}: {len(mine)} unit(s) to generate", flush=True)
     if not mine:
         return 0
     models = load_models()
+    snap = _code_snapshot()
     bad = 0
     for u in mine:
         d = entry_dir(root, u["cell"], u["seed"], u["skill"])
+        _set_aside(d)
         d.mkdir(parents=True, exist_ok=True)
-        req = nominal_request(u["depth"], u["y"], u["z"], u["seed"], fs, k=u["k"], skill=u["skill"])
+        req = nominal_request(u["depth"], u["y"], u["z"], u["seed"], fs, k=u["k"], skill=u["skill"], orch_cfg=kw["orch_cfg"])
         try:
             rel = str(d.relative_to(repo_root()))
         except ValueError:
             rel = str(d)
         req["options"]["out_dir"] = rel
+
+        def _hint_digest() -> str | None:  # the bytes of the hint-calibration files the request reads
+            try:
+                return hint_files_sha16(req)
+            except Exception:  # noqa: BLE001 - reported stale by entry_status (digest unknown)
+                return "unknown"
+
+        hf = _hint_digest()  # BEFORE generation: the engine reads the calibration file when the request starts
         t0 = time.time()
         res = generate_motion(req, models=models)
         dt = round(time.time() - t0, 1)
+        if _hint_digest() != hf:  # a file was rewritten during the request: which bytes it ran with is unknown
+            hf = "unknown"
         (d / "result.json").write_text(res.model_dump_json(indent=1))
-        st = entry_status(root, u["cell"], u["seed"], u["k"], u["skill"])
-        (d / "entry.json").write_text(json.dumps({"cell": u["cell"], "generation_seed": u["seed"], "skill": u["skill"], "used_by": u["used_by"],
-                                                  "selection": _label(a), "request": req, "state": res.state.value,
-                                                  "selected_index": res.selected_index, "n_candidates": st["n_candidates"],
-                                                  "sha16": st["sha16"], "wall_s": dt}, indent=1))  # fmt: skip
+        try:  # API-1 records no hash for a GENERATION_FAILED outcome: the config the request ran with, then
+            h = res.provenance.config_hash or expected_config_hash(req)
+        except Exception:  # noqa: BLE001 - unhashable request: the set is reported stale, never replayed
+            h = None
+        ent = {"cell": u["cell"], "generation_seed": u["seed"], "skill": u["skill"], "used_by": u["used_by"], "selection": _label(a),
+               "request": req, "state": res.state.value, "selected_index": res.selected_index, "config_hash": h,
+               "hint_files_sha16": hf, "code_snapshot": snap, "wall_s": dt}  # fmt: skip
+        (d / "entry.json").write_text(json.dumps(ent, indent=1))
+        st = entry_status(root, u["cell"], u["seed"], u["k"], u["skill"], **kw)
+        ent.update(n_candidates=st["n_candidates"], sha16=st["sha16"])
+        (d / "entry.json").write_text(json.dumps(ent, indent=1))
         bad += 0 if st["ok"] else 1
         print(f"[cand] {d.name}: {res.state.value} {st['reason']} ({dt} s)", flush=True)
     return 1 if bad else 0

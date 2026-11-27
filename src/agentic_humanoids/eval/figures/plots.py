@@ -5,7 +5,9 @@ tracking-only runs: ``<run>/telemetry/telemetry.npz``) when present, and the cel
 sweep's profile (``_plan.json``).
 
 Every figure states n and the CI type in its footer; unreachable cells are hatched "out of workspace" (never 0 %);
-figures without the data they need are skipped with a reason instead of drawn empty.
+figures without the data they need are skipped with a reason instead of drawn empty. Every output of one DR condition
+ends in ``_dr<dr>`` (figures, ``results_table_dr<dr>.{md,tex}``, ``tracking_example_dr<dr>``), so ``--dr all`` keeps both
+conditions; the heatmap is drawn once per level of the factors the analysis groups by (E4: ``_axiso_sig0`` ...).
 
 Example:
     >>> import tempfile
@@ -16,6 +18,10 @@ Example:
     >>> _ = analyze(d, cfg=StatsCfg(bootstrap_resamples=100))
     >>> res = make_all(d / "_analysis", d / "_figures"); sorted(k for k, v in res.items() if isinstance(v, list))
     ['drift_decomposition', 'ee_error_cdf', 'failure_modes', 'latency_stacked', 'results_table', 'success_heatmap', 'success_vs_noise']
+    >>> [p.name for p in res["success_heatmap"] if p.suffix == ".png"]
+    ['success_heatmap_dron_axdepth_sig2.png', 'success_heatmap_dron_axiso_sig0.png', 'success_heatmap_dron_axiso_sig2.png']
+    >>> [p.name for p in res["results_table"]]
+    ['results_table_dron.md', 'results_table_dron.tex']
 """
 
 from __future__ import annotations
@@ -28,7 +34,22 @@ from typing import Any
 
 import numpy as np
 
-from .style import COMPONENT, GRID, SEQ_BLUE, SURFACE, TEXT, TEXT2, apply_style, arm_color, arm_marker, footer, savefig
+from .style import (
+    COMPONENT,
+    GRID,
+    LINE_SPACING,
+    SEQ_BLUE,
+    SURFACE,
+    TEXT,
+    TEXT2,
+    TITLE_PT,
+    apply_style,
+    arm_color,
+    arm_marker,
+    footer,
+    savefig,
+    wrap_title,
+)
 
 __all__ = ["read_csv", "fig_success_heatmap", "fig_ee_error_cdf", "fig_drift_decomposition", "fig_latency_stacked",
            "fig_success_vs_noise", "fig_tracking_example", "fig_failure_modes", "write_results_table", "make_all"]  # fmt: skip
@@ -73,25 +94,75 @@ def _arms(rows: Sequence[dict]) -> list[str]:
     return sorted({str(r["arm"]) for r in rows if r.get("arm") is not None})
 
 
-def _foot(fig, n: int, ci: str, synthetic: bool, dr: str) -> None:
-    footer(fig, f"simulation; DR {dr}; n = {n} runs; 95% CI: {ci}" + ("; SYNTHETIC (stub backend), not results" if synthetic else ""))
+def _foot(fig, n: int, ci: str, synthetic: bool, dr: str) -> float:
+    return footer(fig, f"simulation; DR {dr}; n = {n} runs; 95% CI: {ci}" + ("; SYNTHETIC (stub backend), not results" if synthetic else ""))
 
 
 def _synth(rows: Sequence[dict]) -> bool:
     return any(r.get("synthetic") is True for r in rows)
 
 
+def _group_factors(adir: Path, dr: str) -> list[str]:
+    """Factors the analysis grouped this DR condition by: the run-factor columns of ``dr_<dr>/summary.csv`` that hold a
+    value (E4: ``noise_axis``, ``sigma_cm``; E2 pools ``candidate_index``, so none), in run-id token order. Only factors
+    registered in :data:`..expand.FACTOR_ABBREV` are recognised (the other summary columns are statistics), so a new
+    group factor must be registered there, or the heatmap pools its levels; a unit test checks the
+    ``analysis.group_factors`` of every experiment in the protocol.
+
+    Example:
+        >>> _group_factors(Path("/nonexistent"), "on")
+        []
+    """
+    from ..expand import FACTOR_ABBREV
+
+    summ = read_csv(adir / f"dr_{dr}" / "summary.csv")
+    return sorted((f for f in FACTOR_ABBREV if any(s.get(f) is not None for s in summ)), key=FACTOR_ABBREV.__getitem__)
+
+
+def _level_str(v: Any) -> str:
+    return "na" if v is None else f"{v:g}" if isinstance(v, float) else str(v)
+
+
+def _split_levels(rows: Sequence[dict], factors: Sequence[str]) -> list[tuple[dict[str, Any], list[dict]]]:
+    """Rows grouped by their levels of ``factors`` (numbers sorted numerically); one group ``({}, rows)`` without factors.
+
+    Example:
+        >>> [(lv, len(g)) for lv, g in _split_levels([{"sigma_cm": 8}, {"sigma_cm": 0}, {"sigma_cm": 8}], ["sigma_cm"])]
+        [({'sigma_cm': 0}, 1), ({'sigma_cm': 8}, 2)]
+    """
+    groups: dict[tuple, list[dict]] = {}
+    for r in rows:
+        groups.setdefault(tuple(r.get(f) for f in factors), []).append(r)
+
+    def key(v: Any) -> tuple:
+        num = isinstance(v, (int, float)) and not isinstance(v, bool)
+        return (0, float(v), "") if num else (1 if v is not None else 2, 0.0, str(v))
+
+    return [(dict(zip(factors, k, strict=True)), groups[k]) for k in sorted(groups, key=lambda k: tuple(map(key, k)))]
+
+
+def _level_suffix(level: dict[str, Any]) -> str:
+    """File-name suffix of a factor level in run-id tokens (:data:`..expand.FACTOR_ABBREV`).
+
+    Example:
+        >>> _level_suffix({"noise_axis": "iso", "sigma_cm": 2}), _level_suffix({})
+        ('_axiso_sig2', '')
+    """
+    from ..expand import FACTOR_ABBREV
+
+    return "".join(f"_{FACTOR_ABBREV.get(f, f)}{_level_str(v)}" for f, v in level.items())
+
+
 def fig_success_heatmap(adir: Path, out: Path, dr: str = "on") -> list[Path] | str:
     """Success rate over (y, z) per arm (columns) and standoff depth (rows); hatched = out of workspace; cell text = k/n.
+    One figure per level of the factors the analysis groups by (:func:`_group_factors`), named with the level's run-id
+    tokens (E4: ``success_heatmap_dron_axiso_sig0`` ...), never pooled over levels; ``success_heatmap_dr<dr>`` without
+    factors. Every level's figure has the same arm columns (every arm at this DR).
 
     Example:
         >>> fig_success_heatmap(Path("/nonexistent"), Path("/tmp"))
         'skipped: no completed cell runs'
     """
-    import matplotlib.pyplot as plt
-    from matplotlib.colors import ListedColormap
-    from matplotlib.patches import Rectangle
-
     rows = [r for r in _ok(read_csv(adir / "runs.csv"), dr) if r.get("cell") and isinstance(r.get("success"), bool)]
     if not rows:
         return "skipped: no completed cell runs"
@@ -99,11 +170,27 @@ def fig_success_heatmap(adir: Path, out: Path, dr: str = "on") -> list[Path] | s
     from ..rundir import read_json
 
     cells = load_cells(profile=(read_json(adir.parent / "_plan.json") or {}).get("profile"))
+    paths: list[Path] = []
+    for level, sub in _split_levels(rows, _group_factors(adir, dr)):
+        paths += _heatmap(sub, cells, _arms(rows), dr, level, out / f"success_heatmap_dr{dr}{_level_suffix(level)}")
+    return paths
+
+
+def _heatmap(rows: Sequence[dict], cells: Any, arms: Sequence[str], dr: str, level: dict[str, Any], stem: Path) -> list[Path]:
+    """One heatmap figure (constrained layout: wrapped title, colour bar and footer never overlap or clip)."""
+    import matplotlib.pyplot as plt
+    from matplotlib.colors import ListedColormap
+    from matplotlib.patches import Rectangle
+
     zs, ys, ds = cells.axes["z"], cells.axes["y"], cells.axes["depth"]
     oow = {c.id for c in cells.out_of_workspace()}
-    arms = _arms(rows)
     cmap = ListedColormap(SEQ_BLUE)
-    fig, axes = plt.subplots(len(ds), len(arms), figsize=(2.3 * len(arms) + 1.2, 2.4 * len(ds) + 0.6), squeeze=False)
+    width = 2.3 * len(arms) + 1.2
+    head = "Success over the button grid" + "".join(f", {f}={_level_str(v)}" for f, v in level.items())
+    key = "(hatched = out of workspace, issue\N{NO-BREAK SPACE}037; blank = not run)"                    # never "issue / 037"
+    title = wrap_title([head, key], width - 0.3)                                                        # 0.15 in clear per side
+    extra_in = title.count("\n") * LINE_SPACING * TITLE_PT / 72                                         # each extra title line
+    fig, axes = plt.subplots(len(ds), len(arms), figsize=(width, 2.4 * len(ds) + 0.6 + extra_in), squeeze=False, layout="constrained")
     for j, arm in enumerate(arms):
         for i, d in enumerate(ds):
             ax = axes[i][j]
@@ -134,9 +221,10 @@ def fig_success_heatmap(adir: Path, out: Path, dr: str = "on") -> list[Path] | s
                 ax.set_xlabel("y (m)")
     sm = plt.cm.ScalarMappable(cmap=cmap, norm=plt.Normalize(0, 1))
     fig.colorbar(sm, ax=axes, shrink=0.6, label="press success rate")
-    fig.suptitle("Success over the button grid (hatched = out of workspace, issue 037; blank = not run)", fontsize=10, color=TEXT)
-    _foot(fig, len(rows), "Wilson (tables)", _synth(rows), dr)
-    return savefig(fig, out / f"success_heatmap_dr{dr}")
+    fig.suptitle(title, fontsize=TITLE_PT, color=TEXT)
+    bottom = _foot(fig, len(rows), "Wilson (tables)", _synth(rows), dr)
+    fig.get_layout_engine().set(rect=(0, bottom, 1, 1 - bottom))  # (left, bottom, width, height): keep the footer clear
+    return savefig(fig, stem)
 
 
 def fig_ee_error_cdf(adir: Path, out: Path, dr: str = "on") -> list[Path] | str:
@@ -294,35 +382,39 @@ def fig_success_vs_noise(adir: Path, out: Path, dr: str = "on", factor: str = "s
 
 
 def _tracking_run(exp_dir: Path, dr: str) -> tuple[Path, str] | None:
-    """First run with telemetry, preferring the headline arm B at this DR: (file, layout) with layout ``api2`` (API-2's
-    ``<run>/orchestrator/telemetry.npz``) or ``eval`` (``<run>/telemetry/telemetry.npz``)."""
+    """First run of this DR condition with telemetry, preferring the headline arm B: (file, layout) with layout ``api2``
+    (API-2's ``<run>/orchestrator/telemetry.npz``) or ``eval`` (``<run>/telemetry/telemetry.npz``); ``None`` without one.
+    The DR is the run id's ``dr<on|off>`` token, which factor tokens may follow (E4: ``...__dron__axiso__sig0``).
+
+    Example:
+        >>> _tracking_run(Path("/nonexistent"), "on") is None
+        True
+    """
     if not exp_dir.exists():
         return None
     found = [(f, "api2") for f in sorted(exp_dir.glob("*/orchestrator/telemetry.npz"))]
     found += [(f, "eval") for f in sorted(exp_dir.glob("*/telemetry/telemetry.npz"))]
-    if not found:
-        return None
-    run = {f: f.parent.parent.name for f, _ in found}
-    pref = [x for x in found if run[x[0]].startswith("B__") and run[x[0]].endswith(f"__dr{dr}")]
-    same_dr = [x for x in found if run[x[0]].endswith(f"__dr{dr}")]
-    return (pref or same_dr or found)[0]
+    tok = {f: f.parent.parent.name.split("__") for f, _ in found}
+    same_dr = [x for x in found if f"dr{dr}" in tok[x[0]][1:]]
+    pref = [x for x in same_dr if tok[x[0]][0] == "B"]
+    return (pref or same_dr or [None])[0]
 
 
 def fig_tracking_example(adir: Path, out: Path, dr: str = "on") -> list[Path] | str:
-    """One run over time: API-2 runs (``<run>/orchestrator/telemetry.npz``) -> pelvis xy drift since the request, joint
-    tracking error RMS |q - q_ref| and button travel; tracking-only runs (``<run>/telemetry/telemetry.npz``) -> pelvis xy
-    drift vs the reference. Prefers arm B at this DR.
+    """One run of this DR condition over time (``tracking_example_dr<dr>``): API-2 runs (``<run>/orchestrator/telemetry.npz``)
+    -> pelvis xy drift since the request, joint tracking error RMS |q - q_ref| and button travel; tracking-only runs
+    (``<run>/telemetry/telemetry.npz``) -> pelvis xy drift vs the reference. Prefers arm B.
 
     Example:
         >>> fig_tracking_example(Path("/nonexistent/_analysis"), Path("/tmp"))
-        'skipped: no run with orchestrator/telemetry.npz or telemetry/telemetry.npz'
+        'skipped: no DR on run with orchestrator/telemetry.npz or telemetry/telemetry.npz'
     """
     import matplotlib.pyplot as plt
 
     exp_dir = adir.parent
     hit = _tracking_run(exp_dir, dr)
     if hit is None:
-        return "skipped: no run with orchestrator/telemetry.npz or telemetry/telemetry.npz"
+        return f"skipped: no DR {dr} run with orchestrator/telemetry.npz or telemetry/telemetry.npz"
     path, layout = hit
     name = path.parent.parent.name
     if layout == "eval":
@@ -337,7 +429,7 @@ def fig_tracking_example(adir: Path, out: Path, dr: str = "on") -> list[Path] | 
         ax.set_title(f"Tracking example: {name}")
         fig.tight_layout(rect=(0, 0.07, 1, 1))
         footer(fig, "simulation; one run; no CI (single trajectory)")
-        return savefig(fig, out / "tracking_example")
+        return savefig(fig, out / f"tracking_example_dr{dr}")
     with np.load(path, allow_pickle=False) as z:
         a = {k: z[k] for k in ("time_s", "root_pos", "q", "q_ref", "button_travel") if k in z.files}
     if "time_s" not in a or "root_pos" not in a:
@@ -357,11 +449,12 @@ def fig_tracking_example(adir: Path, out: Path, dr: str = "on") -> list[Path] | 
     axes[0, 0].set_title(f"Tracking example: {name}")
     fig.tight_layout(rect=(0, 0.07, 1, 1))
     footer(fig, "simulation; one API-2 run; pelvis xy drift since start; joint err = RMS(q - q_ref); no CI (single trajectory)")
-    return savefig(fig, out / "tracking_example")
+    return savefig(fig, out / f"tracking_example_dr{dr}")
 
 
 def write_results_table(adir: Path, out: Path, dr: str = "on", metric: str = EE) -> list[Path] | str:
-    """``results_table.md`` + ``results_table.tex`` (booktabs) from ``dr_<dr>/summary.csv``: the table view of every figure.
+    """``results_table_dr<dr>.md`` + ``results_table_dr<dr>.tex`` (booktabs) from ``dr_<dr>/summary.csv``: the table view
+    of every figure of this DR condition, named like the figures so that each DR condition keeps its own table.
 
     Example:
         >>> write_results_table(Path("/nonexistent"), Path("/tmp"))
@@ -379,13 +472,14 @@ def write_results_table(adir: Path, out: Path, dr: str = "on", metric: str = EE)
                      _f3(s.get("success_rate")), f"[{_f3(s.get('success_lo'))}, {_f3(s.get('success_hi'))}]", _f3(med),
                      f"[{_f3(s.get(f'{metric}_median_lo'))}, {_f3(s.get(f'{metric}_median_hi'))}]"])  # fmt: skip
     out.mkdir(parents=True, exist_ok=True)
+    md_path, tex_path = out / f"results_table_dr{dr}.md", out / f"results_table_dr{dr}.tex"
     md = ["| " + " | ".join(hdr) + " |", "|" + "---|" * len(hdr)] + ["| " + " | ".join(r) + " |" for r in body]
-    (out / "results_table.md").write_text(f"Simulation; DR {dr}.\n\n" + "\n".join(md) + "\n")
+    md_path.write_text(f"Simulation; DR {dr}.\n\n" + "\n".join(md) + "\n")
     tex = ["\\begin{tabular}{" + "l" * (1 + len(factors)) + "r" * (len(hdr) - 1 - len(factors)) + "}", "\\toprule",
            " & ".join(h.replace("_", "\\_").replace("%", "\\%") for h in hdr) + " \\\\", "\\midrule"]  # fmt: skip
     tex += [" & ".join(c.replace("_", "\\_") for c in r) + " \\\\" for r in body] + ["\\bottomrule", "\\end{tabular}"]
-    (out / "results_table.tex").write_text("\n".join(tex) + "\n")
-    return [out / "results_table.md", out / "results_table.tex"]
+    tex_path.write_text("\n".join(tex) + "\n")
+    return [md_path, tex_path]
 
 
 def _f3(v: Any) -> str:

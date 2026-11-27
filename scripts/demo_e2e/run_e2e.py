@@ -13,13 +13,23 @@ Attempts: live API-1 with ``--seeds`` in order until one SUCCEEDS; if every live
 error, no candidate), one more attempt runs with the DreamControl motion bank (``regrounding.motion_source=auto``) and the
 summary says so (``fallback_bank: true``).
 
+Demo options: ``--perception <backend>`` (any registered or opt-in backend, e.g. ``hsv_ransac`` / ``hybrid``),
+``--camera-overlay configs/demo/camera_f420.yaml`` (dotted ``configs/perception.yaml`` overrides applied to the Isaac RTX
+perception camera; recorded in ``camera.json`` so the clip's MuJoCo torso-camera inset uses the same lens),
+``--save-steps`` (``perception.steps`` images + data of every capture: raw RGB, detection, depth, 3D points + plane,
+target), ``--dry-run`` (CPU, no Isaac / API-1: configs, backend, overlay and the perception capture path on a saved or
+synthetic frame through the same capturing perceiver; writes ``summary.json`` with ``"dry_run": true``).
+
 Run (normally through ``scripts/demo_e2e/run_e2e.sh``, which also starts / warms / stops the API-1 service):
     AH_GPU_SHARE=2 AH_ISOLATE=bwrap scripts/remote/clifford/run_job.sh 3 logs/demo_e2e_run.log .envs/sonic/bin/python \
         scripts/demo_e2e/run_e2e.py --out runs/demo/e2e/<stamp> --api1-url http://127.0.0.1:8799
 Output (``<out>/``): ``summary.json`` (key numbers, stage wall times, attempts), ``attempt<i>_seed<s>/`` = the API-3 run dir
 (``result.json``, ``scene_graph.json``, ``observation.npz``, ``state_log.jsonl``, ``llm_transcript.jsonl``,
 ``step0_press_button/{plan,approach,result}.json, telemetry.npz, motion_*.npz``) + ``perception/frame_<n>.npz`` +
-``perception/result_<n>.json`` + ``generation/{api1_request,api1_result}.json, cand_<i>.npz, motion.npz``.
+``perception/result_<n>.json`` (+ ``perception/steps_<n>/`` with ``--save-steps``) +
+``generation/{api1_request,api1_result}.json, cand_<i>.npz, motion.npz``; ``camera.json`` (overlay + resolved camera).
+Dry run (CPU): ``.envs/sonic/bin/python scripts/demo_e2e/run_e2e.py --out runs/demo/e2e_dry --dry-run --perception
+hsv_ransac --camera-overlay configs/demo/camera_f420.yaml --save-steps`` -> ``{"event": "dry_run", "status": "OK", ...}``.
 Last stdout line (JSON): ``{"event": "done", "status": "SUCCEEDED", "attempt": "attempt0_seed0", "fallback_bank": false, ...}``
 """
 
@@ -36,6 +46,7 @@ from typing import Any
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "src"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 #: error codes that mean "live generation did not deliver a clip" (-> bank fallback after every live attempt)
 GENERATION_CODES = {"GENERATION_FAILED", "NO_FEASIBLE_CANDIDATE", "SERVICE_UNAVAILABLE", "TIMEOUT"}
@@ -100,8 +111,14 @@ def make_capturing_perceiver(base_cls: type) -> type:
         capture_dir: Path | None = None
         n_saved = 0
         log: list[dict] = []
+        save_steps = False  # also write perception.steps images + data (steps_<n>/) of every capture
+        recorder: Any = None
 
         def perceive(self):  # noqa: D401 - same contract as the base class
+            if self.save_steps and self.recorder is None:  # attach before the first observe (instance hooks only)
+                from agentic_humanoids.perception.steps import StepRecorder
+
+                self.recorder = StepRecorder(self.inner.backend)
             t0 = time.time()
             g = super().perceive()
             dt = time.time() - t0
@@ -114,7 +131,18 @@ def make_capturing_perceiver(base_cls: type) -> type:
                 write_json(d / f"result_{self.n_saved:03d}.json", {"perceive_wall_s": round(dt, 3), "tier": self.tier,
                                                                     "result": getattr(self, "last_result", None),
                                                                     "scene_graph": g})  # fmt: skip
-                self.log.append({"n": self.n_saved, "wall_s": round(dt, 3)})
+                row = {"n": self.n_saved, "wall_s": round(dt, 3)}
+                if self.save_steps and self.last_frame is not None:
+                    try:  # never break the run for a picture
+                        from agentic_humanoids.perception.steps import save_steps
+
+                        info = save_steps(d / f"steps_{self.n_saved:03d}", self.last_frame, self.last_result, self.recorder,
+                                          tier=self.tier)
+                        row["steps"] = {"dir": rel(d / f"steps_{self.n_saved:03d}"), "source": info["source"],
+                                        "err_mm": info["numbers"]["err_mm"]}
+                    except Exception as e:  # noqa: BLE001
+                        row["steps_error"] = f"{type(e).__name__}: {e}"
+                self.log.append(row)
             return g
 
     return CapturingPerceiver
@@ -168,6 +196,99 @@ def capture_api1(src: Any, state: dict) -> None:
     src.request_for, src.candidates = request_for, candidates
 
 
+class ReplayPerceiver:
+    """CPU stand-in for ``LivePerceiver`` (dry run): the same backend + perceiver contract on saved / synthetic frames.
+
+    Example:
+        >>> from agentic_humanoids.perception.config import load_perception_config
+        >>> p = ReplayPerceiver(None, load_perception_config(["backend=hsv_ransac", "localize.min_pixels=10"]))
+        >>> p.perceive().ids(), p.tier, p.last_frame.frame_id
+        (['button_1'], 'hsv_ransac (HSV colour mask + simulator depth + RANSAC plane) (replayed frame)', 'syn000')
+    """
+
+    def __init__(self, frame_path: str | Path | None, pcfg: Any) -> None:
+        from agentic_humanoids.perception.perceiver import BackendPerceiver
+        from agentic_humanoids.perception.types import PerceptionFrame
+
+        def src():
+            return PerceptionFrame.load(frame_path) if frame_path else PerceptionFrame.synthetic_example()
+
+        def grab():
+            self.last_frame = src()
+            return self.last_frame
+
+        self.last_frame: Any = None
+        self.inner = BackendPerceiver.from_config(pcfg, grab, query="button")
+        self.tier = f"{self.inner.tier} (replayed frame)"
+
+    def perceive(self):
+        g = self.inner.perceive()
+        self.last_result = self.inner.last_result
+        return g
+
+
+def camera_record(overlay: dict, pcfg: Any, backend: str) -> dict:
+    """``camera.json`` content: the overlay, the resolved torso camera and the backend (the clip's inset reads it).
+
+    Example:
+        >>> from agentic_humanoids.perception.config import load_perception_config
+        >>> r = camera_record({"name": "default", "overrides": []}, load_perception_config(), "oracle")
+        >>> r["camera"]["fx"], r["perception_overrides"], r["perception_backend"]
+        (615.0, [], 'oracle')
+    """
+    return {"overlay": overlay.get("name"), "overlay_path": overlay.get("path"), "label": overlay.get("label"),
+            "perception_overrides": list(overlay.get("overrides") or []), "camera": pcfg.camera.model_dump(),
+            "perception_backend": backend}
+
+
+def check_backend(name: str) -> str:
+    """A registered or opt-in backend name, else ``SystemExit`` naming the choices.
+
+    Example:
+        >>> check_backend("hsv_ransac")
+        'hsv_ransac'
+    """
+    from agentic_humanoids.perception.backends import available_backends
+    from agentic_humanoids.perception.backends.base import optional_backends
+
+    ok = available_backends() + optional_backends()
+    if name not in ok:
+        raise SystemExit(f"--perception {name!r}: choose one of {ok}")
+    return name
+
+
+def dry_run(a: argparse.Namespace, out: Path, backend: str, overlay: dict) -> int:
+    """CPU dry run (module doc): no Isaac, no API-1; returns 0 when the perception capture path produced a graph."""
+    from agentic_humanoids.orchestrator.config import load_orchestrator_config
+    from agentic_humanoids.perception.config import load_perception_config
+
+    pcfg = load_perception_config([f"backend={backend}", *overlay["overrides"]])
+    cfg = load_orchestrator_config((["regrounding.motion_source=auto"] if a.no_live else _live_set(a)) + list(a.set))
+    fr = None if a.dry_run_frame in (None, "", "synthetic") else (REPO / a.dry_run_frame if not Path(a.dry_run_frame).is_absolute() else Path(a.dry_run_frame))
+    perceiver = make_capturing_perceiver(ReplayPerceiver)(fr, pcfg)
+    perceiver.capture_dir, perceiver.save_steps = out / "attempt0_dry" / "perception", a.save_steps
+    g = perceiver.perceive()
+    cam = camera_record(overlay, pcfg, backend)
+    write_json(out / "camera.json", cam)
+    summ = {"dry_run": True, "instruction": a.instruction, "button_world": list(a.button), "case_id": a.case_id,
+            "perception_backend": backend, "perception_tier": perceiver.tier, "camera_overlay": cam,
+            "frame": rel(fr) if fr else "synthetic", "scene_graph_ids": g.ids(), "capture_log": perceiver.log,
+            "orchestrator": {"motion_source": cfg.regrounding.motion_source, "api1_mode": cfg.api1.mode,
+                             "api1_k": cfg.api1.num_candidates, "api1_url": cfg.api1.url},
+            "status": "OK" if g.ids() else "NO_OBJECTS"}  # fmt: skip
+    write_json(out / "summary.json", summ)
+    print(json.dumps({"event": "dry_run", "status": summ["status"], "backend": backend, "tier": perceiver.tier,
+                      "overlay": overlay["name"], "fx": pcfg.camera.fx, "pitch_deg": pcfg.camera.pitch_deg,
+                      "ids": g.ids(), "log": perceiver.log}), flush=True)  # fmt: skip
+    return 0 if g.ids() else 1
+
+
+def _live_set(a: argparse.Namespace) -> list[str]:
+    """Orchestrator overrides of a live API-1 attempt (HTTP service, best-of-K)."""
+    return ["regrounding.motion_source=api1", "api1.transport=http", "api1.mode=live", f"api1.num_candidates={a.k}",
+            f"api1.url={a.api1_url}", "api1.timeout_s=1500", "state_timeouts_s.EXECUTE_SKILL=2400"]
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
     ap.add_argument("--out", required=True)
@@ -181,10 +302,22 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--no-live", action="store_true", help="bank only (no API-1 service needed)")
     ap.add_argument("--no-fallback", action="store_true")
     ap.add_argument("--set", nargs="*", default=[], help="extra orchestrator overrides a.b=v")
+    ap.add_argument("--camera-overlay", default=None, help="demo camera overlay YAML (e.g. configs/demo/camera_f420.yaml)")
+    ap.add_argument("--save-steps", action="store_true", help="save perception step images + data of every capture")
+    ap.add_argument("--dry-run", action="store_true", help="CPU: no Isaac / API-1; run the perception capture path only")
+    ap.add_argument("--dry-run-frame", default=None, help="dry run: saved PerceptionFrame .npz (default: synthetic frame)")
     a = ap.parse_args(argv)
 
     out = Path(a.out) if Path(a.out).is_absolute() else REPO / a.out
     out.mkdir(parents=True, exist_ok=True)
+    from demo_camera import load_overlay
+
+    from agentic_humanoids.perception.config import load_perception_config
+
+    backend = check_backend(a.perception or load_perception_config().backend)
+    overlay = load_overlay(a.camera_overlay)
+    if a.dry_run:
+        return dry_run(a, out, backend, overlay)
     t_launch = time.time()
     if os.environ.get("AH_ISOLATE") == "bwrap" or "CUDA_VISIBLE_DEVICES" not in os.environ:
         os.environ["CUDA_VISIBLE_DEVICES"] = "0"  # the bwrap namespace exposes exactly one GPU (ordinal 0)
@@ -195,17 +328,17 @@ def main(argv: list[str] | None = None) -> int:
     from agentic_humanoids.orchestrator.isaac_runtime import IsaacButtonRuntime
     from agentic_humanoids.orchestrator.live_perception import LivePerceiver, install_live_camera
     from agentic_humanoids.orchestrator.retry import load_retry_policy
-    from agentic_humanoids.perception.config import load_perception_config
 
-    live_set = ["regrounding.motion_source=api1", "api1.transport=http", "api1.mode=live", f"api1.num_candidates={a.k}",
-                f"api1.url={a.api1_url}", "api1.timeout_s=1500", "state_timeouts_s.EXECUTE_SKILL=2400"]  # fmt: skip
+    live_set = _live_set(a)
     bank_set = ["regrounding.motion_source=auto"]
-    backend = a.perception or load_perception_config().backend
-    pcfg = install_live_camera(backend)
+    pcfg = install_live_camera(backend, overlay["overrides"])  # the overlay reaches the RTX camera spawn and the FK chain
+    cam_rec = camera_record(overlay, pcfg, backend)
+    write_json(out / "camera.json", cam_rec)
     cfg0 = load_orchestrator_config((bank_set if a.no_live else live_set) + list(a.set))
     sim = IsaacButtonRuntime(cfg0, inject_scene=False, tracker_overrides={"gpu": 0})
     launch_s = time.time() - t_launch
     perceiver = make_capturing_perceiver(LivePerceiver)(sim, pcfg)
+    perceiver.save_steps = a.save_steps
     retry = load_retry_policy()
     print(json.dumps({"event": "launched", "s": round(launch_s, 1), "isaac_launch_s": round(sim.launch_s, 1), "tier": perceiver.tier}), flush=True)
 
@@ -246,7 +379,9 @@ def main(argv: list[str] | None = None) -> int:
                "online_correction": ex.get("online_correction"), "approach_final": ex.get("approach_final"),
                "error_split_mm": ex.get("error_split_mm"), "timings": res.timings.model_dump(),
                "state_durations": res.provenance.extra.get("state_durations"), "perception_tier": res.provenance.extra.get("perception_tier"),
-               "api1_calls": api1_state["calls"], "perception_frames": perceiver.n_saved, "wall_s": round(wall, 1)}  # fmt: skip
+               "api1_calls": api1_state["calls"], "perception_frames": perceiver.n_saved,
+               "perception_captures": perceiver.log[-perceiver.n_saved:] if perceiver.n_saved else [],
+               "wall_s": round(wall, 1)}  # fmt: skip
         attempts.append(row)
         write_json(rd / "attempt.json", row)
         print(json.dumps({"event": "attempt", **{k: row[k] for k in ("attempt", "status", "errors", "decisions", "wall_s")},
@@ -260,7 +395,8 @@ def main(argv: list[str] | None = None) -> int:
                 and all(set(r["errors"]) & GENERATION_CODES for r in live_rows)):  # fmt: skip
             plans.append(("bank", seed + 100))
     summ = {"instruction": a.instruction, "button_world": list(a.button), "case_id": a.case_id, "agent_source": "replay (pre-built outputs)",
-            "perception_backend": backend, "perception_tier": perceiver.tier, "api1": {"transport": "http", "mode": "live", "k": a.k} if not a.no_live else None,
+            "perception_backend": backend, "perception_tier": perceiver.tier, "camera_overlay": cam_rec, "save_steps": a.save_steps,
+            "api1": {"transport": "http", "mode": "live", "k": a.k} if not a.no_live else None,
             "isaac_launch_s": round(sim.launch_s, 1), "process_launch_s": round(launch_s, 1),
             "fallback_bank": bool(final and final["kind"] == "bank" and not a.no_live), "final": final["attempt"] if final else None,
             "status": final["status"] if final else None, "attempts": attempts, "total_wall_s": round(time.time() - t_launch, 1)}  # fmt: skip

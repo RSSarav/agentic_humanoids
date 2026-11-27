@@ -4,7 +4,8 @@ Everything here was **measured in simulation**. The setup: Isaac Sim 5.1 / Isaac
 checkpoint (`last.pt`, unmodified), one RTX 3090 per job, domain randomization **off**, and the simulator's
 pelvis pose (no perception) unless stated otherwise. Rates come with Wilson 95 % intervals. Most success rates use
 n = 10-18 per arm, below the protocol's n >= 50 for task claims: they show that the pipeline works, and they are
-**not benchmark claims**. The pre-registered experiments (E1-E4, E6, R153) are running and are not reported yet.
+**not benchmark claims**. The pre-registered benchmark (E1-E4 and the pelvis-source ablation, n = 50-70 per arm) is
+in [Pre-registered benchmark](#pre-registered-benchmark-api-2-button-press) at the end of this page.
 
 Re-run commands are run from the repository root. `<gpu>` is an idle GPU index, and
 `services/motiongen_server/run_gpu.sh` is the job runner ([getting_started](getting_started.md#4-running-on-a-gpu)).
@@ -165,3 +166,264 @@ scripts/perception/run_m3b_tabletop.sh <gpu>    # tabletop, waist-yaw calibratio
 ```bash
 JAX_PLATFORMS=cpu .envs/trajgen/bin/python scripts/adapter/run_adapter_report.py      # reads runs/trajgen/baseline (regenerated motions)
 ```
+
+<!-- BEGIN GENERATED: benchmark (from docs/results_data/benchmark.md.in by scripts/eval/results_doc.py render; edit the template) -->
+## Pre-registered benchmark (API-2 button press)
+
+Every number in this section is rendered from the tracked analysis snapshot in [`results_data/`](results_data/)
+(`scripts/eval/results_doc.py render`), and `scripts/dev/trace_numbers.py` checks that each one traces to a snapshot file.
+To refresh after re-running an analysis: `results_doc.py snapshot`, then `render`.
+
+**Status.** Protocol bundle `8486c72e342eddea`, status **draft**: the freeze is pending, so the
+verdicts below are provisional until it is approved. Hypotheses, decision rules and thresholds are in
+`configs/experiments/protocol_v1.yaml`.
+
+**Setup.** Button targets on a grid of wall cells (height x lateral offset x standoff depth); only cells inside the robot's
+reachable set run (the rest are reported as out of workspace, never as failures). Each cell runs with five generation
+seeds; the pairing unit is (cell, seed), every arm of an experiment runs on the same units, and arms that use generated
+motion for the same skill replay the same stored API-1 candidate set per unit (in E1 and the ablation a few units were
+served by more than one stored set; the experiments' `verdict.json` warnings list them). Domain randomization (DR, physics only) on is the headline condition. Success is API-2's live
+contact detector (a hand push that moves the button); an offline geometric press check is reported next to it. Rates
+carry Wilson 95 % intervals (E2's selector rates: bootstrap over units); paired differences carry paired-bootstrap 95 %
+intervals (10000 resamples, fixed seed). A run whose target falls outside the workspace after its
+seed's spawn perturbation or noise draw is not executed: it counts as unsuccessful in the rates but gets no failure label.
+
+Terms: a *pair* is one unit run in both arms (hand-error comparisons use only pairs where both arms executed a reach);
+the *reach box* is the region of pelvis positions from which a reach is planned; the *named share* is the share of
+failures that get a category other than `other`.
+
+| arm | what runs |
+|---|---|
+| A | walk-up request, open loop (C1): the generated walk-and-reach clip is executed as planned |
+| Ab | stand-in-place request, open loop (C1b) |
+| B | stand-in-place, closed-loop re-grounding (C3): the reach is re-planned in the measured pelvis frame |
+| BS | B plus the arm servo (C3+S2) |
+| G | B with the generated motion replaced by a minimum-jerk path to an IK solution (C5, IK-only) |
+| H | B executed for every stored candidate of a unit, so candidate selectors can be compared offline |
+| D | B with the pelvis pose estimated by perception instead of read from the simulator (C3p) |
+| Bw, BSw | B and BS after a closed-loop walk-up (post hoc) |
+
+### Overview
+
+| experiment | claim | arms | runs ok / planned (all DR conditions) | verdict (DR on) | geometric cross-check |
+|---|---|---|---|---|---|
+| E1 (H1) | closed-loop re-grounding beats the open-loop walk-up on world hand error and success | A, Ab, B, BS | 560 / 560 | **supported** | supported |
+| E2 (H2) | best-of-K selection by a candidate score beats a random feasible candidate at the largest K (see the naming note under E2) | H | 400 / 400 | **not supported** | not supported |
+| E3 (H3) | generated motion + re-grounding is non-inferior to IK-only on success | B, G | 280 / 280 | **supported** | supported |
+| E4 (H4) | success falls with target noise, closed loop above open loop at every noise level | A, B | 500 / 500 | **inconclusive** | inconclusive |
+| Ablation | perception vs simulator pelvis pose | B, D | 200 / 200 | descriptive | - |
+| E1W (post hoc) | closed loop after a walk-up | A, B, BS, Bw, BSw | 350 / 350 | descriptive | - |
+
+Infrastructure errors: E1 0, E2 0,
+E3 0, E4 0, ablation
+0, E1W 0.
+
+### E1: open loop vs closed-loop re-grounding (H1)
+
+| arm | condition | success | Wilson 95 % | geometric check | median world hand error at contact, mm [95 % CI] | success, DR off |
+|---|---|---|---|---|---|---|
+| A | C1 walk-up | 0/70 | [0.000, 0.052] | 0 | 595.5 [572.3, 615.7] | 0/70 |
+| Ab | C1b stand | 29/70 | [0.306, 0.531] | 14 | 75.3 [62.6, 93.9] | 27/70 |
+| B | C3 stand | 35/70 | [0.386, 0.614] | 25 | 61.2 [50.3, 80.6] | 34/70 |
+| BS | C3+S2 stand | 60/70 | [0.757, 0.921] | 56 | 26.8 [24.1, 29.5] | 60/70 |
+
+**H1: supported.** Paired median difference B - A in world hand error at contact:
+-542.2 mm, 95 % CI [-557.0,
+-524.0], 61 pairs. Rule outcome:
+"CI excludes 0, reduction 542.2 >= 20.0 mm, success CIs non-overlapping".
+
+B - A mixes stance with the loop: A walks up and stops a median 0.60 m
+short of its standoff, while B stands at it. The paired success differences separate the parts:
+
+| comparison | what it isolates | paired success difference [95 % CI] |
+|---|---|---|
+| B - Ab | re-grounding alone (both stand) | +0.086 [+0.029, +0.157] |
+| BS - B | the arm servo | +0.357 [+0.243, +0.486] |
+| B - A | stance and loop together | +0.500 [+0.386, +0.614] |
+
+Standing, re-grounding alone adds little (B - Ab); the arm servo, which corrects SONIC's arm tracking error, adds far
+more (BS - B). Most of B - A is the stance: standing instead of walking up, both open loop, raises success from
+0 to 29 of 70 (Ab vs A).
+
+### E1W (post hoc): closed-loop re-grounding after a walk-up
+
+Designed after E1's results were seen; descriptive only, never pooled with E1. Bw and BSw send A's walk-up request with
+the loop closed (each walk is re-planned from the measured pelvis, up to a fixed number of walks), on E1's units and A's stored
+candidate sets; A, B and BS are E1's runs.
+
+| arm | success | Wilson 95 % | walk stop from standoff, median (m) | time to press, median (s, simulated) |
+|---|---|---|---|---|
+| A (walk-up, open loop) | 0/70 | [0.000, 0.052] | 0.597 | - |
+| Bw (walk-up, C3) | 26/70 | [0.268, 0.489] | 0.076 | 29.6 |
+| BSw (walk-up, C3+S2) | 48/70 | [0.570, 0.782] | 0.072 | 29.6 |
+| B (stand, C3) | 35/70 | [0.386, 0.614] | - | 7.5 |
+| BS (stand, C3+S2) | 60/70 | [0.757, 0.921] | - | 7.7 |
+
+| paired success difference | value [95 % CI] |
+|---|---|
+| Bw - A | +0.371 [+0.257, +0.486] |
+| BSw - A | +0.686 [+0.571, +0.800] |
+| Bw - B (walking up first vs standing) | -0.129 [-0.243, -0.014] |
+| BSw - BS (walking up first vs standing) | -0.171 [-0.314, -0.029] |
+| BSw - Bw (arm servo after a walk-up) | +0.314 [+0.186, +0.443] |
+
+Closing the loop partly recovers the walk-up, but walking up first still costs success against pressing in place. Much
+of that cost is plans refused before the reach, or walks that end outside the reach box. A refusal because the needed IK
+correction exceeds the orchestrator's cap (`regrounding.ik_max_correction_m`) is labelled *generation*, or *walk ended
+out of reach* when the walk also ended outside the box; a refusal by the predicted-error or posture gates is labelled
+*IK gate*. Failure labels of the new runs:
+
+| arm | failures | walk ended out of reach | generation | IK gate | tracking | drift | contact |
+|---|---|---|---|---|---|---|---|
+| Bw | 44 | 11 | 3 | 7 | 21 | 1 | 1 |
+| BSw | 22 | 7 | 3 | 5 | 7 | 0 | 0 |
+
+### E2: best-of-K candidate selection (H2)
+
+Arm H executes all stored candidates of each unit, so each selector's pick is replayed offline. S0 picks a random
+feasible candidate, S1 ranks by API-1's combined score, S2 by the predicted (pre-IK) contact error.
+
+**Naming note.** The registered text of H2 calls the combined score "S2". In the implementation, and in this section,
+the combined score is S1 and S2 is the predicted contact error; the H2 verdict below compares S2 (predicted contact
+error) with S0. Reconciling the registered text with the implementation is open for the protocol freeze.
+
+| selector | success at K = 1 [95 % bootstrap CI] | K = 4 | K = 8 |
+|---|---|---|---|
+| S0 random feasible | 0.400 [0.260, 0.540] | 0.423 [0.305, 0.548] | 0.423 [0.310, 0.539] |
+| S1 combined score | 0.400 [0.260, 0.540] | 0.420 [0.280, 0.560] | 0.460 [0.320, 0.600] |
+| S2 predicted contact error | 0.400 [0.260, 0.540] | 0.400 [0.260, 0.540] | 0.400 [0.260, 0.540] |
+
+**H2: not supported.** At K = 8, paired success difference S2 - S0:
+-0.023, 95 % CI [-0.099, +0.051],
+50 units. Rule outcome: "CI of the paired success difference includes 0".
+Ranking by S2 does not raise success over a random feasible pick; S1's intervals overlap S0's at every K.
+
+### E3: generated motion vs IK-only (H3)
+
+| arm | success | Wilson 95 % | success, DR off |
+|---|---|---|---|
+| B (generated motion + re-grounding) | 35/70 | [0.386, 0.614] | 34/70 |
+| G (IK-only) | 28/70 | [0.293, 0.517] | 32/70 |
+
+**H3 (non-inferiority on success): supported.** Paired success difference B - G:
++0.100, 95 % CI [-0.057, +0.257].
+Rule outcome: "CI lower bound -0.057 > -0.1".
+
+**Naturalness: no claim.** The protocol allows a better-naturalness claim only if B's jitter is lower with a CI excluding 0.
+It is higher: paired median difference B - G in RMS joint jerk (rad/s³) +8.27
+[+7.38, +9.71].
+B tracks its reference more closely (MPJPE-L difference -1.38 mm
+[-1.90, -1.14]).
+
+### E4: target-noise sensitivity (H4)
+
+Isotropic Gaussian noise of standard deviation sigma is added to the target before planning. Both arms execute motion-bank
+clips instead of generated motion (stored candidate sets are generated toward the true target and would leak it), so
+E4's B is not E1's B; the arms' generated-motion behaviour is E1's.
+
+| sigma (cm) | 0 | 1 | 2 | 4 | 8 |
+|---|---|---|---|---|---|
+| B success | 0.580 | 0.420 | 0.280 | 0.200 | 0.080 |
+| B Wilson interval | [0.442, 0.706] | [0.294, 0.558] | [0.175, 0.417] | [0.112, 0.330] | [0.032, 0.188] |
+| A success | 0.000 | 0.000 | 0.000 | 0.000 | 0.000 |
+| runs per arm | 50 | 50 | 50 | 50 | 50 |
+
+**H4: inconclusive.** B falls with sigma (Spearman rho -0.37,
+permutation p 1.0e-04, the smallest value its permutation count allows, n = 250) and stays at or
+above A at every sigma, but A presses at no noise level, so its trend is undefined and the support rule cannot hold.
+Rule outcome: "neither the support nor the reject condition holds".
+
+### Ablation: perception vs simulator pelvis pose
+
+| arm | success, DR on | Wilson 95 % | success, DR off | perception failures, DR on |
+|---|---|---|---|---|
+| B (simulator pelvis) | 23/50 | [0.330, 0.596] | 24/50 | - |
+| D (perceived pelvis) | 21/50 | [0.294, 0.558] | 22/50 | 9 |
+
+Paired success difference D - B (DR on): -0.040, 95 % CI
+[-0.140, +0.060].
+With DR on, perception returned no pelvis pose in 9 of
+50 D runs. The target position is ground truth in both arms; perception estimates only the pelvis
+pose, from oracle (simulator) segmentation.
+
+### Failure modes
+
+Every failed run gets one label, from the first matching rule of a fixed table (`configs/experiments/failure_modes.yaml`,
+revision v2; the first revision is kept frozen
+next to it). Pooled over E1-E4 and the ablation, each physical run counted once:
+1700 runs,
+1098 failures, named share
+100.0 % (first revision
+95.6 %);
+19 runs whose target fell outside the
+workspace count as unsuccessful but get no failure label.
+
+| category | meaning | runs | share of failures (%) |
+|---|---|---|---|
+| tracking | the reach ran; the hand missed mainly through SONIC's arm tracking error | 510 | 46.4 |
+| drift | the reach ran; the hand missed mainly because the body was not where the reach was planned | 371 | 33.8 |
+| generation | no usable motion (no feasible candidate, correction too large), or the plan itself missed (predicted error dominates) | 119 | 10.8 |
+| ik | the plan was refused by the reachable-set, IK, posture or predicted-error gates | 87 | 7.9 |
+| perception | no pelvis pose or target could be perceived | 10 | 0.9 |
+| contact | the hand reached the button but the press did not register | 1 | 0.1 |
+
+Almost all drift labels come from the open-loop walk-up arm A (367 of
+371); the other arms' failures are mostly tracking.
+
+Threshold sensitivity (each threshold scaled down and up by a quarter; labels that change out of all pooled runs). The
+drift, tracking and generation thresholds only mark a run's dominant error term as small in its rule id, so by
+construction they cannot change a label; only the contact threshold can:
+
+| threshold | base | scaled down | labels changed | scaled up | labels changed |
+|---|---|---|---|---|---|
+| `drift_mm` | 100.0 | 75.0 | 0 | 125.0 | 0 |
+| `tracking_mm` | 50.0 | 37.5 | 0 | 62.5 | 0 |
+| `generation_mm` | 30.0 | 22.5 | 0 | 37.5 | 0 |
+| `contact_mm` | 30.0 | 22.5 | 1 | 37.5 | 9 |
+
+The rule first specified for executed misses (large drift with a small pelvis-frame hand error is drift, anything
+else is tracking) agrees with these labels on
+559 of 883 executed misses
+(63.3 %). A blind review of a fixed random sample by a person who has
+not seen the labels is still pending.
+
+### Execution time
+
+Robot time is simulated time from the start of a run (successful runs only for the press). Wall time is API-2's own
+timing with two jobs per GPU and stored candidate sets (a cache read in place of generation); the live generation cost is
+API-1's single-tenant latency below.
+
+| experiment, arm (DR on) | time to press, median [P10, P90] (s, simulated) | wall time per run, median (s) |
+|---|---|---|
+| E1 B | 7.54 [6.88, 8.15] | 89 |
+| E1 BS | 7.74 [6.14, 8.58] | 98 |
+| E3 G | 8.41 [8.26, 9.30] | 70 |
+| ablation D | 7.98 [7.38, 8.54] | 123 |
+| E1 A (never presses; to API-2's contact step) | 15.90 [14.40, 17.37] | 142 |
+
+| API-1 generation (DDIM, scaled guidance) | K = 1 | K = 4 | K = 8 |
+|---|---|---|---|
+| total latency per request, median (s) | 47.5 | 79.2 | 82.8 |
+| requests succeeded / timed | 6/8 | 8/8 | 8/8 |
+
+### Not run, and exploratory items
+
+- **E5 (agent golden set) and E6 (SMPL-encoder tracking path)** are exploratory: no pass/fail claim. E5's replayed
+  agent results are in [Natural-language button press](#natural-language-button-press-api-3); E6 is in the
+  [tracking module README](../src/agentic_humanoids/tracking/README.md).
+- **Not run in the benchmark sweeps:** left-hand target cells; the drift-warp arm (C2) and the arm without the IK
+  post-pass (C4); the ablation's target-source arms (manual, perception and agent-selected targets); E4's depth-axis
+  noise series and its optional arm Ab; DR off for E2 and E4 (run with DR on only).
+
+### Limitations
+
+- **Simulation only.** No hardware and no sim-to-real claim.
+- **Oracle segmentation.** Perception estimates the pelvis pose from the simulator's segmentation masks, and benchmark
+  targets are ground truth; no learned detector is in the loop.
+- **Attachment grasp.** SONIC's G1 asset has fixed fingers, so picks attach the object to the hand; every pick result
+  says so. (The benchmark above is button presses only.)
+- **Single robot model.** Unitree G1, 29 DoF, one pretrained SONIC checkpoint, unmodified.
+- **Rendering.** Videos are headless MuJoCo replays of recorded runs; Isaac RTX cameras are used only where the host
+  driver supports them.
+- **Provisional verdicts.** The protocol is a draft until the freeze; the blind review of failure labels is pending.
+<!-- END GENERATED: benchmark -->

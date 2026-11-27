@@ -24,9 +24,17 @@ fingers along the approach. The fingers stick 17.5 cm ahead of the palm point, s
 ~45 deg) would push them through the table top; the reach is cut before that and an IK transit (fingers pitched,
 searched over variants, kinematically checked against the table) brings the hand over the table edge.
 
-Closed loop: re-grounding on the simulator pelvis before planning (139), the pick servo (re-solves the block from the
-measured pelvis + arm during the settle hold, like the press ArmServo), and for walking clips the target is re-requested
-for the clip's start offset (the tracker aligns frame 0 on the robot).
+Closed loop: re-grounding on the simulator pelvis before planning (139), and for walking clips the target is re-requested
+for the clip's start offset (the tracker aligns frame 0 on the robot). Then, selected by `configs/orchestrator_pick.yaml`
+(the earlier behaviour stays selectable):
+
+| setting | default | earlier behaviour | what it does |
+|---|---|---|---|
+| `servo.mode` | `grasp` | `settle` | closed-loop grasp (`grasp_servo.py`): re-measure pelvis + palm (simulator) through the settle hold, descent, stroke and dwell, re-plan the rest of the block in the measured pelvis frame (lag-compensated, like the press S2 `ArmServo`), extend the dwell while the palm is off the grasp point, stop once attached |
+| `approach.mode` | `corrective` | `walk_loop` | first walk, then bounded corrective steps (forward = first steps of a bank walk, backward = time-reversed walk prefix) until the object sits in the standing pick's band (`stance.py`) |
+| `reference.lift_m` | 0.25 | 0.15 | IK lift after the grasp (PickDetector needs >= 0.10 m) |
+| `grasp.ik.stop_rel`, `reference.skip_precheck_block` | 1e-6, true | 0, false | planning time: LM early stop, no discarded pre-check block (identical plans on the t061_v7 clips) |
+| `place.fallback` | `closest_reachable` | `none` | 083: when no ordered release point has an exact hand pose, release at the reachable point over the opening nearest its centre (`place_search.py`) |
 
 API-3 (`instruction.py`): `make_pick_instruction_runtime(prt, perceiver)` -> the unchanged
 `orchestrator.execute_instruction.execute_instruction`; perceivers `GTPickPerceiver` (privileged) and
@@ -43,14 +51,20 @@ plan-only fixture is `multi_001`. For the executed 083 the engineering `place` i
 | `scenes.py` | seeded layouts: table (objects in the side-grasp strip), ground stand, ball + basket; spawn perturbation per seed |
 | `grasp.py` | palm offset, `side_back` / `side_back_down` waypoints, hand-pose IK (position + fingers + palm normal + posture), kinematic clearance report |
 | `reference.py` | executed reference from a generated clip (cut + transit / blend, block IK, clip retract), `resolve_block` (servo), `place_reference` |
-| `servo.py` | `PickServo` on_step callback; `remaining_pick` (window-aware hot-swap) |
+| `servo.py` | `PickServo` on_step callback (settle hold only, `servo.mode: settle`); `remaining_pick` (window-aware hot-swap) |
+| `grasp_servo.py` | `GraspServo` (closed-loop grasp, `servo.mode: grasp`), `replan_tail`, `make_pick_servo` |
+| `stance.py` | approach correction (`approach.mode: corrective`): `stance_check`, `corrective_step`, `reverse_walk`, `approach_corrective` |
+| `place_search.py` | 083 release-point search over the container opening (`place.fallback: closest_reachable`) |
+| `metrics.py` | pure per-run numbers: palm-to-grasp-point distance at the grasp / at the window opening, Wilson text |
 | `runtime.py` | `IsaacPickRuntime`: SONIC + props + attach driver + Pick/Basket detectors, sticky grasp window, telemetry |
 | `fakes.py` | `KinematicPickRuntime` (CPU stand-in, same interface) |
 | `execute.py` | API-2 pick / place, diagnostics, failure classification, run directories |
 | `instruction.py` | API-3 perceivers, agent registry (place executable), `make_pick_instruction_runtime` |
 
-Scripts: `scripts/orchestrator/pick_run.py` (seeded grids, rows.jsonl + summary.json with Wilson CIs),
-`pick_report.py` (markdown tables), `pick_render_clip.py` (MuJoCo EGL clip from telemetry).
+Scripts: `scripts/orchestrator/pick_run.py` (seeded grids, rows.jsonl + summary.json with Wilson CIs; `--set` overrides
+recreate earlier settings), `pick_report.py` (markdown tables), `pick_compare.py` (old-vs-new table, grasp-point errors
+recomputed from telemetry), `pick_ground_workspace.py` (062: lowest palm reachable from the generated / executed crouch),
+`pick_render_clip.py` (MuJoCo EGL clip from telemetry).
 
 ## Example
 
@@ -70,9 +84,9 @@ res.status.value, res.metrics["success"]          # ('SUCCEEDED', True)  (kinema
 ## Tests / runs
 
 ```bash
-CUDA_VISIBLE_DEVICES= .envs/sonic/bin/python -m pytest -q -o addopts="" tests/unit/test_orchestrator_pick.py --doctest-modules src/agentic_humanoids/orchestrator/pick
+CUDA_VISIBLE_DEVICES= .envs/sonic/bin/python -m pytest -q -o addopts="" tests/unit/test_orchestrator_pick.py tests/unit/test_orchestrator_pick_closed_loop.py --doctest-modules src/agentic_humanoids/orchestrator/pick
 scripts/remote/clifford/run_job.sh 2 logs/pick_t061_v1.log .envs/sonic/bin/python scripts/orchestrator/pick_run.py --task t061 --out runs/orchestrator/pick/t061_v1
 ```
 
-Numbers and re-run commands: `internal/results/phase2_M2E_pick_completed.md` (061/062), `phase3_M3D_pick_completed.md` (082/083).
-Contract / decisions: `internal/Docs/memory/orchestrator.md`, section pick.
+Re-run: `scripts/orchestrator/pick_run.py` as above (tasks t061/t062 and t082/t083, its docstring lists each command);
+`scripts/orchestrator/pick_report.py runs/orchestrator/pick/<run>` prints the numbers.

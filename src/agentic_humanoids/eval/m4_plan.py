@@ -12,8 +12,8 @@ noise, motion bank by E4's override), ABL (arm D; B copied from E1). Profiles: `
 Estimate: every executed run costs its arm's measured run time (``configs/experiments/m4_plan.yaml``), runs are chunked
 into worker jobs exactly as the sweep does (per DR condition, ``runs_per_job``), each job adds ``job_start_s``, and the jobs
 of a stage are list-scheduled on ``len(gpus) * jobs_per_gpu`` processes (longest job first); stages run one after another.
-With packing the per-run time is multiplied by ``packed_slowdown`` (1.0 until co-tenancy is measured, so the packed
-wall time is a lower bound).
+With packing the per-run time is multiplied by ``packed_slowdown`` (measured 1.41 for 2 jobs per GPU with identical
+outcomes; see ``configs/experiments/m4_plan.yaml``).
 
 CLI: ``.envs/sonic/bin/python -m agentic_humanoids.eval.m4_plan [--variant all|right] [--seeds 3|5] [--gpus 4,5,6,7,9]
 [--jobs-per-gpu 2] [--matrix] [--json]``
@@ -47,7 +47,7 @@ class PlanTimes(ConfigModel):
 
     Example:
         >>> load_plan_times().run_time_s["A"], load_plan_times().packed_slowdown
-        (115.0, 1.0)
+        (115.0, 1.41)
     """
 
     run_time_s: dict[str, float]

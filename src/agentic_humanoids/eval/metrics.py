@@ -13,10 +13,13 @@ Definitions (SONIC references are code lines read in this repo):
 * Subsets (``vr_3points``, ``legs``, ``other_upper_bodies``, ``foot``) are computed *inside the subset*, so the subset's first
   body is its root (``vr_3points`` is root-relative to ``torso_link``): ``im_eval_callback.py:553-640``.
 * ``vel_dist`` / ``accel_dist``: mean over bodies of the norm of the first / second difference of (pred - gt) in mm per
-  frame / frame^2 (``smpl_eval.py:295-339``); per run SONIC sums the N-1 / N-2 values and divides by N, which
-  :func:`tracking_metrics` copies (``tracking_per_frame`` returns the raw per-frame values).
+  frame / frame^2, on world positions with no root subtraction (``smpl_eval.py:74-75``, ``:295-339``); per run SONIC sums
+  the N-1 / N-2 values and divides by N, which :func:`tracking_metrics` copies (``tracking_per_frame`` returns the raw
+  per-frame values).
 * Per-run value = mean over the run's frames of the per-frame mean over bodies (``im_eval_callback.py:620``); averaging over
   runs is the caller's choice (macro per clip, or micro weighted by ``n_frames``).
+* API-2's recorder (``api2`` layout) stores no reference root: there the reference is posed at the robot's measured pelvis
+  pose, so ``mpjpe_l`` is the pelvis-frame joint-position error, not SONIC's (see :func:`telemetry_row`).
 
 Example:
     >>> from agentic_humanoids.eval.telemetry import synthetic_telemetry
@@ -899,7 +902,10 @@ def contact_stability_metrics(tel: Telemetry, press_threshold_m: float = 0.005, 
 
 
 #: flat-row prefixes that are zero / undefined by construction when the telemetry has no reference root (``api2`` layout:
-#: the reference is posed at the robot's measured pelvis), so :func:`telemetry_row` drops them there.
+#: the reference is posed at the robot's measured pelvis), so :func:`telemetry_row` drops them there. The tracking columns
+#: that stay are not SONIC's there (see :func:`telemetry_row`): ``mpjpe_l*`` (root-relative) is the pelvis-frame error,
+#: ``vel_dist*`` / ``accel_dist*`` (world-frame, no root subtraction) leave out the pelvis velocity / acceleration error and
+#: pick up the robot's pelvis motion, and ``mpjpe_pa*`` (rotation invariant) differs only by its rows.
 REFERENCE_ROOT_DEGENERATE = ("mpjpe_g", "root_drift", "drift_since_start", "gen_err", "decomposition_residual", "root_yaw_diff",
                              "ee_err_world_at_contact", "ee_err_pelvis_at_contact", "min_dist_to_target", "contact_time_offset",
                              "ref_dwell_s")  # fmt: skip
@@ -913,11 +919,24 @@ def telemetry_row(tel: Telemetry, contact_frame: int | None = None, *, side: str
     For a layout without a reference root (``meta["reference_root"] == "robot"``) the :data:`REFERENCE_ROOT_DEGENERATE`
     keys are dropped (``local_err_at_contact_mm`` = pressing wrist vs the reference wrist in the pelvis frame stays).
 
+    There (API-2's recorder) the tracking columns are different metrics from SONIC's 088 ones, and ``mpjpe_l_mm`` differs
+    from API-2's own ``ExecutionResult.metrics["mpjpe_l_mm"]`` (``tracking.telemetry.mpjpe_l`` on the tracker's record; the
+    column the reports use). (1) The reference is posed at the robot's measured pelvis POSE, so ``mpjpe_l_mm`` (with
+    ``_median``, ``_max`` and the subsets) leaves out the robot-vs-reference pelvis orientation error that SONIC's
+    translation-only root subtraction keeps. ``vel_dist`` / ``accel_dist`` have no root subtraction (world positions), so
+    there they leave out the robot-vs-reference pelvis velocity / acceleration error and pick up the robot's own pelvis
+    motion on the bodies that do not move with it. (2) ``n_frames`` counts every recorder row before the first termination,
+    including the tracker's lead-in blend and end-hold rows that API-2 leaves out. ``mpjpe_pa`` is rotation invariant, so
+    only (2) applies to it. The eval README "Definitions" gives the definitions and the measured gaps.
+
     Example:
         >>> from agentic_humanoids.eval.telemetry import from_arrays, synthetic_api2_arrays
         >>> r = telemetry_row(from_arrays(synthetic_api2_arrays(T=60)), contact_frame=30)
         >>> r["telemetry_layout"], r["mpjpe_l_mm"], r["fell_int"], r["press_episodes"], "mpjpe_g_mm" in r, r["local_err_at_contact_mm"]
         ('api2', 0.0, 0, 1, False, 0.0)
+        >>> a = synthetic_api2_arrays(T=60); a["root_quat"][:] = [np.cos(0.0175), 0.0, np.sin(0.0175), 0.0]   # pelvis pitched 2 deg
+        >>> r = telemetry_row(from_arrays(a)); r["mpjpe_l_mm"], r["n_frames"]   # joints exact: the tilt is not counted here
+        (0.0, 60)
     """
     row = flatten_metrics(evaluate_run(tel, contact_frame=contact_frame, side=side, cfg=cfg))
     row.update(contact_stability_metrics(tel, press_threshold_m, force_threshold_n, side))

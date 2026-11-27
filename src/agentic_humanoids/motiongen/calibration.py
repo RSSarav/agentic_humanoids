@@ -17,9 +17,19 @@ Cross-validation is by hint point (leave-one-hint-out, never by seed or candidat
 the training and the test fold.
 
 Loader switch: the 031.2 calibration set lives in ONE file (``configs/motiongen/hint_calibration.yaml``, section
-``maps.<key>``) and is OFF by default. :func:`calibration_overrides` returns the config overrides that point the button
-skills (``motiongen.yaml`` ``hint_frame.per_skill``) and the pick profiles (``pick.yaml`` ``hint_frame``) at it through the
+``maps.<key>``) and is ON by default only for ``press_button`` (the walk-up: ``motiongen.yaml``
+``hint_frame.per_skill.press_button`` names its map; :func:`default_keys` lists the keys the default configs read).
+Every other key is opt-in: :func:`calibration_overrides` returns the config overrides that point the button skills
+(``motiongen.yaml`` ``hint_frame.per_skill``) and the pick profiles (``pick.yaml`` ``hint_frame``) at it through the
 ``file`` profile + ``calibration_key``; :func:`with_calibration` wraps warm models so ``generate_motion`` uses it.
+Re-fitting a default key changes live generation at once, and the config hash covers ``motiongen.yaml``, not the set
+file's bytes: clear that skill's cache entries after a re-fit.
+The engines alone do not change what ``generate_motion`` hashes, so also pass ``cfg=calibration_cfg()``: then the
+result's ``provenance.config_hash`` and the ``cache_first`` cache key differ from the default map's::
+
+    res = generate_motion(req, models=with_calibration(models), cfg=calibration_cfg())
+
+``bank_only`` requests serve the motion bank, which was built with the default maps, whatever the switch says.
 
 Example:
     >>> import numpy as np
@@ -44,11 +54,12 @@ import numpy as np
 
 __all__ = ["MODELS", "N_PARAMS", "DEFAULT_SET", "SLOTS", "CalibMap", "fit_map", "group_cv_errors", "error_stats",
            "check_map", "select_model", "hint_stats", "load_calibration_set", "calibration_map",
-           "calibration_overrides", "with_calibration", "write_calibration_set"]
+           "calibration_overrides", "calibration_cfg", "with_calibration", "write_calibration_set", "default_keys"]
 
 MODELS = ("offset", "height_affine", "per_axis", "affine")
 N_PARAMS = {"offset": 3, "height_affine": 4, "per_axis": 6, "affine": 12, "height_quadratic": 7}
-#: the 031.2 calibration set (one file, all skills); OFF until a config points at it
+#: the 031.2 calibration set (one file, all skills); a key is used only where a config names it (by default:
+#: ``press_button``, see :func:`default_keys`)
 DEFAULT_SET = "configs/motiongen/hint_calibration.yaml"
 #: calibration key -> (config it plugs into, slot): ``motiongen`` = ``hint_frame.per_skill.<slot>`` of motiongen.yaml,
 #: ``pick`` = ``hint_frame.<slot>`` (a generation profile) of pick.yaml
@@ -354,14 +365,88 @@ def calibration_overrides(path: str | Path = DEFAULT_SET, keys: Iterable[str] | 
     return {"motiongen": {"hint_frame": mg} if mg else {}, "pick": {"hint_frame": pk} if pk else {}}
 
 
+def default_keys(path: str | Path = DEFAULT_SET, cfg: dict | None = None,
+                 pcfg: dict | None = None) -> dict[str, list[str]]:
+    """Which maps of the set the DEFAULT configs read: ``{key: [config entries that name it]}``.
+
+    An entry counts when its effective map (the global ``hint_frame`` keys plus the entry) is ``profile: file`` with
+    this ``calibration_file`` and a ``calibration_key``; entries are ``motiongen.yaml`` ``hint_frame`` /
+    ``hint_frame.per_skill.<skill>`` and ``pick.yaml`` ``hint_frame.<profile>``. Re-fitting such a key
+    (``calib_study.py --stages fit --write``) changes live generation at once; the config hash does not cover the set
+    file's bytes, so that skill's cache entries must be cleared after a re-fit. ``cfg`` / ``pcfg`` replace the loaded
+    ``motiongen.yaml`` / ``pick.yaml`` (tests).
+
+    Example:
+        >>> default_keys()                      # the walk-up map is the default; every other key is opt-in
+        {'press_button': ['motiongen.yaml hint_frame.per_skill.press_button']}
+        >>> default_keys(cfg={"hint_frame": {"profile": "identity"}}, pcfg={"hint_frame": {}})
+        {}
+    """
+    from .config import load_config
+    from .pick.config import load_pick_config
+
+    want = Path(_resolve(path)).resolve()
+    hf = dict((load_config() if cfg is None else cfg).get("hint_frame") or {})
+    per = hf.pop("per_skill", None) or {}
+    pick = (load_pick_config() if pcfg is None else pcfg).get("hint_frame") or {}
+    entries = [("motiongen.yaml hint_frame", hf)]
+    entries += [(f"motiongen.yaml hint_frame.per_skill.{s}", {**hf, **(e or {})}) for s, e in per.items()]
+    entries += [(f"pick.yaml hint_frame.{p}", {**hf, **(e or {})}) for p, e in pick.items() if isinstance(e, dict)]
+    out: dict[str, list[str]] = {}
+    for where, e in entries:
+        key, f = e.get("calibration_key"), e.get("calibration_file")
+        if e.get("profile") == "file" and key and f and Path(_resolve(f)).resolve() == want:
+            out.setdefault(str(key), []).append(where)
+    return out
+
+
+def calibration_cfg(path: str | Path = DEFAULT_SET, keys: Iterable[str] | None = None) -> dict[str, Any]:
+    """The ``cfg`` to pass to ``generate_motion`` next to :func:`with_calibration`, so that switched requests are told
+    apart by their provenance ``config_hash`` and get their own ``cache_first`` entries.
+
+    It is the motiongen part of :func:`calibration_overrides` (the button ``hint_frame.per_skill`` entries) plus a
+    ``hint_calibration`` block ``{file, keys, sha256}`` (sha256 of the set file's bytes). The block is what changes the
+    hash of pick requests: their hash covers the default ``pick.yaml``, not the pick engine of :func:`with_calibration`.
+    Nothing reads the block; generation itself is unchanged (the hint maps live in the engines).
+
+    Example:
+        >>> import tempfile, os
+        >>> from agentic_humanoids.motiongen.api import config_hash
+        >>> from agentic_humanoids.motiongen.config import load_config
+        >>> from agentic_humanoids.motiongen.pick.config import pick_motiongen_cfg
+        >>> p = os.path.join(tempfile.mkdtemp(), "cal.yaml")
+        >>> write_calibration_set(p, {"press_button": CalibMap("offset", np.eye(3), np.zeros(3)),
+        ...                           "pick:ground": CalibMap("offset", np.eye(3), np.zeros(3))})
+        >>> c = calibration_cfg(p)
+        >>> c["hint_calibration"]["keys"], c["hint_frame"]["per_skill"]["press_button"]["calibration_key"]
+        (['press_button', 'pick:ground'], 'press_button')
+        >>> config_hash(load_config(c)) != config_hash(load_config())                      # button requests
+        True
+        >>> config_hash(pick_motiongen_cfg(load_config(c))) != config_hash(pick_motiongen_cfg())   # pick requests
+        True
+    """
+    import hashlib
+
+    d = load_calibration_set(path)
+    present = list((d.get("maps") or {}).keys())
+    want = [k for k in (keys if keys is not None else present) if k in present]
+    out = copy.deepcopy(calibration_overrides(path, want)["motiongen"])
+    out["hint_calibration"] = {"file": str(path), "keys": want,
+                               "sha256": hashlib.sha256(Path(_resolve(path)).read_bytes()).hexdigest()[:16]}
+    return out
+
+
 def with_calibration(models: Any, path: str | Path = DEFAULT_SET, keys: Iterable[str] | None = None) -> Any:
     """Warm models whose engines use the calibration set (sampler and retargeter are SHARED with ``models``, nothing
-    is reloaded). Pass the result to ``generate_motion(req, models=...)``; ``models`` itself is not changed.
+    is reloaded). Pass the result to ``generate_motion(req, models=..., cfg=calibration_cfg(path, keys))``; ``models``
+    itself is not changed. Without that ``cfg`` the result carries the DEFAULT config hash and a ``cache_first``
+    request reads and writes the default map's cache entries (see :func:`calibration_cfg`).
 
     Example (CPU, with stand-ins for the GPU parts)::
 
         m2 = with_calibration(load_models())              # GPU: same sampler/retargeter objects
         m2.engine.sampler is models.engine.sampler         # True
+        res = generate_motion(req, models=m2, cfg=calibration_cfg())
     """
     from .api import LoadedModels
     from .config import load_config

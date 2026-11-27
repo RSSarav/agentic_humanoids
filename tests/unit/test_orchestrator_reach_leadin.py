@@ -19,6 +19,8 @@ from agentic_humanoids.schemas import CanonicalMotion, Phase, SkillRequest
 
 #: pre-fix behaviour (arm-fix-only default before this change)
 LEGACY = ["execution.reach_leadin=arms", "regrounding.late_reground=false", "press.clearance_m=0", "approach.corrective.enabled=false"]
+#: opt-in executed clearance guard (fix pass)
+GUARD = ["servo.clearance_guard=true"]
 BACK = -0.056  # rad: 86_n@36 stop-frame pelvis pitch (-3.2 deg, leaning back)
 LURCH = 0.7  # m/rad: pelvis shift per radian of reference pitch change in the fake (SONIC measured ~0.6-1.1)
 
@@ -386,25 +388,26 @@ def test_guard_is_bounded_and_switchable():
         assert s3(None, k, _state(m3.q[f], x=0.06)) is None and s3.guard_log == []
 
 
-def test_guard_runs_after_a_walk_only_unless_always():
-    r = execute_skill(_walk_req(), _walkup())
+def test_guard_is_opt_in_and_runs_after_a_walk_only_unless_always():
+    assert not execute_skill(_walk_req(), _walkup()).provenance.extra["clearance_guard"]["enabled"]  # default: off
+    r = execute_skill(_walk_req(), _walkup(GUARD))
     assert r.status.value == "SUCCEEDED" and r.provenance.extra["clearance_guard"]["enabled"]
-    for over in (["servo.clearance_guard=false"], LEGACY):
+    for over in (GUARD + ["press.clearance_m=0"], LEGACY):
         assert not execute_skill(_walk_req(), _walkup(over)).provenance.extra["clearance_guard"]["enabled"]
     req = SkillRequest(skill_id="press_button_stand", target={"position": [0.47, -0.17, 0.97], "frame": "robot_base",
                        "frame_pose_world": {"pos": [0, 0, 0], "quat_wxyz": [1, 0, 0, 0]}}, seed=0)  # fmt: skip
-    assert not execute_skill(req, make_fake_runtime()).provenance.extra["clearance_guard"]["enabled"]  # stand skill unchanged
-    a = execute_skill(req, make_fake_runtime(load_orchestrator_config(["servo.clearance_guard_after=always"])))
+    assert not execute_skill(req, make_fake_runtime(load_orchestrator_config(GUARD))).provenance.extra["clearance_guard"]["enabled"]
+    a = execute_skill(req, make_fake_runtime(load_orchestrator_config(GUARD + ["servo.clearance_guard_after=always"])))
     assert a.provenance.extra["clearance_guard"]["enabled"]
 
 
 def test_guard_is_passive_when_the_hand_stays_clear_and_acts_under_a_forward_lean():
-    on, off = _walkup(chain_swaps=True), _walkup(["servo.clearance_guard=false"], chain_swaps=True)
+    on, off = _walkup(GUARD, chain_swaps=True), _walkup(chain_swaps=True)
     r_on, r_off = execute_skill(_walk_req(), on), execute_skill(_walk_req(), off)
     assert r_on.provenance.extra["clearance_guard"]["swaps"] == 0 and r_on.provenance.extra["clearance_guard"]["checks"] > 10
     a, b = on.sim.recorder.arrays(), off.sim.recorder.arrays()
     assert all(np.array_equal(a[key], b[key]) for key in ("q", "q_ref", "root_pos", "button_travel"))  # identical execution
-    lean = _walkup(drift_per_s=(0.008, 0.0, 0.0), chain_swaps=True)  # pelvis creeps 8 mm/s toward the wall
+    lean = _walkup(GUARD, drift_per_s=(0.008, 0.0, 0.0), chain_swaps=True)  # pelvis creeps 8 mm/s toward the wall
     r = execute_skill(_walk_req(), lean)
     g, log = r.provenance.extra["clearance_guard"], r.provenance.extra["clearance_guard_log"]
     assert r.status.value == "SUCCEEDED" and g["swaps"] >= 1 and g["retreat_mm"] > 5.0

@@ -39,15 +39,21 @@ __all__ = [
     "pick_gpu",
     "isaac_env",
     "jax_env",
+    "job_tmpdir",
     "apply_env",
     "ensure_isaac_lock_permissions",
     "ISAAC_LOCK_PATH",
     "DEFAULT_PREFERRED_GPUS",
+    "MAX_TMPDIR_LEN",
 ]
 
 # Legitimate absolute path: hard-coded by upstream SONIC/Isaac Lab (eval_agent_trl.py); kept mode 0666 for other users.
 ISAAC_LOCK_PATH = "/tmp/isaaclab_app_launcher.lock"
 DEFAULT_PREFERRED_GPUS = (8, 9)
+# multiprocessing binds AF_UNIX sockets at $TMPDIR/pymp-XXXXXXXX/listener-XXXXXXXX and Linux caps a socket path at
+# 107 bytes, which leaves 75 bytes (not characters: a non-ASCII path has more bytes) for TMPDIR. An OS limit, not a
+# tunable; pinned against a real socket by tests/unit/test_common_infra.py. Shell twin: scripts/env/tmpdir.sh.
+MAX_TMPDIR_LEN = 75
 _NVSMI_ARGS = [
     "nvidia-smi",
     "--query-gpu=index,memory.used,memory.total,utilization.gpu",
@@ -164,6 +170,39 @@ def isaac_env(gpu: int, tmpdir: str | os.PathLike | None = None) -> dict[str, st
     if tmpdir is not None:
         e["TMPDIR"] = str(tmpdir)
     return e
+
+
+def job_tmpdir(root: str | os.PathLike) -> Path:
+    """The TMPDIR for a job of the checkout at ``root``, created if missing.
+
+    ``<root>/.tmp`` with symlinks resolved: a code snapshot (``.snapshots/<hash>/``) links its ``.tmp`` back to the
+    repository's, so its jobs get the repository's short path. If that is longer than :data:`MAX_TMPDIR_LEN` bytes
+    (a deeply nested checkout; counted in bytes of the file-system encoding, as the kernel counts the socket path), the
+    private per-user folder ``/tmp/ah-<uid>`` is used instead, so SONIC's ``mp.Manager()`` does not fail with
+    ``AF_UNIX path too long``. Same rule as ``ah_job_tmpdir`` in ``scripts/env/tmpdir.sh``.
+
+    Example (the root is made directly in /tmp so the example holds whatever ``TMPDIR`` is):
+        >>> import shutil, tempfile; root = Path(tempfile.mkdtemp(dir="/tmp"))
+        >>> (root / "snap").mkdir(); (root / "snap" / ".tmp").symlink_to(root / ".tmp", target_is_directory=True)
+        >>> job_tmpdir(root / "snap") == (root / ".tmp").resolve()
+        True
+        >>> deep = root / ("d" * 80); job_tmpdir(deep).name == f"ah-{os.getuid()}"
+        True
+        >>> wide = root / ("\\u00e9" * 30); len(str(wide / ".tmp")), len(os.fsencode(str(wide / ".tmp")))
+        (52, 82)
+        >>> job_tmpdir(wide).name == f"ah-{os.getuid()}"  # 52 characters fit, 82 bytes do not
+        True
+        >>> shutil.rmtree(root)
+    """
+    tmp = (Path(root) / ".tmp").resolve()  # follows the snapshot's link even before its target exists
+    if len(os.fsencode(str(tmp))) <= MAX_TMPDIR_LEN:  # bytes, not characters
+        tmp.mkdir(parents=True, exist_ok=True)
+        return tmp
+    short = Path("/tmp") / f"ah-{os.getuid()}"
+    short.mkdir(mode=0o700, exist_ok=True)
+    if short.stat().st_uid != os.getuid():
+        raise PermissionError(f"{short} exists but belongs to another user")
+    return short
 
 
 def jax_env(gpu: int) -> dict[str, str]:

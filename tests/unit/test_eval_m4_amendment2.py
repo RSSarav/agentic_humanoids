@@ -3,7 +3,6 @@ E2 precomputed API-1 candidate sets, the launch plan and the API-2 tracking figu
 
 from __future__ import annotations
 
-import json
 import re
 import sys
 import textwrap
@@ -14,7 +13,7 @@ import pytest
 
 from agentic_humanoids.eval.expand import ALL_PRESENT, expand
 from agentic_humanoids.eval.launcher import GpuJob, LaunchResult, fan_out
-from agentic_humanoids.eval.protocol import amendment_files_hash, bundle_hash, load_cells, load_protocol, protocol_files
+from agentic_humanoids.eval.protocol import bundle_hash, load_cells, load_protocol, protocol_files
 from agentic_humanoids.eval.sweep_config import SweepConfig, load_sweep_config
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -183,20 +182,11 @@ def test_headline_success_is_the_live_detector():
 
 # ---------------------------------------------------------------- 3. E2 precomputed API-1 candidates ---------------------
 def _store_entry(root: Path, cell: str, g: int, k: int = 8) -> None:
-    from agentic_humanoids.schemas import CanonicalMotion
-    from agentic_humanoids.schemas.api import MotionResult
-    from agentic_humanoids.schemas.motion import save_npz
+    """A CURRENT stored set for (cell, g): the unit's nominal request plus the config hash API-1 records for it now (a set
+    without them is reported stale by candidate_cache.entry_status since the staleness check)."""
+    from _eval_helpers import store_candidate_set
 
-    d = root / f"{cell}__g{g}" / "req"
-    d.mkdir(parents=True)
-    for i in range(k):
-        save_npz(CanonicalMotion.standing(3), d / f"cand_{i}.npz")
-    save_npz(CanonicalMotion.standing(3), d / "motion.npz")
-    cands = [{"index": i, "valid": True, "score": 0.1 * i, "metrics": {"score_s1": -0.1 * i, "score_s2": -0.01, "cand_feasible": True}}
-             for i in range(k)]  # fmt: skip
-    res = MotionResult(request_id="req", state="SUCCEEDED", motion_path=str(d / "motion.npz"), candidates=cands, selected_index=0)
-    (d.parent / "result.json").write_text(res.model_dump_json())
-    (d.parent / "entry.json").write_text(json.dumps({"request": {"target": {"position": [0.3, -0.2, 1.0]}}}))
+    store_candidate_set(root, cell, g, k=k)
 
 
 def test_cached_candidates_replay_through_api1_source(tmp_path):
@@ -238,7 +228,7 @@ def test_backend_preflight_and_source_swap(tmp_path):
 
 # ---------------------------------------------------------------- 4. launch plan + figure --------------------------------
 def test_m4_plan_matches_launch_script_and_counts():
-    from agentic_humanoids.eval.m4_plan import estimate, stages
+    from agentic_humanoids.eval.m4_plan import estimate, load_plan_times, stages
 
     sh = (ROOT / "scripts" / "eval" / "run_m4_benchmarks.sh").read_text()
     assert 'P="m4${VARIANT:0:1}${SEEDS}"' in sh and 'PH="m4h${VARIANT:0:1}"' in sh
@@ -252,7 +242,9 @@ def test_m4_plan_matches_launch_script_and_counts():
     assert e == {("all", 3): 1748, ("all", 5): 2280, ("right", 3): 1484, ("right", 5): 1840}   # CAND requests + runs
     one = estimate("all", 3, gpus=[4, 5, 6, 7, 9], jobs_per_gpu=1)["totals"]
     two = estimate("all", 3, gpus=[4, 5, 6, 7, 9], jobs_per_gpu=2)["totals"]
-    assert one["gpu_h"] == two["gpu_h"] and two["wall_h"] < one["wall_h"]
+    assert two["gpu_h"] > one["gpu_h"] and two["wall_h"] < one["wall_h"]   # measured slowdown: more process time, less wall
+    flat = load_plan_times().model_copy(update={"packed_slowdown": 1.0})
+    assert estimate("all", 3, gpus=[4, 5, 6, 7, 9], jobs_per_gpu=2, times=flat)["totals"]["gpu_h"] == one["gpu_h"]  # pure rescheduling
 
 
 def test_tracking_example_reads_api2_telemetry(tmp_path):
@@ -265,4 +257,4 @@ def test_tracking_example_reads_api2_telemetry(tmp_path):
     np.savez(run / "telemetry.npz", time_s=t, root_pos=np.c_[0.01 * t, 0 * t, 0.78 + 0 * t], q=q, q_ref=q + 0.01,
              button_travel=np.where((t > 1) & (t < 1.3), 0.008, 0.0))
     got = fig_tracking_example(tmp_path / "E1_x" / "_analysis", tmp_path / "figs")
-    assert isinstance(got, list) and (tmp_path / "figs" / "tracking_example.png").exists()
+    assert isinstance(got, list) and (tmp_path / "figs" / "tracking_example_dron.png").exists()

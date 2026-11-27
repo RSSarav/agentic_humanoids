@@ -59,7 +59,7 @@ Runnable versions of these are the doctests of each module.
 Pure numpy + scipy (+ the shared `agentic_humanoids` package). Runs in `.envs/trajgen` (py3.10) and `.envs/sonic` (py3.11); no GPU.
 Scripts that generate references (`gen_reachable_grid.py`) need the trajgen env and one GPU; the SONIC radius experiment
 (`exp_radius_sonic.py make` → patched SONIC eval wrapper → `exp_radius_sonic.py report`) needs the sonic env and one GPU for the
-eval step (via `scripts/remote/clifford/run_job.sh`; exact commands in `internal/results/phase1_M2A_ik_completed.md`).
+eval step (via `scripts/remote/clifford/run_job.sh`).
 
 ## Scripts (`scripts/motiongen_ik/`)
 | script | what |

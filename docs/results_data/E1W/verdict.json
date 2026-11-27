@@ -1,0 +1,30 @@
+{
+  "dr": "on",
+  "hypothesis": "none",
+  "missing_runs": [],
+  "post_hoc": {
+    "after": "E1",
+    "files_hash": "3b59e385e00f0cbd",
+    "label": "POST HOC (exploratory): designed after the E1 results were seen; not pre-registered; descriptive only",
+    "reason": "In E1 only the open-loop arm A walks up (press_button, button walkup_extra_m = 1.15 m further ahead); the closed-loop arms B and BS press in place at the standoff (press_button_stand). SONIC covered a median 0.56 m of the ~1.15 m commanded walk and A pressed about 0.6 m short, so E1 cannot say how closed-loop re-grounding does after a walk-up. E1W adds Bw (C3) and BSw (C3+S2) that send A's walk-up request closed loop, paired with E1's A, B and BS (copied, not re-run) on identical (cell, generation seed) at DR on."
+  },
+  "protocol_hash": "8486c72e342eddea",
+  "reconciliation": {
+    "excluded": 0,
+    "failed": 0,
+    "headline_missing": 0,
+    "headline_missing_fraction": 0.0,
+    "headline_planned": 350,
+    "max_missing_fraction": 0.02,
+    "max_provenance_mismatch_fraction": 0.0,
+    "missing": 0,
+    "missing_fraction": 0.0,
+    "ok": 350,
+    "planned": 350,
+    "provenance_checked": 350,
+    "provenance_mismatch": 0,
+    "unplanned": 0
+  },
+  "synthetic": false,
+  "verdict": "descriptive"
+}

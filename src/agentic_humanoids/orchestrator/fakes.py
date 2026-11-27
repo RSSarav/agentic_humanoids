@@ -72,6 +72,10 @@ class KinematicRuntime:
         pitch_shift_m_per_rad: pelvis displacement along the heading per radian of reference pelvis pitch change (0 = off).
         chain_swaps: keep calling ``on_step`` after a reference swap (several online corrections per segment, as in the
             simulator); off by default (one swap per segment, the historical behaviour of this fake).
+        lead_in_from: ``measured`` (this fake's historical lead-in: hold, then the clip) or ``reference``
+            (``execution.lead_in_from``: :func:`~.motion_ops.handoff_reference` from :meth:`reference_frame`, as the
+            simulator runtime does; the pelvis does not walk the lead-in's xy blend of an ``align=False`` segment, as
+            SONIC does not track root position).
 
     Example:
         >>> rt = KinematicRuntime(drift_per_s=(0.01, 0.0, 0.0)); _ = rt.hold(1.0)
@@ -83,7 +87,7 @@ class KinematicRuntime:
 
     def __init__(self, drift_per_s=(0.0, 0.0, 0.0), walk_gain: float = 1.0, fall_after_s: float | None = None,
                  button_radius_m: float = 0.04, travel_m: float = 0.01, threshold_m: float = 0.005, q_bias=None,
-                 pitch_shift_m_per_rad: float = 0.0, chain_swaps: bool = False) -> None:  # fmt: skip
+                 pitch_shift_m_per_rad: float = 0.0, chain_swaps: bool = False, lead_in_from: str = "measured") -> None:  # fmt: skip
         from agentic_humanoids.sim.config import DetectorConfig
         from agentic_humanoids.sim.detector import ButtonDetector
 
@@ -92,6 +96,7 @@ class KinematicRuntime:
         self.walk_gain, self.fall_after_s = float(walk_gain), fall_after_s
         self.pitch_shift = float(pitch_shift_m_per_rad)
         self.chain_swaps = bool(chain_swaps)
+        self.lead_in_from = str(lead_in_from)
         self.radius, self.travel, self.detector = button_radius_m, travel_m, ButtonDetector(DetectorConfig(press_threshold_m=threshold_m))
         self.reset(0)
 
@@ -113,8 +118,18 @@ class KinematicRuntime:
         self.recorder = StepRecorder()
         self.button: dict[str, Any] | None = None
         self._step, self._seg, self._exec_s = 0, -1, 0.0
+        self._ref_frame: dict[str, np.ndarray] | None = None
         self.detector.reset()
         return self.robot_state()
+
+    def reference_frame(self) -> dict | None:
+        """Reference frame tracked at the last step (``q``, ``root_pos``, ``root_quat``); None before the first step.
+
+        Example:
+            >>> rt = KinematicRuntime(); rt.reference_frame() is None, rt.hold(0.1).steps, rt.reference_frame()["q"].shape
+            (True, 5, (29,))
+        """
+        return None if self._ref_frame is None else {k: np.array(v, dtype=np.float64) for k, v in self._ref_frame.items()}
 
     def robot_state(self) -> dict:
         """State dict like the tracker's (q, root_pos, root_quat).
@@ -213,18 +228,25 @@ class KinematicRuntime:
             >>> rt = KinematicRuntime(); rt.execute(synthetic_press_clip(), name="reach").ref_done
             True
         """
+        from agentic_humanoids.orchestrator.motion_ops import handoff_reference
         from agentic_humanoids.sim.detector import SimState
 
         self._seg += 1
-        lead = int(round((0.5 if lead_in_s is None else lead_in_s) / self.step_s))
+        n_src = motion.num_frames
+        motion, lead_s, n_head = handoff_reference(motion, 0.5 if lead_in_s is None else lead_in_s, time_scale=time_scale,
+                                                   ref_frame=self._ref_frame, lead_from=self.lead_in_from, align=align)  # fmt: skip
+        n_pre = motion.num_frames - n_src  # reference lead-in frames prepended above (0 = measured lead-in)
+        lead = int(round(lead_s / self.step_s))
         T = motion.num_frames
         n_motion = int(np.ceil((T - 1) / (motion.fps * time_scale) / self.step_s)) + 1
         n_total = _n if _n is not None else min(lead + n_motion + int(round((extra_hold_s or 0.0) / self.step_s)), int((max_s or 40) / self.step_s))
-        res = SegmentResult(name, start_step=self._step, n_lead_in=lead)
+        res = SegmentResult(name, start_step=self._step, n_lead_in=lead + n_head)
         if motion.contact_frame is not None:
             res.contact_step = self._step + lead + int(round(motion.contact_frame / (motion.fps * time_scale) / self.step_s))
         src0 = robot_base_pose(Pose(motion.root_pos[0], motion.root_quat[0]))
         start = robot_base_pose(self.pelvis) if align else src0
+        # walking is measured from the clip's own frame 0: the xy of a prepended reference lead-in is not walked
+        walk0 = start.pos if n_pre == 0 else (start @ (src0.inverse() @ Pose(motion.root_pos[n_pre], motion.root_quat[n_pre]))).pos
         base_xy = self.pelvis.pos[:2].copy()
         for k in range(n_total):
             f = int(np.clip(round((k - lead) * self.step_s * motion.fps * time_scale), 0, T - 1)) if k >= lead else 0
@@ -239,10 +261,11 @@ class KinematicRuntime:
                 dth = np.radians(pelvis_pitch_deg(ref.quat) - pelvis_pitch_deg(self.pelvis.quat))
                 h = float(quat_yaw(ref.quat))
                 base_xy = base_xy + self.pitch_shift * dth * np.array([np.cos(h), np.sin(h)])
-            xy = base_xy + (ref.pos[:2] - start.pos[:2]) * self.walk_gain
+            xy = base_xy + ((ref.pos[:2] if f >= n_pre else walk0[:2]) - walk0[:2]) * self.walk_gain
             self.pelvis = Pose([xy[0], xy[1], ref.pos[2]], ref.quat)
             q_ref = np.asarray(motion.q[f], dtype=np.float64) if k >= lead else self.q - self.q_bias
             self.q = q_ref + self.q_bias if k >= lead else self.q
+            self._ref_frame = {"q": q_ref.copy(), "root_pos": np.array(ref.pos, dtype=np.float64), "root_quat": np.array(ref.quat, dtype=np.float64)}
             tips, wp, wq = self._tips(self.q, self.pelvis)
             travel = max(self._travel(tips[0]), self._travel(tips[1]))
             self._step += 1
@@ -342,6 +365,7 @@ def make_fake_runtime(cfg: OrchestratorConfig | None = None, clips: list[Canonic
 
     cfg = cfg or load_orchestrator_config()
     clips = clips if clips is not None else [synthetic_press_clip()]
+    kw.setdefault("lead_in_from", cfg.execution.lead_in_from)
     return OrchestratorRuntime(sim=KinematicRuntime(**kw), cfg=cfg, press_source=ListSource(clips), walk_bank=None, runs_dir=None)
 
 

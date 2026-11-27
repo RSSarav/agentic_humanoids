@@ -62,7 +62,8 @@ from .config import load_config, repo_root, resolve_path
 from .mirror import mirror_point, side_for_y
 
 __all__ = ["LoadedModels", "load_models", "generate_motion", "ResolvedTarget", "resolve_target", "SKILL_VARIANT",
-           "check_reachability", "config_hash", "generatable_skills", "request_reachability"]  # fmt: skip
+           "check_reachability", "config_hash", "expected_config_hash", "hint_files_sha16", "generatable_skills",
+           "request_reachability"]  # fmt: skip
 
 #: skill id -> pipeline variant (032.3)
 SKILL_VARIANT = {"press_button": "approach", "press_button_stand": "stand"}
@@ -275,21 +276,134 @@ def request_reachability(req: MotionRequest, cfg: dict | None = None) -> dict[st
 
 
 def config_hash(cfg: dict) -> str:
-    """sha256 (first 16 hex) of the effective motiongen config + ranking/IK YAML bytes (cache key + provenance).
+    """sha256 (first 16 hex) of the effective motiongen config plus the bytes of the other files generation reads:
+    ``configs/motiongen/ranking.yaml``, ``configs/motiongen/ik.yaml``, the ``generation.sampling_file`` (033.2
+    ``recommended`` block, merged into every request) and the skill registry ``configs/skills.yaml`` (prompts, hint
+    templates and boxes). Cache key + provenance. The hint-calibration files the config names enter by path only; their
+    bytes are covered by :func:`hint_files_sha16`.
 
     Example:
         >>> len(config_hash(load_config()))
         16
     """
+    from .registry import default_skills_path
+
     h = hashlib.sha256(json.dumps(cfg, sort_keys=True, default=str).encode())
-    for name in ("ranking.yaml", "ik.yaml"):
-        p = repo_root() / "configs" / "motiongen" / name
+    files = [repo_root() / "configs" / "motiongen" / name for name in ("ranking.yaml", "ik.yaml")]
+    sf = (cfg.get("generation") or {}).get("sampling_file")
+    if sf:
+        files.append(resolve_path(sf))
+    files.append(default_skills_path())
+    for p in files:
         if p.exists():
             h.update(p.read_bytes())
     return h.hexdigest()[:16]
 
 
+def expected_config_hash(req: MotionRequest | dict, cfg: dict | None = None) -> str:
+    """The ``provenance.config_hash`` that ``generate_motion(req, cfg=cfg)`` records, computed without a model (any env).
+
+    Built the way :func:`generate_motion` builds it: registry lookup (ids and aliases), then button skills hash the
+    effective motiongen config ``load_config(cfg)``, pick skills the same config with ``pick.yaml`` attached
+    (:func:`agentic_humanoids.motiongen.pick.config.pick_motiongen_cfg`); both add the ranking / IK / sampling / skill
+    registry file bytes (:func:`config_hash`). A stored result whose hash differs was made with another config. Raises
+    ``AHError`` INVALID_REQUEST (the dict does not validate, or the skill has no generation pipeline) or UNKNOWN_SKILL;
+    otherwise it returns the hash of the config ``generate_motion`` runs with, also for outcomes whose result records
+    none (GENERATION_FAILED inside the pipeline, target / option errors).
+
+    Example:
+        >>> req = {"skill_id": "press_button_stand", "target": {"position": [0.3, -0.15, 1.0]}}
+        >>> expected_config_hash(req) == config_hash(load_config()), len(expected_config_hash(req))
+        (True, 16)
+        >>> expected_config_hash({**req, "skill_id": "pick_ground"}) == expected_config_hash(req)   # pick.yaml attached
+        False
+        >>> expected_config_hash(req, {"sampler": {"cfg_scale": 3.0}}) == expected_config_hash(req)
+        False
+    """
+    if not isinstance(req, MotionRequest):
+        try:
+            req = MotionRequest.model_validate(req)
+        except Exception as exc:  # noqa: BLE001 - pydantic ValidationError -> INVALID_REQUEST, as generate_motion
+            raise AHError(make_error("INVALID_REQUEST", str(exc)[:500], stage="request")) from exc
+    from .pick import PICK_SKILLS
+    from .registry import load_registry
+
+    spec = load_registry().get(req.skill_id)  # AHError(UNKNOWN_SKILL)
+    mcfg = load_config(cfg)
+    if spec.skill_id in PICK_SKILLS:
+        from .pick.config import load_pick_config, pick_motiongen_cfg
+
+        return config_hash(pick_motiongen_cfg(mcfg, load_pick_config()))
+    if spec.skill_id not in SKILL_VARIANT:
+        raise AHError(make_error("INVALID_REQUEST", f"skill '{spec.skill_id}' has no generation pipeline", stage="request",
+                                 detail={"reason": "no_pipeline", "skill_id": spec.skill_id}))  # fmt: skip
+    return config_hash(mcfg)
+
+
+def hint_files_sha16(req: MotionRequest | dict, cfg: dict | None = None) -> str | None:
+    """sha256 (first 16 hex) over the BYTES of the hint-calibration files the request's hint map reads; ``None`` when its
+    map reads no file (identity / constant-offset profiles).
+
+    :func:`config_hash` covers ``motiongen.yaml``, which only NAMES those files: re-fitting a calibration set in place
+    changes generation but not the hash. Stored results that must stay comparable (``eval.candidate_cache``) record this
+    digest next to the hash, and a re-fit marks them stale. Button skills: the file of the skill's effective hint map
+    (``hint_frame`` + ``per_skill.<skill>``, with ``cfg`` applied); pick skills: every ``calibration_file`` of
+    ``pick.yaml``'s ``hint_frame`` (all profiles; ``cfg`` not applied).
+    Raises ``AHError`` like :func:`expected_config_hash` for requests that do not validate or name no known skill.
+
+    Example:
+        >>> walk = {"skill_id": "press_button", "target": {"position": [1.6, -0.15, 1.0]}}
+        >>> h = hint_files_sha16(walk); len(h), h == hint_files_sha16(walk)       # the 031.2 set (walk-up default)
+        (16, True)
+        >>> hint_files_sha16(walk, {"hint_frame": {"per_skill": {"press_button": {"profile": "identity"}}}}) is None
+        True
+    """
+    import hashlib
+
+    if not isinstance(req, MotionRequest):
+        try:
+            req = MotionRequest.model_validate(req)
+        except Exception as exc:  # noqa: BLE001 - pydantic ValidationError -> INVALID_REQUEST, as generate_motion
+            raise AHError(make_error("INVALID_REQUEST", str(exc)[:500], stage="request")) from exc
+    from .hint_frame import skill_map_config
+    from .pick import PICK_SKILLS
+    from .registry import load_registry
+
+    spec = load_registry().get(req.skill_id)  # AHError(UNKNOWN_SKILL)
+    files: set[str] = set()
+    if spec.skill_id in PICK_SKILLS:
+        from .pick.config import load_pick_config
+
+        for entry in (load_pick_config().get("hint_frame") or {}).values():
+            if isinstance(entry, dict) and entry.get("profile") == "file" and entry.get("calibration_file"):
+                files.add(str(entry["calibration_file"]))
+    else:
+        hf = skill_map_config(load_config(cfg), spec.skill_id)
+        if hf.get("profile") == "file" and hf.get("calibration_file"):
+            files.add(str(hf["calibration_file"]))
+    if not files:
+        return None
+    h = hashlib.sha256()
+    for f in sorted(files):
+        h.update(f.encode() + b"\0" + hashlib.sha256(resolve_path(f).read_bytes()).digest())
+    return h.hexdigest()[:16]
+
+
 def _git_sha() -> str | None:
+    """Commit of the running code: ``parent_git_sha`` of ``<repo root>/SNAPSHOT.json`` in a code snapshot (the commit the
+    snapshot was taken from; ``None`` when it records none), else the checkout's ``.git`` HEAD (``None`` without git).
+
+    Example:
+        >>> sha = _git_sha(); sha is None or isinstance(sha, str)
+        True
+    """
+    snap = repo_root() / "SNAPSHOT.json"
+    if snap.is_file():
+        try:
+            sha = json.loads(snap.read_text()).get("parent_git_sha")
+            return str(sha) if sha else None
+        except (OSError, ValueError, AttributeError):
+            pass  # unreadable marker: fall back to the checkout's own git metadata (a snapshot has none)
     try:
         root = repo_root() / ".git"
         head = (root / "HEAD").read_text().strip()
@@ -322,18 +436,44 @@ def _fail(req_id: str, err: ErrorInfo, t0: float, prov: Provenance | None = None
 
 
 def _sampling_params(req: MotionRequest, cfg: dict, skill_id: str | None = None) -> dict[str, Any]:
-    """Effective sampling options: 033.2 ``recommended`` block < ``generation.default_sampling`` <
-    ``generation.skill_sampling.<skill>`` < the request's ``options.sampling``."""
+    """Effective sampling options, merged per key: 033.2 ``recommended`` block < ``generation.default_sampling`` <
+    ``generation.skill_sampling.<skill>`` < the request's ``options.sampling``.
+
+    A skill-level ``guide_steps`` schedule belongs to the respacing it was validated with (the respacing in effect at
+    the skill level). A request that sets another ``respacing`` without its own ``guide_steps`` drops the skill's
+    schedule and gets the lower levels' one: the stand's short burst ``{10, 100, 1}`` was validated with ``ddim100``
+    only (033.2 rated ``ddim50`` with it infeasible). The skill's other keys (``guidance_scale``) still apply.
+
+    Example:
+        >>> cfg = load_config()
+        >>> def stand(sampling=None):
+        ...     p = _sampling_params(MotionRequest(skill_id="press_button_stand", target={"position": [0.3, -0.15, 1.0]},
+        ...                                        options={"sampling": sampling} if sampling else {}), cfg)
+        ...     return p["respacing"], p["guide_steps"], p["guidance_scale"]
+        >>> stand()
+        ('ddim100', {'steps': 10, 'final_steps': 100, 'final_t_below': 1}, 0.5)
+        >>> stand({"respacing": "ddim50"})
+        ('ddim50', {'steps': 10, 'final_steps': 500, 'final_t_below': 10}, 0.5)
+        >>> stand({"respacing": "ddim50", "guide_steps": {"steps": 5, "final_steps": 50, "final_t_below": 5}})[1]
+        {'steps': 5, 'final_steps': 50, 'final_t_below': 5}
+    """
+    g = cfg["generation"]
     params: dict[str, Any] = {}
-    sf = cfg["generation"].get("sampling_file")
+    sf = g.get("sampling_file")
     if sf and resolve_path(sf).exists():
         import yaml
 
         with open(resolve_path(sf)) as f:
             params.update((yaml.safe_load(f) or {}).get("recommended", {}) or {})
-    params.update(cfg["generation"].get("default_sampling") or {})
-    params.update((cfg["generation"].get("skill_sampling") or {}).get(skill_id or req.skill_id) or {})
-    params.update((req.options or {}).get("sampling") or {})
+    params.update(g.get("default_sampling") or {})
+    skill = dict((g.get("skill_sampling") or {}).get(skill_id or req.skill_id) or {})
+    asked = dict((req.options or {}).get("sampling") or {})
+    validated_with = skill.get("respacing", params.get("respacing"))
+    if "guide_steps" in skill and "respacing" in asked and "guide_steps" not in asked \
+            and asked["respacing"] != validated_with:
+        skill.pop("guide_steps")
+    params.update(skill)
+    params.update(asked)
     return params
 
 
@@ -343,7 +483,8 @@ def generate_motion(req: MotionRequest | dict, *, models: LoadedModels | None = 
 
     Args:
         req: :class:`MotionRequest` (or its dict). ``options`` keys understood here: ``mode`` (live|cache_first|bank_only),
-            ``sampling`` (SamplingParams fields, e.g. ``{"respacing": "ddim100"}``), ``ik_postpass`` (bool),
+            ``sampling`` (SamplingParams fields, e.g. ``{"respacing": "ddim100"}``; another ``respacing`` without
+            ``guide_steps`` drops the skill's own ``guide_steps``, see :func:`_sampling_params`), ``ik_postpass`` (bool),
             ``save_candidates`` (bool: also write every candidate's npz), ``robot_base_pose_world`` /
             ``pelvis_pose_world`` (for ``world``/``camera`` targets), ``out_dir``.
         models: warm models from :func:`load_models` (default: the process-wide engine, built lazily).
@@ -618,10 +759,25 @@ def _jsonable(x: Any) -> Any:
 
 
 def _rel(p: Path) -> str:
-    try:
-        return str(p.resolve().relative_to(repo_root().resolve()))
-    except ValueError:
-        return str(p)
+    """``p`` relative to the repo root when it lies under it, else ``str(p)`` (absolute, outside the repo).
+
+    Lexical comparison first, so a path inside a code snapshot (``AH_ROOT`` = the snapshot, whose ``runs/`` is a symlink
+    to the shared outputs) stays ``runs/...`` instead of an absolute path into the snapshot; then the resolved paths
+    (symlinked checkouts). A lexical match that climbs out with ``..`` does not count.
+
+    Example:
+        >>> _rel(repo_root() / "runs" / "x" / "motion.npz"), _rel(Path("/elsewhere/motion.npz"))
+        ('runs/x/motion.npz', '/elsewhere/motion.npz')
+    """
+    root = repo_root()
+    for a, b in ((p, root), (p.resolve(), root.resolve())):
+        try:
+            r = a.relative_to(b)
+        except ValueError:
+            continue
+        if ".." not in r.parts:
+            return str(r)
+    return str(p)
 
 
 def _finish(req: MotionRequest, m_rb: CanonicalMotion, rt: ResolvedTarget, out_dir: Path, prov: Provenance,

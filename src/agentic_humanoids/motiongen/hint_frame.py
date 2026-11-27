@@ -10,20 +10,26 @@ Human-to-robot *scale* is not a frame transform (SMPL 1.74 m vs G1 1.32 m, ADR-0
 ``human_from_robot`` map applied in robot_base axes before the permutation. Profiles
 (``configs/motiongen/motiongen.yaml: hint_frame``):
 
-* ``identity`` (default; with ``scale_xy``/``scale_z``/``offset_xyz``): hint = scale * target + offset. Keeps the upstream
-  numbers meaningful until the 031.2 calibration lands.
+* ``identity`` (the global default; with ``scale_xy``/``scale_z``/``offset_xyz``): hint = scale * target + offset, so
+  the upstream numbers keep their meaning. The button skills override it per skill (below).
 * ``shipped_affine_v0``: ``robot_hand = A @ hint_world + b`` fitted on the 96 shipped ``Button_Press_sim2`` samples
   (hint box -> retargeted ``right_rubber_hand``); the hint for a desired hand position is ``A^-1 (target - b)``.
 * ``file``: a calibration YAML with ``A`` (3x3) and ``b`` (3) in the same convention; with ``calibration_key`` set, the
-  map ``maps.<calibration_key>`` of a multi-map calibration set (031.2, ``configs/motiongen/hint_calibration.yaml``,
-  switched on by :func:`agentic_humanoids.motiongen.calibration.calibration_overrides`; off by default). Such a map may
-  carry ``hint_clip`` (``lo``/``hi``, robot axes): hints are clipped to the range it was measured on
+  map ``maps.<calibration_key>`` of a multi-map calibration set (031.2, ``configs/motiongen/hint_calibration.yaml``).
+  The set is on by default for ``press_button`` only (``motiongen.yaml`` ``hint_frame.per_skill.press_button`` names its
+  map); the other keys are switched on by :func:`agentic_humanoids.motiongen.calibration.calibration_overrides`. Such a
+  map may carry ``hint_clip`` (``lo``/``hi``, robot axes): hints are clipped to the range it was measured on
   (``HintPoint.clipped``), so the inverse never extrapolates; :func:`from_hint_frame` stays the plain affine inverse.
+  The round trip ``from_hint_frame(to_hint_frame(t).hint) == t`` therefore holds only while the hint is inside the
+  clip box; a clipped hint maps back to the hand the map predicts at the box edge, not to ``t``.
 
-``hint_frame.per_skill.<skill_id>`` overrides any of these keys for one skill (the calibrated constant offsets of
-the walk-up and the stand-in-place skills differ: R2 and ``internal/Docs/memory/motiongen.md`` section generation).
+``hint_frame.per_skill.<skill_id>`` overrides any of these keys for one skill. The default maps differ per skill: the
+walk-up (``press_button``) uses the 031.2 set's affine map with ``hint_clip``; the stand-in-place skill
+(``press_button_stand``) uses the provisional affine file ``configs/motiongen/calib_press_button_stand.yaml`` (no clip).
 
-No clamping happens here: out-of-box targets are returned with ``in_box=False``.
+Clipping happens only for a calibration-set map with ``hint_clip``: the hint is clipped first, and ``in_box`` /
+``box_distance_m`` then describe the clipped hint (``HintPoint.clipped`` marks targets that were moved into range).
+Maps without ``hint_clip`` do not clamp: out-of-box targets are returned with ``in_box=False``.
 
 Example:
     >>> import numpy as np
@@ -32,8 +38,11 @@ Example:
     ([0.1, 1.15, 1.6], True)
     >>> np.allclose(from_hint_frame(h.hint), [1.6, 0.1, 1.15])
     True
-    >>> to_hint_frame([1.6, -0.15, 1.0], skill="press_button").hint.round(3).tolist()   # + per-skill offset
-    [-0.163, 1.172, 1.52]
+    >>> to_hint_frame([1.6, -0.15, 1.0], skill="press_button").hint.round(3).tolist()   # + per-skill map (031.2 set)
+    [-0.186, 1.205, 1.577]
+    >>> far = to_hint_frame([2.0, -0.15, 1.0], skill="press_button")    # beyond the measured hint range: clipped
+    >>> far.clipped, far.in_box, (ROT_MAT @ far.hint).round(3).tolist()
+    (True, True, [1.72, -0.183, 1.181])
 """
 
 from __future__ import annotations
@@ -116,12 +125,15 @@ class HintPoint:
     """Result of :func:`to_hint_frame`.
 
     Attributes: ``hint`` (3,) float64 HumanML3D xyz; ``robot_base`` (3,) the target in robot_base; ``in_box`` whether
-    the hint lies inside the upstream sampling box of the skill (always True when the skill has no box).
+    the hint lies inside the upstream sampling box of the skill (always True when the skill has no box);
+    ``box_distance_m`` the largest per-axis distance of the hint outside that box (0 inside); ``profile`` the map
+    profile used; ``clipped`` True when a calibration-set map's ``hint_clip`` moved the hint into its measured range
+    (``in_box`` and ``box_distance_m`` then describe the clipped hint).
 
     Example:
         >>> h = to_hint_frame([1.6, 0.1, 1.15], "robot_base")
-        >>> h.robot_base.tolist(), h.hint.round(3).tolist(), h.profile
-        ([1.6, 0.1, 1.15], [0.1, 1.15, 1.6], 'identity')
+        >>> h.robot_base.tolist(), h.hint.round(3).tolist(), h.profile, h.clipped
+        ([1.6, 0.1, 1.15], [0.1, 1.15, 1.6], 'identity', False)
     """
 
     hint: np.ndarray
@@ -165,8 +177,8 @@ def skill_map_config(cfg: dict | None = None, skill: str | None = None) -> dict[
     """The ``hint_frame`` config block in effect for ``skill`` (global keys + ``per_skill.<skill>`` overrides).
 
     Example:
-        >>> skill_map_config(skill="press_button")["offset_xyz"], skill_map_config(skill="press_button_stand")["profile"]
-        ([-0.08, -0.013, 0.172], 'file')
+        >>> skill_map_config(skill="press_button")["calibration_key"], skill_map_config(skill="press_button_stand")["profile"]
+        ('press_button', 'file')
         >>> skill_map_config()["offset_xyz"]
         [0.0, 0.0, 0.0]
     """
@@ -224,13 +236,14 @@ def to_hint_frame(target: Sequence[float], frame: str = "robot_base", frame_ctx:
     """Convert a target to the HumanML3D coordinates the hint functions expect.
 
     Steps: (1) express the target in ``robot_base`` (world/pelvis need ``frame_ctx``), (2) apply the configured
-    human_from_robot map, (3) permute robot axes to HumanML3D (``hml = (y, z, x)``).
+    human_from_robot map, (2b) clip to the map's ``hint_clip`` when it has one (``HintPoint.clipped``), (3) permute
+    robot axes to HumanML3D (``hml = (y, z, x)``).
 
     Args:
         target: xyz in metres in ``frame``.
         frame: ``robot_base`` | ``world`` | ``pelvis``.
         frame_ctx: poses needed for ``world``/``pelvis``.
-        skill: registry id; selects the hint box for ``in_box``.
+        skill: registry id; selects the per-skill map (``hint_frame.per_skill``) and the hint box for ``in_box``.
         cfg: config override.
 
     Returns:
@@ -239,8 +252,8 @@ def to_hint_frame(target: Sequence[float], frame: str = "robot_base", frame_ctx:
     Example:
         >>> to_hint_frame([1.2, -0.15, 1.15]).hint.tolist()   # hml (y, z, x), global identity map
         [-0.15, 1.15, 1.2]
-        >>> to_hint_frame([1.6, -0.15, 1.0], skill="press_button").hint.round(3).tolist()   # walk-up offset applied
-        [-0.163, 1.172, 1.52]
+        >>> to_hint_frame([1.6, -0.15, 1.0], skill="press_button").hint.round(3).tolist()   # walk-up 031.2 calibration map
+        [-0.186, 1.205, 1.577]
         >>> ctx = FrameContext.from_base_pose([5.0, 0.0, 0.0])
         >>> to_hint_frame([6.2, -0.15, 1.15], "world", ctx).hint.tolist()
         [-0.15, 1.15, 1.2000000000000002]
@@ -275,7 +288,7 @@ def from_hint_frame(hint: Sequence[float], frame: str = "robot_base", frame_ctx:
     Example:
         >>> from_hint_frame([-0.15, 1.15, 1.2]).tolist()
         [1.2, -0.15, 1.15]
-        >>> from_hint_frame([-0.163, 1.172, 1.52], skill="press_button").round(3).tolist()
+        >>> from_hint_frame([-0.186, 1.205, 1.577], skill="press_button").round(2).tolist()
         [1.6, -0.15, 1.0]
     """
     h = np.asarray(hint, dtype=float).reshape(3)
@@ -304,9 +317,9 @@ def hint_box(skill: str, cfg: dict | None = None) -> tuple[np.ndarray, np.ndarra
     """Bounding box ``(lo, hi)`` in ``robot_base`` of the upstream sampling box.
 
     Example:
-        >>> lo, hi = hint_box("press_button")      # hint box fwd 1.4..1.8, lat -0.4..0.4, up 1.1..1.2 minus the offset
+        >>> lo, hi = hint_box("press_button")      # hint box fwd 1.4..1.8, lat -0.4..0.4, up 1.1..1.2 through the map
         >>> lo.round(3).tolist(), hi.round(3).tolist()
-        ([1.48, -0.387, 0.928], [1.88, 0.413, 1.028])
+        ([1.406, -0.366, 0.893], [1.862, 0.413, 1.016])
     """
     c = hint_box_corners(skill, cfg)
     return c.min(0), c.max(0)

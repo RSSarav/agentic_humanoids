@@ -19,7 +19,8 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from agentic_humanoids.common.config import ConfigModel, load_config
 
-BackendName = Literal["gt", "oracle", "learned", "hybrid"]
+#: ``hsv_ransac`` is opt-in (``backends.base.OPTIONAL_BACKENDS``): selectable here, not in ``available_backends()``.
+BackendName = Literal["gt", "oracle", "learned", "hybrid", "hsv_ransac"]
 
 
 class _Strict(BaseModel):

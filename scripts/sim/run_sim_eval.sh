@@ -20,7 +20,8 @@ touch "${LOCK}" 2>/dev/null || true
 trap 'chmod 666 "${LOCK}" 2>/dev/null || true' EXIT
 # GPU: $SONIC_GPU, else $AH_GPU, else the caller's CUDA_VISIBLE_DEVICES, else 0 (pass a single index).
 export CUDA_VISIBLE_DEVICES="${SONIC_GPU:-${AH_GPU:-${CUDA_VISIBLE_DEVICES:-0}}}" CUDA_DEVICE_ORDER=PCI_BUS_ID OMNI_KIT_ACCEPT_EULA=YES
-export WANDB_MODE=disabled TMPDIR="${AH_ROOT}/.tmp" AH_SIM_RUN_CFG="${cfg}" MUJOCO_GL=egl
+TMPDIR="$(ah_job_tmpdir "${AH_ROOT}")"  # <repo>/.tmp, symlinks resolved (scripts/env/tmpdir.sh)
+export WANDB_MODE=disabled TMPDIR AH_SIM_RUN_CFG="${cfg}" MUJOCO_GL=egl
 export PYTHONPATH="${AH_ROOT}/src:${PYTHONPATH:-}"
 cd "${SONIC_DIR}"
 "${PYTHON}" -m agentic_humanoids.sim.sonic_runner \

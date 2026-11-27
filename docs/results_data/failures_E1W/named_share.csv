@@ -1,0 +1,5 @@
+rules,scope,n,failures,named,named_pct,out_of_workspace,unclassified_rules
+v1,E1W_m4hr,350,181,175,96.7,0,"{""target_unreachable:out_of_reach"": 6}"
+v1,pooled_unique,140,66,66,100.0,0,{}
+v2,E1W_m4hr,350,181,181,100.0,0,{}
+v2,pooled_unique,140,66,66,100.0,0,{}

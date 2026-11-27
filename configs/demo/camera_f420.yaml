@@ -1,0 +1,12 @@
+# Demo-only torso-camera overlay for the presentation clips. Dotted overrides of configs/perception.yaml, applied by
+#   scripts/demo_e2e/run_e2e.py --camera-overlay configs/demo/camera_f420.yaml   (Isaac RTX perception camera)
+#   scripts/demo_e2e/build_stage_clip_v2.py                                      (MuJoCo torso-camera inset; read from the run)
+# Nothing else reads it: configs/perception.yaml keeps fx = fy = 615 px and pitch 5 deg for every benchmark.
+# f = 420 px at 640 x 480 is about 75 x 60 deg; pitch 10 deg nose-down centres a 1.0 m high button at the capture stance.
+config_version: 1
+name: f420_pitch10
+label: "demo camera lens f = 420"     # on-screen disclosure (clip footer)
+perception_overrides:
+  camera.fx: 420.0
+  camera.fy: 420.0
+  camera.pitch_deg: 10.0

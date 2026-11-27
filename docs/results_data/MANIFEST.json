@@ -1,0 +1,307 @@
+{
+ "absent": [
+  "E1/selection_summary.csv",
+  "E1/monotonicity.csv",
+  "E2/monotonicity.csv",
+  "E2/dr_off/summary.csv",
+  "E2/dr_off/paired.csv",
+  "E3/selection_summary.csv",
+  "E3/monotonicity.csv",
+  "E4/selection_summary.csv",
+  "E4/dr_off/summary.csv",
+  "E4/dr_off/paired.csv",
+  "ABL/selection_summary.csv",
+  "ABL/monotonicity.csv",
+  "E1W/selection_summary.csv",
+  "E1W/monotonicity.csv",
+  "E1W/dr_off/summary.csv",
+  "E1W/dr_off/paired.csv"
+ ],
+ "files": {
+  "ABL/analysis.json": {
+   "bytes": 7258,
+   "sha16": "40f7ee07ee5be589",
+   "source": "runs/ABL_m4r5/_analysis/analysis.json"
+  },
+  "ABL/dr_off/paired.csv": {
+   "bytes": 602,
+   "sha16": "9a3fb35ae7751343",
+   "source": "runs/ABL_m4r5/_analysis/dr_off/paired.csv"
+  },
+  "ABL/dr_off/summary.csv": {
+   "bytes": 1603,
+   "sha16": "5e499a0442237ae8",
+   "source": "runs/ABL_m4r5/_analysis/dr_off/summary.csv"
+  },
+  "ABL/dr_on/paired.csv": {
+   "bytes": 602,
+   "sha16": "27e5484783810236",
+   "source": "runs/ABL_m4r5/_analysis/dr_on/paired.csv"
+  },
+  "ABL/dr_on/summary.csv": {
+   "bytes": 1597,
+   "sha16": "2d523fa0c7567ef8",
+   "source": "runs/ABL_m4r5/_analysis/dr_on/summary.csv"
+  },
+  "ABL/failure_modes.csv": {
+   "bytes": 299,
+   "sha16": "b4f46da3b3214d5e",
+   "source": "runs/ABL_m4r5/_analysis/failure_modes.csv"
+  },
+  "ABL/success_definitions.csv": {
+   "bytes": 439,
+   "sha16": "e110757683523b72",
+   "source": "runs/ABL_m4r5/_analysis/success_definitions.csv"
+  },
+  "ABL/verdict.json": {
+   "bytes": 730,
+   "sha16": "42f437348a10f6d0",
+   "source": "runs/ABL_m4r5/_analysis/verdict.json"
+  },
+  "E1/analysis.json": {
+   "bytes": 20682,
+   "sha16": "f562a1851ff948a8",
+   "source": "runs/E1_m4r5/_analysis/analysis.json"
+  },
+  "E1/dr_off/paired.csv": {
+   "bytes": 5421,
+   "sha16": "8b798e7998e1f0b7",
+   "source": "runs/E1_m4r5/_analysis/dr_off/paired.csv"
+  },
+  "E1/dr_off/summary.csv": {
+   "bytes": 5155,
+   "sha16": "41e654dae7a7bee4",
+   "source": "runs/E1_m4r5/_analysis/dr_off/summary.csv"
+  },
+  "E1/dr_on/paired.csv": {
+   "bytes": 5399,
+   "sha16": "b6628cd80d994ea2",
+   "source": "runs/E1_m4r5/_analysis/dr_on/paired.csv"
+  },
+  "E1/dr_on/summary.csv": {
+   "bytes": 5125,
+   "sha16": "95a5eb0ce9c08a87",
+   "source": "runs/E1_m4r5/_analysis/dr_on/summary.csv"
+  },
+  "E1/failure_modes.csv": {
+   "bytes": 456,
+   "sha16": "9c6d8c9735a8370c",
+   "source": "runs/E1_m4r5/_analysis/failure_modes.csv"
+  },
+  "E1/success_definitions.csv": {
+   "bytes": 770,
+   "sha16": "aada41e51ad9e79d",
+   "source": "runs/E1_m4r5/_analysis/success_definitions.csv"
+  },
+  "E1/verdict.json": {
+   "bytes": 1691,
+   "sha16": "3c093342bd90d65d",
+   "source": "runs/E1_m4r5/_analysis/verdict.json"
+  },
+  "E1W/analysis.json": {
+   "bytes": 11793,
+   "sha16": "1e9b5f3841003db0",
+   "source": "runs/E1W_m4hr/_analysis/analysis.json"
+  },
+  "E1W/dr_on/paired.csv": {
+   "bytes": 6580,
+   "sha16": "9a0a84b9d2871d66",
+   "source": "runs/E1W_m4hr/_analysis/dr_on/paired.csv"
+  },
+  "E1W/dr_on/summary.csv": {
+   "bytes": 7085,
+   "sha16": "5068c00283ea2dce",
+   "source": "runs/E1W_m4hr/_analysis/dr_on/summary.csv"
+  },
+  "E1W/failure_modes.csv": {
+   "bytes": 337,
+   "sha16": "0630aa6ff7399a97",
+   "source": "runs/E1W_m4hr/_analysis/failure_modes.csv"
+  },
+  "E1W/success_definitions.csv": {
+   "bytes": 537,
+   "sha16": "71c10d7e96cf9b24",
+   "source": "runs/E1W_m4hr/_analysis/success_definitions.csv"
+  },
+  "E1W/verdict.json": {
+   "bytes": 1280,
+   "sha16": "97f7e43e8abba72a",
+   "source": "runs/E1W_m4hr/_analysis/verdict.json"
+  },
+  "E2/analysis.json": {
+   "bytes": 2385,
+   "sha16": "335a4f181732506c",
+   "source": "runs/E2_m4hr/_analysis/analysis.json"
+  },
+  "E2/dr_on/paired.csv": {
+   "bytes": 1,
+   "sha16": "01ba4719c80b6fe9",
+   "source": "runs/E2_m4hr/_analysis/dr_on/paired.csv"
+  },
+  "E2/dr_on/summary.csv": {
+   "bytes": 946,
+   "sha16": "db684b632a45f6d5",
+   "source": "runs/E2_m4hr/_analysis/dr_on/summary.csv"
+  },
+  "E2/failure_modes.csv": {
+   "bytes": 185,
+   "sha16": "5cd81083087d5437",
+   "source": "runs/E2_m4hr/_analysis/failure_modes.csv"
+  },
+  "E2/selection_summary.csv": {
+   "bytes": 628,
+   "sha16": "dffb15f661cf219d",
+   "source": "runs/E2_m4hr/_analysis/selection_summary.csv"
+  },
+  "E2/success_definitions.csv": {
+   "bytes": 219,
+   "sha16": "5e00cfef7ab7149c",
+   "source": "runs/E2_m4hr/_analysis/success_definitions.csv"
+  },
+  "E2/verdict.json": {
+   "bytes": 1168,
+   "sha16": "bcef4d44f2928c33",
+   "source": "runs/E2_m4hr/_analysis/verdict.json"
+  },
+  "E3/analysis.json": {
+   "bytes": 8133,
+   "sha16": "8360a3450c34b2ee",
+   "source": "runs/E3_m4r5/_analysis/analysis.json"
+  },
+  "E3/dr_off/paired.csv": {
+   "bytes": 875,
+   "sha16": "aeebf6691ec4cf79",
+   "source": "runs/E3_m4r5/_analysis/dr_off/paired.csv"
+  },
+  "E3/dr_off/summary.csv": {
+   "bytes": 2508,
+   "sha16": "1dddcf8c5df2ba4d",
+   "source": "runs/E3_m4r5/_analysis/dr_off/summary.csv"
+  },
+  "E3/dr_on/paired.csv": {
+   "bytes": 850,
+   "sha16": "41d958b39d2d6c1b",
+   "source": "runs/E3_m4r5/_analysis/dr_on/paired.csv"
+  },
+  "E3/dr_on/summary.csv": {
+   "bytes": 2492,
+   "sha16": "9430078545db1f3b",
+   "source": "runs/E3_m4r5/_analysis/dr_on/summary.csv"
+  },
+  "E3/failure_modes.csv": {
+   "bytes": 298,
+   "sha16": "57cabdf279b6deee",
+   "source": "runs/E3_m4r5/_analysis/failure_modes.csv"
+  },
+  "E3/success_definitions.csv": {
+   "bytes": 484,
+   "sha16": "74c53b1502693580",
+   "source": "runs/E3_m4r5/_analysis/success_definitions.csv"
+  },
+  "E3/verdict.json": {
+   "bytes": 1129,
+   "sha16": "81bf60238a010cbd",
+   "source": "runs/E3_m4r5/_analysis/verdict.json"
+  },
+  "E4/analysis.json": {
+   "bytes": 9013,
+   "sha16": "d3fa1dc855476160",
+   "source": "runs/E4_m4hr/_analysis/analysis.json"
+  },
+  "E4/dr_on/paired.csv": {
+   "bytes": 2642,
+   "sha16": "9be6ea6e16678d36",
+   "source": "runs/E4_m4hr/_analysis/dr_on/paired.csv"
+  },
+  "E4/dr_on/summary.csv": {
+   "bytes": 4486,
+   "sha16": "3ef8d532729b2317",
+   "source": "runs/E4_m4hr/_analysis/dr_on/summary.csv"
+  },
+  "E4/failure_modes.csv": {
+   "bytes": 605,
+   "sha16": "a69fe13ea8477c2b",
+   "source": "runs/E4_m4hr/_analysis/failure_modes.csv"
+  },
+  "E4/monotonicity.csv": {
+   "bytes": 370,
+   "sha16": "fea2f13b48e7da7a",
+   "source": "runs/E4_m4hr/_analysis/monotonicity.csv"
+  },
+  "E4/success_definitions.csv": {
+   "bytes": 866,
+   "sha16": "77e1923034aecf96",
+   "source": "runs/E4_m4hr/_analysis/success_definitions.csv"
+  },
+  "E4/verdict.json": {
+   "bytes": 2458,
+   "sha16": "a67a5ab2afef86d6",
+   "source": "runs/E4_m4hr/_analysis/verdict.json"
+  },
+  "failures/categories.csv": {
+   "bytes": 126,
+   "sha16": "dba2d0669ddd1c2a",
+   "source": "runs/failure_analysis/categories.csv"
+  },
+  "failures/categories_by_arm.csv": {
+   "bytes": 305,
+   "sha16": "013cafef3d426fe3",
+   "source": "runs/failure_analysis/categories_by_arm.csv"
+  },
+  "failures/histogram.csv": {
+   "bytes": 1132,
+   "sha16": "70b8d4033e89a194",
+   "source": "runs/failure_analysis/histogram.csv"
+  },
+  "failures/mpjpe_correlation.csv": {
+   "bytes": 2783,
+   "sha16": "2d999dab64d376fb",
+   "source": "runs/failure_analysis/mpjpe_correlation.csv"
+  },
+  "failures/named_share.csv": {
+   "bytes": 781,
+   "sha16": "121d995390e242a8",
+   "source": "runs/failure_analysis/named_share.csv"
+  },
+  "failures/sensitivity.csv": {
+   "bytes": 428,
+   "sha16": "57f8157b379cea06",
+   "source": "runs/failure_analysis/sensitivity.csv"
+  },
+  "failures/spec_rule.json": {
+   "bytes": 291,
+   "sha16": "2d78f82ae46a2f5f",
+   "source": "runs/failure_analysis/spec_rule.json"
+  },
+  "failures_E1W/histogram.csv": {
+   "bytes": 413,
+   "sha16": "f15d753568c4a58f",
+   "source": "runs/failure_analysis_E1W/histogram.csv"
+  },
+  "failures_E1W/named_share.csv": {
+   "bytes": 265,
+   "sha16": "176764f008a36324",
+   "source": "runs/failure_analysis_E1W/named_share.csv"
+  },
+  "timing/api1_latency.csv": {
+   "bytes": 300,
+   "sha16": "557d0a0c386c1ed8",
+   "source": "runs/timing_analysis/api1_latency.csv"
+  },
+  "timing/by_arm.csv": {
+   "bytes": 2844,
+   "sha16": "7b0ab7bfc74b3b29",
+   "source": "runs/timing_analysis/by_arm.csv"
+  },
+  "timing/summary.json": {
+   "bytes": 122,
+   "sha16": "de11e37932671016",
+   "source": "runs/timing_analysis/summary.json"
+  },
+  "timing_E1W/by_arm.csv": {
+   "bytes": 883,
+   "sha16": "1217760affebe9c0",
+   "source": "runs/timing_analysis_E1W/by_arm.csv"
+  }
+ }
+}

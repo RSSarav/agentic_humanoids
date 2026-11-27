@@ -91,6 +91,132 @@ def test_env_dicts_and_lock(tmp_path):
     assert stat.S_IMODE(lock.stat().st_mode) == 0o666
 
 
+TMPDIR_SH = Path(__file__).resolve().parents[2] / "scripts" / "env" / "tmpdir.sh"
+
+
+@pytest.fixture()
+def short_root():
+    """A scratch dir with a short path (pytest's tmp_path alone is already longer than the 75-byte TMPDIR limit)."""
+    import shutil
+    import tempfile
+
+    d = Path(tempfile.mkdtemp(prefix="ah", dir="/tmp"))
+    yield d
+    shutil.rmtree(d, ignore_errors=True)
+
+
+def _snapshot_layout(base: Path, repo_name: str = "repo") -> tuple[Path, Path]:
+    """A repo root plus a snapshot root nested under it whose ``.tmp`` links back, like scripts/eval/snapshot_code.sh."""
+    repo = base / repo_name
+    snap = repo / ".snapshots" / ("m4_" + "0" * 12)
+    snap.mkdir(parents=True)
+    (snap / ".tmp").symlink_to("../../.tmp", target_is_directory=True)  # dangling until job_tmpdir creates the target
+    return repo, snap
+
+
+def test_job_tmpdir_resolves_snapshot_link_and_fits_socket_limit(short_root):
+    repo, snap = _snapshot_layout(short_root)
+    t = G.job_tmpdir(snap)
+    assert t == (repo / ".tmp").resolve() and t.is_dir()
+    assert len(str(snap / ".tmp")) > len(str(t))  # the unresolved snapshot path is the long one
+    assert len(str(t / "pymp-abcdefgh" / "listener-abcdefgh")) <= 107
+
+
+def test_job_tmpdir_falls_back_for_deep_checkouts(tmp_path):
+    deep = tmp_path / ("d" * (G.MAX_TMPDIR_LEN + 1))
+    t = G.job_tmpdir(deep)
+    assert t == Path("/tmp") / f"ah-{os.getuid()}"
+    assert t.is_dir() and t.stat().st_uid == os.getuid() and stat.S_IMODE(t.stat().st_mode) & 0o077 == 0
+
+
+E_ACUTE = "\u00e9"  # one character, two bytes in UTF-8
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="bash helper, GNU readlink -m")
+@pytest.mark.skipif(os.fsencode(E_ACUTE) != b"\xc3\xa9", reason="needs a UTF-8 file-system encoding")
+@pytest.mark.parametrize("locale", ["C.UTF-8", "C"])
+def test_shell_twin_matches_python(short_root, tmp_path, locale):
+    """Same answer from ah_job_tmpdir and job_tmpdir for a snapshot (link resolved), a deep checkout and a non-ASCII
+    checkout whose .tmp fits in characters but not in bytes (both take the fallback), in a UTF-8 and the C locale.
+    Calling the shell helper leaves the caller's locale as it was (its LC_ALL=C is function-local)."""
+    env = {**os.environ, "LC_ALL": locale}
+    count = 'x="$3"; echo "${#x}"'  # characters of one e-acute in the calling shell: 1 in a UTF-8 locale, 2 in C
+    in_caller = subprocess.run(["bash", "-c", count, "_", "", "", E_ACUTE], env=env, capture_output=True, text=True,
+                               check=True).stdout.strip()  # fmt: skip
+    if locale != "C" and in_caller != "1":
+        pytest.skip(f"locale {locale} is not installed")
+    _, snap = _snapshot_layout(short_root)
+    wide = short_root / (E_ACUTE * 40)
+    assert len(str(wide / ".tmp")) <= G.MAX_TMPDIR_LEN < len(os.fsencode(str(wide / ".tmp")))  # 61 chars, 101 bytes
+    script = f'set -eu; source "$1"; ah_job_tmpdir "$2"; {count}'  # called in this shell, not in $(...)
+    for root in (snap, tmp_path / ("d" * (G.MAX_TMPDIR_LEN + 1)), wide):
+        r = subprocess.run(
+            ["bash", "-c", script, "_", str(TMPDIR_SH), str(root), E_ACUTE],
+            env=env, capture_output=True, text=True, check=True,
+        )  # fmt: skip
+        out, after = r.stdout.splitlines()
+        assert Path(out) == G.job_tmpdir(root), root
+        assert after == in_caller  # the caller still counts characters as before
+    assert G.job_tmpdir(wide) == Path("/tmp") / f"ah-{os.getuid()}"
+
+
+_MANAGER = (
+    "import multiprocessing as mp, tempfile\n"
+    "print(tempfile.gettempdir(), flush=True)\n"
+    "m = mp.Manager()\n"
+    "print(m.address, flush=True)\n"
+    "m.shutdown()\n"
+)
+
+
+def _start_manager(tmpdir: Path) -> subprocess.CompletedProcess:
+    """Starts ``mp.Manager()`` in a fresh interpreter with ``TMPDIR=tmpdir``; stdout: the temp dir used, the socket."""
+    env = {**os.environ, "TMPDIR": str(tmpdir)}
+    return subprocess.run([sys.executable, "-c", _MANAGER], env=env, capture_output=True, text=True, timeout=60)
+
+
+def _dir_of_len(base: Path, n_bytes: int) -> Path:
+    """Creates ``base/<padding>``, a directory whose path is exactly ``n_bytes`` bytes long."""
+    pad = n_bytes - len(os.fsencode(str(base))) - 1
+    assert pad >= 1, base
+    d = base / ("t" * pad)
+    d.mkdir()
+    assert len(os.fsencode(str(d))) == n_bytes
+    return d
+
+
+def test_mp_manager_fits_exactly_max_tmpdir_len(short_root):
+    """Pins the OS limit and the constant together against a real socket: mp.Manager() starts with a TMPDIR of exactly
+    MAX_TMPDIR_LEN bytes and fails with 'AF_UNIX path too long' with one byte more."""
+    base = short_root.resolve()
+    ok = _dir_of_len(base, G.MAX_TMPDIR_LEN)
+    r = _start_manager(ok)
+    assert r.returncode == 0, r.stderr[-500:]
+    used, address = r.stdout.splitlines()
+    assert used == str(ok) and address.startswith(f"{ok}/")  # the socket really lives in that TMPDIR
+    over = _dir_of_len(base, G.MAX_TMPDIR_LEN + 1)
+    r = _start_manager(over)
+    assert r.stdout.splitlines()[:1] == [str(over)]  # tempfile used it (no silent fallback to /tmp)
+    assert r.returncode != 0 and "AF_UNIX path too long" in r.stderr, r.stderr[-500:]
+
+
+def test_mp_manager_starts_under_job_tmpdir_of_a_snapshot(short_root):
+    """The bug this guards: run from a code snapshot, mp.Manager() failed with 'AF_UNIX path too long' because the
+    snapshot's own <snap>/.tmp path is too long even when the repository's .tmp fits. Here the repository's .tmp is
+    exactly MAX_TMPDIR_LEN bytes: the unresolved snapshot path fails, job_tmpdir(snap) (the link resolved) works."""
+    base = short_root.resolve()
+    repo_name = "r" * (G.MAX_TMPDIR_LEN - len(os.fsencode(str(base))) - len("/") - len("/.tmp"))
+    repo, snap = _snapshot_layout(base, repo_name)
+    t = G.job_tmpdir(snap)  # also creates <repo>/.tmp, the link's target
+    assert t == repo / ".tmp" and len(os.fsencode(str(t))) == G.MAX_TMPDIR_LEN  # the link resolved, no fallback
+    unresolved = snap / ".tmp"
+    assert unresolved.is_dir() and len(os.fsencode(str(unresolved))) > G.MAX_TMPDIR_LEN
+    r = _start_manager(unresolved)
+    assert r.returncode != 0 and "AF_UNIX path too long" in r.stderr, r.stderr[-500:]
+    r = _start_manager(t)
+    assert r.returncode == 0, r.stderr[-500:]
+    assert r.stdout.splitlines()[0] == str(t)
+
 # ----------------------------------------------------------------------------------------- config
 @pytest.fixture()
 def cfgroot(tmp_path):

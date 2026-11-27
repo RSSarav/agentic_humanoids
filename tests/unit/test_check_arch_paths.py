@@ -18,6 +18,9 @@ _spec.loader.exec_module(cap)
 
 ARCH = ROOT / "internal/Docs/architecture/README.md"
 DIAGRAMS = ROOT / "internal/Docs/architecture/diagrams"
+# The architecture sources and the methods draft are not distributed with the repository; tests that read them skip
+# when they are absent (a fresh clone).
+needs_sources = pytest.mark.skipif(not ARCH.is_file(), reason="architecture sources not present in this checkout")
 
 
 def test_paths_skip_templates_planned_and_runs():
@@ -45,6 +48,7 @@ def test_mermaid_checks():
     assert cap.check_mermaid("nonsense\n A --> B") == ["unknown diagram type 'nonsense'"]
 
 
+@needs_sources
 def test_state_sync_matches_code_and_detects_drift():
     body = (DIAGRAMS / "06_api3_states.mmd").read_text()
     probs, n = cap.check_state_sync(body)
@@ -75,6 +79,7 @@ def test_includes_sync_round_trip(tmp_path):
     assert doc.read_text().endswith("```\n\ntext\n")
 
 
+@needs_sources
 def test_every_diagram_file_is_embedded_in_the_architecture_doc():
     text = ARCH.read_text()
     for f in sorted(DIAGRAMS.glob("*.mmd")):
@@ -90,6 +95,7 @@ def test_claims_rules():
     assert cap.check_claims(ok) == []
 
 
+@needs_sources
 def test_schema_examples_validate_where_pydantic_is_available():
     schemas = cap.load_schemas()
     if schemas is None:
@@ -103,5 +109,6 @@ def test_schema_examples_validate_where_pydantic_is_available():
     assert cap.check_schema_block(schemas, "NoSuchModel", "{}") == "unknown schema NoSuchModel"
 
 
+@needs_sources
 def test_committed_docs_pass():
     assert cap.main(["--quiet"]) == 0

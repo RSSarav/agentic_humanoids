@@ -1,0 +1,5 @@
+arm_a,arm_b,ci,ci_excludes_zero,diff,low_n,mean_ci,mean_ci_excludes_zero,mean_diff,median_ci,median_ci_excludes_zero,median_diff,metric,n_dropped,n_pairs,rate_a,rate_b,unpaired_a,unpaired_b,wilcoxon_p
+B,D,,,,False,-1.144547619;2.549083333,False,0.749285714,-0.63;2.215,False,0.795,ee_err_world_at_contact_mm,8,42,,,0,0,0.244889519
+B,D,,,,True,nan;nan,False,nan,nan;nan,False,nan,target_err_mm,50,0,,,0,0,
+B,D,,,,False,-1.694541667;1.409053571,False,-0.170714286,-2.46;0.04,False,-1.07,ee_err_pelvis_at_contact_mm,8,42,,,0,0,0.332990697
+B,D,-0.12;0.04,False,-0.04,False,,,,,,,success,,50,0.48,0.44,0,0,

@@ -124,8 +124,9 @@ scripts/integration/run_open_loop_button.sh open_loop_v1
 scripts/remote/clifford/run_job.sh <gpu> logs/sim_contact_test.log .envs/sonic/bin/python -m pytest tests/sim/test_button_contact_sim.py -m sim -q
 .envs/sonic/bin/python scripts/sim/reverify_press_contact.py --out runs/sim/contact_reverify      # CPU, all recorded press sets
 ```
-Contact rule numbers: `internal/results/phase2_M2E_contact_verified.md`.
-Results: `internal/results/phase3_M3A_completed.md` (scenes, grasp, detectors), `internal/results/phase2_M2E_first_sim.md`.
+Contact rule numbers: the contact-rule commands above (re-verification output in `runs/sim/contact_reverify`).
+The M3A smoke runs above re-run the scene, grasp and detector checks; the first open-loop sim's result is in
+`docs/results.md` (button press table).
 
 ## Telemetry
 Button runs (`<run>/<clip>/telemetry.npz`, 50 Hz, env-local): `t, q_ref, q` (29, MuJoCo order), `root_pos, root_quat`

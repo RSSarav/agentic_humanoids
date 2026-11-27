@@ -68,8 +68,11 @@ grasp:
       pre_back_m: 0.0
       stroke_up_m: 0.05
       ik: {max_err_m: 0.015}     # deep crouches (pelvis 0.34 m) leave the arm 10-11 mm short 5-7 cm above the ball
-      pre_up_m: 0.0
-      pre_out_m: 0.0
+      pre_up_m: 0.05            # hover 5 cm higher and 4 cm outside, then stroke in + down (was 0 / 0: the planned hand passed
+      pre_out_m: 0.04           # through the ball for 40 frames before the window opened, kinematic check of every t062_v2 / v3
+                                # plan; with the closed-loop grasp holding the hand on that plan it knocked the ball off its stand)
+      window_open: stroke_start # attach as soon as the palm is within 4 cm during the inward stroke (offline check: no hand-ball
+                                # contact before the window; the table keeps contact: early attach dragged objects along the table)
       api1_target: grasp        # the crouch clip is generated for the grasp point (10 cm higher is outside the crouch workspace)
       after_dwell: clip_retract # after the dwell the clip's own stand-up (generated lift ~0.45 m) carries the ball up: a 15 cm IK lift
                                 # in the deep crouch missed by 25-44 mm in the IK check
@@ -85,6 +88,9 @@ grasp:
     joint_margin_rad: 0.05
     w_posture: 0.03             # posture term toward the generated clip's grasp posture (without it the IK chose a hyper-extended
                                 # elbow + 1.4 rad wrist pitch at the reach end; SONIC then missed by 13 cm, smoke run t061_L0_s1)
+    path_iters: 60              # LM iterations per path frame (the frames are warm-started)
+    stop_rel: 1.0e-6            # LM early stop for the planning IK: stop once 4 iterations lower the cost by < 1e-6 (relative);
+                                # 0 = always run all iterations (t061_v7: 19-39 s planning per pick)
 
 reference:                      # executed block after the clip's reach (engineering, like the press stroke): IK per frame
   min_ramp_frames: 20           # ground profile: the clip's reach is blended toward the reach-end pose over >= this many frames
@@ -103,14 +109,39 @@ reference:                      # executed block after the clip's reach (enginee
   descend_speed_mps: 0.10
   stroke_speed_mps: 0.08        # peak ~1.6x this (cosine profile): below the 0.25 m/s attach speed limit
   dwell_s: 0.5
-  lift_m: 0.15                  # straight IK lift (PickDetector needs >= 0.10 m for 1 s; generated side lifts are 4-8 cm)
+  lift_m: 0.25                  # straight IK lift (PickDetector needs >= 0.10 m for 1 s; generated side lifts are 4-8 cm); 0.15 in
+                                # t061_v7 lifted the successful picks only 13.9-15.8 cm (arm sag); 0.25 m plans solve for all 7 v7 layouts
   lift_speed_mps: 0.08
   end_hold_s: 2.5
   window_open: contact          # grasp window opens at the stroke end (contact frame, the clip contract) and stays open (held)
                                 # until a place releases; stroke_start attached 3-5 cm early and carried the object along the stroke
+  skip_precheck_block: true     # true: cut + transit plans solve the grasp block once, after the transit (the earlier code also solved
+                                # it first in the clip's contact frame and discarded the result: ~4 s of the 19-39 s per pick)
 
 servo:                          # S2-light for picks: during the settle hold re-measure pelvis + arm, re-solve the block
   enabled: true
+  mode: grasp                   # grasp = closed-loop grasp (orchestrator.pick.grasp_servo): keep re-measuring the pelvis and the palm
+                                # through the settle hold, descent, stroke and dwell and re-plan the rest of the block in the measured
+                                # pelvis frame until the object is attached (dwell extended while the palm is off the grasp point);
+                                # settle = the earlier servo (settle hold only, <= max_updates swaps; t061_v7: palm 26-221 mm off the
+                                # grasp point at the stroke end, pelvis drifting up to 13 cm during the stroke)
+  measure: sim                  # grasp mode: palm from the simulator (wrist body pose + palm offset) | fk (measured joints)
+  track_period_s: 0.4           # grasp mode: update period after the settle hold (each swap has a swap_lead_s lead-in)
+  track_gain: 0.7               # ... and its gain (the arm is still converging from the previous swap)
+  lag_s: 0.10                   # SONIC's arm lag while moving: the measured palm is compared with the command this much earlier
+                                # (t061_v7 telemetry, measured vs commanded joints during descent + stroke: 0.04-0.18 s)
+  max_track_updates: 12         # grasp mode: swaps in descent + stroke + dwell (the settle has max_updates; t061_s1 first try: 24 swaps
+                                # with no per-phase limit were all spent in the settle of a too-close stance)
+  track_swap_lead_s: 0.1        # grasp mode: tracker lead-in of a hot-swap (the re-plan ramps the correction in itself; the press
+                                # warp uses 0.1 s; with swap_lead_s = 0.3 every update paused the stroke for 0.3 s)
+  grasp_tol_m: 0.015            # stroke end, nothing attached and the palm farther than this from the grasp point (attach = palm
+                                # within 4 cm of the SURFACE, the grasp point is ~2 cm from it) -> extend the dwell and keep correcting
+  extend_s: 0.5                 # dwell extension per update ...
+  max_extra_dwell_s: 1.5        # ... and in total
+  corr_speed_mps: 0.06          # a correction is ramped in at most this fast (palm), never faster than the planned segment speed
+  ik_stride: 2                  # re-plan IK on every 2nd frame (joint interpolation between; the paths are straight and slow)
+  ik_stop_rel: 1.0e-6           # LM early stop of the re-plan IK (grasp.solve_hand_pose stop_rel)
+  rot_measured: true            # hand rotation target re-expressed in the measured pelvis frame (yaw drift)
   wait_s: 0.4
   period_s: 0.3
   max_updates: 3
@@ -133,6 +164,40 @@ approach:                       # walk-bank approach (issue 140 machinery) to th
   min_walk_m: 0.08              # smaller residuals are left to the arm (max_short_m); smoke: 2-3 walks of 0.27-0.37 m stop 0.38-0.41 m
   max_match_cost_m: 0.45
   settle_s: 0.8
+  mode: corrective              # corrective = first walk, then bounded corrective steps (forward, or BACK with a time-reversed walk
+                                # prefix) into band_x x band_y_abs (orchestrator.pick.stance); walk_loop = the earlier loop of
+                                # forward walks into reach_box (t061_v7: the 4th walk used a 0.5 m clip for a 0.09-0.12 m need and
+                                # left the object 0.16-0.24 m ahead (too close), lateral drift uncorrected: |y| 0.09-0.32 m)
+  standoff_y_abs_m: 0.20        # corrective: aimed object |y| (sign = grasping hand): the palm passes ~5 cm inboard of the object,
+                                # i.e. roughly under the shoulder (t061_v7: |y| 0.13-0.23 succeeded, 0.085 pushed the ball, 0.27-0.31 sagged)
+  band_x: [0.27, 0.40]          # corrective: object x (robot_base) accepted = the standing pick's reach (0.28-0.40 m; t061_v7 L0 s0
+                                # succeeded at 0.276)
+  band_y_abs: [0.10, 0.30]      # ... and |y|
+  max_yaw_err_rad: 0.25         # ... and heading vs the table normal (face_heading: table)
+  face_heading: table           # table = walks also turn the robot to face the table | current = keep the current heading
+  long_walk_min_m: 0.35         # the first walk is a full walk-bank walk when the need is at least this long
+  first_walk_gain: 0.8          # its command = need / this (1.0 = as before; SONIC covered 0.42-0.61 of it in t061_v7; an overshoot
+                                # is now undone by a backward step)
+  walk_select: calibrated       # corrective mode: calibrated = choose each walk by the displacement SONIC MEASURABLY produced with that
+                                # bank prefix (walk_calibration; 0.21-1.14 m, 63 reliable prefixes from 743 executed walks) |
+                                # reference = by the prefix's own displacement (SONIC covers 30-100 % of it; 0.24-0.27 m prefixes
+                                # moved 0.01-0.04 m in the aborted t061_s2 runs)
+  walk_calibration: runs/orchestrator/pick/walk_sonic_calibration.json   # scripts/orchestrator/pick_walk_calibration.py
+  calib_min_n: 3                # a prefix is used when SONIC executed it at least this often ...
+  calib_max_spread_m: 0.08      # ... with at most this spread of the measured distance
+  calib_target_x_m: 0.33        # aimed object x after the walk (middle of band_x)
+  calib_pad_m: 0.01             # landing - spread/2 - pad must stay >= band_x[0] (forward walks cannot be undone)
+  calib_min_gain_m: 0.03        # walk only when the landing beats staying by this much
+  calib_w_lateral: 0.5          # weight of the |y| excess beyond band_y_abs in the landing score
+  corrective:
+    max_step_m: 0.25            # a corrective step commands at most this far (never more than the need)
+    min_step_m: 0.04            # smaller residuals: no step (the arm absorbs them)
+    min_frac: 0.0               # the step may stop at any double-support frame of a bank walk (its first steps)
+    max_match_cost_m: 0.10      # skip a step whose best bank prefix matches the need worse than this
+    backward: false             # reference selection, too close -> step back with a time-reversed bank walk prefix (never executed on
+                                # SONIC: no calibration for reversed prefixes, short prefixes do not move SONIC)
+    hold_s: 0.8                 # stand blend after the step's stop frame
+    end_hold_s: 0.4             # backward step: hold appended after the reversed prefix
 
 place:
   release_height_m: 0.55        # held object centre this far above the container rim at release: the right hand reaches the basket
@@ -144,6 +209,14 @@ place:
   post_release_hold_s: 3.0      # BasketDetector window 2 s after release
   w_finger: 0.15                # weak orientation terms (position dominates)
   w_palm: 0.10
+  fallback: closest_reachable   # none = fail when no ordered release point has an exact hand pose (t083_v3: 13-24 mm off) |
+                                # closest_reachable = scan the opening (orchestrator.pick.place_search) and release at the reachable
+                                # point (predicted held-object centre inside the opening) nearest the opening centre
+  search_grid: 3                # 3 x 3 points over the opening (ball radius + opening_margin_m inside the walls) ...
+  search_heights_m: [0.55, 0.45, 0.35, 0.25]   # ... at these heights above the rim
+  search_max_err_m: 0.05        # relaxed IK residual: the reached pose is judged by where the object would hang
+  search_stop_rel: 1.0e-6
+  min_clear_m: 0.05             # predicted object bottom at least this far above the rim
 
 execution:
   object_settle_s: 0.6          # objects settle on their support after a layout is written
@@ -187,7 +260,15 @@ tasks:                          # seeded runs (scripts/orchestrator/pick_run.py)
     target_y_abs: [0.06, 0.20]    # target |y| (robot_base at the spawn): even layouts right of the robot (right hand), odd left;
                                   # walks add 5-15 cm of lateral offset (heading drift), |y| > 0.3 is out of the arm's reach
     spawn_xy_yaw: [-0.5, 0.0, 0.0]
-  t062:                         # ground pick: ball on a 0.26 m stand at 3 positions x 2 seeds; + floor-level cells (gate only)
+  t062:                         # ground pick: ball on a 0.36 m stand (ball centre 0.40 m) at 3 positions x 2 seeds; + floor-level
+    scene: ground               # cells (037 gate only). Floor level is out of the workspace with the waist fixed: from the deepest
+    ball: ball_red              # generated crouch (pelvis 0.34 m) the palm reaches 0.165 m at the lowest, from SONIC's actual crouch
+    platform_height_m: 0.36     # (pelvis >= 0.45 m in t062_v2) 0.24-0.38 m (scripts/orchestrator/pick_ground_workspace.py); a floor
+    positions: [[0.62, -0.18], [0.70, -0.12], [0.74, -0.20]]   # ball needs 0.04 m. P2 moved from (0.78, -0.22): API-1 refuses it
+    seeds: [0, 1]               # at 0.40 m (out_of_workspace)
+    floor_cells: [[0.62, -0.18], [0.70, -0.12], [0.78, -0.22]]
+    spawn_xy_yaw: [0.0, 0.0, 0.0]
+  t062_stand26:                 # the earlier 062 configuration (t062_v2): ball on the 0.26 m stand (ball centre 0.30 m)
     scene: ground
     ball: ball_red
     positions: [[0.62, -0.18], [0.70, -0.12], [0.78, -0.22]]

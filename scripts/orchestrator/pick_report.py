@@ -39,20 +39,28 @@ def report(root: Path) -> str:
     if s["task"] in ("t082", "t083"):
         out.append(f"- correct object selected: {s.get('correct_object')}/{len(rows)}; pick step: {s.get('pick_summary')}")
         out.append("")
-        out.append("| run | status | decisions | pick | place | failure | perceived err mm | wall s |")
-        out.append("|---|---|---|---|---|---|---|---|")
+        out.append("| run | status | decisions | pick | place | failure | perceived err mm | palm-grasp @grasp mm | lift cm | "
+                   "release mode | release from centre mm | plan s (pick) | wall s |")
+        out.append("|---|---|---|---|---|---|---|---|---|---|---|---|---|")
         for r in rows:
+            pk, pl = r.get("pick") or {}, r.get("place") or {}
+            lift = None if pk.get("max_lift_m") is None else 100 * pk["max_lift_m"]
             out.append(f"| {r['run_id']} | {r['status']} | {' '.join(r.get('decisions') or [])} | {fmt(r.get('pick_success'))} | "
-                       f"{fmt(r.get('place_success'))} | {fmt(r.get('failure_mode'))} | {fmt(r.get('perceived_error_mm'))} | {fmt(r.get('wall_s'))} |")  # fmt: skip
+                       f"{fmt(r.get('place_success'))} | {fmt(r.get('failure_mode'))} | {fmt(r.get('perceived_error_mm'))} | "
+                       f"{fmt(pk.get('palm_grasp_mm_at_grasp'))} | {fmt(lift)} | {fmt(pl.get('place_release_mode'))} | "
+                       f"{fmt(pl.get('release_from_centre_mm'))} | {fmt((pk.get('timings') or {}).get('plan_s'))} | {fmt(r.get('wall_s'))} |")  # fmt: skip
         return "\n".join(out)
     out.append("")
-    out.append("| run | object | side | status | failure | attach mm | palm err @contact mm | drift mm | lift cm | hold s | servo | transit | wall s |")
-    out.append("|---|---|---|---|---|---|---|---|---|---|---|---|---|")
+    out.append("| run | object | side | status | failure | attach mm | palm-grasp @window open mm | palm-grasp @grasp mm | drift mm | "
+               "lift cm | hold s | servo swaps | extra dwell s | walks (back) | transit | wall s |")
+    out.append("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|")
     for r in rows:
         lift = None if r.get("max_lift_m") is None else 100 * r["max_lift_m"]
         out.append(f"| {r['run_id']} | {fmt(r.get('object_id'))} | {fmt(r.get('side'))} | {r['status']} | {fmt(r.get('failure_mode') or r.get('error_reason'))} | "
-                   f"{fmt(r.get('palm_obj_min_mm'))} | {fmt(r.get('palm_err_at_contact_mm'))} | {fmt(r.get('drift_mm'))} | {fmt(lift)} | "
-                   f"{fmt(r.get('hold_time_s'), 2)} | {fmt(r.get('servo_updates'), 0)} | {fmt(r.get('transit'))} | {fmt(r.get('wall_s'))} |")  # fmt: skip
+                   f"{fmt(r.get('palm_obj_min_mm'))} | {fmt(r.get('palm_grasp_mm_at_window_open'))} | {fmt(r.get('palm_grasp_mm_at_grasp'))} | "
+                   f"{fmt(r.get('drift_mm'))} | {fmt(lift)} | {fmt(r.get('hold_time_s'), 2)} | {fmt(r.get('servo_updates'), 0)} | "
+                   f"{fmt(r.get('servo_extra_dwell_s'))} | {fmt(r.get('approach_walks'))} ({fmt(r.get('approach_backward_steps'))}) | "
+                   f"{fmt(r.get('transit'))} | {fmt(r.get('wall_s'))} |")  # fmt: skip
     return "\n".join(out)
 
 

@@ -1,0 +1,30 @@
+# Results write-up: which analysis outputs are copied into the tracked snapshot (data_root), and which template renders
+# which generated section of which doc. Every number in a generated section comes from a placeholder resolved against the
+# snapshot (src/agentic_humanoids/eval/results_doc.py; check: scripts/dev/trace_numbers.py). runs/ is not tracked, so the
+# snapshot is what makes the doc reproducible from the repository.
+config_version: 1
+data_root: docs/results_data
+
+# snapshot alias -> run directory; files are read from <dir>/_analysis/ (files an experiment does not have are skipped)
+experiments:
+  E1: runs/E1_m4r5
+  E2: runs/E2_m4hr
+  E3: runs/E3_m4r5
+  E4: runs/E4_m4hr
+  ABL: runs/ABL_m4r5
+  E1W: runs/E1W_m4hr
+analysis_files: [verdict.json, analysis.json, success_definitions.csv, failure_modes.csv, selection_summary.csv,
+                 monotonicity.csv, dr_on/summary.csv, dr_on/paired.csv, dr_off/summary.csv, dr_off/paired.csv]
+
+# snapshot alias -> report directory and the files copied from it
+reports:
+  failures: {dir: runs/failure_analysis, files: [named_share.csv, histogram.csv, categories.csv, categories_by_arm.csv,
+                                                 sensitivity.csv, spec_rule.json,
+                                                 mpjpe_correlation.csv]}
+  failures_E1W: {dir: runs/failure_analysis_E1W, files: [histogram.csv, named_share.csv]}
+  timing: {dir: runs/timing_analysis, files: [by_arm.csv, api1_latency.csv, summary.json]}
+  timing_E1W: {dir: runs/timing_analysis_E1W, files: [by_arm.csv]}
+
+# generated section name -> template (relative to data_root) and the doc it is rendered into
+sections:
+  benchmark: {template: benchmark.md.in, doc: docs/results.md}

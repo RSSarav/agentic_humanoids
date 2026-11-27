@@ -5,7 +5,9 @@ robot_base like the tracker's ``align``; walks can be shortened (``walk_gain``, 
 a constant joint bias (``q_bias``, SONIC's arm error). Objects stay where the layout put them unless attached; the
 attachment grasp is the sim module's pure :class:`~agentic_humanoids.sim.grasp.AttachGrasp` (same 4 cm / 0.25 m/s
 rule), and the 086 / 087 detectors run on the object poses. A dropped (released) object falls straight down to its
-support (or the basket floor) in one step.
+support (or the basket floor) in one step. ``drift_xy_mps`` adds a constant pelvis drift while a reference plays (SONIC does
+not track the root position: the robot creeps while it reaches); a hot-swap re-aligns on the drifted pelvis, as the
+tracker does.
 
 Example:
     >>> from agentic_humanoids.orchestrator.pick.config import load_pick_config
@@ -43,6 +45,7 @@ class KinematicPickRuntime(PickRuntimeBase):
         pcfg: pick config. spec: layout. walk_gain: fraction of a reference's root displacement followed.
         q_bias: (29,) joint bias added to every executed frame. fall_after_s: simulated fall after this much execution.
         lead_in_s: lead-in used when ``execute`` gets none (the tracker's default is 0.5 s).
+        drift_xy_mps: (2,) world pelvis drift velocity while a reference plays (default none).
 
     Example:
         >>> from agentic_humanoids.orchestrator.pick.config import load_pick_config
@@ -53,12 +56,13 @@ class KinematicPickRuntime(PickRuntimeBase):
     """
 
     def __init__(self, pcfg: Any, spec: Any, *, walk_gain: float = 1.0, q_bias=None, fall_after_s: float | None = None,
-                 lead_in_s: float = 0.5) -> None:  # fmt: skip
+                 lead_in_s: float = 0.5, drift_xy_mps=None) -> None:  # fmt: skip
         from agentic_humanoids.orchestrator.pick.grasp import palm_offset
 
         self.pcfg, self.spec = pcfg, spec
         self.walk_gain, self.fall_after_s, self.lead_in_s = float(walk_gain), fall_after_s, float(lead_in_s)
         self.q_bias = np.zeros(29) if q_bias is None else np.asarray(q_bias, dtype=np.float64)
+        self.drift_xy_mps = np.zeros(2) if drift_xy_mps is None else np.asarray(drift_xy_mps, dtype=np.float64).reshape(2)
         self._palm_local = {s: palm_offset(s) for s in SIDES}
         self.camera = None
         self.reset(0)
@@ -257,14 +261,16 @@ class KinematicPickRuntime(PickRuntimeBase):
         cur, rp, rq, k0, n_lead = motion, *self._aligned_roots(motion, align), 0, res.n_lead_in
         n_max = int((max_s or 40.0) / self.step_s)
         extra_n, done_at = int(round((extra_hold_s or 0.0) / self.step_s)), None
+        dd = np.zeros(3)
         for k in range(n_max):
             kk = k - k0 - n_lead
+            dd[:2] += self.drift_xy_mps * self.step_s
             if kk < 0:
-                q, pel = self.q, self.pelvis
+                q, pel = self.q, Pose(self.pelvis.pos + np.r_[self.drift_xy_mps * self.step_s, 0.0], self.pelvis.quat)
             else:
                 f = min(int(np.floor(kk * cur.fps * time_scale / 50.0)), cur.num_frames - 1)
                 q = np.asarray(cur.q[f], dtype=np.float64) + self.q_bias
-                pel = Pose(rp[f], rq[f])
+                pel = Pose(rp[f] + dd, rq[f])
                 if f >= cur.num_frames - 1 and done_at is None:
                     done_at, res.ref_done = k, True
             self._advance(q, pel)
@@ -277,7 +283,9 @@ class KinematicPickRuntime(PickRuntimeBase):
             if on_step is not None:
                 new = on_step(self, k, self.robot_state())
                 if new is not None:
-                    cur, (rp, rq), k0, n_lead = new, self._aligned_roots(new, True), k + 1, int(round(self.pcfg.servo.swap_lead_s * 50))
+                    lead_sw = float((new.provenance or {}).get("swap_lead_s", self.pcfg.servo.swap_lead_s))
+                    cur, (rp, rq), k0, n_lead = new, self._aligned_roots(new, True), k + 1, int(round(lead_sw * 50))
+                    dd[:] = 0.0  # the new reference is aligned on the drifted pelvis
                     if (new.provenance or {}).get("grasp_window"):
                         self._schedule_window(new, self._step, n_lead, time_scale)
                     res.swaps += 1

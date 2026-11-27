@@ -1,0 +1,49 @@
+{
+  "base": "S0",
+  "ci": [
+    -0.09921845238095235,
+    0.05109583333333333
+  ],
+  "crosscheck_column": "success_contact",
+  "diff": -0.0229047619047619,
+  "dr": "on",
+  "hypothesis": "H2",
+  "k": 8,
+  "missing_runs": [],
+  "n_pairs": 50,
+  "protocol_hash": "8486c72e342eddea",
+  "reason": "CI of the paired success difference includes 0",
+  "reconciliation": {
+    "excluded": 0,
+    "failed": 0,
+    "headline_missing": 0,
+    "headline_missing_fraction": 0.0,
+    "headline_planned": 400,
+    "max_missing_fraction": 0.02,
+    "max_provenance_mismatch_fraction": 0.0,
+    "missing": 0,
+    "missing_fraction": 0.0,
+    "ok": 400,
+    "planned": 400,
+    "provenance_checked": 400,
+    "provenance_mismatch": 0,
+    "unplanned": 0
+  },
+  "success_column": "detector",
+  "synthetic": false,
+  "treat": "S2",
+  "verdict": "not supported",
+  "verdict_crosscheck": {
+    "ci": [
+      -0.06833333333333332,
+      0.06607142857142857
+    ],
+    "diff": -0.00047619047619047006,
+    "n_min": null,
+    "n_pairs": 50,
+    "reason": "CI of the paired success difference includes 0",
+    "success_base": null,
+    "success_treat": null,
+    "verdict": "not supported"
+  }
+}

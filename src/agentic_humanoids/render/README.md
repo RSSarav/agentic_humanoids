@@ -59,6 +59,6 @@ render_motion(q, pos, quat, 20, "/tmp/stand.mp4", label="standing",
 AH_ISOLATE=bwrap scripts/remote/clifford/run_job.sh <idle gpu> logs/test_render_gpu.log \
   .envs/sonic/bin/python -m pytest -q -m gpu tests/unit/test_render_smoke.py tests/unit/test_render_dex3.py        # EGL
 .envs/sonic/bin/python -m pytest --doctest-modules src/agentic_humanoids/render
-bash scripts/render/run_phase0_M1.sh 0        # -> internal/results/phase0_M1_completed.mp4 (+ runs/render/phase0_M1_numbers.json)
+bash scripts/render/run_phase0_M1.sh 0        # -> M1 comparison clip + runs/render/phase0_M1_numbers.json
 ```
 Files: `core.py` (API), `scene.py` (MuJoCo scene, ghost, FK), `overlay.py`, `video.py`, `joints.py`, `quat.py`, `config.py`.

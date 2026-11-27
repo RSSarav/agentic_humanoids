@@ -124,7 +124,10 @@ def analyze_run(run_dir: str | Path, contact_window_s: float = 0.3, swap_lead_s:
     ex, met = res["provenance"]["extra"], res["metrics"]
     seg = ex["segment"]
     s0, n_lead = int(seg["start_step"]), int(seg["n_lead_in"])
-    root, wrist = t["root_pos"], t["wrist_pos"][:, 1]  # right wrist (left, right)
+    plan_j = json.loads((d / "plan.json").read_text()) if (d / "plan.json").exists() else {}
+    side = str(plan_j.get("side") or (ex.get("press_hand") or {}).get("side") or "right")
+    hi = 1 if side == "right" else 0
+    root, wrist = t["root_pos"], t["wrist_pos"][:, hi]  # pressing wrist (telemetry order: left, right)
     dz = wrist[:, 2] - root[:, 2]
     yaw = float(t["button_yaw"]) if "button_yaw" in t else 0.0
     d_press = np.array([np.cos(yaw), np.sin(yaw), 0.0])
@@ -169,7 +172,7 @@ def analyze_run(run_dir: str | Path, contact_window_s: float = 0.3, swap_lead_s:
         e["t_s"] = [round((e["start"] + 1) * STEP_S, 2), round((e["end"] + 1) * STEP_S, 2)]
     face_t = np.asarray((ex.get("true_target") or {}).get("face_world", t["button_pos"]), dtype=np.float64)
     req_m = float(((ex.get("clearance_guard") or {}).get("required_mm") or 30.0)) / 1000.0
-    clr = executed_clearance(t, face_t, d_press, s0, rows_x[1])
+    clr = executed_clearance(t, face_t, d_press, s0, rows_x[1], side=side)
     clr_pre = clr[: max(1, rows_x[0] - s0 + 1)]
     xc = {"stroke_start_idx": rows_x[1], "prepress_arrival_idx": rows_x[0], "stroke_window_exact_idx": list(win_x), "reach_swaps": len(sw),
           "stroke_frames": n_st,
@@ -179,6 +182,7 @@ def analyze_run(run_dir: str | Path, contact_window_s: float = 0.3, swap_lead_s:
           "exec_clear_min_before_stroke_s": None if clr.size == 0 else round((len(clr) - int(np.argmin(clr))) * STEP_S, 2),
           "exec_clear_rows_below_req": int(np.count_nonzero(clr < req_m)), "exec_clear_rows_crossing": int(np.count_nonzero(clr < 0.0)),
           "exec_clear_required_mm": round(1000 * req_m, 1), "clearance_guard": ex.get("clearance_guard")}  # fmt: skip
+    xc |= stroke_depths(t, plan_j, side, face_t, d_press, win_x, hi)
     det = ex.get("detector", {})
     fa = det.get("first_activation_step")
     fa_i = None if fa is None or int(fa) < 0 else int(fa) - 1  # the detector reports -1 when nothing activated
@@ -229,7 +233,56 @@ def analyze_run(run_dir: str | Path, contact_window_s: float = 0.3, swap_lead_s:
         "hold_ref_dlegs_max_rad": None if am_last is None else round(float(np.abs(np.asarray(m.q[f_ref, legs]) - np.asarray(am_last.q[-1, legs])).max()), 3),
         "measured_dpitch_deg": round(st_meas_rise["pitch"] - st_meas["pitch"], 2),
         "prebefore_events": [e for e in ev if e["phase"] == "before_stroke"],
+        # pre-freeze round: pressing hand + contacting link, stroke follow, corrective-step feet
+        "side": side, "activating_link": det.get("activating_link"), "activating_body": det.get("activating_body"),
+        "stroke_follow": ex.get("stroke_follow"), "press_hand": ex.get("press_hand"),
+        "corrective_feet_moved_m": [c.get("feet_moved_m") for c in (ex.get("corrective_steps") or [])],
+        "corrective_pelvis_moved_m": [c.get("moved_m") for c in (ex.get("corrective_steps") or [])],
     } | xc  # fmt: skip
+
+
+def stroke_depths(t, plan_j: dict[str, Any], side: str, face_w, press_dir_w, win: tuple[int, int], hi: int) -> dict[str, Any]:
+    """Press depth past the cap face in the exact stroke window (mm, + = past the face): the REFERENCE hand tip (tracker
+    ``q_ref``) evaluated on the MEASURED pelvis (yaw-only, the plan convention; ``_full_`` = full orientation) = the
+    commanded depth SONIC is asked for, the measured hand
+    tip (telemetry ``hand_tip``), and the pelvis movement along the press axis from the stroke start to the deepest
+    reference row. Empty dict when the telemetry has no ``q_ref`` / the plan no ``tip_local``.
+
+    Example (needs a run)::
+
+        stroke_depths(np.load(run / "telemetry.npz"), json.load(open(run / "plan.json")), "right", face, d, (900, 960), 1)
+    """
+    from agentic_humanoids.frames import quat_to_mat
+    from agentic_humanoids.motiongen.ik.arm_chain import ArmChain
+
+    if "q_ref" not in t or not plan_j.get("tip_local"):
+        return {}
+    a, b = max(0, int(win[0])), min(int(win[1]), len(t["q_ref"]) - 1)
+    if b <= a:
+        return {}
+    rr = np.arange(a, b + 1)
+    ch = ArmChain(side, tuple(float(x) for x in plan_j["tip_local"]))
+    from agentic_humanoids.frames import quat_from_yaw, quat_yaw
+
+    tip_p = ch.tip_pos(np.asarray(t["q_ref"][rr], dtype=np.float64))
+    rq = np.asarray(t["root_quat"][rr], dtype=np.float64)
+    R = np.stack([quat_to_mat(q) for q in rq])
+    Ry = np.stack([quat_to_mat(quat_from_yaw(float(quat_yaw(q)))) for q in rq])  # plan / servo convention (yaw-only)
+    tip_w = np.einsum("nij,nj->ni", R, tip_p) + np.asarray(t["root_pos"][rr], dtype=np.float64)
+    tip_y = np.einsum("nij,nj->ni", Ry, tip_p) + np.asarray(t["root_pos"][rr], dtype=np.float64)
+    dv = np.asarray(press_dir_w, dtype=np.float64)
+    dv = dv / np.linalg.norm(dv)
+    f0 = float(np.asarray(face_w, dtype=np.float64) @ dv)
+    ref_full = tip_w @ dv - f0
+    ref_dep = tip_y @ dv - f0
+    hand_dep = np.asarray(t["hand_tip"][rr, hi], dtype=np.float64) @ dv - f0
+    front = -executed_clearance(t, face_w, press_dir_w, a, b + 1, side=side)  # hand's front-most collision vertex
+    j = int(np.argmax(ref_dep))
+    pel = (np.asarray(t["root_pos"][rr[j]], dtype=np.float64) - np.asarray(t["root_pos"][rr[0]], dtype=np.float64)) @ dv
+    return {"cmd_depth_on_measured_max_mm": round(1000 * float(ref_dep.max()), 1),
+            "cmd_depth_on_measured_full_max_mm": round(1000 * float(ref_full.max()), 1), "hand_depth_max_mm": round(1000 * float(hand_dep.max()), 1),
+            "hand_front_depth_max_mm": None if front.size == 0 else round(1000 * float(front.max()), 1),
+            "pelvis_press_stroke_mm": round(1000 * float(pel), 1) + 0.0}  # fmt: skip
 
 
 def frame_rows(seg: dict[str, Any], swaps: list[tuple[int, int]], fps: float, frames, lead_steps: int = 5,
@@ -271,8 +324,10 @@ def reach_swaps(ex: dict[str, Any], min_update_mm: float = 5.0) -> list[tuple[in
         ...              "clearance_guard_log": [{"step": 5, "frame": 20, "swap": True}, {"step": 25, "frame": 42, "swap": True}]})
         [(5, 20), (25, 42)]
     """
-    sw = {(int(e["step"]), int(e["frame"])) for e in ex.get("online_correction_log") or [] if float(e.get("cmd_shift_mm", 0.0)) >= min_update_mm}
+    sw = {(int(e["step"]), int(e["frame"])) for e in ex.get("online_correction_log") or []
+          if (e["swap"] if "swap" in e else float(e.get("cmd_shift_mm", 0.0)) >= min_update_mm)}  # fmt: skip
     sw |= {(int(e["step"]), int(e["frame"])) for e in ex.get("clearance_guard_log") or [] if e.get("swap")}
+    sw |= {(int(e["step"]), int(e["frame"])) for e in ex.get("stroke_follow_log") or [] if e.get("swap")}
     return sorted(sw)
 
 
@@ -354,6 +409,15 @@ def summarize(items: list[dict[str, Any]]) -> dict[str, Any]:
         "exec_clear_to_prepress_runs_below_req": sum(1 for x in ex if x.get("exec_clear_min_to_prepress_mm") is not None
                                                      and x["exec_clear_min_to_prepress_mm"] < x.get("exec_clear_required_mm", 30.0)),
         "exec_clear_at_stroke_median_mm": _median([x.get("exec_clear_at_stroke_mm") for x in ex]),
+        "cmd_depth_on_measured_median_mm": _median([x.get("cmd_depth_on_measured_max_mm") for x in ex]),
+        "cmd_depth_on_measured_min_mm": min([x["cmd_depth_on_measured_max_mm"] for x in ex if x.get("cmd_depth_on_measured_max_mm") is not None], default=None),
+        "hand_front_depth_median_mm": _median([x.get("hand_front_depth_max_mm") for x in ex]),
+        "hand_front_depth_min_mm": min([x["hand_front_depth_max_mm"] for x in ex if x.get("hand_front_depth_max_mm") is not None], default=None),
+        "hand_depth_median_mm": _median([x.get("hand_depth_max_mm") for x in ex]),
+        "hand_depth_min_mm": min([x["hand_depth_max_mm"] for x in ex if x.get("hand_depth_max_mm") is not None], default=None),
+        "stroke_follow_swaps": sum(int((x.get("stroke_follow") or {}).get("swaps") or 0) for x in ex),
+        "events_by_phase": {ph: sum(1 for x in ex for e in x.get("events", []) if e.get("phase_exact") == ph)
+                            for ph in ("before_stroke", "stroke", "retract")},
         "guard_swaps_median": _median([(x.get("clearance_guard") or {}).get("swaps") for x in ex]),
         "guard_retreat_mm": [(x.get("clearance_guard") or {}).get("retreat_mm") for x in ex if (x.get("clearance_guard") or {}).get("enabled")],
     }  # fmt: skip

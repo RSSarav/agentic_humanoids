@@ -48,7 +48,8 @@ from agentic_humanoids.orchestrator.geometry import robot_base_pose, to_pelvis
 from agentic_humanoids.orchestrator.motion_ops import phase_range, truncate_for_approach
 from agentic_humanoids.schemas import CanonicalMotion, load_npz
 
-__all__ = ["StandoffState", "standoff_state", "WalkBank", "plan_approach", "corrective_step_decision"]
+__all__ = ["StandoffState", "standoff_state", "WalkBank", "MirroredWalkBank", "walk_bank_for", "plan_approach",
+           "corrective_step_decision", "feet_midpoint"]
 
 
 def _wrap(a: float) -> float:
@@ -86,14 +87,21 @@ class StandoffState:
                 "yaw_err": round(self.yaw_err, 4), "in_reach": self.in_reach}  # fmt: skip
 
 
-def standoff_state(pelvis: Pose, face_world, press_yaw: float, cfg: OrchestratorConfig) -> StandoffState:
+def standoff_state(pelvis: Pose, face_world, press_yaw: float, cfg: OrchestratorConfig, side: str = "right") -> StandoffState:
     """Button position in the robot_base frame + the displacement to the standoff pose (faces the wall).
+
+    ``side`` = the pressing hand: ``left`` mirrors ``approach.standoff_xy`` and ``reach_box_y`` (button on the robot's
+    left; pre-freeze round), ``right`` (default) = the configured geometry.
 
     Example:
         >>> from agentic_humanoids.orchestrator.config import load_orchestrator_config
         >>> standoff_state(Pose([0, 0, 0.78]), [0.43, -0.2, 1.0], 0.0, load_orchestrator_config()).in_reach
         True
+        >>> standoff_state(Pose([0, 0, 0.78]), [0.43, 0.2, 1.0], 0.0, load_orchestrator_config(), side="left").in_reach
+        True
     """
+    from agentic_humanoids.orchestrator.left_hand import side_reach_box_y, side_standoff
+
     ac = cfg.approach
     rb = robot_base_pose(pelvis)
     b = to_pelvis(rb, face_world)
@@ -101,9 +109,11 @@ def standoff_state(pelvis: Pose, face_world, press_yaw: float, cfg: Orchestrator
     yaw_err = _wrap(press_yaw - yaw_now)
     des = Pose([0, 0, 0], quat_from_yaw(press_yaw))
     face = np.asarray(face_world, dtype=np.float64)
-    des_xy = face[:2] - des.apply(np.array([ac.standoff_xy[0], ac.standoff_xy[1], 0.0]))[:2]
+    sx, sy = side_standoff(cfg, side)
+    by = side_reach_box_y(cfg, side)
+    des_xy = face[:2] - des.apply(np.array([sx, sy, 0.0]))[:2]
     dxy = rb.inverse().apply(np.array([des_xy[0], des_xy[1], 0.0]))[:2]
-    in_box = ac.reach_box_x[0] <= b[0] <= ac.reach_box_x[1] and ac.reach_box_y[0] <= b[1] <= ac.reach_box_y[1]
+    in_box = ac.reach_box_x[0] <= b[0] <= ac.reach_box_x[1] and by[0] <= b[1] <= by[1]
     return StandoffState(b, np.array([dxy[0], dxy[1], yaw_err]), yaw_err, bool(in_box and abs(yaw_err) <= ac.max_yaw_err_rad))
 
 
@@ -177,6 +187,55 @@ class WalkBank:
                 best = (c["file"], int(a[i, 3]), float(cost[i]))
         return best
 
+    def feet_index(self) -> dict[str, list[list[float]]]:
+        """Per clip, per double-support stop frame of its walk: ``[frame, foot_mid_dx, foot_mid_dy, left_move, right_move,
+        feet_diff]`` (m, start robot_base frame; forward kinematics of the clip). ``foot_mid`` = midpoint of the two
+        ankle-roll links, ``*_move`` = how far each foot moved since frame 0, ``feet_diff`` = |left move - right move|
+        (vector; 0 = both feet moved alike, the stance is re-established). Cached in ``walk_index_feet.json`` next to
+        the walk index (its own file: the walk index format is unchanged).
+
+        Example:
+            >>> callable(WalkBank.feet_index)
+            True
+        """
+        if getattr(self, "_feet", None) is not None:
+            return self._feet
+        fc = None if self.cache is None else self.cache.with_name("walk_index_feet.json")
+        data = None
+        if fc is not None and fc.exists():
+            data = json.loads(fc.read_text())
+        if data is None or data.get("version") != 1 or data.get("n_clips") != len(self.clips):
+            data = {"version": 1, "n_clips": len(self.clips), "clips": {c["file"]: _feet_rows(self.dir / c["file"], c["disp"]) for c in self.clips}}
+            if fc is not None:
+                fc.parent.mkdir(parents=True, exist_ok=True)
+                fc.write_text(json.dumps(data))
+        self._feet = data["clips"]
+        return self._feet
+
+    def best_feet(self, displacement, w_yaw: float = 0.3, min_foot_move_m: float = 0.05,
+                  max_feet_diff_m: float = 0.08) -> tuple[str, int, float] | None:  # fmt: skip
+        """Like :meth:`best`, but matched on the clip's FOOT displacement (ankle midpoint) and only at stops where both
+        feet moved at least ``min_foot_move_m`` and alike (``feet_diff <= max_feet_diff_m``): a completed step, so the
+        robot really ends that far ahead (corrective steps, pre-freeze round fix 4). Yaw as in :meth:`best`.
+
+        Example:
+            >>> callable(WalkBank.best_feet)
+            True
+        """
+        d = np.asarray(displacement, dtype=np.float64)
+        feet = self.feet_index()
+        best = None
+        for c in self.clips:
+            rows = feet.get(c["file"]) or []
+            yaw_at = {int(r[3]): float(r[2]) for r in c["disp"]}
+            for fr, mx, my, lm, rm, diff in rows:
+                if lm < min_foot_move_m or rm < min_foot_move_m or diff > max_feet_diff_m:
+                    continue
+                cost = float(np.hypot(mx - d[0], my - d[1])) + w_yaw * abs(_wrap(yaw_at.get(int(fr), 0.0) - float(d[2])))
+                if best is None or cost < best[2]:
+                    best = (c["file"], int(fr), cost)
+        return best
+
     def motion(self, file: str, stop_frame: int, hold_s: float = 1.0, **arm: Any) -> CanonicalMotion:
         """Walking prefix of ``file`` up to ``stop_frame`` (+hold); ``arm`` = ``arm_pose`` / ``arm_rise_m`` /
         ``arm_blend_s`` of :func:`~.motion_ops.truncate_for_approach` (defaults: the approach-arm fix).
@@ -186,6 +245,148 @@ class WalkBank:
             True
         """
         return truncate_for_approach(load_npz(self.dir / file), stop_frame, hold_s, stand_blend_s=min(0.8, hold_s), **arm)
+
+
+class MirroredWalkBank:
+    """A walk bank seen through the robot's sagittal mirror (left-hand walk-ups, pre-freeze round).
+
+    DreamControl's walk-up clips walk up to a RIGHT-hand press (they mostly drift left: final dy +0.15 m median), so an
+    approach to the mirrored (left-hand) standoff overshoots to the left. This view mirrors every clip
+    (``motiongen.ik.mirror.mirror_motion`` of the truncated walk) and its displacement index (``dy -> -dy``,
+    ``dyaw -> -dyaw``): a left-hand walk-up is the mirror image of a right-hand one. Same interface as
+    :class:`WalkBank` (``best`` / ``best_feet`` / ``feet_index`` / ``motion``).
+
+    Example (walk bank test double):
+        >>> from agentic_humanoids.orchestrator.fakes import StraightWalkBank
+        >>> mb = MirroredWalkBank(StraightWalkBank()); f, sf, _ = mb.best([0.5, 0.2, 0.1])
+        >>> m = mb.motion(f, sf); [round(float(x), 3) for x in m.root_pos[-1, :2] - m.root_pos[0, :2]]
+        [0.5, 0.2]
+    """
+
+    def __init__(self, inner: Any) -> None:
+        self.inner = inner
+
+    @staticmethod
+    def _m(d) -> np.ndarray:
+        a = np.asarray(d, dtype=np.float64).copy()
+        a[1] = -a[1]
+        if a.shape[0] > 2:
+            a[2] = -a[2]
+        return a
+
+    def best(self, displacement, w_yaw: float = 0.3, min_frac: float = 0.5) -> tuple[str, int, float] | None:
+        """:meth:`WalkBank.best` of the mirrored need.
+
+        Example:
+            >>> from agentic_humanoids.orchestrator.fakes import StraightWalkBank
+            >>> MirroredWalkBank(StraightWalkBank()).best([0.4, 0.1, 0.0])[0]
+            'straight'
+        """
+        try:
+            return self.inner.best(self._m(displacement), w_yaw=w_yaw, min_frac=min_frac)
+        except TypeError:
+            return self.inner.best(self._m(displacement))
+
+    def best_feet(self, displacement, w_yaw: float = 0.3, min_foot_move_m: float = 0.05,
+                  max_feet_diff_m: float = 0.08) -> tuple[str, int, float] | None:  # fmt: skip
+        """:meth:`WalkBank.best_feet` of the mirrored need (None when the inner bank has no foot index).
+
+        Example:
+            >>> from agentic_humanoids.orchestrator.fakes import StraightWalkBank
+            >>> MirroredWalkBank(StraightWalkBank()).best_feet([0.4, 0.1, 0.0]) is None
+            True
+        """
+        if not hasattr(self.inner, "best_feet"):
+            return None
+        return self.inner.best_feet(self._m(displacement), w_yaw=w_yaw, min_foot_move_m=min_foot_move_m, max_feet_diff_m=max_feet_diff_m)
+
+    def feet_index(self) -> dict[str, list[list[float]]]:
+        """The inner foot index with the foot-midpoint y mirrored.
+
+        Example:
+            >>> MirroredWalkBank(object()).feet_index()
+            {}
+        """
+        if not hasattr(self.inner, "feet_index"):
+            return {}
+        return {f: [[r[0], r[1], -r[2], r[3], r[4], r[5]] for r in rows] for f, rows in self.inner.feet_index().items()}
+
+    def motion(self, file: str, stop_frame: int, hold_s: float = 1.0, **arm: Any) -> CanonicalMotion:
+        """The inner clip's walking prefix, mirrored (``provenance["left_mirror"]``).
+
+        Example:
+            >>> from agentic_humanoids.orchestrator.fakes import StraightWalkBank
+            >>> b = MirroredWalkBank(StraightWalkBank()); _ = b.best([0.3, 0.0, 0.0]); b.motion("straight", 0).provenance["left_mirror"]["by"]
+            'orchestrator'
+        """
+        from agentic_humanoids.motiongen.ik.mirror import mirror_motion
+
+        try:
+            params = inspect.signature(self.inner.motion).parameters
+            takes = "arm_pose" in params or any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values())
+        except (TypeError, ValueError):
+            takes = False
+        m = self.inner.motion(file, stop_frame, hold_s, **(arm if takes else {}))
+        out = mirror_motion(m)
+        return out.copy(provenance=dict(out.provenance) | {"left_mirror": {"by": "orchestrator", "what": "walk-up clip"}})
+
+
+def walk_bank_for(bank: Any, side: str, cfg: OrchestratorConfig) -> Any:
+    """The walk bank for a pressing hand: :class:`MirroredWalkBank` for the left hand when ``approach.left_walks`` is
+    ``mirrored`` (default), else the bank as is.
+
+    Example:
+        >>> from agentic_humanoids.orchestrator.config import load_orchestrator_config
+        >>> from agentic_humanoids.orchestrator.fakes import StraightWalkBank
+        >>> type(walk_bank_for(StraightWalkBank(), "left", load_orchestrator_config())).__name__
+        'MirroredWalkBank'
+        >>> type(walk_bank_for(StraightWalkBank(), "right", load_orchestrator_config())).__name__
+        'StraightWalkBank'
+    """
+    if bank is None or side != "left" or cfg.approach.left_walks != "mirrored" or isinstance(bank, MirroredWalkBank):
+        return bank
+    return MirroredWalkBank(bank)
+
+
+def _feet_rows(path: Path, disp: list[list[float]]) -> list[list[float]]:
+    """Feet rows of :meth:`WalkBank.feet_index` for one clip (double-support frames of ``disp`` only)."""
+    from agentic_humanoids.adapter.fk import BODY_NAMES, fk_bodies
+
+    try:
+        m = load_npz(path)
+    except Exception:  # noqa: BLE001
+        return []
+    frames = [int(r[3]) for r in disp if r[4] > 0.5]
+    if not frames:
+        return []
+    idx = np.array([0] + frames)
+    pos, _ = fk_bodies(np.asarray(m.q[idx], dtype=np.float64), np.asarray(m.root_pos[idx], dtype=np.float64),
+                       np.asarray(m.root_quat[idx], dtype=np.float64))  # fmt: skip
+    base = robot_base_pose(Pose(m.root_pos[0], m.root_quat[0])).inverse()
+    la, ra = BODY_NAMES.index("left_ankle_roll_link"), BODY_NAMES.index("right_ankle_roll_link")
+    L = np.array([base.apply(p) for p in pos[:, la]])
+    R = np.array([base.apply(p) for p in pos[:, ra]])
+    dL, dR = L[1:] - L[0], R[1:] - R[0]
+    mid = 0.5 * (dL + dR)
+    return [[int(f), round(float(mid[i, 0]), 4), round(float(mid[i, 1]), 4), round(float(np.linalg.norm(dL[i, :2])), 4),
+             round(float(np.linalg.norm(dR[i, :2])), 4), round(float(np.linalg.norm((dL[i] - dR[i])[:2])), 4)]
+            for i, f in enumerate(frames)]  # fmt: skip
+
+
+def feet_midpoint(q, root_pos, root_quat) -> np.ndarray:
+    """Ankle-roll midpoint (world, m) of a robot state, by forward kinematics (measured foot position).
+
+    Example:
+        >>> from agentic_humanoids.schemas import CanonicalMotion
+        >>> m = CanonicalMotion.standing(1); p = feet_midpoint(m.q[0], m.root_pos[0], m.root_quat[0])
+        >>> abs(float(p[1])) < 1e-6, float(p[2]) < 0.2
+        (True, True)
+    """
+    from agentic_humanoids.adapter.fk import BODY_NAMES, fk_bodies
+
+    pos, _ = fk_bodies(np.asarray(q, dtype=np.float64)[None], np.asarray(root_pos, dtype=np.float64)[None],
+                       np.asarray(root_quat, dtype=np.float64)[None])  # fmt: skip
+    return 0.5 * (pos[0, BODY_NAMES.index("left_ankle_roll_link")] + pos[0, BODY_NAMES.index("right_ankle_roll_link")])
 
 
 def _arm_kwargs(bank: Any, cfg: OrchestratorConfig) -> dict[str, Any]:
@@ -207,8 +408,14 @@ def _arm_kwargs(bank: Any, cfg: OrchestratorConfig) -> dict[str, Any]:
     return {"arm_pose": ac.arm_pose, "arm_rise_m": ac.arm_rise_m, "arm_blend_s": ac.arm_blend_s, "stand_tilt": ac.stand_tilt}
 
 
-def _best(bank: Any, cmd: np.ndarray, min_frac: float | None) -> tuple[str, int, float] | None:
-    """``bank.best(cmd)``, passing ``min_frac`` only when given and accepted (external banks may not take it)."""
+def _best(bank: Any, cmd: np.ndarray, min_frac: float | None, stop_by: str = "pelvis",
+          min_foot_move_m: float = 0.05) -> tuple[str, int, float] | None:  # fmt: skip
+    """``bank.best(cmd)``, passing ``min_frac`` only when given and accepted (external banks may not take it);
+    ``stop_by="feet"`` uses ``bank.best_feet`` when the bank has it (else the pelvis match)."""
+    if stop_by == "feet" and hasattr(bank, "best_feet"):
+        b = bank.best_feet(cmd, min_foot_move_m=float(min_foot_move_m))
+        if b is not None:
+            return b
     if min_frac is None:
         return bank.best(cmd)
     try:
@@ -262,7 +469,7 @@ def corrective_step_decision(plan: Any, attempts: int, cfg: OrchestratorConfig, 
 
 def plan_approach(bank: WalkBank, state: StandoffState, cfg: OrchestratorConfig, gain: float = 1.0,
                   iteration: int = 0, *, force: bool = False, min_frac: float | None = None,
-                  max_walk_m: float | None = None) -> tuple[CanonicalMotion | None, dict[str, Any]]:  # fmt: skip
+                  max_walk_m: float | None = None, stop_by: str = "pelvis") -> tuple[CanonicalMotion | None, dict[str, Any]]:  # fmt: skip
     """Choose the walking prefix for the displacement in ``state`` (None when no walk is needed or possible).
 
     ``gain`` = measured / commanded walking distance of the previous iteration (SONIC walks short); the commanded
@@ -273,7 +480,8 @@ def plan_approach(bank: WalkBank, state: StandoffState, cfg: OrchestratorConfig,
 
     Corrective step (keyword-only, defaults = the approach loop): ``force`` walks even inside the reach box (and below
     ``min_walk_m``), ``min_frac`` is passed to ``bank.best`` (0 = any double-support stop, e.g. after the first steps),
-    ``max_walk_m`` clips the commanded distance.
+    ``max_walk_m`` clips the commanded distance, ``stop_by="feet"`` matches the clip's foot displacement at completed
+    steps (:meth:`WalkBank.best_feet`; ``approach.corrective.stop_by``) instead of its pelvis displacement.
 
     Example (walk bank test double: every clip matches exactly):
         >>> from agentic_humanoids.orchestrator.config import load_orchestrator_config
@@ -305,7 +513,7 @@ def plan_approach(bank: WalkBank, state: StandoffState, cfg: OrchestratorConfig,
     if dist < 1e-6:
         return None, info | {"walk": False, "reason": "no_displacement"}
     cmd = np.array([need[0] / g, need[1] / g, need[2]])
-    b = _best(bank, cmd, min_frac)
+    b = _best(bank, cmd, min_frac, stop_by, cfg.approach.corrective.min_foot_move_m)
     if b is None:
         return None, info | {"walk": False, "reason": "empty walk bank"}
     f, sf, cost = b
@@ -315,5 +523,9 @@ def plan_approach(bank: WalkBank, state: StandoffState, cfg: OrchestratorConfig,
     end = robot_base_pose(Pose(m.root_pos[-1], m.root_quat[-1]))
     start = robot_base_pose(Pose(m.root_pos[0], m.root_quat[0]))
     cmd_xy = (start.inverse() @ end).pos[:2]
-    return m, info | {"walk": True, "clip": f, "stop_frame": sf, "match_cost_m": round(cost, 4),
-                      "commanded_xy": np.round(cmd_xy, 4).tolist()}  # fmt: skip
+    out = info | {"walk": True, "clip": f, "stop_frame": sf, "match_cost_m": round(cost, 4), "commanded_xy": np.round(cmd_xy, 4).tolist()}
+    if stop_by == "feet" and hasattr(bank, "feet_index"):
+        row = next((r for r in (bank.feet_index().get(f) or []) if int(r[0]) == int(sf)), None)
+        out |= {"stop_by": "feet" if row is not None and row[3] >= cfg.approach.corrective.min_foot_move_m else "pelvis_fallback",
+                "commanded_feet_xy": None if row is None else [row[1], row[2]]}  # fmt: skip
+    return m, out

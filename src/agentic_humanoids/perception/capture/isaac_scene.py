@@ -116,10 +116,12 @@ def style_button_scene(cap_rgb, wall_rgb, env_ns: str = "/World/envs/env_0") -> 
         sim_utils.bind_visual_material(f"{env_ns}/ButtonScene/{name}", mat)
 
 
-def place_marker(prop_handle, button_face_w, wall_yaw: float, cfg, protrusion_m: float | None = None, env_id: int = 0):
+def place_marker(prop_handle, button_face_w, wall_yaw: float, cfg, protrusion_m: float | None = None, env_id: int = 0, *,
+                 lateral_m: float | None = None, height_m: float | None = None):
     """Put the C3p fiducial (``pelvis_estimator.marker``) on the button wall next to a button and return its
     ``pelvis_pose.Landmark`` (call after every ``set_button`` / ``place_button``). ``prop_handle`` =
     ``sim.scene_handle.PropSceneHandle(scene, [marker_id])`` of a scene built with ``props=perception_props(cfg)``.
+    ``lateral_m`` / ``height_m`` override the configured wall offset (``pelvis_pose.marker_offset_for_view``).
 
     Example (sonic env, live scene)::
 
@@ -128,7 +130,7 @@ def place_marker(prop_handle, button_face_w, wall_yaw: float, cfg, protrusion_m:
     """
     from agentic_humanoids.perception.pelvis_pose import marker_landmark
 
-    lm = marker_landmark(button_face_w, wall_yaw, cfg, protrusion_m)
+    lm = marker_landmark(button_face_w, wall_yaw, cfg, protrusion_m, lateral_m=lateral_m, height_m=height_m)
     prop_handle.write_pose(lm.object_id, [env_id], [lm.prop_pose_w.pos], [lm.prop_pose_w.quat], set_vel=False)
     return lm
 

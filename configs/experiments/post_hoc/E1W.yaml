@@ -1,0 +1,31 @@
+# E1W (issue 146), POST HOC (exploratory): designed after the E1 results were seen; not pre-registered; descriptive only.
+# Listed in post_hoc/registry.yaml (outside the protocol bundle). Validated by eval.protocol.ExperimentCfg.
+# Question: how does closed-loop re-grounding do after a walk-up? In E1 only the open-loop arm A walks up; B and BS press in
+# place. Bw (C3) and BSw (C3+S2) send A's walk-up request (press_button, button walkup_extra_m further ahead, A's stored
+# press_button candidate set, spawn and sim seed) with closed_loop = true: API-2 re-measures during the approach (up to
+# approach.max_iterations walks; only the first walk command equals A's), may take corrective steps, and re-grounds the reach
+# on the measured pelvis. A, B and BS are not re-run: sweep --reuse-from runs/E1_m4r5 --reuse-required A,B,BS copies their
+# DR-on runs (same run ids, seeds, arm configs and protocol hash) and refuses to launch anything when one is missing.
+# Profile m4hr here = E1 m4r5's 14 right-hand cells (reachable_right) x 5 seeds x DR on, E1's headline condition (m4hr fixes
+# 5 seeds, DR on and grid v2; in E2 / E4 / ABL the same profile selects the 10 smoke_right cells).
+config_version: 1
+id: E1W
+issue: "146"
+hypothesis: none
+title: "POST HOC (exploratory, after E1): closed-loop re-grounding after a walk-up (Bw = C3, BSw = C3+S2) vs E1's A, B, BS"
+unit: cell
+backend: execute_skill
+arms_required: [A, B, BS, Bw, BSw]   # A, B, BS: copied from runs/E1_m4r5 (DR on), not re-run
+arms_optional: []
+cells: {tiny: tiny, m4hr: reachable_right}
+factors: {}
+metrics:
+  primary: ee_err_world_at_contact_mm
+  secondary: [success]
+  guard: [fell_int]
+  report: [ee_err_pelvis_at_contact_mm, drift_mm, tracking_err_mm, predicted_error_mm, max_travel_mm, mpjpe_l_mm, min_ee_target_dist_mm,
+           approach_residual_m, cand_request_offset_mm]   # E1's report list + where the walk stopped + how far the stored set's request was
+analysis:
+  pairs: [[A, Bw], [A, BSw], [B, Bw], [BS, BSw], [Bw, BSw]]   # [baseline, treatment]; difference = treatment - baseline
+  verdict: none
+expected_runs: {tiny: 40, m4hr: 350}   # 5 arms x 70 (m4hr): 140 executed (Bw, BSw) + 210 copied (A, B, BS); tiny = 5 x 2 cells x 2 seeds x 2 DR

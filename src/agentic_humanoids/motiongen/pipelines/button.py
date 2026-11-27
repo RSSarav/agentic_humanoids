@@ -49,7 +49,8 @@ VARIANT_SKILL = {"approach": "press_button", "stand": "press_button_stand"}
 
 class ButtonRun(dict):
     """Result of one pipeline call: ``candidates`` (list of dicts), ``timings`` (sample/retarget/refine seconds),
-    ``meta`` (hint, effective sampling params, versions). Plain dict subclass (JSON-friendly apart from numpy arrays).
+    ``meta`` (hint ``{hml3d, robot_base, in_box, box_distance_m, t_contact, extrapolation, clipped}``, effective
+    sampling params, versions). Plain dict subclass (JSON-friendly apart from numpy arrays).
 
     Example:
         >>> r = ButtonRun(candidates=[], timings={"sample_s": 1.0}, meta={"variant": "stand"})
@@ -275,14 +276,17 @@ class ButtonEngine:
                                "hint_hml3d": [float(v) for v in hp.hint], "seed": int(seed), "candidate_index": i,
                                "sampling": p.effective(), "model_sha256": ckpt_sha,
                                "registry_version": self.registry.version, "profile": hp.profile,
-                               "in_box": hp.in_box, "extrapolation": hr.meta["extrapolation"]},
+                               "in_box": hp.in_box, "extrapolation": hr.meta["extrapolation"],
+                               "clipped": hp.clipped},
             })
         timings = {"sample_s": sample_s, "retarget_s": retarget_s, "refine_s": refine_total,
                    "total_s": time.time() - t_all, "sampler_load_s": s_tim["load_s"],
                    "sampler": {k: v for k, v in s_tim.items() if k != "effective"}}
+        # in_box / extrapolation describe the hint actually sent (after a calibration-set map's hint_clip); clipped
+        # says the map moved it into its measured range (hint_frame.HintPoint.clipped)
         meta = {"hint": {"hml3d": hp.hint.tolist(), "robot_base": target_rb.tolist(), "in_box": hp.in_box,
                          "box_distance_m": hp.box_distance_m, "t_contact": hr.meta["t_contact"],
-                         "extrapolation": hr.meta["extrapolation"]},
+                         "extrapolation": hr.meta["extrapolation"], "clipped": hp.clipped},
                 "n_accepted": sum(c["accepted"] for c in cands), "num_candidates": K, "variant": variant,
                 "sampling": p.effective()}
         return ButtonRun(candidates=cands, timings=timings, meta=meta)

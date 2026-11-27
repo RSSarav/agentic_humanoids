@@ -12,8 +12,14 @@ Conditions (``--conds``, H1 labels of issue 139 in brackets): ``open`` [C1 walk-
 approach from the request pose], ``closed`` [C3: re-ground on the simulator pelvis + arm IK, plan once; approach loop],
 ``closed_s2`` [C3+S2: C3 + online arm servo during the pre-press hold], ``warp_arm`` / ``warp_heading`` [C2: open-loop
 plan + drift warp 152 (arm re-IK / heading), no re-grounding], ``closed_noik`` [C4], ``closed_hold12`` [C3 with a 12 s
-generation hold]. Seeds: seed 0 = nominal spawn; seed s >= 1 perturbs the spawn (``configs/orchestrator.yaml``
+generation hold], ``c3p`` / ``c3p_s2`` [C3p / C3p+S2: perceived pelvis; ``--runtime c3p``, under ``AH_ISOLATE=bwrap``]. ``--dr on|off``
+sets the tracker's domain randomization (re-drawn per reset; push events off, as eval runs it). Seeds: seed 0 = nominal spawn; seed s >= 1 perturbs the spawn (``configs/orchestrator.yaml``
 ``experiment``: xy in a 5 cm disc, yaw +-0.1 rad, rng 1000 + s); every condition sees the same spawn per seed.
+
+Stalls: ``--run-timeout-s S`` ends the process with exit code 75 when one run takes longer than S seconds (a simulator
+step stuck in native code; ``agentic_humanoids.common.watchdog``), after appending a ``TIMEOUT`` row to
+``<out>/rows.jsonl``. ``--resume`` skips every (condition, target, seed) already in ``rows.jsonl``, so relaunching with
+``--resume`` while the exit code is 75 finishes the grid without repeating a hung run.
 
 Run (one JSON line per run on stdout -> log; summary in <out>/summary.json):
     OMP_NUM_THREADS=4 scripts/remote/clifford/run_job.sh 6 logs/orch_m2e_walkup.log .envs/sonic/bin/python \
@@ -43,6 +49,8 @@ COND_OVERRIDES = {
     "warp_heading": ["servo.enabled=false", "drift_warp.enabled=true", "drift_warp.mode=heading"],  # C2 (152 b)
     "closed_noik": ["servo.enabled=false", "regrounding.ik_postpass=false", "regrounding.max_contact_error_m=1.0"],  # C4
     "closed_hold12": ["servo.enabled=false", "regrounding.generation_hold_s=12.0"],  # C3 with a 12 s generation hold
+    "c3p": ["servo.enabled=false", "regrounding.pose_source=perception"],            # C3p (needs --runtime c3p)
+    "c3p_s2": ["servo.enabled=true", "regrounding.pose_source=perception"],          # C3p+S2 (needs --runtime c3p)
 }
 COND_OVERRIDES["closed_noservo"] = COND_OVERRIDES["closed"]  # old name
 
@@ -81,14 +89,17 @@ def main() -> None:
     ap.add_argument("--out", required=True)
     ap.add_argument("--set", nargs="*", default=[], help="extra config overrides a.b=v for every condition")
     ap.add_argument("--fake", action="store_true", help="CPU smoke run on the kinematic fake runtime (no Isaac)")
+    ap.add_argument("--runtime", choices=["isaac", "c3p"], default="isaac",
+                    help="c3p = live_perception.make_c3p_runtime (RTX torso camera + wall fiducial; run with AH_ISOLATE=bwrap)")
+    ap.add_argument("--dr", choices=["on", "off"], default=None,
+                    help="tracker domain randomization (re-drawn per reset), push events off (eval's setting); default: the config")
     ap.add_argument("--fake-walk-gain", type=float, default=0.6)
+    ap.add_argument("--run-timeout-s", type=float, default=0.0,
+                    help="end the process (exit 75) when one run exceeds this many seconds; 0 = off")
+    ap.add_argument("--resume", action="store_true", help="skip (cond, target, seed) already recorded in <out>/rows.jsonl")
     a = ap.parse_args()
 
-    from agentic_humanoids.frames import quat_yaw
-    from agentic_humanoids.orchestrator.config import load_orchestrator_config
-    from agentic_humanoids.orchestrator.execute_skill import OrchestratorRuntime, execute_skill
-    from agentic_humanoids.orchestrator.geometry import robot_base_pose
-    from agentic_humanoids.schemas import SkillRequest
+    from agentic_humanoids.orchestrator.execute_skill import OrchestratorRuntime
 
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
@@ -117,45 +128,91 @@ def main() -> None:
     def cfg_for(cond: str) -> OrchestratorConfig:
         return OrchestratorConfig.model_validate(apply_overrides(copy.deepcopy(base), COND_OVERRIDES[cond]))
 
-    rt = OrchestratorRuntime.from_config(cfg_for(a.conds[0]), sim=sim, runs_dir=out)
+    over = None if a.dr is None else {"domain_randomization": a.dr == "on", "push_events": False}
+    if a.runtime == "c3p":
+        import os
+
+        if os.environ.get("AH_ISOLATE") == "bwrap" or "CUDA_VISIBLE_DEVICES" not in os.environ:
+            os.environ["CUDA_VISIBLE_DEVICES"] = "0"  # the bwrap namespace exposes one GPU (ordinal 0)
+        from agentic_humanoids.orchestrator.live_perception import make_c3p_runtime
+
+        rt, _pcfg = make_c3p_runtime(cfg_for(a.conds[0]), backend="oracle", tracker_overrides=over, runs_dir=out)
+    else:
+        rt = OrchestratorRuntime.from_config(cfg_for(a.conds[0]), sim=sim, runs_dir=out, tracker_overrides=over)
     print(json.dumps({"event": "launched", "s": round(time.time() - t0, 1), "n_targets": len(targets)}), flush=True)
-    rows = []
+    from agentic_humanoids.common.runs import read_jsonl
+
+    rows = read_jsonl(out / "rows.jsonl") if a.resume else []
+    done = {(x["cond"], x["target"], x["seed"]) for x in rows}
+    from agentic_humanoids.common.watchdog import RunWatchdog
+
+    def on_timeout(key: str, elapsed_s: float) -> None:
+        cond_, tgt_, seed_ = key.split("|")
+        row_ = {"cond": cond_, "condition": None, "target": tgt_, "seed": int(seed_), "status": "TIMEOUT", "error": "TIMEOUT",
+                "error_reason": f"no progress for {elapsed_s:.0f} s", "wall_s": round(elapsed_s, 1), "success": False}  # fmt: skip
+        print(json.dumps(row_), flush=True)
+        with (out / "rows.jsonl").open("a") as fh:
+            fh.write(json.dumps(row_) + "\n")
+
+    watchdog = RunWatchdog(a.run_timeout_s, on_timeout=on_timeout)
     ex = rt.cfg.experiment
     for cond, tgt, seed in itertools.product(a.conds, targets, a.seeds):
-        rt.cfg = cfg_for(cond)
-        if hasattr(rt.sim, "cfg"):
-            rt.sim.cfg = rt.cfg
-        spawn = spawn_for(seed, ex.spawn_jitter_xy_m, ex.spawn_jitter_yaw_rad)
-        rt.sim.reset(seed=seed, spawn_xy_yaw=spawn)
-        rt.sim.hold(rt.cfg.regrounding.settle_s, name="settle")
-        p = rt.sim.pelvis_pose()
-        rb = robot_base_pose(p)
-        target = {"position": tgt["face"], "frame": "world", "approach_normal": [-np.cos(tgt["yaw"]), -np.sin(tgt["yaw"]), 0.0]}
-        req = SkillRequest(skill_id=skill, target=target, seed=seed, closed_loop=not cond.startswith("open"),
-                           request_id=f"{cond}_{tgt['name']}_s{seed}", options={"place_button": True})  # fmt: skip
-        t1 = time.time()
-        res = execute_skill(req, rt)
-        m, pe = res.metrics, res.provenance.extra
-        row = {"cond": cond, "condition": pe.get("condition"), "target": tgt["name"], "seed": seed, "status": res.status.value,
-               "error": None if res.error is None else res.error.code.value, "wall_s": round(time.time() - t1, 1),
-               "error_reason": None if res.error is None else (res.error.detail or {}).get("reason", (res.error.detail or {}).get("guard")),
-               "spawn": None if spawn is None else [round(v, 4) for v in spawn], "yaw0": round(float(quat_yaw(rb.quat)), 4),
-               **{k: m.get(k) for k in (
-                   "success", "max_travel_mm", "ee_err_world_mm_at_contact", "depth_err_mm", "lateral_err_mm", "ee_err_pelvis_mm",
-                   "tracking_err_mm", "drift_mm", "min_ee_face_dist_mm", "predicted_error_mm", "pre_ik_error_mm",
-                   "approach_iterations", "fell", "mpjpe_l_mm", "warp_swaps")},
-               "gate_rejections": pe.get("gate_rejections"), "plan_wall_s": res.timings.generation_s,
-               "generation_hold": pe.get("generation_hold"), "approach_final": pe.get("approach_final"),
-               "online_correction": pe.get("online_correction"), "source": pe.get("motion_source"), "run_dir": res.run_dir}  # fmt: skip
+        if (cond, tgt["name"], seed) in done:
+            continue
+        with watchdog.guard(f"{cond}|{tgt['name']}|{seed}"):
+            row = run_one(rt, cfg_for, cond, tgt, seed, skill, ex)
         rows.append(row)
         print(json.dumps(row), flush=True)
-        (out / "rows.jsonl").open("a").write(json.dumps(row) + "\n")
+        with (out / "rows.jsonl").open("a") as fh:
+            fh.write(json.dumps(row) + "\n")
     if hasattr(rt.sim, "close"):
         rt.sim.close()
     summ = {cond: summarize([x for x in rows if x["cond"] == cond]) for cond in a.conds}
     (out / "summary.json").write_text(json.dumps({"scenario": a.scenario, "skill": skill, "seeds": a.seeds, "summary": summ, "rows": rows,
                                                    "wall_s": round(time.time() - t0, 1)}, indent=1))  # fmt: skip
     print(json.dumps({"event": "done", "summary": summ, "s": round(time.time() - t0, 1)}), flush=True)
+    if a.runtime == "c3p":
+        import os
+
+        os._exit(0)  # the RTX kit under bwrap does not exit after close (known issue)
+
+
+def run_one(rt, cfg_for, cond: str, tgt: dict, seed: int, skill: str, ex) -> dict:
+    """One API-2 run of the grid; returns its row (the JSON line written to stdout and ``rows.jsonl``)."""
+    from agentic_humanoids.frames import quat_yaw
+    from agentic_humanoids.orchestrator.execute_skill import execute_skill
+    from agentic_humanoids.orchestrator.geometry import robot_base_pose
+    from agentic_humanoids.schemas import SkillRequest
+
+    rt.cfg = cfg_for(cond)
+    if hasattr(rt.sim, "cfg"):
+        rt.sim.cfg = rt.cfg
+    spawn = spawn_for(seed, ex.spawn_jitter_xy_m, ex.spawn_jitter_yaw_rad)
+    rt.sim.reset(seed=seed, spawn_xy_yaw=spawn)
+    rt.sim.hold(rt.cfg.regrounding.settle_s, name="settle")
+    p = rt.sim.pelvis_pose()
+    rb = robot_base_pose(p)
+    target = {"position": tgt["face"], "frame": "world", "approach_normal": [-np.cos(tgt["yaw"]), -np.sin(tgt["yaw"]), 0.0]}
+    req = SkillRequest(skill_id=skill, target=target, seed=seed, closed_loop=not cond.startswith("open"),
+                       request_id=f"{cond}_{tgt['name']}_s{seed}", options={"place_button": True})  # fmt: skip
+    t1 = time.time()
+    res = execute_skill(req, rt)
+    m, pe = res.metrics, res.provenance.extra
+    row = {"cond": cond, "condition": pe.get("condition"), "target": tgt["name"], "seed": seed, "status": res.status.value,
+           "error": None if res.error is None else res.error.code.value, "wall_s": round(time.time() - t1, 1),
+           "error_reason": None if res.error is None else (res.error.detail or {}).get("reason", (res.error.detail or {}).get("guard")),
+           "spawn": None if spawn is None else [round(v, 4) for v in spawn], "yaw0": round(float(quat_yaw(rb.quat)), 4),
+           **{k: m.get(k) for k in (
+               "success", "max_travel_mm", "ee_err_world_mm_at_contact", "depth_err_mm", "lateral_err_mm", "ee_err_pelvis_mm",
+               "tracking_err_mm", "drift_mm", "min_ee_face_dist_mm", "predicted_error_mm", "pre_ik_error_mm",
+               "approach_iterations", "fell", "mpjpe_l_mm", "warp_swaps")},
+           "gate_rejections": pe.get("gate_rejections"), "plan_wall_s": res.timings.generation_s,
+           "generation_hold": pe.get("generation_hold"), "approach_final": pe.get("approach_final"),
+           "online_correction": pe.get("online_correction"), "source": pe.get("motion_source"), "run_dir": res.run_dir,
+           "hand": (pe.get("press_hand") or {}).get("side"), "activating_link": (pe.get("detector") or {}).get("activating_link"),
+           "perception_landmark": (pe.get("perception_pose") or {}).get("landmark") if isinstance(pe.get("perception_pose"), dict) else None,
+           "perception_tried": ((res.error.detail or {}).get("tried") if res.error is not None else None)}  # fmt: skip
+    return row
 
 
 def summarize(r: list[dict]) -> dict:

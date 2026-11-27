@@ -460,6 +460,33 @@ def _fmt(v: Any, nd: int = 1) -> str:
     return "-" if not np.isfinite(f) else f"{f:.{nd}f}"
 
 
+def paired_savings(rows: list[dict], a: str, b: str, keys: tuple[str, ...] = ("sample_s", "total_s")
+                   ) -> dict[str, dict[str, Any]]:  # fmt: skip
+    """Per-request time saved by ``b`` against ``a`` (``a - b`` in s), paired by ``(target_index, seed)``, per key.
+
+    Returns ``{key: {"per_pair": [...], "median": s, "median_rel": share of a's time, "n": pairs}}``; the latency arm
+    has only a few requests per config, so the report lists every pair instead of a bootstrap interval.
+
+    Example:
+        >>> rows = [{"config": "a", "target_index": t, "seed": 0, "total_s": 100.0 + 10 * t} for t in range(3)]
+        >>> rows += [{"config": "b", "target_index": t, "seed": 0, "total_s": 60.0 + 20 * t} for t in range(3)]
+        >>> s = paired_savings(rows, "a", "b", ("total_s",))["total_s"]; s["per_pair"], s["median"], s["n"]
+        ([40.0, 30.0, 20.0], 30.0, 3)
+        >>> round(s["median_rel"], 3)
+        0.273
+    """
+    out: dict[str, dict[str, Any]] = {}
+    for key in keys:
+        fa = {(int(r["target_index"]), int(r["seed"])): float(r.get(key) or "nan") for r in rows if r["config"] == a}
+        fb = {(int(r["target_index"]), int(r["seed"])): float(r.get(key) or "nan") for r in rows if r["config"] == b}
+        ks = sorted(k for k in fa if k in fb and np.isfinite(fa[k]) and np.isfinite(fb[k]))
+        d = [round(fa[k] - fb[k], 1) for k in ks]
+        rel = [(fa[k] - fb[k]) / fa[k] for k in ks if fa[k]]
+        out[key] = {"per_pair": d, "median": float(np.median(d)) if d else float("nan"),
+                    "median_rel": float(np.median(rel)) if rel else float("nan"), "n": len(ks)}
+    return out
+
+
 def phase_report(sc: dict, out: Path, skill: str, configs: list[str]) -> dict[str, Any]:
     qrows, lrows, brows = (_dedupe(_read_all(out, "quality"), ("config", "target_index", "seed")),
                            _dedupe(_read_all(out, "latency"), ("config", "target_index", "seed")),
@@ -488,17 +515,29 @@ def phase_report(sc: dict, out: Path, skill: str, configs: list[str]) -> dict[st
     lines = [f"# 033.2 latency study ({skill}, run `{_rel(out)}`)", ""]
     if ref in q and ref in lat:
         sel = select_fastest({c: q[c] for c in cs}, lat, ref, tol)
+        # the spec hypothesis is checked on the sampling stage by select_fastest; record the whole-request verdict too
+        sel["hypothesis_pass_total"] = bool(np.isfinite(sel["speedup_total"])
+                                            and sel["speedup_total"] >= tol["hypothesis_speedup"])
         summary["selection_vs_reference"] = sel
         if cur in q and cur in lat:
             summary["selection_vs_current"] = select_fastest({c: q[c] for c in cs}, lat, cur, tol)
         lines += [f"Rule (fastest sampling stage within tolerance of `{ref}`, go if >= {tol['min_speedup']}x): "
                   f"**{'GO' if sel['go'] else 'NO-GO'}** -> `{sel['choice']}` ({sel['reason']}); end-to-end speedup "
-                  f"{sel['speedup_total']}x. Hypothesis (>= {tol['hypothesis_speedup']}x within +2 cm / +10 pp): "
-                  f"**{'PASS' if sel['hypothesis_pass'] else 'FAIL'}** {sel['hypothesis_configs']}.", ""]
+                  f"{sel['speedup_total']}x. Hypothesis (>= {tol['hypothesis_speedup']}x within +2 cm / +10 pp), "
+                  f"sampling stage: **{'PASS' if sel['hypothesis_pass'] else 'FAIL'}** {sel['hypothesis_configs']}; "
+                  f"whole request (`{sel['choice']}`, {sel['speedup_total']}x): "
+                  f"**{'PASS' if sel['hypothesis_pass_total'] else 'FAIL'}**.", ""]
         if "selection_vs_current" in summary:
             s2 = summary["selection_vs_current"]
             lines += [f"Same rule against the current default `{cur}`: fastest within tolerance `{s2['fastest_eligible']}`"
                       f" ({s2['speedup']}x sampling, {s2['speedup_total']}x end-to-end).", ""]
+        if cur in lat and sel["choice"] in lat and sel["choice"] != cur:
+            sv = paired_savings(lrows, cur, sel["choice"])
+            summary["latency_savings_vs_current"] = {"config": sel["choice"], "base": cur, **sv}
+            lines += [f"Time saved per live request by `{sel['choice']}` against `{cur}` (paired by target, s): "
+                      f"sampling {sv['sample_s']['per_pair']} (median {sv['sample_s']['median']:.1f}), whole request "
+                      f"{sv['total_s']['per_pair']} (median {sv['total_s']['median']:.1f}, "
+                      f"{100 * sv['total_s']['median_rel']:.0f} %); {sv['total_s']['n']} pairs.", ""]
     lines += ["## Quality (robot space, after retarget + refine + import; IK = 130 arm IK)", "",
               "| config | guide steps | n | ok | pre-IK err sel med / p90 (cm) | best-of-K med (cm) | all-cand med (cm) | "
               "infeasible share | IK corr sel med (cm) | post-IK max (mm) | peak accel med (rad/s2) | peak speed med | "

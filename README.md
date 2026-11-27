@@ -14,12 +14,12 @@ instruction ──► agent (replay) ──► perception (gt | oracle | learned
 ```
 
 **Status:** every module is *built, awaiting the user's approval*. Nothing counts as accepted until the user
-says so. Progress: `internal/Plans/Simulation_Progress_Checklist.md`. Architecture decisions (ADR-01..14):
-`internal/Plans/Simulation_Architecture_Decisions.md`.
+says so. Documentation starts at [docs/index.md](docs/index.md); measured results are in
+[docs/results.md](docs/results.md); architecture, design choices and work in progress are in
+[docs/architecture.md](docs/architecture.md).
 
-> `internal/`, `assets/`, `submodules/`, `.envs/`, `runs/` and `logs/` are not in git (see `.gitignore`), so the
-> private GitHub copy holds only code, configs, tests and this README. Links into `internal/` work only in the
-> working copy on the host.
+> `assets/`, `submodules/`, `.envs/`, `runs/` and `logs/` are not in git (see `.gitignore`); a clone builds or
+> fetches them as described in [docs/getting_started.md](docs/getting_started.md).
 
 ## Layout
 
@@ -32,9 +32,7 @@ says so. Progress: `internal/Plans/Simulation_Progress_Checklist.md`. Architectu
 | `scripts/setup/` | `check_setup.sh` (read-only setup check), `check_doc_paths.py` (guide path check) |
 | `tests/{unit,contract,gpu,sim}/` | pytest; markers `sim`, `gpu`, `llm` (never selected), `slow` |
 | `schemas/json/` | exported JSON schemas of the API models |
-| `internal/results/` | measured results, re-run commands and demo clips per milestone |
-| `internal/Docs/` | handoff state, memory/contract file per module (`internal/Docs/memory/`), reproduction guide, license audit |
-| `internal/Plans/` | roadmap, ADRs, backlog (`Simulation_GitHub_Backlog.md`, assembled from `internal/Plans/_work/`) |
+| `docs/` | documentation: getting started, APIs, architecture, one page per module, measured results, reproduction guide |
 | `submodules/` | upstream clones at pinned commits (`scripts/remote/clifford/submodules.pins`); never modified |
 | `assets/` | OmniControl checkpoint, GloVe vectors, arm-workspace maps (not in git) |
 
@@ -78,12 +76,12 @@ scripts/remote/clifford/run_job.sh G logs/orch_cli_nl.log scripts/orchestrator/a
 
 The first six commands were run from a clean shell (`env -i`) for this README. Their logs are
 `logs/readme_quickstart*.log` and `logs/check_setup.log`. The last two are GPU jobs and were not re-run for
-the README. The Isaac smoke run printed `SMOKE_OK` on the GPU host (`internal/Docs/clifford_handoff/CLIFFORD_REPORT.md`,
-T4/T5), and the API-3 command is the re-run line of `internal/results/phase3_M3D_completed.md`. `run_job.sh`
+the README. The Isaac smoke run printed `SMOKE_OK` on the GPU host, and the API-3 command is the re-run line of
+the M3D milestone run. `run_job.sh`
 refuses a busy GPU and ends its log with `[run_job] EXIT_CODE=<n>`.
 
 **Building a fresh host** (envs, upstream clones, checkpoints, perception models, known fixes) is covered in
-[internal/Docs/REPRODUCE.md](internal/Docs/REPRODUCE.md). In short:
+[docs/reproduce.md](docs/reproduce.md). In short:
 `UV_PYTHON_PREFERENCE=only-managed scripts/remote/clifford/02_setup_envs.sh all`, then `scripts/setup/check_setup.sh`.
 
 ## Components: how to run each one
@@ -226,7 +224,7 @@ scripts/remote/clifford/run_job.sh G logs/orch_cli_nl.log scripts/orchestrator/a
 .envs/sonic/bin/python -m agentic_humanoids.eval.sweep run E3 --profile tiny --backend stub --launcher inline --exp-dir runs/E3_stub --quiet
 .envs/sonic/bin/python -m agentic_humanoids.eval.analysis runs/E3_stub                # -> runs/E3_stub/_analysis/ (verdict.json, report.md)
 .envs/sonic/bin/python -m agentic_humanoids.eval.aggregate runs/E3_stub               # -> summary.{csv,md}, paired.csv, failures.csv
-scripts/eval/make_figures.sh runs/E3_stub                                             # -> _figures/*.png|pdf, results_table.{md,tex}
+scripts/eval/make_figures.sh runs/E3_stub                                             # -> _figures/*_dr{on,off}.png|pdf, results_table_dr{on,off}.{md,tex}
 scripts/eval/run_sweep.sh E1 smoke --gpus G       # real sweep in the background, one GPU per worker; progress runs/E1_smoke/status.json
 scripts/eval/run_regression.sh --quick            # -> "regression: pass (...)"
 .envs/sonic/bin/python -m pytest -q tests/unit/test_eval_*.py tests/contract/test_eval_regression.py --doctest-modules src/agentic_humanoids/eval   # ~2 min
@@ -251,39 +249,39 @@ scripts/remote/clifford/run_job.sh G logs/rerender_v1.log scripts/demo/rerender_
 .envs/sonic/bin/python -m pytest -q tests/unit/test_demo_build.py
 ```
 
-## Results so far (measured; details and re-run commands in each file)
+## Results so far (measured)
 
-| Milestone | Headline | Source |
+| Milestone | Headline | Details / re-run |
 |---|---|---|
-| M0 foundation | 227 tests (unit + docstring examples) pass in `trajgen` and `sonic` | `internal/results/phase0_M0_foundation_completed.md` |
-| M1 render | SONIC-tracked wrist misses the button by 0.70 m from root drift, while the reference wrist comes within 0.062 m | `internal/results/phase0_M1_completed.md` |
-| M2A generation | 81/81 reachable requests succeeded; post-IK contact error max 0.04 mm (stand) | `internal/results/phase1_M2A_completed.md` |
-| M2B adapter | bulk import 98/98 Button, 68/68 Pick, 68/68 Kick, 1/1 Sit | `internal/results/phase1_M2B_completed.md` |
-| M2C API-1 | HTTP job service + client, 2-3 min per warm job | `internal/results/phase1_M2C_completed.md` |
-| M2D tracking | 14/14 DreamControl clips survive, mean mpjpe_l 21.2 mm; chained kick then press, pressed | `internal/results/phase2_M2D_completed.md` |
-| M2E open loop | 1/6 presses; every miss is root drift | `internal/results/phase2_M2E_first_sim.md` |
-| M2E API-2 | walk-up 0/18 open loop vs 15/18 C3, 16/18 C3+S2; stand C3 5/15 vs C3+S2 15/15 | `internal/results/phase2_M2E_completed.md` |
-| M3A scenes | 257 unit/doctests passed (39 skipped), 12 sim tests passed | `internal/results/phase3_M3A_completed.md` |
-| M3B perception | Isaac RTX torso camera + MuJoCo twin, four pluggable backends | `internal/results/phase3_M3B_completed.md`, `internal/results/phase3_M3B_tabletop.md` |
-| M3C agent | 101 golden cases, 0 pipeline_expect mismatches (replay, no live LLM) | `internal/results/phase3_M3C_completed.md` |
-| M3D API-3 | "Press the elevator button": 9/10 succeeded with C3+S2 (n = 10, DR off, gt perception: a pipeline check) | `internal/results/phase3_M3D_completed.md` |
-| M4 infra | metrics reproduce mpjpe_l 21.597 mm (ref 21.6); regression suite catches the no-height-fix mutation (14/14 falls) | `internal/results/phase4_M4_metrics.md`, `internal/results/phase4_M4_dryrun.md` |
+| M0 foundation | 227 tests (unit + docstring examples) pass in `trajgen` and `sonic` | [reproduce §7](docs/reproduce.md#7-re-runs-per-stage) |
+| M1 render | SONIC-tracked wrist misses the button by 0.70 m from root drift, while the reference wrist comes within 0.062 m | `scripts/render/run_phase0_M1.sh` -> `runs/render/phase0_M1_numbers.json` |
+| M2A generation | 81/81 reachable requests succeeded; post-IK contact error max 0.04 mm (stand) | [results: generation](docs/results.md#generation-api-1) |
+| M2B adapter | bulk import 98/98 Button, 68/68 Pick, 68/68 Kick, 1/1 Sit | [results: adapter](docs/results.md#adapter) |
+| M2C API-1 | HTTP job service + client, 2-3 min per warm job | [results: generation](docs/results.md#generation-api-1) |
+| M2D tracking | 14/14 DreamControl clips survive, mean mpjpe_l 21.2 mm; chained kick then press, pressed | [results: tracking](docs/results.md#tracking-sonic-runtime) |
+| M2E open loop | 1/6 presses; every miss is root drift | [results: button press](docs/results.md#button-press-open-loop-vs-closed-loop-api-2) |
+| M2E API-2 | walk-up 0/18 open loop vs 15/18 C3, 16/18 C3+S2; stand C3 5/15 vs C3+S2 15/15 | [results: button press](docs/results.md#button-press-open-loop-vs-closed-loop-api-2) |
+| M3A scenes | 257 unit/doctests passed (39 skipped), 12 sim tests passed | [reproduce §7](docs/reproduce.md#7-re-runs-per-stage) |
+| M3B perception | Isaac RTX torso camera + MuJoCo twin, four pluggable backends | [results: perception](docs/results.md#perception) |
+| M3C agent | 101 golden cases, 0 pipeline_expect mismatches (replay, no live LLM) | [results: API-3](docs/results.md#natural-language-button-press-api-3) |
+| M3D API-3 | "Press the elevator button": 9/10 succeeded with C3+S2 (n = 10, DR off, gt perception: a pipeline check) | [results: API-3](docs/results.md#natural-language-button-press-api-3) |
+| M4 infra | metrics reproduce mpjpe_l 21.597 mm (ref 21.6); regression suite catches the no-height-fix mutation (14/14 falls) | `scripts/eval/m4_metrics.py` -> `runs/eval/m4/results.json`; [results: tracking](docs/results.md#tracking-sonic-runtime) |
 
-The pre-registered protocol (E1-E4, E6, R153) is in `internal/results/phase4_M4_protocol.md`. Benchmark
-results go to `internal/results/` once the sweeps finish.
+The pre-registered protocol (E1-E4, E6, R153) is configured in `configs/experiments/` (`protocol_v1.yaml` and one
+file per experiment). The benchmark runs (E1-E4 and the pelvis-source ablation) are summarized in the
+[eval module README](src/agentic_humanoids/eval/README.md#m4-headline-runs-e1-e4-abl).
 
 ## Working rules (binding for every contributor and agent)
 
 - **Simulation only, headless.** Videos go to files. Long output goes to `logs/` and is read with `tail`/`grep`.
 - **One idle GPU per process,** through `scripts/remote/clifford/run_job.sh`. Never touch other users' or other projects' processes.
 - **Per module:** code in `src/agentic_humanoids/<module>/`, a `README.md` (purpose, how it works, interface,
-  example I/O, env, tests), and a memory/contract file `internal/Docs/memory/<module>.md` that agents use to
-  talk to each other. Every public function/class has a docstring with a runnable sample input and output.
+  example I/O, env, tests). Every public function/class has a docstring with a runnable sample input and output.
   Tests must pass. Configurable numbers live in `configs/`.
 - **Approval:** each module is presented to the user (per-file explanation, decisions, re-run snippet) and is
   marked accepted only after explicit approval.
-- **After every milestone:** a short re-run snippet that reproduces the result, plus the numbers, in
-  `internal/results/`. Demo clips are named `{phase}_{milestone}_completed.mp4` (MuJoCo EGL, small) with a
+- **After every milestone:** a short re-run snippet that reproduces the result, plus the numbers
+  (summarized in [docs/results.md](docs/results.md)). Demo clips are named `{phase}_{milestone}_completed.mp4` (MuJoCo EGL, small) with a
   sibling `.md`.
 - **Phases:** Phase 1 = guided motion synthesis (M2A-M2C), Phase 2 = foundation-controller execution (M2D-M2E),
   Phase 3 = agentic orchestration (M3A-M3D). Foundations are `phase0_M0/M1` and evaluation is `phase4_M4`..

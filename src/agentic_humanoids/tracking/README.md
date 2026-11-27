@@ -102,8 +102,7 @@ but the SMPL tokens overwrite them (`assemble_all_tokens`), so the policy acts o
 `scripts/tracking/build_study_inputs.py` (trajgen, GPU) builds paired inputs per sample (pipeline reference R27, native
 free-waist R29, SMPL track); `scripts/tracking/run_retarget_studies.{py,sh}` (sonic, GPU) tracks them
 (`reset(seed=1000, reference=...)`, eval metrics 088/089/090); `tracking.studies.summarize` aggregates (Wilson CIs for
-falls, bootstrap CIs of medians and of paired differences). Config: `configs/tracking_studies.yaml`. Results:
-`internal/results/phase4_M4_E6_R153.md`.
+falls, bootstrap CIs of medians and of paired differences). Config: `configs/tracking_studies.yaml`.
 
 ### Switches (`configs/tracking.yaml`)
 `domain_randomization`, `observation_corruption`, `push_events` and `sonic_terminations` are each on/off.
@@ -128,8 +127,7 @@ The entry written by `reference.to_motionlib_entry` is loaded by SONIC's `Motion
 | motion length (`motion_num_steps`) | `Reference.num_frames` = lead-in + motion + end hold | `n_motion` (real motion end) is kept by the tracker for `ref_done` |
 
 Our side: `Reference` (`q (N,29)` MuJoCo order, `root_pos (N,3)`, `root_quat (N,4)` wxyz, 50 Hz, `n_lead_in`,
-`n_motion`). The action-parity stage checks that this conversion feeds the policy the same as SONIC's own PKL entry
-(results in the memory file).
+`n_motion`). The action-parity stage checks that this conversion feeds the policy the same as SONIC's own PKL entry.
 
 ### Telemetry (`telemetry/1`, read directly by `eval.telemetry.load_telemetry`)
 Per step: `time_s, ref_time_s, segment_id, ref_idx, robot_q, robot_qd, ref_q (29), robot_root_pos/quat,
@@ -155,7 +153,7 @@ import. Pass `ground_fix_m=0.035` only for **raw** DreamControl arrays (ankle-or
 ## Example I/O (measured on this host, RTX 3090, DR off)
 * Native SONIC clips (`main` stage): kick mpjpe_l 25.5 mm (guide 25.2), squat 36.3 (36.3), walking 20.0.
 * G2D: stand -> Kick 11 -> Button_Press 12 in the button scene, one episode, no reset: kick mpjpe_l 20.6 mm, press
-  18.6 mm, button bottomed (10 mm travel). Numbers: `internal/results/phase2_M2D_completed.md`.
+  18.6 mm, button bottomed (10 mm travel). Numbers: `docs/results.md` (Tracking).
 * `reset(seed=0, spawn_xy_yaw=(0.3, -0.2, 0.5), settle_s=1.0)`: pelvis z 0.760 m, tilt <= 1.1 deg, feet move 0.6 mm.
 * `execute(motion, time_scale=1/1.5)` on a 215-frame 20 Hz clip: 802 steps = 16.04 s of playback (clock: 802).
 * `sonic_terminations: false` + a raw-height motion: `{'guard': 'fall', 'code': 'ROBOT_FELL', 'time_s': 1.4}`.

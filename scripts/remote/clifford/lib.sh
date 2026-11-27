@@ -20,6 +20,9 @@
 # Repo root: two levels above scripts/remote/clifford, overridable via AH_ROOT.
 AH_ROOT="${AH_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)}"
 export AH_ROOT
+# ah_job_tmpdir (the job TMPDIR, short enough for multiprocessing's AF_UNIX sockets).
+# shellcheck source=scripts/env/tmpdir.sh
+source "$(dirname "${BASH_SOURCE[0]}")/../../env/tmpdir.sh"
 
 # A GPU counts as idle only below these limits.
 readonly AH_IDLE_MAX_MIB=100
@@ -172,8 +175,9 @@ ah_export_job_env() {
   # run_sonic_eval.sh / run_trajgen_task.sh / smoke tests read these and would
   # otherwise override CUDA_VISIBLE_DEVICES with their another host defaults (8/9).
   export AH_GPU="${gpu}" SONIC_GPU="${gpu}" TRAJGEN_GPU="${gpu}" DC_GPU="${gpu}"
-  mkdir -p "${AH_ROOT}/.tmp"
-  export TMPDIR="${AH_ROOT}/.tmp"
+  # <repo>/.tmp with symlinks resolved (a code snapshot's .tmp links back to it); see scripts/env/tmpdir.sh.
+  TMPDIR="$(ah_job_tmpdir "${AH_ROOT}")" || return 1
+  export TMPDIR
   touch /tmp/isaaclab_app_launcher.lock 2>/dev/null || true
   chmod 666 /tmp/isaaclab_app_launcher.lock 2>/dev/null || true
 }
@@ -224,9 +228,18 @@ ah_proc_stat_field() {
 # must hold (the same unix user also runs other projects, so uid proves
 # nothing):
 #   1. its working directory (${AH_PROC}/<pid>/cwd) resolves to the repo root
-#      or a directory below it (a sibling such as <root>2 does not count);
+#      or a directory below it (a sibling such as <root>2 does not count), or
+#      to the resolved target of a symlink that sits directly in the root, or
+#      a directory below that target. A code snapshot links runs/, submodules/,
+#      .envs/, ... back to the repository (scripts/eval/snapshot_code.sh), and
+#      its SONIC jobs boot with the cwd there (SONIC_DIR under submodules/,
+#      Hydra's run dir under runs/). A link whose target is / or contains the
+#      root is ignored, so no link widens this test to a parent of the root;
 #   2. its environment has AH_ROOT resolving to the same repo root (run_job.sh
-#      exports AH_ROOT into every job, so all its jobs carry it).
+#      exports AH_ROOT into every job, so all its jobs carry it). This is what
+#      keeps checkouts apart: a snapshot's jobs and the repository's jobs can
+#      both work under the repository's runs/, but only one of them carries
+#      this root, so each stays foreign to the other.
 # A process that cannot be inspected (other user, other pid namespace, gone)
 # is NOT ours.
 # Arguments:
@@ -239,9 +252,12 @@ ah_proc_stat_field() {
 #   ah_pid_is_ours 1234        # -> returns 0
 #   ah_pid_is_ours 999         # other_job job: returns 1,
 #                              # AH_PID_REASON="cwd '/x/other_job' is outside R"
+#   AH_ROOT=R/.snapshots/m4_<hash> ah_pid_is_ours 1300
+#                              # that snapshot's SONIC job booting in R/runs/...
+#                              # (reached through its runs link): returns 0
 #######################################
 ah_pid_is_ours() {
-  local pid="$1" root cwd env_root
+  local pid="$1" root cwd env_root link target in_tree=""
   AH_PID_REASON=""
   if ! [[ "${pid}" =~ ^[0-9]+$ ]]; then
     AH_PID_REASON="pid '${pid}' is not a number"
@@ -258,12 +274,27 @@ ah_pid_is_ours() {
   fi
   cwd="$(readlink -f -- "${AH_PROC}/${pid}/cwd" 2>/dev/null || true)"
   case "${cwd}" in
-    "${root}" | "${root}"/*) ;;
-    *)
-      AH_PID_REASON="cwd '${cwd:-unreadable}' is outside ${root}"
-      return 1
-      ;;
+    "${root}" | "${root}"/*) in_tree="${root}" ;;
   esac
+  if [[ -z "${in_tree}" && -n "${cwd}" ]]; then
+    # Directories the root's own top-level links point to (a snapshot's data dirs); see rule 1 above.
+    for link in "${root}"/* "${root}"/.[!.]* "${root}"/..?*; do
+      [[ -L "${link}" && -d "${link}" ]] || continue
+      target="$(readlink -e -- "${link}" 2>/dev/null || true)"
+      [[ -n "${target}" && "${target}" != "/" ]] || continue
+      case "${root}/" in "${target}"/*) continue ;; esac # the target is the root or a parent of it
+      case "${cwd}" in
+        "${target}" | "${target}"/*)
+          in_tree="${target}"
+          break
+          ;;
+      esac
+    done
+  fi
+  if [[ -z "${in_tree}" ]]; then
+    AH_PID_REASON="cwd '${cwd:-unreadable}' is outside ${root}"
+    return 1
+  fi
   env_root="$( (tr '\0' '\n' <"${AH_PROC}/${pid}/environ" | grep -m 1 '^AH_ROOT=') 2>/dev/null || true)"
   env_root="${env_root#AH_ROOT=}"
   if [[ -z "${env_root}" ]]; then

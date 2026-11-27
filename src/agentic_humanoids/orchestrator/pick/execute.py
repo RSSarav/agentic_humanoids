@@ -54,7 +54,7 @@ from agentic_humanoids.orchestrator.pick import PICK_SKILLS
 from agentic_humanoids.orchestrator.pick.config import PickConfig, load_pick_config
 from agentic_humanoids.orchestrator.pick.grasp import clearance_report, plan_side_back
 from agentic_humanoids.orchestrator.pick.reference import build_pick_reference, place_reference
-from agentic_humanoids.orchestrator.pick.servo import PickServo
+from agentic_humanoids.orchestrator.pick.grasp_servo import make_pick_servo
 from agentic_humanoids.orchestrator.reporting import RunWriter
 from agentic_humanoids.schemas import ExecutionResult, ExecutionStatus, Provenance, SkillRequest, Timings
 
@@ -310,7 +310,13 @@ def _run_pick(req: SkillRequest, rt: PickRuntime, prof: str, closed: bool, extra
     # ---- approach (table) ------------------------------------------------------------------------------------------
     t1 = time.time()
     if prof == "table" and pc.approach.enabled and rt.walk_bank is not None and closed:
-        in_reach, seg_fail = _approach(rt, center, extra, writer)
+        if pc.approach.mode == "corrective":  # bounded corrective steps into the standing pick's band (.stance)
+            from agentic_humanoids.orchestrator.pick.stance import approach_corrective, face_yaw_of
+
+            fy = face_yaw_of([1.0, 0.0, 0.0]) if pc.approach.face_heading == "table" else None  # table front normal (scene convention)
+            in_reach, seg_fail = approach_corrective(rt, center, extra, writer, fy)
+        else:
+            in_reach, seg_fail = _approach(rt, center, extra, writer)
         if seg_fail is not None:
             t_exec += time.time() - t1
             return aborted(seg_fail)
@@ -410,8 +416,8 @@ def _run_pick(req: SkillRequest, rt: PickRuntime, prof: str, closed: bool, extra
     sim.set_grasp_side(plan.side)
     sim.start_pick_detector(oid, support)
     n0 = len(sim.recorder)
-    servo = PickServo(pc, ref, plan, n_lead=int(round(rt.ocfg.execution.lead_in_s * 50)),
-                      swap_lead=int(round(pc.servo.swap_lead_s * 50))) if closed and pc.servo.enabled else None  # fmt: skip
+    servo = make_pick_servo(pc, ref, plan, n_lead=int(round(rt.ocfg.execution.lead_in_s * 50)),
+                            swap_lead=int(round(pc.servo.swap_lead_s * 50))) if closed and pc.servo.enabled else None  # fmt: skip
     t1 = time.time()
     seg = sim.execute(ref, name="pick", align=True, on_step=servo, max_s=pc.execution.max_segment_s)
     if not seg.terminated and pc.execution.hold_after_s > 0:
@@ -420,6 +426,10 @@ def _run_pick(req: SkillRequest, rt: PickRuntime, prof: str, closed: bool, extra
     t_exec += time.time() - t1
     rt.last_reference = servo.full if servo is not None else ref
     extra["servo"] = None if servo is None else servo.log
+    extra["servo_mode"] = None if servo is None else pc.servo.mode
+    if servo is not None and hasattr(servo, "stats"):
+        extra["servo_stats"] = servo.stats()
+        metrics["servo_extra_dwell_s"] = extra["servo_stats"]["extra_dwell_s"]
     metrics["servo_updates"] = 0 if servo is None else sum(1 for e in servo.log if e.get("swapped"))
     if seg.terminated:
         metrics.update(_diagnostics(sim, n0, oid, plan, seg, rt.last_reference))
@@ -430,6 +440,7 @@ def _run_pick(req: SkillRequest, rt: PickRuntime, prof: str, closed: bool, extra
                 "hold_time_s": pr.get("hold_time_s"), "attached": bool(pr.get("attached", False)), "dropped": bool(pr.get("dropped", False)),
                 "duration_s": round(seg.steps * sim.step_s, 3)} | diag  # fmt: skip
     extra["pick_detector"] = pr
+    extra["grasp_moment"] = diag.get("grasp_moment")
     extra["grasp_events"] = [e for e in sim.events]
     mode = classify_failure(metrics, pc)
     extra["failure_mode"] = mode
@@ -485,6 +496,15 @@ def _diagnostics(sim: Any, n0: int, oid: str, plan: Any, seg: Any, ref: Any) -> 
         "obj_moved_before_attach_mm": round(1000 * float(np.linalg.norm(obj_p[max(0, stop - 1)][:2] - obj_p[0][:2])), 1),
         "obj_tilt_before_attach_deg": round(float(np.degrees(np.max(_tilt(obj_q[: max(1, stop)])))), 1),
     }
+    from agentic_humanoids.orchestrator.pick.metrics import grasp_point_errors
+
+    ge = grasp_point_errors(palm, win, att, j, plan.grasp_w)
+    gi = ge.pop("grasp_index")
+    out |= ge
+    if gi is not None:
+        out["grasp_step"] = int(steps[gi])
+        out["drift_mm_at_grasp"] = None if ref is None or ref.contact_frame is None else round(
+            1000 * float(np.linalg.norm(a["root_pos"][sl][gi][:2] - np.asarray(ref.root_pos[ref.contact_frame], dtype=float)[:2])), 1)
     if k_c is not None:
         rp, rq = a["root_pos"][sl][k_c], a["root_quat"][sl][k_c]
         out["palm_err_at_contact_mm"] = round(1000 * float(np.linalg.norm(palm[k_c] - plan.grasp_w)), 1)
@@ -597,9 +617,27 @@ def _run_place(req: SkillRequest, rt: PickRuntime, extra: dict, timings: dict, w
             tried.append({"object_target_w": np.round(cand, 3).tolist(), "error": (e.info.detail or {}).get("reason")})
             ref = None
     extra["place_tried"] = tried
+    release_mode = "ordered" if ref is not None else None
+    if ref is None and pc.place.fallback == "closest_reachable":  # no exact pose: nearest reachable point over the opening
+        from agentic_humanoids.orchestrator.pick.place_search import closest_reachable_release
+
+        ref, pinfo, pred, tried2 = closest_reachable_release(q_from, root_pos, root_quat, side, relp, approach, lo, hi, r, pc)
+        extra["place_search"] = tried2
+        if ref is not None:
+            ball_tgt, release_mode = np.asarray(pred, dtype=np.float64), f"closest_reachable ({pinfo.get('margin_tier')} bound)"
+            palm_tgt = body.apply(np.asarray(pinfo["target_pelvis"], dtype=np.float64))
     extra["object_target_w"] = ball_tgt.round(4).tolist()
+    extra["place_release_mode"] = release_mode
+    if ref is not None:  # where the held object hangs at the release for the planned pose (FK)
+        p_r, R_r = ArmChain(side, tuple(palm_offset(side))).tip_pos_rot(np.asarray(ref.q[-1], dtype=np.float64)[None])
+        pred_r = body.apply(p_r[0]) + (_rotm(body) @ R_r[0]) @ relp
+        metrics["release_from_centre_mm"] = round(1000 * float(np.linalg.norm(pred_r[:2] - 0.5 * (lo[:2] + hi[:2]))), 1)
+        metrics["release_height_above_rim_m"] = round(float(pred_r[2] - hi[2]), 3)
     if ref is None:
         timings["plan_s"] = time.time() - t1
+        near = [t for t in extra.get("place_search") or [] if t.get("predicted_w")]
+        if near:  # how far the reachable hanging positions stay from the opening centre
+            metrics["release_from_centre_mm"] = min(t["from_centre_mm"] for t in near)
         extra["failure_mode"] = "ik"
         return _result(req, ExecutionStatus.ERROR, metrics=metrics, extra=extra, timings=timings,
                        error=make_error("TARGET_UNREACHABLE", "no hand pose over the container opening", stage="plan",

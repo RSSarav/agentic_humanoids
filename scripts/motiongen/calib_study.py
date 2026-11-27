@@ -4,29 +4,38 @@
   # GPU (trajgen env, one warm process per shard; resumable: finished requests in <out>/<stage>/rows_<profile>.jsonl are skipped)
   scripts/remote/clifford/run_job.sh <gpu> logs/calib_sweep_a.log .envs/trajgen/bin/python scripts/motiongen/calib_study.py \
       --stages sweep --profiles press_button_stand press_button
-  # CPU (any env): fit every model, cross-validate by hint, compare with the current calibration, write the set
+  # CPU (any env): fit every model, cross-validate by hint, compare with the baseline calibration, write the set
   .envs/sonic/bin/python scripts/motiongen/calib_study.py --stages fit --write
-  # GPU: held-out A/B through generate_motion (current calibration vs the new set), then the report (CPU)
+  # GPU: held-out A/B through generate_motion (baseline calibration vs the new set), then the report (CPU)
   scripts/remote/clifford/run_job.sh <gpu> logs/calib_validate.log .envs/trajgen/bin/python scripts/motiongen/calib_study.py \
       --stages validate --profiles press_button_stand
   .envs/sonic/bin/python scripts/motiongen/calib_study.py --stages report --results internal/results/phase1_M2A_calibration.md
 
-Study definition (grids, seeds, K, validation targets, fit settings): ``configs/motiongen/hint_calibration.yaml`` section
-``study``; the fitted maps go to its ``maps`` section (``--write``), which is OFF by default (``motiongen.calibration``).
+Study definition (grids, seeds, K, validation targets, fit settings, baseline): ``configs/motiongen/hint_calibration.yaml``
+section ``study``; the fitted maps go to its ``maps`` section (``--write``). The set's ``press_button`` map is the walk-up
+default (``motiongen.yaml`` ``hint_frame.per_skill.press_button``; ``motiongen.calibration.default_keys``), so a
+``--write`` changes the live walk-up map at once: clear the ``press_button`` cache entries after re-fitting (the config
+hash covers ``motiongen.yaml``, not the set file's bytes). Every other key is opt-in (``motiongen.calibration``).
+
+"Current calibration" = ``study.baseline``: config overrides merged over ``motiongen.yaml`` / ``pick.yaml`` that restore
+the defaults the recorded run was made with (v1: the R2 walk-up offset and the stand's upstream guide schedule, before
+the code freeze changed both), so re-running a stage reproduces the run. It sets the sweep's hints, the fit's current
+map, the validate stage's ``current`` arm and the pinned sampling of every stage. An empty or missing baseline means
+today's defaults (a new study).
 
 Stages:
 
-* ``sweep``: for every 037-reachable grid TARGET and seed, one live API-1 request (``generate_motion``, current calibration,
-  IK on, sampling pinned to the effective defaults at start). The raw engine output is captured (thin proxy, library
-  unchanged), so each candidate row has: the hint (robot axes), the hand after retarget (``hand_retarget``, before refine),
-  after refine (``hand_refined``), on the imported 29-DoF motion (``contact_pre_ik``, what the 130 IK corrects), the
-  pipeline reject reasons, the API gates, the IK correction size and the post-IK error.
+* ``sweep``: for every 037-reachable grid TARGET and seed, one live API-1 request (``generate_motion``, baseline
+  calibration, IK on, sampling pinned to the baseline's effective defaults at start). The raw engine output is captured
+  (thin proxy, library unchanged), so each candidate row has: the hint (robot axes), the hand after retarget
+  (``hand_retarget``, before refine), after refine (``hand_refined``), on the imported 29-DoF motion (``contact_pre_ik``,
+  what the 130 IK corrects), the pipeline reject reasons, the API gates, the IK correction size and the post-IK error.
 * ``fit``: per profile, ``hand = f(hint)`` for every model of :mod:`agentic_humanoids.motiongen.calibration`, leave-one-hint-
   out errors (per sample, and of the per-hint mean), residual RMS / per-axis sd, seed spread, rejection rate, and the
-  current calibration's error on the same samples; model choice = lowest CV error among usable inverses (simplest within
+  baseline calibration's error on the same samples; model choice = lowest CV error among usable inverses (simplest within
   ``tie_m``). ``--write`` stores the chosen maps in the calibration set. Optional ``--external`` result dirs (e.g. the 049
   benchmark) are predicted out of sample.
-* ``validate``: held-out targets x {current, new} with the same seed and K, live, IK on.
+* ``validate``: held-out targets x {current (= baseline), new} with the same seed and K, live, IK on.
 * ``report``: ``<out>/report.md`` + scatter plots; ``--results <md>`` also writes the results document.
 
 ``main(argv, models=...)`` accepts injected warm models (tests pass CPU fakes).
@@ -109,20 +118,66 @@ def _req(rid: str, g: dict, target: list[float], seed: int, k: int, out_dir: Pat
             "target": {"position": [float(v) for v in target], "frame": "robot_base", "frame_pose_world": {"pos": [0, 0, 0]}}}
 
 
-def _pinned_sampling(key: str, g: dict) -> dict:
-    """Effective sampling options of the request path at start (pinned, so a concurrent default change cannot
-    switch settings in the middle of the sweep)."""
+def baseline_cfg(study: dict | None) -> tuple[dict | None, dict | None]:
+    """``(motiongen overrides, pick overrides)`` of the study's baseline (``study.baseline.{motiongen, pick}``: the
+    "current calibration" of the recorded run, merged over today's configs); ``None`` = today's default.
+
+    Example:
+        >>> mg, pk = baseline_cfg({"baseline": {"motiongen": {"hint_frame": {"per_skill": {"press_button": {
+        ...     "profile": "identity", "offset_xyz": [-0.08, -0.013, 0.172]}}}}}})
+        >>> mg["hint_frame"]["per_skill"]["press_button"]["offset_xyz"], pk
+        ([-0.08, -0.013, 0.172], None)
+        >>> baseline_cfg({"baseline": {}}), baseline_cfg(None)
+        ((None, None), (None, None))
+    """
+    import copy
+
+    b = (study or {}).get("baseline") or {}
+    return copy.deepcopy(b.get("motiongen")) or None, copy.deepcopy(b.get("pick")) or None
+
+
+def _baseline_api_cfg(study: dict | None) -> dict | None:
+    """``cfg`` for the baseline arm's ``generate_motion`` calls: the motiongen overrides plus a ``study_baseline``
+    block (read by nothing; it puts the pick overrides into the hash too), so those rows carry their own config_hash."""
+    mg, pk = baseline_cfg(study)
+    if mg is None and pk is None:
+        return None
+    return {**(mg or {}), "study_baseline": {"motiongen": mg or {}, "pick": pk or {}}}
+
+
+def _baseline_models(models: Any, study: dict | None) -> Any:
+    """``LoadedModels`` whose engines use the study's baseline (warm sampler / retargeter shared with ``models``); without
+    a baseline, ``models``' own engines."""
+    from agentic_humanoids.motiongen.api import LoadedModels
+    from agentic_humanoids.motiongen.calibration import _shared_button_engine
+    from agentic_humanoids.motiongen.pick.config import load_pick_config
+    from agentic_humanoids.motiongen.pick.pipeline import PickEngine
+
+    mg, pk = baseline_cfg(study)
+    if mg is None and pk is None:
+        eng, peng = models.engine, getattr(models, "pick_engine", None) or PickEngine(base=models.engine)
+    else:
+        eng = _shared_button_engine(models.engine, mg) if mg else models.engine
+        peng = PickEngine(base=eng, pcfg=load_pick_config(pk))
+    return LoadedModels(engine=eng, load_s=getattr(models, "load_s", 0.0), pick_engine=peng,
+                        determinism=getattr(models, "determinism", {}))
+
+
+def _pinned_sampling(key: str, g: dict, study: dict | None = None) -> dict:
+    """Effective sampling options of the request path at start, under the study's baseline (pinned, so a concurrent
+    default change cannot switch settings in the middle of the sweep, and a re-run uses the recorded settings)."""
     from agentic_humanoids.motiongen.api import _sampling_params
     from agentic_humanoids.motiongen.config import load_config
     from agentic_humanoids.schemas.api import MotionRequest
 
-    cfg = load_config()
+    mg, pk = baseline_cfg(study)
+    cfg = load_config(mg)
     req = MotionRequest(skill_id=g["skill"], target={"position": [0.3, -0.15, 1.0]})
     if key.startswith("pick:"):
         from agentic_humanoids.motiongen.pick.api import pick_sampling_params
         from agentic_humanoids.motiongen.pick.config import load_pick_config
 
-        return pick_sampling_params(req, cfg, key.split(":", 1)[1], load_pick_config())
+        return pick_sampling_params(req, cfg, key.split(":", 1)[1], load_pick_config(pk))
     return _sampling_params(req, cfg, g["skill"])
 
 
@@ -159,19 +214,21 @@ def _row(key: str, g: dict, target: list[float], seed: int, res: Any, raw: dict 
 
 # ------------------------------------------------------------------------------------------------------------- sweep
 def stage_sweep(a: argparse.Namespace, study: dict, out: Path, models: Any) -> None:
+    """Main grid through API-1 with the BASELINE calibration (``study.baseline``): the hints of a re-run are the
+    recorded run's hints, whatever today's default maps are."""
     from agentic_humanoids.motiongen.api import LoadedModels, generate_motion
-    from agentic_humanoids.motiongen.pick.pipeline import PickEngine
 
     done = {(r["key"], tuple(r["target"]), r["seed"]) for r in stage_rows(out, "sweep")}
-    cap = _Capture(models.engine)
-    pcap = _Capture(getattr(models, "pick_engine", None) or PickEngine(base=models.engine))
-    lm = LoadedModels(engine=cap, load_s=getattr(models, "load_s", 0.0), pick_engine=pcap,
-                      determinism=getattr(models, "determinism", {}))
+    bm = _baseline_models(models, study)
+    api_cfg = _baseline_api_cfg(study)
+    cap = _Capture(bm.engine)
+    pcap = _Capture(bm.pick_engine)
+    lm = LoadedModels(engine=cap, load_s=bm.load_s, pick_engine=pcap, determinism=bm.determinism)
     k = int(a.k or study["k"])
     seeds = a.seeds if a.seeds is not None else study["seeds"]
     for key in a.profiles:
         g = study["grids"][key]
-        sampling = _pinned_sampling(key, g)
+        sampling = _pinned_sampling(key, g, study)
         log(f"sweep {key}: {len(grid_targets(g))} cells x seeds {seeds}, K={k}, sampling {sampling}")
         for target in grid_targets(g)[: a.max_cells]:
             for seed in seeds:
@@ -179,7 +236,8 @@ def stage_sweep(a: argparse.Namespace, study: dict, out: Path, models: Any) -> N
                     continue
                 rid = f"{key.replace(':', '_')}_x{target[0]:.2f}_y{target[1]:+.2f}_z{target[2]:.2f}_s{seed}"
                 t0 = time.time()
-                res = generate_motion(_req(rid, g, target, seed, k, out / "sweep" / "requests", sampling), models=lm)
+                res = generate_motion(_req(rid, g, target, seed, k, out / "sweep" / "requests", sampling), models=lm,
+                                      cfg=api_cfg)
                 raw = (pcap if key.startswith("pick:") else cap).last
                 row = _row(key, g, target, int(seed), res, raw)
                 append(_rows_path(out, "sweep", key, a.tag), row)
@@ -189,17 +247,21 @@ def stage_sweep(a: argparse.Namespace, study: dict, out: Path, models: Any) -> N
 
 
 # -------------------------------------------------------------------------------------------------------------- wide
-def _identity_engines(models: Any, key: str):
-    """(engine, kind) whose hint map for ``key`` is the identity (hint = requested point), sharing the warm models."""
+def _identity_engines(models: Any, key: str, study: dict | None = None):
+    """(engine, kind) whose hint map for ``key`` is the identity (hint = requested point), on top of the study's
+    baseline, sharing the warm models."""
     from agentic_humanoids.motiongen.calibration import _shared_button_engine
+    from agentic_humanoids.motiongen.config import _merge, load_config
     from agentic_humanoids.motiongen.pick.config import load_pick_config
     from agentic_humanoids.motiongen.pick.pipeline import PickEngine
 
+    mg, pk = baseline_cfg(study)
     ident = {"profile": "identity", "scale_xy": 1.0, "scale_z": 1.0, "offset_xyz": [0.0, 0.0, 0.0]}
     if key.startswith("pick:"):
         prof = key.split(":", 1)[1]
-        return PickEngine(base=models.engine, pcfg=load_pick_config({"hint_frame": {prof: ident}})), "pick"
-    return _shared_button_engine(models.engine, {"hint_frame": {"per_skill": {key: ident}}}), "button"
+        return PickEngine(base=models.engine, cfg=load_config(mg) if mg else None,
+                          pcfg=load_pick_config(_merge(pk or {}, {"hint_frame": {prof: ident}}))), "pick"
+    return _shared_button_engine(models.engine, _merge(mg or {}, {"hint_frame": {"per_skill": {key: ident}}})), "button"
 
 
 def stage_wide(a: argparse.Namespace, study: dict, out: Path, models: Any) -> None:
@@ -217,8 +279,8 @@ def stage_wide(a: argparse.Namespace, study: dict, out: Path, models: Any) -> No
         if not w:
             continue
         g = study["grids"][key]
-        sampling = _pinned_sampling(key, g)
-        eng, kind = _identity_engines(models, key)
+        sampling = _pinned_sampling(key, g, study)
+        eng, kind = _identity_engines(models, key, study)
         seeds = a.seeds if a.seeds is not None else w.get("seeds", [0])
         log(f"wide {key}: {len(grid_targets(w))} hints x seeds {seeds}, K={k}")
         for hint in grid_targets(w)[: a.max_cells]:
@@ -258,18 +320,27 @@ def stage_wide(a: argparse.Namespace, study: dict, out: Path, models: Any) -> No
 
 
 # ----------------------------------------------------------------------------------------------------------- fit
-def _current_map(key: str):
-    """The calibration currently in effect for ``key`` as a CalibMap (hint = M target + c  <=>  hand = M^-1 hint - M^-1 c)."""
+def _current_map(key: str, study: dict | None = None):
+    """The baseline calibration of ``key`` (``study.baseline`` over today's configs; today's default without one) as a
+    CalibMap (hint = M target + c  <=>  hand = M^-1 hint - M^-1 c).
+
+    Example:
+        >>> st = {"baseline": {"motiongen": {"hint_frame": {"per_skill": {"press_button": {
+        ...     "profile": "identity", "offset_xyz": [-0.08, -0.013, 0.172]}}}}}}
+        >>> m = _current_map("press_button", st); m.model, m.b.round(3).tolist()
+        ('current:identity', [0.08, 0.013, -0.172])
+    """
     from agentic_humanoids.motiongen.calibration import CalibMap
     from agentic_humanoids.motiongen.config import load_config
     from agentic_humanoids.motiongen.hint_frame import _map
 
+    mg, pk = baseline_cfg(study)
     if key.startswith("pick:"):
-        from agentic_humanoids.motiongen.pick.config import hint_cfg, pick_motiongen_cfg
+        from agentic_humanoids.motiongen.pick.config import hint_cfg, load_pick_config, pick_motiongen_cfg
 
-        M, c, prof = _map(hint_cfg(pick_motiongen_cfg(), key.split(":", 1)[1]), None)
+        M, c, prof = _map(hint_cfg(pick_motiongen_cfg(load_config(mg), load_pick_config(pk)), key.split(":", 1)[1]), None)
     else:
-        M, c, prof = _map(load_config(), key)
+        M, c, prof = _map(load_config(mg), key)
     Minv = np.linalg.inv(M)
     return CalibMap(f"current:{prof}", Minv, -Minv @ c)
 
@@ -363,9 +434,9 @@ def stage_fit(a: argparse.Namespace, study: dict, out: Path, set_path: str) -> d
         if len(set(grp)) < 4:
             log(f"fit {key}: only {len(set(grp))} hint points, skipped")
             continue
-        cur = _current_map(key)
-        # the current calibration predicts hand = requested target (hint = its inverse at the target), so its error on a
-        # main-grid sample is |hand - target| (does not depend on the config at fit time)
+        cur = _current_map(key, study)
+        # the baseline (current) calibration predicts hand = requested target (hint = its inverse at the target), so its
+        # error on a main-grid sample is |hand - target| (does not depend on the config at fit time)
         cur_err = np.linalg.norm(sm["T"] - sm["P"], axis=1)
         per = {}
         usable = {}
@@ -444,6 +515,10 @@ def stage_fit(a: argparse.Namespace, study: dict, out: Path, set_path: str) -> d
         _restore_study_text.prev_text = sp.read_text() if sp.exists() else None
         write_set(set_path, chosen, study, res)
         log(f"wrote {set_path}: {sorted(chosen)}")
+        live = sorted(set(chosen) & set(cal.default_keys(set_path)))
+        if live:
+            log(f"NOTE: {live} are default maps (motiongen.calibration.default_keys): live generation uses the re-fitted "
+                f"map(s) now; clear their cache entries (the config hash does not cover {set_path})")
     return res
 
 
@@ -468,20 +543,88 @@ def _median(v: list) -> float | None:
     return round(float(np.median(v)), 1) if v else None
 
 
+def status_lines(set_path: str, cfg: dict | None = None, pcfg: dict | None = None) -> list[str]:
+    """Header lines saying which maps of the set the DEFAULT configs read (derived from ``motiongen.yaml`` /
+    ``pick.yaml`` through ``calibration.default_keys``, so a re-fit never writes a stale status). ``cfg`` / ``pcfg``
+    replace the loaded configs (tests).
+
+    Example:
+        >>> status_lines("configs/motiongen/hint_calibration.yaml")[0]
+        'ACTIVE BY DEFAULT ONLY FOR press_button (named by motiongen.yaml hint_frame.per_skill.press_button); every other'
+        >>> status_lines("configs/motiongen/hint_calibration.yaml", cfg={"hint_frame": {}}, pcfg={"hint_frame": {}})[0][:21]
+        'NOT ACTIVE BY DEFAULT'
+    """
+    from agentic_humanoids.motiongen.calibration import default_keys
+
+    live = default_keys(set_path, cfg, pcfg)
+    switch = ["agentic_humanoids.motiongen.calibration.calibration_overrides() / with_calibration() (file profile + calibration_key);",
+              "pass generate_motion(..., cfg=calibration_cfg()) too, so provenance config_hash and cache keys differ from the default."]
+    if not live:
+        return ["NOT ACTIVE BY DEFAULT: generation keeps motiongen.yaml hint_frame.per_skill and pick.yaml hint_frame. Switch on with",
+                *switch]
+    keys = ", ".join(live)
+    where = "; ".join(w for k in live for w in live[k])
+    noun = "map" if len(live) == 1 else "maps"
+    return [f"ACTIVE BY DEFAULT ONLY FOR {keys} (named by {where}); every other",
+            "key is opt-in (motiongen.yaml hint_frame.per_skill / pick.yaml hint_frame keep their own maps). Switch those on with",
+            *switch,
+            f"A --write changes the live {keys} {noun} at once, and the config hash does not cover this file's bytes: clear the",
+            f"{keys} cache entries (motiongen.yaml cache.dir) after re-fitting."]
+
+
+def kept_maps(set_path: str, chosen: dict) -> dict:
+    """Maps of the existing set file that this fit does NOT replace (kept as they are by :func:`write_set`), so a fit over
+    a run dir with rows for only some keys never drops a map, e.g. the walk-up ``press_button`` map generation reads by
+    default. ``{}`` when the file does not exist yet.
+
+    Example:
+        >>> kept_maps("/nonexistent/set.yaml", {})
+        {}
+    """
+    from agentic_humanoids.motiongen import calibration as cal
+    from agentic_humanoids.motiongen.config import resolve_path
+
+    if not resolve_path(set_path).exists():
+        return {}
+    prev = cal.load_calibration_set(set_path).get("maps") or {}
+    return {k: dict(v) for k, v in prev.items() if k not in chosen}
+
+
 def write_set(set_path: str, chosen: dict, study: dict, res: dict) -> None:
+    """Write the calibration set: the ``chosen`` maps replace their keys; every other map of the existing file is kept
+    unchanged (:func:`kept_maps`, one ``<key>: <model>, n=..., kept from the previous file`` header line each); the header
+    states which maps the defaults read (:func:`status_lines`) and the ``study`` block is written back.
+
+    Example (a tmp file; ``res`` carries the per-key errors the header quotes)::
+
+        >>> import tempfile, numpy as np
+        >>> from agentic_humanoids.motiongen import calibration as cal
+        >>> f = tempfile.mkdtemp() + "/set.yaml"
+        >>> cal.write_calibration_set(f, {"press_button": cal.CalibMap("offset", np.eye(3), np.zeros(3))})
+        >>> m = cal.CalibMap("offset", np.eye(3), np.zeros(3), meta={"n": 1, "n_hints": 1, "loho_mean_m": 0.05})
+        >>> res = {"target_field": "contact_pre_ik", "profiles": {"pick:ground": {"new_err_main_loho": {"mean": 0.05},
+        ...                                                                        "current_err": {"mean": 0.07}}}}
+        >>> write_set(f, {"pick:ground": m}, {"k": 8}, res); sorted(cal.load_calibration_set(f)["maps"])
+        ['pick:ground', 'press_button']
+    """
     from agentic_humanoids.motiongen import calibration as cal
 
+    kept = kept_maps(set_path, chosen)
     lines = ["031.2 hint -> robot-hand calibration set (scripts/motiongen/calib_study.py --stages fit --write; fit code",
              "src/agentic_humanoids/motiongen/calibration.py; report internal/results/phase1_M2A_calibration.md).",
-             "NOT ACTIVE BY DEFAULT: generation keeps motiongen.yaml hint_frame.per_skill and pick.yaml hint_frame. Switch on with",
-             "agentic_humanoids.motiongen.calibration.calibration_overrides() / with_calibration() (file profile + calibration_key).",
-             f"Fit target: {res['target_field']} (robot_base, sole at z=0) at the hint of each candidate; leave-one-hint-out CV."]
+             *status_lines(set_path),
+             f"Fit target: {res['target_field']} (robot_base, sole at z=0) at the hint of each candidate; leave-one-hint-out CV.",
+             "A better cross-validated fit is NOT a better inverse: use only the maps the results document recommends after",
+             "its held-out A/B (baseline vs fitted map through API-1; study.baseline = the defaults the study ran with)."]
     for k, m in chosen.items():
         p = res["profiles"][k]
         lines.append(f"{k}: {m.model}, n={m.meta['n']} at {m.meta['n_hints']} hints, leave-one-hint-out mean "
                      f"{100 * m.meta['loho_mean_m']:.1f} cm; on the main-grid samples {100 * p['new_err_main_loho']['mean']:.1f} cm "
-                     f"vs the current calibration {100 * p['current_err']['mean']:.1f} cm")
-    cal.write_calibration_set(set_path, chosen, header="\n".join(lines), extra={"study": study})
+                     f"vs the baseline calibration {100 * p['current_err']['mean']:.1f} cm")
+    for k, m in kept.items():
+        stats = f", n={m['n']}" if "n" in m else ""
+        lines.append(f"{k}: {m.get('model', '?')}{stats}, kept from the previous file (not re-fitted in this run)")
+    cal.write_calibration_set(set_path, {**kept, **chosen}, header="\n".join(lines), extra={"study": study})
     _restore_study_text(set_path, study)
 
 
@@ -518,31 +661,33 @@ def _block(text: str, start: str) -> str | None:
 
 # ------------------------------------------------------------------------------------------------------- validate
 def stage_validate(a: argparse.Namespace, study: dict, out: Path, models: Any, set_path: str) -> None:
-    from agentic_humanoids.motiongen.api import LoadedModels, generate_motion
-    from agentic_humanoids.motiongen.calibration import load_calibration_set, with_calibration
-    from agentic_humanoids.motiongen.pick.pipeline import PickEngine
+    """Held-out A/B: ``current`` = the study's baseline calibration (``study.baseline``; for a key that is now a
+    default, today's default would be the new map itself), ``new`` = the set's maps; same pinned sampling, seed and K."""
+    from agentic_humanoids.motiongen.api import generate_motion
+    from agentic_humanoids.motiongen.calibration import calibration_cfg, load_calibration_set, with_calibration
 
     v = study["validate"]
     done = {(r["key"], tuple(r["target"]), r["arm"], r["seed"]) for r in stage_rows(out, "validate")}
     vseeds = a.seeds if a.seeds is not None else (v.get("seeds") or [v["seed"]])
     have = set((load_calibration_set(set_path).get("maps") or {}).keys())
-    cur = LoadedModels(engine=models.engine, pick_engine=getattr(models, "pick_engine", None) or PickEngine(base=models.engine),
-                       determinism=getattr(models, "determinism", {}))
+    cur = _baseline_models(models, study)
+    cur_cfg = _baseline_api_cfg(study)
     new = with_calibration(models, set_path)
+    new_cfg = calibration_cfg(set_path)      # the new arm's rows carry their own config_hash (provenance, cache key)
     for key in a.profiles:
         if key not in have:
             log(f"validate {key}: no map in {set_path}, skipped")
             continue
         g = study["grids"][key]
-        sampling = _pinned_sampling(key, g)
+        sampling = _pinned_sampling(key, g, study)
         for seed, target in [(sd, t) for sd in vseeds for t in v["targets"][key][: a.max_cells]]:
-            for arm, lm in (("current", cur), ("new", new)):
+            for arm, lm, cfg in (("current", cur, cur_cfg), ("new", new, new_cfg)):
                 if (key, tuple(target), arm, int(seed)) in done:
                     continue
                 rid = f"{key.replace(':', '_')}_x{target[0]:.2f}_y{target[1]:+.2f}_z{target[2]:.2f}_s{seed}_{arm}"
                 t0 = time.time()
                 res = generate_motion(_req(rid, g, target, int(seed), int(v["k"]), out / "validate" / "requests",
-                                           sampling), models=lm)
+                                           sampling), models=lm, cfg=cfg)
                 row = _row(key, g, target, int(seed), res, None, arm=arm)
                 append(_rows_path(out, "validate", key, a.tag), row)
                 sel = [c for c in row["cands"] if c["i"] == row["selected"]]
@@ -562,6 +707,30 @@ def bootstrap_median_ci(x: list[float], n: int = 10000, seed: int = 0) -> list[f
     a = np.asarray(x, float)
     rng = np.random.default_rng(seed)
     med = np.median(a[rng.integers(0, len(a), size=(n, len(a)))], axis=1)
+    return [round(float(np.quantile(med, 0.025)), 4), round(float(np.quantile(med, 0.975)), 4)]
+
+
+def bootstrap_median_ci_by_cluster(x: list[float], clusters: list[Any], n: int = 10000,
+                                   seed: int = 0) -> list[float] | None:
+    """95 % percentile-bootstrap interval of the median when the values come in clusters that are not independent (the
+    seeds of one held-out target): whole clusters are resampled with replacement (fixed RNG, so reports repeat).
+
+    Example:
+        >>> x = [-0.03, -0.02, -0.025, -0.01, -0.04, -0.015]
+        >>> lo, hi = bootstrap_median_ci_by_cluster(x, ["a", "a", "b", "b", "c", "c"]); hi < 0
+        True
+        >>> bootstrap_median_ci_by_cluster(x[:4], ["a", "a", "b", "b"]) is None            # fewer than 3 clusters
+        True
+    """
+    c = [str(v) for v in clusters]
+    keys = list(dict.fromkeys(c))
+    if len(keys) < 3 or len(c) != len(x):
+        return None
+    a = np.asarray(x, float)
+    groups = [a[[ci == k for ci in c]] for k in keys]
+    rng = np.random.default_rng(seed)
+    med = np.array([np.median(np.concatenate([groups[j] for j in rng.integers(0, len(keys), size=len(keys))]))
+                    for _ in range(n)])
     return [round(float(np.quantile(med, 0.025)), 4), round(float(np.quantile(med, 0.975)), 4)]
 
 
@@ -593,7 +762,8 @@ def lookup_bias(out: Path, key: str, target: list[float], field: str = "contact_
 
 def validate_summary(out: Path, set_path: str | None = None) -> dict:
     """Per profile and arm: pre-IK error / IK correction (all candidates, selected), mean-hand bias and spread, IK
-    status, success, hints on the clip bound, paired deltas (target x seed) with bootstrap intervals."""
+    status, success, hints on the clip bound, config hashes, paired deltas (target x seed) with bootstrap intervals
+    (pairs resampled, and whole targets resampled: ``*_by_target``)."""
     from agentic_humanoids.motiongen.calibration import DEFAULT_SET, error_stats, load_calibration_set
 
     try:
@@ -625,7 +795,8 @@ def validate_summary(out: Path, set_path: str | None = None) -> dict:
                       "within_15cm_pre_ik": round(float(np.mean([(c["pre_ik_m"] or 9) <= 0.15 for c in allc])), 3) if allc else None,
                       "bias": error_stats([_bias_scatter(r)[0] for r in ra]),
                       "scatter": error_stats([_bias_scatter(r)[1] for r in ra]),
-                      "hint_robot": [r["hint_robot"] for r in ra]}
+                      "hint_robot": [r["hint_robot"] for r in ra],
+                      "config_hashes": sorted({r["config_hash"] for r in ra if r.get("config_hash")})}
             clip = (maps.get(key) or {}).get("hint_clip")
             if arm == "new" and clip and ra:
                 lo, hi = np.asarray(clip["lo"]), np.asarray(clip["hi"])
@@ -634,7 +805,7 @@ def validate_summary(out: Path, set_path: str | None = None) -> dict:
                 d[arm]["hint_on_clip_fraction"] = round(float(np.mean(on)), 3) if on else None
         d["lookup_bias_offline"] = error_stats([lookup_bias(out, key, list(t)) for t in dict.fromkeys(
             tuple(r["target"]) for r in rk)])
-        pairs, pairs_all = [], []
+        pairs, pairs_all, pair_target = [], [], []
         for t in dict.fromkeys((tuple(r["target"]), r["seed"]) for r in rk):
             s, sa = {}, {}
             for arm in ("current", "new"):
@@ -645,6 +816,7 @@ def validate_summary(out: Path, set_path: str | None = None) -> dict:
                 sa[arm] = float(np.median(e)) if e else None
             if s["current"] is not None and s["new"] is not None:
                 pairs.append(s["new"] - s["current"])
+                pair_target.append(t[0])
             if sa["current"] is not None and sa["new"] is not None:
                 pairs_all.append(sa["new"] - sa["current"])
         d["paired_selected_pre_ik_new_minus_current"] = error_stats(pairs) if pairs else None
@@ -653,6 +825,11 @@ def validate_summary(out: Path, set_path: str | None = None) -> dict:
         d["paired_all_ci95_median"] = bootstrap_median_ci(pairs_all)
         d["paired_n_new_better"] = int(sum(p < 0 for p in pairs))
         d["paired_n"] = len(pairs)
+        # the seeds of one target are not independent: resample whole targets, and count targets better on average
+        d["paired_selected_ci95_median_by_target"] = bootstrap_median_ci_by_cluster(pairs, pair_target)
+        tmeans = [float(np.mean([p for p, q in zip(pairs, pair_target) if q == t])) for t in dict.fromkeys(pair_target)]
+        d["paired_n_targets"] = len(tmeans)
+        d["paired_n_targets_new_better"] = int(sum(m < 0 for m in tmeans))
         res[key] = d
     return res
 
@@ -667,14 +844,18 @@ def _plots(out: Path, field: str) -> list[str]:
     except Exception:  # noqa: BLE001 - plots are optional
         return []
     rows = stage_rows(out, "sweep")
+    wide = stage_rows(out, "wide")
     made = []
     for key in dict.fromkeys(r["key"] for r in rows):
         s = _samples([r for r in rows if r["key"] == key and r["error"] != "TARGET_UNREACHABLE"], field)
+        sw = _samples([r for r in wide if r["key"] == key], field)
         if not len(s["H"]):
             continue
         fig, ax = plt.subplots(1, 3, figsize=(11, 3.4))
         for j, nm in enumerate(("forward x", "lateral y", "height z")):
-            ax[j].scatter(s["H"][:, j], s["P"][:, j], s=8, alpha=0.5, label="hand")
+            ax[j].scatter(s["H"][:, j], s["P"][:, j], s=8, alpha=0.5, label="hand (main grid)")
+            if len(sw["H"]):
+                ax[j].scatter(sw["H"][:, j], sw["P"][:, j], s=8, alpha=0.4, label="hand (wide grid)")
             ax[j].scatter(s["H"][:, j], s["T"][:, j], s=14, marker="x", label="requested target")
             ax[j].set_xlabel(f"hint {nm} (m)")
             ax[j].set_ylabel(f"hand {nm} (m)")
@@ -699,7 +880,7 @@ def stage_report(a: argparse.Namespace, study: dict, out: Path, set_path: str) -
     plots = _plots(out, fit["target_field"])
     L = [f"# 031.2 hint -> robot-hand calibration (run `{out.as_posix()}`)", "",
          f"Fit target: `{fit['target_field']}`; robot_base metres; CV = leave-one-hint-out. Plots: {', '.join(plots) or 'none'}.", "",
-         "## Model comparison (CV error per sample, mean / p90, cm; current = the calibration in use, same samples)", "",
+         "## Model comparison (CV error per sample, mean / p90, cm; current = the baseline calibration, same samples)", "",
          "| profile | n (hints) | reject | current | offset | height_affine | per_axis | affine | height_quadratic | chosen |",
          "|---|---|---|---|---|---|---|---|---|---|"]
     for k, p in fit["profiles"].items():
@@ -716,7 +897,7 @@ def stage_report(a: argparse.Namespace, study: dict, out: Path, set_path: str) -
 def main(argv: list[str] | None = None, models: Any = None) -> dict:
     """Run the stages; ``models`` injects warm models (tests pass CPU fakes). Returns ``{"fit": ..., "validate": ...}``.
 
-    Example (CPU, fake engine; tests/unit/test_motiongen_calib_study.py)::
+    Example (CPU, fake engine; tests/unit/test_motiongen_calib.py)::
 
         main(["--out", tmp, "--stages", "sweep,fit", "--profiles", "press_button_stand", "--max-cells", "4"], models=fake)
     """

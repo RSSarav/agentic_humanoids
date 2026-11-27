@@ -215,6 +215,26 @@ class ArmServo:
     (:func:`~.press_clip.retreat_press_block`; total <= ``guard_max_retreat_m``). The stroke still ends at the commanded
     contact point. Off (``guard=False``, the default) the servo is unchanged.
 
+    **Stroke follow** (``servo.stroke_follow``, the default since the pre-freeze round; fix 3). The settle-hold updates
+    end ~0.15 s before the stroke and the pelvis keeps moving (median 6.4 mm back while the hand pushes), so the
+    commanded depth on the *measured* pelvis was 4.5-28 mm instead of 17.5 (bp_11 s1 / bp_15 s1 pressed 4.8 / 4.3 mm).
+    Two more update kinds, each a hot-swap of the remaining reference (:func:`~.press_clip.restroke`):
+
+    * **stroke start** (``servo.stroke_lead_frames`` before the first stroke frame, once): full-gain servo update from the
+      pelvis and hand measured now (the arm holds the pre-press pose, so the hand bias is clean): the pre-press point
+      and the stroke end follow the measured pelvis;
+    * **dwell** (``servo.stroke_dwell: depth``; every ``servo.stroke_period_s`` while the reference holds the press
+      pose): while the *measured* hand front is less than ``servo.stroke_hand_depth_m`` past the face, deepen along the
+      press direction by the larger of the pelvis' backward move (same bias) and that shortfall (the shortfall at most
+      every ``servo.period_s``, SONIC's response time; lateral unchanged);
+      once it is that deep, no further push (a first variant followed the pelvis without this gate: pushing on the
+      bottomed cap moved the robot back, the command followed and pushed further, up to the bound, in 15 of 15 runs).
+      Never mid-stroke, where a swap's lead-in from the lagging measured arm would slow the stroke. ``follow`` = the
+      first variant (pelvis only, no gate), ``off`` = stroke-start update only.
+
+    The depth change is bounded by ``servo.stroke_max_extra_m`` around the stroke-start command; updates below
+    ``servo.stroke_min_update_m`` are skipped; at most ``servo.stroke_max_updates``. ``stroke_log`` records them.
+
     Attributes:
         full: the full press clip (with ``press_stroke`` provenance); tip_local/side/target_world: from the plan.
         face_world / press_dir_world: planned button face point and press direction (world), for the guard.
@@ -261,11 +281,31 @@ class ArmServo:
     _q_pre0: np.ndarray | None = None
     _standoff0: float | None = None
     _last_swap: int = -(10**9)
+    stroke_log: list[dict[str, Any]] = field(default_factory=list)
+    press_dir_world_sf: np.ndarray | None = None  # press direction for the stroke follow (defaults to press_dir_world / +x)
+    _sf_started: bool = False
+    _sf_updates: int = 0
+    _sf_next: int = 0
+    _sf_cmd0: np.ndarray | None = None
+    _sf_e: np.ndarray | None = None
+    contact_k: int | None = None  # segment step at which the reference reached the contact frame (``on_step``'s k)
+    _sf_push_next: int = 0
 
     def __call__(self, runtime: Any, k: int, state: dict) -> CanonicalMotion | None:
         sc = self.cfg.servo
         if not sc.enabled:
             return None
+        if self.contact_k is None:  # first step whose reference frame reached the contact frame (hot-swaps included)
+            c = (self.full.provenance.get("press_stroke") or {}).get("contact_frame", self.full.contact_frame)
+            if c is not None and self._frame(k) >= int(c):
+                self.contact_k = int(k)
+        new = self._servo_and_guard(k, state)
+        if new is None and sc.stroke_follow:
+            new = self._stroke_follow(k, state)
+        return new
+
+    def _servo_and_guard(self, k: int, state: dict) -> CanonicalMotion | None:
+        sc = self.cfg.servo
         if not self.guard:
             return self._servo(k, state)
         rep = self.full.provenance.get("press_stroke") or {}
@@ -326,13 +366,118 @@ class ArmServo:
         entry = {"step": int(k), "frame": f, "err_mm": np.round(1000 * e, 1).tolist(), "cmd_shift_mm": round(1000 * float(np.linalg.norm(cmd - self._cmd)), 1)}
         self.log.append(entry)
         if np.linalg.norm(cmd - self._cmd) < sc.min_update_m:
+            entry["swap"] = False
             return None
+        entry["swap"] = True
         if self.guard:  # keep the guard's retreat and the original retract pose
             self.full = restroke(self.full, f, self.side, self.tip_local, cmd, standoff_m=self._standoff0 + self._retreat, q_back=self._q_pre0)
         else:
             self.full = restroke(self.full, f, self.side, self.tip_local, cmd)
         self._cmd, self._updates = cmd, self._updates + 1
         return self._swap(k, f)
+
+    # ------------------------------------------------------------------ stroke follow (pre-freeze round, fix 3)
+    def _stroke_follow(self, k: int, state: dict) -> CanonicalMotion | None:
+        from agentic_humanoids.motiongen.ik.arm_chain import ArmChain
+        from agentic_humanoids.orchestrator.press_clip import restroke
+
+        sc = self.cfg.servo
+        rep = self.full.provenance.get("press_stroke") or {}
+        if not rep or self._sf_updates >= sc.stroke_max_updates or k < self._sf_next:
+            return None
+        f = self._frame(k)
+        contact, n_stroke, n_dwell = int(rep["contact_frame"]), int(rep["stroke_frames"]), int(rep["dwell_frames"])
+        s0 = contact - n_stroke
+        start = (not self._sf_started) and s0 - int(sc.stroke_lead_frames) <= f < s0
+        dwell = self._sf_started and contact <= f < contact + n_dwell - 1
+        if not (start or dwell):
+            return None
+        self._sf_next = k + max(1, int(round(sc.stroke_period_s / 0.02)))
+        ch = ArmChain(self.side, tuple(np.asarray(self.tip_local, dtype=float).tolist()))
+        now = pelvis_pose(state["root_pos"], state["root_quat"])
+        now = Pose(now.pos, quat_from_yaw(float(_yaw(now.quat))))
+        t_now = to_pelvis(now, self.target_world)
+        if self._cmd is None:
+            self._cmd = ch.tip_pos(np.asarray(self.full.q[contact], dtype=np.float64)[None])[0]
+        dw = self.press_dir_world_sf if self.press_dir_world_sf is not None else self.press_dir_world
+        dw = np.array([1.0, 0.0, 0.0]) if dw is None else np.asarray(dw, dtype=np.float64)
+        dp = quat_to_mat(now.quat).T @ (dw / max(float(np.linalg.norm(dw)), 1e-12))
+        hand = None
+        if start:  # the arm holds the pre-press pose: clean bias, full-gain update of the whole contact command
+            self._sf_started = True
+            e = ch.tip_pos(np.asarray(state["q"], dtype=np.float64)[None])[0] - ch.tip_pos(np.asarray(self.full.q[f], dtype=np.float64)[None])[0]
+            self._sf_e, self._sf_cmd0 = e, self._cmd.copy()
+            cmd = t_now - e
+            off = cmd - t_now
+            if np.linalg.norm(off) > sc.max_offset_m:
+                cmd = t_now + off / np.linalg.norm(off) * sc.max_offset_m
+        else:  # dwell: deepen only while the measured hand front is short of the needed depth past the face
+            if sc.stroke_dwell == "off":
+                return None
+            want = t_now - (self._sf_e if self._sf_e is not None else np.zeros(3))
+            follow = float((want - self._cmd) @ dp)  # the pelvis moved back by this (same bias)
+            hand = self._hand_depth(state, now, dp) if sc.stroke_dwell == "depth" else None
+            need = float(sc.stroke_hand_depth_m)
+            if hand is not None and hand >= need:  # pressed far enough: no deeper push (pushing on the bottomed cap
+                # moves the robot back and a pelvis-following command then pushes further: runaway, first variant)
+                self.stroke_log.append({"step": int(k), "frame": int(f), "kind": "dwell", "hand_depth_mm": round(1000 * hand, 1),
+                                        "swap": False, "reached": True})  # fmt: skip
+                return None
+            if sc.stroke_dwell == "follow":  # first variant: the pelvis move, both ways, no gate
+                cmd = self._cmd + follow * dp
+            else:  # the shortfall term at most every servo.period_s (SONIC needs ~0.2-0.3 s to follow a swap: no wind-up)
+                push = 0.0
+                if hand is not None and k >= self._sf_push_next:
+                    push = need - hand
+                    self._sf_push_next = k + max(1, int(round(sc.period_s / 0.02)))
+                cmd = self._cmd + max(0.0, follow, push) * dp
+        dd = float((cmd - self._sf_cmd0) @ dp)  # bound the depth change around the stroke-start command
+        lim = float(sc.stroke_max_extra_m)
+        if abs(dd) > lim:
+            cmd = cmd - (dd - np.sign(dd) * lim) * dp
+        shift = float(np.linalg.norm(cmd - self._cmd))
+        entry = {"step": int(k), "frame": int(f), "kind": "stroke_start" if start else "dwell", "t_now_depth_mm": round(1000 * float(t_now @ dp), 1),
+                 "cmd_depth_mm": round(1000 * float(cmd @ dp), 1), "depth_vs_start_mm": round(1000 * float((cmd - self._sf_cmd0) @ dp), 1),
+                 "cmd_shift_mm": round(1000 * shift, 1)}  # fmt: skip
+        if dwell and hand is not None:
+            entry["hand_depth_mm"] = round(1000 * hand, 1)
+        if shift < float(sc.stroke_min_update_m):
+            self.stroke_log.append(entry | {"swap": False})
+            return None
+        if self.guard and self._standoff0 is not None:
+            self.full = restroke(self.full, f, self.side, self.tip_local, cmd, standoff_m=self._standoff0 + self._retreat, q_back=self._q_pre0)
+        else:
+            self.full = restroke(self.full, f, self.side, self.tip_local, cmd)
+        self._cmd, self._sf_updates = cmd, self._sf_updates + 1
+        self.stroke_log.append(entry | {"swap": True})
+        return self._swap(k, f)
+
+    def _hand_depth(self, state: dict, now_yaw: Pose, dp: np.ndarray) -> float | None:
+        """Measured hand front (front-most collision vertex, measured joints on the measured pelvis, full orientation)
+        past the planned face plane along the press direction (m; > 0 = past the face). None without ``face_world``."""
+        if self.face_world is None:
+            return None
+        from agentic_humanoids.orchestrator.press_clip import front_depths_q
+
+        full = pelvis_pose(state["root_pos"], state["root_quat"])
+        dw = quat_to_mat(now_yaw.quat) @ dp
+        dpf = quat_to_mat(full.quat).T @ dw
+        face_d = float(to_pelvis(full, self.face_world) @ dpf)
+        return float(front_depths_q(np.asarray(state["q"], dtype=np.float64), self.side, dpf)[0]) - face_d
+
+    def stroke_summary(self) -> dict[str, Any]:
+        """Compact stroke-follow record for ``provenance.extra`` (updates, swaps, depth change vs the stroke start).
+
+        Example:
+            >>> from agentic_humanoids.orchestrator.config import load_orchestrator_config
+            >>> from agentic_humanoids.schemas import CanonicalMotion
+            >>> ArmServo(load_orchestrator_config(), CanonicalMotion.standing(3), np.zeros(3), "right", np.zeros(3)).stroke_summary()["swaps"]
+            0
+        """
+        sw = [e for e in self.stroke_log if e.get("swap")]
+        return {"enabled": bool(self.cfg.servo.stroke_follow), "checks": len(self.stroke_log), "swaps": len(sw),
+                "depth_vs_start_mm": sw[-1]["depth_vs_start_mm"] if sw else 0.0,
+                "started": bool(self._sf_started)}  # fmt: skip
 
     # ------------------------------------------------------------------ executed clearance guard
     def _measure(self, state: dict, f: int) -> dict[str, Any]:

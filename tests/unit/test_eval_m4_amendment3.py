@@ -125,6 +125,25 @@ def test_api2_layout_synthetic_file_fall_bounce_and_missing_reference(tmp_path):
     assert "without q_ref" in run_telemetry_metrics(run)["tel_enrich_error"]
 
 
+def test_telemetry_only_experiment_metrics_reach_the_row_unprefixed(tmp_path):
+    """E3 names ``ref_max_joint_speed_rad_s`` (H3 joint-velocity peaks); telemetry stores it as ``tel_...`` only, so it must
+    be in UNPREFIXED, and rows recorded before it was added get the twin filled offline without overwriting a value."""
+    from agentic_humanoids.eval.api2_telemetry import UNPREFIXED, enrich_rows, run_telemetry_metrics
+    from agentic_humanoids.eval.telemetry import synthetic_api2_arrays
+
+    e3 = load_experiment_cfg("E3").metrics
+    assert "ref_max_joint_speed_rad_s" in e3["report"] and set(UNPREFIXED) >= {"jitter_rms_jerk", "ref_max_joint_speed_rad_s"}
+    run = tmp_path / "B__z1.00_y-0.20_d0.30__g0__dron"
+    (run / "orchestrator").mkdir(parents=True)
+    np.savez(run / "orchestrator" / "telemetry.npz", **synthetic_api2_arrays(T=60))
+    m = run_telemetry_metrics(run, contact_step=30)
+    assert all(m[k] is not None and m[k] == m[f"tel_{k}"] for k in UNPREFIXED)
+    old = [{"run_id": "a", "run_status": "ok", "tel_telemetry_layout": "api2", "tel_ref_max_joint_speed_rad_s": 2.5},
+           {"run_id": "b", "run_status": "ok", "tel_telemetry_layout": "api2", "tel_jitter_rms_jerk": 9.0, "jitter_rms_jerk": 1.0}]
+    out = enrich_rows(old, tmp_path)
+    assert out[0]["ref_max_joint_speed_rad_s"] == 2.5 and out[1]["jitter_rms_jerk"] == 1.0 and old[0].get("ref_max_joint_speed_rad_s") is None
+
+
 @pytest.mark.skipif(not PILOT_RUN.is_dir(), reason="pilot run directories are not part of every checkout")
 def test_api2_layout_on_a_real_pilot_run_read_only():
     from agentic_humanoids.adapter.fk import BODY_NAMES

@@ -2,7 +2,7 @@
 
 Issues 047.1 (service-grade wrapper of the library), 047.2 (job service), 047.3 (client + cross-env contract tests),
 048 (validation, structured errors, deadlines, cancellation) and the latency hooks of 049. Owner: WS-api1.
-Memory/contract: `internal/Docs/memory/motiongen.md`, section **API-1**. Results: `internal/results/phase1_M2C_completed.md`.
+Contract: `docs/apis.md` (API-1) and `docs/modules/motiongen_service.md`. Results: `docs/results.md` (Generation).
 
 ## Purpose
 
@@ -106,7 +106,7 @@ Latency hook (049): one JSON line per finished job in `runs/motiongen/jobs/laten
 | SERVICE_UNAVAILABLE | cannot connect (within `connect_timeout_s`, default 2 s), queue full, server stopping | client, server | yes |
 | INTERNAL | anything unexpected (bug); the server survives it | job, handler | no |
 
-## Example I/O (measured; real numbers are in `internal/results/phase1_M2C_completed.md`)
+## Example I/O (measured)
 
 ```python
 c.generate_motion({"skill_id": "press_button", "target": {"position": [3.0, 0.0, 1.2], "frame": "robot_base",
@@ -151,8 +151,8 @@ warm latency (217.8 s vs 102.8 s measured). Default mode differed by up to 0.103
   `OPENBLAS_NUM_THREADS=MKL_NUM_THREADS=1` (override `AH_BLAS_THREADS`): numpy's BLAS otherwise oversubscribes this
   80-core host and the IK post-pass took over a minute instead of about 0.3 s.
 * Client: any env with `httpx` (both `trajgen` and `sonic` have 0.28.1).
-* No new packages. The HTTP server is the standard library's `ThreadingHTTPServer`, not FastAPI (see Decisions in the
-  memory file): `fastapi`/`uvicorn` are absent from `.envs/trajgen`.
+* No new packages. The HTTP server is the standard library's `ThreadingHTTPServer`, not FastAPI (see
+  `docs/architecture.md` §9): `fastapi`/`uvicorn` are absent from `.envs/trajgen`.
 
 ## How to test
 
@@ -167,5 +167,6 @@ for e in trajgen sonic; do CUDA_VISIBLE_DEVICES= OPENBLAS_NUM_THREADS=1 MKL_NUM_
 # GPU in-process (trajgen, minutes):
 services/motiongen_server/run_gpu.sh 3 logs/api1_gpu_inproc_test.log env OPENBLAS_NUM_THREADS=1 PYTHONDONTWRITEBYTECODE=1 \
   .envs/trajgen/bin/python -m pytest -p no:cacheprovider -m gpu tests/gpu/test_motiongen_api_live.py -k inprocess -s
-# GPU live server + client smoke: see internal/results/phase1_M2C_completed.md
+# GPU live server + client smoke (server from start_server.sh on port 8765; sonic env):
+.envs/sonic/bin/python services/motiongen_server/smoke.py --url http://127.0.0.1:8765 --target 0.30 -0.15 1.0 --k 4 --respacing ddim50
 ```

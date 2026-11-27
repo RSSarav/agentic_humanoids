@@ -9,6 +9,14 @@
 # Steps: start the API-1 service (models ~20 s) -> one K=8 live warm-up request (first-call JAX compile; also the "API-1
 # live over HTTP" timing) -> scripts/demo_e2e/run_e2e.py under AH_GPU_SHARE=2 AH_ISOLATE=bwrap on the same GPU -> stop.
 # Env: E2E_OUT (default runs/demo/e2e/<UTC stamp>), E2E_ARGS (extra run_e2e.py args), E2E_SKIP_WARMUP=1.
+# Demo clips (perception method per clip, demo-only lens, perception step images for the clip inset):
+#   E2E_ARGS="--perception hsv_ransac --camera-overlay configs/demo/camera_f420.yaml --save-steps" \
+#     nohup scripts/demo_e2e/run_e2e.sh 4 8801 > logs/demo_e2e_clipA_launcher.log 2>&1 &
+#   E2E_ARGS="--perception hybrid --camera-overlay configs/demo/camera_f420.yaml --save-steps" \
+#     nohup scripts/demo_e2e/run_e2e.sh 5 8802 > logs/demo_e2e_clipB_launcher.log 2>&1 &
+# Concurrent launches are safe: each claims its own output directory (<stamp>_2, _3, ... when two start in the same
+# second) and its own run log (logs/demo_e2e_run_<output dir name>.log), and a port that already answers is refused,
+# so give each concurrent launch its own port.
 set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "${ROOT}"
@@ -16,13 +24,23 @@ GPU="${1:?usage: run_e2e.sh <gpu> [port]}"
 PORT="${2:-8799}"
 URL="http://127.0.0.1:${PORT}"
 STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
-OUT="${E2E_OUT:-runs/demo/e2e/${STAMP}}"
-RUNLOG="logs/demo_e2e_run_${STAMP}.log"
-mkdir -p "${OUT}" logs
+mkdir -p logs runs/demo/e2e
+if [[ -n "${E2E_OUT:-}" ]]; then
+  OUT="${E2E_OUT}"; mkdir -p "${OUT}"
+else  # mkdir is atomic: a second launch in the same second gets <stamp>_2
+  OUT="runs/demo/e2e/${STAMP}"; n=1
+  until mkdir "${OUT}" 2>/dev/null; do n=$((n + 1)); OUT="runs/demo/e2e/${STAMP}_${n}"; done
+fi
+# The run log (and run_job's <log>.pid) must be private to this launch: the wait below ends on its EXIT_CODE line.
+RUNLOG_BASE="logs/demo_e2e_run_$(basename "${OUT}")"; RUNLOG="${RUNLOG_BASE}.log"; n=1
+until (set -o noclobber; : > "${RUNLOG}") 2>/dev/null; do n=$((n + 1)); RUNLOG="${RUNLOG_BASE}_${n}.log"; done
 export OMP_NUM_THREADS="${OMP_NUM_THREADS:-4}" OPENBLAS_NUM_THREADS="${OPENBLAS_NUM_THREADS:-4}" MKL_NUM_THREADS="${MKL_NUM_THREADS:-4}"
 ts() { date +%s; }
 T0=$(ts)
 echo "E2E_DIR=${OUT}"
+if curl -s --max-time 3 "${URL}/healthz" > /dev/null 2>&1; then  # another launch's server: stopping it would break that run
+  echo "[e2e] port ${PORT} already serves; pass a free port as the second argument"; echo "E2E_EXIT=3"; exit 3
+fi
 echo "[e2e] start server gpu=${GPU} port=${PORT}"
 services/motiongen_server/start_server.sh "${GPU}" "${PORT}" || { echo "[e2e] server did not start"; echo "E2E_EXIT=3"; exit 3; }
 ok=0

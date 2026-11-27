@@ -107,11 +107,19 @@ def make_c3p_runtime(cfg: Any = None, *, backend: str = "oracle", tracker_overri
     estimate the fiducial is re-placed and the scene rendered for ``refresh_s`` (a smoke run after a reset once saw
     neither landmark in the frame; with a fresh placement + render every frame had the marker in view).
 
+    Fiducial placement (``c3p.marker_placement``): ``view`` (default) puts it, before every estimate, at the wall offset
+    closest to the camera's view centre from the robot's current pose (:func:`_marker_offset`); ``fixed`` keeps
+    perception's configured offset (0.20 m to the robot's left of the button: out of view for left-hand buttons). When no
+    landmark is usable the frame is re-rendered and grabbed again up to ``c3p.capture_retries`` times
+    (``c3p.capture_retry_s`` each). ``orch.extra["c3p"]`` keeps the camera, the marker handle, the placement log and the
+    retry counts (diagnostics).
+
     Example (GPU, bwrap)::
 
         orch, pcfg = make_c3p_runtime(load_orchestrator_config(), backend="oracle")
         execute_skill(req, orch, condition="C3p").provenance.extra["perception_pose"]["landmark"]   # 'marker_1'
     """
+    from agentic_humanoids.common.errors import AHError
     from agentic_humanoids.orchestrator.config import load_orchestrator_config
     from agentic_humanoids.orchestrator.execute_skill import OrchestratorRuntime
     from agentic_humanoids.orchestrator.isaac_runtime import IsaacButtonRuntime
@@ -131,24 +139,83 @@ def make_c3p_runtime(cfg: Any = None, *, backend: str = "oracle", tracker_overri
     cam = LiveTorsoCamera(sim.tr, pcfg)
     marker = PropSceneHandle(sim.tr.isaac_scene, [pcfg.pelvis_estimator.marker.object_id])
     place = sim.place_button
+    state: dict[str, Any] = {"kw": {}, "placements": [], "retries": 0, "estimates": 0}
+    holder: dict[str, Any] = {"cfg": cfg}  # the runtime's current config (experiment scripts replace orch.cfg per run)
 
-    def place_with_marker(face_world, yaw: float) -> None:  # the fiducial follows the button (perception's wiring)
+    def c3p_cfg() -> Any:
+        return getattr(holder["orch"].cfg if "orch" in holder else holder["cfg"], "c3p", None)
+
+    def put_marker() -> None:  # the fiducial follows the button (perception's wiring), in view of the current pose
+        state["kw"] = _marker_offset(sim, pcfg, c3p_cfg())
+        place_marker(marker, sim.button["face_world"], sim.button["yaw"], pcfg, **state["kw"])
+        state["placements"] = (state["placements"] + [dict(state["kw"])])[-8:]
+
+    def place_with_marker(face_world, yaw: float) -> None:
         place(face_world, yaw)
-        place_marker(marker, sim.button["face_world"], sim.button["yaw"], pcfg)
+        put_marker()
 
     sim.place_button = place_with_marker  # type: ignore[method-assign]
+
     def frame():
         if sim.button is not None:
-            place_marker(marker, sim.button["face_world"], sim.button["yaw"], pcfg)
+            put_marker()
         if refresh_s > 0:
             sim.hold(refresh_s, name="c3p_capture")
         return cam.grab("c3p", gt=[])
 
-    provider = make_pelvis_pose_provider(
-        frame_source=frame,
-        landmark_source=lambda: button_landmarks(sim.button["face_world"], sim.button["yaw"], pcfg), cfg=pcfg, backend=backend)
+    inner = make_pelvis_pose_provider(
+        frame_source=frame, cfg=pcfg, backend=backend,
+        landmark_source=lambda: button_landmarks(sim.button["face_world"], sim.button["yaw"], pcfg, **state["kw"]))
+
+    def provider():
+        c3 = c3p_cfg()
+        tries = 1 + (int(c3.capture_retries) if c3 is not None else 0)
+        state["estimates"] += 1
+        for i in range(tries):
+            try:
+                pose = inner()
+                provider.last, provider.last_tries = inner.last, i + 1  # type: ignore[attr-defined]
+                return pose
+            except AHError as e:
+                if e.code.value != "PERCEPTION_FAILED" or i + 1 >= tries:
+                    raise
+                state["retries"] += 1
+                if c3 is not None and c3.capture_retry_s > 0:
+                    sim.hold(float(c3.capture_retry_s), name="c3p_capture_retry")
+        raise AssertionError("unreachable")  # pragma: no cover
+
+    provider.last, provider.last_tries = None, None  # type: ignore[attr-defined]
     orch = OrchestratorRuntime.from_config(cfg, sim=sim, runs_dir=runs_dir)
+    holder["orch"] = orch
     orch.perception_pose = provider
+    orch.extra["c3p"] = {"camera": cam, "marker": marker, "state": state, "pcfg": pcfg, "landmark_kw": lambda: dict(state["kw"])}
     if target_perception:
         orch.target_perceiver = LivePerceiver(sim, pcfg)
     return orch, pcfg
+
+
+def _marker_offset(sim: Any, pcfg: Any, c3: Any) -> dict[str, float]:
+    """Wall offset of the C3p fiducial for the button of ``sim`` (``{}`` = perception's configured offset).
+
+    ``c3.marker_placement == "view"``: :func:`agentic_humanoids.perception.pelvis_pose.marker_offset_for_view` from the
+    simulator pelvis now (yaw-only; only the choice among the candidate wall positions uses it, the estimate itself
+    uses the fiducial's known pose). ``fixed`` or no config: ``{}``.
+
+    Example:
+        >>> from types import SimpleNamespace as N
+        >>> from agentic_humanoids.frames import Pose
+        >>> from agentic_humanoids.orchestrator.config import C3pCfg
+        >>> from agentic_humanoids.perception.config import load_perception_config
+        >>> sim = N(button={"face_world": np.array([0.45, 0.2, 1.3]), "yaw": 0.0}, pelvis_pose=lambda: Pose([0.0, 0.0, 0.76]))
+        >>> _marker_offset(sim, load_perception_config(), C3pCfg())                 # left-hand button: fiducial to its right
+        {'lateral_m': -0.2, 'height_m': 1.2}
+        >>> _marker_offset(sim, load_perception_config(), C3pCfg(marker_placement="fixed"))
+        {}
+    """
+    if c3 is None or c3.marker_placement != "view" or sim.button is None:
+        return {}
+    from agentic_humanoids.perception.pelvis_pose import marker_offset_for_view
+
+    o = marker_offset_for_view(sim.button["face_world"], float(sim.button["yaw"]), sim.pelvis_pose(), pcfg,
+                               alt_dz_m=float(c3.marker_alt_dz_m), clearance_m=float(c3.marker_clearance_m))  # fmt: skip
+    return {"lateral_m": float(o["lateral_m"]), "height_m": float(o["height_m"])}

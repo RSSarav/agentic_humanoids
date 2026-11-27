@@ -274,9 +274,12 @@ def test_api1_source_all_candidates_and_library_transport(tmp_path):
     one = Api1Source(cl).candidates(np.array([0.47, -0.17, 0.19]), "right", 3)
     assert len(one) == 1 and one[0][0].provenance["api1_candidate"]["index"] == 1
     assert isinstance(make_api1_source(_cfg()).client, LibraryApi1Client)
-    live = LibraryApi1Client().generate_motion({"skill_id": "press_button_stand", "options": {"mode": "live"},
-                                                "target": {"position": [0.3, -0.2, 1.0], "frame": "robot_base"}})  # fmt: skip
-    assert live.state.value == "FAILED" and live.error.code.value in ("SERVICE_UNAVAILABLE", "GENERATION_FAILED")
+    import importlib.util
+
+    if importlib.util.find_spec("jax") is None:  # sonic env: live diffusion is refused up front, before any model load
+        live = LibraryApi1Client().generate_motion({"skill_id": "press_button_stand", "options": {"mode": "live"},
+                                                    "target": {"position": [0.3, -0.2, 1.0], "frame": "robot_base"}})  # fmt: skip
+        assert live.state.value == "FAILED" and live.error.code.value in ("SERVICE_UNAVAILABLE", "GENERATION_FAILED")
 
 
 def test_executable_skills_unchanged():

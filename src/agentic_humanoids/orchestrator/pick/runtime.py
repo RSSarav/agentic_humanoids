@@ -389,7 +389,8 @@ class IsaacPickRuntime(PickRuntimeBase):
     def execute(self, motion: CanonicalMotion, *, name: str, align: bool = True, time_scale: float = 1.0, lead_in_s: float | None = None,
                 on_step: OnStep | None = None, max_s: float | None = None, extra_hold_s: float | None = None) -> SegmentResult:  # fmt: skip
         """Hot-swap ``motion`` into SONIC and step until done (+hold), a fall or ``max_s``; ``on_step`` may return a
-        replacement (installed with ``align=True`` and ``servo.swap_lead_s``; its grasp window is re-mapped).
+        replacement (installed with ``align=True`` and its ``provenance["swap_lead_s"]``, default ``servo.swap_lead_s``;
+        its grasp window is re-mapped).
 
         Example (GPU)::
 
@@ -430,7 +431,8 @@ class IsaacPickRuntime(PickRuntimeBase):
             if on_step is not None:
                 new = on_step(self, k, s)
                 if new is not None:
-                    sw = self.tr.set_reference(**tracker_args(new), align=True, lead_in_s=self.pcfg.servo.swap_lead_s,
+                    lead_sw = float((new.provenance or {}).get("swap_lead_s", self.pcfg.servo.swap_lead_s))
+                    sw = self.tr.set_reference(**tracker_args(new), align=True, lead_in_s=lead_sw,
                                                ground_fix_m=ec.ground_fix_m, time_scale=time_scale, name=f"{name}_swap{res.swaps}")  # fmt: skip
                     if (new.provenance or {}).get("grasp_window"):
                         self._schedule_window(new, self._step, int(sw.get("n_lead_in", 0)), time_scale)

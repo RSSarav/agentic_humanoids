@@ -27,7 +27,7 @@ from agentic_humanoids.common.errors import AHError, sim_error
 from agentic_humanoids.frames import Pose
 from agentic_humanoids.orchestrator.config import OrchestratorConfig
 from agentic_humanoids.orchestrator.geometry import hand_points_world, pelvis_pose
-from agentic_humanoids.orchestrator.motion_ops import tracker_args
+from agentic_humanoids.orchestrator.motion_ops import handoff_reference, tracker_args
 from agentic_humanoids.orchestrator.runtime import OnStep, SegmentResult, StepRecorder
 from agentic_humanoids.schemas import CanonicalMotion
 
@@ -98,6 +98,8 @@ class IsaacButtonRuntime:
         self._step = 0
         self._seg = -1
         self._tip_local = np.array([PRESS_TIP_LOCAL["left"], PRESS_TIP_LOCAL["right"]])
+        self._ref_frame: dict[str, np.ndarray] | None = None  # reference SONIC tracked at the last control step
+        self.tr.add_step_callback(self._track_reference)
 
     # ------------------------------------------------------------------ setup
     def _install_scene_patch(self) -> None:
@@ -157,6 +159,21 @@ class IsaacButtonRuntime:
         """
         return self.tr.robot_state()
 
+    def _track_reference(self, _tracker: Any, row: dict) -> None:
+        """Tracker step callback: keep the reference frame of the step's telemetry row (``ref_q``, pelvis pose)."""
+        self._ref_frame = {"q": np.array(row["ref_q"], dtype=np.float64), "root_pos": np.array(row["ref_root_pos"], dtype=np.float64),
+                           "root_quat": np.array(row["ref_root_quat"], dtype=np.float64)}  # fmt: skip
+
+    def reference_frame(self) -> dict | None:
+        """Reference frame SONIC tracked at the last control step: ``q`` (29), ``root_pos`` (3, env-local), ``root_quat``
+        (wxyz); None before the first step after a reset. ``execution.lead_in_from: reference`` starts lead-ins there.
+
+        Example (GPU)::
+
+            rt.reset(seed=0); rt.hold(1.0); rt.reference_frame()["q"].shape      # (29,)
+        """
+        return None if self._ref_frame is None else {k: v.copy() for k, v in self._ref_frame.items()}
+
     # ------------------------------------------------------------------ scene
     def reset(self, seed: int = 0, spawn_xy_yaw: tuple[float, float, float] | None = None) -> dict:
         """Reset the robot to SONIC's standing pose (at ``spawn_xy_yaw`` = env-local ``(x, y, yaw)`` when given),
@@ -167,6 +184,7 @@ class IsaacButtonRuntime:
             rt.reset(seed=0)["root_pos"]                                   # array([0., 0., 0.76])
             rt.reset(seed=1, spawn_xy_yaw=(0.03, -0.02, 0.05))["root_pos"]  # array([ 0.03, -0.02,  0.76])
         """
+        self._ref_frame = None  # steps the tracker takes inside reset (settle) set it again
         s = self.tr.reset(seed=seed) if spawn_xy_yaw is None else self.tr.reset(seed=seed, spawn_xy_yaw=tuple(map(float, spawn_xy_yaw)))
         self.recorder = StepRecorder()
         self._step, self._seg, self._last_motion = 0, -1, None
@@ -254,6 +272,12 @@ class IsaacButtonRuntime:
         ``on_step(runtime, k, state)`` may return a replacement motion (drift warp): it is installed with
         ``align=True`` and ``cfg.drift_warp.lead_in_s``.
 
+        The lead-in (``lead_in_s``) starts at the robot's measured state (tracker lead-in), or with
+        ``execution.lead_in_from: reference`` at :meth:`reference_frame` (:func:`~.motion_ops.handoff_reference`: the
+        lead-in frames are prepended to the installed reference and counted in ``n_lead_in``; with ``align=False`` they
+        also blend the pelvis xy and yaw from that frame, which is env-local like the open-loop motion; ``motion``'s own
+        frame numbers, ``contact_step`` and the end-of-segment pose are unchanged).
+
         Example (GPU)::
 
             seg = rt.execute(plan.motion, name="reach"); seg.terminated, seg.contact_step     # (False, 612)
@@ -262,9 +286,11 @@ class IsaacButtonRuntime:
         max_s = ec.max_segment_s if max_s is None else max_s
         extra = ec.extra_hold_s if extra_hold_s is None else extra_hold_s
         lead = ec.lead_in_s if lead_in_s is None else lead_in_s
+        inst, lead_tr, n_head = handoff_reference(motion, lead, time_scale=time_scale, ref_frame=self._ref_frame,
+                                                  lead_from=ec.lead_in_from, ground_fix_m=ec.ground_fix_m, align=align)  # fmt: skip
         t0 = time.time()
         try:
-            seg = self.tr.set_reference(**tracker_args(motion), align=align, lead_in_s=lead, ground_fix_m=ec.ground_fix_m,
+            seg = self.tr.set_reference(**tracker_args(inst), align=align, lead_in_s=lead_tr, ground_fix_m=ec.ground_fix_m,
                                         time_scale=time_scale, name=name)  # fmt: skip
         except AHError:
             raise
@@ -272,7 +298,7 @@ class IsaacButtonRuntime:
             raise AHError(sim_error(f"set_reference failed: {type(e).__name__}: {e}", stage="tracking")) from e
         self._seg += 1
         self._last_motion = motion
-        res = SegmentResult(name, start_step=self._step, n_lead_in=int(seg.get("n_lead_in", 0)))
+        res = SegmentResult(name, start_step=self._step, n_lead_in=int(seg.get("n_lead_in", 0)) + n_head)
         if motion.contact_frame is not None:
             res.contact_step = self._step + res.n_lead_in + int(round(motion.contact_frame * 50.0 / (motion.fps * time_scale)))
         n_max, extra_n, done_at = int(max_s / self.step_s), int(round(extra / self.step_s)), None

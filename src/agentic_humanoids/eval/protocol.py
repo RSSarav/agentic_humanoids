@@ -8,6 +8,8 @@
   metrics, analysis (pairs, verdict rule), the stated run counts that the expander must reproduce.
 * :func:`bundle_hash` hashes every protocol file (protocol + cells + experiments + arms + noise specs); it is recorded in
   ``internal/results/phase4_M4_protocol.md`` and in every run manifest, so a frozen protocol is checkable.
+* Post hoc experiments (designed after pre-registered results were seen, :mod:`.post_hoc`) are NOT in the bundle:
+  :func:`load_experiment_cfg` falls back to their registry for ids the protocol does not list.
 
 Example:
     >>> p = load_protocol()
@@ -462,18 +464,29 @@ def load_cells(protocol: Protocol | None = None, profile: str | None = None) -> 
 
 
 def load_experiment_cfg(exp_id: str, protocol: Protocol | None = None) -> ExperimentCfg:
-    """Load one experiment config by id (``E1``, ``E2`` ...) via the protocol's ``experiments`` map.
+    """Load one experiment config by id (``E1``, ``E2`` ...) via the protocol's ``experiments`` map. An id the protocol does
+    not list falls back to the post hoc registry (:mod:`.post_hoc`, ``configs/experiments/post_hoc/registry.yaml``, outside
+    the bundle: :func:`protocol_files` and :func:`bundle_hash` never read it).
 
     Example:
         >>> load_experiment_cfg("E4").factors["sigma_cm"]["full"]
         [0, 1, 2, 4, 8]
+        >>> e = load_experiment_cfg("E1W"); e.hypothesis, e.arms_required          # post hoc (exploratory, after E1)
+        ('none', ['A', 'B', 'BS', 'Bw', 'BSw'])
     """
     p = protocol or load_protocol()
-    if exp_id not in p.experiments:
-        raise KeyError(f"unknown experiment {exp_id!r}; known: {sorted(p.experiments)}")
-    cfg = load_config(_strip_yaml(p.experiments[exp_id]), model=ExperimentCfg)
+    rel = p.experiments.get(exp_id)
+    if rel is None:
+        from .post_hoc import load_post_hoc, post_hoc_entry  # lazy: post_hoc imports this module
+
+        ent = post_hoc_entry(exp_id, p)
+        if ent is None:
+            raise KeyError(f"unknown experiment {exp_id!r}; known: {sorted(p.experiments)}, "
+                           f"post hoc: {sorted(load_post_hoc().experiments)}")  # fmt: skip
+        rel = ent.file
+    cfg = load_config(_strip_yaml(rel), model=ExperimentCfg)
     if cfg.id != exp_id:  # type: ignore[union-attr]
-        raise ValueError(f"{p.experiments[exp_id]} declares id {cfg.id!r}, expected {exp_id!r}")  # type: ignore[union-attr]
+        raise ValueError(f"{rel} declares id {cfg.id!r}, expected {exp_id!r}")  # type: ignore[union-attr]
     return cfg  # type: ignore[return-value]
 
 

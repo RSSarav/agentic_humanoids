@@ -2,6 +2,8 @@
 import numpy as np
 import pytest
 
+pytest.importorskip("mujoco")  # the render package imports its MuJoCo scene (sonic env only)
+
 from agentic_humanoids.render.joints import MJ_JOINT_ORDER, dc27_to_29, reorder_joints
 from agentic_humanoids.render.quat import (quat_normalize, quat_rotate, quat_slerp_resample,
                                            quat_wxyz_to_xyzw, quat_xyzw_to_wxyz, rotmat_to_quat_wxyz)

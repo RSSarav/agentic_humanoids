@@ -1,10 +1,15 @@
-"""Ablation arms (issue 097): one validated YAML per arm under ``configs/experiments/ablations/``.
+"""Ablation arms (issue 097): one validated YAML per arm under ``configs/experiments/ablations/``, plus the post hoc arms.
 
 Arm letters are the benchmark arms, C-codes the Research Plan H1 conditions: A = C1 (open-loop walk-up), Ab = C1b (open-loop
 stand), B = C3 (re-ground, simulator pelvis), C = C2 (drift warp), D = C3p (re-ground, perception pelvis), E full system,
 F xyz-emitting VLM (H5), G = C5 (IK-only), H best-of-K (all candidates executed), I = C4 (no IK post-pass), J motion bank;
 K/L/M are the target-source ablation (manual / perception / agent-selected; B is the ground-truth target); T0/T2 (E6) and
 R27/R29 (153) are tracking-level arms.
+
+Post hoc arms (:mod:`.post_hoc`; not pre-registered, outside the protocol bundle) live in the directories that
+``configs/experiments/post_hoc/registry.yaml`` lists (``arms_dirs``): Bw = C3 and BSw = C3+S2 on arm A's walk-up request
+(experiment E1W). :func:`load_arms` without a directory returns both sets and refuses an arm id defined twice; pass
+``config_root() / ARMS_DIR`` for the ablation arms alone.
 
 An arm is **runnable** when every module in its ``requires_features`` exists (``configs/experiments/sweep.yaml`` maps a
 feature name to a module path; probed with ``importlib.util.find_spec``, nothing is imported). Otherwise the runner refuses
@@ -13,6 +18,8 @@ it with a message naming the missing issues; dry-run still expands it.
 Example:
     >>> arms = load_arms(); sorted(arms)[:4], arms["B"].condition, arms["A"].ik_postpass == arms["B"].ik_postpass
     (['A', 'Ab', 'B', 'BS'], 'C3', True)
+    >>> arms["Bw"].skill_id == arms["A"].skill_id, arms["Bw"].closed_loop, "Bw" in load_arms(config_root() / ARMS_DIR)
+    (True, True, False)
     >>> missing_features(arms["B"], {"execute_skill": "json", "regrounding": "no_such_module_xyz"})
     ['regrounding']
 """
@@ -91,19 +98,35 @@ class ArmConfig(ConfigModel):
 
 
 def load_arms(directory: str | Path | None = None) -> dict[str, ArmConfig]:
-    """Load every ``*.yaml`` arm file; arm ids must be unique.
+    """Load every ``*.yaml`` arm file; arm ids must be unique (ValueError otherwise).
+
+    Without ``directory``: the ablation arms (``configs/experiments/ablations/``) plus the post hoc arms of every directory in
+    ``configs/experiments/post_hoc/registry.yaml`` ``arms_dirs`` (:func:`~agentic_humanoids.eval.post_hoc.post_hoc_arm_dirs`).
+    With ``directory``: the arm files of that directory only.
 
     Example:
-        >>> len(load_arms()) >= 18
-        True
+        >>> len(load_arms()) >= 20, len(load_arms()) - len(load_arms(config_root() / ARMS_DIR))
+        (True, 2)
     """
-    d = Path(directory) if directory else config_root() / ARMS_DIR
+    if directory:
+        return _load_arm_dir(Path(directory), {}, {})
+    from .post_hoc import post_hoc_arm_dirs  # lazy: post_hoc imports eval.protocol
+
     out: dict[str, ArmConfig] = {}
+    where: dict[str, str] = {}
+    for d in [config_root() / ARMS_DIR, *post_hoc_arm_dirs()]:
+        _load_arm_dir(d, out, where)
+    return out
+
+
+def _load_arm_dir(d: Path, out: dict[str, ArmConfig], where: dict[str, str]) -> dict[str, ArmConfig]:
+    """Add the arm files of ``d`` to ``out`` (``where``: arm id -> ``<dir>/<file>`` already loaded); duplicates raise."""
     for f in sorted(d.glob("*.yaml")):
         a: ArmConfig = load_config(f, model=ArmConfig)  # type: ignore[assignment]
         if a.arm_id in out:
-            raise ValueError(f"duplicate arm id {a.arm_id} in {f.name}")
+            raise ValueError(f"duplicate arm id {a.arm_id} in {f.name} (already defined in {where[a.arm_id]})")
         out[a.arm_id] = a
+        where[a.arm_id] = f"{d.name}/{f.name}"
     return out
 
 

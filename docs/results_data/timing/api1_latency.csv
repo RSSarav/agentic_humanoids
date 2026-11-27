@@ -1,0 +1,7 @@
+schedule,k,requests,succeeded,total_s_median,total_s_min,total_s_max
+ddim100/default,1,8,6,87.8,59.5,105.8
+ddim100/default,4,8,8,120.5,83.0,128.4
+ddim100/default,8,8,8,125.7,97.9,132.9
+ddim100/scaled,1,8,6,47.5,16.0,61.5
+ddim100/scaled,4,8,8,79.2,60.5,86.4
+ddim100/scaled,8,8,8,82.8,70.0,87.5

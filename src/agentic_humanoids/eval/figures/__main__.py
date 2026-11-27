@@ -14,7 +14,9 @@ from .plots import make_all
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Make all figures for the DR condition(s); prints one line per figure.
+    """Make all figures for the DR condition(s); prints one line per figure. Every output name ends in ``_dr<dr>`` (a
+    heatmap also names its factor level), so ``--dr all`` keeps both conditions, e.g. ``results_table_dron.md`` and
+    ``results_table_droff.md``.
 
     Example:
         >>> main(["/nonexistent_exp_dir"])  # doctest: +ELLIPSIS

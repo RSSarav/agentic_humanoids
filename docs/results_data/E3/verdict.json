@@ -1,0 +1,51 @@
+{
+  "base": "G",
+  "ci": [
+    -0.05714285714285714,
+    0.2571428571428571
+  ],
+  "crosscheck_column": "success_contact",
+  "diff": 0.1,
+  "dr": "on",
+  "hypothesis": "H3",
+  "missing_runs": [],
+  "n_min": 70,
+  "n_pairs": 70,
+  "protocol_hash": "8486c72e342eddea",
+  "rate_base": 0.4,
+  "rate_treat": 0.5,
+  "reason": "CI lower bound -0.057 > -0.1",
+  "reconciliation": {
+    "excluded": 0,
+    "failed": 0,
+    "headline_missing": 0,
+    "headline_missing_fraction": 0.0,
+    "headline_planned": 140,
+    "max_missing_fraction": 0.02,
+    "max_provenance_mismatch_fraction": 0.0,
+    "missing": 0,
+    "missing_fraction": 0.0,
+    "ok": 280,
+    "planned": 280,
+    "provenance_checked": 280,
+    "provenance_mismatch": 0,
+    "unplanned": 0
+  },
+  "success_column": "detector",
+  "synthetic": false,
+  "treat": "B",
+  "verdict": "supported",
+  "verdict_crosscheck": {
+    "ci": [
+      -0.02857142857142857,
+      0.22857142857142856
+    ],
+    "diff": 0.1,
+    "n_min": 70,
+    "n_pairs": 70,
+    "reason": "CI lower bound -0.029 > -0.1",
+    "success_base": null,
+    "success_treat": null,
+    "verdict": "supported"
+  }
+}

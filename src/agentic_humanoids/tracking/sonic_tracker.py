@@ -38,6 +38,7 @@ from typing import Callable
 import numpy as np
 
 from agentic_humanoids.common.errors import AHError, invalid_request, sim_error, tracking_fault
+from agentic_humanoids.common.gpu import job_tmpdir
 from agentic_humanoids.tracking.clock import MIN_HOLD_S, PlaybackClock, hold_extension_due
 from agentic_humanoids.tracking.config import REPO, SONIC_DIR, TrackerConfig
 from agentic_humanoids.tracking.dr import redraw_startup_dr, reset_plan
@@ -164,8 +165,7 @@ class SonicTracker:
         os.environ.setdefault("OMNI_KIT_ACCEPT_EULA", "YES")
         os.environ.setdefault("WANDB_MODE", "disabled")
         os.environ["HYDRA_FULL_ERROR"] = "1"
-        os.environ.setdefault("TMPDIR", str(REPO / ".tmp"))
-        (REPO / ".tmp").mkdir(exist_ok=True)
+        os.environ.setdefault("TMPDIR", str(job_tmpdir(REPO)))  # resolved <repo>/.tmp (snapshot-safe socket paths)
         fix_lock_mode()
         orig_cwd = os.getcwd()
         os.chdir(SONIC_DIR)

@@ -1,0 +1,30 @@
+# Post hoc experiment registry: experiments designed AFTER pre-registered results were seen. Exploratory and descriptive only:
+# hypothesis none, no verdict rule, never pooled with a pre-registered experiment, never used to revise a hypothesis.
+# Loaded by agentic_humanoids.eval.post_hoc.load_post_hoc(); see README.md in this directory.
+#
+# Why this is not protocol amendment 4 (protocol_v1.yaml "amendments"), and why these files are outside the protocol bundle:
+#  * Amendments are allowed only before the first result (stopping_rules.amendments_only_before_first_result: true). E1W was
+#    designed after the E1 results were seen.
+#  * An amendment changes the bundle hash (eval.protocol.bundle_hash over protocol_v1.yaml, the cells files, the experiment
+#    files protocol_v1.yaml lists with their noise specs, and ablations/*.yaml). Every E1-E4 / ABL plan and run manifest
+#    records 8486c72e342eddea, and protocol_hash is one of the keys sweep --reuse-from matches, so a new hash would refuse to
+#    reuse every E1 run that E1W pairs with. The eval README test of the documented hash (test_documented_bundle_hash_is_current)
+#    would also need that README edited.
+#  * eval.protocol.protocol_files never reads experiments/post_hoc/, so the bundle hash, every pre-registered plan and every
+#    pre-registered analysis stay as they are. The files here are hashed separately (eval.post_hoc.post_hoc_files_hash) and the
+#    hash is written into each post hoc analysis (verdict.json "post_hoc").
+# Wiring: eval.protocol.load_experiment_cfg falls back to this registry for ids protocol_v1.yaml does not list; eval.arms.load_arms()
+# also reads arms_dirs (an arm id defined twice is refused); eval.analysis labels every output of a post hoc experiment.
+config_version: 1
+arms_dirs: [experiments/post_hoc/arms]
+experiments:
+  E1W:
+    file: experiments/post_hoc/E1W.yaml
+    after: E1
+    label: "POST HOC (exploratory): designed after the E1 results were seen; not pre-registered; descriptive only"
+    reason: >-
+      In E1 only the open-loop arm A walks up (press_button, button walkup_extra_m = 1.15 m further ahead); the closed-loop
+      arms B and BS press in place at the standoff (press_button_stand). SONIC covered a median 0.56 m of the ~1.15 m commanded
+      walk and A pressed about 0.6 m short, so E1 cannot say how closed-loop re-grounding does after a walk-up. E1W adds Bw
+      (C3) and BSw (C3+S2) that send A's walk-up request closed loop, paired with E1's A, B and BS (copied, not re-run) on
+      identical (cell, generation seed) at DR on.

@@ -78,11 +78,25 @@ def resolve(p: str | Path) -> Path:
 
 
 def _rel(p: str | Path) -> str:
-    q = Path(p).resolve()
-    try:
-        return str(q.relative_to(repo_root().resolve()))
-    except ValueError:
-        return str(q)
+    """Repo-relative path string when ``p`` lies under the repo root, else the resolved absolute path.
+
+    Lexical comparison first, so a path inside a code snapshot (``AH_ROOT`` = the snapshot, whose ``runs/`` is a symlink
+    to the shared outputs) stays ``runs/...`` and the job file does not depend on the snapshot directory; then the
+    resolved paths. A lexical match that climbs out with ``..`` does not count.
+
+    Example:
+        >>> _rel(repo_root() / "runs" / "x"), _rel("/elsewhere/x")
+        ('runs/x', '/elsewhere/x')
+    """
+    q, root = Path(p), repo_root()
+    for a, b in ((q, root), (q.resolve(), root.resolve())):
+        try:
+            r = a.relative_to(b)
+        except ValueError:
+            continue
+        if ".." not in r.parts:
+            return str(r)
+    return str(q.resolve())
 
 
 def make_job(

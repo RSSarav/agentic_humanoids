@@ -6,8 +6,11 @@ and ``AH_TEST_PROC_ROOT`` points ``lib.sh`` at a fake ``/proc`` tree whose entri
 
 What is pinned here:
   * unset ``AH_GPU_SHARE`` = the old idle-only behaviour (our own process on the GPU -> exit 3);
-  * share mode accepts a GPU only if EVERY compute process is ours (cwd under the repo root AND ``AH_ROOT`` in its
-    environment), so a same-uid ``other_job`` job (other cwd, no ``AH_ROOT``) still refuses the GPU;
+  * share mode accepts a GPU only if EVERY compute process is ours (cwd under the repo root, or under the target of
+    one of the root's top-level links, AND ``AH_ROOT`` in its environment), so a same-uid ``other_job`` job (other
+    cwd, no ``AH_ROOT``) still refuses the GPU;
+  * a code snapshot (data dirs linked back to the repo): its own jobs booting under the linked ``runs/`` or
+    ``submodules/`` are ours with ``AH_ROOT=<snapshot>``; a repo job in the same place is foreign to it and vice versa;
   * the job cap, the free-memory floor, unexplained memory, jobs still starting (registry), the per-GPU lock.
 
 Run (CPU only, about 10 s):
@@ -28,12 +31,12 @@ from pathlib import Path
 import pytest
 
 REPO = Path(__file__).resolve().parents[2]
-SCRIPTS = REPO / "scripts" / "remote" / "the GPU host"
+SCRIPTS = REPO / "scripts" / "remote" / "clifford"
 RUN_JOB = SCRIPTS / "run_job.sh"
 LIB = SCRIPTS / "lib.sh"
 
 pytestmark = pytest.mark.skipif(
-    not RUN_JOB.exists() or sys.platform != "linux", reason="needs the the GPU host bash bundle on Linux"
+    not RUN_JOB.exists() or sys.platform != "linux", reason="needs the GPU-host bash bundle (scripts/remote/clifford) on Linux"
 )
 
 STUB_NVIDIA_SMI = r'''#!{python}
@@ -145,6 +148,19 @@ class FakeHost:
         """A same-user process of another project (other_job): other cwd, no AH_ROOT."""
         self.add_proc(pid, self.tmp / "other_job", {"PATH": "/usr/bin", "HOME": "/home/u"}, sid)
 
+    def snapshot(self, name: str = "m4_" + "0" * 12) -> Path:
+        """A code snapshot of the repo laid out like scripts/eval/snapshot_code.sh: its data dirs are links back.
+
+        Example: FakeHost(tmp).snapshot() -> <tmp>/repo/.snapshots/m4_000000000000 (runs -> ../../runs, ...).
+        """
+        snap = self.root / ".snapshots" / name
+        (snap / "scripts").mkdir(parents=True, exist_ok=True)
+        for d in ("assets", "submodules", ".envs", "runs", "logs", ".tmp", "internal", "docs", "services"):
+            (self.root / d).mkdir(exist_ok=True)
+            if not (snap / d).is_symlink():
+                (snap / d).symlink_to(f"../../{d}", target_is_directory=True)
+        return snap
+
     def register(self, gpu: int, pid: int, start: int) -> Path:
         """Writes a run_job.sh registry entry as ah_job_register would."""
         d = self.root / ".tmp" / "run_job" / f"gpu{gpu}"
@@ -175,9 +191,9 @@ class FakeHost:
                       **extra)  # fmt: skip
         return r.returncode, r.stderr
 
-    def is_ours(self, pid: str) -> tuple[int, str]:
-        """ah_pid_is_ours; returns (0 | 1, reason)."""
-        r = self.bash('if ah_pid_is_ours "$1"; then echo OURS; else echo "NOT:${AH_PID_REASON}"; fi', pid)
+    def is_ours(self, pid: str, **extra: str) -> tuple[int, str]:
+        """ah_pid_is_ours (seen from AH_ROOT=repo root, or e.g. AH_ROOT=<snapshot> via extra); returns (0 | 1, reason)."""
+        r = self.bash('if ah_pid_is_ours "$1"; then echo OURS; else echo "NOT:${AH_PID_REASON}"; fi', pid, **extra)
         assert r.returncode == 0, r.stderr
         out = r.stdout.strip()
         return (0, "") if out == "OURS" else (1, out[4:])
@@ -237,7 +253,7 @@ def test_empty_share_value_means_default_mode(host: FakeHost) -> None:
 def test_usage_mentions_sharing(host: FakeHost) -> None:
     r = subprocess.run(["bash", str(RUN_JOB)], env=host.env(), capture_output=True, text=True, timeout=30)
     assert r.returncode == 2
-    assert "AH_GPU_SHARE" in r.stderr and "Exit codes" in r.stderr
+    assert "AH_GPU_SHARE" in r.stderr and "Exit codes" in r.stderr and "3 GPU refused" in r.stderr  # whole header printed
 
 
 # ---------------------------------------------------------------- share mode end to end
@@ -335,6 +351,75 @@ def test_stat_parsing_survives_odd_process_names(host: FakeHost) -> None:
     host.add_proc(401, cwd=host.root, env={"AH_ROOT": str(host.root)}, sid=400, start=777, comm="Isaac (Sim) x")
     r = host.bash('ah_proc_stat_field 401 6; ah_proc_stat_field 401 22')
     assert r.stdout.split() == ["400", "777"], r.stderr
+
+
+# ---------------------------------------------------------------- ownership seen from a code snapshot
+
+
+def test_snapshot_job_booting_under_a_linked_dir_is_ours(host: FakeHost) -> None:
+    """SONIC boots with the cwd in SONIC_DIR (<snap>/submodules/...) and in Hydra's run dir (<snap>/runs/...). /proc
+    shows those cwds resolved through the snapshot's links, i.e. under <repo>/. With AH_ROOT=<snap> they are ours."""
+    snap = host.snapshot()
+    sonic = snap / "submodules" / "GR00T-WholeBodyControl"
+    hydra = snap / "runs" / "tracking" / "launch" / "hydra"
+    for d in (sonic, hydra):
+        d.mkdir(parents=True)
+    for pid, cwd in ((701, sonic), (702, hydra), (703, snap)):
+        host.add_proc(pid, cwd=cwd.resolve(), env={"AH_ROOT": str(snap)}, sid=700)
+        assert host.is_ours(str(pid), AH_ROOT=str(snap)) == (0, ""), cwd
+
+
+def test_repo_job_in_a_linked_dir_stays_foreign_to_the_snapshot(host: FakeHost) -> None:
+    """Same cwd (<repo>/submodules/...) but started from the repo checkout (AH_ROOT=<repo>): foreign to the snapshot,
+    ours to the repo. A snapshot job there is foreign to the repo. AH_ROOT, not the cwd, keeps the checkouts apart."""
+    snap = host.snapshot()
+    sonic = snap / "submodules" / "GR00T-WholeBodyControl"
+    sonic.mkdir(parents=True)
+    host.add_proc(711, cwd=sonic.resolve(), env={"AH_ROOT": str(host.root)}, sid=710)
+    rc, why = host.is_ours("711", AH_ROOT=str(snap))
+    assert rc == 1 and f"its AH_ROOT '{host.root}' is not" in why, why
+    assert host.is_ours("711") == (0, "")
+    host.add_proc(712, cwd=sonic.resolve(), env={"AH_ROOT": str(snap)}, sid=712)
+    rc, why = host.is_ours("712")
+    assert rc == 1 and f"its AH_ROOT '{snap}' is not" in why, why
+
+
+@pytest.mark.parametrize("case", ["unrelated_cwd", "repo_root_cwd", "link_to_slash", "link_to_parent"])
+def test_snapshot_links_do_not_widen_ownership(host: FakeHost, case: str) -> None:
+    """AH_ROOT=<snap> in its environment, but the cwd is neither in the snapshot nor in a dir its links point to:
+    foreign. A link to / (seen from a process whose cwd is /, e.g. a daemon) or to a parent of the snapshot (here the
+    repo root) does not count as a data dir."""
+    snap = host.snapshot()
+    cwd = host.tmp / "other_job"
+    if case == "repo_root_cwd":
+        cwd = host.root
+    elif case == "link_to_slash":
+        (snap / "everything").symlink_to("/", target_is_directory=True)
+        cwd = Path("/")
+    elif case == "link_to_parent":
+        (snap / "repo").symlink_to("../..", target_is_directory=True)
+        cwd = host.root / "scripts"
+    host.add_proc(721, cwd=cwd, env={"AH_ROOT": str(snap)}, sid=720)
+    rc, why = host.is_ours("721", AH_ROOT=str(snap))
+    assert rc == 1 and "outside" in why, why
+
+
+def test_packed_launch_from_snapshot_joins_its_own_booting_job(host: FakeHost) -> None:
+    """End to end: the snapshot's SONIC job boots in <repo>/runs/... (Hydra run dir) on GPU 4. A packed launch from
+    the snapshot joins it; a packed launch from the repo checkout refuses the GPU (exit 3, not ours)."""
+    snap = host.snapshot()
+    hydra = snap / "runs" / "tracking" / "launch" / "hydra"
+    hydra.mkdir(parents=True)
+    host.add_gpu(4, used=3410, free=20725, util=25)
+    host.add_proc(801, cwd=hydra.resolve(), env={"PATH": "/usr/bin", "AH_ROOT": str(snap)}, sid=800)
+    host.add_app(4, 801, 3398, ".envs/sonic/bin/python")
+    r = host.run_job(4, "logs/snap_b.log", "true", AH_GPU_SHARE="2", AH_ROOT=str(snap))
+    assert r.returncode == 0, r.stderr
+    assert "GPU 4 shareable: 1 of our jobs" in r.stderr
+    assert "[run_job] EXIT_CODE=0" in wait_exit_line(host.root / "logs" / "snap_b.log")  # the snapshot's logs link
+    r = host.run_job(4, "logs/repo_c.log", "true", AH_GPU_SHARE="2")
+    assert r.returncode == 3, r.stderr
+    assert "not ours: pid 801" in r.stderr and f"its AH_ROOT '{snap}' is not" in r.stderr, r.stderr
 
 
 # ---------------------------------------------------------------- limits (ah_gpu_check_share)

@@ -22,6 +22,9 @@ backgrounds the launcher and logs to ``logs/``):
   DIR`` (repeatable) first copies finished ``ok`` runs with the same run id, arm config, unit, seeds, DR, factors, backend
   and protocol hash from an earlier experiment dir (e.g. E1's arm B runs into E3 / ABL: same request, same seeds; DR-on
   draws are per-reset from the sim seed) and marks them ``reused_from`` in the manifest, instead of re-running them.
+  ``--reuse-required A,B,BS``: every planned run of those arms must be completed in the exp dir after that copy (copied, or
+  already there); otherwise the sweep is refused (``status.json`` state ``refused``, exit 2) before any job is built or
+  launched (post hoc E1W pairs its new arms with E1's copied A / B / BS runs and must never re-run them).
 * ``worker --job F``   (used by the launcher) execute one job.
 * ``status EXP_DIR``   counts by status.
 
@@ -228,23 +231,31 @@ def run_sweep(
     exp: str, profile: str, *, backend: str | None = None, launcher: str = "runjob", exp_dir: str | Path | None = None,
     gpus: list[int] | None = None, max_procs: int | None = None, limit: int | None = None, shard_spec: str | None = None,
     include_optional: bool = True, sweep_overrides: list[str] | None = None, quiet: bool = False, orphans: str = "wait",
-    only_arms: list[str] | None = None, reuse_from: list[str | Path] | None = None,
+    only_arms: list[str] | None = None, reuse_from: list[str | Path] | None = None, reuse_required: list[str] | None = None,
 ) -> dict[str, Any]:  # fmt: skip
     """Run (or resume) one experiment; returns the final status dict (also written to ``<exp_dir>/status.json``).
 
     ``orphans``: what to do with live workers of an earlier launch of this experiment dir (see module doc): ``wait`` for
     them (default) or ``refuse`` (exit 2). ``only_arms``: run only these arms; ``reuse_from``: experiment dirs whose
-    matching finished runs are copied instead of re-run (:func:`reuse_completed`).
+    matching finished runs are copied instead of re-run (:func:`reuse_completed`); ``reuse_required``: arms whose every
+    planned run must be completed in the exp dir after that copy, else refuse (these arms are never executed here).
 
     Raises:
-        SystemExit(2): a required arm is blocked, a run fails its preflight, or live workers exist with ``orphans="refuse"``
-        (nothing is launched).
+        SystemExit(2): a required arm is blocked, a run fails its preflight, live workers exist with ``orphans="refuse"``,
+        or a ``reuse_required`` arm has no planned run or a planned run that is not completed after the reuse (nothing is
+        launched).
 
     Example:
         >>> import tempfile
         >>> st = run_sweep("E6", "tiny", backend="stub", launcher="inline", exp_dir=tempfile.mkdtemp(), quiet=True)
         >>> st["counts"]["ok"], st["n_runs"]
         (8, 8)
+        >>> d = Path(tempfile.mkdtemp())
+        >>> try:                                       # nothing to copy B from: refused, nothing runs
+        ...     run_sweep("E3", "tiny", backend="stub", launcher="inline", exp_dir=d, quiet=True, reuse_required=["B"])
+        ... except SystemExit as e:
+        ...     e.code, json.loads((d / "status.json").read_text())["state"], sorted(p.name for p in d.glob("*__*"))
+        (2, 'refused', [])
     """
     sweep = load_sweep_config(overrides=sweep_overrides)
     protocol = load_protocol()
@@ -283,6 +294,13 @@ def run_sweep(
         _say(quiet, f"REFUSED {exp}/{profile}: {len(bad)} run(s) fail preflight, e.g. {bad[0][1]}")
         write_json_atomic(ed / "status.json", {"exp": exp, "profile": profile, "state": "refused", "reason": bad[0][1], "n_bad": len(bad)})
         raise SystemExit(2)
+    req_arms = list(dict.fromkeys(reuse_required or []))
+    unplanned = [a for a in req_arms if not any(r.arm == a for r in plan.runs)]
+    if unplanned:
+        msg = f"--reuse-required arm(s) {', '.join(unplanned)} have no planned run in {exp}/{profile} (not an arm of it, or not selected)"
+        _say(quiet, f"REFUSED {exp}/{profile}: {msg}")
+        write_json_atomic(ed / "status.json", {"exp": exp, "profile": profile, "state": "refused", "reason": msg})
+        raise SystemExit(2)
     lock = _lock(ed)
     try:
         _handle_orphans(ed, exp, profile, orphans, sweep.poll_s, quiet)
@@ -291,6 +309,16 @@ def run_sweep(
         if reuse_from:
             reused = reuse_completed(ed, runs, arms, list(reuse_from))
             _say(quiet, f"{exp}/{profile}: reused {len(reused)} finished run(s) from {sorted({x['from'] for x in reused})}")
+        if req_arms:  # before sharding and before any job file: these arms are copied, never executed here
+            miss = [r.run_id for r in runs if r.arm in req_arms and not completed_ok(ed, r.run_id, r.config_hash)]
+            if miss:
+                src = ", ".join(_show(Path(s)) for s in reuse_from or []) or "none given"
+                msg = (f"{len(miss)} planned run(s) of reuse-required arm(s) {','.join(req_arms)} are not completed in {_show(ed)} "
+                       f"after the reuse (--reuse-from: {src}), e.g. {miss[0]}")  # fmt: skip
+                _say(quiet, f"REFUSED {exp}/{profile}: {msg}")
+                write_json_atomic(ed / "status.json", {"exp": exp, "profile": profile, "state": "refused", "reason": msg,
+                                                       "n_missing_reuse": len(miss), "missing_reuse": miss[:50]})  # fmt: skip
+                raise SystemExit(2)
         if shard_spec:
             i, n = (int(x) for x in shard_spec.split("/"))
             runs = shard(runs, i, n)
@@ -422,6 +450,9 @@ def main(argv: list[str] | None = None) -> int:
     rp.add_argument("--required-only", action="store_true")
     rp.add_argument("--arms", default=None, help="comma list: run only these arms (others listed as not run)")
     rp.add_argument("--reuse-from", action="append", default=[], help="experiment dir whose matching ok runs are copied, not re-run")
+    rp.add_argument("--reuse-required", default=None,
+                    help="comma list of arms that are only copied: every planned run of them must be completed after --reuse-from, "
+                         "else refuse (exit 2) before anything launches")  # fmt: skip
     rp.add_argument("--set", action="append", default=[], help="sweep.yaml override, e.g. runs_per_job=4")
     rp.add_argument("--orphans", default="wait", choices=["wait", "refuse"],
                     help="live workers of an earlier launch: wait for them (default) or refuse (exit 2)")
@@ -463,7 +494,8 @@ def main(argv: list[str] | None = None) -> int:
         run_sweep(a.exp, a.profile, backend=a.backend, launcher=a.launcher, exp_dir=resolve(a.exp_dir) if a.exp_dir else None,
                   gpus=gl, max_procs=a.max_procs, limit=a.limit, shard_spec=a.shard, include_optional=not a.required_only,
                   sweep_overrides=a.set, quiet=a.quiet, orphans=a.orphans, only_arms=a.arms.split(",") if a.arms else None,
-                  reuse_from=[resolve(x) for x in a.reuse_from] or None)  # fmt: skip
+                  reuse_from=[resolve(x) for x in a.reuse_from] or None,
+                  reuse_required=[x for x in a.reuse_required.split(",") if x] if a.reuse_required else None)  # fmt: skip
     except SystemExit as e:
         return int(e.code or 0)
     return 0

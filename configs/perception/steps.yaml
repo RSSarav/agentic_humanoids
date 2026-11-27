@@ -1,0 +1,19 @@
+# Perception step images (src/agentic_humanoids/perception/steps.py): what a backend did on one frame, saved as images +
+# data for demo clips and debugging. Drawing settings only; nothing here changes a perception result.
+# Loaded by: agentic_humanoids.perception.steps.load_steps_config(["key=value", ...])
+config_version: 1
+object_id: button_1          # object whose steps are drawn (its class is queried from the backend's last frame)
+mask_rgb: [60, 140, 255]     # detection mask tint
+mask_alpha: 0.45
+box_rgb: [255, 200, 0]       # detector box
+inlier_rgb: [60, 210, 110]   # plane inliers (3D step)
+outlier_rgb: [235, 70, 70]   # mask points off the plane
+plane_rgb: [79, 179, 255]
+target_rgb: [255, 255, 255]
+gt_rgb: [40, 220, 60]        # simulator ground truth marker (error is reported, never used by the backend)
+depth_percentiles: [1.0, 90.0]   # colour range over valid depth (90: the far floor does not flatten the wall)
+points_max: 4000             # 3D step: at most this many points drawn (seeded subsample)
+plane_half_m: 0.05           # plane patch half-size around the target
+normal_len_m: 0.06
+points_view: [16.0, -128.0]  # 3D step camera (elevation, azimuth) in degrees, robot_base axes
+background: [15, 20, 25]

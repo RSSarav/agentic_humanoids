@@ -8,9 +8,10 @@
 |---|---|
 | `errors.py` | `ErrorCode` (14 codes), `ErrorInfo` model, `AHError` exception, helper constructors |
 | `logging.py` | JSONL logger, `request_id`/`run_id`/`stage` contextvars, quiet stderr (WARNING+) |
-| `gpu.py` | `pick_gpu`, `parse_nvidia_smi_csv`, `isaac_env`, `jax_env`, `ensure_isaac_lock_permissions` (shell twin: `scripts/env/host_env.sh`) |
+| `gpu.py` | `pick_gpu`, `parse_nvidia_smi_csv`, `isaac_env`, `jax_env`, `ensure_isaac_lock_permissions` (shell twin: `scripts/env/host_env.sh`); `job_tmpdir(root)`: the job `TMPDIR` (`<root>/.tmp` with symlinks resolved, so runs from a code snapshot keep multiprocessing socket paths under Linux's 107-byte limit; falls back to `/tmp/ah-<uid>` when `<root>/.tmp` is longer than 75 bytes (bytes, not characters); shell twin: `scripts/env/tmpdir.sh`) |
 | `config.py` | `load_config`, dotted overrides, `${env:VAR}`, `extends`, `dump_resolved`, `config_hash`, `ConfigModel` |
-| `runs.py` | `RunContext`, `write_manifest`, `append_index`, git/submodule SHAs |
+| `runs.py` | `RunContext`, `write_manifest`, `append_index`, `read_jsonl` (skips a line cut off mid-write), git/submodule SHAs; `code_snapshot(root=None)` / `code_snapshot_id(root=None)`: the code-snapshot record `SNAPSHOT.json` and its id (`None` in a normal checkout) |
+| `watchdog.py` | `RunWatchdog(timeout_s, on_timeout=..., exit_code=75)`: a daemon thread that ends the process when one guarded step exceeds its limit, even when the main thread is blocked in native code (where `SIGALRM` handlers never run); `STALL_EXIT_CODE` = 75 tells a driver to relaunch with resume |
 
 ## Errors (`errors.py`)
 Errors cross module boundaries as `ErrorInfo` JSON, never bare exceptions. Inside a process use `AHError(info)`.
@@ -40,7 +41,8 @@ e.model_dump_json()
 raise AHError(e)                      # exception form;  AHError.from_json(exc.to_json()).info == e
 from_exception(TimeoutError("x"))     # -> ErrorInfo(code=TIMEOUT)
 ```
-A test parses ADR-10 in `internal/Plans/Simulation_Architecture_Decisions.md` and asserts the enum matches it.
+`tests/unit/test_errors.py` asserts exactly 14 unique codes; its check against the architecture decision record's
+error-code list (ADR-10) is skipped when that record is not present, as in a fresh clone.
 
 ## Logging (`logging.py`)
 ```python
@@ -83,7 +85,9 @@ with RunContext("exp", config=cfg, seeds={"global": 0}, gpu_id=9) as run:
     run.write_metrics({"success": 1.0})
 ```
 Layout: `runs/<exp>/<run_id>/{manifest.json, config_resolved.yaml?, metrics.json, motions/, telemetry/, media/, logs/}` and `runs/<exp>/index.jsonl` (one line per finished run).
-`run_id = YYYYMMDDTHHMMSSZ-<8hex>`. Manifest keys: `schema_version, run_id, experiment, status (running|ok|error), started_utc, finished_utc, git_sha, git_dirty, submodule_shas, versions, config, config_hash, seeds, host, gpu_id, command, parent_run_id, error` (+ `size_bytes`, `size_warning`). Written atomically at start (`running`) and at exit. `git_sha` is `null` while the repo has no commits. A run dir > 2 GiB triggers a warning.
+`run_id = YYYYMMDDTHHMMSSZ-<8hex>`. Manifest keys: `schema_version, run_id, experiment, status (running|ok|error), started_utc, finished_utc, git_sha, git_dirty, code_snapshot, submodule_shas, versions, config, config_hash, seeds, host, gpu_id, command, parent_run_id, error` (+ `size_bytes`, `size_warning`). Written atomically at start (`running`) and at exit. `git_sha` / `git_dirty` are `null` while the repo has no commits or when the root is not the top level of a git work tree. A run dir > 2 GiB triggers a warning.
+
+Code snapshots (`scripts/eval/snapshot_code.sh`, see the eval README): a snapshot root holds `SNAPSHOT.json` (`id` = `m4_<hash12>`, `hash`, `trees`, `parent_git_sha`, `parent_git_dirty`, `created_utc`), written last. There `git_info()` returns the recorded `parent_git_sha` / `parent_git_dirty` without asking git (the snapshot has no `.git`, so git would describe the parent's current worktree), and `code_snapshot` in the manifest is `code_snapshot_id()`: `$AH_CODE_SNAPSHOT` (exported by the snapshot's `scripts/eval/run_m4_benchmarks.sh`), else the record's `id`, else `null`.
 
 ## Quality gate
 `scripts/ci/run_checks.sh [-e env] [-p "test paths"] [-l "lint paths"] [--sim]` — ruff (else compileall) then `pytest -m "not sim and not llm"` in trajgen and sonic; details to `logs/ci_<ts>.log`, one PASS/FAIL line per stage on stderr, non-zero exit on any failure.
@@ -92,5 +96,6 @@ Layout: `runs/<exp>/<run_id>/{manifest.json, config_resolved.yaml?, metrics.json
 ```bash
 .envs/trajgen/bin/python -m pytest tests/unit/test_errors.py tests/unit/test_common_infra.py -q
 .envs/sonic/bin/python   -m pytest tests/unit/test_errors.py tests/unit/test_common_infra.py -q
+.envs/sonic/bin/python   -m pytest tests/unit/test_code_snapshot.py -q    # code snapshot record, git_info / code_snapshot provenance
 .envs/sonic/bin/python -m pytest --doctest-modules src/agentic_humanoids/common -q   # docstring examples
 ```

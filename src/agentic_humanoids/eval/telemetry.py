@@ -10,9 +10,15 @@ Supported layouts (auto-detected by :func:`load_telemetry`):
   ``step, time_s, segment, root_pos, root_quat, q, q_ref, q_tracker, hand_tip (T,2,3), wrist_pos, wrist_quat,
   button_travel, button_force, pressed, terminated, body_names, button_pos, button_yaw``. It stores joints but no body
   positions and no reference root, so bodies come from the numpy G1 FK (``adapter.fk``, 30 MJCF bodies; it reproduces
-  the recorded wrist positions to < 0.1 mm) and the reference is posed at the robot's MEASURED pelvis (API-2 re-grounds
-  the reference there; SONIC does not track root position): ``meta["reference_root"] == "robot"``, so world-frame and
+  the recorded wrist positions to < 0.1 mm) and the reference is posed at the robot's MEASURED pelvis pose (no reference
+  root is recorded; SONIC does not track root position): ``meta["reference_root"] == "robot"``, so world-frame and
   drift quantities against the reference are zero by construction (:data:`REFERENCE_ROOT_DEGENERATE` in ``metrics``).
+  The tracker's reference pelvis is at most re-grounded in xy / yaw when a segment starts (open-loop reaches are not) and
+  keeps the motion's own tilt. So here ``mpjpe_l`` and its subsets (root-relative) leave out the robot-vs-reference pelvis
+  orientation error, ``vel_dist`` / ``accel_dist`` (world-frame, no root subtraction) leave out the pelvis velocity /
+  acceleration error and pick up the robot's own pelvis motion, and ``valid`` is every row before the first termination
+  (no lead-in / end-hold split): not SONIC's definitions (API-2's own ``mpjpe_l_mm`` is SONIC's ``mpjpe_l``;
+  ``metrics.telemetry_row``).
   ``frame`` is the recorder row index, the index API-2's ``contact_step`` uses.
 * ``compat``: the batched SONIC eval recording ``traj.npz`` (``robot_q (S,N,29), ref_q, robot_body (S,N,14,3), ref_body,
   motion_ids, frame, terminated, motion_keys``); :func:`load_compat_traj` splits it into one :class:`Telemetry` per

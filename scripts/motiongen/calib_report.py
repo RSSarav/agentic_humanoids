@@ -35,18 +35,35 @@ def cm(v: Any, nd: int = 1) -> str:
     return "-" if v is None else f"{100 * float(v):.{nd}f}"
 
 
-def decide(fit_p: dict, val_p: dict | None, min_gain_m: float = 0.01) -> tuple[str, str]:
-    """Per-skill decision: ``adopt`` when the held-out A/B lowers the selected candidate's median pre-IK error by at least
-    ``min_gain_m``, the paired 95 % bootstrap interval of that change lies below 0, and no request fails that succeeded
-    with the current map; ``keep`` otherwise; ``untested`` without an A/B.
+def _ci(c: list[float] | None) -> str:
+    """'[lo, hi] cm' text of a metre interval ('n/a' for None).
 
     Example:
-        >>> v = {"current": {"pre_ik_selected": {"median": 0.08}, "succeeded": 6},
-        ...      "new": {"pre_ik_selected": {"median": 0.05}, "succeeded": 6}, "paired_selected_ci95_median": [-0.04, -0.01]}
+        >>> _ci([-0.058, -0.013]), _ci(None)
+        ('[-5.8, -1.3] cm', 'n/a')
+    """
+    return "n/a" if c is None else f"[{cm(c[0])}, {cm(c[1])}] cm"
+
+
+def decide(fit_p: dict, val_p: dict | None, min_gain_m: float = 0.01) -> tuple[str, str]:
+    """Per-skill decision: ``adopt`` when the held-out A/B lowers the selected candidate's median pre-IK error by at least
+    ``min_gain_m``, the paired 95 % bootstrap interval of that change lies below 0 (both the pair-resampled one and,
+    when present, the one that resamples whole targets), and no request fails that succeeded with the current map;
+    ``keep`` otherwise (every reason that applies is listed, the interval first); ``untested`` without an A/B.
+
+    Example:
+        >>> v = {"current": {"pre_ik_selected": {"median": 0.08}, "succeeded": 6, "n_requests": 6},
+        ...      "new": {"pre_ik_selected": {"median": 0.05}, "succeeded": 6, "n_requests": 6},
+        ...      "paired_selected_ci95_median": [-0.04, -0.01]}
         >>> decide({"chosen": "per_axis"}, v)[0], decide({"chosen": "per_axis"}, None)[0]
         ('adopt', 'untested')
         >>> decide({"chosen": "per_axis"}, {**v, "paired_selected_ci95_median": [-0.04, 0.01]})[0]
         'keep'
+        >>> decide({"chosen": "per_axis"}, {**v, "paired_selected_ci95_median_by_target": [-0.04, 0.002]})[0]
+        'keep'
+        >>> lost = {**v, "paired_selected_ci95_median": [-0.04, 0.01], "new": {**v["new"], "succeeded": 5}}
+        >>> decide({"chosen": "per_axis"}, lost)[1].split(":")[0], "also fewer successes" in decide({"chosen": "x"}, lost)[1]
+        ('no clear gain', True)
     """
     if not fit_p.get("chosen"):
         return "keep", "no usable map (every model fails the inverse checks)"
@@ -56,21 +73,61 @@ def decide(fit_p: dict, val_p: dict | None, min_gain_m: float = 0.01) -> tuple[s
     mc, mn = c["pre_ik_selected"]["median"], n["pre_ik_selected"]["median"]
     if mc is None or mn is None:
         return "keep", "A/B incomplete"
-    if n["succeeded"] < c["succeeded"]:
-        return "keep", f"fewer successes with the new map ({n['succeeded']} vs {c['succeeded']})"
-    ci = val_p.get("paired_selected_ci95_median")
-    cis = "n/a" if ci is None else f"[{cm(ci[0])}, {cm(ci[1])}] cm"
-    if mc - mn >= min_gain_m and ci is not None and ci[1] < 0:
-        return "adopt", f"selected pre-IK median {cm(mc)} -> {cm(mn)} cm, paired 95 % CI of the change {cis}"
-    return "keep", (f"no clear gain: selected pre-IK median {cm(mc)} -> {cm(mn)} cm, paired 95 % CI of the change {cis} "
-                    f"(adopt needs >= {cm(min_gain_m)} cm and a CI below 0)")
+    ci, cit = val_p.get("paired_selected_ci95_median"), val_p.get("paired_selected_ci95_median_by_target")
+    change = (f"selected pre-IK median {cm(mc)} -> {cm(mn)} cm, paired 95 % CI of the change {_ci(ci)}"
+              + ("" if cit is None else f", resampling whole targets {_ci(cit)}"))
+    gain = mc - mn >= min_gain_m and ci is not None and ci[1] < 0 and (cit is None or cit[1] < 0)
+    lost = n["succeeded"] < c["succeeded"]
+    if gain and not lost:
+        return "adopt", change
+    why = []
+    if ci is not None and ci[0] > 0:
+        why.append(f"worse with the new map: {change}")
+    elif not gain:
+        why.append(f"no clear gain: {change}; the interval includes no change (adopt needs >= {cm(min_gain_m)} cm "
+                   "and every interval below 0)")
+    if lost:
+        tot = n.get("n_requests", "?")
+        why.append(f"{'also ' if why else ''}fewer successes with the new map ({n['succeeded']} vs {c['succeeded']} "
+                   f"of {tot}{', a one-request difference' if c['succeeded'] - n['succeeded'] == 1 else ''})")
+    return "keep", "; ".join(why)
+
+
+def status_text(set_path: str, live: dict[str, list[str]]) -> str:
+    """The results document's status line: which maps of the set the default configs read (``live`` =
+    ``motiongen.calibration.default_keys(set_path)``), what a re-fit then changes, and how the other maps are switched on.
+
+    Example:
+        >>> status_text("configs/motiongen/hint_calibration.yaml", {})[:46]
+        'Status: built, awaiting approval. Nothing here'
+        >>> t = status_text("configs/motiongen/hint_calibration.yaml",
+        ...                 {"press_button": ["motiongen.yaml hint_frame.per_skill.press_button"]})
+        >>> t.split(":")[0], "changes the live `press_button` map at once" in t
+        ('Status', True)
+    """
+    switch = ("switched on only through `motiongen.calibration.calibration_overrides` / `with_calibration`; a caller of "
+              "`generate_motion` also passes `cfg=calibration_cfg()`, so switched results carry their own config hash "
+              "and cache keys.")
+    tail = " Kinematic only (no physics); RTX 3090s shared with other jobs."
+    if not live:
+        return (f"Status: built, awaiting approval. Nothing here changes a default: the new maps live in `{set_path}` and "
+                f"are {switch}{tail}")
+    keys = ", ".join(f"`{k}`" for k in live)
+    where = "; ".join(f"`{w}`" for k in live for w in live[k])
+    one = len(live) == 1
+    return (f"Status: the {keys} map{'' if one else 's'} of `{set_path}` {'is a default' if one else 'are defaults'} "
+            f"(named by {where}), so a re-fit of the set (`calib_study.py --stages fit --write`) changes the live {keys} "
+            f"map{'' if one else 's'} at once; the config hash does not cover the set file's bytes, so clear the {keys} "
+            f"cache entries after re-fitting. Every other map is {switch} The `current` arm of this study is its "
+            "baseline (`study.baseline` in the set file: the defaults the run was made with), not today's default."
+            f"{tail}")
 
 
 def write_results(out_md: Path, run: Path, set_path: str, extra_text: str = "") -> str:
     """Build the results markdown from ``run`` and write it to ``out_md``; returns the text."""
     import yaml
 
-    from agentic_humanoids.motiongen.calibration import SLOTS, load_calibration_set
+    from agentic_humanoids.motiongen.calibration import SLOTS, default_keys, load_calibration_set
     from agentic_humanoids.motiongen.config import repo_root, resolve_path
     from calib_study import stage_rows, validate_summary
 
@@ -78,14 +135,13 @@ def write_results(out_md: Path, run: Path, set_path: str, extra_text: str = "") 
     val = validate_summary(run, set_path)
     cset = load_calibration_set(set_path)
     study = cset.get("study") or yaml.safe_load(open(resolve_path(set_path)))["study"]
+    live = default_keys(set_path)
     sweep = stage_rows(run, "sweep")
     wide = stage_rows(run, "wide")
     rel = lambda p: Path(p).resolve().relative_to(repo_root()).as_posix() if Path(p).resolve().is_relative_to(repo_root()) else str(p)  # noqa: E731
     L: list[str] = []
     L += ["# Phase 1 / M2A — 031.2 where DreamControl's target hint puts the robot hand (calibration study)", "",
-          "Status: built, awaiting approval. Nothing here changes a default: the new maps live in "
-          f"`{set_path}` and are switched on only through `motiongen.calibration.calibration_overrides` / `with_calibration`. "
-          "Kinematic only (no physics); the GPU host RTX 3090s shared with other jobs.", ""]
+          status_text(set_path, live), ""]
     if extra_text:
         L += [extra_text.strip(), ""]
     n_req = len(sweep)
@@ -93,7 +149,8 @@ def write_results(out_md: Path, run: Path, set_path: str, extra_text: str = "") 
     L += ["## Setup", "",
           f"- Main grid: robot_base TARGETS over the 037 reachable set (right arm), {len(study['seeds'])} seeds "
           f"{study['seeds']} x K={study['k']} candidates per cell, through API-1 (`generate_motion`, live, IK on, sampling "
-          f"pinned to the defaults at start). The hint of each cell is the CURRENT calibration's hint for that target. "
+          f"pinned to the baseline's defaults at start). The hint of each cell is the BASELINE (`current`) calibration's hint "
+          "for that target (`study.baseline`: the defaults the run was made with). "
           f"{n_req} requests, {n_c} candidates.",
           f"- Wide grid (stand-type skills): HINT points on a 3x3x3 grid beyond the current hints (identity map, engine "
           f"level, no IK), one seed: {len(wide)} runs, {sum(len(r['cands']) for r in wide)} candidates. Needed because the "
@@ -107,13 +164,22 @@ def write_results(out_md: Path, run: Path, set_path: str, extra_text: str = "") 
           "files), `per_axis` (one gain + offset per axis), `affine` (full 3x3), `height_quadratic` (diagnostic only: does "
           "the height response bend?). CV = leave-one-HINT-out (a hint's samples never train its own prediction). Chosen "
           f"model: lowest CV error among usable inverses, a simpler model wins within {cm(study['fit']['tie_m'])} cm.",
-          f"- Held-out A/B: {len(next(iter(study['validate']['targets'].values())))} off-grid targets per skill, K="
-          f"{study['validate']['k']}, seed {study['validate']['seed']} (not used by the sweep), current calibration vs the "
-          "new set, same requests otherwise (full API-1: ranking, IK, validation).", ""]
+          f"- Held-out A/B: {len(next(iter(study['validate']['targets'].values())))} off-grid targets per skill x seeds "
+          f"{study['validate'].get('seeds') or [study['validate']['seed']]} (not used by the sweep), K={study['validate']['k']}, "
+          "baseline (`current`) calibration vs the new set, same requests otherwise (full API-1: ranking, IK, validation). Paired by "
+          "target and seed; 95 % intervals are percentile bootstraps of the median paired difference, once resampling "
+          "pairs and once resampling whole targets (the 2 seeds of a target are not independent samples).", ""]
+    same = [LABEL.get(k, k) for k, v in val.items()
+            if v["current"].get("config_hashes") and v["current"]["config_hashes"] == v["new"].get("config_hashes")]
+    if same:
+        who = "every skill" if len(same) == len(val) else ", ".join(same)
+        L[-1:-1] = ["- Provenance of the A/B rows: in this run both arms carry the same (default) config hash for "
+                    f"{who}, because the rows were written before `calibration_cfg` existed; the arms are told "
+                    "apart by the row's `arm` field and its hint. Generation was not affected (mode `live`, no cache)."]
 
     L += ["## How well each map predicts the hand (CV error per candidate, mean / p90, cm)", "",
-          "`current` = the calibration in use now, on the main-grid samples (|hand - requested target|); `new (main)` = the "
-          "chosen model's CV error on the same main-grid samples. `*` = not usable as an inverse.", "",
+          "`current` = the baseline calibration the run was made with, on the main-grid samples (|hand - requested target|); "
+          "`new (main)` = the chosen model's CV error on the same main-grid samples. `*` = not usable as an inverse.", "",
           "| skill | n cand. (hints) | rejected | current | offset | height_affine | per_axis | affine | height_quadratic | chosen | new (main) |",
           "|---|---|---|---|---|---|---|---|---|---|---|"]
     for k, p in fit["profiles"].items():
@@ -148,7 +214,8 @@ def write_results(out_md: Path, run: Path, set_path: str, extra_text: str = "") 
         L.append(f"| {LABEL.get(k, k)} | {p['chosen']} | {A[0][0]:.2f} / {A[1][1]:.2f} / {A[2][2]:.2f} | "
                  f"{', '.join(cm(v) for v in b)} | {rng(p['hint_lo'], p['hint_hi'])} | {rng(p['hand_lo'], p['hand_hi'])} | "
                  f"{', '.join(cm(v) for v in p['current_bias_axis_m'])} |")
-    L += ["", "Rejections by reason (main + wide grid): " + "; ".join(
+    L += ["", "Reasons by count (generator filters, which set the rejection rate, plus API-1 IK / validation gates and the "
+          "soft 0.15 m flag; main + wide grid): " + "; ".join(
         f"{LABEL.get(k, k)}: " + (", ".join(f"{r} {n}" for r, n in sorted(p["reasons"].items(), key=lambda x: -x[1])) or "none")
         for k, p in fit["profiles"].items()), ""]
 
@@ -184,8 +251,11 @@ def write_results(out_md: Path, run: Path, set_path: str, extra_text: str = "") 
         pa = v.get("paired_all_median_new_minus_current") or {}
         ci, cia = v.get("paired_selected_ci95_median"), v.get("paired_all_ci95_median")
         fmt = lambda c: "-" if c is None else f"[{cm(c[0])}, {cm(c[1])}]"  # noqa: E731
-        L.append(f"| | paired (new - current) | new better on {v['paired_n_new_better']}/{v['paired_n']} target x seed pairs | "
-                 f"median {cm(pr.get('median'))}, 95 % CI {fmt(ci)} | median {cm(pa.get('median'))}, CI {fmt(cia)} | "
+        cit = v.get("paired_selected_ci95_median_by_target")
+        tb = (f"; {v['paired_n_targets_new_better']}/{v['paired_n_targets']} targets better on average"
+              if v.get("paired_n_targets") else "")
+        L.append(f"| | paired (new - current) | new better on {v['paired_n_new_better']}/{v['paired_n']} target x seed pairs{tb} | "
+                 f"median {cm(pr.get('median'))}, 95 % CI {fmt(ci)}, by target {fmt(cit)} | median {cm(pa.get('median'))}, CI {fmt(cia)} | "
                  f"lookup inverse (offline estimate, not run): bias median {cm((v.get('lookup_bias_offline') or {}).get('median'))} | | | | | |")
     ext = {k: p["external"] for k, p in fit["profiles"].items() if p.get("external")}
     if ext:
@@ -202,9 +272,37 @@ def write_results(out_md: Path, run: Path, set_path: str, extra_text: str = "") 
             where, slot = SLOTS[k]
             line = (f"    {slot}: {{profile: file, calibration_file: {set_path}, calibration_key: \"{k}\"}}")
             (snippet_mg if where == "motiongen" else snippet_pk).append(line)
+    hyp_failed = any(not p.get("hypothesis_pass") for p in fit["profiles"].values())
+    for k in [k for k, (dec, _) in decisions.items() if dec == "adopt"]:
+        m = (cset.get("maps") or {}).get(k) or {}
+        v = val.get(k) or {}
+        clip = m.get("hint_clip")
+        on = (v.get("new") or {}).get("hint_on_clip_fraction")
+        head = (f"**{LABEL.get(k, k)}: adopted, it is the default now** (named by "
+                + "; ".join(f"`{w}`" for w in live[k]) + "). " if k in live
+                else f"**{LABEL.get(k, k)}: this needs your decision.** ")
+        L += ["", head
+              + ("The spec's dependent decision says: if the 3 cm hypothesis fails, rely on the arm IK alone. It failed, "
+                 "so adopting a map departs from that rule; the recommendation rests on the held-out A/B instead. "
+                 if hyp_failed and not fit["profiles"][k].get("hypothesis_pass") else "")
+              + f"What {'was' if k in live else 'would be'} adopted is the fitted `{m.get('model', '?')}` inverse "
+              + (f"plus clipping of the hint to the measured hint box (lo {clip['lo']}, hi {clip['hi']}, robot axes); "
+                 f"{'-' if on is None else f'{100 * on:.0f} %'} of the held-out new hints sat on that box edge, so the "
+                 "result is the inverse and the clip together, not the inverse alone. " if clip else ". ")
+              + f"Evidence: {v.get('paired_n_targets_new_better', '?')}/{v.get('paired_n_targets', '?')} held-out targets "
+              "better on average and every interval below 0; limits: "
+              f"{v.get('paired_n_targets', '?')} targets x {len(study['validate'].get('seeds') or [study['validate']['seed']])} "
+              "seeds, kinematic only (no SONIC tracking)."
+              + (" `press_button` is the walk-up ablation skill (the stand skill is the main mode), so the impact is "
+                 "limited." if k == "press_button" else "")]
     if snippet_mg or snippet_pk:
-        L += ["", "Code-freeze change (config only; the cache/bank keys change with the config hash, so rebuild the "
-              "bank afterwards):", "", "```yaml"]
+        applied = all(k in live for k, (dec, _) in decisions.items() if dec == "adopt")
+        L += ["", f"Code-freeze change{', applied' if applied else ''} (config only; the exact-match cache keys contain the "
+              "config hash, so `cache_first` "
+              "requests of that skill regenerate once; motion-bank entries of that skill were made with the old map). "
+              "The config hash covers `motiongen.yaml` but not the bytes of the calibration file it names (true for the "
+              "existing `calib_*.yaml` files too), so a later re-fit of the set needs a cache clear for that skill:",
+              "", "```yaml"]
         if snippet_mg:
             L += ["# configs/motiongen/motiongen.yaml  hint_frame.per_skill:"] + snippet_mg
         if snippet_pk:
@@ -225,7 +323,9 @@ def write_results(out_md: Path, run: Path, set_path: str, extra_text: str = "") 
           "# fit (CPU) + write the set, held-out A/B (GPU), report (CPU)",
           ".envs/sonic/bin/python scripts/motiongen/calib_study.py --stages fit --write --external runs/bench/generation/v1 runs/bench/generation/v1_s2 runs/motiongen/pick/v1/requests",
           "scripts/remote/clifford/run_job.sh <gpu> logs/calib_validate.log .envs/trajgen/bin/python scripts/motiongen/calib_study.py --stages validate --tag v0",
-          f".envs/sonic/bin/python scripts/motiongen/calib_report.py --run {rel(run)} --out internal/results/phase1_M2A_calibration.md",
+          ".envs/sonic/bin/python scripts/motiongen/calib_study.py --stages report     # run-dir report.md + scatter plots",
+          f".envs/sonic/bin/python scripts/motiongen/calib_report.py --run {rel(run)} --out internal/results/phase1_M2A_calibration.md "
+          f"--notes {rel(run)}/notes.md",
           "# tests (CPU)",
           "PYTHONDONTWRITEBYTECODE=1 .envs/sonic/bin/python -m pytest -p no:cacheprovider -o addopts='' -q tests/unit/test_motiongen_calib.py",
           "```", ""]

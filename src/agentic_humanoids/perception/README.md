@@ -2,8 +2,8 @@
 
 Issues 018.1 (RTX variant), 018.2, 068 (incl. the 30 deg waist-yaw case), 069, 070, 071 (tabletop), 143, 154, and the
 C3p perceived-pelvis estimator. ADR-14. Research: R5, R6.
-Status: **built, awaiting approval**. Results and numbers: `internal/results/phase3_M3B_completed.{md,mp4}` (buttons,
-backends) and `internal/results/phase3_M3B_tabletop.md` (071 tabletop, 068 waist yaw, C3p pelvis estimator); teammate-API
+Status: **built, awaiting approval**. Results and numbers: `docs/results.md` (Perception: buttons and
+backends, 071 tabletop, 068 waist yaw, C3p perceived pelvis); teammate-API
 interop (`interop/`, RANSAC planes, HSV grounder): `docs/modules/perception.md`.
 
 ## Purpose
@@ -109,13 +109,18 @@ result = make_backend(cfg, "hybrid").observe_detailed(frame)   # + world targets
 | `capture.tabletop_capture.TabletopCapture` | `.run(seeds)` | 071 RTX capture |
 | `pelvis_pose.estimate_pelvis_pose` | `(frame, landmarks, cfg, backend) -> PelvisEstimate` | C3p |
 | `pelvis_pose.make_pelvis_pose_provider` | `(frame_source, landmark_source, cfg, backend, on_estimate=None) -> () -> Pose` | C3p, orchestrator `perception_pose` |
-| `pelvis_pose.button_landmarks / marker_landmark`, `capture.isaac_scene.place_marker` | known landmark poses; put the fiducial on the wall | C3p |
+| `pelvis_pose.button_landmarks / marker_landmark`, `capture.isaac_scene.place_marker` | known landmark poses; put the fiducial on the wall (optional `lateral_m` / `height_m` override of the configured offset) | C3p |
+| `pelvis_pose.marker_offset_for_view` | wall offset of the fiducial that keeps it in the camera's view from a stance (+0.20 / -0.20 / 0 m lateral or 0.10 m higher, clear of the cap; the configured +0.20 m is out of view for buttons on the robot's left); used by `orchestrator.live_perception.make_c3p_runtime` (`c3p.marker_placement: view`) | C3p |
 | `synthetic.render / synthetic_frame` | exact numpy RGB-D of primitives | tests / doctests |
 | `plane_ransac.ransac_plane` | `(points, threshold_m, iterations, axis, max_tilt_deg, axis_mode, band, ...) -> RansacPlane` | RANSAC option (not a default) |
 | `interop.PipelineTargetLocator` | `(backend, frame_source, cfg, icfg, base="pelvis").locate(query, SkillSpec) -> TargetResult` | teammate API |
 | `interop.SimFrameSource / HsvGrounder / OpenVocabGrounder / MaskPlaneLifter / TablePlaneEstimator` | their `FrameSource` / `Grounder` / `Lifter` / `PlaneEstimator` Protocols | teammate API |
 | `interop.GrounderBackend / make_grounder_backend` | any `Grounder` as our mask source (not registered) | teammate API |
 | `interop.to_rgbd_frame / from_rgbd_frame / to_api` | `PerceptionFrame` <-> their `RGBDFrame`; our copy <-> their classes | teammate API |
+| `make_backend(cfg, "hsv_ransac")` / `backend=hsv_ransac` | opt-in backend (`interop/hsv_ransac.py`), same contract as every backend | `backends.base.optional_backends()`; not in `available_backends()` |
+| `interop.hsv_ransac.RansacPlaneLifter` | their `Lifter`: mask + depth -> 3D points -> RANSAC plane -> inlier centroid; `.last` keeps the intermediates | `configs/perception/hsv_ransac.yaml` |
+| `steps.StepRecorder(backend)` + `steps.save_steps(dir, frame, result, recorder)` | 5 step images (raw RGB, detection, depth, 3D points + plane, target) + `steps.json` / `steps.npz` for any backend | `configs/perception/steps.yaml` |
+| `render_twin.MujocoTwin(cfg, button_cfg, hand=None)`, `.render_state(pelvis_pos, pelvis_quat, q, T_world_cam, face_w, yaw, cap_travel_m)` | twin with the render module's hand (`dex3`) and a frame-free render from telemetry | demo replays; `hand=None` = unchanged |
 
 Failure semantics: an object that is not visible/detected is **absent** from the graph (an oracle object with zero
 pixels is simply out of view; a learned miss or a too-small mask is explained in `PerceptionResult.errors`); downstream
@@ -150,6 +155,37 @@ hsv = make_grounder_backend(cfg)                         # HSV colour masks as a
   is no mask. Their estimator as written returns the floor in 20 / 20 tabletop captures.
 - **Their head camera:** their `T_base_cam` is the real-robot D435. It sits 30 mm and 42.6 deg from our `torso_cam`
   and must never be applied to our frames.
+
+## Opt-in backend `hsv_ransac` and perception step images
+`hsv_ransac` runs the adapted external perception API end to end on our frames, using their Protocols built from our
+components: `SimFrameSource -> HsvGrounder` (colour mask) `-> RansacPlaneLifter` (mask pixels + simulated depth -> 3D
+points, depth MAD outliers dropped, `plane_ransac.ransac_plane` with a gravity gate for a wall face, centroid of the
+plane inliers) `-> T_base_cam -> ComposedTargetLocator -> TargetResult`, which becomes a `TargetEstimate` and the usual
+`SceneGraph`. The backend is opt-in: `make_backend(cfg, "hsv_ransac")` or `backend=hsv_ransac` (it is in
+`config.BackendName`) resolve it lazily through `backends.base.OPTIONAL_BACKENDS`. `available_backends()`, the sweeps and
+every default stay as they were.
+
+The button 3D error against the simulator ground truth was measured on saved Isaac RTX frames with
+`scripts/demo_e2e/eval_hsv_ransac.py`, CPU, giving `runs/demo/hsv_ransac_eval.json`. Each backend sees the same pixels.
+
+| frames | hsv_ransac | oracle (ids mask + LSQ plane) | HSV mask + LSQ plane |
+|---|---|---|---|
+| M3B RTX set, 68 frames, detection rate | 67/68 | 67/68 | 67/68 |
+| median / p95 / max error (mm) | 0.29 / 0.80 / 16.71 | 0.29 / 0.80 / 16.71 | 0.30 / 0.80 / 16.71 |
+| grid + proposal frames only (63) median / p95 / max (mm) | 0.29 / 0.72 / 1.23 | same | same |
+| demo run frame `20261123T193008Z` `frame_001` (mm) | 0.45 | 0.45 | 0.45 |
+
+- The miss is the `c_out_of_view` case.
+- The 16.7 mm maximum comes from the `c_half_out_of_view` and `c_occluded_half` cases. Every backend flags them with a
+  `partial_visibility` warning.
+- The median normal error is 0.03 deg.
+
+`steps.py` saves what any backend did on one frame as five images plus data: raw RGB, detection (mask tint and box),
+depth with the mask outline, 3D points with the fitted plane and normal (robot_base axes), and the target with the
+ground truth marked. `StepRecorder` hooks the masks and depth of one backend **instance**, so the class and its results
+are unchanged. `hsv_ransac` exposes its exact RANSAC intermediates. For mask-plane backends the 3D step re-runs the
+estimator's own plane fit, and `refit_vs_estimate_mm` reports the gap: 0.05 mm on the demo frame for `oracle` and for
+`hybrid`. `scripts/demo_e2e/run_e2e.py --save-steps` writes the steps of every capture to `perception/steps_<n>/`.
 
 ## Example I/O
 Input: `runs/perception/m3b/rtx/frames/f004.npz` (button 1.0 m ahead, y=0, z=1.1 m). Output of `oracle` (`to_json(graph)`, 361 B):
@@ -219,6 +255,8 @@ Unit tests of 071 / C3p (CPU): `tests/unit/test_perception_tabletop.py`, `tests/
 | `capture/tabletop_capture.py` | 071 RTX capture of seeded tabletop layouts |
 | `plane_ransac.py` | vectorized seeded RANSAC plane (tilt gate parallel / perpendicular, height band, MAD refit) |
 | `interop/{hse_schema,hse_reference,config,convert,grounders,lifter,planes,locator,backend,extrinsics}.py` | teammate-API interop (section above; `configs/perception/interop.yaml`) |
+| `interop/hsv_ransac.py` | opt-in `hsv_ransac` backend + `RansacPlaneLifter` (`configs/perception/hsv_ransac.yaml`) |
+| `steps.py` | perception step images + data for any backend (`configs/perception/steps.yaml`) |
 | `capture/{isaac_scene,live,rtx_capture,grid,labels}.py` | Isaac patches (camera, key light, materials, props), live grab from a SonicTracker (+ per-frame guard, normals), capture loop, capture plan + case geometry, segmentation labels |
 Scripts: `scripts/perception/{capture_rtx_frames.py, render_twin_frames.py, make_m3b_report.py, make_m3b_clip.py, run_m3b.sh}`;
 071 / 068 / C3p: `scripts/perception/{capture_tabletop_frames.py, eval_tabletop.py, eval_calib_pelvis.py, make_tabletop_report.py, run_m3b_tabletop.sh}`;

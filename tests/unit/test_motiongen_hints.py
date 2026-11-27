@@ -203,10 +203,13 @@ def test_box_corners_inside_and_match_upstream(up, skill, src_fn, bounds):
         off = np.asarray(mc["offset_xyz"])                           # hint = target + offset (robot axes)
         assert np.allclose(rlo, np.array([lo[2], lo[0], lo[1]]) - off)
         assert np.allclose(rhi, np.array([hi[2], hi[0], hi[1]]) - off)
-    else:                                                            # calibrated file: corners map back onto the box
-        for c in hint_box_corners(skill):
-            h = to_hint_frame(c, skill=skill).hint
-            assert np.all(np.isclose(h, lo) | np.isclose(h, hi))
+    else:   # calibrated file: corners map back onto the box (clipped to the set's measured hint range, if it has one)
+        from agentic_humanoids.motiongen.hint_frame import ROT_MAT, _map_full
+        clip = _map_full(skill=skill)[3]
+        for c, hc in zip(hint_box_corners(skill), [[x, y, z] for x in (lo[0], hi[0]) for y in (lo[1], hi[1])
+                                                    for z in (lo[2], hi[2])]):
+            want = np.asarray(hc, float) if clip is None else ROT_MAT.T @ np.clip(ROT_MAT @ np.asarray(hc, float), *clip)
+            assert np.allclose(to_hint_frame(c, skill=skill).hint, want)
     assert not to_hint_frame(rhi + 0.05, skill=skill).in_box
 
 

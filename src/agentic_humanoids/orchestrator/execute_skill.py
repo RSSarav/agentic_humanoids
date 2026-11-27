@@ -17,7 +17,10 @@ Pipeline for the button skills (``press_button`` = walk up then press, ``press_b
    (``regrounding.late_reground``, :meth:`~.regrounding.ReGrounder.replan`): the approach to the pre-press point and the
    stroke use the post-lead-in pelvis; ``arms`` = the arm-fix-only lead-in (:func:`_reach_arm_lead_in`)
 6. execute on SONIC with the in-loop detector (+ drift warp, issue 152, when enabled)  -> ``ROBOT_FELL`` (ABORTED);
-   the reach starts at the measured state (all joints + pelvis tilt for ``whole_body``, the arms for ``arms``)
+   the reach starts at the measured state (all joints + pelvis tilt for ``whole_body``, the arms for ``arms``), or at
+   the last tracked reference with ``execution.lead_in_from: reference`` (continuous reference at every hand-off;
+   default ``measured``); ``execution.reach_arm_blend_fit: pad`` keeps the arm lead-in at ``reach_arm_blend_s`` when
+   the clip's pre-reach hold is shorter (default ``cut``)
 7. metrics + error decomposition, run directory (issue 080 layout), ``ExecutionResult``
 
 Status: SUCCEEDED = executed + detector success; TASK_FAILED = executed, no success; ABORTED = robot fell / tracking
@@ -34,9 +37,10 @@ condition (C1, C1b, C2, C3, C3+S2, C3p, C3p+S2, C3+152, C4, C5, C5+S2; ``conditi
 -> C2, ``regrounding.motion_source=ik`` -> C5). Only one online correction runs: enabling the warp turns the servo off
 (recorded in ``provenance.extra.notes``).
 
-Experiment switches (``SkillRequest.options``; eval's runner): ``condition``; ``motion_source`` (``auto``/``fresh``,
-``bank``, ``api1``/``cache``, ``ik`` = C5, issue 147); ``candidate_index`` (E2 / 151: plan and execute exactly that
-candidate of ``req.num_candidates``, per-candidate ``score_s1``/``score_s2``/``cand_feasible`` in the metrics);
+Experiment switches (``SkillRequest.options``; eval's runner): ``condition``; ``motion_source`` (``auto``, ``bank``,
+``api1``, ``ik`` = C5, issue 147; ``fresh`` / ``cache`` only with ``regrounding.motion_source_aliases=legacy``);
+``candidate_index`` (E2 / 151: plan and execute exactly that candidate of ``req.num_candidates`` (API-1 clips: the one
+whose ``api1_candidate.index`` matches), per-candidate ``score_s1``/``score_s2``/``cand_feasible`` in the metrics);
 ``eval_target_robot_base`` (the TRUE target in the request frame; the button is placed there and
 ``ee_err_true_mm_at_contact`` is measured against it) and ``target_noise`` ``{sigma_m, axis: iso|x|y|z|depth, seed}``
 (E4 / 095: target-layer noise injected into what the robot plans for); ``target_source`` (``request`` | ``perception``:
@@ -71,14 +75,17 @@ from agentic_humanoids.common.errors import (
     AHError, ErrorInfo, from_exception, invalid_request, robot_fell, target_unreachable, timeout_error, tracking_fault, unknown_skill,
 )  # fmt: skip
 from agentic_humanoids.frames import Pose, quat_from_yaw, quat_yaw
-from agentic_humanoids.orchestrator.approach import WalkBank, corrective_step_decision, plan_approach, standoff_state
+from agentic_humanoids.orchestrator.approach import WalkBank, corrective_step_decision, plan_approach, standoff_state, walk_bank_for
 from agentic_humanoids.orchestrator.config import (
-    MOTION_SOURCE_ALIASES, OrchestratorConfig, apply_condition, condition_label, load_orchestrator_config,
+    AMBIGUOUS_MOTION_SOURCES, MOTION_SOURCE_ALIASES, OrchestratorConfig, apply_condition, condition_label, load_orchestrator_config,
 )  # fmt: skip
 from agentic_humanoids.orchestrator.drift_warp import ArmServo, DriftWarper
 from agentic_humanoids.orchestrator.geometry import robot_base_pose, yaw_of_dir
+from agentic_humanoids.orchestrator.left_hand import press_hand, side_standoff
 from agentic_humanoids.orchestrator.metrics import press_metrics
-from agentic_humanoids.orchestrator.motion_ops import ARM_IDX, blend_arms_from, blend_body_from, body_leadin_motion, reanchor
+from agentic_humanoids.orchestrator.motion_ops import (
+    ARM_IDX, blend_arms_from, blend_body_from, body_leadin_motion, reanchor, reference_lead_steps, reference_root_pos,
+)  # fmt: skip
 from agentic_humanoids.orchestrator.pick import PICK_SKILLS
 from agentic_humanoids.orchestrator.regrounding import (
     MotionSource, PoseProvider, ReachPlan, ReGrounder, nominal_pelvis, workspace_verdict,
@@ -357,6 +364,11 @@ def resolve_condition(cfg: OrchestratorConfig, req: SkillRequest, sid: str, clos
             notes.append(f"closed_loop={closed} overridden by condition {name} (closed_loop={closed_c})")
         closed = closed_c
     ms = (req.options or {}).get("motion_source")
+    if ms is not None and str(ms) in AMBIGUOUS_MOTION_SOURCES and base.regrounding.motion_source_aliases == "strict":
+        return None, closed, None, notes, invalid_request(
+            f"motion_source {ms!r} is ambiguous (eval's 'fresh' = newly generated, API-2's legacy 'fresh' = the bank-first chain); "
+            "send auto | bank | api1 | ik (regrounding.motion_source_aliases=legacy restores the old mapping)", stage="request",
+            detail={"reason": "ambiguous_motion_source", "motion_source": str(ms)})
     if ms is not None:
         m = MOTION_SOURCE_ALIASES.get(str(ms))
         if m is None:
@@ -516,13 +528,17 @@ def _run_press(req: SkillRequest, sid: str, runtime: OrchestratorRuntime, cfg: O
 
     # ---- 037 workspace (issue 037 / 139): out-of-workspace targets are reported, never executed ---------------------
     walk_up = EXECUTABLE_SKILLS[sid] and cfg.approach.enabled and runtime.walk_bank is not None
-    if walk_up:  # the stance the approach aims for: button at approach.standoff_xy, facing the wall
-        sx, sy = cfg.approach.standoff_xy
+    # pressing hand, once per request (pre-freeze round: left hand for buttons on the robot's left, mirrored clips)
+    hand_info = press_hand(cfg, bool(walk_up), face, d, p_req)
+    hand = hand_info["side"]
+    extra["press_hand"] = hand_info
+    if walk_up:  # the stance the approach aims for: button at approach.standoff_xy (y mirrored for the left hand), facing the wall
+        sx, sy = side_standoff(cfg, hand)
         des = face[:2] - np.array([[np.cos(yaw), -np.sin(yaw)], [np.sin(yaw), np.cos(yaw)]]) @ np.array([sx, sy])
         stance = Pose([float(des[0]), float(des[1]), 0.0], quat_from_yaw(float(yaw)))
     else:
         stance = rb_req
-    ws = workspace_verdict(face, d, stance, cfg)
+    ws = workspace_verdict(face, d, stance, cfg, arm=hand if cfg.press.allow_left_mirror else "auto")
     extra["workspace"] = ws | {"stance": "standoff" if walk_up else "request", "checked": cfg.reach.workspace_check}
     if cfg.reach.workspace_check and not ws["reachable"]:
         return _result(req, ExecutionStatus.ERROR, skill_id=sid, run_dir=rd, timings=timings | {"execution_s": 0.0}, extra=extra,
@@ -543,8 +559,8 @@ def _run_press(req: SkillRequest, sid: str, runtime: OrchestratorRuntime, cfg: O
                 moved = float(np.linalg.norm((robot_base_pose(prev[0]).inverse() @ robot_base_pose(p_now)).pos[:2]))
                 gain = moved / max(prev[1], 1e-6)
                 approach_log[-1]["moved_m"] = round(moved, 4)
-            st = standoff_state(p_now, face, yaw, cfg)
-            m, info = plan_approach(runtime.walk_bank, st, cfg, gain=gain, iteration=it)
+            st = standoff_state(p_now, face, yaw, cfg, side=hand)
+            m, info = plan_approach(walk_bank_for(runtime.walk_bank, hand, cfg), st, cfg, gain=gain, iteration=it)
             approach_log.append({"iteration": it, **st.to_dict(), **info})
             if m is None:
                 break
@@ -573,7 +589,7 @@ def _run_press(req: SkillRequest, sid: str, runtime: OrchestratorRuntime, cfg: O
             if prev is not None:
                 approach_log[-1]["moved_m"] = round(float(np.linalg.norm((robot_base_pose(prev[0]).inverse()
                                                                           @ robot_base_pose(p_end)).pos[:2])), 4)  # fmt: skip
-            fin = standoff_state(p_end, face, yaw, cfg)
+            fin = standoff_state(p_end, face, yaw, cfg, side=hand)
             resid = fin.displacement
             approach_log.append({"iteration": "final", **fin.to_dict(), "standoff_residual_m": round(float(np.linalg.norm(resid[:2])), 4),
                                  "standoff_residual_yaw_rad": round(float(resid[2]), 4),
@@ -598,7 +614,7 @@ def _run_press(req: SkillRequest, sid: str, runtime: OrchestratorRuntime, cfg: O
     candidate = None if ci is None else (int(ci), int(req.num_candidates))
     rg = ReGrounder(cfg, source, gt_pose=sim.pelvis_pose, perception_pose=runtime.perception_pose)
     t1 = time.time()
-    plan: ReachPlan = rg.plan(face, d, rb_plan, seed=req.seed, fallbacks=fallbacks, candidate=candidate)
+    plan: ReachPlan = rg.plan(face, d, rb_plan, seed=req.seed, fallbacks=fallbacks, candidate=candidate, side=hand)
     timings["generation_s"] = time.time() - t1
     # ---- corrective steps (bp_12 case) + whole-body lead-in + late re-grounding (reach lead-in fix) -----------------
     walked = extra["approach_iterations"] > 0
@@ -616,7 +632,7 @@ def _run_press(req: SkillRequest, sid: str, runtime: OrchestratorRuntime, cfg: O
             if not dec["step"]:
                 break
             t1 = time.time()
-            entry, seg = _corrective_step(sim, runtime, cfg, face, yaw, gain, len(corrective), ts, writer)
+            entry, seg = _corrective_step(sim, runtime, cfg, face, yaw, gain, len(corrective), ts, writer, side=hand)
             t_exec += time.time() - t1
             corrective.append(entry | {"decision": dec})
             extra["corrective_steps"] = corrective
@@ -627,7 +643,7 @@ def _run_press(req: SkillRequest, sid: str, runtime: OrchestratorRuntime, cfg: O
             if measure and cfg.execution.reach_leadin == "whole_body" and not whole:  # the corrective walk ends pitched too
                 whole, extra["reach_leadin"] = True, "whole_body"
             t1 = time.time()
-            plan = rg.plan(face, d, rb_plan, seed=req.seed, fallbacks=fallbacks, candidate=candidate)
+            plan = rg.plan(face, d, rb_plan, seed=req.seed, fallbacks=fallbacks, candidate=candidate, side=hand)
             timings["generation_s"] = timings.get("generation_s", 0.0) + time.time() - t1
             leadin_done = False
             continue
@@ -664,6 +680,8 @@ def _run_press(req: SkillRequest, sid: str, runtime: OrchestratorRuntime, cfg: O
     last = getattr(runtime.perception_pose, "last", None) if cfg.regrounding.pose_source == "perception" else None
     if last is not None:  # C3p: which landmark / how many points the perceived pelvis came from
         extra["perception_pose"] = last.to_dict() if hasattr(last, "to_dict") else str(last)
+        if getattr(runtime.perception_pose, "last_tries", None) is not None:  # frames grabbed for the last estimate
+            extra["perception_pose_tries"] = int(runtime.perception_pose.last_tries)
     if hasattr(runtime.press_source, "served_by"):
         extra["source_served_by"] = runtime.press_source.served_by
         extra["source_errors"] = getattr(runtime.press_source, "errors", [])
@@ -689,7 +707,9 @@ def _run_press(req: SkillRequest, sid: str, runtime: OrchestratorRuntime, cfg: O
     else:
         motion, extra["reach_arm_lead_in"] = _reach_arm_lead_in(sim, motion, cfg)
     warper = None
-    n_lead = int(round(lead_s / sim.step_s))
+    n_lead = int(round(lead_s / sim.step_s))  # tracker lead-in (measured state)
+    if _tracked_reference(sim, cfg) is not None:  # the runtime prepends whole clip frames instead (motion_ops.handoff_reference)
+        n_lead = reference_lead_steps(lead_s, motion.fps, ts, step_hz=1.0 / sim.step_s)
     if cfg.servo.enabled and motion.provenance.get("press_stroke"):  # S2: also absorbs drift at the pre-press point
         stepped = walked or any(e.get("walk") for e in corrective)
         guard = bool(measure and cfg.servo.clearance_guard and cfg.press.clearance_m > 0
@@ -712,6 +732,10 @@ def _run_press(req: SkillRequest, sid: str, runtime: OrchestratorRuntime, cfg: O
         # guard retreats add hot-swaps (each delays the clip by drift_warp.lead_in_s): 'at contact' uses the actual step
         extra["contact_step_planned"] = seg.contact_step
         seg.contact_step = seg.start_step + warper.frame_step(int(motion.contact_frame))
+    elif (isinstance(warper, ArmServo) and warper.stroke_summary()["swaps"] and warper.contact_k is not None
+          and seg.contact_step is not None):  # stroke-follow swaps delay the contact frame too (fix 3)
+        extra["contact_step_planned"] = seg.contact_step
+        seg.contact_step = seg.start_step + int(warper.contact_k)
     dwell_steps = int(round(cfg.press.dwell_s / sim.step_s / ts))
     k = _press_step(arr, seg, plan, dwell_steps, sim.step_s, cfg.regrounding.contact_window_s)
     met = press_metrics(arr, contact_step=k, target_world=plan.target_world, face_world=face, press_dir=d,
@@ -726,6 +750,9 @@ def _run_press(req: SkillRequest, sid: str, runtime: OrchestratorRuntime, cfg: O
         extra["clearance_guard"] = warper.guard_summary()
         if warper.guard:
             extra["clearance_guard_log"] = warper.guard_log
+        extra["stroke_follow"] = warper.stroke_summary()
+        if warper.stroke_log:
+            extra["stroke_follow_log"] = warper.stroke_log
     extra |= {"detector": {k_: v for k_, v in det.items()}, "segment": seg.to_dict(), "online_correction_log": getattr(warper, "log", []),
               "error_split_mm": {"generation": met.get("predicted_error_mm"), "tracking": met.get("tracking_err_mm"),
                                  "drift": met.get("drift_mm"), "world": met.get("ee_err_world_mm_at_contact")}}  # fmt: skip
@@ -745,9 +772,63 @@ def _run_press(req: SkillRequest, sid: str, runtime: OrchestratorRuntime, cfg: O
     return _result(req, st, metrics=met, run_dir=rd, timings=timings, extra=extra, skill_id=sid, motion_path=mot_path, telemetry_path=tel_path)
 
 
+def _tracked_reference(sim: Any, cfg: OrchestratorConfig) -> dict[str, Any] | None:
+    """The reference frame SONIC tracked at the last control step (``sim.reference_frame()``) when the lead-ins start
+    there (``execution.lead_in_from: reference``); None in ``measured`` mode, for a runtime without reference frames and
+    before the first step after a reset (the runtimes then use their measured-state lead-in as well).
+
+    Example:
+        >>> from agentic_humanoids.orchestrator.config import load_orchestrator_config
+        >>> from agentic_humanoids.orchestrator.fakes import KinematicRuntime
+        >>> sim = KinematicRuntime(); cfg = load_orchestrator_config(["execution.lead_in_from=reference"])
+        >>> _tracked_reference(sim, cfg) is None                    # no step since the reset
+        True
+        >>> _ = sim.hold(0.1); _tracked_reference(sim, cfg)["q"].shape, _tracked_reference(sim, load_orchestrator_config())
+        ((29,), None)
+    """
+    if cfg.execution.lead_in_from != "reference" or not hasattr(sim, "reference_frame"):
+        return None
+    return sim.reference_frame()
+
+
+def _lead_origin(sim: Any, cfg: OrchestratorConfig) -> dict[str, Any] | None:
+    """State the reach lead-ins start from: the last *measured* recorder row (``execution.lead_in_from: measured``, M4
+    behaviour) or, with ``reference``, the reference frame SONIC tracked at the last control step
+    (:func:`_tracked_reference`): its joints, pelvis height (without ``execution.ground_fix_m``, which the tracker adds
+    again, :func:`~.motion_ops.reference_root_pos`) and pelvis roll/pitch, with xy and yaw kept measured (the lead-in
+    segments that start here are re-grounded), marked ``lead_from: reference``. Falls back to the measured row when the
+    runtime has no reference frame (yet).
+
+    Example:
+        >>> from agentic_humanoids.orchestrator.config import load_orchestrator_config
+        >>> from agentic_humanoids.orchestrator.fakes import KinematicRuntime
+        >>> bias = np.zeros(29); bias[9] = 0.18                    # SONIC stands with the right knee 0.18 rad off the hold pose
+        >>> sim = KinematicRuntime(q_bias=bias); _ = sim.execute(CanonicalMotion.standing(5), name="stand", lead_in_s=0.0)
+        >>> [round(float(_lead_origin(sim, load_orchestrator_config([f"execution.lead_in_from={s}"]))["q"][9]), 2)
+        ...  for s in ("measured", "reference")]
+        [0.18, 0.0]
+    """
+    last = sim.recorder.last() if getattr(sim, "recorder", None) is not None else None
+    ref = _tracked_reference(sim, cfg)
+    if last is None or ref is None:
+        return last
+    from agentic_humanoids.frames import quat_mul
+
+    out = dict(last) | {"q": np.asarray(ref["q"], dtype=np.float64), "lead_from": "reference"}
+    if last.get("root_pos") is not None:
+        z = float(reference_root_pos(ref, cfg.execution.ground_fix_m)[2])
+        out["root_pos"] = np.array([*np.asarray(last["root_pos"], dtype=np.float64)[:2], z])
+    if last.get("root_quat") is not None:  # measured yaw x the reference's roll/pitch (its yaw removed)
+        rq, fq = np.asarray(last["root_quat"], dtype=np.float64), np.asarray(ref["root_quat"], dtype=np.float64)
+        out["root_quat"] = quat_mul(quat_from_yaw(float(quat_yaw(rq)) - float(quat_yaw(fq))), fq)
+    return out
+
+
 def _reach_arm_lead_in(sim: Any, motion: CanonicalMotion, cfg: OrchestratorConfig) -> tuple[CanonicalMotion, dict[str, Any]]:
     """Start the reach's arms at the last *measured* arm joints (:func:`~.motion_ops.blend_arms_from` over
     ``execution.reach_arm_blend_s``; 0 = off, the pre-fix behaviour where only the tracker's 0.5 s lead-in closed the gap).
+    ``execution.lead_in_from: reference`` starts them at the last tracked reference's arms instead (:func:`_lead_origin`),
+    ``execution.reach_arm_blend_fit: pad`` keeps the full blend when the clip's pre-reach hold is shorter.
 
     Example:
         >>> from agentic_humanoids.orchestrator.config import load_orchestrator_config
@@ -757,21 +838,26 @@ def _reach_arm_lead_in(sim: Any, motion: CanonicalMotion, cfg: OrchestratorConfi
         >>> m, info = _reach_arm_lead_in(sim, synthetic_press_clip(), load_orchestrator_config())
         >>> info["applied"], info["frames"], round(float(m.q[0, 22] - synthetic_press_clip().q[0, 22]), 2)
         (True, 10, 0.3)
+        >>> m, info = _reach_arm_lead_in(sim, synthetic_press_clip(), load_orchestrator_config(["execution.reach_arm_blend_fit=pad"]))
+        >>> info["frames"], info["pad_frames"], m.contact_frame - synthetic_press_clip().contact_frame       # 10 hold frames + 10
+        (20, 10, 10)
     """
     bs = cfg.execution.reach_arm_blend_s
-    last = sim.recorder.last() if getattr(sim, "recorder", None) is not None else None
+    last = _lead_origin(sim, cfg)
     if bs <= 0 or last is None or "q" not in last:
         return motion, {"applied": False, "blend_s": bs}
     q_now = np.asarray(last["q"], dtype=np.float64)[ARM_IDX]
-    out = blend_arms_from(motion, q_now, bs)
+    out = blend_arms_from(motion, q_now, bs, fit=cfg.execution.reach_arm_blend_fit)
     info = out.provenance.get("arm_lead_in") if out is not motion else None
-    return out, {"applied": info is not None, "blend_s": bs, **(info or {})}
+    src = {"from": "reference"} if last.get("lead_from") == "reference" else {}
+    return out, {"applied": info is not None, "blend_s": bs, **(info or {}), **src}
 
 
 def _reach_body_lead_in(sim: Any, motion: CanonicalMotion, cfg: OrchestratorConfig) -> tuple[CanonicalMotion, dict[str, Any]]:
     """Whole-body counterpart of :func:`_reach_arm_lead_in` (``execution.reach_leadin=whole_body``): the reach starts at
     the last *measured* state, all 29 joints + pelvis height and tilt (:func:`~.motion_ops.blend_body_from` over
-    ``execution.reach_arm_blend_s``, inside the clip's pre-reach hold).
+    ``execution.reach_arm_blend_s``, inside the clip's pre-reach hold); at the last tracked reference with
+    ``execution.lead_in_from: reference`` (:func:`_lead_origin`).
 
     Example:
         >>> from agentic_humanoids.orchestrator.config import load_orchestrator_config
@@ -783,14 +869,15 @@ def _reach_body_lead_in(sim: Any, motion: CanonicalMotion, cfg: OrchestratorConf
         (True, 'whole_body', [0.1, 0.3])
     """
     bs = cfg.execution.reach_arm_blend_s
-    last = sim.recorder.last() if getattr(sim, "recorder", None) is not None else None
+    last = _lead_origin(sim, cfg)  # measured state, or the last tracked reference (execution.lead_in_from)
     if bs <= 0 or last is None or "q" not in last:
         return motion, {"applied": False, "blend_s": bs, "mode": "whole_body"}
     rq, rp = last.get("root_quat"), last.get("root_pos")
     out = blend_body_from(motion, np.asarray(last["q"], dtype=np.float64), None if rq is None else np.asarray(rq, dtype=np.float64),
                           None if rp is None else float(np.asarray(rp)[2]), bs)  # fmt: skip
     info = out.provenance.get("body_lead_in") if out is not motion else None
-    return out, {"applied": info is not None, "blend_s": bs, "mode": "whole_body", **(info or {})}
+    src = {"from": "reference"} if last.get("lead_from") == "reference" else {}
+    return out, {"applied": info is not None, "blend_s": bs, "mode": "whole_body", **(info or {}), **src}
 
 
 def _frame0_gap(pre: CanonicalMotion | None, motion: CanonicalMotion, tol_rad: float = 1e-3, tol_m: float = 1e-3,
@@ -822,7 +909,8 @@ def _reach_body_prepose(sim: Any, motion: CanonicalMotion, cfg: OrchestratorConf
     """Pre-pose segment of the whole-body reach lead-in: measured state -> ``motion`` frame 0 (every joint, pelvis
     height + tilt) over ``execution.reach_body_blend_s``, then ``execution.reach_leadin_settle_s`` holding it
     (:func:`~.motion_ops.body_leadin_motion`), executed as segment ``reach_leadin`` (no tracker lead-in: frame 0 *is*
-    the measured state). Returns ``(segment or None, log, pre-pose motion or None)``; the log has the pelvis displacement
+    the measured state; with ``execution.lead_in_from: reference`` the last tracked reference, :func:`_lead_origin`).
+    Returns ``(segment or None, log, pre-pose motion or None)``; the log has the pelvis displacement
     along the press direction and the pelvis speed at the end (the late re-plan is made after it).
 
     Example:
@@ -833,7 +921,7 @@ def _reach_body_prepose(sim: Any, motion: CanonicalMotion, cfg: OrchestratorConf
         >>> seg.name, seg.n_lead_in, log["applied"], log["prepose"]["settle_s"], pre.num_frames
         ('reach_leadin', 0, True, 1.0, 41)
     """
-    last = sim.recorder.last() if getattr(sim, "recorder", None) is not None else None
+    last = _lead_origin(sim, cfg)  # measured state, or the last tracked reference (execution.lead_in_from)
     if last is None or "q" not in last or "root_quat" not in last:
         return None, {"applied": False, "reason": "no measured state"}, None
     ec = cfg.execution
@@ -877,7 +965,7 @@ def _late_reground_log(old: ReachPlan, new: ReachPlan, press_dir) -> dict[str, A
 
 
 def _corrective_step(sim: Any, runtime: OrchestratorRuntime, cfg: OrchestratorConfig, face: np.ndarray, yaw: float, gain: float,
-                     k: int, time_scale: float, writer: RunWriter | None) -> tuple[dict[str, Any], Any]:  # fmt: skip
+                     k: int, time_scale: float, writer: RunWriter | None, *, side: str = "right") -> tuple[dict[str, Any], Any]:  # fmt: skip
     """One short corrective step toward the standoff (:func:`~.approach.plan_approach` with ``force=True``,
     ``min_frac`` / ``max_walk_m`` from ``approach.corrective``), then ``corrective.settle_s`` standing. Returns
     ``(log entry, last segment or None)``; ``entry["walk"]`` is False when no step was possible (residual below
@@ -892,16 +980,17 @@ def _corrective_step(sim: Any, runtime: OrchestratorRuntime, cfg: OrchestratorCo
     """
     cc = cfg.approach.corrective
     p0 = sim.pelvis_pose()
-    st = standoff_state(p0, face, yaw, cfg)
+    st = standoff_state(p0, face, yaw, cfg, side=side)
     dist = float(np.linalg.norm(st.displacement[:2]))
     entry: dict[str, Any] = {"attempt": k, **st.to_dict()}
     if dist < cc.min_step_m:
         return entry | {"walk": False, "reason": "residual_below_min_step", "distance_m": round(dist, 4)}, None
-    m, info = plan_approach(runtime.walk_bank, st, cfg, gain=gain, iteration=k + 100, force=True, min_frac=cc.min_frac,
-                            max_walk_m=cc.max_step_m)  # fmt: skip
+    m, info = plan_approach(walk_bank_for(runtime.walk_bank, side, cfg), st, cfg, gain=gain, iteration=k + 100, force=True,
+                            min_frac=cc.min_frac, max_walk_m=cc.max_step_m, stop_by=cc.stop_by)  # fmt: skip
     entry |= info
     if m is None:
         return entry | {"walk": False}, None
+    feet0 = _measured_feet(sim)
     seg = sim.execute(m, name=f"corrective{k}", align=True, time_scale=time_scale)
     entry["segment"] = seg.to_dict()
     if writer is not None:
@@ -910,13 +999,57 @@ def _corrective_step(sim: Any, runtime: OrchestratorRuntime, cfg: OrchestratorCo
         return entry, seg
     seg = sim.hold(cc.settle_s, name=f"corrective_settle{k}")
     p1 = sim.pelvis_pose()
-    fin = standoff_state(p1, face, yaw, cfg)
+    fin = standoff_state(p1, face, yaw, cfg, side=side)
     entry |= {"moved_m": round(float(np.linalg.norm((robot_base_pose(p0).inverse() @ robot_base_pose(p1)).pos[:2])), 4),
               "after": fin.to_dict()}  # fmt: skip
+    feet1 = _measured_feet(sim)
+    if feet0 is not None and feet1 is not None:  # measured foot displacement (FK of the measured state), start frame
+        df = robot_base_pose(p0).inverse().rotate(feet1 - feet0)
+        entry["feet_moved_xy"] = [round(float(x), 4) + 0.0 for x in df[:2]]
+        entry["feet_moved_m"] = round(float(np.linalg.norm(df[:2])), 4)
     return entry, seg
 
 
+def _measured_feet(sim: Any) -> np.ndarray | None:
+    """Ankle midpoint (world) of the robot state now (``sim.robot_state()``, else the last recorded state; None without
+    either)."""
+    last = None
+    try:
+        last = sim.robot_state() if hasattr(sim, "robot_state") else None
+    except Exception:  # noqa: BLE001 - diagnostics only
+        last = None
+    if not last and getattr(sim, "recorder", None) is not None:
+        last = sim.recorder.last()
+    if not last or "q" not in last or "root_pos" not in last or "root_quat" not in last:
+        return None
+    from agentic_humanoids.orchestrator.approach import feet_midpoint
+
+    return feet_midpoint(last["q"], last["root_pos"], last["root_quat"])
+
+
 def _select_source(runtime: OrchestratorRuntime, cfg: OrchestratorConfig) -> tuple[Any, dict[str, Any] | None, ErrorInfo | None]:
+    """Primary clip source + escalation sources for ``regrounding.motion_source`` (auto / bank / api1 / ik); with
+    ``press.allow_left_mirror`` every source is wrapped in :class:`~.left_hand.MirroredSource` (left-hand clips =
+    the right-handed source's clips for the mirrored target, mirrored back).
+
+    Example:
+        >>> from agentic_humanoids.orchestrator.fakes import make_fake_runtime
+        >>> rt = make_fake_runtime()
+        >>> src, fb, err = _select_source(rt, rt.cfg); type(src).__name__, src.name, err is None
+        ('MirroredSource', 'list', True)
+        >>> type(_select_source(rt, load_orchestrator_config(["press.allow_left_mirror=false"]))[0]).__name__
+        'ListSource'
+    """
+    src, fb, err = _select_source_raw(runtime, cfg)
+    if err is not None or not cfg.press.allow_left_mirror:
+        return src, fb, err
+    from agentic_humanoids.orchestrator.left_hand import MirroredSource
+
+    wrap = lambda s: None if s is None else (s if isinstance(s, MirroredSource) else MirroredSource(s))  # noqa: E731
+    return wrap(src), (None if fb is None else {k: wrap(v) for k, v in fb.items()}), None
+
+
+def _select_source_raw(runtime: OrchestratorRuntime, cfg: OrchestratorConfig) -> tuple[Any, dict[str, Any] | None, ErrorInfo | None]:
     """Primary clip source + escalation sources for ``regrounding.motion_source`` (auto / bank / api1 / ik)."""
     ms = cfg.regrounding.motion_source
     if ms == "ik":
@@ -969,16 +1102,30 @@ def _tracking_err_mm(sim: Any, arr: dict, k: int | None, plan: ReachPlan) -> flo
 
 
 def _rel(p) -> str | None:
-    """Repo-relative path string when under the repo root (results stay host-independent)."""
+    """Repo-relative path string when under the repo root (results stay host-independent), else ``str(p)``.
+
+    Lexical comparison first, so a path inside a code snapshot (``AH_ROOT`` = the snapshot, whose ``runs/`` is a symlink
+    to the shared outputs) stays ``runs/...``; then the resolved paths. A lexical match that climbs out with ``..`` does
+    not count.
+
+    Example:
+        >>> from agentic_humanoids.orchestrator.config import repo_root
+        >>> _rel(repo_root() / "runs" / "x" / "telemetry.npz"), _rel("/elsewhere/t.npz"), _rel(None)
+        ('runs/x/telemetry.npz', '/elsewhere/t.npz', None)
+    """
     if p is None:
         return None
     from agentic_humanoids.orchestrator.config import repo_root
 
-    q = Path(p)
-    try:
-        return str(q.resolve().relative_to(repo_root().resolve()))
-    except ValueError:
-        return str(q)
+    q, root = Path(p), repo_root()
+    for a, b in ((q, root), (q.resolve(), root.resolve())):
+        try:
+            r = a.relative_to(b)
+        except ValueError:
+            continue
+        if ".." not in r.parts:
+            return str(r)
+    return str(q)
 
 
 def _mm(x) -> float | None:

@@ -1,0 +1,7 @@
+arm_a,arm_b,ci,ci_excludes_zero,diff,low_n,mean_ci,mean_ci_excludes_zero,mean_diff,median_ci,median_ci_excludes_zero,median_diff,metric,n_dropped,n_pairs,rate_a,rate_b,unpaired_a,unpaired_b,wilcoxon_p
+G,B,,,,False,-39.873704918;-2.547045082,True,-19.322131148,-20.71;1.36,False,-12.35,ee_err_world_at_contact_mm,9,61,,,0,0,0.032028197
+G,B,,,,False,7.477281669;9.620725486,True,8.530018855,7.383926619;9.707693106,True,8.267665923,jitter_rms_jerk,9,61,,,0,0,0.0
+G,B,,,,False,-2.538368852;-1.440159836,True,-1.946065574,-1.9;-1.14,True,-1.38,mpjpe_l_mm,9,61,,,0,0,0.0
+G,B,,,,False,0.34399103;0.670559309,True,0.497312835,0.182072163;0.249186993,True,0.211362839,generation_s,0,70,,,0,0,0.0
+G,B,,,,True,nan;nan,False,nan,nan;nan,False,nan,ref_max_joint_speed_rad_s,70,0,,,0,0,
+G,B,-0.057142857;0.257142857,False,0.1,False,,,,,,,success,,70,0.4,0.5,0,0,

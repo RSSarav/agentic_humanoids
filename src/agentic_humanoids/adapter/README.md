@@ -5,7 +5,7 @@ FK-recomputed target), validates them, re-times / blends them, and writes SONIC 
 Issues: 134 import, 041 joint map + FK, 042 root/grounding, 043 kinematic validator, 044 contact validator,
 045 resampling, 046 time scaling, 132 SONIC exporter, 133 blend from measured state; plus the binding user decision
 "adapter strict" (27 + zeros only, `strict.py`).
-Memory/contract file: `internal/Docs/memory/adapter.md`. Results: `internal/results/phase1_M2B_adapter.md`.
+Interface page: `docs/modules/adapter.md`. Results: `docs/results.md` (Adapter).
 
 ## Environments
 Pure numpy/scipy (+ `joblib` for the exporter) except `import_dc.py`, which unpickles jax/jaxlie/torch objects and therefore runs

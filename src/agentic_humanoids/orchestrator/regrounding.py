@@ -347,14 +347,29 @@ def _candidate_plan(source: MotionSource, side: str, pelvis: Pose, tw, tp, d_w, 
     dp = quat_to_mat(pelvis.quat).T @ d_w
     cands = source.candidates(tp, side, k, seed=seed, press_dir=dp, all_candidates=True)
     info: dict[str, Any] = {"candidate_index": i, "num_candidates": k, "available": len(cands), "source": getattr(source, "name", "")}
-    if i >= len(cands):
+    idx = [(m_.provenance.get("api1_candidate") or {}).get("index") for m_, _ in cands]
+    by_api1 = cfg.regrounding.candidate_match == "api1_index" and any(x is not None for x in idx)
+    if by_api1:  # API-1 writes no file for a dropped candidate: match API-1's own index, not the position (eval request)
+        pos = next((j for j, x in enumerate(idx) if x is not None and int(x) == i), None)
+        info["match"] = "api1_index"
+        if pos is None:
+            p = ReachPlan(None, side, pelvis, tw, tp, d_w, radius_m=cfg.regrounding.ik_max_correction_m,
+                          error=no_feasible_candidate(f"API-1 candidate {i} is not among the {len(cands)} returned (indices "
+                                                      f"{[x for x in idx if x is not None]})", stage="generation",
+                                                      detail={"reason": "candidate_missing", "available": len(cands)}))  # fmt: skip
+            p.candidate = info | {"cand_feasible": False, "score_s1": None, "score_s2": None}
+            return p
+        i_pos = pos
+    elif i >= len(cands):
         err = getattr(source, "last_error", None) or no_feasible_candidate(
             f"candidate_index {i} >= {len(cands)} candidates returned by '{getattr(source, 'name', '')}'", stage="generation",
             detail={"reason": "candidate_index_out_of_range", "available": len(cands)})
         p = ReachPlan(None, side, pelvis, tw, tp, d_w, error=err, radius_m=cfg.regrounding.ik_max_correction_m)
         p.candidate = info | {"cand_feasible": False, "score_s1": None, "score_s2": None}
         return p
-    m, label = cands[i]
+    else:
+        i_pos = i
+    m, label = cands[i_pos]
     p = _fit_candidate(m, label, side, pelvis, tw, d_w, cfg)
     api = dict(m.provenance.get("api1_candidate") or {})
     p.tried = [{"source": label, "radius_m": p.radius_m, "pre_ik_error_mm": round(1000 * p.pre_ik_error_m, 1),
@@ -368,7 +383,7 @@ def _candidate_plan(source: MotionSource, side: str, pelvis: Pose, tw, tp, d_w, 
 
 def plan_press_reach(face_world, press_dir_world, pelvis: Pose, source: MotionSource, cfg: OrchestratorConfig,
                      *, seed: int | None = None, fallbacks: dict[str, Any] | None = None,
-                     candidate: tuple[int, int] | None = None) -> ReachPlan:  # fmt: skip
+                     candidate: tuple[int, int] | None = None, side: str | None = None) -> ReachPlan:  # fmt: skip
     """Plan one stand-in-place press in the frame of ``pelvis`` (see module docstring).
 
     Args:
@@ -378,6 +393,10 @@ def plan_press_reach(face_world, press_dir_world, pelvis: Pose, source: MotionSo
         source: clip provider; cfg: orchestrator config; seed: forwarded to generating sources.
         fallbacks: escalation sources (``{"api1": Api1Source | None}``); None = no escalation (bank radius only).
         candidate: ``(index, K)``: E2 mode, plan exactly that candidate of ``K`` (no fallback, no escalation).
+        side: pressing hand (``right`` | ``left``, decided by the caller once per request, e.g.
+            :func:`~.left_hand.press_hand`); None = the rule here: left when ``press.allow_left_mirror`` and the target's
+            pelvis-frame y > ``press.left_min_y_m``. A left plan needs a source that serves left clips
+            (:class:`~.left_hand.MirroredSource`).
 
     Returns:
         :class:`ReachPlan` (``error`` set instead of raising).
@@ -393,7 +412,8 @@ def plan_press_reach(face_world, press_dir_world, pelvis: Pose, source: MotionSo
     face = np.asarray(face_world, dtype=np.float64).reshape(3)
     tw = face + cfg.press.penetration_m * d_w
     tp = to_pelvis(pelvis, tw)
-    side = "left" if (tp[1] > 0.0 and cfg.press.allow_left_mirror) else "right"
+    if side is None:
+        side = "left" if (cfg.press.allow_left_mirror and tp[1] > float(cfg.press.left_min_y_m)) else "right"
     rc = cfg.regrounding
     if candidate is not None:
         best = _candidate_plan(source, side, pelvis, tw, tp, d_w, cfg, seed=seed, candidate=candidate)
@@ -440,12 +460,13 @@ def plan_press_reach(face_world, press_dir_world, pelvis: Pose, source: MotionSo
     return best
 
 
-def workspace_verdict(face_world, press_dir_world, stance: Pose, cfg: OrchestratorConfig) -> dict[str, Any]:
+def workspace_verdict(face_world, press_dir_world, stance: Pose, cfg: OrchestratorConfig, *, arm: str = "auto") -> dict[str, Any]:
     """037 classification of a press from a stance (``robot_base`` pose, z = floor): is the press reachable?
 
     The 037 tip is DreamControl's ``rubber_hand`` point, ``reach.palm_to_patch_m`` behind the fingertip patch, so the
     query point = commanded contact point (face + penetration) minus that along the press direction, expressed in the
-    stance frame; ``button_reachability`` also requires the point 2 cm deeper (arm ``auto``: mirror rule).
+    stance frame; ``button_reachability`` also requires the point 2 cm deeper (arm ``auto``: mirror rule; ``right`` /
+    ``left``: the pressing hand chosen by API-2).
 
     Example:
         >>> from agentic_humanoids.orchestrator.config import load_orchestrator_config
@@ -461,7 +482,7 @@ def workspace_verdict(face_world, press_dir_world, stance: Pose, cfg: Orchestrat
     d = d / max(float(np.linalg.norm(d)), 1e-12)
     tw = np.asarray(face_world, dtype=np.float64).reshape(3) + cfg.press.penetration_m * d
     q = stance.inverse().apply(tw - cfg.reach.palm_to_patch_m * d)
-    r = button_reachability(q, "robot_base", "auto")
+    r = button_reachability(q, "robot_base", arm)
     return {"reachable": bool(r.reachable), "reason": str(r.reason), "margin_m": round(float(r.margin_m), 4), "arm": r.arm,
             "tip_robot_base": [round(float(x), 4) + 0.0 for x in q]}  # fmt: skip
 
@@ -540,15 +561,16 @@ class ReGrounder:
         return p
 
     def plan(self, face_world, press_dir_world, robot_base_at_request: Pose, *, seed: int | None = None,
-             fallbacks: dict[str, Any] | None = None, candidate: tuple[int, int] | None = None) -> ReachPlan:  # fmt: skip
-        """Measure (per source) and plan (``fallbacks`` / ``candidate``: see :func:`plan_press_reach`).
+             fallbacks: dict[str, Any] | None = None, candidate: tuple[int, int] | None = None,
+             side: str | None = None) -> ReachPlan:  # fmt: skip
+        """Measure (per source) and plan (``fallbacks`` / ``candidate`` / ``side``: see :func:`plan_press_reach`).
 
         Example:
             >>> callable(ReGrounder.plan)
             True
         """
         return plan_press_reach(face_world, press_dir_world, self.pelvis_for_plan(robot_base_at_request), self.source,
-                                self.cfg, seed=seed, fallbacks=fallbacks, candidate=candidate)  # fmt: skip
+                                self.cfg, seed=seed, fallbacks=fallbacks, candidate=candidate, side=side)  # fmt: skip
 
     def replan(self, plan: ReachPlan, face_world, press_dir_world, robot_base_at_request: Pose, *, seed: int | None = None,
                fallbacks: dict[str, Any] | None = None, candidate: tuple[int, int] | None = None) -> ReachPlan:  # fmt: skip
@@ -566,7 +588,7 @@ class ReGrounder:
             p.escalation, p.refit = list(plan.escalation), {"ok": True, "source": p.source}
             return p
         full = plan_press_reach(face_world, press_dir_world, pelvis, self.source, self.cfg, seed=seed, fallbacks=fallbacks,
-                                candidate=candidate)  # fmt: skip
+                                candidate=candidate, side=plan.side)  # fmt: skip
         full.refit = {"ok": False, "reason": _reason(p), "predicted_error_mm": p.tried[0].get("predicted_error_mm") if p.tried else None}
         full.tried = p.tried + list(full.tried)
         return full

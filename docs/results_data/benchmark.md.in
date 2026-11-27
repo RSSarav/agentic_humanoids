@@ -1,0 +1,258 @@
+## Pre-registered benchmark (API-2 button press)
+
+Every number in this section is rendered from the tracked analysis snapshot in [`results_data/`](results_data/)
+(`scripts/eval/results_doc.py render`), and `scripts/dev/trace_numbers.py` checks that each one traces to a snapshot file.
+To refresh after re-running an analysis: `results_doc.py snapshot`, then `render`.
+
+**Status.** Protocol bundle `{{summary:E1/verdict.json#protocol_hash}}`, status **draft**: the freeze is pending, so the
+verdicts below are provisional until it is approved. Hypotheses, decision rules and thresholds are in
+`configs/experiments/protocol_v1.yaml`.
+
+**Setup.** Button targets on a grid of wall cells (height x lateral offset x standoff depth); only cells inside the robot's
+reachable set run (the rest are reported as out of workspace, never as failures). Each cell runs with five generation
+seeds; the pairing unit is (cell, seed), every arm of an experiment runs on the same units, and arms that use generated
+motion for the same skill replay the same stored API-1 candidate set per unit (in E1 and the ablation a few units were
+served by more than one stored set; the experiments' `verdict.json` warnings list them). Domain randomization (DR, physics only) on is the headline condition. Success is API-2's live
+contact detector (a hand push that moves the button); an offline geometric press check is reported next to it. Rates
+carry Wilson 95 % intervals (E2's selector rates: bootstrap over units); paired differences carry paired-bootstrap 95 %
+intervals ({{summary:E1/analysis.json#stats.bootstrap_resamples|d}} resamples, fixed seed). A run whose target falls outside the workspace after its
+seed's spawn perturbation or noise draw is not executed: it counts as unsuccessful in the rates but gets no failure label.
+
+Terms: a *pair* is one unit run in both arms (hand-error comparisons use only pairs where both arms executed a reach);
+the *reach box* is the region of pelvis positions from which a reach is planned; the *named share* is the share of
+failures that get a category other than `other`.
+
+| arm | what runs |
+|---|---|
+| A | walk-up request, open loop (C1): the generated walk-and-reach clip is executed as planned |
+| Ab | stand-in-place request, open loop (C1b) |
+| B | stand-in-place, closed-loop re-grounding (C3): the reach is re-planned in the measured pelvis frame |
+| BS | B plus the arm servo (C3+S2) |
+| G | B with the generated motion replaced by a minimum-jerk path to an IK solution (C5, IK-only) |
+| H | B executed for every stored candidate of a unit, so candidate selectors can be compared offline |
+| D | B with the pelvis pose estimated by perception instead of read from the simulator (C3p) |
+| Bw, BSw | B and BS after a closed-loop walk-up (post hoc) |
+
+### Overview
+
+| experiment | claim | arms | runs ok / planned (all DR conditions) | verdict (DR on) | geometric cross-check |
+|---|---|---|---|---|---|
+| E1 (H1) | closed-loop re-grounding beats the open-loop walk-up on world hand error and success | A, Ab, B, BS | {{summary:E1/analysis.json#counts.ok|d}} / {{summary:E1/analysis.json#counts.plan_planned|d}} | **{{summary:E1/verdict.json#verdict}}** | {{summary:E1/verdict.json#verdict_crosscheck.verdict}} |
+| E2 (H2) | best-of-K selection by a candidate score beats a random feasible candidate at the largest K (see the naming note under E2) | H | {{summary:E2/analysis.json#counts.ok|d}} / {{summary:E2/analysis.json#counts.plan_planned|d}} | **{{summary:E2/verdict.json#verdict}}** | {{summary:E2/verdict.json#verdict_crosscheck.verdict}} |
+| E3 (H3) | generated motion + re-grounding is non-inferior to IK-only on success | B, G | {{summary:E3/analysis.json#counts.ok|d}} / {{summary:E3/analysis.json#counts.plan_planned|d}} | **{{summary:E3/verdict.json#verdict}}** | {{summary:E3/verdict.json#verdict_crosscheck.verdict}} |
+| E4 (H4) | success falls with target noise, closed loop above open loop at every noise level | A, B | {{summary:E4/analysis.json#counts.ok|d}} / {{summary:E4/analysis.json#counts.plan_planned|d}} | **{{summary:E4/verdict.json#verdict}}** | {{summary:E4/verdict.json#verdict_crosscheck.verdict}} |
+| Ablation | perception vs simulator pelvis pose | B, D | {{summary:ABL/analysis.json#counts.ok|d}} / {{summary:ABL/analysis.json#counts.plan_planned|d}} | {{summary:ABL/verdict.json#verdict}} | - |
+| E1W (post hoc) | closed loop after a walk-up | A, B, BS, Bw, BSw | {{summary:E1W/analysis.json#counts.ok|d}} / {{summary:E1W/analysis.json#counts.plan_planned|d}} | {{summary:E1W/verdict.json#verdict}} | - |
+
+Infrastructure errors: E1 {{summary:E1/analysis.json#counts.error|d}}, E2 {{summary:E2/analysis.json#counts.error|d}},
+E3 {{summary:E3/analysis.json#counts.error|d}}, E4 {{summary:E4/analysis.json#counts.error|d}}, ablation
+{{summary:ABL/analysis.json#counts.error|d}}, E1W {{summary:E1W/analysis.json#counts.error|d}}.
+
+### E1: open loop vs closed-loop re-grounding (H1)
+
+| arm | condition | success | Wilson 95 % | geometric check | median world hand error at contact, mm [95 % CI] | success, DR off |
+|---|---|---|---|---|---|---|
+| A | C1 walk-up | {{summary:E1/dr_on/summary.csv[arm=A]#successes|d}}/{{summary:E1/dr_on/summary.csv[arm=A]#n_scored|d}} | [{{summary:E1/dr_on/summary.csv[arm=A]#success_lo|.3f}}, {{summary:E1/dr_on/summary.csv[arm=A]#success_hi|.3f}}] | {{summary:E1/success_definitions.csv[arm=A,dr=on]#contact_verified|d}} | {{summary:E1/dr_on/summary.csv[arm=A]#ee_err_world_at_contact_mm_median|.1f}} [{{summary:E1/dr_on/summary.csv[arm=A]#ee_err_world_at_contact_mm_median_lo|.1f}}, {{summary:E1/dr_on/summary.csv[arm=A]#ee_err_world_at_contact_mm_median_hi|.1f}}] | {{summary:E1/dr_off/summary.csv[arm=A]#successes|d}}/{{summary:E1/dr_off/summary.csv[arm=A]#n_scored|d}} |
+| Ab | C1b stand | {{summary:E1/dr_on/summary.csv[arm=Ab]#successes|d}}/{{summary:E1/dr_on/summary.csv[arm=Ab]#n_scored|d}} | [{{summary:E1/dr_on/summary.csv[arm=Ab]#success_lo|.3f}}, {{summary:E1/dr_on/summary.csv[arm=Ab]#success_hi|.3f}}] | {{summary:E1/success_definitions.csv[arm=Ab,dr=on]#contact_verified|d}} | {{summary:E1/dr_on/summary.csv[arm=Ab]#ee_err_world_at_contact_mm_median|.1f}} [{{summary:E1/dr_on/summary.csv[arm=Ab]#ee_err_world_at_contact_mm_median_lo|.1f}}, {{summary:E1/dr_on/summary.csv[arm=Ab]#ee_err_world_at_contact_mm_median_hi|.1f}}] | {{summary:E1/dr_off/summary.csv[arm=Ab]#successes|d}}/{{summary:E1/dr_off/summary.csv[arm=Ab]#n_scored|d}} |
+| B | C3 stand | {{summary:E1/dr_on/summary.csv[arm=B]#successes|d}}/{{summary:E1/dr_on/summary.csv[arm=B]#n_scored|d}} | [{{summary:E1/dr_on/summary.csv[arm=B]#success_lo|.3f}}, {{summary:E1/dr_on/summary.csv[arm=B]#success_hi|.3f}}] | {{summary:E1/success_definitions.csv[arm=B,dr=on]#contact_verified|d}} | {{summary:E1/dr_on/summary.csv[arm=B]#ee_err_world_at_contact_mm_median|.1f}} [{{summary:E1/dr_on/summary.csv[arm=B]#ee_err_world_at_contact_mm_median_lo|.1f}}, {{summary:E1/dr_on/summary.csv[arm=B]#ee_err_world_at_contact_mm_median_hi|.1f}}] | {{summary:E1/dr_off/summary.csv[arm=B]#successes|d}}/{{summary:E1/dr_off/summary.csv[arm=B]#n_scored|d}} |
+| BS | C3+S2 stand | {{summary:E1/dr_on/summary.csv[arm=BS]#successes|d}}/{{summary:E1/dr_on/summary.csv[arm=BS]#n_scored|d}} | [{{summary:E1/dr_on/summary.csv[arm=BS]#success_lo|.3f}}, {{summary:E1/dr_on/summary.csv[arm=BS]#success_hi|.3f}}] | {{summary:E1/success_definitions.csv[arm=BS,dr=on]#contact_verified|d}} | {{summary:E1/dr_on/summary.csv[arm=BS]#ee_err_world_at_contact_mm_median|.1f}} [{{summary:E1/dr_on/summary.csv[arm=BS]#ee_err_world_at_contact_mm_median_lo|.1f}}, {{summary:E1/dr_on/summary.csv[arm=BS]#ee_err_world_at_contact_mm_median_hi|.1f}}] | {{summary:E1/dr_off/summary.csv[arm=BS]#successes|d}}/{{summary:E1/dr_off/summary.csv[arm=BS]#n_scored|d}} |
+
+**H1: {{summary:E1/verdict.json#verdict}}.** Paired median difference B - A in world hand error at contact:
+{{summary:E1/verdict.json#median_diff|.1f}} mm, 95 % CI [{{summary:E1/verdict.json#median_ci.0|.1f}},
+{{summary:E1/verdict.json#median_ci.1|.1f}}], {{summary:E1/verdict.json#n_pairs|d}} pairs. Rule outcome:
+"{{summary:E1/verdict.json#reason}}".
+
+B - A mixes stance with the loop: A walks up and stops a median {{summary:E1W/dr_on/summary.csv[arm=A]#approach_residual_m_median|.2f}} m
+short of its standoff, while B stands at it. The paired success differences separate the parts:
+
+| comparison | what it isolates | paired success difference [95 % CI] |
+|---|---|---|
+| B - Ab | re-grounding alone (both stand) | {{summary:E1/dr_on/paired.csv[arm_a=Ab,arm_b=B,metric=success]#diff|+.3f}} [{{summary:E1/dr_on/paired.csv[arm_a=Ab,arm_b=B,metric=success]#ci.0|+.3f}}, {{summary:E1/dr_on/paired.csv[arm_a=Ab,arm_b=B,metric=success]#ci.1|+.3f}}] |
+| BS - B | the arm servo | {{summary:E1/dr_on/paired.csv[arm_a=B,arm_b=BS,metric=success]#diff|+.3f}} [{{summary:E1/dr_on/paired.csv[arm_a=B,arm_b=BS,metric=success]#ci.0|+.3f}}, {{summary:E1/dr_on/paired.csv[arm_a=B,arm_b=BS,metric=success]#ci.1|+.3f}}] |
+| B - A | stance and loop together | {{summary:E1/dr_on/paired.csv[arm_a=A,arm_b=B,metric=success]#diff|+.3f}} [{{summary:E1/dr_on/paired.csv[arm_a=A,arm_b=B,metric=success]#ci.0|+.3f}}, {{summary:E1/dr_on/paired.csv[arm_a=A,arm_b=B,metric=success]#ci.1|+.3f}}] |
+
+Standing, re-grounding alone adds little (B - Ab); the arm servo, which corrects SONIC's arm tracking error, adds far
+more (BS - B). Most of B - A is the stance: standing instead of walking up, both open loop, raises success from
+{{summary:E1/dr_on/summary.csv[arm=A]#successes|d}} to {{summary:E1/dr_on/summary.csv[arm=Ab]#successes|d}} of {{summary:E1/dr_on/summary.csv[arm=Ab]#n_scored|d}} (Ab vs A).
+
+### E1W (post hoc): closed-loop re-grounding after a walk-up
+
+Designed after E1's results were seen; descriptive only, never pooled with E1. Bw and BSw send A's walk-up request with
+the loop closed (each walk is re-planned from the measured pelvis, up to a fixed number of walks), on E1's units and A's stored
+candidate sets; A, B and BS are E1's runs.
+
+| arm | success | Wilson 95 % | walk stop from standoff, median (m) | time to press, median (s, simulated) |
+|---|---|---|---|---|
+| A (walk-up, open loop) | {{summary:E1W/dr_on/summary.csv[arm=A]#successes|d}}/{{summary:E1W/dr_on/summary.csv[arm=A]#n_scored|d}} | [{{summary:E1W/dr_on/summary.csv[arm=A]#success_lo|.3f}}, {{summary:E1W/dr_on/summary.csv[arm=A]#success_hi|.3f}}] | {{summary:E1W/dr_on/summary.csv[arm=A]#approach_residual_m_median|.3f}} | - |
+| Bw (walk-up, C3) | {{summary:E1W/dr_on/summary.csv[arm=Bw]#successes|d}}/{{summary:E1W/dr_on/summary.csv[arm=Bw]#n_scored|d}} | [{{summary:E1W/dr_on/summary.csv[arm=Bw]#success_lo|.3f}}, {{summary:E1W/dr_on/summary.csv[arm=Bw]#success_hi|.3f}}] | {{summary:E1W/dr_on/summary.csv[arm=Bw]#approach_residual_m_median|.3f}} | {{summary:timing_E1W/by_arm.csv[arm=Bw]#t_press_s_median|.1f}} |
+| BSw (walk-up, C3+S2) | {{summary:E1W/dr_on/summary.csv[arm=BSw]#successes|d}}/{{summary:E1W/dr_on/summary.csv[arm=BSw]#n_scored|d}} | [{{summary:E1W/dr_on/summary.csv[arm=BSw]#success_lo|.3f}}, {{summary:E1W/dr_on/summary.csv[arm=BSw]#success_hi|.3f}}] | {{summary:E1W/dr_on/summary.csv[arm=BSw]#approach_residual_m_median|.3f}} | {{summary:timing_E1W/by_arm.csv[arm=BSw]#t_press_s_median|.1f}} |
+| B (stand, C3) | {{summary:E1W/dr_on/summary.csv[arm=B]#successes|d}}/{{summary:E1W/dr_on/summary.csv[arm=B]#n_scored|d}} | [{{summary:E1W/dr_on/summary.csv[arm=B]#success_lo|.3f}}, {{summary:E1W/dr_on/summary.csv[arm=B]#success_hi|.3f}}] | - | {{summary:timing/by_arm.csv[exp=E1_m4r5,arm=B,dr=on]#t_press_s_median|.1f}} |
+| BS (stand, C3+S2) | {{summary:E1W/dr_on/summary.csv[arm=BS]#successes|d}}/{{summary:E1W/dr_on/summary.csv[arm=BS]#n_scored|d}} | [{{summary:E1W/dr_on/summary.csv[arm=BS]#success_lo|.3f}}, {{summary:E1W/dr_on/summary.csv[arm=BS]#success_hi|.3f}}] | - | {{summary:timing/by_arm.csv[exp=E1_m4r5,arm=BS,dr=on]#t_press_s_median|.1f}} |
+
+| paired success difference | value [95 % CI] |
+|---|---|
+| Bw - A | {{summary:E1W/dr_on/paired.csv[arm_a=A,arm_b=Bw,metric=success]#diff|+.3f}} [{{summary:E1W/dr_on/paired.csv[arm_a=A,arm_b=Bw,metric=success]#ci.0|+.3f}}, {{summary:E1W/dr_on/paired.csv[arm_a=A,arm_b=Bw,metric=success]#ci.1|+.3f}}] |
+| BSw - A | {{summary:E1W/dr_on/paired.csv[arm_a=A,arm_b=BSw,metric=success]#diff|+.3f}} [{{summary:E1W/dr_on/paired.csv[arm_a=A,arm_b=BSw,metric=success]#ci.0|+.3f}}, {{summary:E1W/dr_on/paired.csv[arm_a=A,arm_b=BSw,metric=success]#ci.1|+.3f}}] |
+| Bw - B (walking up first vs standing) | {{summary:E1W/dr_on/paired.csv[arm_a=B,arm_b=Bw,metric=success]#diff|+.3f}} [{{summary:E1W/dr_on/paired.csv[arm_a=B,arm_b=Bw,metric=success]#ci.0|+.3f}}, {{summary:E1W/dr_on/paired.csv[arm_a=B,arm_b=Bw,metric=success]#ci.1|+.3f}}] |
+| BSw - BS (walking up first vs standing) | {{summary:E1W/dr_on/paired.csv[arm_a=BS,arm_b=BSw,metric=success]#diff|+.3f}} [{{summary:E1W/dr_on/paired.csv[arm_a=BS,arm_b=BSw,metric=success]#ci.0|+.3f}}, {{summary:E1W/dr_on/paired.csv[arm_a=BS,arm_b=BSw,metric=success]#ci.1|+.3f}}] |
+| BSw - Bw (arm servo after a walk-up) | {{summary:E1W/dr_on/paired.csv[arm_a=Bw,arm_b=BSw,metric=success]#diff|+.3f}} [{{summary:E1W/dr_on/paired.csv[arm_a=Bw,arm_b=BSw,metric=success]#ci.0|+.3f}}, {{summary:E1W/dr_on/paired.csv[arm_a=Bw,arm_b=BSw,metric=success]#ci.1|+.3f}}] |
+
+Closing the loop partly recovers the walk-up, but walking up first still costs success against pressing in place. Much
+of that cost is plans refused before the reach, or walks that end outside the reach box. A refusal because the needed IK
+correction exceeds the orchestrator's cap (`regrounding.ik_max_correction_m`) is labelled *generation*, or *walk ended
+out of reach* when the walk also ended outside the box; a refusal by the predicted-error or posture gates is labelled
+*IK gate*. Failure labels of the new runs:
+
+| arm | failures | walk ended out of reach | generation | IK gate | tracking | drift | contact |
+|---|---|---|---|---|---|---|---|
+| Bw | {{summary:failures_E1W/histogram.csv[arm=Bw]#failures|d}} | {{summary:failures_E1W/histogram.csv[arm=Bw]#approach|d}} | {{summary:failures_E1W/histogram.csv[arm=Bw]#generation|d}} | {{summary:failures_E1W/histogram.csv[arm=Bw]#ik|d}} | {{summary:failures_E1W/histogram.csv[arm=Bw]#tracking|d}} | {{summary:failures_E1W/histogram.csv[arm=Bw]#drift|d}} | {{summary:failures_E1W/histogram.csv[arm=Bw]#contact|d}} |
+| BSw | {{summary:failures_E1W/histogram.csv[arm=BSw]#failures|d}} | {{summary:failures_E1W/histogram.csv[arm=BSw]#approach|d}} | {{summary:failures_E1W/histogram.csv[arm=BSw]#generation|d}} | {{summary:failures_E1W/histogram.csv[arm=BSw]#ik|d}} | {{summary:failures_E1W/histogram.csv[arm=BSw]#tracking|d}} | {{summary:failures_E1W/histogram.csv[arm=BSw]#drift|d}} | {{summary:failures_E1W/histogram.csv[arm=BSw]#contact|d}} |
+
+### E2: best-of-K candidate selection (H2)
+
+Arm H executes all stored candidates of each unit, so each selector's pick is replayed offline. S0 picks a random
+feasible candidate, S1 ranks by API-1's combined score, S2 by the predicted (pre-IK) contact error.
+
+**Naming note.** The registered text of H2 calls the combined score "S2". In the implementation, and in this section,
+the combined score is S1 and S2 is the predicted contact error; the H2 verdict below compares S2 (predicted contact
+error) with S0. Reconciling the registered text with the implementation is open for the protocol freeze.
+
+| selector | success at K = 1 [95 % bootstrap CI] | K = 4 | K = 8 |
+|---|---|---|---|
+| S0 random feasible | {{summary:E2/selection_summary.csv[k=1,selector=S0]#success_mean|.3f}} [{{summary:E2/selection_summary.csv[k=1,selector=S0]#success_lo|.3f}}, {{summary:E2/selection_summary.csv[k=1,selector=S0]#success_hi|.3f}}] | {{summary:E2/selection_summary.csv[k=4,selector=S0]#success_mean|.3f}} [{{summary:E2/selection_summary.csv[k=4,selector=S0]#success_lo|.3f}}, {{summary:E2/selection_summary.csv[k=4,selector=S0]#success_hi|.3f}}] | {{summary:E2/selection_summary.csv[k=8,selector=S0]#success_mean|.3f}} [{{summary:E2/selection_summary.csv[k=8,selector=S0]#success_lo|.3f}}, {{summary:E2/selection_summary.csv[k=8,selector=S0]#success_hi|.3f}}] |
+| S1 combined score | {{summary:E2/selection_summary.csv[k=1,selector=S1]#success_mean|.3f}} [{{summary:E2/selection_summary.csv[k=1,selector=S1]#success_lo|.3f}}, {{summary:E2/selection_summary.csv[k=1,selector=S1]#success_hi|.3f}}] | {{summary:E2/selection_summary.csv[k=4,selector=S1]#success_mean|.3f}} [{{summary:E2/selection_summary.csv[k=4,selector=S1]#success_lo|.3f}}, {{summary:E2/selection_summary.csv[k=4,selector=S1]#success_hi|.3f}}] | {{summary:E2/selection_summary.csv[k=8,selector=S1]#success_mean|.3f}} [{{summary:E2/selection_summary.csv[k=8,selector=S1]#success_lo|.3f}}, {{summary:E2/selection_summary.csv[k=8,selector=S1]#success_hi|.3f}}] |
+| S2 predicted contact error | {{summary:E2/selection_summary.csv[k=1,selector=S2]#success_mean|.3f}} [{{summary:E2/selection_summary.csv[k=1,selector=S2]#success_lo|.3f}}, {{summary:E2/selection_summary.csv[k=1,selector=S2]#success_hi|.3f}}] | {{summary:E2/selection_summary.csv[k=4,selector=S2]#success_mean|.3f}} [{{summary:E2/selection_summary.csv[k=4,selector=S2]#success_lo|.3f}}, {{summary:E2/selection_summary.csv[k=4,selector=S2]#success_hi|.3f}}] | {{summary:E2/selection_summary.csv[k=8,selector=S2]#success_mean|.3f}} [{{summary:E2/selection_summary.csv[k=8,selector=S2]#success_lo|.3f}}, {{summary:E2/selection_summary.csv[k=8,selector=S2]#success_hi|.3f}}] |
+
+**H2: {{summary:E2/verdict.json#verdict}}.** At K = {{summary:E2/verdict.json#k|d}}, paired success difference S2 - S0:
+{{summary:E2/verdict.json#diff|+.3f}}, 95 % CI [{{summary:E2/verdict.json#ci.0|+.3f}}, {{summary:E2/verdict.json#ci.1|+.3f}}],
+{{summary:E2/verdict.json#n_pairs|d}} units. Rule outcome: "{{summary:E2/verdict.json#reason}}".
+Ranking by S2 does not raise success over a random feasible pick; S1's intervals overlap S0's at every K.
+
+### E3: generated motion vs IK-only (H3)
+
+| arm | success | Wilson 95 % | success, DR off |
+|---|---|---|---|
+| B (generated motion + re-grounding) | {{summary:E3/dr_on/summary.csv[arm=B]#successes|d}}/{{summary:E3/dr_on/summary.csv[arm=B]#n_scored|d}} | [{{summary:E3/dr_on/summary.csv[arm=B]#success_lo|.3f}}, {{summary:E3/dr_on/summary.csv[arm=B]#success_hi|.3f}}] | {{summary:E3/dr_off/summary.csv[arm=B]#successes|d}}/{{summary:E3/dr_off/summary.csv[arm=B]#n_scored|d}} |
+| G (IK-only) | {{summary:E3/dr_on/summary.csv[arm=G]#successes|d}}/{{summary:E3/dr_on/summary.csv[arm=G]#n_scored|d}} | [{{summary:E3/dr_on/summary.csv[arm=G]#success_lo|.3f}}, {{summary:E3/dr_on/summary.csv[arm=G]#success_hi|.3f}}] | {{summary:E3/dr_off/summary.csv[arm=G]#successes|d}}/{{summary:E3/dr_off/summary.csv[arm=G]#n_scored|d}} |
+
+**H3 (non-inferiority on success): {{summary:E3/verdict.json#verdict}}.** Paired success difference B - G:
+{{summary:E3/verdict.json#diff|+.3f}}, 95 % CI [{{summary:E3/verdict.json#ci.0|+.3f}}, {{summary:E3/verdict.json#ci.1|+.3f}}].
+Rule outcome: "{{summary:E3/verdict.json#reason}}".
+
+**Naturalness: no claim.** The protocol allows a better-naturalness claim only if B's jitter is lower with a CI excluding 0.
+It is higher: paired median difference B - G in RMS joint jerk (rad/s³) {{summary:E3/dr_on/paired.csv[arm_a=G,arm_b=B,metric=jitter_rms_jerk]#median_diff|+.2f}}
+[{{summary:E3/dr_on/paired.csv[arm_a=G,arm_b=B,metric=jitter_rms_jerk]#median_ci.0|+.2f}}, {{summary:E3/dr_on/paired.csv[arm_a=G,arm_b=B,metric=jitter_rms_jerk]#median_ci.1|+.2f}}].
+B tracks its reference more closely (MPJPE-L difference {{summary:E3/dr_on/paired.csv[arm_a=G,arm_b=B,metric=mpjpe_l_mm]#median_diff|+.2f}} mm
+[{{summary:E3/dr_on/paired.csv[arm_a=G,arm_b=B,metric=mpjpe_l_mm]#median_ci.0|+.2f}}, {{summary:E3/dr_on/paired.csv[arm_a=G,arm_b=B,metric=mpjpe_l_mm]#median_ci.1|+.2f}}]).
+
+### E4: target-noise sensitivity (H4)
+
+Isotropic Gaussian noise of standard deviation sigma is added to the target before planning. Both arms execute motion-bank
+clips instead of generated motion (stored candidate sets are generated toward the true target and would leak it), so
+E4's B is not E1's B; the arms' generated-motion behaviour is E1's.
+
+| sigma (cm) | {{summary:E4/monotonicity.csv[arm=B]#levels.0}} | {{summary:E4/monotonicity.csv[arm=B]#levels.1}} | {{summary:E4/monotonicity.csv[arm=B]#levels.2}} | {{summary:E4/monotonicity.csv[arm=B]#levels.3}} | {{summary:E4/monotonicity.csv[arm=B]#levels.4}} |
+|---|---|---|---|---|---|
+| B success | {{summary:E4/monotonicity.csv[arm=B]#success.0}} | {{summary:E4/monotonicity.csv[arm=B]#success.1}} | {{summary:E4/monotonicity.csv[arm=B]#success.2}} | {{summary:E4/monotonicity.csv[arm=B]#success.3}} | {{summary:E4/monotonicity.csv[arm=B]#success.4}} |
+| B Wilson interval | [{{summary:E4/monotonicity.csv[arm=B]#wilson_lo.0}}, {{summary:E4/monotonicity.csv[arm=B]#wilson_hi.0}}] | [{{summary:E4/monotonicity.csv[arm=B]#wilson_lo.1}}, {{summary:E4/monotonicity.csv[arm=B]#wilson_hi.1}}] | [{{summary:E4/monotonicity.csv[arm=B]#wilson_lo.2}}, {{summary:E4/monotonicity.csv[arm=B]#wilson_hi.2}}] | [{{summary:E4/monotonicity.csv[arm=B]#wilson_lo.3}}, {{summary:E4/monotonicity.csv[arm=B]#wilson_hi.3}}] | [{{summary:E4/monotonicity.csv[arm=B]#wilson_lo.4}}, {{summary:E4/monotonicity.csv[arm=B]#wilson_hi.4}}] |
+| A success | {{summary:E4/monotonicity.csv[arm=A]#success.0}} | {{summary:E4/monotonicity.csv[arm=A]#success.1}} | {{summary:E4/monotonicity.csv[arm=A]#success.2}} | {{summary:E4/monotonicity.csv[arm=A]#success.3}} | {{summary:E4/monotonicity.csv[arm=A]#success.4}} |
+| runs per arm | {{summary:E4/monotonicity.csv[arm=B]#n.0}} | {{summary:E4/monotonicity.csv[arm=B]#n.1}} | {{summary:E4/monotonicity.csv[arm=B]#n.2}} | {{summary:E4/monotonicity.csv[arm=B]#n.3}} | {{summary:E4/monotonicity.csv[arm=B]#n.4}} |
+
+**H4: {{summary:E4/verdict.json#verdict}}.** B falls with sigma (Spearman rho {{summary:E4/verdict.json#spearman.B.rho|.2f}},
+permutation p {{summary:E4/verdict.json#spearman.B.p|.1e}}, the smallest value its permutation count allows, n = {{summary:E4/verdict.json#spearman.B.n|d}}) and stays at or
+above A at every sigma, but A presses at no noise level, so its trend is undefined and the support rule cannot hold.
+Rule outcome: "{{summary:E4/verdict.json#reason}}".
+
+### Ablation: perception vs simulator pelvis pose
+
+| arm | success, DR on | Wilson 95 % | success, DR off | perception failures, DR on |
+|---|---|---|---|---|
+| B (simulator pelvis) | {{summary:ABL/dr_on/summary.csv[arm=B]#successes|d}}/{{summary:ABL/dr_on/summary.csv[arm=B]#n_scored|d}} | [{{summary:ABL/dr_on/summary.csv[arm=B]#success_lo|.3f}}, {{summary:ABL/dr_on/summary.csv[arm=B]#success_hi|.3f}}] | {{summary:ABL/dr_off/summary.csv[arm=B]#successes|d}}/{{summary:ABL/dr_off/summary.csv[arm=B]#n_scored|d}} | - |
+| D (perceived pelvis) | {{summary:ABL/dr_on/summary.csv[arm=D]#successes|d}}/{{summary:ABL/dr_on/summary.csv[arm=D]#n_scored|d}} | [{{summary:ABL/dr_on/summary.csv[arm=D]#success_lo|.3f}}, {{summary:ABL/dr_on/summary.csv[arm=D]#success_hi|.3f}}] | {{summary:ABL/dr_off/summary.csv[arm=D]#successes|d}}/{{summary:ABL/dr_off/summary.csv[arm=D]#n_scored|d}} | {{summary:failures/histogram.csv[exp=ABL_m4r5,arm=D,dr=on]#perception|d}} |
+
+Paired success difference D - B (DR on): {{summary:ABL/dr_on/paired.csv[arm_a=B,arm_b=D,metric=success]#diff|+.3f}}, 95 % CI
+[{{summary:ABL/dr_on/paired.csv[arm_a=B,arm_b=D,metric=success]#ci.0|+.3f}}, {{summary:ABL/dr_on/paired.csv[arm_a=B,arm_b=D,metric=success]#ci.1|+.3f}}].
+With DR on, perception returned no pelvis pose in {{summary:failures/histogram.csv[exp=ABL_m4r5,arm=D,dr=on]#perception|d}} of
+{{summary:ABL/dr_on/summary.csv[arm=D]#n_scored|d}} D runs. The target position is ground truth in both arms; perception estimates only the pelvis
+pose, from oracle (simulator) segmentation.
+
+### Failure modes
+
+Every failed run gets one label, from the first matching rule of a fixed table (`configs/experiments/failure_modes.yaml`,
+revision {{summary:failures/named_share.csv[rules=v2,scope=pooled_unique]#rules}}; the first revision is kept frozen
+next to it). Pooled over E1-E4 and the ablation, each physical run counted once:
+{{summary:failures/named_share.csv[rules=v2,scope=pooled_unique]#n|d}} runs,
+{{summary:failures/named_share.csv[rules=v2,scope=pooled_unique]#failures|d}} failures, named share
+{{summary:failures/named_share.csv[rules=v2,scope=pooled_unique]#named_pct|.1f}} % (first revision
+{{summary:failures/named_share.csv[rules=v1,scope=pooled_unique]#named_pct|.1f}} %);
+{{summary:failures/named_share.csv[rules=v2,scope=pooled_unique]#out_of_workspace|d}} runs whose target fell outside the
+workspace count as unsuccessful but get no failure label.
+
+| category | meaning | runs | share of failures (%) |
+|---|---|---|---|
+| tracking | the reach ran; the hand missed mainly through SONIC's arm tracking error | {{summary:failures/categories.csv[category=tracking]#runs|d}} | {{summary:failures/categories.csv[category=tracking]#share_pct|.1f}} |
+| drift | the reach ran; the hand missed mainly because the body was not where the reach was planned | {{summary:failures/categories.csv[category=drift]#runs|d}} | {{summary:failures/categories.csv[category=drift]#share_pct|.1f}} |
+| generation | no usable motion (no feasible candidate, correction too large), or the plan itself missed (predicted error dominates) | {{summary:failures/categories.csv[category=generation]#runs|d}} | {{summary:failures/categories.csv[category=generation]#share_pct|.1f}} |
+| ik | the plan was refused by the reachable-set, IK, posture or predicted-error gates | {{summary:failures/categories.csv[category=ik]#runs|d}} | {{summary:failures/categories.csv[category=ik]#share_pct|.1f}} |
+| perception | no pelvis pose or target could be perceived | {{summary:failures/categories.csv[category=perception]#runs|d}} | {{summary:failures/categories.csv[category=perception]#share_pct|.1f}} |
+| contact | the hand reached the button but the press did not register | {{summary:failures/categories.csv[category=contact]#runs|d}} | {{summary:failures/categories.csv[category=contact]#share_pct|.1f}} |
+
+Almost all drift labels come from the open-loop walk-up arm A ({{summary:failures/categories_by_arm.csv[category=drift,arm=A]#runs|d}} of
+{{summary:failures/categories.csv[category=drift]#runs|d}}); the other arms' failures are mostly tracking.
+
+Threshold sensitivity (each threshold scaled down and up by a quarter; labels that change out of all pooled runs). The
+drift, tracking and generation thresholds only mark a run's dominant error term as small in its rule id, so by
+construction they cannot change a label; only the contact threshold can:
+
+| threshold | base | scaled down | labels changed | scaled up | labels changed |
+|---|---|---|---|---|---|
+| `drift_mm` | {{summary:failures/sensitivity.csv[threshold=drift_mm,scale=0.75]#base|.1f}} | {{summary:failures/sensitivity.csv[threshold=drift_mm,scale=0.75]#value|.1f}} | {{summary:failures/sensitivity.csv[threshold=drift_mm,scale=0.75]#label_changes|d}} | {{summary:failures/sensitivity.csv[threshold=drift_mm,scale=1.25]#value|.1f}} | {{summary:failures/sensitivity.csv[threshold=drift_mm,scale=1.25]#label_changes|d}} |
+| `tracking_mm` | {{summary:failures/sensitivity.csv[threshold=tracking_mm,scale=0.75]#base|.1f}} | {{summary:failures/sensitivity.csv[threshold=tracking_mm,scale=0.75]#value|.1f}} | {{summary:failures/sensitivity.csv[threshold=tracking_mm,scale=0.75]#label_changes|d}} | {{summary:failures/sensitivity.csv[threshold=tracking_mm,scale=1.25]#value|.1f}} | {{summary:failures/sensitivity.csv[threshold=tracking_mm,scale=1.25]#label_changes|d}} |
+| `generation_mm` | {{summary:failures/sensitivity.csv[threshold=generation_mm,scale=0.75]#base|.1f}} | {{summary:failures/sensitivity.csv[threshold=generation_mm,scale=0.75]#value|.1f}} | {{summary:failures/sensitivity.csv[threshold=generation_mm,scale=0.75]#label_changes|d}} | {{summary:failures/sensitivity.csv[threshold=generation_mm,scale=1.25]#value|.1f}} | {{summary:failures/sensitivity.csv[threshold=generation_mm,scale=1.25]#label_changes|d}} |
+| `contact_mm` | {{summary:failures/sensitivity.csv[threshold=contact_mm,scale=0.75]#base|.1f}} | {{summary:failures/sensitivity.csv[threshold=contact_mm,scale=0.75]#value|.1f}} | {{summary:failures/sensitivity.csv[threshold=contact_mm,scale=0.75]#label_changes|d}} | {{summary:failures/sensitivity.csv[threshold=contact_mm,scale=1.25]#value|.1f}} | {{summary:failures/sensitivity.csv[threshold=contact_mm,scale=1.25]#label_changes|d}} |
+
+The rule first specified for executed misses (large drift with a small pelvis-frame hand error is drift, anything
+else is tracking) agrees with these labels on
+{{summary:failures/spec_rule.json#agree|d}} of {{summary:failures/spec_rule.json#n|d}} executed misses
+({{summary:failures/spec_rule.json#agreement_pct|.1f}} %). A blind review of a fixed random sample by a person who has
+not seen the labels is still pending.
+
+### Execution time
+
+Robot time is simulated time from the start of a run (successful runs only for the press). Wall time is API-2's own
+timing with two jobs per GPU and stored candidate sets (a cache read in place of generation); the live generation cost is
+API-1's single-tenant latency below.
+
+| experiment, arm (DR on) | time to press, median [P10, P90] (s, simulated) | wall time per run, median (s) |
+|---|---|---|
+| E1 B | {{summary:timing/by_arm.csv[exp=E1_m4r5,arm=B,dr=on]#t_press_s_median|.2f}} [{{summary:timing/by_arm.csv[exp=E1_m4r5,arm=B,dr=on]#t_press_s_p10|.2f}}, {{summary:timing/by_arm.csv[exp=E1_m4r5,arm=B,dr=on]#t_press_s_p90|.2f}}] | {{summary:timing/by_arm.csv[exp=E1_m4r5,arm=B,dr=on]#wall_total_s_median|.0f}} |
+| E1 BS | {{summary:timing/by_arm.csv[exp=E1_m4r5,arm=BS,dr=on]#t_press_s_median|.2f}} [{{summary:timing/by_arm.csv[exp=E1_m4r5,arm=BS,dr=on]#t_press_s_p10|.2f}}, {{summary:timing/by_arm.csv[exp=E1_m4r5,arm=BS,dr=on]#t_press_s_p90|.2f}}] | {{summary:timing/by_arm.csv[exp=E1_m4r5,arm=BS,dr=on]#wall_total_s_median|.0f}} |
+| E3 G | {{summary:timing/by_arm.csv[exp=E3_m4r5,arm=G,dr=on]#t_press_s_median|.2f}} [{{summary:timing/by_arm.csv[exp=E3_m4r5,arm=G,dr=on]#t_press_s_p10|.2f}}, {{summary:timing/by_arm.csv[exp=E3_m4r5,arm=G,dr=on]#t_press_s_p90|.2f}}] | {{summary:timing/by_arm.csv[exp=E3_m4r5,arm=G,dr=on]#wall_total_s_median|.0f}} |
+| ablation D | {{summary:timing/by_arm.csv[exp=ABL_m4r5,arm=D,dr=on]#t_press_s_median|.2f}} [{{summary:timing/by_arm.csv[exp=ABL_m4r5,arm=D,dr=on]#t_press_s_p10|.2f}}, {{summary:timing/by_arm.csv[exp=ABL_m4r5,arm=D,dr=on]#t_press_s_p90|.2f}}] | {{summary:timing/by_arm.csv[exp=ABL_m4r5,arm=D,dr=on]#wall_total_s_median|.0f}} |
+| E1 A (never presses; to API-2's contact step) | {{summary:timing/by_arm.csv[exp=E1_m4r5,arm=A,dr=on]#t_contact_s_median|.2f}} [{{summary:timing/by_arm.csv[exp=E1_m4r5,arm=A,dr=on]#t_contact_s_p10|.2f}}, {{summary:timing/by_arm.csv[exp=E1_m4r5,arm=A,dr=on]#t_contact_s_p90|.2f}}] | {{summary:timing/by_arm.csv[exp=E1_m4r5,arm=A,dr=on]#wall_total_s_median|.0f}} |
+
+| API-1 generation (DDIM, scaled guidance) | K = 1 | K = 4 | K = 8 |
+|---|---|---|---|
+| total latency per request, median (s) | {{summary:timing/api1_latency.csv[schedule=ddim100/scaled,k=1]#total_s_median|.1f}} | {{summary:timing/api1_latency.csv[schedule=ddim100/scaled,k=4]#total_s_median|.1f}} | {{summary:timing/api1_latency.csv[schedule=ddim100/scaled,k=8]#total_s_median|.1f}} |
+| requests succeeded / timed | {{summary:timing/api1_latency.csv[schedule=ddim100/scaled,k=1]#succeeded|d}}/{{summary:timing/api1_latency.csv[schedule=ddim100/scaled,k=1]#requests|d}} | {{summary:timing/api1_latency.csv[schedule=ddim100/scaled,k=4]#succeeded|d}}/{{summary:timing/api1_latency.csv[schedule=ddim100/scaled,k=4]#requests|d}} | {{summary:timing/api1_latency.csv[schedule=ddim100/scaled,k=8]#succeeded|d}}/{{summary:timing/api1_latency.csv[schedule=ddim100/scaled,k=8]#requests|d}} |
+
+### Not run, and exploratory items
+
+- **E5 (agent golden set) and E6 (SMPL-encoder tracking path)** are exploratory: no pass/fail claim. E5's replayed
+  agent results are in [Natural-language button press](#natural-language-button-press-api-3); E6 is in the
+  [tracking module README](../src/agentic_humanoids/tracking/README.md).
+- **Not run in the benchmark sweeps:** left-hand target cells; the drift-warp arm (C2) and the arm without the IK
+  post-pass (C4); the ablation's target-source arms (manual, perception and agent-selected targets); E4's depth-axis
+  noise series and its optional arm Ab; DR off for E2 and E4 (run with DR on only).
+
+### Limitations
+
+- **Simulation only.** No hardware and no sim-to-real claim.
+- **Oracle segmentation.** Perception estimates the pelvis pose from the simulator's segmentation masks, and benchmark
+  targets are ground truth; no learned detector is in the loop.
+- **Attachment grasp.** SONIC's G1 asset has fixed fingers, so picks attach the object to the hand; every pick result
+  says so. (The benchmark above is button presses only.)
+- **Single robot model.** Unitree G1, 29 DoF, one pretrained SONIC checkpoint, unmodified.
+- **Rendering.** Videos are headless MuJoCo replays of recorded runs; Isaac RTX cameras are used only where the host
+  driver supports them.
+- **Provisional verdicts.** The protocol is a draft until the freeze; the blind review of failure labels is pending.

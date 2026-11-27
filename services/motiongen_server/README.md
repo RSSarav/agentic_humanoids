@@ -64,4 +64,4 @@ of the checkout, or uses `$AH_JOB_RUNNER`. `start_server.sh` uses it.
 | `start_server.sh` / `stop_server.sh` | start on one idle GPU in the background (logs under `logs/`) / stop via the ready file's pid |
 | `run_gpu.sh` | host-neutral entry to the repo's GPU job runner |
 | `smoke.py` | live client-side acceptance smoke (errors, two identical jobs, cancel at chosen stages, timeouts, walk-up), writes a timing table |
-| `render_result.py` | MuJoCo EGL clip of returned motions (`--label` per motion), e.g. `internal/results/phase1_M2C_completed.mp4` |
+| `render_result.py` | MuJoCo EGL clip of returned motions (`--label` per motion), e.g. the M2C demo clip |

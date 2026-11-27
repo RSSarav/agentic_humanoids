@@ -12,9 +12,22 @@ The orchestrator closes the loop *outside* SONIC: it measures where the robot ac
 ## How it works (one `press_button` request)
 1. **Validate + resolve** (`execute_skill.validate_request`, `resolve_target`): registry alias -> skill id; target frame
    (`world` | `robot_base` | `pelvis`) -> world button face; press direction = `-approach_normal` (else the robot heading).
-2. **Workspace (037)**: the target is classified with the 037 reachable set (`button_reachability`, from the request
-   stance; walk-up: from the standoff stance). Outside it -> `TARGET_UNREACHABLE` with `reason: out_of_workspace`
-   before anything moves (reported separately, never a failure). `provenance.extra.workspace` records the verdict.
+2. **Pressing hand + workspace (037)**: the hand is chosen once per request (`left_hand.press_hand`,
+   `provenance.extra.press_hand`; pre-freeze round): with `press.allow_left_mirror` (default **true**) a button on the
+   robot's left is pressed with the **left** hand: stand skill = the contact point's y in the request pelvis frame
+   > `press.left_min_y_m` (0); walk-up skill = the button's lateral offset from the robot in the wall-facing frame
+   > `approach.left_min_lateral_m` (0.10 m; nearer the centre line the right-hand standoff is kept: the forward walk
+   clips drift left). Every reach source is right-handed, so a left-hand clip is the source's clip for the mirrored
+   target `(x, -y, z)`, mirrored back (`left_hand.MirroredSource` around bank / API-1 / IK sources:
+   `motiongen.ik.mirror.mirror_motion` swaps left/right joints, negates roll/yaw joints and the root's y / yaw; phases,
+   contact frame and fps unchanged; the label keeps its `bank:` / `api1:` / `ik:` prefix, `provenance.left_mirror`
+   records it); the plan then runs the same press-frame search, left-arm IK, stroke, clearance and gate. The walk-up
+   approach aims for the mirrored standoff `(0.45, +0.20)` and reach box y `[0.06, 0.33]` with the walk-up clips
+   mirrored too (`approach.left_walks: mirrored`, `approach.MirroredWalkBank`: the clips walk up to a right-hand press
+   and drift left; unmirrored they overshot to the left). `false` = right hand only (previous). Then the target is classified with the 037 reachable set (`button_reachability` for that hand, from the
+   request stance; walk-up: from the standoff stance). Outside it -> `TARGET_UNREACHABLE` with `reason:
+   out_of_workspace` before anything moves (reported separately, never a failure). `provenance.extra.workspace` records
+   the verdict.
 3. **Approach** (140, `approach.py`, walk-up skill only): measure the pelvis -> button in the `robot_base` frame -> if
    outside the reach box, pick a DreamControl walk-up clip (bank `runs/import_dc/Button_Press`) and a *double-support*
    stop frame whose pelvis displacement matches the need (divided by the measured walk gain, floored at
@@ -39,6 +52,13 @@ The orchestrator closes the loop *outside* SONIC: it measures where the robot ac
    `settle_s`, and re-plans; at most `max_retries` (2) steps. Beyond the margin, after the retries, for the stand skill
    or open loop it is still `TARGET_UNREACHABLE`. Policy = `approach.corrective_step_decision` (`provenance.extra.
    corrective_decision` / `corrective_steps`, metric `corrective_steps`). `enabled: false` = refuse as before.
+   **Step chosen by foot displacement** (`corrective.stop_by: feet`, default since the pre-freeze round): the stop is
+   matched on the clip's ankle-midpoint displacement (`WalkBank.feet_index` / `best_feet`, forward kinematics, cached in
+   `walk_index_feet.json`) at stops where both feet moved >= `min_foot_move_m` (5 cm) and alike (a completed step);
+   matching the *pelvis* displacement (`stop_by: pelvis`, previous) picked 37_n stopped after its first step for bp_12
+   s0: the pelvis leaned ~5 cm forward without the feet moving (left foot 0.27 m, right 0.09 m), and the whole-body
+   pre-pose took it back (-46 / -48 mm), so two steps changed nothing. Each step logs the measured foot displacement
+   (`feet_moved_m`, FK of the measured state).
 4. **Re-ground** (139, `regrounding.py`): hold while "generation" runs, measure the pelvis (`pose_source`: `gt` = sim
    state, `perception` = injected estimator, `nominal` = open loop), express the commanded contact point (button face +
    15-20 mm penetration) in that frame (`plan_frame: yaw_only`, SONIC keeps the clip's pelvis upright), take a
@@ -55,12 +75,17 @@ The orchestrator closes the loop *outside* SONIC: it measures where the robot ac
    Dex3 collision mesh) moves that frame to a **pre-press point** 6 cm in front of the button; a hold (0.9 s) lets
    SONIC's arm settle; a straight IK **stroke** along the press direction (0.15 m/s) goes to the target; dwell
    0.3-0.5 s; retract. **Gate**: predicted contact error (FK at the measured pelvis) > 30 mm -> `TARGET_UNREACHABLE`.
-   **Clearance** (`press.clearance_m`, default 0.03 m; 0 = off; `clearance.py`): on the way to the pre-press point the
-   hand's front-most collision vertex stays >= 30 mm behind the button face plane (capped at the pre-press point's own
-   clearance, ~38 mm); violating frames are pulled back along the press normal with per-frame arm IK (cosine envelope),
-   so the stroke is the only motion toward the cap and it runs along the normal (`ik.clearance` in `plan.json`, with
-   `stroke_lateral_max_m`). Planned paths measured so far keep 38-44 mm (walk-up and a 48-target stand grid), so it is
-   a guard; a path that cannot be fixed rejects the candidate (`reason: clearance`).
+   **Clearance** (`press.clearance_m`, default 0.03 m; 0 = off; `clearance.py`): in the **plan** (the reference, pelvis
+   frame) the hand's front-most collision vertex stays >= 30 mm behind the button face plane on the way to the pre-press
+   point (capped at the pre-press point's own clearance, ~38 mm); violating frames are pulled back along the press
+   normal with per-frame arm IK (cosine envelope), so the stroke is the only *planned* motion toward the cap and it runs
+   along the normal (`ik.clearance` in `plan.json`, with `stroke_lateral_max_m`). Planned paths keep 35.5-44.5 mm
+   (walk-up runs, a 48-target stand grid >= 37.7 mm), so it never changed a plan; a path that cannot be fixed rejects
+   the candidate (`reason: clearance`). It is **not** an execution guarantee: the *measured* hand (front vertex at the
+   measured wrist pose; `scripts/orchestrator/analyze_approach_arm.py` `exec_clear_*`) comes closer because the pelvis
+   leans 7-41 mm into the reach and the arm overshoots its reference: minimum before the stroke median 19.4 mm
+   (-3.2..+28), < 30 mm in 20/20 walk-up runs, past the face plane in 1/20 (2.7 mm cap contact, no activation). The
+   opt-in **executed clearance guard** (`servo.clearance_guard`, below) acts on the measured hand.
 6. **Execute** (`isaac_runtime.py`): hot-swap into `tracking.SonicTracker` (no reset; public tracker API:
    `body_poses()`, `isaac_scene`, `origin`), step at 50 Hz with the `sim.ButtonDetector` in the loop (cap travel >= 5 mm
    for 3 steps by a hand link). **Default = C3+S2** (user decision): the plan plus the online arm servo. The
@@ -70,7 +95,49 @@ The orchestrator closes the loop *outside* SONIC: it measures where the robot ac
    (`motion_ops.blend_arms_from`; never past the `reach` phase start; `provenance.extra.reach_arm_lead_in`), instead of
    relying on the tracker's 0.5 s lead-in alone. Pre-fix behaviour in full = `approach.arm_pose=reach_freeze` +
    `execution.reach_arm_blend_s=0`.
-   **Whole-body reach lead-in + late re-grounding** (reach lead-in fix, `internal/results/phase2_M2E_reach_leadin_fix.md`;
+   **Arm lead-in length** (`execution.reach_arm_blend_fit`, default `cut` = the M4 results): API-1 / DreamControl clips
+   label their pre-reach hold as press frame - `press.ik_ramp_frames` (`press_clip.with_press_frame`), so in 62 of 124
+   executed E3 stand runs it was 8-19 frames and the arm lead-in was cut there (peak arm speed in the lead-in median
+   2.36 rad/s instead of 1.39). `pad` holds the clip's first frame for the missing frames first
+   (`motion_ops.blend_arms_from(fit="pad")`, `motion_ops.prepend_frames`: phases, `contact_frame` and the press-stroke
+   frame numbers move with it; `reach_arm_lead_in.pad_frames`), so the lead-in always lasts `reach_arm_blend_s`
+   (replayed on the 62 recorded clips: 20 frames, peak 1.39 rad/s, the reach 0.43 s later at the median). `pad` changes
+   the arm lead-in only: the whole-body in-clip blend after a walk (`blend_body_from`, `execution.reach_leadin`) keeps
+   the cut. Recorded E3 robot jerk (091, medians): the lead-in window adds about the same to the run's jerk RMS^2 in cut
+   and full B runs and in G (208 / 217 / 215 rad^2/s^6), while its own RMS is higher when cut (79 vs 61 rad/s^3, G 54)
+   because it is shorter (29 vs 50 steps); the larger B - G gap of the cut runs (paired median +1003 rad^2/s^6, DR on)
+   comes mostly after contact (+898), and 51 of the 62 cut runs are at z >= 1.10 m. Simulator check on motion-bank clips
+   (DR on, 6 stand cells x 3 seeds x closed / open loop, plus the 6-cell walk-up; `scripts/orchestrator/analyze_handoff.py`):
+   bank clips hold 18-19 frames before the reach, so `pad` added only 1-2 frames, to all 34 executed stand runs and the
+   18 open-loop walk-up runs (the closed-loop walk-up uses the whole-body lead-in and was bit-identical). Success did not
+   change (stand 12/17 closed, 11/17 open, in both settings) and robot jerk RMS moved by under 1 % (paired medians). The
+   API-1 clips `pad` is meant for (8-19 hold frames) have not been run with it.
+   **Segment hand-off** (`execution.lead_in_from`, default `measured` = the M4 results): every hot-swap's tracker lead-in
+   (`SonicTracker.set_reference`) starts at the robot's *measured* joints, so the reference SONIC tracks jumps by SONIC's
+   tracking error in one control step. Standing on the all-zero hold pose (`CanonicalMotion.standing`), SONIC keeps its
+   knees ~0.18 rad bent, so in every recorded E3 run the reference stepped 0.17-0.24 rad at a knee into the generation
+   hold and again into the reach (recorded `q_ref` = the tracker's lead-in from the measured state to 1e-7 rad).
+   `reference` starts each lead-in at the reference frame SONIC tracked at the last control step instead
+   (`IsaacButtonRuntime.reference_frame()` from the tracker's step callback; `motion_ops.handoff_reference` prepends
+   the lead-in to the installed reference with the tracker's quintic profile and no tracker lead-in, counted in
+   `n_lead_in`; the reach's arm / whole-body blends and the pre-pose segment start there too, `reach_arm_lead_in.from`).
+   The reference is then continuous across the hand-off (replayed on the 264 recorded E3 reaches: the hand-off step falls
+   from a median 0.19 to 0.0003 rad and the largest step in the first 30 steps to 0.03 rad, max 0.045; the clip's first
+   frame comes at the same step). Open-loop segments (installed with `align=False`, not re-grounded: the C1 / C1b / C2
+   walk and reach) blend the pelvis xy and yaw from that frame as well; holding frame 0's instead would have stepped the
+   pelvis reference a median 602 mm (max 916 mm) and 3.4 deg of yaw at the reach swap of E1's open-loop arm A (140
+   recorded runs replayed). Online warps (`drift_warp.lead_in_s`) keep their measured-state lead-in.
+   Simulator check (same runs as `pad` above, 70 pairs with `measured`, same target, seed and loop): the hand-off step fell
+   from a median 0.18 to 0.0003 rad standing (walk-up 0.29-0.33 to 0.0006; knee 0.18 to 0.0003), the largest step in the
+   first 30 steps after a hand-off to 0.03 rad (walk-up 0.07), and the reference's jerk RMS by 13-14 % standing and
+   28-39 % on walk-up. The robot's own motion changed little: robot jerk RMS (all joints) moved by at most 1.2 % (paired
+   medians, no interval excludes zero), the right arm on closed-loop walk-up was 4 % lower (-2.8 rad/s^3, 95 % CI
+   [-3.7, -1.9]), and the run's peak knee speed did not change; the peak knee speed within 0.5 s after a hand-off was
+   0.01-0.02 rad/s lower standing but 0.13-0.14 rad/s (about 20 %) higher on walk-up (not investigated). Success: stand
+   12/17 closed and 11/17 open in both settings; closed-loop walk-up 15/18 vs 16/18 (one run gained, two lost; hand
+   error at contact +2.3 mm paired median, CI [-1.2, 8.5]); open-loop walk-up 0/18 in both. In `measured` mode the
+   step lands on the robot's measured pose, so removing it changes the reference far more than the robot's motion.
+   **Whole-body reach lead-in + late re-grounding** (reach lead-in fix;
    `execution.reach_leadin: whole_body`, default, closed loop, after an approach / corrective walk):
    *cause*: the hold after a walk keeps the walk clip's stop-frame **pelvis pitch** (86_n@36 -3.2 deg, 25_n@70 -1.6,
    76_n@65 +8.5), the reach clip is upright (0.0 deg), and SONIC tracks pelvis orientation (anchor orientation is a g1
@@ -99,7 +166,36 @@ The orchestrator closes the loop *outside* SONIC: it measures where the robot ac
    **arm servo** (`servo.enabled`, condition **C3+S2**, the API default; the S2 closed-loop-arm variant): during the
    pre-press hold, every 0.3 s compare the hand tip from the *measured* joints with the reference tip and re-measure
    the pelvis; re-solve the press block so that `command + SONIC's arm bias` lands on the target.
-   **Drift warp** (152, `drift_warp.enabled=true`, condition **C2**): the reach is planned once at the request pose (no
+   **Stroke follow** (`servo.stroke_follow`, default **true** since the pre-freeze round): the settle updates stop
+   ~0.15 s before the stroke, and the pelvis keeps moving back while the hand pushes (median 5.7 mm during the stroke,
+   21 walk-up runs), so some strokes ended shallow (bp_11 s1 / bp_15 s1: hand front 5.1 / 4.3 mm past the face).
+   One full-gain update `stroke_lead_frames` (1) before the stroke (pelvis and hand bias measured with the arm still at
+   the pre-press pose: the pre-press point and the stroke end follow the measured pelvis), then, while the reference
+   holds the press pose (dwell, `stroke_dwell: depth`), every `stroke_period_s` (0.1 s): only while the *measured*
+   hand front is less than `stroke_hand_depth_m` (8 mm) past the face, deepen along the press direction by the larger
+   of the pelvis' backward move and that shortfall (shortfall term at most every `servo.period_s`), lateral unchanged;
+   never mid-stroke (a swap's lead-in from the lagging arm would slow it); depth change <= `stroke_max_extra_m`
+   (0.03 m), updates >= `stroke_min_update_m`, <= `stroke_max_updates`. The first variant (`stroke_dwell: follow`,
+   pelvis only, no gate) ran away: pushing on the bottomed cap moved the robot back and the command followed (30 mm
+   bound in 10/18 runs, pelvis up to 36 mm back). `provenance.extra.stroke_follow` / `stroke_follow_log`; "at contact"
+   then uses the step the reference reached the contact frame (`contact_step_planned` keeps the old one). Measured
+   (21 walk-up runs): first activation in the stroke 20/21 (was 17/20), hand front >= 6.0 mm (was 4.3), pelvis back
+   during the press median 7.7 mm (was 5.7), worst 26.7 mm; stand presses gain nothing (6/6 either way).
+   `false` = previous servo.
+   **Executed clearance guard** (`servo.clearance_guard`, default **false**, part of the S2 servo; after a walk only
+   unless `clearance_guard_after: always`; reach lead-in fix pass):
+   from the reach start to the stroke, every `guard_period_s` (0.1 s) it measures the hand's front vertex (measured
+   joints on the measured pelvis, full orientation) against the planned face plane and evaluates the remaining settle
+   pose of the reference on the measured pelvis; if that pose is closer than `press.clearance_m + max(guard_margin_m,
+   measured overshoot) + min(pelvis speed x guard_lookahead_s, guard_lookahead_max_m)` it retreats the pre-press point
+   (`press_clip.retreat_press_block`: smooth ramp during the rise, `restroke` in the settle; total <= `guard_max_retreat_m`
+   0.04 m, <= `guard_max_updates` 6 swaps). The stroke still ends at the commanded contact point and keeps
+   `press.stroke_speed_mps` (it starts earlier in the settle hold; contact frame unchanged). With the guard, "at contact"
+   uses the actual contact step (each swap delays the clip by `drift_warp.lead_in_s`; `contact_step_planned` keeps the
+   old value). Measured (21 walk-up runs, `--set servo.clearance_guard=true`): executed minimum median 19.4 -> 30.7 mm
+   (worst -3.2 -> 22.1), crossings 1 -> 0, but still < 30 mm in 8/20 (it reacts after the pelvis lean / arrival
+   overshoot it measures), the stroke starts 5.6-40 mm further back (4 runs at the cap) and success is 19/21 (20/21
+   without; one 4.4 mm stroke). Hence off by default; `false` is bit-identical to the version before it (checked in sim).   **Drift warp** (152, `drift_warp.enabled=true`, condition **C2**): the reach is planned once at the request pose (no
    re-grounding, no approach loop) and the remaining arm frames (`arm_reik`) or the reference heading (`heading`) are
    re-solved every 0.5 s from the measured pelvis; `drift_warp.regrounding=true` gives C3+152. Enabling the warp turns
    the servo off (recorded in `provenance.extra.notes`).
@@ -120,12 +216,15 @@ whose effective label differs (e.g. `C1` on the stand skill) is `INVALID_REQUEST
 | C1 / C1b | `closed_loop=False` | open loop, walk-up / stand-in-place (one approach from the request pose, nominal pelvis) |
 | C2 | `drift_warp.enabled=true` | open-loop plan + drift warp 152 (no re-grounding) |
 | C3+152 | `drift_warp.enabled=true drift_warp.regrounding=true` | re-ground, then the drift warp |
-| C3p / C3p+S2 | `regrounding.pose_source=perception` + `OrchestratorRuntime.perception_pose` | C3 / C3+S2 on perception's pelvis estimate (`live_perception.make_c3p_runtime`) |
+| C3p / C3p+S2 | `regrounding.pose_source=perception` + `OrchestratorRuntime.perception_pose` | C3 / C3+S2 on perception's pelvis estimate (`live_perception.make_c3p_runtime`; wall fiducial placed in the camera's view, `c3p:` block) |
 | C4 | `regrounding.ik_postpass=false` (preset also relaxes the 30 mm gate) | C3 without the IK post-pass |
 | C5 / C5+S2 | `regrounding.motion_source=ik` | C3 with the IK-only reach reference (issue 147, E3 arm G) instead of DreamControl |
 
-Experiment switches (`SkillRequest.options`): `condition`; `motion_source` (`auto`/`fresh`, `bank`, `api1`/`cache`,
-`ik`); `candidate_index` (E2: plan + execute exactly candidate i of `num_candidates`; metrics `candidate_index`,
+Experiment switches (`SkillRequest.options`): `condition`; `motion_source` (`auto`, `bank`, `api1`, `ik`; the words
+`fresh` / `cache` read the opposite way in eval's vocabulary and are refused, `INVALID_REQUEST` `ambiguous_motion_source`,
+unless `regrounding.motion_source_aliases=legacy`); `candidate_index` (E2: plan + execute exactly candidate i of
+`num_candidates`; for API-1 clips the one whose `provenance.api1_candidate.index` is i, `NO_FEASIBLE_CANDIDATE`
+`candidate_missing` when API-1 dropped it; `regrounding.candidate_match=position` = the i-th file, previous; metrics `candidate_index`,
 `cand_feasible`, `score_s1` (API-1's 131 score, None for bank clips), `score_s2` (-pre-IK contact error, m; higher =
 better)); `eval_target_robot_base` + `target_noise` `{sigma_m, axis: iso|x|y|z|depth, seed}` (E4: the robot plans for
 the noisy target, the button sits at the true one, `ee_err_true_mm_at_contact` is measured against it);
@@ -181,7 +280,12 @@ the servo's / warp's deliberate shift, so the tracking term is `tracking_err_mm`
 `condition_requested`, `online_correction` (what actually ran), `notes`, `generation_hold`, `gate_rejections`, `workspace`
 (037 verdict), `escalation`, `candidate`, `target_noise`, `true_target`, `perceived_target`, `approach_final`
 (stop-pose residual vs the intended standoff after the last walk, and whether the button was in reach), `reach_leadin`,
-`reach_arm_lead_in`, `reach_body_leadin`, `late_reground`, `corrective_steps`, `corrective_decision` (reach lead-in fix).
+`reach_arm_lead_in`, `reach_body_leadin`, `late_reground`, `corrective_steps`, `corrective_decision` (reach lead-in fix),
+`reach_leadin_passes` (every pre-pose + late re-ground when corrective steps re-ran them; the plain keys keep the last),
+`clearance_guard` (`enabled`, checks, swaps, `retreat_mm`, `min_measured_mm`, final `stroke_frames`), `clearance_guard_log`
+and `contact_step_planned` (guard runs only); pre-freeze round: `press_hand` (`side`, `rule`, `y_m`), `stroke_follow`
+(`swaps`, `depth_vs_start_mm`) + `stroke_follow_log`, corrective steps `stop_by` / `commanded_feet_xy` / `feet_moved_m`;
+`motion.provenance.left_mirror` on mirrored clips.
 Status: SUCCEEDED (detector success) | TASK_FAILED (executed, no press) | ABORTED (`ROBOT_FELL`) | ERROR (could not execute).
 
 CLI (077): `python -m agentic_humanoids.orchestrator.cli run-skill --skill press_button --target 1.6 0.1 1.0 --out runs/...`
@@ -221,18 +325,19 @@ and every retry is a `{"event": "retry", "attempt": k}` row in the state log. Pe
 |---|---|
 | `config.py` | `OrchestratorConfig` (`configs/orchestrator.yaml`) |
 | `geometry.py` | pelvis / robot_base frames, world<->pelvis, hand contact patch |
-| `motion_ops.py` | dwell, approach truncation (+stand blend, arm-raise onset, walking arm pose), reach arm lead-in from the measured arms, whole-body lead-in (`body_leadin_motion` pre-pose, `blend_body_from`), `pelvis_pitch_deg`, re-anchoring, tracker arguments |
+| `motion_ops.py` | dwell, approach truncation (+stand blend, arm-raise onset, walking arm pose), reach arm lead-in from the measured arms (`fit` cut / pad), whole-body lead-in (`body_leadin_motion` pre-pose, `blend_body_from`), segment hand-off from the last tracked reference (`handoff_reference`, `reference_lead_in`), `prepend_frames` (frame numbers shifted), `pelvis_pitch_deg`, re-anchoring, tracker arguments |
 | `clearance.py` | hand clearance from the button face plane before the pre-press point (`enforce_clearance`), stroke on the press normal |
-| `press_clip.py` | press-frame selection, pre-press + straight IK stroke, `restroke` (servo) |
+| `press_clip.py` | press-frame selection, pre-press + straight IK stroke, `restroke` (servo; optional `standoff_m` / `q_back` / `stroke_frames`), `retreat_press_block` (clearance guard), `front_depths(_q)` |
 | `motion_bank.py` | stand-in-place press bank reader + contact index |
-| `sources.py` | API-1 source (`press_button_stand`; library or HTTP transport, modes, all-candidates for E2), fallback chain |
+| `sources.py` | API-1 source (`press_button_stand`; library or HTTP transport, modes, all-candidates for E2; left targets by mirroring, `request_for(side=)`), fallback chain |
+| `left_hand.py` | left-hand presses: `MirroredSource` (right-handed source -> left clips), `press_hand` (hand rule), mirrored standoff / reach box |
 | `regrounding.py` | 139: plan in the measured pelvis frame, IK, contact + posture gates, reach escalation, 037 verdict, E2 candidate |
 | `ik_reach.py` | 147: IK-only reach reference (min-jerk to an arm IK solution, fingers along the press) = condition C5 |
-| `drift_warp.py` | 152: arm re-IK / heading warp of the remaining reference; `ArmServo` (pre-press hand feedback); `on_step` callbacks |
-| `approach.py` | 140: standoff state, walk bank (double-support stops), approach selection, corrective-step policy |
+| `drift_warp.py` | 152: arm re-IK / heading warp of the remaining reference; `ArmServo` (pre-press hand feedback + opt-in executed clearance guard, `frame_step`); `on_step` callbacks |
+| `approach.py` | 140: standoff state (per hand), walk bank (double-support stops; foot-displacement index `feet_index` / `best_feet`), approach selection, corrective-step policy, `feet_midpoint` |
 | `runtime.py` | `SimRuntime` protocol, step recorder, segment result |
-| `isaac_runtime.py` | SONIC + button wall + in-loop detector (GPU) |
-| `live_perception.py` | API-3 perceiver on live Isaac RTX torso-camera frames (perception backends; bwrap); `make_c3p_runtime` (C3p) |
+| `isaac_runtime.py` | SONIC + button wall + in-loop detector (GPU); last tracked reference frame (`reference_frame`) |
+| `live_perception.py` | API-3 perceiver on live Isaac RTX torso-camera frames (perception backends; bwrap); `make_c3p_runtime` (C3p: fiducial in view, capture retries, `orch.extra["c3p"]` handles) |
 | `fakes.py` | kinematic test double + synthetic press clip (CPU) |
 | `metrics.py` | press metrics, error decomposition, Wilson CI |
 | `execute_skill.py` | API-2 |
@@ -241,7 +346,12 @@ and every retry is a `{"event": "retry", "attempt": k}` row in the state log. Pe
 Scripts: `scripts/orchestrator/{build_press_bank.py (trajgen), run_button_experiment.py, run_nl_button.py, run_m2e_m3d.sh,
 run_checks_gpu.sh, render_press_clip.py, summarize_runs.py, smoke_execute_skill.py, smoke_stream1.py, ah.sh, probe_runtime.py,
 analyze_approach_arm.py (walk-up press diagnostics: press events by phase, pre-stroke pushes, lead-in pelvis displacement,
-stance at the hand-over; `--summary`)}`.
+stance at the hand-over, pressing hand + contacting link, press depth in the stroke window (hand front, commanded on the
+measured pelvis), stroke follow, corrective-step foot displacement; `--summary`), analyze_handoff.py (segment
+hand-off settings compared on paired runs: `q_ref` step at each boundary, knee speed, robot / reference jerk RMS,
+success), diag_c3p_landmarks.py (C3p: label pixels,
+fiducial read-back, camera vs FK per reset; RTX, bwrap)}`; `run_button_experiment.py --runtime c3p --dr on|off --conds c3p`
+runs C3p presses.
 
 ## Tests
 ```bash
@@ -253,28 +363,73 @@ OMP_NUM_THREADS=4 scripts/remote/clifford/run_job.sh 6 logs/orch_test_sim.log .e
 Always cap BLAS threads (`OMP_NUM_THREADS`): on a loaded host the IK's small solves otherwise spin dozens of threads.
 One-time bank build (trajgen env): `JAX_PLATFORMS=cpu .envs/trajgen/bin/python scripts/orchestrator/build_press_bank.py`.
 Reach lead-in fix: `tests/unit/test_orchestrator_reach_leadin.py` (whole-body blend continuity, pre-pose, stand tilt,
-clearance, re-fit / late re-plan on the fake's pitch-lurch model, corrective-step policy and execution).
+clearance, re-fit / late re-plan on the fake's pitch-lurch model, corrective-step policy and execution; fix pass: the
+pre-press retreat (ramp, restroke, constant-speed stroke, unchanged restroke defaults), the executed clearance guard on
+a leaning pelvis / measured overshoot / bounds / switches, opt-in wiring, passive when clear (identical execution) and
+acting on the fake's forward drift with `KinematicRuntime(chain_swaps=True)`, corrective-step pass logs).
+Segment hand-off and arm lead-in length: `tests/unit/test_orchestrator_handoff.py` (defaults unchanged; reference
+lead-in continuity, frame-0 landing and shifted frame numbers; the hand-off step through the tracker's own resampler and
+lead-in, measured vs reference; two recorded E3 reaches reproduced exactly and made continuous, skipped without
+`runs/E3_m4r5`; the fake's `lead_in_from=reference` and API-2 presses in both modes; open-loop (`align=False`) lead-ins
+blending pelvis xy / yaw from the reference, in `motion_ops`, the fake and the Isaac runtime wiring; the whole-body
+pre-pose and in-clip blend starting at the tracked reference; `execution.ground_fix_m` removed once; the online
+correctors' step map when slowed down; `pad` on a short hold: full lead-in, clip unchanged after it, frame numbers
+shifted; no-op on a long hold; API-2 presses with `pad`).
+Pre-freeze round: `tests/unit/test_orchestrator_prefreeze.py` (mirrored source: mirrored request, mirrored clip, FK
+symmetry, left plan from a right-handed source, explicit side; hand rules incl. the wall frame; left press on the fake
+and the switch off; API-1 left requests; mirrored standoff; C3p fiducial placement; stroke follow at the stroke start /
+in the dwell / bound / switch off / deeper on the fake with backward drift; foot-matched corrective stops and measured
+foot displacement; the real walk bank excludes bp_12's half step; eval requests: ambiguous motion-source words,
+API-1 candidate index).
 
 ## Known limits
-- Right arm only (`allow_left_mirror: false`); buttons to the robot's left are reached by the approach placing them right.
+- Left-hand presses are mirrored right-hand clips (`press.allow_left_mirror`, default on; pre-freeze round):
+  stand y +0.20, z 0.90-1.10 x 2 seeds 6/6 with the left hand (right
+  hand across the body: 3/6), walk-up to 3 mirrored targets x 2 seeds 6/6 (mirrored walk clips; with the right-hand
+  clips the approach overshot left, 2/3). A button within 0.10 m of the centre line keeps the right-hand standoff.
+- C3p: the wall fiducial is placed in the camera's view (`c3p.marker_placement: view`); estimate 8/8 with DR on / off
+  (within 0.6 mm of the simulator pelvis). Without the servo (C3, C3p) presses at z 1.30 miss on both sides (SONIC's
+  raised-arm tracking, 100-140 mm); C3+S2 / C3p+S2 press there.
 - The approach is the walking prefix of DreamControl walk-up clips; SONIC walks short and short truncated walks move
   little, so far targets can need 2-3 iterations (and the reach then works near the edge of the IK range).
 - Clip source in the M2E runs is the DreamControl `Button_Press_real2` bank + IK (API-1 generation takes minutes per
   request); `provenance.extra.motion_source` records it per run.
 - Results (measured, fix pass 2, DR off, before the stream-1 approach changes): walk-up 6 targets x 3 seeds: C1 0/18, C3 15/18, C3+S2 16/18 (060.1 baseline 1/6);
   stand 5 x 3: C1b 3/15, C3 5/15, C3+S2 15/15; API-3 at z 1.0-1.3 m: C3+S2 6/10, C3 1/10
-  (`internal/results/phase2_M2E_completed.md`, `phase3_M3D_completed.md`). Standing, the limit is SONIC's arm tracking error
+  (`docs/results.md`). Standing, the limit is SONIC's arm tracking error
   (50-120 mm at z >= 1.0 m), not drift; the servo (S2) is what removes it.
 - Bank + 25 cm IK radius reach buttons up to about 1.2-1.25 m; above that the reach escalates (0.30 m radius, then API-1) and the
   press is executed; targets outside the 037 reachable set are answered `out_of_workspace` and never executed. Measured (stream 1,
   one run each): stand z 1.30 pressed, z 1.33 missed (SONIC arm tracking at height, 110-220 mm); API-3 z 1.25 / 1.30 pressed.
 - Approach failure modes seen in v4 (a fall during a second walk with a 2x command, a stop out of reach after 3 walks, a stop with the
-  button too close) are addressed by the 140 fixes above (those cases now press; API-3 10 seeds 9/10, `phase2_M2E_stream1_switches.md`);
+  button too close) are addressed by the 140 fixes above (those cases now press; API-3 10 seeds 9/10);
   left: a button far to the side (~0.4 m lateral after the first walk) because the walk clips only walk forward.
-- Approach-arm fix (`internal/results/phase2_M2E_approach_arm_fix.md`, 7 targets x seed 0): no raised-arm hold and no arm
+- Approach-arm fix (7 targets x seed 0): no raised-arm hold and no arm
   drop at the reach start any more. The remaining 30-40 mm pelvis sway at the reach start (pelvis-pitch step) is handled by
-  the reach lead-in fix (`internal/results/phase2_M2E_reach_leadin_fix.md`, 7 targets x 3 seeds): first activations before
-  the planned stroke 4/20 -> 0/20, post-plan pelvis sway median 19 -> 7 mm, success 20/21 both. Left: 3/20 strokes end
-  shallow (< 5 mm) after a 7-19 mm backward drift and activate only in the clip's motion after the press block; a corrective
-  step from a short walk-clip stop moves ~5 cm and is undone by straightening (bp_12 s0 still refused).
+  the reach lead-in fix (7 targets x 3 seeds): first activations before
+  the planned stroke 4/20 -> 0/20, post-plan pelvis sway median 19 -> 7 mm, success 20/21 both. The 3/20 late
+  activations (bp_11 s1 / bp_15 s1 shallow: hand 5.1 / 4.3 mm past the face; bp_7 s1 a lateral miss) and bp_12 s0's
+  refusal (a pelvis-matched corrective stop that only leaned the pelvis) are addressed by the pre-freeze round: stroke
+  follow + foot-matched corrective steps, regression 21/21, first activation in the stroke 20/21 (bp_7 s1 is still a
+  lateral miss), hand front >= 6.0 mm. Cost: the dwell push moves the pelvis back more (median 7.7 vs 5.7 mm, worst
+  26.7 mm when the hand never gets 8 mm deep and the push runs to its 30 mm bound). The executed hand keeps < 30 mm
+  clearance in most runs (see Clearance; opt-in guard); the flow can still discard a plan that passed before its own
+  pre-pose (reach lead-in fix report).
 - The fake runtime is a kinematic model for control-flow tests, not a physics claim.
+- Request from eval (failure modes): `workspace_verdict` (the 037 check before moving) and API-1's reachable-set gate
+  (`motiongen.api.check_reachability`) query different points, so near the workspace boundary a request can pass here and
+  be refused by API-1 (`TARGET_UNREACHABLE` / `out_of_reach`). In M4 this cost 38 runs: three stored candidate sets,
+  generation seed 1, which passed here with a 1.1-4.7 cm margin and were 0.1-8.6 mm outside API-1's set. Aligning the two
+  query points is open.
+- Observation from eval (E1W, post hoc): after a closed-loop walk-up, 19 of 140 runs were refused with
+  `TARGET_CORRECTION_TOO_LARGE`, the needed IK correction being 0.25-0.35 m against `regrounding.ik_max_correction_m` =
+  0.25 m (17 of them within 0.30 m, the motiongen default). Standing, the same refusal occurs only with 0.27-0.70 m
+  corrections. Whether a 0.30 m cap after walk-ups would press is not measured.
+- Simulator stalls: twice a run never finished (a ground pick, and a stand-in-place button press). The process stayed
+  alive with its main thread blocked, one worker thread spinning and the GPU idle; the cause is not established.
+  `scripts/orchestrator/run_button_experiment.py` and `scripts/orchestrator/pick_run.py` therefore take
+  `--run-timeout-s S` (a `common.watchdog.RunWatchdog` ends the process with exit code 75 after recording a `TIMEOUT`
+  row; in pick summaries it counts as an unsuccessful run with `failure_mode: timeout`) and `--resume` (skips runs
+  already in `rows.jsonl`, which both scripts now write as each run finishes); relaunch with `--resume` while the exit
+  code is 75. The benchmark sweep worker times runs out with
+  `SIGALRM`, which a stall inside native code would not interrupt; no benchmark run has stalled so far.

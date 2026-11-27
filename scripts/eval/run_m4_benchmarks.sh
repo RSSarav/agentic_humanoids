@@ -23,16 +23,32 @@
 #   E4   E4 PH: arms A, B under isotropic target noise sigma {0,1,2,4,8} cm; 10 cells x 5 seeds x DR on = 500 runs
 #        (motion bank, explicitly: E4.yaml motion_source_override, the stored sets are true-target)
 #   ABL  ABL P: arm B copied from runs/E1_P + arm D (C3p, RTX torso camera under bwrap); 10 cells x seeds x DR on/off
+# Opt-in stage, never in the default list (POST HOC, exploratory: designed after the E1 results were seen; not pre-registered;
+# configs/experiments/post_hoc/):
+#   E1W  E1W m4hr = E1 m4r5's 14 right-hand cells x 5 seeds x DR on (independent of --variant / --seeds): arms Bw (C3) and BSw
+#        (C3+S2) send arm A's walk-up request closed loop = 140 runs; A, B, BS are copied from runs/E1_m4r5 (--reuse-required:
+#        refused, nothing launched, when a copy is missing). Then the analysis only (the figures have no Bw / BSw slots).
+#        Run it from E1's code: SNAP=$(scripts/eval/derive_snapshot.sh .snapshots/<E1's snapshot> <E1W files>), then
+#        "$SNAP"/scripts/eval/run_m4_benchmarks.sh --variant right --seeds 5 --gpus <ids> E1W
 # Estimate (measured per-run times, 5 GPUs x 2 jobs): .envs/sonic/bin/python -m agentic_humanoids.eval.m4_plan --matrix
 # Example output: logs/eval_m4_driver.log ends with "[m4] ALL DONE"; runs/E1_m4a3/_analysis/report.md, runs/E1_m4a3/_figures/*.png
 # Frozen code: run the copy of this script inside a code snapshot (scripts/eval/snapshot_code.sh): ROOT is then the snapshot
 # root, and src/ + configs/ come from it (PYTHONPATH, AH_ROOT) while runs/, logs/, assets/, .envs/ are links to the repo's.
+# It also exports AH_CODE_SNAPSHOT = the "id" in ROOT/SNAPSHOT.json (e.g. m4_<hash>; unset outside a snapshot), which every
+# run manifest records as code_snapshot. A ROOT/SNAPSHOT.json without an id is refused (exit 2).
 set -uo pipefail
 SELF="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "${ROOT}"
 export AH_ROOT="${ROOT}"
 export PYTHONPATH="${ROOT}/src${PYTHONPATH:+:${PYTHONPATH}}"
+if [[ -f "${ROOT}/SNAPSHOT.json" ]]; then  # code provenance (see above)
+  AH_CODE_SNAPSHOT="$(sed -n 's/.*"id": *"\([^"]*\)".*/\1/p' "${ROOT}/SNAPSHOT.json" | head -n 1)"
+  [[ -n "${AH_CODE_SNAPSHOT}" ]] || { echo "no \"id\" in ${ROOT}/SNAPSHOT.json: not a complete code snapshot" >&2; exit 2; }
+  export AH_CODE_SNAPSHOT
+else
+  unset AH_CODE_SNAPSHOT
+fi
 PY="${AH_PYTHON:-.envs/sonic/bin/python}"
 GPUS="4,5,6,7,9"
 VARIANT="all"
@@ -82,6 +98,7 @@ post() {  # post EXP_DIR
   "${PY}" -m agentic_humanoids.eval.analysis "$1" && scripts/eval/make_figures.sh "$1" --dr all
 }
 say "variant ${VARIANT}, ${SEEDS} seeds: profiles ${P} (E1/E3/ABL), ${PH} (E2/E4); GPUs ${GPUS} x ${SHARE} jobs = ${NPROC} processes"
+say "code: ${AH_CODE_SNAPSHOT:-repository checkout, not a code snapshot}"
 for st in "${STAGES[@]}"; do
   rc=0
   case "${st}" in
@@ -94,6 +111,8 @@ for st in "${STAGES[@]}"; do
          AH_ISOLATE=bwrap sweep ABL "${P}" --arms B,D --set isolate=bwrap --set backends.execute_skill.runtime.perception_pose=true \
            --set backends.execute_skill.hard_exit=true || rc=$?
          post "runs/ABL_${P}" || rc=$? ;;
+    E1W) sweep E1W m4hr --reuse-from runs/E1_m4r5 --reuse-required A,B,BS || rc=$?   # POST HOC (see the header)
+         [[ ${rc} -ne 0 ]] || "${PY}" -m agentic_humanoids.eval.analysis runs/E1W_m4hr || rc=$? ;;
     *) say "unknown stage ${st}"; rc=2 ;;
   esac
   say "STAGE ${st} DONE rc=${rc}"

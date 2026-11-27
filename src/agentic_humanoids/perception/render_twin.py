@@ -101,6 +101,8 @@ class MujocoTwin:
     Args:
         cfg: perception config (camera, capture colours, objects, twin lights, seg labels).
         button_cfg: ``sim.config.ButtonSceneConfig`` (wall / cap geometry).
+        hand: robot hand geometry of the render module (``render.scene.apply_hand``: ``dex3`` | ``rubber``); None (the
+            default) = the MJCF as shipped, unchanged. Demo replays use ``dex3`` (the hand that touches the cap in Isaac).
 
     Example (EGL, GPU; numbers from the M3B run)::
 
@@ -108,7 +110,7 @@ class MujocoTwin:
         sorted(twin.mocap), twin.prop_ids    # (['block_1', 'block_2', 'cap', 'wall'], ['block_1', 'block_2'])
     """
 
-    def __init__(self, cfg: PerceptionConfig, button_cfg) -> None:
+    def __init__(self, cfg: PerceptionConfig, button_cfg, hand: str | None = None) -> None:
         os.environ.setdefault("MUJOCO_GL", "egl")
         import mujoco
 
@@ -118,6 +120,10 @@ class MujocoTwin:
         c = cfg.camera
         self.cam_model = CameraModel.from_config(c)
         spec = mujoco.MjSpec.from_file(mjcf_path(load_config()))
+        if hand is not None:
+            from agentic_humanoids.render.scene import apply_hand
+
+            apply_hand(spec, load_config({"hand": hand}))
         spec.visual.global_.offwidth = max(c.width, 640)
         spec.visual.global_.offheight = max(c.height, 480)
         tc = cfg.twin
@@ -256,6 +262,33 @@ class MujocoTwin:
         cam.lookat[:] = [mid[0], mid[1], 0.9]
         cam.distance, cam.azimuth, cam.elevation = distance, azimuth, elevation
         self.renderer.update_scene(self.data, camera=cam)
+        return self.renderer.render().copy()
+
+    def render_state(self, pelvis_pos, pelvis_quat, q, T_world_cam: Pose, face_w, yaw: float,
+                     cap_travel_m: float = 0.0) -> np.ndarray:
+        """Torso-camera RGB (H x W x 3) of a robot state and a button pose, without a ``PerceptionFrame`` (demo replays
+        of recorded telemetry: pelvis pose wxyz, 29 joints, camera pose from ``camera_pose_world`` with the same camera
+        config). The cap is pushed ``cap_travel_m`` into the wall; perception props are parked.
+
+        Example (EGL, GPU)::
+
+            T = camera_pose_world(Pose(z["root_pos"][i], z["root_quat"][i]), z["q"][i], pcfg.camera)
+            twin.render_state(z["root_pos"][i], z["root_quat"][i], z["q"][i], T, z["button_pos"], 0.0).shape   # (480, 640, 3)
+        """
+        d = self.data
+        d.qpos[:3], d.qpos[3:7], d.qpos[7:36] = pelvis_pos, pelvis_quat, q
+        for name, (pos, quat, _) in wall_and_cap_poses(face_w, yaw, self.button_cfg).items():
+            if name == "cap":
+                pos = pos + quat_to_mat(quat_from_yaw(yaw)) @ np.array([float(cap_travel_m), 0.0, 0.0])
+            d.mocap_pos[self.mocap[name]] = pos
+            d.mocap_quat[self.mocap[name]] = quat
+        for oid in self.prop_ids:
+            d.mocap_pos[self.mocap[oid]] = PARK
+        self.model.cam_pos[self.cam_id] = T_world_cam.pos
+        self.model.cam_quat[self.cam_id] = mujoco_camera_quat(T_world_cam)
+        self.mj.mj_kinematics(self.model, d)
+        self.mj.mj_camlight(self.model, d)
+        self.renderer.update_scene(d, camera=self.cam_id)
         return self.renderer.render().copy()
 
     def close(self) -> None:

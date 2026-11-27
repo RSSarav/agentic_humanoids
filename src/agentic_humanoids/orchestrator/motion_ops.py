@@ -1,7 +1,8 @@
 """Small pure-numpy edits of ``CanonicalMotion`` used by the orchestrator: contact dwell, approach truncation (arms
-kept at a walking/standing pose), reach arm lead-in from the measured arms, whole-body reach lead-in (pre-pose
-segment + in-clip blend of every joint and the pelvis height/tilt from the measured state), re-anchoring and the
-tracker arguments.
+kept at a walking/standing pose), reach arm lead-in from the measured arms (optionally padded to its full length),
+whole-body reach lead-in (pre-pose segment + in-clip blend of every joint and the pelvis height/tilt from the measured
+state), the segment hand-off (lead-in from the last tracked reference frame instead of the measured state), frame
+prepending with every frame index shifted, re-anchoring and the tracker arguments.
 
 Example:
     >>> from agentic_humanoids.schemas import CanonicalMotion, Phase
@@ -20,10 +21,17 @@ from agentic_humanoids.frames import Pose, quat_mul
 from agentic_humanoids.schemas import CanonicalMotion, Phase
 
 __all__ = ["add_dwell", "truncate_for_approach", "blend_arms_from", "blend_body_from", "body_leadin_motion", "pelvis_pitch_deg",
-           "arm_raise_onset", "wrist_rise", "reanchor", "tracker_args", "phase_range", "ARM_IDX"]
+           "arm_raise_onset", "wrist_rise", "reanchor", "tracker_args", "phase_range", "prepend_frames", "reference_lead_in",
+           "reference_lead_steps", "reference_root_pos", "handoff_reference", "ARM_IDX", "FRAME_INDEX_FIELDS"]
 
 #: MuJoCo-order indices of both arms (left 15-21, right 22-28).
 ARM_IDX = np.arange(15, 29)
+
+#: ``provenance`` entries holding absolute frame indices of the clip (written by the press pipeline before execution);
+#: :func:`prepend_frames` moves them with the frames. Counts (``stroke_frames``, ``dwell_frames``, ...) do not move.
+FRAME_INDEX_FIELDS = {"press_stroke": ("pre_press_frame", "contact_frame"), "press_frame": ("press_frame", "dc_contact_frame"),
+                      "regrounding": ("press_frame",), "ik_correction": ("contact_frame",), "clearance": ("until_frame",),
+                      "dwell": ("at_frame",)}  # fmt: skip
 
 
 def phase_range(m: CanonicalMotion, name: str) -> tuple[int, int] | None:
@@ -199,11 +207,31 @@ def truncate_for_approach(m: CanonicalMotion, stop_frame: int | None = None, hol
                            [Phase("approach", 0, sf + 1)], provenance=prov, frame_id=m.frame_id)  # fmt: skip
 
 
-def blend_arms_from(m: CanonicalMotion, q_arms_now, blend_s: float = 1.0, min_dev_rad: float = 1e-3) -> CanonicalMotion:
+def _blend_frames(m: CanonicalMotion, blend_s: float) -> tuple[int, int]:
+    """``(wanted, available)`` in-clip blend frames: ``round(blend_s * fps)``, and that capped at the ``reach`` phase
+    start (when > 0), the contact frame and the last frame."""
+    want = int(round(blend_s * m.fps))
+    nb = want
+    r = phase_range(m, "reach")
+    if r is not None and r[0] > 0:
+        nb = min(nb, int(r[0]))
+    if m.contact_frame is not None:
+        nb = min(nb, int(m.contact_frame))
+    return want, min(nb, m.num_frames - 1)
+
+
+def blend_arms_from(m: CanonicalMotion, q_arms_now, blend_s: float = 1.0, min_dev_rad: float = 1e-3,
+                    fit: str = "cut") -> CanonicalMotion:  # fmt: skip
     """Start the arms of ``m`` at the *measured* arm joints ``q_arms_now`` (14 values, :data:`ARM_IDX` order): the
     offset ``q_arms_now - m.q[0, arms]`` decays to zero with a cosine over ``blend_s`` (never past the start of the
     ``reach`` phase or the contact frame), so the reach starts continuous with the measured arm state and the clip
     is unchanged from the end of the blend on. A deviation below ``min_dev_rad`` (or ``blend_s = 0``) returns ``m``.
+
+    ``fit`` (``execution.reach_arm_blend_fit``) when the clip's pre-reach hold is shorter than ``blend_s``: ``cut`` (M4
+    behaviour) ends the blend at the ``reach`` start, so it is shorter and faster (DreamControl clips: hold = press
+    frame - ``press.ik_ramp_frames``, 8-19 frames in 62 of 124 E3 API-1 runs); ``pad`` first holds frame 0 for the missing
+    frames (:func:`prepend_frames`: the reach, contact and press-stroke frames move later by that many), so the blend
+    always lasts ``blend_s`` (provenance ``arm_lead_in.pad_frames``).
 
     Example:
         >>> from agentic_humanoids.schemas import CanonicalMotion, Phase
@@ -212,22 +240,30 @@ def blend_arms_from(m: CanonicalMotion, q_arms_now, blend_s: float = 1.0, min_de
         >>> b = blend_arms_from(m, now, 1.0)                       # 20 frames at 20 fps
         >>> [round(float(b.q[i, 22]), 3) for i in (0, 10, 20, 39)], b.provenance["arm_lead_in"]["frames"]
         ([0.4, 0.2, 0.0, 0.0], 20)
+        >>> s = m.copy(phases=[Phase("hold", 0, 8), Phase("reach", 8, 30)])                 # only 8 hold frames
+        >>> c, p = blend_arms_from(s, now, 1.0), blend_arms_from(s, now, 1.0, fit="pad")
+        >>> c.provenance["arm_lead_in"]["frames"], p.provenance["arm_lead_in"]["frames"], p.provenance["arm_lead_in"]["pad_frames"]
+        (8, 20, 12)
+        >>> p.num_frames, p.contact_frame, phase_range(p, "reach")
+        (52, 42, (20, 42))
     """
+    if fit not in ("cut", "pad"):
+        raise ValueError(f"fit must be 'cut' or 'pad', got {fit!r}")
     off = np.asarray(q_arms_now, dtype=np.float64).reshape(-1) - np.asarray(m.q[0, ARM_IDX], dtype=np.float64)
-    nb = int(round(blend_s * m.fps))
-    r = phase_range(m, "reach")
-    if r is not None and r[0] > 0:
-        nb = min(nb, int(r[0]))
-    if m.contact_frame is not None:
-        nb = min(nb, int(m.contact_frame))
-    nb = min(nb, m.num_frames - 1)
-    if nb < 1 or float(np.abs(off).max()) < min_dev_rad:
+    want, nb = _blend_frames(m, blend_s)
+    pad = want - nb if fit == "pad" and want >= 1 else 0
+    if (nb < 1 and pad < 1) or float(np.abs(off).max()) < min_dev_rad:
         return m
+    if pad > 0:  # hold frame 0 for the missing frames: every cap moves later by ``pad``, so the full blend fits
+        m = prepend_frames(m, np.repeat(m.q[:1], pad, 0), np.repeat(m.root_pos[:1], pad, 0), np.repeat(m.root_quat[:1], pad, 0))
+        nb = _blend_frames(m, blend_s)[1]
     w = 0.5 + 0.5 * np.cos(np.pi * np.arange(nb) / nb)  # 1 at frame 0 -> 0 at frame nb
     q = np.array(m.q, dtype=np.float32)
     q[:nb, ARM_IDX] += (w[:, None] * off).astype(np.float32)
     prov = dict(m.provenance)
     prov["arm_lead_in"] = {"frames": nb, "seconds": nb / m.fps, "max_offset_rad": round(float(np.abs(off).max()), 4)}
+    if fit == "pad":
+        prov["arm_lead_in"] |= {"fit": "pad", "pad_frames": int(pad)}
     return m.copy(q=q, provenance=prov)
 
 
@@ -356,6 +392,165 @@ def body_leadin_motion(m: CanonicalMotion, q_now, root_pos_now, root_quat_now, b
                             "pitch_to_deg": round(pelvis_pitch_deg(m.root_quat[0]), 3),
                             "z_from_m": round(float(np.asarray(root_pos_now)[2]), 4), "z_to_m": round(float(m.root_pos[0, 2]), 4)}}  # fmt: skip
     return out.copy(provenance=prov)
+
+
+def prepend_frames(m: CanonicalMotion, q, root_pos, root_quat, phase: str = "hold") -> CanonicalMotion:
+    """``n`` new frames (``q (n, 29)``, ``root_pos (n, 3)``, ``root_quat (n, 4)`` wxyz) before frame 0 of ``m``. They
+    form phase ``phase`` (merged into a first phase of that name starting at frame 0); later phases, ``contact_frame``
+    and the frame indices in :data:`FRAME_INDEX_FIELDS` move ``n`` frames later. The frames of ``m`` are unchanged.
+
+    Example:
+        >>> from agentic_humanoids.schemas import CanonicalMotion, Phase
+        >>> m = CanonicalMotion.standing(30).copy(contact_frame=20, phases=[Phase("hold", 0, 8), Phase("reach", 8, 20)],
+        ...                                       provenance={"press_stroke": {"contact_frame": 20, "stroke_frames": 4}})
+        >>> p = prepend_frames(m, m.q[:5], m.root_pos[:5], m.root_quat[:5])
+        >>> p.num_frames, p.contact_frame, [(x.name, x.start, x.end) for x in p.phases], p.provenance["press_stroke"]
+        (35, 25, [('hold', 0, 13), ('reach', 13, 25)], {'contact_frame': 25, 'stroke_frames': 4})
+    """
+    n = len(q)
+    if n == 0:
+        return m
+    ph = [Phase(p.name, p.start + n, p.end + n) for p in m.phases]
+    if ph and ph[0].name == phase and m.phases[0].start == 0:
+        ph[0] = Phase(phase, 0, ph[0].end)
+    else:
+        ph.insert(0, Phase(phase, 0, n))
+    prov = dict(m.provenance)
+    for key, fields in FRAME_INDEX_FIELDS.items():
+        rec = prov.get(key)
+        if isinstance(rec, dict) and any(isinstance(rec.get(f), (int, np.integer)) for f in fields):
+            prov[key] = {k: (int(v) + n if k in fields and isinstance(v, (int, np.integer)) else v) for k, v in rec.items()}
+    cat = lambda a, b: np.concatenate([np.asarray(a, dtype=np.float32), np.asarray(b, dtype=np.float32)])  # noqa: E731
+    return m.copy(q=cat(q, m.q), root_pos=cat(root_pos, m.root_pos), root_quat=cat(root_quat, m.root_quat), phases=ph,
+                  contact_frame=None if m.contact_frame is None else int(m.contact_frame) + n, provenance=prov)  # fmt: skip
+
+
+def _smoothstep(u: np.ndarray) -> np.ndarray:
+    """Quintic 0 -> 1 with zero velocity and acceleration at both ends (the tracker's lead-in profile)."""
+    return u * u * u * (u * (6.0 * u - 15.0) + 10.0)
+
+
+def reference_lead_in(m: CanonicalMotion, ref_q, ref_root_pos, ref_root_quat, n_frames: int, *,
+                      align: bool = True) -> CanonicalMotion:  # fmt: skip
+    """``n_frames`` lead-in frames (phase ``blend``, :func:`prepend_frames`) before frame 0 of ``m`` that start at a
+    *reference* frame: joints ``ref_q``, pelvis height ``ref_root_pos[2]``, pelvis roll/pitch of ``ref_root_quat``,
+    reaching frame 0 with the tracker's quintic smoothstep. Pelvis xy and yaw: with ``align=True`` (the runtime
+    re-grounds the motion, as the tracker's ``set_reference(align=True)`` does) they are frame 0's, moved with the
+    motion to the robot's pelvis; with ``align=False`` (open loop: the motion is installed as is, in the env-local frame
+    of ``ref_root_pos`` / ``ref_root_quat``) they blend from the reference as well, so the pelvis reference does not
+    jump to frame 0's xy/yaw. Installed with no tracker lead-in, the reference SONIC follows then continues from the
+    frame it tracked last instead of stepping to the measured state (``execution.lead_in_from: reference``,
+    :func:`handoff_reference`).
+
+    Example:
+        >>> from agentic_humanoids.schemas import CanonicalMotion
+        >>> m = CanonicalMotion.standing(20); m.q[:, 3] = 0.42                      # the clip stands with the knee at 0.42
+        >>> ref = (np.zeros(29), [0.3, 0.0, 0.793], [1.0, 0.0, 0.0, 0.0])            # last tracked reference: knee 0, x 0.3 m
+        >>> r, o = reference_lead_in(m, *ref, 10), reference_lead_in(m, *ref, 10, align=False)
+        >>> r.num_frames, [round(float(r.q[i, 3]), 3) for i in (0, 5, 10)], [(p.name, p.start, p.end) for p in r.phases]
+        (30, [0.0, 0.21, 0.42], [('blend', 0, 10)])
+        >>> [round(float(r.root_pos[i, 0]), 3) for i in (0, 5, 10)], [round(float(o.root_pos[i, 0]), 3) for i in (0, 5, 10)]
+        ([0.0, 0.0, 0.0], [0.3, 0.15, 0.0])
+    """
+    from agentic_humanoids.frames import quat_from_yaw, quat_yaw
+
+    n = int(n_frames)
+    if n < 1:
+        return m
+    u = _smoothstep(np.arange(n) / n)  # 0 at the reference frame; frame 0 of ``m`` follows at u = 1
+    q0 = np.asarray(m.q[0], dtype=np.float64)
+    q = (1.0 - u)[:, None] * np.asarray(ref_q, dtype=np.float64).reshape(1, -1) + u[:, None] * q0[None]
+    p_ref, p0 = np.asarray(ref_root_pos, dtype=np.float64).reshape(3), np.asarray(m.root_pos[0], dtype=np.float64)
+    rp = np.repeat(p0[None], n, 0)
+    lo = 2 if align else 0  # blend z only (re-grounded) or xyz (open loop)
+    rp[:, lo:] = (1.0 - u)[:, None] * p_ref[None, lo:] + u[:, None] * p0[None, lo:]
+    rq_ref, f0 = np.asarray(ref_root_quat, dtype=np.float64), np.asarray(m.root_quat[0], dtype=np.float64)
+    t_ref = _tilt(rq_ref)
+    d_tilt = quat_mul(_tilt(f0), _inv(t_ref))  # reference tilt -> frame-0 tilt
+    yaw0, yaw_ref = float(quat_yaw(f0)), float(quat_yaw(rq_ref))
+    dyaw = 0.0 if align else (yaw0 - yaw_ref + np.pi) % (2.0 * np.pi) - np.pi  # shortest way to frame 0's yaw
+    yaws = np.full(n, yaw0) if align else yaw_ref + u * dyaw
+    rq = np.stack([quat_mul(quat_from_yaw(float(y)), quat_mul(_quat_pow(d_tilt, float(x)), t_ref)) for x, y in zip(u, yaws)])
+    out = prepend_frames(m, q, rp, rq, phase="blend")
+    prov = dict(out.provenance)
+    prov["reference_lead_in"] = {"frames": n, "seconds": round(n / m.fps, 4), "align": bool(align),
+                                 "max_joint_offset_rad": round(float(np.abs(q0 - q[0]).max()), 4),
+                                 "root_dz_m": round(float(p0[2] - p_ref[2]), 4) + 0.0}  # fmt: skip
+    if not align:
+        prov["reference_lead_in"] |= {"root_dxy_m": round(float(np.linalg.norm(p0[:2] - p_ref[:2])), 4),
+                                      "dyaw_deg": round(float(np.degrees(dyaw)), 3) + 0.0}  # fmt: skip
+    return out.copy(provenance=prov)
+
+
+def _lead_frames(lead_s: float, fps: float, time_scale: float) -> int:
+    """Whole clip frames of a ``lead_s`` reference lead-in (at least 1)."""
+    return max(1, int(round(lead_s * fps * time_scale)))
+
+
+def reference_lead_steps(lead_s: float, fps: float, time_scale: float = 1.0, step_hz: float = 50.0) -> int:
+    """Control steps from a segment's start to frame 0 of its motion when :func:`handoff_reference` prepends a ``lead_s``
+    reference lead-in: ``n = max(1, round(lead_s * fps * time_scale))`` whole clip frames, played in
+    ``round(n * step_hz / (fps * time_scale))`` steps (0 when ``lead_s <= 0``). The tracker's own lead-in (measured
+    state) takes ``round(lead_s * step_hz)`` steps; the two differ when ``lead_s * fps * time_scale`` is not a whole
+    number (``slow_down_factor != 1``). The online correctors (``ArmServo``, ``DriftWarper``) map steps to clip frames
+    with the count the runtime uses.
+
+    Example:
+        >>> reference_lead_steps(0.5, 20.0), reference_lead_steps(0.5, 30.0), reference_lead_steps(0.0, 20.0)
+        (25, 25, 0)
+        >>> reference_lead_steps(0.5, 20.0, time_scale=0.65)      # 6 frames at 13 frames/s (tracker lead-in: 25 steps)
+        23
+    """
+    if lead_s <= 0:
+        return 0
+    return int(round(_lead_frames(lead_s, fps, time_scale) * step_hz / (fps * time_scale)))
+
+
+def reference_root_pos(ref_frame: dict, ground_fix_m: float = 0.0) -> np.ndarray:
+    """Pelvis position (3,) of a tracked reference frame (``{q, root_pos, root_quat}``, env-local) in the frame of the
+    motions the orchestrator installs: the tracker adds ``ground_fix_m`` (``execution.ground_fix_m``) to every installed
+    pelvis height (``SonicTracker.set_reference``), so it is removed here.
+
+    Example:
+        >>> reference_root_pos({"root_pos": [0.1, 0.0, 0.828]}, ground_fix_m=0.035).round(3).tolist()
+        [0.1, 0.0, 0.793]
+    """
+    p = np.array(ref_frame["root_pos"], dtype=np.float64).reshape(3)
+    p[2] -= float(ground_fix_m)
+    return p
+
+
+def handoff_reference(m: CanonicalMotion, lead_s: float, *, time_scale: float = 1.0, ref_frame: dict | None = None,
+                      lead_from: str = "measured", ground_fix_m: float = 0.0, align: bool = True,
+                      step_hz: float = 50.0) -> tuple[CanonicalMotion, float, int]:  # fmt: skip
+    """What a runtime installs for a segment with a ``lead_s`` lead-in: ``(motion, tracker lead-in s, lead-in steps
+    inside the motion)``.
+
+    - ``measured`` (M4 behaviour): ``m`` unchanged, the tracker's lead-in (``SonicTracker.set_reference``) starts at
+      the robot's *measured* state, so the tracked reference steps by SONIC's tracking error at the hand-off (E3:
+      0.17-0.24 rad at a knee in every run, holding the straight-knee standing pose).
+    - ``reference``, with the reference frame tracked at the last control step (``ref_frame`` = ``{q, root_pos,
+      root_quat}``, :meth:`IsaacButtonRuntime.reference_frame`) and ``lead_s > 0``: :func:`reference_lead_in` over
+      ``round(lead_s * fps * time_scale)`` frames (:func:`reference_lead_steps` control steps) and no tracker lead-in,
+      so the tracked reference is continuous. ``align`` is the runtime's re-grounding flag for this segment: with
+      ``False`` (open loop) the lead-in also blends pelvis xy and yaw from the reference. Without a reference frame
+      (first segment after a reset) it falls back to ``measured``.
+
+    Example:
+        >>> from agentic_humanoids.schemas import CanonicalMotion
+        >>> m = CanonicalMotion.standing(20)
+        >>> ref = {"q": np.zeros(29), "root_pos": [0.0, 0.0, 0.793], "root_quat": [1.0, 0.0, 0.0, 0.0]}
+        >>> a, b = handoff_reference(m, 0.5), handoff_reference(m, 0.5, ref_frame=ref, lead_from="reference")
+        >>> (a[0] is m, a[1], a[2]), (b[0].num_frames, b[1], b[2])
+        ((True, 0.5, 0), (30, 0.0, 25))
+    """
+    if lead_from not in ("measured", "reference"):
+        raise ValueError(f"lead_from must be 'measured' or 'reference', got {lead_from!r}")
+    if lead_from == "measured" or ref_frame is None or lead_s <= 0:
+        return m, float(lead_s), 0
+    n = _lead_frames(lead_s, m.fps, time_scale)
+    out = reference_lead_in(m, ref_frame["q"], reference_root_pos(ref_frame, ground_fix_m), ref_frame["root_quat"], n, align=align)
+    return out, 0.0, reference_lead_steps(lead_s, m.fps, time_scale, step_hz)
 
 
 def reanchor(m: CanonicalMotion, new_frame0: Pose) -> CanonicalMotion:
