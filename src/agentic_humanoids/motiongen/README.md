@@ -378,3 +378,16 @@ The sampler equivalence test needs `runs/motiongen/ref_n4_s10` made on the SAME 
 M2A clip: `scripts/motiongen/render_m2a.py`; report with the exact re-run commands and the measured numbers:
 `scripts/motiongen/m2a_report.py`. Picks (038/039/040): clip and report from `scripts/motiongen/pick_experiments.py`,
 `pick_report.py`, `render_pick_clip.py` (grid `configs/motiongen/pick_bench.yaml`).
+
+## Example (CPU, no GPU or model needed)
+
+```python
+from agentic_humanoids.motiongen.registry import load_registry
+from agentic_humanoids.motiongen.ik.reachable_set import button_reachability
+
+[s.skill_id for s in load_registry().list()]       # press_button, press_button_stand, reach, kick_ball, sit, pick_* ...
+r = button_reachability([0.30, -0.2, 1.0])           # tip 0.30 m ahead, 0.2 m right, 1.0 m high (robot_base)
+r.reachable, r.arm, r.reason                         # -> (True, 'right', 'ok')
+```
+A full generation request (GPU, `trajgen` env) is shown under "Public interface" above and runs through the API-1 server
+(`services/motiongen_server/README.md`).

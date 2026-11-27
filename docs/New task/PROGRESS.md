@@ -2,6 +2,19 @@
 
 Newest first. Status values: running, built (awaiting approval), blocked. Nothing here is accepted until the user approves it.
 
+## 114 (part 4) — module README section gaps closed — built (awaiting approval)
+
+- **Files:** sections appended (real content, examples run before writing them):
+  `src/agentic_humanoids/eval/README.md` (public interface table, tests), `src/agentic_humanoids/frames/README.md`
+  (example — robot at (1, 0.5) facing +y sees world (1, 1.5, 1) as [1.0, 0.0, 1.0]; configuration: none, by design),
+  `src/agentic_humanoids/motiongen/README.md` (CPU example: registry ids + `button_reachability` -> (True, 'right', 'ok')),
+  `src/agentic_humanoids/schemas/README.md` (configuration: none; bounds live in the models),
+  `services/motiongen_server/README.md` (example via the smoke client; tests: `tests/contract/test_api1_contract.py`, 9 passed).
+- **Measured** (`python3 scripts/dev/check_readmes.py`): README presence 68/68, **module README sections: 0 gaps**,
+  docstrings 2098/2098 documented, 2028 with a sample. The gate passes unless `--require-examples` is given
+  (70 public items still lack a sample input/output).
+- **Re-run:** `python3 scripts/dev/check_readmes.py`
+
 ## 114 (part 3) — READMEs for every config and script folder — built (awaiting approval)
 
 - **Files:** `scripts/dev/draft_dir_readmes.py` gains a folder mode for `configs/` and `scripts/` (one line per file from

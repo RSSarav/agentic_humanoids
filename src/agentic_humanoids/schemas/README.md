@@ -55,3 +55,9 @@ Result consistency is enforced (SUCCEEDED needs a motion ref; FAILED/TIMED_OUT/E
 
 ## Tests
 `pytest tests/unit/test_motion.py tests/unit/test_schemas.py tests/unit/test_errors.py` in both envs; `--doctest-modules src/agentic_humanoids/schemas` for the docstring examples.
+
+## Configuration
+
+None: `schemas` holds data models only (pydantic v2 + numpy) and reads no config file. Value bounds live in the models
+themselves (for example `num_candidates` 1-32, `slow_down_factor` 1-3); G1 joint limits come from the generated
+`g1_limits.py` (regenerate with `scripts/tools/gen_g1_constants.py`).

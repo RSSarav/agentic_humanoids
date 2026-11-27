@@ -38,3 +38,20 @@ Missing context (e.g. `camera` without `camera_w`) raises `AHError(INVALID_REQUE
 
 ## Tests
 `pytest tests/unit/test_frames.py` — 1000 random round trips per frame pair (tol 1e-9), scipy cross-check of quaternion math, hml3d == DC `rot_mat` einsum, robot_base zero roll/pitch, USD -z -> CV +z.
+
+## Example
+
+```python
+import numpy as np
+from agentic_humanoids.frames import Pose, make_robot_base, quat_from_yaw
+
+pelvis = Pose([1.0, 0.5, 0.78], quat_from_yaw(np.pi / 2))     # robot at (1, 0.5), facing +y
+rb = make_robot_base(pelvis)                                    # yaw-only frame at the pelvis xy, z = 0 at the floor
+rb.inverse().apply([1.0, 1.5, 1.0])                             # -> [1.0, 0.0, 1.0]: 1 m ahead, centred, 1 m high
+```
+
+## Configuration
+
+None: `frames` has no config file. The conventions (world z-up / x forward, `robot_base` yaw-only, OpenCV camera,
+quaternions wxyz, HumanML3D axes) are fixed by design and documented above; changing them would break every stored
+`CanonicalMotion`.

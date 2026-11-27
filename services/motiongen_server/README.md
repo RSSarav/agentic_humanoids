@@ -65,3 +65,20 @@ of the checkout, or uses `$AH_JOB_RUNNER`. `start_server.sh` uses it.
 | `run_gpu.sh` | host-neutral entry to the repo's GPU job runner |
 | `smoke.py` | live client-side acceptance smoke (errors, two identical jobs, cancel at chosen stages, timeouts, walk-up), writes a timing table |
 | `render_result.py` | MuJoCo EGL clip of returned motions (`--label` per motion), e.g. the M2C demo clip |
+
+## Example
+
+Start the server (above), then request one stand-in-place button motion with the smoke client:
+
+```bash
+.envs/sonic/bin/python services/motiongen_server/smoke.py --url http://127.0.0.1:8765 --target 0.30 -0.15 1.0 \
+    --k 4 --respacing ddim50 > logs/api1_smoke.log 2>&1
+```
+The client posts a `MotionRequest`, polls the job until `SUCCEEDED`, and downloads the `CanonicalMotion` (.npz).
+
+## Tests
+
+```bash
+.envs/sonic/bin/python -m pytest -q tests/contract/test_api1_contract.py     # request/response contract (no GPU)
+```
+The live end-to-end check is the smoke client above (GPU, `trajgen` env server).

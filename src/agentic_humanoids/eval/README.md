@@ -548,3 +548,24 @@ analyze("/tmp/e3")["verdict"]["hypothesis"]   # 'H3'  (numbers are SYNTHETIC wit
   sets (generation seed 1) passed API-2's check with a 1.1-4.7 cm margin and were refused by API-1 (0.1-8.6 mm outside),
   costing 38 runs (labelled `ik`, M4 failure modes). Aligning the two gates is an open request to the orchestrator and
   motiongen modules.
+
+## Public interface (main entry points)
+
+| Module | Public names |
+|---|---|
+| `metrics` | `tracking_per_frame`, `tracking_metrics`, `ee_metrics`, `stability_metrics`, `jitter_ratio`, `max_joint_speed`, `phase_masks`, `contact_row` |
+| `stats` | `wilson_interval`, `bootstrap_ci`, `cluster_bootstrap_ci`, `paired_compare`, `paired_proportion_diff`, `summarize` |
+| `gates` | `evaluate_gates`, `tier_verdicts`, `GateResult` |
+| `telemetry` | `Telemetry`, `load_telemetry`, `load_compat_traj`, `from_arrays`, `synthetic_telemetry` |
+| `aggregate` | `load_experiment`, `summarize_rows`, `paired_table`, `failure_histogram`, `write_outputs` |
+| `sweep` | `build_jobs`, `run_sweep`, `plan_summary` (CLI: `python -m agentic_humanoids.eval.sweep`) |
+| `protocol` | `Protocol`, `HypothesisCfg`, `ExperimentCfg`, `Cell`, `CellsFile` (pre-registration, `configs/experiments/protocol_v1.yaml`) |
+
+## Tests
+
+```bash
+.envs/sonic/bin/python -m pytest -q -m "not sim and not gpu" tests/unit/test_eval_*.py
+```
+Files: `test_eval_metrics.py`, `test_eval_stats.py`, `test_eval_gates.py`, `test_eval_aggregate.py`, `test_eval_sweep.py`,
+`test_eval_protocol.py`, `test_eval_backends.py`, `test_eval_results_doc.py`, `test_eval_fall_consistency.py` and the M4
+analysis tests (`test_eval_m4_*.py`, `test_eval_post_hoc_e1w.py`, `test_eval_noise_selection_verdicts.py`, ...).
