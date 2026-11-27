@@ -193,6 +193,26 @@ scripts/perception/run_m3b_tabletop.sh <gpu>    # tabletop, waist-yaw calibratio
 
 ```bash
 JAX_PLATFORMS=cpu .envs/trajgen/bin/python scripts/adapter/run_adapter_report.py      # reads runs/trajgen/baseline (regenerated motions)
+JAX_PLATFORMS=cpu .envs/trajgen/bin/python scripts/adapter/run_shipped_import.py       # the shipped sets (below)
+```
+
+Shipped DreamControl references (`submodules/DreamControl/TrajGen/sample/<Task>_sim2`, CPU, summary in
+`docs/New task/evidence/adapter_shipped.json`):
+
+| task | files | imported | validation passed | target-tag error (median / max) | foot penetration (median / max) |
+|---|---|---|---|---|---|
+| Button_Press | 96 | 96 | 96/96 | 0.0 / 809.0 mm (95 of 96 within 1 mm) | 13.0 / 17.6 mm |
+| Pick | 67 | 67 | 56/67 (8 skate, 3 joint-limit errors) | 32.2 / 61.8 mm | 13.3 / 19.1 mm |
+| Kick | 66 | 66 | 55/66 (10 penetration, 2 joint-limit errors) | 0.0 / 0.0 mm | 15.6 / 23.9 mm |
+| Sit | 1 | 1 | 0/1 (penetration error) | 133.0 mm | 22.2 mm |
+
+* Every shipped file imports. Pick's tag error is the offset between DreamControl's stored `grab_pos` (collision point)
+  and the hand keypoint, not an import error; Sit's tag is a pelvis target compared with the hand point.
+* Foot penetration after grounding stays at 13-16 mm median (the 044 spec asked for <= 5 mm): the constant ground offset
+  cannot remove mid-clip sole dips, as on the regenerated sets.
+
+```bash
+.envs/sonic/bin/python -c "import json; d=json.load(open('docs/New task/evidence/adapter_shipped.json'))['tasks']; print({t: (s['imported'], s['validation_passed']) for t, s in d.items()})"
 ```
 
 <!-- BEGIN GENERATED: benchmark (from docs/results_data/benchmark.md.in by scripts/eval/results_doc.py render; edit the template) -->

@@ -1,0 +1,135 @@
+{
+ "source": "submodules/DreamControl/TrajGen/sample/<Task>_sim2 (shipped)",
+ "tasks": {
+  "Button_Press": {
+   "files": 96,
+   "imported": 96,
+   "failed": {},
+   "tag_error_mm": {
+    "n": 96,
+    "median": 0.0002890918870251223,
+    "p90": 0.00035817836803751053,
+    "max": 808.9843140410098
+   },
+   "n_tag_le_1mm": 95,
+   "validation_passed": 96,
+   "error_codes": {},
+   "warning_codes": {
+    "PENETRATION": 96,
+    "SKATE": 49,
+    "TARGET_MISMATCH": 1
+   },
+   "penetration_m": {
+    "n": 96,
+    "median": 0.012977774178801662,
+    "p90": 0.015805459928217958,
+    "max": 0.01763424698896072
+   },
+   "max_skate_m": {
+    "n": 96,
+    "median": 0.05034263684762448,
+    "p90": 0.08861183043461107,
+    "max": 0.12473121426766698
+   }
+  },
+  "Pick": {
+   "files": 67,
+   "imported": 67,
+   "failed": {},
+   "tag_error_mm": {
+    "n": 67,
+    "median": 32.211245472330255,
+    "p90": 41.314302312996205,
+    "max": 61.75322264302828
+   },
+   "n_tag_le_1mm": 0,
+   "validation_passed": 56,
+   "error_codes": {
+    "SKATE": 8,
+    "JOINT_LIMIT": 3
+   },
+   "warning_codes": {
+    "SKATE": 58,
+    "PENETRATION": 67,
+    "TARGET_MISMATCH": 1
+   },
+   "penetration_m": {
+    "n": 67,
+    "median": 0.013288039822776276,
+    "p90": 0.01576784838475451,
+    "max": 0.019071663191087832
+   },
+   "max_skate_m": {
+    "n": 67,
+    "median": 0.09902658325971343,
+    "p90": 0.15551080680215904,
+    "max": 0.18574969827106233
+   }
+  },
+  "Kick": {
+   "files": 66,
+   "imported": 66,
+   "failed": {},
+   "tag_error_mm": {
+    "n": 66,
+    "median": 0.00047551634571308245,
+    "p90": 0.0005475847996032146,
+    "max": 0.0005994820389332515
+   },
+   "n_tag_le_1mm": 66,
+   "validation_passed": 55,
+   "error_codes": {
+    "JOINT_LIMIT": 2,
+    "PENETRATION": 10
+   },
+   "warning_codes": {
+    "SKATE": 54,
+    "JOINT_LIMIT": 45,
+    "PENETRATION": 56
+   },
+   "penetration_m": {
+    "n": 66,
+    "median": 0.015552372879492224,
+    "p90": 0.021932768042377874,
+    "max": 0.023855075726635113
+   },
+   "max_skate_m": {
+    "n": 66,
+    "median": 0.063731369143771,
+    "p90": 0.08341123379297996,
+    "max": 0.10895343598853696
+   }
+  },
+  "Sit": {
+   "files": 1,
+   "imported": 1,
+   "failed": {},
+   "tag_error_mm": {
+    "n": 1,
+    "median": 133.01370676524252,
+    "p90": 133.01370676524252,
+    "max": 133.01370676524252
+   },
+   "n_tag_le_1mm": 0,
+   "validation_passed": 0,
+   "error_codes": {
+    "PENETRATION": 1
+   },
+   "warning_codes": {
+    "SKATE": 1
+   },
+   "penetration_m": {
+    "n": 1,
+    "median": 0.02220616260296,
+    "p90": 0.02220616260296,
+    "max": 0.02220616260296
+   },
+   "max_skate_m": {
+    "n": 1,
+    "median": 0.05314548813148828,
+    "p90": 0.05314548813148828,
+    "max": 0.05314548813148828
+   }
+  }
+ }
+}

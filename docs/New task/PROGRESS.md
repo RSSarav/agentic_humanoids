@@ -2,6 +2,21 @@
 
 Newest first. Status values: running, built (awaiting approval), blocked. Nothing here is accepted until the user approves it.
 
+## 134 / 044 — shipped DreamControl sets through the adapter — built (awaiting approval)
+
+- **Files:** `scripts/adapter/run_shipped_import.py` (new: bulk import + validation summary of the shipped
+  `<Task>_sim2` folders), `docs/New task/evidence/adapter_shipped.json` (its output), `docs/results.md` Adapter section
+  (new table).
+- **Measured (CPU):** all 230 shipped files import. Validation passes Button_Press 96/96, Pick 56/67, Kick 55/66, Sit 0/1.
+  Target-tag error: Button 95/96 within 1 mm (one 809 mm outlier flagged TARGET_MISMATCH), Kick 66/66 within 1 mm,
+  Pick median 32 mm (stored grab point vs hand keypoint, known offset), Sit 133 mm (pelvis target). Foot penetration
+  after grounding: median 13-16 mm, max 17.6-23.9 mm.
+- **Verdicts:** 134 — the shipped-set acceptance run now exists (was PARTIAL). 044 — penetration acceptance (<= 5 mm)
+  is **not met** on the shipped sets either; a per-frame sole correction would be needed (not attempted: it changes
+  the reference the tracker sees). Question for the user: accept 13-16 mm with disclosure (suggested), or open a
+  ticket for per-frame grounding?
+- Re-run: `JAX_PLATFORMS=cpu .envs/trajgen/bin/python scripts/adapter/run_shipped_import.py`
+
 ## 031.2 — hint calibration report — built (awaiting approval), partial evidence
 
 - **Files:** `docs/results.md` — new section "Hint calibration (ticket 031.2)": per-skill model, samples/hints, training
