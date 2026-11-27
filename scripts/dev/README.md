@@ -2,6 +2,7 @@
 
 | script | issue | what it does |
 |---|---|---|
+| `check_readmes.py` | 114 | Documentation gate: README in every code/config directory, module READMEs cover purpose / environment / public interface / example / tests / configuration, every public function/class/method under `src/` and `services/` has a docstring (sample input/output share reported; `--require-examples` makes it gating), top-level README links every module README. Report `runs/docs/readme_audit.json`, exit 1 on a gap. Tests: `tests/unit/test_check_readmes.py`. |
 | `check_arch_paths.py` | 115, 122 | Checks Markdown docs against the repository; by default the architecture write-up and the methods draft, which are not part of the published repository (details below). |
 
 `check_arch_paths.py` runs these checks:

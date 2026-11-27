@@ -121,6 +121,14 @@ class JsonFormatter(logging.Formatter):
     """
 
     def format(self, record: logging.LogRecord) -> str:
+        """Return the record as one JSON line (timestamp, level, logger, message, context ids, extra fields).
+
+        Example:
+            >>> import logging
+            >>> r = logging.LogRecord("ah.x", logging.INFO, "f", 1, "hi", None, None)
+            >>> json.loads(JsonFormatter().format(r))["msg"]
+            'hi'
+        """
         d: dict[str, Any] = {
             "ts": datetime.fromtimestamp(record.created, tz=timezone.utc).isoformat(
                 timespec="milliseconds"

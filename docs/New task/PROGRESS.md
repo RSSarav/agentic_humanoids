@@ -2,6 +2,24 @@
 
 Newest first. Status values: running, built (awaiting approval), blocked. Nothing here is accepted until the user approves it.
 
+## 114 — documentation gate — built (awaiting approval); the gate itself still FAILS (real gaps listed)
+
+- **Files:** `scripts/dev/check_readmes.py` (new), `tests/unit/test_check_readmes.py` (new; the spec's failure cases:
+  missing README, missing section x2, undocumented function, undocumented public method with private classes ignored,
+  missing sample only gating with `--require-examples`, unlinked module README), `scripts/dev/README.md` (row added),
+  `src/agentic_humanoids/common/logging.py` (`JsonFormatter.format` docstring + example).
+- **Decision:** headings differ between modules, so each required section (purpose, environment, public interface,
+  example, tests, configuration) is matched by accepted words rather than exact headings; methods of private
+  (`_Name`) classes are not public API.
+- **Measured** (`python3 scripts/dev/check_readmes.py`): docstrings 2097/2097 public items; 2027 carry a sample
+  input/output (70 do not); top-level README links all module READMEs; **README presence 21/68 code directories**
+  (missing: `configs/` and its subfolders, most `scripts/<area>/`, `src/agentic_humanoids/` root and sub-packages
+  `agent/llm`, `eval/backends`, `eval/figures`, `motiongen/pick`, `motiongen/pipelines`, ...); **5 module READMEs miss
+  sections**: eval (public interface, tests), frames (example, configuration), motiongen (example), schemas
+  (configuration), services/motiongen_server (example, tests). Tests: 22 passed (sonic), 8 passed (trajgen).
+- **Next:** write the 47 missing READMEs and fill the 5 section gaps, then add examples to the 70 docstrings without
+  one (user rule: every public function has a sample input/output), until the gate passes with `--require-examples`.
+
 ## 026.2 — SMPL-22 skeleton renderer — built (awaiting approval)
 
 - **Files:**
