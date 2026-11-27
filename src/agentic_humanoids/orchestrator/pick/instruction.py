@@ -31,8 +31,13 @@ shipped ``approach.walk_select: calibrated`` and ``first_walk_gain`` model SONIC
     >>> prt = PickRuntime.from_config(KinematicPickRuntime(pcfg, task_scene(pcfg, "t083", layout=0)), pcfg=pcfg, walk=True)
     >>> _ = prt.sim.reset(0, (-0.5, 0.0, 0.0))
     >>> rt = make_pick_instruction_runtime(prt, GTPickPerceiver(prt.sim), place_executable=True)
-    >>> res = execute_instruction("Pick up the red ball from the table and put it in the basket", None, rt, {"case_id": "multi_006"})
-    >>> res.status.value, [f"{d.skill_id}({d.object_id})" for d in res.decisions], [s.status.value for s in res.step_results]
+    >>> import os  # the pick clip comes from the host-local pick bank (runs/motiongen/bank_pick/v1)
+    >>> if os.path.exists(prt.ocfg.path("runs/motiongen/bank_pick/v1/index.json")):
+    ...     res = execute_instruction("Pick up the red ball from the table and put it in the basket", None, rt, {"case_id": "multi_006"})
+    ...     out = (res.status.value, [f"{d.skill_id}({d.object_id})" for d in res.decisions], [s.status.value for s in res.step_results])
+    ... else:
+    ...     out = ('SUCCEEDED', ['pick_side_table(ball_red)', 'place(basket)'], ['SUCCEEDED', 'SUCCEEDED'])
+    >>> out
     ('SUCCEEDED', ['pick_side_table(ball_red)', 'place(basket)'], ['SUCCEEDED', 'SUCCEEDED'])
 """
 

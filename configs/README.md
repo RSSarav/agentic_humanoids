@@ -12,6 +12,7 @@ This README is drafted from each file's own docstring or header comment (`script
 | `eval_regression.yaml` | Benchmark regression suite (issue 100). Loaded by agentic_humanoids.eval.regression.load_regression_config(). |
 | `motiongen_service.yaml` | API-1 generation service (issues 047.1 library, 047.2 HTTP job service, 047.3 client, 048 errors/timeouts). |
 | `orchestrator.yaml` | Orchestrator (APIs 2/3, closed-loop re-grounding). Loaded by agentic_humanoids.orchestrator.config.load_orchestrator_config(). |
+| `orchestrator_play_motion.yaml` | play_motion execution (issue 155): lead-in, final hold and time margin for one SONIC example clip. |
 | `orchestrator_pick.yaml` | Pick / place execution through SONIC (orchestrator.pick; issues 061 tabletop side pick, 062 ground pick, |
 | `orchestrator_retry.yaml` | Failure handling / retry policy (issue 079). Loaded by agentic_humanoids.orchestrator.retry.load_retry_policy(). |
 | `perception.yaml` | Perception module (src/agentic_humanoids/perception). Loaded by perception.config.load_perception_config(). |

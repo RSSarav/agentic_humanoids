@@ -87,6 +87,7 @@ from agentic_humanoids.orchestrator.motion_ops import (
     ARM_IDX, blend_arms_from, blend_body_from, body_leadin_motion, reanchor, reference_lead_steps, reference_root_pos,
 )  # fmt: skip
 from agentic_humanoids.orchestrator.pick import PICK_SKILLS
+from agentic_humanoids.orchestrator.play_motion import PLAY_MOTION_SKILL
 from agentic_humanoids.orchestrator.regrounding import (
     MotionSource, PoseProvider, ReachPlan, ReGrounder, nominal_pelvis, workspace_verdict,
 )  # fmt: skip
@@ -179,6 +180,11 @@ def validate_request(req: SkillRequest, registry: Any = None) -> tuple[str | Non
     """
     if req.skill_id in PICK_SKILLS:  # orchestrator.pick (061/062/083) validates its own requests
         return req.skill_id, None
+    if req.skill_id == PLAY_MOTION_SKILL:  # orchestrator.play_motion (155): a named clip, no target
+        from agentic_humanoids.orchestrator.play_motion import validate_play_motion
+
+        e = validate_play_motion(req)
+        return (None, e) if e is not None else (req.skill_id, None)
     sid = req.skill_id
     try:
         from agentic_humanoids.motiongen.registry import load_registry
@@ -276,6 +282,10 @@ def execute_skill(req: SkillRequest, runtime: OrchestratorRuntime, *, closed_loo
         >>> r = execute_skill(bad, make_fake_runtime()); r.status.value, r.error.code.value
         ('ERROR', 'UNKNOWN_SKILL')
     """
+    if req.skill_id == PLAY_MOTION_SKILL:  # registration: named SONIC example clips, open loop (orchestrator.play_motion)
+        from agentic_humanoids.orchestrator.play_motion import execute_play_motion
+
+        return execute_play_motion(req, runtime)
     if req.skill_id in PICK_SKILLS:  # registration: picks / place run in orchestrator.pick (runtime.extra["pick"])
         from agentic_humanoids.orchestrator.pick.execute import execute_pick_skill
 

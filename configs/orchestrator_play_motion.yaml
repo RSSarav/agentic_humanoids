@@ -1,0 +1,6 @@
+# play_motion execution (issue 155, read by src/agentic_humanoids/orchestrator/play_motion.py): play one named SONIC
+# example clip open loop from a standing start; success = the clip finished and SONIC never terminated (no fall).
+# There is no target, so there is no re-grounding; the motion is aligned to the measured pelvis at the start.
+lead_in_s: 1.0            # settle-to-first-frame blend before the clip (tracker lead-in)
+extra_hold_s: 1.0         # stand after the clip ends; a fall in this window still counts as a fall
+max_extra_s: 10.0         # time budget = clip duration + lead-in + hold + this margin (sim seconds)

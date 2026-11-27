@@ -295,6 +295,15 @@ simulator runs, fd 1 goes to `<out>/sim_stdout.log`: SONIC's motion library prin
 never a traceback on stdout), 4 ABORTED, 5 NEEDS_CLARIFICATION, 6 unavailable. Offline-check ranges: `cli` block of
 `configs/orchestrator.yaml`.
 
+### `play_motion` (issue 155, `play_motion.py`, `configs/orchestrator_play_motion.yaml`)
+`execute_skill(SkillRequest(skill_id="play_motion", options={"clip": "squat_001__A359"}, seed=0), orch)` resets the
+runtime, plays one SONIC example clip (`tracking.example_clips`, 13 clips) open loop with a 1 s lead-in and 1 s final
+hold, and reports `success` = clip finished and SONIC never terminated, `fell`, `duration_s`, `steps`
+(`SUCCEEDED` / `TASK_FAILED` / `ABORTED` + `ROBOT_FELL`; a missing or unknown clip is `INVALID_REQUEST` with
+`detail.reason` `missing_clip` / `unknown_clip`). No target and no re-grounding. Measured so far only on the kinematic
+fake (all 13 clips play to the end); not yet run in Isaac, and `play_motion` is not yet in `configs/skills.yaml` or
+the agent's skill list.
+
 ## Run directory (080)
 `result.json` (ExecutionResult/TaskResult), `plan.json`, `approach.json`, `motion_reach.npz` / `motion_approach<k>.npz`
 (CanonicalMotion), `telemetry.npz` (per step: pelvis pose, q, tracker `q_ref`, hand press tips, wrist poses, cap
@@ -324,6 +333,7 @@ and every retry is a `{"event": "retry", "attempt": k}` row in the state log. Pe
 | file | purpose |
 |---|---|
 | `config.py` | `OrchestratorConfig` (`configs/orchestrator.yaml`) |
+| `play_motion.py` | API-2 `play_motion`: one named SONIC example clip, open loop, success = finished without a fall (155) |
 | `geometry.py` | pelvis / robot_base frames, world<->pelvis, hand contact patch |
 | `motion_ops.py` | dwell, approach truncation (+stand blend, arm-raise onset, walking arm pose), reach arm lead-in from the measured arms (`fit` cut / pad), whole-body lead-in (`body_leadin_motion` pre-pose, `blend_body_from`), segment hand-off from the last tracked reference (`handoff_reference`, `reference_lead_in`), `prepend_frames` (frame numbers shifted), `pelvis_pitch_deg`, re-anchoring, tracker arguments |
 | `clearance.py` | hand clearance from the button face plane before the pre-press point (`enforce_clearance`), stroke on the press normal |

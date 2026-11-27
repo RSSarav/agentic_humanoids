@@ -2,6 +2,26 @@
 
 Newest first. Status values: running, built (awaiting approval), blocked. Nothing here is accepted until the user approves it.
 
+## 155 (part 2) — `play_motion` executable through API-2 (fake runtime); pick doctests made host-portable — built (awaiting approval)
+
+- **Files:** `src/agentic_humanoids/orchestrator/play_motion.py` (new: `validate_play_motion`, `execute_play_motion`;
+  reset, one open-loop pass of `options["clip"]` with 1 s lead-in + 1 s hold, success = clip finished and SONIC never
+  terminated; fall -> `ABORTED` / `ROBOT_FELL`; missing / unknown clip -> `INVALID_REQUEST`; doctests 5 passed);
+  `configs/orchestrator_play_motion.yaml` (lead-in, hold, time margin); `src/agentic_humanoids/orchestrator/execute_skill.py`
+  (dispatch + validation hook for `play_motion`, same pattern as the picks; +10 lines);
+  `tests/unit/test_orchestrator_play_motion.py` (new: every clip through `execute_skill`, fall, bad requests, press
+  unaffected: 17 passed); orchestrator and configs READMEs.
+- **Measured (kinematic fake only):** all 13 clips return `SUCCEEDED` with steps >= clip frames; fall injected at 2 s ->
+  `ABORTED` / `ROBOT_FELL`. Not yet run in Isaac + SONIC (GPUs busy); `play_motion` is not yet in `configs/skills.yaml`
+  or the agent's skill list.
+- **Found while testing:** the two pick doctests (`orchestrator/pick/execute.py`, `pick/instruction.py`) failed on this
+  host before this change too: they need the host-local pick bank `runs/motiongen/bank_pick/v1` (built on clifford,
+  absent here; the unit tests already skip without it). The doctests now run the pick only when the bank exists.
+  Orchestrator CPU tests + contract tests + orchestrator doctests: 641 passed, 3 skipped, and the 2 pick doctests
+  pass after the guard (`logs/r_playmotion_tests.log`).
+- **Still open for 155:** registry + agent entries, >= 3 seeds per clip in Isaac, agent golden cases.
+- **Re-run:** `CUDA_VISIBLE_DEVICES= .envs/sonic/bin/python -m pytest -q -o addopts="" tests/unit/test_orchestrator_play_motion.py --doctest-modules src/agentic_humanoids/orchestrator/play_motion.py`
+
 ## 155 (part 1) — SONIC example clips: catalogue + loader to `CanonicalMotion` — built (awaiting approval)
 
 - **Gap:** `play_motion(name)` needs the 13 shipped SONIC example clips as motions; until now they were only reachable

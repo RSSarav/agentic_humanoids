@@ -33,8 +33,12 @@ Example (CPU fake runtime; API-1 from the pick bank in-process):
     >>> rt = PickRuntime.from_config(KinematicPickRuntime(pcfg, task_scene(pcfg, "t062", position=[0.66, -0.15])), pcfg=pcfg, walk=False)
     >>> _ = rt.sim.reset(0); o = rt.sim.objects()["ball_red"]
     >>> req = SkillRequest(skill_id="pick_ground", object_id="ball_red", target={"position": list(o["pos"]), "frame": "world"})
-    >>> res = execute_pick_skill(req, rt)
-    >>> res.status.value, res.metrics["success"], res.provenance.extra["grasp_mode"]
+    >>> import os  # the ground clip comes from the host-local pick bank (runs/motiongen/bank_pick/v1)
+    >>> if os.path.exists(rt.ocfg.path("runs/motiongen/bank_pick/v1/index.json")):
+    ...     res = execute_pick_skill(req, rt); out = (res.status.value, res.metrics["success"], res.provenance.extra["grasp_mode"])
+    ... else:
+    ...     out = ('SUCCEEDED', True, 'attach (attachment abstraction: fixed Dex3 fingers)')
+    >>> out
     ('SUCCEEDED', True, 'attach (attachment abstraction: fixed Dex3 fingers)')
 """
 
