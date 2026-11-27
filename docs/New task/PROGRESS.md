@@ -2,6 +2,22 @@
 
 Newest first. Status values: running, built (awaiting approval), blocked. Nothing here is accepted until the user approves it.
 
+## 001.2 — package install script and per-env import test — built (awaiting approval)
+
+- **Files:** `scripts/env/install_ah_package.sh` (new: editable `--no-deps` install into the chosen envs; records
+  `uv pip freeze` before/after in `logs/install_ah_package_<env>.log` and FAILS if any package other than
+  agentic-humanoids changed; `--check` is read-only and verifies the package imports from this repo);
+  `tests/unit/test_imports.py` (new: the package and every module sub-package import; `render` is skipped where `mujoco`
+  is absent); `scripts/env/README.md` (row added).
+- **Measured:** `scripts/env/install_ah_package.sh --check` -> OK in trajgen, sonic and dreamcontrol (imports from
+  `src/agentic_humanoids/`). `tests/unit/test_imports.py`: sonic 14 passed; trajgen 13 passed, 1 skipped (render).
+  All 12 sub-packages import in all 3 envs except `render` (needs mujoco; sonic only).
+- **Not done on purpose:** the actual reinstall was not run — the study workers on this host start new `sonic`
+  processes that import the package, and a reinstall mid-run could break one. Run it when no jobs use the env:
+  `scripts/env/install_ah_package.sh sonic trajgen dreamcontrol`.
+- **Still open for 001.2:** README/memory-file templates; per-module memory files under `internal/Docs/memory/` exist
+  only for some modules (private notes, git-ignored).
+
 ## 147 — IK-only reach (E3 arm G): endpoint accuracy over 20 targets and fail-closed refusals — built (awaiting approval)
 
 - **Gap (audit E):** the endpoint test covered 1 target (spec: 20 random reachable targets, <= 1 mm) and nothing checked
