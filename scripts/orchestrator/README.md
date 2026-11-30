@@ -23,6 +23,7 @@ This README is drafted from each file's own docstring or header comment (`script
 | `run_checks_gpu.sh` | GPU checks of the orchestrator on ONE GPU (launch via scripts/remote/clifford/run_job.sh): |
 | `run_m2e_m3d.sh` | Orchestrator GPU experiments, sequential on ONE GPU (launch via scripts/remote/clifford/run_job.sh): |
 | `run_nl_button.py` | API-3 natural-language button press (issue 081) over seeded button positions (sonic env, one GPU). |
+| `run_play_motion.py` | ``play_motion`` (issue 155) over SONIC example clips x seeds through API-2 ``execute_skill`` (sonic env, one GPU). |
 | `smoke_api1_live.sh` | Live API-1 check of the reach escalation path: start the API-1 service (trajgen env, live diffusion) and run the |
 | `smoke_execute_skill.py` | Script-only API-2 smoke test (060.2 acceptance call; no CLI, no agent): runs ``execute_skill`` and checks the result schema. |
 | `smoke_stream1.py` | Smoke runs of the API-2 / API-3 switches added in stream 1 (sonic env, one GPU, one Isaac process per group). |
