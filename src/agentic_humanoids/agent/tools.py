@@ -4,7 +4,10 @@
 ``plan_sequence`` (1..N steps), ``select_skill`` (1-step alias), ``ask_clarification``, ``report_infeasible``.
 Enums are filled per request: ``skill_id`` from the *enabled* skills of the profile, ``object_id`` from the scene
 graph ids. There is no coordinate field in the default tools (ADR-09); ``coordinate_source="llm"`` swaps
-``select_skill`` for the H5 variant carrying ``target_xyz``. Adapters give OpenAI-style and Anthropic-style dicts
+``select_skill`` for the H5 variant carrying ``target_xyz``. When a ``named_clip`` skill (``play_motion``) is visible,
+``plan_sequence`` steps gain an optional ``motion`` field (enum of the clip catalogue in ``configs/agent/motions.yaml``,
+described in the schema); without such a skill the schema is unchanged. ``select_skill`` never offers those skills
+(it has no ``motion`` field): use ``plan_sequence``. Adapters give OpenAI-style and Anthropic-style dicts
 (pure dicts, no SDK import).
 
 Example:
@@ -16,6 +19,10 @@ Example:
     >>> [t.name for t in tools]
     ['plan_sequence', 'select_skill', 'ask_clarification', 'report_infeasible']
     >>> tools[0].parameters["properties"]["steps"]["items"]["properties"]["skill_id"]["enum"]
+    ['press_button', 'press_button_stand', 'play_motion']
+    >>> tools[0].parameters["properties"]["steps"]["items"]["properties"]["motion"]["enum"][:2]
+    ['dance_in_da_party_001__A464', 'dance_in_da_party_001__A464_M']
+    >>> tools[1].parameters["properties"]["skill_id"]["enum"]      # select_skill has no motion field
     ['press_button', 'press_button_stand']
     >>> sorted(tools[1].to_anthropic())
     ['description', 'input_schema', 'name']
@@ -27,6 +34,7 @@ from typing import Any
 
 from agentic_humanoids.agent.config import AgentConfig, load_agent_config
 from agentic_humanoids.agent.models import CLARIFY_REASONS, INFEASIBLE_CODES
+from agentic_humanoids.agent.motions import clip_names, describe_clips
 from agentic_humanoids.agent.semantics import AgentRegistry
 from agentic_humanoids.schemas import SceneGraph
 from agentic_humanoids.schemas.base import AHModel
@@ -129,12 +137,32 @@ def build_tools(
     slow = {"type": "number", "minimum": lo, "maximum": hi, "default": 1.0}
     sid = {"type": "string", **_enum(skills, strict_enums)}
     oid = {"type": ["string", "null"], **_enum(objs, strict_enums)}
+    motion_skills = [k for k in skills if registry.get(k).takes_motion]
+    step_extra: dict[str, Any] = {}
+    sid_select = sid
+    if (
+        motion_skills
+    ):  # plan_sequence only; select_skill has no motion field, so it must not offer these skills
+        step_extra["motion"] = {
+            "type": ["string", "null"],
+            **_enum([*clip_names(), None], strict_enums),
+            "description": (
+                f"Clip to play; required for {', '.join(motion_skills)} (with object_id null), null for every other "
+                "skill. A name ending in _M is the left-right mirrored version; use the unmirrored clip unless the "
+                "user asks for the other side. Clips:\n" + describe_clips()
+            ),
+        }
+        sid_select = {
+            "type": "string",
+            **_enum([k for k in skills if k not in motion_skills], strict_enums),
+        }
 
     plan = ToolSpec(
         name="plan_sequence",
         description=(
             f"Return an ordered plan of 1..{cfg.max_steps} steps (one action = one step). Each step names a catalogue "
             "skill and a scene-graph object_id; never coordinates. Preconditions/effects are owned by the catalogue."
+            + (f" {', '.join(motion_skills)} takes no object: object_id null, clip name in motion." if motion_skills else "")
         ),
         parameters={
             "$schema": SCHEMA_URI,
@@ -148,6 +176,7 @@ def build_tools(
                             "step_id": {"type": "string", "pattern": r"^s[1-9][0-9]?$"},
                             "skill_id": sid,
                             "object_id": oid,
+                            **step_extra,
                             "slow_down_factor": slow,
                             "depends_on": {"type": "array", "items": {"type": "string"}},
                             "rationale": {"type": "string", "maxLength": 200},
@@ -170,7 +199,7 @@ def build_tools(
             parameters={
                 "$schema": SCHEMA_URI, "type": "object",
                 "properties": {
-                    "skill_id": sid,
+                    "skill_id": sid_select,
                     "target_xyz": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3},
                     "slow_down_factor": slow,
                     "rationale": {"type": "string"},
@@ -185,7 +214,7 @@ def build_tools(
             parameters={
                 "$schema": SCHEMA_URI, "type": "object",
                 "properties": {
-                    "skill_id": sid, "object_id": oid, "slow_down_factor": slow,
+                    "skill_id": sid_select, "object_id": oid, "slow_down_factor": slow,
                     "rationale": {"type": "string"},
                 },
                 "required": ["skill_id", "object_id"], "additionalProperties": False,

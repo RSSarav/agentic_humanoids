@@ -3,7 +3,9 @@
 # (OmniControl was guided with these exact strings upstream; a test greps the upstream file for each one).
 # hint_box_hml = the upstream sampling box in HumanML3D axes (x lateral, y up, z forward), metres, human scale.
 # status: supported | experimental | unsupported ; status_reason required unless supported.
-version_note: "ids: press_button, press_button_stand, reach, kick_ball, sit, pick_side_table, pick_top_table, pick_ground"
+# target_kind: named_clip = the skill plays a shipped clip chosen by name (no generation): hint_template, pipeline and
+# text_prompt must be null for it (the only kind allowed to leave them out); every other kind needs a hint_template.
+version_note: "ids: press_button, press_button_stand, reach, kick_ball, sit, pick_side_table, pick_top_table, pick_ground, play_motion"
 
 skills:
   press_button:
@@ -193,3 +195,28 @@ skills:
     success_detector: object_lifted
     aliases: []
     agent: {description: "Pick an object from the ground.", required_arguments: [target_xyz, frame]}
+
+  play_motion:
+    status: experimental
+    status_reason: "155: plays a shipped SONIC example clip open loop through API-2 (orchestrator/play_motion.py); Isaac validation (>= 3 seeds per clip) is run separately"
+    agent_enabled: true
+    text_prompt: null                     # no DreamControl prompt: nothing is generated, the clip is shipped
+    upstream_source: "GR00T-WholeBodyControl gear_sonic_deploy/reference/example (13 clips, see tracking/example_clips.py)"
+    variant: null
+    variants: []
+    controlled_joints: []
+    hint_template: null
+    pipeline: null
+    effector: {link: whole_body, tip_offset_m: [0.0, 0.0, 0.0]}
+    contact_semantics: none
+    target_kind: named_clip
+    required_inputs: [clip]
+    hint_box_hml: null
+    workspace: null
+    default_slow_down_factor: 1.0
+    slow_down_range: [1.0, 1.0]
+    success_detector: completed_without_fall
+    aliases: [play motion, dance, do a dance, macarena, squat, do a squat, lunge, do a lunge, do a kick, jump, do a jump, walk in a circle]
+    agent:
+      description: "Play one of the shipped whole-body example clips (dance, macarena, squat, lunge, kick, one-leg jump, walk in a circle) from a standing start; no object, chosen by clip name."
+      required_arguments: [clip]

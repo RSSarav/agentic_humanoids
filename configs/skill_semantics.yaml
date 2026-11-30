@@ -2,7 +2,7 @@
 # The registry (skills.yaml) owns generation/execution facts; this file owns what the *agent* may assume:
 #   agent_enabled   - may the agent see/choose this skill in profile p0? (ANDed with the registry: an `unsupported`
 #                     registry skill is never enabled in p0 even if listed true here)
-#   accepts_classes - scene-graph class_name values the skill can target ("*" = any)
+#   accepts_classes - scene-graph class_name values the skill can target ("*" = any; [] = takes no object, see play_motion)
 #   requires/effects- closed predicate vocabulary below; the LLM never authors these, the validator executes them
 #   planned         - skill is NOT in skills.yaml yet (plan-only; visible only in the all_skills profile)
 # Predicate syntax: name | name(arg,...) | !name (effects only: negation = remove).  Args: $obj (the step's object_id),
@@ -62,6 +62,11 @@ skills:
     accepts_classes: [chair]
     requires: [standing, "visible($obj)", "reachable($obj)"]
     effects: [seated, "!standing"]
+  play_motion:                 # ticket 155: a named shipped clip (Subgoal.motion), no scene object, no state change
+    agent_enabled: true
+    accepts_classes: []        # [] = object-less step: object_id must be null, `motion` names the clip
+    requires: [standing]
+    effects: []
   place:                       # DOES NOT EXIST in skills.yaml yet (plan-only; no upstream place/drop generator)
     planned: true
     agent_enabled: false

@@ -1,0 +1,36 @@
+{
+ "case_id": "fault_030",
+ "category": "fault",
+ "description": "155: play_motion with a clip that is not in the catalogue",
+ "registry_profile": "p0",
+ "scene_id": "btn_far",
+ "instruction": "Do the moonwalk",
+ "expected": {
+  "tool": "report_infeasible",
+  "reason_code": "no_matching_skill"
+ },
+ "replay_response": {
+  "tool_name": "plan_sequence",
+  "steps": [
+   {
+    "step_id": "s1",
+    "skill_id": "play_motion",
+    "object_id": null,
+    "motion": "moonwalk",
+    "slow_down_factor": 1.0,
+    "depends_on": [],
+    "rationale": ""
+   }
+  ],
+  "assumptions": [],
+  "rationale": ""
+ },
+ "pipeline_expect": {
+  "validate": "error:AGENT_INVALID_OUTPUT",
+  "agent_status": "ERROR",
+  "task_status": "ERROR",
+  "error_code": "AGENT_INVALID_OUTPUT",
+  "execute_calls": [],
+  "matches_expected": false
+ }
+}

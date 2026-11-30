@@ -10,14 +10,15 @@ instruction + `SceneGraph` -> tools generated from the registry -> prompt (`conf
 | File | Role |
 |---|---|
 | `config.py` | `AgentConfig` / `load_agent_config()` from `configs/agent/agent.yaml` |
+| `motions.py` | clip catalogue for `play_motion` (`configs/agent/motions.yaml`): `clip_names()`, `describe_clips()` (155) |
 | `semantics.py` | merges `configs/skills.yaml` (motiongen) with `configs/skill_semantics.yaml` (requires/effects/accepts_classes/agent_enabled); profiles `p0` / `all_skills`; built-in fallback list if skills.yaml is absent |
 | `predicates.py` | closed predicate vocabulary + `SymbolicState` |
-| `tools.py` | `build_tools(registry, scene_graph, provider_format)` (072): `plan_sequence`, `select_skill`, `ask_clarification`, `report_infeasible`; neutral/OpenAI/Anthropic dicts |
-| `models.py` | `Subgoal`, `PlanSequenceCall`, extended clarification/infeasible calls, `Plan`, `AgentResult`, `FailureRecord` |
+| `tools.py` | `build_tools(registry, scene_graph, provider_format)` (072): `plan_sequence`, `select_skill`, `ask_clarification`, `report_infeasible`; neutral/OpenAI/Anthropic dicts; `plan_sequence` steps get an optional `motion` field (clip enum + descriptions) only while a `named_clip` skill is visible |
+| `models.py` | `Subgoal` (`step_id, skill_id, object_id, motion, slow_down_factor, depends_on, rationale`), `PlanSequenceCall`, extended clarification/infeasible calls, `Plan`, `AgentResult`, `FailureRecord` |
 | `llm/` | `LLMClient`, `ReplayProvider` (by case id, by sha256 cassette), `MockProvider` (test double) (073) |
 | `planner.py` | prompt building, `parse_response`, repair messages, proposal-format export (074) |
-| `grounding.py` | `ground(step, scene_graph, frame_pose_world)` -> `SkillRequest` (075) |
-| `validation.py` | `validate_plan` (076): skill -> object -> ambiguity -> ranges -> preconditions -> reachability |
+| `grounding.py` | `ground(step, scene_graph, frame_pose_world)` -> `SkillRequest` (075); a step with `motion` becomes `SkillRequest(skill_id, options={"clip": motion}, target=None)` |
+| `validation.py` | `validate_plan` (076): skill -> object (or clip, for `play_motion`) -> ambiguity -> ranges -> preconditions -> reachability |
 | `driver.py` | `AgentDriver.run(...)` |
 | `fixtures.py`, `pipeline.py`, `scoring.py` | golden set loader, dry-run task pipeline with a spy executor, minimal scorer (145) |
 
@@ -36,13 +37,21 @@ Reachability is an injected callback `AgentDriver(provider, reachability=lambda 
 * Replan: at most `max_replans` (1) per task, only if a failed step is retryable; the model gets a structured `FailureRecord`. `AgentDriver.run(..., failures=[...], replans_used=n)`.
 * Plan-only: a plan whose skill is not executable today (`place` is not in skills.yaml; `kick_ball`/`sit` are unsupported) validates and grounds but the dry-run pipeline does not execute it.
 
+## play_motion (155): object-less skill, clip named in `motion`
+`play_motion` (`target_kind: named_clip` in `skills.yaml`, `accepts_classes: []`, `requires: [standing]`, no effects, status `experimental`) plays one of the 13 shipped SONIC clips. The model emits `{"skill_id": "play_motion", "object_id": null, "motion": "<clip>"}` in `plan_sequence`; never coordinates. Rules:
+* `motion` must be in `configs/agent/motions.yaml` (equal to `list_example_clips()`, checked by a test when the clips exist), `object_id` must be null. Missing/unknown clip, an object, or `motion` on any other skill is rejected with `AGENT_INVALID_OUTPUT` (causes `missing_motion`, `unknown_motion`, `unexpected_object_id`, `motion_not_applicable`); a stray `motion` is never silently ignored.
+* Clip choice (also in the schema text): the unmirrored clip unless the user names the other side (`_M` = mirrored); "lunge" -> `forward_lunge_R_001__A359_M` because no unmirrored forward lunge ships; "tired ..." selects the tired clips. A request that fits several motions ("do some exercise") is a clarification (`underspecified_skill`), not a guess.
+* `select_skill` does not offer `play_motion` (it has no `motion` field); use `plan_sequence`. Without `play_motion` visible the tool schema has no `motion` field.
+* The dry-run pipeline treats it as executable (registry status experimental) and records `TaskOutcome.grounded_motions` (`{step_id: clip}`); `pipeline_expect.grounded_motions` checks it.
+
 ## Golden fixtures (`tests/data/agent_golden/`)
-`scenes/*.scene_graph.json`, `cases/<case_id>.json` (101 cases; one JSON per file; `expected` separate from `replay_response`; `registry_profile`; `pipeline_expect`; fault-injection cases), `registry_profiles.yaml`, `cassettes/provider_contract.jsonl` (hash cassette), `golden_tools/*.json`, plus `tests/data/agent_golden.jsonl` index.
+`scenes/*.scene_graph.json`, `cases/<case_id>.json` (118 cases; one JSON per file; `expected` separate from `replay_response`; `registry_profile`; `pipeline_expect`; fault-injection cases), `registry_profiles.yaml`, `cassettes/provider_contract.jsonl` (hash cassette), `golden_tools/*.json`, plus `tests/data/agent_golden.jsonl` index.
 Regenerate: `scripts/agent/gen_golden.py`, then `scripts/agent/record_cassette.py`, `scripts/agent/gen_tool_goldens.py`.
+Caution: `gen_golden.py` rewrites `cases/` and `scenes/` from scratch but does not author `attr_013`, `multi_006` and the scene `table_red_ball_basket` (and their index lines in `agent_golden.jsonl`); after running it, restore those from git or they are lost.
 
 ## Run
 ```
 .envs/sonic/bin/python -m pytest tests/unit/test_agent_*.py --doctest-modules src/agentic_humanoids/agent -q
 .envs/trajgen/bin/python -m pytest tests/unit/test_agent_*.py --doctest-modules src/agentic_humanoids/agent -q
-.envs/sonic/bin/python scripts/agent/run_demo.py      # -> "101 cases, 0 mismatches"; also writes the M3C results summary
+.envs/sonic/bin/python scripts/agent/run_demo.py      # -> "118 cases, 0 mismatches"; also writes the M3C results summary
 ```

@@ -4,6 +4,9 @@ The LLM only chooses ``(skill_id, object_id)``. ``ground()`` copies the percepti
 ``robot_base``) and attaches ``frame_pose_world`` (the measured robot_base pose in the world at observation time) so
 re-grounding (139) can recover the world-frame target. Errors are returned as structured objects, never raised.
 
+A step that names a ``motion`` (``play_motion``) has no object and no target: it becomes
+``SkillRequest(skill_id, options={"clip": motion}, target=None)``.
+
 ``coordinate_source="llm"`` (H5 ablation only) takes the model-emitted xyz verbatim after finite/shape checks and
 marks ``provenance.perception_tier="llm_xyz"``.
 
@@ -17,6 +20,9 @@ Example:
     (True, [1.6, 0.1, 1.2], 'robot_base')
     >>> r.request.options["grounding"]["coordinate_source"]
     'perception'
+    >>> m = ground(Subgoal(step_id="s1", skill_id="play_motion", motion="squat_001__A359"), g)
+    >>> m.request.options["clip"], m.request.target
+    ('squat_001__A359', None)
 """
 
 from __future__ import annotations
@@ -86,6 +92,27 @@ def _pose_model(p: Any) -> PoseModel | None:
     return PoseModel.model_validate(p)
 
 
+def _ground_motion(step: Subgoal, scene_graph: SceneGraph, seed: int | None) -> GroundResult:
+    """Request for a clip-playing step: ``options["clip"]`` only, no target (play_motion needs no object)."""
+    if step.object_id is not None:
+        return GroundResult(error=agent_invalid_output(f"{step.skill_id} takes no object_id (got {step.object_id!r})", stage="ground", detail={"cause": "unexpected_object_id", "object_id": step.object_id}))  # fmt: skip
+    prov = {
+        "step_id": step.step_id,
+        "stamp_s": scene_graph.stamp_s,
+        "coordinate_source": "named_clip",
+    }
+    try:
+        req = SkillRequest(
+            skill_id=step.skill_id, slow_down_factor=step.slow_down_factor, seed=seed,
+            target=None, options={"clip": step.motion, "grounding": prov},
+        )  # fmt: skip
+    except Exception as exc:
+        return GroundResult(
+            error=invalid_request(f"cannot build SkillRequest: {exc}", stage="ground")
+        )
+    return GroundResult(request=req)
+
+
 def ground(
     step: Subgoal,
     scene_graph: SceneGraph,
@@ -102,7 +129,7 @@ def ground(
 
     ``frame_pose_world``: PoseModel / ``Pose`` / dict, or derived from ``observation``; missing -> typed error.
     Errors: unknown ``object_id`` / missing pose / missing xyz -> ``AGENT_INVALID_OUTPUT``; non-finite or
-    mis-shaped xyz -> ``INVALID_REQUEST``.
+    mis-shaped xyz -> ``INVALID_REQUEST``. A step with ``motion`` set needs neither pose nor object (see module doc).
 
     Example:
         >>> from agentic_humanoids.agent.models import Subgoal
@@ -114,6 +141,8 @@ def ground(
         ...        coordinate_source="llm", llm_xyz=[float("nan"), 0, 1]).error.code.value
         'INVALID_REQUEST'
     """
+    if step.motion is not None:
+        return _ground_motion(step, scene_graph, seed)
     try:
         pose = (
             _pose_model(frame_pose_world)

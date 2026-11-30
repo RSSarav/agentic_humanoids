@@ -227,3 +227,27 @@ def test_run_never_raises_on_garbage_provider():
 
     r = AgentDriver(Boom(), registry=P0, cfg=CFG).run("x", scene())
     assert r.status is AgentStatus.ERROR and r.error_code == "INTERNAL"
+
+
+def test_play_motion_grounds_to_a_clip_request_without_target_or_pose():
+    step = Subgoal(step_id="s1", skill_id="play_motion", motion="squat_001__A359")
+    r = ground(step, scene(obj("b", "button", (1, 0, 1))), seed=3)
+    assert (
+        r.ok
+        and r.request.skill_id == "play_motion"
+        and r.request.target is None
+        and r.request.seed == 3
+    )
+    assert r.request.options["clip"] == "squat_001__A359"
+    assert ground(step.model_copy(update={"object_id": "b"}), scene(obj("b", "button", (1, 0, 1)))).error.detail["cause"] == "unexpected_object_id"  # fmt: skip
+
+
+def test_play_motion_request_is_accepted_by_the_api2_clip_validator():
+    from agentic_humanoids.agent.motions import clip_names
+    from agentic_humanoids.orchestrator.play_motion import validate_play_motion
+    from agentic_humanoids.tracking.example_clips import list_example_clips
+
+    for clip in clip_names():
+        req = ground(Subgoal(step_id="s1", skill_id="play_motion", motion=clip), scene()).request
+        if clip in list_example_clips():  # clips are absent on hosts without the SONIC submodule
+            assert validate_play_motion(req) is None

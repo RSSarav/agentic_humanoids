@@ -12,10 +12,11 @@ from agentic_humanoids.motiongen.registry import load_registry
 REPO = Path(__file__).resolve().parents[2]
 UPSTREAM = REPO / "submodules/DreamControl/TrajGen/utils/text_control_example.py"
 IDS = {"press_button", "press_button_stand", "reach", "kick_ball", "sit", "pick_side_table", "pick_top_table",
-       "pick_ground"}
+       "pick_ground", "play_motion"}
+GENERATED = IDS - {"play_motion"}  # play_motion plays a shipped clip (target_kind named_clip), nothing is generated
 
 
-def test_eight_skills_with_status_and_reason():
+def test_nine_skills_with_status_and_reason():
     reg = load_registry()
     assert set(reg.skills) == IDS
     for s in reg.skills.values():
@@ -38,16 +39,18 @@ def test_alias_lookup():
 def test_agent_list_default_and_experimental():
     reg = load_registry()
     assert {s.skill_id for s in reg.list(for_agent=True)} == {"press_button", "press_button_stand"}
-    # experimental skills are agent_enabled=false, so they stay hidden even when asked for
-    assert {s.skill_id for s in reg.list(for_agent=True, include_experimental=True)} == {"press_button",
-                                                                                        "press_button_stand"}
-    assert len(reg.list()) == 8
+    # experimental skills are listed only on request and only when agent_enabled (play_motion is, the picks are not)
+    assert {s.skill_id for s in reg.list(for_agent=True, include_experimental=True)} == {
+        "press_button", "press_button_stand", "play_motion"}
+    assert len(reg.list()) == len(IDS)
 
 
 def test_prompts_match_upstream_verbatim():
     src = UPSTREAM.read_text()
     for s in load_registry().list():
-        if s.status in ("supported", "experimental") or s.skill_id in ("kick_ball", "sit"):
+        if s.skill_id == "play_motion":  # no upstream prompt: the clip is shipped, not generated
+            assert s.text_prompt is None
+        elif s.status in ("supported", "experimental") or s.skill_id in ("kick_ball", "sit"):
             assert s.text_prompt and f"'{s.text_prompt}'" in src, (s.skill_id, s.text_prompt)
 
 
@@ -65,6 +68,32 @@ def test_validate_refs():
     r = load_registry().validate_refs()
     assert "kick_ball:pipeline=None" in r["unresolved"]
     assert not [u for u in r["unresolved"] if u.startswith("press_button")]
+
+
+def test_named_clip_skill_has_no_generation_refs_and_nothing_else_may_omit_them():
+    reg = load_registry()
+    pm = reg.get("play_motion")
+    assert (pm.target_kind, pm.hint_template, pm.pipeline, pm.text_prompt, pm.generates) == ("named_clip", None, None, None, False)
+    assert pm.required_inputs == ["clip"] and pm.success_detector == "completed_without_fall"
+    assert {s for s in reg.skills if not reg.get(s).generates} == {"play_motion"}
+    # nothing generated => nothing unresolved to report; every other non-unsupported skill still needs a hint template
+    assert not [u for u in reg.validate_refs()["unresolved"] if u.startswith("play_motion")]
+    assert all(reg.get(s).hint_template for s in GENERATED if reg.get(s).status != "unsupported")
+    for alias in ("dance", "squat", "lunge", "jump", "macarena", "walk in a circle"):
+        assert reg.get(alias).skill_id == "play_motion", alias
+    assert reg.get("kick").skill_id == "kick_ball"  # the bare alias stays with the ball skill
+
+
+def test_named_clip_must_not_set_generation_fields_and_others_need_a_hint_template(tmp_path):
+    txt = (REPO / "configs/skills.yaml").read_text()
+    bad = tmp_path / "a.yaml"
+    bad.write_text(txt.replace("    hint_template: null\n", "    hint_template: wrist_press\n", 1))
+    with pytest.raises(Exception, match="named_clip"):
+        load_registry(bad)
+    # an ordinary skill with a null hint template (the old loophole) is still rejected by validate_refs
+    bad.write_text(txt.replace("hint_template: wrist_press\n", "hint_template: null\n", 1))
+    with pytest.raises(ValueError, match="unresolved refs"):
+        load_registry(bad).validate_refs()
 
 
 def test_version_changes_with_yaml_byte(tmp_path):

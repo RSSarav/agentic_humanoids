@@ -1,0 +1,65 @@
+{
+ "case_id": "play_009",
+ "category": "multi_step",
+ "description": "155: two object-less steps in sequence",
+ "registry_profile": "p0",
+ "scene_id": "btn_far",
+ "instruction": "Dance and then do a squat",
+ "expected": {
+  "tool": "plan_sequence",
+  "steps": [
+   {
+    "skill_id": "play_motion",
+    "object_id": null,
+    "motion": "dance_in_da_party_001__A464"
+   },
+   {
+    "skill_id": "play_motion",
+    "object_id": null,
+    "motion": "squat_001__A359"
+   }
+  ]
+ },
+ "replay_response": {
+  "tool_name": "plan_sequence",
+  "steps": [
+   {
+    "step_id": "s1",
+    "skill_id": "play_motion",
+    "object_id": null,
+    "motion": "dance_in_da_party_001__A464",
+    "slow_down_factor": 1.0,
+    "depends_on": [],
+    "rationale": ""
+   },
+   {
+    "step_id": "s2",
+    "skill_id": "play_motion",
+    "object_id": null,
+    "motion": "squat_001__A359",
+    "slow_down_factor": 1.0,
+    "depends_on": [
+     "s1"
+    ],
+    "rationale": ""
+   }
+  ],
+  "assumptions": [],
+  "rationale": ""
+ },
+ "pipeline_expect": {
+  "validate": "ok",
+  "agent_status": "PLAN",
+  "task_status": "SUCCEEDED",
+  "error_code": null,
+  "execute_calls": [
+   "play_motion",
+   "play_motion"
+  ],
+  "grounded_targets": {},
+  "grounded_motions": {
+   "s1": "dance_in_da_party_001__A464",
+   "s2": "squat_001__A359"
+  }
+ }
+}

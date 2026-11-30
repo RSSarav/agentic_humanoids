@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""Demo for milestone phase3_M3C: replay 10 golden instructions and write the decision/validation table.
+"""Demo for milestone phase3_M3C: replay golden instructions and write the decision/validation table.
 
 Run: .envs/sonic/bin/python scripts/agent/run_demo.py   (CPU only, no GPU, no network, no LLM)
 Writes internal/results/phase3_M3C_completed.md
@@ -18,13 +18,15 @@ CASES = [
     ("direct_001", "R4 E1"), ("direct_002", "R4 E2"), ("spatial_001", "R4 E3"), ("amb_001", "R4 E4"),
     ("direct_009", "R4 E5"), ("attr_003", "R4 E6"), ("multi_002", "R4 E7"), ("multi_001", "R4 E8"),
     ("infeas_001", "R4 E9"), ("fault_010", "R4 E10b"),
+    ("play_001", "155 dance"), ("play_002", "155 squat"), ("play_003", "155 lunge"), ("play_005", "155 kick (side unstated)"),
+    ("amb_009", "155 ambiguous"), ("play_infeas_001", "155 unknown motion"),
 ]  # fmt: skip
 
 
 def decision(out) -> str:
     f = out.first
     if f.plan is not None and f.status.value in ("PLAN", "ERROR"):
-        return " -> ".join(f"{s.skill_id}({s.object_id})" for s in f.plan.steps)
+        return " -> ".join(f"{s.skill_id}({s.object_id or s.motion})" for s in f.plan.steps)
     if f.clarification is not None:
         return f"ask_clarification{f.clarification.candidate_object_ids}"
     if f.infeasible is not None:

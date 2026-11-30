@@ -716,6 +716,87 @@ add("fault_029", "fault", "table_mugs", "Pick up the mug", EP(("pick_side_table"
 pos("policy_003", "policy", "btn_lr", "Press the left button", ("press_button", "button_1"), **PN, desc="spatial word separates: no assumption needed under either policy")  # fmt: skip
 
 
+# --- play_motion (ticket 155): object-less steps, the clip is named in `motion` ----------------------------------------
+# Clip choice rules (also in the tool schema): unmirrored clip unless the user names the other side; the only shipped
+# lunges are mirrored (`_M`), so "lunge" maps to forward_lunge_R_001__A359_M; "tired" selects the tired variants.
+DANCE, MAC, SQUAT = "dance_in_da_party_001__A464", "macarena_001__A545", "squat_001__A359"
+LUNGE, KICK, KICK_M = (
+    "forward_lunge_R_001__A359_M",
+    "neutral_kick_R_001__A543",
+    "neutral_kick_R_001__A543_M",
+)
+JUMP, WALK360 = "tired_one_leg_jumping_R_001__A359", "walking_quip_360_R_002__A428"
+
+
+def PM(*clips, assumptions=(), rationale=""):
+    steps = [{"step_id": f"s{i + 1}", "skill_id": "play_motion", "object_id": None, "motion": c, "slow_down_factor": 1.0,
+              "depends_on": [f"s{i}"] if i else [], "rationale": ""} for i, c in enumerate(clips)]  # fmt: skip
+    return {
+        "tool_name": "plan_sequence",
+        "steps": steps,
+        "assumptions": list(assumptions),
+        "rationale": rationale,
+    }
+
+
+def EPM(*clips):
+    return {
+        "tool": "plan_sequence",
+        "steps": [{"skill_id": "play_motion", "object_id": None, "motion": c} for c in clips],
+    }
+
+
+def play(cid, cat, scene, instr, *clips, assumptions=(), desc=""):
+    pe = {"validate": "ok", "agent_status": "PLAN", "task_status": "SUCCEEDED", "error_code": None,
+          "execute_calls": ["play_motion"] * len(clips), "grounded_targets": {},
+          "grounded_motions": {f"s{i + 1}": c for i, c in enumerate(clips)}}  # fmt: skip
+    if assumptions:
+        pe["assumptions_min"] = len(assumptions)
+    add(cid, cat, scene, instr, EPM(*clips), PM(*clips, assumptions=assumptions), pe=pe, desc=desc)
+
+
+play("play_001", "direct", "btn_far", "Dance", DANCE, desc="155: generic dance -> the party dance")
+play("play_002", "direct", "empty", "Do a squat", SQUAT, desc="155: no scene object needed")
+play("play_003", "direct", "btn_far", "Do a lunge", LUNGE, assumptions=["Only the mirrored forward lunge clip ships; used it"],
+     desc="155: the only plain forward lunge clip is the _M one (no unmirrored forward_lunge_R ships)")  # fmt: skip
+play("play_004", "paraphrase", "btn_far", "Show me the macarena", MAC)
+play("play_005", "direct", "btn_far", "Do a kick", KICK, assumptions=["Side not given; used the unmirrored (right-leg) clip"],
+     desc="155: both the clip and its mirror exist; no side named -> unmirrored default, recorded as an assumption")  # fmt: skip
+play(
+    "play_006",
+    "direct",
+    "btn_far",
+    "Kick with your left leg",
+    KICK_M,
+    desc="155: the user names the other side -> mirrored clip",
+)
+play("play_007", "direct", "btn_far", "Do a jump", JUMP)
+play("play_008", "direct", "btn_far", "Walk in a circle", WALK360)
+play(
+    "play_009",
+    "multi_step",
+    "btn_far",
+    "Dance and then do a squat",
+    DANCE,
+    SQUAT,
+    desc="155: two object-less steps in sequence",
+)
+ask("amb_009", "btn_far", "Do some exercise", [], reason="underspecified_skill",
+    desc="155: several motions fit (squat, lunge, jump, kick) and nothing separates them: ask, never guess")  # fmt: skip
+inf("play_infeas_001", "infeasible", "btn_far", "Do the moonwalk", "no_matching_skill", nearest="play_motion",
+    desc="155: no such clip")  # fmt: skip
+fault("fault_030", "btn_far", "Do the moonwalk", EINF("no_matching_skill"), PM("moonwalk"), "AGENT_INVALID_OUTPUT",
+      desc="155: play_motion with a clip that is not in the catalogue")  # fmt: skip
+fault("fault_031", "btn_far", "Press the button", E1,
+      {"tool_name": "plan_sequence", "steps": [{"step_id": "s1", "skill_id": "press_button", "object_id": "button_1", "motion": SQUAT}]},
+      "AGENT_INVALID_OUTPUT", desc="155: motion on a skill that does not take one is rejected, not ignored")  # fmt: skip
+fault("fault_032", "btn_far", "Dance", EPM(DANCE),
+      {"tool_name": "plan_sequence", "steps": [{"step_id": "s1", "skill_id": "play_motion", "object_id": "button_1", "motion": DANCE}]},
+      "AGENT_INVALID_OUTPUT", desc="155: play_motion takes no object_id")  # fmt: skip
+fault("fault_033", "btn_far", "Dance", EPM(DANCE), P(("play_motion", None)), "AGENT_INVALID_OUTPUT",
+      desc="155: play_motion without a clip name")  # fmt: skip
+
+
 # --- write ----------------------------------------------------------------------------------------------------
 def main() -> None:
     for sub in ("scenes", "cases"):

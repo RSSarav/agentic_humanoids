@@ -73,14 +73,20 @@ INFEASIBLE_TO_ERROR = {
 class Subgoal(AHModel):
     """One ordered step of a plan: a registry skill on a scene object (never coordinates).
 
+    ``motion`` names a shipped clip and is used only by ``named_clip`` skills (``play_motion``, which takes no object);
+    the validator rejects it on every other skill and rejects a missing/unknown clip on ``play_motion``.
+
     Example:
         >>> Subgoal(step_id="s2", skill_id="place", object_id="basket_1", depends_on=["s1"]).slow_down_factor
         1.0
+        >>> Subgoal(step_id="s1", skill_id="play_motion", motion="squat_001__A359").object_id is None
+        True
     """
 
     step_id: str = Field(pattern=r"^s[1-9][0-9]?$")
     skill_id: str = Field(min_length=1)
     object_id: str | None = None
+    motion: str | None = None
     slow_down_factor: Finite = Field(default=1.0, ge=1.0, le=3.0)
     depends_on: list[str] = Field(default_factory=list)
     rationale: str = Field(default="", max_length=200)
