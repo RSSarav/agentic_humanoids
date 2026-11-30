@@ -7,6 +7,8 @@ are all placeholders that point into these files.
 - `<experiment>/`: `verdict.json`, `analysis.json`, `success_definitions.csv`, `failure_modes.csv` and per DR condition
   `dr_<on|off>/summary.csv` and `paired.csv` (E2 adds `selection_summary.csv`, E4 `monotonicity.csv`).
 - `failures/`, `failures_E1W/`: pooled failure-mode report; `timing/`, `timing_E1W/`: execution-time report.
+- `155/`: `play_motion` over the 13 SONIC example clips (`scripts/orchestrator/run_play_motion.py`): per DR condition
+  `dr_<on|off>/rows.jsonl`, `summary.json`, `summary.md`, and the clip `phase2_M155_completed.mp4`. Not in the manifest.
 - `MANIFEST.json`: sha16, size and source path of every file.
 
 ```bash

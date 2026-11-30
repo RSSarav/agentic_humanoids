@@ -1,0 +1,114 @@
+{
+ "skill": "play_motion",
+ "dr": "off",
+ "seeds": [
+  0,
+  1,
+  2
+ ],
+ "clips": [
+  "dance_in_da_party_001__A464",
+  "dance_in_da_party_001__A464_M",
+  "forward_lunge_R_001__A359_M",
+  "macarena_001__A545",
+  "macarena_001__A545_M",
+  "neutral_kick_R_001__A543",
+  "neutral_kick_R_001__A543_M",
+  "squat_001__A359",
+  "tired_forward_lunge_R_001__A359_M",
+  "tired_one_leg_jumping_R_001__A359",
+  "tired_one_leg_jumping_R_001__A359_M",
+  "walking_quip_360_R_002__A428",
+  "walking_quip_360_R_002__A428_M"
+ ],
+ "fake": false,
+ "summary": {
+  "clips": {
+   "dance_in_da_party_001__A464": {
+    "runs": 3,
+    "successes": 3,
+    "falls": 0,
+    "other_failures": 0
+   },
+   "dance_in_da_party_001__A464_M": {
+    "runs": 3,
+    "successes": 3,
+    "falls": 0,
+    "other_failures": 0
+   },
+   "forward_lunge_R_001__A359_M": {
+    "runs": 3,
+    "successes": 3,
+    "falls": 0,
+    "other_failures": 0
+   },
+   "macarena_001__A545": {
+    "runs": 3,
+    "successes": 3,
+    "falls": 0,
+    "other_failures": 0
+   },
+   "macarena_001__A545_M": {
+    "runs": 3,
+    "successes": 3,
+    "falls": 0,
+    "other_failures": 0
+   },
+   "neutral_kick_R_001__A543": {
+    "runs": 3,
+    "successes": 3,
+    "falls": 0,
+    "other_failures": 0
+   },
+   "neutral_kick_R_001__A543_M": {
+    "runs": 3,
+    "successes": 3,
+    "falls": 0,
+    "other_failures": 0
+   },
+   "squat_001__A359": {
+    "runs": 3,
+    "successes": 3,
+    "falls": 0,
+    "other_failures": 0
+   },
+   "tired_forward_lunge_R_001__A359_M": {
+    "runs": 3,
+    "successes": 3,
+    "falls": 0,
+    "other_failures": 0
+   },
+   "tired_one_leg_jumping_R_001__A359": {
+    "runs": 3,
+    "successes": 3,
+    "falls": 0,
+    "other_failures": 0
+   },
+   "tired_one_leg_jumping_R_001__A359_M": {
+    "runs": 3,
+    "successes": 3,
+    "falls": 0,
+    "other_failures": 0
+   },
+   "walking_quip_360_R_002__A428": {
+    "runs": 3,
+    "successes": 3,
+    "falls": 0,
+    "other_failures": 0
+   },
+   "walking_quip_360_R_002__A428_M": {
+    "runs": 3,
+    "successes": 3,
+    "falls": 0,
+    "other_failures": 0
+   }
+  },
+  "overall": {
+   "runs": 39,
+   "successes": 39,
+   "falls": 0,
+   "other_failures": 0
+  }
+ },
+ "wall_s": 2746.5
+}
