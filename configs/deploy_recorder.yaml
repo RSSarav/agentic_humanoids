@@ -1,0 +1,10 @@
+# State recorder for SONIC's deployment binary (src/agentic_humanoids/deploy). Loaded by deploy.config.load_recorder_config().
+config_version: 1
+
+host: 127.0.0.1               # machine that runs the binary
+port: 5557                    # the binary's --zmq-out-port default
+topic: g1_debug               # the binary's --zmq-out-topic default: one state message per 50 Hz control tick
+config_topic: robot_config    # fixed in the binary: its configuration, every 2 s
+out_dir: runs/deploy_logs     # one directory per recording; relative paths are under the repository root
+receive_queue_messages: 1000  # ZMQ receive high-water mark: 20 s of state if this process stalls
+status_every_s: 5.0           # interval of the status line printed while recording

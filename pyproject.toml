@@ -11,6 +11,7 @@ dependencies = ["pydantic>=2", "numpy", "pyyaml"]
 
 [project.optional-dependencies]
 dev = ["pytest", "ruff"]
+deploy = ["pyzmq", "scipy"]
 
 [tool.setuptools.packages.find]
 where = ["src"]
