@@ -110,6 +110,7 @@
 {"case_id": "play_007", "category": "direct", "scene_id": "btn_far", "registry_profile": "p0", "instruction": "Do a jump"}
 {"case_id": "play_008", "category": "direct", "scene_id": "btn_far", "registry_profile": "p0", "instruction": "Walk in a circle"}
 {"case_id": "play_009", "category": "multi_step", "scene_id": "btn_far", "registry_profile": "p0", "instruction": "Dance and then do a squat"}
+{"case_id": "play_010", "category": "multi_step", "scene_id": "btn_far", "registry_profile": "p0", "instruction": "Press the button and then dance"}
 {"case_id": "amb_009", "category": "ambiguous", "scene_id": "btn_far", "registry_profile": "p0", "instruction": "Do some exercise"}
 {"case_id": "play_infeas_001", "category": "infeasible", "scene_id": "btn_far", "registry_profile": "p0", "instruction": "Do the moonwalk"}
 {"case_id": "fault_030", "category": "fault", "scene_id": "btn_far", "registry_profile": "p0", "instruction": "Do the moonwalk"}

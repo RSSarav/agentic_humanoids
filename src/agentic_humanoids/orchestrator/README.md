@@ -300,9 +300,11 @@ never a traceback on stdout), 4 ABORTED, 5 NEEDS_CLARIFICATION, 6 unavailable. O
 runtime, plays one SONIC example clip (`tracking.example_clips`, 13 clips) open loop with a 1 s lead-in and 1 s final
 hold, and reports `success` = clip finished and SONIC never terminated, `fell`, `duration_s`, `steps`
 (`SUCCEEDED` / `TASK_FAILED` / `ABORTED` + `ROBOT_FELL`; a missing or unknown clip is `INVALID_REQUEST` with
-`detail.reason` `missing_clip` / `unknown_clip`). No target and no re-grounding. Measured so far only on the kinematic
-fake (all 13 clips play to the end); not yet run in Isaac, and `play_motion` is not yet in `configs/skills.yaml` or
-the agent's skill list.
+`detail.reason` `missing_clip` / `unknown_clip`). No target and no re-grounding. In Isaac: 78/78 runs completed, 0 falls
+(13 clips x 3 seeds, DR on and off; `docs/results.md`). Registered in `configs/skills.yaml` and selectable by the agent;
+through API-3 a `play_motion` step has no `GroundedTarget` and its `AgentDecision.motion` names the clip. Because each
+`play_motion` step resets the runtime, a plan such as "press the button and then dance" restarts from a standing pose
+before the clip.
 
 ## Run directory (080)
 `result.json` (ExecutionResult/TaskResult), `plan.json`, `approach.json`, `motion_reach.npz` / `motion_approach<k>.npz`
@@ -353,7 +355,8 @@ and every retry is a `{"event": "retry", "attempt": k}` row in the state log. Pe
 | `execute_skill.py` | API-2 |
 | `state_machine.py`, `retry.py`, `reporting.py`, `execute_instruction.py`, `cli.py` | 078 / 079 / 080 / 081 / 077 |
 
-Scripts: `scripts/orchestrator/{build_press_bank.py (trajgen), run_button_experiment.py, run_nl_button.py, run_m2e_m3d.sh,
+Scripts: `scripts/orchestrator/{build_press_bank.py (trajgen), run_button_experiment.py, run_nl_button.py, run_nl_demo.py + render_nl_demo.py
+(end-to-end skills demo through API-3, `configs/demo_nl_skills.yaml`), run_m2e_m3d.sh,
 run_checks_gpu.sh, render_press_clip.py, summarize_runs.py, smoke_execute_skill.py, smoke_stream1.py, ah.sh, probe_runtime.py,
 analyze_approach_arm.py (walk-up press diagnostics: press events by phase, pre-stroke pushes, lead-in pelvis displacement,
 stance at the hand-over, pressing hand + contacting link, press depth in the stroke window (hand front, commanded on the

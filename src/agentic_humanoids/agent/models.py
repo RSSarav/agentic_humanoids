@@ -223,6 +223,7 @@ class Plan(AHModel):
             AgentDecision(
                 skill_id=s.skill_id,
                 object_id=s.object_id,
+                motion=s.motion,
                 slow_down_factor=s.slow_down_factor,
                 rationale=s.rationale,
                 raw_response_id=self.raw_response_id,

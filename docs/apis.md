@@ -143,7 +143,8 @@ poses), and a live Isaac RTX camera perceiver is available (`orchestrator.live_p
 the pre-built agent output from the golden set in `tests/data/agent_golden/`.
 
 `TaskResult` fields: `instruction`, `status` (`SUCCEEDED | TASK_FAILED | NEEDS_CLARIFICATION | ABORTED |
-ERROR`), `decisions[AgentDecision(skill_id, object_id, slow_down_factor, rationale)]`,
+ERROR`), `decisions[AgentDecision(skill_id, object_id, motion, slow_down_factor, rationale)]` (`motion`: the clip of a
+`play_motion` step, else null),
 `grounded_targets[GroundedTarget(object_id, target)]`, `step_results[ExecutionResult]`, `clarification`,
 `timings` (`perception_s, llm_s, generation_s, execution_s, total_s`), `errors` (every retried error, with
 `detail.attempt`), `provenance.extra` (`agent_source: "replay (pre-built outputs)"`, assumptions).

@@ -4,6 +4,18 @@
       "additionalProperties": false,
       "description": "Validated single-step decision (``SelectSkillCall`` + provenance of the raw response).\n\nExample:\n    >>> AgentDecision(skill_id=\"press_button\", object_id=\"button_1\").raw_response_id is None\n    True",
       "properties": {
+        "motion": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Motion"
+        },
         "object_id": {
           "anyOf": [
             {

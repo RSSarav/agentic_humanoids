@@ -23,7 +23,9 @@ This README is drafted from each file's own docstring or header comment (`script
 | `run_button_experiment.py` | Closed- vs open-loop button presses through API-2 (``execute_skill``) on SONIC + Isaac Lab (sonic env, one GPU). |
 | `run_checks_gpu.sh` | GPU checks of the orchestrator on ONE GPU (launch via scripts/remote/clifford/run_job.sh): |
 | `run_m2e_m3d.sh` | Orchestrator GPU experiments, sequential on ONE GPU (launch via scripts/remote/clifford/run_job.sh): |
+| `render_nl_demo.py` | Render a ``run_nl_demo.py`` output directory as one demo mp4 (sonic env, MuJoCo EGL, headless). |
 | `run_nl_button.py` | API-3 natural-language button press (issue 081) over seeded button positions (sonic env, one GPU). |
+| `run_nl_demo.py` | End-to-end skills demo through API-3 (sonic env, one GPU): typed instruction -> replayed agent -> SONIC in Isaac Lab. |
 | `run_play_motion.py` | ``play_motion`` (issue 155) over SONIC example clips x seeds through API-2 ``execute_skill`` (sonic env, one GPU). |
 | `smoke_api1_live.sh` | Live API-1 check of the reach escalation path: start the API-1 service (trajgen env, live diffusion) and run the |
 | `smoke_execute_skill.py` | Script-only API-2 smoke test (060.2 acceptance call; no CLI, no agent): runs ``execute_skill`` and checks the result schema. |

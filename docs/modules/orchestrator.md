@@ -138,7 +138,8 @@ OMP_NUM_THREADS=4 services/motiongen_server/run_gpu.sh <gpu> logs/orch_test_sim.
 ```
 
 Experiment scripts: `scripts/orchestrator/run_m2e_m3d.sh` (re-grounding grids, hold check, drift warp),
-`run_nl_button.py` (API-3 benchmark), `summarize_runs.py`, `render_press_clip.py`. Always cap BLAS threads
+`run_nl_button.py` (API-3 benchmark), `run_nl_demo.py` + `render_nl_demo.py` (end-to-end skills demo through API-3,
+`configs/demo_nl_skills.yaml`), `summarize_runs.py`, `render_press_clip.py`. Always cap BLAS threads
 (`OMP_NUM_THREADS`).
 
 ## Limitations
