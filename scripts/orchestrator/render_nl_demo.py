@@ -1,0 +1,129 @@
+#!/usr/bin/env python3
+"""Render a ``run_nl_demo.py`` output directory as one demo mp4 (sonic env, MuJoCo EGL, headless).
+
+Per case (in ``rows.jsonl`` order, one seed): a title card with the typed instruction, the replayed agent's plan and the
+task status, then each executed step as a kinematic replay of the *recorded* SONIC/Isaac robot state (not a new
+simulation) with the button wall and cap when the telemetry has them. Cases that execute nothing (clarification,
+refusal) are a title card only.
+
+Run:
+    MUJOCO_GL=egl CUDA_VISIBLE_DEVICES=<gpu> .envs/sonic/bin/python scripts/orchestrator/render_nl_demo.py \
+        --run-dir runs/orchestrator/nl_demo --out runs/orchestrator/nl_demo/e2e_skills_demo.mp4
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+from pathlib import Path
+
+import numpy as np
+
+REPO = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO / "src"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+
+def card_lines(row: dict) -> list[str]:
+    """Title-card text for one ``rows.jsonl`` row.
+
+    Example:
+        >>> card_lines({"instruction": "Dance", "plan": ["play_motion(dance_in_da_party_001__A464)"], "status": "SUCCEEDED",
+        ...             "steps": [{"skill_id": "play_motion", "clip": "dance_in_da_party_001__A464"}],
+        ...             "clarification": None, "errors": [], "assumptions": []})
+        ['"Dance"', 'agent (replayed): play_motion(dance_in_da_party_001__A464)', 'result: SUCCEEDED']
+        >>> card_lines({"instruction": "Do some exercise", "plan": [], "status": "NEEDS_CLARIFICATION", "steps": [],
+        ...             "clarification": "Which one do you mean?", "errors": ["AMBIGUOUS_INSTRUCTION"], "assumptions": []})[1:]
+        ['agent (replayed): asks "Which one do you mean?"', 'result: NEEDS_CLARIFICATION']
+    """
+    plan = row["plan"]
+    if plan:
+        agent = "agent (replayed): " + " -> ".join(plan)
+    elif row.get("clarification"):
+        agent = f'agent (replayed): asks "{row["clarification"]}"'
+    else:
+        agent = "agent (replayed): refuses (" + ", ".join(row["errors"]) + ")"
+    out = [f'"{row["instruction"]}"', agent]
+    out += [f"assumption: {a}" for a in row.get("assumptions") or []]
+    return out + [f"result: {row['status']}" + (f" ({', '.join(row['errors'])})" if row["status"] != "SUCCEEDED"
+                                                  and row["errors"] and row["plan"] else "")]  # fmt: skip
+
+
+def card(lines: list[str], size: tuple[int, int], n: int, font_size: int = 14) -> np.ndarray:
+    """``n`` identical frames of white text on black.
+
+    Example:
+        >>> card(["hello"], (64, 48), 3).shape
+        (3, 48, 64, 3)
+    """
+    from agentic_humanoids.render.overlay import draw_overlay
+
+    f = draw_overlay(np.zeros((size[1], size[0], 3), np.uint8), [""] + lines, font_size=font_size)
+    return np.repeat(f[None], n, axis=0)
+
+
+def step_frames(step_dir: Path, size: tuple[int, int], fps: float) -> np.ndarray:
+    """Frames of one executed step (``sim_telemetry.npz`` + ``step_result.json``).
+
+    Example (sonic env, EGL)::
+
+        step_frames(Path("runs/orchestrator/nl_demo/play_001_s0/step0_play_motion"), (640, 360), 20.0).shape
+    """
+    from agentic_humanoids.render.core import MotionArrays, render_frames
+
+    z = np.load(step_dir / "sim_telemetry.npz", allow_pickle=False)
+    res = json.loads((step_dir / "step_result.json").read_text())
+    t = np.asarray(z["time_s"], dtype=float)
+    t = t - t[0]
+    ex = MotionArrays(z["q"], z["root_pos"], z["root_quat"], fps=0.0, t=t)
+    clip = (res.get("provenance", {}).get("extra") or {}).get("clip")
+    label = f"{res['skill_id']}{'(' + clip + ')' if clip else ''}: {res['status']}"
+    kw: dict = {}
+    if "button_pos" in z.files and np.all(np.isfinite(z["button_pos"])) and res["skill_id"] != "play_motion":
+        from render_press_clip import button_objects
+
+        travel = np.asarray(z["button_travel"], dtype=float)
+        kw = {"scene_objects": button_objects(np.asarray(z["button_pos"], dtype=float), float(z["button_yaw"])),
+              "object_travel": {"button": travel}, "bar": (np.clip(travel / 0.01, 0, 1), "button travel (10 mm = full)")}  # fmt: skip
+        label += f" (max travel {1000 * travel.max():.1f} mm)"
+    cam = {"track": True, "distance": 3.0, "azimuth": 300.0, "elevation": -15.0, "lookat_z": 0.9, "smooth_s": 0.5}
+    fr, _ = render_frames(ex, None, label=label, size=size, fps_out=fps, camera=cam, **kw)
+    return fr
+
+
+def main(argv: list[str] | None = None) -> int:
+    """CLI (see module docstring). Returns 0.
+
+    Example (sonic env, EGL)::
+
+        main(["--run-dir", "runs/orchestrator/nl_demo", "--out", "runs/orchestrator/nl_demo/e2e_skills_demo.mp4"])
+    """
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--run-dir", required=True)
+    ap.add_argument("--out", required=True)
+    ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--size", nargs=2, type=int, default=[640, 360])
+    ap.add_argument("--fps", type=float, default=20.0)
+    ap.add_argument("--card-s", type=float, default=2.5)
+    a = ap.parse_args(argv)
+    os.environ.setdefault("MUJOCO_GL", "egl")
+    from agentic_humanoids.render.video import write_video
+
+    run = Path(a.run_dir)
+    size = (a.size[0], a.size[1])
+    rows = [json.loads(x) for x in (run / "rows.jsonl").read_text().splitlines() if x.strip()]
+    segs = []
+    for r in (r for r in rows if r["seed"] == a.seed):
+        segs.append(card(card_lines(r), size, int(a.card_s * a.fps)))
+        for d in sorted((run / f"{r['case_id']}_s{r['seed']}").glob("step*_*/"), key=lambda p: int(p.name[4:].split("_")[0])):
+            if (d / "sim_telemetry.npz").exists() and (d / "step_result.json").exists():
+                segs.append(step_frames(d, size, a.fps))
+    out = write_video(np.concatenate(segs, axis=0), a.out, a.fps)
+    print(json.dumps({"out": out, "frames": int(sum(len(s) for s in segs)), "bytes": Path(out).stat().st_size}))
+    return 0
+
+
+if __name__ == "__main__":  # pragma: no cover
+    sys.exit(main())

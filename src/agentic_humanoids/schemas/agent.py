@@ -98,6 +98,7 @@ class AgentDecision(AHModel):
 
     skill_id: str
     object_id: str | None = None
+    motion: str | None = None  # named clip for target-less skills (play_motion), else None
     slow_down_factor: Finite = Field(default=1.0, ge=1.0, le=3.0)
     rationale: str = ""
     raw_response_id: str | None = None

@@ -1,0 +1,68 @@
+{
+ "case_id": "play_010",
+ "category": "multi_step",
+ "description": "e2e demo: an object skill then a named clip in one plan",
+ "registry_profile": "p0",
+ "scene_id": "btn_far",
+ "instruction": "Press the button and then dance",
+ "expected": {
+  "tool": "plan_sequence",
+  "steps": [
+   {
+    "skill_id": "press_button",
+    "object_id": "button_1"
+   },
+   {
+    "skill_id": "play_motion",
+    "object_id": null,
+    "motion": "dance_in_da_party_001__A464"
+   }
+  ]
+ },
+ "replay_response": {
+  "tool_name": "plan_sequence",
+  "assumptions": [],
+  "rationale": "",
+  "steps": [
+   {
+    "step_id": "s1",
+    "skill_id": "press_button",
+    "object_id": "button_1",
+    "slow_down_factor": 1.0,
+    "depends_on": [],
+    "rationale": ""
+   },
+   {
+    "step_id": "s2",
+    "skill_id": "play_motion",
+    "object_id": null,
+    "motion": "dance_in_da_party_001__A464",
+    "slow_down_factor": 1.0,
+    "depends_on": [
+     "s1"
+    ],
+    "rationale": ""
+   }
+  ]
+ },
+ "pipeline_expect": {
+  "validate": "ok",
+  "agent_status": "PLAN",
+  "task_status": "SUCCEEDED",
+  "error_code": null,
+  "execute_calls": [
+   "press_button",
+   "play_motion"
+  ],
+  "grounded_targets": {
+   "button_1": [
+    1.6,
+    0.1,
+    1.2
+   ]
+  },
+  "grounded_motions": {
+   "s2": "dance_in_da_party_001__A464"
+  }
+ }
+}

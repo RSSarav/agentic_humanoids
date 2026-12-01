@@ -1,0 +1,15 @@
+# End-to-end skills demo (scripts/orchestrator/run_nl_demo.py): typed instruction -> replayed agent (golden case,
+# no live LLM) -> grounding -> API-2 per step -> SONIC in Isaac Lab. Instructions are read from the golden cases.
+button_world: [1.6, 0.1, 1.2]   # golden scene btn_far; the gt perceiver needs at least one object in every scene
+button_yaw: 0.0
+seeds: [0]
+cases:
+  - direct_001        # "Press the elevator button"  -> press_button (walk-up, closed loop)
+  - play_001          # "Dance"                      -> play_motion(dance_in_da_party_001__A464)
+  - play_002          # "Do a squat"
+  - play_003          # "Do a lunge"                 (assumption recorded: only the mirrored clip ships)
+  - play_005          # "Do a kick"                  (assumption recorded: right leg by default)
+  - play_009          # "Dance and then do a squat"  -> two play_motion steps
+  - play_010          # "Press the button and then dance" -> press_button then play_motion
+  - amb_009           # "Do some exercise"           -> asks for clarification, executes nothing
+  - play_infeas_001   # "Do the moonwalk"            -> refused (no such skill or clip)

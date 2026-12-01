@@ -345,7 +345,8 @@ def execute_instruction(instruction: str, observation: SceneGraph | None, runtim
             if not g.ok:
                 status = fail(g.error)
                 raise _Stop()
-            grounded.append(GroundedTarget(object_id=step.object_id, target=g.request.target))
+            if g.request.target is not None:  # named-clip skills (play_motion) carry a clip, not a target
+                grounded.append(GroundedTarget(object_id=step.object_id, target=g.request.target))
             sm.go("VALIDATE")
             _, verr = validate_request(g.request)
             if verr is not None:
