@@ -1,17 +1,19 @@
-# deploy: reference stream to SONIC's deployment binary
+# deploy: reference stream to SONIC's deployment binary, and a recorder of its state
 
 `src/agentic_humanoids/deploy/`. **Env:** any, CPU. `pip install -e '.[deploy]'` adds `pyzmq` for the socket and
 `scipy`, which the entry script needs to resample a motion to 50 Hz; the module itself is numpy.
 
-**Status:** tested against upstream's Python packer and a port of the binary's merge logic. It has not been run
-against the deployment binary itself, in MuJoCo or on a robot.
+**Status:** the stream is tested against upstream's Python packer and a port of the binary's merge logic, the
+recorder against a stand-in for the binary's state socket. Neither has been run against the deployment binary
+itself, in MuJoCo or on a robot.
 
 ## Purpose
 
 SONIC ships a C++ deployment binary (`g1_deploy_onnx_ref`) that runs the policy outside Isaac Lab, against
 MuJoCo or a real G1. With `--input-type zmq` it tracks joint references streamed to it over ZMQ. This module is
 the sending side: it turns 50 Hz joint references into that stream. It is the first piece of a runtime that
-does not depend on Isaac Sim; it does not read state back and does not implement `SimRuntime`.
+does not depend on Isaac Sim; it does not implement `SimRuntime`. Separately, the module records the state the
+binary publishes ([Recording a run](#recording-a-run)); the publisher does not use it.
 
 ## How the binary uses the stream
 
@@ -49,6 +51,11 @@ Read from GR00T-WholeBodyControl at the pinned commit (`zmq_endpoint_interface.h
 | `ReferencePublisher(timeline, cfg=None, *, send=None, clock=time.monotonic)` | `start()`, `stop()` (also a context manager), `play(q, root_quat) -> (first, last)`, `now()`, `tick()`, counters `sent`, `skipped` |
 | `pack(fields, *, topic="pose", version=1) -> bytes`, `unpack(message, *, topic="pose") -> (version, fields)` | the wire format |
 | `load_stream_config(overrides=None) -> StreamConfig` | `configs/deploy.yaml` |
+| `StateRecorder(path, cfg=None, *, recv=None, clock=time.monotonic, wall_ns=time.time_ns)` | `start()`, `stop()` (also a context manager), `poll(timeout_s) -> bool`, counters `state_messages`, `config_messages` |
+| `RawLog(path)`, `read_raw(path) -> [(t_mono, t_wall_ns, message)]` | the raw log of received messages |
+| `decode_state(records, *, topic="g1_debug") -> {key: array}`, `decode_config(records) -> dict \| None`, `summarize(state) -> dict` | arrays, the binary's configuration, counts and timing |
+| `session_name(started_utc, unit, routine, condition, repeat) -> str` | directory name of one recording |
+| `load_recorder_config(overrides=None) -> RecorderConfig` | `configs/deploy_recorder.yaml` |
 | `STREAM_FPS`, `HEADER_SIZE`, `MIN_LOOKAHEAD_FRAMES` | 50.0, 1280, 45 |
 
 Inputs are in this project's conventions: `q` is `(N, 29)` in MuJoCo/SDK order at 50 Hz, `root_quat` is wxyz.
@@ -114,6 +121,51 @@ for the word `hoist` before it starts, because of the first point below.
 * Publisher and binary on different machines: `bind_host=<publisher address>` for the publisher,
   `run_sonic.sh real --stream --zmq-host <publisher address>` for the binary.
 
+## Recording a run
+
+The binary publishes its view of the robot on a second socket, a ZMQ PUB on port 5557, whatever its input type
+(`zmq_output_handler.hpp`; `deploy.sh` starts it with `--output-type all`). `scripts/deploy/record_state.py`
+subscribes to it and stores what arrives. It is a separate process and changes nothing in how the binary is
+started: its socket is a SUB socket, which cannot send, and the binary sends without blocking from a queue of
+10 messages, so a recorder that is slow, stopped or never started costs the control loop nothing.
+
+```bash
+# in its own terminal, before or after run_sonic.sh; Ctrl-C stops it
+.envs/deploy/bin/python scripts/deploy/record_state.py --robot real --unit <robot> --routine <what is run> \
+    --condition cold --repeat 1
+```
+
+`--unit`, `--routine` and `--condition` are free labels (letters, digits, `.`, `-`); use the same words for the
+same thing so recordings can be grouped by unit, by routine, and cold against warm. `host=<address>` records a
+binary on another machine. One recording is one directory, `runs/deploy_logs/<UTC start>_<unit>_<routine>_<condition>_r<repeat>/`:
+
+| File | Contents |
+|---|---|
+| `session.json` | the labels, `--notes`, this repository's commit, the SONIC commit, the binary's configuration (model, encoder and planner paths, rates, precision), SHA-256 of those model files when the SONIC checkout is on this machine, and the summary below |
+| `state.raw` | every message as received, with its arrival time (monotonic s and wall-clock ns); written as it arrives, about 10 MB per minute |
+| `state.npz` | the same decoded, one array per key of the binary's message, written on stop. `--decode <directory>` rebuilds it from `state.raw`, on any machine with numpy |
+
+In `state.npz`, per 50 Hz control tick: `body_q` and `body_dq` (measured joint positions and velocities),
+`last_action` (the joint position targets the policy output) and `body_q_target` (the reference frame being
+tracked), all `(N, 29)` in MuJoCo order, rad and rad/s; `motor_temperature` `(N, 58)`, two values per motor in
+motor order; `base_quat`, `base_ang_vel`, `body_torso_quat`, `body_torso_ang_vel` from the two IMUs (wxyz);
+the hands; `index`, the binary's tick counter; `t_mono` and `t_wall_ns`, the arrival times. The summary gives
+the message count, duration, rate, the spacing of arrivals (median, 99th percentile, max), ticks missing from
+`index`, restarts of the binary, and the highest motor temperature.
+
+What it does not record:
+
+* Nothing before the policy runs: the binary publishes state only in its control state, after `]`. Until then
+  the recorder prints that the binary is up but silent.
+* No joint torque, motor error code or accelerometer. The binary reads them but puts them only in its own CSV
+  logs (`--enable-csv-logs`), a flag `deploy.sh` does not forward.
+* Nothing at the motor rate. This is one sample per control tick; the 500 Hz `rt/lowstate` and `rt/lowcmd` are
+  not captured, and neither are the gains sent with each command.
+* No clock of the binary's: `ros_timestamp` is 0 without ROS 2. Timing is arrival time on the recording
+  machine, which adds that machine's and the socket's jitter.
+* Only a robot driven by this binary. A G1 running anything else publishes nothing on this socket.
+* The unit is what was typed in `--unit`; the stream carries no serial number.
+
 ## Limits
 
 * No safety checks. Whatever is spliced in is streamed, and the binary moves straight to it: the caller must
@@ -125,11 +177,14 @@ for the word `hoist` before it starts, because of the first point below.
 ## Configs read
 
 `configs/deploy.yaml`: `bind_host`, `port`, `topic`, `lookahead_frames` (at least 45), `send_queue_messages`.
+`configs/deploy_recorder.yaml`: `host`, `port`, `topic`, `config_topic`, `out_dir`, `receive_queue_messages`,
+`status_every_s`.
 
 ## Tests
 
 ```bash
-.envs/sonic/bin/python -m pytest -q tests/unit/test_deploy_stream.py --doctest-modules src/agentic_humanoids/deploy
+.envs/sonic/bin/python -m pytest -q tests/unit/test_deploy_stream.py tests/unit/test_deploy_recorder.py \
+    --doctest-modules src/agentic_humanoids/deploy
 ```
 
 `test_pack_is_byte_identical_to_upstream_packer` compares against `pack_pose_message` from the SONIC submodule
@@ -137,3 +192,10 @@ and is skipped when the submodule is not cloned. The `BinaryPlayback` class in t
 binary's merge and playback rules; the tests drive the publisher against it and check that playback never
 resets after the first window, stays on the publisher's frame, and always has 45 frames ahead of it, with
 messages lost, ticks late, and a re-plan mid-motion. `test_stream_over_a_real_socket` needs `pyzmq`.
+
+`test_deploy_recorder.py` runs the recorder against `StandInBinary`, a PUB socket with the binary's socket
+options that sends maps with the keys, order and sizes of `ZMQOutputHandler::pack_combined_state` (written from
+the source, not captured from the binary), and checks a whole recording: no tick missing, 50 Hz, the arrays,
+the session file, the message printed when the policy is not running, and that a recorder which never reads
+does not slow the sender. The msgpack reader is compared with the `msgpack` package when that is installed.
+The socket tests need `pyzmq`.

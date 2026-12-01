@@ -1,4 +1,4 @@
-"""Config of the reference stream (``configs/deploy.yaml``).
+"""Configs of the reference stream (``configs/deploy.yaml``) and the state recorder (``configs/deploy_recorder.yaml``).
 
 Example:
     >>> cfg = load_stream_config()
@@ -18,7 +18,13 @@ from pydantic import Field
 
 from agentic_humanoids.common.config import ConfigModel, load_config
 
-__all__ = ["MIN_LOOKAHEAD_FRAMES", "StreamConfig", "load_stream_config"]
+__all__ = [
+    "MIN_LOOKAHEAD_FRAMES",
+    "RecorderConfig",
+    "StreamConfig",
+    "load_recorder_config",
+    "load_stream_config",
+]
 
 #: Furthest frame ahead of playback that the released policy reads: its ``g1`` encoder mode uses
 #: ``motion_joint_positions_10frame_step5`` (``gear_sonic_deploy/policy/release/observation_config.yaml``),
@@ -49,3 +55,31 @@ def load_stream_config(overrides: Sequence[str] | None = None) -> StreamConfig:
         0
     """
     return load_config("deploy", overrides, model=StreamConfig)
+
+
+class RecorderConfig(ConfigModel):
+    """Validated ``configs/deploy_recorder.yaml``; each key is documented there.
+
+    Example:
+        >>> RecorderConfig(config_version=1).port
+        5557
+    """
+
+    host: str = "127.0.0.1"
+    port: int = Field(5557, ge=1, le=65535)
+    topic: str = "g1_debug"
+    config_topic: str = "robot_config"
+    out_dir: str = "runs/deploy_logs"
+    receive_queue_messages: int = Field(1000, ge=1)
+    status_every_s: float = Field(5.0, gt=0)
+
+
+def load_recorder_config(overrides: Sequence[str] | None = None) -> RecorderConfig:
+    """Load ``configs/deploy_recorder.yaml`` with optional ``key=value`` overrides.
+
+    Example:
+        >>> cfg = load_recorder_config(["host=192.168.123.222"])
+        >>> cfg.host, cfg.port, cfg.topic
+        ('192.168.123.222', 5557, 'g1_debug')
+    """
+    return load_config("deploy_recorder", overrides, model=RecorderConfig)
