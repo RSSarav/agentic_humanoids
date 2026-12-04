@@ -125,7 +125,7 @@ SUCCEEDED, 1 TASK_FAILED, 2 validation, 3 ERROR, 4 ABORTED, 5 NEEDS_CLARIFICATIO
 
 ## API-3 `execute_instruction`
 
-Natural-language task. The state machine runs OBSERVE -> PERCEIVE -> DECIDE (**replayed** agent) -> GROUND ->
+Natural-language task. The state machine runs OBSERVE -> PERCEIVE -> DECIDE (agent; **replayed** by default) -> GROUND ->
 VALIDATE -> EXECUTE_SKILL (API-2) -> VERIFY -> DONE. It has per-state timeouts, cancellation and a retry policy.
 Runs in `.envs/sonic`.
 
@@ -134,9 +134,17 @@ Runs in `.envs/sonic`.
 execute_instruction(instruction: str, observation: SceneGraph | None, runtime: InstructionRuntime,
                     agent_cfg: AgentCallConfig | dict | None = None, *, cancel: CancelToken | None = None,
                     run_dir: str | Path | None = None, seed: int | None = 0) -> TaskResult
-InstructionRuntime.from_orchestrator(orch, *, runs_dir=None, retry: RetryPolicy | None = None, condition: str | None = None)
-AgentCallConfig(provider="replay", case_id=None, scene_id=None, cassette=None, golden_dir=None, perception_tier="gt")
+InstructionRuntime.from_orchestrator(orch, *, runs_dir=None, retry: RetryPolicy | None = None, condition: str | None = None,
+                                     perceiver: Perceiver | None = None)
+AgentCallConfig(provider="replay", provider_kwargs={}, case_id=None, scene_id=None, cassette=None, golden_dir=None,
+                perception_tier="gt")
 ```
+
+`provider` is a name in `agent.llm.registry` (`replay`, `mock`, `claude`) or an import path
+`"package.module:factory"`; `provider_kwargs` go to its factory. `claude` calls a live model over the Anthropic Messages
+API (`agent.llm.claude`, extra `[llm]`). The whole pipeline can be wired from one config instead
+(`orchestrator.pipeline`, `configs/pipeline.yaml`): agent provider, perception backend (`gt` or a live-camera backend)
+and motion source (bank, IK or live API-1).
 
 `observation=None` means the runtime's perceiver builds the `SceneGraph`. The default tier is `gt` (simulator
 poses), and a live Isaac RTX camera perceiver is available (`orchestrator.live_perception`). `case_id` selects
@@ -147,7 +155,8 @@ ERROR`), `decisions[AgentDecision(skill_id, object_id, motion, slow_down_factor,
 `play_motion` step, else null),
 `grounded_targets[GroundedTarget(object_id, target)]`, `step_results[ExecutionResult]`, `clarification`,
 `timings` (`perception_s, llm_s, generation_s, execution_s, total_s`), `errors` (every retried error, with
-`detail.attempt`), `provenance.extra` (`agent_source: "replay (pre-built outputs)"`, assumptions).
+`detail.attempt`), `provenance.extra` (`agent_source`: `"replay (pre-built outputs)"` or `"<provider> (live)"`,
+`mode`, assumptions); `provenance.provider` names the agent provider.
 
 Retry policy (`configs/orchestrator_retry.yaml`): regenerate with a new seed on GENERATION_FAILED /
 NO_FEASIBLE_CANDIDATE (3 attempts); back off on SERVICE_UNAVAILABLE; recapture once on PERCEPTION_FAILED; ask the

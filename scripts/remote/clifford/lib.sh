@@ -155,6 +155,9 @@ ah_bwrap_prefix() {
     fi
   done
   AH_BWRAP+=(--dev-bind /dev/shm /dev/shm)
+  if [[ -n "${AH_PRIVATE_TMP:-}" ]]; then  # shared hosts: another user's /tmp/isaaclab_app_launcher.lock blocks Isaac Lab
+    mkdir -p "${AH_PRIVATE_TMP}" && AH_BWRAP+=(--bind "${AH_PRIVATE_TMP}" /tmp)
+  fi
 }
 
 #######################################

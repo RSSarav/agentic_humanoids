@@ -1,0 +1,19 @@
+# The whole pipeline live (scripts/orchestrator/run_full_pipeline.sh): a live Claude agent, the oracle perception
+# backend on the live Isaac RTX torso camera, and reach clips generated live by API-1 (DreamControl diffusion).
+# Same keys as configs/pipeline.yaml.
+agent:
+  provider: claude
+  provider_kwargs:
+    model: claude-fable-5-2
+    effort: high
+    api_key_file: ~/.anthropic_key   # a file holding only the key (or unset it and export ANTHROPIC_API_KEY)
+perception:
+  backend: oracle
+  overrides: []
+motion:
+  source: api1
+  api1_url: http://127.0.0.1:8799
+  num_candidates: 8
+  timeout_s: 1500
+  execute_timeout_s: 2400
+orchestrator_overrides: []
