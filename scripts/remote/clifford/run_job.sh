@@ -29,6 +29,8 @@
 # Optional: AH_ISOLATE=bwrap runs the job inside a mount namespace that exposes
 # only this GPU's /dev node (the R6 technique; CUDA_VISIBLE_DEVICES is then not
 # set because the one visible GPU is ordinal 0). Needed only for Isaac RTX.
+# With AH_PRIVATE_TMP=<dir> that namespace also mounts <dir> as /tmp (shared
+# hosts where another user's /tmp/isaaclab_app_launcher.lock blocks Isaac Lab).
 #
 # Optional, OFF unless set: AH_GPU_SHARE=<max_jobs> packs several of OUR jobs
 # on one GPU. Instead of the idle check, the GPU is accepted if every compute

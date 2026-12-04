@@ -1,9 +1,13 @@
 #!/usr/bin/env python3
-"""End-to-end skills demo through API-3 (sonic env, one GPU): typed instruction -> replayed agent -> SONIC in Isaac Lab.
+"""End-to-end skills demo through API-3 (sonic env, one GPU): typed instruction -> agent -> perception -> API-2 -> SONIC.
 
 For every golden case in ``configs/demo_nl_skills.yaml`` and every seed: reset, settle, place the button (golden scene
-``btn_far``), then ``execute_instruction`` with the case's own instruction. The agent is **replayed** (pre-built tool
-calls from the golden case, no live LLM) and perception is the ``gt`` tier (privileged simulator state). After each
+``btn_far``), then ``execute_instruction`` with the case's own instruction. The stages come from ``configs/pipeline.yaml``
+(``orchestrator.pipeline``; override with ``--set a.b=v``): by default the agent is **replayed** (pre-built tool calls
+from the golden case, no live LLM), perception is the ``gt`` tier (privileged simulator state) and reach clips come from
+the DreamControl bank. ``--pipeline configs/pipeline_full.yaml`` runs everything live: the Claude agent, the oracle
+backend on the live torso camera and API-1 generation (``scripts/orchestrator/run_full_pipeline.sh`` starts the API-1
+service, runs this under ``AH_ISOLATE=bwrap`` and stops the service). After each
 executed step the simulator telemetry since the last reset is saved to ``<run>/step<k>_<skill>/sim_telemetry.npz``
 with the step's ``ExecutionResult`` as ``step_result.json`` (``play_motion`` resets the simulator at its start, so each
 step's file holds that step; a retried step keeps its last attempt). Writes ``rows.jsonl``,
@@ -69,9 +73,11 @@ def row_for(case_id: str, seed: int, res: Any, wall_s: float) -> dict:
     """
     plan = [f"{d.skill_id}({d.motion or d.object_id or ''})" for d in res.decisions]
     return {"case_id": case_id, "seed": seed, "instruction": res.instruction, "status": res.status.value, "plan": plan,
+            "agent_source": res.provenance.extra.get("agent_source"), "perception_tier": res.provenance.extra.get("perception_tier"),
             "steps": [{"skill_id": s.skill_id, "status": s.status.value, "clip": (s.provenance.extra or {}).get("clip"),
                        "success": (s.metrics or {}).get("success"), "fell": (s.metrics or {}).get("fell"),
-                       "max_travel_mm": (s.metrics or {}).get("max_travel_mm")} for s in res.step_results],
+                       "max_travel_mm": (s.metrics or {}).get("max_travel_mm"),
+                       "motion_source": (s.provenance.extra or {}).get("motion_source")} for s in res.step_results],
             "errors": [e.code.value for e in res.errors], "clarification": res.clarification,
             "assumptions": list(res.provenance.extra.get("assumptions") or []), "wall_s": round(wall_s, 1)}  # fmt: skip
 
@@ -105,15 +111,13 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--cases", nargs="*", default=None, help="subset of the config's case ids")
     ap.add_argument("--seeds", nargs="*", type=int, default=None)
     ap.add_argument("--fake", action="store_true", help="kinematic fake simulator (CPU)")
+    ap.add_argument("--pipeline", default=None, help="pipeline config (default configs/pipeline.yaml; full: configs/pipeline_full.yaml)")
+    ap.add_argument("--set", nargs="*", action="extend", default=[], help="pipeline config overrides a.b=v (repeatable)")
     a = ap.parse_args(argv)
 
     from agentic_humanoids.agent import GoldenSet
-    from agentic_humanoids.orchestrator.config import load_orchestrator_config
-    from agentic_humanoids.orchestrator.execute_instruction import (
-        InstructionRuntime,
-        execute_instruction,
-    )
-    from agentic_humanoids.orchestrator.execute_skill import OrchestratorRuntime
+    from agentic_humanoids.orchestrator.execute_instruction import execute_instruction
+    from agentic_humanoids.orchestrator.pipeline import build_pipeline, load_pipeline_config
 
     dc = load_demo_config(a.config)
     cases = a.cases or dc.cases
@@ -121,15 +125,10 @@ def main(argv: list[str] | None = None) -> int:
     golden = GoldenSet.load().cases
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
-    cfg = load_orchestrator_config([])
     t0 = time.time()
-    sim = None
-    if a.fake:
-        from agentic_humanoids.orchestrator.fakes import KinematicRuntime
-
-        sim = KinematicRuntime(walk_gain=0.65)
-    orch = OrchestratorRuntime.from_config(cfg, sim=sim, runs_dir=out)
-    print(json.dumps({"event": "launched", "s": round(time.time() - t0, 1)}), flush=True)
+    pipe = build_pipeline(load_pipeline_config(a.set, a.pipeline), fake=a.fake, runs_dir=out)
+    orch, cfg = pipe.orch, pipe.orch.cfg
+    print(json.dumps({"event": "launched", "s": round(time.time() - t0, 1), **pipe.describe()}), flush=True)
     rows = []
     for cid in cases:
         instr = golden[cid].instruction
@@ -138,7 +137,7 @@ def main(argv: list[str] | None = None) -> int:
             orch.sim.reset(seed=seed)
             orch.sim.hold(cfg.regrounding.settle_s, name="settle")
             orch.sim.place_button(list(dc.button_world), dc.button_yaw)
-            rt = InstructionRuntime.from_orchestrator(orch, runs_dir=rd)
+            rt = pipe.runtime(runs_dir=rd)
             inner = rt.executor
 
             def executor(req, k, inner=inner, rd=rd):
@@ -151,14 +150,13 @@ def main(argv: list[str] | None = None) -> int:
 
             rt.executor = executor
             t1 = time.time()
-            res = execute_instruction(instr, None, rt, {"case_id": cid}, run_dir=rd, seed=seed)
+            res = execute_instruction(instr, None, rt, pipe.agent_cfg(cid), run_dir=rd, seed=seed)
             row = row_for(cid, seed, res, time.time() - t1)
             rows.append(row)
             with open(out / "rows.jsonl", "a") as f:
                 f.write(json.dumps(row) + "\n")
             print(json.dumps(row), flush=True)
-    summ = {"agent_source": "replay (pre-built outputs)", "perception_tier": "gt (privileged simulator state)",
-            "fake_sim": bool(a.fake), "cases": cases, "seeds": seeds, "rows": rows, "wall_s": round(time.time() - t0, 1)}  # fmt: skip
+    summ = {"pipeline": pipe.describe(), "fake_sim": bool(a.fake), "cases": cases, "seeds": seeds, "rows": rows, "wall_s": round(time.time() - t0, 1)}  # fmt: skip
     (out / "summary.json").write_text(json.dumps(summ, indent=1))
     (out / "summary.md").write_text(summary_md(rows))
     if hasattr(orch.sim, "close"):

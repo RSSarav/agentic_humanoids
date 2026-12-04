@@ -26,8 +26,8 @@ sys.path.insert(0, str(REPO / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 
-def card_lines(row: dict) -> list[str]:
-    """Title-card text for one ``rows.jsonl`` row.
+def card_lines(row: dict, stages: str | None = None) -> list[str]:
+    """Title-card text for one ``rows.jsonl`` row (``stages``: optional line naming the perception / motion source).
 
     Example:
         >>> card_lines({"instruction": "Dance", "plan": ["play_motion(dance_in_da_party_001__A464)"], "status": "SUCCEEDED",
@@ -39,16 +39,38 @@ def card_lines(row: dict) -> list[str]:
         ['agent (replayed): asks "Which one do you mean?"', 'result: NEEDS_CLARIFICATION']
     """
     plan = row["plan"]
+    src = row.get("agent_source") or "replay"
+    who = "agent (replayed)" if src.startswith("replay") else f"agent ({src})"
     if plan:
-        agent = "agent (replayed): " + " -> ".join(plan)
+        agent = f"{who}: " + " -> ".join(plan)
     elif row.get("clarification"):
-        agent = f'agent (replayed): asks "{row["clarification"]}"'
+        agent = f'{who}: asks "{row["clarification"]}"'
     else:
-        agent = "agent (replayed): refuses (" + ", ".join(row["errors"]) + ")"
-    out = [f'"{row["instruction"]}"', agent]
+        agent = f"{who}: refuses (" + ", ".join(row["errors"]) + ")"
+    out = [f'"{row["instruction"]}"', agent] + ([stages] if stages else [])
     out += [f"assumption: {a}" for a in row.get("assumptions") or []]
     return out + [f"result: {row['status']}" + (f" ({', '.join(row['errors'])})" if row["status"] != "SUCCEEDED"
                                                   and row["errors"] and row["plan"] else "")]  # fmt: skip
+
+
+def stages_line(pipeline: dict | None, row: dict) -> str | None:
+    """One card line naming perception and the reach-motion source (None without a recorded pipeline).
+
+    Example:
+        >>> stages_line({"perception_backend": "oracle", "motion_source": "api1", "api1": {"k": 8}},
+        ...             {"steps": [{"skill_id": "press_button", "motion_source": "api1"}]})
+        'perception: oracle (live camera) | press motion: api1 (generated live, K=8)'
+        >>> stages_line(None, {"steps": []}) is None
+        True
+    """
+    if not pipeline:
+        return None
+    pb = pipeline.get("perception_backend", "gt")
+    per = "gt (simulator state)" if pb == "gt" else f"{pb} (live camera)"
+    srcs = [s.get("motion_source") for s in row.get("steps", []) if s.get("skill_id") != "play_motion"]
+    src = srcs[-1] if srcs and srcs[-1] else pipeline.get("motion_source")
+    mot = f"{src} (generated live, K={pipeline['api1']['k']})" if src == "api1" and pipeline.get("api1") else str(src)
+    return f"perception: {per} | press motion: {mot}"
 
 
 def card(lines: list[str], size: tuple[int, int], n: int, font_size: int = 14) -> np.ndarray:
@@ -114,9 +136,10 @@ def main(argv: list[str] | None = None) -> int:
     run = Path(a.run_dir)
     size = (a.size[0], a.size[1])
     rows = [json.loads(x) for x in (run / "rows.jsonl").read_text().splitlines() if x.strip()]
+    pl = json.loads((run / "summary.json").read_text()).get("pipeline") if (run / "summary.json").exists() else None
     segs = []
     for r in (r for r in rows if r["seed"] == a.seed):
-        segs.append(card(card_lines(r), size, int(a.card_s * a.fps)))
+        segs.append(card(card_lines(r, stages_line(pl, r)), size, int(a.card_s * a.fps)))
         for d in sorted((run / f"{r['case_id']}_s{r['seed']}").glob("step*_*/"), key=lambda p: int(p.name[4:].split("_")[0])):
             if (d / "sim_telemetry.npz").exists() and (d / "step_result.json").exists():
                 segs.append(step_frames(d, size, a.fps))
