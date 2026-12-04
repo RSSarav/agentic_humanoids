@@ -143,6 +143,11 @@ Experiment scripts: `scripts/orchestrator/run_m2e_m3d.sh` (re-grounding grids, h
 API-1; `configs/pipeline_full.yaml`), `summarize_runs.py`, `render_press_clip.py`. Always cap BLAS threads
 (`OMP_NUM_THREADS`).
 
+New skills plug in through `orchestrator.skill_executors.register_skill_executor(skill_id, run, validate=None)`:
+`execute_skill` and `validate_request` consult that registry before the built-in skills, so API-2 and API-3 dispatch
+to the new executor unchanged (the agent also needs the skill in `configs/skills.yaml`). The whole pipeline is wired
+from `configs/pipeline.yaml` by `orchestrator.pipeline.build_pipeline` (see [getting_started](../getting_started.md#6-the-whole-pipeline-end-to-end)).
+
 ## Limitations
 
 * Left-hand presses are mirrored right-hand clips (the generators and banks are right-handed). A walk-up to a

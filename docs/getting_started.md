@@ -166,6 +166,33 @@ services/motiongen_server/run_gpu.sh <gpu> logs/orch_cli.log scripts/orchestrato
 tail -2 logs/orch_cli.log     # one JSON line; exit code 0 = SUCCEEDED, 1 = TASK_FAILED, 3 = ERROR, 4 = ABORTED
 ```
 
+## 6. The whole pipeline, end to end
+
+Typed instruction -> agent -> perception -> API-2 skills -> SONIC. One runner, `scripts/orchestrator/run_nl_demo.py`,
+takes its stages from `configs/pipeline.yaml` (`orchestrator.pipeline`): `agent.provider` (`replay` | `mock` |
+`claude` | your own), `perception.backend` (`gt` | a live-camera backend) and `motion.source` (bank | `ik` | `api1`).
+The instructions come from the golden cases listed in `configs/demo_nl_skills.yaml`; `--cases` picks some.
+
+```bash
+# 1. CPU, no GPU: kinematic fake simulator, replayed agent. "Dance" needs nothing else; the press cases need step 3.
+.envs/sonic/bin/python scripts/orchestrator/run_nl_demo.py --fake --cases play_001 --out runs/orchestrator/e2e_cpu
+# 2. Isaac Lab on one GPU: the robot dances (SONIC example clip), then the other demo instructions
+services/motiongen_server/run_gpu.sh <gpu> logs/e2e_dance.log .envs/sonic/bin/python scripts/orchestrator/run_nl_demo.py \
+    --cases play_001 --out runs/orchestrator/e2e_dance
+MUJOCO_GL=egl CUDA_VISIBLE_DEVICES=<gpu> .envs/sonic/bin/python scripts/orchestrator/render_nl_demo.py \
+    --run-dir runs/orchestrator/e2e_dance --out runs/orchestrator/e2e_dance/demo.mp4
+# 3. Live agent: Claude decides (pip install -e '.[llm]' in the sonic env; key in ANTHROPIC_API_KEY or a key file)
+... run_nl_demo.py --pipeline configs/pipeline_full.yaml --set perception.backend=gt motion.source=auto --cases play_001
+# 4. Everything live (Claude, live torso camera, API-1 generation): starts and stops the API-1 service itself
+nohup scripts/orchestrator/run_full_pipeline.sh <gpu> > logs/full_pipeline_launcher.log 2>&1 &
+```
+
+**Adding a skill** (for example `walk_to`, `carry_to` or a hand `open` / `close` for a pick -> carry -> place task):
+write its executor `run(req, runtime, *, run_dir) -> ExecutionResult`, register it with
+`orchestrator.skill_executors.register_skill_executor(skill_id, run, validate=None)`, and add it to
+`configs/skills.yaml` (+ `configs/skill_semantics.yaml`) so the agent can choose it. API-2 and API-3 then dispatch to it
+unchanged; a multi-step plan runs its steps in order and stops at the first failed step.
+
 ## Shared-host habits
 
 * Keep each process on one GPU. JAX must not preallocate. Cap BLAS threads (`OMP_NUM_THREADS`,
