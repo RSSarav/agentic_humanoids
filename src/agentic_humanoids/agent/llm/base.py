@@ -87,7 +87,7 @@ class LLMResponse(AHModel):
 
 @runtime_checkable
 class LLMClient(Protocol):
-    """Interface every provider implements (replay and mock here; no live provider is planned).
+    """Interface every provider implements (replay and mock here; a live provider plugs in through ``llm.registry``).
 
     Example:
         >>> from agentic_humanoids.agent.llm.mock import MockProvider

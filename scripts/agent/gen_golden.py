@@ -781,6 +781,23 @@ play(
     SQUAT,
     desc="155: two object-less steps in sequence",
 )
+add(
+    "play_010",
+    "multi_step",
+    "btn_far",
+    "Press the button and then dance",
+    {"tool": "plan_sequence", "steps": [{"skill_id": "press_button", "object_id": "button_1"},
+                                        {"skill_id": "play_motion", "object_id": None, "motion": DANCE}]},  # fmt: skip
+    {"tool_name": "plan_sequence", "assumptions": [], "rationale": "",
+     "steps": [{"step_id": "s1", "skill_id": "press_button", "object_id": "button_1", "slow_down_factor": 1.0,
+                "depends_on": [], "rationale": ""},
+               {"step_id": "s2", "skill_id": "play_motion", "object_id": None, "motion": DANCE, "slow_down_factor": 1.0,
+                "depends_on": ["s1"], "rationale": ""}]},  # fmt: skip
+    pe={"validate": "ok", "agent_status": "PLAN", "task_status": "SUCCEEDED", "error_code": None,
+        "execute_calls": ["press_button", "play_motion"], "grounded_targets": {"button_1": centroid("btn_far", "button_1")},
+        "grounded_motions": {"s2": DANCE}},  # fmt: skip
+    desc="e2e demo: an object skill then a named clip in one plan",
+)
 ask("amb_009", "btn_far", "Do some exercise", [], reason="underspecified_skill",
     desc="155: several motions fit (squat, lunge, jump, kick) and nothing separates them: ask, never guess")  # fmt: skip
 inf("play_infeas_001", "infeasible", "btn_far", "Do the moonwalk", "no_matching_skill", nearest="play_motion",

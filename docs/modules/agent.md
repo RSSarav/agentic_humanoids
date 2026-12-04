@@ -1,22 +1,28 @@
-# agent: replayed LLM agent
+# agent: LLM agent (replayed by default, live Claude opt-in)
 
 > Interface as of this snapshot (the golden fixtures are still being extended).
 
 `src/agentic_humanoids/agent/`. **Env:** pure Python (pydantic v2, pyyaml, jsonschema), tested in trajgen and
-sonic. **CPU only: no GPU, no network, no LLM SDK, no API key.**
+sonic. CPU only. The default replay provider needs no network, LLM SDK or API key; the opt-in `claude` provider needs
+the `anthropic` package (`pip install -e '.[llm]'`), network access and an Anthropic API key.
 
 ## Purpose
 
 The agent maps an instruction plus a `SceneGraph` to a validated plan of subgoals (`skill_id` + `object_id`), a
-clarification question, or a typed error. The language model is **not called live**: a **replay provider**
-returns pre-built tool calls keyed by case id. Results are labelled `agent_source: "replay (pre-built outputs)"`.
-They show that tools, parsing, validation and grounding work; they say nothing about how accurate a model is.
+clarification question, or a typed error. By default the language model is **not called live**: a **replay
+provider** returns pre-built tool calls keyed by case id, and results are labelled
+`agent_source: "replay (pre-built outputs)"`. Those results show that tools, parsing, validation and grounding work;
+they say nothing about how accurate a model is. The provider is pluggable (`agent.llm.registry`): `claude` sends the
+same prompt and tools to a live Claude model (`agent.llm.claude.ClaudeProvider`; default `claude-fable-5-2`, effort
+`high`, server-side refusal fallback) and its results are labelled `agent_source: "claude (live)"`. A new provider is
+a factory returning an object with `name` and `complete(messages, tools, ...) -> LLMResponse`, registered with
+`register_provider(name, factory)` or named by import path.
 
 ## How it works
 
 ```
 instruction + SceneGraph -> tools generated from the skill registry -> prompt (configs/agent/prompts/v1.md)
- -> provider (replay) -> schema-enforced parse (one repair round) -> list[Subgoal]
+ -> provider (replay | claude | registered) -> schema-enforced parse (one repair round) -> list[Subgoal]
  -> validate_plan (skill -> object -> ambiguity -> ranges -> preconditions -> reachability) -> AgentResult
 ```
 
@@ -82,7 +88,8 @@ for e in trajgen sonic; do .envs/$e/bin/python -m pytest tests/unit/test_agent_*
 
 ## Limitations
 
-* There is no live LLM, so the results prove the pipeline, not model accuracy.
+* The golden results use the replay provider, so they prove the pipeline, not model accuracy. The live `claude`
+  provider has no accuracy benchmark yet (single demo runs only).
 * The validator has no distance-band check, so the choice between `press_button` (walk up) and
   `press_button_stand` is made by the model (the fixture).
 * `place` is not a registered skill yet, so ball-to-basket validates and grounds as a plan but is not executed

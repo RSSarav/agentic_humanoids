@@ -191,6 +191,66 @@ MUJOCO_GL=egl CUDA_VISIBLE_DEVICES=<gpu> .envs/sonic/bin/python scripts/orchestr
     --out runs/orchestrator/play_motion/phase2_M155_completed.mp4
 ```
 
+## End to end: typed instruction to Isaac (API-3)
+
+Nine golden instructions ran through `execute_instruction` in one Isaac session (one RTX 6000 Ada, seed 0, golden
+scene `btn_far`, `configs/demo_nl_skills.yaml`). The agent is replayed (no live LLM) and perception is the `gt` tier.
+
+| instruction | plan | result |
+|---|---|---|
+| Press the elevator button | `press_button(button_1)` | SUCCEEDED, 10.0 mm travel, no fall |
+| Dance | `play_motion(dance_in_da_party_001__A464)` | SUCCEEDED |
+| Do a squat | `play_motion(squat_001__A359)` | SUCCEEDED |
+| Do a lunge | `play_motion(forward_lunge_R_001__A359_M)` | SUCCEEDED (assumption: only the mirrored clip ships) |
+| Do a kick | `play_motion(neutral_kick_R_001__A543)` | SUCCEEDED (assumption: right leg) |
+| Dance and then do a squat | two `play_motion` steps | SUCCEEDED, both steps |
+| Press the button and then dance | `press_button(button_1)`, then `play_motion` (dance) | SUCCEEDED, both steps, 10.0 mm travel |
+| Do some exercise | none | NEEDS_CLARIFICATION (AMBIGUOUS_INSTRUCTION) |
+| Do the moonwalk | none | TASK_FAILED (UNKNOWN_SKILL) |
+
+* No step fell. Wall time is 20-163 s per case that executes a step and 0.2 s for the other two. The whole run
+  took 595 s, including 40 s to launch Isaac.
+* `play_motion` resets the simulator to a standing pose at the start of each step, so in "press then dance" the
+  robot dances from the reset pose, not from where it pressed.
+* One seed per case: this is a demo, not a success-rate measurement.
+* Rows and summaries: [`results_data/e2e_demo/`](results_data/e2e_demo/). Video:
+  [`results_data/e2e_demo/e2e_skills_demo.mp4`](results_data/e2e_demo/e2e_skills_demo.mp4), a title card per
+  instruction (instruction, replayed plan, result), then the recorded robot state of each executed step.
+
+```bash
+scripts/remote/clifford/run_job.sh <gpu> logs/nl_demo.log .envs/sonic/bin/python scripts/orchestrator/run_nl_demo.py \
+    --out runs/orchestrator/nl_demo                    # ~10 min
+MUJOCO_GL=egl CUDA_VISIBLE_DEVICES=<gpu> .envs/sonic/bin/python scripts/orchestrator/render_nl_demo.py \
+    --run-dir runs/orchestrator/nl_demo --out runs/orchestrator/nl_demo/e2e_skills_demo.mp4
+```
+
+## End to end with a live agent: Claude Fable 5.2 + live API-1 generation (API-3)
+
+The same nine instructions through `scripts/orchestrator/run_full_pipeline.sh` (`configs/pipeline_full.yaml` with
+`perception.backend=gt`): the agent is **live** (`claude-fable-5-2`, effort `high`, `agent.llm.claude`), the press
+reach clips are **generated live** by API-1 (DreamControl over HTTP, best of 8), then API-2 and SONIC in Isaac Lab.
+One RTX 6000 Ada, seed 0. Perception is the `gt` tier: Isaac's RTX renderer crashes on this host's driver (595.91)
+even in a bare `SimulationApp`, so the live torso camera could not run.
+
+| instruction | Claude's plan | result |
+|---|---|---|
+| Press the elevator button | `press_button(button_1)` | SUCCEEDED, 7.5 mm travel, generated clip |
+| Dance | `play_motion(dance_in_da_party_001__A464)` | SUCCEEDED |
+| Do a squat | `play_motion(squat_001__A359)` | SUCCEEDED |
+| Do a lunge | `play_motion(forward_lunge_R_001__A359_M)` | SUCCEEDED |
+| Do a kick | `play_motion(neutral_kick_R_001__A543)` | SUCCEEDED |
+| Dance and then do a squat | dance, then squat | SUCCEEDED, both steps |
+| Press the button and then dance | `press_button(button_1)`, then dance | SUCCEEDED, both steps, 10.0 mm travel |
+| Do some exercise | `play_motion(squat_001__A359)` | SUCCEEDED (Claude chose a squat; the replay asks instead) |
+| Do the moonwalk | none | TASK_FAILED (UNKNOWN_SKILL) |
+
+* No step fell. Wall time per case is 2.7-246 s (the two presses, which include live generation: 208 s and 246 s);
+  the whole run took 836 s including a 29 s Isaac launch.
+* Claude's choice for the open-ended "Do some exercise" varies between runs: in a CPU run (kinematic fake) it chose
+  a squat then a lunge. One seed per case: a demo, not an accuracy measurement.
+* Rows, summaries and video: [`results_data/e2e_live/`](results_data/e2e_live/). The video's title cards show the
+  instruction, the model, its plan and assumptions, the perception and motion source, and the result.
+
 ## Perception
 
 3D error of the button estimate vs ground truth, Isaac RTX torso camera, median / p95 / max in mm:

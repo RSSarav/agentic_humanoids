@@ -1,8 +1,9 @@
 """API-3: ``execute_instruction(instruction, observation, runtime, agent_cfg) -> TaskResult`` (issues 078-081).
 
 Runs the :mod:`.state_machine` with injected components: a perceiver (scene graph; ``gt`` button perceiver from the
-simulator by default, any ``perceive() -> SceneGraph`` backend plugs in), the **replayed** agent (``AgentDriver`` +
-``ReplayProvider``: pre-built tool-call outputs, no live LLM), grounding (``agent.grounding.ground``: object id ->
+simulator by default, any ``perceive() -> SceneGraph`` backend plugs in), the agent (``AgentDriver`` + the provider named
+by ``AgentCallConfig.provider``, built by ``agent.llm.registry.make_provider``; default ``replay``: pre-built tool-call
+outputs, no live LLM), grounding (``agent.grounding.ground``: object id ->
 numeric target from the scene graph, never from the LLM), API-2 as the executor, and the 079 retry policy. Never
 raises; every outcome is a ``TaskResult`` whose ``provenance.extra`` states ``agent_source`` and the perception tier.
 
@@ -39,9 +40,11 @@ from agentic_humanoids.orchestrator.retry import RetryPolicy, load_retry_policy,
 from agentic_humanoids.orchestrator.state_machine import CancelToken, Clock, StateMachine
 from agentic_humanoids.schemas import ExecutionResult, GroundedTarget, SceneGraph, SceneObject, SkillRequest, TaskResult, TaskStatus
 
-__all__ = ["Perceiver", "GTButtonPerceiver", "AgentCallConfig", "InstructionRuntime", "execute_instruction", "task_status_for_code"]
+__all__ = ["Perceiver", "GTButtonPerceiver", "AgentCallConfig", "InstructionRuntime", "execute_instruction", "task_status_for_code",
+           "agent_source_label"]  # fmt: skip
 
 AGENT_SOURCE = "replay (pre-built outputs)"
+_SOURCE_LABELS = {"replay": AGENT_SOURCE, "mock": "mock (rule-based test double)"}
 #: axis-aligned button box in robot_base when it faces the robot (perception's ``gt`` backend convention)
 GT_BUTTON_EXTENTS = (0.015, 0.08, 0.08)
 _SYSTEM = {ErrorCode.AGENT_INVALID_OUTPUT, ErrorCode.TIMEOUT, ErrorCode.SERVICE_UNAVAILABLE, ErrorCode.INTERNAL, ErrorCode.SIM_ERROR}
@@ -126,8 +129,20 @@ class GTButtonPerceiver:
                           robot={"pelvis_height": float(p.pos[2]), "heading_rad": float(quat_yaw(rb.quat))})  # fmt: skip
 
 
+def agent_source_label(provider: str) -> str:
+    """``provenance.extra["agent_source"]`` for a provider name: replay and mock say what they are, any other is live.
+
+    Example:
+        >>> agent_source_label("replay"), agent_source_label("anthropic")
+        ('replay (pre-built outputs)', 'anthropic (live)')
+    """
+    return _SOURCE_LABELS.get(provider, f"{provider} (live)")
+
+
 class AgentCallConfig(BaseModel):
-    """How the agent is called (replay only: pre-built outputs).
+    """How the agent is called. ``provider``: a name registered in ``agent.llm.registry`` (``replay``, ``mock``) or an
+    import path ``"package.module:factory"``; ``provider_kwargs`` go to its factory. ``replay`` uses ``cassette`` /
+    ``golden_dir`` and looks responses up by ``case_id``.
 
     Example:
         >>> AgentCallConfig(case_id="direct_001").provider
@@ -136,6 +151,7 @@ class AgentCallConfig(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
     provider: str = "replay"
+    provider_kwargs: dict[str, Any] = {}
     case_id: str | None = None
     scene_id: str | None = None
     cassette: str | None = None
@@ -173,9 +189,9 @@ class InstructionRuntime:
 
     @classmethod
     def from_orchestrator(cls, orch: Any, *, runs_dir: str | Path | None = None, retry: RetryPolicy | None = None,
-                          condition: str | None = None) -> InstructionRuntime:  # fmt: skip
-        """Wire API-3 onto an API-2 :class:`~.execute_skill.OrchestratorRuntime` (gt perceiver, execute_skill executor,
-        per-state timeouts from ``configs/orchestrator.yaml`` ``state_timeouts_s``). Every skill runs in API-2's default
+                          condition: str | None = None, perceiver: Perceiver | None = None) -> InstructionRuntime:  # fmt: skip
+        """Wire API-3 onto an API-2 :class:`~.execute_skill.OrchestratorRuntime` (``perceiver``, default the gt perceiver;
+        execute_skill executor; per-state timeouts from ``configs/orchestrator.yaml`` ``state_timeouts_s``). Every skill runs in API-2's default
         condition (C3+S2) unless ``condition`` (or the config's ``condition``) names another one.
 
         Example:
@@ -191,17 +207,21 @@ class InstructionRuntime:
         def ex(req: SkillRequest, k: int) -> ExecutionResult:
             return execute_skill(req, orch, run_dir=None if rd is None else rd / f"step{k}_{req.skill_id}", condition=condition)
 
-        return cls(perceiver=GTButtonPerceiver(orch.sim), executor=ex, sim=orch.sim, retry=retry or load_retry_policy(), runs_dir=rd,
+        return cls(perceiver=perceiver or GTButtonPerceiver(orch.sim), executor=ex, sim=orch.sim, retry=retry or load_retry_policy(), runs_dir=rd,
                    timeouts_s=dict(orch.cfg.state_timeouts_s), config=orch.cfg)  # fmt: skip
 
 
 def _default_driver(cfg: AgentCallConfig) -> Any:
-    from agentic_humanoids.agent import AgentDriver, GoldenSet
-    from agentic_humanoids.agent.llm.replay import ReplayProvider
+    from agentic_humanoids.agent import AgentDriver
+    from agentic_humanoids.agent.llm.registry import make_provider
 
-    if cfg.provider != "replay":
-        raise AHError(from_exception(ValueError(f"provider {cfg.provider!r}: only 'replay' (pre-built outputs) is supported"), stage="agent"))
-    prov = ReplayProvider(cassette=cfg.cassette, mode="by_hash") if cfg.cassette else ReplayProvider(store=GoldenSet.load(cfg.golden_dir))
+    kw = dict(cfg.provider_kwargs)
+    if cfg.provider == "replay":
+        kw |= {"cassette": cfg.cassette, "golden_dir": cfg.golden_dir}
+    try:
+        prov = make_provider(cfg.provider, **kw)
+    except Exception as e:  # noqa: BLE001 - unknown / broken provider -> structured error
+        raise AHError(from_exception(e, stage="agent")) from e
     return AgentDriver(prov)
 
 
@@ -304,6 +324,8 @@ def execute_instruction(instruction: str, observation: SceneGraph | None, runtim
         # ---- DECIDE (replayed agent; AGENT_INVALID_OUTPUT -> ask again once) ------------------------------------------
         t0 = time.time()
         driver = (runtime.driver_factory or _default_driver)(cfg)
+        pname = str(getattr(getattr(driver, "provider", None), "name", cfg.provider))
+        extra |= {"agent_source": agent_source_label(pname), "mode": "mock/replay-only" if pname in _SOURCE_LABELS else "live"}
 
         def decide(attempt: int):
             r = driver.run(instruction, scene, case_id=cfg.case_id, scene_id=cfg.scene_id, turn=attempt)
@@ -345,7 +367,8 @@ def execute_instruction(instruction: str, observation: SceneGraph | None, runtim
             if not g.ok:
                 status = fail(g.error)
                 raise _Stop()
-            grounded.append(GroundedTarget(object_id=step.object_id, target=g.request.target))
+            if g.request.target is not None:  # named-clip skills (play_motion) carry a clip, not a target
+                grounded.append(GroundedTarget(object_id=step.object_id, target=g.request.target))
             sm.go("VALIDATE")
             _, verr = validate_request(g.request)
             if verr is not None:
@@ -406,7 +429,8 @@ def execute_instruction(instruction: str, observation: SceneGraph | None, runtim
 
     res_t = TaskResult(instruction=instruction, decisions=decisions, grounded_targets=grounded, step_results=steps, status=status,
                        clarification=clarification, timings=Timings(**tim), errors=errors,
-                       provenance=Provenance(provider="replay", seed=seed, extra=extra))  # fmt: skip
+                       provenance=Provenance(provider=str(getattr(getattr(driver, "provider", None), "name", cfg.provider)), seed=seed,
+                                             extra=extra))  # fmt: skip
     if writer is not None:
         try:
             for c in getattr(getattr(driver, "provider", None), "calls", []) or []:
@@ -414,7 +438,7 @@ def execute_instruction(instruction: str, observation: SceneGraph | None, runtim
             writer.write_json("result.json", res_t)
             conf = {"orchestrator": _dump(runtime.config), "retry": _dump(runtime.retry), "agent": cfg.model_dump(mode="json"),
                     "state_timeouts_s": dict(runtime.timeouts_s)}  # fmt: skip
-            writer.close(seeds={"request": seed}, config=conf, extra={"api": "API-3", "agent_source": AGENT_SOURCE,
+            writer.close(seeds={"request": seed}, config=conf, extra={"api": "API-3", "agent_source": extra["agent_source"],
                                                                       "perception_tier": extra.get("perception_tier")})  # fmt: skip
         except Exception:  # noqa: BLE001
             pass

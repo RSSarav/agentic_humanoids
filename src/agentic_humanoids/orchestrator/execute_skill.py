@@ -178,6 +178,12 @@ def validate_request(req: SkillRequest, registry: Any = None) -> tuple[str | Non
         >>> validate_request(SkillRequest(skill_id="press_button"))[1].code.value
         'INVALID_REQUEST'
     """
+    from agentic_humanoids.orchestrator.skill_executors import get_skill_executor
+
+    ext = get_skill_executor(req.skill_id)
+    if ext is not None:  # a registered executor (orchestrator.skill_executors) owns its validation
+        e = ext.validate(req) if ext.validate is not None else None
+        return (None, e) if e is not None else (req.skill_id, None)
     if req.skill_id in PICK_SKILLS:  # orchestrator.pick (061/062/083) validates its own requests
         return req.skill_id, None
     if req.skill_id == PLAY_MOTION_SKILL:  # orchestrator.play_motion (155): a named clip, no target
@@ -282,6 +288,17 @@ def execute_skill(req: SkillRequest, runtime: OrchestratorRuntime, *, closed_loo
         >>> r = execute_skill(bad, make_fake_runtime()); r.status.value, r.error.code.value
         ('ERROR', 'UNKNOWN_SKILL')
     """
+    from agentic_humanoids.orchestrator.skill_executors import get_skill_executor
+
+    ext = get_skill_executor(req.skill_id)
+    if ext is not None:  # a registered executor (orchestrator.skill_executors); never raises across the API
+        _, err = validate_request(req)
+        if err is not None:
+            return _result(req, ExecutionStatus.ERROR, error=err)
+        try:
+            return ext.run(req, runtime, run_dir=run_dir)
+        except Exception as e:  # noqa: BLE001
+            return _result(req, ExecutionStatus.ERROR, error=from_exception(e, stage="execute_skill"))
     if req.skill_id == PLAY_MOTION_SKILL:  # registration: named SONIC example clips, open loop (orchestrator.play_motion)
         from agentic_humanoids.orchestrator.play_motion import execute_play_motion
 
