@@ -1,0 +1,4 @@
+extends: deploy
+config_version: 1
+wire_format: onboard_command
+topic: command
