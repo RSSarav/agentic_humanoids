@@ -1,0 +1,25 @@
+{
+ "case_id": "play_infeas_001",
+ "category": "infeasible",
+ "description": "155: no such clip",
+ "registry_profile": "p0",
+ "scene_id": "btn_far",
+ "instruction": "Do the moonwalk",
+ "expected": {
+  "tool": "report_infeasible",
+  "reason_code": "no_matching_skill"
+ },
+ "replay_response": {
+  "tool_name": "report_infeasible",
+  "reason": "No catalogue skill/object satisfies: Do the moonwalk",
+  "reason_code": "no_matching_skill",
+  "nearest_skill_id": "play_motion"
+ },
+ "pipeline_expect": {
+  "validate": "n/a",
+  "agent_status": "INFEASIBLE",
+  "task_status": "TASK_FAILED",
+  "error_code": "UNKNOWN_SKILL",
+  "execute_calls": []
+ }
+}

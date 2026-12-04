@@ -1,0 +1,47 @@
+{
+ "case_id": "play_004",
+ "category": "paraphrase",
+ "description": "",
+ "registry_profile": "p0",
+ "scene_id": "btn_far",
+ "instruction": "Show me the macarena",
+ "expected": {
+  "tool": "plan_sequence",
+  "steps": [
+   {
+    "skill_id": "play_motion",
+    "object_id": null,
+    "motion": "macarena_001__A545"
+   }
+  ]
+ },
+ "replay_response": {
+  "tool_name": "plan_sequence",
+  "steps": [
+   {
+    "step_id": "s1",
+    "skill_id": "play_motion",
+    "object_id": null,
+    "motion": "macarena_001__A545",
+    "slow_down_factor": 1.0,
+    "depends_on": [],
+    "rationale": ""
+   }
+  ],
+  "assumptions": [],
+  "rationale": ""
+ },
+ "pipeline_expect": {
+  "validate": "ok",
+  "agent_status": "PLAN",
+  "task_status": "SUCCEEDED",
+  "error_code": null,
+  "execute_calls": [
+   "play_motion"
+  ],
+  "grounded_targets": {},
+  "grounded_motions": {
+   "s1": "macarena_001__A545"
+  }
+ }
+}

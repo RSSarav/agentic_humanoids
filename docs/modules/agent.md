@@ -29,8 +29,12 @@ instruction + SceneGraph -> tools generated from the skill registry -> prompt (c
   policy picks the nearest object and records an assumption.
 * Replan: at most `max_replans` (1) per task, and only after a retryable step failure.
 * The skill registry merges `configs/skills.yaml` with `configs/skill_semantics.yaml` (requires, effects, accepted
-  classes, `agent_enabled`). Profiles: `p0` (agent-enabled skills: `press_button`, `press_button_stand`) and
+  classes, `agent_enabled`). Profiles: `p0` (agent-enabled skills: `press_button`, `press_button_stand`, `play_motion`) and
   `all_skills`.
+* `play_motion` (155) takes no object: its step names a SONIC example clip in `motion` (enum from
+  `configs/agent/motions.yaml`), `object_id` stays null, and grounding builds
+  `SkillRequest(skill_id="play_motion", options={"clip": motion})`. A missing or unknown clip, an object on
+  `play_motion`, or `motion` on another skill is `AGENT_INVALID_OUTPUT`.
 
 ## Public interface
 
@@ -46,7 +50,7 @@ validate_plan(plan, scene_graph, instruction, registry, cfg, *, robot_state=None
 ```
 
 `AgentResult`: `status` (`PLAN | CLARIFICATION | INFEASIBLE | ERROR`), `ok`, `error_code`, `errors[ErrorInfo]`,
-`plan.steps[Subgoal(step_id, skill_id, object_id, slow_down_factor, depends_on, rationale)]`, `decisions`,
+`plan.steps[Subgoal(step_id, skill_id, object_id, motion, slow_down_factor, depends_on, rationale)]`, `decisions`,
 `assumptions`, and `.to_task_result(instruction, status)`.
 
 ```python

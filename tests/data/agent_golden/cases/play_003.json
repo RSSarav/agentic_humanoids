@@ -1,0 +1,50 @@
+{
+ "case_id": "play_003",
+ "category": "direct",
+ "description": "155: the only plain forward lunge clip is the _M one (no unmirrored forward_lunge_R ships)",
+ "registry_profile": "p0",
+ "scene_id": "btn_far",
+ "instruction": "Do a lunge",
+ "expected": {
+  "tool": "plan_sequence",
+  "steps": [
+   {
+    "skill_id": "play_motion",
+    "object_id": null,
+    "motion": "forward_lunge_R_001__A359_M"
+   }
+  ]
+ },
+ "replay_response": {
+  "tool_name": "plan_sequence",
+  "steps": [
+   {
+    "step_id": "s1",
+    "skill_id": "play_motion",
+    "object_id": null,
+    "motion": "forward_lunge_R_001__A359_M",
+    "slow_down_factor": 1.0,
+    "depends_on": [],
+    "rationale": ""
+   }
+  ],
+  "assumptions": [
+   "Only the mirrored forward lunge clip ships; used it"
+  ],
+  "rationale": ""
+ },
+ "pipeline_expect": {
+  "validate": "ok",
+  "agent_status": "PLAN",
+  "task_status": "SUCCEEDED",
+  "error_code": null,
+  "execute_calls": [
+   "play_motion"
+  ],
+  "grounded_targets": {},
+  "grounded_motions": {
+   "s1": "forward_lunge_R_001__A359_M"
+  },
+  "assumptions_min": 1
+ }
+}

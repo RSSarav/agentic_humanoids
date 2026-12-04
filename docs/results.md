@@ -159,6 +159,38 @@ services/motiongen_server/run_gpu.sh <gpu> logs/tracking_final.log scripts/track
 scripts/eval/run_regression.sh            # then the suite; with --mutate no_height_fix it must FAIL
 ```
 
+## Named example clips: `play_motion` (API-2, ticket 155)
+
+`play_motion` plays one of SONIC's 13 example clips (6 motions plus mirrors `_M`) open loop from a standing start.
+Success means the clip finished and SONIC never terminated, including a 1 s stand after the clip
+(`configs/orchestrator_play_motion.yaml`). These runs used one RTX 6000 Ada.
+
+| condition | runs | completed | falls | Wilson 95 % (completed) |
+|---|---|---|---|---|
+| DR on, seeds 0-2 | 39 | 39 | 0 | 0.91-1.00 |
+| DR off, seeds 0-2 | 39 (13 distinct) | 39 | 0 | 0.77-1.00 (n = 13) |
+
+* Every clip completed on every seed. Per-clip tables, rows and summaries are in
+  [`results_data/155/`](results_data/155/).
+* With DR off, the 3 seeds of every clip are bitwise identical (max joint difference 0), so that pass is 13
+  independent runs. With DR on, seeds differ (max joint difference between seeds 0.06-0.77 rad per clip).
+* Mean |q - q_ref| per run, DR on: 0.067-0.118 rad (mean 0.093 over the 39 runs).
+* Clip lengths are 3.3-27.5 s. Wall time per run is 29-153 s (mean 68 s), plus 85 s for the one Isaac launch.
+* The agent selects `play_motion` from text in replay only (golden cases such as "dance", "do a squat" and
+  "do a lunge"; `scripts/agent/run_demo.py`). No live LLM was used.
+* Clip: [`results_data/155/phase2_M155_completed.mp4`](results_data/155/phase2_M155_completed.mp4). It shows the
+  recorded robot state of dance, squat, lunge and kick (DR on, seed 0), with the reference pose as a ghost.
+
+```bash
+scripts/remote/clifford/run_job.sh <gpu> logs/play_motion_dr_on.log .envs/sonic/bin/python \
+    scripts/orchestrator/run_play_motion.py --seeds 0 1 2 --dr on --run-timeout-s 600 \
+    --out runs/orchestrator/play_motion/dr_on          # ~45 min; --dr off for the other pass
+MUJOCO_GL=egl CUDA_VISIBLE_DEVICES=<gpu> .envs/sonic/bin/python scripts/orchestrator/render_play_motion_clip.py \
+    --run-dir runs/orchestrator/play_motion/dr_on --panels dance_in_da_party_001__A464:0 squat_001__A359:0 \
+    forward_lunge_R_001__A359_M:0 neutral_kick_R_001__A543:0 \
+    --out runs/orchestrator/play_motion/phase2_M155_completed.mp4
+```
+
 ## Perception
 
 3D error of the button estimate vs ground truth, Isaac RTX torso camera, median / p95 / max in mm:

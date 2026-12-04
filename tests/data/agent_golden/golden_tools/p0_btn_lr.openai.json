@@ -1,7 +1,7 @@
 [
  {
   "function": {
-   "description": "Return an ordered plan of 1..6 steps (one action = one step). Each step names a catalogue skill and a scene-graph object_id; never coordinates. Preconditions/effects are owned by the catalogue.",
+   "description": "Return an ordered plan of 1..6 steps (one action = one step). Each step names a catalogue skill and a scene-graph object_id; never coordinates. Preconditions/effects are owned by the catalogue. play_motion takes no object: object_id null, clip name in motion.",
    "name": "plan_sequence",
    "parameters": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -27,6 +27,29 @@
          },
          "type": "array"
         },
+        "motion": {
+         "description": "Clip to play; required for play_motion (with object_id null), null for every other skill. A name ending in _M is the left-right mirrored version; use the unmirrored clip unless the user asks for the other side. Clips:\ndance_in_da_party_001__A464: freestyle party dance (the default for 'dance')\ndance_in_da_party_001__A464_M: party dance, mirrored\nmacarena_001__A545: the Macarena dance\nmacarena_001__A545_M: the Macarena dance, mirrored\nsquat_001__A359: squat down and stand back up\nforward_lunge_R_001__A359_M: forward lunge (only the mirrored, left-side version ships; the default for 'lunge')\ntired_forward_lunge_R_001__A359_M: slow, tired forward lunge (mirrored; only if the user says tired)\ntired_one_leg_jumping_R_001__A359: tired one-leg hopping (the default for 'jump')\ntired_one_leg_jumping_R_001__A359_M: tired one-leg hopping, mirrored\nneutral_kick_R_001__A543: neutral standing kick with the right leg (the default for 'kick')\nneutral_kick_R_001__A543_M: neutral standing kick, mirrored (left leg)\nwalking_quip_360_R_002__A428: walk in a full 360-degree turn (the default for 'walk in a circle')\nwalking_quip_360_R_002__A428_M: walk in a full 360-degree turn, mirrored",
+         "enum": [
+          "dance_in_da_party_001__A464",
+          "dance_in_da_party_001__A464_M",
+          "macarena_001__A545",
+          "macarena_001__A545_M",
+          "squat_001__A359",
+          "forward_lunge_R_001__A359_M",
+          "tired_forward_lunge_R_001__A359_M",
+          "tired_one_leg_jumping_R_001__A359",
+          "tired_one_leg_jumping_R_001__A359_M",
+          "neutral_kick_R_001__A543",
+          "neutral_kick_R_001__A543_M",
+          "walking_quip_360_R_002__A428",
+          "walking_quip_360_R_002__A428_M",
+          null
+         ],
+         "type": [
+          "string",
+          "null"
+         ]
+        },
         "object_id": {
          "enum": [
           "button_1",
@@ -45,7 +68,8 @@
         "skill_id": {
          "enum": [
           "press_button",
-          "press_button_stand"
+          "press_button_stand",
+          "play_motion"
          ],
          "type": "string"
         },
@@ -176,6 +200,7 @@
       "enum": [
        "press_button",
        "press_button_stand",
+       "play_motion",
        null
       ],
       "type": [

@@ -187,6 +187,7 @@ the calibration report).
 | pick_top_table | experimental | no | wrist_top_lift_stand | pick_top | 039 research skill; top-approach gate |
 | pick_ground | experimental | no | wrist_ground_pick | pick_ground | 040 research skill; grasp points >= ~0.25 m only |
 | kick_ball, sit | unsupported | no | foot_kick / none | none | scene + detector only |
+| play_motion | experimental | yes | none | none | 155: `target_kind: named_clip`; plays a shipped SONIC example clip by name through API-2 (`orchestrator/play_motion.py`); nothing is generated, so `hint_template`, `pipeline` and `text_prompt` must be null (the only kind allowed to omit them; `SkillSpec` and `validate_refs` enforce it) |
 
 Hint templates ready for skills not yet registered (bit-exact against upstream, `tests/unit/test_motiongen_hints_squat_punch.py`):
 `pelvis_squat` / `pelvis_squat_short` (161, upstream `pelvis_squat_real` indices 0-4 / 5-9: pelvis held at the target
@@ -390,7 +391,7 @@ M2A clip: `scripts/motiongen/render_m2a.py`; report with the exact re-run comman
 from agentic_humanoids.motiongen.registry import load_registry
 from agentic_humanoids.motiongen.ik.reachable_set import button_reachability
 
-[s.skill_id for s in load_registry().list()]       # press_button, press_button_stand, reach, kick_ball, sit, pick_* ...
+[s.skill_id for s in load_registry().list()]       # press_button, press_button_stand, reach, kick_ball, sit, pick_*, play_motion
 r = button_reachability([0.30, -0.2, 1.0])           # tip 0.30 m ahead, 0.2 m right, 1.0 m high (robot_base)
 r.reachable, r.arm, r.reason                         # -> (True, 'right', 'ok')
 ```

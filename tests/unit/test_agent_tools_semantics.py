@@ -11,9 +11,11 @@ from agent_helpers import ALL, CFG, P0, obj, scene
 
 from agentic_humanoids.agent.config import repo_root
 from agentic_humanoids.agent.fixtures import GoldenSet, default_golden_dir
+from agentic_humanoids.agent.motions import clip_names
 from agentic_humanoids.agent.predicates import SymbolicState, apply_effects, holds, parse_predicate
 from agentic_humanoids.agent.semantics import load_agent_registry
 from agentic_humanoids.agent.tools import build_tools, catalogue_text, validate_tool_schemas
+from agentic_humanoids.tracking.example_clips import list_example_clips
 
 GOLD = default_golden_dir() / "golden_tools"
 
@@ -47,8 +49,47 @@ def test_tool_schemas_are_valid_draft_2020_12():
 def test_p0_enum_is_exactly_the_agent_enabled_skills():
     tools = build_tools(P0, scene(obj("b", "button", (1, 0, 1))), cfg=CFG)
     step = tools[0].parameters["properties"]["steps"]["items"]["properties"]
-    assert step["skill_id"]["enum"] == ["press_button", "press_button_stand"]
+    assert step["skill_id"]["enum"] == ["press_button", "press_button_stand", "play_motion"]
     assert step["object_id"]["enum"] == ["b", None]
+
+
+def _no_play_motion_registry(tmp_path):
+    sem = yaml.safe_load((repo_root() / "configs/skill_semantics.yaml").read_text())
+    sem["skills"]["play_motion"]["agent_enabled"] = False
+    mp = tmp_path / "s.yaml"
+    mp.write_text(yaml.safe_dump(sem))
+    return load_agent_registry("p0", semantics_path=mp)
+
+
+def test_motion_field_only_when_play_motion_is_visible(tmp_path):
+    g = scene(obj("b", "button", (1, 0, 1)))
+    step = build_tools(P0, g, cfg=CFG)[0].parameters["properties"]["steps"]["items"]
+    assert step["properties"]["motion"]["enum"] == [*clip_names(), None]
+    assert "motion" not in step["required"] and step["additionalProperties"] is False
+    desc = step["properties"]["motion"]["description"]
+    assert all(c in desc for c in clip_names()) and "mirrored" in desc
+    # without play_motion the schema carries no motion field and no play_motion text anywhere
+    off = build_tools(_no_play_motion_registry(tmp_path), g, cfg=CFG)
+    assert "motion" not in json.dumps([t.to_neutral() for t in off])
+    assert off[0].parameters["properties"]["steps"]["items"]["properties"]["skill_id"]["enum"] == [
+        "press_button",
+        "press_button_stand",
+    ]
+
+
+def test_select_skill_does_not_offer_play_motion():
+    sel = {t.name: t for t in build_tools(P0, scene(), cfg=CFG)}["select_skill"]
+    assert sel.parameters["properties"]["skill_id"]["enum"] == [
+        "press_button",
+        "press_button_stand",
+    ]
+
+
+def test_motion_catalogue_names_equal_the_shipped_clips():
+    shipped = list_example_clips()
+    if not shipped:
+        pytest.skip("SONIC example clips are not on this host")
+    assert sorted(clip_names()) == shipped
 
 
 def test_no_coordinate_field_in_default_tools_and_llm_variant_has_one():
@@ -101,7 +142,11 @@ def test_adding_a_skill_to_the_registry_changes_tools_without_code_edits(tmp_pat
 
 
 def test_p0_and_all_skills_membership_and_plan_only_place():
-    assert P0.enabled_ids() == ["press_button", "press_button_stand"]
+    assert P0.enabled_ids() == ["press_button", "press_button_stand", "play_motion"]
+    pm = P0.get("play_motion")
+    assert pm.accepts_classes == () and not pm.takes_object and pm.takes_motion and pm.executable
+    assert pm.requires == ("standing",) and pm.effects == () and pm.status == "experimental"
+    assert not P0.get("press_button").takes_motion
     assert {"reach", "pick_side_table", "kick_ball", "sit", "place"} <= set(ALL.enabled_ids())
     place = ALL.get("place")
     assert not place.in_registry and place.status == "planned" and not place.executable
@@ -144,7 +189,11 @@ def test_registry_veto_and_unknown_profile_and_bad_predicate(tmp_path):
 
 def test_catalogue_text_is_generated_from_the_registry():
     txt = catalogue_text(P0)
-    assert txt.count("\n") == 1 and "requires=['standing', 'hand_free'" in txt
+    assert txt.count("\n") == 2 and "requires=['standing', 'hand_free'" in txt
+    assert (
+        txt.splitlines()[2].startswith("- play_motion: ")
+        and "accepts=[] requires=['standing']" in txt
+    )
 
 
 def test_predicate_state_machine():

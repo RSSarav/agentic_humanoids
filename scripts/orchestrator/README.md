@@ -19,10 +19,12 @@ This README is drafted from each file's own docstring or header comment (`script
 | `pick_walk_calibration.py` | Measured SONIC walk displacements per walk-bank prefix (clip, stop frame), from executed approach logs. |
 | `probe_runtime.py` | Smoke probe of the orchestrator runtime (sonic env, one GPU): stand, place a button in front, plan a stand-in-place |
 | `render_press_clip.py` | Render orchestrator run directories (``telemetry.npz``) side by side as a small MuJoCo EGL clip (sonic env, headless). |
+| `render_play_motion_clip.py` | Render ``play_motion`` runs (``run_play_motion.py`` telemetry) side by side as a small MuJoCo EGL clip (sonic env, headless). |
 | `run_button_experiment.py` | Closed- vs open-loop button presses through API-2 (``execute_skill``) on SONIC + Isaac Lab (sonic env, one GPU). |
 | `run_checks_gpu.sh` | GPU checks of the orchestrator on ONE GPU (launch via scripts/remote/clifford/run_job.sh): |
 | `run_m2e_m3d.sh` | Orchestrator GPU experiments, sequential on ONE GPU (launch via scripts/remote/clifford/run_job.sh): |
 | `run_nl_button.py` | API-3 natural-language button press (issue 081) over seeded button positions (sonic env, one GPU). |
+| `run_play_motion.py` | ``play_motion`` (issue 155) over SONIC example clips x seeds through API-2 ``execute_skill`` (sonic env, one GPU). |
 | `smoke_api1_live.sh` | Live API-1 check of the reach escalation path: start the API-1 service (trajgen env, live diffusion) and run the |
 | `smoke_execute_skill.py` | Script-only API-2 smoke test (060.2 acceptance call; no CLI, no agent): runs ``execute_skill`` and checks the result schema. |
 | `smoke_stream1.py` | Smoke runs of the API-2 / API-3 switches added in stream 1 (sonic env, one GPU, one Isaac process per group). |

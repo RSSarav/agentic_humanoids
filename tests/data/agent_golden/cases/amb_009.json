@@ -1,0 +1,26 @@
+{
+ "case_id": "amb_009",
+ "category": "ambiguous",
+ "description": "155: several motions fit (squat, lunge, jump, kick) and nothing separates them: ask, never guess",
+ "registry_profile": "p0",
+ "scene_id": "btn_far",
+ "instruction": "Do some exercise",
+ "expected": {
+  "tool": "ask_clarification",
+  "candidate_object_ids": []
+ },
+ "replay_response": {
+  "tool_name": "ask_clarification",
+  "question": "Which one do you mean?",
+  "reason": "underspecified_skill",
+  "candidate_object_ids": []
+ },
+ "pipeline_expect": {
+  "validate": "n/a",
+  "agent_status": "CLARIFICATION",
+  "task_status": "NEEDS_CLARIFICATION",
+  "error_code": "AMBIGUOUS_INSTRUCTION",
+  "execute_calls": []
+ },
+ "followups": []
+}

@@ -9,6 +9,8 @@ Example:
     >>> reg = load_registry()
     >>> sorted(s.skill_id for s in reg.list(for_agent=True))
     ['press_button', 'press_button_stand']
+    >>> reg.get("play_motion").target_kind      # plays a shipped clip by name: no generation
+    'named_clip'
     >>> reg.get("press_button").text_prompt.startswith("a person walks towards")
     True
     >>> reg.get("kick").skill_id            # alias lookup
@@ -32,7 +34,11 @@ from agentic_humanoids.common.errors import AHError, unknown_skill
 
 from .config import repo_root
 
-__all__ = ["SkillSpec", "Registry", "load_registry", "default_skills_path"]
+__all__ = ["SkillSpec", "Registry", "load_registry", "default_skills_path", "NAMED_CLIP"]
+
+#: ``target_kind`` of a skill that plays a shipped clip chosen by name (``play_motion``): nothing is generated, so
+#: ``hint_template``, ``pipeline`` and ``text_prompt`` must be null. The only kind allowed to omit a hint template.
+NAMED_CLIP = "named_clip"
 
 
 class HintBox(BaseModel):
@@ -91,7 +97,22 @@ class SkillSpec(BaseModel):
             raise ValueError(f"{self.skill_id}: status_reason is required when status != supported")
         if self.status == "unsupported" and self.agent_enabled:
             raise ValueError(f"{self.skill_id}: unsupported skills cannot be agent_enabled")
+        if self.target_kind == NAMED_CLIP:
+            stray = [k for k in ("hint_template", "pipeline", "text_prompt") if getattr(self, k) is not None]
+            if stray:
+                raise ValueError(f"{self.skill_id}: a named_clip skill plays a shipped clip and must not set {stray}")
         return self
+
+    @property
+    def generates(self) -> bool:
+        """False for a ``named_clip`` skill (it plays a shipped clip, nothing goes through API-1).
+
+        Example:
+            >>> reg = load_registry()
+            >>> reg.get("play_motion").generates, reg.get("press_button").generates
+            (False, True)
+        """
+        return self.target_kind != NAMED_CLIP
 
 
 def default_skills_path() -> Path:
@@ -152,7 +173,7 @@ class Registry:
             >>> [s.skill_id for s in load_registry().list(for_agent=True)]
             ['press_button', 'press_button_stand']
             >>> len(load_registry().list())
-            8
+            9
         """
         out = list(self.skills.values())
         if not for_agent:
@@ -164,18 +185,25 @@ class Registry:
         """Check that ``hint_template`` and ``pipeline`` ids resolve; return ``{"unresolved": [...], "external": [...]}``.
 
         Unresolved ids are tolerated only for ``status == unsupported``; for others a ``ValueError`` is raised.
+        A ``named_clip`` skill (``play_motion``) has no generation refs: it is skipped here (the model validator already
+        guarantees its ``hint_template`` / ``pipeline`` are null).
         ``success_detector`` / ``workspace`` belong to other modules and are listed under ``external`` unchecked.
 
         Example:
             >>> r = load_registry().validate_refs()
             >>> "kick_ball:pipeline=None" in r["unresolved"], any(u.startswith("press_button") for u in r["unresolved"])
             (True, False)
+            >>> any(u.startswith("play_motion") for u in r["unresolved"])
+            False
         """
         from . import hints as _hints  # lazy name tables (numpy only)
         from .pipelines import PIPELINE_IDS
 
         unresolved, external, bad = [], [], []
         for s in self.skills.values():
+            if not s.generates:
+                external += [f"{s.skill_id}:{k}={getattr(s, k)}" for k in ("success_detector",) if getattr(s, k)]
+                continue
             for kind, val, table in (("hint_template", s.hint_template, set(_hints.TEMPLATES)),
                                      ("pipeline", s.pipeline, set(PIPELINE_IDS))):
                 if val in table:
@@ -196,7 +224,7 @@ class Registry:
         Example:
             >>> d = load_registry().dump()
             >>> sorted(d)[:2], len(d["skills"])
-            (['skills', 'version'], 8)
+            (['skills', 'version'], 9)
         """
         return {"version": self.version,
                 "skills": {k: v.model_dump(mode="json") for k, v in sorted(self.skills.items())}}
@@ -208,7 +236,7 @@ def load_registry(path: str | Path | None = None) -> Registry:
     Example:
         >>> reg = load_registry()
         >>> len(reg.skills), reg.get("sit").status
-        (8, 'unsupported')
+        (9, 'unsupported')
     """
     p = Path(path) if path else default_skills_path()
     raw = p.read_bytes()

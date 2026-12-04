@@ -1,7 +1,7 @@
 """Minimal golden-set scorer (the full per-category scorer with McNemar/bootstrap is eval's ``agent_eval.py``).
 
 ``matches(expected, result)`` compares what the agent *proposed* with what a correct agent returns:
-tool kind, then ``(skill_id, object_id)`` per step for plans, candidate set for clarifications, ``reason_code``
+tool kind, then ``(skill_id, object_id, motion)`` per step for plans (``motion`` is None except for ``play_motion``), candidate set for clarifications, ``reason_code``
 for infeasible reports.
 
 Example:
@@ -11,6 +11,9 @@ Example:
     True
     >>> matches({"tool": "plan_sequence", "steps": [{"skill_id": "press_button", "object_id": "button_2"}]}, r)
     False
+    >>> r2 = AgentResult(status="PLAN", raw_tool="plan_sequence", plan=Plan(steps=[Subgoal(step_id="s1", skill_id="play_motion", motion="squat_001__A359")]))
+    >>> matches({"tool": "plan_sequence", "steps": [{"skill_id": "play_motion", "object_id": None, "motion": "squat_001__A359"}]}, r2)
+    True
 """
 
 from __future__ import annotations
@@ -42,8 +45,10 @@ def matches(expected: dict[str, Any], result: AgentResult) -> bool:
     if proposed_tool(result) != expected["tool"]:
         return False
     if expected["tool"] == "plan_sequence":
-        got = [(s.skill_id, s.object_id) for s in (result.plan.steps if result.plan else [])]
-        want = [(s["skill_id"], s.get("object_id")) for s in expected["steps"]]
+        got = [
+            (s.skill_id, s.object_id, s.motion) for s in (result.plan.steps if result.plan else [])
+        ]
+        want = [(s["skill_id"], s.get("object_id"), s.get("motion")) for s in expected["steps"]]
         return got == want
     if expected["tool"] == "ask_clarification":
         want_c = expected.get("candidate_object_ids")

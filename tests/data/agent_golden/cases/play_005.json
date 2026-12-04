@@ -1,0 +1,50 @@
+{
+ "case_id": "play_005",
+ "category": "direct",
+ "description": "155: both the clip and its mirror exist; no side named -> unmirrored default, recorded as an assumption",
+ "registry_profile": "p0",
+ "scene_id": "btn_far",
+ "instruction": "Do a kick",
+ "expected": {
+  "tool": "plan_sequence",
+  "steps": [
+   {
+    "skill_id": "play_motion",
+    "object_id": null,
+    "motion": "neutral_kick_R_001__A543"
+   }
+  ]
+ },
+ "replay_response": {
+  "tool_name": "plan_sequence",
+  "steps": [
+   {
+    "step_id": "s1",
+    "skill_id": "play_motion",
+    "object_id": null,
+    "motion": "neutral_kick_R_001__A543",
+    "slow_down_factor": 1.0,
+    "depends_on": [],
+    "rationale": ""
+   }
+  ],
+  "assumptions": [
+   "Side not given; used the unmirrored (right-leg) clip"
+  ],
+  "rationale": ""
+ },
+ "pipeline_expect": {
+  "validate": "ok",
+  "agent_status": "PLAN",
+  "task_status": "SUCCEEDED",
+  "error_code": null,
+  "execute_calls": [
+   "play_motion"
+  ],
+  "grounded_targets": {},
+  "grounded_motions": {
+   "s1": "neutral_kick_R_001__A543"
+  },
+  "assumptions_min": 1
+ }
+}

@@ -1,0 +1,47 @@
+{
+ "case_id": "play_001",
+ "category": "direct",
+ "description": "155: generic dance -> the party dance",
+ "registry_profile": "p0",
+ "scene_id": "btn_far",
+ "instruction": "Dance",
+ "expected": {
+  "tool": "plan_sequence",
+  "steps": [
+   {
+    "skill_id": "play_motion",
+    "object_id": null,
+    "motion": "dance_in_da_party_001__A464"
+   }
+  ]
+ },
+ "replay_response": {
+  "tool_name": "plan_sequence",
+  "steps": [
+   {
+    "step_id": "s1",
+    "skill_id": "play_motion",
+    "object_id": null,
+    "motion": "dance_in_da_party_001__A464",
+    "slow_down_factor": 1.0,
+    "depends_on": [],
+    "rationale": ""
+   }
+  ],
+  "assumptions": [],
+  "rationale": ""
+ },
+ "pipeline_expect": {
+  "validate": "ok",
+  "agent_status": "PLAN",
+  "task_status": "SUCCEEDED",
+  "error_code": null,
+  "execute_calls": [
+   "play_motion"
+  ],
+  "grounded_targets": {},
+  "grounded_motions": {
+   "s1": "dance_in_da_party_001__A464"
+  }
+ }
+}

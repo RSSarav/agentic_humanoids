@@ -1,0 +1,19 @@
+# Clip catalogue the agent may name in play_motion's `motion` field (ticket 155). Names must equal the folders returned by
+# agentic_humanoids.tracking.example_clips.list_example_clips() (a test checks this when the clips are present); the
+# descriptions are what the model sees in the tool schema. `_M` = left-right mirrored version of the same clip.
+config_version: 1
+mirror_suffix: "_M"
+clips:
+  dance_in_da_party_001__A464: "freestyle party dance (the default for 'dance')"
+  dance_in_da_party_001__A464_M: "party dance, mirrored"
+  macarena_001__A545: "the Macarena dance"
+  macarena_001__A545_M: "the Macarena dance, mirrored"
+  squat_001__A359: "squat down and stand back up"
+  forward_lunge_R_001__A359_M: "forward lunge (only the mirrored, left-side version ships; the default for 'lunge')"
+  tired_forward_lunge_R_001__A359_M: "slow, tired forward lunge (mirrored; only if the user says tired)"
+  tired_one_leg_jumping_R_001__A359: "tired one-leg hopping (the default for 'jump')"
+  tired_one_leg_jumping_R_001__A359_M: "tired one-leg hopping, mirrored"
+  neutral_kick_R_001__A543: "neutral standing kick with the right leg (the default for 'kick')"
+  neutral_kick_R_001__A543_M: "neutral standing kick, mirrored (left leg)"
+  walking_quip_360_R_002__A428: "walk in a full 360-degree turn (the default for 'walk in a circle')"
+  walking_quip_360_R_002__A428_M: "walk in a full 360-degree turn, mirrored"

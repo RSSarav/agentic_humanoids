@@ -5,6 +5,8 @@ Stage order, cheapest first, short-circuiting at the first failing stage (all er
 1. structure   plan length, P0 ``depends_on`` rule                            -> ``AGENT_INVALID_OUTPUT``
 2. skill       unknown id / known but not enabled in the profile              -> ``UNKNOWN_SKILL``
 3. object      missing / not in scene / not visible / wrong class / blocked   -> ``AGENT_INVALID_OUTPUT`` / ``INVALID_REQUEST``
+               object-less skill (``play_motion``): ``motion`` must be a catalogue clip and ``object_id`` null;
+               ``motion`` on any other skill is rejected (never silently ignored)  -> ``AGENT_INVALID_OUTPUT``
 4. ambiguity   several scene objects match and nothing separates them         -> ``AMBIGUOUS_INSTRUCTION`` (policy ``ask``)
                or: pick the nearest and record an assumption (policy ``pick_nearest``)
 5. ranges      ``slow_down_factor`` within the skill range, finite xyz        -> ``INVALID_REQUEST``
@@ -25,6 +27,13 @@ Example:
     >>> bad = Plan(steps=[Subgoal(step_id="s1", skill_id="press_lever", object_id="button_1")])
     >>> validate_plan(bad, g, "x", load_agent_registry("p0"), load_agent_config()).errors[0].code.value
     'UNKNOWN_SKILL'
+    >>> dance = Plan(steps=[Subgoal(step_id="s1", skill_id="play_motion", motion="macarena_001__A545")])
+    >>> rep = validate_plan(dance, g, "Do the macarena", load_agent_registry("p0"), load_agent_config())
+    >>> rep.ok, rep.executable
+    (True, True)
+    >>> moon = Plan(steps=[Subgoal(step_id="s1", skill_id="play_motion", motion="moonwalk")])
+    >>> validate_plan(moon, g, "x", load_agent_registry("p0"), load_agent_config()).errors[0].detail["cause"]
+    'unknown_motion'
 """
 
 from __future__ import annotations
@@ -38,6 +47,7 @@ from pydantic import Field
 from agentic_humanoids.agent.config import AgentConfig
 from agentic_humanoids.agent.lexicon import candidates_for, split_clauses
 from agentic_humanoids.agent.models import Clarification, Plan, RobotState
+from agentic_humanoids.agent.motions import clip_names
 from agentic_humanoids.agent.predicates import (
     SCENE_PREDICATES,
     SymbolicState,
@@ -196,6 +206,16 @@ def validate_plan(
     if not llm_xyz_mode:
         for s in steps:
             sk = skills[s.step_id]
+            if sk.takes_motion:  # object-less skill: a clip name instead of an object
+                if s.object_id is not None:
+                    errs.append(_e(agent_invalid_output, f"{s.step_id}: {s.skill_id} takes no object_id (got {s.object_id!r})", s.step_id, "unexpected_object_id", object_id=s.object_id))  # fmt: skip
+                if s.motion is None:
+                    errs.append(_e(agent_invalid_output, f"{s.step_id}: {s.skill_id} needs a motion (clip name)", s.step_id, "missing_motion", known=clip_names()))  # fmt: skip
+                elif s.motion not in clip_names():
+                    errs.append(_e(agent_invalid_output, f"{s.step_id}: unknown motion {s.motion!r}", s.step_id, "unknown_motion", motion=s.motion, known=clip_names()))  # fmt: skip
+                continue
+            if s.motion is not None:
+                errs.append(_e(agent_invalid_output, f"{s.step_id}: motion is only valid for clip-playing skills, not {s.skill_id}", s.step_id, "motion_not_applicable", motion=s.motion))  # fmt: skip
             if s.object_id is None:
                 errs.append(
                     _e(
@@ -226,6 +246,8 @@ def validate_plan(
         clauses = split_clauses(instruction, cfg)
         per_step = clauses if len(clauses) == len(steps) else [instruction] * len(steps)
         for i, s in enumerate(steps):
+            if skills[s.step_id].takes_motion:  # no scene object to disambiguate
+                continue
             cand_ids, _sep = candidates_for(
                 per_step[i], objs[s.object_id], scene_graph.objects, cfg
             )

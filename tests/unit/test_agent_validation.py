@@ -224,3 +224,48 @@ def test_lexicon_helpers():
         "sit on the chair",
     ]
     assert split_clauses("Press it", CFG) == ["Press it"]
+
+
+# --- play_motion (ticket 155): object-less step, the clip is named in `motion` -------------------------------------------
+def pm(motion, *, skill="play_motion", object_id=None):
+    return Plan(steps=[Subgoal(step_id="s1", skill_id=skill, object_id=object_id, motion=motion)])
+
+
+def test_play_motion_valid_needs_no_object_and_is_executable():
+    for g in (scene(), scene(BTN)):
+        rep = validate_plan(pm("squat_001__A359"), g, "Do a squat", P0, CFG)
+        assert rep.ok and rep.executable and rep.final_state["facts"] == []
+        assert rep.trace[0]["object_id"] is None
+
+
+@pytest.mark.parametrize(
+    "plan_,cause",
+    [
+        (pm("moonwalk"), "unknown_motion"),
+        (pm(None), "missing_motion"),
+        (pm("squat_001__A359", object_id="button_1"), "unexpected_object_id"),
+        (
+            pm("squat_001__A359", skill="press_button", object_id="button_1"),
+            "motion_not_applicable",
+        ),
+    ],
+)
+def test_play_motion_typed_errors(plan_, cause):
+    rep = validate_plan(plan_, scene(BTN), "x", P0, CFG)
+    assert not rep.ok and rep.stage == "object"
+    assert (
+        rep.errors[0].code.value == "AGENT_INVALID_OUTPUT"
+        and rep.errors[0].detail["cause"] == cause
+    )
+
+
+def test_play_motion_while_seated_violates_standing_precondition():
+    rep = validate_plan(
+        pm("squat_001__A359"),
+        scene(),
+        "Do a squat",
+        P0,
+        CFG,
+        robot_state=RobotState(posture="seated"),
+    )
+    assert rep.stage == "state" and rep.errors[0].detail["predicate"] == "standing"

@@ -9,7 +9,7 @@ Example:
     >>> from agentic_humanoids.agent.semantics import load_agent_registry
     >>> reg = load_agent_registry("p0")
     >>> reg.enabled_ids()
-    ['press_button', 'press_button_stand']
+    ['press_button', 'press_button_stand', 'play_motion']
     >>> sorted(load_agent_registry("all_skills").get("place").requires)[:2]
     ['holding(*)', 'reachable($obj)']
     >>> load_agent_registry("all_skills").get("place").in_registry
@@ -60,6 +60,7 @@ class AgentSkill:
     slow_down_range: tuple[float, float] = (1.0, 3.0)
     aliases: tuple[str, ...] = ()
     agent_enabled: bool = False  # p0 flag (semantics AND registry)
+    takes_motion: bool = False  # registry target_kind == named_clip: takes ``Subgoal.motion`` (a clip name), no object
 
     @property
     def executable(self) -> bool:
@@ -71,6 +72,17 @@ class AgentSkill:
             (True, False, False)
         """
         return self.in_registry and self.status in ("supported", "experimental")
+
+    @property
+    def takes_object(self) -> bool:
+        """True if the step names a scene object (``accepts_classes`` non-empty; ``[]`` = object-less, e.g. play_motion).
+
+        Example:
+            >>> r = load_agent_registry("all_skills")
+            >>> (r.get("press_button").takes_object, r.get("play_motion").takes_object)
+            (True, False)
+        """
+        return bool(self.accepts_classes)
 
 
 @dataclass
@@ -159,11 +171,20 @@ def load_agent_registry(
     warnings: list[str] = []
 
     reg_specs: dict[str, object] = {}
+    named_clip = (
+        "named_clip"  # == motiongen.registry.NAMED_CLIP (re-read below when the registry imports)
+    )
     source = "builtin"
     version = hashlib.sha256(sem_path.read_bytes()).hexdigest()[:16]
     sk_path = Path(skills_path) if skills_path else None
     try:
-        from agentic_humanoids.motiongen.registry import default_skills_path, load_registry
+        from agentic_humanoids.motiongen.registry import (
+            NAMED_CLIP,
+            default_skills_path,
+            load_registry,
+        )
+
+        named_clip = NAMED_CLIP
 
         p = sk_path or default_skills_path()
         if Path(p).exists():
@@ -192,14 +213,15 @@ def load_agent_registry(
             aliases = tuple(getattr(spec, "aliases", []) or [])
             reg_enabled = bool(spec.agent_enabled) and spec.status != "unsupported"
             in_reg, srange = True, _slow_range(spec)
+            takes_motion = getattr(spec, "target_kind", None) == named_clip
         elif sid in BUILTIN_SKILLS and not reg_specs:
             b = BUILTIN_SKILLS[sid]
             status, desc, aliases = b["status"], b["description"], tuple(b["aliases"])
             reg_enabled = status == "supported"
-            in_reg, srange = True, (1.0, 3.0)
+            in_reg, srange, takes_motion = True, (1.0, 3.0), False
         else:  # planned: not in skills.yaml
             status, desc, aliases = "planned", sm.get("description", sid), ()
-            reg_enabled, in_reg, srange = False, False, (1.0, 3.0)
+            reg_enabled, in_reg, srange, takes_motion = False, False, (1.0, 3.0), False
         if sid not in sem_skills:
             warnings.append(f"{sid}: no entry in skill_semantics.yaml (disabled for the agent)")
         enabled = bool(sm.get("agent_enabled", False)) and reg_enabled
@@ -207,6 +229,7 @@ def load_agent_registry(
             warnings.append(f"{sid}: agent_enabled in semantics but vetoed by the registry")
         skills[sid] = AgentSkill(
             skill_id=sid, description=desc, status=status, in_registry=in_reg,
+            takes_motion=takes_motion,
             accepts_classes=tuple(sm.get("accepts_classes", ["*"])),
             requires=tuple(sm.get("requires", [])), effects=tuple(sm.get("effects", [])),
             slow_down_range=srange, aliases=aliases, agent_enabled=enabled,

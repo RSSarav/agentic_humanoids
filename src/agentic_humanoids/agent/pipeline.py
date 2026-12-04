@@ -98,6 +98,9 @@ class TaskOutcome(AHModel):
     error_codes: list[str] = Field(default_factory=list)
     execute_calls: list[str] = Field(default_factory=list)
     grounded_targets: dict[str, list[float]] = Field(default_factory=dict)
+    grounded_motions: dict[str, str] = Field(
+        default_factory=dict
+    )  # step_id -> clip of every executed play_motion step
     assumptions: list[str] = Field(default_factory=list)
     replans_used: int = 0
     executable: bool | None = None
@@ -163,6 +166,7 @@ def run_task(
     state = SymbolicState(state0.posture, state0.holding)
     results: list[AgentResult] = []
     grounded: dict[str, list[float]] = {}
+    motions: dict[str, str] = {}
     turn, replans = 0, 0
     cur_scene = scene
     res = driver.run(
@@ -179,7 +183,7 @@ def run_task(
         return TaskOutcome(
             task_status=status, validate=_validate_label(first), agent_status=first.status.value,
             error_codes=[e.code.value for e in errors], execute_calls=list(ex.calls),
-            grounded_targets=grounded, assumptions=assumptions, replans_used=replans,
+            grounded_targets=grounded, grounded_motions=motions, assumptions=assumptions, replans_used=replans,
             executable=(first.validation or {}).get("non_executable_steps") == [] if first.status is AgentStatus.PLAN else None,
             first=first, results=results,
         )  # fmt: skip
@@ -202,7 +206,7 @@ def run_task(
         if (res.validation or {}).get("non_executable_steps") and not allow_plan_only:
             for step in res.plan.steps:
                 g = ground(step, cur_scene, {"pos": [0.0, 0.0, 0.0]}, held_object_id=None)
-                if g.ok:
+                if g.ok and g.request.target is not None:
                     grounded[step.object_id] = list(g.request.target.position)
             out = outcome(TaskStatus.ABORTED, [])
             out.plan_only = True
@@ -212,14 +216,17 @@ def run_task(
         for step in res.plan.steps:
             if step.step_id in ex.reperceive and scene_loader is not None:
                 cur_scene = scene_loader(ex.reperceive[step.step_id])
-            if step.object_id not in cur_scene.ids():
+            if step.object_id is not None and step.object_id not in cur_scene.ids():
                 err = perception_failed(f"{step.object_id} disappeared before {step.step_id}", stage="ground", detail={"cause": "object_not_in_scene_graph", "object_id": step.object_id})  # fmt: skip
                 failure = FailureRecord(step_id=step.step_id, skill_id=step.skill_id, object_id=step.object_id, error_code=err.code, retryable=err.retryable, detail=err.detail)  # fmt: skip
                 break
             g = ground(step, cur_scene, {"pos": [0.0, 0.0, 0.0]}, held_object_id=state.holding)
             if not g.ok:
                 return outcome(TaskStatus.ERROR, [g.error])
-            grounded[step.object_id] = list(g.request.target.position)
+            if g.request.target is not None:
+                grounded[step.object_id] = list(g.request.target.position)
+            else:  # object-less clip step (play_motion)
+                motions[step.step_id] = g.request.options["clip"]
             err = ex.execute(plan_idx, step.step_id, g.request)
             if err is not None:
                 failure = FailureRecord(step_id=step.step_id, skill_id=step.skill_id, object_id=step.object_id, error_code=err.code, retryable=err.retryable, detail=err.detail)  # fmt: skip
@@ -305,6 +312,10 @@ def check_case(case: GoldenCase, out: TaskOutcome) -> list[str]:
     want("executable", out.executable)
     want("plan_only", out.plan_only)
     want("repaired", out.first.repaired if out.first else None)
+    if "grounded_motions" in pe and pe["grounded_motions"] != out.grounded_motions:
+        bad.append(
+            f"grounded_motions: expected {pe['grounded_motions']}, got {out.grounded_motions}"
+        )
     if "grounded_targets" in pe:
         for oid, xyz in pe["grounded_targets"].items():
             got = out.grounded_targets.get(oid)

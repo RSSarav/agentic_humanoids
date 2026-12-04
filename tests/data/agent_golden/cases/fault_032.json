@@ -1,0 +1,37 @@
+{
+ "case_id": "fault_032",
+ "category": "fault",
+ "description": "155: play_motion takes no object_id",
+ "registry_profile": "p0",
+ "scene_id": "btn_far",
+ "instruction": "Dance",
+ "expected": {
+  "tool": "plan_sequence",
+  "steps": [
+   {
+    "skill_id": "play_motion",
+    "object_id": null,
+    "motion": "dance_in_da_party_001__A464"
+   }
+  ]
+ },
+ "replay_response": {
+  "tool_name": "plan_sequence",
+  "steps": [
+   {
+    "step_id": "s1",
+    "skill_id": "play_motion",
+    "object_id": "button_1",
+    "motion": "dance_in_da_party_001__A464"
+   }
+  ]
+ },
+ "pipeline_expect": {
+  "validate": "error:AGENT_INVALID_OUTPUT",
+  "agent_status": "ERROR",
+  "task_status": "ERROR",
+  "error_code": "AGENT_INVALID_OUTPUT",
+  "execute_calls": [],
+  "matches_expected": false
+ }
+}

@@ -101,3 +101,18 @@
 {"case_id": "policy_003", "category": "policy", "scene_id": "btn_lr", "registry_profile": "p0", "instruction": "Press the left button"}
 {"case_id": "attr_013", "category": "attribute", "scene_id": "table_mugs", "registry_profile": "all_skills", "instruction": "Pick up the green mug on the table"}
 {"case_id": "multi_006", "category": "multi_step", "scene_id": "table_red_ball_basket", "registry_profile": "all_skills", "instruction": "Pick up the red ball from the table and put it in the basket"}
+{"case_id": "play_001", "category": "direct", "scene_id": "btn_far", "registry_profile": "p0", "instruction": "Dance"}
+{"case_id": "play_002", "category": "direct", "scene_id": "empty", "registry_profile": "p0", "instruction": "Do a squat"}
+{"case_id": "play_003", "category": "direct", "scene_id": "btn_far", "registry_profile": "p0", "instruction": "Do a lunge"}
+{"case_id": "play_004", "category": "paraphrase", "scene_id": "btn_far", "registry_profile": "p0", "instruction": "Show me the macarena"}
+{"case_id": "play_005", "category": "direct", "scene_id": "btn_far", "registry_profile": "p0", "instruction": "Do a kick"}
+{"case_id": "play_006", "category": "direct", "scene_id": "btn_far", "registry_profile": "p0", "instruction": "Kick with your left leg"}
+{"case_id": "play_007", "category": "direct", "scene_id": "btn_far", "registry_profile": "p0", "instruction": "Do a jump"}
+{"case_id": "play_008", "category": "direct", "scene_id": "btn_far", "registry_profile": "p0", "instruction": "Walk in a circle"}
+{"case_id": "play_009", "category": "multi_step", "scene_id": "btn_far", "registry_profile": "p0", "instruction": "Dance and then do a squat"}
+{"case_id": "amb_009", "category": "ambiguous", "scene_id": "btn_far", "registry_profile": "p0", "instruction": "Do some exercise"}
+{"case_id": "play_infeas_001", "category": "infeasible", "scene_id": "btn_far", "registry_profile": "p0", "instruction": "Do the moonwalk"}
+{"case_id": "fault_030", "category": "fault", "scene_id": "btn_far", "registry_profile": "p0", "instruction": "Do the moonwalk"}
+{"case_id": "fault_031", "category": "fault", "scene_id": "btn_far", "registry_profile": "p0", "instruction": "Press the button"}
+{"case_id": "fault_032", "category": "fault", "scene_id": "btn_far", "registry_profile": "p0", "instruction": "Dance"}
+{"case_id": "fault_033", "category": "fault", "scene_id": "btn_far", "registry_profile": "p0", "instruction": "Dance"}
