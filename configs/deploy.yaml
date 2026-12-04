@@ -1,0 +1,10 @@
+# Reference stream to SONIC's deployment binary (src/agentic_humanoids/deploy). Loaded by deploy.config.load_stream_config().
+config_version: 1
+
+bind_host: 127.0.0.1    # interface the PUB socket binds; the binary connects here (--zmq-host). No auth: keep it on
+                        # localhost or a private robot network.
+port: 5556              # the binary's --zmq-port default
+topic: pose             # the binary's --zmq-topic default
+lookahead_frames: 60    # frames sent beyond "now" in every message. The policy's g1 encoder reads 10 frames at step 5,
+                        # so 45 is the minimum; the other 15 (0.3 s) cover late or lost messages.
+send_queue_messages: 2  # ZMQ send high-water mark: a stalled subscriber gets the newest windows, not a backlog
