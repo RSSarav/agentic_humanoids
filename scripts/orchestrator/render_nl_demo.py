@@ -17,6 +17,7 @@ import argparse
 import json
 import os
 import sys
+import textwrap
 from pathlib import Path
 
 import numpy as np
@@ -26,8 +27,9 @@ sys.path.insert(0, str(REPO / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 
-def card_lines(row: dict, stages: str | None = None) -> list[str]:
-    """Title-card text for one ``rows.jsonl`` row (``stages``: optional line naming the perception / motion source).
+def card_lines(row: dict, stages: str | None = None, who: str | None = None, width: int = 84) -> list[str]:
+    """Title-card text for one ``rows.jsonl`` row (``stages``: optional line naming the perception / motion source;
+    ``who``: agent label, default from ``agent_source``). Lines longer than ``width`` characters wrap.
 
     Example:
         >>> card_lines({"instruction": "Dance", "plan": ["play_motion(dance_in_da_party_001__A464)"], "status": "SUCCEEDED",
@@ -40,7 +42,7 @@ def card_lines(row: dict, stages: str | None = None) -> list[str]:
     """
     plan = row["plan"]
     src = row.get("agent_source") or "replay"
-    who = "agent (replayed)" if src.startswith("replay") else f"agent ({src})"
+    who = who or ("agent (replayed)" if src.startswith("replay") else f"agent ({src})")
     if plan:
         agent = f"{who}: " + " -> ".join(plan)
     elif row.get("clarification"):
@@ -49,8 +51,23 @@ def card_lines(row: dict, stages: str | None = None) -> list[str]:
         agent = f"{who}: refuses (" + ", ".join(row["errors"]) + ")"
     out = [f'"{row["instruction"]}"', agent] + ([stages] if stages else [])
     out += [f"assumption: {a}" for a in row.get("assumptions") or []]
-    return out + [f"result: {row['status']}" + (f" ({', '.join(row['errors'])})" if row["status"] != "SUCCEEDED"
-                                                  and row["errors"] and row["plan"] else "")]  # fmt: skip
+    out += [f"result: {row['status']}" + (f" ({', '.join(row['errors'])})" if row["status"] != "SUCCEEDED"
+                                           and row["errors"] and row["plan"] else "")]  # fmt: skip
+    return [w for line in out for w in (textwrap.wrap(line, width, subsequent_indent="    ") or [""])]
+
+
+def agent_label(case_dir: Path, row: dict) -> str | None:
+    """``agent (<model>, live)`` from the case's recorded LLM transcript; None for replayed / unrecorded runs.
+
+    Example:
+        >>> agent_label(Path("/nonexistent"), {"agent_source": "replay (pre-built outputs)"}) is None
+        True
+    """
+    if (row.get("agent_source") or "replay").startswith("replay"):
+        return None
+    tr = case_dir / "llm_transcript.jsonl"
+    model = json.loads(tr.read_text().splitlines()[0]).get("model") if tr.exists() and tr.read_text().strip() else None
+    return f"agent ({model or row['agent_source'].split(' ')[0]}, live)"
 
 
 def stages_line(pipeline: dict | None, row: dict) -> str | None:
@@ -59,7 +76,7 @@ def stages_line(pipeline: dict | None, row: dict) -> str | None:
     Example:
         >>> stages_line({"perception_backend": "oracle", "motion_source": "api1", "api1": {"k": 8}},
         ...             {"steps": [{"skill_id": "press_button", "motion_source": "api1"}]})
-        'perception: oracle (live camera) | press motion: api1 (generated live, K=8)'
+        'perception: oracle (live camera) | press motion: generated live by API-1 (DreamControl, best of 8)'
         >>> stages_line(None, {"steps": []}) is None
         True
     """
@@ -69,7 +86,8 @@ def stages_line(pipeline: dict | None, row: dict) -> str | None:
     per = "gt (simulator state)" if pb == "gt" else f"{pb} (live camera)"
     srcs = [s.get("motion_source") for s in row.get("steps", []) if s.get("skill_id") != "play_motion"]
     src = srcs[-1] if srcs and srcs[-1] else pipeline.get("motion_source")
-    mot = f"{src} (generated live, K={pipeline['api1']['k']})" if src == "api1" and pipeline.get("api1") else str(src)
+    live = str(src).startswith("api1") and pipeline.get("api1")
+    mot = f"generated live by API-1 (DreamControl, best of {pipeline['api1']['k']})" if live else str(src)
     return f"perception: {per} | press motion: {mot}"
 
 
@@ -128,7 +146,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--size", nargs=2, type=int, default=[640, 360])
     ap.add_argument("--fps", type=float, default=20.0)
-    ap.add_argument("--card-s", type=float, default=2.5)
+    ap.add_argument("--card-s", type=float, default=2.5, help="minimum title-card time")
+    ap.add_argument("--card-s-per-line", type=float, default=0.6, help="title-card time per text line")
     a = ap.parse_args(argv)
     os.environ.setdefault("MUJOCO_GL", "egl")
     from agentic_humanoids.render.video import write_video
@@ -139,7 +158,8 @@ def main(argv: list[str] | None = None) -> int:
     pl = json.loads((run / "summary.json").read_text()).get("pipeline") if (run / "summary.json").exists() else None
     segs = []
     for r in (r for r in rows if r["seed"] == a.seed):
-        segs.append(card(card_lines(r, stages_line(pl, r)), size, int(a.card_s * a.fps)))
+        lines = card_lines(r, stages_line(pl, r), agent_label(run / f"{r['case_id']}_s{r['seed']}", r))
+        segs.append(card(lines, size, int(max(a.card_s, a.card_s_per_line * len(lines)) * a.fps)))
         for d in sorted((run / f"{r['case_id']}_s{r['seed']}").glob("step*_*/"), key=lambda p: int(p.name[4:].split("_")[0])):
             if (d / "sim_telemetry.npz").exists() and (d / "step_result.json").exists():
                 segs.append(step_frames(d, size, a.fps))

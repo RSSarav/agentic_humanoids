@@ -11,6 +11,9 @@ are all placeholders that point into these files.
   `dr_<on|off>/rows.jsonl`, `summary.json`, `summary.md`, and the clip `phase2_M155_completed.mp4`. Not in the manifest.
 - `e2e_demo/`: typed instructions through API-3 in Isaac (`scripts/orchestrator/run_nl_demo.py`): `rows.jsonl`,
   `summary.json`, `summary.md`, and the video `e2e_skills_demo.mp4` (re-encoded to 480 px). Not in the manifest.
+- `e2e_live/`: the same instructions with the live Claude agent and live API-1 generation
+  (`scripts/orchestrator/run_full_pipeline.sh`): `rows.jsonl`, `summary.json`, `summary.md`, and the video
+  `full_pipeline_claude.mp4` (re-encoded to 480 px). Not in the manifest.
 - `MANIFEST.json`: sha16, size and source path of every file.
 
 ```bash

@@ -224,6 +224,33 @@ MUJOCO_GL=egl CUDA_VISIBLE_DEVICES=<gpu> .envs/sonic/bin/python scripts/orchestr
     --run-dir runs/orchestrator/nl_demo --out runs/orchestrator/nl_demo/e2e_skills_demo.mp4
 ```
 
+## End to end with a live agent: Claude Fable 5.2 + live API-1 generation (API-3)
+
+The same nine instructions through `scripts/orchestrator/run_full_pipeline.sh` (`configs/pipeline_full.yaml` with
+`perception.backend=gt`): the agent is **live** (`claude-fable-5-2`, effort `high`, `agent.llm.claude`), the press
+reach clips are **generated live** by API-1 (DreamControl over HTTP, best of 8), then API-2 and SONIC in Isaac Lab.
+One RTX 6000 Ada, seed 0. Perception is the `gt` tier: Isaac's RTX renderer crashes on this host's driver (595.91)
+even in a bare `SimulationApp`, so the live torso camera could not run.
+
+| instruction | Claude's plan | result |
+|---|---|---|
+| Press the elevator button | `press_button(button_1)` | SUCCEEDED, 7.5 mm travel, generated clip |
+| Dance | `play_motion(dance_in_da_party_001__A464)` | SUCCEEDED |
+| Do a squat | `play_motion(squat_001__A359)` | SUCCEEDED |
+| Do a lunge | `play_motion(forward_lunge_R_001__A359_M)` | SUCCEEDED |
+| Do a kick | `play_motion(neutral_kick_R_001__A543)` | SUCCEEDED |
+| Dance and then do a squat | dance, then squat | SUCCEEDED, both steps |
+| Press the button and then dance | `press_button(button_1)`, then dance | SUCCEEDED, both steps, 10.0 mm travel |
+| Do some exercise | `play_motion(squat_001__A359)` | SUCCEEDED (Claude chose a squat; the replay asks instead) |
+| Do the moonwalk | none | TASK_FAILED (UNKNOWN_SKILL) |
+
+* No step fell. Wall time per case is 2.7-246 s (the two presses, which include live generation: 208 s and 246 s);
+  the whole run took 836 s including a 29 s Isaac launch.
+* Claude's choice for the open-ended "Do some exercise" varies between runs: in a CPU run (kinematic fake) it chose
+  a squat then a lunge. One seed per case: a demo, not an accuracy measurement.
+* Rows, summaries and video: [`results_data/e2e_live/`](results_data/e2e_live/). The video's title cards show the
+  instruction, the model, its plan and assumptions, the perception and motion source, and the result.
+
 ## Perception
 
 3D error of the button estimate vs ground truth, Isaac RTX torso camera, median / p95 / max in mm:
