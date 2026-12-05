@@ -1,0 +1,190 @@
+"""The ``executor`` slot of API-3 for the real G1: grounded box -> press point -> API-1 ``bank_only`` -> SONIC folder.
+
+Nothing is sent to the robot here. A ``SUCCEEDED`` step means "a checked reference folder is ready to play"; the
+result says so (``provenance.extra.executed_on_robot = False``) and carries the folder path and the run command.
+
+The hand target is computed in the motion frame = the feet-anchored world of ``real.capture`` (pelvis over the origin
+in DreamControl's stance, z = 0 at the soles): with the gantry rope slack the feet carry the robot and stay planted, so
+the box position relative to the feet is what does not change between capture and execution. API-1 gets it as a
+``robot_base`` target with an identity frame pose, so the bank clip (written in that same frame) needs no placement.
+
+Example:
+    >>> import numpy as np
+    >>> from agentic_humanoids.real.config import load_real_config
+    >>> cfg = load_real_config()
+    >>> np.round(press_point([0.37, -0.15, 0.95], 0.0, [0.1, 0.1, 0.1], 1.0, cfg), 3).tolist()
+    [0.32, -0.15, 0.97]
+    >>> np.round(hand_target([0.32, -0.15, 0.97], cfg), 3).tolist()
+    [0.305, -0.15, 0.97]
+"""
+
+from __future__ import annotations
+
+import json
+import time
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+from agentic_humanoids.real.config import REPO_ROOT, RealConfig
+from agentic_humanoids.schemas import ExecutionResult, Provenance, SkillRequest, Timings
+
+__all__ = ["press_point", "hand_target", "export_checked", "RealPressExecutor"]
+
+
+def press_point(center, yaw_rad: float | None, extents, top_z: float, cfg: RealConfig) -> np.ndarray:
+    """Centre of the box face toward the robot (``-x`` side), ``press_below_top_m`` under the top edge.
+
+    For a box turned by ``yaw`` the near face is ``ex/2 |cos| + ey/2 |sin|`` in front of the centre.
+
+    Example:
+        >>> from agentic_humanoids.real.config import load_real_config
+        >>> np.round(press_point([0.4, 0.0, 0.9], np.pi / 2, [0.1, 0.2, 0.1], 0.95, load_real_config()), 3).tolist()
+        [0.3, 0.0, 0.92]
+    """
+    c = np.asarray(center, float)
+    ex, ey, ez = (float(v) for v in extents)
+    y = 0.0 if yaw_rad is None else float(yaw_rad)
+    half = 0.5 * ex * abs(np.cos(y)) + 0.5 * ey * abs(np.sin(y))
+    drop = cfg.perception.press_below_top_m
+    z = float(c[2]) if ez < 2.0 * drop else float(top_z) - drop  # an object shorter than 2 x drop: press its middle
+    return np.array([c[0] - half, c[1], z])
+
+
+def hand_target(press_p, cfg: RealConfig) -> np.ndarray:
+    """Rubber-hand origin target: the fist surface (``hand_contact_offset_m`` ahead of it) ``press_depth_m`` into the face.
+
+    Example:
+        >>> from agentic_humanoids.real.config import load_real_config
+        >>> hand_target([0.3, 0.0, 1.0], load_real_config()).round(3).tolist()
+        [0.285, 0.0, 1.0]
+    """
+    e = cfg.executor
+    return np.asarray(press_p, float) + np.array([e.press_depth_m - e.hand_contact_offset_m, 0.0, 0.0])
+
+
+def export_checked(motion: Any, cfg: RealConfig) -> tuple[dict, dict, dict]:
+    """``sonic_arrays`` + ``safety_check``; if joint speed is the only failure, re-export once with the slow-down that
+    brings it under the limit (at most 3x, the API-1 bound). Returns ``(arrays, info, safety)``.
+
+    Example:
+        >>> from agentic_humanoids.real.config import load_real_config
+        >>> from agentic_humanoids.schemas import CanonicalMotion
+        >>> a, i, s = export_checked(CanonicalMotion.standing(40, fps=20.0), load_real_config())
+        >>> s["passed"], i["slow_down_factor"]
+        (True, 2.0)
+    """
+    from agentic_humanoids.real.export import safety_check, sonic_arrays
+
+    arrays, info = sonic_arrays(motion, cfg.export)
+    safety = safety_check(arrays, info, cfg.safety)
+    lim, v = cfg.safety.max_joint_speed_rad_s, safety["metrics"]["max_joint_speed_rad_s"]
+    speed_only = safety["failures"] and all(f.startswith("joint speed") for f in safety["failures"])
+    if speed_only and cfg.export.slow_down_factor < 3.0:
+        f = min(3.0, round(cfg.export.slow_down_factor * v / lim * 1.05 + 0.05, 1))
+        arrays, info = sonic_arrays(motion, cfg.export.model_copy(update={"slow_down_factor": f}))
+        safety = safety_check(arrays, info, cfg.safety)
+        safety["note"] = f"slow-down raised from {cfg.export.slow_down_factor} to {f} (peak joint speed {v:.2f} rad/s)"
+    return arrays, info, safety
+
+
+class RealPressExecutor:
+    """``(SkillRequest, k) -> ExecutionResult``: plan, export and check one press; never drives the robot.
+
+    Args:
+        perceiver: the :class:`~agentic_humanoids.real.runtime.RealTabletopPerceiver` that produced the scene graph.
+        cfg: real config. out_dir: run folder (``<out_dir>/step<k>/`` gets ``motion.npz``, ``reference/``, ``plan.json``).
+        writer: ``convert_single_motion`` (``real.export.load_writer``); None writes only the arrays (``.npz``).
+
+    Example (needs the bank ``runs/motiongen/bank/dc_real_v1``, see ``scripts/real/build_dc_stand_bank.py``)::
+
+        RealPressExecutor(perceiver, cfg, "runs/real/demo", writer)(req, 0).status.value      # 'SUCCEEDED'
+    """
+
+    def __init__(self, perceiver: Any, cfg: RealConfig, out_dir: str | Path, writer: Any = None) -> None:
+        self.perceiver, self.cfg, self.out_dir, self.writer = perceiver, cfg, Path(out_dir), writer
+        self.last: dict[str, Any] = {}
+
+    def _fail(self, req: SkillRequest, code: str, msg: str, t0: float, **extra: Any) -> ExecutionResult:
+        from agentic_humanoids.common.errors import make_error
+
+        self.last = {"status": "ERROR", "error": msg, **extra}
+        return ExecutionResult(request_id=req.request_id, skill_id=req.skill_id, status="ERROR",
+                               error=make_error(code, msg, stage="real"), timings=Timings(total_s=time.time() - t0),
+                               provenance=Provenance(skill_id=req.skill_id, extra={"executed_on_robot": False, **extra}))  # fmt: skip
+
+    def __call__(self, req: SkillRequest, k: int) -> ExecutionResult:
+        """Plan one press for ``req.object_id`` (see class docs).
+
+        Example (bank needed)::
+
+            res = ex(SkillRequest(skill_id="press_button_stand", object_id="box_1", target=...), 0)
+        """
+        from agentic_humanoids.motiongen.api import generate_motion
+        from agentic_humanoids.real.export import write_reference_folder
+        from agentic_humanoids.schemas.motion import load_npz
+
+        t0 = time.time()
+        res_tt = getattr(self.perceiver, "last_result", None)
+        tgt = None if res_tt is None else res_tt.targets.get(req.object_id or "")
+        if tgt is None:
+            return self._fail(req, "PERCEPTION_FAILED", f"no tabletop target for object {req.object_id!r}", t0)
+        meta = self.perceiver.pc.meta_for(tgt.object_id, tgt.class_name)
+        ext = list(meta.extents) if meta is not None else list(self.cfg.perception.box_extents_m)
+        center = np.asarray(tgt.center_w, float)  # world = motion frame (heading = pelvis heading, yaw-free capture)
+        press = press_point(center, tgt.yaw_rad, ext, float(tgt.top_z), self.cfg)
+        hand = hand_target(press, self.cfg)
+        step_dir = self.out_dir / f"step{k}"
+        mreq = {"request_id": f"{req.request_id}-api1", "skill_id": req.skill_id, "seed": req.seed,
+                "target": {"position": [float(v) for v in hand], "frame": "robot_base",
+                           "frame_pose_world": {"pos": [0.0, 0.0, 0.0], "quat_wxyz": [1.0, 0.0, 0.0, 0.0]}},
+                "options": {"mode": "bank_only", "out_dir": str(step_dir / "api1")}}  # fmt: skip
+        plan = {"frame": "motion (feet-anchored world, z = 0 at the soles)", "object_id": tgt.object_id,
+                "box_center": center.round(4).tolist(), "box_yaw_rad": tgt.yaw_rad, "box_extents_m": ext,
+                "box_top_z_m": round(float(tgt.top_z), 4), "table_z_m": round(float(tgt.table_z), 4),
+                "pelvis_xy_from_feet_m": self.perceiver.frame.extra.get("robot", {}).get("pelvis_xy_from_feet_m"),
+                "press_point": press.round(4).tolist(), "hand_target": hand.round(4).tolist()}  # fmt: skip
+        t1 = time.time()
+        mres = generate_motion(mreq, cfg=dict(self.cfg.executor.motiongen_overrides))
+        gen_s = time.time() - t1
+        plan["api1"] = {"state": mres.state.value, "motion_path": mres.motion_path,
+                        "error": None if mres.error is None else mres.error.model_dump(mode="json"),
+                        **{k_: mres.provenance.extra.get(k_) for k_ in ("bank_entry", "bank_distance_m", "ik", "arm")}}  # fmt: skip
+        step_dir.mkdir(parents=True, exist_ok=True)
+        if mres.state.value != "SUCCEEDED":
+            (step_dir / "plan.json").write_text(json.dumps(plan, indent=1, default=str))
+            code = mres.error.code.value if mres.error else "GENERATION_FAILED"
+            return self._fail(req, code, f"API-1: {mres.error.message if mres.error else mres.state.value}", t0, plan=plan)
+        mp = Path(mres.motion_path)
+        motion = load_npz(mp if mp.is_absolute() else REPO_ROOT / mp)
+        arrays, info, safety = export_checked(motion, self.cfg)
+        ref_dir = step_dir / "reference"
+        np.savez(step_dir / "sonic_arrays.npz", **arrays)
+        folder = write_reference_folder(arrays, ref_dir, self.cfg.export.motion_name, self.writer) if self.writer else None
+        from agentic_humanoids.adapter.fk import effector_pos
+
+        hand_plan = effector_pos(info["q_mj"], info["root_pos"], info["root_quat"], "right_rubber_hand"
+                                 if (plan["api1"].get("arm") or "right") == "right" else "left_rubber_hand")
+        pf = info["press_frame"]
+        plan["export"] = {k_: v for k_, v in info.items() if k_ not in ("q_mj", "root_pos", "root_quat")}
+        plan["export"]["hand_at_press"] = None if pf is None else np.round(hand_plan[pf], 4).tolist()
+        plan["export"]["reference_dir"] = None if folder is None else str(ref_dir)
+        plan["safety"] = safety
+        (step_dir / "plan.json").write_text(json.dumps(plan, indent=1, default=str))
+        self.last = {"status": "SUCCEEDED" if safety["passed"] else "ABORTED", "step_dir": str(step_dir), **plan}
+        extra = {"executed_on_robot": False, "plan": plan, "step_dir": str(step_dir),
+                 "note": "planned + exported only; run it on the robot with scripts/real/g1_task.sh (docs/real_robot.md)"}  # fmt: skip
+        met = {"duration_s": info["duration_s"], "max_joint_speed_rad_s": safety["metrics"]["max_joint_speed_rad_s"],
+               "ee_err_plan_mm": None if pf is None else float(1000 * np.linalg.norm(hand_plan[pf] - hand))}  # fmt: skip
+        tim = Timings(generation_s=gen_s, total_s=time.time() - t0)
+        if not safety["passed"]:
+            from agentic_humanoids.common.errors import make_error
+
+            return ExecutionResult(request_id=req.request_id, skill_id=req.skill_id, status="ABORTED", metrics=met,
+                                   motion_path=mres.motion_path, run_dir=str(step_dir), timings=tim,
+                                   error=make_error("NO_FEASIBLE_CANDIDATE", "exported motion failed the gantry checks: " + "; ".join(safety["failures"])[:500], stage="real"),
+                                   provenance=Provenance(skill_id=req.skill_id, extra=extra))  # fmt: skip
+        return ExecutionResult(request_id=req.request_id, skill_id=req.skill_id, status="SUCCEEDED", metrics=met,
+                               motion_path=mres.motion_path, run_dir=str(step_dir), timings=tim,
+                               provenance=Provenance(skill_id=req.skill_id, extra=extra))  # fmt: skip

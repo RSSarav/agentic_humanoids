@@ -1,7 +1,8 @@
 # Agentic Humanoids: documentation
 
 A **simulation-only** system that turns a natural-language instruction ("press the elevator button") into a
-whole-body motion of a Unitree G1 (29 DoF) humanoid and executes it in Isaac Lab. Nothing here runs on hardware.
+whole-body motion of a Unitree G1 (29 DoF) humanoid and executes it in Isaac Lab. Nothing here runs on hardware,
+except the [real-robot path](real_robot.md): it plans and checks a reference offline, and the user plays it on the robot.
 
 ```
 instruction ──► perception ──► agent (replayed) ──► grounding ──► API-2 execute_skill
@@ -58,6 +59,7 @@ Errors never cross a module boundary as bare exceptions: they come back as an `E
 | [agent](modules/agent.md) | replayed LLM agent: tools from the registry, parsing, validation, grounding | any (CPU) |
 | [orchestrator](modules/orchestrator.md) | re-grounding, API-2, API-3 state machine, retry policy, run reports, CLI | sonic + GPU |
 | [eval](modules/eval.md) | metrics, statistics, gates, experiment protocol and sweep runner, figures, regression | any |
+| [real](modules/real.md) | real G1 (rubber hands, gantry): capture -> API-3 -> API-1 bank -> SONIC reference folder, sim2sim gate; nothing executed | any (CPU); gate: 1 GPU |
 
 Other top-level folders: `configs/` (every tunable number), `services/motiongen_server/` (API-1 launcher),
 `scripts/` (experiments, setup, demos), `tests/{unit,contract,gpu,sim}/`, `schemas/json/` (exported JSON Schemas).
@@ -70,6 +72,7 @@ Other top-level folders: `configs/` (every tunable number), `services/motiongen_
 3. [architecture.md](architecture.md): how the processes and modules fit together.
 4. The module page of whatever you want to change.
 5. [results.md](results.md): what has been measured so far and how to re-run it.
+6. [real_robot.md](real_robot.md): planning one task for the real G1 and running it yourself on the robot.
 
 ## Conventions used everywhere
 

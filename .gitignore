@@ -94,3 +94,6 @@ venv/
 /scripts/remote/clifford/04_fetch_results.md
 /scripts/remote/clifford/05_finalize_after_unpack.sh
 /scripts/ops/gpu9_guard.sh
+
+# --- Real-robot host settings (machine-specific; template: configs/real/hosts.example.env) ---
+/configs/real/hosts.env

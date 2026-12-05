@@ -1,0 +1,86 @@
+# Real Unitree G1 (rubber hands, hanging in a gantry with ~3 cm of slack): instruction -> API-3 -> API-1 bank_only
+# (DreamControl's released real-robot stand presses + arm IK) -> SONIC reference folder for gear_sonic_deploy.
+# Read by src/agentic_humanoids/real/config.py. Host names and machine paths are NOT here: they come from
+# configs/real/hosts.env (git-ignored; template configs/real/hosts.example.env).
+config_version: 1
+
+robot:
+  # Refuse a capture when forward kinematics says the robot is not upright on its feet.
+  min_pelvis_height_m: 0.60
+  max_pelvis_height_m: 0.90
+  max_tilt_deg: 15.0
+  max_feet_height_diff_m: 0.03   # both soles must be on the floor (the feet anchor the motion frame)
+
+perception:
+  # Added to the real D435 mount pitch (perception.interop.extrinsics.hse_mount_override, 47.6 deg nose-down).
+  # Positive = the camera looks further down. See docs/real_robot.md (camera check).
+  pitch_correction_deg: 0.0
+  # Overrides for configs/perception.yaml and configs/perception/interop.yaml (dotted keys, as their loaders take).
+  # The lab's "orange" object measured hue 2-4 deg (perception.color calls that red); the wooden table is hue ~24 deg
+  # (orange bin) with saturation ~0.17, so the saturation floor is raised to keep the table out.
+  overrides:
+    - "localize.min_pixels=200"
+    - "tabletop.graspable_classes=[box]"   # only look for the box (no mug/ball "not detected" errors)
+    - "tabletop.reachability=false"        # the sim pick-stance check does not apply; API-1 checks reachability
+  interop_overrides:
+    - "query_text=class"
+    - "hsv.min_sat=0.40"
+    - "hsv.min_area_px=200"
+  # Objects to look for: class name the instruction uses -> colour the HSV grounder searches.
+  objects:
+    box: red
+  # MEASURE THE REAL BOX (x = depth away from the robot, y = width, z = height, metres). localize_tabletop uses it to
+  # extend the seen top face to the far edge, so the near face (what the hand presses) stays where the camera saw it.
+  box_extents_m: [0.10, 0.10, 0.10]
+  # Words that mean "the box" in an instruction ("touch the orange thing" -> "touch the orange box"); the agent's
+  # keyword parser only knows scene-graph class names. The rewrite is recorded in the result.
+  object_words: [thing, object, block, cube, item, brick, package]
+  # Press the near face this far below its top edge (higher = closer to the released clips' hand heights).
+  press_below_top_m: 0.03
+
+agent:
+  skill_id: press_button_stand
+  # Extra words that select the skill (added to the registry aliases for this run only).
+  aliases: [touch, tap, poke, push, press, boop, bump]
+
+executor:
+  # Fist front surface along +x from the right_rubber_hand origin, and how far past the face to aim.
+  hand_contact_offset_m: 0.035
+  press_depth_m: 0.02
+  motiongen_overrides: {bank: {version: dc_real_v1}}
+
+export:
+  # The released clips reach arm speeds of ~5-6 rad/s at 1x; DreamControl itself slows real presses 1.5x.
+  slow_down_factor: 2.0
+  # controller_default: the motion starts and ends at the deploy's default_angles (its INIT pose, held until "]") and
+  # blends to/from the clip's stance over pose_blend_s with the feet planted, so "]" does not jump (measured in sim with
+  # start_pose: motion: 8-13.5 rad/s, 63-92 Nm in the first second after "]"). motion: start at the clip's first frame.
+  start_pose: controller_default
+  # gear_sonic_deploy include/policy_parameters.hpp default_angles, MuJoCo order
+  controller_default_q_mj: [-0.312, 0.0, 0.0, 0.669, -0.363, 0.0, -0.312, 0.0, 0.0, 0.669, -0.363, 0.0, 0.0, 0.0, 0.0,
+                            0.2, 0.2, 0.0, 0.6, 0.0, 0.0, 0.0, 0.2, -0.2, 0.0, 0.6, 0.0, 0.0, 0.0]
+  pose_blend_s: 2.0
+  start_hold_s: 1.0
+  end_blend_s: 2.0
+  end_hold_s: 1.0
+  motion_name: press_stand
+
+safety:
+  max_joint_speed_rad_s: 3.0     # any joint, after slow-down
+  max_leg_motion_rad: 0.001      # legs must not move (gantry)
+  max_root_motion_m: 0.001       # pelvis must not move (gantry)
+  start_end_match_rad: 0.001     # last frame == first frame: the deploy's wrap to frame 0 does not jump
+
+sim_gate:
+  # MuJoCo sim2sim of the exported folder with the x86 build of the same deploy binary (scripts/real/sim_gate.sh).
+  # Hand checks are in the gravity-levelled pelvis frame (IMU) within +-window_s of the planned press: SONIC leans the
+  # waist/knees to balance a forward reach, so the exact press frame in the pelvis frame is not the right test.
+  enabled: true
+  timeout_s: 300
+  window_s: 1.0
+  max_reach_shortfall_m: 0.01     # fist must get within 1 cm of the planned hand x (the plan aims 2 cm into the face)
+  max_aim_err_m: 0.05             # y/z error when the fist first reaches the box face
+  max_overshoot_m: 0.10           # how far past the plan the fist may go (the box slides)
+  max_arm_tracking_err_rad: 0.15  # right arm, mean over the motion
+  max_leg_drift_rad: 0.6          # balance motion is expected (0.1-0.45 rad measured); feet off the floor gave 0.9
+  min_pelvis_height_m: 0.65

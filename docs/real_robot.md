@@ -1,0 +1,343 @@
+# Running a language instruction on the real G1: "touch the orange box"
+
+This page walks through one task end to end on the real Unitree G1 (rubber hands, hanging in the lab gantry):
+
+```
+"touch the orange box"  ->  API-3 execute_instruction  ->  API-1 generate_motion (DreamControl)  ->  SONIC on the robot
+```
+
+Everything up to the last arrow runs **offline** on the workstation and the GPU server and produces a checked reference
+folder. The robot is commanded only by the stock `gear_sonic_deploy` controller, which **you** start on the robot,
+in a terminal, with the E-stop in your hand. No script in this repository starts it.
+
+## 1. Why this task
+
+| Option | Verdict |
+|---|---|
+| Pick up the orange box | Not possible: rubber hands (no fingers), and the robot hangs in a gantry. The agent reports "pick" as infeasible. |
+| Walk to the table, then press | Not in a gantry. |
+| **Touch/press the box face with the fist, standing still** | **Chosen.** It is the one skill with released real-robot data: DreamControl published 501 real-G1 stand-press trajectories (`TrajGen/sample/Button_Press_real2`). In all of them the legs, pelvis and left arm stay fixed, so they suit a gantry. |
+
+So "touch the orange box" maps to the existing skill `press_button_stand`, executed with an object instead of a button.
+
+How each stage is served (all existing code; the new `real` module only connects them):
+
+| Stage | What runs | Code |
+|---|---|---|
+| Capture | head D435i RGB-D frame + averaged `rt/lowstate` (joints, IMU), read-only | `scripts/real/robot/capture.sh` |
+| Robot and camera pose | pelvis pose from the feet (forward kinematics) and the IMU; camera from the URDF head mount | `real/capture.py` |
+| Perception | HSV colour grounder + RGB-D lifting + tabletop rules (table plane, box centre, yaw, top) | `perception.localize_tabletop`, `perception.interop` |
+| Agent | `AgentDriver` with the keyword provider (no live LLM); only `press_button_stand` enabled | `agent`, `real/runtime.py` |
+| Grounding | scene object -> numeric target | `agent.grounding` |
+| API-3 | state machine PERCEIVE -> DECIDE -> GROUND -> VALIDATE -> EXECUTE_SKILL | `orchestrator.execute_instruction` |
+| API-1 | `generate_motion(mode="bank_only")`: nearest released DreamControl real-G1 clip + arm IK onto the exact target | `motiongen.api`, `motiongen.cache`, `motiongen.ik` |
+| Export | 2x slow-down, 50 Hz; starts and ends in the controller's standing pose (1 s hold + 2 s blend each side), arm returned to rest after the press; 14-body FK, Isaac Lab joint order; CSVs written by the deploy's own `convert_motions.py` | `real/export.py`, `adapter` |
+| Gates | joint speed, legs and pelvis still, last frame = first frame, joint limits; MuJoCo sim2sim with the same deploy binary | `real/export.py`, `scripts/real/sim_gate.sh` |
+
+Live diffusion sampling is not used: it needs the trajgen environment, which is not installed on the server. The bank
+holds DreamControl's own diffusion + retarget outputs for the real robot; the arm IK adapts the nearest one.
+
+## 2. Set up the scene
+
+**The robot**
+* In the gantry, **feet flat on the floor and the rope still carrying the robot** (lowered just until the soles touch).
+  It keeps carrying it through the start (`yes`, INIT, `]`); only once the policy holds the robot do you give the rope
+  its ~3 cm of slack (stages R1-R3 in section 4). Reason: during the 3 s INIT ramp the controller only PD-holds a pose, and with the
+  weight on the feet the robot sags into the knees and ankles (sim: ankles -0.52 to -0.68 rad against -0.36), which the
+  policy then corrects sharply at `]`. The sim gate runs exactly this procedure.
+* Facing the table squarely. The plan uses the robot heading as the press direction.
+* Built-in locomotion released to low-level control (the lab's usual procedure); nothing else commanding the motors.
+
+**The box** (the orange box on the table)
+* Measure it and put the size in `configs/real/g1_real.yaml`, `perception.box_extents_m: [depth, width, height]`
+  (default 0.10 m cube).
+* Place it so that the **face toward the robot** is:
+  * **0.28 to 0.36 m in front of the pelvis** (roughly a forearm's length from the chest; the fist travels to about
+    0.30 m),
+  * **0.10 to 0.25 m to the robot's right** of its centre line (the right fist presses; left of centre works too,
+    the motion is mirrored to the left arm),
+  * with the face's upper part at **0.90 to 1.00 m above the floor**. The press point is 3 cm below the box's top
+    edge, so a 10 cm box needs a table top at about 0.85 to 0.95 m. A lower table: raise the box on a stand.
+  * Square to the robot (the yaw is measured and handled, but square is the tested case).
+* Light enough to slide if pushed, and not fixed to the table: the plan aims the fist 2 cm into the face, and in the
+  sim gate SONIC leans into the reach and carries the fist 3.5-7.2 cm past the planned point.
+
+**The camera view**
+* Nothing else strongly red/orange in view of the head camera (the grounder looks for red: the lab's orange box
+  measured hue 2-4 deg). The wooden table is hue ~24 deg with low saturation and is ignored (`hsv.min_sat=0.40`).
+* The box's top face must be visible (the head camera looks 47.6 deg down; at these distances it is).
+* Optional: start the camera viewer to check the view: `python3 <AH_ROBOT_DIR>/ah_tools/cam_stream.py --host <robot
+  address>` on the robot, then open `http://<robot address>:8090/`. The capture uses its snapshot when it runs.
+
+## 3. One-time setup (workstation)
+
+```bash
+cp configs/real/hosts.example.env configs/real/hosts.env
+```
+Fill in `configs/real/hosts.env` (git-ignored): robot login and folders, server login, the server's repo copy, Python
+interpreters, the DreamControl checkout and the x86 deploy build. Then:
+
+```bash
+scripts/real/g1_task.sh check
+```
+```bash
+scripts/real/g1_task.sh setup
+```
+`check` lists what each machine has. `setup` copies this repository to the server, builds the bank
+`runs/motiongen/bank/dc_real_v1` there if it is missing (about 1 min: 501 clips, press frame 39, hand x 0.26-0.37 m,
+y -0.29..-0.04 m, z 0.87-1.03 m), copies the read-only capture tools to `<AH_ROBOT_DIR>/ah_tools/` on the robot, and
+installs `run_real.sh` there if it is not already present. Nothing else on the robot is touched.
+
+Dry run without the robot (a rendered scene with a 10 cm box 0.32 m ahead). It runs the whole of stage 4 and should
+print what stage 4 shows, ending in `GATE PASS`; the check image is `runs/real/synthetic/perception_check.png`:
+```bash
+scripts/real/g1_task.sh synthetic "touch the orange box"
+```
+
+### 3b. One-time: the history-pad patch in the robot's deploy binary
+
+The stock deploy fills the policy's 10-frame observation history with **zero entries** for the first 10 ticks after
+`]` (it starts logging state only then). A zero entry has the quaternion (0, 0, 0, 0), so the policy sees a zero
+gravity vector, which it never saw in training (Isaac Lab repeats the first sample instead). Measured in the sim:
+a 0.2 s leg jolt at `]`, up to 18 rad/s at an ankle. `scripts/real/deploy_patches/apply_history_pad_patch.py` makes the
+deploy repeat the oldest real entry, as in training (3 lines in `state_logger.cpp`; nothing else changes). `setup`
+copies it to `<AH_ROBOT_DIR>/ah_tools/`. On the robot (no motors move; nothing else may be using the deploy binary):
+```bash
+ssh <AH_ROBOT>
+```
+```bash
+python3 <AH_ROBOT_DIR>/ah_tools/apply_history_pad_patch.py <AH_ROBOT_DEPLOY_DIR>/src/g1/g1_deploy_onnx_ref/src/state_logger.cpp
+```
+It prints `patched` (or `already patched`, leaving the file alone). Then rebuild with the deploy's own build (the
+same `source scripts/setup_env.sh` + `just build` that upstream `deploy.sh` runs; a few minutes on the Orin;
+`setup_env.sh` may ask for your sudo password for `jetson_clocks`, and carries on with a warning without it):
+```bash
+cd <AH_ROBOT_DEPLOY_DIR> && source scripts/setup_env.sh && just build
+```
+Check that the new binary has both local patches (each prints a count above 0):
+```bash
+grep -ac HistoryPad <AH_ROBOT_DEPLOY_DIR>/target/release/g1_deploy_onnx_ref; grep -ac SoftStop <AH_ROBOT_DEPLOY_DIR>/target/release/g1_deploy_onnx_ref
+```
+`g1_task.sh check` also reports `history-pad patch ok`. `setup` leaves an existing `run_real.sh` on the robot alone;
+to get the current one (it warns when the patch is missing), copy it once from the workstation:
+```bash
+scp scripts/real/robot/run_real.sh <AH_ROBOT>:<AH_ROBOT_DIR>/run_real.sh
+```
+The server's x86 build (sim gate) is patched and rebuilt the same way (`cmake --build build` in `AH_SONIC_DEPLOY_DIR`).
+
+## 4. Step by step, with a check after each stage
+
+Do the stages in order. Each one says what to run, what it should print, and what must be true before you go on. If
+a check fails, stop and use section 5. Stages 1-6 run from the workstation and never move the robot; stages R1-R3 are
+on the robot, done by you, with the E-stop in your hand.
+
+Before you start: robot in the gantry with the rope carrying it (soles just touching the floor), E-stop in hand,
+robot network up, no other controller running, box placed as in section 2. **Mark the box's position on the table with
+tape** (two corners): stage R2 takes it away and R3 puts it back exactly there.
+
+### Stage 1. Machines and tools
+
+```bash
+scripts/real/g1_task.sh check
+```
+Pass: the server and the robot are reachable, and every line says `ok`, except that `cam_stream not running` and the
+`NOTE` line are only information. In particular:
+* `deploy binary with soft stop ok` and `history-pad patch ok` (robot), `x86 deploy history-pad patch ok` (server);
+* `bank dc_real_v1 ok`; `capture tools ok`; `interface <AH_ROBOT_IFACE> ok`.
+
+A `MISSING` or `UNREACHABLE` line names what to fix (section 3).
+
+### Stage 2. Camera view (optional, recommended the first time)
+
+On the robot:
+```bash
+python3 <AH_ROBOT_DIR>/ah_tools/cam_stream.py --host <robot address>
+```
+Open `http://<robot address>:8090/` on the workstation. Pass: the whole box, **including its top face**, is in view, and
+nothing else strongly red or orange is. Leave it running (the capture then uses its snapshot), or stop it with `Ctrl-C`.
+
+### Stage 3. Capture (camera + robot state, read-only)
+
+```bash
+scripts/real/g1_task.sh capture
+```
+Expected format (the values depend on your setup; this stage has not been run on the robot yet):
+```
+rgbd: 640x480, fx <focal px>, depth valid <N> %, centre depth <d> m -> .../rgbd.npz
+lowstate: <N> samples over <t> s; knees L <q> R <q> rad; IMU roll <deg> pitch <deg> deg -> .../lowstate.npz
+CAPTURED <AH_ROBOT_DIR>/logs/ah_capture/<run>
+RUN <run>
+```
+Pass:
+* `depth valid` above about 70 % and `centre depth` between 0.4 and 1.2 m (the table in front of the robot);
+* `lowstate` received samples and printed **no** `joints moved` warning (the robot must be still);
+* IMU roll and pitch within a few degrees (the robot hangs upright).
+
+Note the `RUN` id; the next stages use it as `<run>`.
+
+### Stage 4. Plan (perception -> agent -> grounding -> API-1 -> export -> sim gate)
+
+```bash
+scripts/real/g1_task.sh plan <run> "touch the orange box"
+```
+It prints one line per pipeline stage (measured on the rendered test scene):
+```
+status SUCCEEDED  ready True
+robot: pelvis height 0.778 m, tilt 0.0 deg
+perception: table z 0.9 m, objects [('box_1', [0.37, -0.15, 0.95])]
+check image runs/real/<run>/perception_check.png (box outline must sit on the real box)
+agent: skill press_button_stand on box_1
+box box_1 centre [0.37, -0.15, 0.95]; press point [0.32, -0.15, 0.97]; hand target [0.305, -0.15, 0.97] (motion frame...)
+API-1 SUCCEEDED: bank entry press_button_stand_312_-147_958 (0.014 m), IK {"status": "corrected", ... "residual_m": 4.5e-08}
+export: 28.4 s at 50.0 Hz, press at 6.8 s, hand at press [0.305, -0.15, 0.97]; checks PASS {'max_joint_speed_rad_s': 2.30,
+        'leg_motion_rad': 0.0, 'root_motion_m': 0.0, 'start_end_diff_rad': 0.0, 'pose_blend_max_leg_speed_rad_s': 0.24,
+        'joint_limit_violations': 0}
+REFERENCE runs/real/<run>/step0/reference
+check image (here): runs/real/<run>/perception_check.png
+== sim gate (MuJoCo sim2sim with the deploy binary, ~1-2 min)
+right arm err mean 0.068 rad; fist furthest point -0.0352 m short of the plan (negative = past it) at 0.96 s; face reached
+  at -0.18 s, aim err 0.0042 m; legs drift 0.198 rad; min pelvis z 0.752 m
+after ]: max |dq| 5.35 rad/s, max |tau| 50.0 Nm in the first 1 s
+GATE PASS
+```
+Check each line, in this order. Coordinates are metres from the robot: x forward, y left (right is negative), z up
+from the floor.
+
+| Line | Stage it checks | Pass |
+|---|---|---|
+| `robot:` | robot state (feet kinematics + IMU) | pelvis height 0.70-0.80 m, tilt under 3 deg, no `PROBLEMS` |
+| `perception:` | perception (HSV colour + depth + table rules) | exactly one object, `box_1`; its centre within 3 cm of a tape measurement (from the floor point straight below the pelvis, about midway between the ankles); `table z` within 2 cm of the measured table height |
+| `perception_check.png` | perception, by eye | open it: the **green outline sits on the real box**, the yellow `press` cross is on the face toward the robot, near its top, and the blue `hand` cross just in front of it. An outline beside or above the box means the camera angle is off (section 5) |
+| `agent:` | agent (instruction -> skill) | `press_button_stand on box_1` |
+| `box ... press point ... hand target` | grounding and press geometry | press point x = box centre x - half the box depth; hand target 1.5 cm closer to the robot; same y; z 3 cm below the box top |
+| `API-1` | DreamControl motion (bank clip + arm IK) | `SUCCEEDED`, bank distance under 0.15 m, IK `residual_m` below 0.001 |
+| `export:` | SONIC reference + gantry safety checks | `checks PASS`, `leg_motion_rad 0.0`, `max_joint_speed_rad_s` under 3 |
+| sim gate | the same deploy binary in MuJoCo, gantry procedure of stage R3 | `GATE PASS`; `after ]` peak under about 8 rad/s |
+
+If the gate says `GATE FAIL` once, run the same `plan` command again (sim runs vary); if it fails twice, move the box
+1-2 cm and start again at stage 3.
+
+### Stage 5. Copy to the robot
+
+```bash
+scripts/real/g1_task.sh push <run>
+```
+It refuses unless the plan is `ready` and the gate passed. Pass: it prints
+`READY on the robot: <AH_ROBOT_DEPLOY_DIR>/reference/ah_<run>/press_stand` and the run command.
+
+(`scripts/real/g1_task.sh go "touch the orange box"` does stages 3-5 in one go and stops at the first failure; use it
+once the stages above have passed for your setup.)
+
+### Stage R1. Start and stand, no motion (robot)
+
+This tests the start procedure alone. In a terminal on the robot:
+```bash
+ssh <AH_ROBOT>
+```
+```bash
+MOTION_DIR=reference/ah_<run>/ bash <AH_ROBOT_DIR>/run_real.sh
+```
+1. Pass before anything moves: no `WARNING` about the history-pad patch, and it asks for `yes`.
+2. Type `yes`. **The robot moves at once**: a 3 s ramp to the standing pose. Wait for `Init Done`. Pass: a smooth ramp.
+3. Press `]`. Pass: a short settle (about 0.3 s), then still. A hard jolt: stop (`O` or E-stop) and check stage 1.
+4. Wait 3-4 s, lower the rope about 3 cm (the feet now carry the robot; the rope only catches). Pass: it stands still
+   on its own for 10 s.
+5. Raise the rope until it carries the robot again, then `Ctrl-C` (3 s soft stop). Do **not** press `T` in this stage.
+
+### Stage R2. The motion with the box removed (robot)
+
+Take the box off the table (the tape marks stay). This shows where the fist goes without anything to hit. Same
+command as R1, then `yes`, `]`, wait 3-4 s, lower the rope, wait until still, and press `T` once:
+* 0-3 s: holds the standing pose, then blends to the clip's stance (slow leg motion, under 0.3 rad/s);
+* about 3-7 s: the right arm rises; **at about 6.8 s the fist is at its furthest point**. Pass: that is where the box face
+  was (the tape marks), give or take 3 cm;
+* then the arm returns to rest; from about 25.4 s the legs blend back; the motion ends at about 28.4 s (the plan output
+  gives the exact times when the planner raised the slow-down). Pass: the robot ends standing still, legs barely moved.
+
+Raise the rope, `Ctrl-C`. Then check the run from its logs (workstation):
+```bash
+scripts/real/g1_task.sh review <run>
+```
+It copies the newest `<AH_ROBOT_DIR>/logs/real_*` folder and checks it the same way as the sim gate:
+```
+right arm err mean 0.070 rad; fist furthest point -0.0555 m short of the plan (negative = past it) at 0.7 s; face reached
+  at -0.34 s, aim err 0.0301 m; legs drift 0.224 rad; min pelvis z None m
+after ]: max |dq| 5.50 rad/s, max |tau| 61.2 Nm in the first 1 s
+REAL RUN PASS
+```
+(This example output comes from a sim run's logs, as the format is the same. The pelvis height is not logged on the
+robot, hence `None`.) Pass: `REAL RUN PASS`, meaning the fist got to the face position, aim error under 5 cm, legs
+steady, `]` peak under about 8 rad/s. A fist that stops short of the face: section 5, "fist stops short".
+
+### Stage R3. Touch the box (robot)
+
+Put the box back on its tape marks. Same command, then `yes`, `]`, wait 3-4 s, lower the rope, wait until still, `T`.
+Pass: at about 6.8 s the fist touches the box face (the box may slide a few cm). When it stands still: raise the rope,
+`Ctrl-C`. Then `scripts/real/g1_task.sh review <run>` once more.
+
+If the box was moved or the robot repositioned since stage 3, the plan no longer matches: start again at stage 3.
+
+Stop at any time with `Ctrl-C` (soft stop), `O` (instant damping) or the E-stop. Logs go to
+`<AH_ROBOT_DIR>/logs/real_<time>/`.
+
+## 5. What can go wrong, and what to change
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| capture: `no rt/lowstate received` | robot off, wrong interface, or robot network down | check `AH_ROBOT_IFACE` / cable; stage 1 |
+| capture: `joints moved by more than 0.05 rad` | robot swinging in the gantry | let it settle, capture again |
+| capture: `depth valid` low or `centre depth` 0 | camera blocked, too close, or very dark / shiny surface | clear the view; better light |
+| `perception: objects []` / `PERCEPTION_FAILED` | box not red enough in the image, or too small | check the view (cam_stream); lower `hsv.min_sat` (0.40) or `localize.min_pixels`; better light |
+| two boxes / the table detected | other red things in view | remove them; raise `hsv.min_sat` |
+| box centre off by > 3 cm (tape), or the green outline in `perception_check.png` is above/below the box | camera pitch differs from the URDF mount | set `perception.pitch_correction_deg` (+ looks further down) and re-plan |
+| green outline the wrong size | `perception.box_extents_m` does not match the box | measure the box, set the extents, re-plan |
+| `TARGET_UNREACHABLE` | face too far or high | move the box closer (face 0.28-0.36 m) or lower |
+| `GENERATION_FAILED ... bank_miss` | target more than 0.15 m from every clip | place the face inside the ranges above |
+| `exported motion failed the gantry checks: joint speed` | a fast clip even at 3x | rare; move the box a few cm |
+| `robot_problems: one sole ... higher` | a foot off the floor | lower the gantry until both feet are flat |
+| agent says infeasible | instruction has no touch word or no object word | say "touch/press/tap/poke the box" (words: `agent.aliases`, `perception.object_words`) |
+| legs jolt at `]` | deploy binary without the history-pad patch, or rope slack during INIT (robot sagged) | section 3b; keep the rope carrying the robot until after `]` |
+| `GATE FAIL` | the sim2sim run tracked badly | read the failure line; re-run `g1_task.sh plan <run> ...` once (sim2sim runs vary); if it fails twice, move the box |
+| R1: hard jolt at `]` | binary without the history-pad patch, or the rope was slack during INIT | section 3b; keep the rope carrying the robot until after `]` |
+| R2: `review` says the fist stopped short / `REAL RUN FAIL` | SONIC tracks the real arm less well than the sim | raise `executor.press_depth_m` by 1-2 cm, re-plan from stage 3, repeat R2 |
+| fist stops short of the box | SONIC tracking error, box further than measured, or camera pitch | check the box position against a tape; move the box 1-2 cm closer, or raise `executor.press_depth_m` (0.02) |
+
+## 6. Safety notes
+
+* The planner never commands the robot. `run_real.sh` refuses to start without the soft-stop build, with another
+  `g1_deploy` running, or without the robot network, and asks for `yes`.
+* Every exported motion has been checked: legs and pelvis do not move in the reference (0.000 rad / m), peak joint
+  speed under 3 rad/s (slow-down raised up to 3x when needed), joint limits respected, last frame = first frame (the
+  deploy wraps to frame 0 when a motion ends, so nothing jumps).
+* The reference starts in the controller's own standing pose, so `]` asks for no pose change. What remains at `]` is
+  the policy taking over from the INIT PD hold. Peak joint speed / torque in the first second after `]`, sim gate:
+
+  | deploy binary | rope at `]` | runs | peak speed | peak torque |
+  |---|---|---|---|---|
+  | stock | slack | 6 | 8.1-13.5 rad/s | 63-94 Nm |
+  | stock | carrying | 3 | 6.9-18.5 rad/s | 70-74 Nm |
+  | history-pad patch | slack | 4 | 6.5-11.2 rad/s | 50-55 Nm |
+  | **history-pad patch** | **carrying** (this guide) | 7 | **5.3-6.6 rad/s** | 50-61 Nm |
+* The fist aims 2 cm into the box face and can travel a few cm further (balance lean); the box must be free to slide.
+
+## 7. What was verified, and what was not
+
+Verified (measured on the GPU server, rendered captures, see `tests/unit/test_real_pipeline.py`):
+* the whole chain from instruction text to SONIC CSVs: API-3 `SUCCEEDED`, hand at the press frame 0 mm from the target
+  in the plan, gantry checks pass; 5 box placements (4 succeed, the 0.45 m one is correctly `TARGET_UNREACHABLE`);
+* perception on rendered captures: box centre and table height within 1 cm; the check image draws the box outline on
+  the rendered box;
+* `review` (the real-run check) on a sim run's deploy logs, which have the format of the robot's logs;
+* MuJoCo sim2sim of the exported folder with the x86 build of the same deploy binary (soft-stop + history-pad
+  patches), run with the procedure of stage R3: 6 of 7 runs passed (fist reaches the face, aim error 0.4-3.6 cm,
+  legs drift 0.20-0.44 rad, pelvis above 0.74 m); the seventh missed the 5 cm aim limit by 0.2 mm (5.02 cm) and passed
+  when re-run. Start transition as in section 6. The fist goes 3.5-7.2 cm past the
+  planned point (SONIC leans into the reach), which is why the box must be free to slide. With the rope slack
+  before `]` it passed 3 of 6 runs (stock binary) and 2 of 4 (patched), the failures mostly on the 5 cm aim limit
+  (5.2-7.8 cm). A failed gate means "re-run the gate", as in section 5.
+
+Not verified:
+* anything on the physical robot: the robot was not reachable from the workstation while this was written, so the
+  capture scripts (`scripts/real/robot/`), the history-pad patch build on the Orin and stages R1-R3 have not been run
+  there yet, and the real camera pitch, colour thresholds and box size are unconfirmed. The stages of section 4 are
+  ordered so that each of these is checked before the robot moves the arm.
