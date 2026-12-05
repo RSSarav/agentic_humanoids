@@ -6,8 +6,15 @@ This page walks through one task end to end on the real Unitree G1 (rubber hands
 "touch the orange box"  ->  API-3 execute_instruction  ->  API-1 generate_motion (DreamControl)  ->  SONIC on the robot
 ```
 
-Everything up to the last arrow runs **offline** on the workstation and the GPU server and produces a checked reference
-folder. The robot is commanded only by the stock `gear_sonic_deploy` controller, which **you** start on the robot,
+Three machines take part:
+
+| Machine | In this lab | Does |
+|---|---|---|
+| **workstation** | your Mac | where you type every command; runs only `ssh` / `scp` / `rsync` |
+| **planning machine** | the lab GPU server (or your own Linux computer with an NVIDIA GPU: section 3a) | capture processing, perception, agent, API-1, export (CPU) and the sim gate (one NVIDIA GPU) |
+| **robot** | the G1's Orin | camera + joint-state capture (read-only), and the controller you start yourself |
+
+Everything up to the last arrow runs **offline** on the planning machine and produces a checked reference folder. The robot is commanded only by the stock `gear_sonic_deploy` controller, which **you** start on the robot,
 in a terminal, with the E-stop in your hand. No script in this repository starts it.
 
 ## 1. Why this task
@@ -34,7 +41,7 @@ How each stage is served (all existing code; the new `real` module only connects
 | Export | 2x slow-down, 50 Hz; starts and ends in the controller's standing pose (1 s hold + 2 s blend each side), arm returned to rest after the press; 14-body FK, Isaac Lab joint order; CSVs written by the deploy's own `convert_motions.py` | `real/export.py`, `adapter` |
 | Gates | joint speed, legs and pelvis still, last frame = first frame, joint limits; MuJoCo sim2sim with the same deploy binary | `real/export.py`, `scripts/real/sim_gate.sh` |
 
-Live diffusion sampling is not used: it needs the trajgen environment, which is not installed on the server. The bank
+Live diffusion sampling is not used: it needs the trajgen environment, which is not installed on the lab server. The bank
 holds DreamControl's own diffusion + retarget outputs for the real robot; the arm IK adapts the nearest one.
 
 ## 2. Set up the scene
@@ -69,24 +76,37 @@ holds DreamControl's own diffusion + retarget outputs for the real robot; the ar
 * Optional: start the camera viewer to check the view: `python3 <AH_ROBOT_DIR>/ah_tools/cam_stream.py --host <robot
   address>` on the robot, then open `http://<robot address>:8090/`. The capture uses its snapshot when it runs.
 
-## 3. One-time setup (workstation)
+## 3. One-time setup
 
+### 3a. Workstation and hosts file
+
+The workstation is the computer you type the commands on (in this lab: **your Mac**). It needs only `bash`, `ssh`,
+`scp` and `rsync`, plus `ssh` access without a password prompt (keys) to the robot and to the planning machine. Copy
+the template and fill it in:
 ```bash
 cp configs/real/hosts.example.env configs/real/hosts.env
 ```
-Fill in `configs/real/hosts.env` (git-ignored): robot login and folders, server login, the server's repo copy, Python
-interpreters, the DreamControl checkout and the x86 deploy build. Then:
+`configs/real/hosts.env` is git-ignored. It holds the robot login and folders, the planning machine (`AH_SERVER`) and
+the paths of what section 3b sets up there. For the planning machine, choose one:
 
+* **A GPU server reached over ssh** (this lab: the lab server, which already has everything of section 3b):
+  `AH_SERVER=user@server-address`, `AH_SERVER_REPO=<folder on the server for this repository's copy>`.
+* **Your own computer has an NVIDIA GPU** (Linux, x86): `AH_SERVER=local`. The "server" steps then run on the
+  workstation itself, in `AH_SERVER_REPO` (default: this checkout). A Mac cannot be the planning machine: the sim gate
+  needs an NVIDIA GPU with TensorRT.
+
+Then:
 ```bash
 scripts/real/g1_task.sh check
 ```
 ```bash
 scripts/real/g1_task.sh setup
 ```
-`check` lists what each machine has. `setup` copies this repository to the server, builds the bank
-`runs/motiongen/bank/dc_real_v1` there if it is missing (about 1 min: 501 clips, press frame 39, hand x 0.26-0.37 m,
-y -0.29..-0.04 m, z 0.87-1.03 m), copies the read-only capture tools to `<AH_ROBOT_DIR>/ah_tools/` on the robot, and
-installs `run_real.sh` there if it is not already present. Nothing else on the robot is touched.
+`check` lists what each machine has (section 4, stage 1). `setup` copies this repository to the planning machine
+(skipped when it is this checkout), builds the bank `runs/motiongen/bank/dc_real_v1` there if it is missing (about
+1 min: 501 clips, press frame 39, hand x 0.26-0.37 m, y -0.29..-0.04 m, z 0.87-1.03 m), copies the read-only capture
+tools and the deploy patches to `<AH_ROBOT_DIR>/ah_tools/` on the robot, and installs `run_real.sh` there if it is not
+already present. Nothing else on the robot is touched.
 
 Dry run without the robot (a rendered scene with a 10 cm box 0.32 m ahead). It runs the whole of stage 4 and should
 print what stage 4 shows, ending in `GATE PASS`; the check image is `runs/real/synthetic/perception_check.png`:
@@ -94,36 +114,79 @@ print what stage 4 shows, ending in `GATE PASS`; the check image is `runs/real/s
 scripts/real/g1_task.sh synthetic "touch the orange box"
 ```
 
-### 3b. One-time: the history-pad patch in the robot's deploy binary
+### 3b. The planning machine: what it needs
 
-The stock deploy fills the policy's 10-frame observation history with **zero entries** for the first 10 ticks after
-`]` (it starts logging state only then). A zero entry has the quaternion (0, 0, 0, 0), so the policy sees a zero
-gravity vector, which it never saw in training (Isaac Lab repeats the first sample instead). Measured in the sim:
-a 0.2 s leg jolt at `]`, up to 18 rad/s at an ankle. `scripts/real/deploy_patches/apply_history_pad_patch.py` makes the
-deploy repeat the oldest real entry, as in training (3 lines in `state_logger.cpp`; nothing else changes). `setup`
-copies it to `<AH_ROBOT_DIR>/ah_tools/`. On the robot (no motors move; nothing else may be using the deploy binary):
+Only the sim gate needs the GPU (about 0.2 GB on one NVIDIA GPU, and a few CPU cores); everything else in planning
+(perception, agent, API-1 `bank_only`, export, checks) runs on the CPU. On the lab server all of this exists already
+and `hosts.env` points at it. On a new machine, set up each item and put its path in `hosts.env`:
+
+| What | `hosts.env` | How |
+|---|---|---|
+| this repository | `AH_SERVER_REPO` | `setup` copies it (or the checkout itself with `AH_SERVER=local`) |
+| planning Python (CPU) | `AH_PY` | Python 3.10 or newer with six packages; tested in a fresh environment: `uv venv -p 3.10 <dir>` then `VIRTUAL_ENV=<dir> uv pip install numpy scipy pydantic pyyaml jsonschema pillow` (108 MB); `AH_PY=<dir>/bin/python` |
+| motion bank | (in the repo copy) | either copy the built bank from the lab server (6.2 MB): `rsync -a <lab server>:<its repo copy>/runs/motiongen/bank/dc_real_v1 <AH_SERVER_REPO>/runs/motiongen/bank/`, or let `setup` build it, which needs the next row |
+| DreamControl checkout + its Python (bank build only) | `AH_DC_DIR`, `AH_DC_PYTHON` | a DreamControl checkout with `TrajGen/sample/Button_Press_real2/*.pkl`, and a Python with JAX, jaxlie and torch that can load them (lab server: `environments/envs/dreamcontrol_retarget`) |
+| NVIDIA GPU + driver | `AH_SIM_GPU` (optional) | any GPU with ~0.2 GB free; the gate picks one under 5 % load if unset |
+| GR00T-WholeBodyControl checkout + its MuJoCo sim Python | `AH_GR00T_WBC_DIR`, `AH_SIM_PY` | upstream checkout; Python 3.10 with `gear_sonic[sim]`, MuJoCo and `unitree_sdk2py` (lab server: `environments/setup.sh sonic_sim`, then `sonic_models` for the policy files) |
+| x86 deploy build with the three patches | `AH_SONIC_DEPLOY_DIR`, `AH_DEPLOY_ENV_SH` | a **copy** of `gear_sonic_deploy` (with the models in `policy/release/` and `planner/target_vel/V2/`), patched and built as below; it needs TensorRT 10.13 (GR00T requires exactly this version), ONNX Runtime 1.16.3 and CUDA 12; `AH_DEPLOY_ENV_SH` is a script that puts them on the paths (lab server: `environments/setup.sh deploy` makes `environments/deploy_env.sh`) |
+| CPU cores for the gate | `AH_SIM_CORES` | e.g. `0-11`: the sim on the first core, the deploy on the rest |
+| tools | | `tmux`, `rsync`, `ssh` |
+
+Patch and build the x86 deploy copy (the same three patches as the robot, section 3c):
+```bash
+bash scripts/real/deploy_patches/apply_all.sh <AH_SONIC_DEPLOY_DIR>
+```
+```bash
+source <AH_DEPLOY_ENV_SH> && cd <AH_SONIC_DEPLOY_DIR> && mkdir -p build && cd build && cmake .. -DCMAKE_BUILD_TYPE=Release && cmake --build . -j8
+```
+`apply_all.sh` ends with `ALL PATCHES PRESENT`; patching an upstream copy this way gives exactly the sources of the
+binary the sim gate numbers in this guide come from. Then `g1_task.sh check` must show every planning-machine line
+`ok`, and the dry run above must end in `GATE PASS` (re-run it once if it does not).
+
+### 3c. The robot's deploy binary: three local patches
+
+`run_real.sh` needs the robot's `g1_deploy_onnx_ref` built with these patches (all in `scripts/real/deploy_patches/`,
+each changes only the deploy's own sources, never a submodule):
+
+| Patch | What it does | Needed |
+|---|---|---|
+| `apply_softstop_patch.py` | `Ctrl-C` ramps the gains to damping over 3 s instead of killing the process with the motors on their last command | yes (`run_real.sh` refuses without it) |
+| `apply_history_pad_patch.py` | see below: no leg jolt at `]` | yes (`run_real.sh` warns without it) |
+| `apply_initpose_patch.py` | optional `--init-pose-from-reference` (`INIT_FROM_REF=1`); not used by this guide | harmless when unused |
+
+Why the history-pad patch: the stock deploy fills the policy's 10-frame observation history with **zero entries** for
+the first 10 ticks after `]` (it starts logging state only then). A zero entry has the quaternion (0, 0, 0, 0), so the
+policy sees a zero gravity vector, which it never saw in training (Isaac Lab repeats the first sample instead).
+Measured in the sim: a 0.2 s leg jolt at `]`, up to 18 rad/s at an ankle. The patch makes the deploy repeat the oldest
+real entry, as in training (3 lines in `state_logger.cpp`; nothing else changes).
+
+`setup` copies the patches and `apply_all.sh` to `<AH_ROBOT_DIR>/ah_tools/`. On the robot (no motors move; nothing
+else may be using the deploy binary):
 ```bash
 ssh <AH_ROBOT>
 ```
 ```bash
-python3 <AH_ROBOT_DIR>/ah_tools/apply_history_pad_patch.py <AH_ROBOT_DEPLOY_DIR>/src/g1/g1_deploy_onnx_ref/src/state_logger.cpp
+bash <AH_ROBOT_DIR>/ah_tools/apply_all.sh <AH_ROBOT_DEPLOY_DIR>
 ```
-It prints `patched` (or `already patched`, leaving the file alone). Then rebuild with the deploy's own build (the
-same `source scripts/setup_env.sh` + `just build` that upstream `deploy.sh` runs; a few minutes on the Orin;
-`setup_env.sh` may ask for your sudo password for `jetson_clocks`, and carries on with a warning without it):
+It prints `patched` or `already patched` (file left alone) per patch, then `ALL PATCHES PRESENT`. Then rebuild with
+the deploy's own build (the same `source scripts/setup_env.sh` + `just build` that upstream `deploy.sh` runs; a few
+minutes on the Orin; `setup_env.sh` may ask for your sudo password for `jetson_clocks`, and carries on with a warning
+without it):
 ```bash
 cd <AH_ROBOT_DEPLOY_DIR> && source scripts/setup_env.sh && just build
 ```
-Check that the new binary has both local patches (each prints a count above 0):
+Check that the new binary has both required patches (each prints a count above 0):
 ```bash
 grep -ac HistoryPad <AH_ROBOT_DEPLOY_DIR>/target/release/g1_deploy_onnx_ref; grep -ac SoftStop <AH_ROBOT_DEPLOY_DIR>/target/release/g1_deploy_onnx_ref
 ```
-`g1_task.sh check` also reports `history-pad patch ok`. `setup` leaves an existing `run_real.sh` on the robot alone;
-to get the current one (it warns when the patch is missing), copy it once from the workstation:
+`g1_task.sh check` also reports `deploy binary with soft stop ok` and `history-pad patch ok`. `setup` leaves an
+existing `run_real.sh` on the robot alone; to get the current one (it warns when the patch is missing), copy it once
+from the workstation:
 ```bash
 scp scripts/real/robot/run_real.sh <AH_ROBOT>:<AH_ROBOT_DIR>/run_real.sh
 ```
-The server's x86 build (sim gate) is patched and rebuilt the same way (`cmake --build build` in `AH_SONIC_DEPLOY_DIR`).
+On the robot, SONIC (policy, encoder and planner) runs on the Orin's GPU through TensorRT; the CPU runs the 50 Hz
+control loop around it.
 
 ## 4. Step by step, with a check after each stage
 
@@ -140,12 +203,12 @@ tape** (two corners): stage R2 takes it away and R3 puts it back exactly there.
 ```bash
 scripts/real/g1_task.sh check
 ```
-Pass: the server and the robot are reachable, and every line says `ok`, except that `cam_stream not running` and the
+Pass: the planning machine and the robot are reachable, and every line says `ok`, except that `cam_stream not running` and the
 `NOTE` line are only information. In particular:
 * `deploy binary with soft stop ok` and `history-pad patch ok` (robot), `x86 deploy history-pad patch ok` (server);
 * `bank dc_real_v1 ok`; `capture tools ok`; `interface <AH_ROBOT_IFACE> ok`.
 
-A `MISSING` or `UNREACHABLE` line names what to fix (section 3).
+A `MISSING` or `UNREACHABLE` line names what to fix (section 3: 3b for the planning machine, 3c for the robot).
 
 ### Stage 2. Camera view (optional, recommended the first time)
 
@@ -296,9 +359,9 @@ Stop at any time with `Ctrl-C` (soft stop), `O` (instant damping) or the E-stop.
 | `exported motion failed the gantry checks: joint speed` | a fast clip even at 3x | rare; move the box a few cm |
 | `robot_problems: one sole ... higher` | a foot off the floor | lower the gantry until both feet are flat |
 | agent says infeasible | instruction has no touch word or no object word | say "touch/press/tap/poke the box" (words: `agent.aliases`, `perception.object_words`) |
-| legs jolt at `]` | deploy binary without the history-pad patch, or rope slack during INIT (robot sagged) | section 3b; keep the rope carrying the robot until after `]` |
+| legs jolt at `]` | deploy binary without the history-pad patch, or rope slack during INIT (robot sagged) | section 3c; keep the rope carrying the robot until after `]` |
 | `GATE FAIL` | the sim2sim run tracked badly | read the failure line; re-run `g1_task.sh plan <run> ...` once (sim2sim runs vary); if it fails twice, move the box |
-| R1: hard jolt at `]` | binary without the history-pad patch, or the rope was slack during INIT | section 3b; keep the rope carrying the robot until after `]` |
+| R1: hard jolt at `]` | binary without the history-pad patch, or the rope was slack during INIT | section 3c; keep the rope carrying the robot until after `]` |
 | R2: `review` says the fist stopped short / `REAL RUN FAIL` | SONIC tracks the real arm less well than the sim | raise `executor.press_depth_m` by 1-2 cm, re-plan from stage 3, repeat R2 |
 | fist stops short of the box | SONIC tracking error, box further than measured, or camera pitch | check the box position against a tape; move the box 1-2 cm closer, or raise `executor.press_depth_m` (0.02) |
 
@@ -322,12 +385,16 @@ Stop at any time with `Ctrl-C` (soft stop), `O` (instant damping) or the E-stop.
 
 ## 7. What was verified, and what was not
 
-Verified (measured on the GPU server, rendered captures, see `tests/unit/test_real_pipeline.py`):
+Verified (measured on the lab GPU server, rendered captures, see `tests/unit/test_real_pipeline.py`):
 * the whole chain from instruction text to SONIC CSVs: API-3 `SUCCEEDED`, hand at the press frame 0 mm from the target
   in the plan, gantry checks pass; 5 box placements (4 succeed, the 0.45 m one is correctly `TARGET_UNREACHABLE`);
 * perception on rendered captures: box centre and table height within 1 cm; the check image draws the box outline on
   the rendered box;
 * `review` (the real-run check) on a sim run's deploy logs, which have the format of the robot's logs;
+* both planning-machine layouts: `AH_SERVER=user@host` from the Mac, and `AH_SERVER=local` on the lab server (run from
+  the planning copy itself, and from a second checkout with results copied back); planning in a fresh Python 3.10
+  environment with only the six packages of section 3b; `apply_all.sh` on fresh upstream sources reproduces the
+  sources of the tested x86 binary exactly;
 * MuJoCo sim2sim of the exported folder with the x86 build of the same deploy binary (soft-stop + history-pad
   patches), run with the procedure of stage R3: 6 of 7 runs passed (fist reaches the face, aim error 0.4-3.6 cm,
   legs drift 0.20-0.44 rad, pelvis above 0.74 m); the seventh missed the 5 cm aim limit by 0.2 mm (5.02 cm) and passed
@@ -337,6 +404,8 @@ Verified (measured on the GPU server, rendered captures, see `tests/unit/test_re
   (5.2-7.8 cm). A failed gate means "re-run the gate", as in section 5.
 
 Not verified:
+* setting up a planning machine from nothing (the sim Python and the deploy toolchain of section 3b were reused from
+  the lab server, not reinstalled);
 * anything on the physical robot: the robot was not reachable from the workstation while this was written, so the
   capture scripts (`scripts/real/robot/`), the history-pad patch build on the Orin and stages R1-R3 have not been run
   there yet, and the real camera pitch, colour thresholds and box size are unconfirmed. The stages of section 4 are

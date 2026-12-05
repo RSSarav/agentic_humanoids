@@ -1,6 +1,7 @@
 # real (`src/agentic_humanoids/real/`): language instruction -> real Unitree G1 (rubber hands, gantry), planned offline
 
-Env: the repo env on the GPU server (any python 3.10+ with pydantic 2, numpy, scipy, opencv, yaml; CPU only). The sim
+Env: the planning machine (a GPU server over ssh, or `AH_SERVER=local`): Python 3.10+ with numpy, scipy, pydantic,
+pyyaml, jsonschema, pillow (CPU only). The sim
 gate additionally uses the gear_sonic MuJoCo sim and the x86 build of the deploy binary (one GPU, ~0.2 GB).
 Guide for running it on the robot: [real_robot.md](../real_robot.md).
 
@@ -37,8 +38,8 @@ D435i RGB-D + lowstate --> real.capture: pelvis pose from feet + IMU, camera pos
 
 Scripts: `scripts/real/g1_task.sh` (workstation orchestrator: check, setup, capture, plan, push, go, synthetic, review), `plan_task.py` (server entry), `sim_gate.sh` +
 `sim_gate_eval.py`, `build_dc_stand_bank.py` (bank), `sim/headless_sim.py`, `robot/` (read-only capture, camera
-server, `run_real.sh`), `deploy_patches/apply_history_pad_patch.py` (gear_sonic_deploy patch, applied to deploy copies
-only: the stock deploy zero-pads the policy's 10-frame history for 0.2 s after "]", a zero gravity vector the policy
+server, `run_real.sh`), `deploy_patches/` (gear_sonic_deploy patches, applied to deploy copies only with `apply_all.sh`: soft stop on
+Ctrl-C, optional init pose, and the history-pad patch: the stock deploy zero-pads the policy's 10-frame history for 0.2 s after "]", a zero gravity vector the policy
 never saw in training, and the legs jolt; the patch repeats the oldest real entry, as Isaac Lab does).
 
 ## The start ("]") and the gantry

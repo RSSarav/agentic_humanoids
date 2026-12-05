@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Workstation orchestrator for the real G1: language instruction -> capture (robot) -> plan + sim gate (GPU server)
-# -> reference folder on the robot. It NEVER starts the controller: the last step prints the command you run yourself
+# Workstation orchestrator for the real G1: language instruction -> capture (robot) -> plan + sim gate (planning
+# machine with an NVIDIA GPU) -> reference folder on the robot. It NEVER starts the controller: the last step prints the command you run yourself
 # on the robot (gantry, E-stop in hand). Full walkthrough: docs/real_robot.md.
 #
 #   scripts/real/g1_task.sh check                       # reachability + everything each machine needs
@@ -14,6 +14,8 @@
 #
 # Hosts and paths: configs/real/hosts.env (template configs/real/hosts.example.env). The robot side only reads
 # sensors (scripts/real/robot/capture.sh) and receives files under AH_ROBOT_DIR; nothing else on the robot is touched.
+# Planning machine: AH_SERVER=user@host (a GPU server, over ssh) or AH_SERVER=local (this computer has the GPU and the
+# environments; the "server" steps then run here, in AH_SERVER_REPO, which defaults to this repository).
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$HERE/../.." && pwd)"
@@ -23,13 +25,28 @@ while IFS='=' read -r k v; do [ -n "${!k:-}" ] || export "$k=$v"; done < <(grep 
 SSH=(ssh -o ConnectTimeout=10 -o BatchMode=yes)
 SCP=(scp -q -o ConnectTimeout=10 -o BatchMode=yes)
 robot() { "${SSH[@]}" "$AH_ROBOT" "$@"; }
-server() { "${SSH[@]}" "$AH_SERVER" "$@"; }
+LOCAL=0; [ "${AH_SERVER:-}" = local ] && LOCAL=1
+if [ $LOCAL = 1 ]; then
+  AH_SERVER_REPO="$(cd "${AH_SERVER_REPO:-$REPO}" 2>/dev/null && pwd || echo "${AH_SERVER_REPO:-$REPO}")"
+  server() { bash -c "$*"; }                  # the planning machine is this computer
+  sv() { echo "$1"; }                         # a planning-machine path as an scp argument
+else
+  server() { "${SSH[@]}" "$AH_SERVER" "$@"; }
+  sv() { echo "$AH_SERVER:$1"; }
+fi
+SAME=0; [ $LOCAL = 1 ] && [ "$AH_SERVER_REPO" = "$REPO" ] && SAME=1   # planning copy = this checkout
+fetch() {  # fetch <planning-machine file>... <local dir>: copy results back here (nothing to do when SAME=1)
+  [ $SAME = 1 ] && return 0
+  local n=$#; local dst="${!n}"; local args=(); local i=1
+  for a in "$@"; do [ $i -lt $n ] && args+=("$(sv "$a")"); i=$((i + 1)); done
+  "${SCP[@]}" "${args[@]}" "$dst"
+}
 SPY="cd $AH_SERVER_REPO && OMP_NUM_THREADS=4 OPENBLAS_NUM_THREADS=4 $AH_PY"
 TOOLS="$AH_ROBOT_DIR/ah_tools"
 
 cmd_check() {
   local ok=1
-  echo "== server $AH_SERVER"
+  echo "== planning machine $AH_SERVER (repo copy $AH_SERVER_REPO)"
   if server true; then
     server "test -x $AH_PY && echo '  repo python ok' || echo '  MISSING AH_PY'; \
             test -f $AH_SERVER_REPO/runs/motiongen/bank/dc_real_v1/index.json && echo '  bank dc_real_v1 ok' || echo '  bank missing (run setup)'; \
@@ -56,9 +73,15 @@ cmd_check() {
 }
 
 cmd_setup() {
-  echo "== sync repo -> $AH_SERVER:$AH_SERVER_REPO"
-  rsync -a --exclude .git --exclude __pycache__ --exclude runs --exclude logs --exclude .envs --exclude assets \
-        --exclude submodules --exclude internal --exclude .tmp -e "${SSH[*]}" "$REPO/" "$AH_SERVER:$AH_SERVER_REPO/"
+  local ex=(--exclude .git --exclude __pycache__ --exclude runs --exclude logs --exclude .envs --exclude assets
+            --exclude submodules --exclude internal --exclude .tmp)
+  if [ $SAME = 1 ]; then
+    echo "== planning machine is this checkout ($REPO): nothing to sync"
+  elif [ $LOCAL = 1 ]; then
+    echo "== sync repo -> $AH_SERVER_REPO"; mkdir -p "$AH_SERVER_REPO"; rsync -a "${ex[@]}" "$REPO/" "$AH_SERVER_REPO/"
+  else
+    echo "== sync repo -> $AH_SERVER:$AH_SERVER_REPO"; rsync -a "${ex[@]}" -e "${SSH[*]}" "$REPO/" "$AH_SERVER:$AH_SERVER_REPO/"
+  fi
   if server "test -f $AH_SERVER_REPO/runs/motiongen/bank/dc_real_v1/index.json"; then
     echo "== bank dc_real_v1 present"
   else
@@ -69,7 +92,7 @@ cmd_setup() {
   echo "== robot tools -> $AH_ROBOT:$TOOLS"
   robot "mkdir -p $TOOLS $AH_ROBOT_DIR/logs/ah_capture"
   "${SCP[@]}" "$HERE"/robot/capture.sh "$HERE"/robot/capture_lowstate.py "$HERE"/robot/capture_rgbd.py \
-              "$HERE"/robot/cam_stream.py "$HERE"/deploy_patches/apply_history_pad_patch.py "$AH_ROBOT:$TOOLS/"
+              "$HERE"/robot/cam_stream.py "$HERE"/deploy_patches/*.py "$HERE"/deploy_patches/apply_all.sh "$AH_ROBOT:$TOOLS/"
   if robot "test -f $AH_ROBOT_DIR/run_real.sh"; then
     echo "   run_real.sh already on the robot (left as is; repo copy: scripts/real/robot/run_real.sh)"
   else
@@ -84,9 +107,9 @@ cmd_capture() {
   robot "AH_ROBOT_IFACE=$AH_ROBOT_IFACE AH_ROBOT_SIM_PY=$AH_ROBOT_SIM_PY AH_ROBOT_CYCLONEDDS_HOME=$AH_ROBOT_CYCLONEDDS_HOME \
          AH_ROBOT_CAM_URL=${AH_ROBOT_CAM_URL:-} bash $TOOLS/capture.sh $rdir"
   server "mkdir -p $AH_SERVER_REPO/runs/real/$run"
-  "${SCP[@]}" -3 "$AH_ROBOT:$rdir/rgbd.npz" "$AH_ROBOT:$rdir/lowstate.npz" "$AH_SERVER:$AH_SERVER_REPO/runs/real/$run/"
+  "${SCP[@]}" -3 "$AH_ROBOT:$rdir/rgbd.npz" "$AH_ROBOT:$rdir/lowstate.npz" "$(sv "$AH_SERVER_REPO/runs/real/$run/")"
   mkdir -p "$REPO/runs/real/$run"
-  "${SCP[@]}" "$AH_SERVER:$AH_SERVER_REPO/runs/real/$run/*.npz" "$REPO/runs/real/$run/"
+  fetch "$AH_SERVER_REPO/runs/real/$run/rgbd.npz" "$AH_SERVER_REPO/runs/real/$run/lowstate.npz" "$REPO/runs/real/$run/"
   echo "RUN $run"
 }
 
@@ -95,17 +118,17 @@ _gate_enabled() { server "$SPY -c 'import sys; sys.path.insert(0, \"src\"); from
 cmd_plan() {
   local run="${1:?run}" instr="${2:?instruction}" rc=0 extra=""
   [ "$run" = "synthetic" ] && extra="--synthetic" || extra="--rgbd runs/real/$run/rgbd.npz --lowstate runs/real/$run/lowstate.npz"
-  echo "== plan on the server: \"$instr\""
+  echo "== plan on the planning machine: \"$instr\""
   server "$SPY scripts/real/plan_task.py --instruction $(printf %q "$instr") $extra --out runs/real/$run" || rc=$?
   mkdir -p "$REPO/runs/real/$run"
-  "${SCP[@]}" "$AH_SERVER:$AH_SERVER_REPO/runs/real/$run/summary.json" "$AH_SERVER:$AH_SERVER_REPO/runs/real/$run/perception_check.png" \
-              "$REPO/runs/real/$run/" 2>/dev/null || true
+  fetch "$AH_SERVER_REPO/runs/real/$run/summary.json" "$AH_SERVER_REPO/runs/real/$run/perception_check.png" \
+        "$REPO/runs/real/$run/" 2>/dev/null || true
   echo "check image (here): runs/real/$run/perception_check.png"
   [ $rc = 0 ] || { echo "PLAN NOT READY (see runs/real/$run/summary.json)"; return 1; }
   if [ "$(_gate_enabled)" = "True" ]; then
     echo "== sim gate (MuJoCo sim2sim with the deploy binary, ~1-2 min)"
     server "cd $AH_SERVER_REPO && bash scripts/real/sim_gate.sh runs/real/$run/step0" | grep -vE "^\s*$" | tail -4 || rc=$?
-    "${SCP[@]}" "$AH_SERVER:$AH_SERVER_REPO/runs/real/$run/step0/sim_gate/gate.json" "$REPO/runs/real/$run/" 2>/dev/null || true
+    fetch "$AH_SERVER_REPO/runs/real/$run/step0/sim_gate/gate.json" "$REPO/runs/real/$run/" 2>/dev/null || true
     [ $rc = 0 ] || { echo "GATE did not pass (runs/real/$run/gate.json): run the same plan command once more; twice: move the box"; return 1; }
   fi
 }
@@ -128,7 +151,7 @@ EOF"
   local name; name="$(server "ls $src/reference | head -1")"
   local dst="$AH_ROBOT_DEPLOY_DIR/reference/ah_$run"
   robot "mkdir -p $dst/$name"
-  "${SCP[@]}" -3 "$AH_SERVER:$src/reference/$name/*" "$AH_ROBOT:$dst/$name/"
+  "${SCP[@]}" -3 "$(sv "$src/reference/$name")"/* "$AH_ROBOT:$dst/$name/"
   robot "test -f $dst/$name/joint_pos.csv" || { echo "copy to the robot failed"; return 1; }
   cat <<EOF
 
@@ -147,9 +170,9 @@ cmd_review() {
   [ -n "$logs" ] || logs="$(robot "ls -1dt $AH_ROBOT_DIR/logs/real_* 2>/dev/null | head -1")"
   [ -n "$logs" ] || { echo "no run logs under $AH_ROBOT_DIR/logs/real_* on the robot"; return 1; }
   local dst="$AH_SERVER_REPO/runs/real/$run/step0/robot_logs"
-  echo "== review: $AH_ROBOT:$logs -> server $dst"
+  echo "== review: $AH_ROBOT:$logs -> planning machine $dst"
   server "rm -rf $dst && mkdir -p $dst"
-  "${SCP[@]}" -3 "$AH_ROBOT:$logs/*.csv" "$AH_SERVER:$dst/"
+  "${SCP[@]}" -3 "$AH_ROBOT:$logs/*.csv" "$(sv "$dst/")"
   server "$SPY scripts/real/sim_gate_eval.py runs/real/$run/step0 --real-logs runs/real/$run/step0/robot_logs"
 }
 
@@ -162,5 +185,5 @@ case "${1:-}" in
   review) shift; cmd_review "$@" ;;
   go) shift; run="$(date +%Y%m%d_%H%M%S)"; cmd_capture "$run" && cmd_plan "$run" "${1:?instruction}" && cmd_push "$run" ;;
   synthetic) shift; cmd_plan synthetic "${1:?instruction}" ;;
-  *) sed -n '2,16p' "$0"; exit 2 ;;
+  *) sed -n '2,18p' "$0"; exit 2 ;;
 esac
