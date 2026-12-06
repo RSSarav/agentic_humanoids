@@ -1,7 +1,7 @@
-"""Replayed LLM agent: tool definitions, replay provider, schema-enforced calls, grounding, validation, fixtures.
+"""Language agent: provider interface, tool definitions, schema-enforced calls, grounding, validation, fixtures.
 
 Public entry points: :class:`AgentDriver` (``run(instruction, scene_graph) -> AgentResult``), :func:`build_tools`,
-:class:`ReplayProvider`, :func:`validate_plan`, :func:`ground`, :class:`GoldenSet`. CPU only; no LLM SDK, no API key.
+:class:`ReplayProvider`, :func:`validate_plan`, :func:`ground`, :class:`GoldenSet`. Offline replay requires no provider credentials.
 """
 
 from agentic_humanoids.agent.config import AgentConfig, load_agent_config

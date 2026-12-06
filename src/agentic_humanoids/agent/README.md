@@ -1,7 +1,6 @@
-# agent — replayed LLM agent (issues 072-076, 145)
+# Agent providers, tool calls and grounding
 
-**Env:** pure Python (pydantic v2, pyyaml, jsonschema); tested in `.envs/trajgen` (py3.10) and `.envs/sonic` (py3.11). **CPU only, no GPU, no network, no LLM SDK or API key.**
-The agent is assumed to work: it is exercised only through the **replay provider** (pre-built outputs). Results are labelled `agent_source: "replay (pre-built outputs)"`; they prove the pipeline, not model accuracy.
+Replay and mock providers run offline. The optional Claude provider uses network access, credentials and the LLM dependency extra. Results record the provider used. See the [agent guide](../../../docs/modules/agent.md) and [separate replay and live evaluations](../../../docs/results.md).
 
 ## What it does
 instruction + `SceneGraph` -> tools generated from the registry -> prompt (`configs/agent/prompts/v1.md`) -> provider call (replay) -> schema-enforced parse (one repair round) -> normalised `list[Subgoal]` -> validation by symbolic execution -> `AgentResult` (plan | clarification | infeasible | typed error). The LLM picks `skill_id` + `object_id`; **numeric targets come from `ground()` (perception), never from the LLM.** left/right are from the robot's viewpoint (left = +y in `robot_base`).

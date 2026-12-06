@@ -1,7 +1,6 @@
 # deploy — reference stream to SONIC's deployment binary, and a recorder of its state
 
-Sends 50 Hz joint references to `g1_deploy_onnx_ref --input-type zmq` (stream protocol v1), and records the
-state the binary publishes on its output socket, read-only. Neither has been run against the binary yet. Interface, the binary behaviour it is built around, and limits: [docs/modules/deploy.md](../../../docs/modules/deploy.md).
+The publisher streams upstream pose windows or onboard MessagePack commands. The recorder subscribes to controller telemetry. The onboard decoder has been exercised independently of motor tracking. See the [deployment guide](../../../docs/modules/deploy.md).
 
 | File | Contents |
 |---|---|

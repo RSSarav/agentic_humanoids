@@ -11,8 +11,7 @@ instruction + perception (gt | oracle | learned | hybrid) ──► agent ──
                      API-2 execute_skill            API-3 execute_instruction
 ```
 
-**Status:** every module is *built, awaiting the user's approval*. Nothing counts as accepted until the user
-says so. Documentation starts at [docs/index.md](docs/index.md); measured results are in
+Documentation starts at [docs/index.md](docs/index.md); measured results are in
 [docs/results.md](docs/results.md); architecture, design choices and work in progress are in
 [docs/architecture.md](docs/architecture.md).
 
