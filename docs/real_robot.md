@@ -1,5 +1,8 @@
 # Running a language instruction on the real G1: "touch the orange box"
 
+**Gate limitation verified December 6, 2026.** The evaluator counts rows after the first playback edge even if playback immediately stops. An offline test with one active tick, missing pelvis-height samples and 696 subsequent reference-aligned rows returned a pass. Until the evaluator checks continuous playback and required telemetry, inspect the raw playback interval, joint telemetry and pelvis-height coverage before interpreting any pass. Preserve failed attempts in the trial record.
+
+
 This page walks through one task end to end on the real Unitree G1 (rubber hands, hanging in the lab gantry):
 
 ```
@@ -141,7 +144,7 @@ source <AH_DEPLOY_ENV_SH> && cd <AH_SONIC_DEPLOY_DIR> && mkdir -p build && cd bu
 ```
 `apply_all.sh` ends with `ALL PATCHES PRESENT`; patching an upstream copy this way gives exactly the sources of the
 binary the sim gate numbers in this guide come from. Then `g1_task.sh check` must show every planning-machine line
-`ok`, and the dry run above must end in `GATE PASS` (re-run it once if it does not).
+`ok`, and the dry run above must end in `GATE PASS` (investigate a failure and retain its logs).
 
 ### 3c. The robot's deploy binary: three local patches
 
@@ -360,7 +363,7 @@ Stop at any time with `Ctrl-C` (soft stop), `O` (instant damping) or the E-stop.
 | `robot_problems: one sole ... higher` | a foot off the floor | lower the gantry until both feet are flat |
 | agent says infeasible | instruction has no touch word or no object word | say "touch/press/tap/poke the box" (words: `agent.aliases`, `perception.object_words`) |
 | legs jolt at `]` | deploy binary without the history-pad patch, or rope slack during INIT (robot sagged) | section 3c; keep the rope carrying the robot until after `]` |
-| `GATE FAIL` | the sim2sim run tracked badly | read the failure line; re-run `g1_task.sh plan <run> ...` once (sim2sim runs vary); if it fails twice, move the box |
+| `GATE FAIL` | the sim2sim run tracked badly | inspect the failure and retain the run; record any repeat as a separate trial |
 | R1: hard jolt at `]` | binary without the history-pad patch, or the rope was slack during INIT | section 3c; keep the rope carrying the robot until after `]` |
 | R2: `review` says the fist stopped short / `REAL RUN FAIL` | SONIC tracks the real arm less well than the sim | raise `executor.press_depth_m` by 1-2 cm, re-plan from stage 3, repeat R2 |
 | fist stops short of the box | SONIC tracking error, box further than measured, or camera pitch | check the box position against a tape; move the box 1-2 cm closer, or raise `executor.press_depth_m` (0.02) |
@@ -401,7 +404,7 @@ Verified (measured on the lab GPU server, rendered captures, see `tests/unit/tes
   when re-run. Start transition as in section 6. The fist goes 3.5-7.2 cm past the
   planned point (SONIC leans into the reach), which is why the box must be free to slide. With the rope slack
   before `]` it passed 3 of 6 runs (stock binary) and 2 of 4 (patched), the failures mostly on the 5 cm aim limit
-  (5.2-7.8 cm). A failed gate means "re-run the gate", as in section 5.
+  (5.2-7.8 cm). Report first-attempt failures separately from retries.
 
 Not verified:
 * setting up a planning machine from nothing (the sim Python and the deploy toolchain of section 3b were reused from
