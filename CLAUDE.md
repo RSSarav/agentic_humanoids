@@ -11,7 +11,7 @@ The main execution pipeline uses a simulated Unitree G1 (29 DoF):
 natural-language instruction (+ scene) → **perception** → **agent** (replay or live provider) → 3D grounding →
 **motiongen** (DreamControl: OmniControl diffusion + PyRoki retarget + IK) → **adapter** (DreamControl 27-DoF → G1-29,
 ground fix, validation) → **tracking** (pretrained GEAR-SONIC whole-body policy in Isaac Lab) → **sim** (scenes, detectors)
-→ **eval** (metrics, sweeps, statistics). See the deployment module for hardware transport.
+→ **eval** (metrics, sweeps, statistics). See `deploy` for hardware transport and `docs/real_robot.md` for the standing-press workflow.
 
 Three APIs (see `docs/apis.md`):
 - **API-1** `generate_motion(MotionRequest) -> MotionResult` — `src/agentic_humanoids/motiongen/` (library) and
@@ -27,7 +27,7 @@ All APIs return structured errors (`ErrorCode` in `src/agentic_humanoids/common/
 
 | Path | Contents |
 |---|---|
-| `src/agentic_humanoids/<module>/` | one package per module, each with a `README.md`: `common`, `schemas`, `frames`, `adapter`, `motiongen` (+ `ik/`, `service/`), `tracking`, `sim`, `render`, `perception`, `agent`, `orchestrator`, `eval`, `deploy` |
+| `src/agentic_humanoids/<module>/` | one package per module, each with a `README.md`: `common`, `schemas`, `frames`, `adapter`, `motiongen` (+ `ik/`, `service/`), `tracking`, `sim`, `render`, `perception`, `agent`, `orchestrator`, `eval`, `deploy`, `real` |
 | `services/motiongen_server/` | API-1 HTTP service |
 | `configs/` | all tunable numbers (YAML, validated by pydantic models); never inline constants |
 | `schemas/json/` | JSON-schema goldens (regenerate with `scripts/tools/export_json_schemas.py`) |

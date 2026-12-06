@@ -1,6 +1,6 @@
 # Agentic Humanoids: documentation
 
-The simulation runtime executes grounded instructions on a 29-DoF G1 in Isaac Lab. The deployment package publishes references and records controller telemetry. See the [proposal audit](proposal_audit.md) for hardware scope and evidence.
+The simulation runtime executes grounded instructions on a 29-DoF G1 in Isaac Lab. The deployment package streams references and records telemetry. The [real-robot workflow](real_robot.md) exports standing presses for operator playback. See the [proposal audit](proposal_audit.md) for measured outcomes.
 
 ```
 instruction ──► perception ──► agent (replay or live) ──► grounding ──► API-2 execute_skill
@@ -23,8 +23,7 @@ instruction ──► perception ──► agent (replay or live) ──► grou
 * **Execution**: NVIDIA's pretrained GEAR-SONIC policy tracks the reference closed loop in Isaac Lab.
   SONIC (mode 0) has no root-position input, so the robot drifts in the world. The orchestrator handles this by
   measuring the pelvis and re-planning the reach where the robot actually stands ("re-grounding").
-* **Agent**: the language model is **not called live**. A replay provider returns pre-built tool calls, so agent
-  results test the pipeline and say nothing about how accurate a model is.
+* **Agent**: simulation supports replay and live providers. The physical standing-press planner uses keyword matching.
 * **Grasping** uses an **attachment abstraction**: SONIC's G1 asset has fixed Dex3 fingers, so the simulator
   welds the object to the palm. Every pick result says so.
 
@@ -57,7 +56,8 @@ Errors never cross a module boundary as bare exceptions: they come back as an `E
 | [agent](modules/agent.md) | configurable agent: tools from the registry, parsing, validation, grounding | any (CPU) |
 | [orchestrator](modules/orchestrator.md) | re-grounding, API-2, API-3 state machine, retry policy, run reports, CLI | sonic + GPU |
 | [eval](modules/eval.md) | metrics, statistics, gates, experiment protocol and sweep runner, figures, regression | any |
-| [deploy](modules/deploy.md) | reference stream to SONIC's deployment binary (ZMQ) and a read-only recorder of its state; not run against the binary yet | any (CPU) |
+| [deploy](modules/deploy.md) | ZMQ reference publisher and read-only controller telemetry recorder | any (CPU) |
+| [real](modules/real.md) | camera and low-state capture, bank-based standing press, SONIC folder export and sim-to-sim checks | planning on CPU, simulator on GPU |
 
 Other top-level folders: `configs/` (every tunable number), `services/motiongen_server/` (API-1 launcher),
 `scripts/` (experiments, setup, demos), `tests/{unit,contract,gpu,sim}/`, `schemas/json/` (exported JSON Schemas).
@@ -70,6 +70,7 @@ Other top-level folders: `configs/` (every tunable number), `services/motiongen_
 3. [architecture.md](architecture.md): how the processes and modules fit together.
 4. The module page of whatever you want to change.
 5. [results.md](results.md): what has been measured so far and how to re-run it.
+6. [real_robot.md](real_robot.md): planning one task for the real G1 and running it yourself on the robot.
 
 ## Conventions used everywhere
 
