@@ -2,6 +2,10 @@
 
 **Verdict.** The project demonstrates target-conditioned button pressing in Isaac Lab with a live language model, live DreamControl generation and pretrained SONIC. The best documented live-language run obtains the scene from simulator state. The repository does not establish autonomous perception-to-contact execution on the physical G1. A cube pickup or a ground-ball-to-basket demonstration needs grasp and release capabilities beyond the physical configuration described on the hardware branch.
 
+## Update after merging real-deployment
+
+Main now contains the hardware workflow reviewed below. The [press-table backlog](New%20task/PRESS_TABLE.md) records the merged-code tests and the remaining path to a physical walk-up and press. References below to the separate branch describe the pre-merge audit.
+
 ## Scope and evidence
 
 Baseline: the four-page *Agentic Humanoids* proposal. Reviewed main at e67f0e2 and the distinct hardware work at 7595231. The latter diverged from an earlier main and should not replace the current simulation checkout. Checked source entry points, providers, configuration, tracked experiment rows, Bluesclues baseline artifacts and CPU tests. Previously demonstrated onboard packet decoding establishes transport. The hardware branch describes its own results as synthetic or MuJoCo. Neither establishes measured physical task completion. No physical trial, fresh diffusion sampling, paid model invocation or GPU physics benchmark was performed in this audit.

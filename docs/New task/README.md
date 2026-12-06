@@ -1,5 +1,7 @@
 # New task: make every DreamControl task and SONIC example motion an agent-callable, simulated skill
 
+For the physical walk-up demo and follow-on hardware tickets, see [Press table](PRESS_TABLE.md).
+
 This document is self-contained. Read it fully before writing code, then read `CLAUDE.md` (repository rules) and the
 module READMEs it points to. Every path is relative to the repository root. `internal/` (private plans and the
 original backlog) is git-ignored and may be absent in your clone; nothing here depends on it.
