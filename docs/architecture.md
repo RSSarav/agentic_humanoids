@@ -1,9 +1,6 @@
 # Architecture
 
-This page describes the system **as it exists in the code** (this snapshot). Simulation only: Isaac Lab, the
-pretrained SONIC policy, the Unitree G1 with 29 DoF. The agent is a **replay provider** (pre-built outputs, no
-live LLM). Numbers are measured; [results.md](results.md) has their re-run commands. The diagrams are Mermaid,
-which GitHub renders.
+This page follows the Isaac execution path. The agent provider and perception backend are independently configurable. See [deployment](modules/deploy.md) for the external SONIC stream and [results](results.md) for the backends used in each experiment.
 
 ## 1. Processes and environments
 
@@ -13,7 +10,7 @@ system runs two long-lived roles plus batch helpers:
 
 * **trajgen env** (py3.10) hosts API-1 generation: OmniControl diffusion, PyRoki retarget and refine, IK, ranking.
 * **sonic env** (py3.11, Isaac Sim 5.1 / Isaac Lab 2.3.2). Isaac Sim must own the process, so one process holds the
-  simulator, SONIC, the scene, live perception, the replayed agent and the orchestrator.
+  simulator, SONIC, the scene, live perception, the configured agent and the orchestrator.
 
 Data crosses environments only as **CanonicalMotion `.npz` + JSON**.
 
@@ -27,7 +24,7 @@ flowchart LR
   end
   subgraph SO["sonic env (py3.11, Isaac Sim 5.1 + Isaac Lab 2.3.2, 1 GPU, one process)"]
     API3["API-3 execute_instruction + state machine"]
-    AGT["replayed agent (no live LLM)"]
+    AGT["agent (replay, mock or Claude)"]
     API2["API-2 execute_skill (re-grounding, IK, servo)"]
     BANK["bank_only / cache path of API-1 (in-process)"]
     CLI["API-1 HTTP client"]
@@ -76,7 +73,7 @@ flowchart LR
 flowchart TD
   I["natural-language instruction"] --> OBS["observe: robot state + torso camera frame"]
   OBS --> P["perceive: backend gt / oracle / hybrid / learned -> SceneGraph (robot_base)"]
-  P --> D["decide: replayed agent picks skill + object_id"]
+  P --> D["decide: agent picks skill + object_id"]
   D --> G["ground: scene object -> numeric TargetSpec"]
   G --> V["validate: skill, object, ambiguity, ranges, reachability"]
   V --> W["workspace gate: reachable set (motiongen/ik)"]
@@ -295,9 +292,8 @@ sequenceDiagram
 
 ## 10. Planned / in progress
 
-* Picking through SONIC and the natural-language pick and ball-to-basket tasks. Pick generation exists
-  (kinematic). Ball-to-basket is plan-only in the agent, because `place` is not a registered skill.
+* The pick-specific runtime executes pick and place through simulated attachment. Physical grasp and release remain open.
 * Approach robustness: the walk bank only walks forward, so buttons 0.3-0.4 m to the side are not reached.
-* Benchmark runs E1-E4, the SMPL-encoder study (E6) and the retarget study (R153): running, no results yet.
+* E1–E4 have published [results](results.md). E6 and R153 are separate studies.
 * An HTTP wrapper for execution (API-2 and API-3 are in-process only) and receding-horizon regeneration during the
   reach: not started.

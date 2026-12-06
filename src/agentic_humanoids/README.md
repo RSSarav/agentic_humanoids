@@ -15,7 +15,7 @@ Module READMEs are linked from the top-level `README.md` and `docs/index.md`. Th
 | File | Purpose (first docstring line) |
 |---|---|
 | `adapter/` | Adapter: DreamControl 27-DoF motion -> CanonicalMotion (29-DoF, sole-grounded) -> SONIC motion-lib reference. |
-| `agent/` | Replayed LLM agent: tool definitions, replay provider, schema-enforced calls, grounding, validation, fixtures. |
+| `agent/` | Agent: tool definitions, replay and live providers, schema-enforced calls, grounding, validation, fixtures. |
 | `common/` | Shared infrastructure: errors, logging, GPU/host helpers, config, run manifests. |
 | `eval/` | Evaluation: metrics from telemetry, statistics, tiered gates, aggregation and markdown reports (CPU only, any env). |
 | `frames/` | Coordinate frames, quaternion (wxyz) and SE(3) utilities (numpy only). |

@@ -1,10 +1,9 @@
 # Agentic Humanoids: documentation
 
-A **simulation-only** system that turns a natural-language instruction ("press the elevator button") into a
-whole-body motion of a Unitree G1 (29 DoF) humanoid and executes it in Isaac Lab. Nothing here runs on hardware.
+The simulation runtime executes grounded instructions on a 29-DoF G1 in Isaac Lab. The deployment package publishes references and records controller telemetry. See the [proposal audit](proposal_audit.md) for hardware scope and evidence.
 
 ```
-instruction ──► perception ──► agent (replayed) ──► grounding ──► API-2 execute_skill
+instruction ──► perception ──► agent (replay or live) ──► grounding ──► API-2 execute_skill
  "press the      torso RGB-D     picks skill_id +     scene graph     │ measure pelvis, re-ground target
   button"        camera ->       object_id (never     -> numeric      ▼
                  SceneGraph      numbers)             target          API-1 generate_motion (DreamControl:
@@ -55,7 +54,7 @@ Errors never cross a module boundary as bare exceptions: they come back as an `E
 | [sim](modules/sim.md) | task scenes, button wall, attachment grasp, success detectors, ground truth | sonic (pure parts: any) |
 | [render](modules/render.md) | MuJoCo EGL offscreen replay to mp4 (kinematic, headless) | sonic + GPU (EGL) |
 | [perception](modules/perception.md) | torso RGB-D camera -> 3D targets -> `SceneGraph`, pluggable backends | sonic (core: any) |
-| [agent](modules/agent.md) | replayed LLM agent: tools from the registry, parsing, validation, grounding | any (CPU) |
+| [agent](modules/agent.md) | configurable agent: tools from the registry, parsing, validation, grounding | any (CPU) |
 | [orchestrator](modules/orchestrator.md) | re-grounding, API-2, API-3 state machine, retry policy, run reports, CLI | sonic + GPU |
 | [eval](modules/eval.md) | metrics, statistics, gates, experiment protocol and sweep runner, figures, regression | any |
 | [deploy](modules/deploy.md) | reference stream to SONIC's deployment binary (ZMQ) and a read-only recorder of its state; not run against the binary yet | any (CPU) |

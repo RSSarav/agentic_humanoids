@@ -1,7 +1,7 @@
 # deploy: reference stream to SONIC's deployment binary, and a recorder of its state
 
 `src/agentic_humanoids/deploy/`. **Env:** any, CPU. `pip install -e '.[deploy]'` adds `pyzmq` for the socket and
-`scipy`, which the entry script needs to resample a motion to 50 Hz; the module itself is numpy.
+`scipy`, for 50 Hz resampling. The onboard format also uses MessagePack.
 
 **Status:** the stream is tested against upstream's Python packer and a port of the binary's merge logic, the
 recorder against a stand-in for the binary's state socket. Neither has been run against the deployment binary

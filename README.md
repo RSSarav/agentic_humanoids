@@ -1,13 +1,11 @@
 # Agentic Humanoids
 
-A simulation-only humanoid pipeline for the Unitree G1 (29 DOF). A natural-language instruction goes to a
-replayed LLM agent, then to perception and 3D grounding, DreamControl motion generation (OmniControl
-diffusion + PyRoki retarget), an adapter, and the pretrained SONIC whole-body tracker in Isaac Lab, and is
-scored at the end. There is no hardware, no sim-to-real, and no live LLM: the agent returns pre-built
-tool-call outputs.
+The system grounds natural-language instructions in a scene, generates or retrieves G1 references, and tracks them with pretrained SONIC in Isaac Lab. API-3 supports replay, keyword-based testing and a live Claude provider. In the recorded live demo the agent used simulator ground truth, API-1 generated the button reaches, and named gestures used stored clips.
+
+The deployment publisher can send references to the onboard G1 decoder. See the [proposal audit](docs/proposal_audit.md) for the hardware branch and remaining physical tests.
 
 ```
-instruction ──► agent (replay) ──► perception (gt | oracle | learned | hybrid) ──► skill + target
+instruction + perception (gt | oracle | learned | hybrid) ──► agent ──► grounded skill + target
                                                                                        │
    eval ◄── Isaac Lab + SONIC (closed-loop re-grounding, arm IK/servo) ◄── adapter ◄── motiongen (API-1)
                      API-2 execute_skill            API-3 execute_instruction
@@ -106,7 +104,7 @@ that produced the measured results. Experiments read local data that a fresh clo
 | Sim | scenes, button wall, attachment grasp, detectors, ground truth | sonic (pure parts: any) | `configs/sim/*.yaml`, `configs/scenes/button.yaml` | [sim](docs/modules/sim.md) |
 | Render | MuJoCo EGL kinematic replay to small mp4 clips | sonic + GPU (EGL) | `configs/render.yaml` | [render](docs/modules/render.md) |
 | Perception | torso RGB-D -> `SceneGraph`; backends `gt`, `oracle`, `learned`, `hybrid` | sonic (core: any) | `configs/perception.yaml` | [perception](docs/modules/perception.md) |
-| Agent | replayed LLM agent: tools, parsing, validation, grounding | any, CPU | `configs/agent/agent.yaml`, `configs/skill_semantics.yaml` | [agent](docs/modules/agent.md) |
+| Agent | replay or live LLM agent: tools, parsing, validation, grounding | any, CPU | `configs/agent/agent.yaml`, `configs/skill_semantics.yaml` | [agent](docs/modules/agent.md) |
 | Orchestrator | API-2 `execute_skill`, API-3 `execute_instruction`, `ah.sh` CLI | sonic + GPU (fake runtime: CPU) | `configs/orchestrator.yaml`, `configs/orchestrator_retry.yaml` | [orchestrator](docs/modules/orchestrator.md) |
 | Eval | metrics, protocol, sweep runner, analysis and aggregation, figures, regression | any (sweep workers: GPU) | `configs/experiments/`, `configs/eval_gates.yaml`, `configs/eval_regression.yaml` | [eval](docs/modules/eval.md) |
 | Deploy | reference stream to SONIC's deployment binary (ZMQ protocol v1) and a read-only recorder of its state; not run against the binary yet | any, CPU | `configs/deploy.yaml`, `configs/deploy_recorder.yaml` | [deploy](docs/modules/deploy.md) |

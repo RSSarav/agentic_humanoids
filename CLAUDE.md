@@ -6,12 +6,12 @@ code finds the repo root from `__file__` (or the `AH_ROOT` environment variable)
 
 ## What this project is
 
-A **simulation-only** humanoid pipeline on a simulated Unitree G1 (29 DoF):
+The main execution pipeline uses a simulated Unitree G1 (29 DoF):
 
-natural-language instruction (+ scene) → **agent** (replayed tool calls, no live LLM) → **perception** / 3D grounding →
+natural-language instruction (+ scene) → **perception** → **agent** (replay or live provider) → 3D grounding →
 **motiongen** (DreamControl: OmniControl diffusion + PyRoki retarget + IK) → **adapter** (DreamControl 27-DoF → G1-29,
 ground fix, validation) → **tracking** (pretrained GEAR-SONIC whole-body policy in Isaac Lab) → **sim** (scenes, detectors)
-→ **eval** (metrics, sweeps, statistics). No hardware, no sim-to-real.
+→ **eval** (metrics, sweeps, statistics). See the deployment module for hardware transport.
 
 Three APIs (see `docs/apis.md`):
 - **API-1** `generate_motion(MotionRequest) -> MotionResult` — `src/agentic_humanoids/motiongen/` (library) and

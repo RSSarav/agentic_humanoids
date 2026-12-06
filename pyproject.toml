@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "agentic_humanoids"
 version = "0.1.0"
-description = "Simulation-only humanoid system: DreamControl motion generation + SONIC tracking + replayed agent"
+description = "G1 task orchestration, DreamControl motion generation and SONIC tracking"
 requires-python = ">=3.10"
 dependencies = ["pydantic>=2", "numpy", "pyyaml"]
 
