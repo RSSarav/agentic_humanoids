@@ -28,6 +28,8 @@ Each row is independently assignable. Start PT-01, PT-02, PT-04 and PT-05 in par
 
 **End-of-day decision.** If PT-03 is outstanding, deliver a stationary tabletop press only if its own contact evidence exists. If only planning and simulation pass, publish the captured input, reference, simulated outcome and outstanding hardware tickets. Reserve the walk-and-press claim for PT-07.
 
+The [coding plan](END_TO_END.md) maps these tickets to files. The first release assumes a fixed hand and adds a block push. EX-04 and EX-05 below are deferred until suitable grasp hardware exists.
+
 ## Expand the skill set after the first press
 
 | ID | Feature | Depends on | Acceptance check |

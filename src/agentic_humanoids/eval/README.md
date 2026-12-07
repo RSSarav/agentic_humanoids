@@ -569,3 +569,7 @@ analyze("/tmp/e3")["verdict"]["hypothesis"]   # 'H3'  (numbers are SYNTHETIC wit
 Files: `test_eval_metrics.py`, `test_eval_stats.py`, `test_eval_gates.py`, `test_eval_aggregate.py`, `test_eval_sweep.py`,
 `test_eval_protocol.py`, `test_eval_backends.py`, `test_eval_results_doc.py`, `test_eval_fall_consistency.py` and the M4
 analysis tests (`test_eval_m4_*.py`, `test_eval_post_hoc_e1w.py`, `test_eval_noise_selection_verdicts.py`, ...).
+
+## Fixed-hand surface press
+
+`surface_press.score_surface_press` scores a complete single-patch trial from timestamped digital contact samples. Supply fixture-specific contact dwell, release dwell and maximum sampling gap in seconds. It returns passed, failed or unscored and the observed event start times. It measures the patch signal only. Fixture acquisition, hand attribution and run alignment belong to the calling runtime.
