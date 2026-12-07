@@ -6,6 +6,12 @@
 #   ssh <AH_ROBOT>
 #   bash <AH_ROBOT_DIR>/run_real.sh                                         # stand only (reference/example)
 #   MOTION_DIR=reference/ah_<run>/ bash <AH_ROBOT_DIR>/run_real.sh          # a planned press: ] then T
+#   STREAM=1 bash <AH_ROBOT_DIR>/run_real.sh                                # stand, plan while standing, stream (below)
+#
+# STREAM=1 (plan while standing): ZMQ input on localhost:${ZMQ_PORT:-5556}; loaded motion = reference/ah_synthetic/ (its
+# frame 0 is the standing pose; do NOT press T in this mode). "]" -> it stands; on the workstation run
+# "g1_task.sh go ..." then press Enter HERE (streaming on, it keeps standing), then "g1_task.sh stream <run>":
+# the planned press plays from the stand and ends holding the standing pose. Enter again: back to the loaded motion.
 #
 # Before running:
 #   - Robot on the gantry, feet on the ground, hardware E-stop in your hand.
@@ -34,7 +40,10 @@ D="$W/gear_sonic_deploy"
 IFACE="${AH_ROBOT_IFACE:-enP8p1s0}"
 ROBOT_NET="${AH_ROBOT_NET:-192.168.123.}"   # Unitree G1 internal network prefix
 SOFT_STOP_S="${SOFT_STOP_S:-3}"
-MOTION_DIR="${MOTION_DIR:-reference/example/}"
+STREAM="${STREAM:-0}"
+if [ "$STREAM" = 1 ]; then MOTION_DIR="${MOTION_DIR:-reference/ah_synthetic/}"; else MOTION_DIR="${MOTION_DIR:-reference/example/}"; fi
+INPUT_ARGS=(--input-type keyboard)
+[ "$STREAM" = 1 ] && INPUT_ARGS=(--input-type zmq --zmq-host localhost --zmq-port "${ZMQ_PORT:-5556}")
 L="$W/logs/real_$(date +%Y%m%d_%H%M%S)"
 
 if ! grep -qa "SoftStop" "$D/target/release/g1_deploy_onnx_ref"; then
@@ -45,7 +54,9 @@ if ! grep -qa "HistoryPad" "$D/target/release/g1_deploy_onnx_ref"; then  # see s
   echo "         jolt (sim: up to 18 rad/s). Patch: python3 $W/ah_tools/apply_history_pad_patch.py \\"
   echo "         $D/src/g1/g1_deploy_onnx_ref/src/state_logger.cpp, then rebuild as for the soft-stop patch."
 fi
-if [ ! -d "$D/$MOTION_DIR" ]; then echo "Motion folder $D/$MOTION_DIR not found"; exit 1; fi
+if [ ! -d "$D/$MOTION_DIR" ]; then
+  echo "Motion folder $D/$MOTION_DIR not found"; [ "$STREAM" = 1 ] && echo "(STREAM=1: run 'g1_task.sh push synthetic' once)"; exit 1
+fi
 INIT_ARGS=()
 if [ "${INIT_FROM_REF:-0}" = 1 ]; then  # INIT ramp to the motion's frame 0 instead of default_angles (init-pose patch)
   grep -qa "InitPose" "$D/target/release/g1_deploy_onnx_ref" || { echo "INIT_FROM_REF=1 needs the init-pose patch build"; exit 1; }
@@ -64,7 +75,7 @@ CMD=(./target/release/g1_deploy_onnx_ref "$IFACE" policy/release/model_decoder.o
      --obs-config policy/release/observation_config.yaml
      --encoder-file policy/release/model_encoder.onnx
      --planner-file planner/target_vel/V2/planner_sonic.onnx
-     --input-type keyboard --output-type zmq
+     "${INPUT_ARGS[@]}" --output-type zmq
      --soft-stop-seconds "$SOFT_STOP_S" "${INIT_ARGS[@]}"
      --enable-csv-logs --logs-dir "$L")
 

@@ -3,7 +3,7 @@
 Example:
     >>> cfg = load_real_config()
     >>> cfg.agent.skill_id, cfg.export.slow_down_factor, cfg.perception.objects
-    ('press_button_stand', 2.0, {'box': 'red'})
+    ('press_button_stand', 2.0, {'box': 'red+orange'})
     >>> parse_env_file("A=1\\n# c\\nB = two words\\n")
     {'A': '1', 'B': 'two words'}
 """
@@ -59,6 +59,10 @@ class AgentCfg(_M):
 
     skill_id: str = "press_button_stand"
     aliases: list[str] = []
+    provider: Literal["claude_code", "mock"] = "mock"
+    claude_command: str = "claude"
+    claude_model: str | None = None
+    claude_timeout_s: float = Field(default=120.0, gt=0.0)
 
 
 class ExecutorCfg(_M):
@@ -105,6 +109,19 @@ class SimGateCfg(_M):
     min_pelvis_height_m: float = 0.65
 
 
+class ViewerCfg(_M):
+    """Run viewer (``real.viewer``): one self-contained HTML page per run."""
+
+    video: bool = True
+    video_size: list[int] = Field(default=[560, 420], min_length=2, max_length=2)
+    video_fps: float = Field(default=25.0, gt=0.0)
+    pre_start_s: float = Field(default=3.0, ge=0.0)
+    camera: dict[str, Any] = {"distance": 2.4, "azimuth": 140.0, "elevation": -18.0}
+    mjcf_in_gr00t: str = "gear_sonic/data/assets/robot_description/mjcf/g1_29dof_rev_1_0.xml"
+    hand: Literal["rubber", "dex3"] = "rubber"
+    table_size_m: list[float] = Field(default=[0.6, 1.0], min_length=2, max_length=2)
+
+
 class RealConfig(_M):
     """Whole ``configs/real/g1_real.yaml``."""
 
@@ -116,6 +133,7 @@ class RealConfig(_M):
     export: ExportCfg = ExportCfg()
     safety: SafetyCfg = SafetyCfg()
     sim_gate: SimGateCfg = SimGateCfg()
+    viewer: ViewerCfg = ViewerCfg()
 
 
 def load_real_config(path: str | Path | None = None, overrides: dict | None = None) -> RealConfig:

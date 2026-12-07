@@ -17,7 +17,7 @@ from agentic_humanoids.real.capture import synthetic_capture
 from agentic_humanoids.real.config import REPO_ROOT, load_real_config, parse_env_file
 from agentic_humanoids.schemas import CanonicalMotion
 
-CFG = load_real_config()
+CFG = load_real_config(overrides={"agent": {"provider": "mock"}})  # CPU tests: no claude calls
 BANK = REPO_ROOT / "runs/motiongen/bank/dc_real_v1/index.json"
 
 
@@ -26,7 +26,8 @@ def test_hosts_template_lists_every_key_the_scripts_use():
     used = set()
     for p in (REPO_ROOT / "scripts/real").rglob("*.sh"):
         used |= {w for w in __import__("re").findall(r"\$\{?(AH_[A-Z0-9_]+)", p.read_text())}
-    optional = {"AH_SIM_GPU", "AH_SIM_SLACK_M", "AH_SIM_SLACK_AFTER_START", "AH_ROBOT_NET", "AH_INIT_FROM_REF"}
+    optional = {"AH_SIM_GPU", "AH_SIM_SLACK_M", "AH_SIM_SLACK_AFTER_START", "AH_ROBOT_NET", "AH_INIT_FROM_REF",
+                "AH_SIM_STREAM", "AH_SIM_ZMQ_PORT", "AH_SIM_STAND_S", "AH_ROBOT_ZMQ_PORT", "AH_VIEW_GPU", "AH_SKIP_GATE"}
     assert used - optional <= keys, sorted(used - optional - keys)
 
 
@@ -198,3 +199,60 @@ def test_api3_reports_unreachable_box(tmp_path, monkeypatch):
     res, s = plan_instruction("touch the box", synthetic_capture((0.50, -0.15, 0.95)), CFG, tmp_path, writer=None)
     assert res.status.value != "SUCCEEDED" and not s["ready"]
     assert any("TARGET_UNREACHABLE" in e for e in s["errors"])
+
+
+def test_viewer_aligns_logs_and_writes_a_page_without_videos(tmp_path):
+    """logged_motion lines log rows up with reference frames from "T"; build_viewer works with partial runs."""
+    import json
+
+    import numpy as np
+
+    from agentic_humanoids.real.viewer import build_viewer
+    from agentic_humanoids.real.viewer_data import logged_motion
+
+    d = tmp_path / "deploy"
+    d.mkdir()
+    n, hdr = 200, "index,time_ms,time_realtime_ms,time_monotonic_ms,ros_timestamp"
+    pre = np.zeros((n, 5))
+
+    def csv(name, data):
+        data = np.atleast_2d(data.T).T if data.ndim == 1 else data
+        np.savetxt(d / name, np.c_[pre, data], delimiter=",", header=hdr + ",v" * data.shape[1], comments="")
+
+    q = np.tile(np.arange(n, dtype=float)[:, None], (1, 29))
+    csv("q.csv", q)
+    csv("motion_playing.csv", (np.arange(n) >= 120).astype(float))
+    csv("base_quat.csv", np.tile([1.0, 0, 0, 0], (n, 1)))
+    ref = {"q": np.zeros((50, 29)), "root_pos": np.zeros((50, 3)), "root_quat": np.tile([1.0, 0, 0, 0], (50, 1)), "fps": 50.0}
+    m = logged_motion(d, ref, pre_start_s=1.0)
+    assert m["start_row"] == 120 and m["markers"]["T"] == 1.0
+    assert m["executed"]["q"].shape == m["reference"]["q"].shape == (100, 29)
+    assert m["executed"]["q"][0, 0] == 70.0
+    (tmp_path / "summary.json").write_text(json.dumps({"instruction": "touch the box", "status": "FAILED", "ready": False}))
+    page = build_viewer(tmp_path, video=False).read_text()
+    assert "touch the box" in page and "not run yet" in page and "perception.objects" in page
+
+
+def test_stream_motion_packs_the_deploy_wire_format(tmp_path):
+    """stream_motion.py: [topic][1280-byte JSON header][fields], protocol v1 fields the deploy requires."""
+    import importlib.util
+    import json
+
+    import numpy as np
+
+    from agentic_humanoids.real.config import REPO_ROOT
+
+    spec = importlib.util.spec_from_file_location("stream_motion", REPO_ROOT / "scripts/real/robot/stream_motion.py")
+    sm = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(sm)
+    n = 5
+    for name, cols in (("joint_pos.csv", 29), ("joint_vel.csv", 29), ("body_quat.csv", 56)):
+        np.savetxt(tmp_path / name, np.ones((n, cols)), delimiter=",", header=",".join(f"c{i}" for i in range(cols)), comments="")
+    jp, jv, bq = sm.load_reference(str(tmp_path))
+    msg = sm.pack({"joint_pos": jp, "joint_vel": jv, "body_quat": bq, "frame_index": np.arange(n, dtype=np.int64),
+                   "catch_up": np.array([False])}, "pose")
+    head = json.loads(msg[4:4 + sm.HEADER_SIZE].rstrip(b"\x00"))
+    assert msg[:4] == b"pose" and head["v"] == 1
+    assert [f["name"] for f in head["fields"]] == ["joint_pos", "joint_vel", "body_quat", "frame_index", "catch_up"]
+    assert head["fields"][2]["shape"] == [n, 1, 4] and head["fields"][3]["dtype"] == "i64"
+    assert len(msg) == 4 + sm.HEADER_SIZE + n * 29 * 4 * 2 + n * 4 * 8 + n * 8 + 1
