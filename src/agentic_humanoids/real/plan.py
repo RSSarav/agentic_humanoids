@@ -62,12 +62,14 @@ def plan_instruction(instruction: str, capture: Capture, cfg: RealConfig, out_di
     problems = check_robot_state(diag, cfg)
     text = rewrite_instruction(instruction, cfg, next(iter(cfg.perception.objects), "box"))
     executor = RealPressExecutor(perceiver, cfg, out, writer)
+    df = driver_factory(cfg)
     rt = InstructionRuntime(perceiver=perceiver, executor=executor, sim=RealRobot(perceiver.frame.robot.pelvis_w),
-                            driver_factory=driver_factory(cfg), runs_dir=out / "api3")  # fmt: skip
+                            driver_factory=df, runs_dir=out / "api3")  # fmt: skip
     res = execute_instruction(text, None, rt, {"case_id": "real", "perception_tier": "real"})
     tab = perceiver.last_result
     summary = {
         "instruction": instruction, "instruction_used": text, "status": res.status.value,
+        "agent": dict(getattr(df.provider, "last_info", None) or {"provider": getattr(df.provider, "name", "?")}),
         "decisions": [d.model_dump(mode="json") if hasattr(d, "model_dump") else d for d in res.decisions],
         "errors": [f"{e.code.value}: {e.message}" for e in res.errors],
         "robot_state": diag, "robot_problems": problems,

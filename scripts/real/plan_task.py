@@ -72,6 +72,8 @@ def main() -> int:
     print(f"check image {s.get('check_image')} (box outline must sit on the real box)")
     for d in s.get("decisions") or []:
         print(f"agent: skill {d.get('skill_id')} on {d.get('object_id')}")
+    ag = s.get("agent") or {}
+    print(f"agent provider: {ag.get('provider')}  reasoning: {ag.get('reasoning')}" + (f"  fallback: {ag['fallback_reason']}" if ag.get('fallback_reason') else ""))
     if p:
         print(f"box {p.get('object_id')} centre {p.get('box_center')}; press point {p.get('press_point')}; "
               f"hand target {p.get('hand_target')} (motion frame: feet-anchored, z from the floor)")

@@ -10,7 +10,10 @@
 #   scripts/real/g1_task.sh push <run>                  # copy the checked folder to the robot, print the run command
 #   scripts/real/g1_task.sh go "<instruction>"          # capture + plan + push in one go
 #   scripts/real/g1_task.sh synthetic "<instruction>"   # plan + gate on a rendered test scene (no robot needed)
+#   AH_SKIP_GATE=1 scripts/real/g1_task.sh go "..."     # any command without the sim gate (plan skips it, push allows it)
 #   scripts/real/g1_task.sh review <run> [robot_log_dir] # after a run on the robot: fetch its logs, check the press
+#   scripts/real/g1_task.sh view <run>                  # (re)build runs/real/<run>/viewer.html here (plan/review do it too)
+#   scripts/real/g1_task.sh stream <run>                # play a pushed plan in a running STREAM=1 controller (from the stand)
 #
 # Hosts and paths: configs/real/hosts.env (template configs/real/hosts.example.env). The robot side only reads
 # sensors (scripts/real/robot/capture.sh) and receives files under AH_ROBOT_DIR; nothing else on the robot is touched.
@@ -67,7 +70,7 @@ cmd_check() {
            test -x $AH_ROBOT_SIM_PY && echo '  unitree_sdk2py python ok' || echo '  MISSING AH_ROBOT_SIM_PY'; \
            ip -4 -o addr show $AH_ROBOT_IFACE >/dev/null 2>&1 && echo '  interface $AH_ROBOT_IFACE ok' || echo '  interface $AH_ROBOT_IFACE missing'; \
            curl -s -m 2 -o /dev/null $AH_ROBOT_CAM_URL/ && echo '  cam_stream serving' || echo '  cam_stream not running (capture opens the camera itself)'; \
-           pgrep -f g1_deploy >/dev/null && echo '  NOTE: a g1_deploy process is running' || true"
+           pgrep -x g1_deploy_onnx_ >/dev/null && echo '  NOTE: a g1_deploy process is running' || true"
   else ok=0; echo "  UNREACHABLE (robot network cable / address?)"; fi
   [ $ok = 1 ]
 }
@@ -92,7 +95,7 @@ cmd_setup() {
   echo "== robot tools -> $AH_ROBOT:$TOOLS"
   robot "mkdir -p $TOOLS $AH_ROBOT_DIR/logs/ah_capture"
   "${SCP[@]}" "$HERE"/robot/capture.sh "$HERE"/robot/capture_lowstate.py "$HERE"/robot/capture_rgbd.py \
-              "$HERE"/robot/cam_stream.py "$HERE"/deploy_patches/*.py "$HERE"/deploy_patches/apply_all.sh "$AH_ROBOT:$TOOLS/"
+              "$HERE"/robot/cam_stream.py "$HERE"/robot/stream_motion.py "$HERE"/deploy_patches/*.py "$HERE"/deploy_patches/apply_all.sh "$AH_ROBOT:$TOOLS/"
   if robot "test -f $AH_ROBOT_DIR/run_real.sh"; then
     echo "   run_real.sh already on the robot (left as is; repo copy: scripts/real/robot/run_real.sh)"
   else
@@ -113,7 +116,18 @@ cmd_capture() {
   echo "RUN $run"
 }
 
-_gate_enabled() { server "$SPY -c 'import sys; sys.path.insert(0, \"src\"); from agentic_humanoids.real.config import load_real_config as l; print(l().sim_gate.enabled)'"; }
+_gate_enabled() {  # AH_SKIP_GATE=1: skip the sim gate for this command only (config sim_gate.enabled stays as is)
+  [ "${AH_SKIP_GATE:-0}" = 1 ] && { echo False; return; }
+  server "$SPY -c 'import sys; sys.path.insert(0, \"src\"); from agentic_humanoids.real.config import load_real_config as l; print(l().sim_gate.enabled)'"
+}
+
+cmd_view() {  # build the run viewer on the planning machine and copy it here (never fails the caller)
+  local run="${1:?run}"
+  server "$SPY scripts/real/make_viewer.py runs/real/$run" | tail -2 || true
+  mkdir -p "$REPO/runs/real/$run"
+  fetch "$AH_SERVER_REPO/runs/real/$run/viewer.html" "$REPO/runs/real/$run/" 2>/dev/null || true
+  [ -f "$REPO/runs/real/$run/viewer.html" ] && echo "VIEWER (open here): runs/real/$run/viewer.html" || echo "viewer not written"
+}
 
 cmd_plan() {
   local run="${1:?run}" instr="${2:?instruction}" rc=0 extra=""
@@ -124,12 +138,15 @@ cmd_plan() {
   fetch "$AH_SERVER_REPO/runs/real/$run/summary.json" "$AH_SERVER_REPO/runs/real/$run/perception_check.png" \
         "$REPO/runs/real/$run/" 2>/dev/null || true
   echo "check image (here): runs/real/$run/perception_check.png"
-  [ $rc = 0 ] || { echo "PLAN NOT READY (see runs/real/$run/summary.json)"; return 1; }
+  [ $rc = 0 ] || { cmd_view "$run"; echo "PLAN NOT READY (see runs/real/$run/summary.json)"; return 1; }
   if [ "$(_gate_enabled)" = "True" ]; then
     echo "== sim gate (MuJoCo sim2sim with the deploy binary, ~1-2 min)"
-    server "cd $AH_SERVER_REPO && bash scripts/real/sim_gate.sh runs/real/$run/step0" | grep -vE "^\s*$" | tail -4 || rc=$?
+    server "cd $AH_SERVER_REPO && AH_SIM_STREAM=${AH_SIM_STREAM:-1} bash scripts/real/sim_gate.sh runs/real/$run/step0" | grep -vE "^\s*$" | tail -4 || rc=$?
     fetch "$AH_SERVER_REPO/runs/real/$run/step0/sim_gate/gate.json" "$REPO/runs/real/$run/" 2>/dev/null || true
+    cmd_view "$run"
     [ $rc = 0 ] || { echo "GATE did not pass (runs/real/$run/gate.json): run the same plan command once more; twice: move the box"; return 1; }
+  else
+    cmd_view "$run"
   fi
 }
 
@@ -145,7 +162,7 @@ s = json.loads(Path('runs/real/$run/summary.json').read_text())
 if not s.get('ready'):
     sys.exit('plan not ready: ' + '; '.join(s.get('errors') or s.get('robot_problems') or ['see summary.json']))
 g = Path('$src/sim_gate/gate.json')
-if load_real_config().sim_gate.enabled and not (g.exists() and json.loads(g.read_text())['passed']):
+if load_real_config().sim_gate.enabled and '${AH_SKIP_GATE:-0}' != '1' and not (g.exists() and json.loads(g.read_text())['passed']):
     sys.exit('sim gate did not pass: ' + (str(json.loads(g.read_text())['failures']) if g.exists() else 'not run'))
 EOF"
   local name; name="$(server "ls $src/reference | head -1")"
@@ -161,8 +178,19 @@ Run it yourself (docs/real_robot.md, stage R3), E-stop in hand, rope carrying th
   MOTION_DIR=reference/ah_$run/ bash $AH_ROBOT_DIR/run_real.sh
   -> type yes, wait for "Init Done", press ]; wait 3-4 s; lower the rope ~3 cm; wait until still; press T (plays once)
   -> when it stands still again: raise the rope, Ctrl-C (3 s soft stop)
+Or, if the robot is already standing in a STREAM=1 controller (plan while standing): press Enter in the controller
+terminal (streaming on), then here:  scripts/real/g1_task.sh stream $run
 Afterwards: scripts/real/g1_task.sh review $run
 EOF
+}
+
+cmd_stream() {  # play a pushed plan in the running STREAM=1 controller: it starts from the stand at once
+  local run="${1:?run}" dst="$AH_ROBOT_DEPLOY_DIR/reference/ah_${1}" name
+  name="$(robot "ls $dst 2>/dev/null | head -1")"
+  [ -n "$name" ] || { echo "no $dst on the robot (run: scripts/real/g1_task.sh push $run)"; return 1; }
+  robot "pgrep -x g1_deploy_onnx_ >/dev/null" || { echo "no controller running on the robot (STREAM=1 bash run_real.sh)"; return 1; }
+  echo "== streaming $dst/$name into the running controller (Enter must have been pressed there: ZMQ STREAMING MODE: ENABLED)"
+  robot "python3 $TOOLS/stream_motion.py $dst/$name --port ${AH_ROBOT_ZMQ_PORT:-5556}"
 }
 
 cmd_review() {
@@ -173,7 +201,10 @@ cmd_review() {
   echo "== review: $AH_ROBOT:$logs -> planning machine $dst"
   server "rm -rf $dst && mkdir -p $dst"
   "${SCP[@]}" -3 "$AH_ROBOT:$logs/*.csv" "$(sv "$dst/")"
-  server "$SPY scripts/real/sim_gate_eval.py runs/real/$run/step0 --real-logs runs/real/$run/step0/robot_logs"
+  local rc=0
+  server "$SPY scripts/real/sim_gate_eval.py runs/real/$run/step0 --real-logs runs/real/$run/step0/robot_logs" || rc=$?
+  cmd_view "$run"
+  return $rc
 }
 
 case "${1:-}" in
@@ -183,7 +214,9 @@ case "${1:-}" in
   plan) shift; cmd_plan "$@" ;;
   push) shift; cmd_push "$@" ;;
   review) shift; cmd_review "$@" ;;
+  view) shift; cmd_view "$@" ;;
+  stream) shift; cmd_stream "$@" ;;
   go) shift; run="$(date +%Y%m%d_%H%M%S)"; cmd_capture "$run" && cmd_plan "$run" "${1:?instruction}" && cmd_push "$run" ;;
   synthetic) shift; cmd_plan synthetic "${1:?instruction}" ;;
-  *) sed -n '2,18p' "$0"; exit 2 ;;
+  *) sed -n '2,21p' "$0"; exit 2 ;;
 esac

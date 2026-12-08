@@ -6,6 +6,8 @@
 # deploy started, "]" (policy on while the band still holds the robot), 3 cm of slack added (the gantry case), "t"
 # (play), wait for the motion, Ctrl-C (soft stop). Then scripts/real/sim_gate_eval.py checks the logs.
 # AH_SIM_SLACK_AFTER_START=0: the slack is added before the deploy starts instead (robot sags during INIT).
+# AH_SIM_STREAM=1: stand-then-stream (docs/real_robot.md "Plan while standing"): deploy with --input-type zmq, "]",
+# slack, stand AH_SIM_STAND_S more seconds, Enter (ZMQ streaming on), then robot/stream_motion.py sends the reference.
 #
 # Usage:   scripts/real/sim_gate.sh <step_dir>          (step_dir = runs/real/<run>/step0, holds plan.json + reference/)
 # Output:  <step_dir>/sim_gate/{sim.log,deploy.log,deploy/*.csv,gate.json}; last line "GATE PASS" or "GATE FAIL ...".
@@ -28,6 +30,8 @@ FRAMES="$(grep -m1 -oE 'Total timesteps: [0-9]+' "$REF/$NAME/metadata.txt" | gre
 PLAY_S=$(( FRAMES / 50 + 4 ))
 SLACK="${AH_SIM_SLACK_M:-0.03}"   # gantry rope slack once the feet carry the robot (lab gantry: ~3 cm)
 AFTER="${AH_SIM_SLACK_AFTER_START:-1}"; SLACK_FLAG=""; [ "$AFTER" = 1 ] && SLACK_FLAG="--slack-on-trigger"
+STREAM="${AH_SIM_STREAM:-0}"; ZP="${AH_SIM_ZMQ_PORT:-$((20000 + $$ % 10000))}"
+INPUT="--input-type keyboard"; [ "$STREAM" = 1 ] && INPUT="--input-type zmq --zmq-port $ZP"
 INIT_FLAG=""; [ "${AH_INIT_FROM_REF:-0}" = 1 ] && INIT_FLAG="--init-pose-from-reference"   # needs the init-pose patch
 if [ -z "${AH_SIM_GPU:-}" ]; then
   AH_SIM_GPU="$(nvidia-smi --query-gpu=index,utilization.gpu,memory.used --format=csv,noheader,nounits \
@@ -39,7 +43,7 @@ SIM_CORE="$FIRST"; DEP_CORES="$((FIRST + 1))-$LAST"
 L="$STEP/sim_gate"; rm -rf "$L"; mkdir -p "$L/deploy"
 S="ah_gate_$$"
 T1="OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 NUMEXPR_NUM_THREADS=1"
-echo "sim_gate: $REF/$NAME ($FRAMES frames), GPU $AH_SIM_GPU, sim core $SIM_CORE, deploy cores $DEP_CORES, logs $L"
+echo "sim_gate: $REF/$NAME ($FRAMES frames, stream=$STREAM), GPU $AH_SIM_GPU, sim core $SIM_CORE, deploy cores $DEP_CORES, logs $L"
 cleanup() { tmux kill-session -t "$S" 2>/dev/null; }
 trap cleanup EXIT
 tmux new-session -d -s "$S" -n sim -x 200 -y 50
@@ -49,7 +53,7 @@ touch "$L/release_band.lower"
 for i in $(seq 60); do grep -q "band lowered" "$L/sim.log" 2>/dev/null && break; sleep 1; done
 grep -q "band lowered" "$L/sim.log" || { echo "GATE FAIL sim did not start (see $L/sim.log)"; exit 1; }
 tmux new-window -t "$S" -n deploy
-tmux send-keys -t "$S:deploy" "cd $AH_SONIC_DEPLOY_DIR && source $AH_DEPLOY_ENV_SH && $T1 CUDA_VISIBLE_DEVICES=$AH_SIM_GPU taskset -c $DEP_CORES ./target/release/g1_deploy_onnx_ref lo policy/release/model_decoder.onnx $REF/ --obs-config policy/release/observation_config.yaml --encoder-file policy/release/model_encoder.onnx --planner-file planner/target_vel/V2/planner_sonic.onnx --input-type keyboard --output-type zmq --disable-crc-check --soft-stop-seconds 3 $INIT_FLAG --enable-csv-logs --logs-dir $L/deploy > $L/deploy.log 2>&1" Enter
+tmux send-keys -t "$S:deploy" "cd $AH_SONIC_DEPLOY_DIR && source $AH_DEPLOY_ENV_SH && $T1 CUDA_VISIBLE_DEVICES=$AH_SIM_GPU taskset -c $DEP_CORES ./target/release/g1_deploy_onnx_ref lo policy/release/model_decoder.onnx $REF/ --obs-config policy/release/observation_config.yaml --encoder-file policy/release/model_encoder.onnx --planner-file planner/target_vel/V2/planner_sonic.onnx $INPUT --output-type zmq --disable-crc-check --soft-stop-seconds 3 $INIT_FLAG --enable-csv-logs --logs-dir $L/deploy > $L/deploy.log 2>&1" Enter
 for i in $(seq 120); do grep -q "Init Done" "$L/deploy.log" 2>/dev/null && break; sleep 1; done
 grep -q "Init Done" "$L/deploy.log" || { echo "GATE FAIL deploy did not initialise (see $L/deploy.log)"; exit 1; }
 sleep 2; tmux send-keys -t "$S:deploy" "]"; sleep 4
@@ -57,7 +61,13 @@ if [ "$AFTER" = 1 ]; then                                      # slack only now 
   touch "$L/release_band.slack"
   for i in $(seq 20); do grep -q "slack added" "$L/sim.log" 2>/dev/null && break; sleep 1; done; sleep 3
 fi
-A=$(wc -l < "$L/sim.log"); tmux send-keys -t "$S:deploy" "t"; sleep "$PLAY_S"
+if [ "$STREAM" = 1 ]; then                                     # stand, then stream the planned motion into it
+  sleep "${AH_SIM_STAND_S:-10}"; tmux send-keys -t "$S:deploy" Enter; sleep 1
+  A=$(wc -l < "$L/sim.log")
+  "$AH_SIM_PY" "$HERE/robot/stream_motion.py" "$REF/$NAME" --port "$ZP" > "$L/stream.log" 2>&1; sleep "$PLAY_S"
+else
+  A=$(wc -l < "$L/sim.log"); tmux send-keys -t "$S:deploy" "t"; sleep "$PLAY_S"
+fi
 B=$(wc -l < "$L/sim.log"); echo "$A $B" > "$L/sim_window"   # sim.log lines printed while the motion played
 tmux send-keys -t "$S:deploy" C-c; sleep 6
 cleanup; trap - EXIT
