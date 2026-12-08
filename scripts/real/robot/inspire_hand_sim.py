@@ -36,8 +36,9 @@ class FakeHand:
     [500, 500, 500, 500, 500, 500]
     """
 
-    def __init__(self, hand_id=1, stuck=(), angles=(1000,) * 6, force=(0,) * 6):
+    def __init__(self, hand_id=1, stuck=(), angles=(1000,) * 6, force=(0,) * 6, block=None):
         self.hand_id, self.stuck = hand_id, set(stuck)
+        self.block = block or {}   # joint index -> angle where an object stops it from closing further
         self.f = {n: [0] * 6 for n in list(WORDS.values()) + list(BYTES.values())}
         self.f["angle_act"], self.f["angle_set"] = list(angles), list(angles)
         self.f["speed_set"], self.f["force_set"] = [1000] * 6, [500] * 6
@@ -52,13 +53,17 @@ class FakeHand:
         for i, name in enumerate(FINGERS):
             goal = self.f["angle_set"][i]
             gap = 0.0 if goal < 0 else goal - self.angle[i]
-            if abs(gap) < 0.5:
+            if i in self.block and gap < 0 and self.angle[i] <= self.block[i]:   # pressing on the object
+                self.f["status"][i], self.f["force_act"][i], self.f["current"][i] = 3, self.f["force_set"][i], 300
+            elif abs(gap) < 0.5:
                 self.f["status"][i], self.f["current"][i] = 2, 0
             elif name in self.stuck:
                 self.f["status"][i], self.f["err"][i], self.f["current"][i] = 6, 1, 900
             else:
                 move = min(abs(gap), self.f["speed_set"][i] / FULL_STROKE_S * dt)
                 self.angle[i] += move if gap > 0 else -move
+                if i in self.block:
+                    self.angle[i], self.f["force_act"][i] = max(self.angle[i], self.block[i]), 0
                 self.f["status"][i], self.f["current"][i] = (0 if gap > 0 else 1), 200
             self.f["angle_act"][i] = self.f["pos_act"][i] = int(round(self.angle[i]))
 

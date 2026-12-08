@@ -69,9 +69,23 @@ scripts/real/hand_task.sh move --pose close
 ```bash
 scripts/real/hand_task.sh move --pose open
 ```
-`wiggle`, `calibrate` and `move` ask for `yes` before anything moves. `--json <file>` saves the result for the trial record.
+`wiggle`, `calibrate`, `move` and `grasp` ask for `yes` before anything moves. `--json <file>` saves the result for the trial record.
 
-## 5. Without hardware
+## 5. Grasp
+
+Put the object in the open hand first: the command opens the hand, then closes at once. It closes the four fingers,
+then rotates and bends the thumb, so the thumb never blocks a finger. A joint is in contact when it stopped short of
+its command with fingertip force on it; `HELD` means the thumb and at least one finger are in contact.
+```bash
+scripts/real/hand_task.sh grasp
+```
+```bash
+scripts/real/hand_task.sh move --pose open
+```
+The force limit (`--force`, default 500) does not cap the squeeze: a finger on an object read 1248. Keep fingers out
+from under a closing hand.
+
+## 6. Without hardware
 
 ```bash
 python3 scripts/real/robot/inspire_hand_sim.py tcp --port 6000
@@ -80,12 +94,12 @@ python3 scripts/real/robot/inspire_hand_sim.py tcp --port 6000
 AH_HAND_LEFT= AH_HAND_RIGHT=tcp:127.0.0.1:6000 scripts/real/hand_task.sh wiggle
 ```
 
-## 6. What was verified, and what was not
+## 7. What was verified, and what was not
 
 Without hardware: the serial frames equal the bytes Unitree's driver sends (`dfx_inspire_service`,
 `include/inspire.h`: read position, read force, clear error, set position); probe, status, wiggle, move and clear run
 against the fake hand over Modbus TCP, the Inspire serial protocol and Modbus RTU, with and without an echoing RS-485
-adapter (`tests/unit/test_inspire_hand.py`, 20 cases).
+adapter (`tests/unit/test_inspire_hand.py`, 21 cases).
 
 On the lab G1, December 7, 2026, two RH56DFTP hands on Ethernet, tool run on the robot's computer over ssh
 (`AH_HAND_RUN_ON=robot`):
@@ -102,8 +116,21 @@ On the lab G1, December 7, 2026, two RH56DFTP hands on Ethernet, tool run on the
   stop the index at the same place, which points at the thumb closing into its path when all six joints close
   together; not confirmed by looking. Idle force after the cycle: -111 to 7.
 
-Not verified: whether the calibration survives a power cycle (the save-to-flash register was not written), a fist or
-grasp pose that closes the joints in an order that avoids the thumb, the two RS-485 protocols and their calibration
+* `grasp` with empty hands (one run, both hands): all four fingers reached 0-1, so closing the fingers before the
+  thumb removes the index stop seen with `close`; the thumb rested on the fingers (bend 698 left, 569 right);
+  verdict `EMPTY` on both;
+* `grasp` with a 3D-printed handle across the left palm, right hand empty (one run): left `HELD`, right `EMPTY`.
+  Ring, middle and index stopped at 86-100 with force 531-1248; the pinky closed past the handle; the thumb
+  rotation stopped at 304 and the thumb did not bend. The operator let go and the hand kept the handle; `open`
+  released it;
+* `grasp` with the same handle across the right palm (one run): right `HELD`. Ring, middle and index stopped at
+  119, 100 and 36; the pinky closed past the handle; the thumb rotated fully and its bend stopped at 770 with force
+  524. The index read force 3505 and current 1625 as the close ended, then 1425-1442 and 0 a few seconds later.
+  While holding, the right middle finger reported status 7 (actuator fault) with no error flag; cause not known.
+  `open` released the handle, the middle finger opened to 999 and every joint read status 2 with idle force -56 to 43.
+
+Not verified: whether the calibration survives a power cycle (the save-to-flash register was not written), a grasp
+with the thumb wrapped over the object, any other object or a lift under load, the two RS-485 protocols and their calibration
 on a real hand, and which of the two addresses is physically the left hand (seen by the operator, not by the tool).
 
 Next, once fingers move: the hands as DDS topics for the pipeline (`rt/inspire/cmd` or `rt/inspire_hand/ctrl/*`,

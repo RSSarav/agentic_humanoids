@@ -9,6 +9,7 @@
 #   scripts/real/hand_task.sh move --pose open|half|close
 #   scripts/real/hand_task.sh clear                      # clear latched faults
 #   scripts/real/hand_task.sh calibrate                  # MOVES: opens the hands, zeroes the fingertip force sensors
+#   scripts/real/hand_task.sh grasp                      # MOVES: opens, closes fingers then thumb; HELD or EMPTY
 #
 # Arguments after the command go to scripts/real/robot/inspire_hand.py. The hands come from configs/real/hosts.env:
 #   AH_HAND_LEFT / AH_HAND_RIGHT   tcp:IP | serial:PORT | rtu:PORT   (default: Unitree's G1 Ethernet addresses)
@@ -20,7 +21,7 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$HERE/../.." && pwd)"
 HOSTS="$REPO/configs/real/hosts.env"
 if [ -f "$HOSTS" ]; then
-  while IFS='=' read -r k v; do [ -n "${!k:-}" ] || export "$k=$v"; done < <(grep -E '^AH_[A-Z0-9_]+=' "$HOSTS" | sed 's/ *#.*//')
+  while IFS='=' read -r k v; do [ -n "${!k+set}" ] || export "$k=$v"; done < <(grep -E '^AH_[A-Z0-9_]+=' "$HOSTS" | sed 's/ *#.*//')
 else
   echo "note: no configs/real/hosts.env, using defaults (Ethernet hands, run here)"
 fi
@@ -74,12 +75,12 @@ case "${1:-}" in
   net) cmd_net ;;
   probe) shift; tool probe "$@" ;;
   status | clear) c="$1"; shift; need_hands; tool "$c" "${H[@]}" "$@" ;;
-  wiggle | move | calibrate)
+  wiggle | move | calibrate | grasp)
     c="$1"; shift; need_hands
     case " $* " in *" --yes "*) ;; *)
       read -r -p "About to $c ${H[*]} (run on: $AH_HAND_RUN_ON). Hands clear of people, cables and the table? Type yes: " a
       [ "$a" = yes ] || { echo "not moved"; exit 2; }; set -- "$@" --yes ;;
     esac
     tool "$c" "${H[@]}" "$@" ;;
-  *) sed -n '2,12p' "${BASH_SOURCE[0]}"; exit 2 ;;
+  *) sed -n '2,13p' "${BASH_SOURCE[0]}"; exit 2 ;;
 esac

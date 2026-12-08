@@ -17,6 +17,7 @@ Usage:
   inspire_hand.py move --hand SPEC --pose open|half|close [--yes]   # MOVES: all six joints
   inspire_hand.py clear --hand SPEC                  # clear latched faults (stall, overcurrent)
   inspire_hand.py calibrate --hand SPEC [--yes]      # MOVES: opens the hand, then zeroes the fingertip force sensors
+  inspire_hand.py grasp --hand SPEC [--yes]          # MOVES: opens, closes the fingers, then the thumb; HELD or EMPTY
 
 Sample output (wiggle on one hand):
   right tcp:192.168.123.211 id 1
@@ -53,7 +54,7 @@ ERR_BITS = ("stall", "overheat", "overcurrent", "motor fault", "communication")
 STOPPED = (2, 3, 5, 6, 7, 255)
 POSES = {"open": [1000] * 6, "half": [500] * 6, "close": [0] * 6}
 G1_TCP = (("left", "192.168.123.210"), ("right", "192.168.123.211"), ("factory", "192.168.11.210"))
-MOVING = ("wiggle", "move", "calibrate")
+MOVING = ("wiggle", "move", "calibrate", "grasp")
 SERIAL_GLOBS = ("/dev/ttyUSB*", "/dev/ttyACM*", "/dev/cu.usbserial*", "/dev/cu.wchusbserial*", "/dev/cu.usbmodem*")
 
 
@@ -534,6 +535,37 @@ def cmd_calibrate(a, hands):
     return 0 if ok else 1, out
 
 
+def cmd_grasp(a, hands):
+    """Open, close the four fingers, then rotate and bend the thumb (so the thumb never blocks a finger).
+
+    A joint is in contact when it stopped short of its command with fingertip force on it. HELD = the thumb and at
+    least one finger are in contact.
+    """
+    out, ok = {}, True
+    stages = (((0, 1, 2, 3), a.fingers), ((5,), a.thumb_rot), ((4,), a.thumb_bend))
+    for hand in hands:
+        prepare(hand, a)
+        target = list(POSES["open"])
+        hand.write("angle_set", target)
+        settle(hand, range(6), target, a.tol, a.timeout)
+        for joints, angle in stages:
+            for i in joints:
+                target[i] = angle
+            hand.write("angle_set", target)
+            settle(hand, joints, target, a.tol, a.timeout)
+        time.sleep(0.3)
+        snap = hand.snapshot()
+        contact = [snap["force_act"][i] >= a.contact_force and snap["angle_act"][i] - target[i] > a.tol
+                   for i in range(6)]
+        held = contact[4] and any(contact[:4])
+        ok = ok and held
+        out[hand.name] = dict(snap, target=target, contact=contact, held=held)
+        print_snapshot(hand, snap)
+        names = [f for f, c in zip(FINGERS, contact) if c]  # noqa: B905 (strict= needs Python 3.10)
+        print(f"GRASP {'HELD' if held else 'EMPTY'} {hand.name}: contact on {names or 'no joint'}")
+    return 0 if ok else 1, out
+
+
 def confirm(a, what):
     if a.yes:
         return True
@@ -552,7 +584,8 @@ def main(argv=None):
     p.add_argument("--ids", type=int, nargs="+", default=[1, 2])
     for name, text in (("status", "read-only: print the hand state"), ("clear", "clear latched faults"),
                        ("wiggle", "MOVES each joint a little and back"), ("move", "MOVES all joints to a pose"),
-                       ("calibrate", "MOVES: opens the hand, then zeroes the fingertip force sensors")):
+                       ("calibrate", "MOVES: opens the hand, then zeroes the fingertip force sensors"),
+                       ("grasp", "MOVES: opens, closes the fingers, then the thumb; reports HELD or EMPTY")):
         p = sub.add_parser(name, help=text)
         p.add_argument("--hand", action="append", required=True, metavar="[name=]spec")
         p.add_argument("--json", help="also write the result to this file")
@@ -568,6 +601,11 @@ def main(argv=None):
         if name == "calibrate":
             p.add_argument("--wait", type=float, default=10.0, help="seconds to leave the hand alone after the command")
             p.add_argument("--max-idle", type=int, default=50, help="largest idle force reading that counts as zeroed")
+        if name == "grasp":
+            p.add_argument("--fingers", type=int, default=0, help="commanded angle of the four fingers (default 0)")
+            p.add_argument("--thumb-rot", type=int, default=0, help="commanded thumb rotation (default 0)")
+            p.add_argument("--thumb-bend", type=int, default=0, help="commanded thumb bend (default 0)")
+            p.add_argument("--contact-force", type=int, default=150, help="fingertip force that counts as contact")
         if name == "wiggle":
             p.add_argument("--delta", type=int, default=200, help="how far each joint moves, of 1000 (default 200)")
             p.add_argument("--joints", nargs="+", choices=FINGERS, help="only these joints")
@@ -584,7 +622,7 @@ def main(argv=None):
         hands = [Hand(s) for s in a.hand]
         try:
             code, out = {"status": cmd_status, "clear": cmd_clear, "wiggle": cmd_wiggle, "move": cmd_move,
-                         "calibrate": cmd_calibrate}[a.cmd](a, hands)
+                         "calibrate": cmd_calibrate, "grasp": cmd_grasp}[a.cmd](a, hands)
         finally:
             for hand in hands:
                 hand.close()

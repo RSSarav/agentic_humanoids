@@ -112,3 +112,18 @@ def test_calibrate_opens_the_hand_and_zeroes_idle_force(tmp_path):
     path, stop = sim.serve_pty(sim.FakeHand(), "serial")
     assert ih.main(["calibrate", "--yes", "--hand", f"serial:{path}"]) == 2   # not implemented for that protocol
     stop()
+
+
+def test_grasp_closes_fingers_before_thumb_and_tells_held_from_empty(tmp_path, capsys):
+    cube = sim.FakeHand(block={0: 420, 1: 400, 2: 380, 3: 410, 4: 500})   # an object under the fingers and thumb
+    port, stop = sim.serve_tcp(cube)
+    out = tmp_path / "grasp.json"
+    args = ["grasp", "--yes", "--speed", "1000", "--json", str(out), "--hand", f"right=tcp:127.0.0.1:{port}"]
+    assert ih.main(args) == 0 and "GRASP HELD right" in capsys.readouterr().out
+    res = json.loads(out.read_text())["hands"]["right"]
+    assert res["contact"] == [True, True, True, True, True, False] and res["angle_act"][:5] == [420, 400, 380, 410, 500]
+    stop()
+    port, stop = sim.serve_tcp(sim.FakeHand())
+    assert ih.main(["grasp", "--yes", "--speed", "1000", "--hand", f"right=tcp:127.0.0.1:{port}"]) == 1
+    assert "GRASP EMPTY right: contact on no joint" in capsys.readouterr().out
+    stop()
