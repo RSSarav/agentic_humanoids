@@ -88,7 +88,24 @@ The hand's own force limit (`--force`, default 500) does not cap the squeeze: cl
 an object read 3505. That is why `grasp` stops on contact itself, and why `move --pose close` should not be used on
 an object. The contact stop has run on the fake hand only. Keep fingers out from under a closing hand.
 
-## 6. Without hardware
+## 6. Hand actions timed to a reference
+
+`track` fires `open`, `grasp` and `release` at set times after a SONIC reference starts playing. Time zero is the
+first rising edge of `motion_playing` in the controller's CSV log. Start it once `run_real.sh` is waiting for keys and
+before pressing T (with `AH_HAND_RUN_ON=robot`, the paths are on the robot):
+```bash
+scripts/real/hand_task.sh track --at 12.5:right:grasp --at 20:right:release --start-on '<robot dir>/logs/real_*/motion_playing.csv' --log hands.jsonl
+```
+* `grasp` here closes from where the hand is (no opening first), with the contact stop of step 5.
+* Every action and a hand reading every 0.2 s go to `--log`, one JSON object per line; `--json` keeps the actions.
+  A release reports the lowest force seen on the joints that were in contact, for scoring whether the object stayed.
+* If the playback stops before an action is due, that action and all later ones are dropped and the hands stay as
+  they are. Exit code 0 only if every action fired and every grasp was `HELD`.
+* `--start-on now` starts the clock at once (dry run). `--track FILE` reads the actions from JSON:
+  `{"actions": [{"t_s": 12.5, "hand": "right", "action": "grasp"}]}`.
+* Actions run one after another: a grasp takes a few seconds, and an action due during it fires late (`late_s`).
+
+## 7. Without hardware
 
 ```bash
 python3 scripts/real/robot/inspire_hand_sim.py tcp --port 6000
@@ -97,13 +114,14 @@ python3 scripts/real/robot/inspire_hand_sim.py tcp --port 6000
 AH_HAND_LEFT= AH_HAND_RIGHT=tcp:127.0.0.1:6000 scripts/real/hand_task.sh wiggle
 ```
 
-## 7. What was verified, and what was not
+## 8. What was verified, and what was not
 
 Without hardware: the serial frames equal the bytes Unitree's driver sends (`dfx_inspire_service`,
 `include/inspire.h`: read position, read force, clear error, set position); probe, status, wiggle, move and clear run
 against the fake hand over Modbus TCP, the Inspire serial protocol and Modbus RTU, with and without an echoing RS-485
-adapter; the contact-stop grasp holds each blocked joint at its contact angle
-(`tests/unit/test_inspire_hand.py`, 22 cases).
+adapter; the contact-stop grasp holds each blocked joint at its contact angle; `track` fires actions within 0.1 s
+of their time from a deploy-style log and drops them after the playback stops (`tests/unit/test_inspire_hand.py`,
+25 cases).
 
 On the lab G1, December 7, 2026, two RH56DFTP hands on Ethernet, tool run on the robot's computer over ssh
 (`AH_HAND_RUN_ON=robot`):
@@ -133,7 +151,9 @@ On the lab G1, December 7, 2026, two RH56DFTP hands on Ethernet, tool run on the
   While holding, the right middle finger reported status 7 (actuator fault) with no error flag; cause not known.
   `open` released the handle, the middle finger opened to 999 and every joint read status 2 with idle force -56 to 43.
 
-Not verified: the contact-stop `grasp` on a real hand (the handle grasps above closed to a fixed angle; whether the
+Not verified: `track` against the real controller (whether it writes `motion_playing.csv` while running or only
+when it exits is not known; if it writes late, the row's own clock column sets time zero when it reads as a clock,
+and `seen_late_s` reports the delay), the contact-stop `grasp` on a real hand (the handle grasps above closed to a fixed angle; whether the
 force reading crosses 150 in free motion, and the peak it reaches on an object, are not known), whether the
 calibration survives a power cycle (the save-to-flash register was not written), a grasp
 with the thumb wrapped over the object, any other object or a lift under load, the two RS-485 protocols and their calibration

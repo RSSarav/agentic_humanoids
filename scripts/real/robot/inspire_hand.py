@@ -18,6 +18,8 @@ Usage:
   inspire_hand.py clear --hand SPEC                  # clear latched faults (stall, overcurrent)
   inspire_hand.py calibrate --hand SPEC [--yes]      # MOVES: opens the hand, then zeroes the fingertip force sensors
   inspire_hand.py grasp --hand SPEC [--yes]          # MOVES: opens, closes the fingers, then the thumb; HELD or EMPTY
+  inspire_hand.py track --hand SPEC --at 12.5:right:grasp --at 20:right:release --start-on CSV [--yes]
+                                                     # MOVES: timed actions from the start of a reference playback
 
 Sample output (wiggle on one hand):
   right tcp:192.168.123.211 id 1
@@ -54,7 +56,8 @@ ERR_BITS = ("stall", "overheat", "overcurrent", "motor fault", "communication")
 STOPPED = (2, 3, 5, 6, 7, 255)
 POSES = {"open": [1000] * 6, "half": [500] * 6, "close": [0] * 6}
 G1_TCP = (("left", "192.168.123.210"), ("right", "192.168.123.211"), ("factory", "192.168.11.210"))
-MOVING = ("wiggle", "move", "calibrate", "grasp")
+MOVING = ("wiggle", "move", "calibrate", "grasp", "track")
+TRACK_ACTIONS = ("open", "grasp", "release")
 SERIAL_GLOBS = ("/dev/ttyUSB*", "/dev/ttyACM*", "/dev/cu.usbserial*", "/dev/cu.wchusbserial*", "/dev/cu.usbmodem*")
 
 
@@ -565,37 +568,190 @@ def close_to_contact(hand, target, joints, goal, a, peak):
         prev = act
 
 
-def cmd_grasp(a, hands):
-    """Open, close the four fingers, then rotate and bend the thumb (so the thumb never blocks a finger).
+def grasp_close(hand, a):
+    """Close the four fingers, then rotate and bend the thumb, each joint stopping at contact; returns the result.
 
-    Each joint stops where its fingertip force reaches --contact-force (close_to_contact). A joint is in contact when
-    that happened short of its commanded angle. HELD = the thumb and at least one finger are in contact.
+    A joint is in contact when its force reached --contact-force short of its commanded angle. held = the thumb and
+    at least one finger are in contact.
     """
-    out, ok = {}, True
     stages = (((0, 1, 2, 3), a.fingers), ((5,), a.thumb_rot), ((4,), a.thumb_bend))
+    target = [min(max(v, 0), 1000) for v in hand.read("angle_act")]
+    goal, touched, peak = list(target), {}, [0] * 6
+    for joints, angle in stages:
+        for i in joints:
+            goal[i] = angle
+        touched.update(close_to_contact(hand, target, joints, angle, a, peak))
+    time.sleep(0.3)
+    snap = hand.snapshot()
+    peak = [max(p, f) for p, f in zip(peak, snap["force_act"])]  # noqa: B905 (strict= needs Python 3.10)
+    contact = [i in touched and touched[i] - goal[i] > a.tol for i in range(6)]
+    return dict(snap, target=target, goal=goal, contact=contact, held=contact[4] and any(contact[:4]),
+                peak_force=peak, contact_angle=[touched.get(i) for i in range(6)])
+
+
+def grasp_line(name, res):
+    names = [f for f, c in zip(FINGERS, res["contact"]) if c]  # noqa: B905
+    return (f"GRASP {'HELD' if res['held'] else 'EMPTY'} {name}: contact on {names or 'no joint'}; "
+            f"peak force {max(res['peak_force'])}")
+
+
+def cmd_grasp(a, hands):
+    """Open, then grasp_close; prints HELD or EMPTY per hand."""
+    out, ok = {}, True
     for hand in hands:
         prepare(hand, a)
-        target = list(POSES["open"])
-        hand.write("angle_set", target)
-        settle(hand, range(6), target, a.tol, a.timeout)
-        goal, touched, peak = list(target), {}, [0] * 6
-        for joints, angle in stages:
-            for i in joints:
-                goal[i] = angle
-            touched.update(close_to_contact(hand, target, joints, angle, a, peak))
-        time.sleep(0.3)
-        snap = hand.snapshot()
-        peak = [max(p, f) for p, f in zip(peak, snap["force_act"])]  # noqa: B905 (strict= needs Python 3.10)
-        contact = [i in touched and touched[i] - goal[i] > a.tol for i in range(6)]
-        held = contact[4] and any(contact[:4])
-        ok = ok and held
-        out[hand.name] = dict(snap, target=target, goal=goal, contact=contact, held=held, peak_force=peak,
-                              contact_angle=[touched.get(i) for i in range(6)])
-        print_snapshot(hand, snap)
-        names = [f for f, c in zip(FINGERS, contact) if c]  # noqa: B905
-        print(f"GRASP {'HELD' if held else 'EMPTY'} {hand.name}: contact on {names or 'no joint'}; "
-              f"peak force {max(peak)}")
+        hand.write("angle_set", POSES["open"])
+        settle(hand, range(6), POSES["open"], a.tol, a.timeout)
+        out[hand.name] = res = grasp_close(hand, a)
+        ok = ok and res["held"]
+        print_snapshot(hand, res)
+        print(grasp_line(hand.name, res))
     return 0 if ok else 1, out
+
+
+class Playback:
+    """Follows the deploy's motion_playing.csv (index,time_ms,time_realtime_ms,time_monotonic_ms,ros_timestamp,playing).
+
+    pattern is a path or a glob (the newest match is used). Rows already in a file when the player starts are skipped,
+    so only a playback that starts afterwards counts. t0 is the wall-clock time of the first rising edge: the row's
+    own time_realtime_ms when it is a plausible clock reading (a late flush then costs no accuracy), else the time the
+    row was seen. stopped turns True when playing falls back to 0.
+    """
+
+    def __init__(self, pattern):
+        self.pattern, self.path, self.pos, self.buf = os.path.expanduser(pattern), None, 0, ""
+        self.old = {p: os.path.getsize(p) for p in glob.glob(self.pattern)}
+        self.playing, self.t0, self.lag, self.stopped = False, None, None, False
+
+    def poll(self):
+        """Read the rows added since the last call; returns False once the playback has stopped."""
+        if self.t0 is None:
+            paths = glob.glob(self.pattern)
+            newest = max(paths, key=os.path.getmtime) if paths else None
+            if newest != self.path:
+                self.path, self.pos, self.buf = newest, self.old.get(newest, 0), ""
+        if self.path is None:
+            return True
+        with open(self.path) as f:
+            f.seek(self.pos)
+            self.buf += f.read()
+            self.pos = f.tell()
+        lines = self.buf.split("\n")
+        self.buf = lines.pop()
+        for line in lines:
+            cols = line.split(",")
+            try:
+                wall, playing = float(cols[2]) / 1000.0, float(cols[5]) > 0.5
+            except (ValueError, IndexError):
+                continue
+            now = time.time()
+            if playing and not self.playing and self.t0 is None:
+                self.t0 = wall if abs(now - wall) < 120.0 else now
+                self.lag = now - self.t0
+            elif self.playing and not playing:
+                self.stopped = True
+            self.playing = playing
+        return not self.stopped
+
+
+def parse_track(a, names):
+    """Sorted [(t_s, hand name, action)] from --track FILE ({"actions": [{"t_s", "hand", "action"}]}) and --at."""
+    rows = []
+    try:
+        if a.track:
+            with open(a.track) as f:
+                rows += [(float(r["t_s"]), r["hand"], r["action"]) for r in json.load(f)["actions"]]
+        for text in a.at or []:
+            t, hand, action = text.split(":")
+            rows.append((float(t), hand, action))
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        raise HandError(f"track: cannot read the actions ({e}); --at takes T:HAND:ACTION, e.g. 12.5:right:grasp") from None
+    for t, hand, action in rows:
+        if t < 0 or hand not in names or action not in TRACK_ACTIONS:
+            raise HandError(f"track: bad action {t}:{hand}:{action} (hands {sorted(names)}, actions {TRACK_ACTIONS})")
+    if not rows:
+        raise HandError("track: no actions given (--track FILE or --at T:HAND:ACTION)")
+    return sorted(rows)
+
+
+def cmd_track(a, hands):
+    """Fire timed hand actions from the start of a reference playback (or from now), logging what the hands did.
+
+    grasp = grasp_close; open and release = open the hand. While a hand holds, the lowest force seen on its contact
+    joints is tracked and reported at its release. If the playback stops early no further action fires and the hands
+    stay as they are.
+    """
+    by = {h.name: h for h in hands}
+    rows = parse_track(a, by)
+    for hand in hands:
+        prepare(hand, a)
+    events, log = [], open(a.log, "a") if a.log else None
+
+    def emit(rec, keep=True):
+        rec = dict(rec, wall=round(time.time(), 3))
+        if keep:
+            events.append(rec)
+        if log:
+            log.write(json.dumps(rec) + "\n")
+            log.flush()
+
+    src = None if a.start_on == "now" else Playback(a.start_on)
+    if src:
+        print(f"waiting for a playback to start in {a.start_on} (up to {a.wait:.0f} s)", flush=True)
+        end = time.monotonic() + a.wait
+        while src.t0 is None:
+            if time.monotonic() > end:
+                raise HandError(f"track: no playback started in {a.start_on} within {a.wait:.0f} s; nothing moved")
+            src.poll()
+            time.sleep(a.poll)
+    t0 = src.t0 if src else time.time()
+    emit({"event": "start", "t0": round(t0, 3), "seen_late_s": round(src.lag, 3) if src else 0.0})
+    print(f"playback started{f' (seen {src.lag:.2f} s after it was logged)' if src else ''}", flush=True)
+    holding, fired, sampled, ok = {}, 0, 0.0, True   # holding: hand name -> [contact joints, lowest force on them]
+    for t, name, action in rows:
+        while True:
+            alive = src is None or src.poll()
+            if not alive or time.time() - t0 >= t:
+                break
+            if time.monotonic() - sampled >= a.sample:
+                sampled = time.monotonic()
+                for hand in hands:
+                    angle, force = hand.read("angle_act"), hand.read("force_act")
+                    if hand.name in holding:
+                        joints, low = holding[hand.name]
+                        holding[hand.name][1] = min([low] + [force[i] for i in joints])
+                    emit({"event": "sample", "t_s": round(time.time() - t0, 3), "hand": hand.name, "angle": angle,
+                          "force": force}, keep=False)
+            time.sleep(max(0.0, min(a.poll, t - (time.time() - t0))))
+        if not alive:
+            break
+        late, hand = time.time() - t0 - t, by[name]
+        rec = {"event": action, "t_s": t, "hand": name, "late_s": round(late, 3)}
+        if action == "grasp":
+            res = grasp_close(hand, a)
+            joints = [i for i in range(6) if res["contact"][i]]
+            holding[name] = [joints, min([res["force_act"][i] for i in joints] or [0])]
+            ok = ok and res["held"]
+            rec.update(held=res["held"], contact=res["contact"], peak_force=res["peak_force"],
+                       angle=res["angle_act"], force=res["force_act"])
+            print(f"t={t:.2f} late {late:.2f} s  {grasp_line(name, res)}", flush=True)
+        else:
+            if name in holding:
+                rec["lowest_force_while_held"] = holding.pop(name)[1]
+            hand.write("angle_set", POSES["open"])
+            rec["angle"] = settle(hand, range(6), POSES["open"], a.tol, a.timeout)[0]
+            print(f"t={t:.2f} late {late:.2f} s  {action} {name}: angles {rec['angle']}", flush=True)
+        emit(rec)
+        fired += 1
+    stopped = fired < len(rows)
+    if stopped:
+        emit({"event": "playback_stopped", "t_s": round(time.time() - t0, 3), "not_fired": len(rows) - fired})
+        print(f"TRACK STOPPED: the playback ended before {len(rows) - fired} of {len(rows)} actions; the hands hold")
+    else:
+        print(f"TRACK {'DONE' if ok else 'DONE, A GRASP WAS EMPTY'}: {fired}/{len(rows)} actions")
+    if log:
+        log.close()
+    return 0 if ok and not stopped else 1, {"t0": t0, "events": events, "stopped_early": stopped}
 
 
 def confirm(a, what):
@@ -617,7 +773,8 @@ def main(argv=None):
     for name, text in (("status", "read-only: print the hand state"), ("clear", "clear latched faults"),
                        ("wiggle", "MOVES each joint a little and back"), ("move", "MOVES all joints to a pose"),
                        ("calibrate", "MOVES: opens the hand, then zeroes the fingertip force sensors"),
-                       ("grasp", "MOVES: opens, closes the fingers, then the thumb; reports HELD or EMPTY")):
+                       ("grasp", "MOVES: opens, closes the fingers, then the thumb; reports HELD or EMPTY"),
+                       ("track", "MOVES: timed open/grasp/release actions from the start of a reference playback")):
         p = sub.add_parser(name, help=text)
         p.add_argument("--hand", action="append", required=True, metavar="[name=]spec")
         p.add_argument("--json", help="also write the result to this file")
@@ -633,7 +790,15 @@ def main(argv=None):
         if name == "calibrate":
             p.add_argument("--wait", type=float, default=10.0, help="seconds to leave the hand alone after the command")
             p.add_argument("--max-idle", type=int, default=50, help="largest idle force reading that counts as zeroed")
-        if name == "grasp":
+        if name == "track":
+            p.add_argument("--at", action="append", metavar="T:HAND:ACTION", help="e.g. 12.5:right:grasp; repeatable")
+            p.add_argument("--track", help='JSON file: {"actions": [{"t_s": 12.5, "hand": "right", "action": "grasp"}]}')
+            p.add_argument("--start-on", default="now", metavar="now|CSV",
+                           help="time zero: now, or the playback start in this motion_playing.csv (path or glob)")
+            p.add_argument("--wait", type=float, default=600.0, help="seconds to wait for the playback to start")
+            p.add_argument("--sample", type=float, default=0.2, help="seconds between logged hand readings")
+            p.add_argument("--log", help="append every event and reading to this file, one JSON object per line")
+        if name in ("grasp", "track"):
             p.add_argument("--fingers", type=int, default=0, help="commanded angle of the four fingers (default 0)")
             p.add_argument("--thumb-rot", type=int, default=0, help="commanded thumb rotation (default 0)")
             p.add_argument("--thumb-bend", type=int, default=0, help="commanded thumb bend (default 0)")
@@ -656,7 +821,7 @@ def main(argv=None):
         hands = [Hand(s) for s in a.hand]
         try:
             code, out = {"status": cmd_status, "clear": cmd_clear, "wiggle": cmd_wiggle, "move": cmd_move,
-                         "calibrate": cmd_calibrate, "grasp": cmd_grasp}[a.cmd](a, hands)
+                         "calibrate": cmd_calibrate, "grasp": cmd_grasp, "track": cmd_track}[a.cmd](a, hands)
         finally:
             for hand in hands:
                 hand.close()

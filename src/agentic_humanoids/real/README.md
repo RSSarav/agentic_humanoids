@@ -46,8 +46,9 @@ Ctrl-C, optional init pose, and the history-pad patch: the stock deploy zero-pad
 never saw in training, and the legs jolt; the patch repeats the oldest real entry, as Isaac Lab does).
 
 Inspire hands (separate from the press pipeline): `scripts/real/hand_task.sh` + `robot/inspire_hand.py` find, read and move
-the G1's Inspire RH56 hands over their registers (Ethernet or RS-485), `robot/inspire_hand_sim.py` is a fake hand for
-dry runs. Guide: [docs/inspire_hands.md](../../../docs/inspire_hands.md). Run on the lab G1's two RH56DFTP hands: all 12 joints moved (wiggle).
+the G1's Inspire RH56 hands over their registers (Ethernet or RS-485), close them on an object until contact (`grasp`)
+and fire timed hand actions from the start of a reference playback (`track`); `robot/inspire_hand_sim.py` is a fake
+hand for dry runs. Guide: [docs/inspire_hands.md](../../../docs/inspire_hands.md). Run on the lab G1's two RH56DFTP hands: all 12 joints moved (wiggle).
 
 ## The start ("]") and the gantry
 The reference starts and ends in the controller's standing pose (`export.start_pose: controller_default`), so "]" asks

@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -142,3 +144,64 @@ def test_fake_hand_force_keeps_rising_while_commanded_into_an_object():
     hand.write_regs(1486, [0, 0, 380, 0, 0, 0])   # command stops at the contact angle: the force stops rising
     hand.step(1.0)
     assert hand.f["force_act"][2] == 2500
+
+
+def _deploy_log(path: Path, idle_s: float, play_s: float):
+    """Write a deploy-style motion_playing.csv in the background: one stale row, idle, playing, then stopped."""
+    path.write_text("index,time_ms,time_realtime_ms,time_monotonic_ms,ros_timestamp,motion_playing\n0,0,0,0,0,1\n")
+
+    def run():
+        t0 = time.time()
+        with path.open("a") as f:
+            while (t := time.time() - t0) < idle_s + play_s + 1.0:
+                f.write(f"0,0,{time.time() * 1000:.0f},0,0,{int(idle_s <= t < idle_s + play_s)}\n")
+                f.flush()
+                time.sleep(0.02)
+
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    return thread
+
+
+def test_track_fires_timed_actions_from_the_playback_start(tmp_path, capsys):
+    hand = sim.FakeHand(block={1: 400, 2: 380, 4: 500})
+    port, stop = sim.serve_tcp(hand)
+    csv, log, out = tmp_path / "motion_playing.csv", tmp_path / "hands.jsonl", tmp_path / "track.json"
+    writer = _deploy_log(csv, idle_s=0.4, play_s=30.0)
+    args = ["track", "--yes", "--speed", "1000", "--poll", "0.01", "--hand", f"right=tcp:127.0.0.1:{port}",
+            "--at", "0.2:right:grasp", "--at", "4.0:right:release", "--start-on", str(tmp_path / "motion_*.csv"),
+            "--log", str(log), "--json", str(out)]
+    t_run = time.time()
+    assert ih.main(args) == 0 and "TRACK DONE: 2/2 actions" in capsys.readouterr().out
+    res = json.loads(out.read_text())["hands"]
+    start, grasp, release = res["events"]
+    assert 0.3 < res["t0"] - t_run < 0.8 and start["seen_late_s"] < 0.1   # the stale first row did not start it
+    assert grasp["held"] and grasp["late_s"] < 0.1 and release["late_s"] < 0.1
+    assert release["lowest_force_while_held"] >= 150 and hand.f["angle_set"] == [1000] * 6
+    samples = [json.loads(line) for line in log.read_text().splitlines() if '"sample"' in line]
+    assert len(samples) >= 5 and any(min(r["angle"]) < 500 for r in samples)
+    stop()
+    del writer
+
+
+def test_track_fires_nothing_after_the_playback_stops(tmp_path, capsys):
+    hand = sim.FakeHand(block={1: 400, 4: 500})
+    port, stop = sim.serve_tcp(hand)
+    csv, out = tmp_path / "motion_playing.csv", tmp_path / "track.json"
+    _deploy_log(csv, idle_s=0.2, play_s=0.6)
+    args = ["track", "--yes", "--speed", "1000", "--poll", "0.01", "--hand", f"right=tcp:127.0.0.1:{port}",
+            "--at", "0.1:right:grasp", "--at", "1.0:right:release", "--start-on", str(csv), "--json", str(out)]
+    assert ih.main(args) == 1 and "TRACK STOPPED" in capsys.readouterr().out
+    res = json.loads(out.read_text())["hands"]
+    assert res["stopped_early"] and [e["event"] for e in res["events"]] == ["start", "grasp", "playback_stopped"]
+    assert hand.f["angle_set"][1] == 400 and hand.f["angle_act"][4] == 500   # still closed on the object
+    stop()
+
+
+def test_track_rejects_a_bad_action_and_an_absent_playback(tmp_path):
+    port, stop = sim.serve_tcp(sim.FakeHand())
+    spec = ["--yes", "--hand", f"right=tcp:127.0.0.1:{port}"]
+    assert ih.main(["track", *spec, "--at", "1:left:grasp"]) == 2
+    assert ih.main(["track", *spec, "--at", "1:right:wave"]) == 2
+    assert ih.main(["track", *spec, "--at", "1:right:grasp", "--start-on", str(tmp_path / "none.csv"), "--wait", "0.3"]) == 2
+    stop()
