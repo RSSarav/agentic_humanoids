@@ -45,6 +45,10 @@ server, `run_real.sh`), `deploy_patches/` (gear_sonic_deploy patches, applied to
 Ctrl-C, optional init pose, and the history-pad patch: the stock deploy zero-pads the policy's 10-frame history for 0.2 s after "]", a zero gravity vector the policy
 never saw in training, and the legs jolt; the patch repeats the oldest real entry, as Isaac Lab does).
 
+Inspire hands (separate from the press pipeline): `scripts/real/hand_task.sh` + `robot/inspire_hand.py` find, read and move
+the G1's Inspire RH56 hands over their registers (Ethernet or RS-485), `robot/inspire_hand_sim.py` is a fake hand for
+dry runs. Guide: [docs/inspire_hands.md](../../../docs/inspire_hands.md). Run on the lab G1's two RH56DFTP hands: all 12 joints moved (wiggle).
+
 ## The start ("]") and the gantry
 The reference starts and ends in the controller's standing pose (`export.start_pose: controller_default`), so "]" asks
 for no pose change. The sim gate follows the operator procedure: rope carrying the robot through INIT and "]", 3 cm of

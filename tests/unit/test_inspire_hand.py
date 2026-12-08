@@ -1,0 +1,114 @@
+"""Tests for the Inspire hand bring-up tool (``scripts/real/robot/inspire_hand.py``) against the fake hand
+(``inspire_hand_sim.py``): frame bytes checked against Unitree's driver source, then each wire protocol end to end.
+
+Run (CPU, standard library only):
+    python -m pytest tests/unit/test_inspire_hand.py -q
+"""
+from __future__ import annotations
+
+import importlib.util
+import json
+from pathlib import Path
+
+import pytest
+
+ROBOT = Path(__file__).resolve().parents[2] / "scripts/real/robot"
+
+
+def _load(name: str):
+    spec = importlib.util.spec_from_file_location(name, ROBOT / f"{name}.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+ih, sim = _load("inspire_hand"), _load("inspire_hand_sim")
+
+
+def test_serial_frames_match_unitree_driver():
+    # dfx_inspire_service include/inspire.h: GetPosition, GetForce, ClearError and SetPosition for hand id 1
+    assert ih.inspire_frame(1, 0x11, 1546, bytes([12])) == bytes.fromhex("eb900104110a060c32")
+    assert ih.inspire_frame(1, 0x11, 1582, bytes([12])) == bytes.fromhex("eb900104112e060c56")
+    assert ih.inspire_frame(1, 0x12, ih.REG_CLEAR_ERROR, bytes([1])) == bytes.fromhex("eb90010412ec030107")
+    frame = ih.inspire_frame(1, 0x12, 1486, b"\xe8\x03" * 6)
+    assert len(frame) == 20 and frame[:7] == bytes.fromhex("eb90010f12ce05") and frame[-1] == sum(frame[2:-1]) & 0xFF
+
+
+def test_modbus_crc_known_vector():
+    assert ih.crc16(bytes.fromhex("01030000000a")) == 0xCDC5   # sent as C5 CD
+
+
+def test_bad_spec_is_rejected():
+    with pytest.raises(ih.HandError):
+        ih.parse_spec("usb:/dev/ttyUSB0")
+
+
+@pytest.fixture(params=["tcp", "serial", "rtu", "serial+echo", "rtu+echo"])
+def fake(request):
+    """(fake hand, --hand spec) for each wire protocol, with and without an echoing RS-485 adapter."""
+    hand = sim.FakeHand(stuck=["ring"])
+    kind, _, echo = request.param.partition("+")
+    if kind == "tcp":
+        port, stop = sim.serve_tcp(hand)
+        spec = f"right=tcp:127.0.0.1:{port}"
+    else:
+        path, stop = sim.serve_pty(hand, kind, echo=bool(echo))
+        spec = f"right={kind}:{path}"
+    yield hand, spec
+    stop()
+
+
+def test_read_write_roundtrip(fake):
+    model, spec = fake
+    hand = ih.Hand(spec)
+    assert hand.proto.read_id() == 1
+    assert hand.read("angle_act") == [1000] * 6 and hand.read("temp") == [30] * 6
+    hand.write("speed_set", [1000] * 6)
+    hand.write("angle_set", [900, -1, 800, 700, 600, 500])
+    assert model.f["angle_set"] == [900, -1, 800, 700, 600, 500]
+    act, status = ih.settle(hand, [0, 2, 3, 4, 5], [900, 1000, 800, 700, 600, 500], tol=5, timeout=3.0)
+    assert act == [900, 1000, 800, 700, 600, 500] and status == [2] * 6
+    with pytest.raises(ih.HandError):
+        hand.write("angle_set", [1001] * 6)
+    hand.close()
+
+
+def test_wiggle_reports_each_joint_and_the_stuck_one(fake, tmp_path, capsys):
+    model, spec = fake
+    out = tmp_path / "wiggle.json"
+    code = ih.main(["wiggle", "--yes", "--speed", "1000", "--hand", spec, "--json", str(out)])
+    rows = json.loads(out.read_text())["hands"]["right"]
+    assert code == 1 and [r["moved"] for r in rows] == [True, False, True, True, True, True]
+    assert [r["reached"] for r in rows if r["moved"]] == [800] * 5 and all(r["back"] == 1000 for r in rows)
+    assert rows[1]["status"] == 6 and model.f["speed_set"] == [1000] * 6
+    text = capsys.readouterr().out
+    assert "ring        1000 -> 1000 -> 1000  FAIL  (status 6 stalled)" in text and "WIGGLE FAIL right: 5/6" in text
+    assert ih.main(["clear", "--hand", spec]) == 0 and model.clears == 2   # wiggle clears once on start
+
+
+def test_move_needs_confirmation(fake, monkeypatch):
+    model, spec = fake
+    monkeypatch.setattr("sys.stdin", open("/dev/null"))
+    assert ih.main(["move", "--pose", "close", "--hand", spec]) == 2 and model.f["angle_set"] == [1000] * 6
+    assert ih.main(["move", "--pose", "half", "--speed", "1000", "--yes", "--hand", spec]) == 0
+    assert model.f["angle_act"] == [500, 1000, 500, 500, 500, 500]   # ring is stuck
+
+
+def test_no_hand_is_an_error_not_a_hang(capsys):
+    assert ih.main(["status", "--hand", "tcp:127.0.0.1:1"]) == 2
+    assert ih.main(["probe", "--tcp", "127.0.0.1:1"]) == 1 and "NO HAND FOUND" in capsys.readouterr().out
+
+
+def test_calibrate_opens_the_hand_and_zeroes_idle_force(tmp_path):
+    hand = sim.FakeHand(angles=(382, 219, 115, 175, 71, 981), force=(259, 276, 429, 538, 124, 69))
+    port, stop = sim.serve_tcp(hand)
+    args = ["--yes", "--speed", "1000", "--wait", "0.1", "--hand", f"right=tcp:127.0.0.1:{port}"]
+    out = tmp_path / "cal.json"
+    assert ih.main(["calibrate", *args, "--json", str(out)]) == 0
+    res = json.loads(out.read_text())["hands"]["right"]
+    assert res["angles"] == [1000] * 6 and res["force_before"] == [259, 276, 429, 538, 124, 69]
+    assert res["force_after"] == [0] * 6 and hand.f["force_set"] == [1000] * 6
+    stop()
+    path, stop = sim.serve_pty(sim.FakeHand(), "serial")
+    assert ih.main(["calibrate", "--yes", "--hand", f"serial:{path}"]) == 2   # not implemented for that protocol
+    stop()
