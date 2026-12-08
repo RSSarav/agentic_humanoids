@@ -122,8 +122,23 @@ def test_grasp_closes_fingers_before_thumb_and_tells_held_from_empty(tmp_path, c
     assert ih.main(args) == 0 and "GRASP HELD right" in capsys.readouterr().out
     res = json.loads(out.read_text())["hands"]["right"]
     assert res["contact"] == [True, True, True, True, True, False] and res["angle_act"][:5] == [420, 400, 380, 410, 500]
+    # every blocked joint ends commanded at its contact angle, well short of the force a full close builds (4000)
+    assert cube.f["angle_set"] == [420, 400, 380, 410, 500, 0] and res["contact_angle"][:5] == [420, 400, 380, 410, 500]
+    assert 150 <= max(res["peak_force"]) < 1500 and max(cube.f["force_act"]) < 1500
     stop()
     port, stop = sim.serve_tcp(sim.FakeHand())
     assert ih.main(["grasp", "--yes", "--speed", "1000", "--hand", f"right=tcp:127.0.0.1:{port}"]) == 1
     assert "GRASP EMPTY right: contact on no joint" in capsys.readouterr().out
     stop()
+
+
+def test_fake_hand_force_keeps_rising_while_commanded_into_an_object():
+    hand = sim.FakeHand(block={2: 380})   # what the contact stop prevents
+    hand.f["speed_set"] = [1000] * 6
+    hand.write_regs(1486, [0] * 6)
+    hand.step(1.0)
+    hand.step(0.5)
+    assert hand.f["angle_act"][2] == 380 and hand.f["force_act"][2] == 2500 and hand.f["status"][2] == 3
+    hand.write_regs(1486, [0, 0, 380, 0, 0, 0])   # command stops at the contact angle: the force stops rising
+    hand.step(1.0)
+    assert hand.f["force_act"][2] == 2500

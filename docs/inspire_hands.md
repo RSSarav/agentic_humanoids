@@ -74,16 +74,19 @@ scripts/real/hand_task.sh move --pose open
 ## 5. Grasp
 
 Put the object in the open hand first: the command opens the hand, then closes at once. It closes the four fingers,
-then rotates and bends the thumb, so the thumb never blocks a finger. A joint is in contact when it stopped short of
-its command with fingertip force on it; `HELD` means the thumb and at least one finger are in contact.
+then rotates and bends the thumb, so the thumb never blocks a finger. Each joint stops where its fingertip force
+first reads `--contact-force` (default 150) and is held at that angle; the result reports the peak force seen. A
+joint is in contact when that happened short of its commanded angle; `HELD` means the thumb and at least one finger
+are in contact.
 ```bash
 scripts/real/hand_task.sh grasp
 ```
 ```bash
 scripts/real/hand_task.sh move --pose open
 ```
-The force limit (`--force`, default 500) does not cap the squeeze: a finger on an object read 1248. Keep fingers out
-from under a closing hand.
+The hand's own force limit (`--force`, default 500) does not cap the squeeze: closing to a fixed angle, a finger on
+an object read 3505. That is why `grasp` stops on contact itself, and why `move --pose close` should not be used on
+an object. The contact stop has run on the fake hand only. Keep fingers out from under a closing hand.
 
 ## 6. Without hardware
 
@@ -99,7 +102,8 @@ AH_HAND_LEFT= AH_HAND_RIGHT=tcp:127.0.0.1:6000 scripts/real/hand_task.sh wiggle
 Without hardware: the serial frames equal the bytes Unitree's driver sends (`dfx_inspire_service`,
 `include/inspire.h`: read position, read force, clear error, set position); probe, status, wiggle, move and clear run
 against the fake hand over Modbus TCP, the Inspire serial protocol and Modbus RTU, with and without an echoing RS-485
-adapter (`tests/unit/test_inspire_hand.py`, 21 cases).
+adapter; the contact-stop grasp holds each blocked joint at its contact angle
+(`tests/unit/test_inspire_hand.py`, 22 cases).
 
 On the lab G1, December 7, 2026, two RH56DFTP hands on Ethernet, tool run on the robot's computer over ssh
 (`AH_HAND_RUN_ON=robot`):
@@ -129,7 +133,9 @@ On the lab G1, December 7, 2026, two RH56DFTP hands on Ethernet, tool run on the
   While holding, the right middle finger reported status 7 (actuator fault) with no error flag; cause not known.
   `open` released the handle, the middle finger opened to 999 and every joint read status 2 with idle force -56 to 43.
 
-Not verified: whether the calibration survives a power cycle (the save-to-flash register was not written), a grasp
+Not verified: the contact-stop `grasp` on a real hand (the handle grasps above closed to a fixed angle; whether the
+force reading crosses 150 in free motion, and the peak it reaches on an object, are not known), whether the
+calibration survives a power cycle (the save-to-flash register was not written), a grasp
 with the thumb wrapped over the object, any other object or a lift under load, the two RS-485 protocols and their calibration
 on a real hand, and which of the two addresses is physically the left hand (seen by the operator, not by the tool).
 

@@ -535,11 +535,41 @@ def cmd_calibrate(a, hands):
     return 0 if ok else 1, out
 
 
+def close_to_contact(hand, target, joints, goal, a, peak):
+    """Command joints toward goal and freeze each one where its fingertip force first reaches a.contact_force.
+
+    The hand's own force limit does not cap the squeeze (a finger read 3505 against a limit of 500), so the stop is
+    done here: on contact the joint's command becomes its measured angle. Updates target and peak in place; returns
+    {joint: angle at contact}.
+    """
+    for i in joints:
+        target[i] = goal
+    hand.write("angle_set", target)
+    touched, t0, prev = {}, time.monotonic(), None
+    while True:
+        time.sleep(a.poll)
+        act, force, status = hand.read("angle_act"), hand.read("force_act"), hand.read("status")
+        for i in range(6):
+            peak[i] = max(peak[i], force[i])
+        new = [i for i in joints if i not in touched and force[i] >= a.contact_force]
+        for i in new:
+            touched[i] = act[i]
+            target[i] = min(max(act[i], goal), 1000)
+        if new:
+            hand.write("angle_set", target)
+        free = [i for i in joints if i not in touched]
+        waited = time.monotonic() - t0
+        arrived = act == prev and all(abs(act[i] - target[i]) <= a.tol for i in free)
+        if not free or arrived or waited > a.timeout or waited > 0.4 and all(status[i] in STOPPED for i in free):
+            return touched
+        prev = act
+
+
 def cmd_grasp(a, hands):
     """Open, close the four fingers, then rotate and bend the thumb (so the thumb never blocks a finger).
 
-    A joint is in contact when it stopped short of its command with fingertip force on it. HELD = the thumb and at
-    least one finger are in contact.
+    Each joint stops where its fingertip force reaches --contact-force (close_to_contact). A joint is in contact when
+    that happened short of its commanded angle. HELD = the thumb and at least one finger are in contact.
     """
     out, ok = {}, True
     stages = (((0, 1, 2, 3), a.fingers), ((5,), a.thumb_rot), ((4,), a.thumb_bend))
@@ -548,21 +578,23 @@ def cmd_grasp(a, hands):
         target = list(POSES["open"])
         hand.write("angle_set", target)
         settle(hand, range(6), target, a.tol, a.timeout)
+        goal, touched, peak = list(target), {}, [0] * 6
         for joints, angle in stages:
             for i in joints:
-                target[i] = angle
-            hand.write("angle_set", target)
-            settle(hand, joints, target, a.tol, a.timeout)
+                goal[i] = angle
+            touched.update(close_to_contact(hand, target, joints, angle, a, peak))
         time.sleep(0.3)
         snap = hand.snapshot()
-        contact = [snap["force_act"][i] >= a.contact_force and snap["angle_act"][i] - target[i] > a.tol
-                   for i in range(6)]
+        peak = [max(p, f) for p, f in zip(peak, snap["force_act"])]  # noqa: B905 (strict= needs Python 3.10)
+        contact = [i in touched and touched[i] - goal[i] > a.tol for i in range(6)]
         held = contact[4] and any(contact[:4])
         ok = ok and held
-        out[hand.name] = dict(snap, target=target, contact=contact, held=held)
+        out[hand.name] = dict(snap, target=target, goal=goal, contact=contact, held=held, peak_force=peak,
+                              contact_angle=[touched.get(i) for i in range(6)])
         print_snapshot(hand, snap)
-        names = [f for f, c in zip(FINGERS, contact) if c]  # noqa: B905 (strict= needs Python 3.10)
-        print(f"GRASP {'HELD' if held else 'EMPTY'} {hand.name}: contact on {names or 'no joint'}")
+        names = [f for f, c in zip(FINGERS, contact) if c]  # noqa: B905
+        print(f"GRASP {'HELD' if held else 'EMPTY'} {hand.name}: contact on {names or 'no joint'}; "
+              f"peak force {max(peak)}")
     return 0 if ok else 1, out
 
 
@@ -605,7 +637,9 @@ def main(argv=None):
             p.add_argument("--fingers", type=int, default=0, help="commanded angle of the four fingers (default 0)")
             p.add_argument("--thumb-rot", type=int, default=0, help="commanded thumb rotation (default 0)")
             p.add_argument("--thumb-bend", type=int, default=0, help="commanded thumb bend (default 0)")
-            p.add_argument("--contact-force", type=int, default=150, help="fingertip force that counts as contact")
+            p.add_argument("--contact-force", type=int, default=150,
+                           help="fingertip force at which a joint stops closing (default 150)")
+            p.add_argument("--poll", type=float, default=0.03, help="seconds between force readings while closing")
         if name == "wiggle":
             p.add_argument("--delta", type=int, default=200, help="how far each joint moves, of 1000 (default 200)")
             p.add_argument("--joints", nargs="+", choices=FINGERS, help="only these joints")
