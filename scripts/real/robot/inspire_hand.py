@@ -1,0 +1,639 @@
+#!/usr/bin/env python3
+"""Find, read and move Inspire RH56 dexterous hands (G1 hands) with no SDK: Python 3.8+ standard library only.
+
+Runs on the robot's computer (PC2) or on a workstation on the robot network. Talks to the hand's registers directly,
+so no Unitree hand service may be using the same serial port at the same time.
+
+Three wire protocols, one register map (pinky, ring, middle, index, thumb_bend, thumb_rot; angles 0-1000):
+  serial:PORT[#ID]     RH56DFX over a USB-RS485 adapter, Inspire frames (EB 90 ...), 115200 baud
+  rtu:PORT[#ID]        Modbus RTU over RS-485 (RH56DFTP without the Ethernet cable), 115200 baud
+  tcp:IP[:PORT][#ID]   Modbus TCP (RH56DFTP; Unitree's G1 defaults: left 192.168.123.210, right 192.168.123.211, port 6000)
+A hand is given as [name=]spec, e.g. `--hand right=tcp:192.168.123.211` or `--hand left=serial:/dev/ttyUSB1`.
+
+Usage:
+  inspire_hand.py probe [--serial all|PORT ...]      # read-only: which hands answer, and their --hand spec
+  inspire_hand.py status --hand SPEC [--hand SPEC]   # read-only: angles, forces, currents, errors, temperatures
+  inspire_hand.py wiggle --hand SPEC [--yes]         # MOVES: each finger by --delta and back, PASS/FAIL per finger
+  inspire_hand.py move --hand SPEC --pose open|half|close [--yes]   # MOVES: all six joints
+  inspire_hand.py clear --hand SPEC                  # clear latched faults (stall, overcurrent)
+  inspire_hand.py calibrate --hand SPEC [--yes]      # MOVES: opens the hand, then zeroes the fingertip force sensors
+  inspire_hand.py grasp --hand SPEC [--yes]          # MOVES: opens, closes the fingers, then the thumb; HELD or EMPTY
+
+Sample output (wiggle on one hand):
+  right tcp:192.168.123.211 id 1
+    pinky       1000 ->  800 -> 1000  PASS
+    ...
+  WIGGLE PASS right: 6/6 joints moved
+
+Sources: Unitree dfx_inspire_service include/inspire.h (serial frames), NaCl-1374/inspire_hand_ws inspire_sdk.py
+(Modbus registers), Unitree G1 developer pages "DFX Dexterous Hand" and "Dexterous Hand SDK" (wiring, addresses).
+"""
+from __future__ import annotations
+
+import argparse
+import glob
+import json
+import os
+import select
+import socket
+import struct
+import sys
+import time
+
+FINGERS = ("pinky", "ring", "middle", "index", "thumb_bend", "thumb_rot")
+WORD_FIELDS = {"pos_set": 1474, "angle_set": 1486, "force_set": 1498, "speed_set": 1522,
+               "pos_act": 1534, "angle_act": 1546, "force_act": 1582, "current": 1594}   # 6 x int16 each
+BYTE_FIELDS = {"err": 1606, "status": 1612, "temp": 1618}                                # 6 x uint8 each
+REG_HAND_ID = 1000
+REG_CLEAR_ERROR = 1004
+REG_FORCE_CALIBRATE = 1009   # Modbus hands (inspire_hand_ws init_set_inspire_hand.py: open the hand, then write 1)
+LIMITS = {"angle_set": (-1, 1000), "pos_set": (-1, 2000), "force_set": (0, 1000), "speed_set": (0, 1000)}
+STATUS = {0: "releasing", 1: "grasping", 2: "position reached", 3: "force reached", 5: "current protection",
+          6: "stalled", 7: "actuator fault", 255: "error"}
+ERR_BITS = ("stall", "overheat", "overcurrent", "motor fault", "communication")
+STOPPED = (2, 3, 5, 6, 7, 255)
+POSES = {"open": [1000] * 6, "half": [500] * 6, "close": [0] * 6}
+G1_TCP = (("left", "192.168.123.210"), ("right", "192.168.123.211"), ("factory", "192.168.11.210"))
+MOVING = ("wiggle", "move", "calibrate", "grasp")
+SERIAL_GLOBS = ("/dev/ttyUSB*", "/dev/ttyACM*", "/dev/cu.usbserial*", "/dev/cu.wchusbserial*", "/dev/cu.usbmodem*")
+
+
+class HandError(Exception):
+    """A hand did not answer, or answered something that is not a valid reply."""
+
+
+# ---------------------------------------------------------------- links (bytes in, bytes out)
+class SerialLink:
+    """A serial port in raw 8N1 mode through termios (no pyserial)."""
+
+    def __init__(self, path, baud=115200):
+        import termios
+        self.path = path
+        try:
+            self.fd = os.open(path, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
+        except PermissionError:
+            raise HandError(f"{path}: permission denied (add the user to the dialout group, or run with sudo)") from None
+        except OSError as e:
+            raise HandError(f"{path}: {e.strerror}") from None
+        attrs = termios.tcgetattr(self.fd)
+        speed = getattr(termios, f"B{baud}")
+        attrs[0], attrs[1], attrs[3] = 0, 0, 0
+        attrs[2] = termios.CS8 | termios.CREAD | termios.CLOCAL
+        attrs[4], attrs[5] = speed, speed
+        attrs[6][termios.VMIN], attrs[6][termios.VTIME] = 0, 0
+        termios.tcsetattr(self.fd, termios.TCSANOW, attrs)
+        termios.tcflush(self.fd, termios.TCIOFLUSH)
+
+    def write(self, data):
+        while data:
+            _, w, _ = select.select([], [self.fd], [], 1.0)
+            if not w:
+                raise HandError(f"{self.path}: write timed out")
+            data = data[os.write(self.fd, data):]
+
+    def read(self, n, timeout):
+        """Up to n bytes; fewer (possibly none) when the timeout passes first."""
+        buf, end = b"", time.monotonic() + timeout
+        while len(buf) < n:
+            r, _, _ = select.select([self.fd], [], [], max(end - time.monotonic(), 0))
+            if not r:
+                break
+            try:
+                chunk = os.read(self.fd, n - len(buf))
+            except OSError as e:
+                raise HandError(f"{self.path}: {e.strerror}") from None
+            if not chunk:
+                break
+            buf += chunk
+        return buf
+
+    def drain(self):
+        while self.read(256, 0):
+            pass
+
+    def close(self):
+        os.close(self.fd)
+
+
+class TcpLink:
+    """A TCP connection (Modbus TCP)."""
+
+    def __init__(self, host, port, timeout=1.0):
+        self.path = f"{host}:{port}"
+        try:
+            self.sock = socket.create_connection((host, port), timeout=timeout)
+        except OSError as e:
+            raise HandError(f"{self.path}: {e.strerror or e}") from None
+        self.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+
+    def write(self, data):
+        self.sock.sendall(data)
+
+    def read(self, n, timeout):
+        buf, end = b"", time.monotonic() + timeout
+        while len(buf) < n:
+            left = end - time.monotonic()
+            if left <= 0:
+                break
+            self.sock.settimeout(left)
+            try:
+                chunk = self.sock.recv(n - len(buf))
+            except socket.timeout:  # noqa: UP041 (not an alias of TimeoutError before Python 3.10)
+                break
+            except OSError as e:
+                raise HandError(f"{self.path}: {e.strerror or e}") from None
+            if not chunk:
+                raise HandError(f"{self.path}: connection closed by the hand")
+            buf += chunk
+        return buf
+
+    def drain(self):
+        pass
+
+    def close(self):
+        self.sock.close()
+
+
+# ---------------------------------------------------------------- protocols (registers in, registers out)
+def inspire_frame(unit, cmd, addr, payload):
+    """One Inspire serial frame: EB 90, id, length, command (0x11 read, 0x12 write), address (LE), data, checksum.
+
+    >>> inspire_frame(1, 0x11, 1546, bytes([12])).hex()
+    'eb900104110a060c32'
+    """
+    body = bytes([unit, len(payload) + 3, cmd, addr & 0xFF, addr >> 8]) + payload
+    return b"\xEB\x90" + body + bytes([sum(body) & 0xFF])
+
+
+def crc16(data):
+    """Modbus RTU CRC (sent low byte first).
+
+    >>> hex(crc16(bytes.fromhex("01030000000a")))
+    '0xcdc5'
+    """
+    crc = 0xFFFF
+    for b in data:
+        crc ^= b
+        for _ in range(8):
+            crc = (crc >> 1) ^ 0xA001 if crc & 1 else crc >> 1
+    return crc
+
+
+class InspireSerial:
+    """Inspire's own RS-485 protocol (RH56DFX). Addresses count bytes; values are little-endian."""
+
+    def __init__(self, link, unit=1, timeout=0.25):
+        self.link, self.unit, self.timeout = link, unit, timeout
+
+    def _exact(self, n, end):
+        data = self.link.read(n, max(end - time.monotonic(), 0))
+        if len(data) < n:
+            raise HandError(f"no complete reply from hand id {self.unit} on {self.link.path}")
+        return data
+
+    def _read_frame(self, end):
+        window = b""
+        while window not in (b"\x90\xEB", b"\xEB\x90"):
+            window = (window + self._exact(1, end))[-2:]
+        head = self._exact(2, end)
+        return window + head + self._exact(head[1] + 1, end)
+
+    def _transact(self, cmd, addr, payload):
+        req = inspire_frame(self.unit, cmd, addr, payload)
+        self.link.drain()
+        self.link.write(req)
+        end = time.monotonic() + self.timeout
+        frame = self._read_frame(end)
+        if frame == req:                        # RS-485 adapters that echo what they send
+            frame = self._read_frame(end)
+        if sum(frame[2:-1]) & 0xFF != frame[-1]:
+            raise HandError(f"bad checksum in the reply from {self.link.path}")
+        if frame[2] != self.unit or frame[4] != cmd or frame[5:7] != req[5:7]:
+            raise HandError(f"unexpected reply {frame.hex()} from {self.link.path}")
+        return frame[7:-1]
+
+    def read_words(self, addr, n):
+        return list(struct.unpack(f"<{n}h", self._transact(0x11, addr, bytes([2 * n]))))
+
+    def read_bytes(self, addr, n):
+        return list(self._transact(0x11, addr, bytes([n])))
+
+    def write_words(self, addr, values):
+        self._transact(0x12, addr, struct.pack(f"<{len(values)}h", *values))
+
+    def write_flag(self, addr, value):
+        self._transact(0x12, addr, bytes([value]))
+
+    def read_id(self):
+        return self.read_bytes(REG_HAND_ID, 1)[0]
+
+
+class Modbus:
+    """Modbus holding registers (RH56DFTP). Addresses count registers; values are big-endian."""
+
+    def _request(self, pdu):
+        rep = self._pdu(pdu)
+        if rep[0] & 0x80:
+            raise HandError(f"Modbus exception {rep[1]} from {self.link.path}")
+        if rep[0] != pdu[0]:
+            raise HandError(f"unexpected reply {rep.hex()} from {self.link.path}")
+        return rep
+
+    def _read(self, addr, n):
+        rep = self._request(struct.pack(">BHH", 3, addr, n))
+        if rep[1] != 2 * n or len(rep) != 2 + 2 * n:
+            raise HandError(f"short reply from {self.link.path}")
+        return rep[2:]
+
+    def read_words(self, addr, n):
+        return list(struct.unpack(f">{n}h", self._read(addr, n)))
+
+    def read_bytes(self, addr, n):
+        return list(self._read(addr, (n + 1) // 2)[:n])   # each register: high byte, then low byte
+
+    def write_words(self, addr, values):
+        n = len(values)
+        self._request(struct.pack(f">BHHB{n}h", 16, addr, n, 2 * n, *values))
+
+    def write_flag(self, addr, value):
+        self._request(struct.pack(">BHH", 6, addr, value))
+
+    def read_id(self):
+        return struct.unpack(">H", self._read(REG_HAND_ID, 1))[0]
+
+
+class ModbusTcp(Modbus):
+    def __init__(self, link, unit=1, timeout=0.5):
+        self.link, self.unit, self.timeout, self.tid = link, unit, timeout, 0
+
+    def _pdu(self, pdu):
+        self.tid = (self.tid + 1) & 0xFFFF
+        self.link.write(struct.pack(">HHHB", self.tid, 0, len(pdu) + 1, self.unit) + pdu)
+        head = self.link.read(7, self.timeout)
+        if len(head) < 7:
+            raise HandError(f"no reply from {self.link.path}")
+        tid, _, length, _ = struct.unpack(">HHHB", head)
+        body = self.link.read(length - 1, self.timeout)
+        if tid != self.tid or len(body) != length - 1 or not body:
+            raise HandError(f"broken reply from {self.link.path}")
+        return body
+
+
+class ModbusRtu(Modbus):
+    def __init__(self, link, unit=1, timeout=0.25):
+        self.link, self.unit, self.timeout = link, unit, timeout
+
+    @staticmethod
+    def _complete(buf):
+        """The first whole, CRC-correct frame at the start of buf, else None."""
+        if len(buf) < 3:
+            return None
+        n = 5 if buf[1] & 0x80 else (5 + buf[2] if buf[1] == 3 else 8)
+        if len(buf) < n or crc16(buf[:n - 2]) != struct.unpack("<H", buf[n - 2:n])[0]:
+            return None
+        return buf[:n]
+
+    def _pdu(self, pdu):
+        adu = bytes([self.unit]) + pdu
+        adu += struct.pack("<H", crc16(adu))
+        self.link.drain()
+        self.link.write(adu)
+        buf, end = b"", time.monotonic() + self.timeout
+        while True:
+            echoed = buf.startswith(adu) and len(buf) > len(adu)     # adapters that echo what they send
+            frame = self._complete(buf[len(adu):] if echoed else buf)
+            if frame and frame[0] == self.unit:
+                return frame[1:-2]
+            chunk = self.link.read(256, min(0.02, max(end - time.monotonic(), 0)))
+            buf += chunk
+            if not chunk and time.monotonic() >= end:
+                raise HandError(f"no complete reply from hand id {self.unit} on {self.link.path}")
+
+
+# ---------------------------------------------------------------- one hand
+def parse_spec(text):
+    """[name=]kind:target[#id] -> (name, kind, target, id).
+
+    >>> parse_spec("right=tcp:192.168.123.211")
+    ('right', 'tcp', '192.168.123.211', 1)
+    >>> parse_spec("serial:/dev/ttyUSB1#2")
+    ('hand', 'serial', '/dev/ttyUSB1', 2)
+    """
+    name, _, rest = text.rpartition("=")
+    kind, sep, target = rest.partition(":")
+    target, _, unit = target.partition("#")
+    if not sep or kind not in ("serial", "rtu", "tcp") or not target:
+        raise HandError(f"bad hand '{text}' (want [name=]serial:PORT[#ID], rtu:PORT[#ID] or tcp:IP[:PORT][#ID])")
+    return name or "hand", kind, target, int(unit or 1)
+
+
+class Hand:
+    """One hand: named fields of six values each (see WORD_FIELDS, BYTE_FIELDS)."""
+
+    def __init__(self, spec, timeout=None):
+        self.name, self.kind, self.target, self.unit = parse_spec(spec)
+        self.spec = f"{self.kind}:{self.target}" + (f"#{self.unit}" if self.unit != 1 else "")
+        kw = {} if timeout is None else {"timeout": timeout}
+        if self.kind == "tcp":
+            host, _, port = self.target.partition(":")
+            self.proto = ModbusTcp(TcpLink(host, int(port or 6000)), self.unit, **kw)
+        else:
+            self.proto = (InspireSerial if self.kind == "serial" else ModbusRtu)(SerialLink(self.target), self.unit, **kw)
+
+    def read(self, field):
+        if field in WORD_FIELDS:
+            return self.proto.read_words(WORD_FIELDS[field], 6)
+        return self.proto.read_bytes(BYTE_FIELDS[field], 6)
+
+    def write(self, field, values):
+        lo, hi = LIMITS[field]
+        values = [int(v) for v in values]
+        if len(values) != 6 or any(not lo <= v <= hi for v in values):
+            raise HandError(f"{field} wants 6 values in [{lo}, {hi}], got {values}")
+        self.proto.write_words(WORD_FIELDS[field], values)
+
+    def clear_errors(self):
+        self.proto.write_flag(REG_CLEAR_ERROR, 1)
+
+    def snapshot(self):
+        return {f: self.read(f) for f in ("angle_act", "force_act", "current", "err", "status", "temp")}
+
+    def close(self):
+        self.proto.link.close()
+
+
+def err_text(code):
+    return "+".join(n for i, n in enumerate(ERR_BITS) if code >> i & 1) or "-"
+
+
+def print_snapshot(hand, snap):
+    print(f"{hand.name} {hand.spec} id {hand.unit}")
+    print(f"  {'joint':<11} {'angle':>5} {'force':>6} {'current':>7} {'temp':>5}  {'status':<20} error")
+    for i, f in enumerate(FINGERS):
+        st = snap["status"][i]
+        status = f"{st} {STATUS.get(st, '?')}"
+        print(f"  {f:<11} {snap['angle_act'][i]:5d} {snap['force_act'][i]:6d} {snap['current'][i]:7d} "
+              f"{snap['temp'][i]:5d}  {status:<20} {err_text(snap['err'][i])}")
+
+
+def settle(hand, joints, target, tol, timeout):
+    """Poll until the given joints rest within tol of target or report a stop; returns (angles, status)."""
+    t0, prev = time.monotonic(), None
+    while True:
+        time.sleep(0.05)
+        act, status = hand.read("angle_act"), hand.read("status")
+        waited = time.monotonic() - t0
+        if act == prev and all(abs(act[i] - target[i]) <= tol for i in joints):
+            return act, status
+        prev = act
+        if waited > 0.4 and all(status[i] in STOPPED for i in joints) or waited > timeout:
+            return act, status
+
+
+def prepare(hand, a):
+    """Clear latched faults (as the hand SDK does on start), then set the speed and force limits for the motion."""
+    if any(hand.read("err")):
+        print(f"  clearing faults: {[err_text(e) for e in hand.read('err')]}")
+    hand.clear_errors()
+    time.sleep(0.2)
+    hand.write("speed_set", [a.speed] * 6)
+    hand.write("force_set", [a.force] * 6)
+
+
+# ---------------------------------------------------------------- commands
+def cmd_probe(a):
+    found = []
+    for label, ip in G1_TCP if a.tcp is None else [("hand", ip) for ip in a.tcp]:
+        try:
+            hand = Hand(f"{label}=tcp:{ip}")
+            found.append((hand.name, hand.spec, hand.proto.read_id(), hand.read("angle_act")))
+            hand.close()
+        except HandError as e:
+            print(f"tcp {ip:<16} no hand ({e})")
+    ports = sorted(p for g in SERIAL_GLOBS for p in glob.glob(g))
+    by_id = {os.path.realpath(p): os.path.basename(p) for p in glob.glob("/dev/serial/by-id/*")}
+    for p in ports:
+        print(f"serial port {p} {by_id.get(os.path.realpath(p), '')}")
+    if not ports:
+        print("no USB serial ports on this computer")
+    scan = ports if a.serial == ["all"] else (a.serial or [])
+    if ports and not scan:
+        print("(serial ports are not queried unless asked: --serial all, or --serial PORT)")
+    for p in scan:
+        hits = 0
+        for kind in ("serial", "rtu"):
+            for unit in a.ids:
+                try:
+                    hand = Hand(f"{kind}:{p}#{unit}", timeout=0.15)
+                except HandError as e:
+                    print(e)
+                    break
+                try:
+                    found.append(("hand", hand.spec, unit, hand.read("angle_act")))
+                    hits += 1
+                except HandError:
+                    pass
+                hand.close()
+        if not hits:
+            print(f"serial {p} no hand answered (protocols serial, rtu; ids {a.ids})")
+    for name, spec, unit, angles in found:
+        print(f"FOUND {name}={spec} id {unit} angles {angles}")
+    if found:
+        print("next: inspire_hand.py status " + " ".join(f"--hand {n}={s}" for n, s, _, _ in found))
+    else:
+        print("NO HAND FOUND")
+    return 0 if found else 1
+
+
+def cmd_status(a, hands):
+    out = {}
+    end = time.monotonic() + a.watch
+    while True:
+        for hand in hands:
+            out[hand.name] = hand.snapshot()
+            print_snapshot(hand, out[hand.name])
+        if time.monotonic() >= end:
+            return 0, out
+        time.sleep(0.5)
+
+
+def cmd_clear(a, hands):
+    for hand in hands:
+        hand.clear_errors()
+        time.sleep(0.2)
+        print(f"{hand.name} faults after clear: {[err_text(e) for e in hand.read('err')]}")
+    return 0, {}
+
+
+def cmd_wiggle(a, hands):
+    out, ok = {}, True
+    for hand in hands:
+        print(f"{hand.name} {hand.spec} id {hand.unit}")
+        prepare(hand, a)
+        target = [min(max(v, 0), 1000) for v in hand.read("angle_act")]   # other joints hold where they are
+        rows, passed = [], 0
+        for i, f in enumerate(FINGERS):
+            if a.joints and f not in a.joints:
+                continue
+            start = target[i]
+            target[i] = start - a.delta if start >= 500 else start + a.delta   # toward mid-range: stays in 0-1000
+            hand.write("angle_set", target)
+            act, status = settle(hand, [i], target, a.tol, a.timeout)
+            reached, st = act[i], status[i]
+            target[i] = start
+            hand.write("angle_set", target)
+            back = settle(hand, [i], target, a.tol, a.timeout)[0][i]
+            moved = abs(reached - start) >= a.delta / 2
+            passed += moved
+            hint = "; try a higher --force" if st == 3 else ""
+            note = "" if moved else f"  (status {st} {STATUS.get(st, '?')}{hint})"
+            print(f"  {f:<11} {start:4d} -> {reached:4d} -> {back:4d}  {'PASS' if moved else 'FAIL'}{note}")
+            rows.append({"joint": f, "start": start, "reached": reached, "back": back, "status": st,
+                         "moved": bool(moved)})
+        ok = ok and passed == len(rows)
+        out[hand.name] = rows
+        verdict = "PASS" if passed == len(rows) else "FAIL"
+        print(f"WIGGLE {verdict} {hand.name}: {passed}/{len(rows)} joints moved")
+    return 0 if ok else 1, out
+
+
+def cmd_move(a, hands):
+    target = POSES[a.pose] if a.pose else a.angles
+    out = {}
+    for hand in hands:
+        prepare(hand, a)
+        hand.write("angle_set", target)
+    for hand in hands:
+        joints = [i for i in range(6) if target[i] >= 0]
+        settle(hand, joints, target, a.tol, a.timeout)
+        out[hand.name] = hand.snapshot()
+        print_snapshot(hand, out[hand.name])
+    return 0, out
+
+
+def cmd_calibrate(a, hands):
+    """Open each hand, zero its fingertip force sensors, and report the idle force readings before and after."""
+    out, ok = {}, True
+    for hand in hands:
+        if hand.kind == "serial":
+            raise HandError(f"calibrate is only implemented for Modbus hands (tcp, rtu), not {hand.spec}")
+        prepare(hand, a)
+        hand.write("angle_set", POSES["open"])
+        act, _ = settle(hand, range(6), POSES["open"], a.tol, a.timeout)
+        before = hand.read("force_act")
+        hand.proto.write_flag(REG_FORCE_CALIBRATE, 1)
+        time.sleep(a.wait)
+        after = hand.read("force_act")
+        worst = max(abs(v) for v in after)
+        good = worst <= a.max_idle
+        ok = ok and good
+        out[hand.name] = {"angles": act, "force_before": before, "force_after": after, "ok": good}
+        print(f"{hand.name} {hand.spec} angles {act}")
+        print(f"  idle force before {before}")
+        print(f"  idle force after  {after}")
+        print(f"CALIBRATE {'PASS' if good else 'FAIL'} {hand.name}: largest idle force {worst} (limit {a.max_idle})")
+    return 0 if ok else 1, out
+
+
+def cmd_grasp(a, hands):
+    """Open, close the four fingers, then rotate and bend the thumb (so the thumb never blocks a finger).
+
+    A joint is in contact when it stopped short of its command with fingertip force on it. HELD = the thumb and at
+    least one finger are in contact.
+    """
+    out, ok = {}, True
+    stages = (((0, 1, 2, 3), a.fingers), ((5,), a.thumb_rot), ((4,), a.thumb_bend))
+    for hand in hands:
+        prepare(hand, a)
+        target = list(POSES["open"])
+        hand.write("angle_set", target)
+        settle(hand, range(6), target, a.tol, a.timeout)
+        for joints, angle in stages:
+            for i in joints:
+                target[i] = angle
+            hand.write("angle_set", target)
+            settle(hand, joints, target, a.tol, a.timeout)
+        time.sleep(0.3)
+        snap = hand.snapshot()
+        contact = [snap["force_act"][i] >= a.contact_force and snap["angle_act"][i] - target[i] > a.tol
+                   for i in range(6)]
+        held = contact[4] and any(contact[:4])
+        ok = ok and held
+        out[hand.name] = dict(snap, target=target, contact=contact, held=held)
+        print_snapshot(hand, snap)
+        names = [f for f, c in zip(FINGERS, contact) if c]  # noqa: B905 (strict= needs Python 3.10)
+        print(f"GRASP {'HELD' if held else 'EMPTY'} {hand.name}: contact on {names or 'no joint'}")
+    return 0 if ok else 1, out
+
+
+def confirm(a, what):
+    if a.yes:
+        return True
+    if not sys.stdin.isatty():
+        print("refusing to move without a terminal to confirm on: pass --yes")
+        return False
+    return input(f"{what}. Keep fingers and cables clear of the hands. Type yes to move: ").strip() == "yes"
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    p = sub.add_parser("probe", help="read-only: find hands")
+    p.add_argument("--tcp", nargs="*", help="addresses to try instead of Unitree's G1 defaults")
+    p.add_argument("--serial", nargs="*", help="'all' or serial ports to query (a read request is sent to each)")
+    p.add_argument("--ids", type=int, nargs="+", default=[1, 2])
+    for name, text in (("status", "read-only: print the hand state"), ("clear", "clear latched faults"),
+                       ("wiggle", "MOVES each joint a little and back"), ("move", "MOVES all joints to a pose"),
+                       ("calibrate", "MOVES: opens the hand, then zeroes the fingertip force sensors"),
+                       ("grasp", "MOVES: opens, closes the fingers, then the thumb; reports HELD or EMPTY")):
+        p = sub.add_parser(name, help=text)
+        p.add_argument("--hand", action="append", required=True, metavar="[name=]spec")
+        p.add_argument("--json", help="also write the result to this file")
+        if name == "status":
+            p.add_argument("--watch", type=float, default=0.0, help="repeat for this many seconds")
+        if name in MOVING:
+            p.add_argument("--speed", type=int, default=300, help="0-1000 (default 300)")
+            p.add_argument("--force", type=int, default=1000 if name == "calibrate" else 500,
+                           help="fingertip force limit, 0-1000 g (default 500; calibrate 1000)")
+            p.add_argument("--tol", type=int, default=30, help="angle tolerance for 'arrived'")
+            p.add_argument("--timeout", type=float, default=4.0, help="seconds to wait for one motion")
+            p.add_argument("--yes", action="store_true", help="do not ask before moving")
+        if name == "calibrate":
+            p.add_argument("--wait", type=float, default=10.0, help="seconds to leave the hand alone after the command")
+            p.add_argument("--max-idle", type=int, default=50, help="largest idle force reading that counts as zeroed")
+        if name == "grasp":
+            p.add_argument("--fingers", type=int, default=0, help="commanded angle of the four fingers (default 0)")
+            p.add_argument("--thumb-rot", type=int, default=0, help="commanded thumb rotation (default 0)")
+            p.add_argument("--thumb-bend", type=int, default=0, help="commanded thumb bend (default 0)")
+            p.add_argument("--contact-force", type=int, default=150, help="fingertip force that counts as contact")
+        if name == "wiggle":
+            p.add_argument("--delta", type=int, default=200, help="how far each joint moves, of 1000 (default 200)")
+            p.add_argument("--joints", nargs="+", choices=FINGERS, help="only these joints")
+        if name == "move":
+            g = p.add_mutually_exclusive_group(required=True)
+            g.add_argument("--pose", choices=sorted(POSES))
+            g.add_argument("--angles", type=int, nargs=6, metavar="A", help="six angles 0-1000 (1000 open), -1 = leave")
+    a = ap.parse_args(argv)
+    try:
+        if a.cmd == "probe":
+            return cmd_probe(a)
+        if a.cmd in MOVING and not confirm(a, f"About to {a.cmd} {', '.join(a.hand)}"):
+            return 2
+        hands = [Hand(s) for s in a.hand]
+        try:
+            code, out = {"status": cmd_status, "clear": cmd_clear, "wiggle": cmd_wiggle, "move": cmd_move,
+                         "calibrate": cmd_calibrate, "grasp": cmd_grasp}[a.cmd](a, hands)
+        finally:
+            for hand in hands:
+                hand.close()
+        if a.json:
+            with open(a.json, "w") as f:
+                json.dump({"cmd": a.cmd, "stamp": time.strftime("%Y%m%d_%H%M%S"), "hands": out}, f, indent=1)
+        return code
+    except HandError as e:
+        print(f"ERROR: {e}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -71,6 +71,7 @@ Other top-level folders: `configs/` (every tunable number), `services/motiongen_
 4. The module page of whatever you want to change.
 5. [results.md](results.md): what has been measured so far and how to re-run it.
 6. [real_robot.md](real_robot.md): planning one task for the real G1 and running it yourself on the robot.
+7. [inspire_hands.md](inspire_hands.md): finding, reading and moving the G1's Inspire hands.
 
 ## Conventions used everywhere
 
