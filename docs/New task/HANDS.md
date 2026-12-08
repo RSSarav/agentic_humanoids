@@ -27,18 +27,24 @@ the guide and has every measurement. Each hand held a 3D-printed handle after a 
 | ID | Deliverable | Depends on | Acceptance check |
 |---|---|---|---|
 | HD-01 · Bring-up | Find, read, move, calibrate, staged grasp. | — | Done on the robot, PR #6. |
-| HD-02 · Contact-stop grasp | Close each finger until its fingertip force crosses a threshold, then hold it where it is, so the squeeze is set by us and not by the stall. | HD-01 | Fake hand with a rigid object: no finger is commanded past its contact angle. On the robot with an operator: the handle is held in 5 of 5 closes with peak force reading under a bound agreed before the trial, and no fault status. |
+| HD-02 · Contact-stop grasp | Close each finger until its fingertip force crosses a threshold, then hold it where it is, so the squeeze is set by us and not by the stall. | HD-01 | Fake hand with a rigid object: each blocked finger ends commanded at its contact angle, with peak force well under what a fixed close builds. On the robot with an operator: the handle is held in 5 of 5 closes with peak force reading under a bound agreed before the trial, and no fault status. |
 | HD-03 · Hand track with a reference | A list of timed hand actions (`open`, `grasp`, `release`) stored beside the SONIC reference folder. A player on the robot starts it on the rising edge of the deploy's `motion_playing.csv` and logs commanded and measured hand state, force and the `HELD`/`EMPTY` verdict under the same log folder. If playback stops early, the hands hold and nothing further fires. | HD-02 | Against a recorded deploy log and the fake hand: every action fires within 0.1 s of its time, and a truncated playback fires nothing after the stop. On the robot: hands close and open at the marked frames of an arm-only replay. |
 | HD-04 · Hand capability | `hand_task.sh status --json` reports which hands answer, for the capability filter in R4/EX-03. | HD-01 | Rubber-hand robot (no answer) and Inspire robot give different capability records; the agent change itself stays in R4. |
 | HD-05 · Geometry and mass | Weigh and measure the hand. A `hands: rubber \| inspire_rh56dftp` switch in `configs/real/g1_real.yaml` selects the contact offset and effector frame. Add the hand mass to the sim gate's MuJoCo model and report SONIC arm tracking with and without it. If the arm sags past the gate bound, compensate (reference offset from the static wrist torque, or a feed-forward torque in a deploy patch). | Bluesclues, a scale | Sim gate run of one stand press with the loaded model, tracking error and reach shortfall reported next to the unloaded run. |
 | HD-06 · Stationary grasp trial | Robot in the gantry, object on a fixed stand: arm reference from the stand bank plus a hand track. Reach, grasp, lift, hold, lower, release. First physical step of EX-04. | HD-02, HD-03, HD-05, operator with E-stop | One run under one ID with the hand log showing `HELD` from grasp to release and video of the object off the stand. Failures recorded by phase. |
 
-## What I am doing now, and what I am not touching
+## Status, and what I am not touching
 
-Starting HD-02 and HD-03, each as its own branch and PR stacked on PR #6. Both are developed and tested against the
-fake hand only: nothing on the robot moves without an operator present, so their on-robot checks stay open.
+- HD-02: [PR #8](https://github.com/RSSarav/agentic_humanoids/pull/8), stacked on #6. Passes on the fake hand; the
+  on-robot check is open.
+- HD-03: [PR #9](https://github.com/RSSarav/agentic_humanoids/pull/9), stacked on #8. Passes on the fake hand and a
+  deploy-style log; the on-robot check is open. Not known: whether the deploy writes `motion_playing.csv` while it
+  runs or only on exit, which decides whether the playback start can be seen in time.
+- HD-04 to HD-06 are unstarted; say so here if you take one.
 
-Files these two touch: `scripts/real/robot/inspire_hand.py`, `scripts/real/robot/inspire_hand_sim.py`,
-`scripts/real/hand_task.sh`, `tests/unit/test_inspire_hand.py`, `docs/inspire_hands.md`, and new files for the hand
-track. I am not editing `real/executor.py`, `real/runtime.py`, `real/sim_gate.py`, `scripts/real/g1_task.sh`,
-`configs/real/g1_real.yaml` or anything under `agent/`. HD-04 to HD-06 are unstarted; say so here if you take one.
+Nothing on the robot moves without an operator present, so every on-robot check waits for one.
+
+Files #8 and #9 touch: `scripts/real/robot/inspire_hand.py`, `scripts/real/robot/inspire_hand_sim.py`,
+`scripts/real/hand_task.sh`, `tests/unit/test_inspire_hand.py`, `docs/inspire_hands.md`, and one paragraph of
+`src/agentic_humanoids/real/README.md`. Not edited: `real/executor.py`, `real/runtime.py`, `real/sim_gate.py`,
+`scripts/real/g1_task.sh`, `configs/real/g1_real.yaml`, anything under `agent/`.
