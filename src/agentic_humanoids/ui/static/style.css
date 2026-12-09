@@ -1,0 +1,83 @@
+/* Agent UI (ticket M8). Plain CSS: light theme, the agent's decisions are the visual focus. */
+:root {
+  --bg: #f5f6f8; --panel: #ffffff; --ink: #1c2330; --muted: #6b7280; --line: #e2e5ea;
+  --ok: #157f3b; --ok-bg: #e5f5eb; --fail: #b42318; --fail-bg: #fdecea; --warn: #9a6700; --warn-bg: #fff4d6;
+  --run: #1d4ed8; --run-bg: #e7eefe; --agent: #6d28d9; --agent-bg: #f3edff;
+}
+* { box-sizing: border-box; }
+body { margin: 0; font: 14px/1.45 -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; color: var(--ink); background: var(--bg); }
+.mono, code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+.muted { color: var(--muted); }
+.small { font-size: 12px; font-weight: normal; }
+h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 0 0 8px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+
+header#top { position: sticky; top: 0; z-index: 2; display: flex; gap: 18px; align-items: center; flex-wrap: wrap;
+  padding: 10px 16px; background: var(--panel); border-bottom: 1px solid var(--line); }
+.brand { font-weight: 600; }
+.run, .counters, .controls { display: flex; gap: 10px; align-items: center; }
+.counters b { font-variant-numeric: tabular-nums; }
+.controls { margin-left: auto; }
+button, select { font: inherit; padding: 3px 10px; border: 1px solid var(--line); border-radius: 6px; background: #fff; cursor: pointer; }
+button:hover { background: #f0f2f5; }
+.badge { font-size: 11px; text-transform: uppercase; padding: 1px 7px; border-radius: 4px; background: #eef0f3; color: var(--muted); }
+.pill { font-size: 12px; padding: 2px 10px; border-radius: 999px; font-weight: 600; }
+.pill-idle { background: #eef0f3; color: var(--muted); }
+.pill-running { background: var(--run-bg); color: var(--run); }
+.pill-finished { background: var(--ok-bg); color: var(--ok); }
+.pill-failed, .pill-stopped { background: var(--fail-bg); color: var(--fail); }
+.pill-paused { background: var(--warn-bg); color: var(--warn); }
+.conn { font-size: 12px; }
+.conn-on { color: var(--ok); } .conn-off { color: var(--fail); } .conn-wait { color: var(--warn); }
+
+main { display: grid; grid-template-columns: minmax(420px, 46%) 1fr; gap: 16px; padding: 16px; }
+@media (max-width: 1000px) { main { grid-template-columns: 1fr; } }
+#chat { display: flex; flex-direction: column; gap: 10px; }
+.panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px; margin-bottom: 16px; }
+
+/* chat */
+.bubble { max-width: 92%; padding: 8px 12px; border-radius: 12px; white-space: pre-wrap; }
+.bubble.user { align-self: flex-end; background: #1f2937; color: #fff; border-bottom-right-radius: 3px; }
+.bubble.note { align-self: center; font-size: 12px; color: var(--muted); background: transparent; padding: 2px; }
+.bubble.error { background: var(--fail-bg); color: var(--fail); border: 1px solid #f5c2bd; }
+.bubble.agent { background: var(--agent-bg); border: 1px solid #e2d5fb; font-size: 13px; }
+
+.card { background: var(--panel); border: 1px solid var(--line); border-left: 4px solid var(--run); border-radius: 10px; padding: 10px 12px; cursor: default; }
+.card.st-ok { border-left-color: var(--ok); }
+.card.st-failed, .card.st-rejected { border-left-color: var(--fail); background: #fffafa; }
+.card.current { box-shadow: 0 0 0 2px #c7d7fe; }
+.card-head { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
+.turn { font-size: 11px; color: var(--agent); font-weight: 700; background: var(--agent-bg); border-radius: 4px; padding: 0 6px; }
+.decided { font-size: 11px; color: var(--agent); }
+.sig { font-size: 15px; font-weight: 600; color: var(--ink); word-break: break-word; }
+.sig .arg { color: var(--agent); }
+.sig .key { color: var(--muted); font-weight: normal; }
+.chip { display: inline-block; font-size: 11px; padding: 1px 8px; border-radius: 999px; background: #eef0f3; color: var(--muted); white-space: nowrap; }
+.chip.ok { background: var(--ok-bg); color: var(--ok); font-weight: 600; }
+.chip.failed, .chip.rejected { background: var(--fail-bg); color: var(--fail); font-weight: 600; }
+.chip.pending { background: var(--run-bg); color: var(--run); }
+.chip.retry { background: var(--warn-bg); color: var(--warn); }
+.chip.code { font-family: ui-monospace, Menlo, monospace; }
+.result { margin-top: 6px; display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.detail { font-family: ui-monospace, Menlo, monospace; font-size: 12px; color: var(--fail); }
+.summary { margin-top: 4px; color: #374151; font-size: 13px; }
+.card .dets { margin-top: 6px; display: flex; gap: 6px; flex-wrap: wrap; }
+.toggles { margin-top: 6px; display: flex; gap: 6px; }
+.toggles button { font-size: 12px; padding: 1px 8px; }
+.why, .details { margin-top: 8px; padding: 8px 10px; border-radius: 8px; font-size: 13px; }
+.why { background: var(--agent-bg); border: 1px solid #e2d5fb; }
+.why blockquote { margin: 0 0 6px; padding-left: 8px; border-left: 3px solid var(--agent); white-space: pre-wrap; }
+.why .path { font-size: 12px; color: var(--muted); }
+.details { background: #f7f8fa; border: 1px solid var(--line); }
+.details pre { margin: 0; font-size: 11px; white-space: pre-wrap; word-break: break-word; max-height: 260px; overflow: auto; }
+.hidden { display: none !important; }
+.spinner { width: 10px; height: 10px; border: 2px solid var(--run-bg); border-top-color: var(--run); border-radius: 50%; animation: spin .8s linear infinite; display: inline-block; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.final { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; background: var(--panel); }
+.final.ok { border-color: #a6dcb9; background: var(--ok-bg); }
+.final.bad { border-color: #f5c2bd; background: var(--fail-bg); }
+
+/* side */
+video { width: 100%; border-radius: 6px; background: #000; }
+.placeholder { padding: 24px; text-align: center; color: var(--muted); background: #f7f8fa; border-radius: 6px; font-size: 13px; }
+.chips { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 10px; }
+canvas#scene { width: 100%; max-width: 420px; border: 1px solid var(--line); border-radius: 6px; background: #fbfbfc; }

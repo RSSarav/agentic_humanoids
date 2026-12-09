@@ -43,6 +43,12 @@ main() {
     "numpy==1.26.4" "pyarrow==21.0.0" "warp-lang==1.8.1" \
     "torch==2.7.0" "torchvision==0.22.0" "vector_quantize_pytorch==1.31.6"
 
+  # Agent UI server (src/agentic_humanoids/ui, ticket M8). Isaac Sim already brings these in; pinned to the versions
+  # found in the existing env so a rebuild keeps them and nothing else moves.
+  log "Installing the UI server dependencies (fastapi / uvicorn / httpx)"
+  "${UV}" pip install --python "${PYTHON}" \
+    "fastapi==0.115.7" "uvicorn==0.29.0" "httpx==0.28.1"
+
   log "Downloading SONIC checkpoint (no SMPL archive) and sample motions"
   (
     cd "${SONIC_DIR}"
