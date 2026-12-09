@@ -139,9 +139,13 @@ Sample line: `{"kind":"tool_call_start","run_id":"run1","seq":3,"t_wall":1765300
 `StateSampler` rows (`state.jsonl`): `{t_sim, t_wall, video_frame, root_pos, root_quat_wxyz, q[29], objects: {id: [x,y,z,qw,qx,qy,qz]}, attached, window}`.
 Numbers (`state_hz` 10, rounding, file names, text cut-off) are in `configs/ui.yaml` `events`.
 
-Measured (bluesclues, shared CPU node, `OMP_NUM_THREADS=4 PYTHONPATH=src .envs/sonic/bin/python -m pytest -q -m "not sim and not gpu" tests/unit`,
-wall clock of the whole command): before M7 (main @ b799656) 925.1 s, with M7 (ccbcfa5) 865.0 s; the same 5 known
-failures in both. The node's load average was 9.5 before and 18-30 during the second run, so the difference is load
-noise, not a speed-up: the emit points add one `emitter_of` lookup per API-2 call and one attribute check per pick
-control step when no emitter is set. `tests/unit/test_ui_events.py` itself takes about 7 s on a laptop (its
-kinematic pick + place is most of it).
+Measured (bluesclues, `OMP_NUM_THREADS=4 PYTHONPATH=src .envs/sonic/bin/python -m pytest -q -rf -m "not sim and not gpu"
+tests/unit --junitxml=...`; the two runs ran at the same time on the same node, load average about 7). Before M7
+(fbf580d): 824 s wall clock (`START_EPOCH` / `END_EPOCH` in `logs/m7fix_suite_before.log`), 2150 tests, sum of test
+times 811.5 s (`logs/m7fix_suite_before.xml`). With M7 and its fixes (wave3/m7-fixes @ 49c23e6): 939 s wall clock,
+2169 tests, sum of test times 926.7 s, of which `tests/unit/test_ui_events.py` is 115.7 s (its three `slow` kinematic
+pick tests: 3-cube sort, pick + place with events, the no-emitter write check) and everything else 811.0 s. So the emit
+points cost nothing measurable when no emitter is set; the new tests cost about 2 minutes. Both runs had the same 4
+failures (test_eval_protocol `test_arm_requires_ids_exist_in_backlog_index` and `test_cells_file_is_up_to_date_with_037_model`,
+test_gripper `test_press_aims_the_closed_inspire_hand_when_mounted`, test_real_pipeline `test_press_and_hand_target_geometry`).
+pytest printed no final summary line in either log; the counts come from the junit XML files.

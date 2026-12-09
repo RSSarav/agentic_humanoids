@@ -489,6 +489,14 @@ em = attach_events(runtime, EventEmitter.for_run(run_dir), StateSampler(run_dir)
 env = SkillToolEnv(runtime); AgentLoop(provider).run(instruction, env)              # the loop finds env.events
 ```
 
+Measured (CPU, `tests/unit/test_ui_events.py::test_kinematic_fake_three_cube_sort_writes_valid_events`, bluesclues,
+`logs/m7fix_suite_after.log`): a scripted 3 x (`pick_side_table`, `place` into the basket) on the kinematic fake
+(`t_sort_probe` layout 0, robot reset at the first cube's pick stance, no walking) writes an `events.jsonl` that
+validates, with every invariant holding. Skill outcomes in that run: pick 1 SUCCEEDED, place 1 SUCCEEDED, pick 2
+SUCCEEDED, place 2 ERROR (`ik`: no hand pose over the container opening), pick 3 TASK_FAILED (`grasp_window`), place
+3 SUCCEEDED. `t_sort_probe` has one basket; the colour sort into three buckets needs M5's `sort_scene`, which is not
+on main yet, so the plan's "kinematic-fake sort" is covered here as a 3-cube pick-and-place, not a colour sort.
+
 ## Run videos (`video.py`, `configs/ui.yaml` `video`)
 Both Isaac runtimes (`isaac_runtime.IsaacButtonRuntime`, `pick.runtime.IsaacPickRuntime`) mix in `RunVideoMixin`. A
 runtime records only when asked: `video="auto"` or a `sim.cameras.VideoSession` (`make_video_session(scene_kind)`,
