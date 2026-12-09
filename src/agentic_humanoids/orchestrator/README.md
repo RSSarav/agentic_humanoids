@@ -327,6 +327,64 @@ hands it to `runtime.extra["walk"]` (`(req, plan) -> ExecutionResult`). Nothing 
 G1 executor (`real.executor`) writes the plan to `walk.json`; `scripts/real/robot/sonic_planner.py` sends it to the
 deploy's `zmq_manager` input. Open loop: re-perceive before a precise reach.
 
+### `rotate_wrist` (wave2, `wrist.py`, `configs/orchestrator_rotate_wrist.yaml`)
+A mechanical skill: the caller (the agent) gives semantic parameters, the skill builds the motion. Nothing is generated,
+trained or solved with IK.
+```python
+execute_skill(SkillRequest(skill_id="rotate_wrist", options={"side": "right", "axis": "roll", "angle_deg": 90}), rt)
+# options: side left|right, axis roll|pitch|yaw, exactly one of angle_deg (relative) / target_deg (absolute joint angle)
+```
+* **Reference** (`build_wrist_motion`): a 29-DoF `CanonicalMotion` (MuJoCo/SDK order, wxyz) that starts at the robot's
+  current pose (`hold_from: measured` = `robot_state()["q"]`, or `reference` = the frame SONIC tracks now), holds
+  every other joint and the measured pelvis, and moves `<side>_wrist_<axis>_joint` on a minimum-jerk profile whose
+  peak speed is `max_speed_deg_s` (90 deg/s: a 90 deg turn takes 1.875 s). The target is clamped to the G1 MJCF limits
+  (`schemas.g1.JOINT_LOWER/UPPER`, minus `limit_margin_deg`); `clamped` and `provenance.extra.clamp_note` report it.
+  The measured pelvis already has the soles on the ground plane; `execution.ground_fix_m` (0) is subtracted because the
+  executor adds it, so the adapter's +0.035 m fix is never applied twice.
+* **Execution**: `runtime.sim.execute(..., align=True)`, the hot-swap path of `play_motion` and the pick runtime, **without
+  a reset**, so it runs mid-task. With a pick runtime (`PickRuntime` or `OrchestratorRuntime.extra["pick"]`) an attached
+  object keeps following the palm pose (the attach driver runs every step) and the motion becomes
+  `PickRuntime.last_reference`, so a later `place` starts from the rotated wrist.
+* **Closed loop** (`correction`): SONIC tracks the wrist joints with a steady-state error, so after the profile and
+  `settle_s` the measured angle is compared with the target; while it misses by more than `trigger_deg`, the wrist
+  command is shifted by the residual (at most `max_iterations` = 2 times, at most `max_offset_deg` beyond the target,
+  inside the MJCF limits).
+* **Metrics**: `success` (no fall, `final_error_deg` <= `success_tol_deg` = 10, object still attached), `fell`,
+  `clamped`, `start_deg`, `requested_target_deg`, `commanded_target_deg`, `measured_final_deg`, `final_error_deg`,
+  `max_tracking_error_deg` (measured vs the profile), `profile_error_deg` (before any correction), `corrections`,
+  `final_command_deg`, `duration_s`, `steps`; holding an object also `still_attached`, `palm_rot_deg`, `object_rot_deg`,
+  `object_rel_rot_deg` (object orientation change in the palm frame; 0 = it turned with the palm).
+* **Registration**: `register_rotate_wrist()` runs when `agentic_humanoids.orchestrator` is imported
+  (`skill_executors.register_skill_executor`, with `validate_rotate_wrist`); registry entry `pipeline: mechanical` in
+  `configs/skills.yaml`; agent loop tool `rotate_wrist(side, axis, angle_deg)` (`agent/README.md`).
+
+**Isaac results (clifford, 2026-12-09, `scripts/orchestrator/rotate_wrist_run.py`, Isaac RTX world-camera video per
+episode, commit 323ed5e).** Standing (`runs/orchestrator/wrist/standing_v2`, seeds 0-2, 15 calls): 0 falls, 0 clamped,
+12/15 calls succeed (final error <= 10 deg).
+
+| sequence | calls ok | final error median / max (deg) | error before correction median / max | max tracking error median |
+|---|---|---|---|---|
+| right roll +90 then -90 | 6/6 | 2.4 / 4.3 (+90: 3.8-4.3, back: 0.3-1.1) | 4.9 / 8.9 | 8.6 |
+| left roll -90 | 3/3 | 2.7 / 2.9 | 14.2 / 14.4 | 14.2 |
+| right pitch +40 | **0/3** | 17.4 / 17.5 | 23.4 / 23.6 | 26.6 |
+| right yaw +40 | 3/3 | 2.1 / 2.8 | 2.1 / 4.3 | 9.3 |
+
+Right wrist pitch saturates near +23 deg: SONIC tracks pitch commands up to the closed loop's full
+`max_offset_deg` (+70 deg commanded for a +40 deg target) only to 23.1-23.2 deg measured. This is a tracker limit,
+and it needs more than re-commanding. Without the correction (`standing_v1`, commit b7059e9, same seeds),
+right roll +90 missed by 8.7-8.9 deg and the return by 5.0-5.7 deg. Left roll -90 missed by 13.9-14.4 deg (0/3
+succeeded), and pitch +40 by 23.3-23.6 deg. Calls succeeded 9/15, with 0 falls.
+
+Holding (`runs/orchestrator/wrist/holding_v2`, `t_sort_probe` with 10 cm tall cubes, layouts 0 and 2, seeds 0-2): 6/6
+picks succeed, 6/6 rotate calls finish with no fall and the cube still attached. The cube turns with the palm:
+the object's rotation relative to the palm is 0.0 deg in all 6 (palm turned 76.7-85.6 deg). Final roll error is
+0.35-2.9 deg in 4/6. In the other 2 (layout 2, seeds 0 and 2) the pick left the wrist at 25-27 deg, so +90 deg was
+clamped to the 111 deg limit (`clamped: true`). Those reach 97.6-97.7 deg (13.3-13.5 deg short; the correction
+cannot pass the joint limit), so they report TASK_FAILED. The `place` that follows releases the cube in 6/6. In 5/6
+the cube rests inside the basket's xy bounds, yet `place` reports `drop` in 6/6. That is the known BasketDetector cube
+false negative from M0b (`sim/README.md`): place was 0/9 on these cubes even without rotation. `place` still plans
+for an upright object.
+
 ## Run directory (080)
 `result.json` (ExecutionResult/TaskResult), `plan.json`, `approach.json`, `motion_reach.npz` / `motion_approach<k>.npz`
 (CanonicalMotion), `telemetry.npz` (per step: pelvis pose, q, tracker `q_ref`, hand press tips, wrist poses, cap
@@ -357,6 +415,7 @@ and every retry is a `{"event": "retry", "attempt": k}` row in the state log. Pe
 |---|---|
 | `config.py` | `OrchestratorConfig` (`configs/orchestrator.yaml`) |
 | `play_motion.py` | API-2 `play_motion`: one named SONIC example clip, open loop, success = finished without a fall (155) |
+| `wrist.py` | API-2 `rotate_wrist` (wave2): mechanical wrist rotation from the current pose (minimum jerk, joint-limit clamp, closed-loop correction), no reset, registered at package import |
 | `geometry.py` | pelvis / robot_base frames, world<->pelvis, hand contact patch |
 | `motion_ops.py` | dwell, approach truncation (+stand blend, arm-raise onset, walking arm pose), reach arm lead-in from the measured arms (`fit` cut / pad), whole-body lead-in (`body_leadin_motion` pre-pose, `blend_body_from`), segment hand-off from the last tracked reference (`handoff_reference`, `reference_lead_in`), `prepend_frames` (frame numbers shifted), `pelvis_pitch_deg`, re-anchoring, tracker arguments |
 | `clearance.py` | hand clearance from the button face plane before the pre-press point (`enforce_clearance`), stroke on the press normal |
@@ -393,7 +452,8 @@ stance at the hand-over, pressing hand + contacting link, press depth in the str
 measured pelvis), stroke follow, corrective-step foot displacement; `--summary`), analyze_handoff.py (segment
 hand-off settings compared on paired runs: `q_ref` step at each boundary, knee speed, robot / reference jerk RMS,
 success), diag_c3p_landmarks.py (C3p: label pixels,
-fiducial read-back, camera vs FK per reset; RTX, bwrap), run_play_motion.py + render_play_motion_clip.py (`play_motion`),
+fiducial read-back, camera vs FK per reset; RTX, bwrap), run_play_motion.py + render_play_motion_clip.py (`play_motion`), rotate_wrist_run.py (`rotate_wrist` Isaac validation:
+standing rotations and pick -> rotate -> place, Isaac RTX world-camera video per episode with `--video`),
 pick_run.py, pick_report.py, pick_compare.py, pick_render_clip.py, pick_ground_workspace.py, pick_walk_calibration.py
 (pick / place, see `pick/README.md`), smoke_api1_live.sh (live API-1 reach escalation), rehearse_offline.sh (CPU-only
 rehearsal)}`; `run_button_experiment.py --runtime c3p --dr on|off --conds c3p`
@@ -427,6 +487,10 @@ and the switch off; API-1 left requests; mirrored standoff; C3p fiducial placeme
 in the dwell / bound / switch off / deeper on the fake with backward drift; foot-matched corrective stops and measured
 foot displacement; the real walk bank excludes bp_12's half step; eval requests: ambiguous motion-source words,
 API-1 candidate index).
+
+`rotate_wrist`: `tests/unit/test_rotate_wrist.py` (reference holds the other joints, minimum jerk within the speed
+limit, MJCF clamp, no reset, relative / absolute targets, fall, ground fix once, `hold_from`, closed-loop correction,
+attached object turning with the palm and `last_reference` for place).
 
 ## Extending this module
 - **New skill:** write `run(req, runtime) -> ExecutionResult` (never raise; return structured `ErrorInfo`) and an optional

@@ -74,6 +74,7 @@ params=...)` (raw 27-DoF candidates, no IK or ranking), `ranking.rank(list[RankC
 | `pick_ground` | experimental | no | walk + crouch; grasp points at least about 0.25 m above the floor |
 | `kick_ball`, `sit` | unsupported | no | scene and detector only, no generator |
 | `play_motion` | experimental | yes | plays a shipped SONIC example clip by name through API-2 (`target_kind: named_clip`); nothing is generated |
+| `rotate_wrist` | experimental | no (agent loop tool) | `pipeline: mechanical`: the orchestrator turns one wrist joint from the current pose (`orchestrator/wrist.py`); nothing is generated |
 
 `api.generatable_skills()` lists what `generate_motion` actually runs: `press_button`, `press_button_stand` and the
 three pick skills (`reach` is registered but not routed).

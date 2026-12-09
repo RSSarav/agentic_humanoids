@@ -96,7 +96,9 @@ OrchestratorRuntime.from_config(cfg=None, *, sim=None, tracker_overrides: dict |
 
 `SkillRequest` fields: `skill_id`, `target: TargetSpec | None`, `object_id`, `slow_down_factor` (1.0),
 `num_candidates` (8), `seed`, `closed_loop` (True), `timeout_s`, `options` (`condition`, `motion_source`
-(`auto | bank | api1 | ik`), `candidate_index`, `target_noise`, `target_source`).
+(`auto | bank | api1 | ik`), `candidate_index`, `target_noise`, `target_source`). Skills without a target read their
+parameters from `options`: `play_motion` `{"clip"}`, `rotate_wrist` `{"side", "axis", "angle_deg" | "target_deg"}`
+(no reset; see [orchestrator](modules/orchestrator.md)).
 `condition` selects a named experiment preset. The default is **C3+S2**: re-ground on the simulator pelvis, then
 arm IK, then an online arm servo during the pre-press hold. Other presets: `C3` (plan once), `C1`/`C1b` (open
 loop), `C2` (drift warp), `C4`, `C5`, `C3p` (see [orchestrator](modules/orchestrator.md)).

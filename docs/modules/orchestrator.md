@@ -96,7 +96,12 @@ Conditions (`condition=` argument, `SkillRequest.options["condition"]`, or `--co
 Besides the button presses above, API-2 dispatches `play_motion` (one named SONIC example clip, open loop;
 `play_motion.py`, `configs/orchestrator_play_motion.yaml`), the pick skills `pick_side_table`, `pick_ground` and
 `place` (`orchestrator/pick/`, `configs/orchestrator_pick.yaml`, attachment grasp) and any executor registered in
-`skill_executors` (see below).
+`skill_executors` (see below), among them `rotate_wrist` (`wrist.py`, `configs/orchestrator_rotate_wrist.yaml`):
+`options={"side": "left"|"right", "axis": "roll"|"pitch"|"yaw", "angle_deg" | "target_deg": float}`; it holds the
+current pose, turns one wrist joint on a minimum-jerk profile (clamped to the MJCF limits, `clamped` reported), tracks
+it with SONIC without a reset (also mid-task, an attached object turns with the palm), re-commands the residual of
+SONIC's steady-state wrist error, and reports commanded vs measured final angle, `max_tracking_error_deg`,
+`duration_s`, `fell`, `clamped`.
 
 API-3 is a state machine (`state_machine.py`, `TRANSITIONS` is the single source of truth): OBSERVE -> PERCEIVE ->
 DECIDE (agent provider: `replay` by default, or any provider from `configs/pipeline.yaml` / `--provider`) -> GROUND -> VALIDATE -> EXECUTE_SKILL ->
@@ -131,7 +136,7 @@ Run directory: `result.json`, `plan.json`, `approach.json`, `motion_reach.npz`, 
 `configs/orchestrator.yaml` (condition presets, approach, re-grounding, press clip, servo, drift warp, `banks`,
 `api1` source, `state_timeouts_s`, CLI ranges, `tracker_overrides`), `configs/orchestrator_retry.yaml` (retry
 policy, `benchmark_mode`), `configs/orchestrator_pick.yaml` (pick / place), `configs/orchestrator_play_motion.yaml`,
-`configs/pipeline.yaml` / `configs/pipeline_full.yaml` (`agent.provider`, `perception.backend`, `motion.source`), and through the tracker `configs/tracking.yaml` and `configs/scenes/button.yaml`.
+`configs/orchestrator_rotate_wrist.yaml`, `configs/pipeline.yaml` / `configs/pipeline_full.yaml` (`agent.provider`, `perception.backend`, `motion.source`), and through the tracker `configs/tracking.yaml` and `configs/scenes/button.yaml`.
 Banks: `runs/orchestrator/bank/press_stand` (built by `scripts/orchestrator/build_press_bank.py`) and
 `runs/import_dc/Button_Press` (adapter import), see
 [getting_started](../getting_started.md#3-local-data-some-modules-read-built-from-the-submodules).
@@ -148,7 +153,7 @@ OMP_NUM_THREADS=4 scripts/remote/clifford/run_job.sh <gpu> logs/orch_test_sim.lo
 Experiment scripts: `scripts/orchestrator/run_m2e_m3d.sh` (re-grounding grids, hold check, drift warp),
 `run_nl_button.py` (API-3 benchmark), `run_nl_demo.py` + `render_nl_demo.py` (end-to-end skills demo through API-3,
 `configs/demo_nl_skills.yaml`), `run_full_pipeline.sh` (everything live: Claude agent, live-camera perception, live
-API-1; `configs/pipeline_full.yaml`), `summarize_runs.py`, `render_press_clip.py`, `run_play_motion.py` + `render_play_motion_clip.py` (`play_motion`),
+API-1; `configs/pipeline_full.yaml`), `summarize_runs.py`, `render_press_clip.py`, `run_play_motion.py` + `render_play_motion_clip.py` (`play_motion`), `rotate_wrist_run.py` (`rotate_wrist` in Isaac, world-camera video),
 `pick_run.py` + `pick_report.py` / `pick_compare.py` / `pick_render_clip.py` (pick / place; `--task t_sort_probe` = the M0b
 cube pick -> place grid, results in `src/agentic_humanoids/orchestrator/pick/README.md`), `sort_reach_map.py`
 (M0a bucket reach map for the colour sort, CPU, robust to stance errors in x, y and yaw; `orchestrator.pick.sort_reach`, `configs/sim/scenes/sort_bins.yaml`;
