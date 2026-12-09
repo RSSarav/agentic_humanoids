@@ -197,7 +197,9 @@ for dynamic props, `prop_probe_*`, `grasp_active`, `attached` (object index + 1,
   (run with the skip removed by `tests/unit/test_sim_doctest_data.py`).
 - Videos are MuJoCo kinematic replays of recorded Isaac states (ADR-07).
 - **Done (place-fix): container detector.** `ContainerRestDetector` answers the request below; the strict
-  `BasketDetector` is unchanged and still reported alongside.
+  `BasketDetector` is unchanged and still reported alongside. Measured on the 9-cell `t_sort_fix_v3` cube grid: 6/9
+  at rest inside by `ContainerRestDetector`, 3/9 by the strict detector (it fails cubes that land, bounce or tip inside;
+  stills confirm the cube on its side inside the basket in L0 s0). Tests: `tests/unit/test_container_detector.py`.
 - *Earlier request from orchestrator M0b:* `BasketDetector` treats the held object as a
   ball of radius r. With a non-spherical object (r = largest half extent) it fails (a) an object released outside
   the box shrunk by r that still lands inside, and (b) a 6 x 6 x 10 cm cube that tips onto its side on the floor
