@@ -193,8 +193,11 @@ def test_closed_loop_corrects_an_overshoot_and_logs_each_stop(tmp_path, monkeypa
 def test_drive_stops_early_when_braking_would_reach_the_target(monkeypatch):
     sp = _load("sonic_planner", "scripts/real/robot/sonic_planner.py")
     sent, clock = [], {"t": 0.0}
-    monkeypatch.setattr(sp.time, "monotonic", lambda: clock["t"])
-    monkeypatch.setattr(sp.time, "sleep", lambda s: clock.__setitem__("t", clock["t"] + s))
+    # Fake clock for sonic_planner only: replace the module's `time` name, never attributes of the global `time` module.
+    # Patching time.sleep / time.monotonic globally let any other thread that sleeps meanwhile (a worker left over from
+    # an earlier test) advance this clock, so the walk "ran" past the target and the test failed only in the full suite.
+    monkeypatch.setattr(sp, "time", SimpleNamespace(monotonic=lambda: clock["t"],
+                                                    sleep=lambda s: clock.__setitem__("t", clock["t"] + s)))
 
     class Odom:  # walks at 0.3 m/s along x
         def xy(self):
