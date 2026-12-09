@@ -21,9 +21,10 @@ wanted, i.e. last received + 1; ``speed`` default ``replay.speed``). The server 
 with ``seq >= N`` in seq order, paced by :func:`~agentic_humanoids.ui.replay.replay_delays`, then ``{"type": "end",
 "last_seq", "n_events"}``, and keeps the socket open. The browser may send ``{"cmd": "pause" | "play"}`` or
 ``{"cmd": "speed", "value": 2}`` at any time; each gets ``{"type": "ack", "cmd", "result"}`` (text that is not JSON
-gets ``result`` ``"bad json"``, JSON that is not an object ``"not a command object"``, both with ``cmd`` null; the
-stream goes on). A negative, non-numeric or non-finite (``nan``, ``inf``) ``resume_from`` / ``speed`` closes the
-socket with code 1008; a speed command with such a value is acknowledged ``"bad speed"`` and changes nothing.
+gets ``result`` ``"bad json"``, JSON that is not an object ``"not a command object"``, a binary frame ``"not a text
+frame"``, all with ``cmd`` null; the
+stream goes on). A negative, non-numeric or non-finite (``nan``, ``inf``) ``resume_from`` / ``speed``, or a ``speed``
+between 0 and ``replay.min_speed``, closes the socket with code 1008; a speed command with such a value is acknowledged ``"bad speed"`` and changes nothing.
 
 Example (needs ``fastapi`` + ``httpx``, present in ``.envs/sonic``)::
 
@@ -48,7 +49,7 @@ from typing import Any
 
 from agentic_humanoids.ui.config import UIConfig, load_ui_config
 from agentic_humanoids.ui.frames import list_videos, video_file, video_fps
-from agentic_humanoids.ui.replay import ReplayControl, events_from, finite_nonneg, replay_delays
+from agentic_humanoids.ui.replay import ReplayControl, events_from, finite_nonneg, replay_delays, valid_speed
 from agentic_humanoids.ui.tail import load_run_events
 
 __all__ = ["STATIC_DIR", "ReplayRun", "load_state_rows", "create_app"]
@@ -169,14 +170,14 @@ def create_app(run_dir: str | Path, cfg: UIConfig | None = None) -> Any:
     async def ws(websocket: WebSocket) -> None:
         q = websocket.query_params
         start = _nonneg(q.get("resume_from"), 0.0)
-        speed = _nonneg(q.get("speed"), cfg.replay.speed)
+        speed = cfg.replay.speed if q.get("speed") is None else valid_speed(q.get("speed"), cfg.replay.min_speed)
         if start is None or speed is None or start != int(start):
             await websocket.close(code=1008)
             return
         await websocket.accept()
         evs = events_from(run.events, int(start))
         gaps = replay_delays(evs, 1.0, cfg.replay.min_gap_s, cfg.replay.max_gap_s)  # speed applied by ReplayControl
-        ctl = ReplayControl(speed, cfg.server.poll_s)
+        ctl = ReplayControl(speed, cfg.server.poll_s, cfg.replay.min_speed)
         lock = asyncio.Lock()
 
         async def send(msg: dict[str, Any]) -> None:
@@ -185,7 +186,14 @@ def create_app(run_dir: str | Path, cfg: UIConfig | None = None) -> Any:
 
         async def commands() -> None:
             while True:
-                text = await websocket.receive_text()
+                frame = await websocket.receive()  # not receive_text(): it raises KeyError('text') on a binary frame
+                if frame["type"] == "websocket.disconnect":
+                    raise WebSocketDisconnect(frame.get("code", 1000))
+                text = frame.get("text")
+                if text is None:  # a binary frame: answer, keep reading
+                    msg, result = {}, "not a text frame"
+                    await send({"type": "ack", "cmd": None, "result": result})
+                    continue
                 try:
                     msg = json.loads(text)
                 except json.JSONDecodeError:

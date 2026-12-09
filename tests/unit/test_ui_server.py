@@ -179,7 +179,7 @@ def test_resume_past_the_end_and_bad_parameters():
         assert ws.receive_json()["type"] == "hello"
         assert ws.receive_json() == {"type": "end", "last_seq": 53, "n_events": 54}
     for q in ("resume_from=-1", "resume_from=abc", "speed=-2", "resume_from=1.5",
-              "speed=nan", "speed=inf", "speed=-inf", "resume_from=nan", "resume_from=inf"):
+              "speed=nan", "speed=inf", "speed=-inf", "resume_from=nan", "resume_from=inf", "speed=1e-300", "speed=0.01"):
         with pytest.raises(WebSocketDisconnect) as e:
             with c.websocket_connect(f"/ws?{q}") as ws:
                 ws.receive_json()
@@ -213,8 +213,9 @@ def test_non_object_json_command_gets_an_error_ack_and_the_reader_keeps_going():
             assert ws.receive_json()["type"] == "hello"
             for text in ("[1, 2]", "42", '"pause"', "null", "{not json"):
                 ws.send_text(text)
+            ws.send_bytes(b'{"cmd": "pause"}')                  # a binary frame: KeyError('text') in receive_text()
             ws.send_json({"cmd": "speed", "value": 0})          # still read after the bad ones
-            while len(acks) < 6 or not got or got[-1]["type"] != "end":
+            while len(acks) < 7 or not got or got[-1]["type"] != "end":
                 m = ws.receive_json()
                 (acks if m["type"] == "ack" else got).append(m)
 
@@ -224,6 +225,7 @@ def test_non_object_json_command_gets_an_error_ack_and_the_reader_keeps_going():
     assert not t.is_alive(), f"stream stalled after {len(got)} messages, acks {acks}"
     assert acks[:4] == [{"type": "ack", "cmd": None, "result": "not a command object"}] * 4
     assert acks[4:] == [{"type": "ack", "cmd": None, "result": "bad json"},
+                        {"type": "ack", "cmd": None, "result": "not a text frame"},
                         {"type": "ack", "cmd": "speed", "result": "speed=0.0"}]
     assert [m["event"]["seq"] for m in got if m["type"] == "event"] == list(range(54))
 
@@ -255,7 +257,7 @@ def test_replay_control_pause_blocks_until_play():
     assert ReplayControl(1.0).apply({"cmd": "speed", "value": "x"}) == "bad speed"
 
 
-@pytest.mark.parametrize("value", ["nan", "inf", "-inf", float("nan"), float("inf"), "x", None, -1, True])
+@pytest.mark.parametrize("value", ["nan", "inf", "-inf", float("nan"), float("inf"), "x", None, -1, True, 1e-300, 0.01])
 def test_speed_command_rejects_non_finite_and_keeps_the_old_speed(value):
     import asyncio
 
@@ -267,9 +269,12 @@ def test_speed_command_rejects_non_finite_and_keeps_the_old_speed(value):
 def test_config_speed_must_be_finite():
     from pydantic import ValidationError
 
-    for v in ("inf", "nan"):
+    for v in ("inf", "nan", "1e-300", "0.01"):
         with pytest.raises(ValidationError):
             load_ui_config([f"replay.speed={v}"])
+    with pytest.raises(ValidationError):
+        load_ui_config(["replay.speeds=[0.5,0.001]"])
+    assert load_ui_config(["replay.speed=0"]).replay.speed == 0.0
 
 
 def test_tail_reads_growing_file_and_skips_bad_lines(tmp_path):

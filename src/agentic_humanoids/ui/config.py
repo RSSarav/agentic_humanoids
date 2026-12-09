@@ -11,7 +11,7 @@ Example:
 
 from __future__ import annotations
 
-from pydantic import Field
+from pydantic import Field, model_validator
 
 from agentic_humanoids.schemas.base import AHModel
 
@@ -36,14 +36,22 @@ class ReplayConfig(AHModel):
     """``replay`` block: pacing of a recorded run (see :func:`agentic_humanoids.ui.replay.replay_delays`).
 
     Example:
-        >>> ReplayConfig().max_gap_s
-        2.5
+        >>> ReplayConfig().max_gap_s, ReplayConfig().min_speed
+        (2.5, 0.05)
     """
 
     speed: float = Field(default=1.0, ge=0.0, allow_inf_nan=False)  # inf would reach the hello reply as Infinity
+    min_speed: float = Field(default=0.05, gt=0.0, allow_inf_nan=False)  # smallest non-zero speed (1e-300 stalls a replay)
     min_gap_s: float = Field(default=0.3, ge=0.0)
     max_gap_s: float = Field(default=2.5, ge=0.0)
     speeds: list[float] = Field(default_factory=lambda: [0.5, 1.0, 2.0, 4.0, 0.0])
+
+    @model_validator(mode="after")
+    def _speeds_reach_min_speed(self) -> "ReplayConfig":
+        bad = [s for s in [self.speed, *self.speeds] if 0 < s < self.min_speed]
+        if bad:
+            raise ValueError(f"replay speeds {bad} are below min_speed {self.min_speed} (use 0 for instant)")
+        return self
 
 
 class CanvasConfig(AHModel):

@@ -74,9 +74,11 @@ no WebSocket implementation, so the page loads but `/ws` answers 404.
 "speed"}`, then `{"type": "event", "event": {...}}` per event (exactly the `events.jsonl` line), then `{"type": "end",
 "last_seq", "n_events"}`. The socket then stays open. Browser → server: `{"cmd": "pause" | "play"}`,
 `{"cmd": "speed", "value": 2}`, each answered with `{"type": "ack", "cmd", "result"}`; text that is not JSON gets
-`result` `"bad json"`, JSON that is not an object `"not a command object"` (both `cmd` null), and the stream goes on.
-A negative, non-numeric or non-finite (`nan`, `inf`) `resume_from` / `speed` closes the socket with code 1008; a
-`speed` command with such a value is answered `"bad speed"` and changes nothing (`replay.finite_nonneg`).
+`result` `"bad json"`, JSON that is not an object `"not a command object"`, a binary frame `"not a text frame"` (all
+`cmd` null), and the stream goes on. A negative, non-numeric or non-finite (`nan`, `inf`) `resume_from` / `speed`, or a
+`speed` between 0 and `replay.min_speed` (0.05; e.g. `1e-300`, which made every wait endless), closes the socket with
+code 1008; a `speed` command with such a value is answered `"bad speed"` and changes nothing (`replay.finite_nonneg`,
+`replay.valid_speed`). Speed 0 means instant.
 
 **What a card reads** (`static/app.js`):
 - header: `tool_call_start` (`turn`, `skill`, `args`, `tool_kind`, `attempt`, `retry_of`); "chosen by" names its `model`

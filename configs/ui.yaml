@@ -3,7 +3,7 @@
 # records into <run>/video/ (sim.cameras.session.VideoSession). The UI server (M8) owns the rest.
 config_version: 1
 video:
-  source: isaac_rtx         # mujoco_egl | isaac_rtx | replay_mp4. M0c: Isaac RTX recorded the tracked robot on clifford
+  source: isaac_rtx         # mujoco_egl | isaac_rtx | replay_mp4. M0c: Isaac RTX recorded the tracked robot on the lab GPU server
                             #   (driver 570.133.07, AH_ISOLATE=bwrap); results in src/agentic_humanoids/sim/cameras/README.md
   fallback_source: mujoco_egl  # used where video.rtx says RTX cannot render; frames say "KINEMATIC REPLAY - no physics"
                             # video rate: derived, 50 / world_camera.every_n_steps (VideoConfig.fps; a given fps must agree)
@@ -133,6 +133,7 @@ server:                     # UI server (ui.server, ticket M8): one port carries
   video_order: [composite, world_camera, closeup_camera, hand_camera]   # <run>/video/<name>.mp4 shown first (others listed after)
 replay:                     # --replay <run dir>: events go out in seq order, spaced by their recorded t_wall
   speed: 1.0                # x recorded time; 0 = no waiting (everything at once: tests, "skip to end")
+  min_speed: 0.05           # smallest non-zero speed a browser or ?speed= may set (a speed of 1e-300 stalled the replay)
   min_gap_s: 0.3            # at least this long between two events (divided by speed), so a CPU run that wrote every
                             #   event within milliseconds is still watchable
   max_gap_s: 2.5            # at most this long (divided by speed), so a minutes-long API-1 generation does not stall it
