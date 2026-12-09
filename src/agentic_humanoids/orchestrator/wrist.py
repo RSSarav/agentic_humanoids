@@ -146,7 +146,8 @@ class WristProbeCall(BaseModel):
 
 class WristProbeConfig(BaseModel):
     """Calls and verdict thresholds of the wrist effort probe (``probe`` block; not read by the skill itself).
-    The probe's "short of the reference" tolerance is the skill's ``success_tol_deg``.
+    The probe's "short of the reference" tolerance is the skill's ``success_tol_deg``. ``calls`` is required and
+    non-empty, so a probe block without calls fails at load instead of running zero calls.
 
     Example:
         >>> p = load_rotate_wrist_config().probe; (len(p.calls), p.tol_deg, p.effort_frac)
@@ -154,7 +155,7 @@ class WristProbeConfig(BaseModel):
     """
 
     model_config = ConfigDict(extra="forbid")
-    calls: list[WristProbeCall] = Field(default_factory=list)
+    calls: list[WristProbeCall] = Field(min_length=1)
     tol_deg: float = Field(3.0, gt=0)
     effort_frac: float = Field(0.9, gt=0, le=1.0)
 
@@ -196,7 +197,7 @@ class RotateWristConfig(ConfigModel):
     hold_from: Literal["measured", "reference"] = "measured"
     correction: WristCorrectionConfig = Field(default_factory=WristCorrectionConfig)
     validation: WristValidationConfig = Field(default_factory=WristValidationConfig)
-    probe: WristProbeConfig = Field(default_factory=WristProbeConfig)
+    probe: WristProbeConfig | None = None   # None: no probe block (the skill runs without one; the probe script refuses)
 
 
 @functools.lru_cache(maxsize=1)

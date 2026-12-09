@@ -197,6 +197,8 @@ def main() -> None:
     from agentic_humanoids.schemas import SkillRequest
 
     wcfg = load_rotate_wrist_config(a.set)
+    if wcfg.probe is None:
+        raise SystemExit("configs/orchestrator_rotate_wrist.yaml has no probe block: nothing to run")
     vc = wcfg.validation
     pcfg = load_pick_config(vc.pick_set)
     tc = pcfg.tasks[vc.task]
