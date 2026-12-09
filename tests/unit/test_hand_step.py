@@ -158,6 +158,25 @@ def test_without_a_hint_the_grasp_type_comes_from_the_object_and_the_hand_from_t
     assert (a["hand"], a["action"], a["grasp"]) == ("right", "grasp", "tripod")
 
 
+needs_top_bank = pytest.mark.skipif(not _bank_has("pick_top_stand"), reason="no pick_top_stand bank entries")
+
+
+@needs_top_bank
+def test_close_hand_after_a_top_grasp_keeps_the_top_grasps_type_unless_one_is_asked_for(tmp_path):
+    from agentic_humanoids.real.plan import plan_instruction
+
+    def plan(sub, step):
+        cfg = _scripted(tmp_path, [{"skill_id": "pick_stand"}, step], perception={"box_extents_m": [0.10, 0.10, 0.10]})
+        cap = synthetic_capture((0.47, -0.15, 0.95), size_m=0.10, cfg=cfg)  # the 10 cm cube: side grasp refused, top grasp
+        res, s = plan_instruction("pick up the orange thing", cap, cfg, tmp_path / sub, writer=None)
+        assert res.status.value == "SUCCEEDED", s["errors"]
+        assert s["plan"]["grasp"]["variant"] == "top"
+        return json.loads((tmp_path / sub / "step0/hand_schedule.json").read_text())["actions"]
+
+    assert [a["grasp"] for a in plan("a", {"skill_id": "close_hand"})] == ["tripod"]
+    assert [a["grasp"] for a in plan("b", {"skill_id": "close_hand", "rationale": "grasp=pinch"})] == ["pinch"]
+
+
 @needs_pick_bank
 def test_close_hand_with_the_hand_that_is_not_at_the_object_is_refused(tmp_path):
     cfg = _scripted(tmp_path, [{"skill_id": "pick_stand"}, {"skill_id": "close_hand", "rationale": "hand=left"}])

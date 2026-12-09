@@ -16,11 +16,12 @@ When a hand step runs (:func:`plan_hand_step` decides, the record says which):
 
 ``close_hand`` after a motion step without a hand schedule (``press_button_stand`` brings a closed fist to the box
 face) is refused with reason ``NO_GRASP_MOTION``; ``close_hand`` at a contact with hands other than the motion's
-with ``HAND_NOT_AT_OBJECT``. After a two-hand pick ``close_hand`` means both hands and that pick's own grasp type.
+with ``HAND_NOT_AT_OBJECT``. After a two-hand pick ``close_hand`` means both hands. When the motion's schedule already
+names a grasp type (top grasp: ``tripod``, two-hand pick: ``clamp``), ``close_hand`` keeps it unless a type is asked for.
 
 Hand and grasp type: ``hand=<left|right|both>`` / ``grasp=<type>`` in the agent step's ``rationale``, else the words
-"left hand" / "right hand" / "both hands" and a grasp type name in the instruction, else the arm of the motion step and
-``real.grasp_library.select_grasp`` on the object's class and size.
+"left hand" / "right hand" / "both hands" and a grasp type name in the instruction, else the arm and grasp type of the
+motion step, else ``real.grasp_library.select_grasp`` on the object's class and size.
 
 Example:
     >>> from agentic_humanoids.real.config import load_real_config
@@ -245,9 +246,10 @@ def plan_hand_step(ex: Any, req: SkillRequest, k: int, t0: float) -> ExecutionRe
     sched = None if prev is None else prev.get("hand_schedule")
     arm = None if prev is None else (sched or {}).get("arm") or (prev.get("api1") or {}).get("arm")
     hints = step_hints(req.skill_id, k, getattr(ex, "hand_context", None), list(lib.grasps))
-    if arm == "both" and action == "grasp":  # a two-hand motion: both hands, and its own grasp type unless one is asked for
+    if sched is not None and action == "grasp":  # the motion's own grasp type (top grasp, two-hand clamp) unless one is asked for
         own = {a_.get("grasp") for a_ in sched["actions"] if a_.get("action") == "grasp"}
-        hints = {"hand": "both", **({"grasp": own.pop()} if len(own) == 1 and None not in own else {}), **hints}
+        hints = {**({"hand": "both"} if arm == "both" else {}), **({"grasp": own.pop()} if len(own) == 1 and None not in own else {}),
+                 **hints}  # fmt: skip
     kw = {"hand": hints.get("hand"), "grasp": hints.get("grasp"), "motion_arm": arm if arm in ("left", "right") else None,
           "object_id": req.object_id, "object_class": None if obj is None else obj.class_name,
           "extents_m": None if obj is None else list(obj.extents), "mounted": tuple(cfg.gripper.hands), "library": lib}  # fmt: skip
