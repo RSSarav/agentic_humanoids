@@ -67,3 +67,18 @@ def test_ready_without_a_pick_uses_the_standing_zeros():
     r = _ready(rt)
     assert r.provenance.extra["ready_pose"] == "standing (no pick reference)"
     assert np.allclose(rt.sim.q[ARM_SLICES["left"]], 0.0, atol=1e-6)
+
+
+def test_tool_description_matches_keep_held_arm():
+    """The description the model sees must not promise to move a holding arm while ``ready.keep_held_arm`` keeps it."""
+    from pathlib import Path
+
+    import yaml
+
+    from agentic_humanoids.orchestrator.executors import load_executors_config
+
+    sem = yaml.safe_load((Path(__file__).resolve().parents[2] / "configs" / "skill_semantics.yaml").read_text())
+    desc = sem["skills"]["return_to_ready"]["description"]
+    if load_executors_config().ready.keep_held_arm:
+        assert "both arms" not in desc.lower() and "fresh arm pose" not in desc
+        assert "holds an object stays where it is" in desc

@@ -102,7 +102,7 @@ skills:
   return_to_ready:             # executor kind ready (orchestrator/executors/ready.py): arms back to the ready posture
     planned: true
     agent_enabled: false
-    description: "Bring both arms back to the ready posture (a held object stays held). Use between a place and the next pick, or before retrying a place from a fresh arm pose."
+    description: "Bring the arms back to the ready posture. An arm that holds an object stays where it is (only the free arm moves; the object stays held), so this does not give the holding arm a fresh pose. Use it between a place and the next pick."
     accepts_classes: []
     requires: [standing]
     effects: []
