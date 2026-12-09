@@ -6,7 +6,8 @@ drives both video sources:
 
 * ``isaac_rtx``: :func:`make_world_camera_cfg` is an Isaac Lab ``CameraCfg`` (RGB only, ``ros`` = OpenCV optical
   convention) added to SONIC's ``MySceneCfg`` as ``scene["ui_world_camera"]`` by the app hook of
-  :func:`world_camera_app_hook` (pass it to ``SonicTracker(app_hooks=[...])`` with ``enable_cameras: true``);
+  :func:`world_camera_app_hook` (pass it to ``SonicTracker(app_hooks=[...])`` with ``enable_cameras: true``); after
+  launch :func:`place_world_camera` moves it to ``eye_m + tracker.origin`` (the env origin is not the Isaac origin);
 * ``mujoco_egl``: :func:`mujoco_orbit` turns the same eye/target into MuJoCo's distance/azimuth/elevation so the
   ``render.scene.Scene`` replica shows the same view.
 
@@ -234,7 +235,11 @@ def table_prop(t: TableConfig) -> dict:
 
 # ---------------------------------------------------------------------------------------------- Isaac (sonic env)
 def make_world_camera_cfg(cfg: WorldCameraConfig):
-    """Isaac Lab ``CameraCfg`` of the world camera (RGB only, child of the env prim, so env-local = our world frame).
+    """Isaac Lab ``CameraCfg`` of the world camera (RGB only, prim under the env namespace).
+
+    The spawn offset lands in Isaac's *world* frame, not env-local: SONIC's env origins come from the terrain
+    (measured on clifford: env 0 origin (-20, -76, 0.004)) and the env prim itself is not translated, so a camera spawned
+    at ``eye_m`` looks at empty ground. Call :func:`place_world_camera` after launch to put it at ``eye_m + origin``.
 
     Example (sonic env with the Isaac app running)::
 
@@ -255,26 +260,28 @@ def make_world_camera_cfg(cfg: WorldCameraConfig):
 
 
 def place_world_camera(camera, cfg: WorldCameraConfig, origin_w: Sequence[float]) -> dict:
-    """Write the camera's world pose at runtime (``eye_m`` + env origin, look-at orientation, ``ros`` convention) and
-    return what Isaac reports before and after, so a frame-convention or env-origin mismatch shows in the log.
+    """Write the camera's world pose at runtime (``eye_m`` + env origin, look-at orientation, ``ros`` convention).
+
+    Returns the pose Isaac reported at spawn and the pose written (``camera.data`` refreshes only on the next sensor
+    update, so the written pose is returned, not re-read). Required after every launch; see :func:`make_world_camera_cfg`.
 
     Example (sonic env, GPU)::
 
-        place_world_camera(tr.isaac_scene[CAMERA_KEY], wc, tr.origin)["after"]["pos_w"]   # == eye_m + origin
+        p = place_world_camera(tr.isaac_scene[CAMERA_KEY], wc, tr.origin)
+        p["spawned"]["pos_w"], p["set"]["pos_w"]        # ([-1.3, -2.4, 1.8], [-21.3, -78.4, 1.804]) on clifford
     """
     import torch
 
-    def pose() -> dict:
-        d = camera.data
-        return {"pos_w": [round(float(v), 4) for v in d.pos_w[0].tolist()],
-                "quat_w_ros": [round(float(v), 4) for v in d.quat_w_ros[0].tolist()]}
-
-    before = pose()
-    dev = camera.data.pos_w.device
-    pos = torch.tensor([np.add(cfg.eye_m, origin_w).tolist()], dtype=torch.float32, device=dev)
-    quat = torch.tensor([look_at_quat(cfg.eye_m, cfg.target_m, cfg.up).tolist()], dtype=torch.float32, device=dev)
-    camera.set_world_poses(positions=pos, orientations=quat, convention="ros")
-    return {"before": before, "after": pose(), "expected_quat": [round(float(v), 4) for v in quat[0].tolist()]}
+    d = camera.data
+    spawned = {"pos_w": [round(float(v), 4) for v in d.pos_w[0].tolist()],
+               "quat_w_ros": [round(float(v), 4) for v in d.quat_w_ros[0].tolist()]}
+    pos_np = np.add(cfg.eye_m, origin_w)
+    quat_np = look_at_quat(cfg.eye_m, cfg.target_m, cfg.up)
+    dev = d.pos_w.device
+    camera.set_world_poses(positions=torch.tensor(pos_np[None], dtype=torch.float32, device=dev),
+                           orientations=torch.tensor(quat_np[None], dtype=torch.float32, device=dev), convention="ros")
+    return {"spawned": spawned, "set": {"pos_w": [round(float(v), 4) for v in pos_np],
+                                        "quat_w_ros": [round(float(v), 4) for v in quat_np]}}
 
 
 def world_camera_app_hook(cfg: WorldCameraConfig) -> Callable[[], None]:

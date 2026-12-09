@@ -3,9 +3,11 @@
 World-fixed third-person RGB camera for the agent UI (ticket M0c, `docs/plan_generalist_mvp.md` section 4). One camera
 pose (`configs/ui.yaml` `video.world_camera`: `eye_m`, `target_m`, `up`, 640x480, `hfov_deg`) feeds two video sources:
 
-* `isaac_rtx`: an Isaac Lab `CameraCfg` (RGB only, OpenCV/`ros` convention, child of the env prim so its pose is in
-  our env-local world frame) added to SONIC's scene as `scene["ui_world_camera"]` by an app hook, recorded to JPEG every
-  N control steps by `WorldCameraRecorder` (a `SonicTracker` step callback);
+* `isaac_rtx`: an Isaac Lab `CameraCfg` (RGB only, OpenCV/`ros` convention) added to SONIC's scene as
+  `scene["ui_world_camera"]` by an app hook, moved after launch to `eye_m + tracker.origin` by `place_world_camera`
+  (SONIC's env origin comes from the terrain, measured (-20, -76, 0.004) on clifford, and the env prim is not
+  translated: the spawn offset alone left the camera looking at empty ground in run `camera_v1`), and recorded to JPEG
+  every N control steps by `WorldCameraRecorder` (a `SonicTracker` step callback);
 * `mujoco_egl`: the render module's MuJoCo scene placed at the same eye/target (`mujoco_orbit`), rendering recorded
   tracker state (`render_replica`), so it can run in another process with no Isaac.
 
@@ -23,6 +25,7 @@ Isaac use (sonic env, GPU; on clifford inside `AH_ISOLATE=bwrap`):
 ```python
 tr = SonicTracker(TrackerConfig.load(overrides={"enable_cameras": True, "props": [table_prop(vc.probe.table)]}),
                   app_hooks=[world_camera_app_hook(wc)])
+tr.reset(seed=0); place_world_camera(tr.isaac_scene[CAMERA_KEY], wc, tr.origin)
 rec = WorldCameraRecorder(tr.isaac_scene[CAMERA_KEY], "runs/ui/x", every_n=wc.every_n_steps)
 tr.add_step_callback(rec); tr.execute(motion); rec.close()
 assemble_mp4("runs/ui/x/frames", "runs/ui/x/world_camera.mp4", 50 / wc.every_n_steps)
