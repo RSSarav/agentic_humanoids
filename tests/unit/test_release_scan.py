@@ -59,7 +59,7 @@ def repo(tmp_path: Path) -> Path:
 
 
 def test_committed_config_rules_compile():
-    for name, rx in CFG["rules"].items():
+    for rx in CFG["rules"].values():
         re.compile(rx)
     assert any(k.startswith("secret_") for k in CFG["rules"])
     assert CFG["large_blob_bytes"] <= CFG["max_text_blob_bytes"]

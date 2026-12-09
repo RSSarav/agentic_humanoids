@@ -23,7 +23,7 @@ Example output, excerpt of a real run (``--tree --revs HEAD`` at ``c8c30cc``, P4
     revisions (1):
         c8c30cc9ec12  HEAD
     local terms: 8 from ['cluster.env']; missing: ['hosts.env']
-    WARNING: local term files missing; the local_term count below does not cover them (pass --local-files ...)
+    WARNING: local term files missing; the local_term count below does not cover them (pass --local-files <main checkout>/configs/cluster.env ...)
     rule secret_assignment                0 hits
     rule abs_home_path                    2 hits in 2 files
         scripts/remote/clifford/README.md:80  /hom...
