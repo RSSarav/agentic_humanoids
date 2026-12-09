@@ -340,7 +340,9 @@ def test_correction_out_of_the_opening_without_keep_inside_is_refused(pcfg, monk
 ])
 def test_place_joint_names_and_bounds_are_checked_at_load(override, match):
     """A misspelled arm joint or reversed bounds fail when the config loads, not at place time."""
-    with pytest.raises(ValueError, match=match):
+    from agentic_humanoids.common.config import ConfigError
+
+    with pytest.raises(ConfigError, match=match):
         load_pick_config([override])
     load_pick_config(["place.ik_joint_limits_deg={shoulder_yaw: [-45, 45]}", "place.correction_frozen_joints=[wrist_pitch_joint]"])
 
