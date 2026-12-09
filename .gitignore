@@ -97,3 +97,7 @@ venv/
 
 # --- Real-robot host settings (machine-specific; template: configs/real/hosts.example.env) ---
 /configs/real/hosts.env
+
+# --- cluster workflow (scripts/cluster/ah_remote.sh) ---
+/outputs/
+/configs/cluster.env
