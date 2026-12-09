@@ -440,11 +440,14 @@ def resolve_block(m: CanonicalMotion, f: int, offset_pelvis, cfg: Any) -> Canoni
 
 
 def place_reference(q_from, root_pos, root_quat, fps: float, side: str, palm_target_w, approach_w, cfg: Any,
-                    max_err_m: float | None = None, stop_rel: float = 0.0) -> tuple[CanonicalMotion, dict[str, Any]]:  # fmt: skip
+                    max_err_m: float | None = None, stop_rel: float = 0.0, release: bool = True,
+                    move_s: float | None = None) -> tuple[CanonicalMotion, dict[str, Any]]:  # fmt: skip
     """083 place (engineering, not generated): from the held pose ``q_from`` (body fixed at ``root_pos``/``root_quat``),
     min-jerk arm move to the IK pose that puts the palm on ``palm_target_w`` (weak side_back orientation), hold,
     release (window ``release_frame``), hold for the basket detector. ``max_err_m`` (default ``grasp.ik.max_err_m``) is
     the accepted palm position residual (a relaxed value lets a caller take the reachable pose nearest the target).
+    ``release=False``: no release frame (the window stays open: the caller measures, corrects and releases itself with
+    ``runtime.release()``), and a short end hold; ``move_s`` overrides ``place.move_s`` (closed-loop corrections).
 
     Example:
         >>> from agentic_humanoids.orchestrator.pick.config import load_pick_config
@@ -469,9 +472,9 @@ def place_reference(q_from, root_pos, root_quat, fps: float, side: str, palm_tar
     if inf["pos_err_m"] > (ik.max_err_m if max_err_m is None else max_err_m):
         raise plan_error("ik_place", f"no hand pose over the container (err {1000 * inf['pos_err_m']:.1f} mm)", ik=inf)
     arm = ARM_SLICE[side]
-    n_mv = max(2, int(round(pc.move_s * fps)))
+    n_mv = max(2, int(round((pc.move_s if move_s is None else move_s) * fps)))
     n_pre = max(1, int(round(pc.pre_release_hold_s * fps)))
-    n_post = max(1, int(round(pc.post_release_hold_s * fps)))
+    n_post = max(1, int(round(pc.post_release_hold_s * fps))) if release else 1
     q = np.repeat(q0[None], n_mv + n_pre + n_post, 0)
     q[:n_mv, arm] = q0[arm] + min_jerk(n_mv)[:, None] * (q1[arm] - q0[arm])
     q[n_mv:, arm] = q1[arm]
@@ -482,6 +485,6 @@ def place_reference(q_from, root_pos, root_quat, fps: float, side: str, palm_tar
                         phases=[Phase("reach", 0, n_mv), Phase("contact", n_mv, rel), Phase("retract", rel, T)], contact_frame=rel,
                         end_effector=f"{side}_rubber_hand",
                         provenance={"source": "orchestrator.pick.place (engineering: IK carry + release, not generated)",
-                                    "grasp_window": {"open_frame": None, "release_frame": int(rel)}})  # fmt: skip
-    return m, {"ik_err_mm": round(1000 * inf["pos_err_m"], 3), "release_frame": int(rel), "frames": T, "ik": inf,
+                                    "grasp_window": {"open_frame": None, "release_frame": int(rel) if release else None}})  # fmt: skip
+    return m, {"ik_err_mm": round(1000 * inf["pos_err_m"], 3), "release_frame": int(rel) if release else None, "frames": T, "ik": inf,
                "target_pelvis": np.round(tgt, 4).tolist()}

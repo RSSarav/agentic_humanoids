@@ -10,6 +10,11 @@
 # sticks 11 cm out of the palm (+y) at x 0.05-0.08. Any palm-facing approach hits the object with the thumb first, so
 # the default style is "side_back": fingers forward along the approach, hand plate vertical, BACK of the hand beside the
 # object, palm point next to the object centre (surface distance ~2.4 cm < 4 cm).
+# place-fix (wave 2): that style welded a cube that hung BESIDE THE BACK of the hand. The default is now "side_palm":
+# same hand orientation (fingers forward, plate vertical), but the hand passes on the object's OUTBOARD side so the PALM
+# faces it, the object sits between the thumb (behind it) and the fingertips, and the sim attaches only when the object's
+# centre is inside the palm-side grasp region (configs/sim/grasp.yaml attach_rule: region) and snaps it into a canonical
+# in-hand pose (snap). "side_back" + attach_rule surface (the earlier behaviour) stays selectable with --set.
 
 config_version: 1
 
@@ -31,7 +36,18 @@ motion_source:                  # API-1 (step 1 pick generation) as the referenc
                                 # (the clip is only the reach source; the pick block's own IK decides; smoke t061_v3 L0 s0: out_of_reach)
 
 grasp:
-  style: side_back
+  style: side_palm              # side_palm (palm toward the object, hand outboard) | side_back (back of the hand, earlier default)
+  hand: auto                    # auto = by the object's side (side_split_y_m) | right | left; a request may set options.hand
+  attach_rule: region           # sim attach rule for this pick: region = object centre in the palm-side grasp region (honest)
+                                # | surface = palm point within 4 cm of the surface on any side (earlier rule)
+  snap: true                    # on attach, blend the object into the canonical in-hand pose (configs/sim/grasp.yaml snap_*)
+  palm_surface_m: 0.020         # side_palm: palm point -> palm-side surface of the finger plate (vertices: y +0.017 m wrist frame)
+  pocket_x_m: 0.085             # side_palm: object centre this far along the fingers from the palm point (past the thumb at
+                                # x <= 0.0385 m palm frame; = configs/sim/grasp.yaml snap_pocket_x_m)
+  style_params:                 # numbers of one style (merged after the profile's style is known; profile values win)
+    side_palm:
+      lateral_gap_m: 0.012      # palm-side plate surface 1.2 cm off the object's side at the grasp (no push; region attach)
+      lead_m: 0.0               # no aim past the pocket: the thumb is 1.6 cm behind the object's near face at the planned pose
   support_clearance_m: 0.069    # palm point height above the support top (hand plate half width 0.044 + 0.025 clearance)
   max_height_frac: 0.9          # ... but at most this fraction of the object height above the support
   lateral_gap_m: -0.010        # back-of-hand surface vs object surface along the lateral axis (< 0: biased into contact; too far =
@@ -64,6 +80,8 @@ grasp:
     # fingers forward the palm-up hand left the IK reach at the reach end / lift for 3 of 4 kinematic test layouts (13-40 mm).
     ground:                     # 062: from the generated crouch the fingers-forward pose is out of reach for 2 of 3 bank clips
       style: side_back_down     # (21 / 58 mm IK residual, measured); fingers DOWN, back of the hand beside the ball, vertical
+      attach_rule: surface      # the ground pick keeps the back-of-hand weld (not changed by place-fix; disclosed as attach)
+      snap: false
       palm_height: center       # stroke: reachable from all three crouches (0-3 mm); needs a stand narrower than the hand offset
       pre_back_m: 0.0
       stroke_up_m: 0.05
@@ -173,6 +191,8 @@ approach:                       # walk-bank approach (issue 140 machinery) to th
   band_x: [0.27, 0.40]          # corrective: object x (robot_base) accepted = the standing pick's reach (0.28-0.40 m; t061_v7 L0 s0
                                 # succeeded at 0.276)
   band_y_abs: [0.10, 0.30]      # ... and |y|
+  style_lateral:                # per grasp style: side_palm puts the hand OUTBOARD of the object (palm ~6 cm further out), so the
+    side_palm: {standoff_y_abs_m: 0.10, band_y_abs: [0.03, 0.20]}   # object is aimed ~10 cm nearer the centreline (same palm band)
   max_yaw_err_rad: 0.25         # ... and heading vs the table normal (face_heading: table)
   face_heading: table           # table = walks also turn the robot to face the table | current = keep the current heading
   long_walk_min_m: 0.35         # the first walk is a full walk-bank walk when the need is at least this long
@@ -200,6 +220,16 @@ approach:                       # walk-bank approach (issue 140 machinery) to th
     end_hold_s: 0.4             # backward step: hold appended after the reversed prefix
 
 place:
+  mode: closed_loop             # closed_loop (orchestrator.pick.place_exec): lowest reachable release, measure + correct before the
+                                # release, container rest detector | open_loop = the 083 place (fixed release height, BasketDetector)
+  release_clearances_m: [0.06, 0.10, 0.15, 0.20, 0.30, 0.40, 0.50]   # held object's LOWEST point above the rim, lowest tried first
+                                # (a floor basket beside the robot is reachable only ~0.4 m up; on a 0.5 m stand a few cm)
+  release_gate_max_err_m: 0.03  # release only when the measured object xy is within this of the planned point ...
+  release_gate_margin_m: 0.0    # ... and its footprint inside the opening by this; else re-solve in the measured pelvis frame
+  max_release_corrections: 2    # ... at most this many correction moves, then release anyway (recorded)
+  correction_move_s: 1.0
+  correction_gain: 1.0          # fraction of the measured tracking error (object vs FK at the measured pelvis) pre-compensated
+  settle_poll_s: 0.5            # after the release, hold in steps of this until the container detector decides
   release_height_m: 0.55        # held object centre this far above the container rim at release: the right hand reaches the basket
                                 # side (robot_base x 0.05-0.15, y -0.25..-0.40) only at z >= 0.8 m (IK scan: 0 mm; z 0.6-0.7: 23-143 mm)
   release_heights_m: [0.55, 0.45, 0.35]   # tried in order at the opening centre, half-way to the hand's side, at the near edge
@@ -225,9 +255,11 @@ execution:
   hold_after_s: 0.0
 
 clearance:                      # kinematic pre-check of the planned reference (hand vertices vs table / object)
-  gate: false                   # true: refuse plans that penetrate the table by > table_tol_m (report only by default)
-  table_tol_m: 0.01
+  gate: true                    # true: a plan whose hand vertices enter the table top by > table_tol_m is re-planned (palm raised
+  table_tol_m: 0.01             # replan_raise_m per attempt, max_replans) and refused if it still penetrates: never executed
   decimate: 25
+  max_replans: 3
+  replan_raise_m: 0.01
 
 scenes:
   table: {center_xy: [0.85, 0.0], top_size: [0.60, 1.00], top_thickness_m: 0.04, height_m: 0.86, leg_size_m: 0.05, color_name: brown}
@@ -251,6 +283,7 @@ scenes:
   platform: {size: [0.06, 0.06, 0.26], color_name: gray}   # 062: narrow low stand under the ball (ground-level balls are out of the
                                 # workspace); narrower than the hand's lateral offset so the fingers pass beside it
   basket: {center_xy: [0.36, -0.42], inner_size: [0.30, 0.30, 0.15], wall_thickness_m: 0.012, floor_thickness_m: 0.012, color_name: orange}
+  basket_stand_m: 0.0           # > 0: the basket stands on a static box this high (M0a sort layouts: 0.3 / 0.5 m stands)
 
 tasks:                          # seeded runs (scripts/orchestrator/pick_run.py)
   t061:                         # tabletop side pick: 3 layouts x 3 spawn seeds, target cycles mug / box / ball
@@ -311,6 +344,7 @@ tasks:                          # seeded runs (scripts/orchestrator/pick_run.py)
     y_range: [-0.40, 0.40]
     target_y_abs: [0.06, 0.20]
     spawn_xy_yaw: [-0.5, 0.0, 0.0]
+    pick_hand: container        # place-fix: pick with the hand on the basket's side (M0a); the left-hand place IK failed (0/4)
 
 experiment:                     # spawn perturbation per seed (button-experiment convention): seed 0 nominal
   perturb_xy_m: 0.05

@@ -178,12 +178,15 @@ def hand_axes_world(approach, fingers_down: bool = False, pitch: float = 0.0, st
 
 
 def plan_side_back(obj: dict, stance: Pose, support_top_z: float, cfg: Any, side: str | None = None, *,
-                   lift_m: float | None = None, gc: Any = None, front_edge_w=None, approach_w=None) -> GraspPlan:  # fmt: skip
+                   lift_m: float | None = None, gc: Any = None, front_edge_w=None, approach_w=None, raise_m: float = 0.0) -> GraspPlan:  # fmt: skip
     """``side_back`` / ``side_back_down`` waypoints for ``obj`` (``{object_id, shape, size, pos, yaw}``, world) from the
     robot_base ``stance`` (grasp config ``gc``, default ``cfg.grasp``; per profile: ``cfg.grasp.for_profile(p)``).
 
     The approach is ``approach_w`` (e.g. the table's front-face normal into the table) or the stance heading; the hand is
-    the right one when the object is at robot_base y <= ``side_split_y_m``.
+    ``side`` when given, else the right one when the object is at robot_base y <= ``side_split_y_m``. ``side_palm``
+    puts the PALM toward the object (hand on the object's outboard side, the object ``pocket_x_m`` along the fingers,
+    between the thumb and the fingertips); ``side_back`` the back of the hand. ``raise_m`` lifts the palm height (the
+    clearance re-plan).
     With ``front_edge_w`` (a point on the support's front edge) the plan adds ``extra["transit_w"]``: the reach-end
     height, with the palm ``finger_len_m cos(transit_pitch) + transit_margin_m`` in front of the edge, fingers pitched up
     by ``transit_pitch_deg`` (the fingertips stay off the table while the hand rises in front of it;
@@ -206,15 +209,21 @@ def plan_side_back(obj: dict, stance: Pose, support_top_z: float, cfg: Any, side
     a = np.array([a[0], a[1], 0.0]) / max(np.linalg.norm(a[:2]), 1e-12)
     left = np.array([-a[1], a[0], 0.0])
     s = 1.0 if side == "right" else -1.0
-    d_lat = lateral_half_extent(obj, left) + gc.back_offset_m + gc.lateral_gap_m
+    palm_side = gc.style == "side_palm"  # palm (not the back) toward the object: hand on the object's outboard side
+    d_lat = lateral_half_extent(obj, left) + (gc.palm_surface_m if palm_side else gc.back_offset_m) + gc.lateral_gap_m
+    if palm_side:
+        s = -s  # right hand to the object's right (its palm, +y, faces the object), left hand to its left
     h = _height(obj)
     if gc.palm_height == "center":
         z = float(c[2])
     else:
         z = float(support_top_z) + min(gc.support_clearance_m, gc.max_height_frac * h)
+    z += float(raise_m)
     x_rb = float(rb.inverse().apply(c)[0])
     short = float(np.clip(x_rb - gc.reach_x_m, 0.0, gc.max_short_m))  # object a little too far: grasp nearer its back side
-    lead = gc.lead_m if gc.style in ("side_back", "top_back") else 0.0  # aim past the centre: SONIC's hand stopped 2-3 cm short
+    lead = gc.lead_m if gc.style in ("side_back", "top_back", "side_palm") else 0.0  # aim past the centre: SONIC stopped 2-3 cm short
+    if palm_side:  # the object sits pocket_x_m along the fingers (between the thumb and the fingertips)
+        lead -= gc.pocket_x_m
     if gc.style == "top_back":  # palm point above the object: back of the hand (back_offset below it) on the top surface
         top = float(c[2]) + h / 2
         grasp = np.array([c[0], c[1], top + gc.back_offset_m + gc.top_gap_m]) + (lead - short) * a

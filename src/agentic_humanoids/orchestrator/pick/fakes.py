@@ -99,11 +99,11 @@ class KinematicPickRuntime(PickRuntimeBase):
         self.spec = spec
         self._objs = object_dicts(spec)
         self._pose = {k: Pose(np.asarray(v["pos"], dtype=np.float64), quat_from_yaw(v["yaw"])) for k, v in self._objs.items()}
-        self._grasp = AttachGrasp(GraspConfig.from_yaml(), {k: (v["shape"], v["size"]) for k, v in self._objs.items()})
-        self._pick_det = self._basket_det = None
+        self._grasp = AttachGrasp(GraspConfig.from_yaml(), {k: (v["shape"], v["size"]) for k, v in self._objs.items()}, side=self.side)
+        self._pick_det = self._basket_det = self._cont_det = None
 
-    def set_grasp_side(self, side: str) -> None:
-        """Grasping hand.
+    def set_grasp_side(self, side: str, attach_rule: str | None = None, snap: bool | None = None) -> None:
+        """Grasping hand and attach rule / snap (as :meth:`IsaacPickRuntime.set_grasp_side`).
 
         Example:
             >>> from agentic_humanoids.orchestrator.pick.config import load_pick_config
@@ -111,7 +111,13 @@ class KinematicPickRuntime(PickRuntimeBase):
             >>> rt = KinematicPickRuntime(load_pick_config(), task_scene(load_pick_config(), "t061")); rt.set_grasp_side("left"); rt.side
             'left'
         """
+        from agentic_humanoids.orchestrator.pick.runtime import grasp_config_for
+        from agentic_humanoids.sim.grasp import AttachGrasp
+
         self.side = side
+        g = getattr(self, "_grasp", None)
+        if g is not None and g.attached is None:
+            self._grasp = AttachGrasp(grasp_config_for(attach_rule, snap), g.objects, side=side)
 
     def attached(self) -> str | None:
         """Attached object id.

@@ -1,0 +1,297 @@
+"""``place`` execution (API-2, profile ``place``): drop the held object into a container, measured and closed-loop.
+
+Called by :func:`~.execute.execute_pick_skill`. Engineering, not generated. Steps:
+
+1. **Release points.** The held object's lowest point ``release_clearances_m`` above the rim (lowest first), at the
+   opening centre, half-way to the hand's side and at the near edge (inside the walls by the object's footprint +
+   ``opening_margin_m``); the first point with an exact arm IK pose wins (body fixed at the measured pelvis). Without
+   one: ``place.fallback: closest_reachable`` (:mod:`.place_search`). The release height is therefore the lowest one the
+   standing arm reaches (a floor basket beside the robot needs ~0.4 m; a basket on a stand, a few cm).
+2. **Move without releasing** (``place_reference(..., release=False)``; the grasp window stays open).
+3. **Close the loop** (``max_release_corrections``): re-measure the pelvis and the held object. The tracking error is
+   the measured object minus the object predicted by forward kinematics of the commanded arm pose at the MEASURED
+   pelvis (pelvis drift is already in that prediction). If the object is outside the opening (footprint +
+   ``release_gate_margin_m``) or more than ``release_gate_max_err_m`` from the planned point in xy, re-solve the arm in
+   the measured pelvis frame for the planned point minus ``correction_gain`` x the tracking error and run a short move.
+4. **Release** (``runtime.release()``), recording planned vs measured object and palm positions at that step.
+5. **Detect**: ``sim.detectors.container`` (rest inside the inner volume, any orientation, bounces allowed; the success
+   criterion) and the earlier 087 ``BasketDetector`` alongside (``basket_detector_success``, for comparison). The place
+   holds until the container detector decides (settled inside, or its timeout).
+
+Example (CPU fake: the held object follows the plan exactly)::
+
+    res = execute_pick_skill(SkillRequest(skill_id="place", object_id="basket"), rt)   # rt holding a cube
+    res.metrics["success"], res.metrics["release_err_xy_mm"], res.provenance.extra["container_detector"]["reason"]
+"""
+
+from __future__ import annotations
+
+import time
+from typing import Any
+
+import numpy as np
+
+from agentic_humanoids.common.errors import AHError, invalid_request, make_error, robot_fell
+from agentic_humanoids.frames import Pose, quat_from_yaw, quat_to_mat, quat_yaw
+from agentic_humanoids.orchestrator.geometry import robot_base_pose
+from agentic_humanoids.schemas import ExecutionStatus
+
+__all__ = ["run_place", "release_candidates", "footprint_half"]
+
+
+def footprint_half(obj: dict, quat_w) -> np.ndarray:
+    """World axis-aligned half extents (x, y, z) of an object in orientation ``quat_w`` (wxyz).
+
+    Example:
+        >>> footprint_half({"shape": "box", "size": (0.06, 0.06, 0.10)}, [1.0, 0, 0, 0]).round(3).tolist()
+        [0.03, 0.03, 0.05]
+    """
+    from agentic_humanoids.sim.grasp import primitive_half_extents
+
+    return np.abs(quat_to_mat(np.asarray(quat_w, dtype=np.float64))) @ primitive_half_extents(obj["shape"], obj["size"])
+
+
+def release_candidates(lo, hi, half_w, near_xy, clearances, margin: float) -> list[np.ndarray]:
+    """Release points (held object centre, world): for each clearance of the object's lowest point above the rim
+    (ascending), the opening centre, half-way to ``near_xy`` and ``near_xy`` (clipped inside the walls by the footprint
+    ``half_w[:2]`` + ``margin``).
+
+    Example:
+        >>> c = release_candidates([0.21, -0.57, 0.012], [0.51, -0.27, 0.162], np.array([0.03, 0.03, 0.05]), [0.6, -0.2], [0.07], 0.03)
+        >>> [np.round(p, 3).tolist() for p in c]
+        [[0.36, -0.42, 0.282], [0.405, -0.375, 0.282], [0.45, -0.33, 0.282]]
+    """
+    lo, hi, h = np.asarray(lo, float), np.asarray(hi, float), np.asarray(half_w, float)
+    m = h[:2] + margin
+    ctr = 0.5 * (lo[:2] + hi[:2])
+    near = np.clip(np.asarray(near_xy, float)[:2], lo[:2] + m, hi[:2] - m)
+    out = []
+    for c in sorted(float(x) for x in clearances):
+        for xy in (ctr, 0.5 * (ctr + near), near):
+            out.append(np.array([xy[0], xy[1], hi[2] + h[2] + c]))
+    return out
+
+
+def _inside_footprint(p, lo, hi, half_w, margin: float) -> bool:
+    p, lo, hi, h = (np.asarray(v, float) for v in (p, lo, hi, half_w))
+    return bool(np.all(p[:2] - h[:2] - margin >= lo[:2]) and np.all(p[:2] + h[:2] + margin <= hi[:2]))
+
+
+def _solve(q_from, body: Pose, side: str, cand, approach, relp, pc, max_err_m=None, move_s=None):
+    """Arm pose that hangs the held object (palm @ relp) at ``cand``; two passes use the hand rotation the IK reaches."""
+    from agentic_humanoids.motiongen.ik.arm_chain import ArmChain
+    from agentic_humanoids.orchestrator.pick.grasp import hand_axes_world, palm_offset
+    from agentic_humanoids.orchestrator.pick.reference import place_reference
+
+    ch = ArmChain(side, tuple(palm_offset(side)))
+    Rb = quat_to_mat(body.quat)
+    palm_tgt = np.asarray(cand, float) - hand_axes_world(approach) @ relp
+    ref = info = None
+    for _ in range(2):
+        ref, info = place_reference(q_from, body.pos, body.quat, 20.0, side, palm_tgt, approach, pc, max_err_m=max_err_m,
+                                    release=False, move_s=move_s)  # fmt: skip
+        _, wr = ch.tip_pos_rot(np.asarray(ref.q[-1], dtype=np.float64)[None])
+        palm_tgt = np.asarray(cand, float) - (Rb @ wr[0]) @ relp
+    ref, info = place_reference(q_from, body.pos, body.quat, 20.0, side, palm_tgt, approach, pc, max_err_m=max_err_m,
+                                release=False, move_s=move_s)  # fmt: skip
+    return ref, info, palm_tgt
+
+
+def _predict(q, body: Pose, side: str, relp) -> tuple[np.ndarray, np.ndarray]:
+    """(palm, held object centre) in world for arm pose ``q`` with the body at ``body``."""
+    from agentic_humanoids.motiongen.ik.arm_chain import ArmChain
+    from agentic_humanoids.orchestrator.pick.grasp import palm_offset
+
+    p, R = ArmChain(side, tuple(palm_offset(side))).tip_pos_rot(np.asarray(q, dtype=np.float64)[None])
+    Rb = quat_to_mat(body.quat)
+    palm = body.apply(p[0])
+    return palm, palm + (Rb @ R[0]) @ np.asarray(relp, float)
+
+
+def _body(pel: Pose, root_z: float | None) -> Pose:
+    """Planning body: measured pelvis xy + yaw, upright, at the reference's pelvis height (when known)."""
+    pos = pel.pos.copy()
+    if root_z is not None:
+        pos[2] = float(root_z)
+        return Pose(pos, quat_from_yaw(float(quat_yaw(pel.quat))))
+    return Pose(pos, pel.quat.copy())
+
+
+def run_place(req, rt, extra: dict, timings: dict, writer) -> Any:
+    """``place`` (module docstring). Returns an ``ExecutionResult``; raises nothing the caller does not catch.
+
+    Example:
+        >>> run_place.__name__
+        'run_place'
+    """
+    from agentic_humanoids.orchestrator.pick.execute import _held_radius, _result
+
+    sim, pc = rt.sim, rt.pcfg
+    plc = pc.place
+    held = sim.attached()
+    metrics: dict[str, Any] = {"success": False, "fell": False, "executed": False}
+    if held is None:
+        extra["failure_mode"] = "not_holding"
+        return _result(req, ExecutionStatus.ERROR, metrics=metrics, extra=extra,
+                       error=invalid_request("place needs a held object (precondition holding(*))", stage="request",
+                                             detail={"reason": "not_holding"}))  # fmt: skip
+    aabb = (sim.spec.extras or {}).get("basket_inner_aabb")
+    if aabb is None:
+        if req.target is None:
+            return _result(req, ExecutionStatus.ERROR, metrics=metrics, extra=extra, error=invalid_request("place needs a container", stage="request"))
+        c = np.asarray(req.target.to_world() if req.target.frame == "world" else req.target.frame_pose_world.to_pose().apply(req.target.position))
+        aabb = [[c[0] - 0.1, c[1] - 0.1, 0.0], [c[0] + 0.1, c[1] + 0.1, float(c[2])]]
+    lo, hi = np.asarray(aabb[0], dtype=np.float64), np.asarray(aabb[1], dtype=np.float64)
+    o = sim.objects()[held]
+    r = _held_radius(o)
+    from agentic_humanoids.sim.grasp import primitive_half_extents
+
+    half_obj = primitive_half_extents(o["shape"], o["size"])
+    extra |= {"held_object": held, "container_inner_aabb": [lo.round(4).tolist(), hi.round(4).tolist()]}
+    hold = sim.hold(pc.execution.generation_hold_s, name="place_plan_hold")
+    if hold.terminated:
+        extra["failure_mode"] = "fall"
+        return _result(req, ExecutionStatus.ABORTED, metrics=metrics | {"fell": True}, extra=extra, error=robot_fell("fell before place", stage="execute"))
+    t1 = time.time()
+    pel = sim.pelvis_pose()
+    side = sim.side
+    last = rt.last_reference
+    q_from = np.asarray(last.q[-1], dtype=np.float64) if last is not None else np.asarray(sim.robot_state()["q"], dtype=np.float64)
+    rel = sim.attach_rel()
+    relp = rel.pos if rel is not None else np.zeros(3)
+    yaw = float(quat_yaw(robot_base_pose(pel).quat))
+    approach = np.array([np.cos(yaw), np.sin(yaw), 0.0])
+    root_z = float(last.root_pos[-1][2]) if last is not None else None
+    body = _body(pel, root_z)
+    o_now = sim.objects()[held]
+    half_w = footprint_half(o, o_now.get("quat", [1.0, 0.0, 0.0, 0.0]))  # held orientation (the snap made it axis-aligned)
+    # legacy release_heights_m put the centre h + r above the rim: lowest point h + r - half height
+    clearances = list(plc.release_clearances_m) or [float(h) + r - float(half_w[2]) for h in plc.release_heights_m]
+    cands = release_candidates(lo, hi, half_w, np.asarray(o_now["pos"], dtype=np.float64)[:2], clearances, plc.opening_margin_m)
+    ref = pinfo = None
+    tried: list[dict] = []
+    target = palm_tgt = None
+    for cand in cands:
+        try:
+            ref, pinfo, palm_tgt = _solve(q_from, body, side, cand, approach, relp, pc)
+            target = cand
+            break
+        except AHError as e:
+            tried.append({"object_target_w": np.round(cand, 3).tolist(), "error": (e.info.detail or {}).get("reason"),
+                          "ik_err_mm": round(1000 * float(((e.info.detail or {}).get("ik") or {}).get("pos_err_m", np.nan)), 1)})  # fmt: skip
+            ref = None
+    extra["place_tried"] = tried
+    release_mode = "ordered" if ref is not None else None
+    if ref is None and plc.fallback == "closest_reachable":
+        from agentic_humanoids.orchestrator.pick.place_search import closest_reachable_release
+
+        ref, pinfo, pred, tried2 = closest_reachable_release(q_from, body.pos, body.quat, side, relp, approach, lo, hi, float(max(half_w[:2])),
+                                                             pc, release=False)  # fmt: skip
+        extra["place_search"] = tried2
+        if ref is not None:
+            target, release_mode = np.asarray(pred, dtype=np.float64), f"closest_reachable ({pinfo.get('margin_tier')} bound)"
+            palm_tgt = body.apply(np.asarray(pinfo["target_pelvis"], dtype=np.float64))
+    extra["place_release_mode"] = release_mode
+    timings["plan_s"] = time.time() - t1
+    if ref is None:
+        near = [t for t in extra.get("place_search") or [] if t.get("predicted_w")]
+        if near:
+            metrics["release_from_centre_mm"] = min(t["from_centre_mm"] for t in near)
+        extra["failure_mode"] = "ik"
+        return _result(req, ExecutionStatus.ERROR, metrics=metrics, extra=extra, timings=timings,
+                       error=make_error("TARGET_UNREACHABLE", "no hand pose over the container opening", stage="plan",
+                                        detail={"reason": "ik_place", "tried": len(tried),
+                                                "best_ik_err_mm": min((t["ik_err_mm"] for t in tried if t.get("ik_err_mm") == t.get("ik_err_mm")), default=None)}))  # fmt: skip
+    ctr = 0.5 * (lo[:2] + hi[:2])
+    _, pred0 = _predict(ref.q[-1], body, side, relp)
+    extra["object_target_w"] = np.round(target, 4).tolist()
+    metrics["release_from_centre_mm"] = round(1000 * float(np.linalg.norm(pred0[:2] - ctr)), 1)  # planned (FK)
+    metrics["planned_clearance_above_rim_m"] = round(float(pred0[2] - half_w[2] - hi[2]), 3)
+    extra["place_plan"] = {k: v for k, v in pinfo.items() if k != "ik"} | {"palm_target_w": np.round(palm_tgt, 4).tolist()}
+    if writer is not None:
+        writer.write_motion("motion_place.npz", ref)
+        writer.write_json("plan.json", extra["place_plan"])
+    sim.start_basket_detector([lo.tolist(), hi.tolist()], held, r)  # 087 rule, for comparison
+    sim.start_container_detector([lo.tolist(), hi.tolist()], held, half_obj.tolist())
+    t1 = time.time()
+    n0 = len(sim.recorder)
+
+    def fell(seg_name: str):
+        tel_ = sim.save_telemetry(str(writer.dir / "telemetry.npz")) if writer is not None else None
+        extra["failure_mode"] = "fall"
+        timings["execution_s"] = time.time() - t1
+        return _result(req, ExecutionStatus.ABORTED, metrics=metrics | {"fell": True, "executed": True}, extra=extra, timings=timings,
+                       error=robot_fell(f"robot fell during {seg_name}", stage="execute"), telemetry_path=tel_)  # fmt: skip
+
+    seg = sim.execute(ref, name="place", align=True, max_s=pc.execution.max_segment_s, extra_hold_s=0.0)
+    if seg.terminated:
+        return fell("place")
+    # ---- closed loop before the release -------------------------------------------------------------------------
+    corr: list[dict] = []
+    q_cmd = np.asarray(ref.q[-1], dtype=np.float64)
+    for k in range(int(plc.max_release_corrections) + 1):
+        pel_k = sim.pelvis_pose()
+        body_k = _body(pel_k, root_z)
+        obj_k = np.asarray(sim.objects()[held]["pos"], dtype=np.float64)
+        _, pred_k = _predict(q_cmd, body_k, side, relp)
+        e_track = obj_k - pred_k
+        err_xy = float(np.linalg.norm(obj_k[:2] - target[:2]))
+        inside = _inside_footprint(obj_k, lo, hi, half_w, plc.release_gate_margin_m)
+        ok = inside and err_xy <= plc.release_gate_max_err_m
+        corr.append({"iteration": k, "object_w": np.round(obj_k, 4).tolist(), "err_xy_mm": round(1000 * err_xy, 1), "inside": inside,
+                     "tracking_err_mm": np.round(1000 * e_track, 1).tolist(), "pelvis_xy": np.round(pel_k.pos[:2], 4).tolist(), "ok": ok})  # fmt: skip
+        if ok or k >= plc.max_release_corrections:
+            break
+        cand = target - plc.correction_gain * e_track
+        try:
+            ref_c, _, _ = _solve(q_cmd, body_k, side, cand, approach, relp, pc, max_err_m=plc.search_max_err_m, move_s=plc.correction_move_s)
+        except AHError as e:
+            corr[-1]["correction"] = {"error": (e.info.detail or {}).get("reason")}
+            break
+        corr[-1]["correction"] = {"object_cmd_w": np.round(cand, 4).tolist()}
+        seg = sim.execute(ref_c, name=f"place_corr{k}", align=True, max_s=pc.execution.max_segment_s, extra_hold_s=0.0)
+        if seg.terminated:
+            extra["release_corrections"] = corr
+            return fell("place correction")
+        q_cmd = np.asarray(ref_c.q[-1], dtype=np.float64)
+    extra["release_corrections"] = corr
+    metrics["release_corrections"] = sum(1 for c in corr if "object_cmd_w" in (c.get("correction") or {}))
+    metrics["release_gate_ok"] = bool(corr and corr[-1]["ok"])
+    # ---- release + detect -----------------------------------------------------------------------------------------
+    obj_rel = np.asarray(sim.objects()[held]["pos"], dtype=np.float64)
+    palm_rel = np.asarray(sim.palm_pose(side).pos, dtype=np.float64)
+    extra["release"] = {"object_planned_w": np.round(target, 4).tolist(), "object_measured_w": np.round(obj_rel, 4).tolist(),
+                        "palm_planned_w": np.round(palm_tgt, 4).tolist(), "palm_measured_w": np.round(palm_rel, 4).tolist()}  # fmt: skip
+    metrics["release_err_xy_mm"] = round(1000 * float(np.linalg.norm(obj_rel[:2] - target[:2])), 1)
+    metrics["release_palm_err_mm"] = round(1000 * float(np.linalg.norm(palm_rel - palm_tgt)), 1)
+    metrics["release_measured_from_centre_mm"] = round(1000 * float(np.linalg.norm(obj_rel[:2] - ctr)), 1)
+    metrics["release_clearance_above_rim_m"] = round(float(obj_rel[2] - half_w[2] - hi[2]), 3)  # measured lowest point - rim
+    metrics["release_inside_opening"] = _inside_footprint(obj_rel, lo, hi, half_w, 0.0)
+    sim.release()
+    t_end = sim.container_result().get("thresholds", {}).get("timeout_s", 5.0) + 1.0
+    t_min = float(sim.basket_result().get("thresholds", {}).get("window_s", 2.0)) + 0.1  # the 087 window also completes
+    waited = 0.0
+    while waited < t_end:
+        seg = sim.hold(plc.settle_poll_s, name="place_settle")
+        waited += plc.settle_poll_s
+        if seg.terminated:
+            return fell("place settle")
+        if sim.container_result().get("done") and waited >= t_min:
+            break
+    timings["execution_s"] = time.time() - t1
+    tel = sim.save_telemetry(str(writer.dir / "telemetry.npz")) if writer is not None else None
+    cr, br = sim.container_result(), sim.basket_result()
+    extra["container_detector"] = cr
+    extra["basket_detector"] = br
+    a = sim.recorder.arrays()
+    ids = list(sim.objects())
+    final = a["obj_pos"][-1][ids.index(held)] if a else None
+    metrics |= {"executed": True, "success": bool(cr.get("success", False)), "released": bool(cr.get("released", False)),
+                "basket_detector_success": bool(br.get("success", False)), "container_reason": cr.get("reason"),
+                "settle_time_s": cr.get("settle_time_s"),
+                "final_obj_in_aabb": None if final is None else bool(np.all(final[:2] >= lo[:2]) and np.all(final[:2] <= hi[:2])),
+                "place_xy_err_mm": None if final is None else round(1000 * float(np.linalg.norm(final[:2] - target[:2])), 1),
+                "duration_s": round((len(sim.recorder) - n0) * sim.step_s, 3)}  # fmt: skip
+    extra["failure_mode"] = None if metrics["success"] else (cr.get("reason") if metrics["released"] else "grasp_window")
+    st = ExecutionStatus.SUCCEEDED if metrics["success"] else ExecutionStatus.TASK_FAILED
+    return _result(req, st, metrics=metrics, extra=extra, timings=timings, telemetry_path=tel)

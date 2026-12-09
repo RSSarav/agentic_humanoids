@@ -74,7 +74,12 @@ class GraspCfg(_Sub):
         (0.024, 0.12)
     """
 
-    style: Literal["side_back", "side_back_down", "top_back"] = "side_back"
+    style: Literal["side_back", "side_back_down", "top_back", "side_palm"] = "side_back"
+    hand: Literal["auto", "right", "left"] = "auto"
+    attach_rule: Literal["surface", "region"] = "surface"
+    snap: bool = False
+    palm_surface_m: float = 0.020
+    pocket_x_m: float = 0.085
     palm_height: Literal["support_clearance", "center"] = "support_clearance"
     support_clearance_m: float = 0.069
     max_height_frac: float = 0.9
@@ -99,18 +104,24 @@ class GraspCfg(_Sub):
     transit_pitches_deg: list[float] = Field(default_factory=lambda: [-40.0, -60.0, 50.0, 25.0, 0.0])
     ik: GraspIkCfg = GraspIkCfg()
     profiles: dict[str, dict[str, Any]] = Field(default_factory=dict)
+    style_params: dict[str, dict[str, Any]] = Field(default_factory=dict)
 
     def for_profile(self, profile: str | None) -> GraspCfg:
-        """This config with ``profiles[profile]`` merged over it.
+        """This config with ``profiles[profile]`` merged over it, then ``style_params[<resulting style>]`` (numbers that
+        belong to one grasp style, e.g. the lateral gap of ``side_palm``; a profile value wins over a style value).
 
         Example:
             >>> GraspCfg(profiles={"ground": {"style": "side_back_down", "pre_back_m": 0.0}}).for_profile("ground").style
             'side_back_down'
+            >>> GraspCfg(style="side_palm", style_params={"side_palm": {"lead_m": 0.0}}).for_profile("table").lead_m
+            0.0
         """
         ov = dict(self.profiles.get(profile or "", {}))
+        st = ov.get("style", self.style)
+        ov = {k: v for k, v in self.style_params.get(st, {}).items() if k not in ov} | ov
         if "ik" in ov:
             ov["ik"] = self.ik.model_copy(update=dict(ov["ik"]))
-        return self.model_copy(update=ov | {"profiles": {}}) if ov else self
+        return self.model_copy(update=ov | {"profiles": {}, "style_params": {}}) if ov else self
 
 
 class ReferenceCfg(_Sub):
@@ -216,6 +227,7 @@ class PickApproachCfg(_Sub):
     standoff_y_abs_m: float = 0.20
     band_x: tuple[float, float] = (0.27, 0.40)
     band_y_abs: tuple[float, float] = (0.10, 0.30)
+    style_lateral: dict[str, dict[str, Any]] = Field(default_factory=dict)
     max_yaw_err_rad: float = 0.25
     face_heading: Literal["table", "current"] = "table"
     long_walk_min_m: float = 0.35
@@ -254,6 +266,14 @@ class PlaceCfg(_Sub):
     search_max_err_m: float = 0.05
     search_stop_rel: float = 1e-6
     min_clear_m: float = 0.05
+    mode: Literal["open_loop", "closed_loop"] = "open_loop"
+    release_clearances_m: list[float] = Field(default_factory=list)
+    release_gate_max_err_m: float = 0.03
+    release_gate_margin_m: float = 0.0
+    max_release_corrections: int = 0
+    correction_move_s: float = 1.0
+    correction_gain: float = 1.0
+    settle_poll_s: float = 0.5
 
 
 class ExecCfg(_Sub):
@@ -281,6 +301,8 @@ class ClearanceCfg(_Sub):
     gate: bool = False
     table_tol_m: float = 0.01
     decimate: int = 25
+    max_replans: int = 0
+    replan_raise_m: float = 0.01
 
 
 class ScenesCfg(_Sub):
@@ -299,6 +321,7 @@ class ScenesCfg(_Sub):
     objects: dict[str, dict[str, Any]] = Field(default_factory=dict)
     platform: dict[str, Any] = Field(default_factory=lambda: {"size": [0.2, 0.2, 0.26], "color_name": "gray"})
     basket: dict[str, Any] = Field(default_factory=dict)
+    basket_stand_m: float = 0.0
 
 
 class TaskCfg(_Sub):
@@ -327,6 +350,7 @@ class TaskCfg(_Sub):
     instruction: str | None = None
     perception_backend: str | None = None
     platform_height_m: float | None = None
+    pick_hand: Literal["auto", "container"] = "auto"
 
 
 class ExperimentCfg(_Sub):

@@ -6,3 +6,20 @@ max_rel_speed_mps: 0.25    # ... and the palm-object relative speed is below thi
 apply_weight: true         # robot hand: apply the object's weight (m*g, world -z) to the hand body while attached
 palm_offset_m: [0.0415, -0.003, 0.0]   # palm point in the *_wrist_yaw_link frame (== DreamControl rubber_hand frame)
 gravity_off_while_attached: true       # the attached object is driven kinematically (pose + velocity written each step)
+# Attach rule. surface (default, the 141 rule): palm point within epsilon_m of the object's surface on ANY side of the hand
+# (an object beside the back of the hand attaches too). region: the object's CENTRE must lie in region_palm_m, a box in
+# the palm frame (palm point origin, wrist_yaw axes; right hand, y mirrored for the left hand): x along the fingers from
+# just past the thumb (x 0.04-0.08 m in the wrist frame = -0.0015..0.0385 in the palm frame) to the finger plate,
+# y on the palm side (finger plate palm surface at y ~+0.017 m wrist = +0.020 palm; thumb reaches y 0.113 m), z across the
+# 8.8 cm plate. Measured on configs/sim/hand_collision_vertices.npz. Callers choose the rule (orchestrator.pick: grasp.attach_rule).
+attach_rule: surface
+region_palm_m: [[0.03, 0.0, -0.07], [0.17, 0.12, 0.07]]
+# Snap: on attach, blend the object from its attach-time pose to a canonical in-hand pose over snap_blend_s (faces aligned
+# with the palm, centre snap_pocket_x_m along the fingers in the plate's middle, palm-side face snap_gap_m off the palm
+# surface, which is snap_palm_surface_m from the palm point). The attach event reports the snap displacement.
+snap: false
+snap_pocket_x_m: 0.085
+snap_palm_surface_m: 0.020
+snap_gap_m: 0.005
+snap_blend_s: 0.3
+dt_s: 0.02

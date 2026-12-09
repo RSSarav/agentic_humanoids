@@ -1,4 +1,4 @@
-"""Task success detectors from simulator state (ADR-12): pick (086), basket (087), kick (067.1), seated (067.2), squat (161), punch (160).
+"""Task success detectors from simulator state (ADR-12): pick (086), basket (087), container rest (place-fix), kick (067.1), seated (067.2), squat (161), punch (160).
 
 Every detector has ``reset()``, ``update(...)`` (one call per 50 Hz control step) and ``result() -> dict`` with
 its thresholds echoed, mirroring the button detector (085, ``agentic_humanoids.sim.detector``).
@@ -14,6 +14,7 @@ Example:
 from .basket import BasketDetector, BasketState
 from .config import (
     BasketDetectorConfig,
+    ContainerDetectorConfig,
     DetectorsConfig,
     KickDetectorConfig,
     PickDetectorConfig,
@@ -21,11 +22,13 @@ from .config import (
     SitDetectorConfig,
     SquatDetectorConfig,
 )
+from .container import ContainerRestDetector, ContainerState
 from .kick_sit import KickDetector, SeatedDetector
 from .pick import PickDetector, PickState
 from .punch import PunchDetector
 from .squat import SquatDetector
 
-__all__ = ["BasketDetector", "BasketState", "BasketDetectorConfig", "DetectorsConfig", "KickDetector",
+__all__ = ["BasketDetector", "BasketState", "BasketDetectorConfig", "ContainerRestDetector", "ContainerState",
+           "ContainerDetectorConfig", "DetectorsConfig", "KickDetector",
            "KickDetectorConfig", "PickDetector", "PickDetectorConfig", "PickState", "SeatedDetector",
            "SitDetectorConfig", "SquatDetector", "SquatDetectorConfig", "PunchDetector", "PunchDetectorConfig"]
