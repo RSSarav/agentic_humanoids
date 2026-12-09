@@ -272,8 +272,9 @@ def test_config_speed_must_be_finite():
     for v in ("inf", "nan", "1e-300", "0.01"):
         with pytest.raises(ValidationError):
             load_ui_config([f"replay.speed={v}"])
-    with pytest.raises(ValidationError):
-        load_ui_config(["replay.speeds=[0.5,0.001]"])
+    for menu in ("[0.5,0.001]", "[0.5,nan]", "[-1]", "[inf]"):
+        with pytest.raises(ValidationError):
+            load_ui_config([f"replay.speeds={menu}"])
     assert load_ui_config(["replay.speed=0"]).replay.speed == 0.0
 
 

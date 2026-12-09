@@ -48,9 +48,11 @@ class ReplayConfig(AHModel):
 
     @model_validator(mode="after")
     def _speeds_reach_min_speed(self) -> "ReplayConfig":
-        bad = [s for s in [self.speed, *self.speeds] if 0 < s < self.min_speed]
-        if bad:
-            raise ValueError(f"replay speeds {bad} are below min_speed {self.min_speed} (use 0 for instant)")
+        from agentic_humanoids.ui.replay import valid_speed
+
+        bad = [s for s in [self.speed, *self.speeds] if valid_speed(s, self.min_speed) is None]
+        if bad:  # NaN in the menu would reach /api/run as bare NaN (invalid JSON); a negative is never accepted
+            raise ValueError(f"replay speeds {bad} must be 0 or finite >= min_speed {self.min_speed}")
         return self
 
 
