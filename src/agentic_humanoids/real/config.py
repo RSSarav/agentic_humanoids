@@ -17,6 +17,8 @@ from typing import Any, Literal
 import yaml
 from pydantic import BaseModel, ConfigDict, Field
 
+from agentic_humanoids.real.pick_bimanual_config import PickBimanualCfg
+
 __all__ = ["RealConfig", "load_real_config", "parse_env_file", "load_hosts", "REPO_ROOT"]
 
 REPO_ROOT = Path(os.environ.get("AH_ROOT", Path(__file__).resolve().parents[3]))
@@ -251,6 +253,7 @@ class RealConfig(_M):
     walk: WalkRealCfg = WalkRealCfg()
     gripper: GripperCfg = GripperCfg()
     pick: PickCfg = PickCfg()
+    pick_bimanual: PickBimanualCfg = PickBimanualCfg()  # two-hand variant of the pick (real.pick_bimanual)
 
 
 def load_real_config(path: str | Path | None = None, overrides: dict | None = None) -> RealConfig:

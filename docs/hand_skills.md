@@ -141,6 +141,65 @@ example `grasp --type tripod --hand right`) or `merged_into` and `contact_t_s` (
 The keyword agent plans one step, so "pick up the box" gives `pick_stand` alone, which closes with its own grasp.
 The two-step plans need the LLM agent.
 
+## Two-hand pick (`clamp` on both hands)
+
+`pick_stand` plans a two-hand variant (`real.pick_bimanual`, plan key `"variant": "two_hand"`) when
+`pick_bimanual.enabled` and the object is at least `pick_bimanual.min_width_m` (0.18 m) wide across the robot. It is a
+variant, not a skill of its own: the agent does not know widths, and the step folder, `summary.json` and the sim gate
+stay as for a one-hand pick. Narrower objects go to the one-hand pick as before, refusals included.
+
+Both hands stay open as paddles, palms facing, fingers forward, thumbs above the box's top edge. The arms come up
+beside the body in front of the table edge, go forward beside the box, close sideways onto its two side faces, hold
+still (`dwell_s`), lift `lift_m`, hold, set the box back down where it stood, let go and return the way they came.
+The motion must end in the stance it started in, and a box cannot be held between the hands there, so nothing is held
+at the end. Legs, pelvis and waist do not move.
+
+* **Squeeze**: SONIC tracks joint positions, there is no force control. The reference puts each pad plane
+  `squeeze_depth_m` (0.04 m) inside the face it presses on. With every arm joint taken as a spring of the deploy's
+  position gain (14.25 and 16.78 N m/rad) that is 1.4 to 6.8 N per hand over the sweep below (1.9 to 3.2 N for the
+  sample plan), which holds 0.20 to 0.33 kg at a friction coefficient of 0.5. The plan records it under `squeeze`. It
+  is an estimate from gains: the policy sets the joint targets itself, the sim gate allows 0.05 m of hand error (one
+  press missed by 0.060 m), more than the squeeze depth, and nothing on the robot measures this force.
+* **Refused**: narrower than `min_width_m` or wider than `max_width_m`, turned more than `max_yaw_deg`, too low
+  (shorter than 0.09 m on the table: the hand must clear the table and keep `top_margin_m` of face above the pad
+  point), out of reach (a frame misses its pose by more than `ik_pos_tol_m` / `ik_rot_tol_deg`), or any failed check.
+  Too heavy cannot be known: nothing weighs the box.
+* **Checks**: those of a pick with both hands' envelopes over the table, plus contact points, palm tilt, constant
+  distance between the hands from the grasp to the set-down, the gap to the faces while the fingers come in, and the
+  box's bottom above the table while it is lifted.
+* **Schedule**: both hands `open` before the motion; `grasp` with `"grasp": "clamp"` on both at the contact;
+  `release` on both when the box is down (`pick_bimanual.release`). `hand_actions: false` leaves the timed actions out.
+  ```json
+  {"version": 1, "motion": "pick_stand", "fps": 50, "frames": 1715, "duration_s": 34.3, "arm": "both",
+   "before": [{"hand": "left", "action": "open"}, {"hand": "right", "action": "open"}],
+   "actions": [{"t_s": 11.04, "frame": 552, "hand": "left", "action": "grasp", "grasp": "clamp"},
+               {"t_s": 11.04, "frame": 552, "hand": "right", "action": "grasp", "grasp": "clamp"},
+               {"t_s": 20.5, "frame": 1025, "hand": "left", "action": "release"},
+               {"t_s": 20.5, "frame": 1025, "hand": "right", "action": "release"}]}
+  ```
+* **Where it plans** (`scripts/real/sweep_pick_bimanual.py`; table 0.90 m, box 0.15 m deep and 0.20 m tall, centre
+  0.06 m right, in front, 0.06 m left): 69 of its 75 cases pass every check, joint speed at most 1.63 rad/s. Widths
+  0.18 to 0.28 m plan with the near face 0.38 to 0.50 m ahead of the feet, 0.34 m to 0.48 m, 0.40 m to 0.46 m.
+  Nearer than 0.38 m the fingers are under the table in the controller's default pose. A centred 0.28 m box also
+  plans on tables at 0.70 m (near face 0.38 to 0.42 m), 0.80 m (0.38 to 0.50 m) and 1.00 m (0.42 to 0.46 m). A walk
+  before the pick does not aim for this range.
+* **Motion source**: DreamControl's released two-hand clips are one squat pick for a 0.50 m platform, lifted with the
+  legs (`scripts/real/measure_dc_bimanual.py`), and its one-hand clips swing the waist, so the arms are solved here
+  frame by frame. DreamControl tracks its clip with its own Bimanual_Pick policy, trained with the box in the loop;
+  that policy, not SONIC, is the route to a pick that reacts to the box.
+
+Not verified, in the order to try on the robot:
+1. `inspire_hand.py track` runs every `grasp` as its staged power close and does not read `"grasp"`: with today's
+   tool the fingers would curl against the faces. Until it reads the key, plan with `hand_actions: false`.
+2. The sim gate has not been run on this motion, and it looks at the right arm only (`api1.arm`).
+3. The arms alone, no box, no table: self-collision is not checked anywhere, and the raised pose puts the elbows
+   behind the body.
+4. The distance between the pads at the dwell against the plan's `separation_m`: the squeeze exists only if the
+   hands end closer together than the box is wide.
+5. An empty cardboard box, then weight added: the real force, the friction, and whether the box slips or tilts.
+6. Whether the pads read any force at a few newtons (`clamp`'s held rule), and where the thumb sits against the top
+   edge (`thumb_below_top_m` and the pad offsets come from the URDF).
+
 ## Result (`--result`)
 
 ```json
