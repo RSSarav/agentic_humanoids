@@ -63,6 +63,10 @@ def plan_instruction(instruction: str, capture: Capture, cfg: RealConfig, out_di
     text = rewrite_instruction(instruction, cfg, next(iter(cfg.perception.objects), "box"))
     executor = RealPressExecutor(perceiver, cfg, out, writer)
     df = driver_factory(cfg)
+    if cfg.pick.enabled and cfg.gripper.enabled:  # hands mounted: the agent may also choose the pick (real.pick_step)
+        from agentic_humanoids.real.pick_step import driver_factory as pick_driver_factory
+
+        df = pick_driver_factory(cfg)
     rt = InstructionRuntime(perceiver=perceiver, executor=executor, sim=RealRobot(perceiver.frame.robot.pelvis_w),
                             driver_factory=df, runs_dir=out / "api3")  # fmt: skip
     res = execute_instruction(text, None, rt, {"case_id": "real", "perception_tier": "real"})
@@ -85,6 +89,11 @@ def plan_instruction(instruction: str, capture: Capture, cfg: RealConfig, out_di
     safe = bool((executor.last.get("safety") or {}).get("passed"))
     summary["reference_dir"] = ref
     summary["press_step"] = Path(executor.last["step_dir"]).name if executor.last.get("step_dir") else None
+    # skill of the planned (non-walk) step, and the hand schedule a pick step wrote (relative to the run folder)
+    summary["skill_id"] = next((d.get("skill_id") for d in reversed(summary["decisions"]) if isinstance(d, dict)
+                                and d.get("skill_id") != cfg.walk.skill_id), None)  # fmt: skip
+    sched = executor.last.get("hand_schedule_file") if summary["press_step"] else None
+    summary["hand_schedule"] = f"{summary['press_step']}/{sched}" if sched else None
     summary["ready"] = bool(res.status.value == "SUCCEEDED" and ref and safe and not problems)
     summary["check_image"] = str(_write_check_image(out / "perception_check.png", perceiver.frame, summary))
     (out / "summary.json").write_text(json.dumps(summary, indent=1, default=str))

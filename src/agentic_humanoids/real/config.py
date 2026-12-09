@@ -161,6 +161,13 @@ class GripperCfg(_M):
     table_check_min_x_m: float = 0.20  # fallback "over the table" boundary (motion frame x) when no box face is known
     table_edge_margin_m: float = 0.02  # table near edge assumed this far in front of the box's near face
     table_check_arms: list[str] = ["right"]
+    contact_force: int = 150  # robot hand driver (inspire_hand.py grasp): fingertip force that counts as contact
+    contact_poll_s: float = 0.03  # ... and its polling period while closing
+    # pick (real.pick): grasp centre and closing axis in the right ``*_wrist_yaw_link`` frame (y mirrored for the left
+    # hand), and the widest object the open hand takes. From Unitree's URDF via HD-05, not measured on our hands.
+    grasp_center_offset_m: list[float] = Field(default=[0.216, 0.080, 0.029], min_length=3, max_length=3)
+    grasp_axis_wrist: list[float] = Field(default=[0.0, 1.0, 0.0], min_length=3, max_length=3)
+    max_grasp_width_m: float = Field(default=0.10, gt=0.0)
 
     def robot_json(self) -> dict:
         """What the robot's ``gripper.py`` reads (``gripper.json``).
@@ -171,6 +178,47 @@ class GripperCfg(_M):
         """
         return self.model_dump(include={"hands", "registers", "open", "closed", "force_limit", "speed", "jaw_fingers",
                                         "timeout_s", "settle_tol"})  # fmt: skip
+
+    def hand_driver_json(self) -> dict:
+        """:meth:`robot_json` plus what the robot's hand driver (``inspire_hand.py`` ``grasp`` / ``track``) takes as
+        ``--contact-force`` and ``--poll``.
+
+        Example:
+            >>> j = GripperCfg().hand_driver_json(); j["contact_force"], j["contact_poll_s"], len(j) - len(GripperCfg().robot_json())
+            (150, 0.03, 2)
+        """
+        return {**self.robot_json(), "contact_force": self.contact_force, "contact_poll_s": self.contact_poll_s}
+
+
+class PickCfg(_M):
+    """Stand-in-place pick with an Inspire hand (``real.pick``). Offered to the agent only when ``enabled`` and
+    ``gripper.enabled`` are both true.
+
+    Example:
+        >>> PickCfg().skill_id, PickCfg().enabled, PickCfg().release
+        ('pick_stand', False, False)
+    """
+
+    enabled: bool = False
+    skill_id: str = "pick_stand"
+    aliases: list[str] = ["pick up", "pick", "grab", "grasp", "take", "lift", "hold"]
+    description: str = ("Stand in place and pick up a nearby object from a table with the Inspire hand (side grasp): "
+                        "reach, close the hand, lift a few centimetres and keep holding.")
+    motion_name: str = "pick_stand"
+    dwell_s: float = Field(default=2.5, ge=0.0)  # arm still while the fingers close
+    dwell_ease_s: float = Field(default=0.5, ge=0.0)  # playback speed 1 -> 0 before the dwell, 0 -> 1 after it
+    hold_lifted_s: float = Field(default=1.0, ge=0.0)  # lifted hold before the hand goes back the way it came
+    lift_settle_m: float = Field(default=0.005, gt=0.0)  # the lift is over when the hand is this close to its end position
+    object_clearance_m: float = Field(default=0.02, ge=0.0)  # held object's bottom above the table, from the end of the lift
+    table_margin_m: float = Field(default=0.005, ge=0.0)  # grasp height margin over gripper.table_clearance_m
+    top_margin_m: float = Field(default=0.01, ge=0.0)  # the grasp point stays this far below the object's top
+    # open-hand envelope for the pick's table check and grasp height (right wrist frame, y mirrored for the left hand)
+    hand_points_open: list[list[float]] = [[x, y, z] for x in (0.04, 0.30) for y in (-0.025, 0.125) for z in (-0.05, 0.05)]
+    grasp_tol_m: float = Field(default=0.005, gt=0.0)  # grasp centre vs grasp point after the IK
+    refine_iters: int = Field(default=2, ge=0)  # re-plans: hand target moved by the grasp-centre error, or grasp raised
+    max_approach_raise_m: float = Field(default=0.02, ge=0.0)  # how far a re-plan may raise the grasp over the lowest height
+    release: bool = False  # true: a "release" action release_before_end_s before the exported motion ends
+    release_before_end_s: float = Field(default=0.5, ge=0.0)
 
 
 class ViewerCfg(_M):
@@ -200,6 +248,7 @@ class RealConfig(_M):
     viewer: ViewerCfg = ViewerCfg()
     walk: WalkRealCfg = WalkRealCfg()
     gripper: GripperCfg = GripperCfg()
+    pick: PickCfg = PickCfg()
 
 
 def load_real_config(path: str | Path | None = None, overrides: dict | None = None) -> RealConfig:

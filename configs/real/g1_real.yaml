@@ -104,6 +104,64 @@ gripper:
   table_edge_margin_m: 0.02     # procedure: the box sits at the table's near edge (docs/real_robot.md)
   table_check_min_x_m: 0.20
   table_check_arms: [right]
+  # Hand driver (scripts/real/robot/inspire_hand.py grasp): fingertip force that counts as contact, and how often it is
+  # read while the hand closes.
+  contact_force: 150
+  contact_poll_s: 0.03
+  # Pick (real.pick). The three keys below are from Unitree's URDF via HD-05, not measured on our hands.
+  # Frame: the right *_wrist_yaw_link (x along the hand, right palm faces +y); y is mirrored for the left hand.
+  # Grasp centre = the point between the thumb tip and the index/middle fingertips in a side grasp of a 0.05 m object
+  # (over usable widths: x 0.203-0.227, y 0.063-0.080, z 0.028-0.031). The pick puts it on the grasp point with the
+  # wrist orientation of the clip.
+  grasp_center_offset_m: [0.216, 0.080, 0.029]   # from Unitree's URDF via HD-05, not measured on our hands
+  grasp_axis_wrist: [0.0, 1.0, 0.0]              # closing axis = palm normal; same source
+  # Widest object (along the closing axis) the open hand takes; wider objects are refused (INVALID_REQUEST).
+  max_grasp_width_m: 0.10                        # from Unitree's URDF via HD-05, not measured on our hands
+
+pick:
+  # pick_stand: stand in place, side grasp with the Inspire hand, lift and keep holding (real.pick). Motion = nearest
+  # clip of DreamControl's released Pick_real2 in the bank (scripts/real/build_dc_pick_bank.py) + arm IK carried
+  # through the lift. The agent may choose it only when this AND gripper.enabled are true.
+  enabled: true
+  skill_id: pick_stand
+  aliases: [pick up, pick, grab, grasp, take, lift, hold]
+  motion_name: pick_stand         # reference folder name; hand_schedule.json "motion"
+  # The arm holds still at the contact frame for dwell_s while the fingers close (not timed on the hands yet); playback
+  # speed ramps 1 -> 0 over dwell_ease_s before it and 0 -> 1 after it. The sim gate checks the hand +-sim_gate.window_s
+  # around the middle of the dwell, so keep dwell_s >= 2 x sim_gate.window_s.
+  dwell_s: 2.5
+  dwell_ease_s: 0.5
+  # The released clips end with the hand lifted over the table. The exported pick holds the lift for hold_lifted_s
+  # and then brings the hand back along the approach, played backwards, the lift faded out along it (the lift is over
+  # when the hand is within lift_settle_m of the clip's last hand position). The object stays in the hand.
+  hold_lifted_s: 1.0
+  lift_settle_m: 0.005
+  # From the end of the lift the held object's bottom (its footprint, fixed to the wrist when the hand closes) must
+  # stay this far above the table wherever it is over the table.
+  object_clearance_m: 0.02
+  # Open-hand envelope used by the pick for its table check and grasp height, with gripper.points_open/points_closed
+  # (the press keeps using only those): box corners in the right *_wrist_yaw_link frame, y mirrored for the left hand.
+  # From Unitree's URDF via HD-05, not measured on our hands: reaches x = 0.30, y -0.025..0.125, z -0.05..0.05
+  # (it starts at x = 0.04 like the press's points).
+  hand_points_open: [[0.04, -0.025, -0.05], [0.04, -0.025, 0.05], [0.04, 0.125, -0.05], [0.04, 0.125, 0.05],
+                     [0.30, -0.025, -0.05], [0.30, -0.025, 0.05], [0.30, 0.125, -0.05], [0.30, 0.125, 0.05]]
+  # Grasp height: the object's centre, raised until the lowest point of the hand is gripper.table_clearance_m +
+  # table_margin_m above the table; it must stay top_margin_m below the object's top, else the pick is refused.
+  # With the values here the lowest grasp centre is 0.104 m above the table (hand 0.05 m below the wrist axis, grasp
+  # centre 0.029 m above it), so an object shorter than 0.114 m standing on the table is refused.
+  table_margin_m: 0.005
+  top_margin_m: 0.01
+  # A plan is repeated at most refine_iters times: with the hand target moved by the error while the grasp centre (FK
+  # of the planned motion at the contact frame) is more than grasp_tol_m from the grasp point; then, when the hand
+  # comes closer to the table than allowed on its way in (the clips dip before they rest), with the grasp point
+  # raised by the shortfall + table_margin_m, by at most max_approach_raise_m in all.
+  grasp_tol_m: 0.005
+  refine_iters: 2
+  max_approach_raise_m: 0.02
+  # false: the hand keeps holding the object when the motion ends. true: a "release" action release_before_end_s
+  # before the end of the exported motion (the arm is back at the robot's side by then).
+  release: false
+  release_before_end_s: 0.5
 
 executor:
   # Fist front surface along +x from the right_rubber_hand origin, and how far past the face to aim.
