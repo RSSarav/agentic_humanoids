@@ -91,8 +91,10 @@ with RunContext("exp", config=cfg, seeds={"global": 0}, gpu_id=0) as run:
 `EventEmitter(sink, run_id, *, clock=time.time, sim_time=None, video_frame=None, strict=False)`:
 `emit(kind, **fields) -> event | None` (envelope `run_id`, gap-free `seq`, `t_wall`, `t_sim`, `video_frame`, `call_id`;
 validated against `schemas.ui_events`), `call_scope(call_id)`, `bind(sim_time=, video_frame=)`,
-`EventEmitter.for_run(run_dir)` (`<run_dir>/events.jsonl`). Sinks: `NullSink`, `MemorySink`, `JsonlSink(run_dir)`,
-`FanoutSink(*sinks)`. `StateSampler(run_dir, hz=None)` writes `state.jsonl` at `events.state_hz` (sim time).
+`EventEmitter.for_run(run_dir)` (`<run_dir>/events.jsonl`), `on_task_complete(fn)` (hooks run just before
+`task_complete`; after it every emit is refused, so `task_complete` is always the last event; one emitter per run). Sinks: `NullSink`, `MemorySink`, `JsonlSink(run_dir)`,
+`FanoutSink(*sinks)`. `StateSampler(run_dir, hz=None)` writes `state.jsonl` at `events.state_hz` (sim time; the
+schedule restarts when sim time goes back after a reset). `run_dir_for(run_id)` -> `<repo>/<events.runs_subdir>/<run_id>`.
 Helpers: `emitter_of(obj)` (``extra["events"]``, ``ui_events`` / ``events`` attribute), `emit(em, kind, ...)` (no-op
 for None), `read_events(path)`, `check_invariants(events)`. Config: `configs/ui.yaml` `events`. The event kinds are
 listed in [schemas.md](schemas.md#ui-events-m7).
