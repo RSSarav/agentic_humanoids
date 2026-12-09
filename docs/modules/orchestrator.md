@@ -98,10 +98,14 @@ Besides the button presses above, API-2 dispatches `play_motion` (one named SONI
 `place` (`orchestrator/pick/`, `configs/orchestrator_pick.yaml`, attachment grasp) and any executor registered in
 `skill_executors` (see below), among them `rotate_wrist` (`wrist.py`, `configs/orchestrator_rotate_wrist.yaml`):
 `options={"side": "left"|"right", "axis": "roll"|"pitch"|"yaw", "angle_deg" | "target_deg": float}`; it holds the
-current pose, turns one wrist joint on a minimum-jerk profile (clamped to the MJCF limits, `clamped` reported), tracks
-it with SONIC without a reset (also mid-task, an attached object turns with the palm), re-commands the residual of
-SONIC's steady-state wrist error, and reports commanded vs measured final angle, `max_tracking_error_deg`,
-`duration_s`, `fell`, `clamped`.
+current pose, turns one wrist joint on a minimum-jerk profile (clamped to the MJCF limits minus a margin, `clamped`
+reported), tracks it with SONIC without a reset (also mid-task; an attached object follows the palm through the
+attachment-grasp weld, disclosed as `provenance.extra.grasp_mode`), re-commands the residual of SONIC's steady-state
+wrist error, and reports commanded / requested vs measured final angle, `achieved_delta_deg`, the limits,
+`max_tracking_error_deg`, `duration_s`, `fell`, `clamped`. Success is judged against the **requested** angle: a request
+the joint limit cuts short is `TASK_FAILED` / `TARGET_UNREACHABLE`. `agent_env.SkillToolEnv` is the agent loop's
+`ToolEnv` over API-2 (each tool call -> one `execute_skill` on the same runtime), so the agent drives `rotate_wrist`,
+`pick_side_table` and `place` in sim.
 
 API-3 is a state machine (`state_machine.py`, `TRANSITIONS` is the single source of truth): OBSERVE -> PERCEIVE ->
 DECIDE (agent provider: `replay` by default, or any provider from `configs/pipeline.yaml` / `--provider`) -> GROUND -> VALIDATE -> EXECUTE_SKILL ->
@@ -153,7 +157,7 @@ OMP_NUM_THREADS=4 scripts/remote/clifford/run_job.sh <gpu> logs/orch_test_sim.lo
 Experiment scripts: `scripts/orchestrator/run_m2e_m3d.sh` (re-grounding grids, hold check, drift warp),
 `run_nl_button.py` (API-3 benchmark), `run_nl_demo.py` + `render_nl_demo.py` (end-to-end skills demo through API-3,
 `configs/demo_nl_skills.yaml`), `run_full_pipeline.sh` (everything live: Claude agent, live-camera perception, live
-API-1; `configs/pipeline_full.yaml`), `summarize_runs.py`, `render_press_clip.py`, `run_play_motion.py` + `render_play_motion_clip.py` (`play_motion`), `rotate_wrist_run.py` (`rotate_wrist` in Isaac, world-camera video),
+API-1; `configs/pipeline_full.yaml`), `summarize_runs.py`, `render_press_clip.py`, `run_play_motion.py` + `render_play_motion_clip.py` (`play_motion`), `rotate_wrist_run.py` (`rotate_wrist` in Isaac: standing, holding, and agent-driven through `SkillToolEnv`; Isaac RTX video),
 `pick_run.py` + `pick_report.py` / `pick_compare.py` / `pick_render_clip.py` (pick / place; `--task t_sort_probe` = the M0b
 cube pick -> place grid, results in `src/agentic_humanoids/orchestrator/pick/README.md`), `sort_reach_map.py`
 (M0a bucket reach map for the colour sort, CPU, robust to stance errors in x, y and yaw; `orchestrator.pick.sort_reach`, `configs/sim/scenes/sort_bins.yaml`;

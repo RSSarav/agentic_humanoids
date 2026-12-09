@@ -47,7 +47,9 @@ instruction + SceneGraph -> tools generated from the skill registry -> prompt (c
   `side` left/right, `axis` roll/pitch/yaw, `angle_deg` -180..180). It is a **loop tool** (`tools.derive_tools`, when
   listed in `configs/agent/loop.yaml` `tools.skills`; not in the default list): the agent never sends joint values, the
   orchestrator (`orchestrator.wrist`) builds the motion. `ToolEnv.run_skill(skill_id, object_id, arguments=None)` gets
-  `object_id=None` and the arguments. `plan_sequence` cannot carry arguments, so the skill is not in the plan-mode
+  `object_id=None` and the arguments. The call is `ok` only when the requested angle is reached (a limit-cut request
+  fails with `TARGET_UNREACHABLE`; the result reports start / reached / limit angles). Robot-backed `ToolEnv`:
+  `orchestrator.agent_env.SkillToolEnv` (one API-2 `execute_skill` per tool call). `plan_sequence` cannot carry arguments, so the skill is not in the plan-mode
   tools or the `all_skills` profile; `validate_plan` accepts it (object and motion null) when a deployment enables it.
 
 ## Public interface

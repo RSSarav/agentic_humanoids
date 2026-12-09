@@ -68,6 +68,8 @@ def test_mock_provider_loop_calls_rotate_wrist_between_pick_and_place():
     assert w[0].result.data["wrist"]["held_object_turned"] == "cube_red" and w[1].result.data["wrist"]["held_object_turned"] is None
     assert w[0].result.data["wrist"]["limits_deg"] == [-111.0, 111.0]           # MJCF roll limit 113 minus the 2 deg margin
     assert w[0].result.data["state"]["wrist_deg"] == {"right_roll": 90.0}         # the model sees the current angle
+    assert env.received == [("pick_side_table", "cube_red"), ("place", "bucket_red"), ("pick_side_table", "cube_green"),
+                            ("place", "bucket_green"), ("pick_side_table", "cube_blue"), ("place", "bucket_blue")]  # fmt: skip
 
 
 def test_limit_cut_rotation_fails_and_reports_reached_and_limit_angles():
@@ -85,8 +87,6 @@ def test_limit_cut_rotation_fails_and_reports_reached_and_limit_angles():
     assert (w["start_deg"], w["requested_target_deg"], w["measured_final_deg"], w["limits_deg"], w["clamped"]) == (
         90.0, 180.0, 111.0, [-111.0, 111.0], True)
     assert (r[2].data["wrist"]["measured_final_deg"], r[2].data["wrist"]["clamped"]) == (91.0, False)  # back inside
-    assert env.received == [("pick_side_table", "cube_red"), ("place", "bucket_red"), ("pick_side_table", "cube_green"),
-                            ("place", "bucket_green"), ("pick_side_table", "cube_blue"), ("place", "bucket_blue")]  # fmt: skip
 
 
 class Scripted:

@@ -21,8 +21,8 @@ instruction + `SceneGraph` -> tools generated from the registry -> prompt (`conf
 | `validation.py` | `validate_plan` (076): skill -> object (or clip, for `play_motion`) -> ambiguity -> ranges -> preconditions -> reachability |
 | `driver.py` | `AgentDriver(provider, registry=None, cfg=None, reachability=None).run(instruction, scene_graph, *, robot_state, case_id, scene_id, turn, user_reply, previous_question, failures, replans_used)` -> `AgentResult` |
 | `loop.py`, `loop_config.py` | **Closed tool loop (M0f)**: `AgentLoop(provider, registry=None, cfg=None, *, clock, observer).run(instruction, env, budget=None) -> LoopResult`; `ToolEnv` protocol (`perceive()`, `get_state()`, `run_skill(skill_id, object_id) -> ToolResult`); budget and tool profile from `configs/agent/loop.yaml` |
-| `fake_sort.py` | `FakeSortExecutor`: pure-Python 3-cube colour-sort world implementing `ToolEnv` (cubes, buckets, holding; `rotate_wrist(side, axis, angle_deg)` clamped to the G1 MJCF limits, arguments recorded verbatim in `received_args`), `InjectedFailure`, `verdict()` |
-| `llm/mock_loop.py`, `llm/claude_cli.py` | loop providers: `SortPolicyProvider` (`mock_loop`, deterministic test double; `wrist={...}` makes it call `rotate_wrist` once per held object before the place) and `ClaudeCliProvider` (`claude_cli`, live model through the local `claude -p --json-schema`, no API key) |
+| `fake_sort.py` | `FakeSortExecutor`: pure-Python 3-cube colour-sort world implementing `ToolEnv` (cubes, buckets, holding; `rotate_wrist(side, axis, angle_deg)` with the real skill's clamp and success rule, arguments recorded verbatim in `received_args`), `InjectedFailure`, `verdict()`. The robot-backed `ToolEnv` is `orchestrator.agent_env.SkillToolEnv` |
+| `llm/mock_loop.py`, `llm/claude_cli.py` | loop providers: `SortPolicyProvider` (`mock_loop`, deterministic test double; `wrist={...}` makes it call `rotate_wrist` once per held object before the place and the negated angle after it; `objects`, `any_container`) and `ClaudeCliProvider` (`claude_cli`, live model through the local `claude -p --json-schema`, no API key) |
 | `fixtures.py`, `pipeline.py`, `scoring.py` | golden set loader, dry-run task pipeline with a spy executor, minimal scorer (145) |
 
 ## Example
@@ -57,7 +57,17 @@ copies it into the loop tool, all three required, no `object_id`. A call outside
 `side: "up"`) is rejected with `AGENT_INVALID_OUTPUT` before the environment sees it. `ToolEnv.run_skill` gets
 `run_skill("rotate_wrist", None, {"side": ..., "axis": ..., "angle_deg": ...})`; object skills are still called with two
 arguments. Semantics: `requires: [standing]`, no effects, so `holding($obj)` survives it (pick -> rotate_wrist -> place
-validates). Rules:
+validates). Results: the call is `ok` only when the requested angle is reached within the skill's tolerance; a request
+the joint limit cuts short is `ok: false` with `TARGET_UNREACHABLE`, and `data.wrist` reports `start_deg`,
+`measured_final_deg`, `requested_target_deg` and `limits_deg` (and `data.state.wrist_deg` the current angles once a wrist
+has turned), so the model can choose a smaller angle near a limit (the tool takes only relative `angle_deg`). Who
+executes the call:
+* `FakeSortExecutor` (CPU) applies the real planning rule (`orchestrator.wrist.plan_wrist_command`, configured
+  `limit_margin_deg`, `success_tol_deg`) and tracks perfectly.
+* `orchestrator.agent_env.SkillToolEnv` turns each call into one API-2 `execute_skill` on the simulated robot
+  (Isaac: `scripts/orchestrator/rotate_wrist_run.py --only agent`, see `orchestrator/README.md`).
+
+Rules:
 * Loop mode only by default: add it to `configs/agent/loop.yaml` `tools.skills`, e.g.
   `run_loop_fake.py --set "tools.skills=[pick_side_table,place,rotate_wrist]"`. The default list stays
   `[pick_side_table, place]` so the recorded live cassette (`tests/fixtures/agent/loop_sort_claude_cli.jsonl`, hashed
@@ -66,8 +76,12 @@ validates). Rules:
   catalogue, and the `all_skills` profile does not enable them. If a deployment sets `agent_enabled`, `validate_plan`
   accepts a step with `object_id` and `motion` null (`unexpected_object_id` otherwise); grounding such a step into a
   `SkillRequest` needs the arguments, which only the loop carries (M6).
+* `SortPolicyProvider(wrist={...})` turns before each place and, by default (`wrist_return`), turns back after it;
+  `objects=[...]` limits which graspables it handles and `any_container=True` uses the first container when none has the
+  object's colour (the single orange basket of the Isaac `t_sort_probe` scene).
 * Tests: `tests/unit/test_agent_rotate_wrist.py` (semantics, schema bounds, mock-provider loop pick -> rotate_wrist ->
-  place for 3 cubes, rejected out-of-schema calls, plan validation).
+  place -> rotate back for 3 cubes, a limit-cut turn failing with the reached / limit angles, rejected out-of-schema
+  calls, plan validation); `tests/unit/test_orchestrator_agent_env.py` (the API-2-backed `ToolEnv`).
 
 ## Auto-approach (`walk_to`)
 `walk_to` (`skill_semantics.yaml`: `requires: [standing, visible($obj)]`, `effects: [reachable($obj)]`) is off in p0

@@ -348,15 +348,30 @@ execute_skill(SkillRequest(skill_id="rotate_wrist", options={"side": "right", "a
 * **Closed loop** (`correction`): SONIC tracks the wrist joints with a steady-state error, so after the profile and
   `settle_s` the measured angle is compared with the target; while it misses by more than `trigger_deg`, the wrist
   command is shifted by the residual (at most `max_iterations` = 2 times, at most `max_offset_deg` beyond the target,
-  inside the MJCF limits).
-* **Metrics**: `success` (no fall, `final_error_deg` <= `success_tol_deg` = 10, object still attached), `fell`,
-  `clamped`, `start_deg`, `requested_target_deg`, `commanded_target_deg`, `measured_final_deg`, `final_error_deg`,
-  `max_tracking_error_deg` (measured vs the profile), `profile_error_deg` (before any correction), `corrections`,
-  `final_command_deg`, `duration_s`, `steps`; holding an object also `still_attached`, `palm_rot_deg`, `object_rot_deg`,
-  `object_rel_rot_deg` (object orientation change in the palm frame; 0 = it turned with the palm).
+  inside the same margin-shrunk limits as the target). `provenance.extra.open_loop` is true only when no correction ran.
+  The control period comes from the runtime (`sim.step_s`).
+* **Success is judged against the requested angle**: `success` = no fall, object still attached and
+  `requested_error_deg` (|requested - measured|) <= `success_tol_deg` = 10. A request the joint limit cuts short is
+  `TASK_FAILED` with `TARGET_UNREACHABLE` (`detail.reason = joint_limit`, requested / reached / limit angles), even
+  when the wrist reached the clamped target (e.g. a +90 deg request with the wrist already at the limit is a no-op and
+  fails); a tracking miss is `TASK_FAILED` with `TRACKING_FAULT`.
+* **Metrics**: `success`, `fell`, `clamped`, `start_deg`, `requested_target_deg`, `commanded_target_deg`,
+  `measured_final_deg`, `final_error_deg` (vs the commanded target), `requested_error_deg`, `achieved_delta_deg`
+  (measured final - start), `limit_lower_deg` / `limit_upper_deg`, `max_tracking_error_deg` (measured vs the profile),
+  `profile_error_deg` (before any correction), `corrections`, `final_command_deg`, `duration_s`, `steps`; holding an
+  object also `still_attached`, `palm_rot_deg`, `object_rot_deg`, `object_rel_rot_deg`.
+* **Attachment grasp (sim weld)**: while an object is held, the pick runtime's attach driver re-poses it on the palm every
+  step. `still_attached` and `object_rel_rot_deg = 0` therefore hold **by construction**; they say the weld followed the
+  palm, not that a hand held the object. Such results carry `provenance.extra.grasp_mode` = `attach (sim weld): ...`.
 * **Registration**: `register_rotate_wrist()` runs when `agentic_humanoids.orchestrator` is imported
   (`skill_executors.register_skill_executor`, with `validate_rotate_wrist`); registry entry `pipeline: mechanical` in
   `configs/skills.yaml`; agent loop tool `rotate_wrist(side, axis, angle_deg)` (`agent/README.md`).
+* **Agent path** (`agent_env.py`, `SkillToolEnv`): the agent loop's `ToolEnv` backed by API-2. Each tool call becomes one
+  `execute_skill` on the same runtime without a reset: `pick_side_table` / `place` with the named object id and its
+  world position, `rotate_wrist` with the model's arguments verbatim. The tool result is `ok` only for `SUCCEEDED` and
+  shows the model `state.wrist_deg` (current wrist angles), the reached / requested / limit angles of a turn and the
+  grasp disclosure. `rotate_wrist_run.py --only agent` runs `AgentLoop` with the deterministic `SortPolicyProvider`
+  (pick -> rotate_wrist +90 -> place -> rotate_wrist -90 -> done) through it in Isaac.
 
 **Isaac results (clifford, 2026-12-09, `scripts/orchestrator/rotate_wrist_run.py`, Isaac RTX world-camera video per
 episode, commit 323ed5e).** Standing (`runs/orchestrator/wrist/standing_v2`, seeds 0-2, 15 calls): 0 falls, 0 clamped,
@@ -369,21 +384,28 @@ episode, commit 323ed5e).** Standing (`runs/orchestrator/wrist/standing_v2`, see
 | right pitch +40 | **0/3** | 17.4 / 17.5 | 23.4 / 23.6 | 26.6 |
 | right yaw +40 | 3/3 | 2.1 / 2.8 | 2.1 / 4.3 | 9.3 |
 
-Right wrist pitch saturates near +23 deg: SONIC tracks pitch commands up to the closed loop's full
-`max_offset_deg` (+70 deg commanded for a +40 deg target) only to 23.1-23.2 deg measured. This is a tracker limit,
-and it needs more than re-commanding. Without the correction (`standing_v1`, commit b7059e9, same seeds),
+Right wrist pitch saturates near +23 deg: with the closed loop's full `max_offset_deg` (+70 deg commanded for a
++40 deg target) the measured angle is 23.1-23.2 deg. This is an observed saturation; its cause is not isolated (SONIC's
+tracking, the actuator effort limit under the hand's weight, the Isaac asset's drive gains or limits, or a
+self-collision are all untested; logging `q_ref` and the joint torque for that joint would separate them). Re-commanding
+does not fix it. Without the correction (`standing_v1`, commit b7059e9, same seeds),
 right roll +90 missed by 8.7-8.9 deg and the return by 5.0-5.7 deg. Left roll -90 missed by 13.9-14.4 deg (0/3
 succeeded), and pitch +40 by 23.3-23.6 deg. Calls succeeded 9/15, with 0 falls.
 
-Holding (`runs/orchestrator/wrist/holding_v2`, `t_sort_probe` with 10 cm tall cubes, layouts 0 and 2, seeds 0-2): 6/6
-picks succeed, 6/6 rotate calls finish with no fall and the cube still attached. The cube turns with the palm:
-the object's rotation relative to the palm is 0.0 deg in all 6 (palm turned 76.7-85.6 deg). Final roll error is
-0.35-2.9 deg in 4/6. In the other 2 (layout 2, seeds 0 and 2) the pick left the wrist at 25-27 deg, so +90 deg was
-clamped to the 111 deg limit (`clamped: true`). Those reach 97.6-97.7 deg (13.3-13.5 deg short; the correction
-cannot pass the joint limit), so they report TASK_FAILED. The `place` that follows releases the cube in 6/6. In 5/6
-the cube rests inside the basket's xy bounds, yet `place` reports `drop` in 6/6. That is the known BasketDetector cube
-false negative from M0b (`sim/README.md`): place was 0/9 on these cubes even without rotation. `place` still plans
-for an upright object.
+Holding (`runs/orchestrator/wrist/holding_v2`, `t_sort_probe` with 10 cm tall cubes, layouts 0 and 2, seeds 0-2;
+**attachment grasp, sim weld**): 6/6 picks succeed and 6/6 rotate calls finish with no fall; the palm turned
+76.7-85.6 deg. `still_attached` 6/6 and an object rotation relative to the palm of 0.0 deg in 6/6 are guaranteed by the
+attach driver (it re-poses the cube on the palm every step) and are not evidence of a physical grasp; in the Isaac
+frames the cube floats above the fingertips. Final roll error is 0.35-2.9 deg in 4/6. In the other 2 (layout 2, seeds
+0 and 2) the pick left the wrist at 25-27 deg, so +90 deg was clamped to the 111 deg limit (`clamped: true`); they
+reached 97.6-97.7 deg and reported TASK_FAILED (that run, commit 323ed5e, judged success against the clamped target
+and failed them on its 13.3-13.5 deg miss; the current rule fails them as `TARGET_UNREACHABLE` because the requested
+115-117 deg is beyond the limit). The `place` that follows releases the cube in 6/6 and reports `failure_mode: drop`
+in 6/6. Its planned release point is 0.60-0.62 m above the basket rim (`release_height_above_rim_m` in each
+`place/result.json`) and 56.8-282.1 mm from the basket centre in xy (`place_xy_err_mm`); the cube ends inside the
+basket's AABB in 5/6 (`final_obj_in_aabb`). Why the detector says `drop` while the cube ends inside the AABB is not
+established here (this run does not log the detector's rejection reason; the release height is above the 0.35-0.55 m
+already linked to rim bounces). `place` also ignores the rotated object orientation and plans for an upright object.
 
 ## Run directory (080)
 `result.json` (ExecutionResult/TaskResult), `plan.json`, `approach.json`, `motion_reach.npz` / `motion_approach<k>.npz`
@@ -416,6 +438,7 @@ and every retry is a `{"event": "retry", "attempt": k}` row in the state log. Pe
 | `config.py` | `OrchestratorConfig` (`configs/orchestrator.yaml`) |
 | `play_motion.py` | API-2 `play_motion`: one named SONIC example clip, open loop, success = finished without a fall (155) |
 | `wrist.py` | API-2 `rotate_wrist` (wave2): mechanical wrist rotation from the current pose (minimum jerk, joint-limit clamp, closed-loop correction), no reset, registered at package import |
+| `agent_env.py` | `SkillToolEnv`: the agent loop's `ToolEnv` backed by API-2 `execute_skill` on a pick runtime (agent -> pick / rotate_wrist / place in sim) |
 | `geometry.py` | pelvis / robot_base frames, world<->pelvis, hand contact patch |
 | `motion_ops.py` | dwell, approach truncation (+stand blend, arm-raise onset, walking arm pose), reach arm lead-in from the measured arms (`fit` cut / pad), whole-body lead-in (`body_leadin_motion` pre-pose, `blend_body_from`), segment hand-off from the last tracked reference (`handoff_reference`, `reference_lead_in`), `prepend_frames` (frame numbers shifted), `pelvis_pitch_deg`, re-anchoring, tracker arguments |
 | `clearance.py` | hand clearance from the button face plane before the pre-press point (`enforce_clearance`), stroke on the press normal |
@@ -453,7 +476,8 @@ measured pelvis), stroke follow, corrective-step foot displacement; `--summary`)
 hand-off settings compared on paired runs: `q_ref` step at each boundary, knee speed, robot / reference jerk RMS,
 success), diag_c3p_landmarks.py (C3p: label pixels,
 fiducial read-back, camera vs FK per reset; RTX, bwrap), run_play_motion.py + render_play_motion_clip.py (`play_motion`), rotate_wrist_run.py (`rotate_wrist` Isaac validation:
-standing rotations and pick -> rotate -> place, Isaac RTX world-camera video per episode with `--video`),
+standing rotations, pick -> rotate -> place, and the agent loop driving it through `SkillToolEnv` (`--only agent`);
+Isaac RTX video per episode with `--video`),
 pick_run.py, pick_report.py, pick_compare.py, pick_render_clip.py, pick_ground_workspace.py, pick_walk_calibration.py
 (pick / place, see `pick/README.md`), smoke_api1_live.sh (live API-1 reach escalation), rehearse_offline.sh (CPU-only
 rehearsal)}`; `run_button_experiment.py --runtime c3p --dr on|off --conds c3p`
@@ -490,7 +514,11 @@ API-1 candidate index).
 
 `rotate_wrist`: `tests/unit/test_rotate_wrist.py` (reference holds the other joints, minimum jerk within the speed
 limit, MJCF clamp, no reset, relative / absolute targets, fall, ground fix once, `hold_from`, closed-loop correction,
-attached object turning with the palm and `last_reference` for place).
+attached object turning with the palm and `last_reference` for place, success vs the requested angle /
+`TARGET_UNREACHABLE` at the limit, correction clipped to the margin-shrunk limits, `open_loop` flag, control period from
+the runtime, one angle bound shared with the agent schema); `tests/unit/test_orchestrator_agent_env.py` (`SkillToolEnv`:
+loop calls reach API-2 verbatim, limit / unknown-object failures, grasp disclosure); `tests/sim/test_rotate_wrist_sim.py`
+(Isaac: standing right roll +90 and back, and one agent-loop call, bounds from `standing_v2`).
 
 ## Extending this module
 - **New skill:** write `run(req, runtime) -> ExecutionResult` (never raise; return structured `ErrorInfo`) and an optional
