@@ -78,13 +78,21 @@ function stateRowAt(rows, t) {
   return rows[best];
 }
 
+// Who decided a tool call: the model named on the tool_call_start event (a replayed cassette names the model it was
+// recorded with), else the provider from session_state (a mock or scripted policy), else "the agent".
+// replayed = true adds " (replayed)" after a model when the provider is the replay cassette.
+function deciderLabel(provider, model, replayed) {
+  if (model) return model + (replayed && provider === "replay" ? " (replayed)" : "");
+  return provider || "the agent";
+}
+
 function yawOfWxyz(q) {
   if (!q || q.length !== 4) return 0;
   const [w, x, y, z] = q;
   return Math.atan2(2 * (w * z + x * y), 1 - 2 * (y * y + z * z));
 }
 
-const Helpers = { fmtValue, callParts, callSignature, errorDetails, verdictOf, toCanvas, stateRowAt, yawOfWxyz };
+const Helpers = { fmtValue, callParts, callSignature, errorDetails, verdictOf, toCanvas, stateRowAt, yawOfWxyz, deciderLabel };
 if (typeof module !== "undefined" && module.exports) module.exports = Helpers;
 
 // ------------------------------------------------------------------------------------------------------- page
@@ -94,7 +102,7 @@ if (typeof document !== "undefined") (function page() {
   const S = {
     run: null, ws: null, lastSeq: -1, ended: false, userClosed: false, paused: false, speed: 1, retry: 0,
     cards: {}, turnText: {}, turnThinking: {}, objects: {}, frame: null, worldState: { holding: null, placed: {} },
-    perObject: null, nCalls: 0, nFail: 0, turn: 0, provider: null, videoFps: null, stateRows: [], tWall: 0,
+    perObject: null, nCalls: 0, nFail: 0, turn: 0, provider: null, model: null, videoFps: null, stateRows: [], tWall: 0,
     nDetectors: 0,
   };
 
@@ -122,6 +130,8 @@ if (typeof document !== "undefined") (function page() {
     c.className = "conn " + (state === "live" || state === "done" ? "conn-on" : state === "offline" ? "conn-off" : "conn-wait");
   }
 
+  function showAgent() { $("provider").textContent = "agent: " + deciderLabel(S.provider, S.model, true); }
+
   // ------------------------------------------------------------------------------------------- tool-call cards
   function sigNode(skill, args) {
     const c = callParts(skill, args);
@@ -143,7 +153,7 @@ if (typeof document !== "undefined") (function page() {
     head.appendChild(sigNode(ev.skill, ev.args));
     if (ev.tool_kind && ev.tool_kind !== "skill") head.appendChild(chip(ev.tool_kind));
     if (ev.attempt > 1) head.appendChild(chip("attempt " + ev.attempt + (ev.retry_of ? " · retry of " + ev.retry_of : ""), "retry"));
-    head.appendChild(el("span", "decided", "chosen by " + (S.provider || "the agent")));
+    head.appendChild(el("span", "decided", "chosen by " + deciderLabel(S.provider, ev.model, false)));
     node.appendChild(head);
     const result = el("div", "result");
     result.appendChild(el("span", "spinner"));
@@ -322,7 +332,7 @@ if (typeof document !== "undefined") (function page() {
       case "session_state": {
         setPill(ev.state);
         const m = /provider=([^\s,]+)/.exec(ev.detail || "");
-        if (m) { S.provider = m[1]; $("provider").textContent = "agent: " + m[1]; }
+        if (m) { S.provider = m[1]; showAgent(); }
         if (ev.state !== "running") addChat(el("div", "bubble note", "session " + ev.state + (ev.detail ? " (" + ev.detail + ")" : "")));
         break;
       }
@@ -332,7 +342,11 @@ if (typeof document !== "undefined") (function page() {
         S.turnText[ev.turn] = ev.text;
         if (ev.thinking) S.turnThinking[ev.turn] = ev.thinking;
         break;
-      case "tool_call_start": S.turn = Math.max(S.turn, ev.turn); newCard(ev); break;
+      case "tool_call_start":
+        S.turn = Math.max(S.turn, ev.turn);
+        if (ev.model && ev.model !== S.model) { S.model = ev.model; showAgent(); }
+        newCard(ev);
+        break;
       case "skill_start": if (card) card.extra.push(ev); break;
       case "skill_result": if (card) { card.sr = ev; card.extra.push(ev); } break;
       case "detector_status": { const c = addDetector(ev); if (card) { card.dets.appendChild(c); card.extra.push(ev); } break; }

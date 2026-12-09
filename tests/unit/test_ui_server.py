@@ -94,6 +94,9 @@ def test_claude_fixture_carries_the_recorded_model_text():
     cassette = [json.loads(x)["response"]["text"] for x in (ROOT / SCENARIOS["claude_replay"]["cassette"]).read_text().splitlines()]
     assert texts == [t for t in cassette if t]
     assert [e["skill"] for e in rows if e["kind"] == "tool_call_start"].count("get_state") == 1
+    meta = json.loads((ROOT / "tests" / "fixtures" / "agent" / "loop_sort_claude_cli.meta.json").read_text())
+    assert {e.get("model") for e in rows if e["kind"] == "tool_call_start"} == set(meta["models"]) == {"claude-haiku-5-5"}
+    assert {e.get("model") for e in _lines(OOR) if e["kind"] == "tool_call_start"} == {None}   # a mock is not a model
 
 
 @pytest.mark.parametrize("scenario,run", [("out_of_reach", OOR), ("claude_replay", CLAUDE)])
@@ -319,3 +322,14 @@ def test_frontend_helpers_in_node():
             "H.verdictOf('cube_red', {placed: {cube_red: 'bucket_red'}}, null).text]));")  # fmt: skip
     out = json.loads(subprocess.run(["node", "-e", code], capture_output=True, text=True, check=True).stdout)
     assert out == ["place(bucket_red, release_point=center)", ["err_xy_mm=92.1", "still holding cube_green"], "in bucket_red"]
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_frontend_names_the_deciding_model():
+    js = ROOT / "src" / "agentic_humanoids" / "ui" / "static" / "app.js"
+    code = (f"const H = require({json.dumps(str(js))});"
+            "console.log(JSON.stringify([H.deciderLabel('replay', 'claude-haiku-5-5', false),"
+            "H.deciderLabel('replay', 'claude-haiku-5-5', true), H.deciderLabel('narrated_mock_loop', null, true),"
+            "H.deciderLabel(null, undefined, false)]));")  # fmt: skip
+    out = json.loads(subprocess.run(["node", "-e", code], capture_output=True, text=True, check=True).stdout)
+    assert out == ["claude-haiku-5-5", "claude-haiku-5-5 (replayed)", "narrated_mock_loop", "the agent"]

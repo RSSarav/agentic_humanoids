@@ -31,7 +31,9 @@ start, ``agent_text`` per turn, ``tool_call_start`` (``attempt`` counts calls wi
 when it failed) and
 ``tool_call_result`` per call (events the environment emits inside a call carry its ``call_id``), ``error`` for a
 reply without a tool call or a provider failure, and ``session_state`` + ``task_complete`` (always last) at the end.
-A ``tool_call_result``'s ``why`` names the path (``tool_kind`` = ``executor_kind``, ``catalogue_ref``, ``handler``);
+A ``tool_call_start``'s ``model`` is the model that wrote the reply (``LLMResponse.model``; a replayed cassette
+reports the model it was recorded with), None when the provider only echoed the loop's ``request_model`` placeholder
+(mocks, test doubles). A ``tool_call_result``'s ``why`` names the path (``tool_kind`` = ``executor_kind``, ``catalogue_ref``, ``handler``);
 for a skill, the API-2 detail (executor path, profiles, files) is on the nested ``skill_result`` with the same
 ``call_id``. A perception result's ``backend`` comes from ``env.perception_info()`` (``unknown`` without one):
 
@@ -285,6 +287,7 @@ class AgentLoop:
                 return finish("provider_error", "provider_error", error=e.info)
             usage = Usage(input_tokens=usage.input_tokens + resp.usage.input_tokens,
                           output_tokens=usage.output_tokens + resp.usage.output_tokens)  # fmt: skip
+            decided_by = resp.model if resp.model and resp.model != self.cfg.request_model else None
             calls = [{"id": f"c{turn}_{i}", "name": c.name, "arguments": dict(c.arguments)}
                      for i, c in enumerate(resp.tool_calls)]  # fmt: skip
             messages.append({"role": "assistant", "content": resp.text, "tool_calls": calls})
@@ -306,7 +309,7 @@ class AgentLoop:
                                                     else f"skill:{call['name']}")  # fmt: skip
                 self._ui("tool_call_start", call_id=call["id"], turn=turn, skill=call["name"], args=call["arguments"],
                          tool_kind=tk, attempt=len(prev) + 1, retry_of=prev[-1][0] if prev and not prev[-1][1] else None,
-                         catalogue_ref=ref)  # fmt: skip
+                         catalogue_ref=ref, model=decided_by)  # fmt: skip
                 tc0 = time.monotonic()
                 executed = False
                 if n_calls >= b.max_tool_calls:

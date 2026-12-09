@@ -157,7 +157,9 @@ class ReplayProvider:
 
 
 class RecordingProvider:
-    """Wrap a provider and record ``(request_key, raw response)`` of every call (used to author cassettes).
+    """Wrap a provider and record ``(request_key, raw response)`` of every call (used to author cassettes). A reply in
+    the loop cassette form (``{"tool_calls", "text"}``) also records ``"model"`` when the provider reported a model of
+    its own (not just the request's placeholder), so a replay can say which model decided.
 
     Example:
         >>> from agentic_humanoids.agent.llm.mock import MockProvider
@@ -182,5 +184,8 @@ class RecordingProvider:
         key = request_key(
             messages, tools, [hashlib.sha256(i).hexdigest() for i in images or []], temperature, m
         )
-        self.records.append((key, resp.raw))
+        raw = resp.raw
+        if isinstance(raw, dict) and "tool_calls" in raw and resp.model and resp.model != m:
+            raw = {**raw, "model": resp.model}
+        self.records.append((key, raw))
         return resp
