@@ -184,9 +184,11 @@ class Pipeline:
 
 
 def build_pipeline(pc: PipelineConfig, *, fake: bool = False, runs_dir: str | Path | None = None,
-                   tracker_overrides: dict | None = None) -> Pipeline:  # fmt: skip
+                   tracker_overrides: dict | None = None, video: Any = None) -> Pipeline:  # fmt: skip
     """Wire the pipeline. ``fake=True``: kinematic fake simulator on CPU (``gt`` perception only). Otherwise Isaac Lab on
     the visible GPU; a live perception backend installs the torso camera **before** Isaac starts (run under bwrap).
+    ``video``: the Isaac runtime's run video (``IsaacButtonRuntime(video=...)``: None = off, ``"auto"``); with a live
+    perception backend it is dropped unless ``video.record.with_perception`` is true.
 
     Example (CPU):
         >>> build_pipeline(load_pipeline_config(), fake=True).orch.sim.__class__.__name__
@@ -212,8 +214,12 @@ def build_pipeline(pc: PipelineConfig, *, fake: bool = False, runs_dir: str | Pa
         if os.environ.get("AH_ISOLATE") == "bwrap":
             os.environ["CUDA_VISIBLE_DEVICES"] = "0"  # the bwrap namespace exposes exactly one GPU (ordinal 0)
         pcfg = install_live_camera(pc.perception.backend, list(pc.perception.overrides))
-        sim = IsaacButtonRuntime(cfg, inject_scene=False, tracker_overrides=tracker_overrides or {"gpu": 0})
+        sim = IsaacButtonRuntime(cfg, inject_scene=False, tracker_overrides=tracker_overrides or {"gpu": 0}, video=video)
         extra["perception_config"] = pcfg
+    elif video is not None:
+        from agentic_humanoids.orchestrator.isaac_runtime import IsaacButtonRuntime
+
+        sim = IsaacButtonRuntime(cfg, tracker_overrides=tracker_overrides, video=video)
     else:
         sim = None  # OrchestratorRuntime.from_config launches Isaac with the default scene
     orch = OrchestratorRuntime.from_config(cfg, sim=sim, runs_dir=runs_dir, tracker_overrides=tracker_overrides)

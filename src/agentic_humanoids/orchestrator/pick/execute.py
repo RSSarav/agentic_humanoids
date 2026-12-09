@@ -62,7 +62,7 @@ from agentic_humanoids.orchestrator.pick.grasp_servo import make_pick_servo
 from agentic_humanoids.orchestrator.reporting import RunWriter
 from agentic_humanoids.schemas import ExecutionResult, ExecutionStatus, Provenance, SkillRequest, Timings
 
-__all__ = ["PickRuntime", "execute_pick_skill", "pick_runtime_of", "GRASP_MODE", "classify_failure"]
+__all__ = ["PickRuntime", "execute_pick_skill", "pick_runtime_of", "skill_outcome_text", "GRASP_MODE", "classify_failure"]
 
 GRASP_MODE = "attach (attachment abstraction: fixed Dex3 fingers)"
 
@@ -165,6 +165,22 @@ def _result(req: SkillRequest, status: ExecutionStatus, *, error: ErrorInfo | No
                            telemetry_path=_rel(telemetry_path), provenance=Provenance(skill_id=req.skill_id, seed=req.seed, extra=extra or {}))  # fmt: skip
 
 
+def skill_outcome_text(req: SkillRequest, res: ExecutionResult) -> str:
+    """One banner line for a finished skill: ``skill(object) STATUS`` plus the failure mode or error code.
+
+    Example:
+        >>> req = SkillRequest(skill_id="pick_side_table", object_id="cube_red")
+        >>> skill_outcome_text(req, _result(req, ExecutionStatus.TASK_FAILED, extra={"failure_mode": "drift"}))
+        'pick_side_table(cube_red) TASK_FAILED (drift)'
+        >>> skill_outcome_text(req, _result(req, ExecutionStatus.SUCCEEDED))
+        'pick_side_table(cube_red) SUCCEEDED'
+    """
+    ex = res.provenance.extra or {}
+    why = ex.get("failure_mode") or (None if res.error is None else res.error.code.value)
+    name = f"{req.skill_id}({req.object_id})" if req.object_id else req.skill_id
+    return f"{name} {res.status.value}" + (f" ({why})" if why and res.status != ExecutionStatus.SUCCEEDED else "")
+
+
 def execute_pick_skill(req: SkillRequest, runtime: Any, *, closed_loop: bool | None = None, run_dir=None,
                        condition: str | None = None) -> ExecutionResult:  # fmt: skip
     """Execute ``pick_side_table`` / ``pick_ground`` / ``place`` (see module docstring). Never raises.
@@ -182,6 +198,7 @@ def execute_pick_skill(req: SkillRequest, runtime: Any, *, closed_loop: bool | N
     rd: Path | None = None
     writer: RunWriter | None = None
     timings: dict[str, float] = {}
+    rt: PickRuntime | None = None
     try:
         rt = pick_runtime_of(runtime)
         if rt is None:
@@ -195,6 +212,9 @@ def execute_pick_skill(req: SkillRequest, runtime: Any, *, closed_loop: bool | N
         if rd is not None:
             writer = RunWriter(rd)
         closed = req.closed_loop if closed_loop is None else bool(closed_loop)
+        label = getattr(rt.sim, "set_video_label", None)  # run video banner (orchestrator.video); fakes have none
+        if label is not None:
+            label("skill", f"{req.skill_id}({req.object_id})" if req.object_id else req.skill_id)
         extra |= {"profile": prof, "closed_loop": closed, "condition": condition or ("closed (re-ground + pick servo)" if closed else "open loop"),
                   "motion_source": f"API-1 {rt.pcfg.motion_source.transport}/{rt.pcfg.motion_source.mode} (step-1 pick generation)",
                   "grasp_style": rt.pcfg.grasp.style}  # fmt: skip
@@ -207,6 +227,12 @@ def execute_pick_skill(req: SkillRequest, runtime: Any, *, closed_loop: bool | N
     except Exception as e:  # noqa: BLE001 - API boundary
         res = _result(req, ExecutionStatus.ERROR, error=from_exception(e, stage="orchestrator.pick"), extra=extra, timings=timings)
     res.timings.total_s = time.time() - t0
+    label = getattr(getattr(rt, "sim", None), "set_video_label", None)
+    if label is not None:  # the banner keeps each skill's outcome on screen (e.g. a place called after a failed pick)
+        try:
+            label("last", skill_outcome_text(req, res))
+        except Exception:  # noqa: BLE001 - a video label never breaks the API-2 result
+            pass
     if writer is not None:
         try:
             res.run_dir = _rel(rd)

@@ -10,12 +10,16 @@ every reset, so the scene is ground only. ``--dr on|off`` sets the tracker's dom
 
 Outputs in ``--out``: ``rows.jsonl`` (one JSON line per run, also printed), ``summary.json`` and ``summary.md``
 (per-clip successes / falls), and per-run ``telemetry/<clip>_s<seed>.npz`` (for MuJoCo replay clips) unless
-``--no-telemetry``. ``--resume`` skips (clip, seed) pairs already in ``rows.jsonl``; ``--run-timeout-s`` ends a stuck run
+``--no-telemetry``. Per run ``video/<clip>_s<seed>/world_camera.mp4`` is the Isaac RTX world camera (``configs/ui.yaml``
+preset ``button``; run under ``AH_ISOLATE=bwrap`` on clifford, else the MuJoCo replica labelled ``KINEMATIC REPLAY - no
+physics``); ``--no-video`` turns it off. ``--resume`` skips (clip, seed) pairs already in ``rows.jsonl``; ``--run-timeout-s`` ends a stuck run
 with exit code 75 after recording a ``TIMEOUT`` row (``common.watchdog``), so a relaunch with ``--resume`` finishes.
 
 Run (GPU):
     scripts/remote/clifford/run_job.sh 5 logs/play_motion_dr_on.log .envs/sonic/bin/python \
         scripts/orchestrator/run_play_motion.py --seeds 0 1 2 --dr on --out runs/orchestrator/play_motion/dr_on
+    # with the Isaac RTX video (clifford): AH_ISOLATE=bwrap scripts/remote/clifford/run_job.sh <gpu> logs/<name>.log \
+    #     .envs/sonic/bin/python scripts/orchestrator/run_play_motion.py ... --hard-exit
 Example (CPU, kinematic fake):
     .envs/sonic/bin/python scripts/orchestrator/run_play_motion.py --fake --clips squat_001__A359 --seeds 0 \
         --out runs/orchestrator/play_motion/fake
@@ -153,6 +157,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="per-run stall timeout; exit 75 after a TIMEOUT row",
     )
     ap.add_argument("--no-telemetry", action="store_true")
+    ap.add_argument("--no-video", action="store_true",
+                    help="do not record <out>/video/<clip>_s<seed>/ (Isaac RTX camera; MuJoCo replica without RTX)")
+    ap.add_argument("--hard-exit", action="store_true",
+                    help="end with os._exit(0) after the summary and close(): with the Isaac RTX camera under bwrap the process does "
+                         "not exit after close() (wave2_play_video_v1 hung 10 min after done), and run_job.sh "
+                         "writes EXIT_CODE only once it does")
     a = ap.parse_args(list(argv) if argv is not None else None)
 
     known = list_example_clips()
@@ -185,7 +195,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         over = (
             None if a.dr is None else {"domain_randomization": a.dr == "on", "push_events": False}
         )
-        sim = IsaacButtonRuntime(load_orchestrator_config(), tracker_overrides=over)
+        sim = IsaacButtonRuntime(load_orchestrator_config(), tracker_overrides=over,
+                                 video=None if a.no_video else "auto")
     rt = _SimOnly(sim)
     print(
         json.dumps(
@@ -209,7 +220,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     watchdog = RunWatchdog(a.run_timeout_s, on_timeout=on_timeout)
     for clip, seed in todo:
         with watchdog.guard(f"{clip}|{seed}"):
+            start = getattr(sim, "start_video", None)  # orchestrator.video (Isaac runtime only)
+            if start is not None:
+                start(out / "video" / f"{clip}_s{seed}", skill=f"play_motion({clip})")
             row = run_row(rt, clip, seed, a.dr, tel)
+            stop = getattr(sim, "stop_video", None)
+            vid = stop(clip=clip, seed=seed) if stop is not None else None
+            row["video"] = None if not vid else {"source": vid["source"], "mp4": {k: str(v) for k, v in vid["mp4"].items()}}
         record(row)
     if hasattr(sim, "close"):
         sim.close()
@@ -222,6 +239,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         json.dumps({"event": "done", "overall": summ["overall"], "s": round(time.time() - t0, 1)}),
         flush=True,
     )
+    if a.hard_exit:  # only after a normal finish
+        import os
+
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os._exit(0)
     return 0
 
 

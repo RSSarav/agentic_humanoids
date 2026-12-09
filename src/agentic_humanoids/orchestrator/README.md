@@ -427,6 +427,28 @@ config hash of the effective config (API-3: orchestrator + retry + agent config)
 written last). `reporting.load_run(dir)` reads it back. A run dir that cannot be created is recorded in
 `provenance.extra.notes`; the APIs still return a result.
 
+## Run videos (`video.py`, `configs/ui.yaml` `video`)
+Both Isaac runtimes (`isaac_runtime.IsaacButtonRuntime`, `pick.runtime.IsaacPickRuntime`) mix in `RunVideoMixin`. A
+runtime records only when asked: `video="auto"` or a `sim.cameras.VideoSession` (`make_video_session(scene_kind)`,
+built before SONIC launches so the Isaac RTX cameras are part of the scene). The default `video=None` adds no cameras
+and leaves Kit's render settings alone. The recording scripts opt in: `pick_run.py`, `run_play_motion.py`,
+`run_nl_demo.py` (through `build_pipeline(video=...)`). A runtime with perception's RTX torso camera gets no video
+unless `video.record.with_perception: true` (`video.runtime_video`; why: [docs/modules/orchestrator.md](../../../docs/modules/orchestrator.md)).
+
+```python
+rt.start_video("<run>/video", run="t_sort_probe_L0_s0")   # Isaac RTX world (+ close-up for pick scenes), 1280x720, 25 fps
+rt.set_video_label("skill", "place")                        # banner label; the segment name is shown as `phase`
+rt.add_video_overlay(lambda ctx: [f"step {ctx['step']}"])   # generic hook: extra banner lines per captured step
+rt.stop_video()        # -> world_camera.mp4, closeup_camera.mp4, composite.mp4, provenance.json (source, why)
+```
+
+While the attachment grasp holds an object the banner reads `ATTACHED: <obj> (sim weld, not a physical grasp)`.
+`execute_pick_skill` sets the `skill` label itself. On hosts without Isaac RTX (no `AH_ISOLATE=bwrap`, or a blocked
+driver) the same calls produce the MuJoCo replica, every frame labelled `KINEMATIC REPLAY - no physics`. Scripts that
+record: `scripts/orchestrator/pick_run.py` (`<out>/<run_id>/video/`), `run_nl_demo.py` (`<out>/<case>_s<seed>/video/`),
+`run_play_motion.py` (`<out>/video/<clip>_s<seed>/`); each has `--no-video`. Details and measured cost:
+[`sim/cameras/README.md`](../sim/cameras/README.md).
+
 ## Retry policy (079, `configs/orchestrator_retry.yaml`)
 | code | action |
 |---|---|
@@ -461,7 +483,8 @@ and every retry is a `{"event": "retry", "attempt": k}` row in the state log. Pe
 | `drift_warp.py` | 152: arm re-IK / heading warp of the remaining reference; `ArmServo` (pre-press hand feedback + opt-in executed clearance guard, `frame_step`); `on_step` callbacks |
 | `approach.py` | 140: standoff state (per hand), walk bank (double-support stops; foot-displacement index `feet_index` / `best_feet`), approach selection, corrective-step policy, `feet_midpoint` |
 | `runtime.py` | `SimRuntime` protocol, step recorder, segment result |
-| `isaac_runtime.py` | SONIC + button wall + in-loop detector (GPU); last tracked reference frame (`reference_frame`) |
+| `isaac_runtime.py` | SONIC + button wall + in-loop detector (GPU); last tracked reference frame (`reference_frame`); run video (`RunVideoMixin`) |
+| `video.py` | run videos of the Isaac runtimes: `make_video_session`, `runtime_video` (opt-in, perception-safe), `RunVideoMixin` (`start_video` / `set_video_label` / `add_video_overlay` / `stop_video`) |
 | `skill_executors.py` | registry of skill executors: a new skill plugs into API-2 / API-3 with `register_skill_executor` |
 | `pipeline.py` | `configs/pipeline.yaml` -> wired API-3 runtime: agent provider, perceiver (gt or live camera), motion source |
 | `live_perception.py` | API-3 perceiver on live Isaac RTX torso-camera frames (perception backends; bwrap); `make_c3p_runtime` (C3p: fiducial in view, capture retries, `orch.extra["c3p"]` handles) |
@@ -497,6 +520,7 @@ runs C3p presses.
 ```bash
 OMP_NUM_THREADS=2 CUDA_VISIBLE_DEVICES= .envs/sonic/bin/python -m pytest tests/unit/test_orchestrator_*.py \
     --doctest-modules src/agentic_humanoids/orchestrator -q -p no:cacheprovider          # CPU, ~1-2 min
+OMP_NUM_THREADS=4 .envs/sonic/bin/python -m pytest -q tests/unit/test_run_video.py   # run videos with fake cameras (CPU)
 OMP_NUM_THREADS=4 scripts/remote/clifford/run_job.sh 6 logs/orch_test_sim.log .envs/sonic/bin/python -m pytest \
     tests/sim/test_orchestrator_sim.py -m sim -q -p no:cacheprovider                    # GPU, Isaac + SONIC
 ```

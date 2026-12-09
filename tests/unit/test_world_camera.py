@@ -54,12 +54,12 @@ def test_look_at_rejects_degenerate():
 def test_intrinsics_and_projection():
     K = intrinsics(640, 480, 60.0)
     assert np.isclose(K[0, 0], 320 / np.tan(np.radians(30)))
-    c = WorldCameraConfig()
+    c = load_video_config().world_camera            # the configured (720p) camera
     uv = project(c, [c.target_m, c.eye_m])
-    assert np.allclose(uv[0], [320, 240])
+    assert np.allclose(uv[0], [c.width / 2, c.height / 2])
     assert np.isnan(uv[1]).all()                   # the eye itself is not in front of the camera
     # a point 0.5 m above the target projects above the centre (smaller v); robot + table corners are in view
-    assert project(c, [np.add(c.target_m, [0, 0, 0.5])])[0, 1] < 240
+    assert project(c, [np.add(c.target_m, [0, 0, 0.5])])[0, 1] < c.height / 2
     pts = [[0, 0, 0], [0, 0, 1.35], [1.35, 0.5, 0.75], [1.35, -0.5, 0.75], [0.75, 0.5, 0.75], [0.75, -0.5, 0.75]]
     uv = project(c, pts)
     assert np.all((uv[:, 0] > 0) & (uv[:, 0] < c.width) & (uv[:, 1] > 0) & (uv[:, 1] < c.height)), uv
@@ -82,7 +82,7 @@ def test_capture_schedule():
 def test_config_file_and_overrides():
     vc = load_video_config()
     assert vc.source in ("mujoco_egl", "isaac_rtx", "replay_mp4")
-    assert (vc.world_camera.width, vc.world_camera.height) == (640, 480)
+    assert (vc.world_camera.width, vc.world_camera.height) == (1280, 720)
     assert load_video_config(overrides=["video.source=isaac_rtx"]).source == "isaac_rtx"
     with pytest.raises(Exception):
         VideoConfig(source="webcam")
@@ -92,7 +92,7 @@ def test_config_file_and_overrides():
     assert p["static"] and not p["collision"]
     assert replica_objects(vc.probe.table)[0]["size"] == [s / 2 for s in vc.probe.table.size_m]
     rc = replica_render_config(vc)
-    assert rc["size"] == [640, 480] and rc["camera"]["track"] is False
+    assert rc["size"] == [1280, 720] and rc["camera"]["track"] is False
 
 
 def test_recorder_and_gate(tmp_path):

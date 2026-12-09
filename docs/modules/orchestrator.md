@@ -135,12 +135,28 @@ Run directory: `result.json`, `plan.json`, `approach.json`, `motion_reach.npz`, 
 `manifest.json` (git SHA, submodule SHAs, config hash, seeds), which is written last.
 `reporting.load_run(dir)` reads it back.
 
+Run videos (`orchestrator.video`): both Isaac runtimes record the Isaac RTX cameras of `configs/ui.yaml` `video`
+(world camera; plus a workspace close-up for pick scenes) into `<run>/video/` (`world_camera.mp4`, `closeup_camera.mp4`,
+`composite.mp4`, `provenance.json`), 1280x720 at 25 fps = sim real time, with a banner (sim time, skill, phase,
+`ATTACHED: <obj> (sim weld, not a physical grasp)`):
+
+```python
+rt.start_video("runs/x/video", run="x"); rt.set_video_label("skill", "place"); rt.add_video_overlay(hook); rt.stop_video()
+```
+
+`IsaacPickRuntime(..., video=make_video_session(scene_kind))` / `IsaacButtonRuntime(..., video="auto")`; `video=None` (the
+default) or `video.record.enabled: false` = no video. Without Isaac RTX on the host (no `AH_ISOLATE=bwrap`, blocked
+driver) the same calls write the MuJoCo replica, labelled `KINEMATIC REPLAY - no physics` on every frame.
+
+Runtimes that carry perception's RTX torso camera (`IsaacButtonRuntime(inject_scene=False)` in `pipeline.py`, `live_perception.py`, `run_nl_button.py`, `demo_e2e/run_e2e.py`; `IsaacPickRuntime(camera=...)`) get no video session unless `video.record.with_perception: true`: the session's `video.rtx` settings are global Kit render settings (antialiasing, samples per pixel, DLSS mode) and would change the perception images, and its render gate would starve the torso camera. With `with_perception: true` the video records ungated and leaves Kit's render settings at their defaults; what that costs and whether it changes perception results has not been measured.
+`video.runtime_video(video, scene_kind, perception_camera)` applies this rule.
+
 ## Configs read
 
 `configs/orchestrator.yaml` (condition presets, approach, re-grounding, press clip, servo, drift warp, `banks`,
 `api1` source, `state_timeouts_s`, CLI ranges, `tracker_overrides`), `configs/orchestrator_retry.yaml` (retry
 policy, `benchmark_mode`), `configs/orchestrator_pick.yaml` (pick / place), `configs/orchestrator_play_motion.yaml`,
-`configs/orchestrator_rotate_wrist.yaml`, `configs/pipeline.yaml` / `configs/pipeline_full.yaml` (`agent.provider`, `perception.backend`, `motion.source`), and through the tracker `configs/tracking.yaml` and `configs/scenes/button.yaml`.
+`configs/orchestrator_rotate_wrist.yaml`, `configs/pipeline.yaml` / `configs/pipeline_full.yaml` (`agent.provider`, `perception.backend`, `motion.source`), `configs/ui.yaml` `video` (run videos), and through the tracker `configs/tracking.yaml` and `configs/scenes/button.yaml`.
 Banks: `runs/orchestrator/bank/press_stand` (built by `scripts/orchestrator/build_press_bank.py`) and
 `runs/import_dc/Button_Press` (adapter import), see
 [getting_started](../getting_started.md#3-local-data-some-modules-read-built-from-the-submodules).

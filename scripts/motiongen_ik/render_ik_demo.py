@@ -60,7 +60,7 @@ def render(out: str) -> None:
 
     from agentic_humanoids.frames import quat_to_mat
     from agentic_humanoids.render.config import load_config
-    from agentic_humanoids.render.core import MotionArrays, render_frames
+    from agentic_humanoids.render.core import MotionArrays, preview_frames as render_frames
     from agentic_humanoids.render.scene import mjcf_path
     from agentic_humanoids.render.video import write_video
     from agentic_humanoids.schemas import load_npz
@@ -110,7 +110,7 @@ def render_grid(g2a: str, radius: int, cells: list[str], out: str) -> None:
     import mujoco
 
     from agentic_humanoids.render.config import load_config
-    from agentic_humanoids.render.core import MotionArrays, render_frames
+    from agentic_humanoids.render.core import MotionArrays, preview_frames as render_frames
     from agentic_humanoids.render.scene import mjcf_path
     from agentic_humanoids.render.video import write_video
     from agentic_humanoids.schemas import load_npz

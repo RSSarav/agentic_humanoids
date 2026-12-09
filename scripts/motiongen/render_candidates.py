@@ -12,7 +12,7 @@ from pathlib import Path
 
 import numpy as np
 
-from agentic_humanoids.render.core import MotionArrays, render_frames, side_by_side
+from agentic_humanoids.render.core import MotionArrays, preview_frames as render_frames, side_by_side
 
 ap = argparse.ArgumentParser()
 ap.add_argument("out")

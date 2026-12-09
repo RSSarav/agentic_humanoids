@@ -8,7 +8,8 @@ only.
 ## Purpose
 
 This module renders small headless mp4 clips of G1 motions for demos, failure analysis and eval videos. It can
-show a translucent reference "ghost", primitive scene objects and text overlays. It is the project's video path.
+show a translucent reference "ghost", primitive scene objects and text overlays. It is the debug / preview video
+path; videos of Isaac runs are recorded by the Isaac RTX cameras (`sim.cameras`, see [sim.md](sim.md)).
 
 ## How it works
 
@@ -76,7 +77,10 @@ AH_ISOLATE=bwrap scripts/remote/clifford/run_job.sh <idle gpu> logs/render_tests
 
 ## Limitations
 
-* Kinematic replay only: the video shows exactly the recorded states, not a new simulation.
+* Kinematic replay only: the video shows exactly the recorded states, not a new simulation. Since wave 2 every frame
+  says so (top-right label: `KINEMATIC REPLAY - no physics`, `REFERENCE MOTION PREVIEW - not simulated` or
+  `MuJoCo kinematic render - no physics`; `render_frames(kind_label=...)`), and videos of Isaac runs come from the
+  Isaac RTX cameras (`sim.cameras`, `<run>/video/`); this module is the debug / preview path.
 * `traj.npz` files from SONIC's own eval store joints in **Isaac Lab order**, so always call `reorder_joints`.
 * `render_telemetry` has no reference root, so the ghost is posed at the executed root. This isolates joint
   tracking error. Use `render_compare(ghost_root="ref")` to show drift.

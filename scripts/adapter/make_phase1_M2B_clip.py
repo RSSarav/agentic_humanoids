@@ -22,7 +22,7 @@ sys.path.insert(0, str(REPO / "src"))
 from agentic_humanoids.adapter.blend import blend_from_state  # noqa: E402
 from agentic_humanoids.adapter.timescale import time_scale  # noqa: E402
 from agentic_humanoids.frames import quat_from_yaw  # noqa: E402
-from agentic_humanoids.render.core import MotionArrays, render_frames, side_by_side  # noqa: E402
+from agentic_humanoids.render.core import MotionArrays, preview_frames as render_frames, side_by_side  # noqa: E402
 from agentic_humanoids.schemas import load_npz  # noqa: E402
 
 

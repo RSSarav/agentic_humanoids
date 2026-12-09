@@ -13,6 +13,12 @@ Grasp window: a reference may carry ``provenance["grasp_window"] = {open_frame, 
 frames to control steps (lead-in + time scale, also after a servo hot-swap). The window is sticky: once open it stays
 open across holds and later segments until a reference's ``release_frame`` (place) or :meth:`release`.
 
+**Run video** (opt-in: ``video="auto"`` or a ``sim.cameras.VideoSession``; default None records nothing):
+on hosts where Isaac RTX renders, the world camera and the workspace close-up are added to SONIC's scene at launch and
+``start_video(<run>/video)`` / ``stop_video()`` record them (banner: sim time, skill, segment name as ``phase``, and
+``ATTACHED: <obj> (sim weld, not a physical grasp)`` while the attachment grasp holds an object); elsewhere the frames
+come from the MuJoCo replica labelled ``KINEMATIC REPLAY - no physics`` (see ``orchestrator.video``).
+
 The CPU stand-in with the same interface is :class:`agentic_humanoids.orchestrator.pick.fakes.KinematicPickRuntime`.
 
 Example (GPU, ~1 min start-up)::
@@ -39,6 +45,7 @@ from agentic_humanoids.frames import Pose, quat_yaw
 from agentic_humanoids.orchestrator.geometry import pelvis_pose
 from agentic_humanoids.orchestrator.motion_ops import tracker_args
 from agentic_humanoids.orchestrator.runtime import OnStep, SegmentResult, StepRecorder
+from agentic_humanoids.orchestrator.video import RunVideoMixin, runtime_video
 from agentic_humanoids.schemas import CanonicalMotion
 
 __all__ = ["PickRuntimeBase", "IsaacPickRuntime", "object_dicts", "bottom_z"]
@@ -191,7 +198,7 @@ class PickRuntimeBase:
                                                 np.asarray(obj_vels.get(self._basket_obj, np.zeros(3))), att == self._basket_obj))
 
 
-class IsaacPickRuntime(PickRuntimeBase):
+class IsaacPickRuntime(RunVideoMixin, PickRuntimeBase):
     """SONIC + pick-scene props + attachment grasp + detectors (see module docstring).
 
     Args:
@@ -199,7 +206,10 @@ class IsaacPickRuntime(PickRuntimeBase):
         pcfg: pick config. spec: first layout (props are fixed for the process; later layouts move them).
         tracker_overrides: extra ``TrackerConfig`` overrides (e.g. ``{"gpu": 0}``).
         camera: perception config (with ``capture.seg_labels``) to add the torso RTX camera (bwrap), or None.
-        app_hooks: extra ``SonicTracker`` app hooks run before SONIC builds the env, e.g.
+        video: None (default: no video cameras, Kit render settings untouched), ``"auto"`` (default camera of
+            ``configs/ui.yaml``) or a ``sim.cameras.VideoSession`` (``orchestrator.video.make_video_session``). With a
+            perception ``camera`` it is dropped unless ``video.record.with_perception`` is true (``runtime_video``).
+        app_hooks: extra ``SonicTracker`` app hooks run before SONIC builds the env (after the video's own hooks), e.g.
             ``[sim.cameras.world_camera_app_hook(wc)]`` for the third-person world camera (needs
             ``tracker_overrides={"enable_cameras": True}`` and bwrap on clifford).
 
@@ -209,7 +219,7 @@ class IsaacPickRuntime(PickRuntimeBase):
     """
 
     def __init__(self, ocfg: Any, pcfg: Any, spec: Any, tracker_overrides: dict | None = None, camera: Any = None,
-                 app_hooks: list | None = None) -> None:  # fmt: skip
+                 video: Any = None, app_hooks: list | None = None) -> None:  # fmt: skip
         from agentic_humanoids.tracking.config import TrackerConfig
         from agentic_humanoids.tracking.sonic_tracker import SonicTracker
 
@@ -217,6 +227,11 @@ class IsaacPickRuntime(PickRuntimeBase):
         self.cfg, self.pcfg, self.spec = ocfg, pcfg, spec
         props = spec.prop_specs()
         ov = dict(ocfg.tracker_overrides) | dict(tracker_overrides or {})
+        self.video = runtime_video(video, None, perception_camera=camera is not None)
+        hooks = []
+        if self.video is not None:
+            ov |= self.video.tracker_overrides()
+            hooks = self.video.app_hooks()
         if camera is not None:
             from agentic_humanoids.perception.capture.isaac_scene import install_capture_patches
 
@@ -225,8 +240,10 @@ class IsaacPickRuntime(PickRuntimeBase):
         else:
             ov["props"] = [dataclasses.asdict(p) for p in props]
         t0 = time.time()
-        self.tr = SonicTracker(TrackerConfig.load(overrides=ov), app_hooks=app_hooks)
+        self.tr = SonicTracker(TrackerConfig.load(overrides=ov), app_hooks=[*hooks, *(app_hooks or [])])
         self.launch_s = time.time() - t0
+        if self.video is not None:
+            self.video.attach(self.tr)
         from agentic_humanoids.sim.scene_handle import PropSceneHandle
 
         self.prop_names = [p.name for p in props]
@@ -414,6 +431,7 @@ class IsaacPickRuntime(PickRuntimeBase):
             raise AHError(sim_error(f"set_reference failed: {type(e).__name__}: {e}", stage="tracking")) from e
         self._seg += 1
         self._last_motion = motion
+        self._video_set_phase(name)
         res = SegmentResult(name, start_step=self._step, n_lead_in=int(seg.get("n_lead_in", 0)))
         if motion.contact_frame is not None:
             res.contact_step = self._step + res.n_lead_in + int(round(motion.contact_frame * 50.0 / (motion.fps * time_scale)))
@@ -488,6 +506,21 @@ class IsaacPickRuntime(PickRuntimeBase):
             window=bool(self.window_open), attached=-1 if att is None else ids.index(att),
             obj_pos=np.stack([obj_poses[o].pos for o in ids]), obj_quat=np.stack([obj_poses[o].quat for o in ids]),
             terminated=bool(s.get("terminated", False)))  # fmt: skip
+        self._last_obj_poses = obj_poses
+        self._video_step(self._step * self.step_s)
+
+    # ------------------------------------------------------------------ video hooks (orchestrator.video)
+    def _video_attached(self) -> str | None:
+        return self.attached()
+
+    def _video_state(self) -> dict:
+        s = self.tr.robot_state()
+        poses = getattr(self, "_last_obj_poses", None) or {}
+        return {"root_pos": np.asarray(s["root_pos"], dtype=np.float64), "root_quat": np.asarray(s["root_quat"], dtype=np.float64),
+                "q": np.asarray(s["q"], dtype=np.float64), "objects": {k: (p.pos.copy(), p.quat.copy()) for k, p in poses.items()}}
+
+    def _video_replica_objects(self) -> list[dict]:
+        return self.spec.render_objects()
 
     # ------------------------------------------------------------------ outputs
     def tracker_telemetry(self) -> dict:
@@ -521,10 +554,11 @@ class IsaacPickRuntime(PickRuntimeBase):
         return str(out)
 
     def close(self) -> None:
-        """Release the env.
+        """Finish a running video, then release the env.
 
         Example (GPU)::
 
             rt.close()
         """
+        self.stop_video()
         self.tr.close()
