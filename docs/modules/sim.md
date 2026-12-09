@@ -50,6 +50,7 @@ perception's `gt` and `oracle` backends use.
 | `tier_config("main" | "stress", **overrides)`, `sweep_cells(tier)`, `press_command()` | button tiers and sweep grid |
 | `ButtonSceneHandle(scene).set_spring(env_ids, k, c)`, `.button_contact_force()` | per-env spring, cap force |
 | `AttachGrasp(cfg, objects, side="right").update(step, active, palm_pose, palm_vel, obj_poses, obj_vels) -> [GraspEvent]` | grasp state machine (surface or palm-region rule, optional snap) |
+| `SortDetector(containers, objects, cfg, container_cfg, dt_s).update(step, poses, vels, held)` | colour sort (plan M5): per object `correct` (at rest inside the container of its colour) / `swapped` / `on_rim` / `dropped` / `held` / `moving` / `not_placed`; `n_correct`, `success` |
 | `ContainerRestDetector(inner_aabb, half_extents, cfg, dt_s).update(ContainerState(...))` | container place: at rest inside the inner volume, any orientation, bounces allowed (reasons `inside`, `bounced_out`, `rim_resting`, `still_moving`, `not_released`) |
 | `ButtonDetector`, `PickDetector`, `BasketDetector`, `KickDetector(direction)`, `SeatedDetector.from_spec(spec)`, `SquatDetector(cfg, dt_s, standing_z)`, `PunchDetector(pad, cfg, dt_s)` | detectors |
 | `ButtonDetector.result()` keys `rule`, `contact_data`, `success_contact`, `success_legacy`, `activating_link`, `peak_hand_force_n` (added; `success` follows the configured rule) | contact-verified button press |
@@ -76,7 +77,7 @@ travel 2-3 mm). The commanded press goes 15-20 mm past the face with a 0.3-0.5 s
 ## Configs read
 
 `configs/scenes/button.yaml` (button base = main tier), `configs/sim/button_tiers.yaml`,
-`configs/sim/scenes/*.yaml`, `configs/sim/grasp.yaml`, `configs/sim/detectors.yaml` (`pick`, `basket`, `container`, `kick`, `sit`, `squat`, `punch`), `configs/sim/m3a_smoke.yaml`
+`configs/sim/scenes/*.yaml`, `configs/sim/grasp.yaml`, `configs/sim/detectors.yaml` (`pick`, `basket`, `container`, `sort`, `kick`, `sit`, `squat`, `punch`), `configs/sim/m3a_smoke.yaml`
 (smoke runs, scripted probe, acceptance thresholds), `configs/sim/hand_collision_vertices.npz`,
 `configs/sim/dex3_link_hulls.npz` (per-link Dex3 hulls for contact attribution and the offline verifier).
 

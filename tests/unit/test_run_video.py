@@ -375,3 +375,35 @@ def test_execute_pick_skill_never_raises_around_video_labels(monkeypatch):
     rt = types.SimpleNamespace(sim=types.SimpleNamespace(set_video_label=bad_label), pcfg=types.SimpleNamespace(skills={}))
     monkeypatch.setattr(ex, "pick_runtime_of", lambda r: rt)
     assert ex.execute_pick_skill(req, object()).status.value == "ERROR"   # unknown profile; the label error stays inside
+
+
+def test_sort_preset_frames_every_sort_layout():
+    """The ``sort`` preset (M5): for all 6 layouts the three buckets (outer walls, floor to rim) and the three cubes
+    project inside the world and the overhead close-up images; the robot at the sort stance (+- the seed perturbation,
+    feet to head) is inside the world image."""
+    from agentic_humanoids.orchestrator.pick.config import load_pick_config
+    from agentic_humanoids.orchestrator.pick.scenes import sort_scene
+
+    vc = load_video_config()
+    assert vc.scene_presets["sort"] == "sort"
+    cams = camera_set(vc, "sort")
+    pc = load_pick_config()
+
+    def inside(c, pts, margin):
+        uv = project(c, pts)
+        return bool(np.all((uv[:, 0] >= margin) & (uv[:, 0] <= c.width - margin) & (uv[:, 1] >= margin) & (uv[:, 1] <= c.height - margin)))
+
+    for layout in range(6):
+        s = sort_scene(pc, layout)
+        pts = []
+        for c in s.extras["containers"].values():
+            lo, hi = c["inner_aabb"]
+            pts += [(x, y, z) for x in (lo[0] - 0.012, hi[0] + 0.012) for y in (lo[1] - 0.012, hi[1] + 0.012) for z in (lo[2], hi[2])]
+        for o in s.objects:
+            if o.object_id.startswith("cube_"):
+                pts += [(o.pos[0] + dx, o.pos[1] + dy, o.pos[2] + dz) for dx in (-0.05, 0.05) for dy in (-0.05, 0.05) for dz in (-0.05, 0.05)]
+        assert inside(cams["world"], pts, margin=20), layout
+        assert inside(cams["closeup"], pts, margin=10), layout
+    sx, sy, _ = pc.sort.stance_xy_yaw
+    robot = [(sx + dx, sy + dy, z) for dx in (-0.1, 0.1) for dy in (-0.3, 0.3) for z in (0.0, 1.35)]
+    assert inside(cams["world"], robot, margin=20)

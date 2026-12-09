@@ -18,6 +18,7 @@ This README is drafted from each file's own docstring or header comment (`script
 | `orchestrator_play_motion.yaml` | play_motion execution (issue 155): lead-in, final hold and time margin for one SONIC example clip. |
 | `orchestrator_rotate_wrist.yaml` | rotate_wrist execution (wave2): mechanical wrist rotation (minimum-jerk speed, lead-in, settle, joint-limit margin, closed-loop correction, success tolerance vs the requested angle) and the Isaac validation matrix (standing, holding, agent episodes). The agent angle bound lives only in `skill_semantics.yaml`. |
 | `orchestrator_pick.yaml` | Pick / place execution through SONIC (orchestrator.pick; issues 061 tabletop side pick, 062 ground pick, |
+| `orchestrator_executors.yaml` | Executor kinds of API-2 (plan M4): skill id -> kind (`generated_reach`, `engineered_place`, `walk`, `named_clip`, `ready`) + params; the `return_to_ready` posture. |
 | `orchestrator_retry.yaml` | Failure handling / retry policy (issue 079). Loaded by agentic_humanoids.orchestrator.retry.load_retry_policy(). |
 | `perception.yaml` | Perception module (src/agentic_humanoids/perception). Loaded by perception.config.load_perception_config(). |
 | `release_scan.yaml` | Pre-release history scan (`scripts/tools/release_scan.py`): secret / hygiene regex rules, large-blob threshold, git-ignored local files whose host and user values are searched for. |

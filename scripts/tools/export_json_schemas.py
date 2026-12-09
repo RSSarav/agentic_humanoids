@@ -20,6 +20,7 @@ from agentic_humanoids.schemas import (
     SkillRequest,
     TaskRequest,
     TaskResult,
+    WorldState,
 )
 from agentic_humanoids.schemas.agent import (
     AskClarificationCall,
@@ -40,6 +41,7 @@ MODELS = [
     SelectSkillCall,
     AskClarificationCall,
     ReportInfeasibleCall,
+    WorldState,
 ]
 #: non-model schemas: file name -> JSON Schema factory (the UI event union, ticket M7)
 EXTRA = {"ui_events.json": ui_events_json_schema}

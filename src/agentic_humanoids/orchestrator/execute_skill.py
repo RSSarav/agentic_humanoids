@@ -346,7 +346,10 @@ def _execute_skill(req: SkillRequest, runtime: OrchestratorRuntime, *, closed_lo
     kp = kind_for_skill(req.skill_id)  # executor kind (configs/orchestrator_executors.yaml, plan M4)
     if kp is not None:
         kind, params = kp
-        return kind.run(req, runtime, params, run_dir=run_dir, closed_loop=closed_loop, condition=condition)
+        try:  # a kind never raises across the API
+            return kind.run(req, runtime, params, run_dir=run_dir, closed_loop=closed_loop, condition=condition)
+        except Exception as e:  # noqa: BLE001
+            return _result(req, ExecutionStatus.ERROR, error=from_exception(e, stage="execute_skill"))
     return _execute_press(req, runtime, closed_loop=closed_loop, run_dir=run_dir, condition=condition)
 
 

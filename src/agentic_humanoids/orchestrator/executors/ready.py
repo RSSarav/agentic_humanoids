@@ -52,7 +52,7 @@ def ready_reference(q_meas, q_body, ready_arms, root_pos, root_quat, *, move_s: 
 
     Example:
         >>> m = ready_reference(np.full(29, 0.2), np.zeros(29), np.zeros(29), [0, 0, 0.79], [1, 0, 0, 0], move_s=0.2, hold_s=0.1)
-        >>> m.num_frames, float(m.q[0, 22]), float(m.q[-1, 22]), float(m.q[-1, 0])
+        >>> m.num_frames, round(float(m.q[0, 22]), 4), float(m.q[-1, 22]), float(m.q[-1, 0])
         (16, 0.2, 0.0, 0.0)
     """
     n_move = max(2, int(round(move_s * fps)) + 1)
