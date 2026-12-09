@@ -88,19 +88,23 @@ sim cut) recording ran at 6.87 steps/s with 38.6 ms renders. To trade quality fo
 (12.5 fps), `record.closeup: false`, or a smaller size. The output videos are 740 frames = 29.60 s at 25 fps for a
 29.6 s sim clip, in every file (`world_camera.mp4`, `closeup_camera.mp4`, `composite.mp4`).
 
-**M0b pick -> place with cameras on** (`pick_run.py --task t_sort_probe --limit 2`, `logs/wave2_pick_video_v2.log`,
-`runs/orchestrator/pick/t_sort_video_v2/t_sort_probe_L0_s{0,1}/video/`):
+**M0b pick -> place with cameras on** (`pick_run.py --task t_sort_probe --limit 2`, `logs/wave2_pick_video_v5.log`,
+`runs/orchestrator/pick/t_sort_video_v5/t_sort_probe_L0_s{0,1}/video/`):
 
-* Outcomes: s0 picked the cube (`pick_success`), then the cube missed the basket (`place:drop`; it lies on the floor
-  next to the basket in the video). s1 failed `pick:drift`. 0/2 tasks succeeded. This matches the 6 cm cube baseline
-  without cameras (pick 4/9, place 1/4 given a pick).
-* The videos are 924 frames (36.96 s) and 677 frames (27.08 s), 1280x720 per camera and 2560x720 composite. In this run
-  they were encoded afterwards with `finalize_run_video` from the run's frames, because the in-run encode failed: the
-  checkout was missing the `common/video_labels.py` file it imports. The frames themselves were recorded in the run.
-* Stills checked by eye (`video/stills/`): the banner is legible at every size. The skill and phase read
-  `pick_side_table(cube_red)` / `pick` and then `place(basket)` / `place_plan_hold` / `place` / `after_place`. The yellow
-  `ATTACHED: cube_red (sim weld, not a physical grasp)` line shows from the grasp until the release. The world view
-  shows the table, three cubes, basket and robot throughout, including the cube held at head height.
+* Outcomes: s0 picked the cube (`pick_success`), then the cube missed the basket (`place:drop`; release 0.3 mm from the
+  basket centre; the cube lies on the floor next to the basket in the video). s1 failed `pick:drift`. 0/2 tasks
+  succeeded. The 6 cm cube baseline without cameras was pick 4/9 and place 1/4 given a pick. Runs v2 and v4 gave the
+  same outcomes and the same frame counts. They had an empty walk-bank index cache in the cluster worktree, so v5,
+  with the real bank, is the reference run. Wall time per cell was 371 s (s1) and 476 s (s0).
+* Videos were encoded in the run (`provenance.json`: `source isaac_rtx`, `physics true`, no errors). s0 has 924 frames
+  (36.96 s) and s1 has 677 frames (27.08 s), the same in `world_camera.mp4`, `closeup_camera.mp4` (1280x720) and
+  `composite.mp4` (2560x720), so playback runs in sim real time.
+* Stills checked by eye (`video/stills/composite_t*.png`): the banner is legible. The skill and phase read
+  `pick_side_table(cube_red)` / `approach0`, `settle0`, `generation_hold`, `pick`, then `place(basket)` /
+  `place_plan_hold`, `place`, `after_place`. The yellow `ATTACHED: cube_red (sim weld, not a physical grasp)` line
+  shows from the grasp to the release. The world view keeps the table, the three cubes, the basket and the robot in
+  frame throughout, including the cube held at head height. The close-up keeps the held cube in frame with the
+  current preset; the first preset cut it off (v2).
 
 MuJoCo renders that remain (debug only) label themselves: `render.overlay` `REPLAY_LABEL` for replays of recorded runs
 (`scripts/orchestrator/pick_render_clip.py`, `render_press_clip.py`, `render_play_motion_clip.py`, the fallback of
