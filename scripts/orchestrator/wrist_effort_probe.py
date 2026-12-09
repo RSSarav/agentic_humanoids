@@ -23,14 +23,14 @@ and once per run the asset's limits as Isaac sees them (``joint_pos_limits``, ``
 * ``tracking`` -- none of the above (small residual).
 
 Usage (GPU, sonic env, physics only: any cluster):
-    scripts/remote/clifford/run_job.sh <gpu> logs/wrist_effort_v1.log env PYTHONPATH=src \\
-        .envs/sonic/bin/python scripts/orchestrator/wrist_effort_probe.py --out runs/orchestrator/wrist/effort_v1 --hard-exit
+    scripts/remote/clifford/run_job.sh <gpu> logs/<name>.log env PYTHONPATH=src \\
+        .envs/sonic/bin/python scripts/orchestrator/wrist_effort_probe.py --out runs/orchestrator/wrist/<name> --hard-exit
 
 Writes ``<out>/steps.jsonl`` (one row per control step during each call), ``<out>/asset.json`` and
 ``<out>/summary.json`` (per call: end-of-call ref / pd_target / q / torques and the verdict).
 
 Example output line (one per call):
-    {"call": "right_pitch_to_40", "verdict": "policy_target", "ref_deg": 70.0, "pd_target_deg": 23.9, "q_deg": 23.2, ...}
+    {"call": "right_pitch_to_40", "verdict": "policy_target", "ref_deg": 70.0, "pd_target_deg": 20.535, "q_deg": 24.053, ...}
 """
 
 from __future__ import annotations
