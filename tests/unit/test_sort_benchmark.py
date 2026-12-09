@@ -303,7 +303,7 @@ def test_cli_print_commands_is_a_shell_script_and_rejects_unknown_conditions(cap
     cli = _cli()
     assert cli.main(["--print-commands", "--gpu", "2"]) == 0
     lines = capsys.readouterr().out.splitlines()
-    assert len([x for x in lines if not x.startswith("#")]) == 12 and all(" run_job.sh 2 " in x for x in lines if not x.startswith("#"))
+    assert len([x for x in lines if not x.startswith("#")]) == 12 and all("/run_job.sh 2 logs/" in x for x in lines if not x.startswith("#"))
     assert [x for x in lines if x.startswith("#")] == [f"# {c}: blocked (G1 (agent semantics merge): plan mode cannot express the sort yet)"
                                                       for c in ("plan_replay", "plan_live")]  # fmt: skip
     with pytest.raises(SystemExit, match="unknown condition"):
