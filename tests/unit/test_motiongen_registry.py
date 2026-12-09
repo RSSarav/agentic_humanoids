@@ -133,7 +133,7 @@ def test_mechanical_skill_generates_nothing_and_must_not_set_generation_fields(t
     rw = load_registry().get("rotate_wrist")
     assert (rw.pipeline, rw.target_kind, rw.hint_template, rw.text_prompt, rw.generates) == (
         "mechanical", "joint_command", None, None, False)
-    assert rw.required_inputs == ["side", "axis", "angle_deg"] and not rw.agent_enabled
+    assert rw.required_inputs == ["side", "axis"] and not rw.agent_enabled   # + exactly one of angle_deg / target_deg
     assert load_registry().get("turn the wrist").skill_id == "rotate_wrist"
     txt = (REPO / "configs/skills.yaml").read_text()
     i = txt.index("  rotate_wrist:")
