@@ -48,9 +48,13 @@ Replay mode only: `python -m agentic_humanoids.ui --replay runs/ui/<run>` stream
 ## Environment
 
 `.envs/sonic` (Python 3.11): `fastapi` 0.115.7, `uvicorn` 0.29.0, `starlette` 0.45.3, `httpx` 0.28.1 (TestClient) and
-`websockets` were already installed there as Isaac Sim dependencies (checked on bluesclues).
+`websockets` were already installed there as Isaac Sim dependencies (checked on the GPU cluster).
 `scripts/env/install_sonic_env.sh` now pins them explicitly, so a rebuilt env keeps them. `config`, `tail`, `replay`,
 `frames` and `demo_episode` are pure Python (pydantic only); only `server` and `__main__` need fastapi/uvicorn.
+Replay on a laptop, without the sonic env: any Python 3.11 env with
+`pip install -e . --no-deps && pip install fastapi uvicorn websockets pydantic pyyaml numpy` (see
+[docs/modules/ui.md](../../../docs/modules/ui.md#run-it)). `websockets` (or `wsproto`) is required: plain `uvicorn` has
+no WebSocket implementation, so the page loads but `/ws` answers 404.
 
 ## Public interface
 
@@ -121,7 +125,7 @@ what the code writes (wall-clock fields aside).
 
 ## Measured
 
-- CPU, bluesclues: `tests/unit/test_ui_server.py` 22 passed (3 consecutive runs); `--doctest-modules
+- CPU, cluster `.envs/sonic`: `tests/unit/test_ui_server.py` 22 passed (3 consecutive runs); `--doctest-modules
   src/agentic_humanoids/ui` passed.
 - A real uvicorn server on loopback (`scripts/ui/serve.py`, fixture `sort3_out_of_reach`) answered `GET /` (200,
   2521 B) and `/static/app.js` (200). A `websockets` client at `speed=4` received all 54 events in seq order in

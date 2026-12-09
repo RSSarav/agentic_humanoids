@@ -40,6 +40,19 @@ browser page served by its own process. The page reads a run folder that the epi
 # laptop: ssh -L 8200:localhost:8200 <cluster>  ->  http://localhost:8200
 ```
 
+Replay on a laptop (no Isaac Sim, no GPU): copy the run folder over, then in the repository root, in any Python 3.11
+environment (venv, conda, uv):
+
+```bash
+pip install -e . --no-deps && pip install fastapi uvicorn websockets pydantic pyyaml numpy
+python -m agentic_humanoids.ui --replay <run folder>                        # -> http://127.0.0.1:8200
+```
+
+These are the server's whole third-party imports (`fastapi`, `uvicorn`, `pydantic`, `yaml`, `numpy`) plus `websockets`,
+which `uvicorn` needs to serve `/ws` (without it the page loads and the event stream gets 404). Checked in a fresh
+Python 3.11.17 venv with only these packages (fastapi 0.166.0, uvicorn 0.56.0, websockets 17.4): `/api/run` and all
+52 events of `tests/fixtures/ui/sort3_claude_replay` over `/ws`.
+
 ## Interface
 
 The routes are `GET /`, `/static/*`, `/api/run`, `/api/events?resume_from=N`, `/api/state` and `/video/<name>`.
