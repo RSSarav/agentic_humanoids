@@ -25,6 +25,8 @@ snap_pocket_x_m: 0.085
 snap_palm_surface_m: 0.020
 snap_gap_m: 0.005
 snap_blend_s: 0.3
+snap_keep_z: true          # keep the attach-time position across the plate (z) instead of centring it: the region already
+                           # holds the centre within the plate; centring lifted the cube 2.5 cm (support-clearance palm height)
 # Snap limit: an attach whose snap would move the object more than max_snap_m or turn it more than max_snap_deg is
 # refused (snap_limit: refuse; the hand keeps moving and may attach later in the window) or attached and flagged
 # (snap_limit: flag, GraspEvent.snap_over_limit). null = no limit. Bounds the abstraction's kinematic correction: before

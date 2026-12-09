@@ -71,6 +71,7 @@ class GraspConfig(BaseModel):
     snap_palm_surface_m: float = 0.020
     snap_gap_m: float = 0.005
     snap_blend_s: float = 0.3
+    snap_keep_z: bool = False
     max_snap_m: float | None = None
     max_snap_deg: float | None = None
     snap_limit: Literal["refuse", "flag"] = "refuse"
@@ -223,7 +224,7 @@ def _nearest_axis_rotation(R: np.ndarray) -> np.ndarray:
 def canonical_rel(shape: str, size, rel0: Pose, side: str, cfg: GraspConfig) -> Pose:
     """Canonical in-hand pose of an object in the palm frame: faces aligned with the palm (boxes / cylinders: the
     axis-aligned rotation nearest the attach-time one; spheres keep theirs), centre ``snap_pocket_x_m`` along the
-    fingers and in the middle of the hand plate (z = 0), its palm-side face ``snap_gap_m`` off the palm surface
+    fingers and in the middle of the hand plate (z = 0; with ``snap_keep_z`` at its attach-time z), its palm-side face ``snap_gap_m`` off the palm surface
     (``snap_palm_surface_m`` from the palm point, toward +y for the right hand, -y for the left).
 
     Example:
@@ -232,13 +233,16 @@ def canonical_rel(shape: str, size, rel0: Pose, side: str, cfg: GraspConfig) -> 
         ([0.085, 0.055, 0.0], [1.0, 0.0, 0.0, 0.0])
         >>> canonical_rel("box", (0.06, 0.06, 0.1), Pose([0.1, -0.05, 0.0]), "left", GraspConfig()).pos.round(3).tolist()
         [0.085, -0.055, 0.0]
+        >>> canonical_rel("box", (0.06, 0.06, 0.1), Pose([0.1, 0.07, -0.02]), "right", GraspConfig(snap_keep_z=True)).pos.round(3).tolist()
+        [0.085, 0.055, -0.02]
     """
     R0 = quat_to_mat(rel0.quat)
     R = R0 if shape == "sphere" else _nearest_axis_rotation(R0)
     half = primitive_half_extents(shape, size)
     half_y = float(half[0]) if shape == "sphere" else float(np.abs(R[1]) @ half)  # object extent along the palm normal
     sgn = -1.0 if side == "left" else 1.0
-    pos = np.array([cfg.snap_pocket_x_m, sgn * (cfg.snap_palm_surface_m + cfg.snap_gap_m + half_y), 0.0])
+    z = float(rel0.pos[2]) if cfg.snap_keep_z else 0.0  # snap_keep_z: no move across the plate (the region bounds |z|)
+    pos = np.array([cfg.snap_pocket_x_m, sgn * (cfg.snap_palm_surface_m + cfg.snap_gap_m + half_y), z])
     return Pose(pos, mat_to_quat(R))
 
 
