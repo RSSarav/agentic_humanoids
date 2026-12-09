@@ -1,0 +1,27 @@
+# Agent UI (docs/plan_generalist_mvp.md section 4). The `video` block is read by sim.cameras.world_camera
+# (load_video_config) and measured by scripts/ui/probe_world_camera.py (ticket M0c); the UI server (M8) owns the rest.
+config_version: 1
+video:
+  source: mujoco_egl        # mujoco_egl | isaac_rtx | replay_mp4 (set from the M0c probe: see sim/cameras/README.md)
+  fps: 10.0                 # target video rate of the UI stream (frames/s of sim time)
+  world_camera:             # one world-fixed third-person camera, shared by isaac_rtx and the mujoco_egl replica
+    eye_m: [2.6, -1.9, 1.7]       # camera position, world (env-local) frame, z-up; robot starts at the origin facing +x
+    target_m: [0.45, 0.0, 0.75]   # look-at point: between the robot pelvis and the table
+    up: [0.0, 0.0, 1.0]           # world up used to level the image (no roll)
+    width: 640
+    height: 480
+    hfov_deg: 60.0                # horizontal field of view (pinhole, square pixels, centred principal point)
+    clip_near_m: 0.05
+    clip_far_m: 50.0
+    every_n_steps: 5              # capture one frame every N control steps (50 Hz): 5 -> 10 fps of sim time
+    jpeg_quality: 85
+    renders_per_capture: 1        # gated mode only: Kit render calls before a capture reads the camera
+  probe:                    # scripts/ui/probe_world_camera.py only
+    clip: macarena_001__A545      # SONIC example clip (1375 frames = 27.5 s at 50 Hz)
+    lead_in_s: 1.0
+    extra_hold_s: 1.0
+    settle_steps: 50              # standing steps after each reset, before the timed clip
+    table:                        # static, collision-free box so the frame shows "robot + table" (visual only)
+      size_m: [0.6, 1.0, 0.75]    # x (depth), y (width), z (height); top at z = 0.75
+      center_m: [1.05, 0.0, 0.375]
+      rgb: [0.55, 0.4, 0.25]

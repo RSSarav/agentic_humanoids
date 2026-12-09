@@ -1,0 +1,176 @@
+"""M0c probe: can a headless world-fixed RGB camera record the robot while SONIC tracks a ~30 s clip, and at what cost?
+
+Tracks one SONIC example clip (``configs/ui.yaml`` ``video.probe.clip``) once per *condition* inside one Isaac process
+and measures control steps per wall-clock second of ``SonicTracker.execute`` (lead-in + clip + hold):
+
+* ``--mode off``: physics-only Kit, no camera (``enable_cameras: false``); conditions are plain repeats;
+* ``--mode camera``: RTX Kit with ``scene["ui_world_camera"]`` (``sim.cameras.world_camera``); a condition
+  ``<name>:<N>`` writes a JPEG every N control steps, ``<name>:0`` keeps the camera but never reads it, and a trailing
+  ``g`` (``n5g:5g``) gates Kit rendering so it runs only on capture steps (``sim.cameras.recorder.RenderGate``).
+
+Each condition writes ``<out>/<name>/{frames/*.jpg, index.jsonl, world_camera.mp4}``; ``--replica N`` also renders the
+first condition's telemetry with the MuJoCo EGL replica (``sim.cameras.replica``) every N steps. The summary goes to
+``<out>/probe_result.json`` and one ``M0C_RESULT`` line per condition. Run on ONE GPU through the job runner; the camera
+mode needs ``AH_ISOLATE=bwrap`` on clifford (driver 570.133.07):
+
+  AH_ISOLATE=bwrap scripts/remote/clifford/run_job.sh <gpu> logs/m0c_camera.log env PYTHONPATH=src \\
+      .envs/sonic/bin/python scripts/ui/probe_world_camera.py --mode camera --out runs/ui/m0c/camera \\
+      --conditions cam_noread:0 n5:5 n10:10 n5g:5g n10g:10g --replica 5
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+REPO = Path(os.environ.get("AH_ROOT") or Path(__file__).resolve().parents[2])
+sys.path.insert(0, str(REPO / "src"))
+
+STEP_HZ = 50.0
+
+
+def parse_condition(spec: str) -> tuple[str, int, bool]:
+    """``"name:N"`` / ``"name:Ng"`` -> ``(name, N, gated)``.
+
+    Example:
+        >>> parse_condition("n5g:5g"), parse_condition("off:0")
+        (('n5g', 5, True), ('off', 0, False))
+    """
+    name, _, n = spec.partition(":")
+    gated = n.endswith("g")
+    return name, int(n.rstrip("g") or 0), gated
+
+
+def driver_version() -> str | None:
+    """NVIDIA driver version from ``nvidia-smi`` (None if unavailable).
+
+    Example:
+        >>> v = driver_version(); v is None or v.count(".") >= 1
+        True
+    """
+    try:
+        out = subprocess.run(["nvidia-smi", "--query-gpu=driver_version,name", "--format=csv,noheader"],
+                             capture_output=True, text=True, timeout=30)
+        return out.stdout.strip().splitlines()[0] if out.returncode == 0 and out.stdout.strip() else None
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def log(msg: str) -> None:
+    """Tagged progress line.
+
+    Example:
+        >>> log("hi")
+        [m0c] hi
+    """
+    print(f"[m0c] {msg}", flush=True)
+
+
+def main() -> int:  # noqa: C901, PLR0915  (one linear probe)
+    """Launch SONIC (+ camera), run each condition, write the summary, then hard-exit (Kit may hang on close).
+
+    Example:
+        >>> # python scripts/ui/probe_world_camera.py --mode off --out runs/ui/m0c/off --conditions off1:0 off2:0
+        >>> # -> "M0C_RESULT mode=off cond=off1 every_n=0 gated=False status=ok steps=1475 steps_per_s=..."
+    """
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--mode", choices=["camera", "off"], required=True)
+    ap.add_argument("--out", required=True)
+    ap.add_argument("--conditions", nargs="+", default=None)
+    ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--max-sim-s", type=float, default=0.0, help="cut each condition after this much sim time (0 = full)")
+    ap.add_argument("--replica", type=int, default=0, help="MuJoCo EGL replica of the first condition every N steps")
+    ap.add_argument("--set", nargs="*", default=[], help="configs/ui.yaml overrides, e.g. video.world_camera.hfov_deg=50")
+    args = ap.parse_args()
+    os.chdir(REPO)
+
+    from agentic_humanoids.sim.cameras import CAMERA_KEY, load_video_config, table_prop, world_camera_app_hook
+    from agentic_humanoids.sim.cameras.recorder import RenderGate, WorldCameraRecorder, assemble_mp4
+    from agentic_humanoids.tracking.example_clips import load_example_clip
+
+    vc = load_video_config(overrides=args.set)
+    wc, pc = vc.world_camera, vc.probe
+    camera = args.mode == "camera"
+    conds = [parse_condition(c) for c in (args.conditions or (["n5:5", "n10:10"] if camera else ["off:0"]))]
+    out = REPO / args.out
+    out.mkdir(parents=True, exist_ok=True)
+    isolate = os.environ.get("AH_ISOLATE", "none")
+    if isolate == "bwrap":
+        os.environ["CUDA_VISIBLE_DEVICES"] = "0"  # the bwrap namespace exposes exactly one GPU (ordinal 0)
+    meta = {"mode": args.mode, "driver": driver_version(), "isolate": isolate, "clip": pc.clip, "seed": args.seed,
+            "world_camera": wc.model_dump(), "cuda_visible_devices": os.environ.get("CUDA_VISIBLE_DEVICES")}
+    log(f"meta {json.dumps(meta)}")
+
+    from agentic_humanoids.tracking.config import TrackerConfig
+    from agentic_humanoids.tracking.sonic_tracker import SonicTracker
+
+    ov = {"enable_cameras": camera, "props": [table_prop(pc.table)], "work_dir": f"{args.out}/_tracker",
+          "log_dir": "logs/ui"}
+    t0 = time.time()
+    tr = SonicTracker(TrackerConfig.load(overrides=ov), app_hooks=[world_camera_app_hook(wc)] if camera else [])
+    meta["launch_s"] = round(time.time() - t0, 1)
+    log(f"SONIC launched in {meta['launch_s']} s (camera={camera}); Kit log {tr._launch_log}")
+    cam = tr.isaac_scene[CAMERA_KEY] if camera else None
+    gate = RenderGate(tr.mc._env.sim) if camera else None
+    motion = load_example_clip(pc.clip)
+    budget = motion.q.shape[0] / motion.fps + pc.lead_in_s + pc.extra_hold_s + 5.0
+    max_s = min(budget, args.max_sim_s) if args.max_sim_s > 0 else budget
+
+    results = []
+    for i, (name, every_n, gated) in enumerate(conds):
+        tr.reset(seed=args.seed)
+        tr.step(pc.settle_steps)
+        rec = None
+        if camera and every_n > 0:
+            rec = WorldCameraRecorder(cam, out / name, every_n, wc.jpeg_quality, gate=gate,
+                                      renders_per_capture=wc.renders_per_capture)
+            tr.add_step_callback(rec)
+        if gated and gate is not None:
+            gate.enable()
+        t1 = time.perf_counter()
+        r = tr.execute(motion, name=f"m0c/{name}", align=True, lead_in_s=pc.lead_in_s, extra_hold_s=pc.extra_hold_s,
+                       max_s=max_s)
+        wall = time.perf_counter() - t1
+        if gate is not None:
+            gate.disable()
+        row = {"cond": name, "every_n": every_n, "gated": gated, "status": r["status"], "steps": int(r["steps"]),
+               "wall_s": round(wall, 3), "steps_per_s": round(r["steps"] / wall, 2),
+               "realtime_factor": round(r["steps"] / STEP_HZ / wall, 3),
+               "mpjpe_l_mm": round(float(r["mpjpe_l_mm"]), 2)}
+        if rec is not None:
+            rec.close()
+            row.update({f"cam_{k}": v for k, v in rec.summary().items()})
+            if rec.rows:
+                try:
+                    row["mp4"] = str(Path(assemble_mp4(rec.frames_dir, out / name / "world_camera.mp4",
+                                                       STEP_HZ / every_n)).relative_to(REPO))
+                except Exception as e:  # noqa: BLE001  (video is a by-product; the timing is the result)
+                    row["mp4_error"] = repr(e)
+        if i == 0 and args.replica > 0:
+            try:
+                from agentic_humanoids.sim.cameras.replica import render_replica
+
+                rep = render_replica(tr.telemetry_arrays(), vc, out / "replica", args.replica, wc.jpeg_quality,
+                                     pc.table)
+                rep["mp4"] = str(Path(assemble_mp4(out / "replica" / "frames", out / "replica" / "replica.mp4",
+                                                   STEP_HZ / args.replica)).relative_to(REPO))
+                meta["replica"] = rep
+                log(f"replica {json.dumps(rep)}")
+            except Exception as e:  # noqa: BLE001
+                meta["replica"] = {"error": repr(e)}
+                log(f"replica FAILED {e!r}")
+        results.append(row)
+        log("M0C_RESULT mode=" + args.mode + " " + " ".join(f"{k}={v}" for k, v in row.items()))
+        (out / "probe_result.json").write_text(json.dumps({"meta": meta, "results": results}, indent=1))
+    log(f"done: {out.relative_to(REPO)}/probe_result.json")
+    sys.stdout.flush()
+    os._exit(0)  # Kit shutdown can hang under bwrap; everything is on disk
+
+
+if __name__ == "__main__":
+    sys.exit(main())
