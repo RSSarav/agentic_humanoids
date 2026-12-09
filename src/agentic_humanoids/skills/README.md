@@ -33,7 +33,7 @@ preset `pelvis_sit` does not exist yet); target, effector, playback limits, dete
 | Name | What it does |
 |---|---|
 | `load_catalogue(path=None, presets_path=None) -> Catalogue` | load + validate `configs/skills.yaml` v2 and the presets; a v1 file raises `ValueError` |
-| `catalogue_from_doc(doc, raw, source)` | same from an already parsed document (the registry uses it so the file is parsed once: `load_registry()` takes 9.5 ms vs 9.0 ms for the v1 file, local laptop, mean of 20) |
+| `catalogue_from_doc(doc, raw, source)` | same from an already parsed document (the registry uses it so the file is parsed once) |
 | `Catalogue.get(id_or_alias)` | entry by id or alias (case-insensitive); `AHError(UNKNOWN_SKILL)` otherwise |
 | `Catalogue.preset_for(spec, variant=None)` | the `ConstraintPreset` of a skill/variant, `None` if it generates nothing or the preset is undefined |
 | `legacy_view(spec, catalogue=None)` | the version-1 `motiongen.registry.SkillSpec` of an entry |
@@ -64,8 +64,17 @@ goldens `schemas/json/SkillSpec.json` and `schemas/json/ConstraintPreset.json`.
   (`constraints` default, `legacy` = the old template functions).
 
 Both files' bytes enter `motiongen.api.config_hash`, and `Registry.version` is the sha256 of `configs/skills.yaml`,
-so the M1 rewrite changed every API-1 `config_hash` / cache key once (the motion bank is keyed by skill and target,
-not by these hashes; M2's `rekey_bank.py` handles the cache).
+so the M1 rewrite changed every API-1 `config_hash` once. Consequences:
+
+- API-1 cache keys miss once (the motion bank is keyed by skill and target, not by these hashes; M2's planned
+  `scripts/tools/rekey_bank.py` re-keys the bank and cache).
+- Precomputed eval candidate sets (`eval.candidate_cache`) record the `config_hash` they were made with; every set made
+  before M1 is now reported `stale` (the sweep preflight refuses it, CAND regenerates it on a GPU). `rekey_bank.py` is
+  not planned to cover these sets: regenerate them with `scripts/eval/precompute_candidates.py`.
+- The agent registry version string (`Registry.version`) changes.
+
+`configs/motiongen/pick.yaml` `hint_templates` no longer drives generation: `hints.build_hint` reads the presets. Those
+numbers feed only the oracle functions (`hints.TEMPLATES`) and must equal the presets (a test checks it).
 
 ## Tests
 
@@ -85,7 +94,8 @@ PYTHONPATH=src .envs/sonic/bin/python -m pytest -q --doctest-modules src/agentic
 
 - **New generated skill:** add an entry to `configs/skills.yaml` naming an existing preset (or add the preset to
   `configs/motiongen/constraint_presets.yaml` first). It appears in `load_registry()` with no code change
-  (`test_a_new_skill_is_one_catalogue_entry`). Until M2, `motiongen.api.generate_motion` still routes by pipeline id,
+  (`test_a_new_skill_is_one_catalogue_entry`); so does a `status: planned` entry or a new variant name (the legacy
+  `SkillSpec.variant` is any name from the entry's `variants`). Until M2, `motiongen.api.generate_motion` still routes by pipeline id,
   so a new pipeline needs the motiongen steps in `src/agentic_humanoids/motiongen/README.md`.
 - **New executor kind that generates nothing:** add it to `schemas.skill.NOT_GENERATED_EXECUTORS` and, while the
   legacy view exists, to `EXECUTOR_PIPELINE`.

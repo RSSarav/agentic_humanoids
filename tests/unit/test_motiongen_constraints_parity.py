@@ -164,3 +164,42 @@ def test_build_hint_uses_presets_and_legacy_switch_gives_the_same_hint(tmp_path,
     assert cmod.preset_impl() == "legacy"
     old = hints.build_hint(spec, [0.1, 1.1, 1.1])
     assert np.array_equal(new.hint, old.hint) and new.meta == old.meta and new.text == old.text
+
+
+def test_ramp_on_an_end_window_is_rejected_by_the_schema():
+    from agentic_humanoids.schemas.skill import Constraint
+
+    with pytest.raises(ValueError, match="fixed-length window"):
+        Constraint(joint="right_wrist", window=(20, "end"), ramp={"up": (0.0, 0.1, 10)})
+    with pytest.raises(ValueError, match="before frame 0"):
+        Constraint(joint="right_wrist", window=(-5, 10))                       # absolute windows start at >= 0
+    with pytest.raises(ValueError, match="end before start"):
+        Constraint(joint="right_wrist", window=(10, 5))
+
+
+def test_negative_contact_window_needs_a_covering_check():
+    from agentic_humanoids.schemas.skill import ConstraintPreset
+
+    c = {"joint": "right_wrist", "window": (-15, -5), "rel": "contact"}
+    with pytest.raises(ValueError, match="t_contact.check"):
+        ConstraintPreset(t_contact={"const": 5}, constraints=[c])                       # no check at all
+    with pytest.raises(ValueError, match="t_contact.check"):
+        ConstraintPreset(t_contact={"const": 20, "check": (-10, 0)}, constraints=[c])   # check does not cover -15
+    p = ConstraintPreset(t_contact={"const": 5, "check": (-15, 0)}, constraints=[c])
+    with pytest.raises(AHError) as ei:                                                  # t + lo < 0: refused
+        build_control(p, [0.0, 1.0, 0.5])
+    assert ei.value.code.value == "INVALID_REQUEST"
+
+
+def test_builder_guard_refuses_windows_the_schema_cannot_see():
+    """Defensive: a preset built without validation still never slices silently or crashes with a numpy error."""
+    from agentic_humanoids.schemas.skill import Constraint, ConstraintPreset, TContact
+
+    neg = ConstraintPreset.model_construct(t_contact=TContact(const=5), constraints=[
+        Constraint(joint="right_wrist", window=(-15, -5), rel="contact")])
+    with pytest.raises(AHError, match="outside"):
+        build_control(neg, [0.0, 1.0, 0.5])
+    ramp = ConstraintPreset(t_contact={"const": 180}, constraints=[
+        {"joint": "right_wrist", "window": (0, 20), "rel": "contact", "ramp": {"up": (0.0, 0.1, 20)}}])
+    with pytest.raises(AHError, match="outside"):                                       # 180 + 20 > 196
+        build_control(ramp, [0.0, 1.0, 0.5])

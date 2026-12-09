@@ -53,7 +53,8 @@ GENERATION_FAILED, NO_FEASIBLE_CANDIDATE); nothing raises across the boundary. C
 
 Config fingerprints (no model, any env): `expected_config_hash(req, cfg=None) -> str` is the `provenance.config_hash`
 that `generate_motion(req, cfg=cfg)` records (button skills hash `load_config(cfg)`; pick skills the same config with
-`pick.yaml` attached; both add the bytes of `ranking.yaml`, `ik.yaml`, the sampling file and `configs/skills.yaml`). It
+`pick.yaml` attached; both add the bytes of `ranking.yaml`, `ik.yaml`, the sampling file, `configs/skills.yaml` and
+`configs/motiongen/constraint_presets.yaml`). It
 raises `AHError` INVALID_REQUEST (does not validate / skill without a generation pipeline) or UNKNOWN_SKILL; otherwise
 it returns the hash of the config `generate_motion` runs with, also for failed results that record none
 (GENERATION_FAILED, target / option errors). `hint_files_sha16(req, cfg=None) -> str | None` digests the BYTES of the

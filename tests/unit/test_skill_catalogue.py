@@ -146,6 +146,64 @@ def test_a_new_skill_is_one_catalogue_entry(tmp_path):
     assert "punch:hint_template=wrist_punch" not in load_registry(p).validate_refs()["unresolved"]
 
 
+def _with_extra_skill(tmp_path, sid, body):
+    doc = yaml.safe_load((REPO / "configs/skills.yaml").read_text())
+    doc["skills"][sid] = body
+    p = tmp_path / "skills.yaml"
+    p.write_text(yaml.safe_dump(doc, sort_keys=False))
+    return p
+
+
+def test_registry_accepts_a_planned_entry(tmp_path):
+    """status 'planned' (v2 only) must load through the legacy view, stay hidden from the agent and not be generated."""
+    p = _with_extra_skill(tmp_path, "wave", {
+        "status": "planned", "status_reason": "described, not built", "target": {"kind": "none"},
+        "motion": {"text": "a person waves", "preset": "wrist_wave_undefined", "pipeline": "button_approach"}})
+    assert load_catalogue(p).get("wave").status == "planned"
+    reg = load_registry(p)
+    s = reg.get("wave")
+    assert (s.status, s.agent_enabled, s.hint_template) == ("planned", False, "wrist_wave_undefined")
+    assert "wave" not in [x.skill_id for x in reg.list(for_agent=True, include_experimental=True)]
+    assert "wave:hint_template=wrist_wave_undefined" in reg.validate_refs()["unresolved"]   # tolerated, not raised
+
+
+def test_planned_skill_is_refused_by_api1_validation(tmp_path):
+    from agentic_humanoids.common.errors import AHError
+    from agentic_humanoids.motiongen.service.validation import skill_variant
+
+    p = _with_extra_skill(tmp_path, "wave", {
+        "status": "planned", "status_reason": "idea", "target": {"kind": "none"},
+        "motion": {"text": "a person waves", "preset": "wrist_press", "pipeline": "button_approach",
+                   "default_variant": "stand", "variants": {"stand": {}}}})
+    with pytest.raises(AHError) as ei:
+        skill_variant(load_registry(p).get("wave"))
+    assert ei.value.info.detail["reason"] == "skill_not_generatable"
+
+
+def test_registry_accepts_a_new_variant_name(tmp_path):
+    """The old 'stand | approach' Literal is gone: any variant name listed in the entry's variants loads."""
+    body = copy.deepcopy(yaml.safe_load((REPO / "configs/skills.yaml").read_text())["skills"]["press_button_stand"])
+    body["motion"]["default_variant"] = "seated"
+    body["motion"]["variants"] = {"seated": {}}
+    body.update(status="experimental", status_reason="test entry", aliases=[])
+    body["agent"]["enabled"] = False
+    p = _with_extra_skill(tmp_path, "press_seated", body)
+    s = load_registry(p).get("press_seated")
+    assert (s.variant, s.variants, s.hint_template) == ("seated", ["seated"], "wrist_press_stand")
+
+
+def test_legacy_spec_variant_must_be_one_of_its_variants():
+    from agentic_humanoids.motiongen.registry import SkillSpec as LegacySpec
+
+    base = dict(skill_id="x", status="supported", effector={}, contact_semantics="none", target_kind="none")
+    assert LegacySpec(**base, variant="kneel", variants=["kneel", "stand"]).variant == "kneel"
+    assert LegacySpec(**base, variant="stand").variant == "stand"     # v1 entries without a variants list still load
+    with pytest.raises(ValueError, match="is not one of variants"):
+        LegacySpec(**base, variant="kneel", variants=["stand"])
+    with pytest.raises(ValueError, match="cannot be agent_enabled"):
+        LegacySpec(**{**base, "status": "planned"}, status_reason="idea", agent_enabled=True)
+
+
 def test_schema_rejects_inconsistent_entries():
     base = {"id": "x", "status": "experimental", "status_reason": "r", "target": {"kind": "none"}}
     with pytest.raises(ValueError, match="not generated"):

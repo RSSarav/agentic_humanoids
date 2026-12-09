@@ -422,7 +422,9 @@ functions, so the 11 presets reproduce the 11 templates bit for bit over the ups
 (`tests/unit/test_motiongen_constraints_parity.py`). The old registry object is derived (`legacy_view`), field for
 field equal to the version-1 file (`tests/unit/test_skill_catalogue.py`), so nothing downstream changed. What did
 change: the catalogue and preset file bytes are part of `motiongen.api.config_hash` and `Registry.version`, so API-1
-config hashes and cache keys changed once. Read first: `src/agentic_humanoids/schemas/skill.py`, then
+config hashes and cache keys changed once, and every precomputed eval candidate set made before M1 is reported stale
+(`eval.candidate_cache.entry_status`) and must be regenerated. The pick hint numbers now come from the presets;
+`pick.yaml` `hint_templates` only feeds the oracle template functions. Read first: `src/agentic_humanoids/schemas/skill.py`, then
 `src/agentic_humanoids/skills/catalogue.py` (`legacy_view`), then `src/agentic_humanoids/motiongen/constraints.py`.
 
 ## 12. Learning map: where to read first

@@ -111,7 +111,9 @@ def build_control(preset: ConstraintPreset, target: Sequence[float], n_frames: i
     Returns:
         ``(control (J, n_frames, 3) float64, joint_ids (J,) int, t_contact)``; joints in first-appearance order.
         Frames a joint is not constrained on stay exactly 0 (upstream's mask convention). Raises ``AHError``
-        ``INVALID_REQUEST`` when the contact rule's ``check`` window does not fit in ``n_frames``.
+        ``INVALID_REQUEST`` when the contact rule's ``check`` window does not fit in ``n_frames``, or when a window
+        would start before frame 0 or a ramp window would run past the clip (a defensive guard: the schema and the
+        ``check`` rule normally refuse these first).
 
     Example:
         >>> ctl, ids, t = build_control(load_presets()["wrist_press_stand"], [-0.1, 1.125, 0.4])
@@ -129,6 +131,9 @@ def build_control(preset: ConstraintPreset, target: Sequence[float], n_frames: i
         arr = control[ids.index(c.joint_id)]
         a = c.window[0] + (t if c.rel == "contact" else 0)
         b = None if c.window[1] == "end" else c.window[1] + (t if c.rel == "contact" else 0)
+        if a < 0 or (c.ramp and b > n_frames):   # schema + check rule should prevent this; never slice silently
+            raise AHError(invalid_request(f"{name}: hint window [{a}, {b}) of {c.joint} outside {n_frames} frames "
+                                          f"(contact frame {t})", stage="request"))
         point = [0.0, 0.0, 0.0]
         for ax, i in amap.items():
             src = c.pos if c.pos == "target" else c.pos.get(ax, 0.0)   # an omitted axis stays 0 (+ offset)

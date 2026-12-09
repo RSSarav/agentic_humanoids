@@ -54,8 +54,9 @@ class Constraint(AHModel):
     (a dict; axes it omits stay 0, i.e. unconstrained by upstream's mask convention), then ``offset`` is added, then
     ``offset_polar`` ``(r, deg, a1, a2)`` adds ``r cos(deg)`` to ``a1`` and ``r sin(deg)`` to ``a2`` (the upstream elbow
     offset), then ``ramp`` adds ``start + k (stop - start) / frames`` (``form: lerp``) or ``start (1 - k / frames)``
-    (``form: descend``) on frame ``k`` of the window (its length must equal ``frames``). ``rel: contact`` makes the
-    window relative to the contact frame.
+    (``form: descend``) on frame ``k`` of the window (its length must equal ``frames``, so a ramp window cannot end at
+    ``"end"``). ``rel: contact`` makes the window relative to the contact frame; only such a window may start below 0
+    (the preset's ``t_contact.check`` must then cover it, see :class:`ConstraintPreset`).
 
     Example:
         >>> c = Constraint(joint="right_elbow", window=(0, 20), rel="contact", offset_polar=(-0.26, 45.0, "left", "fwd"))
@@ -63,6 +64,11 @@ class Constraint(AHModel):
         (19, (-0.26, 45.0, 'left', 'fwd'))
         >>> Constraint(joint="pelvis", window=(0, "end"), pos={"up": 0.95}).pos
         {'up': 0.95}
+        >>> try:
+        ...     Constraint(joint="right_wrist", window=(20, "end"), ramp={"up": (0.0, 0.1, 10)})
+        ... except ValueError as e:
+        ...     "fixed-length window" in str(e)
+        True
     """
 
     joint: Literal["pelvis", "right_wrist", "left_wrist", "right_elbow", "left_elbow", "right_foot", "left_foot"]
@@ -86,13 +92,20 @@ class Constraint(AHModel):
 
     @model_validator(mode="after")
     def _ramp_fits(self) -> Constraint:
+        lo, hi = self.window
+        if self.rel == "abs" and lo < 0:
+            raise ValueError(f"window {self.window}: an absolute window cannot start before frame 0")
+        if hi != "end" and hi < lo:
+            raise ValueError(f"window {self.window}: end before start")
         for ax, (_start, stop, frames) in self.ramp.items():
             if frames <= 0:
                 raise ValueError(f"ramp on {ax}: frames must be > 0")
             if self.ramp_form == "descend" and stop != 0.0:
                 raise ValueError(f"ramp on {ax}: form 'descend' goes from start to 0, so stop must be 0")
-            if self.window[1] != "end" and self.window[1] - self.window[0] != frames:
-                raise ValueError(f"ramp on {ax}: window length {self.window[1] - self.window[0]} != frames {frames}")
+            if hi == "end":   # the window length would depend on the clip length, the ramp's does not
+                raise ValueError(f"ramp on {ax}: a ramp needs a fixed-length window, not one ending at 'end'")
+            if hi - lo != frames:
+                raise ValueError(f"ramp on {ax}: window length {hi - lo} != frames {frames}")
         return self
 
 
@@ -158,16 +171,36 @@ def _as_num(v: float) -> int | float:
 class ConstraintPreset(AHModel):
     """A named constraint list + contact rule (``configs/motiongen/constraint_presets.yaml``).
 
+    A ``rel: contact`` window that starts before the contact frame (negative start) needs ``t_contact.check`` with
+    ``check[0] <= start``, so a request whose window would begin before frame 0 is refused instead of being sliced
+    wrongly.
+
     Example:
         >>> p = ConstraintPreset(t_contact=TContact(const=30), constraints=[Constraint(joint="right_wrist", window=(20, 40))])
         >>> p.joint_ids
         [21]
+        >>> try:
+        ...     ConstraintPreset(t_contact={"const": 5}, constraints=[{"joint": "right_wrist", "window": (-15, -5),
+        ...                                                             "rel": "contact"}])
+        ... except ValueError as e:
+        ...     "t_contact.check" in str(e)
+        True
     """
 
     description: str | None = None
     upstream: str | None = None
     t_contact: TContact
     constraints: list[Constraint] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def _negative_windows_checked(self) -> ConstraintPreset:
+        starts = [c.window[0] for c in self.constraints if c.rel == "contact" and c.window[0] < 0]
+        if starts:
+            chk = self.t_contact.check
+            if chk is None or chk[0] > min(starts):
+                raise ValueError(f"contact-relative windows start at {min(starts)} frames before contact: "
+                                 f"t_contact.check must be set with check[0] <= {min(starts)} (have {chk})")
+        return self
 
     @property
     def joint_ids(self) -> list[int]:
