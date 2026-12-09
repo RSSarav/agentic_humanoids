@@ -55,6 +55,8 @@ plan-only fixture is `multi_001`. For the executed 083 the engineering `place` i
 | `grasp_servo.py` | `GraspServo` (closed-loop grasp, `servo.mode: grasp`), `replan_tail`, `make_pick_servo` |
 | `stance.py` | approach correction (`approach.mode: corrective`): `stance_check`, `corrective_step`, `reverse_walk`, `approach_corrective` |
 | `place_search.py` | 083 release-point search over the container opening (`place.fallback: closest_reachable`) |
+| `sort_reach.py` | M0a sort reach map, pure part: `configs/sim/scenes/sort_bins.yaml` model, bucket AABB, robot / table keep-outs, sweep cells, `sites_of` / `robust_of`, `select_layouts` |
+| `sort_reach_ik.py` | M0a sort reach map, kinematic part: held-cube pose after a standing side pick (`held_state`), one bucket cell through `closest_reachable_release` (`evaluate_cell`) |
 | `metrics.py` | pure per-run numbers: palm-to-grasp-point distance at the grasp / at the window opening, Wilson text |
 | `runtime.py` | `IsaacPickRuntime`: SONIC + props + attach driver + Pick/Basket detectors, sticky grasp window, telemetry |
 | `fakes.py` | `KinematicPickRuntime` (CPU stand-in, same interface) |
@@ -64,7 +66,7 @@ plan-only fixture is `multi_001`. For the executed 083 the engineering `place` i
 Scripts: `scripts/orchestrator/pick_run.py` (seeded grids, rows.jsonl + summary.json with Wilson CIs; `--set` overrides
 recreate earlier settings), `pick_report.py` (markdown tables), `pick_compare.py` (old-vs-new table, grasp-point errors
 recomputed from telemetry), `pick_ground_workspace.py` (062: lowest palm reachable from the generated / executed crouch),
-`pick_render_clip.py` (MuJoCo EGL clip from telemetry).
+`pick_render_clip.py` (MuJoCo EGL clip from telemetry), `sort_reach_map.py` (M0a bucket reach map, below).
 
 ## Example
 
@@ -80,6 +82,96 @@ rt.sim.reset(0); o = rt.sim.objects()["ball_red"]
 res = execute_pick_skill(SkillRequest(skill_id="pick_ground", object_id="ball_red", target={"position": list(o["pos"]), "frame": "world"}), rt)
 res.status.value, res.metrics["success"]          # ('SUCCEEDED', True)  (kinematic fake; Isaac: IsaacPickRuntime)
 ```
+
+## Sort reach map (plan M0a, kinematic probe)
+
+Question: can three coloured buckets stand so that the robot places a held 6 cm cube into each from ONE standing stance
+next to the table, or does the sort need walking? `scripts/orchestrator/sort_reach_map.py` answers it on the CPU with
+the existing place planner, no SONIC and no physics:
+
+1. **Held state** (`sort_reach_ik.held_state`). The cube sits in the side-grasp strip, 0.33 m ahead of the pelvis
+   (`approach.calib_target_x_m`) and 0.20 m to the grasping hand's side (`approach.standoff_y_abs_m`). `plan_side_back`
+   gives the grasp and lift waypoints and `solve_hand_pose` the arm pose at each (both 0.0 mm residual). The attach
+   offset is the cube centre in the hand frame at the grasp, which is what the attachment grasp welds. The left hand
+   uses the left `ArmChain` directly: the G1 is symmetric, and `left_hand.py` mirrors generated press clips, which this
+   probe does not need.
+2. **Sweep** (`configs/sim/scenes/sort_bins.yaml`). Bucket centres sit on arcs around the pelvis: radius 0.30-0.70 m,
+   bearing every 15 deg. Each bucket is a `basket_object` with 0.22 x 0.22 m inside and 0.15 m walls, standing on the
+   floor or on a 0.3 m or 0.5 m stand. Every cell is run for each hand, so 1296 cells. A cell is skipped as `blocked`
+   when the bucket's outer walls overlap the robot box (robot_base x -0.25..0.20, |y| <= 0.22 m) or the table top
+   plus 3 cm.
+3. **Planner** (`sort_reach_ik.evaluate_cell`). Each remaining cell goes through
+   `place_search.closest_reachable_release`, with the `place` numbers from `configs/orchestrator_pick.yaml`: a 3 x 3
+   grid over the opening at 0.55/0.45/0.35/0.25 m above the rim, and an IK tolerance of 5 cm. The planner predicts
+   where the cube hangs for the pose the IK actually reaches. A cell counts as reachable at the **margin** tier when
+   that predicted centre is inside the opening by r + 3 cm (`detector` tier: inside by r only).
+4. **Robustness and layouts** (`sort_reach.robust_of`, `sites_of`, `select_layouts`). Every usable (cell, hand) is
+   evaluated again from the stance moved ±`stance.lateral_shifts_m` along the table. Sites need a bearing within
+   ±120 deg (beside the robot, not behind it). Layouts are 3 sites with at least 5 cm between their outer walls. They
+   are ranked by their worst predicted centre distance, and each chosen layout differs from the others by a mean
+   matched-site distance of at least 0.15 m.
+
+Measured (cluster bluesclues, sonic env, CPU, 24 workers; run `runs/orchestrator/sort_reach_map/v4`, log
+`logs/m0a_reach_v4.log`; 1296 cells in 222 s, median 9.5 s per cell):
+
+| stand / hand | blocked | reachable (margin) | reachable (detector only) | unreachable |
+|---|---|---|---|---|
+| floor (rim 0.16 m) / right | 123 | 10 | 3 | 80 |
+| floor / left | 123 | 9 | 2 | 82 |
+| 0.3 m (rim 0.46 m) / right | 123 | 24 | 5 | 64 |
+| 0.3 m / left | 123 | 24 | 6 | 63 |
+| 0.5 m (rim 0.66 m) / right | 123 | 24 | 5 | 64 |
+| 0.5 m / left | 123 | 24 | 6 | 63 |
+
+- The table blocks every bucket in front. Within ±120 deg the **right hand reaches only buckets on the right**
+  (bearing -75 to -120 deg, 0.35-0.60 m) and the left hand only buckets on the left; no bucket is reachable by both
+  hands. Only directly behind the pelvis (bearing ±165-180 deg, outside the layout range) do both hands reach.
+- On 0.3 m and 0.5 m stands the reachable band is the same: the planner's release heights (0.25-0.55 m above the rim)
+  absorb the stand height. Floor buckets are reachable only at 0.35-0.50 m from the pelvis.
+- Release height: 51 of the 142 reachable cells place the predicted cube centre 0.58 m over the rim (the first search
+  height, 0.55 m + r). Over all reachable cells the range is 0.28-0.66 m, so the cube falls about 0.4-0.8 m to the bucket floor.
+- **Stance tolerance** (same cells, `--reuse-cells v2`; runs `v3`, `v3_s10`, `v3_s05`):
+
+  | stance shift | layouts with 3/3 buckets |
+  |---|---|
+  | none (nominal stance) | 6 |
+  | ±0.05 m | 6 |
+  | ±0.10 m | 0 |
+  | ±0.15 m | 0 |
+
+  At ±0.10 m the losses are mostly `blocked`: the stance steps onto the near buckets, measured against the robot
+  keep-out box. Buckets 0.5-0.6 m out stay reachable when the stance moves toward them and are lost when it moves away.
+- With 0.30 m buckets (the 083 basket size; run `v3_b30_s10`), even the nominal stance gives 0 layouts with 3/3: two
+  buckets no longer fit on one side.
+
+**DECISION: A, conditional.** All 3 of 3 buckets are reachable from one standing stance. The 6 MVP layouts are recorded
+in `configs/sim/scenes/sort_bins.yaml` (`layouts.candidates`); `layouts.png` in the run draws them. Every layout has two
+buckets on one side (one beside the robot, one behind-beside it) and one on the other side. The condition is that each
+place starts within ±0.05 m (lateral) of the sort stance, and is made **with the hand on the bucket's side**. What M5
+needs from this:
+
+- **Pick with the bucket's hand.** The cube for a right-side bucket must be picked by the right hand. The scene
+  builder therefore places each cube on the side of its bucket's hand, or the pick chooses its hand from the target
+  bucket.
+- **Third cube.** Three cubes 0.23 m apart (`target_clear_m`) cannot all lie inside the standing pick band |y| 0.10-0.30
+  m of one stance (this follows from the config numbers, it was not measured here). So at least one pick happens from a
+  shifted stance. Before that cube's place, the robot either steps back to within 5 cm of the sort stance, or that
+  cube's bucket must be one that `robustness.jsonl` shows reachable from the shifted side. If neither can be met,
+  the fallback is B (walking, M10).
+- **Not covered.** This probe is kinematic only. It does not check arm collisions with bucket walls or stands, SONIC
+  tracking of the carry (several layouts place behind-beside the pelvis, bearing -105 to -120 deg), the cube bouncing
+  out after the drop, or the place executor's held radius. Today the executor uses 0.05 m for non-spheres, not the
+  cube's 0.03 m; M0b changes `_held_radius`. M0b/M5 measure these on the GPU.
+
+```bash
+export AH_CLUSTER_ENV=configs/cluster.env   # laptop side
+scripts/cluster/ah_remote.sh run m0a_reach_v4 -- env CUDA_VISIBLE_DEVICES= OMP_NUM_THREADS=1 \
+  .envs/sonic/bin/python scripts/orchestrator/sort_reach_map.py --tag v4 --workers 24
+# variants: --set "stance.lateral_shifts_m=[-0.10,0.10]" --reuse-cells v4 ; --set "bucket.inner_size=[0.30,0.30,0.15]"
+```
+
+Outputs: `cells.jsonl`, `robustness.jsonl`, `summary.json` (decision, layouts, counts), `table.md` (per stand and hand
+radius x bearing grids), `reach_map.png` (predicted cube centre per cell) and `layouts.png`.
 
 ## Tests / runs
 

@@ -17,6 +17,7 @@ This README is drafted from each file's own docstring or header comment (`script
 | `pick_report.py` | Markdown tables from pick run directories (rows.jsonl + summary.json written by scripts/orchestrator/pick_run.py). |
 | `pick_run.py` | Seeded pick / place runs through SONIC (061 tabletop side pick, 062 ground pick, 082 NL pick via API-3, 083 ball-to-basket). |
 | `pick_walk_calibration.py` | Measured SONIC walk displacements per walk-bank prefix (clip, stop frame), from executed approach logs. |
+| `sort_reach_map.py` | M0a probe (kinematic, CPU): where can 3 buckets stand so the robot places a held 6 cm cube into each from ONE stance? |
 | `probe_runtime.py` | Smoke probe of the orchestrator runtime (sonic env, one GPU): stand, place a button in front, plan a stand-in-place |
 | `render_press_clip.py` | Render orchestrator run directories (``telemetry.npz``) side by side as a small MuJoCo EGL clip (sonic env, headless). |
 | `render_play_motion_clip.py` | Render ``play_motion`` runs (``run_play_motion.py`` telemetry) side by side as a small MuJoCo EGL clip (sonic env, headless). |
