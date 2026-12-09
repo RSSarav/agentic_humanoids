@@ -51,6 +51,9 @@ grasp:
       pre_back_m: 0.06          # stroke start 6 cm back (fingertips just past the near face, plate 3.7 cm off the side): with the
                                 # pocket the palm is 8.5 cm further back than side_back; 0.12 left 3 of 3 reach-end IK solves 17-21 mm
                                 # short at a 6 cm lateral offset (CPU kinematic sweep), 0.06 failed 1 of 24 cases
+      pre_out_m: 0.10           # transit + descent 10 cm further outboard: SONIC yawed the hand ~35 deg inward during the pitched-
+                                # finger transit and the fingertips (~9 cm inward sweep) knocked the 10 cm cube over at 0.025
+                                # (t_sort_fix_v1 L0 s0: cube moved 90 mm, tilted 97 deg before attach); 0.10 plans in 6/6 CPU cases
   support_clearance_m: 0.069    # palm point height above the support top (hand plate half width 0.044 + 0.025 clearance)
   max_height_frac: 0.9          # ... but at most this fraction of the object height above the support
   lateral_gap_m: -0.010        # back-of-hand surface vs object surface along the lateral axis (< 0: biased into contact; too far =

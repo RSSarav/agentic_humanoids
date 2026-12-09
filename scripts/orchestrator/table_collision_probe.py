@@ -9,7 +9,7 @@ underneath). Every control step the measured ``right_wrist_yaw_link`` pose (simu
 vertices (``configs/sim/hand_collision_vertices.npz``) in the world; the measured penetration is how deep any vertex is
 inside the table-top SLAB (footprint x [top - thickness, top]; distance to the nearest slab face it can leave by). Space
 under the slab is free (a hand below the slab is not a penetration). If Isaac collides hand and table, the table trial
-stays at ~0 mm and the palm stops short of its commanded point, while the control trial reaches it.
+stays at ~0 mm and its palm ends much further from its commanded point than the control's.
 
 ``--reanalyze <out>`` recomputes the measured numbers from the saved ``<out>/<trial>/telemetry.npz`` on the CPU.
 
@@ -21,7 +21,7 @@ Usage (GPU, sonic env, clifford):
         scripts/orchestrator/table_collision_probe.py --out runs/orchestrator/pick/table_collision_probe_v1 --hard-exit
 
 Example output (result.json, abridged; run table_collision_probe_v2):
-    {"table": {"max_slab_penetration_mm": 0.8, "palm_stop_short_x_mm": 33.0, ...}, "control_in_front": {...}}
+    {"table": {"max_slab_penetration_mm": 0.8, "palm_final_w": [0.533, -0.232, 0.803], ...}, "verdict": "hand and table COLLIDE: ..."}
 """
 
 from __future__ import annotations
@@ -190,23 +190,24 @@ def reanalyze(out: Path, table: dict, verts: np.ndarray) -> dict:
     return res
 
 
-def verdict(tab: dict, ctl: dict, max_pen_mm: float = 10.0, track_mm: float = 30.0) -> str:
+def verdict(tab: dict, ctl: dict, max_pen_mm: float = 10.0, excess_mm: float = 50.0) -> str:
     """Plain verdict: the table stops the hand if no vertex goes deeper than ``max_pen_mm`` into the slab while the
-    table trial's palm ends > ``track_mm`` from its commanded point and the control's (free space) within it.
+    table trial's palm ends more than ``excess_mm`` further from its commanded point than the control's (free space;
+    the control's own error is SONIC's tracking error for the same arm motion).
 
-    Example:
-        >>> verdict({"max_slab_penetration_mm": 0.8, "palm_final_w": [0.53, -0.23, 0.80], "commanded_palm_final_w": [0.57, -0.18, 0.96]},
-        ...         {"max_slab_penetration_mm": 0.0, "palm_final_w": [0.35, -0.18, 0.95], "commanded_palm_final_w": [0.35, -0.18, 0.96]})
-        'hand and table COLLIDE: max 0.8 mm into the slab, table palm 172 mm from command, control 10 mm'
+    Example (numbers of run table_collision_probe_v3):
+        >>> verdict({"max_slab_penetration_mm": 0.8, "palm_final_w": [0.5334, -0.2315, 0.8025], "commanded_palm_final_w": [0.57, -0.18, 0.964]},
+        ...         {"max_slab_penetration_mm": 0.2, "palm_final_w": [0.3688, -0.1734, 0.9305], "commanded_palm_final_w": [0.3287, -0.1792, 0.9581]})
+        'hand and table COLLIDE: max 0.8 mm into the slab, table palm 173 mm from command, control 49 mm'
     """
     e_t = 1000 * float(np.linalg.norm(np.subtract(tab["palm_final_w"], tab["commanded_palm_final_w"])))
     e_c = 1000 * float(np.linalg.norm(np.subtract(ctl["palm_final_w"], ctl["commanded_palm_final_w"])))
     tail = f"max {tab['max_slab_penetration_mm']} mm into the slab, table palm {e_t:.0f} mm from command, control {e_c:.0f} mm"
-    if tab["max_slab_penetration_mm"] < max_pen_mm and e_t > track_mm and e_c <= track_mm:
-        return "hand and table COLLIDE: " + tail
     if tab["max_slab_penetration_mm"] >= max_pen_mm:
         return "hand PENETRATES the table: " + tail
-    return "INCONCLUSIVE (the control did not track either, or the table trial reached its command): " + tail
+    if e_t - e_c > excess_mm:
+        return "hand and table COLLIDE: " + tail
+    return "INCONCLUSIVE (the table trial tracked as well as the control): " + tail
 
 
 ARGS_SPAWN = (0.25, 0.0, 0.0)
