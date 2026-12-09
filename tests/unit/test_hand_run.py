@@ -17,6 +17,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -98,6 +99,72 @@ def test_review_checks_that_a_typed_grasp_ran_as_that_type():
     assert hr.review_hands(typed, GOOD)["problems"] == [
         "right grasp at 0.30 s: the result does not say which grasp ran, the schedule asks for 'power'"]
     assert hr.review_hands(SCHEDULE, _with(1, grasp_type="fixed"))["passed"]      # no type asked: nothing to compare
+
+
+CLAMP = {**SCHEDULE, "arm": "both", "before": [{"hand": "left", "action": "open"}, {"hand": "right", "action": "open"}],
+         "actions": [{"t_s": 0.3, "frame": 15, "hand": h, "action": "grasp", "grasp": "clamp"} for h in ("left", "right")]
+         + [{"t_s": 1.2, "frame": 60, "hand": h, "action": "release"} for h in ("left", "right")]}
+
+
+def _clamp_result(**right) -> dict:
+    """What ``track --grasps`` reports for CLAMP: both hands pre-shaped at the start, one grasp on both, two releases;
+    ``right`` changes the right hand's grasp event."""
+    pre = {h: {"event": "preshape", "hand": h, "grasp_type": "clamp", "reached": True, "idle_ok": True, "reason": None,
+               "seconds": 0.21, "angle": [900, 900, 900, 900, 1000, 1000], "wall": 1765199999.5} for h in ("left", "right")}
+    grasp = {h: {"event": "grasp", "t_s": 0.3, "hand": h, "late_s": 0.01, "grasp_type": "clamp", "idle_check": "skipped",
+                 "idle_check_why": "passed at the pre-shape at the start and the hand is still there; it may already touch the object",
+                 "together_with": o, "held": True, "contact": [1, 1, 1, 1, 0, 0], "peak_force": [300, 300, 300, 300, 0, 0]}
+             for h, o in (("left", "right"), ("right", "left"))}
+    grasp["right"].update(right)
+    release = [{"event": "release", "t_s": 1.2, "hand": h, "late_s": 0.02, "lowest_force_while_held": 250} for h in ("left", "right")]
+    events = [*pre.values(), {"event": "start", "t0": 1765200000.0}, *grasp.values(), *release]
+    return {"t0": 1765200000.0, "stopped_early": False, "events": events, "preshaped": pre, "planned": 4, "fired": 4}
+
+
+def test_review_of_a_two_hand_grasp_reports_the_pre_shapes_and_that_the_hands_closed_together():
+    r = hr.review_hands(CLAMP, _clamp_result())
+    assert r["passed"] and (r["planned"], r["fired"]) == (4, 4)             # a pre-shape is not a scheduled action
+    assert r["preshapes"] == [{"hand": h, "grasp_type": "clamp", "reached": True, "idle_ok": True, "reason": None, "seconds": 0.21}
+                              for h in ("left", "right")]
+    assert [(g["hand"], g["grasp_type"], g["together_with"], g["idle_check"], g["lowest_force_while_held"]) for g in r["grasps"]] == [
+        ("left", "clamp", "right", "skipped", 250), ("right", "clamp", "left", "skipped", 250)]
+    line = hr.summary_line(r)
+    assert "left grasp (clamp) at 0.30 s HELD together with right (peak force 300)" in line
+    assert line.endswith("left pre-shape (clamp) at the start: reached; right pre-shape (clamp) at the start: reached")
+    # one hand did not feel the box: neither holds, and the review says why for each
+    bad = _clamp_result(held=False, contact=[0] * 6, reason="no contact within 10 s")
+    bad["events"][3].update(held=False, reason="the other hand has no contact")
+    assert hr.review_hands(CLAMP, bad)["problems"] == ["left grasp at 0.30 s did not hold (the other hand has no contact)",
+                                                        "right grasp at 0.30 s did not hold (no contact within 10 s)"]
+    alone = hr.review_hands({**CLAMP, "actions": CLAMP["actions"][1:]}, _clamp_result())      # the schedule: right only
+    assert "right grasp at 0.30 s ran together with the left hand, which the schedule does not ask for" in alone["problems"]
+
+
+def test_review_fails_on_a_bad_pre_shape_only_when_the_grasp_was_then_refused():
+    typed = {**SCHEDULE, "actions": [{**SCHEDULE["actions"][0], "grasp": "tripod"}]}
+    pre = {"right": {"event": "preshape", "hand": "right", "grasp_type": "tripod", "reached": True, "idle_ok": False,
+                     "reason": "idle force index 300 > 100", "seconds": 0.3}}
+    grasp = {"event": "grasp", "t_s": 0.3, "hand": "right", "late_s": 0.02, "grasp_type": "tripod", "idle_check": "ran",
+             "idle_check_why": "the check failed at the pre-shape at the start", "held": True, "peak_force": [0, 0, 300, 300, 300, 0]}
+    result = {"t0": 1.0, "stopped_early": False, "events": [pre["right"], {"event": "start"}, grasp], "preshaped": pre}
+    r = hr.review_hands(typed, result)                                      # the check passed when the grasp fired
+    assert r["passed"] and r["preshapes"][0]["idle_ok"] is False and r["grasps"][0]["idle_check"] == "ran"
+    assert "right pre-shape (tripod) at the start: the idle-force check failed (idle force index 300 > 100)" in hr.summary_line(r)
+    result["events"][2] = {**grasp, "held": False, "refused": "idle force index 300 > 100"}
+    r = hr.review_hands(typed, result)
+    assert r["problems"] == ["right grasp at 0.30 s was refused: idle force index 300 > 100; right pre-shape (tripod) at the "
+                             "start: the idle-force check failed (idle force index 300 > 100)"]
+    assert r["grasps"][0]["refused"] == "idle force index 300 > 100"
+
+
+def test_review_of_a_tool_that_gave_up_says_the_error_and_where_the_hands_were_held():
+    lost = {"cmd": "track", "exit_code": 2, "error": "right: no reply", "held_at": {"right": [700, 700, 700, 700, 800, 0]}}
+    r = hr.review_hands(SCHEDULE, lost)
+    assert not r["passed"] and r["held_at"] == lost["held_at"] and r["error"] == "right: no reply"
+    assert r["problems"] == ["the hand tool stopped with an error: right: no reply; every joint was commanded to its "
+                             "measured angle: {'right': [700, 700, 700, 700, 800, 0]}"]
+    stopped = {**GOOD, "events": GOOD["events"][:2], "error": "interrupted by SIGTERM", "held_at": {"right": [1, 2, 3, 4, 5, 6]}}
+    assert hr.review_hands(SCHEDULE, stopped)["problems"][-1] == "right release at 1.20 s did not fire"
 
 
 def test_review_missing_fields_do_not_pass():
@@ -266,6 +333,7 @@ def test_stream_with_hands_sends_the_motion_and_starts_the_tool_at_the_send(cont
     assert abs(t0 - t_recv) < 0.05                       # time zero = the moment the motion went out
     assert 0.0 <= calls[0]["started"] - t0 < 1.0         # the tool starts after the send, not before
     assert json.loads((pick["out"] / "hand_result.json").read_text())["t0"] == pytest.approx(t0)
+    assert json.loads((pick["out"] / "motion_sent.json").read_text()) == {"t_sent": pytest.approx(t0), "frames": 100, "duration_s": 2.0}
     lines = res.stdout.splitlines()
     assert lines[1] == f"hands: 2 timed action(s) from {pick['sched']}; set before the motion: right open"
     assert lines[2:4] == ["  t=  0.30 s  right grasp", "  t=  1.20 s  right release"]
@@ -315,7 +383,7 @@ def test_stream_refuses_a_schedule_that_does_not_fit(controller, pick, change, w
 
 
 @pytest.mark.parametrize("types, skill, why", [(None, True, "hand_grasps.json cannot be read"),
-                                               (["power"], True, "has no one-hand grasp type pinch"),
+                                               (["power"], True, "hand_grasps.json: no grasp type pinch (it has power)"),
                                                (["pinch"], False, "typed grasps need hand_skill.py")])
 def test_stream_refuses_a_typed_grasp_the_robot_cannot_run(controller, pick, types, skill, why):
     """Without the library the hand tool would run its fixed close instead of the planned type: nothing is sent."""
@@ -327,6 +395,44 @@ def test_stream_refuses_a_typed_grasp_the_robot_cannot_run(controller, pick, typ
     res, msg, _ = _stream(controller, pick["motion"], "--hands", str(pick["sched"]), "--hand-tool", str(pick["tool"]))
     assert res.returncode == 3 and msg is None and why in res.stderr and "NOT SENT" in res.stderr
     assert not pick["calls"].exists()
+
+
+def test_stream_takes_a_two_hand_grasp_only_for_both_hands_at_the_same_time(controller, pick):
+    """The hand tool runs a type without closing stages (the clamp) as one grasp on two hands, and refuses it otherwise."""
+    (pick["tool"].parent / "hand_grasps.json").write_text(json.dumps({"grasps": {"clamp": {"stages": []}}}))
+    (pick["tool"].parent / "hand_skill.py").write_text("")
+    for actions, why in ((CLAMP["actions"][1:2], "is scheduled for 1 hand(s)"),
+                         ([CLAMP["actions"][0], {**CLAMP["actions"][1], "t_s": 0.4}], "it needs both hands at the same time")):
+        pick["sched"].write_text(json.dumps({**CLAMP, "actions": actions}))
+        res, msg, _ = _stream(controller, pick["motion"], "--hands", str(pick["sched"]), "--hand-tool", str(pick["tool"]))
+        assert res.returncode == 3 and msg is None and "the two-hand grasp type clamp at" in res.stderr and why in res.stderr
+    pick["sched"].write_text(json.dumps(CLAMP))                             # "arm": "both", both hands opened before
+    res, msg, _ = _stream(controller, pick["motion"], "--hands", str(pick["sched"]), "--hand-tool", str(pick["tool"]))
+    assert res.returncode == 0 and msg is not None and len(pick["calls"].read_text().splitlines()) == 1
+    assert "set before the motion: left open, right open" in res.stdout and "  t=  0.30 s  left grasp (clamp)" in res.stdout
+    res = subprocess.run([sys.executable, str(REAL / "robot/hand_run.py"), "before", str(pick["sched"])], capture_output=True, text=True)
+    assert res.stdout == "left:open\nright:open\n"
+
+
+def test_stream_prints_what_the_hand_tool_reports(controller, pick, monkeypatch):
+    lines = _load_robot("hand_run").result_lines(_clamp_result())
+    assert lines == ["left pre-shaped for clamp at the start: reached, idle-force check passed",
+                     "right pre-shaped for clamp at the start: reached, idle-force check passed",
+                     "t=  0.30 s  left grasp (clamp) together with right: HELD, 0.01 s late; idle-force check skipped",
+                     "t=  0.30 s  right grasp (clamp) together with left: HELD, 0.01 s late; idle-force check skipped",
+                     "t=  1.20 s  left release, 0.02 s late", "t=  1.20 s  right release, 0.02 s late"]
+    lost = _load_robot("hand_run").result_lines({"events": [{"event": "grasp", "t_s": 0.3, "hand": "right", "held": False,
+                                                             "refused": "idle force index 300 > 100", "late_s": 0.0}],
+                                                 "stopped_early": True, "error": "right: no reply", "held_at": {"right": [1] * 6}})
+    assert lost == ["t=  0.30 s  right grasp (fixed): REFUSED: idle force index 300 > 100, 0.00 s late",
+                    "the tool stopped before every action had fired", "error: right: no reply",
+                    "every joint was commanded to its measured angle: {'right': [1, 1, 1, 1, 1, 1]}"]
+    pick["tool"].write_text(STUB_TOOL.replace('"events": []', '"events": [{"event": "grasp", "t_s": 0.3, "hand": "right", '
+                                                              '"late_s": 0.02, "held": True}]'))
+    res, _, _ = _stream(controller, pick["motion"], "--hands", str(pick["sched"]), "--hand-tool", str(pick["tool"]))
+    out = res.stdout.splitlines()
+    k = out.index(f"hands: the hand tool exited 0; its result {pick['out'] / 'hand_result.json'} says:")
+    assert out[k + 1] == "  t=  0.30 s  right grasp (fixed): HELD, 0.02 s late"
 
 
 def test_stream_says_the_motion_was_sent_when_the_hand_tool_fails(controller, pick):
@@ -711,12 +817,43 @@ def test_hand_run_steps_waits_for_the_motion_before_the_steps_after_it(box, tmp_
     assert _hand_run(box.tools, str(f), "--phase", "before", "--yes").returncode == 0
     assert [a[:1] for a in box.skill_argvs()] == [["release"]]
     t = time.time()
-    res = _hand_run(box.tools, str(f), "--phase", "after", "--motion", str(motion), "--yes")
+    res = _hand_run(box.tools, str(f), "--phase", "after", "--motion", str(motion), "--margin-s", "0.2", "--yes")
     started = json.loads(box.skill_calls.read_text().splitlines()[-1])["started"]
-    assert res.returncode == 0 and "waiting 0.8 s for the motion to finish (reach)" in res.stdout
-    assert started - t >= 0.8 and [a[0] for a in box.skill_argvs()] == ["release", "grasp"]
+    assert res.returncode == 0, res.stderr
+    assert "waiting 1.0 s for the motion to finish (reach, 0.8 s + 0.2 s; no send time: counted from now)" in res.stdout
+    assert started - t >= 1.0 and [a[0] for a in box.skill_argvs()] == ["release", "grasp"]
     res = _hand_run(box.tools, str(f), "--phase", "after", "--motion", str(tmp_path / "none"), "--yes")
     assert res.returncode == 3 and len(box.skill_argvs()) == 2             # no motion length: no step
+
+
+def test_a_step_after_the_motion_counts_its_wait_from_the_send_time(box, tmp_path):
+    """With the send time of this motion the step starts at its end plus the margin, however long the stream command
+    took to return; a send time that is missing, of another motion or in the future never shortens the wait."""
+    wait = _load_robot("hand_run").after_motion_wait
+    motion, sent = _reference(tmp_path / "ref/pick_stand", n=1352), tmp_path / "motion_sent.json"      # 27.04 s
+    assert _load_robot("hand_run").AFTER_MARGIN_S == 1.0
+    assert wait(str(motion), None, now=1000.0) == (28.04, "no send time: counted from now")
+    sent.write_text(json.dumps({"t_sent": 989.6, "frames": 1352, "duration_s": 27.04}))
+    seconds, how = wait(str(motion), str(sent), now=1000.0)
+    assert (round(seconds, 2), how) == (17.64, "sent 10.4 s ago")           # 27.04 + 1.0 - 10.4
+    assert wait(str(motion), str(sent), margin_s=0.5, now=1100.0) == (0.0, "sent 110.4 s ago")
+    for bad in ({"t_sent": 989.6, "frames": 1420}, {"t_sent": 1001.0, "frames": 1352}, {"frames": 1352}, []):
+        sent.write_text(json.dumps(bad))
+        seconds, how = wait(str(motion), str(sent), now=1000.0)
+        assert seconds == 28.04 and how.endswith("counted from now"), bad
+    assert wait(str(motion), str(tmp_path / "none.json"), now=1000.0)[0] == 28.04
+
+    (box.tools / "hand_grasps.json").write_text("{}")
+    f = _steps_file(tmp_path / "out", [{**OPEN, "step": "step1"}], motion="step0")
+    short = _reference(tmp_path / "ref/reach", n=40)                        # 0.8 s; sent 0.5 s ago
+    sent.write_text(json.dumps({"t_sent": time.time() - 0.5, "frames": 40, "duration_s": 0.8}))
+    t = time.time()
+    res = _hand_run(box.tools, str(f), "--phase", "after", "--motion", str(short), "--sent", str(sent), "--margin-s", "0.3", "--yes")
+    started = json.loads(box.skill_calls.read_text().splitlines()[-1])["started"]
+    said = re.search(r"waiting ([0-9.]+) s for the motion to finish \(reach, 0\.8 s \+ 0\.3 s; sent ([0-9.]+) s ago\)", res.stdout)
+    assert res.returncode == 0 and said, res.stdout + res.stderr
+    assert float(said[1]) + float(said[2]) == pytest.approx(1.1, abs=0.11) and float(said[2]) >= 0.5   # 0.8 + 0.3 from the send
+    assert started - t >= float(said[1]) and started - t < 1.1 + 1.0
 
 
 def test_hand_run_steps_with_the_real_skill_on_the_fake_hand(tmp_path):
@@ -848,7 +985,8 @@ def test_motion_with_hand_steps_before_and_after(box, cmd, tail):
                         f"{steps_cmd} --phase after --motion {motion} --out {hd} --yes"]
     assert "gripper.py close  --hand right" in ssh[-3]                      # the press fist: set after the step before it
     assert ssh.index(f"{steps_cmd} --phase before --out {hd} --yes") < len(ssh) - 3
-    assert [a[0] for a in box.skill_argvs()] == ["release", "grasp"] and "waiting 0.6 s for the motion to finish" in res.stdout
+    assert [a[0] for a in box.skill_argvs()] == ["release", "grasp"]
+    assert "waiting 1.6 s for the motion to finish (reach_stand, 0.6 s + 1 s; no send time: counted from now)" in res.stdout
 
     _robot_run_logs(box, "r4", None)
     res = box.run("review", "r4")

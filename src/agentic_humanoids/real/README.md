@@ -48,7 +48,7 @@ D435i RGB-D + lowstate --> real.capture: pelvis pose from feet + IMU, camera pos
 | `dc_policy.py`, `dc_policy_sim.py` | DreamControl's shipped task policies (`configs/real/dc_policies.yaml`): observation, target frame, step record, MuJoCo runner (`docs/dc_policy_skills.md`) |
 | `dc_policy_step.py` | a shipped policy as a planned-only step of a plan (`gripper.dc_policy_skills`, off by default): `plan_dc_policy_step`, `dc_policy_steps` in `summary.json` |
 | `hand_steps.py` | the `now` hand steps of a plan for `g1_task.sh`: `plan_hands`, `robot_steps` (the robot's `hand_steps.json`), `review_steps`; CLI `kind`, `export`, `describe`, `review` |
-| `hand_review.py` | `review_hands`: the hand tool's result against a pick's `hand_schedule.json` (fired, on time, held, grasp type); `describe_schedule` |
+| `hand_review.py` | `review_hands`: the hand tool's result against a pick's `hand_schedule.json` (fired, on time, held, grasp type; pre-shapes, two-hand grasps and a tool error are reported); `describe_schedule` |
 | `plan.py` | `check_robot_state`, `plan_instruction` (API-3 on the real runtime + `summary.json`) |
 | `sim_gate.py` | `evaluate_gate` (deploy CSV logs vs plan; used for the sim gate and for `g1_task.sh review` of a real run), `evaluate_walk` (commanded vs measured walk in the sim gate) |
 | `check_image.py` | `check_image` / `save_check_image`: box outline, press point and hand target on the head-camera picture (`perception_check.png` of every plan) |
@@ -82,7 +82,7 @@ Hands in a run (`g1_task.sh`; guide: docs/real_robot.md "A pick run" and "Hand s
 | Command | Pick (`hand_schedule.json`) | `now` hand steps (`summary.json` `hand_steps`) |
 |---|---|---|
 | `push <run>` | schedule -> `<AH_ROBOT_DIR>/logs/ah_hand/<run>/` | `hand_steps.json` there; a plan without a motion copies no reference |
-| `stream <run>`, `run <run>` | sets the `before` hand state, then `stream_motion.py --hands`: `inspire_hand.py track` fires the timed actions from the send | asks for `yes`; steps before the motion, the motion, its duration, steps after it; a plan without a motion runs the steps only |
+| `stream <run>`, `run <run>` | sets the `before` hand state, then `stream_motion.py --hands`: `inspire_hand.py track` fires the timed actions from the send | asks for `yes`; steps before the motion, the motion, steps after it once it has ended (send time + duration + 1 s); a plan without a motion runs the steps only |
 | `review <run>` | `hand_review.json`, `HAND REVIEW PASS` / `FAIL` | `hand_steps_review.json`, `HAND STEPS PASS` / `FAIL` |
 | `hand <args>` | | `hand_skill.py` on the robot by hand: `list`, `grasp --type T --hand H`, `release --hand H` |
 
@@ -218,7 +218,7 @@ Not verified:
 .envs/sonic/bin/python -m pytest -m "not sim and not gpu" tests/unit/test_real_pipeline.py --doctest-modules src/agentic_humanoids/real
 .envs/sonic/bin/python -m pytest tests/unit/test_real_pick.py    # the pick; bank tests skip without the pick clips
 .envs/sonic/bin/python -m pytest tests/unit/test_hand_run.py     # the hands in g1_task.sh (fake ssh / scp, stub tools)
-.envs/sonic/bin/python -m pytest tests/unit/test_hand_chain.py   # planner -> g1_task.sh -> robot tools on fake hands (142 s on a laptop)
+.envs/sonic/bin/python -m pytest tests/unit/test_hand_chain.py   # planner -> g1_task.sh -> robot tools on fake hands (241 s on a laptop)
 .envs/sonic/bin/python -m pytest tests/unit/test_real_pick_bimanual.py    # the two-hand variant; needs no bank
 ```
 The two end-to-end tests need the bank (`runs/motiongen/bank/dc_real_v1`, built by `g1_task.sh setup`).
