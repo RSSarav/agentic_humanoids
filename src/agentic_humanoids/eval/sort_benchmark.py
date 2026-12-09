@@ -56,8 +56,13 @@ class SortCondition(BaseModel):
     """One benchmark condition of ``configs/experiments/sort_mvp.yaml``.
 
     Example:
-        >>> SortCondition(label="x", kind="agent_plan", status="blocked", blocked_by="G1").launch is None
+        >>> SortCondition(label="x", kind="agent_plan", status="blocked", blocked_by="G1", out_prefix="mvp_x").launch is None
         True
+        >>> SortCondition(label="x", kind="scripted", out_prefix="mvp_x")  # doctest: +ELLIPSIS
+        Traceback (most recent call last):
+        ...
+        pydantic_core._pydantic_core.ValidationError: 1 validation error for SortCondition
+        ...
     """
 
     model_config = ConfigDict(extra="forbid")
