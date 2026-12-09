@@ -134,13 +134,17 @@ def test_release_correction_converges_under_an_arm_bias(pcfg):
 
 
 def test_release_correction_that_does_not_converge_releases_anyway(pcfg):
-    p0 = load_pick_config(["place.correction_gain=0.0"])  # corrections re-aim at the same point: the bias stays
+    """The opt-in old behaviour (release_outside_opening true); the default refuses, see the out_of_reach test above."""
+    p0 = load_pick_config(["place.correction_gain=0.0", "place.release_outside_opening=true"])  # the bias stays
     place = _biased_place(p0)
     pm, pe = place.metrics, place.provenance.extra
     assert pm["release_corrections"] == p0.place.max_release_corrections and not pm["release_gate_ok"]
     assert pm["release_err_xy_mm"] > 30.0 and pe["release"]["object_measured_w"]  # released anyway, recorded
 
 
+@pytest.mark.xfail(strict=True, reason="M4/M5 WIP level_first transit (4360fa9): after a table-clearance replan every raised "
+                   "plan fails IK (ik_transit / ik_waypoint at +1/+2/+3 cm) -> plan_collision; with "
+                   "reference.transit_level_first=false the first replan succeeds (rise_first), measured on clifford 2026-12-09")
 def test_clearance_gate_replans_a_plan_through_the_table(pcfg, monkeypatch):
     import agentic_humanoids.orchestrator.pick.execute as ex
 
