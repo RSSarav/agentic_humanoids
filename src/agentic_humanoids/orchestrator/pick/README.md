@@ -74,7 +74,8 @@ plan-only fixture is `multi_001`. For the executed 083 the engineering `place` i
 | `grasp_servo.py` | `GraspServo` (closed-loop grasp, `servo.mode: grasp`), `replan_tail`, `make_pick_servo` |
 | `stance.py` | approach correction (`approach.mode: corrective`): `stance_check`, `corrective_step`, `reverse_walk`, `approach_corrective` |
 | `place_search.py` | 083 release-point search over the container opening (`place.fallback: closest_reachable`) |
-| `place_exec.py` | closed-loop place (`place.mode: closed_loop`): `release_candidates`, IK on the held object's centre, measured-vs-planned release, correction loop, container detector |
+| `place_exec.py` | closed-loop place (`place.mode: closed_loop`): `release_candidates`, IK on the held object's centre, measured-vs-planned release, correction loop (keep-inside revert), container detector |
+| `place_correct.py` | release correction: SONIC-trackable place IK box (`arm_limits`), local joint-step correction on the measured arm (`local_correction`), `arm_move_reference` |
 | `sort_reach.py` | M0a sort reach map, pure part: `configs/sim/scenes/sort_bins.yaml` model, bucket AABB, robot / table keep-outs (robot box moved by a stance error), stance perturbations (`box_perturbations`, `to_perturbed_rb`, `perturbation_counts`), sweep cells, `sites_of` / `robust_of` / `candidates_robust`, `select_layouts` |
 | `sort_reach_ik.py` | M0a sort reach map, kinematic part: held-cube pose after a standing side pick (`held_state`), one bucket cell through `closest_reachable_release` from the nominal or a perturbed stance (`evaluate_cell(..., delta=(dx, dy, dyaw_deg))`) |
 | `metrics.py` | pure per-run numbers: palm-to-grasp-point distance at the grasp / at the window opening, Wilson text |
@@ -263,6 +264,54 @@ layouts are reachable from the nominal stance but **0 are robust** to the ±5 cm
 robust). Robust per axis: x 4 layouts, y 0, yaw 0; under dy ±5 cm only 35-37 of 72 cells are reached (15-18 blocked),
 under yaw ±5° 48 of 72. SONIC's pelvis drifts 6-8 cm during a carry, so a fixed layout cannot absorb it; re-stepping
 from the measured offset is the agent's job.
+
+## Place: release correction (wave4 place-correction, measured diagnosis)
+
+**Symptom.** Scripted sort baseline (`runs/orchestrator/sort/base_v2_L*`, clifford, 2026-12-09): every place into a BACK
+site (robot_base x -0.2, behind the shoulder line) was refused `out_of_reach` with the cube 64-432 mm off the plan; the
+front sites at 0.3 and 0.5 m stands succeeded twice (L1 s0 green, L3 s0 red) and failed once (L4 s0 green), and the
+correction made L4 worse: 52.1 mm (over the opening) -> 158.0 -> 116.0 mm (off it), refused.
+
+**Reconstruction** (telemetry `q`, `q_ref`, `palm`, `wrist_quat`, `obj_pos` at the end of each check segment, the arm
+FK of `motiongen.ik.arm_chain`, 9 finished places):
+* Frame / pelvis drift is not it: cube minus FK of the MEASURED joints at the measured pelvis (upright, yaw only) is
+  <= 4 mm in xy at every check of every place (z up to 33 mm where the pelvis tilts). The whole error
+  (`tracking_err_mm`, cube minus FK of the COMMANDED joints, 43-432 mm) is arm joint tracking.
+* Swing is not it: the cube moved 0.5-4.3 mm in the last 0.1 s before a check.
+* Sign / gain are not it: L4 check 0 had +43 mm y error, the command was pre-compensated by -43 mm (right sign).
+* SONIC does not reach the commanded arm joints. Steady state over all 9 place telemetries: right shoulder yaw commands
+  of -60..-90 deg end at -48..+22 deg (median error +43 deg; commands within +-40 deg: median 1-6 deg); left -90..-180
+  deg end at -80..-65; wrist pitch stops near +-23 deg (right; commands of -40..-90 deg: error 31-55 deg). Every place
+  plan commanded shoulder yaw -83..-147 deg (`q_from` = carry pose, the IK with 24 random restarts jumped 92-220 deg
+  per joint to get there). Kinematically there is an exact pose inside |shoulder yaw| <= 45 deg, |wrist pitch| <= 23
+  deg for all 9 stored targets (0-8.5 mm, as without the box), front and back.
+* The correction jumped arm branches: re-solving the IK (24 restarts) for "plan - tracking error" changed the command
+  by 142-243 deg (L4: wrist yaw 70.9 -> -71.1 -> 83.0 deg, shoulder yaw -83.9 -> -36.2 -> -121.6), so the next
+  tracking error had nothing to do with the measured one (L4 y: +43 -> -129 -> +5 mm). The two places that converged
+  (L1 s0 green 88.6 -> 18.7 mm, L3 s0 red 56.9 -> 13.2 mm) changed the command by 36 / 16 deg. L2 s1 alternated
+  between two branches and its error with them (64.5 -> 98.1 -> 73.7 mm: the error repeats with the command).
+* Zero corrections at L0 s0 (and L0 s1, L1 s0 blue, L3 s0 green, L2 s0's second): the 3-D pre-compensation put the
+  cube 12-19 cm LOWER (z tracking error +121 / +192 mm) and the IK found nothing (residual 52.2 / 177.4 mm >
+  `search_max_err_m` 50 mm; with the planned z: 0.0 / 7.6 mm). The loop then stopped with the cube off the opening.
+* The wrist pitch command has no effect there: L1 s0 green moved it -43.7 -> -33.3 deg, measured 1.7 -> 1.9 deg.
+
+**Fix** (`place_correct.py`, `place_exec.py`, `configs/orchestrator_pick.yaml` `place:`):
+* `ik_joint_limits_deg` (shoulder yaw +-45, wrist pitch +-23 deg) narrows every place IK to the range SONIC tracks
+  (`solve_hand_pose(..., limits=)` via `place_reference`).
+* `correction_mode: local`: the correction is a damped least-squares joint step computed on the MEASURED arm (Jacobian
+  of the held-cube point) for `gain x (planned - measured)`, added to the command, each joint <= 0.6 rad, no restarts,
+  `correction_frozen_joints: [wrist_pitch]`. `resolve` keeps the earlier re-solve for comparison runs.
+* `correction_lower_z: false`: a correction never commands the cube below the planned release height.
+* `release_keep_inside: true`: a check over the opening is never corrected out of it: once the error grows past the best
+  over-the-opening check the loop stops (`release_correction_stop: error_grew`), and if the cube ended off the opening
+  the arm goes back to that check's command (`release_reverted_to`, one more check recorded with `revert_to`). It is
+  released only if the last check is over the opening (`release_outside_opening: false` unchanged).
+* Each check records `arm_cmd_deg`, `arm_track_err_deg` and `cmd_jump_deg`; the fake has `q_cap` (SONIC-like joint
+  stops) so the CPU tests reproduce a configuration-dependent tracking error.
+
+Unverified on SONIC: whether the box removes most of the initial error (the other joints also missed by 10-50 deg at
+those poses) and whether a back site then converges. The GPU check is the baseline rerun (`sort_run.py`, layouts 0, 2,
+4, seeds 0-1) on this branch, compared on `release_corrections[*].err_xy_mm`, `cmd_jump_deg` and `arm_track_err_deg`.
 
 ## Tests / runs
 

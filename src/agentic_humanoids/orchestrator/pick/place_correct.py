@@ -89,7 +89,7 @@ def local_correction(q_meas, q_cmd, body: Pose, side: str, tip, dx_w, *, limits,
         >>> lim = arm_limits("right", None)
         >>> q2, info = local_correction(q, q, Pose([0, 0, 0.78]), "right", palm_offset("right"), [0.0, -0.03, 0.0], limits=lim,
         ...                             frozen=frozen_mask(["wrist_pitch"]), damping=0.02, max_step_rad=0.5, iters=30)
-        >>> info["model_residual_mm"] < 1.0, q2[27] == q[27]
+        >>> info["model_residual_mm"] < 1.0, bool(q2[27] == q[27])
         (True, True)
     """
     from agentic_humanoids.motiongen.ik.arm_chain import ArmChain

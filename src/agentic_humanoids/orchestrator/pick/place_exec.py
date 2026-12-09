@@ -14,11 +14,17 @@ Called by :func:`~.execute.execute_pick_skill`. Engineering, not generated. Step
 3. **Close the loop** (``max_release_corrections``): re-measure the pelvis and the held object. The tracking error is
    the measured object minus the object predicted by forward kinematics of the commanded arm pose at the MEASURED
    pelvis (pelvis drift is already in that prediction). If the object is outside the opening (footprint +
-   ``release_gate_margin_m``) or more than ``release_gate_max_err_m`` from the planned point in xy, re-solve the arm in
-   the measured pelvis frame for the planned point minus ``correction_gain`` x the tracking error and run a short move.
-   If after the corrections the object is still **not over the opening** and ``release_outside_opening`` is false, the
-   object is NOT released: the result is ``TASK_FAILED`` / ``TARGET_UNREACHABLE`` (reason ``out_of_reach``,
-   ``failure_mode`` ``out_of_reach``, ``metrics.still_holding``) so the caller can re-stance and retry the place.
+   ``release_gate_margin_m``) or more than ``release_gate_max_err_m`` from the planned point in xy, run a short
+   correction move (``correction_mode``): ``local`` (default) = a joint step computed on the MEASURED arm for
+   ``correction_gain`` x (planned - measured), no IK restarts, the wrist pitch left alone (:mod:`.place_correct`);
+   ``resolve`` = the earlier re-solve for the planned point minus ``correction_gain`` x the tracking error (it jumped
+   arm branches on SONIC: see the README "Place: release correction"). Every place IK stays in
+   ``ik_joint_limits_deg`` (the joint range SONIC tracks). With ``release_keep_inside`` a check over the opening is never
+   corrected out of it: the loop stops when the error grows past the best over-the-opening check and, if the object
+   ended off the opening, moves back to that check's command (``release_reverted_to``). If after the corrections the
+   object is still **not over the opening** and ``release_outside_opening`` is false, the object is NOT released: the
+   result is ``TASK_FAILED`` / ``TARGET_UNREACHABLE`` (reason ``out_of_reach``, ``failure_mode`` ``out_of_reach``,
+   ``metrics.still_holding``) so the caller can re-stance and retry the place.
 4. **Release** (``runtime.release()``), recording planned vs measured object and palm positions at that step.
    The gate measures the held object with the **simulator's ground-truth pose** (``sim.objects()``: privileged state,
    not perception); a real robot would need a perceived object pose here.
