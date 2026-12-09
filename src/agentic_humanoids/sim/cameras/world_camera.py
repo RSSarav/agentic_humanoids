@@ -34,7 +34,7 @@ from agentic_humanoids.frames import mat_to_quat
 
 __all__ = ["CAMERA_KEY", "TableConfig", "ProbeConfig", "WorldCameraConfig", "VideoConfig", "load_video_config",
            "look_at_rotation", "look_at_quat", "intrinsics", "project", "mujoco_orbit", "capture_due",
-           "make_world_camera_cfg", "world_camera_app_hook", "place_world_camera", "table_prop"]
+           "make_world_camera_cfg", "world_camera_app_hook", "place_world_camera", "hide_debug_markers", "table_prop"]
 
 #: scene key of the camera inside SONIC's Isaac Lab scene (``tracker.isaac_scene[CAMERA_KEY]``)
 CAMERA_KEY = "ui_world_camera"
@@ -64,6 +64,7 @@ class WorldCameraConfig(_Strict):
     every_n_steps: int = Field(5, ge=1)
     jpeg_quality: int = Field(85, ge=1, le=100)
     renders_per_capture: int = Field(1, ge=1)
+    hide_debug_markers: bool = True
 
 
 class TableConfig(_Strict):
@@ -282,6 +283,18 @@ def place_world_camera(camera, cfg: WorldCameraConfig, origin_w: Sequence[float]
                            orientations=torch.tensor(quat_np[None], dtype=torch.float32, device=dev), convention="ros")
     return {"spawned": spawned, "set": {"pos_w": [round(float(v), 4) for v in pos_np],
                                         "quat_w_ros": [round(float(v), 4) for v in quat_np]}}
+
+
+def hide_debug_markers(tracker) -> bool:
+    """Turn off SONIC's motion-command debug markers (reference body spheres drawn into every RTX image).
+
+    Returns what the command term's ``set_debug_vis(False)`` returned (True = it has a debug-vis implementation).
+
+    Example (sonic env, GPU)::
+
+        hide_debug_markers(tr)         # True; frames no longer show the yellow/red reference spheres
+    """
+    return bool(tracker.mc.set_debug_vis(False))
 
 
 def world_camera_app_hook(cfg: WorldCameraConfig) -> Callable[[], None]:

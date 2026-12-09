@@ -115,3 +115,25 @@ def test_recorder_and_gate(tmp_path):
     assert s["frames"] == 2 and s["rgb_mean"] == 7.0
     assert (tmp_path / "index.jsonl").read_text().count("\n") == 2
     assert summarize_index([])["read_ms_mean"] is None
+
+
+def test_place_world_camera_adds_env_origin_and_hides_markers():
+    torch = pytest.importorskip("torch")
+    from agentic_humanoids.sim.cameras import hide_debug_markers, place_world_camera
+
+    got = {}
+
+    class Cam:
+        data = types.SimpleNamespace(pos_w=torch.zeros(1, 3), quat_w_ros=torch.tensor([[1.0, 0, 0, 0]]))
+
+        def set_world_poses(self, positions, orientations, convention):
+            got.update(pos=positions[0].tolist(), quat=orientations[0].tolist(), convention=convention)
+
+    wc = WorldCameraConfig()
+    out = place_world_camera(Cam(), wc, [-20.0, -76.0, 0.004])
+    assert np.allclose(got["pos"], np.add(wc.eye_m, [-20.0, -76.0, 0.004]), atol=1e-5)
+    assert np.allclose(got["quat"], look_at_quat(wc.eye_m, wc.target_m), atol=1e-6)
+    assert got["convention"] == "ros" and out["spawned"]["pos_w"] == [0.0, 0.0, 0.0]
+    calls = []
+    tr = types.SimpleNamespace(mc=types.SimpleNamespace(set_debug_vis=lambda v: calls.append(v) or True))
+    assert hide_debug_markers(tr) is True and calls == [False]

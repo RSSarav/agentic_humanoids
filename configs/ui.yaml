@@ -17,6 +17,7 @@ video:
     every_n_steps: 5              # capture one frame every N control steps (50 Hz): 5 -> 10 fps of sim time
     jpeg_quality: 85
     renders_per_capture: 1        # gated mode only: Kit render calls before a capture reads the camera
+    hide_debug_markers: true      # SONIC's reference-body debug spheres are drawn into RTX images; hide them
   probe:                    # scripts/ui/probe_world_camera.py only
     clip: macarena_001__A545      # SONIC example clip (1375 frames = 27.5 s at 50 Hz)
     lead_in_s: 1.0

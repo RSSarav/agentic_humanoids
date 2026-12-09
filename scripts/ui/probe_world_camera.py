@@ -93,6 +93,7 @@ def main() -> int:  # noqa: C901, PLR0915  (one linear probe)
 
     from agentic_humanoids.sim.cameras import (
         CAMERA_KEY,
+        hide_debug_markers,
         load_video_config,
         place_world_camera,
         table_prop,
@@ -129,6 +130,7 @@ def main() -> int:  # noqa: C901, PLR0915  (one linear probe)
     root_w = tr.robot.data.root_pos_w[0].tolist()
     meta["origin_w"] = [round(float(v), 4) for v in tr.origin]
     meta["robot_root_w"] = [round(float(v), 4) for v in root_w]
+    meta["debug_markers_hidden"] = hide_debug_markers(tr) if wc.hide_debug_markers else False
     if camera:
         meta["camera_pose"] = (place_world_camera(cam, wc, tr.origin) if args.place == "runtime" else
                                {"spawn": {"pos_w": cam.data.pos_w[0].tolist(), "quat_w_ros": cam.data.quat_w_ros[0].tolist()}})
