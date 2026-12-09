@@ -29,7 +29,7 @@ import yaml
 from agentic_humanoids.common.errors import AHError, unknown_skill
 from agentic_humanoids.schemas.skill import ConstraintPreset, SkillSpec
 
-__all__ = ["Catalogue", "load_catalogue", "legacy_view", "spec_hash", "default_catalogue_path",
+__all__ = ["Catalogue", "load_catalogue", "catalogue_from_doc", "legacy_view", "spec_hash", "default_catalogue_path",
            "EXECUTOR_PIPELINE"]
 
 #: Executor kinds that generate nothing -> the version-1 registry ``pipeline`` value (``None`` for a shipped clip).
@@ -113,15 +113,27 @@ def load_catalogue(path: str | Path | None = None, presets_path: str | Path | No
         >>> [s for s in cat.skills][:2], len(cat.presets)
         (['press_button', 'press_button_stand'], 11)
     """
-    from agentic_humanoids.motiongen.constraints import load_presets
-
     p = Path(path) if path else default_catalogue_path()
     raw = p.read_bytes()
-    doc = yaml.safe_load(raw)
+    return catalogue_from_doc(yaml.safe_load(raw), raw, p, presets_path)
+
+
+def catalogue_from_doc(doc: Any, raw: bytes, source: Path, presets_path: str | Path | None = None) -> Catalogue:
+    """Build a :class:`Catalogue` from an already parsed YAML document (``raw`` = its bytes, for ``version``).
+
+    Lets a caller that has parsed the file (``motiongen.registry.load_registry``) avoid parsing it twice.
+
+    Example:
+        >>> p = default_catalogue_path(); raw = p.read_bytes()
+        >>> catalogue_from_doc(yaml.safe_load(raw), raw, p).version == load_catalogue().version
+        True
+    """
+    from agentic_humanoids.motiongen.constraints import load_presets
+
     if not isinstance(doc, dict) or doc.get("version") != 2:
-        raise ValueError(f"{p}: not a version-2 skill catalogue (top-level 'version: 2' missing)")
+        raise ValueError(f"{source}: not a version-2 skill catalogue (top-level 'version: 2' missing)")
     skills = {sid: SkillSpec.model_validate({"id": sid, **body}) for sid, body in (doc.get("skills") or {}).items()}
-    return Catalogue(skills, load_presets(presets_path), hashlib.sha256(raw).hexdigest(), p)
+    return Catalogue(skills, load_presets(presets_path), hashlib.sha256(raw).hexdigest(), Path(source))
 
 
 def legacy_view(spec: SkillSpec, catalogue: Catalogue | None = None) -> Any:

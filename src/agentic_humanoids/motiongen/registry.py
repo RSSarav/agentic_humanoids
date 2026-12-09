@@ -268,9 +268,9 @@ def load_registry(path: str | Path | None = None) -> Registry:
     raw = p.read_bytes()
     doc = yaml.safe_load(raw)
     if isinstance(doc, dict) and doc.get("version") == 2:   # catalogue v2 (M1): the registry is its legacy view
-        from agentic_humanoids.skills.catalogue import legacy_view, load_catalogue
+        from agentic_humanoids.skills.catalogue import catalogue_from_doc, legacy_view
 
-        cat = load_catalogue(p)
+        cat = catalogue_from_doc(doc, raw, p)
         skills = {sid: legacy_view(s, cat) for sid, s in cat.skills.items()}
     else:                                                   # version-1 file (kept readable for the parity oracle)
         skills = {sid: SkillSpec(skill_id=sid, **body) for sid, body in doc["skills"].items()}

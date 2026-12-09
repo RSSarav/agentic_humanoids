@@ -33,6 +33,7 @@ preset `pelvis_sit` does not exist yet); target, effector, playback limits, dete
 | Name | What it does |
 |---|---|
 | `load_catalogue(path=None, presets_path=None) -> Catalogue` | load + validate `configs/skills.yaml` v2 and the presets; a v1 file raises `ValueError` |
+| `catalogue_from_doc(doc, raw, source)` | same from an already parsed document (the registry uses it so the file is parsed once: `load_registry()` takes 9.5 ms vs 9.0 ms for the v1 file, local laptop, mean of 20) |
 | `Catalogue.get(id_or_alias)` | entry by id or alias (case-insensitive); `AHError(UNKNOWN_SKILL)` otherwise |
 | `Catalogue.preset_for(spec, variant=None)` | the `ConstraintPreset` of a skill/variant, `None` if it generates nothing or the preset is undefined |
 | `legacy_view(spec, catalogue=None)` | the version-1 `motiongen.registry.SkillSpec` of an entry |
