@@ -140,7 +140,7 @@ def make_free_postprocess(chain, hand_joint: int, ground: str = "per_frame",
         raise ValueError(f"ground must be per_frame|clip_min, got {ground}")
     import torch
 
-    from ..trajgen_env import ensure_retarget_helpers_on_path
+    from .trajgen_env import ensure_retarget_helpers_on_path
 
     ensure_retarget_helpers_on_path()
     from retarget_helpers._utils import get_keypts, transform_keypts
