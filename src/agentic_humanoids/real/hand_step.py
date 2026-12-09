@@ -298,6 +298,7 @@ def plan_hand_step(ex: Any, req: SkillRequest, k: int, t0: float) -> ExecutionRe
 def summarize(summary: dict[str, Any], executor: Any, problems: list[str] | None = None) -> dict[str, Any]:
     """Add ``hand_steps`` (one record per planned hand step, in plan order) to a run ``summary``, in place. A plan with
     no motion step and at least one ``now`` hand step is ``ready`` when it succeeded and the robot state has no problems.
+    With a motion step, ``skill_id`` stays that of the motion step.
 
     Example:
         >>> class E: hand_steps = [{"step": "step0", "file": "step0/hand.json", "when": "now", "skill_id": "close_hand",
@@ -311,6 +312,10 @@ def summarize(summary: dict[str, Any], executor: Any, problems: list[str] | None
     keys = ("step", "file", "when", "skill_id", "command", "hands", "grasp_type", "merged_into", "contact_t_s", "why")
     recs = [{k_: r.get(k_) for k_ in keys} for r in getattr(executor, "hand_steps", None) or []]
     summary["hand_steps"] = recs
+    hand_ids = {r["skill_id"] for r in recs}
+    if summary.get("press_step") and summary.get("skill_id") in hand_ids:  # skill_id names the motion step, not the hand step
+        ids = [d.get("skill_id") for d in summary.get("decisions") or [] if isinstance(d, dict)]
+        summary["skill_id"] = next((i for i in reversed(ids) if i not in hand_ids), summary["skill_id"])
     if not summary.get("press_step") and not summary.get("reference_dir") and any(r["when"] == "now" for r in recs):
         summary["ready"] = bool(summary.get("status") == "SUCCEEDED" and not problems)
     return summary

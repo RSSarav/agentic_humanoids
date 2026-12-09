@@ -136,7 +136,7 @@ def test_close_hand_after_a_pick_fires_at_the_contact_of_that_motion(tmp_path):
     assert s["agent"]["provider"] == "claude_code" and [d["skill_id"] for d in s["decisions"]] == ["pick_stand", "close_hand"]
     assert "close_hand" in json.loads((tmp_path / "argv.json").read_text())[-1]  # the system prompt carried the hand text
     # the motion step is still the one that is gated and pushed; its schedule now carries the agent's grasp
-    assert s["press_step"] == "step0" and s["skill_id"] == "close_hand" and s["hand_schedule"] == "step0/hand_schedule.json"
+    assert s["press_step"] == "step0" and s["skill_id"] == "pick_stand" and s["hand_schedule"] == "step0/hand_schedule.json"
     ex = s["plan"]["export"]
     sched = json.loads((tmp_path / "run" / s["hand_schedule"]).read_text())
     assert sched == s["plan"]["hand_schedule"] == json.loads((tmp_path / "run/step0/plan.json").read_text())["hand_schedule"]

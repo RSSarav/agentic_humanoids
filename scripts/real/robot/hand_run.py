@@ -7,7 +7,8 @@ hand tool stops there (exit 3, nothing sent): a pick never plays without its han
 is started with that moment as time zero (plus --hand-t0-offset):
   python3 inspire_hand.py track --config gripper.json [--grasps hand_grasps.json] --track hand_schedule.json
       --start-on epoch --t0 <unix s> --yes --log <hand-out>/hand_log.jsonl --result <hand-out>/hand_result.json
-(--grasps, for actions with a grasp type, when hand_grasps.json is next to the hand tool.)
+(--grasps when hand_grasps.json is next to the hand tool. An action with a grasp type needs that file with the type,
+and hand_skill.py: without them nothing is sent, exit 3.)
 stream_motion.py then waits for it and exits 4 if it failed; the motion was sent by then and keeps playing.
 
 The hand state before the motion (the schedule's "before") is not set here: scripts/real/g1_task.sh reads it with
@@ -109,7 +110,8 @@ class HandRun:
     """The hands of one streamed motion: checked and printed on creation, start() right after the send, finish() at the end.
 
     Raises ValueError (nothing may be sent then) when the schedule is unreadable or does not fit the motion, or when
-    it has actions and the hand tool, a given config or the output folder is missing.
+    it has actions and the hand tool, a given config or the output folder is missing, or names a grasp type that the
+    grasp library next to the tool (hand_grasps.json, with hand_skill.py) cannot run.
     """
 
     def __init__(self, schedule, n_frames, out_dir=None, tool=None, config=None, t0_offset=0.0):
@@ -136,6 +138,19 @@ class HandRun:
             raise ValueError(f"the plan moves the hands and the hand tool {self.tool} is missing (scripts/real/g1_task.sh setup)")
         if config and not os.path.isfile(config):
             raise ValueError(f"the hand config {config} is missing")
+        typed = sorted({kind for _, _, _, kind in self.sched["actions"] if kind})
+        if typed:   # without the library the tool would run its fixed close instead; an unknown type fails after the send
+            try:
+                with open(grasps) as f:
+                    known = json.load(f)["grasps"]
+                typed = [k for k in typed if not (known.get(k) or {}).get("stages")]
+            except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
+                raise ValueError(f"the plan asks for grasp type {', '.join(typed)} and the grasp library {grasps} "
+                                 f"cannot be read ({e}); scripts/real/g1_task.sh refreshes it on every run") from None
+            if typed:
+                raise ValueError(f"the grasp library {grasps} has no one-hand grasp type {', '.join(typed)}")
+            if not os.path.isfile(os.path.join(os.path.dirname(grasps), "hand_skill.py")):
+                raise ValueError(f"typed grasps need hand_skill.py next to {self.tool} (scripts/real/g1_task.sh setup)")
         try:
             os.makedirs(self.out, exist_ok=True)
             if os.path.exists(self.result):   # a result left by an earlier attempt must not pass for this one

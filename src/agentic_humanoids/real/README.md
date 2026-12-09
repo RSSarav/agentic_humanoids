@@ -43,6 +43,8 @@ D435i RGB-D + lowstate --> real.capture: pelvis pose from feet + IMU, camera pos
 | `hand_step.py` | the two hand skills in a plan: `agent_registry` / `driver_factory` with them, `plan_hand_step` (called by `RealPressExecutor`), `summarize` (`hand_steps` in `summary.json`) |
 | `dc_policy.py`, `dc_policy_sim.py` | DreamControl's shipped task policies (`configs/real/dc_policies.yaml`): observation, target frame, step record, MuJoCo runner (`docs/dc_policy_skills.md`) |
 | `dc_policy_step.py` | a shipped policy as a planned-only step of a plan (`gripper.dc_policy_skills`, off by default): `plan_dc_policy_step`, `dc_policy_steps` in `summary.json` |
+| `hand_steps.py` | the `now` hand steps of a plan for `g1_task.sh`: `plan_hands`, `robot_steps` (the robot's `hand_steps.json`), `review_steps`; CLI `kind`, `export`, `describe`, `review` |
+| `hand_review.py` | `review_hands`: the hand tool's result against a pick's `hand_schedule.json` (fired, on time, held, grasp type); `describe_schedule` |
 | `plan.py` | `check_robot_state`, `plan_instruction` (API-3 on the real runtime + `summary.json`) |
 | `sim_gate.py` | `evaluate_gate` (deploy CSV logs vs plan; used for the sim gate and for `g1_task.sh review` of a real run), `evaluate_walk` (commanded vs measured walk in the sim gate) |
 | `check_image.py` | `check_image` / `save_check_image`: box outline, press point and hand target on the head-camera picture (`perception_check.png` of every plan) |
@@ -50,9 +52,9 @@ D435i RGB-D + lowstate --> real.capture: pelvis pose from feet + IMU, camera pos
 | `leg_odometry.py` | `LegOdometry`: pelvis displacement from leg joint angles + IMU (rt/lowstate), used by `sonic_planner.py walk --odom-iface` to stop walks at the target (numpy only, runs on the robot) |
 | `viewer.py`, `viewer_data.py`, `viewer_media.py` | `build_viewer`: one self-contained `viewer.html` per run (agent, perception + segmentation, DreamControl motion videos, sim gate and real run vs reference); `scripts/real/make_viewer.py`, `g1_task.sh view` |
 
-Scripts: `scripts/real/g1_task.sh` (workstation orchestrator: check, setup, capture, plan, push, go, synthetic, review, view, stream, start, run), `plan_task.py` (server entry), `sim_gate.sh` +
+Scripts: `scripts/real/g1_task.sh` (workstation orchestrator: check, setup, capture, plan, push, go, synthetic, review, view, stream, start, run, gripper, hand; its hand part is `g1_hands.sh`), `plan_task.py` (server entry), `sim_gate.sh` +
 `sim_gate_eval.py`, `build_dc_stand_bank.py` (bank), `build_dc_pick_bank.py` (pick clips of the bank), `sim/headless_sim.py`, `robot/` (read-only capture, camera
-server, `run_real.sh` (`WALK=1`: zmq_manager input), `stream_motion.py`, `sonic_planner.py` (walk commands)), `deploy_patches/` (gear_sonic_deploy patches, applied to deploy copies only with `apply_all.sh`: soft stop on
+server, `run_real.sh` (`WALK=1`: zmq_manager input), `stream_motion.py` (`--hands`: with `hand_run.py`, the hand tool starts at the send), `hand_run.py`, `hand_skill.py`, `sonic_planner.py` (walk commands)), `deploy_patches/` (gear_sonic_deploy patches, applied to deploy copies only with `apply_all.sh`: soft stop on
 Ctrl-C, optional init pose, and the history-pad patch: the stock deploy zero-pads the policy's 10-frame history for 0.2 s after "]", a zero gravity vector the policy
 never saw in training, and the legs jolt; the patch repeats the oldest real entry, as Isaac Lab does).
 
@@ -70,6 +72,17 @@ Inspire hands (separate from the press pipeline): `scripts/real/hand_task.sh` + 
 the G1's Inspire RH56 hands over their registers (Ethernet or RS-485), close them on an object until contact (`grasp`)
 and fire timed hand actions from the start of a reference playback (`track`); `robot/inspire_hand_sim.py` is a fake
 hand for dry runs. Guide: [docs/inspire_hands.md](../../../docs/inspire_hands.md). Run on the lab G1's two RH56DFTP hands: all 12 joints moved (wiggle).
+
+Hands in a run (`g1_task.sh`; guide: docs/real_robot.md "A pick run" and "Hand skills"):
+
+| Command | Pick (`hand_schedule.json`) | `now` hand steps (`summary.json` `hand_steps`) |
+|---|---|---|
+| `push <run>` | schedule -> `<AH_ROBOT_DIR>/logs/ah_hand/<run>/` | `hand_steps.json` there; a plan without a motion copies no reference |
+| `stream <run>`, `run <run>` | sets the `before` hand state, then `stream_motion.py --hands`: `inspire_hand.py track` fires the timed actions from the send | asks for `yes`; steps before the motion, the motion, its duration, steps after it; a plan without a motion runs the steps only |
+| `review <run>` | `hand_review.json`, `HAND REVIEW PASS` / `FAIL` | `hand_steps_review.json`, `HAND STEPS PASS` / `FAIL` |
+| `hand <args>` | | `hand_skill.py` on the robot by hand: `list`, `grasp --type T --hand H`, `release --hand H` |
+
+A press without hand steps runs as before. Nothing of this has run on the robot.
 
 ## The start ("]") and the gantry
 The reference starts and ends in the controller's standing pose (`export.start_pose: controller_default`), so "]" asks
@@ -152,5 +165,7 @@ Not verified:
 ```bash
 .envs/sonic/bin/python -m pytest -m "not sim and not gpu" tests/unit/test_real_pipeline.py --doctest-modules src/agentic_humanoids/real
 .envs/sonic/bin/python -m pytest tests/unit/test_real_pick.py    # the pick; bank tests skip without the pick clips
+.envs/sonic/bin/python -m pytest tests/unit/test_hand_run.py     # the hands in g1_task.sh (fake ssh / scp, stub tools)
+.envs/sonic/bin/python -m pytest tests/unit/test_hand_chain.py   # planner -> g1_task.sh -> robot tools on fake hands (142 s on a laptop)
 ```
 The two end-to-end tests need the bank (`runs/motiongen/bank/dc_real_v1`, built by `g1_task.sh setup`).

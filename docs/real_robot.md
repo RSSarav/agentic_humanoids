@@ -478,7 +478,8 @@ A pick step has a hand schedule next to its motion, `runs/real/<run>/<step>/hand
 before the motion (`before`: `open` or `close`) and timed `open` / `grasp` / `release` actions, in seconds from the
 start of the streamed motion. A press has no schedule and runs as before.
 
-1. Once: `scripts/real/g1_task.sh setup` (installs `inspire_hand.py` and `hand_run.py` in the robot's tools folder).
+1. Once: `scripts/real/g1_task.sh setup` (installs `inspire_hand.py`, `hand_run.py` and `hand_skill.py` in the
+   robot's tools folder).
 2. `scripts/real/g1_task.sh go "<instruction>"` (or `push <run>`): the schedule goes to
    `<AH_ROBOT_DIR>/logs/ah_hand/<run>/hand_schedule.json`, and after "READY on the robot" a `HANDS:` block lists what
    the hands will do and when.
@@ -491,11 +492,14 @@ start of the streamed motion. A press has no schedule and runs as before.
    `HAND REVIEW FAIL: <why>`. `review` fails if the motion check or the hand review fails.
 
 * The hand review (`src/agentic_humanoids/real/hand_review.py`) passes when every scheduled action fired, none more
-  than 0.5 s late (`--max-late-s`), every grasp was reported held, and the hand tool did not stop early. No result
-  file is a failed review.
+  than 0.5 s late (`--max-late-s`), every grasp was reported held, a grasp with a type (`"grasp": "tripod"`) ran as
+  that type, and the hand tool did not stop early. No result file is a failed review.
 * `stream_motion.py --hands` exits 3 without sending anything when the schedule cannot be read, does not fit the
-  motion (frame count, an action after its end) or has actions and no hand tool; it exits 4 when the hand tool failed
-  after the motion was sent (the motion keeps playing; stop it in the controller terminal if needed).
+  motion (frame count, an action after its end), has actions and no hand tool, or names a grasp type that
+  `hand_grasps.json` in the tools folder does not have (see the next subsection); it exits 4 when the hand tool
+  failed after the motion was sent (the motion keeps playing; stop it in the controller terminal if needed).
+* Whether a plan has a schedule is what its `summary.json` says (`hand_schedule`); `push` stops if the file it names
+  is not `<step>/hand_schedule.json` or is missing.
 * Time zero is the send, not the first played frame. `stream_motion.py --hand-t0-offset <seconds>` shifts it;
   `g1_task.sh` does not pass it yet.
 * With `run_real.sh` and `T` nothing moves the hands; the `HANDS:` block prints the `track` command to start in a
@@ -503,10 +507,10 @@ start of the streamed motion. A press has no schedule and runs as before.
   section 6).
 
 Not verified:
-* anything on the robot or on real hands; `g1_task.sh` ran against fake `ssh` / `scp` only
-  (`tests/unit/test_hand_run.py`);
-* the hand tool call `track --config --start-on epoch --t0 --result`: these flags are not in `inspire_hand.py` on this
-  branch, so `stream_motion.py --hands` ran against a stub that records its arguments;
+* anything on the robot or on real hands. `tests/unit/test_hand_chain.py` runs planner, `push`, `run` / `stream` and
+  `review` with the robot tools (`stream_motion.py`, `hand_run.py`, `inspire_hand.py track`, `gripper.py`) on two
+  fake hands; `ssh` / `scp`, the controller and its logs are stand-ins, and the pick is planned without the
+  deploy's CSV writer (the test writes a reference folder with the planned number of frames);
 * the delay between the send and the controller's first played frame (not measured, so no offset is applied);
 * the `run_real.sh` + `T` path with `track --start-on '<logs>/real_*/motion_playing.csv'`;
 * the motion check of `review` on a pick step (`sim_gate_eval.py --real-logs` checks a press);
@@ -532,31 +536,42 @@ scripts/real/g1_task.sh hand release --hand both
 `grasp`, `release` and `preshape` ask for `yes` here, then run with `--yes`; other arguments go to `hand_skill.py`
 as typed.
 
-In a plan, `close_hand` and `open_hand` steps with `when: "now"` are listed in `runs/real/<run>/summary.json`
-(`hand_steps`); steps with `when: "at_contact"` are in the motion's hand schedule (previous subsection).
+In a plan (the planner's rules: [hand_skills.md](hand_skills.md) "In a plan"), `runs/real/<run>/summary.json` lists
+the hand steps under `hand_steps`. A step with `when: "at_contact"` is already in the motion's hand schedule and
+runs as the previous subsection says; a step with `when: "now"` is a `hand_skill.py` command:
+
+| Plan | What `run` / `stream` do |
+|---|---|
+| `close_hand` or `open_hand` alone | no motion: the hand step only |
+| `pick_stand`, then `close_hand` | the pick, with the chosen grasp type fired by the schedule at the contact |
+| `pick_stand`, then `open_hand` | the pick with its own grasp, then `release` after the motion |
+| `press_button_stand`, then `open_hand` | the press as every press (the pressing hand is closed first), then `release` after the motion |
 
 * A plan with hand steps and no motion (`press_step: null`): `plan` skips the sim gate, `push <run>` copies no
   reference and lists the steps, `run <run>` (or `stream <run>`) asks for `yes` and runs them in order, with no
   controller needed, and `review <run>` checks the results only.
 * A plan with a motion: `push` lists the steps under `HAND STEPS:`. `run` / `stream` ask for `yes` once, run the
-  steps listed before the motion step, stream the motion, wait the motion's whole duration (its frame count at
-  50 Hz) after `stream_motion.py` has returned, then run the steps listed after it.
+  steps listed before the motion step, set the motion's own hand state (the schedule's `before`, or the closed hand
+  of a press), stream the motion, wait the motion's whole duration (its frame count at 50 Hz) after
+  `stream_motion.py` has returned, then run the steps listed after it. With a hand schedule `stream_motion.py`
+  returns after the last timed action, so the wait ends later than the motion: on the fake hands the release after
+  a 27.04 s pick started 37.5 s after the send, the one after a 28.40 s press 29.7 s after it.
 * A step that does not succeed stops the ones after it, and a failed step before the motion stops the motion.
 * Results: `<AH_ROBOT_DIR>/logs/ah_hand/<run>/<step>_result.json`. `review` copies them next to the hand log
   (`robot_logs/hand/`), writes `runs/real/<run>/hand_steps_review.json` and prints `HAND STEPS PASS` or
   `HAND STEPS FAIL: <why>`: a `close_hand` must end `HELD` and an `open_hand` `OPEN` on every hand, and a step with
   no result fails.
 * A timed grasp with a type (`"grasp": "pinch"` in the schedule): `stream_motion.py --hands` passes
-  `--grasps hand_grasps.json` to `inspire_hand.py track` when that file is in the tools folder.
+  `--grasps hand_grasps.json` to `inspire_hand.py track`, and sends nothing (exit 3) when that file or `hand_skill.py`
+  is not in the tools folder or the file does not have the type as a one-hand grasp.
 
 Not verified:
-* anything on the robot or on real hands; `g1_task.sh` ran against fake `ssh` / `scp` with a stub `hand_skill.py`,
-  and `hand_run.py steps` ran the real `hand_skill.py` on the fake hand (`tests/unit/test_hand_run.py`);
-* a plan with `hand_steps` written by the planner: the tests write `summary.json` themselves;
-* `track --grasps`: the flag is not in `inspire_hand.py` on this branch;
+* anything on the robot or on real hands. `tests/unit/test_hand_chain.py` runs the four plans of the table from the
+  planner through `push`, `run` / `stream` and `review` with the robot tools on two fake hands (stand-ins as in the
+  previous subsection; the two-step plans come from a fixed-reply stand-in for `claude`);
 * that the wait after the motion is long enough on the robot (the controller's start delay is not measured);
-* a motion plan with hand steps and no hand schedule still closes the pressing hand before the motion, as a press
-  does; whether that suits a reach followed by `close_hand` has not been tried.
+* a press followed by `open_hand` with the left arm: the press closes the hand named first in
+  `gripper.table_check_arms`, the step opens the hand of the motion's arm.
 
 ## 5. What can go wrong, and what to change
 

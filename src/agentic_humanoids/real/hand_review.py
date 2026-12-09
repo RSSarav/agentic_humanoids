@@ -73,8 +73,9 @@ def review_hands(schedule: dict[str, Any], result: dict[str, Any] | None,
     """Compare the hand tool's result with the schedule; ``passed`` only if every claim could be checked and holds.
 
     Not passed when: there is no result, the tool stopped early, a planned action has no event, an event does not
-    say how late it fired or fired more than ``max_late_s`` late, a grasp is not reported as held, or the result has
-    actions the schedule does not (the result of another run). A schedule without timed actions passes with no result.
+    say how late it fired or fired more than ``max_late_s`` late, a grasp is not reported as held, a grasp the schedule
+    gives a type (``"grasp": "tripod"``) ran as another one (``grasp_type`` of its event), or the result has actions
+    the schedule does not (the result of another run). A schedule without timed actions passes with no result.
 
     Example (the grasp fired 0.9 s late and closed on nothing; the release never fired):
         >>> schedule = {"actions": [{"t_s": 12.3, "hand": "right", "action": "grasp"},
@@ -128,6 +129,11 @@ def review_hands(schedule: dict[str, Any], result: dict[str, Any] | None,
             peak = [p for p in ev.get("peak_force") or [] if _num(p) is not None] if isinstance(ev.get("peak_force"), list) else []
             grasp = {"hand": hand, "t_s": t, "held": ev.get("held") is True, "late_s": late,
                      "peak_force": max(peak) if peak else None, "lowest_force_while_held": None}
+            if a.get("grasp"):  # a typed grasp (docs/hand_skills.md): that type must be the one that ran
+                grasp["grasp_type"] = ev.get("grasp_type")
+                if ev.get("grasp_type") != a["grasp"]:
+                    ran = f"ran as '{ev['grasp_type']}'" if ev.get("grasp_type") else "the result does not say which grasp ran"
+                    problems.append(f"{what}: {ran}, the schedule asks for '{a['grasp']}'")
             out["grasps"].append(grasp)
             grasp_of[str(hand)] = grasp
             if not grasp["held"]:
@@ -185,7 +191,7 @@ def summary_line(review: dict[str, Any]) -> str:
         head += f", latest {review['max_late_s']:.2f} s late"
     if not review["passed"]:
         return f"HAND REVIEW FAIL: {head}; " + "; ".join(review["problems"])
-    grasps = [f"{g['hand']} grasp at {g['t_s']:.2f} s HELD"
+    grasps = [f"{g['hand']} grasp{' (' + g['grasp_type'] + ')' if g.get('grasp_type') else ''} at {g['t_s']:.2f} s HELD"
               + (f" (peak force {g['peak_force']})" if g.get("peak_force") is not None else "") for g in review["grasps"]]
     return f"HAND REVIEW PASS: {head}" + "".join(f"; {g}" for g in grasps)
 

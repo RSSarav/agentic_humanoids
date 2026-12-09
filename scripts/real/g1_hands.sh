@@ -78,24 +78,26 @@ _run_hand_steps() {  # <run>: a hand-only plan: run its hand steps in order (no 
   robot "python3 $TOOLS/hand_run.py steps $hd/hand_steps.json --out $hd --yes"
 }
 
-_pick_stream() {  # <run> <stream_motion.py arguments>: a motion with a hand part: hand state, steps, stream, steps
-  local hd b before hands=""; hd="$(_hand_dir "$1")"
+_pick_stream() {  # <run> <stream_motion.py arguments>: a motion with a hand part: steps, hand state, stream, steps
+  local hd b before="" hands=""; hd="$(_hand_dir "$1")"
   if _hand_has hand_steps.json; then _hand_steps_ask "$1" || return 1; fi
   _hand_files || return 1
   if _hand_has hand_schedule.json; then
     before="$(robot "python3 $TOOLS/hand_run.py before $hd/hand_schedule.json")" \
       || { echo "could not read $hd/hand_schedule.json on the robot: not streaming (scripts/real/g1_task.sh setup installs hand_run.py)"; return 1; }
+    hands=" --hands $hd/hand_schedule.json --hand-out $hd"
+  fi
+  if _hand_has hand_steps.json; then  # plan order: a hand step before the motion runs before the motion's own hand state is set
+    robot "python3 $TOOLS/hand_run.py steps $hd/hand_steps.json --phase before --out $hd --yes" \
+      || { echo "a hand step before the motion did not succeed: not streaming"; return 1; }
+  fi
+  if [ -n "$hands" ]; then
     for b in $before; do  # <hand>:<open|close>
       echo "== ${b%%:*} hand ${b##*:} before the motion (hand schedule)"
       cmd_gripper "${b%%:*}" "${b##*:}" || { echo "could not ${b##*:} the ${b%%:*} hand: not streaming (the plan starts from that hand state)"; return 1; }
     done
-    hands=" --hands $hd/hand_schedule.json --hand-out $hd"
   else
     _press_hand || return 1  # no schedule: the motion is treated as a press, as without hand steps
-  fi
-  if _hand_has hand_steps.json; then
-    robot "python3 $TOOLS/hand_run.py steps $hd/hand_steps.json --phase before --out $hd --yes" \
-      || { echo "a hand step before the motion did not succeed: not streaming"; return 1; }
   fi
   robot "python3 $TOOLS/stream_motion.py $2$hands" || return $?
   if _hand_has hand_steps.json; then  # after the motion: hand_run.py waits the motion's whole duration first
@@ -161,7 +163,8 @@ EOF
     echo
     echo "HAND STEPS: stream / run also run these on the robot (they ask for yes first; run_real.sh + T does not):"
     server "$(_hand_py hand_steps) describe runs/real/$1" | sed 's/^/  /' || true
-    echo "A step after the motion starts once the motion's whole duration has passed since it was sent."
+    echo "A step after the motion starts once the motion's whole duration has passed since the stream command returned"
+    echo "(at once after the send; with a hand schedule, after its last timed action)."
   fi
 }
 
