@@ -88,3 +88,25 @@ for e in trajgen sonic; do .envs/$e/bin/python -m pytest tests/unit/test_motion.
   `agent/models.py`, not here yet. `TaskResult` carries assumptions in `provenance.extra["assumptions"]`.
 * Perception's per-object `confidence` and `backend` are kept in its own `PerceptionResult`, because
   `SceneObject` forbids extra keys.
+
+## UI events (M7)
+
+`schemas/ui_events.py`: one JSON line per event in `runs/ui/<run>/events.jsonl`, validated with `parse_event(line)`;
+golden `schemas/json/ui_events.json`. Envelope on every event: `kind, run_id, seq (0..n-1), t_wall (Unix s), t_sim (sim s
+or null), video_frame (frames the current run video had captured = index of the next mp4 frame, or null), call_id (the
+agent tool call it belongs to, or null)`.
+
+| kind | fields | emitted by |
+|---|---|---|
+| `session_state` | state (`running` / `finished` / `failed` / ...), detail | `AgentLoop.run` start and end |
+| `user_message` | text | `AgentLoop.run` start |
+| `agent_text` | turn, text, thinking | `AgentLoop` per turn with text |
+| `tool_call_start` | call_id, turn, skill, args, tool_kind (`skill` / `perception` / `state` / `terminal` / `unknown`), attempt, retry_of, catalogue_ref | `AgentLoop` per call |
+| `tool_call_result` | call_id, turn, skill, status (`ok` / `failed` / `rejected`), error_code, summary, duration_s, data, why | `AgentLoop` per call |
+| `skill_start` / `skill_result` | request_id, skill, object_id, options, target / status, error_code, message, failure_mode, duration_s, metrics, grasp_mode, why{executor, motion_source, condition, run_dir} | `execute_skill` (API-2) |
+| `perception_result` | backend, algorithm, perceiver, source (`loop_start` / `perceive` / `skill_target`), frame, duration_s, objects[{id, class, color, xyz, reachable}], n_objects | `SkillToolEnv.perceive`, `AgentLoop` (env without its own), press `target_source=perception` |
+| `detector_status` | name (`pick` / `container` / `button`), subject, passed, value, thresholds, request_id | `execute_skill` from the result's detector outputs |
+| `video` | action (`start` / `stop`), path, source, fps, every_n_steps, frames, mp4 | `RunVideoMixin.start_video` / `stop_video` |
+| `task_complete` | status, stop_reason, success, summary, per_object, metrics, grasp_mode | `AgentLoop.run` end (always last) |
+| `error` | code, message, recoverable | `AgentLoop` (no tool call, provider failure) |
+| `generation_status`, `motion_progress` | (reserved for M8/M9; no emit point yet) | |

@@ -132,7 +132,31 @@ class RunVideoMixin:
         if rec is not None:
             rec.add_overlay_hook(attachment_hook(self._video_attached))
         self._video_rec = rec
+        em = getattr(self, "ui_events", None)
+        if rec is not None and em is not None:  # UI event (M7): events carry video_frame = frames captured so far
+            em.emit("video", action="start", path=str(out_dir), source=getattr(self.video, "source", None),
+                    fps=getattr(self.video.vc, "fps", None), every_n_steps=getattr(self.video, "every_n", None), frames=0)  # fmt: skip
         return rec
+
+    def video_frame_index(self) -> int | None:
+        """Frames the current recording has captured so far (= index of the next frame in its mp4), None when
+        nothing is recording. The UI event stream stamps it on every event (``video_frame``) to sync chat and video.
+
+        Example:
+            >>> import tempfile
+            >>> class Rt(RunVideoMixin):
+            ...     def _video_state(self):
+            ...         return {}
+            >>> rt = Rt(); rt.video_frame_index() is None
+            True
+            >>> rt.video = make_video_session(None, env={}); _ = rt.start_video(tempfile.mkdtemp())
+            >>> for k in range(4):
+            ...     rt._video_step(0.02 * (k + 1))
+            >>> rt.video_frame_index(), rt.video.every_n
+            (2, 2)
+        """
+        rec = self._video_rec
+        return None if rec is None else len(rec.rows)
 
     def set_video_label(self, key: str, value: Any) -> None:
         """Set a banner label (``skill``, ``phase``, ...); None hides it.
@@ -178,8 +202,14 @@ class RunVideoMixin:
         """
         if self.video is None:
             return None
+        n = self.video_frame_index()
         self._video_rec = None
-        return self.video.stop(extra=extra)
+        out = self.video.stop(extra=extra)
+        em = getattr(self, "ui_events", None)
+        if out is not None and em is not None:
+            em.emit("video", action="stop", path=str(Path(out["provenance"]).parent) if out.get("provenance") else None, source=out.get("source"),
+                    fps=out.get("fps"), frames=n, mp4=out.get("mp4"))  # fmt: skip
+        return out
 
     def _video_set_phase(self, name: str | None) -> None:
         self._video_phase = name

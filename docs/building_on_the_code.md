@@ -114,7 +114,7 @@ with the recipes in section 3.
 | B, orchestrator/sim | `src/agentic_humanoids/orchestrator/executors/`, `src/agentic_humanoids/schemas/world_state.py` (planned) | M4 |
 | B, orchestrator/sim | `src/agentic_humanoids/sim/detectors/container.py`, `src/agentic_humanoids/sim/detectors/sort.py` (planned) | M5 |
 | C, agent | `src/agentic_humanoids/agent/loop.py` (planned) | M0f, M6 |
-| D, UI/events | `src/agentic_humanoids/common/events.py` (planned) | M7 |
+| D, UI/events | `src/agentic_humanoids/common/events.py`, `src/agentic_humanoids/schemas/ui_events.py`, `src/agentic_humanoids/orchestrator/events.py` (M7, merged) | M7 |
 | D, UI/events | `src/agentic_humanoids/ui/` (planned) | M8 |
 
 Since M1, a skill is a catalogue entry in `configs/skills.yaml` (version 2) and its hint is a named preset in

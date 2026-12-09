@@ -347,7 +347,7 @@ coordinates.
 | Robot/world facts between steps | none persisted: each API-3 step grounds against the scene graph from PERCEIVE | `WorldState` in `src/agentic_humanoids/schemas/world_state.py` (planned) by M4 |
 | Agent loop | API-3 plan mode: one `AgentDriver.run` call returns a whole plan (`src/agentic_humanoids/agent/driver.py`) | closed tool loop `AgentLoop` in `src/agentic_humanoids/agent/loop.py` (planned) by M0f prototype, M6 in API-3 |
 | Sort task | single basket: `BasketDetector` in `src/agentic_humanoids/sim/detectors/basket.py` | `src/agentic_humanoids/sim/detectors/container.py` and `src/agentic_humanoids/sim/detectors/sort.py` (planned) by M5 |
-| UI | none (run directories and MuJoCo replays only) | event sink `src/agentic_humanoids/common/events.py` (planned) by M7 and UI server `src/agentic_humanoids/ui/` (planned) by M8 |
+| UI | event stream (M7): `src/agentic_humanoids/common/events.py` (emitter, sinks, `StateSampler`), schema `src/agentic_humanoids/schemas/ui_events.py`, emit points in `AgentLoop`, `SkillToolEnv`, `execute_skill`, the pick runtimes and `RunVideoMixin` | UI server `src/agentic_humanoids/ui/` (planned) by M8 |
 
 ```mermaid
 flowchart LR

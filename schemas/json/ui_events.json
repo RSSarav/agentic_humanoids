@@ -1,0 +1,1720 @@
+{
+  "$defs": {
+    "AgentText": {
+      "additionalProperties": false,
+      "description": "Text the model wrote in one turn (``thinking``: its reasoning summary when the provider returns one).\n\nExample:\n    >>> AgentText(run_id=\"r\", seq=2, t_wall=0.0, turn=1, text=\"I will pick the red cube first.\").turn\n    1",
+      "properties": {
+        "call_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Call Id"
+        },
+        "kind": {
+          "const": "agent_text",
+          "default": "agent_text",
+          "title": "Kind",
+          "type": "string"
+        },
+        "run_id": {
+          "title": "Run Id",
+          "type": "string"
+        },
+        "seq": {
+          "minimum": 0,
+          "title": "Seq",
+          "type": "integer"
+        },
+        "t_sim": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "T Sim"
+        },
+        "t_wall": {
+          "title": "T Wall",
+          "type": "number"
+        },
+        "text": {
+          "title": "Text",
+          "type": "string"
+        },
+        "thinking": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Thinking"
+        },
+        "turn": {
+          "minimum": 0,
+          "title": "Turn",
+          "type": "integer"
+        },
+        "video_frame": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Video Frame"
+        }
+      },
+      "required": [
+        "run_id",
+        "seq",
+        "t_wall",
+        "turn",
+        "text"
+      ],
+      "title": "AgentText",
+      "type": "object"
+    },
+    "DetectorStatus": {
+      "additionalProperties": false,
+      "description": "A success detector's verdict for one skill (``passed``: None = undecided; ``value``: its scalar readings).\n\nExample:\n    >>> DetectorStatus(run_id=\"r\", seq=10, t_wall=0.0, name=\"pick\", subject=\"cube_red\", passed=True,\n    ...                value={\"max_lift_m\": 0.12}).request_id is None\n    True",
+      "properties": {
+        "call_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Call Id"
+        },
+        "kind": {
+          "const": "detector_status",
+          "default": "detector_status",
+          "title": "Kind",
+          "type": "string"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "passed": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Passed"
+        },
+        "request_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Request Id"
+        },
+        "run_id": {
+          "title": "Run Id",
+          "type": "string"
+        },
+        "seq": {
+          "minimum": 0,
+          "title": "Seq",
+          "type": "integer"
+        },
+        "subject": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Subject"
+        },
+        "t_sim": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "T Sim"
+        },
+        "t_wall": {
+          "title": "T Wall",
+          "type": "number"
+        },
+        "thresholds": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Thresholds"
+        },
+        "value": {
+          "additionalProperties": true,
+          "title": "Value",
+          "type": "object"
+        },
+        "video_frame": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Video Frame"
+        }
+      },
+      "required": [
+        "run_id",
+        "seq",
+        "t_wall",
+        "name"
+      ],
+      "title": "DetectorStatus",
+      "type": "object"
+    },
+    "ErrorEvent": {
+      "additionalProperties": false,
+      "description": "An error outside a tool result (provider failure, a reply without a tool call, an episode crash).\n\nExample:\n    >>> ErrorEvent(run_id=\"r\", seq=13, t_wall=0.0, code=\"AGENT_INVALID_OUTPUT\", message=\"no tool call\", recoverable=True).kind\n    'error'",
+      "properties": {
+        "call_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Call Id"
+        },
+        "code": {
+          "title": "Code",
+          "type": "string"
+        },
+        "kind": {
+          "const": "error",
+          "default": "error",
+          "title": "Kind",
+          "type": "string"
+        },
+        "message": {
+          "title": "Message",
+          "type": "string"
+        },
+        "recoverable": {
+          "title": "Recoverable",
+          "type": "boolean"
+        },
+        "run_id": {
+          "title": "Run Id",
+          "type": "string"
+        },
+        "seq": {
+          "minimum": 0,
+          "title": "Seq",
+          "type": "integer"
+        },
+        "t_sim": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "T Sim"
+        },
+        "t_wall": {
+          "title": "T Wall",
+          "type": "number"
+        },
+        "video_frame": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Video Frame"
+        }
+      },
+      "required": [
+        "run_id",
+        "seq",
+        "t_wall",
+        "code",
+        "message",
+        "recoverable"
+      ],
+      "title": "ErrorEvent",
+      "type": "object"
+    },
+    "GenerationStatus": {
+      "additionalProperties": false,
+      "description": "API-1 progress (``stage``: queued / sampling / retarget / done; reserved for the motion-generation emit point).\n\nExample:\n    >>> GenerationStatus(run_id=\"r\", seq=8, t_wall=0.0, skill=\"pick_side_table\", stage=\"sampling\", elapsed_s=12.0).stage\n    'sampling'",
+      "properties": {
+        "call_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Call Id"
+        },
+        "elapsed_s": {
+          "minimum": 0.0,
+          "title": "Elapsed S",
+          "type": "number"
+        },
+        "kind": {
+          "const": "generation_status",
+          "default": "generation_status",
+          "title": "Kind",
+          "type": "string"
+        },
+        "run_id": {
+          "title": "Run Id",
+          "type": "string"
+        },
+        "seq": {
+          "minimum": 0,
+          "title": "Seq",
+          "type": "integer"
+        },
+        "skill": {
+          "title": "Skill",
+          "type": "string"
+        },
+        "stage": {
+          "title": "Stage",
+          "type": "string"
+        },
+        "t_sim": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "T Sim"
+        },
+        "t_wall": {
+          "title": "T Wall",
+          "type": "number"
+        },
+        "video_frame": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Video Frame"
+        }
+      },
+      "required": [
+        "run_id",
+        "seq",
+        "t_wall",
+        "skill",
+        "stage",
+        "elapsed_s"
+      ],
+      "title": "GenerationStatus",
+      "type": "object"
+    },
+    "MotionProgress": {
+      "additionalProperties": false,
+      "description": "Reference playback progress (``source``: bank / cache / generated / engineered / planner; reserved).\n\nExample:\n    >>> MotionProgress(run_id=\"r\", seq=9, t_wall=0.0, skill=\"place\", source=\"engineered\", frame=10, n_frames=80).phase",
+      "properties": {
+        "call_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Call Id"
+        },
+        "frame": {
+          "minimum": 0,
+          "title": "Frame",
+          "type": "integer"
+        },
+        "kind": {
+          "const": "motion_progress",
+          "default": "motion_progress",
+          "title": "Kind",
+          "type": "string"
+        },
+        "n_frames": {
+          "minimum": 0,
+          "title": "N Frames",
+          "type": "integer"
+        },
+        "phase": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Phase"
+        },
+        "run_id": {
+          "title": "Run Id",
+          "type": "string"
+        },
+        "seq": {
+          "minimum": 0,
+          "title": "Seq",
+          "type": "integer"
+        },
+        "skill": {
+          "title": "Skill",
+          "type": "string"
+        },
+        "source": {
+          "title": "Source",
+          "type": "string"
+        },
+        "t_sim": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "T Sim"
+        },
+        "t_wall": {
+          "title": "T Wall",
+          "type": "number"
+        },
+        "video_frame": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Video Frame"
+        }
+      },
+      "required": [
+        "run_id",
+        "seq",
+        "t_wall",
+        "skill",
+        "source",
+        "frame",
+        "n_frames"
+      ],
+      "title": "MotionProgress",
+      "type": "object"
+    },
+    "PerceivedObject": {
+      "additionalProperties": false,
+      "description": "One object of a perception result (``xyz``: centroid in the scene graph's frame).\n\nExample:\n    >>> PerceivedObject(id=\"cube_red\", cls=\"cube\", color=\"red\", xyz=[0.4, 0.2, 0.8]).reachable is None\n    True",
+      "properties": {
+        "class": {
+          "title": "Class",
+          "type": "string"
+        },
+        "color": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Color"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "reachable": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reachable"
+        },
+        "xyz": {
+          "items": {
+            "type": "number"
+          },
+          "title": "Xyz",
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "class",
+        "xyz"
+      ],
+      "title": "PerceivedObject",
+      "type": "object"
+    },
+    "PerceptionResult": {
+      "additionalProperties": false,
+      "description": "A perception call: which backend (``gt`` / ``oracle`` / ``learned`` / ...) and algorithm answered, for whom\n(``source``: ``perceive`` tool, ``loop_start``, ``skill_target``), how long it took and what it found.\n\nExample:\n    >>> e = PerceptionResult(run_id=\"r\", seq=7, t_wall=0.0, backend=\"gt\", source=\"perceive\", frame=\"robot_base\",\n    ...                      objects=[{\"id\": \"cube_red\", \"class\": \"cube\", \"xyz\": [0.4, 0.2, 0.8]}], n_objects=1)\n    >>> e.objects[0].cls, e.n_objects\n    ('cube', 1)",
+      "properties": {
+        "algorithm": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Algorithm"
+        },
+        "backend": {
+          "title": "Backend",
+          "type": "string"
+        },
+        "call_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Call Id"
+        },
+        "duration_s": {
+          "anyOf": [
+            {
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Duration S"
+        },
+        "error_code": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Error Code"
+        },
+        "frame": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Frame"
+        },
+        "image": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Image"
+        },
+        "kind": {
+          "const": "perception_result",
+          "default": "perception_result",
+          "title": "Kind",
+          "type": "string"
+        },
+        "n_objects": {
+          "default": 0,
+          "minimum": 0,
+          "title": "N Objects",
+          "type": "integer"
+        },
+        "objects": {
+          "items": {
+            "$ref": "#/$defs/PerceivedObject"
+          },
+          "title": "Objects",
+          "type": "array"
+        },
+        "perceiver": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Perceiver"
+        },
+        "run_id": {
+          "title": "Run Id",
+          "type": "string"
+        },
+        "seq": {
+          "minimum": 0,
+          "title": "Seq",
+          "type": "integer"
+        },
+        "source": {
+          "title": "Source",
+          "type": "string"
+        },
+        "t_sim": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "T Sim"
+        },
+        "t_wall": {
+          "title": "T Wall",
+          "type": "number"
+        },
+        "video_frame": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Video Frame"
+        }
+      },
+      "required": [
+        "run_id",
+        "seq",
+        "t_wall",
+        "backend",
+        "source"
+      ],
+      "title": "PerceptionResult",
+      "type": "object"
+    },
+    "SessionState": {
+      "additionalProperties": false,
+      "description": "Run lifecycle: ``running`` at the start, ``finished`` / ``failed`` / ``stopped`` at the end.\n\nExample:\n    >>> SessionState(run_id=\"r\", seq=0, t_wall=0.0, state=\"running\").kind\n    'session_state'",
+      "properties": {
+        "call_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Call Id"
+        },
+        "detail": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Detail"
+        },
+        "kind": {
+          "const": "session_state",
+          "default": "session_state",
+          "title": "Kind",
+          "type": "string"
+        },
+        "run_id": {
+          "title": "Run Id",
+          "type": "string"
+        },
+        "seq": {
+          "minimum": 0,
+          "title": "Seq",
+          "type": "integer"
+        },
+        "state": {
+          "enum": [
+            "starting",
+            "running",
+            "paused",
+            "stopped",
+            "finished",
+            "failed"
+          ],
+          "title": "State",
+          "type": "string"
+        },
+        "t_sim": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "T Sim"
+        },
+        "t_wall": {
+          "title": "T Wall",
+          "type": "number"
+        },
+        "video_frame": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Video Frame"
+        }
+      },
+      "required": [
+        "run_id",
+        "seq",
+        "t_wall",
+        "state"
+      ],
+      "title": "SessionState",
+      "type": "object"
+    },
+    "SkillResult": {
+      "additionalProperties": false,
+      "description": "API-2 ``execute_skill`` finished: ``status`` (``SUCCEEDED`` / ``TASK_FAILED`` / ``ABORTED`` / ``ERROR``),\nthe typed error, the failure mode, scalar metrics, the grasp disclosure and ``why`` (executor path, motion source).\n\nExample:\n    >>> SkillResult(run_id=\"r\", seq=6, t_wall=0.0, request_id=\"call0_place\", skill=\"place\", status=\"SUCCEEDED\",\n    ...             duration_s=2.5).grasp_mode is None\n    True",
+      "properties": {
+        "call_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Call Id"
+        },
+        "duration_s": {
+          "minimum": 0.0,
+          "title": "Duration S",
+          "type": "number"
+        },
+        "error_code": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Error Code"
+        },
+        "failure_mode": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Failure Mode"
+        },
+        "grasp_mode": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Grasp Mode"
+        },
+        "kind": {
+          "const": "skill_result",
+          "default": "skill_result",
+          "title": "Kind",
+          "type": "string"
+        },
+        "message": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Message"
+        },
+        "metrics": {
+          "additionalProperties": true,
+          "title": "Metrics",
+          "type": "object"
+        },
+        "request_id": {
+          "title": "Request Id",
+          "type": "string"
+        },
+        "run_id": {
+          "title": "Run Id",
+          "type": "string"
+        },
+        "seq": {
+          "minimum": 0,
+          "title": "Seq",
+          "type": "integer"
+        },
+        "skill": {
+          "title": "Skill",
+          "type": "string"
+        },
+        "status": {
+          "title": "Status",
+          "type": "string"
+        },
+        "t_sim": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "T Sim"
+        },
+        "t_wall": {
+          "title": "T Wall",
+          "type": "number"
+        },
+        "video_frame": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Video Frame"
+        },
+        "why": {
+          "additionalProperties": true,
+          "title": "Why",
+          "type": "object"
+        }
+      },
+      "required": [
+        "run_id",
+        "seq",
+        "t_wall",
+        "request_id",
+        "skill",
+        "status",
+        "duration_s"
+      ],
+      "title": "SkillResult",
+      "type": "object"
+    },
+    "SkillStart": {
+      "additionalProperties": false,
+      "description": "API-2 ``execute_skill`` started (``request_id`` pairs it with its :class:`SkillResult`).\n\nExample:\n    >>> SkillStart(run_id=\"r\", seq=5, t_wall=0.0, request_id=\"call0_place\", skill=\"place\", object_id=\"basket\").options\n    {}",
+      "properties": {
+        "call_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Call Id"
+        },
+        "kind": {
+          "const": "skill_start",
+          "default": "skill_start",
+          "title": "Kind",
+          "type": "string"
+        },
+        "object_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Object Id"
+        },
+        "options": {
+          "additionalProperties": true,
+          "title": "Options",
+          "type": "object"
+        },
+        "request_id": {
+          "title": "Request Id",
+          "type": "string"
+        },
+        "run_id": {
+          "title": "Run Id",
+          "type": "string"
+        },
+        "seq": {
+          "minimum": 0,
+          "title": "Seq",
+          "type": "integer"
+        },
+        "skill": {
+          "title": "Skill",
+          "type": "string"
+        },
+        "t_sim": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "T Sim"
+        },
+        "t_wall": {
+          "title": "T Wall",
+          "type": "number"
+        },
+        "target": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Target"
+        },
+        "video_frame": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Video Frame"
+        }
+      },
+      "required": [
+        "run_id",
+        "seq",
+        "t_wall",
+        "request_id",
+        "skill"
+      ],
+      "title": "SkillStart",
+      "type": "object"
+    },
+    "TaskComplete": {
+      "additionalProperties": false,
+      "description": "End of the task (always the last event): ``status`` / ``stop_reason`` of the loop, the task verdict when the\nenvironment has one (``success``, ``per_object``), loop counters in ``metrics`` and the grasp disclosure.\n\nExample:\n    >>> TaskComplete(run_id=\"r\", seq=12, t_wall=0.0, status=\"done\", success=True, per_object={\"cube_red\": \"correct\"}).kind\n    'task_complete'",
+      "properties": {
+        "call_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Call Id"
+        },
+        "grasp_mode": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Grasp Mode"
+        },
+        "kind": {
+          "const": "task_complete",
+          "default": "task_complete",
+          "title": "Kind",
+          "type": "string"
+        },
+        "metrics": {
+          "additionalProperties": true,
+          "title": "Metrics",
+          "type": "object"
+        },
+        "per_object": {
+          "additionalProperties": true,
+          "title": "Per Object",
+          "type": "object"
+        },
+        "run_id": {
+          "title": "Run Id",
+          "type": "string"
+        },
+        "seq": {
+          "minimum": 0,
+          "title": "Seq",
+          "type": "integer"
+        },
+        "status": {
+          "title": "Status",
+          "type": "string"
+        },
+        "stop_reason": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Stop Reason"
+        },
+        "success": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Success"
+        },
+        "summary": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Summary"
+        },
+        "t_sim": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "T Sim"
+        },
+        "t_wall": {
+          "title": "T Wall",
+          "type": "number"
+        },
+        "video_frame": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Video Frame"
+        }
+      },
+      "required": [
+        "run_id",
+        "seq",
+        "t_wall",
+        "status"
+      ],
+      "title": "TaskComplete",
+      "type": "object"
+    },
+    "ToolCallResult": {
+      "additionalProperties": false,
+      "description": "What the tool returned to the model (``data``: the payload it saw; ``summary``: one line).\n\n``status``: ``ok``; ``failed`` (the tool ran, or was validated, and failed); ``rejected`` (not executed: budget or\ncalls-per-turn limit). ``why``: which path handled the call (``tool_kind``, ``catalogue_ref``, ``executor``, ...).\n\nExample:\n    >>> ToolCallResult(run_id=\"r\", seq=4, t_wall=0.0, call_id=\"c1_0\", turn=1, skill=\"perceive\", status=\"ok\",\n    ...                summary=\"scene perceived\", duration_s=0.01).error_code is None\n    True",
+      "properties": {
+        "call_id": {
+          "title": "Call Id",
+          "type": "string"
+        },
+        "data": {
+          "additionalProperties": true,
+          "title": "Data",
+          "type": "object"
+        },
+        "duration_s": {
+          "minimum": 0.0,
+          "title": "Duration S",
+          "type": "number"
+        },
+        "error_code": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Error Code"
+        },
+        "kind": {
+          "const": "tool_call_result",
+          "default": "tool_call_result",
+          "title": "Kind",
+          "type": "string"
+        },
+        "run_id": {
+          "title": "Run Id",
+          "type": "string"
+        },
+        "seq": {
+          "minimum": 0,
+          "title": "Seq",
+          "type": "integer"
+        },
+        "skill": {
+          "title": "Skill",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "ok",
+            "failed",
+            "rejected"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "summary": {
+          "default": "",
+          "title": "Summary",
+          "type": "string"
+        },
+        "t_sim": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "T Sim"
+        },
+        "t_wall": {
+          "title": "T Wall",
+          "type": "number"
+        },
+        "turn": {
+          "minimum": 0,
+          "title": "Turn",
+          "type": "integer"
+        },
+        "video_frame": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Video Frame"
+        },
+        "why": {
+          "additionalProperties": true,
+          "title": "Why",
+          "type": "object"
+        }
+      },
+      "required": [
+        "run_id",
+        "seq",
+        "t_wall",
+        "call_id",
+        "turn",
+        "skill",
+        "status",
+        "duration_s"
+      ],
+      "title": "ToolCallResult",
+      "type": "object"
+    },
+    "ToolCallStart": {
+      "additionalProperties": false,
+      "description": "The agent called a tool (``skill`` = tool name, ``args`` exactly as the model wrote them).\n\n``tool_kind``: ``skill`` (a catalogue skill run through API-2), ``perception`` (``perceive``), ``state``\n(``get_state``), ``terminal`` (``done`` / ``report_infeasible``), ``unknown`` (not in the tool list).\n``attempt``: 1 for the first call of this tool with these arguments, 2 for the first retry, ...\n``retry_of``: ``call_id`` of the previous call with the same tool and arguments when that call failed (a retry),\nelse None.\n``catalogue_ref``: the registry entry that defines the tool (``skill:<id>`` / ``builtin:<name>``).\n\nExample:\n    >>> e = ToolCallStart(run_id=\"r\", seq=3, t_wall=0.0, call_id=\"c1_0\", turn=1, skill=\"pick_side_table\",\n    ...                   args={\"object_id\": \"cube_red\"}, tool_kind=\"skill\", attempt=1)\n    >>> e.retry_of is None, e.catalogue_ref\n    (True, None)",
+      "properties": {
+        "args": {
+          "additionalProperties": true,
+          "title": "Args",
+          "type": "object"
+        },
+        "attempt": {
+          "default": 1,
+          "minimum": 1,
+          "title": "Attempt",
+          "type": "integer"
+        },
+        "call_id": {
+          "title": "Call Id",
+          "type": "string"
+        },
+        "catalogue_ref": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Catalogue Ref"
+        },
+        "kind": {
+          "const": "tool_call_start",
+          "default": "tool_call_start",
+          "title": "Kind",
+          "type": "string"
+        },
+        "retry_of": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Retry Of"
+        },
+        "run_id": {
+          "title": "Run Id",
+          "type": "string"
+        },
+        "seq": {
+          "minimum": 0,
+          "title": "Seq",
+          "type": "integer"
+        },
+        "skill": {
+          "title": "Skill",
+          "type": "string"
+        },
+        "t_sim": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "T Sim"
+        },
+        "t_wall": {
+          "title": "T Wall",
+          "type": "number"
+        },
+        "tool_kind": {
+          "enum": [
+            "skill",
+            "perception",
+            "state",
+            "terminal",
+            "unknown"
+          ],
+          "title": "Tool Kind",
+          "type": "string"
+        },
+        "turn": {
+          "minimum": 0,
+          "title": "Turn",
+          "type": "integer"
+        },
+        "video_frame": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Video Frame"
+        }
+      },
+      "required": [
+        "run_id",
+        "seq",
+        "t_wall",
+        "call_id",
+        "turn",
+        "skill",
+        "tool_kind"
+      ],
+      "title": "ToolCallStart",
+      "type": "object"
+    },
+    "UserMessage": {
+      "additionalProperties": false,
+      "description": "The instruction the user typed (first chat bubble).\n\nExample:\n    >>> UserMessage(run_id=\"r\", seq=1, t_wall=0.0, text=\"sort the cubes\").text\n    'sort the cubes'",
+      "properties": {
+        "call_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Call Id"
+        },
+        "kind": {
+          "const": "user_message",
+          "default": "user_message",
+          "title": "Kind",
+          "type": "string"
+        },
+        "run_id": {
+          "title": "Run Id",
+          "type": "string"
+        },
+        "seq": {
+          "minimum": 0,
+          "title": "Seq",
+          "type": "integer"
+        },
+        "t_sim": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "T Sim"
+        },
+        "t_wall": {
+          "title": "T Wall",
+          "type": "number"
+        },
+        "text": {
+          "title": "Text",
+          "type": "string"
+        },
+        "video_frame": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Video Frame"
+        }
+      },
+      "required": [
+        "run_id",
+        "seq",
+        "t_wall",
+        "text"
+      ],
+      "title": "UserMessage",
+      "type": "object"
+    },
+    "VideoEvent": {
+      "additionalProperties": false,
+      "description": "A run video started or stopped (``path``: its folder; ``mp4``: the encoded files at ``stop``).\n\nExample:\n    >>> VideoEvent(run_id=\"r\", seq=11, t_wall=0.0, action=\"start\", path=\"runs/ui/r/video\", fps=25.0).frames",
+      "properties": {
+        "action": {
+          "enum": [
+            "start",
+            "stop"
+          ],
+          "title": "Action",
+          "type": "string"
+        },
+        "call_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Call Id"
+        },
+        "every_n_steps": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Every N Steps"
+        },
+        "fps": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Fps"
+        },
+        "frames": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Frames"
+        },
+        "kind": {
+          "const": "video",
+          "default": "video",
+          "title": "Kind",
+          "type": "string"
+        },
+        "mp4": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Mp4"
+        },
+        "path": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Path"
+        },
+        "run_id": {
+          "title": "Run Id",
+          "type": "string"
+        },
+        "seq": {
+          "minimum": 0,
+          "title": "Seq",
+          "type": "integer"
+        },
+        "source": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Source"
+        },
+        "t_sim": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "T Sim"
+        },
+        "t_wall": {
+          "title": "T Wall",
+          "type": "number"
+        },
+        "video_frame": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Video Frame"
+        }
+      },
+      "required": [
+        "run_id",
+        "seq",
+        "t_wall",
+        "action"
+      ],
+      "title": "VideoEvent",
+      "type": "object"
+    }
+  },
+  "discriminator": {
+    "mapping": {
+      "agent_text": "#/$defs/AgentText",
+      "detector_status": "#/$defs/DetectorStatus",
+      "error": "#/$defs/ErrorEvent",
+      "generation_status": "#/$defs/GenerationStatus",
+      "motion_progress": "#/$defs/MotionProgress",
+      "perception_result": "#/$defs/PerceptionResult",
+      "session_state": "#/$defs/SessionState",
+      "skill_result": "#/$defs/SkillResult",
+      "skill_start": "#/$defs/SkillStart",
+      "task_complete": "#/$defs/TaskComplete",
+      "tool_call_result": "#/$defs/ToolCallResult",
+      "tool_call_start": "#/$defs/ToolCallStart",
+      "user_message": "#/$defs/UserMessage",
+      "video": "#/$defs/VideoEvent"
+    },
+    "propertyName": "kind"
+  },
+  "oneOf": [
+    {
+      "$ref": "#/$defs/SessionState"
+    },
+    {
+      "$ref": "#/$defs/UserMessage"
+    },
+    {
+      "$ref": "#/$defs/AgentText"
+    },
+    {
+      "$ref": "#/$defs/ToolCallStart"
+    },
+    {
+      "$ref": "#/$defs/ToolCallResult"
+    },
+    {
+      "$ref": "#/$defs/SkillStart"
+    },
+    {
+      "$ref": "#/$defs/SkillResult"
+    },
+    {
+      "$ref": "#/$defs/PerceptionResult"
+    },
+    {
+      "$ref": "#/$defs/GenerationStatus"
+    },
+    {
+      "$ref": "#/$defs/MotionProgress"
+    },
+    {
+      "$ref": "#/$defs/DetectorStatus"
+    },
+    {
+      "$ref": "#/$defs/VideoEvent"
+    },
+    {
+      "$ref": "#/$defs/TaskComplete"
+    },
+    {
+      "$ref": "#/$defs/ErrorEvent"
+    }
+  ]
+}

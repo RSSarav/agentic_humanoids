@@ -1,0 +1,375 @@
+"""UI event schema (ticket M7): what an episode writes to ``runs/ui/<run>/events.jsonl`` for the agent UI.
+
+The stream shows the **agentic** part of a run: what the user asked, what the agent said, which tool it called with
+which arguments (and whether it is a retry), which skill API-2 ran, which perception backend / algorithm answered,
+what the detectors decided, and how the task ended. Low-level robot state is *not* in this stream; it goes to
+``state.jsonl`` (:class:`agentic_humanoids.common.events.StateSampler`).
+
+Every event is one JSON line and carries the envelope ``{kind, run_id, seq, t_wall, t_sim, video_frame, call_id}``:
+
+* ``seq``: 0, 1, 2, ... per run (gap-free; the UI orders and resumes by it);
+* ``t_wall``: Unix time (s); ``t_sim``: simulator time (s) when a runtime is bound, else None;
+* ``video_frame``: number of frames the current run video had captured when the event was emitted, i.e. the index of
+  the next frame in the mp4 (None when nothing is recording). A UI shows frame ``video_frame - 1`` (or 0) for an
+  event, so the chat and the video stay in step;
+* ``call_id``: the agent tool call this event belongs to (None outside a tool call).
+
+``UIEvent`` is a discriminated union on ``kind``; validate a line with :func:`parse_event`. The JSON golden is
+``schemas/json/ui_events.json`` (``scripts/tools/export_json_schemas.py``).
+
+Example:
+    >>> ev = parse_event('{"kind": "agent_text", "run_id": "r1", "seq": 0, "t_wall": 1.0, "turn": 1, "text": "pick red"}')
+    >>> type(ev).__name__, ev.t_sim, ev.thinking
+    ('AgentText', None, None)
+    >>> sorted(EVENT_KINDS)[:4]
+    ['agent_text', 'detector_status', 'error', 'generation_status']
+"""
+
+from __future__ import annotations
+
+from typing import Annotated, Any, Literal, Union
+
+from pydantic import Field, TypeAdapter
+
+from agentic_humanoids.schemas.base import AHModel
+
+__all__ = ["UI_EVENTS_VERSION", "EventBase", "SessionState", "UserMessage", "AgentText", "ToolCallStart",
+           "ToolCallResult", "SkillStart", "SkillResult", "PerceptionResult", "PerceivedObject", "GenerationStatus",
+           "MotionProgress", "DetectorStatus", "VideoEvent", "TaskComplete", "ErrorEvent", "UIEvent", "EVENT_KINDS",
+           "parse_event", "ui_event_adapter", "ui_events_json_schema"]  # fmt: skip
+
+#: version of the event schema (bump on a breaking field change)
+UI_EVENTS_VERSION = "1"
+
+
+class EventBase(AHModel):
+    """Envelope fields of every event (see module docstring).
+
+    Example:
+        >>> EventBase(run_id="r1", seq=3, t_wall=1.5).video_frame is None
+        True
+    """
+
+    run_id: str
+    seq: int = Field(ge=0)
+    t_wall: float
+    t_sim: float | None = None
+    video_frame: int | None = Field(default=None, ge=0)
+    call_id: str | None = None
+
+
+class SessionState(EventBase):
+    """Run lifecycle: ``running`` at the start, ``finished`` / ``failed`` / ``stopped`` at the end.
+
+    Example:
+        >>> SessionState(run_id="r", seq=0, t_wall=0.0, state="running").kind
+        'session_state'
+    """
+
+    kind: Literal["session_state"] = "session_state"
+    state: Literal["starting", "running", "paused", "stopped", "finished", "failed"]
+    detail: str | None = None
+
+
+class UserMessage(EventBase):
+    """The instruction the user typed (first chat bubble).
+
+    Example:
+        >>> UserMessage(run_id="r", seq=1, t_wall=0.0, text="sort the cubes").text
+        'sort the cubes'
+    """
+
+    kind: Literal["user_message"] = "user_message"
+    text: str
+
+
+class AgentText(EventBase):
+    """Text the model wrote in one turn (``thinking``: its reasoning summary when the provider returns one).
+
+    Example:
+        >>> AgentText(run_id="r", seq=2, t_wall=0.0, turn=1, text="I will pick the red cube first.").turn
+        1
+    """
+
+    kind: Literal["agent_text"] = "agent_text"
+    turn: int = Field(ge=0)
+    text: str
+    thinking: str | None = None
+
+
+class ToolCallStart(EventBase):
+    """The agent called a tool (``skill`` = tool name, ``args`` exactly as the model wrote them).
+
+    ``tool_kind``: ``skill`` (a catalogue skill run through API-2), ``perception`` (``perceive``), ``state``
+    (``get_state``), ``terminal`` (``done`` / ``report_infeasible``), ``unknown`` (not in the tool list).
+    ``attempt``: 1 for the first call of this tool with these arguments, 2 for the first retry, ...
+    ``retry_of``: ``call_id`` of the previous call with the same tool and arguments when that call failed (a retry),
+    else None.
+    ``catalogue_ref``: the registry entry that defines the tool (``skill:<id>`` / ``builtin:<name>``).
+
+    Example:
+        >>> e = ToolCallStart(run_id="r", seq=3, t_wall=0.0, call_id="c1_0", turn=1, skill="pick_side_table",
+        ...                   args={"object_id": "cube_red"}, tool_kind="skill", attempt=1)
+        >>> e.retry_of is None, e.catalogue_ref
+        (True, None)
+    """
+
+    kind: Literal["tool_call_start"] = "tool_call_start"
+    call_id: str
+    turn: int = Field(ge=0)
+    skill: str
+    args: dict[str, Any] = Field(default_factory=dict)
+    tool_kind: Literal["skill", "perception", "state", "terminal", "unknown"]
+    attempt: int = Field(default=1, ge=1)
+    retry_of: str | None = None
+    catalogue_ref: str | None = None
+
+
+class ToolCallResult(EventBase):
+    """What the tool returned to the model (``data``: the payload it saw; ``summary``: one line).
+
+    ``status``: ``ok``; ``failed`` (the tool ran, or was validated, and failed); ``rejected`` (not executed: budget or
+    calls-per-turn limit). ``why``: which path handled the call (``tool_kind``, ``catalogue_ref``, ``executor``, ...).
+
+    Example:
+        >>> ToolCallResult(run_id="r", seq=4, t_wall=0.0, call_id="c1_0", turn=1, skill="perceive", status="ok",
+        ...                summary="scene perceived", duration_s=0.01).error_code is None
+        True
+    """
+
+    kind: Literal["tool_call_result"] = "tool_call_result"
+    call_id: str
+    turn: int = Field(ge=0)
+    skill: str
+    status: Literal["ok", "failed", "rejected"]
+    error_code: str | None = None
+    summary: str = ""
+    duration_s: float = Field(ge=0.0)
+    data: dict[str, Any] = Field(default_factory=dict)
+    why: dict[str, Any] = Field(default_factory=dict)
+
+
+class SkillStart(EventBase):
+    """API-2 ``execute_skill`` started (``request_id`` pairs it with its :class:`SkillResult`).
+
+    Example:
+        >>> SkillStart(run_id="r", seq=5, t_wall=0.0, request_id="call0_place", skill="place", object_id="basket").options
+        {}
+    """
+
+    kind: Literal["skill_start"] = "skill_start"
+    request_id: str
+    skill: str
+    object_id: str | None = None
+    options: dict[str, Any] = Field(default_factory=dict)
+    target: dict[str, Any] | None = None
+
+
+class SkillResult(EventBase):
+    """API-2 ``execute_skill`` finished: ``status`` (``SUCCEEDED`` / ``TASK_FAILED`` / ``ABORTED`` / ``ERROR``),
+    the typed error, the failure mode, scalar metrics, the grasp disclosure and ``why`` (executor path, motion source).
+
+    Example:
+        >>> SkillResult(run_id="r", seq=6, t_wall=0.0, request_id="call0_place", skill="place", status="SUCCEEDED",
+        ...             duration_s=2.5).grasp_mode is None
+        True
+    """
+
+    kind: Literal["skill_result"] = "skill_result"
+    request_id: str
+    skill: str
+    status: str
+    error_code: str | None = None
+    message: str | None = None
+    failure_mode: str | None = None
+    duration_s: float = Field(ge=0.0)
+    metrics: dict[str, Any] = Field(default_factory=dict)
+    grasp_mode: str | None = None
+    why: dict[str, Any] = Field(default_factory=dict)
+
+
+class PerceivedObject(AHModel):
+    """One object of a perception result (``xyz``: centroid in the scene graph's frame).
+
+    Example:
+        >>> PerceivedObject(id="cube_red", cls="cube", color="red", xyz=[0.4, 0.2, 0.8]).reachable is None
+        True
+    """
+
+    id: str
+    cls: str = Field(alias="class")
+    color: str | None = None
+    xyz: list[float]
+    reachable: bool | None = None
+
+
+class PerceptionResult(EventBase):
+    """A perception call: which backend (``gt`` / ``oracle`` / ``learned`` / ...) and algorithm answered, for whom
+    (``source``: ``perceive`` tool, ``loop_start``, ``skill_target``), how long it took and what it found.
+
+    Example:
+        >>> e = PerceptionResult(run_id="r", seq=7, t_wall=0.0, backend="gt", source="perceive", frame="robot_base",
+        ...                      objects=[{"id": "cube_red", "class": "cube", "xyz": [0.4, 0.2, 0.8]}], n_objects=1)
+        >>> e.objects[0].cls, e.n_objects
+        ('cube', 1)
+    """
+
+    kind: Literal["perception_result"] = "perception_result"
+    backend: str
+    algorithm: str | None = None
+    perceiver: str | None = None
+    source: str
+    frame: str | None = None
+    duration_s: float | None = Field(default=None, ge=0.0)
+    objects: list[PerceivedObject] = Field(default_factory=list)
+    n_objects: int = Field(default=0, ge=0)
+    image: str | None = None
+    error_code: str | None = None
+
+
+class GenerationStatus(EventBase):
+    """API-1 progress (``stage``: queued / sampling / retarget / done; reserved for the motion-generation emit point).
+
+    Example:
+        >>> GenerationStatus(run_id="r", seq=8, t_wall=0.0, skill="pick_side_table", stage="sampling", elapsed_s=12.0).stage
+        'sampling'
+    """
+
+    kind: Literal["generation_status"] = "generation_status"
+    skill: str
+    stage: str
+    elapsed_s: float = Field(ge=0.0)
+
+
+class MotionProgress(EventBase):
+    """Reference playback progress (``source``: bank / cache / generated / engineered / planner; reserved).
+
+    Example:
+        >>> MotionProgress(run_id="r", seq=9, t_wall=0.0, skill="place", source="engineered", frame=10, n_frames=80).phase
+    """
+
+    kind: Literal["motion_progress"] = "motion_progress"
+    skill: str
+    source: str
+    frame: int = Field(ge=0)
+    n_frames: int = Field(ge=0)
+    phase: str | None = None
+
+
+class DetectorStatus(EventBase):
+    """A success detector's verdict for one skill (``passed``: None = undecided; ``value``: its scalar readings).
+
+    Example:
+        >>> DetectorStatus(run_id="r", seq=10, t_wall=0.0, name="pick", subject="cube_red", passed=True,
+        ...                value={"max_lift_m": 0.12}).request_id is None
+        True
+    """
+
+    kind: Literal["detector_status"] = "detector_status"
+    name: str
+    subject: str | None = None
+    passed: bool | None = None
+    value: dict[str, Any] = Field(default_factory=dict)
+    thresholds: dict[str, Any] | None = None
+    request_id: str | None = None
+
+
+class VideoEvent(EventBase):
+    """A run video started or stopped (``path``: its folder; ``mp4``: the encoded files at ``stop``).
+
+    Example:
+        >>> VideoEvent(run_id="r", seq=11, t_wall=0.0, action="start", path="runs/ui/r/video", fps=25.0).frames
+    """
+
+    kind: Literal["video"] = "video"
+    action: Literal["start", "stop"]
+    path: str | None = None
+    source: str | None = None
+    fps: float | None = None
+    every_n_steps: int | None = None
+    frames: int | None = None
+    mp4: dict[str, Any] | None = None
+
+
+class TaskComplete(EventBase):
+    """End of the task (always the last event): ``status`` / ``stop_reason`` of the loop, the task verdict when the
+    environment has one (``success``, ``per_object``), loop counters in ``metrics`` and the grasp disclosure.
+
+    Example:
+        >>> TaskComplete(run_id="r", seq=12, t_wall=0.0, status="done", success=True, per_object={"cube_red": "correct"}).kind
+        'task_complete'
+    """
+
+    kind: Literal["task_complete"] = "task_complete"
+    status: str
+    stop_reason: str | None = None
+    success: bool | None = None
+    summary: str | None = None
+    per_object: dict[str, Any] = Field(default_factory=dict)
+    metrics: dict[str, Any] = Field(default_factory=dict)
+    grasp_mode: str | None = None
+
+
+class ErrorEvent(EventBase):
+    """An error outside a tool result (provider failure, a reply without a tool call, an episode crash).
+
+    Example:
+        >>> ErrorEvent(run_id="r", seq=13, t_wall=0.0, code="AGENT_INVALID_OUTPUT", message="no tool call", recoverable=True).kind
+        'error'
+    """
+
+    kind: Literal["error"] = "error"
+    code: str
+    message: str
+    recoverable: bool
+
+
+UIEvent = Annotated[
+    Union[SessionState, UserMessage, AgentText, ToolCallStart, ToolCallResult, SkillStart, SkillResult, PerceptionResult,
+          GenerationStatus, MotionProgress, DetectorStatus, VideoEvent, TaskComplete, ErrorEvent],
+    Field(discriminator="kind"),
+]  # fmt: skip
+
+#: kind -> event class
+EVENT_KINDS: dict[str, type[EventBase]] = {
+    c.model_fields["kind"].default: c
+    for c in (SessionState, UserMessage, AgentText, ToolCallStart, ToolCallResult, SkillStart, SkillResult, PerceptionResult,
+              GenerationStatus, MotionProgress, DetectorStatus, VideoEvent, TaskComplete, ErrorEvent)
+}  # fmt: skip
+
+_ADAPTER: TypeAdapter | None = None
+
+
+def ui_event_adapter() -> TypeAdapter:
+    """Cached ``TypeAdapter(UIEvent)``.
+
+    Example:
+        >>> ui_event_adapter().validate_python({"kind": "user_message", "run_id": "r", "seq": 0, "t_wall": 0.0, "text": "hi"}).text
+        'hi'
+    """
+    global _ADAPTER
+    if _ADAPTER is None:
+        _ADAPTER = TypeAdapter(UIEvent)
+    return _ADAPTER
+
+
+def parse_event(line: str | bytes | dict) -> EventBase:
+    """Validate one event (a JSON line or a dict); raises ``pydantic.ValidationError`` when it does not match.
+
+    Example:
+        >>> parse_event({"kind": "error", "run_id": "r", "seq": 1, "t_wall": 0.0, "code": "INTERNAL", "message": "x",
+        ...              "recoverable": False}).code
+        'INTERNAL'
+    """
+    a = ui_event_adapter()
+    return a.validate_python(line) if isinstance(line, dict) else a.validate_json(line)
+
+
+def ui_events_json_schema() -> dict:
+    """JSON Schema of :data:`UIEvent` (the golden ``schemas/json/ui_events.json``).
+
+    Example:
+        >>> sorted(ui_events_json_schema()["discriminator"]["mapping"])[:2]
+        ['agent_text', 'detector_status']
+    """
+    return ui_event_adapter().json_schema()
