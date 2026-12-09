@@ -85,17 +85,21 @@ class VideoSession:
         record: override ``vc.record.enabled`` (False = the off switch).
         env, driver: passed to :func:`settings.rtx_available` (tests).
         gate_ok: False when another RTX sensor (perception's torso camera) needs Kit to render every step.
+        apply_rtx: False leaves Kit's global render settings alone (``video.rtx.antialiasing`` / ``carb_settings`` are
+            not applied), e.g. when perception's torso camera shares the renderer.
 
     Example: see the module docstring.
     """
 
     def __init__(self, vc: VideoConfig, preset: str | None = None, closeup: bool | None = None, record: bool | None = None,
-                 env: Mapping[str, str] | None = None, driver: str | None = "auto", gate_ok: bool = True) -> None:
+                 env: Mapping[str, str] | None = None, driver: str | None = "auto", gate_ok: bool = True,
+                 apply_rtx: bool = True) -> None:
         self.vc = vc
         self.preset = preset
         self.cams = camera_set(vc, preset, closeup)
         self.source, self.reason = resolve_source(vc, record, env, driver)
         self.gate_ok = gate_ok
+        self.apply_rtx = apply_rtx
         self.sensors: dict[str, Any] = {}
         self.gate: Any = None
         self.tracker: Any = None
@@ -134,7 +138,7 @@ class VideoSession:
         from agentic_humanoids.sim.cameras.settings import apply_rtx_settings
 
         self.sensors = {n: tracker.isaac_scene[CAMERA_KEYS[n][0]] for n in self.cams}
-        self.rtx_applied = apply_rtx_settings(self.vc.rtx)
+        self.rtx_applied = apply_rtx_settings(self.vc.rtx) if self.apply_rtx else {"skipped": "apply_rtx=False"}
         if self.cams["world"].hide_debug_markers:
             self.markers_hidden = hide_debug_markers(tracker)
         if self.cams["world"].gate_rendering and self.gate_ok:
@@ -156,6 +160,15 @@ class VideoSession:
 
         Returns the recorder (call it every control step, or register it as a tracker step callback), or None when
         the source is ``off``.
+
+        Example (CPU: replica fallback, so a state function is needed):
+            >>> import tempfile
+            >>> from agentic_humanoids.sim.cameras import load_video_config
+            >>> s = VideoSession(load_video_config(), env={}, driver=None)
+            >>> r = s.start(tempfile.mkdtemp(), state_fn=dict, labels={"skill": "place"}); type(r).__name__, r.labels
+            ('ReplicaRecorder', {'skill': 'place'})
+            >>> VideoSession(load_video_config(), record=False).start("unused") is None
+            True
         """
         if self.rec is not None:
             self.stop()
@@ -176,13 +189,30 @@ class VideoSession:
         return self.rec
 
     def due(self, step: int) -> bool:
-        """True when the recorder's next step (``step``) captures (callers can skip work otherwise)."""
+        """True when the recorder's next step (``step``) captures (callers can skip work otherwise).
+
+        Example:
+            >>> import tempfile
+            >>> from agentic_humanoids.sim.cameras import load_video_config
+            >>> s = VideoSession(load_video_config(), env={}, driver=None); s.due(2)
+            False
+            >>> _ = s.start(tempfile.mkdtemp(), state_fn=dict); s.due(2), s.due(3)
+            (True, False)
+        """
         return self.rec is not None and capture_due(step, self.every_n)
 
     def stop(self, extra: Mapping[str, Any] | None = None) -> dict | None:
         """Finish the current recording: wait for the writers (or render the replica), encode, write provenance.
 
         Returns :func:`run_video.finalize_run_video`'s dict (None when nothing was recording).
+
+        Example:
+            >>> from agentic_humanoids.sim.cameras import load_video_config
+            >>> VideoSession(load_video_config(), env={}, driver=None).stop() is None
+            True
+
+        With a recording (GPU, or the replica fallback on CPU): ``s.stop({"run": "c0"})`` ->
+        ``{"mp4": {"world": ..., "closeup": ..., "composite": ...}, "fps": 25.0, "frames": {...}, "source": ...}``.
         """
         rec, self.rec = self.rec, None
         if rec is None:

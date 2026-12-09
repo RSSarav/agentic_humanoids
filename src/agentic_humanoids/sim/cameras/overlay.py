@@ -26,7 +26,6 @@ __all__ = ["BannerLine", "OverlayHook", "attached_text", "base_lines", "normaliz
 #: ``hook(ctx) -> lines``; ``ctx`` = ``{"step": int, "t_sim": float, "camera": str}``
 OverlayHook = Callable[[Mapping[str, Any]], Sequence[Any]]
 
-_STYLES = {"info": ((255, 255, 255), None), "attached": ((255, 220, 40), None), "alert": ((255, 255, 255), (200, 20, 20))}
 _FONTS: dict[int, Any] = {}
 
 
@@ -89,14 +88,15 @@ def normalize_lines(lines: Iterable[Any]) -> list[BannerLine]:
     return out
 
 
-def font_px_for(height: int, font_px: int = 0) -> int:
-    """Banner font size: ``font_px`` if set, else ``height / 30`` (24 px at 720 p), at least 10.
+def font_px_for(height: int, font_px: int = 0, min_px: int = 10) -> int:
+    """Banner font size: ``font_px`` if set, else ``height / 30`` (24 px at 720 p), at least ``min_px``
+    (``video.record.font_min_px``).
 
     Example:
-        >>> font_px_for(720), font_px_for(240), font_px_for(720, 18)
-        (24, 10, 18)
+        >>> font_px_for(720), font_px_for(240), font_px_for(720, 18), font_px_for(240, 0, 6)
+        (24, 10, 18, 8)
     """
-    return int(font_px) if font_px > 0 else max(10, int(round(height / 30)))
+    return int(font_px) if font_px > 0 else max(int(min_px), int(round(height / 30)))
 
 
 def _font(px: int):
@@ -110,8 +110,12 @@ def _font(px: int):
     return _FONTS[px]
 
 
-def burn_banner(img: np.ndarray, lines: Sequence[Any], font_px: int = 0, source: str | None = None) -> np.ndarray:
+def burn_banner(img: np.ndarray, lines: Sequence[Any], font_px: int = 0, source: str | None = None,
+                record: Any = None) -> np.ndarray:
     """Draw ``lines`` top-left on a translucent dark strip and ``source`` bottom-right; returns a new uint8 array.
+
+    ``record`` (``settings.RecordConfig``, default ``RecordConfig()``) gives the line colours (``banner_colors``) and the
+    font floor (``font_min_px``).
 
     Example:
         >>> out = burn_banner(np.full((120, 200, 3), 128, np.uint8), ["t = 0.10 s", BannerLine("REPLAY", "alert")])
@@ -120,10 +124,14 @@ def burn_banner(img: np.ndarray, lines: Sequence[Any], font_px: int = 0, source:
     """
     from PIL import Image, ImageDraw
 
+    from agentic_humanoids.sim.cameras.settings import RecordConfig
+
+    record = record or RecordConfig()
+    styles = record.banner_colors
     lines = normalize_lines(lines)
     im = Image.fromarray(np.ascontiguousarray(np.asarray(img, dtype=np.uint8)[..., :3])).convert("RGBA")
     h = im.height
-    px = font_px_for(h, font_px)
+    px = font_px_for(h, font_px, record.font_min_px)
     f = _font(px)
     pad, gap = max(3, px // 4), max(2, px // 6)
     layer = Image.new("RGBA", im.size, (0, 0, 0, 0))
@@ -134,14 +142,14 @@ def burn_banner(img: np.ndarray, lines: Sequence[Any], font_px: int = 0, source:
         d.rectangle([0, 0, int(max(widths)) + 2 * pad, box_h], fill=(0, 0, 0, 150))
         y = pad
         for ln, w in zip(lines, widths):
-            fg, bg = _STYLES.get(ln.style, _STYLES["info"])
+            fg, bg = styles.get(ln.style, styles["info"])
             if bg is not None:
                 d.rectangle([pad - 2, y - 1, pad + int(w) + 2, y + px + 1], fill=(*bg, 255))
             d.text((pad + 1, y + 1), ln.text, fill=(0, 0, 0, 255), font=f)
             d.text((pad, y), ln.text, fill=(*fg, 255), font=f)
             y += px + gap
     if source:
-        spx = max(10, int(px * 0.75))
+        spx = max(record.font_min_px, int(px * 0.75))
         sf = _font(spx)
         w = d.textlength(source, font=sf)
         x0, y0 = im.width - int(w) - 2 * pad, h - spx - 2 * pad

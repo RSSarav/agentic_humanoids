@@ -155,7 +155,7 @@ def render_replica_states(states: list[dict], cams: dict[str, WorldCameraConfig]
                 r_ms.append(1000 * (time.perf_counter() - t0))
                 lines = ([BannerLine(alert, "alert")] if alert else []) + normalize_lines(st.get("lines") or [])
                 if record.overlay:
-                    img = burn_banner(img, lines, record.font_px, SOURCE_TEXT["mujoco_egl"])
+                    img = burn_banner(img, lines, record.font_px, SOURCE_TEXT["mujoco_egl"], record)
                 path = d / frame_file(st["step"], record.frame_format)
                 if path.suffix == ".png":
                     Image.fromarray(img).save(path, compress_level=1)

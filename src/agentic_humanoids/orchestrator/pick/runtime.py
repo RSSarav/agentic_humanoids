@@ -13,7 +13,7 @@ Grasp window: a reference may carry ``provenance["grasp_window"] = {open_frame, 
 frames to control steps (lead-in + time scale, also after a servo hot-swap). The window is sticky: once open it stays
 open across holds and later segments until a reference's ``release_frame`` (place) or :meth:`release`.
 
-**Run video**: the runtime owns a ``sim.cameras.VideoSession`` (``video=``; default: ``configs/ui.yaml`` ``video``):
+**Run video** (opt-in: ``video="auto"`` or a ``sim.cameras.VideoSession``; default None records nothing):
 on hosts where Isaac RTX renders, the world camera and the workspace close-up are added to SONIC's scene at launch and
 ``start_video(<run>/video)`` / ``stop_video()`` record them (banner: sim time, skill, segment name as ``phase``, and
 ``ATTACHED: <obj> (sim weld, not a physical grasp)`` while the attachment grasp holds an object); elsewhere the frames
@@ -45,7 +45,7 @@ from agentic_humanoids.frames import Pose, quat_yaw
 from agentic_humanoids.orchestrator.geometry import pelvis_pose
 from agentic_humanoids.orchestrator.motion_ops import tracker_args
 from agentic_humanoids.orchestrator.runtime import OnStep, SegmentResult, StepRecorder
-from agentic_humanoids.orchestrator.video import RunVideoMixin, make_video_session
+from agentic_humanoids.orchestrator.video import RunVideoMixin, runtime_video
 from agentic_humanoids.schemas import CanonicalMotion
 
 __all__ = ["PickRuntimeBase", "IsaacPickRuntime", "object_dicts", "bottom_z"]
@@ -206,8 +206,9 @@ class IsaacPickRuntime(RunVideoMixin, PickRuntimeBase):
         pcfg: pick config. spec: first layout (props are fixed for the process; later layouts move them).
         tracker_overrides: extra ``TrackerConfig`` overrides (e.g. ``{"gpu": 0}``).
         camera: perception config (with ``capture.seg_labels``) to add the torso RTX camera (bwrap), or None.
-        video: ``sim.cameras.VideoSession`` (``orchestrator.video.make_video_session``), ``"auto"`` (default camera of
-            ``configs/ui.yaml``) or None (no video).
+        video: None (default: no video cameras, Kit render settings untouched), ``"auto"`` (default camera of
+            ``configs/ui.yaml``) or a ``sim.cameras.VideoSession`` (``orchestrator.video.make_video_session``). With a
+            perception ``camera`` it is dropped unless ``video.record.with_perception`` is true (``runtime_video``).
 
     Example (GPU)::
 
@@ -215,7 +216,7 @@ class IsaacPickRuntime(RunVideoMixin, PickRuntimeBase):
     """
 
     def __init__(self, ocfg: Any, pcfg: Any, spec: Any, tracker_overrides: dict | None = None, camera: Any = None,
-                 video: Any = "auto") -> None:
+                 video: Any = None) -> None:
         from agentic_humanoids.tracking.config import TrackerConfig
         from agentic_humanoids.tracking.sonic_tracker import SonicTracker
 
@@ -223,7 +224,7 @@ class IsaacPickRuntime(RunVideoMixin, PickRuntimeBase):
         self.cfg, self.pcfg, self.spec = ocfg, pcfg, spec
         props = spec.prop_specs()
         ov = dict(ocfg.tracker_overrides) | dict(tracker_overrides or {})
-        self.video = make_video_session(None, gate_ok=camera is None) if isinstance(video, str) and video == "auto" else video
+        self.video = runtime_video(video, None, perception_camera=camera is not None)
         hooks = []
         if self.video is not None:
             ov |= self.video.tracker_overrides()

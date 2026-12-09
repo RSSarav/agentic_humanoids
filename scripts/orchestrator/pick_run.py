@@ -171,8 +171,8 @@ def make_runtime(a, pcfg, task: str, spec0):
         from agentic_humanoids.orchestrator.video import make_video_session
 
         video = make_video_session(pcfg.tasks[task].scene, record=False if a.no_video else None, overrides=a.vset,
-                                   gate_ok=cam is None)
-        log(event="video", **video.describe())
+                                   perception_camera=cam is not None)  # None with perception (video.record.with_perception)
+        log(event="video", **(video.describe() if video is not None else {"source": "off", "reason": "perception camera"}))
         sim = IsaacPickRuntime(ocfg, pcfg, spec0, tracker_overrides={"gpu": 0}, camera=cam, video=video)
     return PickRuntime.from_config(sim, pcfg=pcfg, ocfg=ocfg, walk=walk), cam
 

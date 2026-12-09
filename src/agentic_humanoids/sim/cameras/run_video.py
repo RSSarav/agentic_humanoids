@@ -7,7 +7,8 @@ gated), reads every camera (``{name: sensor}``, ``sensor.data.output["rgb"]``), 
 threads that burn the banner and write ``<out>/frames/<name>/f<step>.jpg``. :func:`finalize_run_video` then encodes
 ``<out>/<name>_camera.mp4`` per camera (libx264, CRF from ``video.record.crf``, yuv420p, faststart, streamed through
 ffmpeg so long runs never sit in memory), ``<out>/composite.mp4`` (cameras side by side) and ``<out>/provenance.json``
-(which source made the video and why). The playback rate is ``50 / every_n`` fps, i.e. sim real time.
+(which source made the video and why). The playback rate is ``50 / every_n`` fps, i.e. sim real time. After a clean
+encode the intermediate frames are deleted unless ``video.record.keep_frames`` is true.
 
 Example:
     >>> import tempfile, types
@@ -23,11 +24,14 @@ Example:
     >>> v = finalize_run_video(out, rec, source="isaac_rtx", reason="ok")
     >>> sorted(Path(p).name for p in v["mp4"].values()), v["fps"]
     (['closeup_camera.mp4', 'composite.mp4', 'world_camera.mp4'], 25.0)
+    >>> (out / "frames").exists()          # video.record.keep_frames: false -> frames deleted after a clean encode
+    False
 """
 
 from __future__ import annotations
 
 import json
+import shutil
 import subprocess
 import threading
 import time
@@ -44,7 +48,8 @@ from agentic_humanoids.sim.cameras.world_camera import capture_due
 __all__ = ["STEP_HZ", "SOURCE_TEXT", "frame_file", "RunVideoRecorder", "encode_frames", "encode_composite", "decode_mp4", "StreamWriter",
            "finalize_run_video", "video_fps"]
 
-#: SONIC control rate (steps per second of sim time)
+#: SONIC control rate (steps per second of sim time). Fixed by the pretrained policy (the runtimes' ``step_s`` = 0.02),
+#: so it is a constant here, not a config value.
 STEP_HZ = 50.0
 #: bottom-right source tag per video source
 SOURCE_TEXT = {"isaac_rtx": "Isaac Sim RTX camera - physics simulation",
@@ -127,7 +132,14 @@ class RunVideoRecorder:
         self._index = open(self.out / "index.jsonl", "w")  # noqa: SIM115  (closed in close())
 
     def add_overlay_hook(self, fn: OverlayHook) -> None:
-        """Register ``fn(ctx) -> list[str | BannerLine]`` (``ctx = {step, t_sim, camera}``), called per capture."""
+        """Register ``fn(ctx) -> list[str | BannerLine]`` (``ctx = {step, t_sim, camera}``), called per capture.
+
+        Example:
+            >>> import tempfile
+            >>> r = RunVideoRecorder({}, tempfile.mkdtemp(), 1); r.add_overlay_hook(lambda ctx: ["lift 1.20 m"])
+            >>> [ln.text for ln in r.banner(0.5, "world")]
+            ['t = 0.50 s', 'lift 1.20 m']
+        """
         self.hooks.append(fn)
 
     def banner(self, t_sim: float | None, camera: str) -> list[BannerLine]:
@@ -160,7 +172,15 @@ class RunVideoRecorder:
             self.capture(None if t is None else float(t))
 
     def capture(self, t_sim: float | None) -> None:
-        """Render (gated), read every camera and queue the frames for the writers."""
+        """Render (gated), read every camera and queue the frames for the writers.
+
+        Example:
+            >>> import tempfile, types
+            >>> cam = types.SimpleNamespace(data=types.SimpleNamespace(output={"rgb": np.zeros((1, 18, 32, 3), np.uint8)}))
+            >>> out = Path(tempfile.mkdtemp()); r = RunVideoRecorder({"world": cam}, out, 1)
+            >>> r.capture(0.02); r.close()["frames"], len(list((out / "frames" / "world").iterdir()))
+            (1, 1)
+        """
         t0 = time.perf_counter()
         if self.gate is not None and getattr(self.gate, "enabled", False):
             self.gate.render_now(self.renders_per_capture)
@@ -184,7 +204,7 @@ class RunVideoRecorder:
 
         try:
             if self.record.overlay:
-                img = burn_banner(img, lines, self.record.font_px, SOURCE_TEXT.get(self.source, self.source))
+                img = burn_banner(img, lines, self.record.font_px, SOURCE_TEXT.get(self.source, self.source), self.record)
             if path.suffix == ".png":
                 Image.fromarray(img).save(path, compress_level=1)
             else:
@@ -209,7 +229,13 @@ class RunVideoRecorder:
         return out
 
     def close(self) -> dict:
-        """Stop capturing, wait for the writers, close ``index.jsonl``; returns :meth:`summary`."""
+        """Stop capturing, wait for the writers, close ``index.jsonl``; returns :meth:`summary`.
+
+        Example:
+            >>> import tempfile
+            >>> r = RunVideoRecorder({}, tempfile.mkdtemp(), 2); r.close()["frames"], r.active
+            (0, False)
+        """
         self.active = False
         self._pool.shutdown(wait=True)
         if not self._index.closed:
@@ -427,6 +453,11 @@ def finalize_run_video(out_dir: str | Path, rec: RunVideoRecorder | None = None,
                         "faststart": True, "frame_format": ext},
             "recorder": rec.summary() if rec is not None else None, "encode_s": round(time.perf_counter() - t0, 2),
             "mp4": {k: Path(v).name for k, v in mp4.items()}, "errors": errors, **dict(extra or {})}
+    complete = not errors and all(n in mp4 for n in names) and all(files[n] for n in names)
+    prov["frames_deleted"] = False
+    if not record.keep_frames and complete and (out / "frames").is_dir():
+        shutil.rmtree(out / "frames", ignore_errors=True)  # video.record.keep_frames: false (mp4s are the record)
+        prov["frames_deleted"] = True
     (out / "provenance.json").write_text(json.dumps(prov, indent=1, default=str))
     return {"mp4": mp4, "fps": fps, "frames": prov["frames"], "source": source, "errors": errors,
             "provenance": str(out / "provenance.json")}

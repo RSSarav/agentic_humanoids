@@ -130,7 +130,8 @@ def main(argv: list[str] | None = None) -> int:
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
     t0 = time.time()
-    pipe = build_pipeline(load_pipeline_config(a.set, a.pipeline), fake=a.fake, runs_dir=out)
+    pipe = build_pipeline(load_pipeline_config(a.set, a.pipeline), fake=a.fake, runs_dir=out,
+                          video=None if a.no_video else "auto")  # live perception: off unless video.record.with_perception
     orch, cfg = pipe.orch, pipe.orch.cfg
     print(json.dumps({"event": "launched", "s": round(time.time() - t0, 1), **pipe.describe()}), flush=True)
     rows = []

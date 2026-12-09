@@ -28,7 +28,7 @@ from pathlib import Path
 from typing import Any, Callable, Literal, Sequence
 
 import numpy as np
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from agentic_humanoids.frames import mat_to_quat
 from agentic_humanoids.sim.cameras.settings import RecordConfig, RtxConfig
@@ -116,16 +116,25 @@ class VideoConfig(_Strict):
     ``world_camera`` / ``closeup_camera`` that frames one scene family; ``scene_presets`` maps a scene kind (e.g. the pick
     task's ``scene``) to a preset.
 
+    ``fps`` is derived: ``50 / world_camera.every_n_steps`` (sim real time); a given ``fps`` must agree.
+
     Example:
         >>> VideoConfig(source="isaac_rtx").fps, VideoConfig(source="isaac_rtx").fallback_source
         (25.0, 'mujoco_egl')
+        >>> VideoConfig(world_camera={"every_n_steps": 5}).fps
+        10.0
+        >>> VideoConfig(fps=30.0)
+        Traceback (most recent call last):
+        ...
+        pydantic_core._pydantic_core.ValidationError: 1 validation error for VideoConfig
+          Value error, video.fps 30.0 disagrees with 50 / world_camera.every_n_steps = 25.0 ...
         >>> VideoConfig().closeup_camera.enabled, VideoConfig().record.enabled
         (True, True)
     """
 
     source: Literal["mujoco_egl", "isaac_rtx", "replay_mp4"] = "mujoco_egl"
     fallback_source: Literal["mujoco_egl", "replay_mp4"] = "mujoco_egl"
-    fps: float = Field(25.0, gt=0.0)
+    fps: float | None = Field(None, gt=0.0)   # derived from world_camera.every_n_steps when None
     world_camera: WorldCameraConfig = WorldCameraConfig()
     closeup_camera: WorldCameraConfig = WorldCameraConfig()
     presets: dict[str, dict[str, dict[str, Any]]] = {}
@@ -133,6 +142,16 @@ class VideoConfig(_Strict):
     record: RecordConfig = RecordConfig()
     rtx: RtxConfig = RtxConfig()
     probe: ProbeConfig = ProbeConfig()
+
+    @model_validator(mode="after")
+    def _derive_fps(self) -> VideoConfig:
+        from agentic_humanoids.sim.cameras.run_video import video_fps
+
+        fps = video_fps(self.world_camera.every_n_steps)
+        if self.fps is not None and abs(self.fps - fps) > 1e-6:
+            raise ValueError(f"video.fps {self.fps} disagrees with 50 / world_camera.every_n_steps = {fps}; drop video.fps")
+        self.fps = fps
+        return self
 
 
 def camera_set(vc: VideoConfig, preset: str | None = None, closeup: bool | None = None) -> dict[str, WorldCameraConfig]:

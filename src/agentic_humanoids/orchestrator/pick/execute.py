@@ -198,6 +198,7 @@ def execute_pick_skill(req: SkillRequest, runtime: Any, *, closed_loop: bool | N
     rd: Path | None = None
     writer: RunWriter | None = None
     timings: dict[str, float] = {}
+    rt: PickRuntime | None = None
     try:
         rt = pick_runtime_of(runtime)
         if rt is None:
@@ -226,9 +227,12 @@ def execute_pick_skill(req: SkillRequest, runtime: Any, *, closed_loop: bool | N
     except Exception as e:  # noqa: BLE001 - API boundary
         res = _result(req, ExecutionStatus.ERROR, error=from_exception(e, stage="orchestrator.pick"), extra=extra, timings=timings)
     res.timings.total_s = time.time() - t0
-    label = getattr(rt.sim, "set_video_label", None)
+    label = getattr(getattr(rt, "sim", None), "set_video_label", None)
     if label is not None:  # the banner keeps each skill's outcome on screen (e.g. a place called after a failed pick)
-        label("last", skill_outcome_text(req, res))
+        try:
+            label("last", skill_outcome_text(req, res))
+        except Exception:  # noqa: BLE001 - a video label never breaks the API-2 result
+            pass
     if writer is not None:
         try:
             res.run_dir = _rel(rd)

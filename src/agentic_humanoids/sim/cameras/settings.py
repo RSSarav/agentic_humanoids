@@ -35,8 +35,8 @@ class RecordConfig(_Strict):
     """``video.record``: what an Isaac run records into ``<run>/video/`` and how it is encoded.
 
     Example:
-        >>> r = RecordConfig(); r.enabled, r.closeup, r.composite, r.crf, r.frame_format
-        (True, True, True, 16, 'jpg')
+        >>> r = RecordConfig(); r.enabled, r.closeup, r.composite, r.crf, r.frame_format, r.keep_frames
+        (True, True, True, 16, 'jpg', False)
     """
 
     enabled: bool = True                 # the off switch (also --no-video on the scripts)
@@ -50,6 +50,12 @@ class RecordConfig(_Strict):
     writer_threads: int = Field(2, ge=1)  # JPEG/PNG encode + overlay off the sim thread
     max_pending: int = Field(16, ge=1)   # frames queued for the writers before the sim thread waits
     composite_height: int = Field(0, ge=0)  # 0 = native panel height
+    keep_frames: bool = False            # False: delete frames/ after every mp4 encoded without error
+    with_perception: bool = False        # record runs that carry perception's RTX torso camera (ungated, Kit defaults)
+    font_min_px: int = Field(10, ge=1)   # banner font floor when font_px is 0
+    banner_colors: dict[str, tuple[tuple[int, int, int], tuple[int, int, int] | None]] = {
+        "info": ((255, 255, 255), None), "attached": ((255, 220, 40), None), "alert": ((255, 255, 255), (200, 20, 20))}
+    replica_button_rgba: list[float] = [0.9, 0.2, 0.1, 1.0]
 
 
 class RtxConfig(_Strict):

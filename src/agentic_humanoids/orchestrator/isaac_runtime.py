@@ -14,8 +14,8 @@ Example (GPU, ~1-3 min start-up)::
     rt.detector_result()["success"]                  # True / False
     rt.save_telemetry("runs/orchestrator/x/telemetry.npz"); rt.close()
 
-Run video (``orchestrator.video``): ``rt.start_video("<run>/video", skill="press_button")`` ... ``rt.stop_video()``
-records the Isaac RTX world camera (``configs/ui.yaml`` preset ``button``) where RTX renders, else the MuJoCo replica
+Run video (``orchestrator.video``; opt-in with ``video="auto"``, default None records nothing):
+``rt.start_video("<run>/video", skill="press_button")`` ... ``rt.stop_video()`` records the Isaac RTX world camera (``configs/ui.yaml`` preset ``button``) where RTX renders, else the MuJoCo replica
 labelled ``KINEMATIC REPLAY - no physics``.
 """
 
@@ -33,7 +33,7 @@ from agentic_humanoids.orchestrator.config import OrchestratorConfig
 from agentic_humanoids.orchestrator.geometry import hand_points_world, pelvis_pose
 from agentic_humanoids.orchestrator.motion_ops import handoff_reference, tracker_args
 from agentic_humanoids.orchestrator.runtime import OnStep, SegmentResult, StepRecorder
-from agentic_humanoids.orchestrator.video import RunVideoMixin, make_video_session
+from agentic_humanoids.orchestrator.video import RunVideoMixin, runtime_video
 from agentic_humanoids.schemas import CanonicalMotion
 
 __all__ = ["IsaacButtonRuntime", "PRESS_TIP_LOCAL"]
@@ -59,8 +59,10 @@ class IsaacButtonRuntime(RunVideoMixin):
         tracker_overrides: merged over ``cfg.tracker_overrides`` into ``TrackerConfig.load(overrides=...)``.
         stand_motion: pose used by :meth:`hold` before any motion ran (default: the canonical standing pose).
         inject_scene: add the button wall (False when another hook, e.g. the perception camera patch, adds it).
-        video: ``sim.cameras.VideoSession``, ``"auto"`` (``make_video_session("button")``; ungated when
-            ``inject_scene`` is False, since the perception camera may need every step rendered) or None (no video).
+        video: None (default: no video cameras, Kit render settings untouched), ``"auto"``
+            (``make_video_session("button")``) or a ``sim.cameras.VideoSession``. With ``inject_scene=False`` (the
+            live-perception torso camera) it is dropped unless ``video.record.with_perception`` is true
+            (``orchestrator.video.runtime_video``).
 
     Example (GPU, ~1 min start-up)::
 
@@ -70,7 +72,7 @@ class IsaacButtonRuntime(RunVideoMixin):
     step_s = 0.02
 
     def __init__(self, cfg: OrchestratorConfig, scene_cfg=None, tracker_overrides: dict | None = None,
-                 stand_motion: CanonicalMotion | None = None, inject_scene: bool = True, video: Any = "auto") -> None:  # fmt: skip
+                 stand_motion: CanonicalMotion | None = None, inject_scene: bool = True, video: Any = None) -> None:  # fmt: skip
         from agentic_humanoids.sim.config import ButtonSceneConfig
 
         self.cfg = cfg
@@ -86,7 +88,7 @@ class IsaacButtonRuntime(RunVideoMixin):
             ov.setdefault("scene", "configs/scenes/button.yaml")
         else:
             self._install_scene_patch()
-        self.video = make_video_session("button", gate_ok=inject_scene) if isinstance(video, str) and video == "auto" else video
+        self.video = runtime_video(video, "button", perception_camera=not inject_scene)
         hooks = []
         if self.video is not None:
             ov |= self.video.tracker_overrides()
@@ -268,8 +270,9 @@ class IsaacButtonRuntime(RunVideoMixin):
 
     def _video_replica_objects(self) -> list[dict]:
         pos = _PARK.tolist() if self.button is None else self.button["face_world"].tolist()
-        return [{"name": "button", "type": "cylinder", "pos": pos, "size": [0.03, 0.01], "rgba": [0.9, 0.2, 0.1, 1.0],
-                 "quat": [0.7071068, 0.0, 0.7071068, 0.0]}]
+        b = self.scene_cfg.button  # cap size from configs/scenes/button.yaml, colour from configs/ui.yaml video.record
+        return [{"name": "button", "type": "cylinder", "pos": pos, "size": [b.radius_m, b.cap_length_m / 2.0],
+                 "rgba": list(self.video.vc.record.replica_button_rgba), "quat": [0.7071068, 0.0, 0.7071068, 0.0]}]
 
     def _static(self, seconds: float) -> CanonicalMotion:
         src = self._last_motion or self.stand_motion or CanonicalMotion.standing(2)

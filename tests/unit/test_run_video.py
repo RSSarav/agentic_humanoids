@@ -72,14 +72,31 @@ def test_quality_defaults():
     assert vc.record.crf <= 18 and vc.record.enabled and vc.record.closeup and vc.record.composite
 
 
+def _sort_scene_points():
+    """Test points of the M0b sort scene, built from configs/orchestrator_pick.yaml (moves with the scene)."""
+    from agentic_humanoids.orchestrator.pick.config import load_pick_config
+
+    sc = load_pick_config().scenes
+    t, b = sc.table, sc.basket
+    (tx, ty), (sx, sy), th = t["center_xy"], t["top_size"], t["height_m"]
+    table = [(x, y, z) for x in (tx - sx / 2, tx + sx / 2) for y in (ty - sy / 2, ty + sy / 2) for z in (0.0, th)]
+    (bx, by), (ix, iy, iz) = b["center_xy"], b["inner_size"]
+    hx, hy = ix / 2 + b["wall_thickness_m"], iy / 2 + b["wall_thickness_m"]
+    rim = iz + b["floor_thickness_m"]
+    basket = [(x, y, z) for x in (bx - hx, bx + hx) for y in (by - hy, by + hy) for z in (0.0, rim)]  # whole basket
+    edge = tx - sx / 2
+    cube = max(o["size"][2] for o in sc.objects.values() if o.get("class_name") == "cube")
+    cubes = [(edge + x, y, th + cube / 2) for x in sc.strip_x for y in (ty - sy / 2 + 0.1, ty + sy / 2 - 0.1)]
+    return table, basket, cubes
+
+
 def test_tabletop_preset_frames_the_sort_scene():
-    """Table, cubes, basket and the robot (start and pick stance) project inside the 1280x720 world image; the
-    close-up sees the cubes on the table edge, the basket opening and the held cube at lift height."""
+    """Table, cubes, the whole basket and the robot (start and pick stance) project inside the 1280x720 world image;
+    the close-up sees the cubes on the table edge, the whole basket (floor to rim) and the held cube at lift height.
+    Scene points come from configs/orchestrator_pick.yaml, so moving the scene there re-checks the framing."""
     cams = camera_set(load_video_config(), "tabletop")
     assert sorted(cams) == ["closeup", "world"]
-    table = [(x, y, z) for x in (0.55, 1.15) for y in (-0.5, 0.5) for z in (0.0, 0.86)]
-    basket_top = [(x, y, 0.17) for x in (0.2, 0.52) for y in (-0.58, -0.26)]
-    cubes = [(0.6, y, 0.89) for y in (-0.4, -0.16, 0.08, 0.34)]
+    table, basket, cubes = _sort_scene_points()
     robot = [(x, y, z) for x in (-0.5, 0.27) for y in (-0.25, 0.25) for z in (0.0, 1.35)]
 
     def inside(c, pts, margin=0):
@@ -88,8 +105,8 @@ def test_tabletop_preset_frames_the_sort_scene():
                            & (uv[:, 1] <= c.height - margin)))
 
     w, cl = cams["world"], cams["closeup"]
-    assert inside(w, table + basket_top + cubes + robot, margin=10)
-    assert inside(cl, basket_top + cubes, margin=5)
+    assert inside(w, table + basket + cubes + robot, margin=10)
+    assert inside(cl, basket + cubes, margin=20)
     # the cube held at lift height (pick then carry, ~1.15-1.45 m) stays below the 2-line banner (~70 px)
     held = [(x, y, z) for x in (0.35, 0.6) for y in (-0.3, 0.1) for z in (1.15, 1.45)]
     uv = project(cl, held)
@@ -127,6 +144,7 @@ def test_recorder_gated_multi_camera_with_overlay(tmp_path):
         assert _mp4_frames(v["mp4"][name]) == 5
     prov = json.loads((tmp_path / "provenance.json").read_text())
     assert prov["source"] == "isaac_rtx" and prov["physics"] and prov["label"] is None
+    assert prov["frames_deleted"] and not (tmp_path / "frames").exists()   # keep_frames: false (default)
     assert prov["encoder"]["codec"] == "libx264" and prov["encoder"]["pix_fmt"] == "yuv420p" and prov["encoder"]["crf"] == 16
 
 
@@ -161,7 +179,8 @@ def test_session_fallback_replica_is_labelled(tmp_path, monkeypatch):
     import agentic_humanoids.render.scene as scene_mod
 
     monkeypatch.setattr(scene_mod, "Scene", _FakeScene)
-    vc = load_video_config(overrides=["video.presets.tabletop.world_camera.width=160",
+    vc = load_video_config(overrides=["video.record.keep_frames=true",
+                                      "video.presets.tabletop.world_camera.width=160",
                                       "video.presets.tabletop.world_camera.height=90",
                                       "video.presets.tabletop.closeup_camera.width=160",
                                       "video.presets.tabletop.closeup_camera.height=90"])
@@ -219,3 +238,74 @@ def test_runtime_mixin_labels_phase_and_attachment(tmp_path):
     assert v["source"] == "isaac_rtx" and v["frames"]["world"] == 2
     assert json.loads((tmp_path / "video" / "provenance.json").read_text())["success"] is True
     assert rt.stop_video() is None
+
+
+def test_keep_frames_and_failed_encode_keep_the_frames(tmp_path):
+    sim = FakeSim()
+    for keep, sub in ((True, "keep"), (False, "fail")):
+        out = tmp_path / sub
+        rec = RunVideoRecorder({"world": FakeCam(sim)}, out, every_n=1, record=RecordConfig(writer_threads=1, keep_frames=keep))
+        for i in range(3):
+            rec(None, {"time_s": 0.02 * (i + 1)})
+        rec.close()
+        if sub == "fail":   # a broken frame: the encode fails, so the frames stay for a re-encode
+            next((out / "frames" / "world").iterdir()).write_bytes(b"not a jpeg")
+        v = finalize_run_video(out, rec, source="isaac_rtx", reason="ok")
+        assert (out / "frames" / "world").is_dir()
+        assert json.loads((out / "provenance.json").read_text())["frames_deleted"] is False
+        assert bool(v["errors"]) == (sub == "fail")
+
+
+def test_runtime_video_is_opt_in_and_perception_safe():
+    from agentic_humanoids.orchestrator.video import make_video_session, runtime_video
+
+    assert runtime_video(None, "ball_basket", False) is None                       # the runtimes' default
+    s = runtime_video("auto", "ball_basket", False)
+    assert s.preset == "tabletop" and s.gate_ok and s.apply_rtx
+    assert runtime_video("auto", "button", True) is None                           # perception camera: no video
+    assert runtime_video(make_video_session("ball_basket"), "ball_basket", True) is None
+    on = ["video.record.with_perception=true"]
+    s = runtime_video(make_video_session("ball_basket", overrides=on), "ball_basket", True)
+    assert not s.gate_ok and not s.apply_rtx                                       # ungated, Kit defaults kept
+    with pytest.raises(ValueError):
+        runtime_video("yes", "button", False)
+
+
+def test_session_skips_rtx_settings_when_told(monkeypatch):
+    import agentic_humanoids.sim.cameras.settings as st
+
+    calls = []
+    monkeypatch.setattr(st, "apply_rtx_settings", lambda rtx: calls.append(rtx) or {"applied": True})
+    tracker = types.SimpleNamespace(isaac_scene={"ui_world_camera": object(), "ui_closeup_camera": object()},
+                                    mc=types.SimpleNamespace(_env=types.SimpleNamespace(sim=FakeSim())))
+    for apply_rtx in (True, False):
+        s = VideoSession(load_video_config(overrides=["video.world_camera.hide_debug_markers=false"]), env={"AH_ISOLATE": "bwrap"},
+                         driver="570.1", gate_ok=apply_rtx, apply_rtx=apply_rtx)
+        s.attach(tracker)
+        assert (s.gate is not None) == apply_rtx
+    assert len(calls) == 1
+
+
+def test_video_fps_is_derived():
+    from agentic_humanoids.sim.cameras import VideoConfig
+
+    assert load_video_config().fps == 25.0
+    assert load_video_config(overrides=["video.world_camera.every_n_steps=4"]).fps == 12.5
+    with pytest.raises(ValueError):
+        VideoConfig(fps=30.0)
+
+
+def test_execute_pick_skill_never_raises_around_video_labels(monkeypatch):
+    import agentic_humanoids.orchestrator.pick.execute as ex
+    from agentic_humanoids.schemas import SkillRequest
+
+    req = SkillRequest(skill_id="pick_side_table", target={"position": [1, 0, 1]})
+    monkeypatch.setattr(ex, "pick_runtime_of", lambda rt: 1 / 0)          # raises before the runtime is bound
+    assert ex.execute_pick_skill(req, object()).status.value == "ERROR"
+
+    def bad_label(*a):
+        raise RuntimeError("banner broke")
+
+    rt = types.SimpleNamespace(sim=types.SimpleNamespace(set_video_label=bad_label), pcfg=types.SimpleNamespace(skills={}))
+    monkeypatch.setattr(ex, "pick_runtime_of", lambda r: rt)
+    assert ex.execute_pick_skill(req, object()).status.value == "ERROR"   # unknown profile; the label error stays inside
