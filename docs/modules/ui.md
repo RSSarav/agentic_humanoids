@@ -22,7 +22,8 @@ browser page served by its own process. The page reads a run folder that the epi
 - **Header:**
   - run id and mode;
   - session status (`running`, `finished`, `failed`);
-  - the agent provider;
+  - the agent: the model that made the decisions (from `tool_call_start.model`, "(replayed)" for a recorded run),
+    else the provider (a mock or scripted policy); each card says "chosen by" the same;
   - turn, tool-call, failure and event counters;
   - replay controls: pause/play, speed, restart.
 - **Side panels:**

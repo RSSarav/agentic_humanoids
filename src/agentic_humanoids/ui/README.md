@@ -68,7 +68,8 @@ Replay mode only: `python -m agentic_humanoids.ui --replay runs/ui/<run>` stream
 `resume_from` / `speed` closes the socket with code 1008.
 
 **What a card reads** (`static/app.js`):
-- header: `tool_call_start` (`turn`, `skill`, `args`, `tool_kind`, `attempt`, `retry_of`);
+- header: `tool_call_start` (`turn`, `skill`, `args`, `tool_kind`, `attempt`, `retry_of`); "chosen by" names its `model`
+  (the model that wrote the reply, also for a replayed cassette), else the `provider=` of `session_state` (a mock);
 - result: `tool_call_result` (`status`, `error_code`, `summary`, `duration_s`, `data.state.holding`, `data.wrist`)
   and `skill_result` (`failure_mode`, numeric `metrics` whose key matches `err` / `error` / `margin` / `dist` / `_mm`,
   `why`, `grasp_mode`);
