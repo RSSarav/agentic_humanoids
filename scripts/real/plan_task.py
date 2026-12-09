@@ -38,6 +38,8 @@ def main() -> int:
     ap.add_argument("--config", default=None, help="default configs/real/g1_real.yaml")
     ap.add_argument("--slow-down", type=float, default=None, help="override export.slow_down_factor (1-3)")
     ap.add_argument("--no-writer", action="store_true", help="skip the deploy's CSV writer (arrays only)")
+    ap.add_argument("--walk", action="store_true",
+                    help="allow walk_to (walk.enabled=true): an out-of-reach object gets a walk step before the press")
     a = ap.parse_args()
     os.chdir(REPO)  # API-1 paths (bank, out_dir) are repo-relative
 
@@ -46,7 +48,12 @@ def main() -> int:
     from agentic_humanoids.real.export import load_writer
     from agentic_humanoids.real.plan import plan_instruction
 
-    cfg = load_real_config(a.config, {"export": {"slow_down_factor": a.slow_down}} if a.slow_down else None)
+    over: dict = {}
+    if a.slow_down:
+        over["export"] = {"slow_down_factor": a.slow_down}
+    if a.walk:
+        over["walk"] = {"enabled": True}
+    cfg = load_real_config(a.config, over or None)
     if a.synthetic:
         cap = synthetic_capture(tuple(float(v) for v in a.synthetic_face.split(",")), cfg=cfg)
     elif a.rgbd and a.lowstate:
@@ -72,6 +79,15 @@ def main() -> int:
     print(f"check image {s.get('check_image')} (box outline must sit on the real box)")
     for d in s.get("decisions") or []:
         print(f"agent: skill {d.get('skill_id')} on {d.get('object_id')}")
+    for oid, r in (s.get("reachability") or {}).items():
+        print(f"reach: {oid} press {'in reach' if r.get('reachable') else 'OUT OF REACH'} ({r.get('reason')}, margin {r.get('margin_m')})")
+    for w in s.get("walk") or []:
+        print(f"walk: {w['displacement_m']} m (x fwd, y left) in {w['duration_s']:.1f} s"
+              + (f"  ERROR {w['error']}" if w.get("error") else "" if w.get("needed") else "  (not needed)"))
+    if s.get("press_step"):
+        print(f"press planned in {s['press_step']}" + ("  (from the predicted stance after the walk)" if s.get("walk") else ""))
+    ag = s.get("agent") or {}
+    print(f"agent provider: {ag.get('provider')}  reasoning: {ag.get('reasoning')}" + (f"  fallback: {ag['fallback_reason']}" if ag.get('fallback_reason') else ""))
     if p:
         print(f"box {p.get('object_id')} centre {p.get('box_center')}; press point {p.get('press_point')}; "
               f"hand target {p.get('hand_target')} (motion frame: feet-anchored, z from the floor)")

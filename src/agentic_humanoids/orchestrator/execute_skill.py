@@ -88,6 +88,7 @@ from agentic_humanoids.orchestrator.motion_ops import (
 )  # fmt: skip
 from agentic_humanoids.orchestrator.pick import PICK_SKILLS
 from agentic_humanoids.orchestrator.play_motion import PLAY_MOTION_SKILL
+from agentic_humanoids.orchestrator.walk import WALK_SKILLS
 from agentic_humanoids.orchestrator.regrounding import (
     MotionSource, PoseProvider, ReachPlan, ReGrounder, nominal_pelvis, workspace_verdict,
 )  # fmt: skip
@@ -191,6 +192,10 @@ def validate_request(req: SkillRequest, registry: Any = None) -> tuple[str | Non
 
         e = validate_play_motion(req)
         return (None, e) if e is not None else (req.skill_id, None)
+    if req.skill_id in WALK_SKILLS:  # orchestrator.walk: SONIC's planner walks; only a finite target is needed
+        ok = req.target is not None and bool(np.all(np.isfinite(np.asarray(req.target.position, dtype=float))))
+        return (req.skill_id, None) if ok else (None, invalid_request("walk_to needs a finite target", stage="request",
+                                                                      detail={"reason": "missing_target"}))
     sid = req.skill_id
     try:
         from agentic_humanoids.motiongen.registry import load_registry
@@ -307,6 +312,10 @@ def execute_skill(req: SkillRequest, runtime: OrchestratorRuntime, *, closed_loo
         from agentic_humanoids.orchestrator.pick.execute import execute_pick_skill
 
         return execute_pick_skill(req, runtime, closed_loop=closed_loop, run_dir=run_dir, condition=condition)
+    if req.skill_id in WALK_SKILLS:  # registration: SONIC planner walk (orchestrator.walk; runtime.extra["walk"])
+        from agentic_humanoids.orchestrator.walk import execute_walk_skill
+
+        return execute_walk_skill(req, runtime)
     t0 = time.time()
     timings: dict[str, float] = {}
     extra: dict[str, Any] = {}

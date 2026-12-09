@@ -67,6 +67,12 @@ skills:
     accepts_classes: []        # [] = object-less step: object_id must be null, `motion` names the clip
     requires: [standing]
     effects: []
+  walk_to:                     # SONIC planner walk (orchestrator.walk); its effect lets a later step reach $obj
+    agent_enabled: false         # off for the Isaac Lab agent (no planner there); real.runtime.agent_registry enables it
+    deployment_only: true        # never via the all_skills profile: only a runtime with SONIC's planner enables it
+    accepts_classes: ["*"]
+    requires: [standing, "visible($obj)"]
+    effects: ["reachable($obj)"]
   place:                       # DOES NOT EXIST in skills.yaml yet (plan-only; no upstream place/drop generator)
     planned: true
     agent_enabled: false

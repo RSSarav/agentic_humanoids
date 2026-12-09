@@ -24,7 +24,7 @@ import numpy as np
 from agentic_humanoids.real.config import SimGateCfg
 from agentic_humanoids.schemas.g1 import MJ_FROM_IL
 
-__all__ = ["parse_pelvis_z", "load_deploy_csv", "start_transition", "evaluate_gate"]
+__all__ = ["parse_pelvis_z", "parse_pose_xy_yaw", "load_deploy_csv", "start_transition", "evaluate_gate", "evaluate_walk"]
 
 _ARM = {"right": slice(22, 29), "left": slice(15, 22)}
 _LEGS = slice(0, 12)
@@ -47,6 +47,55 @@ def parse_pelvis_z(text: str) -> list[float]:
         []
     """
     return [float(v) for v in re.findall(r"pelvis_z=([-0-9.]+)", text)]
+
+
+def parse_pose_xy_yaw(text: str) -> list[tuple[float, float, float]]:
+    """Pelvis ``(x, y, yaw_deg)`` from ``headless_sim.py`` status lines (lines without ``yaw=`` are skipped).
+
+    Example:
+        >>> parse_pose_xy_yaw("[sim] t=1.0s xy=(+0.010,-0.002) yaw=+0.5 pelvis_z=0.78\\n[sim] t=2.0s xy=(+0.40,+0.01) pelvis_z=0.78")
+        [(0.01, -0.002, 0.5)]
+    """
+    pat = r"xy=\(([-+0-9.]+),([-+0-9.]+)\) yaw=([-+0-9.]+)"
+    return [(float(a), float(b), float(c)) for a, b, c in re.findall(pat, text)]
+
+
+def evaluate_walk(sim_log_text: str, plans: list[dict[str, Any]], cfg: SimGateCfg) -> dict[str, Any]:
+    """How far the robot walked in the sim vs the walk plans (``orchestrator.walk.plan_walk``), in the start frame.
+
+    ``sim_log_text``: the status lines printed while the walks ran (``walk_window``). Reports ``commanded_m``,
+    ``measured_m``, ``error_m`` (|measured - commanded|), ``heading_change_deg``; ``failures`` only for a fall or a
+    heading change above ``max_walk_heading_deg``. The position error is reported, not gated: on the robot
+    ``g1_task.sh run`` re-perceives after the walk and plans the press from where the robot really stands.
+
+    Example:
+        >>> from agentic_humanoids.real.config import SimGateCfg
+        >>> log = "[sim] t=1s xy=(+0.000,+0.000) yaw=+0.0 pelvis_z=0.78\\n[sim] t=5s xy=(+0.450,-0.020) yaw=+2.0 pelvis_z=0.77"
+        >>> w = evaluate_walk(log, [{"needed": True, "displacement_m": [0.5, 0.0]}], SimGateCfg())
+        >>> w["measured_m"], w["error_m"], w["failures"]
+        ([0.45, -0.02], 0.0539, [])
+    """
+    cmd = np.zeros(2)
+    for p in plans:
+        if p.get("needed") and not p.get("error"):
+            cmd += np.asarray(p["displacement_m"], float)
+    poses = parse_pose_xy_yaw(sim_log_text)
+    out: dict[str, Any] = {"commanded_m": np.round(cmd, 4).tolist(), "measured_m": None, "error_m": None,
+                           "heading_change_deg": None, "failures": []}  # fmt: skip
+    if len(poses) < 2:
+        out["failures"].append("no sim pose lines while walking (headless_sim.py without yaw=?)")
+        return out
+    (x0, y0, a0), (x1, y1, a1) = poses[0], poses[-1]
+    meas = np.array([x1 - x0, y1 - y0])
+    dyaw = (a1 - a0 + 180.0) % 360.0 - 180.0
+    out.update(measured_m=np.round(meas, 4).tolist(), error_m=round(float(np.linalg.norm(meas - cmd)), 4),
+               heading_change_deg=round(dyaw, 1))
+    zs = parse_pelvis_z(sim_log_text)
+    if zs and min(zs) < cfg.min_pelvis_height_m:
+        out["failures"].append(f"pelvis dropped to {min(zs):.3f} m while walking (< {cfg.min_pelvis_height_m}): fall")
+    if abs(dyaw) > cfg.max_walk_heading_deg:
+        out["failures"].append(f"heading changed {dyaw:+.1f} deg while walking (> {cfg.max_walk_heading_deg})")
+    return out
 
 
 def load_deploy_csv(path: str | Path) -> np.ndarray:
@@ -88,7 +137,7 @@ def start_transition(deploy_dir: str | Path, seconds: float = 1.0) -> dict[str, 
 
 def evaluate_gate(deploy_dir: str | Path, joint_pos_il: np.ndarray, press_frame: int | None, sim_log_text: str,
                   cfg: SimGateCfg, arm: str = "right", press_depth_m: float = 0.0,
-                  task_frames: list[int] | None = None) -> dict[str, Any]:  # fmt: skip
+                  task_frames: list[int] | None = None, start_edge: str = "first") -> dict[str, Any]:  # fmt: skip
     """Gate verdict ``{"passed", "failures", "metrics"}`` for one played reference.
 
     ``joint_pos_il``: the exported ``joint_pos`` (T, 29, IsaacLab order). The first rising edge of ``motion_playing``
@@ -97,6 +146,7 @@ def evaluate_gate(deploy_dir: str | Path, joint_pos_il: np.ndarray, press_frame:
     aims; the fist "reaches the face" when its x gets within that of the planned hand x, and the aim error is measured
     at that first moment. ``task_frames``: ``[start, end)`` of the arm motion in the reference (legs are planned still
     there; outside it they blend to/from the controller's default pose); leg drift is measured inside it.
+    ``start_edge``: ``"last"`` aligns on the last rising edge instead (after a walk the planner motion plays first).
 
     Example (a deploy log folder is needed)::
 
@@ -115,7 +165,7 @@ def evaluate_gate(deploy_dir: str | Path, joint_pos_il: np.ndarray, press_frame:
     met: dict[str, Any] = {"log_rows": int(n), "ref_frames": int(len(ref))}
     if len(starts) == 0:
         return {"passed": False, "failures": ["the motion never started playing (motion_playing stayed 0)"], "metrics": met}
-    s = int(starts[0])
+    s = int(starts[-1] if start_edge == "last" else starts[0])
     e = min(s + len(ref), n)
     seg, r = q[s:e], ref[: e - s]
     met["played_frames"] = int(e - s)
