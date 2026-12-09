@@ -451,7 +451,7 @@ has no lean unless `--fake-settle-lean-m` models SONIC's +32 mm move onto the ba
 |---|---|---|---|---|
 | origin `96fad31` (before; no lean modelled: pelvis at the stance) | 18/18 | 54/54 | 1 | - |
 | posture only, lean 0.032 | 12/18 | 43/54 | 0 | 5 `pick:ik`, 1 `pick:generation` |
-| posture + standoff 0.045, lean 0.032 | 16/18 | 50/54 | 4 | L4 s0 (a `lateral` corrective step for the outer cube at \|y\| 0.2001 walked 10 cm forward: too close), L4 s2 (`tracking`, cube at x 0.364 / \|y\| 0.244) |
+| posture + standoff 0.045, lean 0.032 | 16/18 | 50/54 | 4 | L4 s0 (a `lateral` corrective step for the outer cube at \|y\| 0.2001 walked 8.8 cm forward: object 0.253 m ahead, too close), L4 s2 (`tracking`, cube at x 0.364 / \|y\| 0.244) |
 | posture + standoff 0.030, lean 0.032 | 18/18 | 54/54 | 0 | - |
 | posture + standoff 0.045, lean 0 | 13/18 | 48/54 | 13 | 3 `pick:ik`, 2 `pick:tracking` |
 
