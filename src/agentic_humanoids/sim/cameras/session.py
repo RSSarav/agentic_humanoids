@@ -139,7 +139,7 @@ class VideoSession:
             self.markers_hidden = hide_debug_markers(tracker)
         if self.cams["world"].gate_rendering and self.gate_ok:
             self.gate = RenderGate(tracker.mc._env.sim)
-            self.gate.enable()  # Kit renders only when a recorder captures, so steps between recordings cost nothing
+            self.gate.enable()  # Kit renders only when a recorder captures (cuts, not removes, the cost: M0c v4)
 
     def _place(self) -> None:
         if self._placed is None:

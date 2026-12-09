@@ -22,10 +22,11 @@ video:
     jpeg_quality: 95              # 4:4:4 JPEG intermediate (video.record.frame_format: png for lossless)
     renders_per_capture: 1        # gated mode only: Kit render calls before a capture reads the camera
     hide_debug_markers: true      # SONIC's reference-body debug spheres are drawn into RTX images; hide them
-    gate_rendering: true          # render RTX only on capture steps (recorder.RenderGate). M0c: N=5 gated ran at camera-off
-                                  #   speed; ungated Isaac renders every step (19-36% fewer steps/s). Any other RTX sensor
-                                  #   (torso camera) then sees fresh images only after RenderGate.render_now(); runtimes
-                                  #   with the perception camera therefore record ungated
+    gate_rendering: true          # render RTX only on capture steps (recorder.RenderGate). M0c v4 (interleaved, paired):
+                                  #   gating cuts the camera cost from 26-35% (ungated: Isaac renders every step) to a
+                                  #   median 8% at N=5 (6-18%), about 30 ms per captured frame. Any other RTX sensor
+                                  #   (torso camera) then sees fresh images only after RenderGate.render_now() (on top of that
+                                  #   cost). Runtimes with the perception camera never build the video session (see record.enabled)
   closeup_camera:           # second fixed camera on the workspace (table + buckets); used only with a preset defining it
     enabled: true
     hfov_deg: 58.0
