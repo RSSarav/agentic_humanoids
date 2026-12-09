@@ -37,16 +37,16 @@ video:
         eye_m: [-0.9, -2.6, 2.0]
         target_m: [0.32, -0.08, 0.58]
         hfov_deg: 56.0
-      closeup_camera:       # overhead workspace close-up, 1.4 m above the table's front edge, tilted forward: the cube
+      closeup_camera:       # overhead workspace close-up, ~1.5 m above the table's front edge, looking almost straight down: the cube
                             #   strip (y +-0.4), the hand at the grasp, the basket (floor to rim, >= 20 px from every edge,
                             #   floor not hidden by the table) and the held cube at lift height (pick lift 0.25 m -> ~1.15 m).
                             #   A 6 cm cube on the strip projects to >= 80 px (bounding box, 1280x720). The earlier
                             #   front-right preset (eye 2.0,-1.4,2.6, 62 deg) was a wide shot (~37 px cubes); views from
                             #   behind the robot lose the basket behind its body and views from across the table lose it
                             #   under the table top. tests/unit/test_run_video.py checks this against orchestrator_pick.yaml
-        eye_m: [0.47, 0.25, 2.25]
-        target_m: [0.69, 0.04, 0.83]
-        hfov_deg: 50.0
+        eye_m: [0.41, 0.04, 2.37]   # chosen over (0.47,0.25,2.25)->(0.69,0.04,0.83) 50 deg and a front view after Isaac
+        target_m: [0.56, 0.0, 0.58] #   runs a1_closeup_{A2,B2,D2}: ~100-116 px cubes, basket + held cube visible
+        hfov_deg: 38.3
     button:                 # button wall at ~1.6 m ahead (run_nl_demo btn_far) and play_motion clips at the origin
       world_camera:
         eye_m: [-0.8, -3.2, 2.0]
