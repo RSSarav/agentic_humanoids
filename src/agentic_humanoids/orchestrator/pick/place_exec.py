@@ -13,6 +13,9 @@ Called by :func:`~.execute.execute_pick_skill`. Engineering, not generated. Step
    pelvis (pelvis drift is already in that prediction). If the object is outside the opening (footprint +
    ``release_gate_margin_m``) or more than ``release_gate_max_err_m`` from the planned point in xy, re-solve the arm in
    the measured pelvis frame for the planned point minus ``correction_gain`` x the tracking error and run a short move.
+   If after the corrections the object is still **not over the opening** and ``release_outside_opening`` is false, the
+   object is NOT released: the result is ``TASK_FAILED`` / ``TARGET_UNREACHABLE`` (reason ``out_of_reach``,
+   ``failure_mode`` ``out_of_reach``, ``metrics.still_holding``) so the caller can re-stance and retry the place.
 4. **Release** (``runtime.release()``), recording planned vs measured object and palm positions at that step.
    The gate measures the held object with the **simulator's ground-truth pose** (``sim.objects()``: privileged state,
    not perception); a real robot would need a perceived object pose here.
@@ -254,6 +257,18 @@ def run_place(req, rt, extra: dict, timings: dict, writer) -> Any:
     extra["release_corrections"] = corr
     metrics["release_corrections"] = sum(1 for c in corr if "object_cmd_w" in (c.get("correction") or {}))
     metrics["release_gate_ok"] = bool(corr and corr[-1]["ok"])
+    if corr and not corr[-1]["inside"] and not plc.release_outside_opening:
+        # never drop the object outside the container: keep holding it and let the caller re-stance and retry
+        obj_k = np.asarray(sim.objects()[held]["pos"], dtype=np.float64)
+        metrics |= {"executed": True, "released": False, "still_holding": sim.attached() == held,
+                    "release_measured_from_centre_mm": round(1000 * float(np.linalg.norm(obj_k[:2] - ctr)), 1)}  # fmt: skip
+        extra["failure_mode"] = "out_of_reach"
+        timings["execution_s"] = time.time() - t1
+        tel = sim.save_telemetry(str(writer.dir / "telemetry.npz")) if writer is not None else None
+        return _result(req, ExecutionStatus.TASK_FAILED, metrics=metrics, extra=extra, timings=timings, telemetry_path=tel,
+                       error=make_error("TARGET_UNREACHABLE", "held object not over the container opening; not released", stage="execute",
+                                        detail={"reason": "out_of_reach", "err_xy_mm": corr[-1]["err_xy_mm"],
+                                                "object_w": corr[-1]["object_w"], "still_holding": metrics["still_holding"]}))  # fmt: skip
     # ---- release + detect -----------------------------------------------------------------------------------------
     obj_rel = np.asarray(sim.objects()[held]["pos"], dtype=np.float64)
     palm_rel = np.asarray(sim.palm_pose(side).pos, dtype=np.float64)

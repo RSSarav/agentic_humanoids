@@ -245,7 +245,11 @@ place:
                                 # t_sort_fix_v2 L2 s0 -> 0.60 / 0.70 added; on a 0.5 m stand (scenes.basket_stand_m) the low ones)
   release_gate_max_err_m: 0.03  # release only when the measured object xy is within this of the planned point ...
   release_gate_margin_m: 0.0    # ... and its footprint inside the opening by this; else re-solve in the measured pelvis frame
-  max_release_corrections: 2    # ... at most this many correction moves, then release anyway (recorded)
+  max_release_corrections: 2    # ... at most this many correction moves, then release (recorded) ...
+  release_outside_opening: false  # ... unless the object is still NOT over the opening: then keep holding it and fail with
+                                #   place:out_of_reach (the caller re-stances and retries). M5 smoke L0 s0: correction IK failed,
+                                #   the cube was released 140 mm off and fell to the floor
+
   correction_move_s: 1.0
   correction_gain: 1.0          # fraction of the measured tracking error (object vs FK at the measured pelvis) pre-compensated
   settle_poll_s: 0.5            # after the release, hold in steps of this until the container detector decides

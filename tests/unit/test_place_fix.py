@@ -89,7 +89,7 @@ def _pick(rt, tgt, o):
     return execute_pick_skill(SkillRequest(skill_id="pick_side_table", object_id=tgt, target={"position": list(o["pos"]), "frame": "world"}), rt)
 
 
-def _biased_place(pcfg):
+def _biased_place(pcfg, bias: float = 0.06, rt_out: list | None = None):
     """Pick on the exact fake, then give the arm a joint bias (SONIC's arm error) and place."""
     rt, tgt, o = _stance_rt(pcfg, "t_sort_probe", 0)
     pick = _pick(rt, tgt, o)
@@ -97,8 +97,31 @@ def _biased_place(pcfg):
     side = pick.provenance.extra["grasp_plan"]["side"]
     sh = 22 if side == "right" else 15  # shoulder pitch / roll of the grasping arm (MuJoCo order)
     rt.sim.q_bias = np.zeros(29)
-    rt.sim.q_bias[sh : sh + 2] = 0.06
+    rt.sim.q_bias[sh : sh + 2] = bias
+    if rt_out is not None:
+        rt_out.append(rt)
     return execute_pick_skill(SkillRequest(skill_id="place", object_id="basket"), rt)
+
+
+def test_place_keeps_holding_when_the_object_is_not_over_the_opening(pcfg):
+    """M5 smoke L0 s0: the correction found no IK and the cube was released 140 mm off, onto the floor. With
+    release_outside_opening false the object stays in the hand and the place fails out_of_reach."""
+    p0 = load_pick_config(["place.correction_gain=0.0"])  # corrections cannot fix the bias
+    assert p0.place.release_outside_opening is False  # the default
+    rts: list = []
+    place = _biased_place(p0, bias=0.35, rt_out=rts)
+    pm, pe, corr = place.metrics, place.provenance.extra, place.provenance.extra["release_corrections"]
+    assert not corr[-1]["inside"], corr  # the bias moved the object off the opening
+    assert place.status.value == "TASK_FAILED" and pe["failure_mode"] == "out_of_reach"
+    assert place.error.code.value == "TARGET_UNREACHABLE" and place.error.detail["reason"] == "out_of_reach"
+    assert pm["released"] is False and pm["still_holding"] is True and rts[0].sim.attached() is not None
+    assert "release" not in pe  # nothing was released
+
+
+def test_place_can_still_release_outside_the_opening_when_configured(pcfg):
+    p0 = load_pick_config(["place.correction_gain=0.0", "place.release_outside_opening=true"])
+    place = _biased_place(p0, bias=0.35)
+    assert place.provenance.extra["release"]["object_measured_w"] and place.metrics["released"] is True
 
 
 def test_release_correction_converges_under_an_arm_bias(pcfg):

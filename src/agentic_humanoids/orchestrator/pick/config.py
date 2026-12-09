@@ -278,6 +278,7 @@ class PlaceCfg(_Sub):
     release_gate_max_err_m: float = 0.03
     release_gate_margin_m: float = 0.0
     max_release_corrections: int = 0
+    release_outside_opening: bool = True  # False: never let go while the held object is not over the opening (keep it, fail)
     correction_move_s: float = 1.0
     correction_gain: float = 1.0
     settle_poll_s: float = 0.5
