@@ -25,4 +25,12 @@ scripts/cluster/ah_remote.sh wait cpu_tests        # -> [run_job] EXIT_CODE=0
 scripts/cluster/ah_remote.sh fetch logs/cpu_tests.log
 ```
 
+**Branches and parallel work.** `main` runs in the cluster checkout itself. Every other branch gets its own git
+worktree next to it, `<repo>.wt/<branch>`, created by the first `sync` of that branch. Each worktree symlinks the
+git-ignored heavy directories (`.envs`, `assets`, `submodules`) to the main checkout, so nothing is rebuilt. Two agents on
+two branches can therefore sync and run at the same time without switching a checkout under a running job. Outputs of a
+branch land in `outputs/<cluster>/<branch>/`. `AH_BRANCH=<b>` points `status`/`wait`/`fetch`/`exec` at a branch other
+than the checked-out one; `worktrees` lists them. Remove a finished one with
+`ah_remote.sh exec git worktree remove ../<repo>.wt/<branch>`.
+
 Select a second cluster with `AH_CLUSTER=<name>`, which reads `AH_CLUSTER_<NAME>_HOST` and `AH_CLUSTER_<NAME>_REPO`.

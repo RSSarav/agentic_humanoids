@@ -30,7 +30,7 @@ AH_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "${AH_ROOT}" || exit 2
 ENV_FILE="${AH_ROOT}/configs/cluster.env"
 
-usage() { sed -n '3,27p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
+usage() { awk 'NR>2 && /^set -uo/{exit} NR>2' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
 die() { echo "ah_remote: $*" >&2; exit "${2:-2}"; }
 
 [[ -f "${ENV_FILE}" ]] || die "missing ${ENV_FILE#"${AH_ROOT}/"} (copy configs/cluster.example.env and fill it in)"

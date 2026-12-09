@@ -366,6 +366,22 @@ Robot state goes to `state.jsonl` at 10 Hz (`q[29]`, root, object poses, attache
 
 **From the cluster to the laptop:** the episode process (GPU node) writes `runs/ui/<run>/`; the UI server on the same node reads it; the laptop runs `ssh -L 8200:localhost:8200 <cluster>` (add `-J` if there is a login node) and opens http://localhost:8200. One port carries REST, the WebSocket and MJPEG. For offline use, `ah_remote.sh fetch` copies `runs/ui/` (already its default) and `python -m agentic_humanoids.ui --replay runs/ui/<run>` runs on the laptop with no GPU. Isaac's livestream or GUI is never used.
 
+## 4b. Perception: intent-level tools, algorithms chosen by configuration (decided December 9)
+
+The LLM does not pick perception algorithms. Depth projection and RANSAC plane fitting are always-needed steps, not
+choices, and "which detector works here" is an engineering decision that is measured once and fixed in
+`configs/perception.yaml` (`perception.backend`: `gt`, `oracle`, `learned` = OWLv2 or Grounding DINO box + SAM 2.1 mask
++ depth, `hybrid`, `hsv_ransac`). The agent decides **what** to look for and **when** to look again; code decides **how**.
+
+| Agent tool | Inside (fixed by config) | When the agent uses it |
+|---|---|---|
+| `perceive()` | backend → SceneGraph (id, class, colour, xyz, reachable) | start of the task, after each skill, after a failure |
+| `locate(phrase)` (with P1) | open-vocabulary detector for the phrase → SAM mask → depth → 3D point + confidence | an object the scene graph lacks ("the small red block") |
+| `inspect(object_id, question)` (with P1) | VLM on the image crop, yes/no + reason | verification ("is cube_red inside bucket_red?"); never a source of coordinates |
+
+Same pattern as HomeBody: the model points or names; segmentation plus depth produce the 3D target. The MVP runs with
+`gt` and says so in every result; `locate`/`inspect` arrive with the camera-only grounding milestone (P1).
+
 ---
 
 ## 5. Milestones / tickets
