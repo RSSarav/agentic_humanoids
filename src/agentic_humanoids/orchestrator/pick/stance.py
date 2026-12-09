@@ -143,7 +143,7 @@ def _turn_deg(cc: Any) -> float:
     return float(getattr(cc, "min_turn_deg", 5.0))
 
 
-def _match(bank: Any, need, cfg: Any) -> tuple[dict[str, Any], tuple[str, int, float, bool] | None]:
+def _match(bank: Any, need, cfg: Any, *, turn_is_step: bool = True) -> tuple[dict[str, Any], tuple[str, int, float, bool] | None]:
     """The bank match of a corrective step without building the motion: ``(info, (clip, stop_frame, cost, backward))``
     or ``(info with the refusal reason, None)`` (rules in :func:`corrective_step`).
 
@@ -154,13 +154,15 @@ def _match(bank: Any, need, cfg: Any) -> tuple[dict[str, Any], tuple[str, int, f
         'below_min_step'
         >>> _match(StraightWalkBank(), [0.0, 0.0, np.radians(20.0)], load_pick_config())[1]
         ('straight', 0, 0.0, False)
+        >>> _match(StraightWalkBank(), [0.0, 0.0, np.radians(20.0)], load_pick_config(), turn_is_step=False)[0]["reason"]
+        'below_min_step'
     """
     cc = cfg.approach.corrective
     d = np.asarray(need, dtype=np.float64).copy()
     dist = float(np.linalg.norm(d[:2]))
     turn = abs(float(np.degrees(d[2])))
     info: dict[str, Any] = {"needed": np.round(d, 4).tolist(), "distance_m": round(dist, 4), "turn_deg": round(turn, 2)}
-    if dist < cc.min_step_m and turn < _turn_deg(cc):  # a turn is a step too (a 25 deg turn with dx = dy = 0 used to be refused)
+    if dist < cc.min_step_m and (not turn_is_step or turn < _turn_deg(cc)):  # shift_stance: a turn is a step too
         return info | {"walk": False, "reason": "below_min_step"}, None
     if dist > cc.max_step_m:
         d[:2] *= cc.max_step_m / dist
@@ -181,13 +183,15 @@ def _match(bank: Any, need, cfg: Any) -> tuple[dict[str, Any], tuple[str, int, f
     return info, (f, int(sf), float(cost), back)
 
 
-def corrective_step(bank: Any, need, ocfg: Any, cfg: Any) -> tuple[CanonicalMotion | None, dict[str, Any]]:
+def corrective_step(bank: Any, need, ocfg: Any, cfg: Any, *, turn_is_step: bool = True) -> tuple[CanonicalMotion | None, dict[str, Any]]:
     """One bounded corrective step for the robot_base displacement ``need = (dx, dy, dyaw)``.
 
     Forward (``dx >= 0``): the bank walk prefix (any double-support stop) best matching ``need`` clipped to
     ``corrective.max_step_m`` (gain 1: never a larger command than the need). Backward (``dx < 0``, ``corrective.backward``):
     the prefix best matching ``-need`` (clipped), time-reversed. ``None`` when the need is below ``corrective.min_step_m``
-    AND its turn below ``corrective.min_turn_deg``, or the best match is worse than ``corrective.max_match_cost_m``
+    AND (``turn_is_step`` False, or its turn below ``corrective.min_turn_deg``), or the best match is worse than
+    ``corrective.max_match_cost_m``. ``turn_is_step`` False (the pick approach, :func:`approach_corrective`) keeps the
+    rule measured on SONIC before ``min_turn_deg``: only dx, dy count; ``shift_stance`` uses the default True.
     (match cost = xy error + 0.3 m/rad x yaw error of the prefix's REFERENCE move; what SONIC does with it is not checked).
 
     Example (walk bank test double: every clip matches exactly):
@@ -200,7 +204,7 @@ def corrective_step(bank: Any, need, ocfg: Any, cfg: Any) -> tuple[CanonicalMoti
         ('backward', [-0.12, 0.0])
     """
     cc = cfg.approach.corrective
-    info, hit = _match(bank, need, cfg)
+    info, hit = _match(bank, need, cfg, turn_is_step=turn_is_step)
     if hit is None:
         return None, info
     f, sf, cost, back = hit
@@ -404,7 +408,7 @@ def approach_corrective(rt: Any, center, extra: dict, writer: Any, face_yaw: flo
             m, info = plan_approach(rt.walk_bank, st, oc, gain=ac.first_walk_gain, iteration=0)
             info["direction"] = "forward (long walk)"
         else:
-            m, info = corrective_step(rt.walk_bank, need, oc, pc)
+            m, info = corrective_step(rt.walk_bank, need, oc, pc, turn_is_step=False)  # pick: a yaw-only residual is no step
         entry |= info
         if m is None:
             break

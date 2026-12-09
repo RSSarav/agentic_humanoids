@@ -335,7 +335,11 @@ the earlier position. The GPU check is the baseline rerun (`sort_run.py`, layout
 (`out_of_reach`, cube 194 mm off the opening). Claude then called `shift_stance(dx 0, dy +0.15, dyaw 0)`:
 `no_matching_walk`, match cost 0.1181 m > `max_match_cost_m` 0.10. Then `shift_stance(0, 0, dyaw +25)`:
 `below_min_step`, a bug: the step size counted only dx, dy. Fixed here (`corrective.min_turn_deg` 5: a turn is a step);
-with the fix the 25 deg turn is `no_matching_walk` (cost 0.112 m), since the bank has no in-place turn.
+with the fix the 25 deg turn is `no_matching_walk` (cost 0.112 m), since the bank has no in-place turn. The turn rule
+applies to `shift_stance` only: the pick approach (`approach_corrective`, reference selection) calls
+`corrective_step(..., turn_is_step=False)` and keeps the earlier rule (a residual under `min_step_m` in dx, dy is no
+step, whatever its yaw), because a turn step during the pick approach (on this bank a ~4 cm forward + ~12 deg left-turn
+prefix) has never been run on SONIC.
 
 **Coverage map** (`scripts/orchestrator/stance_step_coverage.py`, CPU; full tables
 [docs/investigations/stance_step_coverage.md](../../../../docs/investigations/stance_step_coverage.md), map

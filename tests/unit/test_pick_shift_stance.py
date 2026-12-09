@@ -110,3 +110,27 @@ def test_mirrored_bank_prefix_moves_are_mirrored():
     d = step_directions(MirroredWalkBank(forward_only_bank()), load_pick_config())
     assert d["left"] == [] and d["right"] == []  # mirrored drift is 0.004 m per 0.02 m: no sideways step either way
     assert d["forward"][-1]["prefix_move"][1] < 0 and np.isfinite(d["forward"][-1]["match_cost_m"])
+
+
+def test_turn_rule_is_for_shift_stance_only_not_the_pick_approach(monkeypatch):
+    """The pick approach keeps the dx, dy step rule measured on SONIC (a yaw-only residual is no step); only shift_stance
+    counts a turn as a step (review: min_turn_deg had changed the pick approach unmeasured)."""
+    from agentic_humanoids.orchestrator.pick import stance
+
+    pc, oc = load_pick_config(), load_orchestrator_config()
+    yaw_only = [0.01, 0.0, math.radians(15.0)]
+    assert corrective_step(StraightWalkBank(), yaw_only, oc, pc)[0] is not None  # shift_stance (default)
+    assert corrective_step(StraightWalkBank(), yaw_only, oc, pc, turn_is_step=False)[1]["reason"] == "below_min_step"
+
+    seen = []
+
+    def spy(bank, need, ocfg, cfg, **kw):
+        seen.append(kw)
+        return None, {"walk": False, "reason": "spy"}
+
+    monkeypatch.setattr(stance, "corrective_step", spy)
+    rt = _rt(StraightWalkBank(), ["approach.walk_select=reference"])
+    p = rt.sim.pelvis_pose()
+    extra: dict = {}
+    stance.approach_corrective(rt, [float(p.pos[0]) + 0.45, float(p.pos[1]) - 0.10, 0.9], extra, None, 0.0)
+    assert seen and seen[0].get("turn_is_step") is False, seen
