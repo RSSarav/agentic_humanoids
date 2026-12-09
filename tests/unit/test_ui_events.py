@@ -164,7 +164,9 @@ def test_perception_backend_without_info_is_unknown():
 @pytest.mark.parametrize("with_events", [False, True])
 def test_observer_payloads_unchanged(with_events):
     """The console observer sees exactly what it saw before M7: the golden was captured at the pre-M7 commit fbf580d
-    (SortPolicyProvider on FakeSortExecutor, instruction "sort"); see tests/fixtures/agent/README.md."""
+    (``git archive fbf580d src configs`` into a temp folder, then with ``AH_ROOT`` / ``PYTHONPATH`` pointing there:
+    ``AgentLoop(SortPolicyProvider(), observer=lambda k, p: seen.append([k, p])).run("sort", FakeSortExecutor())``,
+    ``seen`` dumped as JSON)."""
     seen = []
     em = EventEmitter(MemorySink(), "r", strict=True) if with_events else None
     AgentLoop(SortPolicyProvider(), observer=lambda k, p: seen.append([k, p]), events=em).run("sort", FakeSortExecutor())
