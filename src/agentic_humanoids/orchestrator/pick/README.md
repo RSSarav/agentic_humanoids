@@ -444,6 +444,22 @@ fixed): all 18 sites of the 6 layouts are reached at the margin tier for dx -0.0
 (-0.2, +0.346) @0.3 m drops to the detector tier (61 mm from the centre). The back sites are nearer the opening centre at
 dx <= 0 (2-21 mm) than at dx >= +0.01 (38-61 mm).
 
+CPU fake sort (`sort_run.py --fake`, 6 layouts x 3 seeds, walk gain 0.8; the fake follows references exactly, so it
+has no lean unless `--fake-settle-lean-m` models SONIC's +32 mm move onto the bank legs at the first settle):
+
+| run | full sorts | cubes | picks with an approach walk | failures |
+|---|---|---|---|---|
+| origin `96fad31` (before; no lean modelled: pelvis at the stance) | 18/18 | 54/54 | 1 | - |
+| posture only, lean 0.032 | 12/18 | 43/54 | 0 | 5 `pick:ik`, 1 `pick:generation` |
+| posture + standoff 0.045, lean 0.032 | 16/18 | 50/54 | 4 | L4 s0 (a `lateral` corrective step for the outer cube at \|y\| 0.2001 walked 10 cm forward: too close), L4 s2 (`tracking`, cube at x 0.364 / \|y\| 0.244) |
+| posture + standoff 0.030, lean 0.032 | 18/18 | 54/54 | 0 | - |
+| posture + standoff 0.045, lean 0 | 13/18 | 48/54 | 13 | 3 `pick:ik`, 2 `pick:tracking` |
+
+In the fake the pelvis lands where the standoff minus the modelled lean puts it, with no further creep; on SONIC the later
+picks ran a median +29.6 mm (23.7-42.7 mm) ahead of the spawn, so 0.030 lands the pelvis at the stance and 0.045 15 mm
+behind it. `sort.outer_y_abs` [0.195, 0.205] straddles the side_palm lateral band edge (0.20): on the fake (pelvis y
+exactly 0) half of the outer cubes start `lateral`, and the only step the bank offers is a forward walk.
+
 Isaac A/B from one commit (layout 0, seed 0, agent-driven): `--set sort.standoff_back_m=0.0` = posture only; no `--set` =
 posture + standoff; `--set execution.settle_pose=standing sort.standoff_back_m=0.0` = before the fix.
 

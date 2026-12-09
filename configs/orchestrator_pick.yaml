@@ -429,7 +429,8 @@ sort:                           # sort scene (orchestrator.pick.scenes.sort_scen
                                 # relative to the spawn: first -16.6..-13.1 mm, later median +29.6 mm. CPU replay of the 38 picks
                                 # with settle_pose bank_frame0: 31/38 plan at 0, 38/38 at 0.03 / 0.045 / 0.06 (0.045: object x
                                 # 0.295-0.397 m ahead, 31/38 at full face alignment). Place reach (place IK box) of all 18 bucket
-                                # sites holds at the margin tier for a pelvis -0.03..+0.02 m off stance_xy_yaw (here -15 mm median)
+                                # sites holds at the margin tier for a pelvis -0.03..+0.02 m off stance_xy_yaw (here -15 mm median).
+                                # CPU fake sort with a 0.032 m settle lean: 16/18 full sorts at 0.045, 18/18 at 0.03 (pick/README.md)
   stand_m: 0.5                  # stand height for a site without its own stand_m (sort_bins.yaml sites set 0.3 / 0.5; rim 0.662 m @0.5)
   colors: [red, green, blue]    # bucket / cube colours; layout L gives site i the colour colors[(i + L) % 3] (rotate_colors)
   rotate_colors: true
