@@ -1,7 +1,8 @@
 """``FakeSortExecutor``: a pure-Python colour-sort world behind the loop's ``ToolEnv`` interface (ticket M0f).
 
 No physics, no motion: cubes ``cube_<colour>`` sit on a table, buckets ``bucket_<colour>`` stand next to it, the robot
-holds at most one object. ``pick_side_table(cube)`` and ``place(bucket)`` change that state, check their own
+holds at most one object. ``pick_side_table(cube)`` and ``place(bucket)`` change that state; ``rotate_wrist(side, axis,
+angle_deg)`` turns a wrist joint (clamped to the G1 MJCF limits, a held cube turns with the hand). They check their own
 preconditions (hand free / holding something, object class) and can be made to fail on purpose
 (:class:`InjectedFailure`) so the loop's failure handling can be tested. Every object id the executor receives is
 recorded in :attr:`FakeSortExecutor.received` (the "ids are never rewritten" check). Geometry comes from
@@ -32,7 +33,7 @@ from agentic_humanoids.schemas import SceneGraph, SceneObject
 
 __all__ = ["InjectedFailure", "FakeSortExecutor"]
 
-PICK, PLACE = "pick_side_table", "place"
+PICK, PLACE, ROTATE = "pick_side_table", "place", "rotate_wrist"
 
 
 @dataclass
@@ -75,6 +76,8 @@ class FakeSortExecutor:
         self.holding: str | None = None
         self.placed: dict[str, str] = {}
         self.received: list[tuple[str, str]] = []
+        self.received_args: list[tuple[str, dict[str, Any]]] = []  # object-less skills: (skill_id, arguments) verbatim
+        self.wrist_deg: dict[str, float] = {}  # "<side>_<axis>" -> current joint angle (0 at start)
 
     # --- ToolEnv -----------------------------------------------------------------------------------------------
     def perceive(self) -> SceneGraph:
@@ -108,14 +111,20 @@ class FakeSortExecutor:
         """
         return {"holding": self.holding, "placed": dict(self.placed)}
 
-    def run_skill(self, skill_id: str, object_id: str) -> ToolResult:
+    def run_skill(self, skill_id: str, object_id: str | None, arguments: dict[str, Any] | None = None) -> ToolResult:
         """Execute one skill on the world state; preconditions and injected failures give ``ok=False``.
 
         Example:
             >>> r = FakeSortExecutor().run_skill("place", "bucket_red")
             >>> (r.ok, r.error_code, r.message)
             (False, 'INVALID_REQUEST', 'place needs a held object; the hand is empty')
+            >>> r = FakeSortExecutor().run_skill("rotate_wrist", None, {"side": "right", "axis": "pitch", "angle_deg": 120})
+            >>> (r.ok, r.data["wrist"]["commanded_target_deg"], r.data["wrist"]["clamped"])
+            (True, 92.5, True)
         """
+        if skill_id == ROTATE:
+            self.received_args.append((skill_id, dict(arguments or {})))
+            return self._rotate(arguments or {})
         self.received.append((skill_id, object_id))
         if skill_id == PICK:
             return self._pick(object_id)
@@ -175,6 +184,28 @@ class FakeSortExecutor:
             return self._fail(f.error_code, f.message)
         self.holding = cube
         return self._ok(f"picked {cube}", grasp_mode="attach")
+
+    def _rotate(self, a: dict[str, Any]) -> ToolResult:
+        """Wrist joint update: start + angle_deg clamped to the MJCF limits; reports ``clamped`` and the held object."""
+        from agentic_humanoids.schemas.g1 import G1_JOINT_NAMES, JOINT_LOWER, JOINT_UPPER
+
+        side, axis, ang = a.get("side"), a.get("axis"), a.get("angle_deg")
+        name = f"{side}_wrist_{axis}_joint"
+        if name not in G1_JOINT_NAMES or isinstance(ang, bool) or not isinstance(ang, (int, float)) or not math.isfinite(ang):
+            return self._fail(ErrorCode.INVALID_REQUEST.value, f"rotate_wrist needs side/axis/angle_deg (got {a})")
+        f = self._injected(ROTATE, None)
+        if f:
+            return self._fail(f.error_code, f.message)
+        j = G1_JOINT_NAMES.index(name)
+        key = f"{side}_{axis}"
+        start = self.wrist_deg.get(key, 0.0)
+        req = start + float(ang)
+        tgt = min(max(req, math.degrees(JOINT_LOWER[j])), math.degrees(JOINT_UPPER[j]))
+        self.wrist_deg[key] = round(tgt, 2)
+        held = self.holding if side == "right" else None  # the fake world holds with the right hand
+        return self._ok(f"rotated {side} wrist {axis} to {tgt:.1f} deg", wrist={
+            "side": side, "axis": axis, "start_deg": round(start, 2), "requested_target_deg": round(req, 2),
+            "commanded_target_deg": round(tgt, 2), "clamped": abs(req - tgt) > 1e-9, "held_object_turned": held})  # fmt: skip
 
     def _place(self, bucket: str) -> ToolResult:
         if bucket not in self.bucket_color:

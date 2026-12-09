@@ -1,7 +1,8 @@
 """Agent-facing skill view: ``skills.yaml`` (motiongen) merged with ``skill_semantics.yaml`` (agent).
 
 The registry owns generation/execution facts (status, description, aliases, ranges); the semantics file owns
-``requires`` / ``effects`` / ``accepts_classes`` / ``agent_enabled``. The LLM never authors any of them.
+``requires`` / ``effects`` / ``accepts_classes`` / ``agent_enabled`` and, for object-less parametric skills
+(``rotate_wrist``), ``arguments`` (the JSON-schema properties of the loop tool). The LLM never authors any of them.
 If ``configs/skills.yaml`` is missing, a small built-in list is used (press_button, press_button_stand, reach,
 pick_side_table, kick_ball, sit, place) so the module stays usable and testable.
 
@@ -63,6 +64,23 @@ class AgentSkill:
     takes_motion: bool = False  # registry target_kind == named_clip: takes ``Subgoal.motion`` (a clip name), no object
     deployment_only: bool = False  # semantics ``deployment_only``: needs a runtime capability (walk_to: SONIC planner);
     #                               visible only when a deployment enables it, never through the ``all_skills`` profile
+    arguments: dict | None = field(default=None, compare=False, hash=False)  # semantics ``arguments``: JSON-schema
+    #   properties of an object-less parametric skill (rotate_wrist: side, axis, angle_deg); a loop tool only
+
+    @property
+    def takes_arguments(self) -> bool:
+        """True for an object-less skill with semantic arguments (``rotate_wrist``). ``plan_sequence`` has no field
+        for them, so such a skill is a loop-mode tool only (:func:`~agentic_humanoids.agent.tools.derive_tools`) and
+        the ``all_skills`` plan profile does not show it.
+
+        Example:
+            >>> r = load_agent_registry("all_skills")
+            >>> r.get("rotate_wrist").takes_arguments, r.get("play_motion").takes_arguments
+            (True, False)
+            >>> sorted(r.get("rotate_wrist").arguments)
+            ['angle_deg', 'axis', 'side']
+        """
+        return self.arguments is not None
 
     @property
     def executable(self) -> bool:
@@ -115,9 +133,12 @@ class AgentRegistry:
             True
             >>> load_agent_registry("all_skills").is_enabled("walk_to")  # deployment_only
             False
+            >>> load_agent_registry("all_skills").is_enabled("rotate_wrist")  # loop tool (takes_arguments)
+            False
         """
         s = self.skills.get(skill_id)
-        return bool(s) and (s.agent_enabled or (self.profile == "all_skills" and not s.deployment_only))
+        return bool(s) and (s.agent_enabled or (self.profile == "all_skills" and not s.deployment_only
+                                                and not s.takes_arguments))  # fmt: skip
 
     def get(self, skill_id: str) -> AgentSkill:
         """Skill by canonical id (KeyError if unknown)."""
@@ -226,6 +247,11 @@ def load_agent_registry(
         else:  # planned: not in skills.yaml
             status, desc, aliases = "planned", sm.get("description", sid), ()
             reg_enabled, in_reg, srange, takes_motion = False, False, (1.0, 3.0), False
+        arguments = sm.get("arguments")
+        if arguments is not None and (sm.get("accepts_classes", ["*"]) or not isinstance(arguments, dict)
+                                      or not all(isinstance(v, dict) for v in arguments.values())):  # fmt: skip
+            raise ValueError(f"{sid}: semantics 'arguments' must map names to JSON-schema dicts on an object-less "
+                             "skill (accepts_classes: [])")  # fmt: skip
         if sid not in sem_skills:
             warnings.append(f"{sid}: no entry in skill_semantics.yaml (disabled for the agent)")
         enabled = bool(sm.get("agent_enabled", False)) and reg_enabled
@@ -238,5 +264,6 @@ def load_agent_registry(
             requires=tuple(sm.get("requires", [])), effects=tuple(sm.get("effects", [])),
             slow_down_range=srange, aliases=aliases, agent_enabled=enabled,
             deployment_only=bool(sm.get("deployment_only", False)),
+            arguments=None if arguments is None else {k: dict(v) for k, v in arguments.items()},
         )  # fmt: skip
     return AgentRegistry(skills, profile, source, version, warnings)

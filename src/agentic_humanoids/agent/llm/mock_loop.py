@@ -4,7 +4,8 @@ It is a *test double*, not an agent baseline. It reads only what a real model wo
 in the first user message and in ``perceive`` results, ``data.state`` in tool results) and the tool list (graspable
 ids = the ``pick_tool`` enum, container ids = the ``place_tool`` enum). Policy, one tool call per turn:
 
-* holding an object -> ``place`` it into the container of the same colour;
+* holding an object -> (with ``wrist`` set and a ``rotate_wrist`` tool offered: first ``rotate_wrist(**wrist)`` once
+  per held object) ``place`` it into the container of the same colour;
 * else the next graspable not yet placed -> ``pick`` it;
 * nothing left -> ``done``;
 * the previous skill call failed -> ``perceive`` first, then retry; after ``max_attempts`` failures of the same call
@@ -47,8 +48,10 @@ class SortPolicyProvider:
     name = "mock_loop"
     model = "mock-loop-v1"
 
-    def __init__(self, pick_tool: str = "pick_side_table", place_tool: str = "place", max_attempts: int = 2) -> None:
+    def __init__(self, pick_tool: str = "pick_side_table", place_tool: str = "place", max_attempts: int = 2,
+                 wrist: dict[str, Any] | None = None, wrist_tool: str = "rotate_wrist") -> None:  # fmt: skip
         self.pick_tool, self.place_tool, self.max_attempts = pick_tool, place_tool, max_attempts
+        self.wrist, self.wrist_tool = (dict(wrist) if wrist else None), wrist_tool
 
     def complete(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]], images: list[bytes] | None = None,
                  temperature: float = 0.0, seed: int | None = None, *, model: str | None = None,
@@ -101,6 +104,10 @@ class SortPolicyProvider:
                 return "report_infeasible", {"reason": f"no container for colour {color}",
                                              "reason_code": "no_matching_object"}  # fmt: skip
             want: tuple[str, dict[str, Any]] = (self.place_tool, {"object_id": match[0]})
+            last_pick = max((i for i, (t, _, ok) in enumerate(history) if t == self.pick_tool and ok), default=-1)
+            turned = any(t == self.wrist_tool and ok for t, _, ok in history[last_pick + 1:])
+            if self.wrist and not turned and any(t["name"] == self.wrist_tool for t in tools):
+                want = (self.wrist_tool, dict(self.wrist))
         else:
             todo = [g for g in graspables if g not in state.get("placed", {})]
             if not todo:
@@ -108,7 +115,8 @@ class SortPolicyProvider:
             want = (self.pick_tool, {"object_id": todo[0]})
         n_failed = sum(1 for t, a, ok in history if (t, a) == want and not ok)
         if n_failed >= self.max_attempts:
-            return "report_infeasible", {"reason": f"{want[0]}({want[1]['object_id']}) failed {n_failed} times"}
+            what = want[1].get("object_id", ", ".join(f"{k}={v}" for k, v in want[1].items()))
+            return "report_infeasible", {"reason": f"{want[0]}({what}) failed {n_failed} times"}
         if history and not history[-1][2] and history[-1][0] not in ("perceive", "get_state"):
             return "perceive", {}
         return want

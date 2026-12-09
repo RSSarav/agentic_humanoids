@@ -199,13 +199,17 @@ class IsaacPickRuntime(PickRuntimeBase):
         pcfg: pick config. spec: first layout (props are fixed for the process; later layouts move them).
         tracker_overrides: extra ``TrackerConfig`` overrides (e.g. ``{"gpu": 0}``).
         camera: perception config (with ``capture.seg_labels``) to add the torso RTX camera (bwrap), or None.
+        app_hooks: extra ``SonicTracker`` app hooks run before SONIC builds the env, e.g.
+            ``[sim.cameras.world_camera_app_hook(wc)]`` for the third-person world camera (needs
+            ``tracker_overrides={"enable_cameras": True}`` and bwrap on clifford).
 
     Example (GPU)::
 
         rt = IsaacPickRuntime(ocfg, pcfg, spec, tracker_overrides={"gpu": 0}); rt.launch_s     # ~60 s
     """
 
-    def __init__(self, ocfg: Any, pcfg: Any, spec: Any, tracker_overrides: dict | None = None, camera: Any = None) -> None:
+    def __init__(self, ocfg: Any, pcfg: Any, spec: Any, tracker_overrides: dict | None = None, camera: Any = None,
+                 app_hooks: list | None = None) -> None:  # fmt: skip
         from agentic_humanoids.tracking.config import TrackerConfig
         from agentic_humanoids.tracking.sonic_tracker import SonicTracker
 
@@ -221,7 +225,7 @@ class IsaacPickRuntime(PickRuntimeBase):
         else:
             ov["props"] = [dataclasses.asdict(p) for p in props]
         t0 = time.time()
-        self.tr = SonicTracker(TrackerConfig.load(overrides=ov))
+        self.tr = SonicTracker(TrackerConfig.load(overrides=ov), app_hooks=app_hooks)
         self.launch_s = time.time() - t0
         from agentic_humanoids.sim.scene_handle import PropSceneHandle
 

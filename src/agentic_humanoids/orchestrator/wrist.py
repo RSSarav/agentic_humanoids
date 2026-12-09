@@ -1,0 +1,450 @@
+"""``rotate_wrist`` through API-2: a mechanical skill that turns one wrist joint, tracked by SONIC without a reset.
+
+The agent (or any caller) chooses **what** to do with semantic parameters; this module builds **how**:
+
+* ``options["side"]``: ``left`` | ``right``; ``options["axis"]``: ``roll`` | ``pitch`` | ``yaw`` (the G1 joint
+  ``<side>_wrist_<axis>_joint``);
+* ``options["angle_deg"]`` (relative to the current angle) **or** ``options["target_deg"]`` (absolute joint angle).
+
+The reference is a :class:`~agentic_humanoids.schemas.CanonicalMotion` (29 DoF, MuJoCo/SDK order, wxyz) that starts
+at the robot's **current** pose (``hold_from: measured`` = ``robot_state()["q"]`` and the measured pelvis; or
+``reference`` = the frame SONIC tracks now), holds every other joint and moves the one wrist joint along a
+minimum-jerk profile (peak speed ``max_speed_deg_s``), clamped to the G1 MJCF joint limits
+(``schemas.g1.JOINT_LOWER/UPPER`` shrunk by ``limit_margin_deg``; ``clamped`` reports it). The measured pelvis already
+stands on the simulator's ground plane (soles at z = 0); the executor adds ``execution.ground_fix_m`` (0 for
+sole-grounded motions), so that is subtracted here and the +0.035 m adapter fix is never applied a second time.
+
+Execution: ``runtime.sim.execute(motion, align=True, lead_in_s=..., extra_hold_s=settle_s)`` -- the same hot-swap path
+(``SonicTracker.set_reference``) play_motion and the pick runtime use, with **no** ``reset``, so it runs mid-task. In a
+pick runtime (``PickRuntime`` or ``OrchestratorRuntime.extra["pick"]``) an attached object keeps following the palm
+pose (the attach driver runs every step, see ``orchestrator.pick.runtime``) and the motion becomes
+``PickRuntime.last_reference``, so a later ``place`` starts from the rotated pose. Configuration:
+``configs/orchestrator_rotate_wrist.yaml``. Never raises.
+
+Metrics: ``success``, ``fell``, ``clamped``, ``duration_s`` (profile length), ``start_deg``, ``requested_target_deg``,
+``commanded_target_deg``, ``measured_final_deg``, ``final_error_deg`` (commanded vs measured), ``max_tracking_error_deg``
+(measured vs the profile, after the lead-in), ``steps``; with an attached object also ``palm_rot_deg``,
+``object_rot_deg``, ``object_rel_rot_deg`` (object orientation change in the palm frame; 0 = it turned with the palm)
+and ``still_attached``.
+
+Example (kinematic fake runtime, no GPU):
+    >>> from agentic_humanoids.orchestrator.fakes import make_fake_runtime
+    >>> from agentic_humanoids.schemas import SkillRequest
+    >>> rt = make_fake_runtime()
+    >>> r = execute_rotate_wrist(SkillRequest(skill_id="rotate_wrist", options={"side": "right", "axis": "roll",
+    ...                                                                         "angle_deg": 90}), rt)
+    >>> r.status.value, r.metrics["commanded_target_deg"], r.metrics["final_error_deg"], r.metrics["clamped"]
+    ('SUCCEEDED', 90.0, 0.0, False)
+"""
+
+from __future__ import annotations
+
+import math
+import time
+from dataclasses import dataclass
+from typing import Any, Literal
+
+import numpy as np
+from pydantic import BaseModel, ConfigDict, Field
+
+from agentic_humanoids.common.config import ConfigModel, load_config
+from agentic_humanoids.common.errors import ErrorInfo, from_exception, invalid_request, robot_fell
+from agentic_humanoids.schemas import (
+    CanonicalMotion,
+    ExecutionResult,
+    ExecutionStatus,
+    SkillRequest,
+)
+from agentic_humanoids.schemas.api import Provenance, Timings
+from agentic_humanoids.schemas.g1 import G1_JOINT_NAMES, JOINT_LOWER, JOINT_UPPER
+
+__all__ = ["ROTATE_WRIST_SKILL", "SIDES", "AXES", "RotateWristConfig", "WristSequence", "WristValidationConfig", "load_rotate_wrist_config", "WristCommand",
+           "wrist_joint_index", "parse_rotate_wrist", "validate_rotate_wrist", "plan_wrist_command", "min_jerk",
+           "profile_duration_s", "build_wrist_motion", "execute_rotate_wrist", "register_rotate_wrist"]  # fmt: skip
+
+ROTATE_WRIST_SKILL = "rotate_wrist"
+SIDES = ("left", "right")
+AXES = ("roll", "pitch", "yaw")
+STEP_S = 0.02  # SONIC control step (50 Hz)
+
+
+class WristSequence(BaseModel):
+    """A named list of ``rotate_wrist`` option dicts run back to back (validation script).
+
+    Example:
+        >>> WristSequence(name="x", calls=[{"side": "right", "axis": "roll", "angle_deg": 90}]).calls[0]["axis"]
+        'roll'
+    """
+
+    model_config = ConfigDict(extra="forbid")
+    name: str
+    calls: list[dict[str, Any]]
+
+
+class WristValidationConfig(BaseModel):
+    """Isaac validation matrix of ``scripts/orchestrator/rotate_wrist_run.py`` (``validation`` block).
+
+    Example:
+        >>> load_rotate_wrist_config().validation.holding_layouts
+        [0, 2]
+    """
+
+    model_config = ConfigDict(extra="forbid")
+    task: str = "t_sort_probe"
+    pick_set: list[str] = Field(default_factory=list)
+    seeds: list[int] = Field(default_factory=lambda: [0, 1, 2])
+    settle_s: float = 1.0
+    standing: list[WristSequence] = Field(default_factory=list)
+    holding_layouts: list[int] = Field(default_factory=lambda: [0, 2])
+    holding_calls: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class RotateWristConfig(ConfigModel):
+    """``configs/orchestrator_rotate_wrist.yaml`` (see the file for each knob).
+
+    Example:
+        >>> RotateWristConfig(config_version=1).max_speed_deg_s
+        90.0
+    """
+
+    max_speed_deg_s: float = Field(90.0, gt=0)
+    min_duration_s: float = Field(0.6, gt=0)
+    fps: float = Field(50.0, gt=0)
+    lead_in_s: float = Field(0.2, ge=0)
+    settle_s: float = Field(0.8, ge=0)
+    max_extra_s: float = Field(5.0, ge=0)
+    limit_margin_deg: float = Field(2.0, ge=0)
+    max_abs_angle_deg: float = Field(180.0, gt=0)
+    success_tol_deg: float = Field(10.0, gt=0)
+    hold_from: Literal["measured", "reference"] = "measured"
+    validation: WristValidationConfig = Field(default_factory=WristValidationConfig)
+
+
+def load_rotate_wrist_config(overrides: list[str] | None = None) -> RotateWristConfig:
+    """Load ``configs/orchestrator_rotate_wrist.yaml`` (optionally with ``a=b`` overrides).
+
+    Example:
+        >>> c = load_rotate_wrist_config(); (c.max_speed_deg_s, c.hold_from)
+        (90.0, 'measured')
+        >>> load_rotate_wrist_config(["max_speed_deg_s=45"]).max_speed_deg_s
+        45.0
+    """
+    return load_config("orchestrator_rotate_wrist", overrides, model=RotateWristConfig)
+
+
+@dataclass(frozen=True)
+class WristCommand:
+    """One planned wrist move (radians): joint, start, requested and clamped target, and the limits used.
+
+    Example:
+        >>> c = plan_wrist_command(np.zeros(29), "right", "roll", angle_deg=90.0)
+        >>> c.joint, round(math.degrees(c.target_rad), 1), c.clamped
+        ('right_wrist_roll_joint', 90.0, False)
+    """
+
+    side: str
+    axis: str
+    joint: str
+    index: int
+    start_rad: float
+    requested_rad: float
+    target_rad: float
+    lower_rad: float
+    upper_rad: float
+
+    @property
+    def clamped(self) -> bool:
+        """True when the requested target was outside the (margin-shrunk) joint limits."""
+        return abs(self.requested_rad - self.target_rad) > 1e-9
+
+    def summary(self) -> dict[str, Any]:
+        """Degrees, rounded, for logs and ``provenance.extra``.
+
+        Example:
+            >>> plan_wrist_command(np.zeros(29), "left", "yaw", target_deg=200.0).summary()["commanded_target_deg"]
+            90.5
+        """
+        d = lambda r: round(math.degrees(r), 2)  # noqa: E731
+        return {"side": self.side, "axis": self.axis, "joint": self.joint, "start_deg": d(self.start_rad),
+                "requested_target_deg": d(self.requested_rad), "commanded_target_deg": d(self.target_rad),
+                "limits_deg": [d(self.lower_rad), d(self.upper_rad)], "clamped": self.clamped}  # fmt: skip
+
+
+def wrist_joint_index(side: str, axis: str) -> int:
+    """MuJoCo/SDK index of ``<side>_wrist_<axis>_joint``.
+
+    Example:
+        >>> wrist_joint_index("left", "roll"), wrist_joint_index("right", "yaw")
+        (19, 28)
+    """
+    return G1_JOINT_NAMES.index(f"{side}_wrist_{axis}_joint")
+
+
+def parse_rotate_wrist(options: dict[str, Any], cfg: RotateWristConfig | None = None) -> tuple[dict[str, Any] | None, ErrorInfo | None]:
+    """Check ``SkillRequest.options`` -> ``({side, axis, angle_deg | None, target_deg | None}, None)`` or ``(None, error)``.
+
+    Exactly one of ``angle_deg`` (relative) / ``target_deg`` (absolute) must be a finite number; ``|angle_deg|`` must
+    not exceed ``max_abs_angle_deg``. Errors are ``INVALID_REQUEST`` with ``detail.reason``.
+
+    Example:
+        >>> parse_rotate_wrist({"side": "right", "axis": "roll", "angle_deg": 90})[0]
+        {'side': 'right', 'axis': 'roll', 'angle_deg': 90.0, 'target_deg': None}
+        >>> parse_rotate_wrist({"side": "up", "axis": "roll", "angle_deg": 9})[1].detail["reason"]
+        'bad_side'
+        >>> parse_rotate_wrist({"side": "left", "axis": "roll"})[1].detail["reason"]
+        'missing_angle'
+        >>> parse_rotate_wrist({"side": "left", "axis": "roll", "angle_deg": 500})[1].detail["reason"]
+        'angle_out_of_range'
+    """
+    cfg = cfg or load_rotate_wrist_config()
+    o = options or {}
+
+    def bad(msg: str, reason: str, **kw: Any) -> tuple[None, ErrorInfo]:
+        return None, invalid_request(msg, stage="request", detail={"reason": reason, **kw})
+
+    side, axis = o.get("side"), o.get("axis")
+    if side not in SIDES:
+        return bad(f"rotate_wrist side must be one of {list(SIDES)} (got {side!r})", "bad_side", known=list(SIDES))
+    if axis not in AXES:
+        return bad(f"rotate_wrist axis must be one of {list(AXES)} (got {axis!r})", "bad_axis", known=list(AXES))
+    rel, ab = o.get("angle_deg"), o.get("target_deg")
+    if (rel is None) == (ab is None):
+        return bad("rotate_wrist needs exactly one of angle_deg (relative) or target_deg (absolute)", "missing_angle")
+    val = rel if rel is not None else ab
+    if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(float(val)):
+        return bad(f"rotate_wrist angle must be a finite number (got {val!r})", "non_finite_angle")
+    if rel is not None and abs(float(rel)) > cfg.max_abs_angle_deg:
+        return bad(f"|angle_deg| {abs(float(rel))} exceeds {cfg.max_abs_angle_deg}", "angle_out_of_range",
+                   max_abs_angle_deg=cfg.max_abs_angle_deg)  # fmt: skip
+    return {"side": side, "axis": axis, "angle_deg": None if rel is None else float(rel),
+            "target_deg": None if ab is None else float(ab)}, None  # fmt: skip
+
+
+def validate_rotate_wrist(req: SkillRequest) -> ErrorInfo | None:
+    """API-2 request validator (registered with the executor): ``None`` or an ``INVALID_REQUEST`` error.
+
+    Example:
+        >>> validate_rotate_wrist(SkillRequest(skill_id="rotate_wrist", options={"side": "left", "axis": "yaw",
+        ...                                                                      "target_deg": 10})) is None
+        True
+        >>> validate_rotate_wrist(SkillRequest(skill_id="rotate_wrist")).code.value
+        'INVALID_REQUEST'
+    """
+    return parse_rotate_wrist(req.options or {})[1]
+
+
+def plan_wrist_command(q0: np.ndarray, side: str, axis: str, *, angle_deg: float | None = None, target_deg: float | None = None,
+                       limit_margin_deg: float = 2.0) -> WristCommand:  # fmt: skip
+    """Target of one wrist joint from the current joint vector ``q0`` (29, rad), clamped to the G1 MJCF limits.
+
+    Example:
+        >>> c = plan_wrist_command(np.zeros(29), "right", "pitch", angle_deg=120.0)   # pitch limit is +-92.5 deg
+        >>> c.clamped, round(math.degrees(c.target_rad), 2)
+        (True, 90.5)
+    """
+    j = wrist_joint_index(side, axis)
+    start = float(q0[j])
+    req = start + math.radians(angle_deg) if angle_deg is not None else math.radians(float(target_deg))
+    m = math.radians(limit_margin_deg)
+    lo, hi = float(JOINT_LOWER[j]) + m, float(JOINT_UPPER[j]) - m
+    return WristCommand(side, axis, G1_JOINT_NAMES[j], j, start, req, float(np.clip(req, lo, hi)), lo, hi)
+
+
+def min_jerk(s: np.ndarray) -> np.ndarray:
+    """Minimum-jerk blend ``10 s^3 - 15 s^4 + 6 s^5`` on ``s`` in [0, 1] (zero velocity and acceleration at both ends).
+
+    Example:
+        >>> min_jerk(np.array([0.0, 0.5, 1.0])).tolist()
+        [0.0, 0.5, 1.0]
+    """
+    s = np.clip(np.asarray(s, dtype=np.float64), 0.0, 1.0)
+    return s**3 * (10.0 - 15.0 * s + 6.0 * s * s)
+
+
+def profile_duration_s(delta_rad: float, cfg: RotateWristConfig) -> float:
+    """Profile length so the peak speed (1.875 x the mean of a minimum-jerk move) is ``max_speed_deg_s``.
+
+    Example:
+        >>> profile_duration_s(math.pi / 2, RotateWristConfig(config_version=1))      # 90 deg at 90 deg/s peak
+        1.875
+        >>> profile_duration_s(0.0, RotateWristConfig(config_version=1))              # min_duration_s
+        0.6
+    """
+    return round(max(cfg.min_duration_s, 1.875 * abs(delta_rad) / math.radians(cfg.max_speed_deg_s)), 6)
+
+
+def build_wrist_motion(q0: np.ndarray, root_pos: np.ndarray, root_quat: np.ndarray, cmd: WristCommand,
+                       cfg: RotateWristConfig) -> CanonicalMotion:  # fmt: skip
+    """Reference: ``q0`` held on every joint, joint ``cmd.index`` from ``cmd.start_rad`` to ``cmd.target_rad``
+    (minimum jerk), pelvis held at ``root_pos`` / ``root_quat`` (wxyz, soles at z = 0).
+
+    Example:
+        >>> c = plan_wrist_command(np.zeros(29), "right", "roll", angle_deg=90.0)
+        >>> m = build_wrist_motion(np.zeros(29), np.array([0, 0, 0.78]), np.array([1.0, 0, 0, 0]), c,
+        ...                        RotateWristConfig(config_version=1))
+        >>> m.num_frames, round(float(np.degrees(m.q[-1, 26])), 1), float(np.abs(np.delete(m.q, 26, 1)).max())
+        (95, 90.0, 0.0)
+        >>> m.provenance["source"], m.phases[0].name
+        ('rotate_wrist', 'blend')
+    """
+    from agentic_humanoids.schemas.motion import Phase
+
+    T = profile_duration_s(cmd.target_rad - cmd.start_rad, cfg)
+    n = int(math.ceil(T * cfg.fps)) + 1
+    s = np.linspace(0.0, 1.0, n)
+    q = np.repeat(np.asarray(q0, dtype=np.float64)[None], n, 0)
+    q[:, cmd.index] = cmd.start_rad + (cmd.target_rad - cmd.start_rad) * min_jerk(s)
+    rp = np.repeat(np.asarray(root_pos, dtype=np.float64).reshape(1, 3), n, 0)
+    rq = np.repeat(np.asarray(root_quat, dtype=np.float64).reshape(1, 4), n, 0)
+    return CanonicalMotion(q=q, root_pos=rp, root_quat=rq, fps=cfg.fps, phases=[Phase("blend", 0, n)],
+                           provenance={"source": ROTATE_WRIST_SKILL, "generator": "mechanical (minimum jerk)",
+                                       "duration_s": T, **cmd.summary()})  # fmt: skip
+
+
+def _commanded_at(cmd: WristCommand, T: float, t: float) -> float:
+    return cmd.start_rad + (cmd.target_rad - cmd.start_rad) * float(min_jerk(np.array(t / T if T > 0 else 1.0)))
+
+
+def _ground_fix(runtime: Any) -> float:
+    for owner in (runtime, getattr(runtime, "extra", {}).get("pick") if isinstance(getattr(runtime, "extra", None), dict) else None):
+        for name in ("cfg", "ocfg"):
+            ex = getattr(getattr(owner, name, None), "execution", None)
+            if ex is not None and hasattr(ex, "ground_fix_m"):
+                return float(ex.ground_fix_m)
+    return 0.0
+
+
+def _base_pose(sim: Any, prt: Any, cfg: RotateWristConfig) -> tuple[np.ndarray, np.ndarray, np.ndarray, str]:
+    """(q, root_pos, root_quat, source) the motion starts from; the root is always the measured pelvis."""
+    st = sim.robot_state()
+    q = np.asarray(st["q"], dtype=np.float64)
+    src = "measured"
+    if cfg.hold_from == "reference":
+        ref = sim.reference_frame() if hasattr(sim, "reference_frame") else None
+        if ref is not None:
+            q, src = np.asarray(ref["q"], dtype=np.float64), "reference_frame"
+        elif prt is not None and getattr(prt, "last_reference", None) is not None:
+            q, src = np.asarray(prt.last_reference.q[-1], dtype=np.float64), "last_reference"
+        else:
+            src = "measured (no reference frame available)"
+    return q, np.asarray(st["root_pos"], dtype=np.float64), np.asarray(st["root_quat"], dtype=np.float64), src
+
+
+def _held_state(sim: Any) -> tuple[str | None, Any, Any]:
+    """(held object id, palm quat, object quat) when the runtime has an attach driver and holds something."""
+    if not hasattr(sim, "attached"):
+        return None, None, None
+    held = sim.attached()
+    if held is None:
+        return None, None, None
+    return held, np.asarray(sim.palm_pose(sim.side).quat, dtype=np.float64), np.asarray(sim.objects()[held]["quat"], dtype=np.float64)
+
+
+def _result(req: SkillRequest, status: ExecutionStatus, *, metrics: dict | None = None, error: ErrorInfo | None = None,
+            timings: dict | None = None, extra: dict | None = None) -> ExecutionResult:  # fmt: skip
+    base: dict[str, Any] = {"success": None, "fell": None, "duration_s": None, "clamped": None}
+    base |= metrics or {}
+    return ExecutionResult(request_id=req.request_id, skill_id=ROTATE_WRIST_SKILL, status=status, metrics=base, error=error,
+                           timings=Timings(**(timings or {})),
+                           provenance=Provenance(skill_id=ROTATE_WRIST_SKILL, seed=req.seed, extra=extra or {}))  # fmt: skip
+
+
+def execute_rotate_wrist(req: SkillRequest, runtime: Any, *, run_dir: Any = None, cfg: RotateWristConfig | None = None) -> ExecutionResult:
+    """Plan and track one wrist rotation on ``runtime.sim`` without a reset (see module docstring). Never raises.
+
+    ``runtime`` is an ``OrchestratorRuntime`` or a ``PickRuntime`` (anything with ``.sim``), or a bare sim runtime.
+    ``run_dir`` is accepted for the executor-registry signature; nothing is written.
+
+    Example:
+        >>> from agentic_humanoids.orchestrator.fakes import KinematicRuntime, make_fake_runtime
+        >>> rt = make_fake_runtime(); rt.sim = KinematicRuntime(fall_after_s=0.5)
+        >>> r = execute_rotate_wrist(SkillRequest(skill_id="rotate_wrist", options={"side": "left", "axis": "roll",
+        ...                                                                         "angle_deg": -90}), rt)
+        >>> r.status.value, r.metrics["fell"], r.error.code.value
+        ('ABORTED', True, 'ROBOT_FELL')
+        >>> r = execute_rotate_wrist(SkillRequest(skill_id="rotate_wrist", options={"side": "right", "axis": "pitch",
+        ...                                                                         "target_deg": 120}), make_fake_runtime())
+        >>> r.metrics["clamped"], r.metrics["commanded_target_deg"], r.provenance.extra["clamp_note"][:22]
+        (True, 90.5, 'requested 120.0 deg is')
+    """
+    t0 = time.time()
+    try:
+        cfg = cfg or load_rotate_wrist_config()
+        args, err = parse_rotate_wrist(req.options or {}, cfg)
+        if err is not None:
+            return _result(req, ExecutionStatus.ERROR, error=err, timings={"total_s": time.time() - t0})
+        from agentic_humanoids.orchestrator.pick.execute import pick_runtime_of
+
+        prt = pick_runtime_of(runtime)
+        sim = prt.sim if prt is not None else getattr(runtime, "sim", runtime)
+        q0, root_pos, root_quat, src = _base_pose(sim, prt, cfg)
+        cmd = plan_wrist_command(q0, args["side"], args["axis"], angle_deg=args["angle_deg"], target_deg=args["target_deg"],
+                                 limit_margin_deg=cfg.limit_margin_deg)  # fmt: skip
+        root_pos = root_pos.copy()
+        root_pos[2] -= _ground_fix(runtime)  # the executor adds ground_fix_m back: the measured height is kept, no double fix
+        motion = build_wrist_motion(q0, root_pos, root_quat, cmd, cfg)
+        T = float(motion.provenance["duration_s"])
+        extra: dict[str, Any] = {"motion_source": "mechanical (minimum jerk, no generation)", "hold_from": src,
+                                 "open_loop": True, "reset": False, **cmd.summary()}  # fmt: skip
+        if cmd.clamped:
+            extra["clamp_note"] = (f"requested {math.degrees(cmd.requested_rad):.1f} deg is outside the {cmd.joint} limits "
+                                   f"[{math.degrees(cmd.lower_rad):.1f}, {math.degrees(cmd.upper_rad):.1f}] deg "
+                                   f"(MJCF limits minus {cfg.limit_margin_deg} deg); commanded {math.degrees(cmd.target_rad):.1f}")  # fmt: skip
+        held, palm_q0, obj_q0 = _held_state(sim)
+        trace: list[tuple[int, float]] = []
+
+        def on_step(_rt: Any, k: int, s: dict) -> None:
+            trace.append((k, float(np.asarray(s["q"], dtype=np.float64)[cmd.index])))
+            return None
+
+        t1 = time.time()
+        seg = sim.execute(motion, name=f"rotate_wrist:{cmd.side}_{cmd.axis}", align=True, lead_in_s=cfg.lead_in_s,
+                          on_step=on_step, extra_hold_s=cfg.settle_s, max_s=cfg.lead_in_s + T + cfg.settle_s + cfg.max_extra_s)  # fmt: skip
+        timings = {"execution_s": time.time() - t1, "total_s": time.time() - t0}
+        if prt is not None:
+            prt.last_reference = motion  # a later place starts from the rotated pose
+        q_end = float(np.asarray(sim.robot_state()["q"], dtype=np.float64)[cmd.index])
+        errs = [abs(qm - _commanded_at(cmd, T, (k - seg.n_lead_in) * STEP_S)) for k, qm in trace if k >= seg.n_lead_in]
+        deg = lambda r: round(math.degrees(r), 2)  # noqa: E731
+        metrics: dict[str, Any] = {
+            "fell": bool(seg.terminated), "clamped": cmd.clamped, "duration_s": round(T, 3), "steps": int(seg.steps),
+            "start_deg": deg(cmd.start_rad), "requested_target_deg": deg(cmd.requested_rad),
+            "commanded_target_deg": deg(cmd.target_rad), "measured_final_deg": deg(q_end),
+            "final_error_deg": deg(abs(q_end - cmd.target_rad)), "max_tracking_error_deg": deg(max(errs)) if errs else None,
+        }  # fmt: skip
+        if held is not None:
+            from agentic_humanoids.frames import quat_angle, quat_inv, quat_mul
+
+            held1, palm_q1, obj_q1 = _held_state(sim)
+            metrics["still_attached"] = held1 == held
+            if held1 == held:
+                rel0, rel1 = quat_mul(quat_inv(palm_q0), obj_q0), quat_mul(quat_inv(palm_q1), obj_q1)
+                metrics |= {"palm_rot_deg": deg(float(quat_angle(palm_q0, palm_q1))),
+                            "object_rot_deg": deg(float(quat_angle(obj_q0, obj_q1))),
+                            "object_rel_rot_deg": deg(float(quat_angle(rel0, rel1)))}  # fmt: skip
+            extra["held_object"] = held
+        metrics["success"] = bool(not seg.terminated and metrics["final_error_deg"] <= cfg.success_tol_deg
+                                  and metrics.get("still_attached", True))  # fmt: skip
+        extra["segment"] = seg.to_dict()
+        if seg.terminated:
+            return _result(req, ExecutionStatus.ABORTED, metrics=metrics, timings=timings, extra=extra,
+                           error=robot_fell(f"robot fell during rotate_wrist {cmd.side} {cmd.axis}", stage="execute",
+                                            detail=(seg.info or {}).get("guard") or {}))  # fmt: skip
+        status = ExecutionStatus.SUCCEEDED if metrics["success"] else ExecutionStatus.TASK_FAILED
+        return _result(req, status, metrics=metrics, timings=timings, extra=extra)
+    except Exception as e:  # noqa: BLE001 - API boundary: structured error, never raise
+        return _result(req, ExecutionStatus.ERROR, error=from_exception(e, stage="orchestrator.wrist"), timings={"total_s": time.time() - t0})
+
+
+def register_rotate_wrist() -> None:
+    """Register ``rotate_wrist`` in the API-2 executor registry (done when ``agentic_humanoids.orchestrator`` is imported).
+
+    Example:
+        >>> from agentic_humanoids.orchestrator.skill_executors import registered_skills
+        >>> register_rotate_wrist(); "rotate_wrist" in registered_skills()
+        True
+    """
+    from agentic_humanoids.orchestrator.skill_executors import register_skill_executor
+
+    register_skill_executor(ROTATE_WRIST_SKILL, lambda req, runtime, *, run_dir=None: execute_rotate_wrist(req, runtime, run_dir=run_dir),
+                            validate=validate_rotate_wrist)  # fmt: skip

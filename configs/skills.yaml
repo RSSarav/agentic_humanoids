@@ -4,8 +4,10 @@
 # hint_box_hml = the upstream sampling box in HumanML3D axes (x lateral, y up, z forward), metres, human scale.
 # status: supported | experimental | unsupported ; status_reason required unless supported.
 # target_kind: named_clip = the skill plays a shipped clip chosen by name (no generation): hint_template, pipeline and
-# text_prompt must be null for it (the only kind allowed to leave them out); every other kind needs a hint_template.
-version_note: "ids: press_button, press_button_stand, reach, kick_ball, sit, pick_side_table, pick_top_table, pick_ground, play_motion, walk_to"
+# text_prompt must be null for it; pipeline sonic_planner (SONIC's planner walks) and pipeline mechanical (the orchestrator
+# builds the reference from the current pose, orchestrator/wrist.py) also generate nothing (hint_template and text_prompt null);
+# every other skill needs a hint_template.
+version_note: "ids: press_button, press_button_stand, reach, kick_ball, sit, pick_side_table, pick_top_table, pick_ground, play_motion, walk_to, rotate_wrist"
 
 skills:
   press_button:
@@ -245,3 +247,28 @@ skills:
     agent:
       description: "Walk (forward/back/sideways, same heading) until the object is in reach of the next skill. Put it before a skill whose object is out of reach (scene graph reachable=false)."
       required_arguments: [target_xyz, frame]
+
+  rotate_wrist:
+    status: experimental
+    status_reason: "mechanical, not generated: orchestrator/wrist.py holds the current pose and moves one wrist joint on a minimum-jerk profile (configs/orchestrator_rotate_wrist.yaml), tracked by SONIC without a reset; Isaac validation in src/agentic_humanoids/orchestrator/README.md"
+    agent_enabled: false                  # loop tool: configs/agent/loop.yaml tools.skills (plan_sequence has no argument field for it)
+    text_prompt: null                     # nothing is sampled
+    upstream_source: "none (mechanical joint-space profile)"
+    variant: null
+    variants: []
+    controlled_joints: []
+    hint_template: null
+    pipeline: mechanical
+    effector: {link: wrist, tip_offset_m: [0.0, 0.0, 0.0]}
+    contact_semantics: none
+    target_kind: joint_command
+    required_inputs: [side, axis, angle_deg]
+    hint_box_hml: null
+    workspace: null
+    default_slow_down_factor: 1.0
+    slow_down_range: [1.0, 1.0]
+    success_detector: wrist_angle_reached
+    aliases: [rotate wrist, rotate the wrist, turn the wrist, twist the wrist, turn the hand, rotate the hand]
+    agent:
+      description: "Rotate one wrist joint (left or right hand; roll, pitch or yaw) by an angle in degrees, holding the rest of the body still. Works while holding an object: the object turns with the hand."
+      required_arguments: [side, axis, angle_deg]

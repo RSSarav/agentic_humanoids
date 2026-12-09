@@ -67,6 +67,15 @@ skills:
     accepts_classes: []        # [] = object-less step: object_id must be null, `motion` names the clip
     requires: [standing]
     effects: []
+  rotate_wrist:                # wave2: mechanical wrist rotation (orchestrator/wrist.py); object-less, keeps holding($held)
+    agent_enabled: false         # a loop tool when listed in configs/agent/loop.yaml tools.skills
+    accepts_classes: []          # [] = object-less step: no object_id; the semantic arguments below instead
+    requires: [standing]
+    effects: []
+    arguments:                   # JSON-schema properties of the loop tool (agent.tools.derive_tools); all required.
+      side: {type: string, enum: [left, right], description: "Which hand (robot's left = +y)."}
+      axis: {type: string, enum: [roll, pitch, yaw], description: "Wrist joint: roll turns the hand about the forearm, pitch bends it up/down, yaw swings it sideways."}
+      angle_deg: {type: number, minimum: -180, maximum: 180, description: "Rotation relative to the current angle, degrees; the skill clamps it to the joint limits and reports clamped."}
   walk_to:                     # SONIC planner walk (orchestrator.walk); its effect lets a later step reach $obj
     agent_enabled: false         # off for the Isaac Lab agent (no planner there); real.runtime.agent_registry enables it
     deployment_only: true        # never via the all_skills profile: only a runtime with SONIC's planner enables it
