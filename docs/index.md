@@ -79,6 +79,7 @@ Other top-level folders: `configs/` (every tunable number), `services/motiongen_
 7. [inspire_hands.md](inspire_hands.md): finding, reading, moving and grasping with the G1's Inspire hands.
 8. [building_on_the_code.md](building_on_the_code.md): where new code goes and how to extend a module.
 9. [safety_feasibility.md](safety_feasibility.md): safety and feasibility notes; [proposal_audit.md](proposal_audit.md): proposal versus measured outcomes.
+10. [release_review.md](release_review.md): licences of every dependency, model and dataset, what may be redistributed, a recommended licence and the pre-release checklist (with scan results).
 
 ## Conventions used everywhere
 
