@@ -331,3 +331,15 @@ def test_correction_out_of_the_opening_without_keep_inside_is_refused(pcfg, monk
     pe = place.provenance.extra
     assert pe["release_corrections"][0]["inside"] and not pe["release_corrections"][-1]["inside"], pe["release_corrections"]
     assert place.status.value == "TASK_FAILED" and pe["failure_mode"] == "out_of_reach" and pe["release_reverted_to"] is None
+
+
+@pytest.mark.parametrize("override, match", [
+    ("place.ik_joint_limits_deg={shoulder_yawx: [-45, 45]}", "shoulder_yawx"),
+    ("place.ik_joint_limits_deg={shoulder_yaw: [45, -45]}", "lo <= hi"),
+    ("place.correction_frozen_joints=[wrist_pich]", "wrist_pich"),
+])
+def test_place_joint_names_and_bounds_are_checked_at_load(override, match):
+    """A misspelled arm joint or reversed bounds fail when the config loads, not at place time."""
+    with pytest.raises(ValueError, match=match):
+        load_pick_config([override])
+    load_pick_config(["place.ik_joint_limits_deg={shoulder_yaw: [-45, 45]}", "place.correction_frozen_joints=[wrist_pitch_joint]"])
