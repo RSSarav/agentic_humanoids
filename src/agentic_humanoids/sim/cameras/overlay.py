@@ -21,7 +21,7 @@ from typing import Any, Callable, Iterable, Mapping, Sequence
 
 import numpy as np
 
-__all__ = ["BannerLine", "OverlayHook", "attached_text", "base_lines", "normalize_lines", "burn_banner", "font_px_for"]
+__all__ = ["BannerLine", "OverlayHook", "attached_text", "base_lines", "normalize_lines", "wrap_lines", "burn_banner", "font_px_for"]
 
 #: ``hook(ctx) -> lines``; ``ctx`` = ``{"step": int, "t_sim": float, "camera": str}``
 OverlayHook = Callable[[Mapping[str, Any]], Sequence[Any]]
@@ -99,6 +99,39 @@ def font_px_for(height: int, font_px: int = 0, min_px: int = 10) -> int:
     return int(font_px) if font_px > 0 else max(int(min_px), int(round(height / 30)))
 
 
+def wrap_lines(lines: Sequence[Any], max_w: float, measure: Callable[[str], float]) -> list[BannerLine]:
+    """Wrap banner lines so each fits ``max_w`` (same units as ``measure``): break first at the 3-space field
+    separators of :func:`base_lines`, then at single spaces; a word wider than ``max_w`` stays on its own line
+    (the caller shrinks the font for that case). Wrapped pieces keep the line's style.
+
+    Example:
+        >>> [ln.text for ln in wrap_lines(["t = 1.00 s   skill: place(basket)   phase: place"], 34, len)]
+        ['t = 1.00 s   skill: place(basket)', 'phase: place']
+        >>> [ln.text for ln in wrap_lines([BannerLine("ATTACHED: cube_red (sim weld)", "attached")], 12, len)]
+        ['ATTACHED:', 'cube_red', '(sim weld)']
+    """
+    out: list[BannerLine] = []
+    for ln in normalize_lines(lines):
+        if measure(ln.text) <= max_w:
+            out.append(ln)
+            continue
+        for sep in ("   ", " "):
+            parts = ln.text.split(sep)
+            if len(parts) > 1 and all(measure(p) <= max_w for p in parts):
+                break
+        cur = ""
+        for p in parts:
+            cand = p if not cur else cur + sep + p
+            if cur and measure(cand) > max_w:
+                out.append(BannerLine(cur, ln.style))
+                cur = p
+            else:
+                cur = cand
+        if cur:
+            out.append(BannerLine(cur, ln.style))
+    return out
+
+
 def _font(px: int):
     if px not in _FONTS:
         from PIL import ImageFont
@@ -113,6 +146,9 @@ def _font(px: int):
 def burn_banner(img: np.ndarray, lines: Sequence[Any], font_px: int = 0, source: str | None = None,
                 record: Any = None) -> np.ndarray:
     """Draw ``lines`` top-left on a translucent dark strip and ``source`` bottom-right; returns a new uint8 array.
+
+    Lines wider than the image are wrapped (:func:`wrap_lines`), so the banner fits every panel of a composite; the
+    font shrinks (down to ``font_min_px``) only when one word alone is wider than the image.
 
     ``record`` (``settings.RecordConfig``, default ``RecordConfig()``) gives the line colours (``banner_colors``) and the
     font floor (``font_min_px``).
@@ -132,14 +168,21 @@ def burn_banner(img: np.ndarray, lines: Sequence[Any], font_px: int = 0, source:
     im = Image.fromarray(np.ascontiguousarray(np.asarray(img, dtype=np.uint8)[..., :3])).convert("RGBA")
     h = im.height
     px = font_px_for(h, font_px, record.font_min_px)
-    f = _font(px)
-    pad, gap = max(3, px // 4), max(2, px // 6)
     layer = Image.new("RGBA", im.size, (0, 0, 0, 0))
     d = ImageDraw.Draw(layer)
+    while True:  # wrap to the image width; shrink the font only if a single word is still too wide
+        f = _font(px)
+        pad, gap = max(3, px // 4), max(2, px // 6)
+        max_w = im.width - 2 * pad - 2
+        wrapped = wrap_lines(lines, max_w, lambda s: d.textlength(s, font=f))
+        if px <= record.font_min_px or all(d.textlength(ln.text, font=f) <= max_w for ln in wrapped):
+            break
+        px -= 1
+    lines = wrapped
     if lines:
         widths = [d.textlength(ln.text, font=f) for ln in lines]
         box_h = pad * 2 + len(lines) * px + (len(lines) - 1) * gap
-        d.rectangle([0, 0, int(max(widths)) + 2 * pad, box_h], fill=(0, 0, 0, 150))
+        d.rectangle([0, 0, min(im.width - 1, int(max(widths)) + 2 * pad), box_h], fill=(0, 0, 0, 150))
         y = pad
         for ln, w in zip(lines, widths):
             fg, bg = styles.get(ln.style, styles["info"])
@@ -151,6 +194,9 @@ def burn_banner(img: np.ndarray, lines: Sequence[Any], font_px: int = 0, source:
     if source:
         spx = max(record.font_min_px, int(px * 0.75))
         sf = _font(spx)
+        while d.textlength(source, font=sf) > im.width - 2 * pad and spx > record.font_min_px:
+            spx -= 1
+            sf = _font(spx)
         w = d.textlength(source, font=sf)
         x0, y0 = im.width - int(w) - 2 * pad, h - spx - 2 * pad
         d.rectangle([x0, y0, im.width, h], fill=(0, 0, 0, 150))

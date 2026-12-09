@@ -2,7 +2,7 @@
 
 No physics, no motion: cubes ``cube_<colour>`` sit on a table, buckets ``bucket_<colour>`` stand next to it, the robot
 holds at most one object. ``pick_side_table(cube)`` and ``place(bucket)`` change that state; ``rotate_wrist(side, axis,
-angle_deg)`` turns a wrist joint with the real skill's planning rule (``orchestrator.wrist.plan_wrist_command``, limits
+angle_deg | target_deg)`` (relative or absolute; the real skill's ``parse_rotate_wrist`` checks the arguments) turns a wrist joint with the real skill's planning rule (``orchestrator.wrist.plan_wrist_command``, limits
 = G1 MJCF minus ``configs/orchestrator_rotate_wrist.yaml`` ``limit_margin_deg``; a held cube turns with the hand) and,
 like the real skill, fails with ``TARGET_UNREACHABLE`` when the joint limit cuts the requested angle short by more than
 ``success_tol_deg`` (the result still reports the start, reached and limit angles so the model can pick a smaller
@@ -129,6 +129,9 @@ class FakeSortExecutor:
             >>> r = FakeSortExecutor().run_skill("rotate_wrist", None, {"side": "right", "axis": "pitch", "angle_deg": 120})
             >>> (r.ok, r.error_code, r.data["wrist"]["measured_final_deg"], r.data["wrist"]["limits_deg"])
             (False, 'TARGET_UNREACHABLE', 90.5, [-90.5, 90.5])
+            >>> r = FakeSortExecutor().run_skill("rotate_wrist", None, {"side": "right", "axis": "pitch", "target_deg": -30})
+            >>> (r.ok, r.data["wrist"]["measured_final_deg"]), FakeSortExecutor().run_skill("rotate_wrist", None, {"side": "right", "axis": "pitch"}).error_code
+            ((True, -30.0), 'INVALID_REQUEST')
         """
         if skill_id == ROTATE:
             self.received_args.append((skill_id, dict(arguments or {})))
@@ -198,13 +201,14 @@ class FakeSortExecutor:
         configured margin); the fake tracks perfectly. Reports start / reached / limit angles and the held object."""
         import numpy as np
 
-        from agentic_humanoids.orchestrator.wrist import load_rotate_wrist_config, plan_wrist_command
+        from agentic_humanoids.orchestrator.wrist import load_rotate_wrist_config, parse_rotate_wrist, plan_wrist_command
         from agentic_humanoids.schemas.g1 import G1_JOINT_NAMES
 
-        side, axis, ang = a.get("side"), a.get("axis"), a.get("angle_deg")
+        args, err = parse_rotate_wrist(a)
+        if err is not None:
+            return self._fail(ErrorCode.INVALID_REQUEST.value, f"{err.message} (got {a})")
+        side, axis = args["side"], args["axis"]
         name = f"{side}_wrist_{axis}_joint"
-        if name not in G1_JOINT_NAMES or isinstance(ang, bool) or not isinstance(ang, (int, float)) or not math.isfinite(ang):
-            return self._fail(ErrorCode.INVALID_REQUEST.value, f"rotate_wrist needs side/axis/angle_deg (got {a})")
         f = self._injected(ROTATE, None)
         if f:
             return self._fail(f.error_code, f.message)
@@ -213,7 +217,8 @@ class FakeSortExecutor:
         start = self.wrist_deg.get(key, 0.0)
         q0 = np.zeros(len(G1_JOINT_NAMES))
         q0[G1_JOINT_NAMES.index(name)] = math.radians(start)
-        cmd = plan_wrist_command(q0, side, axis, angle_deg=float(ang), limit_margin_deg=wcfg.limit_margin_deg)
+        cmd = plan_wrist_command(q0, side, axis, angle_deg=args["angle_deg"], target_deg=args["target_deg"],
+                                 limit_margin_deg=wcfg.limit_margin_deg)
         d = lambda r: round(math.degrees(r), 2)  # noqa: E731
         req, tgt = d(cmd.requested_rad), d(cmd.target_rad)
         self.wrist_deg[key] = tgt

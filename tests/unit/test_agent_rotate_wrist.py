@@ -47,7 +47,9 @@ def test_loop_tool_schema_bounds_side_axis_angle():
     p = t.parameters["properties"]
     assert p["side"]["enum"] == ["left", "right"] and p["axis"]["enum"] == ["roll", "pitch", "yaw"]
     assert (p["angle_deg"]["minimum"], p["angle_deg"]["maximum"]) == (-180, 180)
-    assert t.parameters["required"] == ["side", "axis", "angle_deg"] and "object_id" not in p
+    assert (p["target_deg"]["minimum"], p["target_deg"]["maximum"]) == (-180, 180)
+    assert t.parameters["required"] == ["side", "axis"] and "object_id" not in p   # + exactly one angle (skill-checked)
+    assert "oneOf" not in t.parameters and "anyOf" not in t.parameters             # provider schemas reject them
     assert "turns with the hand" in t.description and "Requires: standing." in t.description
     # the default loop profile (the recorded M0f cassette) is unchanged: no rotate_wrist tool
     assert "rotate_wrist" not in [x.name for x in derive_tools(load_agent_registry("all_skills"), FakeSortExecutor().perceive())]
@@ -141,3 +143,38 @@ def test_plan_validation_accepts_pick_rotate_place_when_enabled():
     off = validate_plan(Plan(steps=[Subgoal(step_id="s1", skill_id="rotate_wrist")]), g, "turn the wrist",
                         load_agent_registry("all_skills"), load_agent_config())  # fmt: skip
     assert off.errors[0].detail["cause"] == "skill_disabled"   # not a plan-mode skill unless a deployment enables it
+
+
+def test_target_deg_lets_the_agent_avoid_the_joint_limit():
+    """A second relative +90 deg roll runs into the 111 deg limit (TARGET_UNREACHABLE); an absolute target inside the
+    limit succeeds. Both go through the loop's schema check, then the fake (the real skill's parse + clamp rule)."""
+    import jsonschema
+
+    cfg = load_loop_config(WRIST_SKILLS)
+    tool = {x.name: x for x in derive_tools(load_agent_registry("all_skills"), FakeSortExecutor().perceive(), cfg.tools)}["rotate_wrist"]
+    v = jsonschema.Draft202012Validator(tool.parameters)
+    env = FakeSortExecutor()
+    first = {"side": "right", "axis": "roll", "angle_deg": 90}
+    again = {"side": "right", "axis": "roll", "angle_deg": 90}
+    absolute = {"side": "right", "axis": "roll", "target_deg": 100}
+    for a in (first, again, absolute):
+        assert not list(v.iter_errors(a))
+    assert env.run_skill("rotate_wrist", None, first).ok
+    r = env.run_skill("rotate_wrist", None, again)
+    assert (r.ok, r.error_code, r.data["wrist"]["limits_deg"]) == (False, "TARGET_UNREACHABLE", [-111.0, 111.0])
+    r = env.run_skill("rotate_wrist", None, absolute)
+    assert r.ok and r.data["wrist"]["measured_final_deg"] == 100.0 and not r.data["wrist"]["clamped"]
+    assert env.received_args[-1] == ("rotate_wrist", absolute)           # passed through verbatim
+    # exactly one angle: both or neither is refused by the skill (the schema cannot say "one of" for providers)
+    for bad in ({"side": "right", "axis": "roll"}, {"side": "right", "axis": "roll", "angle_deg": 5, "target_deg": 5}):
+        r = env.run_skill("rotate_wrist", None, bad)
+        assert (r.ok, r.error_code) == (False, "INVALID_REQUEST") and "exactly one" in r.message
+
+
+def test_mock_provider_loop_with_absolute_wrist_target():
+    env = FakeSortExecutor()
+    wrist = {"side": "right", "axis": "roll", "target_deg": 60}
+    res = AgentLoop(SortPolicyProvider(wrist=wrist), cfg=load_loop_config(WRIST_SKILLS)).run(INSTR, env)
+    assert (res.status, res.n_failures) == ("done", 0) and env.verdict()["success"]
+    turns = [a for sid, a in env.received_args if sid == "rotate_wrist"]
+    assert turns[:2] == [wrist, {**wrist, "target_deg": 0.0}]

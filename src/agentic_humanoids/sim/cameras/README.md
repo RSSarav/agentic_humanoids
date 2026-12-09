@@ -45,11 +45,20 @@ scripts (`pick_run.py`, `run_play_motion.py`, `run_nl_demo.py`) opt in, and each
   `video.scene_presets` maps a scene kind to a preset (pick tasks: their `scene`, `table` / `ball_basket` -> `tabletop`;
   `IsaacButtonRuntime` -> `button`). `tests/unit/test_run_video.py` builds the table, the basket (floor to rim) and the
   cube strip from `configs/orchestrator_pick.yaml` and checks that the `tabletop` world camera sees them and the robot
-  from its spawn to its pick stance, and that the close-up sees the cubes, the whole basket (at least 30 px from every
-  edge) and the held cube at lift height (1.15-1.45 m) below the banner. Earlier close-ups cut off the held cube
-  (`t_sort_video_v2`: eye 1.8 m high) and the basket (`t_sort_video_v5`: basket clipped at the bottom-left corner; the
-  old test used hard-coded points and only the rim). The close-up is a high front-right workspace view, not a tight
-  shot: keeping both the basket floor and a cube held at 1.45 m in one image needs that width.
+  from its spawn to its pick stance, and that the close-up sees the cubes and the whole basket (floor to rim, at least
+  20 px from every edge, floor not hidden by the table top), the held cube at lift height (1.0-1.2 m, 8 px margin), and
+  that every strip cube's projected bounding box is at least 80 px on its smaller side. The `tabletop` close-up is an
+  overhead workspace view (eye (0.41, 0.04, 2.37) m, target (0.56, 0.0, 0.58) m, 38.3 deg). Earlier close-ups cut off
+  the held cube (`t_sort_video_v2`), clipped the basket (`t_sort_video_v5`) or were wide shots with ~28-38 px cubes
+  (`t_sort_video_v6`, eye (2.0, -1.4, 2.6), 62 deg).
+* **Close-up choice (A-fixes).** Three candidates were run in Isaac on `t_sort_probe` s0 under `AH_ISOLATE=bwrap`
+  (`logs/a1_closeup_{A2,B2,D2}.log`, `runs/orchestrator/pick/a1_closeup_{A2,B2,D2}/`): all three `pick_success` then
+  `place:drop`, 924 frames per camera at 25 fps, `source isaac_rtx`, no errors. Cube bounding boxes measured with a
+  colour mask on the close-up frame at t = 8 s (1280x720): A (eye (0.47, 0.25, 2.25), 50 deg) green 75x74, blue 78x84 px;
+  **B (chosen)** green 106x101, blue 110x105 px; D (a front view looking back at the robot) green 105x106, blue
+  111x104 px. Stills at t = 16, 22, 32 and 36.5 s checked by eye: in B the held cube, the hand and the basket stay in
+  view through the pick and the place (the arm covers part of the basket rim while placing); D shows the robot's front
+  but puts the basket at the image edge. The banner wraps inside each 1280-wide composite panel in all three.
 * **Gating.** Kit renders only when the recorder captures (`RenderGate`, enabled at `VideoSession.attach` and kept on).
   Gating cuts the camera cost but does not remove it: M0c v4 measured a median 8.2 % at N = 5 (6.2-18.4 %) for one
   640x480 camera, against 26.5-35.4 % ungated (see "Probe (M0c)" below). One render serves both cameras. Runtimes that
@@ -60,7 +69,12 @@ scripts (`pick_run.py`, `run_play_motion.py`, `run_nl_demo.py`) opt in, and each
   an object `ATTACHED: <object> (sim weld, not a physical grasp)` in yellow; bottom-right the source
   (`Isaac Sim RTX camera - physics simulation`). Other code adds lines with an **overlay hook**:
   `rt.add_video_overlay(lambda ctx: [f"lift {h:.2f} m"])` (`ctx = {step, t_sim, camera}`; return `str` or
-  `BannerLine(text, style)`; a hook that raises is skipped and logged in `provenance.json`).
+  `BannerLine(text, style)`; a hook that raises is skipped and logged in `provenance.json`). Lines wider than the camera image are
+  wrapped (`overlay.wrap_lines`: at the 3-space field separators first, then at spaces; the style is kept), so the
+  banner fits each panel of `composite.mp4` (each panel is one camera's frame with its own banner). Before wave3 the
+  first line ran past a 1280 px panel once `run` and `last` were set (v6: `... last: pick_side_table(cube_red)
+  SUCCEEDED` reached the panel's right edge at 24 px). The font shrinks (to `font_min_px`) only when a single word is
+  wider than the image; the source tag shrinks the same way.
 
 ```python
 rt = IsaacPickRuntime(ocfg, pcfg, spec, tracker_overrides={"gpu": 0},
@@ -199,7 +213,7 @@ capture steps ("gated" conditions of the probe; `renders_per_capture` real rende
 | `settings.py` | `RecordConfig` (`video.record`), `RtxConfig` (`video.rtx`), `rtx_available` / `resolve_source` (RTX or replica, decided before launch), `apply_rtx_settings` |
 | `session.py` | `VideoSession` (one per Isaac process: launch overrides + app hooks, `attach`, `start` / `stop` one run), `ReplicaRecorder` (fallback), `attachment_hook` |
 | `run_video.py` | `RunVideoRecorder` (multi-camera, gated, banner + writer threads), `finalize_run_video` (mp4s + composite + provenance), `encode_frames`, `encode_composite`, `StreamWriter`, `decode_mp4` |
-| `overlay.py` | banner: `base_lines`, `BannerLine`, `attached_text`, `burn_banner`, overlay-hook type |
+| `overlay.py` | banner: `base_lines`, `BannerLine`, `attached_text`, `wrap_lines` (fit the panel width), `burn_banner`, overlay-hook type |
 | `recorder.py` | M0c `WorldCameraRecorder` (step callback -> `frames/f<step>.jpg` + `index.jsonl`), `RenderGate`, `assemble_mp4` |
 | `replica.py` | MuJoCo EGL replica of the same views: `render_replica` (M0c) and `render_replica_states` (run-video fallback, labelled) |
 | `timing.py` | probe run order (`condition_schedule`: rounds, seeded shuffle) and same-round paired cost (`paired_costs`) |
