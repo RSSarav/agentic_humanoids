@@ -60,7 +60,12 @@ scripts (`pick_run.py`, `run_play_motion.py`, `run_nl_demo.py`) opt in, and each
   an object `ATTACHED: <object> (sim weld, not a physical grasp)` in yellow; bottom-right the source
   (`Isaac Sim RTX camera - physics simulation`). Other code adds lines with an **overlay hook**:
   `rt.add_video_overlay(lambda ctx: [f"lift {h:.2f} m"])` (`ctx = {step, t_sim, camera}`; return `str` or
-  `BannerLine(text, style)`; a hook that raises is skipped and logged in `provenance.json`).
+  `BannerLine(text, style)`; a hook that raises is skipped and logged in `provenance.json`). Lines wider than the camera image are
+  wrapped (`overlay.wrap_lines`: at the 3-space field separators first, then at spaces; the style is kept), so the
+  banner fits each panel of `composite.mp4` (each panel is one camera's frame with its own banner). Before wave3 the
+  first line ran past a 1280 px panel once `run` and `last` were set (v6: `... last: pick_side_table(cube_red)
+  SUCCEEDED` reached the panel's right edge at 24 px). The font shrinks (to `font_min_px`) only when a single word is
+  wider than the image; the source tag shrinks the same way.
 
 ```python
 rt = IsaacPickRuntime(ocfg, pcfg, spec, tracker_overrides={"gpu": 0},
@@ -199,7 +204,7 @@ capture steps ("gated" conditions of the probe; `renders_per_capture` real rende
 | `settings.py` | `RecordConfig` (`video.record`), `RtxConfig` (`video.rtx`), `rtx_available` / `resolve_source` (RTX or replica, decided before launch), `apply_rtx_settings` |
 | `session.py` | `VideoSession` (one per Isaac process: launch overrides + app hooks, `attach`, `start` / `stop` one run), `ReplicaRecorder` (fallback), `attachment_hook` |
 | `run_video.py` | `RunVideoRecorder` (multi-camera, gated, banner + writer threads), `finalize_run_video` (mp4s + composite + provenance), `encode_frames`, `encode_composite`, `StreamWriter`, `decode_mp4` |
-| `overlay.py` | banner: `base_lines`, `BannerLine`, `attached_text`, `burn_banner`, overlay-hook type |
+| `overlay.py` | banner: `base_lines`, `BannerLine`, `attached_text`, `wrap_lines` (fit the panel width), `burn_banner`, overlay-hook type |
 | `recorder.py` | M0c `WorldCameraRecorder` (step callback -> `frames/f<step>.jpg` + `index.jsonl`), `RenderGate`, `assemble_mp4` |
 | `replica.py` | MuJoCo EGL replica of the same views: `render_replica` (M0c) and `render_replica_states` (run-video fallback, labelled) |
 | `timing.py` | probe run order (`condition_schedule`: rounds, seeded shuffle) and same-round paired cost (`paired_costs`) |

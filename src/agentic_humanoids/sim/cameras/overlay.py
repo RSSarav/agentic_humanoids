@@ -105,7 +105,7 @@ def wrap_lines(lines: Sequence[Any], max_w: float, measure: Callable[[str], floa
     (the caller shrinks the font for that case). Wrapped pieces keep the line's style.
 
     Example:
-        >>> [ln.text for ln in wrap_lines(["t = 1.00 s   skill: place(basket)   phase: place"], 30, len)]
+        >>> [ln.text for ln in wrap_lines(["t = 1.00 s   skill: place(basket)   phase: place"], 34, len)]
         ['t = 1.00 s   skill: place(basket)', 'phase: place']
         >>> [ln.text for ln in wrap_lines([BannerLine("ATTACHED: cube_red (sim weld)", "attached")], 12, len)]
         ['ATTACHED:', 'cube_red', '(sim weld)']
