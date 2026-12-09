@@ -274,6 +274,8 @@ def scan_repo(root: Path, revs: list[str], cfg: dict, tree_only: bool = False) -
         res.hits += scan_text(data.decode("utf-8", "replace"), path, rules, terms, keep)
     if tree_only:
         return res
+    # identities are counted as distinct sets below; e-mail matches on them would only repeat those sets
+    id_rules = {k: v for k, v in rules.items() if k != "email_address"}
     log = _git(root, "log", "--format=%H%x00%ae%x00%ce%x00%an%x00%cn%x00%B%x1e", *revs)
     for rec in filter(None, (r.strip("\n") for r in log.split("\x1e"))):
         sha, ae, ce, an, cn, body = rec.split("\x00", 5)
@@ -282,7 +284,7 @@ def scan_repo(root: Path, revs: list[str], cfg: dict, tree_only: bool = False) -
         res.committer_emails.add(ce)
         res.names.update((an, cn))
         res.hits += scan_text(body, f"commit:{sha[:10]}", rules, terms, keep)
-        res.hits += scan_text(f"{an} <{ae}>\n{cn} <{ce}>", f"commit:{sha[:10]}:ident", rules, terms, keep)
+        res.hits += scan_text(f"{an} <{ae}>\n{cn} <{ce}>", f"commit:{sha[:10]}:ident", id_rules, terms, keep)
     # annotated tags (published with `git push --tags`): tagger identity and message
     tags = _git(root, "for-each-ref", "refs/tags",
                 "--format=%(objecttype)%00%(refname:short)%00%(taggername) %(taggeremail)%00%(contents)%1e")
@@ -291,14 +293,14 @@ def scan_repo(root: Path, revs: list[str], cfg: dict, tree_only: bool = False) -
         if kind != "tag":
             continue
         res.n_tags += 1
-        res.hits += scan_text(f"{ident}\n{body}", f"tag:{name}", rules, terms, keep)
+        res.hits += scan_text(f"{ident}\n{body}", f"tag:{name}", id_rules, terms, keep)
     return res
 
 
 def summarize(res: ScanResult, cfg: dict) -> list[str]:
     """Report lines: per-rule counts with examples, large blobs, and the final ``RELEASE_SCAN`` line.
 
-    >>> lines = summarize(ScanResult(hits=[Hit("email_address", "a.md", 2, "ab@c...")], term_files_missing=["c.env"]),
+    >>> lines = summarize(ScanResult(hits=[Hit("email_address", "a.md", 2, "ab@c...")], term_files_missing=["cfg/c.env"]),
     ...                   {"rules": {"email_address": "x"}})
     >>> lines[1], lines[-1]
     ("local terms: 0 from no file; missing: ['c.env']", 'RELEASE_SCAN: secrets=0 hygiene=1 large=0')
@@ -309,8 +311,9 @@ def summarize(res: ScanResult, cfg: dict) -> list[str]:
     n_ex = int(cfg.get("examples_per_rule", 5))
     lines = [f"revisions ({len(res.revs)}):"]
     lines += [f"    {sha[:12] or '-':12s}  {name}" for name, sha in res.revs]
-    lines.append(f"local terms: {res.n_terms} from {res.term_files_loaded or 'no file'}; "
-                 f"missing: {res.term_files_missing or 'none'}")
+    loaded = [Path(f).name for f in res.term_files_loaded]  # file names only: no checkout path in the report
+    missing = [Path(f).name for f in res.term_files_missing]
+    lines.append(f"local terms: {res.n_terms} from {loaded or 'no file'}; missing: {missing or 'none'}")
     if res.term_files_missing:
         lines.append("WARNING: local term files missing; the local_term count below does not cover them "
                      "(pass --local-files <main checkout>/configs/cluster.env ...)")
