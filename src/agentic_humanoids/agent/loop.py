@@ -24,6 +24,18 @@ Example:
     ('done', 7, 3)
     >>> [s.name for s in res.steps][:3]
     ['pick_side_table', 'place', 'pick_side_table']
+
+UI events (M7): with an :class:`~agentic_humanoids.common.events.EventEmitter` (``AgentLoop(events=...)``, ``run(...,
+events=...)`` or the environment's own ``env.events``) the loop emits ``session_state`` and ``user_message`` at the
+start, ``agent_text`` per turn, ``tool_call_start`` (with ``attempt`` / ``retry_of`` for a repeated call) and
+``tool_call_result`` per call (events the environment emits inside a call carry its ``call_id``), ``error`` for a
+reply without a tool call or a provider failure, and ``session_state`` + ``task_complete`` (always last) at the end:
+
+    >>> from agentic_humanoids.common.events import EventEmitter, MemorySink, check_invariants
+    >>> em = EventEmitter(MemorySink(), "r1")
+    >>> res = AgentLoop(SortPolicyProvider(), events=em).run("sort the cubes", FakeSortExecutor())
+    >>> evs = em.sink.events; [e.kind for e in evs[:4]], evs[-1].kind, evs[-1].success, check_invariants(evs)
+    (['session_state', 'user_message', 'perception_result', 'tool_call_start'], 'task_complete', True, [])
 """
 
 from __future__ import annotations
@@ -39,12 +51,29 @@ from agentic_humanoids.agent.llm.base import LLMClient, Usage
 from agentic_humanoids.agent.loop_config import LoopBudget, LoopConfig, load_loop_config
 from agentic_humanoids.agent.semantics import AgentRegistry, load_agent_registry
 from agentic_humanoids.common.errors import AHError, ErrorCode, ErrorInfo
+from agentic_humanoids.common.events import EventEmitter, emitter_of
 from agentic_humanoids.schemas import SceneGraph
 from agentic_humanoids.schemas.base import AHModel
 
-__all__ = ["ToolResult", "ToolEnv", "LoopStep", "LoopResult", "AgentLoop", "scene_view"]
+__all__ = ["ToolResult", "ToolEnv", "LoopStep", "LoopResult", "AgentLoop", "scene_view", "tool_kind", "BUILTIN_TOOLS"]
 
 Observer = Callable[[str, dict[str, Any]], None]
+
+#: loop-level tools (not catalogue skills) -> ``tool_kind`` of their UI events
+BUILTIN_TOOLS = {"perceive": "perception", "get_state": "state", "done": "terminal", "report_infeasible": "terminal"}
+
+
+def tool_kind(name: str, known: bool = True) -> str:
+    """UI ``tool_kind`` of a tool name: ``perception`` / ``state`` / ``terminal`` for the loop's own tools, ``skill``
+    for a catalogue skill, ``unknown`` for a name that is not in the tool list.
+
+    Example:
+        >>> tool_kind("perceive"), tool_kind("place"), tool_kind("fly", known=False)
+        ('perception', 'skill', 'unknown')
+    """
+    if name in BUILTIN_TOOLS:
+        return BUILTIN_TOOLS[name]
+    return "skill" if known else "unknown"
 
 
 class ToolResult(AHModel):
@@ -152,7 +181,8 @@ class AgentLoop:
         cfg: :class:`LoopConfig` (default ``configs/agent/loop.yaml``).
         clock: monotonic clock in seconds (tests inject a fake one for the ``wall_s`` limit).
         observer: optional ``observer(kind, payload)`` hook (``agent_text``, ``tool_call_start``,
-            ``tool_call_result``); M7 replaces it with an ``EventSink``.
+            ``tool_call_result``; kept for console printers).
+        events: optional UI :class:`~agentic_humanoids.common.events.EventEmitter` (see module docstring).
 
     Example:
         >>> AgentLoop(provider=None).cfg.budget.max_tool_calls
@@ -161,18 +191,39 @@ class AgentLoop:
 
     def __init__(self, provider: LLMClient | None, registry: AgentRegistry | None = None,
                  cfg: LoopConfig | None = None, *, clock: Callable[[], float] = time.monotonic,
-                 observer: Observer | None = None) -> None:  # fmt: skip
+                 observer: Observer | None = None, events: EventEmitter | None = None) -> None:  # fmt: skip
         self.provider = provider
         self.registry = registry or load_agent_registry("all_skills")
         self.cfg = cfg or load_loop_config()
         self.clock = clock
         self.observer = observer
+        self.events = events
+        self._em: EventEmitter | None = None
 
     def _emit(self, kind: str, payload: dict[str, Any]) -> None:
         if self.observer is not None:
             self.observer(kind, payload)
 
-    def run(self, instruction: str, env: ToolEnv, budget: LoopBudget | None = None) -> LoopResult:
+    def _ui(self, kind: str, **fields: Any) -> None:
+        if self._em is not None:
+            self._em.emit(kind, **fields)
+
+    def _perceive(self, env: ToolEnv, source: str) -> SceneGraph:
+        """``env.perceive()`` plus a ``perception_result`` event unless the environment emits its own."""
+        t0 = time.monotonic()
+        scene = env.perceive()
+        if self._em is not None and not getattr(env, "emits_perception", False):
+            info_fn = getattr(env, "perception_info", None)
+            info = info_fn() if callable(info_fn) else {"backend": type(env).__name__, "algorithm": None,
+                                                        "perceiver": type(env).__name__}  # fmt: skip
+            objs = [{"id": o.object_id, "class": o.class_name, "color": o.color_name, "xyz": list(o.centroid),
+                     "reachable": o.reachable} for o in scene.objects]  # fmt: skip
+            self._ui("perception_result", **info, source=source, frame=scene.frame, objects=objs, n_objects=len(objs),
+                     duration_s=round(time.monotonic() - t0, 4))  # fmt: skip
+        return scene
+
+    def run(self, instruction: str, env: ToolEnv, budget: LoopBudget | None = None,
+            events: EventEmitter | None = None) -> LoopResult:  # fmt: skip
         """Run the loop until ``done`` / ``report_infeasible`` / a budget limit / a provider error. Never raises
         for model or environment failures (they become tool results or ``LoopResult.error``).
 
@@ -180,9 +231,12 @@ class AgentLoop:
         """
         from agentic_humanoids.agent.tools import derive_tools
 
+        self._em = events or self.events or emitter_of(env)
         b = budget or self.cfg.budget
         t0 = self.clock()
-        scene = env.perceive()
+        self._ui("session_state", state="running", detail=f"provider={getattr(self.provider, 'name', None)}")
+        self._ui("user_message", text=instruction)
+        scene = self._perceive(env, "loop_start")
         messages: list[dict[str, Any]] = [
             {"role": "system", "content": self.cfg.system_prompt()},
             {"role": "user", "content": f"<instruction>\n{instruction}\n</instruction>\n<scene_graph>\n"
@@ -192,10 +246,15 @@ class AgentLoop:
         usage = Usage()
         n_calls = n_fail = consecutive = turn = 0
 
+        history: dict[str, list[str]] = {}  # (tool, args) -> call ids: attempt / retry_of of a repeated call
+
         def finish(status: str, reason: str, summary: str | None = None, error: ErrorInfo | None = None) -> LoopResult:
-            return LoopResult(status=status, stop_reason=reason, summary=summary, steps=steps, turns=turn,
-                              n_tool_calls=n_calls, n_failures=n_fail, usage=usage,
-                              wall_s=round(self.clock() - t0, 3), error=error, messages=messages)  # fmt: skip
+            res = LoopResult(status=status, stop_reason=reason, summary=summary, steps=steps, turns=turn,
+                             n_tool_calls=n_calls, n_failures=n_fail, usage=usage,
+                             wall_s=round(self.clock() - t0, 3), error=error, messages=messages)  # fmt: skip
+            if self._em is not None:
+                self._task_complete(res, env)
+            return res
 
         while True:
             if n_calls >= b.max_tool_calls:
@@ -212,6 +271,7 @@ class AgentLoop:
                     model=self.cfg.request_model, metadata={"turn": turn},
                 )  # fmt: skip
             except AHError as e:
+                self._ui("error", code=e.info.code.value, message=e.info.message, recoverable=False)
                 return finish("provider_error", "provider_error", error=e.info)
             usage = Usage(input_tokens=usage.input_tokens + resp.usage.input_tokens,
                           output_tokens=usage.output_tokens + resp.usage.output_tokens)  # fmt: skip
@@ -220,20 +280,44 @@ class AgentLoop:
             messages.append({"role": "assistant", "content": resp.text, "tool_calls": calls})
             if resp.text:
                 self._emit("agent_text", {"turn": turn, "text": resp.text})
+                self._ui("agent_text", turn=turn, text=resp.text)
             if not calls:
                 n_fail, consecutive = n_fail + 1, consecutive + 1
+                self._ui("error", code=ErrorCode.AGENT_INVALID_OUTPUT.value, message="reply had no tool call",
+                         recoverable=True)  # fmt: skip
                 messages.append({"role": "user", "content": "Your reply had no tool call. Reply with exactly one "
                                  "tool call from the tool list."})  # fmt: skip
                 continue
             for i, call in enumerate(calls):
+                key = f"{call['name']}:{json.dumps(call['arguments'], sort_keys=True, default=str)}"
+                prev = history.setdefault(key, [])
+                tk = tool_kind(call["name"], call["name"] in specs)
+                ref = None if tk == "unknown" else (f"builtin:{call['name']}" if call["name"] in BUILTIN_TOOLS
+                                                    else f"skill:{call['name']}")  # fmt: skip
+                self._ui("tool_call_start", call_id=call["id"], turn=turn, skill=call["name"], args=call["arguments"],
+                         tool_kind=tk, attempt=len(prev) + 1, retry_of=prev[-1] if prev else None, catalogue_ref=ref)  # fmt: skip
+                prev.append(call["id"])
+                tc0 = time.monotonic()
+                executed = False
                 if n_calls >= b.max_tool_calls:
                     res = _err(ErrorCode.AGENT_INVALID_OUTPUT, "not executed: tool-call budget exhausted")
                 elif i >= self.cfg.calls_per_turn:
                     res = _err(ErrorCode.AGENT_INVALID_OUTPUT,
                                f"not executed: at most {self.cfg.calls_per_turn} tool call(s) per turn")
                 else:
+                    executed = True
                     self._emit("tool_call_start", {"turn": turn, **call})
-                    res, scene = self._dispatch(call, specs, env, scene)
+                    if self._em is not None:
+                        with self._em.call_scope(call["id"]):
+                            res, scene = self._dispatch(call, specs, env, scene)
+                    else:
+                        res, scene = self._dispatch(call, specs, env, scene)
+                self._ui("tool_call_result", call_id=call["id"], turn=turn, skill=call["name"],
+                         status="ok" if res.ok else ("failed" if executed else "rejected"), error_code=res.error_code,
+                         summary=res.message, duration_s=round(time.monotonic() - tc0, 4), data=res.data,
+                         why={"tool_kind": tk, "catalogue_ref": ref,
+                              "handler": "ToolEnv.run_skill" if tk == "skill" else ("ToolEnv." + call["name"]
+                                         if tk in ("perception", "state") else "AgentLoop")})  # fmt: skip
                 n_calls += 1
                 n_fail, consecutive = (n_fail, 0) if res.ok else (n_fail + 1, consecutive + 1)
                 steps.append(LoopStep(turn=turn, call_id=call["id"], name=call["name"],
@@ -245,6 +329,27 @@ class AgentLoop:
                     return finish("done", "done", summary=call["arguments"].get("summary"))
                 if res.ok and i < self.cfg.calls_per_turn and call["name"] == "report_infeasible":
                     return finish("infeasible", "report_infeasible", summary=call["arguments"].get("reason"))
+
+    def _task_complete(self, res: LoopResult, env: ToolEnv) -> None:
+        """Emit the closing ``session_state`` and ``task_complete`` (the task verdict when ``env.verdict()`` exists)."""
+        verdict: dict[str, Any] | None = None
+        vfn = getattr(env, "verdict", None)
+        if callable(vfn):
+            try:
+                verdict = dict(vfn())
+            except Exception:  # noqa: BLE001 - a broken verdict must not hide the loop outcome
+                verdict = None
+        metrics: dict[str, Any] = {"n_tool_calls": res.n_tool_calls, "n_failures": res.n_failures, "turns": res.turns,
+                                   "wall_s": res.wall_s, "input_tokens": res.usage.input_tokens,
+                                   "output_tokens": res.usage.output_tokens}  # fmt: skip
+        if verdict is not None:
+            metrics |= {k: v for k, v in verdict.items() if isinstance(v, (int, float, bool, str)) and k != "success"}
+        state = "finished" if res.status in ("done", "infeasible") else "failed"
+        self._ui("session_state", state=state, detail=res.stop_reason)
+        self._ui("task_complete", status=res.status, stop_reason=res.stop_reason, summary=res.summary,
+                 success=None if verdict is None else verdict.get("success"),
+                 per_object=(verdict or {}).get("per_object") or (verdict or {}).get("per_cube") or {},
+                 metrics=metrics, grasp_mode=getattr(env, "grasp_mode", None))  # fmt: skip
 
     def _dispatch(self, call: dict[str, Any], specs: dict[str, Any], env: ToolEnv,
                   scene: SceneGraph) -> tuple[ToolResult, SceneGraph]:  # fmt: skip
@@ -260,7 +365,7 @@ class AgentLoop:
             return _err(ErrorCode.AGENT_INVALID_OUTPUT, f"invalid arguments for {name}: {errors[0].message}"), scene
         try:
             if name == "perceive":
-                scene = env.perceive()
+                scene = self._perceive(env, "perceive")
                 return ToolResult(ok=True, message="scene perceived", data={"scene_graph": scene_view(scene)}), scene
             if name == "get_state":
                 return ToolResult(ok=True, message="state", data=env.get_state()), scene

@@ -427,6 +427,30 @@ config hash of the effective config (API-3: orchestrator + retry + agent config)
 written last). `reporting.load_run(dir)` reads it back. A run dir that cannot be created is recorded in
 `provenance.extra.notes`; the APIs still return a result.
 
+## UI events (`events.py`, ticket M7)
+
+The agent UI (M8) replays `runs/ui/<run>/events.jsonl` (schema `schemas/ui_events.py`) and `state.jsonl`. The
+orchestrator's emit points, all no-ops without an emitter:
+
+* `execute_skill` (API-2): `skill_start`, one `detector_status` per detector result in the `ExecutionResult`
+  (`pick_detector` -> `pick`, `basket_detector` -> `container`, press `detector` -> `button`) and `skill_result`
+  (status, typed error, failure mode, scalar metrics, `grasp_mode`, `why`: executor path `pick` / `walk` /
+  `play_motion` / `press` / `skill_executors:<id>`, motion source from API-1's provenance, condition, run folder);
+  the press path's `target_source=perception` also emits `perception_result` (`source: skill_target`);
+* `SkillToolEnv.perceive`: `perception_result` with the backend / algorithm the configuration chose
+  (`perceiver_info`: `gt` / `GTPickPerceiver` for the privileged scene graph);
+* pick runtimes (`IsaacPickRuntime._after_step`, `KinematicPickRuntime._advance`): `StateSampler` rows at
+  `events.state_hz` of sim time when `sim.state_sampler` is set (one attribute check per step otherwise);
+* `RunVideoMixin`: `video` start / stop events; `video_frame_index()` is stamped on every event (`video_frame`), so
+  the UI shows mp4 frame `video_frame - 1` next to the chat card.
+
+```python
+from agentic_humanoids.common.events import EventEmitter, StateSampler
+from agentic_humanoids.orchestrator.events import attach_events
+em = attach_events(runtime, EventEmitter.for_run(run_dir), StateSampler(run_dir))   # sim time + video frame bound
+env = SkillToolEnv(runtime); AgentLoop(provider).run(instruction, env)              # the loop finds env.events
+```
+
 ## Run videos (`video.py`, `configs/ui.yaml` `video`)
 Both Isaac runtimes (`isaac_runtime.IsaacButtonRuntime`, `pick.runtime.IsaacPickRuntime`) mix in `RunVideoMixin`. A
 runtime records only when asked: `video="auto"` or a `sim.cameras.VideoSession` (`make_video_session(scene_kind)`,
@@ -470,7 +494,8 @@ and every retry is a `{"event": "retry", "attempt": k}` row in the state log. Pe
 | `config.py` | `OrchestratorConfig` (`configs/orchestrator.yaml`) |
 | `play_motion.py` | API-2 `play_motion`: one named SONIC example clip, open loop, success = finished without a fall (155) |
 | `wrist.py` | API-2 `rotate_wrist` (wave2): mechanical wrist rotation from the current pose (minimum jerk, joint-limit clamp, closed-loop correction), no reset, registered at package import |
-| `agent_env.py` | `SkillToolEnv`: the agent loop's `ToolEnv` backed by API-2 `execute_skill` on a pick runtime (agent -> pick / rotate_wrist / place in sim) |
+| `agent_env.py` | `SkillToolEnv`: the agent loop's `ToolEnv` backed by API-2 `execute_skill` on a pick runtime (agent -> pick / rotate_wrist / place in sim); `events=` attaches a UI emitter, `perceive()` emits `perception_result`, `perception_info()`, `grasp_mode` |
+| `events.py` | UI event wiring (M7): `attach_events(runtime, emitter, state_sampler=None)` (``extra["events"]``, sim time, video frame, `sim.state_sampler`), `perceiver_info(perceiver)` (backend / algorithm / class), `perception_fields`, `skill_result_fields`, `detector_events`, `DETECTOR_KEYS` |
 | `geometry.py` | pelvis / robot_base frames, world<->pelvis, hand contact patch |
 | `motion_ops.py` | dwell, approach truncation (+stand blend, arm-raise onset, walking arm pose), reach arm lead-in from the measured arms (`fit` cut / pad), whole-body lead-in (`body_leadin_motion` pre-pose, `blend_body_from`), segment hand-off from the last tracked reference (`handoff_reference`, `reference_lead_in`), `prepend_frames` (frame numbers shifted), `pelvis_pitch_deg`, re-anchoring, tracker arguments |
 | `clearance.py` | hand clearance from the button face plane before the pre-press point (`enforce_clearance`), stroke on the press normal |
@@ -484,7 +509,7 @@ and every retry is a `{"event": "retry", "attempt": k}` row in the state log. Pe
 | `approach.py` | 140: standoff state (per hand), walk bank (double-support stops; foot-displacement index `feet_index` / `best_feet`), approach selection, corrective-step policy, `feet_midpoint` |
 | `runtime.py` | `SimRuntime` protocol, step recorder, segment result |
 | `isaac_runtime.py` | SONIC + button wall + in-loop detector (GPU); last tracked reference frame (`reference_frame`); run video (`RunVideoMixin`) |
-| `video.py` | run videos of the Isaac runtimes: `make_video_session`, `runtime_video` (opt-in, perception-safe), `RunVideoMixin` (`start_video` / `set_video_label` / `add_video_overlay` / `stop_video`) |
+| `video.py` | run videos of the Isaac runtimes: `make_video_session`, `runtime_video` (opt-in, perception-safe), `RunVideoMixin` (`start_video` / `set_video_label` / `add_video_overlay` / `stop_video`; `video_frame_index()` and `video` start / stop UI events) |
 | `skill_executors.py` | registry of skill executors: a new skill plugs into API-2 / API-3 with `register_skill_executor` |
 | `pipeline.py` | `configs/pipeline.yaml` -> wired API-3 runtime: agent provider, perceiver (gt or live camera), motion source |
 | `live_perception.py` | API-3 perceiver on live Isaac RTX torso-camera frames (perception backends; bwrap); `make_c3p_runtime` (C3p: fiducial in view, capture retries, `orch.extra["c3p"]` handles) |

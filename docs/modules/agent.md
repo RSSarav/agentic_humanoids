@@ -72,13 +72,21 @@ from agentic_humanoids.agent.loop import AgentLoop, ToolEnv, LoopResult
 from agentic_humanoids.agent.tools import derive_tools
 from agentic_humanoids.agent.fake_sort import FakeSortExecutor, InjectedFailure
 derive_tools(registry, scene_graph, cfg=None, provider_format="neutral")   # perceive, get_state, <skills>(object_id) or <skill>(**arguments), done, report_infeasible
-AgentLoop(provider, registry=None, cfg=None, *, clock=time.monotonic, observer=None)
-  .run(instruction, env: ToolEnv, budget=None) -> LoopResult   # status done | infeasible | budget_exhausted | provider_error
+AgentLoop(provider, registry=None, cfg=None, *, clock=time.monotonic, observer=None, events=None)
+  .run(instruction, env: ToolEnv, budget=None, events=None) -> LoopResult   # status done | infeasible | budget_exhausted | provider_error
 # ToolEnv: perceive() -> SceneGraph; get_state() -> dict; run_skill(skill_id, object_id, arguments=None) -> ToolResult(ok, error_code, message, data)
 env = FakeSortExecutor(failures=[InjectedFailure("place", "bucket_green")])
 res = AgentLoop(make_provider("mock_loop")).run("sort the cubes by colour", env)
 res.status, env.verdict()["n_sorted"]                            # ('done', 3)
 ```
+
+UI events (M7): with an `EventEmitter` (``events=`` on the loop or on `run`, or the environment's `env.events`) the
+loop writes the agentic trace: `session_state` and `user_message` at the start, a `perception_result` for its own
+perceive calls (unless the environment emits one, `env.emits_perception`), `agent_text`, `tool_call_start`
+(`tool_kind`, `attempt`, `retry_of` = the previous call with the same tool and arguments) and `tool_call_result`
+(`ok` / `failed` / `rejected`, duration, the data the model saw, `why`), `error` for a reply without a tool call or a
+provider failure, and `session_state` + `task_complete` (task verdict from `env.verdict()` when present) at the end.
+Events the environment emits while a call runs carry that call's `call_id`. Schema: [schemas.md](schemas.md#ui-events-m7).
 
 Providers for the loop: `mock_loop` (deterministic test double), `claude_cli` (local `claude -p` with
 `--json-schema`, one tool call per process, no API key) and `replay` with a by-hash cassette recorded through

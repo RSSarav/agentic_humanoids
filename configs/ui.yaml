@@ -96,3 +96,11 @@ video:
       size_m: [0.6, 1.0, 0.75]    # x (depth), y (width), z (height); top at z = 0.75
       center_m: [1.05, 0.0, 0.375]
       rgb: [0.55, 0.4, 0.25]
+events:                     # M7 event stream (common.events): what an episode writes to runs/ui/<run>/ for the UI
+  runs_subdir: runs/ui      # run folders: <repo>/<runs_subdir>/<run_id>/ (events.jsonl, state.jsonl, video/)
+  events_file: events.jsonl # schema: schemas/ui_events.py (golden schemas/json/ui_events.json)
+  state_file: state.jsonl   # robot / object state for the UI's 2D canvas (StateSampler), not in the event stream
+  state_hz: 10.0            # StateSampler rate in simulator time (plan section 4: 10 Hz)
+  state_decimals: 4         # rounding of state.jsonl numbers (0.1 mm / 1e-4 rad)
+  max_text_chars: 4000      # agent text / tool summaries longer than this are cut (marked with ...)
+  max_errors_kept: 20       # emit failures remembered on the emitter (an emit never stops a run)
