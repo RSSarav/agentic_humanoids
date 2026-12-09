@@ -61,7 +61,7 @@ def test_registry_reads_through_the_legacy_view_and_refs_resolve_identically():
 def test_not_generated_kinds(cat):
     rw, pm, wk = (legacy_view(cat.get(s), cat) for s in ("rotate_wrist", "play_motion", "walk_to"))
     assert (rw.pipeline, rw.target_kind, rw.required_inputs, rw.generates) == (
-        "mechanical", "joint_command", ["side", "axis", "angle_deg"], False)
+        "mechanical", "joint_command", ["side", "axis"], False)
     assert (pm.pipeline, pm.target_kind, pm.generates) == (None, "named_clip", False)
     assert (wk.pipeline, wk.success_detector, wk.generates) == ("sonic_planner", None, False)
     assert all(not cat.get(s).generates for s in ("rotate_wrist", "play_motion", "walk_to"))

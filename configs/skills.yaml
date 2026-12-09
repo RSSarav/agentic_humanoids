@@ -244,7 +244,7 @@ skills:
     aliases: [rotate wrist, rotate the wrist, turn the wrist, twist the wrist, turn the hand, rotate the hand]
     target:
       kind: joint_command
-      required_inputs: [side, axis, angle_deg]
+      required_inputs: [side, axis]       # plus exactly one of angle_deg (relative) / target_deg (absolute)
       effector: {link: wrist, tip_offset_m: [0.0, 0.0, 0.0]}
       contact_semantics: none
     motion: null                         # nothing is sampled: the orchestrator builds the reference
@@ -252,5 +252,5 @@ skills:
     detector: {name: wrist_angle_reached}
     agent:
       enabled: false                     # loop tool: configs/agent/loop.yaml tools.skills (plan_sequence has no argument field for it)
-      description: "Rotate one wrist joint (left or right hand; roll, pitch or yaw) by an angle in degrees, holding the rest of the body still. Works while holding an object: the object turns with the hand."
-      required_arguments: [side, axis, angle_deg]
+      description: "Rotate one wrist joint (left or right hand; roll, pitch or yaw) by an angle or to an absolute angle in degrees, holding the rest of the body still. Works while holding an object: the object turns with the hand."
+      required_arguments: [side, axis]   # plus exactly one of angle_deg / target_deg

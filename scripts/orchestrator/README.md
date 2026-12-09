@@ -33,3 +33,4 @@ This README is drafted from each file's own docstring or header comment (`script
 | `smoke_execute_skill.py` | Script-only API-2 smoke test (060.2 acceptance call; no CLI, no agent): runs ``execute_skill`` and checks the result schema. |
 | `smoke_stream1.py` | Smoke runs of the API-2 / API-3 switches added in stream 1 (sonic env, one GPU, one Isaac process per group). |
 | `summarize_runs.py` | Print markdown tables from orchestrator experiment ``summary.json`` files (run_button_experiment / run_nl_button). |
+| `wrist_effort_probe.py` | Why a wrist joint stops short in Isaac: per-step reference / SONIC action / PD target / measured angle / torque of the six wrist joints during `rotate_wrist` calls, the asset's limits and gains, and a verdict per call (`policy_target`, `effort_limit`, `joint_limit`, `tracking`). Physics only (any cluster). |
