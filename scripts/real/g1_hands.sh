@@ -100,8 +100,8 @@ _pick_stream() {  # <run> <stream_motion.py arguments>: a motion with a hand par
     _press_hand || return 1  # no schedule: the motion is treated as a press, as without hand steps
   fi
   robot "python3 $TOOLS/stream_motion.py $2$hands" || return $?
-  if _hand_has hand_steps.json; then  # after the motion: hand_run.py waits the motion's whole duration first
-    robot "python3 $TOOLS/hand_run.py steps $hd/hand_steps.json --phase after --motion ${2%% *} --out $hd --yes"
+  if _hand_has hand_steps.json; then  # after the motion: hand_run.py waits until the motion has ended (plus its margin)
+    robot "python3 $TOOLS/hand_run.py steps $hd/hand_steps.json --phase after --motion ${2%% *}${hands:+ --sent $hd/motion_sent.json} --out $hd --yes"
   fi
 }
 
@@ -163,8 +163,8 @@ EOF
     echo
     echo "HAND STEPS: stream / run also run these on the robot (they ask for yes first; run_real.sh + T does not):"
     server "$(_hand_py hand_steps) describe runs/real/$1" | sed 's/^/  /' || true
-    echo "A step after the motion starts once the motion's whole duration has passed since the stream command returned"
-    echo "(at once after the send; with a hand schedule, after its last timed action)."
+    echo "A step after the motion starts once the motion's last frame is due plus a margin (hand_run.py --margin-s),"
+    echo "counted from the send when the motion has a hand schedule, else from the return of the stream command."
   fi
 }
 

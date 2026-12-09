@@ -8,8 +8,10 @@ is started with that moment as time zero (plus --hand-t0-offset):
   python3 inspire_hand.py track --config gripper.json [--grasps hand_grasps.json] --track hand_schedule.json
       --start-on epoch --t0 <unix s> --yes --log <hand-out>/hand_log.jsonl --result <hand-out>/hand_result.json
 (--grasps when hand_grasps.json is next to the hand tool. An action with a grasp type needs that file with the type,
-and hand_skill.py: without them nothing is sent, exit 3.)
-stream_motion.py then waits for it and exits 4 if it failed; the motion was sent by then and keeps playing.
+and hand_skill.py; a two-hand type (the clamp) must be scheduled for both hands at the same time. Otherwise nothing is
+sent, exit 3.) The moment of the send is written to <hand-out>/motion_sent.json.
+stream_motion.py then waits for the hand tool, prints what its result says (pre-shapes, each action, grasp type, two
+hands together or not) and exits 4 if it failed; the motion was sent by then and keeps playing.
 
 The hand state before the motion (the schedule's "before") is not set here: scripts/real/g1_task.sh reads it with
   python3 hand_run.py before hand_schedule.json
@@ -19,11 +21,13 @@ Sample output:
 Hand steps of a plan (close_hand / open_hand run on their own; hand_steps.json is written by g1_task.sh push):
   python3 hand_run.py steps hand_steps.json --list                    # what would run; nothing moves
   python3 hand_run.py steps hand_steps.json --out DIR --yes           # MOVES: every step, in order
-  python3 hand_run.py steps hand_steps.json --phase after --motion <reference folder> --out DIR --yes
+  python3 hand_run.py steps hand_steps.json --phase after --motion <reference folder> [--sent DIR/motion_sent.json]
+      [--margin-s 1.0] --out DIR --yes
 Each step runs `python3 hand_skill.py <step args> --grasps hand_grasps.json --config gripper.json --result
 DIR/<step>_result.json [--yes]` (files next to this script). --phase before / after picks the steps on that side of
-the plan's motion; with --motion the steps wait for the motion's whole duration first (its frame count at 50 Hz;
-call this once stream_motion.py has returned). The first step that does not succeed stops the rest.
+the plan's motion; with --motion the steps wait until the motion has ended (its frame count at 50 Hz) plus --margin-s:
+counted from the send time in --sent (written by stream_motion.py --hands for this motion), else from now (call this
+once stream_motion.py has returned). The first step that does not succeed stops the rest.
 Exit code: 0 every step succeeded, 1 a step did not, 3 nothing was run (bad file, missing tool or library).
 Sample output:
   hand step step0 (close_hand): grasp --type power --hand right
@@ -44,6 +48,7 @@ HANDS = ("left", "right", "both")
 STEP_ACTIONS = ("grasp", "release")      # hand_skill.py commands a plan's hand step may run
 EXIT_REFUSED = 3                         # the hand part cannot run: nothing was sent
 EXIT_FAILED = 4                          # the motion was sent, the hand tool failed
+AFTER_MARGIN_S = 1.0                     # a step after a motion starts this long after the motion's last frame is due
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 
@@ -106,16 +111,68 @@ def hand_argv(tool, config, schedule, t0, out_dir, grasps=None):
                "--log", os.path.join(out_dir, "hand_log.jsonl"), "--result", os.path.join(out_dir, "hand_result.json")])
 
 
+def typed_problem(actions, known):
+    """Why the grasp library (its "grasps": {type: {"stages": [...]}}) cannot run a schedule's typed grasps, or None.
+
+    A type without closing stages is a two-hand type (the clamp): the hand tool runs it only when exactly two hands
+    have it at the same t_s, as one grasp.
+    Sample: typed_problem([(8.0, "right", "grasp", "clamp")], {"clamp": {"stages": []}})
+            -> 'the two-hand grasp type clamp at 8.00 s is scheduled for 1 hand(s): it needs both hands at the same time'
+    """
+    for t, _, action, kind in actions:
+        if action != "grasp" or not kind:
+            continue
+        if kind not in known:
+            return f"no grasp type {kind} (it has {', '.join(sorted(known))})"
+        hands = {h for t2, h, a2, k2 in actions if (t2, a2, k2) == (t, action, kind)}
+        if not known[kind].get("stages") and len(hands) != 2:
+            return f"the two-hand grasp type {kind} at {t:.2f} s is scheduled for {len(hands)} hand(s): it needs both hands at the same time"
+    return None
+
+
+def result_lines(result):
+    """What a hand tool result says happened, one line per pre-shape and per action that fired.
+
+    Sample: result_lines({"preshaped": {"right": {"grasp_type": "tripod", "reached": True, "idle_ok": True}}, "events": [
+                {"event": "grasp", "t_s": 8.08, "hand": "right", "late_s": 0.01, "grasp_type": "tripod", "held": True}]})
+            -> ['right pre-shaped for tripod at the start: reached, idle-force check passed',
+                't=  8.08 s  right grasp (tripod): HELD, 0.01 s late']
+    """
+    lines = []
+    for name, p in sorted((result.get("preshaped") or {}).items()):
+        check = "" if p.get("idle_ok") is None else ", idle-force check " + ("passed" if p["idle_ok"] else "FAILED")
+        lines.append(f"{name} pre-shaped for {p.get('grasp_type')} at the start: {'reached' if p.get('reached') else 'NOT reached'}"
+                     + check + (f" ({p['reason']})" if p.get("reason") else ""))
+    for e in result.get("events") or []:
+        if e.get("event") not in HAND_ACTIONS:
+            continue
+        line = f"t={e.get('t_s', 0.0):6.2f} s  {e.get('hand')} {e['event']}"
+        if e["event"] == "grasp":
+            line += (f" ({e.get('grasp_type', 'fixed')})" + (f" together with {e['together_with']}" if e.get("together_with") else "") + ": "
+                     + ("HELD" if e.get("held") else f"REFUSED: {e['refused']}" if e.get("refused") else
+                        "NOT HELD" + (f" ({e['reason']})" if e.get("reason") else "")))
+        line += f", {e['late_s']:.2f} s late" if isinstance(e.get("late_s"), (int, float)) else ""
+        lines.append(line + (f"; idle-force check {e['idle_check']}" if e.get("idle_check") else ""))
+    if result.get("stopped_early"):
+        lines.append("the tool stopped before every action had fired")
+    if result.get("error"):
+        lines.append(f"error: {result['error']}")
+    if result.get("held_at"):
+        lines.append(f"every joint was commanded to its measured angle: {result['held_at']}")
+    return lines
+
+
 class HandRun:
     """The hands of one streamed motion: checked and printed on creation, start() right after the send, finish() at the end.
 
     Raises ValueError (nothing may be sent then) when the schedule is unreadable or does not fit the motion, or when
     it has actions and the hand tool, a given config or the output folder is missing, or names a grasp type that the
-    grasp library next to the tool (hand_grasps.json, with hand_skill.py) cannot run.
+    grasp library next to the tool (hand_grasps.json, with hand_skill.py) cannot run (typed_problem).
+    start() also writes <out>/motion_sent.json ({"t_sent", "frames", "duration_s"}) for the hand steps after the motion.
     """
 
     def __init__(self, schedule, n_frames, out_dir=None, tool=None, config=None, t0_offset=0.0):
-        self.path, self.offset, self.proc, self.why = schedule, t0_offset, None, None
+        self.path, self.offset, self.proc, self.why, self.frames = schedule, t0_offset, None, None, n_frames
         self.sched = load_schedule(schedule)
         self.out = out_dir or os.path.dirname(os.path.abspath(schedule))
         self.tool = tool or os.path.join(HERE, "inspire_hand.py")
@@ -123,7 +180,7 @@ class HandRun:
         self.config = config or (default if os.path.isfile(default) else None)
         grasps = os.path.join(os.path.dirname(os.path.abspath(self.tool)), "hand_grasps.json")
         self.grasps = grasps if os.path.isfile(grasps) else None   # typed grasps (g1_task.sh refreshes the file)
-        self.result = os.path.join(self.out, "hand_result.json")
+        self.result, self.sent = os.path.join(self.out, "hand_result.json"), os.path.join(self.out, "motion_sent.json")
         before = ", ".join(f"{h} {s}" for h, s in self.sched["before"])
         print(f"hands: {len(self.sched['actions'])} timed action(s) from {schedule}"
               + (f"; set before the motion: {before}" if before else ""), flush=True)
@@ -132,34 +189,41 @@ class HandRun:
         bad = schedule_mismatch(self.sched, n_frames)
         if bad:
             raise ValueError(f"{schedule}: {bad}")
+        try:   # a send time or a result left by an earlier attempt must not be taken for this one
+            os.makedirs(self.out, exist_ok=True)
+            for old in (self.sent, self.result):
+                if os.path.exists(old):
+                    os.remove(old)
+        except OSError as e:
+            raise ValueError(f"cannot prepare the hand output folder {self.out} ({e})") from None
         if not self.sched["actions"]:
             return
         if not os.path.isfile(self.tool):
             raise ValueError(f"the plan moves the hands and the hand tool {self.tool} is missing (scripts/real/g1_task.sh setup)")
         if config and not os.path.isfile(config):
             raise ValueError(f"the hand config {config} is missing")
-        typed = sorted({kind for _, _, _, kind in self.sched["actions"] if kind})
-        if typed:   # without the library the tool would run its fixed close instead; an unknown type fails after the send
+        typed = sorted({kind for _, _, action, kind in self.sched["actions"] if kind and action == "grasp"})
+        if typed:   # without the library the tool would run its fixed close instead; a type it refuses fails after the send
             try:
                 with open(grasps) as f:
-                    known = json.load(f)["grasps"]
-                typed = [k for k in typed if not (known.get(k) or {}).get("stages")]
+                    bad = typed_problem(self.sched["actions"], json.load(f)["grasps"])
             except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
                 raise ValueError(f"the plan asks for grasp type {', '.join(typed)} and the grasp library {grasps} "
                                  f"cannot be read ({e}); scripts/real/g1_task.sh refreshes it on every run") from None
-            if typed:
-                raise ValueError(f"the grasp library {grasps} has no one-hand grasp type {', '.join(typed)}")
+            if bad:
+                raise ValueError(f"the grasp library {grasps}: {bad}")
             if not os.path.isfile(os.path.join(os.path.dirname(grasps), "hand_skill.py")):
                 raise ValueError(f"typed grasps need hand_skill.py next to {self.tool} (scripts/real/g1_task.sh setup)")
-        try:
-            os.makedirs(self.out, exist_ok=True)
-            if os.path.exists(self.result):   # a result left by an earlier attempt must not pass for this one
-                os.remove(self.result)
-        except OSError as e:
-            raise ValueError(f"cannot prepare the hand output folder {self.out} ({e})") from None
 
     def start(self, t_sent):
-        """Start the hand tool with time zero = t_sent + offset (call right after the motion is sent); never raises."""
+        """Note the send time (motion_sent.json) and start the hand tool with time zero = t_sent + offset (call right
+        after the motion is sent); never raises."""
+        try:
+            with open(self.sent + ".tmp", "w") as f:
+                json.dump({"t_sent": t_sent, "frames": self.frames, "duration_s": self.frames / FPS}, f)
+            os.replace(self.sent + ".tmp", self.sent)
+        except OSError as e:   # the hand steps after the motion then count their wait from when they start
+            print(f"hands: could not write {self.sent} ({e})", flush=True)
         if not self.sched["actions"]:
             return
         cmd = hand_argv(self.tool, self.config, self.path, t_sent + self.offset, self.out, self.grasps)
@@ -178,13 +242,19 @@ class HandRun:
                 self.proc.terminate()
                 rc = self.proc.wait()
             self.why = None if rc == 0 else f"exited with code {rc}"
+            try:
+                with open(self.result) as f:
+                    lines = result_lines(json.load(f))
+            except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
+                lines = [f"no readable result ({e})"]
+            print(f"hands: the hand tool exited {rc}; its result {self.result} says:", flush=True)
+            for line in lines:
+                print(f"  {line}", flush=True)
         if self.why:
             print(f"stream_motion: HAND TOOL FAILED: {self.why}. THE MOTION WAS ALREADY SENT: the controller plays it "
                   f"without the planned hand actions, or with part of them. Watch the robot; stop it in the controller "
                   f"terminal if needed. Hand log and result, if any: {self.out}", file=sys.stderr, flush=True)
             return EXIT_FAILED
-        if self.sched["actions"]:
-            print(f"hands: the hand tool exited 0 (every action fired, every grasp held); result {self.result}", flush=True)
         return 0
 
 
@@ -226,6 +296,30 @@ def motion_seconds(motion_dir):
     return rows / FPS
 
 
+def after_motion_wait(motion_dir, sent_file=None, margin_s=AFTER_MARGIN_S, now=None):
+    """(seconds to wait before a step after the motion, how that was counted): until the motion's end plus margin_s.
+
+    The end is the send time in sent_file (motion_sent.json of this motion: same frame count, not in the future) plus
+    the motion's duration; without a usable send time it is counted from now, which is later, never earlier.
+    Sample: a 1352-frame motion sent 10.4 s ago, margin 1.0 -> (17.64, "sent 10.4 s ago")
+    """
+    now = time.time() if now is None else now
+    duration = motion_seconds(motion_dir)
+    if sent_file:
+        try:
+            with open(sent_file) as f:
+                sent = json.load(f)
+            ago = now - float(sent["t_sent"])
+            if sent.get("frames") == round(duration * FPS) and ago >= 0:
+                return max(0.0, duration + margin_s - ago), f"sent {ago:.1f} s ago"
+            why = f"{sent_file} is not of this motion"
+        except (OSError, ValueError, KeyError, TypeError) as e:
+            why = f"no send time in {sent_file} ({e})"
+    else:
+        why = "no send time"
+    return duration + margin_s, f"{why}: counted from now"
+
+
 def step_argv(step, tool, out_dir, yes):
     """Command line of the hand skill for one step.
 
@@ -239,9 +333,10 @@ def step_argv(step, tool, out_dir, yes):
                "--result", os.path.join(out_dir, f"{step['step']}_result.json")] + (["--yes"] if yes else []))
 
 
-def run_steps(path, phase="all", out_dir=None, motion_dir=None, yes=False, list_only=False, tool=None):
+def run_steps(path, phase="all", out_dir=None, motion_dir=None, yes=False, list_only=False, tool=None, sent_file=None,
+              margin_s=AFTER_MARGIN_S):
     """Run (or list) the hand steps of one phase, in order; returns the exit code (0, 1 a step did not succeed,
-    3 nothing was run)."""
+    3 nothing was run). With motion_dir they first wait for the motion to end (after_motion_wait)."""
     tool = tool or os.path.join(HERE, "hand_skill.py")
     out = out_dir or os.path.dirname(os.path.abspath(path))
     try:
@@ -255,7 +350,7 @@ def run_steps(path, phase="all", out_dir=None, motion_dir=None, yes=False, list_
         for need in (tool, os.path.join(os.path.dirname(tool), "hand_grasps.json")):
             if not os.path.isfile(need):
                 raise ValueError(f"{need} is missing (scripts/real/g1_task.sh setup; the grasp library is refreshed on every run)")
-        wait = motion_seconds(motion_dir) if motion_dir else 0.0
+        wait, how = after_motion_wait(motion_dir, sent_file, margin_s) if motion_dir else (0.0, "")
         os.makedirs(out, exist_ok=True)
         for s in steps:   # a result left by an earlier attempt must not pass for this one
             old = os.path.join(out, f"{s['step']}_result.json")
@@ -264,8 +359,9 @@ def run_steps(path, phase="all", out_dir=None, motion_dir=None, yes=False, list_
     except (OSError, ValueError) as e:
         print(f"hand steps: NOT RUN: {e}", file=sys.stderr, flush=True)
         return EXIT_REFUSED
-    if wait:
-        print(f"hand steps: waiting {wait:.1f} s for the motion to finish ({os.path.basename(os.path.normpath(motion_dir))})", flush=True)
+    if motion_dir:
+        print(f"hand steps: waiting {wait:.1f} s for the motion to finish ({os.path.basename(os.path.normpath(motion_dir))}, "
+              f"{motion_seconds(motion_dir):.1f} s + {margin_s:g} s; {how})", flush=True)
         time.sleep(wait)
     for i, s in enumerate(steps):
         print(f"hand step {s['step']} ({s.get('skill_id') or s['args'][0]}): {' '.join(s['args'])}", flush=True)
@@ -291,12 +387,16 @@ def main(argv=None):
     p.add_argument("file")
     p.add_argument("--phase", choices=("all", "before", "after"), default="all", help="side of the plan's motion")
     p.add_argument("--out", metavar="DIR", help="folder for <step>_result.json (default: next to the file)")
-    p.add_argument("--motion", metavar="DIR", help="reference folder just streamed: wait its duration first")
+    p.add_argument("--motion", metavar="DIR", help="reference folder just streamed: wait until it has ended first")
+    p.add_argument("--sent", metavar="FILE", help="motion_sent.json of that motion (stream_motion.py --hands): its send "
+                                                  "time; without it the wait is counted from now")
+    p.add_argument("--margin-s", type=float, default=AFTER_MARGIN_S,
+                   help=f"seconds after the motion's last frame is due before the first step (default {AFTER_MARGIN_S})")
     p.add_argument("--yes", action="store_true", help="passed on to hand_skill.py: do not ask before moving")
     p.add_argument("--list", action="store_true", help="only print the steps")
     a = ap.parse_args(argv)
     if a.cmd == "steps":
-        return run_steps(a.file, a.phase, a.out, a.motion, a.yes, a.list)
+        return run_steps(a.file, a.phase, a.out, a.motion, a.yes, a.list, sent_file=a.sent, margin_s=a.margin_s)
     try:
         sched = load_schedule(a.schedule)
     except ValueError as e:

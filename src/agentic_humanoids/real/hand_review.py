@@ -33,6 +33,7 @@ __all__ = ["DEFAULT_MAX_LATE_S", "describe_schedule", "review_hands", "review_fi
 #: An action that fires later than this after its planned time fails the review (the tool reports ``late_s``).
 DEFAULT_MAX_LATE_S = 0.5
 _TIME_TOL_S = 1e-3  # a result event belongs to the planned action with the same hand, action and time
+_ACTIONS = ("open", "grasp", "release")  # the scheduled actions; any other event (start, preshape, ...) is not one
 
 
 def describe_schedule(schedule: dict[str, Any]) -> list[str]:
@@ -60,8 +61,19 @@ def _events(result: Any) -> tuple[dict[str, Any], list[dict[str, Any]] | None]:
         result = result["hands"]
     if not isinstance(result, dict) or not isinstance(result.get("events"), list):
         return (result if isinstance(result, dict) else {}), None
-    skip = ("start", "sample", "playback_stopped")
-    return result, [e for e in result["events"] if isinstance(e, dict) and e.get("event") not in skip]
+    return result, [e for e in result["events"] if isinstance(e, dict) and e.get("event") in _ACTIONS]
+
+
+def _preshapes(result: dict[str, Any]) -> list[dict[str, Any]]:
+    """The pre-shapes ``track --grasps`` did at the start (a hand whose first action is a typed grasp), by hand."""
+    pre = result.get("preshaped") if isinstance(result.get("preshaped"), dict) else {}
+    keys = ("grasp_type", "reached", "idle_ok", "reason", "seconds")
+    return [{"hand": hand, **{k: rec.get(k) for k in keys}} for hand, rec in sorted(pre.items()) if isinstance(rec, dict)]
+
+
+def _preshape_text(pre: dict[str, Any]) -> str:
+    state = "not reached" if not pre["reached"] else "the idle-force check failed" if pre["idle_ok"] is False else "reached"
+    return f"{pre['hand']} pre-shape ({pre['grasp_type']}) at the start: {state}" + (f" ({pre['reason']})" if pre.get("reason") else "")
 
 
 def _num(v: Any) -> float | None:
@@ -72,7 +84,14 @@ def review_hands(schedule: dict[str, Any], result: dict[str, Any] | None,
                  max_late_s: float = DEFAULT_MAX_LATE_S) -> dict[str, Any]:
     """Compare the hand tool's result with the schedule; ``passed`` only if every claim could be checked and holds.
 
-    Not passed when: there is no result, the tool stopped early, a planned action has no event, an event does not
+    A result of ``track --grasps`` also carries ``preshaped`` (the pre-shape each hand with a typed first grasp did at
+    the start; a ``preshape`` event is not an action) and, per grasp, ``together_with`` (a two-hand type ran on both
+    hands as one), ``idle_check`` / ``idle_check_why`` and ``refused``; a tool that gave up has ``error`` and, after a
+    lost hand, ``held_at``. They are reported (``preshapes``, the grasp entries, ``error``, ``held_at``). A pre-shape
+    that was not reached or failed its idle-force check is not a failure by itself: the grasp checks again when it
+    fires, and the review fails when that grasp was then refused or did not hold.
+
+    Not passed when: there is no result, the tool stopped early or with an error, a planned action has no event, an event does not
     say how late it fired or fired more than ``max_late_s`` late, a grasp is not reported as held, a grasp the schedule
     gives a type (``"grasp": "tripod"``) ran as another one (``grasp_type`` of its event), or the result has actions
     the schedule does not (the result of another run). A schedule without timed actions passes with no result.
@@ -100,9 +119,16 @@ def review_hands(schedule: dict[str, Any], result: dict[str, Any] | None,
         out["passed"] = not problems
         return out
     result, events = _events(result)
+    if "preshaped" in result or "held_at" in result or result.get("error"):  # a result without these reviews as before
+        out.update(preshapes=_preshapes(result), error=result.get("error"), held_at=result.get("held_at"))
+    if result.get("error"):  # the tool gave up (a lost hand, a refusal before anything moved) or was interrupted
+        held = f"; every joint was commanded to its measured angle: {result['held_at']}" if result.get("held_at") else ""
+        problems.append(f"the hand tool stopped with an error: {result['error']}{held}")
     if events is None:
-        problems.append("the hand result has no list of events")
+        if not result.get("error"):
+            problems.append("the hand result has no list of events")
         return out
+    pre_of = {p["hand"]: p for p in out.get("preshapes") or []}
     out["stopped_early"] = bool(result.get("stopped_early"))
     if out["stopped_early"]:
         problems.append("the hand tool stopped early (the playback ended first)")
@@ -134,10 +160,20 @@ def review_hands(schedule: dict[str, Any], result: dict[str, Any] | None,
                 if ev.get("grasp_type") != a["grasp"]:
                     ran = f"ran as '{ev['grasp_type']}'" if ev.get("grasp_type") else "the result does not say which grasp ran"
                     problems.append(f"{what}: {ran}, the schedule asks for '{a['grasp']}'")
+            grasp.update({k: ev[k] for k in ("together_with", "idle_check", "idle_check_why", "refused") if ev.get(k)})
+            other = ev.get("together_with")  # a two-hand grasp (the clamp): both hands as one, held on both or neither
+            if other and not any(b.get("hand") == other and b.get("action") == "grasp" and b.get("grasp") == a.get("grasp")
+                                 and abs(float(b.get("t_s", 0.0)) - t) <= _TIME_TOL_S for b in planned):
+                problems.append(f"{what} ran together with the {other} hand, which the schedule does not ask for")
             out["grasps"].append(grasp)
             grasp_of[str(hand)] = grasp
-            if not grasp["held"]:
-                problems.append(f"{what} did not hold" if ev.get("held") is False else f"{what}: the result does not say it held")
+            if ev.get("refused"):  # the driver's idle-force check stopped it; say so, and what the pre-shape found
+                pre = pre_of.get(str(hand))
+                bad = pre is not None and (not pre["reached"] or pre["idle_ok"] is False)
+                problems.append(f"{what} was refused: {ev['refused']}" + (f"; {_preshape_text(pre)}" if bad else ""))
+            elif not grasp["held"]:
+                why = f" ({ev['reason']})" if ev.get("reason") else ""
+                problems.append(f"{what} did not hold{why}" if ev.get("held") is False else f"{what}: the result does not say it held")
         elif str(hand) in grasp_of:
             grasp_of.pop(str(hand))["lowest_force_while_held"] = _num(ev.get("lowest_force_while_held"))
     if events:
@@ -192,8 +228,10 @@ def summary_line(review: dict[str, Any]) -> str:
     if not review["passed"]:
         return f"HAND REVIEW FAIL: {head}; " + "; ".join(review["problems"])
     grasps = [f"{g['hand']} grasp{' (' + g['grasp_type'] + ')' if g.get('grasp_type') else ''} at {g['t_s']:.2f} s HELD"
+              + (f" together with {g['together_with']}" if g.get("together_with") else "")
               + (f" (peak force {g['peak_force']})" if g.get("peak_force") is not None else "") for g in review["grasps"]]
-    return f"HAND REVIEW PASS: {head}" + "".join(f"; {g}" for g in grasps)
+    pre = [_preshape_text(p) for p in review.get("preshapes") or []]
+    return f"HAND REVIEW PASS: {head}" + "".join(f"; {g}" for g in grasps + pre)
 
 
 def main(argv: list[str] | None = None) -> int:

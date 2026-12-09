@@ -476,7 +476,9 @@ checks on every grasp; the full MuJoCo sim gate stays opt-in (`AH_SKIP_GATE=1` a
 
 A pick step has a hand schedule next to its motion, `runs/real/<run>/<step>/hand_schedule.json`: the hand state to set
 before the motion (`before`: `open` or `close`) and timed `open` / `grasp` / `release` actions, in seconds from the
-start of the streamed motion. A press has no schedule and runs as before.
+start of the streamed motion. A press has no schedule and runs as before. A two-hand pick
+([hand_skills.md](hand_skills.md) "Two-hand pick") is a schedule with `"arm": "both"`: both hands opened before the
+motion, `"grasp": "clamp"` on both at the same time, `release` on both later; the steps below are the same.
 
 1. Once: `scripts/real/g1_task.sh setup` (installs `inspire_hand.py`, `hand_run.py` and `hand_skill.py` in the
    robot's tools folder).
@@ -487,16 +489,25 @@ start of the streamed motion. A press has no schedule and runs as before.
    `scripts/real/g1_task.sh stream <run>` (or `run <run>`). It sets each `before` state (`gripper <hand> open|close`)
    and does not stream if a hand fails to move. Then `stream_motion.py --hands` sends the motion and starts
    `inspire_hand.py track` with the moment of the send as time zero; each hand action prints a line as it fires.
+   A hand whose first action is a typed grasp is moved to that grasp's pre-shape as soon as the tool starts. When the
+   tool ends, `hand_run.py` prints what its result says: each pre-shape (reached, idle-force check), each action with
+   its lateness, each grasp with its type, `together with <hand>` for a two-hand grasp, and `HELD`, `NOT HELD (why)`
+   or `REFUSED: why`.
 4. `scripts/real/g1_task.sh review <run>`: also copies `hand_log.jsonl` and `hand_result.json` from the robot to
    `runs/real/<run>/<step>/robot_logs/hand/`, writes `<step>/hand_review.json` and prints `HAND REVIEW PASS` or
    `HAND REVIEW FAIL: <why>`. `review` fails if the motion check or the hand review fails.
 
 * The hand review (`src/agentic_humanoids/real/hand_review.py`) passes when every scheduled action fired, none more
   than 0.5 s late (`--max-late-s`), every grasp was reported held, a grasp with a type (`"grasp": "tripod"`) ran as
-  that type, and the hand tool did not stop early. No result file is a failed review.
+  that type, and the hand tool did not stop early or with an error. No result file is a failed review.
+  `hand_review.json` also has the pre-shapes (`preshapes`), per grasp `together_with`, `idle_check`,
+  `idle_check_why` and `refused`, and for a tool that gave up its `error` and `held_at` (the angles each hand was
+  commanded to hold). A pre-shape that was not reached, or whose idle-force check failed, is reported and does not
+  fail the review by itself: the grasp checks again when it fires, and the review fails when that grasp was refused
+  or did not hold. A two-hand grasp holds on both hands or on neither.
 * `stream_motion.py --hands` exits 3 without sending anything when the schedule cannot be read, does not fit the
   motion (frame count, an action after its end), has actions and no hand tool, or names a grasp type that
-  `hand_grasps.json` in the tools folder does not have (see the next subsection); it exits 4 when the hand tool
+  `hand_grasps.json` in the tools folder cannot run (see the next subsection); it exits 4 when the hand tool
   failed after the motion was sent (the motion keeps playing; stop it in the controller terminal if needed).
 * Whether a plan has a schedule is what its `summary.json` says (`hand_schedule`); `push` stops if the file it names
   is not `<step>/hand_schedule.json` or is missing.
@@ -506,11 +517,22 @@ start of the streamed motion. A press has no schedule and runs as before.
   second terminal on the robot before pressing `T` (time zero from `motion_playing.csv`, `docs/inspire_hands.md`
   section 6).
 
+On the fake hands (`tests/unit/test_hand_chain.py`), seconds after the send: a `power` pre-shape was reached at 3.5 s
+and the grasp planned at 8.08 s closed the hand from 8.17 s; in the two-hand pick the left hand was a paddle at 3.5 s
+and the right at 6.5 s (one after the other), the clamp planned at 11.04 s was held at 11.67 s, and the releases
+planned at 20.50 s fired 0.00 s (left) and 0.32 s (right) late: the tool opens one hand after the other. With every
+hand test file running on the same machine the right release was 0.53 s and 0.56 s late, over the review's limit,
+and the review failed on it. When one hand feels nothing the clamp waits its `hold_wait_s` (10 s), longer than the
+9.46 s to the planned release: both grasps are `NOT HELD`, the releases fired 1.30 s and 1.63 s late, and the
+review fails on all four.
+
 Not verified:
 * anything on the robot or on real hands. `tests/unit/test_hand_chain.py` runs planner, `push`, `run` / `stream` and
   `review` with the robot tools (`stream_motion.py`, `hand_run.py`, `inspire_hand.py track`, `gripper.py`) on two
   fake hands; `ssh` / `scp`, the controller and its logs are stand-ins, and the pick is planned without the
   deploy's CSV writer (the test writes a reference folder with the planned number of frames);
+* that an object pressed on a paddle reads on the fingertip force sensors (the fake hands of the two-hand test get
+  a force on four fingers 1 s before the planned grasp);
 * the delay between the send and the controller's first played frame (not measured, so no offset is applied);
 * the `run_real.sh` + `T` path with `track --start-on '<logs>/real_*/motion_playing.csv'`;
 * the motion check of `review` on a pick step (`sim_gate_eval.py --real-logs` checks a press);
@@ -552,10 +574,13 @@ runs as the previous subsection says; a step with `when: "now"` is a `hand_skill
   controller needed, and `review <run>` checks the results only.
 * A plan with a motion: `push` lists the steps under `HAND STEPS:`. `run` / `stream` ask for `yes` once, run the
   steps listed before the motion step, set the motion's own hand state (the schedule's `before`, or the closed hand
-  of a press), stream the motion, wait the motion's whole duration (its frame count at 50 Hz) after
-  `stream_motion.py` has returned, then run the steps listed after it. With a hand schedule `stream_motion.py`
-  returns after the last timed action, so the wait ends later than the motion: on the fake hands the release after
-  a 27.04 s pick started 37.5 s after the send, the one after a 28.40 s press 29.7 s after it.
+  of a press), stream the motion, wait until it has ended, then run the steps listed after it. The end is the
+  motion's duration (its frame count at 50 Hz) plus a margin of 1 s (`hand_run.py steps --margin-s`; `g1_task.sh`
+  uses the default) after the send. With a hand schedule the send time is the one `stream_motion.py --hands` wrote
+  to `motion_sent.json` in the run's hand folder; a press has none, and the wait is counted from the return of
+  `stream_motion.py`, about 1 s after the send. A send time that is missing, of another motion or in the future is
+  not used. On the fake hands the release after a 27.04 s pick started 28.3 s after the send, the one after a
+  28.40 s press 30.7 s after it.
 * A step that does not succeed stops the ones after it, and a failed step before the motion stops the motion.
 * Results: `<AH_ROBOT_DIR>/logs/ah_hand/<run>/<step>_result.json`. `review` copies them next to the hand log
   (`robot_logs/hand/`), writes `runs/real/<run>/hand_steps_review.json` and prints `HAND STEPS PASS` or
@@ -563,13 +588,15 @@ runs as the previous subsection says; a step with `when: "now"` is a `hand_skill
   no result fails.
 * A timed grasp with a type (`"grasp": "pinch"` in the schedule): `stream_motion.py --hands` passes
   `--grasps hand_grasps.json` to `inspire_hand.py track`, and sends nothing (exit 3) when that file or `hand_skill.py`
-  is not in the tools folder or the file does not have the type as a one-hand grasp.
+  is not in the tools folder, the file does not have the type, or a two-hand type (one without closing stages:
+  `clamp`) is not scheduled for both hands at the same time.
 
 Not verified:
-* anything on the robot or on real hands. `tests/unit/test_hand_chain.py` runs the four plans of the table from the
-  planner through `push`, `run` / `stream` and `review` with the robot tools on two fake hands (stand-ins as in the
-  previous subsection; the two-step plans come from a fixed-reply stand-in for `claude`);
-* that the wait after the motion is long enough on the robot (the controller's start delay is not measured);
+* anything on the robot or on real hands. `tests/unit/test_hand_chain.py` runs the four plans of the table and the
+  two-hand pick from the planner through `push`, `run` / `stream` and `review` with the robot tools on two fake
+  hands (stand-ins as in the previous subsection; the plans with two steps and the two-hand pick come from a
+  fixed-reply stand-in for `claude`);
+* that the 1 s margin after the motion is long enough on the robot (the controller's start delay is not measured);
 * a press followed by `open_hand` with the left arm: the press closes the hand named first in
   `gripper.table_check_arms`, the step opens the hand of the motion's arm.
 
