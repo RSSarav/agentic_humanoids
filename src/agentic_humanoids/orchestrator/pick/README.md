@@ -357,8 +357,9 @@ dy -0.20..0.20 (0.05 m) x dyaw -30..30 (15 deg), shipped bank (96 DreamControl w
 | pure turn -15 / +30 / -30 deg | no_matching_walk (0.135 / 0.114 / 0.189) | same |
 | pure backward | refused (disabled) | walk for -0.05..-0.20 with \|dy\| <= 0.10 (time-reversed prefixes) |
 
-So the sideways failure is confirmed: the bank holds forward walks only (matched prefixes move at most 0.126 m left /
-0.115 m right, always with a forward component), right steps and in-place turns do not exist. And "walk" cells are
+So the sideways failure is confirmed: the bank holds forward walks only (matched forward prefixes move at most 0.093 m
+left / 0.115 m right, always with a forward component; 0.126 m left only with `backward: true`, a time-reversed prefix
+that moves backward), pure right steps and in-place turns do not exist. And "walk" cells are
 REFERENCE moves: of the 67 distinct prefixes the grid selects, only 8_n@24 was ever executed by SONIC (n 16, commanded
 0.24 m, moved +0.003 m forward / -0.026 m lateral). Every SONIC-executed prefix commanding <= 0.27 m (5 prefixes,
 30 executions, `walk_sonic_calibration.json`) moved the pelvis <= 0.043 m. Short bank prefixes barely move SONIC.
