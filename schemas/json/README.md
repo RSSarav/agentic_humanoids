@@ -3,8 +3,11 @@
 One file per API model, generated from the pydantic models in `src/agentic_humanoids/schemas/` by
 `scripts/tools/export_json_schemas.py` (`model_json_schema()`, `indent=2, sort_keys=True`). The list of models is `MODELS` in that script:
 `MotionRequest, MotionResult, SkillRequest, ExecutionResult, TaskRequest, TaskResult, SceneGraph, SelectSkillCall,
-AskClarificationCall, ReportInfeasibleCall, WorldState`, plus `ui_events.json` (the `UIEvent` union of `schemas/ui_events.py`,
-`EXTRA` in the script; also checked by `tests/unit/test_ui_events.py::test_golden_matches_schema`). Do not edit these files by hand.
+AskClarificationCall, ReportInfeasibleCall, WorldState, SkillSpec, ConstraintPreset` (`WorldState`: the M4 world-state
+model of `schemas/world_state.py`; the last two: the skill catalogue entry of `configs/skills.yaml` version 2 and a
+constraint preset of `configs/motiongen/constraint_presets.yaml`, M1), plus `ui_events.json` (the `UIEvent` union of
+`schemas/ui_events.py`, `EXTRA` in the script; also checked by `tests/unit/test_ui_events.py::test_golden_matches_schema`).
+Do not edit these files by hand.
 
 `tests/unit/test_schemas.py::test_json_schema_golden` runs the exporter with `--check` and fails if a file is missing or differs.
 

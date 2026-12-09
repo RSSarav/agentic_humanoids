@@ -38,7 +38,7 @@ Modules: [common](src/agentic_humanoids/common/README.md) ·
 [schemas](src/agentic_humanoids/schemas/README.md) · [frames](src/agentic_humanoids/frames/README.md) ·
 [render](src/agentic_humanoids/render/README.md) · [sim](src/agentic_humanoids/sim/README.md) ·
 [adapter](src/agentic_humanoids/adapter/README.md) · [motiongen](src/agentic_humanoids/motiongen/README.md) ·
-[tracking](src/agentic_humanoids/tracking/README.md) · [orchestrator](src/agentic_humanoids/orchestrator/README.md) ·
+[skills](src/agentic_humanoids/skills/README.md) · [tracking](src/agentic_humanoids/tracking/README.md) · [orchestrator](src/agentic_humanoids/orchestrator/README.md) ·
 [perception](src/agentic_humanoids/perception/README.md) · [agent](src/agentic_humanoids/agent/README.md) ·
 [eval](src/agentic_humanoids/eval/README.md) · [deploy](src/agentic_humanoids/deploy/README.md) ·
 [real](src/agentic_humanoids/real/README.md)

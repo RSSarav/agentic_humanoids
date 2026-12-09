@@ -27,6 +27,7 @@ from agentic_humanoids.schemas.agent import (
     ReportInfeasibleCall,
     SelectSkillCall,
 )
+from agentic_humanoids.schemas.skill import ConstraintPreset, SkillSpec
 from agentic_humanoids.schemas.ui_events import ui_events_json_schema
 
 OUT = Path(__file__).resolve().parents[2] / "schemas" / "json"
@@ -42,6 +43,8 @@ MODELS = [
     AskClarificationCall,
     ReportInfeasibleCall,
     WorldState,
+    SkillSpec,
+    ConstraintPreset,
 ]
 #: non-model schemas: file name -> JSON Schema factory (the UI event union, ticket M7)
 EXTRA = {"ui_events.json": ui_events_json_schema}

@@ -107,7 +107,7 @@ def skill_variant(spec: Any) -> str:
     from agentic_humanoids.motiongen.api import generatable_skills
     from agentic_humanoids.motiongen.pipelines import PIPELINE_IDS
 
-    if (spec.status == "unsupported" or spec.skill_id not in generatable_skills() or spec.pipeline not in PIPELINE_IDS
+    if (spec.status in ("unsupported", "planned") or spec.skill_id not in generatable_skills() or spec.pipeline not in PIPELINE_IDS
             or spec.variant is None):
         raise AHError(invalid_request(
             f"skill '{spec.skill_id}' has no supported generation pipeline (status={spec.status})",

@@ -111,6 +111,15 @@ class FakeSortExecutor:
             objs.append(self._obj(b, "bucket", color, bucket_xyz[b], list(c.bucket_size_m)))
         return SceneGraph(stamp_s=0.0, objects=objs)
 
+    def perception_info(self) -> dict[str, str | None]:
+        """Perception backend behind :meth:`perceive` for UI events: ground truth of the fake world.
+
+        Example:
+            >>> FakeSortExecutor().perception_info()["backend"]
+            'gt'
+        """
+        return {"backend": "gt", "algorithm": "gt (fake sort world state, pure Python)", "perceiver": type(self).__name__}
+
     def get_state(self) -> dict[str, Any]:
         """``{"holding": id | None, "placed": {cube: bucket}}``, plus ``wrist_deg`` (``{"<side>_<axis>": angle}``) once a
         wrist has been turned (absent before, so the recorded M0f transcripts are unchanged).

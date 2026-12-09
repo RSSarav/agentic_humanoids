@@ -46,6 +46,7 @@ Errors never cross a module boundary as bare exceptions: they come back as an `E
 | [schemas](modules/schemas.md) | `CanonicalMotion` (the cross-env motion format), API / scene / agent models, G1 joint constants | any |
 | [frames](modules/frames.md) | coordinate frames (world, robot_base, pelvis, camera, HumanML3D), wxyz quaternions, `Pose` | any |
 | [adapter](modules/adapter.md) | DreamControl 27-DoF -> `CanonicalMotion` -> SONIC motion library; validation, resampling, blending | any (importer: trajgen) |
+| [skills](modules/skills.md) | skill catalogue (`configs/skills.yaml` v2): SkillSpec entries, constraint presets, legacy registry view, spec hashes | any |
 | [motiongen](modules/motiongen.md) | target-conditioned DreamControl generation, skill registry, ranking, cache/bank (API-1 core) | trajgen + GPU |
 | [motiongen/ik](modules/motiongen_ik.md) | reachability maps and the target-correcting arm IK | any (CPU) |
 | [motiongen/service](modules/motiongen_service.md) | API-1 service wrapper, HTTP job server (`services/motiongen_server`), client | server: trajgen; client: any |

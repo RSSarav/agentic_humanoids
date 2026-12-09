@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 
 import jsonschema
@@ -116,9 +117,9 @@ def test_expose_select_skill_switch_and_max_steps_in_schema():
 
 def test_adding_a_skill_to_the_registry_changes_tools_without_code_edits(tmp_path):
     skills = yaml.safe_load((repo_root() / "configs/skills.yaml").read_text())
-    skills["skills"]["press_button_stand"]["agent"] = {"description": "x"}
-    new = dict(skills["skills"]["press_button"])
-    new["agent_enabled"] = True
+    skills["skills"]["press_button_stand"]["agent"]["description"] = "x"
+    new = copy.deepcopy(skills["skills"]["press_button"])   # catalogue v2 entry (agent.enabled)
+    new["agent"]["enabled"] = True
     skills["skills"]["press_lever"] = new
     sp = tmp_path / "skills.yaml"
     sp.write_text(yaml.safe_dump(skills))

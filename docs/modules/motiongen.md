@@ -57,12 +57,18 @@ skill-registry files), and `hint_files_sha16(req, cfg=None) -> str | None` a dig
 files (button skills: the skill's map file; pick skills: every file named in `pick.yaml`; the hash only names them). Both run without a model in either environment; the benchmark's candidate cache
 uses them to refuse stored candidate sets made with another configuration.
 
-Lower-level entry points: `pipelines.button.generate_button_candidates(target, frame, variant, seed, K,
+Lower-level entry points: `constraints.build_control(preset, target)` / `constraints.load_presets()` (M1 hint builder), `pipelines.button.generate_button_candidates(target, frame, variant, seed, K,
 params=...)` (raw 27-DoF candidates, no IK or ranking), `ranking.rank(list[RankCandidate]) -> RankedResult`,
 `cache.MotionBank`, `mirror.mirror_motion`, `registry` (skill lookup and aliases), `api.request_reachability(req)`
 (model-free 037 pre-flight), `api.resolve_target(req)`, `calibration.{calibration_cfg, calibration_overrides, with_calibration}`.
 
 ### Skills (`configs/skills.yaml`)
+
+`configs/skills.yaml` is the version-2 skill catalogue (M1, [skills](skills.md)); `registry.load_registry()` returns its
+legacy view, unchanged for every skill. Hints come from the skill's constraint preset in
+`configs/motiongen/constraint_presets.yaml`, built by `constraints.build_control` (bit-identical to the old template
+functions, which stay as the parity oracle).
+
 
 | skill_id | status | agent | note |
 |---|---|---|---|
@@ -110,7 +116,7 @@ Call `load_models` before any other GPU code in the process.
 ## Configs read
 
 `configs/motiongen/motiongen.yaml` (paths, sampler, hint frame, refine, IK post-pass, cache/bank dirs),
-`configs/skills.yaml`, `configs/motiongen/{sampling,ranking,ik,pick,bench}.yaml`, `configs/motiongen/{latency_study,refine_equivalence,pick_bench,free_motion_probe}.yaml`
+`configs/skills.yaml`, `configs/motiongen/constraint_presets.yaml`, `configs/motiongen/{sampling,ranking,ik,pick,bench}.yaml`, `configs/motiongen/{latency_study,refine_equivalence,pick_bench,free_motion_probe}.yaml`
 (experiments and probes only),
 `configs/motiongen/calib_*.yaml` (provisional hint calibrations, the defaults), `configs/motiongen/hint_calibration.yaml`
 (031.2 calibration set; the walk-up skill `press_button` uses its map by default (its `hint_frame.per_skill` entry names

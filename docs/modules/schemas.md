@@ -45,6 +45,7 @@ save_npz(m, "runs/x/motions/m.npz"); load_npz("runs/x/motions/m.npz").allclose(m
 | `world_state.py` | **WorldState (plan M4)**: `WorldState(holding {left,right}, robot_pose_world, objects, containers, scene_version, last_reference_id, facts)` with `held()`, `hand_of(oid)`, `container_for_color(c)`, `derive_facts()`; `WorldObject(object_id, class_name, color, pos, quat_wxyz, in_container, held_by)`, `WorldContainer(object_id, color, inner_aabb).center_xy()`; golden `schemas/json/WorldState.json` |
 | `base.py` | `AHModel` (base of every model: `schema_version="1"`, extra keys and NaN/Inf rejected) |
 | `agent.py` | `SelectSkillCall`, `AskClarificationCall`, `ReportInfeasibleCall`, `AgentDecision`, `GroundedTarget`, `TaskRequest`, `TaskResult`, `TaskStatus` |
+| `skill.py` | SkillSpec v2 (M1): `SkillSpec` (catalogue entry of `configs/skills.yaml` version 2: `target`, `motion` with variants, `executor`, `detector`, `semantics`, `agent`), `Constraint`, `TContact`, `ConstraintPreset`, `HML_JOINT_IDS`. See [skills](skills.md) |
 | `telemetry.py` | `TELEMETRY_KEYS` (key -> trailing shape, dtype, unit, required), `validate_telemetry(arrays) -> int` (number of steps T), `TELEMETRY_HZ` = 50.0 |
 
 Model fields are listed in [apis.md](../apis.md). Status enums:
@@ -102,11 +103,11 @@ agent tool call it belongs to, or null)`.
 | `user_message` | text | `AgentLoop.run` start |
 | `agent_text` | turn, text, thinking | `AgentLoop` per turn with text |
 | `tool_call_start` | call_id, turn, skill, args, tool_kind (`skill` / `perception` / `state` / `terminal` / `unknown`), attempt, retry_of, catalogue_ref | `AgentLoop` per call |
-| `tool_call_result` | call_id, turn, skill, status (`ok` / `failed` / `rejected`), error_code, summary, duration_s, data, why | `AgentLoop` per call |
-| `skill_start` / `skill_result` | request_id, skill, object_id, options, target / status, error_code, message, failure_mode, duration_s, metrics, grasp_mode, why{executor, motion_source, condition, run_dir} | `execute_skill` (API-2) |
-| `perception_result` | backend, algorithm, perceiver, source (`loop_start` / `perceive` / `skill_target`), frame, duration_s, objects[{id, class, color, xyz, reachable}], n_objects | `SkillToolEnv.perceive`, `AgentLoop` (env without its own), press `target_source=perception` |
-| `detector_status` | name (`pick` / `container` / `button`), subject, passed, value, thresholds, request_id | `execute_skill` from the result's detector outputs |
+| `tool_call_result` | call_id, turn, skill, status (`ok` / `failed` / `rejected`), error_code, summary, duration_s, data, why{tool_kind, executor_kind, catalogue_ref, handler} (for a skill, profiles / files are on the nested `skill_result` with the same call_id) | `AgentLoop` per call |
+| `skill_start` / `skill_result` | request_id, skill, object_id, options, target / status, error_code, message, failure_mode, duration_s, metrics, grasp_mode, why{executor (the dispatch path that ran), motion_source, profiles, files, condition} | `execute_skill` (API-2; every `skill_start` gets a `skill_result`, an ERROR one if the executor raised) |
+| `perception_result` | backend (configured backend, `unknown` when the environment does not say), algorithm, perceiver (class), source (`loop_start` / `perceive` / `skill_target`), frame, duration_s, objects[{id, class, color, xyz, reachable}], n_objects | `SkillToolEnv.perceive`, `AgentLoop` (env without its own), press `target_source=perception` |
+| `detector_status` | name (`pick` / `container` / `basket` / `button`), subject, passed, value, thresholds, request_id | `execute_skill` from the result's detector outputs |
 | `video` | action (`start` / `stop`), path, source, fps, every_n_steps, frames, mp4 | `RunVideoMixin.start_video` / `stop_video` |
-| `task_complete` | status, stop_reason, success, summary, per_object, metrics, grasp_mode | `AgentLoop.run` end (always last) |
+| `task_complete` | status, stop_reason, success, summary, per_object, metrics, grasp_mode | `AgentLoop.run` end (always last: the run video's stop event is emitted before it, later events are refused) |
 | `error` | code, message, recoverable | `AgentLoop` (no tool call, provider failure) |
 | `generation_status`, `motion_progress` | (reserved for M8/M9; no emit point yet) | |
