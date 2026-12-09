@@ -4,7 +4,7 @@ Example:
     >>> from agentic_humanoids.sim.cameras import load_video_config, CAMERA_KEY, camera_set
     >>> vc = load_video_config()
     >>> CAMERA_KEY, vc.world_camera.width, sorted(camera_set(vc, "tabletop"))
-    ('ui_world_camera', 1280, ['closeup', 'world'])
+    ('ui_world_camera', 1280, ['closeup', 'hand', 'world'])
 """
 
 from agentic_humanoids.sim.cameras.overlay import BannerLine, attached_text, base_lines, burn_banner

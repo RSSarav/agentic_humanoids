@@ -15,6 +15,7 @@ scripts (`pick_run.py`, `run_play_motion.py`, `run_nl_demo.py`) opt in, and each
 |---|---|
 | `world_camera.mp4` | third-person world camera, 1280x720 |
 | `closeup_camera.mp4` | fixed workspace close-up (table + basket), 1280x720; only where the preset defines one (pick / place scenes) |
+| `hand_camera.mp4` | camera that FOLLOWS the grasping palm (`video.hand_camera`, `follow: palm`: `eye_m` / `target_m` are offsets from the palm point, re-applied before every capture), 1280x720; Isaac RTX only (the replica fallback records the fixed cameras only); pick / place scenes |
 | `composite.mp4` | both side by side (2560x720) |
 | `frames/<camera>/f<step>.jpg` | the frames (banner burned in); deleted after a clean encode unless `video.record.keep_frames: true` (one M0b cell: 542 MB of q95 JPEGs next to 35 MB of mp4s) |
 | `index.jsonl` | per-capture timing / labels |
@@ -59,6 +60,13 @@ scripts (`pick_run.py`, `run_play_motion.py`, `run_nl_demo.py`) opt in, and each
   111x104 px. Stills at t = 16, 22, 32 and 36.5 s checked by eye: in B the held cube, the hand and the basket stay in
   view through the pick and the place (the arm covers part of the basket rim while placing); D shows the robot's front
   but puts the basket at the image edge. The banner wraps inside each 1280-wide composite panel in all three.
+* **Hand camera** (place-fix review: the earlier wide close-up showed the held cube at about 20 px). A
+  third camera, `video.hand_camera` with `follow: palm`, is re-placed before every capture at the grasping palm point
+  plus `eye_m` (tabletop preset: 0.55 m ahead, 0.30 m above, looking back at the palm, hfov 50 deg)
+  (`world_camera.follow_pose`, `VideoSession.follow_now`, fed by the runtime's `_video_follow_point`; the pick runtime
+  gives the grasping hand's palm point). `tests/unit/test_run_video.py` checks that the palm is the image centre and a
+  6 x 6 x 10 cm cube beside it stays >= 80 px inside the frame at the grasp and over the basket. `video.record.hand:
+  false` turns it off. The composite is then world | close-up | hand.
 * **Gating.** Kit renders only when the recorder captures (`RenderGate`, enabled at `VideoSession.attach` and kept on).
   Gating cuts the camera cost but does not remove it: M0c v4 measured a median 8.2 % at N = 5 (6.2-18.4 %) for one
   640x480 camera, against 26.5-35.4 % ungated (see "Probe (M0c)" below). One render serves both cameras. Runtimes that
@@ -88,7 +96,7 @@ v = rt.stop_video()        # {"mp4": {"world": ..., "closeup": ..., "composite":
 >>> from agentic_humanoids.sim.cameras import VideoSession, load_video_config
 >>> s = VideoSession(load_video_config(), preset="tabletop", env={"AH_ISOLATE": "bwrap"}, driver="570.133.07")
 >>> s.source, sorted(s.cams), s.describe()["fps"], s.tracker_overrides()
-('isaac_rtx', ['closeup', 'world'], 25.0, {'enable_cameras': True})
+('isaac_rtx', ['closeup', 'hand', 'world'], 25.0, {'enable_cameras': True})
 ```
 
 ### Measured (clifford, RTX 3090, driver 570.133.07, `AH_ISOLATE=bwrap`, 2026-12-09)
@@ -209,11 +217,11 @@ capture steps ("gated" conditions of the probe; `renders_per_capture` real rende
 
 | File | Purpose |
 |---|---|
-| `world_camera.py` | `VideoConfig` / `WorldCameraConfig` (`configs/ui.yaml` `video`), `camera_set` (presets), look-at rotation/quaternion, intrinsics, projection, MuJoCo orbit, capture schedule, probe table prop, Isaac `CameraCfg` + app hooks (`cameras_app_hook`, `world_camera_app_hook`) |
+| `world_camera.py` | `VideoConfig` / `WorldCameraConfig` (`configs/ui.yaml` `video`), `camera_set` (presets), `follow_pose` (palm-following camera), look-at rotation/quaternion, intrinsics, projection, MuJoCo orbit, capture schedule, probe table prop, Isaac `CameraCfg` + app hooks (`cameras_app_hook`, `world_camera_app_hook`) |
 | `settings.py` | `RecordConfig` (`video.record`), `RtxConfig` (`video.rtx`), `rtx_available` / `resolve_source` (RTX or replica, decided before launch), `apply_rtx_settings` |
 | `session.py` | `VideoSession` (one per Isaac process: launch overrides + app hooks, `attach`, `start` / `stop` one run), `ReplicaRecorder` (fallback), `attachment_hook` |
 | `run_video.py` | `RunVideoRecorder` (multi-camera, gated, banner + writer threads), `finalize_run_video` (mp4s + composite + provenance), `encode_frames`, `encode_composite`, `StreamWriter`, `decode_mp4` |
-| `overlay.py` | banner: `base_lines`, `BannerLine`, `attached_text`, `wrap_lines` (fit the panel width), `burn_banner`, overlay-hook type |
+| `overlay.py` | banner: `base_lines`, `BannerLine`, `attached_text`, `wrap_lines` (lines wider than the panel wrap, so the composite panels do not cut the banner off), `burn_banner`, overlay-hook type |
 | `recorder.py` | M0c `WorldCameraRecorder` (step callback -> `frames/f<step>.jpg` + `index.jsonl`), `RenderGate`, `assemble_mp4` |
 | `replica.py` | MuJoCo EGL replica of the same views: `render_replica` (M0c) and `render_replica_states` (run-video fallback, labelled) |
 | `timing.py` | probe run order (`condition_schedule`: rounds, seeded shuffle) and same-round paired cost (`paired_costs`) |

@@ -18,7 +18,8 @@ direction + palm normal (WS-ik ``ArmChain`` analytic Jacobians), warm-started an
 Example:
     >>> from agentic_humanoids.orchestrator.pick.config import load_pick_config
     >>> from agentic_humanoids.frames import Pose
-    >>> cfg = load_pick_config()
+    >>> from agentic_humanoids.orchestrator.pick.config import PRE_PLACE_FIX
+    >>> cfg = load_pick_config(PRE_PLACE_FIX)               # side_back (the earlier default)
     >>> obj = {"object_id": "mug_red", "shape": "cylinder", "size": (0.04, 0.10, 0.0), "pos": (0.65, -0.15, 0.911), "yaw": 0.0}
     >>> g = plan_side_back(obj, Pose([0.31, 0.0, 0.0]), 0.86, cfg)
     >>> g.side, g.grasp_w.round(3).tolist(), round(g.surface_dist_m, 3)
@@ -37,7 +38,7 @@ import numpy as np
 
 from agentic_humanoids.frames import Pose, quat_from_yaw, quat_to_mat, quat_yaw
 
-__all__ = ["GraspPlan", "plan_side_back", "palm_offset", "hand_axes_world", "solve_hand_pose", "to_pelvis_dir",
+__all__ = ["GraspPlan", "plan_side_back", "face_aligned_approach", "palm_offset", "hand_axes_world", "solve_hand_pose", "to_pelvis_dir",
            "lateral_half_extent", "hand_points", "clearance_report", "obj_pose"]  # fmt: skip
 
 _ARM = {"right": slice(22, 29), "left": slice(15, 22)}
@@ -72,6 +73,32 @@ def obj_pose(obj: dict) -> Pose:
         [1.0, 0.0, 0.9]
     """
     return Pose(np.asarray(obj["pos"], dtype=np.float64), quat_from_yaw(float(obj.get("yaw", 0.0))))
+
+
+def face_aligned_approach(approach_w, obj: dict, max_deg: float = 45.0) -> tuple[np.ndarray, float]:
+    """Horizontal hand approach parallel to the box face nearest ``approach_w`` (the object's yaw + k * 90 deg closest
+    to it), so a palm grasp lays the plate flat on a face; ``(approach, yaw change in rad)``. Spheres / cylinders, or a
+    needed turn above ``max_deg``, keep ``approach_w``.
+
+    Example:
+        >>> a, d = face_aligned_approach([1.0, 0, 0], {"shape": "box", "size": (0.06, 0.06, 0.1), "yaw": -0.55})
+        >>> a.round(3).tolist(), round(d, 2)
+        ([0.853, -0.523, 0.0], -0.55)
+        >>> face_aligned_approach([1.0, 0, 0], {"shape": "box", "size": (0.06, 0.06, 0.1), "yaw": 1.2})[1].__round__(3)
+        -0.371
+        >>> face_aligned_approach([1.0, 0, 0], {"shape": "sphere", "size": (0.04, 0, 0), "yaw": 0.5})[1]
+        0.0
+    """
+    a = np.asarray(approach_w, dtype=np.float64).copy()
+    a[2] = 0.0
+    a /= max(np.linalg.norm(a), 1e-12)
+    if obj.get("shape") != "box":
+        return a, 0.0
+    ya, yo = float(np.arctan2(a[1], a[0])), float(obj.get("yaw", 0.0))
+    d = float((yo - ya + np.pi / 4) % (np.pi / 2) - np.pi / 4)  # nearest face direction, wrapped to [-45, 45) deg
+    if abs(d) > np.radians(max_deg) + 1e-9:
+        return a, 0.0
+    return np.array([np.cos(ya + d), np.sin(ya + d), 0.0]), d
 
 
 def lateral_half_extent(obj: dict, direction) -> float:
@@ -127,7 +154,12 @@ class GraspPlan:
             [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
         """
         st = self.extra.get("style", "side_back")
-        return hand_axes_world(self.approach_w, fingers_down=st == "side_back_down", pitch=pitch, style=st, side=self.side)
+        a = np.asarray(self.approach_w, dtype=np.float64)
+        dy = float(self.extra.get("hand_yaw_rad", 0.0))  # side_palm align_to_faces: the hand turned onto the object's face
+        if dy:
+            c, s_ = np.cos(dy), np.sin(dy)
+            a = np.array([c * a[0] - s_ * a[1], s_ * a[0] + c * a[1], 0.0])
+        return hand_axes_world(a, fingers_down=st == "side_back_down", pitch=pitch, style=st, side=self.side)
 
     def to_dict(self) -> dict[str, Any]:
         """JSON view (mm-rounded).
@@ -178,12 +210,16 @@ def hand_axes_world(approach, fingers_down: bool = False, pitch: float = 0.0, st
 
 
 def plan_side_back(obj: dict, stance: Pose, support_top_z: float, cfg: Any, side: str | None = None, *,
-                   lift_m: float | None = None, gc: Any = None, front_edge_w=None, approach_w=None) -> GraspPlan:  # fmt: skip
+                   lift_m: float | None = None, gc: Any = None, front_edge_w=None, approach_w=None, raise_m: float = 0.0,
+                   align_frac: float = 1.0) -> GraspPlan:  # fmt: skip
     """``side_back`` / ``side_back_down`` waypoints for ``obj`` (``{object_id, shape, size, pos, yaw}``, world) from the
-    robot_base ``stance`` (grasp config ``gc``, default ``cfg.grasp``; per profile: ``cfg.grasp.for_profile(p)``).
+    robot_base ``stance`` (grasp config ``gc``, default ``cfg.grasp.for_profile(None)``; per profile: ``cfg.grasp.for_profile(p)``).
 
     The approach is ``approach_w`` (e.g. the table's front-face normal into the table) or the stance heading; the hand is
-    the right one when the object is at robot_base y <= ``side_split_y_m``.
+    ``side`` when given, else the right one when the object is at robot_base y <= ``side_split_y_m``. ``side_palm``
+    puts the PALM toward the object (hand on the object's outboard side, the object ``pocket_x_m`` along the fingers,
+    between the thumb and the fingertips); ``side_back`` the back of the hand. ``raise_m`` lifts the palm height (the
+    clearance re-plan).
     With ``front_edge_w`` (a point on the support's front edge) the plan adds ``extra["transit_w"]``: the reach-end
     height, with the palm ``finger_len_m cos(transit_pitch) + transit_margin_m`` in front of the edge, fingers pitched up
     by ``transit_pitch_deg`` (the fingertips stay off the table while the hand rises in front of it;
@@ -192,12 +228,15 @@ def plan_side_back(obj: dict, stance: Pose, support_top_z: float, cfg: Any, side
     Example:
         >>> from agentic_humanoids.orchestrator.pick.config import load_pick_config
         >>> obj = {"object_id": "b", "shape": "sphere", "size": (0.04, 0, 0), "pos": (0.66, 0.12, 0.901), "yaw": 0.0}
-        >>> g = plan_side_back(obj, Pose([0.3, 0.0, 0.0]), 0.86, load_pick_config()); g.side, g.grasp_w.round(3).tolist()
+        >>> from agentic_humanoids.orchestrator.pick.config import PRE_PLACE_FIX
+        >>> g = plan_side_back(obj, Pose([0.3, 0.0, 0.0]), 0.86, load_pick_config(PRE_PLACE_FIX)); g.side, g.grasp_w.round(3).tolist()
         ('left', [0.68, 0.066, 0.929])
+        >>> g = plan_side_back(obj, Pose([0.3, 0.0, 0.0]), 0.86, load_pick_config()); g.extra["style"], g.grasp_w.round(3).tolist()
+        ('side_palm', [0.575, 0.192, 0.929])
     """
     from agentic_humanoids.sim.grasp import surface_distance
 
-    gc = gc or cfg.grasp
+    gc = gc or cfg.grasp.for_profile(None)  # style_params of the configured style merged
     c = np.asarray(obj["pos"], dtype=np.float64)
     rb = Pose([stance.pos[0], stance.pos[1], 0.0], quat_from_yaw(float(quat_yaw(stance.quat))))
     if side is None:
@@ -206,27 +245,40 @@ def plan_side_back(obj: dict, stance: Pose, support_top_z: float, cfg: Any, side
     a = np.array([a[0], a[1], 0.0]) / max(np.linalg.norm(a[:2]), 1e-12)
     left = np.array([-a[1], a[0], 0.0])
     s = 1.0 if side == "right" else -1.0
-    d_lat = lateral_half_extent(obj, left) + gc.back_offset_m + gc.lateral_gap_m
+    palm_side = gc.style == "side_palm"  # palm (not the back) toward the object: hand on the object's outboard side
+    ah, dyaw = (face_aligned_approach(a, obj, gc.align_max_deg) if palm_side and gc.align_to_faces else (a, 0.0))
+    if dyaw and align_frac != 1.0:  # partial turn (fallback when the full turn has no arm pose)
+        dyaw *= float(align_frac)
+        ya = float(np.arctan2(a[1], a[0])) + dyaw
+        ah = np.array([np.cos(ya), np.sin(ya), 0.0])
+    lh = np.array([-ah[1], ah[0], 0.0])  # hand axes: fingers along ah, palm normal along lh (= a / left without alignment)
+    d_lat = lateral_half_extent(obj, lh) + (gc.palm_surface_m if palm_side else gc.back_offset_m) + gc.lateral_gap_m
+    if palm_side:
+        s = -s  # right hand to the object's right (its palm, +y, faces the object), left hand to its left
     h = _height(obj)
     if gc.palm_height == "center":
         z = float(c[2])
     else:
         z = float(support_top_z) + min(gc.support_clearance_m, gc.max_height_frac * h)
+    z += float(raise_m)
     x_rb = float(rb.inverse().apply(c)[0])
     short = float(np.clip(x_rb - gc.reach_x_m, 0.0, gc.max_short_m))  # object a little too far: grasp nearer its back side
-    lead = gc.lead_m if gc.style in ("side_back", "top_back") else 0.0  # aim past the centre: SONIC's hand stopped 2-3 cm short
+    lead = gc.lead_m if gc.style in ("side_back", "top_back", "side_palm") else 0.0  # aim past the centre: SONIC stopped 2-3 cm short
+    if palm_side:  # the object sits pocket_x_m along the fingers (between the thumb and the fingertips)
+        lead -= gc.pocket_x_m
     if gc.style == "top_back":  # palm point above the object: back of the hand (back_offset below it) on the top surface
         top = float(c[2]) + h / 2
         grasp = np.array([c[0], c[1], top + gc.back_offset_m + gc.top_gap_m]) + (lead - short) * a
         d_lat = 0.0
     else:
-        grasp = np.array([c[0], c[1], z]) + s * d_lat * left + (lead - short) * a
-    pre = grasp - gc.pre_back_m * a + np.array([0.0, 0.0, gc.stroke_up_m]) + (0.0 if gc.style == "top_back" else s * gc.pre_out_m) * left
+        grasp = np.array([c[0], c[1], z]) + s * d_lat * lh + (lead * ah - short * a)
+    pre = grasp - gc.pre_back_m * ah + np.array([0.0, 0.0, gc.stroke_up_m]) + (0.0 if gc.style == "top_back" else s * gc.pre_out_m) * lh
     hi = pre + np.array([0.0, 0.0, gc.pre_up_m])
     lift = grasp + np.array([0.0, 0.0, float(cfg.reference.lift_m if lift_m is None else lift_m)]) - gc.lift_back_m * a
     sd = surface_distance(grasp, obj["shape"], obj["size"], obj_pose(obj))
     ex: dict[str, Any] = {"style": gc.style, "lateral_offset_m": round(float(d_lat), 4), "short_m": round(short, 4), "lead_m": round(lead, 4),
-                          "after_dwell": gc.after_dwell, "ik_tol_m": gc.ik.max_err_m}
+                          "after_dwell": gc.after_dwell, "ik_tol_m": gc.ik.max_err_m, "hand_yaw_rad": round(dyaw, 6),
+                          "align_frac": float(align_frac)}
     if getattr(gc, "window_open", "inherit") != "inherit":  # per-profile grasp window (else reference.window_open)
         ex["window_open"] = gc.window_open
     if front_edge_w is not None:

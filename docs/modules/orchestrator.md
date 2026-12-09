@@ -96,7 +96,17 @@ Conditions (`condition=` argument, `SkillRequest.options["condition"]`, or `--co
 Besides the button presses above, API-2 dispatches `play_motion` (one named SONIC example clip, open loop;
 `play_motion.py`, `configs/orchestrator_play_motion.yaml`), the pick skills `pick_side_table`, `pick_ground` and
 `place` (`orchestrator/pick/`, `configs/orchestrator_pick.yaml`, attachment grasp) and any executor registered in
-`skill_executors` (see below), among them `rotate_wrist` (`wrist.py`, `configs/orchestrator_rotate_wrist.yaml`):
+`skill_executors` (see below). Pick / place defaults since place-fix: `side_palm` grasp (palm toward the object,
+palm-region attach + snap with a snap limit (5 cm / 30 deg, larger snaps are refused), the hand turned about the table
+normal onto the nearest box face (`grasp.style_params.side_palm.align_to_faces`, partial turns as fallback), attach,
+snap and refusal counts in every row), hand-table clearance gate with re-plan (`plan_collision` when still
+penetrating), `pick_side_table` accepts `SkillRequest.options["hand"]` (`right` / `left`), and `place` runs closed
+loop (`place_exec.py`: release at the lowest reachable point over the opening, measured vs planned release, bounded
+corrections, success = `ContainerRestDetector`, the strict BasketDetector alongside). The release gate measures the held
+object with simulator ground truth (privileged state). With the basket on the floor the right hand reaches over the
+opening only 0.42-0.64 m above the rim (measured, `t_sort_fix_v3`/`v4`), so the cube is dropped; "just above the rim"
+(0.04-0.07 m) holds only with the basket raised (`scenes.basket_stand_m: 0.5`). `pick.config.PRE_PLACE_FIX`
+restores the earlier behaviour. Among the `skill_executors` is `rotate_wrist` (`wrist.py`, `configs/orchestrator_rotate_wrist.yaml`):
 `options={"side": "left"|"right", "axis": "roll"|"pitch"|"yaw", "angle_deg" | "target_deg": float}`; it holds the
 current pose, turns one wrist joint on a minimum-jerk profile (clamped to the MJCF limits minus a margin, `clamped`
 reported), tracks it with SONIC without a reset (also mid-task; an attached object follows the palm through the

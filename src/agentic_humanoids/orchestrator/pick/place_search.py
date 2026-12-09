@@ -67,7 +67,7 @@ def inside_opening(p, lo, hi, r: float, cfg: Any, margin_m: float | None = None)
     return bool(np.all(p[:2] >= lo[:2] + m - 1e-9) and np.all(p[:2] <= hi[:2] - m + 1e-9) and p[2] >= hi[2] + r + cfg.place.min_clear_m)
 
 
-def closest_reachable_release(q_from, root_pos, root_quat, side: str, relp, approach, lo, hi, r: float, cfg: Any,
+def closest_reachable_release(q_from, root_pos, root_quat, side: str, relp, approach, lo, hi, r: float, cfg: Any, release: bool = True,
                               ) -> tuple[Any, dict | None, np.ndarray | None, list[dict]]:  # fmt: skip
     """Grid search (module docstring). Returns ``(reference | None, place_info | None, predicted object centre | None,
     tried)``; ``tried`` lists every point with its IK residual, predicted centre and verdict.
@@ -93,7 +93,7 @@ def closest_reachable_release(q_from, root_pos, root_quat, side: str, relp, appr
         palm_tgt = cand - hand_axes_world(approach) @ relp
         try:
             ref, info = place_reference(q_from, root_pos, root_quat, 20.0, side, palm_tgt, approach, cfg, max_err_m=pc.search_max_err_m,
-                                        stop_rel=pc.search_stop_rel)  # fmt: skip
+                                        stop_rel=pc.search_stop_rel, release=release)  # fmt: skip
             p, R = ch.tip_pos_rot(np.asarray(ref.q[-1], dtype=np.float64)[None])
             obj = body.apply(p[0]) + (Rb @ R[0]) @ relp
         except AHError as e:
