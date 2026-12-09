@@ -49,9 +49,9 @@ scripts (`pick_run.py`, `run_play_motion.py`, `run_nl_demo.py`) opt in, and each
   from its spawn to its pick stance, and that the close-up sees the cubes and the whole basket (floor to rim, at least
   20 px from every edge, floor not hidden by the table top), that every strip cube's projected bounding box is at least
   80 px on its smaller side, and that the held cube stays in frame (8 px margin) and below the banner. The held-cube
-  box is the path measured in Isaac (`a1_closeup_B2` telemetry: x 0.632-0.698, y -0.273..-0.150, z 0.953-1.147 m
-  while lifted, `logs/afx_closeup_measure_B2.log`), mirrored in y for left-hand picks and widened by 1-2 cm plus the
-  3 cm half cube; "below the banner" means below the rows a real 3-line banner (`run`, `last` and `ATTACHED` set)
+  box is the path measured in Isaac (`a1_closeup_B2` telemetry: x 0.631-0.698, y -0.277..-0.150, z 0.942-1.147 m
+  while lifted, `logs/afx_closeup_measure_B2.log`), mirrored in y for left-hand picks, as the box x 0.62-0.71,
+  |y| 0.14-0.29, z 0.94-1.16 m (it contains the measured range) plus the 3 cm half cube; "below the banner" means below the rows a real 3-line banner (`run`, `last` and `ATTACHED` set)
   draws on a 1280x720 frame (92 px). The `tabletop` close-up is an overhead workspace view: eye (0.64, 0.04, 2.25) m,
   target (0.74, 0.0, 0.58) m, 43.5 deg. Earlier close-ups cut off the held cube (`t_sort_video_v2`), clipped the
   basket (`t_sort_video_v5`) or were wide shots with ~28-38 px cubes (`t_sort_video_v6`, eye (2.0, -1.4, 2.6), 62 deg).
