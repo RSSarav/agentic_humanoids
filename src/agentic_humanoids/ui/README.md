@@ -14,7 +14,9 @@ handler → grasp mode. Around the chat the page shows:
 - the session status and counters (turn, tool calls, failures);
 - per-cube sort chips (final `per_object` verdicts at the end);
 - detector chips (`pick` / `container` verdicts per step);
-- a top-down 2D canvas of objects, buckets and the robot pelvis;
+- a top-down 2D canvas of objects, buckets and the robot pelvis, in one frame named under it: world when the run has
+  `state.jsonl` (an object missing from a state row is moved from its `robot_base` perception into world with the pelvis
+  pose at perception time, or not drawn when that pose is unknown), else the perception frame with the robot at its origin;
 - the run video when `<run>/video/*.mp4` exists. Clicking a card seeks the video to that event's frame.
 
 Replay mode only: `python -m agentic_humanoids.ui --replay runs/ui/<run>` streams a recorded `events.jsonl` (schema
@@ -37,15 +39,22 @@ Replay mode only: `python -m agentic_humanoids.ui --replay runs/ui/<run>` stream
   (1 s, 2 s, ... up to 5 s back-off) with that value, so the chat continues with no gap and no repeat.
 - **Canvas.** Object positions come from the last `perception_result`. Holding and placed come from the last tool
   result's `data.state`. When the run has `state.jsonl` (`common.events.StateSampler`, Isaac runs), the pelvis
-  position, yaw and object poses come from the row at the current event's `t_wall` (world frame). Without it, the
-  robot is drawn at the perception frame's origin (`robot_base`).
+  position, yaw and object poses come from the row at the current event's `t_wall` (world frame); an object the row
+  lacks is moved from `robot_base` into world with the row at its `perception_result`'s `t_wall`
+  (`perceivedToWorld`), or left out when that pose is unknown. Without it, everything is drawn in the perception
+  frame (`robot_base`) with the robot at its origin. The label under the canvas names the frame and any moved or
+  left-out objects.
 
 ## Environment
 
 `.envs/sonic` (Python 3.11): `fastapi` 0.115.7, `uvicorn` 0.29.0, `starlette` 0.45.3, `httpx` 0.28.1 (TestClient) and
-`websockets` were already installed there as Isaac Sim dependencies (checked on bluesclues).
+`websockets` were already installed there as Isaac Sim dependencies (checked on the GPU cluster).
 `scripts/env/install_sonic_env.sh` now pins them explicitly, so a rebuilt env keeps them. `config`, `tail`, `replay`,
 `frames` and `demo_episode` are pure Python (pydantic only); only `server` and `__main__` need fastapi/uvicorn.
+Replay on a laptop, without the sonic env: any Python 3.11 env with
+`pip install -e . --no-deps && pip install fastapi uvicorn websockets pydantic pyyaml numpy` (see
+[docs/modules/ui.md](../../../docs/modules/ui.md#run-it)). `websockets` (or `wsproto`) is required: plain `uvicorn` has
+no WebSocket implementation, so the page loads but `/ws` answers 404.
 
 ## Public interface
 
@@ -64,11 +73,14 @@ Replay mode only: `python -m agentic_humanoids.ui --replay runs/ui/<run>` stream
 **WebSocket messages** (server → browser): `{"type": "hello", "mode": "replay", "run_id", "n_events", "resume_from",
 "speed"}`, then `{"type": "event", "event": {...}}` per event (exactly the `events.jsonl` line), then `{"type": "end",
 "last_seq", "n_events"}`. The socket then stays open. Browser → server: `{"cmd": "pause" | "play"}`,
-`{"cmd": "speed", "value": 2}`, each answered with `{"type": "ack", "cmd", "result"}`. A negative or non-numeric
-`resume_from` / `speed` closes the socket with code 1008.
+`{"cmd": "speed", "value": 2}`, each answered with `{"type": "ack", "cmd", "result"}`; text that is not JSON gets
+`result` `"bad json"`, JSON that is not an object `"not a command object"` (both `cmd` null), and the stream goes on.
+A negative, non-numeric or non-finite (`nan`, `inf`) `resume_from` / `speed` closes the socket with code 1008; a
+`speed` command with such a value is answered `"bad speed"` and changes nothing (`replay.finite_nonneg`).
 
 **What a card reads** (`static/app.js`):
-- header: `tool_call_start` (`turn`, `skill`, `args`, `tool_kind`, `attempt`, `retry_of`);
+- header: `tool_call_start` (`turn`, `skill`, `args`, `tool_kind`, `attempt`, `retry_of`); "chosen by" names its `model`
+  (the model that wrote the reply, also for a replayed cassette), else the `provider=` of `session_state` (a mock);
 - result: `tool_call_result` (`status`, `error_code`, `summary`, `duration_s`, `data.state.holding`, `data.wrist`)
   and `skill_result` (`failure_mode`, numeric `metrics` whose key matches `err` / `error` / `margin` / `dist` / `_mm`,
   `why`, `grasp_mode`);
@@ -115,7 +127,7 @@ what the code writes (wall-clock fields aside).
 
 ## Measured
 
-- CPU, bluesclues: `tests/unit/test_ui_server.py` 22 passed (3 consecutive runs); `--doctest-modules
+- CPU, cluster `.envs/sonic`: `tests/unit/test_ui_server.py` 22 passed (3 consecutive runs); `--doctest-modules
   src/agentic_humanoids/ui` passed.
 - A real uvicorn server on loopback (`scripts/ui/serve.py`, fixture `sort3_out_of_reach`) answered `GET /` (200,
   2521 B) and `/static/app.js` (200). A `websockets` client at `speed=4` received all 54 events in seq order in

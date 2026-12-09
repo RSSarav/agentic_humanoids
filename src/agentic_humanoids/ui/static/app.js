@@ -78,13 +78,32 @@ function stateRowAt(rows, t) {
   return rows[best];
 }
 
+// Who decided a tool call: the model named on the tool_call_start event (a replayed cassette names the model it was
+// recorded with), else the provider from session_state (a mock or scripted policy), else "the agent".
+// replayed = true adds " (replayed)" after a model when the provider is the replay cassette.
+function deciderLabel(provider, model, replayed) {
+  if (model) return model + (replayed && provider === "replay" ? " (replayed)" : "");
+  return provider || "the agent";
+}
+
 function yawOfWxyz(q) {
   if (!q || q.length !== 4) return 0;
   const [w, x, y, z] = q;
   return Math.atan2(2 * (w * z + x * y), 1 - 2 * (y * y + z * z));
 }
 
-const Helpers = { fmtValue, callParts, callSignature, errorDetails, verdictOf, toCanvas, stateRowAt, yawOfWxyz };
+// A perceived centroid (x, y of `xyz`, in perception frame `frame`) in world, or null when that cannot be known.
+// robot_base is yaw-only at the pelvis xy when the scene was perceived (frames/transforms.py), so it needs the
+// state.jsonl row of that moment (`rbRow`: root_pos + root_quat_wxyz); world passes through; any other frame: null.
+function perceivedToWorld(xyz, frame, rbRow) {
+  if (!xyz || xyz.length < 2) return null;
+  if (frame === "world") return [xyz[0], xyz[1]];
+  if (frame !== "robot_base" || !rbRow || !rbRow.root_pos || !rbRow.root_quat_wxyz || rbRow.root_quat_wxyz.length !== 4) return null;
+  const yaw = yawOfWxyz(rbRow.root_quat_wxyz), c = Math.cos(yaw), s = Math.sin(yaw);
+  return [rbRow.root_pos[0] + c * xyz[0] - s * xyz[1], rbRow.root_pos[1] + s * xyz[0] + c * xyz[1]];
+}
+
+const Helpers = { fmtValue, callParts, callSignature, errorDetails, verdictOf, toCanvas, stateRowAt, yawOfWxyz, deciderLabel, perceivedToWorld };
 if (typeof module !== "undefined" && module.exports) module.exports = Helpers;
 
 // ------------------------------------------------------------------------------------------------------- page
@@ -94,7 +113,7 @@ if (typeof document !== "undefined") (function page() {
   const S = {
     run: null, ws: null, lastSeq: -1, ended: false, userClosed: false, paused: false, speed: 1, retry: 0,
     cards: {}, turnText: {}, turnThinking: {}, objects: {}, frame: null, worldState: { holding: null, placed: {} },
-    perObject: null, nCalls: 0, nFail: 0, turn: 0, provider: null, videoFps: null, stateRows: [], tWall: 0,
+    perObject: null, nCalls: 0, nFail: 0, turn: 0, provider: null, model: null, videoFps: null, stateRows: [], tWall: 0,
     nDetectors: 0,
   };
 
@@ -122,6 +141,8 @@ if (typeof document !== "undefined") (function page() {
     c.className = "conn " + (state === "live" || state === "done" ? "conn-on" : state === "offline" ? "conn-off" : "conn-wait");
   }
 
+  function showAgent() { $("provider").textContent = "agent: " + deciderLabel(S.provider, S.model, true); }
+
   // ------------------------------------------------------------------------------------------- tool-call cards
   function sigNode(skill, args) {
     const c = callParts(skill, args);
@@ -143,7 +164,7 @@ if (typeof document !== "undefined") (function page() {
     head.appendChild(sigNode(ev.skill, ev.args));
     if (ev.tool_kind && ev.tool_kind !== "skill") head.appendChild(chip(ev.tool_kind));
     if (ev.attempt > 1) head.appendChild(chip("attempt " + ev.attempt + (ev.retry_of ? " · retry of " + ev.retry_of : ""), "retry"));
-    head.appendChild(el("span", "decided", "chosen by " + (S.provider || "the agent")));
+    head.appendChild(el("span", "decided", "chosen by " + deciderLabel(S.provider, ev.model, false)));
     node.appendChild(head);
     const result = el("div", "result");
     result.appendChild(el("span", "spinner"));
@@ -252,13 +273,24 @@ if (typeof document !== "undefined") (function page() {
     const row = stateRowAt(S.stateRows, S.tWall);
     const pelvis = row && row.root_pos ? [row.root_pos[0], row.root_pos[1]] : [0, 0];
     const yaw = row ? yawOfWxyz(row.root_quat_wxyz) : 0;
-    $("scene-frame").textContent = row ? "world frame, robot from state.jsonl" : (S.frame ? S.frame + " frame, robot at its origin" : "");
-    const pos = {};
+    // One frame per drawing. With a state row: world (pelvis and objects from state.jsonl; an object the row lacks is
+    // moved from its perception frame into world, or left out when that pose is unknown). Without: the perception
+    // frame, robot at its origin.
+    const pos = {}, moved = [], skipped = [];
     for (const id of Object.keys(S.objects)) {
       const o = S.objects[id];
       const r = row && row.objects && row.objects[id];
-      pos[id] = r ? [r[0], r[1]] : [o.xyz[0], o.xyz[1]];
+      if (r) pos[id] = [r[0], r[1]];
+      else if (!row) pos[id] = [o.xyz[0], o.xyz[1]];
+      else {
+        const w = perceivedToWorld(o.xyz, o.frame, stateRowAt(S.stateRows, o.tWall));
+        if (w) { pos[id] = w; moved.push(id); } else skipped.push(id);
+      }
     }
+    let label = row ? "world frame (robot and objects from state.jsonl)" : (S.frame ? S.frame + " frame (perception), robot at its origin" : "");
+    if (moved.length) label += "; " + moved.join(", ") + ": perceived, " + (S.frame || "?") + " → world at perception time";
+    if (skipped.length) label += "; not drawn (no world pose): " + skipped.join(", ");
+    $("scene-frame").textContent = label;
     const ho = cfg.hand_offset_m || [0.3, -0.2];
     const hand = [pelvis[0] + ho[0] * Math.cos(yaw) - ho[1] * Math.sin(yaw), pelvis[1] + ho[0] * Math.sin(yaw) + ho[1] * Math.cos(yaw)];
     if (!row) {  // no physics state: place objects from the agent-visible world state
@@ -268,7 +300,7 @@ if (typeof document !== "undefined") (function page() {
       if (ws.holding && pos[ws.holding]) pos[ws.holding] = hand;
     }
     const isCont = id => /bucket|basket|bin/.test(S.objects[id].cls || "");
-    const order = Object.keys(S.objects).sort((a, b) => (isCont(a) ? 0 : 1) - (isCont(b) ? 0 : 1));
+    const order = Object.keys(pos).filter(id => id in S.objects).sort((a, b) => (isCont(a) ? 0 : 1) - (isCont(b) ? 0 : 1));
     const placed = (S.worldState || {}).placed || {};
     let nCont = 0;
     for (const id of order) {
@@ -322,7 +354,7 @@ if (typeof document !== "undefined") (function page() {
       case "session_state": {
         setPill(ev.state);
         const m = /provider=([^\s,]+)/.exec(ev.detail || "");
-        if (m) { S.provider = m[1]; $("provider").textContent = "agent: " + m[1]; }
+        if (m) { S.provider = m[1]; showAgent(); }
         if (ev.state !== "running") addChat(el("div", "bubble note", "session " + ev.state + (ev.detail ? " (" + ev.detail + ")" : "")));
         break;
       }
@@ -332,7 +364,11 @@ if (typeof document !== "undefined") (function page() {
         S.turnText[ev.turn] = ev.text;
         if (ev.thinking) S.turnThinking[ev.turn] = ev.thinking;
         break;
-      case "tool_call_start": S.turn = Math.max(S.turn, ev.turn); newCard(ev); break;
+      case "tool_call_start":
+        S.turn = Math.max(S.turn, ev.turn);
+        if (ev.model && ev.model !== S.model) { S.model = ev.model; showAgent(); }
+        newCard(ev);
+        break;
       case "skill_start": if (card) card.extra.push(ev); break;
       case "skill_result": if (card) { card.sr = ev; card.extra.push(ev); } break;
       case "detector_status": { const c = addDetector(ev); if (card) { card.dets.appendChild(c); card.extra.push(ev); } break; }
@@ -344,7 +380,7 @@ if (typeof document !== "undefined") (function page() {
         break;
       case "perception_result": {
         S.objects = {};
-        for (const o of ev.objects || []) S.objects[o.id] = { cls: o.class, color: o.color, xyz: o.xyz };
+        for (const o of ev.objects || []) S.objects[o.id] = { cls: o.class, color: o.color, xyz: o.xyz, frame: ev.frame, tWall: ev.t_wall };
         S.frame = ev.frame;
         const note = "perceived " + ev.n_objects + " objects · backend " + ev.backend + (ev.algorithm ? " (" + ev.algorithm + ")" : "");
         if (card) { card.extra.push(ev); card.dets.appendChild(chip(note)); }

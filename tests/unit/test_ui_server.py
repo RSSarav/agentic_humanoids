@@ -94,6 +94,9 @@ def test_claude_fixture_carries_the_recorded_model_text():
     cassette = [json.loads(x)["response"]["text"] for x in (ROOT / SCENARIOS["claude_replay"]["cassette"]).read_text().splitlines()]
     assert texts == [t for t in cassette if t]
     assert [e["skill"] for e in rows if e["kind"] == "tool_call_start"].count("get_state") == 1
+    meta = json.loads((ROOT / "tests" / "fixtures" / "agent" / "loop_sort_claude_cli.meta.json").read_text())
+    assert {e.get("model") for e in rows if e["kind"] == "tool_call_start"} == set(meta["models"]) == {"claude-haiku-5-5"}
+    assert {e.get("model") for e in _lines(OOR) if e["kind"] == "tool_call_start"} == {None}   # a mock is not a model
 
 
 @pytest.mark.parametrize("scenario,run", [("out_of_reach", OOR), ("claude_replay", CLAUDE)])
@@ -175,7 +178,8 @@ def test_resume_past_the_end_and_bad_parameters():
     with c.websocket_connect("/ws?resume_from=54") as ws:
         assert ws.receive_json()["type"] == "hello"
         assert ws.receive_json() == {"type": "end", "last_seq": 53, "n_events": 54}
-    for q in ("resume_from=-1", "resume_from=abc", "speed=-2", "resume_from=1.5"):
+    for q in ("resume_from=-1", "resume_from=abc", "speed=-2", "resume_from=1.5",
+              "speed=nan", "speed=inf", "speed=-inf", "resume_from=nan", "resume_from=inf"):
         with pytest.raises(WebSocketDisconnect) as e:
             with c.websocket_connect(f"/ws?{q}") as ws:
                 ws.receive_json()
@@ -194,6 +198,33 @@ def test_commands_are_acknowledged_and_speed_applies_mid_stream():
             (acks if m["type"] == "ack" else got).append(m)
     assert acks == [{"type": "ack", "cmd": "bogus", "result": "unknown command"},
                     {"type": "ack", "cmd": "speed", "result": "speed=0.0"}]
+    assert [m["event"]["seq"] for m in got if m["type"] == "event"] == list(range(54))
+
+
+def test_non_object_json_command_gets_an_error_ack_and_the_reader_keeps_going():
+    """Before the fix the reader died on ``msg.get`` and the client waited forever: a watchdog thread bounds that."""
+    import threading
+
+    c = _client(sets=["replay.speed=1", "replay.min_gap_s=0.05", "replay.max_gap_s=0.05"])
+    got, acks = [], []
+
+    def talk():
+        with c.websocket_connect("/ws") as ws:
+            assert ws.receive_json()["type"] == "hello"
+            for text in ("[1, 2]", "42", '"pause"', "null", "{not json"):
+                ws.send_text(text)
+            ws.send_json({"cmd": "speed", "value": 0})          # still read after the bad ones
+            while len(acks) < 6 or not got or got[-1]["type"] != "end":
+                m = ws.receive_json()
+                (acks if m["type"] == "ack" else got).append(m)
+
+    t = threading.Thread(target=talk, daemon=True)
+    t.start()
+    t.join(30)
+    assert not t.is_alive(), f"stream stalled after {len(got)} messages, acks {acks}"
+    assert acks[:4] == [{"type": "ack", "cmd": None, "result": "not a command object"}] * 4
+    assert acks[4:] == [{"type": "ack", "cmd": None, "result": "bad json"},
+                        {"type": "ack", "cmd": "speed", "result": "speed=0.0"}]
     assert [m["event"]["seq"] for m in got if m["type"] == "event"] == list(range(54))
 
 
@@ -222,6 +253,23 @@ def test_replay_control_pause_blocks_until_play():
 
     assert asyncio.run(go()) is True
     assert ReplayControl(1.0).apply({"cmd": "speed", "value": "x"}) == "bad speed"
+
+
+@pytest.mark.parametrize("value", ["nan", "inf", "-inf", float("nan"), float("inf"), "x", None, -1, True])
+def test_speed_command_rejects_non_finite_and_keeps_the_old_speed(value):
+    import asyncio
+
+    c = ReplayControl(speed=2.0, poll_s=0.01)
+    assert c.apply({"cmd": "speed", "value": value}) == "bad speed" and c.speed == 2.0
+    asyncio.run(asyncio.wait_for(c.wait(0.02), 1.0))                # a NaN speed used to stall this forever
+
+
+def test_config_speed_must_be_finite():
+    from pydantic import ValidationError
+
+    for v in ("inf", "nan"):
+        with pytest.raises(ValidationError):
+            load_ui_config([f"replay.speed={v}"])
 
 
 def test_tail_reads_growing_file_and_skips_bad_lines(tmp_path):
@@ -284,3 +332,29 @@ def test_frontend_helpers_in_node():
             "H.verdictOf('cube_red', {placed: {cube_red: 'bucket_red'}}, null).text]));")  # fmt: skip
     out = json.loads(subprocess.run(["node", "-e", code], capture_output=True, text=True, check=True).stdout)
     assert out == ["place(bucket_red, release_point=center)", ["err_xy_mm=92.1", "still holding cube_green"], "in bucket_red"]
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_frontend_names_the_deciding_model():
+    js = ROOT / "src" / "agentic_humanoids" / "ui" / "static" / "app.js"
+    code = (f"const H = require({json.dumps(str(js))});"
+            "console.log(JSON.stringify([H.deciderLabel('replay', 'claude-haiku-5-5', false),"
+            "H.deciderLabel('replay', 'claude-haiku-5-5', true), H.deciderLabel('narrated_mock_loop', null, true),"
+            "H.deciderLabel(null, undefined, false)]));")  # fmt: skip
+    out = json.loads(subprocess.run(["node", "-e", code], capture_output=True, text=True, check=True).stdout)
+    assert out == ["claude-haiku-5-5", "claude-haiku-5-5 (replayed)", "narrated_mock_loop", "the agent"]
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_frontend_moves_perceived_objects_into_world_or_skips_them():
+    """The canvas draws in one frame: with state.jsonl that is world, so a perceived (robot_base) centroid goes through
+    the robot_base pose at perception time, and an object whose world pose is unknown is not drawn."""
+    js = ROOT / "src" / "agentic_humanoids" / "ui" / "static" / "app.js"
+    row = {"root_pos": [1.0, 2.0, 0.78], "root_quat_wxyz": [0.7071067811865476, 0, 0, 0.7071067811865476]}  # yaw +90 deg
+    code = (f"const H = require({json.dumps(str(js))}); const row = {json.dumps(row)};"
+            "const r = H.perceivedToWorld([0.5, 0.0, 0.8], 'robot_base', row).map(v => Math.round(v * 1e6) / 1e6);"
+            "console.log(JSON.stringify([r, H.perceivedToWorld([0.5, 0.1, 0.8], 'world', null),"
+            "H.perceivedToWorld([0.5, 0.0, 0.8], 'robot_base', null), H.perceivedToWorld([0.5, 0.0, 0.8], 'camera', row),"
+            "H.perceivedToWorld([0.5, 0.0, 0.8], 'robot_base', {root_pos: [1, 2, 0.78]})]));")  # fmt: skip
+    out = json.loads(subprocess.run(["node", "-e", code], capture_output=True, text=True, check=True).stdout)
+    assert out == [[1.0, 2.5], [0.5, 0.1], None, None, None]

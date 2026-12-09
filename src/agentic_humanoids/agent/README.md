@@ -130,7 +130,9 @@ python scripts/agent/run_loop_fake.py --provider claude_cli --inject-place-failu
 The recorded live run (`tests/fixtures/agent/loop_sort_claude_cli.meta.json`): CLI default model `claude-haiku-5-5`,
 place into `bucket_green` failed once on purpose; the model called `get_state`, retried, and finished: `done`,
 9 tool calls, 1 failure, 3/3 sorted, 26.44 s, 0.0081 USD. The cluster's `claude` CLI (0.2.29) has no `--json-schema`;
-record on a machine with Claude Code 2.x, or set `claude_cli.use_json_schema: false`.
+record on a machine with Claude Code 2.x, or set `claude_cli.use_json_schema: false`. Each cassette line's response
+carries `"model"` (added to this cassette from its meta's `models`; `RecordingProvider` writes it for new recordings), so a
+replay reports the recorded model (`LLMResponse.model`, `tool_call_start.model`) instead of the request placeholder.
 Not wired into API-3 yet (M6); `ClaudeProvider` (API) does not map `tool` messages yet (M6).
 
 ## Extending this module

@@ -263,6 +263,20 @@ def test_telemetry_spec():
         validate_telemetry(bad)
 
 
+def test_json_schema_export_uses_this_checkout(tmp_path):
+    """The exporter must import the models from this checkout's ``src``, not from an ``agentic_humanoids`` that comes
+    first on the interpreter's path (an editable install of another worktree, here a decoy on ``PYTHONPATH``)."""
+    import os
+
+    decoy = tmp_path / "agentic_humanoids"
+    decoy.mkdir()
+    (decoy / "__init__.py").write_text("raise ImportError('decoy agentic_humanoids imported')\n")
+    env = dict(os.environ, PYTHONPATH=str(tmp_path))
+    r = subprocess.run([sys.executable, str(ROOT / "scripts/tools/export_json_schemas.py"), "--check"],
+                       capture_output=True, text=True, env=env)  # fmt: skip
+    assert "decoy" not in r.stderr and r.returncode == 0, r.stdout + r.stderr
+
+
 def test_json_schema_golden():
     """schemas/json/*.json equal the exporter output (regenerate: see schemas/json/README.md)."""
     r = subprocess.run(

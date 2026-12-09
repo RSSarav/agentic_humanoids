@@ -22,13 +22,15 @@ browser page served by its own process. The page reads a run folder that the epi
 - **Header:**
   - run id and mode;
   - session status (`running`, `finished`, `failed`);
-  - the agent provider;
+  - the agent: the model that made the decisions (from `tool_call_start.model`, "(replayed)" for a recorded run),
+    else the provider (a mock or scripted policy); each card says "chosen by" the same;
   - turn, tool-call, failure and event counters;
   - replay controls: pause/play, speed, restart.
 - **Side panels:**
   - per-cube sort chips (final `per_object` verdicts);
   - every `detector_status` as a chip;
-  - a top-down canvas of objects, buckets and the robot pelvis;
+  - a top-down canvas of objects, buckets and the robot pelvis, in one labelled frame: world with `state.jsonl`
+    (perceived objects the state lacks are moved into world, or left out), else the perception frame;
   - the run video (a card click seeks it to that event's `video_frame`).
 
 ## Run it
@@ -37,6 +39,19 @@ browser page served by its own process. The page reads a run folder that the epi
 .envs/sonic/bin/python -m agentic_humanoids.ui --replay runs/ui/<run>      # or tests/fixtures/ui/sort3_out_of_reach
 # laptop: ssh -L 8200:localhost:8200 <cluster>  ->  http://localhost:8200
 ```
+
+Replay on a laptop (no Isaac Sim, no GPU): copy the run folder over, then in the repository root, in any Python 3.11
+environment (venv, conda, uv):
+
+```bash
+pip install -e . --no-deps && pip install fastapi uvicorn websockets pydantic pyyaml numpy
+python -m agentic_humanoids.ui --replay <run folder>                        # -> http://127.0.0.1:8200
+```
+
+These are the server's whole third-party imports (`fastapi`, `uvicorn`, `pydantic`, `yaml`, `numpy`) plus `websockets`,
+which `uvicorn` needs to serve `/ws` (without it the page loads and the event stream gets 404). Checked in a fresh
+Python 3.11.17 venv with only these packages (fastapi 0.166.0, uvicorn 0.56.0, websockets 17.4): `/api/run` and all
+52 events of `tests/fixtures/ui/sort3_claude_replay` over `/ws`.
 
 ## Interface
 
