@@ -221,9 +221,10 @@ _press_hand() {  # gripper.enabled (Inspire hands mounted): close the pressing h
 
 cmd_gripper() {  # Inspire hands as parallel jaws (real.gripper); open/close/width move the fingers
   local hand="${1:?left|right|both}" what="${2:?status|open|close|width}" val="${3:-}"
-  server "cd $AH_SERVER_REPO && $AH_PY -c 'import json; from agentic_humanoids.real.config import load_real_config; print(json.dumps(load_real_config().gripper.robot_json()))'" \
-    | robot "cat > $TOOLS/gripper.json"
-  robot "python3 $TOOLS/gripper.py $what $val --hand $hand --config $TOOLS/gripper.json"
+  local js; js="$(server "$SPY -c 'import sys, json; sys.path.insert(0, \"src\"); from agentic_humanoids.real.config import load_real_config as l; print(json.dumps(l().gripper.robot_json()))'")" || js=""
+  if [ -n "$js" ]; then echo "$js" | robot "cat > $TOOLS/gripper.json.new && mv $TOOLS/gripper.json.new $TOOLS/gripper.json"
+  else echo "(could not read the gripper config on the planning machine: using the robot's last gripper.json / built-in defaults)"; fi
+  robot "test -s $TOOLS/gripper.json && C=--config\ $TOOLS/gripper.json; python3 $TOOLS/gripper.py $what $val --hand $hand \$C"
 }
 
 cmd_start() {  # WALK=1 controller (--input-type zmq_manager): start control over ZMQ; the robot stands (planner IDLE)
