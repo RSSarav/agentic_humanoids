@@ -506,7 +506,9 @@ def _run_pick(req: SkillRequest, rt: PickRuntime, prof: str, closed: bool, extra
         extra["attach_obj_in_palm_m"] = c
     # control steps in the grasp window on which an attach was refused, by reason (region: near the hand but not in the
     # palm pocket; speed; snap: over max_snap_m / max_snap_deg)
-    metrics["attach_refusals"] = {k: int(v) - int(ref0.get(k, 0)) for k, v in sim.grasp_refusals().items()}
+    extra["attach_refusals"] = {k: int(v) - int(ref0.get(k, 0)) for k, v in sim.grasp_refusals().items()}
+    for k, v in extra["attach_refusals"].items():
+        metrics[f"attach_refused_{k}_steps"] = v
     mode = classify_failure(metrics, pc)
     extra["failure_mode"] = mode
     tel = sim.save_telemetry(str(writer.dir / "telemetry.npz")) if writer is not None else None

@@ -81,7 +81,7 @@ def test_palm_pick_then_closed_loop_place_on_the_fake(pcfg):
     assert pe["container_detector"]["reason"] == "inside" and "basket_detector" in pe
     assert pm["release_err_xy_mm"] < 30.0 and pm["release_corrections"] == 0  # the fake tracks the plan exactly
     assert pe["release"]["object_planned_w"] and pe["release"]["object_measured_w"]
-    assert m["snap_mm"] <= 50.0 and not m["snap_over_limit"] and set(m["attach_refusals"]) == {"region", "speed", "snap"}
+    assert m["snap_mm"] <= 50.0 and not m["snap_over_limit"] and set(pick.provenance.extra["attach_refusals"]) == {"region", "speed", "snap"}
     assert m["attach_centre_mm"] > m["attach_dist_mm"]  # centre distance vs palm-point-to-surface distance
 
 

@@ -46,6 +46,10 @@ grasp:
                                 # x <= 0.0385 m palm frame; = configs/sim/grasp.yaml snap_pocket_x_m)
   style_params:                 # numbers of one style (merged after the profile's style is known; profile values win)
     side_palm:
+      align_to_faces: true      # turn the hand (about vertical, <= align_max_deg) so the plate lies parallel to the box face nearest
+      align_max_deg: 45.0       # the table normal: t_sort_probe cubes are yawed up to ~0.55 rad, and a hand along the table normal
+                                # touched them with an edge, the snap then turned them 14-41 deg (t_sort_fix_v3); the CPU fake
+                                # grasped layouts 0-2 at 21.6-31.6 deg off the faces without this (review of place-fix)
       lateral_gap_m: 0.012      # palm-side plate surface 1.2 cm off the object's side at the grasp (no push; region attach)
       lead_m: 0.0               # no aim past the pocket: the thumb is 1.6 cm behind the object's near face at the planned pose
       pre_back_m: 0.06          # stroke start 6 cm back (fingertips just past the near face, plate 3.7 cm off the side): with the

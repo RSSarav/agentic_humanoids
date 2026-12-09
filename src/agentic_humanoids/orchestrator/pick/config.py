@@ -80,6 +80,8 @@ class GraspCfg(_Sub):
     snap: bool = False
     palm_surface_m: float = 0.020
     pocket_x_m: float = 0.085
+    align_to_faces: bool = False
+    align_max_deg: float = 45.0
     palm_height: Literal["support_clearance", "center"] = "support_clearance"
     support_clearance_m: float = 0.069
     max_height_frac: float = 0.9
