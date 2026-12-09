@@ -126,8 +126,16 @@ def table_scene(cfg: PickConfig, objects: Sequence[str], layout: int, y_range=(-
         from agentic_humanoids.sim.scenes.ball_basket import BasketConfig, basket_object
 
         b, aabb = basket_object(BasketConfig(**cfg.scenes.basket))
+        hs = float(cfg.scenes.basket_stand_m)
+        if hs > 0:  # basket on a static stand of its outer footprint (M0a sort layouts use 0.3 / 0.5 m stands)
+            ox = float(cfg.scenes.basket["inner_size"][0]) + 2 * float(cfg.scenes.basket.get("wall_thickness_m", 0.012))
+            oy = float(cfg.scenes.basket["inner_size"][1]) + 2 * float(cfg.scenes.basket.get("wall_thickness_m", 0.012))
+            objs.append(SceneObjectSpec(object_id="basket_stand", class_name="stand", color_name="gray", shape="box", size=(ox, oy, hs),
+                                        pos=(float(b.pos[0]), float(b.pos[1]), hs / 2), static=True))  # fmt: skip
+            b = b.model_copy(update={"pos": (b.pos[0], b.pos[1], b.pos[2] + hs)})
+            aabb = [[aabb[0][0], aabb[0][1], aabb[0][2] + hs], [aabb[1][0], aabb[1][1], aabb[1][2] + hs]]
         objs.append(b)
-        extras |= {"basket_inner_aabb": aabb, "ball_radius_m": 0.04}
+        extras |= {"basket_inner_aabb": aabb, "ball_radius_m": 0.04, "basket_stand_m": hs}
     return SceneSpec(name=name, seed=int(layout), objects=objs, extras=extras)
 
 

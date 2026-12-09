@@ -21,7 +21,19 @@ Paths: the repo root is `$AH_ROOT` or derived from `__file__` (`paths.py`); no h
    task scenes + scripted kinematic probe + attachment grasp + telemetry + ground truth).
 4. **Attachment grasp** (ADR-08; Dex3 fingers are fixed joints): `grasp.AttachGrasp` attaches the object nearest the palm
    point when the grasp window is open, the palm is within 4 cm of its surface and the relative speed is < 0.25 m/s, and
-   detaches when the window closes. `grasp_isaac.IsaacAttachDriver` turns gravity off for the attached object, writes its
+   detaches when the window closes. `grasp.attach_rule: region` (place-fix) attaches only when the object centre is
+   inside a palm-frame box between the thumb and the finger plate (`region_palm_m`, mirrored for the left hand);
+   `snap: true` then blends the object over `snap_blend_s` (smoothstep) to a canonical in-hand pose (axis-aligned with
+   the palm, `snap_pocket_x_m` along the fingers, its face `snap_gap_m` off the palm surface). Each event records
+   `rule`, `obj_in_palm_m`, `snap_m`, `snap_deg`, `snap_over_limit`. The region is bounded by the measured hand
+   (`configs/sim/hand_collision_vertices.npz`, palm frame): x 0.04-0.17 m (past the thumb post, to the end of the finger
+   plate), y from the palm surface (+0.020 m) with the object's palm-side face at most `region_max_gap_m` (2.5 cm) off
+   it, |z| <= 0.044 m (the 8.8 cm plate). `max_snap_m` / `max_snap_deg` (0.05 m / 30 deg) bound the snap:
+   `snap_limit: refuse` does not attach above them (the hand keeps moving and may attach later in the window), `flag`
+   attaches and sets `snap_over_limit`. `snap_keep_z: true` keeps the attach-time position across the plate (no move
+   across it). Steps on which an attach was refused are counted by reason in `AttachGrasp.refusals` (`region`: the
+   object overlaps the region box but its centre is outside it; `speed`; `snap`). `GraspEvent.distance_m` is the palm
+   point to the object's SURFACE (not its centre). `grasp_isaac.IsaacAttachDriver` turns gravity off for the attached object, writes its
    pose (`palm @ rel`) every control step and (robot hands) applies its weight to the hand body. Events carry
    `grasp_mode="attach"`; every result using it must say "attachment grasp".
 5. **Detectors** (pure, `update`/`result`, thresholds echoed): button (`detector.py`), pick / basket / kick / seated
@@ -59,7 +71,8 @@ Paths: the repo root is `$AH_ROOT` or derived from `__file__` (`paths.py`); no h
 | `button_scene_spec(face_center, yaw, r, protrusion)` | button as a GT object (normal toward the robot, cap-link prim path) |
 | `tier_config("main"\|"stress", **overrides)`, `sweep_cells(tier)`, `press_command()` | button tiers + sweep grid |
 | `ButtonSceneHandle(scene).set_spring(env_ids, k, c)`; `.button_contact_force()` (estimate k*x + c*v), `.button_joint_force_physx()` (PhysX) | per-env spring at run time, cap force |
-| `AttachGrasp(cfg, objects).update(step, active, palm_pose, palm_vel, obj_poses, obj_vels) -> [GraspEvent]` | grasp state machine |
+| `AttachGrasp(cfg, objects, side="right").update(step, active, palm_pose, palm_vel, obj_poses, obj_vels) -> [GraspEvent]`; `in_region(obj_in_palm, side, region, half_y=None, palm_surface_m=0.02, max_gap_m=None)`, `canonical_rel(shape, size, rel0, side, cfg)`, `snap_size(rel0, rel1)`, `blend_pose(a, b, w)` | grasp state machine (surface or palm-region rule, optional snap) |
+| `ContainerRestDetector(inner_aabb, half_extents, cfg=None, dt_s=0.02).update(ContainerState(step, pos, quat, vel, attached))`; `.result()` -> `success, reason (inside / bounced_out / rim_resting / still_moving / not_released / pending), release_time_s, settle_time_s, inside_at_release, ever_inside, final` | container place detector (place-fix): object at rest inside the inner volume, shape- and orientation-aware (`detectors/container.py`, `configs/sim/detectors.yaml` `container`) |
 | `PickDetector`, `BasketDetector`, `KickDetector(direction)`, `SeatedDetector(seat_box)` / `SeatedDetector.from_spec(spec)`, `ButtonDetector` | detectors |
 | `SquatDetector(cfg=None, dt_s=0.02, standing_z=None).update(step, pelvis_pos)`; `PunchDetector(pad, cfg=None, dt_s=0.02).update(step, hand_pos, hand_vel, pad_pos=None)` | squat (161) and punch (160) detectors, thresholds in `configs/sim/detectors.yaml` `squat` / `punch` (proposals) |
 | `check_probe_run(tel, settle=500, cfg=None)` | button probe-run verdicts (gravity / press / return time) |
@@ -101,7 +114,7 @@ GT output (`gt_step0000.json`, one object):
 ## Configs
 `configs/scenes/button.yaml` (button base = main tier), `configs/sim/button_tiers.yaml` (main r 40 mm / travel 10 mm /
 threshold 5 mm; stress r 15 mm (10-19) / travel 2.5 mm (2-3) / threshold 1.5 mm; command 15-20 mm, 0.3-0.5 s; stiffness
-grids), `configs/sim/scenes/*.yaml`, `configs/sim/grasp.yaml`, `configs/sim/detectors.yaml` (`dt_s`, `pick`, `basket`, `kick`, `sit`, `squat`, `punch`), `configs/sim/m3a_smoke.yaml`
+grids), `configs/sim/scenes/*.yaml`, `configs/sim/grasp.yaml`, `configs/sim/detectors.yaml` (`dt_s`, `pick`, `basket`, `container`, `kick`, `sit`, `squat`, `punch`), `configs/sim/m3a_smoke.yaml`
 (smoke runs + clip), `configs/sim/hand_collision_vertices.npz`, `configs/sim/dex3_link_hulls.npz` (per-link 64-vertex
 Dex3 hulls, built by `scripts/sim/build_dex3_link_hulls.py`). Contact rule + sensor keys: `configs/scenes/button.yaml`
 `detector.{require_contact, contact_force_min_n, non_hand_force_max_n, missing_contact, live_contact, offline_depth_tol_m}`
@@ -191,7 +204,11 @@ for dynamic props, `prop_probe_*`, `grasp_active`, `attached` (object index + 1,
 - Skipped doctests: 27 need a live Isaac app, 6 need the trajgen env (verified there), 6 need files under `runs/`
   (run with the skip removed by `tests/unit/test_sim_doctest_data.py`).
 - Videos are MuJoCo kinematic replays of recorded Isaac states (ADR-07).
-- **Open request from orchestrator M0b (cube place, not changed here):** `BasketDetector` treats the held object as a
+- **Done (place-fix): container detector.** `ContainerRestDetector` answers the request below; the strict
+  `BasketDetector` is unchanged and still reported alongside. Measured on the 9-cell `t_sort_fix_v3` cube grid: 6/9
+  at rest inside by `ContainerRestDetector`, 3/9 by the strict detector (it fails cubes that land, bounce or tip inside;
+  stills confirm the cube on its side inside the basket in L0 s0). Tests: `tests/unit/test_container_detector.py`.
+- *Earlier request from orchestrator M0b:* `BasketDetector` treats the held object as a
   ball of radius r. With a non-spherical object (r = largest half extent) it fails (a) an object released outside
   the box shrunk by r that still lands inside, and (b) a 6 x 6 x 10 cm cube that tips onto its side on the floor
   (centre z 0.042 m < floor bound 0.059 m). In M0b, 5 of the 6 released cubes came to rest on the basket floor; it

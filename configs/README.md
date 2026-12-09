@@ -23,7 +23,7 @@ This README is drafted from each file's own docstring or header comment (`script
 | `release_scan.yaml` | Pre-release history scan (`scripts/tools/release_scan.py`): secret / hygiene regex rules, large-blob threshold, git-ignored local files whose host and user values are searched for. |
 | `render.yaml` | Render module defaults (src/agentic_humanoids/render). All numbers here are overridable per call. |
 | `skill_semantics.yaml` | Agent-facing skill semantics (issues 072/076). OWNED BY THE AGENT MODULE; configs/skills.yaml is owned by motiongen. |
-| `skills.yaml` | Skill registry: the single source of truth for generation, execution, success detection and the agent (issue 030). |
+| `skills.yaml` | Skill catalogue, version 2 (plan_generalist_mvp M1; issue 030 before it): the single source of truth for generation, execution, success detection and the agent. Schema `schemas/skill.py`, loader `agentic_humanoids.skills`; `motiongen.registry` reads it through `skills.legacy_view`. |
 | `tracking.yaml` | SonicTracker defaults (src/agentic_humanoids/tracking/config.py reads this; every key maps to a TrackerConfig field). |
 | `ui.yaml` | Agent UI (docs/plan_generalist_mvp.md section 4) and run videos. The `video` block is read by sim.cameras (world / close-up cameras, presets, `record` quality, off switch, `keep_frames`, `with_perception`, banner colours; `rtx` availability and render settings; `fps` is derived from `every_n_steps`). The `events` block is read by `common.events` (M7 event stream: `state_hz`, file names, rounding, text cut-off) |
 | `tracking_studies.yaml` | Tracking-level studies E6 (issue 148: SONIC SMPL encoder vs g1 encoder) and R153 (issue 153: 27+zeros vs native |

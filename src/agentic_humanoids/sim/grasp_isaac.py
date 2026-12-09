@@ -35,6 +35,7 @@ class IsaacAttachDriver:
         masses: object_id -> kg (weight on the robot hand).
         robot: robot ``Articulation`` (only with ``weight_body``).
         weight_body: robot body that carries the weight, or None (scripted probe hands).
+        side: grasping hand (``attach_rule: region`` and the snap pose mirror y for ``left``).
 
     Example:
         >>> drv = IsaacAttachDriver(handle, [{'box_blue': ('box', (0.06, 0.06, 0.1))}])  # doctest: +SKIP
@@ -43,10 +44,10 @@ class IsaacAttachDriver:
     """
 
     def __init__(self, handle: PropSceneHandle, objects_per_env: list[dict], cfg: GraspConfig | None = None,
-                 masses: dict[str, float] | None = None, robot=None, weight_body: str | None = None) -> None:
+                 masses: dict[str, float] | None = None, robot=None, weight_body: str | None = None, side: str = "right") -> None:
         self.h = handle
         self.cfg = cfg or GraspConfig()
-        self.grasps = [AttachGrasp(self.cfg, objs) for objs in objects_per_env]
+        self.grasps = [AttachGrasp(self.cfg, objs, side=side) for objs in objects_per_env]
         self.masses = masses or {}
         self.robot = robot
         self.weight_body = None

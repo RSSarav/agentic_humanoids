@@ -469,23 +469,40 @@ The agent UI (M8) replays `runs/ui/<run>/events.jsonl` (schema `schemas/ui_event
 orchestrator's emit points, all no-ops without an emitter:
 
 * `execute_skill` (API-2): `skill_start`, one `detector_status` per detector result in the `ExecutionResult`
-  (`pick_detector` -> `pick`, `basket_detector` -> `container`, press `detector` -> `button`) and `skill_result`
-  (status, typed error, failure mode, scalar metrics, `grasp_mode`, `why`: executor path `pick` / `walk` /
-  `play_motion` / `press` / `skill_executors:<id>`, motion source from API-1's provenance, condition, run folder);
+  (`pick_detector` -> `pick`, `container_detector` -> `container` (the place success authority), `basket_detector` -> `basket` (the older inside-the-basket check), press `detector` -> `button`) and `skill_result`
+  (status, typed error, failure mode, scalar metrics, `grasp_mode`, `why`: `executor` = the dispatch path that
+  ran (`executor_path(skill_id)`: `pick` / `walk` / `play_motion` / `press` / `skill_executors:<id>`; the dispatch uses
+  the same function), `motion_source` from API-1's provenance, `profiles` (API-1 profile / variant, pick profile),
+  `files` (motion clip, telemetry, run folder), condition). Every `skill_start` gets its `skill_result`: an executor
+  that raises gives an ERROR result, and a payload that cannot be built gives a minimal one (the failure is counted
+  in `emitter.errors`). `detector_status` carries the detector's echoed scalar `thresholds`;
   the press path's `target_source=perception` also emits `perception_result` (`source: skill_target`);
 * `SkillToolEnv.perceive`: `perception_result` with the backend / algorithm the configuration chose
   (`perceiver_info`: `gt` / `GTPickPerceiver` for the privileged scene graph);
 * pick runtimes (`IsaacPickRuntime._after_step`, `KinematicPickRuntime._advance`): `StateSampler` rows at
   `events.state_hz` of sim time when `sim.state_sampler` is set (one attribute check per step otherwise);
 * `RunVideoMixin`: `video` start / stop events; `video_frame_index()` is stamped on every event (`video_frame`), so
-  the UI shows mp4 frame `video_frame - 1` next to the chat card.
+  the UI shows mp4 frame `video_frame - 1` next to the chat card. `attach_events(..., stop_video_on_complete=True)`
+  registers `sim.stop_video` as a `task_complete` hook: the video stops (and its stop event is written) just before
+  `task_complete`, so `task_complete` stays the last event; the episode's later `stop_video()` / `close()` finds
+  nothing recording. To pass `stop_video(**extra)` yourself, attach with `stop_video_on_complete=False` and register
+  `emitter.on_task_complete(lambda: sim.stop_video(success=...))`.
 
 ```python
 from agentic_humanoids.common.events import EventEmitter, StateSampler
 from agentic_humanoids.orchestrator.events import attach_events
+run_dir = run_dir_for("<run>")                                                   # common.events: runs/ui/<run>
 em = attach_events(runtime, EventEmitter.for_run(run_dir), StateSampler(run_dir))   # sim time + video frame bound
 env = SkillToolEnv(runtime); AgentLoop(provider).run(instruction, env)              # the loop finds env.events
 ```
+
+Measured (CPU, `tests/unit/test_ui_events.py::test_kinematic_fake_three_cube_sort_writes_valid_events`, bluesclues,
+`logs/m7fix_suite_after.log`): a scripted 3 x (`pick_side_table`, `place` into the basket) on the kinematic fake
+(`t_sort_probe` layout 0, robot reset at the first cube's pick stance, no walking) writes an `events.jsonl` that
+validates, with every invariant holding. Skill outcomes in that run: pick 1 SUCCEEDED, place 1 SUCCEEDED, pick 2
+SUCCEEDED, place 2 ERROR (`ik`: no hand pose over the container opening), pick 3 TASK_FAILED (`grasp_window`), place
+3 SUCCEEDED. `t_sort_probe` has one basket; the colour sort into three buckets needs M5's `sort_scene`, which is not
+on main yet, so the plan's "kinematic-fake sort" is covered here as a 3-cube pick-and-place, not a colour sort.
 
 ## Run videos (`video.py`, `configs/ui.yaml` `video`)
 Both Isaac runtimes (`isaac_runtime.IsaacButtonRuntime`, `pick.runtime.IsaacPickRuntime`) mix in `RunVideoMixin`. A
@@ -531,7 +548,7 @@ and every retry is a `{"event": "retry", "attempt": k}` row in the state log. Pe
 | `play_motion.py` | API-2 `play_motion`: one named SONIC example clip, open loop, success = finished without a fall (155) |
 | `wrist.py` | API-2 `rotate_wrist` (wave2): mechanical wrist rotation from the current pose (minimum jerk, joint-limit clamp, closed-loop correction), no reset, registered at package import |
 | `agent_env.py` | `SkillToolEnv`: the agent loop's `ToolEnv` backed by API-2 `execute_skill` on a pick runtime (agent -> pick / rotate_wrist / place in sim); `events=` attaches a UI emitter, `perceive()` emits `perception_result`, `perception_info()`, `grasp_mode` |
-| `events.py` | UI event wiring (M7): `attach_events(runtime, emitter, state_sampler=None)` (``extra["events"]``, sim time, video frame, `sim.state_sampler`), `perceiver_info(perceiver)` (backend / algorithm / class), `perception_fields`, `skill_result_fields`, `detector_events`, `DETECTOR_KEYS` |
+| `events.py` | UI event wiring (M7): `attach_events(runtime, emitter, state_sampler=None, *, stop_video_on_complete=True)` (``extra["events"]``, sim time, video frame, video stop before `task_complete`, `sim.state_sampler`), `perceiver_info(perceiver)` (backend / algorithm / class), `perception_fields`, `skill_result_fields`, `detector_events`, `DETECTOR_KEYS` |
 | `geometry.py` | pelvis / robot_base frames, world<->pelvis, hand contact patch |
 | `motion_ops.py` | dwell, approach truncation (+stand blend, arm-raise onset, walking arm pose), reach arm lead-in from the measured arms (`fit` cut / pad), whole-body lead-in (`body_leadin_motion` pre-pose, `blend_body_from`), segment hand-off from the last tracked reference (`handoff_reference`, `reference_lead_in`), `prepend_frames` (frame numbers shifted), `pelvis_pitch_deg`, re-anchoring, tracker arguments |
 | `clearance.py` | hand clearance from the button face plane before the pre-press point (`enforce_clearance`), stroke on the press normal |

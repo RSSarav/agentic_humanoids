@@ -278,8 +278,8 @@ def request_reachability(req: MotionRequest, cfg: dict | None = None) -> dict[st
 def config_hash(cfg: dict) -> str:
     """sha256 (first 16 hex) of the effective motiongen config plus the bytes of the other files generation reads:
     ``configs/motiongen/ranking.yaml``, ``configs/motiongen/ik.yaml``, the ``generation.sampling_file`` (033.2
-    ``recommended`` block, merged into every request) and the skill registry ``configs/skills.yaml`` (prompts, hint
-    templates and boxes). Cache key + provenance. The hint-calibration files the config names enter by path only; their
+    ``recommended`` block, merged into every request), the skill catalogue ``configs/skills.yaml`` (prompts, preset
+    names and boxes) and ``configs/motiongen/constraint_presets.yaml`` (the hint constraints). Cache key + provenance. The hint-calibration files the config names enter by path only; their
     bytes are covered by :func:`hint_files_sha16`.
 
     Example:
@@ -294,6 +294,9 @@ def config_hash(cfg: dict) -> str:
     if sf:
         files.append(resolve_path(sf))
     files.append(default_skills_path())
+    from .constraints import default_presets_path
+
+    files.append(default_presets_path())    # M1: the constraint presets define the spatial hints
     for p in files:
         if p.exists():
             h.update(p.read_bytes())

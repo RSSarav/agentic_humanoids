@@ -2,8 +2,9 @@
 to a runtime, and turning API-2 results, perception calls and detector outputs into event fields.
 
 * :func:`attach_events` puts the emitter in ``runtime.extra["events"]`` (and the pick runtime's), binds simulator
-  time and the run video's frame counter, and optionally a :class:`~agentic_humanoids.common.events.StateSampler`
-  on the sim (``sim.state_sampler``);
+  time and the run video's frame counter, makes ``task_complete`` stop the run video first (so the ``video`` stop
+  event precedes it), and optionally sets a :class:`~agentic_humanoids.common.events.StateSampler` on the sim
+  (``sim.state_sampler``). One emitter per run: events after ``task_complete`` are refused;
 * :func:`perceiver_info` names the perception backend and algorithm behind a perceiver (the agent never picks it);
 * :func:`perception_fields` / :func:`skill_result_fields` / :func:`detector_events` build event payloads.
 
@@ -30,7 +31,7 @@ __all__ = ["attach_events", "perceiver_info", "perception_fields", "skill_result
            "DETECTOR_KEYS"]  # fmt: skip
 
 #: ``ExecutionResult.provenance.extra`` key -> detector name in ``detector_status`` events
-DETECTOR_KEYS = {"pick_detector": "pick", "basket_detector": "container", "detector": "button"}
+DETECTOR_KEYS = {"pick_detector": "pick", "container_detector": "container", "basket_detector": "basket", "detector": "button"}
 _SCALAR = (bool, int, float, str, type(None))
 
 
@@ -41,12 +42,18 @@ def _sim_of(runtime: Any) -> Any:
     return prt.sim if prt is not None else getattr(runtime, "sim", None)
 
 
-def attach_events(runtime: Any, emitter: EventEmitter, state_sampler: StateSampler | None = None) -> EventEmitter:
+def attach_events(runtime: Any, emitter: EventEmitter, state_sampler: StateSampler | None = None, *,
+                  stop_video_on_complete: bool = True) -> EventEmitter:  # fmt: skip
     """Wire ``emitter`` (and an optional ``state_sampler``) to an API-2 runtime; returns the emitter.
 
     ``runtime.extra["events"]`` (``OrchestratorRuntime`` / ``PickRuntime``, and the ``PickRuntime`` inside
     ``extra["pick"]``) holds the emitter; ``sim.ui_events`` too, so the run video reports start / stop. Simulator time
     is ``sim._step * sim.step_s``; the video frame is the sim's :meth:`video_frame_index` when it has one.
+
+    ``stop_video_on_complete`` (default True): when the sim has ``stop_video``, it is called just before
+    ``task_complete`` is written, so the video's stop event comes before it and ``task_complete`` stays last; a later
+    ``stop_video()`` (e.g. in ``close()``) finds nothing recording and emits nothing. An episode that wants to pass
+    ``stop_video(**extra)`` itself sets it to False and registers its own ``emitter.on_task_complete`` hook.
 
     Example: see the module docstring.
     """
@@ -62,6 +69,8 @@ def attach_events(runtime: Any, emitter: EventEmitter, state_sampler: StateSampl
             emitter.bind(sim_time=lambda: sim._step * sim.step_s)
         if callable(getattr(sim, "video_frame_index", None)):
             emitter.bind(video_frame=sim.video_frame_index)
+        if stop_video_on_complete and callable(getattr(sim, "stop_video", None)):
+            emitter.on_task_complete(sim.stop_video)
         if state_sampler is not None:
             if state_sampler.video_frame is None and callable(getattr(sim, "video_frame_index", None)):
                 state_sampler.video_frame = sim.video_frame_index
@@ -110,37 +119,32 @@ def perception_fields(perceiver: Any, scene: Any, source: str, duration_s: float
             "n_objects": len(objs)}  # fmt: skip
 
 
-def _executor_of(skill_id: str) -> str:
-    from agentic_humanoids.orchestrator.skill_executors import get_skill_executor
-
-    if get_skill_executor(skill_id) is not None:
-        return f"skill_executors:{skill_id}"
-    from agentic_humanoids.orchestrator.execute_skill import PLAY_MOTION_SKILL, PICK_SKILLS, WALK_SKILLS
-
-    if skill_id == PLAY_MOTION_SKILL:
-        return "play_motion"
-    if skill_id in PICK_SKILLS:
-        return "pick"
-    if skill_id in WALK_SKILLS:
-        return "walk"
-    return "press"
-
-
-def skill_result_fields(res: Any, duration_s: float) -> dict[str, Any]:
-    """Fields of a ``skill_result`` event for an ``ExecutionResult`` (scalar metrics only; ``why``: the API-2 executor
-    path, the motion source the clip came from, the condition and the run folder).
+def skill_result_fields(res: Any, duration_s: float, executor: str | None = None) -> dict[str, Any]:
+    """Fields of a ``skill_result`` event for an ``ExecutionResult`` (scalar metrics only). ``why``: ``executor`` (the
+    API-2 path that ran, as recorded by ``execute_skill``), ``motion_source`` (where the clip came from),
+    ``profiles`` (API-1 profile / variant, pick profile), ``files`` (motion clip, telemetry, run folder) and the
+    ``condition``; keys without a value are left out.
 
     Example:
         >>> from agentic_humanoids.schemas import ExecutionResult, Provenance
+        >>> ex = {"failure_mode": "drop", "grasp_mode": "attach", "api1": {"source": "bank", "profile": "side_stand"}}
         >>> r = ExecutionResult(request_id="q1", skill_id="place", status="TASK_FAILED", metrics={"success": False},
-        ...                     provenance=Provenance(skill_id="place", extra={"failure_mode": "drop", "grasp_mode": "attach"}))
-        >>> f = skill_result_fields(r, 1.5); f["status"], f["failure_mode"], f["why"]["executor"], f["metrics"]
-        ('TASK_FAILED', 'drop', 'pick', {'success': False})
+        ...                     motion_path="runs/x/motion.npz", provenance=Provenance(skill_id="place", extra=ex))
+        >>> f = skill_result_fields(r, 1.5, executor="pick"); f["status"], f["failure_mode"], f["metrics"]
+        ('TASK_FAILED', 'drop', {'success': False})
+        >>> f["why"]
+        {'executor': 'pick', 'motion_source': 'bank', 'profiles': {'api1': 'side_stand'}, 'files': {'motion': 'runs/x/motion.npz'}}
     """
     ex = res.provenance.extra or {}
     api1 = ex.get("api1") if isinstance(ex.get("api1"), dict) else {}
-    why = {"executor": _executor_of(res.skill_id), "motion_source": api1.get("source") or ex.get("motion_source"),
-           "condition": ex.get("condition"), "run_dir": res.run_dir}  # fmt: skip
+    profiles = {"api1": api1.get("profile"), "api1_variant": api1.get("variant"),
+                "pick": ex.get("profile") if isinstance(ex.get("profile"), str) else None}  # fmt: skip
+    files = {"motion": res.motion_path or api1.get("motion_path"), "telemetry": getattr(res, "telemetry_path", None),
+             "run_dir": res.run_dir}  # fmt: skip
+    why = {"executor": executor, "motion_source": api1.get("source") or ex.get("motion_source"),
+           "profiles": {k: v for k, v in profiles.items() if v is not None} or None,
+           "files": {k: str(v) for k, v in files.items() if v is not None} or None,
+           "condition": ex.get("condition")}  # fmt: skip
     return {"request_id": res.request_id, "skill": res.skill_id, "status": res.status.value,
             "error_code": None if res.error is None else res.error.code.value,
             "message": None if res.error is None else res.error.message, "failure_mode": ex.get("failure_mode"),
@@ -149,17 +153,25 @@ def skill_result_fields(res: Any, duration_s: float) -> dict[str, Any]:
             "grasp_mode": ex.get("grasp_mode"), "why": {k: v for k, v in why.items() if v is not None}}  # fmt: skip
 
 
+def _scalars(d: Any) -> dict[str, Any] | None:
+    if not isinstance(d, dict):
+        return None
+    out = {k: v for k, v in d.items() if isinstance(v, _SCALAR) and v is not None}
+    return out or None
+
+
 def detector_events(res: Any, subject: str | None = None) -> list[dict[str, Any]]:
     """``detector_status`` payloads for the detector results an ``ExecutionResult`` carries (pick, container,
-    button): ``passed`` = the detector's ``success``, ``value`` = its scalar readings.
+    button): ``passed`` = the detector's ``success``, ``value`` = its scalar readings, ``thresholds`` = the scalar
+    thresholds it echoes (None when it echoes none).
 
     Example:
         >>> from agentic_humanoids.schemas import ExecutionResult, Provenance
-        >>> ex = {"pick_detector": {"success": True, "max_lift_m": 0.11, "trace": [1, 2]}}
+        >>> ex = {"pick_detector": {"success": True, "max_lift_m": 0.11, "trace": [1, 2], "thresholds": {"lift_m": 0.05}}}
         >>> r = ExecutionResult(request_id="q1", skill_id="pick_side_table", status="SUCCEEDED",
         ...                     provenance=Provenance(skill_id="pick_side_table", extra=ex))
-        >>> detector_events(r, "cube_red")
-        [{'name': 'pick', 'subject': 'cube_red', 'passed': True, 'value': {'max_lift_m': 0.11}, 'request_id': 'q1'}]
+        >>> d = detector_events(r, "cube_red"); d[0]["value"], d[0]["thresholds"], d[0]["passed"]
+        ({'max_lift_m': 0.11}, {'lift_m': 0.05}, True)
     """
     ex = res.provenance.extra or {}
     out = []
@@ -170,5 +182,5 @@ def detector_events(res: Any, subject: str | None = None) -> list[dict[str, Any]
         ok = d.get("success")
         out.append({"name": name, "subject": subject, "passed": None if ok is None else bool(ok),
                     "value": {k: v for k, v in d.items() if k != "success" and isinstance(v, _SCALAR) and v is not None},
-                    "request_id": res.request_id})  # fmt: skip
+                    "request_id": res.request_id, "thresholds": _scalars(d.get("thresholds"))})  # fmt: skip
     return out

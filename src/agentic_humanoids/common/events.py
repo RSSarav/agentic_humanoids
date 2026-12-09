@@ -12,6 +12,10 @@ imports ``ui``.
   time); the pick runtimes call it after every control step when one is set.
 * :func:`emitter_of` finds the emitter of an API-2 runtime (``runtime.extra["events"]``); :func:`emit` is the no-op-safe
   call for code that may run without one. Without an emitter nothing is written.
+* ``task_complete`` is terminal: hooks registered with :meth:`EventEmitter.on_task_complete` (e.g. stopping the run
+  video, so its ``video`` stop event comes first) run just before it is written, and any event emitted after it is
+  refused and counted in :attr:`EventEmitter.errors`. So ``task_complete`` is always the last line of a run.
+* :func:`run_dir_for` is the run folder of a run id (``<repo>/<events.runs_subdir>/<run_id>``).
 
 Numbers (state rate, rounding, file names) are in ``configs/ui.yaml`` ``events`` (:class:`EventsConfig`).
 
@@ -25,6 +29,10 @@ Example:
     ('c1_0', 1, ['user_message', 'skill_start'])
     >>> em.emit("skill_start", skill="place") is None, len(em.errors)       # missing request_id: dropped, counted
     (True, 1)
+    >>> _ = em.emit("task_complete", status="done", stop_reason="done"); em.emit("user_message", text="late") is None
+    True
+    >>> [e.kind for e in sink.events][-1], em.errors[-1]
+    ('task_complete', 'user_message: refused, emitted after task_complete')
 """
 
 from __future__ import annotations
@@ -41,7 +49,7 @@ from typing import Any, Protocol, runtime_checkable
 from pydantic import BaseModel
 
 __all__ = ["EventsConfig", "load_events_config", "EventSink", "NullSink", "MemorySink", "JsonlSink", "FanoutSink",
-           "EventEmitter", "StateSampler", "emitter_of", "emit", "jsonable", "read_events", "check_invariants"]  # fmt: skip
+           "EventEmitter", "StateSampler", "emitter_of", "emit", "jsonable", "read_events", "check_invariants", "run_dir_for"]  # fmt: skip
 
 
 class EventsConfig(BaseModel):
@@ -71,6 +79,22 @@ def load_events_config(overrides: list[str] | None = None) -> EventsConfig:
     from agentic_humanoids.common.config import load_config_dict
 
     return EventsConfig(**(load_config_dict("ui", overrides).get("events") or {}))
+
+
+def run_dir_for(run_id: str, cfg: EventsConfig | None = None) -> Path:
+    """Run folder of ``run_id``: ``<repo root>/<events.runs_subdir>/<run_id>`` (not created here).
+
+    Example:
+        >>> from agentic_humanoids.common.runs import repo_root
+        >>> run_dir_for("sort_001").relative_to(repo_root()).as_posix()
+        'runs/ui/sort_001'
+    """
+    from agentic_humanoids.common.runs import repo_root
+
+    c = cfg or load_events_config()
+    if not run_id or "/" in run_id or run_id in (".", ".."):
+        raise ValueError(f"run_id must be a plain folder name, got {run_id!r}")
+    return repo_root() / c.runs_subdir / run_id
 
 
 def jsonable(x: Any, decimals: int | None = None) -> Any:
@@ -250,7 +274,9 @@ class EventEmitter:
         self.cfg = cfg or load_events_config()
         self.errors: list[str] = []
         self.seq = 0
+        self.finished = False  # True once task_complete was written: later events are refused
         self._call_stack: list[str] = []
+        self._terminal_hooks: list[Callable[[], Any]] = []
         self._lock = threading.RLock()
 
     @classmethod
@@ -276,6 +302,18 @@ class EventEmitter:
             self.sim_time = sim_time
         if video_frame is not None:
             self.video_frame = video_frame
+
+    def on_task_complete(self, fn: Callable[[], Any]) -> None:
+        """Run ``fn()`` once, just before ``task_complete`` is written (events it emits come before it). A hook
+        that raises is counted in :attr:`errors` and does not stop the ``task_complete`` event.
+
+        Example:
+            >>> em = EventEmitter(MemorySink(), "r", clock=lambda: 0.0)
+            >>> em.on_task_complete(lambda: em.emit("video", action="stop", frames=3))
+            >>> _ = em.emit("task_complete", status="done", stop_reason="done"); [e.kind for e in em.sink.events]
+            ['video', 'task_complete']
+        """
+        self._terminal_hooks.append(fn)
 
     @contextlib.contextmanager
     def call_scope(self, call_id: str) -> Iterator[None]:
@@ -323,6 +361,21 @@ class EventEmitter:
         from agentic_humanoids.schemas.ui_events import ui_event_adapter
 
         with self._lock:
+            if self.finished:
+                msg = f"{kind}: refused, emitted after task_complete"
+                if self.strict:
+                    raise RuntimeError(msg)
+                if len(self.errors) < self.cfg.max_errors_kept:
+                    self.errors.append(msg)
+                return None
+            if kind == "task_complete":
+                hooks, self._terminal_hooks = self._terminal_hooks, []
+                for fn in hooks:
+                    try:
+                        fn()
+                    except Exception as e:  # noqa: BLE001 - a failing hook must not lose the terminal event
+                        if len(self.errors) < self.cfg.max_errors_kept:
+                            self.errors.append(f"task_complete hook: {type(e).__name__}: {e}")
             ts = self._probe(self.sim_time)
             vf = self._probe(self.video_frame)
             env = {"kind": kind, "run_id": self.run_id, "seq": self.seq, "t_wall": float(self.clock()),
@@ -338,6 +391,8 @@ class EventEmitter:
                     self.errors.append(f"{kind}: {type(e).__name__}: {str(e)[:300]}")
                 return None
             self.seq += 1
+            if kind == "task_complete":
+                self.finished = True
             try:
                 self.sink.write(ev)
             except Exception as e:  # noqa: BLE001
@@ -429,15 +484,23 @@ class StateSampler:
         self.video_frame = video_frame
         self.n = 0
         self._next: float | None = None
+        self._last: float | None = None
         self._fh: Any = None
 
     def due(self, t_sim: float) -> bool:
-        """True when a sample is due at ``t_sim`` (the first call is always due).
+        """True when a sample is due at ``t_sim`` (the first call is always due). Simulator time going back (a sim
+        reset: a new layout or episode in the same process) restarts the schedule, so the first step after the reset
+        is due.
 
         Example:
             >>> s = StateSampler(".", hz=10.0); s.due(0.0)
             True
+            >>> s._last, s._next = 5.0, 5.1                  # as after a sample at t = 5.0 s
+            >>> s.due(0.02), s.due(5.05)                     # sim reset to 0.02 s: due again; the schedule restarted
+            (True, True)
         """
+        if self._last is not None and t_sim < self._last - 1e-9:
+            self._next = self._last = None
         return self._next is None or t_sim >= self._next - 1e-9
 
     def sample(self, t_sim: float, *, root_pos: Any, root_quat: Any, q: Any, objects: dict[str, Any] | None = None,
@@ -466,6 +529,9 @@ class StateSampler:
         self._fh.write(json.dumps(jsonable(row, d)) + "\n")
         self._fh.flush()
         self.n += 1
+        if self._last is not None and t_sim < self._last - 1e-9:  # sample() without due() after a reset
+            self._next = None
+        self._last = float(t_sim)
         base = t_sim if self._next is None else self._next
         self._next = base + self.period
         while self._next <= t_sim + 1e-9:  # a long gap (reset, pause): skip the missed samples
@@ -513,7 +579,8 @@ def read_events(path: str | Path) -> list[Any]:
 def check_invariants(events: list[Any]) -> list[str]:
     """Stream invariants (empty list = all hold): ``seq`` is 0..n-1 with one ``run_id``; every ``tool_call_start``
     has a ``tool_call_result`` with its ``call_id`` (and every ``skill_start`` a ``skill_result`` with its
-    ``request_id``) after it; ``task_complete`` occurs once and is the last event.
+    ``request_id``) after it; ``task_complete`` occurs once and is the last event (no exemptions: the emitter refuses
+    events after it, see :meth:`EventEmitter.on_task_complete`).
 
     Example:
         >>> em = EventEmitter(MemorySink(), "r", clock=lambda: 0.0)

@@ -30,7 +30,13 @@ video:
   closeup_camera:           # second fixed camera on the workspace (table + buckets); used only with a preset defining it
     enabled: true
     hfov_deg: 58.0
-  presets:                  # partial overrides of world_camera / closeup_camera per scene family (env-local metres)
+  hand_camera:              # third camera that FOLLOWS the grasping palm (follow: palm): eye_m / target_m are offsets from the
+                            #   palm point (world axes), re-applied before every capture; used only with a preset defining it.
+                            #   Isaac RTX only (the MuJoCo replica has no palm stream and records the fixed cameras only)
+    enabled: true
+    follow: palm
+    hfov_deg: 50.0
+  presets:                  # partial overrides of world_camera / closeup_camera / hand_camera per scene family (env-local metres)
     tabletop:               # pick scenes (orchestrator_pick.yaml scenes: table at x 0.55-1.15, top 0.86 m; basket at
                             #   (0.36, -0.42); robot walks from (-0.5, 0) to ~(0.27, +-0.2)): back-right 3/4 view
       world_camera:
@@ -48,6 +54,10 @@ video:
         eye_m: [0.64, 0.04, 2.25]   # A-fixes B2 (0.41,0.04,2.37)->(0.56,0,0.58) 38.3 deg put the lifted cube (z 1.14 m) under
         target_m: [0.74, 0.0, 0.58] #   the banner and past the top edge (projected top -25 px); chosen by a pose grid search
         hfov_deg: 43.5              #   against the test's checks (largest cubes with the held box clear of the banner)
+      hand_camera:          # in front of and above the palm, looking back at it: the palm plate, the cube beside it and
+                            #   the gap between them (~0.62 m away, ~0.58 m wide view), during the pick and the carry
+        eye_m: [0.55, 0.0, 0.30]
+        target_m: [0.0, 0.0, 0.0]
     button:                 # button wall at ~1.6 m ahead (run_nl_demo btn_far) and play_motion clips at the origin
       world_camera:
         eye_m: [-0.8, -3.2, 2.0]
@@ -60,7 +70,8 @@ video:
   record:                   # what every Isaac run records into <run>/video/ (sim.cameras.run_video)
     enabled: true           # off switch (scripts: --no-video)
     closeup: true           # add the close-up camera where the preset defines one (pick / place runs)
-    composite: true         # composite.mp4: world | close-up side by side
+    hand: true              # add the palm-following hand camera where the preset defines one (pick / place runs)
+    composite: true         # composite.mp4: world | close-up | hand side by side
     frame_format: jpg       # jpg (q = world_camera.jpeg_quality, 4:4:4) | png
     crf: 16                 # libx264 CRF (<= 18: visually lossless); yuv420p, +faststart
     x264_preset: medium
@@ -101,7 +112,7 @@ video:
       center_m: [1.05, 0.0, 0.375]
       rgb: [0.55, 0.4, 0.25]
 events:                     # M7 event stream (common.events): what an episode writes to runs/ui/<run>/ for the UI
-  runs_subdir: runs/ui      # run folders: <repo>/<runs_subdir>/<run_id>/ (events.jsonl, state.jsonl, video/)
+  runs_subdir: runs/ui      # run folders: <repo>/<runs_subdir>/<run_id>/ (common.events.run_dir_for; events.jsonl, state.jsonl, video/)
   events_file: events.jsonl # schema: schemas/ui_events.py (golden schemas/json/ui_events.json)
   state_file: state.jsonl   # robot / object state for the UI's 2D canvas (StateSampler), not in the event stream
   state_hz: 10.0            # StateSampler rate in simulator time (plan section 4: 10 Hz)
@@ -115,3 +126,24 @@ closeup_measure:            # scripts/ui/measure_closeup.py: cube pixel sizes an
   min_component_px: 100     # connected components smaller than this are ignored
   lift_margin_m: 0.05       # the picked cube counts as held while at least this above its resting height
   cube_half_m: 0.03         # half edge of the cube whose corners are projected (6 cm strip cubes)
+server:                     # UI server (ui.server, ticket M8): one port carries the page, the WebSocket and the videos
+  host: 127.0.0.1           # loopback only; from a laptop: ssh -L 8200:localhost:8200 <cluster>, then http://localhost:8200
+  port: 8200
+  poll_s: 0.05              # how often a waiting / paused replay checks for browser commands (pause, play, speed)
+  video_order: [composite, world_camera, closeup_camera, hand_camera]   # <run>/video/<name>.mp4 shown first (others listed after)
+replay:                     # --replay <run dir>: events go out in seq order, spaced by their recorded t_wall
+  speed: 1.0                # x recorded time; 0 = no waiting (everything at once: tests, "skip to end")
+  min_gap_s: 0.3            # at least this long between two events (divided by speed), so a CPU run that wrote every
+                            #   event within milliseconds is still watchable
+  max_gap_s: 2.5            # at most this long (divided by speed), so a minutes-long API-1 generation does not stall it
+  speeds: [0.5, 1.0, 2.0, 4.0, 0.0]   # speed menu in the page (0 = instant)
+canvas:                     # top-down 2D scene in the page: objects from perception_result events, the robot pelvis from
+                            #   state.jsonl when the run has one (else the robot_base origin, where perception's frame starts)
+  x_range_m: [-0.3, 1.2]    # forward axis drawn upwards in the page
+  y_range_m: [-0.9, 0.9]    # left axis drawn to the left
+  hand_offset_m: [0.30, -0.20]   # where a held object is drawn, from the pelvis (forward, left): right hand at the side
+  footprint_m:              # square drawn per object class (perception events carry centroids, not extents)
+    cube: 0.06
+    bucket: 0.25
+    basket: 0.30
+    default: 0.08

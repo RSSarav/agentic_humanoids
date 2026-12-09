@@ -20,6 +20,7 @@ Part of the [`sim` module](../README.md). This README is drafted from the code's
 | File | Purpose (first docstring line) |
 |---|---|
 | `basket.py` | Basket placement detector (issue 087). |
+| `container.py` | Container place detector (place-fix): object at rest inside the inner volume, shape- and orientation-aware. |
 | `config.py` | Configuration of the task detectors (``configs/sim/detectors.yaml``). |
 | `kick_sit.py` | Kick (067.1) and seated (067.2) detectors from simulator state. |
 | `punch.py` | Punch detector (issue 160): hand inside the pad face rectangle, within 0.03 m of the face, moving into it at >= 1.0 m/s, or the pad pushed >= 0.02 m (proposed thresholds, `configs/sim/detectors.yaml` `punch`). |
@@ -36,7 +37,8 @@ Any env (pure Python / numpy) for the package itself; some files may need more (
 - `tests/unit/test_sim_squat_detector.py`
 - `tests/unit/test_sim_punch_detector.py`
 - `tests/unit/test_detector_pick_basket.py`
+- `tests/unit/test_container_detector.py`
 
 ```bash
-.envs/sonic/bin/python -m pytest -q -m "not sim and not gpu" tests/unit/test_detector_kick_sit.py tests/unit/test_detector_pick_basket.py tests/unit/test_sim_squat_detector.py tests/unit/test_sim_punch_detector.py
+.envs/sonic/bin/python -m pytest -q -m "not sim and not gpu" tests/unit/test_detector_kick_sit.py tests/unit/test_detector_pick_basket.py tests/unit/test_container_detector.py tests/unit/test_sim_squat_detector.py tests/unit/test_sim_punch_detector.py
 ```

@@ -12,7 +12,7 @@ import numpy as np
 import pytest
 
 from agentic_humanoids.frames import Pose
-from agentic_humanoids.orchestrator.pick.config import load_pick_config
+from agentic_humanoids.orchestrator.pick.config import PRE_PLACE_FIX as EARLIER, load_pick_config
 from agentic_humanoids.orchestrator.pick.execute import PickRuntime, execute_pick_skill
 from agentic_humanoids.orchestrator.pick.fakes import KinematicPickRuntime
 from agentic_humanoids.orchestrator.pick.grasp import plan_side_back, solve_hand_pose
@@ -29,7 +29,7 @@ OBJ = {"object_id": "mug", "shape": "cylinder", "size": (0.04, 0.10, 0.0), "pos"
 
 @pytest.fixture(scope="module")
 def pcfg():
-    return load_pick_config(["grasp.ik.restarts=12"])
+    return load_pick_config(["grasp.ik.restarts=12", *EARLIER])
 
 
 def synth_clip(side: str = "right", T: int = 120, c: int = 54, root=(0.0, 0.0)) -> CanonicalMotion:

@@ -38,7 +38,7 @@ from agentic_humanoids.frames import Pose, quat_yaw
 from agentic_humanoids.orchestrator.geometry import robot_base_pose
 from agentic_humanoids.schemas import CanonicalMotion
 
-__all__ = ["stance_check", "reverse_walk", "corrective_step", "approach_corrective", "face_yaw_of", "load_walk_calibration",
+__all__ = ["stance_check", "lateral_band", "reverse_walk", "corrective_step", "approach_corrective", "face_yaw_of", "load_walk_calibration",
            "calibrated_walk"]
 
 
@@ -57,12 +57,28 @@ def face_yaw_of(approach_w) -> float:
     return float(np.arctan2(a[1], a[0]))
 
 
-def stance_check(pelvis: Pose, center_w, cfg: Any, face_yaw: float | None = None) -> dict[str, Any]:
+def lateral_band(cfg: Any) -> tuple[float, tuple[float, float]]:
+    """``(standoff_y_abs_m, band_y_abs)`` for the configured grasp style (``approach.style_lateral[<style>]`` overrides
+    the approach defaults: a ``side_palm`` hand sits OUTBOARD of the object, so the object is aimed nearer the centreline).
+
+    Example:
+        >>> from agentic_humanoids.orchestrator.pick.config import load_pick_config
+        >>> lateral_band(load_pick_config(["grasp.style=side_back"]))
+        (0.2, (0.1, 0.3))
+    """
+    ac = cfg.approach
+    o = (getattr(ac, "style_lateral", None) or {}).get(cfg.grasp.style, {})
+    band = o.get("band_y_abs", ac.band_y_abs)
+    return float(o.get("standoff_y_abs_m", ac.standoff_y_abs_m)), (float(band[0]), float(band[1]))
+
+
+def stance_check(pelvis: Pose, center_w, cfg: Any, face_yaw: float | None = None, side: str | None = None) -> dict[str, Any]:
     """Where the object is relative to the robot and whether that is inside the standing pick's band.
 
     Returns ``{object_rb, side, target_rb, yaw_err, in_band, reason}``: ``side`` = the hand the grasp plan will use
-    (``grasp.side_split_y_m``), ``target_rb`` = the aimed object position (``standoff_x_m``, ``-+standoff_y_abs_m``),
-    ``reason`` = ``ok`` | ``too_far`` | ``too_close`` | ``lateral`` | ``heading``.
+    (``side`` when given, else ``grasp.side_split_y_m``), ``target_rb`` = the aimed object position (``standoff_x_m``,
+    ``-+standoff_y_abs_m`` of :func:`lateral_band`), ``reason`` = ``ok`` | ``too_far`` | ``too_close`` | ``lateral`` |
+    ``heading``. The lateral band is on the hand's side (an object across the centreline is ``lateral``).
 
     Example:
         >>> from agentic_humanoids.orchestrator.pick.config import load_pick_config
@@ -72,15 +88,17 @@ def stance_check(pelvis: Pose, center_w, cfg: Any, face_yaw: float | None = None
     ac = cfg.approach
     rb = robot_base_pose(pelvis)
     b = rb.inverse().apply(np.asarray(center_w, dtype=np.float64))
-    side = "right" if b[1] <= cfg.grasp.side_split_y_m else "left"
-    yt = -ac.standoff_y_abs_m if side == "right" else ac.standoff_y_abs_m
+    side = side or ("right" if b[1] <= cfg.grasp.side_split_y_m else "left")
+    sy, band_y = lateral_band(cfg)
+    yt = -sy if side == "right" else sy
+    yh = -b[1] if side == "right" else b[1]  # object offset toward the hand's side
     yaw_err = 0.0 if face_yaw is None else _wrap(face_yaw - float(quat_yaw(rb.quat)))
     reason = "ok"
     if b[0] > ac.band_x[1]:
         reason = "too_far"
     elif b[0] < ac.band_x[0]:
         reason = "too_close"
-    elif not (ac.band_y_abs[0] <= abs(b[1]) <= ac.band_y_abs[1]):
+    elif not (band_y[0] <= yh <= band_y[1]):
         reason = "lateral"
     elif abs(yaw_err) > ac.max_yaw_err_rad:
         reason = "heading"
@@ -169,7 +187,8 @@ def corrective_step(bank: Any, need, ocfg: Any, cfg: Any) -> tuple[CanonicalMoti
 
 
 def load_walk_calibration(path: str | None, cfg: Any) -> list[dict[str, Any]]:
-    """Reliable rows of the measured walk table (``n >= calib_min_n``, ``spread_m <= calib_max_spread_m``, forward);
+    """Reliable rows of the measured walk table (``n >= calib_min_n``, ``spread_m <= calib_max_spread_m``, forward, not
+    listed as ``<clip>@<stop_frame>`` in ``approach.calib_exclude``);
     ``[]`` when the file is missing (repo-relative path).
 
     Example:
@@ -188,7 +207,9 @@ def load_walk_calibration(path: str | None, cfg: Any) -> list[dict[str, Any]]:
         return []
     ac = cfg.approach
     rows = json.loads(f.read_text()).get("prefixes", [])
-    return [r for r in rows if r["n"] >= ac.calib_min_n and r["spread_m"] <= ac.calib_max_spread_m and r["moved_dx_m"] > 0.0]
+    skip = set(ac.calib_exclude)
+    return [r for r in rows if r["n"] >= ac.calib_min_n and r["spread_m"] <= ac.calib_max_spread_m and r["moved_dx_m"] > 0.0
+            and f"{r['clip']}@{int(r['stop_frame'])}" not in skip]
 
 
 def calibrated_walk(rows: list[dict[str, Any]], object_rb, side: str, cfg: Any) -> tuple[dict[str, Any] | None, dict[str, Any]]:
@@ -208,10 +229,11 @@ def calibrated_walk(rows: list[dict[str, Any]], object_rb, side: str, cfg: Any) 
     """
     ac = cfg.approach
     x, y = float(object_rb[0]), float(object_rb[1])
-    lo_y, hi_y = ac.band_y_abs
+    lo_y, hi_y = lateral_band(cfg)[1]
+    sg = -1.0 if side == "right" else 1.0
 
     def score(px: float, py: float) -> float:
-        lat = max(0.0, lo_y - abs(py), abs(py) - hi_y)
+        lat = max(0.0, lo_y - sg * py, sg * py - hi_y)
         return abs(px - ac.calib_target_x_m) + ac.calib_w_lateral * lat
 
     stay = score(x, y)
@@ -231,9 +253,9 @@ def calibrated_walk(rows: list[dict[str, Any]], object_rb, side: str, cfg: Any) 
                          "predicted_object_rb": pred, "calib_moved_m": best["moved_m"], "calib_n": best["n"], "calib_spread_m": best["spread_m"]}  # fmt: skip
 
 
-def approach_corrective(rt: Any, center, extra: dict, writer: Any, face_yaw: float | None) -> tuple[bool, Any]:
+def approach_corrective(rt: Any, center, extra: dict, writer: Any, face_yaw: float | None, side: str | None = None) -> tuple[bool, Any]:
     """Approach loop of ``approach.mode: corrective`` (module docstring). Returns ``(in_band, aborted_segment)``; the log
-    goes to ``extra["approach"]`` (and ``approach.json``).
+    goes to ``extra["approach"]`` (and ``approach.json``). ``side`` forces the grasping hand (default: by the object's side).
 
     Example:
         >>> approach_corrective.__name__
@@ -253,7 +275,7 @@ def approach_corrective(rt: Any, center, extra: dict, writer: Any, face_yaw: flo
             moved = (robot_base_pose(prev[0]).inverse() @ robot_base_pose(p_now)).pos[:2]
             log[-1]["moved_xy"] = np.round(moved, 4).tolist()
             log[-1]["moved_m"] = round(float(np.linalg.norm(moved)), 4)
-        chk = stance_check(p_now, c, pc, face_yaw)
+        chk = stance_check(p_now, c, pc, face_yaw, side=side)
         entry: dict[str, Any] = {"iteration": it, **chk}
         log.append(entry)
         if chk["in_band"] or it >= ac.max_iterations:
@@ -291,7 +313,7 @@ def approach_corrective(rt: Any, center, extra: dict, writer: Any, face_yaw: flo
         if seg.terminated:
             seg_fail = seg
             break
-    final = stance_check(sim.pelvis_pose(), c, pc, face_yaw)
+    final = stance_check(sim.pelvis_pose(), c, pc, face_yaw, side=side)
     log.append({"iteration": "final", **final})
     extra["approach"] = log
     extra["approach_walks"] = walks
