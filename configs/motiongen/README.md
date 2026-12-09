@@ -13,6 +13,7 @@ This README is drafted from each file's own docstring or header comment (`script
 | `calib_pick_top_stand.yaml` | Provisional hint -> hand calibration for pick profile top_stand (scripts/motiongen/pick_experiments.py calib, |
 | `calib_press_button_stand.yaml` | Provisional hint->hand calibration for press_button_stand (scripts/motiongen/calibrate_hint.py --model height_affine; NOT the |
 | `example.yaml` | Sample config for group 'motiongen' (stub: modules define their own pydantic models and files). |
+| `free_motion_probe.yaml` | M0e probe: free-text (no spatial hint) OmniControl quality. Loaded by |
 | `hint_calibration.yaml` | 031.2 hint -> robot-hand calibration set (scripts/motiongen/calib_study.py --stages fit --write; fit code |
 | `ik.yaml` | motiongen/ik: reachability map (issue 037) + target-correcting arm IK (issue 130). Loaded by |
 | `latency_study.yaml` | Issue 033.2 full latency-reduction study (EXPERIMENT config; generate_motion never reads this file, library |

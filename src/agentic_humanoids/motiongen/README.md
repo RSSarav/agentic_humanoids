@@ -108,6 +108,7 @@ Lower-level entry points: `pipelines.button.generate_button_candidates(target, f
 | `upstream_adapted/button_refine.py` | adapted refine scripts as functions + `refine_stand_batch` (K candidates, one Adam loop) |
 | `refine_equivalence.py` + `configs/motiongen/refine_equivalence.yaml` | 032.3 stand-refine equivalence: runs the upstream `Button_Press_real1/refine_motions.py` verbatim (subprocess), our refine on another pytorch_kinematics, joint / task-space / cost metrics and bounds (test + probe only, never used at runtime) |
 | `pipelines/button.py` | `generate_button_candidates`, `ButtonEngine` (032.3) |
+| `free_probe.py` + `configs/motiongen/free_motion_probe.yaml` | M0e free-text probe: config, generic retarget postprocess (ground shift only, no task filters), tracking selection, contact-sheet tiling, GO rule (section "Free-text probe") |
 | `pick/` + `configs/motiongen/pick.yaml` | pick skills 038/039/040 (section "Pick skills"): `config`, `hint_templates`, `reach`, `metrics`, `convert`, `retarget`, `refine`, `pipeline` (`PickEngine`), `ik_carry` (130 IK + correction carried through the lift), `api` (API-1 branch), bank via `cache.MotionBank` |
 | `ik/` | reachability map (037) and target-correcting arm IK (130); owned by WS-ik, see `ik/README.md` |
 | `service/` | API-1 client/server glue; owned by WS-api1 |
@@ -122,7 +123,7 @@ writes the shipped file), `determinism_probe.py` (per-stage GPU determinism chec
 results, sonic env), `m2a_report.py` (writes the M2A results report incl. exact re-run commands),
 `run_button_pipeline.py` / `render_candidates.py` (raw 27-DoF candidates; `--profile` / `--offset` replace the hint map
 of the variant's skill, `hint_frame.per_skill.<skill>`, and `summary.json` records the profile the candidates used),
-`ref_generate.py` (upstream CLI reference for the sampler test), `smoke_retarget.py`, `refine_equivalence_probe.py` (032.3 probe), `pick_experiments.py` / `pick_report.py` /
+`probe_free_motion.py` (M0e free-text probe: generate / track / render / report stages), `ref_generate.py` (upstream CLI reference for the sampler test), `smoke_retarget.py`, `refine_equivalence_probe.py` (032.3 probe), `pick_experiments.py` / `pick_report.py` /
 `render_pick_clip.py` (pick study, report, clip), `calib_study.py` (031.2: grid sweep through API-1, wide hint-space grid,
 fit, held-out A/B against `study.baseline`; `main(argv, models)` for a CPU dry run) + `calib_report.py` (writes
 the calibration report).

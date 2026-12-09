@@ -19,6 +19,7 @@ This README is drafted from each file's own docstring or header comment (`script
 | `m2a_report.py` | Assemble internal/results/phase1_M2A_completed.md from the measured artifacts (CPU, any env with numpy): |
 | `pick_experiments.py` | Pick generation experiments (issues 038/039/040) in ONE warm trajgen process (one GPU): calibration probe, benchmark |
 | `pick_report.py` | Per-sample CSVs + markdown tables for the pick experiments (CPU, any env; reads the run of pick_experiments.py). |
+| `probe_free_motion.py` | M0e probe: free-text OmniControl quality (text only, no hint) -> retarget -> adapter -> SONIC -> contact sheet. |
 | `ref_generate.py` | Upstream reference run for the sampler-equivalence test (032.2). |
 | `refine_equivalence_probe.py` | 032.3 stand-refine equivalence probe: ours vs the verbatim upstream script vs the shipped file (trajgen env). |
 | `render_candidates.py` | Render saved pipeline candidates (from run_button_pipeline.py) to a small mp4 (sonic env, MuJoCo EGL, headless). |
