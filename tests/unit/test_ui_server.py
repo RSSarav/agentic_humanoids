@@ -182,24 +182,19 @@ def test_resume_past_the_end_and_bad_parameters():
         assert e.value.code == 1008, q
 
 
-def test_commands_are_acknowledged_and_pause_holds_the_stream():
+def test_commands_are_acknowledged_and_speed_applies_mid_stream():
     c = _client(sets=["replay.speed=1", "replay.min_gap_s=0.05", "replay.max_gap_s=0.05"])
     with c.websocket_connect("/ws") as ws:
         assert ws.receive_json()["type"] == "hello"
-        ws.send_json({"cmd": "speed", "value": 0})
-        got = [ws.receive_json() for _ in range(3)]
-        acks = [m for m in got if m["type"] == "ack"]
-        assert acks and acks[0] == {"type": "ack", "cmd": "speed", "result": "speed=0.0"}
         ws.send_json({"cmd": "bogus"})
-        rest = []
-        while True:
+        ws.send_json({"cmd": "speed", "value": 0})              # the rest goes out at once (54 x 0.05 s otherwise)
+        got, acks = [], []
+        while len(acks) < 2 or not got or got[-1]["type"] != "end":   # acks may come before or after the end
             m = ws.receive_json()
-            rest.append(m)
-            if m["type"] == "end":
-                break
-    assert {"type": "ack", "cmd": "bogus", "result": "unknown command"} in rest
-    seqs = [m["event"]["seq"] for m in got + rest if m["type"] == "event"]
-    assert seqs == list(range(54))
+            (acks if m["type"] == "ack" else got).append(m)
+    assert acks == [{"type": "ack", "cmd": "bogus", "result": "unknown command"},
+                    {"type": "ack", "cmd": "speed", "result": "speed=0.0"}]
+    assert [m["event"]["seq"] for m in got if m["type"] == "event"] == list(range(54))
 
 
 # ------------------------------------------------------------------------------------------------- pacing + tail
