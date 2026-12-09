@@ -44,7 +44,9 @@ instruction + SceneGraph -> tools generated from the skill registry -> prompt (c
   `SkillRequest(skill_id="play_motion", options={"clip": motion})`. A missing or unknown clip, an object on
   `play_motion`, or `motion` on another skill is `AGENT_INVALID_OUTPUT`.
 * `rotate_wrist` (wave2) is an object-less skill with semantic arguments (`skill_semantics.yaml` `arguments`:
-  `side` left/right, `axis` roll/pitch/yaw, `angle_deg` -180..180). It is a **loop tool** (`tools.derive_tools`, when
+  `side` left/right, `axis` roll/pitch/yaw, and exactly one of `angle_deg` (relative) / `target_deg` (absolute joint
+  angle), both -180..180; `arguments_required: [side, axis]`, the skill rejects both / neither angle with
+  `INVALID_REQUEST`). It is a **loop tool** (`tools.derive_tools`, when
   listed in `configs/agent/loop.yaml` `tools.skills`; not in the default list): the agent never sends joint values, the
   orchestrator (`orchestrator.wrist`) builds the motion. `ToolEnv.run_skill(skill_id, object_id, arguments=None)` gets
   `object_id=None` and the arguments. The call is `ok` only when the requested angle is reached (a limit-cut request
