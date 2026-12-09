@@ -202,7 +202,9 @@ def _finish(rt: Any, steps: list[dict], fell: bool, ws: Any, p_start: Any, stanc
 
 class _FallGuardEnv:
     """``SkillToolEnv`` wrapper for the agent sort: once a skill ends ``ABORTED`` (the robot fell) no further skill is
-    executed; every later skill call fails with ``ABORTED`` and says so (perceive / get_state still work).
+    executed; every later skill call fails with ``ABORTED`` and says so (perceive / get_state still work). The UI-event
+    hooks the agent loop reads (``events``, ``emits_perception``, ``perception_info``, ``grasp_mode``) are the wrapped
+    environment's, so an agent sort carries the same M7 event stream as an unwrapped ``SkillToolEnv``.
 
     Example:
         >>> class E:
@@ -219,6 +221,22 @@ class _FallGuardEnv:
 
     def __init__(self, env: Any) -> None:
         self.env, self.fell = env, False
+
+    @property
+    def events(self) -> Any:
+        return getattr(self.env, "events", None)
+
+    @property
+    def emits_perception(self) -> bool:
+        return bool(getattr(self.env, "emits_perception", False))
+
+    @property
+    def grasp_mode(self) -> str | None:
+        return getattr(self.env, "grasp_mode", None)
+
+    def perception_info(self) -> dict[str, Any]:
+        fn = getattr(self.env, "perception_info", None)
+        return dict(fn()) if callable(fn) else {"backend": "unknown", "algorithm": None, "perceiver": type(self.env).__name__}
 
     def perceive(self) -> Any:
         return self.env.perceive()

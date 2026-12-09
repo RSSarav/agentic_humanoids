@@ -89,3 +89,18 @@ def test_fall_guard_refuses_skills_after_a_fall():
     g.run_skill("pick_side_table", "cube_red")
     r = g.run_skill("shift_stance", None, {"dx_m": 0.1})
     assert g.fell and not r.ok and "fallen" in r.message and len(g.env.calls) == 1
+
+
+def test_fall_guard_keeps_the_env_ui_hooks(pcfg):
+    """The agent loop reads emitter_of(env), env.emits_perception and env.perception_info(): through the fall guard they
+    are the wrapped SkillToolEnv's (before, an agent sort lost the M7 events and reported perception as 'unknown')."""
+    from agentic_humanoids.common.events import EventEmitter, MemorySink, emitter_of
+    from agentic_humanoids.orchestrator.agent_env import SkillToolEnv
+
+    rt = PickRuntime.from_config(KinematicPickRuntime(pcfg, sort_scene(pcfg, 0)), pcfg=pcfg, walk=False)
+    em = EventEmitter(MemorySink(), "r")
+    inner = SkillToolEnv(rt, events=em)
+    g = _FallGuardEnv(inner)
+    assert emitter_of(g) is em and g.emits_perception is True
+    assert g.perception_info() == inner.perception_info()
+    assert g.grasp_mode == inner.grasp_mode
