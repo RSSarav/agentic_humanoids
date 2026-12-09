@@ -430,6 +430,22 @@ def _run_pick(req: SkillRequest, rt: PickRuntime, prof: str, closed: bool, extra
         table = {"center_xy": t["center_xy"], "top_size": t["top_size"], "height_m": t["height_m"], "top_thickness_m": t["top_thickness_m"]}
     replans: list[dict] = []
     best = None  # (plan, ref, binfo, clr) of the last plan that solved
+    if abs(float(plan.extra.get("hand_yaw_rad", 0.0))) > 0 and gcp.align_fallback_fracs:
+        # side_palm align_to_faces: when the full turn onto the face has no arm pose, try a partial turn (the residual
+        # angle is reported and bounded by the sim's snap limit)
+        tries = []
+        for f in [1.0, *gcp.align_fallback_fracs]:
+            p_f = plan if f == 1.0 else plan_side_back(obj_plan, stance, support, pc, align_frac=f, **plan_kw)
+            try:
+                build_pick_reference(clip, p_f, pc, keepout=keepout)
+                tries.append({"align_frac": f, "hand_yaw_rad": p_f.extra.get("hand_yaw_rad"), "ok": True})
+                plan, plan_kw = p_f, plan_kw | {"align_frac": f}
+                break
+            except AHError as e:
+                tries.append({"align_frac": f, "hand_yaw_rad": p_f.extra.get("hand_yaw_rad"), "error": (e.info.detail or {}).get("reason")})
+        extra["align_attempts"] = tries
+        extra["grasp_plan"] = plan.to_dict()
+    metrics["hand_yaw_deg"] = round(float(np.degrees(plan.extra.get("hand_yaw_rad", 0.0))), 2)
     for k in range(max(0, int(pc.clearance.max_replans)) + 1):  # clearance gate: a plan through the table is re-planned, never run
         p_k = plan if k == 0 else plan_side_back(obj_plan, stance, support, pc, raise_m=k * pc.clearance.replan_raise_m, **plan_kw)
         try:

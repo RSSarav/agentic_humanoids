@@ -210,7 +210,8 @@ def hand_axes_world(approach, fingers_down: bool = False, pitch: float = 0.0, st
 
 
 def plan_side_back(obj: dict, stance: Pose, support_top_z: float, cfg: Any, side: str | None = None, *,
-                   lift_m: float | None = None, gc: Any = None, front_edge_w=None, approach_w=None, raise_m: float = 0.0) -> GraspPlan:  # fmt: skip
+                   lift_m: float | None = None, gc: Any = None, front_edge_w=None, approach_w=None, raise_m: float = 0.0,
+                   align_frac: float = 1.0) -> GraspPlan:  # fmt: skip
     """``side_back`` / ``side_back_down`` waypoints for ``obj`` (``{object_id, shape, size, pos, yaw}``, world) from the
     robot_base ``stance`` (grasp config ``gc``, default ``cfg.grasp.for_profile(None)``; per profile: ``cfg.grasp.for_profile(p)``).
 
@@ -246,6 +247,10 @@ def plan_side_back(obj: dict, stance: Pose, support_top_z: float, cfg: Any, side
     s = 1.0 if side == "right" else -1.0
     palm_side = gc.style == "side_palm"  # palm (not the back) toward the object: hand on the object's outboard side
     ah, dyaw = (face_aligned_approach(a, obj, gc.align_max_deg) if palm_side and gc.align_to_faces else (a, 0.0))
+    if dyaw and align_frac != 1.0:  # partial turn (fallback when the full turn has no arm pose)
+        dyaw *= float(align_frac)
+        ya = float(np.arctan2(a[1], a[0])) + dyaw
+        ah = np.array([np.cos(ya), np.sin(ya), 0.0])
     lh = np.array([-ah[1], ah[0], 0.0])  # hand axes: fingers along ah, palm normal along lh (= a / left without alignment)
     d_lat = lateral_half_extent(obj, lh) + (gc.palm_surface_m if palm_side else gc.back_offset_m) + gc.lateral_gap_m
     if palm_side:
@@ -272,7 +277,8 @@ def plan_side_back(obj: dict, stance: Pose, support_top_z: float, cfg: Any, side
     lift = grasp + np.array([0.0, 0.0, float(cfg.reference.lift_m if lift_m is None else lift_m)]) - gc.lift_back_m * a
     sd = surface_distance(grasp, obj["shape"], obj["size"], obj_pose(obj))
     ex: dict[str, Any] = {"style": gc.style, "lateral_offset_m": round(float(d_lat), 4), "short_m": round(short, 4), "lead_m": round(lead, 4),
-                          "after_dwell": gc.after_dwell, "ik_tol_m": gc.ik.max_err_m, "hand_yaw_rad": round(dyaw, 6)}
+                          "after_dwell": gc.after_dwell, "ik_tol_m": gc.ik.max_err_m, "hand_yaw_rad": round(dyaw, 6),
+                          "align_frac": float(align_frac)}
     if getattr(gc, "window_open", "inherit") != "inherit":  # per-profile grasp window (else reference.window_open)
         ex["window_open"] = gc.window_open
     if front_edge_w is not None:
