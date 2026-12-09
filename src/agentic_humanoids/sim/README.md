@@ -110,7 +110,8 @@ mass, park pose, drop height, script defaults) and the `acceptance` block (settl
 follow-error thresholds, basket stay time) read by `smoke_config.py`.
 
 ## Files
-`analysis.py` (open-loop clip metrics), `button_tiers.py`, `button_urdf.py` (button-wall URDF), `cap_contact.py`,
+`analysis.py` (open-loop clip metrics), `button_tiers.py`, `button_urdf.py` (button-wall URDF), `cameras/` (world-fixed
+UI camera: Isaac RTX + MuJoCo EGL replica, ticket M0c; [README](cameras/README.md)), `cap_contact.py`,
 `config.py` (button scene + detector config), `contact_offline.py`, `detector.py` (button), `detectors/` (pick, basket,
 kick/seated, squat, punch; [README](detectors/README.md)), `dex3_hulls.py`, `grasp.py`, `grasp_isaac.py`,
 `ground_truth.py`, `hand_geometry.py`, `kinematics.py`, `motion_prep.py`, `paths.py`, `placement.py`,

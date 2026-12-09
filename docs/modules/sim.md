@@ -50,6 +50,7 @@ perception's `gt` and `oracle` backends use.
 | `ButtonSceneHandle(scene).cap_contact(env_id)` -> `CapContact` (hand / total / non-hand force, force per Dex3 link) | live cap contact sensor |
 | `verify_press_offline(tel, cfg=None, radius_m=None, check_non_hand=True)` -> `contact_verified_offline`, `activating_link`, depth numbers | geometric check of recorded runs |
 | `analyze_env(dir)`, `analyze_probe_env(dir, threshold_m, settle)`, `analyze_run(tel, target)`, `check_probe_run(tel, settle)` | offline analysis of recorded telemetry |
+| `sim.cameras`: `load_video_config()`, `look_at_quat(eye, target)`, `project(cfg, pts)`, `mujoco_orbit(eye, target)`, `world_camera_app_hook(cfg)` (for `SonicTracker(app_hooks=...)`), `WorldCameraRecorder(camera, out, every_n)`, `RenderGate(sim)`, `assemble_mp4(dir, out, fps)`, `render_replica(tel, vc, out, every_n)` | world-fixed third-person UI camera (`configs/ui.yaml` `video`; ticket M0c, [README](../../src/agentic_humanoids/sim/cameras/README.md)) |
 
 ```python
 >>> from agentic_humanoids.sim.scenes import build_scene
