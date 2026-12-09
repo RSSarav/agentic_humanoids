@@ -106,7 +106,7 @@ def test_tabletop_preset_frames_the_sort_scene():
 
     w, cl = cams["world"], cams["closeup"]
     assert inside(w, table + basket + cubes + robot, margin=10)
-    assert inside(cl, basket + cubes, margin=20)
+    assert inside(cl, basket + cubes, margin=30)
     # the cube held at lift height (pick then carry, ~1.15-1.45 m) stays below the 2-line banner (~70 px)
     held = [(x, y, z) for x in (0.35, 0.6) for y in (-0.3, 0.1) for z in (1.15, 1.45)]
     uv = project(cl, held)
