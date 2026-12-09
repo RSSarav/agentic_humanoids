@@ -462,7 +462,7 @@ The agent UI (M8) replays `runs/ui/<run>/events.jsonl` (schema `schemas/ui_event
 orchestrator's emit points, all no-ops without an emitter:
 
 * `execute_skill` (API-2): `skill_start`, one `detector_status` per detector result in the `ExecutionResult`
-  (`pick_detector` -> `pick`, `basket_detector` -> `container`, press `detector` -> `button`) and `skill_result`
+  (`pick_detector` -> `pick`, `container_detector` -> `container` (the place success authority), `basket_detector` -> `basket` (the older inside-the-basket check), press `detector` -> `button`) and `skill_result`
   (status, typed error, failure mode, scalar metrics, `grasp_mode`, `why`: `executor` = the dispatch path that
   ran (`executor_path(skill_id)`: `pick` / `walk` / `play_motion` / `press` / `skill_executors:<id>`; the dispatch uses
   the same function), `motion_source` from API-1's provenance, `profiles` (API-1 profile / variant, pick profile),

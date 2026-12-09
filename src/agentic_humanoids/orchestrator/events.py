@@ -31,7 +31,7 @@ __all__ = ["attach_events", "perceiver_info", "perception_fields", "skill_result
            "DETECTOR_KEYS"]  # fmt: skip
 
 #: ``ExecutionResult.provenance.extra`` key -> detector name in ``detector_status`` events
-DETECTOR_KEYS = {"pick_detector": "pick", "basket_detector": "container", "detector": "button"}
+DETECTOR_KEYS = {"pick_detector": "pick", "container_detector": "container", "basket_detector": "basket", "detector": "button"}
 _SCALAR = (bool, int, float, str, type(None))
 
 
