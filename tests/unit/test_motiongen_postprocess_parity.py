@@ -2,7 +2,7 @@
 
 Stored solve outputs: the retarget outputs DreamControl ships (``TrajGen/sample/{Button_Press_sim1,Pick_sim1,
 Ground_Pick_sim1}/*.pkl``: root SE3 + 27 joint angles, 195 frames) plus perturbed copies that trip every filter
-(yawed root -> heading, root pushed forward -> pelvis/forward margin), and the OmniControl sampler outputs
+(yawed root -> heading, pelvis jumping forward at the end -> pelvis/forward margin), and the OmniControl sampler outputs
 ``Pick_sim/results.npy`` for the constraint rule's SMPL wrist track. Each is post-processed by
 
 * the frozen oracle (``tests/unit/_postprocess_oracle.py``: the old ``ButtonRetargeter._postprocess``,
@@ -79,7 +79,7 @@ def _cases(folder: str, n: int) -> list[tuple[str, tuple[np.ndarray, np.ndarray,
         out.append((f"{folder}/{p.name}", (gp, go, jt)))
         out.append((f"{folder}/{p.name}+yaw70", (gp, _yaw(go, 70.0), jt)))           # trips heading filters
         fwd = gp.copy()
-        fwd[:, 0] += np.linspace(0.0, 1.5, len(fwd), dtype=np.float32)              # pelvis runs past the hand
+        fwd[-10:, 0] += 2.0          # pelvis jumps forward at the end, arms down: trips the forward-margin filters
         out.append((f"{folder}/{p.name}+fwd", (fwd, go, jt)))
     return out
 
@@ -170,6 +170,8 @@ def test_nearest_to_constraint_equals_old_pick_postprocess(chain, pick_inputs, p
         reasons += old.meta["all_reasons"]
     if scfg.get("max_heading_deg") is not None:            # the yawed copies must trip the heading filter
         assert "heading_too_large" in reasons, (profile, sorted(set(reasons)))
+    if scfg.get("forward_margin_m") is not None:           # the forward-jump copies the forward-margin filter
+        assert "moving_forward_after_grab" in reasons, (profile, sorted(set(reasons)))
 
 
 @pytest.mark.parametrize("ground", ["per_frame", "clip_min"])
