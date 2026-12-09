@@ -47,15 +47,17 @@ layouts:
   require_robust: true            # a hand counts only if it also reaches the bucket from every shifted stance
   require_tier: margin            # predicted cube centre inside the opening by r + place.opening_margin_m
   max_cells: 80
-  candidates:                     # M0a decision A (run v7, kinematic): the 6 MVP layouts, each bucket reached at the margin
-                                  # tier from the nominal stance and from all 14 stance.perturbations. Bucket centre in the
-                                  # stance robot_base (m), stand height (m), placing hand; colour order is free (slot order here).
-                                  # M5: every bucket on a 0.5 m stand (v7 had 0.3 / 0.5; re-checked with stands_m [0.5], run
-                                  # v8_s50, orchestrator/pick/README.md "Sort reach map")
-    - [{xy_rb: [-0.1165, -0.4347], stand_m: 0.5, hand: right}, {xy_rb: [-0.25, 0.433], stand_m: 0.5, hand: left}, {xy_rb: [0.1165, 0.4347], stand_m: 0.5, hand: left}]
-    - [{xy_rb: [0.1165, -0.4347], stand_m: 0.5, hand: right}, {xy_rb: [-0.25, 0.433], stand_m: 0.5, hand: left}, {xy_rb: [0.1165, 0.4347], stand_m: 0.5, hand: left}]
-    - [{xy_rb: [0.1165, -0.4347], stand_m: 0.5, hand: right}, {xy_rb: [-0.25, -0.433], stand_m: 0.5, hand: right}, {xy_rb: [0.1165, 0.4347], stand_m: 0.5, hand: left}]
-    - [{xy_rb: [0.1165, -0.4347], stand_m: 0.5, hand: right}, {xy_rb: [-0.25, -0.433], stand_m: 0.5, hand: right}, {xy_rb: [-0.1294, 0.483], stand_m: 0.5, hand: left}]
-    - [{xy_rb: [0.1165, -0.4347], stand_m: 0.5, hand: right}, {xy_rb: [-0.25, -0.433], stand_m: 0.5, hand: right}, {xy_rb: [-0.1165, 0.4347], stand_m: 0.5, hand: left}]
-    - [{xy_rb: [-0.1294, -0.483], stand_m: 0.5, hand: right}, {xy_rb: [-0.25, 0.433], stand_m: 0.5, hand: left}, {xy_rb: [0.1165, 0.4347], stand_m: 0.5, hand: left}]
+  candidates:                     # M5 (run v9_palm_mixed, kinematic, stands 0.3 / 0.4 / 0.5 m): the 6 layouts reached at the
+                                  # margin tier from the NOMINAL stance. None is robust to the full 14-stance box (+-5 cm x/y,
+                                  # +-5 deg): x-robust 4, y 0, yaw 0. Perturbed stances reaching each site (of 14): front side
+                                  # sites (+-0.1165, +-0.4347) @0.5 m 14; (0, 0.5) @0.5 m 14; back sites (-0.2, +-0.3464) 7-9;
+                                  # the rest 9-12. Order: most robust first (v9 layouts 1, 4, 0, 2, 3, 5). Bucket centre in the
+                                  # stance robot_base (m), stand height (m), placing hand (the side's hand). Drift beyond this is
+                                  # the agent's to correct (shift_stance), orchestrator/pick/README.md "Sort episodes".
+    - [{xy_rb: [0.1165, -0.4347], stand_m: 0.5, hand: right}, {xy_rb: [-0.2, 0.3464], stand_m: 0.3, hand: left}, {xy_rb: [0.1165, 0.4347], stand_m: 0.5, hand: left}]
+    - [{xy_rb: [0.1165, -0.4347], stand_m: 0.5, hand: right}, {xy_rb: [-0.2, -0.3464], stand_m: 0.3, hand: right}, {xy_rb: [0.1165, 0.4347], stand_m: 0.5, hand: left}]
+    - [{xy_rb: [0.0, -0.35], stand_m: 0.3, hand: right}, {xy_rb: [-0.2, 0.3464], stand_m: 0.3, hand: left}, {xy_rb: [0.1035, 0.3864], stand_m: 0.3, hand: left}]
+    - [{xy_rb: [0.1035, -0.3864], stand_m: 0.3, hand: right}, {xy_rb: [-0.2, -0.3464], stand_m: 0.3, hand: right}, {xy_rb: [0.0, 0.35], stand_m: 0.3, hand: left}]
+    - [{xy_rb: [0.1035, -0.3864], stand_m: 0.5, hand: right}, {xy_rb: [-0.2, -0.3464], stand_m: 0.5, hand: right}, {xy_rb: [0.1035, 0.3864], stand_m: 0.3, hand: left}]
+    - [{xy_rb: [0.1035, -0.3864], stand_m: 0.3, hand: right}, {xy_rb: [-0.2, -0.3464], stand_m: 0.5, hand: right}, {xy_rb: [0.0, 0.5], stand_m: 0.5, hand: left}]
 runs_dir: runs/orchestrator/sort_reach_map

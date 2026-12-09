@@ -158,7 +158,9 @@ def main() -> None:
         prov = make_provider(a.agent)
     todo = cells(pcfg, a.task, a.limit, a.layouts)
     t0 = time.time()
-    rt, _ = make_runtime(a, pcfg, a.task, task_scene(pcfg, a.task, layout=todo[0]["layout"]))
+    spec0 = task_scene(pcfg, a.task, layout=todo[0]["layout"])
+    spawned_sizes = {o.object_id: tuple(o.size) for o in spec0.objects}
+    rt, _ = make_runtime(a, pcfg, a.task, spec0)
     log(event="launched", s=round(time.time() - t0, 1), task=a.task, fake=a.fake, perception=PERCEPTION)
     rec = Recorder(out, resume=a.resume, timeout_s=a.run_timeout_s)
     try:
@@ -167,6 +169,10 @@ def main() -> None:
                 continue
             spec = task_scene(pcfg, a.task, layout=cell["layout"])
             spawn = spawn_for_seed(pcfg, tc.spawn_xy_yaw, cell["seed"])
+            sizes = {o.object_id: tuple(o.size) for o in spec.objects}
+            if sizes != spawned_sizes:  # set_layout writes poses only: a stand of another height cannot be resized
+                raise SystemExit(f"layout {cell['layout']} has prop sizes (stand heights) different from the spawned layout "
+                                 f"{todo[0]['layout']}: run it in its own process (--layouts {cell['layout']})")
             with rec.run(cell):
                 rt.sim.set_layout(spec)
                 rt.sim.reset(cell["seed"], spawn)

@@ -387,7 +387,7 @@ tasks:                          # seeded runs (scripts/orchestrator/pick_run.py)
 
 sort:                           # sort scene (orchestrator.pick.scenes.sort_scene)
   stance_xy_yaw: [0.28, 0.0, 0.0]  # pelvis pose the layouts are relative to: cube strip centre x (0.61) - approach.calib_target_x_m (0.33)
-  stand_m: 0.5                  # every bucket on a 0.5 m stand (rim 0.662 m): place-fix measured releases 43-60 mm above the rim
+  stand_m: 0.5                  # stand height for a site without its own stand_m (sort_bins.yaml sites set 0.3 / 0.5; rim 0.662 m @0.5)
   colors: [red, green, blue]    # bucket / cube colours; layout L gives site i the colour colors[(i + L) % 3] (rotate_colors)
   rotate_colors: true
   cube_size: [0.06, 0.06, 0.10] # the cube size that picks reliably (M0b tall10 7/9; 6 cm cubes 4/9)

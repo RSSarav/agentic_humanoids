@@ -35,13 +35,14 @@ def test_scene_geometry(pcfg, layout):
     for cid, c in conts.items():
         lo, hi = np.asarray(c["inner_aabb"][0]), np.asarray(c["inner_aabb"][1])
         assert np.allclose(hi[:2] - lo[:2], bins.bucket.inner_size[:2])
-        assert abs(lo[2] - (sc.stand_m + bins.bucket.floor_thickness_m)) < 1e-6  # floor top on the stand
-        assert c["stand_m"] == sc.stand_m and c["hand"] == sites[c["site"]]["hand"]
+        hs = sites[c["site"]].get("stand_m", sc.stand_m)  # the site's stand height
+        assert abs(lo[2] - (hs + bins.bucket.floor_thickness_m)) < 1e-6  # floor top on the stand
+        assert c["stand_m"] == hs and c["hand"] == sites[c["site"]]["hand"]
         # bucket centre = stance + site xy (stance yaw 0)
         assert np.allclose((lo[:2] + hi[:2]) / 2, np.asarray(sites[c["site"]]["xy_rb"]) + np.asarray(sc.stance_xy_yaw[:2]), atol=1e-6)
         # stand under it, same footprint centre
         st = s.get(cid.replace("bucket_", "stand_"))
-        assert st.static and abs(st.size[2] - sc.stand_m) < 1e-9
+        assert st.static and abs(st.size[2] - hs) < 1e-9
     sx = s.extras["sort"]
     assert sorted(sx["order"]) == ["cube_blue", "cube_green", "cube_red"]
     for cube in sx["order"]:

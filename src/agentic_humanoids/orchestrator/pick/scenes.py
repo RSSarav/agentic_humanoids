@@ -152,7 +152,8 @@ def footprint_radius(o: SceneObjectSpec) -> float:
 
 
 def sort_scene(cfg: PickConfig, layout: int, bins: Any = None) -> SceneSpec:
-    """3-colour sort scene (plan M5): the table, 3 buckets on ``sort.stand_m`` stands at the M0a layout ``layout``
+    """3-colour sort scene (plan M5): the table, 3 buckets on stands (height: the site's ``stand_m``, else ``sort.stand_m``)
+    at the M0a layout ``layout``
     (``configs/sim/scenes/sort_bins.yaml`` ``layouts.candidates``; bucket centres in the robot_base of
     ``sort.stance_xy_yaw``) and 3 cubes of ``sort.cube_size``. Site ``i`` gets the colour ``colors[(i + layout) % 3]``.
     Each cube lies in the side-grasp strip on the side of its bucket's placing hand: the side with one bucket at
@@ -190,10 +191,11 @@ def sort_scene(cfg: PickConfig, layout: int, bins: Any = None) -> SceneSpec:
     objs: list[SceneObjectSpec] = [tab]
     containers: dict[str, dict[str, Any]] = {}
     bk = bins.bucket
-    wt, ft, hs = float(bk.wall_thickness_m), float(bk.floor_thickness_m), float(sc.stand_m)
+    wt, ft = float(bk.wall_thickness_m), float(bk.floor_thickness_m)
     color_of_site = [sc.colors[(i + (int(layout) if sc.rotate_colors else 0)) % len(sc.colors)] for i in range(len(sites))]
     for i, site in enumerate(sites):
         col = color_of_site[i]
+        hs = float(site.get("stand_m", sc.stand_m))  # per site (reach map v9: 0.3 / 0.5 m stands)
         c = stance.apply(np.array([float(site["xy_rb"][0]), float(site["xy_rb"][1]), 0.0]))
         b, aabb = basket_object(BasketConfig(center_xy=(float(c[0]), float(c[1])), inner_size=tuple(bk.inner_size), wall_thickness_m=wt,
                                              floor_thickness_m=ft, color_name=col), object_id=f"bucket_{col}")  # fmt: skip
