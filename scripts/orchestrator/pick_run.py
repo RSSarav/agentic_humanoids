@@ -54,7 +54,7 @@ ROW_METRICS = ("success", "executed", "fell", "attached", "dropped", "max_lift_m
                "tracking_err_mm", "drift_mm", "obj_moved_before_attach_mm", "obj_tilt_before_attach_deg", "servo_updates",
                "plan_table_penetration_mm", "plan_object_contact_frames", "attach_step", "released", "place_xy_err_mm", "final_obj_in_aabb",
                "palm_grasp_mm_at_window_open", "palm_grasp_mm_at_grasp", "drift_mm_at_grasp", "servo_extra_dwell_s",
-               "release_from_centre_mm", "release_height_above_rim_m", "attach_dist_mm", "attach_centre_mm", "snap_mm", "snap_deg", "snap_over_limit",
+               "release_from_centre_mm", "release_height_above_rim_m", "attach_dist_mm", "attach_centre_mm", "snap_mm", "snap_deg", "snap_over_limit", "hand_yaw_deg",
                "attach_refused_region_steps", "attach_refused_speed_steps", "attach_refused_snap_steps", "clearance_replans",
                "release_err_xy_mm", "release_palm_err_mm", "release_measured_from_centre_mm", "release_clearance_above_rim_m",
                "planned_clearance_above_rim_m", "release_corrections", "release_gate_ok", "release_inside_opening",

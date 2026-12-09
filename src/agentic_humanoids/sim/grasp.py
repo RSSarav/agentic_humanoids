@@ -221,9 +221,23 @@ def _nearest_axis_rotation(R: np.ndarray) -> np.ndarray:
     return best
 
 
+def _axis_align(R: np.ndarray) -> np.ndarray:
+    """``R`` turned by the smallest rotation that puts its z axis (a cylinder's axis) on the nearest signed frame axis."""
+    z = R[:, 2]
+    k = int(np.argmax(np.abs(z)))
+    t = np.zeros(3)
+    t[k] = np.sign(z[k]) or 1.0
+    v, c = np.cross(z, t), float(np.clip(z @ t, -1.0, 1.0))
+    if np.linalg.norm(v) < 1e-12:
+        return R.copy()
+    K = np.array([[0, -v[2], v[1]], [v[2], 0, -v[0]], [-v[1], v[0], 0]])
+    return (np.eye(3) + K + K @ K / (1.0 + c)) @ R
+
+
 def canonical_rel(shape: str, size, rel0: Pose, side: str, cfg: GraspConfig) -> Pose:
-    """Canonical in-hand pose of an object in the palm frame: faces aligned with the palm (boxes / cylinders: the
-    axis-aligned rotation nearest the attach-time one; spheres keep theirs), centre ``snap_pocket_x_m`` along the
+    """Canonical in-hand pose of an object in the palm frame: faces aligned with the palm (boxes: the axis-aligned
+    rotation nearest the attach-time one; cylinders: only their axis is put on the nearest palm axis, the turn about it
+    is kept (symmetry); spheres keep theirs), centre ``snap_pocket_x_m`` along the
     fingers and in the middle of the hand plate (z = 0; with ``snap_keep_z`` at its attach-time z), its palm-side face ``snap_gap_m`` off the palm surface
     (``snap_palm_surface_m`` from the palm point, toward +y for the right hand, -y for the left).
 
@@ -235,9 +249,17 @@ def canonical_rel(shape: str, size, rel0: Pose, side: str, cfg: GraspConfig) -> 
         [0.085, -0.055, 0.0]
         >>> canonical_rel("box", (0.06, 0.06, 0.1), Pose([0.1, 0.07, -0.02]), "right", GraspConfig(snap_keep_z=True)).pos.round(3).tolist()
         [0.085, 0.055, -0.02]
+        >>> from agentic_humanoids.frames import quat_from_yaw
+        >>> r0 = Pose([0.1, 0.07, 0.0], quat_from_yaw(-0.55)); snap_size(r0, canonical_rel("cylinder", (0.04, 0.1, 0), r0, "right", GraspConfig()))[1]
+        0.0
     """
     R0 = quat_to_mat(rel0.quat)
-    R = R0 if shape == "sphere" else _nearest_axis_rotation(R0)
+    if shape == "sphere":
+        R = R0
+    elif shape == "cylinder":  # symmetric about its own axis: only tilt the axis onto the nearest palm axis
+        R = _axis_align(R0)
+    else:
+        R = _nearest_axis_rotation(R0)
     half = primitive_half_extents(shape, size)
     half_y = float(half[0]) if shape == "sphere" else float(np.abs(R[1]) @ half)  # object extent along the palm normal
     sgn = -1.0 if side == "left" else 1.0

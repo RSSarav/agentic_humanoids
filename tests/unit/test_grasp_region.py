@@ -107,3 +107,11 @@ def test_yaml_bounds_the_abstraction():
     g = GraspConfig.from_yaml()
     assert g.max_snap_m is not None and g.max_snap_deg is not None and g.snap_limit == "refuse"
     assert g.region_max_gap_m is not None
+
+
+def test_cylinder_turned_about_its_axis_needs_no_snap_rotation():
+    """A mug yawed 0.55 rad is the same mug: the snap must not count (or refuse) a turn about its axis."""
+    palm = Pose([0.5, 0.0, 0.9])
+    g = AttachGrasp(cfg(max_snap_m=0.05, max_snap_deg=30.0), {"m": ("cylinder", (0.04, 0.10, 0.0))}, side="right")
+    ev = g.update(0, True, palm, np.zeros(3), {"m": Pose([0.59, 0.07, 0.9], quat_from_yaw(-0.55))}, {})
+    assert ev and ev[0].kind == "attach" and ev[0].snap_deg == pytest.approx(0.0, abs=1e-6)

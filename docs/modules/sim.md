@@ -23,8 +23,11 @@ perception's `gt` and `oracle` backends use.
 3. **Attachment grasp.** Dex3 fingers are fixed joints in SONIC's asset. `AttachGrasp` attaches the object
    nearest the palm when the grasp window is open, the palm is within 4 cm of the object's surface, and the
    relative speed is below 0.25 m/s (`attach_rule: surface`). With `attach_rule: region` it attaches only when the
-   object centre is inside a palm-frame box between thumb and fingers, and `snap: true` blends it to a canonical
-   in-hand pose over 0.3 s; events report the attach offset and the snap displacement. While attached, gravity is off for the object and its pose is written every
+   object centre is inside a palm-frame box between thumb and fingers (bounded by the measured hand plate; the object's
+   palm-side face at most 2.5 cm off the palm), and `snap: true` blends it to a canonical in-hand pose over 0.3 s;
+   `max_snap_m` / `max_snap_deg` refuse (or flag) an attach whose snap would exceed 0.05 m / 30 deg. Events report the
+   attach offset (palm point to object surface), the object centre in the palm frame and the snap displacement;
+   `AttachGrasp.refusals` counts refused attach steps by reason. While attached, gravity is off for the object and its pose is written every
    control step. Every result that uses it must say "attachment grasp".
 4. **Detectors** are pure `update` / `result` state machines that echo their thresholds: button (**contact rule**, the
    default: cap travel at least the threshold for 3 consecutive steps while a PhysX contact sensor on the cap reports
