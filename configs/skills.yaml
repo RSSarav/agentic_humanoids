@@ -5,7 +5,7 @@
 # status: supported | experimental | unsupported ; status_reason required unless supported.
 # target_kind: named_clip = the skill plays a shipped clip chosen by name (no generation): hint_template, pipeline and
 # text_prompt must be null for it (the only kind allowed to leave them out); every other kind needs a hint_template.
-version_note: "ids: press_button, press_button_stand, reach, kick_ball, sit, pick_side_table, pick_top_table, pick_ground, play_motion"
+version_note: "ids: press_button, press_button_stand, reach, kick_ball, sit, pick_side_table, pick_top_table, pick_ground, play_motion, walk_to"
 
 skills:
   press_button:
@@ -220,3 +220,28 @@ skills:
     agent:
       description: "Play one of the shipped whole-body example clips (dance, macarena, squat, lunge, kick, one-leg jump, walk in a circle) from a standing start; no object, chosen by clip name."
       required_arguments: [clip]
+
+  walk_to:
+    status: experimental
+    status_reason: "not a generated motion: SONIC's kinematic planner (gear_sonic_deploy planner/target_vel/V2) walks from locomotion commands (orchestrator.walk, configs/walk.yaml); open loop, so re-perceive after it; runs on the real G1 and in the MuJoCo sim gate, not in the Isaac Lab runtime"
+    agent_enabled: false                  # enabled per deployment (configs/real/g1_real.yaml walk.enabled)
+    text_prompt: null                     # no DreamControl prompt: nothing is sampled
+    upstream_source: "gear_sonic_deploy zmq_manager planner topic (mode, movement, facing, speed)"
+    variant: null
+    variants: []
+    controlled_joints: []
+    hint_template: null
+    pipeline: sonic_planner
+    effector: {link: pelvis, tip_offset_m: [0.0, 0.0, 0.0]}
+    contact_semantics: none
+    target_kind: object_centroid
+    required_inputs: [target_xyz, frame]
+    hint_box_hml: null
+    workspace: null
+    default_slow_down_factor: 1.0
+    slow_down_range: [1.0, 3.0]
+    success_detector: null
+    aliases: [walk to, walk up to, walk over to, go to, approach, step closer to, move closer to]
+    agent:
+      description: "Walk (forward/back/sideways, same heading) until the object is in reach of the next skill. Put it before a skill whose object is out of reach (scene graph reachable=false)."
+      required_arguments: [target_xyz, frame]

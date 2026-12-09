@@ -53,6 +53,7 @@ class AgentConfig(ConfigModel):
     min_visible_fraction: float = 0.2
     spatial_tolerance_m: float = 0.05
     unknown_reachability: Literal["allow", "reject"] = "allow"
+    auto_approach: bool = True
     blocked_classes: list[str] = ["person", "human", "child", "animal", "dog", "cat"]
     class_synonyms: dict[str, list[str]] = {}
     colors: list[str] = []

@@ -10,8 +10,11 @@ Stage order, cheapest first, short-circuiting at the first failing stage (all er
 4. ambiguity   several scene objects match and nothing separates them         -> ``AMBIGUOUS_INSTRUCTION`` (policy ``ask``)
                or: pick the nearest and record an assumption (policy ``pick_nearest``)
 5. ranges      ``slow_down_factor`` within the skill range, finite xyz        -> ``INVALID_REQUEST``
+   approach    (``cfg.auto_approach``) a step whose object the reachability callback says is out of reach gets an
+               enabled skill with the effect ``reachable($obj)`` (``walk_to``) inserted before it; recorded as an assumption
 6. state       symbolically execute requires/effects over the running state   -> ``AGENT_INVALID_OUTPUT`` (precondition_violated)
-7. reachable   injected reachability callback (issue 037), last               -> ``TARGET_UNREACHABLE``
+7. reachable   injected reachability callback (issue 037), last; skipped for a step whose object an earlier step made
+               reachable (fact ``reachable($obj)``)                           -> ``TARGET_UNREACHABLE``
 
 Example:
     >>> from agentic_humanoids.agent.config import load_agent_config
@@ -46,7 +49,7 @@ from pydantic import Field
 
 from agentic_humanoids.agent.config import AgentConfig
 from agentic_humanoids.agent.lexicon import candidates_for, split_clauses
-from agentic_humanoids.agent.models import Clarification, Plan, RobotState
+from agentic_humanoids.agent.models import Clarification, Plan, RobotState, Subgoal
 from agentic_humanoids.agent.motions import clip_names
 from agentic_humanoids.agent.predicates import (
     SCENE_PREDICATES,
@@ -67,7 +70,7 @@ from agentic_humanoids.common.errors import (
 from agentic_humanoids.schemas import SceneGraph, SceneObject
 from agentic_humanoids.schemas.base import AHModel
 
-__all__ = ["ValidationReport", "validate_plan", "default_reachability", "Reachability"]
+__all__ = ["ValidationReport", "validate_plan", "default_reachability", "Reachability", "insert_approach"]
 
 #: ``(skill_id, scene_object) -> True | False | None`` (None = unknown). Injected from issue 037 in production.
 Reachability = Callable[[str, SceneObject], "bool | None"]
@@ -286,11 +289,19 @@ def validate_plan(
     if errs:
         return _fail("ranges", errs, plan2, [])
 
+    # 5b. approach: walk to an out-of-reach object first (only when an enabled skill provides reachable($obj))
+    if not llm_xyz_mode and cfg.auto_approach:
+        plan2, skills, added = insert_approach(plan2, skills, objs, registry, reach, cfg.max_steps)
+        assumptions += added
+
     # 6. symbolic execution of requires / effects (state predicates only; scene predicates are stages 3 and 7)
     trace: list[dict[str, Any]] = []
+    made_reachable: set[str] = set()  # steps whose object an earlier step made reachable (stage 7 skips them)
     for s in plan2.steps:
         sk = skills[s.step_id]
         before = state.as_dict()
+        if f"reachable({s.object_id})" in state.facts:
+            made_reachable.add(s.step_id)
         for text in sk.requires:
             pred = parse_predicate(text)
             if pred.name in SCENE_PREDICATES:
@@ -305,6 +316,8 @@ def validate_plan(
     # 7. reachability (issue 037 callback), last
     if not llm_xyz_mode:
         for s in plan2.steps:
+            if s.step_id in made_reachable:
+                continue
             if any(parse_predicate(t).name == "reachable" for t in skills[s.step_id].requires):
                 o = objs[s.object_id]
                 r = reach(s.skill_id, o)
@@ -317,3 +330,66 @@ def validate_plan(
         ok=True, plan=plan2, assumptions=assumptions, trace=trace, final_state=state.as_dict(),
         non_executable_steps=[s.step_id for s in plan2.steps if not skills[s.step_id].executable],
     )  # fmt: skip
+
+
+def _provides_reach(skill: Any) -> bool:
+    return any((p := parse_predicate(t)).name == "reachable" and not p.negated for t in skill.effects)
+
+
+def insert_approach(plan: Plan, skills: dict[str, Any], objs: dict[str, SceneObject], registry: AgentRegistry,
+                    reach: Reachability, max_steps: int) -> tuple[Plan, dict[str, Any], list[str]]:  # fmt: skip
+    """Insert an enabled ``reachable($obj)``-providing skill (``walk_to``) before each step whose object is out of reach.
+
+    A step is out of reach when it requires ``reachable($obj)``, ``reach`` returns False for it, and no earlier step
+    already provides that effect for the object. Steps are renumbered ``s1..sN``; a step right after an inserted walk
+    depends on it. Nothing changes when no enabled skill provides the effect, or the plan would exceed ``max_steps``.
+    Returns ``(plan, skills_by_step_id, assumptions)``.
+
+    Example:
+        >>> from dataclasses import replace
+        >>> from agentic_humanoids.agent.semantics import load_agent_registry
+        >>> from agentic_humanoids.schemas import SceneObject
+        >>> base = load_agent_registry("p0")
+        >>> reg = AgentRegistry({**base.skills, "walk_to": replace(base.get("walk_to"), agent_enabled=True)})
+        >>> o = SceneObject(object_id="b1", class_name="button", centroid=[0.9, 0, 1], extents=[.1, .1, .1], distance_m=0.9, bearing_deg=0, reachable=False)
+        >>> plan = Plan(steps=[Subgoal(step_id="s1", skill_id="press_button_stand", object_id="b1")])
+        >>> p2, sk, notes = insert_approach(plan, {"s1": reg.get("press_button_stand")}, {"b1": o}, reg, default_reachability, 6)
+        >>> [(s.step_id, s.skill_id, s.depends_on) for s in p2.steps], notes[0][:24]
+        ([('s1', 'walk_to', []), ('s2', 'press_button_stand', ['s1'])], 's1: b1 is out of reach o')
+    """
+    walkers = [s for s in registry.enabled() if _provides_reach(s)]
+    if not walkers:
+        return plan, skills, []
+    items: list[tuple[Any, Any, str | None]] = []  # (original step or None, skill, object_id)
+    notes: list[str] = []
+    covered: set[str] = set()
+    for s in plan.steps:
+        sk = skills[s.step_id]
+        o = objs.get(s.object_id or "")
+        needs = any(parse_predicate(t).name == "reachable" for t in sk.requires)
+        if needs and o is not None and s.object_id not in covered and reach(s.skill_id, o) is False:
+            w = next((x for x in walkers if "*" in x.accepts_classes or o.class_name in x.accepts_classes), None)
+            if w is not None:
+                items.append((None, w, s.object_id))
+                covered.add(o.object_id)
+                notes.append(f"{s.step_id}: {o.object_id} is out of reach of {s.skill_id}; inserted {w.skill_id} before it")
+        if _provides_reach(sk) and s.object_id:
+            covered.add(s.object_id)
+        items.append((s, sk, s.object_id))
+    if not notes or len(items) > max_steps:
+        return plan, skills, []
+    steps: list[Subgoal] = []
+    new_skills: dict[str, Any] = {}
+    prev, prev_new = None, False
+    for i, (orig, sk, obj) in enumerate(items):
+        sid = f"s{i + 1}"
+        if orig is None:
+            st = Subgoal(step_id=sid, skill_id=sk.skill_id, object_id=obj, depends_on=[prev] if prev else [],
+                         rationale="inserted: bring the object into reach first")  # fmt: skip
+        else:
+            dep = [prev] if prev and (orig.depends_on or prev_new) else []
+            st = orig.model_copy(update={"step_id": sid, "depends_on": dep})
+        steps.append(st)
+        new_skills[sid] = sk
+        prev, prev_new = sid, orig is None
+    return plan.model_copy(update={"steps": steps}), new_skills, notes

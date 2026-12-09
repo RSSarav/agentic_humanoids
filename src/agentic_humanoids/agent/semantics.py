@@ -61,6 +61,8 @@ class AgentSkill:
     aliases: tuple[str, ...] = ()
     agent_enabled: bool = False  # p0 flag (semantics AND registry)
     takes_motion: bool = False  # registry target_kind == named_clip: takes ``Subgoal.motion`` (a clip name), no object
+    deployment_only: bool = False  # semantics ``deployment_only``: needs a runtime capability (walk_to: SONIC planner);
+    #                               visible only when a deployment enables it, never through the ``all_skills`` profile
 
     @property
     def executable(self) -> bool:
@@ -111,9 +113,11 @@ class AgentRegistry:
         Example:
             >>> load_agent_registry("all_skills").is_enabled("kick_ball")
             True
+            >>> load_agent_registry("all_skills").is_enabled("walk_to")  # deployment_only
+            False
         """
         s = self.skills.get(skill_id)
-        return bool(s) and (self.profile == "all_skills" or s.agent_enabled)
+        return bool(s) and (s.agent_enabled or (self.profile == "all_skills" and not s.deployment_only))
 
     def get(self, skill_id: str) -> AgentSkill:
         """Skill by canonical id (KeyError if unknown)."""
@@ -233,5 +237,6 @@ def load_agent_registry(
             accepts_classes=tuple(sm.get("accepts_classes", ["*"])),
             requires=tuple(sm.get("requires", [])), effects=tuple(sm.get("effects", [])),
             slow_down_range=srange, aliases=aliases, agent_enabled=enabled,
+            deployment_only=bool(sm.get("deployment_only", False)),
         )  # fmt: skip
     return AgentRegistry(skills, profile, source, version, warnings)

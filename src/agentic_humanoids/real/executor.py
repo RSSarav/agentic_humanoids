@@ -30,7 +30,7 @@ import numpy as np
 from agentic_humanoids.real.config import REPO_ROOT, RealConfig
 from agentic_humanoids.schemas import ExecutionResult, Provenance, SkillRequest, Timings
 
-__all__ = ["press_point", "hand_target", "export_checked", "RealPressExecutor"]
+__all__ = ["press_point", "hand_target", "press_geometry", "export_checked", "RealPressExecutor"]
 
 
 def press_point(center, yaw_rad: float | None, extents, top_z: float, cfg: RealConfig) -> np.ndarray:
@@ -53,7 +53,8 @@ def press_point(center, yaw_rad: float | None, extents, top_z: float, cfg: RealC
 
 
 def hand_target(press_p, cfg: RealConfig) -> np.ndarray:
-    """Rubber-hand origin target: the fist surface (``hand_contact_offset_m`` ahead of it) ``press_depth_m`` into the face.
+    """Rubber-hand origin target: the fist surface (``hand_contact_offset_m`` ahead of it; with ``gripper.enabled`` the
+    closed Inspire hand's front, ``gripper.press_contact_offset_m``) ``press_depth_m`` into the face.
 
     Example:
         >>> from agentic_humanoids.real.config import load_real_config
@@ -61,10 +62,49 @@ def hand_target(press_p, cfg: RealConfig) -> np.ndarray:
         [0.285, 0.0, 1.0]
     """
     e = cfg.executor
-    return np.asarray(press_p, float) + np.array([e.press_depth_m - e.hand_contact_offset_m, 0.0, 0.0])
+    off = cfg.gripper.press_contact_offset_m if cfg.gripper.enabled else e.hand_contact_offset_m  # Inspire hand closed
+    return np.asarray(press_p, float) + np.array([e.press_depth_m - off, 0.0, 0.0])
 
 
-def export_checked(motion: Any, cfg: RealConfig) -> tuple[dict, dict, dict]:
+def press_geometry(perceiver: Any, tgt: Any, cfg: RealConfig, offset_xy=(0.0, 0.0)) -> dict[str, Any]:
+    """Box centre / extents / press point / hand target (motion frame) for one tabletop target, after the robot has
+    walked ``offset_xy`` (the box then sits ``offset_xy`` closer).
+
+    Example (a perceiver after ``perceive()`` is needed)::
+
+        press_geometry(perceiver, perceiver.last_result.targets["box_1"], cfg)["hand_target"]   # array([0.305, -0.15, 0.97])
+    """
+    meta = perceiver.pc.meta_for(tgt.object_id, tgt.class_name)
+    ext = list(meta.extents) if meta is not None else list(cfg.perception.box_extents_m)
+    center = np.asarray(tgt.center_w, float) - np.array([float(offset_xy[0]), float(offset_xy[1]), 0.0])
+    press = press_point(center, tgt.yaw_rad, ext, float(tgt.top_z), cfg)
+    return {"center": center, "extents": ext, "press_point": press, "hand_target": hand_target(press, cfg)}
+
+
+def table_check_args(cfg: RealConfig, table_z: float | None, box_face_x: float | None = None,
+                     hand_closed: bool = True) -> dict[str, Any]:  # fmt: skip
+    """``safety_check`` keyword arguments for the table check: the Inspire hand's open + closed envelopes when the
+    gripper is mounted (``hand_closed``: only the closed envelope, as for a press, where ``g1_task.sh`` closes the hand
+    before streaming; a grasp opens and closes, so it checks both), else the wrist and the rubber-fist front; "over the table" starts ``table_edge_margin_m`` in
+    front of the box's near face (``box_face_x``), else at ``table_check_min_x_m``.
+
+    Example:
+        >>> from agentic_humanoids.real.config import load_real_config
+        >>> a = table_check_args(load_real_config(), 0.7, 0.32); a["table_z"], len(a["hand_points"]), a["table_check_min_x_m"]
+        (0.7, 2, 0.3)
+    """
+    g = cfg.gripper
+    if g.enabled:
+        pts = g.points_closed if hand_closed else g.points_open + g.points_closed
+    else:
+        pts = [[0.0, 0.0, 0.0], [0.0415 + cfg.executor.hand_contact_offset_m, 0.0, 0.0]]
+    min_x = g.table_check_min_x_m if box_face_x is None else round(float(box_face_x) - g.table_edge_margin_m, 4)
+    return {"table_z": table_z, "hand_points": pts, "table_clearance_m": g.table_clearance_m,
+            "table_check_min_x_m": min_x, "table_check_arms": tuple(g.table_check_arms)}
+
+
+def export_checked(motion: Any, cfg: RealConfig, table_z: float | None = None,
+                   box_face_x: float | None = None) -> tuple[dict, dict, dict]:  # fmt: skip
     """``sonic_arrays`` + ``safety_check``; if joint speed is the only failure, re-export once with the slow-down that
     brings it under the limit (at most 3x, the API-1 bound). Returns ``(arrays, info, safety)``.
 
@@ -78,13 +118,14 @@ def export_checked(motion: Any, cfg: RealConfig) -> tuple[dict, dict, dict]:
     from agentic_humanoids.real.export import safety_check, sonic_arrays
 
     arrays, info = sonic_arrays(motion, cfg.export)
-    safety = safety_check(arrays, info, cfg.safety)
+    tk = table_check_args(cfg, table_z, box_face_x)
+    safety = safety_check(arrays, info, cfg.safety, **tk)
     lim, v = cfg.safety.max_joint_speed_rad_s, safety["metrics"]["max_joint_speed_rad_s"]
     speed_only = safety["failures"] and all(f.startswith("joint speed") for f in safety["failures"])
     if speed_only and cfg.export.slow_down_factor < 3.0:
         f = min(3.0, round(cfg.export.slow_down_factor * v / lim * 1.05 + 0.05, 1))
         arrays, info = sonic_arrays(motion, cfg.export.model_copy(update={"slow_down_factor": f}))
-        safety = safety_check(arrays, info, cfg.safety)
+        safety = safety_check(arrays, info, cfg.safety, **tk)
         safety["note"] = f"slow-down raised from {cfg.export.slow_down_factor} to {f} (peak joint speed {v:.2f} rad/s)"
     return arrays, info, safety
 
@@ -105,6 +146,38 @@ class RealPressExecutor:
     def __init__(self, perceiver: Any, cfg: RealConfig, out_dir: str | Path, writer: Any = None) -> None:
         self.perceiver, self.cfg, self.out_dir, self.writer = perceiver, cfg, Path(out_dir), writer
         self.last: dict[str, Any] = {}
+        self.walked_xy = np.zeros(2)          # planned walk so far: later steps plan from the predicted stance
+        self.walks: list[dict[str, Any]] = []  # one record per walk_to step (walk.json contents + step dir)
+
+    def _walk(self, req: SkillRequest, k: int, t0: float) -> ExecutionResult:
+        """``walk_to``: SONIC planner commands that bring the press target to ``walk.goal_xy_m`` -> ``step<k>/walk.json``."""
+        from agentic_humanoids.orchestrator.walk import load_walk_config, plan_walk
+
+        res_tt = getattr(self.perceiver, "last_result", None)
+        tgt = None if res_tt is None else res_tt.targets.get(req.object_id or "")
+        if tgt is None:
+            return self._fail(req, "PERCEPTION_FAILED", f"no tabletop target for object {req.object_id!r}", t0)
+        geo = press_geometry(self.perceiver, tgt, self.cfg, self.walked_xy)
+        plan = plan_walk(geo["hand_target"], load_walk_config(list(self.cfg.walk.overrides)))
+        step_dir = self.out_dir / f"step{k}"
+        step_dir.mkdir(parents=True, exist_ok=True)
+        rec = {"skill_id": req.skill_id, "object_id": tgt.object_id, "frame": "robot at the previous stance (x fwd, y left)",
+               "point": "hand target of the press", "step_dir": str(step_dir), **plan}  # fmt: skip
+        (step_dir / "walk.json").write_text(json.dumps(rec, indent=1, default=float))
+        extra = {"executed_on_robot": False, "walk": rec, "step_dir": str(step_dir),
+                 "note": "planned only; the robot walks with scripts/real/g1_task.sh run (docs/real_robot.md Walking)"}  # fmt: skip
+        if plan["error"]:
+            self.last = {"status": "ERROR", "error": plan["error"], "walk": rec}
+            from agentic_humanoids.common.errors import make_error
+
+            return ExecutionResult(request_id=req.request_id, skill_id=req.skill_id, status="ERROR", run_dir=str(step_dir),
+                                   error=make_error("TARGET_UNREACHABLE", plan["error"], stage="real"),
+                                   timings=Timings(total_s=time.time() - t0), provenance=Provenance(skill_id=req.skill_id, extra=extra))  # fmt: skip
+        self.walked_xy = self.walked_xy + np.asarray(plan["displacement_m"]) if plan["needed"] else self.walked_xy
+        self.walks.append(rec)
+        return ExecutionResult(request_id=req.request_id, skill_id=req.skill_id, status="SUCCEEDED", run_dir=str(step_dir),
+                               metrics={"duration_s": plan["duration_s"]}, timings=Timings(total_s=time.time() - t0),
+                               provenance=Provenance(skill_id=req.skill_id, extra=extra))  # fmt: skip
 
     def _fail(self, req: SkillRequest, code: str, msg: str, t0: float, **extra: Any) -> ExecutionResult:
         from agentic_humanoids.common.errors import make_error
@@ -126,15 +199,15 @@ class RealPressExecutor:
         from agentic_humanoids.schemas.motion import load_npz
 
         t0 = time.time()
+        if req.skill_id == self.cfg.walk.skill_id:
+            return self._walk(req, k, t0)
         res_tt = getattr(self.perceiver, "last_result", None)
         tgt = None if res_tt is None else res_tt.targets.get(req.object_id or "")
         if tgt is None:
             return self._fail(req, "PERCEPTION_FAILED", f"no tabletop target for object {req.object_id!r}", t0)
-        meta = self.perceiver.pc.meta_for(tgt.object_id, tgt.class_name)
-        ext = list(meta.extents) if meta is not None else list(self.cfg.perception.box_extents_m)
-        center = np.asarray(tgt.center_w, float)  # world = motion frame (heading = pelvis heading, yaw-free capture)
-        press = press_point(center, tgt.yaw_rad, ext, float(tgt.top_z), self.cfg)
-        hand = hand_target(press, self.cfg)
+        # world = motion frame (heading = pelvis heading, yaw-free capture), shifted by any walk planned before this step
+        geo = press_geometry(self.perceiver, tgt, self.cfg, self.walked_xy)
+        center, ext, press, hand = geo["center"], geo["extents"], geo["press_point"], geo["hand_target"]
         step_dir = self.out_dir / f"step{k}"
         mreq = {"request_id": f"{req.request_id}-api1", "skill_id": req.skill_id, "seed": req.seed,
                 "target": {"position": [float(v) for v in hand], "frame": "robot_base",
@@ -144,7 +217,8 @@ class RealPressExecutor:
                 "box_center": center.round(4).tolist(), "box_yaw_rad": tgt.yaw_rad, "box_extents_m": ext,
                 "box_top_z_m": round(float(tgt.top_z), 4), "table_z_m": round(float(tgt.table_z), 4),
                 "pelvis_xy_from_feet_m": self.perceiver.frame.extra.get("robot", {}).get("pelvis_xy_from_feet_m"),
-                "press_point": press.round(4).tolist(), "hand_target": hand.round(4).tolist()}  # fmt: skip
+                "press_point": press.round(4).tolist(), "hand_target": hand.round(4).tolist(),
+                "after_walk_m": [round(float(v), 4) for v in self.walked_xy] if self.walks else None}  # fmt: skip
         t1 = time.time()
         mres = generate_motion(mreq, cfg=dict(self.cfg.executor.motiongen_overrides))
         gen_s = time.time() - t1
@@ -158,7 +232,7 @@ class RealPressExecutor:
             return self._fail(req, code, f"API-1: {mres.error.message if mres.error else mres.state.value}", t0, plan=plan)
         mp = Path(mres.motion_path)
         motion = load_npz(mp if mp.is_absolute() else REPO_ROOT / mp)
-        arrays, info, safety = export_checked(motion, self.cfg)
+        arrays, info, safety = export_checked(motion, self.cfg, plan.get("table_z_m"), float(press[0]))
         ref_dir = step_dir / "reference"
         np.savez(step_dir / "sonic_arrays.npz", **arrays)
         folder = write_reference_folder(arrays, ref_dir, self.cfg.export.motion_name, self.writer) if self.writer else None

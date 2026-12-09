@@ -3,7 +3,7 @@
 Example:
     >>> cfg = load_real_config()
     >>> cfg.agent.skill_id, cfg.export.slow_down_factor, cfg.perception.objects
-    ('press_button_stand', 2.0, {'box': 'red'})
+    ('press_button_stand', 2.0, {'box': 'red+orange'})
     >>> parse_env_file("A=1\\n# c\\nB = two words\\n")
     {'A': '1', 'B': 'two words'}
 """
@@ -59,6 +59,10 @@ class AgentCfg(_M):
 
     skill_id: str = "press_button_stand"
     aliases: list[str] = []
+    provider: Literal["claude_code", "mock"] = "mock"
+    claude_command: str = "claude"
+    claude_model: str | None = None
+    claude_timeout_s: float = Field(default=120.0, gt=0.0)
 
 
 class ExecutorCfg(_M):
@@ -103,6 +107,83 @@ class SimGateCfg(_M):
     max_arm_tracking_err_rad: float = 0.15
     max_leg_drift_rad: float = 0.6
     min_pelvis_height_m: float = 0.65
+    max_walk_heading_deg: float = 15.0
+
+
+class WalkRealCfg(_M):
+    """``walk_to`` on the real G1 (``orchestrator.walk``): on/off, and ``configs/walk.yaml`` overrides (``key=value``).
+
+    ``enabled`` also marks each object reachable / out of reach (API-1's stand reachability check of the planned hand
+    target), so the agent walks first when it has to; off = the previous behaviour (reachable unknown, no walking).
+    """
+
+    enabled: bool = False
+    skill_id: str = "walk_to"
+    overrides: list[str] = []
+    min_reach_margin_m: float = 0.03  # reachable by less than this = walk anyway (edge-of-reach presses track badly)
+
+
+class HandAddrCfg(_M):
+    """One Inspire hand on the robot network (Modbus TCP)."""
+
+    ip: str
+    port: int = 6000
+    unit: int = 1
+
+
+class GripperCfg(_M):
+    """Inspire hands driven as parallel-jaw grippers (``real.gripper``) and their geometry for the table check.
+
+    ``enabled`` = the hands are mounted on the wrists: the press then uses ``press_contact_offset_m`` (closed hand) in
+    place of ``executor.hand_contact_offset_m`` (rubber fist), and the table check uses the hand's points.
+    Hand points are in the ``*_wrist_yaw_link`` frame (x along the hand), metres; the check uses both envelopes.
+
+    Example:
+        >>> GripperCfg().hands["right"].ip, len(GripperCfg().points_open)
+        ('192.168.123.211', 8)
+    """
+
+    enabled: bool = False
+    hands: dict[str, HandAddrCfg] = {"left": HandAddrCfg(ip="192.168.123.210"), "right": HandAddrCfg(ip="192.168.123.211")}
+    registers: dict[str, int] = {"hand_id": 1000, "angle_set": 1486, "force_set": 1498, "speed_set": 1522,
+                                 "angle_act": 1546, "force_act": 1582}  # fmt: skip
+    open: list[int] = [1000, 1000, 1000, 1000, 1000, 0]
+    closed: list[int] = [0, 0, 0, 0, 200, 0]
+    force_limit: list[int] = [500] * 6
+    speed: list[int] = [600] * 6
+    jaw_fingers: list[int] = [2, 3, 4]
+    timeout_s: float = 2.0
+    settle_tol: float = 0.05
+    press_contact_offset_m: float = 0.09
+    points_open: list[list[float]] = [[x, y, z] for x in (0.04, 0.20) for y in (-0.045, 0.045) for z in (-0.04, 0.04)]
+    points_closed: list[list[float]] = [[x, y, z] for x in (0.04, 0.13) for y in (-0.045, 0.045) for z in (-0.04, 0.04)]
+    table_clearance_m: float = 0.02
+    table_check_min_x_m: float = 0.20  # fallback "over the table" boundary (motion frame x) when no box face is known
+    table_edge_margin_m: float = 0.02  # table near edge assumed this far in front of the box's near face
+    table_check_arms: list[str] = ["right"]
+
+    def robot_json(self) -> dict:
+        """What the robot's ``gripper.py`` reads (``gripper.json``).
+
+        Example:
+            >>> sorted(GripperCfg().robot_json())[:3]
+            ['closed', 'force_limit', 'hands']
+        """
+        return self.model_dump(include={"hands", "registers", "open", "closed", "force_limit", "speed", "jaw_fingers",
+                                        "timeout_s", "settle_tol"})  # fmt: skip
+
+
+class ViewerCfg(_M):
+    """Run viewer (``real.viewer``): one self-contained HTML page per run."""
+
+    video: bool = True
+    video_size: list[int] = Field(default=[560, 420], min_length=2, max_length=2)
+    video_fps: float = Field(default=25.0, gt=0.0)
+    pre_start_s: float = Field(default=3.0, ge=0.0)
+    camera: dict[str, Any] = {"distance": 2.4, "azimuth": 140.0, "elevation": -18.0}
+    mjcf_in_gr00t: str = "gear_sonic/data/assets/robot_description/mjcf/g1_29dof_rev_1_0.xml"
+    hand: Literal["rubber", "dex3"] = "rubber"
+    table_size_m: list[float] = Field(default=[0.6, 1.0], min_length=2, max_length=2)
 
 
 class RealConfig(_M):
@@ -116,6 +197,9 @@ class RealConfig(_M):
     export: ExportCfg = ExportCfg()
     safety: SafetyCfg = SafetyCfg()
     sim_gate: SimGateCfg = SimGateCfg()
+    viewer: ViewerCfg = ViewerCfg()
+    walk: WalkRealCfg = WalkRealCfg()
+    gripper: GripperCfg = GripperCfg()
 
 
 def load_real_config(path: str | Path | None = None, overrides: dict | None = None) -> RealConfig:
