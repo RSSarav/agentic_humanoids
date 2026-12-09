@@ -340,9 +340,9 @@ coordinates.
 | Concern | Today (read this code) | v2 |
 |---|---|---|
 | Skill definition | `configs/skills.yaml` version 2 (11 skills; M1 done): `src/agentic_humanoids/schemas/skill.py`, `src/agentic_humanoids/skills/catalogue.py`; the registry (`src/agentic_humanoids/motiongen/registry.py`) is its legacy view. `configs/skill_semantics.yaml` (agent side) is still merged by `load_agent_registry` in `src/agentic_humanoids/agent/semantics.py` | one catalogue incl. semantics: the merge is ticket G1 |
-| API-1 routing | `_generate` in `src/agentic_humanoids/motiongen/api.py`: `PICK_SKILLS` goes to `generate_pick`, otherwise `SKILL_VARIANT` picks the button pipeline | spec, then reach profile, then `generators[spec.motion.generator]`, then `_post`: `src/agentic_humanoids/motiongen/generators/` (planned) by M2 |
+| API-1 routing | M2 done: `route` + `_generate` in `src/agentic_humanoids/motiongen/api.py`: catalogue spec -> `configs/motiongen/profiles.yaml` pipeline -> reach profile -> profile bundle -> the bundle's generator (`src/agentic_humanoids/motiongen/generators/`) -> `_post` | same (11.4) |
 | Hint construction | M1 done: constraint presets in `configs/motiongen/constraint_presets.yaml` built by `src/agentic_humanoids/motiongen/constraints.py`; `TEMPLATES` (`src/agentic_humanoids/motiongen/hints.py`, `src/agentic_humanoids/motiongen/pick/hint_templates.py`) kept as the parity oracle | same; M2 feeds presets to `generators[...]` directly |
-| Retarget post-processing | `ButtonRetargeter._postprocess` in `src/agentic_humanoids/motiongen/upstream_adapted/button_retarget.py` and `make_pick_postprocess` in `src/agentic_humanoids/motiongen/pick/retarget.py` | `src/agentic_humanoids/motiongen/retarget.py` + named rules in `src/agentic_humanoids/motiongen/profiles.py` (planned) by M2 |
+| Retarget post-processing | M2 done: `Retargeter` + contact rules (`max_forward_reach`, `nearest_to_constraint`, `none`) in `src/agentic_humanoids/motiongen/retarget.py`, named in profile bundles (`src/agentic_humanoids/motiongen/profiles.py`); `ButtonRetargeter` and `make_pick_postprocess` are thin delegates | same |
 | API-2 dispatch | `execute_skill` in `src/agentic_humanoids/orchestrator/execute_skill.py`: registered executor, then `play_motion`, then `PICK_SKILLS`, then `WALK_SKILLS`, otherwise the press path `_run_press` | executor kinds in `src/agentic_humanoids/orchestrator/executors/` (planned) by M4, chosen by `spec.executor.kind` |
 | Robot/world facts between steps | none persisted: each API-3 step grounds against the scene graph from PERCEIVE | `WorldState` in `src/agentic_humanoids/schemas/world_state.py` (planned) by M4 |
 | Agent loop | API-3 plan mode: one `AgentDriver.run` call returns a whole plan (`src/agentic_humanoids/agent/driver.py`) | closed tool loop `AgentLoop` in `src/agentic_humanoids/agent/loop.py` (planned) by M0f prototype, M6 in API-3 |
@@ -356,16 +356,14 @@ flowchart LR
     T2 -- "pick" --> T3["pick.execute_pick_skill"]
     T2 -- "walk" --> T4["walk.execute_walk_skill"]
     T2 -- "else" --> T5["_run_press"]
-    T6["generate_motion"] --> T7{"PICK_SKILLS or SKILL_VARIANT?"}
-    T7 -- "pick" --> T8["pick.api.generate_pick"]
-    T7 -- "press" --> T9["ButtonEngine.run"]
   end
-  subgraph V2["v2 (planned): lookup by catalogue entry"]
+  subgraph V2["v2: lookup by catalogue entry (API-1 done in M2; API-2 planned, M4)"]
     V1["execute_skill"] --> V3["catalogue.get(skill)"]
     V3 --> V4["executors by spec.executor.kind"]
-    V5["generate_motion"] --> V6["catalogue.get(skill)"]
-    V6 --> V7["generators by spec.motion.generator"]
-    V7 --> V8["_post: import, mirror, IK, validate, rank"]
+    V5["generate_motion"] --> V6["catalogue.get(skill).motion.pipeline"]
+    V6 --> V9["profiles.yaml: reach profile -> variant -> bundle"]
+    V9 --> V7["generators[bundle.generator]"]
+    V7 --> V8["_post: bundle's importer, mirror, IK, validate, gates, rank"]
   end
 ```
 
@@ -427,6 +425,50 @@ config hashes and cache keys changed once, and every precomputed eval candidate 
 `pick.yaml` `hint_templates` only feeds the oracle template functions. Read first: `src/agentic_humanoids/schemas/skill.py`, then
 `src/agentic_humanoids/skills/catalogue.py` (`legacy_view`), then `src/agentic_humanoids/motiongen/constraints.py`.
 
+### 11.4 How it works: profile bundles, the neutral Retargeter and MotionGenerator (M2)
+
+```
+MotionRequest{skill_id, target, options.variant}
+  │ api.route
+  ▼
+configs/skills.yaml  pick_side_table.motion.pipeline = pick_side
+configs/motiongen/profiles.yaml
+  pipelines:  pick_side: {reach: stance_search, variants: {stand: pick_side_stand, approach: pick_side_approach}}
+  bundles:    pick_side_stand: {generator: dreamcontrol, variant: stand, retarget: stand,
+                                contact_rule: nearest_to_constraint, pick_profile: side_stand, refine: prepend_blend,
+                                ik: arm_carry, import_task: Pick, hint_map: pick_profile, sampling: pick_profile,
+                                extra: pick_grasp, config: motiongen_pick, bank: pick}
+  │ reach profile -> (variant, 037 verdict); bundle -> every step below by NAME (profiles.resolve(kind, name))
+  ▼
+mode: bank_only -> bank profile | cache_first -> key(skill:bundle, target mm, seed, K, params, spec_hash, config) | live:
+  generators.get_generator(bundle.generator).generate(GenerationJob) -> {"candidates", "timings", "meta"}
+     DreamControlGenerator: hint_map -> constraint preset -> OmniControl -> Retargeter.solve + contact_rule -> refine
+  -> api._post(to_motion = import_task, ik_cfg/ik_fn = ik profile, extra = extra profile) -> rank -> save
+```
+
+Every skill runs this one path; no code in `motiongen` branches on a skill id, and
+`tests/unit/test_no_legacy_routing.py` fails if a routing table comes back (the orchestrator's `PICK_SKILLS`,
+`WALK_SKILLS` and `EXECUTABLE_SKILLS` are allow-listed until M4). A profile kind is a registry of named functions
+(`profiles.register_<kind>`): contact rules in `retarget.py`, refines in `generators/dreamcontrol.py`, the rest in
+`profile_impls.py` as thin wrappers over the pre-M2 press and pick functions. The retarget solve is shared; only the
+post-process differs, and the three contact rules equal the old `_postprocess` / `make_pick_postprocess` /
+`make_free_postprocess` bit for bit on stored solve outputs (`tests/unit/test_motiongen_postprocess_parity.py`). The
+press freeze windows and filters moved from `motiongen.yaml retarget` into the press bundles' `rule_params`; pick
+bundles take theirs from `pick.yaml` (`profiles.rule_params`).
+
+`DreamControlGenerator` has two implementations, chosen by `generator_impl`: `legacy` (default) delegates to the
+pre-refactor `ButtonEngine` / `PickEngine`, so live generation is unchanged; `generic` is the profile-driven path. They
+agree exactly on CPU with stored sampler and solve outputs (`tests/unit/test_motiongen_generator_equivalence.py`); the
+GPU gate `tests/gpu/test_generator_parity.py` is written and not yet run, and the engines are deleted only after it
+passes. A new skill that reuses existing profiles is YAML only, and a new generator (Kimodo, M12) is
+`register_generator` plus a bundle that names it (`tests/contract/test_generate_motion_generic.py` runs press, pick
+and a YAML-only skill on the CPU `FakeGenerator`). What changed for stored results: `profiles.yaml` bytes enter
+`config_hash`, so API-1 config hashes changed once and eval candidate sets made before M2 are reported stale; the
+cache key now holds the skill's `spec_hash` instead of the whole-catalogue version (pre-M2 cache entries miss once);
+bank entries are keyed `<skill>:<bundle>` (old keys still read; `scripts/tools/rekey_bank.py`). Read first:
+`configs/motiongen/profiles.yaml`, then `src/agentic_humanoids/motiongen/profiles.py`, then `api.route` / `api._generate`,
+then `src/agentic_humanoids/motiongen/generators/`.
+
 ## 12. Learning map: where to read first
 
 This is a route through the code in pipeline order. For each stage, read the files in the order given, with the
@@ -449,13 +491,13 @@ agent and `gt` perception, then runs one instruction through API-3:
 | 5 | API-2 | `src/agentic_humanoids/orchestrator/execute_skill.py`: `execute_skill`, then `_run_press`; `src/agentic_humanoids/orchestrator/regrounding.py`: `ReGrounder.plan` / `plan_press_reach`; `src/agentic_humanoids/orchestrator/pick/execute.py`: `execute_pick_skill` | First the dispatch order (registered executor, `play_motion`, picks, walks, press). Then the press: workspace verdict, approach walks, a pelvis measurement, a reach planned in the **measured** pelvis frame, and `sim.execute` with the `ArmServo` callback. |
 | 5v2 | API-2 (v2) | `src/agentic_humanoids/orchestrator/executors/` (planned) by M4 | Executor kinds (`generated_reach`, `engineered_place`, `grasp`, `walk`, `named_clip`, `free_motion`) replace the skill-id tables. |
 | 6 | Motion source choice | `src/agentic_humanoids/orchestrator/execute_skill.py`: `_select_source_raw`; `src/agentic_humanoids/orchestrator/sources.py`: `Api1Source` | `regrounding.motion_source` = `auto` / `bank` / `ik` / `api1`. `auto` uses the press bank and escalates to API-1. `Api1Source` calls the HTTP service through a client. |
-| 7 | API-1 entry | `src/agentic_humanoids/motiongen/api.py`: `generate_motion`, then `_generate`; `src/agentic_humanoids/motiongen/service/server.py`: `ServiceApp.submit` | The routing (`PICK_SKILLS`, `SKILL_VARIANT`), a reachability pre-flight, and the modes `live` / `cache_first` / `bank_only`. The HTTP server validates at POST and queues one job per GPU. |
+| 7 | API-1 entry | `src/agentic_humanoids/motiongen/api.py`: `generate_motion`, then `route` and `_generate`; `configs/motiongen/profiles.yaml`; `src/agentic_humanoids/motiongen/service/server.py`: `ServiceApp.submit` | The routing is data (11.4): catalogue pipeline -> reach profile -> profile bundle; then a reachability pre-flight and the modes `live` / `cache_first` / `bank_only`. The HTTP server validates at POST and queues one job per GPU. |
 | 8 | API-1 hints | `src/agentic_humanoids/motiongen/hint_frame.py`: `to_hint_frame`; `src/agentic_humanoids/motiongen/hints.py`: `build_hint`, `TEMPLATES` | Robot target → per-skill human map → HumanML3D axes (`hml = (y, z, x)`). A template places the wrist (or foot, or pelvis) at the target on contact frames. |
 | 8v2 | API-1 hints (v2) | `src/agentic_humanoids/motiongen/constraints.py`: `build_control` (planned) by M1 | The same arrays built from YAML constraints in `fwd`/`left`/`up` axes, with a parity test against `TEMPLATES`. |
 | 9 | API-1 sampler | `src/agentic_humanoids/motiongen/pipelines/button.py`: `ButtonEngine.run`; `src/agentic_humanoids/motiongen/sampler.py`: `OmniControlSampler.sample` | `run` shows the whole order: hint frame, hint, K samples, retarget, refine. The sampler takes K texts plus hints (or `None`) and returns HumanML3D joint positions. |
-| 9v2 | API-1 generators (v2) | `src/agentic_humanoids/motiongen/generators/` (planned) by M2 | The `MotionGenerator` protocol (`DreamControlGenerator`, a CPU `FakeGenerator`, later Kimodo). |
+| 9v2 | API-1 generators (v2) | `src/agentic_humanoids/motiongen/generators/__init__.py`: `get_generator`; `generators/base.py`: `GenerationJob`, `MotionGenerator`; `generators/dreamcontrol.py`: `DreamControlGenerator._generic`; `generators/fake.py`: `FakeGenerator` (M2) | The `MotionGenerator` protocol: a job in, K candidate dicts out. `_generic` shows the profile-driven order (hint map, sample, `Retargeter.solve` + contact rule, refine profile); `_legacy` still calls the engines of row 9 until the GPU parity gate passes. |
 | 10 | API-1 retarget | `src/agentic_humanoids/motiongen/upstream_adapted/button_retarget.py`: `ButtonRetargeter.retarget`, `_postprocess`; `src/agentic_humanoids/motiongen/pick/retarget.py`: `make_pick_postprocess` | The PyRoki/JAX solve to 27 DoF is shared by all skills. Grab-frame detection and filters are the per-skill part, and picks replace them through the `postprocess` hook. |
-| 10v2 | API-1 retarget (v2) | `src/agentic_humanoids/motiongen/retarget.py`, `src/agentic_humanoids/motiongen/profiles.py` (planned) by M2 | The same solve; contact rules, filters, refines and IK become named profiles. |
+| 10v2 | API-1 retarget (v2) | `src/agentic_humanoids/motiongen/retarget.py`: `Retargeter.solve`, `make_postprocess`, `rule_max_forward_reach`, `rule_nearest_to_constraint`; `src/agentic_humanoids/motiongen/profiles.py`: `resolve`, `rule_params` (M2) | The same solve for every skill; the contact rule (and its filters, from the bundle) is the per-skill part. |
 | 11 | API-1 refine | `src/agentic_humanoids/motiongen/upstream_adapted/button_refine.py`: `refine_approach`, `refine_stand`; `src/agentic_humanoids/motiongen/pick/refine.py`: `refine_pick` | Upstream-style refinement (hold/blend prepend, grounding, stand optimisation) runs before the motion is imported. |
 | 12 | API-1 IK + ranking | `src/agentic_humanoids/motiongen/api.py`: `_post`; `src/agentic_humanoids/motiongen/ik/correct.py`: `correct_motion`; `src/agentic_humanoids/motiongen/ranking.py`: `rank` | Each candidate is imported, mirrored for the left hand, IK-corrected so the tip hits the target at `contact_frame`, then validated. `rank` gates and scores the K candidates (`NO_FEASIBLE_CANDIDATE` when all fail). |
 | 13 | Adapter | `src/agentic_humanoids/motiongen/convert.py`: `candidate_to_motion`; `src/agentic_humanoids/adapter/import_dc.py`: `import_dc_dict`; `src/agentic_humanoids/adapter/strict.py`: `enforce_strict` | 27 → 29 by name (`map_27_to_29`, waist roll/pitch = 0). The single +0.035 m fix (`reground`) is applied here. `enforce_strict` is the waist gate the SONIC exporter applies to every motion. |

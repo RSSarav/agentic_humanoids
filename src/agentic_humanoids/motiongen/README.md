@@ -25,16 +25,27 @@ The upstream tree `submodules/DreamControl/TrajGen` is only read (never edited, 
 ## Data flow
 
 ```
-MotionRequest ──api.resolve_target──► target in robot_base + arm (right y<=0 | left y>0: mirrored target)
-   │ api.check_reachability (ik.workspace.is_reachable, ~ms) ──► TARGET_UNREACHABLE (no sampling)
-   │ mode: cache_first ─► cache.cache_get (exact key) | bank_only ─► cache.bank_generate (nearest + IK)
-   ▼ live
-hint_frame.to_hint_frame (per-skill map, hint clip) ─► hints.build_hint ─► sampler.OmniControlSampler (K in one batch)
-   ─► upstream_adapted.button_retarget (PyRoki, filters) ─► button_refine (approach | batched stand refine)
-   ─► convert.candidate_to_motion (adapter importer 134) ─► mirror.mirror_motion (left arm)
-   ─► ik.correct.correct_motion (130) ─► adapter.validate (043/044) ─► ranking.rank (131)
+MotionRequest ──api.route──► catalogue pipeline ─► profiles.yaml: reach profile picks the variant ─► profile BUNDLE
+   │ api.resolve_target: target in robot_base + arm (right y<=0 | left y>0: mirrored target)
+   │ reach profile (press_depth | stance_search | none, ~ms) ──► TARGET_UNREACHABLE (no sampling)
+   │ mode: cache_first ─► cache.cache_get (key incl. the skill's spec hash) | bank_only ─► bank profile + IK
+   ▼ live: generators.get_generator(bundle.generator).generate(GenerationJob)
+DreamControlGenerator: hint_map profile ─► hints.build_hint (constraint preset) ─► sampler.OmniControlSampler (K)
+   ─► retarget.Retargeter.solve (PyRoki) + contact_rule profile (contact frame, freeze, filters) ─► refine profile
+   ─► import_task profile (adapter importer 134) ─► mirror.mirror_motion (left arm)
+   ─► ik profile (130 correct_motion | pick carry) ─► adapter.validate (043/044) ─► extra profile ─► ranking.rank (131)
    ─► convert.place_motion (robot_base -> world) ─► runs/motiongen/requests/<id>/{motion.npz,result.json}
 ```
+
+**Routing is data (M2).** `configs/motiongen/profiles.yaml` maps each catalogue `pipeline` id to a reach profile and
+`variant -> bundle`; a bundle names one implementation per step (generator, contact rule + `rule_params`, refine, IK,
+importer, hint map, sampling, extra gates, config, bank). `profiles.py` holds the registries
+(`register_<kind>(name, fn)`, `resolve(kind, name)`), validates the file (every name registered, filters implemented
+by the rule, one config / hint map per pipeline) and answers `bundle_for`, `generation_status`, `generatable_skills`.
+No code in this module branches on a skill id (`tests/unit/test_no_legacy_routing.py`). `generator_impl: legacy`
+(default) keeps the pre-refactor engines behind `DreamControlGenerator`; `generic` is the profile-driven path, equal
+on CPU (`tests/unit/test_motiongen_generator_equivalence.py`) and switched on only after the GPU gate
+`tests/gpu/test_generator_parity.py` (written, not yet run) passes.
 
 ## Public interface
 
@@ -52,15 +63,16 @@ GENERATION_FAILED, NO_FEASIBLE_CANDIDATE); nothing raises across the boundary. C
 `generate_motion({..., "target": {"position": [3.0, 0, 1.2], ...}})` -> `FAILED TARGET_UNREACHABLE` in milliseconds.
 
 Config fingerprints (no model, any env): `expected_config_hash(req, cfg=None) -> str` is the `provenance.config_hash`
-that `generate_motion(req, cfg=cfg)` records (button skills hash `load_config(cfg)`; pick skills the same config with
-`pick.yaml` attached; both add the bytes of `ranking.yaml`, `ik.yaml`, the sampling file, `configs/skills.yaml` and
+that `generate_motion(req, cfg=cfg)` records (the skill's bundle `config` profile applied to `load_config(cfg)`: press
+bundles hash the motiongen config, pick bundles the same config with `pick.yaml` attached; both add the bytes of
+`ranking.yaml`, `ik.yaml`, `profiles.yaml`, the sampling file, `configs/skills.yaml` and
 `configs/motiongen/constraint_presets.yaml`). It
 raises `AHError` INVALID_REQUEST (does not validate / skill without a generation pipeline) or UNKNOWN_SKILL; otherwise
 it returns the hash of the config `generate_motion` runs with, also for failed results that record none
 (GENERATION_FAILED, target / option errors). `hint_files_sha16(req, cfg=None) -> str | None` digests the BYTES of the
-hint-calibration files (the config hash only names them; `None` when the map reads no file): for button skills the file
-of the skill's effective hint map, for pick skills every calibration file named in `pick.yaml` `hint_frame` (all
-profiles; `cfg` not applied). `eval.candidate_cache` compares both to mark
+hint-calibration files (the config hash only names them; `None` when the map reads no file), from the bundle's hint
+map (`profile_impls.hint_files`): `skill` = the file of the skill's effective hint map, `pick_profile` = every
+calibration file named in `pick.yaml` `hint_frame` (all profiles; `cfg` not applied). `eval.candidate_cache` compares both to mark
 stored candidate sets stale. Paths in results stay repo-relative (`runs/...`) also when `AH_ROOT` is a code snapshot
 whose `runs/` is a link; in a snapshot `provenance.git_sha` is the `parent_git_sha` of its `SNAPSHOT.json`.
 
@@ -73,10 +85,13 @@ repeat bit-exactly on identical inputs; only the PyRoki/JAX retarget solve diffe
 rad, amplified to ~0.04 rad by the refine). Call `load_models` first in a process: a JAX backend started earlier ignores
 the flag (`LoadedModels.determinism["late"]` says so). Probe: `scripts/motiongen/determinism_probe.py`.
 
-Other `api` helpers (no model): `resolve_target(req) -> ResolvedTarget` (robot_base target + arm),
-`check_reachability(variant, target_rb, side, cfg)`, `request_reachability(req, cfg=None)` (the 037 gate a request
-would hit, button and pick; the API-1 server's pre-flight), `generatable_skills()` (`press_button`,
-`press_button_stand`, `pick_side_table`, `pick_top_table`, `pick_ground`), `config_hash(cfg)`.
+Other `api` helpers (no model): `route(req, cfg=None) -> Route` (skill, pipeline, variant, bundle, resolved target,
+reach verdict, effective config), `resolve_target(req) -> ResolvedTarget` (robot_base target + arm),
+`check_reachability(variant, target_rb, side, cfg)`, `request_reachability(req, cfg=None)` (the 037 gate of the
+bundle's reach profile, evaluated even with `generation.check_reachability` off; the API-1 server's pre-flight),
+`generatable_skills()` (`press_button`, `press_button_stand`, `pick_side_table`, `pick_top_table`, `pick_ground`),
+`config_hash(cfg, *, catalogue=True)`. `LoadedModels.generators` (name -> instance) overrides the generator registry
+(CPU tests run API-1 on `generators.fake.FakeGenerator`).
 
 Lower-level entry points: `pipelines.button.generate_button_candidates(target, frame, variant, seed, K, params=...)`
 (27-DoF candidate dicts, no IK/ranking), `ranking.rank(list[RankCandidate]) -> RankedResult`,
@@ -86,7 +101,11 @@ Lower-level entry points: `pipelines.button.generate_button_candidates(target, f
 
 | file | purpose |
 |---|---|
-| `api.py` | `generate_motion` / `load_models` (047.1): the library the API-1 service wraps |
+| `api.py` | `generate_motion` / `load_models` (047.1): the library the API-1 service wraps; `route` (M2: skill -> profile bundle) and the one generation path |
+| `profiles.py` + `configs/motiongen/profiles.yaml` | M2 named profile registries (contact_rule, filter, refine, ik, reach, import_task, hint_map, sampling, extra, config, bank), the validated pipelines / bundles file, `bundle_for`, `generation_status`, `rule_params` |
+| `profile_impls.py` | the built-in reach / ik / hint_map / sampling / extra / config / bank profiles: thin wrappers over the pre-M2 press and pick functions |
+| `retarget.py` | M2 neutral `Retargeter` (the PyRoki/JAX solve shared by every skill, `solve` + `retarget`) and the contact rules `max_forward_reach` / `nearest_to_constraint` / `none` (bit-exact to the pre-M2 post-processes), trajgen env |
+| `generators/` | M2 `MotionGenerator` protocol + registry (`base.py`, `__init__.py`), `DreamControlGenerator` (`dreamcontrol.py`: `legacy` engines or the `generic` profile-driven path; the refine profiles) and the CPU `FakeGenerator` (`fake.py`) |
 | `ranking.py` + `configs/motiongen/ranking.yaml` | hard gates + weighted, saturating score terms, pluggable scorers (131) |
 | `cache.py` | exact-match cache and precomputed motion bank + IK re-target (135) |
 | `mirror.py` | left/right mirroring of G1-29 motions (left hand for y > 0) |
@@ -106,12 +125,12 @@ Lower-level entry points: `pipelines.button.generate_button_candidates(target, f
 | `sampler.py` | `OmniControlSampler`: model loaded once, SMPL-free (032.2) |
 | `trajgen_env.py` | puts the read-only TrajGen on `sys.path`, cwd guard for its relative reads |
 | `upstream_adapted/guided_diffusion.py` | copy of `create_gaussian_diffusion` with respacing + overridable guidance (033.1) |
-| `upstream_adapted/button_retarget.py` | adapted `Button_Press_{sim,real}/retarget.py` as a function (032.3) |
+| `upstream_adapted/button_retarget.py` | adapted `Button_Press_{sim,real}/retarget.py` (032.3); since M2 `ButtonRetargeter` is a thin subclass of `retarget.Retargeter` whose post-process is the press bundle's `max_forward_reach` rule |
 | `upstream_adapted/button_refine.py` | adapted refine scripts as functions + `refine_stand_batch` (K candidates, one Adam loop) |
 | `refine_equivalence.py` + `configs/motiongen/refine_equivalence.yaml` | 032.3 stand-refine equivalence: runs the upstream `Button_Press_real1/refine_motions.py` verbatim (subprocess), our refine on another pytorch_kinematics, joint / task-space / cost metrics and bounds (test + probe only, never used at runtime) |
-| `pipelines/button.py` | `generate_button_candidates`, `ButtonEngine` (032.3) |
+| `pipelines/button.py` | `generate_button_candidates`, `ButtonEngine` (032.3; the `legacy` DreamControlGenerator implementation until the M2 GPU gate passes), `press_skill_for` / `press_bundle_for` (variant -> skill / bundle, from `profiles.yaml`) |
 | `free_probe.py` + `configs/motiongen/free_motion_probe.yaml` | M0e free-text probe: config, generic retarget postprocess (ground shift only, no task filters), tracking selection, contact-sheet tiling, GO rule (section "Free-text probe") |
-| `pick/` + `configs/motiongen/pick.yaml` | pick skills 038/039/040 (section "Pick skills"): `config`, `hint_templates`, `reach`, `metrics`, `convert`, `retarget`, `refine`, `pipeline` (`PickEngine`), `ik_carry` (130 IK + correction carried through the lift), `api` (API-1 branch), bank via `cache.MotionBank` |
+| `pick/` + `configs/motiongen/pick.yaml` | pick skills 038/039/040 (section "Pick skills"): `config`, `hint_templates`, `reach`, `metrics`, `convert`, `retarget`, `refine`, `pipeline` (`PickEngine`), `ik_carry` (130 IK + correction carried through the lift), `api` (the pick profile helpers the `pick_*` bundles call), bank via `cache.MotionBank` |
 | `ik/` | reachability map (037) and target-correcting arm IK (130); owned by WS-ik, see `ik/README.md` |
 | `service/` | API-1 client/server glue; owned by WS-api1 |
 
@@ -237,11 +256,13 @@ on frames [36,44) / [38,42); prompt "A person squats in place and stands up.") a
 
 ```
 MotionRequest(skill_id=pick_*, target = GRASP POINT (palm point = *_rubber_hand origin at contact), options.variant)
- ─► api.resolve_target (arm rule, mirror) ─► pick.reach.select_profile (variant -> profile, 037 gate per profile)
- ─► pick.pipeline.PickEngine (shares the warm ButtonEngine sampler + retargeter):
+ ─► api.route: pick_* pipeline, reach profile stance_search = pick.reach.select_profile (variant -> pick.yaml profile,
+     037 gate per profile) ─► the pick_* bundle (its pick_profile must equal the selected profile)
+ ─► DreamControlGenerator (legacy: pick.pipeline.PickEngine, sharing the warm ButtonEngine sampler + retargeter):
      hint_frame (profile map, configs/motiongen/calib_pick_<profile>.yaml) ─► hints (pick templates)
-     ─► sampler ─► ButtonRetargeter.retarget(postprocess=pick.retarget hook: contact = nearest wrist frame, upstream
-        pick filters) ─► pick.refine (hold/blend prepend; stand: pelvis + legs held; left arm constant)
+     ─► sampler ─► Retargeter + contact rule nearest_to_constraint (contact = nearest wrist frame, upstream pick
+        filters; pick.retarget.make_pick_postprocess) ─► pick.refine (hold/blend prepend; stand: pelvis + legs held;
+        left arm constant)
  ─► api._post(to_motion = pick.convert (task Pick, phases ... contact, retract=lift), ik_fn = pick.ik_carry (130 IK
      to the end of the contact window, correction carried through the lift), extra = pick.metrics grasp class + gates)
  ─► rank ─► motion.npz
@@ -470,9 +491,16 @@ scripts/cluster/ah_remote.sh exec .envs/sonic/bin/python scripts/motiongen/probe
 PYTHONDONTWRITEBYTECODE=1 .envs/sonic/bin/python -m pytest -p no:cacheprovider -o addopts='' -q tests/unit/test_motiongen_*.py \
   tests/unit/test_run_button_pipeline_cli.py tests/unit/test_free_motion_probe.py
 PYTHONDONTWRITEBYTECODE=1 .envs/sonic/bin/python -m pytest -p no:cacheprovider -o addopts='' -q --doctest-modules \
-  src/agentic_humanoids/motiongen/{free_probe,config,registry,hint_frame,hints,sampling,api,cache,ranking,convert,mirror,bench,latency,latency_study,blas,determinism,sampler,calibration}.py \
+  src/agentic_humanoids/motiongen/{free_probe,config,registry,hint_frame,hints,sampling,api,cache,ranking,convert,mirror,bench,latency,latency_study,blas,determinism,sampler,calibration,profiles,profile_impls}.py \
+  src/agentic_humanoids/motiongen/generators/{__init__,base,fake,dreamcontrol}.py \
   src/agentic_humanoids/motiongen/pipelines/{__init__,button}.py \
   src/agentic_humanoids/motiongen/pick/{__init__,config,hint_templates,reach,metrics,convert,pipeline,api,ik_carry}.py
+# M2 (CPU): profiles, generators, the YAML-only-skill / FakeGenerator contract, the legacy-routing guard
+PYTHONDONTWRITEBYTECODE=1 .envs/sonic/bin/python -m pytest -p no:cacheprovider -o addopts='' -q tests/unit/test_motiongen_profiles.py \
+  tests/unit/test_motiongen_generators.py tests/unit/test_no_legacy_routing.py tests/contract/test_generate_motion_generic.py
+# M2 (CPU, trajgen env: JAX): contact rules == pre-M2 post-processes on stored solves; generic == legacy generator
+PYTHONDONTWRITEBYTECODE=1 .envs/trajgen/bin/python -m pytest -p no:cacheprovider -o addopts='' -q \
+  tests/unit/test_motiongen_postprocess_parity.py tests/unit/test_motiongen_generator_equivalence.py
 # pick skills only (CPU, fake pick engine; includes the bit-exact wrist_text_lift_real check)
 PYTHONDONTWRITEBYTECODE=1 .envs/sonic/bin/python -m pytest -p no:cacheprovider -o addopts='' -q tests/unit/test_motiongen_pick.py
 # 031.2 calibration only (CPU: fit/CV/loader switch + fake-engine dry runs of calib_study.py / calib_report.py, incl.

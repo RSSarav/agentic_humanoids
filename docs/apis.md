@@ -25,6 +25,11 @@ in `.envs/trajgen` on one GPU. Other envs use the HTTP client.
 # library (trajgen): agentic_humanoids.motiongen.api
 load_models(cfg: dict | None = None, *, eager: bool = True) -> LoadedModels            # once per process
 generate_motion(req: MotionRequest | dict, *, models: LoadedModels | None = None, cfg: dict | None = None) -> MotionResult
+route(req: MotionRequest, cfg: dict | None = None) -> Route    # M2: skill -> pipeline -> variant -> profile bundle; no model
+request_reachability(req: MotionRequest, cfg: dict | None = None) -> dict   # 037 pre-flight of the bundle's reach profile
+# generators (M2): agentic_humanoids.motiongen.generators
+get_generator(name: str, models=None, cfg=None) -> MotionGenerator ; register_generator(name, factory, *, override=False)
+MotionGenerator.generate(job: GenerationJob, *, stage_hook=None) -> {"candidates": [...], "timings": {...}, "meta": {...}}
 # service-grade wrapper (trajgen; backend "fake" runs on CPU in any env): agentic_humanoids.motiongen.service.api
 load_models(backend: str = "real", *, warmup: bool = False, backend_obj=None, deterministic: bool = False) -> LoadedModels
 generate_motion(req: MotionRequest | dict | str | bytes, *, models=None, cancel: CancelToken | None = None, cfg=None, out_dir=None, job_id=None,
@@ -45,21 +50,29 @@ walk up then press; pick skills are experimental), `target: TargetSpec`, `slow_d
 `left_rubber_hand`, default chosen by side: right for robot_base y <= 0, left (mirrored generation) for y > 0),
 `initial_q` (29), `options`:
 `mode` (`live` | `cache_first` | `bank_only`), `sampling` (e.g. `{"respacing": "ddim50"}`), `ik_postpass`,
-`save_candidates`, `variant` (pick skills), `robot_base_pose_world` / `pelvis_pose_world` (needed for `world` /
+`save_candidates`, `variant` (a variant of the skill's pipeline: `stand` | `approach` | `auto` for
+`pick_side_table`; omitted = the catalogue default), `robot_base_pose_world` / `pelvis_pose_world` (needed for `world` /
 `camera` targets), `out_dir` (in-process only).
+
+Routing (M2) is data: the skill's catalogue `motion.pipeline` names an entry of `configs/motiongen/profiles.yaml`, whose
+reach profile picks the variant, and the variant names a *profile bundle* (generator, contact rule, refine, IK,
+importer, hint map, sampling, extra gates, config, bank). Every skill runs the same `generate_motion` path; a skill
+without a pipeline entry answers INVALID_REQUEST `detail.reason = "no_pipeline"`. See
+[modules/motiongen](modules/motiongen.md#how-it-works).
 
 `MotionResult` fields: `request_id`, `job_id`, `state` (`QUEUED RUNNING SUCCEEDED FAILED CANCELLED TIMED_OUT`),
 `motion_path` (CanonicalMotion `.npz`: 29 joints MuJoCo order, sole-grounded, wxyz, 20 fps, placed in **world**
 with the request's robot_base pose), `selected_index`, `candidates[CandidateInfo(index, valid, score (lower is
 better), ee_error_mm (FK contact error after IK), rejection_reasons, metrics)]`, `error`, `timings`, `provenance`
-(`extra.source` = `live | cache | bank | none`, `extra.stage_timings`, reachability, arm, sampling).
+(`extra.source` = `live | cache | bank | none`, `extra.stage_timings`, reachability, arm, sampling, `variant`,
+`bundle`, `generator` `{name, impl}` for live results; pick bundles add `profile`, `kind`, `grasp_mode = "attach"`).
 
 | Error | When | Retryable |
 |---|---|---|
-| INVALID_REQUEST | schema or field error (`detail.errors[].loc`), bad options, `world`/`camera` target without a robot pose | no |
+| INVALID_REQUEST | schema or field error (`detail.errors[].loc`), bad options, `world`/`camera` target without a robot pose, unknown variant (`unknown_variant`), skill without a generation pipeline (`no_pipeline`) | no |
 | UNKNOWN_SKILL | skill id or alias not in `configs/skills.yaml` | no |
-| TARGET_UNREACHABLE | reachability gate (target and target + 2 cm press depth), answered in milliseconds | no |
-| GENERATION_FAILED | exception in sample / retarget / refine (`detail.substage`), no candidates | yes |
+| TARGET_UNREACHABLE | reachability gate of the bundle's reach profile (press: target and target + 2 cm press depth), answered in milliseconds; `detail = {reason, margin_m, arm, variant, bundle}` (+ `profile` for picks) | no |
+| GENERATION_FAILED | exception in sample / retarget / refine (`detail.substage`), no candidates, or a generator output that breaks the candidate contract (`detail.reason = "bad_candidates"`) | yes |
 | NO_FEASIBLE_CANDIDATE | every candidate rejected (`detail.reasons` per candidate) | yes |
 | TIMEOUT / SERVICE_UNAVAILABLE / INTERNAL | deadline passed (state `TIMED_OUT`) / cannot connect or queue full / bug | yes / yes / no |
 

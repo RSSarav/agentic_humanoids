@@ -21,8 +21,8 @@ DreamControl (`submodules/DreamControl`) has three stages:
    `skill_id` and `object_id` (`schemas/agent.py`).
 2. The registry accepts only the 9 skills in `configs/skills.yaml`, each with a fixed prompt copied verbatim from
    upstream. A test enforces this (`tests/unit/test_motiongen_registry.py`).
-3. API-1 dispatches only the button and pick pipelines (`motiongen/api.py` `SKILL_VARIANT`, `generatable_skills()`);
-   anything else returns `no_pipeline`.
+3. API-1 dispatches only skills whose catalogue pipeline has an entry in `configs/motiongen/profiles.yaml` (since M2:
+   the button and pick pipelines; `generatable_skills()`); anything else returns `no_pipeline`.
 4. Hint templates, target-relative calibration, the post-processing that finds the contact frame, candidate ranking by
    contact error, the IK post-pass and the success detectors all assume a target.
 
