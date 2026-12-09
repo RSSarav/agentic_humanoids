@@ -18,6 +18,11 @@ Failures are typed: no binary / non-zero exit / ``is_error`` -> ``SERVICE_UNAVAI
 reply without a parseable tool call comes back as text with no tool call (the loop counts it as a failed turn).
 Usage per call (:func:`usage_from_cli`): tokens with the cache breakdown and the CLI's own ``total_cost_usd`` in
 ``LLMResponse.usage.cost_usd``; the loop keeps it per turn (``LoopResult.turn_usage``, in ``loop.json``).
+Model per call (:func:`models_from_cli`): the model the CLI actually ran, read from its ``modelUsage`` (the largest
+reported cost first), goes to ``LLMResponse.model`` and so to ``TurnUsage.model`` in ``loop.json``; every model of the
+call is in ``calls[i]["models"]``. ``provider.model`` stays the *configured* ``--model`` (None = the CLI default), and
+it is never reported as the model that answered: a reply without ``modelUsage`` gives ``LLMResponse.model`` = the
+configured model, or "" when none was configured.
 Settings: ``configs/agent/loop.yaml`` ``claude_cli``.
 
 Example (a stub runner stands in for the ``claude`` binary):
@@ -49,7 +54,7 @@ from typing import Any
 from agentic_humanoids.agent.llm.base import LLMResponse, ToolCall, Usage
 from agentic_humanoids.common.errors import AHError, service_unavailable, timeout_error
 
-__all__ = ["ClaudeCliProvider", "render_transcript", "first_json_object", "reply_schema", "usage_from_cli"]
+__all__ = ["ClaudeCliProvider", "render_transcript", "first_json_object", "reply_schema", "usage_from_cli", "models_from_cli"]
 
 TOOL_PROTOCOL = """
 Reply protocol: you cannot call tools natively here. Reply with ONE JSON object
@@ -103,6 +108,31 @@ def usage_from_cli(meta: dict[str, Any]) -> Usage:
     return Usage(input_tokens=int(u.get("input_tokens") or 0) + cr + cc, output_tokens=int(u.get("output_tokens") or 0),
                  cache_read_input_tokens=cr, cache_creation_input_tokens=cc,
                  cost_usd=None if cost is None else float(cost))  # fmt: skip
+
+
+def models_from_cli(meta: dict[str, Any]) -> list[str]:
+    """Models one ``claude -p --output-format json`` reply ran, from its ``modelUsage`` (model -> ``costUSD``,
+    ``outputTokens``, ...): the largest reported cost first (then most output tokens, then name), so ``[0]`` is the
+    model that answered when the CLI also called a helper model. ``[]`` when the CLI printed no ``modelUsage``.
+
+    Example (``modelUsage`` as Claude Code 2.1 prints it, abridged):
+        >>> models_from_cli({"modelUsage": {"claude-haiku-5-5": {"outputTokens": 330, "costUSD": 0.00057}}})
+        ['claude-haiku-5-5']
+        >>> models_from_cli({"modelUsage": {"helper": {"outputTokens": 9, "costUSD": 0.0001},
+        ...                                 "main": {"outputTokens": 300, "costUSD": 0.02}}})
+        ['main', 'helper']
+        >>> models_from_cli({})
+        []
+    """
+    mu = meta.get("modelUsage")
+    if not isinstance(mu, dict):
+        return []
+
+    def key(m: str) -> tuple[float, float, str]:
+        v = mu[m] if isinstance(mu[m], dict) else {}
+        return (-float(v.get("costUSD") or 0.0), -float(v.get("outputTokens") or 0), m)
+
+    return sorted((str(m) for m in mu), key=key)
 
 
 def render_transcript(messages: list[dict[str, Any]]) -> str:
@@ -201,7 +231,8 @@ class ClaudeCliProvider:
         if meta.get("is_error"):
             raise AHError(service_unavailable(f"claude error: {str(meta.get('result'))[:300]}", stage="agent.llm"))
         usage = usage_from_cli(meta)
-        used_model = next(iter(meta.get("modelUsage") or {}), None) or self.model or "claude_cli"
+        models = models_from_cli(meta)
+        used_model = models[0] if models else (self.model or "")  # never the provider name: "" = not reported
         try:
             reply = meta.get("structured_output") or first_json_object(str(meta.get("result", "")))
             name, args = str(reply["tool"]), dict(reply.get("arguments") or {})
@@ -211,7 +242,7 @@ class ClaudeCliProvider:
         except (ValueError, KeyError, TypeError) as e:
             text, calls = f"[unparseable reply: {type(e).__name__}] {str(meta.get('result', ''))[:300]}", []
             raw = text
-        self.calls.append({"provider": self.name, "model": used_model, "latency_s": round(latency, 2),
+        self.calls.append({"provider": self.name, "model": used_model, "models": models, "latency_s": round(latency, 2),
                            "cost_usd": usage.cost_usd, "input_tokens": usage.input_tokens,
                            "output_tokens": usage.output_tokens, "tool_calls": [c.model_dump() for c in calls],
                            "text": text, **(metadata or {})})  # fmt: skip

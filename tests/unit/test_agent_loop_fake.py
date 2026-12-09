@@ -285,6 +285,40 @@ def test_claude_cli_usage_and_cost_recorded_per_turn():
     assert dumped["turn_usage"][1]["usage"]["cost_usd"] == pytest.approx(0.02)
 
 
+RECORDED_REPLY = ROOT / "tests" / "fixtures" / "agent" / "claude_cli_reply_recorded.json"
+
+
+def test_claude_cli_records_the_model_the_cli_ran_from_a_recorded_reply():
+    """A real `claude -p --output-format json` reply (Claude Code 2.1.336, no --model = the CLI default; session ids and
+    timing diagnostics removed): the model comes from its modelUsage, provider.model stays None (configured = default),
+    and the per-turn record in loop.json carries the model."""
+    meta = json.loads(RECORDED_REPLY.read_text())
+    assert list(meta["modelUsage"]) == ["claude-haiku-5-5"] and "model" not in meta
+    p = ClaudeCliProvider(runner=lambda cmd, **kw: NS(returncode=0, stdout=RECORDED_REPLY.read_text(), stderr=""))
+    r = p.complete([{"role": "user", "content": "sort"}], [{"name": "perceive", "description": "d", "parameters": {}}])
+    assert (r.model, p.model, r.tool_calls[0].name) == ("claude-haiku-5-5", None, "perceive")
+    assert (r.usage.input_tokens, r.usage.output_tokens, r.usage.cost_usd) == (1429, 314, meta["total_cost_usd"])
+    assert (p.calls[0]["model"], p.calls[0]["models"]) == ("claude-haiku-5-5", ["claude-haiku-5-5"])
+    done = {**meta, "structured_output": {"tool": "done", "arguments": {"summary": "s"}}, "result": ""}
+    res = AgentLoop(ClaudeCliProvider(runner=_runner([meta, done], []))).run(INSTR, FakeSortExecutor())
+    dumped = json.loads(json.dumps(res.model_dump(mode="json")))
+    assert [t["model"] for t in dumped["turn_usage"]] == ["claude-haiku-5-5", "claude-haiku-5-5"]
+
+
+def test_claude_cli_model_with_a_helper_model_and_without_model_usage():
+    """Two models in modelUsage (the recorded entry plus a cheaper helper listed first): the one with the larger reported
+    cost answered. No modelUsage: the configured --model if any, else "" (never the provider name)."""
+    meta = json.loads(RECORDED_REPLY.read_text())
+    helper = {"inputTokens": 50, "outputTokens": 5, "costUSD": 0.00001}
+    two = {**meta, "modelUsage": {"claude-helper-x": helper, **meta["modelUsage"]}}
+    p = ClaudeCliProvider(runner=_runner([two], []))
+    r = p.complete([{"role": "user", "content": "x"}], [{"name": "perceive", "description": "d", "parameters": {}}])
+    assert r.model == "claude-haiku-5-5" and p.calls[0]["models"] == ["claude-haiku-5-5", "claude-helper-x"]
+    bare = {k: v for k, v in meta.items() if k != "modelUsage"}
+    assert ClaudeCliProvider(runner=_runner([bare], [])).complete([{"role": "user", "content": "x"}], []).model == ""
+    assert ClaudeCliProvider(model="m-cfg", runner=_runner([bare], [])).complete([{"role": "user", "content": "x"}], []).model == "m-cfg"
+
+
 def test_usage_without_cost_stays_none():
     """A provider that reports no cost (mock / replay / API without pricing) never gets an invented cost."""
     res = AgentLoop(SortPolicyProvider()).run(INSTR, FakeSortExecutor())

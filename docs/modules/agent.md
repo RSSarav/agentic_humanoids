@@ -85,7 +85,10 @@ res.turn_usage                # [TurnUsage(turn, model, latency_s, n_tool_calls,
 ```
 
 `cost_usd` is the cost the provider reports (`claude_cli`: the CLI's `total_cost_usd` per `claude -p` call), None when
-the provider reports none; it is never estimated (M11).
+the provider reports none; it is never estimated (M11). `TurnUsage.model` is the model that answered that turn as the
+provider reported it (`claude_cli`: `llm.claude_cli.models_from_cli`, the CLI's `modelUsage`, the largest reported cost
+first; "" when the CLI reports none and no `--model` is configured). `provider.model` stays the configured model
+(`claude_cli`: None = the CLI default), so read the model that ran from `loop.json` `turn_usage`, not from the provider.
 
 UI events (M7): with an `EventEmitter` (``events=`` on the loop or on `run`, or the environment's `env.events`) the
 loop writes the agentic trace: `session_state` and `user_message` at the start, a `perception_result` for its own

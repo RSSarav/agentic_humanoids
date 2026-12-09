@@ -158,6 +158,15 @@ turn). `LoopResult.turn_usage` has one `TurnUsage(turn, model, latency_s, n_tool
 holds the real per-turn cost; `task_complete.metrics.cost_usd` carries the total when reported. The sort benchmark
 (`eval.sort_benchmark`) aggregates it per turn and per episode.
 
+**Model per turn.** `claude_cli` reads the model the CLI actually ran from its JSON `modelUsage`
+(`llm.claude_cli.models_from_cli`: every model of the call, the largest reported `costUSD` first, so a helper model
+does not hide the one that answered) into `LLMResponse.model`, hence `TurnUsage.model` in `loop.json`; all models of a
+call are in `provider.calls[i]["models"]`. Without `modelUsage` the model is the configured `--model`, or "" when none
+is configured (it used to fall back to the provider name `claude_cli`, which is not a model). `provider.model` is
+unchanged: the configured model, None = the CLI default. The sort benchmark reports the per-turn model. Test:
+`tests/unit/test_agent_loop_fake.py` with a recorded reply (`tests/fixtures/agent/claude_cli_reply_recorded.json`,
+Claude Code 2.1.336, no `--model`; session ids and timing diagnostics removed).
+
 ## Extending this module
 * **New LLM provider**: write a class with `name` and `complete(messages, tools, images=None, temperature=0.0, seed=None, *, model=None, metadata=None) -> LLMResponse` (see `llm/base.py`, `llm/claude.py`); convert SDK output with `response_from_raw`; raise `AHError` (never a bare exception) for typed failures. Register it with `register_provider(name, factory)` in `llm/registry.py` or pass `"package.module:factory"` as the provider. Keep SDK imports lazy and add the dependency to an optional extra. Add a unit test with a fake SDK client (pattern: `tests/unit/test_agent_live_provider.py`); tests that call a real model must be marked `llm` (never selected).
 * **New tool**: add the call model in `models.py` (and `normalise_call`), its schema in `tools.py` (`build_tools`; check with `validate_tool_schemas`), parsing in `planner.py`, then regenerate `tests/data/agent_golden/golden_tools/` with `scripts/agent/gen_tool_goldens.py`. Tools must never carry numeric targets (coordinates come from `ground()`).
