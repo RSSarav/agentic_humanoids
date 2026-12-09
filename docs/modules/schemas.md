@@ -44,6 +44,7 @@ save_npz(m, "runs/x/motions/m.npz"); load_npz("runs/x/motions/m.npz").allclose(m
 | `scene.py` | `SceneObservation` (numpy depth, instance ids, K, `T_world_cam`, ...), `SceneGraph(stamp_s, frame="robot_base", objects, robot)`, `SceneObject(object_id, class_name, color_name, centroid, extents, normal, distance_m, bearing_deg, reachable, visible_fraction)`, `RobotSummary(pelvis_height, heading_rad)` |
 | `base.py` | `AHModel` (base of every model: `schema_version="1"`, extra keys and NaN/Inf rejected) |
 | `agent.py` | `SelectSkillCall`, `AskClarificationCall`, `ReportInfeasibleCall`, `AgentDecision`, `GroundedTarget`, `TaskRequest`, `TaskResult`, `TaskStatus` |
+| `skill.py` | SkillSpec v2 (M1): `SkillSpec` (catalogue entry of `configs/skills.yaml` version 2: `target`, `motion` with variants, `executor`, `detector`, `semantics`, `agent`), `Constraint`, `TContact`, `ConstraintPreset`, `HML_JOINT_IDS`. See [skills](skills.md) |
 | `telemetry.py` | `TELEMETRY_KEYS` (key -> trailing shape, dtype, unit, required), `validate_telemetry(arrays) -> int` (number of steps T), `TELEMETRY_HZ` = 50.0 |
 
 Model fields are listed in [apis.md](../apis.md). Status enums:

@@ -1,0 +1,277 @@
+# FROZEN ORACLE (plan_generalist_mvp M1): configs/skills.yaml version 1 as it was on main (commit b799656) before the
+# catalogue rewrite. tests/unit/test_skill_catalogue.py checks legacy_view(catalogue) == this registry for every skill.
+# Do not edit.
+# Skill registry: the single source of truth for generation, execution, success detection and the agent (issue 030).
+# `text_prompt` strings are copied VERBATIM from submodules/DreamControl/TrajGen/utils/text_control_example.py
+# (OmniControl was guided with these exact strings upstream; a test greps the upstream file for each one).
+# hint_box_hml = the upstream sampling box in HumanML3D axes (x lateral, y up, z forward), metres, human scale.
+# status: supported | experimental | unsupported ; status_reason required unless supported.
+# target_kind: named_clip = the skill plays a shipped clip chosen by name (no generation): hint_template, pipeline and
+# text_prompt must be null for it; pipeline sonic_planner (SONIC's planner walks) and pipeline mechanical (the orchestrator
+# builds the reference from the current pose, orchestrator/wrist.py) also generate nothing (hint_template and text_prompt null);
+# every other skill needs a hint_template.
+version_note: "ids: press_button, press_button_stand, reach, kick_ball, sit, pick_side_table, pick_top_table, pick_ground, play_motion, walk_to, rotate_wrist"
+
+skills:
+  press_button:
+    status: supported
+    agent_enabled: true
+    text_prompt: "a person walks towards elevator, presses elevator button"   # text_control_example.py:946
+    upstream_source: "wrist_press_button (text_control_example.py:943); TrajGen/sample/Button_Press_sim"
+    variant: approach
+    variants: [approach]
+    controlled_joints: [21]
+    hint_template: wrist_press
+    pipeline: button_approach
+    effector: {link: right_rubber_hand, tip_offset_m: [0.0, 0.0, 0.0]}
+    contact_semantics: press
+    target_kind: point_on_surface
+    required_inputs: [target_xyz, frame]
+    hint_box_hml: {lo: [-0.4, 1.1, 1.4], hi: [0.4, 1.2, 1.8]}
+    workspace: button_approach_workspace
+    default_slow_down_factor: 1.0
+    slow_down_range: [1.0, 3.0]
+    success_detector: button_pressed
+    aliases: [press the button, press elevator button, push button, walk up and press the button]
+    agent:
+      description: "Walk up to a wall button (about 1.4 to 1.8 m ahead) and press it with the right hand."
+      required_arguments: [target_xyz, frame]
+
+  press_button_stand:
+    status: supported
+    agent_enabled: true
+    text_prompt: "a person stands in place, presses elevator button"          # text_control_example.py:1020
+    upstream_source: "wrist_press_button_real (text_control_example.py:991); TrajGen/sample/Button_Press_real"
+    variant: stand
+    variants: [stand]
+    controlled_joints: [21, 0]            # right wrist + pelvis (pelvis held at height 0.95 for all frames)
+    hint_template: wrist_press_stand
+    pipeline: button_stand
+    effector: {link: right_rubber_hand, tip_offset_m: [0.0, 0.0, 0.0]}
+    contact_semantics: press
+    target_kind: point_on_surface
+    required_inputs: [target_xyz, frame]
+    hint_box_hml: {lo: [-0.2, 1.05, 0.35], hi: [0.0, 1.2, 0.45]}
+    workspace: button_stand_workspace
+    default_slow_down_factor: 1.0
+    slow_down_range: [1.0, 3.0]
+    success_detector: button_pressed
+    aliases: [press the button without walking, press button standing, stand and press the button]
+    agent:
+      description: "Stand in place and press a nearby wall button (about 0.35 to 0.45 m in front) with the right hand."
+      required_arguments: [target_xyz, frame]
+
+  reach:
+    status: experimental
+    status_reason: "no upstream generator; press pipeline with a hold instead of the press-through retract; evaluated in 094 only"
+    agent_enabled: false
+    text_prompt: "a person walks towards elevator, presses elevator button"   # reuses the walk-up prompt (no upstream reach prompt)
+    upstream_source: "none (derived from wrist_press_button schedule, no -0.2 m retract)"
+    variant: approach
+    variants: [approach]
+    controlled_joints: [21]
+    hint_template: wrist_reach_hold
+    pipeline: button_approach
+    effector: {link: right_rubber_hand, tip_offset_m: [0.0, 0.0, 0.0]}
+    contact_semantics: reach
+    target_kind: point_in_space
+    required_inputs: [target_xyz, frame]
+    hint_box_hml: {lo: [-0.4, 1.1, 1.4], hi: [0.4, 1.2, 1.8]}
+    workspace: button_approach_workspace
+    default_slow_down_factor: 1.0
+    slow_down_range: [1.0, 3.0]
+    success_detector: hand_at_target
+    aliases: [reach to the point, touch the point]
+    agent:
+      description: "Reach the right hand to a point and hold."
+      required_arguments: [target_xyz, frame]
+
+  kick_ball:
+    status: unsupported
+    status_reason: "scene + detector only (067.x); no generation/execution issue"
+    agent_enabled: false
+    text_prompt: "A person stands and kicks with his right leg."              # text_control_example.py:803 (foot_kick)
+    upstream_source: "foot_kick (text_control_example.py:800); TrajGen/sample/Kick_sim"
+    variant: null
+    variants: []
+    controlled_joints: [11]
+    hint_template: foot_kick
+    pipeline: null
+    effector: {link: right_ankle_roll_link, tip_offset_m: [0.0, 0.0, 0.0]}
+    contact_semantics: kick
+    target_kind: object_centroid
+    required_inputs: [target_xyz, frame]
+    hint_box_hml: {lo: [0.0, 0.5, 1.0], hi: [0.0, 1.0, 1.2]}
+    workspace: null
+    default_slow_down_factor: 1.0
+    slow_down_range: [1.0, 3.0]
+    success_detector: ball_kicked
+    aliases: [kick, kick the ball]
+    agent: {description: "Kick a ball with the right foot.", required_arguments: [target_xyz, frame]}
+
+  sit:
+    status: unsupported
+    status_reason: "scene + detector only (067.x); no generation/execution issue"
+    agent_enabled: false
+    text_prompt: "A person walks towards a chair, sits down."                 # text_control_example.py:708
+    upstream_source: "pelvis_sit_on_chair (text_control_example.py:705); TrajGen/sample/Sit_sim"
+    variant: null
+    variants: []
+    controlled_joints: [0]
+    hint_template: pelvis_sit
+    pipeline: null
+    effector: {link: pelvis, tip_offset_m: [0.0, 0.0, 0.0]}
+    contact_semantics: sit
+    target_kind: object_centroid
+    required_inputs: [target_xyz, frame]
+    hint_box_hml: null
+    workspace: null
+    default_slow_down_factor: 1.0
+    slow_down_range: [1.0, 3.0]
+    success_detector: seated
+    aliases: [sit down, sit on the chair]
+    agent: {description: "Walk to a chair and sit.", required_arguments: [target_xyz, frame]}
+
+  pick_side_table:
+    status: experimental
+    status_reason: "038 side grasp: variant stand (stand-in-place + arm IK, main table mode) or approach (walk-up, Pick_sim; drift ablation); auto = stand when reachable standing; needs physics evidence (061); grasp is an attachment abstraction"
+    agent_enabled: false
+    text_prompt: "a person walks to cup, grabs the cup from side and lifts up"  # text_control_example.py:1176
+    upstream_source: "wrist_text_hold (text_control_example.py:1173); TrajGen/sample/Pick_sim"
+    variant: approach                     # registry default = upstream Pick_sim; API-1 picks the variant (configs/motiongen/pick.yaml)
+    variants: [approach, stand]           # stand: prompt/template in configs/motiongen/pick.yaml (wrist_text_lift_real, Pick_real)
+    controlled_joints: [21, 19]
+    hint_template: wrist_hold_lift
+    pipeline: pick_side
+    effector: {link: right_rubber_hand, tip_offset_m: [0.0, 0.0, 0.0]}
+    contact_semantics: grasp
+    target_kind: object_centroid
+    required_inputs: [target_xyz, frame]
+    hint_box_hml: {lo: [-0.4, 1.1, 1.0], hi: [0.4, 1.1, 1.2]}
+    workspace: pick_side_workspace
+    default_slow_down_factor: 1.0
+    slow_down_range: [1.0, 3.0]
+    success_detector: object_lifted
+    aliases: [pick up the cup, grab the cup]
+    agent: {description: "Walk to a side table and pick up a cup.", required_arguments: [target_xyz, frame]}
+
+  pick_top_table:
+    status: experimental
+    status_reason: "039: diffusion alone NO-GO (0/80 top approaches); generated by the spec's fallback = palm-down arm IK on the top-template references (10/10 requests, 80/80 candidates); needs physics evidence (061); grasp is an attachment abstraction; internal/results/phase1_M2A_pick_completed.md"
+    agent_enabled: false
+    text_prompt: "a person stands in place, grabs the cup from side and lifts up"   # text_control_example.py:1254 (no upstream top prompt)
+    upstream_source: "none for diffusion (TrajGen/sample/Pick_Top_real1 is an Adam re-optimisation of one Pick_real base, Pick_real1/refine_motions_top.py)"
+    variant: stand
+    variants: [stand]
+    controlled_joints: [21, 19, 0]        # wrist (hover above, descend) + elbow ABOVE the wrist + pelvis
+    hint_template: wrist_top_lift_stand
+    pipeline: pick_top
+    effector: {link: right_rubber_hand, tip_offset_m: [0.0, 0.0, 0.0]}
+    contact_semantics: grasp
+    target_kind: object_centroid
+    required_inputs: [target_xyz, frame]
+    hint_box_hml: null
+    workspace: pick_stand_workspace
+    default_slow_down_factor: 1.0
+    slow_down_range: [1.0, 3.0]
+    success_detector: object_lifted
+    aliases: []
+    agent: {description: "Pick from the top of a table.", required_arguments: [target_xyz, frame]}
+
+  pick_ground:
+    status: experimental
+    status_reason: "040 GO (74/80 samples accepted by the spec rule) but 6/10 requests / 11/80 candidates pass all gates (heading, crouch, IK workspace); grasp points >= ~0.25 m above the floor only (waist fixed); needs physics evidence (061); grasp is an attachment abstraction; internal/results/phase1_M2A_pick_completed.md"
+    agent_enabled: false
+    text_prompt: "a person walks forward, bends down to pick something up off the ground."   # text_control_example.py:289
+    upstream_source: "wrist_text_control_example index 2 (text_control_example.py:284); TrajGen/sample/Ground_Pick_sim"
+    variant: approach
+    variants: [approach]
+    controlled_joints: [21, 0]            # right wrist at the target + crouched pelvis in the contact window
+    hint_template: wrist_ground_pick
+    pipeline: pick_ground
+    effector: {link: right_rubber_hand, tip_offset_m: [0.0, 0.0, 0.0]}
+    contact_semantics: grasp
+    target_kind: object_centroid
+    required_inputs: [target_xyz, frame]
+    hint_box_hml: null
+    workspace: pick_ground_workspace
+    default_slow_down_factor: 1.0
+    slow_down_range: [1.0, 3.0]
+    success_detector: object_lifted
+    aliases: []
+    agent: {description: "Pick an object from the ground.", required_arguments: [target_xyz, frame]}
+
+  play_motion:
+    status: experimental
+    status_reason: "155: plays a shipped SONIC example clip open loop through API-2 (orchestrator/play_motion.py); Isaac validation (>= 3 seeds per clip) is run separately"
+    agent_enabled: true
+    text_prompt: null                     # no DreamControl prompt: nothing is generated, the clip is shipped
+    upstream_source: "GR00T-WholeBodyControl gear_sonic_deploy/reference/example (13 clips, see tracking/example_clips.py)"
+    variant: null
+    variants: []
+    controlled_joints: []
+    hint_template: null
+    pipeline: null
+    effector: {link: whole_body, tip_offset_m: [0.0, 0.0, 0.0]}
+    contact_semantics: none
+    target_kind: named_clip
+    required_inputs: [clip]
+    hint_box_hml: null
+    workspace: null
+    default_slow_down_factor: 1.0
+    slow_down_range: [1.0, 1.0]
+    success_detector: completed_without_fall
+    aliases: [play motion, dance, do a dance, macarena, squat, do a squat, lunge, do a lunge, do a kick, jump, do a jump, walk in a circle]
+    agent:
+      description: "Play one of the shipped whole-body example clips (dance, macarena, squat, lunge, kick, one-leg jump, walk in a circle) from a standing start; no object, chosen by clip name."
+      required_arguments: [clip]
+
+  walk_to:
+    status: experimental
+    status_reason: "not a generated motion: SONIC's kinematic planner (gear_sonic_deploy planner/target_vel/V2) walks from locomotion commands (orchestrator.walk, configs/walk.yaml); open loop, so re-perceive after it; runs on the real G1 and in the MuJoCo sim gate, not in the Isaac Lab runtime"
+    agent_enabled: false                  # enabled per deployment (configs/real/g1_real.yaml walk.enabled)
+    text_prompt: null                     # no DreamControl prompt: nothing is sampled
+    upstream_source: "gear_sonic_deploy zmq_manager planner topic (mode, movement, facing, speed)"
+    variant: null
+    variants: []
+    controlled_joints: []
+    hint_template: null
+    pipeline: sonic_planner
+    effector: {link: pelvis, tip_offset_m: [0.0, 0.0, 0.0]}
+    contact_semantics: none
+    target_kind: object_centroid
+    required_inputs: [target_xyz, frame]
+    hint_box_hml: null
+    workspace: null
+    default_slow_down_factor: 1.0
+    slow_down_range: [1.0, 3.0]
+    success_detector: null
+    aliases: [walk to, walk up to, walk over to, go to, approach, step closer to, move closer to]
+    agent:
+      description: "Walk (forward/back/sideways, same heading) until the object is in reach of the next skill. Put it before a skill whose object is out of reach (scene graph reachable=false)."
+      required_arguments: [target_xyz, frame]
+
+  rotate_wrist:
+    status: experimental
+    status_reason: "mechanical, not generated: orchestrator/wrist.py holds the current pose and moves one wrist joint on a minimum-jerk profile (configs/orchestrator_rotate_wrist.yaml), tracked by SONIC without a reset; Isaac validation in src/agentic_humanoids/orchestrator/README.md"
+    agent_enabled: false                  # loop tool: configs/agent/loop.yaml tools.skills (plan_sequence has no argument field for it)
+    text_prompt: null                     # nothing is sampled
+    upstream_source: "none (mechanical joint-space profile)"
+    variant: null
+    variants: []
+    controlled_joints: []
+    hint_template: null
+    pipeline: mechanical
+    effector: {link: wrist, tip_offset_m: [0.0, 0.0, 0.0]}
+    contact_semantics: none
+    target_kind: joint_command
+    required_inputs: [side, axis, angle_deg]
+    hint_box_hml: null
+    workspace: null
+    default_slow_down_factor: 1.0
+    slow_down_range: [1.0, 1.0]
+    success_detector: wrist_angle_reached
+    aliases: [rotate wrist, rotate the wrist, turn the wrist, twist the wrist, turn the hand, rotate the hand]
+    agent:
+      description: "Rotate one wrist joint (left or right hand; roll, pitch or yaw) by an angle in degrees, holding the rest of the body still. Works while holding an object: the object turns with the hand."
+      required_arguments: [side, axis, angle_deg]

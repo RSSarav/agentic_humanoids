@@ -339,9 +339,9 @@ coordinates.
 
 | Concern | Today (read this code) | v2 |
 |---|---|---|
-| Skill definition | `configs/skills.yaml` (10 skills) + `configs/skill_semantics.yaml` (agent side), merged by `load_agent_registry` in `src/agentic_humanoids/agent/semantics.py` | one catalogue: `src/agentic_humanoids/schemas/skill.py`, `src/agentic_humanoids/skills/catalogue.py` (planned) by M1; semantics merge in G1 |
+| Skill definition | `configs/skills.yaml` version 2 (11 skills; M1 done): `src/agentic_humanoids/schemas/skill.py`, `src/agentic_humanoids/skills/catalogue.py`; the registry (`src/agentic_humanoids/motiongen/registry.py`) is its legacy view. `configs/skill_semantics.yaml` (agent side) is still merged by `load_agent_registry` in `src/agentic_humanoids/agent/semantics.py` | one catalogue incl. semantics: the merge is ticket G1 |
 | API-1 routing | `_generate` in `src/agentic_humanoids/motiongen/api.py`: `PICK_SKILLS` goes to `generate_pick`, otherwise `SKILL_VARIANT` picks the button pipeline | spec, then reach profile, then `generators[spec.motion.generator]`, then `_post`: `src/agentic_humanoids/motiongen/generators/` (planned) by M2 |
-| Hint construction | one Python function per template in `TEMPLATES` (`src/agentic_humanoids/motiongen/hints.py`) and `PICK_TEMPLATES` (`src/agentic_humanoids/motiongen/pick/hint_templates.py`) | constraint lists in YAML built by `src/agentic_humanoids/motiongen/constraints.py` (planned) by M1; `TEMPLATES` kept as the parity oracle |
+| Hint construction | M1 done: constraint presets in `configs/motiongen/constraint_presets.yaml` built by `src/agentic_humanoids/motiongen/constraints.py`; `TEMPLATES` (`src/agentic_humanoids/motiongen/hints.py`, `src/agentic_humanoids/motiongen/pick/hint_templates.py`) kept as the parity oracle | same; M2 feeds presets to `generators[...]` directly |
 | Retarget post-processing | `ButtonRetargeter._postprocess` in `src/agentic_humanoids/motiongen/upstream_adapted/button_retarget.py` and `make_pick_postprocess` in `src/agentic_humanoids/motiongen/pick/retarget.py` | `src/agentic_humanoids/motiongen/retarget.py` + named rules in `src/agentic_humanoids/motiongen/profiles.py` (planned) by M2 |
 | API-2 dispatch | `execute_skill` in `src/agentic_humanoids/orchestrator/execute_skill.py`: registered executor, then `play_motion`, then `PICK_SKILLS`, then `WALK_SKILLS`, otherwise the press path `_run_press` | executor kinds in `src/agentic_humanoids/orchestrator/executors/` (planned) by M4, chosen by `spec.executor.kind` |
 | Robot/world facts between steps | none persisted: each API-3 step grounds against the scene graph from PERCEIVE | `WorldState` in `src/agentic_humanoids/schemas/world_state.py` (planned) by M4 |
@@ -394,6 +394,36 @@ current backend's scene graph (loop mode, M6, planned). `locate(phrase)` runs an
 mask and depth to give a 3D point plus a confidence, and `inspect(object_id, question)` asks a VLM a yes/no
 question for verification and never returns coordinates. Both arrive with P1 (planned). Every result discloses the
 backend that produced it.
+
+### 11.3 How it works: the skill catalogue and constraint presets (M1)
+
+```
+configs/skills.yaml (version: 2) ──load_catalogue──▶ Catalogue{id: schemas.skill.SkillSpec}
+   press_button:                                          │ legacy_view(spec)
+     target:   {kind: point_on_surface, effector, ...}    ▼
+     motion:   {text: <verbatim upstream>, preset: wrist_press, hint_box_hml, pipeline: button_approach,
+                default_variant: approach, variants: {approach: {}}}
+     executor: {kind: generated_reach}   detector: {name: button_pressed}   agent: {enabled: true, ...}
+                                                  motiongen.registry.load_registry()  (version-1 fields, unchanged)
+configs/motiongen/constraint_presets.yaml                 │ hints.build_hint(spec, target_hml)
+   wrist_press:                                           ▼
+     t_contact: {affine: [fwd, 70, 20, 1.4, 0.4], round_scope: term, check: [0, 40]}   # 70 + int(20 (z-1.4)/0.4)
+     constraints:                                  constraints.build_control(preset, target)
+       - {joint: right_wrist, window: [0, 20],   rel: contact}                         -> control (J,196,3),
+       - {joint: right_wrist, window: [40, end], rel: contact, offset: {fwd: -0.2}}       joint ids, t_contact
+```
+
+A skill is data. The catalogue entry says what the skill targets, how its motion is made, which executor kind runs it
+and how the agent sees it. Its spatial hint is a named preset: each constraint holds one joint at the target (plus an
+offset, a polar elbow offset or a linear ramp, in robot axes `fwd`/`left`/`up`) over a frame window, absolute or
+relative to the contact frame, and the contact frame is a constant or an affine function of one target coordinate.
+`build_control` evaluates each value with the same floating-point operations in the same order as the old template
+functions, so the 11 presets reproduce the 11 templates bit for bit over the upstream grids
+(`tests/unit/test_motiongen_constraints_parity.py`). The old registry object is derived (`legacy_view`), field for
+field equal to the version-1 file (`tests/unit/test_skill_catalogue.py`), so nothing downstream changed. What did
+change: the catalogue and preset file bytes are part of `motiongen.api.config_hash` and `Registry.version`, so API-1
+config hashes and cache keys changed once. Read first: `src/agentic_humanoids/schemas/skill.py`, then
+`src/agentic_humanoids/skills/catalogue.py` (`legacy_view`), then `src/agentic_humanoids/motiongen/constraints.py`.
 
 ## 12. Learning map: where to read first
 

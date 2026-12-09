@@ -1,10 +1,12 @@
 """Unit tests for the skill registry (issue 030). No GPU. Run: .envs/trajgen/bin/python -m pytest tests/unit -q"""
+import copy
 import re
 import shutil
 import time
 from pathlib import Path
 
 import pytest
+import yaml
 
 from agentic_humanoids.common.errors import AHError, ErrorCode
 from agentic_humanoids.motiongen.registry import SkillSpec, load_registry
@@ -86,13 +88,18 @@ def test_named_clip_skill_has_no_generation_refs_and_nothing_else_may_omit_them(
 
 
 def test_named_clip_must_not_set_generation_fields_and_others_need_a_hint_template(tmp_path):
-    txt = (REPO / "configs/skills.yaml").read_text()
+    # catalogue v2: a named_clip skill must not have a motion section (prompt / preset / pipeline)
+    doc = yaml.safe_load((REPO / "configs/skills.yaml").read_text())
     bad = tmp_path / "a.yaml"
-    bad.write_text(txt.replace("    hint_template: null\n", "    hint_template: wrist_press\n", 1))
+    d = copy.deepcopy(doc)
+    d["skills"]["play_motion"]["motion"] = {"preset": "wrist_press"}
+    bad.write_text(yaml.safe_dump(d, sort_keys=False))
     with pytest.raises(Exception, match="named_clip"):
         load_registry(bad)
-    # an ordinary skill with a null hint template (the old loophole) is still rejected by validate_refs
-    bad.write_text(txt.replace("hint_template: wrist_press\n", "hint_template: null\n", 1))
+    # an ordinary skill with a null preset (hint template; the old loophole) is still rejected by validate_refs
+    d = copy.deepcopy(doc)
+    d["skills"]["press_button"]["motion"]["preset"] = None
+    bad.write_text(yaml.safe_dump(d, sort_keys=False))
     with pytest.raises(ValueError, match="unresolved refs"):
         load_registry(bad).validate_refs()
 
@@ -135,9 +142,9 @@ def test_mechanical_skill_generates_nothing_and_must_not_set_generation_fields(t
         "mechanical", "joint_command", None, None, False)
     assert rw.required_inputs == ["side", "axis", "angle_deg"] and not rw.agent_enabled
     assert load_registry().get("turn the wrist").skill_id == "rotate_wrist"
-    txt = (REPO / "configs/skills.yaml").read_text()
-    i = txt.index("  rotate_wrist:")
+    doc = yaml.safe_load((REPO / "configs/skills.yaml").read_text())
+    doc["skills"]["rotate_wrist"]["motion"] = {"text": "a person turns a wrist"}
     bad = tmp_path / "a.yaml"
-    bad.write_text(txt[:i] + txt[i:].replace("    text_prompt: null", '    text_prompt: "a person turns a wrist"', 1))
+    bad.write_text(yaml.safe_dump(doc, sort_keys=False))
     with pytest.raises(Exception, match="mechanical skill is not generated"):
         load_registry(bad)

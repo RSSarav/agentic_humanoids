@@ -41,7 +41,7 @@ The module READMEs have the details. This is the short version.
 
 | You want to… | Touch | Test with |
 |---|---|---|
-| Add a skill | `configs/skills.yaml` (registry, the single source of truth) and `configs/skill_semantics.yaml` (agent-facing, owned by `agent`), a hint template / pipeline in `motiongen`, a success detector in `sim`, and the execution path in `orchestrator` if the skill is not a plain reach | `tests/unit` registry and agent tests, then a `sim` test on one GPU |
+| Add a skill | `configs/skills.yaml` (catalogue v2, the single source of truth) and `configs/skill_semantics.yaml` (agent-facing, owned by `agent`), a constraint preset in `configs/motiongen/constraint_presets.yaml` / a pipeline in `motiongen`, a success detector in `sim`, and the execution path in `orchestrator` if the skill is not a plain reach | `tests/unit` registry and agent tests, then a `sim` test on one GPU |
 | Add a perception backend | `src/agentic_humanoids/perception/` and register it under `perception.backend` in `configs/perception.yaml`. Downstream code must stay backend-agnostic | `tests/unit/test_perception*` |
 | Add an agent provider or tool | `src/agentic_humanoids/agent/`. Tools derive from the skill registry, and the agent outputs ids only (never numbers) | agent unit tests with replayed outputs. `llm`-marked tests never run in CI |
 | Add a metric, gate or sweep | `src/agentic_humanoids/eval/`, `configs/eval_gates.yaml`, `configs/experiments/` | `tests/unit/test_eval*`, `tests/contract/test_eval_regression.py` |
@@ -109,7 +109,7 @@ with the recipes in section 3.
 
 | Lane | New home | Ticket |
 |---|---|---|
-| A, motiongen | `src/agentic_humanoids/skills/catalogue.py`, `src/agentic_humanoids/schemas/skill.py`, `src/agentic_humanoids/motiongen/constraints.py` (planned) | M1 |
+| A, motiongen | `src/agentic_humanoids/skills/catalogue.py`, `src/agentic_humanoids/schemas/skill.py`, `src/agentic_humanoids/motiongen/constraints.py` (M1 done) | M1 |
 | A, motiongen | `src/agentic_humanoids/motiongen/generators/`, `src/agentic_humanoids/motiongen/retarget.py`, `src/agentic_humanoids/motiongen/profiles.py` (planned) | M2 |
 | B, orchestrator/sim | `src/agentic_humanoids/orchestrator/executors/`, `src/agentic_humanoids/schemas/world_state.py` (planned) | M4 |
 | B, orchestrator/sim | `src/agentic_humanoids/sim/detectors/container.py`, `src/agentic_humanoids/sim/detectors/sort.py` (planned) | M5 |
@@ -117,5 +117,7 @@ with the recipes in section 3.
 | D, UI/events | `src/agentic_humanoids/common/events.py` (planned) | M7 |
 | D, UI/events | `src/agentic_humanoids/ui/` (planned) | M8 |
 
-Once M1 lands, adding a skill becomes mostly a catalogue entry in `configs/skills.yaml` (version 2) and does not need
-new routing code. Until then, follow the "Add a skill" recipe in section 3.
+Since M1, a skill is a catalogue entry in `configs/skills.yaml` (version 2) and its hint is a named preset in
+`configs/motiongen/constraint_presets.yaml` (see `src/agentic_humanoids/skills/README.md`). A new entry that reuses an
+existing pipeline needs no code; generation still routes by pipeline id until M2, so a new pipeline still follows the
+"Add a skill" recipe in section 3.

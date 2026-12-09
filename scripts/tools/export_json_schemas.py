@@ -26,6 +26,7 @@ from agentic_humanoids.schemas.agent import (
     ReportInfeasibleCall,
     SelectSkillCall,
 )
+from agentic_humanoids.schemas.skill import ConstraintPreset, SkillSpec
 
 OUT = Path(__file__).resolve().parents[2] / "schemas" / "json"
 MODELS = [
@@ -39,6 +40,8 @@ MODELS = [
     SelectSkillCall,
     AskClarificationCall,
     ReportInfeasibleCall,
+    SkillSpec,
+    ConstraintPreset,
 ]
 
 

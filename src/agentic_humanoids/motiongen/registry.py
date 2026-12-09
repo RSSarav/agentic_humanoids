@@ -1,4 +1,8 @@
-"""Skill registry (issue 030): ``configs/skills.yaml`` -> validated :class:`SkillSpec` objects.
+"""Skill registry (issue 030): ``configs/skills.yaml`` -> validated :class:`SkillSpec` objects (version-1 view).
+
+Since M1 (plan_generalist_mvp) the file is the version-2 skill catalogue (:mod:`agentic_humanoids.skills`); this
+registry is its legacy view (:func:`agentic_humanoids.skills.legacy_view`), field for field equal to the version-1
+registry, so existing callers are unchanged until M2 moves them onto the catalogue.
 
 Single source of truth for generation (prompt, hint template, pipeline), execution (effector, contact semantics),
 success detection (detector id) and the agent (``list(for_agent=True)``). Pure python (pydantic + pyyaml): importable
@@ -197,7 +201,7 @@ class Registry:
         return [s for s in out if s.status in ok and s.agent_enabled]
 
     def validate_refs(self) -> dict[str, list[str]]:
-        """Check that ``hint_template`` and ``pipeline`` ids resolve; return ``{"unresolved": [...], "external": [...]}``.
+        """Check that ``hint_template`` (a constraint preset name) and ``pipeline`` ids resolve; return ``{"unresolved": [...], "external": [...]}``.
 
         Unresolved ids are tolerated only for ``status == unsupported``; for others a ``ValueError`` is raised.
         A ``named_clip`` (``play_motion``), ``sonic_planner`` (``walk_to``) or ``mechanical`` (``rotate_wrist``) skill has no generation refs: it is
@@ -212,14 +216,17 @@ class Registry:
             False
         """
         from . import hints as _hints  # lazy name tables (numpy only)
+        from .constraints import load_presets, preset_impl
         from .pipelines import PIPELINE_IDS
+
+        templates = set(load_presets()) if preset_impl() == "constraints" else set(_hints.TEMPLATES)
 
         unresolved, external, bad = [], [], []
         for s in self.skills.values():
             if not s.generates:
                 external += [f"{s.skill_id}:{k}={getattr(s, k)}" for k in ("success_detector",) if getattr(s, k)]
                 continue
-            for kind, val, table in (("hint_template", s.hint_template, set(_hints.TEMPLATES)),
+            for kind, val, table in (("hint_template", s.hint_template, templates),
                                      ("pipeline", s.pipeline, set(PIPELINE_IDS))):
                 if val in table:
                     continue
@@ -248,6 +255,10 @@ class Registry:
 def load_registry(path: str | Path | None = None) -> Registry:
     """Load and validate ``configs/skills.yaml`` (or ``path``).
 
+    A version-2 file (the skill catalogue, :mod:`agentic_humanoids.skills`) is read through
+    :func:`agentic_humanoids.skills.legacy_view`, so every entry equals the version-1 registry entry it replaced; a
+    version-1 file (no top-level ``version: 2``) is still read directly. ``version`` is the sha256 of the file bytes.
+
     Example:
         >>> reg = load_registry()
         >>> len(reg.skills), reg.get("sit").status
@@ -256,7 +267,13 @@ def load_registry(path: str | Path | None = None) -> Registry:
     p = Path(path) if path else default_skills_path()
     raw = p.read_bytes()
     doc = yaml.safe_load(raw)
-    skills = {sid: SkillSpec(skill_id=sid, **body) for sid, body in doc["skills"].items()}
+    if isinstance(doc, dict) and doc.get("version") == 2:   # catalogue v2 (M1): the registry is its legacy view
+        from agentic_humanoids.skills.catalogue import legacy_view, load_catalogue
+
+        cat = load_catalogue(p)
+        skills = {sid: legacy_view(s, cat) for sid, s in cat.skills.items()}
+    else:                                                   # version-1 file (kept readable for the parity oracle)
+        skills = {sid: SkillSpec(skill_id=sid, **body) for sid, body in doc["skills"].items()}
     return Registry(skills, hashlib.sha256(raw).hexdigest(), p)
 
 

@@ -96,10 +96,11 @@ Lower-level entry points: `pipelines.button.generate_button_candidates(target, f
 | `blas.py` | limits numpy's OpenBLAS pool around small IK solves (64 threads cost ~6 s per solve on a loaded host) |
 | `determinism.py` | `generation.deterministic` switch (XLA deterministic ops / torch deterministic algorithms), applied by `load_models` |
 | `config.py` | loads `configs/motiongen/motiongen.yaml`, repo/TrajGen paths |
-| `registry.py` + `configs/skills.yaml` | skill registry (issue 030): 11 skills (incl. `play_motion`, `walk_to`, `rotate_wrist`), status, prompts, templates, aliases, version hash (pick variants: `configs/motiongen/pick.yaml`) |
+| `registry.py` + `configs/skills.yaml` | skill registry (issue 030): 11 skills (incl. `play_motion`, `walk_to`, `rotate_wrist`), status, prompts, templates, aliases, version hash (pick variants: `configs/motiongen/pick.yaml`). Since M1 the file is the version-2 skill catalogue (`src/agentic_humanoids/skills/`) and the registry is its `legacy_view`, field for field equal to the version-1 registry |
 | `hint_frame.py` | robot_base/world/pelvis target <-> HumanML3D hint frame, per-skill human_from_robot maps, boxes (031.1); `file` profile + optional `calibration_key` (a map of a multi-map set) and its `hint_clip` (`HintPoint.clipped`) |
 | `calibration.py` + `configs/motiongen/hint_calibration.yaml` | 031.2 hint -> hand calibration: map fits (offset / height_affine / per_axis / affine / height_quadratic), leave-one-hint-out CV, inverse checks, the calibration set and its loader switch (`calibration_overrides`, `with_calibration`; opt-in for every key except `press_button`; `default_keys` lists the keys the default configs read) |
-| `hints.py` | bit-exact port of the upstream hint functions as templates (032.1) |
+| `hints.py` | bit-exact port of the upstream hint functions as templates (032.1); since M1 `build_hint` builds from the skill's constraint preset (`constraints.py`) and `TEMPLATES` is the parity oracle and the `preset_impl: legacy` fallback |
+| `constraints.py` + `configs/motiongen/constraint_presets.yaml` | M1 generic constraint builder: `load_presets()`, `build_control(preset, target)` -> `(control (J,196,3), joint_ids, t_contact)`, `preset_impl()`; `HML_AXES` maps robot axes fwd/left/up to HumanML3D z/x/y. Bit-identical to the 11 templates over the upstream grids (`tests/unit/test_motiongen_constraints_parity.py`) |
 | `sampling.py` | `SamplingParams` validators + documented step totals (033.1) |
 | `sampler.py` | `OmniControlSampler`: model loaded once, SMPL-free (032.2) |
 | `trajgen_env.py` | puts the read-only TrajGen on `sys.path`, cwd guard for its relative reads |
@@ -185,6 +186,12 @@ the calibration report).
 
 ## Skills (configs/skills.yaml)
 
+Since M1 `configs/skills.yaml` is the version-2 catalogue (`src/agentic_humanoids/skills/README.md`). The columns
+below are its legacy view (`load_registry()`): "hint template" is the entry's constraint preset in
+`configs/motiongen/constraint_presets.yaml`, "pipeline" its `motion.pipeline` (or, for a skill that generates nothing,
+the executor backend).
+
+
 | skill_id | status | agent | hint template | pipeline | note |
 |---|---|---|---|---|---|
 | press_button | supported | yes | wrist_press | button_approach | walk up, press, retract (upstream Button_Press_sim) |
@@ -204,19 +211,20 @@ on frames [36,44) / [38,42); prompt "A person squats in place and stands up.") a
 
 ## Extending this module
 
-- **New generated skill:** (1) add a block to `configs/skills.yaml` (`status`, `status_reason`, `agent_enabled`,
-  `text_prompt` copied verbatim from upstream: a test greps for it; `hint_template`, `pipeline`, `effector`,
-  `target_kind`, `hint_box_hml`, `workspace`); (2) add the hint template to `hints.TEMPLATES` (or
-  `pick/hint_templates.PICK_TEMPLATES`) with a bit-exact test against upstream like
-  `tests/unit/test_motiongen_hints_squat_punch.py`; (3) add the pipeline id to `pipelines.PIPELINE_IDS` and its module
+- **New generated skill:** (1) add an entry to `configs/skills.yaml` (catalogue v2: `status`, `status_reason`,
+  `target` {kind, effector, workspace, ...}, `motion` {`text` copied verbatim from upstream: a test greps for it;
+  `preset`, `hint_box_hml`, `pipeline`, variants}, `executor`, `detector`, `agent`; see
+  `src/agentic_humanoids/skills/README.md`); (2) name an existing constraint preset, or add one to
+  `configs/motiongen/constraint_presets.yaml` (data: joint, window, position, contact rule) and, when it reproduces an
+  upstream function, a bit-exact test against upstream like `tests/unit/test_motiongen_hints_squat_punch.py`; (3) add the pipeline id to `pipelines.PIPELINE_IDS` and its module
   under `pipelines/`; (4) make `api.generate_motion` route it (`api.SKILL_VARIANT` for button-style skills, or a branch
   like `pick/api.py`) so it appears in `generatable_skills()`; (5) a per-skill hint map in
   `configs/motiongen/motiongen.yaml` `hint_frame.per_skill` and, if needed, `generation.skill_sampling`; (6) a reachability
   model in `ik/` if the effector differs. `Registry.validate_refs()` reports unresolved template / pipeline ids.
-- **Non-generated skill** (like `play_motion`): `hint_template`, `pipeline` and `text_prompt` must be null and
-  `target_kind` set (`SkillSpec` enforces it); execution lives in the orchestrator. A skill whose reference the
-  orchestrator builds itself uses `pipeline: mechanical` (`registry.MECHANICAL`, like `rotate_wrist`) or
-  `sonic_planner` (`walk_to`): `hint_template` and `text_prompt` must be null, `generates` is False.
+- **Non-generated skill** (like `play_motion`): no `motion` section, `executor.kind` `named_clip`; execution lives in
+  the orchestrator. A skill whose reference the orchestrator builds itself uses `executor.kind: mechanical` (legacy
+  `pipeline: mechanical`, `registry.MECHANICAL`, like `rotate_wrist`) or `walk` (legacy `sonic_planner`, `walk_to`);
+  the schema rejects a motion section on these kinds, and `generates` is False.
 - **New ranking term:** `ranking.register_scorer(name)` + a weight in `configs/motiongen/ranking.yaml`.
 - Contracts: outputs are `CanonicalMotion` (29 joints MuJoCo order, wxyz, soles at z = 0, +0.035 m applied once by the
   adapter importer); data leaves the trajgen env only as `.npz` + JSON; new numbers go in `configs/motiongen/`; picks
