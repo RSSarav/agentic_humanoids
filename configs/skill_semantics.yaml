@@ -110,7 +110,7 @@ skills:
   shift_stance:                # orchestrator/pick/shift_stance.py: one bounded step from the measured walk bank
     planned: true
     agent_enabled: false
-    description: "Take one step to move the robot's standing position (robot frame: x forward, y left), e.g. toward a container that is out of reach. The step is the recorded forward walking clip that best matches the request: no backward steps, moves under 4 cm are not stepped, and the sideways / turning part is only approximate. The result reports the MEASURED move; perceive again after it."
+    description: "Take one small step to move the robot's standing position (robot frame: x forward, y left). The step is a recorded FORWARD walking clip (no sideways or turning clips exist), chosen to match the request; a request no clip matches is refused and nothing moves. Possible today (measured on the clip bank): forward 0.05-0.25 m; left only about 0.05 m (the clip moves ~4 cm left, 1 cm forward); a left turn of about 15 deg (the clip turns ~12 deg while stepping ~4 cm forward). NOT possible: backward steps, right steps, left steps of 0.15 m or more, right turns, turns of 25 deg or more; requests moving under 4 cm and turning under 5 deg. Even a matched short step may move the robot only a few cm (earlier short clips moved it at most 4.3 cm). On a refusal, error_detail.reason says why and error_detail.available lists what can be done. The result reports the MEASURED move; perceive again after it."
     accepts_classes: []
     requires: [standing]
     effects: []
