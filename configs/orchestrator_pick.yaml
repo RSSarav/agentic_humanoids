@@ -397,6 +397,8 @@ sort:                           # sort scene (orchestrator.pick.scenes.sort_scen
   min_gap_m: 0.05               # surface gap between cube footprints (rotated: footprint radius = half diagonal)
   stand_color_name: gray
   final_hold_s: 1.5             # hold after the last return_to_ready before the SortDetector is read (cubes settle)
+  place_retries: 1              # place refused to release (out_of_reach, cube still held): return_to_ready + place again this
+                                # many times; still held after that -> the episode stops (one held object at a time)
 
 experiment:                     # spawn perturbation per seed (button-experiment convention): seed 0 nominal
   perturb_xy_m: 0.05

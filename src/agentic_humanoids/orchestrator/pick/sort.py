@@ -8,7 +8,10 @@ return to ready. Every step goes through API-2 ``execute_skill`` (executor kinds
 2. **Per cube**: ``pick_side_table`` (``options.hand`` = the bucket's hand; the pick's own approach takes corrective
    steps when the cube is outside the standing band: the stance shift, counted per pick as ``approach_walks``) ->
    ``place`` into ``bucket_<colour>`` when the cube is held -> ``return_to_ready``. Each cube is perceived again just
-   before its pick. A fall ends the episode.
+   before its pick. A fall ends the episode. A place that refuses to release because the cube is not over the opening
+   (``out_of_reach``, cube still held) is retried ``sort.place_retries`` times from the ready posture; a cube still held
+   after that ends the episode (the attachment grasp holds one object at a time), recorded as a ``sort`` /
+   ``still_holding`` step.
 3. **Score**: the :class:`~agentic_humanoids.sim.detectors.SortDetector` runs every step from the start; after
    ``sort.final_hold_s`` it gives ``n_correct`` and each cube's status (correct / swapped / on_rim / dropped / held /
    moving / not_placed).
@@ -140,11 +143,28 @@ def run_scripted_sort(rt: Any, *, seed: int, spawn_xy_yaw, run_dir: str | Path |
             break
         if sim.attached() == cube:  # held (a failed pick that still holds the cube is placed too)
             c = ws.containers[bucket].center_xy()
-            plc = run(SkillRequest(skill_id="place", object_id=bucket, target={"position": [c[0], c[1], ws.containers[bucket].inner_aabb[1][2]],
-                                                                                "frame": "world"}, seed=seed, request_id=f"{k}_{cube}_place"),
+            place_target = {"position": [c[0], c[1], ws.containers[bucket].inner_aabb[1][2]], "frame": "world"}
+            plc = run(SkillRequest(skill_id="place", object_id=bucket, target=place_target, seed=seed, request_id=f"{k}_{cube}_place"),
                       f"{k}_{cube}_place")  # fmt: skip
             fell |= plc.status.value == "ABORTED"
             if fell:
+                break
+            # place refused to let go (not over the opening): back to ready, then one more place from there
+            for retry in range(int(pc.sort.place_retries)):
+                if sim.attached() != cube or (plc.provenance.extra or {}).get("failure_mode") != "out_of_reach":
+                    break
+                rdy = run(SkillRequest(skill_id="return_to_ready", request_id=f"{k}_{cube}_ready_r{retry}", seed=seed), f"{k}_{cube}_ready_r{retry}")
+                fell |= rdy.status.value == "ABORTED"
+                if fell:
+                    break
+                plc = run(SkillRequest(skill_id="place", object_id=bucket, target=place_target, seed=seed, request_id=f"{k}_{cube}_place_r{retry}"),
+                          f"{k}_{cube}_place_r{retry}")  # fmt: skip
+                fell |= plc.status.value == "ABORTED"
+            if fell:
+                break
+            if sim.attached() == cube:  # still held after the retries: one hand-held object at a time, so the sort ends here
+                steps.append({"skill": "sort", "object_id": cube, "status": "STOPPED", "success": False, "failure_mode": "still_holding",
+                              "error": None, "error_reason": None, "metrics": {}, "wall_s": 0.0})  # fmt: skip
                 break
         else:
             steps.append({"skill": "place", "object_id": bucket, "status": "SKIPPED", "success": False, "failure_mode": "not_holding",

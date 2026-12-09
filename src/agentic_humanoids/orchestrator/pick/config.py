@@ -388,6 +388,7 @@ class SortCfg(_Sub):
     min_gap_m: float = 0.05
     stand_color_name: str = "gray"
     final_hold_s: float = 1.5
+    place_retries: int = 1  # a place that refused to release (out_of_reach): return_to_ready + place again, this many times
 
 
 class ExperimentCfg(_Sub):
