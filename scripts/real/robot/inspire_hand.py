@@ -23,6 +23,7 @@ Usage:
                                                      # MOVES: timed actions from the start of a reference playback
   inspire_hand.py track --config gripper.json --track FILE --start-on epoch --t0 UNIX_SECONDS --result FILE [--yes]
                                                      # MOVES: the same from a clock time; hands from a gripper.json
+  inspire_hand.py track ... --grasps hand_grasps.json   # grasp actions with "grasp": "TYPE" run hand_skill.py's close
 
 Sample output (wiggle on one hand):
   right tcp:192.168.123.211 id 1
@@ -552,7 +553,9 @@ def close_to_contact(hand, target, joints, goal, a, peak):
 
     The hand's own force limit does not cap the squeeze (a finger read 3505 against a limit of 500), so the stop is
     done here: on contact the joint's command becomes its measured angle. Updates target and peak in place; returns
-    {joint: angle at contact}.
+    {joint: angle at contact}. On return every other joint is also commanded to its measured angle (as hand_skill.py
+    does): one resting within a.tol of the goal on an object, stalled, or still moving at the timeout would otherwise
+    stay commanded to the goal and keep pushing.
     """
     for i in joints:
         target[i] = goal
@@ -573,6 +576,10 @@ def close_to_contact(hand, target, joints, goal, a, peak):
         waited = time.monotonic() - t0
         arrived = act == prev and all(abs(act[i] - target[i]) <= a.tol for i in free)
         if not free or arrived or waited > a.timeout or waited > 0.4 and all(status[i] in STOPPED for i in free):
+            if free:
+                for i in free:
+                    target[i] = min(max(act[i], goal), 1000)
+                hand.write("angle_set", target)
             return touched
         prev = act
 
@@ -608,12 +615,63 @@ def grasp_close(hand, a):
                 peak_force=peak, contact_angle=[touched.get(i) for i in range(6)])
 
 
+def load_grasps(path, rows):
+    """--grasps FILE for track: (hand_skill module, checked library) after checking every typed grasp in rows.
+
+    hand_skill.py sits next to this file and imports it, so it is imported here and not at the top. A missing or
+    invalid file, an unknown type, or a two-hand type (it needs both hands at once) is a HandError: nothing moves.
+    """
+    here = os.path.dirname(os.path.abspath(__file__)) if "__file__" in globals() else os.getcwd()
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    if __name__ == "__main__":
+        sys.modules.setdefault("inspire_hand", sys.modules["__main__"])   # hand_skill gets this module, not a copy
+    try:
+        import hand_skill as hs
+    except ImportError as e:
+        raise HandError(f"track --grasps needs hand_skill.py next to inspire_hand.py ({e})") from None
+    try:
+        lib = hs.load_library(path)
+        for t, hand, _, kind in rows:
+            if kind and (kind not in lib["grasps"] or not lib["grasps"][kind]["stages"]):
+                one = sorted(n for n, g in lib["grasps"].items() if g["stages"])
+                raise HandError(f"track: action {t}:{hand}:grasp asks for grasp type '{kind}'; --grasps {path} has "
+                                f"the one-hand types {one}; nothing moved")
+            if kind:
+                hs.Params(lib, lib["grasps"][kind])
+    except hs.SkillError as e:
+        raise HandError(f"track: {e.message}; nothing moved") from None
+    return hs, lib
+
+
+def typed_grasp(hand, name, kind, a):
+    """One schedule grasp of a library type: hand_skill.py's pre-shape, idle-force check and staged contact-stop close,
+    with the library's numbers (speed, force limit, contact force, tolerances). Returns what grasp_close returns, plus
+    grasp_type and reason; refused is set when the library's idle-force check stopped it."""
+    hs, lib = a.skill
+    grasp = lib["grasps"][kind]
+    p = hs.Params(lib, grasp)
+    hand.write("speed_set", [p.speed] * 6)
+    hand.write("force_set", [p.force] * 6)
+    run = hs.Run(name, None, p, hand=hand)
+    run.target = hs.clamp(hand.read("angle_act"))
+    ok = hs.close_one(run, grasp, lib, p)
+    joints = run.report(p, "HELD" if ok else "NOT_HELD", kind)["joints"]
+    hand.write("speed_set", [a.speed] * 6)      # back to this command's own numbers for the actions that follow
+    hand.write("force_set", [a.force] * 6)
+    res = {"angle_act": [joints[f]["angle"] for f in FINGERS], "force_act": [joints[f]["force"] for f in FINGERS],
+           "contact": [bool(c) for c in run.contact], "held": bool(ok), "peak_force": list(run.peak),
+           "grasp_type": kind, "reason": run.reason}
+    return dict(res, refused=run.reason) if run.refused else res
+
+
 def grasp_line(name, res):
+    kind = f" ({res['grasp_type']})" if res.get("grasp_type") else ""
     if res.get("refused"):
-        return f"GRASP REFUSED {name}, nothing moved: {res['refused']}"
+        return f"GRASP REFUSED {name}{kind}, nothing {'closed' if kind else 'moved'}: {res['refused']}"
     names = [f for f, c in zip(FINGERS, res["contact"]) if c]  # noqa: B905
-    return (f"GRASP {'HELD' if res['held'] else 'EMPTY'} {name}: contact on {names or 'no joint'}; "
-            f"peak force {max(res['peak_force'])}")
+    return (f"GRASP {'HELD' if res['held'] else 'EMPTY'} {name}{kind}: contact on {names or 'no joint'}; "
+            f"peak force {max(res['peak_force'])}" + (f"; {res['reason']}" if res.get("reason") else ""))
 
 
 def cmd_grasp(a, hands):
@@ -722,17 +780,25 @@ def parse_track(a, names):
 
     Any other key in the file or in an action (version, motion, fps, frames, duration_s, arm, before, frame) is ignored.
     """
+    return [row[:3] for row in track_rows(a, names)]
+
+
+def track_rows(a, names):
+    """parse_track with the grasp type: sorted [(t_s, hand name, action, grasp type or "")]. A grasp action may name
+    a library type: "grasp": "tripod" in the file, T:HAND:grasp:TYPE in --at."""
     rows = []
     try:
         if a.track:
             with open(a.track) as f:
-                rows += [(float(r["t_s"]), r["hand"], r["action"]) for r in json.load(f)["actions"]]
+                rows += [(float(r["t_s"]), r["hand"], r["action"], str(r.get("grasp") or "") if r["action"] == "grasp" else "")
+                         for r in json.load(f)["actions"]]
         for text in a.at or []:
-            t, hand, action = text.split(":")
-            rows.append((float(t), hand, action))
-    except (OSError, ValueError, KeyError, TypeError) as e:
-        raise HandError(f"track: cannot read the actions ({e}); --at takes T:HAND:ACTION, e.g. 12.5:right:grasp") from None
-    for t, hand, action in rows:
+            parts = text.split(":")
+            t, hand, action, kind = parts + [""] * (len(parts) == 3)
+            rows.append((float(t), hand, action, kind if action == "grasp" else ""))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
+        raise HandError(f"track: cannot read the actions ({e}); --at takes T:HAND:ACTION[:TYPE], e.g. 12.5:right:grasp") from None
+    for t, hand, action, _ in rows:
         if t < 0 or hand not in names or action not in TRACK_ACTIONS:
             raise HandError(f"track: bad action {t}:{hand}:{action} (hands {sorted(names)}, actions {TRACK_ACTIONS})")
     if not rows:
@@ -749,12 +815,15 @@ def cmd_track(a, hands):
     stay as they are. With --start-on epoch no playback is watched: every action fires, one already due at once.
     """
     by = {h.name: h for h in hands}
-    rows = parse_track(a, by)
+    rows = track_rows(a, by)
     epoch = a.start_on == "epoch"
     if epoch != (a.t0 is not None):
         raise HandError("track: --start-on epoch and --t0 UNIX_SECONDS go together")
     if epoch and a.t0 - time.time() > a.wait:
         raise HandError(f"track: --t0 is {a.t0 - time.time():.0f} s ahead, more than --wait {a.wait:.0f} s; nothing moved")
+    a.skill = load_grasps(a.grasps, rows) if a.grasps else None
+    if not a.skill and any(kind for _, _, _, kind in rows):
+        print("note: actions name a grasp type but no --grasps was given: they run the fixed fingers-then-thumb close")
     for hand in hands:
         prepare(hand, a)
     events, log = [], open(a.log, "a") if a.log else None
@@ -781,13 +850,13 @@ def cmd_track(a, hands):
     lag = src.lag if src else max(0.0, time.time() - t0)   # epoch: how long after time zero this tool started
     emit({"event": "start", "t0": round(t0, 3), "seen_late_s": round(lag, 3)})
     if epoch:
-        due = sum(t <= time.time() - t0 for t, _, _ in rows)
+        due = sum(row[0] <= time.time() - t0 for row in rows)
         print(f"time zero is --t0 {t0:.3f}, {abs(time.time() - t0):.2f} s {'ago' if lag else 'ahead'}; {due} of "
               f"{len(rows)} actions are already due and fire now; no playback is watched", flush=True)
     else:
         print(f"playback started{f' (seen {src.lag:.2f} s after it was logged)' if src else ''}", flush=True)
     holding, fired, sampled, ok = {}, 0, 0.0, True   # holding: hand name -> [contact joints, lowest force on them]
-    for t, name, action in rows:
+    for t, name, action, kind in rows:
         while True:
             alive = src is None or src.poll()
             if not alive or time.time() - t0 >= t:
@@ -806,9 +875,12 @@ def cmd_track(a, hands):
             break
         late, hand = time.time() - t0 - t, by[name]
         rec = {"event": action, "t_s": t, "hand": name, "late_s": round(late, 3)}
-        prog["in_progress"] = f"{t}:{name}:{action}"
+        prog["in_progress"] = f"{t}:{name}:{action}" + (f":{kind}" if kind and a.skill else "")
         if action == "grasp":
-            res = grasp_close(hand, a)
+            res = typed_grasp(hand, name, kind, a) if kind and a.skill else grasp_close(hand, a)
+            rec["grasp_type"] = res.get("grasp_type", "fixed")   # the library type that ran, or the fixed staging
+            if res.get("reason"):
+                rec["reason"] = res["reason"]
             joints = [i for i in range(6) if res["contact"][i]]
             holding[name] = [joints, min([res["force_act"][i] for i in joints] or [0])]
             ok = ok and res["held"]
@@ -919,8 +991,14 @@ def main(argv=None):
             p.add_argument("--wait", type=float, default=10.0, help="seconds to leave the hand alone after the command")
             p.add_argument("--max-idle", type=int, default=50, help="largest idle force reading that counts as zeroed")
         if name == "track":
-            p.add_argument("--at", action="append", metavar="T:HAND:ACTION", help="e.g. 12.5:right:grasp; repeatable")
-            p.add_argument("--track", help='JSON file: {"actions": [{"t_s": 12.5, "hand": "right", "action": "grasp"}]}')
+            p.add_argument("--at", action="append", metavar="T:HAND:ACTION[:TYPE]",
+                           help="e.g. 12.5:right:grasp, or 12.5:right:grasp:tripod with --grasps; repeatable")
+            p.add_argument("--track", help='JSON file: {"actions": [{"t_s": 12.5, "hand": "right", "action": "grasp"}]}; '
+                                           'a grasp may add "grasp": "TYPE" (see --grasps)')
+            p.add_argument("--grasps", metavar="FILE",
+                           help="grasp library JSON (the file hand_skill.py --grasps reads): a grasp action that names "
+                                "a type runs that type's pre-shape and staged contact-stop close from hand_skill.py, "
+                                "with the library's numbers. Without it a type is ignored")
             p.add_argument("--start-on", default="now", metavar="now|epoch|CSV",
                            help="time zero: now; or the playback start in this motion_playing.csv (path or glob); or "
                                 "epoch = the clock time --t0. With epoch no playback is watched: actions already due "
