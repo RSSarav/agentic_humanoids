@@ -35,7 +35,7 @@ video:
                             #   Isaac RTX only (the MuJoCo replica has no palm stream and records the fixed cameras only)
     enabled: true
     follow: palm
-    hfov_deg: 45.0
+    hfov_deg: 50.0
   presets:                  # partial overrides of world_camera / closeup_camera / hand_camera per scene family (env-local metres)
     tabletop:               # pick scenes (orchestrator_pick.yaml scenes: table at x 0.55-1.15, top 0.86 m; basket at
                             #   (0.36, -0.42); robot walks from (-0.5, 0) to ~(0.27, +-0.2)): back-right 3/4 view
@@ -51,8 +51,8 @@ video:
         target_m: [0.45, -0.25, 0.9]
         hfov_deg: 62.0
       hand_camera:          # in front of and above the palm, looking back at it: the palm plate, the cube beside it and
-                            #   the gap between them (~0.57 m away, ~0.47 m wide view), during the pick and the carry
-        eye_m: [0.45, 0.0, 0.35]
+                            #   the gap between them (~0.62 m away, ~0.58 m wide view), during the pick and the carry
+        eye_m: [0.55, 0.0, 0.30]
         target_m: [0.0, 0.0, 0.0]
     button:                 # button wall at ~1.6 m ahead (run_nl_demo btn_far) and play_motion clips at the origin
       world_camera:

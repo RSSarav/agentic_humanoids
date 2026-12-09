@@ -18,7 +18,7 @@ Example (CPU: no RTX here, so the session falls back to the replica):
     >>> from agentic_humanoids.sim.cameras import load_video_config
     >>> s = VideoSession(load_video_config(), preset="tabletop", env={}, driver=None)
     >>> s.source, s.reason, sorted(s.cams), s.tracker_overrides(), s.app_hooks()
-    ('mujoco_egl', 'AH_ISOLATE is not bwrap (video.rtx.require_isolate)', ['closeup', 'world'], {}, [])
+    ('mujoco_egl', 'AH_ISOLATE is not bwrap (video.rtx.require_isolate)', ['closeup', 'hand', 'world'], {}, [])
 """
 
 from __future__ import annotations
