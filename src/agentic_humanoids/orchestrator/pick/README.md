@@ -455,7 +455,13 @@ What changed and what did not:
 - **The release gate uses simulator ground truth** for the held object's pose (privileged state, not perception).
 - Wall time 465-707 s per cell (median 615 s).
 
-Basket on a 0.5 m stand (`t_sort_fix_stand_v2`): STAND_V2_PLACEHOLDER
+Basket on a 0.5 m stand (`t_sort_fix_stand_v2`): pick 4/6, placed 4/6 (4/4 picked), strict 087 2/6
+(v3 `t_sort_fix_stand`: 6/6, 6/6, 2/6). Release 0.043-0.060 m above the rim, release error 6.4-25.5 mm (all 4 within the
+30 mm gate after 0-2 corrections). The two failures are layout-2 picks where the snap limit refused the weld: L2 s0
+`pick: drift` (align fallback down to no turn; 18 region- and 60 snap-refused steps, never attached), L2 s2
+`pick: grasp_window` (16 region- and 66 snap-refused steps). In v4 (floor basket, same layout-2 cube poses) L2 s0
+attached with a 26.8 deg snap, just under the limit: the layout-2 cubes are near the 30 deg snap limit. L0 s0 attached
+after 34 region-refused steps.
 
 Videos (Isaac RTX world, close-up, palm-following hand camera and composite, `<cell>/video/{world_camera,closeup_camera,
 hand_camera,composite}.mp4`): success `runs/orchestrator/pick/t_sort_fix_v4/L2/t_sort_probe_L2_s0/` (cube against the

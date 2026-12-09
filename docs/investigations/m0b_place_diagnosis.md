@@ -125,6 +125,7 @@ Re-run on the same 9 cells and seeds (6 x 6 x 10 cm cubes), measured on clifford
 | after (`t_sort_fix_v3`) | 9/9 | 6/9 | 6/9 | 3/9 |
 | after, basket on a 0.5 m stand (`t_sort_fix_stand`, right-hand layouts) | 6/6 | 6/6 | 6/6 | 2/6 |
 | after review fixes (`t_sort_fix_v4`: tighter palm region, 5 cm / 30 deg snap limit, hand turned onto the cube face) | 8/9 | 4/9 | 4/9 | 2/9 |
+| after review fixes, basket on a 0.5 m stand (`t_sort_fix_stand_v2`, right-hand layouts) | 4/6 | 4/6 | 4/6 | 2/6 |
 
 Per failure mode: the 3 failures are the 3 left-hand cells (L1), all `ik_place` in planning, the reach limit found above.
 The right hand placed 6/6 (floor) and 6/6 (stand).
