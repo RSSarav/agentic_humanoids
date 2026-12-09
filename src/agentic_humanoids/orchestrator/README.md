@@ -407,6 +407,16 @@ basket's AABB in 5/6 (`final_obj_in_aabb`). Why the detector says `drop` while t
 established here (this run does not log the detector's rejection reason; the release height is above the 0.35-0.55 m
 already linked to rim bounces). `place` also ignores the rotated object orientation and plans for an upright object.
 
+Agent-driven (`runs/orchestrator/wrist/agent_v3`, commit a629a4e, layout 0 seed 0, `--only standing agent`, Isaac RTX
+world camera): the loop (`SortPolicyProvider`, deterministic test double, not a live model) drove the robot through
+`SkillToolEnv`: `pick_side_table(cube_red)` SUCCEEDED (attachment grasp), `rotate_wrist(right, roll, +90)` SUCCEEDED
+(start 2.3 deg, reached 91.4 deg, requested error 0.96 deg, palm turned 83.9 deg, cube still attached by the weld),
+`place(basket)` TASK_FAILED with `failure_mode: drop` (cube released and ends inside the basket AABB, planned release
+0.60 m above the rim, 122.4 mm from the centre). Because place reported a failure, the policy re-perceived and tried to
+pick `cube_red` again from the basket: `grasp_window` once, then the robot fell (`ROBOT_FELL`), and the loop ended with
+`report_infeasible` after 8 tool calls (3 failures). The standing roll in the same run: +90 reached 87.6 deg (error 4.27
+deg after 2 corrections), the return reached -1.4 deg (error 1.05 deg, no correction, `open_loop: true`).
+
 ## Run directory (080)
 `result.json` (ExecutionResult/TaskResult), `plan.json`, `approach.json`, `motion_reach.npz` / `motion_approach<k>.npz`
 (CanonicalMotion), `telemetry.npz` (per step: pelvis pose, q, tracker `q_ref`, hand press tips, wrist poses, cap
