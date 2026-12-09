@@ -472,8 +472,9 @@ arms (`pose: reference_start` = frame 0 of the last PICK reference, `PickRuntime
 clip's standing arms; place, shift_stance, rotate_wrist and return_to_ready do not change it; zeros before any pick;
 `pose: standing` = always the zeros of `CanonicalMotion.standing`) over `move_s`, then `hold_s`; legs and waist from the last reference's end frame, root at the measured pelvis
 xy / yaw. While an object is held (`keep_held_arm`) the holding arm stays where it is. Metric `ready_arm_err_rad` (max
-|measured - ready| over the returned arm joints after the hold). It is not in `configs/skills.yaml` (the agent does not
-choose it; the scripted sort calls it).
+|measured - ready| over the returned arm joints after the hold). It is not in `configs/skills.yaml` (nothing is
+generated). The agent can choose it: `configs/skill_semantics.yaml` defines it as a tool and the agent sort enables it
+(`sort.agent.loop_set` in `configs/orchestrator_pick.yaml`); the scripted sort calls it after every cube.
 
 `schemas.WorldState` (golden `schemas/json/WorldState.json`): objects (pose, colour, `in_container`, `held_by`),
 containers (inner AABB, colour), `holding` per hand, robot pelvis pose, `scene_version`, facts (`holding(cube_red)`,
