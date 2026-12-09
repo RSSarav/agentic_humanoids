@@ -2,7 +2,9 @@
 # (load_video_config) and measured by scripts/ui/probe_world_camera.py (ticket M0c); the UI server (M8) owns the rest.
 config_version: 1
 video:
-  source: mujoco_egl        # mujoco_egl | isaac_rtx | replay_mp4 (set from the M0c probe: see sim/cameras/README.md)
+  source: isaac_rtx         # mujoco_egl | isaac_rtx | replay_mp4. M0c: Isaac RTX recorded the tracked robot on clifford
+                            #   (driver 570.133.07, AH_ISOLATE=bwrap); results in src/agentic_humanoids/sim/cameras/README.md
+  fallback_source: mujoco_egl  # where RTX does not render (driver 595.91 segfaults) or without bwrap
   fps: 10.0                 # target video rate of the UI stream (frames/s of sim time)
   world_camera:             # one world-fixed third-person camera, shared by isaac_rtx and the mujoco_egl replica
     eye_m: [-1.3, -2.4, 1.8]      # camera position, world (env-local) frame, z-up; robot starts at the origin facing +x:
@@ -18,6 +20,9 @@ video:
     jpeg_quality: 85
     renders_per_capture: 1        # gated mode only: Kit render calls before a capture reads the camera
     hide_debug_markers: true      # SONIC's reference-body debug spheres are drawn into RTX images; hide them
+    gate_rendering: true          # render RTX only on capture steps (recorder.RenderGate). M0c: N=5 gated ran at camera-off
+                                  #   speed; ungated Isaac renders every step (19-36% fewer steps/s). Any other RTX sensor
+                                  #   (torso camera) then sees fresh images only after RenderGate.render_now()
   probe:                    # scripts/ui/probe_world_camera.py only
     clip: macarena_001__A545      # SONIC example clip (1375 frames = 27.5 s at 50 Hz)
     lead_in_s: 1.0

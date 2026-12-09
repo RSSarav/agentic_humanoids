@@ -65,6 +65,7 @@ class WorldCameraConfig(_Strict):
     jpeg_quality: int = Field(85, ge=1, le=100)
     renders_per_capture: int = Field(1, ge=1)
     hide_debug_markers: bool = True
+    gate_rendering: bool = True
 
 
 class TableConfig(_Strict):
@@ -96,14 +97,16 @@ class ProbeConfig(_Strict):
 
 
 class VideoConfig(_Strict):
-    """``video`` block of ``configs/ui.yaml``.
+    """``video`` block of ``configs/ui.yaml``. ``fallback_source`` is what a consumer uses on hosts where Isaac RTX
+    rendering does not work (driver 595.91 segfaults in Kit's scenedb plugin) or without ``AH_ISOLATE=bwrap``.
 
     Example:
-        >>> VideoConfig(source="isaac_rtx").fps
-        10.0
+        >>> VideoConfig(source="isaac_rtx").fps, VideoConfig(source="isaac_rtx").fallback_source
+        (10.0, 'mujoco_egl')
     """
 
     source: Literal["mujoco_egl", "isaac_rtx", "replay_mp4"] = "mujoco_egl"
+    fallback_source: Literal["mujoco_egl", "replay_mp4"] = "mujoco_egl"
     fps: float = Field(10.0, gt=0.0)
     world_camera: WorldCameraConfig = WorldCameraConfig()
     probe: ProbeConfig = ProbeConfig()
