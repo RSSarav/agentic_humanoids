@@ -2,7 +2,9 @@
 
 :class:`KinematicPickRuntime` follows every reference exactly (FK of the WS-ik arm chain), re-anchored on the current
 robot_base like the tracker's ``align``; walks can be shortened (``walk_gain``, SONIC walks short) and the arm can carry
-a constant joint bias (``q_bias``, SONIC's arm error). Objects stay where the layout put them unless attached; the
+a constant joint bias (``q_bias``, SONIC's arm error) and joint caps (``q_cap``: executed joints clipped to a box, SONIC's
+measured steady-state stops: right shoulder yaw near -48 deg, wrist pitch near +-23 deg; a tracking error that depends on
+the commanded arm configuration). Objects stay where the layout put them unless attached; the
 attachment grasp is the sim module's pure :class:`~agentic_humanoids.sim.grasp.AttachGrasp` (same 4 cm / 0.25 m/s
 rule), and the 086 / 087 detectors run on the object poses. A dropped (released) object falls straight down to its
 support (or the floor of the basket / sort bucket under it) in one step. ``drift_xy_mps`` adds a constant pelvis drift while a reference plays (SONIC does
@@ -46,6 +48,7 @@ class KinematicPickRuntime(PickRuntimeBase):
         q_bias: (29,) joint bias added to every executed frame. fall_after_s: simulated fall after this much execution.
         lead_in_s: lead-in used when ``execute`` gets none (the tracker's default is 0.5 s).
         drift_xy_mps: (2,) world pelvis drift velocity while a reference plays (default none).
+        q_cap: ``{joint index: (lo, hi)}`` radians: executed joint clipped to this box (after ``q_bias``).
 
     Example:
         >>> from agentic_humanoids.orchestrator.pick.config import load_pick_config
@@ -56,12 +59,13 @@ class KinematicPickRuntime(PickRuntimeBase):
     """
 
     def __init__(self, pcfg: Any, spec: Any, *, walk_gain: float = 1.0, q_bias=None, fall_after_s: float | None = None,
-                 lead_in_s: float = 0.5, drift_xy_mps=None) -> None:  # fmt: skip
+                 lead_in_s: float = 0.5, drift_xy_mps=None, q_cap: dict | None = None) -> None:  # fmt: skip
         from agentic_humanoids.orchestrator.pick.grasp import palm_offset
 
         self.pcfg, self.spec = pcfg, spec
         self.walk_gain, self.fall_after_s, self.lead_in_s = float(walk_gain), fall_after_s, float(lead_in_s)
         self.q_bias = np.zeros(29) if q_bias is None else np.asarray(q_bias, dtype=np.float64)
+        self.q_cap = dict(q_cap or {})
         self.drift_xy_mps = np.zeros(2) if drift_xy_mps is None else np.asarray(drift_xy_mps, dtype=np.float64).reshape(2)
         self._palm_local = {s: palm_offset(s) for s in SIDES}
         self.camera = None
@@ -287,6 +291,8 @@ class KinematicPickRuntime(PickRuntimeBase):
             else:
                 f = min(int(np.floor(kk * cur.fps * time_scale / 50.0)), cur.num_frames - 1)
                 q = np.asarray(cur.q[f], dtype=np.float64) + self.q_bias
+                for j, (a, b) in self.q_cap.items():
+                    q[j] = min(max(q[j], a), b)
                 pel = Pose(rp[f] + dd, rq[f])
                 if f >= cur.num_frames - 1 and done_at is None:
                     done_at, res.ref_done = k, True
