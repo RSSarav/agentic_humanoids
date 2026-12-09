@@ -66,6 +66,7 @@ def test_fake_contact_frame_follows_the_preset():
                                target_gen_rb=(0.9, -0.15, 0.3)))
     assert far[1] > near[1]                                       # affine on the forward coordinate
     assert g.contact_frame(_job(preset=None))[1] is None
+    assert FakeGenerator().num_frames == 196                      # default = the DreamControl clip (importer phases)
 
 
 def test_dreamcontrol_generator_checks_before_models():

@@ -15,7 +15,7 @@ Example:
     >>> seen = []
     >>> run = FakeGenerator().generate(job, stage_hook=seen.append)
     >>> len(run["candidates"]), run["candidates"][0]["q27"].shape, run["meta"]["hint"]["preset"], seen
-    (2, (60, 27), 'wrist_press_stand', ['sample:start', 'retarget:start', 'refine:start'])
+    (2, (196, 27), 'wrist_press_stand', ['sample:start', 'retarget:start', 'refine:start'])
 """
 
 from __future__ import annotations
@@ -39,7 +39,8 @@ class FakeGenerator:
     Args:
         models: ignored (the factory signature of :func:`agentic_humanoids.motiongen.generators.get_generator`).
         cfg: motiongen config overrides (default pose, ground offset).
-        num_frames: clip length T at 20 fps.
+        num_frames: clip length T at 20 fps (default 196 = the DreamControl clip; the importers' press / pick phase
+            schedules need about 30 frames before the contact, so short clips only suit pure generator tests).
 
     Example:
         >>> FakeGenerator(num_frames=40).caps().max_frames
@@ -48,7 +49,7 @@ class FakeGenerator:
 
     name = "fake"
 
-    def __init__(self, models: Any = None, cfg: dict[str, Any] | None = None, num_frames: int = 60):
+    def __init__(self, models: Any = None, cfg: dict[str, Any] | None = None, num_frames: int = 196):
         from agentic_humanoids.adapter.fk import foot_sole_height
         from agentic_humanoids.adapter.joint_map import map_27_to_29
 
@@ -86,8 +87,8 @@ class FakeGenerator:
         Example:
             >>> j = GenerationJob(skill_id="pick_side_table", variant="stand", bundle="pick_side_stand", seed=0, k=1,
             ...                   preset="wrist_lift_stand", target_gen_rb=(0.3, -0.15, 0.9))
-            >>> FakeGenerator().contact_frame(j)
-            (9, 30)
+            >>> FakeGenerator().contact_frame(j), FakeGenerator(num_frames=60).contact_frame(j)
+            ((30, 30), (9, 30))
         """
         T = self.num_frames
         t = None
