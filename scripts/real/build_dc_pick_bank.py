@@ -26,6 +26,25 @@ Usage:
 Sample output of ``build``:
   bank runs/motiongen/bank/dc_real_v1: 300 pick_stand entries; contact frame 36 (released grab_idx 33, hand 0.024 m
   from there), rest until frame 42; hand x 0.27..0.39, y -0.40..-0.03, z 1.04..1.05 m (robot_base)
+
+Top grasp (``real.pick_top``): ``TrajGen/sample/Pick_Top_real1/*.pkl`` (301 clips, same format and length) are the same
+pick with the palm turned down, stored under the bank skill id ``pick_top_stand``. Measured with FK on the 301 clips:
+  * at the rest the wrist is within 2.6 deg of palm straight down, fingers forward (wrist x = +x, wrist y = -z, wrist
+    z = +y); rubber-hand origin x 0.28..0.39, y -0.32..-0.07, z 0.87..0.89 m.
+  * the hand goes up to 0.11 m (median; 0.07..0.13) above the rest height (frame 28-29), then comes straight down in
+    4 frames (0.2 s; at most 0.021 m sideways in the last 0.05 m) and is at rest at the released ``grab_idx`` (33) in
+    every clip (hand speed at most 0.014 m/s). In 235 clips it then jumps once between frames 35 and 36 (median
+    0.003 m, max 0.028 m) and rests again until frame 42; the lift starts from that second pose. The same rule as above
+    therefore gives the contact frame: first frame of a rest of ``--rest-frames`` frames (36 in 233 clips, 33 in 65,
+    37 and 38 in one each). In the 6 frames before it the hand is up to 0.027 m to the side of and 0.018 m below
+    where it rests; ``real.pick_top_motion.descent_offsets`` takes that out.
+  * one clip (``base_100_-89``) never rests that long before the lift; ``--max-rest-delay`` skips it.
+  * the lift is 0.067 m (median; 0.053..0.072) straight up at 0.037 m/s, over by frame 77; the hand stays there.
+
+  <dc_python> scripts/real/build_dc_pick_bank.py dump  --dc-dir <DreamControl> --source Pick_Top_real1 \
+      --out runs/real/dc_pick_top_real1_npz
+  <ah_python> scripts/real/build_dc_pick_bank.py build --npz-dir runs/real/dc_pick_top_real1_npz --version dc_real_v1 \
+      --skill pick_top_stand --source-name Pick_Top_real1 --max-rest-delay 10
 """
 from __future__ import annotations
 
@@ -73,7 +92,8 @@ def rest_after(hand, start: int, fps: float, speed: float, frames: int) -> tuple
     return start, start
 
 
-def build(npz_dir: str, version: str, root: str | None, skill: str, rest_speed: float, rest_frames: int) -> None:
+def build(npz_dir: str, version: str, root: str | None, skill: str, rest_speed: float, rest_frames: int,
+          source_name: str = "Pick_real2", max_rest_delay: int | None = None) -> None:
     import numpy as np
 
     sys.path.insert(0, str(REPO / "src"))
@@ -88,7 +108,7 @@ def build(npz_dir: str, version: str, root: str | None, skill: str, rest_speed: 
     files = sorted(glob.glob(os.path.join(npz_dir, "*.npz")))
     if not files:
         sys.exit(f"no *.npz in {npz_dir} (run the dump step first)")
-    tips, frames, ends, grabs, moved = [], [], [], [], []
+    tips, frames, ends, grabs, moved, skipped = [], [], [], [], [], []
     for f in files:
         z = np.load(f)
         d = {k: z[k] for k in z.files if k != "source"}
@@ -97,6 +117,9 @@ def build(npz_dir: str, version: str, root: str | None, skill: str, rest_speed: 
         hand = effector_pos(m.q.astype(float), m.root_pos.astype(float), m.root_quat.astype(float), "right_rubber_hand")
         g = int(d["grab_idx"])
         c, e = rest_after(hand, g, float(m.fps), rest_speed, rest_frames)
+        if max_rest_delay is not None and (c == e or c - g > max_rest_delay):  # no rest before the lift: not a pick clip
+            skipped.append(Path(f).stem)
+            continue
         s = min(p.start for p in m.phases if p.name == "reach") if any(p.name == "reach" for p in m.phases) else max(0, c - 20)
         ph = [p for p in m.phases if p.end <= s] + [Phase("reach", s, c), Phase("contact", c, e + 1),
                                                     Phase("retract", e + 1, m.num_frames)]
@@ -109,11 +132,13 @@ def build(npz_dir: str, version: str, root: str | None, skill: str, rest_speed: 
                                                "rest_end_frame": e, "dc_grab_idx": g})
         tips.append(tip), frames.append(c), ends.append(e), grabs.append(g)
         moved.append(float(np.linalg.norm(hand[c] - hand[g])))
-    bank.index[f"description_{skill}"] = ("DreamControl Pick_real2 (released real-G1 stand picks), contact frame = "
+    bank.index[f"description_{skill}"] = (f"DreamControl {source_name} (released real-G1 stand picks), contact frame = "
                                           "first frame of the hand's rest after grab_idx")
     p = bank.save()
     t = np.array(tips)
-    print(f"bank {p.parent}: {len(files)} {skill} entries; contact frame {int(np.median(frames))} (released grab_idx "
+    if skipped:
+        print(f"skipped {len(skipped)} clips without a rest within {max_rest_delay} frames of grab_idx: {skipped}")
+    print(f"bank {p.parent}: {len(tips)} {skill} entries; contact frame {int(np.median(frames))} (released grab_idx "
           f"{int(np.median(grabs))}, hand {np.median(moved):.3f} m from there), rest until frame {int(np.median(ends))}; "
           f"hand x {t[:, 0].min():.2f}..{t[:, 0].max():.2f}, y {t[:, 1].min():.2f}..{t[:, 1].max():.2f}, "
           f"z {t[:, 2].min():.2f}..{t[:, 2].max():.2f} m (robot_base)")
@@ -133,11 +158,15 @@ def main() -> None:
     b.add_argument("--skill", default="pick_stand", help="skill id of the bank entries")
     b.add_argument("--rest-speed", type=float, default=0.02, help="hand speed (m/s) below which it is at rest")
     b.add_argument("--rest-frames", type=int, default=4, help="frames the hand must stay at rest")
+    b.add_argument("--source-name", default="Pick_real2", help="DreamControl sample folder, for the bank description")
+    b.add_argument("--max-rest-delay", type=int, default=None,
+                   help="skip a clip whose rest starts more than this many frames after grab_idx (default: keep all)")
     args = ap.parse_args()
     if args.cmd == "dump":
         dump(args.dc_dir, args.out, args.source)
     else:
-        build(args.npz_dir, args.version, args.root, args.skill, args.rest_speed, args.rest_frames)
+        build(args.npz_dir, args.version, args.root, args.skill, args.rest_speed, args.rest_frames, args.source_name,
+              args.max_rest_delay)
 
 
 if __name__ == "__main__":

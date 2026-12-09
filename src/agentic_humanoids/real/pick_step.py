@@ -126,9 +126,10 @@ def driver_factory(cfg: RealConfig) -> Any:
     return make
 
 
-def contact_rotation(point: Any, side: str, cfg: RealConfig) -> tuple[np.ndarray, dict[str, Any]] | None:
+def contact_rotation(point: Any, side: str, cfg: RealConfig, bank_skill: str | None = None) -> tuple[np.ndarray, dict[str, Any]] | None:
     """Wrist rotation (motion frame) at the contact frame of the bank clip nearest to hand position ``point``, from FK
     of that clip; mirrored for the left arm (the bank is right-handed). None when the bank has no pick entries.
+    ``bank_skill``: the bank skill id to look under (default ``pick.skill_id``).
 
     Example (needs the pick entries, ``scripts/real/build_dc_pick_bank.py``)::
 
@@ -139,7 +140,7 @@ def contact_rotation(point: Any, side: str, cfg: RealConfig) -> tuple[np.ndarray
 
     bank = MotionBank.from_config(load_config(dict(cfg.executor.motiongen_overrides)))
     p = np.asarray(point, float)
-    hit = bank.nearest(cfg.pick.skill_id, _MIRROR @ p if side == "left" else p)
+    hit = bank.nearest(bank_skill or cfg.pick.skill_id, _MIRROR @ p if side == "left" else p)
     if hit is None:
         return None
     m = bank.load(hit[0])
@@ -149,11 +150,12 @@ def contact_rotation(point: Any, side: str, cfg: RealConfig) -> tuple[np.ndarray
 
 
 def bank_pick_motion(hand_target: Any, side: str, cfg: RealConfig, out_dir: str | Path, request_id: str = "pick",
-                     seed: int | None = None) -> Any:  # fmt: skip
+                     seed: int | None = None, bank_skill: str | None = None, ik_fn: Any = None) -> Any:  # fmt: skip
     """API-1's ``bank_only`` path for the pick: nearest ``pick_stand`` bank clip -> pick arm IK onto ``hand_target``
     (rubber-hand origin, motion frame = ``robot_base`` with an identity pose; correction held through the rest and
     carried through the lift) -> mirrored for ``side == "left"`` -> validated. Returns a ``MotionResult`` (``FAILED``
-    with a structured error, never an exception), written to ``<out_dir>/<request_id>/``.
+    with a structured error, never an exception), written to ``<out_dir>/<request_id>/``. ``bank_skill`` / ``ik_fn``
+    replace the bank skill id (``pick.skill_id``) and the arm IK (``real.pick_top`` gives the top grasp's).
 
     Example (needs the pick entries of the bank)::
 
@@ -194,7 +196,7 @@ def bank_pick_motion(hand_target: Any, side: str, cfg: RealConfig, out_dir: str 
                                    detail={"reason": reach["reason"], "margin_m": reach.get("margin_m"), "arm": rt.side}))  # fmt: skip
         with limit_blas_threads(int(g.get("blas_threads", 1))):
             return bank_generate(req, rt, "stand", mcfg, prov, resolve_path(str(out_dir)) / request_id, t0,
-                                 bank_skill=sid, ik_fn=lambda m, tp: correct_pick_motion(m, tp))  # fmt: skip
+                                 bank_skill=bank_skill or sid, ik_fn=ik_fn or (lambda m, tp: correct_pick_motion(m, tp)))  # fmt: skip
     except AHError as exc:
         return fail(exc.info)
     except Exception as exc:  # noqa: BLE001 - boundary: a structured error, never a bare exception
@@ -219,7 +221,9 @@ def plan_pick_step(ex: Any, req: SkillRequest, k: int, t0: float) -> ExecutionRe
     ``reference/<pick.motion_name>/`` (with a writer) and ``hand_schedule.json``.
 
     Steps: object box (as for a press) -> arm by the object's side -> wrist orientation at the contact frame from the
-    nearest bank clip -> :func:`~agentic_humanoids.real.pick.grasp_geometry` (refusals: too wide, too low) ->
+    nearest bank clip -> :func:`~agentic_humanoids.real.pick.grasp_geometry` (refusals: too wide, too low; then
+    :func:`~agentic_humanoids.real.pick_top.top_variant` tries the grasp from above, and ``plan.json`` ``grasp.variant``
+    / ``variant_why`` say which one is planned) ->
     :func:`bank_pick_motion` -> :func:`~agentic_humanoids.real.pick.export_pick` (lift, way back, dwell; checks with
     the hand envelopes and the object's bottom) -> schedule. The plan is repeated, at most ``pick.refine_iters``
     times: with the hand target moved by the error while the grasp centre of the planned motion (FK at its contact
@@ -237,6 +241,7 @@ def plan_pick_step(ex: Any, req: SkillRequest, k: int, t0: float) -> ExecutionRe
     from agentic_humanoids.motiongen.mirror import side_for_y
     from agentic_humanoids.real.executor import press_geometry
     from agentic_humanoids.real.export import write_reference_folder
+    from agentic_humanoids.real.pick_top import check_top_grasp, top_variant
     from agentic_humanoids.schemas.motion import load_npz
 
     cfg, p = ex.cfg, ex.cfg.pick
@@ -261,12 +266,18 @@ def plan_pick_step(ex: Any, req: SkillRequest, k: int, t0: float) -> ExecutionRe
     geo = grasp_geometry(center, tgt.yaw_rad, ext, float(tgt.top_z), plan["table_z_m"], rot[0], cfg, side)
     rot = contact_rotation(geo["hand_target"], side, cfg) or rot  # the clip nearest to the hand target itself
     geo = grasp_geometry(center, tgt.yaw_rad, ext, float(tgt.top_z), plan["table_z_m"], rot[0], cfg, side)
+    var = top_variant(geo, center, tgt.yaw_rad, ext, float(tgt.top_z), plan["table_z_m"], side, cfg, tgt.class_name,
+                      float(box["press_point"][0]))  # fmt: skip
+    if var["variant"] == "top":  # the side grasp refuses the object and the top grasp fits (real.pick_top)
+        cfg, p, rot, geo = var["cfg"], var["cfg"].pick, var["rot"], var["geo"]
+    elif var["variant"] is None:  # both refuse it
+        geo = {**geo, "error": var["error"]}
     gp, hand = geo["grasp_point"], geo["hand_target"]
     plan.update(grasp_point=gp.round(4).tolist(), hand_target=hand.round(4).tolist(),
                 grasp={"arm": side, "center_offset_wrist_m": list(cfg.gripper.grasp_center_offset_m),
                        "wrist_rotation_at_contact": np.round(rot[0], 4).tolist(), "rotation_from_clip": rot[1]["id"],
                        "width_m": geo["width_m"], "max_width_m": cfg.gripper.max_grasp_width_m,
-                       "min_grasp_z_m": geo["min_grasp_z_m"], "raised_m": geo["raised_m"]})  # fmt: skip
+                       "min_grasp_z_m": geo["min_grasp_z_m"], "raised_m": geo["raised_m"], **var["record"]})  # fmt: skip
     step_dir.mkdir(parents=True, exist_ok=True)
 
     def save() -> None:
@@ -282,7 +293,8 @@ def plan_pick_step(ex: Any, req: SkillRequest, k: int, t0: float) -> ExecutionRe
     gen_s, tries, raised, mres = 0.0, [], 0.0, None
     for it in range(p.refine_iters + 1):
         t1 = time.time()
-        mres = bank_pick_motion(hand, side, cfg, step_dir / "api1", f"{req.request_id}-api1" + (f"-r{it}" if it else ""), req.seed)
+        mres = bank_pick_motion(hand, side, cfg, step_dir / "api1", f"{req.request_id}-api1" + (f"-r{it}" if it else ""), req.seed,
+                                **var.get("bank", {}))  # fmt: skip
         gen_s += time.time() - t1
         if mres.state.value != "SUCCEEDED":
             break
@@ -328,8 +340,10 @@ def plan_pick_step(ex: Any, req: SkillRequest, k: int, t0: float) -> ExecutionRe
         safety["failures"].append(f"grasp centre {off:.3f} m from the grasp point after {len(tries)} plans "
                                   f"(> pick.grasp_tol_m {p.grasp_tol_m})")  # fmt: skip
         safety["passed"] = False
+    if var["variant"] == "top":  # margins of the exported pose the hand closes in; under pick_top's minimums it fails
+        plan["grasp"]["top"]["margins_at_grasp"] = check_top_grasp(var, q[:gf + 1], rp[:gf + 1], rq[:gf + 1], safety)
     plan["safety"] = safety
-    sched = hand_schedule(info, side, cfg)
+    sched = hand_schedule(info, side, cfg, var.get("grasp_type"))
     (step_dir / "hand_schedule.json").write_text(json.dumps(sched, indent=1))
     plan["hand_schedule"] = sched
     plan["hand_schedule_file"] = "hand_schedule.json"
