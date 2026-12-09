@@ -170,7 +170,6 @@ def create_app(run_dir: str | Path, cfg: UIConfig | None = None) -> Any:
             raise HTTPException(404, f"no video {name!r} in this run")
         return FileResponse(p, media_type="video/mp4")
 
-    @app.websocket("/ws")
     async def ws(websocket: WebSocket) -> None:
         q = websocket.query_params
         start = _nonneg(q.get("resume_from"), 0.0)
@@ -216,4 +215,6 @@ def create_app(run_dir: str | Path, cfg: UIConfig | None = None) -> Any:
         finally:
             reader.cancel()
 
+    ws.__annotations__["websocket"] = WebSocket  # this module uses string annotations; FastAPI needs the class
+    app.add_api_websocket_route("/ws", ws)
     return app
