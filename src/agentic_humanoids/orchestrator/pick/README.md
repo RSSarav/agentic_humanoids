@@ -88,5 +88,62 @@ CUDA_VISIBLE_DEVICES= .envs/sonic/bin/python -m pytest -q -o addopts="" tests/un
 scripts/remote/clifford/run_job.sh 2 logs/pick_t061_v1.log .envs/sonic/bin/python scripts/orchestrator/pick_run.py --task t061 --out runs/orchestrator/pick/t061_v1
 ```
 
-Re-run: `scripts/orchestrator/pick_run.py` as above (tasks t061/t062 and t082/t083, its docstring lists each command);
+Re-run: `scripts/orchestrator/pick_run.py` as above (tasks t061/t062, t082/t083 and t_sort_probe, its docstring lists each command);
 `scripts/orchestrator/pick_report.py runs/orchestrator/pick/<run>` prints the numbers.
+
+## M0b probe: cube pick -> place on today's code (`t_sort_probe`, 2026-12-09)
+
+**Grasp = attachment abstraction** (fixed Dex3 fingers, weld within 4 cm; every row says `grasp_mode: attach`).
+Privileged gt object poses, pick bank (`bank_only`), Isaac physics + SONIC on clifford (one RTX 3090; the pick bank
+and walk calibration in `runs/` exist only on that host).
+
+Setup: `configs/orchestrator_pick.yaml` task `t_sort_probe`: table + 3 cubes (`cube_red/green/blue`, 6 cm, 0.15 kg) in
+the side-grasp strip + the single basket of 083. Every pair of cubes >= 0.23 m apart (`pick_run.grid_cfg`). Layout L
+picks the L-th cube (red right hand, green left hand, blue right hand), seeds 0-2 perturb the robot spawn
+(5 cm / 0.1 rad). Per episode: reset, API-2 `pick_side_table`, then API-2 `place` into the basket (attempted even
+after a failed pick). `place` now uses `_held_radius` (largest half extent: 0.03 m for the cube; 0.05 m before).
+
+| run (9 episodes each) | PickDetector | BasketDetector | place after a successful pick | pick failures | place failures after a pick | wall s / episode, median (min-max) |
+|---|---|---|---|---|---|---|
+| `t_sort_probe_v1`: 6 cm cubes (as specified) | **4/9** (Wilson 95% 0.19-0.73) | **1/9** (0.02-0.44) | 1/4 | drift 3, grasp_window 1, ik 1 | ik 2 (both left-hand / far), drop 1 | 238.9 (71.8-315.9) |
+| `t_sort_probe_tall10`: same layouts, 6 x 6 x 10 cm (`box_blue` footprint, `--set scenes.objects.cube_*.size=[0.06,0.06,0.10]`) | **7/9** (0.45-0.94) | **0/9** (0.00-0.30) | 0/7 | drift 1, ik 1 | drop 4, ik 3 (all 3 left-hand picks) | 231.1 (67.7-283.6) |
+
+Per hand, 6 cm: right 3/6 picks, 1/6 placed; left 1/3 picks, 0/3 placed. 10 cm: right 4/6, 0/6; left 3/3, 0/3.
+
+`release_from_centre_mm` (the planned, FK-predicted release point vs the opening centre): 6 cm: 93.5, 106.8, 133.3
+(the last from the place search; IK failed). 10 cm: 0.1, 1.3, 106.1, (52.9 median over 4). **The actual release
+(telemetry, object position at the release step) misses the planned point by 84-206 mm** (6 cm: 206.1, 141.6;
+10 cm: 146.2, 84.4, 158.2, 89.8), so the actual release lands 84-257 mm from the centre. Only one cube was released
+inside the BasketDetector's shrunk opening and stayed (6 cm L2 s2: actual 88 mm from the centre). In 6 cm L2 s1 and
+10 cm L0 s1 the cube ended on the basket floor (tipped 90 deg). The detector still failed them: the release point
+was outside the shrunk opening (strict detector, it counts from the release step).
+
+Failure modes from the rows:
+- **pick drift** (pelvis 130-202 mm off the planned pelvis at the contact frame, palm never within 4 cm). This is 3/9
+  at 6 cm and 1/9 at 10 cm. The successful picks drifted 15-44 mm (one 6 cm success: 132 mm). At 6 cm the palm
+  height is capped by `max_height_frac` (0.9 x 6 cm = 5.4 cm above the table, palm z 0.914 m, vs 6.9 cm / 0.929 m for
+  the 10 cm cube), so the 8.8 cm hand plate passes about 1 cm above the table top. A plausible cause of the drift is
+  table contact, but it is NOT measured (the planned table penetration is 0 mm in all but one plan).
+- **pick grasp_window** (6 cm L0 s0: the cube was pushed 35.5 mm before attach).
+- **pick ik** (`ik_path` / `ik_waypoint` after the approach left the cube outside the band: 1 per run).
+- **place ik** (`TARGET_UNREACHABLE ik_place`): every left-hand pick that reached place (4 of 4). The right-hand 6 cm
+  L2 s0 also failed here (nearest reachable release 133 mm from the centre). The basket at (0.36, -0.42) is on the
+  right, and the left hand cannot reach over it from the pick stance.
+- **place drop**: the right hand released, but the cube was outside the shrunk opening at release or tumbled off the
+  rim (see above).
+
+**Decision: NO-GO for 6 cm cubes as specified (pick 4/9 < 6/9).** The 6 x 6 x 10 cm footprint passes the pick gate
+(7/9) on the same layouts and seeds. Placing into the single right-hand basket fails for both sizes (1/9, 0/9): the
+causes are left-hand reach (M0a) and an 84-206 mm execution error of the place carry. p_cube (pick and place) is
+1/9 today. p_cube^3 is therefore not a useful ceiling until place is fixed (M5 / M0a).
+
+Re-run (clifford, the inputs `runs/motiongen/bank_pick`, `runs/orchestrator/pick/walk_sonic_calibration.json`,
+`runs/orchestrator/bank`, `runs/import_dc/Button_Press` must exist in the checkout):
+
+```bash
+scripts/remote/clifford/run_job.sh <gpu> logs/m0b_sort_probe_v1.log .envs/sonic/bin/python scripts/orchestrator/pick_run.py --task t_sort_probe --out runs/orchestrator/pick/t_sort_probe_v1 --run-timeout-s 900 --resume
+scripts/remote/clifford/run_job.sh <gpu> logs/m0b_sort_probe_tall10.log .envs/sonic/bin/python scripts/orchestrator/pick_run.py --task t_sort_probe --out runs/orchestrator/pick/t_sort_probe_tall10 --run-timeout-s 900 --resume --set "scenes.objects.cube_red.size=[0.06,0.06,0.10]" "scenes.objects.cube_green.size=[0.06,0.06,0.10]" "scenes.objects.cube_blue.size=[0.06,0.06,0.10]"
+```
+
+`summary.json` of a `t_sort_probe` run has `pick_detector`, `basket_detector`, `place_given_pick`, the failure modes,
+`by_side`, `release_from_centre_mm` and `wall_s_per_episode`.

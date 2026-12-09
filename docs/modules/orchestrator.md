@@ -149,7 +149,8 @@ Experiment scripts: `scripts/orchestrator/run_m2e_m3d.sh` (re-grounding grids, h
 `run_nl_button.py` (API-3 benchmark), `run_nl_demo.py` + `render_nl_demo.py` (end-to-end skills demo through API-3,
 `configs/demo_nl_skills.yaml`), `run_full_pipeline.sh` (everything live: Claude agent, live-camera perception, live
 API-1; `configs/pipeline_full.yaml`), `summarize_runs.py`, `render_press_clip.py`, `run_play_motion.py` + `render_play_motion_clip.py` (`play_motion`),
-`pick_run.py` + `pick_report.py` / `pick_compare.py` / `pick_render_clip.py` (pick / place). Always cap BLAS threads
+`pick_run.py` + `pick_report.py` / `pick_compare.py` / `pick_render_clip.py` (pick / place; `--task t_sort_probe` = the M0b
+cube pick -> place grid, results in `src/agentic_humanoids/orchestrator/pick/README.md`). Always cap BLAS threads
 (`OMP_NUM_THREADS`).
 
 New skills plug in through `orchestrator.skill_executors.register_skill_executor(skill_id, run, validate=None)`:
