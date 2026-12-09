@@ -5,7 +5,7 @@ time with `scripts/cluster/ah_remote.sh jobs` (bluesclues) and `AH_CLUSTER=cliff
 every job on every branch, its exit code (or `running`) and its last result line. Each ticket runs on its own branch
 `wave1/<ticket>` (GitHub) and its own cluster worktree.
 
-**Last update:** 2026-12-09 09:55 UTC.
+**Last update:** 2026-12-09 10:40 UTC. Videos: `scripts/cluster/ah_remote.sh media` (and with `AH_CLUSTER=clifford`) copies every video into `outputs/<cluster>/<branch>/runs/`.
 
 ## Wave 1: probes (investigations) and the first feature
 
@@ -17,6 +17,17 @@ every job on every branch, its exit code (or `running`) and its last result line
 | M0a bucket reach | probe | Can 3 buckets be reached from one stance? | **re-run done** (branch `wave1/m0a-reach-map-r2`), awaiting final report | **Decision A:** 6 layouts with 3/3 buckets reachable, still 3/3 from every stance in the ±5 cm (x) × ±5 cm (y) × ±5° (yaw) box (`m0a_reach_v7_confirm`). The review had found the first pass only tested y |
 | M0c world camera | probe | Headless third-person Isaac camera, and its cost? | **measured, writing up** (clifford) | camera off 11.5-12.0 steps/s; every 10 steps gated 11.9-12.4; every 5 not gated 8.5-8.8. Real-time factor about 0.24. Video: `outputs/clifford/m0c/isaac_world_camera.mp4` |
 | M0b cube pick + place | probe | Does today's pick → place work on cubes? | **runs done**, agent finishing tests and write-up (clifford) | 6 cm cubes: pick 4/9, place 1/9, full 1/9. 10 cm tall cubes: pick **7/9**, place **0/9**. Place failures: right hand `place:drop` 4 (released over the opening, 0.1-106 mm from centre, cube not detected inside), left hand `place:ik` 3 (no arm solution). Pick failures: 1 drift, 1 IK |
+
+## Place-failure diagnosis (done): [investigations/m0b_place_diagnosis.md](investigations/m0b_place_diagnosis.md)
+
+Of the 9 failed places: 3 never placed (left hand cannot reach the right-side basket: IK, all 45 release points), 2 had
+no cube (the pick had failed), 4 were right-hand drops, and **3 of those 4 cubes ended at rest inside the basket** but
+were scored as failures. Root causes, ranked: (1) at release the palm is 76-232 mm from its planned point, because the
+pelvis drifts 59-85 mm during the 2.5 s carry (SONIC does not hold root position) plus arm tracking error;
+(2) the basket detector is too strict for cubes: it needs the cube inside from the first step after release and shrinks
+the basket by a 5 cm "radius" (largest half extent) while the cube is 3 cm half-wide; (3) the left hand has no reach to a
+basket on the right. Fixes: measure the release, close the loop before releasing (re-measure pelvis and cube, re-solve,
+correct, then detach), shape-aware settle-based detector, and re-stance so the basket is on the holding hand's side.
 
 ## What the numbers mean so far
 

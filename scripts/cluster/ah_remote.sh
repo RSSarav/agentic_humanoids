@@ -15,6 +15,7 @@
 #   scripts/cluster/ah_remote.sh wait <name> [timeout_s]  # block until the job's log has "[run_job] EXIT_CODE=", print it
 #   scripts/cluster/ah_remote.sh fetch [path...]          # rsync paths (default: logs/ runs/ui/) into outputs/<host>[/<branch>]/
 #   scripts/cluster/ah_remote.sh jobs [hours]              # every job in the last N hours (default 24), all branches: exit code or running + last result line
+#   scripts/cluster/ah_remote.sh media                    # all videos/images under runs/ of main + every branch worktree -> outputs/<cluster>/<worktree>/
 #   scripts/cluster/ah_remote.sh worktrees                # list the cluster worktrees (one per non-main branch)
 #   scripts/cluster/ah_remote.sh help
 #
@@ -45,7 +46,7 @@ if [[ -n "${AH_CLUSTER:-}" ]]; then
 fi
 : "${AH_CLUSTER_HOST:?set AH_CLUSTER_HOST in configs/cluster.env}"
 : "${AH_CLUSTER_REPO:?set AH_CLUSTER_REPO in configs/cluster.env}"
-HOST_TAG="${AH_CLUSTER:-default}"
+HOST_TAG="${AH_CLUSTER:-${AH_CLUSTER_HOST%%[-.@]*}}"   # outputs/<tag>/: the cluster name (ssh alias up to the first - . or @)
 SSH=(ssh -o BatchMode=yes -o ConnectTimeout=15 "${AH_CLUSTER_HOST}")
 
 # Which cluster directory serves this branch: the main checkout for AH_MAIN_BRANCH (default main); every other branch
@@ -101,6 +102,20 @@ cmd_jobs() {   # every job log touched in the last N hours, in the main checkout
       last=\$(grep -av '^\\[run_job\\]' \"\$f\" | grep -aE 'RESULT|passed|failed|success|Error|error' | tail -1 | cut -c1-110)
       printf '%-28s %-34s %-8s %s\\n' \"\$b\" \"\$n\" \"\$e\" \"\$last\"
     done"
+}
+
+cmd_media() {   # every video/image under runs/ of the main checkout and of every branch worktree -> outputs/<cluster>/<worktree>/
+  local dest="${AH_ROOT}/outputs/${HOST_TAG}" d name
+  mkdir -p "${dest}"
+  while read -r d; do
+    [[ -n "${d}" ]] || continue
+    name="$(basename "${d}")"; [[ "${d}" == "${AH_CLUSTER_REPO}" ]] && name="main"
+    rsync -az --prune-empty-dirs --max-size="${AH_FETCH_MAX_SIZE:-500M}" -e "ssh -o BatchMode=yes" \
+      --include='*/' --include='*.mp4' --include='*.gif' --include='*.png' --exclude='frames/***' --exclude='*' \
+      "${AH_CLUSTER_HOST}:${d}/runs/" "${dest}/${name}/runs/" 2>/dev/null || true
+  done < <(rsh_main "git worktree list --porcelain | awk '/^worktree /{print \$2}' | grep -E '^$(printf %q "${AH_CLUSTER_REPO}")(\\.wt/.*)?\$'")
+  echo "media in ${dest#"${AH_ROOT}/"}/:"
+  ( cd "${dest}" && for w in */; do printf '  %-32s %4d videos %4d images\n' "${w%/}" "$(find "${w}" -name '*.mp4' -o -name '*.gif' | wc -l)" "$(find "${w}" -name '*.png' | wc -l)"; done )
 }
 
 cmd_worktrees() { rsh_main "git worktree list"; }
@@ -173,6 +188,7 @@ case "${sub}" in
   fetch) cmd_fetch "$@" ;;
   worktrees) cmd_worktrees ;;
   jobs) cmd_jobs "$@" ;;
+  media) cmd_media ;;
   help|-h|--help) usage ;;
   *) usage; exit 2 ;;
 esac

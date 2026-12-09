@@ -1,7 +1,7 @@
 # `scripts/cluster/`: develop locally, run on the GPU cluster
 
 Code is only ever written in the local checkout. It reaches the cluster through GitHub: commit, push, and
-`git pull --ff-only` in the cluster's checkout. Nothing is copied by hand. Outputs come back into `outputs/<cluster>/`
+`git pull --ff-only` in the cluster's checkout. Nothing is copied by hand. Outputs come back into `outputs/<cluster>/` (`<cluster>` = the ssh alias up to the first `-`, e.g. `bluesclues`)
 (git-ignored).
 
 Setup, once (a local git worktree can reuse the main checkout's file with `AH_CLUSTER_ENV=<abs path>`): copy `configs/cluster.example.env` to `configs/cluster.env` (git-ignored) and set the ssh alias and the
@@ -16,6 +16,7 @@ checkout path. The cluster checkout needs the envs built (`scripts/env/`) and mu
 | `ah_remote.sh run <name> [--gpu N\|auto] -- <cmd...>` | `sync`, then `scripts/remote/clifford/run_job.sh <gpu> logs/<name>.log <cmd...>` on the highest-numbered idle GPU; appends to `logs/jobs.tsv` there |
 | `ah_remote.sh status <name>` / `wait <name> [timeout_s]` | Tail the log / block until `[run_job] EXIT_CODE=` (exit 0 only if the job exited 0) |
 | `ah_remote.sh jobs [hours]` | Every `run_job.sh` job in the last N hours (default 24) in the main checkout and every branch worktree: exit code or `running`, plus its last result line |
+| `ah_remote.sh media` | Every video/image (`*.mp4 *.gif *.png`, not raw `frames/`) under `runs/` of the main checkout and every branch worktree into `outputs/<cluster>/<worktree>/runs/`; prints counts per worktree |
 | `ah_remote.sh fetch [path...]` | rsync paths (default `logs/` and `runs/ui/`) into `outputs/<cluster>/`, skipping files over `AH_FETCH_MAX_SIZE` (default 500M) |
 
 Example:
