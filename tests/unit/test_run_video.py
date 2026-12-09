@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import types
 
@@ -23,6 +24,9 @@ from agentic_humanoids.sim.cameras import (
 )
 from agentic_humanoids.sim.cameras.overlay import BannerLine, burn_banner
 from agentic_humanoids.sim.cameras.recorder import RenderGate
+
+# the encode / replica path imports mujoco (sonic env); the trajgen env has none
+needs_mujoco = pytest.mark.skipif(importlib.util.find_spec("mujoco") is None, reason="needs mujoco (sonic env)")
 
 
 class FakeCam:
@@ -114,6 +118,7 @@ def test_tabletop_preset_frames_the_sort_scene():
     assert camera_set(load_video_config(), None).keys() == {"world"}   # no preset: world camera only
 
 
+@needs_mujoco
 def test_recorder_gated_multi_camera_with_overlay(tmp_path):
     sim = FakeSim()
     gate = RenderGate(sim)
@@ -175,6 +180,7 @@ class _FakeScene:
         pass
 
 
+@needs_mujoco
 def test_session_fallback_replica_is_labelled(tmp_path, monkeypatch):
     import agentic_humanoids.render.scene as scene_mod
 
@@ -240,6 +246,7 @@ def test_runtime_mixin_labels_phase_and_attachment(tmp_path):
     assert rt.stop_video() is None
 
 
+@needs_mujoco
 def test_keep_frames_and_failed_encode_keep_the_frames(tmp_path, monkeypatch):
     import agentic_humanoids.sim.cameras.run_video as rv
 
