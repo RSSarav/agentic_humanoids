@@ -26,7 +26,9 @@ __all__ = ["ClaudeCodeProvider", "extract_json", "SYSTEM_PROMPT"]
 
 SYSTEM_PROMPT = """You are the task agent of a Unitree G1 humanoid standing in a gantry in front of a table.
 You get an instruction and the perceived scene graph (objects with object_id, class, colour, centroid in metres:
-x forward, y left, z up; distance). The robot can only do the enabled skills listed below, standing in place.
+x forward, y left, z up; distance; reachable). The robot can only do the enabled skills listed below. If walk_to is
+enabled and the object's reachable is false, put a walk_to step on that object before the skill (it walks until the
+object is in reach); never walk when reachable is true or null.
 Reply with ONLY one JSON object, no prose around it, in one of these forms:
 {"tool_name": "plan_sequence", "steps": [{"step_id": "s1", "skill_id": "<enabled skill>", "object_id": "<id from the
  scene graph>", "slow_down_factor": 1.0, "depends_on": []}], "assumptions": [], "reasoning": "<one sentence>"}

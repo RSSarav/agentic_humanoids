@@ -78,10 +78,13 @@ def plan_instruction(instruction: str, capture: Capture, cfg: RealConfig, out_di
             "objects": [o.model_dump(mode="json") for o in tab.scene_graph.objects],
             "notes": [e.message for e in tab.errors]},
         "plan": {k: v for k, v in executor.last.items() if k != "status"},
+        "walk": list(executor.walks),
+        "reachability": dict(getattr(perceiver, "reach", {}) or {}),
     }  # fmt: skip
     ref = (executor.last.get("export") or {}).get("reference_dir")
     safe = bool((executor.last.get("safety") or {}).get("passed"))
     summary["reference_dir"] = ref
+    summary["press_step"] = Path(executor.last["step_dir"]).name if executor.last.get("step_dir") else None
     summary["ready"] = bool(res.status.value == "SUCCEEDED" and ref and safe and not problems)
     summary["check_image"] = str(_write_check_image(out / "perception_check.png", perceiver.frame, summary))
     (out / "summary.json").write_text(json.dumps(summary, indent=1, default=str))
@@ -92,9 +95,15 @@ def _write_check_image(path: Path, frame: Any, summary: dict[str, Any]) -> Path:
     """``real.check_image`` for this plan: box outline / press / hand on the head-camera picture, numbers below."""
     from agentic_humanoids.real.check_image import save_check_image
 
-    plan, per = summary.get("plan") or {}, summary.get("perception") or {}
+    plan, per = dict(summary.get("plan") or {}), summary.get("perception") or {}
+    off = plan.get("after_walk_m")  # a press planned after a walk is in the predicted stance: draw it where the camera saw it
+    if off:
+        for k in ("box_center", "press_point", "hand_target"):
+            if plan.get(k) is not None:
+                plan[k] = [plan[k][0] + off[0], plan[k][1] + off[1], *plan[k][2:]]
     objs = [f"{o['object_id']} {o.get('class_name')} at {o.get('centroid')}" for o in per.get("objects", [])]
     lines = [f"objects: {'; '.join(objs) or 'none'}   table z {per.get('table_z_m')} m",
              f"press {plan.get('press_point')}  hand {plan.get('hand_target')}  (m, x fwd, y left, z up from floor)",
-             f"status {summary['status']}  ready {summary['ready']}"]
+             f"status {summary['status']}  ready {summary['ready']}"
+             + "".join(f"  walk {w['displacement_m']} m" for w in summary.get("walk") or [])]
     return save_check_image(path, frame, plan, lines)

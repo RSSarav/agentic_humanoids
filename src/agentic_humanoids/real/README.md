@@ -34,18 +34,30 @@ D435i RGB-D + lowstate --> real.capture: pelvis pose from feet + IMU, camera pos
 | `capture.py` | `Capture`, `load_capture`, `pelvis_pose_from_state`, `frame_from_capture` -> `PerceptionFrame`, `synthetic_capture` (rendered test scene) |
 | `runtime.py` | `RealTabletopPerceiver`, `RealRobot` (pose only), `agent_registry` / `driver_factory`, `rewrite_instruction` |
 | `claude_agent.py` | `ClaudeCodeProvider`: the agent's LLM through headless `claude -p` (the planning machine's Claude Code login, no API key; no tools/MCP/settings), keyword `MockProvider` fallback; `agent.provider` in `configs/real/g1_real.yaml` |
-| `executor.py` | `press_point`, `hand_target`, `export_checked`, `RealPressExecutor` (API-3's executor slot; never drives the robot) |
+| `executor.py` | `press_point`, `hand_target`, `press_geometry`, `table_check_args`, `export_checked`, `RealPressExecutor` (API-3's executor slot; never drives the robot; a `walk_to` step writes `walk.json`) |
 | `export.py` | `sonic_arrays`, `safety_check`, `load_writer`, `write_reference_folder` |
 | `plan.py` | `check_robot_state`, `plan_instruction` (API-3 on the real runtime + `summary.json`) |
-| `sim_gate.py` | `evaluate_gate` (deploy CSV logs vs plan; used for the sim gate and for `g1_task.sh review` of a real run) |
+| `sim_gate.py` | `evaluate_gate` (deploy CSV logs vs plan; used for the sim gate and for `g1_task.sh review` of a real run), `evaluate_walk` (commanded vs measured walk in the sim gate) |
 | `check_image.py` | `check_image` / `save_check_image`: box outline, press point and hand target on the head-camera picture (`perception_check.png` of every plan) |
+| `gripper.py` | Inspire hands (Modbus TCP, port 6000) as parallel jaws: `InspireHand.set_width`, `jaw_angles`, `ModbusTCP`, `FakeModbus`; CLI `python3 gripper.py status|open|close|width W --hand left|right|both` (stdlib only, runs on the robot); `g1_task.sh gripper` |
+| `leg_odometry.py` | `LegOdometry`: pelvis displacement from leg joint angles + IMU (rt/lowstate), used by `sonic_planner.py walk --odom-iface` to stop walks at the target (numpy only, runs on the robot) |
 | `viewer.py`, `viewer_data.py`, `viewer_media.py` | `build_viewer`: one self-contained `viewer.html` per run (agent, perception + segmentation, DreamControl motion videos, sim gate and real run vs reference); `scripts/real/make_viewer.py`, `g1_task.sh view` |
 
-Scripts: `scripts/real/g1_task.sh` (workstation orchestrator: check, setup, capture, plan, push, go, synthetic, review), `plan_task.py` (server entry), `sim_gate.sh` +
+Scripts: `scripts/real/g1_task.sh` (workstation orchestrator: check, setup, capture, plan, push, go, synthetic, review, view, stream, start, run), `plan_task.py` (server entry), `sim_gate.sh` +
 `sim_gate_eval.py`, `build_dc_stand_bank.py` (bank), `sim/headless_sim.py`, `robot/` (read-only capture, camera
-server, `run_real.sh`), `deploy_patches/` (gear_sonic_deploy patches, applied to deploy copies only with `apply_all.sh`: soft stop on
+server, `run_real.sh` (`WALK=1`: zmq_manager input), `stream_motion.py`, `sonic_planner.py` (walk commands)), `deploy_patches/` (gear_sonic_deploy patches, applied to deploy copies only with `apply_all.sh`: soft stop on
 Ctrl-C, optional init pose, and the history-pad patch: the stock deploy zero-pads the policy's 10-frame history for 0.2 s after "]", a zero gravity vector the policy
 never saw in training, and the legs jolt; the patch repeats the oldest real entry, as Isaac Lab does).
+
+## Walking (`walk.enabled`, off by default)
+An out-of-reach object gets a `walk_to` step (SONIC planner) before the press, then the robot re-captures and re-plans.
+`perceive()` marks each object `reachable` with API-1's workspace check (`press_reachability`). See
+[docs/real_robot.md](../../../docs/real_robot.md) "Walking up to an out-of-reach object".
+
+## Grippers and the table check
+`gripper.enabled` (hands mounted): the press aims the closed Inspire hand and the hand is closed before streaming.
+Every export runs `export.hand_table_clearance` over all frames against the measured table plane (`safety` failure if
+any hand point over the table is within `gripper.table_clearance_m`). See docs/real_robot.md "Inspire hands".
 
 ## The start ("]") and the gantry
 The reference starts and ends in the controller's standing pose (`export.start_pose: controller_default`), so "]" asks

@@ -106,6 +106,8 @@ def build_viewer(run_dir: str | Path, out: str | Path | None = None, *, video: b
     vcfg = cfg.viewer
     video = vcfg.video if video is None else video
     r = vd.load_run(run_dir)
+    if r["summary"] and r["summary"].get("press_step") not in (None, "step0"):  # a walk_to step came first
+        r = vd.load_run(run_dir, r["summary"]["press_step"])
     s, plan, res = r["summary"] or {}, r["plan"] or {}, r["result"] or {}
     api1, exp = plan.get("api1") or {}, plan.get("export") or {}
     arm = api1.get("arm") or "right"
@@ -156,6 +158,23 @@ def build_viewer(run_dir: str | Path, out: str | Path | None = None, *, video: b
                                       f"{exp.get('slow_down_factor')}x slower, starts at {exp.get('start_pose')}" if exp else None),
                ("safety checks", None if not plan.get("safety") else ("passed" if plan["safety"].get("passed") else
                                  "FAILED: " + "; ".join(plan["safety"].get("failures") or [])))])  # fmt: skip
+    walks, gw = s.get("walk") or [], (r["gate"] or {}).get("walk") or {}
+
+    def _reach(v: Any) -> str:
+        v = v if isinstance(v, dict) else {"reachable": v}
+        m = v.get("margin_m")
+        return f"{'yes' if v.get('reachable') else 'no'}" + (f" (margin {m:+.2f} m)" if isinstance(m, (int, float)) else "")
+
+    walk = "" if not walks and not s.get("reachability") else _kv(
+        [("reachable from the start (API-1 workspace check)", ", ".join(f"{k}: {_reach(v)}" for k, v in (s.get("reachability") or {}).items()) or None)]
+        + [(f"walk {i + 1} ({w.get('object_id')})",
+            f"{w.get('displacement_m')} m (x forward, y left) in {float(w.get('duration_s') or 0):.1f} s; "
+            f"object after the walk at {w.get('point_after_m')} m" + (f"; ERROR {w['error']}" if w.get("error") else ""))
+           for i, w in enumerate(walks)]
+        + [("walk in the sim gate", f"commanded {gw.get('commanded_m')} m, measured {gw.get('measured_m')} m, "
+                                    f"error {gw.get('error_m')} m, heading {gw.get('heading_change_deg')} deg" if gw else None),
+           ("press after the walk", "re-captured and re-planned from the new stance (default; AH_REPLAN_AFTER_WALK=1)"
+            if walks else None)])  # fmt: skip
     mfig = ""
     if r["motion"] is not None:
         m = r["motion"]
@@ -186,6 +205,7 @@ def build_viewer(run_dir: str | Path, out: str | Path | None = None, *, video: b
 <div class=flow>{flow}</div><main>
 <section id=agent><h2>1 · Agent</h2>{agent}</section>
 <section id=perception><h2>2 · Perception and segmentation</h2>{perc}</section>
+{f'<section id=walk><h2>2b · Walk (SONIC planner)</h2>{walk}</section>' if walk else ''}
 <section id=motion><h2>3–4 · DreamControl motion → SONIC reference</h2>{mot}<div class=grid style="margin-top:10px">{mfig}</div></section>
 {gsec}{rsec}<p class=note>Coordinates: motion frame (x forward, y left, z up, z = 0 at the soles). The table's footprint is
 drawn; only its height is measured.</p></main></body></html>"""

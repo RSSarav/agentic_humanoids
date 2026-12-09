@@ -1,0 +1,29 @@
+# walk_to skill (orchestrator.walk): walk with SONIC's kinematic planner (gear_sonic_deploy planner/target_vel/V2,
+# commanded over its zmq_manager input) until the point the next skill will reach for sits at goal_xy_m.
+# Frame: robot_base at planning time (x forward, y left; metres). Loaded by orchestrator.walk.load_walk_config.
+config_version: 1
+goal_xy_m: [0.30, -0.15]   # where the point to reach should end up (API-1 stand workspace sweet spot, right hand)
+lateral: true              # also strafe sideways (false: walk along x only)
+min_distance_m: 0.04       # closer than this to the goal: no walk needed (the step succeeds without moving)
+max_distance_m: 1.5        # refuse longer walks (TARGET_UNREACHABLE): re-plan from a closer stance instead
+max_lateral_m: 0.5
+planner_mode: 1            # LocomotionMode SLOW_WALK (0.1-0.8 m/s); 0 = IDLE (localmotion_kplanner.hpp)
+speed_m_s: 0.3
+distance_gain: 1.0         # commanded duration = gain x distance / speed (calibrated in the MuJoCo sim gate)
+settle_s: 2.0              # IDLE after the walk before the next skill
+startup_s: 0.0             # seconds added to every walk command (gait start-up); the real G1 sets it in configs/real/g1_real.yaml walk.overrides
+heartbeat_hz: 20.0         # planner messages per second (the deploy drops to IDLE after 1 s without one)
+facing: [1.0, 0.0, 0.0]    # keep the heading the robot had when the controller started
+
+# Closed loop (sonic_planner.py walk --odom-iface, used by g1_task.sh run and the sim gate): leg odometry from rt/lowstate
+# (real.leg_odometry) measures the walked distance and stops the planner at the target; the timed segments above are
+# the fallback when no lowstate arrives.
+odom_stop_lead_m: 0.03     # stop this short of the target: the planner takes braking steps after IDLE
+odom_slow_radius_m: 0.10   # inside this remaining distance the commanded speed ramps down
+odom_speed_min_m_s: 0.12   # slowest commanded speed (SLOW_WALK accepts 0.1-0.8 m/s)
+odom_max_time_factor: 3.0  # give up after startup_s + factor x distance / speed (the robot stops, IDLE)
+odom_switch_margin_m: 0.01 # stance switch: the swing foot must be this much lower than the stance foot
+odom_brake_s: 0.6          # stop when progress + measured speed x brake_s reaches the target (sim: 0.18 m of braking at 0.3 m/s)
+odom_correct_tol_m: 0.04   # after stopping, correct when the odometry says the robot is farther than this from the target
+odom_max_corrections: 2    # correction walks at odom_speed_min_m_s (backwards if it overshot)
+odom_correct_settle_s: 1.0 # IDLE before measuring each stop

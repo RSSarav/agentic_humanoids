@@ -7,11 +7,18 @@
 #   bash <AH_ROBOT_DIR>/run_real.sh                                         # stand only (reference/example)
 #   MOTION_DIR=reference/ah_<run>/ bash <AH_ROBOT_DIR>/run_real.sh          # a planned press: ] then T
 #   STREAM=1 bash <AH_ROBOT_DIR>/run_real.sh                                # stand, plan while standing, stream (below)
+#   WALK=1 bash <AH_ROBOT_DIR>/run_real.sh                                  # like STREAM=1, plus walking (below)
 #
 # STREAM=1 (plan while standing): ZMQ input on localhost:${ZMQ_PORT:-5556}; loaded motion = reference/ah_synthetic/ (its
 # frame 0 is the standing pose; do NOT press T in this mode). "]" -> it stands; on the workstation run
 # "g1_task.sh go ..." then press Enter HERE (streaming on, it keeps standing), then "g1_task.sh stream <run>":
 # the planned press plays from the stand and ends holding the standing pose. Enter again: back to the loaded motion.
+#
+# WALK=1 (walk + act): --input-type zmq_manager on localhost:${ZMQ_PORT:-5556}; everything comes over ZMQ, so there is
+# NO "]" key and no Enter/T: after "Init Done" run "g1_task.sh start" on the workstation (the robot stands, walking
+# planner IDLE), then "g1_task.sh go ..." and "g1_task.sh run <run>" (walks if the plan says so, re-plans from the new
+# stance, streams the press). Keys that still work here: O (stop), Ctrl-C (soft stop). The gantry must let the robot
+# walk (a moving gantry or a spotter holding the harness): a fixed rope with 3 cm slack does not.
 #
 # Before running:
 #   - Robot on the gantry, feet on the ground, hardware E-stop in your hand.
@@ -40,10 +47,11 @@ D="$W/gear_sonic_deploy"
 IFACE="${AH_ROBOT_IFACE:-enP8p1s0}"
 ROBOT_NET="${AH_ROBOT_NET:-192.168.123.}"   # Unitree G1 internal network prefix
 SOFT_STOP_S="${SOFT_STOP_S:-3}"
-STREAM="${STREAM:-0}"
+STREAM="${STREAM:-0}"; WALK="${WALK:-0}"; [ "$WALK" = 1 ] && STREAM=1
 if [ "$STREAM" = 1 ]; then MOTION_DIR="${MOTION_DIR:-reference/ah_synthetic/}"; else MOTION_DIR="${MOTION_DIR:-reference/example/}"; fi
 INPUT_ARGS=(--input-type keyboard)
 [ "$STREAM" = 1 ] && INPUT_ARGS=(--input-type zmq --zmq-host localhost --zmq-port "${ZMQ_PORT:-5556}")
+[ "$WALK" = 1 ] && INPUT_ARGS=(--input-type zmq_manager --zmq-host localhost --zmq-port "${ZMQ_PORT:-5556}")
 L="$W/logs/real_$(date +%Y%m%d_%H%M%S)"
 
 if ! grep -qa "SoftStop" "$D/target/release/g1_deploy_onnx_ref"; then
@@ -84,6 +92,7 @@ echo "Command: (cd $D && ${CMD[*]})"
 echo "Motions: $MOTION_DIR ($(ls "$D/$MOTION_DIR" | tr '\n' ' '))"
 echo "Logs:    $L"
 echo "The robot will move to its standing pose (3 s ramp) as soon as it starts. Ctrl-C = ${SOFT_STOP_S} s soft stop."
+[ "$WALK" = 1 ] && echo "WALK=1: no ] key; after 'Init Done' run 'scripts/real/g1_task.sh start' on the workstation. It may WALK: gantry must follow."
 read -r -p "Robot on gantry, E-stop in hand, built-in locomotion released? Type 'yes' to start: " ok
 [ "$ok" = "yes" ] || { echo "Not started."; exit 0; }
 cd "$D"

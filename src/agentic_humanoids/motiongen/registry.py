@@ -34,11 +34,14 @@ from agentic_humanoids.common.errors import AHError, unknown_skill
 
 from .config import repo_root
 
-__all__ = ["SkillSpec", "Registry", "load_registry", "default_skills_path", "NAMED_CLIP"]
+__all__ = ["SkillSpec", "Registry", "load_registry", "default_skills_path", "NAMED_CLIP", "SONIC_PLANNER"]
 
 #: ``target_kind`` of a skill that plays a shipped clip chosen by name (``play_motion``): nothing is generated, so
 #: ``hint_template``, ``pipeline`` and ``text_prompt`` must be null. The only kind allowed to omit a hint template.
 NAMED_CLIP = "named_clip"
+#: ``pipeline`` of a skill that SONIC's kinematic planner executes from locomotion commands (``walk_to``,
+#: ``orchestrator.walk``): nothing is generated either, so ``hint_template`` and ``text_prompt`` must be null.
+SONIC_PLANNER = "sonic_planner"
 
 
 class HintBox(BaseModel):
@@ -101,18 +104,23 @@ class SkillSpec(BaseModel):
             stray = [k for k in ("hint_template", "pipeline", "text_prompt") if getattr(self, k) is not None]
             if stray:
                 raise ValueError(f"{self.skill_id}: a named_clip skill plays a shipped clip and must not set {stray}")
+        if self.pipeline == SONIC_PLANNER:
+            stray = [k for k in ("hint_template", "text_prompt") if getattr(self, k) is not None]
+            if stray:
+                raise ValueError(f"{self.skill_id}: a sonic_planner skill is not generated and must not set {stray}")
         return self
 
     @property
     def generates(self) -> bool:
-        """False for a ``named_clip`` skill (it plays a shipped clip, nothing goes through API-1).
+        """False for a ``named_clip`` skill (it plays a shipped clip) or a ``sonic_planner`` skill (SONIC's planner
+        walks): nothing goes through API-1.
 
         Example:
             >>> reg = load_registry()
-            >>> reg.get("play_motion").generates, reg.get("press_button").generates
-            (False, True)
+            >>> reg.get("play_motion").generates, reg.get("walk_to").generates, reg.get("press_button").generates
+            (False, False, True)
         """
-        return self.target_kind != NAMED_CLIP
+        return self.target_kind != NAMED_CLIP and self.pipeline != SONIC_PLANNER
 
 
 def default_skills_path() -> Path:
@@ -173,7 +181,7 @@ class Registry:
             >>> [s.skill_id for s in load_registry().list(for_agent=True)]
             ['press_button', 'press_button_stand']
             >>> len(load_registry().list())
-            9
+            10
         """
         out = list(self.skills.values())
         if not for_agent:
@@ -185,8 +193,8 @@ class Registry:
         """Check that ``hint_template`` and ``pipeline`` ids resolve; return ``{"unresolved": [...], "external": [...]}``.
 
         Unresolved ids are tolerated only for ``status == unsupported``; for others a ``ValueError`` is raised.
-        A ``named_clip`` skill (``play_motion``) has no generation refs: it is skipped here (the model validator already
-        guarantees its ``hint_template`` / ``pipeline`` are null).
+        A ``named_clip`` skill (``play_motion``) or ``sonic_planner`` skill (``walk_to``) has no generation refs: it is
+        skipped here (the model validator already guarantees its ``hint_template`` is null).
         ``success_detector`` / ``workspace`` belong to other modules and are listed under ``external`` unchecked.
 
         Example:
@@ -224,7 +232,7 @@ class Registry:
         Example:
             >>> d = load_registry().dump()
             >>> sorted(d)[:2], len(d["skills"])
-            (['skills', 'version'], 9)
+            (['skills', 'version'], 10)
         """
         return {"version": self.version,
                 "skills": {k: v.model_dump(mode="json") for k, v in sorted(self.skills.items())}}
@@ -236,7 +244,7 @@ def load_registry(path: str | Path | None = None) -> Registry:
     Example:
         >>> reg = load_registry()
         >>> len(reg.skills), reg.get("sit").status
-        (9, 'unsupported')
+        (10, 'unsupported')
     """
     p = Path(path) if path else default_skills_path()
     raw = p.read_bytes()

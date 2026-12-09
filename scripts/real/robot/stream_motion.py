@@ -10,8 +10,11 @@ Wire format: gear_sonic_deploy's packed message (zmq_packed_message_subscriber.h
 all frames: joint_pos / joint_vel (N, 29) f32 in the CSV's (IsaacLab) order, body_quat (N, 1, 4) root wxyz f64,
 frame_index (N,) i64, catch_up False. The deploy SUB-connects to tcp://<host>:<port>; this script binds it.
 
+With --manager (controller started with --input-type zmq_manager, run_real.sh WALK=1) it first sends the 'command'
+topic with planner=0, which switches that controller from its walking planner to streamed-motion mode.
+
 Needs numpy + pyzmq (the Orin's system python3 has both). Usage:
-  python3 stream_motion.py <deploy>/reference/ah_<run>/<motion> [--port 5556] [--topic pose]
+  python3 stream_motion.py <deploy>/reference/ah_<run>/<motion> [--port 5556] [--topic pose] [--manager]
 Sample output:
   stream_motion: press_stand, 1420 frames (28.4 s at 50 Hz) -> tcp://127.0.0.1:5556 topic 'pose'
   sent (375 KB); the controller plays it now
@@ -38,13 +41,28 @@ def load_reference(d):
 
 def pack(fields, topic):
     """[topic][1280-byte JSON header][fields back to back], as upstream's pack_pose_message (version 1)."""
-    names = {np.dtype(np.float32): "f32", np.dtype(np.float64): "f64", np.dtype(np.int64): "i64", np.dtype(bool): "bool"}
+    names = {np.dtype(np.float32): "f32", np.dtype(np.float64): "f64", np.dtype(np.int64): "i64", np.dtype(bool): "bool",
+             np.dtype(np.int32): "i32", np.dtype(np.uint8): "u8"}
     head = {"v": 1, "endian": "le", "count": 1,
             "fields": [{"name": k, "dtype": names[v.dtype], "shape": list(v.shape)} for k, v in fields.items()]}
     h = json.dumps(head, separators=(",", ":")).encode()
     if len(h) > HEADER_SIZE:
         sys.exit("header too large")
     return topic.encode() + h.ljust(HEADER_SIZE, b"\x00") + b"".join(np.ascontiguousarray(v).tobytes() for v in fields.values())
+
+
+def command_message(start=False, stop=False, planner=True):
+    """zmq_manager 'command' topic: start / stop control, planner (1) or streamed-motion (0) mode."""
+    u8 = lambda v: np.array([1 if v else 0], np.uint8)
+    return pack({"start": u8(start), "stop": u8(stop), "planner": u8(planner)}, "command")
+
+
+def pose_message(motion_dir, topic="pose"):
+    """One packed 'pose' message with every frame of a reference folder; returns (message, n_frames)."""
+    jp, jv, bq = load_reference(motion_dir)
+    n = len(jp)
+    return pack({"joint_pos": jp, "joint_vel": jv, "body_quat": bq, "frame_index": np.arange(n, dtype=np.int64),
+                 "catch_up": np.array([False])}, topic), n
 
 
 def main():
@@ -54,19 +72,23 @@ def main():
     ap.add_argument("--port", type=int, default=5556)
     ap.add_argument("--topic", default="pose")
     ap.add_argument("--connect-wait-s", type=float, default=1.5, help="let the deploy's subscriber connect first")
+    ap.add_argument("--manager", action="store_true",
+                    help="controller runs --input-type zmq_manager (WALK=1): switch it to streamed-motion mode first")
     a = ap.parse_args()
     import zmq
 
-    jp, jv, bq = load_reference(a.motion_dir)
-    n = len(jp)
-    msg = pack({"joint_pos": jp, "joint_vel": jv, "body_quat": bq, "frame_index": np.arange(n, dtype=np.int64),
-                "catch_up": np.array([False])}, a.topic)
+    msg, n = pose_message(a.motion_dir, a.topic)
     print(f"stream_motion: {os.path.basename(os.path.normpath(a.motion_dir))}, {n} frames ({n / 50:.1f} s at 50 Hz) "
           f"-> tcp://{a.host}:{a.port} topic '{a.topic}'", flush=True)
     sock = zmq.Context.instance().socket(zmq.PUB)
     sock.setsockopt(zmq.LINGER, 2000)
     sock.bind(f"tcp://{a.host}:{a.port}")
     time.sleep(a.connect_wait_s)
+    if a.manager:  # mode switch: safety reset + ZMQ streaming on; then the pose message starts the motion
+        for _ in range(3):
+            sock.send(command_message(planner=False))
+            time.sleep(0.1)
+        time.sleep(0.5)
     sock.send(msg)
     print(f"sent ({len(msg) // 1000} KB); the controller plays it now (if ZMQ streaming mode is on: Enter)", flush=True)
     time.sleep(1.0)
