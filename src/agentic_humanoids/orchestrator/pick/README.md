@@ -187,5 +187,6 @@ scripts/remote/clifford/run_job.sh <gpu> logs/m0b_sort_probe_tall10.log .envs/so
 ```
 
 `summary.json` of a `t_sort_probe` run has `pick_detector`, `basket_detector`, `place_given_pick`,
-`final_rest_in_container` (+ `_given_pick`), the failure modes,
+`final_rest_in_container` (+ `_given_pick`; added after the two runs above, whose stored `summary.json` predates it:
+their final-pose counts come from `pick_place_summary` applied to their `rows.jsonl`), the failure modes,
 `by_side`, `release_from_centre_mm` and `wall_s_per_episode`.
