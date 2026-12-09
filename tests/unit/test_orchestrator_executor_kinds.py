@@ -106,3 +106,27 @@ def test_unregistered_kind_is_an_error_result_without_an_emitter():
         assert r.status.value == "ERROR" and "not registered" in r.error.message
     finally:
         register_executor_kind(old, override=True)
+
+
+#: skill id -> (catalogue configs/skills.yaml executor.kind, dispatch configs/orchestrator_executors.yaml kind); documented
+#: in orchestrator/README.md "Which file decides the executor" (the dispatch reads only the second)
+KNOWN_KIND_DIFFERENCES = {
+    "pick_top_table": ("generated_reach", None),
+    "reach": ("generated_reach", None),
+    "rotate_wrist": ("mechanical", None),
+    "place": (None, "engineered_place"),
+    "return_to_ready": (None, "ready"),
+}
+
+
+def test_catalogue_vs_dispatch_kinds_known_differences():
+    from agentic_humanoids.skills.catalogue import load_catalogue
+
+    cat, cfg = load_catalogue(), load_executors_config()
+    diff = {}
+    for sid in sorted(set(cat.skills) | set(cfg.skills)):
+        a = getattr(getattr(cat.skills.get(sid), "executor", None), "kind", None)
+        b = cfg.skills[sid].kind if sid in cfg.skills else None
+        if a != b:
+            diff[sid] = (a, b)
+    assert diff == KNOWN_KIND_DIFFERENCES

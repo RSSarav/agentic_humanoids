@@ -455,6 +455,14 @@ and `execute_skill` / `validate_request` look up, in order:
    `UNKNOWN_SKILL` for ids the 030 registry does not know and `INVALID_REQUEST` `skill_not_executable` for known ids API-2
    cannot run are unchanged.
 
+**Which file decides the executor.** API-2 dispatch reads only `configs/orchestrator_executors.yaml` (and the override
+layer); the `executor.kind` of the M1 catalogue (`configs/skills.yaml`) is not read by the dispatch. The two are not
+reconciled yet; they differ for `reach` and `pick_top_table` (catalogue `generated_reach`, not mapped here: the press
+path, `reach` is `INVALID_REQUEST` `skill_not_executable`), `rotate_wrist` (catalogue `mechanical`, runs through the
+override layer), and `place` / `return_to_ready` (mapped here, not in the catalogue). `shift_stance` is in neither (override
+layer, `orchestrator/__init__.py`). `test_orchestrator_executor_kinds.py::test_catalogue_vs_dispatch_kinds_known_differences`
+pins this list, so a new difference fails until it is written down here.
+
 | kind | runs | skills (yaml) |
 |---|---|---|
 | `generated_reach` | the press path; with `params.grasp: true` the attachment-grasp pick (`pick.execute_pick_skill`) | `press_button`, `press_button_stand`, `pick_side_table`, `pick_ground` |

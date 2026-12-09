@@ -4,7 +4,8 @@
 # still overrides any id. Kinds: generated_reach (API-1 clip re-planned in the measured pelvis frame; params.grasp: the
 # attachment-grasp pick of orchestrator.pick, else the press path), engineered_place (orchestrator.pick place),
 # walk (orchestrator.walk), named_clip (orchestrator.play_motion), ready (return to the ready posture,
-# orchestrator.executors.ready).
+# orchestrator.executors.ready). API-2 dispatch reads THIS file, not the executor.kind of configs/skills.yaml (M1
+# catalogue); the two are not reconciled yet (differences: orchestrator/README.md "Which file decides the executor").
 config_version: 1
 skills:
   press_button: {kind: generated_reach}
