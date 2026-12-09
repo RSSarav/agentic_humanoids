@@ -42,7 +42,7 @@ def headline_row(s: dict[str, Any]) -> str:
 
     Example: see the module docstring.
     """
-    a = s.get("agent_metrics") or {}
+    a = (s.get("agent_metrics") or {}) if s["n_episodes"] else {}  # no episode: every agent cell is "-"
     u = (a.get("usage") or {}).get("per_episode") or {}
     tok = "-" if not u.get("input_tokens") else f"{u['input_tokens']['mean']:.0f} / {u['output_tokens']['mean']:.0f}"
     cost = "-" if not a else ("not recorded" if not u.get("cost_usd") else f"{u['cost_usd']['mean']:.4f}")
