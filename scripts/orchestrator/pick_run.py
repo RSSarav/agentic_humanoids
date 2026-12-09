@@ -300,7 +300,9 @@ def pick_place_summary(rows: list[dict]) -> dict:
 
     ``final_rest_in_container`` counts the cells whose held object ends (last telemetry step of ``place``) inside the
     container's inner walls in xy (``place.final_obj_in_aabb``), whatever the strict BasketDetector said: the detector
-    also fails a cube released outside its shrunk box that then lands inside.
+    also fails a cube released outside its shrunk box that then lands inside. ``place_detector`` (= ``basket_detector``,
+    the older key) counts each row's ``place_success``: the container rest detector with ``place.mode: closed_loop``, the
+    strict BasketDetector with ``open_loop``; ``basket_detector_087_alongside`` always counts the strict BasketDetector.
 
     Example:
         >>> rows = [{"pick_success": True, "place_success": True, "side": "right", "release_from_centre_mm": 12.0, "wall_s": 100.0,
@@ -311,8 +313,8 @@ def pick_place_summary(rows: list[dict]) -> dict:
         ('1/2', '1/2', '1/1', {'grasp_window': 1})
         >>> s["by_side"]["left"], s["release_from_centre_mm"]["median"], s["wall_s_per_episode"]["median"]
         ({'n': 1, 'pick': 0, 'place': 0}, 12.0, 90.0)
-        >>> s["final_rest_in_container"], s["final_rest_in_container_given_pick"]
-        ('1/2', '1/1')
+        >>> s["final_rest_in_container"], s["final_rest_in_container_given_pick"], s["place_detector"]
+        ('1/2', '1/1', '1/2')
     """
     n = len(rows)
     kp = sum(1 for r in rows if r.get("pick_success"))
@@ -344,7 +346,7 @@ def pick_place_summary(rows: list[dict]) -> dict:
     return {"pick_detector": f"{kp}/{n}", "pick_wilson95": [round(x, 3) for x in wilson_ci(kp, n)], "basket_detector": f"{kb}/{n}",
             "basket_wilson95": [round(x, 3) for x in wilson_ci(kb, n)], "place_given_pick": f"{kpb}/{kp}",
             "final_rest_in_container": f"{kf}/{n}", "final_rest_in_container_given_pick": f"{kpf}/{kp}",
-            "basket_detector_087_alongside": f"{ko}/{n}",
+            "place_detector": f"{kb}/{n}", "basket_detector_087_alongside": f"{ko}/{n}",
             "release_err_xy_mm": stats([float(r["place"]["release_err_xy_mm"]) for r in rows if (r.get("place") or {}).get("release_err_xy_mm") is not None]),
             "release_clearance_above_rim_m": stats([float(r["place"]["release_clearance_above_rim_m"]) for r in rows
                                                     if (r.get("place") or {}).get("release_clearance_above_rim_m") is not None]),

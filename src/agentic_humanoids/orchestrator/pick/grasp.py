@@ -199,6 +199,8 @@ def plan_side_back(obj: dict, stance: Pose, support_top_z: float, cfg: Any, side
         >>> from agentic_humanoids.orchestrator.pick.config import PRE_PLACE_FIX
         >>> g = plan_side_back(obj, Pose([0.3, 0.0, 0.0]), 0.86, load_pick_config(PRE_PLACE_FIX)); g.side, g.grasp_w.round(3).tolist()
         ('left', [0.68, 0.066, 0.929])
+        >>> g = plan_side_back(obj, Pose([0.3, 0.0, 0.0]), 0.86, load_pick_config()); g.extra["style"], g.grasp_w.round(3).tolist()
+        ('side_palm', [0.575, 0.192, 0.929])
     """
     from agentic_humanoids.sim.grasp import surface_distance
 
