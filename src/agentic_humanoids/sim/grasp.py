@@ -220,7 +220,8 @@ def canonical_rel(shape: str, size, rel0: Pose, side: str, cfg: GraspConfig) -> 
     """
     R0 = quat_to_mat(rel0.quat)
     R = R0 if shape == "sphere" else _nearest_axis_rotation(R0)
-    half_y = float(np.abs(R[1]) @ primitive_half_extents(shape, size))  # object extent along the palm normal
+    half = primitive_half_extents(shape, size)
+    half_y = float(half[0]) if shape == "sphere" else float(np.abs(R[1]) @ half)  # object extent along the palm normal
     sgn = -1.0 if side == "left" else 1.0
     pos = np.array([cfg.snap_pocket_x_m, sgn * (cfg.snap_palm_surface_m + cfg.snap_gap_m + half_y), 0.0])
     return Pose(pos, mat_to_quat(R))
