@@ -22,7 +22,12 @@ perception's `gt` and `oracle` backends use.
    modified.
 3. **Attachment grasp.** Dex3 fingers are fixed joints in SONIC's asset. `AttachGrasp` attaches the object
    nearest the palm when the grasp window is open, the palm is within 4 cm of the object's surface, and the
-   relative speed is below 0.25 m/s. While attached, gravity is off for the object and its pose is written every
+   relative speed is below 0.25 m/s (`attach_rule: surface`). With `attach_rule: region` it attaches only when the
+   object centre is inside a palm-frame box between thumb and fingers (bounded by the measured hand plate; the object's
+   palm-side face at most 2.5 cm off the palm), and `snap: true` blends it to a canonical in-hand pose over 0.3 s;
+   `max_snap_m` / `max_snap_deg` refuse (or flag) an attach whose snap would exceed 0.05 m / 30 deg. Events report the
+   attach offset (palm point to object surface), the object centre in the palm frame and the snap displacement;
+   `AttachGrasp.refusals` counts refused attach steps by reason. While attached, gravity is off for the object and its pose is written every
    control step. Every result that uses it must say "attachment grasp".
 4. **Detectors** are pure `update` / `result` state machines that echo their thresholds: button (**contact rule**, the
    default: cap travel at least the threshold for 3 consecutive steps while a PhysX contact sensor on the cap reports
@@ -44,7 +49,8 @@ perception's `gt` and `oracle` backends use.
 | `button_scene_spec(face_center, yaw, r, protrusion)` | the button as a ground-truth object |
 | `tier_config("main" | "stress", **overrides)`, `sweep_cells(tier)`, `press_command()` | button tiers and sweep grid |
 | `ButtonSceneHandle(scene).set_spring(env_ids, k, c)`, `.button_contact_force()` | per-env spring, cap force |
-| `AttachGrasp(cfg, objects).update(step, active, palm_pose, palm_vel, obj_poses, obj_vels) -> [GraspEvent]` | grasp state machine |
+| `AttachGrasp(cfg, objects, side="right").update(step, active, palm_pose, palm_vel, obj_poses, obj_vels) -> [GraspEvent]` | grasp state machine (surface or palm-region rule, optional snap) |
+| `ContainerRestDetector(inner_aabb, half_extents, cfg, dt_s).update(ContainerState(...))` | container place: at rest inside the inner volume, any orientation, bounces allowed (reasons `inside`, `bounced_out`, `rim_resting`, `still_moving`, `not_released`) |
 | `ButtonDetector`, `PickDetector`, `BasketDetector`, `KickDetector(direction)`, `SeatedDetector.from_spec(spec)`, `SquatDetector(cfg, dt_s, standing_z)`, `PunchDetector(pad, cfg, dt_s)` | detectors |
 | `ButtonDetector.result()` keys `rule`, `contact_data`, `success_contact`, `success_legacy`, `activating_link`, `peak_hand_force_n` (added; `success` follows the configured rule) | contact-verified button press |
 | `ButtonSceneHandle(scene).cap_contact(env_id)` -> `CapContact` (hand / total / non-hand force, force per Dex3 link) | live cap contact sensor |
@@ -70,7 +76,7 @@ travel 2-3 mm). The commanded press goes 15-20 mm past the face with a 0.3-0.5 s
 ## Configs read
 
 `configs/scenes/button.yaml` (button base = main tier), `configs/sim/button_tiers.yaml`,
-`configs/sim/scenes/*.yaml`, `configs/sim/grasp.yaml`, `configs/sim/detectors.yaml` (`pick`, `basket`, `kick`, `sit`, `squat`, `punch`), `configs/sim/m3a_smoke.yaml`
+`configs/sim/scenes/*.yaml`, `configs/sim/grasp.yaml`, `configs/sim/detectors.yaml` (`pick`, `basket`, `container`, `kick`, `sit`, `squat`, `punch`), `configs/sim/m3a_smoke.yaml`
 (smoke runs, scripted probe, acceptance thresholds), `configs/sim/hand_collision_vertices.npz`,
 `configs/sim/dex3_link_hulls.npz` (per-link Dex3 hulls for contact attribution and the offline verifier).
 

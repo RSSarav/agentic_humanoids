@@ -203,12 +203,14 @@ class StubApi1:
 
 
 def _pick_rt(tmp_path):
-    from agentic_humanoids.orchestrator.pick.config import load_pick_config
+    from agentic_humanoids.orchestrator.pick.config import PRE_PLACE_FIX, load_pick_config
     from agentic_humanoids.orchestrator.pick.execute import PickRuntime
     from agentic_humanoids.orchestrator.pick.fakes import KinematicPickRuntime
     from agentic_humanoids.orchestrator.pick.scenes import target_of, task_scene
 
-    pcfg = load_pick_config(["grasp.ik.restarts=12"])
+    # StubApi1's synthetic clips have no reach the side_palm transit can use (the place-fix default needs the pick
+    # bank, see test_orchestrator_pick.py); these tests are about events, so they run the pre-place-fix side_back pick
+    pcfg = load_pick_config(["grasp.ik.restarts=12", *PRE_PLACE_FIX])
     sim = KinematicPickRuntime(pcfg, task_scene(pcfg, "t_sort_probe", layout=0))
     tgt = target_of(pcfg, "t_sort_probe", 0)[0]
     o = sim.objects()[tgt]

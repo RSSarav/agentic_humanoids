@@ -37,7 +37,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Any, Iterable, Mapping
+from typing import Any, Callable, Iterable, Mapping
 
 import numpy as np
 
@@ -123,6 +123,7 @@ class RunVideoRecorder:
         self.alert = alert
         self.labels: dict[str, Any] = {}
         self.hooks: list[OverlayHook] = []
+        self.pre_capture: list[Callable[[], None]] = []  # called before every capture (e.g. move a follow camera)
         self.active = True
         self.steps = 0
         self.rows: list[dict] = []
@@ -182,6 +183,12 @@ class RunVideoRecorder:
             (1, 1)
         """
         t0 = time.perf_counter()
+        for fn in self.pre_capture:
+            try:
+                fn()
+            except Exception as e:  # noqa: BLE001  (a camera move must never stop the run)
+                if len(self.errors) < 20:
+                    self.errors.append(f"pre_capture {fn!r}: {e!r}")
         if self.gate is not None and getattr(self.gate, "enabled", False):
             self.gate.render_now(self.renders_per_capture)
         t1 = time.perf_counter()
