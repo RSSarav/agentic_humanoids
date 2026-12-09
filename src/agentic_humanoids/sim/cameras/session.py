@@ -131,7 +131,7 @@ class VideoSession:
 
         Example (GPU)::
 
-            s.attach(rt.tr); sorted(s.sensors)        # ['closeup', 'world']
+            s.attach(rt.tr); sorted(s.sensors)        # ['closeup', 'hand', 'world']
         """
         self.tracker = tracker
         if self.source != "isaac_rtx":

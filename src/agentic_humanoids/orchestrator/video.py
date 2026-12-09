@@ -51,7 +51,7 @@ def make_video_session(scene_kind: str | None, record: bool | None = None, overr
     Example:
         >>> s = make_video_session("ball_basket", env={})
         >>> s.preset, sorted(s.cams), s.source, s.gate_ok, s.apply_rtx
-        ('tabletop', ['closeup', 'world'], 'mujoco_egl', True, True)
+        ('tabletop', ['closeup', 'hand', 'world'], 'mujoco_egl', True, True)
         >>> make_video_session("ball_basket", record=False).source
         'off'
         >>> make_video_session("button", perception_camera=True) is None
