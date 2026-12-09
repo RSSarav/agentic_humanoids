@@ -17,12 +17,20 @@ Usage (from the repository root; any Python >= 3.10 with PyYAML)::
     python3 scripts/tools/release_scan.py --json logs/release_scan.json   # hits, counts and scanned refs as JSON
     python3 scripts/tools/release_scan.py --local-files <main checkout>/configs/cluster.env  # from a worktree
 
-Example output (last lines)::
+Example output, excerpt of a real run (``--tree --revs HEAD`` at ``c8c30cc``, P4-licence review fixes;
+``logs/p4fix_scan_head_tree.log``)::
 
-    rule secret_private_key                0 hits
-    rule abs_home_path                     3 hits in 2 files
-    large blobs (>= 1048576 B): 4
-    RELEASE_SCAN: secrets=0 hygiene=31 large=4
+    revisions (1):
+        c8c30cc9ec12  HEAD
+    local terms: 8 from ['cluster.env']; missing: ['hosts.env']
+    WARNING: local term files missing; the local_term count below does not cover them (pass --local-files ...)
+    rule secret_assignment                0 hits
+    rule abs_home_path                    2 hits in 2 files
+        scripts/remote/clifford/README.md:80  /hom...
+        tests/unit/test_run_job_share.py:149  /hom...
+    large blobs (>= 1048576 B): 1
+             1597332  configs/sim/hand_collision_vertices.npz
+    RELEASE_SCAN: secrets=0 hygiene=601 large=1
 
 Exit code: 0 if no ``secret_*`` rule matched, 1 otherwise (hygiene hits never fail the run).
 """
@@ -345,7 +353,8 @@ def to_json(res: ScanResult, cfg: dict) -> dict:
         hs = [h for h in res.hits if h.rule == rule]
         counts[rule] = {"hits": len(hs), "files": len({h.path for h in hs})}
     return {"revs": res.revs, "n_blobs": res.n_blobs, "n_commits": res.n_commits, "n_tags": res.n_tags,
-            "term_files_loaded": res.term_files_loaded, "term_files_missing": res.term_files_missing,
+            "term_files_loaded": [Path(f).name for f in res.term_files_loaded],
+            "term_files_missing": [Path(f).name for f in res.term_files_missing],
             "n_terms": res.n_terms, "n_author_emails": len(res.author_emails),
             "n_committer_emails": len(res.committer_emails), "n_names": len(res.names),
             "n_secret": res.n_secret, "n_hygiene": res.n_hygiene, "counts": counts,
