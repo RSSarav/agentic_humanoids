@@ -244,20 +244,28 @@ def pick_place_summary(rows: list[dict]) -> dict:
     """PickDetector / BasketDetector counts over all cells (x/n), place given a successful pick, pick failure modes,
     ``release_from_centre_mm`` and per-hand counts of a pick -> place grid.
 
+    ``final_rest_in_container`` counts the cells whose held object ends (last telemetry step of ``place``) inside the
+    container's inner walls in xy (``place.final_obj_in_aabb``), whatever the strict BasketDetector said: the detector
+    also fails a cube released outside its shrunk box that then lands inside.
+
     Example:
         >>> rows = [{"pick_success": True, "place_success": True, "side": "right", "release_from_centre_mm": 12.0, "wall_s": 100.0,
-        ...          "pick": {"failure_mode": None}, "place": {"failure_mode": None}},
+        ...          "pick": {"failure_mode": None}, "place": {"failure_mode": None, "final_obj_in_aabb": True}},
         ...         {"pick_success": False, "place_success": False, "side": "left", "release_from_centre_mm": None, "wall_s": 80.0,
         ...          "pick": {"failure_mode": "grasp_window"}, "place": {"failure_mode": "not_holding"}}]
         >>> s = pick_place_summary(rows); s["pick_detector"], s["basket_detector"], s["place_given_pick"], s["pick_failure_modes"]
         ('1/2', '1/2', '1/1', {'grasp_window': 1})
         >>> s["by_side"]["left"], s["release_from_centre_mm"]["median"], s["wall_s_per_episode"]["median"]
         ({'n': 1, 'pick': 0, 'place': 0}, 12.0, 90.0)
+        >>> s["final_rest_in_container"], s["final_rest_in_container_given_pick"]
+        ('1/2', '1/1')
     """
     n = len(rows)
     kp = sum(1 for r in rows if r.get("pick_success"))
     kb = sum(1 for r in rows if r.get("place_success"))
     kpb = sum(1 for r in rows if r.get("pick_success") and r.get("place_success"))
+    kf = sum(1 for r in rows if (r.get("place") or {}).get("final_obj_in_aabb"))
+    kpf = sum(1 for r in rows if r.get("pick_success") and (r.get("place") or {}).get("final_obj_in_aabb"))
     pmodes: dict[str, int] = {}
     lmodes: dict[str, int] = {}
     sides: dict[str, dict] = {}
@@ -280,6 +288,7 @@ def pick_place_summary(rows: list[dict]) -> dict:
 
     return {"pick_detector": f"{kp}/{n}", "pick_wilson95": [round(x, 3) for x in wilson_ci(kp, n)], "basket_detector": f"{kb}/{n}",
             "basket_wilson95": [round(x, 3) for x in wilson_ci(kb, n)], "place_given_pick": f"{kpb}/{kp}",
+            "final_rest_in_container": f"{kf}/{n}", "final_rest_in_container_given_pick": f"{kpf}/{kp}",
             "pick_failure_modes": pmodes, "place_failure_modes_after_pick": lmodes, "by_side": sides,
             "release_from_centre_mm": stats(rel), "wall_s_per_episode": stats(walls)}  # fmt: skip
 

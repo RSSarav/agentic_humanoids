@@ -236,6 +236,27 @@ def test_place_uses_the_cube_half_extent_on_the_fake(pcfg, tmp_path):
         assert min(abs(dz - h) for h in pcfg.place.release_heights_m) < 2e-4  # rounded to 0.1 mm
 
 
+def test_pick_place_summary_counts_final_rest_separately_from_the_detector():
+    """M0b review: a cube released outside the BasketDetector's shrunk box that lands inside the basket is a detector
+    failure but a final-rest success; the summary reports both."""
+    import importlib.util
+    from pathlib import Path
+
+    path = Path(__file__).resolve().parents[2] / "scripts/orchestrator/pick_run.py"
+    spec = importlib.util.spec_from_file_location("pick_run_m0b", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    def row(pick: bool, det: bool, final: bool | None) -> dict:
+        return {"pick_success": pick, "place_success": det, "side": "right", "release_from_centre_mm": None, "wall_s": 1.0,
+                "pick": {"failure_mode": None if pick else "drift"},
+                "place": {"failure_mode": None if det else ("drop" if pick else "not_holding"), "final_obj_in_aabb": final}}
+
+    rows = [row(True, True, True), row(True, False, True), row(True, False, False), row(False, False, None)]
+    s = mod.pick_place_summary(rows)
+    assert (s["basket_detector"], s["final_rest_in_container"], s["final_rest_in_container_given_pick"]) == ("1/4", "2/4", "2/3")
+
+
 # ---------------------------------------------------------------------------------------------------------- API-3
 def test_api3_ball_to_basket_and_plan_only(pcfg, tmp_path):
     from agentic_humanoids.agent import GoldenSet

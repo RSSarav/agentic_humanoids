@@ -190,3 +190,9 @@ for dynamic props, `prop_probe_*`, `grasp_active`, `attached` (object index + 1,
 - Skipped doctests: 27 need a live Isaac app, 6 need the trajgen env (verified there), 6 need files under `runs/`
   (run with the skip removed by `tests/unit/test_sim_doctest_data.py`).
 - Videos are MuJoCo kinematic replays of recorded Isaac states (ADR-07).
+- **Open request from orchestrator M0b (cube place, not changed here):** `BasketDetector` treats the held object as a
+  ball of radius r. With a non-spherical object (r = largest half extent) it fails (a) an object released outside
+  the box shrunk by r that still lands inside, and (b) a 6 x 6 x 10 cm cube that tips onto its side on the floor
+  (centre z 0.042 m < floor bound 0.059 m). In M0b, 5 of the 6 released cubes came to rest on the basket floor; it
+  passed 1. See `orchestrator/pick/README.md` (M0b). Request for M5: a final-pose container detector (object at
+  rest inside the inner walls, orientation-aware floor bound) next to the strict one.
