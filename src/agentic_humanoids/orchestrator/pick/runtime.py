@@ -262,8 +262,8 @@ class IsaacPickRuntime(RunVideoMixin, PickRuntimeBase):
             ``configs/ui.yaml``) or a ``sim.cameras.VideoSession`` (``orchestrator.video.make_video_session``). With a
             perception ``camera`` it is dropped unless ``video.record.with_perception`` is true (``runtime_video``).
         app_hooks: extra ``SonicTracker`` app hooks run before SONIC builds the env (after the video's own hooks), e.g.
-            ``[sim.cameras.world_camera_app_hook(wc)]`` (needs ``tracker_overrides={"enable_cameras": True}`` and bwrap
-            on clifford).
+            ``[sim.cameras.world_camera_app_hook(wc)]`` for the third-person world camera (needs
+            ``tracker_overrides={"enable_cameras": True}`` and bwrap on clifford).
 
     Example (GPU)::
 
