@@ -333,3 +333,18 @@ def test_frontend_names_the_deciding_model():
             "H.deciderLabel(null, undefined, false)]));")  # fmt: skip
     out = json.loads(subprocess.run(["node", "-e", code], capture_output=True, text=True, check=True).stdout)
     assert out == ["claude-haiku-5-5", "claude-haiku-5-5 (replayed)", "narrated_mock_loop", "the agent"]
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_frontend_moves_perceived_objects_into_world_or_skips_them():
+    """The canvas draws in one frame: with state.jsonl that is world, so a perceived (robot_base) centroid goes through
+    the robot_base pose at perception time, and an object whose world pose is unknown is not drawn."""
+    js = ROOT / "src" / "agentic_humanoids" / "ui" / "static" / "app.js"
+    row = {"root_pos": [1.0, 2.0, 0.78], "root_quat_wxyz": [0.7071067811865476, 0, 0, 0.7071067811865476]}  # yaw +90 deg
+    code = (f"const H = require({json.dumps(str(js))}); const row = {json.dumps(row)};"
+            "const r = H.perceivedToWorld([0.5, 0.0, 0.8], 'robot_base', row).map(v => Math.round(v * 1e6) / 1e6);"
+            "console.log(JSON.stringify([r, H.perceivedToWorld([0.5, 0.1, 0.8], 'world', null),"
+            "H.perceivedToWorld([0.5, 0.0, 0.8], 'robot_base', null), H.perceivedToWorld([0.5, 0.0, 0.8], 'camera', row),"
+            "H.perceivedToWorld([0.5, 0.0, 0.8], 'robot_base', {root_pos: [1, 2, 0.78]})]));")  # fmt: skip
+    out = json.loads(subprocess.run(["node", "-e", code], capture_output=True, text=True, check=True).stdout)
+    assert out == [[1.0, 2.5], [0.5, 0.1], None, None, None]

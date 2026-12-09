@@ -14,7 +14,9 @@ handler → grasp mode. Around the chat the page shows:
 - the session status and counters (turn, tool calls, failures);
 - per-cube sort chips (final `per_object` verdicts at the end);
 - detector chips (`pick` / `container` verdicts per step);
-- a top-down 2D canvas of objects, buckets and the robot pelvis;
+- a top-down 2D canvas of objects, buckets and the robot pelvis, in one frame named under it: world when the run has
+  `state.jsonl` (an object missing from a state row is moved from its `robot_base` perception into world with the pelvis
+  pose at perception time, or not drawn when that pose is unknown), else the perception frame with the robot at its origin;
 - the run video when `<run>/video/*.mp4` exists. Clicking a card seeks the video to that event's frame.
 
 Replay mode only: `python -m agentic_humanoids.ui --replay runs/ui/<run>` streams a recorded `events.jsonl` (schema
@@ -37,8 +39,11 @@ Replay mode only: `python -m agentic_humanoids.ui --replay runs/ui/<run>` stream
   (1 s, 2 s, ... up to 5 s back-off) with that value, so the chat continues with no gap and no repeat.
 - **Canvas.** Object positions come from the last `perception_result`. Holding and placed come from the last tool
   result's `data.state`. When the run has `state.jsonl` (`common.events.StateSampler`, Isaac runs), the pelvis
-  position, yaw and object poses come from the row at the current event's `t_wall` (world frame). Without it, the
-  robot is drawn at the perception frame's origin (`robot_base`).
+  position, yaw and object poses come from the row at the current event's `t_wall` (world frame); an object the row
+  lacks is moved from `robot_base` into world with the row at its `perception_result`'s `t_wall`
+  (`perceivedToWorld`), or left out when that pose is unknown. Without it, everything is drawn in the perception
+  frame (`robot_base`) with the robot at its origin. The label under the canvas names the frame and any moved or
+  left-out objects.
 
 ## Environment
 

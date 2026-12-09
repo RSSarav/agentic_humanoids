@@ -29,7 +29,8 @@ browser page served by its own process. The page reads a run folder that the epi
 - **Side panels:**
   - per-cube sort chips (final `per_object` verdicts);
   - every `detector_status` as a chip;
-  - a top-down canvas of objects, buckets and the robot pelvis;
+  - a top-down canvas of objects, buckets and the robot pelvis, in one labelled frame: world with `state.jsonl`
+    (perceived objects the state lacks are moved into world, or left out), else the perception frame;
   - the run video (a card click seeks it to that event's `video_frame`).
 
 ## Run it
