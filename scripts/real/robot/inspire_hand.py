@@ -20,6 +20,8 @@ Usage:
   inspire_hand.py grasp --hand SPEC [--yes]          # MOVES: opens, closes the fingers, then the thumb; HELD or EMPTY
   inspire_hand.py track --hand SPEC --at 12.5:right:grasp --at 20:right:release --start-on CSV [--yes]
                                                      # MOVES: timed actions from the start of a reference playback
+  inspire_hand.py track --config gripper.json --track FILE --start-on epoch --t0 UNIX_SECONDS --result FILE [--yes]
+                                                     # MOVES: the same from a clock time; hands from a gripper.json
 
 Sample output (wiggle on one hand):
   right tcp:192.168.123.211 id 1
@@ -58,6 +60,7 @@ POSES = {"open": [1000] * 6, "half": [500] * 6, "close": [0] * 6}
 G1_TCP = (("left", "192.168.123.210"), ("right", "192.168.123.211"), ("factory", "192.168.11.210"))
 MOVING = ("wiggle", "move", "calibrate", "grasp", "track")
 TRACK_ACTIONS = ("open", "grasp", "release")
+CONTACT_FORCE = 150   # default --contact-force; a --config file's contact_force replaces it
 SERIAL_GLOBS = ("/dev/ttyUSB*", "/dev/ttyACM*", "/dev/cu.usbserial*", "/dev/cu.wchusbserial*", "/dev/cu.usbmodem*")
 
 
@@ -654,8 +657,53 @@ class Playback:
         return not self.stopped
 
 
+def load_config(a):
+    """Apply --config, a gripper.json as written by GripperCfg.robot_json(): {"hands": {name: {"ip", "port", "unit"}}}
+    gives the hands when no --hand was given, "contact_force" the contact force when no --contact-force was given.
+    Other keys are ignored.
+
+    >>> a = argparse.Namespace(cmd="grasp", hand=None, config=None, contact_force=None)
+    >>> a.hand = ["right=tcp:127.0.0.1"]; load_config(a); a.contact_force
+    150
+    """
+    cfg = {}
+    if a.config:
+        try:
+            with open(a.config) as f:
+                cfg = json.load(f)
+            if not a.hand:
+                a.hand = [f"{n}=tcp:{h['ip']}:{h.get('port', 6000)}#{h.get('unit', 1)}" for n, h in cfg["hands"].items()]
+            if a.contact_force is None and "contact_force" in cfg:
+                a.contact_force = int(cfg["contact_force"])
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
+            raise HandError(f"--config {a.config}: cannot read the hands ({e!r})") from None
+    if a.contact_force is None:
+        a.contact_force = CONTACT_FORCE
+    if not a.hand:
+        raise HandError(f"{a.cmd} needs --hand SPEC or --config FILE")
+
+
+def write_result(path, data):
+    """Write data as JSON to path through a temporary file and a rename: a reader never sees half a file.
+
+    Returns False (and says why) when the file cannot be written.
+    """
+    tmp = f"{path}.tmp"
+    try:
+        with open(tmp, "w") as f:
+            json.dump(data, f, indent=1)
+        os.replace(tmp, path)
+    except OSError as e:
+        print(f"ERROR: cannot write {path}: {e}", file=sys.stderr)
+        return False
+    return True
+
+
 def parse_track(a, names):
-    """Sorted [(t_s, hand name, action)] from --track FILE ({"actions": [{"t_s", "hand", "action"}]}) and --at."""
+    """Sorted [(t_s, hand name, action)] from --track FILE ({"actions": [{"t_s", "hand", "action"}]}) and --at.
+
+    Any other key in the file or in an action (version, motion, fps, frames, duration_s, arm, before, frame) is ignored.
+    """
     rows = []
     try:
         if a.track:
@@ -675,14 +723,20 @@ def parse_track(a, names):
 
 
 def cmd_track(a, hands):
-    """Fire timed hand actions from the start of a reference playback (or from now), logging what the hands did.
+    """Fire timed hand actions from the start of a reference playback (or from now, or from the clock time --t0),
+    logging what the hands did.
 
     grasp = grasp_close; open and release = open the hand. While a hand holds, the lowest force seen on its contact
     joints is tracked and reported at its release. If the playback stops early no further action fires and the hands
-    stay as they are.
+    stay as they are. With --start-on epoch no playback is watched: every action fires, one already due at once.
     """
     by = {h.name: h for h in hands}
     rows = parse_track(a, by)
+    epoch = a.start_on == "epoch"
+    if epoch != (a.t0 is not None):
+        raise HandError("track: --start-on epoch and --t0 UNIX_SECONDS go together")
+    if epoch and a.t0 - time.time() > a.wait:
+        raise HandError(f"track: --t0 is {a.t0 - time.time():.0f} s ahead, more than --wait {a.wait:.0f} s; nothing moved")
     for hand in hands:
         prepare(hand, a)
     events, log = [], open(a.log, "a") if a.log else None
@@ -695,7 +749,7 @@ def cmd_track(a, hands):
             log.write(json.dumps(rec) + "\n")
             log.flush()
 
-    src = None if a.start_on == "now" else Playback(a.start_on)
+    src = None if a.start_on == "now" or epoch else Playback(a.start_on)
     if src:
         print(f"waiting for a playback to start in {a.start_on} (up to {a.wait:.0f} s)", flush=True)
         end = time.monotonic() + a.wait
@@ -704,9 +758,15 @@ def cmd_track(a, hands):
                 raise HandError(f"track: no playback started in {a.start_on} within {a.wait:.0f} s; nothing moved")
             src.poll()
             time.sleep(a.poll)
-    t0 = src.t0 if src else time.time()
-    emit({"event": "start", "t0": round(t0, 3), "seen_late_s": round(src.lag, 3) if src else 0.0})
-    print(f"playback started{f' (seen {src.lag:.2f} s after it was logged)' if src else ''}", flush=True)
+    t0 = src.t0 if src else a.t0 if epoch else time.time()
+    lag = src.lag if src else max(0.0, time.time() - t0)   # epoch: how long after time zero this tool started
+    emit({"event": "start", "t0": round(t0, 3), "seen_late_s": round(lag, 3)})
+    if epoch:
+        due = sum(t <= time.time() - t0 for t, _, _ in rows)
+        print(f"time zero is --t0 {t0:.3f}, {abs(time.time() - t0):.2f} s {'ago' if lag else 'ahead'}; {due} of "
+              f"{len(rows)} actions are already due and fire now; no playback is watched", flush=True)
+    else:
+        print(f"playback started{f' (seen {src.lag:.2f} s after it was logged)' if src else ''}", flush=True)
     holding, fired, sampled, ok = {}, 0, 0.0, True   # holding: hand name -> [contact joints, lowest force on them]
     for t, name, action in rows:
         while True:
@@ -751,7 +811,10 @@ def cmd_track(a, hands):
         print(f"TRACK {'DONE' if ok else 'DONE, A GRASP WAS EMPTY'}: {fired}/{len(rows)} actions")
     if log:
         log.close()
-    return 0 if ok and not stopped else 1, {"t0": t0, "events": events, "stopped_early": stopped}
+    return 0 if ok and not stopped else 1, {
+        "t0": t0, "events": events, "stopped_early": stopped, "planned": len(rows), "fired": fired,
+        "grasps": [e for e in events if e["event"] == "grasp"],                 # each has held, contact, peak_force
+        "still_holding": {n: {"joints": j, "lowest_force": low} for n, (j, low) in holding.items() if j}}
 
 
 def confirm(a, what):
@@ -776,7 +839,7 @@ def main(argv=None):
                        ("grasp", "MOVES: opens, closes the fingers, then the thumb; reports HELD or EMPTY"),
                        ("track", "MOVES: timed open/grasp/release actions from the start of a reference playback")):
         p = sub.add_parser(name, help=text)
-        p.add_argument("--hand", action="append", required=True, metavar="[name=]spec")
+        p.add_argument("--hand", action="append", required=name not in ("grasp", "track"), metavar="[name=]spec")
         p.add_argument("--json", help="also write the result to this file")
         if name == "status":
             p.add_argument("--watch", type=float, default=0.0, help="repeat for this many seconds")
@@ -793,17 +856,28 @@ def main(argv=None):
         if name == "track":
             p.add_argument("--at", action="append", metavar="T:HAND:ACTION", help="e.g. 12.5:right:grasp; repeatable")
             p.add_argument("--track", help='JSON file: {"actions": [{"t_s": 12.5, "hand": "right", "action": "grasp"}]}')
-            p.add_argument("--start-on", default="now", metavar="now|CSV",
-                           help="time zero: now, or the playback start in this motion_playing.csv (path or glob)")
-            p.add_argument("--wait", type=float, default=600.0, help="seconds to wait for the playback to start")
+            p.add_argument("--start-on", default="now", metavar="now|epoch|CSV",
+                           help="time zero: now; or the playback start in this motion_playing.csv (path or glob); or "
+                                "epoch = the clock time --t0. With epoch no playback is watched: actions already due "
+                                "fire at once, and actions KEEP FIRING if the controller stops")
+            p.add_argument("--t0", type=float, metavar="UNIX_SECONDS",
+                           help="with --start-on epoch: time zero on this computer's clock, e.g. 1765200000.123")
+            p.add_argument("--result", metavar="FILE",
+                           help="write the final result as JSON (t0, events, grasps with held, exit_code; or error), "
+                                "through a temporary file and a rename")
+            p.add_argument("--wait", type=float, default=600.0,
+                           help="seconds to wait for the playback to start (epoch: how far ahead --t0 may be)")
             p.add_argument("--sample", type=float, default=0.2, help="seconds between logged hand readings")
             p.add_argument("--log", help="append every event and reading to this file, one JSON object per line")
         if name in ("grasp", "track"):
+            p.add_argument("--config", metavar="FILE",
+                           help="gripper.json (GripperCfg.robot_json()): its hands when no --hand is given, and its "
+                                "contact_force when no --contact-force is given")
             p.add_argument("--fingers", type=int, default=0, help="commanded angle of the four fingers (default 0)")
             p.add_argument("--thumb-rot", type=int, default=0, help="commanded thumb rotation (default 0)")
             p.add_argument("--thumb-bend", type=int, default=0, help="commanded thumb bend (default 0)")
-            p.add_argument("--contact-force", type=int, default=150,
-                           help="fingertip force at which a joint stops closing (default 150)")
+            p.add_argument("--contact-force", type=int,
+                           help=f"fingertip force at which a joint stops closing (default {CONTACT_FORCE})")
             p.add_argument("--poll", type=float, default=0.03, help="seconds between force readings while closing")
         if name == "wiggle":
             p.add_argument("--delta", type=int, default=200, help="how far each joint moves, of 1000 (default 200)")
@@ -816,6 +890,8 @@ def main(argv=None):
     try:
         if a.cmd == "probe":
             return cmd_probe(a)
+        if a.cmd in ("grasp", "track"):
+            load_config(a)
         if a.cmd in MOVING and not confirm(a, f"About to {a.cmd} {', '.join(a.hand)}"):
             return 2
         hands = [Hand(s) for s in a.hand]
@@ -828,9 +904,13 @@ def main(argv=None):
         if a.json:
             with open(a.json, "w") as f:
                 json.dump({"cmd": a.cmd, "stamp": time.strftime("%Y%m%d_%H%M%S"), "hands": out}, f, indent=1)
+        if getattr(a, "result", None) and not write_result(a.result, dict(out, cmd=a.cmd, exit_code=code)):
+            return 2
         return code
     except HandError as e:
         print(f"ERROR: {e}", file=sys.stderr)
+        if getattr(a, "result", None):
+            write_result(a.result, {"cmd": a.cmd, "exit_code": 2, "error": str(e)})
         return 2
 
 

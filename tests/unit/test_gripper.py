@@ -130,3 +130,116 @@ def test_press_checks_the_closed_hand_and_a_grasp_both_envelopes():
     cfg = load_real_config(overrides={"gripper": {"enabled": True}})
     assert table_check_args(cfg, 0.7)["hand_points"] == cfg.gripper.points_closed
     assert len(table_check_args(cfg, 0.7, hand_closed=False)["hand_points"]) == 16
+
+
+# ---- contact stop (HD-07): FORCE_SET does not stop a close, so wait() holds each finger at contact_force ----
+_OBJECT = {2: 300, 3: 300, 4: 440}  # a rigid object under the middle finger, index and thumb: jaw 0.3 open
+
+
+def test_close_on_a_rigid_object_stops_at_contact_with_bounded_force():
+    free = g.FakeModbus(block=_OBJECT)  # what the stop prevents: commanded past the object, the force keeps rising
+    free.write(1486, g.jaw_angles(0.0, g.DEFAULTS))
+    assert max([free.read(1582, 6) for _ in range(100)][-1]) == 4000
+
+    fake = g.FakeModbus(block=_OBJECT)
+    hand = g.InspireHand(fake, g.DEFAULTS)
+    hand.configure()
+    assert hand.set_width(0.0) == [0, 0, 0, 0, 200, 0]
+    w, _ = hand.wait(0.0, timeout_s=2.0)
+    assert w == pytest.approx(0.3) and hand.contact == _OBJECT
+    assert fake.read(1486, 6) == [0, 0, 300, 300, 440, 0]  # blocked fingers re-commanded to where they are
+    step = fake.force_step
+    assert g.DEFAULTS["contact_force"] <= max(hand.peak_force) < g.DEFAULTS["contact_force"] + step
+    assert [fake.read(1582, 6) for _ in range(20)][-1] == [0, 0, 180, 180, 180, 0]  # held: the force no longer rises
+
+
+def test_contact_force_comes_from_the_config_and_an_old_gripper_json_still_works(tmp_path):
+    import json
+
+    hand = g.InspireHand(g.FakeModbus(block=_OBJECT), dict(g.DEFAULTS, contact_force=300))
+    hand.set_width(0.0)
+    hand.wait(0.0)
+    assert max(hand.peak_force) == 300 and hand.contact == _OBJECT
+    old = {k: v for k, v in g.DEFAULTS.items() if k not in ("contact_force", "contact_poll_s")}
+    hand = g.InspireHand(g.FakeModbus(block=_OBJECT), old)  # a config dict without the new keys
+    hand.set_width(0.0)
+    hand.wait(0.0)
+    assert hand.contact == _OBJECT and max(hand.peak_force) == 180
+    path = tmp_path / "gripper.json"
+    path.write_text(json.dumps(old))
+    cfg = g.load_cfg(str(path))
+    assert cfg["contact_force"] == 150 and cfg["contact_poll_s"] == 0.03
+
+
+def test_an_open_is_not_watched_even_with_force_on_the_fingers():
+    fake = g.FakeModbus()
+    hand = g.InspireHand(fake, g.DEFAULTS)
+    hand.set_width(0.0)
+    hand.wait(0.0)
+    opened = hand.set_width(1.0)
+    # still opening, a high force on every finger, thumb rotation not yet at its preset (commanded below its angle)
+    fake.regs[1546:1552] = [500, 500, 500, 500, 500, 990]
+    fake.regs[1582:1588] = [900] * 6
+    w, _ = hand.wait(1.0, timeout_s=1.0)
+    assert w == pytest.approx(0.4583, abs=1e-3) and hand.contact == {} and hand.peak_force == [0] * 6
+    assert fake.writes == [(1486, [0, 0, 0, 0, 200, 0]), (1486, opened)]  # nothing re-commanded
+
+
+def test_a_close_on_nothing_commands_only_the_setpoint():
+    fake = g.FakeModbus()
+    hand = g.InspireHand(fake, g.DEFAULTS)
+    hand.set_width(0.0)
+    fake.regs[1546:1552] = [0, 0, 300, 300, 440, 0]  # short of the target, no force (e.g. finger on finger)
+    w, _ = hand.wait(0.0, timeout_s=2.0)
+    assert 0.25 < w < 0.35 and hand.contact == {} and fake.writes == [(1486, [0, 0, 0, 0, 200, 0])]
+    hand = g.InspireHand(g.FakeModbus(), g.DEFAULTS)  # wait() without set_width on this object: nothing is watched
+    hand.transport.regs[1582:1588] = [900] * 6
+    hand.wait(0.0, timeout_s=0.5)
+    assert hand.transport.writes == [] and hand.contact == {}
+
+
+class _FakeHandHandler(socketserver.BaseRequestHandler):
+    """Modbus TCP in front of one ``FakeModbus`` (one request per connection, as ``ModbusTCP`` sends them)."""
+
+    fake: g.FakeModbus
+
+    def handle(self):
+        _, _, length, unit = struct.unpack(">HHHB", self.request.recv(7))
+        pdu = self.request.recv(length - 1)
+        if pdu[0] == 3:
+            addr, n = struct.unpack(">HH", pdu[1:5])
+            body = struct.pack(f">BB{n}h", 3, 2 * n, *self.fake.read(addr, n))
+        else:
+            addr, n, _ = struct.unpack(">HHB", pdu[1:6])
+            self.fake.write(addr, list(struct.unpack(f">{n}h", pdu[6:6 + 2 * n])))
+            body = struct.pack(">BHH", 0x10, addr, n)
+        self.request.sendall(struct.pack(">HHHB", 1, 0, len(body) + 1, unit) + body)
+
+
+def test_cli_close_reports_the_contact_stop(tmp_path, capsys):
+    import json
+
+    _FakeHandHandler.fake = fake = g.FakeModbus(block=_OBJECT)
+    srv = socketserver.TCPServer(("127.0.0.1", 0), _FakeHandHandler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    cfg = {k: v for k, v in g.DEFAULTS.items() if k not in ("contact_force", "contact_poll_s")}  # an old gripper.json
+    cfg["hands"] = {"right": {"ip": "127.0.0.1", "port": srv.server_address[1], "unit": 1}}
+    path = tmp_path / "gripper.json"
+    path.write_text(json.dumps(cfg))
+    try:
+        assert g.main(["close", "--hand", "right", "--config", str(path)]) == 0
+        out = capsys.readouterr().out
+        assert "measured width 0.30" in out and "stopped at contact (force >= 150)" in out and "peak force 180" in out
+        assert fake.read(1486, 6) == [0, 0, 300, 300, 440, 0]
+        assert g.main(["open", "--hand", "right", "--config", str(path)]) == 0
+        assert "stopped at contact" not in capsys.readouterr().out and fake.read(1546, 6) == g.DEFAULTS["open"]
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_defaults_match_the_config_apart_from_the_contact_keys():
+    # contact_force / contact_poll_s reach GripperCfg.robot_json() through another ticket; until then only they differ
+    rj = load_real_config().gripper.robot_json()
+    assert all(g.DEFAULTS[k] == v for k, v in rj.items())
+    assert set(g.DEFAULTS) - set(rj) <= {"contact_force", "contact_poll_s"}

@@ -205,3 +205,94 @@ def test_track_rejects_a_bad_action_and_an_absent_playback(tmp_path):
     assert ih.main(["track", *spec, "--at", "1:right:wave"]) == 2
     assert ih.main(["track", *spec, "--at", "1:right:grasp", "--start-on", str(tmp_path / "none.csv"), "--wait", "0.3"]) == 2
     stop()
+
+
+# ---- HD-07: track from a clock time, --result, --config, schedule files with extra keys ----
+def _schedule(path: Path, actions: list) -> Path:
+    """A hand schedule as the motion export writes it: keys the tool does not use must not be errors."""
+    path.write_text(json.dumps({"version": 1, "motion": "pick_stand", "fps": 50, "frames": 1500, "duration_s": 30.0,
+                                "arm": "right", "before": [{"hand": "right", "action": "open"}], "actions": actions}))
+    return path
+
+
+def _gripper_json(path: Path, port: int, **extra) -> Path:
+    """A gripper.json as GripperCfg.robot_json() writes it, with the right hand on the fake."""
+    path.write_text(json.dumps({"hands": {"right": {"ip": "127.0.0.1", "port": port, "unit": 1}},
+                                "open": [1000] * 5 + [0], "closed": [0, 0, 0, 0, 200, 0], "timeout_s": 2.0, **extra}))
+    return path
+
+
+def test_track_from_a_clock_time_with_the_call_the_executor_makes(tmp_path, capsys):
+    hand = sim.FakeHand(block={1: 400, 2: 380, 4: 500}, angles=(1000, 1000, 1000, 1000, 1000, 0))
+    port, stop = sim.serve_tcp(hand)
+    cfg = _gripper_json(tmp_path / "gripper.json", port, contact_force=300)
+    sched = _schedule(tmp_path / "hand_schedule.json", [{"t_s": 0.6, "frame": 30, "hand": "right", "action": "grasp"}])
+    log, result = tmp_path / "hand_log.jsonl", tmp_path / "hand_result.json"
+    t0 = time.time() + 0.4   # the prepare step takes 0.2 s: time zero is still ahead when the clock starts
+    code = ih.main(["track", "--config", str(cfg), "--track", str(sched), "--start-on", "epoch", "--t0", f"{t0:.3f}",
+                    "--yes", "--log", str(log), "--result", str(result)])
+    out = capsys.readouterr().out
+    assert code == 0 and "TRACK DONE: 1/1 actions" in out and "no playback is watched" in out
+    res = json.loads(result.read_text())
+    assert res["cmd"] == "track" and res["exit_code"] == 0 and not res["stopped_early"]
+    assert res["t0"] == pytest.approx(t0, abs=1e-3) and (res["planned"], res["fired"]) == (1, 1)
+    start, grasp = res["events"]
+    assert start["event"] == "start" and res["grasps"] == [grasp]
+    assert grasp["held"] and grasp["hand"] == "right" and grasp["t_s"] == 0.6 and 0 <= grasp["late_s"] < 0.1
+    assert grasp["contact"] == [False, True, True, False, True, False]
+    assert max(grasp["peak_force"]) >= 300            # contact_force came from the config file
+    assert res["still_holding"]["right"]["joints"] == [1, 2, 4]
+    assert hand.f["angle_set"] == [0, 400, 380, 0, 500, 0] and not list(tmp_path.glob("*.tmp"))
+    assert json.loads(log.read_text().splitlines()[0])["event"] == "start"
+    stop()
+
+
+def test_track_from_a_past_clock_time_fires_due_actions_at_once_and_records_how_late(tmp_path):
+    hand = sim.FakeHand(block={1: 400, 4: 500})
+    port, stop = sim.serve_tcp(hand)
+    cfg, result = _gripper_json(tmp_path / "gripper.json", port), tmp_path / "result.json"
+    args = ["track", "--yes", "--speed", "1000", "--poll", "0.01", "--config", str(cfg), "--result", str(result),
+            "--at", "1.0:right:grasp", "--at", "2.0:right:release", "--start-on", "epoch"]
+    assert ih.main([*args, "--t0", f"{time.time() - 50.0:.3f}"]) == 0
+    res = json.loads(result.read_text())
+    start, grasp, release = res["events"]
+    assert start["seen_late_s"] >= 50.0 and grasp["late_s"] >= 49.0 and release["late_s"] >= 48.0
+    assert grasp["held"] and release["lowest_force_while_held"] >= 150 and res["still_holding"] == {}
+    assert hand.f["angle_set"] == [1000] * 6
+    # explicit --contact-force and --hand win over the file; an empty grasp is exit 1 with held false in the result
+    empty = sim.FakeHand()
+    port2, stop2 = sim.serve_tcp(empty)
+    code = ih.main(["track", "--yes", "--speed", "1000", "--config", str(cfg), "--hand", f"left=tcp:127.0.0.1:{port2}",
+                    "--contact-force", "200", "--at", "0:left:grasp", "--start-on", "epoch", "--t0", f"{time.time():.3f}",
+                    "--result", str(result)])
+    res = json.loads(result.read_text())
+    assert code == 1 and res["exit_code"] == 1 and [g["held"] for g in res["grasps"]] == [False]
+    assert empty.f["angle_set"] == [0] * 6 and hand.f["angle_set"] == [1000] * 6   # the file's hand was not used
+    stop()
+    stop2()
+
+
+def test_track_epoch_refuses_bad_start_times_and_writes_the_error(tmp_path):
+    hand = sim.FakeHand()
+    port, stop = sim.serve_tcp(hand)
+    cfg, result = _gripper_json(tmp_path / "gripper.json", port), tmp_path / "result.json"
+    base = ["track", "--yes", "--config", str(cfg), "--at", "0:right:grasp", "--result", str(result)]
+    assert ih.main([*base, "--start-on", "epoch"]) == 2                                  # no --t0
+    assert "go together" in json.loads(result.read_text())["error"]
+    assert ih.main([*base, "--t0", "1765200000.0"]) == 2                                 # --t0 without epoch
+    assert ih.main([*base, "--start-on", "epoch", "--t0", f"{time.time() + 3600:.3f}"]) == 2   # beyond --wait
+    res = json.loads(result.read_text())
+    assert res["exit_code"] == 2 and "ahead" in res["error"] and hand.f["angle_set"] == [1000] * 6
+    assert ih.main(["track", "--yes", "--at", "0:right:grasp"]) == 2                     # neither --hand nor --config
+    assert ih.main(["grasp", "--yes", "--config", str(tmp_path / "absent.json")]) == 2
+    stop()
+
+
+def test_grasp_takes_its_hands_and_contact_force_from_a_config(tmp_path, capsys):
+    cube = sim.FakeHand(block={0: 420, 1: 400, 2: 380, 3: 410, 4: 500})
+    port, stop = sim.serve_tcp(cube)
+    cfg, out = _gripper_json(tmp_path / "gripper.json", port, contact_force=400), tmp_path / "grasp.json"
+    assert ih.main(["grasp", "--yes", "--speed", "1000", "--config", str(cfg), "--json", str(out)]) == 0
+    assert "GRASP HELD right" in capsys.readouterr().out
+    assert 400 <= max(json.loads(out.read_text())["hands"]["right"]["peak_force"]) < 1500
+    stop()
