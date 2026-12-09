@@ -28,7 +28,7 @@ set -uo pipefail
 
 AH_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "${AH_ROOT}" || exit 2
-ENV_FILE="${AH_ROOT}/configs/cluster.env"
+ENV_FILE="${AH_CLUSTER_ENV:-${AH_ROOT}/configs/cluster.env}"   # AH_CLUSTER_ENV: one env file shared by local worktrees
 
 usage() { awk 'NR>2 && /^set -uo/{exit} NR>2' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
 die() { echo "ah_remote: $*" >&2; exit "${2:-2}"; }

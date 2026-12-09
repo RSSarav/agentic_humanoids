@@ -4,7 +4,7 @@ Code is only ever written in the local checkout. It reaches the cluster through 
 `git pull --ff-only` in the cluster's checkout. Nothing is copied by hand. Outputs come back into `outputs/<cluster>/`
 (git-ignored).
 
-Setup, once: copy `configs/cluster.example.env` to `configs/cluster.env` (git-ignored) and set the ssh alias and the
+Setup, once (a local git worktree can reuse the main checkout's file with `AH_CLUSTER_ENV=<abs path>`): copy `configs/cluster.example.env` to `configs/cluster.env` (git-ignored) and set the ssh alias and the
 checkout path. The cluster checkout needs the envs built (`scripts/env/`) and must have no local edits to tracked files;
 `sync` refuses otherwise.
 
