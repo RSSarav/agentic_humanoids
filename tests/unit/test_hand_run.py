@@ -1,11 +1,13 @@
-"""Tests for the hands during a pick run: ``stream_motion.py --hands`` (+ ``hand_run.py``), the hand review, and the
-pick paths of ``scripts/real/g1_task.sh`` (``g1_hands.sh``).
+"""Tests for the hands of a plan: ``stream_motion.py --hands`` and hand steps (``hand_run.py``), the reviews
+(``real/hand_review.py``, ``real/hand_steps.py``), and the hand paths of ``scripts/real/g1_task.sh`` (``g1_hands.sh``).
 
 No robot and no network: the controller is a local ZMQ SUB socket, the hand tool is a stub script that records how it
 was called, and ``g1_task.sh`` runs from a copy in a temporary tree with fake ``ssh`` / ``scp`` first on PATH. The fake
 ssh runs the "robot" command locally (robot folders are temporary folders), with ``python3`` and ``pgrep`` replaced by
 shims there, so the shell logic and its file effects are real and the robot tools are not started.
-In the ``review`` test ``sim_gate_eval.py`` is a stub: only the hand part of ``review`` is under test.
+Stubs, so that only the hand part is under test: ``sim_gate_eval.py`` in the ``review`` tests, ``plan_task.py`` in the
+``plan`` test, and ``hand_skill.py`` on the "robot" in the hand-step tests (it records its arguments and writes a
+result); one test runs the real ``hand_skill.py`` on the fake hand instead.
 
 Run (CPU):
     python -m pytest tests/unit/test_hand_run.py -q
@@ -28,6 +30,8 @@ import yaml
 import zmq
 
 from agentic_humanoids.real import hand_review as hr
+from agentic_humanoids.real import hand_steps as hsteps
+from agentic_humanoids.real.grasp_library import write_robot_json
 
 REPO = Path(__file__).resolve().parents[2]
 REAL = REPO / "scripts/real"
@@ -259,12 +263,16 @@ def test_stream_with_hands_sends_the_motion_and_starts_the_tool_at_the_send(cont
 def test_stream_passes_config_and_offset_and_drops_an_old_result(controller, pick):
     cfg = pick["tool"].parent / "gripper.json"
     cfg.write_text("{}")
+    (pick["tool"].parent / "hand_grasps.json").write_text("{}")      # next to the tool: typed grasps can run
+    typed = [{**SCHEDULE["actions"][0], "grasp": "pinch"}, SCHEDULE["actions"][1]]
+    pick["sched"].write_text(json.dumps({**SCHEDULE, "actions": typed}))
     (pick["out"] / "hand_result.json").write_text('{"old": true}')
     res, msg, t_recv = _stream(controller, pick["motion"], "--hands", str(pick["sched"]), "--hand-tool", str(pick["tool"]),
                                "--hand-config", str(cfg), "--hand-t0-offset", "0.25", env={"STUB_RC": "0"})
     assert res.returncode == 0 and msg is not None
     argv = json.loads(pick["calls"].read_text())["argv"]
-    assert argv[:3] == ["track", "--config", str(cfg)]
+    assert argv[:5] == ["track", "--config", str(cfg), "--grasps", str(pick["tool"].parent / "hand_grasps.json")]
+    assert "  t=  0.30 s  right grasp (pinch)" in res.stdout.splitlines()
     assert abs(float(argv[argv.index("--t0") + 1]) - 0.25 - t_recv) < 0.05
     assert argv[argv.index("--result") + 1] == str(pick["out"] / "hand_result.json")   # default --hand-out: next to the schedule
     assert "old" not in json.loads((pick["out"] / "hand_result.json").read_text())
@@ -340,7 +348,7 @@ for a in "${args[@]:0:$((n - 1))}"; do for f in ${a#*@*:}; do srcs+=("$f"); done
 exec cp "${srcs[@]}" "${dst#*@*:}"
 """
 ROBOT_PYTHON3 = """#!/usr/bin/env bash
-# robot python3: hand_run.py really runs (it only reads the schedule); the tools that move things do not
+# robot python3: hand_run.py really runs (it starts the robot's hand_skill.py, a stub here); the other tools do not
 case "$(basename "${1:-}")" in
   hand_run.py) exec "$REAL_PY" "$@" ;;
   gripper.py) exit "${FAKE_GRIPPER_RC:-0}" ;;
@@ -348,6 +356,22 @@ esac
 exit 0
 """
 SIM_GATE_EVAL_STUB = 'print("REAL RUN PASS (stub)")\n'
+STUB_SKILL = """import json, os, sys, time
+a = sys.argv[1:]
+with open(__file__ + ".calls", "a") as f:
+    f.write(json.dumps({"argv": a, "started": time.time()}) + "\\n")
+verdict = os.environ.get("STUB_VERDICT") or {"grasp": "HELD", "release": "OPEN"}[a[0]]
+ok = verdict in ("HELD", "OPEN")
+hands = ["left", "right"] if a[a.index("--hand") + 1] == "both" else [a[a.index("--hand") + 1]]
+with open(a[a.index("--result") + 1], "w") as f:
+    json.dump({"format": "hand_result/1", "cmd": a[0], "ok": ok, "error": None,
+               "hands": {h: {"verdict": verdict, "reason": None if ok else "no contact"} for h in hands}}, f)
+sys.exit(0 if ok else 1)
+"""
+CLOSE = {"step": "step0", "file": "step0/hand.json", "when": "now", "skill_id": "close_hand",
+         "command": "grasp --type power --hand right", "hands": ["right"], "grasp_type": "power"}
+OPEN = {"step": "step1", "file": "step1/hand.json", "when": "now", "skill_id": "open_hand",
+        "command": "release --hand right", "hands": ["right"], "grasp_type": None}
 
 
 class Box:
@@ -363,11 +387,14 @@ class Box:
         shutil.copytree(REAL / "robot", real / "robot")
         shutil.copytree(REAL / "deploy_patches", real / "deploy_patches")
         (real / "sim_gate_eval.py").write_text(SIM_GATE_EVAL_STUB)
+        (real / "plan_task.py").write_text('print("plan_task (stub)")\n')
         (self.tree / "src").symlink_to(REPO / "src")
         cfg = yaml.safe_load((REPO / "configs/real/g1_real.yaml").read_text())
         cfg["gripper"]["enabled"] = True       # hands mounted: a press closes the pressing hand first
+        cfg.setdefault("sim_gate", {})["enabled"] = True
         (self.tree / "configs/real").mkdir(parents=True)
         (self.tree / "configs/real/g1_real.yaml").write_text(yaml.safe_dump(cfg))
+        shutil.copy(REPO / "configs/real/hand_grasps.yaml", self.tree / "configs/real")
         (self.tree / "configs/real/hosts.env").write_text(
             f"AH_ROBOT=tester@robot.invalid\nAH_ROBOT_DIR={self.robot_dir}\nAH_ROBOT_DEPLOY_DIR={self.deploy}\n"
             f"AH_SERVER=local\nAH_PY={sys.executable}\n")
@@ -379,6 +406,9 @@ class Box:
                 (folder / name).chmod(0o755)
         self.tools.mkdir(parents=True)
         self.deploy.mkdir(parents=True)
+        shutil.copy(REAL / "robot/hand_run.py", self.tools)       # as setup leaves them; hand_skill.py is the stub
+        (self.tools / "hand_skill.py").write_text(STUB_SKILL)
+        self.skill_calls = Path(str(self.tools / "hand_skill.py") + ".calls")
         self.env = {k: v for k, v in os.environ.items() if not k.startswith("AH_")}
         self.env.update(PATH=f"{fake}{os.pathsep}{os.environ['PATH']}", FAKE_LOG=str(self.log), FAKE_ROBOT_BIN=str(shims),
                         REAL_PY=sys.executable, AH_ROOT=str(self.tree))
@@ -386,29 +416,50 @@ class Box:
     def hand_dir(self, run: str) -> Path:
         return self.robot_dir / "logs/ah_hand" / run
 
-    def plan(self, run: str, motion: str, schedule: dict | None) -> Path:
-        """A planned, gate-passed run on the planning machine; returns its step folder."""
-        step = self.tree / "runs/real" / run / "step0"
-        _reference(step / "reference" / motion)
-        (step / "sim_gate").mkdir()
-        (step / "sim_gate/gate.json").write_text(json.dumps({"passed": True, "failures": []}))
-        (step.parent / "summary.json").write_text(json.dumps({"ready": True, "press_step": "step0", "instruction": "x"}))
+    def plan(self, run: str, motion: str | None, schedule: dict | None, hand_steps: list | None = None,
+             step: str = "step0", frames: int = 100) -> Path:
+        """A planned, gate-passed run on the planning machine (motion None: a hand-only plan); returns the folder of
+        its motion step, or the run folder."""
+        run_dir = self.tree / "runs/real" / run
+        summary = {"ready": True, "press_step": None, "reference_dir": None, "instruction": "x"}
+        if hand_steps is not None:
+            summary["hand_steps"] = hand_steps
+        if motion is None:
+            run_dir.mkdir(parents=True)
+            (run_dir / "summary.json").write_text(json.dumps(summary))
+            return run_dir
+        _reference(run_dir / step / "reference" / motion, frames)
+        (run_dir / step / "sim_gate").mkdir()
+        (run_dir / step / "sim_gate/gate.json").write_text(json.dumps({"passed": True, "failures": []}))
+        (run_dir / "summary.json").write_text(json.dumps({**summary, "press_step": step, "reference_dir": f"{step}/reference"}))
         if schedule is not None:
-            (step / "hand_schedule.json").write_text(json.dumps(schedule))
-        return step
+            (run_dir / step / "hand_schedule.json").write_text(json.dumps(schedule))
+        return run_dir / step
 
     def pushed(self, run: str, motion: str, schedule: dict | None) -> Path:
         """The robot as push leaves it (written directly, without running push); returns the motion folder."""
-        shutil.copy(REAL / "robot/hand_run.py", self.tools)
         if schedule is not None:
             self.hand_dir(run).mkdir(parents=True)
             (self.hand_dir(run) / "hand_schedule.json").write_text(json.dumps(schedule))
         return _reference(self.deploy / "reference" / f"ah_{run}" / motion)
 
-    def run(self, *args: str, **env: str) -> subprocess.CompletedProcess:
+    def run(self, *args: str, typed: str = "", **env: str) -> subprocess.CompletedProcess:
+        """Run g1_task.sh; ``typed`` is what the operator types (stdin)."""
         self.log.write_text("")
         return subprocess.run(["bash", str(self.tree / "scripts/real/g1_task.sh"), *args], env={**self.env, **env},
-                              capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
+                              capture_output=True, text=True, timeout=120, input=typed)
+
+    def skill_argvs(self) -> list[list[str]]:
+        """Arguments of every hand_skill.py call on the robot, in order."""
+        return [json.loads(line)["argv"] for line in self.skill_calls.read_text().splitlines()] if self.skill_calls.exists() else []
+
+    def probe(self, run: str) -> str:
+        """The read-only look at the run's hand folder that every push / stream / run starts with."""
+        return f"cd {self.hand_dir(run)} 2>/dev/null && ls hand_schedule.json hand_steps.json hand_only 2>/dev/null; echo checked"
+
+    def refresh(self) -> list[str]:
+        """The two writes that refresh the grasp library and the hand addresses on the robot."""
+        return [f"cat > {self.tools}/{f}.new && mv {self.tools}/{f}.new {self.tools}/{f}" for f in ("hand_grasps.json", "gripper.json")]
 
     def commands(self, kind: str = "") -> list[str]:
         """Logged commands, optionally only those starting with ``kind`` ('ssh' or 'scp'), prefix removed."""
@@ -426,7 +477,7 @@ def test_setup_installs_the_hand_tools(box):
     (box.tree / "runs/motiongen/bank/dc_real_v1/index.json").write_text("{}")
     res = box.run("setup")
     assert res.returncode == 0, res.stderr
-    for name in ("inspire_hand.py", "hand_run.py", "stream_motion.py"):
+    for name in ("inspire_hand.py", "hand_run.py", "hand_skill.py", "stream_motion.py"):
         assert (box.tools / name).read_bytes() == (REAL / "robot" / name).read_bytes()
 
 
@@ -454,7 +505,7 @@ def test_push_of_a_press_is_as_before_and_drops_a_stale_schedule(box):
     assert res.returncode == 0, res.stderr
     assert "HANDS" not in res.stdout and not (box.robot_dir / "logs/ah_hand").exists()
     dst = box.deploy / "reference/ah_r2"
-    assert box.commands("ssh") == [f"test -f {box.hand_dir('r2')}/hand_schedule.json && echo yes || echo no",   # the one added (read-only)
+    assert box.commands("ssh") == [box.probe("r2"),                                  # the one added (read-only)
                                    f"mkdir -p {dst}/press_stand", f"test -f {dst}/press_stand/joint_pos.csv"]
     box.hand_dir("r2").mkdir(parents=True)
     (box.hand_dir("r2") / "hand_schedule.json").write_text(json.dumps(SCHEDULE))   # the run name was a pick earlier
@@ -467,6 +518,8 @@ def test_stream_of_a_pick_sets_the_hand_then_streams_with_hands(box):
     res = box.run("stream", "r1")
     assert res.returncode == 0, res.stderr + res.stdout
     ssh = box.commands("ssh")
+    assert ssh[3:5] == box.refresh()                                   # grasp library and hand addresses, before anything moves
+    assert json.loads((box.tools / "hand_grasps.json").read_text())["format"] == "hand_grasps/1"
     assert ssh[-2] == f"test -s {box.tools}/gripper.json && C=--config\\ {box.tools}/gripper.json; python3 {box.tools}/gripper.py open  --hand right $C"
     assert ssh[-1] == f"python3 {box.tools}/stream_motion.py {motion} --port 5556 --hands {hd}/hand_schedule.json --hand-out {hd}"
     assert not any("gripper.py close" in c for c in ssh)
@@ -490,8 +543,8 @@ def test_pick_does_not_stream_when_the_hand_state_cannot_be_set(box):
 
 def test_nothing_streams_when_the_robot_does_not_answer_the_schedule_check(box):
     box.pushed("r1", "pick_stand", SCHEDULE)
-    res = box.run("stream", "r1", FAKE_SSH_FAIL="hand_schedule.json && echo yes")
-    assert res.returncode != 0 and "a pick must not run without its hand schedule" in res.stderr
+    res = box.run("stream", "r1", FAKE_SSH_FAIL="ls hand_schedule.json")
+    assert res.returncode != 0 and "a plan must not run without its hand part" in res.stderr
     assert not any("stream_motion.py" in c or "gripper.py" in c for c in box.commands())
 
 
@@ -500,9 +553,9 @@ def test_press_without_a_schedule_issues_the_commands_it_did_before(box, cmd, ta
     motion = box.pushed("r2", "press_stand", None)
     res = box.run(cmd, "r2")
     assert res.returncode == 0, res.stderr + res.stdout
-    probe = f"test -f {box.hand_dir('r2')}/hand_schedule.json && echo yes || echo no"       # added: read-only
+    probe = box.probe("r2")                                                                 # added: read-only
     ssh = box.commands("ssh")
-    assert ssh.count(probe) == 1
+    assert ssh.count(probe) == 1 and not box.skill_argvs()
     before = {"stream": [f"ls {motion.parent} 2>/dev/null | head -1", "pgrep -x g1_deploy_onnx_ >/dev/null"],
               "run": ["pgrep -x g1_deploy_onnx_ >/dev/null", f"ls {motion.parent} 2>/dev/null | head -1",
                       f"ls {box.robot_dir}/logs/ah_walk/r2/*.json 2>/dev/null"]}[cmd]
@@ -547,3 +600,232 @@ def test_review_of_a_press_does_not_look_at_hands(box):
     assert "hand" not in res.stdout.lower() and not (step / "hand_review.json").exists()
     assert box.commands() == [f"ssh ls -1dt {box.robot_dir}/logs/real_* 2>/dev/null | head -1",
                               f"scp tester@robot.invalid:{logs}/*.csv {step}/robot_logs/"]
+
+
+# ---------------------------------------------------------------- hand steps: close_hand / open_hand
+
+def test_hand_steps_of_a_summary_and_their_review():
+    plan = hsteps.plan_hands({"ready": True, "press_step": "step1", "hand_steps": [
+        {**OPEN, "step": "step0"}, {"step": "step1", "when": "at_contact", "skill_id": "close_hand"},
+        {**CLOSE, "step": "step2", "command": "python3 ah_tools/hand_skill.py grasp --type power --hand right --grasps g.json --config c.json --result r.json --yes"}]})
+    assert plan["motion_step"] == "step1" and plan["problems"] == []
+    assert [(x["step"], x["action"], x["after_motion"], x["args"]) for x in plan["steps"]] == [
+        ("step0", "release", False, ["release", "--hand", "right"]),
+        ("step2", "grasp", True, ["grasp", "--type", "power", "--hand", "right"])]
+    assert hsteps.describe_steps(plan) == ["before the motion: step0 open_hand: release --hand right",
+                                           "after the motion: step2 close_hand: grasp --type power --hand right"]
+    good = {"step0": {"ok": True, "error": None, "hands": {"right": {"verdict": "OPEN"}}},
+            "step2": {"ok": True, "error": None, "hands": {"right": {"verdict": "HELD"}}}}
+    r = hsteps.review_steps(plan, good)
+    assert r["passed"] and (r["planned"], r["ran"]) == (2, 2)
+    assert hsteps.summary_line(r) == "HAND STEPS PASS: 2/2 ran; step0 open_hand: right OPEN; step2 close_hand (power): right HELD"
+    not_held = {**good, "step2": {"ok": False, "error": None, "hands": {"right": {"verdict": "NOT_HELD", "reason": "no contact"}}}}
+    assert hsteps.review_steps(plan, not_held)["problems"] == ["step2 close_hand: right hand ended NOT_HELD, not HELD (no contact)"]
+    refused = {**good, "step2": {"ok": False, "hands": {}, "error": {"code": "HAND_ERROR", "message": "no reply"}}}
+    assert hsteps.review_steps(plan, refused)["problems"] == ["step2 close_hand: HAND_ERROR: no reply"]
+    r = hsteps.review_steps(plan, {"step0": good["step0"]})
+    assert not r["passed"] and r["ran"] == 1 and "step2 close_hand: no result" in r["problems"][0]
+
+
+def test_hand_steps_that_cannot_run_are_refused_at_export():
+    bad = {"ready": True, "press_step": None, "hand_steps": [{**CLOSE, "command": "calibrate --hand right"}, {**OPEN, "step": "../x"}]}
+    assert hsteps.plan_hands(bad)["motion_step"] is None and len(hsteps.plan_hands(bad)["problems"]) == 2
+    with pytest.raises(ValueError, match="not a hand_skill.py grasp or release"):
+        hsteps.robot_steps(bad)
+    with pytest.raises(ValueError, match="plan not ready"):
+        hsteps.robot_steps({"ready": False, "hand_steps": [CLOSE]})
+    assert hsteps.plan_hands({"ready": True, "press_step": None})["motion_step"] == "step0"     # no hand steps: as before
+
+
+def _steps_file(folder: Path, steps: list[dict], motion: str | None = None) -> Path:
+    folder.mkdir(parents=True, exist_ok=True)
+    summary = {"ready": True, "press_step": motion, "hand_steps": steps}
+    (folder / "hand_steps.json").write_text(json.dumps(hsteps.robot_steps(summary)))
+    return folder / "hand_steps.json"
+
+
+def _hand_run(tools: Path, *args: str, **env: str) -> subprocess.CompletedProcess:
+    return subprocess.run([sys.executable, str(tools / "hand_run.py"), "steps", *args], capture_output=True, text=True,
+                          env={**os.environ, **env}, timeout=120)
+
+
+def test_hand_run_steps_runs_in_order_and_stops_at_the_first_failure(box, tmp_path):
+    out, calls = tmp_path / "out", box.skill_argvs
+    f = _steps_file(out, [CLOSE, OPEN])
+    assert _hand_run(box.tools, str(f), "--list").stdout.splitlines() == ["step0 close_hand: grasp --type power --hand right",
+                                                                         "step1 open_hand: release --hand right"]
+    res = _hand_run(box.tools, str(f), "--out", str(out), "--yes")
+    assert res.returncode == 3 and "hand_grasps.json is missing" in res.stderr and not calls()     # no library: nothing runs
+    (box.tools / "hand_grasps.json").write_text("{}")
+    (out / "step1_result.json").write_text('{"old": true}')
+    res = _hand_run(box.tools, str(f), "--out", str(out), "--yes", STUB_VERDICT="NOT_HELD")
+    assert res.returncode == 1 and "step0 did not succeed (exit 1)" in res.stderr and "NOT RUN: step1" in res.stderr
+    assert [a[0] for a in calls()] == ["grasp"] and not (out / "step1_result.json").exists()        # the old result is gone
+    res = _hand_run(box.tools, str(f), "--out", str(out))
+    assert res.returncode == 0 and "hand steps: 2/2 done" in res.stdout
+    assert calls()[-2:] == [["grasp", "--type", "power", "--hand", "right", "--grasps", str(box.tools / "hand_grasps.json"),
+                             "--config", str(box.tools / "gripper.json"), "--result", str(out / "step0_result.json")],
+                            ["release", "--hand", "right", "--grasps", str(box.tools / "hand_grasps.json"),
+                             "--config", str(box.tools / "gripper.json"), "--result", str(out / "step1_result.json")]]
+    (out / "bad.json").write_text(json.dumps({"version": 1, "steps": [{"step": "s", "args": ["calibrate"]}]}))
+    assert _hand_run(box.tools, str(out / "bad.json"), "--yes").returncode == 3 and len(calls()) == 3
+
+
+def test_hand_run_steps_waits_for_the_motion_before_the_steps_after_it(box, tmp_path):
+    (box.tools / "hand_grasps.json").write_text("{}")
+    f = _steps_file(tmp_path / "out", [{**OPEN, "step": "step0"}, {**CLOSE, "step": "step2"}], motion="step1")
+    motion = _reference(tmp_path / "ref/reach", n=40)                       # 0.8 s at 50 Hz
+    assert _hand_run(box.tools, str(f), "--phase", "before", "--yes").returncode == 0
+    assert [a[:1] for a in box.skill_argvs()] == [["release"]]
+    t = time.time()
+    res = _hand_run(box.tools, str(f), "--phase", "after", "--motion", str(motion), "--yes")
+    started = json.loads(box.skill_calls.read_text().splitlines()[-1])["started"]
+    assert res.returncode == 0 and "waiting 0.8 s for the motion to finish (reach)" in res.stdout
+    assert started - t >= 0.8 and [a[0] for a in box.skill_argvs()] == ["release", "grasp"]
+    res = _hand_run(box.tools, str(f), "--phase", "after", "--motion", str(tmp_path / "none"), "--yes")
+    assert res.returncode == 3 and len(box.skill_argvs()) == 2             # no motion length: no step
+
+
+def test_hand_run_steps_with_the_real_skill_on_the_fake_hand(tmp_path):
+    """Nothing stubbed on the robot side: hand_run.py -> hand_skill.py -> inspire_hand.py -> the fake hand (TCP)."""
+    sim, tools = _load_robot("inspire_hand_sim"), tmp_path / "ah_tools"
+    tools.mkdir()
+    for name in ("hand_run.py", "hand_skill.py", "inspire_hand.py"):
+        shutil.copy(REAL / "robot" / name, tools)
+    write_robot_json(tools / "hand_grasps.json")
+    port, stop = sim.serve_tcp(sim.FakeHand(block={0: 420, 1: 400, 2: 380, 3: 410, 4: 500}))    # an object in the hand
+    (tools / "gripper.json").write_text(json.dumps({"hands": {"right": {"ip": "127.0.0.1", "port": port, "unit": 1}}}))
+    f = _steps_file(tmp_path / "run", [CLOSE, OPEN])
+    res = _hand_run(tools, str(f), "--yes")
+    stop()
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert "GRASP HELD right (power)" in res.stdout and "RELEASE OPEN right" in res.stdout
+    (tmp_path / "run/summary.json").write_text(json.dumps({"ready": True, "press_step": None, "hand_steps": [CLOSE, OPEN]}))
+    r = hsteps.review_files(tmp_path / "run", tmp_path / "run")
+    assert r["passed"] and [x["verdicts"] for x in r["steps"]] == [{"right": "HELD"}, {"right": "OPEN"}]
+
+
+def test_hand_command_refreshes_the_files_asks_and_runs_the_skill(box):
+    res = box.run("hand", "grasp", "--type", "pinch", "--hand", "right", typed="yes\n")
+    assert res.returncode == 0, res.stderr + res.stdout
+    assert box.commands("ssh") == box.refresh() + [
+        f"python3 {box.tools}/hand_skill.py grasp --type pinch --hand right --grasps {box.tools}/hand_grasps.json "
+        f"--config {box.tools}/gripper.json --yes"]
+    assert sorted(json.loads((box.tools / "hand_grasps.json").read_text())["grasps"]) == ["clamp", "hook", "pinch", "power", "tripod"]
+    assert set(json.loads((box.tools / "gripper.json").read_text())["hands"]) == {"left", "right"}
+    res = box.run("hand", "release", "--hand", "both", typed="no\n")
+    assert res.returncode == 1 and "nothing moved" in res.stdout and box.commands() == []
+    res = box.run("hand", "release", "--hand", "both", "--yes")
+    assert box.commands("ssh")[-1] == (f"python3 {box.tools}/hand_skill.py release --hand both --yes "
+                                       f"--grasps {box.tools}/hand_grasps.json --config {box.tools}/gripper.json")
+    res = box.run("hand", "list")
+    assert res.returncode == 0 and box.commands("ssh")[-1] == f"python3 {box.tools}/hand_skill.py list --grasps {box.tools}/hand_grasps.json"
+    assert box.run("hand", "wave").returncode == 2 and box.commands() == []
+
+
+def test_push_run_review_of_a_hand_only_plan(box):
+    run_dir, hd = box.plan("r3", None, None, [CLOSE, OPEN]), box.hand_dir("r3")
+    res = box.run("push", "r3")
+    assert res.returncode == 0, res.stderr + res.stdout
+    assert box.commands("scp") == [] and not (box.deploy / "reference").exists()           # no motion: no reference copied
+    assert sorted(os.listdir(hd)) == ["hand_only", "hand_steps.json"]
+    assert json.loads((hd / "hand_steps.json").read_text()) == hsteps.robot_steps(json.loads((run_dir / "summary.json").read_text()))
+    for text in ("READY on the robot: the hand steps of plan r3", "the body does not move",
+                 "  step0 close_hand: grasp --type power --hand right", "  step1 open_hand: release --hand right",
+                 "scripts/real/g1_task.sh run r3"):
+        assert text in res.stdout, text
+
+    res = box.run("run", "r3", typed="no\n")
+    assert res.returncode != 0 and "not run" in res.stdout and not box.skill_argvs()
+    res = box.run("run", "r3", typed="yes\n")
+    assert res.returncode == 0, res.stderr + res.stdout
+    assert box.commands("ssh") == [box.probe("r3"), f"python3 {box.tools}/hand_run.py steps {hd}/hand_steps.json --list",
+                                   *box.refresh(), f"python3 {box.tools}/hand_run.py steps {hd}/hand_steps.json --out {hd} --yes"]
+    tail = ["--grasps", str(box.tools / "hand_grasps.json"), "--config", str(box.tools / "gripper.json")]
+    assert box.skill_argvs() == [["grasp", "--type", "power", "--hand", "right", *tail, "--result", str(hd / "step0_result.json"), "--yes"],
+                                 ["release", "--hand", "right", *tail, "--result", str(hd / "step1_result.json"), "--yes"]]
+    assert "Hand steps of plan r3" in res.stdout and "hand steps: 2/2 done" in res.stdout
+
+    res = box.run("review", "r3")
+    assert res.returncode == 0, res.stderr + res.stdout
+    assert "HAND STEPS PASS: 2/2 ran; step0 close_hand (power): right HELD; step1 open_hand: right OPEN" in res.stdout
+    assert "REAL RUN" not in res.stdout                                                   # no motion check for this plan
+    assert (run_dir / "robot_logs/hand/step0_result.json").exists()
+    assert json.loads((run_dir / "hand_steps_review.json").read_text())["passed"] is True
+
+
+def test_hand_only_plan_whose_grasp_does_not_hold_fails_run_and_review(box):
+    run_dir = box.plan("r3", None, None, [CLOSE, OPEN])
+    assert box.run("push", "r3").returncode == 0
+    res = box.run("stream", "r3", typed="yes\n", STUB_VERDICT="NOT_HELD")                 # stream runs the steps too
+    assert res.returncode != 0 and "step0 did not succeed" in res.stderr and [a[0] for a in box.skill_argvs()] == ["grasp"]
+    res = box.run("review", "r3")
+    assert res.returncode == 1
+    assert "HAND STEPS FAIL: 1/2 ran; step0 close_hand: right hand ended NOT_HELD, not HELD (no contact); step1 open_hand: no result" in res.stdout
+    assert json.loads((run_dir / "hand_steps_review.json").read_text())["passed"] is False
+
+
+def test_push_stops_when_a_hand_step_cannot_run_or_the_plan_is_not_ready(box):
+    box.plan("r3", None, None, [{**CLOSE, "command": "calibrate --hand right"}])
+    res = box.run("push", "r3")
+    assert res.returncode != 0 and "not a hand_skill.py grasp or release" in res.stderr
+    assert not (box.hand_dir("r3") / "hand_steps.json").exists()
+
+
+@pytest.mark.parametrize("cmd, tail", [("stream", ""), ("run", " --manager")])
+def test_motion_with_hand_steps_before_and_after(box, cmd, tail):
+    steps = [{**OPEN, "step": "step0"}, {**CLOSE, "step": "step2"}]
+    step = box.plan("r4", "reach_stand", None, steps, step="step1", frames=30)             # 0.6 s of motion
+    res = box.run("push", "r4")
+    assert res.returncode == 0, res.stderr + res.stdout
+    hd, motion = box.hand_dir("r4"), box.deploy / "reference/ah_r4/reach_stand"
+    assert sorted(os.listdir(hd)) == ["hand_steps.json"] and (motion / "joint_pos.csv").exists()
+    notes = res.stdout.split("HAND STEPS:")[1]
+    assert "before the motion: step0 open_hand: release --hand right" in notes
+    assert "after the motion: step2 close_hand: grasp --type power --hand right" in notes and "HANDS:" not in res.stdout
+
+    res = box.run(cmd, "r4", typed="yes\n")
+    assert res.returncode == 0, res.stderr + res.stdout
+    steps_cmd = f"python3 {box.tools}/hand_run.py steps {hd}/hand_steps.json"
+    ssh = box.commands("ssh")
+    assert ssh[-3:] == [f"{steps_cmd} --phase before --out {hd} --yes", f"python3 {box.tools}/stream_motion.py {motion} --port 5556{tail}",
+                        f"{steps_cmd} --phase after --motion {motion} --out {hd} --yes"]
+    assert "gripper.py close  --hand right" in ssh[-4]
+    assert [a[0] for a in box.skill_argvs()] == ["release", "grasp"] and "waiting 0.6 s for the motion to finish" in res.stdout
+
+    _robot_run_logs(box, "r4", None)
+    res = box.run("review", "r4")
+    assert res.returncode == 0, res.stderr + res.stdout
+    assert "REAL RUN PASS (stub)" in res.stdout and "HAND STEPS PASS: 2/2 ran" in res.stdout and "HAND REVIEW" not in res.stdout
+    assert (step / "robot_logs/hand/step2_result.json").exists()
+
+
+def test_motion_is_not_streamed_when_a_hand_step_before_it_fails_or_is_declined(box):
+    box.plan("r4", "reach_stand", None, [{**OPEN, "step": "step0"}], step="step1")
+    assert box.run("push", "r4").returncode == 0
+    res = box.run("stream", "r4", typed="\n")
+    assert res.returncode != 0 and not any("stream_motion.py" in c or "gripper.py" in c for c in box.commands())
+    res = box.run("stream", "r4", typed="yes\n", STUB_VERDICT="NOT_OPEN")
+    assert res.returncode != 0 and "not streaming" in res.stdout
+    assert not any("stream_motion.py" in c for c in box.commands())
+
+
+def test_push_of_a_press_removes_what_a_hand_plan_left_under_the_same_name(box):
+    box.plan("r5", None, None, [CLOSE])
+    assert box.run("push", "r5").returncode == 0 and sorted(os.listdir(box.hand_dir("r5"))) == ["hand_only", "hand_steps.json"]
+    shutil.rmtree(box.tree / "runs/real/r5")
+    box.plan("r5", "press_stand", None)
+    assert box.run("push", "r5").returncode == 0
+    assert os.listdir(box.hand_dir("r5")) == []
+    res = box.run("stream", "r5")
+    assert res.returncode == 0 and box.commands("ssh")[-1].endswith("press_stand --port 5556") and not box.skill_argvs()
+
+
+def test_plan_of_a_hand_only_plan_skips_the_sim_gate(box):
+    """plan_task.py is a stub here; the summaries are written by the test."""
+    box.plan("r3", None, None, [CLOSE])
+    res = box.run("plan", "r3", "close the right hand")
+    assert res.returncode == 0 and "sim gate" not in res.stdout, res.stdout + res.stderr
+    box.plan("r2", "press_stand", None)
+    res = box.run("plan", "r2", "touch the box")
+    assert "== sim gate" in res.stdout and res.returncode == 1            # a motion plan still goes to the gate (absent here)
