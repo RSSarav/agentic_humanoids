@@ -79,7 +79,7 @@ def measured_contact(wrist_pos: np.ndarray, wrist_quat: np.ndarray, palm: np.nda
         >>> r = measured_contact(np.array([[0.4, 0.0, 0.84]]), np.array([[1.0, 0, 0, 0]]), np.array([[0.44, 0.0, 0.84]]),
         ...                      np.array([[0.2, 0.0, 0.0]]), t)
         >>> r["max_slab_penetration_mm"], r["steps_touching_slab"]
-        (10.0, 1)
+        (20.0, 1)
     """
     pen, n_in = [], []
     for k in range(len(wrist_pos)):

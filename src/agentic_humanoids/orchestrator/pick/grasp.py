@@ -181,7 +181,7 @@ def hand_axes_world(approach, fingers_down: bool = False, pitch: float = 0.0, st
 def plan_side_back(obj: dict, stance: Pose, support_top_z: float, cfg: Any, side: str | None = None, *,
                    lift_m: float | None = None, gc: Any = None, front_edge_w=None, approach_w=None, raise_m: float = 0.0) -> GraspPlan:  # fmt: skip
     """``side_back`` / ``side_back_down`` waypoints for ``obj`` (``{object_id, shape, size, pos, yaw}``, world) from the
-    robot_base ``stance`` (grasp config ``gc``, default ``cfg.grasp``; per profile: ``cfg.grasp.for_profile(p)``).
+    robot_base ``stance`` (grasp config ``gc``, default ``cfg.grasp.for_profile(None)``; per profile: ``cfg.grasp.for_profile(p)``).
 
     The approach is ``approach_w`` (e.g. the table's front-face normal into the table) or the stance heading; the hand is
     ``side`` when given, else the right one when the object is at robot_base y <= ``side_split_y_m``. ``side_palm``
@@ -204,7 +204,7 @@ def plan_side_back(obj: dict, stance: Pose, support_top_z: float, cfg: Any, side
     """
     from agentic_humanoids.sim.grasp import surface_distance
 
-    gc = gc or cfg.grasp
+    gc = gc or cfg.grasp.for_profile(None)  # style_params of the configured style merged
     c = np.asarray(obj["pos"], dtype=np.float64)
     rb = Pose([stance.pos[0], stance.pos[1], 0.0], quat_from_yaw(float(quat_yaw(stance.quat))))
     if side is None:
