@@ -259,8 +259,9 @@ def test_without_a_sink_nothing_is_written(tmp_path, monkeypatch):
     before = files()
     env = SkillToolEnv(rt)
     assert env.events is None and rt.sim.state_sampler is None
-    res = AgentLoop(Scripted([("pick_side_table", {"object_id": tgt}), ("done", {"summary": "ok"})]), cfg=_pick_place_cfg()).run("x", env)
-    assert res.status == "done"
+    turn = {"side": "right", "axis": "roll", "angle_deg": 45}      # API-2 + sim steps, without the slow pick IK
+    res = AgentLoop(Scripted([("perceive", {}), ("rotate_wrist", turn), ("done", {"summary": "ok"})]), cfg=_pick_place_cfg()).run("x", env)
+    assert res.status == "done" and res.steps[1].result.ok and rt.sim._step > 0
     assert files() == before
 
 

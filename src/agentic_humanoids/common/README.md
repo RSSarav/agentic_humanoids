@@ -132,3 +132,10 @@ evs = read_events("runs/ui/<run>"); check_invariants(evs)   # [] when every star
 Sample line: `{"kind":"tool_call_start","run_id":"run1","seq":3,"t_wall":1765300000.1,"t_sim":null,"video_frame":null,"call_id":"c1_0","turn":1,"skill":"pick_side_table","args":{"object_id":"cube_red"},"tool_kind":"skill","attempt":1,"retry_of":null,"catalogue_ref":"skill:pick_side_table"}`.
 `StateSampler` rows (`state.jsonl`): `{t_sim, t_wall, video_frame, root_pos, root_quat_wxyz, q[29], objects: {id: [x,y,z,qw,qx,qy,qz]}, attached, window}`.
 Numbers (`state_hz` 10, rounding, file names, text cut-off) are in `configs/ui.yaml` `events`.
+
+Measured (bluesclues, shared CPU node, `OMP_NUM_THREADS=4 PYTHONPATH=src .envs/sonic/bin/python -m pytest -q -m "not sim and not gpu" tests/unit`,
+wall clock of the whole command): before M7 (main @ b799656) 925.1 s, with M7 (ccbcfa5) 865.0 s; the same 5 known
+failures in both. The node's load average was 9.5 before and 18-30 during the second run, so the difference is load
+noise, not a speed-up: the emit points add one `emitter_of` lookup per API-2 call and one attribute check per pick
+control step when no emitter is set. `tests/unit/test_ui_events.py` itself takes about 7 s on a laptop (its
+kinematic pick + place is most of it).
