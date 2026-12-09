@@ -1,0 +1,223 @@
+"""Hand review of a pick run: did the hands do what the plan's hand schedule asked, on time, and did each grasp hold?
+
+Inputs are two JSON documents. The schedule is ``hand_schedule.json``, written by the planner next to the pick step.
+The result is ``hand_result.json``, written on the robot by ``scripts/real/robot/inspire_hand.py track --result``
+(started by ``stream_motion.py --hands``) and copied back by ``scripts/real/g1_task.sh review``. Standard library only.
+
+Example:
+    >>> schedule = {"version": 1, "arm": "right", "before": [{"hand": "right", "action": "open"}],
+    ...             "actions": [{"t_s": 12.3, "frame": 615, "hand": "right", "action": "grasp"}]}
+    >>> result = {"t0": 1765200000.0, "stopped_early": False, "events": [
+    ...     {"event": "start", "t0": 1765200000.0},
+    ...     {"event": "grasp", "t_s": 12.3, "hand": "right", "late_s": 0.03, "held": True, "peak_force": [0, 0, 310, 420, 260, 0]}]}
+    >>> review_hands(schedule, result)
+    {'planned': 1, 'fired': 1, 'max_late_s': 0.03, 'late_limit_s': 0.5, 'stopped_early': False, 'grasps': [{'hand': 'right', 't_s': 12.3, 'held': True, 'late_s': 0.03, 'peak_force': 420, 'lowest_force_while_held': None}], 'passed': True, 'problems': []}
+
+CLI (exit 0 = passed, 1 = not passed, 2 = the schedule cannot be read):
+    python -m agentic_humanoids.real.hand_review <step>/hand_schedule.json <step>/robot_logs/hand/hand_result.json --out <step>/hand_review.json
+Sample output:
+    HAND REVIEW PASS: 1/1 actions fired, latest 0.03 s late; right grasp at 12.30 s HELD (peak force 420)
+With ``--describe`` and no result it prints what the schedule asks of the hands (:func:`describe_schedule`), one per line.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+from typing import Any
+
+__all__ = ["DEFAULT_MAX_LATE_S", "describe_schedule", "review_hands", "review_files", "summary_line", "main"]
+
+#: An action that fires later than this after its planned time fails the review (the tool reports ``late_s``).
+DEFAULT_MAX_LATE_S = 0.5
+_TIME_TOL_S = 1e-3  # a result event belongs to the planned action with the same hand, action and time
+
+
+def describe_schedule(schedule: dict[str, Any]) -> list[str]:
+    """One line per thing the hands will do, in order: the state set before the motion, then the timed actions.
+
+    Example:
+        >>> describe_schedule({"before": [{"hand": "right", "action": "open"}], "actions": [
+        ...     {"t_s": 20.0, "hand": "right", "action": "release"}, {"t_s": 12.3, "frame": 615, "hand": "right", "action": "grasp"}]})
+        ['before the motion: right open', '12.30 s (frame 615): right grasp', '20.00 s: right release']
+        >>> describe_schedule({})
+        ['no hand actions']
+    """
+    lines = [f"before the motion: {b.get('hand')} {b.get('action')}" for b in schedule.get("before") or []]
+    for a in sorted(schedule.get("actions") or [], key=lambda r: float(r.get("t_s", 0.0))):
+        frame = f" (frame {a['frame']})" if a.get("frame") is not None else ""
+        lines.append(f"{float(a.get('t_s', 0.0)):.2f} s{frame}: {a.get('hand')} {a.get('action')}")
+    return lines or ["no hand actions"]
+
+
+def _events(result: Any) -> tuple[dict[str, Any], list[dict[str, Any]] | None]:
+    """(result dict, its action events or None): accepts the dict itself or the tool's ``--json`` wrapper."""
+    if isinstance(result, dict) and "events" not in result and isinstance(result.get("hands"), dict):
+        result = result["hands"]
+    if not isinstance(result, dict) or not isinstance(result.get("events"), list):
+        return (result if isinstance(result, dict) else {}), None
+    skip = ("start", "sample", "playback_stopped")
+    return result, [e for e in result["events"] if isinstance(e, dict) and e.get("event") not in skip]
+
+
+def _num(v: Any) -> float | None:
+    return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+
+
+def review_hands(schedule: dict[str, Any], result: dict[str, Any] | None,
+                 max_late_s: float = DEFAULT_MAX_LATE_S) -> dict[str, Any]:
+    """Compare the hand tool's result with the schedule; ``passed`` only if every claim could be checked and holds.
+
+    Not passed when: there is no result, the tool stopped early, a planned action has no event, an event does not
+    say how late it fired or fired more than ``max_late_s`` late, a grasp is not reported as held, or the result has
+    actions the schedule does not (the result of another run). A schedule without timed actions passes with no result.
+
+    Example (the grasp fired 0.9 s late and closed on nothing; the release never fired):
+        >>> schedule = {"actions": [{"t_s": 12.3, "hand": "right", "action": "grasp"},
+        ...                         {"t_s": 20.0, "hand": "right", "action": "release"}]}
+        >>> result = {"t0": 1765200000.0, "stopped_early": True, "events": [
+        ...     {"event": "grasp", "t_s": 12.3, "hand": "right", "late_s": 0.9, "held": False}]}
+        >>> r = review_hands(schedule, result)
+        >>> r["planned"], r["fired"], r["max_late_s"], r["passed"]
+        (2, 1, 0.9, False)
+        >>> r["problems"]
+        ['the hand tool stopped early (the playback ended first)', 'right grasp at 12.30 s fired 0.90 s late (limit 0.50 s)', 'right grasp at 12.30 s did not hold', 'right release at 20.00 s did not fire']
+        >>> review_hands(schedule, None)["problems"]
+        ['no hand result: the hand tool wrote none']
+    """
+    planned = sorted(schedule.get("actions") or [], key=lambda r: float(r.get("t_s", 0.0)))
+    out: dict[str, Any] = {"planned": len(planned), "fired": 0, "max_late_s": None, "late_limit_s": max_late_s,
+                           "stopped_early": None, "grasps": [], "passed": False, "problems": []}
+    problems: list[str] = out["problems"]
+    if result is None:
+        if planned:
+            problems.append("no hand result: the hand tool wrote none")
+        out["passed"] = not problems
+        return out
+    result, events = _events(result)
+    if events is None:
+        problems.append("the hand result has no list of events")
+        return out
+    out["stopped_early"] = bool(result.get("stopped_early"))
+    if out["stopped_early"]:
+        problems.append("the hand tool stopped early (the playback ended first)")
+    lates: list[float] = []
+    grasp_of: dict[str, dict[str, Any]] = {}  # hand -> its last grasp, for the lowest force reported at the release
+    for a in planned:
+        hand, action, t = a.get("hand"), a.get("action"), float(a.get("t_s", 0.0))
+        what = f"{hand} {action} at {t:.2f} s"
+        ev = next((e for e in events if e.get("event") == action and e.get("hand") == hand
+                   and _num(e.get("t_s")) is not None and abs(e["t_s"] - t) <= _TIME_TOL_S), None)
+        if ev is None:
+            problems.append(f"{what} did not fire")
+            continue
+        events.remove(ev)
+        out["fired"] += 1
+        late = _num(ev.get("late_s"))
+        if late is None:
+            problems.append(f"{what}: the result does not say how late it fired")
+        else:
+            lates.append(late)
+            if abs(late) > max_late_s:
+                problems.append(f"{what} fired {late:.2f} s late (limit {max_late_s:.2f} s)")
+        if action == "grasp":
+            peak = [p for p in ev.get("peak_force") or [] if _num(p) is not None] if isinstance(ev.get("peak_force"), list) else []
+            grasp = {"hand": hand, "t_s": t, "held": ev.get("held") is True, "late_s": late,
+                     "peak_force": max(peak) if peak else None, "lowest_force_while_held": None}
+            out["grasps"].append(grasp)
+            grasp_of[str(hand)] = grasp
+            if not grasp["held"]:
+                problems.append(f"{what} did not hold" if ev.get("held") is False else f"{what}: the result does not say it held")
+        elif str(hand) in grasp_of:
+            grasp_of.pop(str(hand))["lowest_force_while_held"] = _num(ev.get("lowest_force_while_held"))
+    if events:
+        problems.append(f"the result has {len(events)} action(s) that are not in the schedule (the result of another run?)")
+    out["max_late_s"] = max(lates, key=abs) if lates else None
+    out["passed"] = not problems
+    return out
+
+
+def review_files(schedule_path: str | Path, result_path: str | Path,
+                 max_late_s: float = DEFAULT_MAX_LATE_S) -> dict[str, Any]:
+    """:func:`review_hands` on two files; a missing or unreadable result file is a failed review, not an error.
+
+    Example:
+        >>> import json, tempfile
+        >>> d = Path(tempfile.mkdtemp())
+        >>> _ = (d / "hand_schedule.json").write_text(json.dumps({"actions": [{"t_s": 1.0, "hand": "left", "action": "open"}]}))
+        >>> review_files(d / "hand_schedule.json", d / "hand_result.json")["problems"]
+        ['no hand result: hand_result.json was not found (the hand tool did not run, or its files were not fetched)']
+    """
+    schedule = json.loads(Path(schedule_path).read_text())
+    if not isinstance(schedule, dict):
+        raise ValueError(f"{schedule_path}: not a JSON object")
+    result_path = Path(result_path)
+    planned = bool(schedule.get("actions"))
+    why = None
+    if not result_path.exists():
+        result, why = None, f"{result_path.name} was not found (the hand tool did not run, or its files were not fetched)"
+    else:
+        try:
+            result = json.loads(result_path.read_text())
+        except (OSError, ValueError) as e:
+            result, why = None, f"{result_path.name} cannot be read ({e})"
+    review = review_hands(schedule, result, max_late_s)
+    if why and planned:
+        review["problems"] = [f"no hand result: {why}"]
+        review["passed"] = False
+    return review
+
+
+def summary_line(review: dict[str, Any]) -> str:
+    """The one line the CLI prints.
+
+    Example:
+        >>> summary_line({"planned": 1, "fired": 0, "max_late_s": None, "grasps": [], "passed": False,
+        ...               "problems": ["right grasp at 12.30 s did not fire"]})
+        'HAND REVIEW FAIL: 0/1 actions fired; right grasp at 12.30 s did not fire'
+    """
+    head = f"{review['fired']}/{review['planned']} actions fired"
+    if review.get("max_late_s") is not None:
+        head += f", latest {review['max_late_s']:.2f} s late"
+    if not review["passed"]:
+        return f"HAND REVIEW FAIL: {head}; " + "; ".join(review["problems"])
+    grasps = [f"{g['hand']} grasp at {g['t_s']:.2f} s HELD"
+              + (f" (peak force {g['peak_force']})" if g.get("peak_force") is not None else "") for g in review["grasps"]]
+    return f"HAND REVIEW PASS: {head}" + "".join(f"; {g}" for g in grasps)
+
+
+def main(argv: list[str] | None = None) -> int:
+    """CLI: review, print one line, write ``--out`` (or ``--describe`` the schedule); returns the exit code.
+
+    Example:
+        >>> main(["/nonexistent/hand_schedule.json", "/nonexistent/hand_result.json"])
+        2
+    """
+    ap = argparse.ArgumentParser(description=(__doc__ or "").split("\n")[0])
+    ap.add_argument("schedule", help="hand_schedule.json of the pick step")
+    ap.add_argument("result", nargs="?", help="hand_result.json fetched from the robot (the file may be missing)")
+    ap.add_argument("--describe", action="store_true", help="only print what the schedule asks of the hands")
+    ap.add_argument("--out", help="write the review to this JSON file")
+    ap.add_argument("--max-late-s", type=float, default=DEFAULT_MAX_LATE_S,
+                    help=f"latest an action may fire after its planned time (default {DEFAULT_MAX_LATE_S})")
+    a = ap.parse_args(argv)
+    if not a.describe and a.result is None:
+        ap.error("give the result file, or --describe")
+    try:
+        if a.describe:
+            print("\n".join(describe_schedule(json.loads(Path(a.schedule).read_text()))))
+            return 0
+        review = review_files(a.schedule, a.result, a.max_late_s)
+    except (OSError, ValueError, AttributeError, TypeError) as e:
+        print(f"hand review: cannot read the schedule ({e})", file=sys.stderr)
+        return 2
+    if a.out:
+        Path(a.out).write_text(json.dumps(review, indent=1))
+    print(summary_line(review))
+    return 0 if review["passed"] else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

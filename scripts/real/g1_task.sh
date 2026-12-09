@@ -20,6 +20,8 @@
 #   scripts/real/g1_task.sh run <run>                   # walk if the plan says so, re-plan from the new stance, press
 # Inspire hands (parallel jaw; configs/real/g1_real.yaml gripper:):
 #   scripts/real/g1_task.sh gripper <left|right|both> <status|open|close|width W>   # status is read-only
+# A pick plan has a hand schedule (<step>/hand_schedule.json): push copies it to the robot, stream / run set the hands
+# and fire its actions during the motion, review also checks them (scripts/real/g1_hands.sh; a press is unchanged).
 #
 # Hosts and paths: configs/real/hosts.env (template configs/real/hosts.example.env). The robot side only reads
 # sensors (scripts/real/robot/capture.sh) and receives files under AH_ROBOT_DIR; nothing else on the robot is touched.
@@ -102,6 +104,7 @@ cmd_setup() {
   robot "mkdir -p $TOOLS $AH_ROBOT_DIR/logs/ah_capture"
   "${SCP[@]}" "$HERE"/robot/capture.sh "$HERE"/robot/capture_lowstate.py "$HERE"/robot/capture_rgbd.py \
               "$HERE"/robot/cam_stream.py "$HERE"/robot/stream_motion.py "$HERE"/robot/sonic_planner.py "$REPO"/src/agentic_humanoids/real/leg_odometry.py "$REPO"/src/agentic_humanoids/real/gripper.py "$HERE"/deploy_patches/*.py "$HERE"/deploy_patches/apply_all.sh "$AH_ROBOT:$TOOLS/"
+  "${SCP[@]}" "$HERE"/robot/inspire_hand.py "$HERE"/robot/hand_run.py "$AH_ROBOT:$TOOLS/"  # pick plans (g1_hands.sh)
   if robot "test -f $AH_ROBOT_DIR/run_real.sh"; then
     echo "   run_real.sh already on the robot (left as is; repo copy: scripts/real/robot/run_real.sh)"
   else
@@ -177,6 +180,7 @@ g = Path('$src/sim_gate/gate.json')
 if load_real_config().sim_gate.enabled and '${AH_SKIP_GATE:-0}' != '1' and not (g.exists() and json.loads(g.read_text())['passed']):
     sys.exit('sim gate did not pass: ' + (str(json.loads(g.read_text())['failures']) if g.exists() else 'not run'))
 EOF"
+  _push_hands "$run" "$src" || return 1  # a pick: its hand schedule goes to the robot first (g1_hands.sh)
   local name; name="$(server "ls $src/reference | head -1")"
   local dst="$AH_ROBOT_DEPLOY_DIR/reference/ah_$run"
   robot "mkdir -p $dst/$name"
@@ -203,6 +207,7 @@ terminal (streaming on), then here:  scripts/real/g1_task.sh stream $run
 Or, in a WALK=1 controller (started with: scripts/real/g1_task.sh start):  scripts/real/g1_task.sh run $run
 Afterwards: scripts/real/g1_task.sh review $run
 EOF
+  _push_hands_note "$run" "$src"
 }
 
 _walk_mode() {  # the running controller takes ZMQ manager input (WALK=1 bash run_real.sh), else explain and fail
@@ -218,6 +223,8 @@ _press_hand() {  # gripper.enabled (Inspire hands mounted): close the pressing h
   echo "== closing the ${on##* } hand for the press (gripper.enabled)"
   cmd_gripper "${on##* }" close || { echo "could not close the ${on##* } hand: not pressing (the plan aims the closed hand)"; return 1; }
 }
+
+. "$HERE/g1_hands.sh"  # pick plans: _has_hands, _pick_stream, _push_hands, _push_hands_note, _review_hands
 
 cmd_gripper() {  # Inspire hands as parallel jaws (real.gripper); open/close/width move the fingers
   local hand="${1:?left|right|both}" what="${2:?status|open|close|width}" val="${3:-}"
@@ -244,6 +251,7 @@ cmd_run() {  # WALK=1 controller: walk (if planned) -> capture + plan again from
   if [ -z "$walks" ]; then
     [ -n "$name" ] || { echo "no $dst on the robot (run: scripts/real/g1_task.sh push $run)"; return 1; }
     echo "== no walk in plan $run: streaming the press from where the robot stands"
+    if _has_hands "$run"; then _pick_stream "$run" "$dst/$name --port $port --manager"; return; fi
     _press_hand && robot "python3 $TOOLS/stream_motion.py $dst/$name --port $port --manager"
     return
   fi
@@ -259,6 +267,7 @@ cmd_run() {  # WALK=1 controller: walk (if planned) -> capture + plan again from
   fi
   if [ "${AH_REPLAN_AFTER_WALK:-1}" != 1 ]; then  # play the press planned from the predicted stance (sim-gated chain)
     echo "== AH_REPLAN_AFTER_WALK=0: streaming the press planned before the walk"
+    if _has_hands "$run"; then _pick_stream "$run" "$dst/$name --port $port --manager"; return; fi
     _press_hand && robot "python3 $TOOLS/stream_motion.py $dst/$name --port $port --manager"
     return
   fi
@@ -276,6 +285,7 @@ cmd_stream() {  # play a pushed plan in the running STREAM=1 controller: it star
   [ -n "$name" ] || { echo "no $dst on the robot (run: scripts/real/g1_task.sh push $run)"; return 1; }
   robot "pgrep -x g1_deploy_onnx_ >/dev/null" || { echo "no controller running on the robot (STREAM=1 bash run_real.sh)"; return 1; }
   echo "== streaming $dst/$name into the running controller (Enter must have been pressed there: ZMQ STREAMING MODE: ENABLED)"
+  if _has_hands "$run"; then _pick_stream "$run" "$dst/$name --port ${AH_ROBOT_ZMQ_PORT:-5556}"; return; fi
   _press_hand && robot "python3 $TOOLS/stream_motion.py $dst/$name --port ${AH_ROBOT_ZMQ_PORT:-5556}"
 }
 
@@ -290,6 +300,7 @@ cmd_review() {
   "${SCP[@]}" -3 "$AH_ROBOT:$logs/*.csv" "$(sv "$dst/")"
   local rc=0
   server "$SPY scripts/real/sim_gate_eval.py runs/real/$run/$ps --real-logs runs/real/$run/$ps/robot_logs" || rc=$?
+  _review_hands "$run" "$ps" "$dst" || rc=$?  # a pick: fetch the hand log and result, review them (g1_hands.sh)
   cmd_view "$run"
   return $rc
 }
@@ -308,5 +319,5 @@ case "${1:-}" in
   run) shift; cmd_run "$@" ;;
   go) shift; run="$(date +%Y%m%d_%H%M%S)"; cmd_capture "$run" && cmd_plan "$run" "${1:?instruction}" && cmd_push "$run" ;;
   synthetic) shift; cmd_plan synthetic "${1:?instruction}" ;;
-  *) sed -n '2,27p' "$0"; exit 2 ;;
+  *) sed -n '2,29p' "$0"; exit 2 ;;
 esac

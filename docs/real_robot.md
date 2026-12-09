@@ -472,6 +472,46 @@ with the hand open it would have passed 0.007 m above it at the end of the motio
 Not done yet: a real grasp skill (approach, close, lift, release) using these hands. When it comes, it runs the cheap
 checks on every grasp; the full MuJoCo sim gate stays opt-in (`AH_SKIP_GATE=1` already skips it per command).
 
+### A pick run: the hands during the motion
+
+A pick step has a hand schedule next to its motion, `runs/real/<run>/<step>/hand_schedule.json`: the hand state to set
+before the motion (`before`: `open` or `close`) and timed `open` / `grasp` / `release` actions, in seconds from the
+start of the streamed motion. A press has no schedule and runs as before.
+
+1. Once: `scripts/real/g1_task.sh setup` (installs `inspire_hand.py` and `hand_run.py` in the robot's tools folder).
+2. `scripts/real/g1_task.sh go "<instruction>"` (or `push <run>`): the schedule goes to
+   `<AH_ROBOT_DIR>/logs/ah_hand/<run>/hand_schedule.json`, and after "READY on the robot" a `HANDS:` block lists what
+   the hands will do and when.
+3. Robot standing in a `STREAM=1` controller with streaming on (Enter), or in a `WALK=1` controller:
+   `scripts/real/g1_task.sh stream <run>` (or `run <run>`). It sets each `before` state (`gripper <hand> open|close`)
+   and does not stream if a hand fails to move. Then `stream_motion.py --hands` sends the motion and starts
+   `inspire_hand.py track` with the moment of the send as time zero; each hand action prints a line as it fires.
+4. `scripts/real/g1_task.sh review <run>`: also copies `hand_log.jsonl` and `hand_result.json` from the robot to
+   `runs/real/<run>/<step>/robot_logs/hand/`, writes `<step>/hand_review.json` and prints `HAND REVIEW PASS` or
+   `HAND REVIEW FAIL: <why>`. `review` fails if the motion check or the hand review fails.
+
+* The hand review (`src/agentic_humanoids/real/hand_review.py`) passes when every scheduled action fired, none more
+  than 0.5 s late (`--max-late-s`), every grasp was reported held, and the hand tool did not stop early. No result
+  file is a failed review.
+* `stream_motion.py --hands` exits 3 without sending anything when the schedule cannot be read, does not fit the
+  motion (frame count, an action after its end) or has actions and no hand tool; it exits 4 when the hand tool failed
+  after the motion was sent (the motion keeps playing; stop it in the controller terminal if needed).
+* Time zero is the send, not the first played frame. `stream_motion.py --hand-t0-offset <seconds>` shifts it;
+  `g1_task.sh` does not pass it yet.
+* With `run_real.sh` and `T` nothing moves the hands; the `HANDS:` block prints the `track` command to start in a
+  second terminal on the robot before pressing `T` (time zero from `motion_playing.csv`, `docs/inspire_hands.md`
+  section 6).
+
+Not verified:
+* anything on the robot or on real hands; `g1_task.sh` ran against fake `ssh` / `scp` only
+  (`tests/unit/test_hand_run.py`);
+* the hand tool call `track --config --start-on epoch --t0 --result`: these flags are not in `inspire_hand.py` on this
+  branch, so `stream_motion.py --hands` ran against a stub that records its arguments;
+* the delay between the send and the controller's first played frame (not measured, so no offset is applied);
+* the `run_real.sh` + `T` path with `track --start-on '<logs>/real_*/motion_playing.csv'`;
+* the motion check of `review` on a pick step (`sim_gate_eval.py --real-logs` checks a press);
+* `run` with a walk and a re-plan before a pick.
+
 ## 5. What can go wrong, and what to change
 
 | Symptom | Cause | Fix |
