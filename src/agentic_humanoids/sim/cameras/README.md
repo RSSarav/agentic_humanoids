@@ -67,10 +67,13 @@ scripts (`pick_run.py`, `run_play_motion.py`, `run_nl_demo.py`) opt in, and each
   B was chosen first, but the same script showed the lifted cube's projected box reaching v = -25 px in B (top edge,
   under the banner: the frame at t = 26 s shows the cube behind a 2-line banner for the ~6 s lift hold). The preset
   was then moved to the pose above by a grid search over eye x/z, target x and field of view against the test's checks
-  (largest strip cubes with the held box clear of the banner). **This final pose has not been rendered in Isaac
-  yet:** its check run (`afx_closeup_v3`) was stopped before it wrote a video, so the cube pixel sizes and whether the
-  arm or hand covers the held cube or the basket in this pose come from the projection only (projected held-cube box
-  v 123.9-694.1 px, below the 92 px banner; the projection matched Isaac's frames to 0.3-0.5 px in A2/B2/D2).
+  (largest strip cubes with the held box clear of the banner). **Isaac check of this final pose** (`afx_closeup_v4`,
+  `t_sort_probe` L0 s0, Isaac RTX, pick + place succeeded; `scripts/ui/measure_closeup.py`): strip cubes 92x86 /
+  108x106 px at t = 8 s, each within 0.3 px of its projected centre; the held cube's image box over pick + place is
+  u 848-1272, v 181-459 px, so it stays below the 92 px banner, but its right edge reaches the 8 px frame margin
+  (1272 of 1280 px) during the carry to the basket. That carry goes further than the box the test checks (measured
+  held cube y -0.442..-0.164 m, z 0.941-1.242 m, against the test's |y| <= 0.32 m, z <= 1.147 m): the test covers the
+  lift, not the whole carry.
 * **Hand camera** (place-fix review: the earlier wide close-up showed the held cube at about 20 px). A
   third camera, `video.hand_camera` with `follow: palm`, is re-placed before every capture at the grasping palm point
   plus `eye_m` (tabletop preset: 0.55 m ahead, 0.30 m above, looking back at the palm, hfov 50 deg)
