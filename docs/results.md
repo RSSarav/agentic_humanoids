@@ -191,6 +191,28 @@ MUJOCO_GL=egl CUDA_VISIBLE_DEVICES=<gpu> .envs/sonic/bin/python scripts/orchestr
     --out runs/orchestrator/play_motion/phase2_M155_completed.mp4
 ```
 
+## `rotate_wrist`: why the wrist pitch stops near 23 deg in Isaac (wave3 A-fixes)
+
+`scripts/orchestrator/wrist_effort_probe.py` (one standing episode, seed 0, physics only, bluesclues; log
+`logs/a3_wrist_effort_v1.log`, data `runs/orchestrator/wrist/effort_v1/`) logged, per control step, the reference
+angle, SONIC's raw action, the PD target of the env's action term (default + 0.0745 rad x action for the wrist
+pitch/yaw), the measured angle and the PD torque, and read the asset's limits and gains from Isaac.
+
+| call (`target_deg`, closed loop) | reference | PD target max | measured max | applied torque | effort limit |
+|---|---|---|---|---|---|
+| right pitch +40 | 70 | 20.55 | 24.08 | -0.95 .. -1.42 N m | 5 N m |
+| right pitch -40 | -70 | -26.51 | -23.10 | -0.99 .. -1.41 N m | 5 N m |
+| left pitch +40 | 70 | 28.10 | 31.01 | -0.91 .. -1.31 N m | 5 N m |
+| right yaw +40 (control) | 40 | 42.95 | 42.77 | -0.09 .. 0.15 N m | 5 N m |
+
+* The PD target, i.e. SONIC's pretrained policy output, stops at 20.5-28.1 deg while the reference asks for 70 deg
+  (raw action 4.8-6.6; the yaw joint, same action scale, reached 10.06). The measured angle follows the PD target (3-4
+  deg past it under the hand's weight: ~1.1 N m / 16.78 N m/rad).
+* Not the joint limits (Isaac reads +-92.5 deg, the MJCF value; soft limits +-83.25 deg) and not the effort limit
+  (at most 1.42 N m of 5 N m). SONIC is upstream and pretrained, so nothing in this repository fixes it; a wrist pitch
+  request beyond about 20-28 deg is not reached in Isaac. Details:
+  [`orchestrator/README.md`](../src/agentic_humanoids/orchestrator/README.md) (`rotate_wrist`).
+
 ## World camera for the agent UI (ticket M0c)
 
 Can a headless, world-fixed third-person RGB camera record the robot while SONIC tracks a motion, and at what cost?
