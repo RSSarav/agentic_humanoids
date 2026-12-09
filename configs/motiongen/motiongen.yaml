@@ -56,9 +56,8 @@ retarget:
                      root_smoothness: 2.0, foot_skating: 2.0, world_collision: 1.0}
   weights_stand:    {local_alignment: 2.0, global_alignment: 1.0, floor_contact: 1.0,
                      root_smoothness: 1.0, foot_skating: 1.0, world_collision: 1.0}
-  freeze_for: {approach: 10, stand: 20}
-  max_heading_deg_approach: 60.0       # upstream: acos(x_axis.x) > pi/3 -> reject
-  forward_margin_m_approach: 0.05      # upstream: max_pos_x + 0.05 > grab_x -> reject ("moves after press")
+  # freeze_for and the walk-up heading / forward-margin filters moved to configs/motiongen/profiles.yaml (M2: the
+  # press bundles' contact-rule parameters, rule_params of press_approach / press_stand)
 
 filters:
   max_hand_error_m: 0.15      # spec: reject when the hand ends > 0.15 m from the (mapped) target

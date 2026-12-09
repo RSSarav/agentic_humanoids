@@ -348,7 +348,7 @@ def task_space_metrics(ours: np.ndarray, ref: np.ndarray, chain, *, cfg: dict[st
     """
     import torch
 
-    from .upstream_adapted.button_retarget import JOINT_NAMES_27
+    from .retarget import JOINT_NAMES_27
 
     _, _, w0, w1 = _frames(cfg, eq_cfg)
 
@@ -382,7 +382,7 @@ def stand_cost_terms(out_joints: np.ndarray, base_joints: np.ndarray, chain, *,
     import torch
 
     from .upstream_adapted.button_refine import _stand_setup
-    from .upstream_adapted.button_retarget import JOINT_NAMES_27 as names
+    from .retarget import JOINT_NAMES_27 as names
 
     cfg = cfg or load_config()
     rc = cfg["refine"]

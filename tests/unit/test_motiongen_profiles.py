@@ -82,6 +82,8 @@ def test_press_rule_params_are_the_upstream_numbers():
     assert P.rule_params(prof.bundles["press_approach"], cfg) == {
         "freeze_for": 10, "filters": [{"heading_max_deg": 60.0}, {"forward_margin_m": 0.05}]}
     assert P.rule_params(prof.bundles["press_stand"], cfg) == {"freeze_for": 20, "filters": []}
+    for k in ("freeze_for", "max_heading_deg_approach", "forward_margin_m_approach"):
+        assert k not in cfg["retarget"], k          # one source of truth: profiles.yaml
 
 
 def test_pick_rule_params_come_from_the_pick_profile():
