@@ -3,12 +3,13 @@
 Covers: the mock provider solves the 3-cube sort; an injected place failure is retried (once) or reported (persistent);
 ids are never rewritten (an invented id is rejected, valid ids reach the executor verbatim); every budget limit stops a
 runaway loop; record -> by-hash replay is exact; the recorded live ``claude -p`` cassette replays; ``derive_tools``;
-the ``claude_cli`` provider with a stub runner. The live CLI test is marked ``llm`` (never selected).
+the ``claude_cli`` provider with a stub runner. The live CLI test is marked ``llm`` and opt-in (``AH_LIVE_LLM=1``).
 """
 
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace as NS
@@ -300,7 +301,8 @@ def test_registry_builds_loop_providers():
 
 
 @pytest.mark.llm
-def test_live_claude_cli_sort():  # pragma: no cover - needs a logged-in Claude Code CLI; never selected
+@pytest.mark.skipif(os.environ.get("AH_LIVE_LLM") != "1", reason="live LLM test: set AH_LIVE_LLM=1 and select -m llm")
+def test_live_claude_cli_sort():  # pragma: no cover - needs a logged-in Claude Code CLI (>= 2.x, --json-schema)
     env = FakeSortExecutor(failures=[InjectedFailure("place", "bucket_green")])
     res = AgentLoop(make_provider("claude_cli")).run(INSTR, env)
     assert res.status == "done" and env.verdict()["success"]
