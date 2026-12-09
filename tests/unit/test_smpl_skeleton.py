@@ -51,8 +51,14 @@ def test_load_shipped_button_sample_and_hint_markers():
     assert np.isfinite(d)
 
 
-@pytest.mark.skipif(os.environ.get("MUJOCO_GL") != "egl", reason="needs MUJOCO_GL=egl and one visible GPU")
-def test_render_smoke():
+def test_render_smoke(mujoco_egl_requested):
+    # Opt-in by MUJOCO_GL=egl at session start (tests/unit/conftest.py), not os.environ now: render.scene sets
+    # MUJOCO_GL=egl at import, after another test module may already have loaded mujoco with its GLFW backend.
+    if not mujoco_egl_requested:
+        pytest.skip("needs MUJOCO_GL=egl at session start and one visible GPU")
+    import mujoco
+
+    assert "egl" in mujoco.GLContext.__module__, mujoco.GLContext   # mujoco loaded with the EGL backend
     j = np.zeros((3, 22, 3))
     j[:, :, 2] = np.linspace(0.1, 1.6, 22)
     frames, fps = render_skeleton_frames(j, size=(64, 48))

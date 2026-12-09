@@ -9,7 +9,7 @@ runtime without a reset, so a held object carries over from ``pick_side_table`` 
   position of the object id>, "frame": "world"})``; the id is the one the model named (never rewritten), the position
   comes from the simulator's object poses (privileged ground truth) or the scene spec (containers);
 * object-less argument skills (``rotate_wrist``): ``SkillRequest(skill_id, options=arguments)`` with the model's
-  semantic arguments verbatim (side / axis / angle_deg; the tool schema already bounded them).
+  semantic arguments verbatim (side / axis / angle_deg or target_deg; the tool schema already bounded them).
 
 The ``ToolResult`` is ``ok`` only when the API-2 status is ``SUCCEEDED``; ``error_code`` / ``message`` come from the
 ``ExecutionResult`` error (or its ``failure_mode``), ``data`` carries ``state`` (``holding``, ``placed`` and the current

@@ -262,7 +262,7 @@ skills:
     effector: {link: wrist, tip_offset_m: [0.0, 0.0, 0.0]}
     contact_semantics: none
     target_kind: joint_command
-    required_inputs: [side, axis, angle_deg]
+    required_inputs: [side, axis]         # plus exactly one of angle_deg (relative) / target_deg (absolute)
     hint_box_hml: null
     workspace: null
     default_slow_down_factor: 1.0
@@ -270,5 +270,5 @@ skills:
     success_detector: wrist_angle_reached
     aliases: [rotate wrist, rotate the wrist, turn the wrist, twist the wrist, turn the hand, rotate the hand]
     agent:
-      description: "Rotate one wrist joint (left or right hand; roll, pitch or yaw) by an angle in degrees, holding the rest of the body still. Works while holding an object: the object turns with the hand."
-      required_arguments: [side, axis, angle_deg]
+      description: "Rotate one wrist joint (left or right hand; roll, pitch or yaw) by an angle or to an absolute angle in degrees, holding the rest of the body still. Works while holding an object: the object turns with the hand."
+      required_arguments: [side, axis]   # plus exactly one of angle_deg / target_deg

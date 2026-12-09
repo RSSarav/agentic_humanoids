@@ -65,7 +65,9 @@ class AgentSkill:
     deployment_only: bool = False  # semantics ``deployment_only``: needs a runtime capability (walk_to: SONIC planner);
     #                               visible only when a deployment enables it, never through the ``all_skills`` profile
     arguments: dict | None = field(default=None, compare=False, hash=False)  # semantics ``arguments``: JSON-schema
-    #   properties of an object-less parametric skill (rotate_wrist: side, axis, angle_deg); a loop tool only
+    #   properties of an object-less parametric skill (rotate_wrist: side, axis, angle_deg, target_deg); a loop tool only
+    arguments_required: tuple[str, ...] | None = None  # semantics ``arguments_required``: the tool schema's ``required``
+    #   (None = every argument; rotate_wrist: side, axis, plus exactly one of angle_deg / target_deg checked by the skill)
 
     @property
     def takes_arguments(self) -> bool:
@@ -77,8 +79,8 @@ class AgentSkill:
             >>> r = load_agent_registry("all_skills")
             >>> r.get("rotate_wrist").takes_arguments, r.get("play_motion").takes_arguments
             (True, False)
-            >>> sorted(r.get("rotate_wrist").arguments)
-            ['angle_deg', 'axis', 'side']
+            >>> sorted(r.get("rotate_wrist").arguments), r.get("rotate_wrist").arguments_required
+            (['angle_deg', 'axis', 'side', 'target_deg'], ('side', 'axis'))
         """
         return self.arguments is not None
 
@@ -252,6 +254,9 @@ def load_agent_registry(
                                       or not all(isinstance(v, dict) for v in arguments.values())):  # fmt: skip
             raise ValueError(f"{sid}: semantics 'arguments' must map names to JSON-schema dicts on an object-less "
                              "skill (accepts_classes: [])")  # fmt: skip
+        required = sm.get("arguments_required")
+        if required is not None and (arguments is None or not set(required) <= set(arguments)):
+            raise ValueError(f"{sid}: semantics 'arguments_required' must name entries of 'arguments' (got {required})")
         if sid not in sem_skills:
             warnings.append(f"{sid}: no entry in skill_semantics.yaml (disabled for the agent)")
         enabled = bool(sm.get("agent_enabled", False)) and reg_enabled
@@ -265,5 +270,6 @@ def load_agent_registry(
             slow_down_range=srange, aliases=aliases, agent_enabled=enabled,
             deployment_only=bool(sm.get("deployment_only", False)),
             arguments=None if arguments is None else {k: dict(v) for k, v in arguments.items()},
+            arguments_required=None if required is None else tuple(required),
         )  # fmt: skip
     return AgentRegistry(skills, profile, source, version, warnings)

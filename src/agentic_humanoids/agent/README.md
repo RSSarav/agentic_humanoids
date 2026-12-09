@@ -21,7 +21,7 @@ instruction + `SceneGraph` -> tools generated from the registry -> prompt (`conf
 | `validation.py` | `validate_plan` (076): skill -> object (or clip, for `play_motion`) -> ambiguity -> ranges -> preconditions -> reachability |
 | `driver.py` | `AgentDriver(provider, registry=None, cfg=None, reachability=None).run(instruction, scene_graph, *, robot_state, case_id, scene_id, turn, user_reply, previous_question, failures, replans_used)` -> `AgentResult` |
 | `loop.py`, `loop_config.py` | **Closed tool loop (M0f)**: `AgentLoop(provider, registry=None, cfg=None, *, clock, observer, events=None).run(instruction, env, budget=None, events=None) -> LoopResult` (UI events, M7: `session_state`, `user_message`, `agent_text`, `tool_call_start` with `attempt` / `retry_of`, `tool_call_result`, `error`, `task_complete` last; see `common/events.py`); `ToolEnv` protocol (`perceive()`, `get_state()`, `run_skill(skill_id, object_id) -> ToolResult`); budget and tool profile from `configs/agent/loop.yaml` |
-| `fake_sort.py` | `FakeSortExecutor`: pure-Python 3-cube colour-sort world implementing `ToolEnv` (cubes, buckets, holding; `rotate_wrist(side, axis, angle_deg)` with the real skill's clamp and success rule, arguments recorded verbatim in `received_args`), `InjectedFailure`, `verdict()`. The robot-backed `ToolEnv` is `orchestrator.agent_env.SkillToolEnv` |
+| `fake_sort.py` | `FakeSortExecutor`: pure-Python 3-cube colour-sort world implementing `ToolEnv` (cubes, buckets, holding; `rotate_wrist(side, axis, angle_deg | target_deg)` with the real skill's argument check, clamp and success rule, arguments recorded verbatim in `received_args`), `InjectedFailure`, `verdict()`. The robot-backed `ToolEnv` is `orchestrator.agent_env.SkillToolEnv` |
 | `llm/mock_loop.py`, `llm/claude_cli.py` | loop providers: `SortPolicyProvider` (`mock_loop`, deterministic test double; `wrist={...}` makes it call `rotate_wrist` once per held object before the place and the negated angle after it; `objects`, `any_container`) and `ClaudeCliProvider` (`claude_cli`, live model through the local `claude -p --json-schema`, no API key) |
 | `fixtures.py`, `pipeline.py`, `scoring.py` | golden set loader, dry-run task pipeline with a spy executor, minimal scorer (145) |
 
@@ -51,17 +51,21 @@ Reachability is an injected callback `AgentDriver(provider, reachability=lambda 
 `rotate_wrist` turns one wrist joint; the motion is built mechanically by `orchestrator.wrist` (current pose held, one
 joint on a minimum-jerk profile, SONIC tracking, no reset, clamped to the joint limits). The agent chooses only
 **semantic parameters**, never joint trajectories:
-`rotate_wrist(side: "left"|"right", axis: "roll"|"pitch"|"yaw", angle_deg: -180..180)` (relative to the current angle).
+`rotate_wrist(side: "left"|"right", axis: "roll"|"pitch"|"yaw", angle_deg | target_deg: -180..180)`: exactly one of
+`angle_deg` (relative to the current angle) or `target_deg` (absolute joint angle, 0 = the joint's zero pose).
 The schema (enums, bounds, descriptions) is the `arguments` block of `configs/skill_semantics.yaml`; `derive_tools`
-copies it into the loop tool, all three required, no `object_id`. A call outside the schema (`angle_deg: 400`,
-`side: "up"`) is rejected with `AGENT_INVALID_OUTPUT` before the environment sees it. `ToolEnv.run_skill` gets
-`run_skill("rotate_wrist", None, {"side": ..., "axis": ..., "angle_deg": ...})`; object skills are still called with two
+copies it into the loop tool with `required` = the semantics `arguments_required` (`[side, axis]`), no `object_id`.
+"Exactly one of" is not in the schema (provider tool schemas reject a top-level `oneOf`); the skill checks it
+(`orchestrator.wrist.parse_rotate_wrist`) and a call with both or neither fails with `INVALID_REQUEST`
+(`missing_angle`). A call outside the schema (`angle_deg: 400`, `side: "up"`, an unknown key) is rejected with
+`AGENT_INVALID_OUTPUT` before the environment sees it. `ToolEnv.run_skill` gets
+`run_skill("rotate_wrist", None, {"side": ..., "axis": ..., "angle_deg" | "target_deg": ...})`; object skills are still called with two
 arguments. Semantics: `requires: [standing]`, no effects, so `holding($obj)` survives it (pick -> rotate_wrist -> place
 validates). Results: the call is `ok` only when the requested angle is reached within the skill's tolerance; a request
 the joint limit cuts short is `ok: false` with `TARGET_UNREACHABLE`, and `data.wrist` reports `start_deg`,
 `measured_final_deg`, `requested_target_deg` and `limits_deg` (and `data.state.wrist_deg` the current angles once a wrist
-has turned), so the model can choose a smaller angle near a limit (the tool takes only relative `angle_deg`). Who
-executes the call:
+has turned), so the model can choose a smaller angle near a limit, or an absolute `target_deg` inside `limits_deg`
+(e.g. after `+90` roll, a second `+90` is cut at the 111 deg limit; `target_deg: 100` succeeds). Who executes the call:
 * `FakeSortExecutor` (CPU) applies the real planning rule (`orchestrator.wrist.plan_wrist_command`, configured
   `limit_margin_deg`, `success_tol_deg`) and tracks perfectly.
 * `orchestrator.agent_env.SkillToolEnv` turns each call into one API-2 `execute_skill` on the simulated robot
@@ -76,12 +80,13 @@ Rules:
   catalogue, and the `all_skills` profile does not enable them. If a deployment sets `agent_enabled`, `validate_plan`
   accepts a step with `object_id` and `motion` null (`unexpected_object_id` otherwise); grounding such a step into a
   `SkillRequest` needs the arguments, which only the loop carries (M6).
-* `SortPolicyProvider(wrist={...})` turns before each place and, by default (`wrist_return`), turns back after it;
+* `SortPolicyProvider(wrist={...})` turns before each place and, by default (`wrist_return`), turns back after it
+  (negated `angle_deg`, or `target_deg: 0` for an absolute turn);
   `objects=[...]` limits which graspables it handles and `any_container=True` uses the first container when none has the
   object's colour (the single orange basket of the Isaac `t_sort_probe` scene).
 * Tests: `tests/unit/test_agent_rotate_wrist.py` (semantics, schema bounds, mock-provider loop pick -> rotate_wrist ->
-  place -> rotate back for 3 cubes, a limit-cut turn failing with the reached / limit angles, rejected out-of-schema
-  calls, plan validation); `tests/unit/test_orchestrator_agent_env.py` (the API-2-backed `ToolEnv`).
+  place -> rotate back for 3 cubes, relative and absolute, a limit-cut turn failing with the reached / limit angles,
+  `target_deg` avoiding that limit, both / neither angle refused, rejected out-of-schema calls, plan validation); `tests/unit/test_orchestrator_agent_env.py` (the API-2-backed `ToolEnv`).
 
 ## Auto-approach (`walk_to`)
 `walk_to` (`skill_semantics.yaml`: `requires: [standing, visible($obj)]`, `effects: [reachable($obj)]`) is off in p0
@@ -133,7 +138,8 @@ Not wired into API-3 yet (M6); `ClaudeProvider` (API) does not map `tool` messag
 * **New tool**: add the call model in `models.py` (and `normalise_call`), its schema in `tools.py` (`build_tools`; check with `validate_tool_schemas`), parsing in `planner.py`, then regenerate `tests/data/agent_golden/golden_tools/` with `scripts/agent/gen_tool_goldens.py`. Tools must never carry numeric targets (coordinates come from `ground()`).
 * **New skill visible to the agent**: add it to `configs/skills.yaml` (motiongen) and to `configs/skill_semantics.yaml` (`requires`, `effects`, `accepts_classes`, `agent_enabled`); new predicates go in the closed vocabulary there and in `predicates.py`. Add golden cases via `scripts/agent/gen_golden.py`, then re-record the cassette.
 * **New object-less parametric skill** (like `rotate_wrist`): `accepts_classes: []` plus an `arguments` block of
-  JSON-schema properties in `configs/skill_semantics.yaml`, list it in `configs/agent/loop.yaml` `tools.skills`; never
+  JSON-schema properties in `configs/skill_semantics.yaml` (optional `arguments_required`: the schema's `required`,
+  default every argument; keep "one of" rules in the skill, not in the schema), list it in `configs/agent/loop.yaml` `tools.skills`; never
   put coordinates or joint values in the arguments.
 * **New `play_motion` clip**: add it to `configs/agent/motions.yaml`; the name must match `tracking.example_clips.list_example_clips()`.
 * Contracts: `run` never raises; all errors are `ErrorCode`s; left/right are robot-frame (+y = left).

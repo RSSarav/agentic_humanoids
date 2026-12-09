@@ -8,7 +8,8 @@ ids = the ``pick_tool`` enum, container ids = the ``place_tool`` enum). Policy, 
   per held object) ``place`` it into the container of the same colour (``any_container``: the first container when
   none has that colour, e.g. the single orange basket of ``t_sort_probe``);
 * hand free after a place that followed a turn (``wrist_return``, default on) -> ``rotate_wrist`` with the negated
-  angle, so the next turn starts from the original angle instead of running into the joint limit;
+  angle (an absolute ``target_deg`` turn goes back to ``target_deg: 0``), so the next turn starts from the original
+  angle instead of running into the joint limit;
 * else the next graspable not yet placed (``objects``: only these ids, in this order) -> ``pick`` it;
 * nothing left -> ``done``;
 * the previous skill call failed -> ``perceive`` first, then retry; after ``max_attempts`` failures of the same call
@@ -88,9 +89,15 @@ class SortPolicyProvider:
             ('rotate_wrist', {'side': 'right', 'axis': 'roll', 'angle_deg': -90})
             >>> p._wrist_back(h + [("rotate_wrist", {"side": "right", "axis": "roll", "angle_deg": -90}, True)]) is None
             True
+            >>> a = SortPolicyProvider(wrist={"side": "right", "axis": "roll", "target_deg": 60})
+            >>> a._wrist_back([("pick_side_table", {}, True), ("rotate_wrist", a.wrist, True), ("place", {}, True)])
+            ('rotate_wrist', {'side': 'right', 'axis': 'roll', 'target_deg': 0.0})
         """
         assert self.wrist is not None
-        back = {**self.wrist, "angle_deg": -self.wrist["angle_deg"]}
+        if "target_deg" in self.wrist:  # absolute turn: back to the joint's zero pose
+            back = {**self.wrist, "target_deg": 0.0}
+        else:
+            back = {**self.wrist, "angle_deg": -self.wrist["angle_deg"]}
         placed = [i for i, (t, _, ok) in enumerate(history) if t == self.place_tool and ok]
         if not placed:
             return None
