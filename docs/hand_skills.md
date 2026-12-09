@@ -127,6 +127,7 @@ next to the press, the pick and the walk (`real.hand_step`). A step needs an `ob
 | `pick_stand`, then `close_hand` | `at_contact`: the grasp replaces the pick's own in `step<k>/hand_schedule.json`, at the pick's grasp frame |
 | `pick_stand`, then `open_hand` | `now`: the hand lets go once the motion has finished |
 | `press_button_stand`, then `close_hand` | refused (`NO_GRASP_MOTION`): the press brings a closed fist to the box |
+| `pick_stand`, then `close_hand` with the other hand | refused (`HAND_NOT_AT_OBJECT`) |
 
 Hand and grasp type come from `hand=<left|right|both> grasp=<type>` in the agent step's `rationale` (the LLM agent is
 told to write it there), else from "left hand" / "right hand" / "both hands" and a grasp type name in the instruction,

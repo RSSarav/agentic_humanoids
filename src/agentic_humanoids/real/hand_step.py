@@ -15,7 +15,8 @@ When a hand step runs (:func:`plan_hand_step` decides, the record says which):
   finished). The step carries the robot command; ``scripts/real/g1_task.sh run`` executes it.
 
 ``close_hand`` after a motion step without a hand schedule (``press_button_stand`` brings a closed fist to the box
-face) is refused with reason ``NO_GRASP_MOTION``.
+face) is refused with reason ``NO_GRASP_MOTION``; ``close_hand`` at a contact with a hand other than the motion's arm
+with ``HAND_NOT_AT_OBJECT``.
 
 Hand and grasp type: ``hand=<left|right|both>`` / ``grasp=<type>`` in the agent step's ``rationale``, else the words
 "left hand" / "right hand" / "both hands" and a grasp type name in the instruction, else the arm of the motion step and
@@ -263,6 +264,9 @@ def plan_hand_step(ex: Any, req: SkillRequest, k: int, t0: float) -> ExecutionRe
                            if prev is None else Path(prev["step_dir"]).name, **step.model_dump(mode="json")}  # fmt: skip
     if step.status != "READY":
         return fail(step.error, rec)
+    if when == "at_contact" and action == "grasp" and arm in ("left", "right") and arm not in step.hands:
+        msg = f"{req.skill_id} with the {step.hand} hand: the motion before it brings the {arm} hand to the object"
+        return fail(make_error("INVALID_REQUEST", msg, stage="real", detail={"reason": "HAND_NOT_AT_OBJECT"}), rec)
     if when == "at_contact":
         frame = prev["export"].get("grasp_frame", prev["export"].get("press_frame"))
         try:

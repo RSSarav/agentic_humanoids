@@ -159,6 +159,15 @@ def test_without_a_hint_the_grasp_type_comes_from_the_object_and_the_hand_from_t
 
 
 @needs_pick_bank
+def test_close_hand_with_the_hand_that_is_not_at_the_object_is_refused(tmp_path):
+    cfg = _scripted(tmp_path, [{"skill_id": "pick_stand"}, {"skill_id": "close_hand", "rationale": "hand=left"}])
+    res, s = _plan(tmp_path, cfg)  # the box is on the right: the pick uses the right arm
+    assert res.status.value != "SUCCEEDED" and res.errors[-1].detail["reason"] == "HAND_NOT_AT_OBJECT" and s["hand_steps"] == []
+    (a,) = json.loads((tmp_path / "run/step0/hand_schedule.json").read_text())["actions"]
+    assert a["hand"] == "right" and "grasp" not in a  # the pick's schedule is untouched
+
+
+@needs_pick_bank
 def test_open_hand_after_a_pick_lets_go_once_the_motion_has_finished(tmp_path):
     cfg = _scripted(tmp_path, [{"skill_id": "pick_stand"}, {"skill_id": "open_hand"}])
     res, s = _plan(tmp_path, cfg)
