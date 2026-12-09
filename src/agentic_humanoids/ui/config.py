@@ -40,7 +40,7 @@ class ReplayConfig(AHModel):
         2.5
     """
 
-    speed: float = Field(default=1.0, ge=0.0)
+    speed: float = Field(default=1.0, ge=0.0, allow_inf_nan=False)  # inf would reach the hello reply as Infinity
     min_gap_s: float = Field(default=0.3, ge=0.0)
     max_gap_s: float = Field(default=2.5, ge=0.0)
     speeds: list[float] = Field(default_factory=lambda: [0.5, 1.0, 2.0, 4.0, 0.0])

@@ -5,6 +5,8 @@ browser wants (its last received seq + 1), so a reconnect continues exactly wher
 repeat. The wait before an event is its recorded ``t_wall`` distance to the previous event, clamped to
 ``[min_gap_s, max_gap_s]`` and divided by the speed (``speed = 0``: no waiting). The first event after a (re)connect
 goes out at once. :class:`ReplayControl` holds the browser's pause / play / speed commands while a replay runs.
+A speed or ``resume_from`` must be a finite number >= 0 (:func:`finite_nonneg`): NaN would stall the pacing forever
+and infinity is not valid JSON in the ``hello`` reply.
 
 Example:
     >>> evs = [{"seq": 0, "t_wall": 10.0}, {"seq": 1, "t_wall": 10.001}, {"seq": 2, "t_wall": 70.0}, {"seq": 3, "t_wall": 71.0}]
@@ -17,10 +19,29 @@ Example:
 from __future__ import annotations
 
 import asyncio
+import math
 import time
 from typing import Any
 
-__all__ = ["events_from", "replay_delays", "ReplayControl"]
+__all__ = ["events_from", "replay_delays", "ReplayControl", "finite_nonneg"]
+
+
+def finite_nonneg(value: Any) -> float | None:
+    """``value`` as a float when it is a finite number >= 0, else None (negative, NaN, infinite, not a number).
+
+    Example:
+        >>> finite_nonneg("2"), finite_nonneg(0), finite_nonneg(-1), finite_nonneg("nan"), finite_nonneg("inf")
+        (2.0, 0.0, None, None, None)
+        >>> finite_nonneg("x"), finite_nonneg(None), finite_nonneg(True)
+        (None, None, None)
+    """
+    if isinstance(value, bool):
+        return None
+    try:
+        x = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return x if math.isfinite(x) and x >= 0 else None
 
 
 def events_from(events: list[dict[str, Any]], resume_from: int) -> list[dict[str, Any]]:
@@ -61,8 +82,8 @@ class ReplayControl:
         >>> c = ReplayControl(speed=1.0, poll_s=0.01)
         >>> c.apply({"cmd": "speed", "value": 4}), c.apply({"cmd": "pause"}), c.paused
         ('speed=4.0', 'paused', True)
-        >>> c.apply({"cmd": "jump"})
-        'unknown command'
+        >>> c.apply({"cmd": "jump"}), c.apply({"cmd": "speed", "value": "nan"}), c.speed
+        ('unknown command', 'bad speed', 4.0)
         >>> c.apply({"cmd": "play"}); asyncio.run(c.wait(0.0))       # nothing to wait for
         'playing'
     """
@@ -85,11 +106,8 @@ class ReplayControl:
             self.paused = False
             return "playing"
         if cmd == "speed":
-            try:
-                v = float(msg.get("value"))
-            except (TypeError, ValueError):
-                return "bad speed"
-            if v < 0:
+            v = finite_nonneg(msg.get("value"))
+            if v is None:
                 return "bad speed"
             self.speed = v
             return f"speed={v}"

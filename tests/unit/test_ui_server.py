@@ -175,7 +175,8 @@ def test_resume_past_the_end_and_bad_parameters():
     with c.websocket_connect("/ws?resume_from=54") as ws:
         assert ws.receive_json()["type"] == "hello"
         assert ws.receive_json() == {"type": "end", "last_seq": 53, "n_events": 54}
-    for q in ("resume_from=-1", "resume_from=abc", "speed=-2", "resume_from=1.5"):
+    for q in ("resume_from=-1", "resume_from=abc", "speed=-2", "resume_from=1.5",
+              "speed=nan", "speed=inf", "speed=-inf", "resume_from=nan", "resume_from=inf"):
         with pytest.raises(WebSocketDisconnect) as e:
             with c.websocket_connect(f"/ws?{q}") as ws:
                 ws.receive_json()
@@ -239,6 +240,23 @@ def test_replay_control_pause_blocks_until_play():
 
     assert asyncio.run(go()) is True
     assert ReplayControl(1.0).apply({"cmd": "speed", "value": "x"}) == "bad speed"
+
+
+@pytest.mark.parametrize("value", ["nan", "inf", "-inf", float("nan"), float("inf"), "x", None, -1, True])
+def test_speed_command_rejects_non_finite_and_keeps_the_old_speed(value):
+    import asyncio
+
+    c = ReplayControl(speed=2.0, poll_s=0.01)
+    assert c.apply({"cmd": "speed", "value": value}) == "bad speed" and c.speed == 2.0
+    asyncio.run(asyncio.wait_for(c.wait(0.02), 1.0))                # a NaN speed used to stall this forever
+
+
+def test_config_speed_must_be_finite():
+    from pydantic import ValidationError
+
+    for v in ("inf", "nan"):
+        with pytest.raises(ValidationError):
+            load_ui_config([f"replay.speed={v}"])
 
 
 def test_tail_reads_growing_file_and_skips_bad_lines(tmp_path):

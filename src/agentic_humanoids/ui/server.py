@@ -22,7 +22,8 @@ with ``seq >= N`` in seq order, paced by :func:`~agentic_humanoids.ui.replay.rep
 "last_seq", "n_events"}``, and keeps the socket open. The browser may send ``{"cmd": "pause" | "play"}`` or
 ``{"cmd": "speed", "value": 2}`` at any time; each gets ``{"type": "ack", "cmd", "result"}`` (text that is not JSON
 gets ``result`` ``"bad json"``, JSON that is not an object ``"not a command object"``, both with ``cmd`` null; the
-stream goes on). A negative or non-numeric ``resume_from`` / ``speed`` closes the socket with code 1008.
+stream goes on). A negative, non-numeric or non-finite (``nan``, ``inf``) ``resume_from`` / ``speed`` closes the
+socket with code 1008; a speed command with such a value is acknowledged ``"bad speed"`` and changes nothing.
 
 Example (needs ``fastapi`` + ``httpx``, present in ``.envs/sonic``)::
 
@@ -47,7 +48,7 @@ from typing import Any
 
 from agentic_humanoids.ui.config import UIConfig, load_ui_config
 from agentic_humanoids.ui.frames import list_videos, video_file, video_fps
-from agentic_humanoids.ui.replay import ReplayControl, events_from, replay_delays
+from agentic_humanoids.ui.replay import ReplayControl, events_from, finite_nonneg, replay_delays
 from agentic_humanoids.ui.tail import load_run_events
 
 __all__ = ["STATIC_DIR", "ReplayRun", "load_state_rows", "create_app"]
@@ -122,13 +123,7 @@ class ReplayRun:
 
 
 def _nonneg(v: str | None, default: float) -> float | None:
-    if v is None:
-        return default
-    try:
-        x = float(v)
-    except ValueError:
-        return None
-    return x if x >= 0 else None
+    return default if v is None else finite_nonneg(v)
 
 
 def create_app(run_dir: str | Path, cfg: UIConfig | None = None) -> Any:
