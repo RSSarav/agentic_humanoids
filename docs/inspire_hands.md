@@ -154,7 +154,7 @@ staged contact-stop close from `hand_skill.py`, with the library's numbers (spee
 * A typed grasp stopped by the library's idle-force check is recorded like the one above: `held` false, `refused`,
   exit 2. SIGTERM and SIGINT hold every joint during a typed grasp and during the pre-shape too.
 * Pre-shape at the start: a hand whose first action is a typed grasp opens and goes to that type's pre-shape as soon
-  as `track` starts, before it waits for anything, one hand after the other. The hand travels pre-shaped and only
+  as `track` starts, before it waits for anything, all such hands at the same time. The hand travels pre-shaped and only
   closes at the grasp time. Each is a `preshape` event in `--log` and an entry in the result's `preshaped`
   (`{"right": {"grasp_type", "reached", "idle_ok", "reason", "seconds", "angle", "wall"}}`). An action that comes due
   while the hands pre-shape fires late (`late_s`).
@@ -169,7 +169,12 @@ staged contact-stop close from `hand_skill.py`, with the library's numbers (spee
   one grasp. Both hands are read together until both feel the object or the type's `hold_wait_s` passes; no finger
   closes. `held` is true on both or on neither; each hand's entry in `grasps` has `together_with` (the other hand)
   and, when not held, `reason`. The idle-force check runs on both at that moment unless both passed it at the start
-  and are still pre-shaped.
+  and are still pre-shaped. The wait for contact ends `--grasp-margin` (0.5 s) plus the two settle pauses before the
+  next scheduled action of those hands, so that action fires on time: `wait_s` is the wait allowed, and a wait that
+  ran out at that limit has `wait_cut_short` (and says so in `reason`). `hand_skill.py grasp` keeps the full wait.
+* Actions of different hands due at the same `t_s` (open, release, one-hand grasps) run at the same time, one thread
+  per hand; a second action of the same hand at that time runs after the first. SIGTERM, SIGINT or a lost hand stops
+  every thread before the hands are held.
 
 From a clock time instead of the log, as the executor calls it on the robot:
 ```bash
@@ -215,8 +220,9 @@ is refused; a schedule grasp with a type runs that type from the library, its re
 resting within `--tol` of its goal on an object is commanded to where it rests; the pre-shape at the start of
 `track`, idle force at that point, SIGTERM during it; a `clamp` scheduled for both hands, held and not held, and
 refused for one hand; a failed read mid-close and a hand that stops answering; a pre-shaped hand that reads force
-when its grasp fires closes, one not pre-shaped at the start is refused (`tests/unit/test_inspire_hand.py`,
-45 cases).
+when its grasp fires closes, one not pre-shaped at the start is refused; two hands due at the same time open, close
+and pre-shape together, SIGTERM and a lost hand while they do; a `clamp` wait cut short by the next action
+(`tests/unit/test_inspire_hand.py`, 50 cases).
 `gripper.py` against its own fake hand (`FakeModbus(block=...)`: fingers blocked at set angles, force rising with
 every reading while commanded past them): a close holds the blocked fingers at their contact angle with a peak force
 of 180 against the 4000 the fake reaches without the stop; an opening and a close on nothing send the same commands

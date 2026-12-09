@@ -535,28 +535,30 @@ def test_two_hand_pick_clamps_and_releases_with_both_hands_at_the_scheduled_time
         assert result["exit_code"] == 0 and by_hand["left"]["held"] and by_hand["right"]["held"]
         assert t <= by_hand["left"]["wall"] - arrival.t <= t + DEFAULT_MAX_LATE_S + 0.5      # held as soon as it fired
         late = {r["hand"]: r["late_s"] for r in releases}
-        assert 0.0 <= late["left"] <= DEFAULT_MAX_LATE_S and t_open - 0.1 <= opened["left"] <= t_open + DEFAULT_MAX_LATE_S
-        # the tool opens one hand after the other: the right hand waits for the left (0.32 s late on a quiet machine,
-        # 0.53 s and 0.56 s in two runs of every hand test file together, which is over the review's limit)
-        assert late["left"] <= late["right"] <= DEFAULT_MAX_LATE_S + 0.5 and opened["left"] <= opened["right"] <= t_open + 1.1
+        # the tool opens both hands at the same time: each fires and is seen leaving the paddle within the limit
+        assert all(0.0 <= late[h] <= DEFAULT_MAX_LATE_S and t_open - 0.1 <= opened[h] <= t_open + DEFAULT_MAX_LATE_S
+                   for h in ("left", "right")), (late, opened)
         for h, o in (("left", "right"), ("right", "left")):                  # hand_run.py says what the tool reports
             assert f"  {h} pre-shaped for clamp at the start: reached, idle-force check passed" in res.stdout
             assert f"  t={t:6.2f} s  {h} grasp (clamp) together with {o}: HELD, {by_hand[h]['late_s']:.2f} s late" in res.stdout
-        if late["right"] <= DEFAULT_MAX_LATE_S:
-            assert review.returncode == 0, review.stderr + review.stdout
-            assert "HAND REVIEW PASS: 4/4 actions fired" in review.stdout
-            assert f"left grasp (clamp) at {t:.2f} s HELD together with right" in review.stdout
-            assert "right pre-shape (clamp) at the start: reached" in review.stdout and report["passed"]
-        else:                                                                # the review says exactly that, and nothing else
-            assert review.returncode != 0 and report["problems"] == [
-                f"right release at {t_open:.2f} s fired {late['right']:.2f} s late (limit {DEFAULT_MAX_LATE_S:.2f} s)"]
+        assert review.returncode == 0, review.stderr + review.stdout
+        assert "HAND REVIEW PASS: 4/4 actions fired" in review.stdout
+        assert f"left grasp (clamp) at {t:.2f} s HELD together with right" in review.stdout
+        assert "right pre-shape (clamp) at the start: reached" in review.stdout and report["passed"]
     else:                                                                    # held on both or on neither
         assert res.returncode != 0 and "HAND TOOL FAILED: exited with code 1. THE MOTION WAS ALREADY SENT" in res.stderr
         assert result["exit_code"] == 1 and not by_hand["left"]["held"] and not by_hand["right"]["held"]
+        # the tool waits for contact until shortly before the release, not the library's hold_wait_s, and says so;
+        # both hands then open on time
         wait = json.loads((chain.tools / "hand_grasps.json").read_text())["grasps"]["clamp"]["hold_wait_s"]
-        assert f"  t={t:6.2f} s  right grasp (clamp) together with left: NOT HELD (no contact within {wait:g} s)" in res.stdout
+        cut, why = by_hand["right"]["wait_s"], f"no contact within {by_hand['right']['wait_s']:g} s, the wait cut short by the schedule (left release at {t_open:.2f} s)"
+        assert 0.0 < cut < min(wait, t_open - t) and by_hand["right"]["reason"] == why
+        assert by_hand["left"]["wait_cut_short"] == by_hand["right"]["wait_cut_short"] == \
+            f"the schedule has left release at {t_open:.2f} s; the library's hold_wait_s is {wait:g} s"
+        assert all(0.0 <= r["late_s"] <= DEFAULT_MAX_LATE_S for r in releases), [r["late_s"] for r in releases]
+        assert f"  t={t:6.2f} s  right grasp (clamp) together with left: NOT HELD ({why})" in res.stdout
         assert f"  t={t:6.2f} s  left grasp (clamp) together with right: NOT HELD (the other hand has no contact)" in res.stdout
         assert review.returncode != 0 and not report["passed"] and "HAND REVIEW FAIL" in review.stdout
-        assert report["problems"][:2] == [f"left grasp at {t:.2f} s did not hold (the other hand has no contact)",
-                                          f"right grasp at {t:.2f} s did not hold (no contact within {wait:g} s)"]
+        assert report["problems"] == [f"left grasp at {t:.2f} s did not hold (the other hand has no contact)",
+                                      f"right grasp at {t:.2f} s did not hold ({why})"]
         print("review problems:", report["problems"])

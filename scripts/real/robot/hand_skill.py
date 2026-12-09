@@ -402,9 +402,10 @@ def close_one(run, grasp, lib, p, check_idle=True):
     return held(grasp, run.contact)
 
 
-def watch_both(runs, grasp, p, wait_s):
+def watch_both(runs, grasp, p, wait_s, deadline=None):
     """Two-hand clamp: nothing moves; poll the fingertip forces until every hand satisfies the held rule or wait_s
-    passes. Sets each run.contact from the last reading; returns {hand name: held}."""
+    passes (or, if given, the time.monotonic() value deadline). Sets each run.contact from the last reading; returns
+    {hand name: held}."""
     t0 = time.monotonic()
     while True:
         ok = {}
@@ -413,17 +414,17 @@ def watch_both(runs, grasp, p, wait_s):
             run.peak = [max(a, b) for a, b in zip(run.peak, force)]  # noqa: B905
             run.contact = [f >= p.contact_force for f in force]
             ok[run.name] = held(grasp, run.contact)
-        if all(ok.values()) or time.monotonic() - t0 >= wait_s:
+        if all(ok.values()) or time.monotonic() - t0 >= wait_s or deadline is not None and time.monotonic() >= deadline:
             return ok
         time.sleep(p.poll_s)
 
 
-def close_both(runs, grasp, lib, p, wait_s, grasp_type, start=True, check_idle=True):
+def close_both(runs, grasp, lib, p, wait_s, grasp_type, start=True, check_idle=True, deadline=None):
     """The two-hand clamp: both hands to the pre-shape, the idle-force check, then wait up to wait_s for contact on
     both. Returns {hand name: its report}; the verdict is HELD on both or on neither.
 
     start=False: the hands are already prepared (inspire_hand.py track). check_idle=False: the idle-force check was
-    done earlier, with the hands free; by now the paddles may already touch the object.
+    done earlier, with the hands free; by now the paddles may already touch the object. deadline: see watch_both.
     """
     ready, out = True, {}
     for run in runs:
@@ -433,7 +434,7 @@ def close_both(runs, grasp, lib, p, wait_s, grasp_type, start=True, check_idle=T
         ready = run.to_preshape(grasp, lib, p) and (not check_idle or run.idle_ok(used, p)) and ready
     if ready:
         print(f"hands in the {grasp_type} pre-shape; waiting up to {wait_s:g} s for contact on both", flush=True)
-    ok = watch_both(runs, grasp, p, wait_s) if ready else {}
+    ok = watch_both(runs, grasp, p, wait_s, deadline) if ready else {}
     for run in runs:
         if ready and not all(ok.values()):
             run.reason = f"no contact within {wait_s:g} s" if not ok[run.name] else "the other hand has no contact"

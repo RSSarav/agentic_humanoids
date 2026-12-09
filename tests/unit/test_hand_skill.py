@@ -241,13 +241,15 @@ def test_clamp_holds_paddles_still_and_reports_held_when_both_hands_feel_the_obj
 
 
 def test_clamp_needs_contact_on_both_hands(skill):
+    # the squeeze shows after 20 register accesses of a hand at rest and the wait is on the wall clock: 2 s leaves the
+    # tool 0.1 s per reading of both hands (0.3 s left it 15 ms, which a loaded machine did not always manage)
     left, right = SteppedHand(squeeze={0: 300, 1: 300, 2: 300, 3: 300}), SteppedHand()
-    code, res = skill("grasp", {"left": left, "right": right}, "--type", "clamp", "--wait", "0.3")
+    code, res = skill("grasp", {"left": left, "right": right}, "--type", "clamp", "--wait", "2")
     assert code == 1 and {h: r["verdict"] for h, r in res["hands"].items()} == {"left": "NOT_HELD", "right": "NOT_HELD"}
-    assert res["hands"]["right"]["reason"] == "no contact within 0.3 s" and res["hands"]["right"]["contact"] == []
+    assert res["hands"]["right"]["reason"] == "no contact within 2 s" and res["hands"]["right"]["contact"] == []
     assert res["hands"]["left"]["reason"] == "the other hand has no contact" and len(res["hands"]["left"]["contact"]) == 4
     one = SteppedHand(squeeze={3: 300})                     # one finger is not enough of a paddle
-    code, res = skill("grasp", {"left": one, "right": SteppedHand(squeeze={2: 300, 3: 300})}, "--type", "clamp", "--wait", "0.3")
+    code, res = skill("grasp", {"left": one, "right": SteppedHand(squeeze={2: 300, 3: 300})}, "--type", "clamp", "--wait", "2")
     assert code == 1 and res["hands"]["left"]["contact"] == ["index"] and res["hands"]["left"]["verdict"] == "NOT_HELD"
 
 

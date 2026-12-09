@@ -45,6 +45,7 @@ import signal
 import socket
 import struct
 import sys
+import threading
 import time
 
 FINGERS = ("pinky", "ring", "middle", "index", "thumb_bend", "thumb_rot")
@@ -651,6 +652,66 @@ def load_grasps(path, rows):
     return hs, lib
 
 
+class _Stopped(Exception):
+    """Raised in a job of run_together once another job failed or this tool is being stopped."""
+
+
+class _Guarded:
+    """A Hand for one job of run_together: its reads and writes raise _Stopped once stop is set (every close and
+    settle loop reads the hand on every pass, so a job ends within one of them)."""
+
+    def __init__(self, hand, stop):
+        self._hand, self._stop = hand, stop
+
+    def read(self, field):
+        if self._stop.is_set():
+            raise _Stopped
+        return self._hand.read(field)
+
+    def write(self, field, values):
+        if self._stop.is_set():
+            raise _Stopped
+        return self._hand.write(field, values)
+
+    def __getattr__(self, name):
+        return getattr(self._hand, name)
+
+
+def run_together(jobs, give_up_s=2.0):
+    """Run jobs = [(hands, function(*hands) -> result)] at the same time, one thread per job (every hand has its own
+    connection); returns the results in the order of jobs. A single job runs here, without a thread.
+
+    If a job raises, or this thread is interrupted (SIGTERM, SIGINT), the other jobs stop at their next read or write
+    of a hand, and the error is raised here once they have ended (waited for give_up_s each): no job writes to a hand
+    afterwards, so the hold main() then does stands.
+    """
+    if len(jobs) == 1:
+        return [jobs[0][1](*jobs[0][0])]
+    stop, out, errors = threading.Event(), [None] * len(jobs), []
+
+    def work(k, hands, fn):
+        try:
+            out[k] = fn(*[_Guarded(hand, stop) for hand in hands])
+        except BaseException as e:  # noqa: BLE001 (handed to the thread that started the jobs)
+            errors.append(e)
+            stop.set()
+
+    threads = [threading.Thread(target=work, args=(k, hands, fn), daemon=True) for k, (hands, fn) in enumerate(jobs)]
+    try:
+        for th in threads:
+            th.start()
+        while any(th.is_alive() for th in threads):
+            time.sleep(0.005)          # not join(): this thread must stay free for the signal handler
+    finally:
+        stop.set()
+        for th in threads:
+            th.join(give_up_s)
+    failed = [e for e in errors if not isinstance(e, _Stopped)]
+    if failed:
+        raise failed[0]
+    return out
+
+
 def typed_grasp(hand, name, kind, a, check_idle=True):
     """One schedule grasp of a library type: hand_skill.py's pre-shape, idle-force check and staged contact-stop close,
     with the library's numbers (speed, force limit, contact force, tolerances). Returns what grasp_close returns, plus
@@ -686,15 +747,35 @@ def skill_result(hand, run, report, a):
     return dict(res, refused=run.reason) if run.refused else res
 
 
-def two_hand_grasp(pair, kind, a, check_idle):
+def two_hand_grasp(pair, kind, a, check_idle, then=None):
     """A two-hand library type (the clamp) on two hands at once: hand_skill.py's close_both (pre-shape if a hand is
     not there, then both hands watched together until both feel the object or the type's hold_wait_s passes).
-    Returns {hand name: result as typed_grasp, plus together_with}; held is true on both or on neither."""
+    Returns {hand name: result as typed_grasp, plus together_with and wait_s}; held is true on both or on neither.
+
+    then = (wall time this grasp was planned for, seconds from it to the next action of these hands, what that action
+    is): the wait ends early enough for that action to fire on time, which is a.grasp_margin plus the settle pause of
+    each hand's final reading before it. A wait that ran out at that limit is marked wait_cut_short, also in reason.
+    """
     made = [skill_run(hand, hand.name, kind, a) for hand in pair]
     hs, lib, grasp, p, _ = made[0]
-    out = hs.close_both([m[4] for m in made], grasp, lib, p, grasp["hold_wait_s"], kind, start=False, check_idle=check_idle)
-    return {hand.name: dict(skill_result(hand, made[k][4], out[hand.name], a), together_with=pair[1 - k].name)
-            for k, hand in enumerate(pair)}
+    wait_s, deadline = grasp["hold_wait_s"], None
+    if then:
+        cut = max(0.0, round(then[1] - len(pair) * p.settle_s - a.grasp_margin, 2))
+        if cut < wait_s:
+            wait_s, deadline = cut, time.monotonic() + (then[0] + cut - time.time())
+    out = hs.close_both([m[4] for m in made], grasp, lib, p, wait_s, kind, start=False, check_idle=check_idle,
+                        deadline=deadline)
+    res = {}
+    for k, hand in enumerate(pair):
+        run = made[k][4]
+        if deadline is not None and not run.refused and (run.reason or "").startswith(("no contact", "the other hand")):
+            why = f"the schedule has {then[2]}; the library's hold_wait_s is {grasp['hold_wait_s']:g} s"
+            run.reason += f", the wait cut short by the schedule ({then[2]})" if run.reason.startswith("no contact") else ""
+            res[hand.name] = dict(skill_result(hand, run, out[hand.name], a), wait_cut_short=why)
+        else:
+            res[hand.name] = skill_result(hand, run, out[hand.name], a)
+        res[hand.name].update(together_with=pair[1 - k].name, wait_s=wait_s)
+    return res
 
 
 def idle_check_due(hand, name, kind, a, pre, fresh):
@@ -884,7 +965,8 @@ def cmd_track(a, hands):
     joints is tracked and reported at its release. If the playback stops early no further action fires and the hands
     stay as they are. With --start-on epoch no playback is watched: every action fires, one already due at once.
     With --grasps: a hand whose first action is a typed grasp is pre-shaped before anything is waited for, and a
-    two-hand type scheduled for two hands at the same t_s runs on both at once.
+    two-hand type scheduled for two hands at the same t_s runs on both at once. Actions of different hands due at the
+    same time, and those pre-shapes, run at the same time (run_together).
     """
     by = {h.name: h for h in hands}
     rows = track_rows(a, by)
@@ -901,8 +983,8 @@ def cmd_track(a, hands):
     events, log = [], open(a.log, "a") if a.log else None
     a.progress = prog = {"events": events, "planned": len(rows), "in_progress": None}   # read if interrupted
 
-    def emit(rec, keep=True):
-        rec = dict(rec, wall=round(time.time(), 3))
+    def emit(rec, keep=True, wall=None):
+        rec = dict(rec, wall=round(time.time(), 3) if wall is None else wall)
         if keep:
             events.append(rec)
         if log:
@@ -915,13 +997,16 @@ def cmd_track(a, hands):
     prog["preshaped"] = pre      # hand name -> its early pre-shape record
     for t, name, action, kind in rows:
         first.setdefault(name, (kind if action == "grasp" and a.skill else "", t))
-    for name, (kind, t) in first.items():
-        if kind:
-            prog["in_progress"] = f"preshape:{name}:{kind}"
-            pre[name] = rec = emit(preshape_early(by[name], name, kind, a))
-            print(f"PRESHAPE {name} ({kind}) for the grasp at t={t:.2f}: "
-                  + (f"reached in {rec['seconds']} s" if rec["idle_ok"] else f"{rec['reason']}; the grasp checks again "
-                     "when it fires and pre-shapes then if it still has to"), flush=True)
+    early = [(name, kind, t) for name, (kind, t) in first.items() if kind]
+    if early:                    # every such hand at the same time
+        prog["in_progress"] = ", ".join(f"preshape:{name}:{kind}" for name, kind, _ in early)
+        done = run_together([((by[name],), lambda hand, name=name, kind=kind: (preshape_early(hand, name, kind, a), time.time()))
+                             for name, kind, _ in early])
+    for k, (name, kind, t) in enumerate(early):
+        pre[name] = rec = emit(done[k][0], wall=round(done[k][1], 3))
+        print(f"PRESHAPE {name} ({kind}) for the grasp at t={t:.2f}: "
+              + (f"reached in {rec['seconds']} s" if rec["idle_ok"] else f"{rec['reason']}; the grasp checks again "
+                 "when it fires and pre-shapes then if it still has to"), flush=True)
     prog["in_progress"] = None
     fresh = {n for n, rec in pre.items() if rec["idle_ok"]}   # hands whose idle-force check at the start still counts
     if src:
@@ -943,10 +1028,26 @@ def cmd_track(a, hands):
     else:
         print(f"playback started{f' (seen {src.lag:.2f} s after it was logged)' if src else ''}", flush=True)
     holding, fired, sampled, ok = {}, 0, 0.0, True   # holding: hand name -> [contact joints, lowest force on them]
-    together = set()                                 # rows already run as the other hand of a two-hand grasp
-    for k, (t, name, action, kind) in enumerate(rows):
-        if k in together:
-            continue
+
+    def fire(t, names, action, kind, typed, check_idle, then, *acting):
+        """One action on its hand, or a two-hand grasp on both: [(event record, grasp result or None, wall time)]."""
+        rec = {"event": action, "t_s": t, "late_s": round(time.time() - t0 - t, 3)}
+        if action != "grasp":
+            acting[0].write("angle_set", POSES["open"])
+            rec["angle"] = settle(acting[0], range(6), POSES["open"], a.tol, a.timeout)[0]
+            results = {names[0]: None}
+        elif len(names) == 2:
+            results = two_hand_grasp(list(acting), kind, a, check_idle, then)
+        else:
+            results = {names[0]: typed_grasp(acting[0], names[0], kind, a, check_idle) if typed else grasp_close(acting[0], a)}
+        return [(dict(rec, hand=n), res, round(time.time(), 3)) for n, res in results.items()]
+
+    groups, nth = {}, {}         # actions due at the same time run together: the k-th of each hand at that time
+    for row in rows:
+        nth[row[:2]] = nth.get(row[:2], -1) + 1
+        groups.setdefault((row[0], nth[row[:2]]), []).append(row)
+    for group in groups.values():
+        t = group[0][0]
         while True:
             alive = src is None or src.poll()
             if not alive or time.time() - t0 >= t:
@@ -963,30 +1064,40 @@ def cmd_track(a, hands):
             time.sleep(max(0.0, min(a.poll, t - (time.time() - t0))))
         if not alive:
             break
-        late, hand = time.time() - t0 - t, by[name]
-        rec = {"event": action, "t_s": t, "hand": name, "late_s": round(late, 3)}
-        typed = bool(action == "grasp" and kind and a.skill)
-        other = [j for j, r in enumerate(rows) if typed and j != k and r[0] == t and r[1] != name and r[3] == kind
-                 and not a.skill[1]["grasps"][kind]["stages"]]          # the other hand of a two-hand grasp
-        together.update(other)
-        both = [name] + [rows[j][1] for j in other]
-        prog["in_progress"] = f"{t}:{'+'.join(both)}:{action}" + (f":{kind}" if typed else "")
-        # a hand that passed the idle-force check at its pre-shape at the start, free, may already touch the object
-        # now: the check is repeated only when that does not hold (idle_check_due); two hands together share it
-        checks = {n: idle_check_due(by[n], n, kind, a, pre, fresh) for n in both} if typed else {}
-        if other and any(due for due, _ in checks.values()):
-            checks = {n: (True, why if due else "the other hand needs the check") for n, (due, why) in checks.items()}
-        if other:
-            results = two_hand_grasp([by[n] for n in both], kind, a, checks[name][0])
-        elif action == "grasp":
-            results = {name: typed_grasp(hand, name, kind, a, checks[name][0]) if typed else grasp_close(hand, a)}
-        for n, res in results.items() if action == "grasp" else ():
-            rec = dict(rec, hand=n, grasp_type=res.get("grasp_type", "fixed"))   # the library type, or the fixed staging
+        jobs, labels, checks, paired = [], [], {}, set()
+        for _, name, action, kind in group:
+            if name in paired:
+                continue
+            typed = bool(action == "grasp" and kind and a.skill)
+            both = [name] + [r[1] for r in group if typed and r[1] != name and r[2:] == (action, kind)
+                             and not a.skill[1]["grasps"][kind]["stages"]]          # the other hand of a two-hand grasp
+            paired.update(both[1:])
+            labels.append(f"{t}:{'+'.join(both)}:{action}" + (f":{kind}" if typed else ""))
+            # a hand that passed the idle-force check at its pre-shape at the start, free, may already touch the object
+            # now: the check is repeated only when that does not hold (idle_check_due); two hands together share it
+            due = {n: idle_check_due(by[n], n, kind, a, pre, fresh) for n in both} if typed else {}
+            if len(both) == 2 and any(d for d, _ in due.values()):
+                due = {n: (True, why if d else "the other hand needs the check") for n, (d, why) in due.items()}
+            checks.update(due)
+            nxt = min([r for r in rows if r[1] in both and r[0] > t], default=None)   # a two-hand wait ends before it
+            then = (t0 + t, nxt[0] - t, f"{nxt[1]} {nxt[2]} at {nxt[0]:.2f} s") if nxt and len(both) == 2 else None
+            args = (t, both, action, kind, typed, due[name][0] if typed else True, then)
+            jobs.append(([by[n] for n in both], lambda *acting, args=args: fire(*args, *acting)))
+        prog["in_progress"] = ", ".join(labels)
+        for rec, res, wall in [item for job in run_together(jobs) for item in job]:
+            n, late = rec["hand"], rec["late_s"]
+            if res is None:
+                if n in holding:
+                    rec["lowest_force_while_held"] = holding.pop(n)[1]
+                print(f"t={t:.2f} late {late:.2f} s  {rec['event']} {n}: angles {rec['angle']}", flush=True)
+                emit(rec, wall=wall)
+                continue
+            rec["grasp_type"] = res.get("grasp_type", "fixed")   # the library type, or the fixed staging
             if n in checks:
                 rec.update(idle_check="ran" if checks[n][0] else "skipped", idle_check_why=checks[n][1])
                 print(f"  {n}: idle-force check {rec['idle_check']}: {checks[n][1]}", flush=True)
-            for key in ("reason", "together_with"):
-                if res.get(key):
+            for key in ("reason", "together_with", "wait_s", "wait_cut_short"):
+                if res.get(key) not in (None, ""):
                     rec[key] = res[key]
             joints = [i for i in range(6) if res["contact"][i]]
             holding[n] = [joints, min([res["force_act"][i] for i in joints] or [0])]
@@ -996,16 +1107,9 @@ def cmd_track(a, hands):
             if res.get("refused"):
                 rec["refused"] = res["refused"]
             print(f"t={t:.2f} late {late:.2f} s  {grasp_line(n, res)}", flush=True)
-            emit(rec)
-        if action != "grasp":
-            if name in holding:
-                rec["lowest_force_while_held"] = holding.pop(name)[1]
-            hand.write("angle_set", POSES["open"])
-            rec["angle"] = settle(hand, range(6), POSES["open"], a.tol, a.timeout)[0]
-            print(f"t={t:.2f} late {late:.2f} s  {action} {name}: angles {rec['angle']}", flush=True)
-            emit(rec)
+            emit(rec, wall=wall)
         prog["in_progress"] = None
-        fired += len(both)
+        fired += len(group)
     stopped = fired < len(rows)
     refused = any(e.get("refused") for e in events)
     if stopped:
@@ -1121,6 +1225,9 @@ def main(argv=None):
             p.add_argument("--wait", type=float, default=600.0,
                            help="seconds to wait for the playback to start (epoch: how far ahead --t0 may be)")
             p.add_argument("--sample", type=float, default=0.2, help="seconds between logged hand readings")
+            p.add_argument("--grasp-margin", type=float, default=0.5,
+                           help="a two-hand grasp stops waiting for contact this many seconds (plus its settle pauses) "
+                                "before the next scheduled action of those hands (default 0.5)")
             p.add_argument("--log", help="append every event and reading to this file, one JSON object per line")
         if name in ("grasp", "track"):
             p.add_argument("--config", metavar="FILE",
