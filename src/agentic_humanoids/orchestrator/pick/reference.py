@@ -467,6 +467,7 @@ def place_reference(q_from, root_pos, root_quat, fps: float, side: str, palm_tar
     ``runtime.release()``), and a short end hold; ``move_s`` overrides ``place.move_s`` (closed-loop corrections).
     ``tip`` (wrist frame, default the palm point) is the point put on ``palm_target_w``: the held object's centre
     (palm point + attach offset) places the object itself, whatever hand rotation the weak orientation terms reach.
+    ``cfg.place.ik_joint_limits_deg`` narrows the arm joints to the range SONIC tracks (:func:`.place_correct.arm_limits`).
 
     Example:
         >>> from agentic_humanoids.orchestrator.pick.config import load_pick_config
@@ -484,9 +485,13 @@ def place_reference(q_from, root_pos, root_quat, fps: float, side: str, palm_tar
     Rt = np.stack([to_pelvis_dir(pel, col) for col in hand_axes_world(approach_w).T], axis=1)
     q0 = np.asarray(q_from, dtype=np.float64).reshape(29)
     tgt = pel.inverse().apply(np.asarray(palm_target_w, dtype=np.float64))
+    from agentic_humanoids.orchestrator.pick.place_correct import arm_limits
+
+    lim = arm_limits(side, pc.ik_joint_limits_deg) if pc.ik_joint_limits_deg else None
     q1, inf = solve_hand_pose(side, q0, tgt, Rt, w_finger=pc.w_finger, w_palm=pc.w_palm, iters=ik.iters, restarts=ik.restarts,
-                              margin=ik.joint_margin_rad, max_err_m=ik.max_err_m, stop_rel=stop_rel, tip=tip)  # fmt: skip
-    q1, inf2 = solve_hand_pose(side, q1, tgt, None, iters=ik.iters, margin=ik.joint_margin_rad, stop_rel=stop_rel, tip=tip)  # exact position
+                              margin=ik.joint_margin_rad, max_err_m=ik.max_err_m, stop_rel=stop_rel, tip=tip, limits=lim)  # fmt: skip
+    q1, inf2 = solve_hand_pose(side, q1, tgt, None, iters=ik.iters, margin=ik.joint_margin_rad, stop_rel=stop_rel, tip=tip,
+                               limits=lim)  # exact position  # fmt: skip
     inf = inf | {"pos_err_m": inf2["pos_err_m"]}
     if inf["pos_err_m"] > (ik.max_err_m if max_err_m is None else max_err_m):
         raise plan_error("ik_place", f"no hand pose over the container (err {1000 * inf['pos_err_m']:.1f} mm)", ik=inf)

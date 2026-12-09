@@ -14,11 +14,17 @@ Called by :func:`~.execute.execute_pick_skill`. Engineering, not generated. Step
 3. **Close the loop** (``max_release_corrections``): re-measure the pelvis and the held object. The tracking error is
    the measured object minus the object predicted by forward kinematics of the commanded arm pose at the MEASURED
    pelvis (pelvis drift is already in that prediction). If the object is outside the opening (footprint +
-   ``release_gate_margin_m``) or more than ``release_gate_max_err_m`` from the planned point in xy, re-solve the arm in
-   the measured pelvis frame for the planned point minus ``correction_gain`` x the tracking error and run a short move.
-   If after the corrections the object is still **not over the opening** and ``release_outside_opening`` is false, the
-   object is NOT released: the result is ``TASK_FAILED`` / ``TARGET_UNREACHABLE`` (reason ``out_of_reach``,
-   ``failure_mode`` ``out_of_reach``, ``metrics.still_holding``) so the caller can re-stance and retry the place.
+   ``release_gate_margin_m``) or more than ``release_gate_max_err_m`` from the planned point in xy, run a short
+   correction move (``correction_mode``): ``local`` (default) = a joint step computed on the MEASURED arm for
+   ``correction_gain`` x (planned - measured), no IK restarts, the wrist pitch left alone (:mod:`.place_correct`);
+   ``resolve`` = the earlier re-solve for the planned point minus ``correction_gain`` x the tracking error (it jumped
+   arm branches on SONIC: see the README "Place: release correction"). Every place IK stays in
+   ``ik_joint_limits_deg`` (the joint range SONIC tracks). With ``release_keep_inside`` a check over the opening is never
+   corrected out of it: the loop stops when the error grows past the best over-the-opening check and, if the object
+   ended off the opening, moves back to that check's command (``release_reverted_to``). If after the corrections the
+   object is still **not over the opening** and ``release_outside_opening`` is false, the object is NOT released: the
+   result is ``TASK_FAILED`` / ``TARGET_UNREACHABLE`` (reason ``out_of_reach``, ``failure_mode`` ``out_of_reach``,
+   ``metrics.still_holding``) so the caller can re-stance and retry the place.
 4. **Release** (``runtime.release()``), recording planned vs measured object and palm positions at that step.
    The gate measures the held object with the **simulator's ground-truth pose** (``sim.objects()``: privileged state,
    not perception); a real robot would need a perceived object pose here.
@@ -42,6 +48,7 @@ import numpy as np
 from agentic_humanoids.common.errors import AHError, invalid_request, make_error, robot_fell
 from agentic_humanoids.frames import Pose, quat_from_yaw, quat_to_mat, quat_yaw
 from agentic_humanoids.orchestrator.geometry import robot_base_pose
+from agentic_humanoids.orchestrator.pick.place_correct import arm_limits, arm_move_reference, frozen_mask, local_correction
 from agentic_humanoids.schemas import ExecutionStatus
 
 __all__ = ["run_place", "release_candidates", "footprint_half", "RELEASE_POINTS"]
@@ -119,6 +126,57 @@ def _body(pel: Pose, root_z: float | None) -> Pose:
         pos[2] = float(root_z)
         return Pose(pos, quat_from_yaw(float(quat_yaw(pel.quat))))
     return Pose(pos, pel.quat.copy())
+
+
+def _check(sim, held, side, relp, root_z, q_cmd, target, box, plc, k: int, prev: list[dict]):
+    """One release check: measured pelvis, held object and arm vs the command ``q_cmd``; ``box`` = (opening lo, hi,
+    held footprint half extents). Returns ``(record, object, body, tracking error, measured q)``. The record keeps what
+    the place diagnosis needed: ``arm_track_err_deg`` (measured minus commanded arm joints) and ``cmd_jump_deg`` (largest
+    arm command change since the previous check)."""
+    from agentic_humanoids.orchestrator.pick.reference import ARM_SLICE
+
+    lo, hi, half_w = box
+    pel_k = sim.pelvis_pose()
+    body_k = _body(pel_k, root_z)
+    obj_k = np.asarray(sim.objects()[held]["pos"], dtype=np.float64)
+    q_meas = np.asarray(sim.robot_state()["q"], dtype=np.float64)
+    _, pred_k = _predict(q_cmd, body_k, side, relp)
+    e_track = obj_k - pred_k
+    err_xy = float(np.linalg.norm(obj_k[:2] - target[:2]))
+    inside = _inside_footprint(obj_k, lo, hi, half_w, plc.release_gate_margin_m)
+    arm = ARM_SLICE[side]
+    rec = {"iteration": k, "object_w": np.round(obj_k, 4).tolist(), "err_xy_mm": round(1000 * err_xy, 1), "inside": inside,
+           "tracking_err_mm": np.round(1000 * e_track, 1).tolist(), "pelvis_xy": np.round(pel_k.pos[:2], 4).tolist(),
+           "ok": inside and err_xy <= plc.release_gate_max_err_m, "arm_cmd_deg": np.round(np.degrees(q_cmd[arm]), 1).tolist(),
+           "arm_track_err_deg": np.round(np.degrees(q_meas[arm] - q_cmd[arm]), 1).tolist()}  # fmt: skip
+    if prev:
+        rec["cmd_jump_deg"] = round(float(np.abs(np.asarray(rec["arm_cmd_deg"]) - prev[-1]["arm_cmd_deg"]).max()), 1)
+    return rec, obj_k, body_k, e_track, q_meas
+
+
+def _correction(q_cmd, q_meas, body_k: Pose, side: str, target, obj_k, e_track, approach, relp, pc):
+    """Correction move after a failed check (``place.correction_mode``). ``local``: joint step from the measured arm
+    (:func:`.place_correct.local_correction`) moving the object by ``gain x (planned - measured)``; ``resolve``: the earlier
+    IK re-solve for ``planned - gain x tracking error``. With ``correction_lower_z`` false neither commands the object
+    below the planned release height. Returns ``(reference, record)``; raises ``AHError`` (resolve without IK)."""
+    from agentic_humanoids.orchestrator.pick.grasp import palm_offset
+
+    plc = pc.place
+    if plc.correction_mode == "local":
+        dx = plc.correction_gain * (np.asarray(target, dtype=np.float64) - obj_k)
+        if not plc.correction_lower_z:
+            dx[2] = max(float(dx[2]), 0.0)
+        q_new, info = local_correction(q_meas, q_cmd, body_k, side, palm_offset(side) + np.asarray(relp, float), dx,
+                                       limits=arm_limits(side, plc.ik_joint_limits_deg), frozen=frozen_mask(plc.correction_frozen_joints),
+                                       damping=plc.correction_damping_m, max_step_rad=plc.correction_max_step_rad, iters=plc.correction_iters)  # fmt: skip
+        ref_c = arm_move_reference(q_cmd, q_new, body_k, side, 20.0, plc.correction_move_s, plc.pre_release_hold_s,
+                                   "orchestrator.pick.place_exec (local release correction)")  # fmt: skip
+        return ref_c, {"object_cmd_w": np.round(obj_k + dx, 4).tolist(), "mode": "local"} | info
+    cand = np.asarray(target, dtype=np.float64) - plc.correction_gain * e_track
+    if not plc.correction_lower_z:
+        cand[2] = max(float(cand[2]), float(target[2]))
+    ref_c, _, _ = _solve(q_cmd, body_k, side, cand, approach, relp, pc, max_err_m=plc.search_max_err_m, move_s=plc.correction_move_s)
+    return ref_c, {"object_cmd_w": np.round(cand, 4).tolist(), "mode": "resolve"}
 
 
 def run_place(req, rt, extra: dict, timings: dict, writer) -> Any:
@@ -248,33 +306,51 @@ def run_place(req, rt, extra: dict, timings: dict, writer) -> Any:
     # ---- closed loop before the release -------------------------------------------------------------------------
     corr: list[dict] = []
     q_cmd = np.asarray(ref.q[-1], dtype=np.float64)
+    best: dict | None = None  # best over-the-opening check so far: {"k", "err", "q_cmd"} (release_keep_inside)
+    stop = None
     for k in range(int(plc.max_release_corrections) + 1):
-        pel_k = sim.pelvis_pose()
-        body_k = _body(pel_k, root_z)
-        obj_k = np.asarray(sim.objects()[held]["pos"], dtype=np.float64)
-        _, pred_k = _predict(q_cmd, body_k, side, relp)
-        e_track = obj_k - pred_k
-        err_xy = float(np.linalg.norm(obj_k[:2] - target[:2]))
-        inside = _inside_footprint(obj_k, lo, hi, half_w, plc.release_gate_margin_m)
-        ok = inside and err_xy <= plc.release_gate_max_err_m
-        corr.append({"iteration": k, "object_w": np.round(obj_k, 4).tolist(), "err_xy_mm": round(1000 * err_xy, 1), "inside": inside,
-                     "tracking_err_mm": np.round(1000 * e_track, 1).tolist(), "pelvis_xy": np.round(pel_k.pos[:2], 4).tolist(), "ok": ok})  # fmt: skip
-        if ok or k >= plc.max_release_corrections:
+        rec, obj_k, body_k, e_track, q_meas = _check(sim, held, side, relp, root_z, q_cmd, target, (lo, hi, half_w), plc, k, corr)
+        corr.append(rec)
+        if rec["ok"]:
+            stop = "gate_ok"
             break
-        cand = target - plc.correction_gain * e_track
+        if plc.release_keep_inside and best is not None and rec["err_xy_mm"] > best["err"]:
+            stop = "error_grew"  # the last correction made it worse than an over-the-opening check: stop correcting
+            break
+        if rec["inside"] and (best is None or rec["err_xy_mm"] < best["err"]):
+            best = {"k": k, "err": rec["err_xy_mm"], "q_cmd": q_cmd.copy()}
+        if k >= plc.max_release_corrections:
+            stop = "max_corrections"
+            break
         try:
-            ref_c, _, _ = _solve(q_cmd, body_k, side, cand, approach, relp, pc, max_err_m=plc.search_max_err_m, move_s=plc.correction_move_s)
+            ref_c, rec["correction"] = _correction(q_cmd, q_meas, body_k, side, target, obj_k, e_track, approach, relp, pc)
         except AHError as e:
-            corr[-1]["correction"] = {"error": (e.info.detail or {}).get("reason")}
+            rec["correction"] = {"error": (e.info.detail or {}).get("reason")}
+            stop = "correction_ik"
             break
-        corr[-1]["correction"] = {"object_cmd_w": np.round(cand, 4).tolist()}
         seg = sim.execute(ref_c, name=f"place_corr{k}", align=True, max_s=pc.execution.max_segment_s, extra_hold_s=0.0)
         if seg.terminated:
             extra["release_corrections"] = corr
             return fell("place correction")
         q_cmd = np.asarray(ref_c.q[-1], dtype=np.float64)
+    reverted = None
+    if plc.release_keep_inside and best is not None and not corr[-1]["inside"]:
+        # a correction moved the object off the opening: go back to the best over-the-opening command (SONIC's error
+        # repeats with the command: base_v2 L2 s1 went back to its first command and measured 73.7 mm vs 64.5 mm)
+        ref_r = arm_move_reference(q_cmd, best["q_cmd"], body_k, side, 20.0, plc.correction_move_s, plc.pre_release_hold_s,
+                                   "orchestrator.pick.place_exec (revert to the best over-the-opening command)")  # fmt: skip
+        seg = sim.execute(ref_r, name="place_revert", align=True, max_s=pc.execution.max_segment_s, extra_hold_s=0.0)
+        if seg.terminated:
+            extra["release_corrections"] = corr
+            return fell("place revert")
+        q_cmd, reverted = best["q_cmd"], best["k"]
+        rec = _check(sim, held, side, relp, root_z, q_cmd, target, (lo, hi, half_w), plc, len(corr), corr)[0]
+        corr.append(rec | {"revert_to": reverted})
     extra["release_corrections"] = corr
+    extra["release_correction_stop"] = stop
+    extra["release_reverted_to"] = reverted
     metrics["release_corrections"] = sum(1 for c in corr if "object_cmd_w" in (c.get("correction") or {}))
+    metrics["release_reverted"] = reverted is not None
     metrics["release_gate_ok"] = bool(corr and corr[-1]["ok"])
     if corr and not corr[-1]["inside"] and not plc.release_outside_opening:
         # never drop the object outside the container: keep holding it and let the caller re-stance and retry

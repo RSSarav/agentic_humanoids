@@ -174,3 +174,160 @@ def test_clearance_gate_refuses_after_max_replans():
     assert pick.status.value == "ERROR" and pe["failure_mode"] == "plan_collision"
     assert len(pe["clearance_replans"]) == p1.clearance.max_replans + 1 and not pick.metrics.get("executed")
     assert pick.error.detail["reason"] == "plan_collision" and rt.sim.attached() is None
+
+
+# ---- release correction (wave4 place-correction; diagnosis in orchestrator/pick/README.md "Place: release correction")
+_L4_PLAN_ARM_DEG = [5.8, -34.3, -83.9, 79.9, -0.6, -45.1, 70.9]  # base_v2 L4 s0 place command (right arm), from motion_place.npz
+
+
+def test_local_correction_stays_on_the_arm_branch(pcfg):
+    """The L4 s0 check 0 asked for 52 mm in -y; the IK re-solve moved the command by up to 142 deg (another branch). The
+    local step moves each joint a few degrees, leaves the capped wrist pitch alone and reaches the request on the model."""
+    from agentic_humanoids.orchestrator.pick.grasp import palm_offset
+    from agentic_humanoids.orchestrator.pick.place_correct import arm_limits, frozen_mask, local_correction
+
+    q = np.zeros(29)
+    q[22:29] = np.radians(_L4_PLAN_ARM_DEG)
+    plc = pcfg.place
+    tip = palm_offset("right") + np.array([0.085, 0.055, -0.016])  # held-cube offset measured in L4 s0 (wrist frame)
+    q2, info = local_correction(q, q, Pose([0.30, 0.0, 0.78]), "right", tip, [-0.004, -0.052, 0.0],
+                                limits=arm_limits("right", plc.ik_joint_limits_deg), frozen=frozen_mask(plc.correction_frozen_joints),
+                                damping=plc.correction_damping_m, max_step_rad=plc.correction_max_step_rad, iters=plc.correction_iters)  # fmt: skip
+    assert info["model_residual_mm"] < 1.0 and info["step_max_deg"] < 30.0, info
+    assert q2[27] == q[27]  # wrist pitch frozen (SONIC caps it)
+
+
+def test_local_correction_moves_the_command_by_the_measured_step(pcfg):
+    """The step is computed on the MEASURED arm and added to the COMMAND: a constant joint offset (SONIC error) stays."""
+    from agentic_humanoids.orchestrator.pick.grasp import palm_offset
+    from agentic_humanoids.orchestrator.pick.place_correct import arm_limits, local_correction
+
+    q_cmd = np.zeros(29)
+    q_cmd[22:29] = np.radians([-20.0, -20.0, 0.0, 60.0, 0.0, 0.0, 0.0])
+    q_meas = q_cmd.copy()
+    q_meas[22:24] += 0.10  # the arm sits 0.1 rad off the command in shoulder pitch / roll
+    q2, _ = local_correction(q_meas, q_cmd, Pose([0, 0, 0.78]), "right", palm_offset("right"), [0.0, 0.04, 0.0],
+                             limits=arm_limits("right", None), frozen=np.zeros(7, bool), damping=0.02, max_step_rad=0.6, iters=30)  # fmt: skip
+    q3, _ = local_correction(q_meas, q_meas, Pose([0, 0, 0.78]), "right", palm_offset("right"), [0.0, 0.04, 0.0],
+                             limits=arm_limits("right", None), frozen=np.zeros(7, bool), damping=0.02, max_step_rad=0.6, iters=30)  # fmt: skip
+    assert np.allclose(q2[22:29] - q_cmd[22:29], q3[22:29] - q_meas[22:29], atol=1e-9)
+
+
+def test_place_ik_stays_in_the_trackable_box(pcfg):
+    """place_reference obeys place.ik_joint_limits_deg (shoulder yaw / wrist pitch SONIC tracks)."""
+    from agentic_humanoids.orchestrator.pick.reference import palm_pelvis, place_reference
+
+    q0 = np.zeros(29)
+    q0[25] = 0.8
+    p = Pose([0, 0, 0.78]).apply(palm_pelvis("right", q0) + [0.05, -0.05, 0.05])
+    m, info = place_reference(q0, [0, 0, 0.78], [1, 0, 0, 0], 20.0, "right", p, [1, 0, 0], pcfg)
+    yaw, pitch = np.degrees(m.q[-1][24]), np.degrees(m.q[-1][27])
+    lim = pcfg.place.ik_joint_limits_deg
+    assert lim["shoulder_yaw"][0] - 1e-3 <= yaw <= lim["shoulder_yaw"][1] + 1e-3 and lim["wrist_pitch"][0] - 1e-3 <= pitch <= lim["wrist_pitch"][1] + 1e-3
+    assert info["ik_err_mm"] < 1.0
+
+
+#: SONIC's measured steady-state stops (base_v2 telemetry): shoulder yaw ~ +-48 deg, wrist pitch ~ +-23 deg (MuJoCo order)
+_SONIC_CAP = {j: (-np.radians(d), np.radians(d)) for j, d in ((17, 48.0), (24, 48.0), (20, 23.0), (27, 23.0))}
+_LEGACY = ["place.correction_mode=resolve", "place.ik_joint_limits_deg={}", "place.correction_lower_z=true", "place.release_keep_inside=false"]
+
+
+def _sort_place(pc, layout: int, cube: str, cap=None, bias=None):
+    """Sort scene on the fake (SONIC-like joint caps ``cap``, joint bias ``bias``): pick ``cube`` from the sort stance with
+    its bucket's hand, then place it into its bucket."""
+    from agentic_humanoids.orchestrator.pick.scenes import sort_scene
+
+    _need_bank()
+    sim = KinematicPickRuntime(pc, sort_scene(pc, layout), q_cap=cap)
+    rt = PickRuntime.from_config(sim, pcfg=pc, walk=False)
+    sim.reset(0, tuple(pc.sort.stance_xy_yaw))
+    sx, o = sim.spec.extras["sort"], sim.objects()[cube]
+    pick = execute_pick_skill(SkillRequest(skill_id="pick_side_table", object_id=cube, target={"position": list(o["pos"]), "frame": "world"},
+                                           options={"hand": sx["hand"][cube]}), rt)  # fmt: skip
+    assert pick.status.value == "SUCCEEDED", (pick.provenance.extra.get("failure_mode"), pick.error)
+    if bias is not None:
+        sim.q_bias = np.asarray(bias, dtype=np.float64)
+    return execute_pick_skill(SkillRequest(skill_id="place", object_id=sx["target"][cube]), rt), rt
+
+
+def _need_bank():
+    from agentic_humanoids.orchestrator.config import repo_root
+
+    if not (repo_root() / "runs/motiongen/bank_pick/v1/index.json").exists():
+        pytest.skip("pick bank runs/motiongen/bank_pick/v1 not built")
+
+
+@pytest.mark.slow
+def test_resolve_correction_diverges_under_sonic_joint_caps():
+    """The measured failure on the fake: with SONIC's joint stops the unboxed place IK commands poses the arm does not
+    reach, and the IK re-solve correction jumps arm branches (> 90 deg) and ends further off: refused out_of_reach."""
+    place, rt = _sort_place(load_pick_config(_LEGACY), 4, "cube_blue", cap=_SONIC_CAP)
+    pe = place.provenance.extra
+    corr = pe["release_corrections"]
+    assert corr[0]["err_xy_mm"] > 30.0 and max(c.get("cmd_jump_deg") or 0.0 for c in corr) > 90.0, corr
+    assert not corr[-1]["inside"] and place.status.value == "TASK_FAILED" and pe["failure_mode"] == "out_of_reach", corr
+    assert rt.sim.attached() == "cube_blue"
+
+
+@pytest.mark.slow
+def test_local_correction_converges_under_sonic_joint_caps():
+    """The local correction alone (place IK NOT boxed, so the caps bite as on SONIC): it stays on the arm branch
+    (command changes < 40 deg) and converges where the re-solve diverged."""
+    place, _ = _sort_place(load_pick_config(["place.ik_joint_limits_deg={}"]), 4, "cube_blue", cap=_SONIC_CAP)
+    pm, pe = place.metrics, place.provenance.extra
+    corr = pe["release_corrections"]
+    assert corr[0]["err_xy_mm"] > 30.0 and pm["release_corrections"] >= 1, corr
+    assert all((c.get("cmd_jump_deg") or 0.0) < 40.0 for c in corr), corr
+    assert place.status.value == "SUCCEEDED" and pm["release_gate_ok"] and corr[-1]["err_xy_mm"] < 30.0, corr
+
+
+@pytest.mark.slow
+def test_trackable_place_ik_and_local_correction_place_under_sonic_joint_caps(pcfg):
+    """Same scene with the fix: the boxed IK stays where the arm tracks, the place succeeds inside the 30 mm gate."""
+    place, _ = _sort_place(pcfg, 4, "cube_blue", cap=_SONIC_CAP)
+    pm, pe = place.metrics, place.provenance.extra
+    assert place.status.value == "SUCCEEDED" and pm["release_gate_ok"] and pm["release_err_xy_mm"] < 30.0, pe["release_corrections"]
+
+
+#: joint bias that leaves the first check over the opening but outside the 30 mm gate (t_sort_probe layout 0, clifford
+#: CPU probe with no correction: 0.03 -> 23.6 mm inside, 0.04 -> 30.4 mm inside, 0.06 -> 44.1 mm outside)
+BIAS_INSIDE = 0.045
+
+
+def _inject_branch_jump(monkeypatch, dq_rad: float = 0.5):
+    """Every correction move ends ``dq_rad`` off in shoulder roll (outward): what an IK branch jump did on SONIC (L4 s0)."""
+    import agentic_humanoids.orchestrator.pick.place_exec as pex
+
+    real = pex._correction
+
+    def jumped(q_cmd, q_meas, body_k, side, *a, **kw):
+        ref_c, rec = real(q_cmd, q_meas, body_k, side, *a, **kw)
+        n = len(ref_c.q)
+        ref_c.q[n // 2 :, 23 if side == "right" else 16] += dq_rad * (-1.0 if side == "right" else 1.0)
+        return ref_c, rec
+
+    monkeypatch.setattr(pex, "_correction", jumped)
+
+
+def test_correction_never_moves_an_inside_object_out(pcfg, monkeypatch):
+    """L4 s0: check 0 was over the opening (52 mm off the plan), the correction moved it 158 mm off and it was refused.
+    With release_keep_inside the place goes back to the best over-the-opening command and releases there."""
+    _inject_branch_jump(monkeypatch)
+    place = _biased_place(pcfg, bias=BIAS_INSIDE)
+    pm, pe = place.metrics, place.provenance.extra
+    corr = pe["release_corrections"]
+    assert corr[0]["inside"] and not corr[0]["ok"], corr  # over the opening, outside the 30 mm gate
+    assert not corr[1]["inside"] and corr[1]["err_xy_mm"] > corr[0]["err_xy_mm"], corr  # the (injected) jump: off the opening
+    assert pe["release_correction_stop"] == "error_grew" and pe["release_reverted_to"] == 0 and pm["release_reverted"], corr
+    assert len(corr) == 3 and corr[-1]["revert_to"] == 0 and corr[-1]["inside"], corr  # back over the opening
+    assert pm["released"] and pm["release_inside_opening"] and place.status.value == "SUCCEEDED", (pe.get("failure_mode"), corr)
+
+
+def test_correction_out_of_the_opening_without_keep_inside_is_refused(pcfg, monkeypatch):
+    """The same run with release_keep_inside false (the earlier rule): corrected out of the opening, not released."""
+    _inject_branch_jump(monkeypatch)
+    p0 = load_pick_config(["place.release_keep_inside=false"])
+    place = _biased_place(p0, bias=BIAS_INSIDE)
+    pe = place.provenance.extra
+    assert pe["release_corrections"][0]["inside"] and not pe["release_corrections"][-1]["inside"], pe["release_corrections"]
+    assert place.status.value == "TASK_FAILED" and pe["failure_mode"] == "out_of_reach" and pe["release_reverted_to"] is None

@@ -281,6 +281,15 @@ class PlaceCfg(_Sub):
     release_outside_opening: bool = True  # False: never let go while the held object is not over the opening (keep it, fail)
     correction_move_s: float = 1.0
     correction_gain: float = 1.0
+    # release correction (place_correct.py); model defaults = the earlier behaviour, the YAML sets the measured fix
+    ik_joint_limits_deg: dict[str, list[float]] = Field(default_factory=dict)  # place IK box {arm joint suffix: [lo, hi] deg}
+    correction_mode: Literal["resolve", "local"] = "resolve"  # resolve = re-solve the IK for plan - gain x tracking error
+    correction_frozen_joints: list[str] = Field(default_factory=list)  # local: arm joints never moved by a correction
+    correction_damping_m: float = 0.02
+    correction_max_step_rad: float = 0.6
+    correction_iters: int = 30
+    correction_lower_z: bool = True  # False: a correction never commands the object below the planned release height
+    release_keep_inside: bool = False  # True: never correct an over-the-opening object out of it (revert, see place_exec)
     settle_poll_s: float = 0.5
     settle_extra_s: float = 1.0
     settle_fallback_timeout_s: float = 5.0
