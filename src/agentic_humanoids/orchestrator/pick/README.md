@@ -267,36 +267,50 @@ from the measured offset is the agent's job.
 
 ## Place: release correction (wave4 place-correction, measured diagnosis)
 
-**Symptom.** Scripted sort baseline (`runs/orchestrator/sort/base_v2_L*`, clifford, 2026-12-09): every place into a BACK
-site (robot_base x -0.2, behind the shoulder line) was refused `out_of_reach` with the cube 64-432 mm off the plan; the
-front sites at 0.3 and 0.5 m stands succeeded twice (L1 s0 green, L3 s0 red) and failed once (L4 s0 green), and the
-correction made L4 worse: 52.1 mm (over the opening) -> 158.0 -> 116.0 mm (off it), refused.
+**Symptom.** Scripted sort baseline (`runs/orchestrator/sort/base_v2_L*`, clifford, 2026-12-09, 17 finished places):
+8 succeeded, 9 were refused `out_of_reach` with the cube held 64-432 mm off the plan. Back sites (robot_base x -0.2,
+behind the shoulder line) failed 8 of 9 (L3 s1 green succeeded at the same site where L3 s0 green failed); front sites
+failed 1 of 8 (L4 s0 green: 52.1 mm over the opening -> 158.0 -> 116.0 mm off it, refused).
 
 **Reconstruction** (telemetry `q`, `q_ref`, `palm`, `wrist_quat`, `obj_pos` at the end of each check segment, the arm
-FK of `motiongen.ik.arm_chain`, 9 finished places):
+FK of `motiongen.ik.arm_chain`; scripts were read-only CPU analysis of those directories):
 * Frame / pelvis drift is not it: cube minus FK of the MEASURED joints at the measured pelvis (upright, yaw only) is
-  <= 4 mm in xy at every check of every place (z up to 33 mm where the pelvis tilts). The whole error
-  (`tracking_err_mm`, cube minus FK of the COMMANDED joints, 43-432 mm) is arm joint tracking.
-* Swing is not it: the cube moved 0.5-4.3 mm in the last 0.1 s before a check.
+  <= 5 mm in xy at every check of every place (L3 s0 green 8.2 mm; z up to 33 mm where the pelvis tilts). The whole
+  error (`tracking_err_mm`, cube minus FK of the COMMANDED joints, up to 432 mm) is arm joint tracking.
+* Swing is not it: the cube moved 0.5-4.3 mm in the last 0.1 s before a check (L0 s0, L2 s0, L4 s0).
 * Sign / gain are not it: L4 check 0 had +43 mm y error, the command was pre-compensated by -43 mm (right sign).
-* SONIC does not reach the commanded arm joints. Steady state over all 9 place telemetries: right shoulder yaw commands
-  of -60..-90 deg end at -48..+22 deg (median error +43 deg; commands within +-40 deg: median 1-6 deg); left -90..-180
-  deg end at -80..-65; wrist pitch stops near +-23 deg (right; commands of -40..-90 deg: error 31-55 deg). Every place
-  plan commanded shoulder yaw -83..-147 deg (`q_from` = carry pose, the IK with 24 random restarts jumped 92-220 deg
-  per joint to get there). Kinematically there is an exact pose inside |shoulder yaw| <= 45 deg, |wrist pitch| <= 23
-  deg for all 9 stored targets (0-8.5 mm, as without the box), front and back.
-* The correction jumped arm branches: re-solving the IK (24 restarts) for "plan - tracking error" changed the command
-  by 142-243 deg (L4: wrist yaw 70.9 -> -71.1 -> 83.0 deg, shoulder yaw -83.9 -> -36.2 -> -121.6), so the next
-  tracking error had nothing to do with the measured one (L4 y: +43 -> -129 -> +5 mm). The two places that converged
-  (L1 s0 green 88.6 -> 18.7 mm, L3 s0 red 56.9 -> 13.2 mm) changed the command by 36 / 16 deg. L2 s1 alternated
-  between two branches and its error with them (64.5 -> 98.1 -> 73.7 mm: the error repeats with the command).
-* Zero corrections at L0 s0 (and L0 s1, L1 s0 blue, L3 s0 green, L2 s0's second): the 3-D pre-compensation put the
-  cube 12-19 cm LOWER (z tracking error +121 / +192 mm) and the IK found nothing (residual 52.2 / 177.4 mm >
-  `search_max_err_m` 50 mm; with the planned z: 0.0 / 7.6 mm). The loop then stopped with the cube off the opening.
+* **The correction jumped arm branches (the divergence).** Re-solving the IK (24 random restarts, weak orientation)
+  for "plan - tracking error" changes the command either a little or by 142-243 deg in some joint (L4 s0: wrist yaw
+  70.9 -> -71.1 -> 83.0 deg, shoulder yaw -83.9 -> -36.2 -> -121.6). All 7 corrections that moved the command <= 49 deg
+  converged in one move (88.6 -> 18.7, 166.4 -> 25.1, 59.0 -> 13.8, 56.9 -> 13.2, 50.4 -> 13.6, 45.9 -> 3.4,
+  41.6 -> 17.5 mm). None of the 10 that moved it 142-243 deg reached the 30 mm gate (6 grew the error, e.g. L4 s0
+  52.1 -> 158.0, L2 s0 117.1 -> 218.1; final 73.7-218.1 mm): the tracking error of the new branch has nothing to do with
+  the measured one. L2 s1 alternated between two branches and its error with them (64.5 -> 98.1 -> 73.7 mm: the error
+  repeats with the command, which the keep-inside revert relies on).
+* **Zero corrections** (L0 s0, L0 s1, L1 s0 blue, L3 s0 green; L2 s0's second): the pre-compensated point had no IK
+  (`ik_place`) and the loop stopped with the cube off the opening. At L0 s0 and L2 s0 the 3-D pre-compensation put the
+  cube 12 / 19 cm LOWER (z tracking error +121 / +192 mm): residual 52.2 / 177.4 mm > `search_max_err_m` 50 mm, the
+  same points at the planned z 0.0 / 7.6 mm. (The other three started 216-432 mm off; not re-solved offline.)
+* **Why back sites are worse: commands SONIC does not track.** Steady state over the first 9 place telemetries: right
+  shoulder yaw commands of -60..-90 deg end at -48..+22 deg (median error +43 deg; within +-40 deg: median 1-6 deg); left
+  -90..-180 deg end at -80..-65; wrist pitch stops near +-23 deg (right; commands of -40..-90 deg: error 31-55 deg);
+  wrist roll commands beyond +-90 deg end at 55-101 deg. 16 of 17 place plans commanded |shoulder yaw| 82-147 deg
+  (measured 27-77), and the plans flip the wrist roll from one limit to the other (L3 s0 / s1 green: -110 -> +110 and
+  +110 -> -110 deg from the carry pose). Where the commanded pose is outside the tracked range the result is a lottery:
+  the same back site with such a command ended 431.9 mm (L3 s0) and 6.2 mm (L3 s1) off. Front sites start 41.6-105.4 mm
+  off and converge when the correction stays on the branch; back sites start 64.5-431.9 mm off (6.2 once).
+  Kinematically there is an exact pose inside |shoulder yaw| <= 45, |wrist pitch| <= 23, |wrist roll| <= 90 deg for
+  all 17 stored targets (0-9.1 mm, as without the box), front and back.
 * The wrist pitch command has no effect there: L1 s0 green moved it -43.7 -> -33.3 deg, measured 1.7 -> 1.9 deg.
 
+**On the kinematic fake** (scripted sort, `q_cap` = shoulder yaw +-48, wrist pitch +-23 deg, clifford CPU): the earlier
+config sorted 1/3 cubes in L0 and L4 (L4 blue 148.8 -> 220.6 -> 99.7 mm with a 212.9 deg command jump, refused; L0
+blue 70.5 -> 94.3 -> 162.6 mm, jump 160.7 deg); with this fix 3/3 in both; the local correction alone (box off, so the
+caps bite) also 3/3 (L4 blue 148.8 -> 12.2 mm, L0 blue 70.5 -> 35.7 -> 6.0 mm, jumps 10-34 deg); with caps tighter than
+the box (yaw +-35, pitch +-15 deg) plus a 0.05 rad shoulder bias: earlier config 0/3 (L4) and 1/3 (L0), fix 3/3 and 3/3.
+
 **Fix** (`place_correct.py`, `place_exec.py`, `configs/orchestrator_pick.yaml` `place:`):
-* `ik_joint_limits_deg` (shoulder yaw +-45, wrist pitch +-23 deg) narrows every place IK to the range SONIC tracks
+* `ik_joint_limits_deg` (shoulder yaw +-45, wrist pitch +-23, wrist roll +-90 deg) narrows every place IK to the range SONIC tracks
   (`solve_hand_pose(..., limits=)` via `place_reference`).
 * `correction_mode: local`: the correction is a damped least-squares joint step computed on the MEASURED arm (Jacobian
   of the held-cube point) for `gain x (planned - measured)`, added to the command, each joint <= 0.6 rad, no restarts,
@@ -309,8 +323,9 @@ FK of `motiongen.ik.arm_chain`, 9 finished places):
 * Each check records `arm_cmd_deg`, `arm_track_err_deg` and `cmd_jump_deg`; the fake has `q_cap` (SONIC-like joint
   stops) so the CPU tests reproduce a configuration-dependent tracking error.
 
-Unverified on SONIC: whether the box removes most of the initial error (the other joints also missed by 10-50 deg at
-those poses) and whether a back site then converges. The GPU check is the baseline rerun (`sort_run.py`, layouts 0, 2,
+Unverified on SONIC: whether the box removes most of the initial error (elbow and wrist yaw also missed by 10-50 deg at
+those poses), whether SONIC's error stays close enough under a local step at back sites, and whether a revert reproduces
+the earlier position. The GPU check is the baseline rerun (`sort_run.py`, layouts 0, 2,
 4, seeds 0-1) on this branch, compared on `release_corrections[*].err_xy_mm`, `cmd_jump_deg` and `arm_track_err_deg`.
 
 ## Tests / runs

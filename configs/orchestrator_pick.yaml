@@ -259,8 +259,10 @@ place:
   # check; pelvis drift is not it). Steady state, SONIC stops the right shoulder yaw at -48 deg for commands of -60..-90
   # (median error +43 deg) and the wrist pitch near +-23 deg; every place plan commanded shoulder yaw -83..-147 deg.
   ik_joint_limits_deg:          # place IK box (all place IK: ordered points, search, correction): the range SONIC tracks.
-    shoulder_yaw: [-45.0, 45.0] # commands within +-40 deg were tracked to a median 1-6 deg; the 9 stored place targets
-    wrist_pitch: [-23.0, 23.0]  # (front and back sites) all have an IK pose inside this box (0-8.5 mm, as without it)
+    shoulder_yaw: [-45.0, 45.0] # commands within +-40 deg were tracked to a median 1-6 deg; the 18 stored place targets
+    wrist_pitch: [-23.0, 23.0]  # (front and back sites) all have an IK pose inside this box (0-9.1 mm, as without it)
+    wrist_roll: [-90.0, 90.0]   # plans flipped the wrist roll 220 deg (one limit to the other) from the carry pose; commands
+                                # beyond +-90 ended at 55-101 deg; same back site + flip: 6.2 mm (L3 s1) and 431.9 mm (L3 s0)
   correction_mode: local        # local = joint step from the MEASURED arm, no restarts (place_correct.local_correction) |
                                 # resolve = re-solve the IK (24 restarts) for plan - gain x tracking error: it jumped arm
                                 # branches (command changes 142-243 deg; L4 s0 52 -> 158 -> 116 mm); the two converged
