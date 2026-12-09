@@ -13,9 +13,12 @@
 #                                                         # sync, then run_job.sh on one idle GPU -> logs/<name>.log there
 #   scripts/cluster/ah_remote.sh status <name>            # last log lines and the EXIT_CODE once finished
 #   scripts/cluster/ah_remote.sh wait <name> [timeout_s]  # block until the job's log has "[run_job] EXIT_CODE=", print it
-#   scripts/cluster/ah_remote.sh fetch [path...]          # rsync paths (default: logs/ runs/ui/) into outputs/<host>/
+#   scripts/cluster/ah_remote.sh fetch [path...]          # rsync paths (default: logs/ runs/ui/) into outputs/<host>[/<branch>]/
+#   scripts/cluster/ah_remote.sh worktrees                # list the cluster worktrees (one per non-main branch)
 #   scripts/cluster/ah_remote.sh help
 #
+# Branches: main runs in the cluster checkout; any other branch in its own worktree <repo>.wt/<branch> (created by
+# sync, sharing .envs/assets/submodules by symlink). AH_BRANCH=<b> points status/wait/fetch/exec at another branch.
 # Options: AH_CLUSTER=<name> picks a second cluster block from cluster.env (AH_CLUSTER_<NAME>_HOST/_REPO), e.g.
 #   AH_CLUSTER=clifford scripts/cluster/ah_remote.sh gpus
 # fetch skips files over AH_FETCH_MAX_SIZE (default 500M); pass explicit paths to bring back a specific run.
@@ -27,7 +30,7 @@ AH_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "${AH_ROOT}" || exit 2
 ENV_FILE="${AH_ROOT}/configs/cluster.env"
 
-usage() { sed -n '3,24p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '3,27p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
 die() { echo "ah_remote: $*" >&2; exit "${2:-2}"; }
 
 [[ -f "${ENV_FILE}" ]] || die "missing ${ENV_FILE#"${AH_ROOT}/"} (copy configs/cluster.example.env and fill it in)"
@@ -44,24 +47,47 @@ fi
 HOST_TAG="${AH_CLUSTER:-default}"
 SSH=(ssh -o BatchMode=yes -o ConnectTimeout=15 "${AH_CLUSTER_HOST}")
 
-rsh() { "${SSH[@]}" "cd $(printf %q "${AH_CLUSTER_REPO}") && $*"; }
+# Which cluster directory serves this branch: the main checkout for AH_MAIN_BRANCH (default main); every other branch
+# gets its own git worktree next to it (<repo>.wt/<branch>), so parallel branches never switch the checkout under a
+# running job. Worktrees symlink the git-ignored heavy dirs (.envs, assets, submodules) to the main checkout.
+BRANCH="${AH_BRANCH:-$(git rev-parse --abbrev-ref HEAD)}"
+MAIN_BRANCH="${AH_MAIN_BRANCH:-main}"
+if [[ "${BRANCH}" == "${MAIN_BRANCH}" ]]; then
+  WORKDIR="${AH_CLUSTER_REPO}"; OUT_TAG="${HOST_TAG}"
+else
+  WORKDIR="${AH_CLUSTER_REPO}.wt/${BRANCH//\//_}"; OUT_TAG="${HOST_TAG}/${BRANCH//\//_}"
+fi
+
+rsh() { "${SSH[@]}" "cd $(printf %q "${WORKDIR}") && $*"; }
+rsh_main() { "${SSH[@]}" "cd $(printf %q "${AH_CLUSTER_REPO}") && $*"; }
 
 cmd_sync() {
-  local branch; branch="$(git rev-parse --abbrev-ref HEAD)"
-  [[ "${branch}" != HEAD ]] || die "detached HEAD: check out a branch first" 3
+  [[ "${BRANCH}" != HEAD ]] || die "detached HEAD: check out a branch first" 3
+  [[ -z "${AH_BRANCH:-}" || "${AH_BRANCH}" == "$(git rev-parse --abbrev-ref HEAD)" ]] ||
+    die "sync pushes the checked-out branch; AH_BRANCH=${AH_BRANCH} differs" 2
   if [[ -n "$(git status --porcelain --untracked-files=no)" ]]; then
     die "uncommitted changes to tracked files: commit them first (the cluster only sees what is pushed)" 3
   fi
-  git push -q origin "${branch}" || die "git push failed" 1
+  git push -q origin "${BRANCH}" || die "git push failed" 1
   local sha; sha="$(git rev-parse HEAD)"
-  rsh "set -e
-       if [ -n \"\$(git status --porcelain --untracked-files=no)\" ]; then echo 'cluster checkout has local edits:' >&2; git status --short --untracked-files=no >&2; exit 3; fi
+  local wd; wd="$(printf %q "${WORKDIR}")"
+  rsh_main "set -e
        git fetch -q origin
-       if [ \"\$(git rev-parse --abbrev-ref HEAD)\" != '${branch}' ]; then git checkout -q '${branch}'; fi
-       git merge -q --ff-only 'origin/${branch}'
+       if [ '${BRANCH}' != '${MAIN_BRANCH}' ] && [ ! -d ${wd} ]; then
+         mkdir -p \"\$(dirname ${wd})\"
+         git worktree add -q -B '${BRANCH}' ${wd} 'origin/${BRANCH}'
+         for d in .envs assets submodules; do [ -e \"\$PWD/\$d\" ] && ln -sfn \"\$PWD/\$d\" ${wd}/\$d; done
+         echo 'created worktree ${WORKDIR}'
+       fi
+       cd ${wd}
+       if [ -n \"\$(git status --porcelain --untracked-files=no)\" ]; then echo 'cluster checkout has local edits:' >&2; git status --short --untracked-files=no >&2; exit 3; fi
+       if [ \"\$(git rev-parse --abbrev-ref HEAD)\" != '${BRANCH}' ]; then git checkout -q '${BRANCH}'; fi
+       git merge -q --ff-only 'origin/${BRANCH}'
        test \"\$(git rev-parse HEAD)\" = '${sha}' || { echo \"cluster HEAD \$(git rev-parse --short HEAD) != local ${sha:0:7}\" >&2; exit 3; }
-       echo \"synced ${branch} @ \$(git log -1 --format='%h %s')\"" || die "cluster sync failed" 3
+       echo \"synced ${BRANCH} @ \$(git log -1 --format='%h %s') in ${WORKDIR}\"" || die "cluster sync failed" 3
 }
+
+cmd_worktrees() { rsh_main "git worktree list"; }
 
 cmd_gpus() {
   "${SSH[@]}" "nvidia-smi --query-gpu=index,memory.used,utilization.gpu --format=csv,noheader,nounits" |
@@ -106,7 +132,7 @@ cmd_wait() {
 }
 
 cmd_fetch() {
-  local dest="${AH_ROOT}/outputs/${HOST_TAG}" paths=("$@")
+  local dest="${AH_ROOT}/outputs/${OUT_TAG}" paths=("$@")
   [[ ${#paths[@]} -gt 0 ]] || paths=(logs/ runs/ui/)
   mkdir -p "${dest}"
   local p
@@ -114,7 +140,7 @@ cmd_fetch() {
     p="${p#./}"
     mkdir -p "${dest}/$(dirname "${p%/}")"
     rsync -az --max-size="${AH_FETCH_MAX_SIZE:-500M}" -e "ssh -o BatchMode=yes" \
-      "${AH_CLUSTER_HOST}:${AH_CLUSTER_REPO}/${p}" "${dest}/$(dirname "${p%/}")/" ||
+      "${AH_CLUSTER_HOST}:${WORKDIR}/${p}" "${dest}/$(dirname "${p%/}")/" ||
       echo "ah_remote: could not fetch ${p}" >&2
   done
   echo "outputs in ${dest#"${AH_ROOT}/"}"
@@ -129,6 +155,7 @@ case "${sub}" in
   status) cmd_status "$@" ;;
   wait) cmd_wait "$@" ;;
   fetch) cmd_fetch "$@" ;;
+  worktrees) cmd_worktrees ;;
   help|-h|--help) usage ;;
   *) usage; exit 2 ;;
 esac

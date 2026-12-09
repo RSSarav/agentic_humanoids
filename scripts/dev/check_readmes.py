@@ -98,7 +98,7 @@ def docstring_gaps(root: Path) -> tuple[int, list[str], list[str]]:
     n, und, nos = 0, [], []
     for base in ("src", "services"):
         for p in sorted((root / base).rglob("*.py")) if (root / base).exists() else []:
-            if any(part in SKIP_PARTS for part in p.parts):
+            if any(part in SKIP_PARTS for part in p.relative_to(root).parts):  # inside root only: root may sit under .tmp/
                 continue
             try:
                 tree = ast.parse(p.read_text())
