@@ -245,6 +245,9 @@ scenes:
     box_blue: {class_name: box, color_name: blue, shape: box, size: [0.06, 0.06, 0.10], mass_kg: 0.20}
     ball_green: {class_name: ball, color_name: green, shape: sphere, size: [0.04, 0.0, 0.0], mass_kg: 0.10, linear_damping: 0.5, angular_damping: 2.0}
     ball_red: {class_name: ball, color_name: red, shape: sphere, size: [0.04, 0.0, 0.0], mass_kg: 0.10, linear_damping: 0.5, angular_damping: 2.0, restitution: 0.2}
+    cube_red: {class_name: cube, color_name: red, shape: box, size: [0.06, 0.06, 0.06], mass_kg: 0.15}     # M0b sort probe
+    cube_green: {class_name: cube, color_name: green, shape: box, size: [0.06, 0.06, 0.06], mass_kg: 0.15}
+    cube_blue: {class_name: cube, color_name: blue, shape: box, size: [0.06, 0.06, 0.06], mass_kg: 0.15}
   platform: {size: [0.06, 0.06, 0.26], color_name: gray}   # 062: narrow low stand under the ball (ground-level balls are out of the
                                 # workspace); narrower than the hand's lateral offset so the fingers pass beside it
   basket: {center_xy: [0.36, -0.42], inner_size: [0.30, 0.30, 0.15], wall_thickness_m: 0.012, floor_thickness_m: 0.012, color_name: orange}
@@ -298,6 +301,15 @@ tasks:                          # seeded runs (scripts/orchestrator/pick_run.py)
     seeds: [0]
     y_range: [-0.25, 0.25]
     ball_y_range: [-0.20, -0.06]
+    spawn_xy_yaw: [-0.5, 0.0, 0.0]
+  t_sort_probe:                 # M0b: 3 cubes (6 cm) in the side-grasp strip + the single basket; per cell API-2 pick_side_table on
+    scene: ball_basket          # the layout's target, then place into the basket (no replay case -> pick_run.py run_pick_place).
+    objects: [cube_red, cube_green, cube_blue]   # every object is a target, so pick_run.grid_cfg keeps EVERY pair of cubes
+    targets: [cube_red, cube_green, cube_blue]   # >= scenes.target_clear_m (0.23 m) apart; target cycles with the layout and
+    layouts: [0, 1, 2]                           # its side alternates (target_y_abs; even layouts right hand, odd left)
+    seeds: [0, 1, 2]
+    y_range: [-0.40, 0.40]
+    target_y_abs: [0.06, 0.20]
     spawn_xy_yaw: [-0.5, 0.0, 0.0]
 
 experiment:                     # spawn perturbation per seed (button-experiment convention): seed 0 nominal

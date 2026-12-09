@@ -8,7 +8,7 @@ Example:
     >>> cfg.reference.lift_m, cfg.grasp.style, cfg.skills["pick_ground"], cfg.motion_source.mode
     (0.2, 'side_back', 'ground', 'bank_only')
     >>> sorted(cfg.tasks), cfg.tasks["t061"].targets
-    (['t061', 't062', 't062_stand26', 't082', 't083'], ['mug_red', 'box_blue', 'ball_green'])
+    (['t061', 't062', 't062_stand26', 't082', 't083', 't_sort_probe'], ['mug_red', 'box_blue', 'ball_green'])
 """
 
 from __future__ import annotations
