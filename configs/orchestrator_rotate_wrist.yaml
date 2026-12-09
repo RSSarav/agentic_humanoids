@@ -41,3 +41,13 @@ validation:                 # scripts/orchestrator/rotate_wrist_run.py (Isaac, c
   agent_wrist: {side: right, axis: roll, angle_deg: 90}   # what the mock provider asks for before the place (and the negated angle after it)
   agent_instruction: "Put the cube in the basket, turning the right wrist 90 degrees before the place."
   agent_loop_set: ["tools.skills=[pick_side_table,place,rotate_wrist]"]   # configs/agent/loop.yaml overrides (rotate_wrist is opt-in)
+probe:                      # scripts/orchestrator/wrist_effort_probe.py (Isaac, physics only); not read by the skill itself
+  calls:                    # one standing episode; each call is followed by a return to target_deg 0
+    - {name: right_pitch_to_40, options: {side: right, axis: pitch, target_deg: 40.0}}
+    - {name: right_pitch_to_-40, options: {side: right, axis: pitch, target_deg: -40.0}}
+    - {name: left_pitch_to_40, options: {side: left, axis: pitch, target_deg: 40.0}}
+    - {name: right_yaw_to_40, options: {side: right, axis: yaw, target_deg: 40.0}}
+    - {name: right_roll_to_40, options: {side: right, axis: roll, target_deg: 40.0}}
+  tol_deg: 3.0              # verdict tolerance: "at a joint limit" / "PD target differs from the reference" / "PD target beyond q"
+  effort_frac: 0.9          # verdict effort_limit when |applied torque| >= this x the Isaac effort limit
+                            # (a joint within success_tol_deg of the reference is always "tracking")

@@ -3,7 +3,8 @@
 
 The wave2 ``rotate_wrist`` validation measured the right wrist pitch stopping near +23 deg whatever was commanded
 (orchestrator README). This probe separates the candidate causes for one standing robot (``t_sort_probe`` scene,
-``IsaacPickRuntime``, physics only, no camera). For each configured ``rotate_wrist`` call (API-2, closed loop as
+``IsaacPickRuntime``, physics only, no camera). For each ``rotate_wrist`` call of the ``probe`` block of
+``configs/orchestrator_rotate_wrist.yaml`` (API-2, closed loop as
 configured) a tracker step callback logs, for the six wrist joints:
 
 * ``ref`` -- the reference joint angle SONIC is asked to track (telemetry ``ref_q``);
@@ -47,14 +48,6 @@ REPO = Path(os.environ.get("AH_ROOT") or Path(__file__).resolve().parents[2])
 sys.path.insert(0, str(REPO / "src"))
 
 WRISTS = [f"{s}_wrist_{a}_joint" for s in ("left", "right") for a in ("roll", "pitch", "yaw")]
-#: calls of one standing episode (API-2 ``rotate_wrist`` options), each followed by a return to 0 deg
-CALLS = [
-    ("right_pitch_to_40", {"side": "right", "axis": "pitch", "target_deg": 40.0}),
-    ("right_pitch_to_-40", {"side": "right", "axis": "pitch", "target_deg": -40.0}),
-    ("left_pitch_to_40", {"side": "left", "axis": "pitch", "target_deg": 40.0}),
-    ("right_yaw_to_40", {"side": "right", "axis": "yaw", "target_deg": 40.0}),
-    ("right_roll_to_40", {"side": "right", "axis": "roll", "target_deg": 40.0}),
-]
 
 
 def log(**kw) -> None:
@@ -62,18 +55,20 @@ def log(**kw) -> None:
 
 
 def classify(ref: float, pd_target: float, q: float, tau_applied: float, effort_limit: float,
-             pos_limits: tuple[float, float], tol_deg: float = 3.0, effort_frac: float = 0.9, short_deg: float = 10.0) -> str:
+             pos_limits: tuple[float, float], *, tol_deg: float, effort_frac: float, short_deg: float) -> str:
     """Verdict for the end of one call (angles in deg, torques in N m); see the module docstring. A joint within
-    ``short_deg`` of the reference is ``tracking`` (``short_deg`` = the skill's ``success_tol_deg``).
+    ``short_deg`` of the reference is ``tracking``. The probe passes ``tol_deg`` / ``effort_frac`` from the ``probe``
+    block of ``configs/orchestrator_rotate_wrist.yaml`` and ``short_deg`` = the skill's ``success_tol_deg``.
 
     Example:
-        >>> classify(70.0, 24.0, 23.2, 0.4, 5.0, (-83.0, 83.0))
+        >>> k = dict(tol_deg=3.0, effort_frac=0.9, short_deg=10.0)
+        >>> classify(70.0, 24.0, 23.2, 0.4, 5.0, (-83.0, 83.0), **k)
         'policy_target'
-        >>> classify(70.0, 69.0, 23.2, 4.9, 5.0, (-83.0, 83.0))
+        >>> classify(70.0, 69.0, 23.2, 4.9, 5.0, (-83.0, 83.0), **k)
         'effort_limit'
-        >>> classify(70.0, 69.0, 24.0, 1.0, 5.0, (-24.0, 24.0))
+        >>> classify(70.0, 69.0, 24.0, 1.0, 5.0, (-24.0, 24.0), **k)
         'joint_limit'
-        >>> classify(40.0, 41.0, 39.0, 0.3, 5.0, (-83.0, 83.0)), classify(43.9, 38.9, 38.8, 0.05, 25.0, (-101.0, 101.0))
+        >>> classify(40.0, 41.0, 39.0, 0.3, 5.0, (-83.0, 83.0), **k), classify(43.9, 38.9, 38.8, 0.05, 25.0, (-101.0, 101.0), **k)
         ('tracking', 'tracking')
     """
     if abs(ref - q) <= short_deg:
@@ -219,7 +214,8 @@ def main() -> None:
     sim.tr.add_step_callback(steps)
     summary = []
     try:
-        for name, opts in CALLS:
+        for call in wcfg.probe.calls:
+            name, opts = call.name, dict(call.options)
             joint = f"{opts['side']}_wrist_{opts['axis']}_joint"
             steps.call = name
             res = execute_skill(SkillRequest(skill_id="rotate_wrist", options=opts, seed=0, request_id=name), rt)
@@ -228,6 +224,7 @@ def main() -> None:
             verdict = classify(e.get("ref", math.nan), e.get("pd_target") if e.get("pd_target") is not None else e.get("ref", math.nan),
                                e.get("q", math.nan), e.get("tau_applied") or 0.0, lim.get("effort_limit_nm") or math.inf,
                                tuple(lim.get("isaac_soft_limits_deg") or lim["mjcf_limits_deg"]),
+                               tol_deg=wcfg.probe.tol_deg, effort_frac=wcfg.probe.effort_frac,
                                short_deg=wcfg.success_tol_deg)  # fmt: skip
             row = {"call": name, "joint": joint, "status": res.status.value, "verdict": verdict, "ref_deg": e.get("ref"),
                    "action": e.get("action"), "pd_target_deg": e.get("pd_target"), "q_deg": e.get("q"),
