@@ -45,9 +45,9 @@ video:
                             #   behind the robot lose the basket behind its body and views from across the table lose it
                             #   under the table top. tests/unit/test_run_video.py checks this against orchestrator_pick.yaml
                             #   and the held-cube path measured in a1_closeup_B2 (scripts/ui/measure_closeup.py).
-        eye_m: [0.60, 0.04, 2.30]   # A-fixes B2 (0.41,0.04,2.37)->(0.56,0,0.58) 38.3 deg put the lifted cube (z 1.14 m)
-        target_m: [0.70, 0.0, 0.58] #   under the banner and past the top edge; this pose moves it ~100 px down
-        hfov_deg: 39.0
+        eye_m: [0.64, 0.04, 2.25]   # A-fixes B2 (0.41,0.04,2.37)->(0.56,0,0.58) 38.3 deg put the lifted cube (z 1.14 m) under
+        target_m: [0.74, 0.0, 0.58] #   the banner and past the top edge (projected top -25 px); chosen by a pose grid search
+        hfov_deg: 43.5              #   against the test's checks (largest cubes with the held box clear of the banner)
     button:                 # button wall at ~1.6 m ahead (run_nl_demo btn_far) and play_motion clips at the origin
       world_camera:
         eye_m: [-0.8, -3.2, 2.0]
