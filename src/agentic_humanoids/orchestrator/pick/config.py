@@ -241,6 +241,7 @@ class PickApproachCfg(_Sub):
     calib_pad_m: float = 0.01
     calib_min_gain_m: float = 0.03
     calib_w_lateral: float = 0.5
+    calib_exclude: list[str] = []
 
 
 class PlaceCfg(_Sub):
@@ -351,6 +352,7 @@ class TaskCfg(_Sub):
     perception_backend: str | None = None
     platform_height_m: float | None = None
     pick_hand: Literal["auto", "container"] = "auto"
+    cross_body_max_m: float = 0.05
 
 
 class ExperimentCfg(_Sub):

@@ -187,7 +187,8 @@ def corrective_step(bank: Any, need, ocfg: Any, cfg: Any) -> tuple[CanonicalMoti
 
 
 def load_walk_calibration(path: str | None, cfg: Any) -> list[dict[str, Any]]:
-    """Reliable rows of the measured walk table (``n >= calib_min_n``, ``spread_m <= calib_max_spread_m``, forward);
+    """Reliable rows of the measured walk table (``n >= calib_min_n``, ``spread_m <= calib_max_spread_m``, forward, not
+    listed as ``<clip>@<stop_frame>`` in ``approach.calib_exclude``);
     ``[]`` when the file is missing (repo-relative path).
 
     Example:
@@ -206,7 +207,9 @@ def load_walk_calibration(path: str | None, cfg: Any) -> list[dict[str, Any]]:
         return []
     ac = cfg.approach
     rows = json.loads(f.read_text()).get("prefixes", [])
-    return [r for r in rows if r["n"] >= ac.calib_min_n and r["spread_m"] <= ac.calib_max_spread_m and r["moved_dx_m"] > 0.0]
+    skip = set(ac.calib_exclude)
+    return [r for r in rows if r["n"] >= ac.calib_min_n and r["spread_m"] <= ac.calib_max_spread_m and r["moved_dx_m"] > 0.0
+            and f"{r['clip']}@{int(r['stop_frame'])}" not in skip]
 
 
 def calibrated_walk(rows: list[dict[str, Any]], object_rb, side: str, cfg: Any) -> tuple[dict[str, Any] | None, dict[str, Any]]:

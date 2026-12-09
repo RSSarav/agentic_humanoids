@@ -212,6 +212,8 @@ approach:                       # walk-bank approach (issue 140 machinery) to th
   calib_pad_m: 0.01             # landing - spread/2 - pad must stay >= band_x[0] (forward walks cannot be undone)
   calib_min_gain_m: 0.03        # walk only when the landing beats staying by this much
   calib_w_lateral: 0.5          # weight of the |y| excess beyond band_y_abs in the landing score
+  calib_exclude: ['53_n.npz@67']   # prefixes executed runs contradict: 53_n@67 is calibrated at 0.755 m (n 5) but SONIC walked
+                                # 0.909 m (t_sort_probe_tall10 L2 s2) and 0.911 m (t_sort_fix_v1 L2 s0); both ended too close
   corrective:
     max_step_m: 0.25            # a corrective step commands at most this far (never more than the need)
     min_step_m: 0.04            # smaller residuals: no step (the arm absorbs them)
@@ -348,6 +350,9 @@ tasks:                          # seeded runs (scripts/orchestrator/pick_run.py)
     target_y_abs: [0.06, 0.20]
     spawn_xy_yaw: [-0.5, 0.0, 0.0]
     pick_hand: container        # place-fix: pick with the hand on the basket's side (M0a); the left-hand place IK failed (0/4)
+    cross_body_max_m: 0.05      # ... unless the cube is further than this across the body (spawn frame): then the cube's side.
+                                # A cross-body right-hand pick of a cube at y +0.19 failed ik_transit (t_sort_fix_v1 L1 s0): the walk
+                                # bank cannot step sideways
 
 experiment:                     # spawn perturbation per seed (button-experiment convention): seed 0 nominal
   perturb_xy_m: 0.05

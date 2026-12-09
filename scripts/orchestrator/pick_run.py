@@ -354,17 +354,27 @@ def pick_place_summary(rows: list[dict]) -> dict:
             "release_from_centre_mm": stats(rel), "wall_s_per_episode": stats(walls)}  # fmt: skip
 
 
-def container_hand(spec, spawn_xy_yaw) -> str:
-    """The hand on the container's side, seen from the spawn pose (M0a: place with the hand on the bucket's side).
+def container_hand(spec, spawn_xy_yaw, target: str | None = None, cross_body_max_m: float | None = None) -> str:
+    """The hand on the container's side, seen from the spawn pose (M0a: place with the hand on the bucket's side). With
+    ``target`` and ``cross_body_max_m``: the target's side instead when it lies further than that across the body.
 
     Example:
-        >>> container_hand(task_scene(load_pick_config(), "t_sort_probe", layout=1), (-0.5, 0.0, 0.0))
-        'right'
+        >>> spec = task_scene(load_pick_config(), "t_sort_probe", layout=1)
+        >>> container_hand(spec, (-0.5, 0.0, 0.0)), container_hand(spec, (-0.5, 0.0, 0.0), "cube_green", 0.05)
+        ('right', 'left')
     """
-    b = np.asarray(spec.get("basket").pos[:2], dtype=float) - np.asarray(spawn_xy_yaw[:2], dtype=float)
     yaw = float(spawn_xy_yaw[2])
-    y_rb = -np.sin(yaw) * b[0] + np.cos(yaw) * b[1]
-    return "right" if y_rb <= 0 else "left"
+
+    def y_rb(xy) -> float:
+        d = np.asarray(xy[:2], dtype=float) - np.asarray(spawn_xy_yaw[:2], dtype=float)
+        return float(-np.sin(yaw) * d[0] + np.cos(yaw) * d[1])
+
+    hand = "right" if y_rb(spec.get("basket").pos) <= 0 else "left"
+    if target is not None and cross_body_max_m is not None:
+        yo = y_rb(spec.get(target).pos)
+        if (yo > cross_body_max_m and hand == "right") or (yo < -cross_body_max_m and hand == "left"):
+            return "left" if yo > 0 else "right"
+    return hand
 
 
 def run_pick_place(a, pcfg, task: str, rt, out: Path, rec: Recorder) -> None:
@@ -387,7 +397,7 @@ def run_pick_place(a, pcfg, task: str, rt, out: Path, rec: Recorder) -> None:
             rt.sim.hold(pcfg.execution.object_settle_s, name="object_settle")
             o = rt.sim.objects()[oid]
             spawn = spawn_for_seed(pcfg, tc.spawn_xy_yaw, cell["seed"])
-            opts = {"hand": container_hand(spec, spawn)} if tc.pick_hand == "container" else {}
+            opts = {"hand": container_hand(spec, spawn, oid, tc.cross_body_max_m)} if tc.pick_hand == "container" else {}
             req = SkillRequest(skill_id="pick_side_table", object_id=oid, target={"position": list(o["pos"]), "frame": "world"},
                                seed=cell["seed"], request_id=f"{cell['run_id']}_pick", options=opts)  # fmt: skip
             pick = execute_pick_skill(req, rt, run_dir=out / cell["run_id"] / "pick")
