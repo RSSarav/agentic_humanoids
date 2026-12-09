@@ -464,8 +464,9 @@ and `execute_skill` / `validate_request` look up, in order:
 | `ready` | `executors.ready.execute_return_to_ready` | `return_to_ready` |
 
 A new kind: `executors.register_executor_kind(ExecutorKind(name, needs_target, run, validate))` (an existing name needs
-`override=True`), then name it in the yaml. A mapped skill whose kind is not registered raises `KeyError` (config
-error). A kind that raises becomes an `ERROR` result (never raises across the API).
+`override=True`), then name it in the yaml. For a mapped skill whose kind is not registered `kind_for_skill` raises
+`KeyError` (config error); `execute_skill` returns it as an `ERROR` result (`INTERNAL`), with or without a UI event
+emitter. A kind that raises also becomes an `ERROR` result (never raises across the API).
 
 `return_to_ready` (`executors/ready.py`, yaml `ready:`): min-jerk blend of the arms from the measured pose to the ready
 arms (`pose: reference_start` = frame 0 of the last PICK reference, `PickRuntime.last_pick_reference`, i.e. the

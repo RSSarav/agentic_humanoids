@@ -92,3 +92,17 @@ def test_ready_runs_on_the_press_fake_and_errors_without_a_simulator():
     assert r.status.value == "SUCCEEDED" and r.metrics["ready_arm_err_rad"] is not None
     r = execute_skill(SkillRequest(skill_id="return_to_ready"), SimpleNamespace(sim=None, extra={}))
     assert r.status.value == "ERROR" and r.error.detail.get("reason") == "no_simulator"
+
+
+def test_unregistered_kind_is_an_error_result_without_an_emitter():
+    """API-2 never raises: a skill mapped to a kind that is not registered is an ERROR result whether or not a UI event
+    emitter is attached (before, only the emitter wrapper caught the KeyError)."""
+    from agentic_humanoids.orchestrator.executors import unregister_executor_kind
+
+    old = get_executor_kind("ready")
+    unregister_executor_kind("ready")
+    try:
+        r = execute_skill(SkillRequest(skill_id="return_to_ready"), make_fake_runtime())
+        assert r.status.value == "ERROR" and "not registered" in r.error.message
+    finally:
+        register_executor_kind(old, override=True)
