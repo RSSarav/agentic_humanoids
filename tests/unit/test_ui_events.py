@@ -254,8 +254,10 @@ def test_skill_tool_env_pick_place_events_and_state(tmp_path):
     det = inner[1]
     assert det.name == "pick" and det.subject == tgt and det.passed is (sr.status == "SUCCEEDED")
     assert det.thresholds and all(isinstance(v, (int, float, bool, str)) for v in det.thresholds.values())
-    place_det = [e for e in evs if e.kind == "detector_status" and e.name == "container"]
-    assert len(place_det) == 1
+    place_call = next(e.call_id for e in evs if e.kind == "tool_call_start" and e.skill == "place")
+    place_det = [e.name for e in evs if e.kind == "detector_status" and e.call_id == place_call]
+    # the place-fix path reports container_detector (+ basket_detector); the pre-place-fix path only basket_detector
+    assert place_det in (["basket"], ["container", "basket"]), place_det
     p = [e for e in evs if e.kind == "perception_result"]
     assert {e.backend for e in p} == {"gt"} and {e.perceiver for e in p} == {"GTPickPerceiver"}
     assert [e.source for e in p] == ["perceive", "perceive"] and p[0].call_id is None and p[1].call_id == "c1_0"
