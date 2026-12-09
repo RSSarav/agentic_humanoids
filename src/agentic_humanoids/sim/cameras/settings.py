@@ -24,10 +24,7 @@ from pydantic import BaseModel, ConfigDict, Field
 __all__ = ["RecordConfig", "RtxConfig", "nvidia_driver", "rtx_available", "resolve_source", "apply_rtx_settings",
            "REPLAY_LABEL", "PREVIEW_LABEL"]
 
-#: label burned into every frame that is NOT a physics-simulation camera image
-REPLAY_LABEL = "KINEMATIC REPLAY - no physics"
-#: label burned into MuJoCo previews of DreamControl references (before SONIC tracks them)
-PREVIEW_LABEL = "REFERENCE MOTION PREVIEW - not simulated"
+from agentic_humanoids.common.video_labels import PREVIEW_LABEL, REPLAY_LABEL  # noqa: E402
 
 
 class _Strict(BaseModel):

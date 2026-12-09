@@ -13,7 +13,7 @@ import numpy as np
 
 from .config import load_config
 from .joints import MJ_JOINT_ORDER, reorder_joints
-from .overlay import draw_overlay
+from .overlay import KINEMATIC_LABEL, PREVIEW_LABEL, REPLAY_LABEL, draw_overlay
 from .quat import quat_normalize, quat_slerp_resample
 from .scene import Scene, fk_body_positions
 from .video import write_video
@@ -122,9 +122,12 @@ def render_frames(
     label: str = "", phases: Optional[Phases] = None, title: Optional[str] = None,
     bar: Optional[Tuple[np.ndarray, str]] = None, camera: Optional[dict] = None,
     size: Optional[Tuple[int, int]] = None, lookat: Optional[Sequence[float]] = None,
-    show_time: bool = True, config: Optional[dict] = None,
+    show_time: bool = True, config: Optional[dict] = None, kind_label: Optional[str] = KINEMATIC_LABEL,
 ) -> Tuple[np.ndarray, float]:
     """Render all frames; returns ((N,H,W,3) uint8, output fps). Core of the three public render functions.
+
+    ``kind_label`` is burned top-right on every frame (white on red) so no MuJoCo frame passes for a physics
+    simulation: ``REPLAY_LABEL`` for recorded runs, ``PREVIEW_LABEL`` for references (``render.overlay``).
 
     ``bar`` = (per-source-sample fraction array in [0,1] resampled with the motion, caption).
     ``phases`` indices are in the primary motion's *source sample* frames.
@@ -175,10 +178,33 @@ def render_frames(
                 lines.append(f"phase: {ph}")
             b = (float(bar_vals[i]), bar[1]) if bar_vals is not None else None
             frames.append(draw_overlay(img, lines, bar=b, title=title, font_size=int(ov["font_size"]),
-                                       rgb=tuple(ov["text_rgb"])))
+                                       rgb=tuple(ov["text_rgb"]), kind_label=kind_label))
     finally:
         sc.close()
     return np.stack(frames), fps
+
+
+def preview_frames(primary: MotionArrays, ghost: Optional[MotionArrays] = None, **kw: Any) -> Tuple[np.ndarray, float]:
+    """:func:`render_frames` labelled ``REFERENCE MOTION PREVIEW - not simulated`` (DreamControl / bank references).
+
+    Example:
+        >>> m = MotionArrays(np.zeros((5, 29)), np.tile([0, 0, 0.793], (5, 1)), np.tile([1.0, 0, 0, 0], (5, 1)), 5.0)
+        >>> preview_frames(m, size=(64, 48))[0].shape          # doctest: +SKIP
+        (6, 48, 64, 3)
+    """
+    return render_frames(primary, ghost, **{"kind_label": PREVIEW_LABEL, **kw})
+
+
+def replay_frames(primary: MotionArrays, ghost: Optional[MotionArrays] = None, **kw: Any) -> Tuple[np.ndarray, float]:
+    """:func:`render_frames` labelled ``KINEMATIC REPLAY - no physics`` (recorded Isaac / SONIC runs; debug only:
+    the run's own video is the Isaac RTX camera).
+
+    Example:
+        >>> m = MotionArrays(np.zeros((5, 29)), np.tile([0, 0, 0.793], (5, 1)), np.tile([1.0, 0, 0, 0], (5, 1)), 5.0)
+        >>> replay_frames(m, size=(64, 48))[0].shape           # doctest: +SKIP
+        (6, 48, 64, 3)
+    """
+    return render_frames(primary, ghost, **{"kind_label": REPLAY_LABEL, **kw})
 
 
 def render_motion(
@@ -188,6 +214,7 @@ def render_motion(
     out_fps: Optional[float] = None, object_travel: Optional[Dict[str, np.ndarray]] = None,
     title: Optional[str] = None, bar: Optional[Tuple[np.ndarray, str]] = None,
     lookat: Optional[Sequence[float]] = None, config: Optional[dict] = None,
+    kind_label: Optional[str] = KINEMATIC_LABEL,
 ) -> str:
     """Kinematic replay of one motion to an mp4 (gif only if no encoder); returns the written path.
 
@@ -217,7 +244,7 @@ def render_motion(
     m = MotionArrays(q, root_pos, root_quat, fps)
     frames, ofps = render_frames(m, scene_objects=scene_objects, object_travel=object_travel, label=label,
                                  phases=phases, title=title, bar=bar, camera=camera, size=size,
-                                 fps_out=out_fps, lookat=lookat, config=config)
+                                 fps_out=out_fps, lookat=lookat, config=config, kind_label=kind_label)
     return write_video(frames, out_path, ofps, crf=int(cfg["crf"]))
 
 
@@ -227,7 +254,7 @@ def render_compare(
     size: Tuple[int, int] = (320, 240), *, ghost_root: str = "ref", label: str = "",
     phases: Optional[Phases] = None, out_fps: Optional[float] = None,
     object_travel: Optional[Dict[str, np.ndarray]] = None, bar: Optional[Tuple[np.ndarray, str]] = None,
-    title: Optional[str] = None, config: Optional[dict] = None,
+    title: Optional[str] = None, config: Optional[dict] = None, kind_label: Optional[str] = REPLAY_LABEL,
 ) -> str:
     """Executed robot (opaque) with a translucent green ghost of the reference overlaid; returns the path.
 
@@ -258,7 +285,7 @@ def render_compare(
         raise ValueError("ghost_root must be 'ref' or 'executed'")
     frames, ofps = render_frames(e, rr, scene_objects=scene_objects, object_travel=object_travel, label=label,
                                  phases=phases, title=title, bar=bar, camera=camera, size=size, fps_out=out_fps,
-                                 config=config)
+                                 config=config, kind_label=kind_label)
     return write_video(frames, out_path, ofps, crf=int(cfg["crf"]))
 
 
@@ -292,7 +319,8 @@ def load_telemetry(npz_path: str) -> Dict[str, np.ndarray]:
 
 def render_telemetry(npz_path: str, out_path: str, scene_objects: Optional[List[dict]] = None,
                      camera: Optional[dict] = None, size: Tuple[int, int] = (320, 240), *, label: str = "",
-                     out_fps: Optional[float] = None, ghost: bool = True, config: Optional[dict] = None) -> str:
+                     out_fps: Optional[float] = None, ghost: bool = True, config: Optional[dict] = None,
+                     kind_label: Optional[str] = REPLAY_LABEL) -> str:
     """Render an execution-telemetry ``.npz`` (as written by the sim/tracking agents) to mp4.
 
     Draws the executed robot (``q``, ``root_pos``, ``root_quat``) with, if ``q_ref`` exists and ``ghost``, a
@@ -318,7 +346,8 @@ def render_telemetry(npz_path: str, out_path: str, scene_objects: Optional[List[
         mx = max(float(np.max(np.abs(travel))), 1e-6)
         bar = (np.abs(travel) / max(mx, 0.02), f"button travel {1000 * float(np.max(np.abs(travel))):.1f}mm max")
     frames, ofps = render_frames(ex, gh, scene_objects=scene_objects, object_travel=obj_travel, label=label,
-                                 bar=bar, camera=camera, size=size, fps_out=out_fps, config=config)
+                                 bar=bar, camera=camera, size=size, fps_out=out_fps, config=config,
+                                 kind_label=kind_label)
     return write_video(frames, out_path, ofps, crf=int(cfg["crf"]))
 
 

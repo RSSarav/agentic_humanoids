@@ -8,13 +8,20 @@ Sets the free-joint qpos (`root_pos`, `root_quat` wxyz) and 29 joint angles (MuJ
 order = `CanonicalMotion.joint_names`) on the G1 MJCF, draws it with a tracking camera on the MJCF ground plane, adds optional
 primitive scene objects, a time/label/phase text overlay, and encodes H.264 mp4 (imageio-ffmpeg; gif fallback only if no encoder).
 
+**Debug / preview renderer, not the run video.** Videos of Isaac runs come from the Isaac RTX cameras
+(`sim.cameras`, `<run>/video/`). Every frame rendered here carries a white-on-red label, top-right, saying what it is
+(`render.overlay`, constants in `common.video_labels`): `KINEMATIC REPLAY - no physics` for replays of recorded runs
+(`render_telemetry`, `render_compare`, `core.replay_frames`), `REFERENCE MOTION PREVIEW - not simulated` for references
+before tracking (`core.preview_frames`), and `MuJoCo kinematic render - no physics` by default (`render_frames(...,
+kind_label=...)`; `None` removes it).
+
 ## Public interface (`from agentic_humanoids.render import ...`)
 | Function | Purpose |
 |---|---|
 | `render_motion(q, root_pos, root_quat, fps, out_path, scene_objects=None, camera=None, size=(320,240), *, label="", phases=None, out_fps=None, object_travel=None, title=None, bar=None, lookat=None, config=None) -> str` | one motion -> mp4 |
 | `render_compare(ref, executed, out_path, scene_objects=None, camera=None, size=(320,240), *, ghost_root="ref"\|"executed", label, phases, out_fps, object_travel, bar, title, config) -> str` (`ref`/`executed` are `MotionArrays` or dicts) | executed robot + translucent green ghost of reference |
 | `render_telemetry(npz_path, out_path, scene_objects=None, camera=None, size=(320,240), *, label="", out_fps=None, ghost=True, config=None) -> str` | reads `telemetry.npz` via `core.load_telemetry` (required `t, q, root_pos, root_quat`; optional `q_ref, bodies_pos, button_travel, joint_names` - `q`/`q_ref` are reordered to MuJoCo order by `joint_names`) |
-| `render_frames(primary: MotionArrays, ghost=None, *, fps_out=None, scene_objects, object_travel, label, phases, title, bar, camera, size, lookat, show_time=True, config) -> (frames, fps)` | returns `(N,H,W,3)` uint8 frames + output fps |
+| `render_frames(primary: MotionArrays, ghost=None, *, fps_out=None, scene_objects, object_travel, label, phases, title, bar, camera, size, lookat, show_time=True, config, kind_label=KINEMATIC_LABEL) -> (frames, fps)` | returns `(N,H,W,3)` uint8 frames + output fps; `core.preview_frames` / `core.replay_frames` = the same with the preview / replay label |
 | `side_by_side(clips, out_path, fps, titles=None, crf=28, font_size=12) -> str` | horizontal concat of frame arrays |
 | `fk_body_positions(q, root_pos, root_quat, body_names, cfg=None)` | MuJoCo FK of MJCF bodies, no rendering (model cached per config) |
 | `scene.build_robot_spec(cfg)`, `scene.apply_hand(spec, cfg)`, `scene.dex3_hand_geoms(side)`, `scene.hand_points(model, side)` | robot MjSpec with the configured hand; Dex3 offsets from `main.urdf`; hand vertices in the wrist frame |

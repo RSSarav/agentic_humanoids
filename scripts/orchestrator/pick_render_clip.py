@@ -1,12 +1,20 @@
 #!/usr/bin/env python
-"""Render executed pick / place runs side by side from their SONIC telemetry (sonic env, MuJoCo EGL, headless, small mp4).
+"""DEBUG ONLY: kinematic MuJoCo replay of executed pick / place runs, side by side (sonic env, MuJoCo EGL, headless).
 
-    MUJOCO_GL=egl .envs/sonic/bin/python scripts/orchestrator/pick_render_clip.py OUT.mp4 RUN_DIR[:TITLE] [...] [--speed 2] [--size 320 240]
+**This is not the run's video.** Every Isaac pick run records its own video with the Isaac RTX cameras
+(``<run>/video/world_camera.mp4``, ``closeup_camera.mp4``, ``composite.mp4``; ``scripts/orchestrator/pick_run.py``).
+This script replays recorded poses with no physics and no collisions (a hand can appear to pass through the table here
+while it does not in Isaac), so every frame carries a red ``KINEMATIC REPLAY - no physics`` label. Use it to compare
+runs quickly or for runs recorded before the Isaac cameras.
 
-``RUN_DIR`` = a run directory written by scripts/orchestrator/pick_run.py (``telemetry.npz`` + ``result.json``; for API-3
-runs the step directories ``step0_pick_side_table`` / ``step1_place`` are concatenated). The robot is the measured
-SONIC state (not the reference); the props are the table / stand / basket of the run's layout and the graspable objects
-at their measured simulator poses (position only). The label shows the outcome and the attachment state.
+    MUJOCO_GL=egl .envs/sonic/bin/python scripts/orchestrator/pick_render_clip.py OUT.mp4 RUN_DIR[:TITLE] [...] [--speed 2] [--size 640 360]
+
+``RUN_DIR`` = a run directory written by scripts/orchestrator/pick_run.py for any task id (``t061_L0_s0``,
+``t_sort_probe_L1_s2``, ``t062_P0_s1``): ``telemetry.npz`` + ``result.json``, or the ``pick/`` + ``place/``
+sub-directories of a pick -> place cell (M0b), or the API-3 step directories ``step0_pick_side_table`` /
+``step1_place``. The layout is rebuilt from the pick config of the run (``config_snapshot.json`` ``set`` overrides next
+to the run, and ``pick_run.grid_cfg`` for pick -> place grids). The robot is the measured SONIC state (not the
+reference); graspable objects are at their measured simulator poses (position only).
 **ATTACHMENT GRASP**: SONIC's G1 has fixed Dex3 fingers; the object is welded to the palm point inside the grasp window.
 
 Example:
@@ -26,6 +34,7 @@ import numpy as np
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "src"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from agentic_humanoids.orchestrator.pick.config import load_pick_config  # noqa: E402
 from agentic_humanoids.orchestrator.pick.scenes import task_scene  # noqa: E402
@@ -34,19 +43,61 @@ RGB = {"red": (0.85, 0.1, 0.1), "green": (0.1, 0.7, 0.2), "blue": (0.15, 0.25, 0
        "gray": (0.5, 0.5, 0.5), "orange": (0.95, 0.55, 0.1)}  # fmt: skip
 
 
-def spec_of(run_dir: Path, pcfg):
-    rid = run_dir.name
-    m = re.match(r"(t\d{3})_(L|P)(\d+)_s(\d+)", rid)
+def parse_run_id(rid: str) -> tuple[str, str, int, int]:
+    """``<task>_<L|P><k>_s<seed>`` -> ``(task, kind, k, seed)`` for any task id.
+
+    Example:
+        >>> parse_run_id("t_sort_probe_L1_s2"), parse_run_id("t062_P0_s1")
+        (('t_sort_probe', 'L', 1, 2), ('t062', 'P', 0, 1))
+    """
+    m = re.match(r"(t\w+?)_(L|P)(\d+)_s(\d+)$", rid)
     if not m:
-        raise SystemExit(f"cannot parse run id {rid!r} (expected tNNN_L<layout>_s<seed> / tNNN_P<pos>_s<seed>)")
-    task, kind, k = m.group(1), m.group(2), int(m.group(3))
+        raise SystemExit(f"cannot parse run id {rid!r} (expected <task>_L<layout>_s<seed> / <task>_P<pos>_s<seed>)")
+    return m.group(1), m.group(2), int(m.group(3)), int(m.group(4))
+
+
+def run_pick_config(run_dir: Path):
+    """Pick config of a run: ``config_snapshot.json`` (``set`` overrides) of its output directory, else the default.
+
+    Example:
+        >>> run_pick_config(Path("/nonexistent/t061_L0_s0")).tasks["t061"].scene
+        'table'
+    """
+    snap = run_dir.parent / "config_snapshot.json"
+    sets = (json.loads(snap.read_text()).get("set") or []) if snap.exists() else []
+    return load_pick_config(sets)
+
+
+def spec_of(run_dir: Path, pcfg):
+    """Scene of a run directory (layout / position from the run id; pick -> place grids use ``pick_run.grid_cfg``).
+
+    Example:
+        >>> from agentic_humanoids.orchestrator.pick.config import load_pick_config
+        >>> [o.object_id for o in spec_of(Path("x/t_sort_probe_L0_s0"), load_pick_config()).objects][:2]
+        ['table', 'cube_red']
+    """
+    from pick_run import grid_cfg
+
+    task, kind, k, _ = parse_run_id(run_dir.name)
     if kind == "P":
         return task_scene(pcfg, task, position=pcfg.tasks[task].positions[k])
-    return task_scene(pcfg, task, layout=k)
+    return task_scene(grid_cfg(pcfg, task), task, layout=k)
+
+
+def telemetry_parts(run_dir: Path) -> list[Path]:
+    """Telemetry files of a run: API-3 steps, else ``pick/`` + ``place/`` (M0b cell), else ``telemetry.npz``.
+
+    Example:
+        >>> [p.name for p in telemetry_parts(Path("/nonexistent"))]
+        ['telemetry.npz']
+    """
+    return (sorted(run_dir.glob("step*_*/telemetry.npz"))
+            or [p for p in (run_dir / "pick" / "telemetry.npz", run_dir / "place" / "telemetry.npz") if p.exists()]
+            or [run_dir / "telemetry.npz"])
 
 
 def telemetry_of(run_dir: Path) -> tuple[dict, list[dict]]:
-    parts = sorted(run_dir.glob("step*_*/telemetry.npz")) or [run_dir / "telemetry.npz"]
+    parts = telemetry_parts(run_dir)
     tels = [dict(np.load(p, allow_pickle=True)) for p in parts]
     res = []
     for p in parts:
@@ -60,7 +111,7 @@ def telemetry_of(run_dir: Path) -> tuple[dict, list[dict]]:
 
 def panel(run_dir: Path, title: str, pcfg, speed: float, size) -> np.ndarray:
     from agentic_humanoids.render.config import load_config
-    from agentic_humanoids.render.overlay import draw_overlay
+    from agentic_humanoids.render.overlay import REPLAY_LABEL, draw_overlay
     from agentic_humanoids.render.scene import Scene
 
     spec = spec_of(run_dir, pcfg)
@@ -99,7 +150,7 @@ def panel(run_dir: Path, title: str, pcfg, speed: float, size) -> np.ndarray:
                      f"  attached: {ids[att] if att >= 0 else '-'}", f"result: {'/'.join(s for s in ok if s)}"]  # fmt: skip
             if pdet.get("max_lift_m") is not None:
                 lines.append(f"lift {100 * pdet['max_lift_m']:.1f} cm hold {pdet.get('hold_time_s', 0):.1f} s")
-            frames.append(draw_overlay(img, lines, font_size=11))
+            frames.append(draw_overlay(img, lines, font_size=max(11, size[1] // 30), kind_label=REPLAY_LABEL))
     finally:
         sc.close()
     return np.stack(frames)
@@ -110,21 +161,20 @@ def main() -> None:
     ap.add_argument("out")
     ap.add_argument("runs", nargs="+")
     ap.add_argument("--speed", type=float, default=2.0)
-    ap.add_argument("--size", type=int, nargs=2, default=[320, 240])
+    ap.add_argument("--size", type=int, nargs=2, default=[640, 360])
     a = ap.parse_args()
     from agentic_humanoids.render.core import side_by_side
 
-    pcfg = load_pick_config()
     clips, titles = [], []
     for r in a.runs:
         path, _, title = r.partition(":")
         p = Path(path)
-        clips.append(panel(p, title or p.name, pcfg, a.speed, a.size))
+        clips.append(panel(p, title or p.name, run_pick_config(p), a.speed, a.size))
         titles.append(title or p.name)
         print(f"rendered {p} ({len(clips[-1])} frames)", flush=True)
     n = max(len(c) for c in clips)
     clips = [np.concatenate([c, np.repeat(c[-1:], n - len(c), 0)]) if len(c) < n else c for c in clips]
-    print("wrote", side_by_side(clips, a.out, 25.0, titles=titles), flush=True)
+    print("wrote", side_by_side(clips, a.out, 25.0, titles=titles, crf=18), flush=True)
 
 
 if __name__ == "__main__":

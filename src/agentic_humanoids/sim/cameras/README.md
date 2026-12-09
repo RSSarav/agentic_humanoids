@@ -1,7 +1,74 @@
 # `agentic_humanoids.sim.cameras`
 
-World-fixed third-person RGB camera for the agent UI (ticket M0c, `docs/plan_generalist_mvp.md` section 4). One camera
-pose (`configs/ui.yaml` `video.world_camera`: `eye_m`, `target_m`, `up`, 640x480, `hfov_deg`) feeds two video sources:
+Isaac RTX cameras for **every video of an Isaac run** (wave 2, "use the Isaac camera for all videos") and for the agent
+UI (ticket M0c, `docs/plan_generalist_mvp.md` section 4), with a labelled MuJoCo EGL replica as the fallback where RTX
+cannot render. Configuration: `configs/ui.yaml` `video`.
+
+## Run videos (what every Isaac run records)
+
+Both Isaac runtimes (`orchestrator.pick.runtime.IsaacPickRuntime`, `orchestrator.isaac_runtime.IsaacButtonRuntime`) own a
+`VideoSession` (`session.py`; built by `orchestrator.video.make_video_session`) and record each run into
+`<run>/video/`:
+
+| File | Content |
+|---|---|
+| `world_camera.mp4` | third-person world camera, 1280x720 |
+| `closeup_camera.mp4` | fixed workspace close-up (table + basket), 1280x720; only where the preset defines one (pick / place scenes) |
+| `composite.mp4` | both side by side (2560x720) |
+| `frames/<camera>/f<step>.jpg`, `index.jsonl` | the frames (banner burned in) and per-capture timing / labels |
+| `provenance.json` | `source` (`isaac_rtx` or `mujoco_egl`), `reason`, `physics`, `label`, cameras, encoder, RTX settings applied, recorder timing |
+
+* **Source.** Decided before Kit starts (`settings.resolve_source` / `rtx_available`): `isaac_rtx` when
+  `video.source: isaac_rtx`, the job runs inside `AH_ISOLATE=bwrap` (`video.rtx.require_isolate`) and the NVIDIA driver is
+  not in `video.rtx.blocked_driver_prefixes` (595.x segfaults in Kit's RTX plugin; a segfault cannot be caught, hence the
+  pre-check). Otherwise `video.fallback_source` (`mujoco_egl`): the runtime stores the robot / object state at every
+  capture step and `VideoSession.stop` renders it with the MuJoCo replica; every such frame carries a red
+  `KINEMATIC REPLAY - no physics` line and the provenance says so. `AH_VIDEO_SOURCE=mujoco_egl` forces the replica.
+* **Off switch.** `video.record.enabled: false`, or `--no-video` on `pick_run.py`, `run_nl_demo.py`,
+  `run_play_motion.py`, or `video=None` when constructing a runtime.
+* **Quality.** 1280x720 per camera; one frame every `every_n_steps: 2` control steps (50 Hz) = 25 fps, played at 25 fps =
+  sim real time; JPEG q95 4:4:4 intermediates (`record.frame_format: png` for lossless); libx264 CRF 16, `medium`,
+  yuv420p, `+faststart`, streamed through ffmpeg (no run is held in memory). After launch `apply_rtx_settings` sets
+  `video.rtx.antialiasing` (DLAA) and `video.rtx.carb_settings` (DLSS quality model, 4 direct-lighting samples per pixel).
+* **Framing.** `video.presets` holds per-scene-family overrides of `world_camera` / `closeup_camera`;
+  `video.scene_presets` maps a scene kind to a preset (pick tasks: their `scene`, `table` / `ball_basket` -> `tabletop`;
+  `IsaacButtonRuntime` -> `button`). `tests/unit/test_run_video.py` checks that the `tabletop` world camera sees the
+  table, the cubes, the basket and the robot from its spawn to its pick stance, and the close-up sees the cubes and
+  the basket opening.
+* **Gating.** Kit renders only when the recorder captures (`RenderGate`, enabled at `VideoSession.attach` and kept on,
+  so steps between recordings cost nothing). One render serves both cameras. Not gated when another RTX sensor needs
+  every step (perception's torso camera: `gate_ok=False`).
+* **Banner** (`overlay.py`), per frame, top-left: sim time, labels (`skill`: set by `execute_pick_skill` /
+  `run_nl_demo.py`; `phase`: the runtime's current segment name; `run`/`case`), and while the attachment grasp holds
+  an object `ATTACHED: <object> (sim weld, not a physical grasp)` in yellow; bottom-right the source
+  (`Isaac Sim RTX camera - physics simulation`). Other code adds lines with an **overlay hook**:
+  `rt.add_video_overlay(lambda ctx: [f"lift {h:.2f} m"])` (`ctx = {step, t_sim, camera}`; return `str` or
+  `BannerLine(text, style)`; a hook that raises is skipped and logged in `provenance.json`).
+
+```python
+rt = IsaacPickRuntime(ocfg, pcfg, spec, tracker_overrides={"gpu": 0},
+                      video=make_video_session("ball_basket"))       # cameras added at launch when RTX is available
+rt.reset(0, (-0.5, 0.0, 0.0)); rt.start_video("runs/x/cell/video", run="cell")
+execute_pick_skill(req, rt_wrapper)                                  # banner: skill pick_side_table(cube_red), phases
+v = rt.stop_video()        # {"mp4": {"world": ..., "closeup": ..., "composite": ...}, "source": "isaac_rtx", "fps": 25.0}
+```
+
+```python
+>>> from agentic_humanoids.sim.cameras import VideoSession, load_video_config
+>>> s = VideoSession(load_video_config(), preset="tabletop", env={"AH_ISOLATE": "bwrap"}, driver="570.133.07")
+>>> s.source, sorted(s.cams), s.describe()["fps"], s.tracker_overrides()
+('isaac_rtx', ['closeup', 'world'], 25.0, {'enable_cameras': True})
+```
+
+MuJoCo renders that remain (debug only) label themselves: `render.overlay` `REPLAY_LABEL` for replays of recorded runs
+(`scripts/orchestrator/pick_render_clip.py`, `render_press_clip.py`, `render_play_motion_clip.py`, the fallback of
+`render_nl_demo.py`), `PREVIEW_LABEL` for DreamControl reference previews (`scripts/motiongen/*`), and a generic
+`MuJoCo kinematic render - no physics` for everything else (`render.core.render_frames` default).
+
+## The M0c world camera
+
+One camera pose (`configs/ui.yaml` `video.world_camera`: `eye_m`, `target_m`, `up`, size, `hfov_deg`) feeds two video
+sources:
 
 * `isaac_rtx`: an Isaac Lab `CameraCfg` (RGB only, OpenCV/`ros` convention) added to SONIC's scene as
   `scene["ui_world_camera"]` by an app hook, moved after launch to `eye_m + tracker.origin` by `place_world_camera`
@@ -15,7 +82,7 @@ pose (`configs/ui.yaml` `video.world_camera`: `eye_m`, `target_m`, `up`, 640x480
 >>> from agentic_humanoids.sim.cameras import load_video_config, look_at_quat, project
 >>> vc = load_video_config(); wc = vc.world_camera
 >>> project(wc, [wc.target_m]).round(1).tolist()          # the look-at point is the image centre
-[[320.0, 240.0]]
+[[640.0, 360.0]]
 >>> [round(v, 3) for v in look_at_quat([0.0, -3.0, 1.0], [0.0, 0.0, 1.0])]   # wxyz, OpenCV optical
 [0.707, -0.707, 0.0, 0.0]
 ```
@@ -39,9 +106,14 @@ capture steps ("gated" conditions of the probe; `renders_per_capture` real rende
 
 | File | Purpose |
 |---|---|
-| `world_camera.py` | `VideoConfig` / `WorldCameraConfig` (`configs/ui.yaml` `video`), look-at rotation/quaternion, intrinsics, projection, MuJoCo orbit, capture schedule, probe table prop, Isaac `CameraCfg` + app hook |
-| `recorder.py` | `WorldCameraRecorder` (step callback -> `frames/f<step>.jpg` + `index.jsonl`), `RenderGate`, `assemble_mp4` |
-| `replica.py` | MuJoCo EGL replica of the same view from `SonicTracker.telemetry_arrays()` |
+| `world_camera.py` | `VideoConfig` / `WorldCameraConfig` (`configs/ui.yaml` `video`), `camera_set` (presets), look-at rotation/quaternion, intrinsics, projection, MuJoCo orbit, capture schedule, probe table prop, Isaac `CameraCfg` + app hooks (`cameras_app_hook`, `world_camera_app_hook`) |
+| `settings.py` | `RecordConfig` (`video.record`), `RtxConfig` (`video.rtx`), `rtx_available` / `resolve_source` (RTX or replica, decided before launch), `apply_rtx_settings` |
+| `session.py` | `VideoSession` (one per Isaac process: launch overrides + app hooks, `attach`, `start` / `stop` one run), `ReplicaRecorder` (fallback), `attachment_hook` |
+| `run_video.py` | `RunVideoRecorder` (multi-camera, gated, banner + writer threads), `finalize_run_video` (mp4s + composite + provenance), `encode_frames`, `encode_composite`, `StreamWriter`, `decode_mp4` |
+| `overlay.py` | banner: `base_lines`, `BannerLine`, `attached_text`, `burn_banner`, overlay-hook type |
+| `recorder.py` | M0c `WorldCameraRecorder` (step callback -> `frames/f<step>.jpg` + `index.jsonl`), `RenderGate`, `assemble_mp4` |
+| `replica.py` | MuJoCo EGL replica of the same views: `render_replica` (M0c) and `render_replica_states` (run-video fallback, labelled) |
+| `timing.py` | randomized-round schedule and same-round paired cost of the timing probes |
 
 ## Environment
 

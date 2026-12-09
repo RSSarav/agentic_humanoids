@@ -23,7 +23,7 @@ This README is drafted from each file's own docstring or header comment (`script
 | `skill_semantics.yaml` | Agent-facing skill semantics (issues 072/076). OWNED BY THE AGENT MODULE; configs/skills.yaml is owned by motiongen. |
 | `skills.yaml` | Skill registry: the single source of truth for generation, execution, success detection and the agent (issue 030). |
 | `tracking.yaml` | SonicTracker defaults (src/agentic_humanoids/tracking/config.py reads this; every key maps to a TrackerConfig field). |
-| `ui.yaml` | Agent UI (docs/plan_generalist_mvp.md section 4). The `video` block is read by sim.cameras.world_camera |
+| `ui.yaml` | Agent UI (docs/plan_generalist_mvp.md section 4) and run videos. The `video` block is read by sim.cameras (world / close-up cameras, presets, `record` quality + off switch, `rtx` availability and render settings) |
 | `tracking_studies.yaml` | Tracking-level studies E6 (issue 148: SONIC SMPL encoder vs g1 encoder) and R153 (issue 153: 27+zeros vs native |
 | `versions.yaml` | Version & checkpoint manifest (issue 002). GENERATED: do not edit by hand. |
 | `adapter/` | see `adapter/README.md` |

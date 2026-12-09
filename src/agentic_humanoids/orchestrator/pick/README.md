@@ -58,7 +58,7 @@ plan-only fixture is `multi_001`. For the executed 083 the engineering `place` i
 | `sort_reach.py` | M0a sort reach map, pure part: `configs/sim/scenes/sort_bins.yaml` model, bucket AABB, robot / table keep-outs (robot box moved by a stance error), stance perturbations (`box_perturbations`, `to_perturbed_rb`, `perturbation_counts`), sweep cells, `sites_of` / `robust_of` / `candidates_robust`, `select_layouts` |
 | `sort_reach_ik.py` | M0a sort reach map, kinematic part: held-cube pose after a standing side pick (`held_state`), one bucket cell through `closest_reachable_release` from the nominal or a perturbed stance (`evaluate_cell(..., delta=(dx, dy, dyaw_deg))`) |
 | `metrics.py` | pure per-run numbers: palm-to-grasp-point distance at the grasp / at the window opening, Wilson text |
-| `runtime.py` | `IsaacPickRuntime`: SONIC + props + attach driver + Pick/Basket detectors, sticky grasp window, telemetry |
+| `runtime.py` | `IsaacPickRuntime`: SONIC + props + attach driver + Pick/Basket detectors, sticky grasp window, telemetry, run video (Isaac RTX world + close-up camera, `orchestrator.video`) |
 | `fakes.py` | `KinematicPickRuntime` (CPU stand-in, same interface) |
 | `execute.py` | API-2 pick / place, diagnostics, failure classification, run directories |
 | `instruction.py` | API-3 perceivers, agent registry (place executable), `make_pick_instruction_runtime` |
@@ -66,7 +66,16 @@ plan-only fixture is `multi_001`. For the executed 083 the engineering `place` i
 Scripts: `scripts/orchestrator/pick_run.py` (seeded grids, rows.jsonl + summary.json with Wilson CIs; `--set` overrides
 recreate earlier settings), `pick_report.py` (markdown tables), `pick_compare.py` (old-vs-new table, grasp-point errors
 recomputed from telemetry), `pick_ground_workspace.py` (062: lowest palm reachable from the generated / executed crouch),
-`pick_render_clip.py` (MuJoCo EGL clip from telemetry), `sort_reach_map.py` (M0a bucket reach map, below).
+`pick_render_clip.py` (debug only: MuJoCo kinematic replay from telemetry, every frame labelled `KINEMATIC REPLAY - no
+physics`; any task id, the run's `config_snapshot.json` overrides, `pick/` + `place/` cells), `sort_reach_map.py` (M0a
+bucket reach map, below).
+
+**Videos.** `pick_run.py` records every cell into `<out>/<run_id>/video/` with the Isaac RTX cameras (`configs/ui.yaml`
+`video`, preset `tabletop` for `table` / `ball_basket` tasks): `world_camera.mp4`, `closeup_camera.mp4` (table edge +
+basket), `composite.mp4`, 1280x720 at 25 fps = sim real time, banner with sim time, skill, phase and
+`ATTACHED: <obj> (sim weld, not a physical grasp)` while the attachment grasp holds the object. A pick -> place cell
+records 1 s more (`after_place` hold) so the video shows where the cube comes to rest; no detector reads those steps.
+RTX needs `AH_ISOLATE=bwrap` on clifford; elsewhere the video is the labelled MuJoCo replica. `--no-video` turns it off.
 
 ## Example
 

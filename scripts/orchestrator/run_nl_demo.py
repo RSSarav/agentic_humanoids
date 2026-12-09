@@ -12,6 +12,9 @@ executed step the simulator telemetry since the last reset is saved to ``<run>/s
 with the step's ``ExecutionResult`` as ``step_result.json`` (``play_motion`` resets the simulator at its start, so each
 step's file holds that step; a retried step keeps its last attempt). Writes ``rows.jsonl``,
 ``summary.json`` and ``summary.md``. ``--fake`` runs the kinematic fake simulator on CPU.
+Every case is recorded into ``<run>/video/`` by the Isaac RTX world camera (``configs/ui.yaml`` preset ``button``; needs
+``AH_ISOLATE=bwrap`` on clifford, else the MuJoCo replica labelled ``KINEMATIC REPLAY - no physics``); banner: sim time,
+skill, phase. ``--no-video`` turns it off. ``render_nl_demo.py`` splices these videos between title cards.
 
 Run:
     scripts/remote/clifford/run_job.sh <gpu> logs/nl_demo.log .envs/sonic/bin/python scripts/orchestrator/run_nl_demo.py \
@@ -113,6 +116,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--fake", action="store_true", help="kinematic fake simulator (CPU)")
     ap.add_argument("--pipeline", default=None, help="pipeline config (default configs/pipeline.yaml; full: configs/pipeline_full.yaml)")
     ap.add_argument("--set", nargs="*", action="extend", default=[], help="pipeline config overrides a.b=v (repeatable)")
+    ap.add_argument("--no-video", action="store_true", help="do not record <run>/video")
     a = ap.parse_args(argv)
 
     from agentic_humanoids.agent import GoldenSet
@@ -137,10 +141,17 @@ def main(argv: list[str] | None = None) -> int:
             orch.sim.reset(seed=seed)
             orch.sim.hold(cfg.regrounding.settle_s, name="settle")
             orch.sim.place_button(list(dc.button_world), dc.button_yaw)
+            start = getattr(orch.sim, "start_video", None)  # Isaac runtimes only (orchestrator.video)
+            if start is not None and not a.no_video:
+                start(rd / "video", case=cid)
             rt = pipe.runtime(runs_dir=rd)
             inner = rt.executor
 
             def executor(req, k, inner=inner, rd=rd):
+                label = getattr(orch.sim, "set_video_label", None)
+                if label is not None:
+                    arg = getattr(req, "motion", None) or req.object_id
+                    label("skill", req.skill_id + (f"({arg})" if arg else ""))
                 res = inner(req, k)
                 d = rd / f"step{k}_{req.skill_id}"
                 d.mkdir(parents=True, exist_ok=True)
@@ -151,7 +162,10 @@ def main(argv: list[str] | None = None) -> int:
             rt.executor = executor
             t1 = time.time()
             res = execute_instruction(instr, None, rt, pipe.agent_cfg(cid), run_dir=rd, seed=seed)
+            stop = getattr(orch.sim, "stop_video", None)
+            vid = stop(case=cid, status=res.status.value) if stop is not None else None
             row = row_for(cid, seed, res, time.time() - t1)
+            row["video"] = None if not vid else {"source": vid["source"], "mp4": {k: str(v) for k, v in vid["mp4"].items()}}
             rows.append(row)
             with open(out / "rows.jsonl", "a") as f:
                 f.write(json.dumps(row) + "\n")

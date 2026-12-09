@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Render ``play_motion`` runs (``run_play_motion.py`` telemetry) side by side as a small MuJoCo EGL clip (sonic env, headless).
+"""DEBUG ONLY: render ``play_motion`` runs (``run_play_motion.py`` telemetry) side by side as a small MuJoCo EGL clip (sonic env, headless).
+
+Not the run's video: ``run_play_motion.py`` records the Isaac RTX camera into ``<out>/video/<clip>_s<seed>/``. Every
+frame here is labelled ``KINEMATIC REPLAY - no physics``.
 
 Each panel is a kinematic replay of the *recorded* robot state of one SONIC/Isaac run (not a new simulation), with the
 reference pose as a translucent ghost when the telemetry has it, labelled with the clip, the seed and the run's outcome
@@ -53,7 +56,7 @@ def panel(npz: Path, label: str, size: tuple[int, int], fps_out: float) -> tuple
         fr, fps = panel(Path("runs/orchestrator/play_motion/dr_on/telemetry/squat_001__A359_s0.npz"), "squat", (320, 240), 20.0)
         fr.shape     # (n_frames, 240, 320, 3)
     """
-    from agentic_humanoids.render.core import MotionArrays, render_frames
+    from agentic_humanoids.render.core import MotionArrays, replay_frames as render_frames
 
     z = np.load(npz, allow_pickle=False)
     t = np.asarray(z["time_s"], dtype=float)

@@ -41,7 +41,7 @@ from agentic_humanoids.sim.cameras.overlay import BannerLine, OverlayHook, base_
 from agentic_humanoids.sim.cameras.settings import REPLAY_LABEL, RecordConfig
 from agentic_humanoids.sim.cameras.world_camera import capture_due
 
-__all__ = ["STEP_HZ", "SOURCE_TEXT", "frame_file", "RunVideoRecorder", "encode_frames", "encode_composite",
+__all__ = ["STEP_HZ", "SOURCE_TEXT", "frame_file", "RunVideoRecorder", "encode_frames", "encode_composite", "decode_mp4", "StreamWriter",
            "finalize_run_video", "video_fps"]
 
 #: SONIC control rate (steps per second of sim time)
@@ -301,6 +301,83 @@ def encode_composite(columns: list[list[Path]], out_path: str | Path, fps: float
     if p.wait() != 0:
         raise RuntimeError(f"ffmpeg failed ({p.returncode}) writing {out_path}")
     return str(out_path)
+
+
+class StreamWriter:
+    """Streaming H.264 writer: ``write(frames)`` (N, H, W, 3) uint8 batches of one size, ``close()`` -> path.
+    Long demos never hold all frames in memory.
+
+    Example:
+        >>> import tempfile
+        >>> w = StreamWriter(Path(tempfile.mkdtemp()) / "s.mp4", 25.0)
+        >>> w.write(np.zeros((3, 18, 32, 3), np.uint8)); w.write(np.ones((2, 18, 32, 3), np.uint8))
+        >>> Path(w.close()).stat().st_size > 0, w.frames
+        (True, 5)
+    """
+
+    def __init__(self, out_path: str | Path, fps: float, record: RecordConfig | None = None) -> None:
+        self.out, self.fps, self.record = Path(out_path), float(fps), record or RecordConfig()
+        self.out.parent.mkdir(parents=True, exist_ok=True)
+        self.proc: subprocess.Popen | None = None
+        self.size: tuple[int, int] | None = None
+        self.frames = 0
+
+    def write(self, frames: np.ndarray) -> None:
+        """Append frames (all of the first batch's size)."""
+        frames = np.ascontiguousarray(np.asarray(frames, dtype=np.uint8))
+        h, w = frames.shape[1:3]
+        if self.proc is None:
+            self.size = (w, h)
+            cmd = [_ffmpeg(), "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{w}x{h}",
+                   "-framerate", f"{self.fps:g}", "-i", "-", *_x264_args(self.record), str(self.out)]
+            self.proc = subprocess.Popen(cmd, stdin=subprocess.PIPE)
+        if (w, h) != self.size:
+            raise ValueError(f"frame size {(w, h)} != {self.size}")
+        assert self.proc.stdin is not None
+        self.proc.stdin.write(frames.tobytes())
+        self.frames += len(frames)
+
+    def close(self) -> str:
+        """Finish the file; returns its path."""
+        if self.proc is None:
+            raise ValueError("no frames written")
+        assert self.proc.stdin is not None
+        self.proc.stdin.close()
+        if self.proc.wait() != 0:
+            raise RuntimeError(f"ffmpeg failed ({self.proc.returncode}) writing {self.out}")
+        return str(self.out)
+
+
+def decode_mp4(path: str | Path, size: tuple[int, int] | None = None, fps: float | None = None) -> np.ndarray:
+    """Decode an mp4 into (N, H, W, 3) uint8 frames, optionally scaled to ``size`` = (W, H) and resampled to ``fps``
+    (used by demo builders that splice run videos between title cards).
+
+    Example:
+        >>> import tempfile
+        >>> from PIL import Image
+        >>> d = Path(tempfile.mkdtemp())
+        >>> for i in range(1, 5):
+        ...     Image.fromarray(np.full((36, 64, 3), 50 * i, np.uint8)).save(d / frame_file(i))
+        >>> v = encode_frames(sorted(d.glob("*.jpg")), d / "v.mp4", 25.0)
+        >>> decode_mp4(v, (32, 18)).shape
+        (4, 18, 32, 3)
+    """
+    vf = []
+    if fps:
+        vf.append(f"fps={fps:g}")
+    if size:
+        vf.append(f"scale={int(size[0])}:{int(size[1])}:flags=lanczos")
+    cmd = [_ffmpeg(), "-loglevel", "error", "-i", str(path), *(["-vf", ",".join(vf)] if vf else []), "-f", "rawvideo",
+           "-pix_fmt", "rgb24", "-"]
+    if size:
+        w, h = int(size[0]), int(size[1])
+    else:
+        import imageio_ffmpeg
+
+        meta = next(imageio_ffmpeg.read_frames(str(path)))
+        w, h = meta["size"]
+    raw = subprocess.run(cmd, capture_output=True, check=True).stdout
+    return np.frombuffer(raw, np.uint8).reshape(-1, h, w, 3)
 
 
 def finalize_run_video(out_dir: str | Path, rec: RunVideoRecorder | None = None, *, source: str, reason: str,

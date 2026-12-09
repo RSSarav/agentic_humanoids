@@ -23,8 +23,8 @@ This README is drafted from each file's own docstring or header comment (`script
 | `ref_generate.py` | Upstream reference run for the sampler-equivalence test (032.2). |
 | `refine_equivalence_probe.py` | 032.3 stand-refine equivalence probe: ours vs the verbatim upstream script vs the shipped file (trajgen env). |
 | `render_candidates.py` | Render saved pipeline candidates (from run_button_pipeline.py) to a small mp4 (sonic env, MuJoCo EGL, headless). |
-| `render_m2a.py` | Render API-1 results (CanonicalMotion motion.npz from generate_motion) side by side; sonic env, MuJoCo EGL, headless. |
-| `render_pick_clip.py` | Render pick API-1 results side by side (sonic env, MuJoCo EGL, headless; small mp4). |
+| `render_m2a.py` | Render API-1 results (CanonicalMotion motion.npz from generate_motion) side by side; sonic env, MuJoCo EGL, headless; frames labelled `REFERENCE MOTION PREVIEW - not simulated`. |
+| `render_pick_clip.py` | Render pick API-1 results side by side (sonic env, MuJoCo EGL, headless; small mp4); frames labelled `REFERENCE MOTION PREVIEW - not simulated`. |
 | `run_button_pipeline.py` | Run the button pipeline (032.3) for one target and save candidates + a JSON summary. Trajgen env, one GPU. |
 | `run_generate.py` | Run the API-1 library ``generate_motion`` for one or more button targets (trajgen env, one GPU) and print a summary. |
 | `smoke_retarget.py` | Smoke/regression helper: retarget + refine the upstream reference samples (no diffusion). Usage: |

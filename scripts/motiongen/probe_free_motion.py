@@ -163,7 +163,7 @@ def stage_render(cfg: ProbeConfig, out: Path) -> None:
     """Contact sheet: one row per prompt, ``render.n_cols`` key frames of the reference of its first tracked sample."""
     from PIL import Image, ImageDraw
 
-    from agentic_humanoids.render.core import MotionArrays, render_frames
+    from agentic_humanoids.render.core import MotionArrays, preview_frames as render_frames
     from agentic_humanoids.schemas.motion import load_npz
 
     gen = json.loads((out / "generate.json").read_text())["records"]
