@@ -45,7 +45,7 @@ def test_config_carries_the_hand_driver_and_hd05_values():
     assert g.grasp_center_offset_m == [0.216, 0.080, 0.029] and g.max_grasp_width_m == 0.10
     j = g.hand_driver_json()
     assert j["contact_force"] == 150 and j["contact_poll_s"] == 0.03
-    assert set(j) - set(g.robot_json()) == {"contact_force", "contact_poll_s"}  # gripper.json itself is unchanged
+    assert j == g.robot_json()  # gripper.json carries the contact settings (gripper.DEFAULTS has them)
     pts = np.array(load_real_config().pick.hand_points_open)
     assert pts[:, 0].max() == 0.30 and (pts[:, 1].min(), pts[:, 1].max()) == (-0.025, 0.125) and abs(pts[:, 2]).max() == 0.05
 

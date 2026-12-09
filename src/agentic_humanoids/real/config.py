@@ -177,17 +177,17 @@ class GripperCfg(_M):
             ['closed', 'force_limit', 'hands']
         """
         return self.model_dump(include={"hands", "registers", "open", "closed", "force_limit", "speed", "jaw_fingers",
-                                        "timeout_s", "settle_tol"})  # fmt: skip
+                                        "timeout_s", "settle_tol", "contact_force", "contact_poll_s"})  # fmt: skip
 
     def hand_driver_json(self) -> dict:
         """:meth:`robot_json` plus what the robot's hand driver (``inspire_hand.py`` ``grasp`` / ``track``) takes as
         ``--contact-force`` and ``--poll``.
 
         Example:
-            >>> j = GripperCfg().hand_driver_json(); j["contact_force"], j["contact_poll_s"], len(j) - len(GripperCfg().robot_json())
-            (150, 0.03, 2)
+            >>> j = GripperCfg().hand_driver_json(); j["contact_force"], j["contact_poll_s"], j == GripperCfg().robot_json()
+            (150, 0.03, True)
         """
-        return {**self.robot_json(), "contact_force": self.contact_force, "contact_poll_s": self.contact_poll_s}
+        return self.robot_json()
 
 
 class PickCfg(_M):
