@@ -28,6 +28,10 @@ video:
     lead_in_s: 1.0
     extra_hold_s: 1.0
     settle_steps: 50              # standing steps after each reset, before the timed clip
+    repeats: 3                    # rounds of every timing condition (sim.cameras.timing.condition_schedule)
+    order: shuffled_rounds        # shuffled_rounds (fresh seeded order each round) | given (round-robin)
+    order_seed: 0
+    baseline: ref                 # condition each run is compared with in the same round (ref:0g = camera never rendered)
     table:                        # static, collision-free box so the frame shows "robot + table" (visual only)
       size_m: [0.6, 1.0, 0.75]    # x (depth), y (width), z (height); top at z = 0.75
       center_m: [1.05, 0.0, 0.375]

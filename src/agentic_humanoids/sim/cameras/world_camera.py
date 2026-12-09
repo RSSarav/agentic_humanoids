@@ -93,6 +93,10 @@ class ProbeConfig(_Strict):
     lead_in_s: float = 1.0
     extra_hold_s: float = 1.0
     settle_steps: int = 50
+    repeats: int = Field(3, ge=1)
+    order: Literal["shuffled_rounds", "given"] = "shuffled_rounds"
+    order_seed: int = 0
+    baseline: str = "ref"
     table: TableConfig = TableConfig()
 
 

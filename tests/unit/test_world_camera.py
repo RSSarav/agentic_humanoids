@@ -137,3 +137,37 @@ def test_place_world_camera_adds_env_origin_and_hides_markers():
     calls = []
     tr = types.SimpleNamespace(mc=types.SimpleNamespace(set_debug_vis=lambda v: calls.append(v) or True))
     assert hide_debug_markers(tr) is True and calls == [False]
+
+
+def test_condition_schedule_rounds_contain_every_condition_once():
+    from agentic_humanoids.sim.cameras.timing import condition_schedule
+
+    names = ["ref", "n5g", "n10g", "n5"]
+    sched = condition_schedule(names, repeats=3, seed=0)
+    assert len(sched) == 12
+    for r in range(3):
+        assert sorted(n for k, n in sched if k == r) == sorted(names)
+    assert condition_schedule(names, 3, seed=0) == sched                      # seeded, reproducible
+    lasts = [[n for k, n in sched if k == r][-1] for r in range(3)]
+    assert len(set(lasts)) > 1                                                 # no condition always runs last
+    assert [n for _, n in condition_schedule(names, 2, order="given")] == names * 2
+    with pytest.raises(ValueError):
+        condition_schedule(names, 1, order="random")
+
+
+def test_paired_costs_uses_same_round_baseline():
+    from agentic_humanoids.sim.cameras.timing import paired_costs
+
+    # the host gets faster between rounds; paired against its own round, "x" costs 10 % in both
+    rows = [{"cond": "ref", "round": 0, "steps_per_s": 10.0}, {"cond": "x", "round": 0, "steps_per_s": 9.0},
+            {"cond": "ref", "round": 1, "steps_per_s": 12.0}, {"cond": "x", "round": 1, "steps_per_s": 10.8},
+            {"cond": "y", "round": 2, "steps_per_s": 5.0}]
+    s = paired_costs(rows, "ref")
+    assert s["x"]["cost_pct"] == [10.0, 10.0] and s["x"]["cost_pct_median"] == 10.0
+    assert s["y"]["cost_pct"] == [] and s["y"]["cost_pct_median"] is None   # no baseline in round 2
+    assert s["ref"]["steps_per_s_median"] == 11.0
+
+
+def test_probe_config_timing_defaults():
+    pc = load_video_config().probe
+    assert pc.repeats >= 2 and pc.order == "shuffled_rounds" and pc.baseline == "ref"
