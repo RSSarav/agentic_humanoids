@@ -84,7 +84,11 @@ class StubApi1:
 
 def _rt(pcfg, task: str, tmp_path, *, layout=0, position=None, walk=False, **fake_kw) -> PickRuntime:
     spec = task_scene(pcfg, task, layout=layout, position=position)
-    return PickRuntime.from_config(KinematicPickRuntime(pcfg, spec, **fake_kw), pcfg=pcfg, walk=walk, api1=StubApi1(tmp_path))
+    api1 = StubApi1(tmp_path)
+    if pcfg.grasp.style == "side_palm":  # the palm grasp plans its transit from a real bank clip (bank_only, in-process); the
+        _need_bank()                     # synthetic arm swing of StubApi1 leaves no collision-free transit to the outboard side
+        api1 = None
+    return PickRuntime.from_config(KinematicPickRuntime(pcfg, spec, **fake_kw), pcfg=pcfg, walk=walk, api1=api1)
 
 
 def _req(rt: PickRuntime, oid: str, sid: str = "pick_side_table", **kw) -> SkillRequest:
