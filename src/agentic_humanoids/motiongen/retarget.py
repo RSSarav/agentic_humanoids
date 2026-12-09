@@ -38,7 +38,7 @@ from __future__ import annotations
 
 import time
 from dataclasses import dataclass, field
-from typing import Any, Callable, Sequence
+from typing import Any, Callable, Iterator, Sequence
 
 import numpy as onp
 
@@ -169,26 +169,15 @@ class Retargeter:
             raise ValueError(f"unknown retarget weight set {name!r} (motiongen.yaml retarget.{key} is missing)")
         return self.rc[key]
 
-    def retarget(self, motion_xyz: onp.ndarray, hint_abs: onp.ndarray | None, weights: str,
-                 postprocess: Postprocess) -> list[RetargetOut]:  # fmt: skip
-        """Retarget K HumanML3D motions to the 27-DoF G1.
-
-        Args:
-            motion_xyz: (K, 22, 3, 196) sampler output (HumanML3D axes).
-            hint_abs: (K, 196, 22, 3) denormalised hints (``hints.denormalize_hint``), HumanML3D axes, or None for
-                text-only samples (the solver's ``pick_point`` then stays at the origin; upstream never reads it).
-            weights: weight-set name (``retarget.weights_<name>``; a bundle's ``retarget`` profile).
-            postprocess: ``(i, global_position, global_orientation, joints) -> RetargetOut`` (:func:`make_postprocess`).
-
-        Returns:
-            list of K :class:`RetargetOut` (rejected ones keep their data and carry ``reject_reason``); ``meta["solve_s"]``.
+    def solve(self, motion_xyz: onp.ndarray, hint_abs: onp.ndarray | None,
+              weights: str) -> Iterator[tuple[int, Any, Any, Any, float]]:  # fmt: skip
+        """Yield ``(i, global_position, global_orientation, joints, solve_s)`` per sample: the unchanged upstream JAX
+        solve (torch float tensors, generation world, before any post-process). :meth:`retarget` consumes it; tests
+        replace it with stored solve outputs.
 
         Example (trajgen env, GPU)::
 
-            post = make_postprocess("max_forward_reach", chain=rt.chain, effector_joint=38, freeze_for=20)
-            outs = rt.retarget(motion, denormalize_hint(hints), "stand", post)
-            [(o.joints.shape, o.grab_idx, o.reject_reason) for o in outs]
-            # [((195, 27), 41, None), ((195, 27), 38, None)]
+            i, gp, go, jt, s = next(rt.solve(motion, hint_abs, "stand")); gp.shape, jt.shape    # (195, 3), (195, 27)
         """
         rc = self.rc
         w = self.weights(weights)
@@ -208,7 +197,6 @@ class Retargeter:
         weights_ = RetargetingWeights(**w)
         hand_idx = int(rc["right_hand_index"])
 
-        outs: list[RetargetOut] = []
         for i in range(K):
             t0 = time.time()
             pick_point = jnp.array([0., 0., 0.])
@@ -227,6 +215,31 @@ class Retargeter:
             gp = torch.tensor(onp.array(Ts_world_root.translation())).float().clone()
             go = torch.tensor(onp.array(Ts_world_root.rotation().wxyz)).float().clone()
             jt = torch.tensor(onp.array(joints)).float()
+            yield i, gp, go, jt, solve_s
+
+    def retarget(self, motion_xyz: onp.ndarray, hint_abs: onp.ndarray | None, weights: str,
+                 postprocess: Postprocess) -> list[RetargetOut]:  # fmt: skip
+        """Retarget K HumanML3D motions to the 27-DoF G1: :meth:`solve`, then ``postprocess`` per sample.
+
+        Args:
+            motion_xyz: (K, 22, 3, 196) sampler output (HumanML3D axes).
+            hint_abs: (K, 196, 22, 3) denormalised hints (``hints.denormalize_hint``), HumanML3D axes, or None for
+                text-only samples (the solver's ``pick_point`` then stays at the origin; upstream never reads it).
+            weights: weight-set name (``retarget.weights_<name>``; a bundle's ``retarget`` profile).
+            postprocess: ``(i, global_position, global_orientation, joints) -> RetargetOut`` (:func:`make_postprocess`).
+
+        Returns:
+            list of K :class:`RetargetOut` (rejected ones keep their data and carry ``reject_reason``); ``meta["solve_s"]``.
+
+        Example (trajgen env, GPU)::
+
+            post = make_postprocess("max_forward_reach", chain=rt.chain, effector_joint=38, freeze_for=20)
+            outs = rt.retarget(motion, denormalize_hint(hints), "stand", post)
+            [(o.joints.shape, o.grab_idx, o.reject_reason) for o in outs]
+            # [((195, 27), 41, None), ((195, 27), 38, None)]
+        """
+        outs: list[RetargetOut] = []
+        for i, gp, go, jt, solve_s in self.solve(motion_xyz, hint_abs, weights):
             out = postprocess(i, gp, go, jt)
             out.meta["solve_s"] = solve_s
             outs.append(out)
