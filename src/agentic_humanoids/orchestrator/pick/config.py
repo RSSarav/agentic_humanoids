@@ -204,11 +204,15 @@ class CorrectiveStepCfg(_Sub):
 
     max_step_m: float = 0.25
     min_step_m: float = 0.04
+    min_turn_deg: float = Field(default=5.0, ge=0.0)  # a request turning at least this much is a step even with dx = dy = 0
     min_frac: float = 0.0
     max_match_cost_m: float = 0.10
     backward: bool = True
     hold_s: float = 0.8
     end_hold_s: float = 0.4
+    probe_steps_m: list[float] = Field(default=[0.05, 0.10, 0.15, 0.20, 0.25])  # step_directions: sizes probed per direction
+    probe_turns_deg: list[float] = Field(default=[10.0, 20.0, 30.0])
+    probe_min_progress: float = Field(default=0.5, ge=0.0)  # a probe counts when the prefix moves >= this fraction of it
 
 
 class PickApproachCfg(_Sub):

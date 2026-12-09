@@ -72,7 +72,8 @@ plan-only fixture is `multi_001`. For the executed 083 the engineering `place` i
 | `reference.py` | executed reference from a generated clip (cut + transit / blend, block IK, clip retract), `resolve_block` (servo), `place_reference` |
 | `servo.py` | `PickServo` on_step callback (settle hold only, `servo.mode: settle`); `remaining_pick` (window-aware hot-swap) |
 | `grasp_servo.py` | `GraspServo` (closed-loop grasp, `servo.mode: grasp`), `replan_tail`, `make_pick_servo` |
-| `stance.py` | approach correction (`approach.mode: corrective`): `stance_check`, `corrective_step`, `reverse_walk`, `approach_corrective` |
+| `stance.py` | approach correction (`approach.mode: corrective`): `stance_check`, `corrective_step`, `reverse_walk`, `approach_corrective`; `step_directions` / `directions_summary` (which pure steps the bank serves) |
+| `shift_stance.py` | API-2 `shift_stance` (one bounded stance step from the walk bank; refusals carry `failure_detail` with the available steps) |
 | `place_search.py` | 083 release-point search over the container opening (`place.fallback: closest_reachable`) |
 | `place_exec.py` | closed-loop place (`place.mode: closed_loop`): `release_candidates`, IK on the held object's centre, measured-vs-planned release, correction loop (keep-inside revert), container detector |
 | `place_correct.py` | release correction: SONIC-trackable place IK box (`arm_limits`), local joint-step correction on the measured arm (`local_correction`), `arm_move_reference` |
@@ -89,7 +90,7 @@ recreate earlier settings), `pick_report.py` (markdown tables), `pick_compare.py
 recomputed from telemetry), `pick_ground_workspace.py` (062: lowest palm reachable from the generated / executed crouch),
 `pick_render_clip.py` (debug only: MuJoCo kinematic replay from telemetry, every frame labelled `KINEMATIC REPLAY - no
 physics`; any task id, the run's `config_snapshot.json` overrides, `pick/` + `place/` cells), `sort_reach_map.py` (M0a
-bucket reach map, below).
+bucket reach map, below), `stance_step_coverage.py` (which `shift_stance` requests the walk bank serves, section "Stance steps").
 
 **Videos.** `pick_run.py` records every cell into `<out>/<run_id>/video/` with the Isaac RTX cameras (`configs/ui.yaml`
 `video`, preset `tabletop` for `table` / `ball_basket` tasks): `world_camera.mp4`, `closeup_camera.mp4` (table edge +
@@ -327,6 +328,76 @@ Unverified on SONIC: whether the box removes most of the initial error (elbow an
 those poses), whether SONIC's error stays close enough under a local step at back sites, and whether a revert reproduces
 the earlier position. The GPU check is the baseline rerun (`sort_run.py`, layouts 0, 2,
 4, seeds 0-1) on this branch, compared on `release_corrections[*].err_xy_mm`, `cmd_jump_deg` and `arm_track_err_deg`.
+
+## Stance steps (`shift_stance`): what the walk bank can do, and the design for lateral / turn steps
+
+**Measured failure (t200_sort L0 s0, agent run, clifford, 2026-12-09).** The place into `bucket_green` was refused
+(`out_of_reach`, cube 194 mm off the opening). Claude then called `shift_stance(dx 0, dy +0.15, dyaw 0)`:
+`no_matching_walk`, match cost 0.1181 m > `max_match_cost_m` 0.10. Then `shift_stance(0, 0, dyaw +25)`:
+`below_min_step`, a bug: the step size counted only dx, dy. Fixed here (`corrective.min_turn_deg` 5: a turn is a step);
+with the fix the 25 deg turn is `no_matching_walk` (cost 0.112 m), since the bank has no in-place turn.
+
+**Coverage map** (`scripts/orchestrator/stance_step_coverage.py`, CPU; full tables
+[docs/investigations/stance_step_coverage.md](../../../../docs/investigations/stance_step_coverage.md), map
+[docs/investigations/stance_step_coverage.png](../../../../docs/investigations/stance_step_coverage.png)): `corrective_step` over dx -0.20..0.25 x
+dy -0.20..0.20 (0.05 m) x dyaw -30..30 (15 deg), shipped bank (96 DreamControl walk-up clips) and config:
+
+| request | backward: false (shipped) | backward: true |
+|---|---|---|
+| all 450 requests | walk 129, no_matching_walk 140, too_close_no_backward_step 180, below_min_step 1 | walk 217, no_matching_walk 232, below_min_step 1 |
+| pure left dy +0.05 / +0.10 | walk (both the same prefix 69_n@20, reference move dx +0.01 dy +0.04) | same |
+| pure left dy +0.15 / +0.20 | no_matching_walk (0.118 / 0.168) | same |
+| pure right dy -0.05 .. -0.20 | no_matching_walk (0.106-0.211): 0/4 | same |
+| \|dy\| >= 0.15 with dx 0 or 0.05 (any yaw) | walk 1/40 | |
+| pure turn +15 deg | walk (88_n@20: dx +0.04 dy +0.02, yaw +12) | same |
+| pure turn -15 / +30 / -30 deg | no_matching_walk (0.135 / 0.114 / 0.189) | same |
+| pure backward | refused (disabled) | walk for -0.05..-0.20 with \|dy\| <= 0.10 (time-reversed prefixes) |
+
+So the sideways failure is confirmed: the bank holds forward walks only (matched prefixes move at most 0.126 m left /
+0.115 m right, always with a forward component), right steps and in-place turns do not exist. And "walk" cells are
+REFERENCE moves: of the 67 distinct prefixes the grid selects, only 8_n@24 was ever executed by SONIC (n 16, commanded
+0.24 m, moved +0.003 m forward / -0.026 m lateral). Every SONIC-executed prefix commanding <= 0.27 m (5 prefixes,
+30 executions, `walk_sonic_calibration.json`) moved the pelvis <= 0.043 m. Short bank prefixes barely move SONIC.
+
+**What a refused step tells the agent now.** `error.detail` (scalars only, the agent's tool result drops nested values):
+`reason`, `why`, `match_cost_m` / `max_match_cost_m`, `min_step_m`, `min_turn_deg`, `backward_enabled`, the requested
+step, `available_directions` and `available` (`stance.step_directions`: per direction the largest probe of
+`probe_steps_m` / `probe_turns_deg` that matches AND whose prefix moves at least `probe_min_progress` of it that way).
+On the shipped bank: `forward up to 0.25 m; backward none; left up to 0.05 m (recorded step moves dx +0.01 dy +0.04 m);
+right none; turn_left up to 20 deg (recorded step moves dx +0.04 dy +0.02 m, yaw +12 deg); turn_right none`.
+
+**Options in the repo for lateral / backward / turn steps** (measured numbers only):
+
+| option | can do | measured | effort to wire into shift_stance | GPU to validate |
+|---|---|---|---|---|
+| walk-bank prefixes (today) | forward 0.05-0.25 m; left <= 0.05 m; turn left ~12 deg with a 4 cm step | short prefixes: SONIC moved <= 0.043 m for commands <= 0.27 m (30 runs); long walks cover 30-100 % | done | yes: none of the selected short prefixes except 8_n@24 was executed |
+| time-reversed prefixes (`corrective.backward`) | backward 0.05-0.20 m, \|dy\| <= 0.10 | never executed on SONIC | flag only | yes |
+| `MirroredWalkBank` (left-hand walk-ups) | the bank's mirror: right drift instead of left | none for short steps | small (choose bank by sign of dy) | yes; still no pure sideways / in-place turn |
+| `walk_to` (`orchestrator/walk.py`, SONIC deploy planner over zmq) | strafe + forward (same heading), real G1 / MuJoCo sim gate | not run in the sim gate or on the robot (`docs/real_robot.md`); Isaac runtime returns `runtime_cannot_walk` | large: needs the deploy binary in the loop | yes |
+| M0d `planner_sonic.onnx` rollout (`orchestrator/walk_sim.py`, `probe_planner_walk.py`) | by its interface: strafe, backward, in-place turn (`movement_direction` / `facing_direction`; `specific_target_positions` + `specific_target_headings` = a dx, dy, dyaw target) | planned, never built: the files do not exist on any branch, no `planner_sonic.onnx` under `assets/` or `submodules/` on clifford or bluesclues, `onnxruntime` not in `.envs/sonic` | medium-large: download the model (`nvidia/GEAR-SONIC`), add onnxruntime, rollout + 30->50 Hz + CanonicalMotion | yes (M0d protocol) |
+| OmniControl free text (M0e) | "steps to the left and then back to the right" | 3/4 adapter-valid, 2/2 tracked without a fall; fidelity / distance not measured. "turns around in place": 0/4 valid, 0/2 (fell) | medium: trajgen env + GPU per request, distance uncontrolled without a pelvis hint | yes |
+| decoupled WBC `GR00T-WholeBodyControl-Walk.onnx` (in the submodule) | velocity-commanded locomotion | not used anywhere in this repo | large: a second controller swapped in mid-episode | yes |
+
+**Recommendation: the SONIC kinematic planner as the step source (`shift_stance` source `planner`, plan ticket M0d).**
+It is the only option built for lateral, backward and in-place turn steps, it takes the request directly as a target
+(`has_specific_target`, root position + heading in world frame), and its output is the motion SONIC is deployed to
+track. The bank cannot be extended to sideways steps or turns (it has none), and its short prefixes measurably do not
+move SONIC. Design:
+* `orchestrator/walk_sim.py` `planner_step(context_qpos, target_xy_yaw, cfg) -> CanonicalMotion`: 4 measured qpos
+  frames as context (36-D MuJoCo qpos, root wxyz, world frame), `mode` slowWalk/idle, target = start robot_base @
+  (dx, dy, dyaw); repeat tokens until the predicted root is within tolerance, append a stand hold, resample to the
+  CanonicalMotion rate, joints already in MuJoCo/SDK order; configs in `configs/walk.yaml` `sim:`.
+* `approach.corrective.step_source: bank | planner` (default `bank`); `planner` makes `corrective_step` call
+  `planner_step` for any request (forward included); `step_directions` then reports every direction. The held object
+  stays on the attachment driver; `shift_stance` keeps reporting the MEASURED move.
+* Not CPU-implementable now: the model file is not on the clusters and onnxruntime is not in the sonic env, so nothing
+  can be run or tested; stopped at this design.
+
+GPU validation needed (Isaac, clifford): per request left/right 0.10 and 0.15 m, back 0.10 m, turns +-15 and +-25
+deg, each empty-handed and holding a cube, 3 seeds: measured xy / yaw error against the request, falls, cube
+retention. Go if |xy error| <= 0.05 m and |yaw error| <= 5 deg (the reach map's robustness box) with no falls. Also
+worth one run with today's bank: `shift_stance` forward 0.10 / 0.25, left 0.05, turn +15 to measure what the
+matched short prefixes actually move.
 
 ## Tests / runs
 
