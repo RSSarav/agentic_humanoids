@@ -209,6 +209,33 @@ def test_classify_failure_table():
     assert classify_failure({"success": False, "attached": False, "palm_within_eps": False, "drift_mm": 80, "tracking_err_mm": 20}) == "drift"
 
 
+def test_held_radius_is_the_half_extent():
+    from agentic_humanoids.orchestrator.pick.execute import _held_radius
+
+    assert _held_radius({"shape": "sphere", "size": [0.04, 0.0, 0.0]}) == 0.04  # 083 ball: unchanged
+    assert _held_radius({"shape": "cylinder", "size": [0.04, 0.10, 0.0]}) == 0.05  # mugs: the earlier hard-coded 0.05
+    assert _held_radius({"shape": "box", "size": [0.06, 0.06, 0.10]}) == 0.05  # box_blue: unchanged
+    assert _held_radius({"shape": "box", "size": [0.06, 0.06, 0.06]}) == 0.03  # M0b 6 cm cube (was 0.05)
+
+
+def test_place_uses_the_cube_half_extent_on_the_fake(pcfg, tmp_path):
+    rt = _rt(pcfg, "t_sort_probe", tmp_path)
+    tgt = target_of(pcfg, "t_sort_probe", 0)[0]
+    o = rt.sim.objects()[tgt]
+    rt.sim.reset(0, (float(o["pos"][0]) - pcfg.approach.standoff_x_m, 0.0, 0.0))  # at the pick stance (no walk bank here)
+    pick = execute_pick_skill(_req(rt, tgt), rt)
+    assert pick.status.value == "SUCCEEDED", pick.provenance.extra.get("failure_mode")
+    seen: list[float] = []
+    start = rt.sim.start_basket_detector
+    rt.sim.start_basket_detector = lambda aabb, oid, r: (seen.append(r), start(aabb, oid, r))[1]
+    place = execute_pick_skill(SkillRequest(skill_id="place", object_id="basket", target={"position": [0.36, -0.42, 0.1]}), rt)
+    assert seen == [0.03], (seen, place.provenance.extra.get("failure_mode"))
+    hi_z = place.provenance.extra["container_inner_aabb"][1][2]
+    if place.provenance.extra.get("place_release_mode") == "ordered":  # held-object centre = rim + half extent + release height
+        dz = place.provenance.extra["object_target_w"][2] - hi_z - 0.03
+        assert min(abs(dz - h) for h in pcfg.place.release_heights_m) < 2e-4  # rounded to 0.1 mm
+
+
 # ---------------------------------------------------------------------------------------------------------- API-3
 def test_api3_ball_to_basket_and_plan_only(pcfg, tmp_path):
     from agentic_humanoids.agent import GoldenSet

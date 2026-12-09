@@ -556,6 +556,24 @@ def classify_failure(m: dict, pcfg: PickConfig | None = None) -> str | None:
 
 
 # ---------------------------------------------------------------------------------------------------------------- place
+def _held_radius(obj: dict) -> float:
+    """Half extent of a held object (largest axis-aligned half extent of its primitive), used by ``place`` as the object's
+    "radius": release height above the rim, margin inside the opening and the BasketDetector's shrunk box.
+
+    Was ``size[0]`` for spheres and a hard-coded 0.05 m for everything else: unchanged for the 083 ball (0.04), the mugs
+    and ``box_blue`` (0.05); 0.03 m for a 6 cm cube (M0b).
+
+    Example:
+        >>> _held_radius({"shape": "sphere", "size": [0.04, 0.0, 0.0]}), _held_radius({"shape": "box", "size": [0.06, 0.06, 0.06]})
+        (0.04, 0.03)
+        >>> _held_radius({"shape": "cylinder", "size": [0.04, 0.10, 0.0]}), _held_radius({"shape": "box", "size": [0.06, 0.06, 0.10]})
+        (0.05, 0.05)
+    """
+    from agentic_humanoids.sim.scenes.base import primitive_extents
+
+    return round(float(np.max(primitive_extents(obj["shape"], obj["size"]))) / 2, 6)
+
+
 def _run_place(req: SkillRequest, rt: PickRuntime, extra: dict, timings: dict, writer: RunWriter | None) -> ExecutionResult:
     from agentic_humanoids.motiongen.ik.arm_chain import ArmChain
     from agentic_humanoids.orchestrator.pick.grasp import hand_axes_world, palm_offset
@@ -576,7 +594,7 @@ def _run_place(req: SkillRequest, rt: PickRuntime, extra: dict, timings: dict, w
         aabb = [[c[0] - 0.1, c[1] - 0.1, 0.0], [c[0] + 0.1, c[1] + 0.1, float(c[2])]]
     lo, hi = np.asarray(aabb[0], dtype=np.float64), np.asarray(aabb[1], dtype=np.float64)
     o = sim.objects()[held]
-    r = float(o["size"][0]) if o["shape"] == "sphere" else 0.05
+    r = _held_radius(o)
     ball_tgt = np.array([(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, hi[2] + r + pc.place.release_height_m])
     extra |= {"held_object": held, "container_inner_aabb": [lo.round(4).tolist(), hi.round(4).tolist()], "object_target_w": ball_tgt.round(4).tolist()}
     hold = sim.hold(pc.execution.generation_hold_s, name="place_plan_hold")
