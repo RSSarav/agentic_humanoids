@@ -40,15 +40,17 @@ def describe_schedule(schedule: dict[str, Any]) -> list[str]:
 
     Example:
         >>> describe_schedule({"before": [{"hand": "right", "action": "open"}], "actions": [
-        ...     {"t_s": 20.0, "hand": "right", "action": "release"}, {"t_s": 12.3, "frame": 615, "hand": "right", "action": "grasp"}]})
-        ['before the motion: right open', '12.30 s (frame 615): right grasp', '20.00 s: right release']
+        ...     {"t_s": 20.0, "hand": "right", "action": "release"},
+        ...     {"t_s": 12.3, "frame": 615, "hand": "right", "action": "grasp", "grasp": "pinch"}]})
+        ['before the motion: right open', '12.30 s (frame 615): right grasp (pinch)', '20.00 s: right release']
         >>> describe_schedule({})
         ['no hand actions']
     """
     lines = [f"before the motion: {b.get('hand')} {b.get('action')}" for b in schedule.get("before") or []]
     for a in sorted(schedule.get("actions") or [], key=lambda r: float(r.get("t_s", 0.0))):
         frame = f" (frame {a['frame']})" if a.get("frame") is not None else ""
-        lines.append(f"{float(a.get('t_s', 0.0)):.2f} s{frame}: {a.get('hand')} {a.get('action')}")
+        kind = f" ({a['grasp']})" if a.get("grasp") else ""  # a typed grasp (docs/hand_skills.md)
+        lines.append(f"{float(a.get('t_s', 0.0)):.2f} s{frame}: {a.get('hand')} {a.get('action')}{kind}")
     return lines or ["no hand actions"]
 
 

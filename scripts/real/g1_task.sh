@@ -22,6 +22,9 @@
 #   scripts/real/g1_task.sh gripper <left|right|both> <status|open|close|width W>   # status is read-only
 # A pick plan has a hand schedule (<step>/hand_schedule.json): push copies it to the robot, stream / run set the hands
 # and fire its actions during the motion, review also checks them (scripts/real/g1_hands.sh; a press is unchanged).
+# Hand skills (docs/hand_skills.md): a plan's close_hand / open_hand steps are run by run / stream, before or after its
+# motion, or alone when the plan has no motion (then: push, run, review; no controller needed). By hand:
+#   scripts/real/g1_task.sh hand <list | grasp --type T --hand H | release --hand H>   # grasp / release ask for yes
 #
 # Hosts and paths: configs/real/hosts.env (template configs/real/hosts.example.env). The robot side only reads
 # sensors (scripts/real/robot/capture.sh) and receives files under AH_ROBOT_DIR; nothing else on the robot is touched.
@@ -104,7 +107,7 @@ cmd_setup() {
   robot "mkdir -p $TOOLS $AH_ROBOT_DIR/logs/ah_capture"
   "${SCP[@]}" "$HERE"/robot/capture.sh "$HERE"/robot/capture_lowstate.py "$HERE"/robot/capture_rgbd.py \
               "$HERE"/robot/cam_stream.py "$HERE"/robot/stream_motion.py "$HERE"/robot/sonic_planner.py "$REPO"/src/agentic_humanoids/real/leg_odometry.py "$REPO"/src/agentic_humanoids/real/gripper.py "$HERE"/deploy_patches/*.py "$HERE"/deploy_patches/apply_all.sh "$AH_ROBOT:$TOOLS/"
-  "${SCP[@]}" "$HERE"/robot/inspire_hand.py "$HERE"/robot/hand_run.py "$AH_ROBOT:$TOOLS/"  # pick plans (g1_hands.sh)
+  "${SCP[@]}" "$HERE"/robot/inspire_hand.py "$HERE"/robot/hand_run.py "$HERE"/robot/hand_skill.py "$AH_ROBOT:$TOOLS/"  # hands (g1_hands.sh)
   if robot "test -f $AH_ROBOT_DIR/run_real.sh"; then
     echo "   run_real.sh already on the robot (left as is; repo copy: scripts/real/robot/run_real.sh)"
   else
@@ -153,6 +156,7 @@ cmd_plan() {
         "$REPO/runs/real/$run/" 2>/dev/null || true
   echo "check image (here): runs/real/$run/perception_check.png"
   [ $rc = 0 ] || { cmd_view "$run"; echo "PLAN NOT READY (see runs/real/$run/summary.json)"; return 1; }
+  _hand_only_plan "$run" && { cmd_view "$run"; return 0; }  # hand steps and no motion: nothing to gate (g1_hands.sh)
   if [ "$(_gate_enabled)" = "True" ]; then
     local ps; ps="$(_press_step "$run")"
     echo "== sim gate (MuJoCo sim2sim with the deploy binary, ~1-2 min; $ps)"
@@ -167,6 +171,7 @@ cmd_plan() {
 
 cmd_push() {
   local run="${1:?run}"
+  if _hand_only_plan "$run"; then _push_hand_only "$run"; return; fi  # no motion to copy (g1_hands.sh)
   local src="$AH_SERVER_REPO/runs/real/$run/$(_press_step "$run")"
   server "$SPY - <<EOF
 import json, sys
@@ -224,7 +229,7 @@ _press_hand() {  # gripper.enabled (Inspire hands mounted): close the pressing h
   cmd_gripper "${on##* }" close || { echo "could not close the ${on##* } hand: not pressing (the plan aims the closed hand)"; return 1; }
 }
 
-. "$HERE/g1_hands.sh"  # pick plans: _has_hands, _pick_stream, _push_hands, _push_hands_note, _review_hands
+. "$HERE/g1_hands.sh"  # the hands of a plan (schedule, hand steps) and the hand command
 
 cmd_gripper() {  # Inspire hands as parallel jaws (real.gripper); open/close/width move the fingers
   local hand="${1:?left|right|both}" what="${2:?status|open|close|width}" val="${3:-}"
@@ -245,6 +250,7 @@ cmd_start() {  # WALK=1 controller (--input-type zmq_manager): start control ove
 cmd_run() {  # WALK=1 controller: walk (if planned) -> capture + plan again from the new stance -> stream the press
   local run="${1:?run}" depth="${AH_RUN_DEPTH:-0}" port="${AH_ROBOT_ZMQ_PORT:-5556}"
   local dst="$AH_ROBOT_DEPLOY_DIR/reference/ah_$run" wdir="$AH_ROBOT_DIR/logs/ah_walk/$run" name walks
+  if _hand_only_run "$run"; then _run_hand_steps "$run"; return; fi  # hand steps and no motion (g1_hands.sh)
   robot "pgrep -x g1_deploy_onnx_ >/dev/null" || { echo "no controller running (WALK=1 bash run_real.sh, then g1_task.sh start)"; return 1; }
   name="$(robot "ls $dst 2>/dev/null | head -1")"
   walks="$(robot "ls $wdir/*.json 2>/dev/null" || true)"
@@ -281,6 +287,7 @@ cmd_run() {  # WALK=1 controller: walk (if planned) -> capture + plan again from
 
 cmd_stream() {  # play a pushed plan in the running STREAM=1 controller: it starts from the stand at once
   local run="${1:?run}" dst="$AH_ROBOT_DEPLOY_DIR/reference/ah_${1}" name
+  if _hand_only_run "$run"; then _run_hand_steps "$run"; return; fi  # hand steps and no motion (g1_hands.sh)
   name="$(robot "ls $dst 2>/dev/null | head -1")"
   [ -n "$name" ] || { echo "no $dst on the robot (run: scripts/real/g1_task.sh push $run)"; return 1; }
   robot "pgrep -x g1_deploy_onnx_ >/dev/null" || { echo "no controller running on the robot (STREAM=1 bash run_real.sh)"; return 1; }
@@ -291,6 +298,7 @@ cmd_stream() {  # play a pushed plan in the running STREAM=1 controller: it star
 
 cmd_review() {
   local run="${1:?run}" logs="${2:-}"
+  if _hand_only_plan "$run"; then _review_hand_only "$run"; return; fi  # no motion logs to check (g1_hands.sh)
   [ -n "$logs" ] || logs="$(robot "ls -1dt $AH_ROBOT_DIR/logs/real_* 2>/dev/null | head -1")"
   [ -n "$logs" ] || { echo "no run logs under $AH_ROBOT_DIR/logs/real_* on the robot"; return 1; }
   local ps; ps="$(_press_step "$run")"
@@ -316,8 +324,9 @@ case "${1:-}" in
   stream) shift; cmd_stream "$@" ;;
   start) cmd_start ;;
   gripper) shift; cmd_gripper "$@" ;;
+  hand) shift; _hand_cmd "$@" ;;
   run) shift; cmd_run "$@" ;;
   go) shift; run="$(date +%Y%m%d_%H%M%S)"; cmd_capture "$run" && cmd_plan "$run" "${1:?instruction}" && cmd_push "$run" ;;
   synthetic) shift; cmd_plan synthetic "${1:?instruction}" ;;
-  *) sed -n '2,29p' "$0"; exit 2 ;;
+  *) sed -n '2,32p' "$0"; exit 2 ;;
 esac

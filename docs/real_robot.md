@@ -512,6 +512,52 @@ Not verified:
 * the motion check of `review` on a pick step (`sim_gate_eval.py --real-logs` checks a press);
 * `run` with a walk and a re-plan before a pick.
 
+### Hand skills: close_hand / open_hand
+
+The scripted hand skill (`scripts/real/robot/hand_skill.py`, grasp types and results in
+[hand_skills.md](hand_skills.md)) closes or opens a hand on its own; the body does not move. `setup` installs it.
+Every use first refreshes two files in the robot's tools folder from the planning machine: `hand_grasps.json`
+(`configs/real/hand_grasps.yaml`) and `gripper.json` (the hand addresses).
+
+By hand, zeroed force sensors and the object in place:
+```bash
+scripts/real/g1_task.sh hand list
+```
+```bash
+scripts/real/g1_task.sh hand grasp --type pinch --hand right
+```
+```bash
+scripts/real/g1_task.sh hand release --hand both
+```
+`grasp`, `release` and `preshape` ask for `yes` here, then run with `--yes`; other arguments go to `hand_skill.py`
+as typed.
+
+In a plan, `close_hand` and `open_hand` steps with `when: "now"` are listed in `runs/real/<run>/summary.json`
+(`hand_steps`); steps with `when: "at_contact"` are in the motion's hand schedule (previous subsection).
+
+* A plan with hand steps and no motion (`press_step: null`): `plan` skips the sim gate, `push <run>` copies no
+  reference and lists the steps, `run <run>` (or `stream <run>`) asks for `yes` and runs them in order, with no
+  controller needed, and `review <run>` checks the results only.
+* A plan with a motion: `push` lists the steps under `HAND STEPS:`. `run` / `stream` ask for `yes` once, run the
+  steps listed before the motion step, stream the motion, wait the motion's whole duration (its frame count at
+  50 Hz) after `stream_motion.py` has returned, then run the steps listed after it.
+* A step that does not succeed stops the ones after it, and a failed step before the motion stops the motion.
+* Results: `<AH_ROBOT_DIR>/logs/ah_hand/<run>/<step>_result.json`. `review` copies them next to the hand log
+  (`robot_logs/hand/`), writes `runs/real/<run>/hand_steps_review.json` and prints `HAND STEPS PASS` or
+  `HAND STEPS FAIL: <why>`: a `close_hand` must end `HELD` and an `open_hand` `OPEN` on every hand, and a step with
+  no result fails.
+* A timed grasp with a type (`"grasp": "pinch"` in the schedule): `stream_motion.py --hands` passes
+  `--grasps hand_grasps.json` to `inspire_hand.py track` when that file is in the tools folder.
+
+Not verified:
+* anything on the robot or on real hands; `g1_task.sh` ran against fake `ssh` / `scp` with a stub `hand_skill.py`,
+  and `hand_run.py steps` ran the real `hand_skill.py` on the fake hand (`tests/unit/test_hand_run.py`);
+* a plan with `hand_steps` written by the planner: the tests write `summary.json` themselves;
+* `track --grasps`: the flag is not in `inspire_hand.py` on this branch;
+* that the wait after the motion is long enough on the robot (the controller's start delay is not measured);
+* a motion plan with hand steps and no hand schedule still closes the pressing hand before the motion, as a press
+  does; whether that suits a reach followed by `close_hand` has not been tried.
+
 ## 5. What can go wrong, and what to change
 
 | Symptom | Cause | Fix |
