@@ -320,6 +320,7 @@ class KinematicPickRuntime(PickRuntimeBase):
                              root_quat=self.pelvis.quat.copy(), q=self.q.copy(), palm=pp, window=bool(self.window_open),
                              attached=-1 if att is None else ids.index(att), obj_pos=np.stack([self._pose[o].pos for o in ids]),
                              obj_quat=np.stack([self._pose[o].quat for o in ids]), terminated=False)  # fmt: skip
+        self._sample_state(self.pelvis.pos, self.pelvis.quat, self.q, self._pose)
 
     def _drop(self, oid: str) -> None:
         o = self._objs[oid]

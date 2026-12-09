@@ -26,6 +26,7 @@ from agentic_humanoids.schemas.agent import (
     ReportInfeasibleCall,
     SelectSkillCall,
 )
+from agentic_humanoids.schemas.ui_events import ui_events_json_schema
 
 OUT = Path(__file__).resolve().parents[2] / "schemas" / "json"
 MODELS = [
@@ -40,6 +41,8 @@ MODELS = [
     AskClarificationCall,
     ReportInfeasibleCall,
 ]
+#: non-model schemas: file name -> JSON Schema factory (the UI event union, ticket M7)
+EXTRA = {"ui_events.json": ui_events_json_schema}
 
 
 def render() -> dict[str, str]:
@@ -49,10 +52,12 @@ def render() -> dict[str, str]:
         >>> sorted(render())[0]
         'AskClarificationCall.json'
     """
-    return {
+    out = {
         m.__name__ + ".json": json.dumps(m.model_json_schema(), indent=2, sort_keys=True) + "\n"
         for m in MODELS
     }
+    out |= {name: json.dumps(fn(), indent=2, sort_keys=True) + "\n" for name, fn in EXTRA.items()}
+    return out
 
 
 def main() -> int:

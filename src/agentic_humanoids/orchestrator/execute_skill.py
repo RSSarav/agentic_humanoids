@@ -292,7 +292,35 @@ def execute_skill(req: SkillRequest, runtime: OrchestratorRuntime, *, closed_loo
         >>> bad = SkillRequest(skill_id="make_sandwich", target={"position": [1, 0, 1]})
         >>> r = execute_skill(bad, make_fake_runtime()); r.status.value, r.error.code.value
         ('ERROR', 'UNKNOWN_SKILL')
+
+    UI events (M7): when the runtime carries an emitter (``runtime.extra["events"]``, see
+    ``orchestrator.events.attach_events``) the call emits ``skill_start``, one ``detector_status`` per detector result
+    and ``skill_result``; without one nothing extra happens.
+
+        >>> from agentic_humanoids.common.events import EventEmitter, MemorySink
+        >>> rt = make_fake_runtime(); rt.extra["events"] = EventEmitter(MemorySink(), "r1")
+        >>> _ = execute_skill(bad, rt); [(e.kind, e.status if e.kind == "skill_result" else e.skill) for e in rt.extra["events"].sink.events]
+        [('skill_start', 'make_sandwich'), ('skill_result', 'ERROR')]
     """
+    from agentic_humanoids.common.events import emitter_of
+
+    em = emitter_of(runtime)
+    if em is None:
+        return _execute_skill(req, runtime, closed_loop=closed_loop, run_dir=run_dir, condition=condition)
+    from agentic_humanoids.orchestrator.events import detector_events, skill_result_fields
+
+    em.emit("skill_start", request_id=req.request_id, skill=req.skill_id, object_id=req.object_id, options=dict(req.options or {}),
+            target=None if req.target is None else req.target.model_dump(mode="json", exclude_none=True))  # fmt: skip
+    t0 = time.time()
+    res = _execute_skill(req, runtime, closed_loop=closed_loop, run_dir=run_dir, condition=condition)
+    for d in detector_events(res, req.object_id):
+        em.emit("detector_status", **d)
+    em.emit("skill_result", **skill_result_fields(res, time.time() - t0))
+    return res
+
+
+def _execute_skill(req: SkillRequest, runtime: OrchestratorRuntime, *, closed_loop: bool | None = None,
+                   run_dir: str | Path | None = None, condition: str | None = None) -> ExecutionResult:  # fmt: skip
     from agentic_humanoids.orchestrator.skill_executors import get_skill_executor
 
     ext = get_skill_executor(req.skill_id)
@@ -461,7 +489,15 @@ def _perceived_face(runtime: OrchestratorRuntime, rb_req: Pose, face_req: np.nda
     if per is None:
         raise AHError(invalid_request("target_source=perception needs OrchestratorRuntime.target_perceiver", stage="request",
                                       detail={"reason": "no_target_perceiver"}))  # fmt: skip
+    t0 = time.time()
     g = per.perceive() if hasattr(per, "perceive") else per()
+    from agentic_humanoids.common.events import emitter_of
+
+    em = emitter_of(runtime)
+    if em is not None:  # UI event (M7): which backend answered the skill's target query
+        from agentic_humanoids.orchestrator.events import perception_fields
+
+        em.emit("perception_result", **perception_fields(per, g, "skill_target", time.time() - t0))
     objs = [o for o in getattr(g, "objects", []) if getattr(o, "class_name", "") == "button"] or list(getattr(g, "objects", []))
     if not objs:
         from agentic_humanoids.common.errors import make_error

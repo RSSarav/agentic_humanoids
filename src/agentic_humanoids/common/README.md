@@ -12,6 +12,7 @@
 | `config.py` | `load_config`, `load_config_dict`, `config_root`, `deep_merge`, `apply_overrides`, `interpolate_env`, `ConfigError`, `ExampleConfig`, dotted overrides, `${env:VAR}`, `extends`, `dump_resolved`, `config_hash`, `ConfigModel` |
 | `runs.py` | `RunContext`, `repo_root`, `new_run_id`, `git_info`, `submodule_shas`, `dir_size_bytes`, `write_manifest`, `append_index`, `read_jsonl` (skips a line cut off mid-write), git/submodule SHAs; `code_snapshot(root=None)` / `code_snapshot_id(root=None)`: the code-snapshot record `SNAPSHOT.json` and its id (`None` in a normal checkout) |
 | `video_labels.py` | `REPLAY_LABEL` (`KINEMATIC REPLAY - no physics`), `PREVIEW_LABEL` (`REFERENCE MOTION PREVIEW - not simulated`), `KINEMATIC_LABEL`: the labels `render` and `sim.cameras` burn into every frame that is not an Isaac physics camera image |
+| `events.py` | **UI event stream (M7)**: `EventEmitter(sink, run_id, *, clock, sim_time, video_frame, strict)` (`emit(kind, **fields)` stamps `run_id` / gap-free `seq` / `t_wall` / `t_sim` / `video_frame` / `call_id`, validates against `schemas.ui_events`, never raises unless `strict`; `call_scope(call_id)`; `bind(sim_time=, video_frame=)`; `for_run(run_dir)`), sinks `NullSink`, `MemorySink`, `JsonlSink(run_dir)` (`events.jsonl`, created on the first event, flushed per line), `FanoutSink(*sinks)`; `StateSampler(run_dir, hz)` (`state.jsonl` at `events.state_hz` sim time); `emitter_of(obj)`, `emit(em, kind, ...)`, `read_events(path)`, `check_invariants(events)`, `jsonable`, `EventsConfig` / `load_events_config` (`configs/ui.yaml` `events`) |
 | `watchdog.py` | `RunWatchdog(timeout_s, *, on_timeout=None, exit_code=75, poll_s=5.0, exit_fn=os._exit)` with `guard(key)`: a daemon thread that ends the process when one guarded step exceeds its limit, even when the main thread is blocked in native code (where `SIGALRM` handlers never run); `STALL_EXIT_CODE` = 75 tells a driver to relaunch with resume |
 
 ## Errors (`errors.py`)
@@ -112,3 +113,29 @@ Code snapshots (`scripts/eval/snapshot_code.sh`, see the eval README): a snapsho
 - Contracts: the 14 `ErrorCode` values and the `ErrorInfo` JSON shape are a cross-module API (`tests/unit/test_errors.py`
   asserts the count; adding a code means updating that test, this README, `docs/modules/common.md` and `docs/apis.md`).
   Keep the manifest keys, `run_id` format, `config_version` requirement and `ConfigError.detail["key"]` stable.
+
+## UI event stream (`events.py`, ticket M7)
+
+The episode process writes, the UI process (M8) reads; nothing here imports `ui`. Code calls an `EventEmitter`; it stamps
+the envelope, validates the event against `schemas/ui_events.py` and writes it to its sink. An invalid event is dropped
+and counted in `emitter.errors` (an emit never stops a run). Without an emitter nothing is written.
+
+```python
+from agentic_humanoids.common.events import EventEmitter, StateSampler, read_events, check_invariants
+em = EventEmitter.for_run("runs/ui/<run>")                 # runs/ui/<run>/events.jsonl
+em.emit("user_message", text="sort the cubes")
+with em.call_scope("c1_0"):                                 # events inside carry call_id = c1_0
+    em.emit("skill_start", request_id="call0_place", skill="place", object_id="bucket_red")
+evs = read_events("runs/ui/<run>"); check_invariants(evs)   # [] when every start has a result and task_complete is last
+```
+
+Sample line: `{"kind":"tool_call_start","run_id":"run1","seq":3,"t_wall":1765300000.1,"t_sim":null,"video_frame":null,"call_id":"c1_0","turn":1,"skill":"pick_side_table","args":{"object_id":"cube_red"},"tool_kind":"skill","attempt":1,"retry_of":null,"catalogue_ref":"skill:pick_side_table"}`.
+`StateSampler` rows (`state.jsonl`): `{t_sim, t_wall, video_frame, root_pos, root_quat_wxyz, q[29], objects: {id: [x,y,z,qw,qx,qy,qz]}, attached, window}`.
+Numbers (`state_hz` 10, rounding, file names, text cut-off) are in `configs/ui.yaml` `events`.
+
+Measured (bluesclues, shared CPU node, `OMP_NUM_THREADS=4 PYTHONPATH=src .envs/sonic/bin/python -m pytest -q -m "not sim and not gpu" tests/unit`,
+wall clock of the whole command): before M7 (main @ b799656) 925.1 s, with M7 (ccbcfa5) 865.0 s; the same 5 known
+failures in both. The node's load average was 9.5 before and 18-30 during the second run, so the difference is load
+noise, not a speed-up: the emit points add one `emitter_of` lookup per API-2 call and one attribute check per pick
+control step when no emitter is set. `tests/unit/test_ui_events.py` itself takes about 7 s on a laptop (its
+kinematic pick + place is most of it).
