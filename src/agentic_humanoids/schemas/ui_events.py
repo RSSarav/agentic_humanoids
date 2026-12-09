@@ -103,7 +103,8 @@ class ToolCallStart(EventBase):
     ``tool_kind``: ``skill`` (a catalogue skill run through API-2), ``perception`` (``perceive``), ``state``
     (``get_state``), ``terminal`` (``done`` / ``report_infeasible``), ``unknown`` (not in the tool list).
     ``attempt``: 1 for the first call of this tool with these arguments, 2 for the first retry, ...
-    ``retry_of``: ``call_id`` of the previous call with the same tool and arguments (None on the first attempt).
+    ``retry_of``: ``call_id`` of the previous call with the same tool and arguments when that call failed (a retry),
+    else None.
     ``catalogue_ref``: the registry entry that defines the tool (``skill:<id>`` / ``builtin:<name>``).
 
     Example:

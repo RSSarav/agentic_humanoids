@@ -27,7 +27,8 @@ Example:
 
 UI events (M7): with an :class:`~agentic_humanoids.common.events.EventEmitter` (``AgentLoop(events=...)``, ``run(...,
 events=...)`` or the environment's own ``env.events``) the loop emits ``session_state`` and ``user_message`` at the
-start, ``agent_text`` per turn, ``tool_call_start`` (with ``attempt`` / ``retry_of`` for a repeated call) and
+start, ``agent_text`` per turn, ``tool_call_start`` (``attempt`` counts calls with the same tool and arguments; ``retry_of`` names the previous one
+when it failed) and
 ``tool_call_result`` per call (events the environment emits inside a call carry its ``call_id``), ``error`` for a
 reply without a tool call or a provider failure, and ``session_state`` + ``task_complete`` (always last) at the end:
 
@@ -246,7 +247,7 @@ class AgentLoop:
         usage = Usage()
         n_calls = n_fail = consecutive = turn = 0
 
-        history: dict[str, list[str]] = {}  # (tool, args) -> call ids: attempt / retry_of of a repeated call
+        history: dict[str, list[tuple[str, bool]]] = {}  # (tool, args) -> [(call id, ok)]: attempt / retry_of
 
         def finish(status: str, reason: str, summary: str | None = None, error: ErrorInfo | None = None) -> LoopResult:
             res = LoopResult(status=status, stop_reason=reason, summary=summary, steps=steps, turns=turn,
@@ -295,8 +296,8 @@ class AgentLoop:
                 ref = None if tk == "unknown" else (f"builtin:{call['name']}" if call["name"] in BUILTIN_TOOLS
                                                     else f"skill:{call['name']}")  # fmt: skip
                 self._ui("tool_call_start", call_id=call["id"], turn=turn, skill=call["name"], args=call["arguments"],
-                         tool_kind=tk, attempt=len(prev) + 1, retry_of=prev[-1] if prev else None, catalogue_ref=ref)  # fmt: skip
-                prev.append(call["id"])
+                         tool_kind=tk, attempt=len(prev) + 1, retry_of=prev[-1][0] if prev and not prev[-1][1] else None,
+                         catalogue_ref=ref)  # fmt: skip
                 tc0 = time.monotonic()
                 executed = False
                 if n_calls >= b.max_tool_calls:
@@ -318,6 +319,7 @@ class AgentLoop:
                          why={"tool_kind": tk, "catalogue_ref": ref,
                               "handler": "ToolEnv.run_skill" if tk == "skill" else ("ToolEnv." + call["name"]
                                          if tk in ("perception", "state") else "AgentLoop")})  # fmt: skip
+                prev.append((call["id"], res.ok))
                 n_calls += 1
                 n_fail, consecutive = (n_fail, 0) if res.ok else (n_fail + 1, consecutive + 1)
                 steps.append(LoopStep(turn=turn, call_id=call["id"], name=call["name"],
