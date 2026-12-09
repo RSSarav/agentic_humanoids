@@ -259,7 +259,8 @@ class Route:
     target, the reach verdict and the effective config (``bundle.config`` applied).
 
     Example:
-        >>> r = route(MotionRequest(skill_id="press_button_stand", target={"position": [0.3, -0.15, 1.0]}))
+        >>> r = route(MotionRequest(skill_id="press_button_stand", target={"position": [0.3, -0.15, 1.0],
+        ...                         "frame": "robot_base", "frame_pose_world": {"pos": [0, 0, 0]}}))
         >>> r.skill_id, r.variant, r.bundle_name, r.reach["reachable"]
         ('press_button_stand', 'stand', 'press_stand', True)
     """
@@ -289,7 +290,8 @@ def route(req: MotionRequest, cfg: dict | None = None, spec: Any = None) -> Rout
     ``no_pipeline`` / ``unknown_variant`` / ``missing_robot_pose``); never touches a model.
 
     Example:
-        >>> req = MotionRequest(skill_id="pick_side_table", target={"position": [0.30, -0.15, 0.92]})
+        >>> req = MotionRequest(skill_id="pick_side_table", target={"position": [0.30, -0.15, 0.92], "frame": "robot_base",
+        ...                     "frame_pose_world": {"pos": [0, 0, 0]}})
         >>> r = route(req); r.variant, r.bundle_name, r.bundle.pick_profile, "pick" in r.cfg
         ('stand', 'pick_side_stand', 'side_stand', True)
         >>> route(req.model_copy(update={"options": {"variant": "approach"}})).bundle_name
