@@ -32,7 +32,7 @@ def test_table_frame_from_the_pick_config(cfg):
     lo, hi = table_rb_aabb(pc, cfg)
     # the cube sits mean(strip_x) behind the front edge and object_x_rb_m ahead of the pelvis
     assert np.isclose(lo[0] + np.mean(pc.scenes.strip_x), cfg.stance.object_x_rb_m)
-    assert np.isclose(hi[0] - lo[0], pc.scenes.table.top_size[0])
+    assert np.isclose(hi[0] - lo[0], pc.scenes.table["top_size"][0])
 
 
 @pytest.mark.parametrize("xy,want", [([0.0, -0.5], None), ([0.0, 0.0], "robot"), ([0.5, 0.0], "table"), ([0.5, 0.8], None),

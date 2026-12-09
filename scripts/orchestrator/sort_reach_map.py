@@ -69,7 +69,7 @@ def sites_of(rows: list[dict], tier: str) -> list[dict]:
         k = (tuple(r["xy_rb"]), r["stand_m"])
         s = by.setdefault(k, {"xy_rb": list(r["xy_rb"]), "stand_m": r["stand_m"], "hands": [], "score_mm": 1e9, "by_hand": {}})
         s["hands"].append(r["hand"])
-        s["by_hand"][r["hand"]] = {"from_centre_mm": r["from_centre_mm"], "pred_rel_mm": r["pred_rel_mm"], "tier": r["tier"]}
+        s["by_hand"][r["hand"]] = {"from_centre_mm": r["from_centre_mm"], "pred_rel_mm": r.get("pred_rel_mm"), "tier": r["tier"]}
         s["score_mm"] = min(s["score_mm"], r["from_centre_mm"])
     return list(by.values())
 

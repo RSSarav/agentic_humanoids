@@ -204,7 +204,7 @@ def table_rb_aabb(pick_cfg: Any, cfg: SortBinsConfig) -> tuple[np.ndarray, np.nd
     """
     t = pick_cfg.scenes.table
     front = cfg.stance.object_x_rb_m - float(np.mean(pick_cfg.scenes.strip_x))
-    return np.array([front, -t.top_size[1] / 2]), np.array([front + t.top_size[0], t.top_size[1] / 2])
+    return np.array([front, -t["top_size"][1] / 2]), np.array([front + t["top_size"][0], t["top_size"][1] / 2])
 
 
 def _overlap(lo_a, hi_a, lo_b, hi_b) -> bool:

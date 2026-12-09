@@ -34,10 +34,10 @@ APPROACH_W = np.array([1.0, 0.0, 0.0])   # the stance faces the table (+x)
 def _stance(cfg: SortBinsConfig, pcfg: Any, shift_y: float = 0.0) -> tuple[Pose, np.ndarray]:
     """Pelvis pose (world) and the cube centre (world): table and strip from ``configs/orchestrator_pick.yaml``."""
     t = pcfg.scenes.table
-    front = t.center_xy[0] - t.top_size[0] / 2
+    front = t["center_xy"][0] - t["top_size"][0] / 2
     cube_x = front + float(np.mean(pcfg.scenes.strip_x))
     px = cube_x - cfg.stance.object_x_rb_m
-    return Pose([px, float(shift_y), cfg.stance.pelvis_z_m], quat_from_yaw(0.0)), np.array([cube_x, 0.0, t.height_m + cfg.cube_size_m / 2])
+    return Pose([px, float(shift_y), cfg.stance.pelvis_z_m], quat_from_yaw(0.0)), np.array([cube_x, 0.0, t["height_m"] + cfg.cube_size_m / 2])
 
 
 def held_state(side: str, cfg: SortBinsConfig, pcfg: Any) -> dict[str, Any]:
@@ -60,7 +60,7 @@ def held_state(side: str, cfg: SortBinsConfig, pcfg: Any) -> dict[str, Any]:
     s = cfg.cube_size_m
     obj = {"object_id": "cube", "shape": "box", "size": (s, s, s), "pos": tuple(cube), "yaw": 0.0}
     rb = Pose([pel.pos[0], pel.pos[1], 0.0], pel.quat)
-    g = plan_side_back(obj, rb, pcfg.scenes.table.height_m, pcfg, side, approach_w=APPROACH_W)
+    g = plan_side_back(obj, rb, pcfg.scenes.table["height_m"], pcfg, side, approach_w=APPROACH_W)
     ik = pcfg.grasp.ik
     Rt = g.rot_target_w()  # pelvis yaw 0: world axes = pelvis axes
     q0 = np.zeros(29)
