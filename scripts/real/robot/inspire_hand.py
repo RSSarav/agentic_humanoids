@@ -651,12 +651,13 @@ def load_grasps(path, rows):
     return hs, lib
 
 
-def typed_grasp(hand, name, kind, a):
+def typed_grasp(hand, name, kind, a, check_idle=True):
     """One schedule grasp of a library type: hand_skill.py's pre-shape, idle-force check and staged contact-stop close,
     with the library's numbers (speed, force limit, contact force, tolerances). Returns what grasp_close returns, plus
-    grasp_type and reason; refused is set when the library's idle-force check stopped it."""
+    grasp_type and reason; refused is set when the library's idle-force check stopped it. check_idle=False skips that
+    check (see idle_check_due)."""
     hs, lib, grasp, p, run = skill_run(hand, name, kind, a)
-    ok = hs.close_one(run, grasp, lib, p)
+    ok = hs.close_one(run, grasp, lib, p, check_idle)
     return skill_result(hand, run, run.report(p, "HELD" if ok else "NOT_HELD", kind), a)
 
 
@@ -694,6 +695,28 @@ def two_hand_grasp(pair, kind, a, check_idle):
     out = hs.close_both([m[4] for m in made], grasp, lib, p, grasp["hold_wait_s"], kind, start=False, check_idle=check_idle)
     return {hand.name: dict(skill_result(hand, made[k][4], out[hand.name], a), together_with=pair[1 - k].name)
             for k, hand in enumerate(pair)}
+
+
+def idle_check_due(hand, name, kind, a, pre, fresh):
+    """Whether a typed grasp that fires now must run the library's idle-force check: (True or False, why).
+
+    Not due only when the hand passed the check at its pre-shape at the start (pre: preshape_early's records), this is
+    its first grasp since (fresh: the hands for which that still holds; the hand is taken out here) and it is still at
+    the pre-shape: the sensors were zeroed with the hand free, so a force now is the object it was brought to.
+    """
+    hs, lib = a.skill
+    rec = pre.get(name)
+    if name not in fresh:
+        return True, ("the hand was not pre-shaped at the start" if rec is None else
+                      "the pre-shape at the start was not reached" if not rec["reached"] else
+                      "the check failed at the pre-shape at the start" if not rec["idle_ok"] else
+                      "the check at the start covers the hand's first grasp only")
+    fresh.discard(name)
+    grasp = lib["grasps"][kind]
+    want, act, tol = hs._pose(grasp["preshape"], "preshape"), hand.read("angle_act"), hs.Params(lib, grasp).tol
+    if any(abs(act[i] - angle) > tol for i, angle in want.items()):
+        return True, "the hand is no longer at the pre-shape"
+    return False, "passed at the pre-shape at the start and the hand is still there; it may already touch the object"
 
 
 def preshape_early(hand, name, kind, a):
@@ -900,6 +923,7 @@ def cmd_track(a, hands):
                   + (f"reached in {rec['seconds']} s" if rec["idle_ok"] else f"{rec['reason']}; the grasp checks again "
                      "when it fires and pre-shapes then if it still has to"), flush=True)
     prog["in_progress"] = None
+    fresh = {n for n, rec in pre.items() if rec["idle_ok"]}   # hands whose idle-force check at the start still counts
     if src:
         print(f"waiting for a playback to start in {a.start_on} (up to {a.wait:.0f} s)", flush=True)
         end = time.monotonic() + a.wait
@@ -947,14 +971,20 @@ def cmd_track(a, hands):
         together.update(other)
         both = [name] + [rows[j][1] for j in other]
         prog["in_progress"] = f"{t}:{'+'.join(both)}:{action}" + (f":{kind}" if typed else "")
+        # a hand that passed the idle-force check at its pre-shape at the start, free, may already touch the object
+        # now: the check is repeated only when that does not hold (idle_check_due); two hands together share it
+        checks = {n: idle_check_due(by[n], n, kind, a, pre, fresh) for n in both} if typed else {}
+        if other and any(due for due, _ in checks.values()):
+            checks = {n: (True, why if due else "the other hand needs the check") for n, (due, why) in checks.items()}
         if other:
-            # the idle-force check ran with the hands free if both were pre-shaped at the start; by now the paddles
-            # may already touch the object, so it is repeated only for a hand that did not pass it then
-            results = two_hand_grasp([by[n] for n in both], kind, a, not all(pre.get(n, {}).get("idle_ok") for n in both))
+            results = two_hand_grasp([by[n] for n in both], kind, a, checks[name][0])
         elif action == "grasp":
-            results = {name: typed_grasp(hand, name, kind, a) if typed else grasp_close(hand, a)}
+            results = {name: typed_grasp(hand, name, kind, a, checks[name][0]) if typed else grasp_close(hand, a)}
         for n, res in results.items() if action == "grasp" else ():
             rec = dict(rec, hand=n, grasp_type=res.get("grasp_type", "fixed"))   # the library type, or the fixed staging
+            if n in checks:
+                rec.update(idle_check="ran" if checks[n][0] else "skipped", idle_check_why=checks[n][1])
+                print(f"  {n}: idle-force check {rec['idle_check']}: {checks[n][1]}", flush=True)
             for key in ("reason", "together_with"):
                 if res.get(key):
                     rec[key] = res[key]

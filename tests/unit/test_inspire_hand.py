@@ -570,15 +570,17 @@ def test_idle_force_at_the_early_preshape_is_recorded_and_the_grasp_decides_when
 
 class _Paddle(sim.FakeHand):
     """A hand that something presses on (force on the joints in press) once it has rested in a paddle pose, fingers
-    off fully open, for `after` register accesses: the arms squeezing a box between two pre-shaped hands."""
+    off fully open, for `after` register accesses: the arms squeezing a box between two pre-shaped hands. With pose,
+    the pose it must rest in instead: a pre-shaped hand brought against an object."""
 
-    def __init__(self, press=None, after=25, **kw):
+    def __init__(self, press=None, after=25, pose=None, **kw):
         super().__init__(**kw)
-        self.press_on, self.after, self.rested = press or {}, after, 0
+        self.press_on, self.after, self.rested, self.pose = press or {}, after, 0, pose and list(pose)
 
     def step(self, dt=None):
         super().step(dt)
-        at_rest = self.f["angle_act"] == self.f["angle_set"] and max(self.f["angle_set"][:4]) < 1000
+        at_rest = self.f["angle_act"] == self.f["angle_set"] and (
+            self.f["angle_set"] == self.pose if self.pose else max(self.f["angle_set"][:4]) < 1000)
         self.rested = self.rested + 1 if at_rest else 0
         if self.rested >= self.after:
             for i, force in self.press_on.items():
@@ -700,3 +702,53 @@ def test_a_hand_that_stops_answering_mid_close_ends_the_run_with_the_other_hand_
     assert res["held_at"]["right"].startswith("NOT HELD: ")  # said plainly: its last command stands, to fully closed
     assert right.f["angle_set"][:4] == [0] * 4
     stop_l()
+
+
+# ---- round 4: the idle-force check is not repeated on a hand that passed it at its pre-shape at the start ----
+def test_a_preshaped_hand_that_touches_the_object_when_its_grasp_fires_still_grasps(tmp_path, library, capsys):
+    # free at the start; once it has rested pre-shaped the index reads 120 (limit 100): it was brought against the object
+    hand = _Paddle({3: 120}, pose=_PRESHAPED, block=_TRIPOD, angles=_OPEN)
+    port, stop = sim.serve_tcp(hand)
+    args, result, _ = _track_now(tmp_path, _fast(library), {"right": port}, [dict(_TYPED[0], t_s=2.0)])
+    assert ih.main(args) == 0
+    assert "right: idle-force check skipped: passed at the pre-shape at the start" in capsys.readouterr().out
+    res = json.loads(result.read_text())
+    grasp = res["grasps"][0]
+    assert res["preshaped"]["right"]["idle_ok"] and hand.rested == 0       # it did touch, and it closed from there
+    assert grasp["held"] and grasp["idle_check"] == "skipped" and "may already touch the object" in grasp["idle_check_why"]
+    assert grasp["contact"] == [False, False, True, True, True, False]
+    stop()
+    # not pre-shaped at the start (its first action is an open): the same touch at the grasp is refused, as before
+    hand = _Paddle({3: 120}, after=0, pose=_PRESHAPED, block=_TRIPOD, angles=_OPEN)
+    port, stop = sim.serve_tcp(hand)
+    actions = [{"t_s": 0.0, "hand": "right", "action": "open"}, dict(_TYPED[0], t_s=0.1)]
+    args, result, _ = _track_now(tmp_path, _fast(library), {"right": port}, actions)
+    assert ih.main(args) == 2
+    grasp = json.loads(result.read_text())["grasps"][0]
+    assert "index 120" in grasp["refused"] and not grasp["held"]
+    assert (grasp["idle_check"], grasp["idle_check_why"]) == ("ran", "the hand was not pre-shaped at the start")
+    assert hand.f["angle_set"] == list(_PRESHAPED)
+    stop()
+
+
+def test_when_the_idle_force_check_is_due_for_a_typed_grasp(tmp_path, library):
+    from types import SimpleNamespace
+
+    lib = tmp_path / "hand_grasps.json"
+    lib.write_text(json.dumps(library))
+    a = SimpleNamespace(skill=ih.load_grasps(str(lib), [(0.0, "right", "grasp", "tripod")]))
+    at_pre, away = SimpleNamespace(read=lambda field: list(_PRESHAPED)), SimpleNamespace(read=lambda field: list(_OPEN))
+    passed = {"right": {"reached": True, "idle_ok": True}}
+
+    def due(hand, pre, fresh):
+        return ih.idle_check_due(hand, "right", "tripod", a, pre, fresh)
+
+    fresh = {"right"}
+    assert due(at_pre, passed, fresh)[0] is False and fresh == set()
+    assert due(at_pre, passed, fresh) == (True, "the check at the start covers the hand's first grasp only")
+    assert due(away, passed, {"right"}) == (True, "the hand is no longer at the pre-shape")
+    assert due(at_pre, {}, set()) == (True, "the hand was not pre-shaped at the start")
+    assert due(at_pre, {"right": {"reached": True, "idle_ok": False}}, set()) == \
+        (True, "the check failed at the pre-shape at the start")
+    assert due(at_pre, {"right": {"reached": False, "idle_ok": None}}, set()) == \
+        (True, "the pre-shape at the start was not reached")
