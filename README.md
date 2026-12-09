@@ -41,7 +41,8 @@ Modules: [common](src/agentic_humanoids/common/README.md) ·
 [tracking](src/agentic_humanoids/tracking/README.md) · [orchestrator](src/agentic_humanoids/orchestrator/README.md) ·
 [perception](src/agentic_humanoids/perception/README.md) · [agent](src/agentic_humanoids/agent/README.md) ·
 [eval](src/agentic_humanoids/eval/README.md) · [deploy](src/agentic_humanoids/deploy/README.md) ·
-[real](src/agentic_humanoids/real/README.md)
+[real](src/agentic_humanoids/real/README.md) ·
+[ui](src/agentic_humanoids/ui/README.md)
 
 ## Environments
 

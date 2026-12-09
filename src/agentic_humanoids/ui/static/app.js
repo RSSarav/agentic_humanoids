@@ -267,7 +267,10 @@ if (typeof document !== "undefined") (function page() {
       for (const [cube, b] of Object.entries(ws.placed || {})) if (pos[b]) { k[b] = (k[b] || 0) + 1; pos[cube] = [pos[b][0] + 0.04 * (k[b] - 2), pos[b][1]]; }
       if (ws.holding && pos[ws.holding]) pos[ws.holding] = hand;
     }
-    const order = Object.keys(S.objects).sort((a, b) => (/cube/.test(S.objects[a].cls) ? 1 : 0) - (/cube/.test(S.objects[b].cls) ? 1 : 0));
+    const isCont = id => /bucket|basket|bin/.test(S.objects[id].cls || "");
+    const order = Object.keys(S.objects).sort((a, b) => (isCont(a) ? 0 : 1) - (isCont(b) ? 0 : 1));
+    const placed = (S.worldState || {}).placed || {};
+    let nCont = 0;
     for (const id of order) {
       const o = S.objects[id], [px, py] = P(pos[id][0], pos[id][1]);
       const side = (fp[o.cls] || fp.default || 0.08) / mPerPx;
@@ -279,8 +282,10 @@ if (typeof document !== "undefined") (function page() {
       ctx.fillRect(px - side / 2, py - side / 2, side, side);
       ctx.strokeRect(px - side / 2, py - side / 2, side, side);
       if ((S.worldState || {}).holding === id) { ctx.strokeStyle = "#111"; ctx.setLineDash([3, 3]); ctx.strokeRect(px - side / 2 - 3, py - side / 2 - 3, side + 6, side + 6); ctx.setLineDash([]); }
-      ctx.fillStyle = "#374151"; ctx.font = "11px sans-serif";
-      ctx.fillText(id, px + side / 2 + 3, py + (isContainer ? -side / 2 + 10 : 4));
+      ctx.fillStyle = "#374151"; ctx.font = "11px sans-serif"; ctx.textAlign = "center";
+      if (isContainer) ctx.fillText(id, px, nCont++ % 2 ? py + side / 2 + 13 : py - side / 2 - 5);  // alternate above / below
+      else if (!placed[id]) ctx.fillText(id, px, py + side / 2 + 12);                               // placed cubes: colour only
+      ctx.textAlign = "left";
     }
     // robot pelvis: circle + heading
     const [rx, ry] = P(pelvis[0], pelvis[1]);

@@ -115,7 +115,7 @@ with the recipes in section 3.
 | B, orchestrator/sim | `src/agentic_humanoids/sim/detectors/container.py`, `src/agentic_humanoids/sim/detectors/sort.py` (planned) | M5 |
 | C, agent | `src/agentic_humanoids/agent/loop.py` (planned) | M0f, M6 |
 | D, UI/events | `src/agentic_humanoids/common/events.py`, `src/agentic_humanoids/schemas/ui_events.py`, `src/agentic_humanoids/orchestrator/events.py` (M7, merged) | M7 |
-| D, UI/events | `src/agentic_humanoids/ui/` (planned) | M8 |
+| D, UI/events | `src/agentic_humanoids/ui/` (replay mode; M8, branch `wave4/m8-ui-app`), live mode planned | M8, M9 |
 
 Once M1 lands, adding a skill becomes mostly a catalogue entry in `configs/skills.yaml` (version 2) and does not need
 new routing code. Until then, follow the "Add a skill" recipe in section 3.
