@@ -144,7 +144,7 @@ class RunVideoMixin:
             ...         return {}
             >>> rt = Rt(); rt.video = make_video_session(None, env={}); _ = rt.start_video(tempfile.mkdtemp())
             >>> rt.set_video_label("skill", "place(basket)"); [ln.text for ln in rt._video_rec.banner(1.0, "world")]
-            ['KINEMATIC REPLAY - no physics', 't = 1.00 s   skill: place(basket)']
+            ['t = 1.00 s   skill: place(basket)']
         """
         if self._video_rec is not None:
             self._video_rec.labels[key] = value

@@ -240,7 +240,10 @@ def test_runtime_mixin_labels_phase_and_attachment(tmp_path):
     assert rt.stop_video() is None
 
 
-def test_keep_frames_and_failed_encode_keep_the_frames(tmp_path):
+def test_keep_frames_and_failed_encode_keep_the_frames(tmp_path, monkeypatch):
+    import agentic_humanoids.sim.cameras.run_video as rv
+
+    real_encode = rv.encode_frames
     sim = FakeSim()
     for keep, sub in ((True, "keep"), (False, "fail")):
         out = tmp_path / sub
@@ -248,8 +251,10 @@ def test_keep_frames_and_failed_encode_keep_the_frames(tmp_path):
         for i in range(3):
             rec(None, {"time_s": 0.02 * (i + 1)})
         rec.close()
-        if sub == "fail":   # a broken frame: the encode fails, so the frames stay for a re-encode
-            next((out / "frames" / "world").iterdir()).write_bytes(b"not a jpeg")
+        if sub == "fail":   # the encode fails, so the frames stay for a re-encode
+            monkeypatch.setattr(rv, "encode_frames", lambda *a, **k: 1 / 0)
+        else:
+            monkeypatch.setattr(rv, "encode_frames", real_encode)
         v = finalize_run_video(out, rec, source="isaac_rtx", reason="ok")
         assert (out / "frames" / "world").is_dir()
         assert json.loads((out / "provenance.json").read_text())["frames_deleted"] is False

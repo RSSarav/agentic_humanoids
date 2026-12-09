@@ -123,11 +123,11 @@ class VideoConfig(_Strict):
         (25.0, 'mujoco_egl')
         >>> VideoConfig(world_camera={"every_n_steps": 5}).fps
         10.0
-        >>> VideoConfig(fps=30.0)
-        Traceback (most recent call last):
-        ...
-        pydantic_core._pydantic_core.ValidationError: 1 validation error for VideoConfig
-          Value error, video.fps 30.0 disagrees with 50 / world_camera.every_n_steps = 25.0 ...
+        >>> try:
+        ...     VideoConfig(fps=30.0)
+        ... except ValueError as e:
+        ...     print("disagrees with 50 / world_camera.every_n_steps = 25.0" in str(e))
+        True
         >>> VideoConfig().closeup_camera.enabled, VideoConfig().record.enabled
         (True, True)
     """
