@@ -4,7 +4,8 @@
 ``FakeGenerator`` (deterministic CPU motions, :mod:`agentic_humanoids.motiongen.generators.fake`) replaces the
 DreamControl generator for a press skill and a pick skill (``LoadedModels.generators``), and a NEW constraint-only skill
 is added with YAML alone (a catalogue entry naming an existing constraint preset + a ``profiles.yaml`` pipeline whose
-bundle names the ``fake`` generator): no code change, no skill id in code. CPU, any env:
+bundle names the ``fake`` generator): no code change, no skill id in code. The fake clip stands in place, so the
+stand bundles are used (a walk-up bundle with it fails the IK gates, as it should). CPU, any env:
 
     CUDA_VISIBLE_DEVICES= .envs/sonic/bin/python -m pytest -q tests/contract/test_generate_motion_generic.py
 """
@@ -69,14 +70,10 @@ def test_pick_skill_through_fake_generator(tmp_path):
     tgt = [0.30, -0.15, 0.92]                     # stand-reachable side grasp (pick.reach doctest)
     res = generate_motion(_req("pick_side_table", tgt, tmp_path, "k1", variant="stand"),
                           models=LoadedModels(engine=None, generators={"dreamcontrol": gen}))
-    if res.state.value != "SUCCEEDED":        # the fake clip is not a grasp: the gates may refuse it, but must run
-        assert res.error.code.value == "NO_FEASIBLE_CANDIDATE", res.error
-        assert all("grasp" in c.metrics for c in res.candidates)
-        assert res.provenance.extra["bundle"] == "pick_side_stand"
-        return
     ex = _check_live(res, gen, "pick_side_stand", "pick_side_table", "stand")
     assert (ex["profile"], ex["kind"], ex["grasp_mode"]) == ("side_stand", "side", "attach")
-    assert "grasp" in res.candidates[res.selected_index].metrics
+    assert all("grasp" in c.metrics for c in res.candidates)
+    assert res.candidates[res.selected_index].ee_error_mm < 20.0     # the pick IK (carry) moved the palm onto the target
 
 
 def test_bad_generator_output_is_a_structured_error(tmp_path):
