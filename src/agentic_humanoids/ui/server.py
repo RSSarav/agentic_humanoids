@@ -20,8 +20,9 @@ wanted, i.e. last received + 1; ``speed`` default ``replay.speed``). The server 
 "replay", "run_id", "n_events", "resume_from", "speed"}``, then ``{"type": "event", "event": {...}}`` for every event
 with ``seq >= N`` in seq order, paced by :func:`~agentic_humanoids.ui.replay.replay_delays`, then ``{"type": "end",
 "last_seq", "n_events"}``, and keeps the socket open. The browser may send ``{"cmd": "pause" | "play"}`` or
-``{"cmd": "speed", "value": 2}`` at any time; each gets ``{"type": "ack", "cmd", "result"}``. A negative or
-non-numeric ``resume_from`` / ``speed`` closes the socket with code 1008.
+``{"cmd": "speed", "value": 2}`` at any time; each gets ``{"type": "ack", "cmd", "result"}`` (text that is not JSON
+gets ``result`` ``"bad json"``, JSON that is not an object ``"not a command object"``, both with ``cmd`` null; the
+stream goes on). A negative or non-numeric ``resume_from`` / ``speed`` closes the socket with code 1008.
 
 Example (needs ``fastapi`` + ``httpx``, present in ``.envs/sonic``)::
 
@@ -192,9 +193,13 @@ def create_app(run_dir: str | Path, cfg: UIConfig | None = None) -> Any:
                 text = await websocket.receive_text()
                 try:
                     msg = json.loads(text)
-                    result = ctl.apply(msg) if isinstance(msg, dict) else "unknown command"
                 except json.JSONDecodeError:
                     msg, result = {}, "bad json"
+                else:
+                    if isinstance(msg, dict):
+                        result = ctl.apply(msg)
+                    else:  # valid JSON but not an object (a list, a number, a string): answer, keep reading
+                        msg, result = {}, "not a command object"
                 await send({"type": "ack", "cmd": msg.get("cmd"), "result": result})
 
         reader = asyncio.create_task(commands())
