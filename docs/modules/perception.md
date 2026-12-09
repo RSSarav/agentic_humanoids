@@ -29,6 +29,9 @@ oracle sensing, learned models or a mix, and each is compared against simulator 
    | `oracle` | renderer segmentation ids (an upper bound) | sensor z-depth |
    | `hybrid` | OWLv2 (or Grounding DINO) box -> SAM 2.1 mask | sensor z-depth |
    | `learned` | OWLv2 -> SAM 2.1 | Depth-Anything-V2 Metric-Indoor (monocular) |
+   | `hsv_ransac` (opt-in) | HSV colour mask (teammate-API pipeline) | sensor z-depth + RANSAC plane |
+
+   `available_backends()` lists the first four; `hsv_ransac` is selected only by name (`backends.base.OPTIONAL_BACKENDS`).
 
 4. **Localization** (`localize.py`): reject depth outliers (MAD), back-project the mask pixels, fit a plane
    iteratively, and orient the normal toward the camera. The centroid is the face centre. Too few pixels gives
@@ -61,7 +64,7 @@ Example output (`oracle`, button 1.0 m ahead at z 1.1 m, 361 B JSON):
 
 Other entry points: `estimate_from_mask(mask, depth, K, T_world_cam, LocalizeConfig, ...) -> TargetEstimate`,
 `build_scene_graph(estimates, pelvis_w, stamp_s)`, `camera_pose_world(pelvis_w, q29, CameraConfig) -> Pose`,
-`perceiver.BackendPerceiver(backend, frame_source).perceive()` (used by API-3), `capture.live.LiveTorsoCamera`,
+`perceiver.BackendPerceiver(backend, frame_source, query=None).perceive()` (used by API-3), `capture.live.LiveTorsoCamera`,
 `localize_tabletop.localize_tabletop(frame, cfg, backend)`, `pelvis_pose.make_pelvis_pose_provider(...)`,
 `render_twin.MujocoTwin`, and `synthetic.synthetic_frame` (exact numpy RGB-D for tests).
 
@@ -72,7 +75,7 @@ read-only and never imported at runtime). It provides their `FrameSource`, `Grou
 ```python
 from agentic_humanoids.perception.interop import PipelineTargetLocator, load_interop_config
 icfg = load_interop_config()                                  # configs/perception/interop.yaml
-loc = PipelineTargetLocator("oracle", lambda: frame, cfg, icfg)   # base frame: pelvis (DreamControl's)
+loc = PipelineTargetLocator("oracle", lambda: frame, cfg, icfg)   # base frame from interop.yaml: pelvis (DreamControl's)
 r = loc.locate("button", icfg.skill_spec("button_press"))      # TargetResult; never raises for perception failures
 r.status.value, r.to_target_loc(allow_out_of_distribution=True)   # ('out_of_distribution', [x, y, z, 1, 0, 0, 0])
 ```
@@ -83,7 +86,7 @@ not registered, so `available_backends()` is unchanged. `plane_ransac.ransac_pla
 (tilt gate, height band). It is an option only: the table fit with a mask stays the default.
 
 Batch step (file in, file out, a separate sonic-env process):
-`.envs/sonic/bin/python -m agentic_humanoids.perception --perception <backend> --frames DIR --out DIR` writes one
+`.envs/sonic/bin/python -m agentic_humanoids.perception --perception <backend> --frames DIR --out DIR [--query CLASS] [--set key=value ...]` writes one
 `PerceptionResult` JSON per frame, `errors.jsonl` (3D error vs ground truth, split into depth and lateral parts)
 and `summary.json`. `--compare` runs every variant.
 
@@ -96,16 +99,18 @@ Failure semantics: an object that is not detected is **absent** from the graph, 
 
 `configs/perception.yaml`: `backend`, `camera` (intrinsics, mount), `localize`, `learned` (model ids: OWLv2
 `google/owlv2-base-patch16-ensemble`, `IDEA-Research/grounding-dino-tiny`, `facebook/sam2.1-hiera-small`,
-`depth-anything/Depth-Anything-V2-Metric-Indoor-Small-hf`), `hybrid`, `capture`, `objects`, tabletop and pelvis
-blocks. `configs/perception/interop.yaml` (teammate-API interop only): base frame, grounder, locator, `ransac`, `hsv`,
-`SkillSpec` presets.
+`depth-anything/Depth-Anything-V2-Metric-Indoor-Small-hf`), `hybrid`, `capture`, `objects`,
+`twin`, `tabletop`, `pelvis_estimator`, `scene_graph`, and `pelvis_source` (`sim` only; `perceived` is rejected by
+`make_backend`). `configs/perception/interop.yaml` (teammate-API interop only): base frame, grounder, locator, `ransac`,
+`hsv`, `SkillSpec` presets. `configs/perception/hsv_ransac.yaml` (opt-in `hsv_ransac` backend) and
+`configs/perception/steps.yaml` (step images, `steps.py`).
 
 ## Tests and runs
 
 ```bash
 .envs/sonic/bin/python -m pytest tests/unit/test_perception_*.py --doctest-modules src/agentic_humanoids/perception -q   # CPU
-services/motiongen_server/run_gpu.sh <gpu> logs/perception_twin.log .envs/sonic/bin/python -m pytest tests/gpu/test_perception_twin.py -m gpu -q
-AH_ISOLATE=bwrap services/motiongen_server/run_gpu.sh <gpu> logs/perception_rtx.log .envs/sonic/bin/python -m pytest tests/sim/test_perception_rtx.py -m sim -q
+scripts/remote/clifford/run_job.sh <gpu> logs/perception_twin.log .envs/sonic/bin/python -m pytest tests/gpu/test_perception_twin.py -m gpu -q
+AH_ISOLATE=bwrap scripts/remote/clifford/run_job.sh <gpu> logs/perception_rtx.log .envs/sonic/bin/python -m pytest tests/sim/test_perception_rtx.py -m sim -q
 scripts/perception/run_m3b.sh <gpu>            # capture 68 RTX frames + twin + all backends + numbers + clip (~8 min)
 scripts/perception/run_m3b_tabletop.sh <gpu>   # tabletop, 30 deg waist-yaw calibration, perceived pelvis
 .envs/sonic/bin/python scripts/perception/eval_hse_interop.py --out runs/perception/interop   # interop numbers (CPU)
@@ -124,7 +129,7 @@ scripts/perception/run_m3b_tabletop.sh <gpu>   # tabletop, 30 deg waist-yaw cali
   tabletop targets carry their own verdict.
 * The teammate API's base frame is the pelvis and its pixel centres are integers, while ours are continuous
   (`cx_api = cx - 0.5`). Their head-camera `T_base_cam` is the real-robot D435, 30 mm and 42.6 deg from our `torso_cam`,
-  and must not be applied to our frames. Numbers: `docs/modules/perception.md`.
+  and must not be applied to our frames.
 * HSV grounding relies on the sim's clean, distinctive colours and has no notion of shape.
 * A sub-millimetre extrinsics deviation (up to 0.017 deg / 0.46 mm) is not root-caused, so it is checked on
   every frame.

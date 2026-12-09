@@ -44,10 +44,10 @@ from_exception(TimeoutError("x")).code      # ErrorCode.TIMEOUT
 | Area | Signature / call | Notes |
 |---|---|---|
 | errors | `ErrorCode`, `ErrorInfo(code, message, detail={}, retryable=None, stage=None)`, `AHError(info)` (`.to_json()`, `AHError.from_json()`), `make_error(code, msg, stage=, detail=, retryable=)`, one constructor per code (`invalid_request`, `target_unreachable`, ...), `from_exception(exc)` | `retryable` defaults come from the table above |
-| logging | `configure_logging(jsonl_path=None, level="INFO", stderr_level="WARNING")`, `get_logger(name)` (-> `ah.<name>`), `request_context(request_id, stage=, run_id=)`, `log_event(logger, level, msg, **fields)` | JSONL to file, quiet stderr |
-| gpu | `pick_gpu(min_free_gb=20.0, prefer=(8, 9), *, gpus=None, environ=None) -> int`, `query_gpus()`, `isaac_env(gpu)`, `jax_env(gpu)`, `apply_env`, `ensure_isaac_lock_permissions()`, `job_tmpdir(root) -> Path` | `AH_GPU=n` overrides the choice. Shell twin: `source scripts/env/host_env.sh isaac|jax <gpu>`. `job_tmpdir` returns `<root>/.tmp` with symlinks resolved (falls back to `/tmp/ah-<uid>` if longer than 75 bytes), so `mp.Manager()` sockets fit Linux's 107-byte path limit even in a code snapshot; shell twin: `scripts/env/tmpdir.sh` |
-| config | `load_config(name, overrides=None, *, model=None, root=None, environ=None)`, `ConfigModel`, `ConfigError`, `dump_resolved`, `config_hash`, `deep_merge`, `apply_overrides`, `interpolate_env` | see below |
-| runs | `RunContext(experiment, config=, seeds=, gpu_id=)` (context manager), `run.path(...)`, `run.write_metrics({...})`, `write_manifest`, `append_index`, `read_jsonl(path) -> list[dict]`, `git_info(root=None)`, `code_snapshot(root=None) -> dict \| None`, `code_snapshot_id(root=None) -> str \| None` | see below |
+| logging | `configure_logging(jsonl_path=None, *, level="INFO", stderr_level="WARNING")`, `get_logger(name="")` (-> `ah.<name>`), `request_context(request_id, *, stage=None, run_id=None)`, `get_request_id()`, `set_request_id(id)`, `set_run_id(id)`, `JsonFormatter`, `log_event(logger, level, msg, **fields)` | JSONL to file, quiet stderr |
+| gpu | `pick_gpu(min_free_gb=20.0, prefer=(8, 9), *, gpus=None, environ=None) -> int`, `query_gpus(timeout_s=10.0) -> list[GpuInfo]`, `parse_nvidia_smi_csv(text)`, `isaac_env(gpu, tmpdir=None)`, `jax_env(gpu)`, `apply_env(env)`, `ensure_isaac_lock_permissions()`, `job_tmpdir(root) -> Path` | `AH_GPU=n` overrides the choice. Shell twin: `source scripts/env/host_env.sh isaac|jax <gpu>`. `job_tmpdir` returns `<root>/.tmp` with symlinks resolved (falls back to `/tmp/ah-<uid>` if longer than 75 bytes), so `mp.Manager()` sockets fit Linux's 107-byte path limit even in a code snapshot; shell twin: `scripts/env/tmpdir.sh` |
+| config | `load_config(name, overrides=None, *, model=None, root=None, environ=None)`, `load_config_dict(...)`, `config_root()`, `ConfigModel`, `ExampleConfig`, `ConfigError`, `dump_resolved(cfg, path)`, `config_hash(cfg)`, `deep_merge`, `apply_overrides`, `interpolate_env` | see below |
+| runs | `RunContext(experiment, *, config=None, seeds=None, gpu_id=None, parent_run_id=None, runs_root=None, command=None, headline_metric_keys=None)` (context manager; `runs_root` defaults to `$AH_RUNS_DIR` or `<repo>/runs`), `run.path(...)`, `run.write_metrics({...})`, `write_manifest`, `append_index`, `read_jsonl(path) -> list[dict]`, `git_info(root=None)`, `submodule_shas(...)`, `repo_root()`, `new_run_id()`, `dir_size_bytes(path)`, `code_snapshot(root=None) -> dict \| None`, `code_snapshot_id(root=None) -> str \| None` | see below |
 | watchdog | `RunWatchdog(timeout_s, *, on_timeout=None, exit_code=75, poll_s=5.0)`, `with wd.guard(key): ...`, `STALL_EXIT_CODE` | ends the process when one guarded step exceeds `timeout_s`, even if the main thread is blocked in native code; `on_timeout(key, elapsed_s)` runs first (e.g. to record a TIMEOUT row); `timeout_s <= 0` disables it |
 
 Log line example:
@@ -87,13 +87,13 @@ with RunContext("exp", config=cfg, seeds={"global": 0}, gpu_id=0) as run:
 
 ## Configs read
 
-`configs/<group>/*.yaml` on behalf of the caller. Every group has an `example.yaml` stub.
+`configs/<group>/*.yaml` on behalf of the caller. The groups `motiongen, tracking, sim, scenes, perception, agent, eval` have an `example.yaml` stub; `adapter, demo, experiments, real` do not.
 
 ## Tests
 
 ```bash
 for e in trajgen sonic; do .envs/$e/bin/python -m pytest tests/unit/test_errors.py tests/unit/test_common_infra.py \
-  tests/unit/test_code_snapshot.py --doctest-modules src/agentic_humanoids/common -q; done
+  tests/unit/test_code_snapshot.py tests/unit/test_common_watchdog.py --doctest-modules src/agentic_humanoids/common -q; done
 scripts/ci/run_checks.sh [-e sonic] [-p "test paths"] [-l "lint paths"] [--sim]     # local quality gate
 ```
 

@@ -45,9 +45,9 @@ server, `run_real.sh`), `deploy_patches/` (gear_sonic_deploy patches, applied to
 Ctrl-C, optional init pose, and the history-pad patch: the stock deploy zero-pads the policy's 10-frame history for 0.2 s after "]", a zero gravity vector the policy
 never saw in training, and the legs jolt; the patch repeats the oldest real entry, as Isaac Lab does).
 
-Inspire hands (separate from the press pipeline): `scripts/real/hand_task.sh` + `robot/inspire_hand.py` find, read and move
-the G1's Inspire RH56 hands over their registers (Ethernet or RS-485), `robot/inspire_hand_sim.py` is a fake hand for
-dry runs. Guide: [docs/inspire_hands.md](../../../docs/inspire_hands.md). Run on the lab G1's two RH56DFTP hands: all 12 joints moved (wiggle).
+Inspire hands (separate from the press pipeline): `scripts/real/hand_task.sh` + `robot/inspire_hand.py` find, read, move,
+calibrate and grasp with the G1's Inspire RH56 hands over their registers (Ethernet or RS-485), `robot/inspire_hand_sim.py` is a fake hand for
+dry runs. Guide: [docs/inspire_hands.md](../../../docs/inspire_hands.md). Run on the lab G1's two RH56DFTP hands (December 7, 2026): all 12 joints moved (wiggle), `calibrate` zeroed idle force, `grasp` reported `HELD` on a handle with either hand and `EMPTY` with empty hands.
 
 ## The start ("]") and the gantry
 The reference starts and ends in the controller's standing pose (`export.start_pose: controller_default`), so "]" asks
@@ -76,8 +76,15 @@ rope slack 8.1-13.5 rad/s (6 runs); patched deploy, rope carrying 5.3-6.6 rad/s 
 * Nothing is executed by this module. A `SUCCEEDED` step means "a checked folder is ready"
   (`provenance.extra.executed_on_robot = False`).
 
+## Example
+
+```bash
+scripts/real/g1_task.sh check                    # workstation readiness for the standing press
+scripts/real/hand_task.sh status                 # read-only Inspire hand state (docs/inspire_hands.md)
+```
+
 ## Tests
 ```bash
-.envs/sonic/bin/python -m pytest -m "not sim and not gpu" tests/unit/test_real_pipeline.py --doctest-modules src/agentic_humanoids/real
+.envs/sonic/bin/python -m pytest -m "not sim and not gpu" tests/unit/test_real_pipeline.py tests/unit/test_inspire_hand.py --doctest-modules src/agentic_humanoids/real
 ```
 The two end-to-end tests need the bank (`runs/motiongen/bank/dc_real_v1`, built by `g1_task.sh setup`).

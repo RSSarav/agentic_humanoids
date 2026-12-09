@@ -53,24 +53,26 @@ post-processing without a GPU.
 ```python
 # trajgen (GPU) or any env with backend "fake"
 from agentic_humanoids.motiongen.service.api import generate_motion, load_models, preflight
-models = load_models("real")                       # once per process (~40 s cold, measured)
-res = generate_motion(req, models=models, cancel=None, out_dir=None)   # MotionRequest | dict | JSON -> MotionResult
+models = load_models("real", warmup=False, deterministic=False)   # once per process (~40 s cold, measured)
+res = generate_motion(req, models=models, cancel=None, cfg=None, out_dir=None)   # MotionRequest | dict | JSON -> MotionResult
 
 # any env (sonic): HTTP client
 from agentic_humanoids.motiongen.service.client import MotionGenClient, generate_motion
 with MotionGenClient("http://127.0.0.1:8765") as c:          # or AH_MOTIONGEN_URL
-    res = c.generate_motion(req, timeout_s=None)              # blocking; never raises
-    job = c.submit(req); res = c.wait(job)                    # async style
+    res = c.generate_motion(req, timeout_s=None, download=True)   # blocking; never raises
+    job = c.submit(req); res = c.wait(job, timeout_s=None)    # async style; c.download(job, res) fetches motion.npz
     c.health(); c.skills(); c.status(job); c.cancel(job)
-res = generate_motion(req, base_url="http://127.0.0.1:8765")  # module-level, same shape as the library call
+res = generate_motion(req, base_url="http://127.0.0.1:8765")  # module-level (client=, base_url=, timeout_s=)
+local_motion_path(res)                                        # Path of the downloaded npz or None
 ```
 
-`MotionRequest` (schema 007): `skill_id` (`press_button_stand` = stand-in-place reach, main mode; `press_button` =
-walk-up), `target{position, frame, frame_pose_world}`, `num_candidates` 1..32 (8), `seed` >= 0, `slow_down_factor`
+`MotionRequest` (schema 007): `skill_id` (generatable = `motiongen.api.generatable_skills()`: `press_button_stand` =
+stand-in-place reach, main mode; `press_button` = walk-up; `pick_side_table`, `pick_top_table`, `pick_ground`), `target{position, frame, frame_pose_world}`, `num_candidates` 1..32 (8), `seed` >= 0, `slow_down_factor`
 [1, 3], `timeout_s`, `end_effector` (`right_rubber_hand` / `left_rubber_hand`), `options`: `mode`
 (live|cache_first|bank_only), `sampling` (`SamplingParams` fields, e.g. `{"respacing": "ddim50"}`), `ik_postpass`,
 `save_candidates`, `robot_base_pose_world` / `pelvis_pose_world` (needed for `world` / `camera` targets), `out_dir`
-(in-process only).
+(in-process only), `variant` (pick skills: `stand` | `approach` | `auto`), `fake` (fault injection, fake backend only).
+The allowed keys are `api.allowed_options` in `configs/motiongen_service.yaml`.
 
 ### Endpoints (047.2)
 
@@ -143,6 +145,24 @@ warm latency (217.8 s vs 102.8 s measured). Default mode differed by up to 0.103
 | `services/motiongen_server/run_gpu.sh` | host-neutral entry to the repo's GPU job runner |
 | `services/motiongen_server/smoke.py` | live client-side smoke (sonic env) -> `runs/motiongen/server_smoke/<run_id>/` |
 | `services/motiongen_server/render_result.py` | MuJoCo EGL clip of returned motions (sonic env, one GPU) |
+
+## Configs
+`configs/motiongen_service.yaml` (`ServiceConfig`): `server.{host, port, backend, load_models_at_startup, warmup,
+jobs_dir, max_queue, watchdog_s, max_body_bytes, keep_finished_jobs, deterministic}`, `api.{default_timeout_s,
+supported_end_effectors, allowed_options}`, `client.{base_url, connect_timeout_s, request_timeout_s, poll_initial_s,
+poll_max_s, poll_factor, default_timeout_s, deadline_grace_s, download_dir}`. `app.py` also takes
+`--set KEY=VALUE` (repeatable) overrides.
+
+## Extending this module
+- **New endpoint:** a branch in `ServiceApp._route` (`server.py`) returning a `Response`; errors as
+  `{"error": ErrorInfo, ...}` with `errors.http_status_for`; a matching `MotionGenClient` method that never raises; tests in
+  `tests/unit/test_motiongen_api_http.py` and the cross-env `tests/contract/test_api1_contract.py`; update the endpoint
+  table here, in `docs/modules/motiongen_service.md` and `docs/apis.md`.
+- **New request option:** add it to `api.allowed_options` in the config and its check in `validation.check_request`.
+- **New generatable skill:** nothing here beyond tests; the service follows `motiongen.api.generatable_skills()` and
+  the registry (`/v1/skills`).
+- **New stage boundary:** call the stage hook from the library (`stage_hook`), so deadlines and cancels act there;
+  the fake engine (`fake.py`) must emit the same boundaries.
 
 ## Environment
 

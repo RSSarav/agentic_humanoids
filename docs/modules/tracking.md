@@ -49,7 +49,7 @@ tr.close()
 |---|---|
 | `SonicTracker(cfg: TrackerConfig | None = None, app_hooks: list[Callable] | None = None)` | launch Isaac + SONIC; `app_hooks` run right after Kit starts |
 | `reset(seed=None, reference=None, *, spawn_xy_yaw=None, settle_s=None, dr_seed=None) -> dict` | standing pose (or spawn on `reference` frame 0), optional env-local `(x, y, yaw)`; clears history, guards, telemetry |
-| `set_motion(motion, **kw) -> dict` / `set_reference(q, root_pos, root_quat, fps, *, align, lead_in_s, ground_fix_m, end_hold_s, time_scale, name, source)` | hot-swap a reference, no reset; returns the segment (incl. `contact_lib_frame`) |
+| `set_motion(motion, **kw) -> dict` / `set_reference(q, root_pos, root_quat, fps, *, align, lead_in_s, ground_fix_m, end_hold_s, time_scale, name, source, smpl)` (alias `chain_reference`) | hot-swap a reference, no reset; returns the segment (incl. `contact_lib_frame`) |
 | `step(n)` | StepInfo `{time_s, ref_idx, ref_done, guard, status, q, qd, root_pos, root_quat, body_pos, ...}` |
 | `run_until_ref_done(max_s, extra_hold_s)` | run until the motion ends, a guard trips, SONIC terminates, or the time budget runs out |
 | `execute(motion, *, max_s=120.0, extra_hold_s=0.0, telemetry_path=None, **kw) -> dict` | RunSummary `{status: ok/fell/fault/timeout/invalid, error, steps, time_s, mpjpe_l_mm, pelvis_drift_m}`; never raises for runtime faults |
@@ -57,6 +57,8 @@ tr.close()
 | `set_button(xyz, yaw)`, `button_travel()`, `add_step_callback(fn)` | scene helpers, in-loop detectors |
 | `telemetry_arrays()`, `save_telemetry(path, meta)` | per-step arrays (`telemetry/1`) |
 | `SegmentQueue(tracker, max_s_per_segment=120.0, stop_on_error=True)` | `.push(m, ...)`, `.run()`, `.on_segment_end(cb)`, `.hold(s)` |
+| `list_example_clips()`, `clip_info(name)`, `load_example_clip(name) -> CanonicalMotion` (`tracking.example_clips`) | SONIC's 13 shipped example clips as `CanonicalMotion` (source of the `play_motion` skill) |
+| `load_telemetry`, `mpjpe_l`, `mpjpe_g`, `compare_runs`, `validate_file`, `GuardSet`, `PlaybackClock` | telemetry I/O and metrics, guards, playback clock |
 
 Telemetry (`telemetry/1`, read by `eval.telemetry`): per step `time_s, ref_idx, robot_q, ref_q, robot_root_pos/quat,
 ref_root_pos/quat, robot_body_pos/ref_body_pos (14,3), actions, terminated, ref_done, guard_code`, hand positions,
@@ -73,15 +75,17 @@ SMPL encoder (`use_encoder: smpl`): every reference then needs an SMPL track fro
 `configs/tracking.yaml`: `checkpoint` (`submodules/GR00T-WholeBodyControl/sonic_release/last.pt`), `gpu`
 (null = the caller's `CUDA_VISIBLE_DEVICES` or `$AH_GPU`), `use_encoder`, the switches `domain_randomization`,
 `dr_per_reset`, `observation_corruption`, `push_events`, `sonic_terminations`, `num_envs`, `reset_physics`,
-`contact_force_threshold_n`, `work_dir`. Also `configs/scenes/button.yaml` (via `scene:`) and
+`contact_force_threshold_n`, `deterministic_physics`, `settle_s`, `enable_cameras`, `ground_fix_m`,
+`height_check(_tol_m)`, `end_hold_s`, `lead_in_s`, `velocity_source`, `scene`, `props`, `max_wall_s`, `guards`, `work_dir`.
+Also `configs/tracking/example_clips.yaml` (SONIC example clips, `example_clips.py`, used by the `play_motion` skill). Also `configs/scenes/button.yaml` (via `scene:`) and
 `configs/tracking_studies.yaml` (E6/R153 studies).
 
 ## Tests
 
 ```bash
 .envs/sonic/bin/python -m pytest tests/unit/test_tracking_*.py --doctest-modules src/agentic_humanoids/tracking -q   # CPU, seconds
-services/motiongen_server/run_gpu.sh <gpu> logs/tracking_sim.log .envs/sonic/bin/python -m pytest tests/sim/test_tracking_sim.py -m sim -q
-services/motiongen_server/run_gpu.sh <gpu> logs/tracking_final.log scripts/tracking/run_final_validation.sh   # all stages + clips, ~75 min
+scripts/remote/clifford/run_job.sh <gpu> logs/tracking_sim.log .envs/sonic/bin/python -m pytest tests/sim/test_tracking_sim.py -m sim -q
+scripts/remote/clifford/run_job.sh <gpu> logs/tracking_final.log scripts/tracking/run_final_validation.sh   # all stages + clips, ~75 min
 ```
 
 Single stages: `scripts/tracking/validate_tracking.py --stage <main|g2d|guards|dc14|chain3|hold300|sanity|analytic|dr|drseeds|slowdown|numenvs|parity|reset>`,

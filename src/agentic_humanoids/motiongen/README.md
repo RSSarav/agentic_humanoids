@@ -72,6 +72,11 @@ repeat bit-exactly on identical inputs; only the PyRoki/JAX retarget solve diffe
 rad, amplified to ~0.04 rad by the refine). Call `load_models` first in a process: a JAX backend started earlier ignores
 the flag (`LoadedModels.determinism["late"]` says so). Probe: `scripts/motiongen/determinism_probe.py`.
 
+Other `api` helpers (no model): `resolve_target(req) -> ResolvedTarget` (robot_base target + arm),
+`check_reachability(variant, target_rb, side, cfg)`, `request_reachability(req, cfg=None)` (the 037 gate a request
+would hit, button and pick; the API-1 server's pre-flight), `generatable_skills()` (`press_button`,
+`press_button_stand`, `pick_side_table`, `pick_top_table`, `pick_ground`), `config_hash(cfg)`.
+
 Lower-level entry points: `pipelines.button.generate_button_candidates(target, frame, variant, seed, K, params=...)`
 (27-DoF candidate dicts, no IK/ranking), `ranking.rank(list[RankCandidate]) -> RankedResult`,
 `cache.MotionBank`, `mirror.mirror_motion`, `bench.build_cells/result_row/summarize`, `latency.select_config`.
@@ -91,7 +96,7 @@ Lower-level entry points: `pipelines.button.generate_button_candidates(target, f
 | `blas.py` | limits numpy's OpenBLAS pool around small IK solves (64 threads cost ~6 s per solve on a loaded host) |
 | `determinism.py` | `generation.deterministic` switch (XLA deterministic ops / torch deterministic algorithms), applied by `load_models` |
 | `config.py` | loads `configs/motiongen/motiongen.yaml`, repo/TrajGen paths |
-| `registry.py` + `configs/skills.yaml` | skill registry (issue 030): 8 skills, status, prompts, templates, aliases, version hash (pick variants: `configs/motiongen/pick.yaml`) |
+| `registry.py` + `configs/skills.yaml` | skill registry (issue 030): 9 skills (incl. `play_motion`), status, prompts, templates, aliases, version hash (pick variants: `configs/motiongen/pick.yaml`) |
 | `hint_frame.py` | robot_base/world/pelvis target <-> HumanML3D hint frame, per-skill human_from_robot maps, boxes (031.1); `file` profile + optional `calibration_key` (a map of a multi-map set) and its `hint_clip` (`HintPoint.clipped`) |
 | `calibration.py` + `configs/motiongen/hint_calibration.yaml` | 031.2 hint -> hand calibration: map fits (offset / height_affine / per_axis / affine / height_quadratic), leave-one-hint-out CV, inverse checks, the calibration set and its loader switch (`calibration_overrides`, `with_calibration`; opt-in for every key except `press_button`; `default_keys` lists the keys the default configs read) |
 | `hints.py` | bit-exact port of the upstream hint functions as templates (032.1) |
@@ -117,7 +122,8 @@ writes the shipped file), `determinism_probe.py` (per-stage GPU determinism chec
 results, sonic env), `m2a_report.py` (writes the M2A results report incl. exact re-run commands),
 `run_button_pipeline.py` / `render_candidates.py` (raw 27-DoF candidates; `--profile` / `--offset` replace the hint map
 of the variant's skill, `hint_frame.per_skill.<skill>`, and `summary.json` records the profile the candidates used),
-`ref_generate.py` (upstream CLI reference for the sampler test), `smoke_retarget.py`, `calib_study.py` (031.2: grid sweep through API-1, wide hint-space grid,
+`ref_generate.py` (upstream CLI reference for the sampler test), `smoke_retarget.py`, `refine_equivalence_probe.py` (032.3 probe), `pick_experiments.py` / `pick_report.py` /
+`render_pick_clip.py` (pick study, report, clip), `calib_study.py` (031.2: grid sweep through API-1, wide hint-space grid,
 fit, held-out A/B against `study.baseline`; `main(argv, models)` for a CPU dry run) + `calib_report.py` (writes
 the calibration report).
 
@@ -182,11 +188,11 @@ the calibration report).
 |---|---|---|---|---|---|
 | press_button | supported | yes | wrist_press | button_approach | walk up, press, retract (upstream Button_Press_sim) |
 | press_button_stand | supported | yes | wrist_press_stand | button_stand | pelvis held, stand in place (upstream Button_Press_real) |
-| reach | experimental | no | wrist_reach_hold | button_approach | press schedule without the retract; no upstream generator |
+| reach | experimental | no | wrist_reach_hold | button_approach | press schedule without the retract; no upstream generator; not in `api.generatable_skills()`, so `generate_motion` does not run it |
 | pick_side_table | experimental | no | wrist_hold_lift (approach) / wrist_lift_stand (stand) | pick_side | 038; variants stand / approach / auto (pick.yaml) |
 | pick_top_table | experimental | no | wrist_top_lift_stand | pick_top | 039 research skill; top-approach gate |
 | pick_ground | experimental | no | wrist_ground_pick | pick_ground | 040 research skill; grasp points >= ~0.25 m only |
-| kick_ball, sit | unsupported | no | foot_kick / none | none | scene + detector only |
+| kick_ball, sit | unsupported | no | foot_kick / pelvis_sit | none | scene + detector only; `pelvis_sit` is not in `hints.TEMPLATES` (no generator) |
 | play_motion | experimental | yes | none | none | 155: `target_kind: named_clip`; plays a shipped SONIC example clip by name through API-2 (`orchestrator/play_motion.py`); nothing is generated, so `hint_template`, `pipeline` and `text_prompt` must be null (the only kind allowed to omit them; `SkillSpec` and `validate_refs` enforce it) |
 
 Hint templates ready for skills not yet registered (bit-exact against upstream, `tests/unit/test_motiongen_hints_squat_punch.py`):
@@ -194,8 +200,23 @@ Hint templates ready for skills not yet registered (bit-exact against upstream, 
 on frames [36,44) / [38,42); prompt "A person squats in place and stands up.") and `wrist_punch` (160, upstream
 `wrist_boxing`: right wrist at the target on [20,40); prompt "a person performs a single boxing punch with his right hand").
 
-Add a skill: add a block to `configs/skills.yaml` (prompt copied verbatim from upstream; a test greps for it), add a
-template to `hints.TEMPLATES` if needed, add a pipeline id to `pipelines.PIPELINE_IDS`, run the unit tests.
+## Extending this module
+
+- **New generated skill:** (1) add a block to `configs/skills.yaml` (`status`, `status_reason`, `agent_enabled`,
+  `text_prompt` copied verbatim from upstream: a test greps for it; `hint_template`, `pipeline`, `effector`,
+  `target_kind`, `hint_box_hml`, `workspace`); (2) add the hint template to `hints.TEMPLATES` (or
+  `pick/hint_templates.PICK_TEMPLATES`) with a bit-exact test against upstream like
+  `tests/unit/test_motiongen_hints_squat_punch.py`; (3) add the pipeline id to `pipelines.PIPELINE_IDS` and its module
+  under `pipelines/`; (4) make `api.generate_motion` route it (`api.SKILL_VARIANT` for button-style skills, or a branch
+  like `pick/api.py`) so it appears in `generatable_skills()`; (5) a per-skill hint map in
+  `configs/motiongen/motiongen.yaml` `hint_frame.per_skill` and, if needed, `generation.skill_sampling`; (6) a reachability
+  model in `ik/` if the effector differs. `Registry.validate_refs()` reports unresolved template / pipeline ids.
+- **Non-generated skill** (like `play_motion`): `hint_template`, `pipeline` and `text_prompt` must be null and
+  `target_kind` set (`SkillSpec` enforces it); execution lives in the orchestrator.
+- **New ranking term:** `ranking.register_scorer(name)` + a weight in `configs/motiongen/ranking.yaml`.
+- Contracts: outputs are `CanonicalMotion` (29 joints MuJoCo order, wxyz, soles at z = 0, +0.035 m applied once by the
+  adapter importer); data leaves the trajgen env only as `.npz` + JSON; new numbers go in `configs/motiongen/`; picks
+  must report `grasp_mode: attach`. Run the CPU tests above, and the GPU tests for sampler / pipeline changes.
 
 ## Pick skills (038/039/040)
 
@@ -244,7 +265,8 @@ Decisions (pick numbers: `docs/results.md`, Generation):
   (`Pick_real1/refine_motions_top.py`: palm-down orientation cost, 0.15 m descent, table collision), not diffusion.
 * Ground pick: the 037 maps (waist fixed) reach grasp points >= ~0.25 m above the floor from the measured crouch; lower
   ground objects answer TARGET_UNREACHABLE (out of workspace), never generated.
-* Calibration per profile (`configs/motiongen/calib_pick_<profile>.yaml`, provisional, by `pick_experiments.py calib`;
+* Calibration per profile (`configs/motiongen/calib_pick_<profile>.yaml`: `calib_pick_side_stand`, `calib_pick_side_approach`,
+  `calib_pick_top_stand`, `calib_pick_ground`; provisional, by `pick_experiments.py calib`;
   walk-up from the 67 shipped Pick_sim2 clips: hand = hint + (0.074, 0.012, -0.172), rms 4.4 cm).
 * Pick bank: `runs/motiongen/bank_pick/v1` (entries keyed `<skill>:<profile>`, right-handed), `options.mode = bank_only`.
 

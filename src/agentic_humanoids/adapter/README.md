@@ -10,7 +10,7 @@ Interface page: `docs/modules/adapter.md`. Results: `docs/results.md` (Adapter).
 ## Environments
 Pure numpy/scipy (+ `joblib` for the exporter) except `import_dc.py`, which unpickles jax/jaxlie/torch objects and therefore runs
 in **trajgen** (`.envs/trajgen/bin/python`, set `JAX_PLATFORMS=cpu`). Everything else, including `fk.py`, imports in trajgen,
-sonic and dreamcontrol. Data crosses envs only as `CanonicalMotion .npz` (never pickled jax/torch).
+sonic and dreamcontrol; `native29.DualRetargeter` itself runs only in trajgen (it imports DreamControl's retarget and `motiongen.trajgen_env` on construction). Data crosses envs only as `CanonicalMotion .npz` (never pickled jax/torch).
 
 ## Pipeline
 ```
@@ -24,21 +24,21 @@ q29 (any 29-DoF source) --map_29_to_27 (strict: reject non-zero waist, or arm re
 | file | purpose |
 |---|---|
 | `g1_kinematics.py` | GENERATED (`scripts/tools/gen_g1_kinematics.py`, `--check`): MJCF tree/axes/foot spheres, URDF limits + velocity limits + rubber-hand offset |
-| `joint_map.py` | `map_27_to_29` / `map_29_to_27` by name (waist roll/pitch = MuJoCo idx 13, 14, filled 0); `map_29_to_27` is strict |
-| `strict.py` | strict 27+zeros contract: `check_waist` (WAIST_NONZERO), `mapping_report`, `apply_waist_policy`, `enforce_strict`, `reik_arms`, `WaistNonZeroError` |
-| `fk.py` | numpy FK for the 30 MJCF bodies, `fk_positions`, `effector_pos` (incl. `*_rubber_hand`), `foot_sole_points/height` |
-| `root.py` | `convert_root` (SE3 wxyz_xyz -> pos + wxyz), `reground` (constant +0.035 m or FK `sole`), `min_sole_z` |
-| `report.py` | `Issue`, `ValidationReport`, `CODES` |
-| `validate.py` | 043 checks (`check_*`), `validate`, `validate_arrays`, `repair`, `limits_table`, `velocity_limits` |
-| `contact.py` | 044 `contact_labels`, `contact_stats`, `check_contact` |
-| `resample.py` | 045 `resample(motion, fps_out, method, return_qd)`, `output_length` (== SONIC loader count) |
-| `timescale.py` | 046 `time_scale(motion, factor | {phase: factor})` |
-| `blend.py` | 133 `blend_from_state`, `quintic_hermite` |
-| `export_sonic.py` | 132 `export_motionlib`, `motion_to_entry`, `DOF_AXIS` |
-| `import_dc.py` | 134 `import_dc_pkl/dict/folder`, CLI, `MotionImportError` |
-| `config.py` | `AdapterConfig`, `load_adapter_config` (reads `configs/adapter/adapter.yaml`) |
-| `smpl_converter.py` | 148 / E6: human joint positions (HumanML3D / DreamControl) -> SONIC SMPL-encoder inputs (`human_to_sonic_smpl`), analytic fit of SONIC's SMPL-X skeleton, `validate_on_sonic_sample`; `configs/adapter/smpl_converter.yaml` |
-| `native29.py` | 153 / R29: `DualRetargeter` (DreamControl's PyRoki retarget, unchanged, with the 27- and the free-waist 29-DOF G1; trajgen), `solver_frame_map`, `choose_layout`, `transfer_delta`; `configs/adapter/native29.yaml` |
+| `joint_map.py` | `map_27_to_29(q27, names27=DC_JOINT_NAMES, waist_fill=0.0)` / `map_29_to_27(q29, names29=G1_JOINT_NAMES, policy=None, cfg=None, return_report=False)` by name, `DC_JOINT_NAMES`, `WAIST_FIXED_JOINTS`, `JointMapError` (waist roll/pitch = MuJoCo idx 13, 14, filled 0); `map_29_to_27` is strict |
+| `strict.py` | strict 27+zeros contract: `check_waist` (WAIST_NONZERO), `mapping_report`, `apply_waist_policy`, `enforce_strict(motion, cfg=None, policy=None) -> (motion, report)`, `reik_arms`, `waist_nonzero_mask`, `measured_blend_frames`, `measure_reik`, `WAIST_IDX`, `POLICIES` (`reject`, `arm_reik`), `WaistNonZeroError`; CLI `python -m agentic_humanoids.adapter.strict <npz_dir> <out.json> [--limit N]` (re-IK measurement) |
+| `fk.py` | numpy FK for the 30 MJCF bodies, `fk_bodies`, `fk_positions(q, root_pos, root_quat_wxyz, links=DEFAULT_FRAME_LINKS)`, `effector_pos(..., name="right_rubber_hand")`, `foot_sole_points/height`, `BODY_NAMES`, `RUBBER_HAND_OFFSET` |
+| `root.py` | `convert_root` (SE3 wxyz_xyz -> pos + wxyz), `reground(motion, method=None, offset_m=None, frames=None, force=False, cfg=None)` (constant +0.035 m or FK `sole`), `min_sole_z`, `GroundingError` (INVALID_REQUEST) |
+| `report.py` | `Issue`, `ValidationReport`, `CODES` (validation code table) |
+| `validate.py` | 043 checks (`check_*`), `validate(motion, cfg=None, limits="mjcf", contact=False, attach=False)`, `validate_arrays`, `repair(motion, cfg=None, limits="mjcf") -> (motion, repairs)`, `limits_table(source="mjcf")`, `velocity_limits` |
+| `contact.py` | 044 `ContactStats`, `contact_labels`, `contact_stats`, `check_contact(motion, cfg=None) -> (stats, issues)` |
+| `resample.py` | 045 `resample(motion, fps_out=50.0, method="linear", return_qd=False, clamp=True)`, `resample_arrays`, `map_phase_indices`, `output_length` (== SONIC loader count) |
+| `timescale.py` | 046 `time_scale(motion, factor: float \| {phase: factor}, method="cubic", return_qd=False, cfg=None)`, `SlowDownError` (INVALID_REQUEST) |
+| `blend.py` | 133 `blend_from_state(motion, q_now, root_pose_now, qd_now=None, duration_s=None, method="minjerk", return_qd=False, cfg=None)`, `quintic_hermite` |
+| `export_sonic.py` | 132 `export_motionlib(motions, path, extra_height_m=0.0, compress=True, cfg=None, policy=None) -> Path`, `motion_to_entry(motion, extra_height_m=0.0)`, `DOF_AXIS`, `EXPORTER_VERSION`, `ExportError` (INVALID_REQUEST) |
+| `import_dc.py` | 134 `import_dc_pkl(path, task=None, cfg=None, run_validation=True)`, `import_dc_dict(d, task, kind="sim", source_path=None, cfg=None, run_validation=True)`, `import_dc_folder(folder, out_dir, task=None, cfg=None, limit=None, pattern="*_n.pkl")`, `load_dc_pkl`, `task_from_path`, `to_numpy`, CLI, `MotionImportError` (GENERATION_FAILED, `detail.reason`) |
+| `config.py` | `AdapterConfig` (sections `ground, importer, validation, contact, resample, timescale, blend, strict` + `waist_fill`), `load_adapter_config(overrides=None)` (reads `configs/adapter/adapter.yaml`) |
+| `smpl_converter.py` | 148 / E6: human joint positions (HumanML3D / DreamControl) -> SONIC SMPL-encoder inputs (`human_to_sonic_smpl(p_world, fps, skeleton=None, cfg=None)`), analytic fit of SONIC's SMPL-X skeleton (`Skeleton`, `load_skeleton`, `fit_global_rotations`, `fk_global`), `save_smpl_track` / `load_smpl_track`, `validate_on_sonic_sample`, `load_converter_config`; `configs/adapter/smpl_converter.yaml` |
+| `native29.py` | 153 / R29: `DualRetargeter` (DreamControl's PyRoki retarget, unchanged, with the 27- and the free-waist 29-DOF G1; trajgen), `solver_frame_map`, `choose_layout`, `alignment_residual`, `is_aligned`, `transfer_delta`, `to_mj29`, `load_native29_config`; `configs/adapter/native29.yaml` |
 
 ## SMPL converter (issue 148, E6) and native 29-DOF retarget (issue 153, R29)
 **SMPL converter.** SONIC's SMPL encoder reads 24 SMPL joints that SONIC computes with its own SMPL-X FK
@@ -130,7 +130,7 @@ export_motionlib(
     {"button0": m}, "runs/x/clips.pkl"
 )  # SONIC motion-lib dict + runs/x/clips.pkl.meta.json
 ```
-Bulk CLI: `JAX_PLATFORMS=cpu .envs/trajgen/bin/python -m agentic_humanoids.adapter.import_dc <folder> <out_dir> --task Button_Press` -> `<out_dir>/*.npz`, `summary.csv`, `summary.json`.
+Bulk CLI: `JAX_PLATFORMS=cpu .envs/trajgen/bin/python -m agentic_humanoids.adapter.import_dc <folder> <out_dir> [--task Button_Press] [--limit N]` -> `<out_dir>/*.npz`, `summary.csv`, `summary.json`.
 
 ## 133 and the SONIC evaluation reset
 In SONIC evaluation the environment teleports the robot to the reference start: under `is_evaluating` the reset sets `motion_start_time_steps = 0`
@@ -143,10 +143,22 @@ the joints follow a quintic (min-jerk) Hermite to the reference state and veloci
 JAX_PLATFORMS=cpu .envs/trajgen/bin/python -m pytest tests/unit/test_adapter_*.py --doctest-modules src/agentic_humanoids/adapter -q          # needs the DC data under runs/ or submodules/
 CUDA_VISIBLE_DEVICES= .envs/sonic/bin/python -m pytest tests/unit/test_adapter_*.py tests/sim/test_adapter_sonic_roundtrip.py --doctest-modules src/agentic_humanoids/adapter -q   # sonic: SONIC loader + MuJoCo FK
 ```
-Evidence scripts: `scripts/adapter/{run_adapter_report,validate_shipped,fk_equivalence,sonic_loader_check,export_clips,make_phase1_M2B_clip,write_results_md}.py`.
+Evidence scripts: `scripts/adapter/{run_adapter_report,run_shipped_import,validate_shipped,fk_equivalence,sonic_loader_check,export_clips,make_phase1_M2B_clip,write_results_md}.py` (see `scripts/adapter/README.md`; `write_results_md.py` writes into the git-ignored `internal/`).
 
 ## Known limits
 Open_Drawer (195 vs 215) motions are rejected by design. Pick tag is 21-55 mm from the hand origin. Grounding uses a constant, so 9-25 mm of sole penetration remains during walking (reported, not removed).
 `time_scale` maps `contact_frame` to the nearest output frame (exact only for integer global factors). SONIC's loader replaces slow joints by the midpoint of neighbouring frames (see results doc, section 7).
 The strict rule has no pass-through policy: native free-waist 29-DoF references (issue 153) cannot go through `map_29_to_27` / `export_motionlib` unchanged; they must be
 fed to tracking directly or the user must approve a relaxation. `motion_to_entry` is the raw, unchecked conversion.
+
+## Extending this module
+- New conversion or check steps go in their own small file here (one issue per file, as above) and take an optional
+  `cfg: AdapterConfig`; new thresholds go in `configs/adapter/adapter.yaml` and the matching pydantic section in
+  `config.py` (unknown keys are rejected). New validation codes go in `report.CODES` and in the table above. Add the
+  submodule to `__all__` in `__init__.py`.
+- Tests: `tests/unit/test_adapter_<topic>.py` (CPU; shared fixtures in `tests/unit/_adapter_helpers.py`), a docstring
+  example per public function, and `tests/sim/test_adapter_sonic_roundtrip.py` if the SONIC export changes.
+- Contracts that must not break: output is `CanonicalMotion` (29 MuJoCo-order joints, wxyz, sole at z = 0); the
+  +0.035 m ground fix happens exactly once (`reground`, recorded in `provenance["grounded"]`) and the exporter never
+  shifts heights; the strict 27 + zeros rule (non-zero waist roll/pitch rejected unless `arm_reik`); xyzw only inside
+  `motion_to_entry`; errors are `AHError` subclasses, never bare exceptions across the module boundary.

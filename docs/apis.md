@@ -27,7 +27,7 @@ load_models(cfg: dict | None = None, *, eager: bool = True) -> LoadedModels     
 generate_motion(req: MotionRequest | dict, *, models: LoadedModels | None = None, cfg: dict | None = None) -> MotionResult
 # service-grade wrapper (trajgen; backend "fake" runs on CPU in any env): agentic_humanoids.motiongen.service.api
 load_models(backend: str = "real", *, warmup: bool = False, backend_obj=None, deterministic: bool = False) -> LoadedModels
-generate_motion(req, *, models=None, cancel: CancelToken | None = None, cfg=None, out_dir=None, job_id=None,
+generate_motion(req: MotionRequest | dict | str | bytes, *, models=None, cancel: CancelToken | None = None, cfg=None, out_dir=None, job_id=None,
                 queue_s=None, remote=False) -> MotionResult        # + request validation, deadline, cancellation
 preflight(req: MotionRequest) -> ErrorInfo | None                    # frame resolution + reachability gate, ms
 # HTTP client (any env with httpx): agentic_humanoids.motiongen.service.client
@@ -63,7 +63,7 @@ better), ee_error_mm (FK contact error after IK), rejection_reasons, metrics)]`,
 | NO_FEASIBLE_CANDIDATE | every candidate rejected (`detail.reasons` per candidate) | yes |
 | TIMEOUT / SERVICE_UNAVAILABLE / INTERNAL | deadline passed (state `TIMED_OUT`) / cannot connect or queue full / bug | yes / yes / no |
 
-HTTP endpoints (`services/motiongen_server`, binds loopback only): `POST /v1/motions:generate` -> 202 `{job_id}`
+HTTP endpoints (`services/motiongen_server`, binds loopback only): `POST /v1/motions:generate` -> 202 `{job_id, request_id, state, links}`
 or 422/413/503 `{error, result}`; `GET /v1/jobs/{id}`; `GET /v1/jobs/{id}/motion.npz`; `DELETE /v1/jobs/{id}`
 (cancel); `GET /v1/skills`; `GET /healthz`. Details: [motiongen_service](modules/motiongen_service.md).
 
@@ -102,7 +102,7 @@ arm IK, then an online arm servo during the pre-press hold. Other presets: `C3` 
 loop), `C2` (drift warp), `C4`, `C5`, `C3p` (see [orchestrator](modules/orchestrator.md)).
 
 `ExecutionResult` fields: `status` (`SUCCEEDED` = detector success | `TASK_FAILED` = executed, no press |
-`ABORTED` = `ROBOT_FELL` | `ERROR` = could not execute), `metrics` (`success, mpjpe_l_mm, mpjpe_g_mm,
+`ABORTED` = a guard fired (`ROBOT_FELL` / tracking fault) | `ERROR` = could not execute), `metrics` (`success, mpjpe_l_mm, mpjpe_g_mm,
 ee_err_world_mm_at_contact, ee_err_pelvis_mm, min_ee_target_dist_mm, fell, duration_s, tracking_err_mm,
 drift_mm, predicted_error_mm, ...`), `motion_path`, `telemetry_path`, `run_dir`, `error`, `retries`, `timings`,
 `provenance.extra` (`condition`, `workspace`, `escalation`, `error_split_mm`, ...). A target outside the reachable
@@ -159,7 +159,7 @@ ERROR`), `decisions[AgentDecision(skill_id, object_id, motion, slow_down_factor,
 `mode`, assumptions); `provenance.provider` names the agent provider.
 
 Retry policy (`configs/orchestrator_retry.yaml`): regenerate with a new seed on GENERATION_FAILED /
-NO_FEASIBLE_CANDIDATE (3 attempts); back off on SERVICE_UNAVAILABLE; recapture once on PERCEPTION_FAILED; ask the
+NO_FEASIBLE_CANDIDATE (3 attempts); retry TIMEOUT once (2 attempts); back off (1, 2, 4 s) on SERVICE_UNAVAILABLE; recapture once on PERCEPTION_FAILED; ask the
 agent again once on AGENT_INVALID_OUTPUT. A fall or tracking fault aborts with no retry. AMBIGUOUS_INSTRUCTION
 becomes NEEDS_CLARIFICATION. `benchmark_mode: true` turns all retries off.
 
@@ -170,4 +170,5 @@ task = execute_instruction("Press the elevator button", None, rt, {"case_id": "d
 task.status.value, [d.skill_id for d in task.decisions]                 # ('SUCCEEDED', ['press_button'])
 ```
 
-CLI: `scripts/orchestrator/ah.sh run-instruction "Press the elevator button" --case-id direct_001 --button 1.6 0.1 1.0`.
+CLI: `scripts/orchestrator/ah.sh run-instruction "Press the elevator button" --case-id direct_001 --button 1.6 0.1 1.0`
+(other flags: `--cassette`, `--provider` (default `replay`), `--seed`, `--out`, `--gpu`, `--condition`, `--set a.b=v`).

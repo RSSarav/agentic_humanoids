@@ -93,9 +93,15 @@ Conditions (`condition=` argument, `SkillRequest.options["condition"]`, or `--co
 | C4 | C3 without the IK post-pass |
 | C5, C5+S2 | C3 with an IK-only reach reference instead of DreamControl |
 
-API-3 is a state machine: OBSERVE -> PERCEIVE -> DECIDE (replayed agent) -> GROUND -> VALIDATE -> EXECUTE_SKILL ->
+Besides the button presses above, API-2 dispatches `play_motion` (one named SONIC example clip, open loop;
+`play_motion.py`, `configs/orchestrator_play_motion.yaml`), the pick skills `pick_side_table`, `pick_ground` and
+`place` (`orchestrator/pick/`, `configs/orchestrator_pick.yaml`, attachment grasp) and any executor registered in
+`skill_executors` (see below).
+
+API-3 is a state machine (`state_machine.py`, `TRANSITIONS` is the single source of truth): OBSERVE -> PERCEIVE ->
+DECIDE (agent provider: `replay` by default, or any provider from `configs/pipeline.yaml` / `--provider`) -> GROUND -> VALIDATE -> EXECUTE_SKILL ->
 VERIFY -> (GROUND for the next plan step) -> DONE. Any state can end in ABORTED (cancel, fall), ERROR (timeout,
-system error) or NEEDS_CLARIFICATION. It has per-state timeouts and the retry policy.
+system error); NEEDS_CLARIFICATION is reached from DECIDE. It has per-state timeouts and the retry policy.
 
 ## Public interface
 
@@ -110,8 +116,9 @@ task = execute_instruction("Press the elevator button", None, InstructionRuntime
 ```
 
 CLI (`scripts/orchestrator/ah.sh` = `python -m agentic_humanoids.orchestrator.cli`): `run-skill --skill S --target
-X Y Z [--frame robot_base] [--condition C] [--open-loop] [--dry-run] [--out DIR] [--gpu N] [--set a.b=v]` and
-`run-instruction "TEXT" [--case-id ID] [--button X Y Z] [--condition C]`. It prints exactly one JSON line. Exit
+X Y Z [--frame robot_base] [--slow-down F] [--seed N] [--condition C] [--open-loop] [--dry-run] [--out DIR] [--gpu N]
+[--set a.b=v ...]` and `run-instruction "TEXT" [--case-id ID] [--cassette PATH] [--provider replay] [--button X Y Z]
+[--seed N] [--condition C] [--out DIR] [--gpu N] [--set a.b=v ...]`. It prints exactly one JSON line. Exit
 codes: 0 SUCCEEDED, 1 TASK_FAILED, 2 validation, 3 ERROR, 4 ABORTED, 5 NEEDS_CLARIFICATION, 6 unavailable.
 
 Run directory: `result.json`, `plan.json`, `approach.json`, `motion_reach.npz`, `telemetry.npz`; for API-3 also
@@ -123,7 +130,8 @@ Run directory: `result.json`, `plan.json`, `approach.json`, `motion_reach.npz`, 
 
 `configs/orchestrator.yaml` (condition presets, approach, re-grounding, press clip, servo, drift warp, `banks`,
 `api1` source, `state_timeouts_s`, CLI ranges, `tracker_overrides`), `configs/orchestrator_retry.yaml` (retry
-policy, `benchmark_mode`), and through the tracker `configs/tracking.yaml` and `configs/scenes/button.yaml`.
+policy, `benchmark_mode`), `configs/orchestrator_pick.yaml` (pick / place), `configs/orchestrator_play_motion.yaml`,
+`configs/pipeline.yaml` / `configs/pipeline_full.yaml` (`agent.provider`, `perception.backend`, `motion.source`), and through the tracker `configs/tracking.yaml` and `configs/scenes/button.yaml`.
 Banks: `runs/orchestrator/bank/press_stand` (built by `scripts/orchestrator/build_press_bank.py`) and
 `runs/import_dc/Button_Press` (adapter import), see
 [getting_started](../getting_started.md#3-local-data-some-modules-read-built-from-the-submodules).
@@ -133,14 +141,15 @@ Banks: `runs/orchestrator/bank/press_stand` (built by `scripts/orchestrator/buil
 ```bash
 OMP_NUM_THREADS=2 CUDA_VISIBLE_DEVICES= .envs/sonic/bin/python -m pytest tests/unit/test_orchestrator_*.py \
   --doctest-modules src/agentic_humanoids/orchestrator -q -p no:cacheprovider          # CPU, 1-2 min
-OMP_NUM_THREADS=4 services/motiongen_server/run_gpu.sh <gpu> logs/orch_test_sim.log .envs/sonic/bin/python -m pytest \
+OMP_NUM_THREADS=4 scripts/remote/clifford/run_job.sh <gpu> logs/orch_test_sim.log .envs/sonic/bin/python -m pytest \
   tests/sim/test_orchestrator_sim.py -m sim -q -p no:cacheprovider                    # Isaac + SONIC
 ```
 
 Experiment scripts: `scripts/orchestrator/run_m2e_m3d.sh` (re-grounding grids, hold check, drift warp),
 `run_nl_button.py` (API-3 benchmark), `run_nl_demo.py` + `render_nl_demo.py` (end-to-end skills demo through API-3,
 `configs/demo_nl_skills.yaml`), `run_full_pipeline.sh` (everything live: Claude agent, live-camera perception, live
-API-1; `configs/pipeline_full.yaml`), `summarize_runs.py`, `render_press_clip.py`. Always cap BLAS threads
+API-1; `configs/pipeline_full.yaml`), `summarize_runs.py`, `render_press_clip.py`, `run_play_motion.py` + `render_play_motion_clip.py` (`play_motion`),
+`pick_run.py` + `pick_report.py` / `pick_compare.py` / `pick_render_clip.py` (pick / place). Always cap BLAS threads
 (`OMP_NUM_THREADS`).
 
 New skills plug in through `orchestrator.skill_executors.register_skill_executor(skill_id, run, validate=None)`:

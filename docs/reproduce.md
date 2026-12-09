@@ -29,7 +29,7 @@ The measured reference machine was Ubuntu 22.04 with RTX 3090 GPUs (24 GB) and N
 | `git`, `curl`, `tar`; `bwrap` (unprivileged user namespaces) | bwrap is needed only for `AH_ISOLATE=bwrap` |
 | network at install time | github.com, huggingface.co, drive.google.com, pypi.org, pypi.nvidia.com, download.pytorch.org, astral.sh |
 
-Read-only machine report: `bash scripts/remote/clifford/00_check_host.sh > logs/check_host.log 2>&1`.
+Read-only setup report: `bash scripts/setup/check_setup.sh` (or `scripts/ah setup`); it logs to `logs/check_setup*.log`.
 
 If `uv` and `git-lfs` are missing, install them user-locally, without root:
 

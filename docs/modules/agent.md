@@ -16,7 +16,9 @@ they say nothing about how accurate a model is. The provider is pluggable (`agen
 same prompt and tools to a live Claude model (`agent.llm.claude.ClaudeProvider`; default `claude-fable-5-2`, effort
 `high`, server-side refusal fallback) and its results are labelled `agent_source: "claude (live)"`. A new provider is
 a factory returning an object with `name` and `complete(messages, tools, ...) -> LLMResponse`, registered with
-`register_provider(name, factory)` or named by import path.
+`register_provider(name, factory)` or named by import path (`"package.module:factory"`). Built-in names: `replay`,
+`mock` (rule-based test double), `claude`. API-3 picks the provider via `AgentCallConfig.provider` /
+`provider_kwargs` (orchestrator) and `make_provider`; the label is any non-replay/mock name + `" (live)"`.
 
 ## How it works
 
@@ -69,21 +71,21 @@ Errors (typed, never raised): `AGENT_INVALID_OUTPUT`, `AMBIGUOUS_INSTRUCTION`, `
 `UNKNOWN_SKILL`, `PERCEPTION_FAILED` (for `report_infeasible(no_matching_object)`), `TIMEOUT`,
 `SERVICE_UNAVAILABLE`, `INVALID_REQUEST`, `INTERNAL`.
 
-Golden fixtures (`tests/data/agent_golden/`): scenes, 101 cases (one JSON per case, with `expected` kept separate
+Golden fixtures (`tests/data/agent_golden/`): scenes, 119 cases (one JSON per case, with `expected` kept separate
 from `replay_response`, including fault-injection cases), registry profiles, a hash cassette and golden tool files.
 Regenerate them with `scripts/agent/gen_golden.py`, then `scripts/agent/record_cassette.py` and
 `scripts/agent/gen_tool_goldens.py`.
 
 ## Configs read
 
-`configs/agent/agent.yaml` (policies, replans, profiles), `configs/agent/prompts/v1.md`, `configs/skills.yaml`,
+`configs/agent/agent.yaml` (policies, replans, profiles, lexicon), `configs/agent/prompts/v1.md`, `configs/agent/motions.yaml`, `configs/skills.yaml`,
 `configs/skill_semantics.yaml`.
 
 ## Tests
 
 ```bash
 for e in trajgen sonic; do .envs/$e/bin/python -m pytest tests/unit/test_agent_*.py --doctest-modules src/agentic_humanoids/agent -q; done
-.envs/sonic/bin/python scripts/agent/run_demo.py      # decision table of 10 representative cases
+.envs/sonic/bin/python scripts/agent/run_demo.py      # decision table of 10 representative cases + whole-set mismatch count (written to internal/results/)
 ```
 
 ## Limitations

@@ -298,7 +298,10 @@ and `contact_step_planned` (guard runs only); pre-freeze round: `press_hand` (`s
 Status: SUCCEEDED (detector success) | TASK_FAILED (executed, no press) | ABORTED (`ROBOT_FELL`) | ERROR (could not execute).
 
 CLI (077): `python -m agentic_humanoids.orchestrator.cli run-skill --skill press_button --target 1.6 0.1 1.0 --out runs/...`
-and `... run-instruction "Press the elevator button" --case-id direct_001`; exactly one JSON line on stdout (while the
+and `... run-instruction "Press the elevator button" --case-id direct_001`. All flags: `run-skill --skill --target X Y Z
+[--frame robot_base] [--slow-down 1.0] [--seed 0] [--open-loop] [--condition C] [--dry-run] [--out DIR] [--gpu N]
+[--set a.b=v ...]`; `run-instruction TEXT [--case-id] [--cassette] [--provider replay] [--button X Y Z (default 1.6 0.1
+1.0)] [--seed 0] [--condition C] [--out DIR] [--gpu N] [--set a.b=v ...]`. Exactly one JSON line on stdout (while the
 simulator runs, fd 1 goes to `<out>/sim_stdout.log`: SONIC's motion library prints progress bars); exit codes
 0 SUCCEEDED, 1 TASK_FAILED, 2 validation (no simulator started), 3 ERROR (incl. a simulator crash: `SIM_ERROR` line,
 never a traceback on stdout), 4 ABORTED, 5 NEEDS_CLARIFICATION, 6 unavailable. Offline-check ranges: `cli` block of
@@ -363,8 +366,14 @@ and every retry is a `{"event": "retry", "attempt": k}` row in the state log. Pe
 | `live_perception.py` | API-3 perceiver on live Isaac RTX torso-camera frames (perception backends; bwrap); `make_c3p_runtime` (C3p: fiducial in view, capture retries, `orch.extra["c3p"]` handles) |
 | `fakes.py` | kinematic test double + synthetic press clip (CPU) |
 | `metrics.py` | press metrics, error decomposition, Wilson CI |
-| `execute_skill.py` | API-2 |
-| `state_machine.py`, `retry.py`, `reporting.py`, `execute_instruction.py`, `cli.py` | 078 / 079 / 080 / 081 / 077 |
+| `execute_skill.py` | API-2 (dispatch: registered executors, then `pick.PICK_SKILLS`, `play_motion`, the press skills) |
+| `pick/` | pick / place skills (`execute_pick_skill`, attachment grasp, `configs/orchestrator_pick.yaml`); own `pick/README.md` |
+| `press_clip.py`, `motion_bank.py`, `sources.py` | see above |
+| `state_machine.py` | 078: `STATES`, `TRANSITIONS`, `StateMachine`, `CancelToken`, `Clock` / `FakeClock` |
+| `retry.py` | 079: `RetryPolicy` (`configs/orchestrator_retry.yaml`) |
+| `reporting.py` | 080: run directory writer, `load_run` |
+| `execute_instruction.py` | 081: API-3, `InstructionRuntime`, `AgentCallConfig`, `GTButtonPerceiver` |
+| `cli.py` | 077: `run-skill` / `run-instruction` |
 
 Scripts: `scripts/orchestrator/{build_press_bank.py (trajgen), run_button_experiment.py, run_nl_button.py, run_nl_demo.py + render_nl_demo.py
 (end-to-end skills demo through API-3, `configs/demo_nl_skills.yaml`; stages from `configs/pipeline.yaml`),
@@ -375,7 +384,10 @@ stance at the hand-over, pressing hand + contacting link, press depth in the str
 measured pelvis), stroke follow, corrective-step foot displacement; `--summary`), analyze_handoff.py (segment
 hand-off settings compared on paired runs: `q_ref` step at each boundary, knee speed, robot / reference jerk RMS,
 success), diag_c3p_landmarks.py (C3p: label pixels,
-fiducial read-back, camera vs FK per reset; RTX, bwrap)}`; `run_button_experiment.py --runtime c3p --dr on|off --conds c3p`
+fiducial read-back, camera vs FK per reset; RTX, bwrap), run_play_motion.py + render_play_motion_clip.py (`play_motion`),
+pick_run.py, pick_report.py, pick_compare.py, pick_render_clip.py, pick_ground_workspace.py, pick_walk_calibration.py
+(pick / place, see `pick/README.md`), smoke_api1_live.sh (live API-1 reach escalation), rehearse_offline.sh (CPU-only
+rehearsal)}`; `run_button_experiment.py --runtime c3p --dr on|off --conds c3p`
 runs C3p presses.
 
 ## Tests
@@ -406,6 +418,24 @@ and the switch off; API-1 left requests; mirrored standoff; C3p fiducial placeme
 in the dwell / bound / switch off / deeper on the fake with backward drift; foot-matched corrective stops and measured
 foot displacement; the real walk bank excludes bp_12's half step; eval requests: ambiguous motion-source words,
 API-1 candidate index).
+
+## Extending this module
+- **New skill:** write `run(req, runtime) -> ExecutionResult` (never raise; return structured `ErrorInfo`) and an optional
+  `validate(req) -> ErrorInfo | None`, then `skill_executors.register_skill_executor(skill_id, run, validate)`.
+  `validate_request` and `execute_skill` consult the registry before the built-in skills, so API-2, API-3 and the CLI
+  pick it up unchanged. For the agent to choose it, add it to `configs/skills.yaml` (and `configs/skill_semantics.yaml`
+  if it needs grounding rules; owned by agent/motiongen, request it there). Put tunables in a new
+  `configs/orchestrator_<skill>.yaml` with a pydantic model (pattern: `play_motion.py`).
+- **New condition:** add a preset to `conditions:` in `configs/orchestrator.yaml` (`closed_loop` + dotted `set:` overrides);
+  no code change unless it needs a new switch.
+- **New API-3 state:** edit `STATES` / `TRANSITIONS` in `state_machine.py` together with `state_timeouts_s`; tests in
+  `tests/unit/test_orchestrator_state_retry.py` check the edges.
+- **New retry rule:** `configs/orchestrator_retry.yaml` (keyed by `ErrorCode`), `retry.py`.
+- **New perceiver / agent provider / motion source:** wired from `configs/pipeline.yaml` by `pipeline.build_pipeline`;
+  perceivers implement the `execute_instruction.Perceiver` protocol and must not depend on a specific perception backend.
+- Tests: CPU unit tests against `fakes.make_fake_runtime()` in `tests/unit/test_orchestrator_*.py`, a sim test in
+  `tests/sim/` for runtime changes. Keep the contracts: `CanonicalMotion` (wxyz, 29 joints), results never raise, the
+  run directory's `manifest.json` written last.
 
 ## Known limits
 - Left-hand presses are mirrored right-hand clips (`press.allow_left_mirror`, default on; pre-freeze round):

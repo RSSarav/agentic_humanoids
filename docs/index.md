@@ -1,6 +1,6 @@
 # Agentic Humanoids: documentation
 
-The simulation runtime executes grounded instructions on a 29-DoF G1 in Isaac Lab. The deployment package streams references and records telemetry. The [real-robot workflow](real_robot.md) exports standing presses for operator playback. See the [proposal audit](proposal_audit.md) for measured outcomes.
+The simulation runtime executes grounded instructions on a 29-DoF G1 in Isaac Lab. The deployment package streams references and records telemetry. The [real-robot workflow](real_robot.md) exports standing presses for operator playback. See the [original proposal](proposal.md), the [progress report](progress_report.md), the [motion generation options](motion_generation_options.md) and the [proposal audit](proposal_audit.md) for measured outcomes.
 
 ```
 instruction ──► perception ──► agent (replay or live) ──► grounding ──► API-2 execute_skill
@@ -57,7 +57,7 @@ Errors never cross a module boundary as bare exceptions: they come back as an `E
 | [orchestrator](modules/orchestrator.md) | re-grounding, API-2, API-3 state machine, retry policy, run reports, CLI | sonic + GPU |
 | [eval](modules/eval.md) | metrics, statistics, gates, experiment protocol and sweep runner, figures, regression | any |
 | [deploy](modules/deploy.md) | ZMQ reference publisher and read-only controller telemetry recorder | any (CPU) |
-| [real](modules/real.md) | camera and low-state capture, bank-based standing press, SONIC folder export and sim-to-sim checks | planning on CPU, simulator on GPU |
+| [real](modules/real.md) | camera and low-state capture, bank-based standing press, SONIC folder export and sim-to-sim checks ; Inspire hand bring-up tools (`scripts/real/hand_task.sh`, [inspire_hands.md](inspire_hands.md)) | planning on CPU, simulator on GPU; hand tools: Python 3.8+ stdlib |
 
 Other top-level folders: `configs/` (every tunable number), `services/motiongen_server/` (API-1 launcher),
 `scripts/` (experiments, setup, demos), `tests/{unit,contract,gpu,sim}/`, `schemas/json/` (exported JSON Schemas).
@@ -71,7 +71,9 @@ Other top-level folders: `configs/` (every tunable number), `services/motiongen_
 4. The module page of whatever you want to change.
 5. [results.md](results.md): what has been measured so far and how to re-run it.
 6. [real_robot.md](real_robot.md): planning one task for the real G1 and running it yourself on the robot.
-7. [inspire_hands.md](inspire_hands.md): finding, reading and moving the G1's Inspire hands.
+7. [inspire_hands.md](inspire_hands.md): finding, reading, moving and grasping with the G1's Inspire hands.
+8. [building_on_the_code.md](building_on_the_code.md): where new code goes and how to extend a module.
+9. [safety_feasibility.md](safety_feasibility.md): safety and feasibility notes; [proposal_audit.md](proposal_audit.md): proposal versus measured outcomes.
 
 ## Conventions used everywhere
 

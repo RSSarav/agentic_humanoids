@@ -97,9 +97,8 @@ AH_HAND_LEFT= AH_HAND_RIGHT=tcp:127.0.0.1:6000 scripts/real/hand_task.sh wiggle
 ## 7. What was verified, and what was not
 
 Without hardware: the serial frames equal the bytes Unitree's driver sends (`dfx_inspire_service`,
-`include/inspire.h`: read position, read force, clear error, set position); probe, status, wiggle, move and clear run
-against the fake hand over Modbus TCP, the Inspire serial protocol and Modbus RTU, with and without an echoing RS-485
-adapter (`tests/unit/test_inspire_hand.py`, 21 cases).
+`include/inspire.h`: read position, read force, clear error, set position); read/write, wiggle and move run against the fake hand over Modbus TCP, the Inspire serial protocol and Modbus RTU,
+with and without an echoing RS-485 adapter; calibrate and grasp run against the fake hand too (`tests/unit/test_inspire_hand.py`, 21 cases).
 
 On the lab G1, December 7, 2026, two RH56DFTP hands on Ethernet, tool run on the robot's computer over ssh
 (`AH_HAND_RUN_ON=robot`):

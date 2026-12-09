@@ -23,13 +23,16 @@ clips of about 100-150 KB.
 | Function | Purpose |
 |---|---|
 | `render_motion(q, root_pos, root_quat, fps, out_path, scene_objects=None, camera=None, size=(320, 240), *, label="", phases=None, out_fps=None, object_travel=None, title=None, bar=None, lookat=None, config=None) -> str` | one motion -> mp4 |
-| `render_compare(ref, executed, out_path, ..., *, ghost_root="ref" | "executed", ...) -> str` | executed robot + ghost of the reference |
-| `render_telemetry(npz_path, out_path, scene_objects=None, camera=None, size=(320, 240), *, label="", out_fps=None, ghost=True, config=None) -> str` | replay a `telemetry.npz` (`t, q_ref, q, root_pos, root_quat`, optional `button_travel`) |
+| `render_compare(ref, executed, out_path, scene_objects=None, camera=None, size=(320, 240), *, ghost_root="ref" \| "executed", label="", phases=None, out_fps=None, object_travel=None, bar=None, title=None, config=None) -> str` | executed robot + ghost of the reference |
+| `render_telemetry(npz_path, out_path, scene_objects=None, camera=None, size=(320, 240), *, label="", out_fps=None, ghost=True, config=None) -> str` | replay a `telemetry.npz` (required `t, q, root_pos, root_quat`; optional `q_ref`, `bodies_pos`, `button_travel`, `joint_names`) |
 | `render_canonical(motion, out_path, scene_objects=None, label="", **kw) -> str` | CanonicalMotion wrapper (phase overlay, target sphere) |
-| `render_frames(primary, ghost=None, ...)`, `side_by_side(clips, out_path, fps, titles)` | frame arrays, horizontal concatenation |
+| `render_frames(primary, ghost=None, *, fps_out=None, ..., show_time=True, config=None) -> (frames, fps)`, `side_by_side(clips, out_path, fps, titles=None, crf=28, font_size=12)` | frame arrays, horizontal concatenation |
 | `fk_body_positions(q, root_pos, root_quat, body_names, cfg=None)` | MuJoCo FK of MJCF bodies, no rendering |
 | `scene.build_robot_spec(cfg)`, `scene.hand_points(model, side)`, `scene.dex3_hand_geoms(side)` | render robot with the configured hand; hand vertices in the wrist frame; Dex3 offsets from `main.urdf` |
-| `dc27_to_29`, `reorder_joints`, `quat_*`, `MotionArrays`, `write_video` | helpers |
+| `dc27_to_29`, `reorder_joints`, `MJ_JOINT_ORDER`, `quat_*`, `MotionArrays`, `write_video` | helpers |
+| `tracking_plots.plot_tracking(tel, out_path, *, ee_body=..., title=None, vmax_deg=30.0, dpi=110)`, `tracking_plots.tracking_series(tel)` | joint-error heat map, hand error and pelvis drift for one run (matplotlib Agg) |
+| `smpl_skeleton.render_skeleton(...)`, `smpl_skeleton.render_skeleton_vs_robot(...)`, `load_dc_results`, `skeleton_world` | SMPL-22 skeleton of a raw DreamControl `results.npy` sample |
+| `config.load_config(overrides=None)` | defaults < `configs/render.yaml` < overrides (plain dict) |
 
 A scene object is a dict: `{"name", "type": box|sphere|cylinder|capsule, "pos", "size", "rgba", "quat" (wxyz),
 "travel_axis"}`. `object_travel={"button": (T,) metres}` slides an object along its axis.
@@ -46,7 +49,9 @@ render_motion(q, pos, quat, 20, "runs/render/stand.mp4", label="standing",
 
 ## Configs read
 
-`configs/render.yaml` (MJCF path, size, fps, crf, camera, ghost alpha and colour, overlay, hand).
+`configs/render.yaml` (`mjcf`, `hand`, `dex3_urdf`, `dex3_rgba`, `size`, `out_fps`, `max_out_fps`, `crf`, `camera`, `ghost`,
+`overlay`, `max_clip_bytes`). It is read as a plain dict (no `config_version`, no pydantic validation); if the file is
+missing or unreadable the built-in defaults are used silently.
 
 `hand: dex3` (default) draws the Dex3 hand that SONIC's Isaac G1 carries: the MJCF "rubber hand" on each
 `<side>_wrist_yaw_link` is replaced by the 8 Dex3 link STLs as fixed visual geoms at the `urdf/g1/main.urdf` offsets.
@@ -57,11 +62,17 @@ the MJCF as shipped.
 ## Tests
 
 ```bash
-.envs/sonic/bin/python -m pytest -m "not sim and not gpu" tests/unit/test_render_math.py tests/unit/test_render_dex3.py
+.envs/sonic/bin/python -m pytest -m "not sim and not gpu" tests/unit/test_render_math.py tests/unit/test_render_dex3.py \
+  tests/unit/test_render_tracking_plots.py tests/unit/test_smpl_skeleton.py
 AH_ISOLATE=bwrap scripts/remote/clifford/run_job.sh <idle gpu> logs/render_tests.log \
   .envs/sonic/bin/python -m pytest -q -m gpu tests/unit/test_render_smoke.py tests/unit/test_render_dex3.py
 .envs/sonic/bin/python -m pytest --doctest-modules src/agentic_humanoids/render
 ```
+
+## Scripts
+
+`scripts/render/`: `export_dc_motion.py` (trajgen; DC `*_n.pkl` -> `.npz`), `make_phase0_M1.py`, `make_phase0_M1_compare.py`,
+`run_phase0_M1.sh [index]` (see `scripts/render/README.md`).
 
 ## Limitations
 

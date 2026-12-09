@@ -84,3 +84,7 @@ for e in trajgen sonic; do .envs/$e/bin/python -m pytest -q tests/unit/test_moti
   corrections (toward the midline) track worse.
 * Keep BLAS threads low. With default threads on a loaded many-core host the unit tests took over 600 s instead
   of 4 s.
+
+## Extending
+
+New tips, guards and grids: see the "Extending this module" section of `src/agentic_humanoids/motiongen/ik/README.md`.

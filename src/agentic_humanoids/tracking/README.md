@@ -66,18 +66,22 @@ tr.close()
 |---|---|
 | `reset(seed, reference=None, *, spawn_xy_yaw=None, settle_s=None, dr_seed=None)` | seed python/numpy/torch; standing pose (or spawn on `reference` frame 0, replay mode), optionally at an env-local `(x, y, yaw)` and settled; clears history, guards, telemetry; button and props back to their configured poses; DR on: fresh draw from `dr_seed` (default `seed`) |
 | `dr_draw()` | the DR draw in effect: `{seed, mode, terms, mass_scale, com_offset_m, joint_default_offset_rad, friction_static/dynamic, restitution (+ _range), nominal_hash, draw_hash, action_offset_err_rad}`; `None` with DR off |
-| `set_reference(q, root_pos, root_quat, fps, *, align, lead_in_s, ground_fix_m, end_hold_s, time_scale, name, source)` | hot-swap raw arrays, no reset; returns the segment dict |
+| `set_reference(q, root_pos, root_quat, fps, *, align=True, lead_in_s=None, ground_fix_m=None, end_hold_s=None, time_scale=1.0, name=None, source=None, smpl=None)` / `chain_reference(...)` (alias) | hot-swap raw arrays, no reset; returns the segment dict; `smpl` = SMPL track (needed with `use_encoder: smpl`) |
 | `set_motion(CanonicalMotion, **kw)` / `load_motion(path)` | same from a CanonicalMotion (height convention checked; `INVALID_REQUEST` if feet start > 20 mm below the floor); segment gains `contact_lib_frame`, `end_effector`, `source` |
 | `step(n)` | StepInfo `{time_s, steps, segment_id, ref_idx, ref_time_s, ref_done, terminated, ref_exhausted, guard, status, action_norm, q, qd, root_pos, root_quat, body_pos, body_names}` |
 | `run_until_ref_done(max_s, extra_hold_s)` | until the motion ended / guard / termination / budget (`status='timeout'`) |
 | `execute(motion, *, max_s, extra_hold_s, telemetry_path, **kw)` | RunSummary `{status: ok/fell/fault/timeout/invalid, error (ErrorInfo dict), segment, steps, time_s, mpjpe_l_mm, pelvis_drift_m}`; never raises for runtime faults |
 | `robot_state()` | ground-truth q, qd, pelvis pose, 14 tracked body positions |
+| `body_poses()`, `origin()`, `isaac_scene()` | all robot bodies incl. merged Dex3 hand links (env-local, wxyz); env 0 origin; the live Isaac Lab `InteractiveScene` |
 | `segment_frame(src_frame, src_fps)`, `reference_body_pose(body, frame)` | where a source frame landed in the 50 Hz library; reference body pose there (SONIC FK) |
 | `set_button(xyz, yaw)`, `button_travel()`, `scene` | button scene helpers (needs `scene:`) |
 | `add_step_callback(fn)` | `fn(tracker, row)` after every step (in-loop detectors) |
 | `telemetry_arrays()` / `save_telemetry(path, meta)` / `run_meta()` | per-step arrays (below) |
 | `SegmentQueue(tracker, max_s_per_segment=120.0, stop_on_error=True)` | `.push(m, blend_s=None, name=None, hold_s=0, **kw)`, `.run(max_segments=None)` -> list of RunSummary (a segment count, not a time budget), `.on_segment_end(cb)`, `.hold(seconds)` |
-| `GuardSet`, `GuardConfig`, `PlaybackClock`, `compare_runs`, `validate_file` | guards (058), clock (053), determinism diff (138), telemetry file check (056) |
+| `GuardSet`, `GuardConfig`, `GuardEvent`, `PlaybackClock`, `compare_runs`, `validate_file`, `Telemetry`, `load_telemetry`, `mpjpe_l`, `mpjpe_g` | guards (058), clock (053), determinism diff (138), telemetry file check (056), telemetry recorder / loader / metrics |
+| `sonic_tracker.motion_source_id(provenance)` | host-independent motion source id written to telemetry |
+| `native.list_motions(pkl)`, `native.load_motion(pkl, key)` | read a SONIC motion-lib PKL into tracker arrays (CPU, needs `joblib`) |
+| `reference.prepare_reference`, `resample_reference`, `align_to_pose`, `blend_in`, `hold_pad`, `standing_reference`, `constant_reference`, `to_motionlib_entry`, `check_height_convention` | pure reference helpers behind `set_reference` |
 
 Conventions: MuJoCo/SDK joint order, world z-up with the env origin removed, wxyz quaternions, rad, m, 50 Hz.
 
@@ -152,8 +156,9 @@ straight from `gear_sonic_deploy/reference/example/<name>/*.csv` (no PKL convers
 order, root = body 0 (pelvis), wxyz, fps 50 from `configs/tracking/example_clips.yaml`. Measured: all 13 equal SONIC's
 motion-lib conversion (`runs/tracking/motions/deploy_examples.pkl`) to < 1e-5. Clips (`_M` = mirrored; two lunges ship
 only mirrored): dance 9.94 s (+M), forward_lunge_M 7.98 s, macarena 27.50 s (+M), neutral_kick 3.30 s (+M), squat 8.48 s,
-tired_forward_lunge_M 16.20 s, tired_one_leg_jumping 10.00 s (+M), walking_quip_360 9.10 s (+M). This is the motion
-source for the planned `play_motion(name)` skill; it is not yet registered in `configs/skills.yaml` or executable.
+tired_forward_lunge_M 16.20 s, tired_one_leg_jumping 10.00 s (+M), walking_quip_360 9.10 s (+M). These clips are the
+motion source of the `play_motion` skill (registered in `configs/skills.yaml`, executed through API-2 by
+`orchestrator/play_motion.py`, config `configs/orchestrator_play_motion.yaml`).
 
 ### Ground fix (`ground_fix_m`, default 0.0)
 `CanonicalMotion` is sole-at-0 = SONIC's convention, and the adapter already applied DreamControl's +0.035 m at
@@ -185,9 +190,34 @@ scripts/remote/clifford/run_job.sh 1 logs/tracking_final.log scripts/tracking/ru
 # single stages / several in one job (stage:tag)
 scripts/remote/clifford/run_job.sh 1 logs/tracking_stages.log scripts/tracking/run_remaining_stages.sh g2d:A g2d:B guards guards:noterm
 ```
+Other scripts: `scripts/tracking/make_clips.py <telemetry.npz> <out.mp4> "<label>" [ref|executed]` (MuJoCo EGL demo
+clip with the reference ghost), `scripts/tracking/smpl_positive_control.py` (SMPL-encoder positive control on SONIC's
+own paired sample), `build_study_inputs.py` / `run_retarget_studies.{py,sh}` (above), `metrics_from_telemetry.py`.
+
 Stages (`scripts/tracking/validate_tracking.py --stage ...`): main, g2d, guards (+`noterm`), dc14, chain3, hold300,
 sanity, analytic, dr, drseeds (`A`/`B`: DR re-drawn per reset seed, cross-process), slowdown, numenvs (`1`/`2`),
 parity, reset.
+
+## Configs
+`configs/tracking.yaml` (`TrackerConfig`): `gpu`, `seed`, `use_encoder`, `observation_corruption`,
+`domain_randomization`, `dr_per_reset`, `push_events`, `sonic_terminations`, `num_envs`, `deterministic_physics`,
+`reset_physics`, `settle_s`, `contact_force_threshold_n`, `enable_cameras`, `dr`, `ground_fix_m`, `height_check`,
+`height_check_tol_m`, `end_hold_s`, `lead_in_s`, `placeholder_s`, `velocity_source`, `checkpoint`, `scene`, `props`,
+`max_wall_s`, `guards` (`GuardConfig` fields), `work_dir`, `log_dir`. Also `configs/tracking/example_clips.yaml`
+(example-clip fps / directory), `configs/tracking_studies.yaml` (studies).
+
+## Extending this module
+- **New tracker option:** add the field to `TrackerConfig` (`config.py`) and `configs/tracking.yaml` (with a comment),
+  wire it in `launch.hydra_overrides` if it maps to a SONIC Hydra switch, record it in `run_meta()`; add a CPU test in
+  `tests/unit/test_tracking_*.py` and, for runtime behaviour, a stage in `scripts/tracking/validate_tracking.py` /
+  `tests/sim/test_tracking_sim.py`.
+- **New guard:** a field in `GuardConfig` + check in `GuardSet` (`guards.py`) mapping to an existing `ErrorCode`; test
+  in `tests/unit/test_tracking_runtime.py`.
+- **New telemetry key:** add it in `telemetry.empty_row` / `readout.StateReader`, keep `schema_version` (`telemetry/1`)
+  compatible or bump it, and update `validate_file` and `eval.telemetry` consumers.
+- **New motion source** (e.g. more example clips): produce a `CanonicalMotion` (29 joints MuJoCo order, wxyz, soles at
+  z = 0) and feed `set_motion`; never edit SONIC under `submodules/`. The wxyz -> xyzw conversion happens only in
+  `reference.to_motionlib_entry`.
 
 ## Known limits
 * One `SonicTracker` per process (Isaac Sim cannot be launched twice); `close()` frees the env but the CUDA context

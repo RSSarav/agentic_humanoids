@@ -59,7 +59,8 @@ uses them to refuse stored candidate sets made with another configuration.
 
 Lower-level entry points: `pipelines.button.generate_button_candidates(target, frame, variant, seed, K,
 params=...)` (raw 27-DoF candidates, no IK or ranking), `ranking.rank(list[RankCandidate]) -> RankedResult`,
-`cache.MotionBank`, `mirror.mirror_motion`, `registry` (skill lookup and aliases).
+`cache.MotionBank`, `mirror.mirror_motion`, `registry` (skill lookup and aliases), `api.request_reachability(req)`
+(model-free 037 pre-flight), `api.resolve_target(req)`, `calibration.{calibration_cfg, calibration_overrides, with_calibration}`.
 
 ### Skills (`configs/skills.yaml`)
 
@@ -72,6 +73,10 @@ params=...)` (raw 27-DoF candidates, no IK or ranking), `ranking.rank(list[RankC
 | `pick_top_table` | experimental | no | top approach, palm-down IK fallback |
 | `pick_ground` | experimental | no | walk + crouch; grasp points at least about 0.25 m above the floor |
 | `kick_ball`, `sit` | unsupported | no | scene and detector only, no generator |
+| `play_motion` | experimental | yes | plays a shipped SONIC example clip by name through API-2 (`target_kind: named_clip`); nothing is generated |
+
+`api.generatable_skills()` lists what `generate_motion` actually runs: `press_button`, `press_button_stand` and the
+three pick skills (`reach` is registered but not routed).
 
 Picks use the **attachment grasp**: the palm point reaches the grasp point, and the simulator welds the object.
 
@@ -104,7 +109,8 @@ Call `load_models` before any other GPU code in the process.
 ## Configs read
 
 `configs/motiongen/motiongen.yaml` (paths, sampler, hint frame, refine, IK post-pass, cache/bank dirs),
-`configs/skills.yaml`, `configs/motiongen/{sampling,ranking,ik,pick,bench}.yaml`,
+`configs/skills.yaml`, `configs/motiongen/{sampling,ranking,ik,pick,bench}.yaml`, `configs/motiongen/{latency_study,refine_equivalence,pick_bench}.yaml`
+(experiments and probes only),
 `configs/motiongen/calib_*.yaml` (provisional hint calibrations, the defaults), `configs/motiongen/hint_calibration.yaml`
 (031.2 calibration set; the walk-up skill `press_button` uses its map by default (its `hint_frame.per_skill` entry names
 it with `calibration_key`; `motiongen.calibration.default_keys()` lists the keys the default configs read, and re-fitting
@@ -117,7 +123,11 @@ checkpoint path is `paths.checkpoint` (`assets/dreamcontrol/omnicontrol_ckpt/mod
 
 `scripts/motiongen/run_generate.py` (one request from the command line), `bench_generation.py` (benchmark grid),
 `build_bank.py` / `bank_eval.py`, `exp_latency_sweep.py`, `calibrate_hint.py`, `determinism_probe.py`,
-`render_m2a.py` (clip, sonic env), `calib_study.py` + `calib_report.py` (031.2 hint -> hand calibration study).
+`render_m2a.py` (clip, sonic env), `m2a_report.py`, `calib_study.py` + `calib_report.py` (031.2 hint -> hand calibration study),
+`latency_study.py` / `latency_sonic.py` (033.2), `run_button_pipeline.py` / `render_candidates.py` (raw candidates),
+`pick_experiments.py` / `pick_report.py` / `render_pick_clip.py`, `refine_equivalence_probe.py`, `ref_generate.py`,
+`smoke_retarget.py`. `run_generate.py` flags: `--skill`, `--target X Y Z` (repeatable), `--seed`, `--k`, `--respacing`,
+`--mode`, `--no-ik`, `--save-candidates`, `--prefix`.
 
 ```bash
 services/motiongen_server/run_gpu.sh <gpu> logs/motiongen_demo.log .envs/trajgen/bin/python \
@@ -147,7 +157,8 @@ The sampler equivalence test needs a reference made on the same machine by the u
   compiles JAX for 2-3 min, and the persistent cache cannot store it (host callbacks), so keep one warm process (the
   API-1 server).
 * The stand refine differs from the shipped upstream file by up to 0.060 rad, above the proposed 0.036 rad bound
-  (the GPU test is `xfail`). The walk-up refine reproduces its file (0.014 rad).
+  (on this pytorch_kinematics 0.10.0 stack; it reproduces bit-exactly on the 0.7.x stack it was made with, and the
+  test uses bounds measured over 20 float environments). The walk-up refine reproduces its file (0.014 rad).
 * Hint calibrations (`calib_*.yaml`) are provisional fits. Targets outside the upstream hint boxes are
   extrapolated and corrected by the IK. The 031.2 study (`scripts/motiongen/calib_study.py`) measures the hint -> hand map
   per skill; its maps clip hints to the measured range (`clipped` in `provenance.extra.hint`). The walk-up skill uses

@@ -2,7 +2,7 @@
 
 Issues: 055 (scene injection), 064 (button wall) + button tiers, 085 (button detector), 060.1 (first open-loop sim),
 141 (attachment grasp), 065 (tabletop), 066 (ball-and-basket, ball on a table first), 067.1 (kick), 067.2 (sit),
-086 (pick detector), 087 (basket detector); ground truth for perception's `gt`/`oracle` backends (ADR-14, 154).
+086 (pick detector), 087 (basket detector), 160 (punch scene + detector), 161 (squat detector); ground truth for perception's `gt`/`oracle` backends (ADR-14, 154).
 Env: **sonic** (`.envs/sonic`, Isaac Lab 2.3.2) for everything that touches Isaac (`scene_builder`, `scene_handle`,
 `grasp_isaac`, `sonic_runner`, `scene_runner`) and for `kinematics.py` (MuJoCo FK); `motion_prep.py` runs in
 **trajgen**; everything else is pure numpy/pydantic and runs anywhere. Nothing under `submodules/` is edited.
@@ -51,7 +51,8 @@ Paths: the repo root is `$AH_ROOT` or derived from `__file__` (`paths.py`); no h
 ## Public interface (sample I/O in each docstring)
 | call | what |
 |---|---|
-| `build_scene(name, seed, **kw) -> SceneSpec` | `tabletop`, `ball_basket`, `kick` (`center`, `direction`), `sit` (`placement`) |
+| `build_scene(name, seed=0, config_path=None, **kw) -> SceneSpec`; `SCENES` | `tabletop`, `ball_basket`, `kick` (`center`, `direction`), `sit` (`placement`), `punch` (`face_center`, `direction`) |
+| `place_pad_from_wrist(wrist_path, direction=None, contact_offset_m=0.02) -> (face, dir)` | punch pad from the reference wrist path; `build_punch(...)` puts the detector's pad dict in `extras["pad"]` |
 | `kick_placement_from_motion(load_canonical_npz(p))`, `sit_placement_from_motion(...)` | ball / chair from reference FK |
 | `compute_ground_truth(spec, poses_w, pelvis_w) -> SceneGroundTruth`; `.to_scene_graph()`, `.save_json()`, `.instance_map()`, `.object_for_prim(path)` | GT (pure) |
 | `PropSceneHandle(scene, props, robot).ground_truth(env, spec)` | live GT inside Isaac |
@@ -60,12 +61,17 @@ Paths: the repo root is `$AH_ROOT` or derived from `__file__` (`paths.py`); no h
 | `ButtonSceneHandle(scene).set_spring(env_ids, k, c)`; `.button_contact_force()` (estimate k*x + c*v), `.button_joint_force_physx()` (PhysX) | per-env spring at run time, cap force |
 | `AttachGrasp(cfg, objects).update(step, active, palm_pose, palm_vel, obj_poses, obj_vels) -> [GraspEvent]` | grasp state machine |
 | `PickDetector`, `BasketDetector`, `KickDetector(direction)`, `SeatedDetector(seat_box)` / `SeatedDetector.from_spec(spec)`, `ButtonDetector` | detectors |
+| `SquatDetector(cfg=None, dt_s=0.02, standing_z=None).update(step, pelvis_pos)`; `PunchDetector(pad, cfg=None, dt_s=0.02).update(step, hand_pos, hand_vel, pad_pos=None)` | squat (161) and punch (160) detectors, thresholds in `configs/sim/detectors.yaml` `squat` / `punch` (proposals) |
+| `check_probe_run(tel, settle=500, cfg=None)` | button probe-run verdicts (gravity / press / return time) |
+| `plan_env(scene, env_rc)`, `run_props(plans, scene)` | per-env plan of a scene smoke run (`scene_plan.py`) |
+| `build_button_urdf(cfg)`, `write_button_urdf(cfg, out_dir)` | button-wall URDF (`button_urdf.py`) |
+| `load_hand_vertices(side)`, `build_hand_vertices(side)` | merged-hand collision vertices (`hand_geometry.py`) |
 | `ButtonDetector(cfg, env_id=0).update(SimState(..., contact=CapContact or None))`; `.result()` adds `rule, contact_data, success_contact, success_legacy, activating_link, peak_hand_force_n, peak_total_force_n, peak_non_hand_push_n, hand_contact_steps, uncontacted_travel_steps`; `.contact_trace()` | contact-verified button rule |
 | `ButtonSceneHandle(scene).cap_contact(env_id) -> CapContact`, `.cap_contact_arrays(env_ids)`, `.has_contact_sensor` | live cap contact (PhysX) |
 | `CapContact(hand_push_n, total_push_n, total_force_n, non_hand_push_n, non_hand_force_n, hand_body_push_n, link_force_n)`, `contact_from_forces`, `attribute_links`, `contact_arrays` | contact record (pure) |
-| `verify_press_offline(tel, cfg, radius_m, check_non_hand=True) -> {contact_verified_offline, activating_link, depth_mm, travel_mm, gap_mm, max_gap_mm, reason, ...}` | geometric verifier for recorded runs |
+| `verify_press_offline(tel, cfg=None, radius_m=None, check_non_hand=True, non_hand=None) -> {contact_verified_offline, activating_link, depth_mm, travel_mm, gap_mm, max_gap_mm, reason, ...}` | geometric verifier for recorded runs |
 | `load_link_hulls()`, `nearest_link(pts_wrist, side)`, `HAND_LINKS` | Dex3 per-link hulls (wrist frame) |
-| `analyze_env(dir)`, `analyze_probe_env(dir, thr, settle)`, `analyze_run(tel, target)` | offline analysis |
+| `analyze_env(dir)`, `analyze_probe_env(dir, thr, settle)`, `analyze_run(tel, target, det_cfg=None)` | offline analysis |
 | `SmokeConfig.from_yaml()` (`.scripted`, `.acceptance`) | smoke-run probe/proxy numbers and verdict thresholds |
 
 ```python
@@ -95,13 +101,28 @@ GT output (`gt_step0000.json`, one object):
 ## Configs
 `configs/scenes/button.yaml` (button base = main tier), `configs/sim/button_tiers.yaml` (main r 40 mm / travel 10 mm /
 threshold 5 mm; stress r 15 mm (10-19) / travel 2.5 mm (2-3) / threshold 1.5 mm; command 15-20 mm, 0.3-0.5 s; stiffness
-grids), `configs/sim/scenes/*.yaml`, `configs/sim/grasp.yaml`, `configs/sim/detectors.yaml`, `configs/sim/m3a_smoke.yaml`
+grids), `configs/sim/scenes/*.yaml`, `configs/sim/grasp.yaml`, `configs/sim/detectors.yaml` (`dt_s`, `pick`, `basket`, `kick`, `sit`, `squat`, `punch`), `configs/sim/m3a_smoke.yaml`
 (smoke runs + clip), `configs/sim/hand_collision_vertices.npz`, `configs/sim/dex3_link_hulls.npz` (per-link 64-vertex
 Dex3 hulls, built by `scripts/sim/build_dex3_link_hulls.py`). Contact rule + sensor keys: `configs/scenes/button.yaml`
 `detector.{require_contact, contact_force_min_n, non_hand_force_max_n, missing_contact, live_contact, offline_depth_tol_m}`
 and `contact.{enabled, robot_prim, hand_bodies, max_contacts_per_body}`. `m3a_smoke.yaml` also holds the `scripted` block (probe / pelvis-proxy size,
 mass, park pose, drop height, script defaults) and the `acceptance` block (settle step, settle / penetration / ball-speed /
 follow-error thresholds, basket stay time) read by `smoke_config.py`.
+
+## Files
+`analysis.py` (open-loop clip metrics), `button_tiers.py`, `button_urdf.py` (button-wall URDF), `cap_contact.py`,
+`config.py` (button scene + detector config), `contact_offline.py`, `detector.py` (button), `detectors/` (pick, basket,
+kick/seated, squat, punch; [README](detectors/README.md)), `dex3_hulls.py`, `grasp.py`, `grasp_isaac.py`,
+`ground_truth.py`, `hand_geometry.py`, `kinematics.py`, `motion_prep.py`, `paths.py`, `placement.py`,
+`probe_check.py` (button probe verdicts), `scene_analysis.py`, `scene_builder.py`, `scene_handle.py`, `scene_plan.py`
+(per-env smoke plan), `scene_runner.py`, `scenes/` (tabletop, ball_basket, kick, sit, punch; [README](scenes/README.md)),
+`scripted.py`, `smoke_config.py`, `sonic_runner.py`.
+
+Scripts (`scripts/sim/`, see its README): `analyze_m3a.py`, `build_dex3_link_hulls.py`, `build_hand_geometry.py`
+(trajgen), `contact_probe_sim.py` (Isaac contact probe), `make_m3a_configs.py`, `measure_kick_placements.py`,
+`prepare_open_loop_clips.py` (trajgen), `render_m3a_clip.py`, `reverify_press_contact.py`, `run_m3a_smoke.sh`,
+`run_sim_eval.sh` (SONIC + button scene launcher used by the smoke runs), `smoke_test_isaacsim.py` (headless Isaac
+boot test), `summarize_open_loop.py`.
 
 ## Run
 ```bash
@@ -123,6 +144,8 @@ scripts/integration/run_open_loop_button.sh open_loop_v1
 .envs/sonic/bin/python -m pytest tests/unit/test_sim_contact_rule.py tests/unit/test_tracking_cap_contact.py -q
 scripts/remote/clifford/run_job.sh <gpu> logs/sim_contact_test.log .envs/sonic/bin/python -m pytest tests/sim/test_button_contact_sim.py -m sim -q
 .envs/sonic/bin/python scripts/sim/reverify_press_contact.py --out runs/sim/contact_reverify      # CPU, all recorded press sets
+# open-loop summary of a recorded run
+.envs/sonic/bin/python -I scripts/sim/summarize_open_loop.py runs/sim/open_loop_v1 runs/sim/clips_v1/targets.json
 ```
 Contact rule numbers: the contact-rule commands above (re-verification output in `runs/sim/contact_reverify`).
 The M3A smoke runs above re-run the scene, grasp and detector checks; the first open-loop sim's result is in
@@ -137,6 +160,19 @@ terminated, button_pos, button_yaw, button_stiffness, button_damping, alignment_
 Scene runs (`<run>/env<e>/`): `telemetry.npz` (`t, q, root_pos, root_quat, bodies_pos, body_names, prop_<name>_pos/_quat/_vel`
 for dynamic props, `prop_probe_*`, `grasp_active`, `attached` (object index + 1, map in `object_index_json`), `terminated`),
 `events.json`, `gt_step0000.json`, `gt_step0099.json`, `gt_final.json`, `plan.json`.
+
+## Extending this module
+- **New scene:** add `scenes/<name>.py` (a pydantic `<Name>Config.from_yaml()` + `build_<name>(cfg, ...) -> SceneSpec`),
+  `configs/sim/scenes/<name>.yaml`, a branch in `scenes/__init__.py::build_scene` and its name in `SCENES`. Keep it pure
+  numpy (placement from reference FK goes through `kinematics.py`). Objects need a unique `object_id`, `class_name`,
+  `instance_id` (1..N) so `ground_truth.py` / perception work unchanged. To run it in Isaac, add a script type in
+  `scene_plan.py` / `scripted.py` and a run block in `configs/sim/m3a_smoke.yaml`. Tests: a spec test like
+  `tests/unit/test_sim_punch_scene.py`, plus `tests/sim/test_scenes_sim.py` for the live run.
+- **New detector:** add `detectors/<name>.py` with `reset()`, `update(step, ...) -> dict`, `result() -> dict` (thresholds
+  echoed, 50 Hz steps), its config model in `detectors/config.py` and a block in `configs/sim/detectors.yaml`; export
+  it from `detectors/__init__.py`; add `tests/unit/test_sim_<name>_detector.py`. Detectors stay pure (no Isaac imports).
+- Contracts: scene specs and GT use world z-up, wxyz quaternions and the `robot_base` frame; any grasp result must
+  say "attachment grasp".
 
 ## Known limits
 - **Attachment grasp, not a finger grasp**: the object is driven kinematically while attached (gravity off, pose written

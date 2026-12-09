@@ -7,7 +7,7 @@
 
 ## Purpose
 
-This module provides the simulated tasks: a parameterised button wall, tabletop, ball-and-basket, kick and sit
+This module provides the simulated tasks: a parameterised button wall, tabletop, ball-and-basket, kick, sit and punch
 scenes; the **attachment grasp** that replaces finger grasping; pure success detectors; and the ground truth that
 perception's `gt` and `oracle` backends use.
 
@@ -16,7 +16,7 @@ perception's `gt` and `oracle` backends use.
 1. **Scenes are specs.** `build_scene(name, seed)` builds a `SceneSpec` from `configs/sim/scenes/<name>.yaml`.
    Each object has an id, class, colour, shape, pose, physics and `instance_id`. Tabletop and ball-basket layouts
    are sampled with seeded non-overlap rejection. Kick and sit place the ball or chair from the FK of a reference
-   motion.
+   motion; punch places a pad from the reference right-wrist path (`place_pad_from_wrist`).
 2. **Injection.** `scene_builder.install_scene_patch(button_cfg, props)` wraps SONIC's scene config after the app
    starts, appending the button wall (a spring-loaded cap articulation) and rigid props. SONIC itself is not
    modified.
@@ -28,7 +28,8 @@ perception's `gt` and `oracle` backends use.
    default: cap travel at least the threshold for 3 consecutive steps while a PhysX contact sensor on the cap reports
    the robot's hand pushing it with at least 0.5 N and no other body pushing it; the legacy proximity rule, nearest
    body is a hand within 15 cm, stays selectable with `detector.require_contact: false`), pick, basket, kick (horizontal displacement along the kick
-   direction) and seated (pelvis over the seat, geometric).
+   direction), seated (pelvis over the seat, geometric), squat (pelvis drop then recovery) and punch (hand
+   into the pad face, or pad pushed). Squat and punch thresholds in `configs/sim/detectors.yaml` are proposals.
 5. **Ground truth** (`sim_gt/1` JSON) records each object's id, class, colour, prim paths, pose, centroid and AABB
    in world and in `robot_base`. `.to_scene_graph()` returns the exact `SceneGraph` a perfect perception backend
    would.
@@ -37,18 +38,18 @@ perception's `gt` and `oracle` backends use.
 
 | Call | What |
 |---|---|
-| `build_scene(name, seed=0, config_path=None, **kw) -> SceneSpec` | `tabletop`, `ball_basket`, `kick`, `sit` |
+| `build_scene(name, seed=0, config_path=None, **kw) -> SceneSpec` | `tabletop`, `ball_basket`, `kick`, `sit`, `punch` (names in `SCENES`) |
 | `compute_ground_truth(spec, poses_w, pelvis_w) -> SceneGroundTruth` | `.to_scene_graph()`, `.save_json()`, `.instance_map()`, `.object_for_prim(path)` |
 | `PropSceneHandle(...).ground_truth(env, spec)` | live ground truth inside Isaac |
 | `button_scene_spec(face_center, yaw, r, protrusion)` | the button as a ground-truth object |
 | `tier_config("main" | "stress", **overrides)`, `sweep_cells(tier)`, `press_command()` | button tiers and sweep grid |
 | `ButtonSceneHandle(scene).set_spring(env_ids, k, c)`, `.button_contact_force()` | per-env spring, cap force |
 | `AttachGrasp(cfg, objects).update(step, active, palm_pose, palm_vel, obj_poses, obj_vels) -> [GraspEvent]` | grasp state machine |
-| `ButtonDetector`, `PickDetector`, `BasketDetector`, `KickDetector(direction)`, `SeatedDetector.from_spec(spec)` | detectors |
+| `ButtonDetector`, `PickDetector`, `BasketDetector`, `KickDetector(direction)`, `SeatedDetector.from_spec(spec)`, `SquatDetector(cfg, dt_s, standing_z)`, `PunchDetector(pad, cfg, dt_s)` | detectors |
 | `ButtonDetector.result()` keys `rule`, `contact_data`, `success_contact`, `success_legacy`, `activating_link`, `peak_hand_force_n` (added; `success` follows the configured rule) | contact-verified button press |
 | `ButtonSceneHandle(scene).cap_contact(env_id)` -> `CapContact` (hand / total / non-hand force, force per Dex3 link) | live cap contact sensor |
-| `verify_press_offline(telemetry)` -> `contact_verified_offline`, `activating_link`, depth numbers | geometric check of recorded runs |
-| `analyze_env(dir)`, `analyze_run(tel, target)` | offline analysis of recorded telemetry |
+| `verify_press_offline(tel, cfg=None, radius_m=None, check_non_hand=True)` -> `contact_verified_offline`, `activating_link`, depth numbers | geometric check of recorded runs |
+| `analyze_env(dir)`, `analyze_probe_env(dir, threshold_m, settle)`, `analyze_run(tel, target)`, `check_probe_run(tel, settle)` | offline analysis of recorded telemetry |
 
 ```python
 >>> from agentic_humanoids.sim.scenes import build_scene
@@ -67,7 +68,7 @@ travel 2-3 mm). The commanded press goes 15-20 mm past the face with a 0.3-0.5 s
 ## Configs read
 
 `configs/scenes/button.yaml` (button base = main tier), `configs/sim/button_tiers.yaml`,
-`configs/sim/scenes/*.yaml`, `configs/sim/grasp.yaml`, `configs/sim/detectors.yaml`, `configs/sim/m3a_smoke.yaml`
+`configs/sim/scenes/*.yaml`, `configs/sim/grasp.yaml`, `configs/sim/detectors.yaml` (`pick`, `basket`, `kick`, `sit`, `squat`, `punch`), `configs/sim/m3a_smoke.yaml`
 (smoke runs, scripted probe, acceptance thresholds), `configs/sim/hand_collision_vertices.npz`,
 `configs/sim/dex3_link_hulls.npz` (per-link Dex3 hulls for contact attribution and the offline verifier).
 
@@ -76,15 +77,16 @@ travel 2-3 mm). The commanded press goes 15-20 mm past the face with a 0.3-0.5 s
 ```bash
 .envs/sonic/bin/python -m pytest tests/unit/test_sim_detector_placement.py tests/unit/test_detector_pick_basket.py \
   tests/unit/test_detector_kick_sit.py tests/unit/test_grasp_attach.py tests/unit/test_scene_specs.py \
+  tests/unit/test_sim_squat_detector.py tests/unit/test_sim_punch_detector.py tests/unit/test_sim_punch_scene.py \
   --doctest-modules src/agentic_humanoids/sim -q                                  # CPU
-services/motiongen_server/run_gpu.sh <gpu> logs/sim_m3a_smoke.log scripts/sim/run_m3a_smoke.sh   # 8 Isaac launches + analysis
-services/motiongen_server/run_gpu.sh <gpu> logs/sim_scenes_test.log .envs/sonic/bin/python -m pytest \
+scripts/remote/clifford/run_job.sh <gpu> logs/sim_m3a_smoke.log scripts/sim/run_m3a_smoke.sh   # 8 Isaac launches (6 scene + 2 button-tier runs) + analysis
+scripts/remote/clifford/run_job.sh <gpu> logs/sim_scenes_test.log .envs/sonic/bin/python -m pytest \
   tests/sim/test_scenes_sim.py tests/sim/test_button_scene_sim.py -m sim -q
 scripts/integration/run_open_loop_button.sh open_loop_v1                         # first open-loop DreamControl -> SONIC button sim
 .envs/sonic/bin/python -m pytest tests/unit/test_sim_contact_rule.py -q                       # contact rule (CPU)
 scripts/remote/clifford/run_job.sh <gpu> logs/sim_contact_test.log .envs/sonic/bin/python -m pytest \
   tests/sim/test_button_contact_sim.py -m sim -q                                  # hand / forearm / box / untouched in PhysX
-.envs/sonic/bin/python scripts/sim/reverify_press_contact.py                       # re-check recorded presses offline
+.envs/sonic/bin/python scripts/sim/reverify_press_contact.py --out runs/sim/contact_reverify   # re-check recorded presses offline
 ```
 
 The smoke runs read imported DreamControl clips from `runs/import_dc/{Kick,Sit}`

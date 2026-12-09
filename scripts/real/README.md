@@ -1,0 +1,15 @@
+# `scripts/real/`
+
+Entry points for the physical G1 (module `real`, see `src/agentic_humanoids/real/README.md`). Walkthroughs:
+`docs/real_robot.md` (standing press) and `docs/inspire_hands.md` (Inspire hands).
+
+| Path | What it does |
+|---|---|
+| `g1_task.sh` | Workstation orchestrator for the standing press: check, setup, capture, plan, push, go, synthetic, review |
+| `plan_task.py` | Server-side planning entry used by `g1_task.sh` |
+| `build_dc_stand_bank.py` | Builds the standing-press motion bank (`runs/motiongen/bank/dc_real_v1`) |
+| `sim_gate.sh`, `sim_gate_eval.py` | Sim-to-sim gate of an exported SONIC folder before it goes to the robot |
+| `hand_task.sh` | Inspire hands: `net`, `probe`, `status`, `wiggle`, `move`, `clear`, `calibrate`, `grasp` |
+| `robot/` | Scripts that run on or next to the robot: capture (`capture.sh`, `capture_rgbd.py`, `capture_lowstate.py`, `cam_stream.py`), `run_real.sh`, and the Inspire hand tool `inspire_hand.py` plus its fake hand `inspire_hand_sim.py` |
+| `sim/` | `headless_sim.py`: headless gear_sonic MuJoCo loop for sim-to-sim tests (upstream untouched) |
+| `deploy_patches/` | Local patches for a gear_sonic_deploy copy (never a submodule): soft stop, start pose, history padding; `apply_all.sh` applies them |
