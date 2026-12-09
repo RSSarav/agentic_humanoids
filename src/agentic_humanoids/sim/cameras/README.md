@@ -73,8 +73,10 @@ scripts (`pick_run.py`, `run_play_motion.py`, `run_nl_demo.py`) opt in, and each
   wrapped (`overlay.wrap_lines`: at the 3-space field separators first, then at spaces; the style is kept), so the
   banner fits each panel of `composite.mp4` (each panel is one camera's frame with its own banner). Before wave3 the
   first line ran past a 1280 px panel once `run` and `last` were set (v6: `... last: pick_side_table(cube_red)
-  SUCCEEDED` reached the panel's right edge at 24 px). The font shrinks (to `font_min_px`) only when a single word is
-  wider than the image; the source tag shrinks the same way.
+  SUCCEEDED` reached the panel's right edge at 24 px). With the automatic font size (`record.font_px: 0`) the font
+  shrinks (to `font_min_px`) only when a single word is wider than the image; an explicit `font_px` > 0 is always
+  honoured (such a word is clipped at the edge). Wrapped pieces are stripped of separator spaces. The source tag
+  shrinks to fit the same way.
 
 ```python
 rt = IsaacPickRuntime(ocfg, pcfg, spec, tracker_overrides={"gpu": 0},
