@@ -164,6 +164,69 @@ pick:
   release: false
   release_before_end_s: 0.5
 
+pick_bimanual:
+  # Two-hand variant of pick_stand (real.pick_bimanual): both open hands press on the two side faces of a box too wide
+  # for one hand, lift it, set it back down and let go. Chosen by pick_step when enabled and the object's width
+  # (the footprint extent across the robot) is >= min_width_m; narrower objects stay with the one-hand pick.
+  # No released clip fits (scripts/real/measure_dc_bimanual.py), so the arms are solved frame by frame.
+  # NOT TRIED ON THE ROBOT. Lengths in m, times in s.
+  enabled: true
+  min_width_m: 0.18
+  max_width_m: 0.40               # wider: refused (the clamp grasp type's upper width in hand_grasps.yaml; a guess)
+  max_yaw_deg: 12.0               # box turned further than this from square to the robot: refused (15 deg is out of reach)
+  # The open hand as a paddle, right *_wrist_yaw_link frame (y mirrored for the left hand). From the URDF hand model
+  # (configs/real/inspire_hand_model.yaml), not measured: the finger pads lie in the plane y = 0.013, 0.16 m (palm
+  # centre) to 0.287 m (fingertips) ahead of the wrist and 0.040 m below to 0.035 m above its axis; the thumb stands
+  # 0.116 m above it.
+  contact_offset_m: [0.22, 0.013, 0.0]  # the pad point put on the face: middle of the fingers
+  fingertip_ahead_m: 0.067        # fingertips ahead of the pad point
+  fingertip_inset_m: 0.01         # fingertips end this far short of the box's far face (a shallow box: hands stay back)
+  thumb_below_top_m: 0.04         # pad point this far under the box's top: finger pads on the face, thumb above the edge
+  top_margin_m: 0.015             # ...raised to clear the table if needed; refused when less face than this is left above
+  # The squeeze: at the contact each pad plane is squeeze_depth_m inside the face it presses on. Force is whatever the
+  # joint gains make of that (plan "squeeze": 1.4 to 6.8 N per hand over the sweep, an estimate from arm_kp_nm_per_rad).
+  squeeze_depth_m: 0.04
+  approach_clearance_m: 0.05      # pad planes this far off the faces when the hands arrive beside the box
+  approach_raise_m: 0.03          # the raised pose is this much above the contact height
+  max_separation_change_m: 0.003  # check: distance between the pad points from the grasp to the end of the set-down
+  max_palm_tilt_deg: 3.0          # check: palm normal against the box's width axis at the grasp
+  # Raised pose (beside the body, before the hands go over the table): wrist at most pre_wrist_x_m forward and
+  # pre_half_width_m to the side, fingers pitched up pre_pitch_deg; every hand point stays raise_edge_gap_m behind
+  # the table edge (gripper.table_edge_margin_m before the box) while the hands come up, twice that when they are up.
+  pre_wrist_x_m: 0.12
+  pre_half_width_m: 0.30
+  pre_pitch_deg: 50.0
+  raise_edge_gap_m: 0.02
+  # The motion before export.slow_down_factor (20 Hz): stance, raise, approach, squeeze, rest, lift.
+  fps: 20.0
+  hold_s: 0.5
+  raise_s: 1.5
+  approach_s: 1.2
+  squeeze_s: 0.75
+  rest_s: 0.3
+  lift_m: 0.06
+  lift_s: 1.0
+  # The exported motion: still for dwell_s with the squeeze on (the sim gate looks at its middle), lifted for
+  # hold_lifted_s, lowered, still for set_down_settle_s, then the hands open sideways and go back the way they came.
+  dwell_s: 2.0
+  hold_lifted_s: 2.0
+  set_down_settle_s: 1.0
+  # hand_schedule.json: both hands open before the motion; hand_actions adds "grasp" with "grasp": grasp_type on both
+  # at the contact and, with release, "release" on both once the box is down. false: no timed actions (open paddles).
+  grasp_type: clamp
+  hand_actions: true
+  release: true
+  # One frame of arm IK (position + orientation of the pad point): refused as out of reach above the tolerances.
+  ik_iters: 60
+  ik_rot_weight_m: 0.1
+  ik_pos_tol_m: 0.002
+  ik_rot_tol_deg: 1.0
+  ik_joint_margin_rad: 0.05
+  # Force estimate only: gear_sonic_deploy policy_parameters.hpp position gains of the seven arm joints (N m/rad,
+  # shoulder pitch/roll/yaw, elbow, wrist roll/pitch/yaw) and an assumed pad-on-box friction coefficient.
+  arm_kp_nm_per_rad: [14.25, 14.25, 14.25, 14.25, 14.25, 16.78, 16.78]
+  assumed_friction: 0.5
+
 executor:
   # Fist front surface along +x from the right_rubber_hand origin, and how far past the face to aim.
   hand_contact_offset_m: 0.035

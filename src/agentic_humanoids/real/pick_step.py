@@ -246,6 +246,12 @@ def plan_pick_step(ex: Any, req: SkillRequest, k: int, t0: float) -> ExecutionRe
         return _error(ex, req, "PERCEPTION_FAILED", f"no tabletop target for object {req.object_id!r}", t0)
     box = press_geometry(ex.perceiver, tgt, cfg, ex.walked_xy)  # centre / extents / near face, after any planned walk
     center, ext = box["center"], box["extents"]
+    from agentic_humanoids.real.pick_bimanual import two_hands_wanted
+
+    if two_hands_wanted(ext, tgt.yaw_rad, cfg):  # too wide for one hand: both hands (real.pick_bimanual_step)
+        from agentic_humanoids.real.pick_bimanual_step import plan_bimanual_step
+
+        return plan_bimanual_step(ex, req, k, t0, tgt, box)
     side = side_for_y(float(center[1]))
     step_dir = ex.out_dir / f"step{k}"
     plan: dict[str, Any] = {
