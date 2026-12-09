@@ -230,8 +230,9 @@ approach:                       # walk-bank approach (issue 140 machinery) to th
 place:
   mode: closed_loop             # closed_loop (orchestrator.pick.place_exec): lowest reachable release, measure + correct before the
                                 # release, container rest detector | open_loop = the 083 place (fixed release height, BasketDetector)
-  release_clearances_m: [0.06, 0.10, 0.15, 0.20, 0.30, 0.40, 0.50]   # held object's LOWEST point above the rim, lowest tried first
-                                # (a floor basket beside the robot is reachable only ~0.4 m up; on a 0.5 m stand a few cm)
+  release_clearances_m: [0.06, 0.10, 0.15, 0.20, 0.30, 0.40, 0.50, 0.60, 0.70]   # held object's LOWEST point above the rim, lowest first
+                                # (floor basket, right hand, side_palm hold: IK residual 389 mm at 0.06, 19.8 mm at 0.50 in
+                                # t_sort_fix_v2 L2 s0 -> 0.60 / 0.70 added; on a 0.5 m stand (scenes.basket_stand_m) the low ones)
   release_gate_max_err_m: 0.03  # release only when the measured object xy is within this of the planned point ...
   release_gate_margin_m: 0.0    # ... and its footprint inside the opening by this; else re-solve in the measured pelvis frame
   max_release_corrections: 2    # ... at most this many correction moves, then release anyway (recorded)
