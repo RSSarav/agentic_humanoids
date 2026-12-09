@@ -26,7 +26,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from agentic_humanoids.common.config import ConfigModel, load_config
 
-__all__ = ["SortBinsConfig", "load_sort_bins_config", "Cell", "bucket_inner_aabb", "bucket_outer_half", "blocked_reason",
+__all__ = ["sites_of", "robust_of", "SortBinsConfig", "load_sort_bins_config", "Cell", "bucket_inner_aabb", "bucket_outer_half", "blocked_reason",
            "sweep_cells", "footprint_gap", "select_layouts", "table_rb_aabb"]  # fmt: skip
 
 
@@ -99,7 +99,9 @@ class LayoutCfg(_Sub):
     n_layouts: int = 6
     n_buckets: int = 3
     min_gap_m: float = 0.05              # outer-wall gap between two buckets (stands have the bucket's footprint)
-    min_spread_m: float = 0.10           # two chosen layouts differ by at least this (best bucket matching, max centre distance)
+    min_spread_m: float = 0.15           # two chosen layouts differ by at least this (best bucket matching, mean site distance)
+    angle_range_deg: tuple[float, float] = (-120.0, 120.0)   # bucket bearing allowed in layouts (beside the robot, not behind it)
+    require_robust: bool = True          # a hand counts for a site only if it also reaches it from every shifted stance
     require_tier: str = "margin"         # margin = predicted cube centre inside the opening by r + opening_margin_m | detector
     max_cells: int = 80                  # best cells kept for the triple enumeration
     candidates: list[list[dict[str, Any]]] = Field(default_factory=list)   # recorded layouts (draft for M5): [{xy, stand_m, hands}]
@@ -260,7 +262,7 @@ def footprint_gap(xy_a, xy_b, cfg: SortBinsConfig) -> float:
 def _layout_distance(a: list[dict], b: list[dict]) -> float:
     pa = [np.r_[x["xy_rb"], x["stand_m"]] for x in a]
     pb = [np.r_[x["xy_rb"], x["stand_m"]] for x in b]
-    return min(max(float(np.linalg.norm(pa[i] - pb[j])) for i, j in enumerate(p)) for p in itertools.permutations(range(len(pb))))
+    return min(float(np.mean([np.linalg.norm(pa[i] - pb[j]) for i, j in enumerate(p)])) for p in itertools.permutations(range(len(pb))))
 
 
 def select_layouts(sites: list[dict], cfg: SortBinsConfig) -> list[list[dict]]:
@@ -268,7 +270,7 @@ def select_layouts(sites: list[dict], cfg: SortBinsConfig) -> list[list[dict]]:
 
     ``sites`` are reachable bucket positions ``{xy_rb, stand_m, hands, score_mm}`` (``score_mm`` = predicted cube centre
     distance from the opening centre, best hand; lower is better). Triples are ranked by their worst bucket, then by the
-    sum; a layout is taken when it differs from every taken one by at least ``min_spread_m`` (best bucket matching, max
+    sum; a layout is taken when it differs from every taken one by at least ``min_spread_m`` (best bucket matching, mean
     3D site distance, stand height counted as z).
 
     Example:
@@ -297,3 +299,54 @@ def select_layouts(sites: list[dict], cfg: SortBinsConfig) -> list[list[dict]]:
         if len(chosen) >= lc.n_layouts:
             break
     return chosen
+
+
+def sites_of(rows: list[dict], cfg: SortBinsConfig, robust: dict[tuple, bool] | None = None) -> list[dict]:
+    """Bucket sites (one per centre + stand) from evaluated cell rows. A hand counts when its cell is reachable at
+    ``layouts.require_tier`` (``margin``; ``detector`` accepts either tier), the bearing is inside
+    ``layouts.angle_range_deg`` and, given ``robust`` (``(key, hand) -> reachable from every shifted stance``) and
+    ``layouts.require_robust``, the hand also reaches it from the shifted stances. ``score_mm`` = the best hand's
+    predicted cube centre distance from the opening centre.
+
+    Example:
+        >>> r = [{"key": "a", "xy_rb": [0, -0.5], "stand_m": 0.3, "hand": "right", "status": "reachable", "tier": "margin",
+        ...       "from_centre_mm": 4.0, "pred_rel_mm": [4.0, 0.0, 300.0]},
+        ...      {"key": "b", "xy_rb": [0, -0.5], "stand_m": 0.3, "hand": "left", "status": "unreachable"}]
+        >>> s = sites_of(r, load_sort_bins_config(), {("a", "right"): True}); s[0]["hands"], s[0]["score_mm"]
+        (['right'], 4.0)
+        >>> sites_of(r, load_sort_bins_config(), {("a", "right"): False})
+        []
+    """
+    lc = cfg.layouts
+    by: dict[tuple, dict] = {}
+    for r in rows:
+        if r["status"] != "reachable" or (lc.require_tier == "margin" and r["tier"] != "margin"):
+            continue
+        ang = float(np.degrees(np.arctan2(r["xy_rb"][1], r["xy_rb"][0])))
+        if not lc.angle_range_deg[0] - 1e-6 <= ang <= lc.angle_range_deg[1] + 1e-6:
+            continue
+        if robust is not None and lc.require_robust and not robust.get((r["key"], r["hand"]), False):
+            continue
+        k = (tuple(r["xy_rb"]), r["stand_m"])
+        s = by.setdefault(k, {"xy_rb": list(r["xy_rb"]), "stand_m": r["stand_m"], "hands": [], "score_mm": 1e9, "by_hand": {}})
+        s["hands"].append(r["hand"])
+        s["by_hand"][r["hand"]] = {"from_centre_mm": r["from_centre_mm"], "pred_rel_mm": r.get("pred_rel_mm"), "tier": r["tier"]}
+        s["score_mm"] = min(s["score_mm"], r["from_centre_mm"])
+    return list(by.values())
+
+
+def robust_of(rows_shifted: list[dict], cfg: SortBinsConfig) -> dict[tuple, bool]:
+    """``(cell key, hand) -> True`` when every shifted-stance row of that cell is reachable at ``layouts.require_tier``.
+
+    Example:
+        >>> rs = [{"key": "a", "hand": "right", "status": "reachable", "tier": "margin", "shift_y_m": -0.15},
+        ...       {"key": "a", "hand": "right", "status": "blocked", "shift_y_m": 0.15}]
+        >>> robust_of(rs, load_sort_bins_config())
+        {('a', 'right'): False}
+    """
+    out: dict[tuple, bool] = {}
+    for r in rows_shifted:
+        ok = r["status"] == "reachable" and (cfg.layouts.require_tier != "margin" or r["tier"] == "margin")
+        k = (r["key"], r["hand"])
+        out[k] = out.get(k, True) and ok
+    return out

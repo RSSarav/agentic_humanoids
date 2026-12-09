@@ -26,7 +26,9 @@ layouts:
   n_layouts: 6                    # MVP: 6 layouts x 3 seeds
   n_buckets: 3
   min_gap_m: 0.05                 # outer-wall gap between two buckets
-  min_spread_m: 0.10              # chosen layouts differ by at least this (max matched-site distance, stand as z)
+  min_spread_m: 0.15              # chosen layouts differ by at least this (mean matched-site distance, stand as z)
+  angle_range_deg: [-120, 120]    # bucket bearing allowed in layouts: beside the robot, not behind it
+  require_robust: true            # a hand counts only if it also reaches the bucket from every shifted stance
   require_tier: margin            # predicted cube centre inside the opening by r + place.opening_margin_m
   max_cells: 80
   candidates: []                  # filled from the M0a run (see orchestrator/pick/README.md "Sort reach map")

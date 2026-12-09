@@ -7,7 +7,8 @@ import pytest
 
 from agentic_humanoids.orchestrator.pick.config import load_pick_config
 from agentic_humanoids.orchestrator.pick.sort_reach import (Cell, blocked_reason, bucket_inner_aabb, footprint_gap,
-                                                             load_sort_bins_config, select_layouts, sweep_cells, table_rb_aabb)
+                                                             load_sort_bins_config, robust_of, select_layouts, sites_of, sweep_cells,
+                                                             table_rb_aabb)
 
 
 @pytest.fixture(scope="module")
@@ -75,3 +76,23 @@ def test_select_layouts_respects_gap_and_diversity(cfg):
 
 def test_select_layouts_empty_when_too_few_sites(cfg):
     assert select_layouts([{"xy_rb": [0, -0.5], "stand_m": 0.0, "hands": ["right"], "score_mm": 1.0}], cfg) == []
+
+
+def _row(key, xy, hand, status="reachable", tier="margin", mm=0.0, stand=0.3):
+    return {"key": key, "xy_rb": xy, "stand_m": stand, "hand": hand, "status": status, "tier": tier, "from_centre_mm": mm,
+            "pred_rel_mm": [mm, 0, 300]}
+
+
+def test_sites_filter_tier_bearing_and_robustness(cfg):
+    rows = [_row("a", [0.0, -0.5], "right", mm=3.0), _row("a", [0.0, -0.5], "left", tier="detector", mm=70.0),
+            _row("b", [-0.45, 0.0], "left"),                 # directly behind: outside angle_range_deg
+            _row("c", [0.0, 0.5], "left", mm=5.0), _row("c", [0.0, 0.5], "right", status="unreachable")]
+    s = sites_of(rows, cfg)
+    assert sorted((tuple(x["xy_rb"]), tuple(x["hands"])) for x in s) == [((0.0, -0.5), ("right",)), ((0.0, 0.5), ("left",))]
+    shifted = [{"key": "a", "hand": "right", "status": "reachable", "tier": "margin", "shift_y_m": v} for v in (-0.15, 0.15)]
+    shifted += [{"key": "c", "hand": "left", "status": "blocked", "shift_y_m": -0.15}]
+    rob = robust_of(shifted, cfg)
+    assert rob == {("a", "right"): True, ("c", "left"): False}
+    assert [tuple(x["xy_rb"]) for x in sites_of(rows, cfg, rob)] == [(0.0, -0.5)]
+    off = cfg.model_copy(update={"layouts": cfg.layouts.model_copy(update={"require_robust": False})})
+    assert len(sites_of(rows, off, rob)) == 2

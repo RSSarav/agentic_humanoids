@@ -38,7 +38,7 @@ sys.path.insert(0, str(REPO / "src"))
 
 from agentic_humanoids.orchestrator.pick.config import load_pick_config  # noqa: E402
 from agentic_humanoids.orchestrator.pick.sort_reach import (  # noqa: E402
-    Cell, load_sort_bins_config, select_layouts, sweep_cells, table_rb_aabb)
+    Cell, load_sort_bins_config, robust_of, select_layouts, sites_of, sweep_cells, table_rb_aabb)
 from agentic_humanoids.orchestrator.pick.sort_reach_ik import evaluate_cell, held_state  # noqa: E402
 
 _W: dict[str, Any] = {}
@@ -51,27 +51,6 @@ def _init(sort_set: list[str], pick_set: list[str], held: dict) -> None:
 def _job(a: tuple[dict, float]) -> dict:
     cell, shift = Cell(**a[0]), a[1]
     return evaluate_cell(cell, _W["held"][cell.hand], _W["cfg"], _W["pcfg"], shift_y=shift)
-
-
-def sites_of(rows: list[dict], tier: str) -> list[dict]:
-    """Bucket sites (one per centre + stand) reachable by at least one hand at ``tier`` (margin, or detector = either).
-
-    Example:
-        >>> r = [{"xy_rb": [0, -0.5], "stand_m": 0.3, "hand": "right", "status": "reachable", "tier": "margin", "from_centre_mm": 4.0},
-        ...      {"xy_rb": [0, -0.5], "stand_m": 0.3, "hand": "left", "status": "unreachable"}]
-        >>> sites_of(r, "margin")[0]["hands"], sites_of(r, "margin")[0]["score_mm"]
-        (['right'], 4.0)
-    """
-    by: dict[tuple, dict] = {}
-    for r in rows:
-        if r["status"] != "reachable" or (tier == "margin" and r["tier"] != "margin"):
-            continue
-        k = (tuple(r["xy_rb"]), r["stand_m"])
-        s = by.setdefault(k, {"xy_rb": list(r["xy_rb"]), "stand_m": r["stand_m"], "hands": [], "score_mm": 1e9, "by_hand": {}})
-        s["hands"].append(r["hand"])
-        s["by_hand"][r["hand"]] = {"from_centre_mm": r["from_centre_mm"], "pred_rel_mm": r.get("pred_rel_mm"), "tier": r["tier"]}
-        s["score_mm"] = min(s["score_mm"], r["from_centre_mm"])
-    return list(by.values())
 
 
 def _counts(rows: list[dict]) -> dict[str, dict[str, int]]:
@@ -205,6 +184,7 @@ def main() -> int:
     ap.add_argument("--pick-set", action="append", default=[], help="orchestrator_pick.yaml override a.b=value")
     ap.add_argument("--workers", type=int, default=8)
     ap.add_argument("--limit", type=int, default=0, help="first N cells only (timing)")
+    ap.add_argument("--reuse-cells", default="", help="tag of an earlier run whose cells.jsonl replaces the nominal sweep")
     a = ap.parse_args()
     cfg, pcfg = load_sort_bins_config(a.set), load_pick_config(a.pick_set)
     out = REPO / cfg.runs_dir / a.tag
@@ -217,50 +197,71 @@ def main() -> int:
     cells = sweep_cells(cfg)
     if a.limit:
         cells = cells[: a.limit]
+    nl, lc = cfg.layouts.n_layouts, cfg.layouts
     with Pool(a.workers, initializer=_init, initargs=(a.set, a.pick_set, held)) as pool:
-        rows = pool.map(_job, [(c.model_dump(), 0.0) for c in cells], chunksize=1)
+        if a.reuse_cells:  # nominal sweep from an earlier run (same sweep config)
+            rows = [json.loads(x) for x in open(REPO / cfg.runs_dir / a.reuse_cells / "cells.jsonl")]
+        else:
+            rows = pool.map(_job, [(c.model_dump(), 0.0) for c in cells], chunksize=1)
         with open(out / "cells.jsonl", "w") as f:
             f.writelines(json.dumps(r) + "\n" for r in rows)
         print(f"sweep: {len(rows)} cells in {time.time() - t0:.0f} s", flush=True)
-        sites = sites_of(rows, cfg.layouts.require_tier)
-        layouts = select_layouts(sites, cfg) if not a.limit else []
-        jobs = [(Cell(radius_m=float(np.hypot(*b["xy_rb"])), angle_deg=float(np.degrees(np.arctan2(b["xy_rb"][1], b["xy_rb"][0]))),
-                      stand_m=b["stand_m"], hand=hd).model_dump(), s)
-                for lay in layouts for b in lay for hd in b["hands"] for s in cfg.stance.lateral_shifts_m]  # fmt: skip
+        # robustness: every nominally usable (cell, hand) again from the stances moved along the table
+        cand = sites_of(rows, cfg)
+        by_key = {(tuple(r["xy_rb"]), r["stand_m"], r["hand"]): r for r in rows}
+        jobs = [(Cell(**{k: by_key[(tuple(s["xy_rb"]), s["stand_m"], hd)][k] for k in ("radius_m", "angle_deg", "stand_m", "hand")}).model_dump(), sh)
+                for s in cand for hd in s["hands"] for sh in cfg.stance.lateral_shifts_m]  # fmt: skip
         rob = pool.map(_job, jobs, chunksize=1)
     with open(out / "robustness.jsonl", "w") as f:
         f.writelines(json.dumps(r) + "\n" for r in rob)
-    ok_rob = {(tuple(np.round(r["xy_rb"], 3)), r["stand_m"], r["hand"], r["shift_y_m"]): r["status"] == "reachable" for r in rob}
-    for lay in layouts:
+    print(f"robustness: {len(rob)} shifted cells ({time.time() - t0:.0f} s)", flush=True)
+    robust = robust_of(rob, cfg)
+    shift_status = {(r["key"], r["hand"], r["shift_y_m"]): r["status"] if r["status"] != "reachable" else r["tier"] for r in rob}
+    sites_nom, sites_rob = sites_of(rows, cfg), sites_of(rows, cfg, robust)
+    lay_nom = select_layouts(sites_nom, cfg)
+    lay_rob = select_layouts(sites_rob, cfg) if lc.require_robust else lay_nom
+    layouts = lay_rob if lc.require_robust else lay_nom
+    for lay in lay_nom + lay_rob:
         for b in lay:
-            b["shift_ok"] = {f"{s:+.2f}": [hd for hd in b["hands"] if ok_rob.get((tuple(np.round(b["xy_rb"], 3)), b["stand_m"], hd, s))]
-                             for s in cfg.stance.lateral_shifts_m}  # fmt: skip
-    nl = cfg.layouts.n_layouts
-    decision = ("A" if len(layouts) >= nl else ("A-partial" if layouts else "B"))
+            key = {hd: by_key[(tuple(b["xy_rb"]), b["stand_m"], hd)]["key"] for hd in b["hands"]}
+            b["shifted"] = {hd: {f"{sh:+.2f}": shift_status.get((key[hd], hd, sh)) for sh in cfg.stance.lateral_shifts_m} for hd in b["hands"]}
+    if len(layouts) >= nl:
+        decision = "A"
+    elif layouts:
+        decision = "A-partial"
+    else:
+        decision = "B"
     counts = _counts(rows)
-    summary = {"decision": decision, "n_layouts_found": len(layouts), "n_layouts_wanted": nl, "n_sites": len(sites),
-               "require_tier": cfg.layouts.require_tier, "counts": counts, "layouts": layouts,
+    summary = {"decision": decision, "n_layouts_wanted": nl, "n_layouts_nominal": len(lay_nom), "n_layouts_robust": len(lay_rob),
+               "n_sites_nominal": len(sites_nom), "n_sites_robust": len(sites_rob), "require_tier": lc.require_tier,
+               "require_robust": lc.require_robust, "lateral_shifts_m": cfg.stance.lateral_shifts_m, "counts": counts,
+               "layouts": layouts, "layouts_nominal": lay_nom, "robust_cells": sum(robust.values()), "shift_checked_cells": len(robust),
                "held": {h: {k: v for k, v in s.items() if k not in ("q_from", "root_pos", "root_quat")} | {"relp": np.round(s["relp"], 4).tolist()}
                         for h, s in held.items()},
                "wall_s": round(time.time() - t0, 1), "cell_wall_s_median": float(np.median([r["wall_s"] for r in rows if "wall_s" in r] or [0])),
                "config": cfg.model_dump(mode="json")}  # fmt: skip
     (out / "summary.json").write_text(json.dumps(summary, indent=1))
-    md = [f"# M0a sort reach map ({a.tag})\n", f"Decision: **{decision}** ({len(layouts)} of {nl} layouts with 3/3 buckets at tier "
-          f"`{cfg.layouts.require_tier}`; {len(sites)} reachable bucket sites)\n", "| stand / hand | counts |", "|---|---|"]  # fmt: skip
+    md = [f"# M0a sort reach map ({a.tag})\n",
+          f"Decision: **{decision}**. Layouts with 3/3 buckets at tier `{lc.require_tier}` from the nominal stance: {len(lay_nom)} "
+          f"({len(sites_nom)} sites); also from every stance shifted by {cfg.stance.lateral_shifts_m} m along the table: {len(lay_rob)} "
+          f"({len(sites_rob)} sites; {sum(robust.values())} of {len(robust)} (cell, hand) pairs robust). Bearing range {list(lc.angle_range_deg)} deg.\n",
+          "| stand / hand | counts |", "|---|---|"]  # fmt: skip
     md += [f"| {k} | {v} |" for k, v in counts.items()]
-    md += ["\n## Layouts (robot_base xy, m; stand m; hands; cube centre from opening centre mm; hands still reaching at shifted stances)\n",
-           "| layout | bucket | xy_rb | stand | hands | from_centre_mm | shift ok |", "|---|---|---|---|---|---|---|"]  # fmt: skip
-    for k, lay in enumerate(layouts):
-        for b, col in zip(lay, cfg.bucket.colors):
-            fc = {h: v["from_centre_mm"] for h, v in b["by_hand"].items()}
-            md.append(f"| {k} | {col} | {b['xy_rb']} | {b['stand_m']} | {','.join(b['hands'])} | {fc} | {b['shift_ok']} |")
+    sections = [("Layouts (used)", layouts)] + ([("Layouts from the nominal stance only", lay_nom)] if lc.require_robust else [])
+    for name, lays in sections:
+        md += [f"\n## {name}: robot_base xy (m), stand (m), hands, cube centre from opening centre (mm), status at shifted stances\n",
+               "| layout | bucket | xy_rb | stand | hands | from_centre_mm | shifted stances |", "|---|---|---|---|---|---|---|"]  # fmt: skip
+        for k, lay in enumerate(lays):
+            for b, col in zip(lay, cfg.bucket.colors):
+                fc = {h: v["from_centre_mm"] for h, v in b["by_hand"].items()}
+                md.append(f"| {k} | {col} | {b['xy_rb']} | {b['stand_m']} | {','.join(b['hands'])} | {fc} | {b['shifted']} |")
     md += _grid_table(rows, cfg) if not a.limit else []
     (out / "table.md").write_text("\n".join(md) + "\n")
     plot_reach_map(rows, cfg, pcfg, out / "reach_map.png")
-    plot_layouts(layouts, cfg, pcfg, out / "layouts.png")
+    plot_layouts(layouts or lay_nom, cfg, pcfg, out / "layouts.png")
     print(f"counts: {json.dumps(counts)}")
-    print(f"decision {decision}: {len(layouts)} layouts with 3/3 buckets reachable ({cfg.layouts.require_tier} tier) from one stance; "
-          f"outputs in {out.relative_to(REPO)} ({time.time() - t0:.0f} s)")  # fmt: skip
+    print(f"decision {decision}: layouts with 3/3 buckets ({lc.require_tier} tier): nominal stance {len(lay_nom)}, robust to "
+          f"{cfg.stance.lateral_shifts_m} m stance shifts {len(lay_rob)}; outputs in {out.relative_to(REPO)} ({time.time() - t0:.0f} s)")  # fmt: skip
     return 0
 
 
