@@ -264,6 +264,34 @@ def test_claude_cli_drives_the_loop_with_stub_runner():
     assert "[tool result c1_0 pick_side_table]" in seen[1][seen[1].index("-p") + 1]
 
 
+def test_claude_cli_usage_and_cost_recorded_per_turn():
+    """M11: the CLI's usage (cache breakdown) and total_cost_usd reach LoopResult.turn_usage and the summed usage, and
+    survive the loop.json dump (run_agent_sort writes LoopResult.model_dump)."""
+    script = [("pick_side_table", "cube_red"), ("place", "bucket_red"), ("pick_side_table", "cube_green"),
+              ("place", "bucket_green"), ("pick_side_table", "cube_blue"), ("place", "bucket_blue")]  # fmt: skip
+    replies = [{"is_error": False, "structured_output": {"tool": t, "arguments": {"object_id": o}, "reasoning": "r"},
+                "usage": {"input_tokens": 4, "cache_read_input_tokens": 100, "cache_creation_input_tokens": 6,
+                          "output_tokens": 3}, "modelUsage": {"claude-x": {}}, "total_cost_usd": 0.01 * (i + 1)}
+               for i, (t, o) in enumerate(script)]  # fmt: skip
+    replies.append({"is_error": False, "structured_output": {"tool": "done", "arguments": {"summary": "s"}}})  # no cost printed
+    res = AgentLoop(ClaudeCliProvider(runner=_runner(replies, []))).run(INSTR, FakeSortExecutor())
+    assert res.status == "done" and len(res.turn_usage) == 7
+    t1 = res.turn_usage[0]
+    assert (t1.turn, t1.model, t1.n_tool_calls) == (1, "claude-x", 1)
+    assert (t1.usage.input_tokens, t1.usage.cache_read_input_tokens, t1.usage.cost_usd) == (110, 100, 0.01)
+    assert res.turn_usage[-1].usage.cost_usd is None
+    assert res.usage.input_tokens == 660 and res.usage.cost_usd == pytest.approx(0.21)
+    dumped = json.loads(json.dumps(res.model_dump(mode="json")))
+    assert dumped["turn_usage"][1]["usage"]["cost_usd"] == pytest.approx(0.02)
+
+
+def test_usage_without_cost_stays_none():
+    """A provider that reports no cost (mock / replay / API without pricing) never gets an invented cost."""
+    res = AgentLoop(SortPolicyProvider()).run(INSTR, FakeSortExecutor())
+    assert res.usage.cost_usd is None and all(t.usage.cost_usd is None for t in res.turn_usage)
+    assert len(res.turn_usage) == res.turns
+
+
 def test_claude_cli_failures_are_typed():
     bad = ClaudeCliProvider(runner=lambda cmd, **kw: NS(returncode=1, stdout="", stderr="not logged in"))
     with pytest.raises(AHError) as e:

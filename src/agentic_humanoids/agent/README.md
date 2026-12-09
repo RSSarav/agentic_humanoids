@@ -149,6 +149,15 @@ place into `bucket_green` failed once on purpose; the model called `get_state`, 
 record on a machine with Claude Code 2.x, or set `claude_cli.use_json_schema: false`.
 Not wired into API-3 yet (M6); `ClaudeProvider` (API) does not map `tool` messages yet (M6).
 
+**Usage and cost per turn (M11).** `Usage` carries `input_tokens` (cache reads and writes included),
+`output_tokens`, the cache breakdown (`cache_read_input_tokens`, `cache_creation_input_tokens`) and `cost_usd`: the cost
+the provider itself reports, None when it reports none (it is never estimated from a price table). `claude_cli` fills
+it from the CLI's `usage` and `total_cost_usd` (`llm.claude_cli.usage_from_cli`; one `claude -p` = one session = one
+turn). `LoopResult.turn_usage` has one `TurnUsage(turn, model, latency_s, n_tool_calls, usage)` per reply and
+`LoopResult.usage` is their sum (`Usage.plus`), so the `loop.json` that `orchestrator.pick.sort.run_agent_sort` writes
+holds the real per-turn cost; `task_complete.metrics.cost_usd` carries the total when reported. The sort benchmark
+(`eval.sort_benchmark`) aggregates it per turn and per episode.
+
 ## Extending this module
 * **New LLM provider**: write a class with `name` and `complete(messages, tools, images=None, temperature=0.0, seed=None, *, model=None, metadata=None) -> LLMResponse` (see `llm/base.py`, `llm/claude.py`); convert SDK output with `response_from_raw`; raise `AHError` (never a bare exception) for typed failures. Register it with `register_provider(name, factory)` in `llm/registry.py` or pass `"package.module:factory"` as the provider. Keep SDK imports lazy and add the dependency to an optional extra. Add a unit test with a fake SDK client (pattern: `tests/unit/test_agent_live_provider.py`); tests that call a real model must be marked `llm` (never selected).
 * **New tool**: add the call model in `models.py` (and `normalise_call`), its schema in `tools.py` (`build_tools`; check with `validate_tool_schemas`), parsing in `planner.py`, then regenerate `tests/data/agent_golden/golden_tools/` with `scripts/agent/gen_tool_goldens.py`. Tools must never carry numeric targets (coordinates come from `ground()`).

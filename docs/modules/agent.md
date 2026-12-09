@@ -80,7 +80,12 @@ AgentLoop(provider, registry=None, cfg=None, *, clock=time.monotonic, observer=N
 env = FakeSortExecutor(failures=[InjectedFailure("place", "bucket_green")])
 res = AgentLoop(make_provider("mock_loop")).run("sort the cubes by colour", env)
 res.status, env.verdict()["n_sorted"]                            # ('done', 3)
+res.usage                     # Usage(input_tokens, output_tokens, cache_read_input_tokens, cache_creation_input_tokens, cost_usd)
+res.turn_usage                # [TurnUsage(turn, model, latency_s, n_tool_calls, usage)], one per provider reply
 ```
+
+`cost_usd` is the cost the provider reports (`claude_cli`: the CLI's `total_cost_usd` per `claude -p` call), None when
+the provider reports none; it is never estimated (M11).
 
 UI events (M7): with an `EventEmitter` (``events=`` on the loop or on `run`, or the environment's `env.events`) the
 loop writes the agentic trace: `session_state` and `user_message` at the start, a `perception_result` for its own
