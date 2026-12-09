@@ -206,7 +206,22 @@ def stage_report(cfg: ProbeConfig, out: Path) -> None:
     track = json.loads(tpath.read_text())["records"] if tpath.exists() else []
     s = summarize(gj["records"], track, cfg.prompts, cfg.decision.go_survival_min)
     s["timings"] = gj.get("timings")
+    from agentic_humanoids.schemas.motion import load_npz
+
+    details = []  # how far each adapter error is past its limit (from the saved CanonicalMotion.validation)
+    for r in gj["records"]:
+        if r.get("valid") or not r.get("motion_path"):
+            continue
+        v = load_npz(str(out / r["motion_path"])).validation or {}
+        details.append({"prompt_idx": r["prompt_idx"], "sample_idx": r["sample_idx"],
+                        "errors": [{"code": e.get("code"), "max_value": e.get("max_value"), "limit": e.get("limit"),
+                                    "joints": (e.get("joints") or [])[:3]} for e in v.get("errors", [])]})  # fmt: skip
+    s["error_details"] = details
     _jdump(out / "summary.json", s)
+    for d in details:
+        log(f"[report] invalid p{d['prompt_idx']:02d} s{d['sample_idx']}: " + "; ".join(
+            f"{e['code']} {e['max_value']:.3f} (limit {e['limit']}) {','.join(e['joints'])}"
+            if isinstance(e["max_value"], (int, float)) else str(e["code"]) for e in d["errors"]))
     log("| # | prompt | adapter-valid | SONIC ok | statuses |\n|---|---|---|---|---|")
     for r in s["per_prompt"]:
         log(f"| {r['prompt_idx']} | {r['prompt']} | {r['valid']} | {r['survived']} | {', '.join(map(str, r['statuses']))} |")
