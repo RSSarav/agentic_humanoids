@@ -53,12 +53,11 @@ app_launcher = AppLauncher(args_cli)
 simulation_app = app_launcher.app
 
 import gymnasium as gym  # noqa: E402
-import torch  # noqa: E402
-from rsl_rl.runners import OnPolicyRunner  # noqa: E402
-
 import isaaclab_tasks  # noqa: E402, F401
+import torch  # noqa: E402
 from isaaclab_rl.rsl_rl import RslRlVecEnvWrapper, export_policy_as_jit  # noqa: E402
 from isaaclab_tasks.utils import parse_env_cfg  # noqa: E402
+from rsl_rl.runners import OnPolicyRunner  # noqa: E402
 
 
 def main() -> dict:
@@ -71,7 +70,9 @@ def main() -> dict:
     if args_cli.seed is not None:
         env_cfg.seed = args_cli.seed
 
-    env = RslRlVecEnvWrapper(gym.make(args_cli.task, cfg=env_cfg), clip_actions=agent_cfg.clip_actions)
+    env = RslRlVecEnvWrapper(
+        gym.make(args_cli.task, cfg=env_cfg), clip_actions=agent_cfg.clip_actions
+    )
     unwrapped = env.unwrapped
     obs, _ = env.get_observations()
 

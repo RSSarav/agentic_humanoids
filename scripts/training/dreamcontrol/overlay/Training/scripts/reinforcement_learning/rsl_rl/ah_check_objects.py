@@ -29,9 +29,8 @@ app_launcher = AppLauncher(args_cli)
 simulation_app = app_launcher.app
 
 import gymnasium as gym  # noqa: E402
-import torch  # noqa: E402
-
 import isaaclab_tasks  # noqa: E402, F401
+import torch  # noqa: E402
 from isaaclab_tasks.manager_based.interactive_motion_tracking.ah_object_variety import (  # noqa: E402
     variety,
 )
@@ -44,7 +43,9 @@ def main() -> dict:
     env = gym.make(args_cli.task, cfg=env_cfg)
     unwrapped = env.unwrapped
     env.reset()
-    actions = torch.zeros(unwrapped.num_envs, unwrapped.action_manager.total_action_dim, device=unwrapped.device)
+    actions = torch.zeros(
+        unwrapped.num_envs, unwrapped.action_manager.total_action_dim, device=unwrapped.device
+    )
     with torch.inference_mode():
         for _ in range(int(args_cli.settle_s / unwrapped.step_dt)):
             obs = env.step(actions)[0]
@@ -57,6 +58,7 @@ def main() -> dict:
     mass = obj.root_physx_view.get_masses()
 
     robot = unwrapped.scene["robot"]
+
     def link_distance(a: str, b: str) -> float:
         ids, _ = robot.find_bodies([a, b], preserve_order=True)
         pos = robot.data.body_pos_w[0, ids]
@@ -74,10 +76,17 @@ def main() -> dict:
         "distinct_heights": int(torch.unique(torch.round(size[:, 2] * 1e4)).numel()),
         "mass_kg_min_max": [round(float(mass.min()), 4), round(float(mass.max()), 4)],
         "friction_min_max": [round(float(friction.min()), 3), round(float(friction.max()), 3)],
-        "settle_error_m_min_max": [round(float(settle_error.min()), 4), round(float(settle_error.max()), 4)],
+        "settle_error_m_min_max": [
+            round(float(settle_error.min()), 4),
+            round(float(settle_error.max()), 4),
+        ],
         "settled_within_5mm": int((settle_error.abs() < 0.005).sum().item()),
-        "open_hand_thumb2_to_index1_link_m": link_distance("right_hand_thumb_2_link", "right_hand_index_1_link"),
-        "open_hand_thumb2_to_middle1_link_m": link_distance("right_hand_thumb_2_link", "right_hand_middle_1_link"),
+        "open_hand_thumb2_to_index1_link_m": link_distance(
+            "right_hand_thumb_2_link", "right_hand_index_1_link"
+        ),
+        "open_hand_thumb2_to_middle1_link_m": link_distance(
+            "right_hand_thumb_2_link", "right_hand_middle_1_link"
+        ),
     }
     print("AH_OBJECT_CHECK " + json.dumps(result), flush=True)
     env.close()

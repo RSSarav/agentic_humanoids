@@ -16,12 +16,12 @@
 #              episode the object was lifted with the hand closed; 0 = never lifted. This is the
 #              only success signal in the training log (the success COUNT needs ah_eval.py).
 #   steps/s    environment steps per second of the last iteration
-#   remaining  rsl_rl's ETA (mean iteration time so far x iterations left)
+#   remaining  rsl_rl's ETA, h:mm:ss (mean iteration time so far x iterations left)
 #
 # Example:
 #   status.sh
 #   run   state    gpu  pid     iter       reward  ep_len  lift    steps/s  elapsed  remaining  checkpoint
-#   cube  running  4    12345   120/5000   18.42   512.3   0.0123  61000    0h14m    9h02m      model_100.pt
+#   cube  running  4    12345   120/5000   18.42   512.3   0.0123  61000    0h14m    09:02:11   model_100.pt
 #   (the values above show the format only)
 
 set -euo pipefail
@@ -65,15 +65,15 @@ row() {
   ep_len="$(last_value "${log}" 'Mean episode length:')"
   lift="$(last_value "${log}" 'Episode_Reward/object_above_threshold')"
   speed="$(tail -n 400 "${log}" | sed -n 's/.*Computation: \([0-9]*\) steps\/s.*/\1/p' | tail -n 1)"
-  eta="$(last_value "${log}" ' ETA:')"
+  eta="$(tail -n 400 "${log}" | sed -n 's/.*ETA: *\([0-9:]*\).*/\1/p' | tail -n 1)"
   run_dir="$(sed -n 's/^Exact experiment name requested from command line: //p' "${log}" | head -n 1)"
   if [[ -n "${run_dir}" ]]; then
     ckpt="$(find "${DC_SRC}/Training/logs/rsl_rl" -path "*/${run_dir}/model_*.pt" -printf '%T@ %f\n' \
       2>/dev/null | sort -n | tail -n 1 | cut -d' ' -f2)"
   fi
-  printf '%-14s %-8s %-3s %-8s %-10s %-9s %-7s %-7s %-8s %-8s %-9s %s\n' \
+  printf '%-22s %-8s %-3s %-8s %-10s %-9s %-7s %-7s %-8s %-8s %-9s %s\n' \
     "${run}" "${state}" "$(meta "${meta_file}" gpu)" "${pid}" "${iter:--}" "${reward}" "${ep_len}" \
-    "${lift}" "${speed:--}" "$(hm "${elapsed}")" "$(hm "${eta%s}")" "${ckpt:--}"
+    "${lift}" "${speed:--}" "$(hm "${elapsed}")" "${eta:--}" "${ckpt:--}"
 }
 
 main() {
@@ -84,7 +84,7 @@ main() {
       [[ -f "${f}" ]] && runs+=("$(basename "${f}" .meta)")
     done
   fi
-  printf '%-14s %-8s %-3s %-8s %-10s %-9s %-7s %-7s %-8s %-8s %-9s %s\n' \
+  printf '%-22s %-8s %-3s %-8s %-10s %-9s %-7s %-7s %-8s %-8s %-9s %s\n' \
     run state gpu pid iter reward ep_len lift steps/s elapsed remaining checkpoint
   local run
   for run in ${runs[@]+"${runs[@]}"}; do
