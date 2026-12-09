@@ -170,9 +170,15 @@ def main() -> None:
     rows = run(bank, calib, False, a.set) + run(bank, calib, True, a.set)
     out = p(a.out)
     out.mkdir(parents=True, exist_ok=True)
-    (out / "coverage.json").write_text(json.dumps({"bank_clips": len(bank.clips), "calibrated_prefixes": len(calib), "rows": rows}))
-    (out / "coverage.md").write_text(_md(rows))
+    from agentic_humanoids.orchestrator.pick.config import load_pick_config
+    from agentic_humanoids.orchestrator.pick.stance import directions_summary, step_directions
+
+    dirs = {b: step_directions(bank, load_pick_config([f"approach.corrective.backward={b}", *a.set])) for b in ("false", "true")}
+    head = "".join(f"- backward = {b}: {directions_summary(d)}\n" for b, d in dirs.items())
+    (out / "coverage.md").write_text("Pure steps the bank serves (stance.step_directions):\n\n" + head + "\n" + _md(rows))
+    (out / "coverage.json").write_text(json.dumps({"bank_clips": len(bank.clips), "calibrated_prefixes": len(calib), "directions": dirs, "rows": rows}))
     _png(rows, out / "coverage.png")
+    print(head, end="")
     for back in (False, True):
         print(f"backward={back}:", dict(Counter(r["outcome"] for r in rows if r["backward"] == back)))
     print(f"{len(rows)} requests, {len(bank.clips)} bank clips, {len(calib)} calibrated prefixes -> {out}")

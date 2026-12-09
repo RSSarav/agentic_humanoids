@@ -4,10 +4,14 @@ The agent asks for a displacement in the robot frame (``options``: ``dx_m`` forw
 the skill does not generate anything: it picks the recorded walk-bank prefix that best matches the request
 (:func:`~.stance.corrective_step`, the same step the pick's approach takes; limits in ``configs/orchestrator_pick.yaml``
 ``approach.corrective``: at most ``max_step_m``, nothing under ``min_step_m``, no backward step unless
-``corrective.backward``), tracks it with SONIC, holds ``approach.settle_s`` and reports the MEASURED pelvis move.
-A held object stays held (the attachment driver keeps it on the palm). A request the bank cannot match is
-``TASK_FAILED`` / ``TARGET_UNREACHABLE`` with the reason (``below_min_step``, ``too_close_no_backward_step``,
-``no_matching_walk``) and nothing moves.
+``corrective.backward``; a pure turn of at least ``min_turn_deg`` is a step), tracks it with SONIC, holds
+``approach.settle_s`` and reports the MEASURED pelvis move. A held object stays held (the attachment driver keeps it on
+the palm). A request the bank cannot match is ``TASK_FAILED`` / ``TARGET_UNREACHABLE`` and nothing moves;
+``error.detail`` (:func:`failure_detail`) carries the ``reason`` (``below_min_step``, ``too_close_no_backward_step``,
+``no_matching_walk``), its explanation, the match cost against its limit and ``available``: which pure steps (forward,
+backward, left, right, turn_left, turn_right) the bank can serve and what the matched recorded prefix moves
+(:func:`~.stance.step_directions`). The bank is DreamControl walk-up clips (forward walks): coverage and measured SONIC
+response in the README section "Stance steps".
 
 Example (kinematic pick fake with the straight walk-bank test double):
     >>> from agentic_humanoids.orchestrator.fakes import StraightWalkBank
@@ -22,8 +26,10 @@ Example (kinematic pick fake with the straight walk-bank test double):
     >>> r.status.value, r.metrics["shift_measured_dx_m"] > 0.05
     ('SUCCEEDED', True)
     >>> r = execute_shift_stance(SkillRequest(skill_id="shift_stance", options={"dx_m": 0.01, "dy_m": 0.0, "dyaw_deg": 0.0}), rt)
-    >>> r.status.value, r.error.detail["reason"]
-    ('TASK_FAILED', 'below_min_step')
+    >>> r.status.value, r.error.detail["reason"], r.error.detail["available_directions"]
+    ('TASK_FAILED', 'below_min_step', 'forward, left, right, turn_left, turn_right')
+    >>> execute_shift_stance(SkillRequest(skill_id="shift_stance", options={"dx_m": 0.0, "dy_m": 0.0, "dyaw_deg": 25.0}), rt).status.value
+    'SUCCEEDED'
 """
 
 from __future__ import annotations
@@ -39,7 +45,7 @@ from agentic_humanoids.frames import quat_yaw
 from agentic_humanoids.orchestrator.geometry import robot_base_pose
 from agentic_humanoids.schemas import ExecutionResult, ExecutionStatus, SkillRequest
 
-__all__ = ["SHIFT_STANCE_SKILL", "validate_shift_stance", "execute_shift_stance", "register_shift_stance"]
+__all__ = ["SHIFT_STANCE_SKILL", "validate_shift_stance", "execute_shift_stance", "failure_detail", "available_steps", "register_shift_stance"]
 
 SHIFT_STANCE_SKILL = "shift_stance"
 _ARGS = ("dx_m", "dy_m", "dyaw_deg")
@@ -69,6 +75,63 @@ def _result(req: SkillRequest, status: ExecutionStatus, *, metrics=None, extra=N
                        error=error, timings={"total_s": time.time() - t0})  # fmt: skip
 
 
+_WHY = {"below_min_step": "the request moves less than approach.corrective.min_step_m and turns less than min_turn_deg",
+        "too_close_no_backward_step": "backward steps are disabled (approach.corrective.backward: false)",
+        "no_matching_walk": "no recorded walk prefix moves like this request (match cost above approach.corrective.max_match_cost_m)",
+        "empty walk bank": "the walk bank has no clips"}  # fmt: skip
+
+
+def _failure_message(info: dict[str, Any], pc: Any) -> str:
+    r = str(info.get("reason"))
+    c = info.get("match_cost_m")
+    cost = f" (best match {c:.3f} m > {pc.approach.corrective.max_match_cost_m:.2f} m)" if isinstance(c, (int, float)) else ""
+    return f"no step for this request ({r}): {_WHY.get(r, r)}{cost}; nothing moved. error_detail.available lists the steps the bank can serve."
+
+
+def failure_detail(info: dict[str, Any], pc: Any, dirs: dict[str, list] | None) -> dict[str, Any]:
+    """``error.detail`` of a refused step: scalars only (the agent sees scalar detail values): ``reason``, ``why``,
+    ``match_cost_m`` / ``max_match_cost_m``, the requested step, and ``available`` (:func:`~.stance.directions_summary`)
+    plus ``available_directions`` (the directions with at least one matching probe).
+
+    Example:
+        >>> from agentic_humanoids.orchestrator.pick.config import load_pick_config
+        >>> d = failure_detail({"reason": "below_min_step", "needed": [0.0, 0.0, 0.01]}, load_pick_config(), {"left": [], "forward": [{"size": 0.1, "prefix_move": [0.1, 0.0, 0.0]}]})
+        >>> d["reason"], d["available_directions"], d["available"]
+        ('below_min_step', 'forward', 'left none; forward up to 0.1 m (recorded step moves dx +0.10 dy +0.00 m, yaw +0 deg)')
+    """
+    from agentic_humanoids.orchestrator.pick.stance import directions_summary
+
+    cc = pc.approach.corrective
+    r = info.get("reason")
+    n = list(info.get("needed") or [None, None, None])
+    out: dict[str, Any] = {"reason": r, "why": _WHY.get(str(r), str(r)), "match_cost_m": info.get("match_cost_m"),
+                           "max_match_cost_m": cc.max_match_cost_m, "min_step_m": cc.min_step_m, "min_turn_deg": cc.min_turn_deg,
+                           "backward_enabled": bool(cc.backward),
+                           "requested_dx_m": n[0], "requested_dy_m": n[1],
+                           "requested_dyaw_deg": None if n[2] is None else round(math.degrees(float(n[2])), 2)}  # fmt: skip
+    if dirs is not None:
+        out["available"] = directions_summary(dirs)
+        out["available_directions"] = ", ".join(k for k, v in dirs.items() if v) or "none"
+    return out
+
+
+def available_steps(rt: Any) -> dict[str, list] | None:
+    """:func:`~.stance.step_directions` of the runtime's walk bank, cached on ``rt.extra`` (per bank and config).
+
+    Example: see the module docstring.
+    """
+    from agentic_humanoids.orchestrator.pick.stance import step_directions
+
+    try:
+        key = (id(rt.walk_bank), rt.pcfg.approach.corrective.model_dump_json())
+        cache = rt.extra.setdefault("_step_directions", {}) if isinstance(getattr(rt, "extra", None), dict) else {}
+        if key not in cache:
+            cache[key] = step_directions(rt.walk_bank, rt.pcfg)
+        return cache[key]
+    except Exception:  # noqa: BLE001 - the refusal itself must still be returned
+        return None
+
+
 def execute_shift_stance(req: SkillRequest, runtime: Any, *, run_dir: Any = None) -> ExecutionResult:
     """One stance step on a pick runtime (module docstring). Never raises; ``run_dir`` is accepted for the registry
     signature.
@@ -96,9 +159,11 @@ def execute_shift_stance(req: SkillRequest, runtime: Any, *, run_dir: Any = None
         metrics: dict[str, Any] = {"success": False, "fell": False, "executed": False}
         if m is None:
             extra["failure_mode"] = info.get("reason")
+            dirs = available_steps(rt)
+            extra["available_steps"] = dirs
             return _result(req, ExecutionStatus.TASK_FAILED, metrics=metrics, extra=extra, t0=t0,
-                           error=make_error("TARGET_UNREACHABLE", f"no step for this request ({info.get('reason')})", stage="plan",
-                                            detail={"reason": info.get("reason"), "match_cost_m": info.get("match_cost_m")}))  # fmt: skip
+                           error=make_error("TARGET_UNREACHABLE", _failure_message(info, pc), stage="plan",
+                                            detail=failure_detail(info, pc, dirs)))  # fmt: skip
         seg = sim.execute(m, name="shift_stance", align=True)
         if not seg.terminated:
             seg = sim.hold(pc.approach.settle_s, name="shift_stance_settle")

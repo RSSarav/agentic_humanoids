@@ -230,12 +230,17 @@ approach:                       # walk-bank approach (issue 140 machinery) to th
   corrective:
     max_step_m: 0.25            # a corrective step commands at most this far (never more than the need)
     min_step_m: 0.04            # smaller residuals: no step (the arm absorbs them)
+    min_turn_deg: 5.0           # ... unless the request turns at least this much (a pure turn is a step: shift_stance dyaw 25 deg was
+                                # refused below_min_step because only dx, dy counted)
     min_frac: 0.0               # the step may stop at any double-support frame of a bank walk (its first steps)
     max_match_cost_m: 0.10      # skip a step whose best bank prefix matches the need worse than this
     backward: false             # reference selection, too close -> step back with a time-reversed bank walk prefix (never executed on
                                 # SONIC: no calibration for reversed prefixes, short prefixes do not move SONIC)
     hold_s: 0.8                 # stand blend after the step's stop frame
     end_hold_s: 0.4             # backward step: hold appended after the reversed prefix
+    probe_steps_m: [0.05, 0.10, 0.15, 0.20, 0.25]   # stance.step_directions: pure steps probed per direction (shift_stance
+    probe_turns_deg: [10.0, 20.0, 30.0]            # failure detail `available`: what the bank can serve under these limits)
+    probe_min_progress: 0.5     # ... a probe counts only when the matched prefix's reference move covers this fraction of it
 
 place:
   mode: closed_loop             # closed_loop (orchestrator.pick.place_exec): lowest reachable release, measure + correct before the
