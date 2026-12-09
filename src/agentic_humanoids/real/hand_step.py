@@ -143,9 +143,9 @@ def agent_prompt(cfg: RealConfig) -> str:
     return "\n".join(lines)
 
 
-def driver_factory(cfg: RealConfig) -> Any:
-    """``real.pick_step.driver_factory`` with :func:`agent_registry`, :func:`register_skills` and, for the Claude
-    provider, :func:`agent_prompt`.
+def driver_factory(cfg: RealConfig, registry: Any = None, prompt_extra: str = "") -> Any:
+    """``real.pick_step.driver_factory`` with :func:`agent_registry` (or ``registry``), :func:`register_skills` and,
+    for the Claude provider, :func:`agent_prompt` followed by ``prompt_extra``.
 
     Example:
         >>> from agentic_humanoids.real.config import load_real_config
@@ -159,7 +159,7 @@ def driver_factory(cfg: RealConfig) -> Any:
     from agentic_humanoids.real.pick import pick_offered
     from agentic_humanoids.real.pick_step import register_skill
 
-    reg = agent_registry(cfg)
+    reg = registry or agent_registry(cfg)
     if pick_offered(cfg):
         register_skill(cfg)
     if hand_skills_offered(cfg):
@@ -171,8 +171,9 @@ def driver_factory(cfg: RealConfig) -> Any:
 
         a = cfg.agent
         skills = reg.enabled_ids()
-        if hand_skills_offered(cfg):  # the provider joins this list into its system prompt: ids, then the hand text
-            skills = [", ".join(skills) + "\n" + agent_prompt(cfg)]
+        text = "\n".join(t for t in (agent_prompt(cfg) if hand_skills_offered(cfg) else "", prompt_extra) if t)
+        if text:  # the provider joins this list into its system prompt: ids, then the text about the extra skills
+            skills = [", ".join(skills) + "\n" + text]
         provider = ClaudeCodeProvider(a.claude_command, a.claude_model, a.claude_timeout_s, skills, fallback=mock)
 
     def make(_agent_cfg: Any) -> Any:

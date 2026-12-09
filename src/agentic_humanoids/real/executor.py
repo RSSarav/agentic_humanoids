@@ -210,6 +210,11 @@ class RealPressExecutor:
 
             if hand_action_of(req.skill_id):
                 return plan_hand_step(self, req, k, t0)
+        if self.cfg.gripper.enabled and self.cfg.gripper.dc_policy_skills:  # DreamControl policy: real.dc_policy_step
+            from agentic_humanoids.real.dc_policy_step import offered_ids, plan_dc_policy_step
+
+            if req.skill_id in offered_ids():
+                return plan_dc_policy_step(self, req, k, t0)
         res_tt = getattr(self.perceiver, "last_result", None)
         tgt = None if res_tt is None else res_tt.targets.get(req.object_id or "")
         if tgt is None:

@@ -164,6 +164,7 @@ class GripperCfg(_M):
     contact_force: int = 150  # robot hand driver (inspire_hand.py grasp): fingertip force that counts as contact
     contact_poll_s: float = 0.03  # ... and its polling period while closing
     hand_skills: bool = True  # offer close_hand / open_hand to the agent (real.hand_step); needs ``enabled``
+    dc_policy_skills: bool = False  # offer DreamControl's shipped policies (real.dc_policy_step); needs ``enabled``
     # pick (real.pick): grasp centre and closing axis in the right ``*_wrist_yaw_link`` frame (y mirrored for the left
     # hand), and the widest object the open hand takes. From Unitree's URDF via HD-05, not measured on our hands.
     grasp_center_offset_m: list[float] = Field(default=[0.216, 0.080, 0.029], min_length=3, max_length=3)

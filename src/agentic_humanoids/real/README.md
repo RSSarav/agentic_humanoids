@@ -41,6 +41,8 @@ D435i RGB-D + lowstate --> real.capture: pelvis pose from feet + IMU, camera pos
 | `grasp_library.py` | scripted grasp types for the Inspire hands (`configs/real/hand_grasps.yaml`): `load_grasp_library`, `select_grasp`, JSON for the robot |
 | `hand_skill_plan.py` | the agent skills `close_hand` / `open_hand`: `hand_skills`, `build_hand_step`, `add_to_schedule` |
 | `hand_step.py` | the two hand skills in a plan: `agent_registry` / `driver_factory` with them, `plan_hand_step` (called by `RealPressExecutor`), `summarize` (`hand_steps` in `summary.json`) |
+| `dc_policy.py`, `dc_policy_sim.py` | DreamControl's shipped task policies (`configs/real/dc_policies.yaml`): observation, target frame, step record, MuJoCo runner (`docs/dc_policy_skills.md`) |
+| `dc_policy_step.py` | a shipped policy as a planned-only step of a plan (`gripper.dc_policy_skills`, off by default): `plan_dc_policy_step`, `dc_policy_steps` in `summary.json` |
 | `plan.py` | `check_robot_state`, `plan_instruction` (API-3 on the real runtime + `summary.json`) |
 | `sim_gate.py` | `evaluate_gate` (deploy CSV logs vs plan; used for the sim gate and for `g1_task.sh review` of a real run), `evaluate_walk` (commanded vs measured walk in the sim gate) |
 | `check_image.py` | `check_image` / `save_check_image`: box outline, press point and hand target on the head-camera picture (`perception_check.png` of every plan) |

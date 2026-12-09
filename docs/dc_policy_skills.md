@@ -140,3 +140,15 @@ export AH_DC_DIR=<DreamControl checkout>
 
 Tests: `python -m pytest tests/unit/test_dc_hand_adapter.py tests/unit/test_dc_policy.py` (CPU, no checkout);
 `AH_DC_DIR=<checkout> python -m pytest tests/unit/test_dc_policy_sim.py` (torch, mujoco, scipy; skips without them).
+
+## In a plan
+
+`gripper.dc_policy_skills: true` (`configs/real/g1_real.yaml`, off by default; needs `gripper.enabled` and
+`gripper.hand_skills`) offers every policy whose simulation status is `works` to the real agent, today
+`dc_pick_side_ub` ("policy pick ..." / "dreamcontrol pick ..."). `real.dc_policy_step` then writes
+`step<k>/dc_policy_step.json`: the target in the policy's frame (object centre, table height, measured pelvis
+height), the problems, and the operator's command. `summary.json` lists it under `dc_policy_steps`.
+
+Such a plan is never `ready` and `g1_task.sh` does not run it: the policy needs Unitree's built-in controller
+(`rt/arm_sdk`), which cannot run next to the SONIC deploy. A target outside what the policy was trained on (support
+about 0.90 m high, x 0.34 to 0.44 m, y -0.30 to 0 m) is refused with the reasons.

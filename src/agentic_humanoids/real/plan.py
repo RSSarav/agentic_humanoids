@@ -71,6 +71,10 @@ def plan_instruction(instruction: str, capture: Capture, cfg: RealConfig, out_di
         from agentic_humanoids.real.hand_step import driver_factory as hand_driver_factory
 
         df = hand_driver_factory(cfg)
+        if cfg.gripper.dc_policy_skills:  # ... and DreamControl's shipped policies (real.dc_policy_step)
+            from agentic_humanoids.real.dc_policy_step import driver_factory as dc_driver_factory
+
+            df = dc_driver_factory(cfg)
         executor.hand_context = {"instruction": text, "provider": df.provider}
     rt = InstructionRuntime(perceiver=perceiver, executor=executor, sim=RealRobot(perceiver.frame.robot.pelvis_w),
                             driver_factory=df, runs_dir=out / "api3")  # fmt: skip
@@ -104,6 +108,10 @@ def plan_instruction(instruction: str, capture: Capture, cfg: RealConfig, out_di
         from agentic_humanoids.real.hand_step import summarize
 
         summarize(summary, executor, problems)
+    if cfg.gripper.enabled and cfg.gripper.dc_policy_skills:
+        from agentic_humanoids.real.dc_policy_step import summarize as dc_summarize
+
+        dc_summarize(summary, executor)
     summary["check_image"] = str(_write_check_image(out / "perception_check.png", perceiver.frame, summary))
     (out / "summary.json").write_text(json.dumps(summary, indent=1, default=str))
     return res, summary
