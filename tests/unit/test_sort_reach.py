@@ -78,6 +78,21 @@ def test_select_layouts_empty_when_too_few_sites(cfg):
     assert select_layouts([{"xy_rb": [0, -0.5], "stand_m": 0.0, "hands": ["right"], "score_mm": 1.0}], cfg) == []
 
 
+def test_recorded_layouts_are_geometrically_valid(cfg):
+    lays = cfg.layouts.candidates
+    assert len(lays) == cfg.layouts.n_layouts
+    for lay in lays:
+        assert len(lay) == cfg.layouts.n_buckets
+        for b in lay:
+            assert blocked_reason(b["xy_rb"], cfg) is None and b["stand_m"] in cfg.sweep.stands_m and b["hand"] in ("right", "left")
+            ang = np.degrees(np.arctan2(b["xy_rb"][1], b["xy_rb"][0]))
+            assert cfg.layouts.angle_range_deg[0] - 0.01 <= ang <= cfg.layouts.angle_range_deg[1] + 0.01
+            assert (b["hand"] == "right") == (b["xy_rb"][1] < 0)   # M0a: no hand reaches a bucket on the other side
+        for i in range(len(lay)):
+            for j in range(i + 1, len(lay)):
+                assert footprint_gap(lay[i]["xy_rb"], lay[j]["xy_rb"], cfg) >= cfg.layouts.min_gap_m
+
+
 def _row(key, xy, hand, status="reachable", tier="margin", mm=0.0, stand=0.3):
     return {"key": key, "xy_rb": xy, "stand_m": stand, "hand": hand, "status": status, "tier": tier, "from_centre_mm": mm,
             "pred_rel_mm": [mm, 0, 300]}

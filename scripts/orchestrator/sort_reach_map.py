@@ -170,6 +170,8 @@ def plot_layouts(layouts: list[list[dict]], cfg, pcfg, path: Path) -> None:
                 ax.scatter(-y - d[1], x + d[0], marker=mk, c=c, s=22, zorder=4)
             ax.text(-y, x + ih[0] + 0.03, f"{col} {b['stand_m']:.1f} m", ha="center", fontsize=7, color="#191919")
         ax.set_title(f"layout {k}", fontsize=9)
+        ax.set_xlabel("robot_base -y (m, robot's right is +)", fontsize=7, color="#666666")
+        ax.set_ylabel("robot_base x (m, forward)", fontsize=7, color="#666666")
         ax.set_xlim(-0.8, 0.8)
         ax.set_ylim(-0.8, 0.95)
     handles = [plt.Line2D([], [], marker=mk, color=c, ls="", label=f"cube centre, {h} hand") for h, (mk, c) in hand_mark.items()]
@@ -262,6 +264,9 @@ def main() -> int:
     (out / "table.md").write_text("\n".join(md) + "\n")
     plot_reach_map(rows, cfg, pcfg, out / "reach_map.png")
     plot_layouts(layouts or lay_nom, cfg, pcfg, out / "layouts.png")
+    mine = [[(b["xy_rb"], b["stand_m"]) for b in lay] for lay in layouts]
+    rec = [[(list(b["xy_rb"]), b["stand_m"]) for b in lay] for lay in lc.candidates]
+    print(f"recorded layouts.candidates match this run: {mine == rec}")
     print(f"counts: {json.dumps(counts)}")
     print(f"decision {decision}: layouts with 3/3 buckets ({lc.require_tier} tier): nominal stance {len(lay_nom)}, robust to "
           f"{cfg.stance.lateral_shifts_m} m stance shifts {len(lay_rob)}; outputs in {out.relative_to(REPO)} ({time.time() - t0:.0f} s)")  # fmt: skip

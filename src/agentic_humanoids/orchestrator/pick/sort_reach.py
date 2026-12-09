@@ -45,7 +45,7 @@ class StanceCfg(_Sub):
     object_x_rb_m: float = 0.33          # held cube was picked this far ahead of the pelvis (approach.calib_target_x_m)
     object_y_abs_m: float = 0.20         # ... and this far to the side of the grasping hand (approach.standoff_y_abs_m)
     pelvis_z_m: float = 0.778            # standing pelvis height (KinematicPickRuntime STAND_Z)
-    lateral_shifts_m: list[float] = Field(default_factory=lambda: [-0.15, 0.15])  # robustness: stance moved along the table
+    lateral_shifts_m: list[float] = Field(default_factory=lambda: [-0.05, 0.05])  # robustness: stance moved along the table
 
 
 class BucketCfg(_Sub):
