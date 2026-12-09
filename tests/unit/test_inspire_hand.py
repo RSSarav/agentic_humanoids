@@ -299,7 +299,7 @@ def test_grasp_takes_its_hands_and_contact_force_from_a_config(tmp_path, capsys)
 
 
 # ---- HD-07 follow-ups: clean stop on a signal, refusal on unzeroed force sensors, stale --result removed ----
-def _interrupt_mid_close(cmd: list, hand, sig, mid=lambda: True):
+def _interrupt_mid_close(cmd: list, hand, sig, mid=lambda: True, goal=0, joints=(0, 1, 2, 3)):
     """Run the tool as a subprocess, send sig once the fingers are part way closed, return its exit code."""
     import subprocess
     import sys
@@ -307,7 +307,8 @@ def _interrupt_mid_close(cmd: list, hand, sig, mid=lambda: True):
     proc = subprocess.Popen([sys.executable, str(ROBOT / "inspire_hand.py"), *cmd], stderr=subprocess.PIPE, text=True)
     try:
         end = time.time() + 30.0
-        while not (hand.f["angle_set"][0] == 0 and hand.f["angle_act"][0] < 900):   # closing, well short of the goal
+        j = joints[0]
+        while not (hand.f["angle_set"][j] == goal and hand.f["angle_act"][j] < 900):   # closing, well short of the goal
             assert time.time() < end and proc.poll() is None, "the grasp never started"
             time.sleep(0.01)
         assert mid()
@@ -315,11 +316,13 @@ def _interrupt_mid_close(cmd: list, hand, sig, mid=lambda: True):
         return proc.wait(timeout=30), proc.stderr.read()
     finally:
         proc.kill()
+        proc.wait()
+        proc.stderr.close()
 
 
-def _assert_held_where_it_was(hand):
+def _assert_held_where_it_was(hand, goal=0, joints=(0, 1, 2, 3)):
     held = list(hand.f["angle_set"])
-    assert all(0 < v < 900 for v in held[:4])            # stopped part way: neither open nor at the goal
+    assert all(goal < held[i] < 900 for i in joints)     # stopped part way: neither open nor at the goal
     time.sleep(0.3)
     assert hand.read_regs(1546, 6) == held               # and nothing moves any more
 
@@ -378,4 +381,120 @@ def test_grasp_is_refused_when_open_fingers_already_read_force(tmp_path, capsys)
     assert hand.f["angle_set"] == [1000] * 6
     # the fraction is an option: at 3.0 the limit is 450 and the grasp runs (and stops at once on the 300 reading)
     assert ih.main(["grasp", *spec, "--idle-fraction", "3.0"]) in (0, 1) and hand.f["angle_set"][0] == 0
+    stop()
+
+
+# ---- HD-07: grasp types from the grasp library in a schedule (--grasps), and joints resting near their goal ----
+class _SteppedHand(sim.FakeHand):
+    """The fake hand on a virtual clock: every register access advances it by dt seconds, whatever the machine does."""
+
+    def __init__(self, dt, **kw):
+        super().__init__(**kw)
+        self.dt = dt
+
+    def step(self, dt=None):
+        super().step(self.dt if dt is None else dt)
+
+
+@pytest.fixture(scope="module")
+def library(tmp_path_factory) -> dict:
+    """The grasp library as exported for the robot (configs/real/hand_grasps.yaml)."""
+    from agentic_humanoids.real.grasp_library import write_robot_json
+
+    return json.loads(Path(write_robot_json(tmp_path_factory.mktemp("lib") / "hand_grasps.json")).read_text())
+
+
+_PRESHAPED = (1000, 1000, 1000, 1000, 1000, 0)        # the tripod pre-shape: fingers open, thumb across the palm
+_TRIPOD = {2: 700, 3: 700, 4: 700}                    # an object between middle, index and thumb
+_TYPED = [{"t_s": 0.1, "frame": 5, "hand": "right", "action": "grasp", "grasp": "tripod"},
+          {"t_s": 0.2, "frame": 10, "hand": "right", "action": "release"}]
+
+
+def _typed_args(tmp_path, library, port, actions=_TYPED, grasps=True):
+    lib = tmp_path / "hand_grasps.json"
+    lib.write_text(json.dumps(library))
+    args = ["track", "--config", str(_gripper_json(tmp_path / "gripper.json", port)), "--track",
+            str(_schedule(tmp_path / "hand_schedule.json", actions)), "--start-on", "epoch", "--t0", f"{time.time():.3f}",
+            "--yes", "--speed", "1000", "--result", str(tmp_path / "hand_result.json")]
+    return args + (["--grasps", str(lib)] if grasps else []), tmp_path / "hand_result.json"
+
+
+def test_a_schedule_grasp_with_a_type_runs_that_grasp_from_the_library(tmp_path, library, capsys):
+    hand = sim.FakeHand(block=_TRIPOD, angles=_PRESHAPED)
+    port, stop = sim.serve_tcp(hand)
+    args, result = _typed_args(tmp_path, library, port)
+    assert ih.main(args) == 0
+    out = capsys.readouterr().out
+    assert "GRASP HELD right (tripod): contact on ['middle', 'index', 'thumb_bend']" in out
+    res = json.loads(result.read_text())
+    grasp, = res["grasps"]
+    assert grasp["grasp_type"] == "tripod" and grasp["held"] and grasp["contact"] == [False, False, True, True, True, False]
+    assert grasp["angle"] == [1000, 1000, 700, 700, 700, 0]          # only the tripod's joints closed, each to its object
+    assert 150 <= max(grasp["peak_force"]) < 1500 and res["events"][-1]["lowest_force_while_held"] >= 150
+    assert hand.f["angle_set"] == [1000] * 6 and hand.f["speed_set"] == [1000] * 6   # released; this command's speed is back
+    stop()
+    # without --grasps the type is ignored: the fixed fingers-then-thumb close, which also closes pinky and ring
+    hand = sim.FakeHand(block=_TRIPOD, angles=_PRESHAPED)
+    port, stop = sim.serve_tcp(hand)
+    args, result = _typed_args(tmp_path, library, port, actions=_TYPED[:1], grasps=False)
+    assert ih.main(args) == 0 and "no --grasps was given" in capsys.readouterr().out
+    res = json.loads(result.read_text())
+    assert res["grasps"][0]["grasp_type"] == "fixed" and hand.f["angle_set"] == [0, 0, 700, 700, 700, 0]
+    stop()
+
+
+def test_typed_grasp_refusals_are_in_the_result_and_nothing_moves(tmp_path, library, capsys):
+    hand = sim.FakeHand(angles=_PRESHAPED)
+    port, stop = sim.serve_tcp(hand)
+    for kind, says in (("suction", "asks for grasp type 'suction'"), ("clamp", "one-hand types")):
+        args, result = _typed_args(tmp_path, library, port, actions=[dict(_TYPED[0], grasp=kind)])
+        assert ih.main(args) == 2
+        res = json.loads(result.read_text())
+        assert res["exit_code"] == 2 and says in res["error"] and "'tripod'" in res["error"]
+    args, result = _typed_args(tmp_path, library, port)
+    (tmp_path / "hand_grasps.json").unlink()                         # the library file is not there
+    assert ih.main(args) == 2 and "cannot read the grasp library" in json.loads(result.read_text())["error"]
+    (tmp_path / "hand_grasps.json").write_text(json.dumps(dict(library, format="hand_grasps/0")))
+    assert ih.main(args) == 2 and "export it again" in json.loads(result.read_text())["error"]
+    assert hand.f["angle_set"] == list(_PRESHAPED) and hand.clears == 0   # refused before any hand was written to
+    stop()
+    # idle force on a joint the type closes: that grasp is refused by the library's check, recorded, exit code 2
+    hand = sim.FakeHand(angles=_PRESHAPED, force=(0, 0, 0, 300, 0, 0))
+    port, stop = sim.serve_tcp(hand)
+    args, result = _typed_args(tmp_path, library, port, actions=_TYPED[:1])
+    assert ih.main(args) == 2 and "GRASP REFUSED right (tripod)" in capsys.readouterr().out
+    grasp, = json.loads(result.read_text())["grasps"]
+    assert not grasp["held"] and grasp["grasp_type"] == "tripod" and "index 300" in grasp["refused"]
+    assert hand.f["angle_set"] == list(_PRESHAPED)
+    stop()
+
+
+def test_sigterm_during_a_typed_grasp_holds_every_joint(tmp_path, library):
+    import signal
+
+    slow = dict(library, defaults=dict(library["defaults"], speed=50, stage_timeout_s=60.0))   # 16 s for the full stroke
+    hand = sim.FakeHand(angles=_PRESHAPED)
+    port, stop = sim.serve_tcp(hand)
+    args, result = _typed_args(tmp_path, slow, port, actions=_TYPED[:1])
+    code, err = _interrupt_mid_close(args, hand, signal.SIGTERM, goal=400, joints=(2, 3, 4))
+    assert code == 128 + signal.SIGTERM and "interrupted by SIGTERM during 0.1:right:grasp:tripod" in err
+    _assert_held_where_it_was(hand, goal=400, joints=(2, 3, 4))
+    res = json.loads(result.read_text())
+    assert res["in_progress"] == "0.1:right:grasp:tripod" and res["fired_actions"] == [] and res["exit_code"] == code
+    stop()
+
+
+def test_a_joint_resting_near_its_goal_on_an_object_is_not_left_pushing(tmp_path, capsys):
+    # fingers stop on something 20 short of fully closed, inside --tol (30) of the goal; the force builds slowly (10 per
+    # register access), so the joints count as arrived before any force reads as contact
+    hand = _SteppedHand(0.002, block={0: 20, 1: 20, 2: 20, 3: 20, 4: 770})
+    port, stop = sim.serve_tcp(hand)
+    out = tmp_path / "grasp.json"
+    args = ["grasp", "--yes", "--speed", "1000", "--poll", "0.001", "--hand", f"right=tcp:127.0.0.1:{port}", "--json", str(out)]
+    assert ih.main(args) == 1 and "GRASP EMPTY right" in capsys.readouterr().out
+    res = json.loads(out.read_text())["hands"]["right"]
+    assert res["contact"][:4] == [False] * 4 and res["angle_act"][:4] == [20] * 4
+    assert hand.f["angle_set"][:4] == [20] * 4            # commanded to where they rest, not to the goal 0
+    hand.step(5.0)                                        # left commanded to 0 the fake hand's force reaches 4000
+    assert max(hand.f["force_act"][:4]) < 150
     stop()

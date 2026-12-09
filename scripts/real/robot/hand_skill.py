@@ -296,10 +296,15 @@ def drive(hand, target, goals, p, peak, contact_stop):
 
 
 class Run:
-    """One hand during one command: its commanded angles, peak forces and how each joint last stopped."""
+    """One hand during one command: its commanded angles, peak forces and how each joint last stopped.
 
-    def __init__(self, name, spec, p):
-        self.name, self.hand = name, ih.Hand(f"{name}={spec}", timeout=p.reply_timeout_s)
+    hand: an already connected hand to use instead of opening spec (inspire_hand.py track, for a typed grasp).
+    refused turns True when idle_ok stops the grasp (force sensors not zeroed).
+    """
+
+    def __init__(self, name, spec, p, hand=None):
+        self.name, self.hand = name, hand or ih.Hand(f"{name}={spec}", timeout=p.reply_timeout_s)
+        self.refused = False
         self.target, self.peak = [1000] * 6, [0] * 6
         self.goal, self.stop, self.stage, self.contact = [None] * 6, [None] * 6, [None] * 6, [False] * 6
         self.stages = []
@@ -338,6 +343,7 @@ class Run:
         force = self.hand.read("force_act")
         bad = [f"{ih.FINGERS[i]} {force[i]}" for i in joints if force[i] >= p.idle_force_max]
         if bad:
+            self.refused = True
             self.reason = (f"force already {', '.join(bad)} before closing (limit {p.idle_force_max}): "
                            "empty the hand and zero the sensors (hand_task.sh calibrate)")
         return not bad
