@@ -163,6 +163,7 @@ class GripperCfg(_M):
     table_check_arms: list[str] = ["right"]
     contact_force: int = 150  # robot hand driver (inspire_hand.py grasp): fingertip force that counts as contact
     contact_poll_s: float = 0.03  # ... and its polling period while closing
+    hand_skills: bool = True  # offer close_hand / open_hand to the agent (real.hand_step); needs ``enabled``
     # pick (real.pick): grasp centre and closing axis in the right ``*_wrist_yaw_link`` frame (y mirrored for the left
     # hand), and the widest object the open hand takes. From Unitree's URDF via HD-05, not measured on our hands.
     grasp_center_offset_m: list[float] = Field(default=[0.216, 0.080, 0.029], min_length=3, max_length=3)
@@ -174,7 +175,7 @@ class GripperCfg(_M):
 
         Example:
             >>> sorted(GripperCfg().robot_json())[:3]
-            ['closed', 'force_limit', 'hands']
+            ['closed', 'contact_force', 'contact_poll_s']
         """
         return self.model_dump(include={"hands", "registers", "open", "closed", "force_limit", "speed", "jaw_fingers",
                                         "timeout_s", "settle_tol", "contact_force", "contact_poll_s"})  # fmt: skip

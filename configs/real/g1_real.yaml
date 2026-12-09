@@ -108,6 +108,7 @@ gripper:
   # read while the hand closes.
   contact_force: 150
   contact_poll_s: 0.03
+  hand_skills: true    # offer close_hand / open_hand (scripted grasps, configs/real/hand_grasps.yaml) to the agent
   # Pick (real.pick). The three keys below are from Unitree's URDF via HD-05, not measured on our hands.
   # Frame: the right *_wrist_yaw_link (x along the hand, right palm faces +y); y is mirrored for the left hand.
   # Grasp centre = the point between the thumb tip and the index/middle fingertips in a side grasp of a 0.05 m object

@@ -116,6 +116,29 @@ action, hands, grasp type and why, `tried_on_real_hand`, and one of two timings 
   entry gets `{"hand", "action": "open"}`. `inspire_hand.py track --track` reads the result as it is and closes with
   its own staged close, which is the `power` staging: it does not read the `"grasp"` key.
 
+## In a plan
+
+With `gripper.enabled` and `gripper.hand_skills` (`configs/real/g1_real.yaml`) the real agent is offered both skills
+next to the press, the pick and the walk (`real.hand_step`). A step needs an `object_id` like every other step.
+
+| Plan | What the hand step becomes |
+|---|---|
+| `close_hand` alone | `now`: the hand closes where it is; the plan is ready without a reference motion |
+| `pick_stand`, then `close_hand` | `at_contact`: the grasp replaces the pick's own in `step<k>/hand_schedule.json`, at the pick's grasp frame |
+| `pick_stand`, then `open_hand` | `now`: the hand lets go once the motion has finished |
+| `press_button_stand`, then `close_hand` | refused (`NO_GRASP_MOTION`): the press brings a closed fist to the box |
+
+Hand and grasp type come from `hand=<left|right|both> grasp=<type>` in the agent step's `rationale` (the LLM agent is
+told to write it there), else from "left hand" / "right hand" / "both hands" and a grasp type name in the instruction,
+else from the arm of the motion step and `select_grasp` on the object.
+
+`summary.json` gets `hand_steps`, one entry per hand step: `step`, `file` (`step<k>/hand.json`, the full record),
+`when`, `skill_id`, `hands`, `grasp_type`, `why`, and either `command` (`now`: the `hand_skill.py` arguments, for
+example `grasp --type tripod --hand right`) or `merged_into` and `contact_t_s` (`at_contact`).
+
+The keyword agent plans one step, so "pick up the box" gives `pick_stand` alone, which closes with its own grasp.
+The two-step plans need the LLM agent.
+
 ## Result (`--result`)
 
 ```json
