@@ -2,7 +2,7 @@
 
 Stored solve outputs: the retarget outputs DreamControl ships (``TrajGen/sample/{Button_Press_sim1,Pick_sim1,
 Ground_Pick_sim1}/*.pkl``: root SE3 + 27 joint angles, 195 frames) plus perturbed copies that trip every filter
-(yawed root -> heading, pelvis jumping forward at the end -> pelvis/forward margin), and the OmniControl sampler outputs
+(yawed root -> heading; pelvis jumping forward, also with the arm swung back -> forward margins), and the OmniControl sampler outputs
 ``Pick_sim/results.npy`` for the constraint rule's SMPL wrist track. Each is post-processed by
 
 * the frozen oracle (``tests/unit/_postprocess_oracle.py``: the old ``ButtonRetargeter._postprocess``,
@@ -79,8 +79,12 @@ def _cases(folder: str, n: int) -> list[tuple[str, tuple[np.ndarray, np.ndarray,
         out.append((f"{folder}/{p.name}", (gp, go, jt)))
         out.append((f"{folder}/{p.name}+yaw70", (gp, _yaw(go, 70.0), jt)))           # trips heading filters
         fwd = gp.copy()
-        fwd[-10:, 0] += 2.0          # pelvis jumps forward at the end, arms down: trips the forward-margin filters
+        fwd[-10:, 0] += 2.0          # pelvis jumps forward at the end: trips the pick forward-margin filter
         out.append((f"{folder}/{p.name}+fwd", (fwd, go, jt)))
+        back, jb = gp.copy(), jt.copy()
+        back[100:110, 0] += 1.0      # pelvis forward with the right arm swung back (shoulder pitch +1.2 rad): the
+        jb[100:110, 20] = 1.2        # press rule's hand is then behind its pelvis (pelvis_near_or_past_hand)
+        out.append((f"{folder}/{p.name}+armback", (back, go, jb)))
     return out
 
 
