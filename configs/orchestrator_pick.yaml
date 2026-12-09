@@ -307,6 +307,12 @@ place:
   min_clear_m: 0.05             # predicted object bottom at least this far above the rim
 
 execution:
+  settle_pose: bank_frame0      # what the holds track before any motion ran (object_settle, generation_hold; orchestrator.pick.posture):
+                                # bank_frame0 = frame 0 of a pick-bank clip (legs hip -0.20 / knee 0.42 / ankle -0.23 rad, the
+                                # pick posture every bank clip starts from and keeps) | standing = all-zero joints (earlier). Isaac
+                                # telemetry (18 sort episodes): under `standing` SONIC missed the pose (hip -0.23, knee +0.23 rad
+                                # error), the pelvis stood 1.2-1.6 cm behind the feet, and the first clip's 0.5 s lead-in moved it
+                                # +3.2 cm forward (19/19 first picks): pick 1 was planned from a posture it did not run in
   object_settle_s: 0.6          # objects settle on their support after a layout is written
   generation_hold_s: 1.0        # hold while API-1 answers (sim paused; bank 1-7 s wall)
   max_segment_s: 40.0
@@ -411,11 +417,19 @@ tasks:                          # seeded runs (scripts/orchestrator/pick_run.py)
     scene: sort                 # green, blue) on stands (per-site 0.3 / 0.5 m) at the reach-map layouts (sort_bins.yaml candidates; layout = index).
     objects: [cube_red, cube_green, cube_blue]   # each cube lies on the side of its bucket's hand (the placing hand picks it)
     layouts: [0, 1, 2, 3, 4, 5]
-    seeds: [0, 1, 2]
-    spawn_xy_yaw: [0.28, 0.0, 0.0]   # = sort.stance_xy_yaw: the robot starts at the sort stance (seeds perturb it, experiment:)
+    seeds: [0, 1, 2]                # spawn: sort.stance_xy_yaw moved back by sort.standoff_back_m (scenes.sort_spawn_xy_yaw; a
+                                    # sort task may not set spawn_xy_yaw); seeds perturb it (experiment:)
 
 sort:                           # sort scene (orchestrator.pick.scenes.sort_scene)
-  stance_xy_yaw: [0.28, 0.0, 0.0]  # pelvis pose the layouts are relative to: cube strip centre x (0.61) - approach.calib_target_x_m (0.33)
+  stance_xy_yaw: [0.28, 0.0, 0.0]  # pelvis pose the layouts are relative to: cube strip centre x (0.61) - approach.calib_target_x_m (0.33).
+                                # Buckets (sort_bins.yaml sites) and the table stay here; only the robot's spawn stands back:
+  standoff_back_m: 0.045        # the robot spawns this far behind stance_xy_yaw (along its heading). = the measured lean: in 38
+                                # recorded sort picks (base_v2 L0-L5 s0-s2 + integ_v1 L0 s0) the planning pelvis of later picks
+                                # (bank legs) stood a median 44.8 mm further toward the table than that of first picks (standing),
+                                # relative to the spawn: first -16.6..-13.1 mm, later median +29.6 mm. CPU replay of the 38 picks
+                                # with settle_pose bank_frame0: 31/38 plan at 0, 38/38 at 0.03 / 0.045 / 0.06 (0.045: object x
+                                # 0.295-0.397 m ahead, 31/38 at full face alignment). Place reach (place IK box) of all 18 bucket
+                                # sites holds at the margin tier for a pelvis -0.03..+0.02 m off stance_xy_yaw (here -15 mm median)
   stand_m: 0.5                  # stand height for a site without its own stand_m (sort_bins.yaml sites set 0.3 / 0.5; rim 0.662 m @0.5)
   colors: [red, green, blue]    # bucket / cube colours; layout L gives site i the colour colors[(i + L) % 3] (rotate_colors)
   rotate_colors: true

@@ -197,20 +197,19 @@ def main() -> None:
     from agentic_humanoids.orchestrator.pick.config import load_pick_config
     from agentic_humanoids.orchestrator.pick.execute import PickRuntime
     from agentic_humanoids.orchestrator.pick.runtime import IsaacPickRuntime
-    from agentic_humanoids.orchestrator.pick.scenes import spawn_for_seed, task_scene
+    from agentic_humanoids.orchestrator.pick.scenes import spawn_for_seed, task_scene, task_spawn_xy_yaw
     from agentic_humanoids.orchestrator.wrist import load_rotate_wrist_config
     from agentic_humanoids.schemas import SkillRequest
 
     wcfg = load_rotate_wrist_config(a.set)
     vc = wcfg.validation
     pcfg = load_pick_config(vc.pick_set)
-    tc = pcfg.tasks[vc.task]
     spec = task_scene(grid_cfg(pcfg, vc.task), vc.task, layout=0)
     out = REPO / a.out
     out.mkdir(parents=True, exist_ok=True)
     sim = IsaacPickRuntime(load_orchestrator_config(), pcfg, spec, tracker_overrides={"gpu": 0})
     rt = PickRuntime.from_config(sim, pcfg=pcfg, ocfg=load_orchestrator_config(), walk=False)
-    sim.reset(a.seed, spawn_for_seed(pcfg, tc.spawn_xy_yaw, a.seed))
+    sim.reset(a.seed, spawn_for_seed(pcfg, task_spawn_xy_yaw(pcfg, vc.task), a.seed))
     sim.hold(vc.settle_s, name="settle")
     asset = asset_limits(sim.tr, WRISTS)
     (out / "asset.json").write_text(json.dumps(asset, indent=1))

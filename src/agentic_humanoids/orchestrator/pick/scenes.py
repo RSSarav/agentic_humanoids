@@ -41,7 +41,7 @@ from agentic_humanoids.orchestrator.pick.config import PickConfig
 from agentic_humanoids.sim.scenes.base import SceneObjectSpec, SceneSpec, primitive_extents
 
 __all__ = ["task_scene", "table_scene", "ground_scene", "object_spec", "spawn_for_seed", "object_half_height",
-           "union_spec", "target_of", "sort_scene", "footprint_radius"]  # fmt: skip
+           "union_spec", "target_of", "sort_scene", "footprint_radius", "sort_spawn_xy_yaw", "task_spawn_xy_yaw"]  # fmt: skip
 
 SPAWN_CLEARANCE_M = 0.001
 
@@ -160,9 +160,12 @@ def sort_scene(cfg: PickConfig, layout: int, bins: Any = None) -> SceneSpec:
     ``|y|`` in ``single_y_abs``, the side with two at ``outer_y_abs`` (picked first) and ``inner_y_abs`` (seeded by
     ``layout``, footprints ``min_gap_m`` apart).
 
+    Buckets, cubes and table do not depend on ``sort.standoff_back_m``: only the robot's spawn stands back
+    (:func:`sort_spawn_xy_yaw`, in ``extras["sort"]["spawn_xy_yaw"]``).
+
     ``extras``: ``containers`` (``{bucket_<colour>: {inner_aabb, color, hand, site, xy_rb, stand_m}}``, what ``place``
-    reads), ``sort`` (``stance_xy_yaw``, ``order`` = pick order, ``target`` cube -> bucket, ``hand`` cube -> hand),
-    ``support_top_z`` / ``table_top_z`` / ``front_edge_x`` / ``layout``.
+    reads), ``sort`` (``stance_xy_yaw``, ``spawn_xy_yaw``, ``standoff_back_m``, ``order`` = pick order, ``target`` cube ->
+    bucket, ``hand`` cube -> hand), ``support_top_z`` / ``table_top_z`` / ``front_edge_x`` / ``layout``.
 
     Example:
         >>> from agentic_humanoids.orchestrator.pick.config import load_pick_config
@@ -173,6 +176,8 @@ def sort_scene(cfg: PickConfig, layout: int, bins: Any = None) -> SceneSpec:
         ({'cube_green': 'left', 'cube_blue': 'left', 'cube_red': 'right'}, 0.662)
         >>> s.get("cube_red").size, s.get("cube_red").pos[1] < 0 < s.get("cube_blue").pos[1] < s.get("cube_green").pos[1]
         ((0.06, 0.06, 0.1), True)
+        >>> s.extras["sort"]["spawn_xy_yaw"], s.extras["sort"]["stance_xy_yaw"]
+        ([0.235, 0.0, 0.0], [0.28, 0.0, 0.0])
     """
     from agentic_humanoids.frames import Pose, quat_from_yaw
     from agentic_humanoids.orchestrator.pick.sort_reach import load_sort_bins_config
@@ -238,10 +243,42 @@ def sort_scene(cfg: PickConfig, layout: int, bins: Any = None) -> SceneSpec:
     objs += [cubes[f"cube_{c}"] for c in sc.colors if f"cube_{c}" in cubes]  # stable prop order across layouts
     extras: dict[str, Any] = {"table_top_z": t.height_m, "support_top_z": t.height_m, "front_edge_x": front, "layout": int(layout),
                               "containers": containers,
-                              "sort": {"stance_xy_yaw": [sx, sy, syaw], "order": [f"cube_{col}" for col, _, _ in slots],
+                              "sort": {"stance_xy_yaw": [sx, sy, syaw], "spawn_xy_yaw": list(sort_spawn_xy_yaw(cfg)),
+                                       "standoff_back_m": float(sc.standoff_back_m), "order": [f"cube_{col}" for col, _, _ in slots],
                                        "target": {f"cube_{col}": f"bucket_{col}" for col, _, _ in slots},
                                        "hand": {f"cube_{col}": hand for col, hand, _ in slots}}}  # fmt: skip
     return SceneSpec(name="pick_sort", seed=int(layout), objects=objs, extras=extras)
+
+
+def sort_spawn_xy_yaw(cfg: PickConfig) -> tuple[float, float, float]:
+    """Nominal spawn of a sort episode: ``sort.stance_xy_yaw`` moved ``sort.standoff_back_m`` back along its heading
+    (the robot leans onto the pick posture's legs and ends up nearer the table; buckets and table stay at the stance).
+
+    Example:
+        >>> from agentic_humanoids.orchestrator.pick.config import load_pick_config
+        >>> sort_spawn_xy_yaw(load_pick_config()), sort_spawn_xy_yaw(load_pick_config(["sort.standoff_back_m=0.0"]))
+        ((0.235, 0.0, 0.0), (0.28, 0.0, 0.0))
+        >>> [round(v, 4) + 0.0 for v in sort_spawn_xy_yaw(load_pick_config(["sort.stance_xy_yaw=[0.0,0.0,1.5707963]"]))]
+        [0.0, -0.045, 1.5708]
+    """
+    x, y, yaw = (float(v) for v in cfg.sort.stance_xy_yaw)
+    d = float(cfg.sort.standoff_back_m)
+    return (round(x - d * float(np.cos(yaw)), 6), round(y - d * float(np.sin(yaw)), 6), yaw)
+
+
+def task_spawn_xy_yaw(cfg: PickConfig, task: str) -> tuple[float, float, float]:
+    """Nominal (seed 0) spawn of a task: :func:`sort_spawn_xy_yaw` for a ``sort`` scene, else ``tasks.<task>.spawn_xy_yaw``
+    (per-seed perturbation: :func:`spawn_for_seed`).
+
+    Example:
+        >>> from agentic_humanoids.orchestrator.pick.config import load_pick_config
+        >>> c = load_pick_config(); task_spawn_xy_yaw(c, "t200_sort"), task_spawn_xy_yaw(c, "t061")
+        ((0.235, 0.0, 0.0), (-0.5, 0.0, 0.0))
+    """
+    tc = cfg.tasks[task]
+    if tc.scene == "sort":
+        return sort_spawn_xy_yaw(cfg)
+    return tuple(float(v) for v in tc.spawn_xy_yaw)  # type: ignore[return-value]
 
 
 def ground_scene(cfg: PickConfig, ball_id: str, xy, name: str = "pick_ground", height_m: float | None = None) -> SceneSpec:
