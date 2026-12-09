@@ -68,6 +68,11 @@ Other top-level folders: `configs/` (every tunable number), `services/motiongen_
    the CPU tests and a first smoke run. [reproduce.md](reproduce.md) has the full version.
 2. [apis.md](apis.md): the three entry points with runnable examples.
 3. [architecture.md](architecture.md): how the processes and modules fit together.
+   - **Learning the code?** Start with the [learning map](architecture.md#12-learning-map-where-to-read-first). It is
+     a "where to read first" route through every pipeline stage, with 1-3 files and functions per stage.
+   - **Architecture v2 (in progress):** [architecture.md §11](architecture.md#11-architecture-v2-in-progress) shows what
+     exists today and what the [generalist + sorting MVP plan](plan_generalist_mvp.md) will add. It also explains how
+     perception algorithms are chosen (by configuration, not by the LLM).
 4. The module page of whatever you want to change.
 5. [results.md](results.md): what has been measured so far and how to re-run it.
 6. [real_robot.md](real_robot.md): planning one task for the real G1 and running it yourself on the robot.
