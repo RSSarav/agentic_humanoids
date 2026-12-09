@@ -15,6 +15,7 @@ checkout path. The cluster checkout needs the envs built (`scripts/env/`) and mu
 | `ah_remote.sh exec <cmd...>` | Run a CPU command in the cluster checkout (e.g. the CPU tests) |
 | `ah_remote.sh run <name> [--gpu N\|auto] -- <cmd...>` | `sync`, then `scripts/remote/clifford/run_job.sh <gpu> logs/<name>.log <cmd...>` on the highest-numbered idle GPU; appends to `logs/jobs.tsv` there |
 | `ah_remote.sh status <name>` / `wait <name> [timeout_s]` | Tail the log / block until `[run_job] EXIT_CODE=` (exit 0 only if the job exited 0) |
+| `ah_remote.sh jobs [hours]` | Every `run_job.sh` job in the last N hours (default 24) in the main checkout and every branch worktree: exit code or `running`, plus its last result line |
 | `ah_remote.sh fetch [path...]` | rsync paths (default `logs/` and `runs/ui/`) into `outputs/<cluster>/`, skipping files over `AH_FETCH_MAX_SIZE` (default 500M) |
 
 Example:

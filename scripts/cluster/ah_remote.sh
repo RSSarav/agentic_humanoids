@@ -14,6 +14,7 @@
 #   scripts/cluster/ah_remote.sh status <name>            # last log lines and the EXIT_CODE once finished
 #   scripts/cluster/ah_remote.sh wait <name> [timeout_s]  # block until the job's log has "[run_job] EXIT_CODE=", print it
 #   scripts/cluster/ah_remote.sh fetch [path...]          # rsync paths (default: logs/ runs/ui/) into outputs/<host>[/<branch>]/
+#   scripts/cluster/ah_remote.sh jobs [hours]              # every job in the last N hours (default 24), all branches: exit code or running + last result line
 #   scripts/cluster/ah_remote.sh worktrees                # list the cluster worktrees (one per non-main branch)
 #   scripts/cluster/ah_remote.sh help
 #
@@ -87,6 +88,21 @@ cmd_sync() {
        echo \"synced ${BRANCH} @ \$(git log -1 --format='%h %s') in ${WORKDIR}\"" || die "cluster sync failed" 3
 }
 
+cmd_jobs() {   # every job log touched in the last N hours, in the main checkout and every branch worktree
+  local hours="${1:-24}"
+  rsh_main "for d in . \$(git worktree list --porcelain | awk '/^worktree /{print \$2}' | grep -F '.wt/'); do
+      [ -d \"\$d/logs\" ] || continue
+      find \"\$d/logs\" -maxdepth 1 -name '*.log' -mmin -$((hours * 60)) -printf '%T@ %p\\n' 2>/dev/null
+    done | sort -n | while read -r _ f; do
+      grep -aq '^\\[run_job\\] start' \"\$f\" || continue   # only run_job jobs, not Isaac's own launch logs
+      b=\$(basename \"\$(dirname \"\$(dirname \"\$f\")\")\"); n=\$(basename \"\$f\" .log)
+      e=\$(grep -a '\\[run_job\\] EXIT_CODE=' \"\$f\" | tail -1 | sed 's/.*EXIT_CODE=\\([0-9]*\\).*/exit \\1/')
+      [ -n \"\$e\" ] || e=running
+      last=\$(grep -av '^\\[run_job\\]' \"\$f\" | grep -aE 'RESULT|passed|failed|success|Error|error' | tail -1 | cut -c1-110)
+      printf '%-28s %-34s %-8s %s\\n' \"\$b\" \"\$n\" \"\$e\" \"\$last\"
+    done"
+}
+
 cmd_worktrees() { rsh_main "git worktree list"; }
 
 cmd_gpus() {
@@ -156,6 +172,7 @@ case "${sub}" in
   wait) cmd_wait "$@" ;;
   fetch) cmd_fetch "$@" ;;
   worktrees) cmd_worktrees ;;
+  jobs) cmd_jobs "$@" ;;
   help|-h|--help) usage ;;
   *) usage; exit 2 ;;
 esac
