@@ -62,8 +62,9 @@ def log(**kw) -> None:
 
 
 def classify(ref: float, pd_target: float, q: float, tau_applied: float, effort_limit: float,
-             pos_limits: tuple[float, float], tol_deg: float = 3.0, effort_frac: float = 0.9) -> str:
-    """Verdict for the end of one call (angles in deg, torques in N m); see the module docstring.
+             pos_limits: tuple[float, float], tol_deg: float = 3.0, effort_frac: float = 0.9, short_deg: float = 10.0) -> str:
+    """Verdict for the end of one call (angles in deg, torques in N m); see the module docstring. A joint within
+    ``short_deg`` of the reference is ``tracking`` (``short_deg`` = the skill's ``success_tol_deg``).
 
     Example:
         >>> classify(70.0, 24.0, 23.2, 0.4, 5.0, (-83.0, 83.0))
@@ -72,9 +73,11 @@ def classify(ref: float, pd_target: float, q: float, tau_applied: float, effort_
         'effort_limit'
         >>> classify(70.0, 69.0, 24.0, 1.0, 5.0, (-24.0, 24.0))
         'joint_limit'
-        >>> classify(40.0, 41.0, 39.0, 0.3, 5.0, (-83.0, 83.0))
-        'tracking'
+        >>> classify(40.0, 41.0, 39.0, 0.3, 5.0, (-83.0, 83.0)), classify(43.9, 38.9, 38.8, 0.05, 25.0, (-101.0, 101.0))
+        ('tracking', 'tracking')
     """
+    if abs(ref - q) <= short_deg:
+        return "tracking"
     if min(abs(q - pos_limits[0]), abs(q - pos_limits[1])) <= tol_deg and abs(ref - q) > tol_deg:
         return "joint_limit"
     if abs(tau_applied) >= effort_frac * effort_limit and abs(pd_target - q) > tol_deg:
@@ -224,7 +227,8 @@ def main() -> None:
             lim = asset[joint]
             verdict = classify(e.get("ref", math.nan), e.get("pd_target") if e.get("pd_target") is not None else e.get("ref", math.nan),
                                e.get("q", math.nan), e.get("tau_applied") or 0.0, lim.get("effort_limit_nm") or math.inf,
-                               tuple(lim.get("isaac_soft_limits_deg") or lim["mjcf_limits_deg"]))  # fmt: skip
+                               tuple(lim.get("isaac_soft_limits_deg") or lim["mjcf_limits_deg"]),
+                               short_deg=wcfg.success_tol_deg)  # fmt: skip
             row = {"call": name, "joint": joint, "status": res.status.value, "verdict": verdict, "ref_deg": e.get("ref"),
                    "action": e.get("action"), "pd_target_deg": e.get("pd_target"), "q_deg": e.get("q"),
                    "tau_computed_nm": e.get("tau_computed"), "tau_applied_nm": e.get("tau_applied"),
