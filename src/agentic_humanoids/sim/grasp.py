@@ -64,12 +64,16 @@ class GraspConfig(BaseModel):
     palm_offset_m: tuple[float, float, float] = (0.0415, -0.003, 0.0)
     gravity_off_while_attached: bool = True
     attach_rule: Literal["surface", "region"] = "surface"
-    region_palm_m: tuple[tuple[float, float, float], tuple[float, float, float]] = ((0.03, 0.0, -0.07), (0.17, 0.12, 0.07))
+    region_palm_m: tuple[tuple[float, float, float], tuple[float, float, float]] = ((0.04, 0.020, -0.044), (0.17, 0.12, 0.044))
+    region_max_gap_m: float | None = 0.025
     snap: bool = False
     snap_pocket_x_m: float = 0.085
     snap_palm_surface_m: float = 0.020
     snap_gap_m: float = 0.005
     snap_blend_s: float = 0.3
+    max_snap_m: float | None = None
+    max_snap_deg: float | None = None
+    snap_limit: Literal["refuse", "flag"] = "refuse"
     dt_s: float = 0.02
 
     @classmethod
@@ -99,6 +103,8 @@ class GraspEvent:
         obj_in_palm_m: attach: object centre in the palm frame at the attach step.
         snap_m / snap_deg: attach: displacement / rotation from the attach-time pose to the canonical in-hand pose
             (None without ``snap``).
+        snap_over_limit: attach: the snap exceeded ``max_snap_m`` / ``max_snap_deg`` (possible only with
+            ``snap_limit: flag``; ``refuse`` does not attach then and counts a ``snap`` refusal).
 
     Example:
         >>> GraspEvent(3, 'attach', 'box', 0.01, 0.0).grasp_mode
@@ -115,6 +121,7 @@ class GraspEvent:
     obj_in_palm_m: list | None = None
     snap_m: float | None = None
     snap_deg: float | None = None
+    snap_over_limit: bool = False
 
     def to_dict(self) -> dict:
         """JSON-ready dict.
@@ -171,19 +178,27 @@ def primitive_half_extents(shape: str, size) -> np.ndarray:
     raise ValueError(f"unknown shape {shape!r}")
 
 
-def in_region(obj_in_palm, side: str, region) -> bool:
+def in_region(obj_in_palm, side: str, region, half_y: float | None = None, palm_surface_m: float = 0.020,
+              max_gap_m: float | None = None) -> bool:
     """True when an object centre (palm frame) lies in the palm-side grasp region (a right-hand box; y is mirrored for
     the left hand, whose palm faces -y).
 
+    With ``half_y`` (the object's extent along the palm normal) and ``max_gap_m``, the centre must also be close to the
+    palm: its palm-side face at most ``max_gap_m`` off the palm surface (``y <= palm_surface_m + half_y + max_gap_m``).
+
     Example:
-        >>> box = ((0.03, 0.0, -0.07), (0.17, 0.12, 0.07))
+        >>> box = ((0.04, 0.020, -0.044), (0.17, 0.12, 0.044))
         >>> in_region([0.09, 0.06, 0.0], "right", box), in_region([0.09, -0.04, 0.0], "right", box), in_region([0.09, -0.06, 0.0], "left", box)
         (True, False, True)
+        >>> in_region([0.09, 0.081, 0.0], "right", box, half_y=0.03, max_gap_m=0.025), in_region([0.09, 0.06, 0.05], "right", box)
+        (False, False)
     """
     p = np.asarray(obj_in_palm, float).copy()
     if side == "left":
         p[1] = -p[1]
-    lo, hi = np.asarray(region[0], float), np.asarray(region[1], float)
+    lo, hi = np.asarray(region[0], float), np.asarray(region[1], float).copy()
+    if half_y is not None and max_gap_m is not None:
+        hi[1] = min(hi[1], palm_surface_m + float(half_y) + float(max_gap_m))
     return bool(np.all(p >= lo) and np.all(p <= hi))
 
 
@@ -227,6 +242,18 @@ def canonical_rel(shape: str, size, rel0: Pose, side: str, cfg: GraspConfig) -> 
     return Pose(pos, mat_to_quat(R))
 
 
+def snap_size(rel0: Pose, rel1: Pose) -> tuple[float, float]:
+    """Snap displacement (m) and rotation (deg) from the attach-time relative pose ``rel0`` to the in-hand pose ``rel1``.
+
+    Example:
+        >>> snap_size(Pose([0.1, 0.05, 0.0]), Pose([0.085, 0.055, 0.0]))
+        (0.01581, 0.0)
+    """
+    snap_m = round(float(np.linalg.norm(np.asarray(rel1.pos) - np.asarray(rel0.pos))), 5)
+    dq = abs(float(np.clip(np.asarray(rel1.quat) @ np.asarray(rel0.quat), -1.0, 1.0)))
+    return snap_m, round(float(np.degrees(2 * np.arccos(min(1.0, dq)))), 2)
+
+
 def blend_pose(a: Pose, b: Pose, t: float) -> Pose:
     """Smoothstep blend from ``a`` (t = 0) to ``b`` (t = 1): position lerp, quaternion slerp.
 
@@ -268,18 +295,20 @@ class AttachGrasp:
         self.attached: str | None = None
         self.rel: Pose | None = None
         self.events: list[GraspEvent] = []
+        self.refusals: dict[str, int] = {"region": 0, "speed": 0, "snap": 0}
         self._rel0: Pose | None = None
         self._rel1: Pose | None = None
         self._k = 0
 
     def reset(self) -> None:
-        """Drop any attachment and clear the event log.
+        """Drop any attachment and clear the event log and the refusal counts.
 
         Example:
             >>> g = AttachGrasp(None, {}); g.reset(); g.events
             []
         """
         self.attached, self.rel, self.events = None, None, []
+        self.refusals = {"region": 0, "speed": 0, "snap": 0}
         self._rel0 = self._rel1 = None
         self._k = 0
 
@@ -313,34 +342,52 @@ class AttachGrasp:
         pp = palm_pose_w.pos
         if self.attached is None and grasp_active:
             best = None
+            why: set[str] = set()
             for oid, (shape, size) in self.objects.items():
                 if oid not in obj_poses_w:
                     continue
                 d = surface_distance(pp, shape, size, obj_poses_w[oid])
                 v = float(np.linalg.norm(np.asarray(palm_vel_w) - np.asarray(obj_vels_w.get(oid, np.zeros(3)))))
+                rel0 = palm_pose_w.inverse() @ obj_poses_w[oid]
+                near = False
                 if self.cfg.attach_rule == "region":
-                    ok = in_region(palm_pose_w.inverse().apply(obj_poses_w[oid].pos), self.side, self.cfg.region_palm_m)
+                    half = primitive_half_extents(shape, size)
+                    half_y = float(np.abs(quat_to_mat(rel0.quat)[1]) @ half)
+                    ok = in_region(rel0.pos, self.side, self.cfg.region_palm_m, half_y, self.cfg.snap_palm_surface_m,
+                                   self.cfg.region_max_gap_m)
+                    r = float(np.max(half))  # "near": the object overlaps the region box (centre within its extent)
+                    grown = (tuple(np.asarray(self.cfg.region_palm_m[0]) - r), tuple(np.asarray(self.cfg.region_palm_m[1]) + r))
+                    near = not ok and in_region(rel0.pos, self.side, grown)
                 else:
                     ok = d <= self.cfg.epsilon_m
-                if ok and v <= self.cfg.max_rel_speed_mps and (best is None or d < best[1]):
-                    best = (oid, d, v)
-            if best is not None:
-                oid = best[0]
-                self.attached = oid
-                rel0 = palm_pose_w.inverse() @ obj_poses_w[oid]
-                self._rel0, self._k = rel0, 0
-                snap_m = snap_deg = None
+                if not ok:
+                    if near:
+                        why.add("region")  # at the hand, but not in the palm pocket
+                    continue
+                if v > self.cfg.max_rel_speed_mps:
+                    why.add("speed")
+                    continue
+                rel1, sm, sd, over = rel0, None, None, False
                 if self.cfg.snap:
-                    shape, size = self.objects[oid]
-                    self._rel1 = canonical_rel(shape, size, rel0, self.side, self.cfg)
-                    snap_m = round(float(np.linalg.norm(self._rel1.pos - rel0.pos)), 5)
-                    dq = abs(float(np.clip(np.asarray(self._rel1.quat) @ np.asarray(rel0.quat), -1.0, 1.0)))
-                    snap_deg = round(float(np.degrees(2 * np.arccos(min(1.0, dq)))), 2)
-                else:
-                    self._rel1 = rel0
+                    rel1 = canonical_rel(shape, size, rel0, self.side, self.cfg)
+                    sm, sd = snap_size(rel0, rel1)
+                    over = (self.cfg.max_snap_m is not None and sm > self.cfg.max_snap_m) or (
+                        self.cfg.max_snap_deg is not None and sd > self.cfg.max_snap_deg)
+                    if over and self.cfg.snap_limit == "refuse":
+                        why.add("snap")
+                        continue
+                if best is None or d < best[1]:
+                    best = (oid, d, v, rel0, rel1, sm, sd, bool(over))
+            if best is None:
+                for k in why:
+                    self.refusals[k] += 1
+            else:
+                oid, d, v, rel0, rel1, snap_m, snap_deg, over = best
+                self.attached = oid
+                self._rel0, self._rel1, self._k = rel0, rel1, 0
                 self.rel = rel0
-                out.append(GraspEvent(step, "attach", oid, best[1], best[2], self.cfg.grasp_mode, self.cfg.attach_rule,
-                                      np.round(rel0.pos, 5).tolist(), snap_m, snap_deg))  # fmt: skip
+                out.append(GraspEvent(step, "attach", oid, d, v, self.cfg.grasp_mode, self.cfg.attach_rule,
+                                      np.round(rel0.pos, 5).tolist(), snap_m, snap_deg, over))  # fmt: skip
         elif self.attached is not None and not grasp_active:
             oid = self.attached
             pose = obj_poses_w.get(oid, self.object_target(palm_pose_w))

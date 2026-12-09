@@ -14,6 +14,8 @@ Called by :func:`~.execute.execute_pick_skill`. Engineering, not generated. Step
    ``release_gate_margin_m``) or more than ``release_gate_max_err_m`` from the planned point in xy, re-solve the arm in
    the measured pelvis frame for the planned point minus ``correction_gain`` x the tracking error and run a short move.
 4. **Release** (``runtime.release()``), recording planned vs measured object and palm positions at that step.
+   The gate measures the held object with the **simulator's ground-truth pose** (``sim.objects()``: privileged state,
+   not perception); a real robot would need a perceived object pose here.
 5. **Detect**: ``sim.detectors.container`` (rest inside the inner volume, any orientation, bounces allowed; the success
    criterion) and the earlier 087 ``BasketDetector`` alongside (``basket_detector_success``, for comparison). The place
    holds until the container detector decides (settled inside, or its timeout).
@@ -133,7 +135,8 @@ def run_place(req, rt, extra: dict, timings: dict, writer) -> Any:
         if req.target is None:
             return _result(req, ExecutionStatus.ERROR, metrics=metrics, extra=extra, error=invalid_request("place needs a container", stage="request"))
         c = np.asarray(req.target.to_world() if req.target.frame == "world" else req.target.frame_pose_world.to_pose().apply(req.target.position))
-        aabb = [[c[0] - 0.1, c[1] - 0.1, 0.0], [c[0] + 0.1, c[1] + 0.1, float(c[2])]]
+        hw, fz = plc.fallback_container_half_m, plc.fallback_container_floor_z_m
+        aabb = [[c[0] - hw, c[1] - hw, fz], [c[0] + hw, c[1] + hw, float(c[2])]]
     lo, hi = np.asarray(aabb[0], dtype=np.float64), np.asarray(aabb[1], dtype=np.float64)
     o = sim.objects()[held]
     r = _held_radius(o)
@@ -261,8 +264,8 @@ def run_place(req, rt, extra: dict, timings: dict, writer) -> Any:
     metrics["release_clearance_above_rim_m"] = round(float(obj_rel[2] - half_w[2] - hi[2]), 3)  # measured lowest point - rim
     metrics["release_inside_opening"] = _inside_footprint(obj_rel, lo, hi, half_w, 0.0)
     sim.release()
-    t_end = sim.container_result().get("thresholds", {}).get("timeout_s", 5.0) + 1.0
-    t_min = float(sim.basket_result().get("thresholds", {}).get("window_s", 2.0)) + 0.1  # the 087 window also completes
+    t_end = float(sim.container_result().get("thresholds", {}).get("timeout_s", plc.settle_fallback_timeout_s)) + plc.settle_extra_s
+    t_min = float(sim.basket_result().get("thresholds", {}).get("window_s", plc.basket_window_fallback_s)) + plc.basket_window_margin_s
     waited = 0.0
     while waited < t_end:
         seg = sim.hold(plc.settle_poll_s, name="place_settle")

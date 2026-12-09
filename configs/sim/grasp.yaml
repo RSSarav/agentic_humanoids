@@ -8,12 +8,15 @@ palm_offset_m: [0.0415, -0.003, 0.0]   # palm point in the *_wrist_yaw_link fram
 gravity_off_while_attached: true       # the attached object is driven kinematically (pose + velocity written each step)
 # Attach rule. surface (default, the 141 rule): palm point within epsilon_m of the object's surface on ANY side of the hand
 # (an object beside the back of the hand attaches too). region: the object's CENTRE must lie in region_palm_m, a box in
-# the palm frame (palm point origin, wrist_yaw axes; right hand, y mirrored for the left hand): x along the fingers from
-# just past the thumb (x 0.04-0.08 m in the wrist frame = -0.0015..0.0385 in the palm frame) to the finger plate,
-# y on the palm side (finger plate palm surface at y ~+0.017 m wrist = +0.020 palm; thumb reaches y 0.113 m), z across the
-# 8.8 cm plate. Measured on configs/sim/hand_collision_vertices.npz. Callers choose the rule (orchestrator.pick: grasp.attach_rule).
+# the palm frame (palm point origin, wrist_yaw axes; right hand, y mirrored for the left hand), bounded by the measured
+# hand (configs/sim/hand_collision_vertices.npz, right hand, palm frame): x from 0.04 m (past the thumb post, x 0.010-0.038)
+# to the end of the finger plate (0.17); y from the palm surface (+0.020) outward; z within the plate (+-0.044, the 8.8 cm
+# plate). In addition the object's palm-side face may be at most region_max_gap_m off the palm surface
+# (centre y <= 0.020 + the object's half extent along the palm normal + region_max_gap_m; null = only the box).
+# Callers choose the rule (orchestrator.pick: grasp.attach_rule).
 attach_rule: surface
-region_palm_m: [[0.03, 0.0, -0.07], [0.17, 0.12, 0.07]]
+region_palm_m: [[0.04, 0.020, -0.044], [0.17, 0.12, 0.044]]
+region_max_gap_m: 0.025
 # Snap: on attach, blend the object from its attach-time pose to a canonical in-hand pose over snap_blend_s (faces aligned
 # with the palm, centre snap_pocket_x_m along the fingers in the plate's middle, palm-side face snap_gap_m off the palm
 # surface, which is snap_palm_surface_m from the palm point). The attach event reports the snap displacement.
@@ -22,4 +25,11 @@ snap_pocket_x_m: 0.085
 snap_palm_surface_m: 0.020
 snap_gap_m: 0.005
 snap_blend_s: 0.3
+# Snap limit: an attach whose snap would move the object more than max_snap_m or turn it more than max_snap_deg is
+# refused (snap_limit: refuse; the hand keeps moving and may attach later in the window) or attached and flagged
+# (snap_limit: flag, GraspEvent.snap_over_limit). null = no limit. Bounds the abstraction's kinematic correction: before
+# these limits t_sort_fix_v3 snapped 28-65 mm and 14-41 deg.
+max_snap_m: 0.05
+max_snap_deg: 30.0
+snap_limit: refuse
 dt_s: 0.02

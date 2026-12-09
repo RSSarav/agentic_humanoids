@@ -30,7 +30,13 @@ video:
   closeup_camera:           # second fixed camera on the workspace (table + buckets); used only with a preset defining it
     enabled: true
     hfov_deg: 58.0
-  presets:                  # partial overrides of world_camera / closeup_camera per scene family (env-local metres)
+  hand_camera:              # third camera that FOLLOWS the grasping palm (follow: palm): eye_m / target_m are offsets from the
+                            #   palm point (world axes), re-applied before every capture; used only with a preset defining it.
+                            #   Isaac RTX only (the MuJoCo replica has no palm stream and records the fixed cameras only)
+    enabled: true
+    follow: palm
+    hfov_deg: 45.0
+  presets:                  # partial overrides of world_camera / closeup_camera / hand_camera per scene family (env-local metres)
     tabletop:               # pick scenes (orchestrator_pick.yaml scenes: table at x 0.55-1.15, top 0.86 m; basket at
                             #   (0.36, -0.42); robot walks from (-0.5, 0) to ~(0.27, +-0.2)): back-right 3/4 view
       world_camera:
@@ -44,6 +50,10 @@ video:
         eye_m: [2.0, -1.4, 2.6]
         target_m: [0.45, -0.25, 0.9]
         hfov_deg: 62.0
+      hand_camera:          # in front of and above the palm, looking back at it: the palm plate, the cube beside it and
+                            #   the gap between them (~0.57 m away, ~0.47 m wide view), during the pick and the carry
+        eye_m: [0.45, 0.0, 0.35]
+        target_m: [0.0, 0.0, 0.0]
     button:                 # button wall at ~1.6 m ahead (run_nl_demo btn_far) and play_motion clips at the origin
       world_camera:
         eye_m: [-0.8, -3.2, 2.0]
@@ -56,7 +66,8 @@ video:
   record:                   # what every Isaac run records into <run>/video/ (sim.cameras.run_video)
     enabled: true           # off switch (scripts: --no-video)
     closeup: true           # add the close-up camera where the preset defines one (pick / place runs)
-    composite: true         # composite.mp4: world | close-up side by side
+    hand: true              # add the palm-following hand camera where the preset defines one (pick / place runs)
+    composite: true         # composite.mp4: world | close-up | hand side by side
     frame_format: jpg       # jpg (q = world_camera.jpeg_quality, 4:4:4) | png
     crf: 16                 # libx264 CRF (<= 18: visually lossless); yuv420p, +faststart
     x264_preset: medium

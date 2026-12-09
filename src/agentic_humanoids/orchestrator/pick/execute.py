@@ -467,6 +467,7 @@ def _run_pick(req: SkillRequest, rt: PickRuntime, prof: str, closed: bool, extra
     sim.set_grasp_side(plan.side, attach_rule=gcp.attach_rule, snap=gcp.snap)
     extra["attach_rule"] = gcp.attach_rule
     sim.start_pick_detector(oid, support)
+    ref0 = dict(sim.grasp_refusals())
     n0 = len(sim.recorder)
     servo = make_pick_servo(pc, ref, plan, n_lead=int(round(rt.ocfg.execution.lead_in_s * 50)),
                             swap_lead=int(round(pc.servo.swap_lead_s * 50))) if closed and pc.servo.enabled else None  # fmt: skip
@@ -495,11 +496,17 @@ def _run_pick(req: SkillRequest, rt: PickRuntime, prof: str, closed: bool, extra
     extra["grasp_moment"] = diag.get("grasp_moment")
     extra["grasp_events"] = [e for e in sim.events]
     att_ev = next((e for e in sim.events if e.get("kind") == "attach" and e.get("object_id") == oid), None)
-    if att_ev is not None:  # attach distance (palm point to the object surface) and the snap to the in-hand pose
+    if att_ev is not None:  # attach distance (palm point to the object SURFACE), object centre in the palm frame, snap
         metrics["attach_dist_mm"] = round(1000 * float(att_ev["distance_m"]), 1)
+        c = att_ev.get("obj_in_palm_m")
+        metrics["attach_centre_mm"] = None if c is None else round(1000 * float(np.linalg.norm(c)), 1)
         metrics["snap_mm"] = None if att_ev.get("snap_m") is None else round(1000 * float(att_ev["snap_m"]), 1)
         metrics["snap_deg"] = att_ev.get("snap_deg")
-        extra["attach_obj_in_palm_m"] = att_ev.get("obj_in_palm_m")
+        metrics["snap_over_limit"] = bool(att_ev.get("snap_over_limit", False))
+        extra["attach_obj_in_palm_m"] = c
+    # control steps in the grasp window on which an attach was refused, by reason (region: near the hand but not in the
+    # palm pocket; speed; snap: over max_snap_m / max_snap_deg)
+    metrics["attach_refusals"] = {k: int(v) - int(ref0.get(k, 0)) for k, v in sim.grasp_refusals().items()}
     mode = classify_failure(metrics, pc)
     extra["failure_mode"] = mode
     tel = sim.save_telemetry(str(writer.dir / "telemetry.npz")) if writer is not None else None

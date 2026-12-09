@@ -239,6 +239,12 @@ place:
   correction_move_s: 1.0
   correction_gain: 1.0          # fraction of the measured tracking error (object vs FK at the measured pelvis) pre-compensated
   settle_poll_s: 0.5            # after the release, hold in steps of this until the container detector decides
+  settle_extra_s: 1.0           # ... for at most the container detector's timeout_s + this
+  settle_fallback_timeout_s: 5.0   # container detector timeout used when its result carries no thresholds
+  basket_window_fallback_s: 2.0    # 087 BasketDetector window used when its result carries no thresholds
+  basket_window_margin_s: 0.1   # hold at least the 087 window + this, so the comparison detector also completes
+  fallback_container_half_m: 0.10    # scene without basket_inner_aabb: container = request target +- this in x / y ...
+  fallback_container_floor_z_m: 0.0  # ... from this floor height up to the target's z (rim)
   release_height_m: 0.55        # held object centre this far above the container rim at release: the right hand reaches the basket
                                 # side (robot_base x 0.05-0.15, y -0.25..-0.40) only at z >= 0.8 m (IK scan: 0 mm; z 0.6-0.7: 23-143 mm)
   release_heights_m: [0.55, 0.45, 0.35]   # tried in order at the opening centre, half-way to the hand's side, at the near edge

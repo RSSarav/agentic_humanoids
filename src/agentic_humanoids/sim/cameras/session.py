@@ -110,6 +110,8 @@ class VideoSession:
         self.out: Path | None = None
         self.replica_objects: list[dict] = []
         self.results: list[dict] = []
+        self.follow_fn: Callable[[], Any] | None = None  # env-local palm point for follow cameras (set by the runtime)
+        self.follow_log: list[list[float]] = []
 
     @property
     def every_n(self) -> int:
@@ -149,6 +151,24 @@ class VideoSession:
         if self._placed is None:
             self._placed = {n: place_world_camera(self.sensors[n], self.cams[n], self.tracker.origin) for n in self.cams}
 
+    def follow_now(self) -> None:
+        """Move every ``follow`` camera to the current point of :attr:`follow_fn` (called before each capture).
+
+        Example:
+            >>> from agentic_humanoids.sim.cameras import load_video_config
+            >>> VideoSession(load_video_config(), env={}, driver=None).follow_now()   # no follow cameras: nothing to do
+        """
+        names = [n for n, c in self.cams.items() if c.follow != "none" and n in self.sensors]
+        if not names or self.follow_fn is None:
+            return
+        pt = self.follow_fn()
+        if pt is None:
+            return
+        for n in names:
+            place_world_camera(self.sensors[n], self.cams[n], self.tracker.origin, point=pt, spawned=False)
+        if len(self.follow_log) < 100000:
+            self.follow_log.append([round(float(v), 4) for v in pt])
+
     def start(self, out_dir: str | Path, state_fn: StateFn | None = None, replica_objects: list[dict] | None = None,
               labels: Mapping[str, Any] | None = None) -> RunVideoRecorder | None:
         """Start recording one run into ``out_dir`` (``<run>/video``); stops a recording still running.
@@ -180,6 +200,7 @@ class VideoSession:
             self._place()
             self.rec = RunVideoRecorder(self.sensors, self.out, self.every_n, self.vc.record, wc.jpeg_quality,
                                         gate=self.gate, renders_per_capture=wc.renders_per_capture, source="isaac_rtx")
+            self.rec.pre_capture.append(self.follow_now)
         else:
             if state_fn is None:
                 raise ValueError("the replica fallback needs state_fn")
@@ -220,16 +241,21 @@ class VideoSession:
         rec.close()
         ext = {"preset": self.preset, "rtx_settings": self.rtx_applied, "debug_markers_hidden": self.markers_hidden,
                "camera_pose": self._placed, **dict(extra or {})}
+        if self.follow_log:
+            ext["follow_points"] = len(self.follow_log)
+            self.follow_log = []
+        cams = self.cams
         if isinstance(rec, ReplicaRecorder):
             from agentic_humanoids.sim.cameras.replica import render_replica_states
 
+            cams = fixed = {n: c for n, c in self.cams.items() if c.follow == "none"}  # the replica has no palm stream
             try:
-                ext["replica"] = render_replica_states(rec.states, self.cams, rec.out, self.vc.record,
+                ext["replica"] = render_replica_states(rec.states, fixed, rec.out, self.vc.record,
                                                        self.replica_objects, alert=REPLAY_LABEL,
                                                        jpeg_quality=self.cams["world"].jpeg_quality)
             except Exception as e:  # noqa: BLE001  (no EGL: keep the run, report the missing video)
                 ext["replica"] = {"error": repr(e)}
-        res = finalize_run_video(rec.out, rec, source=self.source, reason=self.reason, cameras=self.cams,
+        res = finalize_run_video(rec.out, rec, source=self.source, reason=self.reason, cameras=cams,
                                  every_n=self.every_n, record=self.vc.record, extra=ext)
         self.results.append(res)
         return res

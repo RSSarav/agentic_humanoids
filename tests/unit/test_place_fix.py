@@ -81,3 +81,69 @@ def test_palm_pick_then_closed_loop_place_on_the_fake(pcfg):
     assert pe["container_detector"]["reason"] == "inside" and "basket_detector" in pe
     assert pm["release_err_xy_mm"] < 30.0 and pm["release_corrections"] == 0  # the fake tracks the plan exactly
     assert pe["release"]["object_planned_w"] and pe["release"]["object_measured_w"]
+    assert m["snap_mm"] <= 50.0 and not m["snap_over_limit"] and set(m["attach_refusals"]) == {"region", "speed", "snap"}
+    assert m["attach_centre_mm"] > m["attach_dist_mm"]  # centre distance vs palm-point-to-surface distance
+
+
+def _pick(rt, tgt, o):
+    return execute_pick_skill(SkillRequest(skill_id="pick_side_table", object_id=tgt, target={"position": list(o["pos"]), "frame": "world"}), rt)
+
+
+def _biased_place(pcfg):
+    """Pick on the exact fake, then give the arm a joint bias (SONIC's arm error) and place."""
+    rt, tgt, o = _stance_rt(pcfg, "t_sort_probe", 0)
+    pick = _pick(rt, tgt, o)
+    assert pick.status.value == "SUCCEEDED", (pick.provenance.extra.get("failure_mode"), pick.error)
+    side = pick.provenance.extra["grasp_plan"]["side"]
+    sh = 22 if side == "right" else 15  # shoulder pitch / roll of the grasping arm (MuJoCo order)
+    rt.sim.q_bias = np.zeros(29)
+    rt.sim.q_bias[sh : sh + 2] = 0.06
+    return execute_pick_skill(SkillRequest(skill_id="place", object_id="basket"), rt)
+
+
+def test_release_correction_converges_under_an_arm_bias(pcfg):
+    place = _biased_place(pcfg)
+    pm, pe = place.metrics, place.provenance.extra
+    corr = pe["release_corrections"]
+    assert corr[0]["err_xy_mm"] > 30.0 and not corr[0]["ok"]  # the bias puts the first release off the plan
+    assert pm["release_corrections"] >= 1 and pm["release_gate_ok"], corr
+    assert pm["release_err_xy_mm"] < 30.0 and pm["release_err_xy_mm"] < corr[0]["err_xy_mm"]
+
+
+def test_release_correction_that_does_not_converge_releases_anyway(pcfg):
+    p0 = load_pick_config(["place.correction_gain=0.0"])  # corrections re-aim at the same point: the bias stays
+    place = _biased_place(p0)
+    pm, pe = place.metrics, place.provenance.extra
+    assert pm["release_corrections"] == p0.place.max_release_corrections and not pm["release_gate_ok"]
+    assert pm["release_err_xy_mm"] > 30.0 and pe["release"]["object_measured_w"]  # released anyway, recorded
+
+
+def test_clearance_gate_replans_a_plan_through_the_table(pcfg, monkeypatch):
+    import agentic_humanoids.orchestrator.pick.execute as ex
+
+    real, calls = ex.clearance_report, []
+
+    def first_penetrates(*a, **kw):
+        r = dict(real(*a, **kw))
+        calls.append(1)
+        if len(calls) == 1:
+            r["table_penetration_m"] = 0.05
+        return r
+
+    monkeypatch.setattr(ex, "clearance_report", first_penetrates)
+    rt, tgt, o = _stance_rt(pcfg, "t_sort_probe", 0)
+    pick = _pick(rt, tgt, o)
+    m, rp = pick.metrics, pick.provenance.extra["clearance_replans"]
+    assert m["clearance_replans"] == 1 and rp[0]["table_penetration_m"] == 0.05
+    assert rp[1]["raise_m"] == pytest.approx(pcfg.clearance.replan_raise_m)
+    assert pick.status.value == "SUCCEEDED", (pick.provenance.extra.get("failure_mode"), pick.error)
+
+
+def test_clearance_gate_refuses_after_max_replans():
+    p1 = load_pick_config(["clearance.table_tol_m=-1.0"])  # every plan "penetrates"
+    rt, tgt, o = _stance_rt(p1, "t_sort_probe", 0)
+    pick = _pick(rt, tgt, o)
+    pe = pick.provenance.extra
+    assert pick.status.value == "ERROR" and pe["failure_mode"] == "plan_collision"
+    assert len(pe["clearance_replans"]) == p1.clearance.max_replans + 1 and not pick.metrics.get("executed")
+    assert pick.error.detail["reason"] == "plan_collision" and rt.sim.attached() is None

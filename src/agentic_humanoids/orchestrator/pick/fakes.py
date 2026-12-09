@@ -130,6 +130,17 @@ class KinematicPickRuntime(PickRuntimeBase):
         """
         return getattr(self, "_grasp", None) and self._grasp.attached
 
+    def grasp_refusals(self) -> dict[str, int]:
+        """Refused attach steps by reason (``AttachGrasp.refusals``).
+
+        Example:
+            >>> from agentic_humanoids.orchestrator.pick.config import load_pick_config
+            >>> from agentic_humanoids.orchestrator.pick.scenes import task_scene
+            >>> KinematicPickRuntime(load_pick_config(), task_scene(load_pick_config(), "t061")).grasp_refusals()
+            {'region': 0, 'speed': 0, 'snap': 0}
+        """
+        return dict(self._grasp.refusals)
+
     def attach_rel(self) -> Pose | None:
         """Attached object pose relative to the palm.
 

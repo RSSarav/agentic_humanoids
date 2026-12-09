@@ -21,7 +21,7 @@ from typing import Any, Callable, Iterable, Mapping, Sequence
 
 import numpy as np
 
-__all__ = ["BannerLine", "OverlayHook", "attached_text", "base_lines", "normalize_lines", "burn_banner", "font_px_for"]
+__all__ = ["BannerLine", "OverlayHook", "attached_text", "base_lines", "normalize_lines", "wrap_lines", "burn_banner", "font_px_for"]
 
 #: ``hook(ctx) -> lines``; ``ctx`` = ``{"step": int, "t_sim": float, "camera": str}``
 OverlayHook = Callable[[Mapping[str, Any]], Sequence[Any]]
@@ -88,6 +88,46 @@ def normalize_lines(lines: Iterable[Any]) -> list[BannerLine]:
     return out
 
 
+def wrap_lines(lines: Sequence[BannerLine], width_fn: Callable[[str], float], max_w: float) -> list[BannerLine]:
+    """Wrap banner lines to ``max_w`` (``width_fn(text)`` = rendered width): break first between labels (3 spaces), then
+    between words; a single word wider than ``max_w`` stays on its own line. Each piece keeps its line's style.
+
+    Example:
+        >>> ln = [BannerLine("t = 1.00 s   skill: pick   last: pick_side_table(cube_red) SUCCEEDED", "info")]
+        >>> [x.text for x in wrap_lines(ln, len, 32)]
+        ['t = 1.00 s   skill: pick', 'last: pick_side_table(cube_red)', 'SUCCEEDED']
+        >>> [x.text for x in wrap_lines(ln, len, 200)] == [ln[0].text]
+        True
+    """
+    out: list[BannerLine] = []
+    for ln in lines:
+        if width_fn(ln.text) <= max_w:
+            out.append(ln)
+            continue
+        cur = ""
+        for part in ln.text.split("   "):
+            cand = part if not cur else cur + "   " + part
+            if width_fn(cand) <= max_w:
+                cur = cand
+                continue
+            if cur:
+                out.append(BannerLine(cur, ln.style))
+                cur = ""
+            if width_fn(part) <= max_w:
+                cur = part
+                continue
+            for word in part.split(" "):  # a label wider than the frame: break between words
+                cand = word if not cur else cur + " " + word
+                if width_fn(cand) <= max_w or not cur:
+                    cur = cand
+                else:
+                    out.append(BannerLine(cur, ln.style))
+                    cur = word
+        if cur:
+            out.append(BannerLine(cur, ln.style))
+    return out
+
+
 def font_px_for(height: int, font_px: int = 0, min_px: int = 10) -> int:
     """Banner font size: ``font_px`` if set, else ``height / 30`` (24 px at 720 p), at least ``min_px``
     (``video.record.font_min_px``).
@@ -113,6 +153,7 @@ def _font(px: int):
 def burn_banner(img: np.ndarray, lines: Sequence[Any], font_px: int = 0, source: str | None = None,
                 record: Any = None) -> np.ndarray:
     """Draw ``lines`` top-left on a translucent dark strip and ``source`` bottom-right; returns a new uint8 array.
+    Lines wider than the image are wrapped (:func:`wrap_lines`), so a narrow panel never cuts the banner off.
 
     ``record`` (``settings.RecordConfig``, default ``RecordConfig()``) gives the line colours (``banner_colors``) and the
     font floor (``font_min_px``).
@@ -137,6 +178,7 @@ def burn_banner(img: np.ndarray, lines: Sequence[Any], font_px: int = 0, source:
     layer = Image.new("RGBA", im.size, (0, 0, 0, 0))
     d = ImageDraw.Draw(layer)
     if lines:
+        lines = wrap_lines(lines, lambda t: d.textlength(t, font=f), im.width - 2 * pad - 2)
         widths = [d.textlength(ln.text, font=f) for ln in lines]
         box_h = pad * 2 + len(lines) * px + (len(lines) - 1) * gap
         d.rectangle([0, 0, int(max(widths)) + 2 * pad, box_h], fill=(0, 0, 0, 150))

@@ -138,6 +138,15 @@ class PickRuntimeBase:
         """
         return None
 
+    def grasp_refusals(self) -> dict[str, int]:  # overridden
+        """Grasp-window steps on which an attach was refused so far, by reason (``sim.grasp.AttachGrasp.refusals``).
+
+        Example:
+            >>> PickRuntimeBase().grasp_refusals()
+            {}
+        """
+        return {}
+
     def _schedule_window(self, motion: CanonicalMotion, start_step: int, n_lead: int, time_scale: float) -> None:
         w = (motion.provenance or {}).get("grasp_window") or {}
         to_step = lambda f: start_step + n_lead + int(round(float(f) * 50.0 / (float(motion.fps) * time_scale)))  # noqa: E731
@@ -354,6 +363,15 @@ class IsaacPickRuntime(RunVideoMixin, PickRuntimeBase):
         """
         return None if self._driver is None else self._driver.attached()[0]
 
+    def grasp_refusals(self) -> dict[str, int]:
+        """Refused attach steps by reason of the current grasp driver (a new driver starts from zero).
+
+        Example (GPU)::
+
+            rt.grasp_refusals()   # {'region': 12, 'speed': 0, 'snap': 3}
+        """
+        return {} if self._driver is None else dict(self._driver.grasps[0].refusals)
+
     def attach_rel(self) -> Pose | None:
         """Attached object pose relative to the palm frame (None when free).
 
@@ -537,6 +555,7 @@ class IsaacPickRuntime(RunVideoMixin, PickRuntimeBase):
         vel = np.zeros((2, 3)) if self._prev_palm is None else (pp - self._prev_palm) / self.step_s
         self._prev_palm = pp
         i = 0 if self.side == "left" else 1
+        self._follow_pt = pp[i].copy()
         if self.window_open or self.attached() is not None:  # nothing can attach / follow otherwise (saves GPU syncs)
             ev = self._driver.step(self._step, np.array([self.window_open]), [palms[self.side]], vel[i : i + 1])[0]
             for e in ev:
@@ -568,6 +587,9 @@ class IsaacPickRuntime(RunVideoMixin, PickRuntimeBase):
 
     def _video_replica_objects(self) -> list[dict]:
         return self.spec.render_objects()
+
+    def _video_follow_point(self):
+        return getattr(self, "_follow_pt", None)  # palm point of the grasping hand (hand camera)
 
     # ------------------------------------------------------------------ outputs
     def tracker_telemetry(self) -> dict:

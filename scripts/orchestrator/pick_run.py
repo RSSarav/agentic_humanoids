@@ -54,7 +54,8 @@ ROW_METRICS = ("success", "executed", "fell", "attached", "dropped", "max_lift_m
                "tracking_err_mm", "drift_mm", "obj_moved_before_attach_mm", "obj_tilt_before_attach_deg", "servo_updates",
                "plan_table_penetration_mm", "plan_object_contact_frames", "attach_step", "released", "place_xy_err_mm", "final_obj_in_aabb",
                "palm_grasp_mm_at_window_open", "palm_grasp_mm_at_grasp", "drift_mm_at_grasp", "servo_extra_dwell_s",
-               "release_from_centre_mm", "release_height_above_rim_m", "attach_dist_mm", "snap_mm", "snap_deg", "clearance_replans",
+               "release_from_centre_mm", "release_height_above_rim_m", "attach_dist_mm", "attach_centre_mm", "snap_mm", "snap_deg", "snap_over_limit",
+               "attach_refusals", "clearance_replans",
                "release_err_xy_mm", "release_palm_err_mm", "release_measured_from_centre_mm", "release_clearance_above_rim_m",
                "planned_clearance_above_rim_m", "release_corrections", "release_gate_ok", "release_inside_opening",
                "basket_detector_success", "settle_time_s")  # fmt: skip
@@ -351,7 +352,9 @@ def pick_place_summary(rows: list[dict]) -> dict:
             "release_clearance_above_rim_m": stats([float(r["place"]["release_clearance_above_rim_m"]) for r in rows
                                                     if (r.get("place") or {}).get("release_clearance_above_rim_m") is not None]),
             "snap_mm": stats([float(r["pick"]["snap_mm"]) for r in rows if (r.get("pick") or {}).get("snap_mm") is not None]),
+            "snap_deg": stats([float(r["pick"]["snap_deg"]) for r in rows if (r.get("pick") or {}).get("snap_deg") is not None]),
             "attach_dist_mm": stats([float(r["pick"]["attach_dist_mm"]) for r in rows if (r.get("pick") or {}).get("attach_dist_mm") is not None]),
+            "attach_centre_mm": stats([float(r["pick"]["attach_centre_mm"]) for r in rows if (r.get("pick") or {}).get("attach_centre_mm") is not None]),
             "pick_failure_modes": pmodes, "place_failure_modes_after_pick": lmodes, "by_side": sides,
             "release_from_centre_mm": stats(rel), "wall_s_per_episode": stats(walls)}  # fmt: skip
 

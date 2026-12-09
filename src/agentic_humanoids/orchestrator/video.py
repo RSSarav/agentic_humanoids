@@ -127,6 +127,7 @@ class RunVideoMixin:
             return None
         from agentic_humanoids.sim.cameras import attachment_hook
 
+        self.video.follow_fn = self._video_follow_point
         rec = self.video.start(out_dir, state_fn=self._video_state, replica_objects=self._video_replica_objects(),
                                labels={"skill": None, "phase": self._video_phase, **labels})
         if rec is not None:
@@ -195,6 +196,10 @@ class RunVideoMixin:
 
     def _video_state(self) -> dict:
         raise NotImplementedError
+
+    def _video_follow_point(self):
+        """Env-local point a ``follow`` camera tracks (the pick runtime: the grasping palm); None = do not move."""
+        return None
 
     def _video_replica_objects(self) -> list[dict]:
         return []

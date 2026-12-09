@@ -41,6 +41,7 @@ class RecordConfig(_Strict):
 
     enabled: bool = True                 # the off switch (also --no-video on the scripts)
     closeup: bool = True                 # second fixed camera (video.closeup_camera) for pick/place presets
+    hand: bool = True                    # camera following the grasping palm (video.hand_camera) where a preset has one
     composite: bool = True               # side-by-side world | close-up mp4
     frame_format: Literal["jpg", "png"] = "jpg"
     crf: int = Field(16, ge=0, le=51)    # libx264 constant rate factor (lower = better; <= 18 is visually lossless)

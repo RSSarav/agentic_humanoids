@@ -275,6 +275,12 @@ class PlaceCfg(_Sub):
     correction_move_s: float = 1.0
     correction_gain: float = 1.0
     settle_poll_s: float = 0.5
+    settle_extra_s: float = 1.0
+    settle_fallback_timeout_s: float = 5.0
+    basket_window_fallback_s: float = 2.0
+    basket_window_margin_s: float = 0.1
+    fallback_container_half_m: float = 0.10
+    fallback_container_floor_z_m: float = 0.0
 
 
 class ExecCfg(_Sub):

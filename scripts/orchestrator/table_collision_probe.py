@@ -1,11 +1,16 @@
 #!/usr/bin/env python
-"""Does the robot's hand collide with the table in Isaac? Push the right hand INTO the table top and measure.
+"""Does the robot's hand collide with the table in Isaac? Push the right hand INTO the table and measure.
 
 The robot stands at the pick stance in front of the pick table (``configs/orchestrator_pick.yaml`` ``scenes.table``).
 An IK reference (body fixed at the measured pelvis, side_palm hand orientation: fingers forward, plate vertical) moves
-the right palm over a point on the table top, then commands the hand plate's lower edge ``--depth-m`` BELOW the top
-surface, holds, and lifts again. A control trial commands the same depth in front of the table's front edge (no table
-underneath). Every control step the measured ``right_wrist_yaw_link`` pose (simulator) places the hand collision
+the right palm to a point at the table's front edge (fingers over the top), then commands the hand plate's lower edge
+``--depth-m`` BELOW the top surface, holds, and lifts again. Three trials:
+
+* ``table`` (edge / underside): the arm swings up from the standing pose straight to that point, so the hand meets
+  the slab's FRONT EDGE and UNDERSIDE (run v3: the palm never passed the front edge, max x 0.537 m < 0.55 m);
+* ``table_top_down`` (top surface): the hand first rises in front of the table (plate 0.10 m above the top), moves
+  over it, then descends onto the TOP surface (the case the pick clearance gate is about);
+* ``control_in_front``: the same depth in front of the table's front edge (no table underneath). Every control step the measured ``right_wrist_yaw_link`` pose (simulator) places the hand collision
 vertices (``configs/sim/hand_collision_vertices.npz``) in the world; the measured penetration is how deep any vertex is
 inside the table-top SLAB (footprint x [top - thickness, top]; distance to the nearest slab face it can leave by). Space
 under the slab is free (a hand below the slab is not a penetration). If Isaac collides hand and table, the table trial
@@ -74,27 +79,45 @@ def slab_penetration(pts: np.ndarray, table: dict) -> tuple[float, int]:
 def measured_contact(wrist_pos: np.ndarray, wrist_quat: np.ndarray, palm: np.ndarray, verts: np.ndarray, table: dict) -> dict:
     """Measured hand-table numbers from recorded wrist poses (wxyz) and palm points of one trial.
 
+    Top-surface numbers: ``steps_over_top`` counts steps with a hand vertex over the table footprint and ABOVE the top
+    (the hand came from above); ``lowest_vertex_over_footprint_rel_top_mm`` is the lowest hand vertex over the footprint
+    relative to the top, over the steps from the first such step on (None if the hand never got over the top).
+
     Example:
         >>> t = {"center_xy": [0.85, 0.0], "top_size": [0.6, 1.0], "height_m": 0.86, "top_thickness_m": 0.04}
         >>> r = measured_contact(np.array([[0.4, 0.0, 0.84]]), np.array([[1.0, 0, 0, 0]]), np.array([[0.44, 0.0, 0.84]]),
         ...                      np.array([[0.2, 0.0, 0.0]]), t)
-        >>> r["max_slab_penetration_mm"], r["steps_touching_slab"]
-        (20.0, 1)
+        >>> r["max_slab_penetration_mm"], r["steps_touching_slab"], r["steps_over_top"], r["lowest_vertex_over_footprint_rel_top_mm"]
+        (20.0, 1, 0, None)
+        >>> measured_contact(np.array([[0.4, 0.0, 0.90], [0.4, 0.0, 0.859]]), np.array([[1.0, 0, 0, 0]] * 2),
+        ...                  np.array([[0.44, 0.0, 0.9]] * 2), np.array([[0.2, 0.0, 0.0]]), t)["lowest_vertex_over_footprint_rel_top_mm"]
+        -1.0
     """
-    pen, n_in = [], []
+    cx, cy = table["center_xy"]
+    sx, sy = table["top_size"]
+    top = float(table["height_m"])
+    pen, n_in, over_top, low = [], [], [], []
     for k in range(len(wrist_pos)):
-        pk, n = slab_penetration(hand_world(wrist_pos[k], wrist_quat[k], verts), table)
+        pts = hand_world(wrist_pos[k], wrist_quat[k], verts)
+        pk, n = slab_penetration(pts, table)
         pen.append(pk)
         n_in.append(n)
+        fp = (np.abs(pts[:, 0] - cx) <= sx / 2) & (np.abs(pts[:, 1] - cy) <= sy / 2)
+        over_top.append(bool(np.any(fp & (pts[:, 2] > top))))
+        low.append(float(pts[fp, 2].min()) if fp.any() else np.inf)
+    first = next((k for k, v in enumerate(over_top) if v), None)
+    lowest = None if first is None else round(1000 * (min(low[first:]) - top), 1)
     pen_a = np.asarray(pen)
     return {"max_slab_penetration_mm": round(1000 * float(pen_a.max()), 1), "steps_touching_slab": int(np.sum(np.asarray(n_in) > 0)),
             "steps_with_penetration_gt_5mm": int(np.sum(pen_a > 0.005)), "palm_final_w": np.round(palm[-1], 4).tolist(),
-            "palm_max_x_w": round(float(palm[:, 0].max()), 4),
+            "palm_max_x_w": round(float(palm[:, 0].max()), 4), "steps_over_top": int(sum(over_top)),
+            "lowest_vertex_over_footprint_rel_top_mm": lowest,
             "measured_palm_min_z_rel_top_mm": round(1000 * (float(palm[:, 2].min()) - float(table["height_m"])), 1)}  # fmt: skip
 
 
-def build_reference(rt, pcfg, palm_xy, plate_bottom_z: float, fps: float = 50.0):
-    """Static-body arm reference: current pose -> above (plate bottom 0.12 m over ``plate_bottom_z``) -> down -> hold -> up."""
+def build_reference(rt, pcfg, palm_xy, plate_bottom_z: float, fps: float = 50.0, pre=None):
+    """Static-body arm reference: current pose -> [``pre`` = (palm xy, plate bottom z)] -> above (plate bottom 0.12 m
+    over ``plate_bottom_z``) -> down -> hold -> up."""
     from agentic_humanoids.orchestrator.pick.grasp import hand_axes_world, solve_hand_pose, to_pelvis_dir
     from agentic_humanoids.orchestrator.pick.reference import ARM_SLICE, min_jerk
     from agentic_humanoids.schemas import CanonicalMotion
@@ -107,15 +130,18 @@ def build_reference(rt, pcfg, palm_xy, plate_bottom_z: float, fps: float = 50.0)
     half_plate = 0.044  # plate half width (vertices z +-0.044 m); with the plate vertical its lower edge is palm z - 0.044
     ik = pcfg.grasp.ik
     qs = [q0]
-    wps = [plate_bottom_z + 0.12, plate_bottom_z, plate_bottom_z, plate_bottom_z + 0.12]
+    wps = [(palm_xy, z) for z in (plate_bottom_z + 0.12, plate_bottom_z, plate_bottom_z, plate_bottom_z + 0.12)]
+    durs = [2.0, 2.0, 2.0, 1.5]  # to above, down, hold, up
+    if pre is not None:
+        wps, durs = [pre] + wps, [2.0] + durs
     info = []
-    for z in wps:
-        tgt = body.inverse().apply(np.array([palm_xy[0], palm_xy[1], z + half_plate]))
+    for xy, z in wps:
+        tgt = body.inverse().apply(np.array([xy[0], xy[1], z + half_plate]))
         q, inf = solve_hand_pose("right", qs[-1], tgt, Rt, w_finger=ik.w_finger, w_palm=ik.w_palm, iters=ik.iters, restarts=ik.restarts,
                                  margin=ik.joint_margin_rad, max_err_m=ik.max_err_m)  # fmt: skip
         qs.append(q)
-        info.append({"plate_bottom_z": round(z, 4), "ik_err_mm": round(1000 * inf["pos_err_m"], 2)})
-    durs = [2.0, 2.0, 2.0, 1.5]  # to above, down, hold, up
+        info.append({"palm_xy": [round(float(v), 4) for v in xy], "plate_bottom_z": round(z, 4),
+                     "ik_err_mm": round(1000 * inf["pos_err_m"], 2)})
     arm = ARM_SLICE["right"]
     frames = []
     for (qa, qb), d in zip(zip(qs[:-1], qs[1:]), durs):
@@ -139,7 +165,7 @@ def _palm_cmd(ref) -> np.ndarray:
     return np.array([body.apply(palm_pelvis("right", np.asarray(q, dtype=np.float64))) for q in ref.q])
 
 
-def run_trial(rt, pcfg, name: str, palm_xy, depth_m: float, out: Path, verts: np.ndarray) -> dict:
+def run_trial(rt, pcfg, name: str, palm_xy, depth_m: float, out: Path, verts: np.ndarray, pre=None) -> dict:
     from agentic_humanoids.orchestrator.pick.grasp import hand_points
 
     t = pcfg.scenes.table
@@ -147,7 +173,7 @@ def run_trial(rt, pcfg, name: str, palm_xy, depth_m: float, out: Path, verts: np
     rt.reset(0, ARGS_SPAWN)
     rec = rt.start_video(out / name / "video", run=name) if hasattr(rt, "start_video") else None
     rt.hold(1.0, name="stand")
-    ref, info, body = build_reference(rt, pcfg, palm_xy, top - depth_m)
+    ref, info, body = build_reference(rt, pcfg, palm_xy, top - depth_m, pre=pre)
     cmd_pts = hand_points(np.asarray(ref.q, dtype=np.float64), np.asarray(ref.root_pos), np.asarray(ref.root_quat), "right", 5)
     cmd_low = float(cmd_pts[:, :, 2].min())
     i_w = rt.body_names.index("right_wrist_yaw_link")
@@ -235,6 +261,8 @@ def main() -> None:
             res[name] = {**res.get(name, {}), **m}
         if "table" in res and "control_in_front" in res:
             res["verdict"] = verdict(res["table"], res["control_in_front"])
+        if "commanded_palm_final_w" in res.get("table_top_down", {}) and "control_in_front" in res:
+            res["verdict_top_down"] = verdict(res["table_top_down"], res["control_in_front"])
         rf.write_text(json.dumps(res, indent=1, default=str))
         print(json.dumps(res, default=str))
         return
@@ -258,11 +286,16 @@ def main() -> None:
     # trial 1: palm over the table, plate (fingers forward, so the fingertips are 17.5 cm further in) pushed into the top
     res["table"] = run_trial(rt, pcfg, "table", (edge + 0.02, -0.18), a.depth_m, out, verts)
     print(json.dumps({"trial": "table", **res["table"]}), flush=True)
+    # trial 1b: from ABOVE: rise in front of the table (plate 0.10 m over the top), move over it, push down onto the top
+    res["table_top_down"] = run_trial(rt, pcfg, "table_top_down", (edge + 0.02, -0.18), a.depth_m, out, verts,
+                                      pre=((edge - 0.15, -0.18), float(pcfg.scenes.table["height_m"]) + 0.10))
+    print(json.dumps({"trial": "table_top_down", **res["table_top_down"]}), flush=True)
     # trial 2 (control): the same depth with the whole hand in front of the table (fingertips 4 cm short of the edge)
     res["control_in_front"] = run_trial(rt, pcfg, "control_in_front", (edge - 0.22, -0.18), a.depth_m, out, verts)
     print(json.dumps({"trial": "control_in_front", **res["control_in_front"]}), flush=True)
     t, c = res["table"], res["control_in_front"]
     res["verdict"] = verdict(t, c)
+    res["verdict_top_down"] = verdict(res["table_top_down"], c)
     (out / "result.json").write_text(json.dumps(res, indent=1, default=str))
     print(json.dumps({"verdict": res["verdict"]}), flush=True)
     rt.close()

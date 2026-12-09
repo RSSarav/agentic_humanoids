@@ -99,7 +99,7 @@ def test_tabletop_preset_frames_the_sort_scene():
     the close-up sees the cubes on the table edge, the whole basket (floor to rim) and the held cube at lift height.
     Scene points come from configs/orchestrator_pick.yaml, so moving the scene there re-checks the framing."""
     cams = camera_set(load_video_config(), "tabletop")
-    assert sorted(cams) == ["closeup", "world"]
+    assert sorted(cams) == ["closeup", "hand", "world"]
     table, basket, cubes = _sort_scene_points()
     robot = [(x, y, z) for x in (-0.5, 0.27) for y in (-0.25, 0.25) for z in (0.0, 1.35)]
 
@@ -116,6 +116,26 @@ def test_tabletop_preset_frames_the_sort_scene():
     uv = project(cl, held)
     assert inside(cl, held, margin=8) and uv[:, 1].min() >= 70
     assert camera_set(load_video_config(), None).keys() == {"world"}   # no preset: world camera only
+
+
+def test_hand_camera_follows_the_palm_and_frames_the_held_cube():
+    """The hand camera is placed relative to the palm point (follow_pose): the palm and a 6 x 6 x 10 cm cube beside it
+    (palm side, either hand) project well inside the image wherever the hand is (grasp at the table edge, carry over
+    the basket); the replica fallback records only the fixed cameras."""
+    from agentic_humanoids.sim.cameras.world_camera import follow_pose
+
+    vc = load_video_config()
+    hc = camera_set(vc, "tabletop")["hand"]
+    assert hc.follow == "palm" and camera_set(vc, "tabletop", closeup=False).keys() == {"world", "hand"}
+    for palm in ([0.55, -0.2, 0.95], [0.36, -0.42, 1.3], [0.55, 0.2, 0.95]):
+        eye, tgt = follow_pose(hc, palm)
+        placed = hc.model_copy(update={"eye_m": tuple(eye), "target_m": tuple(tgt), "follow": "none"})
+        cube = [np.add(palm, (dx, dy, dz)) for dx in (0.055, 0.115) for dy in (-0.085, 0.085) for dz in (-0.05, 0.05)]
+        uv = project(placed, [palm] + cube)
+        assert np.allclose(uv[0], [hc.width / 2, hc.height / 2], atol=1.0)     # the palm is at the image centre
+        assert np.all((uv[:, 0] > 80) & (uv[:, 0] < hc.width - 80) & (uv[:, 1] > 80) & (uv[:, 1] < hc.height - 80))
+    off = load_video_config(overrides=["video.record.hand=false"])
+    assert "hand" not in camera_set(off, "tabletop")
 
 
 @needs_mujoco
@@ -223,7 +243,7 @@ def test_runtime_mixin_labels_phase_and_attachment(tmp_path):
         def __init__(self):
             sim = FakeSim()
             self.video = VideoSession(load_video_config(), preset="tabletop", env={"AH_ISOLATE": "bwrap"}, driver="570.1")
-            self.video.sensors = {"world": FakeCam(sim), "closeup": FakeCam(sim)}   # what attach() finds after launch
+            self.video.sensors = {"world": FakeCam(sim), "closeup": FakeCam(sim), "hand": FakeCam(sim)}   # what attach() finds
             self.video._placed = {}
             self.held = None
 
