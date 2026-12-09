@@ -221,6 +221,24 @@ def _nearest_axis_rotation(R: np.ndarray) -> np.ndarray:
     return best
 
 
+def extent_along_y(shape: str, size, R: np.ndarray) -> float:
+    """Half extent of a primitive with rotation ``R`` (object -> palm frame) along the palm normal (frame y).
+
+    Example:
+        >>> from agentic_humanoids.frames import quat_from_yaw, quat_to_mat
+        >>> R = quat_to_mat(quat_from_yaw(0.5))
+        >>> round(extent_along_y("cylinder", (0.04, 0.1, 0), R), 4), round(extent_along_y("box", (0.06, 0.06, 0.1), R), 4)
+        (0.04, 0.0407)
+    """
+    half = primitive_half_extents(shape, size)
+    if shape == "sphere":
+        return float(half[0])
+    if shape == "cylinder":
+        ay = abs(float(R[1, 2]))  # axis component along y
+        return float(half[0] * np.sqrt(max(0.0, 1.0 - ay * ay)) + half[2] * ay)
+    return float(np.abs(R[1]) @ half)
+
+
 def _axis_align(R: np.ndarray) -> np.ndarray:
     """``R`` turned by the smallest rotation that puts its z axis (a cylinder's axis) on the nearest signed frame axis."""
     z = R[:, 2]
@@ -260,8 +278,7 @@ def canonical_rel(shape: str, size, rel0: Pose, side: str, cfg: GraspConfig) -> 
         R = _axis_align(R0)
     else:
         R = _nearest_axis_rotation(R0)
-    half = primitive_half_extents(shape, size)
-    half_y = float(half[0]) if shape == "sphere" else float(np.abs(R[1]) @ half)  # object extent along the palm normal
+    half_y = extent_along_y(shape, size, R)  # object extent along the palm normal
     sgn = -1.0 if side == "left" else 1.0
     z = float(rel0.pos[2]) if cfg.snap_keep_z else 0.0  # snap_keep_z: no move across the plate (the region bounds |z|)
     pos = np.array([cfg.snap_pocket_x_m, sgn * (cfg.snap_palm_surface_m + cfg.snap_gap_m + half_y), z])
@@ -378,7 +395,7 @@ class AttachGrasp:
                 near = False
                 if self.cfg.attach_rule == "region":
                     half = primitive_half_extents(shape, size)
-                    half_y = float(np.abs(quat_to_mat(rel0.quat)[1]) @ half)
+                    half_y = extent_along_y(shape, size, quat_to_mat(rel0.quat))
                     ok = in_region(rel0.pos, self.side, self.cfg.region_palm_m, half_y, self.cfg.snap_palm_surface_m,
                                    self.cfg.region_max_gap_m)
                     r = float(np.max(half))  # "near": the object overlaps the region box (centre within its extent)
