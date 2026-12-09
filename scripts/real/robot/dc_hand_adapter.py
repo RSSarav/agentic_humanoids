@@ -50,7 +50,8 @@ import inspire_hand as ih  # noqa: E402
 
 SIDES = ("left", "right")
 DEFAULTS = {"speed": 300, "force": 500, "contact_force": 150, "fingers": 0, "thumb_rot": 0, "thumb_bend": 0,
-            "poll": 0.03, "tol": 30, "timeout": 4.0}
+            "poll": 0.03, "tol": 30, "timeout": 4.0,
+            "idle_fraction": 0.5}  # grasp_close refuses when an open joint already reads this x contact_force
 
 
 class _Abort(Exception):
@@ -120,6 +121,8 @@ class _Worker(threading.Thread):
                     self.state = "closing"
                     res = ih.grasp_close(hand, self.a)
                     self.result, self.state = res, "closed"
+                    if res.get("refused"):  # force sensors not zeroed: nothing was closed
+                        self.emit(self.side, action, "refused", why=res["refused"])
                     self.emit(self.side, action, "done", held=bool(res["held"]), peak_force=max(res["peak_force"]),
                               contact=[f for f, c in zip(ih.FINGERS, res["contact"]) if c],  # noqa: B905 (Python 3.8)
                               angles=res["angle_act"],
@@ -148,7 +151,8 @@ class InspireHandAdapter:
     """Drop-in for DreamControl's `UnitreeInspire`: `grasp(side)`, `release(side)`, `publish_cmd()`.
 
     hands: {"left" | "right": an inspire_hand.Hand (or anything with read / write / clear_errors / snapshot)}.
-    settings: overrides of DEFAULTS (speed, force, contact_force, fingers, thumb_rot, thumb_bend, poll, tol, timeout).
+    settings: overrides of DEFAULTS (speed, force, contact_force, fingers, thumb_rot, thumb_bend, poll, tol, timeout,
+    idle_fraction).
 
     Example (fake hand in the same process, as the tests do):
         import inspire_hand as ih, inspire_hand_sim as sim
