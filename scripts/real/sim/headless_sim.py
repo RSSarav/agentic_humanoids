@@ -11,7 +11,7 @@ Prints once per second, flushed: real-time factor, pelvis height, band state and
 Run from the GR00T-WholeBodyControl root with the sonic_sim interpreter:
     python headless_sim.py --band-trigger /path/release_band --interface lo
 Sample output line:
-    [sim] t=12.0s rtf=1.00 steps/s=200 pelvis_z=0.785 band=off len=-0.18
+    [sim] t=12.0s rtf=1.00 steps/s=200 xy=(+0.012,-0.003) yaw=+0.4 pelvis_z=0.785 band=off len=-0.18 qd_max=0.21 fastest=left_knee_joint
 """
 import argparse
 import os
@@ -36,6 +36,13 @@ def _fastest_joint(env) -> str:
         if v > best:
             best, name = v, mujoco.mj_id2name(m, mujoco.mjtObj.mjOBJ_JOINT, j)
     return name
+
+
+def _yaw_deg(env) -> float:
+    """Pelvis heading (deg) from the free-joint quaternion (wxyz), e.g. 0.0 at the start."""
+    import math
+    w, x, y, z = (float(v) for v in env.mj_data.qpos[3:7])
+    return math.degrees(math.atan2(2 * (w * z + x * y), 1 - 2 * (y * y + z * z)))
 
 
 def main() -> None:
@@ -107,7 +114,7 @@ def main() -> None:
             state = "on" if band is not None and band.enable else "off"
             length = band.length if band is not None else float("nan")
             print(f"[sim] t={now - t0:.1f}s rtf={rate * sim.sim_dt:.2f} steps/s={rate:.0f} "
-                  f"xy=({float(env.mj_data.qpos[0]):+.2f},{float(env.mj_data.qpos[1]):+.2f}) "
+                  f"xy=({float(env.mj_data.qpos[0]):+.3f},{float(env.mj_data.qpos[1]):+.3f}) yaw={_yaw_deg(env):+.1f} "
                   f"pelvis_z={pelvis_z:.3f} band={state} len={length:.2f} "
                   f"qd_max={float(abs(env.mj_data.qvel[6:]).max()):.2f} "
                   f"fastest={_fastest_joint(env)}", flush=True)

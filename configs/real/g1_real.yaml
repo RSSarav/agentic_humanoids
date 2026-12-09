@@ -27,8 +27,10 @@ perception:
     - "hsv.min_sat=0.40"
     - "hsv.min_area_px=200"
   # Objects to look for: class name the instruction uses -> colour the HSV grounder searches.
+  # "a+b" searches hue bins a OR b: the orange spirit level has median hue 15 deg, the red/orange border (red alone
+  # saw a 303 px strip of it, orange 3 pieces; red+orange one 1606 px region; head-camera frame 2026-12-07).
   objects:
-    box: red
+    box: red+orange
   # MEASURE THE REAL BOX (x = depth away from the robot, y = width, z = height, metres). localize_tabletop uses it to
   # extend the seen top face to the far edge, so the near face (what the hand presses) stays where the camera saw it.
   box_extents_m: [0.10, 0.10, 0.10]
@@ -42,6 +44,66 @@ agent:
   skill_id: press_button_stand
   # Extra words that select the skill (added to the registry aliases for this run only).
   aliases: [touch, tap, poke, push, press, boop, bump]
+  # Who decides skill + object: claude_code = an LLM through headless `claude -p` with the planning machine's Claude
+  # Code login (no API key; ~0.1 USD and a few seconds per plan); falls back to the keyword parser (mock) if claude is
+  # missing, fails or times out. mock = keyword parser only. summary.json "agent" and viewer.html say which decided.
+  provider: claude_code
+  claude_command: claude
+  claude_model: null              # null = Claude Code's default model; e.g. sonnet / haiku
+  claude_timeout_s: 120
+
+walk:
+  # walk_to (SONIC's kinematic planner; orchestrator.walk, configs/walk.yaml): when an object is out of reach the agent
+  # walks first (it inserts walk_to itself if the LLM did not). Needs the controller in WALK=1 mode (zmq_manager input,
+  # docs/real_robot.md "Walking"). false (default; the stationary gantry profile) = stand in place, out-of-reach
+  # objects fail. Turn on per run with plan_task.py --walk / AH_WALK=1 scripts/real/g1_task.sh go "...".
+  enabled: false
+  skill_id: walk_to
+  # configs/walk.yaml key=value. startup_s: on the G1 a 0.6 s command (0.17 m at 0.3 m/s) moved the robot < 3 cm
+  # (perception noise; 2026-12-08), the planner needs time to start a gait. Kept conservative: an overshoot walks toward
+  # the table, a shortfall is topped up by the re-plan after the walk (g1_task.sh run).
+  overrides: ["startup_s=1.0"]
+  # In reach by less than this = walk anyway, so the press lands near the bank's tested spot. 2026-12-08: a 0.001 m
+  # margin press (hand target x 0.36, y -0.09) missed by 0.060 m in the sim gate (limit 0.05).
+  min_reach_margin_m: 0.03   # the usual press spot (0.30, -0.15) has 0.055 m
+
+
+gripper:
+  # Two Inspire hands on the robot network, Modbus TCP (real.gripper; you open/close them with
+  # scripts/real/g1_task.sh gripper ...). Measured read-only 2026-12-08: .210 and .211, port 6000, unit 1, hand id 1.
+  # Which IP is the left/right wrist is the usual Unitree assignment: check with "g1_task.sh gripper right close".
+  # enabled: true ONLY when the hands are mounted on the wrists: the press then aims the CLOSED hand's front
+  # (press_contact_offset_m ahead of the rubber-hand origin, i.e. about 0.13 m from the wrist) instead of the
+  # rubber fist, and the table check uses the hand points below.
+  enabled: true
+  hands:
+    left: {ip: 192.168.123.210, port: 6000, unit: 1}
+    right: {ip: 192.168.123.211, port: 6000, unit: 1}
+  # finger order: little, ring, middle, index, thumb bend, thumb rotation; 0 = closed, 1000 = open.
+  # thumb rotation 0 = opposed (across the palm, for a pinch); at rest the hands read ~990 (thumb out to the side).
+  open: [1000, 1000, 1000, 1000, 1000, 0]
+  closed: [0, 0, 0, 0, 200, 0]
+  force_limit: [500, 500, 500, 500, 500, 500]   # FORCE_SET: a close stops when the fingers meet the object
+  speed: [600, 600, 600, 600, 600, 600]
+  jaw_fingers: [2, 3, 4]          # middle, index, thumb bend: the jaws; the measured width is their mean
+  timeout_s: 2.0
+  settle_tol: 0.05
+  # APPROXIMATE geometry, please measure: closed-hand front surface ahead of the right_rubber_hand origin
+  # (= wrist yaw link + 0.0415 m). 0.09 -> about 0.13 m from the wrist.
+  press_contact_offset_m: 0.09
+  # Table check (every export, cheap): hand points in the *_wrist_yaw_link frame (x along the hand), open and closed
+  # envelopes (approximate boxes: fingertips 0.20 m open, 0.13 m closed). Every point of either envelope must stay
+  # table_clearance_m above the measured table plane in every frame where it is over the table (x > table_check_min_x_m).
+  points_open: [[0.04, -0.045, -0.04], [0.04, -0.045, 0.04], [0.04, 0.045, -0.04], [0.04, 0.045, 0.04],
+                [0.20, -0.045, -0.04], [0.20, -0.045, 0.04], [0.20, 0.045, -0.04], [0.20, 0.045, 0.04]]
+  points_closed: [[0.04, -0.045, -0.04], [0.04, -0.045, 0.04], [0.04, 0.045, -0.04], [0.04, 0.045, 0.04],
+                  [0.13, -0.045, -0.04], [0.13, -0.045, 0.04], [0.13, 0.045, -0.04], [0.13, 0.045, 0.04]]
+  table_clearance_m: 0.02
+  # "Over the table" = x beyond the box's near face minus table_edge_margin_m (the box sits on the table; perception
+  # gives the table height, not its footprint); table_check_min_x_m only when no box face is known.
+  table_edge_margin_m: 0.02     # procedure: the box sits at the table's near edge (docs/real_robot.md)
+  table_check_min_x_m: 0.20
+  table_check_arms: [right]
 
 executor:
   # Fist front surface along +x from the right_rubber_hand origin, and how far past the face to aim.
@@ -84,3 +146,15 @@ sim_gate:
   max_arm_tracking_err_rad: 0.15  # right arm, mean over the motion
   max_leg_drift_rad: 0.6          # balance motion is expected (0.1-0.45 rad measured); feet off the floor gave 0.9
   min_pelvis_height_m: 0.65
+
+viewer:
+  # scripts/real/make_viewer.py -> runs/real/<run>/viewer.html (agent, perception + segmentation, DreamControl motion,
+  # sim gate and real run). Videos: MuJoCo EGL kinematic replay (render module), needs mujoco + an NVIDIA GPU.
+  video: true
+  video_size: [560, 420]          # width, height (px)
+  video_fps: 25
+  pre_start_s: 3.0                # sim/real videos start this long before the motion plays (T)
+  camera: {distance: 2.4, azimuth: 140.0, elevation: -18.0}
+  mjcf_in_gr00t: gear_sonic/data/assets/robot_description/mjcf/g1_29dof_rev_1_0.xml   # under AH_GR00T_WBC_DIR
+  hand: rubber                    # the deploy's G1 has the MJCF rubber hands
+  table_size_m: [0.6, 1.0]        # drawn table (depth, width); only its height is measured

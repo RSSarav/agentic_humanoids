@@ -33,7 +33,7 @@ from agentic_humanoids.real.config import ExportCfg, SafetyCfg
 from agentic_humanoids.schemas import CanonicalMotion
 from agentic_humanoids.schemas.g1 import IL_FROM_MJ
 
-__all__ = ["SONIC_BODIES", "SONIC_BODY_INDEXES", "FPS", "sonic_arrays", "safety_check", "load_writer",
+__all__ = ["SONIC_BODIES", "SONIC_BODY_INDEXES", "FPS", "sonic_arrays", "safety_check", "hand_table_clearance", "load_writer",
            "write_reference_folder"]
 
 FPS = 50.0
@@ -127,9 +127,49 @@ def sonic_arrays(motion: CanonicalMotion, cfg: ExportCfg) -> tuple[dict[str, np.
     return arrays, info
 
 
-def safety_check(arrays: dict[str, np.ndarray], info: dict[str, Any], cfg: SafetyCfg) -> dict[str, Any]:
+def hand_table_clearance(arrays: dict[str, np.ndarray], table_z: float, points_wrist: Any, arms: Any = ("right",),
+                         min_x: float = 0.20) -> dict[str, Any]:  # fmt: skip
+    """Lowest height above the table plane of any hand point, over every frame, where the point is over the table.
+
+    ``points_wrist``: (N, 3) points in the ``<arm>_wrist_yaw_link`` frame (the hand's envelope); a point counts when its
+    x (forward, motion frame) is beyond ``min_x``. Returns ``{"min_clearance_m", "frame", "arm", "point"}``
+    (``min_clearance_m`` None when no point is ever over the table).
+
+    Example (standing pose; a table edge 5 m away: nothing over it; an edge behind the robot: the wrists count):
+        >>> from agentic_humanoids.real.config import load_real_config
+        >>> a, _ = sonic_arrays(CanonicalMotion.standing(20, fps=20.0), load_real_config().export)
+        >>> hand_table_clearance(a, 0.7, [[0.0, 0.0, 0.0]], min_x=5.0)["min_clearance_m"] is None
+        True
+        >>> hand_table_clearance(a, 0.7, [[0.0, 0.0, 0.0]], min_x=-1.0)["arm"]
+        'right'
+    """
+    from agentic_humanoids.frames.pose import quat_to_mat
+
+    pts = np.asarray(points_wrist, float).reshape(-1, 3)
+    best: dict[str, Any] = {"min_clearance_m": None, "frame": None, "arm": None, "point": None}
+    for arm in arms:
+        j = SONIC_BODIES.index(f"{arm}_wrist_yaw_link")
+        pos, quat = arrays["body_pos_w"][:, j].astype(float), arrays["body_quat_w"][:, j].astype(float)
+        R = np.stack([quat_to_mat(q) for q in quat])
+        world = pos[:, None, :] + np.einsum("tij,nj->tni", R, pts)
+        over = world[..., 0] > min_x
+        if not over.any():
+            continue
+        clr = np.where(over, world[..., 2] - float(table_z), np.inf)
+        t, n = np.unravel_index(int(np.argmin(clr)), clr.shape)
+        if best["min_clearance_m"] is None or clr[t, n] < best["min_clearance_m"]:
+            best = {"min_clearance_m": round(float(clr[t, n]), 4), "frame": int(t), "arm": arm,
+                    "point": np.round(world[t, n], 4).tolist()}
+    return best
+
+
+def safety_check(arrays: dict[str, np.ndarray], info: dict[str, Any], cfg: SafetyCfg, *, table_z: float | None = None,
+                 hand_points: Any = None, table_clearance_m: float = 0.02, table_check_min_x_m: float = 0.20,
+                 table_check_arms: Any = ("right",)) -> dict[str, Any]:  # fmt: skip
     """Gantry checks on an exported motion: joint speed, legs and pelvis still during the arm motion (they move only in
-    the start/end blends to the controller's default pose), last frame == first, joint limits.
+    the start/end blends to the controller's default pose), last frame == first, joint limits. With ``table_z`` and
+    ``hand_points``: the hand stays ``table_clearance_m`` above the table plane in every frame
+    (:func:`hand_table_clearance`, the whole motion: approach, contact, retreat).
 
     Example:
         >>> from agentic_humanoids.real.config import load_real_config
@@ -161,6 +201,12 @@ def safety_check(arrays: dict[str, np.ndarray], info: dict[str, Any], cfg: Safet
     if met["start_end_diff_rad"] > cfg.start_end_match_rad:
         fails.append(f"last frame differs from the first by {met['start_end_diff_rad']:.4f} rad")
     fails += [f"validation {e.code}: {e.message}" for e in rep.errors]
+    if table_z is not None and hand_points is not None:
+        tc = hand_table_clearance(arrays, table_z, hand_points, table_check_arms, table_check_min_x_m)
+        met["min_hand_table_clearance_m"] = tc["min_clearance_m"]
+        if tc["min_clearance_m"] is not None and tc["min_clearance_m"] < table_clearance_m:
+            fails.append(f"{tc['arm']} hand {tc['min_clearance_m']:+.3f} m above the table at {tc['frame'] / FPS:.2f} s "
+                         f"(point {tc['point']}; needs >= {table_clearance_m} m)")
     return {"passed": not fails, "failures": fails, "metrics": met}
 
 
