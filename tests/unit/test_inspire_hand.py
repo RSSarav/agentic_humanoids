@@ -498,3 +498,205 @@ def test_a_joint_resting_near_its_goal_on_an_object_is_not_left_pushing(tmp_path
     hand.step(5.0)                                        # left commanded to 0 the fake hand's force reaches 4000
     assert max(hand.f["force_act"][:4]) < 150
     stop()
+
+
+# ---- round 3: pre-shape at the start of track, two-hand grasps in a schedule, hold after a lost hand ----
+_OPEN = (1000,) * 6
+
+
+def _fast(library, **defaults) -> dict:
+    """The library with full finger speed (0.8 s for a full stroke on the fake hand) and any other defaults given."""
+    return dict(library, defaults=dict(library["defaults"], speed=1000, **defaults))
+
+
+def _track_now(tmp_path, library, ports: dict, actions: list):
+    """track from now with --grasps and a gripper.json for the given {hand name: port}; returns (args, result, log)."""
+    (tmp_path / "hand_grasps.json").write_text(json.dumps(library))
+    (tmp_path / "gripper.json").write_text(json.dumps({"hands": {n: {"ip": "127.0.0.1", "port": p, "unit": 1}
+                                                                 for n, p in ports.items()}}))
+    result, log = tmp_path / "hand_result.json", tmp_path / "hand_log.jsonl"
+    args = ["track", "--config", str(tmp_path / "gripper.json"), "--grasps", str(tmp_path / "hand_grasps.json"),
+            "--track", str(_schedule(tmp_path / "hand_schedule.json", actions)), "--yes", "--speed", "1000",
+            "--sample", "0.05", "--result", str(result), "--log", str(log)]
+    return args, result, log
+
+
+def test_track_preshapes_a_hand_before_its_first_typed_grasp(tmp_path, library, capsys):
+    hand = sim.FakeHand(block=_TRIPOD, angles=_OPEN)       # open, thumb out to the side: not the tripod pre-shape
+    port, stop = sim.serve_tcp(hand)
+    actions = [dict(_TYPED[0], t_s=0.4), dict(_TYPED[1], t_s=0.5)]
+    args, result, log = _track_now(tmp_path, _fast(library), {"right": port}, actions)
+    assert ih.main(args) == 0
+    assert "PRESHAPE right (tripod) for the grasp at t=0.40: reached in" in capsys.readouterr().out
+    res = json.loads(result.read_text())
+    assert [e["event"] for e in res["events"]] == ["preshape", "start", "grasp", "release"]
+    pre = res["preshaped"]["right"]
+    assert (pre["grasp_type"], pre["reached"], pre["idle_ok"], pre["angle"]) == ("tripod", True, True, list(_PRESHAPED))
+    assert pre["wall"] <= round(res["t0"], 3) and res["events"][0] == pre and res["grasps"][0]["held"]
+    lines = [json.loads(line) for line in log.read_text().splitlines()]
+    assert lines[0]["event"] == "preshape" and lines[0]["hand"] == "right"
+    # the hand travels pre-shaped: the readings logged before the grasp fired all show the pre-shape
+    before = [r for r in lines if r["event"] == "sample" and r["t_s"] < 0.4]
+    assert before and all(r["angle"] == list(_PRESHAPED) for r in before)
+    stop()
+    # a hand whose first action is not a typed grasp is left alone; the grasp then pre-shapes when it fires, as before
+    hand = sim.FakeHand(block=_TRIPOD, angles=_OPEN)
+    port, stop = sim.serve_tcp(hand)
+    actions = [{"t_s": 0.0, "hand": "right", "action": "open"}, dict(_TYPED[0], t_s=0.1)]
+    args, result, log = _track_now(tmp_path, _fast(library), {"right": port}, actions)
+    assert ih.main(args) == 0 and "PRESHAPE" not in capsys.readouterr().out
+    res = json.loads(result.read_text())
+    assert res["preshaped"] == {} and res["grasps"][0]["held"] and res["grasps"][0]["angle"] == [1000, 1000, 700, 700, 700, 0]
+    stop()
+
+
+def test_idle_force_at_the_early_preshape_is_recorded_and_the_grasp_decides_when_it_fires(tmp_path, library, capsys):
+    hand = sim.FakeHand(angles=_OPEN, force=(0, 0, 0, 300, 0, 0))    # the index sensor reads 300 with the hand free
+    port, stop = sim.serve_tcp(hand)
+    actions = [dict(_TYPED[0], t_s=0.2), dict(_TYPED[1], t_s=0.3)]
+    args, result, log = _track_now(tmp_path, _fast(library), {"right": port}, actions)
+    assert ih.main(args) == 2
+    out = capsys.readouterr().out
+    assert "PRESHAPE right (tripod) for the grasp at t=0.20: force already index 300" in out
+    assert "GRASP REFUSED right (tripod)" in out and "TRACK DONE, A GRASP WAS REFUSED: 2/2 actions" in out
+    res = json.loads(result.read_text())
+    pre = res["preshaped"]["right"]
+    assert pre["reached"] and pre["idle_ok"] is False and "index 300" in pre["reason"]
+    assert "index 300" in res["grasps"][0]["refused"] and not res["grasps"][0]["held"]
+    assert [e["event"] for e in res["events"]] == ["preshape", "start", "grasp", "release"]   # the release still fired
+    assert hand.f["angle_set"] == [1000] * 6
+    stop()
+
+
+class _Paddle(sim.FakeHand):
+    """A hand that something presses on (force on the joints in press) once it has rested in a paddle pose, fingers
+    off fully open, for `after` register accesses: the arms squeezing a box between two pre-shaped hands."""
+
+    def __init__(self, press=None, after=25, **kw):
+        super().__init__(**kw)
+        self.press_on, self.after, self.rested = press or {}, after, 0
+
+    def step(self, dt=None):
+        super().step(dt)
+        at_rest = self.f["angle_act"] == self.f["angle_set"] and max(self.f["angle_set"][:4]) < 1000
+        self.rested = self.rested + 1 if at_rest else 0
+        if self.rested >= self.after:
+            for i, force in self.press_on.items():
+                self.f["force_act"][i] = force
+
+
+_CLAMP = [{"t_s": 0.3, "frame": 15, "hand": "left", "action": "grasp", "grasp": "clamp"},
+          {"t_s": 0.3, "frame": 15, "hand": "right", "action": "grasp", "grasp": "clamp"}]
+
+
+def test_a_two_hand_grasp_scheduled_for_both_hands_runs_on_both_at_once(tmp_path, library, capsys):
+    paddle = [library["grasps"]["clamp"]["preshape"][j] for j in ih.FINGERS]
+    left, right = _Paddle({0: 300, 1: 300, 2: 300, 3: 300}), _Paddle({2: 260, 3: 420})
+    (lp, stop_l), (rp, stop_r) = sim.serve_tcp(left), sim.serve_tcp(right)
+    args, result, _ = _track_now(tmp_path, _fast(library), {"left": lp, "right": rp}, _CLAMP)
+    assert ih.main(args) == 0
+    out = capsys.readouterr().out
+    assert "waiting up to 10 s for contact on both" in out and "TRACK DONE: 2/2 actions" in out
+    assert "GRASP HELD left (clamp)" in out and "GRASP HELD right (clamp)" in out
+    res = json.loads(result.read_text())
+    assert [e["event"] for e in res["events"]] == ["preshape", "preshape", "start", "grasp", "grasp"]
+    assert {n: (p["grasp_type"], p["idle_ok"], p["angle"]) for n, p in res["preshaped"].items()} == \
+        {"left": ("clamp", True, paddle), "right": ("clamp", True, paddle)}
+    by_hand = {g["hand"]: g for g in res["grasps"]}
+    assert {n: (g["grasp_type"], g["held"], g["together_with"]) for n, g in by_hand.items()} == \
+        {"left": ("clamp", True, "right"), "right": ("clamp", True, "left")}
+    assert by_hand["left"]["contact"] == [True, True, True, True, False, False]
+    assert by_hand["right"]["contact"] == [False, False, True, True, False, False] and max(by_hand["right"]["peak_force"]) == 420
+    assert left.f["angle_set"] == right.f["angle_set"] == paddle       # the fingers never close: the arms squeeze
+    assert (res["fired"], res["planned"]) == (2, 2) and sorted(res["still_holding"]) == ["left", "right"]
+    stop_l()
+    stop_r()
+
+
+def test_a_two_hand_grasp_needs_contact_on_both_hands_and_both_hands_in_the_schedule(tmp_path, library, capsys):
+    left, right = _Paddle({0: 300, 1: 300, 2: 300, 3: 300}), _Paddle()      # nothing ever presses on the right hand
+    (lp, stop_l), (rp, stop_r) = sim.serve_tcp(left), sim.serve_tcp(right)
+    quick = _fast(dict(library, grasps=dict(library["grasps"], clamp=dict(library["grasps"]["clamp"], hold_wait_s=0.5))))
+    args, result, _ = _track_now(tmp_path, quick, {"left": lp, "right": rp}, _CLAMP)
+    assert ih.main(args) == 1
+    by_hand = {g["hand"]: g for g in json.loads(result.read_text())["grasps"]}
+    assert not by_hand["left"]["held"] and not by_hand["right"]["held"]          # held on both or on neither
+    assert by_hand["left"]["reason"] == "the other hand has no contact" and by_hand["right"]["reason"] == "no contact within 0.5 s"
+    assert by_hand["left"]["contact"][:4] == [True] * 4 and by_hand["right"]["contact"] == [False] * 6
+    capsys.readouterr()
+    for actions in (_CLAMP[:1], [_CLAMP[0], dict(_CLAMP[1], t_s=0.4)]):          # one hand alone; not at the same time
+        left.clears = 0
+        args, result, _ = _track_now(tmp_path, quick, {"left": lp, "right": rp}, actions)
+        assert ih.main(args) == 2 and left.clears == 0
+        assert "for both hands at the same t_s" in json.loads(result.read_text())["error"]
+    stop_l()
+    stop_r()
+
+
+def test_a_lost_hand_mid_close_is_held_before_the_error_exit(tmp_path, monkeypatch, capsys):
+    def link_dies(hand, target, joints, goal, a, peak):     # command the stage, then lose the hand's reply
+        for i in joints:
+            target[i] = goal
+        hand.write("angle_set", target)
+        raise ih.HandError("no reply from 127.0.0.1")
+
+    monkeypatch.setattr(ih, "close_to_contact", link_dies)
+    for cmd in ("grasp", "track"):
+        hand = _SteppedHand(0.01)                           # 12.5 of 1000 per register access at speed 1000
+        port, stop = sim.serve_tcp(hand)
+        result = tmp_path / f"{cmd}.json"
+        args = [cmd, "--yes", "--speed", "1000", "--hand", f"right=tcp:127.0.0.1:{port}"]
+        args += ["--at", "0:right:grasp", "--result", str(result)] if cmd == "track" else []
+        assert ih.main(args) == 2
+        err = capsys.readouterr().err
+        assert "ERROR: no reply from 127.0.0.1" in err and "every joint was commanded to its measured angle" in err
+        held = list(hand.f["angle_set"])
+        assert all(900 < v < 1000 for v in held[:4])        # caught just after the close began, not left going to 0
+        hand.step(5.0)
+        assert hand.f["angle_act"] == held
+        if cmd == "track":
+            res = json.loads(result.read_text())
+            assert res["exit_code"] == 2 and res["held_at"] == {"right": held} and "no reply" in res["error"]
+        stop()
+
+
+def test_sigterm_during_the_early_preshape_holds_the_hand(tmp_path, library):
+    import signal
+
+    slow = dict(library, defaults=dict(library["defaults"], speed=50, stage_timeout_s=60.0))   # 16 s for the full stroke
+    hand = sim.FakeHand(angles=_OPEN)
+    port, stop = sim.serve_tcp(hand)
+    args, result = _typed_args(tmp_path, slow, port, actions=[dict(_TYPED[0], t_s=30.0)])
+    code, err = _interrupt_mid_close(args, hand, signal.SIGTERM, joints=(5,))    # the thumb turning to face the fingers
+    assert code == 128 + signal.SIGTERM and "interrupted by SIGTERM during preshape:right:tripod; 0 of 1 actions" in err
+    _assert_held_where_it_was(hand, joints=(5,))
+    res = json.loads(result.read_text())
+    assert res["in_progress"] == "preshape:right:tripod" and res["preshaped"] == {} and res["fired_actions"] == []
+    stop()
+
+
+class _DyingHand(_SteppedHand):
+    """Stops answering (its server closes the connection and takes no new one) once the index is below `dies_at`."""
+
+    def step(self, dt=None):
+        super().step(dt)
+        if self.f["angle_act"][3] < self.dies_at and self.dies:
+            self.dies()
+
+
+def test_a_hand_that_stops_answering_mid_close_ends_the_run_with_the_other_hand_held(tmp_path, capsys):
+    left, right = _SteppedHand(0.01), _DyingHand(0.004)      # right: 5 of 1000 per register access at speed 1000
+    right.dies_at, right.dies = 800, None
+    (lp, stop_l), (rp, right.dies) = sim.serve_tcp(left), sim.serve_tcp(right)
+    result = tmp_path / "hand_result.json"
+    args = ["track", "--yes", "--speed", "1000", "--hand", f"left=tcp:127.0.0.1:{lp}", "--hand", f"right=tcp:127.0.0.1:{rp}",
+            "--at", "0:left:grasp", "--at", "0.1:right:grasp", "--result", str(result)]
+    assert ih.main(args) == 2
+    err = capsys.readouterr().err
+    assert f"ERROR: 127.0.0.1:{rp}" in err and "every joint was commanded to its measured angle" in err
+    res = json.loads(result.read_text())
+    assert f"127.0.0.1:{rp}" in res["error"]
+    assert res["exit_code"] == 2 and res["held_at"]["left"] == left.f["angle_set"] == left.f["angle_act"]
+    assert res["held_at"]["right"].startswith("NOT HELD: ")  # said plainly: its last command stands, to fully closed
+    assert right.f["angle_set"][:4] == [0] * 4
+    stop_l()
