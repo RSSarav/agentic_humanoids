@@ -1,0 +1,77 @@
+"""M0a sort reach map, pure parts (orchestrator.pick.sort_reach): bucket geometry, keep-outs, sweep, layout selection."""
+
+from __future__ import annotations
+
+import numpy as np
+import pytest
+
+from agentic_humanoids.orchestrator.pick.config import load_pick_config
+from agentic_humanoids.orchestrator.pick.sort_reach import (Cell, blocked_reason, bucket_inner_aabb, footprint_gap,
+                                                             load_sort_bins_config, select_layouts, sweep_cells, table_rb_aabb)
+
+
+@pytest.fixture(scope="module")
+def cfg():
+    return load_sort_bins_config()
+
+
+def test_bucket_aabb_matches_basket_object(cfg):
+    from agentic_humanoids.sim.scenes.ball_basket import BasketConfig, basket_object
+
+    b = cfg.bucket
+    _, aabb = basket_object(BasketConfig(center_xy=[0.1, -0.5], inner_size=list(b.inner_size), wall_thickness_m=b.wall_thickness_m,
+                                         floor_thickness_m=b.floor_thickness_m))
+    lo, hi = bucket_inner_aabb([0.1, -0.5], 0.0, cfg)
+    assert np.allclose(lo, aabb[0]) and np.allclose(hi, aabb[1])
+    lo3, hi3 = bucket_inner_aabb([0.1, -0.5], 0.3, cfg)
+    assert np.isclose(lo3[2] - lo[2], 0.3) and np.isclose(hi3[2] - hi[2], 0.3)
+
+
+def test_table_frame_from_the_pick_config(cfg):
+    pc = load_pick_config()
+    lo, hi = table_rb_aabb(pc, cfg)
+    # the cube sits mean(strip_x) behind the front edge and object_x_rb_m ahead of the pelvis
+    assert np.isclose(lo[0] + np.mean(pc.scenes.strip_x), cfg.stance.object_x_rb_m)
+    assert np.isclose(hi[0] - lo[0], pc.scenes.table.top_size[0])
+
+
+@pytest.mark.parametrize("xy,want", [([0.0, -0.5], None), ([0.0, 0.0], "robot"), ([0.5, 0.0], "table"), ([0.5, 0.8], None),
+                                     ([-0.5, 0.0], None), ([0.2, -0.4], "table")])
+def test_keepouts(cfg, xy, want):
+    assert blocked_reason(xy, cfg) == want
+
+
+def test_footprint_gap(cfg):
+    o = 2 * (cfg.bucket.inner_size[0] / 2 + cfg.bucket.wall_thickness_m)
+    assert np.isclose(footprint_gap([0, 0], [o + 0.1, 0], cfg), 0.1)
+    assert np.isclose(footprint_gap([0, 0], [o + 0.03, o + 0.04], cfg), 0.05)   # diagonal: Euclidean corner gap
+    assert footprint_gap([0, 0], [0.05, 0.0], cfg) < 0
+
+
+def test_sweep_and_cell_ids(cfg):
+    cells = sweep_cells(cfg)
+    s = cfg.sweep
+    assert len(cells) == len(s.radii_m) * len(s.angles_deg) * len(s.stands_m) * len(s.hands)
+    assert len({c.key for c in cells}) == len(cells)
+    c = Cell(radius_m=0.5, angle_deg=-90.0, stand_m=0.3, hand="right")
+    assert np.allclose(c.xy_rb, [0.0, -0.5])
+
+
+def test_select_layouts_respects_gap_and_diversity(cfg):
+    rng = np.random.default_rng(0)
+    sites = [{"xy_rb": rng.uniform(-0.7, 0.7, 2).round(2).tolist(), "stand_m": float(rng.choice([0.0, 0.3, 0.5])),
+              "hands": ["right"], "score_mm": float(rng.uniform(0, 40))} for _ in range(30)]
+    lays = select_layouts(sites, cfg)
+    assert 0 < len(lays) <= cfg.layouts.n_layouts
+    for lay in lays:
+        assert len(lay) == cfg.layouts.n_buckets
+        for i in range(len(lay)):
+            for j in range(i + 1, len(lay)):
+                assert footprint_gap(lay[i]["xy_rb"], lay[j]["xy_rb"], cfg) >= cfg.layouts.min_gap_m
+        assert [b["xy_rb"][1] for b in lay] == sorted(b["xy_rb"][1] for b in lay)   # right to left
+    best = max(b["score_mm"] for b in lays[0])   # the first layout is the best by its worst bucket
+    assert all(max(b["score_mm"] for b in lay) >= best for lay in lays)
+
+
+def test_select_layouts_empty_when_too_few_sites(cfg):
+    assert select_layouts([{"xy_rb": [0, -0.5], "stand_m": 0.0, "hands": ["right"], "score_mm": 1.0}], cfg) == []

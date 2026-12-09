@@ -1,0 +1,299 @@
+"""M0a sort reach map, pure part: bucket geometry, sweep cells, keep-out checks and layout selection (no IK).
+
+The probe asks where three coloured buckets can stand so that the robot places a held 6 cm cube into each of them from
+the standing pick stance next to the table (``configs/sim/scenes/sort_bins.yaml``). The robot_base frame of that stance
+is the frame of every number here: x forward (toward the table), y left, z up, origin under the pelvis. A bucket is the
+``basket_object`` compound (inner size, walls, floor) standing on the floor or on a stand of height ``h``; its inner
+AABB is what the place planner aims into. The IK part (held pose, ``closest_reachable_release``) is in
+:mod:`.sort_reach_ik`; the driver is ``scripts/orchestrator/sort_reach_map.py``.
+
+Example:
+    >>> cfg = load_sort_bins_config()
+    >>> lo, hi = bucket_inner_aabb([0.0, -0.45], 0.3, cfg)
+    >>> [round(v, 3) for v in lo], [round(v, 3) for v in hi]
+    ([-0.11, -0.56, 0.312], [0.11, -0.34, 0.462])
+    >>> blocked_reason([0.0, -0.45], cfg), blocked_reason([0.0, -0.1], cfg), blocked_reason([0.4, 0.0], cfg)
+    (None, 'robot', 'table')
+"""
+
+from __future__ import annotations
+
+import itertools
+from typing import Any, Sequence
+
+import numpy as np
+from pydantic import BaseModel, ConfigDict, Field
+
+from agentic_humanoids.common.config import ConfigModel, load_config
+
+__all__ = ["SortBinsConfig", "load_sort_bins_config", "Cell", "bucket_inner_aabb", "bucket_outer_half", "blocked_reason",
+           "sweep_cells", "footprint_gap", "select_layouts", "table_rb_aabb"]  # fmt: skip
+
+
+class _Sub(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class StanceCfg(_Sub):
+    """The standing pick stance the places start from (robot_base of the pelvis, facing the table).
+
+    Example:
+        >>> StanceCfg().object_x_rb_m
+        0.33
+    """
+
+    object_x_rb_m: float = 0.33          # held cube was picked this far ahead of the pelvis (approach.calib_target_x_m)
+    object_y_abs_m: float = 0.20         # ... and this far to the side of the grasping hand (approach.standoff_y_abs_m)
+    pelvis_z_m: float = 0.778            # standing pelvis height (KinematicPickRuntime STAND_Z)
+    lateral_shifts_m: list[float] = Field(default_factory=lambda: [-0.15, 0.15])  # robustness: stance moved along the table
+
+
+class BucketCfg(_Sub):
+    """Bucket = ``basket_object`` compound (``sim.scenes.ball_basket``).
+
+    Example:
+        >>> BucketCfg().inner_size
+        (0.22, 0.22, 0.15)
+    """
+
+    inner_size: tuple[float, float, float] = (0.22, 0.22, 0.15)   # inner x, y, wall height above the floor top
+    wall_thickness_m: float = 0.012
+    floor_thickness_m: float = 0.012
+    colors: list[str] = Field(default_factory=lambda: ["red", "green", "blue"])
+
+
+class SweepCfg(_Sub):
+    """Bucket centres swept on arcs around the pelvis (angle 0 = forward, positive = left).
+
+    Example:
+        >>> len(SweepCfg().angles_deg) > 0
+        True
+    """
+
+    radii_m: list[float] = Field(default_factory=lambda: [0.30, 0.40, 0.50])
+    angles_deg: list[float] = Field(default_factory=lambda: [-90.0, 90.0])
+    stands_m: list[float] = Field(default_factory=lambda: [0.0, 0.3, 0.5])
+    hands: list[str] = Field(default_factory=lambda: ["right", "left"])
+
+
+class KeepoutCfg(_Sub):
+    """Footprints a bucket (outer walls) may not overlap: the robot's feet / leg swing box and the table top.
+
+    Example:
+        >>> KeepoutCfg().robot_rb
+        ((-0.25, -0.22), (0.2, 0.22))
+    """
+
+    robot_rb: tuple[tuple[float, float], tuple[float, float]] = ((-0.25, -0.22), (0.20, 0.22))   # (xmin, ymin), (xmax, ymax)
+    table_margin_m: float = 0.03
+
+
+class LayoutCfg(_Sub):
+    """Layout selection from the reachable cells.
+
+    Example:
+        >>> LayoutCfg().n_layouts, LayoutCfg().require_tier
+        (6, 'margin')
+    """
+
+    n_layouts: int = 6
+    n_buckets: int = 3
+    min_gap_m: float = 0.05              # outer-wall gap between two buckets (stands have the bucket's footprint)
+    min_spread_m: float = 0.10           # two chosen layouts differ by at least this (best bucket matching, max centre distance)
+    require_tier: str = "margin"         # margin = predicted cube centre inside the opening by r + opening_margin_m | detector
+    max_cells: int = 80                  # best cells kept for the triple enumeration
+    candidates: list[list[dict[str, Any]]] = Field(default_factory=list)   # recorded layouts (draft for M5): [{xy, stand_m, hands}]
+
+
+class SortBinsConfig(ConfigModel):
+    """Whole ``configs/sim/scenes/sort_bins.yaml``.
+
+    Example:
+        >>> load_sort_bins_config().cube_size_m
+        0.06
+    """
+
+    cube_size_m: float = 0.06
+    stance: StanceCfg = StanceCfg()
+    bucket: BucketCfg = BucketCfg()
+    sweep: SweepCfg = SweepCfg()
+    keepout: KeepoutCfg = KeepoutCfg()
+    layouts: LayoutCfg = LayoutCfg()
+    runs_dir: str = "runs/orchestrator/sort_reach_map"
+
+
+def load_sort_bins_config(overrides: Sequence[str] | None = None) -> SortBinsConfig:
+    """Load ``configs/sim/scenes/sort_bins.yaml`` with dotted ``a.b=value`` overrides.
+
+    Example:
+        >>> load_sort_bins_config(["cube_size_m=0.05"]).cube_size_m
+        0.05
+    """
+    return load_config("sim/scenes/sort_bins", overrides, model=SortBinsConfig)  # type: ignore[return-value]
+
+
+class Cell(BaseModel):
+    """One sweep cell: a bucket centre (robot_base xy), stand height and the placing hand.
+
+    Example:
+        >>> Cell(radius_m=0.5, angle_deg=-90, stand_m=0.0, hand="right").xy_rb
+        (0.0, -0.5)
+    """
+
+    radius_m: float
+    angle_deg: float
+    stand_m: float
+    hand: str
+
+    @property
+    def xy_rb(self) -> tuple[float, float]:
+        """Bucket centre in robot_base (m, rounded to 0.1 mm).
+
+        Example:
+            >>> Cell(radius_m=0.4, angle_deg=90, stand_m=0.3, hand="left").xy_rb
+            (0.0, 0.4)
+        """
+        a = np.radians(self.angle_deg)
+        return round(float(self.radius_m * np.cos(a)), 4) + 0.0, round(float(self.radius_m * np.sin(a)), 4) + 0.0
+
+    @property
+    def key(self) -> str:
+        """Stable id ``r<cm>_a<deg>_s<cm>_<hand>``.
+
+        Example:
+            >>> Cell(radius_m=0.4, angle_deg=-105, stand_m=0.3, hand="right").key
+            'r40_a-105_s30_right'
+        """
+        return f"r{round(100 * self.radius_m)}_a{round(self.angle_deg)}_s{round(100 * self.stand_m)}_{self.hand}"
+
+
+def bucket_outer_half(cfg: SortBinsConfig) -> np.ndarray:
+    """Half extents (x, y) of the bucket's outer footprint.
+
+    Example:
+        >>> bucket_outer_half(load_sort_bins_config()).round(3).tolist()
+        [0.122, 0.122]
+    """
+    b = cfg.bucket
+    return np.array([b.inner_size[0] / 2 + b.wall_thickness_m, b.inner_size[1] / 2 + b.wall_thickness_m])
+
+
+def bucket_inner_aabb(center_xy, stand_m: float, cfg: SortBinsConfig) -> tuple[np.ndarray, np.ndarray]:
+    """Inner AABB ``(lo, hi)`` of a bucket centred at ``center_xy`` on a stand ``stand_m`` high (same frame as
+    ``center_xy``; ``lo`` z = floor top, ``hi`` z = rim), as ``basket_object`` builds it.
+
+    Example:
+        >>> lo, hi = bucket_inner_aabb([0.5, 0.0], 0.0, load_sort_bins_config()); round(float(hi[2]), 3)
+        0.162
+    """
+    b = cfg.bucket
+    ix, iy, ih = b.inner_size
+    c = np.asarray(center_xy, dtype=np.float64)
+    f = float(stand_m) + b.floor_thickness_m
+    return np.array([c[0] - ix / 2, c[1] - iy / 2, f]), np.array([c[0] + ix / 2, c[1] + iy / 2, f + ih])
+
+
+def table_rb_aabb(pick_cfg: Any, cfg: SortBinsConfig) -> tuple[np.ndarray, np.ndarray]:
+    """Table top footprint ``(lo_xy, hi_xy)`` in the stance robot_base: the cube sat ``strip_x`` (mean) behind the
+    front edge and ``stance.object_x_rb_m`` ahead of the pelvis.
+
+    Example:
+        >>> from agentic_humanoids.orchestrator.pick.config import load_pick_config
+        >>> lo, hi = table_rb_aabb(load_pick_config(), load_sort_bins_config()); lo.round(3).tolist(), hi.round(3).tolist()
+        ([0.27, -0.5], [0.87, 0.5])
+    """
+    t = pick_cfg.scenes.table
+    front = cfg.stance.object_x_rb_m - float(np.mean(pick_cfg.scenes.strip_x))
+    return np.array([front, -t.top_size[1] / 2]), np.array([front + t.top_size[0], t.top_size[1] / 2])
+
+
+def _overlap(lo_a, hi_a, lo_b, hi_b) -> bool:
+    return bool(np.all(np.asarray(lo_a) < np.asarray(hi_b)) and np.all(np.asarray(lo_b) < np.asarray(hi_a)))
+
+
+def blocked_reason(center_xy, cfg: SortBinsConfig, table: tuple[np.ndarray, np.ndarray] | None = None) -> str | None:
+    """``'robot'`` / ``'table'`` when the bucket's outer footprint at ``center_xy`` (robot_base) overlaps that keep-out,
+    else None. ``table`` defaults to :func:`table_rb_aabb` of ``configs/orchestrator_pick.yaml``.
+
+    Example:
+        >>> blocked_reason([0.1, 0.33], load_sort_bins_config())
+        'robot'
+    """
+    if table is None:
+        from agentic_humanoids.orchestrator.pick.config import load_pick_config
+
+        table = table_rb_aabb(load_pick_config(), cfg)
+    c, h = np.asarray(center_xy, dtype=np.float64), bucket_outer_half(cfg)
+    lo, hi = c - h, c + h
+    r = cfg.keepout.robot_rb
+    if _overlap(lo, hi, r[0], r[1]):
+        return "robot"
+    m = cfg.keepout.table_margin_m
+    if _overlap(lo, hi, table[0] - m, table[1] + m):
+        return "table"
+    return None
+
+
+def sweep_cells(cfg: SortBinsConfig) -> list[Cell]:
+    """Every (radius, angle, stand, hand) cell of the sweep.
+
+    Example:
+        >>> c = load_sort_bins_config(["sweep.radii_m=[0.5]", "sweep.angles_deg=[-90, 90]", "sweep.stands_m=[0.0]"])
+        >>> [x.key for x in sweep_cells(c)]
+        ['r50_a-90_s0_right', 'r50_a-90_s0_left', 'r50_a90_s0_right', 'r50_a90_s0_left']
+    """
+    s = cfg.sweep
+    return [Cell(radius_m=r, angle_deg=a, stand_m=h, hand=hd) for h in s.stands_m for r in s.radii_m for a in s.angles_deg for hd in s.hands]
+
+
+def footprint_gap(xy_a, xy_b, cfg: SortBinsConfig) -> float:
+    """Gap between the outer footprints of two buckets (negative = they overlap); axis-aligned boxes.
+
+    Example:
+        >>> round(footprint_gap([0, 0], [0.3, 0.0], load_sort_bins_config()), 3)
+        0.056
+    """
+    d = np.abs(np.asarray(xy_a, dtype=np.float64) - np.asarray(xy_b, dtype=np.float64)) - 2 * bucket_outer_half(cfg)
+    return float(np.linalg.norm(np.clip(d, 0.0, None))) if np.any(d > 0) else float(np.max(d))
+
+
+def _layout_distance(a: list[dict], b: list[dict]) -> float:
+    pa = [np.r_[x["xy_rb"], x["stand_m"]] for x in a]
+    pb = [np.r_[x["xy_rb"], x["stand_m"]] for x in b]
+    return min(max(float(np.linalg.norm(pa[i] - pb[j])) for i, j in enumerate(p)) for p in itertools.permutations(range(len(pb))))
+
+
+def select_layouts(sites: list[dict], cfg: SortBinsConfig) -> list[list[dict]]:
+    """Diverse ``n_layouts`` sets of ``n_buckets`` bucket sites, all mutually ``min_gap_m`` apart.
+
+    ``sites`` are reachable bucket positions ``{xy_rb, stand_m, hands, score_mm}`` (``score_mm`` = predicted cube centre
+    distance from the opening centre, best hand; lower is better). Triples are ranked by their worst bucket, then by the
+    sum; a layout is taken when it differs from every taken one by at least ``min_spread_m`` (best bucket matching, max
+    3D site distance, stand height counted as z).
+
+    Example:
+        >>> cfg = load_sort_bins_config(["layouts.n_layouts=2"])
+        >>> s = [{"xy_rb": [0.0, -0.45], "stand_m": 0.3, "hands": ["right"], "score_mm": 5.0},
+        ...      {"xy_rb": [0.0, 0.45], "stand_m": 0.3, "hands": ["left"], "score_mm": 6.0},
+        ...      {"xy_rb": [-0.4, -0.3], "stand_m": 0.3, "hands": ["right"], "score_mm": 9.0},
+        ...      {"xy_rb": [-0.4, 0.3], "stand_m": 0.5, "hands": ["left"], "score_mm": 30.0}]
+        >>> [[tuple(b["xy_rb"]) for b in lay] for lay in select_layouts(s, cfg)]
+        [[(0.0, -0.45), (-0.4, -0.3), (0.0, 0.45)], [(0.0, -0.45), (-0.4, 0.3), (0.0, 0.45)]]
+    """
+    lc = cfg.layouts
+    pool = sorted(sites, key=lambda s: s["score_mm"])[: lc.max_cells]
+    n = len(pool)
+    ok = np.zeros((n, n), dtype=bool)
+    for i in range(n):
+        for j in range(i + 1, n):
+            ok[i, j] = ok[j, i] = footprint_gap(pool[i]["xy_rb"], pool[j]["xy_rb"], cfg) >= lc.min_gap_m
+    combos = [c for c in itertools.combinations(range(n), lc.n_buckets) if all(ok[a, b] for a, b in itertools.combinations(c, 2))]
+    combos.sort(key=lambda c: (max(pool[i]["score_mm"] for i in c), sum(pool[i]["score_mm"] for i in c), c))
+    chosen: list[list[dict]] = []
+    for c in combos:
+        lay = sorted((pool[i] for i in c), key=lambda s: (s["xy_rb"][1], s["xy_rb"][0]))  # right to left
+        if all(_layout_distance(lay, other) >= lc.min_spread_m for other in chosen):
+            chosen.append(lay)
+        if len(chosen) >= lc.n_layouts:
+            break
+    return chosen

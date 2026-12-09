@@ -1,0 +1,268 @@
+#!/usr/bin/env python
+"""M0a probe (kinematic, CPU): where can 3 buckets stand so the robot places a held 6 cm cube into each from ONE stance?
+
+Sweeps bucket centres (``configs/sim/scenes/sort_bins.yaml``: arcs around the pelvis, on the floor and on 0.3 / 0.5 m
+stands) for the right and the left hand through the 083 place planner (``orchestrator.pick.place_search.
+closest_reachable_release``, numbers from ``configs/orchestrator_pick.yaml`` ``place``), starting from the kinematic held
+pose after a standing side pick (``orchestrator.pick.sort_reach_ik.held_state``; **grasp = attachment abstraction**).
+Then picks diverse 3-bucket layouts (``orchestrator.pick.sort_reach.select_layouts``), re-checks them from stances moved
+along the table (``stance.lateral_shifts_m``) and records the decision: A (3/3 reachable from one stance, the layouts to
+use) or B (walking needed). No SONIC, no physics, no collision of the arm with the bucket walls: kinematic only.
+
+Outputs in ``<runs_dir>/<tag>/``: ``cells.jsonl`` (one row per cell), ``robustness.jsonl``, ``summary.json``
+(decision, layouts, counts), ``table.md``, ``reach_map.png`` (predicted cube centre per cell, top view per stand x
+hand) and ``layouts.png``.
+
+Usage (sonic env, CPU):
+    CUDA_VISIBLE_DEVICES= .envs/sonic/bin/python scripts/orchestrator/sort_reach_map.py --tag v1 --workers 16
+
+Example output:
+    decision A: 6 layouts with 3/3 buckets reachable (margin tier) from one stance
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+import time
+from collections import Counter
+from multiprocessing import Pool
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+REPO = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO / "src"))
+
+from agentic_humanoids.orchestrator.pick.config import load_pick_config  # noqa: E402
+from agentic_humanoids.orchestrator.pick.sort_reach import (  # noqa: E402
+    Cell, load_sort_bins_config, select_layouts, sweep_cells, table_rb_aabb)
+from agentic_humanoids.orchestrator.pick.sort_reach_ik import evaluate_cell, held_state  # noqa: E402
+
+_W: dict[str, Any] = {}
+
+
+def _init(sort_set: list[str], pick_set: list[str], held: dict) -> None:
+    _W.update(cfg=load_sort_bins_config(sort_set), pcfg=load_pick_config(pick_set), held=held)
+
+
+def _job(a: tuple[dict, float]) -> dict:
+    cell, shift = Cell(**a[0]), a[1]
+    return evaluate_cell(cell, _W["held"][cell.hand], _W["cfg"], _W["pcfg"], shift_y=shift)
+
+
+def sites_of(rows: list[dict], tier: str) -> list[dict]:
+    """Bucket sites (one per centre + stand) reachable by at least one hand at ``tier`` (margin, or detector = either).
+
+    Example:
+        >>> r = [{"xy_rb": [0, -0.5], "stand_m": 0.3, "hand": "right", "status": "reachable", "tier": "margin", "from_centre_mm": 4.0},
+        ...      {"xy_rb": [0, -0.5], "stand_m": 0.3, "hand": "left", "status": "unreachable"}]
+        >>> sites_of(r, "margin")[0]["hands"], sites_of(r, "margin")[0]["score_mm"]
+        (['right'], 4.0)
+    """
+    by: dict[tuple, dict] = {}
+    for r in rows:
+        if r["status"] != "reachable" or (tier == "margin" and r["tier"] != "margin"):
+            continue
+        k = (tuple(r["xy_rb"]), r["stand_m"])
+        s = by.setdefault(k, {"xy_rb": list(r["xy_rb"]), "stand_m": r["stand_m"], "hands": [], "score_mm": 1e9, "by_hand": {}})
+        s["hands"].append(r["hand"])
+        s["by_hand"][r["hand"]] = {"from_centre_mm": r["from_centre_mm"], "pred_rel_mm": r["pred_rel_mm"], "tier": r["tier"]}
+        s["score_mm"] = min(s["score_mm"], r["from_centre_mm"])
+    return list(by.values())
+
+
+def _counts(rows: list[dict]) -> dict[str, dict[str, int]]:
+    out: dict[str, dict[str, int]] = {}
+    for r in rows:
+        lab = r["status"] if r["status"] != "reachable" else f"reachable_{r['tier']}"
+        out.setdefault(f"stand {r['stand_m']:.1f} m / {r['hand']}", Counter())[lab] += 1
+    return {k: dict(v) for k, v in out.items()}
+
+
+def _grid_table(rows: list[dict], cfg) -> list[str]:
+    sym = {"blocked": "·", "unreachable": "x"}
+    lines = []
+    for h in cfg.sweep.stands_m:
+        for hand in cfg.sweep.hands:
+            lines += [f"\n**stand {h:.1f} m, {hand} hand** (M = margin tier, D = detector tier, x = unreachable, · = blocked; "
+                      "number = predicted cube centre from the opening centre, mm)\n",
+                      "| r \\ angle | " + " | ".join(f"{a:g}" for a in cfg.sweep.angles_deg) + " |",
+                      "|---" * (len(cfg.sweep.angles_deg) + 1) + "|"]  # fmt: skip
+            for rad in cfg.sweep.radii_m:
+                cells = []
+                for a in cfg.sweep.angles_deg:
+                    r = next(x for x in rows if x["radius_m"] == rad and x["angle_deg"] == a and x["stand_m"] == h and x["hand"] == hand)
+                    cells.append(sym.get(r["status"]) or f"{r['tier'][0].upper()}{r['from_centre_mm']:.0f}")
+                lines.append(f"| {rad:.2f} | " + " | ".join(cells) + " |")
+    return lines
+
+
+STATUS = {"margin": ("#0aac23", "o", "reachable (margin)"), "detector": ("#fbb315", "^", "reachable (detector bound only)"),
+          "unreachable": ("#dc3c3d", "x", "unreachable"), "blocked": ("#c8c8c8", "s", "blocked (robot / table)")}  # fmt: skip
+
+
+def _draw_scene(ax, cfg, pcfg) -> None:
+    from matplotlib.patches import Rectangle
+
+    lo, hi = table_rb_aabb(pcfg, cfg)
+    ax.add_patch(Rectangle(lo, *(hi - lo), fc="#e9dfd3", ec="#8a6d4b", lw=1, zorder=0))
+    r = np.asarray(cfg.keepout.robot_rb)
+    ax.add_patch(Rectangle(r[0], *(r[1] - r[0]), fc="#eeeeee", ec="#666666", lw=1, ls="--", zorder=0))
+    ax.annotate("", xy=(0.15, 0), xytext=(0, 0), arrowprops={"arrowstyle": "->", "color": "#191919"})
+    ax.text(0.55, 0.0, "table", ha="center", va="center", fontsize=7, color="#666666")
+    ax.set_aspect("equal")
+    ax.grid(color="#eeeeee", lw=0.5)
+    ax.tick_params(labelsize=7, colors="#666666")
+
+
+def plot_reach_map(rows: list[dict], cfg, pcfg, path: Path) -> None:
+    """Top view (robot_base y to the left = plot x reversed) per stand x hand: bucket centre coloured by status, and
+    for reachable cells a 2px line from the bucket centre to the predicted cube centre (scaled x3)."""
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    S, H = cfg.sweep.stands_m, cfg.sweep.hands
+    fig, axes = plt.subplots(len(S), len(H), figsize=(5.2 * len(H), 4.6 * len(S)), squeeze=False)
+    for i, h in enumerate(S):
+        for j, hand in enumerate(H):
+            ax = axes[i, j]
+            _draw_scene(ax, cfg, pcfg)
+            for r in rows:
+                if r["stand_m"] != h or r["hand"] != hand:
+                    continue
+                st = r["tier"] if r["status"] == "reachable" else r["status"]
+                c, m, _ = STATUS[st]
+                x, y = r["xy_rb"]
+                ax.scatter(-y, x, c=c, marker=m, s=26 if st != "blocked" else 10, linewidths=1.2, zorder=3)
+                if r["status"] == "reachable":
+                    d = 3e-3 * np.asarray(r["pred_rel_mm"][:2])
+                    ax.plot([-y, -y - d[1]], [x, x + d[0]], color="#191919", lw=1, zorder=4)
+            ax.set_title(f"stand {h:.1f} m (rim {h + cfg.bucket.floor_thickness_m + cfg.bucket.inner_size[2]:.2f} m), {hand} hand",
+                         fontsize=9, color="#191919")  # fmt: skip
+            ax.set_xlabel("robot_base -y (m, robot's right is +)", fontsize=7, color="#666666")
+            ax.set_ylabel("robot_base x (m, forward)", fontsize=7, color="#666666")
+            ax.set_xlim(-0.8, 0.8)
+            ax.set_ylim(-0.8, 0.95)
+    handles = [plt.Line2D([], [], color=c, marker=m, ls="", label=lab) for c, m, lab in STATUS.values()]
+    handles.append(plt.Line2D([], [], color="#191919", lw=1, label="offset of predicted cube centre (x3)"))
+    fig.legend(handles=handles, loc="upper center", ncol=5, fontsize=8, frameon=False)
+    fig.suptitle("M0a sort reach map (kinematic): bucket centres from one standing stance", fontsize=11, y=0.995)
+    fig.tight_layout(rect=(0, 0, 1, 0.975))
+    fig.savefig(path, dpi=110)
+    plt.close(fig)
+
+
+def plot_layouts(layouts: list[list[dict]], cfg, pcfg, path: Path) -> None:
+    """One panel per chosen layout: bucket openings, the usable band (inside by r + opening_margin_m) and the predicted
+    cube centre of each hand that reaches it."""
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    from matplotlib.patches import Rectangle
+
+    n = max(1, len(layouts))
+    cols = min(3, n)
+    rws = int(np.ceil(n / cols))
+    fig, axes = plt.subplots(rws, cols, figsize=(4.6 * cols, 4.4 * rws), squeeze=False)
+    ih = np.asarray(cfg.bucket.inner_size[:2]) / 2
+    m = cfg.cube_size_m / 2 + pcfg.place.opening_margin_m
+    hand_mark = {"right": ("o", "#191919"), "left": ("D", "#666666")}
+    for k, ax in enumerate(axes.flat):
+        if k >= len(layouts):
+            ax.axis("off")
+            continue
+        _draw_scene(ax, cfg, pcfg)
+        for b, col in zip(layouts[k], cfg.bucket.colors):
+            x, y = b["xy_rb"]
+            ax.add_patch(Rectangle((-y - ih[1], x - ih[0]), 2 * ih[1], 2 * ih[0], fc="none", ec=col, lw=2))
+            ax.add_patch(Rectangle((-y - ih[1] + m, x - ih[0] + m), 2 * (ih[1] - m), 2 * (ih[0] - m), fc="none", ec=col, lw=0.8, ls=":"))
+            for hand, v in b["by_hand"].items():
+                d = np.asarray(v["pred_rel_mm"][:2]) / 1000
+                mk, c = hand_mark[hand]
+                ax.scatter(-y - d[1], x + d[0], marker=mk, c=c, s=22, zorder=4)
+            ax.text(-y, x + ih[0] + 0.03, f"{col} {b['stand_m']:.1f} m", ha="center", fontsize=7, color="#191919")
+        ax.set_title(f"layout {k}", fontsize=9)
+        ax.set_xlim(-0.8, 0.8)
+        ax.set_ylim(-0.8, 0.95)
+    handles = [plt.Line2D([], [], marker=mk, color=c, ls="", label=f"cube centre, {h} hand") for h, (mk, c) in hand_mark.items()]
+    handles.append(plt.Line2D([], [], color="#666666", ls=":", label="usable band (r + opening margin)"))
+    fig.legend(handles=handles, loc="upper center", ncol=3, fontsize=8, frameon=False)
+    fig.tight_layout(rect=(0, 0, 1, 0.95))
+    fig.savefig(path, dpi=110)
+    plt.close(fig)
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--tag", default="v1")
+    ap.add_argument("--set", action="append", default=[], help="sort_bins.yaml override a.b=value")
+    ap.add_argument("--pick-set", action="append", default=[], help="orchestrator_pick.yaml override a.b=value")
+    ap.add_argument("--workers", type=int, default=8)
+    ap.add_argument("--limit", type=int, default=0, help="first N cells only (timing)")
+    a = ap.parse_args()
+    cfg, pcfg = load_sort_bins_config(a.set), load_pick_config(a.pick_set)
+    out = REPO / cfg.runs_dir / a.tag
+    out.mkdir(parents=True, exist_ok=True)
+    t0 = time.time()
+    held = {h: held_state(h, cfg, pcfg) for h in cfg.sweep.hands}
+    for h, s in held.items():
+        print(f"held {h}: cube {s['cube_w']} grasp IK {s['grasp_ik_err_mm']} mm, lift IK {s['lift_ik_err_mm']} mm, "
+              f"cube lifted to {s['cube_lifted_w']}, relp {np.round(s['relp'], 4).tolist()}", flush=True)  # fmt: skip
+    cells = sweep_cells(cfg)
+    if a.limit:
+        cells = cells[: a.limit]
+    with Pool(a.workers, initializer=_init, initargs=(a.set, a.pick_set, held)) as pool:
+        rows = pool.map(_job, [(c.model_dump(), 0.0) for c in cells], chunksize=1)
+        with open(out / "cells.jsonl", "w") as f:
+            f.writelines(json.dumps(r) + "\n" for r in rows)
+        print(f"sweep: {len(rows)} cells in {time.time() - t0:.0f} s", flush=True)
+        sites = sites_of(rows, cfg.layouts.require_tier)
+        layouts = select_layouts(sites, cfg) if not a.limit else []
+        jobs = [(Cell(radius_m=float(np.hypot(*b["xy_rb"])), angle_deg=float(np.degrees(np.arctan2(b["xy_rb"][1], b["xy_rb"][0]))),
+                      stand_m=b["stand_m"], hand=hd).model_dump(), s)
+                for lay in layouts for b in lay for hd in b["hands"] for s in cfg.stance.lateral_shifts_m]  # fmt: skip
+        rob = pool.map(_job, jobs, chunksize=1)
+    with open(out / "robustness.jsonl", "w") as f:
+        f.writelines(json.dumps(r) + "\n" for r in rob)
+    ok_rob = {(tuple(np.round(r["xy_rb"], 3)), r["stand_m"], r["hand"], r["shift_y_m"]): r["status"] == "reachable" for r in rob}
+    for lay in layouts:
+        for b in lay:
+            b["shift_ok"] = {f"{s:+.2f}": [hd for hd in b["hands"] if ok_rob.get((tuple(np.round(b["xy_rb"], 3)), b["stand_m"], hd, s))]
+                             for s in cfg.stance.lateral_shifts_m}  # fmt: skip
+    nl = cfg.layouts.n_layouts
+    decision = ("A" if len(layouts) >= nl else ("A-partial" if layouts else "B"))
+    counts = _counts(rows)
+    summary = {"decision": decision, "n_layouts_found": len(layouts), "n_layouts_wanted": nl, "n_sites": len(sites),
+               "require_tier": cfg.layouts.require_tier, "counts": counts, "layouts": layouts,
+               "held": {h: {k: v for k, v in s.items() if k not in ("q_from", "root_pos", "root_quat")} | {"relp": np.round(s["relp"], 4).tolist()}
+                        for h, s in held.items()},
+               "wall_s": round(time.time() - t0, 1), "cell_wall_s_median": float(np.median([r["wall_s"] for r in rows if "wall_s" in r] or [0])),
+               "config": cfg.model_dump(mode="json")}  # fmt: skip
+    (out / "summary.json").write_text(json.dumps(summary, indent=1))
+    md = [f"# M0a sort reach map ({a.tag})\n", f"Decision: **{decision}** ({len(layouts)} of {nl} layouts with 3/3 buckets at tier "
+          f"`{cfg.layouts.require_tier}`; {len(sites)} reachable bucket sites)\n", "| stand / hand | counts |", "|---|---|"]  # fmt: skip
+    md += [f"| {k} | {v} |" for k, v in counts.items()]
+    md += ["\n## Layouts (robot_base xy, m; stand m; hands; cube centre from opening centre mm; hands still reaching at shifted stances)\n",
+           "| layout | bucket | xy_rb | stand | hands | from_centre_mm | shift ok |", "|---|---|---|---|---|---|---|"]  # fmt: skip
+    for k, lay in enumerate(layouts):
+        for b, col in zip(lay, cfg.bucket.colors):
+            fc = {h: v["from_centre_mm"] for h, v in b["by_hand"].items()}
+            md.append(f"| {k} | {col} | {b['xy_rb']} | {b['stand_m']} | {','.join(b['hands'])} | {fc} | {b['shift_ok']} |")
+    md += _grid_table(rows, cfg) if not a.limit else []
+    (out / "table.md").write_text("\n".join(md) + "\n")
+    plot_reach_map(rows, cfg, pcfg, out / "reach_map.png")
+    plot_layouts(layouts, cfg, pcfg, out / "layouts.png")
+    print(f"counts: {json.dumps(counts)}")
+    print(f"decision {decision}: {len(layouts)} layouts with 3/3 buckets reachable ({cfg.layouts.require_tier} tier) from one stance; "
+          f"outputs in {out.relative_to(REPO)} ({time.time() - t0:.0f} s)")  # fmt: skip
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
