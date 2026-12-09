@@ -31,20 +31,20 @@ __all__ = ["held_state", "evaluate_cell"]
 APPROACH_W = np.array([1.0, 0.0, 0.0])   # the stance faces the table (+x)
 
 
-def _stance(cfg: SortBinsConfig, pcfg: Any, shift_y: float = 0.0) -> tuple[Pose, np.ndarray]:
-    """Pelvis pose (world) and the cube centre (world): table and strip from ``configs/orchestrator_pick.yaml``."""
+def _stance(cfg: SortBinsConfig, pcfg: Any) -> tuple[Pose, np.ndarray]:
+    """Nominal pelvis pose (world) and the cube centre (world): table and strip from ``configs/orchestrator_pick.yaml``."""
     t = pcfg.scenes.table
     front = t["center_xy"][0] - t["top_size"][0] / 2
     cube_x = front + float(np.mean(pcfg.scenes.strip_x))
     px = cube_x - cfg.stance.object_x_rb_m
-    return Pose([px, float(shift_y), cfg.stance.pelvis_z_m], quat_from_yaw(0.0)), np.array([cube_x, 0.0, t["height_m"] + cfg.cube_size_m / 2])
+    return Pose([px, 0.0, cfg.stance.pelvis_z_m], quat_from_yaw(0.0)), np.array([cube_x, 0.0, t["height_m"] + cfg.cube_size_m / 2])
 
 
 def held_state(side: str, cfg: SortBinsConfig, pcfg: Any) -> dict[str, Any]:
     """Arm pose holding the cube after a standing ``side_back`` pick + IK lift, and the attach offset.
 
     Returns ``{side, q_from (29,), root_pos, root_quat, relp (hand frame), cube_w, grasp_ik_err_mm, lift_ik_err_mm,
-    cube_lifted_w}`` (world = stance at lateral shift 0).
+    cube_lifted_w}`` (world = the nominal stance).
 
     Example:
         >>> from agentic_humanoids.orchestrator.pick.config import load_pick_config
@@ -79,13 +79,15 @@ def held_state(side: str, cfg: SortBinsConfig, pcfg: Any) -> dict[str, Any]:
             "cube_lifted_w": np.round(lifted, 4).tolist()}  # fmt: skip
 
 
-def evaluate_cell(cell: Cell, held: dict[str, Any], cfg: SortBinsConfig, pcfg: Any, shift_y: float = 0.0) -> dict[str, Any]:
-    """One bucket cell: keep-out check, then ``closest_reachable_release`` from the held state (stance moved
-    ``shift_y`` along the table; the bucket stays where the nominal stance put it).
+def evaluate_cell(cell: Cell, held: dict[str, Any], cfg: SortBinsConfig, pcfg: Any, delta=(0.0, 0.0, 0.0)) -> dict[str, Any]:
+    """One bucket cell: keep-out check, then ``closest_reachable_release`` from the held state, with the stance off by
+    ``delta = (dx_m, dy_m, dyaw_deg)`` (pelvis moved by dx toward the table and dy along it, turned by dyaw; the arm
+    pose and the attach offset ride with the pelvis; the approach axis follows the pelvis heading as in
+    ``execute.py``; the bucket and the table stay where the nominal stance put them).
 
-    Returns a JSON row: ``status`` (``reachable`` / ``unreachable`` / ``blocked``), ``tier`` (margin / detector),
-    ``from_centre_mm``, ``pred_rel_mm`` (predicted cube centre minus opening centre, x/y in mm, z above the rim),
-    ``ik_err_mm``, ``n_tried``, ``n_ik_fail``, ``wall_s``.
+    Returns a JSON row: ``status`` (``reachable`` / ``unreachable`` / ``blocked``), ``stance_delta``, ``tier`` (margin /
+    detector), ``from_centre_mm``, ``pred_rel_mm`` (predicted cube centre minus opening centre, world x/y in mm, z above
+    the rim), ``ik_err_mm``, ``n_tried``, ``n_ik_fail``, ``wall_s``.
 
     Example:
         >>> from agentic_humanoids.orchestrator.pick.config import load_pick_config
@@ -96,18 +98,22 @@ def evaluate_cell(cell: Cell, held: dict[str, Any], cfg: SortBinsConfig, pcfg: A
     """
     from agentic_humanoids.orchestrator.pick.place_search import closest_reachable_release
 
+    dx, dy, dyaw = (float(v) for v in delta)
     xy = np.asarray(cell.xy_rb, dtype=np.float64)
     row: dict[str, Any] = {"key": cell.key, "radius_m": cell.radius_m, "angle_deg": cell.angle_deg, "stand_m": cell.stand_m, "hand": cell.hand,
-                           "xy_rb": xy.round(4).tolist(), "shift_y_m": shift_y}  # fmt: skip
-    why = blocked_reason(xy - np.array([0.0, shift_y]), cfg, table_rb_aabb(pcfg, cfg))  # keep-outs move with the stance
+                           "xy_rb": xy.round(4).tolist(), "stance_delta": [dx, dy, dyaw]}  # fmt: skip
+    why = blocked_reason(xy, cfg, table_rb_aabb(pcfg, cfg), delta=(dx, dy, dyaw))  # robot box moves with the stance, table does not
     if why is not None:
         return row | {"status": "blocked", "blocked_by": why}
     pel0, _ = _stance(cfg, pcfg)
     lo, hi = bucket_inner_aabb(pel0.pos[:2] + xy, cell.stand_m, cfg)
-    root_pos = np.asarray(held["root_pos"], dtype=np.float64) + np.array([0.0, shift_y, 0.0])
+    yaw = np.radians(dyaw)
+    root_pos = np.asarray(held["root_pos"], dtype=np.float64) + np.array([dx, dy, 0.0])
+    root_quat = quat_from_yaw(float(yaw))  # the held state is upright at yaw 0
+    approach = np.array([np.cos(yaw), np.sin(yaw), 0.0])
     r = cfg.cube_size_m / 2
     t0 = time.time()
-    _, info, pred, tried = closest_reachable_release(held["q_from"], root_pos, held["root_quat"], cell.hand, held["relp"], APPROACH_W,
+    _, info, pred, tried = closest_reachable_release(held["q_from"], root_pos, root_quat, cell.hand, held["relp"], approach,
                                                      lo, hi, r, pcfg)  # fmt: skip
     row |= {"wall_s": round(time.time() - t0, 2), "n_tried": len(tried), "n_ik_fail": sum(1 for t in tried if "error" in t),
             "rim_z_m": round(float(hi[2]), 4)}  # fmt: skip

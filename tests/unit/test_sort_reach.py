@@ -7,8 +7,8 @@ import pytest
 
 from agentic_humanoids.orchestrator.pick.config import load_pick_config
 from agentic_humanoids.orchestrator.pick.sort_reach import (Cell, blocked_reason, bucket_inner_aabb, footprint_gap,
-                                                             load_sort_bins_config, robust_of, select_layouts, sites_of, sweep_cells,
-                                                             table_rb_aabb)
+                                                             load_sort_bins_config, perturbation_counts, perturbation_label, robust_of,
+                                                             select_layouts, sites_of, sweep_cells, table_rb_aabb, to_perturbed_rb)
 
 
 @pytest.fixture(scope="module")
@@ -104,8 +104,8 @@ def test_sites_filter_tier_bearing_and_robustness(cfg):
             _row("c", [0.0, 0.5], "left", mm=5.0), _row("c", [0.0, 0.5], "right", status="unreachable")]
     s = sites_of(rows, cfg)
     assert sorted((tuple(x["xy_rb"]), tuple(x["hands"])) for x in s) == [((0.0, -0.5), ("right",)), ((0.0, 0.5), ("left",))]
-    shifted = [{"key": "a", "hand": "right", "status": "reachable", "tier": "margin", "shift_y_m": v} for v in (-0.15, 0.15)]
-    shifted += [{"key": "c", "hand": "left", "status": "blocked", "shift_y_m": -0.15}]
+    shifted = [{"key": "a", "hand": "right", "status": "reachable", "tier": "margin", "stance_delta": d} for d in ([-0.05, 0, 0], [0, 0, 5])]
+    shifted += [{"key": "c", "hand": "left", "status": "blocked", "stance_delta": [0, -0.05, 0]}]
     rob = robust_of(shifted, cfg)
     assert rob == {("a", "right"): True, ("c", "left"): False}
     assert [tuple(x["xy_rb"]) for x in sites_of(rows, cfg, rob)] == [(0.0, -0.5)]
@@ -119,3 +119,39 @@ def test_sites_keep_the_bearing_range_edge(cfg):
     assert len(sites_of([row], cfg)) == 1
     del row["angle_deg"]
     assert len(sites_of([row], cfg)) == 1
+
+
+def test_default_perturbations_cover_x_y_and_yaw(cfg):
+    p = np.asarray(cfg.stance.perturbations)
+    assert p.shape[1] == 3
+    for axis in range(3):   # each axis is perturbed both ways
+        assert (p[:, axis] > 0).any() and (p[:, axis] < 0).any()
+
+
+def test_to_perturbed_rb_inverts_the_stance_move():
+    rng = np.random.default_rng(1)
+    for _ in range(20):
+        xy, d = rng.uniform(-0.6, 0.6, 2), (*rng.uniform(-0.1, 0.1, 2), rng.uniform(-30, 30))
+        a = np.radians(d[2])
+        R = np.array([[np.cos(a), -np.sin(a)], [np.sin(a), np.cos(a)]])
+        assert np.allclose(np.asarray(d[:2]) + R @ to_perturbed_rb(xy, d), xy)   # moved pelvis + its own frame = nominal
+    assert np.allclose(to_perturbed_rb([0.3, 0.2]), [0.3, 0.2])
+
+
+def test_keepouts_move_with_the_stance_but_not_the_table(cfg):
+    table = table_rb_aabb(load_pick_config(), cfg)
+    beside = [0.0, -0.36]                                   # 0.018 m outside the robot box
+    assert blocked_reason(beside, cfg, table) is None
+    assert blocked_reason(beside, cfg, table, delta=(0.0, -0.05, 0.0)) == "robot"   # stance steps toward the bucket
+    assert blocked_reason(beside, cfg, table, delta=(0.0, 0.05, 0.0)) is None
+    assert blocked_reason(beside, cfg, table, delta=(0.0, 0.0, 10.0)) == "robot"    # rotated footprint grows its AABB
+    near_table = [0.11, -0.6]                               # outer x edge 0.232 < table front - margin 0.24
+    assert blocked_reason(near_table, cfg, table) is None
+    assert blocked_reason(near_table, cfg, table, delta=(-0.05, 0.0, 0.0)) is None   # the table does not move with the robot
+
+
+def test_perturbation_labels_and_counts(cfg):
+    assert [perturbation_label(d) for d in cfg.stance.perturbations] == ["dx-0.05", "dx+0.05", "dy-0.05", "dy+0.05", "yaw-5", "yaw+5"]
+    rows = [{"status": "reachable", "tier": "detector", "stance_delta": [0.0, 0.0, -5.0]},
+            {"status": "reachable", "tier": "margin", "stance_delta": [0.0, 0.0, -5.0]}]
+    assert perturbation_counts(rows, cfg) == {"yaw-5": {"reached": 1, "of": 2, "blocked": 0}}

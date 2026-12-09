@@ -5,8 +5,8 @@ Sweeps bucket centres (``configs/sim/scenes/sort_bins.yaml``: arcs around the pe
 stands) for the right and the left hand through the 083 place planner (``orchestrator.pick.place_search.
 closest_reachable_release``, numbers from ``configs/orchestrator_pick.yaml`` ``place``), starting from the kinematic held
 pose after a standing side pick (``orchestrator.pick.sort_reach_ik.held_state``; **grasp = attachment abstraction**).
-Then picks diverse 3-bucket layouts (``orchestrator.pick.sort_reach.select_layouts``), re-checks them from stances moved
-along the table (``stance.lateral_shifts_m``) and records the decision: A (3/3 reachable from one stance, the layouts to
+Then re-checks every usable (cell, hand) from perturbed stances (``stance.perturbations``: dx toward the table, dy
+along it, dyaw), picks diverse 3-bucket layouts (``orchestrator.pick.sort_reach.select_layouts``) and records the decision: A (3/3 reachable from one stance, the layouts to
 use) or B (walking needed). No SONIC, no physics, no collision of the arm with the bucket walls: kinematic only.
 
 Outputs in ``<runs_dir>/<tag>/``: ``cells.jsonl`` (one row per cell), ``robustness.jsonl``, ``summary.json``
@@ -38,7 +38,7 @@ sys.path.insert(0, str(REPO / "src"))
 
 from agentic_humanoids.orchestrator.pick.config import load_pick_config  # noqa: E402
 from agentic_humanoids.orchestrator.pick.sort_reach import (  # noqa: E402
-    Cell, load_sort_bins_config, robust_of, select_layouts, sites_of, sweep_cells, table_rb_aabb)
+    Cell, load_sort_bins_config, perturbation_counts, perturbation_label, robust_of, select_layouts, sites_of, sweep_cells, table_rb_aabb)
 from agentic_humanoids.orchestrator.pick.sort_reach_ik import evaluate_cell, held_state  # noqa: E402
 
 _W: dict[str, Any] = {}
@@ -48,9 +48,9 @@ def _init(sort_set: list[str], pick_set: list[str], held: dict) -> None:
     _W.update(cfg=load_sort_bins_config(sort_set), pcfg=load_pick_config(pick_set), held=held)
 
 
-def _job(a: tuple[dict, float]) -> dict:
-    cell, shift = Cell(**a[0]), a[1]
-    return evaluate_cell(cell, _W["held"][cell.hand], _W["cfg"], _W["pcfg"], shift_y=shift)
+def _job(a: tuple[dict, tuple[float, float, float]]) -> dict:
+    cell, delta = Cell(**a[0]), a[1]
+    return evaluate_cell(cell, _W["held"][cell.hand], _W["cfg"], _W["pcfg"], delta=delta)
 
 
 def _counts(rows: list[dict]) -> dict[str, dict[str, int]]:
@@ -207,21 +207,30 @@ def main() -> int:
         if a.reuse_cells:  # nominal sweep from an earlier run (same sweep config)
             rows = [json.loads(x) for x in open(REPO / cfg.runs_dir / a.reuse_cells / "cells.jsonl")]
         else:
-            rows = pool.map(_job, [(c.model_dump(), 0.0) for c in cells], chunksize=1)
+            rows = pool.map(_job, [(c.model_dump(), (0.0, 0.0, 0.0)) for c in cells], chunksize=1)
         with open(out / "cells.jsonl", "w") as f:
             f.writelines(json.dumps(r) + "\n" for r in rows)
         print(f"sweep: {len(rows)} cells in {time.time() - t0:.0f} s", flush=True)
-        # robustness: every nominally usable (cell, hand) again from the stances moved along the table
+        # robustness: every nominally usable (cell, hand) again from every perturbed stance
         cand = sites_of(rows, cfg)
+        perts = [tuple(float(v) for v in d) for d in cfg.stance.perturbations]
         by_key = {(tuple(r["xy_rb"]), r["stand_m"], r["hand"]): r for r in rows}
         jobs = [(Cell(**{k: by_key[(tuple(s["xy_rb"]), s["stand_m"], hd)][k] for k in ("radius_m", "angle_deg", "stand_m", "hand")}).model_dump(), sh)
-                for s in cand for hd in s["hands"] for sh in cfg.stance.lateral_shifts_m]  # fmt: skip
+                for s in cand for hd in s["hands"] for sh in perts]  # fmt: skip
         rob = pool.map(_job, jobs, chunksize=1)
     with open(out / "robustness.jsonl", "w") as f:
         f.writelines(json.dumps(r) + "\n" for r in rob)
-    print(f"robustness: {len(rob)} shifted cells ({time.time() - t0:.0f} s)", flush=True)
+    print(f"robustness: {len(rob)} perturbed cells ({time.time() - t0:.0f} s)", flush=True)
     robust = robust_of(rob, cfg)
-    shift_status = {(r["key"], r["hand"], r["shift_y_m"]): r["status"] if r["status"] != "reachable" else r["tier"] for r in rob}
+    plab = [perturbation_label(d) for d in perts]
+    shift_status = {(r["key"], r["hand"], perturbation_label(r["stance_delta"])): r["status"] if r["status"] != "reachable" else r["tier"] for r in rob}
+    per_pert = perturbation_counts(rob, cfg)
+    by_axis = {}  # layouts if only one perturbation axis were required (which axis limits the decision)
+    for i, ax_name in enumerate(("x", "y", "yaw")):
+        labs = {perturbation_label(d) for d in perts if d[i] != 0}
+        if labs:
+            rob_ax = robust_of([r for r in rob if perturbation_label(r["stance_delta"]) in labs], cfg)
+            by_axis[ax_name] = len(select_layouts(sites_of(rows, cfg, rob_ax), cfg))
     sites_nom, sites_rob = sites_of(rows, cfg), sites_of(rows, cfg, robust)
     lay_nom = select_layouts(sites_nom, cfg)
     lay_rob = select_layouts(sites_rob, cfg) if lc.require_robust else lay_nom
@@ -229,7 +238,7 @@ def main() -> int:
     for lay in lay_nom + lay_rob:
         for b in lay:
             key = {hd: by_key[(tuple(b["xy_rb"]), b["stand_m"], hd)]["key"] for hd in b["hands"]}
-            b["shifted"] = {hd: {f"{sh:+.2f}": shift_status.get((key[hd], hd, sh)) for sh in cfg.stance.lateral_shifts_m} for hd in b["hands"]}
+            b["shifted"] = {hd: {lab: shift_status.get((key[hd], hd, lab)) for lab in plab} for hd in b["hands"]}
     if len(layouts) >= nl:
         decision = "A"
     elif layouts:
@@ -239,7 +248,8 @@ def main() -> int:
     counts = _counts(rows)
     summary = {"decision": decision, "n_layouts_wanted": nl, "n_layouts_nominal": len(lay_nom), "n_layouts_robust": len(lay_rob),
                "n_sites_nominal": len(sites_nom), "n_sites_robust": len(sites_rob), "require_tier": lc.require_tier,
-               "require_robust": lc.require_robust, "lateral_shifts_m": cfg.stance.lateral_shifts_m, "counts": counts,
+               "require_robust": lc.require_robust, "stance_perturbations": [list(d) for d in perts], "per_perturbation": per_pert,
+               "n_layouts_robust_by_axis": by_axis, "counts": counts,
                "layouts": layouts, "layouts_nominal": lay_nom, "robust_cells": sum(robust.values()), "shift_checked_cells": len(robust),
                "held": {h: {k: v for k, v in s.items() if k not in ("q_from", "root_pos", "root_quat")} | {"relp": np.round(s["relp"], 4).tolist()}
                         for h, s in held.items()},
@@ -248,14 +258,18 @@ def main() -> int:
     (out / "summary.json").write_text(json.dumps(summary, indent=1))
     md = [f"# M0a sort reach map ({a.tag})\n",
           f"Decision: **{decision}**. Layouts with 3/3 buckets at tier `{lc.require_tier}` from the nominal stance: {len(lay_nom)} "
-          f"({len(sites_nom)} sites); also from every stance shifted by {cfg.stance.lateral_shifts_m} m along the table: {len(lay_rob)} "
+          f"({len(sites_nom)} sites); also from every perturbed stance {plab}: {len(lay_rob)} "
           f"({len(sites_rob)} sites; {sum(robust.values())} of {len(robust)} (cell, hand) pairs robust). Bearing range {list(lc.angle_range_deg)} deg.\n",
+          f"Layouts robust to one perturbation axis only: {by_axis}.\n",
+          "| perturbation | (cell, hand) pairs still reachable | of | blocked |", "|---|---|---|---|"]
+    md += [f"| {k} | {v['reached']} | {v['of']} | {v['blocked']} |" for k, v in per_pert.items()]
+    md += ["",
           "| stand / hand | counts |", "|---|---|"]  # fmt: skip
     md += [f"| {k} | {v} |" for k, v in counts.items()]
     sections = [("Layouts (used)", layouts)] + ([("Layouts from the nominal stance only", lay_nom)] if lc.require_robust else [])
     for name, lays in sections:
-        md += [f"\n## {name}: robot_base xy (m), stand (m), hands, cube centre from opening centre (mm), status at shifted stances\n",
-               "| layout | bucket | xy_rb | stand | hands | from_centre_mm | shifted stances |", "|---|---|---|---|---|---|---|"]  # fmt: skip
+        md += [f"\n## {name}: robot_base xy (m), stand (m), hands, cube centre from opening centre (mm), status at perturbed stances\n",
+               "| layout | bucket | xy_rb | stand | hands | from_centre_mm | perturbed stances |", "|---|---|---|---|---|---|---|"]  # fmt: skip
         for k, lay in enumerate(lays):
             for b, col in zip(lay, cfg.bucket.colors):
                 fc = {h: v["from_centre_mm"] for h, v in b["by_hand"].items()}
@@ -268,8 +282,10 @@ def main() -> int:
     rec = [[(list(b["xy_rb"]), b["stand_m"]) for b in lay] for lay in lc.candidates]
     print(f"recorded layouts.candidates match this run: {mine == rec}")
     print(f"counts: {json.dumps(counts)}")
+    print(f"per perturbation (cell, hand) pairs still reachable: {json.dumps(per_pert)}")
+    print(f"layouts robust to one axis only: {json.dumps(by_axis)}")
     print(f"decision {decision}: layouts with 3/3 buckets ({lc.require_tier} tier): nominal stance {len(lay_nom)}, robust to "
-          f"{cfg.stance.lateral_shifts_m} m stance shifts {len(lay_rob)}; outputs in {out.relative_to(REPO)} ({time.time() - t0:.0f} s)")  # fmt: skip
+          f"{plab} {len(lay_rob)}; outputs in {out.relative_to(REPO)} ({time.time() - t0:.0f} s)")  # fmt: skip
     return 0
 
 

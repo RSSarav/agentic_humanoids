@@ -26,7 +26,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from agentic_humanoids.common.config import ConfigModel, load_config
 
-__all__ = ["sites_of", "robust_of", "SortBinsConfig", "load_sort_bins_config", "Cell", "bucket_inner_aabb", "bucket_outer_half", "blocked_reason",
+__all__ = ["sites_of", "robust_of", "to_perturbed_rb", "perturbation_label", "perturbation_counts", "SortBinsConfig", "load_sort_bins_config", "Cell", "bucket_inner_aabb", "bucket_outer_half", "blocked_reason",
            "sweep_cells", "footprint_gap", "select_layouts", "table_rb_aabb"]  # fmt: skip
 
 
@@ -45,7 +45,9 @@ class StanceCfg(_Sub):
     object_x_rb_m: float = 0.33          # held cube was picked this far ahead of the pelvis (approach.calib_target_x_m)
     object_y_abs_m: float = 0.20         # ... and this far to the side of the grasping hand (approach.standoff_y_abs_m)
     pelvis_z_m: float = 0.778            # standing pelvis height (KinematicPickRuntime STAND_Z)
-    lateral_shifts_m: list[float] = Field(default_factory=lambda: [-0.05, 0.05])  # robustness: stance moved along the table
+    # robustness: stance errors (dx_m toward the table, dy_m along it to the left, dyaw_deg) the places are re-checked from
+    perturbations: list[tuple[float, float, float]] = Field(
+        default_factory=lambda: [(-0.05, 0.0, 0.0), (0.05, 0.0, 0.0), (0.0, -0.05, 0.0), (0.0, 0.05, 0.0), (0.0, 0.0, -5.0), (0.0, 0.0, 5.0)])
 
 
 class BucketCfg(_Sub):
@@ -101,7 +103,7 @@ class LayoutCfg(_Sub):
     min_gap_m: float = 0.05              # outer-wall gap between two buckets (stands have the bucket's footprint)
     min_spread_m: float = 0.15           # two chosen layouts differ by at least this (best bucket matching, mean site distance)
     angle_range_deg: tuple[float, float] = (-120.0, 120.0)   # bucket bearing allowed in layouts (beside the robot, not behind it)
-    require_robust: bool = True          # a hand counts for a site only if it also reaches it from every shifted stance
+    require_robust: bool = True          # a hand counts for a site only if it also reaches it from every perturbed stance
     require_tier: str = "margin"         # margin = predicted cube centre inside the opening by r + opening_margin_m | detector
     max_cells: int = 80                  # best cells kept for the triple enumeration
     candidates: list[list[dict[str, Any]]] = Field(default_factory=list)   # recorded layouts (draft for M5): [{xy, stand_m, hands}]
@@ -213,25 +215,61 @@ def _overlap(lo_a, hi_a, lo_b, hi_b) -> bool:
     return bool(np.all(np.asarray(lo_a) < np.asarray(hi_b)) and np.all(np.asarray(lo_b) < np.asarray(hi_a)))
 
 
-def blocked_reason(center_xy, cfg: SortBinsConfig, table: tuple[np.ndarray, np.ndarray] | None = None) -> str | None:
-    """``'robot'`` / ``'table'`` when the bucket's outer footprint at ``center_xy`` (robot_base) overlaps that keep-out,
-    else None. ``table`` defaults to :func:`table_rb_aabb` of ``configs/orchestrator_pick.yaml``.
+def to_perturbed_rb(xy, delta=(0.0, 0.0, 0.0)) -> np.ndarray:
+    """Nominal-stance robot_base ``xy`` seen from the stance moved by ``delta = (dx_m, dy_m, dyaw_deg)`` (that stance's
+    own robot_base: origin under the moved pelvis, x along its heading).
+
+    Example:
+        >>> to_perturbed_rb([0.0, -0.5], (0.05, 0.0, 0.0)).round(3).tolist()
+        [-0.05, -0.5]
+        >>> to_perturbed_rb([0.0, -0.5], (0.0, 0.0, 90.0)).round(3).tolist()
+        [-0.5, -0.0]
+    """
+    dx, dy, dyaw = (float(v) for v in delta)
+    c, s = np.cos(np.radians(dyaw)), np.sin(np.radians(dyaw))
+    v = np.asarray(xy, dtype=np.float64)[:2] - np.array([dx, dy])
+    return np.array([c * v[0] + s * v[1], -s * v[0] + c * v[1]])
+
+
+def perturbation_label(delta) -> str:
+    """Short text key of a stance perturbation ``(dx_m, dy_m, dyaw_deg)``.
+
+    Example:
+        >>> perturbation_label((0.05, 0.0, 0.0)), perturbation_label((0.0, 0.0, -5.0))
+        ('dx+0.05', 'yaw-5')
+        >>> perturbation_label((0.0, 0.0, 0.0)), perturbation_label((0.05, -0.05, 5.0))
+        ('nominal', 'dx+0.05 dy-0.05 yaw+5')
+    """
+    dx, dy, dyaw = (float(v) for v in delta)
+    parts = [f"dx{dx:+.2f}"] * (dx != 0) + [f"dy{dy:+.2f}"] * (dy != 0) + [f"yaw{dyaw:+g}"] * (dyaw != 0)
+    return " ".join(parts) or "nominal"
+
+
+def blocked_reason(center_xy, cfg: SortBinsConfig, table: tuple[np.ndarray, np.ndarray] | None = None, delta=(0.0, 0.0, 0.0)) -> str | None:
+    """``'robot'`` / ``'table'`` when the bucket's outer footprint at ``center_xy`` (nominal robot_base) overlaps that
+    keep-out, else None. ``table`` defaults to :func:`table_rb_aabb` of ``configs/orchestrator_pick.yaml`` and stays put;
+    the robot box moves with the stance error ``delta = (dx_m, dy_m, dyaw_deg)`` (the bucket footprint, axis-aligned in
+    the nominal frame, is bounded by its AABB in the moved frame).
 
     Example:
         >>> blocked_reason([0.1, 0.33], load_sort_bins_config())
         'robot'
+        >>> blocked_reason([0.1, 0.36], load_sort_bins_config()), blocked_reason([0.1, 0.36], load_sort_bins_config(), delta=(0.0, 0.05, 0.0))
+        (None, 'robot')
     """
     if table is None:
         from agentic_humanoids.orchestrator.pick.config import load_pick_config
 
         table = table_rb_aabb(load_pick_config(), cfg)
     c, h = np.asarray(center_xy, dtype=np.float64), bucket_outer_half(cfg)
-    lo, hi = c - h, c + h
+    a = np.radians(float(delta[2]))
+    hp = np.abs(np.array([[np.cos(a), np.sin(a)], [np.sin(a), np.cos(a)]])) @ h
+    cp = to_perturbed_rb(c, delta)
     r = cfg.keepout.robot_rb
-    if _overlap(lo, hi, r[0], r[1]):
+    if _overlap(cp - hp, cp + hp, r[0], r[1]):
         return "robot"
     m = cfg.keepout.table_margin_m
-    if _overlap(lo, hi, table[0] - m, table[1] + m):
+    if _overlap(c - h, c + h, table[0] - m, table[1] + m):
         return "table"
     return None
 
@@ -304,8 +342,8 @@ def select_layouts(sites: list[dict], cfg: SortBinsConfig) -> list[list[dict]]:
 def sites_of(rows: list[dict], cfg: SortBinsConfig, robust: dict[tuple, bool] | None = None) -> list[dict]:
     """Bucket sites (one per centre + stand) from evaluated cell rows. A hand counts when its cell is reachable at
     ``layouts.require_tier`` (``margin``; ``detector`` accepts either tier), the bearing is inside
-    ``layouts.angle_range_deg`` and, given ``robust`` (``(key, hand) -> reachable from every shifted stance``) and
-    ``layouts.require_robust``, the hand also reaches it from the shifted stances. ``score_mm`` = the best hand's
+    ``layouts.angle_range_deg`` and, given ``robust`` (``(key, hand) -> reachable from every perturbed stance``) and
+    ``layouts.require_robust``, the hand also reaches it from the perturbed stances. ``score_mm`` = the best hand's
     predicted cube centre distance from the opening centre.
 
     Example:
@@ -336,11 +374,11 @@ def sites_of(rows: list[dict], cfg: SortBinsConfig, robust: dict[tuple, bool] | 
 
 
 def robust_of(rows_shifted: list[dict], cfg: SortBinsConfig) -> dict[tuple, bool]:
-    """``(cell key, hand) -> True`` when every shifted-stance row of that cell is reachable at ``layouts.require_tier``.
+    """``(cell key, hand) -> True`` when every perturbed-stance row of that cell is reachable at ``layouts.require_tier``.
 
     Example:
-        >>> rs = [{"key": "a", "hand": "right", "status": "reachable", "tier": "margin", "shift_y_m": -0.15},
-        ...       {"key": "a", "hand": "right", "status": "blocked", "shift_y_m": 0.15}]
+        >>> rs = [{"key": "a", "hand": "right", "status": "reachable", "tier": "margin", "stance_delta": [0.05, 0.0, 0.0]},
+        ...       {"key": "a", "hand": "right", "status": "blocked", "stance_delta": [0.0, 0.0, 5.0]}]
         >>> robust_of(rs, load_sort_bins_config())
         {('a', 'right'): False}
     """
@@ -349,4 +387,23 @@ def robust_of(rows_shifted: list[dict], cfg: SortBinsConfig) -> dict[tuple, bool
         ok = r["status"] == "reachable" and (cfg.layouts.require_tier != "margin" or r["tier"] == "margin")
         k = (r["key"], r["hand"])
         out[k] = out.get(k, True) and ok
+    return out
+
+
+def perturbation_counts(rows_perturbed: list[dict], cfg: SortBinsConfig) -> dict[str, dict[str, int]]:
+    """Per stance perturbation (:func:`perturbation_label`): ``of`` (cell, hand) rows, how many are still ``reached`` at
+    ``layouts.require_tier`` and how many became ``blocked`` (the moved robot box meets the bucket).
+
+    Example:
+        >>> rs = [{"status": "reachable", "tier": "margin", "stance_delta": [0.05, 0.0, 0.0]},
+        ...       {"status": "blocked", "stance_delta": [0.05, 0.0, 0.0]}, {"status": "unreachable", "stance_delta": [0.0, 0.0, 5.0]}]
+        >>> perturbation_counts(rs, load_sort_bins_config())
+        {'dx+0.05': {'reached': 1, 'of': 2, 'blocked': 1}, 'yaw+5': {'reached': 0, 'of': 1, 'blocked': 0}}
+    """
+    out: dict[str, dict[str, int]] = {}
+    for r in rows_perturbed:
+        c = out.setdefault(perturbation_label(r["stance_delta"]), {"reached": 0, "of": 0, "blocked": 0})
+        c["of"] += 1
+        c["reached"] += int(r["status"] == "reachable" and (cfg.layouts.require_tier != "margin" or r["tier"] == "margin"))
+        c["blocked"] += int(r["status"] == "blocked")
     return out

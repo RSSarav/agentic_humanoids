@@ -8,9 +8,14 @@ stance:
   object_x_rb_m: 0.33             # the cube was picked this far ahead of the pelvis (= approach.calib_target_x_m)
   object_y_abs_m: 0.20            # ... and this far to the grasping hand's side (= approach.standoff_y_abs_m)
   pelvis_z_m: 0.778               # standing pelvis height (KinematicPickRuntime STAND_Z)
-  lateral_shifts_m: [-0.05, 0.05] # robustness: a bucket counts only if also reached from the stance moved this far along
-                                  # the table. M0a (runs v3*): +-0.05 -> 6 layouts, +-0.10 and +-0.15 -> 0 (mostly the robot
-                                  # keep-out: the stance steps onto the near buckets)
+  perturbations:                  # robustness: a bucket counts only if also reached from EVERY stance error listed here,
+                                  # [dx_m toward the table, dy_m along it (left +), dyaw_deg]; one axis at a time
+    - [-0.05, 0.0, 0.0]
+    - [0.05, 0.0, 0.0]
+    - [0.0, -0.05, 0.0]
+    - [0.0, 0.05, 0.0]
+    - [0.0, 0.0, -5.0]
+    - [0.0, 0.0, 5.0]
 bucket:                           # basket_object compound (sim.scenes.ball_basket), one per colour
   inner_size: [0.22, 0.22, 0.15]  # inner x, y, wall height above the floor top
   wall_thickness_m: 0.012
