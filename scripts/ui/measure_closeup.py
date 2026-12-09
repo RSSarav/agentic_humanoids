@@ -16,7 +16,7 @@ Thresholds live in the ``closeup_measure`` block of ``configs/ui.yaml``. CPU onl
 
 Usage:
     PYTHONPATH=src .envs/sonic/bin/python scripts/ui/measure_closeup.py \\
-        runs/orchestrator/pick/a1_closeup_B2/t_sort_probe_L0_s0 > logs/closeup_measure_B2.log
+        runs/orchestrator/pick/a1_closeup_B2/t_sort_probe_L0_s0 > logs/afx_closeup_measure_B2.log
 
 Example output (one JSON line per frame time, then one for the held cube):
     {"event": "cubes", "t_s": 8.0, "cube_red": {"bbox_wh_px": [104, 101], ...}, ...}
@@ -118,8 +118,11 @@ def read_frame(mp4: Path, t_s: float, width: int, height: int) -> np.ndarray:
 
 def _telemetry(cell: Path) -> dict:
     """The episode's telemetry: ``place/telemetry.npz`` already holds the pick steps too (one tracker log per episode),
-    so it is used when present, else ``pick/telemetry.npz``."""
-    path = next(cell / s / "telemetry.npz" for s in ("place", "pick") if (cell / s / "telemetry.npz").exists())
+    so it is used when present, else ``pick/telemetry.npz``; neither -> ``FileNotFoundError`` naming both."""
+    paths = [cell / s / "telemetry.npz" for s in ("place", "pick")]
+    path = next((p for p in paths if p.exists()), None)
+    if path is None:
+        raise FileNotFoundError(f"no telemetry in {cell}: neither {paths[0]} nor {paths[1]} exists")
     d = np.load(path, allow_pickle=True)
     return {"time_s": d["time_s"], "obj_pos": d["obj_pos"], "attached": d["attached"], "object_ids": [str(o) for o in d["object_ids"]]}
 
