@@ -304,7 +304,7 @@ def run_agent_sort(rt: Any, provider: Any, *, seed: int, spawn_xy_yaw, run_dir: 
     res = AgentLoop(provider, cfg=lcfg).run(instruction or ac.instruction, env)
     steps = [{"skill": c["skill_id"], "object_id": c["object_id"], "arguments": c["arguments"], "status": c["status"],
               "success": bool(c["ok"]), "failure_mode": c.get("failure_mode"), "error": c.get("error"),
-              "error_reason": c.get("error_reason"), "metrics": {k: v for k, v in (c.get("metrics") or {}).items()
+              "error_reason": c.get("error_reason"), "hand": c.get("hand"), "container_reason": c.get("container_reason"), "metrics": {k: v for k, v in (c.get("metrics") or {}).items()
                                                                  if isinstance(v, (int, float, str, bool)) or v is None}}
              for c in env.env.calls]  # fmt: skip
     if rd is not None:

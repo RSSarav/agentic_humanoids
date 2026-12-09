@@ -379,7 +379,7 @@ tasks:                          # seeded runs (scripts/orchestrator/pick_run.py)
                                 # bank cannot step sideways
 
   t200_sort:                    # M5: scripted 3-colour sort. Table + 3 cubes (6 x 6 x 10 cm, sort.cube_size) + 3 buckets (red,
-    scene: sort                 # green, blue) on 0.5 m stands at the M0a layouts (sort_bins.yaml layouts.candidates; layout = index).
+    scene: sort                 # green, blue) on stands (per-site 0.3 / 0.5 m) at the reach-map layouts (sort_bins.yaml candidates; layout = index).
     objects: [cube_red, cube_green, cube_blue]   # each cube lies on the side of its bucket's hand (the placing hand picks it)
     layouts: [0, 1, 2, 3, 4, 5]
     seeds: [0, 1, 2]

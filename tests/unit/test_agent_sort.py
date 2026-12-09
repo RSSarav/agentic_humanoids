@@ -66,7 +66,7 @@ def test_agent_options_reach_the_skill(pcfg):
     assert {"return_to_ready", "shift_stance"} <= set(tool)
     assert "out_of_reach" in tool["place"]["description"]  # sort.agent.notes disclosure reaches the model
     pick = ep["steps"][0]
-    assert pick["arguments"] == {"hand": hand} and pick["metrics"].get("hand") == hand, pick
+    assert pick["arguments"] == {"hand": hand} and pick["hand"] == hand, pick  # the hand the skill reports it used
 
 
 def test_fall_guard_refuses_skills_after_a_fall():

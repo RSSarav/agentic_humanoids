@@ -161,7 +161,7 @@ def run_place(req, rt, extra: dict, timings: dict, writer) -> Any:
     t1 = time.time()
     pel = sim.pelvis_pose()
     side = sim.side
-    metrics["hand"] = side
+    extra["hand"] = side  # strings go in extra (ExecutionResult.metrics is numeric)
     last = rt.last_reference
     q_from = np.asarray(last.q[-1], dtype=np.float64) if last is not None else np.asarray(sim.robot_state()["q"], dtype=np.float64)
     rel = sim.attach_rel()

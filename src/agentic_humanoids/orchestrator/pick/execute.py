@@ -507,7 +507,8 @@ def _run_pick(req: SkillRequest, rt: PickRuntime, prof: str, closed: bool, extra
     diag = _diagnostics(sim, n0, oid, plan, seg, rt.last_reference)
     metrics |= {"executed": True, "success": bool(pr.get("success", False)), "max_lift_m": pr.get("max_lift_m"),
                 "hold_time_s": pr.get("hold_time_s"), "attached": bool(pr.get("attached", False)), "dropped": bool(pr.get("dropped", False)),
-                "duration_s": round(seg.steps * sim.step_s, 3), "hand": plan.side} | diag  # fmt: skip
+                "duration_s": round(seg.steps * sim.step_s, 3)} | diag  # fmt: skip
+    extra["hand"] = plan.side  # strings go in extra (ExecutionResult.metrics is numeric)
     extra["pick_detector"] = pr
     extra["grasp_moment"] = diag.get("grasp_moment")
     extra["grasp_events"] = [e for e in sim.events]
