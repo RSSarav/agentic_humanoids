@@ -10,7 +10,11 @@ the right palm to a point at the table's front edge (fingers over the top), then
   the slab's FRONT EDGE and UNDERSIDE (run v3: the palm never passed the front edge, max x 0.537 m < 0.55 m);
 * ``table_top_down`` (top surface): the hand first rises in front of the table (plate 0.10 m above the top), moves
   over it, then descends onto the TOP surface (the case the pick clearance gate is about);
-* ``control_in_front``: the same depth in front of the table's front edge (no table underneath). Every control step the measured ``right_wrist_yaw_link`` pose (simulator) places the hand collision
+* ``control_in_front``: the same depth in front of the table's front edge (no table underneath).
+
+Measured (``table_collision_probe_v4``): ``table`` max 0.8 mm into the slab, palm ended 173 mm from its command (control
+49 mm): the slab's edge / underside stop the hand. ``table_top_down``: 450 steps over the top, commanded 118.6 mm below it,
+lowest hand vertex over the table -0.4 mm: the top surface stops the hand. Every control step the measured ``right_wrist_yaw_link`` pose (simulator) places the hand collision
 vertices (``configs/sim/hand_collision_vertices.npz``) in the world; the measured penetration is how deep any vertex is
 inside the table-top SLAB (footprint x [top - thickness, top]; distance to the nearest slab face it can leave by). Space
 under the slab is free (a hand below the slab is not a penetration). If Isaac collides hand and table, the table trial
@@ -236,6 +240,27 @@ def verdict(tab: dict, ctl: dict, max_pen_mm: float = 10.0, excess_mm: float = 5
     return "INCONCLUSIVE (the table trial tracked as well as the control): " + tail
 
 
+def verdict_top_down(td: dict, max_pen_mm: float = 10.0) -> str:
+    """Top-surface verdict: the hand came over the top (``steps_over_top`` > 0) and, commanded ``commanded_lowest_point_rel_top_mm``
+    below the top, its lowest vertex over the footprint stayed within ``max_pen_mm`` of the top surface.
+
+    Example (numbers of run table_collision_probe_v4):
+        >>> verdict_top_down({"steps_over_top": 450, "lowest_vertex_over_footprint_rel_top_mm": -0.4, "commanded_lowest_point_rel_top_mm": -118.6,
+        ...                   "max_slab_penetration_mm": 0.4})
+        'TOP SURFACE STOPS THE HAND: commanded 118.6 mm below the top, lowest hand vertex over the table -0.4 mm (max 0.4 mm into the slab)'
+        >>> verdict_top_down({"steps_over_top": 0})
+        'NOT TESTED: the hand never got over the table top'
+    """
+    if not td.get("steps_over_top"):
+        return "NOT TESTED: the hand never got over the table top"
+    low, cmd = float(td["lowest_vertex_over_footprint_rel_top_mm"]), float(td["commanded_lowest_point_rel_top_mm"])
+    tail = (f"commanded {-cmd:.1f} mm below the top, lowest hand vertex over the table {low:.1f} mm "
+            f"(max {td['max_slab_penetration_mm']} mm into the slab)")
+    if low >= -max_pen_mm and cmd < -max_pen_mm:
+        return "TOP SURFACE STOPS THE HAND: " + tail
+    return ("hand PENETRATES the top: " if low < -max_pen_mm else "INCONCLUSIVE: ") + tail
+
+
 ARGS_SPAWN = (0.25, 0.0, 0.0)
 
 
@@ -261,8 +286,8 @@ def main() -> None:
             res[name] = {**res.get(name, {}), **m}
         if "table" in res and "control_in_front" in res:
             res["verdict"] = verdict(res["table"], res["control_in_front"])
-        if "commanded_palm_final_w" in res.get("table_top_down", {}) and "control_in_front" in res:
-            res["verdict_top_down"] = verdict(res["table_top_down"], res["control_in_front"])
+        if "commanded_lowest_point_rel_top_mm" in res.get("table_top_down", {}):
+            res["verdict_top_down"] = verdict_top_down(res["table_top_down"])
         rf.write_text(json.dumps(res, indent=1, default=str))
         print(json.dumps(res, default=str))
         return
@@ -295,7 +320,7 @@ def main() -> None:
     print(json.dumps({"trial": "control_in_front", **res["control_in_front"]}), flush=True)
     t, c = res["table"], res["control_in_front"]
     res["verdict"] = verdict(t, c)
-    res["verdict_top_down"] = verdict(res["table_top_down"], c)
+    res["verdict_top_down"] = verdict_top_down(res["table_top_down"])
     (out / "result.json").write_text(json.dumps(res, indent=1, default=str))
     print(json.dumps({"verdict": res["verdict"]}), flush=True)
     rt.close()

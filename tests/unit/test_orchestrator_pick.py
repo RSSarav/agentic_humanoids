@@ -30,6 +30,16 @@ def pcfg():
     return load_pick_config(["grasp.ik.restarts=12", *EARLIER])
 
 
+def _stance_y(pcfg, obj_y: float) -> float:
+    """Pick-stance pelvis y: 0 for the earlier styles (as before); side_palm aims the object at its standoff |y| on its
+    own side (``approach.style_lateral``: the hand passes OUTBOARD of the object)."""
+    if pcfg.grasp.style != "side_palm":
+        return 0.0
+    from agentic_humanoids.orchestrator.pick.stance import lateral_band
+
+    return float(obj_y) - float(np.sign(obj_y)) * lateral_band(pcfg)[0]
+
+
 @pytest.fixture(scope="module", params=["pre_place_fix", "defaults"])
 def pcfg_both(request):
     """The end-to-end tests run on the earlier behaviour AND on the current defaults (side_palm, region attach + snap
@@ -183,7 +193,7 @@ def test_api2_table_pick_via_execute_skill_dispatch(pcfg_both, tmp_path):
     rt = _rt(pcfg, "t061", tmp_path)
     tgt = target_of(pcfg, "t061", 0)[0]
     o = rt.sim.objects()[tgt]
-    rt.sim.reset(0, (float(o["pos"][0]) - pcfg.approach.standoff_x_m, 0.0, 0.0))  # at the pick stance (no walk bank here)
+    rt.sim.reset(0, (float(o["pos"][0]) - pcfg.approach.standoff_x_m, _stance_y(pcfg, o["pos"][1]), 0.0))  # at the pick stance (no walk bank here)
     req = _req(rt, tgt)
     assert validate_request(req) == ("pick_side_table", None)
     orch = OrchestratorRuntime(sim=rt.sim, cfg=rt.ocfg, press_source=None, extra={"pick": rt})  # type: ignore[arg-type]
@@ -198,7 +208,7 @@ def test_api2_failures_are_typed(pcfg_both, tmp_path):
     rt = _rt(pcfg, "t061", tmp_path)
     tgt = target_of(pcfg, "t061", 0)[0]
     o = rt.sim.objects()[tgt]
-    rt.sim.reset(0, (float(o["pos"][0]) - pcfg.approach.standoff_x_m, 0.0, 0.0))
+    rt.sim.reset(0, (float(o["pos"][0]) - pcfg.approach.standoff_x_m, _stance_y(pcfg, o["pos"][1]), 0.0))
     p = list(o["pos"])
     p[1] += 0.09  # target layer 9 cm off (e.g. perception): the palm never comes within the 4 cm attach distance
     res = execute_pick_skill(SkillRequest(skill_id="pick_side_table", object_id=tgt, target={"position": p, "frame": "world"}), rt)
@@ -232,7 +242,7 @@ def test_place_uses_the_cube_half_extent_on_the_fake(pcfg_both, tmp_path):
     rt = _rt(pcfg, "t_sort_probe", tmp_path)
     tgt = target_of(pcfg, "t_sort_probe", 0)[0]
     o = rt.sim.objects()[tgt]
-    rt.sim.reset(0, (float(o["pos"][0]) - pcfg.approach.standoff_x_m, 0.0, 0.0))  # at the pick stance (no walk bank here)
+    rt.sim.reset(0, (float(o["pos"][0]) - pcfg.approach.standoff_x_m, _stance_y(pcfg, o["pos"][1]), 0.0))  # at the pick stance (no walk bank here)
     pick = execute_pick_skill(_req(rt, tgt), rt)
     assert pick.status.value == "SUCCEEDED", pick.provenance.extra.get("failure_mode")
     seen: list[float] = []
@@ -276,7 +286,7 @@ def test_api3_ball_to_basket_and_plan_only(pcfg_both, tmp_path):
 
     rt = _rt(pcfg, "t083", tmp_path)
     b = rt.sim.objects()["ball_red"]
-    rt.sim.reset(0, (float(b["pos"][0]) - pcfg.approach.standoff_x_m, 0.0, 0.0))
+    rt.sim.reset(0, (float(b["pos"][0]) - pcfg.approach.standoff_x_m, _stance_y(pcfg, b["pos"][1]), 0.0))
     irt = make_pick_instruction_runtime(rt, GTPickPerceiver(rt.sim), place_executable=True)
     res = execute_instruction("Pick up the red ball from the table and put it in the basket", None, irt, {"case_id": "multi_006"})
     assert res.status.value == "SUCCEEDED", [s.provenance.extra.get("failure_mode") for s in res.step_results]
@@ -295,7 +305,7 @@ def test_api3_nl_green_mug_selects_the_right_object(pcfg_both, tmp_path):
 
     rt = _rt(pcfg, "t082", tmp_path, layout=1)
     m = rt.sim.objects()["mug_green"]
-    rt.sim.reset(0, (float(m["pos"][0]) - pcfg.approach.standoff_x_m, 0.0, 0.0))
+    rt.sim.reset(0, (float(m["pos"][0]) - pcfg.approach.standoff_x_m, _stance_y(pcfg, m["pos"][1]), 0.0))
     res = execute_instruction("Pick up the green mug on the table", None, make_pick_instruction_runtime(rt, GTPickPerceiver(rt.sim)),
                               {"case_id": "attr_013"})  # fmt: skip
     assert [d.object_id for d in res.decisions] == ["mug_green"]
@@ -308,7 +318,7 @@ def test_api2_fall_during_pick_is_aborted_not_a_crash(pcfg_both, tmp_path):
     rt = _rt(pcfg, "t061", tmp_path, fall_after_s=0.5)
     tgt = target_of(pcfg, "t061", 0)[0]
     o = rt.sim.objects()[tgt]
-    rt.sim.reset(0, (float(o["pos"][0]) - pcfg.approach.standoff_x_m, 0.0, 0.0))
+    rt.sim.reset(0, (float(o["pos"][0]) - pcfg.approach.standoff_x_m, _stance_y(pcfg, o["pos"][1]), 0.0))
     res = execute_pick_skill(_req(rt, tgt), rt, run_dir=tmp_path / "fall")
     assert res.status.value == "ABORTED", (res.status, res.error)
     assert res.error is not None and res.error.code.value == "ROBOT_FELL"
