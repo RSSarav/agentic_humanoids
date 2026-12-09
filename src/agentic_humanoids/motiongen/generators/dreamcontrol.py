@@ -26,9 +26,9 @@ Example (GPU, trajgen env)::
 
     gen = DreamControlGenerator(models=load_models())
     run = gen.generate(GenerationJob(skill_id="press_button_stand", variant="stand", bundle="press_stand", seed=0, k=8,
-                                     text="a person stands in place, presses elevator button",
+                                     text="<the catalogue prompt>",
                                      preset="wrist_press_stand", target_gen_rb=(0.3, -0.15, 1.0)))
-    run["meta"]["n_accepted"], run["candidates"][0]["q27"].shape                       # (8, (205, 27))
+    len(run["candidates"]), run["candidates"][0]["q27"].shape[1]                       # (8, 27); q27 is (T, 27)
 
 Example (CPU: capabilities only):
     >>> DreamControlGenerator().caps().max_frames

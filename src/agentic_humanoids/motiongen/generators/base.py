@@ -11,7 +11,7 @@ every CPU fake already consume it; :data:`CANDIDATE_KEYS` lists what ``_post`` a
 
 Example:
     >>> job = GenerationJob(skill_id="press_button_stand", variant="stand", bundle="press_stand", seed=0, k=2,
-    ...                     text="a person stands in place, presses elevator button", preset="wrist_press_stand",
+    ...                     text="<the catalogue prompt>", preset="wrist_press_stand",
     ...                     target_gen_rb=(0.3, -0.15, 1.0))
     >>> job.k, job.target_gen_rb
     (2, (0.3, -0.15, 1.0))

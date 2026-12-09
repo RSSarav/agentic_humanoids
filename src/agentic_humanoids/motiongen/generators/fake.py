@@ -10,7 +10,7 @@ the pick candidate fields (``contact_end``, ``kind``, ``pelvis_z_contact_m`` ...
 Example:
     >>> from agentic_humanoids.motiongen.generators.base import GenerationJob
     >>> job = GenerationJob(skill_id="press_button_stand", variant="stand", bundle="press_stand", seed=0, k=2,
-    ...                     text="a person stands in place, presses elevator button", preset="wrist_press_stand",
+    ...                     text="<the catalogue prompt>", preset="wrist_press_stand",
     ...                     target_gen_rb=(0.3, -0.15, 1.0))
     >>> seen = []
     >>> run = FakeGenerator().generate(job, stage_hook=seen.append)
