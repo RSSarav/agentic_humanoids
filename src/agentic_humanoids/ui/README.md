@@ -73,8 +73,10 @@ no WebSocket implementation, so the page loads but `/ws` answers 404.
 **WebSocket messages** (server → browser): `{"type": "hello", "mode": "replay", "run_id", "n_events", "resume_from",
 "speed"}`, then `{"type": "event", "event": {...}}` per event (exactly the `events.jsonl` line), then `{"type": "end",
 "last_seq", "n_events"}`. The socket then stays open. Browser → server: `{"cmd": "pause" | "play"}`,
-`{"cmd": "speed", "value": 2}`, each answered with `{"type": "ack", "cmd", "result"}`. A negative or non-numeric
-`resume_from` / `speed` closes the socket with code 1008.
+`{"cmd": "speed", "value": 2}`, each answered with `{"type": "ack", "cmd", "result"}`; text that is not JSON gets
+`result` `"bad json"`, JSON that is not an object `"not a command object"` (both `cmd` null), and the stream goes on.
+A negative, non-numeric or non-finite (`nan`, `inf`) `resume_from` / `speed` closes the socket with code 1008; a
+`speed` command with such a value is answered `"bad speed"` and changes nothing (`replay.finite_nonneg`).
 
 **What a card reads** (`static/app.js`):
 - header: `tool_call_start` (`turn`, `skill`, `args`, `tool_kind`, `attempt`, `retry_of`); "chosen by" names its `model`

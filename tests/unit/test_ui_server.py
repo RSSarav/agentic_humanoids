@@ -202,16 +202,26 @@ def test_commands_are_acknowledged_and_speed_applies_mid_stream():
 
 
 def test_non_object_json_command_gets_an_error_ack_and_the_reader_keeps_going():
+    """Before the fix the reader died on ``msg.get`` and the client waited forever: a watchdog thread bounds that."""
+    import threading
+
     c = _client(sets=["replay.speed=1", "replay.min_gap_s=0.05", "replay.max_gap_s=0.05"])
-    with c.websocket_connect("/ws") as ws:
-        assert ws.receive_json()["type"] == "hello"
-        for text in ("[1, 2]", "42", '"pause"', "null", "{not json"):
-            ws.send_text(text)
-        ws.send_json({"cmd": "speed", "value": 0})              # still read after the bad ones
-        got, acks = [], []
-        while len(acks) < 6 or not got or got[-1]["type"] != "end":
-            m = ws.receive_json()
-            (acks if m["type"] == "ack" else got).append(m)
+    got, acks = [], []
+
+    def talk():
+        with c.websocket_connect("/ws") as ws:
+            assert ws.receive_json()["type"] == "hello"
+            for text in ("[1, 2]", "42", '"pause"', "null", "{not json"):
+                ws.send_text(text)
+            ws.send_json({"cmd": "speed", "value": 0})          # still read after the bad ones
+            while len(acks) < 6 or not got or got[-1]["type"] != "end":
+                m = ws.receive_json()
+                (acks if m["type"] == "ack" else got).append(m)
+
+    t = threading.Thread(target=talk, daemon=True)
+    t.start()
+    t.join(30)
+    assert not t.is_alive(), f"stream stalled after {len(got)} messages, acks {acks}"
     assert acks[:4] == [{"type": "ack", "cmd": None, "result": "not a command object"}] * 4
     assert acks[4:] == [{"type": "ack", "cmd": None, "result": "bad json"},
                         {"type": "ack", "cmd": "speed", "result": "speed=0.0"}]
