@@ -36,6 +36,8 @@ D435i RGB-D + lowstate --> real.capture: pelvis pose from feet + IMU, camera pos
 | `claude_agent.py` | `ClaudeCodeProvider`: the agent's LLM through headless `claude -p` (the planning machine's Claude Code login, no API key; no tools/MCP/settings), keyword `MockProvider` fallback; `agent.provider` in `configs/real/g1_real.yaml` |
 | `executor.py` | `press_point`, `hand_target`, `press_geometry`, `table_check_args`, `export_checked`, `RealPressExecutor` (API-3's executor slot; never drives the robot; a `walk_to` step writes `walk.json`) |
 | `export.py` | `sonic_arrays`, `safety_check`, `load_writer`, `write_reference_folder` |
+| `pick.py` | pick with an Inspire hand, pure functions: `grasp_geometry`, `with_retreat`, `with_dwell`, `export_pick`, `hand_schedule` |
+| `pick_step.py` | `plan_pick_step` (called by `RealPressExecutor` for `pick.skill_id`), `bank_pick_motion`, `agent_registry` / `driver_factory` with the pick skill |
 | `plan.py` | `check_robot_state`, `plan_instruction` (API-3 on the real runtime + `summary.json`) |
 | `sim_gate.py` | `evaluate_gate` (deploy CSV logs vs plan; used for the sim gate and for `g1_task.sh review` of a real run), `evaluate_walk` (commanded vs measured walk in the sim gate) |
 | `check_image.py` | `check_image` / `save_check_image`: box outline, press point and hand target on the head-camera picture (`perception_check.png` of every plan) |
@@ -44,7 +46,7 @@ D435i RGB-D + lowstate --> real.capture: pelvis pose from feet + IMU, camera pos
 | `viewer.py`, `viewer_data.py`, `viewer_media.py` | `build_viewer`: one self-contained `viewer.html` per run (agent, perception + segmentation, DreamControl motion videos, sim gate and real run vs reference); `scripts/real/make_viewer.py`, `g1_task.sh view` |
 
 Scripts: `scripts/real/g1_task.sh` (workstation orchestrator: check, setup, capture, plan, push, go, synthetic, review, view, stream, start, run), `plan_task.py` (server entry), `sim_gate.sh` +
-`sim_gate_eval.py`, `build_dc_stand_bank.py` (bank), `sim/headless_sim.py`, `robot/` (read-only capture, camera
+`sim_gate_eval.py`, `build_dc_stand_bank.py` (bank), `build_dc_pick_bank.py` (pick clips of the bank), `sim/headless_sim.py`, `robot/` (read-only capture, camera
 server, `run_real.sh` (`WALK=1`: zmq_manager input), `stream_motion.py`, `sonic_planner.py` (walk commands)), `deploy_patches/` (gear_sonic_deploy patches, applied to deploy copies only with `apply_all.sh`: soft stop on
 Ctrl-C, optional init pose, and the history-pad patch: the stock deploy zero-pads the policy's 10-frame history for 0.2 s after "]", a zero gravity vector the policy
 never saw in training, and the legs jolt; the patch repeats the oldest real entry, as Isaac Lab does).
@@ -81,10 +83,60 @@ rope slack 8.1-13.5 rad/s (6 runs); patched deploy, rope carrying 5.3-6.6 rad/s 
 * Camera: `perception.camera.camera_pose_world` with the real head D435 mount
   (`perception.interop.extrinsics.hse_mount_override`, 47.6 deg down) + `perception.pitch_correction_deg`.
 
+## Pick (`pick_stand`)
+Planned when the instruction asks for it ("pick up", "grab", "grasp", "take", "lift", "hold": `pick.aliases`) and both
+`pick.enabled` and `gripper.enabled` are true; "touch / press" still plans the press, and `walk_to` goes in front of
+either. The skill is not in `configs/skills.yaml`: `real.pick_step` adds it to the real agent's registry and plans it
+from the bank directly, so `motiongen.api.generate_motion` and `real.runtime` (reach check, walk target) do not know
+it; a walk before a pick aims the press hand target.
+
+* **Bank**: 300 clips of DreamControl's released `Pick_real2`, stored next to the presses under `pick_stand`
+  (`g1_task.sh setup` does not build them):
+  ```bash
+  <dc_python> scripts/real/build_dc_pick_bank.py dump  --dc-dir <DreamControl> --out runs/real/dc_pick_real2_npz
+  <ah_python> scripts/real/build_dc_pick_bank.py build --npz-dir runs/real/dc_pick_real2_npz
+  ```
+  The contact frame is the first frame at which the hand rests after the released `grab_idx` (frame 36 of 195 in 253
+  clips, 35 in 18, 33 in 29); the hand is then at x 0.27..0.39, y -0.40..-0.03, z 1.04..1.05 m and the wrist within
+  2.5 deg of the pelvis axes: a side grasp, hand along +x, right palm toward +y. It rests 0.3 s, lifts about 6 cm and
+  stays lifted to the end of the clip.
+* **Grasp**: grasp point = object centre, raised until the hand envelope is `gripper.table_clearance_m` +
+  `pick.table_margin_m` above the table. The hand target puts `gripper.grasp_center_offset_m` on it with the wrist
+  orientation the clip has at its contact frame (FK). The plan is repeated (`pick.refine_iters`) while the grasp
+  centre of the planned motion is more than `pick.grasp_tol_m` off, or, with the grasp raised by the shortfall, when
+  the hand dips closer to the table than allowed on its way in. Refused with `INVALID_REQUEST`: an object wider than
+  `gripper.max_grasp_width_m` along the closing axis, or one whose top is less than `pick.top_margin_m` above the
+  lowest grasp height. With the config values that height is 0.104 m above the table, so objects shorter than
+  0.114 m are refused, the configured 0.10 m box included.
+* **Motion**: slow-down and 50 Hz as for a press; the arm holds still for `pick.dwell_s` at the contact frame (speed
+  eased in and out over `pick.dwell_ease_s`); after the lift and `pick.hold_lifted_s` the hand goes back along the
+  approach, played backwards, so the blend to the start pose does not cross the table. The object stays in the hand.
+* **Checks**: those of a press, with the picking arm's open and closed hand envelopes (`pick.hand_points_open` added
+  to the press's points) and the held object's bottom (`pick.object_clearance_m`) in the table check.
+* **Files**: the step folder of a pick also holds `hand_schedule.json`, times and frames in the exported motion:
+  ```json
+  {"version": 1, "motion": "pick_stand", "fps": 50, "frames": 1352, "duration_s": 27.04, "arm": "right",
+   "before": [{"hand": "right", "action": "open"}],
+   "actions": [{"t_s": 8.08, "frame": 404, "hand": "right", "action": "grasp"}]}
+  ```
+  `grasp` is at the first frame of the dwell. `pick.release: true` adds a `release` near the end; a press writes no
+  schedule. `summary.json` gains `skill_id` and `hand_schedule` (path in the run folder, or null); `press_step` stays
+  the step whose reference is gated and pushed. In `plan.json`, `export.grasp_frame` is the start of the dwell and
+  `export.press_frame` its middle, the frame the sim gate checks the hand around.
+
+Not verified:
+* The sim gate has not been run on a pick. Its arithmetic passes on a perfect log of a pick reference (unit test);
+  it checks the arm only (no fingers, no object) and its messages say "fist" and "face".
+* Nothing has been run on the robot: not the motion, not the schedule with `inspire_hand.py track`.
+* `grasp_center_offset_m`, `max_grasp_width_m` and `pick.hand_points_open` come from Unitree's URDF via HD-05, not
+  from measurements on our hands.
+* The Claude provider has not been asked for a pick; the keyword fallback has (unit tests).
+
 ## Scope and limits (stated plainly)
 * One skill: `press_button_stand` used as "touch/press/tap an object" with the right fist (left if the object is left
   of the pelvis: API-1 mirrors). Picking and walking are reported as infeasible by the agent: the G1 has rubber hands
-  and is in a gantry.
+  and is in a gantry. With the Inspire hands mounted (`gripper.enabled`) and `pick.enabled`, the agent may also
+  choose `pick_stand` (section above).
 * Reach: the bank covers hand targets x 0.26-0.37 m, y -0.29..-0.04 m, z 0.87-1.03 m (mirrored for y > 0); API-1
   accepts targets within 0.15 m of a clip and checks arm reachability (`TARGET_UNREACHABLE` otherwise).
 * Perception is a colour threshold (HSV) on one RGB-D frame plus the tabletop rules; the box size comes from config.
@@ -94,5 +146,6 @@ rope slack 8.1-13.5 rad/s (6 runs); patched deploy, rope carrying 5.3-6.6 rad/s 
 ## Tests
 ```bash
 .envs/sonic/bin/python -m pytest -m "not sim and not gpu" tests/unit/test_real_pipeline.py --doctest-modules src/agentic_humanoids/real
+.envs/sonic/bin/python -m pytest tests/unit/test_real_pick.py    # the pick; bank tests skip without the pick clips
 ```
 The two end-to-end tests need the bank (`runs/motiongen/bank/dc_real_v1`, built by `g1_task.sh setup`).

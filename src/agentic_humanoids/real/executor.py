@@ -201,6 +201,10 @@ class RealPressExecutor:
         t0 = time.time()
         if req.skill_id == self.cfg.walk.skill_id:
             return self._walk(req, k, t0)
+        if req.skill_id == self.cfg.pick.skill_id:  # pick with the Inspire hand: real.pick_step
+            from agentic_humanoids.real.pick_step import plan_pick_step
+
+            return plan_pick_step(self, req, k, t0)
         res_tt = getattr(self.perceiver, "last_result", None)
         tgt = None if res_tt is None else res_tt.targets.get(req.object_id or "")
         if tgt is None:
