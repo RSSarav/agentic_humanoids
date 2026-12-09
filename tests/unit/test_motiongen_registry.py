@@ -7,13 +7,13 @@ from pathlib import Path
 import pytest
 
 from agentic_humanoids.common.errors import AHError, ErrorCode
-from agentic_humanoids.motiongen.registry import load_registry
+from agentic_humanoids.motiongen.registry import SkillSpec, load_registry
 
 REPO = Path(__file__).resolve().parents[2]
 UPSTREAM = REPO / "submodules/DreamControl/TrajGen/utils/text_control_example.py"
 IDS = {"press_button", "press_button_stand", "reach", "kick_ball", "sit", "pick_side_table", "pick_top_table",
-       "pick_ground", "play_motion"}
-GENERATED = IDS - {"play_motion"}  # play_motion plays a shipped clip (target_kind named_clip), nothing is generated
+       "pick_ground", "play_motion", "walk_to"}
+GENERATED = IDS - {"play_motion", "walk_to"}  # shipped clip (named_clip) / SONIC planner walk: nothing is generated
 
 
 def test_nine_skills_with_status_and_reason():
@@ -48,7 +48,7 @@ def test_agent_list_default_and_experimental():
 def test_prompts_match_upstream_verbatim():
     src = UPSTREAM.read_text()
     for s in load_registry().list():
-        if s.skill_id == "play_motion":  # no upstream prompt: the clip is shipped, not generated
+        if not s.generates:  # play_motion (shipped clip) / walk_to (SONIC planner): no upstream prompt
             assert s.text_prompt is None
         elif s.status in ("supported", "experimental") or s.skill_id in ("kick_ball", "sit"):
             assert s.text_prompt and f"'{s.text_prompt}'" in src, (s.skill_id, s.text_prompt)
@@ -75,7 +75,7 @@ def test_named_clip_skill_has_no_generation_refs_and_nothing_else_may_omit_them(
     pm = reg.get("play_motion")
     assert (pm.target_kind, pm.hint_template, pm.pipeline, pm.text_prompt, pm.generates) == ("named_clip", None, None, None, False)
     assert pm.required_inputs == ["clip"] and pm.success_detector == "completed_without_fall"
-    assert {s for s in reg.skills if not reg.get(s).generates} == {"play_motion"}
+    assert {s for s in reg.skills if not reg.get(s).generates} == {"play_motion", "walk_to"}
     # nothing generated => nothing unresolved to report; every other non-unsupported skill still needs a hint template
     assert not [u for u in reg.validate_refs()["unresolved"] if u.startswith("play_motion")]
     assert all(reg.get(s).hint_template for s in GENERATED if reg.get(s).status != "unsupported")
@@ -117,3 +117,12 @@ def test_status_reason_validation(tmp_path):
     p.write_text(re.sub(r'    status_reason: "scene \+ detector only[^\n]*\n', "", txt, count=1))
     with pytest.raises(Exception):
         load_registry(p)
+
+
+def test_sonic_planner_skill_is_not_generated_and_may_not_set_a_prompt():
+    reg = load_registry()
+    w = reg.get("walk_to")
+    assert (w.pipeline, w.hint_template, w.text_prompt, w.generates, w.agent_enabled) == ("sonic_planner", None, None, False, False)
+    assert not [u for u in reg.validate_refs()["unresolved"] if u.startswith("walk_to")]
+    with pytest.raises(ValueError, match="sonic_planner"):
+        SkillSpec.model_validate({**w.model_dump(), "text_prompt": "a person walks"})

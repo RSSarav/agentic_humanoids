@@ -75,8 +75,9 @@ holds DreamControl's own diffusion + retarget outputs for the real robot; the ar
   sim gate SONIC leans into the reach and carries the fist 3.5-7.2 cm past the planned point.
 
 **The camera view**
-* Nothing else strongly red/orange in view of the head camera (the grounder looks for red: the lab's orange box
-  measured hue 2-4 deg). The wooden table is hue ~24 deg with low saturation and is ignored (`hsv.min_sat=0.40`).
+* Nothing else strongly red/orange in view of the head camera. The grounder searches `perception.objects` in
+  `configs/real/g1_real.yaml`: `red+orange` masks both hue bins (the lab's orange spirit level has median hue 15 deg,
+  the red/orange border). The whole object, including its near edge, must be inside the image (not cut by its border). The wooden table is hue ~24 deg with low saturation and is ignored (`hsv.min_sat=0.40`).
 * The box's top face must be visible (the head camera looks 47.6 deg down; at these distances it is).
 * Optional: start the camera viewer to check the view: `python3 <AH_ROBOT_DIR>/ah_tools/cam_stream.py --host <robot
   address>` on the robot, then open `http://<robot address>:8090/`. The capture uses its snapshot when it runs.
@@ -224,7 +225,49 @@ python3 <AH_ROBOT_DIR>/ah_tools/cam_stream.py --host <robot address>
 Open `http://<robot address>:8090/` on the workstation. Pass: the whole box, **including its top face**, is in view, and
 nothing else strongly red or orange is. Leave it running (the capture then uses its snapshot), or stop it with `Ctrl-C`.
 
+### The agent: an LLM through Claude Code
+
+`agent.provider: claude_code` (default in `configs/real/g1_real.yaml`) makes the agent an LLM: the planning machine runs
+headless `claude -p` with its existing Claude Code login (no API key), given the instruction, the scene graph and the
+enabled skill, and returns one tool call that `AgentDriver` validates. If `claude` is missing, fails or times out, the
+keyword parser decides instead. The `go`/`plan` printout, `summary.json` (`agent`) and `viewer.html` say which one
+decided, with its reasoning. Measured on the synthetic scene: 7.5 s, 0.021 USD per plan; "pick up the box and walk away"
+is refused as infeasible. On a new planning machine: install Claude Code and log in once (`claude`), or set
+`provider: mock`.
+
+### Plan while standing, play from the stand (recommended)
+
+The controller can receive the planned motion while it runs (the deploy's ZMQ input), so the robot stands first, is
+captured and planned while it stands, and plays the press from that stand: no restart. Tested in the sim gate
+(`AH_SIM_STREAM=1`, now the default of `g1_task.sh plan`): stood 10 s, streamed, GATE PASS (aim error 2.3 cm, fist 7.1 cm
+past the plan, arm tracking 0.073 rad, lowest pelvis 0.74 m).
+
+1. Once: `scripts/real/g1_task.sh push synthetic` (the stand-mode controller loads it; its frame 0 is the standing pose).
+2. Robot: `STREAM=1 bash <AH_ROBOT_DIR>/run_real.sh`, `yes`, `]`, wait 3-4 s, ~3 cm of rope slack. It stands.
+   **Do not press `T` in this mode** (it would play the loaded synthetic press).
+3. Workstation: `scripts/real/g1_task.sh go "<instruction>"`: capture while standing, plan, gate, copy. Must end with
+   "READY on the robot".
+4. Robot terminal: press **Enter**. It prints `ZMQ STREAMING MODE: ENABLED`; the robot keeps standing.
+5. Workstation: `scripts/real/g1_task.sh stream <run>`. The press starts within ~2 s and ends holding the standing pose.
+6. Raise the rope, `Ctrl-C`. Then `scripts/real/g1_task.sh review <run>`.
+
+If the press is not in reach (`TARGET_UNREACHABLE`), move the object and repeat step 3; the robot can keep standing.
+
 ### Stage 3. Capture (camera + robot state, read-only)
+
+**Recommended: capture while the robot stands.** Hanging in the rope the robot leans forward (measured: pelvis
+0.17-0.21 m in front of the feet, tilt 8-14 deg), so the head camera sees the object closer than it will be once the
+robot stands. Stand it first, then capture; the capture only reads sensors, so it can run while the controller holds it:
+
+1. On the robot, start the controller in stand-only mode (no `MOTION_DIR`; never press `T` in this mode, the default
+   motions kick, jump and walk): `bash <AH_ROBOT_DIR>/run_real.sh`, then `yes`, `]`, wait 3-4 s, give the rope ~3 cm of
+   slack, wait until still.
+2. On the workstation: `scripts/real/g1_task.sh go "<instruction>"` (capture + plan + gate + copy). `robot:` in the
+   printout should now show a small tilt, and the press point is what the standing robot will reach.
+3. Raise the rope until it carries the robot, `Ctrl-C` (the deploy loads its motions at start), then start it again
+   with the printed `MOTION_DIR=...` command: `yes`, `]`, wait, slack, `T`. The feet stay where they were, and the plan
+   is anchored to the feet.
+
 
 ```bash
 scripts/real/g1_task.sh capture
@@ -282,8 +325,30 @@ from the floor.
 | `export:` | SONIC reference + gantry safety checks | `checks PASS`, `leg_motion_rad 0.0`, `max_joint_speed_rad_s` under 3 |
 | sim gate | the same deploy binary in MuJoCo, gantry procedure of stage R3 | `GATE PASS`; `after ]` peak under about 8 rad/s |
 
+To skip the gate for one command (a press you have already watched work), prefix it: `AH_SKIP_GATE=1
+scripts/real/g1_task.sh go "..."`; `plan` then skips the gate and `push` does not ask for `gate.json`. To skip it
+always, set `sim_gate.enabled: false` in `configs/real/g1_real.yaml`.
+
 If the gate says `GATE FAIL` once, run the same `plan` command again (sim runs vary); if it fails twice, move the box
 1-2 cm and start again at stage 3.
+
+### Run viewer (`viewer.html`)
+
+`plan` and `review` also write `runs/real/<run>/viewer.html` and copy it to the workstation (rebuild any time with
+`scripts/real/g1_task.sh view <run>`). It is one self-contained file (about 1 MB, opens offline in any browser) with a
+status strip and one section per stage:
+
+1. **Agent**: the instruction as typed and as read, the skill and object chosen, and the colour the detector searched
+   (set in `configs/real/g1_real.yaml` `perception.objects`, not by the agent).
+2. **Perception**: camera image, depth, the HSV segmentation mask with its components, and the 3D result (box outline,
+   press point, hand target).
+3. **DreamControl motion**: the clip used, the distance to the target, the arm IK correction, a MuJoCo video of the
+   API-1 output and of the exported SONIC reference, and plots of joints and hand position.
+4. **Sim gate** and 5. **Real robot**: video of the measured joints with the reference as a green ghost, the verdict,
+   and plots of tracking, joint speed and torque. Pelvis *position* is not logged, so it is drawn where the plan has it.
+
+Videos need mujoco, imageio-ffmpeg and an idle NVIDIA GPU on the planning machine (EGL). Without them the page is
+written without videos.
 
 ### Stage 5. Copy to the robot
 
@@ -347,6 +412,67 @@ If the box was moved or the robot repositioned since stage 3, the plan no longer
 
 Stop at any time with `Ctrl-C` (soft stop), `O` (instant damping) or the E-stop. Logs go to
 `<AH_ROBOT_DIR>/logs/real_<time>/`.
+
+### Walking up to an out-of-reach object (`walk_to`, off by default)
+
+Status: implemented and CPU-tested; **not yet run in the sim gate or on the robot**. The stationary gantry profile above
+stays the default (`walk.enabled: false` in `configs/real/g1_real.yaml`).
+
+How it works:
+* Planning with `AH_WALK=1 scripts/real/g1_task.sh go "<instruction>"` (or `plan_task.py --walk`) asks API-1's workspace
+  check whether the press is reachable from where the robot stands (`summary.json` `reachability`). If it is not, the
+  agent's plan gets a `walk_to` step before the press (the LLM is told to add it; the validator inserts it if the LLM
+  did not, `auto_approach` in `configs/agent/agent.yaml`).
+* `walk_to` is not generated by DreamControl: SONIC's own kinematic planner (gear_sonic_deploy
+  `planner/target_vel/V2`) walks from locomotion commands. `orchestrator.walk.plan_walk` turns the object position into
+  "walk this far forward/sideways at `speed_m_s`, same heading, then settle" (`configs/walk.yaml`); it is written to
+  `step0/walk.json` and the press goes to `step1/`.
+* On the robot the controller must take ZMQ commands: `WALK=1 bash run_real.sh` (`--input-type zmq_manager`; stdin `]`
+  no longer starts it). Start it with `scripts/real/g1_task.sh start` (sends the ZMQ start; the robot stands).
+* `scripts/real/g1_task.sh run <run>` asks for confirmation, sends the walk (`robot/sonic_planner.py walk`), then by
+  default captures and plans again from the new stance (`AH_REPLAN_AFTER_WALK=1`; at most 2 re-plans) and streams the
+  press (`stream_motion.py --manager`, which switches the controller from planner to streamed motion). With
+  `AH_REPLAN_AFTER_WALK=0` it streams the press planned from the predicted stance instead.
+* The sim gate runs the same chain in MuJoCo: stand, release the elastic band, walk, then stream the press; it reports
+  the commanded vs measured walk (`gate.json` `walk`) and fails on a fall or a heading change above
+  `sim_gate.max_walk_heading_deg`. `AH_SIM_WALK=0` skips the walk part.
+
+Safety: the robot leaves the spot. The gantry must follow it (or a spotter on the harness), the path must be clear, the
+E-stop in hand. Walks are limited to `max_distance_m` (1.5 m) and `max_lateral_m` (0.5 m); the walk is open loop, so
+the distance actually walked differs from the command (calibrate `distance_gain` from the sim gate's `walk` numbers).
+
+### Inspire hands as parallel-jaw grippers (`gripper:`, off by default)
+
+Two Inspire hands sit on the robot network (measured read-only on 2026-12-08): 192.168.123.210 and .211, Modbus TCP
+port 6000, unit 1, hand id 1. `src/agentic_humanoids/real/gripper.py` (standard library only; `setup` copies it to the
+robot) drives each one like a parallel jaw. One `width` from 0 (closed) to 1 (open) sets every finger between the
+`closed` and `open` presets, and `force_limit` makes a close stop on the object.
+
+```bash
+bash scripts/real/g1_task.sh gripper both status      # read-only: angles, width, forces
+```
+```bash
+bash scripts/real/g1_task.sh gripper right close      # also: open, width 0.4 (moves the fingers)
+```
+The first move also swings the thumb across the palm: the presets use thumb rotation 0 (opposed), and the hands rest at
+about 990. Which IP is on which wrist is the usual Unitree assignment: check it with `gripper right close`.
+
+With the hands **mounted**, set `gripper.enabled: true`. Then:
+* the press aims the **closed** hand's front (`press_contact_offset_m`, an estimate of about 0.13 m from the wrist:
+  please measure it) instead of the rubber fist, and `g1_task.sh run` / `stream` close the pressing hand before the
+  motion (and refuse to press if it does not close);
+* the table check uses the hand's shape (below).
+
+**Table check (every plan, cheap).** Every exported motion is checked frame by frame, from approach through retreat
+and the blends to the standing pose: no hand point may come within `table_clearance_m` (0.02 m) of the measured table
+plane where it is over the table. "Over the table" starts `table_edge_margin_m` (0.02 m) in front of the box's near
+face, because perception measures the table height but not its footprint, so keep the box at the table's near edge.
+A press checks the closed hand; a grasp (opens and closes) checks both shapes. Hand shapes are approximate boxes in
+`gripper.points_open` / `points_closed`. On the 2026-12-08 walk plan the closed hand cleared the table by 0.10 m;
+with the hand open it would have passed 0.007 m above it at the end of the motion.
+
+Not done yet: a real grasp skill (approach, close, lift, release) using these hands. When it comes, it runs the cheap
+checks on every grasp; the full MuJoCo sim gate stays opt-in (`AH_SKIP_GATE=1` already skips it per command).
 
 ## 5. What can go wrong, and what to change
 

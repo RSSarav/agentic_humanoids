@@ -318,6 +318,15 @@ through API-3 a `play_motion` step has no `GroundedTarget` and its `AgentDecisio
 `play_motion` step resets the runtime, a plan such as "press the button and then dance" restarts from a standing pose
 before the clip.
 
+### `walk_to` (`walk.py`, `configs/walk.yaml`)
+`execute_skill(SkillRequest(skill_id="walk_to", target={"position": [x, y, z]}), runtime)` plans a walk with SONIC's
+kinematic planner (`plan_walk`: forward/sideways displacement that brings the point to `goal_xy_m`, speed, settle) and
+hands it to `runtime.extra["walk"]` (`(req, plan) -> ExecutionResult`). Nothing goes through API-1
+(`pipeline: sonic_planner`, `generates == False`). A runtime without that hook (the Isaac Lab runtime) gets `ERROR` /
+`INVALID_REQUEST` with `detail.reason="runtime_cannot_walk"`; a walk over the limits is `TARGET_UNREACHABLE`. The real
+G1 executor (`real.executor`) writes the plan to `walk.json`; `scripts/real/robot/sonic_planner.py` sends it to the
+deploy's `zmq_manager` input. Open loop: re-perceive before a precise reach.
+
 ## Run directory (080)
 `result.json` (ExecutionResult/TaskResult), `plan.json`, `approach.json`, `motion_reach.npz` / `motion_approach<k>.npz`
 (CanonicalMotion), `telemetry.npz` (per step: pelvis pose, q, tracker `q_ref`, hand press tips, wrist poses, cap

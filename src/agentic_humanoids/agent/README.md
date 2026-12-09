@@ -44,6 +44,13 @@ Reachability is an injected callback `AgentDriver(provider, reachability=lambda 
 * `select_skill` does not offer `play_motion` (it has no `motion` field); use `plan_sequence`. Without `play_motion` visible the tool schema has no `motion` field.
 * The dry-run pipeline treats it as executable (registry status experimental) and records `TaskOutcome.grounded_motions` (`{step_id: clip}`); `pipeline_expect.grounded_motions` checks it.
 
+## Auto-approach (`walk_to`)
+`walk_to` (`skill_semantics.yaml`: `requires: [standing, visible($obj)]`, `effects: [reachable($obj)]`) is off in p0
+(`skills.yaml` `agent_enabled: false`); a deployment enables it (`real.runtime.agent_registry` when
+`walk.enabled`). With `auto_approach: true` (`configs/agent/agent.yaml`) validation stage 5b (`insert_approach`) puts an
+enabled `reachable($obj)` provider before any step whose object the reachability callback marks out of reach, and the
+later reachability stage skips steps an earlier walk made reachable. Nothing changes when no such skill is enabled.
+
 ## Golden fixtures (`tests/data/agent_golden/`)
 `scenes/*.scene_graph.json`, `cases/<case_id>.json` (119 cases; one JSON per file; `expected` separate from `replay_response`; `registry_profile`; `pipeline_expect`; fault-injection cases), `registry_profiles.yaml`, `cassettes/provider_contract.jsonl` (hash cassette), `golden_tools/*.json`, plus `tests/data/agent_golden.jsonl` index.
 Regenerate: `scripts/agent/gen_golden.py`, then `scripts/agent/record_cassette.py`, `scripts/agent/gen_tool_goldens.py`.
