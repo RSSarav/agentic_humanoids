@@ -161,12 +161,15 @@ staged contact-stop close from `hand_skill.py`, with the library's numbers (spee
 * The library's idle-force check runs right after that pre-shape, with the hand still free. If it fails, the hand
   stays pre-shaped, `idle_ok` is false with the reason, and the run goes on: the motion is already playing and the
   other actions must still fire. The grasp runs the check again when it fires and is refused there if it still fails.
+* A hand that passed that check and is still at the pre-shape when its first grasp fires is not checked again: it was
+  brought to the object and may already touch it. Each typed grasp in the result says so: `idle_check` (`ran` or
+  `skipped`) and `idle_check_why`.
 * If the hand is not at the type's pre-shape when the action fires, it opens and pre-shapes then, as before.
 * Two-hand type: `{"hand": "left", "action": "grasp", "grasp": "clamp"}` and the same for `right` at one `t_s` run as
   one grasp. Both hands are read together until both feel the object or the type's `hold_wait_s` passes; no finger
   closes. `held` is true on both or on neither; each hand's entry in `grasps` has `together_with` (the other hand)
-  and, when not held, `reason`. The idle-force check is not repeated at that moment when both hands passed it at the
-  start, because by then the hands may already press on the object.
+  and, when not held, `reason`. The idle-force check runs on both at that moment unless both passed it at the start
+  and are still pre-shaped.
 
 From a clock time instead of the log, as the executor calls it on the robot:
 ```bash
@@ -211,8 +214,9 @@ of their time from a deploy-style log and drops them after the playback stops, a
 is refused; a schedule grasp with a type runs that type from the library, its refusals, SIGTERM during it; a joint
 resting within `--tol` of its goal on an object is commanded to where it rests; the pre-shape at the start of
 `track`, idle force at that point, SIGTERM during it; a `clamp` scheduled for both hands, held and not held, and
-refused for one hand; a failed read mid-close and a hand that stops answering (`tests/unit/test_inspire_hand.py`,
-43 cases).
+refused for one hand; a failed read mid-close and a hand that stops answering; a pre-shaped hand that reads force
+when its grasp fires closes, one not pre-shaped at the start is refused (`tests/unit/test_inspire_hand.py`,
+45 cases).
 `gripper.py` against its own fake hand (`FakeModbus(block=...)`: fingers blocked at set angles, force rising with
 every reading while commanded past them): a close holds the blocked fingers at their contact angle with a peak force
 of 180 against the 4000 the fake reaches without the stop; an opening and a close on nothing send the same commands
@@ -246,8 +250,7 @@ On the lab G1, December 7, 2026, two RH56DFTP hands on Ethernet, tool run on the
   While holding, the right middle finger reported status 7 (actuator fault) with no error flag; cause not known.
   `open` released the handle, the middle finger opened to 999 and every joint read status 2 with idle force -56 to 43.
 
-Not verified: typed grasps from `track` on a real hand; whether a pre-shaped hand reaches the object without touching
-it first (a one-hand typed grasp is refused if a closing joint already reads `idle_force_max` when it fires); how
+Not verified: typed grasps from `track` on a real hand; what a pre-shaped hand reads when it is brought against an object; how
 long the pre-shape takes on a real hand; a `clamp` on real hands (whether an object pressed on the paddles reads on
 the fingertip sensors); the hold after a lost hand on a real link; anything `gripper.py` does on a real hand (its `open`, `close` and contact stop have only run on
 the fake: whether a real finger's force crosses 150 before it stalls, how far it overshoots in one 0.03 s reading

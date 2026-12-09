@@ -384,12 +384,15 @@ def cmd_list(lib):
     return 0, {"grasps": {n: {k: g[k] for k in ("hands", "status", "width_m", "use_for")} for n, g in lib["grasps"].items()}}
 
 
-def close_one(run, grasp, lib, p):
-    """Pre-shape, idle-force check, then the stages with the contact stop; sets run.contact. True = held."""
+def close_one(run, grasp, lib, p, check_idle=True):
+    """Pre-shape, idle-force check, then the stages with the contact stop; sets run.contact. True = held.
+
+    check_idle=False: the check was done earlier with the hand free (inspire_hand.py track, at its pre-shape).
+    """
     if not run.to_preshape(grasp, lib, p):
         return False
     closing = sorted({ih.FINGERS.index(j) for st in grasp["stages"] for j in st["goals"]})
-    if not run.idle_ok(closing, p):
+    if check_idle and not run.idle_ok(closing, p):
         return False
     for st in grasp["stages"]:
         run.move(_pose(st["goals"], st["name"]), p, st["name"], True)
