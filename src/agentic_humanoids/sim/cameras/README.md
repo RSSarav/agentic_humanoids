@@ -6,16 +6,18 @@ cannot render. Configuration: `configs/ui.yaml` `video`.
 
 ## Run videos (what every Isaac run records)
 
-Both Isaac runtimes (`orchestrator.pick.runtime.IsaacPickRuntime`, `orchestrator.isaac_runtime.IsaacButtonRuntime`) own a
-`VideoSession` (`session.py`; built by `orchestrator.video.make_video_session`) and record each run into
-`<run>/video/`:
+Both Isaac runtimes (`orchestrator.pick.runtime.IsaacPickRuntime`, `orchestrator.isaac_runtime.IsaacButtonRuntime`) can own
+a `VideoSession` (`session.py`; built by `orchestrator.video.make_video_session`). They record only when asked
+(`video="auto"` or a session; the default `video=None` adds no cameras and changes no Kit setting). The recording
+scripts (`pick_run.py`, `run_play_motion.py`, `run_nl_demo.py`) opt in, and each run is written to `<run>/video/`:
 
 | File | Content |
 |---|---|
 | `world_camera.mp4` | third-person world camera, 1280x720 |
 | `closeup_camera.mp4` | fixed workspace close-up (table + basket), 1280x720; only where the preset defines one (pick / place scenes) |
 | `composite.mp4` | both side by side (2560x720) |
-| `frames/<camera>/f<step>.jpg`, `index.jsonl` | the frames (banner burned in) and per-capture timing / labels |
+| `frames/<camera>/f<step>.jpg` | the frames (banner burned in); deleted after a clean encode unless `video.record.keep_frames: true` (one M0b cell: 542 MB of q95 JPEGs next to 35 MB of mp4s) |
+| `index.jsonl` | per-capture timing / labels |
 | `provenance.json` | `source` (`isaac_rtx` or `mujoco_egl`), `reason`, `physics`, `label`, cameras, encoder, RTX settings applied, recorder timing |
 
 * **Source.** Decided before Kit starts (`settings.resolve_source` / `rtx_available`): `isaac_rtx` when
@@ -25,7 +27,13 @@ Both Isaac runtimes (`orchestrator.pick.runtime.IsaacPickRuntime`, `orchestrator
   capture step and `VideoSession.stop` renders it with the MuJoCo replica; every such frame carries a red
   `KINEMATIC REPLAY - no physics` line and the provenance says so. `AH_VIDEO_SOURCE=mujoco_egl` forces the replica.
 * **Off switch.** `video.record.enabled: false`, or `--no-video` on `pick_run.py`, `run_nl_demo.py`,
-  `run_play_motion.py`, or `video=None` when constructing a runtime.
+  `run_play_motion.py`, or `video=None` (the default) when constructing a runtime.
+* **Perception runs.** A runtime that carries perception's RTX torso camera gets no session unless
+  `video.record.with_perception: true` (`orchestrator.video.runtime_video`). `attach` would otherwise apply
+  `video.rtx` (global Kit settings: DLAA, 4 direct-lighting samples per pixel, DLSS mode; the v5 provenance shows them
+  changed from Kit's 1 spp / no AA), which changes the perception images, and the render gate would starve the torso
+  camera. With `with_perception: true` the session is ungated and leaves Kit's settings alone (`apply_rtx=False`). Its
+  cost and its effect on perception results have not been measured.
 * **Quality.** 1280x720 per camera; one frame every `every_n_steps: 2` control steps (50 Hz) = 25 fps, played at 25 fps =
   sim real time; JPEG q95 4:4:4 intermediates (`record.frame_format: png` for lossless); libx264 CRF 16, `medium`,
   yuv420p, `+faststart`, streamed through ffmpeg (no run is held in memory). After launch `apply_rtx_settings` sets
@@ -35,10 +43,13 @@ Both Isaac runtimes (`orchestrator.pick.runtime.IsaacPickRuntime`, `orchestrator
   defaults (`video.rtx.antialiasing: null`, `carb_settings: {}` turns them off).
 * **Framing.** `video.presets` holds per-scene-family overrides of `world_camera` / `closeup_camera`;
   `video.scene_presets` maps a scene kind to a preset (pick tasks: their `scene`, `table` / `ball_basket` -> `tabletop`;
-  `IsaacButtonRuntime` -> `button`). `tests/unit/test_run_video.py` checks that the `tabletop` world camera sees the
-  table, the cubes, the basket and the robot from its spawn to its pick stance, and the close-up sees the cubes, the
-  basket opening and the held cube at lift height (1.15-1.45 m) below the banner. That last check was added after the
-  first close-up (eye 1.8 m high, target 0.5 m) cut the held cube off at the top of the frame in run `t_sort_video_v2`.
+  `IsaacButtonRuntime` -> `button`). `tests/unit/test_run_video.py` builds the table, the basket (floor to rim) and the
+  cube strip from `configs/orchestrator_pick.yaml` and checks that the `tabletop` world camera sees them and the robot
+  from its spawn to its pick stance, and that the close-up sees the cubes, the whole basket (at least 30 px from every
+  edge) and the held cube at lift height (1.15-1.45 m) below the banner. Earlier close-ups cut off the held cube
+  (`t_sort_video_v2`: eye 1.8 m high) and the basket (`t_sort_video_v5`: basket clipped at the bottom-left corner; the
+  old test used hard-coded points and only the rim). The close-up is a high front-right workspace view, not a tight
+  shot: keeping both the basket floor and a cube held at 1.45 m in one image needs that width.
 * **Gating.** Kit renders only when the recorder captures (`RenderGate`, enabled at `VideoSession.attach` and kept on).
   Gating cuts the camera cost but does not remove it: M0c v4 measured a median 8.2 % at N = 5 (6.2-18.4 %) for one
   640x480 camera, against 26.5-35.4 % ungated (see "Probe (M0c)" below). One render serves both cameras. Runtimes that
@@ -92,8 +103,12 @@ sim cut) recording ran at 6.87 steps/s with 38.6 ms renders. To trade quality fo
 **M0b pick -> place with cameras on** (`pick_run.py --task t_sort_probe --limit 2`, `logs/wave2_pick_video_v5.log`,
 `runs/orchestrator/pick/t_sort_video_v5/t_sort_probe_L0_s{0,1}/video/`):
 
-* Outcomes: s0 picked the cube (`pick_success`), then the cube missed the basket (`place:drop`; release 0.3 mm from the
-  basket centre; the cube lies on the floor next to the basket in the video). s1 failed `pick:drift`. 0/2 tasks
+* Outcomes: s0 picked the cube (`pick_success`), then the place failed (`place:drop`). The video shows the place
+  reference was not tracked to the basket: from 31.5 s to the release the hand stays at the table's front edge, never
+  over the basket, and the released cube falls to the floor under the table, not into or beside the basket. The
+  row's `release_from_centre_mm` (0.3 mm) is the **planned** release offset (FK of the place reference's last frame,
+  `pick/execute.py`), not where the cube was released; a measured release position is the place-fix ticket's job.
+  s1 failed `pick:drift`. 0/2 tasks
   succeeded. The 6 cm cube baseline without cameras was pick 4/9 and place 1/4 given a pick. Runs v2 and v4 gave the
   same outcomes and the same frame counts. They had an empty walk-bank index cache in the cluster worktree, so v5,
   with the real bank, is the reference run. Wall time per cell was 371 s (s1) and 476 s (s0).
@@ -104,8 +119,8 @@ sim cut) recording ran at 6.87 steps/s with 38.6 ms renders. To trade quality fo
   `pick_side_table(cube_red)` / `approach0`, `settle0`, `generation_hold`, `pick`, then `place(basket)` /
   `place_plan_hold`, `place`, `after_place`. The yellow `ATTACHED: cube_red (sim weld, not a physical grasp)` line
   shows from the grasp to the release. The world view keeps the table, the three cubes, the basket and the robot in
-  frame throughout, including the cube held at head height. The close-up keeps the held cube in frame with the
-  current preset; the first preset cut it off (v2).
+  frame throughout, including the cube held at head height. The v5 close-up kept the held cube in frame but clipped
+  the basket at its bottom-left corner; the preset was re-framed afterwards (see "Framing" and run v6 below).
 
 MuJoCo renders that remain (debug only) label themselves: `render.overlay` `REPLAY_LABEL` for replays of recorded runs
 (`scripts/orchestrator/pick_render_clip.py`, `render_press_clip.py`, `render_play_motion_clip.py`, the fallback of

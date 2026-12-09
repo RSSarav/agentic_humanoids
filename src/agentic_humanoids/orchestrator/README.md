@@ -338,9 +338,12 @@ written last). `reporting.load_run(dir)` reads it back. A run dir that cannot be
 `provenance.extra.notes`; the APIs still return a result.
 
 ## Run videos (`video.py`, `configs/ui.yaml` `video`)
-Both Isaac runtimes (`isaac_runtime.IsaacButtonRuntime`, `pick.runtime.IsaacPickRuntime`) mix in `RunVideoMixin` and
-own a `sim.cameras.VideoSession` (`make_video_session(scene_kind)`, built before SONIC launches so the Isaac RTX cameras
-are part of the scene; `video="auto"` by default, `video=None` = no cameras):
+Both Isaac runtimes (`isaac_runtime.IsaacButtonRuntime`, `pick.runtime.IsaacPickRuntime`) mix in `RunVideoMixin`. A
+runtime records only when asked: `video="auto"` or a `sim.cameras.VideoSession` (`make_video_session(scene_kind)`,
+built before SONIC launches so the Isaac RTX cameras are part of the scene). The default `video=None` adds no cameras
+and leaves Kit's render settings alone. The recording scripts opt in: `pick_run.py`, `run_play_motion.py`,
+`run_nl_demo.py` (through `build_pipeline(video=...)`). A runtime with perception's RTX torso camera gets no video
+unless `video.record.with_perception: true` (`video.runtime_video`; why: [docs/modules/orchestrator.md](../../../docs/modules/orchestrator.md)).
 
 ```python
 rt.start_video("<run>/video", run="t_sort_probe_L0_s0")   # Isaac RTX world (+ close-up for pick scenes), 1280x720, 25 fps
@@ -389,7 +392,7 @@ and every retry is a `{"event": "retry", "attempt": k}` row in the state log. Pe
 | `approach.py` | 140: standoff state (per hand), walk bank (double-support stops; foot-displacement index `feet_index` / `best_feet`), approach selection, corrective-step policy, `feet_midpoint` |
 | `runtime.py` | `SimRuntime` protocol, step recorder, segment result |
 | `isaac_runtime.py` | SONIC + button wall + in-loop detector (GPU); last tracked reference frame (`reference_frame`); run video (`RunVideoMixin`) |
-| `video.py` | run videos of the Isaac runtimes: `make_video_session`, `RunVideoMixin` (`start_video` / `set_video_label` / `add_video_overlay` / `stop_video`) |
+| `video.py` | run videos of the Isaac runtimes: `make_video_session`, `runtime_video` (opt-in, perception-safe), `RunVideoMixin` (`start_video` / `set_video_label` / `add_video_overlay` / `stop_video`) |
 | `skill_executors.py` | registry of skill executors: a new skill plugs into API-2 / API-3 with `register_skill_executor` |
 | `pipeline.py` | `configs/pipeline.yaml` -> wired API-3 runtime: agent provider, perceiver (gt or live camera), motion source |
 | `live_perception.py` | API-3 perceiver on live Isaac RTX torso-camera frames (perception backends; bwrap); `make_c3p_runtime` (C3p: fiducial in view, capture retries, `orch.extra["c3p"]` handles) |

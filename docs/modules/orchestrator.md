@@ -135,9 +135,12 @@ Run videos (`orchestrator.video`): both Isaac runtimes record the Isaac RTX came
 rt.start_video("runs/x/video", run="x"); rt.set_video_label("skill", "place"); rt.add_video_overlay(hook); rt.stop_video()
 ```
 
-`IsaacPickRuntime(..., video=make_video_session(scene_kind))` / `IsaacButtonRuntime(..., video="auto")`; `video=None` or
-`video.record.enabled: false` = no video. Without Isaac RTX on the host (no `AH_ISOLATE=bwrap`, blocked driver) the
-same calls write the MuJoCo replica, labelled `KINEMATIC REPLAY - no physics` on every frame.
+`IsaacPickRuntime(..., video=make_video_session(scene_kind))` / `IsaacButtonRuntime(..., video="auto")`; `video=None` (the
+default) or `video.record.enabled: false` = no video. Without Isaac RTX on the host (no `AH_ISOLATE=bwrap`, blocked
+driver) the same calls write the MuJoCo replica, labelled `KINEMATIC REPLAY - no physics` on every frame.
+
+Runtimes that carry perception's RTX torso camera (`IsaacButtonRuntime(inject_scene=False)` in `pipeline.py`, `live_perception.py`, `run_nl_button.py`, `demo_e2e/run_e2e.py`; `IsaacPickRuntime(camera=...)`) get no video session unless `video.record.with_perception: true`: the session's `video.rtx` settings are global Kit render settings (antialiasing, samples per pixel, DLSS mode) and would change the perception images, and its render gate would starve the torso camera. With `with_perception: true` the video records ungated and leaves Kit's render settings at their defaults; what that costs and whether it changes perception results has not been measured.
+`video.runtime_video(video, scene_kind, perception_camera)` applies this rule.
 
 ## Configs read
 
