@@ -76,6 +76,9 @@ basket), `composite.mp4`, 1280x720 at 25 fps = sim real time, banner with sim ti
 `ATTACHED: <obj> (sim weld, not a physical grasp)` while the attachment grasp holds the object. A pick -> place cell
 records 1 s more (`after_place` hold) so the video shows where the cube comes to rest; no detector reads those steps.
 RTX needs `AH_ISOLATE=bwrap` on clifford; elsewhere the video is the labelled MuJoCo replica. `--no-video` turns it off.
+Recording costs about 47 % of the sim's steps/s (paired, `sim/cameras/README.md`), and a `t_sort_probe` cell took 373-450 s
+wall with it on. Example: `runs/orchestrator/pick/t_sort_video_v2/t_sort_probe_L0_s0/video/composite.mp4` shows the
+pick, the carry (ATTACHED) and the `place:drop` miss next to the basket.
 
 ## Example
 

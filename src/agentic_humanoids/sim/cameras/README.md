@@ -30,11 +30,15 @@ Both Isaac runtimes (`orchestrator.pick.runtime.IsaacPickRuntime`, `orchestrator
   sim real time; JPEG q95 4:4:4 intermediates (`record.frame_format: png` for lossless); libx264 CRF 16, `medium`,
   yuv420p, `+faststart`, streamed through ffmpeg (no run is held in memory). After launch `apply_rtx_settings` sets
   `video.rtx.antialiasing` (DLAA) and `video.rtx.carb_settings` (DLSS quality model, 4 direct-lighting samples per pixel).
+  Crops of the same frame (`frames/*/f000300.jpg` of `runs/ui/video_cost/kit_default/vid_r0` vs `v1/vid_r0`) show Kit's default leaves the contact shadows and floor
+  texture slightly blotchy, and DLAA + 4 spp smooths them. They cost 55-58 ms per render, against 38.6 ms with Kit's
+  defaults (`video.rtx.antialiasing: null`, `carb_settings: {}` turns them off).
 * **Framing.** `video.presets` holds per-scene-family overrides of `world_camera` / `closeup_camera`;
   `video.scene_presets` maps a scene kind to a preset (pick tasks: their `scene`, `table` / `ball_basket` -> `tabletop`;
   `IsaacButtonRuntime` -> `button`). `tests/unit/test_run_video.py` checks that the `tabletop` world camera sees the
-  table, the cubes, the basket and the robot from its spawn to its pick stance, and the close-up sees the cubes and
-  the basket opening.
+  table, the cubes, the basket and the robot from its spawn to its pick stance, and the close-up sees the cubes, the
+  basket opening and the held cube at lift height (1.15-1.45 m) below the banner. That last check was added after the
+  first close-up (eye 1.8 m high, target 0.5 m) cut the held cube off at the top of the frame in run `t_sort_video_v2`.
 * **Gating.** Kit renders only when the recorder captures (`RenderGate`, enabled at `VideoSession.attach` and kept on,
   so steps between recordings cost nothing). One render serves both cameras. Not gated when another RTX sensor needs
   every step (perception's torso camera: `gate_ok=False`).
@@ -59,6 +63,43 @@ v = rt.stop_video()        # {"mp4": {"world": ..., "closeup": ..., "composite":
 >>> s.source, sorted(s.cams), s.describe()["fps"], s.tracker_overrides()
 ('isaac_rtx', ['closeup', 'world'], 25.0, {'enable_cameras': True})
 ```
+
+### Measured (clifford, RTX 3090, driver 570.133.07, `AH_ISOLATE=bwrap`, 2026-12-09)
+
+**Cost of the defaults** (world + close-up at 1280x720, every 2 steps, gated, banner, DLAA + 4 spp), measured with
+`probe_world_camera.py --preset tabletop --conditions ref:0g vid:2r --repeats 3` (`logs/wave2_video_cost_v1.log`,
+`runs/ui/video_cost/v1/`). Each run is the 1480-step macarena clip, and the order is shuffled within each round.
+
+| round | camera off (`ref`, gated, never captured) | recording (`vid`) | cost |
+|---|---|---|---|
+| 0 | 12.21 | 6.23 | 49.0 % |
+| 1 | 12.07 | 6.65 | 44.9 % |
+| 2 | 12.48 | 6.57 | 47.4 % |
+
+Median cost is **47.4 %** (44.9-49.0) in steps/s; 50 steps/s is real time. Per capture: render 55.1-58.3 ms
+(one render serves both cameras) and GPU read 14.6-15.5 ms for both cameras. The writer queue wait is 0.3 ms
+(writing never blocked the loop), and draining the writers at the end took 0.002 s. Render plus read accounts for
+about 54 s of the ~104 s that recording adds per clip. The rest was not broken down further: it includes the JPEG and banner
+work in the writer threads, which share the CPU with the sim loop. Encoding afterwards (three mp4s from 2 x 740 JPEGs)
+took 38.9 s and is not in the steps/s figures. A camera-off-only process at the same time
+(`logs/wave2_video_off_v1.log`) ran 11.32-13.83 steps/s. With Kit's default render settings (`logs/wave2_video_kitdefault.log`, 8 s
+sim cut) recording ran at 6.87 steps/s with 38.6 ms renders. To trade quality for speed, use `every_n_steps: 4`
+(12.5 fps), `record.closeup: false`, or a smaller size. The output videos are 740 frames = 29.60 s at 25 fps for a
+29.6 s sim clip, in every file (`world_camera.mp4`, `closeup_camera.mp4`, `composite.mp4`).
+
+**M0b pick -> place with cameras on** (`pick_run.py --task t_sort_probe --limit 2`, `logs/wave2_pick_video_v2.log`,
+`runs/orchestrator/pick/t_sort_video_v2/t_sort_probe_L0_s{0,1}/video/`):
+
+* Outcomes: s0 picked the cube (`pick_success`), then the cube missed the basket (`place:drop`; it lies on the floor
+  next to the basket in the video). s1 failed `pick:drift`. 0/2 tasks succeeded. This matches the 6 cm cube baseline
+  without cameras (pick 4/9, place 1/4 given a pick).
+* The videos are 924 frames (36.96 s) and 677 frames (27.08 s), 1280x720 per camera and 2560x720 composite. In this run
+  they were encoded afterwards with `finalize_run_video` from the run's frames, because the in-run encode failed: the
+  checkout was missing the `common/video_labels.py` file it imports. The frames themselves were recorded in the run.
+* Stills checked by eye (`video/stills/`): the banner is legible at every size. The skill and phase read
+  `pick_side_table(cube_red)` / `pick` and then `place(basket)` / `place_plan_hold` / `place` / `after_place`. The yellow
+  `ATTACHED: cube_red (sim weld, not a physical grasp)` line shows from the grasp until the release. The world view
+  shows the table, three cubes, basket and robot throughout, including the cube held at head height.
 
 MuJoCo renders that remain (debug only) label themselves: `render.overlay` `REPLAY_LABEL` for replays of recorded runs
 (`scripts/orchestrator/pick_render_clip.py`, `render_press_clip.py`, `render_play_motion_clip.py`, the fallback of
@@ -117,8 +158,9 @@ capture steps ("gated" conditions of the probe; `renders_per_capture` real rende
 
 ## Environment
 
-`world_camera.py` (except `make_world_camera_cfg` / `world_camera_app_hook`) and `recorder.py` are numpy + pydantic +
-Pillow (any env). The Isaac parts need the sonic env; `replica.py` needs `mujoco` (sonic env) with `MUJOCO_GL=egl`.
+`world_camera.py` (except `make_world_camera_cfg` / the app hooks), `recorder.py`, `overlay.py`, `settings.py` (except
+`apply_rtx_settings`) and `run_video.py` are numpy + pydantic + Pillow (+ `imageio_ffmpeg` to encode; any env).
+`session.py` attaches Isaac sensors (sonic env) but builds and tests without Kit. The Isaac parts need the sonic env; `replica.py` needs `mujoco` (sonic env) with `MUJOCO_GL=egl`.
 
 ## Probe (M0c) and measured results
 
@@ -160,8 +202,10 @@ other users' jobs were running on the host, so compare a camera row with the cam
   enumerates every GPU on the shared host (the reason `run_job.sh` has `AH_ISOLATE=bwrap`). On bluesclues
   (driver 595.91) RTX rendering segfaults (docs/reproduce.md), so the UI must use `fallback_source` there.
 
-Default set from this: `video.source: isaac_rtx`, `fallback_source: mujoco_egl`, `every_n_steps: 5`,
-`gate_rendering: true`, `hide_debug_markers: true`. Frames and mp4s: `runs/ui/m0c/camera_v3/{n5,n10,n5g,n10g}/` and
+Default set from this at the time: `video.source: isaac_rtx`, `fallback_source: mujoco_egl`, `every_n_steps: 5`,
+`gate_rendering: true`, `hide_debug_markers: true`, 640x480. The run-video defaults now record 1280x720 every 2 steps
+(see "Run videos"). To reproduce these M0c rows, add `--set video.world_camera.width=640 video.world_camera.height=480
+video.world_camera.hfov_deg=70`, and use the `N` of each condition. Frames and mp4s: `runs/ui/m0c/camera_v3/{n5,n10,n5g,n10g}/` and
 `runs/ui/m0c/camera_v3/replica/` on the cluster (`scripts/cluster/ah_remote.sh fetch runs/ui/m0c/camera_v3/...`).
 
 ```bash
@@ -178,7 +222,7 @@ AH_ISOLATE=bwrap scripts/remote/clifford/run_job.sh <gpu> logs/m0c_off_v3.log en
 ## Tests
 
 ```bash
-.envs/sonic/bin/python -m pytest -q -m "not sim and not gpu" tests/unit/test_world_camera.py --doctest-modules src/agentic_humanoids/sim/cameras
+.envs/sonic/bin/python -m pytest -q -m "not sim and not gpu" tests/unit/test_world_camera.py tests/unit/test_run_video.py --doctest-modules src/agentic_humanoids/sim/cameras
 ```
 
 Part of the [`sim` module](../README.md).
