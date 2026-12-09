@@ -296,3 +296,86 @@ def test_grasp_takes_its_hands_and_contact_force_from_a_config(tmp_path, capsys)
     assert "GRASP HELD right" in capsys.readouterr().out
     assert 400 <= max(json.loads(out.read_text())["hands"]["right"]["peak_force"]) < 1500
     stop()
+
+
+# ---- HD-07 follow-ups: clean stop on a signal, refusal on unzeroed force sensors, stale --result removed ----
+def _interrupt_mid_close(cmd: list, hand, sig, mid=lambda: True):
+    """Run the tool as a subprocess, send sig once the fingers are part way closed, return its exit code."""
+    import subprocess
+    import sys
+
+    proc = subprocess.Popen([sys.executable, str(ROBOT / "inspire_hand.py"), *cmd], stderr=subprocess.PIPE, text=True)
+    try:
+        end = time.time() + 30.0
+        while not (hand.f["angle_set"][0] == 0 and hand.f["angle_act"][0] < 900):   # closing, well short of the goal
+            assert time.time() < end and proc.poll() is None, "the grasp never started"
+            time.sleep(0.01)
+        assert mid()
+        proc.send_signal(sig)
+        return proc.wait(timeout=30), proc.stderr.read()
+    finally:
+        proc.kill()
+
+
+def _assert_held_where_it_was(hand):
+    held = list(hand.f["angle_set"])
+    assert all(0 < v < 900 for v in held[:4])            # stopped part way: neither open nor at the goal
+    time.sleep(0.3)
+    assert hand.read_regs(1546, 6) == held               # and nothing moves any more
+
+
+def test_sigterm_during_a_track_grasp_holds_every_joint_and_writes_the_result(tmp_path):
+    import signal
+
+    hand = sim.FakeHand()
+    port, stop = sim.serve_tcp(hand)
+    result, log = tmp_path / "hand_result.json", tmp_path / "hand_log.jsonl"
+    result.write_text('{"stale": true}')
+    cmd = ["track", "--yes", "--speed", "100", "--hand", f"right=tcp:127.0.0.1:{port}", "--at", "0:right:open",
+           "--at", "0.1:right:grasp", "--at", "60:right:release", "--result", str(result), "--log", str(log)]
+    code, err = _interrupt_mid_close(cmd, hand, signal.SIGTERM, mid=lambda: not result.exists())   # stale file removed
+    assert code == 128 + signal.SIGTERM and "INTERRUPTED: interrupted by SIGTERM during 0.1:right:grasp" in err
+    _assert_held_where_it_was(hand)
+    res = json.loads(result.read_text())
+    assert res["exit_code"] == code and res["interrupted"] == "SIGTERM" and res["in_progress"] == "0.1:right:grasp"
+    assert res["fired_actions"] == ["0.0:right:open"] and (res["fired"], res["planned"]) == (1, 3)
+    assert "1 of 3 actions had fired" in res["error"] and res["held_at"]["right"] == hand.f["angle_set"]
+    assert [e["event"] for e in res["events"]] == ["start", "open"]
+    assert json.loads(log.read_text().splitlines()[-1])["event"] == "interrupted"
+    stop()
+
+
+def test_sigint_during_a_grasp_holds_every_joint(tmp_path):
+    import signal
+
+    hand = sim.FakeHand()
+    port, stop = sim.serve_tcp(hand)
+    out = tmp_path / "grasp.json"
+    cmd = ["grasp", "--yes", "--speed", "100", "--hand", f"right=tcp:127.0.0.1:{port}", "--json", str(out)]
+    code, err = _interrupt_mid_close(cmd, hand, signal.SIGINT)
+    assert code == 128 + signal.SIGINT and "interrupted by SIGINT" in err
+    _assert_held_where_it_was(hand)
+    assert json.loads(out.read_text())["hands"]["held_at"]["right"] == hand.f["angle_set"]
+    stop()
+
+
+def test_grasp_is_refused_when_open_fingers_already_read_force(tmp_path, capsys):
+    idle = (10, 20, 300, 80, 0, 0)   # nothing in the hand; the limit is 0.5 x 150 = 75
+    hand = sim.FakeHand(force=idle)
+    port, stop = sim.serve_tcp(hand)
+    spec, out, result = ["--yes", "--speed", "1000", "--hand", f"right=tcp:127.0.0.1:{port}"], tmp_path / "g.json", tmp_path / "r.json"
+    assert ih.main(["grasp", *spec, "--json", str(out)]) == 2
+    text = capsys.readouterr().out
+    assert "GRASP REFUSED right, nothing moved" in text and "['middle', 'index']" in text and "run calibrate" in text
+    res = json.loads(out.read_text())["hands"]["right"]
+    assert not res["held"] and "not zeroed" in res["refused"] and hand.f["angle_set"] == [1000] * 6
+    # in track: that grasp is recorded as not held with the reason, later actions still fire, exit code 2
+    assert ih.main(["track", *spec, "--at", "0:right:grasp", "--at", "0.2:right:release", "--result", str(result)]) == 2
+    assert "TRACK DONE, A GRASP WAS REFUSED: 2/2 actions" in capsys.readouterr().out
+    res = json.loads(result.read_text())
+    assert res["exit_code"] == 2 and [e["event"] for e in res["events"]] == ["start", "grasp", "release"]
+    assert not res["grasps"][0]["held"] and "run calibrate" in res["grasps"][0]["refused"] and res["still_holding"] == {}
+    assert hand.f["angle_set"] == [1000] * 6
+    # the fraction is an option: at 3.0 the limit is 450 and the grasp runs (and stops at once on the 300 reading)
+    assert ih.main(["grasp", *spec, "--idle-fraction", "3.0"]) in (0, 1) and hand.f["angle_set"][0] == 0
+    stop()

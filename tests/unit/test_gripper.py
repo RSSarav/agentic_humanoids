@@ -243,3 +243,27 @@ def test_defaults_match_the_config_apart_from_the_contact_keys():
     rj = load_real_config().gripper.robot_json()
     assert all(g.DEFAULTS[k] == v for k, v in rj.items())
     assert set(g.DEFAULTS) - set(rj) <= {"contact_force", "contact_poll_s"}
+
+
+def test_cli_close_refuses_an_open_hand_whose_force_sensors_are_not_zeroed(tmp_path, capsys):
+    import json
+
+    _FakeHandHandler.fake = fake = g.FakeModbus(block=_OBJECT)
+    fake.regs[1582:1588] = [10, 20, 300, 80, 0, 0]  # idle readings with nothing in the hand; the limit is 75
+    srv = socketserver.TCPServer(("127.0.0.1", 0), _FakeHandHandler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    path = tmp_path / "gripper.json"
+    path.write_text(json.dumps(dict(g.DEFAULTS, hands={"right": {"ip": "127.0.0.1", "port": srv.server_address[1], "unit": 1}})))
+    args = ["--hand", "right", "--config", str(path)]
+    try:
+        assert g.main(["close", *args]) == 1
+        err = capsys.readouterr().err
+        assert "NOT MOVED" in err and "{2: 300, 3: 80}" in err and "calibrate" in err
+        assert not [w for w in fake.writes if w[0] == 1486] and fake.read(1546, 6) == g.DEFAULTS["open"]
+        assert g.main(["open", *args]) == 0  # an opening is not checked
+        fake.regs[1582:1588] = [0] * 6  # zeroed: the close runs, and a second close on the held object is not refused
+        assert g.main(["close", *args]) == 0 and g.main(["close", *args]) == 0
+        assert capsys.readouterr().out.count("stopped at contact") == 2 and fake.read(1486, 6) == [0, 0, 300, 300, 440, 0]
+    finally:
+        srv.shutdown()
+        srv.server_close()

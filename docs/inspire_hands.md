@@ -105,9 +105,16 @@ read from `gripper.json` when present. Its limits:
   target and is not watched.
 * An opening is not watched.
 
-Both stops compare the raw force reading with the threshold. With sensors that are not zeroed (idle readings of
-63-540 were measured before `calibrate`), a finger is held before it moves and the hand stays open: check `status`
-and calibrate first. `gripper.py close` exits 0 in that case, as it does for any close that stops short.
+Both stops compare the raw force reading with the threshold, so a sensor that is not zeroed (idle readings of
+63-540 were measured before `calibrate`) would hold its finger before it moves. Both tools check first: if a finger
+that is open and about to close already reads half the contact force (`--idle-fraction`, default 0.5, 0 = no check;
+`contact_idle_fraction` in `gripper.json`), nothing moves and the message says to run `calibrate`. An open finger
+that already touches something reads the same way and is refused too.
+* `grasp` prints `GRASP REFUSED` and exits 2.
+* `track` records that grasp as not held, with the reason in `refused`; later actions still fire; exit code 2.
+* `gripper.py close` prints `NOT MOVED` and exits 1 (`g1_task.sh` does not press when the close fails).
+
+A finger that is not open (already on an object, or resting on the thumb) is not checked.
 
 `grasp` and `track` take `--config gripper.json` (the file `g1_task.sh` writes for `gripper.py`) in place of
 `--hand`: the hands are the file's `hands`, and `contact_force` is the file's unless `--contact-force` is given.
@@ -140,12 +147,16 @@ python3 inspire_hand.py track --config gripper.json --track hand_schedule.json -
   action already due fires at once, with its lateness in `late_s`; the `start` event's `seen_late_s` is how long
   after time zero the tool started. A `--t0` more than `--wait` (600 s) ahead is refused.
 * No playback is watched in this mode: **the actions keep firing if the controller stops.** Whoever starts the tool
-  must stop it. Killing it during a grasp leaves the fingers commanded closed with nothing watching the force.
+  must stop it, with SIGTERM (or Ctrl-C). `track` and `grasp` then command every joint of every hand to its measured
+  angle, so no finger keeps closing unwatched, and exit with 128 + the signal number (143, 130). SIGKILL gives the
+  tool no chance to do this: the fingers keep their last command.
 * `--result FILE` is written once, at the end, through `FILE.tmp` and a rename: `t0`, `events`, `stopped_early`,
   `planned`, `fired`, `exit_code`, `grasps` (one entry per grasp: `held`, `contact`, `peak_force`, `late_s`) and
   `still_holding` (hands with joints in contact that were not released, with the lowest force seen on those joints).
-  When the tool refuses to run or loses a hand, the file holds `error` and `exit_code` 2. If the tool is killed, no
-  file is written; a file left by an earlier run has that run's `t0`.
+  When the tool refuses to run or loses a hand, the file holds `error` and `exit_code` 2. After SIGTERM or SIGINT it
+  holds `error`, `interrupted` (the signal), `in_progress` (the action that was cut short), `fired_actions`,
+  `held_at` (the angles each hand was commanded to) and the events so far. A `FILE` left by an earlier run is removed
+  when `track` starts.
 
 ## 7. Without hardware
 
@@ -163,11 +174,13 @@ Without hardware: the serial frames equal the bytes Unitree's driver sends (`dfx
 against the fake hand over Modbus TCP, the Inspire serial protocol and Modbus RTU, with and without an echoing RS-485
 adapter; the contact-stop grasp holds each blocked joint at its contact angle; `track` fires actions within 0.1 s
 of their time from a deploy-style log and drops them after the playback stops, and within 0.1 s of their time from
-`--t0`; `--result`, `--config` and a schedule with extra keys (`tests/unit/test_inspire_hand.py`, 29 cases).
+`--t0`; `--result`, `--config` and a schedule with extra keys; SIGTERM during a `track` grasp and SIGINT during a
+`grasp` (tool run as a subprocess) leave every joint commanded where it was; a grasp with idle force on open fingers
+is refused (`tests/unit/test_inspire_hand.py`, 32 cases).
 `gripper.py` against its own fake hand (`FakeModbus(block=...)`: fingers blocked at set angles, force rising with
 every reading while commanded past them): a close holds the blocked fingers at their contact angle with a peak force
 of 180 against the 4000 the fake reaches without the stop; an opening and a close on nothing send the same commands
-as before (`tests/unit/test_gripper.py`).
+as before; `close` on an open hand with idle force exits 1 without moving (`tests/unit/test_gripper.py`).
 
 On the lab G1, December 7, 2026, two RH56DFTP hands on Ethernet, tool run on the robot's computer over ssh
 (`AH_HAND_RUN_ON=robot`):
@@ -201,7 +214,10 @@ Not verified: anything `gripper.py` does on a real hand (its `open`, `close` and
 the fake: whether a real finger's force crosses 150 before it stalls, how far it overshoots in one 0.03 s reading
 interval, and whether all six joints closing together reach an object before they block each other); `track
 --start-on epoch` on the robot (clock agreement between the computer that picks `--t0` and the one running the tool
-is assumed, not checked); `--config` with the file `g1_task.sh` writes on the robot; `track` against the real controller (whether it writes `motion_playing.csv` while running or only
+is assumed, not checked); `--config` with the file `g1_task.sh` writes on the robot; the stop on a signal with a
+real hand (it closes the connection and opens a new one before commanding the hold; whether a real hand accepts that
+at once is not known); whether half the contact force separates an unzeroed sensor from a zeroed one on these hands
+(idle readings after `calibrate` were 0-2, and -111 to 7 after one close and open); `track` against the real controller (whether it writes `motion_playing.csv` while running or only
 when it exits is not known; if it writes late, the row's own clock column sets time zero when it reads as a clock,
 and `seen_late_s` reports the delay), the contact-stop `grasp` on a real hand (the handle grasps above closed to a fixed angle; whether the
 force reading crosses 150 in free motion, and the peak it reaches on an object, are not known), whether the

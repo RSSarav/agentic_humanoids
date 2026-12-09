@@ -18,6 +18,7 @@ Usage:
   inspire_hand.py clear --hand SPEC                  # clear latched faults (stall, overcurrent)
   inspire_hand.py calibrate --hand SPEC [--yes]      # MOVES: opens the hand, then zeroes the fingertip force sensors
   inspire_hand.py grasp --hand SPEC [--yes]          # MOVES: opens, closes the fingers, then the thumb; HELD or EMPTY
+                                                     # (REFUSED, exit 2, when an open finger already reads force)
   inspire_hand.py track --hand SPEC --at 12.5:right:grasp --at 20:right:release --start-on CSV [--yes]
                                                      # MOVES: timed actions from the start of a reference playback
   inspire_hand.py track --config gripper.json --track FILE --start-on epoch --t0 UNIX_SECONDS --result FILE [--yes]
@@ -39,6 +40,7 @@ import glob
 import json
 import os
 import select
+import signal
 import socket
 import struct
 import sys
@@ -66,6 +68,10 @@ SERIAL_GLOBS = ("/dev/ttyUSB*", "/dev/ttyACM*", "/dev/cu.usbserial*", "/dev/cu.w
 
 class HandError(Exception):
     """A hand did not answer, or answered something that is not a valid reply."""
+
+
+class Interrupted(Exception):
+    """SIGTERM or SIGINT arrived during grasp or track; the message is the signal's name."""
 
 
 # ---------------------------------------------------------------- links (bytes in, bytes out)
@@ -579,6 +585,16 @@ def grasp_close(hand, a):
     """
     stages = (((0, 1, 2, 3), a.fingers), ((5,), a.thumb_rot), ((4,), a.thumb_bend))
     target = [min(max(v, 0), 1000) for v in hand.read("angle_act")]
+    # force sensors not zeroed: an open joint that already reads force would be held where it is, so refuse instead
+    force, limit = hand.read("force_act"), a.idle_fraction * a.contact_force
+    loaded = [i for joints, angle in stages for i in joints
+              if angle < target[i] >= POSES["open"][i] - a.tol and force[i] >= limit > 0]
+    if loaded:
+        why = (f"force already {[force[i] for i in loaded]} on open {[FINGERS[i] for i in loaded]} (limit {limit:.0f} = "
+               f"{a.idle_fraction} x contact force {a.contact_force}): the force sensors are not zeroed, or something "
+               f"already presses on those fingers; run calibrate with nothing touching the fingers")
+        return dict(hand.snapshot(), target=target, goal=list(target), contact=[False] * 6, held=False,
+                    peak_force=force, contact_angle=[None] * 6, refused=why)
     goal, touched, peak = list(target), {}, [0] * 6
     for joints, angle in stages:
         for i in joints:
@@ -593,13 +609,15 @@ def grasp_close(hand, a):
 
 
 def grasp_line(name, res):
+    if res.get("refused"):
+        return f"GRASP REFUSED {name}, nothing moved: {res['refused']}"
     names = [f for f, c in zip(FINGERS, res["contact"]) if c]  # noqa: B905
     return (f"GRASP {'HELD' if res['held'] else 'EMPTY'} {name}: contact on {names or 'no joint'}; "
             f"peak force {max(res['peak_force'])}")
 
 
 def cmd_grasp(a, hands):
-    """Open, then grasp_close; prints HELD or EMPTY per hand."""
+    """Open, then grasp_close; prints HELD, EMPTY or REFUSED (exit code 2) per hand."""
     out, ok = {}, True
     for hand in hands:
         prepare(hand, a)
@@ -609,7 +627,7 @@ def cmd_grasp(a, hands):
         ok = ok and res["held"]
         print_snapshot(hand, res)
         print(grasp_line(hand.name, res))
-    return 0 if ok else 1, out
+    return 2 if any(r.get("refused") for r in out.values()) else 0 if ok else 1, out
 
 
 class Playback:
@@ -740,6 +758,7 @@ def cmd_track(a, hands):
     for hand in hands:
         prepare(hand, a)
     events, log = [], open(a.log, "a") if a.log else None
+    a.progress = prog = {"events": events, "planned": len(rows), "in_progress": None}   # read if interrupted
 
     def emit(rec, keep=True):
         rec = dict(rec, wall=round(time.time(), 3))
@@ -758,7 +777,7 @@ def cmd_track(a, hands):
                 raise HandError(f"track: no playback started in {a.start_on} within {a.wait:.0f} s; nothing moved")
             src.poll()
             time.sleep(a.poll)
-    t0 = src.t0 if src else a.t0 if epoch else time.time()
+    prog["t0"] = t0 = src.t0 if src else a.t0 if epoch else time.time()
     lag = src.lag if src else max(0.0, time.time() - t0)   # epoch: how long after time zero this tool started
     emit({"event": "start", "t0": round(t0, 3), "seen_late_s": round(lag, 3)})
     if epoch:
@@ -787,6 +806,7 @@ def cmd_track(a, hands):
             break
         late, hand = time.time() - t0 - t, by[name]
         rec = {"event": action, "t_s": t, "hand": name, "late_s": round(late, 3)}
+        prog["in_progress"] = f"{t}:{name}:{action}"
         if action == "grasp":
             res = grasp_close(hand, a)
             joints = [i for i in range(6) if res["contact"][i]]
@@ -794,6 +814,8 @@ def cmd_track(a, hands):
             ok = ok and res["held"]
             rec.update(held=res["held"], contact=res["contact"], peak_force=res["peak_force"],
                        angle=res["angle_act"], force=res["force_act"])
+            if res.get("refused"):
+                rec["refused"] = res["refused"]
             print(f"t={t:.2f} late {late:.2f} s  {grasp_line(name, res)}", flush=True)
         else:
             if name in holding:
@@ -802,19 +824,62 @@ def cmd_track(a, hands):
             rec["angle"] = settle(hand, range(6), POSES["open"], a.tol, a.timeout)[0]
             print(f"t={t:.2f} late {late:.2f} s  {action} {name}: angles {rec['angle']}", flush=True)
         emit(rec)
+        prog["in_progress"] = None
         fired += 1
     stopped = fired < len(rows)
+    refused = any(e.get("refused") for e in events)
     if stopped:
         emit({"event": "playback_stopped", "t_s": round(time.time() - t0, 3), "not_fired": len(rows) - fired})
         print(f"TRACK STOPPED: the playback ended before {len(rows) - fired} of {len(rows)} actions; the hands hold")
     else:
-        print(f"TRACK {'DONE' if ok else 'DONE, A GRASP WAS EMPTY'}: {fired}/{len(rows)} actions")
+        print(f"TRACK {'DONE' if ok else 'DONE, A GRASP WAS REFUSED' if refused else 'DONE, A GRASP WAS EMPTY'}: "
+              f"{fired}/{len(rows)} actions")
     if log:
         log.close()
-    return 0 if ok and not stopped else 1, {
+    return 2 if refused else 0 if ok and not stopped else 1, {
         "t0": t0, "events": events, "stopped_early": stopped, "planned": len(rows), "fired": fired,
         "grasps": [e for e in events if e["event"] == "grasp"],                 # each has held, contact, peak_force
         "still_holding": {n: {"joints": j, "lowest_force": low} for n, (j, low) in holding.items() if j}}
+
+
+def _interrupt(signum, frame):
+    for s in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(s, signal.SIG_IGN)   # one stop is under way: let it finish
+    raise Interrupted(signal.Signals(signum).name)
+
+
+def hold_all(hands):
+    """Command every joint of every hand to its measured angle, each over a new connection (the old one may be in the
+    middle of a request). Returns {hand name: the angles commanded, or why the hand could not be held}."""
+    held, fresh = {}, []
+    for hand in hands:
+        try:
+            hand.close()
+            hand = Hand(f"{hand.name}={hand.kind}:{hand.target}#{hand.unit}")
+            fresh.append(hand)
+            held[hand.name] = [min(max(v, 0), 1000) for v in hand.read("angle_act")]
+            hand.write("angle_set", held[hand.name])
+        except (HandError, OSError) as e:
+            held[hand.name] = f"NOT HELD: {e}"
+    hands[:] = fresh
+    return held
+
+
+def interrupted(a, hands, signame):
+    """After SIGTERM or SIGINT in grasp or track: hold_all, then (exit code 128 + signal number, result with error)."""
+    held, prog = hold_all(hands), getattr(a, "progress", {})
+    fired = [f"{e['t_s']}:{e['hand']}:{e['event']}" for e in prog.get("events", []) if e["event"] in TRACK_ACTIONS]
+    cur = prog.get("in_progress")
+    error = (f"interrupted by {signame}" + (f" during {cur}" if cur else "")
+             + (f"; {len(fired)} of {prog['planned']} actions had fired: {fired or 'none'}" if prog else "")
+             + f"; every joint was commanded to its measured angle: {held}")
+    print(f"INTERRUPTED: {error}", file=sys.stderr, flush=True)
+    if getattr(a, "log", None):
+        with open(a.log, "a") as f:
+            f.write(json.dumps({"event": "interrupted", "signal": signame, "in_progress": cur, "held_at": held,
+                                "wall": round(time.time(), 3)}) + "\n")
+    return 128 + signal.Signals[signame].value, dict(prog, error=error, interrupted=signame, fired_actions=fired,
+                                                     fired=len(fired), held_at=held)
 
 
 def confirm(a, what):
@@ -879,6 +944,9 @@ def main(argv=None):
             p.add_argument("--contact-force", type=int,
                            help=f"fingertip force at which a joint stops closing (default {CONTACT_FORCE})")
             p.add_argument("--poll", type=float, default=0.03, help="seconds between force readings while closing")
+            p.add_argument("--idle-fraction", type=float, default=0.5,
+                           help="refuse a grasp (exit 2) when an open joint about to close already reads this fraction "
+                                "of --contact-force: its force sensor is not zeroed, run calibrate (default 0.5; 0 = no check)")
         if name == "wiggle":
             p.add_argument("--delta", type=int, default=200, help="how far each joint moves, of 1000 (default 200)")
             p.add_argument("--joints", nargs="+", choices=FINGERS, help="only these joints")
@@ -890,15 +958,29 @@ def main(argv=None):
     try:
         if a.cmd == "probe":
             return cmd_probe(a)
+        if a.cmd == "track" and a.result and os.path.exists(a.result):
+            try:
+                os.remove(a.result)   # a result left by an earlier run must not be taken for this one
+            except OSError as e:
+                raise HandError(f"--result {a.result}: cannot remove the old file ({e.strerror})") from None
         if a.cmd in ("grasp", "track"):
             load_config(a)
         if a.cmd in MOVING and not confirm(a, f"About to {a.cmd} {', '.join(a.hand)}"):
             return 2
-        hands = [Hand(s) for s in a.hand]
+        hands, old = [Hand(s) for s in a.hand], {}
         try:
+            if a.cmd in ("grasp", "track"):   # SIGTERM / SIGINT: hold every joint where it is, then report and exit
+                try:
+                    old = {s: signal.signal(s, _interrupt) for s in (signal.SIGTERM, signal.SIGINT)}
+                except ValueError:            # not the main thread: signals keep their usual effect
+                    pass
             code, out = {"status": cmd_status, "clear": cmd_clear, "wiggle": cmd_wiggle, "move": cmd_move,
                          "calibrate": cmd_calibrate, "grasp": cmd_grasp, "track": cmd_track}[a.cmd](a, hands)
+        except Interrupted as e:
+            code, out = interrupted(a, hands, str(e))
         finally:
+            for s, h in old.items():
+                signal.signal(s, h)
             for hand in hands:
                 hand.close()
         if a.json:

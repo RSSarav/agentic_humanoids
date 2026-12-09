@@ -145,7 +145,7 @@ class FakeModbus:
     def read(self, addr: int, n: int) -> list[int]:
         if addr == 1582:  # a force reading: blocked fingers commanded past their object press harder
             for i, a in self.block.items():
-                if self.regs[1486 + i] < a:
+                if self.regs[1486 + i] < a and self.regs[1546 + i] <= a:  # on the object, commanded past it
                     self.regs[1582 + i] = min(self.force_max, self.regs[1582 + i] + self.force_step)
         return list(self.regs[addr:addr + n])
 
@@ -275,6 +275,18 @@ def main(argv: list[str] | None = None) -> int:
                       f" width {hand.width():.2f}, forces {hand.forces()}", flush=True)
                 continue
             hand.configure()
+            # contact stop: a finger resting at its open preset that already reads force has an unzeroed sensor and
+            # would be held open at once; say so and exit 1 instead of reporting a close that closed nothing
+            act, force, goal = hand.angles(), hand.forces(), jaw_angles(target, cfg)
+            frac = cfg.get("contact_idle_fraction", 0.5)  # optional gripper.json key
+            limit = frac * cfg["contact_force"]
+            bad = {i: force[i] for i in range(6) if cfg["open"][i] != cfg["closed"][i]
+                   and goal[i] < act[i] >= cfg["open"][i] - 1000 * cfg["settle_tol"] and force[i] >= limit}
+            if bad:
+                print(f"{side} {h['ip']}: NOT MOVED: open fingers already read force {bad} (limit {limit:.0f} = {frac} x "
+                      f"contact force): the force sensors are not zeroed, or something presses on them; run inspire_hand.py calibrate", file=sys.stderr)
+                rc = 1
+                continue
             ang = hand.set_width(target)
             w, t = hand.wait(target)
             print(f"{side} {h['ip']}: set width {target:.2f} -> angles {ang}; measured width {w:.2f} after {t:.1f} s", flush=True)
