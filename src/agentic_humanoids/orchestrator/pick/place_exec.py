@@ -7,6 +7,9 @@ Called by :func:`~.execute.execute_pick_skill`. Engineering, not generated. Step
    ``opening_margin_m``); the first point with an exact arm IK pose wins (body fixed at the measured pelvis). Without
    one: ``place.fallback: closest_reachable`` (:mod:`.place_search`). The release height is therefore the lowest one the
    standing arm reaches (a floor basket beside the robot needs ~0.4 m; a basket on a stand, a few cm).
+   The agent may choose instead (``SkillRequest.options``): ``release_height_m`` (only that height is tried) and/or
+   ``release_point`` (``center`` | ``toward_hand`` | ``near_edge``; ``auto`` = all three in that order). An explicit
+   choice is never replaced by the fallback search: without an arm pose the place fails ``ik`` and the agent decides.
 2. **Move without releasing** (``place_reference(..., release=False)``; the grasp window stays open).
 3. **Close the loop** (``max_release_corrections``): re-measure the pelvis and the held object. The tracking error is
    the measured object minus the object predicted by forward kinematics of the commanded arm pose at the MEASURED
@@ -41,7 +44,10 @@ from agentic_humanoids.frames import Pose, quat_from_yaw, quat_to_mat, quat_yaw
 from agentic_humanoids.orchestrator.geometry import robot_base_pose
 from agentic_humanoids.schemas import ExecutionStatus
 
-__all__ = ["run_place", "release_candidates", "footprint_half"]
+__all__ = ["run_place", "release_candidates", "footprint_half", "RELEASE_POINTS"]
+
+#: ``place`` option ``release_point`` (agent-chosen); the last three are the order :func:`release_candidates` returns
+RELEASE_POINTS = ("auto", "center", "toward_hand", "near_edge")
 
 
 def footprint_half(obj: dict, quat_w) -> np.ndarray:
@@ -155,6 +161,7 @@ def run_place(req, rt, extra: dict, timings: dict, writer) -> Any:
     t1 = time.time()
     pel = sim.pelvis_pose()
     side = sim.side
+    metrics["hand"] = side
     last = rt.last_reference
     q_from = np.asarray(last.q[-1], dtype=np.float64) if last is not None else np.asarray(sim.robot_state()["q"], dtype=np.float64)
     rel = sim.attach_rel()
@@ -167,7 +174,19 @@ def run_place(req, rt, extra: dict, timings: dict, writer) -> Any:
     half_w = footprint_half(o, o_now.get("quat", [1.0, 0.0, 0.0, 0.0]))  # held orientation (the snap made it axis-aligned)
     # legacy release_heights_m put the centre h + r above the rim: lowest point h + r - half height
     clearances = list(plc.release_clearances_m) or [float(h) + r - float(half_w[2]) for h in plc.release_heights_m]
+    # agent-chosen "how" (SkillRequest.options): one release height, and/or one of the three release points
+    opt_h, opt_pt = req.options.get("release_height_m"), str(req.options.get("release_point") or "auto")
+    if opt_pt not in RELEASE_POINTS:
+        extra["failure_mode"] = "request"
+        return _result(req, ExecutionStatus.ERROR, metrics=metrics, extra=extra,
+                       error=invalid_request(f"release_point must be one of {RELEASE_POINTS}", stage="request", detail={"reason": "release_point"}))  # fmt: skip
+    if opt_h is not None:
+        clearances = [float(opt_h)]
     cands = release_candidates(lo, hi, half_w, np.asarray(o_now["pos"], dtype=np.float64)[:2], clearances, plc.opening_margin_m)
+    if opt_pt != "auto":  # release_candidates gives (center, toward_hand, near_edge) per height
+        k_pt = RELEASE_POINTS.index(opt_pt) - 1
+        cands = cands[k_pt::3]
+    extra["place_options"] = {"release_height_m": opt_h, "release_point": opt_pt}
     ref = pinfo = None
     tried: list[dict] = []
     target = palm_tgt = None
@@ -182,7 +201,7 @@ def run_place(req, rt, extra: dict, timings: dict, writer) -> Any:
             ref = None
     extra["place_tried"] = tried
     release_mode = "ordered" if ref is not None else None
-    if ref is None and plc.fallback == "closest_reachable":
+    if ref is None and plc.fallback == "closest_reachable" and opt_h is None and opt_pt == "auto":  # an explicit choice is not overridden
         from agentic_humanoids.orchestrator.pick.place_search import closest_reachable_release
 
         ref, pinfo, pred, tried2 = closest_reachable_release(q_from, body.pos, body.quat, side, relp, approach, lo, hi, float(max(half_w[:2])),

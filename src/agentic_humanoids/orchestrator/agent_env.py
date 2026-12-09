@@ -59,7 +59,10 @@ __all__ = ["SkillToolEnv", "WRIST_RESULT_KEYS", "wrist_angles_deg"]
 #: rotate_wrist metrics the model sees in ``data["wrist"]``
 WRIST_RESULT_KEYS = ("start_deg", "requested_target_deg", "commanded_target_deg", "measured_final_deg", "achieved_delta_deg",
                      "requested_error_deg", "clamped", "fell", "still_attached")  # fmt: skip
-_METRIC_KEYS = ("success", "fell", "released", "lift_m", "release_from_centre_mm", "final_obj_in_aabb")
+#: what the model sees of a skill result: measured values only (release_from_centre_mm is the FK plan, so it is not shown)
+_METRIC_KEYS = ("success", "fell", "released", "still_holding", "lift_m", "release_measured_from_centre_mm",
+                "release_clearance_above_rim_m", "container_reason", "final_obj_in_aabb", "hand",
+                "shift_measured_dx_m", "shift_measured_dy_m", "shift_measured_yaw_deg")  # fmt: skip
 
 
 def wrist_angles_deg(q: Any) -> dict[str, float]:
@@ -195,7 +198,7 @@ class SkillToolEnv:
                 return ToolResult(ok=False, error_code="INVALID_REQUEST", message=f"{object_id!r} is not in the scene",
                                   data={"state": self.get_state()})  # fmt: skip
             req = SkillRequest(skill_id=skill_id, object_id=object_id, seed=self.seed, request_id=rid,
-                               target={"position": pos, "frame": "world"})  # fmt: skip
+                               target={"position": pos, "frame": "world"}, options=dict(arguments or {}))  # fmt: skip
         held_before = self.get_state()["holding"]
         info = {"k": k, "skill_id": skill_id, "object_id": object_id, "arguments": dict(arguments or {})}
         if self.on_call is not None:
@@ -233,6 +236,8 @@ class SkillToolEnv:
             data["grasp_mode"] = ex["grasp_mode"]
         if ex.get("failure_mode"):
             data["failure_mode"] = ex["failure_mode"]
+        if res.error is not None and res.error.detail:  # e.g. place out_of_reach: err_xy_mm, still_holding
+            data["error_detail"] = {k: v for k, v in res.error.detail.items() if isinstance(v, (str, int, float, bool)) or v is None}
         if res.skill_id == "rotate_wrist":
             data["wrist"] = {"side": ex.get("side"), "axis": ex.get("axis"), "limits_deg": ex.get("limits_deg"),
                              **{k: res.metrics.get(k) for k in WRIST_RESULT_KEYS if k in res.metrics}}  # fmt: skip

@@ -42,6 +42,8 @@ skills:
     accepts_classes: [mug, ball, bottle]
     requires: [standing, hand_free, "visible($obj)", "reachable($obj)"]
     effects: ["holding($obj)"]
+    arguments:                   # optional "how" choices of the loop tool (an object skill's arguments are never required)
+      hand: {type: string, enum: [left, right], description: "Which hand grasps (robot's left = +y). Omit to let the skill choose the hand on the object's side. The hand that holds the object also places it."}
   pick_top_table:
     agent_enabled: false
     accepts_classes: [mug, ball, bottle, box]
@@ -86,13 +88,36 @@ skills:
     accepts_classes: ["*"]
     requires: [standing, "visible($obj)"]
     effects: ["reachable($obj)"]
-  place:                       # DOES NOT EXIST in skills.yaml yet (plan-only; no upstream place/drop generator)
+  place:                       # not in skills.yaml (nothing is generated): executor kind engineered_place (orchestrator/pick/place_exec.py)
     planned: true
     agent_enabled: false
     description: "Place the held object into a container (basket/box/bin) in front of the robot, then release it."
+    # (not released while it is not over the opening: the result is out_of_reach with the measured offset, object still held)
     accepts_classes: [basket, box, bin]
     requires: [standing, "holding(*)", "visible($obj)", "reachable($obj)"]
     effects: ["in($held,$obj)", "!holding($held)"]
+    arguments:                   # optional "how" choices of the loop tool
+      release_height_m: {type: number, minimum: 0.02, maximum: 0.8, description: "Height of the held object's lowest point above the container rim at release, metres. Lower = less bounce, but harder to reach. Omit for the lowest height the arm reaches."}
+      release_point: {type: string, enum: [auto, center, toward_hand, near_edge], description: "Where over the opening to release: the centre, half-way toward the holding hand, or the edge nearest the hand (shortest reach). auto (default) tries them in that order."}
+  return_to_ready:             # executor kind ready (orchestrator/executors/ready.py): arms back to the ready posture
+    planned: true
+    agent_enabled: false
+    description: "Bring both arms back to the ready posture (a held object stays held). Use between a place and the next pick, or before retrying a place from a fresh arm pose."
+    accepts_classes: []
+    requires: [standing]
+    effects: []
+    arguments: {}
+  shift_stance:                # orchestrator/pick/shift_stance.py: one bounded step from the measured walk bank
+    planned: true
+    agent_enabled: false
+    description: "Take one step to move the robot's standing position (robot frame: x forward, y left), e.g. toward a container that is out of reach. The step is the recorded forward walking clip that best matches the request: no backward steps, moves under 4 cm are not stepped, and the sideways / turning part is only approximate. The result reports the MEASURED move; perceive again after it."
+    accepts_classes: []
+    requires: [standing]
+    effects: []
+    arguments:
+      dx_m: {type: number, minimum: 0.0, maximum: 0.25, description: "Forward move, metres (0 for a sideways / turning step)."}
+      dy_m: {type: number, minimum: -0.2, maximum: 0.2, description: "Left (+) / right (-) move, metres."}
+      dyaw_deg: {type: number, minimum: -30, maximum: 30, description: "Turn left (+) / right (-), degrees."}
 
 profiles:
   p0: "skills enabled as shipped (agent_enabled true here AND in the registry)"

@@ -374,7 +374,8 @@ class AgentLoop:
             if name in ("done", "report_infeasible"):
                 return ToolResult(ok=True, message=name), scene
             if "object_id" in spec.parameters.get("properties", {}):
-                return env.run_skill(name, args["object_id"]), scene
+                opts = {k: v for k, v in args.items() if k != "object_id"}  # optional "how" choices (tools.skill_options)
+                return (env.run_skill(name, args["object_id"], opts) if opts else env.run_skill(name, args["object_id"])), scene
             return env.run_skill(name, None, dict(args)), scene  # object-less skill: semantic arguments (rotate_wrist)
         except AHError as e:
             return ToolResult(ok=False, error_code=e.info.code.value, message=e.info.message), scene
