@@ -20,6 +20,7 @@ This README is drafted from each file's own docstring or header comment (`script
 | `m4_plan.yaml` | M4 headline launch planner settings (agentic_humanoids.eval.m4_plan): run-time model for the wall-time estimate. |
 | `press_verify.yaml` | Offline geometric re-verification of button presses from a run's telemetry (eval.press_verify): the headline for runs recorded |
 | `protocol_v1.yaml` | Experiment protocol v1 (issue 084) + pre-registration (issue 117), machine-readable half. |
+| `sort_mvp.yaml` | M11 Sort MVP benchmark (docs/plan_generalist_mvp.md): the pre-registered protocol, machine-readable. Validated by |
 | `sweep.yaml` | Sweep runner settings (issue 094). Loaded by agentic_humanoids.eval.sweep_config.load_sweep_config(). |
 | `ablations/` | see `ablations/README.md` |
 | `noise/` | see `noise/README.md` |

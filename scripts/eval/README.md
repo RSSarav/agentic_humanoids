@@ -24,4 +24,5 @@ This README is drafted from each file's own docstring or header comment (`script
 | `run_regression.sh` | Benchmark regression suite (issue 100). Writes runs/regression/<UTC stamp>/report.{json,md}; exit 0 pass / 1 fail. |
 | `run_sweep.sh` | Start (or resume) an experiment sweep in the background (issue 094). The launcher itself runs on the CPU; it fans the |
 | `snapshot_code.sh` | Freeze the code for a benchmark: copy src/, configs/, scripts/, tests/, schemas/ and pyproject.toml into |
+| `sort_benchmark.py` | Sort MVP benchmark (plan M11): merge the per-layout sort runs of every condition and write the pre-registered table. |
 | `timing_report.py` | Execution-time report (issue 155, part c) over analysed button experiments: robot time and compute time per arm and per |
