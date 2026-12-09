@@ -95,14 +95,16 @@ def test_bad_generator_output_is_a_structured_error(tmp_path):
 
 @pytest.fixture
 def yaml_only_skill(tmp_path, monkeypatch):
-    """configs/skills.yaml + ``tap_point`` (constraint preset ``wrist_reach_hold``, pipeline ``tap``) and
-    configs/motiongen/profiles.yaml + pipeline ``tap`` -> bundle ``tap_fake`` (generator ``fake``)."""
+    """configs/skills.yaml + ``tap_point`` (an existing constraint preset, ``wrist_punch``: right wrist at the target
+    on frames [20, 40) of the clip; pipeline ``tap``) and configs/motiongen/profiles.yaml + pipeline ``tap`` -> bundle
+    ``tap_fake`` (generator ``fake``). A walk-up preset (``wrist_press``, contact ~13 frames for a near target) would
+    not do: the Button_Press importer's phase schedule needs ~20 frames before the contact."""
     cat = yaml.safe_load(default_catalogue_path().read_text())
     sk = copy.deepcopy(cat["skills"]["reach"])
     sk.update(status="experimental", status_reason="M2 contract test: a skill made of YAML only",
               aliases=["tap the point"])
-    sk["motion"].update(text="a person stands in place and taps a point", pipeline="tap", default_variant="stand",
-                        variants={"stand": {}})
+    sk["motion"].update(text="a person stands in place and taps a point", preset="wrist_punch", pipeline="tap",
+                        default_variant="stand", variants={"stand": {}})
     sk["agent"]["enabled"] = False
     cat["skills"]["tap_point"] = sk
     prof = yaml.safe_load(default_profiles_path().read_text())
