@@ -110,11 +110,23 @@ def test_tabletop_preset_frames_the_sort_scene():
 
     w, cl = cams["world"], cams["closeup"]
     assert inside(w, table + basket + cubes + robot, margin=10)
-    assert inside(cl, basket + cubes, margin=30)
-    # the cube held at lift height (pick then carry, ~1.15-1.45 m) stays below the 2-line banner (~70 px)
-    held = [(x, y, z) for x in (0.35, 0.6) for y in (-0.3, 0.1) for z in (1.15, 1.45)]
-    uv = project(cl, held)
-    assert inside(cl, held, margin=8) and uv[:, 1].min() >= 70
+    assert inside(cl, basket + cubes, margin=20)
+    # the cube held at lift height (pick lift 0.25 m from the 0.89 m strip -> ~1.15 m; 1.2 m margin) stays in frame
+    held = [(x, y, z) for x in (0.35, 0.6) for y in (-0.3, 0.1) for z in (1.0, 1.2)]
+    assert inside(cl, held, margin=8)
+    # a true close-up: every 6 cm cube on the strip spans >= 80 px (smaller side of its projected bounding box)
+    for c in cubes:
+        corners = [(c[0] + dx, c[1] + dy, c[2] + dz) for dx in (-0.03, 0.03) for dy in (-0.03, 0.03) for dz in (-0.03, 0.03)]
+        uv = project(cl, corners)
+        assert min(np.ptp(uv[:, 0]), np.ptp(uv[:, 1])) >= 80
+    # the basket floor is not hidden under the table top (segment eye -> floor centre misses the top slab)
+    (bx, by, _), top_z = np.mean(basket, axis=0), table[1][2]
+    eye, floor = np.asarray(cl.eye_m), np.array([bx, by, 0.02])
+    s = (top_z - floor[2]) / (eye[2] - floor[2])
+    x_at_top = floor[0] + s * (eye[0] - floor[0])
+    y_at_top = floor[1] + s * (eye[1] - floor[1])
+    xs, ys = sorted({p[0] for p in table}), sorted({p[1] for p in table})
+    assert not (xs[0] <= x_at_top <= xs[1] and ys[0] <= y_at_top <= ys[1])
     assert camera_set(load_video_config(), None).keys() == {"world"}   # no preset: world camera only
 
 
@@ -181,6 +193,28 @@ def test_banner_styles_are_visible():
     assert ((top[:, 0] > 180) & (top[:, 1] < 60)).any()            # red alert background
     assert ((top[:, 0] > 200) & (top[:, 1] > 180) & (top[:, 2] < 100)).any()   # yellow attachment text
     assert (out[-10:, -10:] != 120).any() and (out[-10:, :10] == 120).all()     # source tag bottom-right only
+
+
+def test_banner_fits_each_composite_panel():
+    """A real-run banner line (wider than a 1280 px panel at 24 px) wraps inside the panel: the right-most columns stay
+    untouched, and every field of the line is still drawn (more rows, not cut text)."""
+    from agentic_humanoids.sim.cameras.overlay import _font, base_lines, wrap_lines
+
+    labels = {"skill": "place(basket)", "phase": "place", "run": "t_sort_probe_L0_s0",
+              "last": "pick_side_table(cube_red) SUCCEEDED (pick_success)"}
+    lines = base_lines(31.48, labels, attached="cube_red")
+    img = np.full((720, 1280, 3), 120, np.uint8)
+    out = burn_banner(img, lines, source="Isaac Sim RTX camera - physics simulation")
+    assert (out[:150, -2:] == 120).all()                         # banner strip ends inside the panel
+    from PIL import Image, ImageDraw
+
+    d, f = ImageDraw.Draw(Image.new("RGB", (8, 8))), _font(24)
+    assert d.textlength(lines[0].text, font=f) > 1280 - 20       # the case that clipped before
+    wrapped = wrap_lines(lines, 1280 - 14, lambda s: d.textlength(s, font=f))
+    assert len(wrapped) == 3 and "   ".join(ln.text for ln in wrapped[:2]) == lines[0].text
+    assert all(d.textlength(ln.text, font=f) <= 1280 - 14 for ln in wrapped)
+    narrow = burn_banner(np.full((90, 160, 3), 120, np.uint8), lines)   # tiny panel: wraps at spaces, never raises
+    assert (narrow[:, -1] == 120).all()
 
 
 class _FakeScene:

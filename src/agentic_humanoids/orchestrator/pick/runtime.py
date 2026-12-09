@@ -107,6 +107,28 @@ class PickRuntimeBase:
     """
 
     step_s = 0.02
+    #: UI state sampler (``common.events.StateSampler``; set by ``orchestrator.events.attach_events``), None = off
+    state_sampler: Any = None
+    #: UI event emitter (``common.events.EventEmitter``), None = no events
+    ui_events: Any = None
+
+    def _sample_state(self, root_pos: Any, root_quat: Any, q: Any, obj_poses: dict[str, Pose]) -> None:
+        """Feed the UI :class:`~agentic_humanoids.common.events.StateSampler` (no-op without one; cheap when not due).
+
+        Example:
+            >>> import tempfile
+            >>> from agentic_humanoids.common.events import StateSampler
+            >>> b = PickRuntimeBase(); b._window_reset(); b.state_sampler = StateSampler(tempfile.mkdtemp(), hz=10.0)
+            >>> b._sample_state([0, 0, 0.78], [1, 0, 0, 0], [0.0] * 29, {"cube": Pose([0.5, 0, 0.9])}); b.state_sampler.n
+            1
+        """
+        ss = self.state_sampler
+        if ss is None:
+            return
+        t = self._step * self.step_s
+        if ss.due(t):
+            ss.sample(t, root_pos=root_pos, root_quat=root_quat, q=q, objects=obj_poses, attached=self.attached(),
+                      window=bool(self.window_open))  # fmt: skip
 
     def _base_init(self) -> None:
         self.recorder = StepRecorder()
@@ -573,6 +595,7 @@ class IsaacPickRuntime(RunVideoMixin, PickRuntimeBase):
             obj_pos=np.stack([obj_poses[o].pos for o in ids]), obj_quat=np.stack([obj_poses[o].quat for o in ids]),
             terminated=bool(s.get("terminated", False)))  # fmt: skip
         self._last_obj_poses = obj_poses
+        self._sample_state(s["root_pos"], s["root_quat"], s["q"], obj_poses)
         self._video_step(self._step * self.step_s)
 
     # ------------------------------------------------------------------ video hooks (orchestrator.video)

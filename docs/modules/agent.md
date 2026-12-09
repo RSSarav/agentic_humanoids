@@ -44,7 +44,9 @@ instruction + SceneGraph -> tools generated from the skill registry -> prompt (c
   `SkillRequest(skill_id="play_motion", options={"clip": motion})`. A missing or unknown clip, an object on
   `play_motion`, or `motion` on another skill is `AGENT_INVALID_OUTPUT`.
 * `rotate_wrist` (wave2) is an object-less skill with semantic arguments (`skill_semantics.yaml` `arguments`:
-  `side` left/right, `axis` roll/pitch/yaw, `angle_deg` -180..180). It is a **loop tool** (`tools.derive_tools`, when
+  `side` left/right, `axis` roll/pitch/yaw, and exactly one of `angle_deg` (relative) / `target_deg` (absolute joint
+  angle), both -180..180; `arguments_required: [side, axis]`, the skill rejects both / neither angle with
+  `INVALID_REQUEST`). It is a **loop tool** (`tools.derive_tools`, when
   listed in `configs/agent/loop.yaml` `tools.skills`; not in the default list): the agent never sends joint values, the
   orchestrator (`orchestrator.wrist`) builds the motion. `ToolEnv.run_skill(skill_id, object_id, arguments=None)` gets
   `object_id=None` and the arguments. The call is `ok` only when the requested angle is reached (a limit-cut request
@@ -72,13 +74,21 @@ from agentic_humanoids.agent.loop import AgentLoop, ToolEnv, LoopResult
 from agentic_humanoids.agent.tools import derive_tools
 from agentic_humanoids.agent.fake_sort import FakeSortExecutor, InjectedFailure
 derive_tools(registry, scene_graph, cfg=None, provider_format="neutral")   # perceive, get_state, <skills>(object_id) or <skill>(**arguments), done, report_infeasible
-AgentLoop(provider, registry=None, cfg=None, *, clock=time.monotonic, observer=None)
-  .run(instruction, env: ToolEnv, budget=None) -> LoopResult   # status done | infeasible | budget_exhausted | provider_error
+AgentLoop(provider, registry=None, cfg=None, *, clock=time.monotonic, observer=None, events=None)
+  .run(instruction, env: ToolEnv, budget=None, events=None) -> LoopResult   # status done | infeasible | budget_exhausted | provider_error
 # ToolEnv: perceive() -> SceneGraph; get_state() -> dict; run_skill(skill_id, object_id, arguments=None) -> ToolResult(ok, error_code, message, data)
 env = FakeSortExecutor(failures=[InjectedFailure("place", "bucket_green")])
 res = AgentLoop(make_provider("mock_loop")).run("sort the cubes by colour", env)
 res.status, env.verdict()["n_sorted"]                            # ('done', 3)
 ```
+
+UI events (M7): with an `EventEmitter` (``events=`` on the loop or on `run`, or the environment's `env.events`) the
+loop writes the agentic trace: `session_state` and `user_message` at the start, a `perception_result` for its own
+perceive calls (unless the environment emits one, `env.emits_perception`), `agent_text`, `tool_call_start`
+(`tool_kind`, `attempt`, `retry_of` = the previous call with the same tool and arguments when it failed) and `tool_call_result`
+(`ok` / `failed` / `rejected`, duration, the data the model saw, `why`), `error` for a reply without a tool call or a
+provider failure, and `session_state` + `task_complete` (task verdict from `env.verdict()` when present) at the end.
+Events the environment emits while a call runs carry that call's `call_id`. Schema: [schemas.md](schemas.md#ui-events-m7).
 
 Providers for the loop: `mock_loop` (deterministic test double), `claude_cli` (local `claude -p` with
 `--json-schema`, one tool call per process, no API key) and `replay` with a by-hash cassette recorded through

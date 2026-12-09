@@ -9,7 +9,7 @@ runtime without a reset, so a held object carries over from ``pick_side_table`` 
   position of the object id>, "frame": "world"})``; the id is the one the model named (never rewritten), the position
   comes from the simulator's object poses (privileged ground truth) or the scene spec (containers);
 * object-less argument skills (``rotate_wrist``): ``SkillRequest(skill_id, options=arguments)`` with the model's
-  semantic arguments verbatim (side / axis / angle_deg; the tool schema already bounded them).
+  semantic arguments verbatim (side / axis / angle_deg or target_deg; the tool schema already bounded them).
 
 The ``ToolResult`` is ``ok`` only when the API-2 status is ``SUCCEEDED``; ``error_code`` / ``message`` come from the
 ``ExecutionResult`` error (or its ``failure_mode``), ``data`` carries ``state`` (``holding``, ``placed`` and the current
@@ -17,6 +17,11 @@ wrist joint angles ``wrist_deg``), the skill's compact metrics and, for ``rotate
 requested and limit angles: the model can choose a smaller angle near a limit). Pick / place / held-object rotate results
 disclose ``grasp_mode`` (attachment grasp). Every call is kept in :attr:`SkillToolEnv.calls` (request, status, metrics).
 Never raises for a failed skill.
+
+UI events (M7): with an emitter (``events=`` or the runtime's ``extra["events"]``), :meth:`SkillToolEnv.perceive` emits
+``perception_result`` (backend and algorithm from :func:`~agentic_humanoids.orchestrator.events.perceiver_info`, the
+objects found, the duration) and every skill call emits API-2's ``skill_start`` / ``detector_status`` /
+``skill_result`` (inside the agent's tool call, so they carry its ``call_id``).
 
 Example (kinematic pick fake, no GPU; the rotation needs no motion bank):
     >>> from agentic_humanoids.orchestrator.pick.config import load_pick_config
@@ -34,6 +39,8 @@ Example (kinematic pick fake, no GPU; the rotation needs no motion bank):
     >>> r = env.run_skill("rotate_wrist", None, {"side": "right", "axis": "roll", "angle_deg": 90})
     >>> r.ok, r.error_code, r.data["wrist"]["limits_deg"]
     (False, 'TARGET_UNREACHABLE', [-111.0, 111.0])
+    >>> env.grasp_mode is None
+    True
 """
 
 from __future__ import annotations
@@ -78,14 +85,19 @@ class SkillToolEnv:
         run_dir: optional folder; call ``k`` writes its API-2 run under ``<run_dir>/call<k>_<skill_id>``.
         seed: ``SkillRequest.seed`` of every call.
         on_call: optional ``on_call(phase, info)`` hook, ``phase`` = ``start`` | ``end`` (e.g. a video label).
+        events: optional UI :class:`~agentic_humanoids.common.events.EventEmitter`; it is attached to the runtime
+            (``orchestrator.events.attach_events``). Default: the runtime's own emitter, if any.
 
     Example:
-        >>> SkillToolEnv.__name__
-        'SkillToolEnv'
+        >>> SkillToolEnv.__name__, SkillToolEnv.emits_perception
+        ('SkillToolEnv', True)
     """
 
+    #: :meth:`perceive` emits its own ``perception_result`` (the agent loop does not emit a second one)
+    emits_perception = True
+
     def __init__(self, runtime: Any, perceiver: Any = None, *, run_dir: str | Path | None = None, seed: int = 0,
-                 on_call: Any = None) -> None:  # fmt: skip
+                 on_call: Any = None, events: Any = None) -> None:  # fmt: skip
         from agentic_humanoids.orchestrator.pick.execute import pick_runtime_of
         from agentic_humanoids.orchestrator.pick.instruction import GTPickPerceiver
 
@@ -98,14 +110,65 @@ class SkillToolEnv:
         self.on_call = on_call
         self.placed: dict[str, str] = {}
         self.calls: list[dict[str, Any]] = []
+        if events is not None:
+            from agentic_humanoids.orchestrator.events import attach_events
+
+            attach_events(runtime, events)
+
+    @property
+    def events(self) -> Any:
+        """The runtime's UI event emitter (None = no events).
+
+        Example: see :meth:`perceive`.
+        """
+        from agentic_humanoids.common.events import emitter_of
+
+        return emitter_of(self.runtime)
+
+    @property
+    def grasp_mode(self) -> str | None:
+        """Grasp disclosure of the latest call that reported one (pick / place / held-object rotation), else None.
+
+        Example: see the module docstring (``env.grasp_mode`` is None after the two wrist rotations of an empty hand).
+        """
+        return next((c["grasp_mode"] for c in reversed(self.calls) if c.get("grasp_mode")), None)
+
+    def perception_info(self) -> dict[str, str | None]:
+        """Backend / algorithm / class of the perceiver (``orchestrator.events.perceiver_info``).
+
+        Example (``self.perceiver`` = ``GTPickPerceiver``): ``{"backend": "gt", "algorithm": "gt (privileged
+        simulator state)", "perceiver": "GTPickPerceiver"}``.
+        """
+        from agentic_humanoids.orchestrator.events import perceiver_info
+
+        return perceiver_info(self.perceiver)
 
     # --- ToolEnv -----------------------------------------------------------------------------------------------
     def perceive(self) -> Any:
-        """Scene graph from the perceiver (the agent never chooses the backend).
+        """Scene graph from the perceiver (the agent never chooses the backend); emits ``perception_result``.
 
-        Example: see the module docstring.
+        Example (kinematic pick fake, events in memory):
+            >>> from agentic_humanoids.common.events import EventEmitter, MemorySink
+            >>> from agentic_humanoids.orchestrator.pick.config import load_pick_config
+            >>> from agentic_humanoids.orchestrator.pick.execute import PickRuntime
+            >>> from agentic_humanoids.orchestrator.pick.fakes import KinematicPickRuntime
+            >>> from agentic_humanoids.orchestrator.pick.scenes import task_scene
+            >>> pcfg = load_pick_config(); sim = KinematicPickRuntime(pcfg, task_scene(pcfg, "t_sort_probe")); _ = sim.reset(0)
+            >>> env = SkillToolEnv(PickRuntime.from_config(sim, pcfg=pcfg, walk=False), events=EventEmitter(MemorySink(), "r"))
+            >>> _ = env.perceive(); e = env.events.sink.events[-1]
+            >>> e.kind, e.backend, e.perceiver, e.n_objects
+            ('perception_result', 'gt', 'GTPickPerceiver', 4)
         """
-        return self.perceiver.perceive()
+        import time
+
+        t0 = time.time()
+        scene = self.perceiver.perceive()
+        em = self.events
+        if em is not None:
+            from agentic_humanoids.orchestrator.events import perception_fields
+
+            em.emit("perception_result", **perception_fields(self.perceiver, scene, "perceive", time.time() - t0))
+        return scene
 
     def get_state(self) -> dict[str, Any]:
         """``{"holding": id | None, "placed": {object: container}, "wrist_deg": {"<side>_<axis>": deg}}``.

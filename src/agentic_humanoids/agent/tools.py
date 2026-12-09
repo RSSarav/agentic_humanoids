@@ -13,7 +13,7 @@ described in the schema); without such a skill the schema is unchanged. ``select
 ``derive_tools(registry, scene_graph, cfg)`` (ticket M0f) emits the *loop-mode* tools instead: ``perceive``,
 ``get_state``, one tool per configured skill (``pick_side_table(object_id)``, ``place(object_id)``, the ``object_id``
 enum = scene objects whose class the skill accepts; an object-less skill with semantic ``arguments`` such as
-``rotate_wrist(side, axis, angle_deg)`` gets those properties instead), ``done(summary)`` and
+``rotate_wrist(side, axis, angle_deg | target_deg)`` gets those properties instead), ``done(summary)`` and
 ``report_infeasible(reason)``. Skills with ``arguments`` never appear in the plan-mode tools (``plan_sequence`` has no
 field for them).
 
@@ -319,7 +319,8 @@ def derive_tools(
     One tool per skill in ``cfg.skills`` (named after the skill; its only argument ``object_id`` is an enum of the
     scene objects whose class is in ``accepts_classes`` + ``cfg.extra_accepts[skill]``); a skill with no matching
     object in the scene gets no tool. An object-less skill with semantic ``arguments`` (``rotate_wrist``) always gets
-    its tool, with exactly those properties (all required, enums and bounds from ``skill_semantics.yaml``). The skill list of ``cfg`` overrides the registry profile's ``agent_enabled``
+    its tool, with exactly those properties (``required`` = the semantics ``arguments_required``, default all; enums
+    and bounds from ``skill_semantics.yaml``). The skill list of ``cfg`` overrides the registry profile's ``agent_enabled``
     (the loop profile is chosen by configuration). Then ``perceive()``, ``get_state()``, ``done(summary)`` and
     ``report_infeasible(reason)``. No tool carries a coordinate.
 
@@ -339,7 +340,9 @@ def derive_tools(
         >>> from agentic_humanoids.agent.loop_config import LoopToolsConfig
         >>> w = derive_tools(load_agent_registry("all_skills"), g, LoopToolsConfig(skills=["rotate_wrist"]))[2]
         >>> w.name, w.parameters["required"], w.parameters["properties"]["axis"]["enum"]
-        ('rotate_wrist', ['side', 'axis', 'angle_deg'], ['roll', 'pitch', 'yaw'])
+        ('rotate_wrist', ['side', 'axis'], ['roll', 'pitch', 'yaw'])
+        >>> sorted(w.parameters["properties"])
+        ['angle_deg', 'axis', 'side', 'target_deg']
     """
     cfg = cfg or load_loop_config().tools
     empty = {"$schema": SCHEMA_URI, "type": "object", "properties": {}, "additionalProperties": False}
@@ -357,7 +360,7 @@ def derive_tools(
             tools.append(ToolSpec(
                 name=sid, description=_skill_description(skill, cfg.notes.get(sid)),
                 parameters={"$schema": SCHEMA_URI, "type": "object", "properties": {k: dict(v) for k, v in skill.arguments.items()},
-                            "required": list(skill.arguments), "additionalProperties": False},
+                            "required": list(skill.arguments_required or skill.arguments), "additionalProperties": False},
             ))  # fmt: skip
             continue
         ids = accepted_ids(skill, scene_graph, cfg.extra_accepts.get(sid))
