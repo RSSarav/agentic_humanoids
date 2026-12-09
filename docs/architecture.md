@@ -290,6 +290,29 @@ sequenceDiagram
 | C3 (re-ground + IK) is the method | API default is **C3+S2** (online arm servo); C3 stays the pre-registered condition |
 | agent tools `select_skill`, `ask_clarification` | adds `plan_sequence` (multi-step) and `report_infeasible` |
 
+### How it works: the closed agent tool loop (M0f)
+
+Plan mode (section 7) asks the model once for a whole plan. Loop mode, prototyped on CPU in `agent/loop.py`, lets it
+act one tool call at a time and react to each result:
+
+```
+AgentLoop.run(instruction, env)
+  scene = env.perceive()                                   # first user message: instruction + scene graph
+  loop: budget check (max_tool_calls, max_consecutive_failures, wall_s; configs/agent/loop.yaml)
+        tools = derive_tools(registry, scene)              # perceive, get_state, pick_side_table(object_id ∈ graspables),
+                                                           #   place(object_id ∈ containers), done, report_infeasible
+        reply = provider.complete(messages, tools)         # mock_loop | claude_cli (claude -p --json-schema) | replay
+        validate the call against its JSON schema          # an unknown id is rejected, never corrected
+        result = env.run_skill(...) | env.perceive() | env.get_state()
+        messages += [assistant tool call, tool result]     # deterministic JSON, so a run replays from a cassette
+```
+
+The agent decides *what* and *on which object id*; the `ToolEnv` decides *how* (today the pure-Python
+`FakeSortExecutor`; from M4/M6 the orchestrator's executors with perception chosen by `perception.backend`). Tool
+argument enums come from the registry (`accepts_classes`) and the current scene, so the model can only name objects
+perception reported. Read first: `agent/loop.py`, then `agent/tools.py::derive_tools`, then
+`tests/unit/test_agent_loop_fake.py`.
+
 ## 10. Planned / in progress
 
 * The pick-specific runtime executes pick and place through simulated attachment. Physical grasp and release remain open.

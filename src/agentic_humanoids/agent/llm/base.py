@@ -152,13 +152,18 @@ def response_from_raw(raw: Any, model: str = "") -> LLMResponse:
     """Turn a stored response into an :class:`LLMResponse`.
 
     Accepted forms: ``{"tool_name": ..., **args}`` (one call), a list of those (several calls), a plain string
-    (text, no tool call) and ``{"__fault__": "timeout" | "unavailable"}`` (raises the typed provider error).
+    (text, no tool call), ``{"tool_calls": [{"tool_name": ..., **args}, ...], "text": str | None}`` (calls plus the
+    model's text; the loop-mode cassette form, M0f) and ``{"__fault__": "timeout" | "unavailable"}`` (raises the typed
+    provider error).
 
     Example:
         >>> response_from_raw("I think you should press the button").text[:6]
         'I thin'
         >>> len(response_from_raw([{"tool_name": "a"}, {"tool_name": "b"}]).tool_calls)
         2
+        >>> r = response_from_raw({"tool_calls": [{"tool_name": "done", "summary": "ok"}], "text": "all sorted"})
+        >>> (r.text, r.tool_calls[0].arguments)
+        ('all sorted', {'summary': 'ok'})
         >>> response_from_raw({"__fault__": "timeout"})
         Traceback (most recent call last):
         ...
@@ -172,7 +177,11 @@ def response_from_raw(raw: Any, model: str = "") -> LLMResponse:
         raise ValueError(f"unknown fault {raw['__fault__']!r}; use one of {FAULTS}")
     if isinstance(raw, str):
         return LLMResponse(text=raw, model=model, raw=raw)
-    items = raw if isinstance(raw, list) else [raw]
+    text = None
+    if isinstance(raw, dict) and "tool_calls" in raw and "tool_name" not in raw:
+        items, text = list(raw["tool_calls"]), raw.get("text")
+    else:
+        items = raw if isinstance(raw, list) else [raw]
     calls = []
     for it in items:
         if not isinstance(it, dict) or "tool_name" not in it:
@@ -182,4 +191,4 @@ def response_from_raw(raw: Any, model: str = "") -> LLMResponse:
                 name=it["tool_name"], arguments={k: v for k, v in it.items() if k != "tool_name"}
             )
         )
-    return LLMResponse(tool_calls=calls, model=model, raw=raw)
+    return LLMResponse(tool_calls=calls, text=text, model=model, raw=raw)

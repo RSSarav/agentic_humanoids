@@ -1,7 +1,9 @@
 """Provider registry: pick the agent's LLM provider by name, so a new one plugs in without touching API-3.
 
-Built in: ``replay`` (pre-built outputs: golden store, or a by-hash cassette), ``mock`` (rule-based test double) and
-``claude`` (live model over the Anthropic Messages API, :mod:`.claude`).
+Built in: ``replay`` (pre-built outputs: golden store, or a by-hash cassette), ``mock`` (rule-based test double),
+``claude`` (live model over the Anthropic Messages API, :mod:`.claude`), ``claude_cli`` (live model through the local
+``claude -p`` CLI, no API key, :mod:`.claude_cli`; defaults from ``configs/agent/loop.yaml`` ``claude_cli``) and
+``mock_loop`` (loop-mode colour-sort test double, :mod:`.mock_loop`).
 A new provider is either registered under a name (:func:`register_provider`) or named by its import path
 ``"package.module:factory"``; the factory takes keyword arguments and returns an :class:`~.base.LLMClient`.
 API-3 builds its provider with :func:`make_provider` from ``AgentCallConfig.provider`` / ``provider_kwargs``.
@@ -10,7 +12,7 @@ Example:
     >>> make_provider("mock", keywords={"press_button": ["press"]}).name
     'mock'
     >>> sorted(available_providers())
-    ['claude', 'mock', 'replay']
+    ['claude', 'claude_cli', 'mock', 'mock_loop', 'replay']
 """
 
 from __future__ import annotations
@@ -61,7 +63,7 @@ def make_provider(spec: str, **kwargs: Any) -> LLMClient:
         >>> make_provider("nope")
         Traceback (most recent call last):
         ...
-        ValueError: unknown agent provider 'nope' (registered: claude, mock, replay; or give 'package.module:factory')
+        ValueError: unknown agent provider 'nope' (registered: claude, claude_cli, mock, mock_loop, replay; or give 'package.module:factory')
     """
     if spec in _PROVIDERS:
         factory = _PROVIDERS[spec]
@@ -102,6 +104,21 @@ def _claude(**kwargs: Any) -> LLMClient:
     return ClaudeProvider(**kwargs)
 
 
+def _claude_cli(**kwargs: Any) -> LLMClient:
+    from agentic_humanoids.agent.llm.claude_cli import ClaudeCliProvider
+    from agentic_humanoids.agent.loop_config import load_loop_config
+
+    return ClaudeCliProvider(**{**load_loop_config().claude_cli.model_dump(), **kwargs})
+
+
+def _mock_loop(**kwargs: Any) -> LLMClient:
+    from agentic_humanoids.agent.llm.mock_loop import SortPolicyProvider
+
+    return SortPolicyProvider(**kwargs)
+
+
 register_provider("replay", _replay)
+register_provider("claude_cli", _claude_cli)
+register_provider("mock_loop", _mock_loop)
 register_provider("mock", _mock)
 register_provider("claude", _claude)

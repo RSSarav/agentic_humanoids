@@ -15,11 +15,14 @@ instruction + `SceneGraph` -> tools generated from the registry -> prompt (`conf
 | `predicates.py` | closed predicate vocabulary + `SymbolicState` |
 | `tools.py` | `build_tools(registry, scene_graph, provider_format)` (072): `plan_sequence`, `select_skill`, `ask_clarification`, `report_infeasible`; neutral/OpenAI/Anthropic dicts; `plan_sequence` steps get an optional `motion` field (clip enum + descriptions) only while a `named_clip` skill is visible |
 | `models.py` | `Subgoal` (`step_id, skill_id, object_id, motion, slow_down_factor, depends_on, rationale`), `PlanSequenceCall`, extended clarification/infeasible calls, `Plan`, `AgentResult`, `FailureRecord` |
-| `llm/` | `base.py`: `LLMClient` protocol, `LLMResponse`, `ToolCall`, `Usage`, `ReplayMiss`, `request_key`; `replay.py`: `ReplayProvider` (by case id, by sha256 cassette), `RecordingProvider`, `write_cassette`/`read_cassette`; `mock.py`: `MockProvider` (test double) (073); `claude.py`: `ClaudeProvider` (live, Anthropic Messages API; default model `claude-fable-5-2`, effort `high`); `registry.py`: `register_provider`, `available_providers`, `make_provider` (built in: `claude`, `mock`, `replay`, or an import path `package.module:factory`) |
+| `llm/` | `base.py`: `LLMClient` protocol, `LLMResponse`, `ToolCall`, `Usage`, `ReplayMiss`, `request_key`; `replay.py`: `ReplayProvider` (by case id, by sha256 cassette), `RecordingProvider`, `write_cassette`/`read_cassette`; `mock.py`: `MockProvider` (test double) (073); `claude.py`: `ClaudeProvider` (live, Anthropic Messages API; default model `claude-fable-5-2`, effort `high`); `registry.py`: `register_provider`, `available_providers`, `make_provider` (built in: `claude`, `claude_cli`, `mock`, `mock_loop`, `replay`, or an import path `package.module:factory`) |
 | `planner.py` | prompt building, `parse_response`, repair messages, proposal-format export (074) |
 | `grounding.py` | `ground(step, scene_graph, frame_pose_world=None, *, observation, coordinate_source, llm_xyz, held_object_id, perception_tier, seed)` -> `GroundResult` (`.request: SkillRequest` or `.error`) (075); `robot_base_pose_world(observation)`; a step with `motion` becomes `SkillRequest(skill_id, options={"clip": motion}, target=None)` |
 | `validation.py` | `validate_plan` (076): skill -> object (or clip, for `play_motion`) -> ambiguity -> ranges -> preconditions -> reachability |
 | `driver.py` | `AgentDriver(provider, registry=None, cfg=None, reachability=None).run(instruction, scene_graph, *, robot_state, case_id, scene_id, turn, user_reply, previous_question, failures, replans_used)` -> `AgentResult` |
+| `loop.py`, `loop_config.py` | **Closed tool loop (M0f)**: `AgentLoop(provider, registry=None, cfg=None, *, clock, observer).run(instruction, env, budget=None) -> LoopResult`; `ToolEnv` protocol (`perceive()`, `get_state()`, `run_skill(skill_id, object_id) -> ToolResult`); budget and tool profile from `configs/agent/loop.yaml` |
+| `fake_sort.py` | `FakeSortExecutor`: pure-Python 3-cube colour-sort world implementing `ToolEnv` (cubes, buckets, holding), `InjectedFailure`, `verdict()` |
+| `llm/mock_loop.py`, `llm/claude_cli.py` | loop providers: `SortPolicyProvider` (`mock_loop`, deterministic test double) and `ClaudeCliProvider` (`claude_cli`, live model through the local `claude -p --json-schema`, no API key) |
 | `fixtures.py`, `pipeline.py`, `scoring.py` | golden set loader, dry-run task pipeline with a spy executor, minimal scorer (145) |
 
 ## Example
@@ -64,8 +67,30 @@ Caution: `gen_golden.py` rewrites `cases/` and `scenes/` from scratch but does n
 ```
 
 ## Configs read
-`configs/agent/agent.yaml` (`registry_profile`, `ambiguity_policy`, `coordinate_source`, `expose_select_skill`, `max_steps`, `max_replans`, `repair_rounds`, `temperature`, `model`, `prompt_path`, `min_visible_fraction`, `spatial_tolerance_m`, `unknown_reachability`, `blocked_classes`, lexicon lists, `paths`), `configs/agent/prompts/v1.md`, `configs/agent/motions.yaml`, `configs/skills.yaml`, `configs/skill_semantics.yaml`. (`configs/agent/example.yaml` is a template stub, not read by the module.)
+`configs/agent/agent.yaml` (`registry_profile`, `ambiguity_policy`, `coordinate_source`, `expose_select_skill`, `max_steps`, `max_replans`, `repair_rounds`, `temperature`, `model`, `prompt_path`, `min_visible_fraction`, `spatial_tolerance_m`, `unknown_reachability`, `blocked_classes`, lexicon lists, `paths`), `configs/agent/prompts/v1.md`, `configs/agent/motions.yaml`, `configs/agent/loop.yaml` + `configs/agent/prompts/loop_v1.md` (loop mode), `configs/skills.yaml`, `configs/skill_semantics.yaml`. (`configs/agent/example.yaml` is a template stub, not read by the module.)
 Provider choice for API-3 is not in `agent.yaml`: it is `AgentCallConfig.provider` / `provider_kwargs` in `src/agentic_humanoids/orchestrator/execute_instruction.py`, built with `make_provider`.
+
+## Closed tool loop (M0f, CPU prototype)
+Plan mode asks the model once for a whole plan. Loop mode lets it act one tool call at a time and see each result:
+`perceive()`, `get_state()`, one tool per skill in `loop.yaml tools.skills` (`pick_side_table(object_id)`,
+`place(object_id)`), `done(summary)`, `report_infeasible(reason)`. `tools.derive_tools(registry, scene_graph, cfg)`
+builds them each turn: a skill tool's `object_id` enum is the scene objects whose class the skill accepts
+(`skill_semantics.yaml accepts_classes` + the `extra_accepts` stopgap `cube`/`bucket`, removed by G1). Every call is
+validated against its schema before it runs: an id outside the enum is rejected with `AGENT_INVALID_OUTPUT` and never
+corrected. Stop conditions: `done`, `report_infeasible`, `max_tool_calls` (30), `max_consecutive_failures` (3; a reply
+without a tool call counts), `wall_s` (1800), or a provider error (`LoopResult.status = provider_error`).
+```
+.envs/sonic/bin/python scripts/agent/run_loop_fake.py --provider mock_loop --inject-place-failure bucket_green
+python scripts/agent/run_loop_fake.py --provider claude_cli --inject-place-failure bucket_green \
+    --record tests/fixtures/agent/loop_sort_claude_cli.jsonl        # live; needs a Claude Code CLI with --json-schema
+.envs/sonic/bin/python scripts/agent/run_loop_fake.py --provider replay \
+    --cassette tests/fixtures/agent/loop_sort_claude_cli.jsonl --inject-place-failure bucket_green
+```
+The recorded live run (`tests/fixtures/agent/loop_sort_claude_cli.meta.json`): CLI default model `claude-haiku-5-5`,
+place into `bucket_green` failed once on purpose; the model called `get_state`, retried, and finished: `done`,
+9 tool calls, 1 failure, 3/3 sorted, 26.44 s, 0.0081 USD. The cluster's `claude` CLI (0.2.29) has no `--json-schema`;
+record on a machine with Claude Code 2.x, or set `claude_cli.use_json_schema: false`.
+Not wired into API-3 yet (M6); `ClaudeProvider` (API) does not map `tool` messages yet (M6).
 
 ## Extending this module
 * **New LLM provider**: write a class with `name` and `complete(messages, tools, images=None, temperature=0.0, seed=None, *, model=None, metadata=None) -> LLMResponse` (see `llm/base.py`, `llm/claude.py`); convert SDK output with `response_from_raw`; raise `AHError` (never a bare exception) for typed failures. Register it with `register_provider(name, factory)` in `llm/registry.py` or pass `"package.module:factory"` as the provider. Keep SDK imports lazy and add the dependency to an optional extra. Add a unit test with a fake SDK client (pattern: `tests/unit/test_agent_live_provider.py`); tests that call a real model must be marked `llm` (never selected).

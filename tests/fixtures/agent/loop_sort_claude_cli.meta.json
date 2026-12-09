@@ -1,0 +1,17 @@
+{
+ "instruction": "Sort the cubes into the buckets by colour.",
+ "inject_place_failure": "bucket_green",
+ "provider": "claude_cli",
+ "models": [
+  "claude-haiku-5-5"
+ ],
+ "request_model": "loop-v1",
+ "status": "done",
+ "stop_reason": "done",
+ "n_tool_calls": 9,
+ "n_failures": 1,
+ "n_sorted": 3,
+ "wall_s": 26.44,
+ "cost_usd": 0.0081,
+ "overrides": []
+}
