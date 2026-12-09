@@ -9,13 +9,22 @@ stance:
   object_y_abs_m: 0.20            # ... and this far to the grasping hand's side (= approach.standoff_y_abs_m)
   pelvis_z_m: 0.778               # standing pelvis height (KinematicPickRuntime STAND_Z)
   perturbations:                  # robustness: a bucket counts only if also reached from EVERY stance error listed here,
-                                  # [dx_m toward the table, dy_m along it (left +), dyaw_deg]; one axis at a time
+                                  # [dx_m toward the table, dy_m along it (left +), dyaw_deg]: the 6 face centres and the 8
+                                  # corners of the +-5 cm x +-5 cm x +-5 deg box (= sort_reach.box_perturbations(0.05, 0.05, 5))
     - [-0.05, 0.0, 0.0]
     - [0.05, 0.0, 0.0]
     - [0.0, -0.05, 0.0]
     - [0.0, 0.05, 0.0]
     - [0.0, 0.0, -5.0]
     - [0.0, 0.0, 5.0]
+    - [-0.05, -0.05, -5.0]
+    - [-0.05, -0.05, 5.0]
+    - [-0.05, 0.05, -5.0]
+    - [-0.05, 0.05, 5.0]
+    - [0.05, -0.05, -5.0]
+    - [0.05, -0.05, 5.0]
+    - [0.05, 0.05, -5.0]
+    - [0.05, 0.05, 5.0]
 bucket:                           # basket_object compound (sim.scenes.ball_basket), one per colour
   inner_size: [0.22, 0.22, 0.15]  # inner x, y, wall height above the floor top
   wall_thickness_m: 0.012

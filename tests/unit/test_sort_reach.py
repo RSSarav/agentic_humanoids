@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 
 from agentic_humanoids.orchestrator.pick.config import load_pick_config
-from agentic_humanoids.orchestrator.pick.sort_reach import (Cell, blocked_reason, bucket_inner_aabb, footprint_gap,
+from agentic_humanoids.orchestrator.pick.sort_reach import (Cell, blocked_reason, box_perturbations, bucket_inner_aabb, footprint_gap,
                                                              candidates_robust, load_sort_bins_config, perturbation_counts, perturbation_label, robust_of,
                                                              select_layouts, sites_of, sweep_cells, table_rb_aabb, to_perturbed_rb)
 
@@ -124,8 +124,12 @@ def test_sites_keep_the_bearing_range_edge(cfg):
 def test_default_perturbations_cover_x_y_and_yaw(cfg):
     p = np.asarray(cfg.stance.perturbations)
     assert p.shape[1] == 3
-    for axis in range(3):   # each axis is perturbed both ways
+    for axis in range(3):   # each axis is perturbed both ways, alone and together with the others
         assert (p[:, axis] > 0).any() and (p[:, axis] < 0).any()
+        alone = p[(p != 0).sum(axis=1) == 1]
+        assert (alone[:, axis] > 0).any() and (alone[:, axis] < 0).any()
+    assert ((p != 0).sum(axis=1) == 3).sum() == 8   # the 8 corners of the box
+    assert sorted(map(tuple, p.tolist())) == sorted(box_perturbations(0.05, 0.05, 5.0))   # yaml = code default
 
 
 def test_to_perturbed_rb_inverts_the_stance_move():
@@ -151,7 +155,8 @@ def test_keepouts_move_with_the_stance_but_not_the_table(cfg):
 
 
 def test_perturbation_labels_and_counts(cfg):
-    assert [perturbation_label(d) for d in cfg.stance.perturbations] == ["dx-0.05", "dx+0.05", "dy-0.05", "dy+0.05", "yaw-5", "yaw+5"]
+    assert [perturbation_label(d) for d in cfg.stance.perturbations][:6] == ["dx-0.05", "dx+0.05", "dy-0.05", "dy+0.05", "yaw-5", "yaw+5"]
+    assert perturbation_label((-0.05, 0.05, 5.0)) == "dx-0.05 dy+0.05 yaw+5"
     rows = [{"status": "reachable", "tier": "detector", "stance_delta": [0.0, 0.0, -5.0]},
             {"status": "reachable", "tier": "margin", "stance_delta": [0.0, 0.0, -5.0]}]
     assert perturbation_counts(rows, cfg) == {"yaw-5": {"reached": 1, "of": 2, "blocked": 0}}

@@ -26,8 +26,22 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from agentic_humanoids.common.config import ConfigModel, load_config
 
-__all__ = ["sites_of", "robust_of", "to_perturbed_rb", "perturbation_label", "perturbation_counts", "candidates_robust", "SortBinsConfig", "load_sort_bins_config", "Cell", "bucket_inner_aabb", "bucket_outer_half", "blocked_reason",
+__all__ = ["sites_of", "robust_of", "box_perturbations", "to_perturbed_rb", "perturbation_label", "perturbation_counts", "candidates_robust", "SortBinsConfig", "load_sort_bins_config", "Cell", "bucket_inner_aabb", "bucket_outer_half", "blocked_reason",
            "sweep_cells", "footprint_gap", "select_layouts", "table_rb_aabb"]  # fmt: skip
+
+
+def box_perturbations(dx_m: float, dy_m: float, dyaw_deg: float) -> list[tuple[float, float, float]]:
+    """Stance errors that sample the box ``|dx| <= dx_m, |dy| <= dy_m, |dyaw| <= dyaw_deg``: the 6 single-axis face
+    centres (one axis at a time, both signs) then the 8 corners (all three at once).
+
+    Example:
+        >>> b = box_perturbations(0.05, 0.05, 5.0); len(b), b[0], b[5], b[6]
+        (14, (-0.05, 0.0, 0.0), (0.0, 0.0, 5.0), (-0.05, -0.05, -5.0))
+    """
+    amp = (float(dx_m), float(dy_m), float(dyaw_deg))
+    faces = [tuple(sg * amp[i] if j == i else 0.0 for j in range(3)) for i in range(3) for sg in (-1.0, 1.0)]
+    corners = [(sx * amp[0], sy * amp[1], sw * amp[2]) for sx in (-1.0, 1.0) for sy in (-1.0, 1.0) for sw in (-1.0, 1.0)]
+    return faces + corners
 
 
 class _Sub(BaseModel):
@@ -45,9 +59,9 @@ class StanceCfg(_Sub):
     object_x_rb_m: float = 0.33          # held cube was picked this far ahead of the pelvis (approach.calib_target_x_m)
     object_y_abs_m: float = 0.20         # ... and this far to the side of the grasping hand (approach.standoff_y_abs_m)
     pelvis_z_m: float = 0.778            # standing pelvis height (KinematicPickRuntime STAND_Z)
-    # robustness: stance errors (dx_m toward the table, dy_m along it to the left, dyaw_deg) the places are re-checked from
-    perturbations: list[tuple[float, float, float]] = Field(
-        default_factory=lambda: [(-0.05, 0.0, 0.0), (0.05, 0.0, 0.0), (0.0, -0.05, 0.0), (0.0, 0.05, 0.0), (0.0, 0.0, -5.0), (0.0, 0.0, 5.0)])
+    # robustness: stance errors (dx_m toward the table, dy_m along it to the left, dyaw_deg) the places are re-checked from;
+    # default = the 6 face centres + 8 corners of the +-5 cm, +-5 cm, +-5 deg box
+    perturbations: list[tuple[float, float, float]] = Field(default_factory=lambda: box_perturbations(0.05, 0.05, 5.0))
 
 
 class BucketCfg(_Sub):
