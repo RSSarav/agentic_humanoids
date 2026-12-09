@@ -4,11 +4,12 @@
 For one recorded pick cell (``<cell>/video/closeup_camera.mp4`` + ``provenance.json``, ``<cell>/{pick,place}/telemetry.npz``):
 
 * **cube sizes**: at each ``closeup_measure.times_s`` the close-up frame is decoded (ffmpeg), each cube colour is
-  masked (that channel >= ``min_value`` and >= ``dominance`` x each other channel), and the connected component
+  masked (that channel exceeds each other channel by >= ``min_delta``: the lit top faces render pale, e.g. the red top
+  (245, 211, 207), so a ratio test would keep only the dark side faces), and the connected component
   nearest the cube's projected telemetry position (camera pose from ``provenance.json``) gives its bounding box
   (w x h px). The projected centre is used so a same-coloured basket rim is not taken for the cube.
-* **held cube**: the picked object's telemetry positions while it is at least ``lift_margin_m`` above its resting
-  height (pick + place segments): z range (m), its x/y range, and the projected image box of its 8 corners
+* **held cube**: the attached object's telemetry positions while it is attached and at least ``lift_margin_m`` above
+  its resting height (pick + place): z range (m), its x/y range, and the projected image box of its 8 corners
   (``cube_half_m``) over all those steps -- the numbers ``tests/unit/test_run_video.py`` checks the close-up against.
 
 Thresholds live in the ``closeup_measure`` block of ``configs/ui.yaml``. CPU only (sonic env: numpy, scipy, ffmpeg).
@@ -45,14 +46,13 @@ class CloseupMeasureConfig(BaseModel):
     """``closeup_measure`` block of ``configs/ui.yaml``.
 
     Example:
-        >>> CloseupMeasureConfig(times_s=[8.0]).dominance
-        1.6
+        >>> CloseupMeasureConfig(times_s=[8.0]).min_delta
+        15
     """
 
     model_config = ConfigDict(extra="forbid")
     times_s: list[float]
-    min_value: int = 60
-    dominance: float = 1.6
+    min_delta: int = 15
     min_component_px: int = 100
     lift_margin_m: float = 0.05
     cube_half_m: float = 0.03
@@ -70,18 +70,17 @@ def load_measure_config(overrides: list[str] | None = None) -> CloseupMeasureCon
     return CloseupMeasureConfig(**load_config_dict("ui", overrides)["closeup_measure"])
 
 
-def colour_mask(img: np.ndarray, colour: str, min_value: int, dominance: float) -> np.ndarray:
-    """Pixels whose ``colour`` channel is >= ``min_value`` and >= ``dominance`` x each other channel.
+def colour_mask(img: np.ndarray, colour: str, min_delta: int) -> np.ndarray:
+    """Pixels whose ``colour`` channel exceeds each other channel by at least ``min_delta`` (0-255 scale).
 
     Example:
-        >>> im = np.array([[[200, 40, 30], [120, 110, 100]]], np.uint8)
-        >>> colour_mask(im, "red", 60, 1.6).tolist()
-        [[True, False]]
+        >>> im = np.array([[[245, 211, 207], [237, 228, 217], [148, 41, 35]]], np.uint8)   # red top, table, red side
+        >>> colour_mask(im, "red", 15).tolist()
+        [[True, False, True]]
     """
-    x = img.astype(np.float32)
+    x = img.astype(np.int16)
     c = CHANNEL[colour]
-    others = [x[..., i] for i in range(3) if i != c]
-    return (x[..., c] >= min_value) & (x[..., c] >= dominance * others[0]) & (x[..., c] >= dominance * others[1])
+    return np.all([x[..., c] - x[..., i] >= min_delta for i in range(3) if i != c], axis=0)
 
 
 def component_near(mask: np.ndarray, uv: tuple[float, float], min_px: int) -> dict | None:
@@ -118,9 +117,11 @@ def read_frame(mp4: Path, t_s: float, width: int, height: int) -> np.ndarray:
 
 
 def _telemetry(cell: Path) -> dict:
-    parts = [np.load(cell / s / "telemetry.npz", allow_pickle=True) for s in ("pick", "place") if (cell / s / "telemetry.npz").exists()]
-    return {"time_s": np.concatenate([p["time_s"] for p in parts]), "obj_pos": np.concatenate([p["obj_pos"] for p in parts]),
-            "attached": np.concatenate([p["attached"] for p in parts]), "object_ids": [str(o) for o in parts[0]["object_ids"]]}  # fmt: skip
+    """The episode's telemetry: ``place/telemetry.npz`` already holds the pick steps too (one tracker log per episode),
+    so it is used when present, else ``pick/telemetry.npz``."""
+    path = next(cell / s / "telemetry.npz" for s in ("place", "pick") if (cell / s / "telemetry.npz").exists())
+    d = np.load(path, allow_pickle=True)
+    return {"time_s": d["time_s"], "obj_pos": d["obj_pos"], "attached": d["attached"], "object_ids": [str(o) for o in d["object_ids"]]}
 
 
 def main() -> None:
@@ -147,13 +148,13 @@ def main() -> None:
             if colour is None:
                 continue
             uv = project(cam, [pos[i, k]])[0]
-            comp = component_near(colour_mask(img, colour, cfg.min_value, cfg.dominance), (uv[0], uv[1]), cfg.min_component_px)
+            comp = component_near(colour_mask(img, colour, cfg.min_delta), (uv[0], uv[1]), cfg.min_component_px)
             row[name] = {"projected_uv_px": [round(float(uv[0]), 1), round(float(uv[1]), 1)], **(comp or {"bbox_wh_px": None})}
         print(json.dumps(row), flush=True)
     att = tel["attached"].astype(int)
     k = int(np.bincount(att[att >= 0]).argmax()) if (att >= 0).any() else 0
     z = pos[:, k, 2]
-    lifted = z >= z[0] + cfg.lift_margin_m
+    lifted = (att == k) & (z >= z[0] + cfg.lift_margin_m)
     held = {"event": "held", "object": ids[k], "n_steps": int(lifted.sum())}
     if lifted.any():
         p = pos[lifted, k]

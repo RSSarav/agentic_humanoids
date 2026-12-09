@@ -37,16 +37,17 @@ video:
         eye_m: [-0.9, -2.6, 2.0]
         target_m: [0.32, -0.08, 0.58]
         hfov_deg: 56.0
-      closeup_camera:       # overhead workspace close-up, ~1.5 m above the table's front edge, looking almost straight down: the cube
+      closeup_camera:       # overhead workspace close-up above the table's front edge, looking almost straight down: the cube
                             #   strip (y +-0.4), the hand at the grasp, the basket (floor to rim, >= 20 px from every edge,
-                            #   floor not hidden by the table) and the held cube at lift height (pick lift 0.25 m -> ~1.15 m).
+                            #   floor not hidden by the table) and the held cube at lift height clear of a 3-line banner.
                             #   A 6 cm cube on the strip projects to >= 80 px (bounding box, 1280x720). The earlier
                             #   front-right preset (eye 2.0,-1.4,2.6, 62 deg) was a wide shot (~28-38 px cubes); views from
                             #   behind the robot lose the basket behind its body and views from across the table lose it
                             #   under the table top. tests/unit/test_run_video.py checks this against orchestrator_pick.yaml
-        eye_m: [0.41, 0.04, 2.37]   # chosen over (0.47,0.25,2.25)->(0.69,0.04,0.83) 50 deg and a front view after Isaac
-        target_m: [0.56, 0.0, 0.58] #   runs a1_closeup_{A2,B2,D2}: 101-110 px cubes, basket + held cube visible
-        hfov_deg: 38.3
+                            #   and the held-cube path measured in a1_closeup_B2 (scripts/ui/measure_closeup.py).
+        eye_m: [0.60, 0.04, 2.30]   # A-fixes B2 (0.41,0.04,2.37)->(0.56,0,0.58) 38.3 deg put the lifted cube (z 1.14 m)
+        target_m: [0.70, 0.0, 0.58] #   under the banner and past the top edge; this pose moves it ~100 px down
+        hfov_deg: 39.0
     button:                 # button wall at ~1.6 m ahead (run_nl_demo btn_far) and play_motion clips at the origin
       world_camera:
         eye_m: [-0.8, -3.2, 2.0]
@@ -109,8 +110,8 @@ events:                     # M7 event stream (common.events): what an episode w
   max_errors_kept: 20       # emit failures remembered on the emitter (an emit never stops a run)
 closeup_measure:            # scripts/ui/measure_closeup.py: cube pixel sizes and held-cube path in a recorded close-up
   times_s: [8.0]            # close-up frame times (s) whose cube bounding boxes are measured
-  min_value: 60             # colour mask: the cube's channel (0-255) is at least this ...
-  dominance: 1.6            # ... and at least this x each other channel
+  min_delta: 15             # colour mask: the cube's channel exceeds each other channel by this (0-255; lit tops are pale:
+                            #   blue top (205, 225, 245) = 20, table (237, 228, 217) = 9 for red)
   min_component_px: 100     # connected components smaller than this are ignored
   lift_margin_m: 0.05       # the picked cube counts as held while at least this above its resting height
   cube_half_m: 0.03         # half edge of the cube whose corners are projected (6 cm strip cubes)
