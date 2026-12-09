@@ -105,6 +105,14 @@ def build_reference(rt, pcfg, palm_xy, plate_bottom_z: float, fps: float = 50.0)
     return m, info, body
 
 
+def _palm_cmd_z(ref) -> np.ndarray:
+    """Commanded palm-point heights (world) of a static-body reference."""
+    from agentic_humanoids.orchestrator.pick.reference import palm_pelvis
+
+    body = Pose(np.asarray(ref.root_pos[0], dtype=np.float64), np.asarray(ref.root_quat[0], dtype=np.float64))
+    return np.array([body.apply(palm_pelvis("right", np.asarray(q, dtype=np.float64)))[2] for q in ref.q])
+
+
 def run_trial(rt, pcfg, name: str, palm_xy, depth_m: float, out: Path, verts: np.ndarray) -> dict:
     from agentic_humanoids.orchestrator.pick.grasp import hand_points
 
@@ -130,6 +138,8 @@ def run_trial(rt, pcfg, name: str, palm_xy, depth_m: float, out: Path, verts: np
         pen.append(p)
         low.append(float(pts[:, 2].min()) - top)
     pel1 = rt.pelvis_pose().pos.copy()
+    rt.save_telemetry(str(out / name / "telemetry.npz"))
+    palm_z = a["palm"][n0:, 1, 2]
     rt.stop_video(trial=name) if rec is not None else None
     del i_w
     return {"palm_xy": list(map(float, palm_xy)), "commanded_plate_bottom_below_top_mm": round(1000 * depth_m, 1),
@@ -137,6 +147,9 @@ def run_trial(rt, pcfg, name: str, palm_xy, depth_m: float, out: Path, verts: np
             "measured_lowest_point_rel_top_mm": round(1000 * float(np.nanmin(low)), 1),
             "max_penetration_into_table_mm": round(1000 * float(np.max(pen)), 1),
             "steps_with_penetration_gt_5mm": int(np.sum(np.asarray(pen) > 0.005)),
+            "commanded_palm_min_z_rel_top_mm": round(1000 * (float(np.min(_palm_cmd_z(ref))) - top), 1),
+            "measured_palm_min_z_rel_top_mm": round(1000 * (float(np.min(palm_z)) - top), 1),
+            "first_step_lowest_point_rel_top_mm": round(1000 * float(low[0]), 1),
             "pelvis_moved_mm": round(1000 * float(np.linalg.norm(pel1[:2] - pel0[:2])), 1), "steps": int(len(wp)),
             "planning_body_w": np.round(body.pos, 4).tolist()}  # fmt: skip
 

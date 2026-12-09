@@ -6,7 +6,7 @@ after the generated reach, the pick servo, the table approach, the place carry, 
 Example:
     >>> cfg = load_pick_config(["reference.lift_m=0.2"])
     >>> cfg.reference.lift_m, cfg.grasp.style, cfg.skills["pick_ground"], cfg.motion_source.mode
-    (0.2, 'side_back', 'ground', 'bank_only')
+    (0.2, 'side_palm', 'ground', 'bank_only')
     >>> sorted(cfg.tasks), cfg.tasks["t061"].targets
     (['t061', 't062', 't062_stand26', 't082', 't083', 't_sort_probe'], ['mug_red', 'box_blue', 'ball_green'])
 """
@@ -387,6 +387,13 @@ class PickConfig(ConfigModel):
     scenes: ScenesCfg
     tasks: dict[str, TaskCfg] = Field(default_factory=dict)
     experiment: ExperimentCfg = ExperimentCfg()
+
+
+PRE_PLACE_FIX: list[str] = ["grasp.style=side_back", "grasp.attach_rule=surface", "grasp.snap=false", "place.mode=open_loop",
+                            "clearance.gate=false", "tasks.t_sort_probe.pick_hand=auto"]
+"""Overrides that restore the behaviour before the place fix (back-of-hand grasp, 4 cm surface weld without snap,
+open-loop 083 place, report-only clearance, picking hand by the object's side): ``load_pick_config(PRE_PLACE_FIX)``,
+or ``pick_run.py --set`` with these values."""
 
 
 def load_pick_config(overrides: Sequence[str] | None = None) -> PickConfig:

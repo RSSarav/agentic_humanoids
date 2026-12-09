@@ -78,23 +78,16 @@ def _inside_footprint(p, lo, hi, half_w, margin: float) -> bool:
 
 
 def _solve(q_from, body: Pose, side: str, cand, approach, relp, pc, max_err_m=None, move_s=None):
-    """Arm pose that hangs the held object (palm @ relp) at ``cand``; two passes use the hand rotation the IK reaches."""
-    from agentic_humanoids.motiongen.ik.arm_chain import ArmChain
-    from agentic_humanoids.orchestrator.pick.grasp import hand_axes_world, palm_offset
+    """Arm pose that puts the held object's centre (IK tip = palm point + attach offset, wrist frame) on ``cand``.
+    Returns ``(reference, info, planned palm point (world))``."""
+    from agentic_humanoids.orchestrator.pick.grasp import palm_offset
     from agentic_humanoids.orchestrator.pick.reference import place_reference
 
-    ch = ArmChain(side, tuple(palm_offset(side)))
-    Rb = quat_to_mat(body.quat)
-    palm_tgt = np.asarray(cand, float) - hand_axes_world(approach) @ relp
-    ref = info = None
-    for _ in range(2):
-        ref, info = place_reference(q_from, body.pos, body.quat, 20.0, side, palm_tgt, approach, pc, max_err_m=max_err_m,
-                                    release=False, move_s=move_s)  # fmt: skip
-        _, wr = ch.tip_pos_rot(np.asarray(ref.q[-1], dtype=np.float64)[None])
-        palm_tgt = np.asarray(cand, float) - (Rb @ wr[0]) @ relp
-    ref, info = place_reference(q_from, body.pos, body.quat, 20.0, side, palm_tgt, approach, pc, max_err_m=max_err_m,
-                                release=False, move_s=move_s)  # fmt: skip
-    return ref, info, palm_tgt
+    tip = palm_offset(side) + np.asarray(relp, float)
+    ref, info = place_reference(q_from, body.pos, body.quat, 20.0, side, np.asarray(cand, float), approach, pc, max_err_m=max_err_m,
+                                release=False, move_s=move_s, tip=tip)  # fmt: skip
+    palm, _ = _predict(ref.q[-1], body, side, relp)
+    return ref, info, palm
 
 
 def _predict(q, body: Pose, side: str, relp) -> tuple[np.ndarray, np.ndarray]:

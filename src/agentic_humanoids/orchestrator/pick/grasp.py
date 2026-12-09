@@ -18,7 +18,8 @@ direction + palm normal (WS-ik ``ArmChain`` analytic Jacobians), warm-started an
 Example:
     >>> from agentic_humanoids.orchestrator.pick.config import load_pick_config
     >>> from agentic_humanoids.frames import Pose
-    >>> cfg = load_pick_config()
+    >>> from agentic_humanoids.orchestrator.pick.config import PRE_PLACE_FIX
+    >>> cfg = load_pick_config(PRE_PLACE_FIX)               # side_back (the earlier default)
     >>> obj = {"object_id": "mug_red", "shape": "cylinder", "size": (0.04, 0.10, 0.0), "pos": (0.65, -0.15, 0.911), "yaw": 0.0}
     >>> g = plan_side_back(obj, Pose([0.31, 0.0, 0.0]), 0.86, cfg)
     >>> g.side, g.grasp_w.round(3).tolist(), round(g.surface_dist_m, 3)
@@ -195,7 +196,8 @@ def plan_side_back(obj: dict, stance: Pose, support_top_z: float, cfg: Any, side
     Example:
         >>> from agentic_humanoids.orchestrator.pick.config import load_pick_config
         >>> obj = {"object_id": "b", "shape": "sphere", "size": (0.04, 0, 0), "pos": (0.66, 0.12, 0.901), "yaw": 0.0}
-        >>> g = plan_side_back(obj, Pose([0.3, 0.0, 0.0]), 0.86, load_pick_config()); g.side, g.grasp_w.round(3).tolist()
+        >>> from agentic_humanoids.orchestrator.pick.config import PRE_PLACE_FIX
+        >>> g = plan_side_back(obj, Pose([0.3, 0.0, 0.0]), 0.86, load_pick_config(PRE_PLACE_FIX)); g.side, g.grasp_w.round(3).tolist()
         ('left', [0.68, 0.066, 0.929])
     """
     from agentic_humanoids.sim.grasp import surface_distance

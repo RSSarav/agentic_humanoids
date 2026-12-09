@@ -441,13 +441,15 @@ def resolve_block(m: CanonicalMotion, f: int, offset_pelvis, cfg: Any) -> Canoni
 
 def place_reference(q_from, root_pos, root_quat, fps: float, side: str, palm_target_w, approach_w, cfg: Any,
                     max_err_m: float | None = None, stop_rel: float = 0.0, release: bool = True,
-                    move_s: float | None = None) -> tuple[CanonicalMotion, dict[str, Any]]:  # fmt: skip
+                    move_s: float | None = None, tip=None) -> tuple[CanonicalMotion, dict[str, Any]]:  # fmt: skip
     """083 place (engineering, not generated): from the held pose ``q_from`` (body fixed at ``root_pos``/``root_quat``),
     min-jerk arm move to the IK pose that puts the palm on ``palm_target_w`` (weak side_back orientation), hold,
     release (window ``release_frame``), hold for the basket detector. ``max_err_m`` (default ``grasp.ik.max_err_m``) is
     the accepted palm position residual (a relaxed value lets a caller take the reachable pose nearest the target).
     ``release=False``: no release frame (the window stays open: the caller measures, corrects and releases itself with
     ``runtime.release()``), and a short end hold; ``move_s`` overrides ``place.move_s`` (closed-loop corrections).
+    ``tip`` (wrist frame, default the palm point) is the point put on ``palm_target_w``: the held object's centre
+    (palm point + attach offset) places the object itself, whatever hand rotation the weak orientation terms reach.
 
     Example:
         >>> from agentic_humanoids.orchestrator.pick.config import load_pick_config
@@ -466,8 +468,8 @@ def place_reference(q_from, root_pos, root_quat, fps: float, side: str, palm_tar
     q0 = np.asarray(q_from, dtype=np.float64).reshape(29)
     tgt = pel.inverse().apply(np.asarray(palm_target_w, dtype=np.float64))
     q1, inf = solve_hand_pose(side, q0, tgt, Rt, w_finger=pc.w_finger, w_palm=pc.w_palm, iters=ik.iters, restarts=ik.restarts,
-                              margin=ik.joint_margin_rad, max_err_m=ik.max_err_m, stop_rel=stop_rel)  # fmt: skip
-    q1, inf2 = solve_hand_pose(side, q1, tgt, None, iters=ik.iters, margin=ik.joint_margin_rad, stop_rel=stop_rel)  # exact position
+                              margin=ik.joint_margin_rad, max_err_m=ik.max_err_m, stop_rel=stop_rel, tip=tip)  # fmt: skip
+    q1, inf2 = solve_hand_pose(side, q1, tgt, None, iters=ik.iters, margin=ik.joint_margin_rad, stop_rel=stop_rel, tip=tip)  # exact position
     inf = inf | {"pos_err_m": inf2["pos_err_m"]}
     if inf["pos_err_m"] > (ik.max_err_m if max_err_m is None else max_err_m):
         raise plan_error("ik_place", f"no hand pose over the container (err {1000 * inf['pos_err_m']:.1f} mm)", ik=inf)

@@ -336,7 +336,7 @@ class KinematicPickRuntime(PickRuntimeBase):
         if bb is not None and bb[0][0] <= p[0] <= bb[1][0] and bb[0][1] <= p[1] <= bb[1][1]:
             floor = float(bb[0][2])
         p[2] = floor + h
-        self._pose[oid] = Pose(p, self._pose[oid].quat)
+        self._pose[oid] = Pose(p, quat_from_yaw(float(quat_yaw(self._pose[oid].quat))))  # lands upright on a face
 
     def save_telemetry(self, path: str) -> str | None:
         """Write the recorder arrays (npz).

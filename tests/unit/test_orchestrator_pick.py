@@ -13,7 +13,7 @@ import pytest
 
 from agentic_humanoids.frames import Pose
 from agentic_humanoids.orchestrator.pick import PICK_SKILLS
-from agentic_humanoids.orchestrator.pick.config import load_pick_config
+from agentic_humanoids.orchestrator.pick.config import PRE_PLACE_FIX as EARLIER, load_pick_config
 from agentic_humanoids.orchestrator.pick.execute import GRASP_MODE, PickRuntime, classify_failure, execute_pick_skill
 from agentic_humanoids.orchestrator.pick.fakes import KinematicPickRuntime
 from agentic_humanoids.orchestrator.pick.grasp import hand_axes_world, plan_side_back
@@ -27,7 +27,7 @@ KO = {"edge_w": [0.55, 0, 0], "approach": [1, 0, 0], "top_z": 0.86, "margin_x": 
 
 @pytest.fixture(scope="module")
 def pcfg():
-    return load_pick_config(["grasp.ik.restarts=12"])
+    return load_pick_config(["grasp.ik.restarts=12", *EARLIER])
 
 
 def synth_clip(side: str = "right", T: int = 120, c: int = 54, root=(0.0, 0.0), crouch: bool = False) -> CanonicalMotion:
