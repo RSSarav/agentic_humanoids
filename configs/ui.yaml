@@ -133,6 +133,7 @@ canvas:                     # top-down 2D scene in the page: objects from percep
                             #   state.jsonl when the run has one (else the robot_base origin, where perception's frame starts)
   x_range_m: [-0.3, 1.2]    # forward axis drawn upwards in the page
   y_range_m: [-0.9, 0.9]    # left axis drawn to the left
+  hand_offset_m: [0.30, -0.20]   # where a held object is drawn, from the pelvis (forward, left): right hand at the side
   footprint_m:              # square drawn per object class (perception events carry centroids, not extents)
     cube: 0.06
     bucket: 0.25

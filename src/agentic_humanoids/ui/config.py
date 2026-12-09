@@ -56,6 +56,7 @@ class CanvasConfig(AHModel):
 
     x_range_m: list[float] = Field(default_factory=lambda: [-0.3, 1.2], min_length=2, max_length=2)
     y_range_m: list[float] = Field(default_factory=lambda: [-0.9, 0.9], min_length=2, max_length=2)
+    hand_offset_m: list[float] = Field(default_factory=lambda: [0.3, -0.2], min_length=2, max_length=2)
     footprint_m: dict[str, float] = Field(default_factory=lambda: {"default": 0.08})
 
 
