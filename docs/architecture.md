@@ -323,14 +323,17 @@ wrote; it never re-simulates:
 sort_run.py (one Isaac process per layout)  ->  <runs_root>/<out_prefix>_L<layout>/
     rows.jsonl (one row per episode; TIMEOUT rows from the stall guard), config_snapshot.json, <run_id>/loop.json (agent)
 eval.sort_benchmark.benchmark(cfg)          ->  per condition: merge dirs, dedup by run id (last row wins),
-    snapshot vs protocol (deviations), Wilson CI, cubes correct, failure taxonomy, tool calls, recoveries,
-    usage per turn (LoopResult.turn_usage: tokens + the provider-reported cost), missing cells
+    protocol check per episode (eval.sort_benchmark_checks: snapshot + the row itself; deviating episodes are
+    excluded from the headline and listed; snapshot coverage flagged), Wilson CI, cubes correct, failure taxonomy,
+    tool calls, recoveries, model per turn, usage per turn (LoopResult.turn_usage: tokens + the provider-reported
+    cost, mean (n/N) in the headline), missing cells
 eval.sort_benchmark_report                  ->  <runs_root>/sort_mvp_benchmark.{json,md}
 ```
 
-The per-turn cost comes from the agent side: `claude_cli` reads the CLI's `usage` and `total_cost_usd` into
-`Usage.cost_usd`, and `AgentLoop` keeps one `TurnUsage` per reply in `LoopResult` (written as `loop.json`). Read first:
-`eval/sort_benchmark.py::condition_summary`, then `tests/unit/test_sort_benchmark.py`.
+The per-turn cost and model come from the agent side: `claude_cli` reads the CLI's `usage` and `total_cost_usd` into
+`Usage.cost_usd` and the model it ran (`modelUsage`) into `LLMResponse.model`, and `AgentLoop` keeps one `TurnUsage` per
+reply in `LoopResult` (written as `loop.json`). Read first: `eval/sort_benchmark.py::condition_summary`, then
+`tests/unit/test_sort_benchmark.py`.
 
 ## 10. Planned / in progress
 

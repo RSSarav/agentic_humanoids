@@ -667,6 +667,20 @@ loop calls reach API-2 verbatim, limit / unknown-object failures, grasp disclosu
   `tests/sim/` for runtime changes. Keep the contracts: `CanonicalMotion` (wxyz, 29 joints), results never raise, the
   run directory's `manifest.json` written last.
 
+## Requests from other modules
+- From eval (sort benchmark, M11 review), for `scripts/orchestrator/sort_run.py` and `orchestrator.pick.sort`; open,
+  not implemented (eval works around them, see `src/agentic_humanoids/eval/README.md` "Sort MVP benchmark"):
+  1. **One snapshot per launch.** `sort_run.py` rewrites `<out>/config_snapshot.json` on every launch, `--resume`
+     relaunches included, so episodes of earlier launches lose their flags. Keep every launch: append the snapshot,
+     with a `launch_id` (e.g. start time + pid) and the git sha, to `<out>/config_snapshots.jsonl` (keep
+     `config_snapshot.json` as the latest for compatibility), and write that `launch_id` into every row (TIMEOUT rows
+     included). The benchmark can then check each episode against the flags it actually ran with instead of dating
+     run directories by modification time.
+  2. **The model that ran, in the row.** `run_agent_sort` writes `agent.model = getattr(provider, "model", None)`, the
+     *configured* model (None for `claude_cli` = the CLI default), and `summary.json` says `claude_cli (None)`. Also
+     record the models that answered, e.g. `agent.models_used` = the distinct `LoopResult.turn_usage[].model` values
+     (`claude_cli` fills them from the CLI's `modelUsage`), keeping `agent.model` as the configured value.
+
 ## Known limits
 - Left-hand presses are mirrored right-hand clips (`press.allow_left_mirror`, default on; pre-freeze round):
   stand y +0.20, z 0.90-1.10 x 2 seeds 6/6 with the left hand (right

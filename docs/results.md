@@ -333,14 +333,20 @@ the same object), loop outcomes, tokens and the provider-reported Claude cost pe
 To produce the table (GPU runs first, one idle GPU per layout; then the CPU-only aggregation):
 
 ```bash
-.envs/sonic/bin/python scripts/eval/sort_benchmark.py --print-commands --gpu <gpu>   # the 12 pre-registered launch commands
+.envs/sonic/bin/python scripts/eval/sort_benchmark.py --print-commands     # the 12 pre-registered launch commands (one idle GPU each: replace <gpu> per line)
 .envs/sonic/bin/python scripts/eval/sort_benchmark.py      # -> runs/orchestrator/sort/sort_mvp_benchmark.{json,md}
 ```
 
 Runs started before the protocol was frozen (another output directory) can be aggregated with
-`--glob 'scripted=runs/orchestrator/sort/base_v2_L*'`. Their `config_snapshot.json` is checked against the protocol
-(video off, CPU fake, another agent, config overrides) and every difference is printed as a protocol deviation.
-Missing cells and rows outside the protocol are listed by run id, not dropped. Code:
+`--glob 'scripted=runs/orchestrator/sort/base_v2_L*'`. The headline counts only protocol-conforming episodes. An
+episode is excluded, and listed in a separate "Deviating episodes" table with its deviations, when its directory's
+`config_snapshot.json` differs from the protocol (video off, CPU fake, another agent, config overrides) or its own row
+does (no video recorded, another agent provider or perception). `sort_run.py` rewrites the snapshot on every launch,
+so an episode that ran before the latest `--resume` relaunch, or that cannot be dated, is flagged as "snapshot may not
+cover" in the headline. Token and cost cells give `mean (n/N)`: the episodes that recorded them out of the headline
+episodes. The model named in each agent condition's section is the model the CLI reported per turn (`loop.json`), not
+the configured one (`claude_cli` runs the CLI default, configured as null). Missing cells
+and rows outside the protocol are listed by run id, not dropped. Code:
 [`eval/sort_benchmark.py`](../src/agentic_humanoids/eval/sort_benchmark.py).
 
 ## Perception

@@ -8,15 +8,20 @@ agent episodes, ``<run_id>/loop.json``). For each condition this module
 
 1. **merges** the directories (sorted by name) and **dedups by run_id**: the last row of a run id wins (a TIMEOUT row
    followed by a resumed row keeps the resumed one); every TIMEOUT row read is counted, superseded or final;
-2. checks each directory's ``config_snapshot.json`` against the protocol (CPU fake, video off, another agent or task,
-   config overrides) and lists the **deviations**;
-3. computes, over the in-protocol final rows: full-sort success with its Wilson 95 % CI
+2. checks every final row against the protocol (:mod:`agentic_humanoids.eval.sort_benchmark_checks`): its directory's
+   ``config_snapshot.json`` (CPU fake, video off, another agent or task, config overrides; applies to every episode of
+   the directory) and what the row itself shows (no video, another agent provider, another perception). An episode with
+   any deviation is **excluded from the headline metrics** and listed separately with its deviations (``deviating``);
+   directories whose snapshot may not cover all their episodes (``sort_run.py`` rewrites it on every launch, ``--resume``
+   included) are flagged with the episodes concerned (``snapshot_coverage``);
+3. computes, over the protocol-conforming final rows: full-sort success with its Wilson 95 % CI
    (:func:`agentic_humanoids.orchestrator.metrics.wilson_ci`, the one ``sort_run.sort_summary`` uses), also with missing
-   cells counted as failures; mean cubes correct and its histogram; success per layout; per-skill success; the failure
-   taxonomy (episode labels, their stage, ErrorCodes and failure modes of the failed skill calls); wall time;
+   and deviating cells counted as failures; mean cubes correct and its histogram; success per layout; per-skill success;
+   the failure taxonomy (episode labels, their stage, ErrorCodes and failure modes of the failed skill calls); wall time;
 4. for agent conditions: tool calls and failed calls per episode, the ErrorCodes of failed calls, recoveries (a failed
-   skill call later followed by a success of the same skill on the same object), loop status, and the provider usage
-   from ``loop.json`` (tokens and the provider-reported cost, per turn and per episode; "not recorded" when absent);
+   skill call later followed by a success of the same skill on the same object), loop status, the model that answered
+   (``loop.json`` per-turn model), and the provider usage from ``loop.json`` (tokens and the provider-reported cost, per
+   turn and per episode, with how many episodes recorded them; "not recorded" when absent);
 5. lists the **missing cells** (expected run ids without a row) and rows outside the protocol: never silently dropped.
 
 A final TIMEOUT row is a failed episode (``failure: timeout``) without a sort score: it counts in the full-sort rate and
@@ -45,11 +50,12 @@ from pydantic import BaseModel, ConfigDict, model_validator
 
 from agentic_humanoids.common.config import ConfigModel, load_config
 from agentic_humanoids.common.runs import read_jsonl
+from agentic_humanoids.eval.sort_benchmark_checks import episode_models, row_deviations, snapshot_covers, snapshot_deviations
 from agentic_humanoids.orchestrator.metrics import wilson_ci
 
 __all__ = ["SortCondition", "SortBenchmarkCfg", "load_sort_benchmark_config", "expected_run_ids", "launch_commands",
-           "condition_dirs", "dedup_rows", "load_condition", "snapshot_deviations", "recoveries", "usage_summary",
-           "condition_summary", "benchmark", "num_stats"]  # fmt: skip
+           "condition_dirs", "dedup_rows", "load_condition", "snapshot_deviations", "row_deviations", "recoveries",
+           "usage_summary", "condition_summary", "benchmark", "num_stats"]  # fmt: skip
 
 
 class SortCondition(BaseModel):
@@ -144,7 +150,7 @@ def launch_commands(cfg: SortBenchmarkCfg, condition: str, gpu: str = "<gpu>") -
 
 
 def condition_dirs(cfg: SortBenchmarkCfg, condition: str, root: str | Path = ".", pattern: str | None = None) -> list[Path]:
-    """Run directories of a condition: ``pattern`` (a glob, relative to ``root``) or the protocol's
+    """Run directories of a condition: ``pattern`` (a glob, relative to ``root`` or absolute) or the protocol's
     ``<runs_root>/<out_prefix>_L*``; only directories with a ``rows.jsonl``, sorted by name.
 
     Example:
@@ -153,6 +159,8 @@ def condition_dirs(cfg: SortBenchmarkCfg, condition: str, root: str | Path = "."
         ...     (t / d).mkdir(parents=True); _ = (t / d / "rows.jsonl").write_text("")
         >>> [p.name for p in condition_dirs(load_sort_benchmark_config(), "scripted", t)]
         ['mvp_scripted_L0', 'mvp_scripted_L1']
+        >>> [p.name for p in condition_dirs(load_sort_benchmark_config(), "scripted", "/elsewhere", f"{t}/runs/x*")]
+        ['x']
     """
     pat = pattern or f"{cfg.runs_root}/{cfg.conditions[condition].out_prefix}_L*"
     hits = sorted(_glob.glob(str(Path(root) / pat)))
@@ -189,37 +197,6 @@ def dedup_rows(rows: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], dict[s
                    "multi_dir_run_ids": sorted(k for k, v in dirs.items() if len(v) > 1)}  # fmt: skip
 
 
-def snapshot_deviations(cfg: SortBenchmarkCfg, condition: str, snap: dict[str, Any] | None) -> list[str]:
-    """Differences between a run directory's ``config_snapshot.json`` and the protocol (empty = conforms).
-
-    Example:
-        >>> cfg = load_sort_benchmark_config()
-        >>> snap = {"task": "t200_sort", "fake": False, "no_video": True, "agent": None, "set": [], "oset": [], "vset": [], "agent_set": []}
-        >>> snapshot_deviations(cfg, "scripted", snap)
-        ['video off (--no-video)']
-        >>> snapshot_deviations(cfg, "loop_live", {**snap, "no_video": False, "set": ["a.b=1"]})
-        ["agent None, protocol 'claude_cli'", "config overrides set=['a.b=1']"]
-        >>> snapshot_deviations(cfg, "scripted", None)
-        ['no config_snapshot.json']
-    """
-    if snap is None:
-        return ["no config_snapshot.json"]
-    c = cfg.conditions[condition]
-    out = []
-    if snap.get("task") != cfg.task:
-        out.append(f"task {snap.get('task')!r}, protocol {cfg.task!r}")
-    if snap.get("fake"):
-        out.append("CPU kinematic fake (--fake), no physics")
-    if bool(snap.get("no_video")) == cfg.video:
-        out.append("video off (--no-video)" if cfg.video else "video on")
-    if snap.get("agent") != c.agent:
-        out.append(f"agent {snap.get('agent')!r}, protocol {c.agent!r}")
-    for k in ("set", "oset", "vset", "agent_set"):
-        if snap.get(k):
-            out.append(f"config overrides {k}={snap[k]}")
-    return out
-
-
 def _read_json(p: Path) -> Any:
     try:
         return json.loads(p.read_text())
@@ -228,16 +205,18 @@ def _read_json(p: Path) -> Any:
 
 
 def load_condition(dirs: list[Path], with_loops: bool = False) -> tuple[list[dict], dict[str, dict], dict[str, Any]]:
-    """Read the rows of every directory (tagged ``_dir``), each directory's ``config_snapshot.json`` and, with
-    ``with_loops``, ``<dir>/<run_id>/loop.json`` per run id (the last directory that has one wins).
+    """Read the rows of every directory (tagged ``_dir``, and ``_snap_covers``: whether the directory's
+    ``config_snapshot.json`` covers the episode, see :func:`~agentic_humanoids.eval.sort_benchmark_checks.snapshot_covers`),
+    each directory's ``config_snapshot.json`` and, with ``with_loops``, ``<dir>/<run_id>/loop.json`` per run id (the
+    last directory that has one wins).
 
     Example:
         >>> import tempfile; d = Path(tempfile.mkdtemp()) / "agent_L0"; (d / "t_L0_s0").mkdir(parents=True)
         >>> _ = (d / "rows.jsonl").write_text('{"run_id": "t_L0_s0", "success": true}\\n')
         >>> _ = (d / "t_L0_s0" / "loop.json").write_text('{"usage": {"input_tokens": 5}}')
         >>> rows, loops, snaps = load_condition([d], with_loops=True)
-        >>> rows[0]["_dir"], loops["t_L0_s0"]["usage"], snaps
-        ('agent_L0', {'input_tokens': 5}, {'agent_L0': None})
+        >>> rows[0]["_dir"], rows[0]["_snap_covers"], loops["t_L0_s0"]["usage"], snaps
+        ('agent_L0', None, {'input_tokens': 5}, {'agent_L0': None})
     """
     rows: list[dict] = []
     loops: dict[str, dict] = {}
@@ -245,7 +224,7 @@ def load_condition(dirs: list[Path], with_loops: bool = False) -> tuple[list[dic
     for d in dirs:
         snaps[d.name] = _read_json(d / "config_snapshot.json")
         for r in read_jsonl(d / "rows.jsonl"):
-            rows.append({**r, "_dir": d.name})
+            rows.append({**r, "_dir": d.name, "_snap_covers": snapshot_covers(d, str(r.get("run_id")))})
             if with_loops:
                 lj = _read_json(d / str(r.get("run_id")) / "loop.json")
                 if isinstance(lj, dict):
@@ -365,13 +344,31 @@ def condition_summary(cfg: SortBenchmarkCfg, condition: str, rows: list[dict[str
         ({'succeeded': 1, 'n': 2, 'rate': 0.5, 'wilson95': [0.095, 0.905]}, 3, 2.0, {'0': 0, '1': 1, '2': 0, '3': 1, 'unscored': 0})
         >>> s["failures"]["episode"], s["failures"]["stage"], s["failures"]["error_codes"], s["missing"]
         ({'pick_side_table:drift': 1}, {'pick_side_table': 1}, {'TRACKING_FAULT': 1}, ['t200_sort_L0_s2'])
+
+    Deviating episodes (snapshot of their directory, or the row itself) are not in the headline metrics; they are
+    listed with their deviations, and their cells count as failures in ``full_sort_missing_as_failure``:
+        >>> rows[1] |= {"_dir": "L0_novideo", "video": None}
+        >>> s = condition_summary(cfg, "scripted", rows, snaps={"L0_novideo": {"task": "t200_sort", "no_video": True}})
+        >>> s["full_sort"]["n"], s["full_sort_missing_as_failure"]["n"], [(d["run_id"], d["deviations"]) for d in s["deviating"]]
+        (1, 3, [('t200_sort_L0_s1', ['video off (--no-video)', 'no video in the row (--no-video, --fake or no camera)'])])
     """
     c = cfg.conditions[condition]
     final, dedup = dedup_rows(rows)
     expected = expected_run_ids(cfg)
     exp_set = set(expected)
-    inp = [r for r in final if r.get("run_id") in exp_set]
-    seen = {r.get("run_id") for r in inp}
+    in_exp = [r for r in final if r.get("run_id") in exp_set]
+    snap_dev = {str(d): snapshot_deviations(cfg, condition, s) for d, s in (snaps or {}).items()}
+    devs = {str(r.get("run_id")): [*snap_dev.get(str(r.get("_dir")), []), *row_deviations(cfg, condition, r)] for r in in_exp}
+    inp = [r for r in in_exp if not devs[str(r.get("run_id"))]]  # the headline: protocol-conforming episodes only
+    dev_rows = [r for r in in_exp if devs[str(r.get("run_id"))]]
+    cov: dict[str, dict[str, list[str]]] = {}  # directories whose snapshot may not cover all their episodes
+    for r in in_exp:
+        if r.get("_snap_covers", True) is True or (snaps or {}).get(str(r.get("_dir"))) is None:
+            continue  # covered, not read from disk, or no snapshot at all (already a deviation of the whole directory)
+        key = "earlier_launch" if r["_snap_covers"] is False else "undated"
+        cov.setdefault(str(r.get("_dir")), {"earlier_launch": [], "undated": []})[key].append(str(r.get("run_id")))
+    uncovered = {rid for v in cov.values() for ids in v.values() for rid in ids}
+    seen = {r.get("run_id") for r in in_exp}
     n, n_exp = len(inp), len(expected)
     k = sum(1 for r in inp if r.get("success"))
     scored = [r for r in inp if r.get("status") != "TIMEOUT" and r.get("n_correct") is not None]
@@ -406,10 +403,28 @@ def condition_summary(cfg: SortBenchmarkCfg, condition: str, rows: list[dict[str
                                                   for s in bad_steps])},
         "fell": sum(1 for r in inp if r.get("fell")),
         "wall_s": num_stats([float(r["wall_s"]) for r in inp if r.get("wall_s") is not None]),
-        "deviations": {d: dv for d, dv in ((d, snapshot_deviations(cfg, condition, s)) for d, s in (snaps or {}).items()) if dv},
-        "models": sorted({str((r.get("agent") or {}).get("model")) for r in inp if r.get("agent")}),
+        "deviations": {d: dv for d, dv in snap_dev.items() if dv},
+        "deviating": [{"run_id": str(r.get("run_id")), "dir": r.get("_dir"), "status": r.get("status"),
+                       "success": bool(r.get("success")), "n_correct": r.get("n_correct"),
+                       "deviations": devs[str(r.get("run_id"))]} for r in dev_rows],
+        "deviating_summary": {"n": len(dev_rows), "full_sort": _rate(sum(1 for r in dev_rows if r.get("success")), len(dev_rows)),
+                              "reasons": _hist([x for r in dev_rows for x in devs[str(r.get("run_id"))]])},
+        "snapshot_coverage": cov,
+        "headline_snapshot_uncovered": sum(1 for r in inp if str(r.get("run_id")) in uncovered),
+        "models": {}, "models_not_recorded": [],
     }  # fmt: skip
     if c.kind != "scripted":
+        for r in inp:
+            if r.get("status") == "TIMEOUT":
+                continue
+            em = episode_models(r, (loops or {}).get(str(r.get("run_id"))))
+            if not em:
+                out["models_not_recorded"].append(str(r.get("run_id")))
+            for m, t in em.items():
+                a = out["models"].setdefault(m, {"episodes": 0, "turns": None})
+                a["episodes"] += 1
+                if t is not None:
+                    a["turns"] = (a["turns"] or 0) + t
         ag = [r.get("agent") or {} for r in inp if r.get("status") != "TIMEOUT"]
         calls = [t for a in ag for t in (a.get("tool_calls") or [])]
         rec = [recoveries(r.get("steps") or []) for r in inp if r.get("status") != "TIMEOUT"]
@@ -440,9 +455,16 @@ def benchmark(cfg: SortBenchmarkCfg, root: str | Path = ".", patterns: dict[str,
         >>> import tempfile; t = Path(tempfile.mkdtemp())
         >>> d = t / "runs/orchestrator/sort/mvp_scripted_L0"; d.mkdir(parents=True)
         >>> _ = (d / "rows.jsonl").write_text('{"run_id": "t200_sort_L0_s0", "success": true, "n_correct": 3}\\n')
-        >>> b = benchmark(load_sort_benchmark_config(["layouts=[0]", "seeds=[0]"]), t)
+        >>> cfg = load_sort_benchmark_config(["layouts=[0]", "seeds=[0]"])
+        >>> s = benchmark(cfg, t)["conditions"]["scripted"]     # no config_snapshot.json: the episode cannot be checked
+        >>> s["n_episodes"], s["deviating"][0]["deviations"]
+        (0, ['no config_snapshot.json'])
+        >>> _ = (d / "config_snapshot.json").write_text('{"task": "t200_sort", "no_video": false, "agent": null}')
+        >>> b = benchmark(cfg, t)
         >>> {k: (v["state"], v["n_episodes"]) for k, v in b["conditions"].items()}
         {'scripted': ('measured', 1), 'plan_replay': ('blocked', 0), 'plan_live': ('blocked', 0), 'loop_live': ('not run', 0)}
+        >>> b["conditions"]["scripted"]["snapshot_coverage"]     # no <run_id>/ directory to date the episode by
+        {'mvp_scripted_L0': {'earlier_launch': [], 'undated': ['t200_sort_L0_s0']}}
     """
     patterns = patterns or {}
     out: dict[str, Any] = {"protocol": cfg.model_dump(mode="json"), "expected_run_ids": expected_run_ids(cfg), "conditions": {}}
