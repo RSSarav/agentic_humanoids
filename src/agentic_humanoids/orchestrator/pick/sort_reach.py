@@ -322,8 +322,8 @@ def sites_of(rows: list[dict], cfg: SortBinsConfig, robust: dict[tuple, bool] | 
     for r in rows:
         if r["status"] != "reachable" or (lc.require_tier == "margin" and r["tier"] != "margin"):
             continue
-        ang = float(np.degrees(np.arctan2(r["xy_rb"][1], r["xy_rb"][0])))
-        if not lc.angle_range_deg[0] - 1e-6 <= ang <= lc.angle_range_deg[1] + 1e-6:
+        ang = float(r["angle_deg"]) if "angle_deg" in r else float(np.degrees(np.arctan2(r["xy_rb"][1], r["xy_rb"][0])))
+        if not lc.angle_range_deg[0] - 0.01 <= ang <= lc.angle_range_deg[1] + 0.01:  # xy_rb is rounded to 0.1 mm
             continue
         if robust is not None and lc.require_robust and not robust.get((r["key"], r["hand"]), False):
             continue

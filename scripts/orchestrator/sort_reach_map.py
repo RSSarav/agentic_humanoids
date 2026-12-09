@@ -86,12 +86,15 @@ STATUS = {"margin": ("#0aac23", "o", "reachable (margin)"), "detector": ("#fbb31
 def _draw_scene(ax, cfg, pcfg) -> None:
     from matplotlib.patches import Rectangle
 
+    def box(lo, hi, **kw):  # robot_base (x, y) box -> plot (-y, x)
+        ax.add_patch(Rectangle((-hi[1], lo[0]), hi[1] - lo[1], hi[0] - lo[0], zorder=0, **kw))
+
     lo, hi = table_rb_aabb(pcfg, cfg)
-    ax.add_patch(Rectangle(lo, *(hi - lo), fc="#e9dfd3", ec="#8a6d4b", lw=1, zorder=0))
+    box(lo, hi, fc="#e9dfd3", ec="#8a6d4b", lw=1)
     r = np.asarray(cfg.keepout.robot_rb)
-    ax.add_patch(Rectangle(r[0], *(r[1] - r[0]), fc="#eeeeee", ec="#666666", lw=1, ls="--", zorder=0))
-    ax.annotate("", xy=(0.15, 0), xytext=(0, 0), arrowprops={"arrowstyle": "->", "color": "#191919"})
-    ax.text(0.55, 0.0, "table", ha="center", va="center", fontsize=7, color="#666666")
+    box(r[0], r[1], fc="#eeeeee", ec="#666666", lw=1, ls="--")
+    ax.annotate("", xy=(0, 0.15), xytext=(0, 0), arrowprops={"arrowstyle": "->", "color": "#191919"})
+    ax.text(0.0, 0.5 * (lo[0] + hi[0]), "table", ha="center", va="center", fontsize=7, color="#666666")
     ax.set_aspect("equal")
     ax.grid(color="#eeeeee", lw=0.5)
     ax.tick_params(labelsize=7, colors="#666666")
@@ -129,9 +132,9 @@ def plot_reach_map(rows: list[dict], cfg, pcfg, path: Path) -> None:
             ax.set_ylim(-0.8, 0.95)
     handles = [plt.Line2D([], [], color=c, marker=m, ls="", label=lab) for c, m, lab in STATUS.values()]
     handles.append(plt.Line2D([], [], color="#191919", lw=1, label="offset of predicted cube centre (x3)"))
-    fig.legend(handles=handles, loc="upper center", ncol=5, fontsize=8, frameon=False)
-    fig.suptitle("M0a sort reach map (kinematic): bucket centres from one standing stance", fontsize=11, y=0.995)
-    fig.tight_layout(rect=(0, 0, 1, 0.975))
+    fig.suptitle("M0a sort reach map (kinematic): bucket centres from one standing stance", fontsize=11, y=0.997)
+    fig.legend(handles=handles, loc="upper center", ncol=3, fontsize=8, frameon=False, bbox_to_anchor=(0.5, 0.985))
+    fig.tight_layout(rect=(0, 0, 1, 0.955))
     fig.savefig(path, dpi=110)
     plt.close(fig)
 

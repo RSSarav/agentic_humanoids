@@ -96,3 +96,11 @@ def test_sites_filter_tier_bearing_and_robustness(cfg):
     assert [tuple(x["xy_rb"]) for x in sites_of(rows, cfg, rob)] == [(0.0, -0.5)]
     off = cfg.model_copy(update={"layouts": cfg.layouts.model_copy(update={"require_robust": False})})
     assert len(sites_of(rows, off, rob)) == 2
+
+
+def test_sites_keep_the_bearing_range_edge(cfg):
+    c = Cell(radius_m=0.4, angle_deg=cfg.layouts.angle_range_deg[0], stand_m=0.3, hand="right")   # rounded xy: -120.0003 deg
+    row = _row(c.key, list(c.xy_rb), "right") | {"angle_deg": c.angle_deg}
+    assert len(sites_of([row], cfg)) == 1
+    del row["angle_deg"]
+    assert len(sites_of([row], cfg)) == 1
