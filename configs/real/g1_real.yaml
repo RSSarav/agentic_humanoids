@@ -75,7 +75,7 @@ gripper:
   # enabled: true ONLY when the hands are mounted on the wrists: the press then aims the CLOSED hand's front
   # (press_contact_offset_m ahead of the rubber-hand origin, i.e. about 0.13 m from the wrist) instead of the
   # rubber fist, and the table check uses the hand points below.
-  enabled: false
+  enabled: true
   hands:
     left: {ip: 192.168.123.210, port: 6000, unit: 1}
     right: {ip: 192.168.123.211, port: 6000, unit: 1}
