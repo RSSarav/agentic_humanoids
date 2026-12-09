@@ -6,9 +6,12 @@ An IK reference (body fixed at the measured pelvis, side_palm hand orientation: 
 the right palm over a point on the table top, then commands the hand plate's lower edge ``--depth-m`` BELOW the top
 surface, holds, and lifts again. A control trial commands the same depth in front of the table's front edge (no table
 underneath). Every control step the measured ``right_wrist_yaw_link`` pose (simulator) places the hand collision
-vertices (``configs/sim/hand_collision_vertices.npz``) in the world; the measured penetration is the table top minus the
-lowest vertex inside the table's footprint. If Isaac collides hand and table, the table trial stops at ~0 mm while the
-control trial reaches the commanded depth.
+vertices (``configs/sim/hand_collision_vertices.npz``) in the world; the measured penetration is how deep any vertex is
+inside the table-top SLAB (footprint x [top - thickness, top]; distance to the nearest slab face it can leave by). Space
+under the slab is free (a hand below the slab is not a penetration). If Isaac collides hand and table, the table trial
+stays at ~0 mm and the palm stops short of its commanded point, while the control trial reaches it.
+
+``--reanalyze <out>`` recomputes the measured numbers from the saved ``<out>/<trial>/telemetry.npz`` on the CPU.
 
 Writes ``<out>/result.json`` (per trial: commanded and measured lowest hand point, max penetration, palm tracking error,
 pelvis displacement) and, with Isaac RTX (``AH_ISOLATE=bwrap``), ``<out>/<trial>/video/``.
@@ -17,8 +20,8 @@ Usage (GPU, sonic env, clifford):
     AH_ISOLATE=bwrap scripts/remote/clifford/run_job.sh <gpu> logs/table_probe.log env PYTHONPATH=src .envs/sonic/bin/python \
         scripts/orchestrator/table_collision_probe.py --out runs/orchestrator/pick/table_collision_probe_v1 --hard-exit
 
-Example output (result.json, abridged):
-    {"table": {"max_penetration_mm": 2.1, ...}, "control_in_front": {"lowest_below_top_mm": 55.0, ...}}
+Example output (result.json, abridged; run table_collision_probe_v2):
+    {"table": {"max_slab_penetration_mm": 0.8, "palm_stop_short_x_mm": 33.0, ...}, "control_in_front": {...}}
 """
 
 from __future__ import annotations
@@ -48,23 +51,46 @@ def hand_world(wpos, wquat, verts: np.ndarray) -> np.ndarray:
     return verts @ quat_to_mat(np.asarray(wquat, dtype=np.float64)).T + np.asarray(wpos, dtype=np.float64)
 
 
-def table_penetration(pts: np.ndarray, table: dict) -> tuple[float, float]:
-    """(penetration below the top inside the footprint, lowest point inside the footprint - top), metres; 0 / nan
-    when no vertex is over the table.
+def slab_penetration(pts: np.ndarray, table: dict) -> tuple[float, int]:
+    """(deepest vertex inside the table-top slab, metres; number of vertices inside). A vertex is inside when it is over
+    the footprint and between the slab's underside and its top; its depth is the distance to the nearest face it can
+    leave by (front edge, top, underside, sides).
 
     Example:
-        >>> t = {"center_xy": [0.85, 0.0], "top_size": [0.6, 1.0], "height_m": 0.86}
-        >>> table_penetration(np.array([[0.7, 0.0, 0.84], [0.3, 0.0, 0.5]]), t)
-        (0.02, -0.02)
+        >>> t = {"center_xy": [0.85, 0.0], "top_size": [0.6, 1.0], "height_m": 0.86, "top_thickness_m": 0.04}
+        >>> slab_penetration(np.array([[0.70, 0.0, 0.85], [0.70, 0.0, 0.70], [0.30, 0.0, 0.85]]), t)
+        (0.01, 1)
     """
     cx, cy = table["center_xy"]
     sx, sy = table["top_size"]
     top = float(table["height_m"])
-    m = (np.abs(pts[:, 0] - cx) <= sx / 2) & (np.abs(pts[:, 1] - cy) <= sy / 2)
-    if not m.any():
-        return 0.0, float("nan")
-    zmin = float(pts[m, 2].min())
-    return round(max(0.0, top - zmin), 6), round(zmin - top, 6)
+    bot = top - float(table.get("top_thickness_m", 0.04))
+    d = np.stack([pts[:, 0] - (cx - sx / 2), (cx + sx / 2) - pts[:, 0], pts[:, 1] - (cy - sy / 2), (cy + sy / 2) - pts[:, 1],
+                  top - pts[:, 2], pts[:, 2] - bot], axis=1).min(axis=1)  # fmt: skip
+    m = d >= 0.0
+    return (round(float(d[m].max()), 6) if m.any() else 0.0), int(m.sum())
+
+
+def measured_contact(wrist_pos: np.ndarray, wrist_quat: np.ndarray, palm: np.ndarray, verts: np.ndarray, table: dict) -> dict:
+    """Measured hand-table numbers from recorded wrist poses (wxyz) and palm points of one trial.
+
+    Example:
+        >>> t = {"center_xy": [0.85, 0.0], "top_size": [0.6, 1.0], "height_m": 0.86, "top_thickness_m": 0.04}
+        >>> r = measured_contact(np.array([[0.4, 0.0, 0.84]]), np.array([[1.0, 0, 0, 0]]), np.array([[0.44, 0.0, 0.84]]),
+        ...                      np.array([[0.2, 0.0, 0.0]]), t)
+        >>> r["max_slab_penetration_mm"], r["steps_touching_slab"]
+        (10.0, 1)
+    """
+    pen, n_in = [], []
+    for k in range(len(wrist_pos)):
+        pk, n = slab_penetration(hand_world(wrist_pos[k], wrist_quat[k], verts), table)
+        pen.append(pk)
+        n_in.append(n)
+    pen_a = np.asarray(pen)
+    return {"max_slab_penetration_mm": round(1000 * float(pen_a.max()), 1), "steps_touching_slab": int(np.sum(np.asarray(n_in) > 0)),
+            "steps_with_penetration_gt_5mm": int(np.sum(pen_a > 0.005)), "palm_final_w": np.round(palm[-1], 4).tolist(),
+            "palm_max_x_w": round(float(palm[:, 0].max()), 4),
+            "measured_palm_min_z_rel_top_mm": round(1000 * (float(palm[:, 2].min()) - float(table["height_m"])), 1)}  # fmt: skip
 
 
 def build_reference(rt, pcfg, palm_xy, plate_bottom_z: float, fps: float = 50.0):
@@ -105,12 +131,12 @@ def build_reference(rt, pcfg, palm_xy, plate_bottom_z: float, fps: float = 50.0)
     return m, info, body
 
 
-def _palm_cmd_z(ref) -> np.ndarray:
-    """Commanded palm-point heights (world) of a static-body reference."""
+def _palm_cmd(ref) -> np.ndarray:
+    """Commanded palm points (world, (T, 3)) of a static-body reference."""
     from agentic_humanoids.orchestrator.pick.reference import palm_pelvis
 
     body = Pose(np.asarray(ref.root_pos[0], dtype=np.float64), np.asarray(ref.root_quat[0], dtype=np.float64))
-    return np.array([body.apply(palm_pelvis("right", np.asarray(q, dtype=np.float64)))[2] for q in ref.q])
+    return np.array([body.apply(palm_pelvis("right", np.asarray(q, dtype=np.float64))) for q in ref.q])
 
 
 def run_trial(rt, pcfg, name: str, palm_xy, depth_m: float, out: Path, verts: np.ndarray) -> dict:
@@ -130,28 +156,57 @@ def run_trial(rt, pcfg, name: str, palm_xy, depth_m: float, out: Path, verts: np
     rt.set_video_label("phase", f"{name}: hand commanded {1000 * depth_m:.0f} mm below the table top") if rec is not None else None
     rt.execute(ref, name=name, align=True, max_s=12.0, extra_hold_s=0.2)
     a = rt.recorder.arrays()
-    wp, wq = a["wrist_pos"][n0:, 1], a["wrist_quat"][n0:, 1]
-    pen, low = [], []
-    for k in range(len(wp)):
-        pts = hand_world(wp[k], wq[k], verts)
-        p, lo = table_penetration(pts, t)
-        pen.append(p)
-        low.append(float(pts[:, 2].min()) - top)
     pel1 = rt.pelvis_pose().pos.copy()
     rt.save_telemetry(str(out / name / "telemetry.npz"))
-    palm_z = a["palm"][n0:, 1, 2]
     rt.stop_video(trial=name) if rec is not None else None
     del i_w
+    cmd_palm = _palm_cmd(ref)
+    meas = measured_contact(a["wrist_pos"][n0:, 1], a["wrist_quat"][n0:, 1], a["palm"][n0:, 1], verts, t)
     return {"palm_xy": list(map(float, palm_xy)), "commanded_plate_bottom_below_top_mm": round(1000 * depth_m, 1),
             "commanded_lowest_point_rel_top_mm": round(1000 * (cmd_low - top), 1), "ik": info,
-            "measured_lowest_point_rel_top_mm": round(1000 * float(np.nanmin(low)), 1),
-            "max_penetration_into_table_mm": round(1000 * float(np.max(pen)), 1),
-            "steps_with_penetration_gt_5mm": int(np.sum(np.asarray(pen) > 0.005)),
-            "commanded_palm_min_z_rel_top_mm": round(1000 * (float(np.min(_palm_cmd_z(ref))) - top), 1),
-            "measured_palm_min_z_rel_top_mm": round(1000 * (float(np.min(palm_z)) - top), 1),
-            "first_step_lowest_point_rel_top_mm": round(1000 * float(low[0]), 1),
-            "pelvis_moved_mm": round(1000 * float(np.linalg.norm(pel1[:2] - pel0[:2])), 1), "steps": int(len(wp)),
+            "commanded_palm_min_z_rel_top_mm": round(1000 * (float(cmd_palm[:, 2].min()) - top), 1),
+            "commanded_palm_max_z_rel_top_mm": round(1000 * (float(cmd_palm[:, 2].max()) - top), 1),
+            "commanded_palm_final_w": np.round(cmd_palm[-1], 4).tolist(), **meas,
+            "measured_palm_max_z_rel_top_mm": round(1000 * (float(a["palm"][n0:, 1, 2].max()) - top), 1),
+            "pelvis_moved_mm": round(1000 * float(np.linalg.norm(pel1[:2] - pel0[:2])), 1), "steps": int(len(a["palm"]) - n0),
             "planning_body_w": np.round(body.pos, 4).tolist()}  # fmt: skip
+
+
+def reanalyze(out: Path, table: dict, verts: np.ndarray) -> dict:
+    """Recompute the measured numbers of every ``<out>/<trial>/telemetry.npz`` (CPU), keyed by trial name.
+
+    Example:
+        >>> reanalyze(Path("/nonexistent"), {}, np.zeros((1, 3)))
+        {}
+    """
+    res = {}
+    for f in sorted(out.glob("*/telemetry.npz")):
+        a = np.load(f, allow_pickle=True)
+        seg = np.asarray(a["segment"]).astype(str)
+        k = seg == f.parent.name
+        k = k if k.any() else np.ones(len(seg), bool)
+        res[f.parent.name] = measured_contact(a["wrist_pos"][k, 1], a["wrist_quat"][k, 1], a["palm"][k, 1], verts, table) | {
+            "measured_palm_max_z_rel_top_mm": round(1000 * (float(a["palm"][k, 1, 2].max()) - float(table["height_m"])), 1)}
+    return res
+
+
+def verdict(tab: dict, ctl: dict, max_pen_mm: float = 10.0, track_mm: float = 30.0) -> str:
+    """Plain verdict: the table stops the hand if no vertex goes deeper than ``max_pen_mm`` into the slab while the
+    table trial's palm ends > ``track_mm`` from its commanded point and the control's (free space) within it.
+
+    Example:
+        >>> verdict({"max_slab_penetration_mm": 0.8, "palm_final_w": [0.53, -0.23, 0.80], "commanded_palm_final_w": [0.57, -0.18, 0.96]},
+        ...         {"max_slab_penetration_mm": 0.0, "palm_final_w": [0.35, -0.18, 0.95], "commanded_palm_final_w": [0.35, -0.18, 0.96]})
+        'hand and table COLLIDE: max 0.8 mm into the slab, table palm 172 mm from command, control 10 mm'
+    """
+    e_t = 1000 * float(np.linalg.norm(np.subtract(tab["palm_final_w"], tab["commanded_palm_final_w"])))
+    e_c = 1000 * float(np.linalg.norm(np.subtract(ctl["palm_final_w"], ctl["commanded_palm_final_w"])))
+    tail = f"max {tab['max_slab_penetration_mm']} mm into the slab, table palm {e_t:.0f} mm from command, control {e_c:.0f} mm"
+    if tab["max_slab_penetration_mm"] < max_pen_mm and e_t > track_mm and e_c <= track_mm:
+        return "hand and table COLLIDE: " + tail
+    if tab["max_slab_penetration_mm"] >= max_pen_mm:
+        return "hand PENETRATES the table: " + tail
+    return "INCONCLUSIVE (the control did not track either, or the table trial reached its command): " + tail
 
 
 ARGS_SPAWN = (0.25, 0.0, 0.0)
@@ -165,10 +220,23 @@ def main() -> None:
     ap.add_argument("--spawn", type=float, nargs=3, default=list(ARGS_SPAWN), help="pelvis x y yaw at reset (pick stance)")
     ap.add_argument("--no-video", action="store_true")
     ap.add_argument("--hard-exit", action="store_true")
+    ap.add_argument("--reanalyze", action="store_true", help="CPU: recompute measured numbers from <out>/<trial>/telemetry.npz")
     a = ap.parse_args()
     ARGS_SPAWN = tuple(a.spawn)
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
+    if a.reanalyze:
+        from agentic_humanoids.orchestrator.geometry import load_hand_vertices_cached
+
+        rf = out / "result.json"
+        res = json.loads(rf.read_text()) if rf.exists() else {}
+        for name, m in reanalyze(out, load_pick_config().scenes.table, load_hand_vertices_cached("right")[::5]).items():
+            res[name] = {**res.get(name, {}), **m}
+        if "table" in res and "control_in_front" in res:
+            res["verdict"] = verdict(res["table"], res["control_in_front"])
+        rf.write_text(json.dumps(res, indent=1, default=str))
+        print(json.dumps(res, default=str))
+        return
     from agentic_humanoids.orchestrator.config import load_orchestrator_config
     from agentic_humanoids.orchestrator.geometry import load_hand_vertices_cached
     from agentic_humanoids.orchestrator.pick.runtime import IsaacPickRuntime
@@ -193,9 +261,7 @@ def main() -> None:
     res["control_in_front"] = run_trial(rt, pcfg, "control_in_front", (edge - 0.22, -0.18), a.depth_m, out, verts)
     print(json.dumps({"trial": "control_in_front", **res["control_in_front"]}), flush=True)
     t, c = res["table"], res["control_in_front"]
-    res["verdict"] = ("hand and table COLLIDE (the table stops the hand)" if t["max_penetration_into_table_mm"] < 10.0
-                      and c["measured_lowest_point_rel_top_mm"] < -0.5 * c["commanded_plate_bottom_below_top_mm"]
-                      else "NO reliable hand-table collision measured (hand penetrates, or the control did not reach depth)")  # fmt: skip
+    res["verdict"] = verdict(t, c)
     (out / "result.json").write_text(json.dumps(res, indent=1, default=str))
     print(json.dumps({"verdict": res["verdict"]}), flush=True)
     rt.close()

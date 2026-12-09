@@ -96,7 +96,12 @@ Conditions (`condition=` argument, `SkillRequest.options["condition"]`, or `--co
 Besides the button presses above, API-2 dispatches `play_motion` (one named SONIC example clip, open loop;
 `play_motion.py`, `configs/orchestrator_play_motion.yaml`), the pick skills `pick_side_table`, `pick_ground` and
 `place` (`orchestrator/pick/`, `configs/orchestrator_pick.yaml`, attachment grasp) and any executor registered in
-`skill_executors` (see below).
+`skill_executors` (see below). Pick / place defaults since place-fix: `side_palm` grasp (palm toward the object,
+palm-region attach + snap, attach and snap distances in every row), hand-table clearance gate with re-plan
+(`plan_collision` when still penetrating), `pick_side_table` accepts `SkillRequest.options["hand"]` (`right` / `left`),
+and `place` runs closed loop (`place_exec.py`: release just above the rim, measured vs planned release, bounded
+corrections, success = `ContainerRestDetector`, the strict BasketDetector alongside). `pick.config.PRE_PLACE_FIX`
+restores the earlier behaviour.
 
 API-3 is a state machine (`state_machine.py`, `TRANSITIONS` is the single source of truth): OBSERVE -> PERCEIVE ->
 DECIDE (agent provider: `replay` by default, or any provider from `configs/pipeline.yaml` / `--provider`) -> GROUND -> VALIDATE -> EXECUTE_SKILL ->

@@ -3,7 +3,11 @@
 **GRASP = ATTACHMENT ABSTRACTION.** SONIC's G1 asset has fixed Dex3 fingers. The simulator (sim 141) welds the object to
 the palm point (`*_wrist_yaw_link` + `palm_offset_m`, DreamControl's `rubber_hand`) once that point is within 4 cm of the
 object's surface with a relative speed < 0.25 m/s while the motion's grasp window is open. Fingers never close. Every
-result says so (`provenance.extra.grasp_mode`).
+result says so (`provenance.extra.grasp_mode`). Since place-fix the table pick uses the stricter rule (`grasp.attach_rule:
+region`): attach only when the object centre is inside a palm-frame box between the thumb and the finger plate, then
+snap it (`grasp.snap: true`, 0.3 s blend) to a canonical in-hand pose. Every pick row reports `attach_dist_mm` (object
+centre to palm point at the weld), `snap_mm` / `snap_deg` (the displacement the snap applied) and the video banner says
+`ATTACHED ... (sim weld, not a physical grasp)`.
 
 Env: sonic (py3.11). The simulator part needs one GPU (headless); planning, fakes and tests are CPU.
 
@@ -16,9 +20,18 @@ Env: sonic (py3.11). The simulator part needs one GPU (headless); planning, fake
 |---|---|---|
 | `pick_side_table` (061, 082) | `table` | walk-bank approach until the object is in the stand pick band -> generation hold -> measure the simulator pelvis -> `side_back` grasp plan -> API-1 pick clip (step-1 generation, pick bank by default) -> generated reach kept until the hand would enter the table keep-out box, IK transit over the table edge, settle (pick servo), descent, stroke, dwell (window opens at contact), IK lift, hold -> SONIC + PickDetector |
 | `pick_ground` (062) | `ground` | API-1 ground clip (walks + crouches) re-anchored on the robot -> `side_back_down` plan (fingers down beside the ball on a low stand) -> settle (servo), vertical stroke, dwell -> the clip's own stand-up carries the ball -> PickDetector |
-| `place` (083) | `place` | needs a held object; IK carry so the held object hangs `release_height_m` over the container centre, release (window closes), BasketDetector. Engineering, not generated. |
+| `place` (083) | `place` | needs a held object. `place.mode: closed_loop` (place-fix, default; `place_exec.py`): IK on the held object's centre to the lowest reachable release over the opening (`release_clearances_m` above the rim, centre / half-way / near point), measure the object, correct up to `max_release_corrections` times until it is within `release_gate_max_err_m` of the plan and over the opening, release, hold until `ContainerRestDetector` is done (BasketDetector reported alongside). `open_loop`: the earlier carry to `release_height_m` over the centre + BasketDetector. Engineering, not generated. |
 
-Why `side_back` (measured on the hand mesh): the fixed thumb sticks 11 cm out of the palm, so a palm-facing approach
+**Default grasp style `side_palm` (place-fix).** Same hand orientation as `side_back` but the hand is on the object's
+OUTBOARD side, palm toward it: the object sits `pocket_x_m` (0.085 m) along the fingers between the finger plate
+(palm surface 0.020 m from the palm point) and the thumb. The approach band follows the side (`approach.style_lateral`),
+and `tasks.<task>.pick_hand: container` picks with the hand on the bucket's side (forwarded as
+`SkillRequest.options["hand"]`). `clearance.gate: true` re-plans a pick whose kinematic hand-table clearance check
+reports penetration (up to `max_replans`, raising the palm by `replan_raise_m` each time) and fails it with
+`plan_collision` instead of executing it. `config.PRE_PLACE_FIX` is the override list that restores the earlier
+behaviour (side_back, surface rule, no snap, open-loop place, no gate).
+
+Why `side_back` was used before (measured on the hand mesh): the fixed thumb sticks 11 cm out of the palm, so a palm-facing approach
 hits the object with the thumb. The back of the hand goes beside the object (palm point ~2 cm from its surface), the
 fingers along the approach. The fingers stick 17.5 cm ahead of the palm point, so the generated reach (which rises at
 ~45 deg) would push them through the table top; the reach is cut before that and an IK transit (fingers pitched,
@@ -55,6 +68,7 @@ plan-only fixture is `multi_001`. For the executed 083 the engineering `place` i
 | `grasp_servo.py` | `GraspServo` (closed-loop grasp, `servo.mode: grasp`), `replan_tail`, `make_pick_servo` |
 | `stance.py` | approach correction (`approach.mode: corrective`): `stance_check`, `corrective_step`, `reverse_walk`, `approach_corrective` |
 | `place_search.py` | 083 release-point search over the container opening (`place.fallback: closest_reachable`) |
+| `place_exec.py` | closed-loop place (`place.mode: closed_loop`): `release_candidates`, IK on the held object's centre, measured-vs-planned release, correction loop, container detector |
 | `sort_reach.py` | M0a sort reach map, pure part: `configs/sim/scenes/sort_bins.yaml` model, bucket AABB, robot / table keep-outs (robot box moved by a stance error), stance perturbations (`box_perturbations`, `to_perturbed_rb`, `perturbation_counts`), sweep cells, `sites_of` / `robust_of` / `candidates_robust`, `select_layouts` |
 | `sort_reach_ik.py` | M0a sort reach map, kinematic part: held-cube pose after a standing side pick (`held_state`), one bucket cell through `closest_reachable_release` from the nominal or a perturbed stance (`evaluate_cell(..., delta=(dx, dy, dyaw_deg))`) |
 | `metrics.py` | pure per-run numbers: palm-to-grasp-point distance at the grasp / at the window opening, Wilson text |
