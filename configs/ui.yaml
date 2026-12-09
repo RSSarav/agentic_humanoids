@@ -5,8 +5,9 @@ video:
   source: mujoco_egl        # mujoco_egl | isaac_rtx | replay_mp4 (set from the M0c probe: see sim/cameras/README.md)
   fps: 10.0                 # target video rate of the UI stream (frames/s of sim time)
   world_camera:             # one world-fixed third-person camera, shared by isaac_rtx and the mujoco_egl replica
-    eye_m: [2.6, -1.9, 1.7]       # camera position, world (env-local) frame, z-up; robot starts at the origin facing +x
-    target_m: [0.45, 0.0, 0.75]   # look-at point: between the robot pelvis and the table
+    eye_m: [-1.3, -2.4, 1.8]      # camera position, world (env-local) frame, z-up; robot starts at the origin facing +x:
+                                  #   behind-left 3/4 view, so the table (in front of the robot) is not hidden behind it
+    target_m: [0.5, 0.0, 0.7]      # look-at point: between the robot pelvis and the table
     up: [0.0, 0.0, 1.0]           # world up used to level the image (no roll)
     width: 640
     height: 480

@@ -33,7 +33,7 @@ from agentic_humanoids.frames import mat_to_quat
 
 __all__ = ["CAMERA_KEY", "TableConfig", "ProbeConfig", "WorldCameraConfig", "VideoConfig", "load_video_config",
            "look_at_rotation", "look_at_quat", "intrinsics", "project", "mujoco_orbit", "capture_due",
-           "make_world_camera_cfg", "world_camera_app_hook", "table_prop"]
+           "make_world_camera_cfg", "world_camera_app_hook", "place_world_camera", "table_prop"]
 
 #: scene key of the camera inside SONIC's Isaac Lab scene (``tracker.isaac_scene[CAMERA_KEY]``)
 CAMERA_KEY = "ui_world_camera"
@@ -52,8 +52,8 @@ class WorldCameraConfig(_Strict):
         (640, 5)
     """
 
-    eye_m: tuple[float, float, float] = (2.6, -1.9, 1.7)
-    target_m: tuple[float, float, float] = (0.45, 0.0, 0.75)
+    eye_m: tuple[float, float, float] = (-1.3, -2.4, 1.8)
+    target_m: tuple[float, float, float] = (0.5, 0.0, 0.7)
     up: tuple[float, float, float] = (0.0, 0.0, 1.0)
     width: int = Field(640, gt=0)
     height: int = Field(480, gt=0)
@@ -250,7 +250,31 @@ def make_world_camera_cfg(cfg: WorldCameraConfig):
     rot = tuple(float(v) for v in look_at_quat(cfg.eye_m, cfg.target_m, cfg.up))
     return CameraCfg(prim_path="{ENV_REGEX_NS}/UiWorldCamera",
                      offset=CameraCfg.OffsetCfg(pos=tuple(float(v) for v in cfg.eye_m), rot=rot, convention="ros"),
-                     spawn=spawn, data_types=["rgb"], width=cfg.width, height=cfg.height, update_period=0.0)
+                     spawn=spawn, data_types=["rgb"], width=cfg.width, height=cfg.height, update_period=0.0,
+                     update_latest_camera_pose=True)
+
+
+def place_world_camera(camera, cfg: WorldCameraConfig, origin_w: Sequence[float]) -> dict:
+    """Write the camera's world pose at runtime (``eye_m`` + env origin, look-at orientation, ``ros`` convention) and
+    return what Isaac reports before and after, so a frame-convention or env-origin mismatch shows in the log.
+
+    Example (sonic env, GPU)::
+
+        place_world_camera(tr.isaac_scene[CAMERA_KEY], wc, tr.origin)["after"]["pos_w"]   # == eye_m + origin
+    """
+    import torch
+
+    def pose() -> dict:
+        d = camera.data
+        return {"pos_w": [round(float(v), 4) for v in d.pos_w[0].tolist()],
+                "quat_w_ros": [round(float(v), 4) for v in d.quat_w_ros[0].tolist()]}
+
+    before = pose()
+    dev = camera.data.pos_w.device
+    pos = torch.tensor([np.add(cfg.eye_m, origin_w).tolist()], dtype=torch.float32, device=dev)
+    quat = torch.tensor([look_at_quat(cfg.eye_m, cfg.target_m, cfg.up).tolist()], dtype=torch.float32, device=dev)
+    camera.set_world_poses(positions=pos, orientations=quat, convention="ros")
+    return {"before": before, "after": pose(), "expected_quat": [round(float(v), 4) for v in quat[0].tolist()]}
 
 
 def world_camera_app_hook(cfg: WorldCameraConfig) -> Callable[[], None]:

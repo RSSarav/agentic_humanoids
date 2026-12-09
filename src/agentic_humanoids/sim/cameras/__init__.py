@@ -19,11 +19,12 @@ from agentic_humanoids.sim.cameras.world_camera import (
     look_at_rotation,
     make_world_camera_cfg,
     mujoco_orbit,
+    place_world_camera,
     project,
     table_prop,
     world_camera_app_hook,
 )
 
 __all__ = ["CAMERA_KEY", "ProbeConfig", "TableConfig", "VideoConfig", "WorldCameraConfig", "capture_due", "intrinsics",
-           "load_video_config", "look_at_quat", "look_at_rotation", "make_world_camera_cfg", "mujoco_orbit", "project",
+           "load_video_config", "look_at_quat", "look_at_rotation", "make_world_camera_cfg", "mujoco_orbit", "place_world_camera", "project",
            "table_prop", "world_camera_app_hook"]

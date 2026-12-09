@@ -85,11 +85,19 @@ def main() -> int:  # noqa: C901, PLR0915  (one linear probe)
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--max-sim-s", type=float, default=0.0, help="cut each condition after this much sim time (0 = full)")
     ap.add_argument("--replica", type=int, default=0, help="MuJoCo EGL replica of the first condition every N steps")
+    ap.add_argument("--place", choices=["runtime", "spawn"], default="runtime",
+                    help="runtime: write the camera world pose after launch (eye + env origin); spawn: CameraCfg offset only")
     ap.add_argument("--set", nargs="*", default=[], help="configs/ui.yaml overrides, e.g. video.world_camera.hfov_deg=50")
     args = ap.parse_args()
     os.chdir(REPO)
 
-    from agentic_humanoids.sim.cameras import CAMERA_KEY, load_video_config, table_prop, world_camera_app_hook
+    from agentic_humanoids.sim.cameras import (
+        CAMERA_KEY,
+        load_video_config,
+        place_world_camera,
+        table_prop,
+        world_camera_app_hook,
+    )
     from agentic_humanoids.sim.cameras.recorder import RenderGate, WorldCameraRecorder, assemble_mp4
     from agentic_humanoids.tracking.example_clips import load_example_clip
 
@@ -117,6 +125,15 @@ def main() -> int:  # noqa: C901, PLR0915  (one linear probe)
     log(f"SONIC launched in {meta['launch_s']} s (camera={camera}); Kit log {tr._launch_log}")
     cam = tr.isaac_scene[CAMERA_KEY] if camera else None
     gate = RenderGate(tr.mc._env.sim) if camera else None
+    tr.reset(seed=args.seed)
+    root_w = tr.robot.data.root_pos_w[0].tolist()
+    meta["origin_w"] = [round(float(v), 4) for v in tr.origin]
+    meta["robot_root_w"] = [round(float(v), 4) for v in root_w]
+    if camera:
+        meta["camera_pose"] = (place_world_camera(cam, wc, tr.origin) if args.place == "runtime" else
+                               {"spawn": {"pos_w": cam.data.pos_w[0].tolist(), "quat_w_ros": cam.data.quat_w_ros[0].tolist()}})
+        meta["camera_prim"] = cam.cfg.prim_path
+    log(f"origin_w={meta['origin_w']} robot_root_w={meta['robot_root_w']} camera_pose={meta.get('camera_pose')}")
     motion = load_example_clip(pc.clip)
     budget = motion.q.shape[0] / motion.fps + pc.lead_in_s + pc.extra_hold_s + 5.0
     max_s = min(budget, args.max_sim_s) if args.max_sim_s > 0 else budget

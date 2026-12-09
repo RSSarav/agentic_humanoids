@@ -31,7 +31,7 @@ def replica_render_config(vc: VideoConfig) -> dict:
     Example:
         >>> c = replica_render_config(VideoConfig())
         >>> c["size"], c["camera"]["track"], round(c["camera"]["elevation"], 1)
-        ([640, 480], False, -18.3)
+        ([640, 480], False, -20.1)
     """
     wc = vc.world_camera
     o = mujoco_orbit(wc.eye_m, wc.target_m)
