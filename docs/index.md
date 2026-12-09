@@ -1,6 +1,6 @@
 # Agentic Humanoids: documentation
 
-The simulation runtime executes grounded instructions on a 29-DoF G1 in Isaac Lab. The deployment package streams references and records telemetry. The [real-robot workflow](real_robot.md) exports standing presses for operator playback. See the [original proposal](proposal.md), the [progress report](progress_report.md), the [motion generation options](motion_generation_options.md) and the [proposal audit](proposal_audit.md) for measured outcomes.
+The simulation runtime executes grounded instructions on a 29-DoF G1 in Isaac Lab. The deployment package streams references and records telemetry. The [real-robot workflow](real_robot.md) exports standing presses for operator playback. See the [original proposal](proposal.md), the [progress report](progress_report.md), the [motion generation options](motion_generation_options.md), the [generalist + sorting MVP plan](plan_generalist_mvp.md) and the [proposal audit](proposal_audit.md) for measured outcomes.
 
 ```
 instruction ──► perception ──► agent (replay or live) ──► grounding ──► API-2 execute_skill
