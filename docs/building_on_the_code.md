@@ -15,7 +15,8 @@ module in detail.
 | Which numbers are tunable? | `configs/` (see [`configs/README.md`](../configs/README.md); each file names its owning module) |
 | What has been measured? | [results.md](results.md), [proposal_audit.md](proposal_audit.md) |
 | Real hardware? | [real_robot.md](real_robot.md), [inspire_hands.md](inspire_hands.md), [modules/real.md](modules/real.md), [modules/deploy.md](modules/deploy.md) |
-| What work is in flight? | [`docs/New task/README.md`](New%20task/README.md) (skill expansion) and its `PROGRESS.md` / `PRESS_TABLE.md` |
+| What work is in flight? | [`docs/New task/README.md`](New%20task/README.md) (skill expansion) and its `PROGRESS.md` / `PRESS_TABLE.md`; the generalist refactor and sort MVP: [plan_generalist_mvp.md](plan_generalist_mvp.md) and [architecture.md §11](architecture.md#11-architecture-v2-in-progress) |
+| Which file do I read first for stage X? | [Learning map](#7-learning-map-and-architecture-v2) below, and the full table in [architecture.md §12](architecture.md#12-learning-map-where-to-read-first) |
 
 ## 2. Where new code goes
 
@@ -78,5 +79,43 @@ committing, run:
 
 ```bash
 python3 scripts/dev/check_readmes.py      # README coverage + docstrings
-python3 scripts/dev/check_arch_paths.py   # every documented path exists
+python3 scripts/dev/check_arch_paths.py docs/architecture.md docs/building_on_the_code.md docs/index.md   # every documented path exists
 ```
+
+Without arguments `check_arch_paths.py` checks its default files under `internal/`, which is git-ignored and absent in
+most clones, so pass the public docs explicitly. A path that a plan ticket has not created yet is reported as
+missing. Write it on a line that says **(planned)**, so a reviewer can see that every reported path is a planned one.
+
+## 7. Learning map and architecture v2
+
+If you are learning the system, read the code in pipeline order. The full table is in
+[architecture.md §12](architecture.md#12-learning-map-where-to-read-first), with one sentence per file on what to look for.
+The short version, one entry file per stage:
+
+1. **Instruction in:** `src/agentic_humanoids/orchestrator/pipeline.py` (`build_pipeline`; its doctest runs one instruction on CPU).
+2. **Perception:** `src/agentic_humanoids/perception/backends/base.py` (`make_backend`: the config chooses the algorithm, not the LLM).
+3. **Agent:** `src/agentic_humanoids/agent/driver.py` (`AgentDriver.run`: tools from the registry, parse, validate).
+4. **API-3:** `src/agentic_humanoids/orchestrator/execute_instruction.py` (`execute_instruction`: the state machine).
+5. **API-2:** `src/agentic_humanoids/orchestrator/execute_skill.py` (`execute_skill` dispatch, then `_run_press`).
+6. **API-1:** `src/agentic_humanoids/motiongen/api.py` (`_generate`, `_post`), then `src/agentic_humanoids/motiongen/pipelines/button.py` (`ButtonEngine.run`: hint, sample, retarget, refine).
+7. **Adapter:** `src/agentic_humanoids/adapter/import_dc.py` (`import_dc_dict`: 27 → 29 and the single +0.035 m fix).
+8. **SONIC tracker:** `src/agentic_humanoids/tracking/sonic_tracker.py` (`SonicTracker.set_reference`: hot-swap without reset).
+9. **Detectors:** `src/agentic_humanoids/sim/detector.py` (`ButtonDetector.update`) and `src/agentic_humanoids/sim/detectors/pick.py`.
+10. **Eval:** `src/agentic_humanoids/eval/metrics.py` (`evaluate_run`) and `src/agentic_humanoids/eval/stats.py` (`wilson_interval`).
+
+**Where v2 code will go** ([plan_generalist_mvp.md](plan_generalist_mvp.md) section 5, status in
+[architecture.md §11](architecture.md#11-architecture-v2-in-progress)). Until a ticket merges, extend the current code
+with the recipes in section 3.
+
+| Lane | New home | Ticket |
+|---|---|---|
+| A, motiongen | `src/agentic_humanoids/skills/catalogue.py`, `src/agentic_humanoids/schemas/skill.py`, `src/agentic_humanoids/motiongen/constraints.py` (planned) | M1 |
+| A, motiongen | `src/agentic_humanoids/motiongen/generators/`, `src/agentic_humanoids/motiongen/retarget.py`, `src/agentic_humanoids/motiongen/profiles.py` (planned) | M2 |
+| B, orchestrator/sim | `src/agentic_humanoids/orchestrator/executors/`, `src/agentic_humanoids/schemas/world_state.py` (planned) | M4 |
+| B, orchestrator/sim | `src/agentic_humanoids/sim/detectors/container.py`, `src/agentic_humanoids/sim/detectors/sort.py` (planned) | M5 |
+| C, agent | `src/agentic_humanoids/agent/loop.py` (planned) | M0f, M6 |
+| D, UI/events | `src/agentic_humanoids/common/events.py` (planned) | M7 |
+| D, UI/events | `src/agentic_humanoids/ui/` (planned) | M8 |
+
+Once M1 lands, adding a skill becomes mostly a catalogue entry in `configs/skills.yaml` (version 2) and does not need
+new routing code. Until then, follow the "Add a skill" recipe in section 3.
