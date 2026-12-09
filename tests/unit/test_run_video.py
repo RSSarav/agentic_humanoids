@@ -74,7 +74,7 @@ def test_quality_defaults():
 
 def test_tabletop_preset_frames_the_sort_scene():
     """Table, cubes, basket and the robot (start and pick stance) project inside the 1280x720 world image; the
-    close-up sees the cubes on the table edge and the basket opening."""
+    close-up sees the cubes on the table edge, the basket opening and the held cube at lift height."""
     cams = camera_set(load_video_config(), "tabletop")
     assert sorted(cams) == ["closeup", "world"]
     table = [(x, y, z) for x in (0.55, 1.15) for y in (-0.5, 0.5) for z in (0.0, 0.86)]
@@ -90,6 +90,10 @@ def test_tabletop_preset_frames_the_sort_scene():
     w, cl = cams["world"], cams["closeup"]
     assert inside(w, table + basket_top + cubes + robot, margin=10)
     assert inside(cl, basket_top + cubes, margin=5)
+    # the cube held at lift height (pick then carry, ~1.15-1.45 m) stays below the 2-line banner (~70 px)
+    held = [(x, y, z) for x in (0.35, 0.6) for y in (-0.3, 0.1) for z in (1.15, 1.45)]
+    uv = project(cl, held)
+    assert inside(cl, held, margin=8) and uv[:, 1].min() >= 70
     assert camera_set(load_video_config(), None).keys() == {"world"}   # no preset: world camera only
 
 
