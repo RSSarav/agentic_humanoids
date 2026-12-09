@@ -43,7 +43,7 @@ sys.path.insert(0, str(REPO / "scripts" / "orchestrator"))
 
 STEP_HZ = 50.0
 WRIST_KEYS = ("success", "fell", "clamped", "start_deg", "commanded_target_deg", "measured_final_deg", "final_error_deg",
-              "max_tracking_error_deg", "duration_s", "still_attached", "palm_rot_deg", "object_rot_deg", "object_rel_rot_deg")  # fmt: skip
+              "max_tracking_error_deg", "profile_error_deg", "corrections", "final_command_deg", "duration_s", "still_attached", "palm_rot_deg", "object_rot_deg", "object_rel_rot_deg")  # fmt: skip
 
 
 def log(**kw) -> None:
@@ -89,7 +89,8 @@ def summarize(rows: list[dict]) -> dict:
     for r in rows:
         key = r.get("sequence") if r["kind"] == "standing" else "pick_rotate_place"
         d = out[r["kind"]].setdefault(key, {"episodes": 0, "calls": 0, "falls": 0, "success_calls": 0, "final_error_deg": [],
-                                            "max_tracking_error_deg": [], "clamped": 0})  # fmt: skip
+                                            "max_tracking_error_deg": [], "profile_error_deg": [], "corrections": [],
+                                            "clamped": 0})  # fmt: skip
         d["episodes"] += 1
         for c in r.get("calls", []):
             d["calls"] += 1
@@ -98,6 +99,8 @@ def summarize(rows: list[dict]) -> dict:
             d["clamped"] += int(bool(c.get("clamped")))
             d["final_error_deg"].append(c.get("final_error_deg"))
             d["max_tracking_error_deg"].append(c.get("max_tracking_error_deg"))
+            d["profile_error_deg"].append(c.get("profile_error_deg"))
+            d["corrections"].append(c.get("corrections"))
         if r["kind"] == "holding":
             for k in ("pick_success", "place_success", "final_obj_in_aabb"):
                 d[k] = d.get(k, 0) + int(bool(r.get(k)))
@@ -106,7 +109,8 @@ def summarize(rows: list[dict]) -> dict:
             d.setdefault("palm_rot_deg", []).extend(c.get("palm_rot_deg") for c in r.get("calls", []))
     for kind in out.values():
         for d in kind.values():
-            for k in ("final_error_deg", "max_tracking_error_deg", "object_rel_rot_deg", "palm_rot_deg"):
+            for k in ("final_error_deg", "max_tracking_error_deg", "profile_error_deg", "corrections", "object_rel_rot_deg",
+                      "palm_rot_deg"):
                 if k in d:
                     d[k] = stats(d[k])
             if "still_attached" in d:

@@ -21,9 +21,15 @@ pose (the attach driver runs every step, see ``orchestrator.pick.runtime``) and 
 ``PickRuntime.last_reference``, so a later ``place`` starts from the rotated pose. Configuration:
 ``configs/orchestrator_rotate_wrist.yaml``. Never raises.
 
+Closed loop (``correction`` block): SONIC tracks the wrist joints with a steady-state error (measured in Isaac: about
+8 deg short of a 90 deg roll, 23 deg short of a 40 deg pitch), so after the profile and ``settle_s`` the measured angle
+is compared with the target and, up to ``max_iterations`` times, the wrist command is shifted by the residual (bounded by
+``max_offset_deg`` beyond the target and the MJCF limits) and held again. Still mechanical: one joint, measured angle in.
+
 Metrics: ``success``, ``fell``, ``clamped``, ``duration_s`` (profile length), ``start_deg``, ``requested_target_deg``,
 ``commanded_target_deg``, ``measured_final_deg``, ``final_error_deg`` (commanded vs measured), ``max_tracking_error_deg``
-(measured vs the profile, after the lead-in), ``steps``; with an attached object also ``palm_rot_deg``,
+(measured vs the profile, after the lead-in), ``profile_error_deg`` (error after the profile, before any correction),
+``corrections``, ``final_command_deg`` (the last wrist command), ``steps``; with an attached object also ``palm_rot_deg``,
 ``object_rot_deg``, ``object_rel_rot_deg`` (object orientation change in the palm frame; 0 = it turned with the palm)
 and ``still_attached``.
 
@@ -58,7 +64,8 @@ from agentic_humanoids.schemas import (
 from agentic_humanoids.schemas.api import Provenance, Timings
 from agentic_humanoids.schemas.g1 import G1_JOINT_NAMES, JOINT_LOWER, JOINT_UPPER
 
-__all__ = ["ROTATE_WRIST_SKILL", "SIDES", "AXES", "RotateWristConfig", "WristSequence", "WristValidationConfig", "load_rotate_wrist_config", "WristCommand",
+__all__ = ["ROTATE_WRIST_SKILL", "SIDES", "AXES", "RotateWristConfig", "WristSequence", "WristValidationConfig",
+           "WristCorrectionConfig", "correction_motion", "load_rotate_wrist_config", "WristCommand",
            "wrist_joint_index", "parse_rotate_wrist", "validate_rotate_wrist", "plan_wrist_command", "min_jerk",
            "profile_duration_s", "build_wrist_motion", "execute_rotate_wrist", "register_rotate_wrist"]  # fmt: skip
 
@@ -99,6 +106,24 @@ class WristValidationConfig(BaseModel):
     holding_calls: list[dict[str, Any]] = Field(default_factory=list)
 
 
+class WristCorrectionConfig(BaseModel):
+    """Closed-loop re-command after the profile (``correction`` block): SONIC tracks the wrist with a steady-state error,
+    so while ``|target - measured| > trigger_deg`` the wrist command is moved by ``gain x`` that residual (at most
+    ``max_offset_deg`` beyond the target, inside the MJCF limits) over ``move_s`` and held ``settle_s`` again.
+
+    Example:
+        >>> WristCorrectionConfig().max_iterations
+        2
+    """
+
+    model_config = ConfigDict(extra="forbid")
+    max_iterations: int = Field(2, ge=0)
+    trigger_deg: float = Field(3.0, gt=0)
+    gain: float = Field(1.0, gt=0)
+    max_offset_deg: float = Field(30.0, ge=0)
+    move_s: float = Field(0.4, gt=0)
+
+
 class RotateWristConfig(ConfigModel):
     """``configs/orchestrator_rotate_wrist.yaml`` (see the file for each knob).
 
@@ -117,6 +142,7 @@ class RotateWristConfig(ConfigModel):
     max_abs_angle_deg: float = Field(180.0, gt=0)
     success_tol_deg: float = Field(10.0, gt=0)
     hold_from: Literal["measured", "reference"] = "measured"
+    correction: WristCorrectionConfig = Field(default_factory=WristCorrectionConfig)
     validation: WristValidationConfig = Field(default_factory=WristValidationConfig)
 
 
@@ -301,6 +327,24 @@ def build_wrist_motion(q0: np.ndarray, root_pos: np.ndarray, root_quat: np.ndarr
                                        "duration_s": T, **cmd.summary()})  # fmt: skip
 
 
+def correction_motion(prev: CanonicalMotion, index: int, to_rad: float, move_s: float) -> CanonicalMotion:
+    """Hold ``prev``'s last frame and move joint ``index`` from its value there to ``to_rad`` (minimum jerk, ``move_s``).
+
+    Example:
+        >>> m = correction_motion(CanonicalMotion.standing(3), 26, 0.2, 0.4)          # 20 fps: 0.4 s = 8 frames + 1
+        >>> m.num_frames, round(float(m.q[-1, 26]), 3), m.provenance["source"]
+        (9, 0.2, 'rotate_wrist_correction')
+    """
+    from agentic_humanoids.schemas.motion import Phase
+
+    n = int(math.ceil(move_s * prev.fps)) + 1
+    q = np.repeat(np.asarray(prev.q[-1:], dtype=np.float64), n, 0)
+    a = float(prev.q[-1, index])
+    q[:, index] = a + (to_rad - a) * min_jerk(np.linspace(0.0, 1.0, n))
+    return CanonicalMotion(q=q, root_pos=np.repeat(prev.root_pos[-1:], n, 0), root_quat=np.repeat(prev.root_quat[-1:], n, 0),
+                           fps=prev.fps, phases=[Phase("blend", 0, n)], provenance={"source": "rotate_wrist_correction"})  # fmt: skip
+
+
 def _commanded_at(cmd: WristCommand, T: float, t: float) -> float:
     return cmd.start_rad + (cmd.target_rad - cmd.start_rad) * float(min_jerk(np.array(t / T if T > 0 else 1.0)))
 
@@ -400,17 +444,34 @@ def execute_rotate_wrist(req: SkillRequest, runtime: Any, *, run_dir: Any = None
         t1 = time.time()
         seg = sim.execute(motion, name=f"rotate_wrist:{cmd.side}_{cmd.axis}", align=True, lead_in_s=cfg.lead_in_s,
                           on_step=on_step, extra_hold_s=cfg.settle_s, max_s=cfg.lead_in_s + T + cfg.settle_s + cfg.max_extra_s)  # fmt: skip
+        errs = [abs(qm - _commanded_at(cmd, T, (k - seg.n_lead_in) * STEP_S)) for k, qm in trace if k >= seg.n_lead_in]
+        q_prof = float(np.asarray(sim.robot_state()["q"], dtype=np.float64)[cmd.index])  # after the profile + settle
+        last, q_end, n_corr, steps = motion, q_prof, 0, int(seg.steps)
+        cc, m_off = cfg.correction, math.radians(cfg.correction.max_offset_deg)
+        lo_raw, hi_raw = float(JOINT_LOWER[cmd.index]), float(JOINT_UPPER[cmd.index])
+        while not seg.terminated and n_corr < cc.max_iterations and abs(cmd.target_rad - q_end) > math.radians(cc.trigger_deg):
+            cur = float(last.q[-1, cmd.index])
+            new = float(np.clip(cur + cc.gain * (cmd.target_rad - q_end), cmd.target_rad - m_off, cmd.target_rad + m_off))
+            new = float(np.clip(new, lo_raw, hi_raw))
+            if abs(new - cur) < 1e-4:  # nothing left to command (offset bound or joint limit reached)
+                break
+            last = correction_motion(last, cmd.index, new, cc.move_s)
+            n_corr += 1
+            seg = sim.execute(last, name=f"rotate_wrist:{cmd.side}_{cmd.axis}_corr{n_corr}", align=True, lead_in_s=0.0,
+                              extra_hold_s=cfg.settle_s, max_s=cc.move_s + cfg.settle_s + cfg.max_extra_s)  # fmt: skip
+            steps += int(seg.steps)
+            q_end = float(np.asarray(sim.robot_state()["q"], dtype=np.float64)[cmd.index])
         timings = {"execution_s": time.time() - t1, "total_s": time.time() - t0}
         if prt is not None:
-            prt.last_reference = motion  # a later place starts from the rotated pose
-        q_end = float(np.asarray(sim.robot_state()["q"], dtype=np.float64)[cmd.index])
-        errs = [abs(qm - _commanded_at(cmd, T, (k - seg.n_lead_in) * STEP_S)) for k, qm in trace if k >= seg.n_lead_in]
+            prt.last_reference = last  # a later place starts from the rotated pose (as commanded)
         deg = lambda r: round(math.degrees(r), 2)  # noqa: E731
         metrics: dict[str, Any] = {
-            "fell": bool(seg.terminated), "clamped": cmd.clamped, "duration_s": round(T, 3), "steps": int(seg.steps),
+            "fell": bool(seg.terminated), "clamped": cmd.clamped, "duration_s": round(T, 3), "steps": steps,
             "start_deg": deg(cmd.start_rad), "requested_target_deg": deg(cmd.requested_rad),
             "commanded_target_deg": deg(cmd.target_rad), "measured_final_deg": deg(q_end),
             "final_error_deg": deg(abs(q_end - cmd.target_rad)), "max_tracking_error_deg": deg(max(errs)) if errs else None,
+            "profile_error_deg": deg(abs(q_prof - cmd.target_rad)), "corrections": n_corr,
+            "final_command_deg": deg(float(last.q[-1, cmd.index])),
         }  # fmt: skip
         if held is not None:
             from agentic_humanoids.frames import quat_angle, quat_inv, quat_mul

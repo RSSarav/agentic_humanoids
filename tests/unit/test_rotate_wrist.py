@@ -169,3 +169,24 @@ def test_pick_runtime_attached_object_turns_with_the_palm_and_place_starts_from_
     assert np.linalg.norm(np.asarray(sim.objects()["cube_red"]["pos"]) - p0) > 0.01  # the offset cube swung around
     assert prt.last_reference.provenance["source"] == "rotate_wrist"          # a later place starts here
     assert sim.attached() == "cube_red"
+
+
+def test_closed_loop_correction_removes_a_steady_state_wrist_error():
+    bias = np.zeros(29)
+    bias[wrist_joint_index("right", "pitch")] = -np.radians(15)               # SONIC-like: the wrist stays 15 deg short
+    rt = make_fake_runtime()
+    rt.sim = KinematicRuntime(q_bias=bias)
+    from agentic_humanoids.orchestrator.wrist import execute_rotate_wrist
+
+    open_loop = execute_rotate_wrist(req(side="right", axis="pitch", angle_deg=40), rt,
+                                     cfg=load_rotate_wrist_config(["correction.max_iterations=0"]))  # fmt: skip
+    assert open_loop.metrics["corrections"] == 0 and open_loop.metrics["final_error_deg"] == pytest.approx(15.0, abs=0.01)
+    rt.sim = KinematicRuntime(q_bias=bias)
+    r = execute_rotate_wrist(req(side="right", axis="pitch", angle_deg=40), rt)
+    m = r.metrics
+    assert r.status.value == "SUCCEEDED" and m["corrections"] >= 1 and m["final_error_deg"] <= 3.0
+    assert m["profile_error_deg"] == pytest.approx(15.0, abs=0.01)
+    assert m["final_command_deg"] - m["commanded_target_deg"] == pytest.approx(15.0, abs=0.5)  # command offset = the error
+    capped = execute_rotate_wrist(req(side="right", axis="pitch", angle_deg=-40), rt,
+                                  cfg=load_rotate_wrist_config(["correction.max_offset_deg=5"]))  # fmt: skip
+    assert capped.metrics["final_command_deg"] - capped.metrics["commanded_target_deg"] <= 5.01
