@@ -25,9 +25,9 @@ GPU-validated on clifford (Isaac RTX cameras only work there), reviewed by an in
 | M0 learning map | docs | Where to read first, stage by stage | **done, reviewed** (no blockers) | n/a |
 | M0f agent tool loop | **feature** (CPU) | Can Claude's tool loop sort 3 cubes on a fake world, with retries and a budget? | **done, reviewed** (no blockers) | `m0f_agent_tests_3`: 428 passed |
 | M0e free-text motion | probe | Do text-only OmniControl motions survive SONIC? | **done, reviewed** (5 minor notes): **GO** | 36/40 tracked runs without a fall (90 %, gate 70 %); prompt fidelity not measured |
-| M0a bucket reach | probe | Can 3 buckets be reached from one stance? | **re-run done** (branch `wave1/m0a-reach-map-r2`), awaiting final report | **Decision A:** 6 layouts with 3/3 buckets reachable, still 3/3 from every stance in the ±5 cm (x) × ±5 cm (y) × ±5° (yaw) box (`m0a_reach_v7_confirm`). The review had found the first pass only tested y |
-| M0c world camera | probe | Headless third-person Isaac camera, and its cost? | **measured, writing up** (clifford) | camera off 11.5-12.0 steps/s; every 10 steps gated 11.9-12.4; every 5 not gated 8.5-8.8. Real-time factor about 0.24. Video: `outputs/clifford/m0c/isaac_world_camera.mp4` |
-| M0b cube pick + place | probe | Does today's pick → place work on cubes? | **runs done**, agent finishing tests and write-up (clifford) | 6 cm cubes: pick 4/9, place 1/9, full 1/9. 10 cm tall cubes: pick **7/9**, place **0/9**. Place failures: right hand `place:drop` 4 (released over the opening, 0.1-106 mm from centre, cube not detected inside), left hand `place:ik` 3 (no arm solution). Pick failures: 1 drift, 1 IK |
+| M0a bucket reach | probe | Can 3 buckets be reached from one stance? | **done, reviewed, merged** | **Decision A:** 6 layouts with 3/3 buckets reachable, still 3/3 from every stance in the ±5 cm (x) × ±5 cm (y) × ±5° (yaw) box (`m0a_reach_v7_confirm`). The review had found the first pass only tested y |
+| M0c world camera | probe | Headless third-person Isaac camera, and its cost? | **done, reviewed, merged** (clifford) | Works (Isaac RTX, clifford only). Paired re-measure (v4, 3 rounds): capture every 10 steps gated costs median 5.6 %, every 5 gated 8.2 % (6-18 %), every 5 ungated 28.7 %. The earlier "almost no cost" reading was a run-order artefact. Each captured frame costs 25-40 ms |
+| M0b cube pick + place | probe | Does today's pick → place work on cubes? | **done, reviewed, merged** | 6 cm cubes: pick 4/9, place 1/9, full 1/9. 10 cm tall cubes: pick **7/9**, place **0/9**. Place failures: right hand `place:drop` 4 (released over the opening, 0.1-106 mm from centre, cube not detected inside), left hand `place:ik` 3 (no arm solution). Pick failures: 1 drift, 1 IK |
 
 ## Place-failure diagnosis (done): [investigations/m0b_place_diagnosis.md](investigations/m0b_place_diagnosis.md)
 
@@ -42,7 +42,7 @@ correct, then detach), shape-aware settle-based detector, and re-stance so the b
 
 ## What the numbers mean so far
 
-- The UI can show a real Isaac third-person camera (on driver 570 nodes) at almost no cost at 1 frame per 10 steps.
+- The UI can show a real Isaac third-person camera (on driver 570 nodes); it costs about 6-8 % of sim speed at 5-10 fps capture, and more at the 25 fps wave 2 targets (being measured).
 - Picking cubes works when they are tall enough (10 cm: 7/9). **Placing is the weak link (0/9):** the left hand has no IK solution for the place, and right-hand releases land over the opening yet the cube is not counted inside (it falls out, bounces, or the detector bound is wrong). This must be fixed before the sort can work: first ticket of wave 2.
 - `free_motion` passes the survival gate; we still need a check that a motion matches its prompt.
 

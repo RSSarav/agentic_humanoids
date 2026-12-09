@@ -42,63 +42,95 @@ capture steps ("gated" conditions of the probe; `renders_per_capture` real rende
 | `world_camera.py` | `VideoConfig` / `WorldCameraConfig` (`configs/ui.yaml` `video`), look-at rotation/quaternion, intrinsics, projection, MuJoCo orbit, capture schedule, probe table prop, Isaac `CameraCfg` + app hook |
 | `recorder.py` | `WorldCameraRecorder` (step callback -> `frames/f<step>.jpg` + `index.jsonl`), `RenderGate`, `assemble_mp4` |
 | `replica.py` | MuJoCo EGL replica of the same view from `SonicTracker.telemetry_arrays()` |
+| `timing.py` | probe run order (`condition_schedule`: rounds, seeded shuffle) and same-round paired cost (`paired_costs`) |
 
 ## Environment
 
-`world_camera.py` (except `make_world_camera_cfg` / `world_camera_app_hook`) and `recorder.py` are numpy + pydantic +
+`world_camera.py` (except `make_world_camera_cfg` / `world_camera_app_hook`), `recorder.py` and `timing.py` are numpy + pydantic +
 Pillow (any env). The Isaac parts need the sonic env; `replica.py` needs `mujoco` (sonic env) with `MUJOCO_GL=egl`.
 
 ## Probe (M0c) and measured results
 
-`scripts/ui/probe_world_camera.py` (see its docstring for the exact commands). One Isaac process per mode tracks
-`macarena_001__A545` (27.5 s clip + 1 s lead-in + 1 s hold = 1480 control steps, 29.6 s sim) once per condition,
-seed 0, DR off; steps/s = 1480 / wall time of `SonicTracker.execute`. Host: clifford, RTX 3090, driver 570.133.07,
-every job inside `AH_ISOLATE=bwrap`. Each camera job ran at the same time as its camera-off job on another GPU, and
-other users' jobs were running on the host, so compare a camera row with the camera-off rows of the same run.
+`scripts/ui/probe_world_camera.py` (see its docstring for the exact commands). It tracks `macarena_001__A545`
+(27.5 s clip + 1 s lead-in + 1 s hold = 1480 control steps, 29.6 s sim), seed 0, DR off; steps/s = 1480 / wall time of
+`SonicTracker.execute` (real time is 50). Host: clifford, RTX 3090, driver 570.133.07, every job inside
+`AH_ISOLATE=bwrap`. Other users' jobs share the host, so the host load (1-min load average, logged per run) moves
+during a run.
+
+### Run v4: interleaved, repeated, paired (the numbers to use)
+
+One Isaac process (RTX Kit, camera present) runs four conditions in 3 rounds; each round has every condition once, in
+a fresh seeded random order (`timing.condition_schedule`, `video.probe.repeats/order/order_seed`). The baseline
+`ref:0g` is the camera in the same Kit with rendering gated and never requested, so Kit never renders: the
+in-process "camera off". Each run's cost is taken against `ref` **of the same round** (`timing.paired_costs`). No
+other job of ours ran during v4.
+
+| condition | steps/s, rounds 0 / 1 / 2 | cost vs `ref`, same round | median cost |
+|---|---|---|---|
+| `ref` (camera never rendered) | 13.69 / 14.05 / 12.46 | 0 | 0 |
+| N = 10 gated | 13.87 / 13.27 / 11.30 | -1.3 % / 5.6 % / 9.3 % | 5.6 % |
+| N = 5 gated (the configured default) | 12.84 / 12.90 / 10.17 | 6.2 % / 8.2 % / 18.4 % | 8.2 % |
+| N = 5 ungated | 10.06 / 10.02 / 8.05 | 26.5 % / 28.7 % / 35.4 % | 28.7 % |
+
+Run order: `n10g ref n5g n5 | ref n5g n5 n10g | ref n10g n5g n5`. Host load rose from 10-17 in rounds 0-1 to 18-34
+in round 2, which is where the largest costs are. Physics-only Kit (`--mode off`, a separate process started right
+after v4, nothing else of ours running): 12.93, 11.90, 11.88 steps/s at load 20-27. That is a different process at a
+different load, so it is not a controlled comparison with `ref`, and no cost is derived from it; both lie in
+11.9-14.1 steps/s.
+
+* **The camera works.** Every Isaac run with runtime placement (v2-v4) recorded the robot and table at 640x480:
+  296 JPEGs at N = 5, 148 at N = 10, plus an mp4 assembled from them. The spawn offset alone put the camera at Isaac
+  world (-1.3, -2.4, 1.8) while SONIC's env 0 origin is (-20, -76, 0.004), so v1 shows only the floor.
+  `place_world_camera` fixes that.
+* **Ungated cost.** Once an RTX sensor exists, Isaac Lab renders every control step, whatever N is. Ungated N = 5
+  costs 26.5-35.4 % of steps/s in v4 (19-36 % in v1-v3, see below). Per frame: GPU read 4.1-5.3 ms, JPEG write
+  2.3-2.8 ms (the render itself is spread over every step).
+* **Gating cuts the cost but does not remove it.** Gated (Kit renders only on capture steps), the cost falls to a
+  median of 8.2 % at N = 5 (6.2-18.4 %) and 5.6 % at N = 10 (-1.3-9.3 %). Each captured frame costs one Kit render plus
+  read, 25.3-39.7 ms (mean per run), plus a 2.5-3.5 ms JPEG write. That matches the arithmetic: v4 N = 5 round 0
+  spends 296 x (25.97 + 2.61) ms = 8.5 s of its 115.2 s, 7.3 %, against a measured 6.2 %. With
+  `renders_per_capture: 2` a capture costs about 61 ms (v3).
+* **Gated frames show the current step.** Mean absolute pixel difference in a robot crop (190x300 px, 0-255, v3).
+  Ungated frames of the same step from two runs differ by 1.91 (RTX noise floor), and frames 5 steps apart by 5.91. A
+  gated frame differs from the ungated frame of the same step by 2.95 (2.63 with 2 renders), and from the frame 5 steps
+  earlier by 6.59. For N = 10: 3.31 vs 9.16. The small excess over the noise floor is consistent with RTX temporal
+  accumulation carried over from the last render.
+* **Tracking is unchanged.** `mpjpe_l` is 25.67 mm in every RTX-kit condition and 25.77 mm in every physics-only
+  condition. The two Kit experiences differ slightly; the camera and gating do not change it.
+* **MuJoCo EGL replica** (same eye/target, from telemetry, run after the clip, v3): 306 frames per clip at
+  1.6-2.2 ms render + 1.9-2.8 ms JPEG per frame, off the sim loop. It works on any EGL host.
+* **Kit start-up:** 41.0-88.3 s with the camera (shader cache warm after the first run), 33.4-79.2 s without.
+* **bwrap:** every run used it. No run without it was attempted, because without the namespace Kit's Vulkan renderer
+  enumerates every GPU on the shared host (the reason `run_job.sh` has `AH_ISOLATE=bwrap`). On bluesclues
+  (driver 595.91) RTX rendering segfaults (docs/reproduce.md), so the UI must use `fallback_source` there.
+
+### Runs v1-v3: sequential conditions (superseded for timing)
+
+Each condition ran once, in a fixed order, and each camera job ran beside a physics-only camera-off job on another
+GPU. **These numbers do not measure the gated cost:** the gated conditions always ran last, after the jobs beside them
+had finished (v3: `off_v3` ended 09:00:43, `camera_v3_rpc2` 09:02:19, the gated `n5g` and `n10g` ran about
+09:03-09:07), so in v3 they look faster than camera off. In v1 and v2, which had the same order, gated N = 5 was 6-22 %
+slower than camera off. The ungated cost (19-36 %) is large enough to survive the confound and agrees with v4.
 
 | run | camera off | camera, never read | N = 5 | N = 10 | N = 5 gated | N = 10 gated |
 |---|---|---|---|---|---|---|
 | v1 (markers on, spawn pose only: frames show empty ground) | 14.58, 14.40 | 9.97 | 9.78 | 9.52 | 11.38 | 11.79 |
 | v2 (markers on, runtime placement) | 12.77, 11.96, 12.00 | 8.90 | 8.20, 8.81 | 8.73 | 11.26 | 12.16 |
-| v3 (markers hidden, runtime placement; the configured default) | 11.52, 11.70, 11.98 | 8.10 | 8.33 | 9.36 | 12.37 | 12.41 |
+| v3 (markers hidden, runtime placement) | 11.52, 11.70, 11.98 | 8.10 | 8.33 | 9.36 | 12.37 | 12.41 |
 | v3, `renders_per_capture: 2` (third concurrent job) | | | 8.54 | | 10.11 | 11.85 |
 
-(control steps per wall-clock second; real time is 50.)
-
-* **The camera works.** Every Isaac run (v2, v3) recorded the robot and table at 640x480: 296 JPEGs at N = 5, 148 at
-  N = 10, plus an mp4 assembled from them. The spawn offset alone put the camera at Isaac world (-1.3, -2.4, 1.8)
-  while SONIC's env 0 origin is (-20, -76, 0.004), so v1 shows only the floor. `place_world_camera` fixes that.
-* **Cost.** Once an RTX sensor exists, Isaac Lab renders every control step. The ungated camera runs at 8.1-10.0
-  steps/s against 11.5-14.6 steps/s with the camera off in the same run (19-36 % fewer steps/s). N barely
-  matters. Per frame: GPU read 4.6-5.2 ms, JPEG write 2.6-3.1 ms.
-* **Gating removes the cost.** Gated (Kit renders only on capture steps), N = 5 ran at 12.37 and N = 10 at 12.41
-  steps/s, against 11.5-12.0 for the v3 camera-off job. One render plus read costs 28-34 ms per frame. With 2 renders
-  per capture it costs about 61 ms and N = 5 drops to 10.11 steps/s.
-* **Gated frames show the current step.** Mean absolute pixel difference in a robot crop (190x300 px, 0-255). Ungated
-  frames of the same step from two runs differ by 1.91 (RTX noise floor), and frames 5 steps apart by 5.91. A gated
-  frame differs from the ungated frame of the same step by 2.95 (2.63 with 2 renders), and from the frame 5 steps
-  earlier by 6.59. For N = 10: 3.31 vs 9.16. The small excess over the noise floor is consistent with RTX temporal
-  accumulation carried over from the last render.
-* **Tracking is unchanged.** `mpjpe_l` is 25.67 mm in every RTX-kit condition and 25.77 mm in every physics-only
-  condition. The two Kit experiences differ slightly; the camera and gating do not change it.
-* **MuJoCo EGL replica** (same eye/target, from telemetry, run after the clip): 306 frames per clip at
-  1.6-2.2 ms render + 1.9-2.8 ms JPEG per frame, off the sim loop. It works on any EGL host.
-* **Kit start-up:** 47.7-88.3 s with the camera (shader cache warm after the first run), 50.4-79.2 s without.
-* **bwrap:** every run used it. No run without it was attempted, because without the namespace Kit's Vulkan renderer
-  enumerates every GPU on the shared host (the reason `run_job.sh` has `AH_ISOLATE=bwrap`). On bluesclues
-  (driver 595.91) RTX rendering segfaults (docs/reproduce.md), so the UI must use `fallback_source` there.
-
 Default set from this: `video.source: isaac_rtx`, `fallback_source: mujoco_egl`, `every_n_steps: 5`,
-`gate_rendering: true`, `hide_debug_markers: true`. Frames and mp4s: `runs/ui/m0c/camera_v3/{n5,n10,n5g,n10g}/` and
-`runs/ui/m0c/camera_v3/replica/` on the cluster (`scripts/cluster/ah_remote.sh fetch runs/ui/m0c/camera_v3/...`).
+`gate_rendering: true`, `hide_debug_markers: true`. Frames and mp4s on the cluster: `runs/ui/m0c/camera_v4/<cond>_r<k>/`
+of the branch worktree (`scripts/cluster/ah_remote.sh fetch runs/ui/m0c/camera_v4/...`), and the replica in
+`runs/ui/m0c/camera_v3/replica/`.
 
 ```bash
-AH_ISOLATE=bwrap scripts/remote/clifford/run_job.sh <gpu> logs/m0c_camera_v3.log env PYTHONPATH=src \
-    .envs/sonic/bin/python scripts/ui/probe_world_camera.py --mode camera --out runs/ui/m0c/camera_v3 \
-    --conditions cam_noread:0 n5:5 n10:10 n5g:5g n10g:10g --replica 5          # ~15 min
-AH_ISOLATE=bwrap scripts/remote/clifford/run_job.sh <gpu> logs/m0c_off_v3.log env PYTHONPATH=src \
-    .envs/sonic/bin/python scripts/ui/probe_world_camera.py --mode off --out runs/ui/m0c/off_v3 \
-    --conditions off1:0 off2:0 off3:0                                           # ~8 min
+AH_ISOLATE=bwrap scripts/remote/clifford/run_job.sh <gpu> logs/m0c_camera_v4.log env PYTHONPATH=src \
+    .envs/sonic/bin/python scripts/ui/probe_world_camera.py --mode camera --out runs/ui/m0c/camera_v4 \
+    --conditions ref:0g n5g:5g n10g:10g n5:5 --repeats 3                     # ~28 min
+AH_ISOLATE=bwrap scripts/remote/clifford/run_job.sh <gpu> logs/m0c_off_v4.log env PYTHONPATH=src \
+    .envs/sonic/bin/python scripts/ui/probe_world_camera.py --mode off --out runs/ui/m0c/off_v4 \
+    --conditions off:0 --repeats 3                                            # ~7 min, run after (not beside) v4
 ```
 
 `PYTHONPATH=src` is needed only in a cluster worktree, because the envs' editable install points at the main checkout.
