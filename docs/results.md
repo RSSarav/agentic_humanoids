@@ -195,19 +195,25 @@ MUJOCO_GL=egl CUDA_VISIBLE_DEVICES=<gpu> .envs/sonic/bin/python scripts/orchestr
 
 Can a headless, world-fixed third-person RGB camera record the robot while SONIC tracks a motion, and at what cost?
 Yes on clifford (RTX 3090, driver 570.133.07, `AH_ISOLATE=bwrap`). The test clip was `macarena_001__A545`: 1480 control
-steps (29.6 s sim). The camera was 640x480, and each condition ran once in one Isaac process. Speeds are control steps
-per wall-clock second. Each camera job ran next to a camera-off job on another GPU.
+steps (29.6 s sim). The camera was 640x480. Speeds are control steps per wall-clock second (real time is 50).
 
-| run v3 (default config) | camera off | camera, never read | N = 5 | N = 10 | N = 5 gated | N = 10 gated |
-|---|---|---|---|---|---|---|
-| steps/s | 11.52, 11.70, 11.98 | 8.10 | 8.33 | 9.36 | 12.37 | 12.41 |
+Run v4 is the timing to use: one Isaac process, four conditions, 3 rounds, each round in a fresh seeded random order,
+each run compared with the in-process baseline `ref` (camera present, rendering gated and never requested) of the
+same round. No other job of ours ran beside it; other users' jobs did (1-min load 10-17 in rounds 0-1, 18-34 in
+round 2).
 
-* Ungated, Isaac Lab renders every step once an RTX sensor exists. That costs 19-36 % of steps/s over runs v1-v3,
-  whatever N is.
-* Gated rendering (`sim.cameras.recorder.RenderGate`: Kit renders only on capture steps) runs at camera-off speed.
-  One render plus read costs 28-34 ms per frame. Gated frames show the current step: in a robot crop, the mean
-  absolute pixel difference to the ungated frame of the same step is 2.95, against 1.91 between two runs (noise floor)
-  and 6.59 to the frame 5 steps earlier.
+| run v4 | `ref` | N = 10 gated | N = 5 gated (default) | N = 5 ungated |
+|---|---|---|---|---|
+| steps/s, rounds 0 / 1 / 2 | 13.69 / 14.05 / 12.46 | 13.87 / 13.27 / 11.30 | 12.84 / 12.90 / 10.17 | 10.06 / 10.02 / 8.05 |
+| cost vs `ref`, same round | 0 | -1.3 / 5.6 / 9.3 % | 6.2 / 8.2 / 18.4 % | 26.5 / 28.7 / 35.4 % |
+
+* Ungated, Isaac Lab renders every step once an RTX sensor exists: 26-35 % of steps/s (19-36 % in the earlier runs).
+* Gated rendering (`sim.cameras.recorder.RenderGate`: Kit renders only on capture steps) cuts the cost to a median of
+  8.2 % at N = 5 and 5.6 % at N = 10. A captured frame costs one render plus read, 25-40 ms, plus a 2.5-3.5 ms JPEG write.
+  Gated frames show the current step: in a robot crop, the mean absolute pixel difference to the ungated frame of the
+  same step is 2.95, against 1.91 between two runs (noise floor) and 6.59 to the frame 5 steps earlier.
+* An earlier claim that gated rendering ran at camera-off speed (runs v1-v3) was a run-order artefact: the gated
+  conditions always ran last, after the jobs beside them had finished. v4 replaces those timings.
 * Tracking error is identical with and without the camera inside the same Kit experience (`mpjpe_l` 25.67 mm).
   Physics-only Kit gives 25.77 mm.
 * The MuJoCo EGL replica of the same view, rendered from telemetry, costs 1.6-2.2 ms per frame.
@@ -215,7 +221,8 @@ per wall-clock second. Each camera job ran next to a camera-off job on another G
   The first run therefore saw only the floor. The pose is now written at runtime (`place_world_camera`).
 * `configs/ui.yaml`: `video.source: isaac_rtx`, `fallback_source: mujoco_egl` (bluesclues, driver 595.91, segfaults
   in RTX), N = 5, gated. No run without bwrap was attempted (Kit would enumerate every GPU of the shared host).
-* All tables, the staleness numbers and the commands: [`sim/cameras/README.md`](../src/agentic_humanoids/sim/cameras/README.md).
+* All tables (including v1-v3), the staleness numbers and the commands:
+  [`sim/cameras/README.md`](../src/agentic_humanoids/sim/cameras/README.md).
 
 ## End to end: typed instruction to Isaac (API-3)
 

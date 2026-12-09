@@ -20,8 +20,9 @@ video:
     jpeg_quality: 85
     renders_per_capture: 1        # gated mode only: Kit render calls before a capture reads the camera
     hide_debug_markers: true      # SONIC's reference-body debug spheres are drawn into RTX images; hide them
-    gate_rendering: true          # render RTX only on capture steps (recorder.RenderGate). M0c: N=5 gated ran at camera-off
-                                  #   speed; ungated Isaac renders every step (19-36% fewer steps/s). Any other RTX sensor
+    gate_rendering: true          # render RTX only on capture steps (recorder.RenderGate). M0c v4 (interleaved, paired):
+                                  #   gating cuts the camera cost from 26-35% (ungated: Isaac renders every step) to a
+                                  #   median 8% at N=5 (6-18%), about 30 ms per captured frame. Any other RTX sensor
                                   #   (torso camera) then sees fresh images only after RenderGate.render_now()
   probe:                    # scripts/ui/probe_world_camera.py only
     clip: macarena_001__A545      # SONIC example clip (1375 frames = 27.5 s at 50 Hz)
