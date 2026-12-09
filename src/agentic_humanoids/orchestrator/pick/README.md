@@ -73,7 +73,9 @@ bucket reach map, below).
 **Videos.** `pick_run.py` records every cell into `<out>/<run_id>/video/` with the Isaac RTX cameras (`configs/ui.yaml`
 `video`, preset `tabletop` for `table` / `ball_basket` tasks): `world_camera.mp4`, `closeup_camera.mp4` (table edge +
 basket), `composite.mp4`, 1280x720 at 25 fps = sim real time, banner with sim time, skill, phase and
-`ATTACHED: <obj> (sim weld, not a physical grasp)` while the attachment grasp holds the object. A pick -> place cell
+`ATTACHED: <obj> (sim weld, not a physical grasp)` while the attachment grasp holds the object, and `last:` with each
+finished skill's outcome (`skill_outcome_text`; `pick_run.py` calls `place` even after a failed pick, which returns
+at once, so the banner says why). A pick -> place cell
 records 1 s more (`after_place` hold) so the video shows where the cube comes to rest; no detector reads those steps.
 RTX needs `AH_ISOLATE=bwrap` on clifford; elsewhere the video is the labelled MuJoCo replica. `--no-video` turns it off.
 Recording costs about 47 % of the sim's steps/s (paired, `sim/cameras/README.md`), and a `t_sort_probe` cell took 373-450 s

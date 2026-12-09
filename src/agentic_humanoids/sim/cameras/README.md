@@ -43,7 +43,8 @@ Both Isaac runtimes (`orchestrator.pick.runtime.IsaacPickRuntime`, `orchestrator
   so steps between recordings cost nothing). One render serves both cameras. Not gated when another RTX sensor needs
   every step (perception's torso camera: `gate_ok=False`).
 * **Banner** (`overlay.py`), per frame, top-left: sim time, labels (`skill`: set by `execute_pick_skill` /
-  `run_nl_demo.py`; `phase`: the runtime's current segment name; `run`/`case`), and while the attachment grasp holds
+  `run_nl_demo.py`; `phase`: the runtime's current segment name; `run`/`case`; `last`: the outcome of the previous
+  skill, e.g. `pick_side_table(cube_red) TASK_FAILED (drift)`, set by `execute_pick_skill`), and while the attachment grasp holds
   an object `ATTACHED: <object> (sim weld, not a physical grasp)` in yellow; bottom-right the source
   (`Isaac Sim RTX camera - physics simulation`). Other code adds lines with an **overlay hook**:
   `rt.add_video_overlay(lambda ctx: [f"lift {h:.2f} m"])` (`ctx = {step, t_sim, camera}`; return `str` or
