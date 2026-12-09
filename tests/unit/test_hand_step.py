@@ -167,6 +167,33 @@ def test_close_hand_with_the_hand_that_is_not_at_the_object_is_refused(tmp_path)
     assert a["hand"] == "right" and "grasp" not in a  # the pick's schedule is untouched
 
 
+def _wide(tmp_path, steps):
+    """A two-step plan on a box too wide for one hand (the two-hand pick needs no bank)."""
+    from agentic_humanoids.real.plan import plan_instruction
+
+    wide = [0.15, 0.28, 0.20]
+    cfg = _scripted(tmp_path, steps, perception={"box_extents_m": wide}, pick_bimanual={"enabled": True})
+    return plan_instruction("pick up the orange thing", synthetic_capture((0.40, 0.0, 1.00), size_m=wide, cfg=cfg), cfg,
+                            tmp_path / "run", writer=None)  # fmt: skip
+
+
+def test_close_hand_after_a_two_hand_pick_means_both_hands_and_that_picks_grasp(tmp_path):
+    res, s = _wide(tmp_path, [{"skill_id": "pick_stand"}, {"skill_id": "close_hand"}])
+    assert res.status.value == "SUCCEEDED", s["errors"]
+    sched = json.loads((tmp_path / "run/step0/hand_schedule.json").read_text())
+    grasps = [a for a in sched["actions"] if a["action"] == "grasp"]
+    assert sched["arm"] == "both" and sorted(a["hand"] for a in grasps) == ["left", "right"]
+    assert {a["grasp"] for a in grasps} == {"clamp"} and len({a["frame"] for a in grasps}) == 1  # together, as before
+    assert [a["action"] for a in sched["actions"]].count("release") == 2  # the pick's own set-down release is kept
+    (h,) = s["hand_steps"]
+    assert (h["when"], h["hands"], h["grasp_type"], h["merged_into"]) == ("at_contact", ["left", "right"], "clamp", "step0/hand_schedule.json")
+
+
+def test_close_hand_with_one_hand_after_a_two_hand_pick_is_refused(tmp_path):
+    res, s = _wide(tmp_path, [{"skill_id": "pick_stand"}, {"skill_id": "close_hand", "rationale": "hand=right grasp=power"}])
+    assert res.status.value != "SUCCEEDED" and res.errors[-1].detail["reason"] == "HAND_NOT_AT_OBJECT" and s["hand_steps"] == []
+
+
 @needs_pick_bank
 def test_open_hand_after_a_pick_lets_go_once_the_motion_has_finished(tmp_path):
     cfg = _scripted(tmp_path, [{"skill_id": "pick_stand"}, {"skill_id": "open_hand"}])
