@@ -1,7 +1,8 @@
 """Motion cache + precomputed motion bank (issue 135): a demo-latency fallback that is honest about its source.
 
-* **Cache** (``mode: cache_first``): exact match on ``sha256(skill, right-handed generation target rounded to 1 mm in
-  robot_base, variant, seed, K, sampling params, ik_postpass, registry version, model sha256, config hash)``. Motions
+* **Cache** (``mode: cache_first``): exact match on ``sha256(skill:bundle, right-handed generation target rounded to
+  1 mm in robot_base, variant, seed, K, sampling params, ik_postpass, the skill's spec hash (its catalogue entry +
+  resolved preset, M2), model sha256, config hash without the catalogue files)``. Motions
   are stored right-handed, so a left-arm request (y > 0) hits the entry of its mirror image (y < 0) and is mirrored
   back. This equals a live left-arm run with the same seed only when live generation is deterministic
   (``generation.deterministic``, see :mod:`.determinism`); without it a live repeat differs at GPU float level and the
@@ -49,7 +50,7 @@ from agentic_humanoids.schemas.api import CandidateInfo, MotionRequest, MotionRe
 
 from .config import resolve_path
 
-__all__ = ["cache_key", "cache_get", "cache_put", "MotionBank", "bank_generate", "file_sha256",
+__all__ = ["cache_key", "cache_get", "cache_put", "MotionBank", "bank_generate", "bank_rekey", "file_sha256",
            "mirror_candidate_points", "POINT_METRICS"]
 
 
@@ -77,8 +78,14 @@ def _model_sha(cfg: dict) -> str:
 
 
 def cache_key(skill_id: str, rt: Any, variant: str, seed: int, k: int, params: dict, ik_on: bool, cfg: dict,
-              *, registry_version: str | None = None, model_sha: str | None = None) -> str:  # fmt: skip
+              *, registry_version: str | None = None, model_sha: str | None = None,
+              spec_hash: str | None = None) -> str:  # fmt: skip
     """Content address of a live request (see module docs). ``rt`` is a :class:`~.api.ResolvedTarget`.
+
+    ``spec_hash`` (M2; :func:`agentic_humanoids.skills.spec_hash` of the requested skill and variant): when given, the
+    key covers that skill's catalogue entry and resolved preset instead of the whole catalogue (``registry_version``
+    and the catalogue bytes in :func:`~.api.config_hash` are left out), so editing another skill keeps the entry.
+    ``generate_motion`` passes it, with ``skill_id = "<skill>:<bundle>"``.
 
     Example:
         >>> from types import SimpleNamespace
@@ -90,20 +97,28 @@ def cache_key(skill_id: str, rt: Any, variant: str, seed: int, k: int, params: d
         True
         >>> a == cache_key("press_button_stand", rt, "stand", 1, 8, {}, True, load_config(), registry_version="r", model_sha="m")
         False
+        >>> b = cache_key("press_button_stand:press_stand", rt, "stand", 0, 8, {}, True, load_config(), model_sha="m",
+        ...               spec_hash="s1")
+        >>> b == cache_key("press_button_stand:press_stand", rt, "stand", 0, 8, {}, True, load_config(), model_sha="m",
+        ...                spec_hash="s2")
+        False
     """
     from .api import config_hash
 
-    if registry_version is None:
-        from .registry import load_registry
-
-        registry_version = load_registry().version
     payload = {
         "skill_id": skill_id, "gen_target_mm": [int(round(1000.0 * float(v))) for v in rt.gen_target_rb],
         "frame": "robot_base", "variant": variant, "seed": int(seed), "k": int(k),
         "params": json.loads(json.dumps(params, sort_keys=True, default=str)), "ik_postpass": bool(ik_on),
-        "registry_version": registry_version, "model_sha256": model_sha or _model_sha(cfg),
-        "config_hash": config_hash(cfg),
+        "model_sha256": model_sha or _model_sha(cfg),
     }  # fmt: skip
+    if spec_hash is not None:
+        payload.update(spec_hash=spec_hash, config_hash=config_hash(cfg, catalogue=False))
+    else:
+        if registry_version is None:
+            from .registry import load_registry
+
+            registry_version = load_registry().version
+        payload.update(registry_version=registry_version, config_hash=config_hash(cfg))
     return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
 
 
@@ -288,14 +303,58 @@ class MotionBank:
         return load_npz(p)
 
 
+def bank_rekey(bank: MotionBank) -> dict[str, int]:
+    """Re-key a bank's index to the M2 keys ``<skill>:<bundle>`` (in memory; call ``bank.save()`` to write it).
+
+    Pre-M2 keys: ``<skill>`` (press bank: the skill's default bundle) and ``<skill>:<pick_profile>`` (pick bank: the
+    bundle of the skill's pipeline with that ``pick_profile``). The old key is kept as ``legacy_skill_id``; entry ids
+    and files are unchanged. Keys that already name a bundle, and keys of unknown skills, are left as they are.
+    ``bank_only`` reads both forms, so re-keying is optional.
+
+    Example:
+        >>> import tempfile
+        >>> b = MotionBank(tempfile.mkdtemp())
+        >>> b.index["entries"] = [{"id": "a", "skill_id": "press_button_stand"}, {"id": "b", "skill_id": "pick_ground:ground"},
+        ...                       {"id": "c", "skill_id": "pick_ground:pick_ground"}, {"id": "d", "skill_id": "fly"}]
+        >>> bank_rekey(b), [e["skill_id"] for e in b.index["entries"]], b.index["entries"][0]["legacy_skill_id"]
+        ({'rekeyed': 2, 'kept': 2}, ['press_button_stand:press_stand', 'pick_ground:pick_ground', 'pick_ground:pick_ground', 'fly'], 'press_button_stand')
+    """
+    from .profiles import bundle_for, generation_status, load_profiles, pipeline_for
+
+    prof = load_profiles()
+    n = {"rekeyed": 0, "kept": 0}
+    for e in bank.index["entries"]:
+        skill, _, tail = str(e["skill_id"]).partition(":")
+        new = None
+        try:
+            ok = generation_status(skill, prof)[0]
+        except Exception:  # noqa: BLE001 - not a catalogue skill: leave the entry alone
+            ok = False
+        if ok and not tail:
+            new = f"{skill}:{bundle_for(skill, None, prof)[0]}"
+        elif ok and tail not in prof.bundles:
+            _, entry = pipeline_for(skill, None, prof)
+            hit = [b for b in entry.variants.values() if prof.bundles[b].pick_profile == tail]
+            new = f"{skill}:{hit[0]}" if hit else None
+        if new is None:
+            n["kept"] += 1
+            continue
+        e.setdefault("legacy_skill_id", e["skill_id"])
+        e["skill_id"] = new
+        n["rekeyed"] += 1
+    return n
+
+
 def bank_generate(req: MotionRequest, rt: Any, variant: str, cfg: dict, prov: Provenance, out_dir: Path,
-                  t0: float, *, bank: MotionBank | None = None, bank_skill: str | None = None, ik_cfg: Any = None,
+                  t0: float, *, bank: MotionBank | None = None, bank_skill: str | Sequence[str] | None = None,
+                  ik_cfg: Any = None,
                   ik_fn: Any = None, max_distance_m: float | None = None, max_contact_error_m: float | None = None,
                   extra: Any = None) -> MotionResult:  # fmt: skip
     """``bank_only`` mode: nearest bank motion -> arm IK to the exact target -> (mirror) -> validate -> result.
 
     Keyword overrides (the pick skills use them; defaults = the button bank of ``cfg["bank"]``): ``bank`` (another
-    :class:`MotionBank`), ``bank_skill`` (index key, default ``prov.skill_id``), ``ik_cfg`` (130 IK config) or ``ik_fn``
+    :class:`MotionBank`), ``bank_skill`` (index key, or keys tried in order until one has entries (M2:
+    ``<skill>:<bundle>`` then the pre-M2 key); default ``prov.skill_id``), ``ik_cfg`` (130 IK config) or ``ik_fn``
     (``(motion, target_pelvis) -> IKResult`` replacing ``correct_motion``),
     ``max_distance_m`` / ``max_contact_error_m`` (gates), ``extra(None, motion) -> (metrics, reasons)`` (extra gates).
 
@@ -313,7 +372,12 @@ def bank_generate(req: MotionRequest, rt: Any, variant: str, cfg: dict, prov: Pr
     ta = time.time()
     bank = bank if bank is not None else MotionBank.from_config(cfg)
     max_d = float(cfg["bank"]["max_distance_m"] if max_distance_m is None else max_distance_m)
-    hit = bank.nearest(str(bank_skill or prov.skill_id), rt.gen_target_rb)
+    keys = [bank_skill] if isinstance(bank_skill, str) else list(bank_skill or [])
+    hit = None
+    for key in keys or [str(prov.skill_id)]:
+        hit = bank.nearest(str(key), rt.gen_target_rb)
+        if hit is not None:
+            break
     prov.extra["source"] = "bank"
     if hit is None or hit[1] > max_d:
         dist = None if hit is None else hit[1]

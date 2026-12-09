@@ -233,7 +233,7 @@ class Registry:
         """
         from . import hints as _hints  # lazy name tables (numpy only)
         from .constraints import load_presets, preset_impl
-        from .pipelines import PIPELINE_IDS
+        from .profiles import load_profiles
 
         templates = set(load_presets()) if preset_impl() == "constraints" else set(_hints.TEMPLATES)
 
@@ -243,7 +243,7 @@ class Registry:
                 external += [f"{s.skill_id}:{k}={getattr(s, k)}" for k in ("success_detector",) if getattr(s, k)]
                 continue
             for kind, val, table in (("hint_template", s.hint_template, templates),
-                                     ("pipeline", s.pipeline, set(PIPELINE_IDS))):
+                                     ("pipeline", s.pipeline, set(load_profiles().pipelines))):
                 if val in table:
                     continue
                 unresolved.append(f"{s.skill_id}:{kind}={val}")

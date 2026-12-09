@@ -17,10 +17,10 @@ from __future__ import annotations
 import importlib
 from typing import Any, Callable
 
-from .base import CANDIDATE_KEYS, GenerationJob, GeneratorCaps, MotionGenerator, check_run
+from .base import CANDIDATE_KEYS, REQUIRED_KEYS, GenerationJob, GeneratorCaps, MotionGenerator, check_run
 
 __all__ = ["register_generator", "get_generator", "registered_generators", "GenerationJob", "GeneratorCaps",
-           "MotionGenerator", "CANDIDATE_KEYS", "check_run"]
+           "MotionGenerator", "CANDIDATE_KEYS", "REQUIRED_KEYS", "check_run"]
 
 #: name -> factory ``(models=None, cfg=None) -> MotionGenerator`` (or a lazy "module:attr" path)
 _GENERATORS: dict[str, Any] = {

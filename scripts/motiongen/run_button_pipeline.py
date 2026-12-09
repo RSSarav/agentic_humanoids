@@ -44,10 +44,10 @@ def hint_overrides(variant: str, profile: str | None = None,
         >>> hint_overrides("approach") is None
         True
     """
-    from agentic_humanoids.motiongen.pipelines.button import VARIANT_SKILL
+    from agentic_humanoids.motiongen.pipelines.button import press_skill_for, press_variants
 
-    if variant not in VARIANT_SKILL:
-        raise ValueError(f"variant must be one of {sorted(VARIANT_SKILL)}, got {variant!r}")
+    if variant not in press_variants():
+        raise ValueError(f"variant must be one of {press_variants()}, got {variant!r}")
     if profile is not None and profile not in PROFILES:
         raise ValueError(f"profile must be one of {PROFILES}, got {profile!r}")
     ov: dict[str, Any] = {}
@@ -57,7 +57,7 @@ def hint_overrides(variant: str, profile: str | None = None,
         if profile not in (None, "identity"):
             raise ValueError(f"--offset is the identity profile plus an offset; it cannot be combined with {profile!r}")
         ov.update(profile="identity", offset_xyz=[float(v) for v in offset])
-    return {"hint_frame": {"per_skill": {VARIANT_SKILL[variant]: ov}}} if ov else None
+    return {"hint_frame": {"per_skill": {press_skill_for(variant): ov}}} if ov else None
 
 
 def effective_profile(cands: list[dict[str, Any]]) -> str | None:

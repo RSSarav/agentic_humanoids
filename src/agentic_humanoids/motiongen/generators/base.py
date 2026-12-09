@@ -27,7 +27,8 @@ from pydantic import Field
 
 from agentic_humanoids.schemas.base import AHModel
 
-__all__ = ["GeneratorCaps", "GenerationJob", "MotionGenerator", "CANDIDATE_KEYS", "check_run", "StageHook"]
+__all__ = ["GeneratorCaps", "GenerationJob", "MotionGenerator", "CANDIDATE_KEYS", "REQUIRED_KEYS", "check_run",
+           "StageHook"]
 
 #: ``stage_hook(name)`` is called at ``sample:start``, ``retarget:start``, ``refine:start`` / ``refine:<i>``; it may
 #: raise to cancel the job (the API-1 service uses it).
@@ -36,6 +37,12 @@ StageHook = Callable[[str], None]
 #: Keys every candidate dict must carry (read by ``api._post``, ``convert.candidate_to_motion`` and the pick importer).
 CANDIDATE_KEYS = ("candidate_index", "accepted", "reject_reasons", "refined", "q27", "root_pos", "root_quat_wxyz",
                   "fps", "contact_frame", "phases", "hand_error_m", "provenance")
+
+#: The subset ``api._post`` and the press importer cannot run without (``generate_motion`` refuses a run lacking one
+#: with GENERATION_FAILED ``bad_candidates``; the other keys are read with defaults). Pick importers also read
+#: ``phases`` and ``sole_reground``; a candidate without them is rejected as ``import_failed``.
+REQUIRED_KEYS = ("candidate_index", "reject_reasons", "refined", "q27", "root_pos", "root_quat_wxyz", "contact_frame",
+                 "hand_error_m")
 
 
 class GeneratorCaps(AHModel):
@@ -100,20 +107,25 @@ class MotionGenerator(Protocol):
     def generate(self, job: GenerationJob, *, stage_hook: StageHook | None = None) -> dict[str, Any]: ...
 
 
-def check_run(run: Any) -> list[str]:
-    """Problems with a generator's output (empty list = usable by ``api._post``).
+def check_run(run: Any, keys: tuple[str, ...] = CANDIDATE_KEYS) -> list[str]:
+    """Problems with a generator's output: the run shape and, per candidate, the ``keys`` it lacks (default the full
+    contract :data:`CANDIDATE_KEYS`; ``generate_motion`` checks :data:`REQUIRED_KEYS`).
 
     Example:
         >>> check_run({"candidates": [], "timings": {}, "meta": {}})
         []
         >>> check_run([])
         ['run is not a dict with candidates / timings / meta']
+        >>> c = {k: 0 for k in REQUIRED_KEYS}
+        >>> check_run({"candidates": [c], "timings": {}, "meta": {}}, REQUIRED_KEYS), len(check_run({"candidates": [c],
+        ...     "timings": {}, "meta": {}}))
+        ([], 1)
     """
     if not isinstance(run, dict) or not all(k in run for k in ("candidates", "timings", "meta")):
         return ["run is not a dict with candidates / timings / meta"]
     out: list[str] = []
     for i, c in enumerate(run["candidates"]):
-        miss = [k for k in CANDIDATE_KEYS if k not in c]
+        miss = [k for k in keys if k not in c]
         if miss:
             out.append(f"candidate {i} lacks {miss}")
     return out

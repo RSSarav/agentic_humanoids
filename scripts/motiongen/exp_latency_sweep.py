@@ -56,7 +56,8 @@ def main(argv: list[str] | None = None, engine=None) -> dict:
     from agentic_humanoids.motiongen.hint_frame import to_hint_frame
     from agentic_humanoids.motiongen.hints import build_hint, denormalize_hint
     from agentic_humanoids.motiongen.latency import guide_variant, pareto_front, select_config, total_guide_steps
-    from agentic_humanoids.motiongen.pipelines.button import VARIANT_SKILL, ButtonEngine
+    from agentic_humanoids.motiongen.pipelines.button import ButtonEngine
+    from agentic_humanoids.motiongen.profiles import bundle_for
     from agentic_humanoids.motiongen.registry import load_registry
     from agentic_humanoids.motiongen.sampling import SamplingParams
 
@@ -64,7 +65,7 @@ def main(argv: list[str] | None = None, engine=None) -> dict:
     out.mkdir(parents=True, exist_ok=True)
     cfg = load_config()
     spec = load_registry().get(a.skill)
-    variant = {v: k for k, v in VARIANT_SKILL.items()}[spec.skill_id]
+    variant = bundle_for(spec.skill_id)[1].variant
     rng = np.random.default_rng(123)
     if variant == "stand":
         T = np.column_stack([rng.uniform(0.25, 0.40, a.n_targets), rng.uniform(-0.40, 0.0, a.n_targets),

@@ -20,7 +20,8 @@ from typing import Any
 from agentic_humanoids.common.errors import AHError, make_error
 
 __all__ = ["IKPlan", "BankPlan", "ReachContext", "ik_arm_target", "ik_arm_carry", "ik_none", "reach_press_depth",
-           "reach_stance_search", "reach_none", "hint_map_skill", "hint_map_pick", "sampling_skill", "sampling_pick",
+           "reach_stance_search", "reach_none", "hint_map_skill", "hint_map_pick", "hint_files", "sampling_skill",
+           "sampling_pick",
            "extra_none", "extra_pick_grasp", "config_motiongen", "config_motiongen_pick", "bank_button", "bank_pick"]
 
 
@@ -216,6 +217,45 @@ def hint_map_pick(skill_id: str, bundle: Any, cfg: dict[str, Any]) -> tuple[str 
     from .pick.config import hint_cfg, pick_motiongen_cfg
 
     return None, hint_cfg(cfg if "pick" in cfg else pick_motiongen_cfg(cfg), bundle.pick_profile)
+
+
+def _files_skill(skill_id: str, bundle: Any, cfg: dict[str, Any]) -> set[str]:
+    from .hint_frame import skill_map_config
+
+    hf = skill_map_config(cfg, skill_id)
+    return {str(hf["calibration_file"])} if hf.get("profile") == "file" and hf.get("calibration_file") else set()
+
+
+def _files_pick(skill_id: str, bundle: Any, cfg: dict[str, Any]) -> set[str]:
+    from .pick.config import load_pick_config
+
+    return {str(e["calibration_file"]) for e in (load_pick_config().get("hint_frame") or {}).values()
+            if isinstance(e, dict) and e.get("profile") == "file" and e.get("calibration_file")}  # fmt: skip
+
+
+hint_map_skill.files = _files_skill    # type: ignore[attr-defined]
+hint_map_pick.files = _files_pick      # type: ignore[attr-defined]
+
+
+def hint_files(skill_id: str, bundle: Any, cfg: dict[str, Any]) -> set[str]:
+    """Calibration files (repo-relative paths) a bundle's hint map reads, from the map's ``files`` attribute (empty for a
+    map without one): ``skill`` = the file of the skill's effective map (``cfg`` applied); ``pick_profile`` = every
+    ``calibration_file`` of ``pick.yaml hint_frame`` (all profiles; ``cfg`` not applied, as before M2).
+
+    Example:
+        >>> from agentic_humanoids.motiongen.config import load_config
+        >>> from agentic_humanoids.motiongen.profiles import load_profiles
+        >>> b = load_profiles().bundles
+        >>> len(hint_files("pick_ground", b["pick_ground"], load_config())) > 1
+        True
+        >>> cfg = load_config({"hint_frame": {"per_skill": {"press_button": {"profile": "identity"}}}})
+        >>> hint_files("press_button", b["press_approach"], cfg)
+        set()
+    """
+    from .profiles import resolve
+
+    fn = getattr(resolve("hint_map", bundle.hint_map), "files", None)
+    return set() if fn is None else set(fn(skill_id, bundle, cfg))
 
 
 def sampling_skill(req: Any, cfg: dict[str, Any], skill_id: str, bundle: Any) -> dict[str, Any]:

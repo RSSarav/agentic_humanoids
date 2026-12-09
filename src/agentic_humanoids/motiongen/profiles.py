@@ -52,6 +52,7 @@ __all__ = [
     "register_reach", "register_import_task", "register_hint_map", "register_sampling", "register_extra",
     "register_config", "register_bank", "registered", "resolve", "Bundle", "PipelineEntry", "Profiles",
     "load_profiles", "default_profiles_path", "pipeline_for", "bundle_for", "generation_status", "generatable_skills",
+    "bundle_skills",
     "rule_params",
 ]
 
@@ -246,6 +247,12 @@ class Profiles(BaseModel):
                 errs.append(f"pipeline {pid}: reach profile {p.reach!r} is not registered")
             errs += [f"pipeline {pid}: variant {v!r} -> unknown bundle {b!r}" for v, b in p.variants.items()
                      if b not in self.bundles]
+            # the config hash and hint-file digest of a request are computed before its variant is known (from the
+            # skill's default bundle), so every bundle of one pipeline must run with the same config and hint map
+            for kind in ("config", "hint_map"):
+                vals = {getattr(self.bundles[b], kind) for b in p.variants.values() if b in self.bundles}
+                if len(vals) > 1:
+                    errs.append(f"pipeline {pid}: its bundles use different {kind} profiles {sorted(vals)}")
         for bid, b in self.bundles.items():
             for kind in ("contact_rule", "refine", "ik", "import_task", "hint_map", "sampling", "extra", "config"):
                 if getattr(b, kind) not in _REGISTRY[kind]:
@@ -371,6 +378,22 @@ def generatable_skills(profiles: Profiles | None = None) -> set[str]:
 
     prof = profiles or load_profiles()
     return {sid for sid in load_catalogue().skills if generation_status(sid, prof)[0]}
+
+
+def bundle_skills(bundle_name: str, profiles: Profiles | None = None) -> list[tuple[str, str]]:
+    """``(skill id, variant)`` pairs of the generatable skills whose default pipeline maps a variant to ``bundle_name``
+    (the reverse lookup, for legacy engines that are called with an adapter variant).
+
+    Example:
+        >>> bundle_skills("press_stand"), bundle_skills("pick_side_approach")
+        ([('press_button_stand', 'stand')], [('pick_side_table', 'approach')])
+    """
+    prof = profiles or load_profiles()
+    out = []
+    for sid in sorted(generatable_skills(prof)):
+        _, entry = pipeline_for(sid, None, prof)
+        out.extend((sid, v) for v, b in entry.variants.items() if b == bundle_name)
+    return out
 
 
 def rule_params(bundle: Bundle, cfg: dict[str, Any]) -> dict[str, Any]:

@@ -68,9 +68,9 @@ class _ProfileFake:
         self.cfg = load_config(cfg)
 
     def run(self, target_xyz, frame="robot_base", variant="approach", seed=0, num_candidates=8, **kw):
-        from agentic_humanoids.motiongen.pipelines.button import VARIANT_SKILL
+        from agentic_humanoids.motiongen.pipelines.button import press_skill_for
 
-        hp = to_hint_frame(target_xyz, frame, skill=VARIANT_SKILL[variant], cfg=self.cfg)
+        hp = to_hint_frame(target_xyz, frame, skill=press_skill_for(variant), cfg=self.cfg)
         out = self.fe.run(target_xyz, frame, variant, seed, num_candidates, **kw)
         for c in out["candidates"]:
             c["provenance"]["profile"] = hp.profile

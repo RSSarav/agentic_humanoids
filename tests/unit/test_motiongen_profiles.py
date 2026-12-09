@@ -138,6 +138,16 @@ def test_filter_must_be_implemented_by_the_rule():
     bad["generator_impl"] = "fast"
     with pytest.raises(ValueError, match="legacy | generic"):
         P.Profiles.model_validate(bad)
+    bad = copy.deepcopy(_raw())                 # one pipeline, two configs: the pre-variant config hash would lie
+    bad["bundles"]["pick_side_approach"]["config"] = "motiongen"
+    with pytest.raises(ValueError, match="different config profiles"):
+        P.Profiles.model_validate(bad)
+
+
+def test_bundle_skills_reverse_lookup():
+    assert P.bundle_skills("press_approach") == [("press_button", "approach")]
+    assert P.bundle_skills("pick_side_stand") == [("pick_side_table", "stand")]
+    assert P.bundle_skills("no_such_bundle") == []
 
 
 def test_load_profiles_reloads_after_edit(tmp_path):

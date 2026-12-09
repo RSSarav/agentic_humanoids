@@ -11,8 +11,8 @@ import pytest
 from agentic_humanoids.common.errors import ErrorCode
 from agentic_humanoids.motiongen.api import LoadedModels, generate_motion, generatable_skills, request_reachability
 from agentic_humanoids.motiongen.hints import TEMPLATES, build_hint, spatial_norm
-from agentic_humanoids.motiongen.pick import PICK_SKILLS
 from agentic_humanoids.motiongen.pick.config import load_pick_config, profile_cfg, profile_spec
+from agentic_humanoids.motiongen.profiles import bundle_for
 from agentic_humanoids.motiongen.pick.hint_templates import ground_contact_frame
 from agentic_humanoids.motiongen.pick.metrics import grasp_metrics
 from agentic_humanoids.motiongen.pick.reach import check_pick_reachability, select_profile
@@ -78,12 +78,12 @@ def test_every_profile_resolves_and_prompts_are_upstream_verbatim():
     src = (trajgen_root() / "utils" / "text_control_example.py").read_text()
     pc = load_pick_config()
     for skill, sk in pc["skills"].items():
-        assert skill in PICK_SKILLS and REG.get(skill).status == "experimental"
+        assert bundle_for(skill)[1].pick_profile is not None and REG.get(skill).status == "experimental"
         for prof in sk["variants"].values():
             spec = profile_spec(REG.get(skill), prof)
             assert spec.hint_template in TEMPLATES
             assert f"'{spec.text_prompt}'" in src, (prof, spec.text_prompt)
-    assert generatable_skills() >= set(PICK_SKILLS)
+    assert generatable_skills() >= set(pc["skills"])
 
 
 # --------------------------------------------------------------------------------------------------------- reachability

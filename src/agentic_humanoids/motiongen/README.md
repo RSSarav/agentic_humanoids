@@ -217,10 +217,12 @@ on frames [36,44) / [38,42); prompt "A person squats in place and stands up.") a
   `preset`, `hint_box_hml`, `pipeline`, variants}, `executor`, `detector`, `agent`; see
   `src/agentic_humanoids/skills/README.md`); (2) name an existing constraint preset, or add one to
   `configs/motiongen/constraint_presets.yaml` (data: joint, window, position, contact rule) and, when it reproduces an
-  upstream function, a bit-exact test against upstream like `tests/unit/test_motiongen_hints_squat_punch.py`; (3) add the pipeline id to `pipelines.PIPELINE_IDS` and its module
-  under `pipelines/`; (4) make `api.generate_motion` route it (`api.SKILL_VARIANT` for button-style skills, or a branch
-  like `pick/api.py`) so it appears in `generatable_skills()`; (5) a per-skill hint map in
-  `configs/motiongen/motiongen.yaml` `hint_frame.per_skill` and, if needed, `generation.skill_sampling`; (6) a reachability
+  upstream function, a bit-exact test against upstream like `tests/unit/test_motiongen_hints_squat_punch.py`; (3) give
+  its `pipeline` id an entry in `configs/motiongen/profiles.yaml` (a reach profile and `variant -> bundle`; reuse a
+  bundle or add one naming the generator, contact rule, refine, IK, importer, hint map, sampling, extra gates, config
+  and bank profiles; new behaviour = a function registered with `profiles.register_<kind>`), which makes
+  `api.generate_motion` route it and puts it in `generatable_skills()` (no code names a skill id); (4) a per-skill hint map in
+  `configs/motiongen/motiongen.yaml` `hint_frame.per_skill` and, if needed, `generation.skill_sampling`; (5) a reachability
   model in `ik/` if the effector differs. `Registry.validate_refs()` reports unresolved template / pipeline ids.
 - **Non-generated skill** (like `play_motion`): no `motion` section, `executor.kind` `named_clip`; execution lives in
   the orchestrator. A skill whose reference the orchestrator builds itself uses `executor.kind: mechanical` (legacy
