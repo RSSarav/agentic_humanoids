@@ -315,6 +315,7 @@ def test_without_a_sink_nothing_is_written(tmp_path, monkeypatch):
         _WRITES = None
     assert res.status == "done" and [s.name for s in res.steps][1:3] == ["pick_side_table", "place"] and rt.sim._step > 0
     clips = str(tmp_path / "clips")
+    assert any(w.startswith(clips) for w in writes)                     # the hook sees writes (the stub's clips)
     assert [w for w in writes if not w.startswith(clips)] == []
 
 

@@ -104,10 +104,10 @@ attachment-grasp weld, disclosed as `provenance.extra.grasp_mode`), re-commands 
 wrist error, and reports commanded / requested vs measured final angle, `achieved_delta_deg`, the limits,
 `max_tracking_error_deg`, `duration_s`, `fell`, `clamped`. Success is judged against the **requested** angle: a request
 the joint limit cuts short is `TASK_FAILED` / `TARGET_UNREACHABLE`. UI events (M7): with an emitter in `runtime.extra["events"]`
-(`orchestrator.events.attach_events(runtime, emitter, state_sampler=None)`), `execute_skill` emits `skill_start`,
-`detector_status` and `skill_result`, `SkillToolEnv.perceive` emits `perception_result` (backend chosen by config),
-the pick runtimes feed a `StateSampler` (`state.jsonl`) and the run video emits `video` start / stop and stamps
-`video_frame` on every event (schema: [schemas.md](schemas.md#ui-events-m7)). `agent_env.SkillToolEnv` is the agent loop's
+(`orchestrator.events.attach_events(runtime, emitter, state_sampler=None, *, stop_video_on_complete=True)`), `execute_skill` emits `skill_start`,
+`detector_status` and `skill_result` (always paired; `why.executor` = `execute_skill.executor_path(skill_id)`, the path the dispatch took), `SkillToolEnv.perceive` emits `perception_result` (backend chosen by config),
+the pick runtimes feed a `StateSampler` (`state.jsonl`) and the run video emits `video` start / stop (the stop just
+before `task_complete`) and stamps `video_frame` on every event (schema: [schemas.md](schemas.md#ui-events-m7)). `agent_env.SkillToolEnv` is the agent loop's
 `ToolEnv` over API-2 (each tool call -> one `execute_skill` on the same runtime), so the agent drives `rotate_wrist`,
 `pick_side_table` and `place` in sim.
 

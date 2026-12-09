@@ -12,7 +12,7 @@
 | `config.py` | `load_config`, `load_config_dict`, `config_root`, `deep_merge`, `apply_overrides`, `interpolate_env`, `ConfigError`, `ExampleConfig`, dotted overrides, `${env:VAR}`, `extends`, `dump_resolved`, `config_hash`, `ConfigModel` |
 | `runs.py` | `RunContext`, `repo_root`, `new_run_id`, `git_info`, `submodule_shas`, `dir_size_bytes`, `write_manifest`, `append_index`, `read_jsonl` (skips a line cut off mid-write), git/submodule SHAs; `code_snapshot(root=None)` / `code_snapshot_id(root=None)`: the code-snapshot record `SNAPSHOT.json` and its id (`None` in a normal checkout) |
 | `video_labels.py` | `REPLAY_LABEL` (`KINEMATIC REPLAY - no physics`), `PREVIEW_LABEL` (`REFERENCE MOTION PREVIEW - not simulated`), `KINEMATIC_LABEL`: the labels `render` and `sim.cameras` burn into every frame that is not an Isaac physics camera image |
-| `events.py` | **UI event stream (M7)**: `EventEmitter(sink, run_id, *, clock, sim_time, video_frame, strict)` (`emit(kind, **fields)` stamps `run_id` / gap-free `seq` / `t_wall` / `t_sim` / `video_frame` / `call_id`, validates against `schemas.ui_events`, never raises unless `strict`; `call_scope(call_id)`; `bind(sim_time=, video_frame=)`; `for_run(run_dir)`), sinks `NullSink`, `MemorySink`, `JsonlSink(run_dir)` (`events.jsonl`, created on the first event, flushed per line), `FanoutSink(*sinks)`; `StateSampler(run_dir, hz)` (`state.jsonl` at `events.state_hz` sim time); `emitter_of(obj)`, `emit(em, kind, ...)`, `read_events(path)`, `check_invariants(events)`, `jsonable`, `EventsConfig` / `load_events_config` (`configs/ui.yaml` `events`) |
+| `events.py` | **UI event stream (M7)**: `EventEmitter(sink, run_id, *, clock, sim_time, video_frame, strict)` (`emit(kind, **fields)` stamps `run_id` / gap-free `seq` / `t_wall` / `t_sim` / `video_frame` / `call_id`, validates against `schemas.ui_events`, never raises unless `strict`; `call_scope(call_id)`; `bind(sim_time=, video_frame=)`; `for_run(run_dir)`; `on_task_complete(fn)`: hooks run just before `task_complete`, after which every emit is refused (`finished`), so `task_complete` is always last), sinks `NullSink`, `MemorySink`, `JsonlSink(run_dir)` (`events.jsonl`, created on the first event, flushed per line), `FanoutSink(*sinks)`; `StateSampler(run_dir, hz)` (`state.jsonl` at `events.state_hz` sim time; restarts its schedule when sim time goes back, i.e. after a reset); `run_dir_for(run_id)` (`<repo>/<events.runs_subdir>/<run_id>`); `emitter_of(obj)`, `emit(em, kind, ...)`, `read_events(path)`, `check_invariants(events)`, `jsonable`, `EventsConfig` / `load_events_config` (`configs/ui.yaml` `events`) |
 | `watchdog.py` | `RunWatchdog(timeout_s, *, on_timeout=None, exit_code=75, poll_s=5.0, exit_fn=os._exit)` with `guard(key)`: a daemon thread that ends the process when one guarded step exceeds its limit, even when the main thread is blocked in native code (where `SIGALRM` handlers never run); `STALL_EXIT_CODE` = 75 tells a driver to relaunch with resume |
 
 ## Errors (`errors.py`)
@@ -120,9 +120,15 @@ The episode process writes, the UI process (M8) reads; nothing here imports `ui`
 the envelope, validates the event against `schemas/ui_events.py` and writes it to its sink. An invalid event is dropped
 and counted in `emitter.errors` (an emit never stops a run). Without an emitter nothing is written.
 
+`task_complete` is terminal. Hooks registered with `em.on_task_complete(fn)` run just before it is written (the
+orchestrator's `attach_events` registers the run video's `stop_video`, so the `video` stop event comes first), and any
+event emitted afterwards is refused and counted in `em.errors` (`strict=True` raises). Use one emitter per run folder;
+`run_dir_for(run_id)` gives `<repo>/<events.runs_subdir>/<run_id>`. A `StateSampler` reused across a sim reset (sim time
+going back) restarts its schedule, so the new episode is sampled from its first step.
+
 ```python
-from agentic_humanoids.common.events import EventEmitter, StateSampler, read_events, check_invariants
-em = EventEmitter.for_run("runs/ui/<run>")                 # runs/ui/<run>/events.jsonl
+from agentic_humanoids.common.events import EventEmitter, StateSampler, read_events, check_invariants, run_dir_for
+em = EventEmitter.for_run(run_dir_for("<run>"))           # runs/ui/<run>/events.jsonl
 em.emit("user_message", text="sort the cubes")
 with em.call_scope("c1_0"):                                 # events inside carry call_id = c1_0
     em.emit("skill_start", request_id="call0_place", skill="place", object_id="bucket_red")

@@ -84,7 +84,8 @@ res.status, env.verdict()["n_sorted"]                            # ('done', 3)
 
 UI events (M7): with an `EventEmitter` (``events=`` on the loop or on `run`, or the environment's `env.events`) the
 loop writes the agentic trace: `session_state` and `user_message` at the start, a `perception_result` for its own
-perceive calls (unless the environment emits one, `env.emits_perception`), `agent_text`, `tool_call_start`
+perceive calls (unless the environment emits one, `env.emits_perception`; the backend comes from
+`env.perception_info()`, `gt` for `FakeSortExecutor`, `unknown` when the environment has none), `agent_text`, `tool_call_start`
 (`tool_kind`, `attempt`, `retry_of` = the previous call with the same tool and arguments when it failed) and `tool_call_result`
 (`ok` / `failed` / `rejected`, duration, the data the model saw, `why`), `error` for a reply without a tool call or a
 provider failure, and `session_state` + `task_complete` (task verdict from `env.verdict()` when present) at the end.

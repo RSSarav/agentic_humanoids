@@ -100,7 +100,7 @@ video:
       center_m: [1.05, 0.0, 0.375]
       rgb: [0.55, 0.4, 0.25]
 events:                     # M7 event stream (common.events): what an episode writes to runs/ui/<run>/ for the UI
-  runs_subdir: runs/ui      # run folders: <repo>/<runs_subdir>/<run_id>/ (events.jsonl, state.jsonl, video/)
+  runs_subdir: runs/ui      # run folders: <repo>/<runs_subdir>/<run_id>/ (common.events.run_dir_for; events.jsonl, state.jsonl, video/)
   events_file: events.jsonl # schema: schemas/ui_events.py (golden schemas/json/ui_events.json)
   state_file: state.jsonl   # robot / object state for the UI's 2D canvas (StateSampler), not in the event stream
   state_hz: 10.0            # StateSampler rate in simulator time (plan section 4: 10 Hz)
