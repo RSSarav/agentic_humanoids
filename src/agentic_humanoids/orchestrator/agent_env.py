@@ -51,7 +51,7 @@ __all__ = ["SkillToolEnv", "WRIST_RESULT_KEYS", "wrist_angles_deg"]
 
 #: rotate_wrist metrics the model sees in ``data["wrist"]``
 WRIST_RESULT_KEYS = ("start_deg", "requested_target_deg", "commanded_target_deg", "measured_final_deg", "achieved_delta_deg",
-                     "requested_error_deg", "limits_deg", "clamped", "fell", "still_attached")  # fmt: skip
+                     "requested_error_deg", "clamped", "fell", "still_attached")  # fmt: skip
 _METRIC_KEYS = ("success", "fell", "released", "lift_m", "release_from_centre_mm", "final_obj_in_aabb")
 
 
@@ -144,7 +144,7 @@ class SkillToolEnv:
         out = self._tool_result(res, ok)
         self.calls.append({**info, "status": res.status.value, "error": None if res.error is None else res.error.code.value,
                            "failure_mode": (res.provenance.extra or {}).get("failure_mode"), "ok": ok,
-                           "metrics": {k2: v for k2, v in res.metrics.items() if not isinstance(v, (list, dict)) or k2 == "limits_deg"},
+                           "metrics": dict(res.metrics),
                            "grasp_mode": (res.provenance.extra or {}).get("grasp_mode")})  # fmt: skip
         if self.on_call is not None:
             self.on_call("end", {**info, "ok": ok, "status": res.status.value, "message": out.message})
@@ -171,7 +171,7 @@ class SkillToolEnv:
         if ex.get("failure_mode"):
             data["failure_mode"] = ex["failure_mode"]
         if res.skill_id == "rotate_wrist":
-            data["wrist"] = {"side": ex.get("side"), "axis": ex.get("axis"),
+            data["wrist"] = {"side": ex.get("side"), "axis": ex.get("axis"), "limits_deg": ex.get("limits_deg"),
                              **{k: res.metrics.get(k) for k in WRIST_RESULT_KEYS if k in res.metrics}}  # fmt: skip
         if ok:
             return ToolResult(ok=True, message=f"{res.skill_id} succeeded", data=data)

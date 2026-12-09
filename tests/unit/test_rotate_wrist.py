@@ -104,7 +104,7 @@ def test_clamp_is_reported_and_fall_is_aborted():
     assert (r.status.value, r.error.code.value, r.error.detail["reason"]) == ("TASK_FAILED", "TARGET_UNREACHABLE", "joint_limit")
     assert r.metrics["clamped"] is True and r.metrics["success"] is False and r.metrics["final_error_deg"] <= 0.01
     assert r.metrics["commanded_target_deg"] == lo and r.metrics["requested_error_deg"] == pytest.approx(170 + lo, abs=0.01)
-    assert r.metrics["achieved_delta_deg"] == pytest.approx(lo, abs=0.01) and r.metrics["limits_deg"][0] == lo
+    assert r.metrics["achieved_delta_deg"] == pytest.approx(lo, abs=0.01) and r.metrics["limit_lower_deg"] == lo
     assert "outside the left_wrist_roll_joint limits" in r.provenance.extra["clamp_note"]
     rt = make_fake_runtime()                                   # already at the limit: a +90 is a no-op, never a success
     execute_skill(req(side="right", axis="roll", target_deg=111), rt)
@@ -218,7 +218,7 @@ def test_correction_command_stays_inside_the_margin_shrunk_limits():
     r = execute_rotate_wrist(req(side="right", axis="roll", target_deg=105), rt)
     hi = round(math.degrees(JOINT_UPPER[j]) - 2, 2)
     assert r.metrics["corrections"] >= 1 and r.metrics["final_command_deg"] <= hi + 1e-6   # never the raw MJCF limit
-    assert r.metrics["limits_deg"][1] == hi
+    assert r.metrics["limit_upper_deg"] == hi
 
 
 def test_control_period_comes_from_the_runtime():

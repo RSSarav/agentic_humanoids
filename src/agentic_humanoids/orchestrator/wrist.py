@@ -29,7 +29,7 @@ mechanical: one joint, measured angle in.
 
 Metrics: ``success``, ``fell``, ``clamped``, ``duration_s`` (profile length), ``start_deg``, ``requested_target_deg``,
 ``commanded_target_deg``, ``measured_final_deg``, ``final_error_deg`` (commanded vs measured), ``requested_error_deg``
-(requested vs measured), ``achieved_delta_deg`` (measured final - start), ``limits_deg`` (the margin-shrunk limits),
+(requested vs measured), ``achieved_delta_deg`` (measured final - start), ``limit_lower_deg`` / ``limit_upper_deg`` (the margin-shrunk limits),
 ``max_tracking_error_deg`` (measured vs the profile, after the lead-in), ``profile_error_deg`` (error after the profile,
 before any correction), ``corrections``, ``final_command_deg`` (the last wrist command), ``steps``; with an attached
 object also ``palm_rot_deg``, ``object_rot_deg``, ``object_rel_rot_deg`` (object orientation change in the palm frame)
@@ -512,7 +512,8 @@ def execute_rotate_wrist(req: SkillRequest, runtime: Any, *, run_dir: Any = None
             "start_deg": deg(cmd.start_rad), "requested_target_deg": deg(cmd.requested_rad),
             "commanded_target_deg": deg(cmd.target_rad), "measured_final_deg": deg(q_end),
             "final_error_deg": deg(abs(q_end - cmd.target_rad)), "requested_error_deg": deg(abs(q_end - cmd.requested_rad)),
-            "achieved_delta_deg": deg(q_end - cmd.start_rad), "limits_deg": [deg(cmd.lower_rad), deg(cmd.upper_rad)],
+            "achieved_delta_deg": deg(q_end - cmd.start_rad), "limit_lower_deg": deg(cmd.lower_rad),
+            "limit_upper_deg": deg(cmd.upper_rad),
             "max_tracking_error_deg": deg(max(errs)) if errs else None,
             "profile_error_deg": deg(abs(q_prof - cmd.target_rad)), "corrections": n_corr,
             "final_command_deg": deg(float(last.q[-1, cmd.index])),
@@ -544,9 +545,9 @@ def execute_rotate_wrist(req: SkillRequest, runtime: Any, *, run_dir: Any = None
         elif cmd.clamped:
             err = target_unreachable(
                 f"{cmd.joint}: requested {metrics['requested_target_deg']} deg is beyond the joint limit; reached "
-                f"{metrics['measured_final_deg']} deg (moved {metrics['achieved_delta_deg']} deg, limits {metrics['limits_deg']})",
+                f"{metrics['measured_final_deg']} deg (moved {metrics['achieved_delta_deg']} deg, limits {extra['limits_deg']})",
                 stage="plan", detail={"reason": "joint_limit", "requested_target_deg": metrics["requested_target_deg"],
-                                      "measured_final_deg": metrics["measured_final_deg"], "limits_deg": metrics["limits_deg"]})  # fmt: skip
+                                      "measured_final_deg": metrics["measured_final_deg"], "limits_deg": extra["limits_deg"]})  # fmt: skip
         else:
             err = tracking_fault(f"{cmd.joint}: measured {metrics['measured_final_deg']} deg, target "
                                  f"{metrics['commanded_target_deg']} deg (error {metrics['final_error_deg']} > {cfg.success_tol_deg})",
