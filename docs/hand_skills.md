@@ -113,8 +113,9 @@ action, hands, grasp type and why, `tried_on_real_hand`, and one of two timings 
   {"t_s": 3.2, "frame": 160, "hand": "right", "action": "grasp", "grasp": "pinch"}
   ```
   The action name stays `grasp` (or `release`); `"grasp"` names the type. A hand that is to grasp and has no `before`
-  entry gets `{"hand", "action": "open"}`. `inspire_hand.py track --track` reads the result as it is and closes with
-  its own staged close, which is the `power` staging: it does not read the `"grasp"` key.
+  entry gets `{"hand", "action": "open"}`. `inspire_hand.py track --track` reads the result as it is. With
+  `--grasps hand_grasps.json` it reads the `"grasp"` key and runs that type with the code of `hand_skill.py`; without
+  it every grasp is its own fingers-then-thumb close (`docs/inspire_hands.md`, section 6).
 
 ## In a plan
 
@@ -124,7 +125,7 @@ next to the press, the pick and the walk (`real.hand_step`). A step needs an `ob
 | Plan | What the hand step becomes |
 |---|---|
 | `close_hand` alone | `now`: the hand closes where it is; the plan is ready without a reference motion |
-| `pick_stand`, then `close_hand` | `at_contact`: the grasp replaces the pick's own in `step<k>/hand_schedule.json`, at the pick's grasp frame |
+| `pick_stand`, then `close_hand` | `at_contact`: the grasp replaces the pick's own in `step<k>/hand_schedule.json`, at the pick's grasp frame. `track --grasps` runs that type: the hand pre-shapes when the tool starts, travels pre-shaped and closes at the grasp frame; a two-hand type scheduled for both hands at that frame runs on both at once |
 | `pick_stand`, then `open_hand` | `now`: the hand lets go once the motion has finished |
 | `press_button_stand`, then `close_hand` | refused (`NO_GRASP_MOTION`): the press brings a closed fist to the box |
 | `pick_stand`, then `close_hand` with the other hand | refused (`HAND_NOT_AT_OBJECT`) |
@@ -184,4 +185,5 @@ Run against the fake hand only (`tests/unit/test_hand_skill.py`, `tests/unit/tes
 * `hand_skill.py` under Python 3.8 (run with 3.11 and 3.14) and over the two RS-485 protocols.
 * The agent calling `close_hand` / `open_hand`: no provider, validator or executor passes `hand` or `grasp` yet, and
   the agent's validator still requires an object for every step.
-* A timed `grasp` with a type other than `power`: no consumer of `hand_schedule.json` reads the `"grasp"` key.
+* A timed `grasp` with a type on a real hand: `track --grasps` has run them on the fake hand only
+  (`tests/unit/test_inspire_hand.py`).

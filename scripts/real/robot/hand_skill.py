@@ -415,6 +415,29 @@ def watch_both(runs, grasp, p, wait_s):
         time.sleep(p.poll_s)
 
 
+def close_both(runs, grasp, lib, p, wait_s, grasp_type, start=True, check_idle=True):
+    """The two-hand clamp: both hands to the pre-shape, the idle-force check, then wait up to wait_s for contact on
+    both. Returns {hand name: its report}; the verdict is HELD on both or on neither.
+
+    start=False: the hands are already prepared (inspire_hand.py track). check_idle=False: the idle-force check was
+    done earlier, with the hands free; by now the paddles may already touch the object.
+    """
+    ready, out = True, {}
+    for run in runs:
+        if start:
+            run.start(p)
+        used = sorted({ih.FINGERS.index(j) for rule in grasp["held_when"] for j in rule["joints"]})
+        ready = run.to_preshape(grasp, lib, p) and (not check_idle or run.idle_ok(used, p)) and ready
+    if ready:
+        print(f"hands in the {grasp_type} pre-shape; waiting up to {wait_s:g} s for contact on both", flush=True)
+    ok = watch_both(runs, grasp, p, wait_s) if ready else {}
+    for run in runs:
+        if ready and not all(ok.values()):
+            run.reason = f"no contact within {wait_s:g} s" if not ok[run.name] else "the other hand has no contact"
+        out[run.name] = run.report(p, "HELD" if ready and all(ok.values()) else "NOT_HELD", grasp_type)
+    return out
+
+
 def cmd_grasp(a, lib, runs, p):
     grasp, out = lib["grasps"][a.type], {}
     if grasp["stages"]:                       # one-handed types: one hand after the other
@@ -423,19 +446,7 @@ def cmd_grasp(a, lib, runs, p):
             ok = close_one(run, grasp, lib, p)
             out[run.name] = run.report(p, "HELD" if ok else "NOT_HELD", a.type)
     else:                                     # the clamp: both hands to the pre-shape, then wait for contact on both
-        ready = True
-        for run in runs:
-            run.start(p)
-            used = sorted({ih.FINGERS.index(j) for rule in grasp["held_when"] for j in rule["joints"]})
-            ready = run.to_preshape(grasp, lib, p) and run.idle_ok(used, p) and ready
-        wait_s = grasp["hold_wait_s"] if a.wait is None else a.wait
-        if ready:
-            print(f"hands in the {a.type} pre-shape; waiting up to {wait_s:g} s for contact on both", flush=True)
-        ok = watch_both(runs, grasp, p, wait_s) if ready else {}
-        for run in runs:
-            if ready and not all(ok.values()):
-                run.reason = f"no contact within {wait_s:g} s" if not ok[run.name] else "the other hand has no contact"
-            out[run.name] = run.report(p, "HELD" if ready and all(ok.values()) else "NOT_HELD", a.type)
+        out = close_both(runs, grasp, lib, p, grasp["hold_wait_s"] if a.wait is None else a.wait, a.type)
     for name, res in out.items():
         why = f"; {res['reason']}" if res["reason"] else ""
         print(f"GRASP {res['verdict'].replace('_', ' ')} {name} ({a.type}): contact on {res['contact'] or 'no joint'}; "
