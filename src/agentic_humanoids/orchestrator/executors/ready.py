@@ -3,8 +3,10 @@ pick / place pairs, so the next pick starts from the pose its clip starts from i
 
 The reference blends, over ``ready.move_s`` (min-jerk), each arm from its MEASURED joint angles to the ready arm pose,
 and holds it for ``ready.hold_s``. Ready arm pose (``ready.pose``): ``reference_start`` = the arm joints of frame 0 of
-the last executed pick reference (the generated clip's standing arms), else the standing zeros; ``standing`` = the
-zeros of ``CanonicalMotion.standing``. Legs and waist keep the last commanded pose (the last reference's final frame), the
+the last executed PICK reference (``PickRuntime.last_pick_reference``: the generated clip's standing arms), else the
+standing zeros; ``standing`` = the zeros of ``CanonicalMotion.standing``. Only a pick sets that reference: place,
+shift_stance, rotate_wrist and return_to_ready itself (which update ``last_reference``, the pose a later place starts
+from) do not change the ready target. Legs and waist keep the last commanded pose (the last reference's final frame), the
 root stays at the measured pelvis xy / yaw (the tracker aligns frame 0 on the robot). With ``keep_held_arm`` the arm that
 holds an object keeps its measured pose. Engineering, not generated.
 
@@ -100,10 +102,11 @@ def execute_return_to_ready(req: SkillRequest, runtime: Any, *, run_dir=None, cf
                                                                     detail={"reason": "no_simulator"}))  # fmt: skip
         rc = (cfg or load_executors_config()).ready
         last = getattr(prt, "last_reference", None)
+        pick_ref = getattr(prt, "last_pick_reference", None)  # not last_reference: that may be a ready / step / wrist motion
         q_meas = np.asarray(sim.robot_state()["q"], dtype=np.float64)
         q_body = np.asarray(last.q[-1], dtype=np.float64) if last is not None else q_meas.copy()
-        if rc.pose == "reference_start" and last is not None:
-            ready = np.asarray(last.q[0], dtype=np.float64)
+        if rc.pose == "reference_start" and pick_ref is not None:
+            ready = np.asarray(pick_ref.q[0], dtype=np.float64)
         else:
             ready = np.asarray(CanonicalMotion.standing(2).q[0], dtype=np.float64)
         held = sim.attached() if hasattr(sim, "attached") else None
@@ -112,7 +115,7 @@ def execute_return_to_ready(req: SkillRequest, runtime: Any, *, run_dir=None, cf
         z = float(last.root_pos[-1][2]) if last is not None else float(CanonicalMotion.standing(2).root_pos[0, 2])
         body = Pose([float(pel.pos[0]), float(pel.pos[1]), z], quat_from_yaw(float(quat_yaw(pel.quat))))
         m = ready_reference(q_meas, q_body, ready, body.pos, body.quat, move_s=rc.move_s, hold_s=rc.hold_s, keep=keep)
-        extra |= {"ready_pose": rc.pose if (rc.pose != "reference_start" or last is not None) else "standing (no reference)",
+        extra |= {"ready_pose": rc.pose if (rc.pose != "reference_start" or pick_ref is not None) else "standing (no pick reference)",
                   "kept_arms": list(keep), "held_object": held, "move_s": rc.move_s, "hold_s": rc.hold_s}  # fmt: skip
         label = getattr(sim, "set_video_label", None)
         if label is not None:

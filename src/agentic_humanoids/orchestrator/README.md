@@ -468,8 +468,9 @@ A new kind: `executors.register_executor_kind(ExecutorKind(name, needs_target, r
 error). A kind that raises becomes an `ERROR` result (never raises across the API).
 
 `return_to_ready` (`executors/ready.py`, yaml `ready:`): min-jerk blend of the arms from the measured pose to the ready
-arms (`pose: reference_start` = frame 0 of the last pick / place reference, i.e. the clip's standing arms; `zeros`
-otherwise) over `move_s`, then `hold_s`; legs and waist from the last reference's end frame, root at the measured pelvis
+arms (`pose: reference_start` = frame 0 of the last PICK reference, `PickRuntime.last_pick_reference`, i.e. the
+clip's standing arms; place, shift_stance, rotate_wrist and return_to_ready do not change it; zeros before any pick;
+`pose: standing` = always the zeros of `CanonicalMotion.standing`) over `move_s`, then `hold_s`; legs and waist from the last reference's end frame, root at the measured pelvis
 xy / yaw. While an object is held (`keep_held_arm`) the holding arm stays where it is. Metric `ready_arm_err_rad` (max
 |measured - ready| over the returned arm joints after the hold). It is not in `configs/skills.yaml` (the agent does not
 choose it; the scripted sort calls it).
