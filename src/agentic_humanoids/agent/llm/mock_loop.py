@@ -4,8 +4,12 @@ It is a *test double*, not an agent baseline. It reads only what a real model wo
 in the first user message and in ``perceive`` results, ``data.state`` in tool results) and the tool list (graspable
 ids = the ``pick_tool`` enum, container ids = the ``place_tool`` enum). Policy, one tool call per turn:
 
-* holding an object -> ``place`` it into the container of the same colour;
-* else the next graspable not yet placed -> ``pick`` it;
+* holding an object -> (with ``wrist`` set and a ``rotate_wrist`` tool offered: first ``rotate_wrist(**wrist)`` once
+  per held object) ``place`` it into the container of the same colour (``any_container``: the first container when
+  none has that colour, e.g. the single orange basket of ``t_sort_probe``);
+* hand free after a place that followed a turn (``wrist_return``, default on) -> ``rotate_wrist`` with the negated
+  angle, so the next turn starts from the original angle instead of running into the joint limit;
+* else the next graspable not yet placed (``objects``: only these ids, in this order) -> ``pick`` it;
 * nothing left -> ``done``;
 * the previous skill call failed -> ``perceive`` first, then retry; after ``max_attempts`` failures of the same call
   -> ``report_infeasible``.
@@ -47,8 +51,12 @@ class SortPolicyProvider:
     name = "mock_loop"
     model = "mock-loop-v1"
 
-    def __init__(self, pick_tool: str = "pick_side_table", place_tool: str = "place", max_attempts: int = 2) -> None:
+    def __init__(self, pick_tool: str = "pick_side_table", place_tool: str = "place", max_attempts: int = 2,
+                 wrist: dict[str, Any] | None = None, wrist_tool: str = "rotate_wrist", wrist_return: bool = True,
+                 objects: list[str] | None = None, any_container: bool = False) -> None:  # fmt: skip
         self.pick_tool, self.place_tool, self.max_attempts = pick_tool, place_tool, max_attempts
+        self.wrist, self.wrist_tool, self.wrist_return = (dict(wrist) if wrist else None), wrist_tool, wrist_return
+        self.objects, self.any_container = (list(objects) if objects is not None else None), any_container
 
     def complete(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]], images: list[bytes] | None = None,
                  temperature: float = 0.0, seed: int | None = None, *, model: str | None = None,
@@ -69,6 +77,29 @@ class SortPolicyProvider:
         name, args = self._decide(messages, tools)
         raw = {"tool_calls": [{"tool_name": name, **args}], "text": None}
         return LLMResponse(tool_calls=[ToolCall(name=name, arguments=args)], model=model or self.model, raw=raw)
+
+    def _wrist_back(self, history: list[tuple[str, dict[str, Any], bool]]) -> tuple[str, dict[str, Any]] | None:
+        """``rotate_wrist`` with the negated angle when the last successful place followed a turn that was not undone yet.
+
+        Example:
+            >>> p = SortPolicyProvider(wrist={"side": "right", "axis": "roll", "angle_deg": 90})
+            >>> h = [("pick_side_table", {}, True), ("rotate_wrist", p.wrist, True), ("place", {}, True)]
+            >>> p._wrist_back(h)
+            ('rotate_wrist', {'side': 'right', 'axis': 'roll', 'angle_deg': -90})
+            >>> p._wrist_back(h + [("rotate_wrist", {"side": "right", "axis": "roll", "angle_deg": -90}, True)]) is None
+            True
+        """
+        assert self.wrist is not None
+        back = {**self.wrist, "angle_deg": -self.wrist["angle_deg"]}
+        placed = [i for i, (t, _, ok) in enumerate(history) if t == self.place_tool and ok]
+        if not placed:
+            return None
+        p = placed[-1]
+        picks = [i for i, (t, _, ok) in enumerate(history[:p]) if t == self.pick_tool and ok]
+        start = picks[-1] if picks else -1
+        turned = any(t == self.wrist_tool and a == self.wrist and ok for t, a, ok in history[start + 1:p])
+        undone = any(t == self.wrist_tool and a == back and ok for t, a, ok in history[p + 1:])
+        return (self.wrist_tool, back) if turned and not undone else None
 
     def _decide(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]]) -> tuple[str, dict[str, Any]]:
         colors: dict[str, str | None] = {}
@@ -94,21 +125,33 @@ class SortPolicyProvider:
                 tool, args = calls.get(m["tool_call_id"], (m["name"], {}))
                 history.append((tool, args, bool(res.get("ok"))))
         graspables, containers = _enum(tools, self.pick_tool), _enum(tools, self.place_tool)
+        if self.objects is not None:
+            graspables = [g for g in self.objects if g in graspables]
+        wrist_offered = self.wrist is not None and any(t["name"] == self.wrist_tool for t in tools)
         if state.get("holding"):
             color = colors.get(state["holding"])
-            match = [c for c in containers if colors.get(c) == color]
+            match = [c for c in containers if colors.get(c) == color] or (containers[:1] if self.any_container else [])
             if not match:
                 return "report_infeasible", {"reason": f"no container for colour {color}",
                                              "reason_code": "no_matching_object"}  # fmt: skip
             want: tuple[str, dict[str, Any]] = (self.place_tool, {"object_id": match[0]})
+            last_pick = max((i for i, (t, _, ok) in enumerate(history) if t == self.pick_tool and ok), default=-1)
+            turned = any(t == self.wrist_tool and a == self.wrist and ok for t, a, ok in history[last_pick + 1:])
+            if wrist_offered and not turned:
+                want = (self.wrist_tool, dict(self.wrist))
         else:
             todo = [g for g in graspables if g not in state.get("placed", {})]
-            if not todo:
+            back = self._wrist_back(history) if wrist_offered and self.wrist_return else None
+            if back is not None:
+                want = back
+            elif not todo:
                 return "done", {"summary": f"sorted {len(state.get('placed', {}))} objects by colour"}
-            want = (self.pick_tool, {"object_id": todo[0]})
+            else:
+                want = (self.pick_tool, {"object_id": todo[0]})
         n_failed = sum(1 for t, a, ok in history if (t, a) == want and not ok)
         if n_failed >= self.max_attempts:
-            return "report_infeasible", {"reason": f"{want[0]}({want[1]['object_id']}) failed {n_failed} times"}
+            what = want[1].get("object_id", ", ".join(f"{k}={v}" for k, v in want[1].items()))
+            return "report_infeasible", {"reason": f"{want[0]}({what}) failed {n_failed} times"}
         if history and not history[-1][2] and history[-1][0] not in ("perceive", "get_state"):
             return "perceive", {}
         return want

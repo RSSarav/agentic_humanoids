@@ -43,6 +43,14 @@ instruction + SceneGraph -> tools generated from the skill registry -> prompt (c
   `configs/agent/motions.yaml`), `object_id` stays null, and grounding builds
   `SkillRequest(skill_id="play_motion", options={"clip": motion})`. A missing or unknown clip, an object on
   `play_motion`, or `motion` on another skill is `AGENT_INVALID_OUTPUT`.
+* `rotate_wrist` (wave2) is an object-less skill with semantic arguments (`skill_semantics.yaml` `arguments`:
+  `side` left/right, `axis` roll/pitch/yaw, `angle_deg` -180..180). It is a **loop tool** (`tools.derive_tools`, when
+  listed in `configs/agent/loop.yaml` `tools.skills`; not in the default list): the agent never sends joint values, the
+  orchestrator (`orchestrator.wrist`) builds the motion. `ToolEnv.run_skill(skill_id, object_id, arguments=None)` gets
+  `object_id=None` and the arguments. The call is `ok` only when the requested angle is reached (a limit-cut request
+  fails with `TARGET_UNREACHABLE`; the result reports start / reached / limit angles). Robot-backed `ToolEnv`:
+  `orchestrator.agent_env.SkillToolEnv` (one API-2 `execute_skill` per tool call). `plan_sequence` cannot carry arguments, so the skill is not in the plan-mode
+  tools or the `all_skills` profile; `validate_plan` accepts it (object and motion null) when a deployment enables it.
 
 ## Public interface
 
@@ -63,10 +71,10 @@ Loop mode (M0f, CPU prototype; not wired into API-3 until M6):
 from agentic_humanoids.agent.loop import AgentLoop, ToolEnv, LoopResult
 from agentic_humanoids.agent.tools import derive_tools
 from agentic_humanoids.agent.fake_sort import FakeSortExecutor, InjectedFailure
-derive_tools(registry, scene_graph, cfg=None, provider_format="neutral")   # perceive, get_state, <skills>(object_id), done, report_infeasible
+derive_tools(registry, scene_graph, cfg=None, provider_format="neutral")   # perceive, get_state, <skills>(object_id) or <skill>(**arguments), done, report_infeasible
 AgentLoop(provider, registry=None, cfg=None, *, clock=time.monotonic, observer=None)
   .run(instruction, env: ToolEnv, budget=None) -> LoopResult   # status done | infeasible | budget_exhausted | provider_error
-# ToolEnv: perceive() -> SceneGraph; get_state() -> dict; run_skill(skill_id, object_id) -> ToolResult(ok, error_code, message, data)
+# ToolEnv: perceive() -> SceneGraph; get_state() -> dict; run_skill(skill_id, object_id, arguments=None) -> ToolResult(ok, error_code, message, data)
 env = FakeSortExecutor(failures=[InjectedFailure("place", "bucket_green")])
 res = AgentLoop(make_provider("mock_loop")).run("sort the cubes by colour", env)
 res.status, env.verdict()["n_sorted"]                            # ('done', 3)

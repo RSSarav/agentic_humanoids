@@ -79,8 +79,9 @@ class ToolEnv(Protocol):
         """JSON-able robot/task state (what is held, what was placed where)."""
         ...
 
-    def run_skill(self, skill_id: str, object_id: str) -> ToolResult:
-        """Run one catalogue skill on the given object id, exactly as the model named it."""
+    def run_skill(self, skill_id: str, object_id: str | None, arguments: dict[str, Any] | None = None) -> ToolResult:
+        """Run one catalogue skill on the given object id, exactly as the model named it. An object-less skill with
+        semantic arguments (``rotate_wrist``) is called as ``run_skill(skill_id, None, arguments)``."""
         ...
 
 
@@ -265,7 +266,9 @@ class AgentLoop:
                 return ToolResult(ok=True, message="state", data=env.get_state()), scene
             if name in ("done", "report_infeasible"):
                 return ToolResult(ok=True, message=name), scene
-            return env.run_skill(name, args["object_id"]), scene
+            if "object_id" in spec.parameters.get("properties", {}):
+                return env.run_skill(name, args["object_id"]), scene
+            return env.run_skill(name, None, dict(args)), scene  # object-less skill: semantic arguments (rotate_wrist)
         except AHError as e:
             return ToolResult(ok=False, error_code=e.info.code.value, message=e.info.message), scene
         except Exception as e:  # noqa: BLE001 - an environment bug must not crash the loop; it is reported

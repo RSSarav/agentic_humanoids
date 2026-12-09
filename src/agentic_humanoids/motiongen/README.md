@@ -96,7 +96,7 @@ Lower-level entry points: `pipelines.button.generate_button_candidates(target, f
 | `blas.py` | limits numpy's OpenBLAS pool around small IK solves (64 threads cost ~6 s per solve on a loaded host) |
 | `determinism.py` | `generation.deterministic` switch (XLA deterministic ops / torch deterministic algorithms), applied by `load_models` |
 | `config.py` | loads `configs/motiongen/motiongen.yaml`, repo/TrajGen paths |
-| `registry.py` + `configs/skills.yaml` | skill registry (issue 030): 9 skills (incl. `play_motion`), status, prompts, templates, aliases, version hash (pick variants: `configs/motiongen/pick.yaml`) |
+| `registry.py` + `configs/skills.yaml` | skill registry (issue 030): 11 skills (incl. `play_motion`, `walk_to`, `rotate_wrist`), status, prompts, templates, aliases, version hash (pick variants: `configs/motiongen/pick.yaml`) |
 | `hint_frame.py` | robot_base/world/pelvis target <-> HumanML3D hint frame, per-skill human_from_robot maps, boxes (031.1); `file` profile + optional `calibration_key` (a map of a multi-map set) and its `hint_clip` (`HintPoint.clipped`) |
 | `calibration.py` + `configs/motiongen/hint_calibration.yaml` | 031.2 hint -> hand calibration: map fits (offset / height_affine / per_axis / affine / height_quadratic), leave-one-hint-out CV, inverse checks, the calibration set and its loader switch (`calibration_overrides`, `with_calibration`; opt-in for every key except `press_button`; `default_keys` lists the keys the default configs read) |
 | `hints.py` | bit-exact port of the upstream hint functions as templates (032.1) |
@@ -195,6 +195,7 @@ the calibration report).
 | pick_ground | experimental | no | wrist_ground_pick | pick_ground | 040 research skill; grasp points >= ~0.25 m only |
 | kick_ball, sit | unsupported | no | foot_kick / pelvis_sit | none | scene + detector only; `pelvis_sit` is not in `hints.TEMPLATES` (no generator) |
 | play_motion | experimental | yes | none | none | 155: `target_kind: named_clip`; plays a shipped SONIC example clip by name through API-2 (`orchestrator/play_motion.py`); nothing is generated, so `hint_template`, `pipeline` and `text_prompt` must be null (the only kind allowed to omit them; `SkillSpec` and `validate_refs` enforce it) |
+| rotate_wrist | experimental | no (loop tool) | none | mechanical | wave2: `pipeline: mechanical`, `target_kind: joint_command`; the orchestrator builds the reference from the current pose (`orchestrator/wrist.py`: one wrist joint, minimum jerk); nothing is generated (`generates == False`, `hint_template` / `text_prompt` null, enforced by `SkillSpec`) |
 
 Hint templates ready for skills not yet registered (bit-exact against upstream, `tests/unit/test_motiongen_hints_squat_punch.py`):
 `pelvis_squat` / `pelvis_squat_short` (161, upstream `pelvis_squat_real` indices 0-4 / 5-9: pelvis held at the target
@@ -213,7 +214,9 @@ on frames [36,44) / [38,42); prompt "A person squats in place and stands up.") a
   `configs/motiongen/motiongen.yaml` `hint_frame.per_skill` and, if needed, `generation.skill_sampling`; (6) a reachability
   model in `ik/` if the effector differs. `Registry.validate_refs()` reports unresolved template / pipeline ids.
 - **Non-generated skill** (like `play_motion`): `hint_template`, `pipeline` and `text_prompt` must be null and
-  `target_kind` set (`SkillSpec` enforces it); execution lives in the orchestrator.
+  `target_kind` set (`SkillSpec` enforces it); execution lives in the orchestrator. A skill whose reference the
+  orchestrator builds itself uses `pipeline: mechanical` (`registry.MECHANICAL`, like `rotate_wrist`) or
+  `sonic_planner` (`walk_to`): `hint_template` and `text_prompt` must be null, `generates` is False.
 - **New ranking term:** `ranking.register_scorer(name)` + a weight in `configs/motiongen/ranking.yaml`.
 - Contracts: outputs are `CanonicalMotion` (29 joints MuJoCo order, wxyz, soles at z = 0, +0.035 m applied once by the
   adapter importer); data leaves the trajgen env only as `.npz` + JSON; new numbers go in `configs/motiongen/`; picks

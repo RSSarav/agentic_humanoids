@@ -252,6 +252,9 @@ class IsaacPickRuntime(RunVideoMixin, PickRuntimeBase):
         video: None (default: no video cameras, Kit render settings untouched), ``"auto"`` (default camera of
             ``configs/ui.yaml``) or a ``sim.cameras.VideoSession`` (``orchestrator.video.make_video_session``). With a
             perception ``camera`` it is dropped unless ``video.record.with_perception`` is true (``runtime_video``).
+        app_hooks: extra ``SonicTracker`` app hooks run before SONIC builds the env (after the video's own hooks), e.g.
+            ``[sim.cameras.world_camera_app_hook(wc)]`` (needs ``tracker_overrides={"enable_cameras": True}`` and bwrap
+            on clifford).
 
     Example (GPU)::
 
@@ -259,7 +262,7 @@ class IsaacPickRuntime(RunVideoMixin, PickRuntimeBase):
     """
 
     def __init__(self, ocfg: Any, pcfg: Any, spec: Any, tracker_overrides: dict | None = None, camera: Any = None,
-                 video: Any = None) -> None:
+                 video: Any = None, app_hooks: list | None = None) -> None:  # fmt: skip
         from agentic_humanoids.tracking.config import TrackerConfig
         from agentic_humanoids.tracking.sonic_tracker import SonicTracker
 
@@ -280,7 +283,7 @@ class IsaacPickRuntime(RunVideoMixin, PickRuntimeBase):
         else:
             ov["props"] = [dataclasses.asdict(p) for p in props]
         t0 = time.time()
-        self.tr = SonicTracker(TrackerConfig.load(overrides=ov), app_hooks=hooks)
+        self.tr = SonicTracker(TrackerConfig.load(overrides=ov), app_hooks=[*hooks, *(app_hooks or [])])
         self.launch_s = time.time() - t0
         if self.video is not None:
             self.video.attach(self.tr)

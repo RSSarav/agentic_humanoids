@@ -12,7 +12,10 @@ described in the schema); without such a skill the schema is unchanged. ``select
 
 ``derive_tools(registry, scene_graph, cfg)`` (ticket M0f) emits the *loop-mode* tools instead: ``perceive``,
 ``get_state``, one tool per configured skill (``pick_side_table(object_id)``, ``place(object_id)``, the ``object_id``
-enum = scene objects whose class the skill accepts), ``done(summary)`` and ``report_infeasible(reason)``.
+enum = scene objects whose class the skill accepts; an object-less skill with semantic ``arguments`` such as
+``rotate_wrist(side, axis, angle_deg)`` gets those properties instead), ``done(summary)`` and
+``report_infeasible(reason)``. Skills with ``arguments`` never appear in the plan-mode tools (``plan_sequence`` has no
+field for them).
 
 Example:
     >>> from agentic_humanoids.agent.semantics import load_agent_registry
@@ -101,6 +104,8 @@ def catalogue_text(registry: AgentRegistry) -> str:
     """
     lines = []
     for s in registry.enabled():
+        if s.takes_arguments:  # loop tools only (plan_sequence cannot carry their arguments)
+            continue
         lines.append(
             f"- {s.skill_id}: {s.description} accepts={list(s.accepts_classes)} "
             f"requires={list(s.requires)} effects={list(s.effects)} slow_down_factor={list(s.slow_down_range)}"
@@ -136,7 +141,7 @@ def build_tools(
         False
     """
     cfg = cfg or load_agent_config()
-    skills = registry.enabled_ids()
+    skills = [k for k in registry.enabled_ids() if not registry.get(k).takes_arguments]  # loop tools only
     objs: list[Any] = [*scene_graph.ids(), None]
     lo = min((registry.get(k).slow_down_range[0] for k in skills), default=1.0)
     hi = max((registry.get(k).slow_down_range[1] for k in skills), default=3.0)
@@ -313,7 +318,8 @@ def derive_tools(
 
     One tool per skill in ``cfg.skills`` (named after the skill; its only argument ``object_id`` is an enum of the
     scene objects whose class is in ``accepts_classes`` + ``cfg.extra_accepts[skill]``); a skill with no matching
-    object in the scene gets no tool. The skill list of ``cfg`` overrides the registry profile's ``agent_enabled``
+    object in the scene gets no tool. An object-less skill with semantic ``arguments`` (``rotate_wrist``) always gets
+    its tool, with exactly those properties (all required, enums and bounds from ``skill_semantics.yaml``). The skill list of ``cfg`` overrides the registry profile's ``agent_enabled``
     (the loop profile is chosen by configuration). Then ``perceive()``, ``get_state()``, ``done(summary)`` and
     ``report_infeasible(reason)``. No tool carries a coordinate.
 
@@ -330,6 +336,10 @@ def derive_tools(
         ['bucket_green', 'bucket_blue', 'bucket_red']
         >>> "target_xyz" in str(tools)
         False
+        >>> from agentic_humanoids.agent.loop_config import LoopToolsConfig
+        >>> w = derive_tools(load_agent_registry("all_skills"), g, LoopToolsConfig(skills=["rotate_wrist"]))[2]
+        >>> w.name, w.parameters["required"], w.parameters["properties"]["axis"]["enum"]
+        ('rotate_wrist', ['side', 'axis', 'angle_deg'], ['roll', 'pitch', 'yaw'])
     """
     cfg = cfg or load_loop_config().tools
     empty = {"$schema": SCHEMA_URI, "type": "object", "properties": {}, "additionalProperties": False}
@@ -343,6 +353,13 @@ def derive_tools(
         if not registry.exists(sid):
             raise ValueError(f"loop tool skill {sid!r} is not in the registry or skill_semantics.yaml")
         skill = registry.get(sid)
+        if skill.takes_arguments:  # object-less, semantic arguments only (never coordinates)
+            tools.append(ToolSpec(
+                name=sid, description=_skill_description(skill, cfg.notes.get(sid)),
+                parameters={"$schema": SCHEMA_URI, "type": "object", "properties": {k: dict(v) for k, v in skill.arguments.items()},
+                            "required": list(skill.arguments), "additionalProperties": False},
+            ))  # fmt: skip
+            continue
         ids = accepted_ids(skill, scene_graph, cfg.extra_accepts.get(sid))
         if not ids:
             continue

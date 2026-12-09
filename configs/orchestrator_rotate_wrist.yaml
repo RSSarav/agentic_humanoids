@@ -1,0 +1,43 @@
+# rotate_wrist execution (wave2/rotate-wrist, read by src/agentic_humanoids/orchestrator/wrist.py): a mechanical skill.
+# The agent picks side (left/right), axis (roll/pitch/yaw) and an angle; the skill builds the reference itself: the
+# robot's current pose held on every joint, the one wrist joint moved with a minimum-jerk profile, then tracked by SONIC
+# without a reset (so it runs mid-task, also while an object is attached to the palm). No diffusion, no training, no IK.
+config_version: 1
+max_speed_deg_s: 90.0       # peak joint speed of the minimum-jerk profile (peak = 1.875 x mean speed)
+min_duration_s: 0.6         # shortest profile, also for tiny or fully clamped moves
+fps: 50.0                   # reference frame rate (SONIC's control rate, so no resampling)
+lead_in_s: 0.2              # tracker blend from the measured pose to the reference's first frame (both are the same pose)
+settle_s: 0.8               # hold after the profile ends; the final wrist angle is measured at the end of this hold
+max_extra_s: 5.0            # time budget = lead-in + profile + settle + this margin (sim seconds)
+limit_margin_deg: 2.0       # targets are clamped to the G1 MJCF joint limits shrunk by this margin (schemas.g1 JOINT_LOWER/UPPER)
+success_tol_deg: 10.0       # success = no fall and |measured final - requested target| <= this (a target clamped by the joint
+                            #   limits fails with TARGET_UNREACHABLE unless the measured angle is still within this of the request)
+hold_from: measured         # pose held on the other joints: measured (robot_state q) | reference (the frame SONIC tracks now)
+correction:                 # closed loop after the profile: SONIC tracks the wrist with a steady-state error (Isaac standing_v1:
+                            #   roll 90 -> 7-9 deg short, pitch 40 -> 23 deg short, yaw 40 -> 2-4 deg short), so re-command it
+  max_iterations: 2         # re-commands at most (0 = open loop)
+  trigger_deg: 3.0          # re-command while |target - measured| exceeds this
+  gain: 1.0                 # command += gain x (target - measured)
+  max_offset_deg: 30.0      # the command never goes further than this beyond the target (and inside the MJCF limits minus limit_margin_deg)
+  move_s: 0.4               # minimum-jerk move to the new command, then settle_s hold before the next measurement
+validation:                 # scripts/orchestrator/rotate_wrist_run.py (Isaac, clifford); not read by the skill itself
+  task: t_sort_probe        # configs/orchestrator_pick.yaml task: table + 3 cubes + basket, spawn perturbed per seed
+  pick_set:                 # pick-config overrides: the M0b "tall10" cubes (6 x 6 x 10 cm), 7/9 picks in M0b
+    - "scenes.objects.cube_red.size=[0.06,0.06,0.10]"
+    - "scenes.objects.cube_green.size=[0.06,0.06,0.10]"
+    - "scenes.objects.cube_blue.size=[0.06,0.06,0.10]"
+  seeds: [0, 1, 2]
+  settle_s: 1.0             # standing hold after a reset, before the first rotate_wrist
+  standing:                 # (a) one reset per sequence and seed; the calls run back to back without a reset
+    - {name: right_roll_90_and_back, calls: [{side: right, axis: roll, angle_deg: 90}, {side: right, axis: roll, angle_deg: -90}]}
+    - {name: left_roll_-90, calls: [{side: left, axis: roll, angle_deg: -90}]}
+    - {name: right_pitch_40, calls: [{side: right, axis: pitch, angle_deg: 40}]}
+    - {name: right_yaw_40, calls: [{side: right, axis: yaw, angle_deg: 40}]}
+  holding_layouts: [0, 2]   # (b) even layouts grasp with the right hand (t_sort_probe target_y_abs alternates sides)
+  holding_calls:            # between the API-2 pick_side_table and place of each holding cell
+    - {side: right, axis: roll, angle_deg: 90}
+  agent_layouts: [0]        # (c) closed agent tool loop -> SkillToolEnv -> API-2 (pick_side_table, rotate_wrist, place) per layout x seed
+  agent_seeds: [0]
+  agent_wrist: {side: right, axis: roll, angle_deg: 90}   # what the mock provider asks for before the place (and the negated angle after it)
+  agent_instruction: "Put the cube in the basket, turning the right wrist 90 degrees before the place."
+  agent_loop_set: ["tools.skills=[pick_side_table,place,rotate_wrist]"]   # configs/agent/loop.yaml overrides (rotate_wrist is opt-in)
