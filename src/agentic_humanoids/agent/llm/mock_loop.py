@@ -1,0 +1,114 @@
+"""``SortPolicyProvider``: a deterministic loop-mode test double that sorts objects by colour (ticket M0f).
+
+It is a *test double*, not an agent baseline. It reads only what a real model would read: the transcript (scene graph
+in the first user message and in ``perceive`` results, ``data.state`` in tool results) and the tool list (graspable
+ids = the ``pick_tool`` enum, container ids = the ``place_tool`` enum). Policy, one tool call per turn:
+
+* holding an object -> ``place`` it into the container of the same colour;
+* else the next graspable not yet placed -> ``pick`` it;
+* nothing left -> ``done``;
+* the previous skill call failed -> ``perceive`` first, then retry; after ``max_attempts`` failures of the same call
+  -> ``report_infeasible``.
+
+Example:
+    >>> from agentic_humanoids.agent.loop import AgentLoop
+    >>> from agentic_humanoids.agent.fake_sort import FakeSortExecutor
+    >>> res = AgentLoop(SortPolicyProvider()).run("sort by colour", FakeSortExecutor())
+    >>> [(s.name, s.arguments.get("object_id")) for s in res.steps][:2]
+    [('pick_side_table', 'cube_red'), ('place', 'bucket_red')]
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from typing import Any
+
+from agentic_humanoids.agent.llm.base import LLMResponse, ToolCall
+
+__all__ = ["SortPolicyProvider"]
+
+
+def _enum(tools: list[dict[str, Any]], name: str) -> list[str]:
+    for t in tools:
+        if t["name"] == name:
+            return list(t["parameters"]["properties"]["object_id"]["enum"])
+    return []
+
+
+class SortPolicyProvider:
+    """Deterministic colour-sort policy over the loop transcript (see module doc).
+
+    Example:
+        >>> SortPolicyProvider().name, SortPolicyProvider().max_attempts
+        ('mock_loop', 2)
+    """
+
+    name = "mock_loop"
+    model = "mock-loop-v1"
+
+    def __init__(self, pick_tool: str = "pick_side_table", place_tool: str = "place", max_attempts: int = 2) -> None:
+        self.pick_tool, self.place_tool, self.max_attempts = pick_tool, place_tool, max_attempts
+
+    def complete(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]], images: list[bytes] | None = None,
+                 temperature: float = 0.0, seed: int | None = None, *, model: str | None = None,
+                 metadata: dict[str, Any] | None = None) -> LLMResponse:  # fmt: skip
+        """Next tool call for the transcript ``messages`` (one call, ``raw`` in the cassette form).
+
+        Example:
+            >>> from agentic_humanoids.agent.tools import derive_tools
+            >>> from agentic_humanoids.agent.semantics import load_agent_registry
+            >>> from agentic_humanoids.agent.fake_sort import FakeSortExecutor
+            >>> from agentic_humanoids.agent.loop import scene_view
+            >>> g = FakeSortExecutor().perceive()
+            >>> tools = [t.to_neutral() for t in derive_tools(load_agent_registry("all_skills"), g)]
+            >>> msg = {"role": "user", "content": "<scene_graph>" + json.dumps(scene_view(g)) + "</scene_graph>"}
+            >>> SortPolicyProvider().complete([msg], tools).raw
+            {'tool_calls': [{'tool_name': 'pick_side_table', 'object_id': 'cube_red'}], 'text': None}
+        """
+        name, args = self._decide(messages, tools)
+        raw = {"tool_calls": [{"tool_name": name, **args}], "text": None}
+        return LLMResponse(tool_calls=[ToolCall(name=name, arguments=args)], model=model or self.model, raw=raw)
+
+    def _decide(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]]) -> tuple[str, dict[str, Any]]:
+        colors: dict[str, str | None] = {}
+        state: dict[str, Any] = {"holding": None, "placed": {}}
+        calls: dict[str, tuple[str, dict[str, Any]]] = {}
+        history: list[tuple[str, dict[str, Any], bool]] = []  # (tool, args, ok) in order
+        for m in messages:
+            if m["role"] == "user":
+                hit = re.search(r"<scene_graph>\s*(.*?)\s*</scene_graph>", m["content"], re.S)
+                if hit:
+                    colors.update({o["object_id"]: o.get("color") for o in json.loads(hit.group(1))["objects"]})
+            elif m["role"] == "assistant":
+                calls.update({c["id"]: (c["name"], c["arguments"]) for c in m.get("tool_calls", [])})
+            elif m["role"] == "tool":
+                res = json.loads(m["content"])
+                data = res.get("data", {})
+                if "scene_graph" in data:
+                    colors.update({o["object_id"]: o.get("color") for o in data["scene_graph"]["objects"]})
+                if "state" in data:
+                    state = data["state"]
+                elif "holding" in data:
+                    state = data
+                tool, args = calls.get(m["tool_call_id"], (m["name"], {}))
+                history.append((tool, args, bool(res.get("ok"))))
+        graspables, containers = _enum(tools, self.pick_tool), _enum(tools, self.place_tool)
+        if state.get("holding"):
+            color = colors.get(state["holding"])
+            match = [c for c in containers if colors.get(c) == color]
+            if not match:
+                return "report_infeasible", {"reason": f"no container for colour {color}",
+                                             "reason_code": "no_matching_object"}  # fmt: skip
+            want: tuple[str, dict[str, Any]] = (self.place_tool, {"object_id": match[0]})
+        else:
+            todo = [g for g in graspables if g not in state.get("placed", {})]
+            if not todo:
+                return "done", {"summary": f"sorted {len(state.get('placed', {}))} objects by colour"}
+            want = (self.pick_tool, {"object_id": todo[0]})
+        n_failed = sum(1 for t, a, ok in history if (t, a) == want and not ok)
+        if n_failed >= self.max_attempts:
+            return "report_infeasible", {"reason": f"{want[0]}({want[1]['object_id']}) failed {n_failed} times"}
+        if history and not history[-1][2] and history[-1][0] not in ("perceive", "get_state"):
+            return "perceive", {}
+        return want

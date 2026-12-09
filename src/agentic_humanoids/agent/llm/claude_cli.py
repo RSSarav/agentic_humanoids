@@ -1,0 +1,197 @@
+"""Live provider over the local Claude Code CLI (``claude -p``): no API key, uses the machine's Claude Code login.
+
+One ``complete`` = one headless ``claude -p`` process = **one tool call**. The CLI has no native tool calls in this
+mode, so the provider
+
+* renders the neutral transcript (user text, earlier tool calls, tool results) into one prompt;
+* puts the system prompt plus the tool list (name, description, argument JSON schema) into ``--system-prompt``;
+* asks for structured output with ``--json-schema`` (``{"tool": <enum of tool names>, "arguments": {...},
+  "reasoning": "..."}``) and reads the CLI's ``structured_output`` (or, with ``use_json_schema: false`` / an old CLI,
+  the first JSON object in the text reply);
+* switches off every built-in tool, MCP server, setting source and session persistence, like the teammate's
+  ``real/claude_agent.py``.
+
+The arguments are *not* trusted: the loop validates them against the tool's schema, so an invented id is rejected.
+``raw`` is the loop cassette form ``{"tool_calls": [{"tool_name", **arguments}], "text": reasoning}``, so a live run
+wrapped in ``RecordingProvider`` becomes a by-hash cassette (``scripts/agent/run_loop_fake.py --record``).
+Failures are typed: no binary / non-zero exit / ``is_error`` -> ``SERVICE_UNAVAILABLE``, timeout -> ``TIMEOUT``; a
+reply without a parseable tool call comes back as text with no tool call (the loop counts it as a failed turn).
+Settings: ``configs/agent/loop.yaml`` ``claude_cli``.
+
+Example (a stub runner stands in for the ``claude`` binary):
+    >>> import json
+    >>> from types import SimpleNamespace as NS
+    >>> out = {"is_error": False, "result": "", "structured_output": {"tool": "perceive", "arguments": {},
+    ...        "reasoning": "look first"}, "usage": {"input_tokens": 5, "output_tokens": 7},
+    ...        "modelUsage": {"claude-x": {}}, "total_cost_usd": 0.001}
+    >>> p = ClaudeCliProvider(runner=lambda cmd, **kw: NS(returncode=0, stdout=json.dumps(out), stderr=""))
+    >>> r = p.complete([{"role": "system", "content": "s"}, {"role": "user", "content": "sort"}],
+    ...                [{"name": "perceive", "description": "look", "parameters": {"type": "object"}}])
+    >>> (r.tool_calls[0].name, r.text, r.usage.output_tokens, r.model)
+    ('perceive', 'look first', 7, 'claude-x')
+    >>> r.raw
+    {'tool_calls': [{'tool_name': 'perceive'}], 'text': 'look first'}
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shlex
+import shutil
+import subprocess
+import time
+from collections.abc import Callable
+from typing import Any
+
+from agentic_humanoids.agent.llm.base import LLMResponse, ToolCall, Usage
+from agentic_humanoids.common.errors import AHError, service_unavailable, timeout_error
+
+__all__ = ["ClaudeCliProvider", "render_transcript", "first_json_object", "reply_schema"]
+
+TOOL_PROTOCOL = """
+Reply protocol: you cannot call tools natively here. Reply with ONE JSON object
+{"tool": "<tool name>", "arguments": {<arguments matching that tool's schema>}, "reasoning": "<one sentence>"}.
+Available tools (name: description; arguments JSON schema):
+"""
+
+
+def first_json_object(text: str) -> dict[str, Any]:
+    """The outermost ``{...}`` in ``text`` parsed as JSON (``ValueError`` if there is none).
+
+    Example:
+        >>> first_json_object('ok: {"tool": "done", "arguments": {"summary": "x"}} bye')["tool"]
+        'done'
+    """
+    a, b = text.find("{"), text.rfind("}")
+    if a < 0 or b <= a:
+        raise ValueError(f"no JSON object in the reply: {text[:200]!r}")
+    return json.loads(text[a : b + 1])
+
+
+def reply_schema(tools: list[dict[str, Any]]) -> dict[str, Any]:
+    """JSON schema of one reply: tool name (enum), its arguments, a short reasoning.
+
+    Example:
+        >>> reply_schema([{"name": "done"}])["properties"]["tool"]
+        {'type': 'string', 'enum': ['done']}
+    """
+    return {"type": "object", "properties": {
+        "tool": {"type": "string", "enum": [t["name"] for t in tools]},
+        "arguments": {"type": "object"}, "reasoning": {"type": "string"}},
+        "required": ["tool", "arguments"]}  # fmt: skip
+
+
+def render_transcript(messages: list[dict[str, Any]]) -> str:
+    """Neutral loop messages (without the system message) as one plain-text prompt.
+
+    Example:
+        >>> print(render_transcript([{"role": "user", "content": "sort"},
+        ...     {"role": "assistant", "content": None, "tool_calls": [{"id": "c1_0", "name": "perceive", "arguments": {}}]},
+        ...     {"role": "tool", "tool_call_id": "c1_0", "name": "perceive", "content": '{"ok": true}'}]))
+        [user]
+        sort
+        [assistant tool call c1_0] perceive {}
+        [tool result c1_0 perceive] {"ok": true}
+        <BLANKLINE>
+        Reply with your next tool call as one JSON object.
+    """
+    out = []
+    for m in messages:
+        if m["role"] == "system":
+            continue
+        if m["role"] == "user":
+            out.append(f"[user]\n{m['content']}")
+        elif m["role"] == "assistant":
+            if m.get("content"):
+                out.append(f"[assistant] {m['content']}")
+            for c in m.get("tool_calls", []):
+                out.append(f"[assistant tool call {c['id']}] {c['name']} {json.dumps(c['arguments'], sort_keys=True)}")
+        elif m["role"] == "tool":
+            out.append(f"[tool result {m['tool_call_id']} {m['name']}] {m['content']}")
+    return "\n".join(out) + "\n\nReply with your next tool call as one JSON object."
+
+
+class ClaudeCliProvider:
+    """``LLMClient`` over ``claude -p`` (see module doc). ``calls`` logs model, cost, duration and tokens per call.
+
+    Args:
+        command: CLI command (``claude``; ``~/.local/bin/claude`` is tried when it is not on PATH).
+        model: ``--model`` (None = the CLI default). timeout_s: per-call timeout.
+        use_json_schema: pass ``--json-schema`` (needs a Claude Code CLI that supports it).
+        max_budget_usd: ``--max-budget-usd`` per call (None = not passed).
+        runner: ``subprocess.run``-like callable (tests).
+
+    Example:
+        >>> ClaudeCliProvider().name, ClaudeCliProvider().use_json_schema
+        ('claude_cli', True)
+    """
+
+    name = "claude_cli"
+
+    def __init__(self, command: str = "claude", model: str | None = None, timeout_s: float = 180.0,
+                 use_json_schema: bool = True, max_budget_usd: float | None = None,
+                 runner: Callable[..., Any] = subprocess.run) -> None:  # fmt: skip
+        self.command, self.model, self.timeout_s = command, model, timeout_s
+        self.use_json_schema, self.max_budget_usd, self.runner = use_json_schema, max_budget_usd, runner
+        self.calls: list[dict[str, Any]] = []
+
+    def _argv(self, prompt: str, system: str, schema: dict[str, Any]) -> list[str]:
+        exe, *rest = shlex.split(self.command)
+        local = os.path.expanduser("~/.local/bin/" + exe)
+        exe = shutil.which(exe) or (local if os.path.isfile(local) else exe)
+        cmd = [exe, *rest, "-p", prompt, "--output-format", "json", "--tools", "", "--strict-mcp-config",
+               "--setting-sources", "", "--no-session-persistence", "--system-prompt", system]  # fmt: skip
+        if self.use_json_schema:
+            cmd += ["--json-schema", json.dumps(schema)]
+        if self.model:
+            cmd += ["--model", self.model]
+        if self.max_budget_usd is not None:
+            cmd += ["--max-budget-usd", str(self.max_budget_usd)]
+        return cmd
+
+    def complete(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]], images: list[bytes] | None = None,
+                 temperature: float = 0.0, seed: int | None = None, *, model: str | None = None,
+                 metadata: dict[str, Any] | None = None) -> LLMResponse:  # fmt: skip
+        """One ``claude -p`` call -> at most one tool call (``model``/``temperature`` are ignored: the CLI owns them).
+
+        Example: see the module docstring.
+        """
+        system = "\n\n".join(m["content"] for m in messages if m["role"] == "system") + TOOL_PROTOCOL + "\n".join(
+            f"- {t['name']}: {t['description']} {json.dumps(t['parameters'], sort_keys=True)}" for t in tools)
+        cmd = self._argv(render_transcript(messages), system, reply_schema(tools))
+        t0 = time.time()
+        try:
+            out = self.runner(cmd, capture_output=True, text=True, timeout=self.timeout_s, stdin=subprocess.DEVNULL)
+        except subprocess.TimeoutExpired as e:
+            raise AHError(timeout_error(f"claude -p timed out after {self.timeout_s} s", stage="agent.llm")) from e
+        except OSError as e:
+            raise AHError(service_unavailable(f"cannot run {self.command!r}: {e}", stage="agent.llm")) from e
+        latency = time.time() - t0
+        if out.returncode != 0:
+            raise AHError(service_unavailable(f"claude exited {out.returncode}: {(out.stderr or out.stdout)[-300:]}",
+                                              stage="agent.llm"))  # fmt: skip
+        try:
+            meta = json.loads(out.stdout)
+        except json.JSONDecodeError as e:
+            raise AHError(service_unavailable(f"claude printed no JSON: {out.stdout[:200]!r}", stage="agent.llm")) from e
+        if meta.get("is_error"):
+            raise AHError(service_unavailable(f"claude error: {str(meta.get('result'))[:300]}", stage="agent.llm"))
+        u = meta.get("usage") or {}
+        usage = Usage(input_tokens=int(u.get("input_tokens", 0)) + int(u.get("cache_read_input_tokens", 0))
+                      + int(u.get("cache_creation_input_tokens", 0)), output_tokens=int(u.get("output_tokens", 0)))
+        used_model = next(iter(meta.get("modelUsage") or {}), None) or self.model or "claude_cli"
+        try:
+            reply = meta.get("structured_output") or first_json_object(str(meta.get("result", "")))
+            name, args = str(reply["tool"]), dict(reply.get("arguments") or {})
+            text = str(reply.get("reasoning") or "") or None
+            calls = [ToolCall(name=name, arguments=args)]
+            raw: Any = {"tool_calls": [{"tool_name": name, **args}], "text": text}
+        except (ValueError, KeyError, TypeError) as e:
+            text, calls = f"[unparseable reply: {type(e).__name__}] {str(meta.get('result', ''))[:300]}", []
+            raw = text
+        self.calls.append({"provider": self.name, "model": used_model, "latency_s": round(latency, 2),
+                           "cost_usd": meta.get("total_cost_usd"), "input_tokens": usage.input_tokens,
+                           "output_tokens": usage.output_tokens, "tool_calls": [c.model_dump() for c in calls],
+                           "text": text, **(metadata or {})})  # fmt: skip
+        return LLMResponse(tool_calls=calls, text=text, usage=usage, latency_s=latency, model=used_model, raw=raw)
