@@ -59,12 +59,32 @@ def test_mock_provider_loop_calls_rotate_wrist_between_pick_and_place():
     res = AgentLoop(SortPolicyProvider(wrist=wrist), cfg=load_loop_config(WRIST_SKILLS)).run(INSTR, env)
     assert (res.status, res.n_failures) == ("done", 0) and env.verdict()["success"]
     names = [s.name for s in res.steps]
-    assert names == ["pick_side_table", "rotate_wrist", "place"] * 3 + ["done"]
+    assert names == ["pick_side_table", "rotate_wrist", "place", "rotate_wrist"] * 3 + ["done"]  # turn, place, turn back
     w = [s for s in res.steps if s.name == "rotate_wrist"]
-    assert [s.arguments for s in w] == [wrist] * 3 and env.received_args == [("rotate_wrist", wrist)] * 3
-    assert [s.result.data["wrist"]["commanded_target_deg"] for s in w] == [90.0, 113.0, 113.0]  # roll limit 113 deg (MJCF)
-    assert [s.result.data["wrist"]["clamped"] for s in w] == [False, True, True]
-    assert w[0].result.data["wrist"]["held_object_turned"] == "cube_red"
+    back = {**wrist, "angle_deg": -90}
+    assert [s.arguments for s in w] == [wrist, back] * 3 and env.received_args == [("rotate_wrist", wrist), ("rotate_wrist", back)] * 3
+    assert [s.result.data["wrist"]["commanded_target_deg"] for s in w] == [90.0, 0.0] * 3
+    assert not any(s.result.data["wrist"]["clamped"] for s in w) and all(s.result.ok for s in w)
+    assert w[0].result.data["wrist"]["held_object_turned"] == "cube_red" and w[1].result.data["wrist"]["held_object_turned"] is None
+    assert w[0].result.data["wrist"]["limits_deg"] == [-111.0, 111.0]           # MJCF roll limit 113 minus the 2 deg margin
+    assert w[0].result.data["state"]["wrist_deg"] == {"right_roll": 90.0}         # the model sees the current angle
+
+
+def test_limit_cut_rotation_fails_and_reports_reached_and_limit_angles():
+    """A request the joint limit cuts short is not a success (same rule as orchestrator.wrist); the result tells the
+    model where the wrist is and where the limits are so it can choose a smaller angle."""
+    env = FakeSortExecutor()
+    turn = {"side": "right", "axis": "roll", "angle_deg": 90}
+    prov = Scripted([("rotate_wrist", turn), ("rotate_wrist", turn), ("rotate_wrist", {**turn, "angle_deg": -20}),
+                     ("done", {"summary": "turned"})])  # fmt: skip
+    res = AgentLoop(prov, cfg=load_loop_config(WRIST_SKILLS)).run("turn the right wrist", env)
+    r = [s.result for s in res.steps]
+    assert [(x.ok, x.error_code) for x in r] == [(True, None), (False, "TARGET_UNREACHABLE"), (True, None), (True, None)]
+    assert "beyond the joint limit" in r[1].message
+    w = r[1].data["wrist"]
+    assert (w["start_deg"], w["requested_target_deg"], w["measured_final_deg"], w["limits_deg"], w["clamped"]) == (
+        90.0, 180.0, 111.0, [-111.0, 111.0], True)
+    assert (r[2].data["wrist"]["measured_final_deg"], r[2].data["wrist"]["clamped"]) == (91.0, False)  # back inside
     assert env.received == [("pick_side_table", "cube_red"), ("place", "bucket_red"), ("pick_side_table", "cube_green"),
                             ("place", "bucket_green"), ("pick_side_table", "cube_blue"), ("place", "bucket_blue")]  # fmt: skip
 

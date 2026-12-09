@@ -24,14 +24,23 @@ pose (the attach driver runs every step, see ``orchestrator.pick.runtime``) and 
 Closed loop (``correction`` block): SONIC tracks the wrist joints with a steady-state error (measured in Isaac: about
 8 deg short of a 90 deg roll, 23 deg short of a 40 deg pitch), so after the profile and ``settle_s`` the measured angle
 is compared with the target and, up to ``max_iterations`` times, the wrist command is shifted by the residual (bounded by
-``max_offset_deg`` beyond the target and the MJCF limits) and held again. Still mechanical: one joint, measured angle in.
+``max_offset_deg`` beyond the target and by the same margin-shrunk limits as the target) and held again. Still
+mechanical: one joint, measured angle in.
 
 Metrics: ``success``, ``fell``, ``clamped``, ``duration_s`` (profile length), ``start_deg``, ``requested_target_deg``,
-``commanded_target_deg``, ``measured_final_deg``, ``final_error_deg`` (commanded vs measured), ``max_tracking_error_deg``
-(measured vs the profile, after the lead-in), ``profile_error_deg`` (error after the profile, before any correction),
-``corrections``, ``final_command_deg`` (the last wrist command), ``steps``; with an attached object also ``palm_rot_deg``,
-``object_rot_deg``, ``object_rel_rot_deg`` (object orientation change in the palm frame; 0 = it turned with the palm)
+``commanded_target_deg``, ``measured_final_deg``, ``final_error_deg`` (commanded vs measured), ``requested_error_deg``
+(requested vs measured), ``achieved_delta_deg`` (measured final - start), ``limits_deg`` (the margin-shrunk limits),
+``max_tracking_error_deg`` (measured vs the profile, after the lead-in), ``profile_error_deg`` (error after the profile,
+before any correction), ``corrections``, ``final_command_deg`` (the last wrist command), ``steps``; with an attached
+object also ``palm_rot_deg``, ``object_rot_deg``, ``object_rel_rot_deg`` (object orientation change in the palm frame)
 and ``still_attached``.
+
+Success = no fall, object still attached, and ``requested_error_deg <= success_tol_deg``: it is judged against the
+**requested** angle, so a request that the joint limit cuts short is ``TASK_FAILED`` with ``TARGET_UNREACHABLE``
+(``detail.reason = joint_limit``), even when the wrist reached the clamped target; a tracking miss is ``TASK_FAILED``
+with ``TRACKING_FAULT``. **Attachment grasp:** while an object is held, the pick runtime's attach driver re-poses it on
+the palm every step (sim weld), so ``still_attached`` and ``object_rel_rot_deg = 0`` hold by construction and are not
+evidence of a physical grasp; such results carry ``provenance.extra["grasp_mode"]`` (:data:`GRASP_DISCLOSURE`).
 
 Example (kinematic fake runtime, no GPU):
     >>> from agentic_humanoids.orchestrator.fakes import make_fake_runtime
@@ -45,6 +54,7 @@ Example (kinematic fake runtime, no GPU):
 
 from __future__ import annotations
 
+import functools
 import math
 import time
 from dataclasses import dataclass
@@ -54,7 +64,14 @@ import numpy as np
 from pydantic import BaseModel, ConfigDict, Field
 
 from agentic_humanoids.common.config import ConfigModel, load_config
-from agentic_humanoids.common.errors import ErrorInfo, from_exception, invalid_request, robot_fell
+from agentic_humanoids.common.errors import (
+    ErrorInfo,
+    from_exception,
+    invalid_request,
+    robot_fell,
+    target_unreachable,
+    tracking_fault,
+)
 from agentic_humanoids.schemas import (
     CanonicalMotion,
     ExecutionResult,
@@ -67,12 +84,15 @@ from agentic_humanoids.schemas.g1 import G1_JOINT_NAMES, JOINT_LOWER, JOINT_UPPE
 __all__ = ["ROTATE_WRIST_SKILL", "SIDES", "AXES", "RotateWristConfig", "WristSequence", "WristValidationConfig",
            "WristCorrectionConfig", "correction_motion", "load_rotate_wrist_config", "WristCommand",
            "wrist_joint_index", "parse_rotate_wrist", "validate_rotate_wrist", "plan_wrist_command", "min_jerk",
-           "profile_duration_s", "build_wrist_motion", "execute_rotate_wrist", "register_rotate_wrist"]  # fmt: skip
+           "profile_duration_s", "build_wrist_motion", "execute_rotate_wrist", "register_rotate_wrist",
+           "agent_angle_bound_deg"]  # fmt: skip
 
 ROTATE_WRIST_SKILL = "rotate_wrist"
+#: ``provenance.extra["grasp_mode"]`` of a rotate_wrist that ran while holding an object: the attachment grasp moves the
+#: object with the palm every step, so ``still_attached`` and ``object_rel_rot_deg = 0`` hold by construction
+GRASP_DISCLOSURE = "attach (sim weld): the object follows the palm by construction, not a physical grasp"
 SIDES = ("left", "right")
 AXES = ("roll", "pitch", "yaw")
-STEP_S = 0.02  # SONIC control step (50 Hz)
 
 
 class WristSequence(BaseModel):
@@ -104,12 +124,17 @@ class WristValidationConfig(BaseModel):
     standing: list[WristSequence] = Field(default_factory=list)
     holding_layouts: list[int] = Field(default_factory=lambda: [0, 2])
     holding_calls: list[dict[str, Any]] = Field(default_factory=list)
+    agent_layouts: list[int] = Field(default_factory=lambda: [0])
+    agent_seeds: list[int] = Field(default_factory=lambda: [0])
+    agent_wrist: dict[str, Any] = Field(default_factory=lambda: {"side": "right", "axis": "roll", "angle_deg": 90})
+    agent_instruction: str = "Put the cube in the basket, turning the right wrist 90 degrees before the place."
+    agent_loop_set: list[str] = Field(default_factory=lambda: ["tools.skills=[pick_side_table,place,rotate_wrist]"])
 
 
 class WristCorrectionConfig(BaseModel):
     """Closed-loop re-command after the profile (``correction`` block): SONIC tracks the wrist with a steady-state error,
     so while ``|target - measured| > trigger_deg`` the wrist command is moved by ``gain x`` that residual (at most
-    ``max_offset_deg`` beyond the target, inside the MJCF limits) over ``move_s`` and held ``settle_s`` again.
+    ``max_offset_deg`` beyond the target, inside the MJCF limits minus ``limit_margin_deg``) over ``move_s`` and held ``settle_s`` again.
 
     Example:
         >>> WristCorrectionConfig().max_iterations
@@ -139,11 +164,25 @@ class RotateWristConfig(ConfigModel):
     settle_s: float = Field(0.8, ge=0)
     max_extra_s: float = Field(5.0, ge=0)
     limit_margin_deg: float = Field(2.0, ge=0)
-    max_abs_angle_deg: float = Field(180.0, gt=0)
     success_tol_deg: float = Field(10.0, gt=0)
     hold_from: Literal["measured", "reference"] = "measured"
     correction: WristCorrectionConfig = Field(default_factory=WristCorrectionConfig)
     validation: WristValidationConfig = Field(default_factory=WristValidationConfig)
+
+
+@functools.lru_cache(maxsize=1)
+def agent_angle_bound_deg() -> float:
+    """Largest ``|angle_deg|`` a request may carry: the ``maximum`` of ``angle_deg`` in ``configs/skill_semantics.yaml``
+    (``rotate_wrist.arguments``), the one source the agent tool schema and this skill's validation share.
+
+    Example:
+        >>> agent_angle_bound_deg()
+        180.0
+    """
+    from agentic_humanoids.agent.semantics import load_agent_registry
+
+    ang = load_agent_registry("all_skills").get(ROTATE_WRIST_SKILL).arguments["angle_deg"]
+    return float(min(abs(float(ang["minimum"])), abs(float(ang["maximum"]))))
 
 
 def load_rotate_wrist_config(overrides: list[str] | None = None) -> RotateWristConfig:
@@ -210,7 +249,7 @@ def parse_rotate_wrist(options: dict[str, Any], cfg: RotateWristConfig | None = 
     """Check ``SkillRequest.options`` -> ``({side, axis, angle_deg | None, target_deg | None}, None)`` or ``(None, error)``.
 
     Exactly one of ``angle_deg`` (relative) / ``target_deg`` (absolute) must be a finite number; ``|angle_deg|`` must
-    not exceed ``max_abs_angle_deg``. Errors are ``INVALID_REQUEST`` with ``detail.reason``.
+    not exceed :func:`agent_angle_bound_deg` (``configs/skill_semantics.yaml``). Errors are ``INVALID_REQUEST`` with ``detail.reason``.
 
     Example:
         >>> parse_rotate_wrist({"side": "right", "axis": "roll", "angle_deg": 90})[0]
@@ -239,9 +278,9 @@ def parse_rotate_wrist(options: dict[str, Any], cfg: RotateWristConfig | None = 
     val = rel if rel is not None else ab
     if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(float(val)):
         return bad(f"rotate_wrist angle must be a finite number (got {val!r})", "non_finite_angle")
-    if rel is not None and abs(float(rel)) > cfg.max_abs_angle_deg:
-        return bad(f"|angle_deg| {abs(float(rel))} exceeds {cfg.max_abs_angle_deg}", "angle_out_of_range",
-                   max_abs_angle_deg=cfg.max_abs_angle_deg)  # fmt: skip
+    bound = agent_angle_bound_deg()
+    if rel is not None and abs(float(rel)) > bound:
+        return bad(f"|angle_deg| {abs(float(rel))} exceeds {bound}", "angle_out_of_range", max_abs_angle_deg=bound)
     return {"side": side, "axis": axis, "angle_deg": None if rel is None else float(rel),
             "target_deg": None if ab is None else float(ab)}, None  # fmt: skip
 
@@ -410,6 +449,8 @@ def execute_rotate_wrist(req: SkillRequest, runtime: Any, *, run_dir: Any = None
         ...                                                                         "target_deg": 120}), make_fake_runtime())
         >>> r.metrics["clamped"], r.metrics["commanded_target_deg"], r.provenance.extra["clamp_note"][:22]
         (True, 90.5, 'requested 120.0 deg is')
+        >>> r.status.value, r.error.code.value, r.error.detail["reason"], r.metrics["requested_error_deg"]  # limit cut it short
+        ('TASK_FAILED', 'TARGET_UNREACHABLE', 'joint_limit', 29.5)
     """
     t0 = time.time()
     try:
@@ -429,7 +470,7 @@ def execute_rotate_wrist(req: SkillRequest, runtime: Any, *, run_dir: Any = None
         motion = build_wrist_motion(q0, root_pos, root_quat, cmd, cfg)
         T = float(motion.provenance["duration_s"])
         extra: dict[str, Any] = {"motion_source": "mechanical (minimum jerk, no generation)", "hold_from": src,
-                                 "open_loop": True, "reset": False, **cmd.summary()}  # fmt: skip
+                                 "reset": False, **cmd.summary()}  # fmt: skip
         if cmd.clamped:
             extra["clamp_note"] = (f"requested {math.degrees(cmd.requested_rad):.1f} deg is outside the {cmd.joint} limits "
                                    f"[{math.degrees(cmd.lower_rad):.1f}, {math.degrees(cmd.upper_rad):.1f}] deg "
@@ -444,15 +485,15 @@ def execute_rotate_wrist(req: SkillRequest, runtime: Any, *, run_dir: Any = None
         t1 = time.time()
         seg = sim.execute(motion, name=f"rotate_wrist:{cmd.side}_{cmd.axis}", align=True, lead_in_s=cfg.lead_in_s,
                           on_step=on_step, extra_hold_s=cfg.settle_s, max_s=cfg.lead_in_s + T + cfg.settle_s + cfg.max_extra_s)  # fmt: skip
-        errs = [abs(qm - _commanded_at(cmd, T, (k - seg.n_lead_in) * STEP_S)) for k, qm in trace if k >= seg.n_lead_in]
+        step_s = float(getattr(sim, "step_s"))  # the runtime's control period (SimRuntime protocol)
+        errs = [abs(qm - _commanded_at(cmd, T, (k - seg.n_lead_in) * step_s)) for k, qm in trace if k >= seg.n_lead_in]
         q_prof = float(np.asarray(sim.robot_state()["q"], dtype=np.float64)[cmd.index])  # after the profile + settle
         last, q_end, n_corr, steps = motion, q_prof, 0, int(seg.steps)
         cc, m_off = cfg.correction, math.radians(cfg.correction.max_offset_deg)
-        lo_raw, hi_raw = float(JOINT_LOWER[cmd.index]), float(JOINT_UPPER[cmd.index])
         while not seg.terminated and n_corr < cc.max_iterations and abs(cmd.target_rad - q_end) > math.radians(cc.trigger_deg):
             cur = float(last.q[-1, cmd.index])
             new = float(np.clip(cur + cc.gain * (cmd.target_rad - q_end), cmd.target_rad - m_off, cmd.target_rad + m_off))
-            new = float(np.clip(new, lo_raw, hi_raw))
+            new = float(np.clip(new, cmd.lower_rad, cmd.upper_rad))  # the same margin-shrunk limits as the target
             if abs(new - cur) < 1e-4:  # nothing left to command (offset bound or joint limit reached)
                 break
             last = correction_motion(last, cmd.index, new, cc.move_s)
@@ -462,6 +503,7 @@ def execute_rotate_wrist(req: SkillRequest, runtime: Any, *, run_dir: Any = None
             steps += int(seg.steps)
             q_end = float(np.asarray(sim.robot_state()["q"], dtype=np.float64)[cmd.index])
         timings = {"execution_s": time.time() - t1, "total_s": time.time() - t0}
+        extra["open_loop"] = n_corr == 0  # True when no correction was commanded (or correction.max_iterations = 0)
         if prt is not None:
             prt.last_reference = last  # a later place starts from the rotated pose (as commanded)
         deg = lambda r: round(math.degrees(r), 2)  # noqa: E731
@@ -469,7 +511,9 @@ def execute_rotate_wrist(req: SkillRequest, runtime: Any, *, run_dir: Any = None
             "fell": bool(seg.terminated), "clamped": cmd.clamped, "duration_s": round(T, 3), "steps": steps,
             "start_deg": deg(cmd.start_rad), "requested_target_deg": deg(cmd.requested_rad),
             "commanded_target_deg": deg(cmd.target_rad), "measured_final_deg": deg(q_end),
-            "final_error_deg": deg(abs(q_end - cmd.target_rad)), "max_tracking_error_deg": deg(max(errs)) if errs else None,
+            "final_error_deg": deg(abs(q_end - cmd.target_rad)), "requested_error_deg": deg(abs(q_end - cmd.requested_rad)),
+            "achieved_delta_deg": deg(q_end - cmd.start_rad), "limits_deg": [deg(cmd.lower_rad), deg(cmd.upper_rad)],
+            "max_tracking_error_deg": deg(max(errs)) if errs else None,
             "profile_error_deg": deg(abs(q_prof - cmd.target_rad)), "corrections": n_corr,
             "final_command_deg": deg(float(last.q[-1, cmd.index])),
         }  # fmt: skip
@@ -484,15 +528,30 @@ def execute_rotate_wrist(req: SkillRequest, runtime: Any, *, run_dir: Any = None
                             "object_rot_deg": deg(float(quat_angle(obj_q0, obj_q1))),
                             "object_rel_rot_deg": deg(float(quat_angle(rel0, rel1)))}  # fmt: skip
             extra["held_object"] = held
-        metrics["success"] = bool(not seg.terminated and metrics["final_error_deg"] <= cfg.success_tol_deg
+            extra["grasp_mode"] = GRASP_DISCLOSURE  # the object follows the palm by construction (sim weld)
+        # success is judged against the REQUESTED target: a request the joint limit cuts short is not a success
+        metrics["success"] = bool(not seg.terminated and metrics["requested_error_deg"] <= cfg.success_tol_deg
                                   and metrics.get("still_attached", True))  # fmt: skip
         extra["segment"] = seg.to_dict()
         if seg.terminated:
             return _result(req, ExecutionStatus.ABORTED, metrics=metrics, timings=timings, extra=extra,
                            error=robot_fell(f"robot fell during rotate_wrist {cmd.side} {cmd.axis}", stage="execute",
                                             detail=(seg.info or {}).get("guard") or {}))  # fmt: skip
-        status = ExecutionStatus.SUCCEEDED if metrics["success"] else ExecutionStatus.TASK_FAILED
-        return _result(req, status, metrics=metrics, timings=timings, extra=extra)
+        if metrics["success"]:
+            return _result(req, ExecutionStatus.SUCCEEDED, metrics=metrics, timings=timings, extra=extra)
+        if metrics.get("still_attached") is False:
+            err = tracking_fault(f"the held object {held} was released during rotate_wrist", stage="execute", detail={"reason": "object_lost"})
+        elif cmd.clamped:
+            err = target_unreachable(
+                f"{cmd.joint}: requested {metrics['requested_target_deg']} deg is beyond the joint limit; reached "
+                f"{metrics['measured_final_deg']} deg (moved {metrics['achieved_delta_deg']} deg, limits {metrics['limits_deg']})",
+                stage="plan", detail={"reason": "joint_limit", "requested_target_deg": metrics["requested_target_deg"],
+                                      "measured_final_deg": metrics["measured_final_deg"], "limits_deg": metrics["limits_deg"]})  # fmt: skip
+        else:
+            err = tracking_fault(f"{cmd.joint}: measured {metrics['measured_final_deg']} deg, target "
+                                 f"{metrics['commanded_target_deg']} deg (error {metrics['final_error_deg']} > {cfg.success_tol_deg})",
+                                 stage="execute", detail={"reason": "wrist_tracking_error"})  # fmt: skip
+        return _result(req, ExecutionStatus.TASK_FAILED, metrics=metrics, timings=timings, extra=extra, error=err)
     except Exception as e:  # noqa: BLE001 - API boundary: structured error, never raise
         return _result(req, ExecutionStatus.ERROR, error=from_exception(e, stage="orchestrator.wrist"), timings={"total_s": time.time() - t0})
 

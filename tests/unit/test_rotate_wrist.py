@@ -99,9 +99,21 @@ def test_execute_from_current_pose_without_reset_relative_and_absolute():
 
 def test_clamp_is_reported_and_fall_is_aborted():
     r = execute_skill(req(side="left", axis="roll", angle_deg=-170), make_fake_runtime())
-    assert r.status.value == "SUCCEEDED" and r.metrics["clamped"] is True
-    assert r.metrics["commanded_target_deg"] == round(math.degrees(JOINT_LOWER[wrist_joint_index("left", "roll")]) + 2, 2)
+    lo = round(math.degrees(JOINT_LOWER[wrist_joint_index("left", "roll")]) + 2, 2)
+    # the wrist reaches the clamped target, but that is not what was asked: TASK_FAILED / TARGET_UNREACHABLE
+    assert (r.status.value, r.error.code.value, r.error.detail["reason"]) == ("TASK_FAILED", "TARGET_UNREACHABLE", "joint_limit")
+    assert r.metrics["clamped"] is True and r.metrics["success"] is False and r.metrics["final_error_deg"] <= 0.01
+    assert r.metrics["commanded_target_deg"] == lo and r.metrics["requested_error_deg"] == pytest.approx(170 + lo, abs=0.01)
+    assert r.metrics["achieved_delta_deg"] == pytest.approx(lo, abs=0.01) and r.metrics["limits_deg"][0] == lo
     assert "outside the left_wrist_roll_joint limits" in r.provenance.extra["clamp_note"]
+    rt = make_fake_runtime()                                   # already at the limit: a +90 is a no-op, never a success
+    execute_skill(req(side="right", axis="roll", target_deg=111), rt)
+    r = execute_skill(req(side="right", axis="roll", angle_deg=90), rt)
+    assert r.status.value == "TASK_FAILED" and r.metrics["achieved_delta_deg"] == pytest.approx(0.0, abs=0.01)
+    rt = make_fake_runtime()                                   # clamped by less than success_tol_deg: still a success
+    execute_skill(req(side="right", axis="roll", target_deg=105), rt)
+    r = execute_skill(req(side="right", axis="roll", angle_deg=10), rt)
+    assert (r.status.value, r.metrics["clamped"], r.metrics["requested_error_deg"]) == ("SUCCEEDED", True, 4.0)
     rt = make_fake_runtime()
     rt.sim = KinematicRuntime(fall_after_s=0.3)
     r = execute_skill(req(side="right", axis="pitch", angle_deg=40), rt)
@@ -124,14 +136,15 @@ def test_ground_fix_is_not_applied_twice():
     assert seen["z"] == pytest.approx(z - 0.035, abs=1e-6)  # the executor adds ground_fix_m back -> measured height
 
 
-def test_config_file_and_agent_bound_agree():
+def test_angle_bound_has_one_source_the_agent_schema():
     c = load_rotate_wrist_config()
-    assert c.hold_from == "measured" and c.max_speed_deg_s > 0
+    assert c.hold_from == "measured" and c.max_speed_deg_s > 0 and "max_abs_angle_deg" not in c.model_dump()
     from agentic_humanoids.agent.config import repo_root
+    from agentic_humanoids.orchestrator.wrist import agent_angle_bound_deg
 
     sem = yaml.safe_load((repo_root() / "configs" / "skill_semantics.yaml").read_text())
     ang = sem["skills"]["rotate_wrist"]["arguments"]["angle_deg"]
-    assert (ang["minimum"], ang["maximum"]) == (-c.max_abs_angle_deg, c.max_abs_angle_deg)
+    assert (ang["minimum"], ang["maximum"]) == (-agent_angle_bound_deg(), agent_angle_bound_deg())
 
 
 def test_hold_from_reference_uses_the_tracked_frame():
@@ -168,6 +181,7 @@ def test_pick_runtime_attached_object_turns_with_the_palm_and_place_starts_from_
     assert m["object_rel_rot_deg"] <= 0.5                                     # no rotation relative to the palm
     assert np.linalg.norm(np.asarray(sim.objects()["cube_red"]["pos"]) - p0) > 0.01  # the offset cube swung around
     assert prt.last_reference.provenance["source"] == "rotate_wrist"          # a later place starts here
+    assert r.provenance.extra["grasp_mode"].startswith("attach (sim weld)")   # attachment abstraction disclosed
     assert sim.attached() == "cube_red"
 
 
@@ -185,8 +199,32 @@ def test_closed_loop_correction_removes_a_steady_state_wrist_error():
     r = execute_rotate_wrist(req(side="right", axis="pitch", angle_deg=40), rt)
     m = r.metrics
     assert r.status.value == "SUCCEEDED" and m["corrections"] >= 1 and m["final_error_deg"] <= 3.0
+    assert open_loop.provenance.extra["open_loop"] is True and r.provenance.extra["open_loop"] is False
     assert m["profile_error_deg"] == pytest.approx(15.0, abs=0.01)
     assert m["final_command_deg"] - m["commanded_target_deg"] == pytest.approx(15.0, abs=0.5)  # command offset = the error
     capped = execute_rotate_wrist(req(side="right", axis="pitch", angle_deg=-40), rt,
                                   cfg=load_rotate_wrist_config(["correction.max_offset_deg=5"]))  # fmt: skip
     assert capped.metrics["final_command_deg"] - capped.metrics["commanded_target_deg"] <= 5.01
+
+
+def test_correction_command_stays_inside_the_margin_shrunk_limits():
+    bias = np.zeros(29)
+    j = wrist_joint_index("right", "roll")
+    bias[j] = -np.radians(15)                                                 # the wrist stays 15 deg short
+    rt = make_fake_runtime()
+    rt.sim = KinematicRuntime(q_bias=bias)
+    from agentic_humanoids.orchestrator.wrist import execute_rotate_wrist
+
+    r = execute_rotate_wrist(req(side="right", axis="roll", target_deg=105), rt)
+    hi = round(math.degrees(JOINT_UPPER[j]) - 2, 2)
+    assert r.metrics["corrections"] >= 1 and r.metrics["final_command_deg"] <= hi + 1e-6   # never the raw MJCF limit
+    assert r.metrics["limits_deg"][1] == hi
+
+
+def test_control_period_comes_from_the_runtime():
+    rt = make_fake_runtime()
+    rt.sim.step_s = 0.04                                                      # a runtime with another control period
+    from agentic_humanoids.orchestrator.wrist import execute_rotate_wrist
+
+    r = execute_rotate_wrist(req(side="right", axis="roll", angle_deg=30), rt)
+    assert r.status.value == "SUCCEEDED" and r.metrics["max_tracking_error_deg"] <= 2.0   # profile time from sim.step_s

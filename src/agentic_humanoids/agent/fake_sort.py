@@ -2,7 +2,11 @@
 
 No physics, no motion: cubes ``cube_<colour>`` sit on a table, buckets ``bucket_<colour>`` stand next to it, the robot
 holds at most one object. ``pick_side_table(cube)`` and ``place(bucket)`` change that state; ``rotate_wrist(side, axis,
-angle_deg)`` turns a wrist joint (clamped to the G1 MJCF limits, a held cube turns with the hand). They check their own
+angle_deg)`` turns a wrist joint with the real skill's planning rule (``orchestrator.wrist.plan_wrist_command``, limits
+= G1 MJCF minus ``configs/orchestrator_rotate_wrist.yaml`` ``limit_margin_deg``; a held cube turns with the hand) and,
+like the real skill, fails with ``TARGET_UNREACHABLE`` when the joint limit cuts the requested angle short by more than
+``success_tol_deg`` (the result still reports the start, reached and limit angles so the model can pick a smaller
+angle). They check their own
 preconditions (hand free / holding something, object class) and can be made to fail on purpose
 (:class:`InjectedFailure`) so the loop's failure handling can be tested. Every object id the executor receives is
 recorded in :attr:`FakeSortExecutor.received` (the "ids are never rewritten" check). Geometry comes from
@@ -103,13 +107,17 @@ class FakeSortExecutor:
         return SceneGraph(stamp_s=0.0, objects=objs)
 
     def get_state(self) -> dict[str, Any]:
-        """``{"holding": id | None, "placed": {cube: bucket}}``.
+        """``{"holding": id | None, "placed": {cube: bucket}}``, plus ``wrist_deg`` (``{"<side>_<axis>": angle}``) once a
+        wrist has been turned (absent before, so the recorded M0f transcripts are unchanged).
 
         Example:
             >>> FakeSortExecutor().get_state()
             {'holding': None, 'placed': {}}
         """
-        return {"holding": self.holding, "placed": dict(self.placed)}
+        st: dict[str, Any] = {"holding": self.holding, "placed": dict(self.placed)}
+        if self.wrist_deg:
+            st["wrist_deg"] = dict(self.wrist_deg)
+        return st
 
     def run_skill(self, skill_id: str, object_id: str | None, arguments: dict[str, Any] | None = None) -> ToolResult:
         """Execute one skill on the world state; preconditions and injected failures give ``ok=False``.
@@ -119,8 +127,8 @@ class FakeSortExecutor:
             >>> (r.ok, r.error_code, r.message)
             (False, 'INVALID_REQUEST', 'place needs a held object; the hand is empty')
             >>> r = FakeSortExecutor().run_skill("rotate_wrist", None, {"side": "right", "axis": "pitch", "angle_deg": 120})
-            >>> (r.ok, r.data["wrist"]["commanded_target_deg"], r.data["wrist"]["clamped"])
-            (True, 92.5, True)
+            >>> (r.ok, r.error_code, r.data["wrist"]["measured_final_deg"], r.data["wrist"]["limits_deg"])
+            (False, 'TARGET_UNREACHABLE', 90.5, [-90.5, 90.5])
         """
         if skill_id == ROTATE:
             self.received_args.append((skill_id, dict(arguments or {})))
@@ -186,8 +194,12 @@ class FakeSortExecutor:
         return self._ok(f"picked {cube}", grasp_mode="attach")
 
     def _rotate(self, a: dict[str, Any]) -> ToolResult:
-        """Wrist joint update: start + angle_deg clamped to the MJCF limits; reports ``clamped`` and the held object."""
-        from agentic_humanoids.schemas.g1 import G1_JOINT_NAMES, JOINT_LOWER, JOINT_UPPER
+        """Wrist joint update with the real skill's rule (:func:`~agentic_humanoids.orchestrator.wrist.plan_wrist_command`,
+        configured margin); the fake tracks perfectly. Reports start / reached / limit angles and the held object."""
+        import numpy as np
+
+        from agentic_humanoids.orchestrator.wrist import load_rotate_wrist_config, plan_wrist_command
+        from agentic_humanoids.schemas.g1 import G1_JOINT_NAMES
 
         side, axis, ang = a.get("side"), a.get("axis"), a.get("angle_deg")
         name = f"{side}_wrist_{axis}_joint"
@@ -196,16 +208,25 @@ class FakeSortExecutor:
         f = self._injected(ROTATE, None)
         if f:
             return self._fail(f.error_code, f.message)
-        j = G1_JOINT_NAMES.index(name)
+        wcfg = load_rotate_wrist_config()
         key = f"{side}_{axis}"
         start = self.wrist_deg.get(key, 0.0)
-        req = start + float(ang)
-        tgt = min(max(req, math.degrees(JOINT_LOWER[j])), math.degrees(JOINT_UPPER[j]))
-        self.wrist_deg[key] = round(tgt, 2)
+        q0 = np.zeros(len(G1_JOINT_NAMES))
+        q0[G1_JOINT_NAMES.index(name)] = math.radians(start)
+        cmd = plan_wrist_command(q0, side, axis, angle_deg=float(ang), limit_margin_deg=wcfg.limit_margin_deg)
+        d = lambda r: round(math.degrees(r), 2)  # noqa: E731
+        req, tgt = d(cmd.requested_rad), d(cmd.target_rad)
+        self.wrist_deg[key] = tgt
         held = self.holding if side == "right" else None  # the fake world holds with the right hand
-        return self._ok(f"rotated {side} wrist {axis} to {tgt:.1f} deg", wrist={
-            "side": side, "axis": axis, "start_deg": round(start, 2), "requested_target_deg": round(req, 2),
-            "commanded_target_deg": round(tgt, 2), "clamped": abs(req - tgt) > 1e-9, "held_object_turned": held})  # fmt: skip
+        info = {"side": side, "axis": axis, "start_deg": round(start, 2), "requested_target_deg": req,
+                "commanded_target_deg": tgt, "measured_final_deg": tgt, "achieved_delta_deg": round(tgt - start, 2),
+                "limits_deg": [d(cmd.lower_rad), d(cmd.upper_rad)], "clamped": cmd.clamped, "held_object_turned": held}  # fmt: skip
+        if abs(req - tgt) > wcfg.success_tol_deg:
+            return ToolResult(ok=False, error_code=ErrorCode.TARGET_UNREACHABLE.value,
+                              message=f"{name}: requested {req:.1f} deg is beyond the joint limit; reached {tgt:.1f} deg "
+                                      f"(limits {info['limits_deg']})",
+                              data={"state": self.get_state(), "wrist": info})  # fmt: skip
+        return self._ok(f"rotated {side} wrist {axis} to {tgt:.1f} deg", wrist=info)
 
     def _place(self, bucket: str) -> ToolResult:
         if bucket not in self.bucket_color:

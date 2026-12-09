@@ -10,15 +10,15 @@ lead_in_s: 0.2              # tracker blend from the measured pose to the refere
 settle_s: 0.8               # hold after the profile ends; the final wrist angle is measured at the end of this hold
 max_extra_s: 5.0            # time budget = lead-in + profile + settle + this margin (sim seconds)
 limit_margin_deg: 2.0       # targets are clamped to the G1 MJCF joint limits shrunk by this margin (schemas.g1 JOINT_LOWER/UPPER)
-max_abs_angle_deg: 180.0    # largest |angle_deg| a request may carry (the agent tool schema uses the same bound)
-success_tol_deg: 10.0       # success = no fall and |measured final - commanded target| <= this
+success_tol_deg: 10.0       # success = no fall and |measured final - requested target| <= this (a target clamped by the joint
+                            #   limits fails with TARGET_UNREACHABLE unless the measured angle is still within this of the request)
 hold_from: measured         # pose held on the other joints: measured (robot_state q) | reference (the frame SONIC tracks now)
 correction:                 # closed loop after the profile: SONIC tracks the wrist with a steady-state error (Isaac standing_v1:
                             #   roll 90 -> 7-9 deg short, pitch 40 -> 23 deg short, yaw 40 -> 2-4 deg short), so re-command it
   max_iterations: 2         # re-commands at most (0 = open loop)
   trigger_deg: 3.0          # re-command while |target - measured| exceeds this
   gain: 1.0                 # command += gain x (target - measured)
-  max_offset_deg: 30.0      # the command never goes further than this beyond the target (and stays inside the MJCF limits)
+  max_offset_deg: 30.0      # the command never goes further than this beyond the target (and inside the MJCF limits minus limit_margin_deg)
   move_s: 0.4               # minimum-jerk move to the new command, then settle_s hold before the next measurement
 validation:                 # scripts/orchestrator/rotate_wrist_run.py (Isaac, clifford); not read by the skill itself
   task: t_sort_probe        # configs/orchestrator_pick.yaml task: table + 3 cubes + basket, spawn perturbed per seed
@@ -36,3 +36,8 @@ validation:                 # scripts/orchestrator/rotate_wrist_run.py (Isaac, c
   holding_layouts: [0, 2]   # (b) even layouts grasp with the right hand (t_sort_probe target_y_abs alternates sides)
   holding_calls:            # between the API-2 pick_side_table and place of each holding cell
     - {side: right, axis: roll, angle_deg: 90}
+  agent_layouts: [0]        # (c) closed agent tool loop -> SkillToolEnv -> API-2 (pick_side_table, rotate_wrist, place) per layout x seed
+  agent_seeds: [0]
+  agent_wrist: {side: right, axis: roll, angle_deg: 90}   # what the mock provider asks for before the place (and the negated angle after it)
+  agent_instruction: "Put the cube in the basket, turning the right wrist 90 degrees before the place."
+  agent_loop_set: ["tools.skills=[pick_side_table,place,rotate_wrist]"]   # configs/agent/loop.yaml overrides (rotate_wrist is opt-in)
