@@ -105,13 +105,14 @@ after a failed pick). `place` now uses `_held_radius` (largest half extent: 0.03
 
 | run (9 episodes each) | PickDetector | BasketDetector | place after a successful pick | pick failures | place failures after a pick | wall s / episode, median (min-max) |
 |---|---|---|---|---|---|---|
-| `t_sort_probe_v1`: 6 cm cubes (as specified) | **4/9** (Wilson 95% 0.19-0.73) | **1/9** (0.02-0.44) | 1/4 | drift 3, grasp_window 1, ik 1 | ik 2 (both left-hand / far), drop 1 | 238.9 (71.8-315.9) |
+| `t_sort_probe_v1`: 6 cm cubes (as specified) | **4/9** (Wilson 95% 0.19-0.73) | **1/9** (0.02-0.44) | 1/4 | drift 3, grasp_window 1, ik 1 | ik 2 (1 left hand, 1 right hand with the nearest reachable release 133 mm from the centre), drop 1 | 238.9 (71.8-315.9) |
 | `t_sort_probe_tall10`: same layouts, 6 x 6 x 10 cm (`box_blue` footprint, `--set scenes.objects.cube_*.size=[0.06,0.06,0.10]`) | **7/9** (0.45-0.94) | **0/9** (0.00-0.30) | 0/7 | drift 1, ik 1 | drop 4, ik 3 (all 3 left-hand picks) | 231.1 (67.7-283.6) |
 
 Per hand, 6 cm: right 3/6 picks, 1/6 placed; left 1/3 picks, 0/3 placed. 10 cm: right 4/6, 0/6; left 3/3, 0/3.
 
 `release_from_centre_mm` (the planned, FK-predicted release point vs the opening centre): 6 cm: 93.5, 106.8, 133.3
-(the last from the place search; IK failed). 10 cm: 0.1, 1.3, 106.1, (52.9 median over 4). **The actual release
+(the last from the place search; IK failed). 10 cm: 0.1, 1.3, 106.1, 104.6. Left-hand place IK failures have none (no
+reachable point over the opening). **The actual release
 (telemetry, object position at the release step) misses the planned point by 84-206 mm** (6 cm: 206.1, 141.6;
 10 cm: 146.2, 84.4, 158.2, 89.8), so the actual release lands 84-257 mm from the centre. Only one cube was released
 inside the BasketDetector's shrunk opening and stayed (6 cm L2 s2: actual 88 mm from the centre). In 6 cm L2 s1 and
