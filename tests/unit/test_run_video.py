@@ -115,7 +115,9 @@ def test_tabletop_preset_frames_the_sort_scene():
     # the held cube: its path measured in Isaac (a1_closeup_B2 telemetry, scripts/ui/measure_closeup.py ->
     # logs/afx_closeup_measure_B2.log "held": x 0.631-0.698, y -0.277..-0.150, z 0.942-1.147 m while lifted), mirrored in y
     # for left-hand picks, as the box x 0.62-0.71, |y| 0.14-0.29, z 0.94-1.16 m (contains the measured range) plus the
-    # 3 cm half cube, stays in frame and below a 3-line banner
+    # 3 cm half cube, stays in frame and below a 3-line banner. Both mirror images are in the list, so their convex hull
+    # spans y -0.32..0.32 and covers lifts near the centre line too (target_y_abs 0.06-0.20): a perspective projection
+    # maps the hull into the hull of the projected corners, and the frame and the below-banner half-plane are convex.
     held = [(x + dx, sy * y + dy, z + dz) for x in (0.62, 0.71) for y in (0.14, 0.29) for sy in (-1, 1) for z in (0.94, 1.16)
             for dx in (-0.03, 0.03) for dy in (-0.03, 0.03) for dz in (-0.03, 0.03)]  # fmt: skip
     assert inside(cl, held, margin=8)
