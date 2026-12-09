@@ -8,6 +8,12 @@ row in ``<out>/rows.jsonl``; ``<out>/summary.json`` has success with Wilson 95% 
 Stall guard: ``--run-timeout-s 900`` ends the process with exit code 75 (after a TIMEOUT row, ``failure_mode: timeout``)
 when one run makes no progress for 900 s; relaunch with ``--resume`` until the exit code is not 75.
 **Grasp = attachment abstraction** (SONIC's G1 has fixed Dex3 fingers), stated in every row and summary.
+**Video**: every cell is recorded into ``<out>/<run_id>/video/`` (``world_camera.mp4``, ``closeup_camera.mp4``,
+``composite.mp4``, ``provenance.json``) by the Isaac RTX cameras of ``configs/ui.yaml`` ``video`` (preset from
+``video.scene_presets[<task scene>]``), at 25 fps = sim real time, with a banner (sim time, skill, phase, and
+``ATTACHED: <obj> (sim weld, not a physical grasp)``). RTX needs ``AH_ISOLATE=bwrap`` on clifford; without it (or on a
+driver in ``video.rtx.blocked_driver_prefixes``) the video is the MuJoCo replica labelled ``KINEMATIC REPLAY - no
+physics``. ``--no-video`` (or ``video.record.enabled: false``) turns it off; ``--vset`` overrides ``configs/ui.yaml``.
 
 Usage (GPU, sonic env; one GPU through scripts/remote/clifford/run_job.sh):
     scripts/remote/clifford/run_job.sh 2 logs/pick_t061.log .envs/sonic/bin/python scripts/orchestrator/pick_run.py --task t061 --out runs/orchestrator/pick/t061_v1
@@ -15,6 +21,7 @@ Usage (GPU, sonic env; one GPU through scripts/remote/clifford/run_job.sh):
     AH_ISOLATE=bwrap scripts/remote/clifford/run_job.sh 2 logs/pick_t082.log .envs/sonic/bin/python scripts/orchestrator/pick_run.py --task t082 --out runs/orchestrator/pick/t082_v1 --hard-exit
     scripts/remote/clifford/run_job.sh 2 logs/pick_t083.log .envs/sonic/bin/python scripts/orchestrator/pick_run.py --task t083 --out runs/orchestrator/pick/t083_v1
     scripts/remote/clifford/run_job.sh 2 logs/pick_sort_probe.log .envs/sonic/bin/python scripts/orchestrator/pick_run.py --task t_sort_probe --out runs/orchestrator/pick/t_sort_probe_v1 --run-timeout-s 900 --resume
+    AH_ISOLATE=bwrap scripts/remote/clifford/run_job.sh 2 logs/pick_sort_video.log env PYTHONPATH=src .envs/sonic/bin/python scripts/orchestrator/pick_run.py --task t_sort_probe --out runs/orchestrator/pick/t_sort_video --limit 2 --hard-exit
 CPU dry run (kinematic fake, no physics):  .envs/sonic/bin/python scripts/orchestrator/pick_run.py --task t061 --fake --limit 2 --out runs/orchestrator/pick/fake_t061
 
 Example output line (one per run):
@@ -117,6 +124,31 @@ def cells(pcfg, task: str, limit: int | None) -> list[dict]:
     return out[:limit] if limit else out
 
 
+def video_start(sim, out_dir: Path, **labels):
+    """Start the run video of one cell if the runtime records video (the CPU fake does not).
+
+    Example:
+        >>> video_start(object(), Path("runs/x/video")) is None
+        True
+    """
+    f = getattr(sim, "start_video", None)
+    return None if f is None else f(out_dir, **labels)
+
+
+def video_stop(sim, **extra) -> dict | None:
+    """Finish the cell's video; returns ``{source, mp4: {name: path}, errors}`` for the row (None without video).
+
+    Example:
+        >>> video_stop(object()) is None
+        True
+    """
+    f = getattr(sim, "stop_video", None)
+    v = None if f is None else f(**extra)
+    if not v:
+        return None
+    return {"source": v["source"], "fps": v["fps"], "mp4": {k: str(x) for k, x in v["mp4"].items()}, "errors": v["errors"]}
+
+
 def make_runtime(a, pcfg, task: str, spec0):
     from agentic_humanoids.orchestrator.config import load_orchestrator_config
 
@@ -136,7 +168,12 @@ def make_runtime(a, pcfg, task: str, spec0):
             cam = pick_perception_config(spec0, a.perception)
         if os.environ.get("AH_ISOLATE") == "bwrap" or "CUDA_VISIBLE_DEVICES" not in os.environ:
             os.environ["CUDA_VISIBLE_DEVICES"] = "0"  # bwrap namespace: the one visible GPU is ordinal 0
-        sim = IsaacPickRuntime(ocfg, pcfg, spec0, tracker_overrides={"gpu": 0}, camera=cam)
+        from agentic_humanoids.orchestrator.video import make_video_session
+
+        video = make_video_session(pcfg.tasks[task].scene, record=False if a.no_video else None, overrides=a.vset,
+                                   gate_ok=cam is None)
+        log(event="video", **video.describe())
+        sim = IsaacPickRuntime(ocfg, pcfg, spec0, tracker_overrides={"gpu": 0}, camera=cam, video=video)
     return PickRuntime.from_config(sim, pcfg=pcfg, ocfg=ocfg, walk=walk), cam
 
 
@@ -181,12 +218,15 @@ def run_api2(a, pcfg, task: str, rt, out: Path, rec: Recorder) -> None:
         with rec.run(cell):
             rt.sim.set_layout(spec)
             rt.sim.reset(cell["seed"], spawn_for_seed(pcfg, tc.spawn_xy_yaw, cell["seed"]))
+            video_start(rt.sim, out / cell["run_id"] / "video", run=cell["run_id"])
             rt.sim.hold(pcfg.execution.object_settle_s, name="object_settle")
             o = rt.sim.objects()[oid]
             req = SkillRequest(skill_id=sid, object_id=oid, target={"position": list(o["pos"]), "frame": "world"}, seed=cell["seed"],
                                request_id=cell["run_id"])  # fmt: skip
             res = execute_pick_skill(req, rt, run_dir=out / cell["run_id"])
-        row = row_of(cell, res, {"wall_s": round(time.time() - t0, 1), "object_xy": [round(o["pos"][0], 3), round(o["pos"][1], 3)]})
+            vid = video_stop(rt.sim, run_id=cell["run_id"], success=bool(res.metrics.get("success")))
+        row = row_of(cell, res, {"wall_s": round(time.time() - t0, 1), "object_xy": [round(o["pos"][0], 3), round(o["pos"][1], 3)],
+                                 "video": vid})  # fmt: skip
         rec.write(row)
         log(**row)
     if tc.floor_cells and not a.limit:  # ground-level balls: 037 gate of API-1 only (never executed)
@@ -308,6 +348,7 @@ def run_pick_place(a, pcfg, task: str, rt, out: Path, rec: Recorder) -> None:
         with rec.run(cell):
             rt.sim.set_layout(spec)
             rt.sim.reset(cell["seed"], spawn_for_seed(pcfg, tc.spawn_xy_yaw, cell["seed"]))
+            recording = video_start(rt.sim, out / cell["run_id"] / "video", run=cell["run_id"]) is not None
             rt.sim.hold(pcfg.execution.object_settle_s, name="object_settle")
             o = rt.sim.objects()[oid]
             req = SkillRequest(skill_id="pick_side_table", object_id=oid, target={"position": list(o["pos"]), "frame": "world"},
@@ -318,6 +359,10 @@ def run_pick_place(a, pcfg, task: str, rt, out: Path, rec: Recorder) -> None:
             preq = SkillRequest(skill_id="place", object_id="basket", target={"position": list(basket.pos), "frame": "world"},
                                 seed=cell["seed"], request_id=f"{cell['run_id']}_place")  # fmt: skip
             place = execute_pick_skill(preq, rt, run_dir=out / cell["run_id"] / "place")
+            if recording:  # video only: show where the cube comes to rest (no detector reads these steps)
+                rt.sim.hold(pcfg.execution.object_settle_s, name="after_place")
+            vid = video_stop(rt.sim, run_id=cell["run_id"], pick_success=bool(pick.metrics.get("success")),
+                             place_success=bool(place.metrics.get("success")))
         pr, plr = row_of(cell, pick), row_of(cell, place)
         ok_pick, ok_place = bool(pick.metrics.get("success")), bool(place.metrics.get("success"))
         mode = None if ok_place else (f"pick:{pr['failure_mode']}" if not ok_pick else f"place:{plr['failure_mode']}")
@@ -325,7 +370,8 @@ def run_pick_place(a, pcfg, task: str, rt, out: Path, rec: Recorder) -> None:
                "object_xy": [round(o["pos"][0], 3), round(o["pos"][1], 3)], "status": place.status.value if ok_pick else pick.status.value,
                "success": ok_place, "pick_success": ok_pick, "place_success": ok_place, "failure_mode": mode,
                "release_from_centre_mm": place.metrics.get("release_from_centre_mm"), "place_release_mode": plr.get("place_release_mode"),
-               "grasp_mode": GRASP_MODE, "wall_s": round(time.time() - t0, 1), "pick_wall_s": round(t_pick, 1), "pick": pr, "place": plr}  # fmt: skip
+               "grasp_mode": GRASP_MODE, "wall_s": round(time.time() - t0, 1), "pick_wall_s": round(t_pick, 1), "video": vid,
+               "pick": pr, "place": plr}  # fmt: skip
         rec.write(row)
         log(**{k: v for k, v in row.items() if k not in ("pick", "place")})
 
@@ -361,10 +407,12 @@ def run_api3(a, pcfg, task: str, rt, cam, out: Path, rec: Recorder) -> dict:
         with rec.run(cell):
             rt.sim.set_layout(spec)
             rt.sim.reset(cell["seed"], spawn_for_seed(pcfg, tc.spawn_xy_yaw, cell["seed"]))
+            video_start(rt.sim, out / cell["run_id"] / "video", run=cell["run_id"])
             rt.sim.hold(pcfg.execution.object_settle_s, name="object_settle")
             perceiver = LiveTabletopPerceiver(rt.sim, cam) if cam is not None else GTPickPerceiver(rt.sim)
             irt = make_pick_instruction_runtime(rt, perceiver, place_executable=place, runs_dir=out / cell["run_id"])
             res = execute_instruction(tc.instruction, None, irt, {"case_id": tc.case_id}, run_dir=out / cell["run_id"], seed=cell["seed"])
+            vid = video_stop(rt.sim, run_id=cell["run_id"], status=res.status.value)
         steps = res.step_results
         pick = next((s for s in steps if s.skill_id.startswith("pick")), None)
         plc = next((s for s in steps if s.skill_id == "place"), None)
@@ -378,7 +426,7 @@ def run_api3(a, pcfg, task: str, rt, cam, out: Path, rec: Recorder) -> dict:
                "agent_source": res.provenance.extra.get("agent_source"), "grasp_mode": GRASP_MODE,
                "perceived_error_mm": perceiver.errors_mm().get(oid) if hasattr(perceiver, "errors_mm") else 0.0,
                "pick": None if pick is None else row_of(cell, pick), "place": None if plc is None else row_of(cell, plc),
-               "timings": res.timings.model_dump(), "wall_s": round(time.time() - t0, 1)}  # fmt: skip
+               "timings": res.timings.model_dump(), "wall_s": round(time.time() - t0, 1), "video": vid}  # fmt: skip
         rec.write(row)
         log(**{k: v for k, v in row.items() if k not in ("pick", "place")})
     return extra
@@ -409,6 +457,8 @@ def main() -> None:
                     help="stall guard: a run without progress for this long gets a TIMEOUT row and the process exits with "
                          "code 75 (relaunch with --resume); 0 = off")  # fmt: skip
     ap.add_argument("--resume", action="store_true", help="keep <out>/rows.jsonl and skip the run ids already in it")
+    ap.add_argument("--no-video", action="store_true", help="do not record <run>/video (configs/ui.yaml video.record)")
+    ap.add_argument("--vset", nargs="*", default=[], help="configs/ui.yaml overrides, e.g. video.record.closeup=false")
     a = ap.parse_args()
     pcfg = load_pick_config(a.set)
     tc = pcfg.tasks[a.task]
@@ -417,7 +467,7 @@ def main() -> None:
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
     (out / "config_snapshot.json").write_text(json.dumps({"pick": pcfg.model_dump(mode="json"), "set": a.set, "oset": a.oset,
-                                                          "task": a.task, "perception": a.perception, "fake": a.fake}, indent=1))  # fmt: skip
+                                                          "vset": a.vset, "no_video": a.no_video, "task": a.task, "perception": a.perception, "fake": a.fake}, indent=1))  # fmt: skip
     first = cells(pcfg, a.task, a.limit)[0]
     spec0 = task_scene(grid_cfg(pcfg, a.task), a.task, layout=first.get("layout", 0), position=first.get("position"))
     t0 = time.time()

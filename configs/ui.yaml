@@ -1,28 +1,72 @@
-# Agent UI (docs/plan_generalist_mvp.md section 4). The `video` block is read by sim.cameras.world_camera
-# (load_video_config) and measured by scripts/ui/probe_world_camera.py (ticket M0c); the UI server (M8) owns the rest.
+# Agent UI (docs/plan_generalist_mvp.md section 4) and run videos. The `video` block is read by sim.cameras
+# (load_video_config): the M0c world camera (scripts/ui/probe_world_camera.py) and the run videos every Isaac runtime
+# records into <run>/video/ (sim.cameras.session.VideoSession). The UI server (M8) owns the rest.
 config_version: 1
 video:
   source: isaac_rtx         # mujoco_egl | isaac_rtx | replay_mp4. M0c: Isaac RTX recorded the tracked robot on clifford
                             #   (driver 570.133.07, AH_ISOLATE=bwrap); results in src/agentic_humanoids/sim/cameras/README.md
-  fallback_source: mujoco_egl  # where RTX does not render (driver 595.91 segfaults) or without bwrap
-  fps: 10.0                 # target video rate of the UI stream (frames/s of sim time)
-  world_camera:             # one world-fixed third-person camera, shared by isaac_rtx and the mujoco_egl replica
+  fallback_source: mujoco_egl  # used where video.rtx says RTX cannot render; frames say "KINEMATIC REPLAY - no physics"
+  fps: 25.0                 # target video rate (frames/s of sim time) = 50 / world_camera.every_n_steps
+  world_camera:             # world-fixed third-person camera, shared by isaac_rtx and the mujoco_egl replica
     eye_m: [-1.3, -2.4, 1.8]      # camera position, world (env-local) frame, z-up; robot starts at the origin facing +x:
                                   #   behind-left 3/4 view, so the table (in front of the robot) is not hidden behind it
     target_m: [0.5, 0.0, 0.7]      # look-at point: between the robot pelvis and the table
     up: [0.0, 0.0, 1.0]           # world up used to level the image (no roll)
-    width: 640
-    height: 480
-    hfov_deg: 60.0                # horizontal field of view (pinhole, square pixels, centred principal point)
+    width: 1280                   # 720p; M0c measured 640x480
+    height: 720
+    hfov_deg: 70.0                # horizontal field of view (pinhole, square pixels, centred principal point); 16:9
+                                  #   needs a wider hfov than M0c's 60 deg at 4:3 to keep the same vertical extent
     clip_near_m: 0.05
     clip_far_m: 50.0
-    every_n_steps: 5              # capture one frame every N control steps (50 Hz): 5 -> 10 fps of sim time
-    jpeg_quality: 85
+    every_n_steps: 2              # capture one frame every N control steps (50 Hz): 2 -> 25 fps = sim real time
+    jpeg_quality: 95              # 4:4:4 JPEG intermediate (video.record.frame_format: png for lossless)
     renders_per_capture: 1        # gated mode only: Kit render calls before a capture reads the camera
     hide_debug_markers: true      # SONIC's reference-body debug spheres are drawn into RTX images; hide them
     gate_rendering: true          # render RTX only on capture steps (recorder.RenderGate). M0c: N=5 gated ran at camera-off
                                   #   speed; ungated Isaac renders every step (19-36% fewer steps/s). Any other RTX sensor
-                                  #   (torso camera) then sees fresh images only after RenderGate.render_now()
+                                  #   (torso camera) then sees fresh images only after RenderGate.render_now(); runtimes
+                                  #   with the perception camera therefore record ungated
+  closeup_camera:           # second fixed camera on the workspace (table + buckets); used only with a preset defining it
+    enabled: true
+    hfov_deg: 58.0
+  presets:                  # partial overrides of world_camera / closeup_camera per scene family (env-local metres)
+    tabletop:               # pick scenes (orchestrator_pick.yaml scenes: table at x 0.55-1.15, top 0.86 m; basket at
+                            #   (0.36, -0.42); robot walks from (-0.5, 0) to ~(0.27, +-0.2)): back-right 3/4 view
+      world_camera:
+        eye_m: [-0.9, -2.6, 2.0]
+        target_m: [0.32, -0.08, 0.58]
+        hfov_deg: 56.0
+      closeup_camera:       # front-right, above: cubes on the table edge, the hand at the grasp and the basket opening
+        eye_m: [1.3, -1.5, 1.8]
+        target_m: [0.45, -0.22, 0.5]
+    button:                 # button wall at ~1.6 m ahead (run_nl_demo btn_far) and play_motion clips at the origin
+      world_camera:
+        eye_m: [-0.8, -3.2, 2.0]
+        target_m: [0.7, 0.0, 0.85]
+        hfov_deg: 62.0
+  scene_presets:            # scene kind -> preset (pick task `scene` of orchestrator_pick.yaml; IsaacButtonRuntime: button)
+    table: tabletop
+    ball_basket: tabletop
+    button: button
+  record:                   # what every Isaac run records into <run>/video/ (sim.cameras.run_video)
+    enabled: true           # off switch (scripts: --no-video)
+    closeup: true           # add the close-up camera where the preset defines one (pick / place runs)
+    composite: true         # composite.mp4: world | close-up side by side
+    frame_format: jpg       # jpg (q = world_camera.jpeg_quality, 4:4:4) | png
+    crf: 16                 # libx264 CRF (<= 18: visually lossless); yuv420p, +faststart
+    x264_preset: medium
+    overlay: true           # banner: sim time, skill / phase, "ATTACHED: <obj> (sim weld, not a physical grasp)", source
+    font_px: 0              # 0 = image height / 30 (24 px at 720p)
+    writer_threads: 2       # banner + image encode off the sim thread
+    max_pending: 16         # frames queued for the writers before the sim thread waits
+    composite_height: 0     # 0 = native panel height (1280x720 + 1280x720 -> 2560x720)
+  rtx:                      # when Isaac RTX may render (decided before Kit starts) and the render settings applied after launch
+    require_isolate: bwrap  # RTX only inside AH_ISOLATE=bwrap (shared hosts: Kit's Vulkan renderer otherwise sees every GPU)
+    blocked_driver_prefixes: ["595."]   # driver 595.91 (bluesclues) segfaults in Kit's RTX scenedb plugin
+    antialiasing: DLAA      # Off | FXAA | DLSS | TAA | DLAA (null = Kit default); via omni.replicator set_render_rtx_realtime
+    carb_settings:          # written with carb.settings after launch
+      /rtx/post/dlss/execMode: 2            # DLSS quality model (Isaac Lab "quality" rendering mode)
+      /rtx/directLighting/sampledLighting/samplesPerPixel: 4   # less shadow noise per render (gated: 1 render per frame)
   probe:                    # scripts/ui/probe_world_camera.py only
     clip: macarena_001__A545      # SONIC example clip (1375 frames = 27.5 s at 50 Hz)
     lead_in_s: 1.0

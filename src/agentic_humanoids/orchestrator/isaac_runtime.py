@@ -13,6 +13,10 @@ Example (GPU, ~1-3 min start-up)::
     seg = rt.execute(motion, name="reach")          # CanonicalMotion (sole-grounded, from the adapter/bank)
     rt.detector_result()["success"]                  # True / False
     rt.save_telemetry("runs/orchestrator/x/telemetry.npz"); rt.close()
+
+Run video (``orchestrator.video``): ``rt.start_video("<run>/video", skill="press_button")`` ... ``rt.stop_video()``
+records the Isaac RTX world camera (``configs/ui.yaml`` preset ``button``) where RTX renders, else the MuJoCo replica
+labelled ``KINEMATIC REPLAY - no physics``.
 """
 
 from __future__ import annotations
@@ -29,6 +33,7 @@ from agentic_humanoids.orchestrator.config import OrchestratorConfig
 from agentic_humanoids.orchestrator.geometry import hand_points_world, pelvis_pose
 from agentic_humanoids.orchestrator.motion_ops import handoff_reference, tracker_args
 from agentic_humanoids.orchestrator.runtime import OnStep, SegmentResult, StepRecorder
+from agentic_humanoids.orchestrator.video import RunVideoMixin, make_video_session
 from agentic_humanoids.schemas import CanonicalMotion
 
 __all__ = ["IsaacButtonRuntime", "PRESS_TIP_LOCAL"]
@@ -45,7 +50,7 @@ def _np(x: Any) -> np.ndarray:
     return np.asarray(x, dtype=np.float64)
 
 
-class IsaacButtonRuntime:
+class IsaacButtonRuntime(RunVideoMixin):
     """SimRuntime over SONIC + button wall (see module docstring).
 
     Args:
@@ -54,6 +59,8 @@ class IsaacButtonRuntime:
         tracker_overrides: merged over ``cfg.tracker_overrides`` into ``TrackerConfig.load(overrides=...)``.
         stand_motion: pose used by :meth:`hold` before any motion ran (default: the canonical standing pose).
         inject_scene: add the button wall (False when another hook, e.g. the perception camera patch, adds it).
+        video: ``sim.cameras.VideoSession``, ``"auto"`` (``make_video_session("button")``; ungated when
+            ``inject_scene`` is False, since the perception camera may need every step rendered) or None (no video).
 
     Example (GPU, ~1 min start-up)::
 
@@ -63,7 +70,7 @@ class IsaacButtonRuntime:
     step_s = 0.02
 
     def __init__(self, cfg: OrchestratorConfig, scene_cfg=None, tracker_overrides: dict | None = None,
-                 stand_motion: CanonicalMotion | None = None, inject_scene: bool = True) -> None:  # fmt: skip
+                 stand_motion: CanonicalMotion | None = None, inject_scene: bool = True, video: Any = "auto") -> None:  # fmt: skip
         from agentic_humanoids.sim.config import ButtonSceneConfig
 
         self.cfg = cfg
@@ -79,9 +86,16 @@ class IsaacButtonRuntime:
             ov.setdefault("scene", "configs/scenes/button.yaml")
         else:
             self._install_scene_patch()
+        self.video = make_video_session("button", gate_ok=inject_scene) if isinstance(video, str) and video == "auto" else video
+        hooks = []
+        if self.video is not None:
+            ov |= self.video.tracker_overrides()
+            hooks = self.video.app_hooks()
         t0 = time.time()
-        self.tr = SonicTracker(TrackerConfig.load(overrides=ov))
+        self.tr = SonicTracker(TrackerConfig.load(overrides=ov), app_hooks=hooks)
         self.launch_s = time.time() - t0
+        if self.video is not None:
+            self.video.attach(self.tr)
         from agentic_humanoids.sim.detector import ButtonDetector
         from agentic_humanoids.sim.scene_builder import ButtonSceneHandle
 
@@ -242,7 +256,20 @@ class IsaacButtonRuntime:
             button_travel=g["travel"], button_force=g["force"], hand_tip=tips,
             wrist_pos=g["body_pos"][self._wrist_idx], wrist_quat=g["body_quat"][self._wrist_idx],
             pressed=pressed, terminated=bool(s.get("terminated", False)))  # fmt: skip
+        self._video_step(self._step * self.step_s)
         return g
+
+    # ------------------------------------------------------------------ video hooks (orchestrator.video)
+    def _video_state(self) -> dict:
+        s = self.tr.robot_state()
+        objs = {} if self.button is None else {"button": (self.button["face_world"].copy(), None)}
+        return {"root_pos": np.asarray(s["root_pos"], dtype=np.float64), "root_quat": np.asarray(s["root_quat"], dtype=np.float64),
+                "q": np.asarray(s["q"], dtype=np.float64), "objects": objs}
+
+    def _video_replica_objects(self) -> list[dict]:
+        pos = _PARK.tolist() if self.button is None else self.button["face_world"].tolist()
+        return [{"name": "button", "type": "cylinder", "pos": pos, "size": [0.03, 0.01], "rgba": [0.9, 0.2, 0.1, 1.0],
+                 "quat": [0.7071068, 0.0, 0.7071068, 0.0]}]
 
     def _static(self, seconds: float) -> CanonicalMotion:
         src = self._last_motion or self.stand_motion or CanonicalMotion.standing(2)
@@ -298,6 +325,7 @@ class IsaacButtonRuntime:
             raise AHError(sim_error(f"set_reference failed: {type(e).__name__}: {e}", stage="tracking")) from e
         self._seg += 1
         self._last_motion = motion
+        self._video_set_phase(name)
         res = SegmentResult(name, start_step=self._step, n_lead_in=int(seg.get("n_lead_in", 0)) + n_head)
         if motion.contact_frame is not None:
             res.contact_step = self._step + res.n_lead_in + int(round(motion.contact_frame * 50.0 / (motion.fps * time_scale)))
@@ -371,4 +399,5 @@ class IsaacButtonRuntime:
 
             rt.close()                  # -> None; the GPU is freed when the process exits
         """
+        self.stop_video()
         self.tr.close()

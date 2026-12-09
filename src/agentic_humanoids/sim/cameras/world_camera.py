@@ -16,7 +16,7 @@ Everything except :func:`make_world_camera_cfg` and :func:`world_camera_app_hook
 Example:
     >>> cfg = load_video_config()
     >>> cfg.source in ("mujoco_egl", "isaac_rtx", "replay_mp4"), cfg.world_camera.width, cfg.world_camera.height
-    (True, 640, 480)
+    (True, 1280, 720)
     >>> R = look_at_rotation([2.0, 0.0, 1.0], [0.0, 0.0, 1.0])     # camera on +x looking back at the origin
     >>> np.round(R[:, 2], 6).tolist()                              # optical axis (+z_cv) = world -x
     [-1.0, 0.0, 0.0]
@@ -25,19 +25,22 @@ Example:
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Callable, Literal, Sequence
+from typing import Any, Callable, Literal, Sequence
 
 import numpy as np
 from pydantic import BaseModel, ConfigDict, Field
 
 from agentic_humanoids.frames import mat_to_quat
+from agentic_humanoids.sim.cameras.settings import RecordConfig, RtxConfig
 
-__all__ = ["CAMERA_KEY", "TableConfig", "ProbeConfig", "WorldCameraConfig", "VideoConfig", "load_video_config",
+__all__ = ["CAMERA_KEY", "CAMERA_KEYS", "camera_set", "cameras_app_hook","TableConfig", "ProbeConfig", "WorldCameraConfig", "VideoConfig", "load_video_config",
            "look_at_rotation", "look_at_quat", "intrinsics", "project", "mujoco_orbit", "capture_due",
            "make_world_camera_cfg", "world_camera_app_hook", "place_world_camera", "hide_debug_markers", "table_prop"]
 
 #: scene key of the camera inside SONIC's Isaac Lab scene (``tracker.isaac_scene[CAMERA_KEY]``)
 CAMERA_KEY = "ui_world_camera"
+#: ``(scene key, prim name)`` of every run-video camera, by :func:`camera_set` name
+CAMERA_KEYS = {"world": (CAMERA_KEY, "UiWorldCamera"), "closeup": ("ui_closeup_camera", "UiCloseupCamera")}
 VIDEO_SOURCES = ("mujoco_egl", "isaac_rtx", "replay_mp4")
 
 
@@ -48,21 +51,25 @@ class _Strict(BaseModel):
 class WorldCameraConfig(_Strict):
     """``video.world_camera`` of ``configs/ui.yaml``.
 
+    ``enabled`` is used by the optional close-up camera (``video.closeup_camera``); the world camera is always on when
+    recording.
+
     Example:
-        >>> WorldCameraConfig().width, WorldCameraConfig().every_n_steps
-        (640, 5)
+        >>> WorldCameraConfig().width, WorldCameraConfig().height, WorldCameraConfig().every_n_steps
+        (1280, 720, 2)
     """
 
+    enabled: bool = True
     eye_m: tuple[float, float, float] = (-1.3, -2.4, 1.8)
     target_m: tuple[float, float, float] = (0.5, 0.0, 0.7)
     up: tuple[float, float, float] = (0.0, 0.0, 1.0)
-    width: int = Field(640, gt=0)
-    height: int = Field(480, gt=0)
+    width: int = Field(1280, gt=0)
+    height: int = Field(720, gt=0)
     hfov_deg: float = Field(60.0, gt=1.0, lt=179.0)
     clip_near_m: float = Field(0.05, gt=0.0)
     clip_far_m: float = Field(50.0, gt=0.0)
-    every_n_steps: int = Field(5, ge=1)
-    jpeg_quality: int = Field(85, ge=1, le=100)
+    every_n_steps: int = Field(2, ge=1)
+    jpeg_quality: int = Field(95, ge=1, le=100)
     renders_per_capture: int = Field(1, ge=1)
     hide_debug_markers: bool = True
     gate_rendering: bool = True
@@ -104,16 +111,59 @@ class VideoConfig(_Strict):
     """``video`` block of ``configs/ui.yaml``. ``fallback_source`` is what a consumer uses on hosts where Isaac RTX
     rendering does not work (driver 595.91 segfaults in Kit's scenedb plugin) or without ``AH_ISOLATE=bwrap``.
 
+    Run videos (``record``, ``rtx``, ``closeup_camera``, ``presets``, ``scene_presets``): every Isaac runtime records
+    ``<run>/video/`` with these cameras (``sim.cameras.run_video``). A preset is a partial override of
+    ``world_camera`` / ``closeup_camera`` that frames one scene family; ``scene_presets`` maps a scene kind (e.g. the pick
+    task's ``scene``) to a preset.
+
     Example:
         >>> VideoConfig(source="isaac_rtx").fps, VideoConfig(source="isaac_rtx").fallback_source
-        (10.0, 'mujoco_egl')
+        (25.0, 'mujoco_egl')
+        >>> VideoConfig().closeup_camera.enabled, VideoConfig().record.enabled
+        (True, True)
     """
 
     source: Literal["mujoco_egl", "isaac_rtx", "replay_mp4"] = "mujoco_egl"
     fallback_source: Literal["mujoco_egl", "replay_mp4"] = "mujoco_egl"
-    fps: float = Field(10.0, gt=0.0)
+    fps: float = Field(25.0, gt=0.0)
     world_camera: WorldCameraConfig = WorldCameraConfig()
+    closeup_camera: WorldCameraConfig = WorldCameraConfig()
+    presets: dict[str, dict[str, dict[str, Any]]] = {}
+    scene_presets: dict[str, str] = {}
+    record: RecordConfig = RecordConfig()
+    rtx: RtxConfig = RtxConfig()
     probe: ProbeConfig = ProbeConfig()
+
+
+def camera_set(vc: VideoConfig, preset: str | None = None, closeup: bool | None = None) -> dict[str, WorldCameraConfig]:
+    """Cameras of a run video: ``{"world": ..., "closeup": ...}`` with ``vc.presets[preset]`` applied (validated).
+
+    The close-up is included when ``closeup`` (default ``vc.record.closeup``) is true, the preset defines a
+    ``closeup_camera`` (a scene without a workspace preset gets the world camera only) and the merged config is
+    ``enabled``.
+
+    Raises:
+        KeyError: unknown preset.
+
+    Example:
+        >>> vc = VideoConfig(presets={"t": {"world_camera": {"hfov_deg": 50.0}, "closeup_camera": {"eye_m": [1, -1, 1.5]}}})
+        >>> cs = camera_set(vc, "t"); sorted(cs), cs["world"].hfov_deg, cs["closeup"].eye_m
+        (['closeup', 'world'], 50.0, (1.0, -1.0, 1.5))
+        >>> sorted(camera_set(vc, None)), sorted(camera_set(vc, "t", closeup=False))
+        (['world'], ['world'])
+    """
+    p = {} if preset is None else vc.presets[preset]
+
+    def merged(base: WorldCameraConfig, upd: dict | None) -> WorldCameraConfig:
+        return WorldCameraConfig(**(base.model_dump() | dict(upd or {})))
+
+    out = {"world": merged(vc.world_camera, p.get("world_camera"))}
+    use_close = vc.record.closeup if closeup is None else closeup
+    if use_close and "closeup_camera" in p:
+        cc = merged(vc.closeup_camera, p["closeup_camera"])
+        if cc.enabled:
+            out["closeup"] = cc
+    return out
 
 
 def load_video_config(path: str | Path | None = None, overrides: Sequence[str] | None = None) -> VideoConfig:
@@ -188,7 +238,7 @@ def project(cfg: WorldCameraConfig, points_w) -> np.ndarray:
     Example:
         >>> c = WorldCameraConfig()
         >>> np.round(project(c, [c.target_m]), 3).tolist()       # the look-at point is the image centre
-        [[320.0, 240.0]]
+        [[640.0, 360.0]]
     """
     p = np.atleast_2d(np.asarray(points_w, dtype=np.float64))
     R = look_at_rotation(cfg.eye_m, cfg.target_m, cfg.up)
@@ -242,7 +292,7 @@ def table_prop(t: TableConfig) -> dict:
 
 
 # ---------------------------------------------------------------------------------------------- Isaac (sonic env)
-def make_world_camera_cfg(cfg: WorldCameraConfig):
+def make_world_camera_cfg(cfg: WorldCameraConfig, prim_name: str = "UiWorldCamera"):
     """Isaac Lab ``CameraCfg`` of the world camera (RGB only, prim under the env namespace).
 
     The spawn offset lands in Isaac's *world* frame, not env-local: SONIC's env origins come from the terrain
@@ -251,7 +301,7 @@ def make_world_camera_cfg(cfg: WorldCameraConfig):
 
     Example (sonic env with the Isaac app running)::
 
-        c = make_world_camera_cfg(WorldCameraConfig()); c.width, c.offset.convention, c.data_types   # (640, 'ros', ['rgb'])
+        c = make_world_camera_cfg(WorldCameraConfig()); c.width, c.offset.convention, c.data_types   # (1280, 'ros', ['rgb'])
     """
     import isaaclab.sim as sim_utils
     from isaaclab.sensors import CameraCfg
@@ -261,7 +311,7 @@ def make_world_camera_cfg(cfg: WorldCameraConfig):
         intrinsic_matrix=K.reshape(-1).tolist(), width=cfg.width, height=cfg.height,
         clipping_range=(cfg.clip_near_m, cfg.clip_far_m))
     rot = tuple(float(v) for v in look_at_quat(cfg.eye_m, cfg.target_m, cfg.up))
-    return CameraCfg(prim_path="{ENV_REGEX_NS}/UiWorldCamera",
+    return CameraCfg(prim_path="{ENV_REGEX_NS}/" + prim_name,
                      offset=CameraCfg.OffsetCfg(pos=tuple(float(v) for v in cfg.eye_m), rot=rot, convention="ros"),
                      spawn=spawn, data_types=["rgb"], width=cfg.width, height=cfg.height, update_period=0.0,
                      update_latest_camera_pose=True)
@@ -312,8 +362,21 @@ def world_camera_app_hook(cfg: WorldCameraConfig) -> Callable[[], None]:
 
         tr = SonicTracker(TrackerConfig.load(overrides={"enable_cameras": True}),
                           app_hooks=[world_camera_app_hook(load_video_config().world_camera)])
-        tr.isaac_scene[CAMERA_KEY].data.output["rgb"].shape          # torch.Size([1, 480, 640, 3])
+        tr.isaac_scene[CAMERA_KEY].data.output["rgb"].shape          # torch.Size([1, 720, 1280, 3])
     """
+    return cameras_app_hook({"world": cfg})
+
+
+def cameras_app_hook(cams: dict[str, WorldCameraConfig]) -> Callable[[], None]:
+    """App hook adding every camera of :func:`camera_set` to SONIC's scene (keys and prims from :data:`CAMERA_KEYS`).
+
+    Example (sonic env, GPU, bwrap on clifford)::
+
+        cams = camera_set(load_video_config(), "tabletop")
+        tr = SonicTracker(TrackerConfig.load(overrides={"enable_cameras": True}), app_hooks=[cameras_app_hook(cams)])
+        sorted(k for k in tr.isaac_scene.keys() if k.startswith("ui_"))   # ['ui_closeup_camera', 'ui_world_camera']
+    """
+    cams = dict(cams)
 
     def hook() -> None:
         from gear_sonic.envs.manager_env import modular_tracking_env_cfg as m
@@ -322,8 +385,11 @@ def world_camera_app_hook(cfg: WorldCameraConfig) -> Callable[[], None]:
 
         def init(scene_self, *a, **kw):
             scene_init(scene_self, *a, **kw)
-            setattr(scene_self, CAMERA_KEY, make_world_camera_cfg(cfg))
-            print(f"[sim.cameras] added {CAMERA_KEY} eye={list(cfg.eye_m)} target={list(cfg.target_m)}", flush=True)
+            for name, c in cams.items():
+                key, prim = CAMERA_KEYS[name]
+                setattr(scene_self, key, make_world_camera_cfg(c, prim))
+                print(f"[sim.cameras] added {key} eye={list(c.eye_m)} target={list(c.target_m)} {c.width}x{c.height}",
+                      flush=True)
 
         m.MySceneCfg.__init__ = init
 

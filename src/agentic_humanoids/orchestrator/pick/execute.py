@@ -195,6 +195,9 @@ def execute_pick_skill(req: SkillRequest, runtime: Any, *, closed_loop: bool | N
         if rd is not None:
             writer = RunWriter(rd)
         closed = req.closed_loop if closed_loop is None else bool(closed_loop)
+        label = getattr(rt.sim, "set_video_label", None)  # run video banner (orchestrator.video); fakes have none
+        if label is not None:
+            label("skill", f"{req.skill_id}({req.object_id})" if req.object_id else req.skill_id)
         extra |= {"profile": prof, "closed_loop": closed, "condition": condition or ("closed (re-ground + pick servo)" if closed else "open loop"),
                   "motion_source": f"API-1 {rt.pcfg.motion_source.transport}/{rt.pcfg.motion_source.mode} (step-1 pick generation)",
                   "grasp_style": rt.pcfg.grasp.style}  # fmt: skip

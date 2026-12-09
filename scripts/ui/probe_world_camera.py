@@ -7,7 +7,9 @@ process and measures control steps per wall-clock second of ``SonicTracker.execu
 * ``--mode camera``: RTX Kit with ``scene["ui_world_camera"]`` (``sim.cameras.world_camera``); a condition
   ``<name>:<N>`` writes a JPEG every N control steps, ``<name>:0`` keeps the camera but never reads it, and a trailing
   ``g`` (``n5g:5g``) gates Kit rendering so it runs only on capture steps (``sim.cameras.recorder.RenderGate``);
-  ``ref:0g`` (camera present, gated, never read: Kit never renders) is the in-process camera-off baseline.
+  ``ref:0g`` (camera present, gated, never read: Kit never renders) is the in-process camera-off baseline; a trailing
+  ``r`` (``vid:2r``) records the full **run video** instead (``sim.cameras.run_video.RunVideoRecorder``: every camera
+  of ``--preset``, gated, banner burned in by writer threads, then ``finalize_run_video`` -> mp4s outside the timing).
 
 Conditions run in ``--repeats`` rounds (``video.probe.repeats``), each round in a fresh seeded random order
 (``sim.cameras.timing.condition_schedule``), so no condition always runs at the quietest time; each condition is then
@@ -22,6 +24,12 @@ mode needs ``AH_ISOLATE=bwrap`` on clifford (driver 570.133.07):
   AH_ISOLATE=bwrap scripts/remote/clifford/run_job.sh <gpu> logs/m0c_camera.log env PYTHONPATH=src \\
       .envs/sonic/bin/python scripts/ui/probe_world_camera.py --mode camera --out runs/ui/m0c/camera_v4 \\
       --conditions ref:0g n5g:5g n10g:10g n5:5 --repeats 3
+
+Run-video cost of the defaults (1280x720 world + close-up, every 2 steps = 25 fps, gated, banner, DLAA):
+
+  AH_ISOLATE=bwrap scripts/remote/clifford/run_job.sh <gpu> logs/video_cost.log env PYTHONPATH=src \
+      .envs/sonic/bin/python scripts/ui/probe_world_camera.py --mode camera --preset tabletop \
+      --out runs/ui/video_cost/v1 --conditions ref:0g vid:2r --repeats 3
 """
 
 from __future__ import annotations
@@ -41,15 +49,25 @@ STEP_HZ = 50.0
 
 
 def parse_condition(spec: str) -> tuple[str, int, bool]:
-    """``"name:N"`` / ``"name:Ng"`` -> ``(name, N, gated)``.
+    """``"name:N"`` / ``"name:Ng"`` / ``"name:Nr"`` -> ``(name, N, gated)`` (``r`` = run video, always gated).
 
     Example:
-        >>> parse_condition("n5g:5g"), parse_condition("off:0")
-        (('n5g', 5, True), ('off', 0, False))
+        >>> parse_condition("n5g:5g"), parse_condition("off:0"), parse_condition("vid:2r")
+        (('n5g', 5, True), ('off', 0, False), ('vid', 2, True))
     """
     name, _, n = spec.partition(":")
-    gated = n.endswith("g")
-    return name, int(n.rstrip("g") or 0), gated
+    gated = n.endswith("g") or n.endswith("r")
+    return name, int(n.rstrip("gr") or 0), gated
+
+
+def is_run_video(spec: str) -> bool:
+    """True for a run-video condition (``name:Nr``).
+
+    Example:
+        >>> is_run_video("vid:2r"), is_run_video("n5g:5g")
+        (True, False)
+    """
+    return spec.partition(":")[2].endswith("r")
 
 
 def driver_version() -> str | None:
@@ -97,25 +115,34 @@ def main() -> int:  # noqa: C901, PLR0915  (one linear probe)
     ap.add_argument("--place", choices=["runtime", "spawn"], default="runtime",
                     help="runtime: write the camera world pose after launch (eye + env origin); spawn: CameraCfg offset only")
     ap.add_argument("--set", nargs="*", default=[], help="configs/ui.yaml overrides, e.g. video.world_camera.hfov_deg=50")
+    ap.add_argument("--preset", default=None, help="camera preset of configs/ui.yaml video.presets (adds its close-up)")
     args = ap.parse_args()
     os.chdir(REPO)
 
     from agentic_humanoids.sim.cameras import (
         CAMERA_KEY,
+        CAMERA_KEYS,
+        camera_set,
+        cameras_app_hook,
         hide_debug_markers,
         load_video_config,
         place_world_camera,
         table_prop,
-        world_camera_app_hook,
     )
     from agentic_humanoids.sim.cameras.recorder import RenderGate, WorldCameraRecorder, assemble_mp4
+    from agentic_humanoids.sim.cameras.run_video import RunVideoRecorder, finalize_run_video
+    from agentic_humanoids.sim.cameras.settings import apply_rtx_settings
     from agentic_humanoids.sim.cameras.timing import condition_schedule, paired_costs
     from agentic_humanoids.tracking.example_clips import load_example_clip
 
     vc = load_video_config(overrides=args.set)
-    wc, pc = vc.world_camera, vc.probe
+    pc = vc.probe
+    cams = camera_set(vc, args.preset)
+    wc = cams["world"]
     camera = args.mode == "camera"
-    conds = {c[0]: c for c in (parse_condition(x) for x in (args.conditions or (["n5:5", "n10:10"] if camera else ["off:0"])))}
+    specs = args.conditions or (["n5:5", "n10:10"] if camera else ["off:0"])
+    conds = {c[0]: c for c in (parse_condition(x) for x in specs)}
+    run_video = {parse_condition(x)[0] for x in specs if is_run_video(x)}
     repeats = args.repeats if args.repeats is not None else pc.repeats
     schedule = condition_schedule(list(conds), repeats, seed=pc.order_seed, order=args.order or pc.order)
     out = REPO / args.out
@@ -125,7 +152,9 @@ def main() -> int:  # noqa: C901, PLR0915  (one linear probe)
         os.environ["CUDA_VISIBLE_DEVICES"] = "0"  # the bwrap namespace exposes exactly one GPU (ordinal 0)
     meta = {"mode": args.mode, "driver": driver_version(), "isolate": isolate, "clip": pc.clip, "seed": args.seed,
             "schedule": [f"{n}_r{r}" for r, n in schedule], "baseline": pc.baseline,
-            "world_camera": wc.model_dump(), "cuda_visible_devices": os.environ.get("CUDA_VISIBLE_DEVICES")}
+            "world_camera": wc.model_dump(), "cameras": sorted(cams), "preset": args.preset,
+            "record": vc.record.model_dump(), "rtx": vc.rtx.model_dump(),
+            "cuda_visible_devices": os.environ.get("CUDA_VISIBLE_DEVICES")}
     log(f"meta {json.dumps(meta)}")
 
     from agentic_humanoids.tracking.config import TrackerConfig
@@ -134,18 +163,21 @@ def main() -> int:  # noqa: C901, PLR0915  (one linear probe)
     ov = {"enable_cameras": camera, "props": [table_prop(pc.table)], "work_dir": f"{args.out}/_tracker",
           "log_dir": "logs/ui"}
     t0 = time.time()
-    tr = SonicTracker(TrackerConfig.load(overrides=ov), app_hooks=[world_camera_app_hook(wc)] if camera else [])
+    tr = SonicTracker(TrackerConfig.load(overrides=ov), app_hooks=[cameras_app_hook(cams)] if camera else [])
     meta["launch_s"] = round(time.time() - t0, 1)
     log(f"SONIC launched in {meta['launch_s']} s (camera={camera}); Kit log {tr._launch_log}")
     cam = tr.isaac_scene[CAMERA_KEY] if camera else None
+    sensors = {n: tr.isaac_scene[CAMERA_KEYS[n][0]] for n in cams} if camera else {}
     gate = RenderGate(tr.mc._env.sim) if camera else None
+    if camera:
+        meta["rtx_settings"] = apply_rtx_settings(vc.rtx)
     tr.reset(seed=args.seed)
     root_w = tr.robot.data.root_pos_w[0].tolist()
     meta["origin_w"] = [round(float(v), 4) for v in tr.origin]
     meta["robot_root_w"] = [round(float(v), 4) for v in root_w]
     meta["debug_markers_hidden"] = hide_debug_markers(tr) if wc.hide_debug_markers else False
     if camera:
-        meta["camera_pose"] = (place_world_camera(cam, wc, tr.origin) if args.place == "runtime" else
+        meta["camera_pose"] = ({n: place_world_camera(sensors[n], cams[n], tr.origin) for n in cams} if args.place == "runtime" else
                                {"spawn": {"pos_w": cam.data.pos_w[0].tolist(), "quat_w_ros": cam.data.quat_w_ros[0].tolist()}})
         meta["camera_prim"] = cam.cfg.prim_path
     log(f"origin_w={meta['origin_w']} robot_root_w={meta['robot_root_w']} camera_pose={meta.get('camera_pose')}")
@@ -160,7 +192,12 @@ def main() -> int:  # noqa: C901, PLR0915  (one linear probe)
         tr.reset(seed=args.seed)
         tr.step(pc.settle_steps)
         rec = None
-        if camera and every_n > 0:
+        if camera and every_n > 0 and name in run_video:
+            rec = RunVideoRecorder(sensors, run_dir, every_n, vc.record, wc.jpeg_quality, gate=gate,
+                                   renders_per_capture=wc.renders_per_capture, source="isaac_rtx")
+            rec.labels["phase"] = f"probe {name} r{rnd}"
+            tr.add_step_callback(rec)
+        elif camera and every_n > 0:
             rec = WorldCameraRecorder(cam, run_dir, every_n, wc.jpeg_quality, gate=gate,
                                       renders_per_capture=wc.renders_per_capture)
             tr.add_step_callback(rec)
@@ -178,7 +215,16 @@ def main() -> int:  # noqa: C901, PLR0915  (one linear probe)
                "wall_s": round(wall, 3), "steps_per_s": round(r["steps"] / wall, 2),
                "realtime_factor": round(r["steps"] / STEP_HZ / wall, 3),
                "mpjpe_l_mm": round(float(r["mpjpe_l_mm"]), 2)}
-        if rec is not None:
+        if isinstance(rec, RunVideoRecorder):
+            t_close = time.perf_counter()
+            rec.close()  # waits for the writer threads: part of the recording cost, reported separately
+            row["writer_drain_s"] = round(time.perf_counter() - t_close, 3)
+            row["steps_per_s_incl_drain"] = round(r["steps"] / (wall + row["writer_drain_s"]), 2)
+            row.update({f"cam_{k}": v for k, v in rec.summary().items()})
+            v = finalize_run_video(run_dir, rec, source="isaac_rtx", reason="probe", cameras=cams)
+            row["mp4"] = {k: str(Path(x).relative_to(REPO)) for k, x in v["mp4"].items()}
+            row["encode_errors"] = v["errors"]
+        elif rec is not None:
             rec.close()
             row.update({f"cam_{k}": v for k, v in rec.summary().items()})
             if rec.rows:
