@@ -150,7 +150,7 @@ Experiment scripts: `scripts/orchestrator/run_m2e_m3d.sh` (re-grounding grids, h
 `configs/demo_nl_skills.yaml`), `run_full_pipeline.sh` (everything live: Claude agent, live-camera perception, live
 API-1; `configs/pipeline_full.yaml`), `summarize_runs.py`, `render_press_clip.py`, `run_play_motion.py` + `render_play_motion_clip.py` (`play_motion`),
 `pick_run.py` + `pick_report.py` / `pick_compare.py` / `pick_render_clip.py` (pick / place), `sort_reach_map.py`
-(M0a bucket reach map for the colour sort, CPU; `orchestrator.pick.sort_reach`, `configs/sim/scenes/sort_bins.yaml`;
+(M0a bucket reach map for the colour sort, CPU, robust to stance errors in x, y and yaw; `orchestrator.pick.sort_reach`, `configs/sim/scenes/sort_bins.yaml`;
 result in `orchestrator/pick/README.md`). Always cap BLAS threads
 (`OMP_NUM_THREADS`).
 
