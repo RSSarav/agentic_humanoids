@@ -1,4 +1,4 @@
-# FROZEN ORACLE (plan_generalist_mvp M1): configs/skills.yaml version 1 as it was on main (commit ec2107c) before the
+# FROZEN ORACLE (plan_generalist_mvp M1): configs/skills.yaml version 1 as it was on main (commit 4491cc6, the last version-1 change) before the
 # catalogue rewrite. tests/unit/test_skill_catalogue.py checks legacy_view(catalogue) == this registry for every skill.
 # Do not edit.
 # Skill registry: the single source of truth for generation, execution, success detection and the agent (issue 030).
