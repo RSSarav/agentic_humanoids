@@ -170,5 +170,5 @@ The sampler equivalence test needs a reference made on the same machine by the u
 * Default mode is not bitwise deterministic (see above).
 * Free text without a hint (M0e probe, 20 prompts x K = 4, one seed): 51/80 samples adapter-valid; 36/40 tracked runs
   survived in SONIC (GO by the 70 % rule; 30/30 for adapter-valid samples). Survival is not prompt fidelity, which is
-  not measured; "turn around" fails (yaw step in the retarget output) and squat / march / jumping jacks fail the adapter
+  not measured; "turn around" fails (a single-frame yaw step, not yet diagnosed) and squat / march / jumping jacks fail the adapter
   (sole penetration). Details: `src/agentic_humanoids/motiongen/README.md`, section "Free-text probe".
