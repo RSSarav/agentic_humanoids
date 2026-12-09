@@ -26,7 +26,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from agentic_humanoids.common.config import ConfigModel, load_config
 
-__all__ = ["sites_of", "robust_of", "to_perturbed_rb", "perturbation_label", "perturbation_counts", "SortBinsConfig", "load_sort_bins_config", "Cell", "bucket_inner_aabb", "bucket_outer_half", "blocked_reason",
+__all__ = ["sites_of", "robust_of", "to_perturbed_rb", "perturbation_label", "perturbation_counts", "candidates_robust", "SortBinsConfig", "load_sort_bins_config", "Cell", "bucket_inner_aabb", "bucket_outer_half", "blocked_reason",
            "sweep_cells", "footprint_gap", "select_layouts", "table_rb_aabb"]  # fmt: skip
 
 
@@ -406,4 +406,24 @@ def perturbation_counts(rows_perturbed: list[dict], cfg: SortBinsConfig) -> dict
         c["of"] += 1
         c["reached"] += int(r["status"] == "reachable" and (cfg.layouts.require_tier != "margin" or r["tier"] == "margin"))
         c["blocked"] += int(r["status"] == "blocked")
+    return out
+
+
+def candidates_robust(candidates: list[list[dict]], rows: list[dict], robust: dict[tuple, bool]) -> list[bool]:
+    """Per recorded layout (``layouts.candidates``: ``[{xy_rb, stand_m, hand}, ...]``): True when every bucket's hand is
+    robust (``robust[(cell key, hand)]``, from :func:`robust_of`); the cell key is looked up in the nominal ``rows`` by
+    centre, stand and hand. A bucket missing from ``rows`` or from ``robust`` counts as not robust.
+
+    Example:
+        >>> rows = [{"key": "a", "xy_rb": [0.0, -0.4], "stand_m": 0.3, "hand": "right"},
+        ...         {"key": "b", "xy_rb": [0.0, 0.4], "stand_m": 0.3, "hand": "left"}]
+        >>> lay = [{"xy_rb": [0.0, -0.4], "stand_m": 0.3, "hand": "right"}, {"xy_rb": [0.0, 0.4], "stand_m": 0.3, "hand": "left"}]
+        >>> candidates_robust([lay], rows, {("a", "right"): True, ("b", "left"): True}), candidates_robust([lay], rows, {("a", "right"): True})
+        ([True], [False])
+    """
+    key = {(tuple(r["xy_rb"]), r["stand_m"], r["hand"]): r["key"] for r in rows}
+    out = []
+    for lay in candidates:
+        ks = [key.get((tuple(b["xy_rb"]), b["stand_m"], b["hand"])) for b in lay]
+        out.append(all(k is not None and robust.get((k, b["hand"]), False) for k, b in zip(ks, lay)))
     return out

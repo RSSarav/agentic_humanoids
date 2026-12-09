@@ -7,7 +7,7 @@ import pytest
 
 from agentic_humanoids.orchestrator.pick.config import load_pick_config
 from agentic_humanoids.orchestrator.pick.sort_reach import (Cell, blocked_reason, bucket_inner_aabb, footprint_gap,
-                                                             load_sort_bins_config, perturbation_counts, perturbation_label, robust_of,
+                                                             candidates_robust, load_sort_bins_config, perturbation_counts, perturbation_label, robust_of,
                                                              select_layouts, sites_of, sweep_cells, table_rb_aabb, to_perturbed_rb)
 
 
@@ -155,3 +155,12 @@ def test_perturbation_labels_and_counts(cfg):
     rows = [{"status": "reachable", "tier": "detector", "stance_delta": [0.0, 0.0, -5.0]},
             {"status": "reachable", "tier": "margin", "stance_delta": [0.0, 0.0, -5.0]}]
     assert perturbation_counts(rows, cfg) == {"yaw-5": {"reached": 1, "of": 2, "blocked": 0}}
+
+
+def test_candidates_robust_needs_every_bucket(cfg):
+    lay = cfg.layouts.candidates[0]
+    rows = [{"key": f"k{i}", "xy_rb": b["xy_rb"], "stand_m": b["stand_m"], "hand": b["hand"]} for i, b in enumerate(lay)]
+    rob = {(f"k{i}", b["hand"]): True for i, b in enumerate(lay)}
+    assert candidates_robust([lay], rows, rob) == [True]
+    assert candidates_robust([lay], rows, rob | {("k1", lay[1]["hand"]): False}) == [False]
+    assert candidates_robust([lay], rows[:2], rob) == [False]          # a bucket that was never evaluated

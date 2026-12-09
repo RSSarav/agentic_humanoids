@@ -38,7 +38,7 @@ sys.path.insert(0, str(REPO / "src"))
 
 from agentic_humanoids.orchestrator.pick.config import load_pick_config  # noqa: E402
 from agentic_humanoids.orchestrator.pick.sort_reach import (  # noqa: E402
-    Cell, load_sort_bins_config, perturbation_counts, perturbation_label, robust_of, select_layouts, sites_of, sweep_cells, table_rb_aabb)
+    Cell, candidates_robust, load_sort_bins_config, perturbation_counts, perturbation_label, robust_of, select_layouts, sites_of, sweep_cells, table_rb_aabb)
 from agentic_humanoids.orchestrator.pick.sort_reach_ik import evaluate_cell, held_state  # noqa: E402
 
 _W: dict[str, Any] = {}
@@ -225,9 +225,9 @@ def main() -> int:
     plab = [perturbation_label(d) for d in perts]
     shift_status = {(r["key"], r["hand"], perturbation_label(r["stance_delta"])): r["status"] if r["status"] != "reachable" else r["tier"] for r in rob}
     per_pert = perturbation_counts(rob, cfg)
-    by_axis = {}  # layouts if only one perturbation axis were required (which axis limits the decision)
+    by_axis = {}  # layouts if only the single-axis perturbations of one axis were required (which axis limits the decision)
     for i, ax_name in enumerate(("x", "y", "yaw")):
-        labs = {perturbation_label(d) for d in perts if d[i] != 0}
+        labs = {perturbation_label(d) for d in perts if d[i] != 0 and sum(v != 0 for v in d) == 1}
         if labs:
             rob_ax = robust_of([r for r in rob if perturbation_label(r["stance_delta"]) in labs], cfg)
             by_axis[ax_name] = len(select_layouts(sites_of(rows, cfg, rob_ax), cfg))
@@ -280,7 +280,11 @@ def main() -> int:
     plot_layouts(layouts or lay_nom, cfg, pcfg, out / "layouts.png")
     mine = [[(b["xy_rb"], b["stand_m"]) for b in lay] for lay in layouts]
     rec = [[(list(b["xy_rb"]), b["stand_m"]) for b in lay] for lay in lc.candidates]
-    print(f"recorded layouts.candidates match this run: {mine == rec}")
+    cand_ok = candidates_robust(lc.candidates, rows, robust)
+    summary["recorded_candidates_robust"] = cand_ok
+    (out / "summary.json").write_text(json.dumps(summary, indent=1))
+    print(f"recorded layouts.candidates match this run: {mine == rec}; recorded layouts still 3/3 from every perturbed stance: "
+          f"{sum(cand_ok)}/{len(cand_ok)}")  # fmt: skip
     print(f"counts: {json.dumps(counts)}")
     print(f"per perturbation (cell, hand) pairs still reachable: {json.dumps(per_pert)}")
     print(f"layouts robust to one axis only: {json.dumps(by_axis)}")
