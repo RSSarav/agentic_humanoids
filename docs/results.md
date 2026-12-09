@@ -191,6 +191,32 @@ MUJOCO_GL=egl CUDA_VISIBLE_DEVICES=<gpu> .envs/sonic/bin/python scripts/orchestr
     --out runs/orchestrator/play_motion/phase2_M155_completed.mp4
 ```
 
+## World camera for the agent UI (ticket M0c)
+
+Can a headless, world-fixed third-person RGB camera record the robot while SONIC tracks a motion, and at what cost?
+Yes on clifford (RTX 3090, driver 570.133.07, `AH_ISOLATE=bwrap`). The test clip was `macarena_001__A545`: 1480 control
+steps (29.6 s sim). The camera was 640x480, and each condition ran once in one Isaac process. Speeds are control steps
+per wall-clock second. Each camera job ran next to a camera-off job on another GPU.
+
+| run v3 (default config) | camera off | camera, never read | N = 5 | N = 10 | N = 5 gated | N = 10 gated |
+|---|---|---|---|---|---|---|
+| steps/s | 11.52, 11.70, 11.98 | 8.10 | 8.33 | 9.36 | 12.37 | 12.41 |
+
+* Ungated, Isaac Lab renders every step once an RTX sensor exists. That costs 19-36 % of steps/s over runs v1-v3,
+  whatever N is.
+* Gated rendering (`sim.cameras.recorder.RenderGate`: Kit renders only on capture steps) runs at camera-off speed.
+  One render plus read costs 28-34 ms per frame. Gated frames show the current step: in a robot crop, the mean
+  absolute pixel difference to the ungated frame of the same step is 2.95, against 1.91 between two runs (noise floor)
+  and 6.59 to the frame 5 steps earlier.
+* Tracking error is identical with and without the camera inside the same Kit experience (`mpjpe_l` 25.67 mm).
+  Physics-only Kit gives 25.77 mm.
+* The MuJoCo EGL replica of the same view, rendered from telemetry, costs 1.6-2.2 ms per frame.
+* The camera spawn offset is applied in Isaac world, not relative to the env origin (env 0 origin (-20, -76, 0.004)).
+  The first run therefore saw only the floor. The pose is now written at runtime (`place_world_camera`).
+* `configs/ui.yaml`: `video.source: isaac_rtx`, `fallback_source: mujoco_egl` (bluesclues, driver 595.91, segfaults
+  in RTX), N = 5, gated. No run without bwrap was attempted (Kit would enumerate every GPU of the shared host).
+* All tables, the staleness numbers and the commands: [`sim/cameras/README.md`](../src/agentic_humanoids/sim/cameras/README.md).
+
 ## End to end: typed instruction to Isaac (API-3)
 
 Nine golden instructions ran through `execute_instruction` in one Isaac session (one RTX 6000 Ada, seed 0, golden

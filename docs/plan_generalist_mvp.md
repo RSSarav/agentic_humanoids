@@ -354,8 +354,8 @@ Robot state goes to `state.jsonl` at 10 Hz (`q[29]`, root, object poses, attache
   - a **"why?" toggle** showing which catalogue entry, executor kind, profiles and source files handled the call (this is the learning hook);
   - an inject box for when the run is paused.
 - **Right top, third-person video:** `<img src=/video/<run>.mjpg>` with the current skill and phase overlaid and a progress bar. Sources are set by `configs/ui.yaml video.source`:
-  - (a) `mujoco_egl`, the default: the server renders `state.jsonl` with `render.scene.Scene` (G1, table, cubes, buckets; fixed world camera from config) at 10 fps, 640×480, labelled "MuJoCo replica of Isaac state";
-  - (b) `isaac_rtx`: a world-fixed CameraCfg patched in the same way as `perception/capture/isaac_scene.py`, writing JPEGs to `frames/` every N steps. Used only where M0c passes (worked on driver 570.133.07 with bwrap; segfaults on 595.91);
+  - (a) `mujoco_egl` (`fallback_source`): the server renders `state.jsonl` with `render.scene.Scene` (G1, table, cubes, buckets; fixed world camera from config) at 10 fps, 640×480, labelled "MuJoCo replica of Isaac state";
+  - (b) `isaac_rtx`, the default since M0c (`sim.cameras`): a world-fixed CameraCfg added by an app hook, moved to `eye + env origin` after launch, writing JPEGs to `frames/` every N = 5 steps with rendering gated to capture steps. M0c on clifford (driver 570.133.07, bwrap): gated N = 5 ran at camera-off speed (12.4 vs 11.5-12.0 steps/s); ungated rendering cost 19-36 %. Hosts where RTX segfaults (595.91) use `fallback_source`;
   - (c) `replay_mp4`.
 - **Right bottom, evaluation:**
   - per-pair chips (cube_red → bucket_red: pending / in / wrong / dropped) and a 3×3 cube × bucket grid;
