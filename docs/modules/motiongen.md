@@ -109,7 +109,7 @@ Call `load_models` before any other GPU code in the process.
 ## Configs read
 
 `configs/motiongen/motiongen.yaml` (paths, sampler, hint frame, refine, IK post-pass, cache/bank dirs),
-`configs/skills.yaml`, `configs/motiongen/{sampling,ranking,ik,pick,bench}.yaml`, `configs/motiongen/{latency_study,refine_equivalence,pick_bench}.yaml`
+`configs/skills.yaml`, `configs/motiongen/{sampling,ranking,ik,pick,bench}.yaml`, `configs/motiongen/{latency_study,refine_equivalence,pick_bench,free_motion_probe}.yaml`
 (experiments and probes only),
 `configs/motiongen/calib_*.yaml` (provisional hint calibrations, the defaults), `configs/motiongen/hint_calibration.yaml`
 (031.2 calibration set; the walk-up skill `press_button` uses its map by default (its `hint_frame.per_skill` entry names
@@ -125,7 +125,8 @@ checkpoint path is `paths.checkpoint` (`assets/dreamcontrol/omnicontrol_ckpt/mod
 `build_bank.py` / `bank_eval.py`, `exp_latency_sweep.py`, `calibrate_hint.py`, `determinism_probe.py`,
 `render_m2a.py` (clip, sonic env), `m2a_report.py`, `calib_study.py` + `calib_report.py` (031.2 hint -> hand calibration study),
 `latency_study.py` / `latency_sonic.py` (033.2), `run_button_pipeline.py` / `render_candidates.py` (raw candidates),
-`pick_experiments.py` / `pick_report.py` / `render_pick_clip.py`, `refine_equivalence_probe.py`, `ref_generate.py`,
+`pick_experiments.py` / `pick_report.py` / `render_pick_clip.py`, `refine_equivalence_probe.py`, `probe_free_motion.py`
+(M0e free-text probe), `ref_generate.py`,
 `smoke_retarget.py`. `run_generate.py` flags: `--skill`, `--target X Y Z` (repeatable), `--seed`, `--k`, `--respacing`,
 `--mode`, `--no-ik`, `--save-candidates`, `--prefix`.
 
@@ -167,3 +168,7 @@ The sampler equivalence test needs a reference made on the same machine by the u
 * `pick_top_table` needs the palm-down IK fallback (0/10 from diffusion alone, measured). `pick_ground` fails for
   grasp points 0.9 m or more ahead. Table clearance is not modelled.
 * Default mode is not bitwise deterministic (see above).
+* Free text without a hint (M0e probe, 20 prompts x K = 4, one seed): 51/80 samples adapter-valid; 36/40 tracked runs
+  survived in SONIC (GO by the 70 % rule; 30/30 for adapter-valid samples). Survival is not prompt fidelity, which is
+  not measured; "turn around" fails (yaw step in the retarget output) and squat / march / jumping jacks fail the adapter
+  (sole penetration). Details: `src/agentic_humanoids/motiongen/README.md`, section "Free-text probe".
