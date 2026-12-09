@@ -30,6 +30,13 @@ def pcfg():
     return load_pick_config(["grasp.ik.restarts=12", *EARLIER])
 
 
+@pytest.fixture(scope="module", params=["pre_place_fix", "defaults"])
+def pcfg_both(request):
+    """The end-to-end tests run on the earlier behaviour AND on the current defaults (side_palm, region attach + snap
+    limit, closed-loop place, clearance gate)."""
+    return load_pick_config(["grasp.ik.restarts=12", *(EARLIER if request.param == "pre_place_fix" else [])])
+
+
 def synth_clip(side: str = "right", T: int = 120, c: int = 54, root=(0.0, 0.0), crouch: bool = False) -> CanonicalMotion:
     """Stand-in for an API-1 pick clip: arm swings forward to the contact frame (pelvis held)."""
     m = CanonicalMotion.standing(T)
@@ -169,7 +176,8 @@ def test_api2_ground_pick_succeeds_on_the_fake(pcfg, tmp_path):
     assert res.provenance.extra["api1"]["profile"] == "ground"
 
 
-def test_api2_table_pick_via_execute_skill_dispatch(pcfg, tmp_path):
+def test_api2_table_pick_via_execute_skill_dispatch(pcfg_both, tmp_path):
+    pcfg = pcfg_both
     from agentic_humanoids.orchestrator.execute_skill import OrchestratorRuntime, execute_skill, validate_request
 
     rt = _rt(pcfg, "t061", tmp_path)
@@ -185,7 +193,8 @@ def test_api2_table_pick_via_execute_skill_dispatch(pcfg, tmp_path):
     assert res.metrics["max_lift_m"] >= 0.10 and res.metrics["hold_time_s"] >= 1.0
 
 
-def test_api2_failures_are_typed(pcfg, tmp_path):
+def test_api2_failures_are_typed(pcfg_both, tmp_path):
+    pcfg = pcfg_both
     rt = _rt(pcfg, "t061", tmp_path)
     tgt = target_of(pcfg, "t061", 0)[0]
     o = rt.sim.objects()[tgt]
@@ -218,7 +227,8 @@ def test_held_radius_is_the_half_extent():
     assert _held_radius({"shape": "box", "size": [0.06, 0.06, 0.06]}) == 0.03  # M0b 6 cm cube (was 0.05)
 
 
-def test_place_uses_the_cube_half_extent_on_the_fake(pcfg, tmp_path):
+def test_place_uses_the_cube_half_extent_on_the_fake(pcfg_both, tmp_path):
+    pcfg = pcfg_both
     rt = _rt(pcfg, "t_sort_probe", tmp_path)
     tgt = target_of(pcfg, "t_sort_probe", 0)[0]
     o = rt.sim.objects()[tgt]
@@ -231,7 +241,7 @@ def test_place_uses_the_cube_half_extent_on_the_fake(pcfg, tmp_path):
     place = execute_pick_skill(SkillRequest(skill_id="place", object_id="basket", target={"position": [0.36, -0.42, 0.1]}), rt)
     assert seen == [0.03], (seen, place.provenance.extra.get("failure_mode"))
     hi_z = place.provenance.extra["container_inner_aabb"][1][2]
-    if place.provenance.extra.get("place_release_mode") == "ordered":  # held-object centre = rim + half extent + release height
+    if pcfg.place.mode == "open_loop" and place.provenance.extra.get("place_release_mode") == "ordered":  # centre = rim + half + height
         dz = place.provenance.extra["object_target_w"][2] - hi_z - 0.03
         assert min(abs(dz - h) for h in pcfg.place.release_heights_m) < 2e-4  # rounded to 0.1 mm
 
@@ -258,7 +268,8 @@ def test_pick_place_summary_counts_final_rest_separately_from_the_detector():
 
 
 # ---------------------------------------------------------------------------------------------------------- API-3
-def test_api3_ball_to_basket_and_plan_only(pcfg, tmp_path):
+def test_api3_ball_to_basket_and_plan_only(pcfg_both, tmp_path):
+    pcfg = pcfg_both
     from agentic_humanoids.agent import GoldenSet
     from agentic_humanoids.orchestrator.execute_instruction import execute_instruction
     from agentic_humanoids.orchestrator.pick.instruction import GTPickPerceiver, make_pick_instruction_runtime
@@ -277,7 +288,8 @@ def test_api3_ball_to_basket_and_plan_only(pcfg, tmp_path):
     assert r0.status.value == "ABORTED" and r0.provenance.extra.get("plan_only") and not r0.step_results
 
 
-def test_api3_nl_green_mug_selects_the_right_object(pcfg, tmp_path):
+def test_api3_nl_green_mug_selects_the_right_object(pcfg_both, tmp_path):
+    pcfg = pcfg_both
     from agentic_humanoids.orchestrator.execute_instruction import execute_instruction
     from agentic_humanoids.orchestrator.pick.instruction import GTPickPerceiver, make_pick_instruction_runtime
 
@@ -290,7 +302,8 @@ def test_api3_nl_green_mug_selects_the_right_object(pcfg, tmp_path):
     assert res.status.value == "SUCCEEDED" and res.step_results[0].provenance.extra["grasp_plan"]["side"] == "left"
 
 
-def test_api2_fall_during_pick_is_aborted_not_a_crash(pcfg, tmp_path):
+def test_api2_fall_during_pick_is_aborted_not_a_crash(pcfg_both, tmp_path):
+    pcfg = pcfg_both
     """A fall mid-pick returns ABORTED + ROBOT_FELL (regression: the abort handler raised UnboundLocalError)."""
     rt = _rt(pcfg, "t061", tmp_path, fall_after_s=0.5)
     tgt = target_of(pcfg, "t061", 0)[0]
