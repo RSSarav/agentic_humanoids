@@ -106,6 +106,7 @@ class RunVideoRecorder:
         self.cameras = dict(cameras)
         self.record = record or RecordConfig()
         self.out = Path(out_dir)
+        self.out.mkdir(parents=True, exist_ok=True)
         self.dirs = {n: self.out / "frames" / n for n in self.cameras}
         for d in self.dirs.values():
             d.mkdir(parents=True, exist_ok=True)
