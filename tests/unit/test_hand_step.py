@@ -208,6 +208,13 @@ def test_close_hand_after_a_two_hand_pick_means_both_hands_and_that_picks_grasp(
     assert (h["when"], h["hands"], h["grasp_type"], h["merged_into"]) == ("at_contact", ["left", "right"], "clamp", "step0/hand_schedule.json")
 
 
+def test_open_hand_after_a_two_hand_pick_opens_both_hands_after_the_motion(tmp_path):
+    res, s = _wide(tmp_path, [{"skill_id": "pick_stand"}, {"skill_id": "open_hand"}])
+    assert res.status.value == "SUCCEEDED", s["errors"]
+    (h,) = s["hand_steps"]
+    assert (h["when"], h["command"], h["hands"]) == ("now", "release --hand both", ["left", "right"])
+
+
 def test_close_hand_with_one_hand_after_a_two_hand_pick_is_refused(tmp_path):
     res, s = _wide(tmp_path, [{"skill_id": "pick_stand"}, {"skill_id": "close_hand", "rationale": "hand=right grasp=power"}])
     assert res.status.value != "SUCCEEDED" and res.errors[-1].detail["reason"] == "HAND_NOT_AT_OBJECT" and s["hand_steps"] == []

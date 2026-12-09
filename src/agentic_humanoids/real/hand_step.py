@@ -246,10 +246,11 @@ def plan_hand_step(ex: Any, req: SkillRequest, k: int, t0: float) -> ExecutionRe
     sched = None if prev is None else prev.get("hand_schedule")
     arm = None if prev is None else (sched or {}).get("arm") or (prev.get("api1") or {}).get("arm")
     hints = step_hints(req.skill_id, k, getattr(ex, "hand_context", None), list(lib.grasps))
+    if arm == "both":  # a two-hand motion: both hands unless one is asked for
+        hints = {"hand": "both", **hints}
     if sched is not None and action == "grasp":  # the motion's own grasp type (top grasp, two-hand clamp) unless one is asked for
         own = {a_.get("grasp") for a_ in sched["actions"] if a_.get("action") == "grasp"}
-        hints = {**({"hand": "both"} if arm == "both" else {}), **({"grasp": own.pop()} if len(own) == 1 and None not in own else {}),
-                 **hints}  # fmt: skip
+        hints = {**({"grasp": own.pop()} if len(own) == 1 and None not in own else {}), **hints}
     kw = {"hand": hints.get("hand"), "grasp": hints.get("grasp"), "motion_arm": arm if arm in ("left", "right") else None,
           "object_id": req.object_id, "object_class": None if obj is None else obj.class_name,
           "extents_m": None if obj is None else list(obj.extents), "mounted": tuple(cfg.gripper.hands), "library": lib}  # fmt: skip
