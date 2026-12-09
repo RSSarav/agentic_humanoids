@@ -279,7 +279,7 @@ def test_pick_then_close_hand_runs_the_typed_grasp_at_the_contact(chain, arrival
     s = chain.instruct("p1", "pick up the orange thing", [{"skill_id": "pick_stand"}, close])
     run_dir = chain.tree / "runs/real/p1"
     (h,) = s["hand_steps"]
-    assert (s["press_step"], s["skill_id"], s["hand_schedule"]) == ("step0", "close_hand", "step0/hand_schedule.json")
+    assert (s["press_step"], s["skill_id"], s["hand_schedule"]) == ("step0", "pick_stand", "step0/hand_schedule.json")
     assert (h["step"], h["when"], h["command"], h["grasp_type"], h["merged_into"]) == ("step1", "at_contact", None, grasp, s["hand_schedule"])
     sched = json.loads((run_dir / s["hand_schedule"]).read_text())
     (action,) = sched["actions"]
@@ -378,7 +378,7 @@ def test_press_then_open_hand_closes_the_hand_for_the_press_and_opens_it_afterwa
     s = chain.instruct("p3", "touch the orange thing", [{"skill_id": "press_button_stand"}, {"skill_id": "open_hand"}])
     duration = s["plan"]["export"]["duration_s"]
     (h,) = s["hand_steps"]
-    assert (s["press_step"], s["hand_schedule"], s["skill_id"]) == ("step0", None, "open_hand")
+    assert (s["press_step"], s["hand_schedule"], s["skill_id"]) == ("step0", None, "press_button_stand")
     assert (h["step"], h["when"], h["command"]) == ("step1", "now", "release --hand right")
 
     motion, hd, out = _pushed_motion(chain, "p3")
