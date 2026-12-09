@@ -61,7 +61,8 @@ def _skill_row(req: SkillRequest, res: Any) -> dict[str, Any]:
             "release_gate_ok", "basket_detector_success", "settle_time_s", "ready_arm_err_rad", "duration_s")  # fmt: skip
     return {"skill": req.skill_id, "object_id": req.object_id, "status": res.status.value, "success": bool(m.get("success")),
             "failure_mode": ex.get("failure_mode"), "error": None if res.error is None else res.error.code.value,
-            "error_reason": None if res.error is None else (res.error.detail or {}).get("reason"), "hand": ex.get("hand_request"),
+            "error_reason": None if res.error is None else (res.error.detail or {}).get("reason"),
+            "hand": ex.get("hand"), "hand_request": ex.get("hand_request"),  # hand used / hand asked for (same keys as agent rows)
             "approach_walks": ex.get("approach_walks"), "approach_in_reach": ex.get("approach_in_reach"),
             "transit": ((ex.get("pick_block") or {}).get("transit") or {}).get("variant"),
             "container_reason": (ex.get("container_detector") or {}).get("reason"),
@@ -288,8 +289,9 @@ def run_agent_sort(rt: Any, provider: Any, *, seed: int, spawn_xy_yaw, run_dir: 
     :class:`~agentic_humanoids.orchestrator.agent_env.SkillToolEnv`: every tool call is one API-2 skill on ``rt``. Which
     cube, which hand, release point / height, retries, stance shifts and when to stop are the agent's decisions; nothing
     is scripted. Loop profile = ``configs/agent/loop.yaml`` + ``sort.agent.loop_set`` + ``loop_set``; ``sort.agent.notes``
-    are merged into the tool notes. Scored by the SortDetector like :func:`run_scripted_sort` (same row keys, plus
-    ``agent``: provider, loop status, every tool call). ``on_call(phase, info)`` is SkillToolEnv's call hook.
+    are merged into the tool notes. Scored by the SortDetector like :func:`run_scripted_sort` (same row keys with the
+    same meaning, e.g. ``hand`` = the hand the skill used, ``hand_request`` = the hand asked for; plus ``agent``:
+    provider, loop status, every tool call). ``on_call(phase, info)`` is SkillToolEnv's call hook.
 
     Example (kinematic fake, the deterministic ``mock_loop`` test double):
         >>> from agentic_humanoids.agent.llm.mock_loop import SortPolicyProvider
@@ -322,7 +324,8 @@ def run_agent_sort(rt: Any, provider: Any, *, seed: int, spawn_xy_yaw, run_dir: 
     res = AgentLoop(provider, cfg=lcfg).run(instruction or ac.instruction, env)
     steps = [{"skill": c["skill_id"], "object_id": c["object_id"], "arguments": c["arguments"], "status": c["status"],
               "success": bool(c["ok"]), "failure_mode": c.get("failure_mode"), "error": c.get("error"),
-              "error_reason": c.get("error_reason"), "hand": c.get("hand"), "container_reason": c.get("container_reason"), "metrics": {k: v for k, v in (c.get("metrics") or {}).items()
+              "error_reason": c.get("error_reason"), "hand": c.get("hand"),
+              "hand_request": (c.get("arguments") or {}).get("hand"), "container_reason": c.get("container_reason"), "metrics": {k: v for k, v in (c.get("metrics") or {}).items()
                                                                  if isinstance(v, (int, float, str, bool)) or v is None}}
              for c in env.env.calls]  # fmt: skip
     if rd is not None:
