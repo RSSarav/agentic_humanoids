@@ -18,6 +18,8 @@ with exit code 75 after recording a ``TIMEOUT`` row (``common.watchdog``), so a 
 Run (GPU):
     scripts/remote/clifford/run_job.sh 5 logs/play_motion_dr_on.log .envs/sonic/bin/python \
         scripts/orchestrator/run_play_motion.py --seeds 0 1 2 --dr on --out runs/orchestrator/play_motion/dr_on
+    # with the Isaac RTX video (clifford): AH_ISOLATE=bwrap scripts/remote/clifford/run_job.sh <gpu> logs/<name>.log \
+    #     .envs/sonic/bin/python scripts/orchestrator/run_play_motion.py ... --hard-exit
 Example (CPU, kinematic fake):
     .envs/sonic/bin/python scripts/orchestrator/run_play_motion.py --fake --clips squat_001__A359 --seeds 0 \
         --out runs/orchestrator/play_motion/fake
@@ -157,6 +159,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--no-telemetry", action="store_true")
     ap.add_argument("--no-video", action="store_true",
                     help="do not record <out>/video/<clip>_s<seed>/ (Isaac RTX camera; MuJoCo replica without RTX)")
+    ap.add_argument("--hard-exit", action="store_true",
+                    help="end with os._exit(0) after the summary and close(): with the Isaac RTX camera under bwrap the process does "
+                         "not exit after close() (wave2_play_video_v1 hung 10 min after done), and run_job.sh "
+                         "writes EXIT_CODE only once it does")
     a = ap.parse_args(list(argv) if argv is not None else None)
 
     known = list_example_clips()
@@ -233,6 +239,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         json.dumps({"event": "done", "overall": summ["overall"], "s": round(time.time() - t0, 1)}),
         flush=True,
     )
+    if a.hard_exit:  # only after a normal finish
+        import os
+
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os._exit(0)
     return 0
 
 

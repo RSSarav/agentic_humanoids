@@ -122,6 +122,33 @@ sim cut) recording ran at 6.87 steps/s with 38.6 ms renders. To trade quality fo
   frame throughout, including the cube held at head height. The v5 close-up kept the held cube in frame but clipped
   the basket at its bottom-left corner; the preset was re-framed afterwards (see "Framing" and run v6 below).
 
+**Run v6 (after the review fixes: opt-in sessions, re-framed close-up, `keep_frames: false`)**, same command with
+`--out runs/orchestrator/pick/t_sort_video_v6` (`logs/wave2_pick_video_v6.log`):
+
+* Same outcomes as v5: s0 `pick_success` then `place:drop`, s1 `pick:drift`; 0/2. Wall 478.6 s (s0) and 378.1 s (s1).
+* 924 and 677 frames per mp4 (world, close-up, composite), `source isaac_rtx`, no errors. Render 51.6 / 50.6 ms and
+  read 13.2 / 13.4 ms per capture (both cameras), in-run encode 44.5 / 34.6 s.
+* `frames/` was deleted after the encode: the `video/` folder is 48 MB (s0) and 35 MB (s1), against 542 MB of frames
+  alone for v5 s0.
+* Stills checked by eye (`rv_*.png` in each cell folder): the close-up now shows the whole basket; the table top hides
+  its far corner from this viewpoint. The `last:` line shows each skill's outcome, e.g.
+  `last: pick_side_table(cube_red) SUCCEEDED` during the place, and `last: place(basket) ERROR (not_holding)` after s1's
+  place was called without a held cube.
+
+**Button runtime (`IsaacButtonRuntime`, preset `button`)**, `run_play_motion.py --clips squat_001__A359 --seeds 0 --dr off`
+under `AH_ISOLATE=bwrap` (`logs/wave2_play_video_v1.log`, `runs/orchestrator/play_motion/wave2_video_v1/`): the clip
+succeeded; `world_camera.mp4` has 262 frames (10.48 s), `source isaac_rtx`, render 35.6 ms + read 6.7 ms per capture
+(one camera), no errors. The process did not exit after `close()` (same as `pick_run.py` under bwrap); it was killed
+10 min after `done`, and `run_play_motion.py` / `run_nl_demo.py` now take `--hard-exit` like `pick_run.py`.
+`run_nl_demo.py` itself (and the camera app hook chained with the live-perception scene patch, which
+`with_perception: false` now avoids) was not run on GPU in this ticket.
+
+**Replica fallback on GPU**, same command with `AH_VIDEO_SOURCE=mujoco_egl MUJOCO_GL=egl`
+(`logs/wave2_play_replica_v1.log`, `runs/orchestrator/play_motion/wave2_replica_v1/`): 262 frames, `source mujoco_egl`,
+`physics false`, the red `KINEMATIC REPLAY - no physics` line and the replay source tag on every frame (checked on a
+still at t = 5 s). The replica path on a host without bwrap or with a blocked driver goes through the same code (only
+the source decision differs) and was not run separately.
+
 MuJoCo renders that remain (debug only) label themselves: `render.overlay` `REPLAY_LABEL` for replays of recorded runs
 (`scripts/orchestrator/pick_render_clip.py`, `render_press_clip.py`, `render_play_motion_clip.py`, the fallback of
 `render_nl_demo.py`), `PREVIEW_LABEL` for DreamControl reference previews (`scripts/motiongen/*`), and a generic

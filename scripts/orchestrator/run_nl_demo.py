@@ -117,6 +117,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--pipeline", default=None, help="pipeline config (default configs/pipeline.yaml; full: configs/pipeline_full.yaml)")
     ap.add_argument("--set", nargs="*", action="extend", default=[], help="pipeline config overrides a.b=v (repeatable)")
     ap.add_argument("--no-video", action="store_true", help="do not record <run>/video")
+    ap.add_argument("--hard-exit", action="store_true",
+                    help="end with os._exit(0) after the summary and close(): with the Isaac RTX camera under bwrap the process does "
+                         "not exit after close() (wave2_play_video_v1 hung 10 min after done), and run_job.sh "
+                         "writes EXIT_CODE only once it does")
     a = ap.parse_args(argv)
 
     from agentic_humanoids.agent import GoldenSet
@@ -177,6 +181,12 @@ def main(argv: list[str] | None = None) -> int:
     if hasattr(orch.sim, "close"):
         orch.sim.close()
     print(json.dumps({"event": "done", "rows": len(rows), "wall_s": summ["wall_s"]}), flush=True)
+    if a.hard_exit:  # only after a normal finish
+        import os
+
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os._exit(0)
     return 0
 
 
