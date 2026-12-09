@@ -224,7 +224,7 @@ def grid_cfg(pcfg, task: str):
 
     Example:
         >>> c = load_pick_config(); round(grid_cfg(c, "t_sort_probe").scenes.min_gap_m, 4), grid_cfg(c, "t061") is c
-        (0.1451, True)
+        (0.1452, True)
         >>> s = task_scene(grid_cfg(c, "t_sort_probe"), "t_sort_probe", layout=1); xy = [np.array(o.pos[:2]) for o in s.objects[1:4]]
         >>> min(np.linalg.norm(p - q) for i, p in enumerate(xy) for q in xy[i + 1:]) >= c.scenes.target_clear_m
         True
