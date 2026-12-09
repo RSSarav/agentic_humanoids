@@ -134,3 +134,48 @@ def test_turn_rule_is_for_shift_stance_only_not_the_pick_approach(monkeypatch):
     extra: dict = {}
     stance.approach_corrective(rt, [float(p.pos[0]) + 0.45, float(p.pos[1]) - 0.10, 0.9], extra, None, 0.0)
     assert seen and seen[0].get("turn_is_step") is False, seen
+
+
+def _real_walk_bank(tmp_path):
+    oc = load_orchestrator_config()
+    d = oc.path(oc.banks.walk_approach)
+    if not d.is_dir() or not any(d.glob("*.npz")):
+        pytest.skip(f"walk bank {oc.banks.walk_approach} not present")
+    return WalkBank(d, cache=tmp_path / "walk_index.json")
+
+
+def _description():
+    from pathlib import Path
+
+    import yaml
+
+    sem = yaml.safe_load((Path(__file__).resolve().parents[2] / "configs" / "skill_semantics.yaml").read_text())
+    return sem["skills"]["shift_stance"]["description"]
+
+
+def test_description_does_not_rule_out_combined_right_moves_and_turns():
+    """The tool description must separate pure (dx 0) limits from combined forward + side / turn requests (review:
+    it said 'no sideways or turning clips exist' and 'NOT possible: right steps, right turns, turns of 25 deg or more')."""
+    d = _description()
+    assert "no sideways or turning clips" not in d
+    nots = d.split("NOT possible:")[1].split(". ")[0]
+    assert "right" not in nots and "turns of" not in nots and "sideways move of 0.15" in nots, nots
+    assert "about 15 deg" not in d and "turn_left up to 20 deg" in d
+
+
+@pytest.mark.parametrize("need, served", [
+    ((0.15, -0.10, -30.0), True),   # right move + right turn
+    ((0.20, -0.05, -15.0), True),
+    ((0.10, -0.05, 0.0), True),     # right move with a forward part
+    ((0.0, 0.05, 0.0), True),       # pure left ~4 cm
+    ((0.0, 0.0, 15.0), True),       # pure left turn
+    ((0.0, 0.05, 30.0), True),      # 30 deg left with a left step
+    ((0.0, -0.10, 0.0), False),     # pure right
+    ((0.0, 0.0, -15.0), False),     # pure right turn
+    ((0.0, 0.0, 30.0), False),      # 30 deg on the spot
+])
+def test_description_examples_hold_on_the_shipped_bank(tmp_path, need, served):
+    """The cases the shift_stance description states, on the shipped walk bank (skipped without it)."""
+    bank = _real_walk_bank(tmp_path)
+    m, info = corrective_step(bank, [need[0], need[1], math.radians(need[2])], load_orchestrator_config(), load_pick_config())
+    assert (m is not None) is served, info
