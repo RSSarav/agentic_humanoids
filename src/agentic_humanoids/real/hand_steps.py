@@ -243,6 +243,9 @@ def summary_line(review: dict[str, Any]) -> str:
 def main(argv: list[str] | None = None) -> int:
     """CLI for ``scripts/real/g1_hands.sh``; returns the exit code.
 
+    ``kind`` exits 1 when ``summary.json`` names a hand schedule that is not ``<motion step>/hand_schedule.json`` or is
+    not there: a pick must not be taken for a press.
+
     Example (a run folder without a summary reads as a plan with a motion in step0 and no hand steps):
         >>> main(["kind", "/nonexistent/run"])
         step0 0 no
@@ -261,7 +264,15 @@ def main(argv: list[str] | None = None) -> int:
     plan = plan_hands(summary)
     if a.cmd == "kind":
         motion = plan["motion_step"]
-        schedule = motion is not None and (Path(a.run_dir) / motion / "hand_schedule.json").is_file()
+        want = f"{motion}/hand_schedule.json" if motion else None  # where g1_hands.sh takes the schedule from
+        if "hand_schedule" in summary:  # the planner's word (real.plan): a file left by an earlier plan does not count
+            named = summary["hand_schedule"]
+            if named and (named != want or not (Path(a.run_dir) / named).is_file()):
+                print(f"hand steps: summary.json names the hand schedule {named!r}: expected the file {want!r}", file=sys.stderr)
+                return 1
+            schedule = bool(named)
+        else:  # a summary without the key (written before picks existed): the file next to the motion step
+            schedule = want is not None and (Path(a.run_dir) / want).is_file()
         print(f"{motion or '-'} {len(plan['steps']) + len(plan['problems'])} {'yes' if schedule else 'no'}")
         return 0
     if a.cmd == "export":

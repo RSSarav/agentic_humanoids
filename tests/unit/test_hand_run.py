@@ -88,6 +88,18 @@ def test_review_grasp_not_held_fails():
     assert hr.summary_line(r) == "HAND REVIEW FAIL: 2/2 actions fired, latest 0.03 s late; right grasp at 0.30 s did not hold"
 
 
+def test_review_checks_that_a_typed_grasp_ran_as_that_type():
+    typed = {**SCHEDULE, "actions": [{**SCHEDULE["actions"][0], "grasp": "power"}, SCHEDULE["actions"][1]]}
+    r = hr.review_hands(typed, _with(1, grasp_type="power"))
+    assert r["passed"] and r["grasps"][0]["grasp_type"] == "power"
+    assert "right grasp (power) at 0.30 s HELD" in hr.summary_line(r)
+    r = hr.review_hands(typed, _with(1, grasp_type="fixed"))       # the tool ran without the grasp library
+    assert not r["passed"] and r["problems"] == ["right grasp at 0.30 s: ran as 'fixed', the schedule asks for 'power'"]
+    assert hr.review_hands(typed, GOOD)["problems"] == [
+        "right grasp at 0.30 s: the result does not say which grasp ran, the schedule asks for 'power'"]
+    assert hr.review_hands(SCHEDULE, _with(1, grasp_type="fixed"))["passed"]      # no type asked: nothing to compare
+
+
 def test_review_missing_fields_do_not_pass():
     r = hr.review_hands(SCHEDULE, _with(1, held=..., late_s=...))
     assert not r["passed"]
@@ -260,10 +272,16 @@ def test_stream_with_hands_sends_the_motion_and_starts_the_tool_at_the_send(cont
     assert lines.index("  t=  1.20 s  right release") < next(i for i, s in enumerate(lines) if s.startswith("sent ("))
 
 
+def _typed_grasps(tools: Path, *types: str) -> None:
+    """What typed grasps need next to the hand tool: the grasp library with these one-hand types, and hand_skill.py."""
+    (tools / "hand_grasps.json").write_text(json.dumps({"grasps": {k: {"stages": [{"name": "close"}]} for k in types}}))
+    (tools / "hand_skill.py").write_text("")
+
+
 def test_stream_passes_config_and_offset_and_drops_an_old_result(controller, pick):
     cfg = pick["tool"].parent / "gripper.json"
     cfg.write_text("{}")
-    (pick["tool"].parent / "hand_grasps.json").write_text("{}")      # next to the tool: typed grasps can run
+    _typed_grasps(pick["tool"].parent, "pinch")                       # next to the tool: typed grasps can run
     typed = [{**SCHEDULE["actions"][0], "grasp": "pinch"}, SCHEDULE["actions"][1]]
     pick["sched"].write_text(json.dumps({**SCHEDULE, "actions": typed}))
     (pick["out"] / "hand_result.json").write_text('{"old": true}')
@@ -293,6 +311,21 @@ def test_stream_refuses_a_schedule_that_does_not_fit(controller, pick, change, w
     pick["sched"].write_text(json.dumps({**SCHEDULE, **change}))
     res, msg, _ = _stream(controller, pick["motion"], "--hands", str(pick["sched"]), "--hand-tool", str(pick["tool"]))
     assert res.returncode == 3 and msg is None and why in res.stderr
+    assert not pick["calls"].exists()
+
+
+@pytest.mark.parametrize("types, skill, why", [(None, True, "hand_grasps.json cannot be read"),
+                                               (["power"], True, "has no one-hand grasp type pinch"),
+                                               (["pinch"], False, "typed grasps need hand_skill.py")])
+def test_stream_refuses_a_typed_grasp_the_robot_cannot_run(controller, pick, types, skill, why):
+    """Without the library the hand tool would run its fixed close instead of the planned type: nothing is sent."""
+    if types is not None:
+        _typed_grasps(pick["tool"].parent, *types)
+    if not skill:
+        (pick["tool"].parent / "hand_skill.py").unlink()
+    pick["sched"].write_text(json.dumps({**SCHEDULE, "actions": [{**SCHEDULE["actions"][0], "grasp": "pinch"}]}))
+    res, msg, _ = _stream(controller, pick["motion"], "--hands", str(pick["sched"]), "--hand-tool", str(pick["tool"]))
+    assert res.returncode == 3 and msg is None and why in res.stderr and "NOT SENT" in res.stderr
     assert not pick["calls"].exists()
 
 
@@ -765,6 +798,29 @@ def test_hand_only_plan_whose_grasp_does_not_hold_fails_run_and_review(box):
     assert json.loads((run_dir / "hand_steps_review.json").read_text())["passed"] is False
 
 
+def test_the_summary_says_whether_a_plan_has_a_hand_schedule(box, capsys):
+    """The planner's ``hand_schedule`` key decides, not a file an earlier plan left in the step folder."""
+    step = box.plan("r5", "press_stand", SCHEDULE)
+    summary = json.loads((step.parent / "summary.json").read_text())
+    for named, code, out in ((..., 0, "step0 0 yes\n"), ("step0/hand_schedule.json", 0, "step0 0 yes\n"), (None, 0, "step0 0 no\n"),
+                             ("step0/other.json", 1, ""), ("step1/hand_schedule.json", 1, "")):
+        (step.parent / "summary.json").write_text(json.dumps(summary if named is ... else {**summary, "hand_schedule": named}))
+        assert (hsteps.main(["kind", str(step.parent)]), capsys.readouterr().out) == (code, out), named
+    res = box.run("push", "r5")                                             # the last summary: a schedule that is not there
+    assert res.returncode == 1 and "could not read the hand part of plan r5" in res.stderr and box.commands("scp") == []
+
+
+def test_a_hand_step_before_a_pick_runs_before_the_picks_hand_state_is_set(box):
+    box.plan("r6", "pick_stand", SCHEDULE, [{**CLOSE, "step": "step0"}], step="step1")
+    assert box.run("push", "r6").returncode == 0
+    res = box.run("stream", "r6", typed="yes\n")
+    assert res.returncode == 0, res.stderr + res.stdout
+    ssh, hd = box.commands("ssh"), box.hand_dir("r6")
+    order = [next(i for i, c in enumerate(ssh) if text in c) for text in (
+        f"hand_run.py before {hd}/hand_schedule.json", "--phase before", "gripper.py open  --hand right", "stream_motion.py")]
+    assert order == sorted(order) and "--hands" in ssh[order[-1]]
+
+
 def test_push_stops_when_a_hand_step_cannot_run_or_the_plan_is_not_ready(box):
     box.plan("r3", None, None, [{**CLOSE, "command": "calibrate --hand right"}])
     res = box.run("push", "r3")
@@ -788,9 +844,10 @@ def test_motion_with_hand_steps_before_and_after(box, cmd, tail):
     assert res.returncode == 0, res.stderr + res.stdout
     steps_cmd = f"python3 {box.tools}/hand_run.py steps {hd}/hand_steps.json"
     ssh = box.commands("ssh")
-    assert ssh[-3:] == [f"{steps_cmd} --phase before --out {hd} --yes", f"python3 {box.tools}/stream_motion.py {motion} --port 5556{tail}",
+    assert ssh[-2:] == [f"python3 {box.tools}/stream_motion.py {motion} --port 5556{tail}",
                         f"{steps_cmd} --phase after --motion {motion} --out {hd} --yes"]
-    assert "gripper.py close  --hand right" in ssh[-4]
+    assert "gripper.py close  --hand right" in ssh[-3]                      # the press fist: set after the step before it
+    assert ssh.index(f"{steps_cmd} --phase before --out {hd} --yes") < len(ssh) - 3
     assert [a[0] for a in box.skill_argvs()] == ["release", "grasp"] and "waiting 0.6 s for the motion to finish" in res.stdout
 
     _robot_run_logs(box, "r4", None)
