@@ -347,3 +347,75 @@ scripts/remote/clifford/run_job.sh <gpu> logs/m0b_sort_probe_tall10.log .envs/so
 `final_rest_in_container` (+ `_given_pick`; added after the two runs above, whose stored `summary.json` predates it:
 their final-pose counts come from `pick_place_summary` applied to their `rows.jsonl`), the failure modes,
 `by_side`, `release_from_centre_mm` and `wall_s_per_episode`.
+
+## Place fix: palm grasp, table gate, closed-loop place, container detector (`t_sort_probe`, 2026-12-09)
+
+**Grasp = attachment abstraction** (fixed Dex3 fingers; sim weld, now only inside the palm region, then a 0.3 s snap
+to a canonical in-hand pose; every row has `attach_dist_mm`, `snap_mm`, `snap_deg`; every video frame while held says
+`ATTACHED: <cube> (sim weld, not a physical grasp)`). Same 9 cells and seeds as M0b (`t_sort_probe`, layouts 0-2 x
+seeds 0-2), 6 x 6 x 10 cm cubes, Isaac physics + SONIC, Isaac RTX world + close-up camera videos. Defaults of
+`configs/orchestrator_pick.yaml` at the run's commit (`config_snapshot.json` in each run dir):
+
+```bash
+AH_ISOLATE=bwrap scripts/remote/clifford/run_job.sh <gpu> logs/t_sort_fix_v3_L<L>.log env PYTHONPATH=src .envs/sonic/bin/python \
+  scripts/orchestrator/pick_run.py --task t_sort_probe --out runs/orchestrator/pick/t_sort_fix_v3/L<L> --layouts <L> \
+  --run-timeout-s 900 --resume --hard-exit --set "scenes.objects.cube_red.size=[0.06,0.06,0.10]" \
+  "scenes.objects.cube_green.size=[0.06,0.06,0.10]" "scenes.objects.cube_blue.size=[0.06,0.06,0.10]"
+# basket on a 0.5 m stand: add "scenes.basket_stand_m=0.5" (run t_sort_fix_stand, layouts 0 and 2)
+```
+
+| run (cells) | pick (PickDetector) | placed = at rest in the basket (ContainerRestDetector) | full (pick and place) | strict BasketDetector (087), alongside | release height (cube's lowest point above the rim) | measured release error xy (after corrections) |
+|---|---|---|---|---|---|---|
+| M0b `t_sort_probe_tall10` (before, 9) | 7/9 | 0/9 by the detector of the time (3/9 final pose in the basket) | 0/9 | 0/9 | 0.6 m planned (centre), not measured | not measured (cube 84-162 mm off at release, investigation) |
+| `t_sort_fix_v3` (9) | **9/9** (Wilson 95% 0.70-1.00) | **6/9** (0.35-0.88) | **6/9** | 3/9 | 0.42-0.62 m (median 0.51) | 13.9-23.8 mm (median 21.6) |
+| `t_sort_fix_stand` (basket on a 0.5 m stand; right-hand layouts 0 and 2, 6) | 6/6 | 6/6 | 6/6 | 2/6 | **0.002-0.071 m** (median 0.06) | 16.4-114.1 mm (median 26.0) |
+
+Per cell (`t_sort_fix_v3`; hand from `tasks.t_sort_probe.pick_hand: container` with the cross-body rule):
+
+| cell | hand | pick | placed | 087 | failure | attach mm | snap mm / deg | release above rim m | release err xy mm: first -> released | corrections |
+|---|---|---|---|---|---|---|---|---|---|---|
+| L0 s0 | right | 1 | 1 | 0 | - | 114.3 | 65.2 / 41.2 | 0.424 | 47.6 -> 20.6 | 2 |
+| L0 s1 | right | 1 | 1 | 0 | - | 93.0 | 57.1 / 30.2 | 0.513 | 43.1 -> 22.7 | 1 |
+| L0 s2 | right | 1 | 1 | 1 | - | 86.7 | 28.0 / 39.0 | 0.516 | 49.6 -> 13.9 | 1 |
+| L1 s0 | left | 1 | 0 | - | place: ik (no left-hand pose over the right-side basket) | 85.0 | 38.8 / 18.7 | - | - | - |
+| L1 s1 | left | 1 | 0 | - | place: ik | 89.6 | 38.4 / 20.4 | - | - | - |
+| L1 s2 | left | 1 | 0 | - | place: ik | 86.4 | 44.7 / 21.4 | - | - | - |
+| L2 s0 | right | 1 | 1 | 0 | - | 87.1 | 43.3 / 34.9 | 0.621 | 91.1 -> 19.7 | 1 |
+| L2 s1 | right | 1 | 1 | 1 | - | 81.7 | 32.6 / 18.4 | 0.511 | 64.0 -> 23.7 | 1 |
+| L2 s2 | right | 1 | 1 | 1 | - | 93.1 | 41.1 / 13.7 | 0.513 | 48.1 -> 23.8 | 1 |
+
+What the numbers say:
+- **Pick 9/9.** All attaches passed the palm-region rule. The attach distance (cube centre to palm point at the weld) was
+  81.7-114.3 mm: the region puts the cube 8.5 cm along the fingers, so ~85 mm is the intended pose. The snap then moved
+  the cube by 28-65 mm and 14-41 deg (median 41 mm). That displacement is part of the abstraction and is reported per pick.
+- **Place 6/9.** Every right-hand place succeeded (6/6); every left-hand place failed in planning (3/3, `ik`: no left-hand
+  pose over the right-side basket, the same reach limit M0b found: release points 0.52-0.55 m right of the pelvis). The left hand was used because the green cube is
+  0.19 m to the left (`cross_body_max_m`): a forced right-hand cross-body pick failed `ik_transit` in `t_sort_fix_v1` L1 s0.
+- **Closed loop.** The first measured release error was 43-91 mm (SONIC tracking plus pelvis drift, as in the
+  investigation); 1-2 corrections brought it to 13.9-23.8 mm in all 6 floor-basket cells (gate 30 mm). On the stand 4 of
+  6 ended within 30 mm; L0 s1 ended at 45.7 mm and L2 s0 at 114.1 mm after the 2 allowed corrections (released anyway,
+  both came to rest inside).
+- **Release height.** With the basket on the floor the right hand reaches over the opening only 0.42-0.62 m above the rim
+  (IK residual 389 mm at 0.06 m, 19.8 mm at 0.50 m in v2 L2 s0); every drop still came to rest inside (container detector).
+  On a 0.5 m stand the release is 2-71 mm above the rim.
+- **Strict BasketDetector** (087, kept alongside): 3/9 and 2/6, it fails cubes that land, bounce or tip inside.
+- **3-colour sort**: not run. `t_sort_probe` has one basket; there is no three-bucket pick scene yet (`sort_bins.yaml`
+  is only the M0a kinematic sweep).
+
+Runs on the way (same commit family, not counted above): `t_sort_fix_v1` (pick_hand forced to the basket side, side_palm
+`pre_out_m` 0.025; stopped after 4 cells: L0 s0 the fingertips knocked the cube over during the transit (SONIC yawed the
+hand ~35 deg inward), L1 s0/s1 cross-body right-hand picks failed, L2 s0 the walk prefix `53_n@67` overshot 0.91 m vs
+0.755 m calibrated), `t_sort_fix_v2` (stopped after 2 cells: both places `ik` with release clearances <= 0.50 m).
+
+Videos (Isaac RTX, `<cell>/video/{world_camera,closeup_camera,composite}.mp4`): success
+`runs/orchestrator/pick/t_sort_fix_v3/L0/t_sort_probe_L0_s0/` (cube against the palm at 19.4-21.5 s, released at 35.9 s,
+on its side inside the basket at 40.5 s), failure `runs/orchestrator/pick/t_sort_fix_v3/L1/t_sort_probe_L1_s0/` (left hand
+holds the green cube, `place(basket) ERROR (ik)`), low release `runs/orchestrator/pick/t_sort_fix_stand/L2/t_sort_probe_L2_s0/`.
+
+**Hand-table collision in Isaac** (`scripts/orchestrator/table_collision_probe.py`, run `table_collision_probe_v3`): an
+IK reference commands the right hand's plate 6 cm below the table top (palm commanded up to 113 mm above the top, then
+down). Measured: no hand vertex went more than 0.8 mm into the 4 cm table-top slab (144 steps touching it); the palm stayed
+at or below 33 mm under the top and ended 173 mm from its command, while the same motion 0.22 m in front of the table
+(control) ended 49 mm from its command. Verdict: **the hand and the table collide** (PhysX stops the hand at the slab's
+edge and underside). The kinematic clearance gate (`clearance.gate: true`) therefore re-plans (up to 3 times, +1 cm) or
+fails with `plan_collision` before execution; in `t_sort_fix_v3` no plan needed a re-plan (`clearance_replans` 0 in 9/9).
