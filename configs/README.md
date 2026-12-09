@@ -20,6 +20,7 @@ This README is drafted from each file's own docstring or header comment (`script
 | `orchestrator_pick.yaml` | Pick / place execution through SONIC (orchestrator.pick; issues 061 tabletop side pick, 062 ground pick, |
 | `orchestrator_retry.yaml` | Failure handling / retry policy (issue 079). Loaded by agentic_humanoids.orchestrator.retry.load_retry_policy(). |
 | `perception.yaml` | Perception module (src/agentic_humanoids/perception). Loaded by perception.config.load_perception_config(). |
+| `release_scan.yaml` | Pre-release history scan (`scripts/tools/release_scan.py`): secret / hygiene regex rules, large-blob threshold, git-ignored local files whose host and user values are searched for. |
 | `render.yaml` | Render module defaults (src/agentic_humanoids/render). All numbers here are overridable per call. |
 | `skill_semantics.yaml` | Agent-facing skill semantics (issues 072/076). OWNED BY THE AGENT MODULE; configs/skills.yaml is owned by motiongen. |
 | `skills.yaml` | Skill catalogue, version 2 (plan_generalist_mvp M1; issue 030 before it): the single source of truth for generation, execution, success detection and the agent. Schema `schemas/skill.py`, loader `agentic_humanoids.skills`; `motiongen.registry` reads it through `skills.legacy_view`. |
