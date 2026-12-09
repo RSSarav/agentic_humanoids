@@ -7,6 +7,24 @@ every job on every branch, its exit code (or `running`) and its last result line
 
 **Last update:** 2026-12-09 (wave 1 merged into main; wave 2 started). Videos: `scripts/cluster/ah_remote.sh media` (and with `AH_CLUSTER=clifford`) copies every video into `outputs/<cluster>/<branch>/runs/`.
 
+## Wave 3 (in progress): everything except the real robot
+
+User request (2026-12-09): do every remaining item except hardware (section F of the remaining list). Two workflows, because the
+sort work builds on the place fix that is still finishing.
+
+**Wave 3a (running):** each ticket is built on its own branch, reviewed by an independent agent, fixed, then merged.
+
+| Lane | Tickets (in order) | What |
+|---|---|---|
+| Generalist motion | M1 → M2 → (M3, M12, P2 in parallel) | skills as config data with exact parity; one retargeter + generator interface; free-text motion end to end with a prompt-fidelity check; Kimodo generator; per-cell API-1 table |
+| UI | M7 → M8 | event stream of everything the agent does; web app (Isaac video + agent chat timeline + detectors + "why?") with replay |
+| Leftovers | A-fixes | true close-up camera, banner clipping, absolute wrist angle for the agent, wrist-pitch cause, flaky/order-dependent tests, gripper README lines |
+| Release | P4-licence | licence and weights review, secrets/host-name scan (nothing is published) |
+
+**Wave 3b (starts when the place fix merges):** M4 executor registry + WorldState → M5 three-bucket sort scene and scripted sort →
+agent semantics → M6 live Claude sort in Isaac → M11 benchmark; M9 live UI; M14 new skills as data; P1 camera-only perception and VLM
+input; M10 walking if needed; paper draft.
+
 ## Wave 2 (in progress): videos, wrist, honest place
 
 Wave 1 is merged into `main` (all six branches). Wave 2 runs as one workflow; each ticket is built on its own branch,
