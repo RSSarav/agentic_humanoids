@@ -5,7 +5,18 @@ time with `scripts/cluster/ah_remote.sh jobs` (bluesclues) and `AH_CLUSTER=cliff
 every job on every branch, its exit code (or `running`) and its last result line. Each ticket runs on its own branch
 `wave1/<ticket>` (GitHub) and its own cluster worktree.
 
-**Last update:** 2026-12-09 10:40 UTC. Videos: `scripts/cluster/ah_remote.sh media` (and with `AH_CLUSTER=clifford`) copies every video into `outputs/<cluster>/<branch>/runs/`.
+**Last update:** 2026-12-09 (wave 1 merged into main; wave 2 started). Videos: `scripts/cluster/ah_remote.sh media` (and with `AH_CLUSTER=clifford`) copies every video into `outputs/<cluster>/<branch>/runs/`.
+
+## Wave 2 (in progress): videos, wrist, honest place
+
+Wave 1 is merged into `main` (all six branches). Wave 2 runs as one workflow; each ticket is built on its own branch,
+GPU-validated on clifford (Isaac RTX cameras only work there), reviewed by an independent agent, then merged.
+
+| Ticket | Kind | What | State |
+|---|---|---|---|
+| `wave2/isaac-video` | feature | Every Isaac run records the Isaac RTX camera (world + table close-up + side-by-side), >= 1280x720, >= 25 fps, overlay with sim time, skill and "ATTACHED (sim weld)". MuJoCo replays stay for debugging only and are stamped "KINEMATIC REPLAY" | building |
+| `wave2/rotate-wrist` | feature | `rotate_wrist(side, axis, angle_deg)`: a mechanical skill (minimum-jerk on one wrist joint from the measured pose, joint limits, tracked by SONIC); no diffusion or training. The agent can call it, including while holding a cube | building |
+| `wave2/place-fix` | feature | Honest grasp (attach only with the cube between the fingers, snapped into the palm), table-collision check measured and the clearance gate on, release just above the rim, closed-loop release, "placed = comes to rest inside the bucket" detector, hand on the bucket's side; re-run M0b grid | waits for the camera merge |
 
 ## Wave 1: probes (investigations) and the first feature
 
