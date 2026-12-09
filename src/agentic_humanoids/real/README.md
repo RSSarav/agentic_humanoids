@@ -40,6 +40,8 @@ D435i RGB-D + lowstate --> real.capture: pelvis pose from feet + IMU, camera pos
 | `pick_step.py` | `plan_pick_step` (called by `RealPressExecutor` for `pick.skill_id`), `bank_pick_motion`, `agent_registry` / `driver_factory` with the pick skill |
 | `pick_bimanual.py`, `pick_bimanual_config.py` | two-hand variant of the pick for a box too wide for one hand, pure functions: `two_hands_wanted`, `clamp_geometry`, `pose_ik`, `clamp_motion`, `squeeze_estimate`, `with_set_down`, `export_bimanual`, `clamp_checks`, `clamp_schedule`; config model `PickBimanualCfg` |
 | `pick_bimanual_step.py` | `plan_bimanual_step` (called by `plan_pick_step` when `two_hands_wanted`) |
+| `pick_top.py` | grasp from above for `pick_stand` (`configs/real/pick_top.yaml`): `top_variant`, `top_grasp_geometry`, `top_margins`, `top_grasp_type`, `top_config`, `check_top_grasp` |
+| `pick_top_motion.py` | arm motion of a top grasp: `top_pick_ik` (`early_arrival`, `approach_offsets`, `descent_offsets`, `approach_raise`, `hold_pose_shift`) |
 | `grasp_library.py` | scripted grasp types for the Inspire hands (`configs/real/hand_grasps.yaml`): `load_grasp_library`, `select_grasp`, JSON for the robot |
 | `hand_skill_plan.py` | the agent skills `close_hand` / `open_hand`: `hand_skills`, `build_hand_step`, `add_to_schedule` |
 | `hand_step.py` | the two hand skills in a plan: `agent_registry` / `driver_factory` with them, `plan_hand_step` (called by `RealPressExecutor`), `summarize` (`hand_steps` in `summary.json`) |
@@ -149,6 +151,44 @@ it; a walk before a pick aims the press hand target.
   the two side faces, lifted, set back down and released. Same step folder and summary keys; no bank entries needed.
   Geometry, the squeeze and what is not verified: `docs/hand_skills.md`, "Two-hand pick".
 
+### Top grasp (`real.pick_top`, `real.pick_top_motion`, `configs/real/pick_top.yaml`)
+The agent asks for `pick_stand` as before. When the side grasp refuses the object as too low or too wide
+(`pick_top.after_side_refusals`) the planner tries a grasp from above: palm down, fingers forward, the straight thumb
+at the object's near face, the index and middle fingertips coming down behind its far face. `plan.json`
+`grasp.variant` is `side` or `top` (null when both refuse) and `grasp.variant_why` says why; a top plan adds
+`grasp.side_refusal` and `grasp.top` (`margins`, `margins_at_grasp`, `grasp_type`, `ik`). Step folder, `summary.json`
+keys, `export` keys and the schedule's shape are the side pick's; the grasp action carries the grasp type:
+`{"t_s": 6.84, "frame": 342, "hand": "right", "action": "grasp", "grasp": "tripod"}`.
+
+* **Bank**: 300 of the 301 clips of DreamControl's released `Pick_Top_real1`, under `pick_top_stand` (commands and
+  measurements: `scripts/real/build_dc_pick_bank.py`). At the contact frame the wrist is within 2.6 deg of palm
+  down and the hand rests 0.87-0.89 m above the floor, so over a 0.90 m table the clip is moved up about 0.15 m
+  (`pick_top.bank_max_distance_m`).
+* **Hand geometry** (Unitree's URDF, not measured): with the thumb across the palm its tip is 0.112 m below the
+  wrist axis, the lowest point. The fingertips start 0.013 m below it and come down and back as they close, to at
+  most 0.080 m. The hand closes along its own length, so the object's size along the hand is what must fit.
+* **Where the hand stops** (`top_grasp_geometry`): the thumb tip `gripper.table_clearance_m` + `pick.table_margin_m`
+  above the table, so the wrist is 0.137 m above it; the object the same distance from the thumb and from where the
+  fingertips pass its top edge. Refused: `object_too_low` (the fingertips do not get `min_finger_below_top_m` below
+  the top edge: cubes under about 0.065 m on a table), `object_too_wide` (less than `min_x_tolerance_m` on each
+  side: over about 0.105 m), `wrist_not_palm_down`. For a 0.10 m cube the margins are 0.005 m on each side and the
+  fingertips 0.009 m below the top edge.
+* **Grasp type** (`top_grasp_type`): `select_grasp`'s choice when its pre-shape has the thumb across the palm
+  (`pick_top.grasp_types`), else `tripod`. For the 0.10 m cube `select_grasp` gives the two-hand clamp, and for
+  0.08 m `power`, which closes the fingers with the thumb out to the side; both become `tripod`, whose guessed
+  width range (0.02-0.06 m) does not cover them. The plan is for a hand that travels pre-shaped, thumb across the
+  palm, which is what `inspire_hand.py track --grasps` does with a typed grasp; without `--grasps` the tracker
+  closes the fingers with the thumb out to the side, which is not this grasp.
+* **Motion** (`top_pick_ik`, in place of API-1's arm IK for this grasp): the clip's hand path is moved onto the hand
+  target with the clip's wrist orientation kept in every frame; the way down is straight from where the thumb tip
+  is 0.03 m above the object's top and ends at rest two clip frames before the contact frame (the clips stop from
+  0.5 m/s within one frame); the approach is raised where a hand point, or on the way back the held object's
+  bottom, would be over the table lower than allowed. A hand pose the arm cannot hold fails with
+  `TARGET_UNREACHABLE` (`pose_shift_residual`).
+* **Checks**: those of the side pick with the top grasp's envelope (fingertips of the open, thumb-across and closed
+  poses, the closing paths, the palm), plus `check_top_grasp`: the margins of the exported pose the hand closes in
+  and the thumb's distance from the near face on the way down.
+
 Not verified:
 * The sim gate has not been run on a pick. Its arithmetic passes on a perfect log of a pick reference (unit test);
   it checks the arm only (no fingers, no object) and its messages say "fist" and "face".
@@ -156,6 +196,11 @@ Not verified:
 * `grasp_center_offset_m`, `max_grasp_width_m` and `pick.hand_points_open` come from Unitree's URDF via HD-05, not
   from measurements on our hands.
 * The Claude provider has not been asked for a pick; the keyword fallback has (unit tests).
+* Top grasp: not run in simulation or on the robot. The `tripod` type is a guess in `hand_grasps.yaml` and has not
+  closed on a real object; a 0.07-0.10 m cube is outside its guessed width range. The margins are 0.003-0.008 m
+  (fingertips 0.006-0.010 m below the top edge) against a sim-gate aim tolerance of 0.05 m; the hand numbers are
+  link-frame origins from the URDF, finger thickness not included. A `close_hand` step after the pick replaces the
+  pick's grasp action, type included (`real.hand_step`).
 
 ## Scope and limits (stated plainly)
 * One skill: `press_button_stand` used as "touch/press/tap an object" with the right fist (left if the object is left

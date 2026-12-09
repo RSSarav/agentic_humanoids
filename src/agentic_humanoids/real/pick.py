@@ -367,22 +367,26 @@ def export_pick(motion: CanonicalMotion, cfg: RealConfig, table_z: float | None 
     return arrays, info, safety
 
 
-def hand_schedule(info: dict[str, Any], arm: str, cfg: RealConfig) -> dict[str, Any]:
+def hand_schedule(info: dict[str, Any], arm: str, cfg: RealConfig, grasp_type: str | None = None) -> dict[str, Any]:
     """``hand_schedule.json`` of a pick step: open ``arm``'s hand before the motion, ``grasp`` at the start of the dwell.
 
     Times and frames are those of the exported motion (after slow-down, blends and the dwell). With ``pick.release`` a
     ``release`` action is added ``pick.release_before_end_s`` before the motion ends; without it the hand keeps holding.
+    ``grasp_type`` (a type of ``configs/real/hand_grasps.yaml``) is written on the grasp action as ``"grasp"``, the key
+    ``real.hand_skill_plan.add_to_schedule`` uses.
 
     Example:
         >>> from agentic_humanoids.real.config import load_real_config
         >>> info = {"num_frames": 1500, "duration_s": 30.0, "grasp_frame": 615}
         >>> hand_schedule(info, "right", load_real_config())
         {'version': 1, 'motion': 'pick_stand', 'fps': 50, 'frames': 1500, 'duration_s': 30.0, 'arm': 'right', 'before': [{'hand': 'right', 'action': 'open'}], 'actions': [{'t_s': 12.3, 'frame': 615, 'hand': 'right', 'action': 'grasp'}]}
+        >>> hand_schedule(info, "right", load_real_config(), "tripod")["actions"]
+        [{'t_s': 12.3, 'frame': 615, 'hand': 'right', 'action': 'grasp', 'grasp': 'tripod'}]
     """
     from agentic_humanoids.real.export import FPS
 
     n, g = int(info["num_frames"]), int(info["grasp_frame"])
-    actions = [{"t_s": round(g / FPS, 3), "frame": g, "hand": arm, "action": "grasp"}]
+    actions = [{"t_s": round(g / FPS, 3), "frame": g, "hand": arm, "action": "grasp", **({"grasp": grasp_type} if grasp_type else {})}]
     if cfg.pick.release:
         r = max(g + 1, n - 1 - int(round(cfg.pick.release_before_end_s * FPS)))
         actions.append({"t_s": round(r / FPS, 3), "frame": r, "hand": arm, "action": "release"})
