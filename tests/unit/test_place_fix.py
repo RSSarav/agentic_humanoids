@@ -270,11 +270,28 @@ def test_resolve_correction_diverges_under_sonic_joint_caps():
 
 
 @pytest.mark.slow
+def test_local_correction_converges_under_sonic_joint_caps():
+    """The local correction alone (place IK NOT boxed, so the caps bite as on SONIC): it stays on the arm branch
+    (command changes < 40 deg) and converges where the re-solve diverged."""
+    place, _ = _sort_place(load_pick_config(["place.ik_joint_limits_deg={}"]), 4, "cube_blue", cap=_SONIC_CAP)
+    pm, pe = place.metrics, place.provenance.extra
+    corr = pe["release_corrections"]
+    assert corr[0]["err_xy_mm"] > 30.0 and pm["release_corrections"] >= 1, corr
+    assert all((c.get("cmd_jump_deg") or 0.0) < 40.0 for c in corr), corr
+    assert place.status.value == "SUCCEEDED" and pm["release_gate_ok"] and corr[-1]["err_xy_mm"] < 30.0, corr
+
+
+@pytest.mark.slow
 def test_trackable_place_ik_and_local_correction_place_under_sonic_joint_caps(pcfg):
     """Same scene with the fix: the boxed IK stays where the arm tracks, the place succeeds inside the 30 mm gate."""
     place, _ = _sort_place(pcfg, 4, "cube_blue", cap=_SONIC_CAP)
     pm, pe = place.metrics, place.provenance.extra
     assert place.status.value == "SUCCEEDED" and pm["release_gate_ok"] and pm["release_err_xy_mm"] < 30.0, pe["release_corrections"]
+
+
+#: joint bias that leaves the first check over the opening but outside the 30 mm gate (t_sort_probe layout 0, clifford
+#: CPU probe with no correction: 0.03 -> 23.6 mm inside, 0.04 -> 30.4 mm inside, 0.06 -> 44.1 mm outside)
+BIAS_INSIDE = 0.045
 
 
 def _inject_branch_jump(monkeypatch, dq_rad: float = 0.5):
@@ -300,11 +317,10 @@ def test_correction_never_moves_an_inside_object_out(pcfg, monkeypatch):
     pm, pe = place.metrics, place.provenance.extra
     corr = pe["release_corrections"]
     assert corr[0]["inside"] and not corr[0]["ok"], corr  # over the opening, outside the 30 mm gate
-    assert corr[1]["err_xy_mm"] > corr[0]["err_xy_mm"], corr  # the (injected) jump made it worse
+    assert not corr[1]["inside"] and corr[1]["err_xy_mm"] > corr[0]["err_xy_mm"], corr  # the (injected) jump: off the opening
     assert pe["release_correction_stop"] == "error_grew" and pe["release_reverted_to"] == 0 and pm["release_reverted"], corr
-    assert corr[-1]["inside"] and pm["released"] and pm["release_inside_opening"], corr
-    if not corr[1]["inside"]:
-        assert corr[-1]["revert_to"] == 0
+    assert len(corr) == 3 and corr[-1]["revert_to"] == 0 and corr[-1]["inside"], corr  # back over the opening
+    assert pm["released"] and pm["release_inside_opening"] and place.status.value == "SUCCEEDED", (pe.get("failure_mode"), corr)
 
 
 def test_correction_out_of_the_opening_without_keep_inside_is_refused(pcfg, monkeypatch):
