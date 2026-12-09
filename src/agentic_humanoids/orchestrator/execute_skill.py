@@ -23,6 +23,10 @@ Pipeline for the button skills (``press_button`` = walk up then press, ``press_b
    the clip's pre-reach hold is shorter (default ``cut``)
 7. metrics + error decomposition, run directory (issue 080 layout), ``ExecutionResult``
 
+Dispatch (plan M4): ``register_skill_executor`` overrides first, then the executor kind of the skill id
+(``configs/orchestrator_executors.yaml``, :mod:`~.executors`: picks / place / walk / named clips / return_to_ready), then
+the press path below (every id the map does not list: aliases and the UNKNOWN_SKILL / not-executable errors unchanged).
+
 Status: SUCCEEDED = executed + detector success; TASK_FAILED = executed, no success; ABORTED = robot fell / tracking
 fault; ERROR = could not execute. ``closed_loop=False`` reproduces the open-loop behaviour (060.1 / C1, C1b): no
 measurement after the request, one approach chosen from the request pose, reach planned for the nominal pelvis
@@ -86,9 +90,9 @@ from agentic_humanoids.orchestrator.metrics import press_metrics
 from agentic_humanoids.orchestrator.motion_ops import (
     ARM_IDX, blend_arms_from, blend_body_from, body_leadin_motion, reanchor, reference_lead_steps, reference_root_pos,
 )  # fmt: skip
-from agentic_humanoids.orchestrator.pick import PICK_SKILLS
-from agentic_humanoids.orchestrator.play_motion import PLAY_MOTION_SKILL
-from agentic_humanoids.orchestrator.walk import WALK_SKILLS
+from agentic_humanoids.orchestrator.pick import PICK_SKILLS  # noqa: F401 - re-exported (orchestrator.events)
+from agentic_humanoids.orchestrator.play_motion import PLAY_MOTION_SKILL  # noqa: F401 - re-exported
+from agentic_humanoids.orchestrator.walk import WALK_SKILLS  # noqa: F401 - re-exported
 from agentic_humanoids.orchestrator.regrounding import (
     MotionSource, PoseProvider, ReachPlan, ReGrounder, nominal_pelvis, workspace_verdict,
 )  # fmt: skip
@@ -179,23 +183,28 @@ def validate_request(req: SkillRequest, registry: Any = None) -> tuple[str | Non
         >>> validate_request(SkillRequest(skill_id="press_button"))[1].code.value
         'INVALID_REQUEST'
     """
+    from agentic_humanoids.orchestrator.executors import kind_for_skill
     from agentic_humanoids.orchestrator.skill_executors import get_skill_executor
 
     ext = get_skill_executor(req.skill_id)
     if ext is not None:  # a registered executor (orchestrator.skill_executors) owns its validation
         e = ext.validate(req) if ext.validate is not None else None
         return (None, e) if e is not None else (req.skill_id, None)
-    if req.skill_id in PICK_SKILLS:  # orchestrator.pick (061/062/083) validates its own requests
-        return req.skill_id, None
-    if req.skill_id == PLAY_MOTION_SKILL:  # orchestrator.play_motion (155): a named clip, no target
-        from agentic_humanoids.orchestrator.play_motion import validate_play_motion
+    kp = kind_for_skill(req.skill_id)  # executor kind (configs/orchestrator_executors.yaml, plan M4)
+    if kp is not None:
+        kind, params = kp
+        return kind.validate(req, params, registry) if kind.validate is not None else (req.skill_id, None)
+    return _validate_press(req, registry)
 
-        e = validate_play_motion(req)
-        return (None, e) if e is not None else (req.skill_id, None)
-    if req.skill_id in WALK_SKILLS:  # orchestrator.walk: SONIC's planner walks; only a finite target is needed
-        ok = req.target is not None and bool(np.all(np.isfinite(np.asarray(req.target.position, dtype=float))))
-        return (req.skill_id, None) if ok else (None, invalid_request("walk_to needs a finite target", stage="request",
-                                                                      detail={"reason": "missing_target"}))
+
+def _validate_press(req: SkillRequest, registry: Any = None) -> tuple[str | None, ErrorInfo | None]:
+    """Press-path validation: registry aliases, executable press skills, a finite target (UNKNOWN_SKILL for ids the
+    registry does not know, INVALID_REQUEST ``skill_not_executable`` for known ones API-2 cannot run).
+
+    Example:
+        >>> _validate_press(SkillRequest(skill_id="reach", target={"position": [1, 0, 1]}))[1].detail["reason"]
+        'skill_not_executable'
+    """
     sid = req.skill_id
     try:
         from agentic_humanoids.motiongen.registry import load_registry
@@ -332,18 +341,24 @@ def _execute_skill(req: SkillRequest, runtime: OrchestratorRuntime, *, closed_lo
             return ext.run(req, runtime, run_dir=run_dir)
         except Exception as e:  # noqa: BLE001
             return _result(req, ExecutionStatus.ERROR, error=from_exception(e, stage="execute_skill"))
-    if req.skill_id == PLAY_MOTION_SKILL:  # registration: named SONIC example clips, open loop (orchestrator.play_motion)
-        from agentic_humanoids.orchestrator.play_motion import execute_play_motion
+    from agentic_humanoids.orchestrator.executors import kind_for_skill
 
-        return execute_play_motion(req, runtime)
-    if req.skill_id in PICK_SKILLS:  # registration: picks / place run in orchestrator.pick (runtime.extra["pick"])
-        from agentic_humanoids.orchestrator.pick.execute import execute_pick_skill
+    kp = kind_for_skill(req.skill_id)  # executor kind (configs/orchestrator_executors.yaml, plan M4)
+    if kp is not None:
+        kind, params = kp
+        return kind.run(req, runtime, params, run_dir=run_dir, closed_loop=closed_loop, condition=condition)
+    return _execute_press(req, runtime, closed_loop=closed_loop, run_dir=run_dir, condition=condition)
 
-        return execute_pick_skill(req, runtime, closed_loop=closed_loop, run_dir=run_dir, condition=condition)
-    if req.skill_id in WALK_SKILLS:  # registration: SONIC planner walk (orchestrator.walk; runtime.extra["walk"])
-        from agentic_humanoids.orchestrator.walk import execute_walk_skill
 
-        return execute_walk_skill(req, runtime)
+def _execute_press(req: SkillRequest, runtime: OrchestratorRuntime, *, closed_loop: bool | None = None,
+                   run_dir: str | Path | None = None, condition: str | None = None) -> ExecutionResult:  # fmt: skip
+    """Press path (kind ``generated_reach`` without grasp, and every id the executor map does not list). Never raises.
+
+    Example:
+        >>> from agentic_humanoids.orchestrator.fakes import make_fake_runtime
+        >>> _execute_press(SkillRequest(skill_id="make_sandwich", target={"position": [1, 0, 1]}), make_fake_runtime()).error.code.value
+        'UNKNOWN_SKILL'
+    """
     t0 = time.time()
     timings: dict[str, float] = {}
     extra: dict[str, Any] = {}

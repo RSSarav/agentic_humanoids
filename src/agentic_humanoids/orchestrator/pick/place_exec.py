@@ -130,13 +130,14 @@ def run_place(req, rt, extra: dict, timings: dict, writer) -> Any:
         return _result(req, ExecutionStatus.ERROR, metrics=metrics, extra=extra,
                        error=invalid_request("place needs a held object (precondition holding(*))", stage="request",
                                              detail={"reason": "not_holding"}))  # fmt: skip
-    aabb = (sim.spec.extras or {}).get("basket_inner_aabb")
-    if aabb is None:
-        if req.target is None:
-            return _result(req, ExecutionStatus.ERROR, metrics=metrics, extra=extra, error=invalid_request("place needs a container", stage="request"))
-        c = np.asarray(req.target.to_world() if req.target.frame == "world" else req.target.frame_pose_world.to_pose().apply(req.target.position))
-        hw, fz = plc.fallback_container_half_m, plc.fallback_container_floor_z_m
-        aabb = [[c[0] - hw, c[1] - hw, fz], [c[0] + hw, c[1] + hw, float(c[2])]]
+    from agentic_humanoids.orchestrator.executors.place import container_inner_aabb
+
+    aabb, src, why = container_inner_aabb(req, sim.spec.extras, plc.fallback_container_half_m, plc.fallback_container_floor_z_m)
+    if aabb is None:  # multi-container scenes (M5): extras["containers"][object_id]; else the 083 basket; else the target
+        extra["failure_mode"] = "request"
+        return _result(req, ExecutionStatus.ERROR, metrics=metrics, extra=extra,
+                       error=invalid_request(f"place needs a container ({why}: {req.object_id!r})", stage="request", detail={"reason": why}))  # fmt: skip
+    extra["container_id"], extra["container_source"] = req.object_id, src
     lo, hi = np.asarray(aabb[0], dtype=np.float64), np.asarray(aabb[1], dtype=np.float64)
     o = sim.objects()[held]
     r = _held_radius(o)

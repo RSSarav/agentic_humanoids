@@ -123,6 +123,11 @@ def _executor_of(skill_id: str) -> str:
         return "pick"
     if skill_id in WALK_SKILLS:
         return "walk"
+    from agentic_humanoids.orchestrator.executors import kind_for_skill
+
+    kp = kind_for_skill(skill_id)
+    if kp is not None and kp[0].name == "ready":
+        return "ready"
     return "press"
 
 

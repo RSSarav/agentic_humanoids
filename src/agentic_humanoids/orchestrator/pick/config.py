@@ -8,7 +8,7 @@ Example:
     >>> cfg.reference.lift_m, cfg.grasp.style, cfg.skills["pick_ground"], cfg.motion_source.mode
     (0.2, 'side_palm', 'ground', 'bank_only')
     >>> sorted(cfg.tasks), cfg.tasks["t061"].targets
-    (['t061', 't062', 't062_stand26', 't082', 't083', 't_sort_probe'], ['mug_red', 'box_blue', 'ball_green'])
+    (['t061', 't062', 't062_stand26', 't082', 't083', 't200_sort', 't_sort_probe'], ['mug_red', 'box_blue', 'ball_green'])
 """
 
 from __future__ import annotations
@@ -20,7 +20,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from agentic_humanoids.common.config import ConfigModel, load_config
 
 __all__ = ["PickConfig", "load_pick_config", "GraspCfg", "ReferenceCfg", "PickServoCfg", "PickApproachCfg", "CorrectiveStepCfg",
-           "PlaceCfg", "TaskCfg", "ScenesCfg"]  # fmt: skip
+           "PlaceCfg", "TaskCfg", "ScenesCfg", "SortCfg"]  # fmt: skip
 
 
 class _Sub(BaseModel):
@@ -138,6 +138,9 @@ class ReferenceCfg(_Sub):
     min_ramp_frames: int = 20
     transit_speed_mps: float = 0.25
     transit_rot_frac: float = 0.4
+    transit_level_first: bool = False
+    transit_level_rot_frac: float = 0.6
+    transit_level_hold_s: float = 0.4
     transit_max_err_m: float = 0.025
     transit_blend_s: float = 0.4
     retract_blend_s: float = 0.5
@@ -342,7 +345,7 @@ class TaskCfg(_Sub):
         [0]
     """
 
-    scene: Literal["table", "ground", "ball_basket"]
+    scene: Literal["table", "ground", "ball_basket", "sort"]
     objects: list[str] = Field(default_factory=list)
     targets: list[str] = Field(default_factory=list)
     target: str | None = None
@@ -362,6 +365,28 @@ class TaskCfg(_Sub):
     platform_height_m: float | None = None
     pick_hand: Literal["auto", "container"] = "auto"
     cross_body_max_m: float = 0.05
+
+
+class SortCfg(_Sub):
+    """The 3-cube colour sort scene (plan M5, ``sort:``; :func:`~.scenes.sort_scene`). Bucket sites come from
+    ``configs/sim/scenes/sort_bins.yaml`` ``layouts.candidates`` (robot_base of the sort stance).
+
+    Example:
+        >>> SortCfg().stand_m, SortCfg().colors
+        (0.5, ['red', 'green', 'blue'])
+    """
+
+    stance_xy_yaw: tuple[float, float, float] = (0.28, 0.0, 0.0)
+    stand_m: float = 0.5
+    colors: list[str] = Field(default_factory=lambda: ["red", "green", "blue"])
+    rotate_colors: bool = True
+    cube_size: tuple[float, float, float] = (0.06, 0.06, 0.10)
+    single_y_abs: tuple[float, float] = (0.08, 0.14)
+    inner_y_abs: tuple[float, float] = (0.035, 0.06)
+    outer_y_abs: tuple[float, float] = (0.195, 0.205)
+    min_gap_m: float = 0.05
+    stand_color_name: str = "gray"
+    final_hold_s: float = 1.5
 
 
 class ExperimentCfg(_Sub):
@@ -397,6 +422,7 @@ class PickConfig(ConfigModel):
     clearance: ClearanceCfg = ClearanceCfg()
     scenes: ScenesCfg
     tasks: dict[str, TaskCfg] = Field(default_factory=dict)
+    sort: SortCfg = SortCfg()
     experiment: ExperimentCfg = ExperimentCfg()
 
 

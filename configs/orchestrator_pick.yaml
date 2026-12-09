@@ -126,6 +126,10 @@ reference:                      # executed block after the clip's reach (enginee
   min_ramp_frames: 20           # ground profile: the clip's reach is blended toward the reach-end pose over >= this many frames
   transit_rot_frac: 0.4         # first transit leg: the hand rotation completes at this fraction of the rise (spread over the whole
                                 # rise it swung the fingertips 4-9 cm under the table edge in the kinematic check)
+  transit_level_first: true     # M5: try the level_first transit first (rise beside the approach line while levelling the fingers,
+  transit_level_rot_frac: 0.6   #   rotation done at this fraction of the rise, hold, then straight in). rise_first levels the fingers
+  transit_level_hold_s: 0.4     #   while moving toward the object: SONIC lagged that rotation and the fingertips knocked the cube
+                                #   over (t_sort_fix_v4 L2 s2, measured: fingers still 64 deg below level at contact). false = before
   transit_max_err_m: 0.025      # a collision-free transit may miss its path by this much (it only has to clear the table) ...
   transit_blend_s: 0.4          # ... the exact reach-end pose is then blended in over this time
   retract_blend_s: 0.5          # clip_retract: the arm is blended back to the clip's contact pose over this time, then the clip resumes
@@ -369,6 +373,26 @@ tasks:                          # seeded runs (scripts/orchestrator/pick_run.py)
     cross_body_max_m: 0.05      # ... unless the cube is further than this across the body (spawn frame): then the cube's side.
                                 # A cross-body right-hand pick of a cube at y +0.19 failed ik_transit (t_sort_fix_v1 L1 s0): the walk
                                 # bank cannot step sideways
+
+  t200_sort:                    # M5: scripted 3-colour sort. Table + 3 cubes (6 x 6 x 10 cm, sort.cube_size) + 3 buckets (red,
+    scene: sort                 # green, blue) on 0.5 m stands at the M0a layouts (sort_bins.yaml layouts.candidates; layout = index).
+    objects: [cube_red, cube_green, cube_blue]   # each cube lies on the side of its bucket's hand (the placing hand picks it)
+    layouts: [0, 1, 2, 3, 4, 5]
+    seeds: [0, 1, 2]
+    spawn_xy_yaw: [0.28, 0.0, 0.0]   # = sort.stance_xy_yaw: the robot starts at the sort stance (seeds perturb it, experiment:)
+
+sort:                           # sort scene (orchestrator.pick.scenes.sort_scene)
+  stance_xy_yaw: [0.28, 0.0, 0.0]  # pelvis pose the layouts are relative to: cube strip centre x (0.61) - approach.calib_target_x_m (0.33)
+  stand_m: 0.5                  # every bucket on a 0.5 m stand (rim 0.662 m): place-fix measured releases 43-60 mm above the rim
+  colors: [red, green, blue]    # bucket / cube colours; layout L gives site i the colour colors[(i + L) % 3] (rotate_colors)
+  rotate_colors: true
+  cube_size: [0.06, 0.06, 0.10] # the cube size that picks reliably (M0b tall10 7/9; 6 cm cubes 4/9)
+  single_y_abs: [0.08, 0.14]    # |y| of a cube (robot_base of the stance) on the side with ONE bucket
+  inner_y_abs: [0.035, 0.06]    # ... the two cubes on the side with TWO buckets: inner one (picked second) and outer one (picked
+  outer_y_abs: [0.195, 0.205]   #     first, so the side_palm hand passes outboard of a free table); inside approach.style_lateral band
+  min_gap_m: 0.05               # surface gap between cube footprints (rotated: footprint radius = half diagonal)
+  stand_color_name: gray
+  final_hold_s: 1.5             # hold after the last return_to_ready before the SortDetector is read (cubes settle)
 
 experiment:                     # spawn perturbation per seed (button-experiment convention): seed 0 nominal
   perturb_xy_m: 0.05

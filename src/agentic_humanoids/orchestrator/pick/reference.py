@@ -140,15 +140,17 @@ def quat_slerp(q0, q1, s: float) -> np.ndarray:
 
 
 def _transit(side: str, q0: np.ndarray, legs: list[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]], speed: float, fps: float,
-             ik: Any, rot_frac: float = 1.0, q_nom: np.ndarray | None = None) -> tuple[list[np.ndarray], float]:  # fmt: skip
+             ik: Any, rot_frac: float = 1.0, q_nom: np.ndarray | None = None, hold_n: int = 0) -> tuple[list[np.ndarray], float]:  # fmt: skip
     """IK path through ``legs`` = ``[(p0, p1, R0, R1)]`` (pelvis frame): straight palm path, hand rotation slerped R0 -> R1
-    per leg (see :func:`_ik_path`)."""
+    per leg (see :func:`_ik_path`); ``hold_n`` frames of the first leg's end pose are inserted after it."""
     w = (ik.w_finger, ik.w_palm)
     out, q, err = [], q0.copy(), 0.0
-    for p0, p1, R0, R1 in legs:
+    for i, (p0, p1, R0, R1) in enumerate(legs):
         rows, e = _ik_path(side, q, p0, p1, _n(float(np.linalg.norm(p1 - p0)), speed, fps), R1, ik, w, R0=R0,
-                           rot_frac=rot_frac if p0 is legs[0][0] else 1.0, q_nom=q_nom)  # fmt: skip
+                           rot_frac=rot_frac if i == 0 else 1.0, q_nom=q_nom)  # fmt: skip
         out += rows
+        if i == 0 and hold_n > 0:
+            out += [rows[-1].copy() for _ in range(int(hold_n))]
         q = rows[-1]
         err = max(err, e)
     return out, err
@@ -175,6 +177,9 @@ def keepout_violations(frames_q: np.ndarray, root_pos, root_quat, side: str, kee
 def _plan_transit(side: str, q_k: np.ndarray, p_k: np.ndarray, R_k: np.ndarray, pel_k: Pose, plan: GraspPlan, keepout: dict,
                   cfg: Any, fps: float, q_nom: np.ndarray | None = None) -> tuple[list[np.ndarray] | None, float, dict[str, Any]]:  # fmt: skip
     """Search transit variants from the cut pose (first that has IK <= tolerance and no keep-out frame wins):
+    ``level_first`` (``reference.transit_level_first``, tried first) = rise to the reach-end height beside ``hi`` (``hi``
+    moved back along the approach to the cut pose) while levelling the fingers (done at ``transit_level_rot_frac`` of the
+    rise), hold ``transit_level_hold_s``, then straight along the approach to ``hi`` in the final orientation;
     ``rise_first`` = vertical rise holding the cut orientation to the reach-end height, then over the table to ``hi``
     while levelling the fingers; ``pitched_<deg>`` (``grasp.transit_pitches_deg``, + = fingers up, - = down) = to the
     transit point in front of the edge for that pitch (palm ``finger_len cos(pitch) + margin`` before it), then to ``hi``.
@@ -185,6 +190,15 @@ def _plan_transit(side: str, q_k: np.ndarray, p_k: np.ndarray, R_k: np.ndarray, 
     variants = []
     up = p_k.copy()
     up[2] = hi[2]
+    if cfg.reference.transit_level_first:
+        # level_first (M5 fix of the v4 L2 s2 knock): rise to the reach-end height AND to the side of hi while levelling
+        # the fingers, hold, then advance straight along the approach to hi with the hand already in its final
+        # orientation. With rise_first the fingers swing from hanging down to level while the hand moves toward the
+        # object, and SONIC's lag on that rotation brought the fingertips onto the cube (measured, t_sort_fix_v4 L2 s2).
+        a_k = to_pelvis_dir(pel_k, plan.approach_w)
+        a_k = a_k / max(float(np.linalg.norm(a_k)), 1e-9)
+        up_l = hi - float((hi - p_k) @ a_k) * a_k
+        variants.append(("level_first", [(p_k, up_l, R_k, Rt), (up_l, hi, Rt, Rt)]))
     variants.append(("rise_first", [(p_k, up, R_k, R_k), (up, hi, R_k, Rt)]))
     for deg in cfg.grasp.transit_pitches_deg:
         tw = np.asarray(plan.extra["transit_w"], dtype=np.float64)
@@ -200,8 +214,11 @@ def _plan_transit(side: str, q_k: np.ndarray, p_k: np.ndarray, R_k: np.ndarray, 
     tried = []
     rp, rq = np.asarray(pel_k.pos), np.asarray(pel_k.quat)
     arm = ARM_SLICE[side]
+    rc = cfg.reference
     for name, legs in variants:
-        rows, err = _transit(side, q_k, legs, cfg.reference.transit_speed_mps, fps, cfg.grasp.ik, cfg.reference.transit_rot_frac, q_nom=q_nom)
+        lvl = name == "level_first"
+        rows, err = _transit(side, q_k, legs, rc.transit_speed_mps, fps, cfg.grasp.ik, rc.transit_level_rot_frac if lvl else rc.transit_rot_frac,
+                             q_nom=q_nom, hold_n=int(round(rc.transit_level_hold_s * fps)) if lvl else 0)  # fmt: skip
         Q = np.repeat(q_k[None], len(rows), 0)
         Q[:, arm] = np.asarray(rows)[:, arm]
         viol = keepout_violations(Q, np.repeat(rp[None], len(Q), 0), np.repeat(rq[None], len(Q), 0), side, keepout | {"margin_x": 0.0},

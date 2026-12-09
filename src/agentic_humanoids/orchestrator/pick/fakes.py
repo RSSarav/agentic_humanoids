@@ -5,7 +5,7 @@ robot_base like the tracker's ``align``; walks can be shortened (``walk_gain``, 
 a constant joint bias (``q_bias``, SONIC's arm error). Objects stay where the layout put them unless attached; the
 attachment grasp is the sim module's pure :class:`~agentic_humanoids.sim.grasp.AttachGrasp` (same 4 cm / 0.25 m/s
 rule), and the 086 / 087 detectors run on the object poses. A dropped (released) object falls straight down to its
-support (or the basket floor) in one step. ``drift_xy_mps`` adds a constant pelvis drift while a reference plays (SONIC does
+support (or the floor of the basket / sort bucket under it) in one step. ``drift_xy_mps`` adds a constant pelvis drift while a reference plays (SONIC does
 not track the root position: the robot creeps while it reaches); a hot-swap re-aligns on the drifted pelvis, as the
 tracker does.
 
@@ -344,9 +344,14 @@ class KinematicPickRuntime(PickRuntimeBase):
         p = self._pose[oid].pos.copy()
         h = o["size"][0] if o["shape"] == "sphere" else (o["size"][1] / 2 if o["shape"] == "cylinder" else o["size"][2] / 2)
         floor = 0.0
-        bb = (self.spec.extras or {}).get("basket_inner_aabb")
-        if bb is not None and bb[0][0] <= p[0] <= bb[1][0] and bb[0][1] <= p[1] <= bb[1][1]:
-            floor = float(bb[0][2])
+        ex = self.spec.extras or {}
+        boxes = [c["inner_aabb"] for c in (ex.get("containers") or {}).values()]  # sort scene (M5): every bucket
+        if ex.get("basket_inner_aabb") is not None:
+            boxes.append(ex["basket_inner_aabb"])
+        for bb in boxes:
+            if bb[0][0] <= p[0] <= bb[1][0] and bb[0][1] <= p[1] <= bb[1][1]:
+                floor = float(bb[0][2])
+                break
         p[2] = floor + h
         self._pose[oid] = Pose(p, quat_from_yaw(float(quat_yaw(self._pose[oid].quat))))  # lands upright on a face
 
