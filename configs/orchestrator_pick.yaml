@@ -397,6 +397,18 @@ sort:                           # sort scene (orchestrator.pick.scenes.sort_scen
   min_gap_m: 0.05               # surface gap between cube footprints (rotated: footprint radius = half diagonal)
   stand_color_name: gray
   final_hold_s: 1.5             # hold after the last return_to_ready before the SortDetector is read (cubes settle)
+  agent:                        # sort_run.py --agent <provider>: the agent drives the sort (plan M6, run_agent_sort); no scripted recovery
+    instruction: "Sort the cubes into the buckets by colour."
+    loop_set:                   # configs/agent/loop.yaml overrides (the Isaac sort profile)
+      - "tools.skills=[pick_side_table,place,return_to_ready,shift_stance]"
+      - "tools.skill_options=true"            # pick hand, place release_height_m / release_point
+      - "budget.max_tool_calls=40"
+      - "budget.max_consecutive_failures=4"
+      - "budget.wall_s=3600"                  # Isaac skills take 30-60 s each
+    notes:                      # appended to the tool descriptions (merged into loop tools.notes)
+      pick_side_table: "Grasp is an attachment abstraction (the fixed-finger hand is rigidly attached to the object). The robot holds one object at a time; the holding hand also places it."
+      place: "The object is only released when it is measured over the container opening. Otherwise the place fails with error_detail.reason out_of_reach, err_xy_mm (how far off) and still_holding true: the object stays in the hand and you decide what to do next (e.g. return_to_ready and place again, another release_point or release_height_m, or shift_stance toward the container)."
+      return_to_ready: "Bring the arms back to the ready posture (a holding arm stays where it is). Use it between a place and the next pick."
 
 experiment:                     # spawn perturbation per seed (button-experiment convention): seed 0 nominal
   perturb_xy_m: 0.05

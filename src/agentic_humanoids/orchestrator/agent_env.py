@@ -209,6 +209,7 @@ class SkillToolEnv:
             self.placed[held_before] = object_id or ""
         out = self._tool_result(res, ok)
         self.calls.append({**info, "status": res.status.value, "error": None if res.error is None else res.error.code.value,
+                           "error_reason": None if res.error is None else (res.error.detail or {}).get("reason"),
                            "failure_mode": (res.provenance.extra or {}).get("failure_mode"), "ok": ok,
                            "metrics": dict(res.metrics),
                            "grasp_mode": (res.provenance.extra or {}).get("grasp_mode")})  # fmt: skip

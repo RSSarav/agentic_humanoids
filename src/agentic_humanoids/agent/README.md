@@ -88,6 +88,22 @@ Rules:
   place -> rotate back for 3 cubes, relative and absolute, a limit-cut turn failing with the reached / limit angles,
   `target_deg` avoiding that limit, both / neither angle refused, rejected out-of-schema calls, plan validation); `tests/unit/test_orchestrator_agent_env.py` (the API-2-backed `ToolEnv`).
 
+## Object-skill options and stance tools (M6): the agent chooses the "how"
+A skill's "how" is a tool argument the model chooses, never a rule inside the executor. `skill_semantics.yaml`
+`arguments` on an **object** skill are optional options (`AgentSkill.option_arguments`; `arguments_required` is refused
+there): `pick_side_table(object_id, hand?: left|right)`, `place(object_id, release_height_m?: 0.02..0.8,
+release_point?: auto|center|toward_hand|near_edge)`. `derive_tools` adds them next to `object_id` only with
+`tools.skill_options: true` (default false, so the recorded M0f cassette keeps its tool list); `AgentLoop` passes them
+to `ToolEnv.run_skill(skill, object_id, options)` and `SkillToolEnv` forwards them as `SkillRequest.options`.
+Two object-less tools: `return_to_ready()` (arms back to the ready posture) and `shift_stance(dx_m: 0..0.25,
+dy_m: -0.2..0.2, dyaw_deg: -30..30)` (one step from the recorded forward walk bank, `orchestrator/pick/shift_stance.py`;
+no backward step, < 4 cm not stepped, sideways / yaw approximate: the result reports the measured move as
+`shift_measured_dx_m / _dy_m / _yaw_deg`). Tool results carry measured values only (`still_holding`,
+`release_measured_from_centre_mm`, `container_reason`, `hand`, ...) and `error_detail` (e.g. a place that refuses to
+release off the opening: `reason: out_of_reach`, `err_xy_mm`, `still_holding: true`). The Isaac sort profile is
+`configs/orchestrator_pick.yaml` `sort.agent` (`loop_set` + `notes`; `orchestrator.pick.sort.run_agent_sort`).
+Tests: `tests/unit/test_agent_skill_options.py`, `tests/unit/test_agent_sort.py`.
+
 ## Auto-approach (`walk_to`)
 `walk_to` (`skill_semantics.yaml`: `requires: [standing, visible($obj)]`, `effects: [reachable($obj)]`) is off in p0
 (`skills.yaml` `agent_enabled: false`); a deployment enables it (`real.runtime.agent_registry` when

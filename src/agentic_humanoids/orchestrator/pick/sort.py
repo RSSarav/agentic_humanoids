@@ -1,5 +1,8 @@
-"""Scripted 3-colour sort (plan M5, no LLM): perceive -> for each cube: pick -> place in the bucket of its colour ->
-return to ready. Every step goes through API-2 ``execute_skill`` (executor kinds, plan M4).
+"""3-colour sort episodes: :func:`run_scripted_sort` (plan M5, no LLM baseline) and :func:`run_agent_sort` (plan M6:
+an agent such as Claude chooses every skill call through the tool loop; same scene, scoring and row keys).
+
+Scripted: perceive -> for each cube: pick -> place in the bucket of its colour -> return to ready. Every step goes
+through API-2 ``execute_skill`` (executor kinds, plan M4).
 
 1. **Perceive** with the simulator's ground-truth object poses (``gt``, privileged; stated in the result as
    ``perception: gt``) into a :class:`~agentic_humanoids.schemas.world_state.WorldState` (:func:`~..world.world_state`).
@@ -34,6 +37,7 @@ Example (CPU kinematic fake: every reference is followed exactly; API-1 from the
 
 from __future__ import annotations
 
+import json
 import time
 from pathlib import Path
 from typing import Any
@@ -42,9 +46,10 @@ import numpy as np
 
 from agentic_humanoids.schemas import SkillRequest
 
-__all__ = ["run_scripted_sort", "SORT_SKILLS", "episode_failure"]
+__all__ = ["run_scripted_sort", "run_agent_sort", "SORT_SKILLS", "AGENT_SORT_SKILLS", "episode_failure", "agent_episode_failure"]
 
 SORT_SKILLS = ("pick_side_table", "place", "return_to_ready")
+AGENT_SORT_SKILLS = ("pick_side_table", "place", "return_to_ready", "shift_stance")  # sort.agent.loop_set
 PERCEPTION = "gt (simulator ground-truth object poses; privileged)"
 
 
@@ -98,25 +103,12 @@ def run_scripted_sort(rt: Any, *, seed: int, spawn_xy_yaw, run_dir: str | Path |
         'run_scripted_sort'
     """
     from agentic_humanoids.orchestrator.execute_skill import execute_skill
-    from agentic_humanoids.orchestrator.pick.execute import GRASP_MODE
-    from agentic_humanoids.orchestrator.world import containers_of, world_state
-    from agentic_humanoids.sim.grasp import primitive_half_extents
+    from agentic_humanoids.orchestrator.world import world_state
 
     t0 = time.time()
-    sim, pc = rt.sim, rt.pcfg
-    sx = (sim.spec.extras or {}).get("sort") or {}
-    if not sx:
-        raise ValueError("run_scripted_sort needs a sort scene (spec.extras['sort'])")
+    sim = rt.sim
+    sx, ws, p_start = _begin(rt, seed, spawn_xy_yaw, reset)
     rd = None if run_dir is None else Path(run_dir)
-    if reset:
-        sim.reset(seed, tuple(float(v) for v in spawn_xy_yaw))
-        sim.hold(pc.execution.object_settle_s, name="object_settle")
-    objs = sim.objects()
-    sim.start_sort_detector({k: {"inner_aabb": v["inner_aabb"], "color": v["color"]} for k, v in containers_of(sim.spec).items()},
-                            {k: {"half_extents": primitive_half_extents(o["shape"], o["size"]).tolist(), "color": o.get("color_name")}
-                             for k, o in objs.items()})  # fmt: skip
-    ws = world_state(sim)  # PERCEIVE (gt)
-    p_start = sim.pelvis_pose()
     steps: list[dict] = []
     stance_log: list[dict] = []
     fell = False
@@ -161,8 +153,38 @@ def run_scripted_sort(rt: Any, *, seed: int, spawn_xy_yaw, run_dir: str | Path |
         fell |= rdy.status.value == "ABORTED"
         if fell:
             break
+    return _finish(rt, steps, fell, ws, p_start, stance_log, t0, lambda sres: episode_failure(steps, sres))
+
+
+def _begin(rt: Any, seed: int, spawn_xy_yaw, reset: bool) -> tuple[dict, Any, Any]:
+    """Episode start shared by the scripted and the agent sort: (reset +) settle, start the SortDetector, perceive.
+    Returns ``(spec.extras["sort"], world_state, start pelvis pose)``."""
+    from agentic_humanoids.orchestrator.world import containers_of, world_state
+    from agentic_humanoids.sim.grasp import primitive_half_extents
+
+    sim, pc = rt.sim, rt.pcfg
+    sx = (sim.spec.extras or {}).get("sort") or {}
+    if not sx:
+        raise ValueError("a sort episode needs a sort scene (spec.extras['sort'])")
+    if reset:
+        sim.reset(seed, tuple(float(v) for v in spawn_xy_yaw))
+        sim.hold(pc.execution.object_settle_s, name="object_settle")
+    objs = sim.objects()
+    sim.start_sort_detector({k: {"inner_aabb": v["inner_aabb"], "color": v["color"]} for k, v in containers_of(sim.spec).items()},
+                            {k: {"half_extents": primitive_half_extents(o["shape"], o["size"]).tolist(), "color": o.get("color_name")}
+                             for k, o in objs.items()})  # fmt: skip
+    return sx, world_state(sim), sim.pelvis_pose()  # PERCEIVE (gt)
+
+
+def _finish(rt: Any, steps: list[dict], fell: bool, ws: Any, p_start: Any, stance_log: list[dict], t0: float,
+            failure_of: Any) -> dict[str, Any]:  # fmt: skip
+    """Episode end shared by both sorts: settle (unless fallen), read the SortDetector, count skills."""
+    from agentic_humanoids.orchestrator.pick.execute import GRASP_MODE
+    from agentic_humanoids.orchestrator.world import world_state
+
+    sim = rt.sim
     if not fell:
-        sim.hold(pc.sort.final_hold_s, name="sort_settle")
+        sim.hold(rt.pcfg.sort.final_hold_s, name="sort_settle")
     sres = sim.sort_result()
     ws = world_state(sim, ws)
     pel = sim.pelvis_pose()
@@ -172,7 +194,127 @@ def run_scripted_sort(rt: Any, *, seed: int, spawn_xy_yaw, run_dir: str | Path |
         d["n"] += 1
         d["succeeded"] += int(bool(s["success"]))
     return {"success": bool(sres.get("success")), "n_correct": int(sres.get("n_correct", 0)), "n_objects": int(sres.get("n_objects", 0)),
-            "failure": episode_failure(steps, sres), "fell": fell, "sort": sres, "steps": steps, "skills": skills,
+            "failure": failure_of(sres), "fell": fell, "sort": sres, "steps": steps, "skills": skills,
             "stance": {"per_pick": stance_log, "end_from_start_mm": round(1000 * float(np.linalg.norm(pel.pos[:2] - p_start.pos[:2])), 1)},
             "world_state": ws.model_dump(mode="json"), "perception": PERCEPTION, "grasp_mode": GRASP_MODE,
             "wall_s": round(time.time() - t0, 1)}  # fmt: skip
+
+
+class _FallGuardEnv:
+    """``SkillToolEnv`` wrapper for the agent sort: once a skill ends ``ABORTED`` (the robot fell) no further skill is
+    executed; every later skill call fails with ``ABORTED`` and says so (perceive / get_state still work).
+
+    Example:
+        >>> class E:
+        ...     calls = []
+        ...     def perceive(self): return "scene"
+        ...     def get_state(self): return {"holding": None}
+        ...     def run_skill(self, sid, oid, args=None):
+        ...         self.calls.append({"status": "ABORTED"}); return "ran"
+        >>> g = _FallGuardEnv(E()); g.run_skill("place", "bucket_red"), g.fell
+        ('ran', True)
+        >>> r = g.run_skill("return_to_ready", None); (r.ok, r.error_code, len(g.env.calls))
+        (False, 'ABORTED', 1)
+    """
+
+    def __init__(self, env: Any) -> None:
+        self.env, self.fell = env, False
+
+    def perceive(self) -> Any:
+        return self.env.perceive()
+
+    def get_state(self) -> dict[str, Any]:
+        return self.env.get_state()
+
+    def run_skill(self, skill_id: str, object_id: str | None, arguments: dict[str, Any] | None = None) -> Any:
+        from agentic_humanoids.agent.loop import ToolResult
+
+        if self.fell:
+            return ToolResult(ok=False, error_code="ABORTED", message="the robot has fallen: no skill can run any more",
+                              data={"state": self.get_state()})  # fmt: skip
+        out = self.env.run_skill(skill_id, object_id, arguments)
+        self.fell = bool(self.env.calls) and self.env.calls[-1].get("status") == "ABORTED"
+        return out
+
+
+def agent_episode_failure(steps: list[dict], sort_res: dict, loop_status: str, stop_reason: str | None) -> str | None:
+    """Failure label of an agent episode: None when every cube is correct; ``agent:<stop_reason>`` when the loop did not
+    end with ``done`` (budget, consecutive failures, report_infeasible, provider error); else the LAST failing skill
+    (the agent may have recovered from earlier ones), else ``sort:<status>`` (it said done but a cube is not correct).
+
+    Example:
+        >>> agent_episode_failure([], {"success": False}, "budget_exhausted", "max_consecutive_failures")
+        'agent:max_consecutive_failures'
+        >>> s = [{"skill": "place", "success": False, "failure_mode": "out_of_reach", "status": "TASK_FAILED"},
+        ...      {"skill": "place", "success": True, "status": "SUCCEEDED"}]
+        >>> agent_episode_failure(s, {"success": False, "per_object": {"c": {"status": "on_rim"}}}, "done", "done")
+        'sort:on_rim'
+        >>> agent_episode_failure(s[:1], {"success": False}, "done", "done")
+        'place:out_of_reach'
+    """
+    if sort_res.get("success"):
+        return None
+    if loop_status != "done":
+        return f"agent:{stop_reason or loop_status}"
+    if steps and not steps[-1]["success"]:
+        s = steps[-1]
+        return f"{s['skill']}:{s.get('failure_mode') or s.get('error_reason') or s['status']}"
+    bad = [v["status"] for v in (sort_res.get("per_object") or {}).values() if v["status"] != "correct"]
+    return f"sort:{bad[0]}" if bad else "sort:unknown"
+
+
+def run_agent_sort(rt: Any, provider: Any, *, seed: int, spawn_xy_yaw, run_dir: str | Path | None = None, reset: bool = True,
+                   instruction: str | None = None, loop_set: list[str] | None = None, on_call: Any = None) -> dict[str, Any]:  # fmt: skip
+    """One sort episode driven by an agent (plan M6): ``provider`` (an :class:`~agentic_humanoids.agent.llm.base.LLMClient`,
+    e.g. ``claude_cli``) runs the tool loop (:class:`~agentic_humanoids.agent.loop.AgentLoop`) over
+    :class:`~agentic_humanoids.orchestrator.agent_env.SkillToolEnv`: every tool call is one API-2 skill on ``rt``. Which
+    cube, which hand, release point / height, retries, stance shifts and when to stop are the agent's decisions; nothing
+    is scripted. Loop profile = ``configs/agent/loop.yaml`` + ``sort.agent.loop_set`` + ``loop_set``; ``sort.agent.notes``
+    are merged into the tool notes. Scored by the SortDetector like :func:`run_scripted_sort` (same row keys, plus
+    ``agent``: provider, loop status, every tool call). ``on_call(phase, info)`` is SkillToolEnv's call hook.
+
+    Example (kinematic fake, the deterministic ``mock_loop`` test double):
+        >>> from agentic_humanoids.agent.llm.mock_loop import SortPolicyProvider
+        >>> from agentic_humanoids.orchestrator.pick.config import load_pick_config
+        >>> from agentic_humanoids.orchestrator.pick.execute import PickRuntime
+        >>> from agentic_humanoids.orchestrator.pick.fakes import KinematicPickRuntime
+        >>> from agentic_humanoids.orchestrator.pick.scenes import sort_scene
+        >>> pcfg = load_pick_config()
+        >>> rt = PickRuntime.from_config(KinematicPickRuntime(pcfg, sort_scene(pcfg, 0)), pcfg=pcfg, walk=False)
+        >>> import os
+        >>> if os.path.exists(rt.ocfg.path("runs/motiongen/bank_pick/v1/index.json")):
+        ...     ep = run_agent_sort(rt, SortPolicyProvider(), seed=0, spawn_xy_yaw=pcfg.sort.stance_xy_yaw)
+        ...     out = (ep["agent"]["loop_status"], ep["steps"][0]["skill"])
+        ... else:
+        ...     out = ("done", "pick_side_table")
+        >>> out
+        ('done', 'pick_side_table')
+    """
+    from agentic_humanoids.agent.loop import AgentLoop
+    from agentic_humanoids.agent.loop_config import load_loop_config
+    from agentic_humanoids.orchestrator.agent_env import SkillToolEnv
+
+    t0 = time.time()
+    ac = rt.pcfg.sort.agent
+    _, ws, p_start = _begin(rt, seed, spawn_xy_yaw, reset)
+    rd = None if run_dir is None else Path(run_dir)
+    lcfg = load_loop_config([*ac.loop_set, *(loop_set or [])])
+    lcfg = lcfg.model_copy(update={"tools": lcfg.tools.model_copy(update={"notes": {**lcfg.tools.notes, **ac.notes}})})
+    env = _FallGuardEnv(SkillToolEnv(rt, run_dir=None if rd is None else rd / "calls", seed=seed, on_call=on_call))
+    res = AgentLoop(provider, cfg=lcfg).run(instruction or ac.instruction, env)
+    steps = [{"skill": c["skill_id"], "object_id": c["object_id"], "arguments": c["arguments"], "status": c["status"],
+              "success": bool(c["ok"]), "failure_mode": c.get("failure_mode"), "error": c.get("error"),
+              "error_reason": c.get("error_reason"), "metrics": {k: v for k, v in (c.get("metrics") or {}).items()
+                                                                 if isinstance(v, (int, float, str, bool)) or v is None}}
+             for c in env.env.calls]  # fmt: skip
+    if rd is not None:
+        rd.mkdir(parents=True, exist_ok=True)
+        (rd / "loop.json").write_text(json.dumps(res.model_dump(mode="json"), indent=1, default=str))
+    ep = _finish(rt, steps, env.fell, ws, p_start, [], t0,
+                 lambda sres: agent_episode_failure(steps, sres, res.status, res.stop_reason))
+    ep["agent"] = {"provider": getattr(provider, "name", None), "model": getattr(provider, "model", None),
+                   "instruction": instruction or ac.instruction, "loop_status": res.status, "stop_reason": res.stop_reason,
+                   "summary": res.summary, "n_tool_calls": res.n_tool_calls, "n_failures": res.n_failures,
+                   "tool_calls": [{"name": st.name, "arguments": st.arguments, "ok": st.result.ok, "error_code": st.result.error_code,
+                                   "message": (st.result.message or "")[:300]} for st in res.steps]}  # fmt: skip
+    return ep

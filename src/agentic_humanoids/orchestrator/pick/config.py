@@ -368,6 +368,21 @@ class TaskCfg(_Sub):
     cross_body_max_m: float = 0.05
 
 
+class SortAgentCfg(_Sub):
+    """The agent-driven sort (plan M6, ``sort.agent``; :func:`~.sort.run_agent_sort`): the instruction, the
+    ``configs/agent/loop.yaml`` overrides of the Isaac sort profile (``loop_set``, ``a.b=v``) and tool-description
+    notes merged into ``tools.notes`` (disclosures the model must see).
+
+    Example:
+        >>> SortAgentCfg().instruction
+        'Sort the cubes into the buckets by colour.'
+    """
+
+    instruction: str = "Sort the cubes into the buckets by colour."
+    loop_set: list[str] = Field(default_factory=list)
+    notes: dict[str, str] = Field(default_factory=dict)
+
+
 class SortCfg(_Sub):
     """The 3-cube colour sort scene (plan M5, ``sort:``; :func:`~.scenes.sort_scene`). Bucket sites come from
     ``configs/sim/scenes/sort_bins.yaml`` ``layouts.candidates`` (robot_base of the sort stance).
@@ -388,6 +403,7 @@ class SortCfg(_Sub):
     min_gap_m: float = 0.05
     stand_color_name: str = "gray"
     final_hold_s: float = 1.5
+    agent: SortAgentCfg = Field(default_factory=SortAgentCfg)
 
 
 class ExperimentCfg(_Sub):

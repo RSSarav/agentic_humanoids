@@ -16,6 +16,8 @@ Usage:
     AH_ISOLATE=bwrap scripts/remote/clifford/run_job.sh 0 logs/sort_L0.log env PYTHONPATH=src .envs/sonic/bin/python scripts/orchestrator/sort_run.py --out runs/orchestrator/sort/v1 --layouts 0 --hard-exit --run-timeout-s 900 --resume
     scripts/remote/clifford/run_job.sh 0 logs/sort_L0.log env PYTHONPATH=src .envs/sonic/bin/python scripts/orchestrator/sort_run.py --out runs/orchestrator/sort/v1_novideo --layouts 0 --no-video
     .envs/sonic/bin/python scripts/orchestrator/summarize_sort.py runs/orchestrator/sort/v1     # merge per-layout processes
+Agent-driven sort (plan M6; Claude chooses every skill call, ``sort.agent`` in ``configs/orchestrator_pick.yaml``):
+    AH_ISOLATE=bwrap scripts/remote/clifford/run_job.sh 0 logs/sort_agent_L0.log env PYTHONPATH=src .envs/sonic/bin/python scripts/orchestrator/sort_run.py --agent claude_cli --out runs/orchestrator/sort/agent_v1 --layouts 0 --hard-exit --run-timeout-s 900 --resume
 CPU dry run (kinematic fake, no physics):  .envs/sonic/bin/python scripts/orchestrator/sort_run.py --fake --out runs/orchestrator/sort/fake
 
 Example output line (one per episode):
@@ -43,7 +45,7 @@ from agentic_humanoids.orchestrator.metrics import wilson_ci  # noqa: E402
 from agentic_humanoids.orchestrator.pick.config import load_pick_config  # noqa: E402
 from agentic_humanoids.orchestrator.pick.execute import GRASP_MODE  # noqa: E402
 from agentic_humanoids.orchestrator.pick.scenes import spawn_for_seed, task_scene  # noqa: E402
-from agentic_humanoids.orchestrator.pick.sort import PERCEPTION, SORT_SKILLS, run_scripted_sort  # noqa: E402
+from agentic_humanoids.orchestrator.pick.sort import AGENT_SORT_SKILLS, PERCEPTION, SORT_SKILLS, run_agent_sort, run_scripted_sort  # noqa: E402
 
 TASK = "t200_sort"
 
@@ -95,6 +97,33 @@ def sort_summary(rows: list[dict]) -> dict:
             "pelvis_drift_end_mm": stats(drift), "fell": sum(1 for r in rows if r.get("fell")), "wall_s": stats(walls)}  # fmt: skip
 
 
+def agent_call_hook(sim, rec, run_id: str, provider: str):
+    """SkillToolEnv ``on_call`` hook of an agent episode: log every call, mark watchdog progress after it, and show the
+    agent's decision on the video banner (``agent`` label).
+
+    Example:
+        >>> class R:
+        ...     class watchdog:
+        ...         beat = staticmethod(lambda: None)
+        >>> h = agent_call_hook(object(), R(), "t200_sort_L0_s0", "claude_cli")
+        >>> h("start", {"k": 0, "skill_id": "place", "object_id": "bucket_red", "arguments": {"release_point": "center"}})
+        {"event": "agent_call_start", "run": "t200_sort_L0_s0", "k": 0, "skill_id": "place", "object_id": "bucket_red", "arguments": {"release_point": "center"}}
+    """
+    set_label = getattr(sim, "set_video_label", None)
+
+    def hook(phase: str, info: dict) -> None:
+        args = ", ".join([info["object_id"]] * bool(info.get("object_id")) + [f"{k}={v}" for k, v in (info.get("arguments") or {}).items()])
+        call = f"{provider} -> {info['skill_id']}({args})"
+        if phase == "end":
+            rec.watchdog.beat()
+            call += " OK" if info.get("ok") else f" {info.get('status')}"
+        if set_label is not None:
+            set_label("agent", call)
+        log(event=f"agent_call_{phase}", run=run_id, **{k: v for k, v in info.items() if k != "message"})
+
+    return hook
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--out", required=True)
@@ -110,6 +139,9 @@ def main() -> None:
     ap.add_argument("--resume", action="store_true")
     ap.add_argument("--no-video", action="store_true")
     ap.add_argument("--vset", nargs="*", default=[], help="configs/ui.yaml overrides")
+    ap.add_argument("--agent", default=None, help="agent provider (claude_cli | mock_loop | replay | package.module:factory): "
+                    "the agent drives the sort through the tool loop (plan M6); default: the scripted no-LLM baseline")
+    ap.add_argument("--agent-set", nargs="*", default=[], help="configs/agent/loop.yaml overrides on top of sort.agent.loop_set")
     a = ap.parse_args()
     a.perception = "gt"
     pcfg = load_pick_config(a.set)
@@ -117,7 +149,13 @@ def main() -> None:
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
     (out / "config_snapshot.json").write_text(json.dumps({"pick": pcfg.model_dump(mode="json"), "set": a.set, "oset": a.oset, "vset": a.vset,
-                                                          "no_video": a.no_video, "task": a.task, "fake": a.fake, "layouts": a.layouts}, indent=1))  # fmt: skip
+                                                          "no_video": a.no_video, "task": a.task, "fake": a.fake, "layouts": a.layouts,
+                                                          "agent": a.agent, "agent_set": a.agent_set}, indent=1))  # fmt: skip
+    prov = None
+    if a.agent:
+        from agentic_humanoids.agent.llm.registry import make_provider
+
+        prov = make_provider(a.agent)
     todo = cells(pcfg, a.task, a.limit, a.layouts)
     t0 = time.time()
     rt, _ = make_runtime(a, pcfg, a.task, task_scene(pcfg, a.task, layout=todo[0]["layout"]))
@@ -134,9 +172,14 @@ def main() -> None:
                 rt.sim.reset(cell["seed"], spawn)
                 recording = video_start(rt.sim, out / cell["run_id"] / "video", run=cell["run_id"]) is not None
                 rt.sim.hold(pcfg.execution.object_settle_s, name="object_settle")
-                ep = run_scripted_sort(rt, seed=cell["seed"], spawn_xy_yaw=spawn, run_dir=out / cell["run_id"], reset=False,
-                                       on_step=lambda s: log(event="skill", run=cell["run_id"], skill=s["skill"], obj=s["object_id"],
-                                                             status=s["status"], success=s["success"], failure_mode=s.get("failure_mode")))  # fmt: skip
+                if prov is None:
+                    ep = run_scripted_sort(rt, seed=cell["seed"], spawn_xy_yaw=spawn, run_dir=out / cell["run_id"], reset=False,
+                                           on_step=lambda s: (rec.watchdog.beat(), log(event="skill", run=cell["run_id"], skill=s["skill"],
+                                                              obj=s["object_id"], status=s["status"], success=s["success"],
+                                                              failure_mode=s.get("failure_mode"))))  # fmt: skip
+                else:
+                    ep = run_agent_sort(rt, prov, seed=cell["seed"], spawn_xy_yaw=spawn, run_dir=out / cell["run_id"], reset=False,
+                                        loop_set=a.agent_set, on_call=agent_call_hook(rt.sim, rec, cell["run_id"], prov.name))  # fmt: skip
                 vid = video_stop(rt.sim, run_id=cell["run_id"], sort_success=ep["success"], n_correct=ep["n_correct"]) if recording else None
             row = {"run_id": cell["run_id"], "layout": cell["layout"], "seed": cell["seed"], "spawn_xy_yaw": [round(float(v), 4) for v in spawn],
                    "order": spec.extras["sort"]["order"], "hand": spec.extras["sort"]["hand"], "video": vid,
@@ -145,7 +188,9 @@ def main() -> None:
             log(event="episode", run_id=cell["run_id"], success=ep["success"], n_correct=ep["n_correct"], failure=ep["failure"],
                 statuses={o: v["status"] for o, v in ep["sort"]["per_object"].items()}, wall_s=ep["wall_s"])  # fmt: skip
     finally:
-        summ = {"task": a.task, "grasp_mode": GRASP_MODE, "perception": PERCEPTION, "agent": "scripted (no LLM)", "skills": list(SORT_SKILLS),
+        summ = {"task": a.task, "grasp_mode": GRASP_MODE, "perception": PERCEPTION,
+                "agent": "scripted (no LLM)" if prov is None else f"{prov.name} ({getattr(prov, 'model', None)})",
+                "skills": list(SORT_SKILLS if prov is None else AGENT_SORT_SKILLS),
                 "fake_sim": a.fake, "layouts": a.layouts, "summary": sort_summary(rec.rows), "wall_s_total": round(time.time() - t0, 1)}  # fmt: skip
         (out / "summary.json").write_text(json.dumps(summ, indent=1, default=str))
         log(event="done", **summ["summary"])

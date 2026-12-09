@@ -244,6 +244,26 @@ layouts, counts, `per_perturbation`, `n_layouts_robust_by_axis`, `recorded_candi
 perturbation counts, layouts with their status at every perturbed stance, per stand and hand radius x bearing grids),
 `reach_map.png` (predicted cube centre per cell) and `layouts.png`.
 
+## Sort episodes: scripted baseline vs agent (M5 / M6)
+`sort.py` has two episode drivers on the same scene (`sort_scene`), scoring (SortDetector) and row keys:
+* `run_scripted_sort` — the **no-LLM baseline** of the skills' reliability: per cube pick (hand on the bucket's side)
+  -> place -> return_to_ready, never recovers. A place that refuses to release because the cube is not over the
+  opening (`place.release_outside_opening: false`, failure `out_of_reach`, cube still held) ends the episode.
+* `run_agent_sort` — the agent (`--agent claude_cli`; `mock_loop` for plumbing) chooses every call through
+  `AgentLoop` + `SkillToolEnv`: which cube, `hand`, `release_point` / `release_height_m`, `return_to_ready`,
+  `shift_stance`, retries and when to stop (`sort.agent` in `configs/orchestrator_pick.yaml`). A fall ends skill
+  execution (`_FallGuardEnv`). Failure label: `agent:<stop_reason>` if the loop did not finish, else the last failing
+  call, else `sort:<status>`.
+`scripts/orchestrator/sort_run.py [--agent PROVIDER]` runs either; the stall guard is reset after every skill
+(`RunWatchdog.beat`), so `--run-timeout-s` limits the time without progress, not the episode. Video: the `agent`
+banner label shows each call and its outcome.
+
+Why the agent needs `shift_stance` (reach map `v9_palm_mixed`, stands 0.3 / 0.4 / 0.5 m, bluesclues CPU, 635 s): 6
+layouts are reachable from the nominal stance but **0 are robust** to the ±5 cm / ±5° stance box (8 of 63 sites
+robust). Robust per axis: x 4 layouts, y 0, yaw 0; under dy ±5 cm only 35-37 of 72 cells are reached (15-18 blocked),
+under yaw ±5° 48 of 72. SONIC's pelvis drifts 6-8 cm during a carry, so a fixed layout cannot absorb it; re-stepping
+from the measured offset is the agent's job.
+
 ## Tests / runs
 
 ```bash
