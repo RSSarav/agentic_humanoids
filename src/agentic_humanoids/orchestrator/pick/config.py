@@ -281,6 +281,7 @@ class PlaceCfg(_Sub):
     mode: Literal["open_loop", "closed_loop"] = "open_loop"
     release_clearances_m: list[float] = Field(default_factory=list)
     path_table_margin_m: float | None = None  # reject a release whose planned carry sweeps the held object into the table top
+    retreat_margin_m: float | None = None  # ... and retry it as a two-stage carry (retreat behind the table edge by this, then place)
     release_gate_max_err_m: float = 0.03
     release_gate_margin_m: float = 0.0
     max_release_corrections: int = 0

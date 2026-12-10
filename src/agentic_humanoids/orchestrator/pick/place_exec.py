@@ -13,7 +13,9 @@ Called by :func:`~.execute.execute_pick_skill`. Engineering, not generated. Step
    **Table check** (``place.path_table_margin_m``, wave6): a candidate whose planned carry (forward kinematics of every
    frame, held object box) dips below the table top + margin inside the table footprint is skipped (``place_tried``
    error ``path_table``); if every IK-feasible candidate does, the lowest one is kept and ``path_table_violation_mm``
-   says so. Measured in the physics grasp: the lowest release swept the held cube into the table corner, which stripped
+   says so; before that, ``place.retreat_margin_m`` tries a two-stage carry for that release: the held object pulled
+   straight back behind the table's front edge at carry height (:func:`retreat_point`), then the release move
+   (:func:`concat_carry`; ``extra.place_carry``). Measured in the physics grasp: the lowest release swept the held cube into the table corner, which stripped
    it from the fingers (the attachment grasp wrote the welded cube through the table, so this went unnoticed).
 2. **Move without releasing** (``place_reference(..., release=False)``; the grasp window stays open).
 3. **Close the loop** (``max_release_corrections``): re-measure the pelvis and the held object. The tracking error is
@@ -57,7 +59,7 @@ from agentic_humanoids.orchestrator.geometry import robot_base_pose
 from agentic_humanoids.orchestrator.pick.place_correct import arm_limits, arm_move_reference, frozen_mask, local_correction
 from agentic_humanoids.schemas import ExecutionStatus
 
-__all__ = ["table_slab", "table_path_violation", "run_place", "release_candidates", "footprint_half", "RELEASE_POINTS"]
+__all__ = ["table_slab", "table_path_violation", "retreat_point", "concat_carry", "run_place", "release_candidates", "footprint_half", "RELEASE_POINTS"]
 
 #: ``place`` option ``release_point`` (agent-chosen); the last three are the order :func:`release_candidates` returns
 RELEASE_POINTS = ("auto", "center", "toward_hand", "near_edge")
@@ -168,6 +170,48 @@ def table_path_violation(q_path, body: Pose, side: str, relp, half_ext, slab, ma
     d = np.where(inside, top + margin - (c[:, 2] - h[2]), 0.0)
     k = int(np.argmax(d))
     return (round(float(d[k]), 4), k) if d[k] > 0 else (0.0, -1)
+
+
+def retreat_point(c0, slab, half_ext, margin: float) -> np.ndarray | None:
+    """Via point of the two-stage carry: the held object (centre ``c0``) pulled straight back (world -x) until its box is
+    ``margin`` behind the table's front edge, at least ``margin`` above the top; None when it is not over the table.
+
+    Example:
+        >>> retreat_point([0.62, -0.10, 1.20], ((0.55, 1.15), (-0.5, 0.5), 0.86), [0.03, 0.03, 0.05], 0.04)
+        array([ 0.48, -0.1 ,  1.2 ])
+        >>> retreat_point([0.40, -0.10, 1.20], ((0.55, 1.15), (-0.5, 0.5), 0.86), [0.03, 0.03, 0.05], 0.04) is None
+        True
+    """
+    (x0, x1), (y0, y1), top = slab
+    c, h = np.asarray(c0, float), np.asarray(half_ext, float)
+    if not (c[0] + h[0] > x0 and c[0] - h[0] < x1 and c[1] + h[1] > y0 and c[1] - h[1] < y1):
+        return None
+    return np.round(np.array([x0 - h[0] - margin, c[1], max(c[2], top + h[2] + margin)]), 4)
+
+
+def concat_carry(a, n_a: int, b):
+    """``a``'s first ``n_a`` frames (its move) then all of ``b`` (which starts at ``a``'s move end): one carry reference,
+    phases and contact / release frames of ``b`` shifted by ``n_a``.
+
+    Example:
+        >>> from agentic_humanoids.orchestrator.pick.place_correct import arm_move_reference
+        >>> a = arm_move_reference(np.zeros(29), np.full(29, 0.1), Pose([0, 0, 0.78]), "right", 20.0, 1.0, 0.6, "a")
+        >>> b = arm_move_reference(np.full(29, 0.1), np.full(29, 0.2), Pose([0, 0, 0.78]), "right", 20.0, 1.0, 0.6, "b")
+        >>> m = concat_carry(a, 20, b); m.num_frames, m.contact_frame, [p.to_json() for p in m.phases]
+        (53, 40, [['reach', 0, 40], ['contact', 40, 53]])
+    """
+    from agentic_humanoids.schemas import CanonicalMotion, Phase
+
+    q = np.concatenate([np.asarray(a.q[:n_a]), np.asarray(b.q)], 0)
+    T = len(q)
+    ph = [Phase(p.name, 0 if p.name == "reach" else p.start + n_a, p.end + n_a) for p in b.phases]
+    gw = dict((b.provenance or {}).get("grasp_window") or {})
+    if gw.get("release_frame") is not None:
+        gw["release_frame"] = int(gw["release_frame"]) + n_a
+    return CanonicalMotion(q=q.astype(np.float32), root_pos=np.repeat(np.asarray(b.root_pos[:1]), T, 0),
+                           root_quat=np.repeat(np.asarray(b.root_quat[:1]), T, 0), fps=float(b.fps), phases=ph,
+                           contact_frame=None if b.contact_frame is None else int(b.contact_frame) + n_a, end_effector=b.end_effector,
+                           provenance=dict(b.provenance or {}) | {"grasp_window": gw, "carry": "retreat behind the table edge, then place"})  # fmt: skip
 
 
 def _body(pel: Pose, root_z: float | None) -> Pose:
@@ -316,6 +360,29 @@ def run_place(req, rt, extra: dict, timings: dict, writer) -> Any:
                               "frame": k})  # fmt: skip
                 first_ok = first_ok or (ref, pinfo, palm_tgt, cand, d)
                 ref = None
+                if plc.retreat_margin_m is not None:  # two-stage carry: back off the table at carry height, then down
+                    via = via_ref = None
+                    _, c0 = _predict(q_from, body, side, relp)
+                    via = retreat_point(c0, slab, half_w, float(plc.retreat_margin_m))
+                    if via is not None:
+                        try:
+                            via_ref, _, _ = _solve(q_from, body, side, via, approach, relp, pc)
+                            refb, pinfob, palmb = _solve(np.asarray(via_ref.q[-1], dtype=np.float64), body, side, cand, approach, relp, pc)
+                            n_a = next(ph.end for ph in via_ref.phases if ph.name == "reach")
+                            comb = concat_carry(via_ref, n_a, refb)
+                            d2, k2 = table_path_violation(comb.q, body, side, relp, half_w, slab, float(plc.path_table_margin_m))
+                        except AHError as e:
+                            tried.append({"object_target_w": np.round(cand, 3).tolist(), "error": "ik_retreat",
+                                          "via_w": via.tolist(), "reason": (e.info.detail or {}).get("reason")})  # fmt: skip
+                            continue
+                        if d2 > 0:
+                            tried.append({"object_target_w": np.round(cand, 3).tolist(), "error": "path_table_retreat",
+                                          "path_table_mm": round(1000 * d2, 1), "frame": k2, "via_w": via.tolist()})  # fmt: skip
+                            continue
+                        ref, pinfo, palm_tgt = comb, pinfob | {"via_w": via.tolist()}, palmb
+                        extra["place_carry"] = {"mode": "retreat", "via_w": via.tolist(), "direct_path_table_mm": round(1000 * d, 1)}
+                        target = cand
+                        break
                 continue
         target = cand
         break
