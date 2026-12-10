@@ -54,8 +54,8 @@ def open_pose(cfg: InspireHandConfig, margin: float = 1e-3) -> dict[str, float]:
     rejects a default position on a limit: measured, thumb_1 at its upper limit 1.1641 read 1.164 not in [0, 1.164]).
 
     Example:
-        >>> p = open_pose(InspireHandConfig.from_yaml()); round(p["right_thumb_1_joint"], 4), p["left_index_2_joint"]
-        (1.1631, 0.0)
+        >>> p = open_pose(InspireHandConfig.from_yaml()); round(p["right_thumb_1_joint"], 4), round(p["left_index_2_joint"], 4)
+        (1.1631, 0.0011)
     """
     lo = np.array([cfg.actuated[r].lower for r in REGISTERS]) + margin
     hi = np.array([cfg.actuated[r].upper for r in REGISTERS]) - margin

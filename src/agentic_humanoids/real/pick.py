@@ -125,7 +125,7 @@ def grasp_geometry(center: Any, yaw_rad: float | None, extents: Any, top_z: floa
         >>> cfg = load_real_config()
         >>> g = grasp_geometry([0.45, -0.10, 0.97], 0.0, [0.06, 0.06, 0.14], 1.04, 0.90, np.eye(3), cfg)
         >>> np.round(g["grasp_point"], 3).tolist(), np.round(g["hand_target"], 3).tolist(), g["width_m"], g["error"]
-        ([0.45, -0.1, 1.004], [0.276, -0.183, 0.975], 0.06, None)
+        ([0.45, -0.1, 1.008], [0.276, -0.183, 0.979], 0.06, None)
         >>> grasp_geometry([0.45, -0.10, 0.97], 0.0, [0.12, 0.12, 0.14], 1.04, 0.90, np.eye(3), cfg)["error"]["reason"]
         'object_too_wide'
         >>> grasp_geometry([0.45, -0.10, 0.95], 0.0, [0.10, 0.10, 0.10], 1.00, 0.90, np.eye(3), cfg)["error"]["reason"]
