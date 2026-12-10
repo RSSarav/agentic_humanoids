@@ -63,7 +63,10 @@ models or a mix, and their 3D errors can be compared against simulator ground tr
    of the top face, extended to the known size away from the camera; cylinder = top-disk centre refined by a known-radius
    circle fit to the side wall; sphere = sphere fit) -> grasp targets: side grasp at `table + 0.55 x height` on the
    object axis, approach horizontal from the pick stance (box: snapped to its nearest face normal), top grasp at the
-   top-face centre; 037 `is_reachable` flag from the pick stance. The GT rule (same rules on simulator poses) is the
+   top-face centre; 037 `is_reachable` flag from the pick stance. `tabletop.raised_support` (off by default, on for
+   the real robot): an object whose own lowest points are more than `raised_min_gap_m` above the table rests on a
+   stand, so its centre and height are measured from that bottom (`GraspTarget.support_z`; `table_z` stays the table).
+   The GT rule (same rules on simulator poses) is the
    evaluation reference. Capture: `capture/tabletop_capture.py` (sim's `build_scene("tabletop", seed)` props, robot
    0.5 m behind the sim spawn so the whole table is in view, frames `tNNN` with `extra["sim_gt"]`).
 7. **Perceived pelvis for C3p** (`pelvis_pose.py`): a landmark with a known world pose (a 12 cm yellow fiducial

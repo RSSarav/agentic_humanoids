@@ -8,19 +8,19 @@ Example:
     >>> cfg.reference.lift_m, cfg.grasp.style, cfg.skills["pick_ground"], cfg.motion_source.mode
     (0.2, 'side_palm', 'ground', 'bank_only')
     >>> sorted(cfg.tasks), cfg.tasks["t061"].targets
-    (['t061', 't062', 't062_stand26', 't082', 't083', 't_sort_probe'], ['mug_red', 'box_blue', 'ball_green'])
+    (['t061', 't062', 't062_stand26', 't082', 't083', 't200_sort', 't_sort_probe'], ['mug_red', 'box_blue', 'ball_green'])
 """
 
 from __future__ import annotations
 
 from typing import Any, Literal, Sequence
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from agentic_humanoids.common.config import ConfigModel, load_config
 
 __all__ = ["PickConfig", "load_pick_config", "GraspCfg", "ReferenceCfg", "PickServoCfg", "PickApproachCfg", "CorrectiveStepCfg",
-           "PlaceCfg", "TaskCfg", "ScenesCfg"]  # fmt: skip
+           "PlaceCfg", "TaskCfg", "ScenesCfg", "SortCfg"]  # fmt: skip
 
 
 class _Sub(BaseModel):
@@ -138,6 +138,9 @@ class ReferenceCfg(_Sub):
     min_ramp_frames: int = 20
     transit_speed_mps: float = 0.25
     transit_rot_frac: float = 0.4
+    transit_level_first: bool = False
+    transit_level_rot_frac: float = 0.6
+    transit_level_hold_s: float = 0.4
     transit_max_err_m: float = 0.025
     transit_blend_s: float = 0.4
     retract_blend_s: float = 0.5
@@ -201,11 +204,15 @@ class CorrectiveStepCfg(_Sub):
 
     max_step_m: float = 0.25
     min_step_m: float = 0.04
+    min_turn_deg: float = Field(default=5.0, ge=0.0)  # a request turning at least this much is a step even with dx = dy = 0
     min_frac: float = 0.0
     max_match_cost_m: float = 0.10
     backward: bool = True
     hold_s: float = 0.8
     end_hold_s: float = 0.4
+    probe_steps_m: list[float] = Field(default=[0.05, 0.10, 0.15, 0.20, 0.25])  # step_directions: sizes probed per direction
+    probe_turns_deg: list[float] = Field(default=[10.0, 20.0, 30.0])
+    probe_min_progress: float = Field(default=0.5, ge=0.0)  # a probe counts when the prefix moves >= this fraction of it
 
 
 class PickApproachCfg(_Sub):
@@ -275,8 +282,18 @@ class PlaceCfg(_Sub):
     release_gate_max_err_m: float = 0.03
     release_gate_margin_m: float = 0.0
     max_release_corrections: int = 0
+    release_outside_opening: bool = True  # False: never let go while the held object is not over the opening (keep it, fail)
     correction_move_s: float = 1.0
     correction_gain: float = 1.0
+    # release correction (place_correct.py); model defaults = the earlier behaviour, the YAML sets the measured fix
+    ik_joint_limits_deg: dict[str, list[float]] = Field(default_factory=dict)  # place IK box {arm joint suffix: [lo, hi] deg}
+    correction_mode: Literal["resolve", "local"] = "resolve"  # resolve = re-solve the IK for plan - gain x tracking error
+    correction_frozen_joints: list[str] = Field(default_factory=list)  # local: arm joints never moved by a correction
+    correction_damping_m: float = 0.02
+    correction_max_step_rad: float = 0.6
+    correction_iters: int = 30
+    correction_lower_z: bool = True  # False: a correction never commands the object below the planned release height
+    release_keep_inside: bool = False  # True: never correct an over-the-opening object out of it (revert, see place_exec)
     settle_poll_s: float = 0.5
     settle_extra_s: float = 1.0
     settle_fallback_timeout_s: float = 5.0
@@ -284,6 +301,28 @@ class PlaceCfg(_Sub):
     basket_window_margin_s: float = 0.1
     fallback_container_half_m: float = 0.10
     fallback_container_floor_z_m: float = 0.0
+
+    @field_validator("ik_joint_limits_deg")
+    @classmethod
+    def _known_joints_lo_le_hi(cls, v: dict[str, list[float]]) -> dict[str, list[float]]:
+        """Arm joint suffixes only (``place_correct``), each ``[lo, hi]`` with ``lo <= hi`` (checked at load, not at place time)."""
+        from agentic_humanoids.orchestrator.pick.place_correct import _suffix_index
+
+        for name, b in v.items():
+            _suffix_index(name)
+            if len(b) != 2 or float(b[0]) > float(b[1]):
+                raise ValueError(f"ik_joint_limits_deg.{name} must be [lo, hi] with lo <= hi, got {b}")
+        return v
+
+    @field_validator("correction_frozen_joints")
+    @classmethod
+    def _known_frozen_joints(cls, v: list[str]) -> list[str]:
+        """Arm joint suffixes only (``place_correct``)."""
+        from agentic_humanoids.orchestrator.pick.place_correct import _suffix_index
+
+        for name in v:
+            _suffix_index(str(name))
+        return v
 
 
 class ExecCfg(_Sub):
@@ -342,7 +381,7 @@ class TaskCfg(_Sub):
         [0]
     """
 
-    scene: Literal["table", "ground", "ball_basket"]
+    scene: Literal["table", "ground", "ball_basket", "sort"]
     objects: list[str] = Field(default_factory=list)
     targets: list[str] = Field(default_factory=list)
     target: str | None = None
@@ -362,6 +401,44 @@ class TaskCfg(_Sub):
     platform_height_m: float | None = None
     pick_hand: Literal["auto", "container"] = "auto"
     cross_body_max_m: float = 0.05
+
+
+class SortAgentCfg(_Sub):
+    """The agent-driven sort (plan M6, ``sort.agent``; :func:`~.sort.run_agent_sort`): the instruction, the
+    ``configs/agent/loop.yaml`` overrides of the Isaac sort profile (``loop_set``, ``a.b=v``) and tool-description
+    notes merged into ``tools.notes`` (disclosures the model must see).
+
+    Example:
+        >>> SortAgentCfg().instruction
+        'Sort the cubes into the buckets by colour.'
+    """
+
+    instruction: str = "Sort the cubes into the buckets by colour."
+    loop_set: list[str] = Field(default_factory=list)
+    notes: dict[str, str] = Field(default_factory=dict)
+
+
+class SortCfg(_Sub):
+    """The 3-cube colour sort scene (plan M5, ``sort:``; :func:`~.scenes.sort_scene`). Bucket sites come from
+    ``configs/sim/scenes/sort_bins.yaml`` ``layouts.candidates`` (robot_base of the sort stance).
+
+    Example:
+        >>> SortCfg().stand_m, SortCfg().colors
+        (0.5, ['red', 'green', 'blue'])
+    """
+
+    stance_xy_yaw: tuple[float, float, float] = (0.28, 0.0, 0.0)
+    stand_m: float = 0.5
+    colors: list[str] = Field(default_factory=lambda: ["red", "green", "blue"])
+    rotate_colors: bool = True
+    cube_size: tuple[float, float, float] = (0.06, 0.06, 0.10)
+    single_y_abs: tuple[float, float] = (0.08, 0.14)
+    inner_y_abs: tuple[float, float] = (0.035, 0.06)
+    outer_y_abs: tuple[float, float] = (0.195, 0.205)
+    min_gap_m: float = 0.05
+    stand_color_name: str = "gray"
+    final_hold_s: float = 1.5
+    agent: SortAgentCfg = Field(default_factory=SortAgentCfg)
 
 
 class ExperimentCfg(_Sub):
@@ -397,6 +474,7 @@ class PickConfig(ConfigModel):
     clearance: ClearanceCfg = ClearanceCfg()
     scenes: ScenesCfg
     tasks: dict[str, TaskCfg] = Field(default_factory=dict)
+    sort: SortCfg = SortCfg()
     experiment: ExperimentCfg = ExperimentCfg()
 
 

@@ -47,19 +47,33 @@ scripts (`pick_run.py`, `run_play_motion.py`, `run_nl_demo.py`) opt in, and each
   `IsaacButtonRuntime` -> `button`). `tests/unit/test_run_video.py` builds the table, the basket (floor to rim) and the
   cube strip from `configs/orchestrator_pick.yaml` and checks that the `tabletop` world camera sees them and the robot
   from its spawn to its pick stance, and that the close-up sees the cubes and the whole basket (floor to rim, at least
-  20 px from every edge, floor not hidden by the table top), the held cube at lift height (1.0-1.2 m, 8 px margin), and
-  that every strip cube's projected bounding box is at least 80 px on its smaller side. The `tabletop` close-up is an
-  overhead workspace view (eye (0.41, 0.04, 2.37) m, target (0.56, 0.0, 0.58) m, 38.3 deg). Earlier close-ups cut off
-  the held cube (`t_sort_video_v2`), clipped the basket (`t_sort_video_v5`) or were wide shots with ~28-38 px cubes
-  (`t_sort_video_v6`, eye (2.0, -1.4, 2.6), 62 deg).
+  20 px from every edge, floor not hidden by the table top), that every strip cube's projected bounding box is at least
+  80 px on its smaller side, and that the held cube stays in frame (8 px margin) and below the banner. The held-cube
+  box is the path measured in Isaac (`a1_closeup_B2` telemetry: x 0.631-0.698, y -0.277..-0.150, z 0.942-1.147 m
+  while lifted, `logs/afx_closeup_measure_B2.log`), mirrored in y for left-hand picks, as the box x 0.62-0.71,
+  |y| 0.14-0.29, z 0.94-1.16 m (it contains the measured range) plus the 3 cm half cube; "below the banner" means below the rows a real 3-line banner (`run`, `last` and `ATTACHED` set)
+  draws on a 1280x720 frame (92 px). The `tabletop` close-up is an overhead workspace view: eye (0.64, 0.04, 2.25) m,
+  target (0.74, 0.0, 0.58) m, 43.5 deg. Earlier close-ups cut off the held cube (`t_sort_video_v2`), clipped the
+  basket (`t_sort_video_v5`) or were wide shots with ~28-38 px cubes (`t_sort_video_v6`, eye (2.0, -1.4, 2.6), 62 deg).
 * **Close-up choice (A-fixes).** Three candidates were run in Isaac on `t_sort_probe` s0 under `AH_ISOLATE=bwrap`
   (`logs/a1_closeup_{A2,B2,D2}.log`, `runs/orchestrator/pick/a1_closeup_{A2,B2,D2}/`): all three `pick_success` then
-  `place:drop`, 924 frames per camera at 25 fps, `source isaac_rtx`, no errors. Cube bounding boxes measured with a
-  colour mask on the close-up frame at t = 8 s (1280x720): A (eye (0.47, 0.25, 2.25), 50 deg) green 75x74, blue 78x84 px;
-  **B (chosen)** green 106x101, blue 110x105 px; D (a front view looking back at the robot) green 105x106, blue
-  111x104 px. Stills at t = 16, 22, 32 and 36.5 s checked by eye: in B the held cube, the hand and the basket stay in
-  view through the pick and the place (the arm covers part of the basket rim while placing); D shows the robot's front
-  but puts the basket at the image edge. The banner wraps inside each 1280-wide composite panel in all three.
+  `place:drop`, 924 frames per camera at 25 fps, `source isaac_rtx`, no errors. Cube sizes are measured by
+  `scripts/ui/measure_closeup.py` (`logs/afx_closeup_measure_{A2,B2,D2}.log`): close-up frame at t = 8 s (1280x720),
+  colour mask = the cube's channel exceeds the others by 15 (the lit top faces render pale, e.g. red top
+  (245, 211, 207)), connected component nearest the cube's projected telemetry position (the projected centre lies 0.3-0.5 px from a
+  mask pixel in all nine cases, consistent with `world_camera.project` modelling Isaac's camera). Bounding boxes (w x h px, red /
+  green / blue): A (eye (0.47, 0.25, 2.25), 50 deg) 80x84 / 82x82 / 86x90; B (eye (0.41, 0.04, 2.37) -> (0.56, 0,
+  0.58), 38.3 deg) 98x104 / 118x110 / 120x114; D (front view looking back at the robot) 102x102 / 114x116 / 122x110.
+  B was chosen first, but the same script showed the lifted cube's projected box reaching v = -25 px in B (top edge,
+  under the banner: the frame at t = 26 s shows the cube behind a 2-line banner for the ~6 s lift hold). The preset
+  was then moved to the pose above by a grid search over eye x/z, target x and field of view against the test's checks
+  (largest strip cubes with the held box clear of the banner). **Isaac check of this final pose** (`afx_closeup_v4`,
+  `t_sort_probe` L0 s0, Isaac RTX, pick + place succeeded; `scripts/ui/measure_closeup.py`): strip cubes 92x86 /
+  108x106 px at t = 8 s, each within 0.3 px of its projected centre; the held cube's image box over pick + place is
+  u 848-1272, v 181-459 px, so it stays below the 92 px banner, but its right edge reaches the 8 px frame margin
+  (1272 of 1280 px) during the carry to the basket. That carry goes further than the box the test checks (measured
+  held cube y -0.442..-0.164 m, z 0.941-1.242 m, against the test's |y| <= 0.32 m, z <= 1.147 m): the test covers the
+  lift, not the whole carry.
 * **Hand camera** (place-fix review: the earlier wide close-up showed the held cube at about 20 px). A
   third camera, `video.hand_camera` with `follow: palm`, is re-placed before every capture at the grasping palm point
   plus `eye_m` (tabletop preset: 0.55 m ahead, 0.30 m above, looking back at the palm, hfov 50 deg)
@@ -81,8 +95,10 @@ scripts (`pick_run.py`, `run_play_motion.py`, `run_nl_demo.py`) opt in, and each
   wrapped (`overlay.wrap_lines`: at the 3-space field separators first, then at spaces; the style is kept), so the
   banner fits each panel of `composite.mp4` (each panel is one camera's frame with its own banner). Before wave3 the
   first line ran past a 1280 px panel once `run` and `last` were set (v6: `... last: pick_side_table(cube_red)
-  SUCCEEDED` reached the panel's right edge at 24 px). The font shrinks (to `font_min_px`) only when a single word is
-  wider than the image; the source tag shrinks the same way.
+  SUCCEEDED` reached the panel's right edge at 24 px). With the automatic font size (`record.font_px: 0`) the font
+  shrinks (to `font_min_px`) only when a single word is wider than the image; an explicit `font_px` > 0 is always
+  honoured (such a word is clipped at the edge). Wrapped pieces are stripped of separator spaces. The source tag
+  shrinks to fit the same way.
 
 ```python
 rt = IsaacPickRuntime(ocfg, pcfg, spec, tracker_overrides={"gpu": 0},

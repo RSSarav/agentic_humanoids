@@ -182,3 +182,31 @@ def test_hybrid_learned_masks_with_sensor_depth(monkeypatch, frames):
         rows += tabletop_errors(r, f, cfg)
     a = aggregate_tabletop(rows)
     assert a["detection_rate"] == 1.0 and a["grasp_err_mm"]["max"] < 5.0 and a["table_err_mm"]["max"] < 1.0
+
+
+def test_raised_support_measures_an_object_on_a_stand():
+    """A 4 cm level on an 18 cm stand (real capture 20261208_163313: points z 0.873-0.911, table 0.69): with
+    ``raised_support`` the centre and height come from the level's own bottom; off (default), the table as before."""
+    from agentic_humanoids.frames import Pose
+    from agentic_humanoids.perception.config import TabletopConfig
+    from agentic_humanoids.perception.localize_tabletop import TablePlane, estimate_grasp_target
+
+    rng = np.random.default_rng(0)
+    top = np.c_[rng.uniform(-0.05, 0.05, (300, 2)) + [0.8, -0.1], np.full(300, 0.911)]
+    side = np.c_[np.full(100, 0.75), rng.uniform(-0.15, -0.05, 100), rng.uniform(0.873, 0.911, 100)]
+    pts = np.r_[top, side]
+    table = TablePlane(np.array([0.8, 0.0, 0.69]), np.array([0.0, 0.0, 1.0]), 100, 0.0)
+    on = estimate_grasp_target(pts, "box_1", "box", None, table, TabletopConfig(reachability=False,
+                               raised_support=True), Pose())
+    off = estimate_grasp_target(pts, "box_1", "box", None, table, TabletopConfig(reachability=False), Pose())
+    assert 0.873 <= on.support_z <= 0.880 and on.table_z == pytest.approx(0.69)   # 2nd percentile of its heights
+    assert on.height_m == pytest.approx(0.911 - on.support_z) and 0.03 <= on.height_m <= 0.038
+    assert on.center_w[2] == pytest.approx((0.911 + on.support_z) / 2, abs=0.001)
+    assert on.to_dict()["support_z"] == pytest.approx(on.support_z, abs=1e-4)
+    assert off.support_z is None and off.height_m == pytest.approx(0.221, abs=0.001)
+    assert off.center_w[2] == pytest.approx(0.8005, abs=0.001)
+    # a box on the table (near face seen down to the table) is not "raised"
+    box = np.c_[np.full(100, 0.75), rng.uniform(-0.15, -0.05, 100), rng.uniform(0.695, 0.79, 100)]
+    g = estimate_grasp_target(np.r_[top * [1, 1, 0] + [0, 0, 0.79], box], "box_1", "box", None, table,
+                              TabletopConfig(reachability=False, raised_support=True), Pose())
+    assert g.support_z is None

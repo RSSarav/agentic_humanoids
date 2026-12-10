@@ -86,6 +86,12 @@ def main() -> int:
               + (f"  ERROR {w['error']}" if w.get("error") else "" if w.get("needed") else "  (not needed)"))
     if s.get("press_step"):
         print(f"press planned in {s['press_step']}" + ("  (from the predicted stance after the walk)" if s.get("walk") else ""))
+    if s.get("hand_schedule"):  # a pick step (real.pick): same step folder, plus the hand schedule
+        sc = p.get("hand_schedule") or {}
+        print(f"pick {s.get('skill_id')}: {sc.get('arm')} hand, grasp point {p.get('grasp_point')}; hand schedule "
+              f"{s['hand_schedule']}: " + ", ".join(f"{x['action']} at {x['t_s']} s" for x in sc.get("actions", [])))
+        if (p.get("grasp") or {}).get("variant") == "top":  # real.pick_top: the side grasp refused the object
+            print(f"  grasp from above, type {sc['actions'][0].get('grasp')}; margins at the grasp frame (m): {p['grasp']['top'].get('margins_at_grasp')}")
     ag = s.get("agent") or {}
     print(f"agent provider: {ag.get('provider')}  reasoning: {ag.get('reasoning')}" + (f"  fallback: {ag['fallback_reason']}" if ag.get('fallback_reason') else ""))
     if p:

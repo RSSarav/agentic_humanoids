@@ -316,9 +316,10 @@ def derive_tools(
 ) -> list[ToolSpec] | list[dict[str, Any]]:
     """Loop-mode tools for the current scene, derived from the registry and ``skill_semantics``.
 
-    One tool per skill in ``cfg.skills`` (named after the skill; its only argument ``object_id`` is an enum of the
-    scene objects whose class is in ``accepts_classes`` + ``cfg.extra_accepts[skill]``); a skill with no matching
-    object in the scene gets no tool. An object-less skill with semantic ``arguments`` (``rotate_wrist``) always gets
+    One tool per skill in ``cfg.skills`` (named after the skill; its required argument ``object_id`` is an enum of the
+    scene objects whose class is in ``accepts_classes`` + ``cfg.extra_accepts[skill]``; with ``cfg.skill_options`` also the
+    skill's optional ``option_arguments`` from ``skill_semantics.yaml``, e.g. ``place`` ``release_height_m``); a skill
+    with no matching object in the scene gets no tool. An object-less skill with semantic ``arguments`` (``rotate_wrist``) always gets
     its tool, with exactly those properties (``required`` = the semantics ``arguments_required``, default all; enums
     and bounds from ``skill_semantics.yaml``). The skill list of ``cfg`` overrides the registry profile's ``agent_enabled``
     (the loop profile is chosen by configuration). Then ``perceive()``, ``get_state()``, ``done(summary)`` and
@@ -366,10 +367,12 @@ def derive_tools(
         ids = accepted_ids(skill, scene_graph, cfg.extra_accepts.get(sid))
         if not ids:
             continue
+        props: dict[str, Any] = {"object_id": {"type": "string", "enum": ids}}
+        if cfg.skill_options:  # optional "how" choices (hand, release height, ...); off by default (recorded cassettes)
+            props |= {k: dict(v) for k, v in skill.option_arguments.items()}
         tools.append(ToolSpec(
             name=sid, description=_skill_description(skill, cfg.notes.get(sid)),
-            parameters={"$schema": SCHEMA_URI, "type": "object",
-                        "properties": {"object_id": {"type": "string", "enum": ids}},
+            parameters={"$schema": SCHEMA_URI, "type": "object", "properties": props,
                         "required": ["object_id"], "additionalProperties": False},
         ))  # fmt: skip
     tools += [

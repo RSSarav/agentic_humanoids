@@ -8,6 +8,8 @@ supplies the masks and the depth image, exactly as for buttons):
 2. **Object centre by class rule** (``objects.<id>.shape``): ``box`` = centre of the minimum-area rectangle around the
    top-face points (gives the yaw too); ``cylinder`` = centre of the top-disk bounding box; ``sphere`` = least-squares
    sphere fit (falls back to the known radius). Centre height = middle of table and top; top = ``top_pct`` percentile.
+   With ``tabletop.raised_support`` an object whose own bottom is clearly above the table (it rests on a stand) is
+   measured from that bottom instead (``support_z``): centre = middle of bottom and top, height = top - bottom.
 3. **Grasp targets**: side grasp at ``table + grasp_height_frac x height`` (spec: 0.5-0.6) on the object axis, approach
    horizontal from the pick stance (``tabletop.pick_stance_xy_yaw``) toward the object (a box: snapped to its face normal
    nearest that direction); top grasp at the top-face centre, approach straight down; 037 reachability of the side-grasp
@@ -310,17 +312,19 @@ class GraspTarget:
     reach_arm: str | None = None
     sources: dict[str, str] = field(default_factory=dict)
     truncated: bool = False
+    support_z: float | None = None   # bottom of an object resting on something raised (``tabletop.raised_support``)
 
     @property
     def height_m(self) -> float:
-        """Object height above the table (m).
+        """Object height (m): top minus the table, or minus ``support_z`` when the object rests on something raised.
 
         Example:
             >>> make_grasp_target("m", "mug", "cylinder", [0.8, 0, 0.91], 0.96, 0.86, None, TabletopConfig(
             ...     reachability=False), Pose()).height_m
             0.1
         """
-        return round(float(self.top_z - self.table_z), 9)
+        base = self.table_z if self.support_z is None else self.support_z
+        return round(float(self.top_z - base), 9)
 
     def to_dict(self) -> dict:
         """JSON-friendly dict (0.1 mm rounding).
@@ -341,7 +345,8 @@ class GraspTarget:
                 "n_points": self.n_points, "reachable": self.reachable,
                 "reach_margin_m": None if self.reach_margin_m is None else round(self.reach_margin_m, 4),
                 "reach_reason": self.reach_reason, "reach_arm": self.reach_arm, "sources": self.sources,
-                "truncated": self.truncated}
+                "truncated": self.truncated,
+                "support_z": None if self.support_z is None else round(self.support_z, 4)}
 
     def grounded_target(self, frame_pose_world: Pose, top: bool = False):
         """``schemas.GroundedTarget`` (``TargetSpec`` in ``robot_base`` of ``frame_pose_world``) for the side (default)
@@ -395,8 +400,10 @@ def reach_check(point_w, stance: Pose) -> tuple[bool | None, float | None, str, 
 
 
 def make_grasp_target(object_id: str, class_name: str, shape: str, center_w, top_z: float, table_z: float,
-                      yaw: float | None, cfg: TabletopConfig, stance: Pose, **kw: Any) -> GraspTarget:
-    """Apply the grasp rules (module doc, step 3) to an object centre / top / table height.
+                      yaw: float | None, cfg: TabletopConfig, stance: Pose, support_z: float | None = None,
+                      **kw: Any) -> GraspTarget:
+    """Apply the grasp rules (module doc, step 3) to an object centre / top / table height. ``support_z`` (an object on
+    a stand) replaces the table as the object's bottom for the side-grasp height.
 
     Example:
         >>> g = make_grasp_target("ball_green", "ball", "sphere", [0.7, 0.3, 0.9], 0.94, 0.86, None,
@@ -405,8 +412,9 @@ def make_grasp_target(object_id: str, class_name: str, shape: str, center_w, top
         ([0.7, 0.3, 0.904], [0.919, 0.394, 0.0])
     """
     c = np.asarray(center_w, float)
-    h = max(float(top_z - table_z), 0.0)
-    gp = np.array([c[0], c[1], table_z + cfg.grasp_height_frac * h])
+    base = float(table_z) if support_z is None else float(support_z)
+    h = max(float(top_z - base), 0.0)
+    gp = np.array([c[0], c[1], base + cfg.grasp_height_frac * h])
     d = c[:2] - stance.pos[:2]
     n = float(np.linalg.norm(d))
     d = d / n if n > 1e-9 else quat_to_mat(stance.quat)[:2, 0]
@@ -418,7 +426,8 @@ def make_grasp_target(object_id: str, class_name: str, shape: str, center_w, top
     approach = np.array([d[0], d[1], 0.0])
     g = GraspTarget(object_id=object_id, class_name=class_name, shape=shape, center_w=c, top_z=float(top_z),
                     table_z=float(table_z), yaw_rad=None if yaw is None else float(yaw), grasp_point_w=gp,
-                    approach_dir_w=approach, top_grasp_point_w=np.array([c[0], c[1], float(top_z)]), **kw)
+                    approach_dir_w=approach, top_grasp_point_w=np.array([c[0], c[1], float(top_z)]),
+                    support_z=None if support_z is None else float(support_z), **kw)
     if cfg.reachability:
         g.reachable, g.reach_margin_m, g.reach_reason, g.reach_arm = reach_check(gp, stance)
     return g
@@ -470,16 +479,36 @@ def estimate_grasp_target(points_w: np.ndarray, object_id: str, class_name: str,
         else:  # cylinder: the top disk's bounding-box centre (independent of the pixel sampling density) ...
             xy = (top[:, :2].min(axis=0) + top[:, :2].max(axis=0)) / 2
     table_z = table.z_at(xy) if table is not None else float(np.percentile(p[:, 2], 1.0))
+    support_z = raised_support_z(p, table_z, cfg) if shape != "sphere" else None
+    base_z = table_z if support_z is None else support_z
     if shape == "cylinder" and meta is not None:  # ... refined by a known-radius circle fit to the visible side wall
-        side = p[(p[:, 2] > table_z + cfg.top_band_m) & (p[:, 2] < top_z - cfg.top_band_m)]
+        side = p[(p[:, 2] > base_z + cfg.top_band_m) & (p[:, 2] < top_z - cfg.top_band_m)]
         if len(side) >= max(3, cfg.min_points // 2):
             xy = fit_circle_known_radius(side[:, :2], meta.extents[0] / 2, xy)
     if shape == "sphere":
         center = c
     else:
-        center = np.array([xy[0], xy[1], (top_z + table_z) / 2])
+        center = np.array([xy[0], xy[1], (top_z + base_z) / 2])
     return make_grasp_target(object_id, class_name, shape, center, top_z, table_z, yaw, cfg, stance,
-                             n_points=int(len(p)), **kw)
+                             support_z=support_z, n_points=int(len(p)), **kw)
+
+
+def raised_support_z(points_w: np.ndarray, table_z: float, cfg: TabletopConfig) -> float | None:
+    """Bottom height of an object resting on something raised, or ``None`` when it stands on the table (or
+    ``cfg.raised_support`` is off): the ``raised_bottom_pct`` percentile of its point heights, when that is more than
+    ``raised_min_gap_m`` above ``table_z``.
+
+    Example (a 4 cm thick level on an 18 cm stand; a 10 cm box on the table):
+        >>> lvl = np.c_[np.zeros((50, 2)), np.linspace(0.873, 0.911, 50)]
+        >>> box = np.c_[np.zeros((50, 2)), np.linspace(0.70, 0.79, 50)]
+        >>> on = TabletopConfig(raised_support=True)
+        >>> round(raised_support_z(lvl, 0.69, on), 3), raised_support_z(box, 0.69, on), raised_support_z(lvl, 0.69, TabletopConfig())
+        (0.874, None, None)
+    """
+    if not cfg.raised_support:
+        return None
+    bottom = float(np.percentile(np.asarray(points_w, float).reshape(-1, 3)[:, 2], cfg.raised_bottom_pct))
+    return bottom if bottom > float(table_z) + cfg.raised_min_gap_m else None
 
 
 # ----------------------------------------------------------------------------- ground truth (sim_gt/1 in the frame)

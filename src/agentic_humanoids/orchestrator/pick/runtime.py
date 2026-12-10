@@ -143,6 +143,9 @@ class PickRuntimeBase:
         self._basket_obj: str | None = None
         self._cont_det: Any = None
         self._cont_obj: str | None = None
+        #: extra detectors fed every step with ALL objects: ``name -> obj`` with ``update(step, poses, vels, held)``
+        #: (``{id: (pos, quat)}``, ``{id: vel}``, held id); e.g. the M5 SortDetector (:meth:`start_sort_detector`)
+        self.step_detectors: dict[str, Any] = {}
         self._step, self._seg = 0, -1
         self._prev_palm: np.ndarray | None = None
 
@@ -247,6 +250,30 @@ class PickRuntimeBase:
         """
         return {} if self._cont_det is None else self._cont_det.result()
 
+    def start_sort_detector(self, containers: dict[str, dict], objects: dict[str, dict]) -> None:
+        """(Re)start the M5 :class:`~agentic_humanoids.sim.detectors.SortDetector` over every listed object
+        (``containers``: ``{id: {inner_aabb, color}}``; ``objects``: ``{id: {half_extents, color}}``).
+
+        Example:
+            >>> b = PickRuntimeBase(); b._window_reset()
+            >>> b.start_sort_detector({}, {"cube_red": {"half_extents": (0.03, 0.03, 0.05), "color": "red"}}); b.sort_result()["n_correct"]
+            0
+        """
+        from agentic_humanoids.sim.detectors import DetectorsConfig, SortDetector
+
+        dc = DetectorsConfig.from_yaml()
+        self.step_detectors["sort"] = SortDetector(containers, objects, dc.sort, dc.container, dt_s=dc.dt_s)
+
+    def sort_result(self) -> dict:
+        """SortDetector result (``{}`` when not started).
+
+        Example:
+            >>> b = PickRuntimeBase(); b._window_reset(); b.sort_result()
+            {}
+        """
+        d = getattr(self, "step_detectors", {}).get("sort")
+        return {} if d is None else d.result()
+
     def basket_result(self) -> dict:
         """BasketDetector result.
 
@@ -270,6 +297,11 @@ class PickRuntimeBase:
             p = obj_poses[self._cont_obj]
             self._cont_det.update(ContainerState(self._step, p.pos.copy(), np.asarray(p.quat, dtype=np.float64).copy(),
                                                  np.asarray(obj_vels.get(self._cont_obj, np.zeros(3))), att == self._cont_obj))
+        dets = getattr(self, "step_detectors", None)
+        if dets:
+            poses = {k: (p.pos, p.quat) for k, p in obj_poses.items()}
+            for d in dets.values():
+                d.update(self._step, poses, obj_vels, att)
 
 
 class IsaacPickRuntime(RunVideoMixin, PickRuntimeBase):

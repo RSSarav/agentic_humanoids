@@ -1,0 +1,484 @@
+// Agent UI (ticket M8): vanilla JS, no build step. Reads /api/run, then streams the run's events over /ws and turns
+// them into chat cards (one per agent tool call), status, detector chips, a top-down scene and video seeks.
+// Event schema: src/agentic_humanoids/schemas/ui_events.py. WebSocket protocol: src/agentic_humanoids/ui/server.py.
+// The pure helpers at the top are exported for node (`node -e "require('./app.js')"`); the page code runs in browsers.
+"use strict";
+
+// ---------------------------------------------------------------------------------------------------- pure helpers
+function fmtValue(v) {
+  if (v === null || v === undefined) return "null";
+  if (typeof v === "string") return v;
+  if (typeof v === "number") return Number.isInteger(v) ? String(v) : String(Math.round(v * 1000) / 1000);
+  return JSON.stringify(v);
+}
+
+// place + {object_id: "bucket_red", release_point: "center"} -> parts of `place(bucket_red, release_point=center)`
+function callParts(skill, args) {
+  const parts = [];
+  const a = Object.assign({}, args || {});
+  if ("object_id" in a) { parts.push({ key: null, value: fmtValue(a.object_id) }); delete a.object_id; }
+  for (const k of Object.keys(a)) parts.push({ key: k, value: fmtValue(a[k]) });
+  return { skill: skill, parts: parts };
+}
+
+function callSignature(skill, args) {
+  const c = callParts(skill, args);
+  return c.skill + "(" + c.parts.map(p => (p.key ? p.key + "=" : "") + p.value).join(", ") + ")";
+}
+
+const DETAIL_KEY = /(^|_)(err|error|margin|dist|distance)(_|$)|_mm$/;
+
+// Short measured details of a finished call: numeric error / margin metrics, "still holding X" after a failure,
+// wrist angles reached vs requested. tcr = tool_call_result event, sr = skill_result event (or null).
+function errorDetails(tcr, sr) {
+  const out = [];
+  const metrics = (sr && sr.metrics) || {};
+  for (const k of Object.keys(metrics)) {
+    if (typeof metrics[k] === "number" && DETAIL_KEY.test(k)) out.push(k + "=" + fmtValue(metrics[k]));
+  }
+  const data = (tcr && tcr.data) || {};
+  const failed = tcr && tcr.status !== "ok";
+  const st = data.state || (("holding" in data) ? data : null);
+  const held = st ? st.holding : (metrics.holding_after || null);
+  if (failed && held) out.push("still holding " + held);
+  if (data.wrist && failed) {
+    const w = data.wrist;
+    out.push("reached " + fmtValue(w.measured_final_deg) + " of " + fmtValue(w.requested_target_deg) + " deg, limits " + JSON.stringify(w.limits_deg));
+  }
+  return out;
+}
+
+// Verdict chip of one object: final per_object verdict if the task is complete, else derived from the world state.
+function verdictOf(obj, worldState, perObject) {
+  if (perObject && obj in perObject) {
+    const v = perObject[obj];
+    return { text: String(v), cls: v === "correct" ? "ok" : "failed" };
+  }
+  const ws = worldState || {};
+  if (ws.holding === obj) return { text: "held", cls: "pending" };
+  if (ws.placed && ws.placed[obj]) return { text: "in " + ws.placed[obj], cls: "pending" };
+  return { text: "on table", cls: "" };
+}
+
+// world/robot_base (x forward, y left) -> canvas pixels (forward = up, left = left)
+function toCanvas(x, y, canvas, xr, yr) {
+  const px = (yr[1] - y) / (yr[1] - yr[0]) * canvas.w;
+  const py = (xr[1] - x) / (xr[1] - xr[0]) * canvas.h;
+  return [px, py];
+}
+
+// The state.jsonl row to show for an event at wall time t (last row with t_wall <= t, else the first).
+function stateRowAt(rows, t) {
+  if (!rows || !rows.length) return null;
+  let lo = 0, hi = rows.length - 1, best = 0;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (rows[mid].t_wall <= t) { best = mid; lo = mid + 1; } else hi = mid - 1;
+  }
+  return rows[best];
+}
+
+// Who decided a tool call: the model named on the tool_call_start event (a replayed cassette names the model it was
+// recorded with), else the provider from session_state (a mock or scripted policy), else "the agent".
+// replayed = true adds " (replayed)" after a model when the provider is the replay cassette.
+function deciderLabel(provider, model, replayed) {
+  if (model) return model + (replayed && provider === "replay" ? " (replayed)" : "");
+  return provider || "the agent";
+}
+
+function yawOfWxyz(q) {
+  if (!q || q.length !== 4) return 0;
+  const [w, x, y, z] = q;
+  return Math.atan2(2 * (w * z + x * y), 1 - 2 * (y * y + z * z));
+}
+
+// A perceived centroid (x, y of `xyz`, in perception frame `frame`) in world, or null when that cannot be known.
+// robot_base is yaw-only at the pelvis xy when the scene was perceived (frames/transforms.py), so it needs the
+// state.jsonl row of that moment (`rbRow`: root_pos + root_quat_wxyz); world passes through; any other frame: null.
+function perceivedToWorld(xyz, frame, rbRow) {
+  if (!xyz || xyz.length < 2) return null;
+  if (frame === "world") return [xyz[0], xyz[1]];
+  if (frame !== "robot_base" || !rbRow || !rbRow.root_pos || !rbRow.root_quat_wxyz || rbRow.root_quat_wxyz.length !== 4) return null;
+  const yaw = yawOfWxyz(rbRow.root_quat_wxyz), c = Math.cos(yaw), s = Math.sin(yaw);
+  return [rbRow.root_pos[0] + c * xyz[0] - s * xyz[1], rbRow.root_pos[1] + s * xyz[0] + c * xyz[1]];
+}
+
+const Helpers = { fmtValue, callParts, callSignature, errorDetails, verdictOf, toCanvas, stateRowAt, yawOfWxyz, deciderLabel, perceivedToWorld };
+if (typeof module !== "undefined" && module.exports) module.exports = Helpers;
+
+// ------------------------------------------------------------------------------------------------------- page
+if (typeof document !== "undefined") (function page() {
+  const $ = id => document.getElementById(id);
+  const COLORS = { red: "#d93a3a", green: "#2f9e44", blue: "#2563eb", orange: "#f08c00", yellow: "#e8b100", purple: "#7c3aed" };
+  const S = {
+    run: null, ws: null, lastSeq: -1, ended: false, userClosed: false, paused: false, speed: 1, retry: 0,
+    cards: {}, turnText: {}, turnThinking: {}, objects: {}, frame: null, worldState: { holding: null, placed: {} },
+    perObject: null, nCalls: 0, nFail: 0, turn: 0, provider: null, model: null, videoFps: null, stateRows: [], tWall: 0,
+    nDetectors: 0,
+  };
+
+  function el(tag, cls, text) {
+    const e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text !== undefined && text !== null) e.textContent = text;
+    return e;
+  }
+  function chip(text, cls) { return el("span", "chip " + (cls || ""), text); }
+  function addChat(node) { const c = $("chat"); c.appendChild(node); node.scrollIntoView({ block: "nearest" }); return node; }
+
+  function setPill(state) {
+    const p = $("status-pill");
+    p.textContent = state;
+    p.className = "pill pill-" + (["running", "finished", "failed", "stopped", "paused"].includes(state) ? state : "idle");
+  }
+  function counters() {
+    $("c-turn").textContent = S.turn; $("c-calls").textContent = S.nCalls; $("c-fail").textContent = S.nFail;
+    $("c-events").textContent = S.lastSeq + 1; $("c-total").textContent = S.run ? S.run.n_events : 0;
+  }
+  function setConn(state) {
+    const c = $("conn");
+    c.textContent = state;
+    c.className = "conn " + (state === "live" || state === "done" ? "conn-on" : state === "offline" ? "conn-off" : "conn-wait");
+  }
+
+  function showAgent() { $("provider").textContent = "agent: " + deciderLabel(S.provider, S.model, true); }
+
+  // ------------------------------------------------------------------------------------------- tool-call cards
+  function sigNode(skill, args) {
+    const c = callParts(skill, args);
+    const code = el("code", "sig");
+    code.appendChild(document.createTextNode(c.skill + "("));
+    c.parts.forEach((p, i) => {
+      if (i) code.appendChild(document.createTextNode(", "));
+      if (p.key) code.appendChild(el("span", "key", p.key + "="));
+      code.appendChild(el("span", "arg", p.value));
+    });
+    code.appendChild(document.createTextNode(")"));
+    return code;
+  }
+
+  function newCard(ev) {
+    const node = el("div", "card");
+    const head = el("div", "card-head");
+    head.appendChild(el("span", "turn", "T" + ev.turn));
+    head.appendChild(sigNode(ev.skill, ev.args));
+    if (ev.tool_kind && ev.tool_kind !== "skill") head.appendChild(chip(ev.tool_kind));
+    if (ev.attempt > 1) head.appendChild(chip("attempt " + ev.attempt + (ev.retry_of ? " · retry of " + ev.retry_of : ""), "retry"));
+    head.appendChild(el("span", "decided", "chosen by " + deciderLabel(S.provider, ev.model, false)));
+    node.appendChild(head);
+    const result = el("div", "result");
+    result.appendChild(el("span", "spinner"));
+    result.appendChild(el("span", "muted small", "running"));
+    node.appendChild(result);
+    const progress = el("div", "summary muted hidden");
+    node.appendChild(progress);
+    const summary = el("div", "summary hidden");
+    node.appendChild(summary);
+    const dets = el("div", "dets");
+    node.appendChild(dets);
+    const toggles = el("div", "toggles");
+    const bWhy = el("button", null, "why?"), bDet = el("button", null, "details");
+    toggles.appendChild(bWhy); toggles.appendChild(bDet);
+    node.appendChild(toggles);
+    const why = el("div", "why hidden"), details = el("div", "details hidden");
+    node.appendChild(why); node.appendChild(details);
+    const card = { ev, node, result, progress, summary, dets, why, details, sr: null, tcr: null, extra: [] };
+    bWhy.onclick = e => { e.stopPropagation(); renderWhy(card); why.classList.toggle("hidden"); };
+    bDet.onclick = e => { e.stopPropagation(); renderDetails(card); details.classList.toggle("hidden"); };
+    node.onclick = () => seekTo(ev);
+    S.cards[ev.call_id] = card;
+    addChat(node);
+    for (const c of document.querySelectorAll(".card.current")) c.classList.remove("current");
+    node.classList.add("current");
+    return card;
+  }
+
+  function renderWhy(card) {
+    const w = card.why;
+    w.textContent = "";
+    w.appendChild(el("div", "small muted", "What the agent wrote in turn " + card.ev.turn + ":"));
+    const text = S.turnText[card.ev.turn];
+    w.appendChild(el("blockquote", null, text || "(no text this turn: the reply was only the tool call)"));
+    const th = S.turnThinking[card.ev.turn];
+    if (th) { w.appendChild(el("div", "small muted", "Reasoning summary:")); w.appendChild(el("blockquote", null, th)); }
+    const tw = (card.tcr && card.tcr.why) || {}, sw = (card.sr && card.sr.why) || {};
+    const path = [];
+    if (card.ev.catalogue_ref || tw.catalogue_ref) path.push("catalogue " + (card.ev.catalogue_ref || tw.catalogue_ref));
+    if (sw.executor || tw.executor_kind) path.push("executor " + (sw.executor || tw.executor_kind));
+    if (sw.motion_source) path.push("motion " + sw.motion_source);
+    if (sw.handler || tw.handler) path.push("handler " + (sw.handler || tw.handler));
+    if (card.sr && card.sr.grasp_mode) path.push("grasp " + card.sr.grasp_mode);
+    if (path.length) w.appendChild(el("div", "path", "Handled by: " + path.join(" → ")));
+  }
+
+  function renderDetails(card) {
+    const d = { arguments: card.ev.args };
+    if (card.tcr) Object.assign(d, { status: card.tcr.status, error_code: card.tcr.error_code, data: card.tcr.data, duration_s: card.tcr.duration_s });
+    if (card.sr) Object.assign(d, { skill_status: card.sr.status, failure_mode: card.sr.failure_mode, metrics: card.sr.metrics, skill_why: card.sr.why });
+    if (card.extra.length) d.events = card.extra;
+    card.details.textContent = "";
+    card.details.appendChild(el("pre", null, JSON.stringify(d, null, 1)));
+  }
+
+  function finishCard(card, ev) {
+    card.tcr = ev;
+    card.node.classList.add("st-" + ev.status);
+    const r = card.result;
+    r.textContent = "";
+    r.appendChild(chip(ev.status === "ok" ? "OK" : ev.status.toUpperCase(), ev.status));
+    if (ev.error_code) r.appendChild(chip(ev.error_code, "code failed"));
+    if (card.sr && card.sr.failure_mode) r.appendChild(chip(card.sr.failure_mode, "code failed"));
+    for (const d of errorDetails(ev, card.sr)) r.appendChild(el("span", "detail", d));
+    r.appendChild(el("span", "muted small", (ev.duration_s || 0).toFixed(2) + " s"));
+    if (ev.summary) { card.summary.textContent = ev.summary; card.summary.classList.remove("hidden"); }
+    card.progress.classList.add("hidden");
+  }
+
+  // --------------------------------------------------------------------------------------------- side panels
+  function renderVerdicts() {
+    const box = $("verdict-chips");
+    box.textContent = "";
+    const cubes = Object.keys(S.objects).filter(id => !/bucket|basket|bin/.test(S.objects[id].cls || ""));
+    if (!cubes.length) { box.appendChild(el("span", "muted small", "no objects perceived yet")); return; }
+    for (const id of cubes) {
+      const v = verdictOf(id, S.worldState, S.perObject);
+      box.appendChild(chip(id + ": " + v.text, v.cls));
+    }
+  }
+
+  function addDetector(ev) {
+    const box = $("detector-chips");
+    if (!S.nDetectors) box.textContent = "";
+    S.nDetectors++;
+    const verdict = ev.passed === true ? "✓" : ev.passed === false ? "✗" : "…";
+    const cls = ev.passed === true ? "ok" : ev.passed === false ? "failed" : "pending";
+    const c = chip(ev.name + (ev.subject ? " · " + ev.subject : "") + " " + verdict, cls);
+    c.title = JSON.stringify(ev.value || {});
+    box.appendChild(c);
+    return chip(ev.name + " " + verdict, cls);
+  }
+
+  function drawScene() {
+    const cv = $("scene"), cfg = (S.run && S.run.config.canvas) || {};
+    const ctx = cv.getContext("2d");
+    const xr = cfg.x_range_m || [-0.3, 1.2], yr = cfg.y_range_m || [-0.9, 0.9], fp = cfg.footprint_m || { default: 0.08 };
+    const dims = { w: cv.width, h: cv.height };
+    const P = (x, y) => toCanvas(x, y, dims, xr, yr);
+    const mPerPx = (xr[1] - xr[0]) / cv.height;
+    ctx.clearRect(0, 0, cv.width, cv.height);
+    // grid every 0.25 m
+    ctx.strokeStyle = "#eceef2"; ctx.lineWidth = 1;
+    for (let x = Math.ceil(xr[0] * 4) / 4; x <= xr[1]; x += 0.25) { const [, py] = P(x, 0); ctx.beginPath(); ctx.moveTo(0, py); ctx.lineTo(cv.width, py); ctx.stroke(); }
+    for (let y = Math.ceil(yr[0] * 4) / 4; y <= yr[1]; y += 0.25) { const [px] = P(0, y); ctx.beginPath(); ctx.moveTo(px, 0); ctx.lineTo(px, cv.height); ctx.stroke(); }
+    const row = stateRowAt(S.stateRows, S.tWall);
+    const pelvis = row && row.root_pos ? [row.root_pos[0], row.root_pos[1]] : [0, 0];
+    const yaw = row ? yawOfWxyz(row.root_quat_wxyz) : 0;
+    // One frame per drawing. With a state row: world (pelvis and objects from state.jsonl; an object the row lacks is
+    // moved from its perception frame into world, or left out when that pose is unknown). Without: the perception
+    // frame, robot at its origin.
+    const pos = {}, moved = [], skipped = [];
+    for (const id of Object.keys(S.objects)) {
+      const o = S.objects[id];
+      const r = row && row.objects && row.objects[id];
+      if (r) pos[id] = [r[0], r[1]];
+      else if (!row) pos[id] = [o.xyz[0], o.xyz[1]];
+      else {
+        const w = perceivedToWorld(o.xyz, o.frame, stateRowAt(S.stateRows, o.tWall));
+        if (w) { pos[id] = w; moved.push(id); } else skipped.push(id);
+      }
+    }
+    let label = row ? "world frame (robot and objects from state.jsonl)" : (S.frame ? S.frame + " frame (perception), robot at its origin" : "");
+    if (moved.length) label += "; " + moved.join(", ") + ": perceived, " + (S.frame || "?") + " → world at perception time";
+    if (skipped.length) label += "; not drawn (no world pose): " + skipped.join(", ");
+    $("scene-frame").textContent = label;
+    const ho = cfg.hand_offset_m || [0.3, -0.2];
+    const hand = [pelvis[0] + ho[0] * Math.cos(yaw) - ho[1] * Math.sin(yaw), pelvis[1] + ho[0] * Math.sin(yaw) + ho[1] * Math.cos(yaw)];
+    if (!row) {  // no physics state: place objects from the agent-visible world state
+      const ws = S.worldState || {};
+      const k = {};
+      for (const [cube, b] of Object.entries(ws.placed || {})) if (pos[b]) { k[b] = (k[b] || 0) + 1; pos[cube] = [pos[b][0] + 0.04 * (k[b] - 2), pos[b][1]]; }
+      if (ws.holding && pos[ws.holding]) pos[ws.holding] = hand;
+    }
+    const isCont = id => /bucket|basket|bin/.test(S.objects[id].cls || "");
+    const order = Object.keys(pos).filter(id => id in S.objects).sort((a, b) => (isCont(a) ? 0 : 1) - (isCont(b) ? 0 : 1));
+    const placed = (S.worldState || {}).placed || {};
+    let nCont = 0;
+    for (const id of order) {
+      const o = S.objects[id], [px, py] = P(pos[id][0], pos[id][1]);
+      const side = (fp[o.cls] || fp.default || 0.08) / mPerPx;
+      const col = COLORS[o.color] || "#888";
+      const isContainer = /bucket|basket|bin/.test(o.cls || "");
+      ctx.lineWidth = isContainer ? 3 : 1.5;
+      ctx.strokeStyle = col;
+      ctx.fillStyle = isContainer ? col + "22" : col;
+      ctx.fillRect(px - side / 2, py - side / 2, side, side);
+      ctx.strokeRect(px - side / 2, py - side / 2, side, side);
+      if ((S.worldState || {}).holding === id) { ctx.strokeStyle = "#111"; ctx.setLineDash([3, 3]); ctx.strokeRect(px - side / 2 - 3, py - side / 2 - 3, side + 6, side + 6); ctx.setLineDash([]); }
+      ctx.fillStyle = "#374151"; ctx.font = "11px sans-serif"; ctx.textAlign = "center";
+      if (isContainer) ctx.fillText(id, px, nCont++ % 2 ? py + side / 2 + 13 : py - side / 2 - 5);  // alternate above / below
+      else if (!placed[id]) ctx.fillText(id, px, py + side / 2 + 12);                               // placed cubes: colour only
+      ctx.textAlign = "left";
+    }
+    // robot pelvis: circle + heading
+    const [rx, ry] = P(pelvis[0], pelvis[1]);
+    ctx.fillStyle = "#1f2937"; ctx.beginPath(); ctx.arc(rx, ry, 9, 0, 2 * Math.PI); ctx.fill();
+    const [hx, hy] = P(pelvis[0] + 0.15 * Math.cos(yaw), pelvis[1] + 0.15 * Math.sin(yaw));
+    ctx.strokeStyle = "#1f2937"; ctx.lineWidth = 3; ctx.beginPath(); ctx.moveTo(rx, ry); ctx.lineTo(hx, hy); ctx.stroke();
+    ctx.fillStyle = "#374151"; ctx.fillText("robot", rx + 12, ry + 4);
+  }
+
+  // -------------------------------------------------------------------------------------------------- video
+  function setupVideo(videos) {
+    const sel = $("video-select"), v = $("video");
+    if (!videos.length) return;
+    $("video-none").classList.add("hidden");
+    v.hidden = false; sel.hidden = videos.length < 2;
+    for (const it of videos) { const o = el("option", null, it.name); o.value = it.url; sel.appendChild(o); }
+    v.src = videos[0].url;
+    sel.onchange = () => { const t = v.currentTime; v.src = sel.value; v.currentTime = t; };
+  }
+  function seekTo(ev, onlyIfFollow) {
+    const v = $("video");
+    if (v.hidden || ev.video_frame === null || ev.video_frame === undefined || !S.videoFps) return;
+    if (onlyIfFollow && !$("video-follow").checked) return;
+    v.currentTime = Math.max(ev.video_frame - 1, 0) / S.videoFps;
+  }
+
+  // ------------------------------------------------------------------------------------------- event handling
+  function handle(ev) {
+    if (ev.seq <= S.lastSeq) return;  // already shown (a resumed stream never repeats, but be safe)
+    S.lastSeq = ev.seq;
+    S.tWall = ev.t_wall;
+    const card = ev.call_id ? S.cards[ev.call_id] : null;
+    switch (ev.kind) {
+      case "session_state": {
+        setPill(ev.state);
+        const m = /provider=([^\s,]+)/.exec(ev.detail || "");
+        if (m) { S.provider = m[1]; showAgent(); }
+        if (ev.state !== "running") addChat(el("div", "bubble note", "session " + ev.state + (ev.detail ? " (" + ev.detail + ")" : "")));
+        break;
+      }
+      case "user_message": addChat(el("div", "bubble user", ev.text)); break;
+      case "agent_text":
+        S.turn = Math.max(S.turn, ev.turn);
+        S.turnText[ev.turn] = ev.text;
+        if (ev.thinking) S.turnThinking[ev.turn] = ev.thinking;
+        break;
+      case "tool_call_start":
+        S.turn = Math.max(S.turn, ev.turn);
+        if (ev.model && ev.model !== S.model) { S.model = ev.model; showAgent(); }
+        newCard(ev);
+        break;
+      case "skill_start": if (card) card.extra.push(ev); break;
+      case "skill_result": if (card) { card.sr = ev; card.extra.push(ev); } break;
+      case "detector_status": { const c = addDetector(ev); if (card) { card.dets.appendChild(c); card.extra.push(ev); } break; }
+      case "generation_status":
+        if (card) { card.progress.textContent = "generating motion: " + ev.stage + " (" + ev.elapsed_s.toFixed(0) + " s)"; card.progress.classList.remove("hidden"); }
+        break;
+      case "motion_progress":
+        if (card) { card.progress.textContent = ev.source + " motion, frame " + ev.frame + "/" + ev.n_frames + (ev.phase ? " · " + ev.phase : ""); card.progress.classList.remove("hidden"); }
+        break;
+      case "perception_result": {
+        S.objects = {};
+        for (const o of ev.objects || []) S.objects[o.id] = { cls: o.class, color: o.color, xyz: o.xyz, frame: ev.frame, tWall: ev.t_wall };
+        S.frame = ev.frame;
+        const note = "perceived " + ev.n_objects + " objects · backend " + ev.backend + (ev.algorithm ? " (" + ev.algorithm + ")" : "");
+        if (card) { card.extra.push(ev); card.dets.appendChild(chip(note)); }
+        else addChat(el("div", "bubble note", note));
+        break;
+      }
+      case "tool_call_result": {
+        S.nCalls++;
+        if (ev.status !== "ok") S.nFail++;
+        const data = ev.data || {};
+        if (data.state) S.worldState = data.state;
+        else if ("holding" in data && "placed" in data) S.worldState = data;
+        if (card) finishCard(card, ev);
+        break;
+      }
+      case "video": if (ev.fps) S.videoFps = ev.fps; break;
+      case "error": {
+        const b = addChat(el("div", "bubble error", ev.code + ": " + ev.message + (ev.recoverable ? " (recoverable)" : "")));
+        if (S.turnText[S.turn]) b.appendChild(el("div", "small", "agent text: " + S.turnText[S.turn]));
+        S.nFail++;  // a turn without a tool call or a provider error (the loop counts these as failures too)
+        break;
+      }
+      case "task_complete": {
+        S.perObject = ev.per_object || {};
+        const ok = ev.success === true;
+        const f = el("div", "final " + (ok ? "ok" : ev.success === false ? "bad" : ""));
+        f.appendChild(el("b", null, "Task " + ev.status + (ev.success === null || ev.success === undefined ? "" : ok ? ": success" : ": not successful")));
+        if (ev.summary) f.appendChild(el("div", "summary", "agent summary: " + ev.summary));
+        const m = ev.metrics || {};
+        const keys = ["n_sorted", "n_cubes", "n_tool_calls", "n_failures", "turns", "wall_s"].filter(k => k in m);
+        f.appendChild(el("div", "small muted", keys.map(k => k + " " + fmtValue(m[k])).join(" · ") + (ev.grasp_mode ? " · grasp: " + ev.grasp_mode : "")));
+        addChat(f);
+        break;
+      }
+      default: break;
+    }
+    if (ev.video_frame !== null && ev.video_frame !== undefined) seekTo(ev, true);
+    counters();
+    renderVerdicts();
+    drawScene();
+  }
+
+  // ------------------------------------------------------------------------------------------------ socket
+  function connect() {
+    const proto = location.protocol === "https:" ? "wss" : "ws";
+    const ws = new WebSocket(proto + "://" + location.host + "/ws?resume_from=" + (S.lastSeq + 1) + "&speed=" + S.speed);
+    S.ws = ws; S.userClosed = false;
+    setConn(S.lastSeq >= 0 ? "resuming" : "connecting");
+    ws.onopen = () => { S.retry = 0; setConn("live"); if (S.paused) ws.send(JSON.stringify({ cmd: "pause" })); };
+    ws.onmessage = m => {
+      const msg = JSON.parse(m.data);
+      if (msg.type === "event") handle(msg.event);
+      else if (msg.type === "end") { S.ended = true; setConn("done"); }
+    };
+    ws.onclose = () => {
+      if (ws !== S.ws) return;  // an old socket closed after a restart
+      if (S.userClosed || S.ended) { if (!S.ended) setConn("offline"); return; }
+      S.retry++;
+      setConn("reconnecting");
+      setTimeout(connect, Math.min(1000 * S.retry, 5000));  // resumes at lastSeq + 1
+    };
+  }
+  function send(cmd) { if (S.ws && S.ws.readyState === 1) S.ws.send(JSON.stringify(cmd)); }
+
+  function resetView() {
+    Object.assign(S, { lastSeq: -1, ended: false, cards: {}, turnText: {}, turnThinking: {}, objects: {}, frame: null,
+      worldState: { holding: null, placed: {} }, perObject: null, nCalls: 0, nFail: 0, turn: 0, tWall: 0, nDetectors: 0 });
+    $("chat").textContent = "";
+    $("detector-chips").textContent = "";
+    $("detector-chips").appendChild(el("span", "muted small", "none yet"));
+    counters(); renderVerdicts(); drawScene();
+  }
+
+  async function start() {
+    const run = await (await fetch("/api/run")).json();
+    S.run = run;
+    S.speed = run.config.replay.speed;
+    S.videoFps = run.video_fps;
+    $("run-id").textContent = run.run_id;
+    $("mode-badge").textContent = run.mode;
+    const sp = $("speed");
+    for (const v of run.config.replay.speeds) {
+      const o = el("option", null, v === 0 ? "instant" : v + "x"); o.value = v;
+      if (v === S.speed) o.selected = true;
+      sp.appendChild(o);
+    }
+    sp.onchange = () => { S.speed = Number(sp.value); send({ cmd: "speed", value: S.speed }); };
+    $("btn-play").onclick = () => {
+      S.paused = !S.paused;
+      send({ cmd: S.paused ? "pause" : "play" });
+      $("btn-play").textContent = S.paused ? "play" : "pause";
+    };
+    $("btn-restart").onclick = () => { S.userClosed = true; if (S.ws) S.ws.close(); resetView(); connect(); };
+    if (run.problems && run.problems.length) addChat(el("div", "bubble error", "event file problems: " + run.problems.join("; ")));
+    setupVideo(run.videos || []);
+    if (run.has_state) S.stateRows = (await (await fetch("/api/state")).json()).rows;
+    counters(); renderVerdicts(); drawScene();
+    connect();
+  }
+  start();
+})();
