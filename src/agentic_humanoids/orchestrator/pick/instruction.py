@@ -119,15 +119,15 @@ def pick_perception_config(spec: Any, backend: str = "oracle", overrides: list[s
 
     c = load_perception_config([f"backend={backend}", *(overrides or [])]).model_copy(deep=True)
     objs = dict(c.objects)
-    classes = list(c.tabletop.graspable_classes)
+    classes: list[str] = []
     for o in spec.objects:
         if o.graspable:
             objs[o.object_id] = ObjectMeta(class_name=o.class_name, color_name=o.color_name, shape=o.shape,
                                            extents=[float(x) for x in primitive_extents(o.shape, o.size)])  # fmt: skip
-            if o.class_name not in classes:  # e.g. the sort's cubes: the tabletop step localizes this class too
+            if o.class_name not in classes:  # the scene's graspable classes (the sort: cube), not the 071 defaults
                 classes.append(o.class_name)
     c.objects = objs
-    c.tabletop.graspable_classes = classes
+    c.tabletop.graspable_classes = classes or list(c.tabletop.graspable_classes)
     c.capture.seg_labels = tabletop_seg_labels(spec)
     return c
 

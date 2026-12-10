@@ -289,6 +289,8 @@ class TabletopConfig(_Strict):
     # where the 037 reach check stands: ``config`` = pick_stance_xy_yaw (071 captures, perceive-then-approach);
     # ``frame`` = the robot_base of the frame's own pelvis (live perception from the stance the robot picks from)
     reach_from: Literal["config", "frame"] = "config"
+    size_gate: bool = True       # P1: drop a detection whose height / footprint does not fit its class metadata
+    size_tol_frac: float = Field(0.5, gt=0.0)
     # An object resting on something raised (a stand, a shelf, another object): when its own lowest points
     # (``raised_bottom_pct`` percentile of its heights) are more than ``raised_min_gap_m`` above the table, its height
     # and centre are measured from that bottom instead of the table (``GraspTarget.support_z``). Off by default: a box
