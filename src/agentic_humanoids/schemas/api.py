@@ -245,22 +245,30 @@ class CandidateInfo(AHModel):
 
 
 class MotionRequest(AHModel):
-    """API-1 request: generate a reference motion for a skill + target.
+    """API-1 request: generate a reference motion for a skill + target, or (M3) for a target-free skill + text.
 
-    ``initial_q`` (29, MuJoCo order) optionally gives the measured joint state to blend from.
+    ``target`` is optional at the schema level: a skill whose catalogue target kind is ``none`` (``free_motion``) is
+    generated from ``text`` alone, and API-1 refuses a missing target for every other skill (``INVALID_REQUEST``
+    ``missing_target``). ``text`` is the free prompt of a ``text_mode: free`` skill; skills with a fixed catalogue
+    prompt refuse it (``text_not_accepted``). ``initial_q`` (29, MuJoCo order) optionally gives the measured joint
+    state to blend from.
 
     Example:
         >>> MotionRequest(skill_id="press_button", target={"position": [0.5, 0, 1.0]},
         ...               num_candidates=4, seed=1).num_candidates
         4
+        >>> r = MotionRequest(skill_id="free_motion", text="a person waves with the right hand")
+        >>> r.target is None, r.text
+        (True, 'a person waves with the right hand')
 
-    ``slow_down_factor=0.5`` or ``num_candidates=33`` raise a validation error.
+    ``slow_down_factor=0.5``, ``num_candidates=33`` or ``text=""`` raise a validation error.
     """
 
     schema_version: SchemaVersion = "1"
     request_id: str = Field(default_factory=new_request_id, min_length=1)
     skill_id: str = Field(min_length=1)
-    target: TargetSpec
+    target: TargetSpec | None = None
+    text: str | None = Field(default=None, min_length=1)
     slow_down_factor: Finite = Field(default=1.0, ge=1.0, le=3.0)
     num_candidates: int = Field(default=DEFAULT_NUM_CANDIDATES, ge=1, le=MAX_NUM_CANDIDATES)
     seed: int | None = None

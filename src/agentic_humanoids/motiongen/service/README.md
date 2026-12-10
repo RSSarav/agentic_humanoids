@@ -67,7 +67,8 @@ local_motion_path(res)                                        # Path of the down
 ```
 
 `MotionRequest` (schema 007): `skill_id` (generatable = `motiongen.api.generatable_skills()`: `press_button_stand` =
-stand-in-place reach, main mode; `press_button` = walk-up; `pick_side_table`, `pick_top_table`, `pick_ground`), `target{position, frame, frame_pose_world}`, `num_candidates` 1..32 (8), `seed` >= 0, `slow_down_factor`
+stand-in-place reach, main mode; `press_button` = walk-up; `pick_side_table`, `pick_top_table`, `pick_ground`, `free_motion`), `target{position, frame, frame_pose_world}` (optional
+only for `free_motion`, which takes `text` instead; M3), `text`, `num_candidates` 1..32 (8), `seed` >= 0, `slow_down_factor`
 [1, 3], `timeout_s`, `end_effector` (`right_rubber_hand` / `left_rubber_hand`), `options`: `mode`
 (live|cache_first|bank_only), `sampling` (`SamplingParams` fields, e.g. `{"respacing": "ddim50"}`), `ik_postpass`,
 `save_candidates`, `robot_base_pose_world` / `pelvis_pose_world` (needed for `world` / `camera` targets), `out_dir`

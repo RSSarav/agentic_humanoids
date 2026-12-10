@@ -1,0 +1,34 @@
+# free_motion execution (M3, read by src/agentic_humanoids/orchestrator/executors/free_motion.py): a target-free skill.
+# API-2 SkillRequest(skill_id=free_motion, options={"text": ...}) -> API-1 MotionRequest(skill_id=free_motion, text=...)
+# (DreamControl text-only generation) -> the selected CanonicalMotion is tracked by SONIC open loop from the current
+# pose (aligned to the measured pelvis, like play_motion) -> success = the reference finished and SONIC never fell
+# (fall_guard). Prompt fidelity (does the motion match the text) is not measured. The text length limit has one source:
+# configs/skill_semantics.yaml free_motion arguments.text.maxLength (the agent's tool schema and this skill share it).
+config_version: 1
+api1:
+  transport: http           # http = API-1 service (live diffusion; trajgen env server) | library = in-process
+                            #   motiongen.api.generate_motion (live needs the trajgen env; the sonic env cannot sample)
+  url: null                 # http base URL (null = $AH_MOTIONGEN_URL or the client default http://127.0.0.1:8765)
+  timeout_s: 900.0          # client deadline per generation request (first request of a server: JAX compile, minutes)
+  num_candidates: 4         # K; API-1 ranks the K text-only samples (validation gates, smoothness) and returns the best
+  mode: live                # live | cache_first (bank_only is refused: free_motion has no bank)
+execution:                  # tracking (same values as configs/orchestrator_play_motion.yaml)
+  lead_in_s: 1.0            # blend from the current pose into frame 0 of the reference
+  extra_hold_s: 1.0         # hold the last frame; a fall in this window still counts
+  max_extra_s: 10.0         # sim budget = clip duration + lead-in + hold + this
+validation:                 # scripts/orchestrator/free_motion_run.py (Isaac, clifford); not read by the skill itself
+  task: t_sort_probe        # configs/orchestrator_pick.yaml task: table + 3 cubes + basket (the sort scene), IsaacPickRuntime
+  layout: 0
+  spawn_xy_yaw: [-1.2, 0.0, 0.0]   # 0.7 m further back than the pick spawn, so whole-body motions stay clear of the table
+  settle_s: 1.0             # standing hold after each reset, before the free_motion call
+  prompts:                  # 5 prompts of the M0e probe set (configs/motiongen/free_motion_probe.yaml), in place
+    - a person waves with the right hand
+    - a person bows
+    - a person raises both arms above the head
+    - a person claps their hands
+    - a person squats down and stands back up
+  seeds: [0, 1, 2]          # SkillRequest.seed: the API-1 sampling seed and the spawn perturbation (seed 0 nominal)
+  video_seeds: [0]          # Isaac RTX video for these seeds (one per prompt)
+  agent_instruction: "Wave with your right hand."
+  agent_seed: 0
+  agent_loop_set: ["tools.skills=[pick_side_table,place,free_motion]"]   # configs/agent/loop.yaml overrides (free_motion is opt-in)

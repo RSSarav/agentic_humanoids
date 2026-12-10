@@ -124,7 +124,11 @@ the joint limit cuts short is `TASK_FAILED` / `TARGET_UNREACHABLE`. UI events (M
 the pick runtimes feed a `StateSampler` (`state.jsonl`) and the run video emits `video` start / stop (the stop just
 before `task_complete`) and stamps `video_frame` on every event (schema: [schemas.md](schemas.md#ui-events-m7)). `agent_env.SkillToolEnv` is the agent loop's
 `ToolEnv` over API-2 (each tool call -> one `execute_skill` on the same runtime), so the agent drives `rotate_wrist`,
-`pick_side_table` and `place` in sim. A pick that executed without success (`TASK_FAILED`) carries an error since
+`pick_side_table` and `place` in sim. `free_motion` (M3, `executors/free_motion.py`,
+`configs/orchestrator_free_motion.yaml`) is executor kind `free_motion` (`configs/orchestrator_executors.yaml`): `options={"text": str}` -> API-1
+`MotionRequest(text=..., target=None)` (HTTP by default) placed at the measured pelvis -> SONIC tracking with
+`fall_guard` (`ABORTED` / `ROBOT_FELL` on a fall); metrics `success`, `fell`, `duration_s`, `mpjpe_l_mm`
+(root-relative), `mpjpe_g_mm`; prompt fidelity is not measured. A pick that executed without success (`TASK_FAILED`) carries an error since
 wave4 pick-failure-reason (it was `null`): `TRACKING_FAULT`, a one-line message with the measured numbers, and flat
 scalar `detail` that `SkillToolEnv` hands to the model as `data["error_detail"]` (`reason` no_attach / dropped /
 released / lift_short, `failed_phase` grasp / lift / hold, `release_lift_m` when the attach ended before the end, hand, object x / y in the stance robot frame, `palm_obj_min_mm`,
@@ -195,7 +199,7 @@ Runtimes that carry perception's RTX torso camera (`IsaacButtonRuntime(inject_sc
 `configs/orchestrator.yaml` (condition presets, approach, re-grounding, press clip, servo, drift warp, `banks`,
 `api1` source, `state_timeouts_s`, CLI ranges, `tracker_overrides`), `configs/orchestrator_retry.yaml` (retry
 policy, `benchmark_mode`), `configs/orchestrator_pick.yaml` (pick / place), `configs/orchestrator_play_motion.yaml`,
-`configs/orchestrator_rotate_wrist.yaml`, `configs/pipeline.yaml` / `configs/pipeline_full.yaml` (`agent.provider`, `perception.backend`, `motion.source`), `configs/ui.yaml` `video` (run videos), and through the tracker `configs/tracking.yaml` and `configs/scenes/button.yaml`.
+`configs/orchestrator_rotate_wrist.yaml`, `configs/orchestrator_free_motion.yaml`, `configs/pipeline.yaml` / `configs/pipeline_full.yaml` (`agent.provider`, `perception.backend`, `motion.source`), `configs/ui.yaml` `video` (run videos), and through the tracker `configs/tracking.yaml` and `configs/scenes/button.yaml`.
 Banks: `runs/orchestrator/bank/press_stand` (built by `scripts/orchestrator/build_press_bank.py`) and
 `runs/import_dc/Button_Press` (adapter import), see
 [getting_started](../getting_started.md#3-local-data-some-modules-read-built-from-the-submodules).
@@ -212,7 +216,7 @@ OMP_NUM_THREADS=4 scripts/remote/clifford/run_job.sh <gpu> logs/orch_test_sim.lo
 Experiment scripts: `scripts/orchestrator/run_m2e_m3d.sh` (re-grounding grids, hold check, drift warp),
 `run_nl_button.py` (API-3 benchmark), `run_nl_demo.py` + `render_nl_demo.py` (end-to-end skills demo through API-3,
 `configs/demo_nl_skills.yaml`), `run_full_pipeline.sh` (everything live: Claude agent, live-camera perception, live
-API-1; `configs/pipeline_full.yaml`), `summarize_runs.py`, `render_press_clip.py`, `run_play_motion.py` + `render_play_motion_clip.py` (`play_motion`), `rotate_wrist_run.py` (`rotate_wrist` in Isaac: standing, holding, and agent-driven through `SkillToolEnv`; Isaac RTX video), `wrist_effort_probe.py` (wrist reference / policy action / PD target / torque log: why a wrist joint stops short),
+API-1; `configs/pipeline_full.yaml`), `summarize_runs.py`, `render_press_clip.py`, `run_play_motion.py` + `render_play_motion_clip.py` (`play_motion`), `run_free_motion.sh` + `free_motion_run.py` (`free_motion` prompts x seeds through API-1 HTTP and SONIC, Isaac RTX video, one live-agent run), `rotate_wrist_run.py` (`rotate_wrist` in Isaac: standing, holding, and agent-driven through `SkillToolEnv`; Isaac RTX video), `wrist_effort_probe.py` (wrist reference / policy action / PD target / torque log: why a wrist joint stops short),
 `pick_run.py` + `pick_report.py` / `pick_compare.py` / `pick_render_clip.py` (pick / place; `--task t_sort_probe` = the M0b
 cube pick -> place grid, results in `src/agentic_humanoids/orchestrator/pick/README.md`), `sort_reach_map.py`
 (M0a bucket reach map for the colour sort, CPU, robust to stance errors in x, y and yaw; `orchestrator.pick.sort_reach`, `configs/sim/scenes/sort_bins.yaml`;
@@ -221,7 +225,7 @@ result in `orchestrator/pick/README.md`). Always cap BLAS threads
 
 API-2 dispatch (plan M4): `configs/orchestrator_executors.yaml` maps each skill id to an executor kind
 (`generated_reach`, with `params.grasp` for the attachment-grasp picks; `engineered_place`; `walk`; `named_clip`;
-`ready` = `return_to_ready`, the arms back to the clip's standing pose between pick / place pairs); a new kind is
+`ready` = `return_to_ready`, the arms back to the clip's standing pose between pick / place pairs; `free_motion`, M3); a new kind is
 registered with `orchestrator.executors.register_executor_kind`. Ids not in the map keep the press path and its errors
 (`UNKNOWN_SKILL` vs `INVALID_REQUEST` `skill_not_executable`). New skills can still plug in through
 `orchestrator.skill_executors.register_skill_executor(skill_id, run, validate=None)`, which `execute_skill` and

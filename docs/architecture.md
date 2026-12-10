@@ -339,11 +339,11 @@ coordinates.
 
 | Concern | Today (read this code) | v2 |
 |---|---|---|
-| Skill definition | `configs/skills.yaml` version 2 (11 skills; M1 done): `src/agentic_humanoids/schemas/skill.py`, `src/agentic_humanoids/skills/catalogue.py`; the registry (`src/agentic_humanoids/motiongen/registry.py`) is its legacy view. `configs/skill_semantics.yaml` (agent side) is still merged by `load_agent_registry` in `src/agentic_humanoids/agent/semantics.py` | one catalogue incl. semantics: the merge is ticket G1 |
+| Skill definition | `configs/skills.yaml` version 2 (12 skills incl. M3 `free_motion`; M1 done): `src/agentic_humanoids/schemas/skill.py`, `src/agentic_humanoids/skills/catalogue.py`; the registry (`src/agentic_humanoids/motiongen/registry.py`) is its legacy view. `configs/skill_semantics.yaml` (agent side) is still merged by `load_agent_registry` in `src/agentic_humanoids/agent/semantics.py` | one catalogue incl. semantics: the merge is ticket G1 |
 | API-1 routing | M2 done: `route` + `_generate` in `src/agentic_humanoids/motiongen/api.py`: catalogue spec -> `configs/motiongen/profiles.yaml` pipeline -> reach profile -> profile bundle -> the bundle's generator (`src/agentic_humanoids/motiongen/generators/`) -> `_post` | same (11.4) |
 | Hint construction | M1 done: constraint presets in `configs/motiongen/constraint_presets.yaml` built by `src/agentic_humanoids/motiongen/constraints.py`; `TEMPLATES` (`src/agentic_humanoids/motiongen/hints.py`, `src/agentic_humanoids/motiongen/pick/hint_templates.py`) kept as the parity oracle | same; M2 feeds presets to `generators[...]` directly |
 | Retarget post-processing | M2 done: `Retargeter` + contact rules (`max_forward_reach`, `nearest_to_constraint`, `none`) in `src/agentic_humanoids/motiongen/retarget.py`, named in profile bundles (`src/agentic_humanoids/motiongen/profiles.py`); `ButtonRetargeter` and `make_pick_postprocess` are thin delegates | same |
-| API-2 dispatch | `execute_skill` in `src/agentic_humanoids/orchestrator/execute_skill.py`: registered executor (override layer), then the executor kind of the skill id from `configs/orchestrator_executors.yaml` (`src/agentic_humanoids/orchestrator/executors/`, M4: `generated_reach`, `engineered_place`, `walk`, `named_clip`, `ready`), otherwise the press path `_execute_press` | kind chosen by `spec.executor.kind` once the M1 catalogue lands |
+| API-2 dispatch | `execute_skill` in `src/agentic_humanoids/orchestrator/execute_skill.py`: registered executor (override layer), then the executor kind of the skill id from `configs/orchestrator_executors.yaml` (`src/agentic_humanoids/orchestrator/executors/`, M4: `generated_reach`, `engineered_place`, `walk`, `named_clip`, `ready`; M3: `free_motion`), otherwise the press path `_execute_press` | kind chosen by `spec.executor.kind` once the M1 catalogue lands |
 | Robot/world facts between steps | `WorldState` in `src/agentic_humanoids/schemas/world_state.py`, built from a pick runtime by `world_state` in `src/agentic_humanoids/orchestrator/world.py` (M4; used by the scripted sort); API-3 still grounds each step against the PERCEIVE scene graph | API-3 / the agent loop read and update `WorldState` (M6) |
 | Agent loop | API-3 plan mode: one `AgentDriver.run` call returns a whole plan (`src/agentic_humanoids/agent/driver.py`) | closed tool loop `AgentLoop` in `src/agentic_humanoids/agent/loop.py` (planned) by M0f prototype, M6 in API-3 |
 | Sort task | `src/agentic_humanoids/sim/detectors/container.py` (`ContainerRestDetector`) and `src/agentic_humanoids/sim/detectors/sort.py` (`SortDetector`); scripted sort `run_scripted_sort` in `src/agentic_humanoids/orchestrator/pick/sort.py` (M5) | the agent loop drives the sort (M6) |
@@ -478,6 +478,34 @@ the press path ignored it). The `FakeGenerator` reads its ground offset (`retarg
 (`fake_generator.contact_window_frames`) from `motiongen.yaml`. The GPU gate fails without the pre-refactor capture
 (`AH_M2_PARITY_REF`), asserts the 81 reachable press-grid requests, and compares the grid with a pre-refactor grid
 capture when `AH_M2_PARITY_GRID_REF` is given (`--capture-grid`).
+
+### 11.5 How it works: free_motion, a target-free DC-SONIC skill (M3)
+
+```
+Claude (loop tool)  free_motion(text="a person waves with the right hand")      configs/skill_semantics.yaml arguments.text
+  │ SkillToolEnv.run_skill -> API-2 SkillRequest(skill_id=free_motion, options={"text": ...})
+  ▼
+orchestrator/executors/free_motion.py   (executor kind free_motion; configs/orchestrator_free_motion.yaml)
+  │ API-1 over HTTP: MotionRequest(skill_id=free_motion, text=..., target=None, options.pelvis_pose_world)
+  ▼
+motiongen.api.route -> check_text_and_target (catalogue target.kind none + motion.text_mode free) -> pipelines.free
+  -> bundle free {contact_rule: none, refine: none, ik: none, import_task: Free, hint_map: none, reach: none}
+  -> DreamControlGenerator._free: OmniControl(text, hints=None) -> Retargeter(hint_abs=None) + rule none (ground shift,
+     nominal middle contact frame) -> adapter task Free -> validate -> rank (no contact terms) -> motion.npz
+  ▼
+SONIC tracks it from the current pose (align to the measured pelvis, lead-in, hold); fall_guard: success = reference
+finished and no SONIC termination; metrics include root-relative MPJPE of the segment
+```
+
+The skill is data plus one executor: a catalogue entry (`target.kind: none`, `motion.text_mode: free`,
+`pipeline: free`, `executor.kind: free_motion`, `detector: fall_guard`), a profiles bundle that reuses M2's `none`
+contact rule, `ik_none`, `reach_none` and the M0e probe recipe (approach retarget weights, per-frame ground shift, no
+refine), and the adapter's `Free` import task (added by an adapter-owned commit; the contact frame and target of a free
+motion are nominal). API-1 decides "target-free" from the catalogue, never from a skill id, so a second text-only skill
+is YAML only. Claude produces only the text, never joint values or coordinates; the prompt is written like a HumanML3D
+caption. Prompt fidelity (whether the motion matches the text) is not measured; M0e found 36/40 text-only motions
+tracked without a fall, which is why the skill ships `experimental` with `fall_guard` and is a loop tool only when a
+deployment lists it in `configs/agent/loop.yaml tools.skills`.
 
 ## 12. Learning map: where to read first
 

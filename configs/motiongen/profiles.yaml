@@ -14,9 +14,9 @@
 #   ik            target-correcting arm IK after import (arm_target: 130 correct_motion; arm_carry: pick carry-through)
 #   reach         variant selection + 037 reachability gate (press_depth: target + 2 cm press depth, walk-up stances;
 #                 stance_search: pick.yaml variants incl. auto)
-#   import_task   adapter importer of a candidate (Button_Press, Pick)
+#   import_task   adapter importer of a candidate (Button_Press, Pick, Free: target-free motions, adapter task Free)
 #   hint_map      robot target -> generator hint frame (skill: motiongen.yaml hint_frame.per_skill.<skill>;
-#                 pick_profile: pick.yaml hint_frame.<pick_profile>)
+#                 pick_profile: pick.yaml hint_frame.<pick_profile>; none: target-free, the generator gets no hint)
 #   sampling      sampling-option layering (skill: generation.skill_sampling.<skill>; pick_profile: pick.yaml
 #                 generation.profile_sampling.<pick_profile>)
 #   extra         extra per-candidate metrics + gates after IK (none; pick_grasp: grasp classification, top gate)
@@ -46,6 +46,9 @@ pipelines:                    # skills.yaml motion.pipeline -> variant -> bundle
   pick_ground:
     reach: stance_search
     variants: {approach: pick_ground}
+  free:                       # free_motion (M3): text only, no target, so no reach gate
+    reach: none
+    variants: {free: free}
 
 # Skills whose pipeline resolves but which are not generated yet, with the reason. API-1 answers INVALID_REQUEST:
 # detail.reason no_pipeline from the library (motiongen.api) and skill_not_generatable from the service validator
@@ -144,3 +147,19 @@ bundles:
     extra: pick_grasp
     config: motiongen_pick
     bank: pick
+  free:                       # free_motion (M3): text-only OmniControl -> retarget -> adapter 'Free' (the M0e probe recipe)
+    generator: dreamcontrol   # target-free jobs take DreamControlGenerator's text-only path (legacy and generic impl alike)
+    variant: approach         # adapter kind sim (variant walk): no STAND_DRIFT check, free motions may move the feet
+    retarget: approach        # weights_approach: root free to move (M0e free_motion_probe.yaml retarget_weights)
+    contact_rule: none        # no contact detection, no freeze, no filters; only the ground shift
+    rule_params:
+      ground: per_frame       # lowest link origin at z = 0 every frame (upstream convention, M0e)
+      contact_frame_fraction: 0.5   # nominal contact frame (the importer needs one): the middle frame
+    refine: none              # M0e tracked the unrefined retarget output (36/40 without a fall)
+    ik: none
+    import_task: Free
+    hint_map: none
+    sampling: skill           # generation.skill_sampling.free_motion (motiongen.yaml)
+    extra: none
+    config: motiongen
+    bank: null                # no bank: bank_only mode is refused for free_motion

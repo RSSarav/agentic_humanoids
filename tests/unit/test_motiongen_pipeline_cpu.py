@@ -31,7 +31,7 @@ def test_profile_pipelines_resolve_to_callables():
     from agentic_humanoids.motiongen.profiles import KINDS, load_profiles, registered, resolve
 
     prof = load_profiles()
-    assert set(prof.pipelines) == {"button_approach", "button_stand", "pick_side", "pick_top", "pick_ground"}
+    assert set(prof.pipelines) == {"button_approach", "button_stand", "pick_side", "pick_top", "pick_ground", "free"}
     for entry in prof.pipelines.values():
         for bname in entry.variants.values():
             b = prof.bundles[bname]

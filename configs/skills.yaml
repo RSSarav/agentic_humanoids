@@ -254,3 +254,26 @@ skills:
       enabled: false                     # loop tool: configs/agent/loop.yaml tools.skills (plan_sequence has no argument field for it)
       description: "Rotate one wrist joint (left or right hand; roll, pitch or yaw) by an angle or to an absolute angle in degrees, holding the rest of the body still. Works while holding an object: the object turns with the hand."
       required_arguments: [side, axis]   # plus exactly one of angle_deg / target_deg
+
+  free_motion:
+    status: experimental
+    status_reason: "M3: text-only DreamControl (OmniControl with no spatial hint) -> PyRoki retarget (contact rule none) -> adapter 'Free' import -> SONIC; no target, so no success detector beyond fall_guard (finished without a SONIC fall). M0e: 36/40 tracked runs without a fall; prompt fidelity is not measured"
+    upstream_source: "none (OmniControl text-only sampling, the HumanML3D text prompt only; no upstream task folder)"
+    aliases: [free motion, move freely, do a free motion]
+    target:
+      kind: none                         # target-free: API-1 takes MotionRequest.text instead of a target
+      required_inputs: [text]
+      effector: {link: whole_body, tip_offset_m: [0.0, 0.0, 0.0]}
+      contact_semantics: none
+    motion:
+      generator: dreamcontrol
+      text_mode: free                    # the prompt comes from the request (the agent's tool argument), not this file
+      pipeline: free                     # configs/motiongen/profiles.yaml pipelines.free -> bundle free
+      default_variant: free
+      variants: {free: {}}
+    executor: {kind: free_motion, slow_down_factor: 1.0, slow_down_range: [1.0, 3.0]}
+    detector: {name: fall_guard}
+    agent:
+      enabled: false                     # loop tool: configs/agent/loop.yaml tools.skills (plan_sequence has no text field)
+      description: "Perform a short whole-body motion described in plain English (for example 'a person waves with the right hand'); no object, about 10 s at most. The motion is generated from the text, so it may not match the text exactly."
+      required_arguments: [text]

@@ -8,12 +8,15 @@ outputs of the old ids are unchanged; the kind registry only replaces the ``if s
 | ``walk`` | ``orchestrator.walk.execute_walk_skill`` | a finite target |
 | ``named_clip`` | ``orchestrator.play_motion.execute_play_motion`` | ``validate_play_motion`` |
 | ``ready`` | :func:`~.ready.execute_return_to_ready` | none |
+| ``free_motion`` | :func:`~.free_motion.execute_free_motion` (M3: API-1 text-only motion, SONIC, ``fall_guard``) | :func:`~.free_motion.validate_free_motion` (text, no target / object) |
 
 Example:
     >>> from agentic_humanoids.orchestrator.executors import get_executor_kind
     >>> from agentic_humanoids.schemas import SkillRequest
     >>> get_executor_kind("walk").validate(SkillRequest(skill_id="walk_to"), {}, None)[1].detail["reason"]
     'missing_target'
+    >>> get_executor_kind("free_motion").validate(SkillRequest(skill_id="free_motion"), {}, None)[1].detail["reason"]
+    'missing_text'
 """
 
 from __future__ import annotations
@@ -88,6 +91,19 @@ def _ready_run(req: Any, runtime: Any, params: dict, *, run_dir=None, **_: Any) 
     return execute_return_to_ready(req, runtime, run_dir=run_dir)
 
 
+def _free_run(req: Any, runtime: Any, params: dict, *, run_dir=None, **_: Any) -> Any:
+    from agentic_humanoids.orchestrator.executors.free_motion import execute_free_motion
+
+    return execute_free_motion(req, runtime, run_dir=run_dir)
+
+
+def _free_validate(req: Any, params: dict, registry: Any) -> tuple[str | None, Any]:
+    from agentic_humanoids.orchestrator.executors.free_motion import validate_free_motion
+
+    e = validate_free_motion(req)
+    return (None, e) if e is not None else (req.skill_id, None)
+
+
 BUILTIN_KINDS = [
     ExecutorKind("generated_reach", needs_target=True, run=_gr_run, validate=_gr_validate,
                  doc="API-1 clip re-planned in the measured pelvis frame (press, or the attachment-grasp pick)"),
@@ -95,6 +111,8 @@ BUILTIN_KINDS = [
     ExecutorKind("walk", needs_target=True, run=_walk_run, validate=_walk_validate, doc="SONIC planner walk"),
     ExecutorKind("named_clip", needs_target=False, run=_clip_run, validate=_clip_validate, doc="named SONIC example clip"),
     ExecutorKind("ready", needs_target=False, run=_ready_run, validate=_owned, doc="return to the ready posture"),
+    ExecutorKind("free_motion", needs_target=False, run=_free_run, validate=_free_validate,
+                 doc="text-only API-1 motion tracked by SONIC (M3)"),
 ]  # fmt: skip
 
 for _k in BUILTIN_KINDS:

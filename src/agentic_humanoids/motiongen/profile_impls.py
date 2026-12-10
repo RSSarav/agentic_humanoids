@@ -20,7 +20,7 @@ from typing import Any
 from agentic_humanoids.common.errors import AHError, make_error
 
 __all__ = ["IKPlan", "BankPlan", "ReachContext", "ik_arm_target", "ik_arm_carry", "ik_none", "reach_press_depth",
-           "reach_stance_search", "reach_none", "hint_map_skill", "hint_map_pick", "hint_files", "sampling_skill",
+           "reach_stance_search", "reach_none", "hint_map_skill", "hint_map_pick", "hint_map_none", "hint_files", "sampling_skill",
            "sampling_pick",
            "extra_none", "extra_pick_grasp", "config_motiongen", "config_motiongen_pick", "bank_button", "bank_pick"]
 
@@ -231,6 +231,20 @@ def _files_pick(skill_id: str, bundle: Any, cfg: dict[str, Any]) -> set[str]:
 
     return {str(e["calibration_file"]) for e in (load_pick_config().get("hint_frame") or {}).values()
             if isinstance(e, dict) and e.get("profile") == "file" and e.get("calibration_file")}  # fmt: skip
+
+
+def hint_map_none(skill_id: str, bundle: Any, cfg: dict[str, Any]) -> tuple[str | None, dict[str, Any]]:
+    """Target-free bundles (M3 ``free_motion``): the generator gets no spatial hint, so there is no map to apply and
+    no calibration file to hash. Returns ``(None, cfg)`` for symmetry with the other maps; the DreamControl generator
+    never calls ``to_hint_frame`` for such a bundle.
+
+    Example:
+        >>> hint_map_none("free_motion", None, {"a": 1})
+        (None, {'a': 1})
+        >>> hint_files("free_motion", type("B", (), {"hint_map": "none"})(), {})
+        set()
+    """
+    return None, cfg
 
 
 hint_map_skill.files = _files_skill    # type: ignore[attr-defined]
