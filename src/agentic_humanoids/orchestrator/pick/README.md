@@ -53,6 +53,9 @@ for the clip's start offset (the tracker aligns frame 0 on the robot). Then, sel
 | `approach.mode` | `corrective` | `walk_loop` | first walk, then bounded corrective steps (forward = first steps of a bank walk, backward = time-reversed walk prefix) until the object sits in the standing pick's band (`stance.py`) |
 | `reference.lift_m` | 0.25 | 0.15 | IK lift after the grasp (PickDetector needs >= 0.10 m) |
 | `grasp.ik.stop_rel`, `reference.skip_precheck_block` | 1e-6, true | 0, false | planning time: LM early stop, no discarded pre-check block (identical plans on the t061_v7 clips) |
+| `execution.settle_pose` | `bank_frame0` | `standing` | holds before any motion (object settle, generation hold) track frame 0 of a pick-bank clip (`posture.py`), so the first pick is planned in the posture it runs in (section "Pre-pick posture and sort standoff") |
+| `execution.fake_settle_lean_m` | 0.024 | 0.0 | CPU fake only: one-off forward pelvis move when `KinematicPickRuntime` first holds pick-bank frame 0 (none under `standing`); the mean of the measured Isaac first-pick moves onto the bank legs, +22.3 / +24.5 / +25.3 mm (same section); `sort_run.py --fake-settle-lean-m` or `pick_run.py --set execution.fake_settle_lean_m=<v>` override |
+| `sort.standoff_back_m` | 0.0 (Isaac A/B, same section) | 0.0 | the sort robot spawns this far behind `sort.stance_xy_yaw` (0: at the stance); buckets, cubes and table stay (same section) |
 | `place.fallback` | `closest_reachable` | `none` | 083: when no ordered release point has an exact hand pose, release at the reachable point over the opening nearest its centre (`place_search.py`) |
 
 API-3 (`instruction.py`): `make_pick_instruction_runtime(prt, perceiver)` -> the unchanged
@@ -67,7 +70,8 @@ plan-only fixture is `multi_001`. For the executed 083 the engineering `place` i
 |---|---|
 | `__init__.py` | `PICK_SKILLS` (dispatch list) |
 | `config.py` | pydantic model of `configs/orchestrator_pick.yaml` (`load_pick_config`) |
-| `scenes.py` | seeded layouts: table (objects in the side-grasp strip), ground stand, ball + basket; spawn perturbation per seed |
+| `scenes.py` | seeded layouts: table (objects in the side-grasp strip), ground stand, ball + basket, sort; spawn perturbation per seed; nominal spawn per task (`task_spawn_xy_yaw`; sort: `sort_spawn_xy_yaw` = stance moved back by `sort.standoff_back_m`) |
+| `posture.py` | pre-pick posture (`execution.settle_pose`): `settle_reference(pcfg, bank=None)` = 2-frame static pose of pick-bank frame 0 (or standing); used by `PickRuntimeBase.settle_motion` and `return_to_ready` |
 | `grasp.py` | palm offset, `side_back` / `side_back_down` waypoints, hand-pose IK (position + fingers + palm normal + posture), kinematic clearance report |
 | `reference.py` | executed reference from a generated clip (cut + transit / blend, block IK, clip retract), `resolve_block` (servo), `place_reference` |
 | `servo.py` | `PickServo` on_step callback (settle hold only, `servo.mode: settle`); `remaining_pick` (window-aware hot-swap) |
@@ -404,10 +408,117 @@ retention. Go if |xy error| <= 0.05 m and |yaw error| <= 5 deg (the reach map's 
 worth one run with today's bank: `shift_stance` forward 0.10 / 0.25, left 0.05, turn +15 to measure what the
 matched short prefixes actually move.
 
+## Pre-pick posture and sort standoff (wave4 posture fix)
+
+**Diagnosis (Isaac telemetry, 18 sort episodes, 28 picks).** Before the first pick the holds (`object_settle`,
+`generation_hold`) tracked `CanonicalMotion.standing` (all joints zero): `IsaacPickRuntime._static` fell back to it while
+nothing had executed. SONIC does not reach that pose (hip pitch -0.23, knee +0.23, ankle -0.08 rad error; pelvis 1.2-1.6
+cm behind the feet midpoint, pitch +0.081 rad). Every pick-bank clip starts from and keeps one leg posture (hip pitch
+-0.20, knee 0.42, ankle -0.23 rad; frame 0 identical over all 30 entries of bank v1, spread 0 rad), so the first clip's
+0.5 s lead-in moved the pelvis +3.2 cm (3.16-3.33 cm, 19/19 first picks) forward over the planted feet, and afterwards it
+stayed 2.0-4.3 cm in front of the feet. Pick 1 was planned from a posture it did not run in, and later picks ran nearer the
+table: relative to the spawn the planning pelvis of the 19 first picks of the recorded runs stood -16.6..-13.1 mm, that of
+the 19 later picks a median +29.6 mm (one recount: +29.2; median difference 44.8 mm). About 15 mm of that difference is
+the standing-posture setback of the first picks, which the fix removes; it is not all lean. At that distance the left-hand
+IK transit of the third cube had no solution (CPU replay: 31/38 recorded picks plan). These "before" numbers come from
+the `base_v2` / `integ_v1` runs of older commits, not from a run of this branch with `execution.settle_pose=standing`.
+
+**Fix.**
+1. `execution.settle_pose: bank_frame0` (`posture.py`): while nothing has executed, the holds track frame 0 of the first
+   `pick_side_table` bank entry of `motion_source.variant` (legs, waist, arms, root height), in `IsaacPickRuntime`,
+   in the CPU fake (`KinematicPickRuntime`: `settle_lean_m` pelvis move, `execution.fake_settle_lean_m` 0.024 by
+   default = the mean of the measured first-pick moves +22.3 / +24.5 / +25.3 mm below, only when the held pose is
+   pick-bank frame 0) and in `return_to_ready` without a reference. The lean happens
+   in `object_settle` / `generation_hold`, before the pelvis is measured for planning. Every task's pre-pick hold uses it
+   (`standing` restores the earlier behaviour). Measured at `24482cc` (Isaac, L0 s0, runs posture_a / b / c below):
+   `object_settle` moved the pelvis x 0.2801 -> 0.3050 (+24.9 mm, a), 0.2351 -> 0.2619 (+26.8, b), 0.2501 -> 0.2768
+   (+26.7, c); `generation_hold` moved it about -2.5 mm. SONIC does not reach the bank legs exactly: at the end of the
+   holds knee 0.296-0.304 rad (reference 0.42), hip pitch -0.122..-0.125 rad (reference -0.20).
+   **Lead-in** (measured on clifford CPU over the 96 walk clips, 3756 stops forward and 3756 backward): the executed
+   walk (`WalkBank.motion` with the stand blend; `reverse_walk` for backward steps) ends exactly on pick-bank frame 0
+   (all 29 joints and root z: difference 0.0), and walk-clip frame 0 equals pick-bank frame 0 in all 96 clips. Only the
+   pelvis pitch differs after a forward step (`approach.stand_tilt: false`): -11.1..+13.0 deg, median -1.1 deg,
+   |pitch| > 1 deg at 73% of stops; backward steps end at 0 deg. So the pick clip's 0.5 s lead-in is a no-op in joints
+   and root height with or without a preceding walk, and in pelvis pitch only when no forward step preceded it.
+2. `sort.standoff_back_m: 0.0` (the robot spawns at `sort.stance_xy_yaw`). The setting stays: a value > 0 spawns the
+   sort robot that far behind `sort.stance_xy_yaw` (`scenes.sort_spawn_xy_yaw`; `sort_run.py` / `pick_run.py` take the
+   nominal spawn from `task_spawn_xy_yaw`; a sort task may not set its own `spawn_xy_yaw`), while buckets, cubes and
+   table stay where `sort.stance_xy_yaw` puts them: the bucket sites were chosen (reach map) for a pelvis AT the stance.
+   Why a standoff was tried: before the fix the later picks stood a median +29.6 mm ahead of the spawn (one recount
+   +29.2; median later-minus-first difference 44.8 mm, of which about 15 mm was the standing-posture setback of the first
+   picks, -16.6..-13.1 mm, that fix 1 removes). Measured with fix 1 (Isaac, `24482cc`, L0 s0): the first-pick planning
+   pelvis stands +22.3 mm (standoff 0), +24.5 mm (0.045) and +25.3 mm (0.03) ahead of the spawn, i.e. +22.3 mm, -20.5
+   mm and -4.7 mm from `sort.stance_xy_yaw`.
+   **Outcome (Isaac A/B below):** standoff 0 sorted 3/3 cubes (6 calls, no failures); 0.03 and 0.045 each sorted 2/3,
+   with one pick failing 4 times before the agent called `report_infeasible`. 0 is the only value measured 3/3, so it
+   is the default. This is n = 1 per value on one layout and seed (L0 s0), not a rate. The CPU fake ranks the values
+   differently (with lean 0.024: 0.03 best at 16/18 sorts, then 0.045 at 14/18, then 0 at 12/18) and does not
+   reproduce Isaac: at L0 s0 it sorts 3/3 at all three values, where Isaac failed a pick at 0.03 and at 0.045.
+
+**CPU evidence** (scratch replay of `_run_pick`'s align loop on the 38 recorded picks of `base_v2` L0-L5 s0-s2 and
+`integ_v1` L0 s0 with their recorded API-1 clips; first picks shifted +32 mm by the posture fix, every pick shifted back
+by the standoff; the replay predates the Isaac measurement of +22.3..+25.3 mm for the first-pick pelvis with fix 1):
+
+| setup | plans | first picks | later picks | object x ahead (m) | full face alignment |
+|---|---|---|---|---|---|
+| recorded stances (before) | 31/38 | 19/19 | 12/19 | 0.250-0.376 | 24 |
+| posture only | 31/38 | 19/19 | 12/19 | 0.250-0.352 | 24 |
+| posture + standoff 0.030 | 38/38 | 19/19 | 19/19 | 0.280-0.382 | 29 |
+| posture + standoff 0.045 | 38/38 | 19/19 | 19/19 | 0.295-0.397 | 31 |
+| posture + standoff 0.060 | 38/38 | 19/19 | 19/19 | 0.310-0.412 (2 beyond `approach.band_x` 0.40) | 30 |
+
+Place reach (`sort_reach_ik.evaluate_cell`, place IK box `place.ik_joint_limits_deg`, pelvis dx off the stance, buckets
+fixed): all 18 sites of the 6 layouts are reached at the margin tier for dx -0.03..+0.02 m; at +0.03 m the back-left site
+(-0.2, +0.346) @0.3 m drops to the detector tier (61 mm from the centre). The back sites are nearer the opening centre at
+dx <= 0 (2-21 mm) than at dx >= +0.01 (38-61 mm).
+
+CPU fake sort at `69df0cc` (`sort_run.py --fake`, 6 layouts x 3 seeds, walk gain 0.8; the fake follows references
+exactly, so it had no lean unless `--fake-settle-lean-m` modelled SONIC's move onto the bank legs at the first settle; these
+runs used 0.032, the before-fix lead-in move, not the +22.3..+25.3 mm measured since):
+
+| run | full sorts | cubes | picks with an approach walk | failures |
+|---|---|---|---|---|
+| origin `96fad31` (before; no lean modelled: pelvis at the stance) | 18/18 | 54/54 | 1 | - |
+| posture only, lean 0.032 | 12/18 | 43/54 | 0 | 5 `pick:ik`, 1 `pick:generation` |
+| posture + standoff 0.045, lean 0.032 | 16/18 | 50/54 | 4 | L4 s0 (a `lateral` corrective step for the outer cube at \|y\| 0.2001 walked 8.8 cm forward: object 0.253 m ahead, too close), L4 s2 (`tracking`, cube at x 0.364 / \|y\| 0.244) |
+| posture + standoff 0.030, lean 0.032 | 18/18 | 54/54 | 0 | - |
+| posture + standoff 0.045, lean 0 | 13/18 | 48/54 | 13 | 3 `pick:ik`, 2 `pick:tracking` |
+
+CPU fake sort with the measured lean (`execution.fake_settle_lean_m` 0.024 from the config; code of `7e50521` = `2d1ae7b`;
+`sort_run.py --fake --set sort.standoff_back_m=<v>`, 6 layouts x 3 seeds, one process per layout, walk gain 0.8, clifford CPU):
+
+| standoff | full sorts | cubes | picks with an approach walk | failures (episode: cubes not sorted) |
+|---|---|---|---|---|
+| 0 | 12/18 | 47/54 | 0 | 4 `pick_side_table:ik` (L1 s1, L3 s1, L4 s1, L5 s1: 2 cubes), 2 `pick_side_table:generation` (L0 s1, L2 s1) |
+| 0.030 | 16/18 | 52/54 | 1 | `pick_side_table:ik` (L1 s1), `pick_side_table:tracking` (L4 s2) |
+| 0.045 | 14/18 | 48/54 | 6 | 2 `pick_side_table:ik` (L4 s0, L5 s0: 2 cubes each), 2 `pick_side_table:tracking` (L0 s2, L4 s2) |
+
+In the fake the pelvis lands where the standoff minus the modelled lean puts it, with no further creep. On SONIC with
+fix 1 the first-pick planning pelvis stood +22.3..+25.3 mm ahead of the spawn (-4.7 mm from the stance at 0.030, -20.5 mm
+at 0.045); before the fix the later picks ran a median +29.6 mm (23.7-42.7 mm) ahead of the spawn.
+`sort.outer_y_abs` [0.195, 0.205] straddles the side_palm lateral band edge (0.20): on the fake (pelvis y exactly 0) half
+of the outer cubes start `lateral`, and the only step the bank offers is a forward walk.
+
+Isaac A/B at `24482cc` (`sort_run.py --agent claude_cli --limit 1` = L0 s0, n = 1 per value on one layout and seed,
+Claude agent; what ran is posture_a / b / c only; the "before" numbers in this section are `base_v2` / `integ_v1` of
+older commits). The last column is the CPU fake grid above (lean 0.024) at the same episode:
+
+| run | `sort.standoff_back_m` | first-pick planning pelvis vs spawn / vs stance (mm) | Isaac outcome | CPU fake, L0 s0 |
+|---|---|---|---|---|
+| posture_a | 0.0 (posture only; the default now) | +22.3 / +22.3 | **3/3 cubes**, 6 calls, no failures | 3/3 |
+| posture_b | 0.045 (the yaml default at `24482cc`) | +24.5 / -20.5 | 2/3: the green pick failed 4 times (palm never in range), then the agent called `report_infeasible` | 3/3 |
+| posture_c | 0.03 | +25.3 / -4.7 | 2/3: red and green sorted (the green place needed a `shift_stance` and `near_edge`); the blue pick failed 4 times, then the agent called `report_infeasible` | 3/3 |
+
+n = 1 per value: this separates the values at L0 s0 only, it is not a success rate. The CPU fake does not reproduce
+it (it sorts this episode 3/3 at every value, and over the grid ranks 0.03 > 0.045 > 0); the default follows the Isaac
+measurement. Commands at the current default: no `--set` = posture only (standoff 0);
+`--set sort.standoff_back_m=0.03` / `=0.045` = posture + standoff; `--set execution.settle_pose=standing` = before the
+fix (not run at this commit).
+
 ## Tests / runs
 
 ```bash
-CUDA_VISIBLE_DEVICES= .envs/sonic/bin/python -m pytest -q -o addopts="" tests/unit/test_orchestrator_pick.py tests/unit/test_orchestrator_pick_closed_loop.py --doctest-modules src/agentic_humanoids/orchestrator/pick
+CUDA_VISIBLE_DEVICES= .envs/sonic/bin/python -m pytest -q -o addopts="" tests/unit/test_orchestrator_pick.py tests/unit/test_orchestrator_pick_closed_loop.py tests/unit/test_pick_posture.py --doctest-modules src/agentic_humanoids/orchestrator/pick
 scripts/remote/clifford/run_job.sh 2 logs/pick_t061_v1.log .envs/sonic/bin/python scripts/orchestrator/pick_run.py --task t061 --out runs/orchestrator/pick/t061_v1
 ```
 

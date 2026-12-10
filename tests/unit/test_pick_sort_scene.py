@@ -11,7 +11,7 @@ from agentic_humanoids.frames import Pose
 from agentic_humanoids.orchestrator.executors.place import container_inner_aabb
 from agentic_humanoids.orchestrator.pick.config import load_pick_config
 from agentic_humanoids.orchestrator.pick.fakes import KinematicPickRuntime
-from agentic_humanoids.orchestrator.pick.scenes import sort_scene, task_scene
+from agentic_humanoids.orchestrator.pick.scenes import sort_scene, sort_spawn_xy_yaw, task_scene
 from agentic_humanoids.orchestrator.pick.sort_reach import load_sort_bins_config
 from agentic_humanoids.orchestrator.world import containers_of, world_state
 from agentic_humanoids.schemas import SkillRequest
@@ -103,19 +103,35 @@ def _need_bank():
         pytest.skip("pick bank runs/motiongen/bank_pick/v1 not built")
 
 
-@pytest.mark.slow
-def test_scripted_sort_on_the_fake_sorts_all_three(pcfg):
-    """Kinematic fake (references followed exactly): every cube ends in the bucket of its colour, picked with the
-    hand on its bucket's side, through the level_first transit."""
-    _need_bank()
+def _scripted_sort_l0(pcfg, **fake_kw):
     from agentic_humanoids.orchestrator.pick.execute import PickRuntime
     from agentic_humanoids.orchestrator.pick.sort import run_scripted_sort
 
-    rt = PickRuntime.from_config(KinematicPickRuntime(pcfg, sort_scene(pcfg, 0)), pcfg=pcfg, walk=False)
-    ep = run_scripted_sort(rt, seed=0, spawn_xy_yaw=pcfg.sort.stance_xy_yaw)
+    rt = PickRuntime.from_config(KinematicPickRuntime(pcfg, sort_scene(pcfg, 0), **fake_kw), pcfg=pcfg, walk=False)
+    ep = run_scripted_sort(rt, seed=0, spawn_xy_yaw=sort_spawn_xy_yaw(pcfg))  # the default sort spawn (stance - standoff)
     assert ep["success"] and ep["n_correct"] == 3 and ep["failure"] is None, ep["failure"]
     assert [s["skill"] for s in ep["steps"]] == ["pick_side_table", "place", "return_to_ready"] * 3
     picks = [s for s in ep["steps"] if s["skill"] == "pick_side_table"]
     assert [p["hand"] for p in picks] == [ep_h for ep_h in (rt.sim.spec.extras["sort"]["hand"][c] for c in rt.sim.spec.extras["sort"]["order"])]
-    assert all(p["transit"] == "level_first" for p in picks)
     assert ep["world_state"]["holding"] == {"left": None, "right": None}
+    return picks
+
+
+@pytest.mark.slow
+def test_scripted_sort_on_the_fake_sorts_all_three(pcfg):
+    """Kinematic fake (references followed exactly): every cube ends in the bucket of its colour, picked with the
+    hand on its bucket's side, through the level_first transit. Pelvis at the sort stance through the settle (spawn =
+    stance at the default standoff 0, ``settle_lean_m=0``): the geometry this case was designed for."""
+    _need_bank()
+    picks = _scripted_sort_l0(pcfg, settle_lean_m=0.0)
+    assert all(p["transit"] == "level_first" for p in picks)
+
+
+@pytest.mark.slow
+def test_scripted_sort_on_the_fake_with_the_settle_lean(pcfg):
+    """Same episode with the config's fake settle lean (``execution.fake_settle_lean_m`` 0.024: the pelvis ends 24 mm
+    ahead of the stance, as SONIC's first-pick pelvis did in Isaac): still 3/3 with the right hands, but the nearer pelvis
+    does not always get the level_first transit (measured on clifford CPU: pitched_-40, pitched_25, level_first)."""
+    _need_bank()
+    picks = _scripted_sort_l0(pcfg)
+    assert all(p["transit"] for p in picks)

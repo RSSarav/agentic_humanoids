@@ -121,6 +121,19 @@ before `task_complete`) and stamps `video_frame` on every event (schema: [schema
 `ToolEnv` over API-2 (each tool call -> one `execute_skill` on the same runtime), so the agent drives `rotate_wrist`,
 `pick_side_table` and `place` in sim.
 
+Pre-pick posture and sort spawn (wave4 posture fix; `configs/orchestrator_pick.yaml`, measurements in
+`src/agentic_humanoids/orchestrator/pick/README.md` "Pre-pick posture and sort standoff"):
+
+| key | default (yaml) | model default | what it does |
+|---|---|---|---|
+| `execution.settle_pose` | `bank_frame0` | `standing` | what the holds before any motion (`object_settle`, `generation_hold`) and `return_to_ready` without a reference track: frame 0 of the first `pick_side_table` pick-bank entry (`orchestrator/pick/posture.py`, `settle_reference(pcfg, bank=None)`, used by `PickRuntimeBase.settle_motion`; no bank on the host -> standing with a warning) or all-zero joints |
+| `execution.fake_settle_lean_m` | 0.024 | 0.0 | CPU fake only (`KinematicPickRuntime`, `settle_lean_m=None` reads it; overridden by `sort_run.py --fake-settle-lean-m` or `pick_run.py --set execution.fake_settle_lean_m=<v>`): one-off forward pelvis move the first time the fake holds pick-bank frame 0 (none under `standing`), modelling SONIC's measured move onto the bank legs; 0.024 = mean of the measured first-pick moves +22.3 / +24.5 / +25.3 mm (Isaac, `24482cc`, L0 s0) |
+| `sort.standoff_back_m` | 0.0 | 0.0 | the sort robot spawns this far behind `sort.stance_xy_yaw` along its heading; buckets, cubes and table stay at the stance. 0 is the only value that sorted 3/3 in the Isaac A/B (L0 s0, n=1 per value: 0.03 and 0.045 sorted 2/3); kept as a setting (`--set sort.standoff_back_m=<v>`); `orchestrator/pick/README.md` "Pre-pick posture and sort standoff" |
+
+`orchestrator/pick/scenes.py`: `sort_spawn_xy_yaw(pcfg)` = `sort.stance_xy_yaw` moved back by `sort.standoff_back_m`;
+`task_spawn_xy_yaw(pcfg, task)` = the nominal spawn of any task (sort: `sort_spawn_xy_yaw`; others: `tasks.<id>.spawn_xy_yaw`).
+A sort task may not set its own `spawn_xy_yaw` (config error).
+
 API-3 is a state machine (`state_machine.py`, `TRANSITIONS` is the single source of truth): OBSERVE -> PERCEIVE ->
 DECIDE (agent provider: `replay` by default, or any provider from `configs/pipeline.yaml` / `--provider`) -> GROUND -> VALIDATE -> EXECUTE_SKILL ->
 VERIFY -> (GROUND for the next plan step) -> DONE. Any state can end in ABORTED (cancel, fall), ERROR (timeout,

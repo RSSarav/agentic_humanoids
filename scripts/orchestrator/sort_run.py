@@ -25,6 +25,9 @@ the robot (``sort.perception.set``: the G1 head D435 preset) and the agent's ``p
 Video with a perception camera needs ``--vset video.record.with_perception=true``:
     AH_ISOLATE=bwrap scripts/remote/clifford/run_job.sh 5 logs/p1_sort_hsv_L0.log env PYTHONPATH=src .envs/sonic/bin/python scripts/orchestrator/sort_run.py --agent claude_cli --perception hsv_ransac --vset video.record.with_perception=true --out runs/orchestrator/sort/p1_hsv --layouts 0 --limit 1 --hard-exit --run-timeout-s 900 --resume
 CPU dry run (kinematic fake, no physics):  .envs/sonic/bin/python scripts/orchestrator/sort_run.py --fake --out runs/orchestrator/sort/fake
+Pre-pick posture / standoff (wave4 posture fix; defaults in configs/orchestrator_pick.yaml): the default spawns at the sort
+stance (``sort.standoff_back_m`` 0); ``--set sort.standoff_back_m=0.03`` spawns 3 cm behind it;
+``--set execution.settle_pose=standing`` = before the fix.
 
 Example output line (one per episode):
     {"run_id": "t200_sort_L0_s0", "success": true, "n_correct": 3, "failure": null, "wall_s": 412.3, ...}
@@ -50,7 +53,7 @@ from pick_run import Recorder, cells, log, make_runtime, video_start, video_stop
 from agentic_humanoids.orchestrator.metrics import wilson_ci  # noqa: E402
 from agentic_humanoids.orchestrator.pick.config import load_pick_config  # noqa: E402
 from agentic_humanoids.orchestrator.pick.execute import GRASP_MODE  # noqa: E402
-from agentic_humanoids.orchestrator.pick.scenes import spawn_for_seed, task_scene  # noqa: E402
+from agentic_humanoids.orchestrator.pick.scenes import spawn_for_seed, task_scene, task_spawn_xy_yaw  # noqa: E402
 from agentic_humanoids.orchestrator.pick.sort import AGENT_SORT_SKILLS, PERCEPTION, SORT_SKILLS, run_agent_sort, run_scripted_sort  # noqa: E402
 
 TASK = "t200_sort"
@@ -138,6 +141,8 @@ def main() -> None:
     ap.add_argument("--layouts", type=int, nargs="*", default=None, help="only these layouts (split the grid over GPUs)")
     ap.add_argument("--fake", action="store_true", help="CPU kinematic fake (no physics)")
     ap.add_argument("--fake-walk-gain", type=float, default=0.8)
+    ap.add_argument("--fake-settle-lean-m", type=float, default=None, help="fake: pelvis move onto the pre-pick posture "
+                    "(KinematicPickRuntime settle_lean_m; default: execution.fake_settle_lean_m of the pick config; 0 = none)")
     ap.add_argument("--set", nargs="*", default=[], help="pick config overrides a.b=v")
     ap.add_argument("--oset", nargs="*", default=[], help="orchestrator config overrides a.b=v")
     ap.add_argument("--hard-exit", action="store_true", help="os._exit(0) after the summary (RTX camera under bwrap)")
@@ -156,7 +161,6 @@ def main() -> None:
     if a.perception != "gt" and (a.agent is None or a.fake):
         raise SystemExit("--perception other than gt is wired into the agent sort in Isaac only (--agent, no --fake)")
     a.perception_set = [*pcfg.sort.perception.set, *a.pset]
-    tc = pcfg.tasks[a.task]
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
     (out / "config_snapshot.json").write_text(json.dumps({"pick": pcfg.model_dump(mode="json"), "set": a.set, "oset": a.oset, "vset": a.vset,
@@ -188,7 +192,7 @@ def main() -> None:
             if cell["run_id"] in rec.done:
                 continue
             spec = task_scene(pcfg, a.task, layout=cell["layout"])
-            spawn = spawn_for_seed(pcfg, tc.spawn_xy_yaw, cell["seed"])
+            spawn = spawn_for_seed(pcfg, task_spawn_xy_yaw(pcfg, a.task), cell["seed"])  # sort.stance_xy_yaw - sort.standoff_back_m
             sizes = {o.object_id: tuple(o.size) for o in spec.objects}
             if sizes != spawned_sizes:  # set_layout writes poses only: a stand of another height cannot be resized
                 raise SystemExit(f"layout {cell['layout']} has prop sizes (stand heights) different from the spawned layout "
