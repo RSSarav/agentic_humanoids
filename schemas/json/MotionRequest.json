@@ -84,7 +84,7 @@
     }
   },
   "additionalProperties": false,
-  "description": "API-1 request: generate a reference motion for a skill + target.\n\n``initial_q`` (29, MuJoCo order) optionally gives the measured joint state to blend from.\n\nExample:\n    >>> MotionRequest(skill_id=\"press_button\", target={\"position\": [0.5, 0, 1.0]},\n    ...               num_candidates=4, seed=1).num_candidates\n    4\n\n``slow_down_factor=0.5`` or ``num_candidates=33`` raise a validation error.",
+  "description": "API-1 request: generate a reference motion for a skill + target, or (M3) for a target-free skill + text.\n\n``target`` is optional at the schema level: a skill whose catalogue target kind is ``none`` (``free_motion``) is\ngenerated from ``text`` alone, and API-1 refuses a missing target for every other skill (``INVALID_REQUEST``\n``missing_target``). ``text`` is the free prompt of a ``text_mode: free`` skill; skills with a fixed catalogue\nprompt refuse it (``text_not_accepted``). ``initial_q`` (29, MuJoCo order) optionally gives the measured joint\nstate to blend from.\n\nExample:\n    >>> MotionRequest(skill_id=\"press_button\", target={\"position\": [0.5, 0, 1.0]},\n    ...               num_candidates=4, seed=1).num_candidates\n    4\n    >>> r = MotionRequest(skill_id=\"free_motion\", text=\"a person waves with the right hand\")\n    >>> r.target is None, r.text\n    (True, 'a person waves with the right hand')\n\n``slow_down_factor=0.5``, ``num_candidates=33`` or ``text=\"\"`` raise a validation error.",
   "properties": {
     "end_effector": {
       "anyOf": [
@@ -163,7 +163,28 @@
       "type": "number"
     },
     "target": {
-      "$ref": "#/$defs/TargetSpec"
+      "anyOf": [
+        {
+          "$ref": "#/$defs/TargetSpec"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "text": {
+      "anyOf": [
+        {
+          "minLength": 1,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Text"
     },
     "timeout_s": {
       "anyOf": [
@@ -180,8 +201,7 @@
     }
   },
   "required": [
-    "skill_id",
-    "target"
+    "skill_id"
   ],
   "title": "MotionRequest",
   "type": "object"
