@@ -425,6 +425,7 @@ def _run_pick(req: SkillRequest, rt: PickRuntime, prof: str, closed: bool, extra
     mreq = {"skill_id": req.skill_id, "target": {"position": np.round(grasp_rb, 5).tolist(), "frame": "robot_base",
             "frame_pose_world": {"pos": stance.pos.tolist(), "quat_wxyz": stance.quat.tolist()}},
             "end_effector": f"{plan.side}_rubber_hand", "seed": req.seed, "num_candidates": msrc.num_candidates,
+            "timeout_s": msrc.timeout_s,  # the server's job deadline too (else its api.default_timeout_s, 1800 s)
             "options": {"mode": msrc.mode} | ({"variant": msrc.variant} if prof == "table" else {})}  # fmt: skip
     mres = api1(mreq)
     if (mres.state.value != "SUCCEEDED" and mres.error is not None and mres.error.code.value == "TARGET_UNREACHABLE"

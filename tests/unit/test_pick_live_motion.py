@@ -78,6 +78,7 @@ def test_live_pick_sends_the_agents_text_and_records_it(tmp_path):
     sent = rt.api1.calls[0]["options"]
     assert sent["mode"] == "live" and sent["prompt"] == PROMPT
     assert rt.api1.calls[0]["num_candidates"] == rt.pcfg.motion_source.per_skill["pick_side_table"].num_candidates == 2
+    assert rt.api1.calls[0]["timeout_s"] == rt.pcfg.motion_source.for_skill("pick_side_table").timeout_s  # server deadline
     a1 = res.provenance.extra["api1"]
     assert (a1["source"], a1["requested_mode"], a1["text"], a1["prompt_source"], a1["fallback"]) == ("live", "live", PROMPT, "request", None)
     assert a1["calls"][0]["prompt"] is True and a1["calls"][0]["server_total_s"] == 12.5 and a1["calls"][0]["s"] >= 0.0

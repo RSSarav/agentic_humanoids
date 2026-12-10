@@ -601,7 +601,7 @@ AH_ISOLATE=bwrap scripts/remote/clifford/run_job.sh <idle gpu> logs/sort_live.lo
 | `motion_source.mode` | `bank_only` | `live` = DreamControl generates every pick reach; `cache_first` = exact-match cache hit at once, miss = live (then cached) |
 | `motion_source.transport` | `library` | `http` = the API-1 service (`MotionGenClient.generate_motion`); `library` = in-process (sonic env: bank / cache hits only; a live request answers SERVICE_UNAVAILABLE) |
 | `motion_source.fallback` | `none` | `bank_only` = ONE re-request from the pick bank when the live request fails with a code in `fallback_on`; later requests of that pick go to the bank too |
-| `motion_source.per_skill.<skill>` | pick skills: `num_candidates: 2`, `timeout_s: 1800` | K of a live request and the client deadline per skill (live generation is slow on a loaded GPU; the bank ignores K) |
+| `motion_source.per_skill.<skill>` | pick skills: `num_candidates: 2`, `timeout_s: 1800` | K of a live request and its deadline per skill (sent as `MotionRequest.timeout_s`, so the client and the server job share it) (live generation is slow on a loaded GPU; the bank ignores K) |
 | `sort.agent.motion_prompt` | `auto` | `auto` = the agent's `pick_side_table` tool offers `motion_prompt` only when the pick is generated (`mode` live / cache_first); `true` / `false` force it |
 
 What happens in a pick (`motion_source.py`, called from `execute.py` `_run_pick`):
