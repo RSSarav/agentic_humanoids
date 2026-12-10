@@ -421,10 +421,11 @@ def _run_pick(req: SkillRequest, rt: PickRuntime, prof: str, closed: bool, extra
                      "profile": (mres.provenance.extra or {}).get("profile"), "variant": (mres.provenance.extra or {}).get("variant"),
                      "bank_distance_m": (mres.provenance.extra or {}).get("bank_distance_m"), "target_rb": np.round(grasp_rb, 4).tolist(),
                      "target_waypoint": gcp.api1_target,
-                     "generation_s": round(timings["generation_s"], 3), "selected_index": mres.selected_index,
+                     "generation_s": round(timings["generation_s"], 3), "selected_index": getattr(mres, "selected_index", None),
                      "stage_timings": (mres.provenance.extra or {}).get("stage_timings"),
                      "candidates": [{"index": c.index, "valid": c.valid, "score": c.score, "ee_error_mm": c.ee_error_mm,
-                                     "rejection_reasons": list(c.rejection_reasons or [])[:3]} for c in (mres.candidates or [])][:16]}  # fmt: skip
+                                     "rejection_reasons": list(c.rejection_reasons or [])[:3]}
+                                    for c in (getattr(mres, "candidates", None) or [])][:16]}  # fmt: skip
     if mres.state.value != "SUCCEEDED" or not mres.motion_path:
         err = mres.error or make_error("GENERATION_FAILED", "API-1 returned no motion", stage="generate")
         mode = "out_of_workspace" if err.code.value == "TARGET_UNREACHABLE" else "generation"
