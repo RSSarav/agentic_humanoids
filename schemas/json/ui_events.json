@@ -447,7 +447,7 @@
     },
     "GenerationStatus": {
       "additionalProperties": false,
-      "description": "API-1 progress (``stage``: queued / sampling / retarget / done; reserved for the motion-generation emit point).\n\nExample:\n    >>> GenerationStatus(run_id=\"r\", seq=8, t_wall=0.0, skill=\"pick_side_table\", stage=\"sampling\", elapsed_s=12.0).stage\n    'sampling'",
+      "description": "API-1 progress (``stage``: queued / sampling / retarget / done; reserved for the motion-generation emit point).\n``text`` is the DreamControl text prompt when the call has one, ``prompt_source`` where it came from (e.g.\n``skill_template``, ``agent``); both optional.\n\nExample:\n    >>> GenerationStatus(run_id=\"r\", seq=8, t_wall=0.0, skill=\"pick_side_table\", stage=\"sampling\", elapsed_s=12.0).stage\n    'sampling'\n    >>> GenerationStatus(run_id=\"r\", seq=9, t_wall=0.0, skill=\"free_motion\", stage=\"sampling\", elapsed_s=3.0,\n    ...                  text=\"a person waves\", prompt_source=\"agent\").text\n    'a person waves'",
       "properties": {
         "call_id": {
           "anyOf": [
@@ -471,6 +471,18 @@
           "default": "generation_status",
           "title": "Kind",
           "type": "string"
+        },
+        "prompt_source": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Prompt Source"
         },
         "run_id": {
           "title": "Run Id",
@@ -504,6 +516,18 @@
         "t_wall": {
           "title": "T Wall",
           "type": "number"
+        },
+        "text": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Text"
         },
         "video_frame": {
           "anyOf": [
