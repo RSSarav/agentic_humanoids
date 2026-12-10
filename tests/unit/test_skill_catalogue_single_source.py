@@ -101,6 +101,10 @@ def test_agent_view_equals_main_before_g1():
     assert catalogue_text(reg) == SNAP["catalogue_text_all_skills"]
 
 
+#: P1 camera tools the sort loop offers on top of the pre-G1 snapshot (sort.agent.loop_set in configs/orchestrator_pick.yaml)
+P1_SORT_TOOLS = ("locate", "inspect")
+
+
 @pytest.mark.parametrize("name", ["loop_tools_isaac_sort", "loop_tools_with_wrist", "loop_tools_with_free_motion",
                                   "loop_tools_default", "plan_tools_p0", "plan_tools_all_skills"])
 def test_tool_texts_equal_main_before_g1(name):
@@ -120,7 +124,12 @@ def test_tool_texts_equal_main_before_g1(name):
         tools = derive_tools(reg_all, g, load_loop_config().tools, "anthropic")
     else:
         tools = build_tools(load_agent_registry(name.removeprefix("plan_tools_")), g, "anthropic", cfg=load_agent_config())
-    assert _plain(tools) == SNAP[name]
+    got = _plain(tools)
+    if name != "loop_tools_default" and name.startswith("loop_tools_"):   # P1 (after G1): the sort loop adds the camera
+        p1 = [t for t in got if t.get("name") in P1_SORT_TOOLS]          # tools; every earlier tool is unchanged
+        assert sorted(t["name"] for t in p1) == sorted(P1_SORT_TOOLS), name
+        got = [t for t in got if t.get("name") not in P1_SORT_TOOLS]
+    assert got == SNAP[name]
 
 
 def test_every_executor_kind_comes_from_the_catalogue_and_is_registered():
