@@ -123,6 +123,17 @@ print what stage 4 shows, ending in `GATE PASS`; the check image is `runs/real/s
 ```bash
 scripts/real/g1_task.sh synthetic "touch the orange box"
 ```
+With the Inspire hands mounted (`gripper.enabled: true`, the lab default since 2026-12-08) that default scene is
+refused (`right hand -0.056 m above the table`): the press aims the closed hand, and the button clip's retreat after the
+press takes the closed hand's fingertips below the top of a table 7 cm under the press point. Measured on the rendered
+scene (bank planning, no gate): a 10 cm box is refused at every face distance from 0.30 to 0.36 m; a box 12 cm or taller
+with its face 0.34-0.35 m ahead plans (clearance 0.025-0.078 m). Dry run with the hands:
+```bash
+scripts/real/g1_task.sh synthetic "touch the orange box" --synthetic-face 0.34,-0.15,0.95 --synthetic-size 0.10,0.10,0.12
+```
+(2026-12-10, from the Legion with the planning machine over ssh: `GATE PASS`, aim error 0.86 cm, but the peak joint
+speed after `]` was 10.8 rad/s, above the 8 rad/s guide in stage 4.) On the robot this means: a taller object, or one
+raised on a stand, with its face about 0.34 m ahead.
 
 ### 3b. The planning machine: what it needs
 

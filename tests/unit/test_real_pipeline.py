@@ -184,7 +184,8 @@ def test_api3_end_to_end_on_a_rendered_capture(tmp_path, monkeypatch):
     from agentic_humanoids.real.plan import plan_instruction
 
     monkeypatch.chdir(REPO_ROOT)
-    res, s = plan_instruction("touch the orange thing", synthetic_capture((0.32, -0.15, 0.95)), CFG, tmp_path, writer=None)
+    cfg = load_real_config(overrides={"agent": {"provider": "mock"}, "gripper": {"enabled": False}})  # rubber fist
+    res, s = plan_instruction("touch the orange thing", synthetic_capture((0.32, -0.15, 0.95)), cfg, tmp_path, writer=None)
     assert res.status.value == "SUCCEEDED", s["errors"]
     p = s["plan"]
     assert np.allclose(p["hand_target"], [0.305, -0.15, 0.97], atol=0.005)
@@ -192,6 +193,22 @@ def test_api3_end_to_end_on_a_rendered_capture(tmp_path, monkeypatch):
     assert p["safety"]["passed"]
     assert json.loads((tmp_path / "summary.json").read_text())["status"] == "SUCCEEDED"
     assert res.step_results[0].provenance.extra["executed_on_robot"] is False
+
+
+@pytest.mark.skipif(not BANK.exists(), reason="bank dc_real_v1 not built (scripts/real/build_dc_stand_bank.py)")
+def test_api3_press_with_inspire_hands_needs_a_taller_box_further_out(tmp_path, monkeypatch):
+    """gripper.enabled (hands mounted): the closed hand is aimed and checked against the table. A 10 cm box 0.32 m out
+    is refused (the clip's retreat takes the fingertips below the table top); 12 cm tall, 0.34 m out plans."""
+    from agentic_humanoids.real.plan import plan_instruction
+
+    monkeypatch.chdir(REPO_ROOT)
+    cfg = load_real_config(overrides={"agent": {"provider": "mock"}, "gripper": {"enabled": True}})
+    res, s = plan_instruction("touch the box", synthetic_capture((0.32, -0.15, 0.95)), cfg, tmp_path / "a", writer=None)
+    assert res.status.value != "SUCCEEDED" and any("above the table" in e for e in s["errors"])
+    res, s = plan_instruction("touch the box", synthetic_capture((0.34, -0.15, 0.95), size_m=[0.10, 0.10, 0.12]), cfg,
+                              tmp_path / "b", writer=None)
+    assert res.status.value == "SUCCEEDED", s["errors"]
+    assert s["plan"]["safety"]["metrics"]["min_hand_table_clearance_m"] >= cfg.gripper.table_clearance_m
 
 
 @pytest.mark.skipif(not BANK.exists(), reason="bank dc_real_v1 not built")
