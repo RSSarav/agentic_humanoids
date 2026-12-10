@@ -173,9 +173,12 @@ class SkillToolEnv:
             >>> from agentic_humanoids.orchestrator.pick.scenes import task_scene
             >>> pcfg = load_pick_config(); sim = KinematicPickRuntime(pcfg, task_scene(pcfg, "t_sort_probe")); _ = sim.reset(0)
             >>> env = SkillToolEnv(PickRuntime.from_config(sim, pcfg=pcfg, walk=False), events=EventEmitter(MemorySink(), "r"))
-            >>> _ = env.perceive(); e = env.events.sink.events[-1]
+            >>> _ = env.perceive()
+            >>> e = [x for x in env.events.sink.events if x.kind == "perception_result"][-1]
             >>> e.kind, e.backend, e.perceiver, e.n_objects
             ('perception_result', 'gt', 'GTPickPerceiver', 4)
+            >>> [x.stage for x in env.events.sink.events if x.kind == "skill_stage"]
+            ['perceive', 'segment', 'localize']
         """
         import time
 
@@ -185,7 +188,18 @@ class SkillToolEnv:
         if em is not None:
             from agentic_humanoids.orchestrator.events import perception_fields
 
-            em.emit("perception_result", **perception_fields(self.perceiver, scene, "perceive", time.time() - t0))
+            fields = perception_fields(self.perceiver, scene, "perceive", time.time() - t0)
+            em.emit("perception_result", **fields)
+            try:  # pipeline stages (perceive / segment / localize) for the UI; camera pictures when the perceiver has them
+                from agentic_humanoids.orchestrator.stages import emit_stages, live_frame_index, perception_stages, video_cameras
+
+                fi = live_frame_index(self.sim)
+                vf = None if fi is None or not fi.t else len(fi.t) - 1
+                emit_stages(em, perception_stages(fields, getattr(self.perceiver, "last_stage_info", None), cameras=video_cameras(self.sim),
+                                                  video_frame=vf))  # fmt: skip
+            except Exception as e:  # noqa: BLE001 - UI events must not break the tool
+                if len(em.errors) < em.cfg.max_errors_kept:
+                    em.errors.append(f"skill_stage: perceive: {type(e).__name__}: {e}")
         return scene
 
     def get_state(self) -> dict[str, Any]:

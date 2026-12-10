@@ -3,7 +3,9 @@
 The stream shows the **agentic** part of a run: what the user asked, what the loop sent to the model each turn
 (``agent_prompt``), what the agent said, which tool it called with
 which arguments (and whether it is a retry), which skill API-2 ran, which perception backend / algorithm answered,
-what the detectors decided, and how the task ended. Low-level robot state is *not* in this stream; it goes to
+what the detectors decided, the pipeline stages of each skill call (``skill_stage``: perception, segmentation, 3D
+localization, DreamControl generation, IK refinement, SONIC tracking, grasp, verification; numbers and optional pictures)
+and how the task ended. Low-level robot state is *not* in this stream; it goes to
 ``state.jsonl`` (:class:`agentic_humanoids.common.events.StateSampler`).
 
 Every event is one JSON line and carries the envelope ``{kind, run_id, seq, t_wall, t_sim, video_frame, call_id}``:
@@ -37,7 +39,8 @@ from agentic_humanoids.schemas.base import AHModel
 __all__ = ["UI_EVENTS_VERSION", "EventBase", "SessionState", "UserMessage", "AgentPrompt", "PromptMessage", "AgentText",
            "ToolCallStart",
            "ToolCallResult", "SkillStart", "SkillResult", "PerceptionResult", "PerceivedObject", "GenerationStatus",
-           "MotionProgress", "DetectorStatus", "VideoEvent", "TaskComplete", "ErrorEvent", "UIEvent", "EVENT_KINDS",
+           "MotionProgress", "SkillStage", "StageImage", "STAGES", "DetectorStatus", "VideoEvent", "TaskComplete",
+           "ErrorEvent", "UIEvent", "EVENT_KINDS",
            "parse_event", "ui_event_adapter", "ui_events_json_schema"]  # fmt: skip
 
 #: version of the event schema (bump on a breaking field change)
@@ -312,6 +315,61 @@ class MotionProgress(EventBase):
     phase: str | None = None
 
 
+#: the pipeline stages a skill call can show (``SkillStage.stage``), in pipeline order
+STAGES = ("perceive", "segment", "localize", "approach", "plan", "generate", "refine", "track", "grasp", "release",
+          "verify", "execute")  # fmt: skip
+
+
+class StageImage(AHModel):
+    """One picture of a stage: a file in the run folder (``path``, relative to the run folder), or a frame of a run
+    camera (``camera`` + ``video_frame``: the UI fetches ``/api/frame/<camera>/<video_frame>``). ``caption`` says what
+    it shows; ``placeholder`` marks a slot that has no picture yet (the UI draws an empty box with the caption).
+
+    Example:
+        >>> StageImage(camera="hand", video_frame=310, caption="hand camera at the attach step").path is None
+        True
+    """
+
+    path: str | None = None
+    camera: str | None = None
+    video_frame: int | None = Field(default=None, ge=0)
+    caption: str = ""
+    placeholder: bool = False
+
+
+class SkillStage(EventBase):
+    """One pipeline stage of a skill call (CaP-X-style per-step view): ``stage`` (see :data:`STAGES`), ``status``
+    (``running`` when it starts, then ``ok`` / ``failed`` / ``skipped``), a one-line ``summary``, the measured
+    ``numbers`` (scalars or short lists), optional ``series`` for a small plot (``{"x": [...], "<name>": [...]}``,
+    <= ``events.stage_series_max`` points), ``images`` (optional; a missing picture is a ``placeholder``),
+    ``frame_start`` / ``frame_end`` (run video frames the stage covers) and ``source`` (where the numbers come from:
+    ``sim_privileged``, ``camera``, ``bank``, ``api1``, ``ik``, ``sonic``, ``detector``, ...). ``request_id`` ties it
+    to the ``skill_start`` / ``skill_result`` of the same API-2 call (``call_id`` in the envelope to the tool call).
+
+    Example:
+        >>> ev = SkillStage(run_id="r", seq=7, t_wall=0.0, skill="pick_side_table", stage="generate", status="ok",
+        ...                 numbers={"source": "bank", "bank_distance_m": 0.079})
+        >>> ev.kind, ev.images, ev.title
+        ('skill_stage', [], '')
+    """
+
+    kind: Literal["skill_stage"] = "skill_stage"
+    request_id: str | None = None
+    skill: str
+    stage: Literal["perceive", "segment", "localize", "approach", "plan", "generate", "refine", "track", "grasp",
+                   "release", "verify", "execute"]  # fmt: skip
+    status: Literal["running", "ok", "failed", "skipped"]
+    title: str = ""
+    summary: str = ""
+    numbers: dict[str, Any] = Field(default_factory=dict)
+    series: dict[str, list[float | None]] | None = None
+    images: list[StageImage] = Field(default_factory=list)
+    frame_start: int | None = Field(default=None, ge=0)
+    frame_end: int | None = Field(default=None, ge=0)
+    source: str | None = None
+    duration_s: float | None = Field(default=None, ge=0.0)
+
+
 class DetectorStatus(EventBase):
     """A success detector's verdict for one skill (``passed``: None = undecided; ``value``: its scalar readings).
 
@@ -382,7 +440,7 @@ class ErrorEvent(EventBase):
 
 UIEvent = Annotated[
     Union[SessionState, UserMessage, AgentPrompt, AgentText, ToolCallStart, ToolCallResult, SkillStart, SkillResult, PerceptionResult,
-          GenerationStatus, MotionProgress, DetectorStatus, VideoEvent, TaskComplete, ErrorEvent],
+          SkillStage, GenerationStatus, MotionProgress, DetectorStatus, VideoEvent, TaskComplete, ErrorEvent],
     Field(discriminator="kind"),
 ]  # fmt: skip
 
@@ -390,7 +448,7 @@ UIEvent = Annotated[
 EVENT_KINDS: dict[str, type[EventBase]] = {
     c.model_fields["kind"].default: c
     for c in (SessionState, UserMessage, AgentPrompt, AgentText, ToolCallStart, ToolCallResult, SkillStart, SkillResult, PerceptionResult,
-              GenerationStatus, MotionProgress, DetectorStatus, VideoEvent, TaskComplete, ErrorEvent)
+              SkillStage, GenerationStatus, MotionProgress, DetectorStatus, VideoEvent, TaskComplete, ErrorEvent)
 }  # fmt: skip
 
 _ADAPTER: TypeAdapter | None = None

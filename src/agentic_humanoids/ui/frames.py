@@ -30,7 +30,10 @@ from pathlib import Path
 from typing import Any
 
 __all__ = ["VIDEO_SUBDIR", "FRAMES_SUBDIR", "MJPEG_BOUNDARY", "list_videos", "video_file", "frame_time_s",
-           "video_fps", "is_complete_jpeg", "is_newer_frame", "live_cameras", "valid_camera_name", "LiveFrames", "mjpeg_part"]  # fmt: skip
+           "video_fps", "is_complete_jpeg", "is_newer_frame", "live_cameras", "valid_camera_name", "LiveFrames", "mjpeg_part", "frame_jpeg", "run_file", "IMAGE_TYPES"]  # fmt: skip
+
+#: run files the page may fetch through ``/api/file`` (stage pictures): suffix -> media type
+IMAGE_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp", ".svg": "image/svg+xml"}
 
 #: run sub-folder the run videos are written to (``sim.cameras.session``)
 VIDEO_SUBDIR = "video"
@@ -237,3 +240,83 @@ def mjpeg_part(jpeg: bytes, headers: dict[str, Any] | None = None, boundary: str
     h = {"Content-Type": "image/jpeg", "Content-Length": len(jpeg), **(headers or {})}
     head = "".join(f"{k}: {v}\r\n" for k, v in h.items())
     return f"--{boundary}\r\n{head}\r\n".encode() + jpeg + b"\r\n"
+
+
+def _index_file(run_dir: Path, k: int) -> str | None:
+    """``file`` of row ``k`` of ``<run>/video/index.jsonl`` (None when it has no such row)."""
+    import json
+
+    p = run_dir / VIDEO_SUBDIR / "index.jsonl"
+    try:
+        with open(p, encoding="utf-8") as fh:
+            for i, line in enumerate(fh):
+                if i == k:
+                    return json.loads(line).get("file")
+    except (OSError, ValueError):
+        return None
+    return None
+
+
+def frame_jpeg(run_dir: str | Path, camera: str, k: int, every_n: int | None = None) -> bytes | None:
+    """JPEG of frame ``k`` (0-based, = the k-th frame of the camera's mp4) of a run camera, None when it cannot be had.
+
+    Order: the live frame file (``video/frames/<camera>/<file>``: the file of index row ``k``, else
+    ``f<(k + 1) * every_n>.jpg``), then a decode of ``video/<camera>_camera.mp4`` with OpenCV when it is installed.
+    The page falls back to grabbing the frame from the mp4 in the browser when this returns nothing.
+
+    Example:
+        >>> import tempfile
+        >>> d = Path(tempfile.mkdtemp()); f = d / "video" / "frames" / "hand"; f.mkdir(parents=True)
+        >>> _ = (f / "f000004.jpg").write_bytes(b"\xff\xd8x\xff\xd9")
+        >>> frame_jpeg(d, "hand", 1, every_n=2), frame_jpeg(d, "hand", 7, every_n=2), frame_jpeg(d, "../x", 0)
+        (b'\xff\xd8x\xff\xd9', None, None)
+    """
+    if not valid_camera_name(camera) or k < 0:
+        return None
+    rd = Path(run_dir)
+    d = rd / VIDEO_SUBDIR / FRAMES_SUBDIR / camera
+    names = [n for n in (_index_file(rd, k), f"f{(k + 1) * every_n:06d}.jpg" if every_n else None) if n]
+    for n in names:
+        try:
+            data = (d / Path(n).name).read_bytes()
+        except OSError:
+            continue
+        if is_complete_jpeg(data):
+            return data
+    mp4 = rd / VIDEO_SUBDIR / f"{camera}_camera.mp4"
+    if not mp4.is_file():
+        return None
+    try:
+        import cv2  # optional: the server env may not have it
+    except ImportError:
+        return None
+    cap = cv2.VideoCapture(str(mp4))
+    try:
+        cap.set(cv2.CAP_PROP_POS_FRAMES, int(k))
+        ok, img = cap.read()
+        if not ok:
+            return None
+        ok, buf = cv2.imencode(".jpg", img, [int(cv2.IMWRITE_JPEG_QUALITY), 85])
+        return bytes(buf) if ok else None
+    finally:
+        cap.release()
+
+
+def run_file(run_dir: str | Path, rel: str) -> Path | None:
+    """A picture inside the run folder by its relative path (stage images), None for anything else: absolute paths,
+    ``..``, hidden parts, other file types, missing files. Sub-folders may be symlinks (a back-filled run links the
+    recorded run's folders).
+
+    Example:
+        >>> import tempfile
+        >>> d = Path(tempfile.mkdtemp()); (d / "calls").mkdir(); _ = (d / "calls" / "a.png").write_bytes(b"p")
+        >>> run_file(d, "calls/a.png").name, run_file(d, "../etc/passwd"), run_file(d, "/etc/passwd"), run_file(d, "calls/a.txt")
+        ('a.png', None, None, None)
+    """
+    p = Path(rel)
+    if p.is_absolute() or not p.parts or any(part in ("..", "") or part.startswith(".") for part in p.parts):
+        return None
+    if p.suffix.lower() not in IMAGE_TYPES:
+        return None
+    f = Path(run_dir) / p
+    return f if f.is_file() else None

@@ -135,6 +135,7 @@ events:                     # M7 event stream (common.events): what an episode w
   max_prompt_chars: 6000    # agent_prompt events: each message's content (and each tool description) is cut to this
                             #   (marked with ...; the message keeps its full length in `chars` and `truncated: true`)
   max_errors_kept: 20       # emit failures remembered on the emitter (an emit never stops a run)
+  stage_series_max: 120     # skill_stage events: a plot series (e.g. SONIC tracking error per step) is resampled to <= this many points
 closeup_measure:            # scripts/ui/measure_closeup.py: cube pixel sizes and held-cube path in a recorded close-up
   times_s: [8.0]            # close-up frame times (s) whose cube bounding boxes are measured
   min_delta: 15             # colour mask: the cube's channel exceeds each other channel by this (0-255; lit tops are pale:

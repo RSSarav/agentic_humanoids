@@ -16,6 +16,9 @@ messages, and the cameras stream as MJPEG from the frames the run video writes. 
 ``GET /api/state``        ``state.jsonl`` rows without the joint vector (``t_wall``, ``t_sim``, ``root_pos``,
                           ``objects``, ``attached``) for the 2D canvas; ``{"rows": []}`` when the run has none
 ``GET /video/<name>``     one ``<run>/video/<name>`` mp4 (only names listed by ``/api/run``)
+``GET /api/frame/<cam>/<k>`` frame ``k`` of a run camera as JPEG (stage pictures: the live frame file, else an OpenCV
+                          decode of the mp4); 404 when the server cannot produce it (the page then grabs it from the mp4)
+``GET /api/file/<path>``  a picture inside the run folder (``skill_stage`` images; png / jpg / webp / svg only)
 ``WS /ws``                the event stream (below)
 ``GET /live/mjpeg/<cam>`` live only: ``multipart/x-mixed-replace`` JPEG stream of camera ``<cam>`` (``world``,
                           ``closeup``, ``hand``); each part carries ``X-Frame`` (file name), ``X-Frame-Mtime`` and
@@ -86,7 +89,7 @@ from typing import Any
 
 from agentic_humanoids.ui.config import UIConfig, load_ui_config
 from agentic_humanoids.ui.frames import (MJPEG_BOUNDARY, LiveFrames, is_newer_frame, list_videos, live_cameras,
-                                         mjpeg_part, valid_camera_name, video_file, video_fps)  # fmt: skip
+                                         mjpeg_part, valid_camera_name, video_file, video_fps, frame_jpeg, run_file, IMAGE_TYPES)  # fmt: skip
 from agentic_humanoids.ui.replay import ReplayControl, events_from, finite_nonneg, replay_delays, valid_speed
 from agentic_humanoids.ui.tail import EventTail, events_path, load_run_events
 
@@ -339,6 +342,26 @@ def create_app(run_dir: str | Path | None = None, cfg: UIConfig | None = None, *
     @app.get("/api/time")
     def api_time() -> JSONResponse:
         return JSONResponse({"t": time.time()})
+
+    @app.get("/api/frame/{camera}/{k}")
+    def api_frame(camera: str, k: int) -> Response:
+        run = need_run()
+        if k < 0 or not valid_camera_name(camera):
+            raise HTTPException(404, "bad camera or frame")
+        if live:
+            run.refresh()
+        ev = next((e for e in run.events if e.get("kind") == "video" and e.get("every_n_steps")), None)
+        data = frame_jpeg(run.run_dir, camera, k, None if ev is None else int(ev["every_n_steps"]))
+        if data is None:
+            raise HTTPException(404, f"frame {k} of {camera!r} is not available on the server")
+        return Response(data, media_type="image/jpeg", headers={"Cache-Control": "max-age=3600"})
+
+    @app.get("/api/file/{rel:path}")
+    def api_file(rel: str) -> FileResponse:
+        p = run_file(need_run().run_dir, rel)
+        if p is None:
+            raise HTTPException(404, "no such picture in this run")
+        return FileResponse(p, media_type=IMAGE_TYPES[p.suffix.lower()])
 
     @app.get("/video/{name}")
     def video(name: str) -> FileResponse:

@@ -1,0 +1,238 @@
+"""Pipeline stages of a skill call (``skill_stage`` events): builders, live emit path, back-fill, server pictures, page
+helpers (CPU only).
+
+Run: .envs/sonic/bin/python -m pytest -q tests/unit/test_ui_stages.py   (server tests need fastapi + httpx)
+"""
+
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from agentic_humanoids.common.events import EventEmitter, MemorySink
+from agentic_humanoids.orchestrator.stages import (FrameIndex, perception_stages, place_stages, pick_stages, stages_for_result,
+                                                   track_numbers)  # fmt: skip
+from agentic_humanoids.schemas.ui_events import STAGES, parse_event
+from agentic_humanoids.ui.backfill import add_stages, write_backfilled_run
+
+ROOT = Path(__file__).resolve().parents[2]
+
+# a pick result as orchestrator.pick.execute records it (numbers from a recorded clifford sort run, trimmed)
+PICK = {"request_id": "call0_pick_side_table", "skill_id": "pick_side_table", "status": "SUCCEEDED",
+        "metrics": {"success": True, "executed": True, "fell": False, "duration_s": 17.28, "attached": True, "max_lift_m": 0.31,
+                    "hold_time_s": 5.3, "servo_updates": 10.0, "drift_mm": 12.1, "attach_dist_mm": 72.6, "snap_mm": 9.1,
+                    "snap_deg": 10.35, "plan_table_penetration_mm": 0.0, "clearance_replans": 0.0, "hand_yaw_deg": 3.0},
+        "timings": {"generation_s": 1.67},
+        "provenance": {"extra": {
+            "object_id": "cube_red", "planned_center_w": [0.6132, -0.1238, 0.91], "true_center_w": [0.6132, -0.1238, 0.91],
+            "target_error_mm": 0.0, "hand": "right", "grasp_mode": "attach (attachment abstraction: fixed Dex3 fingers)",
+            "approach_final": {"object_rb": [0.31, -0.12, 0.91], "target_rb": [0.3, -0.1], "yaw_err": 0.0168, "in_band": True, "reason": "ok"},
+            "approach_walks": 0, "grasp_plan": {"side": "right", "style": "side_palm", "grasp_w": [0.53, -0.19, 0.93]},
+            "api1": {"state": "SUCCEEDED", "source": "bank", "profile": "side_stand", "bank_distance_m": 0.0787,
+                     "target_rb": [0.2313, -0.1873, 0.929], "generation_s": 1.667},
+            "pick_block": {"reach_mode": "cut_transit", "ik_err_max_mm": 0.0, "counts": {"settle": 24, "stroke": 30}},
+            "clearance": {"object_contact_frames": 0},
+            "servo": [{"step": 3, "err_mm": [3.4, -8.7, 12.3]}, {"step": 6, "err_mm": [0.3, 4.6, 1.6]}],
+            "grasp_events": [{"kind": "attach", "step": 6, "distance_m": 0.0726}],
+            "pick_detector": {"success": True, "thresholds": {"lift_m": 0.1}}}}}  # fmt: skip
+
+
+def _telemetry(n: int = 10, side: int = 1) -> dict[str, np.ndarray]:
+    q = np.zeros((n, 29))
+    qr = q.copy()
+    qr[:, 22:29] = np.radians(np.linspace(2.0, 0.5, n))[:, None]  # right arm error 2 -> 0.5 deg
+    palm = np.zeros((n, 2, 3))
+    palm[:, side, 2] = np.linspace(0.9, 1.1, n)
+    return {"step": np.arange(1, n + 1), "time_s": np.arange(1, n + 1) * 0.02, "segment": np.array(["pick"] * n),
+            "q": q, "q_ref": qr, "palm": palm}  # fmt: skip
+
+
+def test_stage_vocabulary_is_the_schema_literal():
+    from agentic_humanoids.schemas.ui_events import SkillStage
+
+    assert set(SkillStage.model_fields["stage"].annotation.__args__) == set(STAGES)
+
+
+def test_pick_stages_in_pipeline_order_with_sources_and_numbers():
+    fi = FrameIndex([{"t_sim": 0.02 * k} for k in range(1, 11)])
+    st = pick_stages(PICK, _telemetry(), fi, cameras=["world", "closeup", "hand"])
+    assert [s["stage"] for s in st] == ["approach", "plan", "generate", "refine", "track", "grasp", "verify"]
+    by = {s["stage"]: s for s in st}
+    assert by["generate"]["source"] == "bank" and by["generate"]["numbers"]["bank_distance_m"] == 0.0787
+    assert "7.9 cm" in by["generate"]["summary"]
+    tr = by["track"]
+    assert tr["numbers"]["arm_err_rms_deg_max"] == 2.0 and tr["numbers"]["arm_err_rms_deg_final"] == 0.5
+    assert len(tr["series"]["arm_err_rms_deg"]) == 10 and tr["series"]["servo_err_mm"] == [15.4, 4.9]
+    assert (tr["frame_start"], tr["frame_end"]) == (0, 9)
+    assert by["grasp"]["frame_start"] == 5 and by["grasp"]["images"][0] == {"camera": "hand", "video_frame": 5, "caption": "hand camera at the grasp step"}
+    assert "attach" in by["grasp"]["title"] and by["verify"]["source"].startswith("detector (sim privileged")
+    assert any(im.get("placeholder") for im in by["verify"]["images"])          # camera completion check: not in this run
+    for s in st:                                                                  # every stage is a valid event
+        parse_event({"kind": "skill_stage", "run_id": "r", "seq": 0, "t_wall": 0.0, **s})
+
+
+def test_failed_generation_stops_the_pipeline():
+    res = json.loads(json.dumps(PICK))
+    res["status"] = "ERROR"
+    res["provenance"]["extra"]["api1"] = {"state": "FAILED", "source": "none", "error": {"code": "GENERATION_FAILED",
+                                          "detail": {"reason": "bank_miss"}}}  # fmt: skip
+    st = stages_for_result(res)
+    assert [s["stage"] for s in st][-1] == "generate" and st[-1]["status"] == "failed" and "bank_miss" in st[-1]["summary"]
+
+
+def test_place_stages_show_the_release_corrections():
+    res = {"request_id": "call1_place", "skill_id": "place", "status": "SUCCEEDED",
+           "metrics": {"success": True, "executed": True, "released": True, "release_err_xy_mm": 10.8, "place_xy_err_mm": 15.9},
+           "provenance": {"extra": {"container_id": "bucket_red", "held_object": "cube_red", "hand": "right",
+                                    "place_plan": {"ik_err_mm": 0.0},
+                                    "release_corrections": [{"iteration": 0, "err_xy_mm": 78.5, "ok": False, "correction": {"step_max_deg": 14.3}},
+                                                            {"iteration": 1, "err_xy_mm": 39.8, "ok": False},
+                                                            {"iteration": 2, "err_xy_mm": 10.8, "ok": True}],
+                                    "release_correction_stop": "gate_ok",
+                                    "container_detector": {"success": True, "reason": "inside", "release_time_s": 0.2}}}}  # fmt: skip
+    st = {s["stage"]: s for s in place_stages(res, _telemetry(), FrameIndex([{"t_sim": 0.05}, {"t_sim": 0.15}]), ["hand"])}
+    assert list(st) == ["plan", "track", "refine", "release", "verify"]
+    assert st["refine"]["series"] == {"check": [0, 1, 2], "err_xy_mm": [78.5, 39.8, 10.8]}
+    assert st["refine"]["summary"].startswith("78.5 mm -> 39.8 mm -> 10.8 mm")
+    assert st["release"]["frame_start"] == 1 and st["verify"]["numbers"]["reason"] == "inside"
+
+
+def test_track_numbers_without_reference_or_telemetry():
+    assert track_numbers(None, "right") == ({}, None)
+    t = _telemetry()
+    t.pop("q_ref")
+    nums, ser = track_numbers(t, "left")
+    assert "arm_err_rms_deg_mean" not in nums and nums["steps"] == 10 and "palm_z_m" in ser
+
+
+def test_perception_stages_gt_and_camera_contract():
+    p = {"backend": "gt", "frame": "robot_base", "n_objects": 1,
+         "objects": [{"id": "cube_red", "class": "cube", "color": "red", "xyz": [0.31, -0.12, 0.91], "reachable": True}]}
+    gt = {s["stage"]: s for s in perception_stages(p, None, cameras=["world"], video_frame=4)}
+    assert gt["segment"]["status"] == "skipped" and gt["segment"]["images"][0]["placeholder"]
+    assert gt["perceive"]["images"][0] == {"camera": "world", "video_frame": 4, "caption": "world camera (observer view, not the robot's camera)"}
+    assert gt["localize"]["numbers"]["cube_red"]["robot_base"] == [0.31, -0.12, 0.91]
+    info = {"camera": "head", "images": {"rgb": "perception/p0/01_rgb.png", "mask": "perception/p0/02_mask.png"},
+            "objects": {"cube_red": {"pixel_uv": [412, 300], "depth_m": 0.52, "p_cam": [0.1, 0.2, 0.52], "mask_px": 900,
+                                     "err_mm_vs_sim": 0.6}}}  # fmt: skip
+    cam = {s["stage"]: s for s in perception_stages(p | {"backend": "hsv_ransac"}, info)}
+    assert cam["perceive"]["source"] == "camera" and cam["perceive"]["images"][0]["path"] == "perception/p0/01_rgb.png"
+    assert cam["segment"]["status"] == "ok" and cam["segment"]["numbers"]["cube_red"]["mask_px"] == 900
+    assert cam["localize"]["numbers"]["cube_red"]["pixel_uv"] == [412, 300]
+
+
+def test_execute_skill_emits_stages_before_the_result():
+    from agentic_humanoids.orchestrator.execute_skill import execute_skill
+    from agentic_humanoids.orchestrator.fakes import make_fake_runtime
+    from agentic_humanoids.schemas import SkillRequest
+
+    rt = make_fake_runtime()
+    em = rt.extra["events"] = EventEmitter(MemorySink(), "r1", strict=True)
+    execute_skill(SkillRequest(skill_id="make_sandwich", target={"position": [1, 0, 1]}), rt)
+    kinds = [e.kind for e in em.sink.events]
+    assert kinds == ["skill_start", "skill_stage", "skill_result"] and em.sink.events[1].stage == "execute"
+
+
+def _recorded_run(d: Path) -> Path:
+    """A run folder like a recorded clifford sort run: events, one pick call folder, video index."""
+    rid = PICK["request_id"]
+    (d / "calls" / rid).mkdir(parents=True)
+    (d / "calls" / rid / "result.json").write_text(json.dumps(PICK))
+    np.savez_compressed(d / "calls" / rid / "telemetry.npz", **_telemetry())
+    (d / "video").mkdir()
+    (d / "video" / "index.jsonl").write_text("".join(json.dumps({"step": 2 * k, "t_sim": 0.02 * k, "file": f"f{2 * k:06d}.jpg"}) + "\n"
+                                                     for k in range(1, 11)))  # fmt: skip
+    (d / "video" / "provenance.json").write_text(json.dumps({"frames": {"world": 10, "hand": 10}}))
+    env = {"run_id": "r", "t_wall": 1.0}
+    evs = [{"kind": "perception_result", "seq": 0, **env, "backend": "gt", "source": "perceive", "frame": "robot_base",
+            "objects": [{"id": "cube_red", "class": "cube", "xyz": [0.3, -0.1, 0.9]}], "n_objects": 1, "video_frame": 3},
+           {"kind": "tool_call_start", "seq": 1, **env, "call_id": "c1_0", "turn": 1, "skill": "pick_side_table", "tool_kind": "skill"},
+           {"kind": "skill_start", "seq": 2, **env, "call_id": "c1_0", "request_id": rid, "skill": "pick_side_table"},
+           {"kind": "detector_status", "seq": 3, **env, "call_id": "c1_0", "name": "pick", "request_id": rid, "passed": True},
+           {"kind": "skill_result", "seq": 4, **env, "call_id": "c1_0", "request_id": rid, "skill": "pick_side_table",
+            "status": "SUCCEEDED", "duration_s": 17.3},
+           {"kind": "tool_call_result", "seq": 5, **env, "call_id": "c1_0", "turn": 1, "skill": "pick_side_table", "status": "ok",
+            "duration_s": 17.3},
+           {"kind": "task_complete", "seq": 6, **env, "status": "done"}]  # fmt: skip
+    (d / "events.jsonl").write_text("".join(json.dumps(e) + "\n" for e in evs))
+    return d
+
+
+def test_backfill_inserts_stages_where_a_live_run_writes_them(tmp_path):
+    src = _recorded_run(tmp_path / "rec")
+    out, info = add_stages([json.loads(x) for x in (src / "events.jsonl").read_text().splitlines()], src)
+    kinds = [e["kind"] for e in out]
+    assert kinds[:4] == ["perception_result", "skill_stage", "skill_stage", "skill_stage"]
+    i = kinds.index("skill_start")
+    assert kinds[i + 1 : i + 8] == ["skill_stage"] * 7 and kinds[i + 8] == "detector_status"
+    assert [e["seq"] for e in out] == list(range(len(out))) and info["calls"] == ["call0_pick_side_table"]
+    st = [e for e in out if e["kind"] == "skill_stage" and e["stage"] == "track"][0]
+    assert st["call_id"] == "c1_0" and st["series"]["arm_err_rms_deg"][0] == 2.0
+    again, info2 = add_stages(out, src)                                           # idempotent
+    assert len(again) == len(out) and info2["added"] == 0
+
+
+def test_backfilled_run_folder_leaves_the_source_alone_and_replays(tmp_path):
+    from agentic_humanoids.common.events import check_invariants, read_events
+
+    src = _recorded_run(tmp_path / "rec")
+    before = (src / "events.jsonl").read_text()
+    info = write_backfilled_run(src, tmp_path / "new")
+    assert info["added"] == 10 and (src / "events.jsonl").read_text() == before
+    assert (tmp_path / "new" / "calls").is_symlink() and (tmp_path / "new" / "video" / "index.jsonl").is_file()
+    assert check_invariants(read_events(tmp_path / "new" / "events.jsonl")) == []
+
+
+def test_add_stages_script(tmp_path):
+    src = _recorded_run(tmp_path / "rec")
+    r = subprocess.run(["python", str(ROOT / "scripts" / "ui" / "add_stages.py"), "--run", str(src), "--out", str(tmp_path / "o")],
+                       capture_output=True, text=True, cwd=ROOT)  # fmt: skip
+    import sys
+
+    if r.returncode != 0 and "No module named" in r.stderr:                       # plain `python` without numpy/pydantic
+        r = subprocess.run([sys.executable, str(ROOT / "scripts" / "ui" / "add_stages.py"), "--run", str(src), "--out", str(tmp_path / "o")],
+                           capture_output=True, text=True, cwd=ROOT)  # fmt: skip
+    assert r.returncode == 0, r.stderr
+    assert json.loads(r.stdout.splitlines()[-1])["added"] == 10
+
+
+# ---------------------------------------------------------------------------------------------------------- server
+def test_server_serves_stage_pictures_and_frames(tmp_path):
+    pytest.importorskip("fastapi")
+    from fastapi.testclient import TestClient
+
+    from agentic_humanoids.ui import load_ui_config
+    from agentic_humanoids.ui.server import create_app
+
+    src = _recorded_run(tmp_path / "rec")
+    (src / "calls" / "call0_pick_side_table" / "steps.png").write_bytes(b"\x89PNG fake")
+    fr = src / "video" / "frames" / "hand"
+    fr.mkdir(parents=True)
+    (fr / "f000008.jpg").write_bytes(b"\xff\xd8four\xff\xd9")
+    c = TestClient(create_app(src, load_ui_config(["replay.speed=0"])))
+    assert c.get("/api/file/calls/call0_pick_side_table/steps.png").content == b"\x89PNG fake"
+    for bad in ("/api/file/calls/../../etc/passwd", "/api/file/events.jsonl", "/api/file/calls/nothere.png"):
+        assert c.get(bad).status_code == 404, bad
+    r = c.get("/api/frame/hand/3")                                               # index row 3 = f000008.jpg
+    assert r.status_code == 200 and r.content == b"\xff\xd8four\xff\xd9" and r.headers["content-type"] == "image/jpeg"
+    assert c.get("/api/frame/hand/7").status_code == 404 and c.get("/api/frame/..%2Fx/1").status_code == 404
+
+
+# ------------------------------------------------------------------------------------------------------------ page
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_frontend_stage_helpers_in_node():
+    js = ROOT / "src" / "agentic_humanoids" / "ui" / "static" / "app.js"
+    code = (f"const H = require({json.dumps(str(js))}); const s = {{}};"
+            "H.mergeStage(s, {stage: 'track', status: 'running'}); H.mergeStage(s, {stage: 'generate', status: 'ok'});"
+            "H.mergeStage(s, {stage: 'track', status: 'ok'}); const order = H.mergeStage(s, {stage: 'track', status: 'running'});"
+            "console.log(JSON.stringify([order, s.track.status, H.stageImageUrl({camera: 'hand', video_frame: 5}),"
+            "H.stageImageUrl({placeholder: true, caption: 'x'}), H.sourceBadge('sim_privileged').cls, H.sourceBadge('bank').text,"
+            "H.sparkPoints([0, 1], [0, 2], 10, 10).points, H.seriesPlots({t_s: [0, 1], a: [1, 2], servo_t_s: [0.5], servo_err_mm: [3]}).map(p => p.x + ':' + p.y)]));")  # fmt: skip
+    out = json.loads(subprocess.run(["node", "-e", code], capture_output=True, text=True, check=True).stdout)
+    assert out == [["generate", "track"], "ok", "/api/frame/hand/5", None, "src-priv", "DreamControl bank", "0.0,10.0 10.0,0.0",
+                   ["t_s:a", "servo_t_s:servo_err_mm"]]

@@ -1,0 +1,626 @@
+"""Pipeline stages of one skill call for the agent UI (``skill_stage`` events, CaP-X-style per-step view).
+
+A tool call card in the UI expands into the stages that ran inside it: ``perceive`` / ``segment`` / ``localize``
+(perception), ``approach`` (walk into the pick band), ``plan`` (grasp or release plan from the target),
+``generate`` (DreamControl through API-1: bank, cache or live candidates), ``refine`` (IK: the pick block, the place
+release corrections), ``track`` (SONIC tracking the reference, with the in-loop servo corrections), ``grasp`` /
+``release`` and ``verify`` (the success detectors). This module turns what a skill already records (the
+``ExecutionResult``: ``metrics``, ``provenance.extra``, ``timings``; its ``telemetry.npz``; the run video's frame
+index) into the fields of those events. The SAME functions serve the live emit path (``execute_skill`` at the end of
+a call, ``orchestrator.pick.execute`` for the ``running`` markers) and the offline back-fill of a recorded run
+(``scripts/ui/add_stages.py``), so a replayed run and a live run show the same stages.
+
+Every stage says where its numbers come from (``source``): ``sim_privileged`` (simulator ground truth),
+``camera`` (perception on camera pixels), ``bank`` / ``cache`` / ``live`` (API-1 motion source), ``ik``, ``sonic``,
+``detector``. A picture that does not exist yet is a ``placeholder`` image (the UI draws an empty box with its
+caption), never a stand-in picture. Pure python + numpy; nothing here can stop a skill (callers guard the emit).
+
+Example (a pick result as the pick executor records it; no telemetry):
+    >>> res = {"request_id": "call0_pick_side_table", "skill_id": "pick_side_table", "status": "SUCCEEDED",
+    ...        "metrics": {"success": True, "max_lift_m": 0.31, "attach_dist_mm": 72.6},
+    ...        "timings": {"generation_s": 1.67, "plan_s": 27.2},
+    ...        "provenance": {"extra": {"object_id": "cube_red", "planned_center_w": [0.61, -0.12, 0.91],
+    ...                       "api1": {"state": "SUCCEEDED", "source": "bank", "bank_distance_m": 0.0787,
+    ...                                "target_rb": [0.23, -0.19, 0.93]}}}}
+    >>> [(s["stage"], s["status"], s["source"]) for s in stages_for_result(res)][:3]
+    [('plan', 'ok', 'perception target'), ('generate', 'ok', 'bank'), ('track', 'skipped', 'sonic')]
+"""
+
+from __future__ import annotations
+
+import bisect
+import json
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+__all__ = ["stage_fields", "resample", "FrameIndex", "load_telemetry", "track_numbers", "pick_stages", "place_stages",
+           "generic_stages", "stages_for_result", "perception_stages", "running_stage", "emit_stages", "video_cameras",
+           "live_frame_index", "result_stages"]  # fmt: skip
+
+#: G1 29-DoF (MuJoCo order) arm joint indices per hand (``schemas.g1.G1_JOINT_NAMES``: 15-21 left, 22-28 right)
+ARM_IDX = {"left": list(range(15, 22)), "right": list(range(22, 29))}
+SIDE_IDX = {"left": 0, "right": 1}  # telemetry ``palm`` / ``wrist_pos`` rows
+_SCALAR = (bool, int, float, str)
+
+
+def _r(x: Any, d: int = 4) -> Any:
+    """Round floats (also inside lists) for an event; other values unchanged.
+
+    Example:
+        >>> _r([0.123456, 2, None, "a"], 2)
+        [0.12, 2, None, 'a']
+    """
+    if isinstance(x, bool) or x is None or isinstance(x, str):
+        return x
+    if isinstance(x, (int, np.integer)):
+        return int(x)
+    if isinstance(x, (float, np.floating)):
+        return None if not np.isfinite(x) else round(float(x), d)
+    if isinstance(x, (list, tuple, np.ndarray)):
+        return [_r(v, d) for v in list(x)]
+    if isinstance(x, dict):
+        return {k: _r(v, d) for k, v in x.items()}
+    return x
+
+
+def stage_fields(skill: str, stage: str, status: str, *, request_id: str | None = None, title: str = "",
+                 summary: str = "", numbers: dict[str, Any] | None = None, series: dict[str, list] | None = None,
+                 images: list[dict[str, Any]] | None = None, frame_start: int | None = None, frame_end: int | None = None,
+                 source: str | None = None, duration_s: float | None = None) -> dict[str, Any]:  # fmt: skip
+    """Fields of one ``skill_stage`` event (``None`` numbers dropped, floats rounded).
+
+    Example:
+        >>> f = stage_fields("place", "verify", "ok", numbers={"inside": True, "err": None}, source="detector")
+        >>> f["numbers"], f["source"], f["images"]
+        ({'inside': True}, 'detector', [])
+    """
+    return {"skill": skill, "stage": stage, "status": status, "request_id": request_id, "title": title,
+            "summary": summary, "numbers": {k: _r(v) for k, v in (numbers or {}).items() if v is not None},
+            "series": series, "images": images or [], "frame_start": frame_start, "frame_end": frame_end,
+            "source": source, "duration_s": None if duration_s is None else round(max(0.0, float(duration_s)), 3)}  # fmt: skip
+
+
+def resample(values: Any, n_max: int) -> list[Any]:
+    """At most ``n_max`` evenly spaced samples of ``values`` (first and last kept), rounded.
+
+    Example:
+        >>> resample(list(range(10)), 4)
+        [0, 3, 6, 9]
+    """
+    v = list(values)
+    if len(v) <= n_max or n_max < 2:
+        return _r(v)
+    idx = np.unique(np.round(np.linspace(0, len(v) - 1, n_max)).astype(int))
+    return _r([v[i] for i in idx])
+
+
+class FrameIndex:
+    """Simulator time -> run video frame, from the run video's rows (``video/index.jsonl`` lines, or the live
+    recorder's ``rows``; each has ``t_sim``). Frame k = row k (the mp4's k-th frame).
+
+    Example:
+        >>> fi = FrameIndex([{"t_sim": 0.04}, {"t_sim": 0.08}, {"t_sim": 0.12}])
+        >>> fi.frame_at(0.1), fi.frame_at(0.0), fi.frame_at(9.0), FrameIndex([]).frame_at(1.0)
+        (1, 0, 2, None)
+    """
+
+    def __init__(self, rows: list[dict[str, Any]] | None) -> None:
+        self.t = [float(r["t_sim"]) for r in (rows or []) if r.get("t_sim") is not None]
+
+    @classmethod
+    def from_file(cls, path: str | Path) -> FrameIndex:
+        """Read ``video/index.jsonl`` (missing file: empty index).
+
+        Example:
+            >>> FrameIndex.from_file("/nonexistent/index.jsonl").frame_at(1.0) is None
+            True
+        """
+        p = Path(path)
+        if not p.is_file():
+            return cls([])
+        rows = []
+        for line in p.read_text().splitlines():
+            try:
+                rows.append(json.loads(line))
+            except json.JSONDecodeError:
+                continue
+        return cls(rows)
+
+    def frame_at(self, t_sim: float | None) -> int | None:
+        """Index of the last frame captured at or before ``t_sim`` (0 before the first; None without frames).
+
+        Example: see the class docstring.
+        """
+        if not self.t or t_sim is None:
+            return None
+        return max(0, bisect.bisect_right(self.t, float(t_sim) + 1e-9) - 1)
+
+
+def load_telemetry(path: str | Path | None) -> dict[str, np.ndarray] | None:
+    """Arrays of a skill's ``telemetry.npz`` (None when there is none).
+
+    Example:
+        >>> load_telemetry(None) is None, load_telemetry("/nonexistent.npz") is None
+        (True, True)
+    """
+    if path is None or not Path(path).is_file():
+        return None
+    with np.load(path, allow_pickle=False) as z:
+        return {k: z[k] for k in z.files}
+
+
+def track_numbers(tel: dict[str, np.ndarray] | None, side: str | None, n_max: int = 120,
+                  segment: str | None = None) -> tuple[dict[str, Any], dict[str, list] | None]:  # fmt: skip
+    """SONIC tracking numbers + plot series of one telemetry: per control step the arm joint tracking error (RMS of
+    measured - reference over the hand's 7 arm joints, deg; needs ``q_ref``), the whole-body RMS (deg) and the palm
+    height; rows of ``segment`` only when given (e.g. ``pick``).
+
+    Example (synthetic telemetry: a constant 1 deg error on the right arm):
+        >>> n = 5; q = np.zeros((n, 29)); qr = q.copy(); qr[:, 22:29] = np.radians(1.0)
+        >>> tel = {"time_s": np.arange(n) * 0.02, "q": q, "q_ref": qr, "palm": np.zeros((n, 2, 3)),
+        ...        "segment": np.array(["pick"] * n)}
+        >>> nums, ser = track_numbers(tel, "right")
+        >>> nums["arm_err_rms_deg_mean"], nums["arm_err_rms_deg_max"], nums["steps"], len(ser["t_s"])
+        (1.0, 1.0, 5, 5)
+    """
+    if tel is None or "q" not in tel or len(tel["q"]) == 0:
+        return {}, None
+    keep = np.ones(len(tel["q"]), bool)
+    if segment is not None and "segment" in tel:
+        seg = np.asarray(tel["segment"]).astype(str)
+        if (seg == segment).any():
+            keep = seg == segment
+    t = np.asarray(tel.get("time_s", np.arange(len(keep)) * 0.02), float)[keep]
+    nums: dict[str, Any] = {"steps": int(keep.sum()), "t_start_s": float(t[0]), "t_end_s": float(t[-1])}
+    ser: dict[str, list] = {"t_s": resample(t, n_max)}
+    if "q_ref" in tel and np.shape(tel["q_ref"]) == np.shape(tel["q"]):
+        err = np.degrees(np.asarray(tel["q"], float)[keep] - np.asarray(tel["q_ref"], float)[keep])
+        body = np.sqrt(np.mean(err**2, axis=1))
+        nums |= {"body_err_rms_deg_mean": float(body.mean()), "body_err_rms_deg_max": float(body.max())}
+        ser["body_err_rms_deg"] = resample(body, n_max)
+        if side in ARM_IDX:
+            arm = np.sqrt(np.mean(err[:, ARM_IDX[side]] ** 2, axis=1))
+            nums |= {"arm_err_rms_deg_mean": float(arm.mean()), "arm_err_rms_deg_max": float(arm.max()),
+                     "arm_err_rms_deg_final": float(arm[-1])}  # fmt: skip
+            ser["arm_err_rms_deg"] = resample(arm, n_max)
+    if side in SIDE_IDX and "palm" in tel:
+        palm = np.asarray(tel["palm"], float)[keep][:, SIDE_IDX[side]]
+        ser["palm_z_m"] = resample(palm[:, 2], n_max)
+    return _r(nums), ser
+
+
+def _frames(fi: FrameIndex | None, t0: float | None, t1: float | None) -> tuple[int | None, int | None]:
+    if fi is None:
+        return None, None
+    return fi.frame_at(t0), fi.frame_at(t1)
+
+
+def _cam(cameras: list[str] | None, name: str, frame: int | None, caption: str) -> list[dict[str, Any]]:
+    """A camera frame image ref when that camera was recorded and the frame is known, else nothing."""
+    if frame is None or not cameras or name not in cameras:
+        return []
+    return [{"camera": name, "video_frame": int(frame), "caption": caption}]
+
+
+def _placeholder(caption: str) -> dict[str, Any]:
+    return {"placeholder": True, "caption": caption}
+
+
+def _extra(res: dict[str, Any]) -> dict[str, Any]:
+    return ((res.get("provenance") or {}).get("extra")) or {}
+
+
+def _status(ok: bool | None) -> str:
+    return "skipped" if ok is None else ("ok" if ok else "failed")
+
+
+def _tel_window(tel: dict[str, np.ndarray] | None, segment: str) -> tuple[float | None, float | None]:
+    if tel is None or "time_s" not in tel:
+        return None, None
+    t = np.asarray(tel["time_s"], float)
+    if "segment" in tel:
+        seg = np.asarray(tel["segment"]).astype(str)
+        if (seg == segment).any():
+            t = t[seg == segment]
+    return (float(t[0]), float(t[-1])) if len(t) else (None, None)
+
+
+def _step_time(tel: dict[str, np.ndarray] | None, step: Any) -> float | None:
+    if tel is None or step is None or "step" not in tel:
+        return None
+    s = np.asarray(tel["step"])
+    k = int(np.searchsorted(s, int(step)))
+    k = min(max(k, 0), len(s) - 1)
+    return float(np.asarray(tel["time_s"])[k]) if "time_s" in tel else None
+
+
+# ------------------------------------------------------------------------------------------------------------- pick
+def pick_stages(res: dict[str, Any], tel: dict[str, np.ndarray] | None = None, fi: FrameIndex | None = None,
+                cameras: list[str] | None = None, n_max: int = 120) -> list[dict[str, Any]]:  # fmt: skip
+    """Stages of a ``pick_side_table`` / ``pick_ground`` result: approach, plan, generate, refine, track, grasp,
+    verify (a stage whose data the result does not carry is left out; one that did not run is ``skipped``).
+
+    Example:
+        >>> res = {"request_id": "c0", "skill_id": "pick_side_table", "status": "TASK_FAILED",
+        ...        "metrics": {"success": False, "executed": True, "attached": False}, "timings": {},
+        ...        "provenance": {"extra": {"failure_mode": "grasp_window", "hand": "left",
+        ...                                 "api1": {"state": "SUCCEEDED", "source": "live", "candidates": [
+        ...                                     {"index": 0, "valid": True, "ee_error_mm": 4.1}], "selected_index": 0}}}}
+        >>> st = {s["stage"]: s for s in pick_stages(res)}
+        >>> st["generate"]["numbers"]["n_candidates"], st["grasp"]["status"], st["verify"]["status"]
+        (1, 'failed', 'failed')
+    """
+    sk, rid = res.get("skill_id", "pick"), res.get("request_id")
+    ex, m, tm = _extra(res), res.get("metrics") or {}, res.get("timings") or {}
+    side = ex.get("hand") or (ex.get("grasp_plan") or {}).get("side")
+    out: list[dict[str, Any]] = []
+    S = lambda *a, **k: stage_fields(sk, *a, request_id=rid, **k)  # noqa: E731
+
+    if ex.get("approach_final") or ex.get("approach"):
+        fin = ex.get("approach_final") or {}
+        t0, t1 = _tel_window(tel, "approach0")
+        f0, f1 = _frames(fi, t0, t1)
+        out.append(S("approach", _status(fin.get("in_band", ex.get("approach_in_reach"))), title="Approach (walk into the pick band)",
+                     summary=f"{ex.get('approach_walks', 0)} walk(s); object in band: {fin.get('in_band')} ({fin.get('reason')})",
+                     numbers={"walks": ex.get("approach_walks"), "object_rb": fin.get("object_rb"), "band_target_rb": fin.get("target_rb"),
+                              "yaw_err_rad": fin.get("yaw_err"), "reason": fin.get("reason")},
+                     frame_start=f0, frame_end=f1, source="sim_privileged (pelvis) + target",
+                     images=_cam(cameras, "world", f1, "world camera at the end of the approach")))  # fmt: skip
+    gp = ex.get("grasp_plan") or {}
+    if ex.get("planned_center_w") is not None or gp:
+        terr = ex.get("target_error_mm")
+        out.append(S("plan", "ok" if gp or ex.get("api1") else "failed", title="Grasp plan (target -> palm waypoints)",
+                     summary=f"{side or '?'} hand, {gp.get('style', ex.get('grasp_style', ''))} grasp on {ex.get('object_id')}"
+                             + (f"; planned centre {terr} mm from the simulator's" if terr is not None else ""),
+                     numbers={"object_id": ex.get("object_id"), "planned_center_w": ex.get("planned_center_w"),
+                              "true_center_w (sim)": ex.get("true_center_w"), "target_error_mm": terr,
+                              "stance_w": (ex.get("stance_w") or {}).get("pos"), "stance_yaw_rad": (ex.get("stance_w") or {}).get("yaw"),
+                              "grasp_w": gp.get("grasp_w"), "pre_w": gp.get("pre_w"), "lift_w": gp.get("lift_w"),
+                              "hand_yaw_deg": m.get("hand_yaw_deg"), "plan_s": (ex.get("timings_extra_s") or {}).get("plan_s")},
+                     source="perception target"))  # fmt: skip
+    a1 = ex.get("api1") or {}
+    if a1:
+        ok = a1.get("state") == "SUCCEEDED"
+        cands = a1.get("candidates") or []
+        src = a1.get("source") or "api1"
+        how = {"bank": "nearest pre-generated DreamControl clip from the pick bank",
+               "cache": "cached DreamControl generation", "live": "DreamControl generated now"}.get(src, src)
+        err = a1.get("error") or {}
+        summ = (f"{how}; " + (f"bank clip {a1['bank_distance_m'] * 100:.1f} cm from the target" if a1.get("bank_distance_m") is not None else
+                              f"{len(cands)} candidates, chose #{a1.get('selected_index')}" if cands else "")
+                if ok else f"no motion: {err.get('code')} {((err.get('detail') or {}).get('reason')) or ''}")  # fmt: skip
+        out.append(S("generate", "ok" if ok else "failed", title="DreamControl motion (API-1)", summary=summ.strip("; "),
+                     numbers={"source": src, "profile": a1.get("profile"), "variant": a1.get("variant"),
+                              "target_rb": a1.get("target_rb"), "target_waypoint": a1.get("target_waypoint"),
+                              "bank_distance_m": a1.get("bank_distance_m"), "n_candidates": len(cands) or None,
+                              "selected_index": a1.get("selected_index"), "generation_s": a1.get("generation_s", tm.get("generation_s")),
+                              "clip_start_offset_m": a1.get("clip_start_offset_m"), "retreat": a1.get("api1_retreat") or ex.get("api1_retreat"),
+                              "motion_path": a1.get("motion_path"), "error": err.get("code"),
+                              "candidates": [{k: c.get(k) for k in ("index", "valid", "score", "ee_error_mm", "rejection_reasons") if c.get(k) is not None}
+                                             for c in cands][:16] or None},
+                     source=src, duration_s=a1.get("generation_s", tm.get("generation_s"))))  # fmt: skip
+        if not ok:
+            return out
+    blk = ex.get("pick_block") or {}
+    if blk or ex.get("clearance_replans"):
+        clr = ex.get("clearance") or {}
+        out.append(S("refine", "ok" if blk else "failed", title="IK refinement (clip -> pick block)",
+                     summary=(f"{blk.get('reach_mode', '')} reach; IK error max {blk.get('ik_err_max_mm')} mm; "
+                              f"table penetration {m.get('plan_table_penetration_mm')} mm; {m.get('clearance_replans', 0):.0f} re-plan(s)") if blk
+                             else f"no IK pick block: {ex.get('failure_mode')}",
+                     numbers={"reach_mode": blk.get("reach_mode"), "ik_err_max_mm": blk.get("ik_err_max_mm"),
+                              "transit_ik_err_mm": blk.get("transit_ik_err_mm"), "phase_frames": blk.get("counts"),
+                              "contact_frame": blk.get("contact_frame"), "dc_contact_frame": blk.get("dc_contact_frame"),
+                              "table_penetration_mm": m.get("plan_table_penetration_mm"), "object_contact_frames": clr.get("object_contact_frames"),
+                              "clearance_replans": m.get("clearance_replans"), "waypoints_pelvis": blk.get("waypoints_pelvis")},
+                     source="ik"))  # fmt: skip
+        if not blk:
+            return out
+    executed = m.get("executed")
+    nums, ser = track_numbers(tel, side, n_max, segment="pick")
+    t0, t1 = nums.get("t_start_s"), nums.get("t_end_s")
+    f0, f1 = _frames(fi, t0, t1)
+    servo = ex.get("servo") or []
+    sv = [s for s in servo if s.get("err_mm") is not None]
+    if sv:
+        ser = ser or {}
+        ser["servo_t_s"] = [_r(_step_time(tel, s.get("step"))) for s in sv]
+        ser["servo_err_mm"] = [_r(float(np.linalg.norm(s["err_mm"])), 1) for s in sv]
+    out.append(S("track", "skipped" if not executed else ("failed" if m.get("fell") else "ok"),
+                 title="SONIC tracking + in-loop IK corrections",
+                 summary=(f"{m.get('duration_s')} s on SONIC; arm tracking error {nums.get('arm_err_rms_deg_mean')} deg mean; "
+                          f"{m.get('servo_updates', 0):.0f} servo re-solves; pelvis drift {m.get('drift_mm')} mm") if executed else "not executed",
+                 numbers={**{k: v for k, v in nums.items() if k not in ("t_start_s", "t_end_s")}, "duration_s": m.get("duration_s"),
+                          "servo_updates": m.get("servo_updates"), "drift_mm": m.get("drift_mm"), "fell": m.get("fell"),
+                          "palm_err_at_contact_mm": m.get("palm_err_at_contact_mm"),
+                          "servo_err_mm_first_last": [ser["servo_err_mm"][0], ser["servo_err_mm"][-1]] if sv else None},
+                 series=ser, frame_start=f0, frame_end=f1, source="sonic", duration_s=m.get("duration_s"),
+                 images=_cam(cameras, "closeup", f1, "close-up camera at the end of the pick")))  # fmt: skip
+    if not executed:
+        return out
+    ge = next((e for e in ex.get("grasp_events") or [] if e.get("kind") == "attach"), None)
+    t_att = _step_time(tel, (ge or {}).get("step"))
+    f_att = None if fi is None else fi.frame_at(t_att)
+    mode = ex.get("grasp_mode") or ""
+    out.append(S("grasp", "ok" if m.get("attached") else "failed", title="Grasp (" + (mode.split(" ")[0] or "attach") + ")",
+                 summary=(f"attached at {m.get('attach_dist_mm')} mm from the palm point, snap {m.get('snap_mm')} mm / {m.get('snap_deg')} deg"
+                          if m.get("attached") else f"no grasp: {ex.get('failure_mode')} (palm-object min {m.get('palm_obj_min_mm')} mm)")
+                         + (f" · {mode}" if mode else ""),
+                 numbers={"grasp_mode": mode, "attached": m.get("attached"), "attach_dist_mm": m.get("attach_dist_mm"),
+                          "attach_centre_mm": m.get("attach_centre_mm"), "snap_mm": m.get("snap_mm"), "snap_deg": m.get("snap_deg"),
+                          "palm_obj_min_mm": m.get("palm_obj_min_mm"), "window_opened": m.get("window_opened"),
+                          "attach_refusals": ex.get("attach_refusals"), "contacts": ex.get("contacts"), "finger_q": ex.get("finger_q")},
+                 frame_start=f_att, frame_end=f_att, source="sim (grasp window)",
+                 images=_cam(cameras, "hand", f_att, "hand camera at the grasp step")))  # fmt: skip
+    pdet = ex.get("pick_detector") or {}
+    out.append(S("verify", "ok" if m.get("success") else "failed", title="Verify: object lifted (pick detector)",
+                 summary=f"lift {m.get('max_lift_m')} m (need {(pdet.get('thresholds') or {}).get('lift_m')}), held {m.get('hold_time_s')} s; "
+                         + ("success" if m.get("success") else f"failed: {ex.get('failure_mode')}"),
+                 numbers={"success": m.get("success"), "max_lift_m": m.get("max_lift_m"), "hold_time_s": m.get("hold_time_s"),
+                          "dropped": m.get("dropped"), "thresholds": pdet.get("thresholds"), "failure_mode": ex.get("failure_mode")},
+                 frame_end=f1, source="detector (sim privileged object pose)",
+                 images=_cam(cameras, "closeup", f1, "close-up camera when the detector decided")
+                        + [_placeholder("camera completion check (head camera + VLM): not in this run")]))  # fmt: skip
+    return out
+
+
+# ------------------------------------------------------------------------------------------------------------ place
+def place_stages(res: dict[str, Any], tel: dict[str, np.ndarray] | None = None, fi: FrameIndex | None = None,
+                 cameras: list[str] | None = None, n_max: int = 120) -> list[dict[str, Any]]:  # fmt: skip
+    """Stages of a ``place`` result: plan (release point, IK), track (SONIC carries the arm), refine (release
+    corrections: measured error per check), release, verify (container detector).
+
+    Example:
+        >>> res = {"request_id": "c1", "skill_id": "place", "status": "SUCCEEDED",
+        ...        "metrics": {"success": True, "executed": True, "released": True, "release_err_xy_mm": 10.8},
+        ...        "provenance": {"extra": {"container_id": "bucket_red", "hand": "right",
+        ...                                 "release_corrections": [{"iteration": 0, "err_xy_mm": 78.5, "ok": False},
+        ...                                                         {"iteration": 1, "err_xy_mm": 10.8, "ok": True}],
+        ...                                 "container_detector": {"success": True, "reason": "inside"}}}}
+        >>> st = {s["stage"]: s for s in place_stages(res)}
+        >>> st["refine"]["series"]["err_xy_mm"], st["verify"]["status"]
+        ([78.5, 10.8], 'ok')
+    """
+    sk, rid = res.get("skill_id", "place"), res.get("request_id")
+    ex, m = _extra(res), res.get("metrics") or {}
+    side = ex.get("hand")
+    S = lambda *a, **k: stage_fields(sk, *a, request_id=rid, **k)  # noqa: E731
+    out: list[dict[str, Any]] = []
+    pp = ex.get("place_plan") or {}
+    if pp or ex.get("container_id"):
+        out.append(S("plan", "ok" if pp else "failed", title="Release plan (IK over the container)",
+                     summary=(f"hold {ex.get('held_object')} over {ex.get('container_id')} ({ex.get('place_release_mode', '')}); "
+                              f"arm IK error {pp.get('ik_err_mm')} mm") if pp else f"no release pose: {ex.get('failure_mode')}",
+                     numbers={"container": ex.get("container_id"), "held_object": ex.get("held_object"),
+                              "object_target_w": ex.get("object_target_w"), "palm_target_w": pp.get("palm_target_w"),
+                              "ik_err_mm": pp.get("ik_err_mm"), "planned_clearance_above_rim_m": m.get("planned_clearance_above_rim_m"),
+                              "options": ex.get("place_options"), "container_inner_aabb (sim)": ex.get("container_inner_aabb")},
+                     source="ik"))  # fmt: skip
+    if not m.get("executed"):
+        return out
+    nums, ser = track_numbers(tel, side, n_max, segment="place")
+    f0, f1 = _frames(fi, nums.get("t_start_s"), nums.get("t_end_s"))
+    out.append(S("track", "failed" if m.get("fell") else "ok", title="SONIC tracking (carry to the release pose)",
+                 summary=f"arm tracking error {nums.get('arm_err_rms_deg_mean')} deg mean, {nums.get('arm_err_rms_deg_max')} deg max",
+                 numbers={k: v for k, v in nums.items() if k not in ("t_start_s", "t_end_s")}, series=ser, frame_start=f0,
+                 frame_end=f1, source="sonic", images=_cam(cameras, "closeup", f1, "close-up camera at the release pose")))  # fmt: skip
+    rc = ex.get("release_corrections") or []
+    if rc:
+        out.append(S("refine", "ok" if any(r.get("ok") for r in rc) else "failed", title="IK release corrections (measured object vs plan)",
+                     summary=" -> ".join(f"{r.get('err_xy_mm')} mm" for r in rc) + f"; stop: {ex.get('release_correction_stop')}",
+                     numbers={"checks": len(rc), "err_xy_mm_first": rc[0].get("err_xy_mm"), "err_xy_mm_last": rc[-1].get("err_xy_mm"),
+                              "max_step_deg": [((r.get("correction") or {}).get("step_max_deg")) for r in rc],
+                              "tracking_err_mm": [r.get("tracking_err_mm") for r in rc], "reverted_to": ex.get("release_reverted_to")},
+                     series={"check": list(range(len(rc))), "err_xy_mm": [_r(r.get("err_xy_mm"), 1) for r in rc]},
+                     source="ik + sim_privileged object pose"))  # fmt: skip
+    rel = ex.get("release") or {}
+    cd = ex.get("container_detector") or {}
+    t_rel = cd.get("release_time_s")
+    f_rel = None if fi is None else fi.frame_at(t_rel)
+    out.append(S("release", "ok" if m.get("released") else "failed", title="Release (open the grasp)",
+                 summary=f"released {m.get('release_err_xy_mm')} mm (xy) from the planned point, {m.get('release_clearance_above_rim_m')} m above the rim"
+                         if m.get("released") else "not released (object not over the opening)",
+                 numbers={"released": m.get("released"), "release_err_xy_mm": m.get("release_err_xy_mm"),
+                          "release_palm_err_mm": m.get("release_palm_err_mm"), "object_planned_w": rel.get("object_planned_w"),
+                          "object_measured_w (sim)": rel.get("object_measured_w"), "inside_opening": m.get("release_inside_opening"),
+                          "still_holding": m.get("still_holding")},
+                 frame_start=f_rel, frame_end=f_rel, source="sim_privileged object pose",
+                 images=_cam(cameras, "hand", f_rel, "hand camera at the release")))  # fmt: skip
+    fin = cd.get("final") or {}
+    out.append(S("verify", "ok" if m.get("success") else "failed", title="Verify: object in the container (container detector)",
+                 summary=f"{cd.get('reason')}; final xy error {m.get('place_xy_err_mm')} mm, settled {m.get('settle_time_s')} s",
+                 numbers={"success": m.get("success"), "reason": cd.get("reason"), "place_xy_err_mm": m.get("place_xy_err_mm"),
+                          "final_pos_w (sim)": fin.get("pos"), "settled": fin.get("settled"), "basket_detector": m.get("basket_detector_success"),
+                          "thresholds": cd.get("thresholds")},
+                 frame_end=f1, source="detector (sim privileged object pose)",
+                 images=_cam(cameras, "closeup", f1, "close-up camera when the detector decided")
+                        + [_placeholder("camera completion check (head camera + VLM): not in this run")]))  # fmt: skip
+    return out
+
+
+# ---------------------------------------------------------------------------------------------------------- generic
+def generic_stages(res: dict[str, Any], tel: dict[str, np.ndarray] | None = None, fi: FrameIndex | None = None,
+                   cameras: list[str] | None = None, n_max: int = 120) -> list[dict[str, Any]]:  # fmt: skip
+    """Stages of any other skill (``shift_stance``, ``return_to_ready``, ``rotate_wrist``, press, walk, ...): the
+    motion source when it has one, SONIC tracking from its telemetry, and an ``execute`` summary of its metrics.
+
+    Example:
+        >>> res = {"request_id": "c4", "skill_id": "shift_stance", "status": "SUCCEEDED", "metrics": {"moved_m": 0.12}}
+        >>> [(s["stage"], s["status"]) for s in generic_stages(res)]
+        [('execute', 'ok')]
+    """
+    sk, rid = res.get("skill_id", "skill"), res.get("request_id")
+    ex, m = _extra(res), res.get("metrics") or {}
+    out: list[dict[str, Any]] = []
+    a1 = ex.get("api1") or {}
+    if a1:
+        out.append(stage_fields(sk, "generate", "ok" if a1.get("state") == "SUCCEEDED" else "failed", request_id=rid,
+                                title="DreamControl motion (API-1)", summary=f"source {a1.get('source')}",
+                                numbers={k: a1.get(k) for k in ("source", "profile", "variant", "target_rb", "bank_distance_m", "generation_s")},
+                                source=a1.get("source")))  # fmt: skip
+    nums, ser = track_numbers(tel, ex.get("hand"), n_max)
+    if nums:
+        f0, f1 = _frames(fi, nums.get("t_start_s"), nums.get("t_end_s"))
+        out.append(stage_fields(sk, "track", "ok", request_id=rid, title="SONIC tracking",
+                                summary=f"{nums.get('steps')} control steps; body tracking error {nums.get('body_err_rms_deg_mean')} deg mean",
+                                numbers={k: v for k, v in nums.items() if k not in ("t_start_s", "t_end_s")}, series=ser,
+                                frame_start=f0, frame_end=f1, source="sonic",
+                                images=_cam(cameras, "world", f1, "world camera at the end")))  # fmt: skip
+    err = res.get("error") or {}
+    scal = {k: v for k, v in m.items() if isinstance(v, _SCALAR)}
+    ok = res.get("status") == "SUCCEEDED"
+    out.append(stage_fields(sk, "execute", "ok" if ok else "failed", request_id=rid, title=f"{sk} result",
+                            summary=res.get("status", "") + (f": {err.get('code')} {err.get('message', '')}" if err else ""),
+                            numbers=dict(list(scal.items())[:24]), source="sim"))  # fmt: skip
+    return out
+
+
+def stages_for_result(res: dict[str, Any], tel: dict[str, np.ndarray] | None = None, fi: FrameIndex | None = None,
+                      cameras: list[str] | None = None, n_max: int = 120) -> list[dict[str, Any]]:  # fmt: skip
+    """Stages of one ``ExecutionResult`` (as a JSON dict): pick, place or generic (see the module doc).
+
+    Example: see the module doc.
+    """
+    sk = res.get("skill_id")
+    if sk in ("pick_side_table", "pick_ground"):
+        return pick_stages(res, tel, fi, cameras, n_max)
+    if sk == "place":
+        return place_stages(res, tel, fi, cameras, n_max)
+    return generic_stages(res, tel, fi, cameras, n_max)
+
+
+# ------------------------------------------------------------------------------------------------------- perception
+def perception_stages(perception: dict[str, Any], info: dict[str, Any] | None = None, skill: str = "perceive",
+                      request_id: str | None = None, cameras: list[str] | None = None,
+                      video_frame: int | None = None) -> list[dict[str, Any]]:  # fmt: skip
+    """``perceive`` / ``segment`` / ``localize`` stages of a perception call. ``perception`` = the fields of its
+    ``perception_result`` event (``orchestrator.events.perception_fields``). ``info`` = what a camera backend exposes
+    about its last frame (contract below; None for ``gt``): then the stages show its pictures and the per-object
+    pixel -> camera -> world -> robot_base numbers; without it ``segment`` is a placeholder and ``localize`` lists
+    the scene graph positions with their source.
+
+    ``info`` contract (a perceiver attribute ``last_stage_info``, written by camera perception, e.g.
+    ``wave6/perception-loop``): ``{"camera": "head", "images": {"rgb": <path>, "mask": <path>, "depth": <path>,
+    "target": <path>}, "objects": {<id>: {"pixel_uv": [u, v], "depth_m": d, "p_cam": [x, y, z], "p_world": [..],
+    "p_robot_base": [..], "mask_px": n, "points": n, "confidence": c, "err_mm_vs_sim": e}}, "K": [fx, fy, cx, cy]}``;
+    image paths are relative to the run folder. Any key may be missing.
+
+    Example (gt perception: no camera info):
+        >>> p = {"backend": "gt", "frame": "robot_base", "n_objects": 1, "duration_s": 0.01,
+        ...      "objects": [{"id": "cube_red", "class": "cube", "color": "red", "xyz": [0.31, -0.12, 0.91]}]}
+        >>> st = perception_stages(p)
+        >>> [(s["stage"], s["status"], s["source"]) for s in st]
+        [('perceive', 'ok', 'sim_privileged'), ('segment', 'skipped', 'sim_privileged'), ('localize', 'ok', 'sim_privileged')]
+    """
+    cam_based = info is not None
+    src = "camera" if cam_based else ("sim_privileged" if perception.get("backend") in ("gt", None) else str(perception.get("backend")))
+    imgs = (info or {}).get("images") or {}
+    S = lambda *a, **k: stage_fields(skill, *a, request_id=request_id, **k)  # noqa: E731
+    view = ([{"path": imgs["rgb"], "caption": f"{info.get('camera', 'robot')} camera RGB"}] if imgs.get("rgb") else
+            _cam(cameras, "world", video_frame, "world camera (observer view, not the robot's camera)")
+            + ([] if cam_based else [_placeholder("robot head camera RGB: not captured (gt perception)")]))  # fmt: skip
+    out = [S("perceive", "ok" if perception.get("error_code") is None else "failed", title="Perceive (what the robot sees)",
+             summary=f"{perception.get('n_objects', 0)} objects · backend {perception.get('backend')}"
+                     + (f" ({perception.get('algorithm')})" if perception.get("algorithm") else ""),
+             numbers={"backend": perception.get("backend"), "algorithm": perception.get("algorithm"), "frame": perception.get("frame"),
+                      "n_objects": perception.get("n_objects"), "duration_s": perception.get("duration_s"),
+                      "camera": (info or {}).get("camera"), "K": (info or {}).get("K")},
+             images=view, frame_end=video_frame, source=src)]  # fmt: skip
+    seg_imgs = [{"path": imgs[k], "caption": c} for k, c in (("mask", "segmentation masks"), ("depth", "depth + mask outline"))
+                if imgs.get(k)]  # fmt: skip
+    objs_info = (info or {}).get("objects") or {}
+    out.append(S("segment", "ok" if seg_imgs or objs_info else "skipped", title="Segment (masks per object)",
+                 summary=(f"{len(objs_info)} masks" if objs_info else "no camera segmentation: positions are the simulator's (privileged)"),
+                 numbers={oid: {"mask_px": o.get("mask_px"), "confidence": o.get("confidence")} for oid, o in objs_info.items()} or {},
+                 images=seg_imgs or [_placeholder("segmentation mask overlay: needs camera perception")], source=src))  # fmt: skip
+    rows = {}
+    for o in perception.get("objects") or []:
+        oi = objs_info.get(o["id"], {})
+        rows[o["id"]] = {k: v for k, v in {"pixel_uv": oi.get("pixel_uv"), "depth_m": oi.get("depth_m"), "p_cam": oi.get("p_cam"),
+                                           "p_world": oi.get("p_world"), perception.get("frame") or "xyz": o.get("xyz"),
+                                           "reachable": o.get("reachable"), "err_mm_vs_sim": oi.get("err_mm_vs_sim")}.items() if v is not None}  # fmt: skip
+    tgt = [{"path": imgs["target"], "caption": "estimated centres (cross) vs simulator (ring)"}] if imgs.get("target") else []
+    out.append(S("localize", "ok" if rows else "failed", title="Localize (pixel -> camera -> world -> robot_base)",
+                 summary=("depth back-projection per mask, then camera -> world -> robot_base" if cam_based else
+                          f"scene graph in {perception.get('frame')} from simulator poses (no pixels involved)"),
+                 numbers=rows, images=tgt, source=src))  # fmt: skip
+    return out
+
+
+def running_stage(skill: str, stage: str, request_id: str | None = None, summary: str = "",
+                  numbers: dict[str, Any] | None = None, frame_start: int | None = None) -> dict[str, Any]:  # fmt: skip
+    """A ``running`` marker (the UI lights the stage until its final event arrives).
+
+    Example:
+        >>> running_stage("pick_side_table", "track", "c0", "SONIC tracking the pick reference")["status"]
+        'running'
+    """
+    return stage_fields(skill, stage, "running", request_id=request_id, summary=summary, numbers=numbers,
+                        frame_start=frame_start)  # fmt: skip
+
+
+def emit_stages(em: Any, stages: list[dict[str, Any]]) -> int:
+    """Emit ``skill_stage`` events (an emitter that is None does nothing); returns how many were written.
+
+    Example:
+        >>> from agentic_humanoids.common.events import EventEmitter, MemorySink
+        >>> em = EventEmitter(MemorySink(), "r1")
+        >>> emit_stages(em, [stage_fields("place", "verify", "ok")]), emit_stages(None, [{}])
+        (1, 0)
+    """
+    if em is None:
+        return 0
+    n = 0
+    for f in stages:
+        n += em.emit("skill_stage", **f) is not None
+    return n
+
+
+def result_stages(res: Any, sim: Any = None, n_max: int = 120) -> list[dict[str, Any]]:
+    """Stages of an ``ExecutionResult`` (model or dict) in a live run: its telemetry file, the live run video's
+    frame index and cameras (from ``sim``). Used by ``execute_skill`` before ``skill_result``.
+
+    Example:
+        >>> from agentic_humanoids.schemas import ExecutionResult
+        >>> r = ExecutionResult(request_id="q", skill_id="shift_stance", status="SUCCEEDED", metrics={"moved_m": 0.1})
+        >>> [s["stage"] for s in result_stages(r)]
+        ['execute']
+    """
+    d = res.model_dump(mode="json") if hasattr(res, "model_dump") else dict(res)
+    tel = None
+    tp = d.get("telemetry_path")
+    if tp:
+        p = Path(tp)
+        if not p.is_absolute():
+            from agentic_humanoids.orchestrator.config import repo_root
+
+            p = repo_root() / p
+        tel = load_telemetry(p)
+    return stages_for_result(d, tel, live_frame_index(sim), video_cameras(sim), n_max)
+
+
+def video_cameras(sim: Any) -> list[str]:
+    """Names of the cameras the live run video records (empty when none).
+
+    Example:
+        >>> video_cameras(object())
+        []
+    """
+    rec = getattr(sim, "_video_rec", None)
+    cams = getattr(rec, "cameras", None) or getattr(rec, "dirs", None) or {}
+    return sorted(str(c) for c in cams)
+
+
+def live_frame_index(sim: Any) -> FrameIndex | None:
+    """:class:`FrameIndex` of the live run video (None when nothing records).
+
+    Example:
+        >>> live_frame_index(object()) is None
+        True
+    """
+    rec = getattr(sim, "_video_rec", None)
+    rows = getattr(rec, "rows", None)
+    return None if rows is None else FrameIndex(list(rows))
+

@@ -136,8 +136,73 @@ function toolResultLine(content) {
 // "1.2k" style character counts.
 function fmtChars(n) { return n >= 1000 ? (Math.round(n / 100) / 10) + "k" : String(n || 0); }
 
+// ------------------------------------------------------------------------------------- pipeline stages (skill_stage)
+// Pipeline order of the stages a skill call can show (schemas/ui_events.py STAGES) and their strip labels.
+const STAGE_ORDER = ["perceive", "segment", "localize", "approach", "plan", "generate", "refine", "track", "grasp", "release", "verify", "execute"];
+const STAGE_LABEL = { perceive: "camera", segment: "segment", localize: "3D position", approach: "approach", plan: "plan",
+  generate: "DreamControl", refine: "IK refine", track: "SONIC track", grasp: "grasp", release: "release", verify: "verify", execute: "result" };
+
+// Merge a skill_stage event into a card's stage map: the newest event of a stage wins, except that a late "running"
+// marker never hides a finished stage. Returns the stage names in pipeline order.
+function mergeStage(stages, ev) {
+  const cur = stages[ev.stage];
+  if (!(cur && cur.status !== "running" && ev.status === "running")) stages[ev.stage] = ev;
+  return STAGE_ORDER.filter(n => n in stages);
+}
+
+// Where the numbers of a stage come from, as a short badge: {text, cls}. Privileged simulator data is marked as such.
+function sourceBadge(source) {
+  const s = String(source || "");
+  if (!s) return null;
+  if (/camera/.test(s)) return { text: "camera", cls: "src-camera" };
+  if (/privileged|^sim/.test(s)) return { text: "simulator (privileged): " + s, cls: "src-priv" };
+  if (/^(bank|cache|live)$/.test(s)) return { text: "DreamControl " + s, cls: "src-dc" };
+  if (/detector/.test(s)) return { text: s, cls: "src-priv" };
+  return { text: s, cls: "src-other" };
+}
+
+// URL of a stage picture: a run file (/api/file/...), a camera frame (/api/frame/<cam>/<k>), or null (placeholder).
+function stageImageUrl(img) {
+  if (!img || img.placeholder) return null;
+  if (img.path) return "/api/file/" + String(img.path).split("/").map(encodeURIComponent).join("/");
+  if (img.camera && img.video_frame !== null && img.video_frame !== undefined) return "/api/frame/" + encodeURIComponent(img.camera) + "/" + img.video_frame;
+  return null;
+}
+
+// SVG polyline points of ys over xs in a w x h box (null values break nothing: they are skipped); also the ranges.
+function sparkPoints(xs, ys, w, h, yr) {
+  const pts = [];
+  const xv = xs.filter(v => v !== null && v !== undefined), yv = ys.filter(v => v !== null && v !== undefined);
+  if (!xv.length || !yv.length) return { points: "", x: [0, 0], y: [0, 0] };
+  const x0 = Math.min(...xv), x1 = Math.max(...xv);
+  const y0 = yr ? yr[0] : Math.min(0, ...yv), y1 = yr ? yr[1] : Math.max(...yv);
+  for (let i = 0; i < Math.min(xs.length, ys.length); i++) {
+    if (xs[i] === null || ys[i] === null || xs[i] === undefined || ys[i] === undefined) continue;
+    const px = x1 === x0 ? w / 2 : (xs[i] - x0) / (x1 - x0) * w;
+    const py = y1 === y0 ? h / 2 : h - (ys[i] - y0) / (y1 - y0) * h;
+    pts.push(px.toFixed(1) + "," + py.toFixed(1));
+  }
+  return { points: pts.join(" "), x: [x0, x1], y: [y0, y1] };
+}
+
+// Plots of a stage's series: [{x: key, y: key, xs, ys}] for every series that is not the x axis
+// (x axis = "t_s", "check", or the first key; "servo_*" series pair with "servo_t_s").
+function seriesPlots(series) {
+  if (!series) return [];
+  const keys = Object.keys(series);
+  const xk = keys.includes("t_s") ? "t_s" : keys.includes("check") ? "check" : keys[0];
+  const out = [];
+  for (const k of keys) {
+    if (k === xk || k === "servo_t_s") continue;
+    const x = k.startsWith("servo_") && series.servo_t_s ? "servo_t_s" : xk;
+    out.push({ x: x, y: k, xs: series[x] || [], ys: series[k] || [] });
+  }
+  return out;
+}
+
 const Helpers = { fmtValue, callParts, callSignature, errorDetails, verdictOf, toCanvas, stateRowAt, yawOfWxyz, deciderLabel,
-  perceivedToWorld, skillLabel, instructionOf, toolResultLine, fmtChars };
+  perceivedToWorld, skillLabel, instructionOf, toolResultLine, fmtChars, STAGE_ORDER, mergeStage, sourceBadge, stageImageUrl,
+  sparkPoints, seriesPlots };
 if (typeof module !== "undefined" && module.exports) module.exports = Helpers;
 
 // ------------------------------------------------------------------------------------------------------- page
@@ -149,7 +214,7 @@ if (typeof document !== "undefined") (function page() {
     cards: {}, turnText: {}, turnThinking: {}, objects: {}, frame: null, worldState: { holding: null, placed: {} },
     perObject: null, nCalls: 0, nFail: 0, turn: 0, provider: null, model: null, videoFps: null, stateRows: [], tWall: 0,
     nDetectors: 0, live: false, stateNext: 0, clockOffset: 0, lagMs: null, connectT: null,
-    harness: null, thinking: null, prompts: {}, skills: {},
+    harness: null, thinking: null, prompts: {}, skills: {}, lastPerceiveSeq: -1,
   };
   // what a headless recorder reads back: emit-to-browser lag of every live event (ms), events handled
   const stats = { lags: [], events: 0, runs: [] };
@@ -314,13 +379,16 @@ if (typeof document !== "undefined") (function page() {
     node.appendChild(summary);
     const dets = el("div", "dets");
     node.appendChild(dets);
+    const strip = el("div", "stage-strip hidden"), stageBox = el("div", "stage-detail hidden");
+    node.appendChild(strip); node.appendChild(stageBox);
     const toggles = el("div", "toggles");
     const bWhy = el("button", null, "why?"), bDet = el("button", null, "details");
     toggles.appendChild(bWhy); toggles.appendChild(bDet);
     node.appendChild(toggles);
     const why = el("div", "why hidden"), detailsBox = el("div", "details hidden");
     node.appendChild(why); node.appendChild(detailsBox);
-    const card = { ev, node, result, running, progress, summary, dets, why, details: detailsBox, sr: null, tcr: null, extra: [], done: false };
+    const card = { ev, node, result, running, progress, summary, dets, why, details: detailsBox, sr: null, tcr: null, extra: [], done: false,
+      strip, stageBox, stages: {}, shown: null, pinned: false };
     bWhy.onclick = e => { e.stopPropagation(); renderWhy(card); why.classList.toggle("hidden"); };
     bDet.onclick = e => { e.stopPropagation(); renderDetails(card); detailsBox.classList.toggle("hidden"); };
     node.onclick = () => seekTo(ev);
@@ -329,6 +397,150 @@ if (typeof document !== "undefined") (function page() {
     for (const c of document.querySelectorAll(".card.current")) c.classList.remove("current");
     node.classList.add("current");
     return card;
+  }
+
+  // ------------------------------------------------------------------------------- pipeline stages of a call
+  // A card's stage strip: one button per stage in pipeline order, coloured by status; clicking one shows its numbers,
+  // plot and pictures below the strip (the newest finished stage is shown until the user picks one).
+  function stageCardFor(ev) {
+    if (ev.call_id && S.cards[ev.call_id]) return S.cards[ev.call_id];
+    // a stage outside a tool call (the loop's own perception before turn 1): its own small card
+    const key = "stages:" + (ev.request_id || ev.skill) + ":" + (ev.call_id || "") + ":" + S.lastPerceiveSeq;
+    if (S.cards[key]) return S.cards[key];
+    const node = el("div", "card st-ok stage-only");
+    const head = el("div", "card-head");
+    head.appendChild(el("b", null, ev.skill === "perceive" ? "Perception (the loop's scene for Claude)" : ev.skill));
+    node.appendChild(head);
+    const strip = el("div", "stage-strip"), stageBox = el("div", "stage-detail hidden");
+    node.appendChild(strip); node.appendChild(stageBox);
+    const card = { ev: ev, node: node, strip: strip, stageBox: stageBox, stages: {}, shown: null, pinned: false, done: true, extra: [] };
+    S.cards[key] = card;
+    addChat(node);
+    return card;
+  }
+
+  function addStage(card, ev) {
+    const names = mergeStage(card.stages, ev);
+    card.strip.classList.remove("hidden");
+    card.strip.textContent = "";
+    card.strip.appendChild(el("span", "small muted strip-label", "pipeline:"));
+    for (const n of names) {
+      const st = card.stages[n];
+      const b = el("button", "stage st-" + st.status + (card.shown === n ? " sel" : ""), STAGE_LABEL[n] || n);
+      if (st.status === "running") b.prepend(el("span", "spinner"));
+      b.title = (st.title || n) + (st.summary ? ": " + st.summary : "");
+      b.onclick = e => { e.stopPropagation(); card.pinned = true; showStage(card, n); };
+      card.strip.appendChild(b);
+    }
+    if (!card.pinned && (ev.status !== "running" || !card.shown)) showStage(card, ev.stage);
+    else if (card.shown === ev.stage) showStage(card, ev.stage);
+  }
+
+  function showStage(card, name) {
+    const st = card.stages[name];
+    if (!st) return;
+    card.shown = name;
+    for (const b of card.strip.querySelectorAll("button.stage")) b.classList.toggle("sel", b.textContent.endsWith(STAGE_LABEL[name] || name));
+    const box = card.stageBox;
+    box.textContent = "";
+    box.classList.remove("hidden");
+    const head = el("div", "stage-head");
+    head.appendChild(el("b", null, st.title || name));
+    head.appendChild(chip(st.status, st.status === "ok" ? "ok" : st.status === "failed" ? "failed" : st.status === "running" ? "pending" : ""));
+    const sb = sourceBadge(st.source);
+    if (sb) head.appendChild(el("span", "src " + sb.cls, sb.text));
+    if (st.duration_s) head.appendChild(el("span", "muted small", st.duration_s + " s"));
+    if (st.frame_start !== null && st.frame_start !== undefined || st.frame_end !== null && st.frame_end !== undefined) {
+      const f = st.frame_start !== null && st.frame_start !== undefined ? st.frame_start : st.frame_end;
+      const a = el("a", "small seek", "video frame " + f + (st.frame_end !== null && st.frame_end !== undefined && st.frame_end !== f ? "–" + st.frame_end : ""));
+      a.href = "#"; a.onclick = e => { e.preventDefault(); e.stopPropagation(); seekTo({ video_frame: f + 1 }); };
+      head.appendChild(a);
+    }
+    box.appendChild(head);
+    if (st.summary) box.appendChild(el("div", "summary", st.summary));
+    const imgs = st.images || [];
+    if (imgs.length) {
+      const row = el("div", "stage-imgs");
+      for (const im of imgs) row.appendChild(stageImage(im));
+      box.appendChild(row);
+    }
+    for (const p of seriesPlots(st.series)) box.appendChild(plotNode(p));
+    const nums = st.numbers || {};
+    if (Object.keys(nums).length) box.appendChild(numbersTable(nums));
+  }
+
+  function numbersTable(nums) {
+    const t = el("table", "nums");
+    for (const k of Object.keys(nums)) {
+      const tr = el("tr");
+      tr.appendChild(el("th", null, k));
+      const v = nums[k];
+      tr.appendChild(el("td", "mono", typeof v === "object" && v !== null ? JSON.stringify(v) : fmtValue(v)));
+      t.appendChild(tr);
+    }
+    return t;
+  }
+
+  function plotNode(p) {
+    const W = 320, H = 70, NS = "http://www.w3.org/2000/svg";
+    const wrap = el("div", "plot");
+    const sp = sparkPoints(p.xs, p.ys, W, H);
+    const svg = document.createElementNS(NS, "svg");
+    svg.setAttribute("viewBox", "-2 -4 " + (W + 4) + " " + (H + 8)); svg.setAttribute("width", W); svg.setAttribute("height", H + 8);
+    const line = document.createElementNS(NS, "polyline");
+    line.setAttribute("points", sp.points); line.setAttribute("fill", "none"); line.setAttribute("stroke", "#1d4ed8"); line.setAttribute("stroke-width", "1.5");
+    svg.appendChild(line);
+    if (p.xs.length < 12) for (const pt of sp.points.split(" ").filter(Boolean)) {
+      const [cx, cy] = pt.split(","), c = document.createElementNS(NS, "circle");
+      c.setAttribute("cx", cx); c.setAttribute("cy", cy); c.setAttribute("r", "3"); c.setAttribute("fill", "#1d4ed8"); svg.appendChild(c);
+    }
+    wrap.appendChild(el("div", "small", p.y + " vs " + p.x + "  ·  y " + fmtValue(sp.y[0]) + " … " + fmtValue(sp.y[1]) + ", x " + fmtValue(sp.x[0]) + " … " + fmtValue(sp.x[1])));
+    wrap.appendChild(svg);
+    return wrap;
+  }
+
+  // A stage picture: a run file or camera frame from the server; when the server cannot decode the frame, it is grabbed
+  // from the camera's mp4 in the browser; a placeholder is an empty box with its caption.
+  function stageImage(im) {
+    const fig = el("figure", "stage-img" + (im.placeholder ? " ph" : ""));
+    const url = stageImageUrl(im);
+    if (!url) {
+      fig.appendChild(el("div", "ph-box", "placeholder"));
+    } else {
+      const img = el("img");
+      img.alt = im.caption || "";
+      img.onerror = () => { img.onerror = null; if (im.camera) grabFrame(im.camera, im.video_frame).then(u => { if (u) img.src = u; else fig.classList.add("ph"); }); };
+      img.src = url;
+      img.onclick = e => { e.stopPropagation(); window.open(img.src, "_blank"); };
+      fig.appendChild(img);
+    }
+    fig.appendChild(el("figcaption", "small muted", (im.placeholder ? "placeholder: " : "") + (im.caption || "")));
+    return fig;
+  }
+
+  const grabbers = {};
+  function grabFrame(camera, k) {  // frame k of <camera>_camera.mp4, as a data URL (null when the run has no such mp4)
+    const name = camera + "_camera.mp4";
+    const vids = (S.run && S.run.videos) || [];
+    const it = vids.find(v => v.name === name);
+    if (!it || !S.videoFps) return Promise.resolve(null);
+    const g = grabbers[camera] || (grabbers[camera] = { video: null, queue: Promise.resolve() });
+    g.queue = g.queue.then(() => new Promise(resolve => {
+      if (!g.video) { g.video = document.createElement("video"); g.video.muted = true; g.video.preload = "auto"; g.video.src = it.url; }
+      const v = g.video;
+      const done = () => {
+        v.removeEventListener("seeked", done);
+        try {
+          const c = document.createElement("canvas"); c.width = v.videoWidth / 2; c.height = v.videoHeight / 2;
+          c.getContext("2d").drawImage(v, 0, 0, c.width, c.height); resolve(c.toDataURL("image/jpeg", 0.8));
+        } catch (e) { resolve(null); }
+      };
+      v.addEventListener("seeked", done);
+      const seek = () => { v.currentTime = Math.max(0, (k + 0.5) / S.videoFps); };
+      if (v.readyState >= 1) seek(); else v.addEventListener("loadedmetadata", seek, { once: true });
+      setTimeout(() => resolve(null), 8000);
+    }));
+    return g.queue;
   }
 
   function renderWhy(card) {
@@ -549,7 +761,9 @@ if (typeof document !== "undefined") (function page() {
       case "motion_progress":
         if (card) { card.progress.textContent = ev.source + " motion, frame " + ev.frame + "/" + ev.n_frames + (ev.phase ? " · " + ev.phase : ""); card.progress.classList.remove("hidden"); }
         break;
+      case "skill_stage": { const c = stageCardFor(ev); addStage(c, ev); if (c.extra) c.extra.push(ev); break; }
       case "perception_result": {
+        if (!card) S.lastPerceiveSeq = ev.seq;
         S.objects = {};
         for (const o of ev.objects || []) S.objects[o.id] = { cls: o.class, color: o.color, xyz: o.xyz, frame: ev.frame, tWall: ev.t_wall };
         S.frame = ev.frame;
@@ -684,7 +898,7 @@ if (typeof document !== "undefined") (function page() {
   function resetView() {
     Object.assign(S, { lastSeq: -1, ended: false, cards: {}, turnText: {}, turnThinking: {}, objects: {}, frame: null,
       worldState: { holding: null, placed: {} }, perObject: null, nCalls: 0, nFail: 0, turn: 0, tWall: 0, nDetectors: 0,
-      stateRows: [], stateNext: 0, prompts: {}, connectT: null, lagMs: null, provider: null, model: null });
+      stateRows: [], stateNext: 0, prompts: {}, connectT: null, lagMs: null, provider: null, model: null, lastPerceiveSeq: -1 });
     stopThinking();
     $("chat").textContent = "";
     $("detector-chips").textContent = "";

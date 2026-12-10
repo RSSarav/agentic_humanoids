@@ -68,6 +68,7 @@ class EventsConfig(BaseModel):
     max_text_chars: int = 4000
     max_prompt_chars: int = 6000
     max_errors_kept: int = 20
+    stage_series_max: int = 120
 
 
 def load_events_config(overrides: list[str] | None = None) -> EventsConfig:
