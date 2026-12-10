@@ -553,6 +553,26 @@ analyze("/tmp/e3")["verdict"]["hypothesis"]   # 'H3'  (numbers are SYNTHETIC wit
   costing 38 runs (labelled `ik`, M4 failure modes). Aligning the two gates is an open request to the orchestrator and
   motiongen modules.
 
+## Per-cell API-1 table (ticket P2, `per_cell.py`)
+
+One record per API-1 request: **request** (`refused` with code and reason / `reference` / `failed`) -> **source** (`live`,
+`cache`, `bank`, `refusal`) and seconds -> **tracking** (SONIC in Isaac: tracked, fell) -> **contact** (press: the button
+detector's contact rule; pick: attached, lifted, picked = the pick detector's success). Inputs, all named in
+`configs/experiments/per_cell_table.yaml`:
+
+* press grid: the API-1 press generation benchmark rows (`runs/bench/generation/v1` + `v1_s2`, `motiongen.bench`). Each valid
+  reference is tracked by `track_press_reference`: reset at the nominal spawn, settle, button face placed
+  `button_face_offset_m` (0.1545 m = `reach.palm_to_patch_m` - `press.penetration_m`) ahead of the requested palm point in the
+  measured robot_base frame, reference handed to SONIC **as API-1 returned it** (`align=False`, no re-grounding, no IK
+  correction, no servo). That isolates the API-1 reference; API-2's closed loop is measured in the benchmark (E1);
+* pick grids, tracked: `scripts/orchestrator/pick_run.py` rows (API-2 pick, API-1 reference from the pick bank, attachment grasp);
+* pick generation grid: the live pick benchmark rows (kinematic only, not tracked);
+* gaps: one API-1 request per skill the proposal names that API-1 does not generate (sit, reach, kick_ball, squat, punch).
+
+`cell_summary` gives one row per cell, `timing_split` separates fresh generation from cache and bank hits and refusals.
+Run: `scripts/eval/per_cell_table.py --stage track-press | gaps | table` (module docstring of the script). Results:
+[docs/results.md](../../../docs/results.md#per-cell-api-1-table-ticket-p2).
+
 ## Public interface (main entry points)
 
 | Module | Public names |
@@ -565,6 +585,7 @@ analyze("/tmp/e3")["verdict"]["hypothesis"]   # 'H3'  (numbers are SYNTHETIC wit
 | `sweep` | `build_jobs`, `run_sweep`, `plan_summary`, `reuse_completed`, `default_exp_dir`, `next_launch` (CLI: `python -m agentic_humanoids.eval.sweep plan / run / worker / status`) |
 | `analysis` | `analyze(exp_dir, exp_id=None, *, out_dir=None, ...)`, `success_definitions` (CLI: `python -m agentic_humanoids.eval.analysis <exp_dir> [--exp E] [--out DIR]`) |
 | `backends` | `ArmBackend`, `RunOutcome`, `REGISTRY` (`stub`, `execute_skill`, `track_motion`), `get_backend`, `error_info` |
+| `per_cell` | `load_per_cell_config`, `track_press_reference`, `press_face_robot_base`, `motion_to_world`, `press_records`, `pick_tracked_records`, `pick_bench_records`, `gap_record`, `cell_summary`, `timing_split`, `markdown_report` (ticket P2; CLI `scripts/eval/per_cell_table.py`) |
 | `protocol` | `Protocol`, `HypothesisCfg`, `ExperimentCfg`, `Cell`, `CellsFile`, `load_protocol`, `load_cells`, `load_experiment_cfg`, `bundle_hash` (pre-registration, `configs/experiments/protocol_v1.yaml`) |
 
 ## Tests
@@ -597,4 +618,7 @@ analysis tests (`test_eval_m4_*.py`, `test_eval_post_hoc_e1w.py`, `test_eval_noi
   results were seen goes in `configs/experiments/post_hoc/` instead (section Post hoc experiments). Check counts with
   `python -m agentic_humanoids.eval.sweep plan <E> --profile smoke --strict`.
 * **Failure mode.** Add a rule to `configs/experiments/failure_modes.yaml` (v2); never edit the frozen `failure_modes_v1.yaml`.
+* **Per-cell grid.** Add a source to `configs/experiments/per_cell_table.yaml` and a `*_records` function in `per_cell.py`
+  returning the common record keys (`grid`, `cell_id`, `request`, `source`, `gen_s`, `tracked`, `fell`, `contact`, `outcome`);
+  `cell_summary`, `timing_split` and `markdown_report` need no change. Test it in `tests/unit/test_eval_per_cell.py`.
 * **Figure.** Add a `fig_*(adir, out, dr)` to `figures/plots.py` returning paths or `"skipped: reason"`, and register it in `FIGURES`.

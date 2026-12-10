@@ -25,6 +25,11 @@ in `.envs/trajgen` on one GPU. Other envs use the HTTP client.
 # library (trajgen): agentic_humanoids.motiongen.api
 load_models(cfg: dict | None = None, *, eager: bool = True) -> LoadedModels            # once per process
 generate_motion(req: MotionRequest | dict, *, models: LoadedModels | None = None, cfg: dict | None = None) -> MotionResult
+route(req: MotionRequest, cfg: dict | None = None, spec=None) -> Route   # M2: skill -> pipeline -> variant -> profile bundle; no model (spec: a resolved registry spec, default looked up from req.skill_id)
+request_reachability(req: MotionRequest, cfg: dict | None = None) -> dict   # 037 pre-flight of the bundle's reach profile
+# generators (M2): agentic_humanoids.motiongen.generators
+get_generator(name: str, models=None, cfg=None) -> MotionGenerator ; register_generator(name, factory, *, override=False)
+MotionGenerator.generate(job: GenerationJob, *, stage_hook=None) -> {"candidates": [...], "timings": {...}, "meta": {...}}
 # service-grade wrapper (trajgen; backend "fake" runs on CPU in any env): agentic_humanoids.motiongen.service.api
 load_models(backend: str = "real", *, warmup: bool = False, backend_obj=None, deterministic: bool = False) -> LoadedModels
 generate_motion(req: MotionRequest | dict | str | bytes, *, models=None, cancel: CancelToken | None = None, cfg=None, out_dir=None, job_id=None,
@@ -40,26 +45,49 @@ local_motion_path(result: MotionResult) -> Path | None
 ```
 
 `MotionRequest` fields: `skill_id` (`press_button_stand` = stand-in-place reach, the main mode; `press_button` =
-walk up then press; pick skills are experimental), `target: TargetSpec`, `slow_down_factor` 1..3 (1),
+walk up then press; pick skills and `free_motion` are experimental), `target: TargetSpec | None` (required for every
+skill except target-free ones: INVALID_REQUEST `missing_target`), `text: str | None` (M3: the prompt of a
+`text_mode: free` skill, i.e. `free_motion`, at most `generation.free_text.max_chars` = 200 characters; other skills
+refuse it with `text_not_accepted`; `free_motion` refuses a target with `target_not_accepted`), `slow_down_factor` 1..3 (1),
 `num_candidates` K 1..32 (8), `seed` (None -> 0), `timeout_s`, `end_effector` (`right_rubber_hand` /
 `left_rubber_hand`, default chosen by side: right for robot_base y <= 0, left (mirrored generation) for y > 0),
 `initial_q` (29), `options`:
 `mode` (`live` | `cache_first` | `bank_only`), `sampling` (e.g. `{"respacing": "ddim50"}`), `ik_postpass`,
-`save_candidates`, `variant` (pick skills), `robot_base_pose_world` / `pelvis_pose_world` (needed for `world` /
-`camera` targets), `out_dir` (in-process only).
+`save_candidates`, `variant` (a variant of the skill's pipeline: `stand` | `approach` | `auto` for
+`pick_side_table`; omitted = the catalogue default), `robot_base_pose_world` / `pelvis_pose_world` (needed for `world` /
+`camera` targets), `out_dir` (in-process only), `prompt` (text that replaces the skill's own in the diffusion
+sampler while the target still sets the spatial hint; press skills, `live` / `cache_first` only, limits in
+`configs/motiongen/prompt.yaml`; recorded in `provenance.prompt`, `extra.prompt_source` = `request | skill`).
+
+Target-free request (M3), e.g. `{"skill_id": "free_motion", "text": "a person waves with the right hand",
+"num_candidates": 4, "seed": 0, "options": {"pelvis_pose_world": {...}}}`: the `free` bundle generates from the text
+alone (DreamControl text-only OmniControl, no hint, no reach gate, no IK), imports with the adapter task `Free`, ranks
+on validation and smoothness only (no contact terms) and places the motion at the given robot pose (default the world
+origin). `bank_only` is refused (`no_bank`); `cache_first` is keyed by the text.
+
+Routing (M2) is data: the skill's catalogue `motion.pipeline` names an entry of `configs/motiongen/profiles.yaml`, whose
+reach profile picks the variant, and the variant names a *profile bundle* (generator, contact rule, refine, IK,
+importer, hint map, sampling, extra gates, config, bank). Every skill runs the same `generate_motion` path; a skill
+without a pipeline entry answers INVALID_REQUEST `detail.reason = "no_pipeline"` (the API-1 service validator answers the
+same case with `skill_not_generatable`). `options.variant` is validated for every skill, presses included: a variant
+the skill's pipeline does not have (e.g. `press_button` with `variant: "stand"`) answers INVALID_REQUEST
+`unknown_variant`; `auto` or no variant lets the reach profile decide. Before M2 the press path ignored
+`options.variant`. See
+[modules/motiongen](modules/motiongen.md#how-it-works).
 
 `MotionResult` fields: `request_id`, `job_id`, `state` (`QUEUED RUNNING SUCCEEDED FAILED CANCELLED TIMED_OUT`),
 `motion_path` (CanonicalMotion `.npz`: 29 joints MuJoCo order, sole-grounded, wxyz, 20 fps, placed in **world**
 with the request's robot_base pose), `selected_index`, `candidates[CandidateInfo(index, valid, score (lower is
 better), ee_error_mm (FK contact error after IK), rejection_reasons, metrics)]`, `error`, `timings`, `provenance`
-(`extra.source` = `live | cache | bank | none`, `extra.stage_timings`, reachability, arm, sampling).
+(`extra.source` = `live | cache | bank | none`, `extra.stage_timings`, reachability, arm, sampling, `variant`,
+`bundle`, `generator` `{name, impl}` for live results; pick bundles add `profile`, `kind`, `grasp_mode = "attach"`).
 
 | Error | When | Retryable |
 |---|---|---|
-| INVALID_REQUEST | schema or field error (`detail.errors[].loc`), bad options, `world`/`camera` target without a robot pose | no |
+| INVALID_REQUEST | schema or field error (`detail.errors[].loc`), bad options, `world`/`camera` target without a robot pose, unknown variant (`unknown_variant`), skill without a generation pipeline (`no_pipeline`) | no |
 | UNKNOWN_SKILL | skill id or alias not in `configs/skills.yaml` | no |
-| TARGET_UNREACHABLE | reachability gate (target and target + 2 cm press depth), answered in milliseconds | no |
-| GENERATION_FAILED | exception in sample / retarget / refine (`detail.substage`), no candidates | yes |
+| TARGET_UNREACHABLE | reachability gate of the bundle's reach profile (press: target and target + 2 cm press depth), answered in milliseconds; `detail = {reason, margin_m, arm, variant, bundle}` (+ `profile` for picks) | no |
+| GENERATION_FAILED | exception in sample / retarget / refine (`detail.substage`), no candidates, or a generator output that breaks the candidate contract (`detail.reason = "bad_candidates"`) | yes |
 | NO_FEASIBLE_CANDIDATE | every candidate rejected (`detail.reasons` per candidate) | yes |
 | TIMEOUT / SERVICE_UNAVAILABLE / INTERNAL | deadline passed (state `TIMED_OUT`) / cannot connect or queue full / bug | yes / yes / no |
 
@@ -96,7 +124,9 @@ OrchestratorRuntime.from_config(cfg=None, *, sim=None, tracker_overrides: dict |
 
 `SkillRequest` fields: `skill_id`, `target: TargetSpec | None`, `object_id`, `slow_down_factor` (1.0),
 `num_candidates` (8), `seed`, `closed_loop` (True), `timeout_s`, `options` (`condition`, `motion_source`
-(`auto | bank | api1 | ik`), `candidate_index`, `target_noise`, `target_source`). Skills without a target read their
+(`auto | bank | api1 | ik`), `candidate_index`, `target_noise`, `target_source`, `motion_prompt` (the agent's text for
+the motion generator, forwarded to API-1 `options.prompt` when the motion source generates live; the result's
+`extra.motion_prompt` says whether it was applied)). Skills without a target read their
 parameters from `options`: `play_motion` `{"clip"}`, `rotate_wrist` `{"side", "axis", "angle_deg" | "target_deg"}`
 (no reset; see [orchestrator](modules/orchestrator.md)).
 `condition` selects a named experiment preset. The default is **C3+S2**: re-ground on the simulator pelvis, then

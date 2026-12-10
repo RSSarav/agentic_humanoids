@@ -42,9 +42,54 @@ from ..hints import build_hint, denormalize_hint
 from ..registry import load_registry
 from ..sampling import SamplingParams, validate_params
 
-__all__ = ["generate_button_candidates", "ButtonEngine", "get_engine", "ButtonRun", "VARIANT_SKILL"]
+__all__ = ["generate_button_candidates", "ButtonEngine", "get_engine", "ButtonRun", "press_bundle_for", "press_skill_for",
+           "press_variants"]
 
-VARIANT_SKILL = {"approach": "press_button", "stand": "press_button_stand"}
+
+def press_variants() -> list[str]:
+    """Adapter variants with a press bundle (contact rule ``max_forward_reach`` in ``configs/motiongen/profiles.yaml``).
+
+    Example:
+        >>> press_variants()
+        ['approach', 'stand']
+    """
+    from ..profiles import load_profiles
+
+    return sorted({b.variant for b in load_profiles().bundles.values() if b.contact_rule == "max_forward_reach"})
+
+
+def press_bundle_for(variant: str) -> str:
+    """Name of the press bundle (contact rule ``max_forward_reach``) whose adapter variant is ``variant``.
+
+    Raises ``AHError`` INVALID_REQUEST for a variant without one.
+
+    Example:
+        >>> press_bundle_for("stand"), press_bundle_for("approach")
+        ('press_stand', 'press_approach')
+    """
+    from ..profiles import load_profiles
+
+    for name, b in load_profiles().bundles.items():
+        if b.contact_rule == "max_forward_reach" and b.variant == variant:
+            return name
+    raise AHError(invalid_request(f"variant must be one of {press_variants()}, got '{variant}'", stage="request"))
+
+
+def press_skill_for(variant: str) -> str:
+    """The skill generated with the press bundle of ``variant`` (``profiles.yaml`` + the skill catalogue; replaces the
+    pre-M2 variant -> skill table).
+
+    Example:
+        >>> press_skill_for("approach"), press_skill_for("stand")
+        ('press_button', 'press_button_stand')
+    """
+    from ..profiles import bundle_skills
+
+    name = press_bundle_for(variant)
+    skills = bundle_skills(name)
+    if not skills:
+        raise AHError(invalid_request(f"no generatable skill uses bundle {name!r}", stage="request"))
+    return skills[0][0]
 
 
 class ButtonRun(dict):
@@ -130,7 +175,7 @@ class ButtonEngine:
     def run(self, target_xyz, frame: str = "robot_base", variant: str = "approach", seed: int = 0,
             num_candidates: int = 8, *, frame_ctx: FrameContext | None = None,
             params: SamplingParams | dict | None = None, progress: bool = False,
-            stage_hook: Callable[[str], None] | None = None) -> ButtonRun:
+            stage_hook: Callable[[str], None] | None = None, text: str | None = None) -> ButtonRun:
         """Run the full pipeline; see :func:`generate_button_candidates` for the arguments.
 
         ``stage_hook(name)`` (optional) is called at ``sample:start``, ``retarget:start``, ``refine:start`` (the batched
@@ -163,11 +208,8 @@ class ButtonEngine:
             # [(205, 27), (205, 27)], ['refine_s', 'retarget_s', 'sample_s']
         """
         hook = stage_hook or (lambda _name: None)
-        if variant not in VARIANT_SKILL:
-            raise AHError(invalid_request(f"variant must be one of {sorted(VARIANT_SKILL)}, got '{variant}'",
-                                          stage="request"))
+        skill = press_skill_for(variant)          # AHError(INVALID_REQUEST) for a variant without a press bundle
         t_all = time.time()
-        skill = VARIANT_SKILL[variant]
         spec = self.registry.get(skill)
         p = validate_params({**(params if isinstance(params, dict) else
                                 (params.model_dump() if params is not None else {})),
@@ -176,10 +218,11 @@ class ButtonEngine:
         hp = to_hint_frame(target_xyz, frame, frame_ctx, skill=skill, cfg=self.cfg)
         hr = build_hint(spec, hp.hint)
         hints = np.repeat(hr.hint[None], K, axis=0)
+        text = text or hr.text  # a request prompt replaces the skill's text; the hint (the target) stays
 
         t0 = time.time()
         hook("sample:start")
-        motion, s_tim = self.sampler.sample([hr.text] * K, hints, p, progress=progress)
+        motion, s_tim = self.sampler.sample([text] * K, hints, p, progress=progress)
         sample_s = time.time() - t0
 
         from ..upstream_adapted.button_refine import refine_approach, refine_stand, refine_stand_batch
@@ -272,7 +315,7 @@ class ButtonEngine:
                 "hand_error_m": err, "hit_pos_retarget": o.hit_pos.astype(np.float64),
                 "target_robot_base": target_rb, "hint_hml3d": hp.hint, "refine_s": refine_s,
                 "n_iters": (ref or {}).get("n_iters"),
-                "provenance": {"skill_id": skill, "text_prompt": hr.text, "hint_template": hr.meta["template"],
+                "provenance": {"skill_id": skill, "text_prompt": text, "hint_template": hr.meta["template"],
                                "hint_hml3d": [float(v) for v in hp.hint], "seed": int(seed), "candidate_index": i,
                                "sampling": p.effective(), "model_sha256": ckpt_sha,
                                "registry_version": self.registry.version, "profile": hp.profile,
@@ -311,7 +354,8 @@ def get_engine(cfg: dict | None = None) -> ButtonEngine:
 def generate_button_candidates(target_xyz, frame: str = "robot_base", variant: str = "approach", seed: int = 0,
                                num_candidates: int = 8, *, frame_ctx: FrameContext | None = None,
                                params: SamplingParams | dict | None = None, engine: ButtonEngine | None = None,
-                               return_run: bool = False, stage_hook: Callable[[str], None] | None = None):
+                               return_run: bool = False, stage_hook: Callable[[str], None] | None = None,
+                               text: str | None = None):
     """Generate K button-press candidate motions for a target.
 
     Args:
@@ -325,6 +369,8 @@ def generate_button_candidates(target_xyz, frame: str = "robot_base", variant: s
         engine: reuse a :class:`ButtonEngine`; default is the process-wide warm one.
         return_run: return the full ``ButtonRun`` (adds timings and meta) instead of only the candidate list.
         stage_hook: optional ``callable(stage_name)`` (see :meth:`ButtonEngine.run`), e.g. for cancellation.
+        text: prompt that replaces the skill's own text in the sampler (default: the skill's ``text_prompt``); the
+            spatial hint built from ``target_xyz`` is unchanged.
 
     Returns:
         list of K candidate dicts with keys ``candidate_index, accepted, reject_reasons, refined, joint_names (27),
@@ -341,5 +387,7 @@ def generate_button_candidates(target_xyz, frame: str = "robot_base", variant: s
     """
     eng = engine or get_engine()
     kw = {"stage_hook": stage_hook} if stage_hook is not None else {}
+    if text is not None:
+        kw["text"] = text
     run = eng.run(target_xyz, frame, variant, seed, num_candidates, frame_ctx=frame_ctx, params=params, **kw)
     return run if return_run else run["candidates"]

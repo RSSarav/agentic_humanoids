@@ -3,17 +3,29 @@
 ``generate_motion(MotionRequest) -> MotionResult`` turns a button target into one validated, G1-29, sole-grounded,
 SONIC-ready :class:`CanonicalMotion` ``.npz`` plus a JSON-serialisable result. Stages (each timed):
 
-1. request check + registry lookup (030): ``press_button`` = walk-up (``approach``), ``press_button_stand`` = stand-in-place
-   reach (the main benchmark mode, user decision);
+1. request check + catalogue lookup + routing (M2, :mod:`.profiles`): the skill's ``pipeline`` entry in
+   ``configs/motiongen/profiles.yaml`` -> its reach profile picks the variant -> the variant's profile *bundle*
+   (generator, contact rule, refine, IK, importer, hint map, sampling, extra gates, config, bank). No code branches on
+   a skill id: ``press_button`` = bundle ``press_approach`` (walk-up), ``press_button_stand`` = ``press_stand``, the
+   pick skills = ``pick_*`` bundles;
 2. frames: the target is expressed in ``robot_base`` at request time (``frame_pose_world`` of the request, ADR-06);
 3. arm rule: right hand for ``y <= 0``, left hand for ``y > 0`` by mirroring (:mod:`.mirror`);
-4. reachability (037, ``motiongen.ik.workspace.is_reachable``): out-of-workspace targets return TARGET_UNREACHABLE in
-   milliseconds without sampling (walk-up: reachable from at least one stance along the walk direction);
-5. mode (135): ``live`` | ``cache_first`` (exact-match cache) | ``bank_only`` (nearest precomputed motion + arm IK);
-6. live: K candidates (032.3: sample -> retarget -> refine) -> importer 134 (27->29, +0.035 m ground fix, phases,
-   043/044 report) -> mirror -> target-correcting arm IK (130, ``ik_postpass``) -> re-validate (043) -> rank (131);
+4. reachability (037, the bundle's reach profile): out-of-workspace targets return TARGET_UNREACHABLE in milliseconds
+   without sampling (walk-up: reachable from at least one stance along the walk direction);
+5. mode (135): ``live`` | ``cache_first`` (exact-match cache keyed by the skill's spec hash) | ``bank_only`` (nearest
+   precomputed motion + arm IK);
+6. live: the bundle's generator (:mod:`.generators`; ``dreamcontrol``) returns K candidates -> the bundle's importer
+   (134: 27->29, +0.035 m ground fix, phases, 043/044 report) -> mirror -> the bundle's IK profile (130) -> re-validate
+   (043) -> the bundle's extra gates -> rank (131);
 7. the selected motion is placed in world with the robot_base pose and written to
    ``runs/motiongen/requests/<request_id>/motion.npz`` (+ ``result.json``).
+
+Target-free skills (M3, ``free_motion``: catalogue ``target.kind: none`` and ``motion.text_mode: free``) take the same
+path with ``MotionRequest.text`` instead of a target: no arm rule, no reach gate (reach profile ``none``), the bundle's
+generator gets a job with ``target_gen_rb=None`` and the request's text (DreamControl: text-only OmniControl), the
+``Free`` importer, no IK, no contact metrics; the motion is placed at the request's robot pose
+(``options.robot_base_pose_world`` / ``pelvis_pose_world``, default the world origin). Every other skill still needs a
+target (INVALID_REQUEST ``missing_target``) and refuses ``text`` (``text_not_accepted``).
 
 Errors never raise across this boundary: they come back as ``MotionResult(state=FAILED, error=ErrorInfo)``
 (INVALID_REQUEST, UNKNOWN_SKILL, TARGET_UNREACHABLE, GENERATION_FAILED, NO_FEASIBLE_CANDIDATE, INTERNAL).
@@ -61,12 +73,9 @@ from agentic_humanoids.schemas.api import CandidateInfo, JobState, MotionRequest
 from .config import load_config, repo_root, resolve_path
 from .mirror import mirror_point, side_for_y
 
-__all__ = ["LoadedModels", "load_models", "generate_motion", "ResolvedTarget", "resolve_target", "SKILL_VARIANT",
-           "check_reachability", "config_hash", "expected_config_hash", "hint_files_sha16", "generatable_skills",
+__all__ = ["LoadedModels", "load_models", "generate_motion", "ResolvedTarget", "resolve_target", "Route", "route",
+           "check_text_and_target", "check_reachability", "config_hash", "expected_config_hash", "hint_files_sha16", "generatable_skills",
            "request_reachability"]  # fmt: skip
-
-#: skill id -> pipeline variant (032.3)
-SKILL_VARIANT = {"press_button": "approach", "press_button_stand": "stand"}
 
 
 @dataclass
@@ -82,6 +91,8 @@ class LoadedModels:
     load_s: float = 0.0
     determinism: dict = field(default_factory=dict)
     pick_engine: Any = None      # optional: a PickEngine-like object for the pick skills (default: built on ``engine``)
+    generators: dict = field(default_factory=dict)   # optional: generator name -> instance (overrides the registry,
+                                                     # e.g. {"dreamcontrol": FakeGenerator()} in CPU contract tests)
 
 
 def load_models(cfg: dict | None = None, *, eager: bool = True) -> LoadedModels:
@@ -118,7 +129,8 @@ class ResolvedTarget:
 
     ``base_pose_world`` is the ``robot_base`` pose in world at request time; ``target_rb`` the target in ``robot_base``;
     ``side`` the arm (``right``/``left``); ``gen_target_rb`` the right-hand target given to the generator (mirrored
-    for the left arm).
+    for the left arm). A target-free request (M3) has ``target_world`` / ``target_rb`` / ``gen_target_rb`` None and
+    side ``right``.
 
     Example:
         >>> rt = ResolvedTarget(Pose(), np.array([0.3, 0.2, 1.0]), np.array([0.3, 0.2, 1.0]), "left", np.array([0.3, -0.2, 1.0]))
@@ -127,11 +139,21 @@ class ResolvedTarget:
     """
 
     base_pose_world: Pose
-    target_world: np.ndarray
-    target_rb: np.ndarray
+    target_world: np.ndarray | None
+    target_rb: np.ndarray | None
     side: str
-    gen_target_rb: np.ndarray
+    gen_target_rb: np.ndarray | None
     notes: list[str] = field(default_factory=list)
+
+    @property
+    def target_free(self) -> bool:
+        """True for a target-free request (M3 ``free_motion``).
+
+        Example:
+            >>> ResolvedTarget(Pose(), None, None, "right", None).target_free
+            True
+        """
+        return self.target_rb is None
 
 
 def _pose_from(d: Any) -> Pose:
@@ -150,6 +172,9 @@ def resolve_target(req: MotionRequest) -> ResolvedTarget:
     ``options.robot_base_pose_world`` or ``options.pelvis_pose_world``). ``end_effector`` ``right_*``/``left_*`` overrides
     the y-sign arm rule.
 
+    A request without a target (M3 ``free_motion``) resolves only the robot pose: ``options.robot_base_pose_world``,
+    else ``options.pelvis_pose_world``, else the world origin (noted); the target fields are None.
+
     Raises:
         AHError: INVALID_REQUEST when the robot pose cannot be determined.
 
@@ -159,11 +184,24 @@ def resolve_target(req: MotionRequest) -> ResolvedTarget:
         >>> t = resolve_target(req)
         >>> t.side, t.gen_target_rb.round(6).tolist(), t.target_world.round(6).tolist()
         ('left', [0.3, -0.2, 1.0], [1.3, 0.2, 1.0])
+        >>> f = resolve_target(MotionRequest(skill_id="free_motion", text="a person bows",
+        ...                                  options={"robot_base_pose_world": {"pos": [2.0, 1.0, 0.0]}}))
+        >>> f.target_free, f.side, f.base_pose_world.pos.tolist()
+        (True, 'right', [2.0, 1.0, 0.0])
     """
     tg = req.target
-    p = np.asarray(tg.position, dtype=np.float64)
     notes: list[str] = []
     opts = req.options or {}
+    if tg is None:
+        if "robot_base_pose_world" in opts:
+            base = yaw_only(_pose_from(opts["robot_base_pose_world"]))
+        elif "pelvis_pose_world" in opts:
+            base = make_robot_base(_pose_from(opts["pelvis_pose_world"]))
+        else:
+            base = Pose()
+            notes.append("no robot pose given: the motion is placed at the world origin")
+        return ResolvedTarget(base, None, None, "right", None, notes)
+    p = np.asarray(tg.position, dtype=np.float64)
     if tg.frame == "robot_base":
         fp = tg.frame_pose_world.to_pose()
         base = yaw_only(fp)
@@ -237,55 +275,167 @@ def check_reachability(variant: str, target_rb: np.ndarray, side: str, cfg: dict
 
 
 def generatable_skills() -> set[str]:
-    """Skill ids this library can generate: the button skills (:data:`SKILL_VARIANT`) and the pick skills
-    (:data:`agentic_humanoids.motiongen.pick.PICK_SKILLS`, issues 038/039/040).
+    """Skill ids this library can generate: catalogue skills whose pipeline has a ``profiles.yaml`` entry (and that are
+    not listed under ``not_generated``), see :func:`agentic_humanoids.motiongen.profiles.generation_status`.
 
     Example:
         >>> sorted(generatable_skills())
-        ['pick_ground', 'pick_side_table', 'pick_top_table', 'press_button', 'press_button_stand']
+        ['free_motion', 'pick_ground', 'pick_side_table', 'pick_top_table', 'press_button', 'press_button_stand']
     """
-    from .pick import PICK_SKILLS
+    from .profiles import generatable_skills as _gen
 
-    return set(SKILL_VARIANT) | set(PICK_SKILLS)
+    return _gen()
+
+
+@dataclass
+class Route:
+    """Where a request goes (M2): the skill, its pipeline entry, the chosen variant, the profile bundle, the resolved
+    target, the reach verdict and the effective config (``bundle.config`` applied).
+
+    Example:
+        >>> r = route(MotionRequest(skill_id="press_button_stand", target={"position": [0.3, -0.15, 1.0],
+        ...                         "frame": "robot_base", "frame_pose_world": {"pos": [0, 0, 0]}}))
+        >>> r.skill_id, r.variant, r.bundle_name, r.reach["reachable"]
+        ('press_button_stand', 'stand', 'press_stand', True)
+    """
+
+    skill_id: str
+    pipeline: str
+    entry: Any
+    variant: str
+    bundle_name: str
+    bundle: Any
+    rt: ResolvedTarget
+    reach: dict[str, Any]
+    cfg: dict[str, Any]
+
+
+def _no_pipeline(skill_id: str, why: str) -> AHError:
+    return AHError(make_error("INVALID_REQUEST", f"skill '{skill_id}' has no generation pipeline ({why}; generated: "
+                              f"{sorted(generatable_skills())})", stage="request",
+                              detail={"reason": "no_pipeline", "skill_id": skill_id, "why": why}))  # fmt: skip
+
+
+def route(req: MotionRequest, cfg: dict | None = None, spec: Any = None) -> Route:
+    """Resolve a request to its profile bundle (see module docs, stage 1), the target and the reach verdict.
+
+    ``options.variant`` picks the variant (``auto`` and omitted = the pipeline's reach profile decides; a name the
+    pipeline does not have is INVALID_REQUEST ``unknown_variant``). Raises ``AHError`` (UNKNOWN_SKILL, INVALID_REQUEST
+    ``no_pipeline`` / ``unknown_variant`` / ``missing_robot_pose``); never touches a model.
+
+    Example:
+        >>> req = MotionRequest(skill_id="pick_side_table", target={"position": [0.30, -0.15, 0.92], "frame": "robot_base",
+        ...                     "frame_pose_world": {"pos": [0, 0, 0]}})
+        >>> r = route(req); r.variant, r.bundle_name, r.bundle.pick_profile, "pick" in r.cfg
+        ('stand', 'pick_side_stand', 'side_stand', True)
+        >>> route(req.model_copy(update={"options": {"variant": "approach"}})).bundle_name
+        'pick_side_approach'
+    """
+    from agentic_humanoids.skills import load_catalogue
+
+    from .profile_impls import ReachContext
+    from .profiles import generation_status, load_profiles, pipeline_for, resolve
+    from .registry import load_registry
+
+    cfg = cfg if cfg is not None else load_config()
+    spec = spec if spec is not None else load_registry().get(req.skill_id)  # AHError(UNKNOWN_SKILL)
+    ok, why = generation_status(spec.skill_id)
+    if not ok:
+        raise _no_pipeline(spec.skill_id, why)
+    check_text_and_target(req, load_catalogue().get(spec.skill_id), cfg)
+    prof = load_profiles()
+    pid, entry = pipeline_for(spec.skill_id, None, prof)
+    rt = resolve_target(req)
+    asked = (req.options or {}).get("variant")
+    ctx = ReachContext(req=req, rt=rt, skill_id=spec.skill_id, entry=entry, cfg=cfg,
+                       default_variant=load_catalogue().get(spec.skill_id).motion.default_variant,
+                       variant_asked=None if asked in (None, "auto") else str(asked))  # fmt: skip
+    variant, reach = resolve("reach", entry.reach)(ctx)
+    name = entry.variants[variant]
+    bundle = prof.bundles[name]
+    return Route(spec.skill_id, pid, entry, variant, name, bundle, rt, reach, resolve("config", bundle.config)(cfg))
+
+
+def check_text_and_target(req: MotionRequest, cat_spec: Any, cfg: dict) -> None:
+    """Request fields against the skill's catalogue entry (M3): a skill with ``target.kind: none`` must not get a target,
+    every other skill needs one; a ``text_mode: free`` skill needs ``text`` (at most ``generation.free_text.max_chars``),
+    a fixed-prompt skill refuses it. Raises ``AHError`` INVALID_REQUEST with ``detail.reason`` ``missing_target`` |
+    ``target_not_accepted`` | ``missing_text`` | ``text_too_long`` | ``text_not_accepted``.
+
+    Example:
+        >>> from agentic_humanoids.skills import load_catalogue
+        >>> cat, cfg = load_catalogue(), load_config()
+        >>> check_text_and_target(MotionRequest(skill_id="free_motion", text="a person bows"), cat.get("free_motion"), cfg)
+        >>> def reason(**kw):
+        ...     try:
+        ...         check_text_and_target(MotionRequest(**kw), cat.get(kw["skill_id"]), cfg)
+        ...     except AHError as e:
+        ...         return e.info.detail["reason"]
+        >>> reason(skill_id="free_motion"), reason(skill_id="press_button_stand")
+        ('missing_text', 'missing_target')
+        >>> reason(skill_id="press_button_stand", target={"position": [0.3, -0.15, 1.0]}, text="wave")
+        'text_not_accepted'
+        >>> reason(skill_id="free_motion", text="x" * 201), reason(skill_id="free_motion", text="a", target={"position": [1, 0, 1]})
+        ('text_too_long', 'target_not_accepted')
+    """
+    sid = cat_spec.id
+    target_free = cat_spec.target.kind == "none"
+    free_text = cat_spec.motion is not None and cat_spec.motion.text_mode == "free"
+
+    def bad(reason: str, msg: str) -> AHError:
+        return AHError(make_error("INVALID_REQUEST", f"skill '{sid}': {msg}", stage="request",
+                                  detail={"reason": reason, "skill_id": sid}))  # fmt: skip
+
+    if target_free and req.target is not None:
+        raise bad("target_not_accepted", "is target-free and takes no target")
+    if not target_free and req.target is None:
+        raise bad("missing_target", "needs a target")
+    if free_text:
+        if not req.text or not req.text.strip():
+            raise bad("missing_text", "needs MotionRequest.text (its prompt comes from the request)")
+        mx = int(((cfg.get("generation") or {}).get("free_text") or {}).get("max_chars", 200))
+        if len(req.text) > mx:
+            raise bad("text_too_long", f"text has {len(req.text)} characters (max {mx})")
+    elif req.text is not None:
+        raise bad("text_not_accepted", "has a fixed catalogue prompt and takes no text")
 
 
 def request_reachability(req: MotionRequest, cfg: dict | None = None) -> dict[str, Any]:
-    """The 037 gate a request would hit, without models (API-1 pre-flight): button skills use
-    :func:`check_reachability`, pick skills the pick models (:func:`agentic_humanoids.motiongen.pick.reach.select_profile`,
-    which also resolves ``options.variant``). Raises ``AHError`` for request problems (frames, unknown variant).
+    """The 037 gate a request would hit, without models (API-1 pre-flight): the reach profile of the skill's pipeline
+    (press: :func:`check_reachability`; picks: :func:`agentic_humanoids.motiongen.pick.reach.select_profile`, which
+    also resolves ``options.variant``). The gate is evaluated even when ``generation.check_reachability`` is off (the
+    caller decides whether to apply it, as before M2). Raises ``AHError`` for request problems (frames, unknown
+    variant, a skill without a generation pipeline).
 
     Example:
         >>> r = request_reachability(MotionRequest(skill_id="pick_ground", target={"position": [0.7, -0.15, 0.05],
         ...     "frame": "robot_base", "frame_pose_world": {"pos": [0, 0, 0]}}))
-        >>> r["reachable"], r["reason"], r["profile"]
-        (False, 'out_of_reach', 'ground')
+        >>> r["reachable"], r["reason"], r["profile"], r["bundle"]
+        (False, 'out_of_reach', 'ground', 'pick_ground')
     """
-    from .pick import PICK_SKILLS
-
-    cfg = cfg or load_config()
-    rt = resolve_target(req)
-    if req.skill_id in PICK_SKILLS:
-        from .pick.api import resolve_variant
-
-        var, prof, reach = resolve_variant(req, rt)
-        return {**reach, "variant": var, "profile": prof, "arm": rt.side}
-    from .registry import load_registry
-
-    variant = SKILL_VARIANT.get(load_registry().get(req.skill_id).skill_id, "stand")
-    return {**check_reachability(variant, rt.target_rb, rt.side, cfg), "variant": variant}
+    cfg = cfg if cfg is not None else load_config()
+    r = route(req, {**cfg, "generation": {**cfg["generation"], "check_reachability": True}})
+    out = {**r.reach, "variant": r.variant, "bundle": r.bundle_name, "arm": r.rt.side}
+    if r.bundle.pick_profile is not None:
+        out["profile"] = r.bundle.pick_profile
+    return out
 
 
-def config_hash(cfg: dict) -> str:
+def config_hash(cfg: dict, *, catalogue: bool = True) -> str:
     """sha256 (first 16 hex) of the effective motiongen config plus the bytes of the other files generation reads:
-    ``configs/motiongen/ranking.yaml``, ``configs/motiongen/ik.yaml``, the ``generation.sampling_file`` (033.2
-    ``recommended`` block, merged into every request), the skill catalogue ``configs/skills.yaml`` (prompts, preset
-    names and boxes) and ``configs/motiongen/constraint_presets.yaml`` (the hint constraints). Cache key + provenance. The hint-calibration files the config names enter by path only; their
-    bytes are covered by :func:`hint_files_sha16`.
+    ``configs/motiongen/ranking.yaml``, ``configs/motiongen/ik.yaml``, ``configs/motiongen/profiles.yaml`` (M2: the
+    profile bundles), the ``generation.sampling_file`` (033.2 ``recommended`` block, merged into every request) and,
+    with ``catalogue=True`` (provenance), the skill catalogue ``configs/skills.yaml`` and
+    ``configs/motiongen/constraint_presets.yaml``. The cache key uses ``catalogue=False`` plus the requested skill's
+    :func:`agentic_humanoids.skills.spec_hash` (and the presets file's ``preset_impl`` switch, see
+    :func:`.cache.cache_key`), so editing another skill does not invalidate it. The hint-calibration
+    files the config names enter by path only; their bytes are covered by :func:`hint_files_sha16`.
 
     Example:
-        >>> len(config_hash(load_config()))
-        16
+        >>> len(config_hash(load_config())), config_hash(load_config()) == config_hash(load_config(), catalogue=False)
+        (16, False)
     """
+    from .profiles import default_profiles_path
     from .registry import default_skills_path
 
     h = hashlib.sha256(json.dumps(cfg, sort_keys=True, default=str).encode())
@@ -293,26 +443,47 @@ def config_hash(cfg: dict) -> str:
     sf = (cfg.get("generation") or {}).get("sampling_file")
     if sf:
         files.append(resolve_path(sf))
-    files.append(default_skills_path())
-    from .constraints import default_presets_path
+    if catalogue:
+        files.append(default_skills_path())
+        from .constraints import default_presets_path
 
-    files.append(default_presets_path())    # M1: the constraint presets define the spatial hints
+        files.append(default_presets_path())    # M1: the constraint presets define the spatial hints
+    files.append(default_profiles_path())       # M2: the profile bundles route and shape generation
     for p in files:
         if p.exists():
             h.update(p.read_bytes())
     return h.hexdigest()[:16]
 
 
+def _validated(req: MotionRequest | dict) -> MotionRequest:
+    if isinstance(req, MotionRequest):
+        return req
+    try:
+        return MotionRequest.model_validate(req)
+    except Exception as exc:  # noqa: BLE001 - pydantic ValidationError -> INVALID_REQUEST, as generate_motion
+        raise AHError(make_error("INVALID_REQUEST", str(exc)[:500], stage="request")) from exc
+
+
+def _default_bundle(skill_id: str) -> Any:
+    """The bundle of the skill's catalogue default variant (all bundles of a pipeline share ``config`` / ``hint_map``)."""
+    from .profiles import bundle_for, generation_status
+
+    ok, why = generation_status(skill_id)
+    if not ok:
+        raise _no_pipeline(skill_id, why)
+    return bundle_for(skill_id)[1]
+
+
 def expected_config_hash(req: MotionRequest | dict, cfg: dict | None = None) -> str:
     """The ``provenance.config_hash`` that ``generate_motion(req, cfg=cfg)`` records, computed without a model (any env).
 
-    Built the way :func:`generate_motion` builds it: registry lookup (ids and aliases), then button skills hash the
-    effective motiongen config ``load_config(cfg)``, pick skills the same config with ``pick.yaml`` attached
-    (:func:`agentic_humanoids.motiongen.pick.config.pick_motiongen_cfg`); both add the ranking / IK / sampling / skill
-    registry file bytes (:func:`config_hash`). A stored result whose hash differs was made with another config. Raises
-    ``AHError`` INVALID_REQUEST (the dict does not validate, or the skill has no generation pipeline) or UNKNOWN_SKILL;
-    otherwise it returns the hash of the config ``generate_motion`` runs with, also for outcomes whose result records
-    none (GENERATION_FAILED inside the pipeline, target / option errors).
+    Built the way :func:`generate_motion` builds it: catalogue lookup (ids and aliases), then the bundle's ``config``
+    profile applied to ``load_config(cfg)`` (press bundles: the motiongen config; pick bundles: with ``pick.yaml``
+    attached, :func:`agentic_humanoids.motiongen.pick.config.pick_motiongen_cfg`), hashed by :func:`config_hash`.
+    A stored result whose hash differs was made with another config. Raises ``AHError`` INVALID_REQUEST (the dict
+    does not validate, or the skill has no generation pipeline) or UNKNOWN_SKILL; otherwise it returns the hash of the
+    config ``generate_motion`` runs with, also for outcomes whose result records none (GENERATION_FAILED inside the
+    pipeline, target / option errors).
 
     Example:
         >>> req = {"skill_id": "press_button_stand", "target": {"position": [0.3, -0.15, 1.0]}}
@@ -323,24 +494,13 @@ def expected_config_hash(req: MotionRequest | dict, cfg: dict | None = None) -> 
         >>> expected_config_hash(req, {"sampler": {"cfg_scale": 3.0}}) == expected_config_hash(req)
         False
     """
-    if not isinstance(req, MotionRequest):
-        try:
-            req = MotionRequest.model_validate(req)
-        except Exception as exc:  # noqa: BLE001 - pydantic ValidationError -> INVALID_REQUEST, as generate_motion
-            raise AHError(make_error("INVALID_REQUEST", str(exc)[:500], stage="request")) from exc
-    from .pick import PICK_SKILLS
+    from .profiles import resolve
     from .registry import load_registry
 
+    req = _validated(req)
     spec = load_registry().get(req.skill_id)  # AHError(UNKNOWN_SKILL)
-    mcfg = load_config(cfg)
-    if spec.skill_id in PICK_SKILLS:
-        from .pick.config import load_pick_config, pick_motiongen_cfg
-
-        return config_hash(pick_motiongen_cfg(mcfg, load_pick_config()))
-    if spec.skill_id not in SKILL_VARIANT:
-        raise AHError(make_error("INVALID_REQUEST", f"skill '{spec.skill_id}' has no generation pipeline", stage="request",
-                                 detail={"reason": "no_pipeline", "skill_id": spec.skill_id}))  # fmt: skip
-    return config_hash(mcfg)
+    b = _default_bundle(spec.skill_id)
+    return config_hash(resolve("config", b.config)(load_config(cfg)))
 
 
 def hint_files_sha16(req: MotionRequest | dict, cfg: dict | None = None) -> str | None:
@@ -349,8 +509,9 @@ def hint_files_sha16(req: MotionRequest | dict, cfg: dict | None = None) -> str 
 
     :func:`config_hash` covers ``motiongen.yaml``, which only NAMES those files: re-fitting a calibration set in place
     changes generation but not the hash. Stored results that must stay comparable (``eval.candidate_cache``) record this
-    digest next to the hash, and a re-fit marks them stale. Button skills: the file of the skill's effective hint map
-    (``hint_frame`` + ``per_skill.<skill>``, with ``cfg`` applied); pick skills: every ``calibration_file`` of
+    digest next to the hash, and a re-fit marks them stale. The files come from the bundle's hint-map profile
+    (:func:`agentic_humanoids.motiongen.profile_impls.hint_files`): ``skill`` = the file of the skill's effective map
+    (``hint_frame`` + ``per_skill.<skill>``, with ``cfg`` applied); ``pick_profile`` = every ``calibration_file`` of
     ``pick.yaml``'s ``hint_frame`` (all profiles; ``cfg`` not applied).
     Raises ``AHError`` like :func:`expected_config_hash` for requests that do not validate or name no known skill.
 
@@ -361,29 +522,13 @@ def hint_files_sha16(req: MotionRequest | dict, cfg: dict | None = None) -> str 
         >>> hint_files_sha16(walk, {"hint_frame": {"per_skill": {"press_button": {"profile": "identity"}}}}) is None
         True
     """
-    import hashlib
-
-    if not isinstance(req, MotionRequest):
-        try:
-            req = MotionRequest.model_validate(req)
-        except Exception as exc:  # noqa: BLE001 - pydantic ValidationError -> INVALID_REQUEST, as generate_motion
-            raise AHError(make_error("INVALID_REQUEST", str(exc)[:500], stage="request")) from exc
-    from .hint_frame import skill_map_config
-    from .pick import PICK_SKILLS
+    from .profile_impls import hint_files
     from .registry import load_registry
 
+    req = _validated(req)
     spec = load_registry().get(req.skill_id)  # AHError(UNKNOWN_SKILL)
-    files: set[str] = set()
-    if spec.skill_id in PICK_SKILLS:
-        from .pick.config import load_pick_config
-
-        for entry in (load_pick_config().get("hint_frame") or {}).values():
-            if isinstance(entry, dict) and entry.get("profile") == "file" and entry.get("calibration_file"):
-                files.add(str(entry["calibration_file"]))
-    else:
-        hf = skill_map_config(load_config(cfg), spec.skill_id)
-        if hf.get("profile") == "file" and hf.get("calibration_file"):
-            files.add(str(hf["calibration_file"]))
+    b = _default_bundle(spec.skill_id)
+    files = hint_files(spec.skill_id, b, load_config(cfg))
     if not files:
         return None
     h = hashlib.sha256()
@@ -489,7 +634,8 @@ def generate_motion(req: MotionRequest | dict, *, models: LoadedModels | None = 
             ``sampling`` (SamplingParams fields, e.g. ``{"respacing": "ddim100"}``; another ``respacing`` without
             ``guide_steps`` drops the skill's own ``guide_steps``, see :func:`_sampling_params`), ``ik_postpass`` (bool),
             ``save_candidates`` (bool: also write every candidate's npz), ``robot_base_pose_world`` /
-            ``pelvis_pose_world`` (for ``world``/``camera`` targets), ``out_dir``.
+            ``pelvis_pose_world`` (for ``world``/``camera`` targets), ``out_dir``, ``prompt`` (text that replaces the
+            skill's own in the sampler, the target hint unchanged; press skills, live generation only: :mod:`.prompt`).
         models: warm models from :func:`load_models` (default: the process-wide engine, built lazily).
         cfg: motiongen config overrides (merged over ``configs/motiongen/motiongen.yaml``).
 
@@ -522,95 +668,140 @@ def generate_motion(req: MotionRequest | dict, *, models: LoadedModels | None = 
                                                 detail={"exception": type(exc).__name__}), t0)
 
 
+_MODES = ("live", "cache_first", "bank_only")
+
+
 def _generate(req: MotionRequest, models: LoadedModels | None, cfg: dict, t0: float) -> MotionResult:
+    """One path for every skill (M2): route -> provenance -> mode -> reach gate -> bank | cache | live -> ``_post``.
+
+    Everything skill-specific comes from the request's profile bundle (``configs/motiongen/profiles.yaml``)."""
+    from agentic_humanoids.skills import load_catalogue, spec_hash
+
+    from .profiles import resolve
     from .registry import load_registry
 
     g = cfg["generation"]
     reg = load_registry()
     spec = reg.get(req.skill_id)  # AHError(UNKNOWN_SKILL)
-    from .pick import PICK_SKILLS
+    from .prompt import request_prompt
 
-    if spec.skill_id in PICK_SKILLS:  # 038/039/040: same post-processing, pick generation profiles (pick/api.py)
-        from .pick.api import generate_pick
-
-        return generate_pick(req, models, cfg, t0, spec, reg)
-    variant = SKILL_VARIANT.get(spec.skill_id)
-    if variant is None:
-        raise AHError(make_error("INVALID_REQUEST", f"skill '{spec.skill_id}' has no generation pipeline "
-                                 f"(supported: {sorted(SKILL_VARIANT)})", stage="request",
-                                 detail={"reason": "no_pipeline", "skill_id": spec.skill_id}))  # fmt: skip
-    rt = resolve_target(req)
+    prompt = request_prompt(req.options, spec.skill_id, (req.options or {}).get("mode", g["mode"]))  # INVALID_REQUEST
+    r = route(req, cfg, spec)
+    b, cfg_eff, rt = r.bundle, r.cfg, r.rt
     opts = req.options or {}
     seed = int(req.seed if req.seed is not None else g["default_seed"])
-    prov = Provenance(skill_id=spec.skill_id, prompt=spec.text_prompt, seed=seed, git_sha=_git_sha(),
-                      config_hash=config_hash(cfg),
-                      extra={"variant": variant, "arm": rt.side, "mirrored": rt.side == "left",
-                             "target_robot_base": rt.target_rb.tolist(), "target_world": rt.target_world.tolist(),
-                             "robot_base_pose_world": rt.base_pose_world.to_dict(), "notes": rt.notes,
-                             "registry_version": reg.version, "source": "none"})  # fmt: skip
     mode = str(opts.get("mode", g["mode"]))
-    prov.extra["mode"] = mode
-    if mode not in ("live", "cache_first", "bank_only"):
+    cat_spec = load_catalogue().get(spec.skill_id)
+    eff = cat_spec.motion.resolve(r.variant)     # the variant's text / preset / hint box (catalogue v2)
+    if cat_spec.motion.text_mode == "free":      # M3: the prompt comes from the request (checked in route)
+        eff = eff.model_copy(update={"text": req.text})
+    extra: dict[str, Any] = {"variant": r.variant, "bundle": r.bundle_name}
+    if b.pick_profile is not None:   # the pick bundles disclose the pick.yaml profile and the attachment grasp
+        from .pick.config import profile_cfg
+
+        extra.update(profile=b.pick_profile, kind=profile_cfg(b.pick_profile, cfg_eff["pick"])["kind"],
+                     grasp_mode="attach")  # fmt: skip
+    extra.update(arm=rt.side, mirrored=rt.side == "left",
+                 target_robot_base=None if rt.target_free else rt.target_rb.tolist(),
+                 target_world=None if rt.target_free else rt.target_world.tolist(),
+                 robot_base_pose_world=rt.base_pose_world.to_dict(), target_free=rt.target_free,
+                 notes=rt.notes, registry_version=reg.version, source="none", mode=mode,
+                 prompt_source="request" if prompt else "skill")  # fmt: skip
+    prov = Provenance(skill_id=spec.skill_id, prompt=prompt or eff.text, seed=seed,
+                      git_sha=_git_sha(), config_hash=config_hash(cfg_eff), extra=extra)  # fmt: skip
+    if mode not in _MODES:
         raise AHError(make_error("INVALID_REQUEST", f"options.mode must be live|cache_first|bank_only, got {mode!r}",
                                  stage="request"))  # fmt: skip
-    reach = check_reachability(variant, rt.target_rb, rt.side, cfg) if g["check_reachability"] else {"reason": "off"}
+    reach = r.reach
     prov.extra["reachability"] = reach
     if not reach.get("reachable", True):
+        detail = {"reason": reach["reason"], "margin_m": reach.get("margin_m"), "arm": rt.side, "variant": r.variant,
+                  "bundle": r.bundle_name}  # fmt: skip
+        if b.pick_profile is not None:
+            detail["profile"] = b.pick_profile
         err = make_error("TARGET_UNREACHABLE", f"target {np.round(rt.target_rb, 3).tolist()} (robot_base) is outside "
-                         f"the {rt.side} arm workspace ({reach['reason']})", stage="reachability",
-                         detail={"reason": reach["reason"], "margin_m": reach.get("margin_m"), "arm": rt.side})  # fmt: skip
+                         f"the {rt.side} arm workspace of {spec.skill_id}/{r.bundle_name} ({reach['reason']})",
+                         stage="reachability", detail=detail)  # fmt: skip
         return _fail(req.request_id, err, t0, prov)
 
+    from .blas import limit_blas_threads
     from .cache import bank_generate, cache_get, cache_key, cache_put
 
-    params = _sampling_params(req, cfg, spec.skill_id)
-    ik_on = bool(opts.get("ik_postpass", g["ik_postpass"][variant]))
+    params = resolve("sampling", b.sampling)(req, cfg_eff, spec.skill_id, b)
+    ik = resolve("ik", b.ik)(b, cfg_eff, opts)
+    xtra = resolve("extra", b.extra)(b, cfg_eff)
     out_dir = resolve_path(opts.get("out_dir") or g["out_dir"]) / req.request_id
     if mode == "bank_only":
-        from .blas import limit_blas_threads
-
+        if b.bank is None:   # e.g. free_motion: nothing precomputed to look up
+            raise AHError(make_error("INVALID_REQUEST", f"skill '{spec.skill_id}' has no motion bank (bundle "
+                                     f"{r.bundle_name!r}); use mode live or cache_first", stage="request",
+                                     detail={"reason": "no_bank", "bundle": r.bundle_name}))  # fmt: skip
+        bp = resolve("bank", b.bank)(r.bundle_name, b, spec.skill_id, cfg_eff)
         with limit_blas_threads(int(g.get("blas_threads", 1))):
-            return bank_generate(req, rt, variant, cfg, prov, out_dir, t0)
-    key = cache_key(spec.skill_id, rt, variant, seed, req.num_candidates, params, ik_on, cfg)
+            return bank_generate(req, rt, b.variant, cfg_eff, prov, out_dir, t0, bank=bp.bank, bank_skill=bp.keys,
+                                 ik_cfg=ik.ik_cfg, ik_fn=ik.ik_fn, max_distance_m=bp.max_distance_m,
+                                 max_contact_error_m=bp.max_contact_error_m, extra=xtra)  # fmt: skip
+    key = cache_key(f"{spec.skill_id}:{r.bundle_name}", rt, b.variant, seed, req.num_candidates, params, ik.ik_on,
+                    cfg_eff, spec_hash=spec_hash(cat_spec, r.variant), text=req.text, prompt=prompt)  # fmt: skip
     if mode == "cache_first":
-        hit = cache_get(key, req, rt, cfg, prov, out_dir, t0)
+        hit = cache_get(key, req, rt, cfg_eff, prov, out_dir, t0)
         if hit is not None:
             return hit
-    res, motion_rb = _live(req, models, cfg, spec, variant, rt, seed, params, ik_on, prov, out_dir, t0)
+    res, motion_rb = _live(req, models, cfg, cfg_eff, r, eff, seed, params, ik, xtra, prov, out_dir, t0, prompt)
     if mode == "cache_first" and motion_rb is not None:
         from .mirror import mirror_motion
 
-        cache_put(key, res, mirror_motion(motion_rb) if rt.side == "left" else motion_rb, cfg)   # stored right-handed
+        cache_put(key, res, mirror_motion(motion_rb) if rt.side == "left" else motion_rb, cfg_eff)   # stored right-handed
     return res
 
 
-def _live(req: MotionRequest, models: LoadedModels | None, cfg: dict, spec, variant: str, rt: ResolvedTarget,
-          seed: int, params: dict, ik_on: bool, prov: Provenance, out_dir: Path, t0: float):  # fmt: skip
-    """Live generation; returns ``(MotionResult, selected motion in robot_base or None)``."""
-    from .pipelines.button import generate_button_candidates
+def _generator(name: str, models: LoadedModels | None, cfg: dict) -> Any:
+    """``models.generators[name]`` when set, else the registered generator built on the warm models."""
+    gens = getattr(models, "generators", None) or {}
+    if name in gens:
+        return gens[name]
+    from .generators import get_generator
 
-    g = cfg["generation"]
-    eng = models.engine if models is not None else None
-    if eng is None:  # lazily built process engine: apply the configured determinism switch before it touches the GPU
-        from .determinism import determinism_plan, enable_determinism
+    return get_generator(name, models, cfg)
 
-        enable_determinism(**determinism_plan(cfg))
-    run = generate_button_candidates(rt.gen_target_rb, "robot_base", variant, seed, req.num_candidates, params=params,
-                                     engine=eng, return_run=True)  # fmt: skip
+
+def _live(req: MotionRequest, models: LoadedModels | None, cfg: dict, cfg_eff: dict, r: Route, eff: Any, seed: int,
+          params: dict, ik: Any, xtra: Any, prov: Provenance, out_dir: Path, t0: float,
+          prompt: str | None = None):  # fmt: skip
+    """Live generation with the bundle's generator; returns ``(MotionResult, selected motion in robot_base or None)``.
+    ``prompt``: request text that replaces the variant's own in the sampler (:mod:`.prompt`); the hint is unchanged."""
+    from .determinism import determinism_state
+    from .generators import REQUIRED_KEYS, GenerationJob, check_run
+    from .profiles import resolve
+
+    b = r.bundle
+    gen = _generator(b.generator, models, cfg)
+    job = GenerationJob(skill_id=r.skill_id, variant=r.variant, bundle=r.bundle_name, seed=seed, k=req.num_candidates,
+                        text=prompt or eff.text, preset=eff.preset, sampling=params,
+                        target_gen_rb=None if r.rt.target_free else tuple(float(v) for v in r.rt.gen_target_rb))  # fmt: skip
+    run = gen.generate(job)
     if not run["candidates"]:
         raise AHError(make_error("GENERATION_FAILED", "the generator returned no candidates", stage="generate",
                                  detail={"reason": "no_candidates"}))  # fmt: skip
+    problems = check_run(run, REQUIRED_KEYS)
+    if problems:
+        raise AHError(make_error("GENERATION_FAILED", f"generator {gen.name!r} broke the candidate contract: "
+                                 f"{problems[:5]}", stage="generate",
+                                 detail={"reason": "bad_candidates", "problems": problems[:20]}))  # fmt: skip
     st: dict[str, float] = {k: float(v) for k, v in run["timings"].items() if isinstance(v, (int, float))}
-    prov.model_shas = {"omnicontrol": run["candidates"][0]["provenance"]["model_sha256"]} if run["candidates"] else {}
-    from .determinism import determinism_state
-
-    prov.extra.update(hint=run["meta"]["hint"], sampling=run["meta"]["sampling"], source="live",
-                      determinism=determinism_state())
+    sha = (run["candidates"][0].get("provenance") or {}).get("model_sha256")
+    prov.model_shas = {("omnicontrol" if gen.name == "dreamcontrol" else gen.name): sha} if sha else {}
+    meta = run.get("meta") or {}
+    prov.extra.update(hint=meta.get("hint"), sampling=meta.get("sampling"), source="live",
+                      determinism=determinism_state())  # fmt: skip
+    prov.extra["generator"] = {"name": gen.name, "impl": getattr(gen, "impl", None)}
 
     from .blas import limit_blas_threads
 
-    with limit_blas_threads(int(g.get("blas_threads", 1))):
-        return _post(req, cfg, variant, rt, seed, ik_on, prov, out_dir, t0, run, st)
+    with limit_blas_threads(int(cfg["generation"].get("blas_threads", 1))):
+        return _post(req, cfg_eff, b.variant, r.rt, seed, ik.ik_on, prov, out_dir, t0, run, st,
+                     to_motion=resolve("import_task", b.import_task), ik_cfg=ik.ik_cfg, ik_fn=ik.ik_fn,
+                     extra=xtra)  # fmt: skip
 
 
 def _post(req: MotionRequest, cfg: dict, variant: str, rt: ResolvedTarget, seed: int, ik_on: bool, prov: Provenance,
@@ -618,10 +809,11 @@ def _post(req: MotionRequest, cfg: dict, variant: str, rt: ResolvedTarget, seed:
           extra=None):  # fmt: skip
     """Per-candidate import -> mirror -> IK -> validate, then rank, select and save (CPU, numpy).
 
-    Hooks (the pick skills use them; ``None`` = button behaviour): ``to_motion(cand, run_validation=True)`` replaces
-    :func:`.convert.candidate_to_motion`; ``ik_cfg`` is the :class:`IKConfig` of the 130 post-pass; ``ik_fn(motion,
-    target_pelvis) -> IKResult`` replaces ``correct_motion`` (picks: correction carried through the lift); ``extra(cand,
-    motion) -> (metrics: dict, reasons: list[str])`` adds metrics and gate reasons after IK + validation.
+    Hooks (filled from the request's profile bundle; ``None`` = the press defaults): ``to_motion(cand,
+    run_validation=True)`` (the ``import_task`` profile) replaces :func:`.convert.candidate_to_motion`; ``ik_cfg`` is the
+    :class:`IKConfig` of the 130 post-pass and ``ik_fn(motion, target_pelvis) -> IKResult`` replaces ``correct_motion``
+    (the ``ik`` profile; picks: correction carried through the lift); ``extra(cand, motion) -> (metrics: dict, reasons:
+    list[str])`` (the ``extra`` profile) adds metrics and gate reasons after IK + validation.
     """
     from agentic_humanoids.adapter.validate import validate
 
@@ -659,6 +851,20 @@ def _post(req: MotionRequest, cfg: dict, variant: str, rt: ResolvedTarget, seed:
             prov.submodule_shas = {"DreamControl": str(m.provenance["dc_commit"])}
         if rt.side == "left":
             m = mirror_motion(m)
+        if rt.target_free:   # M3: no target, so no contact metrics and no IK; validate and rank on the motion alone
+            ta = time.time()
+            rep_v, m = validate(m, adapter_config(), contact=True, attach=True)
+            val_s += time.time() - ta
+            metrics["validation_passed"] = bool(rep_v.passed)
+            metrics["validation_errors"] = sorted(rep_v.codes("error"))
+            if extra is not None:
+                mx, rx = extra(c, m)
+                metrics.update(mx)
+                reasons.extend(rx)
+            motions.append(m)
+            rcands.append(RankCandidate(c["candidate_index"], seed, m, reasons, metrics))
+            infos_metrics.append(metrics)
+            continue
         # requested target, in the motion's frame (= robot_base at request time)
         tgt = rt.target_rb
         r0 = _quat_mat(m.root_quat[0])
@@ -700,7 +906,7 @@ def _post(req: MotionRequest, cfg: dict, variant: str, rt: ResolvedTarget, seed:
         infos_metrics.append(metrics)
     st.update(import_s=imp_s, ik_s=ik_s, validate_s=val_s)
 
-    ranked = rank(rcands, ctx={"target_rb": rt.target_rb})
+    ranked = rank(rcands, ctx={"target_rb": rt.target_rb})   # None for a target-free request (contact terms skipped)
     st["rank_ms"] = ranked.elapsed_ms
     prov.extra["ranking"] = {"skipped_terms": ranked.skipped_terms, "weights": ranked.weights, "order": ranked.order}
     infos = []
@@ -793,8 +999,11 @@ def _finish(req: MotionRequest, m_rb: CanonicalMotion, rt: ResolvedTarget, out_d
     b = rt.base_pose_world
     m_w = place_motion(m_rb, b.pos, b.quat)
     tgt = dict(m_w.target)
-    tgt.update(world=rt.target_world.tolist(), robot_base=rt.target_rb.tolist(),
-               frame_pose_world={"pos": [float(v) for v in b.pos], "quat_wxyz": [float(v) for v in b.quat]})
+    fpw = {"pos": [float(v) for v in b.pos], "quat_wxyz": [float(v) for v in b.quat]}
+    if rt.target_free:   # M3: the importer's FK point is nominal, so the motion carries no target (only the robot pose)
+        tgt = {"frame_pose_world": fpw, "target_free": True}
+    else:
+        tgt.update(world=rt.target_world.tolist(), robot_base=rt.target_rb.tolist(), frame_pose_world=fpw)
     pv = dict(m_w.provenance)
     pv["api1"] = {"request_id": req.request_id, "skill_id": prov.skill_id, "seed": prov.seed,
                   "source": prov.extra.get("source"), "selected_index": sel, "arm": rt.side}  # fmt: skip

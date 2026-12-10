@@ -19,6 +19,7 @@ importer:
     Kick: {tag_key: kick_pos, effector: right_rubber_hand}   # tag name is mislabeled upstream: it is the RIGHT HAND, not a foot
     Sit: {tag_key: sit_pos, effector: pelvis, tag_tol_m: 0.2}
     Open_Drawer: {tag_key: open_drawer_pos, effector: right_rubber_hand, tag_tol_m: 0.06}
+    Free: {tag_key: hit_pos, effector: right_rubber_hand}   # M3 free_motion: target-free; tag/contact frame are nominal (middle frame)
 validation:                # proposed starting values (issue 043)
   limit_margin_warn_rad: 0.02
   limit_tol_rad: 0.001      # overshoot <= 1 mrad is numerical noise (reproduces the dreamcontrol.md 9.6 file counts exactly)

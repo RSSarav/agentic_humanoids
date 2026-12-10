@@ -21,7 +21,9 @@ D435i RGB-D + lowstate --> real.capture: pelvis pose from feet + IMU, camera pos
                                 decide    agent.AgentDriver + MockProvider (keyword; no live LLM), one skill enabled
                                 ground    agent.grounding (scene object -> robot_base target)
                                 execute   RealPressExecutor: press point -> API-1 generate_motion(mode=bank_only)
-                                          (bank = DreamControl's released real-G1 stand presses + repo arm IK)
+                                          (bank = DreamControl's released real-G1 stand presses + repo arm IK;
+                                          executor.generation_mode: live = DreamControl generates it on the
+                                          API-1 GPU service, with the agent's motion_prompt if agent.motion_prompt)
                                           -> real.export (slow-down, 50 Hz, return to frame 0, FK, SONIC CSVs
                                              via the deploy's own convert_motions.py) + gantry safety checks
                            -> scripts/real/sim_gate.sh: MuJoCo sim2sim with the same deploy binary  --> run_real.sh
@@ -35,6 +37,7 @@ D435i RGB-D + lowstate --> real.capture: pelvis pose from feet + IMU, camera pos
 | `runtime.py` | `RealTabletopPerceiver`, `RealRobot` (pose only), `agent_registry` / `driver_factory`, `rewrite_instruction` |
 | `claude_agent.py` | `ClaudeCodeProvider`: the agent's LLM through headless `claude -p` (the planning machine's Claude Code login, no API key; no tools/MCP/settings), keyword `MockProvider` fallback; `agent.provider` in `configs/real/g1_real.yaml` |
 | `executor.py` | `press_point`, `hand_target`, `press_geometry` (an object on a stand, `GraspTarget.support_z`: its measured height replaces `box_extents_m[2]`), `table_check_args`, `export_checked`, `RealPressExecutor` (API-3's executor slot; never drives the robot; a `walk_to` step writes `walk.json`) |
+| `motion_prompt.py` | `with_motion_prompt`: lets the real agent write `motion_prompt` (`agent.motion_prompt: true`); the press forwards it to API-1 `options.prompt` in `live` mode |
 | `export.py` | `sonic_arrays`, `safety_check`, `load_writer`, `write_reference_folder` |
 | `pick.py` | pick with an Inspire hand, pure functions: `grasp_geometry`, `with_retreat`, `with_dwell`, `export_pick`, `hand_schedule` |
 | `pick_step.py` | `plan_pick_step` (called by `RealPressExecutor` for `pick.skill_id`), `bank_pick_motion`, `agent_registry` / `driver_factory` with the pick skill |
@@ -115,6 +118,12 @@ rope slack 8.1-13.5 rad/s (6 runs); patched deploy, rope carrying 5.3-6.6 rad/s 
   planted, so box-relative-to-feet is what stays fixed between capture and execution.
 * Pelvis pose at capture: xy from the measured foot positions (forward kinematics), height from the lowest sole,
   roll/pitch from the IMU (yaw removed).
+* SONIC tracks joints, not the pelvis position, so the hand lands relative to the real pelvis. Measured on the robot
+  (one standing touch, 2026-12-09, controller joint log): pelvis 22 mm behind the stance at capture and 41-50 mm behind
+  while the arm was out; the hand ended 60 mm short of the plan, 41-50 mm of it from the pelvis, 7-19 mm from arm and
+  waist tracking; legs moved up to 0.19 rad, pelvis tilt stayed under 1.2 deg. `executor.aim_from_measured_pelvis`
+  aims the clip by minus the capture offset (`aim_point`; not after a walk step), `executor.target_bias_m` adds a
+  measured residual. `plan.json` records `hand_target` (where the hand should end) and `aim` (what the clip is solved to).
 * Camera: `perception.camera.camera_pose_world` with the real head D435 mount
   (`perception.interop.extrinsics.hse_mount_override`, 47.6 deg down) + `perception.pitch_correction_deg`.
 

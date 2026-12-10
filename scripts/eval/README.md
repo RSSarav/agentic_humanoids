@@ -15,6 +15,7 @@ This README is drafted from each file's own docstring or header comment (`script
 | `m4_tables.py` | Compact markdown tables of one analysed sweep (``<exp_dir>/_analysis``) for the M4 results notes. |
 | `make_figures.sh` | Regenerate the issue-099 figures + results tables of one sweep from its analysis tables (no simulation, CPU only). |
 | `native_vs_dc_tracking.py` | Ticket 063: SONIC tracking of native (mocap-derived) vs DreamControl references, one metric implementation. |
+| `per_cell_table.py` | Ticket P2: per-cell API-1 table (request -> refusal or valid reference -> SONIC tracking in Isaac -> contact outcome). |
 | `precompute_candidates.py` | Precompute the API-1 candidate sets of every generated-motion arm (protocol amendment 3): one live diffusion request |
 | `precompute_e2_candidates.py` | Former E2-only candidate precompute (protocol amendment 2), kept so recorded commands still work. |
 | `regression_sim.py` | Simulator part of the issue-100 regression suite: re-track the 14 DreamControl baseline clips with SONIC in Isaac. |

@@ -54,6 +54,8 @@ class AgentConfig(ConfigModel):
     spatial_tolerance_m: float = 0.05
     unknown_reachability: Literal["allow", "reject"] = "allow"
     auto_approach: bool = True
+    motion_prompt_skills: list[str] = []  # skills whose plan steps may carry ``motion_prompt`` ([] = field not offered)
+    motion_prompt_max_chars: int = 200
     blocked_classes: list[str] = ["person", "human", "child", "animal", "dog", "cat"]
     class_synonyms: dict[str, list[str]] = {}
     colors: list[str] = []

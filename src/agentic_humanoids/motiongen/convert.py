@@ -27,7 +27,8 @@ import numpy as np
 
 from agentic_humanoids.schemas import CanonicalMotion
 
-__all__ = ["candidate_to_dc_dict", "candidate_to_motion", "place_motion", "ee_contact_point", "adapter_config"]
+__all__ = ["candidate_to_dc_dict", "candidate_to_motion", "free_candidate_to_motion", "place_motion", "ee_contact_point",
+           "adapter_config"]
 
 
 def candidate_to_dc_dict(cand: dict[str, Any]) -> dict[str, Any]:
@@ -91,6 +92,31 @@ def candidate_to_motion(cand: dict[str, Any], run_validation: bool = True) -> Ca
 
     kind = "real" if cand.get("variant") == "stand" else "sim"
     m = import_dc_dict(candidate_to_dc_dict(cand), task="Button_Press", kind=kind, source_path="motiongen.pipelines.button",
+                       cfg=adapter_config(), run_validation=run_validation)  # fmt: skip
+    prov = dict(m.provenance)
+    prov["generation"] = cand.get("provenance", {})
+    prov["candidate_index"] = int(cand.get("candidate_index", 0))
+    return m.copy(provenance=prov)
+
+
+def free_candidate_to_motion(cand: dict[str, Any], run_validation: bool = True) -> CanonicalMotion:
+    """Import a target-free candidate (M3 ``free_motion``; the ``Free`` import_task profile) with the adapter task
+    ``Free`` (:data:`agentic_humanoids.adapter.import_dc.FREE_TASK`): adapter kind ``sim`` (no STAND_DRIFT check, free
+    motions may move the feet); the contact frame and target are nominal (the adapter notes it in provenance).
+
+    Example:
+        >>> import numpy as np
+        >>> T = 40
+        >>> c = {"q27": np.zeros((T, 27)), "root_pos": np.tile([0, 0, 0.757], (T, 1)), "contact_frame": 20,
+        ...      "root_quat_wxyz": np.tile([1.0, 0, 0, 0], (T, 1)), "candidate_index": 1,
+        ...      "provenance": {"text_prompt": "a person bows"}}
+        >>> m = free_candidate_to_motion(c, run_validation=False)
+        >>> m.provenance["task"], m.provenance["variant"], m.provenance["generation"]["text_prompt"]
+        ('Free', 'walk', 'a person bows')
+    """
+    from agentic_humanoids.adapter.import_dc import FREE_TASK, import_dc_dict
+
+    m = import_dc_dict(candidate_to_dc_dict(cand), task=FREE_TASK, kind="sim", source_path="motiongen.free_motion",
                        cfg=adapter_config(), run_validation=run_validation)  # fmt: skip
     prov = dict(m.provenance)
     prov["generation"] = cand.get("provenance", {})

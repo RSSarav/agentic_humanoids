@@ -4,7 +4,7 @@ Schema-level limits come from ``schemas.api`` (``num_candidates`` 1..32, ``slow_
 ``frame`` and ``frame_pose_world`` whenever ``frame != world``). This module adds: request_id charset (it names folders),
 ``seed >= 0``, the skill exists (``UNKNOWN_SKILL``) and has a generation pipeline, supported end effector, known
 ``options`` keys of the 047.1 library with their types (``mode``, ``sampling`` as ``SamplingParams``, ``ik_postpass``,
-``save_candidates``, ``robot_base_pose_world``, ``pelvis_pose_world``, ``out_dir``), and refuses ``options.out_dir`` from
+``save_candidates``, ``robot_base_pose_world``, ``pelvis_pose_world``, ``out_dir``, ``prompt`` via ``motiongen.prompt``), and refuses ``options.out_dir`` from
 remote (HTTP) callers: the server chooses where files go.
 
 Pure python: runs in every env.
@@ -90,8 +90,9 @@ def resolve_skill(skill_id: str, registry: Any = None) -> Any:
 def skill_variant(spec: Any) -> str:
     """Registry variant of a generatable skill (``approach`` | ``stand``); raises ``AHError(INVALID_REQUEST)``.
 
-    Generatable = the library can generate it (``motiongen.api.generatable_skills()``: the button skills and the pick
-    skills 038/039/040), its status is ``supported`` or ``experimental`` and its pipeline is registered.
+    Generatable = its status is ``supported`` or ``experimental`` and the library can generate it
+    (:func:`agentic_humanoids.motiongen.profiles.generation_status`: its pipeline has a ``profiles.yaml`` entry and it
+    is not listed under ``not_generated``).
 
     Example:
         >>> skill_variant(resolve_skill("press_button")), skill_variant(resolve_skill("press_button_stand"))
@@ -104,11 +105,9 @@ def skill_variant(spec: Any) -> str:
         ...     e.code.value, e.info.detail["reason"]
         ('INVALID_REQUEST', 'skill_not_generatable')
     """
-    from agentic_humanoids.motiongen.api import generatable_skills
-    from agentic_humanoids.motiongen.pipelines import PIPELINE_IDS
+    from agentic_humanoids.motiongen.profiles import generation_status
 
-    if (spec.status in ("unsupported", "planned") or spec.skill_id not in generatable_skills() or spec.pipeline not in PIPELINE_IDS
-            or spec.variant is None):
+    if spec.status in ("unsupported", "planned") or not generation_status(spec.skill_id)[0] or spec.variant is None:
         raise AHError(invalid_request(
             f"skill '{spec.skill_id}' has no supported generation pipeline (status={spec.status})",
             stage="request",
@@ -190,7 +189,12 @@ def check_request(
         bad = _check_options(req, cfg, backend, remote)
         if bad is not None:
             return bad
-        skill_variant(resolve_skill(req.skill_id, registry))
+        spec = resolve_skill(req.skill_id, registry)
+        skill_variant(spec)
+        if "prompt" in (req.options or {}):  # text for the sampler (motiongen.prompt: press skills, live generation only)
+            from agentic_humanoids.motiongen.prompt import request_prompt
+
+            request_prompt(req.options, spec.skill_id, req.options.get("mode"))
     except AHError as exc:
         return exc.info
     except Exception as exc:  # noqa: BLE001 - a validator bug must not escape the API boundary

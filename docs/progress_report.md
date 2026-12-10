@@ -19,7 +19,7 @@ can now be driven and report HELD/EMPTY grasps.
 | Tier 2: DreamControl generation | **Done** for press and picks; sit/reach gaps |
 | Tier 3: SONIC tracking | **Done in sim**; not run on hardware |
 | Milestone 1 · setup and baselines | **Done** (sit uses a shipped sample) |
-| Milestone 2 · parametric generation API | **Done**; per-cell physical-contact table outstanding |
+| Milestone 2 · parametric generation API | **Done**; per-cell table measured (P2: 19/81 press references make contact when tracked open loop) |
 | Milestone 3 · agent integration | **Done with privileged state**; camera-grounded repeat outstanding |
 | Milestone 4 · sim benchmark | **Done** (E1-E4 published) |
 | Milestone 4 · real G1 deployment | **Started**: tooling and hands, no physical task trial |
@@ -62,8 +62,9 @@ can now be driven and report HELD/EMPTY grasps.
 **Remaining**
 - Sit has no upstream sampler branch (it retargets a shipped sample); `reach` is registered but not generatable; squat
   and punch have templates and detectors but no registry entry.
-- A per-cell table joining request → refusal → valid reference → tracking → contact; lift/retention for picks across
-  heights; generation timing split from cache/bank hits.
+- Per-cell table (P2, [results.md](results.md#per-cell-api-1-table-ticket-p2)): measured. Open-loop tracking of the 81
+  valid press references gives contact in 19/81 (0/18 walk-up, 0/18 at z >= 1.2 m); tracked picks 4/9 (t061) and 1/6
+  (t062). Pick lift/retention across heights is still open.
 - Tabletop downward press skill for the hardware demo (PT-02).
 
 ### 3. Adapter (glue between Phases 1 and 2)
@@ -93,7 +94,7 @@ blending and SONIC export; shipped-clip import evidence in `docs/New task/eviden
 - Metrics, statistics, gates, sweeps, figures, regression suite; surface-press contact/release scoring (PT-05 code).
 
 **Remaining**
-- Both frozen benchmark grids fail the asset-fingerprint regeneration check; recover the assets or record an amendment.
+- Asset fingerprints: recovered (P2). clifford's workspace maps match the pinned fingerprints and `build_protocol_cells.py --check` passes for v1 and v2; Bluesclues holds a different build.
 - Paired sim/hardware benchmark per skill (EX-06).
 
 ### 6. Real G1 deployment (Milestone 4)

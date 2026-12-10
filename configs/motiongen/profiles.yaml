@@ -1,0 +1,165 @@
+# Generation profiles (plan_generalist_mvp M2): every task-specific step of API-1 is a NAMED profile, and a skill's
+# generation pipeline is a bundle of those names. Loaded by agentic_humanoids.motiongen.profiles.load_profiles()
+# (validated: every name must be registered, see profiles.py). The code never branches on a skill id.
+#
+# How a request is routed (motiongen.api.generate_motion):
+#   skills.yaml motion.pipeline (of the requested variant) -> pipelines.<pipeline>
+#     -> its reach profile picks the variant (and gates reachability) -> variants.<variant> = bundle name
+#     -> bundles.<bundle>: the generator and every profile name the generic path needs.
+#
+# Profile kinds (registries in motiongen/profiles.py; register_* adds one without touching api.py):
+#   contact_rule  retarget post-process: contact frame, freeze, ground shift, retarget-stage filters (motiongen/retarget.py)
+#   refine        light refinement after retarget (press_approach / press_stand: upstream Button_Press refines;
+#                 prepend_blend: pick hold/blend prepend)
+#   ik            target-correcting arm IK after import (arm_target: 130 correct_motion; arm_carry: pick carry-through)
+#   reach         variant selection + 037 reachability gate (press_depth: target + 2 cm press depth, walk-up stances;
+#                 stance_search: pick.yaml variants incl. auto)
+#   import_task   adapter importer of a candidate (Button_Press, Pick, Free: target-free motions, adapter task Free)
+#   hint_map      robot target -> generator hint frame (skill: motiongen.yaml hint_frame.per_skill.<skill>;
+#                 pick_profile: pick.yaml hint_frame.<pick_profile>; none: target-free, the generator gets no hint)
+#   sampling      sampling-option layering (skill: generation.skill_sampling.<skill>; pick_profile: pick.yaml
+#                 generation.profile_sampling.<pick_profile>)
+#   extra         extra per-candidate metrics + gates after IK (none; pick_grasp: grasp classification, top gate)
+#   config        the motiongen config the bundle runs with (motiongen; motiongen_pick = pick.yaml attached under 'pick')
+#   bank          bank_only mode source (button: motiongen.yaml bank; pick: pick.yaml bank)
+config_version: 1
+
+# DreamControlGenerator implementation. legacy = the pre-refactor engines (pipelines/button.ButtonEngine,
+# pick/pipeline.PickEngine) run the GPU part, so generation is unchanged byte for byte; generic = the profile-driven
+# path (generators/dreamcontrol.py: hint_map -> sample -> Retargeter + contact_rule -> refine profile). Switch to
+# generic only after tests/gpu/test_generator_parity.py has passed on the cluster (max |dq| = 0 at K = 8, fixed seeds).
+generator_impl: legacy
+
+pipelines:                    # skills.yaml motion.pipeline -> variant -> bundle (+ the pipeline's reach profile)
+  button_approach:
+    reach: press_depth
+    variants: {approach: press_approach}
+  button_stand:
+    reach: press_depth
+    variants: {stand: press_stand}
+  pick_side:
+    reach: stance_search      # pick.yaml skills.pick_side_table: stand | approach | auto (default auto)
+    variants: {stand: pick_side_stand, approach: pick_side_approach}
+  pick_top:
+    reach: stance_search
+    variants: {stand: pick_top_stand}
+  pick_ground:
+    reach: stance_search
+    variants: {approach: pick_ground}
+  free:                       # free_motion (M3): text only, no target, so no reach gate
+    reach: none
+    variants: {free: free}
+
+# Skills whose pipeline resolves but which are not generated yet, with the reason. API-1 answers INVALID_REQUEST:
+# detail.reason no_pipeline from the library (motiongen.api) and skill_not_generatable from the service validator
+# (motiongen.service.validation). Data, not routing: remove an entry once the skill has a parity-tested bundle (M14).
+not_generated:
+  reach: "press pipeline with a hold instead of the press-through retract: needs its own refine profile (no press_hold refine yet); evaluated in 094 only"
+
+bundles:
+  press_approach:             # press_button: walk up and press (upstream Button_Press_sim)
+    generator: dreamcontrol
+    variant: approach         # adapter / IK semantics (stand | approach)
+    retarget: approach        # PyRoki weights: motiongen.yaml retarget.weights_approach
+    contact_rule: max_forward_reach
+    rule_params:              # upstream Button_Press_sim/retarget.py
+      freeze_for: 10          # FREEZE_FOR
+      filters:
+        - {heading_max_deg: 60.0}     # acos(x_axis.x) > pi/3 -> reject (heading_too_large)
+        - {forward_margin_m: 0.05}    # max_pos_x + 0.05 > grab_x -> reject (pelvis_near_or_past_hand)
+    refine: press_approach
+    ik: arm_target
+    import_task: Button_Press
+    hint_map: skill
+    sampling: skill
+    extra: none
+    config: motiongen
+    bank: button
+  press_stand:                # press_button_stand: stand in place and press (upstream Button_Press_real)
+    generator: dreamcontrol
+    variant: stand
+    retarget: stand
+    contact_rule: max_forward_reach
+    rule_params:
+      freeze_for: 20          # Button_Press_real/retarget.py FREEZE_FOR
+      filters: []
+    refine: press_stand
+    ik: arm_target
+    import_task: Button_Press
+    hint_map: skill
+    sampling: skill
+    extra: none
+    config: motiongen
+    bank: button
+  pick_side_stand:            # pick_side_table stand (upstream Pick_real); numbers: pick.yaml profiles.side_stand
+    generator: dreamcontrol
+    variant: stand
+    retarget: stand
+    contact_rule: nearest_to_constraint
+    pick_profile: side_stand  # rule params, prompt/template override, hint map and sampling come from this pick.yaml profile
+    refine: prepend_blend
+    ik: arm_carry
+    import_task: Pick
+    hint_map: pick_profile
+    sampling: pick_profile
+    extra: pick_grasp
+    config: motiongen_pick
+    bank: pick
+  pick_side_approach:         # pick_side_table walk-up (upstream Pick_sim)
+    generator: dreamcontrol
+    variant: approach
+    retarget: approach
+    contact_rule: nearest_to_constraint
+    pick_profile: side_approach
+    refine: prepend_blend
+    ik: arm_carry
+    import_task: Pick
+    hint_map: pick_profile
+    sampling: pick_profile
+    extra: pick_grasp
+    config: motiongen_pick
+    bank: pick
+  pick_top_stand:             # pick_top_table (039: palm-down IK fallback)
+    generator: dreamcontrol
+    variant: stand
+    retarget: stand
+    contact_rule: nearest_to_constraint
+    pick_profile: top_stand
+    refine: prepend_blend
+    ik: arm_carry
+    import_task: Pick
+    hint_map: pick_profile
+    sampling: pick_profile
+    extra: pick_grasp
+    config: motiongen_pick
+    bank: pick
+  pick_ground:                # pick_ground (040; upstream Ground_Pick_sim)
+    generator: dreamcontrol
+    variant: approach
+    retarget: stand           # Ground_Pick_sim/retarget.py uses the stand weights
+    contact_rule: nearest_to_constraint
+    pick_profile: ground
+    refine: prepend_blend
+    ik: arm_carry
+    import_task: Pick
+    hint_map: pick_profile
+    sampling: pick_profile
+    extra: pick_grasp
+    config: motiongen_pick
+    bank: pick
+  free:                       # free_motion (M3): text-only OmniControl -> retarget -> adapter 'Free' (the M0e probe recipe)
+    generator: dreamcontrol   # target-free jobs take DreamControlGenerator's text-only path (legacy and generic impl alike)
+    variant: approach         # adapter kind sim (variant walk): no STAND_DRIFT check, free motions may move the feet
+    retarget: approach        # weights_approach: root free to move (M0e free_motion_probe.yaml retarget_weights)
+    contact_rule: none        # no contact detection, no freeze, no filters; only the ground shift
+    rule_params:
+      ground: per_frame       # lowest link origin at z = 0 every frame (upstream convention, M0e)
+      contact_frame_fraction: 0.5   # nominal contact frame (the importer needs one): the middle frame
+    refine: none              # M0e tracked the unrefined retarget output (36/40 without a fall)
+    ik: none
+    import_task: Free
+    hint_map: none
+    sampling: skill           # generation.skill_sampling.free_motion (motiongen.yaml)
+    extra: none
+    config: motiongen
+    bank: null                # no bank: bank_only mode is refused for free_motion

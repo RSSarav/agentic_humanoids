@@ -36,7 +36,7 @@ import numpy as np
 from agentic_humanoids.common.errors import ErrorInfo
 from agentic_humanoids.schemas import CanonicalMotion, load_npz
 
-__all__ = ["Api1Source", "FallbackSource", "LibraryApi1Client", "make_api1_source"]
+__all__ = ["Api1Source", "FallbackSource", "LibraryApi1Client", "make_api1_source", "with_motion_prompt"]
 
 
 class Api1Source:
@@ -61,13 +61,40 @@ class Api1Source:
 
     def __init__(self, client: Any, skill_id: str = "press_button_stand", timeout_s: float = 900.0, num_candidates: int = 4,
                  stand_pelvis_z: float = 0.778, palm_to_patch_m: float = 0.17, press_dir_pelvis: Sequence[float] = (1.0, 0.0, 0.0),
-                 mode: str | None = None, left_mirror: bool = True) -> None:  # fmt: skip
+                 mode: str | None = None, left_mirror: bool = True, ik_postpass: bool | None = None) -> None:  # fmt: skip
         self.client, self.skill_id, self.timeout_s, self.k = client, skill_id, timeout_s, num_candidates
         self.z, self.off, self.d = stand_pelvis_z, palm_to_patch_m, np.asarray(press_dir_pelvis, dtype=np.float64)
         self.mode = mode
+        self.ik_postpass = ik_postpass  # None = API-1's default; False = the generated clip without the arm-IK pass
+        self.prompt: str | None = None  # the agent's text for the sampler (:meth:`with_prompt`), sent as options.prompt
         self.left_mirror = bool(left_mirror)
         self.last_error: ErrorInfo | None = None
         self.last_result: Any = None
+
+    @property
+    def takes_prompt(self) -> bool:
+        """True when this source generates live (``mode`` live / cache_first / unset): only then can API-1 honour a
+        request prompt (the bank holds clips sampled with the skill's own text).
+
+        Example:
+            >>> Api1Source(None, mode="live").takes_prompt, Api1Source(None, mode="bank_only").takes_prompt
+            (True, False)
+        """
+        return self.mode != "bank_only"
+
+    def with_prompt(self, prompt: str | None) -> Api1Source:
+        """A copy of this source (same client) whose requests carry ``options.prompt``; ``self`` is unchanged.
+
+        Example:
+            >>> s = Api1Source(None, mode="live"); p = s.with_prompt("a person stands in place, touches a small object")
+            >>> p.request_for([0.48, -0.16, 0.18], 0)["options"], s.prompt is None
+            ({'mode': 'live', 'prompt': 'a person stands in place, touches a small object'}, True)
+        """
+        import copy
+
+        out = copy.copy(self)
+        out.prompt = prompt or None
+        return out
 
     def request_for(self, target_pelvis, seed: int | None, k: int | None = None, save_candidates: bool = False,
                     side: str = "right") -> dict[str, Any]:  # fmt: skip
@@ -93,6 +120,10 @@ class Api1Source:
                                "target": {"position": [round(float(x), 4) for x in p], "frame": "robot_base",
                                           "frame_pose_world": {"pos": [0.0, 0.0, 0.0], "quat_wxyz": [1.0, 0.0, 0.0, 0.0]}}}  # fmt: skip
         opts = ({"mode": self.mode} if self.mode else {}) | ({"save_candidates": True} if save_candidates else {})
+        if self.prompt and self.takes_prompt:
+            opts["prompt"] = self.prompt
+        if self.ik_postpass is not None:
+            opts["ik_postpass"] = bool(self.ik_postpass)
         if opts:
             req["options"] = opts
         return req
@@ -200,6 +231,45 @@ class FallbackSource:
         return []
 
 
+def with_motion_prompt(source: Any, fallbacks: dict[str, Any] | None, prompt: Any) -> tuple[Any, dict[str, Any] | None, dict[str, Any] | None]:
+    """Route the agent's ``motion_prompt`` (``SkillRequest.options``) to the API-1 source that generates live.
+
+    Returns ``(source, fallbacks, record)``; ``record`` is ``None`` without a prompt, else ``{"prompt", "applied",
+    "reason"}``. Applied when the primary source is a live :class:`Api1Source` (also inside a ``MirroredSource``), or
+    when an escalation source is: that one becomes the primary source, because a bank clip cannot follow the text. A
+    prompt no source can honour is recorded as not applied and the sources are returned unchanged.
+
+    Example:
+        >>> live, bank = Api1Source(None, mode="live"), Api1Source(None, mode="bank_only")
+        >>> s, fb, rec = with_motion_prompt(live, None, "a person stands in place, touches a small object")
+        >>> s.prompt, live.prompt, rec["applied"]
+        ('a person stands in place, touches a small object', None, True)
+        >>> with_motion_prompt(bank, None, "wave")[2]["reason"]
+        'motion source cannot generate from text (needs motion.source=api1 with live generation)'
+        >>> with_motion_prompt(bank, None, None)[2] is None
+        True
+    """
+    if not prompt:
+        return source, fallbacks, None
+    text = " ".join(str(prompt).split())
+
+    def live(s: Any) -> Any:  # the same source with the prompt, or None when it cannot take one
+        inner = getattr(s, "inner", None)  # MirroredSource
+        if isinstance(inner, Api1Source) and inner.takes_prompt:
+            return type(s)(inner.with_prompt(text))
+        return s.with_prompt(text) if isinstance(s, Api1Source) and s.takes_prompt else None
+
+    primary = live(source)
+    if primary is not None:
+        return primary, fallbacks, {"prompt": text, "applied": True, "reason": "primary source generates live"}
+    for name, fb in (fallbacks or {}).items():
+        promoted = live(fb)
+        if promoted is not None:
+            return promoted, None, {"prompt": text, "applied": True, "reason": f"escalation source {name} made primary"}
+    return source, fallbacks, {"prompt": text, "applied": False,
+                               "reason": "motion source cannot generate from text (needs motion.source=api1 with live generation)"}  # fmt: skip
+
+
 class LibraryApi1Client:
     """API-1 in-process: ``motiongen.api.generate_motion`` (the library WS-api1 wraps), same ``generate_motion`` shape as
     ``MotionGenClient``. In the sonic env only ``bank_only`` / ``cache_first`` work (``live`` diffusion needs the trajgen
@@ -254,4 +324,5 @@ def make_api1_source(cfg: Any, client: Any = None) -> Api1Source | None:
             client = MotionGenClient(base_url=a.url) if a.url else MotionGenClient()
         else:
             client = LibraryApi1Client()
-    return Api1Source(client, timeout_s=a.timeout_s, num_candidates=a.num_candidates, palm_to_patch_m=a.palm_to_patch_m, mode=a.mode)
+    return Api1Source(client, timeout_s=a.timeout_s, num_candidates=a.num_candidates, palm_to_patch_m=a.palm_to_patch_m, mode=a.mode,
+                      ik_postpass=a.ik_postpass)

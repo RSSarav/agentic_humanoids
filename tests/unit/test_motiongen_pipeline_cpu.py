@@ -25,11 +25,23 @@ def test_bad_requests_raise_invalid_request_before_any_model_load(engine, kw):
     assert engine._sampler is None and engine._retargeter is None
 
 
-def test_pipeline_ids_resolve_to_callables():
-    import importlib
-    from agentic_humanoids.motiongen.pipelines import PIPELINE_IDS
-    for mod, fn in PIPELINE_IDS.values():
-        assert callable(getattr(importlib.import_module(mod), fn))
+def test_profile_pipelines_resolve_to_callables():
+    """Every pipeline of profiles.yaml (the M2 routing table) names bundles whose profiles and generator resolve."""
+    from agentic_humanoids.motiongen.generators import registered_generators
+    from agentic_humanoids.motiongen.profiles import KINDS, load_profiles, registered, resolve
+
+    prof = load_profiles()
+    assert set(prof.pipelines) == {"button_approach", "button_stand", "pick_side", "pick_top", "pick_ground", "free"}
+    for entry in prof.pipelines.values():
+        for bname in entry.variants.values():
+            b = prof.bundles[bname]
+            assert b.generator in registered_generators()
+            assert b.contact_rule in registered("contact_rule")      # the rules import JAX (trajgen env): name only
+            for kind in KINDS:
+                name = entry.reach if kind == "reach" else getattr(b, kind, None)
+                if kind in ("filter", "contact_rule") or name is None:
+                    continue
+                assert callable(resolve(kind, name)), (bname, kind, name)
 
 
 def test_stage_hook_can_cancel_before_sampling():

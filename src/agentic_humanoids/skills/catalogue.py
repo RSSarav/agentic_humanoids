@@ -9,7 +9,7 @@ generic path lands (M2 replaces the callers). Pure python (pydantic + pyyaml): i
 Example:
     >>> cat = load_catalogue()
     >>> len(cat.skills), cat.get("press_button").motion.preset, cat.get("rotate_wrist").executor.kind
-    (11, 'wrist_press', 'mechanical')
+    (12, 'wrist_press', 'mechanical')
     >>> lv = legacy_view(cat.get("pick_side_table"), cat)
     >>> lv.variant, lv.variants, lv.hint_template, lv.controlled_joints
     ('approach', ['approach', 'stand'], 'wrist_hold_lift', [21, 19])

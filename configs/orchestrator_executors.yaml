@@ -4,7 +4,8 @@
 # still overrides any id. Kinds: generated_reach (API-1 clip re-planned in the measured pelvis frame; params.grasp: the
 # attachment-grasp pick of orchestrator.pick, else the press path), engineered_place (orchestrator.pick place),
 # walk (orchestrator.walk), named_clip (orchestrator.play_motion), ready (return to the ready posture,
-# orchestrator.executors.ready). API-2 dispatch reads THIS file, not the executor.kind of configs/skills.yaml (M1
+# orchestrator.executors.ready), free_motion (M3: text-only API-1 motion tracked by SONIC, orchestrator.executors.free_motion;
+# its own settings are in configs/orchestrator_free_motion.yaml). API-2 dispatch reads THIS file, not the executor.kind of configs/skills.yaml (M1
 # catalogue); the two are not reconciled yet (differences: orchestrator/README.md "Which file decides the executor").
 config_version: 1
 skills:
@@ -16,6 +17,7 @@ skills:
   walk_to: {kind: walk}
   play_motion: {kind: named_clip}
   return_to_ready: {kind: ready}
+  free_motion: {kind: free_motion}
 ready:                          # return_to_ready (between pick / place pairs of the sort)
   move_s: 1.5                   # joint blend from the last commanded pose to the ready pose
   hold_s: 0.5                   # hold the ready pose afterwards (lets SONIC settle the arms)

@@ -281,14 +281,15 @@ class _ReplayEngine:
 
 # ----------------------------------------------------------------------------------------------- phases
 def phase_targets(sc: dict, out: Path, skill: str, box: dict) -> np.ndarray:
-    from agentic_humanoids.motiongen.api import SKILL_VARIANT, check_reachability
+    from agentic_humanoids.motiongen.api import check_reachability
     from agentic_humanoids.motiongen.config import load_config
+    from agentic_humanoids.motiongen.profiles import bundle_for
 
     p = out / "targets.json"
     if p.exists():
         return np.array(json.loads(p.read_text())["targets_robot_base"])
     cfg = load_config()
-    variant = SKILL_VARIANT[skill]
+    variant = bundle_for(skill)[1].variant
     reasons: list[str] = []
 
     def ok(t):
@@ -306,11 +307,12 @@ def phase_targets(sc: dict, out: Path, skill: str, box: dict) -> np.ndarray:
 
 def phase_quality(sc: dict, out: Path, skill: str, T: np.ndarray, configs: list[str], seeds: list[int], engine=None,
                   refine_fn=None, cfg_override: dict | None = None, shard: str = "") -> None:  # fmt: skip
-    from agentic_humanoids.motiongen.api import SKILL_VARIANT, LoadedModels, _sampling_params, generate_motion, load_models
+    from agentic_humanoids.motiongen.api import LoadedModels, _sampling_params, generate_motion, load_models
+    from agentic_humanoids.motiongen.profiles import bundle_for
     from agentic_humanoids.schemas.api import MotionRequest
 
     k = int(sc["num_candidates"])
-    variant = SKILL_VARIANT[skill]
+    variant = bundle_for(skill)[1].variant
     sfx = f"_{shard}" if shard else ""
     qp, bp = out / f"quality{sfx}.csv", out / f"batch{sfx}.csv"
     have: dict[tuple[str, int], int] = {}

@@ -1,0 +1,20 @@
+# scripts/motiongen/prompt_study.py: what a request text prompt (options.prompt) does to live press generation.
+# Every (target, prompt) is one live API-1 request; `default` = no prompt (the skill's own text).
+config_version: 1
+skill_id: press_button_stand
+seed: 0
+num_candidates: 8
+timeout_s: 1500
+targets_robot_base:                 # hand target (right_rubber_hand), x forward, y left, z from the floor (m)
+  - [0.30, -0.20, 0.95]
+  - [0.31, -0.20, 0.91]             # the gold touch on the real G1, 2026-12-09
+  - [0.33, -0.15, 1.05]
+  - [0.28, -0.25, 0.88]
+  - [0.35, -0.10, 1.00]
+prompts:
+  default: null
+  touch_gently: "a person stands in place, gently touches a small object in front with the right hand"
+  touch_fingertip: "a person stands in place and slowly reaches out to touch something with one fingertip"
+  press_firmly: "a person stands in place, firmly presses a button on the wall with the right hand"
+  poke_quickly: "a person stands in place and quickly pokes at something in front of them"
+  off_task_wave: "a person waves with the right hand"      # control: text that contradicts the target hint

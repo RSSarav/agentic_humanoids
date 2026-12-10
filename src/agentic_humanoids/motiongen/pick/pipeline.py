@@ -39,7 +39,6 @@ from ..hint_frame import FrameContext, to_hint_frame
 from ..hints import build_hint, denormalize_hint
 from ..registry import load_registry
 from ..sampling import SamplingParams, validate_params
-from . import PICK_SKILLS
 from .config import hint_cfg, load_pick_config, pick_motiongen_cfg, profile_cfg, profile_spec
 
 __all__ = ["PickEngine", "generate_pick_candidates"]
@@ -87,7 +86,7 @@ class PickEngine:
 
         Args:
             target_xyz: grasp point (palm point = right_rubber_hand origin at contact), metres in ``frame``.
-            skill_id: one of :data:`agentic_humanoids.motiongen.pick.PICK_SKILLS`.
+            skill_id: a skill of ``pick.yaml skills`` (``pick_side_table``, ``pick_top_table``, ``pick_ground``).
             profile: generation profile of ``pick.yaml`` (default: the skill's default variant; ``auto`` is resolved
                 with :func:`agentic_humanoids.motiongen.pick.reach.select_profile` on a robot_base target).
             seed / num_candidates / params: sampling (``SamplingParams`` fields).
@@ -107,8 +106,8 @@ class PickEngine:
             'INVALID_REQUEST'
         """
         hook = stage_hook or (lambda _name: None)
-        if skill_id not in PICK_SKILLS:
-            raise AHError(invalid_request(f"not a pick skill: {skill_id!r} (pick skills: {sorted(PICK_SKILLS)})",
+        if skill_id not in self.pcfg["skills"]:
+            raise AHError(invalid_request(f"not a pick skill: {skill_id!r} (pick skills: {sorted(self.pcfg['skills'])})",
                                           stage="request"))  # fmt: skip
         t_all = time.time()
         if profile is None:

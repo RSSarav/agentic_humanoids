@@ -47,6 +47,19 @@ Reachability is an injected callback `AgentDriver(provider, reachability=lambda 
 * `select_skill` does not offer `play_motion` (it has no `motion` field); use `plan_sequence`. Without `play_motion` visible the tool schema has no `motion` field.
 * The dry-run pipeline treats it as executable (registry status experimental) and records `TaskOutcome.grounded_motions` (`{step_id: clip}`); `pipeline_expect.grounded_motions` checks it.
 
+## motion_prompt: the agent writes the text DreamControl generates from
+Off by default (`motion_prompt_skills: []` in `configs/agent/agent.yaml`: tool schemas and recorded cassettes unchanged).
+With a skill listed, e.g. `--set motion_prompt_skills=[press_button_stand]`, `plan_sequence` steps gain an optional
+`motion_prompt` (max `motion_prompt_max_chars`): one caption-style sentence on HOW to move ("a person stands in place,
+gently touches a small object with the right hand"). The target position still comes from the scene object; the schema
+text tells the model never to write coordinates. `validate_plan` rejects it on a skill that is not listed, or when it is
+empty, too long or not printable (`AGENT_INVALID_OUTPUT`, causes `motion_prompt_not_applicable`, `bad_motion_prompt`).
+`ground()` puts it in `SkillRequest.options["motion_prompt"]`; API-2 forwards it to API-1 `options.prompt`
+(`orchestrator.sources.with_motion_prompt`), which needs live generation (`motion.source=api1`). The generated motion is
+always the stand-in-place reach, so the schema text tells the model to start with "a person stands in place" and never
+describe walking (a "walks forward" caption made the generated hand miss by 34 cm in the first full-pipeline run). An
+API-3 retry of the step drops the prompt and regenerates from the skill's text. `select_skill` has no such field.
+
 ## rotate_wrist (wave2): object-less loop tool with semantic arguments
 `rotate_wrist` turns one wrist joint; the motion is built mechanically by `orchestrator.wrist` (current pose held, one
 joint on a minimum-jerk profile, SONIC tracking, no reset, clamped to the joint limits). The agent chooses only
@@ -103,6 +116,15 @@ no backward step, < 4 cm not stepped, sideways / yaw approximate: the result rep
 release off the opening: `reason: out_of_reach`, `err_xy_mm`, `still_holding: true`). The Isaac sort profile is
 `configs/orchestrator_pick.yaml` `sort.agent` (`loop_set` + `notes`; `orchestrator.pick.sort.run_agent_sort`).
 Tests: `tests/unit/test_agent_skill_options.py`, `tests/unit/test_agent_sort.py`.
+
+## free_motion (M3): object-less loop tool with a text argument
+`free_motion(text: string, 1..120 characters)` asks API-1 for a whole-body motion from the text alone (DreamControl
+text-only, no target) and tracks it with SONIC (`orchestrator/executors/free_motion.py`). The model writes the text like
+a HumanML3D caption ("a person waves with the right hand"); it never writes joint values or coordinates. Semantics:
+`requires: [standing]`, no effects, `agent_enabled: false` (a loop tool only when `tools.skills` lists it, e.g.
+`--set "tools.skills=[pick_side_table,place,free_motion]"`). The `maxLength` in `configs/skill_semantics.yaml` is the
+only text bound on the agent side; API-1 has its own ceiling (`generation.free_text.max_chars`). Tests:
+`tests/contract/test_free_motion.py` (tool schema derived from the semantics).
 
 ## Auto-approach (`walk_to`)
 `walk_to` (`skill_semantics.yaml`: `requires: [standing, visible($obj)]`, `effects: [reachable($obj)]`) is off in p0
