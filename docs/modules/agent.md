@@ -77,6 +77,8 @@ derive_tools(registry, scene_graph, cfg=None, provider_format="neutral")   # per
 AgentLoop(provider, registry=None, cfg=None, *, clock=time.monotonic, observer=None, events=None)
   .run(instruction, env: ToolEnv, budget=None, events=None) -> LoopResult   # status done | infeasible | budget_exhausted | provider_error
 # ToolEnv: perceive() -> SceneGraph; get_state() -> dict; run_skill(skill_id, object_id, arguments=None) -> ToolResult(ok, error_code, message, data)
+# P1 (optional): perception_tool_names() -> ["locate", "inspect"]; locate(phrase) -> ToolResult; inspect(object_id, question) -> ToolResult
+#   offered when loop tools.perception_tools lists them and the env serves them; ClaudeCliProvider.ask_image(png, question)
 env = FakeSortExecutor(failures=[InjectedFailure("place", "bucket_green")])
 res = AgentLoop(make_provider("mock_loop")).run("sort the cubes by colour", env)
 res.status, env.verdict()["n_sorted"]                            # ('done', 3)

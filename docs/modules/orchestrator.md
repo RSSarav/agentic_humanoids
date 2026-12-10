@@ -119,7 +119,11 @@ the joint limit cuts short is `TASK_FAILED` / `TARGET_UNREACHABLE`. UI events (M
 the pick runtimes feed a `StateSampler` (`state.jsonl`) and the run video emits `video` start / stop (the stop just
 before `task_complete`) and stamps `video_frame` on every event (schema: [schemas.md](schemas.md#ui-events-m7)). `agent_env.SkillToolEnv` is the agent loop's
 `ToolEnv` over API-2 (each tool call -> one `execute_skill` on the same runtime), so the agent drives `rotate_wrist`,
-`pick_side_table` and `place` in sim.
+`pick_side_table` and `place` in sim. P1: `SkillToolEnv(runtime, perceiver=None, *, run_dir, seed, on_call, events, target_yaw=False, vlm=None)` targets
+object skills at a camera perceiver's perceived positions (`world_target`; `PERCEPTION_FAILED` for an unseen cube, the
+layout for fixture classes) and serves `locate` / `inspect`; `pick.instruction.SortCameraPerceiver`,
+`sort_perception_config`; `run_agent_sort(..., perceiver=None, vlm=None)`; `sort_run.py --perception <backend>`; pick
+option `target_yaw_rad` (perceived box yaw).
 
 API-3 is a state machine (`state_machine.py`, `TRANSITIONS` is the single source of truth): OBSERVE -> PERCEIVE ->
 DECIDE (agent provider: `replay` by default, or any provider from `configs/pipeline.yaml` / `--provider`) -> GROUND -> VALIDATE -> EXECUTE_SKILL ->
