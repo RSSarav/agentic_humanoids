@@ -20,7 +20,8 @@ Example:
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from agentic_humanoids.agent.predicates import DEFAULT_ARITY, parse_predicate
@@ -55,6 +56,8 @@ class AgentSkill:
     #   properties of an object-less parametric skill (rotate_wrist: side, axis, angle_deg, target_deg); a loop tool only
     arguments_required: tuple[str, ...] | None = None  # semantics ``arguments_required``: the tool schema's ``required``
     #   (None = every argument; rotate_wrist: side, axis, plus exactly one of angle_deg / target_deg checked by the skill)
+    deployment_executable: bool = False  # a ``planned`` skill the deployment runs (``AgentConfig.executable_skills``,
+    #   :meth:`AgentRegistry.for_deployment`); the catalogue status and every text the agent sees stay unchanged
 
     @property
     def takes_arguments(self) -> bool:
@@ -85,15 +88,17 @@ class AgentSkill:
 
     @property
     def executable(self) -> bool:
-        """True if the catalogue status is ``supported`` or ``experimental`` (``planned`` / ``unsupported`` are
-        plan-only for the plan-mode validator).
+        """True if the catalogue status is ``supported`` or ``experimental``, or the deployment runs this ``planned``
+        skill (``deployment_executable``); otherwise (``planned`` / ``unsupported``) plan-only for the plan-mode validator.
 
         Example:
             >>> r = load_agent_registry("all_skills")
             >>> (r.get("reach").executable, r.get("sit").executable, r.get("place").executable)
             (True, False, False)
+            >>> r.for_deployment(["place"]).get("place").executable
+            True
         """
-        return self.in_registry and self.status in ("supported", "experimental")
+        return self.in_registry and (self.status in ("supported", "experimental") or self.deployment_executable)
 
     @property
     def takes_object(self) -> bool:
@@ -173,6 +178,45 @@ class AgentRegistry:
             ['press_button']
         """
         return [self.skills[k] for k in self.enabled_ids()]
+
+    def for_deployment(self, executable_skills: Sequence[str] = (), extra_accepts: Mapping[str, Sequence[str]] | None = None) -> AgentRegistry:
+        """This registry as a deployment configures it (``AgentConfig.executable_skills`` / ``extra_accepts``).
+
+        ``executable_skills``: ``planned`` catalogue skills the deployment runs with the orchestrator's executor kind
+        (the sort's engineered ``place``); they become :attr:`AgentSkill.executable`, while their status (the tool text
+        ends "Status: planned.") and description stay the catalogue's. ``extra_accepts``: scene classes the deployment
+        adds to a skill's ``accepts_classes`` (the sort's ``cube`` / ``bucket``, as ``configs/agent/loop.yaml``
+        ``tools.extra_accepts`` does for the loop tools). Unknown ids and ``unsupported`` skills raise ``ValueError``;
+        with nothing to change ``self`` is returned.
+
+        Example:
+            >>> reg = load_agent_registry("all_skills")
+            >>> d = reg.for_deployment(["place"], {"pick_side_table": ["cube"], "place": ["bucket"]})
+            >>> d.get("place").executable, d.get("place").status, d.get("place").description == reg.get("place").description
+            (True, 'planned', True)
+            >>> d.get("pick_side_table").accepts_classes, reg.for_deployment() is reg
+            (('mug', 'ball', 'bottle', 'cube'), True)
+            >>> reg.for_deployment(["fly"])
+            Traceback (most recent call last):
+            ...
+            ValueError: executable_skills: 'fly' is not in the skill catalogue (configs/skills.yaml)
+        """
+        extra = {k: list(v) for k, v in (extra_accepts or {}).items() if v}
+        if not executable_skills and not extra:
+            return self
+        skills = dict(self.skills)
+        for field_name, ids in (("executable_skills", list(executable_skills)), ("extra_accepts", list(extra))):
+            for sid in ids:
+                if sid not in skills:
+                    raise ValueError(f"{field_name}: {sid!r} is not in the skill catalogue (configs/skills.yaml)")
+        for sid in executable_skills:
+            if skills[sid].status == "unsupported":
+                raise ValueError(f"executable_skills: {sid!r} is unsupported in the skill catalogue")
+            skills[sid] = replace(skills[sid], deployment_executable=True)
+        for sid, classes in extra.items():
+            acc = skills[sid].accepts_classes
+            skills[sid] = replace(skills[sid], accepts_classes=(*acc, *(c for c in classes if c not in acc)))
+        return AgentRegistry(skills, self.profile, self.source, self.version, list(self.warnings))
 
     def with_profile(self, profile: str) -> AgentRegistry:
         """Same skills under another profile.
