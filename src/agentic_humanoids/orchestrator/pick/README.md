@@ -473,6 +473,15 @@ runs used 0.032, the before-fix lead-in move, not the +22.3..+25.3 mm measured s
 | posture + standoff 0.030, lean 0.032 | 18/18 | 54/54 | 0 | - |
 | posture + standoff 0.045, lean 0 | 13/18 | 48/54 | 13 | 3 `pick:ik`, 2 `pick:tracking` |
 
+CPU fake sort with the measured lean (`execution.fake_settle_lean_m` 0.024 from the config; code of `7e50521` = `2d1ae7b`;
+`sort_run.py --fake --set sort.standoff_back_m=<v>`, 6 layouts x 3 seeds, one process per layout, walk gain 0.8, clifford CPU):
+
+| standoff | full sorts | cubes | picks with an approach walk | failures (episode: cubes not sorted) |
+|---|---|---|---|---|
+| 0 | 12/18 | 47/54 | 0 | 4 `pick_side_table:ik` (L1 s1, L3 s1, L4 s1, L5 s1: 2 cubes), 2 `pick_side_table:generation` (L0 s1, L2 s1) |
+| 0.030 | 16/18 | 52/54 | 1 | `pick_side_table:ik` (L1 s1), `pick_side_table:tracking` (L4 s2) |
+| 0.045 | 14/18 | 48/54 | 6 | 2 `pick_side_table:ik` (L4 s0, L5 s0: 2 cubes each), 2 `pick_side_table:tracking` (L0 s2, L4 s2) |
+
 In the fake the pelvis lands where the standoff minus the modelled lean puts it, with no further creep. On SONIC with
 fix 1 the first-pick planning pelvis stood +22.3..+25.3 mm ahead of the spawn (-4.7 mm from the stance at 0.030, -20.5 mm
 at 0.045); before the fix the later picks ran a median +29.6 mm (23.7-42.7 mm) ahead of the spawn.
