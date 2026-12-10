@@ -49,6 +49,18 @@ pipelines:                    # skills.yaml motion.pipeline -> variant -> bundle
   free:                       # free_motion (M3): text only, no target, so no reach gate
     reach: none
     variants: {free: free}
+  squat:                      # M14 squat: target-free, the preset fixes the pelvis low point
+    reach: none
+    variants: {stand: squat}
+  punch:                      # M14 punch: right wrist to a point ahead (DreamControl steps into it, as upstream wrist_boxing)
+    reach: none
+    variants: {approach: punch}
+  press_table:                # M14 tabletop downward press: stand in place, wrist hovers, descends onto the point, lifts
+    reach: none
+    variants: {stand: press_table}
+  place_generated:            # M14 generated place: stand in place, wrist held over the container opening
+    reach: none
+    variants: {stand: place_generated}
 
 # Skills whose pipeline resolves but which are not generated yet, with the reason (API-1 answers INVALID_REQUEST
 # skill_not_generatable). Data, not routing: remove an entry once the skill has a parity-tested bundle (M14).
@@ -162,3 +174,67 @@ bundles:
     extra: none
     config: motiongen
     bank: null                # no bank: bank_only mode is refused for free_motion
+
+  # M14: new skills as data. Bundles of the generic path only (impl: generic; the legacy engines run the press and pick
+  # bundles and know no other skill). Every profile name below is an existing one: no code per skill.
+  squat:                      # target-free + an absolute preset (pelvis_squat_fixed): DreamControlGenerator._free with that hint
+    generator: dreamcontrol
+    variant: stand
+    retarget: stand           # weights_stand
+    contact_rule: none
+    rule_params:
+      ground: per_frame
+      contact_frame_fraction: 0.205   # nominal contact frame ~40 of 195 = the preset's low point (t_contact 40)
+    refine: none
+    ik: none
+    import_task: Free         # adapter kind sim: no STAND_DRIFT check (a squat moves the knees, the feet stay)
+    hint_map: none
+    sampling: skill
+    extra: none
+    config: motiongen
+    bank: null
+  punch:
+    generator: dreamcontrol
+    impl: generic
+    variant: approach         # adapter kind sim: upstream wrist_boxing hints the fist 1.2-1.5 m ahead, so the person steps
+    retarget: approach
+    contact_rule: nearest_to_constraint
+    rule_params: {freeze_for: 0, search: 140, filters: []}   # contact = frame the wrist is nearest the hint; no hold
+    refine: none
+    ik: arm_target            # 130 correct_motion: the fist onto the requested point at the contact frame
+    import_task: Button_Press
+    hint_map: skill           # motiongen.yaml hint_frame.per_skill.punch
+    sampling: skill
+    extra: none
+    config: motiongen
+    bank: null
+  press_table:
+    generator: dreamcontrol
+    impl: generic
+    variant: stand            # adapter kind real: STAND_DRIFT checked (feet stay)
+    retarget: stand
+    contact_rule: nearest_to_constraint
+    rule_params: {freeze_for: 10, search: 140, filters: []}  # hold the press 10 frames (0.5 s) at contact
+    refine: none
+    ik: arm_target
+    import_task: Button_Press
+    hint_map: skill           # hint_frame.per_skill.press_table
+    sampling: skill
+    extra: none
+    config: motiongen
+    bank: null
+  place_generated:
+    generator: dreamcontrol
+    impl: generic
+    variant: stand
+    retarget: stand
+    contact_rule: nearest_to_constraint
+    rule_params: {freeze_for: 10, search: 140, filters: []}
+    refine: none
+    ik: arm_target            # the wrist onto the release point at the contact frame
+    import_task: Button_Press
+    hint_map: skill           # hint_frame.per_skill.place_generated
+    sampling: skill
+    extra: none
+    config: motiongen
+    bank: null
