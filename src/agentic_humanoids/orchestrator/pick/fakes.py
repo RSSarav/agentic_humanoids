@@ -99,11 +99,11 @@ class KinematicPickRuntime(PickRuntimeBase):
         self.spec = spec
         self._objs = object_dicts(spec)
         self._pose = {k: Pose(np.asarray(v["pos"], dtype=np.float64), quat_from_yaw(v["yaw"])) for k, v in self._objs.items()}
-        self._grasp = AttachGrasp(GraspConfig.from_yaml(), {k: (v["shape"], v["size"]) for k, v in self._objs.items()})
-        self._pick_det = self._basket_det = None
+        self._grasp = AttachGrasp(GraspConfig.from_yaml(), {k: (v["shape"], v["size"]) for k, v in self._objs.items()}, side=self.side)
+        self._pick_det = self._basket_det = self._cont_det = None
 
-    def set_grasp_side(self, side: str) -> None:
-        """Grasping hand.
+    def set_grasp_side(self, side: str, attach_rule: str | None = None, snap: bool | None = None) -> None:
+        """Grasping hand and attach rule / snap (as :meth:`IsaacPickRuntime.set_grasp_side`).
 
         Example:
             >>> from agentic_humanoids.orchestrator.pick.config import load_pick_config
@@ -111,7 +111,13 @@ class KinematicPickRuntime(PickRuntimeBase):
             >>> rt = KinematicPickRuntime(load_pick_config(), task_scene(load_pick_config(), "t061")); rt.set_grasp_side("left"); rt.side
             'left'
         """
+        from agentic_humanoids.orchestrator.pick.runtime import grasp_config_for
+        from agentic_humanoids.sim.grasp import AttachGrasp
+
         self.side = side
+        g = getattr(self, "_grasp", None)
+        if g is not None and g.attached is None:
+            self._grasp = AttachGrasp(grasp_config_for(attach_rule, snap), g.objects, side=side)
 
     def attached(self) -> str | None:
         """Attached object id.
@@ -123,6 +129,17 @@ class KinematicPickRuntime(PickRuntimeBase):
             True
         """
         return getattr(self, "_grasp", None) and self._grasp.attached
+
+    def grasp_refusals(self) -> dict[str, int]:
+        """Refused attach steps by reason (``AttachGrasp.refusals``).
+
+        Example:
+            >>> from agentic_humanoids.orchestrator.pick.config import load_pick_config
+            >>> from agentic_humanoids.orchestrator.pick.scenes import task_scene
+            >>> KinematicPickRuntime(load_pick_config(), task_scene(load_pick_config(), "t061")).grasp_refusals()
+            {'region': 0, 'speed': 0, 'snap': 0}
+        """
+        return dict(self._grasp.refusals)
 
     def attach_rel(self) -> Pose | None:
         """Attached object pose relative to the palm.
@@ -320,6 +337,7 @@ class KinematicPickRuntime(PickRuntimeBase):
                              root_quat=self.pelvis.quat.copy(), q=self.q.copy(), palm=pp, window=bool(self.window_open),
                              attached=-1 if att is None else ids.index(att), obj_pos=np.stack([self._pose[o].pos for o in ids]),
                              obj_quat=np.stack([self._pose[o].quat for o in ids]), terminated=False)  # fmt: skip
+        self._sample_state(self.pelvis.pos, self.pelvis.quat, self.q, self._pose)
 
     def _drop(self, oid: str) -> None:
         o = self._objs[oid]
@@ -330,7 +348,7 @@ class KinematicPickRuntime(PickRuntimeBase):
         if bb is not None and bb[0][0] <= p[0] <= bb[1][0] and bb[0][1] <= p[1] <= bb[1][1]:
             floor = float(bb[0][2])
         p[2] = floor + h
-        self._pose[oid] = Pose(p, self._pose[oid].quat)
+        self._pose[oid] = Pose(p, quat_from_yaw(float(quat_yaw(self._pose[oid].quat))))  # lands upright on a face
 
     def save_telemetry(self, path: str) -> str | None:
         """Write the recorder arrays (npz).

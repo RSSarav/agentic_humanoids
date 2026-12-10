@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Render a ``run_nl_demo.py`` output directory as one demo mp4 (sonic env, MuJoCo EGL, headless).
+"""Render a ``run_nl_demo.py`` output directory as one demo mp4 (sonic env, headless).
 
 Per case (in ``rows.jsonl`` order, one seed): a title card with the typed instruction, the replayed agent's plan and the
-task status, then each executed step as a kinematic replay of the *recorded* SONIC/Isaac robot state (not a new
-simulation) with the button wall and cap when the telemetry has them. Cases that execute nothing (clarification,
-refusal) are a title card only.
+task status, then the case's **Isaac RTX camera video** (``<case>/video/world_camera.mp4``, recorded by
+``run_nl_demo.py``; banner: sim time, skill, phase). Cases recorded before the Isaac cameras (no ``video/``) fall back,
+debug only, to a MuJoCo kinematic replay of the recorded robot state labelled ``KINEMATIC REPLAY - no physics``
+(``--replay`` forces the replay). Cases that execute nothing (clarification, refusal) are a title card only.
 
 Run:
     MUJOCO_GL=egl CUDA_VISIBLE_DEVICES=<gpu> .envs/sonic/bin/python scripts/orchestrator/render_nl_demo.py \
@@ -129,8 +130,23 @@ def step_frames(step_dir: Path, size: tuple[int, int], fps: float) -> np.ndarray
               "object_travel": {"button": travel}, "bar": (np.clip(travel / 0.01, 0, 1), "button travel (10 mm = full)")}  # fmt: skip
         label += f" (max travel {1000 * travel.max():.1f} mm)"
     cam = {"track": True, "distance": 3.0, "azimuth": 300.0, "elevation": -15.0, "lookat_z": 0.9, "smooth_s": 0.5}
-    fr, _ = render_frames(ex, None, label=label, size=size, fps_out=fps, camera=cam, **kw)
+    from agentic_humanoids.render.overlay import REPLAY_LABEL
+
+    fr, _ = render_frames(ex, None, label=label, size=size, fps_out=fps, camera=cam, kind_label=REPLAY_LABEL, **kw)
     return fr
+
+
+def isaac_video(case_dir: Path) -> Path | None:
+    """The case's Isaac camera video (``video/world_camera.mp4`` whose provenance says ``isaac_rtx``), else None.
+
+    Example:
+        >>> isaac_video(Path("/nonexistent")) is None
+        True
+    """
+    v, prov = case_dir / "video" / "world_camera.mp4", case_dir / "video" / "provenance.json"
+    if not (v.exists() and prov.exists()):
+        return None
+    return v if json.loads(prov.read_text()).get("source") == "isaac_rtx" else None
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -144,27 +160,35 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--run-dir", required=True)
     ap.add_argument("--out", required=True)
     ap.add_argument("--seed", type=int, default=0)
-    ap.add_argument("--size", nargs=2, type=int, default=[640, 360])
-    ap.add_argument("--fps", type=float, default=20.0)
+    ap.add_argument("--size", nargs=2, type=int, default=[1280, 720])
+    ap.add_argument("--fps", type=float, default=25.0)
     ap.add_argument("--card-s", type=float, default=2.5, help="minimum title-card time")
     ap.add_argument("--card-s-per-line", type=float, default=0.6, help="title-card time per text line")
+    ap.add_argument("--replay", action="store_true", help="debug: MuJoCo kinematic replay even when an Isaac video exists")
     a = ap.parse_args(argv)
     os.environ.setdefault("MUJOCO_GL", "egl")
-    from agentic_humanoids.render.video import write_video
+    from agentic_humanoids.sim.cameras.run_video import StreamWriter, decode_mp4
 
     run = Path(a.run_dir)
     size = (a.size[0], a.size[1])
     rows = [json.loads(x) for x in (run / "rows.jsonl").read_text().splitlines() if x.strip()]
     pl = json.loads((run / "summary.json").read_text()).get("pipeline") if (run / "summary.json").exists() else None
-    segs = []
+    w = StreamWriter(a.out, a.fps)  # streamed: 720p demos do not fit in memory as one array
+    sources = []
     for r in (r for r in rows if r["seed"] == a.seed):
         lines = card_lines(r, stages_line(pl, r), agent_label(run / f"{r['case_id']}_s{r['seed']}", r))
-        segs.append(card(lines, size, int(max(a.card_s, a.card_s_per_line * len(lines)) * a.fps)))
+        w.write(card(lines, size, int(max(a.card_s, a.card_s_per_line * len(lines)) * a.fps), font_size=max(14, size[1] // 30)))
+        vid = None if a.replay else isaac_video(run / f"{r['case_id']}_s{r['seed']}")
+        if vid is not None:
+            w.write(decode_mp4(vid, size, a.fps))
+            sources.append("isaac_rtx")
+            continue
         for d in sorted((run / f"{r['case_id']}_s{r['seed']}").glob("step*_*/"), key=lambda p: int(p.name[4:].split("_")[0])):
             if (d / "sim_telemetry.npz").exists() and (d / "step_result.json").exists():
-                segs.append(step_frames(d, size, a.fps))
-    out = write_video(np.concatenate(segs, axis=0), a.out, a.fps)
-    print(json.dumps({"out": out, "frames": int(sum(len(s) for s in segs)), "bytes": Path(out).stat().st_size}))
+                w.write(step_frames(d, size, a.fps))
+                sources.append("mujoco_replay")
+    out = w.close()
+    print(json.dumps({"out": out, "frames": w.frames, "sources": sources, "bytes": Path(out).stat().st_size}))
     return 0
 
 

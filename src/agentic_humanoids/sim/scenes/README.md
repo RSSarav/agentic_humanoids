@@ -1,6 +1,6 @@
 # `agentic_humanoids.sim.scenes`
 
-Task scenes (issues 065, 066, 067.1, 067.2): pure-python specs built from ``configs/sim/scenes/*.yaml``.
+Task scenes (issues 065, 066, 067.1, 067.2, 160): pure-python specs built from ``configs/sim/scenes/*.yaml``.
 
 ``build_scene(name, seed, **kw)`` dispatches to the scene builders; every builder returns a
 :class:`~agentic_humanoids.sim.scenes.base.SceneSpec`.

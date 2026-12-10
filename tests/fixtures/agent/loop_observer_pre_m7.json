@@ -1,0 +1,206 @@
+[
+ [
+  "tool_call_start",
+  {
+   "arguments": {
+    "object_id": "cube_red"
+   },
+   "id": "c1_0",
+   "name": "pick_side_table",
+   "turn": 1
+  }
+ ],
+ [
+  "tool_call_result",
+  {
+   "call_id": "c1_0",
+   "data": {
+    "grasp_mode": "attach",
+    "state": {
+     "holding": "cube_red",
+     "placed": {}
+    }
+   },
+   "error_code": null,
+   "message": "picked cube_red",
+   "ok": true,
+   "turn": 1
+  }
+ ],
+ [
+  "tool_call_start",
+  {
+   "arguments": {
+    "object_id": "bucket_red"
+   },
+   "id": "c2_0",
+   "name": "place",
+   "turn": 2
+  }
+ ],
+ [
+  "tool_call_result",
+  {
+   "call_id": "c2_0",
+   "data": {
+    "grasp_mode": "attach",
+    "state": {
+     "holding": null,
+     "placed": {
+      "cube_red": "bucket_red"
+     }
+    }
+   },
+   "error_code": null,
+   "message": "placed cube_red in bucket_red",
+   "ok": true,
+   "turn": 2
+  }
+ ],
+ [
+  "tool_call_start",
+  {
+   "arguments": {
+    "object_id": "cube_green"
+   },
+   "id": "c3_0",
+   "name": "pick_side_table",
+   "turn": 3
+  }
+ ],
+ [
+  "tool_call_result",
+  {
+   "call_id": "c3_0",
+   "data": {
+    "grasp_mode": "attach",
+    "state": {
+     "holding": "cube_green",
+     "placed": {
+      "cube_red": "bucket_red"
+     }
+    }
+   },
+   "error_code": null,
+   "message": "picked cube_green",
+   "ok": true,
+   "turn": 3
+  }
+ ],
+ [
+  "tool_call_start",
+  {
+   "arguments": {
+    "object_id": "bucket_green"
+   },
+   "id": "c4_0",
+   "name": "place",
+   "turn": 4
+  }
+ ],
+ [
+  "tool_call_result",
+  {
+   "call_id": "c4_0",
+   "data": {
+    "grasp_mode": "attach",
+    "state": {
+     "holding": null,
+     "placed": {
+      "cube_green": "bucket_green",
+      "cube_red": "bucket_red"
+     }
+    }
+   },
+   "error_code": null,
+   "message": "placed cube_green in bucket_green",
+   "ok": true,
+   "turn": 4
+  }
+ ],
+ [
+  "tool_call_start",
+  {
+   "arguments": {
+    "object_id": "cube_blue"
+   },
+   "id": "c5_0",
+   "name": "pick_side_table",
+   "turn": 5
+  }
+ ],
+ [
+  "tool_call_result",
+  {
+   "call_id": "c5_0",
+   "data": {
+    "grasp_mode": "attach",
+    "state": {
+     "holding": "cube_blue",
+     "placed": {
+      "cube_green": "bucket_green",
+      "cube_red": "bucket_red"
+     }
+    }
+   },
+   "error_code": null,
+   "message": "picked cube_blue",
+   "ok": true,
+   "turn": 5
+  }
+ ],
+ [
+  "tool_call_start",
+  {
+   "arguments": {
+    "object_id": "bucket_blue"
+   },
+   "id": "c6_0",
+   "name": "place",
+   "turn": 6
+  }
+ ],
+ [
+  "tool_call_result",
+  {
+   "call_id": "c6_0",
+   "data": {
+    "grasp_mode": "attach",
+    "state": {
+     "holding": null,
+     "placed": {
+      "cube_blue": "bucket_blue",
+      "cube_green": "bucket_green",
+      "cube_red": "bucket_red"
+     }
+    }
+   },
+   "error_code": null,
+   "message": "placed cube_blue in bucket_blue",
+   "ok": true,
+   "turn": 6
+  }
+ ],
+ [
+  "tool_call_start",
+  {
+   "arguments": {
+    "summary": "sorted 3 objects by colour"
+   },
+   "id": "c7_0",
+   "name": "done",
+   "turn": 7
+  }
+ ],
+ [
+  "tool_call_result",
+  {
+   "call_id": "c7_0",
+   "data": {},
+   "error_code": null,
+   "message": "done",
+   "ok": true,
+   "turn": 7
+  }
+ ]
+]

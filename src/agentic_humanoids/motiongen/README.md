@@ -53,7 +53,8 @@ GENERATION_FAILED, NO_FEASIBLE_CANDIDATE); nothing raises across the boundary. C
 
 Config fingerprints (no model, any env): `expected_config_hash(req, cfg=None) -> str` is the `provenance.config_hash`
 that `generate_motion(req, cfg=cfg)` records (button skills hash `load_config(cfg)`; pick skills the same config with
-`pick.yaml` attached; both add the bytes of `ranking.yaml`, `ik.yaml`, the sampling file and `configs/skills.yaml`). It
+`pick.yaml` attached; both add the bytes of `ranking.yaml`, `ik.yaml`, the sampling file, `configs/skills.yaml` and
+`configs/motiongen/constraint_presets.yaml`). It
 raises `AHError` INVALID_REQUEST (does not validate / skill without a generation pipeline) or UNKNOWN_SKILL; otherwise
 it returns the hash of the config `generate_motion` runs with, also for failed results that record none
 (GENERATION_FAILED, target / option errors). `hint_files_sha16(req, cfg=None) -> str | None` digests the BYTES of the
@@ -71,6 +72,11 @@ slower retarget (about +40 s per K=8 request) and a ~4.3 min first compile; use 
 repeat bit-exactly on identical inputs; only the PyRoki/JAX retarget solve differs without XLA deterministic ops (~1e-4
 rad, amplified to ~0.04 rad by the refine). Call `load_models` first in a process: a JAX backend started earlier ignores
 the flag (`LoadedModels.determinism["late"]` says so). Probe: `scripts/motiongen/determinism_probe.py`.
+
+Other `api` helpers (no model): `resolve_target(req) -> ResolvedTarget` (robot_base target + arm),
+`check_reachability(variant, target_rb, side, cfg)`, `request_reachability(req, cfg=None)` (the 037 gate a request
+would hit, button and pick; the API-1 server's pre-flight), `generatable_skills()` (`press_button`,
+`press_button_stand`, `pick_side_table`, `pick_top_table`, `pick_ground`), `config_hash(cfg)`.
 
 Lower-level entry points: `pipelines.button.generate_button_candidates(target, frame, variant, seed, K, params=...)`
 (27-DoF candidate dicts, no IK/ranking), `ranking.rank(list[RankCandidate]) -> RankedResult`,
@@ -91,10 +97,11 @@ Lower-level entry points: `pipelines.button.generate_button_candidates(target, f
 | `blas.py` | limits numpy's OpenBLAS pool around small IK solves (64 threads cost ~6 s per solve on a loaded host) |
 | `determinism.py` | `generation.deterministic` switch (XLA deterministic ops / torch deterministic algorithms), applied by `load_models` |
 | `config.py` | loads `configs/motiongen/motiongen.yaml`, repo/TrajGen paths |
-| `registry.py` + `configs/skills.yaml` | skill registry (issue 030): 8 skills, status, prompts, templates, aliases, version hash (pick variants: `configs/motiongen/pick.yaml`) |
+| `registry.py` + `configs/skills.yaml` | skill registry (issue 030): 11 skills (incl. `play_motion`, `walk_to`, `rotate_wrist`), status, prompts, templates, aliases, version hash (pick variants: `configs/motiongen/pick.yaml`). Since M1 the file is the version-2 skill catalogue (`src/agentic_humanoids/skills/`) and the registry is its `legacy_view`, field for field equal to the version-1 registry |
 | `hint_frame.py` | robot_base/world/pelvis target <-> HumanML3D hint frame, per-skill human_from_robot maps, boxes (031.1); `file` profile + optional `calibration_key` (a map of a multi-map set) and its `hint_clip` (`HintPoint.clipped`) |
 | `calibration.py` + `configs/motiongen/hint_calibration.yaml` | 031.2 hint -> hand calibration: map fits (offset / height_affine / per_axis / affine / height_quadratic), leave-one-hint-out CV, inverse checks, the calibration set and its loader switch (`calibration_overrides`, `with_calibration`; opt-in for every key except `press_button`; `default_keys` lists the keys the default configs read) |
-| `hints.py` | bit-exact port of the upstream hint functions as templates (032.1) |
+| `hints.py` | bit-exact port of the upstream hint functions as templates (032.1); since M1 `build_hint` builds from the skill's constraint preset (`constraints.py`) and `TEMPLATES` is the parity oracle and the `preset_impl: legacy` fallback |
+| `constraints.py` + `configs/motiongen/constraint_presets.yaml` | M1 generic constraint builder: `load_presets()`, `build_control(preset, target)` -> `(control (J,196,3), joint_ids, t_contact)`, `preset_impl()`; `HML_AXES` maps robot axes fwd/left/up to HumanML3D z/x/y. Bit-identical to the 11 templates over the upstream grids (`tests/unit/test_motiongen_constraints_parity.py`) |
 | `sampling.py` | `SamplingParams` validators + documented step totals (033.1) |
 | `sampler.py` | `OmniControlSampler`: model loaded once, SMPL-free (032.2) |
 | `trajgen_env.py` | puts the read-only TrajGen on `sys.path`, cwd guard for its relative reads |
@@ -103,6 +110,7 @@ Lower-level entry points: `pipelines.button.generate_button_candidates(target, f
 | `upstream_adapted/button_refine.py` | adapted refine scripts as functions + `refine_stand_batch` (K candidates, one Adam loop) |
 | `refine_equivalence.py` + `configs/motiongen/refine_equivalence.yaml` | 032.3 stand-refine equivalence: runs the upstream `Button_Press_real1/refine_motions.py` verbatim (subprocess), our refine on another pytorch_kinematics, joint / task-space / cost metrics and bounds (test + probe only, never used at runtime) |
 | `pipelines/button.py` | `generate_button_candidates`, `ButtonEngine` (032.3) |
+| `free_probe.py` + `configs/motiongen/free_motion_probe.yaml` | M0e free-text probe: config, generic retarget postprocess (ground shift only, no task filters), tracking selection, contact-sheet tiling, GO rule (section "Free-text probe") |
 | `pick/` + `configs/motiongen/pick.yaml` | pick skills 038/039/040 (section "Pick skills"): `config`, `hint_templates`, `reach`, `metrics`, `convert`, `retarget`, `refine`, `pipeline` (`PickEngine`), `ik_carry` (130 IK + correction carried through the lift), `api` (API-1 branch), bank via `cache.MotionBank` |
 | `ik/` | reachability map (037) and target-correcting arm IK (130); owned by WS-ik, see `ik/README.md` |
 | `service/` | API-1 client/server glue; owned by WS-api1 |
@@ -117,7 +125,8 @@ writes the shipped file), `determinism_probe.py` (per-stage GPU determinism chec
 results, sonic env), `m2a_report.py` (writes the M2A results report incl. exact re-run commands),
 `run_button_pipeline.py` / `render_candidates.py` (raw 27-DoF candidates; `--profile` / `--offset` replace the hint map
 of the variant's skill, `hint_frame.per_skill.<skill>`, and `summary.json` records the profile the candidates used),
-`ref_generate.py` (upstream CLI reference for the sampler test), `smoke_retarget.py`, `calib_study.py` (031.2: grid sweep through API-1, wide hint-space grid,
+`probe_free_motion.py` (M0e free-text probe: generate / track / render / report stages), `ref_generate.py` (upstream CLI reference for the sampler test), `smoke_retarget.py`, `refine_equivalence_probe.py` (032.3 probe), `pick_experiments.py` / `pick_report.py` /
+`render_pick_clip.py` (pick study, report, clip), `calib_study.py` (031.2: grid sweep through API-1, wide hint-space grid,
 fit, held-out A/B against `study.baseline`; `main(argv, models)` for a CPU dry run) + `calib_report.py` (writes
 the calibration report).
 
@@ -178,24 +187,49 @@ the calibration report).
 
 ## Skills (configs/skills.yaml)
 
+Since M1 `configs/skills.yaml` is the version-2 catalogue (`src/agentic_humanoids/skills/README.md`). The columns
+below are its legacy view (`load_registry()`): "hint template" is the entry's constraint preset in
+`configs/motiongen/constraint_presets.yaml`, "pipeline" its `motion.pipeline` (or, for a skill that generates nothing,
+the executor backend).
+
+
 | skill_id | status | agent | hint template | pipeline | note |
 |---|---|---|---|---|---|
 | press_button | supported | yes | wrist_press | button_approach | walk up, press, retract (upstream Button_Press_sim) |
 | press_button_stand | supported | yes | wrist_press_stand | button_stand | pelvis held, stand in place (upstream Button_Press_real) |
-| reach | experimental | no | wrist_reach_hold | button_approach | press schedule without the retract; no upstream generator |
+| reach | experimental | no | wrist_reach_hold | button_approach | press schedule without the retract; no upstream generator; not in `api.generatable_skills()`, so `generate_motion` does not run it |
 | pick_side_table | experimental | no | wrist_hold_lift (approach) / wrist_lift_stand (stand) | pick_side | 038; variants stand / approach / auto (pick.yaml) |
 | pick_top_table | experimental | no | wrist_top_lift_stand | pick_top | 039 research skill; top-approach gate |
 | pick_ground | experimental | no | wrist_ground_pick | pick_ground | 040 research skill; grasp points >= ~0.25 m only |
-| kick_ball, sit | unsupported | no | foot_kick / none | none | scene + detector only |
+| kick_ball, sit | unsupported | no | foot_kick / pelvis_sit | none | scene + detector only; `pelvis_sit` is not in `hints.TEMPLATES` (no generator) |
 | play_motion | experimental | yes | none | none | 155: `target_kind: named_clip`; plays a shipped SONIC example clip by name through API-2 (`orchestrator/play_motion.py`); nothing is generated, so `hint_template`, `pipeline` and `text_prompt` must be null (the only kind allowed to omit them; `SkillSpec` and `validate_refs` enforce it) |
+| rotate_wrist | experimental | no (loop tool) | none | mechanical | wave2: `pipeline: mechanical`, `target_kind: joint_command`; the orchestrator builds the reference from the current pose (`orchestrator/wrist.py`: one wrist joint, minimum jerk); nothing is generated (`generates == False`, `hint_template` / `text_prompt` null, enforced by `SkillSpec`) |
 
 Hint templates ready for skills not yet registered (bit-exact against upstream, `tests/unit/test_motiongen_hints_squat_punch.py`):
 `pelvis_squat` / `pelvis_squat_short` (161, upstream `pelvis_squat_real` indices 0-4 / 5-9: pelvis held at the target
 on frames [36,44) / [38,42); prompt "A person squats in place and stands up.") and `wrist_punch` (160, upstream
 `wrist_boxing`: right wrist at the target on [20,40); prompt "a person performs a single boxing punch with his right hand").
 
-Add a skill: add a block to `configs/skills.yaml` (prompt copied verbatim from upstream; a test greps for it), add a
-template to `hints.TEMPLATES` if needed, add a pipeline id to `pipelines.PIPELINE_IDS`, run the unit tests.
+## Extending this module
+
+- **New generated skill:** (1) add an entry to `configs/skills.yaml` (catalogue v2: `status`, `status_reason`,
+  `target` {kind, effector, workspace, ...}, `motion` {`text` copied verbatim from upstream: a test greps for it;
+  `preset`, `hint_box_hml`, `pipeline`, variants}, `executor`, `detector`, `agent`; see
+  `src/agentic_humanoids/skills/README.md`); (2) name an existing constraint preset, or add one to
+  `configs/motiongen/constraint_presets.yaml` (data: joint, window, position, contact rule) and, when it reproduces an
+  upstream function, a bit-exact test against upstream like `tests/unit/test_motiongen_hints_squat_punch.py`; (3) add the pipeline id to `pipelines.PIPELINE_IDS` and its module
+  under `pipelines/`; (4) make `api.generate_motion` route it (`api.SKILL_VARIANT` for button-style skills, or a branch
+  like `pick/api.py`) so it appears in `generatable_skills()`; (5) a per-skill hint map in
+  `configs/motiongen/motiongen.yaml` `hint_frame.per_skill` and, if needed, `generation.skill_sampling`; (6) a reachability
+  model in `ik/` if the effector differs. `Registry.validate_refs()` reports unresolved template / pipeline ids.
+- **Non-generated skill** (like `play_motion`): no `motion` section, `executor.kind` `named_clip`; execution lives in
+  the orchestrator. A skill whose reference the orchestrator builds itself uses `executor.kind: mechanical` (legacy
+  `pipeline: mechanical`, `registry.MECHANICAL`, like `rotate_wrist`) or `walk` (legacy `sonic_planner`, `walk_to`);
+  the schema rejects a motion section on these kinds, and `generates` is False.
+- **New ranking term:** `ranking.register_scorer(name)` + a weight in `configs/motiongen/ranking.yaml`.
+- Contracts: outputs are `CanonicalMotion` (29 joints MuJoCo order, wxyz, soles at z = 0, +0.035 m applied once by the
+  adapter importer); data leaves the trajgen env only as `.npz` + JSON; new numbers go in `configs/motiongen/`; picks
+  must report `grasp_mode: attach`. Run the CPU tests above, and the GPU tests for sampler / pipeline changes.
 
 ## Pick skills (038/039/040)
 
@@ -244,7 +278,8 @@ Decisions (pick numbers: `docs/results.md`, Generation):
   (`Pick_real1/refine_motions_top.py`: palm-down orientation cost, 0.15 m descent, table collision), not diffusion.
 * Ground pick: the 037 maps (waist fixed) reach grasp points >= ~0.25 m above the floor from the measured crouch; lower
   ground objects answer TARGET_UNREACHABLE (out of workspace), never generated.
-* Calibration per profile (`configs/motiongen/calib_pick_<profile>.yaml`, provisional, by `pick_experiments.py calib`;
+* Calibration per profile (`configs/motiongen/calib_pick_<profile>.yaml`: `calib_pick_side_stand`, `calib_pick_side_approach`,
+  `calib_pick_top_stand`, `calib_pick_ground`; provisional, by `pick_experiments.py calib`;
   walk-up from the 67 shipped Pick_sim2 clips: hand = hint + (0.074, 0.012, -0.172), rms 4.4 cm).
 * Pick bank: `runs/motiongen/bank_pick/v1` (entries keyed `<skill>:<profile>`, right-handed), `options.mode = bank_only`.
 
@@ -315,6 +350,84 @@ It is the recommended change for the code freeze, for the STAND skill only (per-
 feasible candidate: the press lands too late), so the shared default stays. Without any burst 20-32 pp more candidates are gated; ddim50/ddim25 with the upstream schedule also pass
 but sample in 49-56 s (the 500-step burst still lands on 10 steps); 10 steps cost 3.6-5.3 cm.
 
+## Free-text probe (M0e)
+
+Question: with a text prompt and **no spatial hint**, how often does the existing pipeline give a motion that the
+adapter accepts and SONIC tracks without falling? This decides whether a `free_motion` skill can be offered to the agent
+(plan `docs/plan_generalist_mvp.md`, ticket M0e; pre-registered rule: GO if survival >= 70 %).
+
+Pipeline (`scripts/motiongen/probe_free_motion.py`, numbers in `configs/motiongen/free_motion_probe.yaml`, helpers in
+`free_probe.py`): 20 everyday prompts x K = 4 text-only samples (`OmniControlSampler.sample(texts, None)`, seed 0,
+ddim100, one batch; upstream skips spatial guidance when there is no hint) -> `ButtonRetargeter.retarget(motion, None,
+"approach", postprocess=make_free_postprocess(...))` (the one-line `hint_abs=None` guard; the hook keeps the solve and
+only grounds it, lowest link origin at z = 0 per frame, no grab detection, freeze or task filters) -> adapter import
+(`import_dc_dict`, task `Button_Press` for the effector layout, kind `sim` so no STAND_DRIFT check, contact frame = middle
+frame) -> CanonicalMotion; adapter-valid = `validation.passed`. Then 2 samples per prompt (valid first) tracked in Isaac
+SONIC from a standing start with the `play_motion` settings (lead-in 1 s, hold 1 s, DR off, pushes off, SONIC
+terminations on, seed 0); survival = status `ok`. Contact sheet: reference of the first tracked sample per prompt,
+6 key frames, MuJoCo EGL.
+
+Measured on bluesclues GPU 9, 2026-12-09 (branch `wave1/m0e-free-motion`, `runs/motiongen/free_probe/v1/`):
+
+| measure | value |
+|---|---|
+| sampling, 80 samples in 3 chunks of <= 32 | 21.6 s (model load 4.4 s) |
+| retarget, 80 samples (incl. the first-solve JAX compile) | 263.5 s |
+| adapter-valid | **51/80 (63.8 %)**; 16/20 prompts have at least one valid sample |
+| tracked runs, SONIC status `ok` (survival) | **36/40 (90.0 %) -> GO** (threshold 70 %) |
+| runs without a fall | 38/40 (95.0 %): 2 `fell` (SONIC termination), 2 `invalid` (tracker refused the start pose) |
+| survival of adapter-valid samples only | 30/30 |
+| `mpjpe_l` of the 36 `ok` runs | median 17.6 mm, p90 29.2 mm, max 40.4 mm |
+| SONIC wall time | ~40 s per run, 68 s start-up |
+
+Adapter error codes over the 29 invalid samples (one sample can have several): PENETRATION 15, JOINT_VEL 12, JUMP 5,
+ROOT_SPEED 5, SKATE 1, JOINT_LIMIT 1.
+
+| # | prompt | adapter-valid | SONIC ok |
+|---|---|---|---|
+| 0 | a person waves with the right hand | 4/4 | 2/2 |
+| 1 | a person does jumping jacks | 0/4 (PENETRATION 27-30 mm) | 2/2 |
+| 2 | a person bows | 4/4 | 2/2 |
+| 3 | a person claps their hands | 4/4 | 2/2 |
+| 4 | a person raises both arms above the head | 1/4 (shoulder pitch 37-46 rad/s) | 2/2 |
+| 5 | a person walks forward a few steps | 3/4 | 2/2 |
+| 6 | a person turns around in place | 0/4 (waist yaw ~91 rad/s, root yaw 14-16 rad/s) | 0/2 (fell) |
+| 7 | a person squats down and stands back up | 0/4 (PENETRATION 35-56 mm) | 1/2 (1 refused: feet 43 mm below floor) |
+| 8 | a person stretches their arms out to the sides | 1/4 (shoulder yaw ~50 rad/s) | 2/2 |
+| 9 | a person waves with the left hand | 3/4 | 2/2 |
+| 10 | a person nods and points forward with the right hand | 4/4 | 2/2 |
+| 11 | a person kicks forward with the right leg | 2/4 | 2/2 |
+| 12 | a person punches forward with the left hand | 3/4 | 2/2 |
+| 13 | a person steps to the left and then back to the right | 3/4 | 2/2 |
+| 14 | a person reaches up high with the right hand | 3/4 | 2/2 |
+| 15 | a person crosses their arms in front of the chest | 4/4 | 2/2 |
+| 16 | a person shrugs their shoulders | 4/4 | 2/2 |
+| 17 | a person marches in place | 0/4 (PENETRATION 21-36 mm) | 1/2 (1 refused: feet 32 mm below floor) |
+| 18 | a person bends forward and touches the knees | 4/4 | 2/2 |
+| 19 | a person salutes with the right hand | 4/4 | 2/2 |
+
+What the numbers do not say:
+* Survival is "did not fall", not "did what was asked". Nothing measures prompt fidelity. By eye on the contact sheet,
+  the wave, bow, clap, arms-up, stretch, point, punch and bend rows show the action; the squat, jumping-jacks, kick and
+  march rows show little visible change at the six key frames. Per-frame grounding also removes any flight phase by
+  construction (no real jump is possible).
+* One seed, DR off, no pushes, 2 runs per prompt, standing start. Valid samples were tracked first, so the 30/30 of
+  valid samples is the number that a filtered `free_motion` (reject adapter-invalid) would see; the 90 % counts the
+  invalid ones tracked for the prompts with < 2 valid samples.
+* "turns around in place": all 4 samples have a ~4.6 rad single-frame waist-yaw step (JUMP) and a root yaw rate of
+  14-16 rad/s. This looks like a yaw wrap in the retarget output, not a real motion; not diagnosed.
+* PENETRATION (feet below the floor after the +0.035 m fix) comes from grounding the lowest link *origin* per frame:
+  when the foot pitches (squat, march, jumping jacks) a sole corner goes below z = 0. The alternative `ground: clip_min`
+  is implemented but was not measured.
+
+Re-run (cluster, from the repo root; each stage its own process):
+```bash
+scripts/cluster/ah_remote.sh run m0e_generate -- .envs/trajgen/bin/python scripts/motiongen/probe_free_motion.py --stage generate
+scripts/cluster/ah_remote.sh run m0e_track    -- .envs/sonic/bin/python   scripts/motiongen/probe_free_motion.py --stage track
+scripts/cluster/ah_remote.sh run m0e_render   -- env MUJOCO_GL=egl .envs/sonic/bin/python scripts/motiongen/probe_free_motion.py --stage render
+scripts/cluster/ah_remote.sh exec .envs/sonic/bin/python scripts/motiongen/probe_free_motion.py --stage report
+```
+
 ## Differences from upstream (details in each file header)
 
 - No viser servers; no cwd-relative scripts; all numbers in `configs/motiongen/`.
@@ -334,6 +447,8 @@ but sample in 49-56 s (the 500-step burst still lands on 10 steps); 10 steps cos
   in the press window 10 mm, hand orientation 5 deg, cost 2e-5, root 1.1 mm; planner review). The walk-up refine
   reproduces its shipped file (0.014 rad, 0.06 mm).
 - The retarget solver (`TrajGen/sample/retarget_helpers/_utils.py`) is imported unchanged, not copied.
+- `ButtonRetargeter.retarget` accepts `hint_abs=None` (text-only samples, M0e): the upstream hint scan only sets the
+  solver's `pick_point`, which `solve_retargeting` never reads.
 - JAX compile cache (`runs/motiongen/jax_cache`) is configured but cannot help the solver: jaxls uses host callbacks
   (CHOLMOD `pure_callback`, logging `debug.callback`) inside `jit_solve_retargeting`, and JAX does not persist
   executables with host callbacks. The first retarget solve of every new process compiles for ~2-3 min (~4.3 min with
@@ -351,9 +466,9 @@ but sample in 49-56 s (the 500-step burst still lands on 10 steps); 10 steps cos
 ```bash
 # CPU unit tests (sonic or trajgen env; every motiongen unit test file, ~1.5 min) + doctests (~5 s)
 PYTHONDONTWRITEBYTECODE=1 .envs/sonic/bin/python -m pytest -p no:cacheprovider -o addopts='' -q tests/unit/test_motiongen_*.py \
-  tests/unit/test_run_button_pipeline_cli.py
+  tests/unit/test_run_button_pipeline_cli.py tests/unit/test_free_motion_probe.py
 PYTHONDONTWRITEBYTECODE=1 .envs/sonic/bin/python -m pytest -p no:cacheprovider -o addopts='' -q --doctest-modules \
-  src/agentic_humanoids/motiongen/{config,registry,hint_frame,hints,sampling,api,cache,ranking,convert,mirror,bench,latency,latency_study,blas,determinism,sampler,calibration}.py \
+  src/agentic_humanoids/motiongen/{free_probe,config,registry,hint_frame,hints,sampling,api,cache,ranking,convert,mirror,bench,latency,latency_study,blas,determinism,sampler,calibration}.py \
   src/agentic_humanoids/motiongen/pipelines/{__init__,button}.py \
   src/agentic_humanoids/motiongen/pick/{__init__,config,hint_templates,reach,metrics,convert,pipeline,api,ik_carry}.py
 # pick skills only (CPU, fake pick engine; includes the bit-exact wrist_text_lift_real check)

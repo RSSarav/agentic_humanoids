@@ -31,13 +31,16 @@ Quaternions are **wxyz** everywhere. The only xyzw boundary is the SONIC motion-
 
 ## Public interface
 
-* `Pose(pos, quat_wxyz)`: `@` (compose), `.inverse()`, `.apply(points)`, `.rotate(vectors)`, `.matrix()`,
+* `Pose(pos=(0, 0, 0), quat=(1, 0, 0, 0))` (wxyz; `Pose.identity()`, `Pose.from_matrix()`, `Pose.from_rotation()`): `@` (compose), `.inverse()`, `.apply(points)`, `.rotate(vectors)`, `.matrix()`,
   `.to_dict()` / `Pose.from_dict()` (`{"pos", "quat_wxyz"}` is the `frame_pose_world` JSON form), `.almost_equal()`.
-* `FrameContext(pelvis_w, camera_w, robot_base_w, hml3d_origin_w, dc_gen_w)` and `.freeze_robot_base()`.
+* `FrameContext(pelvis_w=None, camera_w=None, robot_base_w=None, hml3d_origin_w=None, dc_gen_w=None)`, `.robot_base()` and `.freeze_robot_base()`; `Frame` enum.
 * `transform_point(p, from_frame, to_frame, ctx=None)`, `transform_points`, `transform_vector`,
-  `transform_pose`. All of them go through world.
-* `world_from_hml3d`, `hml3d_from_world`, `cv_from_usd_camera`, `make_robot_base`, and quaternion helpers
-  (`quat_mul`, `quat_rotate`, `quat_from_yaw`, `quat_yaw`, `quat_angle`, ...).
+  `transform_pose`, `frame_pose_world(frame, ctx=None)`. All of them go through world.
+* `world_from_hml3d(points, origin_w=None)`, `hml3d_from_world`, `cv_from_usd_camera`, `usd_from_cv_camera`,
+  `cv_pose_from_usd_pose`, `make_robot_base`, `yaw_only`, constants `HML3D_TO_ROBOT`, `CV_FROM_USD`, `IDENTITY_QUAT`.
+* Quaternion helpers (wxyz): `quat_normalize`, `quat_mul`, `quat_conj`, `quat_inv`, `quat_rotate`, `quat_to_mat`,
+  `mat_to_quat`, `quat_from_axis_angle`, `quat_from_yaw`, `quat_yaw`, `quat_canonical`, `quat_angle`,
+  `quat_wxyz_to_xyzw`, `quat_xyzw_to_wxyz`.
 
 ```python
 import numpy as np

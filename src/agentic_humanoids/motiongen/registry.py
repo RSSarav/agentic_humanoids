@@ -1,4 +1,8 @@
-"""Skill registry (issue 030): ``configs/skills.yaml`` -> validated :class:`SkillSpec` objects.
+"""Skill registry (issue 030): ``configs/skills.yaml`` -> validated :class:`SkillSpec` objects (version-1 view).
+
+Since M1 (plan_generalist_mvp) the file is the version-2 skill catalogue (:mod:`agentic_humanoids.skills`); this
+registry is its legacy view (:func:`agentic_humanoids.skills.legacy_view`), field for field equal to the version-1
+registry, so existing callers are unchanged until M2 moves them onto the catalogue.
 
 Single source of truth for generation (prompt, hint template, pipeline), execution (effector, contact semantics),
 success detection (detector id) and the agent (``list(for_agent=True)``). Pure python (pydantic + pyyaml): importable
@@ -34,7 +38,7 @@ from agentic_humanoids.common.errors import AHError, unknown_skill
 
 from .config import repo_root
 
-__all__ = ["SkillSpec", "Registry", "load_registry", "default_skills_path", "NAMED_CLIP", "SONIC_PLANNER"]
+__all__ = ["SkillSpec", "Registry", "load_registry", "default_skills_path", "NAMED_CLIP", "SONIC_PLANNER", "MECHANICAL"]
 
 #: ``target_kind`` of a skill that plays a shipped clip chosen by name (``play_motion``): nothing is generated, so
 #: ``hint_template``, ``pipeline`` and ``text_prompt`` must be null. The only kind allowed to omit a hint template.
@@ -42,6 +46,11 @@ NAMED_CLIP = "named_clip"
 #: ``pipeline`` of a skill that SONIC's kinematic planner executes from locomotion commands (``walk_to``,
 #: ``orchestrator.walk``): nothing is generated either, so ``hint_template`` and ``text_prompt`` must be null.
 SONIC_PLANNER = "sonic_planner"
+#: ``pipeline`` of a skill whose reference the orchestrator builds mechanically from the robot's current pose
+#: (``rotate_wrist``, ``orchestrator.wrist``: one joint on a minimum-jerk profile): nothing is generated, so
+#: ``hint_template`` and ``text_prompt`` must be null.
+MECHANICAL = "mechanical"
+NOT_GENERATED_PIPELINES = (SONIC_PLANNER, MECHANICAL)
 
 
 class HintBox(BaseModel):
@@ -61,6 +70,10 @@ class HintBox(BaseModel):
 class SkillSpec(BaseModel):
     """One skill. Fields follow issue 030; extras ``variants``, ``required_inputs``, ``hint_box_hml`` are ours.
 
+    ``status`` also accepts ``planned`` (catalogue v2: a skill that is described but not built; never agent-enabled,
+    never generated). ``variant`` is any name, but when ``variants`` is non-empty it must be one of them (M1: the old
+    ``stand | approach`` Literal is replaced by the skill's own variant list), so a new variant is data only.
+
     Example:
         >>> reg = load_registry()
         >>> s = reg.get("press_button_stand")
@@ -68,16 +81,25 @@ class SkillSpec(BaseModel):
         ('stand', [21, 0], 'wrist_press_stand')
         >>> s.hint_box_hml.hi
         (0.0, 1.2, 0.45)
+        >>> base = dict(effector={}, contact_semantics="none", target_kind="none")
+        >>> SkillSpec(skill_id="wave", status="planned", status_reason="idea", variant="seated",
+        ...           variants=["seated"], **base).variant
+        'seated'
+        >>> try:
+        ...     SkillSpec(skill_id="wave", status="supported", variant="seated", variants=["stand"], **base)
+        ... except ValueError as e:
+        ...     "is not one of variants" in str(e)
+        True
     """
 
     model_config = ConfigDict(extra="forbid")
     skill_id: str
-    status: Literal["supported", "experimental", "unsupported"]
+    status: Literal["supported", "experimental", "unsupported", "planned"]
     status_reason: str | None = None
     agent_enabled: bool = False
     text_prompt: str | None = None
     upstream_source: str | None = None
-    variant: Literal["stand", "approach"] | None = None
+    variant: str | None = None
     variants: list[str] = Field(default_factory=list)
     controlled_joints: list[int] = Field(default_factory=list)
     hint_template: str | None = None
@@ -98,29 +120,33 @@ class SkillSpec(BaseModel):
     def _reason_required(self) -> SkillSpec:
         if self.status != "supported" and not self.status_reason:
             raise ValueError(f"{self.skill_id}: status_reason is required when status != supported")
-        if self.status == "unsupported" and self.agent_enabled:
-            raise ValueError(f"{self.skill_id}: unsupported skills cannot be agent_enabled")
+        if self.status in ("unsupported", "planned") and self.agent_enabled:
+            raise ValueError(f"{self.skill_id}: {self.status} skills cannot be agent_enabled")
+        if self.variant is not None and self.variants and self.variant not in self.variants:
+            raise ValueError(f"{self.skill_id}: variant {self.variant!r} is not one of variants {self.variants}")
         if self.target_kind == NAMED_CLIP:
             stray = [k for k in ("hint_template", "pipeline", "text_prompt") if getattr(self, k) is not None]
             if stray:
                 raise ValueError(f"{self.skill_id}: a named_clip skill plays a shipped clip and must not set {stray}")
-        if self.pipeline == SONIC_PLANNER:
+        if self.pipeline in NOT_GENERATED_PIPELINES:
             stray = [k for k in ("hint_template", "text_prompt") if getattr(self, k) is not None]
             if stray:
-                raise ValueError(f"{self.skill_id}: a sonic_planner skill is not generated and must not set {stray}")
+                raise ValueError(f"{self.skill_id}: a {self.pipeline} skill is not generated and must not set {stray}")
         return self
 
     @property
     def generates(self) -> bool:
-        """False for a ``named_clip`` skill (it plays a shipped clip) or a ``sonic_planner`` skill (SONIC's planner
-        walks): nothing goes through API-1.
+        """False for a ``named_clip`` skill (it plays a shipped clip), a ``sonic_planner`` skill (SONIC's planner
+        walks) or a ``mechanical`` skill (the orchestrator builds the reference): nothing goes through API-1.
 
         Example:
             >>> reg = load_registry()
             >>> reg.get("play_motion").generates, reg.get("walk_to").generates, reg.get("press_button").generates
             (False, False, True)
+            >>> reg.get("rotate_wrist").generates
+            False
         """
-        return self.target_kind != NAMED_CLIP and self.pipeline != SONIC_PLANNER
+        return self.target_kind != NAMED_CLIP and self.pipeline not in NOT_GENERATED_PIPELINES
 
 
 def default_skills_path() -> Path:
@@ -181,7 +207,7 @@ class Registry:
             >>> [s.skill_id for s in load_registry().list(for_agent=True)]
             ['press_button', 'press_button_stand']
             >>> len(load_registry().list())
-            10
+            11
         """
         out = list(self.skills.values())
         if not for_agent:
@@ -190,10 +216,11 @@ class Registry:
         return [s for s in out if s.status in ok and s.agent_enabled]
 
     def validate_refs(self) -> dict[str, list[str]]:
-        """Check that ``hint_template`` and ``pipeline`` ids resolve; return ``{"unresolved": [...], "external": [...]}``.
+        """Check that ``hint_template`` (a constraint preset name) and ``pipeline`` ids resolve; return ``{"unresolved": [...], "external": [...]}``.
 
-        Unresolved ids are tolerated only for ``status == unsupported``; for others a ``ValueError`` is raised.
-        A ``named_clip`` skill (``play_motion``) or ``sonic_planner`` skill (``walk_to``) has no generation refs: it is
+        Unresolved ids are tolerated only for ``status`` ``unsupported`` or ``planned`` (an unresolved pipeline also for
+        ``experimental``); for others a ``ValueError`` is raised.
+        A ``named_clip`` (``play_motion``), ``sonic_planner`` (``walk_to``) or ``mechanical`` (``rotate_wrist``) skill has no generation refs: it is
         skipped here (the model validator already guarantees its ``hint_template`` is null).
         ``success_detector`` / ``workspace`` belong to other modules and are listed under ``external`` unchecked.
 
@@ -205,19 +232,22 @@ class Registry:
             False
         """
         from . import hints as _hints  # lazy name tables (numpy only)
+        from .constraints import load_presets, preset_impl
         from .pipelines import PIPELINE_IDS
+
+        templates = set(load_presets()) if preset_impl() == "constraints" else set(_hints.TEMPLATES)
 
         unresolved, external, bad = [], [], []
         for s in self.skills.values():
             if not s.generates:
                 external += [f"{s.skill_id}:{k}={getattr(s, k)}" for k in ("success_detector",) if getattr(s, k)]
                 continue
-            for kind, val, table in (("hint_template", s.hint_template, set(_hints.TEMPLATES)),
+            for kind, val, table in (("hint_template", s.hint_template, templates),
                                      ("pipeline", s.pipeline, set(PIPELINE_IDS))):
                 if val in table:
                     continue
                 unresolved.append(f"{s.skill_id}:{kind}={val}")
-                if s.status != "unsupported" and not (kind == "pipeline" and s.status == "experimental"):
+                if s.status not in ("unsupported", "planned") and not (kind == "pipeline" and s.status == "experimental"):
                     bad.append(f"{s.skill_id}:{kind}={val}")
             for kind in ("success_detector", "workspace"):
                 if getattr(s, kind):
@@ -232,7 +262,7 @@ class Registry:
         Example:
             >>> d = load_registry().dump()
             >>> sorted(d)[:2], len(d["skills"])
-            (['skills', 'version'], 10)
+            (['skills', 'version'], 11)
         """
         return {"version": self.version,
                 "skills": {k: v.model_dump(mode="json") for k, v in sorted(self.skills.items())}}
@@ -241,15 +271,25 @@ class Registry:
 def load_registry(path: str | Path | None = None) -> Registry:
     """Load and validate ``configs/skills.yaml`` (or ``path``).
 
+    A version-2 file (the skill catalogue, :mod:`agentic_humanoids.skills`) is read through
+    :func:`agentic_humanoids.skills.legacy_view`, so every entry equals the version-1 registry entry it replaced; a
+    version-1 file (no top-level ``version: 2``) is still read directly. ``version`` is the sha256 of the file bytes.
+
     Example:
         >>> reg = load_registry()
         >>> len(reg.skills), reg.get("sit").status
-        (10, 'unsupported')
+        (11, 'unsupported')
     """
     p = Path(path) if path else default_skills_path()
     raw = p.read_bytes()
     doc = yaml.safe_load(raw)
-    skills = {sid: SkillSpec(skill_id=sid, **body) for sid, body in doc["skills"].items()}
+    if isinstance(doc, dict) and doc.get("version") == 2:   # catalogue v2 (M1): the registry is its legacy view
+        from agentic_humanoids.skills.catalogue import catalogue_from_doc, legacy_view
+
+        cat = catalogue_from_doc(doc, raw, p)
+        skills = {sid: legacy_view(s, cat) for sid, s in cat.skills.items()}
+    else:                                                   # version-1 file (kept readable for the parity oracle)
+        skills = {sid: SkillSpec(skill_id=sid, **body) for sid, body in doc["skills"].items()}
     return Registry(skills, hashlib.sha256(raw).hexdigest(), p)
 
 

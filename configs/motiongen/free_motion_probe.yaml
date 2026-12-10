@@ -1,0 +1,54 @@
+# M0e probe: free-text (no spatial hint) OmniControl quality. Loaded by
+# agentic_humanoids.motiongen.free_probe.load_probe_config(); run by scripts/motiongen/probe_free_motion.py.
+# Pipeline per prompt: K text-only samples -> PyRoki retarget (generic, no task filters) -> adapter import ->
+# CanonicalMotion (adapter-valid = validation passed) -> SONIC tracking of a subset -> contact sheet (MuJoCo EGL).
+# Pre-registered decision: GO for the free_motion skill if survival_rate >= go_survival_min, where survival_rate =
+# tracked runs with status 'ok' (no ROBOT_FELL from our fall guard or SONIC's own termination, no fault/timeout)
+# divided by all tracked runs. Valid samples are tracked first; a prompt with no adapter-valid sample is still tracked
+# (its best invalid sample), so a prompt the generator cannot serve counts against the rate.
+config_version: 1
+out_dir: runs/motiongen/free_probe/v1   # per-stage outputs (git-ignored)
+seed: 0                                 # sampler seed (one batch of n_prompts * k samples)
+k: 4                                    # samples per prompt
+respacing: ddim100                      # same schedule as generate_motion's default (configs/motiongen/sampling.yaml)
+cfg_scale: 2.5                          # classifier-free guidance scale (sampler default)
+retarget_weights: approach              # weights_approach (root free to move) from configs/motiongen/motiongen.yaml
+ground: per_frame                       # per_frame: lowest link origin at z = 0 every frame (upstream button/pick
+                                        # convention; removes flight phases) | clip_min: one constant shift for the clip
+contact_frame_fraction: 0.5             # the adapter needs a contact frame; free motions have none -> middle frame
+adapter_task: Button_Press              # importer task used only for the effector/tag layout (right_rubber_hand)
+adapter_kind: sim                       # sim -> provenance.variant 'walk' (no STAND_DRIFT check: free motions move feet)
+track:
+  per_prompt: 2                         # tracked samples per prompt (>= 1); valid ones first, ranked by fewest warnings
+  seed: 0                               # tracker reset seed
+  lead_in_s: 1.0                        # same as configs/orchestrator_play_motion.yaml
+  extra_hold_s: 1.0                     # a fall in this hold window still counts
+  max_extra_s: 10.0                     # sim budget = clip duration + lead-in + hold + this
+  tracker_overrides: {domain_randomization: false, push_events: false}
+render:
+  n_cols: 6                             # key frames per prompt row of the contact sheet
+  size: [192, 160]                      # px per tile (w, h)
+  fps_out: 5                            # render rate before key-frame selection
+decision:
+  go_survival_min: 0.70
+prompts:
+  - a person waves with the right hand
+  - a person does jumping jacks
+  - a person bows
+  - a person claps their hands
+  - a person raises both arms above the head
+  - a person walks forward a few steps
+  - a person turns around in place
+  - a person squats down and stands back up
+  - a person stretches their arms out to the sides
+  - a person waves with the left hand
+  - a person nods and points forward with the right hand
+  - a person kicks forward with the right leg
+  - a person punches forward with the left hand
+  - a person steps to the left and then back to the right
+  - a person reaches up high with the right hand
+  - a person crosses their arms in front of the chest
+  - a person shrugs their shoulders
+  - a person marches in place
+  - a person bends forward and touches the knees
+  - a person salutes with the right hand

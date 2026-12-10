@@ -15,7 +15,7 @@
   `rubber_hand` origin (where DreamControl defines `hit_pos`), 41.6 mm from `wrist_yaw_link`.
 * `workspace.py` — per arm, 2·10⁶ random in-limit arm configurations → 2 cm voxel map (count, best joint-limit margin, best
   σ_min), boundary closed by BFS shells of DLS IK; signed-distance grid for trilinear queries. Maps live in `assets/workspace/`
-  (built on first use, ~1 min). `is_reachable` → `(reachable, margin_m, reason)`; reasons `ok | near_limit | out_of_reach | below_floor`.
+  (built on first use, ~1 min). `is_reachable` → `ReachResult` (`reachable`, margin, `reason`, `arm`); reasons `ok | near_limit | out_of_reach | below_floor`.
 * `reachable_set.py` — the benchmark grid: tip x = 0.30 m, y ∈ {−0.4 … 0.4}, z ∈ {0.9 … 1.5}; a cell is reachable when the target
   **and** the press-depth point (+2 cm along +x) are reachable with ≥ 0.05 rad joint margin (stand pelvis 0.778 m, waist fixed).
 * `correct.py` — one trajectory-level solve per clip: desired tip path = original path + `w(t)·Δ` (quintic ramp from the start of
@@ -40,6 +40,15 @@ from agentic_humanoids.motiongen.ik.reachable_set import button_reachability, co
 from agentic_humanoids.motiongen.ik.mirror import mirror_motion, mirror_q, mirror_point
 from agentic_humanoids.motiongen.ik.config import load_ik_config        # configs/motiongen/ik.yaml
 ```
+Signatures (keyword-only after `*`):
+* `correct_to_target(motion, target_xyz, frame="pelvis", *, arm="auto", pelvis_pose_world=None, cfg=None, max_correction_m=None, check_workspace=True) -> IKResult`
+* `correct_motion(motion, target_pelvis, *, cfg=None, arm=None, tip=None, use_waist_yaw=None, check_workspace=True, workspace=None, rot_target=None, w_rot_target=None) -> IKResult`
+* `is_reachable(target_xyz, frame="robot_base", arm="auto", margin=0.0, *, pelvis_height_m=None, joint_margin_rad=None, waist_yaw="fixed", workspace=None, cfg=None) -> ReachResult`
+* `button_reachability(target_xyz, frame="robot_base", arm="auto", *, press_depth_m=None, margin=None, pelvis_height_m=None, cfg=None) -> ReachResult`
+* `compute_reachable_set(cfg=None, standoff_m=None, *, pelvis_height_m=None) -> ReachableSet`; `load_reachable_set(path)`, `load_reachable_set_from_dict(d)`
+* Helpers: `api.with_max_correction(cfg, m)`, `correct.envelope(...)`, `correct.waist_equivalent_target(...)`,
+  `workspace.{build_workspace, load_workspace, asset_path, proposal_grid, WorkspaceMap}`, `arm_chain.{ArmChain,
+  tip_offset_for, joint_limits}`, `blas_threads.limit_blas_threads(n)`, `mirror.other_side`.
 Errors are returned in `IKResult.error` (never raised): `GENERATION_FAILED` + `detail.reason="TARGET_CORRECTION_TOO_LARGE"`
 (motion unchanged; regenerate), `TARGET_UNREACHABLE` + `out_of_workspace` / `ik_residual_above_tol`, `INVALID_REQUEST`.
 
@@ -72,6 +81,21 @@ eval step (via `scripts/remote/clifford/run_job.sh`).
 | `exp_ik_correct.py` | displacement sweep on shipped clips (kinematic quality) → `runs/motiongen_ik/exp/` |
 | `exp_radius_sonic.py` | SONIC tracking of corrected references per correction size (decides the radius), and of the G2A references per cell (mpjpe_l, pelvis-relative + world hand error, root drift, success) → `runs/ik/radius_sonic*/report.{md,json}` |
 | `render_ik_demo.py` | MuJoCo EGL demo clips (`grid` stage = four reachable cells) |
+
+## Configs
+`configs/motiongen/ik.yaml` (`IKConfig`): `workspace.*` (tip, voxel, samples, joint margin, refine, grid, pelvis heights,
+`asset_dir`), `ik.*` (`max_correction_m`, `residual_tol_m`, `use_waist_yaw`, window frames, residual weights, velocity
+bound, `max_iters`, `restart_seeds`, `blas_threads`), `benchmark.*` (standoff, heights, lateral, press depth, margin, arms).
+
+## Extending this module
+- **New effector tip** (e.g. a palm point for picks): add it to `arm_chain.tip_offset_for`, build its maps
+  (`scripts/motiongen_ik/build_workspace.py`; `asset_path` keys maps by arm, tip and waist mode) and pass `tip=` to
+  `correct_motion` / `is_reachable`.
+- **New guard or residual term:** a field in `IKCfg` (`config.py`) + `configs/motiongen/ik.yaml`, used in `correct.py`;
+  errors stay in `IKResult.error` (never raise). Keep the contract that pelvis, legs, the other arm and frames outside
+  the window are bit-identical; `tests/unit/test_motiongen_ik.py` checks it.
+- **New benchmark grid:** edit `benchmark.*` in `ik.yaml`; regenerate `runs/ik/reachable_set.json` with
+  `scripts/motiongen_ik/reachable_set_report.py`.
 
 ## How to test
 ```bash

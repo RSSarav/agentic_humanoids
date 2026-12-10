@@ -191,6 +191,65 @@ MUJOCO_GL=egl CUDA_VISIBLE_DEVICES=<gpu> .envs/sonic/bin/python scripts/orchestr
     --out runs/orchestrator/play_motion/phase2_M155_completed.mp4
 ```
 
+## `rotate_wrist`: why the wrist pitch stops near 23 deg in Isaac (wave3 A-fixes)
+
+`scripts/orchestrator/wrist_effort_probe.py` (one standing episode, seed 0, physics only, clifford; log
+`logs/afx_wrist_effort_v2.log`, data `runs/orchestrator/wrist/effort_v2/`; calls and thresholds in the `probe` block of
+`configs/orchestrator_rotate_wrist.yaml`) logged, per control step, the reference angle, SONIC's raw action, the PD
+target of the env's action term (default + 0.0745 rad x action for the wrist pitch/yaw), the measured angle and the PD
+torque, and read the asset's limits and gains from Isaac. Verdicts are the ones the log records.
+
+| call (`target_deg`, closed loop) | reference | PD target max | measured max | applied torque | effort limit | verdict |
+|---|---|---|---|---|---|---|
+| right pitch +40 | 70 | 20.55 | 24.08 | -0.97 .. -1.40 N m | 5 N m | policy_target |
+| right pitch -40 | -70 | -26.54 | -23.12 | -0.99 .. -1.41 N m | 5 N m | policy_target |
+| left pitch +40 | 70 | 28.00 | 30.94 | -0.85 .. -1.33 N m | 5 N m | policy_target |
+| right yaw +40 (control) | 40 | 42.31 | 42.22 | -0.11 .. 0.14 N m | 5 N m | tracking |
+| right roll +40 (control) | 48.3 | 39.94 | 39.22 | -0.04 .. 0.09 N m | 5 N m | tracking |
+
+The first run (`logs/a3_wrist_effort_v1.log`, bluesclues) matches within 0.1 deg on the pitch calls.
+
+* The PD target, i.e. SONIC's pretrained policy output, stops at 20.5-28.0 deg while the reference asks for 70 deg
+  (raw action 4.8-6.6; the yaw joint, same action scale, reached 9.9). The measured angle follows the PD target (3-4
+  deg past it under the hand's weight: ~1.1 N m / 16.78 N m/rad).
+* Not the joint limits (Isaac reads +-92.5 deg, the MJCF value; soft limits +-83.25 deg) and not the effort limit
+  (at most 1.41 N m of 5 N m). SONIC is upstream and pretrained, so nothing in this repository fixes it; a wrist pitch
+  request beyond about 20-28 deg is not reached in Isaac. Details:
+  [`orchestrator/README.md`](../src/agentic_humanoids/orchestrator/README.md) (`rotate_wrist`).
+
+## World camera for the agent UI (ticket M0c)
+
+Can a headless, world-fixed third-person RGB camera record the robot while SONIC tracks a motion, and at what cost?
+Yes on clifford (RTX 3090, driver 570.133.07, `AH_ISOLATE=bwrap`). The test clip was `macarena_001__A545`: 1480 control
+steps (29.6 s sim). The camera was 640x480. Speeds are control steps per wall-clock second (real time is 50).
+
+Run v4 is the timing to use: one Isaac process, four conditions, 3 rounds, each round in a fresh seeded random order,
+each run compared with the in-process baseline `ref` (camera present, rendering gated and never requested) of the
+same round. No other job of ours ran beside it; other users' jobs did (1-min load 10-17 in rounds 0-1, 18-34 in
+round 2).
+
+| run v4 | `ref` | N = 10 gated | N = 5 gated (default) | N = 5 ungated |
+|---|---|---|---|---|
+| steps/s, rounds 0 / 1 / 2 | 13.69 / 14.05 / 12.46 | 13.87 / 13.27 / 11.30 | 12.84 / 12.90 / 10.17 | 10.06 / 10.02 / 8.05 |
+| cost vs `ref`, same round | 0 | -1.3 / 5.6 / 9.3 % | 6.2 / 8.2 / 18.4 % | 26.5 / 28.7 / 35.4 % |
+
+* Ungated, Isaac Lab renders every step once an RTX sensor exists: 26-35 % of steps/s (19-36 % in the earlier runs).
+* Gated rendering (`sim.cameras.recorder.RenderGate`: Kit renders only on capture steps) cuts the cost to a median of
+  8.2 % at N = 5 and 5.6 % at N = 10. A captured frame costs one render plus read, 25-40 ms, plus a 2.5-3.5 ms JPEG write.
+  Gated frames show the current step: in a robot crop, the mean absolute pixel difference to the ungated frame of the
+  same step is 2.95, against 1.91 between two runs (noise floor) and 6.59 to the frame 5 steps earlier.
+* An earlier claim that gated rendering ran at camera-off speed (runs v1-v3) was a run-order artefact: the gated
+  conditions always ran last, after the jobs beside them had finished. v4 replaces those timings.
+* Tracking error is identical with and without the camera inside the same Kit experience (`mpjpe_l` 25.67 mm).
+  Physics-only Kit gives 25.77 mm.
+* The MuJoCo EGL replica of the same view, rendered from telemetry, costs 1.6-2.2 ms per frame.
+* The camera spawn offset is applied in Isaac world, not relative to the env origin (env 0 origin (-20, -76, 0.004)).
+  The first run therefore saw only the floor. The pose is now written at runtime (`place_world_camera`).
+* `configs/ui.yaml`: `video.source: isaac_rtx`, `fallback_source: mujoco_egl` (bluesclues, driver 595.91, segfaults
+  in RTX), N = 5, gated. No run without bwrap was attempted (Kit would enumerate every GPU of the shared host).
+* All tables (including v1-v3), the staleness numbers and the commands:
+  [`sim/cameras/README.md`](../src/agentic_humanoids/sim/cameras/README.md).
+
 ## End to end: typed instruction to Isaac (API-3)
 
 Nine golden instructions ran through `execute_instruction` in one Isaac session (one RTX 6000 Ada, seed 0, golden

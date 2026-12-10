@@ -1,5 +1,6 @@
 #!/usr/bin/env python
-"""Seeded pick / place runs through SONIC (061 tabletop side pick, 062 ground pick, 082 NL pick via API-3, 083 ball-to-basket).
+"""Seeded pick / place runs through SONIC (061 tabletop side pick, 062 ground pick, 082 NL pick via API-3, 083 ball-to-basket,
+M0b ``t_sort_probe``: API-2 pick -> place of each of 3 cubes into the basket).
 
 One Isaac process per task (props fixed per process; layouts move them). Every run writes its run directory
 (``<out>/<run_id>/``: result.json, plan.json, approach.json, motion_*.npz, telemetry.npz) and, when it finishes, one JSON
@@ -7,12 +8,20 @@ row in ``<out>/rows.jsonl``; ``<out>/summary.json`` has success with Wilson 95% 
 Stall guard: ``--run-timeout-s 900`` ends the process with exit code 75 (after a TIMEOUT row, ``failure_mode: timeout``)
 when one run makes no progress for 900 s; relaunch with ``--resume`` until the exit code is not 75.
 **Grasp = attachment abstraction** (SONIC's G1 has fixed Dex3 fingers), stated in every row and summary.
+**Video**: every cell is recorded into ``<out>/<run_id>/video/`` (``world_camera.mp4``, ``closeup_camera.mp4``,
+``composite.mp4``, ``provenance.json``) by the Isaac RTX cameras of ``configs/ui.yaml`` ``video`` (preset from
+``video.scene_presets[<task scene>]``), at 25 fps = sim real time, with a banner (sim time, skill, phase, and
+``ATTACHED: <obj> (sim weld, not a physical grasp)``). RTX needs ``AH_ISOLATE=bwrap`` on clifford; without it (or on a
+driver in ``video.rtx.blocked_driver_prefixes``) the video is the MuJoCo replica labelled ``KINEMATIC REPLAY - no
+physics``. ``--no-video`` (or ``video.record.enabled: false``) turns it off; ``--vset`` overrides ``configs/ui.yaml``.
 
 Usage (GPU, sonic env; one GPU through scripts/remote/clifford/run_job.sh):
     scripts/remote/clifford/run_job.sh 2 logs/pick_t061.log .envs/sonic/bin/python scripts/orchestrator/pick_run.py --task t061 --out runs/orchestrator/pick/t061_v1
     scripts/remote/clifford/run_job.sh 2 logs/pick_t062.log .envs/sonic/bin/python scripts/orchestrator/pick_run.py --task t062 --out runs/orchestrator/pick/t062_v1 --run-timeout-s 900 --resume
     AH_ISOLATE=bwrap scripts/remote/clifford/run_job.sh 2 logs/pick_t082.log .envs/sonic/bin/python scripts/orchestrator/pick_run.py --task t082 --out runs/orchestrator/pick/t082_v1 --hard-exit
     scripts/remote/clifford/run_job.sh 2 logs/pick_t083.log .envs/sonic/bin/python scripts/orchestrator/pick_run.py --task t083 --out runs/orchestrator/pick/t083_v1
+    scripts/remote/clifford/run_job.sh 2 logs/pick_sort_probe.log .envs/sonic/bin/python scripts/orchestrator/pick_run.py --task t_sort_probe --out runs/orchestrator/pick/t_sort_probe_v1 --run-timeout-s 900 --resume
+    AH_ISOLATE=bwrap scripts/remote/clifford/run_job.sh 2 logs/pick_sort_video.log env PYTHONPATH=src .envs/sonic/bin/python scripts/orchestrator/pick_run.py --task t_sort_probe --out runs/orchestrator/pick/t_sort_video --limit 2 --hard-exit
 CPU dry run (kinematic fake, no physics):  .envs/sonic/bin/python scripts/orchestrator/pick_run.py --task t061 --fake --limit 2 --out runs/orchestrator/pick/fake_t061
 
 Example output line (one per run):
@@ -45,7 +54,11 @@ ROW_METRICS = ("success", "executed", "fell", "attached", "dropped", "max_lift_m
                "tracking_err_mm", "drift_mm", "obj_moved_before_attach_mm", "obj_tilt_before_attach_deg", "servo_updates",
                "plan_table_penetration_mm", "plan_object_contact_frames", "attach_step", "released", "place_xy_err_mm", "final_obj_in_aabb",
                "palm_grasp_mm_at_window_open", "palm_grasp_mm_at_grasp", "drift_mm_at_grasp", "servo_extra_dwell_s",
-               "release_from_centre_mm", "release_height_above_rim_m")  # fmt: skip
+               "release_from_centre_mm", "release_height_above_rim_m", "attach_dist_mm", "attach_centre_mm", "snap_mm", "snap_deg", "snap_over_limit", "hand_yaw_deg",
+               "attach_refused_region_steps", "attach_refused_speed_steps", "attach_refused_snap_steps", "clearance_replans",
+               "release_err_xy_mm", "release_palm_err_mm", "release_measured_from_centre_mm", "release_clearance_above_rim_m",
+               "planned_clearance_above_rim_m", "release_corrections", "release_gate_ok", "release_inside_opening",
+               "basket_detector_success", "settle_time_s")  # fmt: skip
 
 
 def log(**kw) -> None:
@@ -101,7 +114,13 @@ class Recorder:
             yield
 
 
-def cells(pcfg, task: str, limit: int | None) -> list[dict]:
+def cells(pcfg, task: str, limit: int | None, layouts: list[int] | None = None) -> list[dict]:
+    """Run cells of a task (``layouts`` keeps only those layouts: one grid split over several GPUs).
+
+    Example:
+        >>> [c["run_id"] for c in cells(load_pick_config(), "t_sort_probe", None, [1])]
+        ['t_sort_probe_L1_s0', 't_sort_probe_L1_s1', 't_sort_probe_L1_s2']
+    """
     tc = pcfg.tasks[task]
     out = []
     if tc.scene == "ground":
@@ -110,9 +129,36 @@ def cells(pcfg, task: str, limit: int | None) -> list[dict]:
                 out.append({"run_id": f"{task}_P{i}_s{s}", "position": pos, "seed": s, "layout": i})
     else:
         for L in tc.layouts:
+            if layouts and L not in layouts:
+                continue
             for s in tc.seeds:
                 out.append({"run_id": f"{task}_L{L}_s{s}", "layout": L, "seed": s})
     return out[:limit] if limit else out
+
+
+def video_start(sim, out_dir: Path, **labels):
+    """Start the run video of one cell if the runtime records video (the CPU fake does not).
+
+    Example:
+        >>> video_start(object(), Path("runs/x/video")) is None
+        True
+    """
+    f = getattr(sim, "start_video", None)
+    return None if f is None else f(out_dir, **labels)
+
+
+def video_stop(sim, **extra) -> dict | None:
+    """Finish the cell's video; returns ``{source, mp4: {name: path}, errors}`` for the row (None without video).
+
+    Example:
+        >>> video_stop(object()) is None
+        True
+    """
+    f = getattr(sim, "stop_video", None)
+    v = None if f is None else f(**extra)
+    if not v:
+        return None
+    return {"source": v["source"], "fps": v["fps"], "mp4": {k: str(x) for k, x in v["mp4"].items()}, "errors": v["errors"]}
 
 
 def make_runtime(a, pcfg, task: str, spec0):
@@ -134,7 +180,12 @@ def make_runtime(a, pcfg, task: str, spec0):
             cam = pick_perception_config(spec0, a.perception)
         if os.environ.get("AH_ISOLATE") == "bwrap" or "CUDA_VISIBLE_DEVICES" not in os.environ:
             os.environ["CUDA_VISIBLE_DEVICES"] = "0"  # bwrap namespace: the one visible GPU is ordinal 0
-        sim = IsaacPickRuntime(ocfg, pcfg, spec0, tracker_overrides={"gpu": 0}, camera=cam)
+        from agentic_humanoids.orchestrator.video import make_video_session
+
+        video = make_video_session(pcfg.tasks[task].scene, record=False if a.no_video else None, overrides=a.vset,
+                                   perception_camera=cam is not None)  # None with perception (video.record.with_perception)
+        log(event="video", **(video.describe() if video is not None else {"source": "off", "reason": "perception camera"}))
+        sim = IsaacPickRuntime(ocfg, pcfg, spec0, tracker_overrides={"gpu": 0}, camera=cam, video=video)
     return PickRuntime.from_config(sim, pcfg=pcfg, ocfg=ocfg, walk=walk), cam
 
 
@@ -148,6 +199,9 @@ def row_of(cell: dict, res, extra: dict | None = None) -> dict:
          "transit": ((ex.get("pick_block") or {}).get("transit") or {}).get("variant"), "grasp_mode": GRASP_MODE,
          "approach_backward_steps": ex.get("approach_backward_steps"), "servo_mode": ex.get("servo_mode"), "grasp_moment": ex.get("grasp_moment"),
          "place_release_mode": ex.get("place_release_mode"), "plan_s": (ex.get("timings_extra_s") or {}).get("plan_s"),
+         "hand_request": ex.get("hand_request"), "attach_rule": ex.get("attach_rule"), "attach_obj_in_palm_m": ex.get("attach_obj_in_palm_m"),
+         "clearance_replan_log": ex.get("clearance_replans"), "release": ex.get("release"), "release_correction_log": ex.get("release_corrections"),
+         "container_reason": (ex.get("container_detector") or {}).get("reason"),
          "timings": res.timings.model_dump(), "run_dir": res.run_dir}  # fmt: skip
     r |= {k: res.metrics.get(k) for k in ROW_METRICS if k in res.metrics}
     return r | (extra or {})
@@ -179,12 +233,15 @@ def run_api2(a, pcfg, task: str, rt, out: Path, rec: Recorder) -> None:
         with rec.run(cell):
             rt.sim.set_layout(spec)
             rt.sim.reset(cell["seed"], spawn_for_seed(pcfg, tc.spawn_xy_yaw, cell["seed"]))
+            video_start(rt.sim, out / cell["run_id"] / "video", run=cell["run_id"])
             rt.sim.hold(pcfg.execution.object_settle_s, name="object_settle")
             o = rt.sim.objects()[oid]
             req = SkillRequest(skill_id=sid, object_id=oid, target={"position": list(o["pos"]), "frame": "world"}, seed=cell["seed"],
                                request_id=cell["run_id"])  # fmt: skip
             res = execute_pick_skill(req, rt, run_dir=out / cell["run_id"])
-        row = row_of(cell, res, {"wall_s": round(time.time() - t0, 1), "object_xy": [round(o["pos"][0], 3), round(o["pos"][1], 3)]})
+            vid = video_stop(rt.sim, run_id=cell["run_id"], success=bool(res.metrics.get("success")))
+        row = row_of(cell, res, {"wall_s": round(time.time() - t0, 1), "object_xy": [round(o["pos"][0], 3), round(o["pos"][1], 3)],
+                                 "video": vid})  # fmt: skip
         rec.write(row)
         log(**row)
     if tc.floor_cells and not a.limit:  # ground-level balls: 037 gate of API-1 only (never executed)
@@ -202,6 +259,174 @@ def run_api2(a, pcfg, task: str, rt, out: Path, rec: Recorder) -> None:
                    "grasp_point_rb": p, "success": False, "executed": False, "grasp_mode": GRASP_MODE}  # fmt: skip
             rec.write(row)
             log(**row)
+
+
+def is_pick_place_grid(pcfg, task: str) -> bool:
+    """A basket task without a replay case (M0b ``t_sort_probe``): API-2 ``pick_side_table`` then ``place`` per cell.
+
+    Example:
+        >>> c = load_pick_config(); is_pick_place_grid(c, "t_sort_probe"), is_pick_place_grid(c, "t083"), is_pick_place_grid(c, "t061")
+        (True, False, False)
+    """
+    tc = pcfg.tasks[task]
+    return tc.scene == "ball_basket" and tc.case_id is None
+
+
+def grid_cfg(pcfg, task: str):
+    """Pick config used to lay out a task. For a pick -> place grid every object is some cell's target, so every PAIR of
+    objects keeps ``scenes.target_clear_m`` (the layout sampler enforces it only around the cell's own target): the surface
+    gap ``min_gap_m`` is raised to ``target_clear_m`` minus the two largest footprint radii. Other tasks: unchanged.
+
+    Example:
+        >>> c = load_pick_config(); round(grid_cfg(c, "t_sort_probe").scenes.min_gap_m, 4), grid_cfg(c, "t061") is c
+        (0.1452, True)
+        >>> s = task_scene(grid_cfg(c, "t_sort_probe"), "t_sort_probe", layout=1); xy = [np.array(o.pos[:2]) for o in s.objects[1:4]]
+        >>> min(np.linalg.norm(p - q) for i, p in enumerate(xy) for q in xy[i + 1:]) >= c.scenes.target_clear_m
+        True
+    """
+    if not is_pick_place_grid(pcfg, task):
+        return pcfg
+    from agentic_humanoids.sim.scenes.base import primitive_extents
+
+    sc = pcfg.scenes
+    radii = sorted((float(np.linalg.norm(primitive_extents(sc.objects[o]["shape"], sc.objects[o]["size"])[:2]) / 2)
+                    for o in pcfg.tasks[task].objects), reverse=True)  # fmt: skip
+    gap = max(sc.min_gap_m, sc.target_clear_m - sum(radii[:2]) + 1e-4)
+    return pcfg.model_copy(update={"scenes": sc.model_copy(update={"min_gap_m": gap})})
+
+
+def pick_place_summary(rows: list[dict]) -> dict:
+    """PickDetector / BasketDetector counts over all cells (x/n), place given a successful pick, pick failure modes,
+    ``release_from_centre_mm`` and per-hand counts of a pick -> place grid.
+
+    ``final_rest_in_container`` counts the cells whose held object ends (last telemetry step of ``place``) inside the
+    container's inner walls in xy (``place.final_obj_in_aabb``), whatever the strict BasketDetector said: the detector
+    also fails a cube released outside its shrunk box that then lands inside. ``place_detector`` (= ``basket_detector``,
+    the older key) counts each row's ``place_success``: the container rest detector with ``place.mode: closed_loop``, the
+    strict BasketDetector with ``open_loop``; ``basket_detector_087_alongside`` always counts the strict BasketDetector.
+
+    Example:
+        >>> rows = [{"pick_success": True, "place_success": True, "side": "right", "release_from_centre_mm": 12.0, "wall_s": 100.0,
+        ...          "pick": {"failure_mode": None}, "place": {"failure_mode": None, "final_obj_in_aabb": True}},
+        ...         {"pick_success": False, "place_success": False, "side": "left", "release_from_centre_mm": None, "wall_s": 80.0,
+        ...          "pick": {"failure_mode": "grasp_window"}, "place": {"failure_mode": "not_holding"}}]
+        >>> s = pick_place_summary(rows); s["pick_detector"], s["basket_detector"], s["place_given_pick"], s["pick_failure_modes"]
+        ('1/2', '1/2', '1/1', {'grasp_window': 1})
+        >>> s["by_side"]["left"], s["release_from_centre_mm"]["median"], s["wall_s_per_episode"]["median"]
+        ({'n': 1, 'pick': 0, 'place': 0}, 12.0, 90.0)
+        >>> s["final_rest_in_container"], s["final_rest_in_container_given_pick"], s["place_detector"]
+        ('1/2', '1/1', '1/2')
+    """
+    n = len(rows)
+    kp = sum(1 for r in rows if r.get("pick_success"))
+    kb = sum(1 for r in rows if r.get("place_success"))
+    kpb = sum(1 for r in rows if r.get("pick_success") and r.get("place_success"))
+    kf = sum(1 for r in rows if (r.get("place") or {}).get("final_obj_in_aabb"))
+    ko = sum(1 for r in rows if (r.get("place") or {}).get("basket_detector_success"))
+    kpf = sum(1 for r in rows if r.get("pick_success") and (r.get("place") or {}).get("final_obj_in_aabb"))
+    pmodes: dict[str, int] = {}
+    lmodes: dict[str, int] = {}
+    sides: dict[str, dict] = {}
+    for r in rows:
+        if not r.get("pick_success"):
+            m = (r.get("pick") or {}).get("failure_mode") or r.get("failure_mode") or "unknown"
+            pmodes[m] = pmodes.get(m, 0) + 1
+        elif not r.get("place_success"):
+            m = (r.get("place") or {}).get("failure_mode") or "unknown"
+            lmodes[m] = lmodes.get(m, 0) + 1
+        s = sides.setdefault(str(r.get("side")), {"n": 0, "pick": 0, "place": 0})
+        s["n"] += 1
+        s["pick"] += int(bool(r.get("pick_success")))
+        s["place"] += int(bool(r.get("place_success")))
+    rel = [float(r["release_from_centre_mm"]) for r in rows if r.get("release_from_centre_mm") is not None]
+    walls = [float(r["wall_s"]) for r in rows if r.get("wall_s") is not None]
+
+    def stats(v: list[float]) -> dict | None:
+        return None if not v else {"n": len(v), "median": round(float(np.median(v)), 1), "min": round(min(v), 1), "max": round(max(v), 1)}
+
+    return {"pick_detector": f"{kp}/{n}", "pick_wilson95": [round(x, 3) for x in wilson_ci(kp, n)], "basket_detector": f"{kb}/{n}",
+            "basket_wilson95": [round(x, 3) for x in wilson_ci(kb, n)], "place_given_pick": f"{kpb}/{kp}",
+            "final_rest_in_container": f"{kf}/{n}", "final_rest_in_container_given_pick": f"{kpf}/{kp}",
+            "place_detector": f"{kb}/{n}", "basket_detector_087_alongside": f"{ko}/{n}",
+            "release_err_xy_mm": stats([float(r["place"]["release_err_xy_mm"]) for r in rows if (r.get("place") or {}).get("release_err_xy_mm") is not None]),
+            "release_clearance_above_rim_m": stats([float(r["place"]["release_clearance_above_rim_m"]) for r in rows
+                                                    if (r.get("place") or {}).get("release_clearance_above_rim_m") is not None]),
+            "snap_mm": stats([float(r["pick"]["snap_mm"]) for r in rows if (r.get("pick") or {}).get("snap_mm") is not None]),
+            "snap_deg": stats([float(r["pick"]["snap_deg"]) for r in rows if (r.get("pick") or {}).get("snap_deg") is not None]),
+            "attach_dist_mm": stats([float(r["pick"]["attach_dist_mm"]) for r in rows if (r.get("pick") or {}).get("attach_dist_mm") is not None]),
+            "attach_centre_mm": stats([float(r["pick"]["attach_centre_mm"]) for r in rows if (r.get("pick") or {}).get("attach_centre_mm") is not None]),
+            "pick_failure_modes": pmodes, "place_failure_modes_after_pick": lmodes, "by_side": sides,
+            "release_from_centre_mm": stats(rel), "wall_s_per_episode": stats(walls)}  # fmt: skip
+
+
+def container_hand(spec, spawn_xy_yaw, target: str | None = None, cross_body_max_m: float | None = None) -> str:
+    """The hand on the container's side, seen from the spawn pose (M0a: place with the hand on the bucket's side). With
+    ``target`` and ``cross_body_max_m``: the target's side instead when it lies further than that across the body.
+
+    Example:
+        >>> spec = task_scene(load_pick_config(), "t_sort_probe", layout=1)
+        >>> container_hand(spec, (-0.5, 0.0, 0.0)), container_hand(spec, (-0.5, 0.0, 0.0), "cube_green", 0.05)
+        ('right', 'left')
+    """
+    yaw = float(spawn_xy_yaw[2])
+
+    def y_rb(xy) -> float:
+        d = np.asarray(xy[:2], dtype=float) - np.asarray(spawn_xy_yaw[:2], dtype=float)
+        return float(-np.sin(yaw) * d[0] + np.cos(yaw) * d[1])
+
+    hand = "right" if y_rb(spec.get("basket").pos) <= 0 else "left"
+    if target is not None and cross_body_max_m is not None:
+        yo = y_rb(spec.get(target).pos)
+        if (yo > cross_body_max_m and hand == "right") or (yo < -cross_body_max_m and hand == "left"):
+            return "left" if yo > 0 else "right"
+    return hand
+
+
+def run_pick_place(a, pcfg, task: str, rt, out: Path, rec: Recorder) -> None:
+    """M0b pick -> place grid: per cell reset the layout, API-2 ``pick_side_table`` on the cell's target (with the hand on
+    the container's side when ``tasks.<task>.pick_hand: container``), then API-2 ``place`` into the scene's basket
+    (attempted even after a failed pick: it reports ``not_holding``). One row per cell with the pick and place rows nested;
+    ``success`` = the place's success (``place.mode: closed_loop``: the container rest detector)."""
+    tc = pcfg.tasks[task]
+    lcfg = grid_cfg(pcfg, task)
+    for cell in cells(pcfg, task, a.limit, a.layouts):
+        if cell["run_id"] in rec.done:
+            continue
+        spec = task_scene(lcfg, task, layout=cell["layout"])
+        oid = target_of(pcfg, task, cell["layout"])[0]
+        t0 = time.time()
+        with rec.run(cell):
+            rt.sim.set_layout(spec)
+            rt.sim.reset(cell["seed"], spawn_for_seed(pcfg, tc.spawn_xy_yaw, cell["seed"]))
+            recording = video_start(rt.sim, out / cell["run_id"] / "video", run=cell["run_id"]) is not None
+            rt.sim.hold(pcfg.execution.object_settle_s, name="object_settle")
+            o = rt.sim.objects()[oid]
+            spawn = spawn_for_seed(pcfg, tc.spawn_xy_yaw, cell["seed"])
+            opts = {"hand": container_hand(spec, spawn, oid, tc.cross_body_max_m)} if tc.pick_hand == "container" else {}
+            req = SkillRequest(skill_id="pick_side_table", object_id=oid, target={"position": list(o["pos"]), "frame": "world"},
+                               seed=cell["seed"], request_id=f"{cell['run_id']}_pick", options=opts)  # fmt: skip
+            pick = execute_pick_skill(req, rt, run_dir=out / cell["run_id"] / "pick")
+            t_pick = time.time() - t0
+            basket = spec.get("basket")
+            preq = SkillRequest(skill_id="place", object_id="basket", target={"position": list(basket.pos), "frame": "world"},
+                                seed=cell["seed"], request_id=f"{cell['run_id']}_place")  # fmt: skip
+            place = execute_pick_skill(preq, rt, run_dir=out / cell["run_id"] / "place")
+            if recording:  # video only: show where the cube comes to rest (no detector reads these steps)
+                rt.sim.hold(pcfg.execution.object_settle_s, name="after_place")
+            vid = video_stop(rt.sim, run_id=cell["run_id"], pick_success=bool(pick.metrics.get("success")),
+                             place_success=bool(place.metrics.get("success")))
+        pr, plr = row_of(cell, pick), row_of(cell, place)
+        ok_pick, ok_place = bool(pick.metrics.get("success")), bool(place.metrics.get("success"))
+        mode = None if ok_place else (f"pick:{pr['failure_mode']}" if not ok_pick else f"place:{plr['failure_mode']}")
+        row = {"run_id": cell["run_id"], "layout": cell["layout"], "seed": cell["seed"], "target": oid, "side": pr.get("side"),
+               "object_xy": [round(o["pos"][0], 3), round(o["pos"][1], 3)], "status": place.status.value if ok_pick else pick.status.value,
+               "success": ok_place, "pick_success": ok_pick, "place_success": ok_place, "failure_mode": mode,
+               "release_from_centre_mm": place.metrics.get("release_from_centre_mm"), "place_release_mode": plr.get("place_release_mode"),
+               "basket_detector_success": place.metrics.get("basket_detector_success"),
+               "grasp_mode": GRASP_MODE, "wall_s": round(time.time() - t0, 1), "pick_wall_s": round(t_pick, 1), "video": vid,
+               "pick": pr, "place": plr}  # fmt: skip
+        rec.write(row)
+        log(**{k: v for k, v in row.items() if k not in ("pick", "place")})
 
 
 def run_api3(a, pcfg, task: str, rt, cam, out: Path, rec: Recorder) -> dict:
@@ -235,10 +460,12 @@ def run_api3(a, pcfg, task: str, rt, cam, out: Path, rec: Recorder) -> dict:
         with rec.run(cell):
             rt.sim.set_layout(spec)
             rt.sim.reset(cell["seed"], spawn_for_seed(pcfg, tc.spawn_xy_yaw, cell["seed"]))
+            video_start(rt.sim, out / cell["run_id"] / "video", run=cell["run_id"])
             rt.sim.hold(pcfg.execution.object_settle_s, name="object_settle")
             perceiver = LiveTabletopPerceiver(rt.sim, cam) if cam is not None else GTPickPerceiver(rt.sim)
             irt = make_pick_instruction_runtime(rt, perceiver, place_executable=place, runs_dir=out / cell["run_id"])
             res = execute_instruction(tc.instruction, None, irt, {"case_id": tc.case_id}, run_dir=out / cell["run_id"], seed=cell["seed"])
+            vid = video_stop(rt.sim, run_id=cell["run_id"], status=res.status.value)
         steps = res.step_results
         pick = next((s for s in steps if s.skill_id.startswith("pick")), None)
         plc = next((s for s in steps if s.skill_id == "place"), None)
@@ -252,7 +479,7 @@ def run_api3(a, pcfg, task: str, rt, cam, out: Path, rec: Recorder) -> dict:
                "agent_source": res.provenance.extra.get("agent_source"), "grasp_mode": GRASP_MODE,
                "perceived_error_mm": perceiver.errors_mm().get(oid) if hasattr(perceiver, "errors_mm") else 0.0,
                "pick": None if pick is None else row_of(cell, pick), "place": None if plc is None else row_of(cell, plc),
-               "timings": res.timings.model_dump(), "wall_s": round(time.time() - t0, 1)}  # fmt: skip
+               "timings": res.timings.model_dump(), "wall_s": round(time.time() - t0, 1), "video": vid}  # fmt: skip
         rec.write(row)
         log(**{k: v for k, v in row.items() if k not in ("pick", "place")})
     return extra
@@ -268,9 +495,10 @@ def _mode(res, steps) -> str:
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("--task", required=True, help="a task of configs/orchestrator_pick.yaml (t061, t062, t062_stand26, t082, t083)")
+    ap.add_argument("--task", required=True, help="a task of configs/orchestrator_pick.yaml (t061, t062, t062_stand26, t082, t083, t_sort_probe)")
     ap.add_argument("--out", required=True)
     ap.add_argument("--limit", type=int, default=None)
+    ap.add_argument("--layouts", type=int, nargs="*", default=None, help="only these layouts (split a grid over GPUs)")
     ap.add_argument("--fake", action="store_true")
     ap.add_argument("--fake-walk-gain", type=float, default=0.8)
     ap.add_argument("--perception", default=None, help="082 backend (default: tasks.t082.perception_backend); gt = privileged")
@@ -283,6 +511,8 @@ def main() -> None:
                     help="stall guard: a run without progress for this long gets a TIMEOUT row and the process exits with "
                          "code 75 (relaunch with --resume); 0 = off")  # fmt: skip
     ap.add_argument("--resume", action="store_true", help="keep <out>/rows.jsonl and skip the run ids already in it")
+    ap.add_argument("--no-video", action="store_true", help="do not record <run>/video (configs/ui.yaml video.record)")
+    ap.add_argument("--vset", nargs="*", default=[], help="configs/ui.yaml overrides, e.g. video.record.closeup=false")
     a = ap.parse_args()
     pcfg = load_pick_config(a.set)
     tc = pcfg.tasks[a.task]
@@ -291,9 +521,9 @@ def main() -> None:
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
     (out / "config_snapshot.json").write_text(json.dumps({"pick": pcfg.model_dump(mode="json"), "set": a.set, "oset": a.oset,
-                                                          "task": a.task, "perception": a.perception, "fake": a.fake}, indent=1))  # fmt: skip
-    first = cells(pcfg, a.task, a.limit)[0]
-    spec0 = task_scene(pcfg, a.task, layout=first.get("layout", 0), position=first.get("position"))
+                                                          "vset": a.vset, "no_video": a.no_video, "task": a.task, "perception": a.perception, "fake": a.fake}, indent=1))  # fmt: skip
+    first = cells(pcfg, a.task, a.limit, a.layouts)[0]
+    spec0 = task_scene(grid_cfg(pcfg, a.task), a.task, layout=first.get("layout", 0), position=first.get("position"))
     t0 = time.time()
     rt, cam = make_runtime(a, pcfg, a.task, spec0)
     log(event="launched", s=round(time.time() - t0, 1), task=a.task, fake=a.fake, perception=a.perception)
@@ -302,7 +532,9 @@ def main() -> None:
         log(event="resumed", recorded=len(rec.rows))
     extra: dict = {}
     try:
-        if tc.case_id is None:  # API-2 grids (061 / 062); tasks with a replay case go through API-3 (082 / 083)
+        if is_pick_place_grid(pcfg, a.task):  # M0b: API-2 pick -> place per cell
+            run_pick_place(a, pcfg, a.task, rt, out, rec)
+        elif tc.case_id is None:  # API-2 grids (061 / 062); tasks with a replay case go through API-3 (082 / 083)
             run_api2(a, pcfg, a.task, rt, out, rec)
         else:
             extra = run_api3(a, pcfg, a.task, rt, cam, out, rec)
@@ -314,6 +546,8 @@ def main() -> None:
         if tc.case_id:
             summ["correct_object"] = sum(1 for r in rows if r.get("correct_object"))
             summ["pick_summary"] = summarize([{"success": r.get("pick_success"), "failure_mode": r.get("failure_mode"), "wall_s": r.get("wall_s")} for r in rows])
+        elif is_pick_place_grid(pcfg, a.task):
+            summ |= pick_place_summary(rows)
         (out / "summary.json").write_text(json.dumps(summ, indent=1, default=str))
         log(event="done", **summ["summary"])
         if hasattr(rt.sim, "close") and not a.fake:

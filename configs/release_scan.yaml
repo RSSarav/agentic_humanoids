@@ -1,0 +1,36 @@
+# Pre-release scan of the git history (scripts/tools/release_scan.py, docs/release_review.md).
+# Every blob reachable from the scanned revisions is read once; text blobs are matched line by line.
+# Matched values are printed redacted (first `redact_keep` characters, then "...").
+
+# blobs at or above this size are listed as "large" and not text-scanned
+large_blob_bytes: 1048576
+# blobs above this size are never read for text matching (binaries, bundles)
+max_text_blob_bytes: 2097152
+# characters of a matched value kept in the report; the rest is replaced by "..."
+redact_keep: 4
+# example hits printed per rule (the count is always complete)
+examples_per_rule: 5
+
+# rule name -> Python regex. `secret_*` rules are credentials; the others are publication hygiene.
+rules:
+  secret_private_key: '-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP )?PRIVATE KEY-----'
+  secret_aws_access_key: '\b(?:AKIA|ASIA)[0-9A-Z]{16}\b'
+  secret_anthropic_key: '\bsk-ant-[A-Za-z0-9_\-]{20,}'
+  secret_openai_key: '\bsk-(?:proj-)?[A-Za-z0-9]{32,}'
+  secret_github_token: '\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{30,}|\bgithub_pat_[A-Za-z0-9_]{40,}'
+  secret_huggingface_token: '\bhf_[A-Za-z0-9]{30,}'
+  secret_google_api_key: '\bAIza[0-9A-Za-z_\-]{35}\b'
+  secret_slack_token: '\bxox[abprs]-[A-Za-z0-9\-]{10,}'
+  secret_assignment: '(?i)\b(?:api[_-]?key|secret|token|passw(?:or)?d)\b\s*[:=]\s*["''][A-Za-z0-9_\-/+=]{12,}["'']'
+  abs_home_path: '(?:/Users/|/home/|C:\\Users\\)[A-Za-z0-9._\-]+'
+  private_ipv4: '(?<![=.\d])\b(?:10\.\d{1,3}|192\.168|172\.(?:1[6-9]|2\d|3[01]))\.\d{1,3}\.\d{1,3}\b'
+  email_address: '\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\b'
+  internal_reference: '(?<![A-Za-z0-9_\-])internal/[A-Za-z]'
+
+# Git-ignored local files whose values (hosts, users, checkout paths) are searched for as literal terms.
+# Their values are never written to the report: a hit prints the file and variable name only.
+local_term_files:
+  - configs/cluster.env
+  - configs/real/hosts.env
+# terms shorter than this are ignored (too generic to be meaningful)
+min_term_chars: 4

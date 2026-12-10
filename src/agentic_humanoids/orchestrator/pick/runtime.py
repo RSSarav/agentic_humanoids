@@ -13,6 +13,12 @@ Grasp window: a reference may carry ``provenance["grasp_window"] = {open_frame, 
 frames to control steps (lead-in + time scale, also after a servo hot-swap). The window is sticky: once open it stays
 open across holds and later segments until a reference's ``release_frame`` (place) or :meth:`release`.
 
+**Run video** (opt-in: ``video="auto"`` or a ``sim.cameras.VideoSession``; default None records nothing):
+on hosts where Isaac RTX renders, the world camera and the workspace close-up are added to SONIC's scene at launch and
+``start_video(<run>/video)`` / ``stop_video()`` record them (banner: sim time, skill, segment name as ``phase``, and
+``ATTACHED: <obj> (sim weld, not a physical grasp)`` while the attachment grasp holds an object); elsewhere the frames
+come from the MuJoCo replica labelled ``KINEMATIC REPLAY - no physics`` (see ``orchestrator.video``).
+
 The CPU stand-in with the same interface is :class:`agentic_humanoids.orchestrator.pick.fakes.KinematicPickRuntime`.
 
 Example (GPU, ~1 min start-up)::
@@ -39,9 +45,10 @@ from agentic_humanoids.frames import Pose, quat_yaw
 from agentic_humanoids.orchestrator.geometry import pelvis_pose
 from agentic_humanoids.orchestrator.motion_ops import tracker_args
 from agentic_humanoids.orchestrator.runtime import OnStep, SegmentResult, StepRecorder
+from agentic_humanoids.orchestrator.video import RunVideoMixin, runtime_video
 from agentic_humanoids.schemas import CanonicalMotion
 
-__all__ = ["PickRuntimeBase", "IsaacPickRuntime", "object_dicts", "bottom_z"]
+__all__ = ["PickRuntimeBase", "IsaacPickRuntime", "object_dicts", "bottom_z", "grasp_config_for"]
 
 SIDES = ("left", "right")
 
@@ -65,6 +72,20 @@ def object_dicts(spec: Any, graspable_only: bool = True) -> dict[str, dict[str, 
     return out
 
 
+def grasp_config_for(attach_rule: str | None = None, snap: bool | None = None) -> Any:
+    """``configs/sim/grasp.yaml`` with the caller's attach rule / snap (None = the yaml value).
+
+    Example:
+        >>> g = grasp_config_for("region", True); g.attach_rule, g.snap, grasp_config_for().attach_rule
+        ('region', True, 'surface')
+    """
+    from agentic_humanoids.sim.grasp import GraspConfig
+
+    g = GraspConfig.from_yaml()
+    up = {k: v for k, v in (("attach_rule", attach_rule), ("snap", snap)) if v is not None}
+    return g.model_copy(update=up) if up else g
+
+
 def bottom_z(obj: dict, pose: Pose) -> float:
     """Lowest point of an upright primitive at ``pose`` (tilt ignored: boxes/cylinders use half the height).
 
@@ -86,6 +107,28 @@ class PickRuntimeBase:
     """
 
     step_s = 0.02
+    #: UI state sampler (``common.events.StateSampler``; set by ``orchestrator.events.attach_events``), None = off
+    state_sampler: Any = None
+    #: UI event emitter (``common.events.EventEmitter``), None = no events
+    ui_events: Any = None
+
+    def _sample_state(self, root_pos: Any, root_quat: Any, q: Any, obj_poses: dict[str, Pose]) -> None:
+        """Feed the UI :class:`~agentic_humanoids.common.events.StateSampler` (no-op without one; cheap when not due).
+
+        Example:
+            >>> import tempfile
+            >>> from agentic_humanoids.common.events import StateSampler
+            >>> b = PickRuntimeBase(); b._window_reset(); b.state_sampler = StateSampler(tempfile.mkdtemp(), hz=10.0)
+            >>> b._sample_state([0, 0, 0.78], [1, 0, 0, 0], [0.0] * 29, {"cube": Pose([0.5, 0, 0.9])}); b.state_sampler.n
+            1
+        """
+        ss = self.state_sampler
+        if ss is None:
+            return
+        t = self._step * self.step_s
+        if ss.due(t):
+            ss.sample(t, root_pos=root_pos, root_quat=root_quat, q=q, objects=obj_poses, attached=self.attached(),
+                      window=bool(self.window_open))  # fmt: skip
 
     def _base_init(self) -> None:
         self.recorder = StepRecorder()
@@ -98,6 +141,8 @@ class PickRuntimeBase:
         self._pick_obj: str | None = None
         self._basket_det: Any = None
         self._basket_obj: str | None = None
+        self._cont_det: Any = None
+        self._cont_obj: str | None = None
         self._step, self._seg = 0, -1
         self._prev_palm: np.ndarray | None = None
 
@@ -114,6 +159,15 @@ class PickRuntimeBase:
             True
         """
         return None
+
+    def grasp_refusals(self) -> dict[str, int]:  # overridden
+        """Grasp-window steps on which an attach was refused so far, by reason (``sim.grasp.AttachGrasp.refusals``).
+
+        Example:
+            >>> PickRuntimeBase().grasp_refusals()
+            {}
+        """
+        return {}
 
     def _schedule_window(self, motion: CanonicalMotion, start_step: int, n_lead: int, time_scale: float) -> None:
         w = (motion.provenance or {}).get("grasp_window") or {}
@@ -170,6 +224,29 @@ class PickRuntimeBase:
         self._basket_det = BasketDetector(inner_aabb, ball_radius_m, DetectorsConfig.from_yaml().basket)
         self._basket_obj = ball_id
 
+    def start_container_detector(self, inner_aabb, object_id: str, half_extents) -> None:
+        """(Re)start the rest-inside container detector (``sim.detectors.container``) for ``object_id``.
+
+        Example:
+            >>> b = PickRuntimeBase(); b._window_reset(); b.start_container_detector([[0, 0, 0], [1, 1, 1]], "cube", (0.03, 0.03, 0.03))
+            >>> b.container_result()["reason"]
+            'not_released'
+        """
+        from agentic_humanoids.sim.detectors import ContainerRestDetector, DetectorsConfig
+
+        dc = DetectorsConfig.from_yaml()
+        self._cont_det = ContainerRestDetector(inner_aabb, half_extents, dc.container, dt_s=dc.dt_s)
+        self._cont_obj = object_id
+
+    def container_result(self) -> dict:
+        """Container detector result (``success``, ``done``, ``reason``, ``settle_time_s``, ...).
+
+        Example:
+            >>> b = PickRuntimeBase(); b._window_reset(); b.container_result()
+            {}
+        """
+        return {} if self._cont_det is None else self._cont_det.result()
+
     def basket_result(self) -> dict:
         """BasketDetector result.
 
@@ -180,7 +257,7 @@ class PickRuntimeBase:
         return {} if self._basket_det is None else self._basket_det.result()
 
     def _feed_detectors(self, obj_poses: dict[str, Pose], obj_vels: dict[str, np.ndarray], objs: dict[str, dict]) -> None:
-        from agentic_humanoids.sim.detectors import BasketState, PickState
+        from agentic_humanoids.sim.detectors import BasketState, ContainerState, PickState
 
         att = self.attached()
         if self._pick_det is not None and self._pick_obj in obj_poses:
@@ -189,9 +266,13 @@ class PickRuntimeBase:
         if self._basket_det is not None and self._basket_obj in obj_poses:
             self._basket_det.update(BasketState(self._step, obj_poses[self._basket_obj].pos.copy(),
                                                 np.asarray(obj_vels.get(self._basket_obj, np.zeros(3))), att == self._basket_obj))
+        if getattr(self, "_cont_det", None) is not None and self._cont_obj in obj_poses:
+            p = obj_poses[self._cont_obj]
+            self._cont_det.update(ContainerState(self._step, p.pos.copy(), np.asarray(p.quat, dtype=np.float64).copy(),
+                                                 np.asarray(obj_vels.get(self._cont_obj, np.zeros(3))), att == self._cont_obj))
 
 
-class IsaacPickRuntime(PickRuntimeBase):
+class IsaacPickRuntime(RunVideoMixin, PickRuntimeBase):
     """SONIC + pick-scene props + attachment grasp + detectors (see module docstring).
 
     Args:
@@ -199,13 +280,20 @@ class IsaacPickRuntime(PickRuntimeBase):
         pcfg: pick config. spec: first layout (props are fixed for the process; later layouts move them).
         tracker_overrides: extra ``TrackerConfig`` overrides (e.g. ``{"gpu": 0}``).
         camera: perception config (with ``capture.seg_labels``) to add the torso RTX camera (bwrap), or None.
+        video: None (default: no video cameras, Kit render settings untouched), ``"auto"`` (default camera of
+            ``configs/ui.yaml``) or a ``sim.cameras.VideoSession`` (``orchestrator.video.make_video_session``). With a
+            perception ``camera`` it is dropped unless ``video.record.with_perception`` is true (``runtime_video``).
+        app_hooks: extra ``SonicTracker`` app hooks run before SONIC builds the env (after the video's own hooks), e.g.
+            ``[sim.cameras.world_camera_app_hook(wc)]`` for the third-person world camera (needs
+            ``tracker_overrides={"enable_cameras": True}`` and bwrap on clifford).
 
     Example (GPU)::
 
         rt = IsaacPickRuntime(ocfg, pcfg, spec, tracker_overrides={"gpu": 0}); rt.launch_s     # ~60 s
     """
 
-    def __init__(self, ocfg: Any, pcfg: Any, spec: Any, tracker_overrides: dict | None = None, camera: Any = None) -> None:
+    def __init__(self, ocfg: Any, pcfg: Any, spec: Any, tracker_overrides: dict | None = None, camera: Any = None,
+                 video: Any = None, app_hooks: list | None = None) -> None:  # fmt: skip
         from agentic_humanoids.tracking.config import TrackerConfig
         from agentic_humanoids.tracking.sonic_tracker import SonicTracker
 
@@ -213,6 +301,11 @@ class IsaacPickRuntime(PickRuntimeBase):
         self.cfg, self.pcfg, self.spec = ocfg, pcfg, spec
         props = spec.prop_specs()
         ov = dict(ocfg.tracker_overrides) | dict(tracker_overrides or {})
+        self.video = runtime_video(video, None, perception_camera=camera is not None)
+        hooks = []
+        if self.video is not None:
+            ov |= self.video.tracker_overrides()
+            hooks = self.video.app_hooks()
         if camera is not None:
             from agentic_humanoids.perception.capture.isaac_scene import install_capture_patches
 
@@ -221,8 +314,10 @@ class IsaacPickRuntime(PickRuntimeBase):
         else:
             ov["props"] = [dataclasses.asdict(p) for p in props]
         t0 = time.time()
-        self.tr = SonicTracker(TrackerConfig.load(overrides=ov))
+        self.tr = SonicTracker(TrackerConfig.load(overrides=ov), app_hooks=[*hooks, *(app_hooks or [])])
         self.launch_s = time.time() - t0
+        if self.video is not None:
+            self.video.attach(self.tr)
         from agentic_humanoids.sim.scene_handle import PropSceneHandle
 
         self.prop_names = [p.name for p in props]
@@ -254,28 +349,32 @@ class IsaacPickRuntime(PickRuntimeBase):
         self.spec = spec
         self._objs = object_dicts(spec)
         self.handle.apply_layouts([spec])
+        self._driver = None
         self.set_grasp_side(self.side)
-        self._pick_det = self._basket_det = None
+        self._pick_det = self._basket_det = self._cont_det = None
 
-    def set_grasp_side(self, side: str) -> None:
-        """Hand that grasps (weight goes on its wrist). Keeps no attachment (call before a pick).
+    def set_grasp_side(self, side: str, attach_rule: str | None = None, snap: bool | None = None) -> None:
+        """Hand that grasps (weight goes on its wrist) and, optionally, the attach rule / snap of ``configs/sim/grasp.yaml``
+        to use (``orchestrator.pick`` passes ``grasp.attach_rule`` / ``grasp.snap``). Keeps no attachment (call before a pick).
 
         Example (GPU)::
 
-            rt.set_grasp_side("left")
+            rt.set_grasp_side("left", attach_rule="region", snap=True)
         """
-        from agentic_humanoids.sim.grasp import GraspConfig
         from agentic_humanoids.sim.grasp_isaac import IsaacAttachDriver
 
         if self._driver is not None and self.attached() is not None and side != self.side:
             raise AHError(sim_error("cannot switch the grasp hand while holding an object", stage="grasp"))
-        if self._driver is not None and side == self.side:
+        gcfg = grasp_config_for(attach_rule, snap)
+        key = (side, gcfg.attach_rule, gcfg.snap)
+        if self._driver is not None and key == getattr(self, "_grasp_key", None):
             return
-        gcfg = GraspConfig.from_yaml()
+        if self._driver is not None and self.attached() is not None:
+            return  # holding: keep the running attachment (its rule no longer matters)
         objs = {k: (v["shape"], v["size"]) for k, v in self._objs.items()}
         self._driver = IsaacAttachDriver(self.handle, [objs], gcfg, {k: v["mass_kg"] for k, v in self._objs.items()},
-                                         robot=self.tr.robot, weight_body=f"{side}_wrist_yaw_link")  # fmt: skip
-        self.side = side
+                                         robot=self.tr.robot, weight_body=f"{side}_wrist_yaw_link", side=side)  # fmt: skip
+        self.side, self._grasp_key = side, key
 
     def attached(self) -> str | None:
         """Attached object id or None.
@@ -285,6 +384,15 @@ class IsaacPickRuntime(PickRuntimeBase):
             rt.attached()         # 'mug_red'
         """
         return None if self._driver is None else self._driver.attached()[0]
+
+    def grasp_refusals(self) -> dict[str, int]:
+        """Refused attach steps by reason of the current grasp driver (a new driver starts from zero).
+
+        Example (GPU)::
+
+            rt.grasp_refusals()   # {'region': 12, 'speed': 0, 'snap': 3}
+        """
+        return {} if self._driver is None else dict(self._driver.grasps[0].refusals)
 
     def attach_rel(self) -> Pose | None:
         """Attached object pose relative to the palm frame (None when free).
@@ -410,6 +518,7 @@ class IsaacPickRuntime(PickRuntimeBase):
             raise AHError(sim_error(f"set_reference failed: {type(e).__name__}: {e}", stage="tracking")) from e
         self._seg += 1
         self._last_motion = motion
+        self._video_set_phase(name)
         res = SegmentResult(name, start_step=self._step, n_lead_in=int(seg.get("n_lead_in", 0)))
         if motion.contact_frame is not None:
             res.contact_step = self._step + res.n_lead_in + int(round(motion.contact_frame * 50.0 / (motion.fps * time_scale)))
@@ -468,6 +577,7 @@ class IsaacPickRuntime(PickRuntimeBase):
         vel = np.zeros((2, 3)) if self._prev_palm is None else (pp - self._prev_palm) / self.step_s
         self._prev_palm = pp
         i = 0 if self.side == "left" else 1
+        self._follow_pt = pp[i].copy()
         if self.window_open or self.attached() is not None:  # nothing can attach / follow otherwise (saves GPU syncs)
             ev = self._driver.step(self._step, np.array([self.window_open]), [palms[self.side]], vel[i : i + 1])[0]
             for e in ev:
@@ -484,6 +594,25 @@ class IsaacPickRuntime(PickRuntimeBase):
             window=bool(self.window_open), attached=-1 if att is None else ids.index(att),
             obj_pos=np.stack([obj_poses[o].pos for o in ids]), obj_quat=np.stack([obj_poses[o].quat for o in ids]),
             terminated=bool(s.get("terminated", False)))  # fmt: skip
+        self._last_obj_poses = obj_poses
+        self._sample_state(s["root_pos"], s["root_quat"], s["q"], obj_poses)
+        self._video_step(self._step * self.step_s)
+
+    # ------------------------------------------------------------------ video hooks (orchestrator.video)
+    def _video_attached(self) -> str | None:
+        return self.attached()
+
+    def _video_state(self) -> dict:
+        s = self.tr.robot_state()
+        poses = getattr(self, "_last_obj_poses", None) or {}
+        return {"root_pos": np.asarray(s["root_pos"], dtype=np.float64), "root_quat": np.asarray(s["root_quat"], dtype=np.float64),
+                "q": np.asarray(s["q"], dtype=np.float64), "objects": {k: (p.pos.copy(), p.quat.copy()) for k, p in poses.items()}}
+
+    def _video_replica_objects(self) -> list[dict]:
+        return self.spec.render_objects()
+
+    def _video_follow_point(self):
+        return getattr(self, "_follow_pt", None)  # palm point of the grasping hand (hand camera)
 
     # ------------------------------------------------------------------ outputs
     def tracker_telemetry(self) -> dict:
@@ -517,10 +646,11 @@ class IsaacPickRuntime(PickRuntimeBase):
         return str(out)
 
     def close(self) -> None:
-        """Release the env.
+        """Finish a running video, then release the env.
 
         Example (GPU)::
 
             rt.close()
         """
+        self.stop_video()
         self.tr.close()

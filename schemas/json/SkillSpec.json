@@ -1,0 +1,467 @@
+{
+  "$defs": {
+    "AgentExposure": {
+      "additionalProperties": false,
+      "description": "How the agent sees the skill.\n\nExample:\n    >>> AgentExposure(enabled=True, description=\"press\", required_arguments=[\"target_xyz\"]).enabled\n    True",
+      "properties": {
+        "description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Description"
+        },
+        "enabled": {
+          "default": false,
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "required_arguments": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Required Arguments",
+          "type": "array"
+        }
+      },
+      "title": "AgentExposure",
+      "type": "object"
+    },
+    "AgentSemantics": {
+      "additionalProperties": false,
+      "description": "Planning predicates (filled when ``configs/skill_semantics.yaml`` merges in, ticket G1).\n\nExample:\n    >>> AgentSemantics(requires=[\"hand_free\"]).effects\n    []",
+      "properties": {
+        "effects": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Effects",
+          "type": "array"
+        },
+        "requires": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Requires",
+          "type": "array"
+        }
+      },
+      "title": "AgentSemantics",
+      "type": "object"
+    },
+    "DetectorRef": {
+      "additionalProperties": false,
+      "description": "Success detector by name (``sim``) plus parameters.\n\nExample:\n    >>> DetectorRef(name=\"button_pressed\").params\n    {}",
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "params": {
+          "additionalProperties": true,
+          "title": "Params",
+          "type": "object"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "DetectorRef",
+      "type": "object"
+    },
+    "ExecutorRef": {
+      "additionalProperties": false,
+      "description": "Which executor kind runs the skill (orchestrator; registry of kinds arrives in M4) and its timing limits.\n\nExample:\n    >>> ExecutorRef(kind=\"generated_reach\").slow_down_range\n    (1.0, 3.0)",
+      "properties": {
+        "kind": {
+          "title": "Kind",
+          "type": "string"
+        },
+        "params": {
+          "additionalProperties": true,
+          "title": "Params",
+          "type": "object"
+        },
+        "slow_down_factor": {
+          "default": 1.0,
+          "title": "Slow Down Factor",
+          "type": "number"
+        },
+        "slow_down_range": {
+          "default": [
+            1.0,
+            3.0
+          ],
+          "maxItems": 2,
+          "minItems": 2,
+          "prefixItems": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            }
+          ],
+          "title": "Slow Down Range",
+          "type": "array"
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "title": "ExecutorRef",
+      "type": "object"
+    },
+    "HintBoxSpec": {
+      "additionalProperties": false,
+      "description": "Upstream sampling box in the generator frame (HumanML3D: x lateral, y up, z forward), metres, human scale.\n\nExample:\n    >>> HintBoxSpec(lo=(-0.4, 1.1, 1.4), hi=(0.4, 1.2, 1.8)).hi\n    (0.4, 1.2, 1.8)",
+      "properties": {
+        "hi": {
+          "maxItems": 3,
+          "minItems": 3,
+          "prefixItems": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            }
+          ],
+          "title": "Hi",
+          "type": "array"
+        },
+        "lo": {
+          "maxItems": 3,
+          "minItems": 3,
+          "prefixItems": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            }
+          ],
+          "title": "Lo",
+          "type": "array"
+        }
+      },
+      "required": [
+        "lo",
+        "hi"
+      ],
+      "title": "HintBoxSpec",
+      "type": "object"
+    },
+    "MotionSpec": {
+      "additionalProperties": false,
+      "description": "How a skill's reference motion is generated.\n\n``text`` the prompt (copied verbatim from upstream where one exists); ``preset`` the constraint preset;\n``pipeline`` the motiongen generation pipeline (``motiongen.pipelines``; M2 replaces it with named profiles);\n``variants`` overrides keyed by variant name, ``default_variant`` the registry default.\n\nExample:\n    >>> m = MotionSpec(text=\"a person walks\", preset=\"wrist_press\", pipeline=\"button_approach\",\n    ...                default_variant=\"approach\", variants={\"approach\": {}})\n    >>> m.resolve().preset, m.resolve(\"approach\").pipeline\n    ('wrist_press', 'button_approach')",
+      "properties": {
+        "controlled_joints": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "integer"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Controlled Joints"
+        },
+        "default_variant": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Default Variant"
+        },
+        "generator": {
+          "default": "dreamcontrol",
+          "title": "Generator",
+          "type": "string"
+        },
+        "hint_box_hml": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HintBoxSpec"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "pipeline": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Pipeline"
+        },
+        "preset": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Preset"
+        },
+        "text": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Text"
+        },
+        "text_mode": {
+          "default": "fixed",
+          "enum": [
+            "fixed",
+            "free"
+          ],
+          "title": "Text Mode",
+          "type": "string"
+        },
+        "variants": {
+          "additionalProperties": {
+            "$ref": "#/$defs/MotionVariant"
+          },
+          "title": "Variants",
+          "type": "object"
+        }
+      },
+      "title": "MotionSpec",
+      "type": "object"
+    },
+    "MotionVariant": {
+      "additionalProperties": false,
+      "description": "Per-variant override of the motion section (e.g. ``stand`` vs ``approach``); unset fields inherit.\n\nExample:\n    >>> MotionVariant(preset=\"wrist_lift_stand\").text is None\n    True",
+      "properties": {
+        "hint_box_hml": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HintBoxSpec"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "pipeline": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Pipeline"
+        },
+        "preset": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Preset"
+        },
+        "text": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Text"
+        }
+      },
+      "title": "MotionVariant",
+      "type": "object"
+    },
+    "SkillTarget": {
+      "additionalProperties": false,
+      "description": "What the skill acts on and with which effector.\n\n``kind``: ``point_on_surface``, ``point_in_space``, ``object_centroid``, ``named_clip``, ``joint_command`` or\n``none``; ``required_inputs`` the request fields it needs; ``workspace`` names a reachability model (owned by\nmotiongen/orchestrator).\n\nExample:\n    >>> SkillTarget(kind=\"joint_command\", required_inputs=[\"side\", \"axis\", \"angle_deg\"]).effector\n    {}",
+      "properties": {
+        "contact_semantics": {
+          "default": "none",
+          "title": "Contact Semantics",
+          "type": "string"
+        },
+        "effector": {
+          "additionalProperties": true,
+          "title": "Effector",
+          "type": "object"
+        },
+        "kind": {
+          "title": "Kind",
+          "type": "string"
+        },
+        "required_inputs": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Required Inputs",
+          "type": "array"
+        },
+        "workspace": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Workspace"
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "title": "SkillTarget",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "One catalogue entry (``configs/skills.yaml`` version 2).\n\nExample:\n    >>> s = SkillSpec.model_validate({\"id\": \"rotate_wrist\", \"status\": \"experimental\", \"status_reason\": \"mechanical\",\n    ...     \"target\": {\"kind\": \"joint_command\"}, \"executor\": {\"kind\": \"mechanical\"}})\n    >>> s.generates, s.executor.kind\n    (False, 'mechanical')",
+  "properties": {
+    "agent": {
+      "$ref": "#/$defs/AgentExposure"
+    },
+    "aliases": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Aliases",
+      "type": "array"
+    },
+    "detector": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/DetectorRef"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "executor": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ExecutorRef"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "id": {
+      "title": "Id",
+      "type": "string"
+    },
+    "motion": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/MotionSpec"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "semantics": {
+      "$ref": "#/$defs/AgentSemantics"
+    },
+    "status": {
+      "enum": [
+        "supported",
+        "experimental",
+        "unsupported",
+        "planned"
+      ],
+      "title": "Status",
+      "type": "string"
+    },
+    "status_reason": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Status Reason"
+    },
+    "target": {
+      "$ref": "#/$defs/SkillTarget"
+    },
+    "upstream_source": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Upstream Source"
+    }
+  },
+  "required": [
+    "id",
+    "status",
+    "target"
+  ],
+  "title": "SkillSpec",
+  "type": "object"
+}

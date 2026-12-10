@@ -47,6 +47,10 @@ server, `run_real.sh`), `deploy_patches/` (gear_sonic_deploy patches, applied to
 Ctrl-C, optional init pose, and the history-pad patch: the stock deploy zero-pads the policy's 10-frame history for 0.2 s after "]", a zero gravity vector the policy
 never saw in training, and the legs jolt; the patch repeats the oldest real entry, as Isaac Lab does).
 
+Inspire hands (separate from the press pipeline): `scripts/real/hand_task.sh` + `scripts/real/robot/inspire_hand.py`
+find, read, move, calibrate and grasp with the G1's Inspire RH56 hands over their registers (Ethernet or RS-485);
+`scripts/real/robot/inspire_hand_sim.py` is a fake hand for dry runs. Guide: [inspire_hands.md](../inspire_hands.md).
+
 ## The start ("]") and the gantry
 The reference starts and ends in the controller's standing pose (`export.start_pose: controller_default`), so "]" asks
 for no pose change. The sim gate follows the operator procedure: rope carrying the robot through INIT and "]", 3 cm of
@@ -76,6 +80,6 @@ rope slack 8.1-13.5 rad/s (6 runs); patched deploy, rope carrying 5.3-6.6 rad/s 
 
 ## Tests
 ```bash
-.envs/sonic/bin/python -m pytest -m "not sim and not gpu" tests/unit/test_real_pipeline.py --doctest-modules src/agentic_humanoids/real
+.envs/sonic/bin/python -m pytest -m "not sim and not gpu" tests/unit/test_real_pipeline.py tests/unit/test_inspire_hand.py --doctest-modules src/agentic_humanoids/real
 ```
 The two end-to-end tests need the bank (`runs/motiongen/bank/dc_real_v1`, built by `g1_task.sh setup`).

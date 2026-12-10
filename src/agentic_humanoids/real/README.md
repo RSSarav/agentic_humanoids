@@ -52,7 +52,7 @@ D435i RGB-D + lowstate --> real.capture: pelvis pose from feet + IMU, camera pos
 | `plan.py` | `check_robot_state`, `plan_instruction` (API-3 on the real runtime + `summary.json`) |
 | `sim_gate.py` | `evaluate_gate` (deploy CSV logs vs plan; used for the sim gate and for `g1_task.sh review` of a real run), `evaluate_walk` (commanded vs measured walk in the sim gate) |
 | `check_image.py` | `check_image` / `save_check_image`: box outline, press point and hand target on the head-camera picture (`perception_check.png` of every plan) |
-| `gripper.py` | Inspire hands (Modbus TCP, port 6000) as parallel jaws: `InspireHand.set_width`, `jaw_angles`, `ModbusTCP`, `FakeModbus`; CLI `python3 gripper.py status|open|close|width W --hand left|right|both` (stdlib only, runs on the robot); `g1_task.sh gripper` |
+| `gripper.py` | Inspire hands (Modbus TCP, port 6000) as parallel jaws: `InspireHand` (`configure`, `set_width(w)` -> finger angles sent, `angles()` / `forces()` = measured `angle_act` / `force_act` registers, `width()` = measured jaw opening in [0, 1], `wait(w)` -> (width, s)), `jaw_angles`, `width_of`, `ModbusTCP` (`read(addr, n)` function 0x03, `write(addr, values)` function 0x10), `FakeModbus` (in-memory registers for tests; setpoints reached at once), `load_cfg`; CLI `main` = `python3 gripper.py status|open|close|width W --hand left|right|both` (stdlib only, runs on the robot; returns 1 if a hand did not answer); `g1_task.sh gripper` |
 | `leg_odometry.py` | `LegOdometry`: pelvis displacement from leg joint angles + IMU (rt/lowstate), used by `sonic_planner.py walk --odom-iface` to stop walks at the target (numpy only, runs on the robot) |
 | `viewer.py`, `viewer_data.py`, `viewer_media.py` | `build_viewer`: one self-contained `viewer.html` per run (agent, perception + segmentation, DreamControl motion videos, sim gate and real run vs reference); `scripts/real/make_viewer.py`, `g1_task.sh view` |
 
@@ -72,10 +72,10 @@ An out-of-reach object gets a `walk_to` step (SONIC planner) before the press, t
 Every export runs `export.hand_table_clearance` over all frames against the measured table plane (`safety` failure if
 any hand point over the table is within `gripper.table_clearance_m`). See docs/real_robot.md "Inspire hands".
 
-Inspire hands (separate from the press pipeline): `scripts/real/hand_task.sh` + `robot/inspire_hand.py` find, read and move
-the G1's Inspire RH56 hands over their registers (Ethernet or RS-485), close them on an object until contact (`grasp`)
+Inspire hands (separate from the press pipeline): `scripts/real/hand_task.sh` + `robot/inspire_hand.py` find, read, move
+and calibrate the G1's Inspire RH56 hands over their registers (Ethernet or RS-485), close them on an object until contact (`grasp`)
 and fire timed hand actions from the start of a reference playback (`track`); `robot/inspire_hand_sim.py` is a fake
-hand for dry runs. Guide: [docs/inspire_hands.md](../../../docs/inspire_hands.md). Run on the lab G1's two RH56DFTP hands: all 12 joints moved (wiggle).
+hand for dry runs. Guide: [docs/inspire_hands.md](../../../docs/inspire_hands.md). Run on the lab G1's two RH56DFTP hands (December 7, 2026): all 12 joints moved (wiggle), `calibrate` zeroed idle force, `grasp` reported `HELD` on a handle with either hand and `EMPTY` with empty hands.
 
 Hands in a run (`g1_task.sh`; guide: docs/real_robot.md "A pick run" and "Hand skills"):
 
@@ -213,9 +213,16 @@ Not verified:
 * Nothing is executed by this module. A `SUCCEEDED` step means "a checked folder is ready"
   (`provenance.extra.executed_on_robot = False`).
 
+## Example
+
+```bash
+scripts/real/g1_task.sh check                    # workstation readiness for the standing press
+scripts/real/hand_task.sh status                 # read-only Inspire hand state (docs/inspire_hands.md)
+```
+
 ## Tests
 ```bash
-.envs/sonic/bin/python -m pytest -m "not sim and not gpu" tests/unit/test_real_pipeline.py --doctest-modules src/agentic_humanoids/real
+.envs/sonic/bin/python -m pytest -m "not sim and not gpu" tests/unit/test_real_pipeline.py tests/unit/test_inspire_hand.py --doctest-modules src/agentic_humanoids/real
 .envs/sonic/bin/python -m pytest tests/unit/test_real_pick.py    # the pick; bank tests skip without the pick clips
 .envs/sonic/bin/python -m pytest tests/unit/test_hand_run.py     # the hands in g1_task.sh (fake ssh / scp, stub tools)
 .envs/sonic/bin/python -m pytest tests/unit/test_hand_chain.py   # planner -> g1_task.sh -> robot tools on fake hands (241 s on a laptop)

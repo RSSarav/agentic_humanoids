@@ -57,11 +57,18 @@ skill-registry files), and `hint_files_sha16(req, cfg=None) -> str | None` a dig
 files (button skills: the skill's map file; pick skills: every file named in `pick.yaml`; the hash only names them). Both run without a model in either environment; the benchmark's candidate cache
 uses them to refuse stored candidate sets made with another configuration.
 
-Lower-level entry points: `pipelines.button.generate_button_candidates(target, frame, variant, seed, K,
+Lower-level entry points: `constraints.build_control(preset, target)` / `constraints.load_presets()` (M1 hint builder), `pipelines.button.generate_button_candidates(target, frame, variant, seed, K,
 params=...)` (raw 27-DoF candidates, no IK or ranking), `ranking.rank(list[RankCandidate]) -> RankedResult`,
-`cache.MotionBank`, `mirror.mirror_motion`, `registry` (skill lookup and aliases).
+`cache.MotionBank`, `mirror.mirror_motion`, `registry` (skill lookup and aliases), `api.request_reachability(req)`
+(model-free 037 pre-flight), `api.resolve_target(req)`, `calibration.{calibration_cfg, calibration_overrides, with_calibration}`.
 
 ### Skills (`configs/skills.yaml`)
+
+`configs/skills.yaml` is the version-2 skill catalogue (M1, [skills](skills.md)); `registry.load_registry()` returns its
+legacy view, unchanged for every skill. Hints come from the skill's constraint preset in
+`configs/motiongen/constraint_presets.yaml`, built by `constraints.build_control` (bit-identical to the old template
+functions, which stay as the parity oracle).
+
 
 | skill_id | status | agent | note |
 |---|---|---|---|
@@ -72,6 +79,11 @@ params=...)` (raw 27-DoF candidates, no IK or ranking), `ranking.rank(list[RankC
 | `pick_top_table` | experimental | no | top approach, palm-down IK fallback |
 | `pick_ground` | experimental | no | walk + crouch; grasp points at least about 0.25 m above the floor |
 | `kick_ball`, `sit` | unsupported | no | scene and detector only, no generator |
+| `play_motion` | experimental | yes | plays a shipped SONIC example clip by name through API-2 (`target_kind: named_clip`); nothing is generated |
+| `rotate_wrist` | experimental | no (agent loop tool) | `pipeline: mechanical`: the orchestrator turns one wrist joint from the current pose (`orchestrator/wrist.py`); nothing is generated |
+
+`api.generatable_skills()` lists what `generate_motion` actually runs: `press_button`, `press_button_stand` and the
+three pick skills (`reach` is registered but not routed).
 
 Picks use the **attachment grasp**: the palm point reaches the grasp point, and the simulator welds the object.
 
@@ -104,7 +116,8 @@ Call `load_models` before any other GPU code in the process.
 ## Configs read
 
 `configs/motiongen/motiongen.yaml` (paths, sampler, hint frame, refine, IK post-pass, cache/bank dirs),
-`configs/skills.yaml`, `configs/motiongen/{sampling,ranking,ik,pick,bench}.yaml`,
+`configs/skills.yaml`, `configs/motiongen/constraint_presets.yaml`, `configs/motiongen/{sampling,ranking,ik,pick,bench}.yaml`, `configs/motiongen/{latency_study,refine_equivalence,pick_bench,free_motion_probe}.yaml`
+(experiments and probes only),
 `configs/motiongen/calib_*.yaml` (provisional hint calibrations, the defaults), `configs/motiongen/hint_calibration.yaml`
 (031.2 calibration set; the walk-up skill `press_button` uses its map by default (its `hint_frame.per_skill` entry names
 it with `calibration_key`; `motiongen.calibration.default_keys()` lists the keys the default configs read, and re-fitting
@@ -117,7 +130,12 @@ checkpoint path is `paths.checkpoint` (`assets/dreamcontrol/omnicontrol_ckpt/mod
 
 `scripts/motiongen/run_generate.py` (one request from the command line), `bench_generation.py` (benchmark grid),
 `build_bank.py` / `bank_eval.py`, `exp_latency_sweep.py`, `calibrate_hint.py`, `determinism_probe.py`,
-`render_m2a.py` (clip, sonic env), `calib_study.py` + `calib_report.py` (031.2 hint -> hand calibration study).
+`render_m2a.py` (clip, sonic env), `m2a_report.py`, `calib_study.py` + `calib_report.py` (031.2 hint -> hand calibration study),
+`latency_study.py` / `latency_sonic.py` (033.2), `run_button_pipeline.py` / `render_candidates.py` (raw candidates),
+`pick_experiments.py` / `pick_report.py` / `render_pick_clip.py`, `refine_equivalence_probe.py`, `probe_free_motion.py`
+(M0e free-text probe), `ref_generate.py`,
+`smoke_retarget.py`. `run_generate.py` flags: `--skill`, `--target X Y Z` (repeatable), `--seed`, `--k`, `--respacing`,
+`--mode`, `--no-ik`, `--save-candidates`, `--prefix`.
 
 ```bash
 services/motiongen_server/run_gpu.sh <gpu> logs/motiongen_demo.log .envs/trajgen/bin/python \
@@ -147,7 +165,8 @@ The sampler equivalence test needs a reference made on the same machine by the u
   compiles JAX for 2-3 min, and the persistent cache cannot store it (host callbacks), so keep one warm process (the
   API-1 server).
 * The stand refine differs from the shipped upstream file by up to 0.060 rad, above the proposed 0.036 rad bound
-  (the GPU test is `xfail`). The walk-up refine reproduces its file (0.014 rad).
+  (on this pytorch_kinematics 0.10.0 stack; it reproduces bit-exactly on the 0.7.x stack it was made with, and the
+  test uses bounds measured over 20 float environments). The walk-up refine reproduces its file (0.014 rad).
 * Hint calibrations (`calib_*.yaml`) are provisional fits. Targets outside the upstream hint boxes are
   extrapolated and corrected by the IK. The 031.2 study (`scripts/motiongen/calib_study.py`) measures the hint -> hand map
   per skill; its maps clip hints to the measured range (`clipped` in `provenance.extra.hint`). The walk-up skill uses
@@ -156,3 +175,7 @@ The sampler equivalence test needs a reference made on the same machine by the u
 * `pick_top_table` needs the palm-down IK fallback (0/10 from diffusion alone, measured). `pick_ground` fails for
   grasp points 0.9 m or more ahead. Table clearance is not modelled.
 * Default mode is not bitwise deterministic (see above).
+* Free text without a hint (M0e probe, 20 prompts x K = 4, one seed): 51/80 samples adapter-valid; 36/40 tracked runs
+  survived in SONIC (GO by the 70 % rule; 30/30 for adapter-valid samples). Survival is not prompt fidelity, which is
+  not measured; "turn around" fails (a single-frame yaw step, not yet diagnosed) and squat / march / jumping jacks fail the adapter
+  (sole penetration). Details: `src/agentic_humanoids/motiongen/README.md`, section "Free-text probe".

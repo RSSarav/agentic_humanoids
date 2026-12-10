@@ -42,6 +42,8 @@ models or a mix, and their 3D errors can be compared against simulator ground tr
    | `hybrid` | OWLv2 (or Grounding DINO) box -> SAM 2.1 mask | sensor | learned 2D error only (default cell) |
    | `learned` | OWLv2 -> SAM 2.1 | Depth-Anything-V2 Metric-Indoor (monocular) | no simulator depth at all |
    | `hybrid` with `hybrid.mask_source=oracle, depth_source=mono` | oracle | monocular | depth error only |
+   | `hsv_ransac` (opt-in, not in `available_backends()`) | HSV colour mask | sensor + RANSAC plane | see the opt-in section below |
+
    R5's 2x2 "who supplies the mask / who supplies the depth" factorial = oracle, hybrid, oracle_mask+mono_depth, learned.
 4. **Localization** (`localize.py`, 070): MAD depth rejection, back-project pixel centres, iterative plane fit on the
    eroded mask, normal toward the camera, centroid of the full-mask plane inliers (button: cap-face centre; box prop:
@@ -72,8 +74,8 @@ models or a mix, and their 3D errors can be compared against simulator ground tr
 8. **068 after a waist yaw**: capture sets `calib_stand` (`sNNN`) and `calib_yaw` (`yNNN`, SONIC holds a constant
    standing reference with the waist turned; the command is raised until the MEASURED yaw is within 1 deg of 30 deg),
    button placed in the camera-view frame; extrinsics are FK from the measured joints and checked against Isaac's camera.
-9. **File-in/file-out batch step**: `python -m agentic_humanoids.perception --perception <backend> --frames DIR --out DIR`
-   (separate sonic-env process) writes one `PerceptionResult` JSON per frame, `errors.jsonl` (3D error vs GT, split into
+9. **File-in/file-out batch step**: `python -m agentic_humanoids.perception --perception <backend> --frames DIR --out DIR
+   [--query CLASS] [--set key=value ...] [--compare]` (separate sonic-env process) writes one `PerceptionResult` JSON per frame, `errors.jsonl` (3D error vs GT, split into
    depth-along-optical-axis and lateral), `summary.json`. `--compare` runs all variants.
 
 ## Public interface
@@ -88,32 +90,35 @@ result = make_backend(cfg, "hybrid").observe_detailed(frame)   # + world targets
 | name | signature | notes |
 |---|---|---|
 | `PerceptionBackend` | `observe(sim_state, query=None) -> SceneGraph`, `observe_detailed(...) -> PerceptionResult` | protocol |
-| `make_backend` | `(cfg, name=None) -> backend` | registry; unknown name or `pelvis_source=perceived` -> `INVALID_REQUEST` (C3p = `pelvis_pose`) |
+| `make_backend` | `(cfg, name=None) -> BackendBase` | registry; unknown name or `pelvis_source=perceived` -> `INVALID_REQUEST` (C3p = `pelvis_pose`) |
+| `register_backend(name)` / `available_backends()` / `backends.base.optional_backends()` | class decorator / sorted public names (`_`-prefixed hidden) / opt-in names | `backends/base.py` |
 | `backend.describe()` | `-> str` | tier label from the real mask/depth sources, e.g. `hybrid (owlv2 + SAM 2.1 mask + simulator depth)` |
 | `PerceptionFrame` | `.save(path) / .load(path)`, fields `obs` (SceneObservation), `robot`, `gt_objects`, `labels`, `source`, `extra` | file contract |
-| `estimate_from_mask` | `(mask, depth, K, T_world_cam, LocalizeConfig, ..., T_base_world=None, face_area_m2=None) -> TargetEstimate` | 070 |
+| `estimate_from_mask` | `(mask, depth, K, T_world_cam, cfg: LocalizeConfig, object_id="obj_1", class_name="object", T_base_world=None, face_area_m2=None) -> TargetEstimate` | 070 |
 | `localize.object_aabb` | `(extents_obj, normal_w, R_frame_world=None) -> (3,)` | object box -> AABB size in a frame |
-| `build_scene_graph` | `(estimates, pelvis_w, stamp_s) -> SceneGraph` | 143 |
+| `build_scene_graph` | `(estimates, pelvis_w, stamp_s, *, reachability=True) -> SceneGraph` | 143 |
+| `summarize` / `to_json` | `(graph) -> str` / `(graph, max_bytes=2048) -> str` | |
 | `camera_pose_world` | `(pelvis_w, q29, CameraConfig) -> Pose` | 068 chain |
 | `runner.run_backend / compare_backends` | batch + harness | 154 |
-| `perceiver.BackendPerceiver` | `(backend, frame_source).perceive() -> SceneGraph`, `.tier` (= `describe()`) | orchestrator API-3 |
-| `capture.live.LiveTorsoCamera` | `(tracker, cfg).grab(frame_id, gt) -> PerceptionFrame` | live frames; per-frame 068 guard in `extra["extrinsics_dev"]` |
+| `perceiver.BackendPerceiver` | `(backend, frame_source, query=None).perceive() -> SceneGraph`, `.from_config(cfg, frame_source, query=None)`, `.tier` (= `describe()`) | orchestrator API-3 |
+| `perceiver.frames_from_dir` | `(path) -> () -> PerceptionFrame` | replay frame source |
+| `capture.live.LiveTorsoCamera` | `(tracker, cfg).grab(frame_id, gt, cell=None) -> PerceptionFrame` | live frames; per-frame 068 guard in `extra["extrinsics_dev"]` |
 | `backends.base.guard_warnings / visibility_warnings` | `-> list[ErrorInfo]` | non-fatal warnings (`detail.severity="warning"`) |
 | `calibration.calibration_report` | FK-vs-sim extrinsics, wall-plane and cap-face back-projection, normals | 068 |
 | `render_twin.MujocoTwin` | `.render_frame(frame) -> PerceptionFrame` | 018.2 |
 | `capture.grid.capture_plan` | `(CaptureConfig) -> list[cell]` | grid / proposal / cases |
 | `capture.rtx_capture.RtxCapture` | `.run(capture_plan(cfg.capture))`, `.set_waist_yaw(deg)` | 018.1 (RTX), 068 waist-yaw set, C3p sets |
-| `localize_tabletop.localize_tabletop` | `(frame, cfg, backend) -> TabletopResult` (`table`, `targets: {id: GraspTarget}`, `scene_graph`, `errors`) | 071 |
+| `localize_tabletop.localize_tabletop` | `(frame, cfg, backend=None) -> TabletopResult` (`table`, `targets: {id: GraspTarget}`, `scene_graph`, `errors`) | 071 |
 | `GraspTarget` | `grasp_point_w`, `approach_dir_w`, `top_grasp_point_w`, `center_w`, `height_m`, `reachable`; `.grounded_target(frame_pose)` | 071 |
 | `localize_tabletop.tabletop_errors / aggregate_tabletop` | errors vs the GT rule | 071 evaluation |
 | `capture.tabletop_capture.TabletopCapture` | `.run(seeds)` | 071 RTX capture |
-| `pelvis_pose.estimate_pelvis_pose` | `(frame, landmarks, cfg, backend) -> PelvisEstimate` | C3p |
-| `pelvis_pose.make_pelvis_pose_provider` | `(frame_source, landmark_source, cfg, backend, on_estimate=None) -> () -> Pose` | C3p, orchestrator `perception_pose` |
+| `pelvis_pose.estimate_pelvis_pose` | `(frame, landmarks, cfg, backend=None) -> PelvisEstimate` | C3p |
+| `pelvis_pose.make_pelvis_pose_provider` | `(frame_source, landmark_source, cfg=None, backend=None, on_estimate=None) -> () -> Pose` | C3p, orchestrator `perception_pose` |
 | `pelvis_pose.button_landmarks / marker_landmark`, `capture.isaac_scene.place_marker` | known landmark poses; put the fiducial on the wall (optional `lateral_m` / `height_m` override of the configured offset) | C3p |
 | `pelvis_pose.marker_offset_for_view` | wall offset of the fiducial that keeps it in the camera's view from a stance (+0.20 / -0.20 / 0 m lateral or 0.10 m higher, clear of the cap; the configured +0.20 m is out of view for buttons on the robot's left); used by `orchestrator.live_perception.make_c3p_runtime` (`c3p.marker_placement: view`) | C3p |
 | `synthetic.render / synthetic_frame` | exact numpy RGB-D of primitives | tests / doctests |
-| `plane_ransac.ransac_plane` | `(points, threshold_m, iterations, axis, max_tilt_deg, axis_mode, band, ...) -> RansacPlane` | RANSAC option (not a default) |
-| `interop.PipelineTargetLocator` | `(backend, frame_source, cfg, icfg, base="pelvis").locate(query, SkillSpec) -> TargetResult` | teammate API |
+| `plane_ransac.ransac_plane` | `(points, threshold_m=0.004, iterations=300, axis=(0,0,1), max_tilt_deg=15.0, axis_mode="parallel", band=None, ..., seed=0) -> RansacPlane` | RANSAC option (not a default) |
+| `interop.PipelineTargetLocator` | `(backend, frame_source, cfg=None, icfg=None, base=None, mode=None, target=None, min_confidence=None).locate(query, SkillSpec) -> TargetResult` (unset args come from `interop.yaml`) | teammate API |
 | `interop.SimFrameSource / HsvGrounder / OpenVocabGrounder / MaskPlaneLifter / TablePlaneEstimator` | their `FrameSource` / `Grounder` / `Lifter` / `PlaneEstimator` Protocols | teammate API |
 | `interop.GrounderBackend / make_grounder_backend` | any `Grounder` as our mask source (not registered) | teammate API |
 | `interop.to_rgbd_frame / from_rgbd_frame / to_api` | `PerceptionFrame` <-> their `RGBDFrame`; our copy <-> their classes | teammate API |
@@ -204,6 +209,12 @@ block_2: green block, 1.19 m away, bearing -16 deg, height 1.25 m
 button_1: red button, 1.25 m away, bearing 0 deg, height 1.15 m
 ```
 
+## Configs read
+`configs/perception.yaml` (`config.PerceptionConfig`, strict): `backend` (`gt | oracle | learned | hybrid | hsv_ransac`),
+`pelvis_source` (`sim` only; `perceived` is rejected), `camera`, `capture`, `objects`, `localize`, `learned`, `hybrid`
+(`mask_source`, `depth_source`), `twin`, `tabletop`, `pelvis_estimator`, `scene_graph`. Opt-in files:
+`configs/perception/interop.yaml`, `configs/perception/hsv_ransac.yaml`, `configs/perception/steps.yaml`.
+
 ## Environment
 - Core (camera, FK, localize, scene graph, gt/oracle backends, runner, calibration): pure numpy + pydantic, any env.
 - RTX capture: `.envs/sonic` + one GPU **inside the bwrap namespace** (`AH_ISOLATE=bwrap scripts/remote/clifford/run_job.sh`).
@@ -212,9 +223,8 @@ button_1: red button, 1.25 m away, bearing 0 deg, height 1.15 m
 
 ## Run
 ```bash
-# unit tests + doctests (CPU, seconds)
-.envs/sonic/bin/python -m pytest tests/unit/test_perception_core.py tests/unit/test_perception_backends.py \
-    tests/unit/test_perception_contract.py --doctest-modules src/agentic_humanoids/perception -q
+# unit tests + doctests (CPU)
+.envs/sonic/bin/python -m pytest tests/unit/test_perception_*.py --doctest-modules src/agentic_humanoids/perception -q
 # MuJoCo twin test (GPU)
 scripts/remote/clifford/run_job.sh <gpu> logs/perception/test_twin.log .envs/sonic/bin/python -m pytest tests/gpu/test_perception_twin.py -m gpu -q
 # RTX capture test: the 5 capture cases (GPU, bwrap, ~2 min)
@@ -227,7 +237,9 @@ scripts/perception/run_m3b_tabletop.sh <gpu>
 AH_ISOLATE=bwrap scripts/remote/clifford/run_job.sh <gpu> logs/perception/test_tabletop_rtx.log .envs/sonic/bin/python -m pytest tests/sim/test_perception_tabletop_rtx.py -m sim -q
 ```
 Unit tests of 071 / C3p (CPU): `tests/unit/test_perception_tabletop.py`, `tests/unit/test_perception_pelvis.py`; interop:
-`tests/unit/test_perception_interop.py` (8 of 28 skip without the submodule). Interop measurements (CPU, ~4 min):
+`tests/unit/test_perception_interop.py` (some tests skip without the submodule); `hsv_ransac` / steps:
+`tests/unit/test_perception_hsv_ransac.py`, `tests/unit/test_perception_hsv_ransac_steps.py`; scene-graph reach:
+`tests/unit/test_perception_scene_graph_reach.py`. Interop measurements (CPU, ~4 min):
 `.envs/sonic/bin/python scripts/perception/eval_hse_interop.py --out runs/perception/interop`.
 
 ## Files
@@ -285,3 +297,21 @@ interop: `scripts/perception/{eval_hse_interop.py, run_external_grounder.py}` (C
   (`GraspTarget.reachable`). All tabletop objects are out of 037 reach from the sim's spawn.
 - Monocular depth (`learned`) misses 071 (grasp p95 131 mm) and C3p (pelvis error 0.5-1.8 m).
 - The twin's RGB matches RTX in mean colour but not in shading detail (no RTX global illumination / tone mapping).
+
+## Extending this module
+- **New backend.** Subclass `backends.base.BackendBase` (or `backends.sensing.SensingBackend` for a new mask/depth
+  source) and implement `observe_detailed(sim_state, query=None) -> PerceptionResult` and `describe()`; `observe` comes
+  from the base class. Register it with `@register_backend("<name>")` in a module imported by `backends/__init__.py`
+  (then it appears in `available_backends()` and in the comparison sweeps), or add it to
+  `backends.base.OPTIONAL_BACKENDS` as `"module:factory"` to keep it opt-in. Add the name to `config.BackendName`,
+  put its tunables in `configs/perception.yaml` (or a file under `configs/perception/`) with a pydantic model, and add a
+  test in `tests/unit/test_perception_backends.py` style on `PerceptionFrame.synthetic_example()` /
+  `synthetic.synthetic_frame`. `tests/unit/test_perception_contract.py` checks the shared contract.
+- **Contract to keep.** Return a `SceneGraph` in `robot_base` (objects sorted by id, JSON <= 2 KB); a missed object is
+  absent, never a guess; a backend that cannot run raises `AHError(PERCEPTION_FAILED)`; non-fatal issues go to
+  `PerceptionResult.errors` with `detail.severity="warning"` (use `guard_warnings` / `visibility_warnings`).
+  Downstream code (agent, orchestrator) must not depend on a specific backend.
+- **New learned model.** Add a lazy loader under `models/` (offline via `models/hub.py`), its model id in
+  `learned.*`, and prompts for new classes in `learned.prompts` (plus `objects.<id>` metadata for colour/shape/extents).
+- **New Grounder for the teammate API.** Implement their `Grounder` Protocol in `interop/grounders.py` and wrap it with
+  `interop.make_grounder_backend(cfg, grounder)`; tests go in `tests/unit/test_perception_interop.py`.

@@ -13,7 +13,7 @@ import pytest
 
 from agentic_humanoids.frames import Pose
 from agentic_humanoids.orchestrator.pick import PICK_SKILLS
-from agentic_humanoids.orchestrator.pick.config import load_pick_config
+from agentic_humanoids.orchestrator.pick.config import PRE_PLACE_FIX as EARLIER, load_pick_config
 from agentic_humanoids.orchestrator.pick.execute import GRASP_MODE, PickRuntime, classify_failure, execute_pick_skill
 from agentic_humanoids.orchestrator.pick.fakes import KinematicPickRuntime
 from agentic_humanoids.orchestrator.pick.grasp import hand_axes_world, plan_side_back
@@ -27,7 +27,24 @@ KO = {"edge_w": [0.55, 0, 0], "approach": [1, 0, 0], "top_z": 0.86, "margin_x": 
 
 @pytest.fixture(scope="module")
 def pcfg():
-    return load_pick_config(["grasp.ik.restarts=12"])
+    return load_pick_config(["grasp.ik.restarts=12", *EARLIER])
+
+
+def _stance_y(pcfg, obj_y: float) -> float:
+    """Pick-stance pelvis y: 0 for the earlier styles (as before); side_palm aims the object at its standoff |y| on its
+    own side (``approach.style_lateral``: the hand passes OUTBOARD of the object)."""
+    if pcfg.grasp.style != "side_palm":
+        return 0.0
+    from agentic_humanoids.orchestrator.pick.stance import lateral_band
+
+    return float(obj_y) - float(np.sign(obj_y)) * lateral_band(pcfg)[0]
+
+
+@pytest.fixture(scope="module", params=["pre_place_fix", "defaults"])
+def pcfg_both(request):
+    """The end-to-end tests run on the earlier behaviour AND on the current defaults (side_palm, region attach + snap
+    limit, closed-loop place, clearance gate)."""
+    return load_pick_config(["grasp.ik.restarts=12", *(EARLIER if request.param == "pre_place_fix" else [])])
 
 
 def synth_clip(side: str = "right", T: int = 120, c: int = 54, root=(0.0, 0.0), crouch: bool = False) -> CanonicalMotion:
@@ -67,7 +84,11 @@ class StubApi1:
 
 def _rt(pcfg, task: str, tmp_path, *, layout=0, position=None, walk=False, **fake_kw) -> PickRuntime:
     spec = task_scene(pcfg, task, layout=layout, position=position)
-    return PickRuntime.from_config(KinematicPickRuntime(pcfg, spec, **fake_kw), pcfg=pcfg, walk=walk, api1=StubApi1(tmp_path))
+    api1 = StubApi1(tmp_path)
+    if pcfg.grasp.style == "side_palm":  # the palm grasp plans its transit from a real bank clip (bank_only, in-process); the
+        _need_bank()                     # synthetic arm swing of StubApi1 leaves no collision-free transit to the outboard side
+        api1 = None
+    return PickRuntime.from_config(KinematicPickRuntime(pcfg, spec, **fake_kw), pcfg=pcfg, walk=walk, api1=api1)
 
 
 def _req(rt: PickRuntime, oid: str, sid: str = "pick_side_table", **kw) -> SkillRequest:
@@ -169,13 +190,14 @@ def test_api2_ground_pick_succeeds_on_the_fake(pcfg, tmp_path):
     assert res.provenance.extra["api1"]["profile"] == "ground"
 
 
-def test_api2_table_pick_via_execute_skill_dispatch(pcfg, tmp_path):
+def test_api2_table_pick_via_execute_skill_dispatch(pcfg_both, tmp_path):
+    pcfg = pcfg_both
     from agentic_humanoids.orchestrator.execute_skill import OrchestratorRuntime, execute_skill, validate_request
 
     rt = _rt(pcfg, "t061", tmp_path)
     tgt = target_of(pcfg, "t061", 0)[0]
     o = rt.sim.objects()[tgt]
-    rt.sim.reset(0, (float(o["pos"][0]) - pcfg.approach.standoff_x_m, 0.0, 0.0))  # at the pick stance (no walk bank here)
+    rt.sim.reset(0, (float(o["pos"][0]) - pcfg.approach.standoff_x_m, _stance_y(pcfg, o["pos"][1]), 0.0))  # at the pick stance (no walk bank here)
     req = _req(rt, tgt)
     assert validate_request(req) == ("pick_side_table", None)
     orch = OrchestratorRuntime(sim=rt.sim, cfg=rt.ocfg, press_source=None, extra={"pick": rt})  # type: ignore[arg-type]
@@ -185,11 +207,12 @@ def test_api2_table_pick_via_execute_skill_dispatch(pcfg, tmp_path):
     assert res.metrics["max_lift_m"] >= 0.10 and res.metrics["hold_time_s"] >= 1.0
 
 
-def test_api2_failures_are_typed(pcfg, tmp_path):
+def test_api2_failures_are_typed(pcfg_both, tmp_path):
+    pcfg = pcfg_both
     rt = _rt(pcfg, "t061", tmp_path)
     tgt = target_of(pcfg, "t061", 0)[0]
     o = rt.sim.objects()[tgt]
-    rt.sim.reset(0, (float(o["pos"][0]) - pcfg.approach.standoff_x_m, 0.0, 0.0))
+    rt.sim.reset(0, (float(o["pos"][0]) - pcfg.approach.standoff_x_m, _stance_y(pcfg, o["pos"][1]), 0.0))
     p = list(o["pos"])
     p[1] += 0.09  # target layer 9 cm off (e.g. perception): the palm never comes within the 4 cm attach distance
     res = execute_pick_skill(SkillRequest(skill_id="pick_side_table", object_id=tgt, target={"position": p, "frame": "world"}), rt)
@@ -209,15 +232,65 @@ def test_classify_failure_table():
     assert classify_failure({"success": False, "attached": False, "palm_within_eps": False, "drift_mm": 80, "tracking_err_mm": 20}) == "drift"
 
 
+def test_held_radius_is_the_half_extent():
+    from agentic_humanoids.orchestrator.pick.execute import _held_radius
+
+    assert _held_radius({"shape": "sphere", "size": [0.04, 0.0, 0.0]}) == 0.04  # 083 ball: unchanged
+    assert _held_radius({"shape": "cylinder", "size": [0.04, 0.10, 0.0]}) == 0.05  # mugs: the earlier hard-coded 0.05
+    assert _held_radius({"shape": "box", "size": [0.06, 0.06, 0.10]}) == 0.05  # box_blue: unchanged
+    assert _held_radius({"shape": "box", "size": [0.06, 0.06, 0.06]}) == 0.03  # M0b 6 cm cube (was 0.05)
+
+
+def test_place_uses_the_cube_half_extent_on_the_fake(pcfg_both, tmp_path):
+    pcfg = pcfg_both
+    rt = _rt(pcfg, "t_sort_probe", tmp_path)
+    tgt = target_of(pcfg, "t_sort_probe", 0)[0]
+    o = rt.sim.objects()[tgt]
+    rt.sim.reset(0, (float(o["pos"][0]) - pcfg.approach.standoff_x_m, _stance_y(pcfg, o["pos"][1]), 0.0))  # at the pick stance (no walk bank here)
+    pick = execute_pick_skill(_req(rt, tgt), rt)
+    assert pick.status.value == "SUCCEEDED", pick.provenance.extra.get("failure_mode")
+    seen: list[float] = []
+    start = rt.sim.start_basket_detector
+    rt.sim.start_basket_detector = lambda aabb, oid, r: (seen.append(r), start(aabb, oid, r))[1]
+    place = execute_pick_skill(SkillRequest(skill_id="place", object_id="basket", target={"position": [0.36, -0.42, 0.1]}), rt)
+    assert seen == [0.03], (seen, place.provenance.extra.get("failure_mode"))
+    hi_z = place.provenance.extra["container_inner_aabb"][1][2]
+    if pcfg.place.mode == "open_loop" and place.provenance.extra.get("place_release_mode") == "ordered":  # centre = rim + half + height
+        dz = place.provenance.extra["object_target_w"][2] - hi_z - 0.03
+        assert min(abs(dz - h) for h in pcfg.place.release_heights_m) < 2e-4  # rounded to 0.1 mm
+
+
+def test_pick_place_summary_counts_final_rest_separately_from_the_detector():
+    """M0b review: a cube released outside the BasketDetector's shrunk box that lands inside the basket is a detector
+    failure but a final-rest success; the summary reports both."""
+    import importlib.util
+    from pathlib import Path
+
+    path = Path(__file__).resolve().parents[2] / "scripts/orchestrator/pick_run.py"
+    spec = importlib.util.spec_from_file_location("pick_run_m0b", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    def row(pick: bool, det: bool, final: bool | None) -> dict:
+        return {"pick_success": pick, "place_success": det, "side": "right", "release_from_centre_mm": None, "wall_s": 1.0,
+                "pick": {"failure_mode": None if pick else "drift"},
+                "place": {"failure_mode": None if det else ("drop" if pick else "not_holding"), "final_obj_in_aabb": final}}
+
+    rows = [row(True, True, True), row(True, False, True), row(True, False, False), row(False, False, None)]
+    s = mod.pick_place_summary(rows)
+    assert (s["basket_detector"], s["final_rest_in_container"], s["final_rest_in_container_given_pick"]) == ("1/4", "2/4", "2/3")
+
+
 # ---------------------------------------------------------------------------------------------------------- API-3
-def test_api3_ball_to_basket_and_plan_only(pcfg, tmp_path):
+def test_api3_ball_to_basket_and_plan_only(pcfg_both, tmp_path):
+    pcfg = pcfg_both
     from agentic_humanoids.agent import GoldenSet
     from agentic_humanoids.orchestrator.execute_instruction import execute_instruction
     from agentic_humanoids.orchestrator.pick.instruction import GTPickPerceiver, make_pick_instruction_runtime
 
     rt = _rt(pcfg, "t083", tmp_path)
     b = rt.sim.objects()["ball_red"]
-    rt.sim.reset(0, (float(b["pos"][0]) - pcfg.approach.standoff_x_m, 0.0, 0.0))
+    rt.sim.reset(0, (float(b["pos"][0]) - pcfg.approach.standoff_x_m, _stance_y(pcfg, b["pos"][1]), 0.0))
     irt = make_pick_instruction_runtime(rt, GTPickPerceiver(rt.sim), place_executable=True)
     res = execute_instruction("Pick up the red ball from the table and put it in the basket", None, irt, {"case_id": "multi_006"})
     assert res.status.value == "SUCCEEDED", [s.provenance.extra.get("failure_mode") for s in res.step_results]
@@ -229,25 +302,27 @@ def test_api3_ball_to_basket_and_plan_only(pcfg, tmp_path):
     assert r0.status.value == "ABORTED" and r0.provenance.extra.get("plan_only") and not r0.step_results
 
 
-def test_api3_nl_green_mug_selects_the_right_object(pcfg, tmp_path):
+def test_api3_nl_green_mug_selects_the_right_object(pcfg_both, tmp_path):
+    pcfg = pcfg_both
     from agentic_humanoids.orchestrator.execute_instruction import execute_instruction
     from agentic_humanoids.orchestrator.pick.instruction import GTPickPerceiver, make_pick_instruction_runtime
 
     rt = _rt(pcfg, "t082", tmp_path, layout=1)
     m = rt.sim.objects()["mug_green"]
-    rt.sim.reset(0, (float(m["pos"][0]) - pcfg.approach.standoff_x_m, 0.0, 0.0))
+    rt.sim.reset(0, (float(m["pos"][0]) - pcfg.approach.standoff_x_m, _stance_y(pcfg, m["pos"][1]), 0.0))
     res = execute_instruction("Pick up the green mug on the table", None, make_pick_instruction_runtime(rt, GTPickPerceiver(rt.sim)),
                               {"case_id": "attr_013"})  # fmt: skip
     assert [d.object_id for d in res.decisions] == ["mug_green"]
     assert res.status.value == "SUCCEEDED" and res.step_results[0].provenance.extra["grasp_plan"]["side"] == "left"
 
 
-def test_api2_fall_during_pick_is_aborted_not_a_crash(pcfg, tmp_path):
+def test_api2_fall_during_pick_is_aborted_not_a_crash(pcfg_both, tmp_path):
+    pcfg = pcfg_both
     """A fall mid-pick returns ABORTED + ROBOT_FELL (regression: the abort handler raised UnboundLocalError)."""
     rt = _rt(pcfg, "t061", tmp_path, fall_after_s=0.5)
     tgt = target_of(pcfg, "t061", 0)[0]
     o = rt.sim.objects()[tgt]
-    rt.sim.reset(0, (float(o["pos"][0]) - pcfg.approach.standoff_x_m, 0.0, 0.0))
+    rt.sim.reset(0, (float(o["pos"][0]) - pcfg.approach.standoff_x_m, _stance_y(pcfg, o["pos"][1]), 0.0))
     res = execute_pick_skill(_req(rt, tgt), rt, run_dir=tmp_path / "fall")
     assert res.status.value == "ABORTED", (res.status, res.error)
     assert res.error is not None and res.error.code.value == "ROBOT_FELL"

@@ -16,12 +16,14 @@ Module READMEs are linked from the top-level `README.md` and `docs/index.md`. Th
 |---|---|
 | `adapter/` | Adapter: DreamControl 27-DoF motion -> CanonicalMotion (29-DoF, sole-grounded) -> SONIC motion-lib reference. |
 | `agent/` | Agent: tool definitions, replay and live providers, schema-enforced calls, grounding, validation, fixtures. |
+| `deploy/` | Interface to SONIC's deployment binary (module ``deploy``): the ZMQ reference stream and the state recorder. |
 | `common/` | Shared infrastructure: errors, logging, GPU/host helpers, config, run manifests. |
 | `eval/` | Evaluation: metrics from telemetry, statistics, tiered gates, aggregation and markdown reports (CPU only, any env). |
 | `frames/` | Coordinate frames, quaternion (wxyz) and SE(3) utilities (numpy only). |
 | `motiongen/` | (sub-package) |
 | `orchestrator/` | (sub-package) |
 | `perception/` | Perception: torso RGB-D camera -> 3D targets -> scene graph in ``robot_base`` (issues 018.1/018.2/068-071/143/154), |
+| `real/` | Real G1: language instruction -> checked SONIC reference folder, planned offline (no `__init__.py`; see its `README.md`). |
 | `render/` | MuJoCo EGL offscreen replay of humanoid motions (module ``render``, runs in the sonic env). |
 | `schemas/` | Shared data contracts (pydantic v2 / numpy only): CanonicalMotion, API request/result models, scene and |
 | `sim/` | (sub-package) |

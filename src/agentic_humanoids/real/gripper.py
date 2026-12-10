@@ -112,10 +112,22 @@ class ModbusTCP:
         return body
 
     def read(self, addr: int, n: int) -> list[int]:
+        """Read ``n`` holding registers from ``addr`` (function 0x03); signed 16-bit values.
+
+        Example (hardware: a hand on the network)::
+
+            ModbusTCP("192.168.123.211").read(1546, 6)     # finger angles, e.g. [1000, 1000, 1000, 1000, 1000, 0]
+        """
         body = self._call(struct.pack(">BHH", 3, addr, n))
         return list(struct.unpack(f">{n}h", body[2:2 + 2 * n]))
 
     def write(self, addr: int, values: list[int]) -> None:
+        """Write ``values`` to consecutive holding registers from ``addr`` (function 0x10).
+
+        Example (hardware: this moves the fingers)::
+
+            ModbusTCP("192.168.123.211").write(1486, [500, 500, 500, 500, 600, 0])   # angle setpoint, width 0.5
+        """
         vals = [int(v) for v in values]
         self._call(struct.pack(f">BHHB{len(vals)}h", 0x10, addr, len(vals), 2 * len(vals), *vals))
 
@@ -143,6 +155,12 @@ class FakeModbus:
         self.block, self.force_step, self.force_max = dict(block or {}), force_step, force_max
 
     def read(self, addr: int, n: int) -> list[int]:
+        """Registers ``addr .. addr + n - 1`` of the in-memory bank.
+
+        Example:
+            >>> FakeModbus().read(1000, 1), FakeModbus().read(1546, 6)
+            ([1], [1000, 1000, 1000, 1000, 1000, 0])
+        """
         if addr == 1582:  # a force reading: blocked fingers commanded past their object press harder
             for i, a in self.block.items():
                 if self.regs[1486 + i] < a and self.regs[1546 + i] <= a:  # on the object, commanded past it
@@ -150,6 +168,12 @@ class FakeModbus:
         return list(self.regs[addr:addr + n])
 
     def write(self, addr: int, values: list[int]) -> None:
+        """Store ``values`` from ``addr`` and log the write; an angle setpoint (1486) is reached at once.
+
+        Example:
+            >>> m = FakeModbus(); m.write(1486, [0, 0, 0, 0, 200, 0]); m.read(1546, 6), m.writes
+            ([0, 0, 0, 0, 200, 0], [(1486, [0, 0, 0, 0, 200, 0])])
+        """
         self.writes.append((addr, list(values)))
         self.regs[addr:addr + len(values)] = list(values)
         if addr == 1486:  # angle setpoint: the fake fingers get there immediately
@@ -186,18 +210,42 @@ class InspireHand:
         self.transport.write(self.r["speed_set"], self.cfg["speed"])
 
     def set_width(self, width: float) -> list[int]:
+        """Command a jaw opening ``width`` in [0, 1] (writes the ``angle_set`` registers); returns the finger angles sent.
+
+        Example:
+            >>> InspireHand(FakeModbus(), DEFAULTS).set_width(0.0)
+            [0, 0, 0, 0, 200, 0]
+        """
         a = jaw_angles(width, self.cfg)
         self.transport.write(self.r["angle_set"], a)
         self._target, self._closing, self.contact, self.peak_force = list(a), False, {}, [0] * 6
         return a
 
     def angles(self) -> list[int]:
+        """Measured finger angles (``angle_act``, 6 values, 0 = closed, 1000 = open).
+
+        Example:
+            >>> InspireHand(FakeModbus(), DEFAULTS).angles()
+            [1000, 1000, 1000, 1000, 1000, 0]
+        """
         return self.transport.read(self.r["angle_act"], 6)
 
     def forces(self) -> list[int]:
+        """Measured finger forces (``force_act``, 6 raw register values).
+
+        Example:
+            >>> InspireHand(FakeModbus(), DEFAULTS).forces()
+            [0, 0, 0, 0, 0, 0]
+        """
         return self.transport.read(self.r["force_act"], 6)
 
     def width(self) -> float:
+        """Measured jaw opening in [0, 1] (:func:`width_of` of :meth:`angles`).
+
+        Example:
+            >>> h = InspireHand(FakeModbus(), DEFAULTS); _ = h.set_width(0.25); h.width()
+            0.25
+        """
         return width_of(self.angles(), self.cfg)
 
     def wait(self, width: float, timeout_s: float | None = None) -> tuple[float, float]:
@@ -255,6 +303,13 @@ def load_cfg(path: str | None) -> dict[str, Any]:
 
 
 def main(argv: list[str] | None = None) -> int:
+    """CLI ``status | open | close | width W`` for ``--hand left|right|both``; returns 0, or 1 if a hand did not answer.
+
+    Example (on the robot, moves the fingers)::
+
+        main(["close", "--hand", "right"])
+        # right 192.168.123.211: set width 0.00 -> angles [0, 0, 0, 0, 200, 0]; measured width 0.31 after 0.4 s
+    """
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("cmd", choices=["status", "open", "close", "width"])
     ap.add_argument("value", nargs="?", type=float, help="width: 0 (closed) .. 1 (open)")

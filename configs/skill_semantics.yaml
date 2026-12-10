@@ -67,6 +67,19 @@ skills:
     accepts_classes: []        # [] = object-less step: object_id must be null, `motion` names the clip
     requires: [standing]
     effects: []
+  rotate_wrist:                # wave2: mechanical wrist rotation (orchestrator/wrist.py); object-less, keeps holding($held)
+    agent_enabled: false         # a loop tool when listed in configs/agent/loop.yaml tools.skills
+    accepts_classes: []          # [] = object-less step: no object_id; the semantic arguments below instead
+    requires: [standing]
+    effects: []
+    arguments:                   # JSON-schema properties of the loop tool (agent.tools.derive_tools)
+      side: {type: string, enum: [left, right], description: "Which hand (robot's left = +y)."}
+      axis: {type: string, enum: [roll, pitch, yaw], description: "Wrist joint: roll turns the hand about the forearm, pitch bends it up/down, yaw swings it sideways."}
+      angle_deg: {type: number, minimum: -180, maximum: 180, description: "Rotation relative to the current angle, degrees. Give exactly one of angle_deg / target_deg; the skill clamps the target to the joint limits and reports clamped."}
+      target_deg: {type: number, minimum: -180, maximum: 180, description: "Absolute joint angle to turn to, degrees (0 = the joint's zero pose; get_state shows the current wrist angles, every rotate_wrist result the joint's limits). Give exactly one of angle_deg / target_deg; use target_deg to stay clear of a limit."}
+    arguments_required: [side, axis]   # the tool schema's "required" (default: every argument); the skill rejects a call
+                                       #   without exactly one of angle_deg / target_deg (INVALID_REQUEST, missing_angle).
+                                       #   No top-level oneOf: provider tool schemas do not accept it
   walk_to:                     # SONIC planner walk (orchestrator.walk); its effect lets a later step reach $obj
     agent_enabled: false         # off for the Isaac Lab agent (no planner there); real.runtime.agent_registry enables it
     deployment_only: true        # never via the all_skills profile: only a runtime with SONIC's planner enables it

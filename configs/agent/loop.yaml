@@ -1,0 +1,41 @@
+# Closed agent tool loop (ticket M0f). Loaded with agent.loop_config.load_loop_config() into LoopConfig.
+config_version: 1
+prompt_path: configs/agent/prompts/loop_v1.md
+request_model: loop-v1          # model string in the request key (cassette namespace); live providers own their model
+temperature: 0.0
+budget:
+  max_tool_calls: 30            # every executed or rejected tool call counts
+  max_consecutive_failures: 3   # failed / rejected tool calls (or turns without a tool call) in a row
+  wall_s: 1800                  # wall-clock limit for the whole loop
+calls_per_turn: 1               # extra tool calls in one reply are answered "not executed", never run
+tools:
+  # Skill tools exposed in the loop (the sort profile). Each becomes one tool whose object_id enum is the scene objects
+  # whose class the skill accepts (skill_semantics.yaml accepts_classes + extra_accepts below).
+  skills: [pick_side_table, place]
+  # Stopgap until G1 merges skill_semantics into the catalogue: classes the sort scene uses that the semantics file
+  # does not list yet. Removed by G1.
+  extra_accepts:
+    pick_side_table: [cube]
+    place: [bucket]
+  # Text appended to a skill's registry description in its tool (disclosures the model must see).
+  notes:
+    pick_side_table: "Grasp is an attachment abstraction (the fixed-finger hand is rigidly attached to the object)."
+    place: "Puts the object currently held into the named container and releases it."
+claude_cli:                     # agent.llm.claude_cli.ClaudeCliProvider (local `claude -p`, no API key)
+  command: claude
+  model: null                   # null = the CLI's default model
+  timeout_s: 180
+  use_json_schema: true         # --json-schema structured output (Claude Code >= 2.x); false = parse JSON from text
+  max_budget_usd: null          # --max-budget-usd per call (null = not passed)
+fake_sort:                      # agent.fake_sort.FakeSortExecutor default world (pure Python, no physics)
+  colors: [red, green, blue]
+  cube_size_m: 0.06
+  cube_x_m: 0.45                # robot_base x of the cube row
+  cube_y_m: [0.23, 0.0, -0.23]  # one y per colour, same order as colors
+  cube_z_m: 0.80
+  hand_xyz_m: [0.30, -0.20, 1.00]   # where a held cube is reported
+  bucket_size_m: [0.25, 0.25, 0.20]
+  bucket_x_m: 0.35
+  bucket_y_m: [0.55, 0.30, -0.45]
+  bucket_z_m: 0.50
+  bucket_order: [green, blue, red]   # colours of the buckets at bucket_y_m (shuffled so the id order is not a shortcut)

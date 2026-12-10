@@ -1,24 +1,28 @@
 # Agent providers, tool calls and grounding
 
-Replay and mock providers run offline. The optional Claude provider uses network access, credentials and the LLM dependency extra. Results record the provider used. See the [agent guide](../../../docs/modules/agent.md) and [separate replay and live evaluations](../../../docs/results.md).
+Replay and mock providers run offline. The optional `claude` provider needs network access, an Anthropic API key and the `llm` extra (`pip install -e '.[llm]'`, i.e. `anthropic`). Results record the provider used. See the [agent guide](../../../docs/modules/agent.md) and [separate replay and live evaluations](../../../docs/results.md).
 
 ## What it does
-instruction + `SceneGraph` -> tools generated from the registry -> prompt (`configs/agent/prompts/v1.md`) -> provider call (replay) -> schema-enforced parse (one repair round) -> normalised `list[Subgoal]` -> validation by symbolic execution -> `AgentResult` (plan | clarification | infeasible | typed error). The LLM picks `skill_id` + `object_id`; **numeric targets come from `ground()` (perception), never from the LLM.** left/right are from the robot's viewpoint (left = +y in `robot_base`).
+instruction + `SceneGraph` -> tools generated from the registry -> prompt (`configs/agent/prompts/v1.md`) -> provider call (`replay` by default; `mock`, live `claude` or a registered provider) -> schema-enforced parse (one repair round) -> normalised `list[Subgoal]` -> validation by symbolic execution -> `AgentResult` (plan | clarification | infeasible | typed error). The LLM picks `skill_id` + `object_id`; **numeric targets come from `ground()` (perception), never from the LLM.** left/right are from the robot's viewpoint (left = +y in `robot_base`).
 
 ## Files
 | File | Role |
 |---|---|
 | `config.py` | `AgentConfig` / `load_agent_config()` from `configs/agent/agent.yaml` |
 | `motions.py` | clip catalogue for `play_motion` (`configs/agent/motions.yaml`): `clip_names()`, `describe_clips()` (155) |
-| `semantics.py` | merges `configs/skills.yaml` (motiongen) with `configs/skill_semantics.yaml` (requires/effects/accepts_classes/agent_enabled); profiles `p0` / `all_skills`; built-in fallback list if skills.yaml is absent |
+| `semantics.py` | merges `configs/skills.yaml` (motiongen) with `configs/skill_semantics.yaml` (requires/effects/accepts_classes/agent_enabled, and `arguments` for object-less parametric skills such as `rotate_wrist`: `AgentSkill.takes_arguments`); profiles `p0` / `all_skills` (argument skills are loop tools, hidden from both plan profiles unless a deployment sets `agent_enabled`); built-in fallback list if skills.yaml is absent |
+| `lexicon.py` | tokenising, class/colour/spatial word matching (`tokenize`, `resolve_spatial`, `candidates_for`) driven by `class_synonyms`, `colors`, `spatial_words`, `ignore_phrases` in `agent.yaml` |
 | `predicates.py` | closed predicate vocabulary + `SymbolicState` |
 | `tools.py` | `build_tools(registry, scene_graph, provider_format)` (072): `plan_sequence`, `select_skill`, `ask_clarification`, `report_infeasible`; neutral/OpenAI/Anthropic dicts; `plan_sequence` steps get an optional `motion` field (clip enum + descriptions) only while a `named_clip` skill is visible |
 | `models.py` | `Subgoal` (`step_id, skill_id, object_id, motion, slow_down_factor, depends_on, rationale`), `PlanSequenceCall`, extended clarification/infeasible calls, `Plan`, `AgentResult`, `FailureRecord` |
-| `llm/` | `LLMClient`, `ReplayProvider` (by case id, by sha256 cassette), `MockProvider` (test double) (073) |
+| `llm/` | `base.py`: `LLMClient` protocol, `LLMResponse`, `ToolCall`, `Usage`, `ReplayMiss`, `request_key`; `replay.py`: `ReplayProvider` (by case id, by sha256 cassette), `RecordingProvider`, `write_cassette`/`read_cassette`; `mock.py`: `MockProvider` (test double) (073); `claude.py`: `ClaudeProvider` (live, Anthropic Messages API; default model `claude-fable-5-2`, effort `high`); `registry.py`: `register_provider`, `available_providers`, `make_provider` (built in: `claude`, `claude_cli`, `mock`, `mock_loop`, `replay`, or an import path `package.module:factory`) |
 | `planner.py` | prompt building, `parse_response`, repair messages, proposal-format export (074) |
-| `grounding.py` | `ground(step, scene_graph, frame_pose_world)` -> `SkillRequest` (075); a step with `motion` becomes `SkillRequest(skill_id, options={"clip": motion}, target=None)` |
+| `grounding.py` | `ground(step, scene_graph, frame_pose_world=None, *, observation, coordinate_source, llm_xyz, held_object_id, perception_tier, seed)` -> `GroundResult` (`.request: SkillRequest` or `.error`) (075); `robot_base_pose_world(observation)`; a step with `motion` becomes `SkillRequest(skill_id, options={"clip": motion}, target=None)` |
 | `validation.py` | `validate_plan` (076): skill -> object (or clip, for `play_motion`) -> ambiguity -> ranges -> preconditions -> reachability |
-| `driver.py` | `AgentDriver.run(...)` |
+| `driver.py` | `AgentDriver(provider, registry=None, cfg=None, reachability=None).run(instruction, scene_graph, *, robot_state, case_id, scene_id, turn, user_reply, previous_question, failures, replans_used)` -> `AgentResult` |
+| `loop.py`, `loop_config.py` | **Closed tool loop (M0f)**: `AgentLoop(provider, registry=None, cfg=None, *, clock, observer, events=None).run(instruction, env, budget=None, events=None) -> LoopResult` (UI events, M7: `session_state`, `user_message`, `agent_text`, `tool_call_start` with `attempt` / `retry_of`, `tool_call_result`, `error`, `task_complete` last; see `common/events.py`); `ToolEnv` protocol (`perceive()`, `get_state()`, `run_skill(skill_id, object_id) -> ToolResult`; optional `perception_info()` names the perception backend for UI events, else `unknown`); budget and tool profile from `configs/agent/loop.yaml` |
+| `fake_sort.py` | `FakeSortExecutor`: pure-Python 3-cube colour-sort world implementing `ToolEnv` (`perception_info()` -> backend `gt`; cubes, buckets, holding; `rotate_wrist(side, axis, angle_deg | target_deg)` with the real skill's argument check, clamp and success rule, arguments recorded verbatim in `received_args`), `InjectedFailure`, `verdict()`. The robot-backed `ToolEnv` is `orchestrator.agent_env.SkillToolEnv` |
+| `llm/mock_loop.py`, `llm/claude_cli.py` | loop providers: `SortPolicyProvider` (`mock_loop`, deterministic test double; `wrist={...}` makes it call `rotate_wrist` once per held object before the place and the negated angle after it; `objects`, `any_container`) and `ClaudeCliProvider` (`claude_cli`, live model through the local `claude -p --json-schema`, no API key) |
 | `fixtures.py`, `pipeline.py`, `scoring.py` | golden set loader, dry-run task pipeline with a spy executor, minimal scorer (145) |
 
 ## Example
@@ -43,6 +47,47 @@ Reachability is an injected callback `AgentDriver(provider, reachability=lambda 
 * `select_skill` does not offer `play_motion` (it has no `motion` field); use `plan_sequence`. Without `play_motion` visible the tool schema has no `motion` field.
 * The dry-run pipeline treats it as executable (registry status experimental) and records `TaskOutcome.grounded_motions` (`{step_id: clip}`); `pipeline_expect.grounded_motions` checks it.
 
+## rotate_wrist (wave2): object-less loop tool with semantic arguments
+`rotate_wrist` turns one wrist joint; the motion is built mechanically by `orchestrator.wrist` (current pose held, one
+joint on a minimum-jerk profile, SONIC tracking, no reset, clamped to the joint limits). The agent chooses only
+**semantic parameters**, never joint trajectories:
+`rotate_wrist(side: "left"|"right", axis: "roll"|"pitch"|"yaw", angle_deg | target_deg: -180..180)`: exactly one of
+`angle_deg` (relative to the current angle) or `target_deg` (absolute joint angle, 0 = the joint's zero pose).
+The schema (enums, bounds, descriptions) is the `arguments` block of `configs/skill_semantics.yaml`; `derive_tools`
+copies it into the loop tool with `required` = the semantics `arguments_required` (`[side, axis]`), no `object_id`.
+"Exactly one of" is not in the schema (provider tool schemas reject a top-level `oneOf`); the skill checks it
+(`orchestrator.wrist.parse_rotate_wrist`) and a call with both or neither fails with `INVALID_REQUEST`
+(`missing_angle`). A call outside the schema (`angle_deg: 400`, `side: "up"`, an unknown key) is rejected with
+`AGENT_INVALID_OUTPUT` before the environment sees it. `ToolEnv.run_skill` gets
+`run_skill("rotate_wrist", None, {"side": ..., "axis": ..., "angle_deg" | "target_deg": ...})`; object skills are still called with two
+arguments. Semantics: `requires: [standing]`, no effects, so `holding($obj)` survives it (pick -> rotate_wrist -> place
+validates). Results: the call is `ok` only when the requested angle is reached within the skill's tolerance; a request
+the joint limit cuts short is `ok: false` with `TARGET_UNREACHABLE`, and `data.wrist` reports `start_deg`,
+`measured_final_deg`, `requested_target_deg` and `limits_deg` (and `data.state.wrist_deg` the current angles once a wrist
+has turned), so the model can choose a smaller angle near a limit, or an absolute `target_deg` inside `limits_deg`
+(e.g. after `+90` roll, a second `+90` is cut at the 111 deg limit; `target_deg: 100` succeeds). Who executes the call:
+* `FakeSortExecutor` (CPU) applies the real planning rule (`orchestrator.wrist.plan_wrist_command`, configured
+  `limit_margin_deg`, `success_tol_deg`) and tracks perfectly.
+* `orchestrator.agent_env.SkillToolEnv` turns each call into one API-2 `execute_skill` on the simulated robot
+  (Isaac: `scripts/orchestrator/rotate_wrist_run.py --only agent`, see `orchestrator/README.md`).
+
+Rules:
+* Loop mode only by default: add it to `configs/agent/loop.yaml` `tools.skills`, e.g.
+  `run_loop_fake.py --set "tools.skills=[pick_side_table,place,rotate_wrist]"`. The default list stays
+  `[pick_side_table, place]` so the recorded live cassette (`tests/fixtures/agent/loop_sort_claude_cli.jsonl`, hashed
+  over the tool list) still replays.
+* Plan mode: `plan_sequence` has no argument field, so argument skills are left out of `build_tools` and the prompt
+  catalogue, and the `all_skills` profile does not enable them. If a deployment sets `agent_enabled`, `validate_plan`
+  accepts a step with `object_id` and `motion` null (`unexpected_object_id` otherwise); grounding such a step into a
+  `SkillRequest` needs the arguments, which only the loop carries (M6).
+* `SortPolicyProvider(wrist={...})` turns before each place and, by default (`wrist_return`), turns back after it
+  (negated `angle_deg`, or `target_deg: 0` for an absolute turn);
+  `objects=[...]` limits which graspables it handles and `any_container=True` uses the first container when none has the
+  object's colour (the single orange basket of the Isaac `t_sort_probe` scene).
+* Tests: `tests/unit/test_agent_rotate_wrist.py` (semantics, schema bounds, mock-provider loop pick -> rotate_wrist ->
+  place -> rotate back for 3 cubes, relative and absolute, a limit-cut turn failing with the reached / limit angles,
+  `target_deg` avoiding that limit, both / neither angle refused, rejected out-of-schema calls, plan validation); `tests/unit/test_orchestrator_agent_env.py` (the API-2-backed `ToolEnv`).
+
 ## Auto-approach (`walk_to`)
 `walk_to` (`skill_semantics.yaml`: `requires: [standing, visible($obj)]`, `effects: [reachable($obj)]`) is off in p0
 (`skills.yaml` `agent_enabled: false`); a deployment enables it (`real.runtime.agent_registry` when
@@ -51,7 +96,7 @@ enabled `reachable($obj)` provider before any step whose object the reachability
 later reachability stage skips steps an earlier walk made reachable. Nothing changes when no such skill is enabled.
 
 ## Golden fixtures (`tests/data/agent_golden/`)
-`scenes/*.scene_graph.json`, `cases/<case_id>.json` (118 cases; one JSON per file; `expected` separate from `replay_response`; `registry_profile`; `pipeline_expect`; fault-injection cases), `registry_profiles.yaml`, `cassettes/provider_contract.jsonl` (hash cassette), `golden_tools/*.json`, plus `tests/data/agent_golden.jsonl` index.
+`scenes/*.scene_graph.json`, `cases/<case_id>.json` (119 cases; one JSON per file; `expected` separate from `replay_response`; `registry_profile`; `pipeline_expect`; fault-injection cases), `registry_profiles.yaml`, `cassettes/provider_contract.jsonl` (hash cassette), `golden_tools/*.json`, plus `tests/data/agent_golden.jsonl` index.
 Regenerate: `scripts/agent/gen_golden.py`, then `scripts/agent/record_cassette.py`, `scripts/agent/gen_tool_goldens.py`.
 Caution: `gen_golden.py` rewrites `cases/` and `scenes/` from scratch but does not author `attr_013`, `multi_006` and the scene `table_red_ball_basket` (and their index lines in `agent_golden.jsonl`); after running it, restore those from git or they are lost.
 
@@ -59,5 +104,44 @@ Caution: `gen_golden.py` rewrites `cases/` and `scenes/` from scratch but does n
 ```
 .envs/sonic/bin/python -m pytest tests/unit/test_agent_*.py --doctest-modules src/agentic_humanoids/agent -q
 .envs/trajgen/bin/python -m pytest tests/unit/test_agent_*.py --doctest-modules src/agentic_humanoids/agent -q
-.envs/sonic/bin/python scripts/agent/run_demo.py      # -> "118 cases, 0 mismatches"; also writes the M3C results summary
+.envs/sonic/bin/python scripts/agent/run_demo.py      # prints "wrote <path>; <n> cases, <bad> mismatches"; writes the table to internal/results/ (git-ignored)
 ```
+
+## Configs read
+`configs/agent/agent.yaml` (`registry_profile`, `ambiguity_policy`, `coordinate_source`, `expose_select_skill`, `max_steps`, `max_replans`, `repair_rounds`, `temperature`, `model`, `prompt_path`, `min_visible_fraction`, `spatial_tolerance_m`, `unknown_reachability`, `blocked_classes`, lexicon lists, `paths`), `configs/agent/prompts/v1.md`, `configs/agent/motions.yaml`, `configs/agent/loop.yaml` + `configs/agent/prompts/loop_v1.md` (loop mode), `configs/skills.yaml`, `configs/skill_semantics.yaml`. (`configs/agent/example.yaml` is a template stub, not read by the module.)
+Provider choice for API-3 is not in `agent.yaml`: it is `AgentCallConfig.provider` / `provider_kwargs` in `src/agentic_humanoids/orchestrator/execute_instruction.py`, built with `make_provider`.
+
+## Closed tool loop (M0f, CPU prototype)
+Plan mode asks the model once for a whole plan. Loop mode lets it act one tool call at a time and see each result:
+`perceive()`, `get_state()`, one tool per skill in `loop.yaml tools.skills` (`pick_side_table(object_id)`,
+`place(object_id)`), `done(summary)`, `report_infeasible(reason)`. `tools.derive_tools(registry, scene_graph, cfg)`
+builds them each turn: a skill tool's `object_id` enum is the scene objects whose class the skill accepts
+(`skill_semantics.yaml accepts_classes` + the `extra_accepts` stopgap `cube`/`bucket`, removed by G1). Every call is
+validated against its schema before it runs: an id outside the enum is rejected with `AGENT_INVALID_OUTPUT` and never
+corrected. Stop conditions: `done`, `report_infeasible`, `max_tool_calls` (30), `max_consecutive_failures` (3; a reply
+without a tool call counts), `wall_s` (1800), or a provider error (`LoopResult.status = provider_error`).
+```
+.envs/sonic/bin/python scripts/agent/run_loop_fake.py --provider mock_loop --inject-place-failure bucket_green
+python scripts/agent/run_loop_fake.py --provider claude_cli --inject-place-failure bucket_green \
+    --record tests/fixtures/agent/loop_sort_claude_cli.jsonl        # live; needs a Claude Code CLI with --json-schema
+.envs/sonic/bin/python scripts/agent/run_loop_fake.py --provider replay \
+    --cassette tests/fixtures/agent/loop_sort_claude_cli.jsonl --inject-place-failure bucket_green
+```
+The recorded live run (`tests/fixtures/agent/loop_sort_claude_cli.meta.json`): CLI default model `claude-haiku-5-5`,
+place into `bucket_green` failed once on purpose; the model called `get_state`, retried, and finished: `done`,
+9 tool calls, 1 failure, 3/3 sorted, 26.44 s, 0.0081 USD. The cluster's `claude` CLI (0.2.29) has no `--json-schema`;
+record on a machine with Claude Code 2.x, or set `claude_cli.use_json_schema: false`. Each cassette line's response
+carries `"model"` (added to this cassette from its meta's `models`; `RecordingProvider` writes it for new recordings), so a
+replay reports the recorded model (`LLMResponse.model`, `tool_call_start.model`) instead of the request placeholder.
+Not wired into API-3 yet (M6); `ClaudeProvider` (API) does not map `tool` messages yet (M6).
+
+## Extending this module
+* **New LLM provider**: write a class with `name` and `complete(messages, tools, images=None, temperature=0.0, seed=None, *, model=None, metadata=None) -> LLMResponse` (see `llm/base.py`, `llm/claude.py`); convert SDK output with `response_from_raw`; raise `AHError` (never a bare exception) for typed failures. Register it with `register_provider(name, factory)` in `llm/registry.py` or pass `"package.module:factory"` as the provider. Keep SDK imports lazy and add the dependency to an optional extra. Add a unit test with a fake SDK client (pattern: `tests/unit/test_agent_live_provider.py`); tests that call a real model must be marked `llm` (never selected).
+* **New tool**: add the call model in `models.py` (and `normalise_call`), its schema in `tools.py` (`build_tools`; check with `validate_tool_schemas`), parsing in `planner.py`, then regenerate `tests/data/agent_golden/golden_tools/` with `scripts/agent/gen_tool_goldens.py`. Tools must never carry numeric targets (coordinates come from `ground()`).
+* **New skill visible to the agent**: add it to `configs/skills.yaml` (motiongen) and to `configs/skill_semantics.yaml` (`requires`, `effects`, `accepts_classes`, `agent_enabled`); new predicates go in the closed vocabulary there and in `predicates.py`. Add golden cases via `scripts/agent/gen_golden.py`, then re-record the cassette.
+* **New object-less parametric skill** (like `rotate_wrist`): `accepts_classes: []` plus an `arguments` block of
+  JSON-schema properties in `configs/skill_semantics.yaml` (optional `arguments_required`: the schema's `required`,
+  default every argument; keep "one of" rules in the skill, not in the schema), list it in `configs/agent/loop.yaml` `tools.skills`; never
+  put coordinates or joint values in the arguments.
+* **New `play_motion` clip**: add it to `configs/agent/motions.yaml`; the name must match `tracking.example_clips.list_example_clips()`.
+* Contracts: `run` never raises; all errors are `ErrorCode`s; left/right are robot-frame (+y = left).

@@ -4,6 +4,9 @@ You are inside the `agentic_humanoids` repository. **Every path in this file, an
 reports, is relative to the repository root.** Never hard-code absolute or host-specific paths, user names or host names:
 code finds the repo root from `__file__` (or the `AH_ROOT` environment variable), shell scripts from `BASH_SOURCE`.
 
+To extend existing code (where new code goes, recipes for new skills/backends/metrics/hardware tools, doc-sync checks),
+read `docs/building_on_the_code.md` and the "Extending this module" section of the owning module's README.
+
 ## What this project is
 
 The main execution pipeline uses a simulated Unitree G1 (29 DoF):
@@ -27,7 +30,7 @@ All APIs return structured errors (`ErrorCode` in `src/agentic_humanoids/common/
 
 | Path | Contents |
 |---|---|
-| `src/agentic_humanoids/<module>/` | one package per module, each with a `README.md`: `common`, `schemas`, `frames`, `adapter`, `motiongen` (+ `ik/`, `service/`), `tracking`, `sim`, `render`, `perception`, `agent`, `orchestrator`, `eval`, `deploy`, `real` |
+| `src/agentic_humanoids/<module>/` | one package per module, each with a `README.md`: `common`, `schemas`, `skills`, `frames`, `adapter`, `motiongen` (+ `ik/`, `service/`), `tracking`, `sim`, `render`, `perception`, `agent`, `orchestrator`, `eval`, `deploy`, `real` |
 | `services/motiongen_server/` | API-1 HTTP service |
 | `configs/` | all tunable numbers (YAML, validated by pydantic models); never inline constants |
 | `schemas/json/` | JSON-schema goldens (regenerate with `scripts/tools/export_json_schemas.py`) |

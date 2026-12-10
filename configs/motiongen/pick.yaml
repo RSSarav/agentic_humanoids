@@ -83,6 +83,10 @@ profiles:                      # one generation pipeline each (the registry owns
     sole_reground_smooth_frames: 5   # run had 8/8 candidates fail 044 PENETRATION; shipped Ground_Pick clips: 28-46 mm)
     reach: ground
 
+# Since M1 these numbers do NOT drive generation: hints.build_hint builds the pick hints from
+# configs/motiongen/constraint_presets.yaml (preset_impl: constraints). They are read only by the oracle template
+# functions (hints.TEMPLATES, motiongen/pick/hint_templates.py; also used with preset_impl: legacy), and
+# tests/unit/test_skill_catalogue.py requires them to equal the presets. Tune the presets, then mirror the change here.
 hint_templates:                # human-scale HumanML3D numbers of the new / generalised templates (hints.TEMPLATES)
   wrist_lift_stand:            # generalises wrist_text_lift_real (text_control_example.py:1227) to any target
     t_contact: 30

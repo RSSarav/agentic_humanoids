@@ -3,7 +3,9 @@
 **Gate limitation verified December 6, 2026.** The evaluator counts rows after the first playback edge even if playback immediately stops. An offline test with one active tick, missing pelvis-height samples and 696 subsequent reference-aligned rows returned a pass. Until the evaluator checks continuous playback and required telemetry, inspect the raw playback interval, joint telemetry and pelvis-height coverage before interpreting any pass. Preserve failed attempts in the trial record.
 
 
-This page walks through one task end to end on the real Unitree G1 (rubber hands, hanging in the lab gantry):
+This page walks through one task end to end on the real Unitree G1 (fist press, hanging in the lab gantry). The press
+pipeline treats the hands as rigid fists; the lab G1's Inspire RH56 hands are driven separately with
+`scripts/real/hand_task.sh` (bring-up, calibration and a staged grasp): see [inspire_hands.md](inspire_hands.md).
 
 ```
 "touch the orange box"  ->  API-3 execute_instruction  ->  API-1 generate_motion (DreamControl)  ->  SONIC on the robot

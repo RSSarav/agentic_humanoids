@@ -142,13 +142,14 @@ class ButtonRetargeter:
     def _weights(self, variant: str) -> RetargetingWeights:
         return self.rc["weights_stand" if variant == "stand" else "weights_approach"]
 
-    def retarget(self, motion_xyz: onp.ndarray, hint_abs: onp.ndarray, variant: str,
+    def retarget(self, motion_xyz: onp.ndarray, hint_abs: onp.ndarray | None, variant: str,
                  postprocess=None) -> list[RetargetOut]:  # fmt: skip
         """Retarget K HumanML3D motions to the 27-DoF G1.
 
         Args:
             motion_xyz: (K, 22, 3, 196) sampler output (HumanML3D axes).
-            hint_abs: (K, 196, 22, 3) denormalised hints (``hints.denormalize_hint``), HumanML3D axes.
+            hint_abs: (K, 196, 22, 3) denormalised hints (``hints.denormalize_hint``), HumanML3D axes, or None for
+                text-only samples (the solver's ``pick_point`` then stays at the origin; upstream never reads it).
             variant: ``"approach"`` (walk-up; applies the upstream heading / pelvis-near-hand filters) or ``"stand"``.
             postprocess: optional ``callable(i, global_position, global_orientation, joints) -> RetargetOut`` (torch
                 tensors of sample ``i``) replacing the button grab detection / filters (the pick skills use it,
@@ -168,7 +169,7 @@ class ButtonRetargeter:
             raise ValueError(f"variant must be approach|stand, got {variant}")
         rc = self.rc
         freeze_for = int(rc["freeze_for"][variant])
-        hints = hint_abs[:, 1:]
+        hints = hint_abs[:, 1:] if hint_abs is not None else onp.zeros((len(motion_xyz), 0, 22, 3))
         smpl_keypoints_ = motion_xyz.transpose((0, 3, 1, 2))
         smpl_keypoints = onp.einsum('ij, ankj -> anki', self.rot_mat, smpl_keypoints_.copy())
         is_left, is_right = foot_detect(smpl_keypoints, thres=rc["foot_thres"])

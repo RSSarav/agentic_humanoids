@@ -1,0 +1,59 @@
+# Sort-bins scene draft (plan M0a): where three coloured buckets can stand so that the robot places a held cube into each
+# from the standing pick stance next to the table. Loaded by agentic_humanoids.orchestrator.pick.sort_reach
+# (load_sort_bins_config); swept by scripts/orchestrator/sort_reach_map.py. Table, strip, place planner numbers come from
+# configs/orchestrator_pick.yaml. Frame: robot_base of the stance (x toward the table, y left, origin under the pelvis).
+config_version: 1
+cube_size_m: 0.06                 # held cube edge (half = the place planner's radius r)
+stance:
+  object_x_rb_m: 0.33             # the cube was picked this far ahead of the pelvis (= approach.calib_target_x_m)
+  object_y_abs_m: 0.20            # ... and this far to the grasping hand's side (= approach.standoff_y_abs_m)
+  pelvis_z_m: 0.778               # standing pelvis height (KinematicPickRuntime STAND_Z)
+  perturbations:                  # robustness: a bucket counts only if also reached from EVERY stance error listed here,
+                                  # [dx_m toward the table, dy_m along it (left +), dyaw_deg]: the 6 face centres and the 8
+                                  # corners of the +-5 cm x +-5 cm x +-5 deg box (= sort_reach.box_perturbations(0.05, 0.05, 5))
+    - [-0.05, 0.0, 0.0]
+    - [0.05, 0.0, 0.0]
+    - [0.0, -0.05, 0.0]
+    - [0.0, 0.05, 0.0]
+    - [0.0, 0.0, -5.0]
+    - [0.0, 0.0, 5.0]
+    - [-0.05, -0.05, -5.0]
+    - [-0.05, -0.05, 5.0]
+    - [-0.05, 0.05, -5.0]
+    - [-0.05, 0.05, 5.0]
+    - [0.05, -0.05, -5.0]
+    - [0.05, -0.05, 5.0]
+    - [0.05, 0.05, -5.0]
+    - [0.05, 0.05, 5.0]
+bucket:                           # basket_object compound (sim.scenes.ball_basket), one per colour
+  inner_size: [0.22, 0.22, 0.15]  # inner x, y, wall height above the floor top
+  wall_thickness_m: 0.012
+  floor_thickness_m: 0.012
+  colors: [red, green, blue]
+sweep:                            # bucket centres on arcs around the pelvis: angle 0 = forward (table), + = left
+  radii_m: [0.30, 0.35, 0.40, 0.45, 0.50, 0.55, 0.60, 0.65, 0.70]
+  angles_deg: [-180, -165, -150, -135, -120, -105, -90, -75, -60, -45, -30, -15, 0, 15, 30, 45, 60, 75, 90, 105, 120, 135, 150, 165]
+  stands_m: [0.0, 0.3, 0.5]       # floor, raised 0.3 m, raised 0.5 m (stand top = bucket floor bottom)
+  hands: [right, left]
+keepout:
+  robot_rb: [[-0.25, -0.22], [0.20, 0.22]]   # feet + leg swing box (xmin, ymin), (xmax, ymax); bucket outer walls may not enter
+  table_margin_m: 0.03            # ... nor the table top footprint grown by this
+layouts:
+  n_layouts: 6                    # MVP: 6 layouts x 3 seeds
+  n_buckets: 3
+  min_gap_m: 0.05                 # outer-wall gap between two buckets
+  min_spread_m: 0.15              # chosen layouts differ by at least this (mean matched-site distance, stand as z)
+  angle_range_deg: [-120, 120]    # bucket bearing allowed in layouts: beside the robot, not behind it
+  require_robust: true            # a hand counts only if it also reaches the bucket from every shifted stance
+  require_tier: margin            # predicted cube centre inside the opening by r + place.opening_margin_m
+  max_cells: 80
+  candidates:                     # M0a decision A (run v7, kinematic): the 6 MVP layouts, each bucket reached at the margin
+                                  # tier from the nominal stance and from all 14 stance.perturbations. Bucket centre in the
+                                  # stance robot_base (m), stand height (m), placing hand; colour order is free (slot order here)
+    - [{xy_rb: [-0.1165, -0.4347], stand_m: 0.3, hand: right}, {xy_rb: [-0.25, 0.433], stand_m: 0.5, hand: left}, {xy_rb: [0.1165, 0.4347], stand_m: 0.3, hand: left}]
+    - [{xy_rb: [0.1165, -0.4347], stand_m: 0.5, hand: right}, {xy_rb: [-0.25, 0.433], stand_m: 0.5, hand: left}, {xy_rb: [0.1165, 0.4347], stand_m: 0.5, hand: left}]
+    - [{xy_rb: [0.1165, -0.4347], stand_m: 0.3, hand: right}, {xy_rb: [-0.25, -0.433], stand_m: 0.5, hand: right}, {xy_rb: [0.1165, 0.4347], stand_m: 0.3, hand: left}]
+    - [{xy_rb: [0.1165, -0.4347], stand_m: 0.5, hand: right}, {xy_rb: [-0.25, -0.433], stand_m: 0.5, hand: right}, {xy_rb: [-0.1294, 0.483], stand_m: 0.3, hand: left}]
+    - [{xy_rb: [0.1165, -0.4347], stand_m: 0.3, hand: right}, {xy_rb: [-0.25, -0.433], stand_m: 0.3, hand: right}, {xy_rb: [-0.1165, 0.4347], stand_m: 0.5, hand: left}]
+    - [{xy_rb: [-0.1294, -0.483], stand_m: 0.5, hand: right}, {xy_rb: [-0.25, 0.433], stand_m: 0.3, hand: left}, {xy_rb: [0.1165, 0.4347], stand_m: 0.5, hand: left}]
+runs_dir: runs/orchestrator/sort_reach_map

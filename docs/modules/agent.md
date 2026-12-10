@@ -16,7 +16,9 @@ they say nothing about how accurate a model is. The provider is pluggable (`agen
 same prompt and tools to a live Claude model (`agent.llm.claude.ClaudeProvider`; default `claude-fable-5-2`, effort
 `high`, server-side refusal fallback) and its results are labelled `agent_source: "claude (live)"`. A new provider is
 a factory returning an object with `name` and `complete(messages, tools, ...) -> LLMResponse`, registered with
-`register_provider(name, factory)` or named by import path.
+`register_provider(name, factory)` or named by import path (`"package.module:factory"`). Built-in names: `replay`,
+`mock` (rule-based test double), `claude`. API-3 picks the provider via `AgentCallConfig.provider` /
+`provider_kwargs` (orchestrator) and `make_provider`; the label is any non-replay/mock name + `" (live)"`.
 
 ## How it works
 
@@ -41,6 +43,16 @@ instruction + SceneGraph -> tools generated from the skill registry -> prompt (c
   `configs/agent/motions.yaml`), `object_id` stays null, and grounding builds
   `SkillRequest(skill_id="play_motion", options={"clip": motion})`. A missing or unknown clip, an object on
   `play_motion`, or `motion` on another skill is `AGENT_INVALID_OUTPUT`.
+* `rotate_wrist` (wave2) is an object-less skill with semantic arguments (`skill_semantics.yaml` `arguments`:
+  `side` left/right, `axis` roll/pitch/yaw, and exactly one of `angle_deg` (relative) / `target_deg` (absolute joint
+  angle), both -180..180; `arguments_required: [side, axis]`, the skill rejects both / neither angle with
+  `INVALID_REQUEST`). It is a **loop tool** (`tools.derive_tools`, when
+  listed in `configs/agent/loop.yaml` `tools.skills`; not in the default list): the agent never sends joint values, the
+  orchestrator (`orchestrator.wrist`) builds the motion. `ToolEnv.run_skill(skill_id, object_id, arguments=None)` gets
+  `object_id=None` and the arguments. The call is `ok` only when the requested angle is reached (a limit-cut request
+  fails with `TARGET_UNREACHABLE`; the result reports start / reached / limit angles). Robot-backed `ToolEnv`:
+  `orchestrator.agent_env.SkillToolEnv` (one API-2 `execute_skill` per tool call). `plan_sequence` cannot carry arguments, so the skill is not in the plan-mode
+  tools or the `all_skills` profile; `validate_plan` accepts it (object and motion null) when a deployment enables it.
 
 ## Public interface
 
@@ -54,6 +66,35 @@ ground(step, scene_graph, frame_pose_world=None, *, observation=None, coordinate
 build_tools(registry, scene_graph, provider_format="neutral", *, cfg=None, strict_enums=True)
 validate_plan(plan, scene_graph, instruction, registry, cfg, *, robot_state=None, reachability=None) -> ValidationReport
 ```
+
+Loop mode (M0f, CPU prototype; not wired into API-3 until M6):
+
+```python
+from agentic_humanoids.agent.loop import AgentLoop, ToolEnv, LoopResult
+from agentic_humanoids.agent.tools import derive_tools
+from agentic_humanoids.agent.fake_sort import FakeSortExecutor, InjectedFailure
+derive_tools(registry, scene_graph, cfg=None, provider_format="neutral")   # perceive, get_state, <skills>(object_id) or <skill>(**arguments), done, report_infeasible
+AgentLoop(provider, registry=None, cfg=None, *, clock=time.monotonic, observer=None, events=None)
+  .run(instruction, env: ToolEnv, budget=None, events=None) -> LoopResult   # status done | infeasible | budget_exhausted | provider_error
+# ToolEnv: perceive() -> SceneGraph; get_state() -> dict; run_skill(skill_id, object_id, arguments=None) -> ToolResult(ok, error_code, message, data)
+env = FakeSortExecutor(failures=[InjectedFailure("place", "bucket_green")])
+res = AgentLoop(make_provider("mock_loop")).run("sort the cubes by colour", env)
+res.status, env.verdict()["n_sorted"]                            # ('done', 3)
+```
+
+UI events (M7): with an `EventEmitter` (``events=`` on the loop or on `run`, or the environment's `env.events`) the
+loop writes the agentic trace: `session_state` and `user_message` at the start, a `perception_result` for its own
+perceive calls (unless the environment emits one, `env.emits_perception`; the backend comes from
+`env.perception_info()`, `gt` for `FakeSortExecutor`, `unknown` when the environment has none), `agent_text`, `tool_call_start`
+(`tool_kind`, `attempt`, `retry_of` = the previous call with the same tool and arguments when it failed, `model` = the
+model that wrote the reply, None for a mock or scripted policy) and `tool_call_result`
+(`ok` / `failed` / `rejected`, duration, the data the model saw, `why`), `error` for a reply without a tool call or a
+provider failure, and `session_state` + `task_complete` (task verdict from `env.verdict()` when present) at the end.
+Events the environment emits while a call runs carry that call's `call_id`. Schema: [schemas.md](schemas.md#ui-events-m7).
+
+Providers for the loop: `mock_loop` (deterministic test double), `claude_cli` (local `claude -p` with
+`--json-schema`, one tool call per process, no API key) and `replay` with a by-hash cassette recorded through
+`RecordingProvider` (`scripts/agent/run_loop_fake.py --record`).
 
 `AgentResult`: `status` (`PLAN | CLARIFICATION | INFEASIBLE | ERROR`), `ok`, `error_code`, `errors[ErrorInfo]`,
 `plan.steps[Subgoal(step_id, skill_id, object_id, motion, slow_down_factor, depends_on, rationale)]`, `decisions`,
@@ -69,21 +110,22 @@ Errors (typed, never raised): `AGENT_INVALID_OUTPUT`, `AMBIGUOUS_INSTRUCTION`, `
 `UNKNOWN_SKILL`, `PERCEPTION_FAILED` (for `report_infeasible(no_matching_object)`), `TIMEOUT`,
 `SERVICE_UNAVAILABLE`, `INVALID_REQUEST`, `INTERNAL`.
 
-Golden fixtures (`tests/data/agent_golden/`): scenes, 101 cases (one JSON per case, with `expected` kept separate
+Golden fixtures (`tests/data/agent_golden/`): scenes, 119 cases (one JSON per case, with `expected` kept separate
 from `replay_response`, including fault-injection cases), registry profiles, a hash cassette and golden tool files.
 Regenerate them with `scripts/agent/gen_golden.py`, then `scripts/agent/record_cassette.py` and
 `scripts/agent/gen_tool_goldens.py`.
 
 ## Configs read
 
-`configs/agent/agent.yaml` (policies, replans, profiles), `configs/agent/prompts/v1.md`, `configs/skills.yaml`,
+`configs/agent/agent.yaml` (policies, replans, profiles, lexicon), `configs/agent/prompts/v1.md`, `configs/agent/motions.yaml`,
+`configs/agent/loop.yaml` + `configs/agent/prompts/loop_v1.md` (loop budget, tool profile, `claude_cli`, fake sort world), `configs/skills.yaml`,
 `configs/skill_semantics.yaml`.
 
 ## Tests
 
 ```bash
 for e in trajgen sonic; do .envs/$e/bin/python -m pytest tests/unit/test_agent_*.py --doctest-modules src/agentic_humanoids/agent -q; done
-.envs/sonic/bin/python scripts/agent/run_demo.py      # decision table of 10 representative cases
+.envs/sonic/bin/python scripts/agent/run_demo.py      # decision table of 10 representative cases + whole-set mismatch count (written to internal/results/)
 ```
 
 ## Limitations
@@ -95,3 +137,7 @@ for e in trajgen sonic; do .envs/$e/bin/python -m pytest tests/unit/test_agent_*
 * `place` is not a registered skill yet, so ball-to-basket validates and grounds as a plan but is not executed
   (status ABORTED, plan_only). `kick_ball` and `sit` have no generator.
 * No images are given to the agent; it sees only the scene graph.
+* Loop mode is a CPU prototype against a pure-Python world (`FakeSortExecutor`). One live `claude -p` run is recorded
+  (`claude-haiku-5-5`: 3/3 sorted after one injected place failure, 9 tool calls); that is one run, not a benchmark.
+* `cube` / `bucket` reach the loop tools through the `extra_accepts` stopgap in `loop.yaml` until G1 merges
+  `skill_semantics.yaml` into the catalogue.

@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<!-- Agent UI (ticket M8). Vanilla HTML/JS/CSS, no build step. Served by agentic_humanoids.ui.server. -->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Agentic humanoid - run viewer</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <header id="top">
+    <div class="brand">Agentic humanoid <span class="muted">run viewer</span></div>
+    <div class="run">
+      <span id="run-id" class="mono">-</span>
+      <span id="mode-badge" class="badge">replay</span>
+      <span id="status-pill" class="pill pill-idle">connecting</span>
+      <span id="provider" class="muted"></span>
+    </div>
+    <div class="counters">
+      <span>turn <b id="c-turn">0</b></span>
+      <span>tool calls <b id="c-calls">0</b></span>
+      <span>failures <b id="c-fail">0</b></span>
+      <span>events <b id="c-events">0</b>/<b id="c-total">0</b></span>
+    </div>
+    <div class="controls">
+      <button id="btn-play" title="pause / play the replay">pause</button>
+      <label>speed <select id="speed"></select></label>
+      <button id="btn-restart" title="replay from the first event">restart</button>
+      <span id="conn" class="conn conn-off" title="WebSocket">offline</span>
+    </div>
+  </header>
+
+  <main>
+    <section id="chat-col">
+      <h2>Agent decisions <span class="muted small">one card per tool call: what the agent chose, and what happened</span></h2>
+      <div id="chat"></div>
+    </section>
+
+    <section id="side-col">
+      <div class="panel" id="video-panel">
+        <h2>Video <select id="video-select" hidden></select>
+          <label class="small muted"><input type="checkbox" id="video-follow" checked> follow events</label></h2>
+        <video id="video" controls muted playsinline hidden></video>
+        <div id="video-none" class="placeholder">This run has no recorded video (<span class="mono">video/*.mp4</span>).</div>
+      </div>
+
+      <div class="panel" id="eval-panel">
+        <h2>Task verdict</h2>
+        <div id="verdict-chips" class="chips"></div>
+        <h2>Detectors</h2>
+        <div id="detector-chips" class="chips"><span class="muted small">none yet</span></div>
+      </div>
+
+      <div class="panel" id="scene-panel">
+        <h2>Scene, top-down <span id="scene-frame" class="muted small"></span></h2>
+        <canvas id="scene" width="420" height="360"></canvas>
+      </div>
+    </section>
+  </main>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

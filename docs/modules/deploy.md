@@ -1,7 +1,7 @@
 # deploy: reference stream to SONIC's deployment binary, and a recorder of its state
 
-`src/agentic_humanoids/deploy/`. **Env:** any, CPU. `pip install -e '.[deploy]'` adds `pyzmq` for the socket and
-`scipy`, for 50 Hz resampling. The onboard format also uses MessagePack.
+`src/agentic_humanoids/deploy/`. **Env:** any, CPU. `pip install -e '.[deploy]'` adds `pyzmq` for the socket,
+`scipy` for 50 Hz resampling, and `msgpack` for the onboard command format.
 
 **Status:** the stream is tested against upstream's Python packer and a port of the binary's merge logic, the
 recorder against a stand-in for the binary's state socket. Neither has been run against the deployment binary
@@ -50,7 +50,8 @@ Read from GR00T-WholeBodyControl at the pinned commit (`zmq_endpoint_interface.h
 | `ReferenceTimeline(q, root_quat, start=0)` | frames on the global frame index: `splice(at, q, root_quat)`, `window(start, count) -> fields`, `drop_before(index)`, `first`, `last` |
 | `ReferencePublisher(timeline, cfg=None, *, send=None, clock=time.monotonic)` | `start()`, `stop()` (also a context manager), `play(q, root_quat) -> (first, last)`, `now()`, `tick()`, counters `sent`, `skipped` |
 | `pack(fields, *, topic="pose", version=1) -> bytes`, `unpack(message, *, topic="pose") -> (version, fields)` | the wire format |
-| `load_stream_config(overrides=None) -> StreamConfig` | `configs/deploy.yaml` |
+| `wire.pack_onboard_command(fields, *, topic="command") -> bytes` | onboard MessagePack command (not re-exported; needs `msgpack`) |
+| `load_stream_config(overrides=None, *, onboard=False) -> StreamConfig` | `configs/deploy.yaml`, or `configs/deploy_onboard.yaml` with `onboard=True` |
 | `StateRecorder(path, cfg=None, *, recv=None, clock=time.monotonic, wall_ns=time.time_ns)` | `start()`, `stop()` (also a context manager), `poll(timeout_s) -> bool`, counters `state_messages`, `config_messages` |
 | `RawLog(path)`, `read_raw(path) -> [(t_mono, t_wall_ns, message)]` | the raw log of received messages |
 | `decode_state(records, *, topic="g1_debug") -> {key: array}`, `decode_config(records) -> dict \| None`, `summarize(state) -> dict` | arrays, the binary's configuration, counts and timing |
@@ -71,7 +72,7 @@ with ReferencePublisher(ReferenceTimeline(DEFAULT_STAND_Q, [1.0, 0, 0, 0])) as p
     # (first, last) == (pub.now() + 1 at the call, first + 99); the motion has played once pub.now() >= last
 ```
 
-`scripts/deploy/publish_reference.py [--motion <CanonicalMotion .npz>] [key=value ...]` does the same from the
+`scripts/deploy/publish_reference.py [--motion <CanonicalMotion .npz>] [--onboard] [key=value ...]` does the same from the
 command line: it holds a pose, and with `--motion` plays the motion once when Enter is pressed.
 
 ## Bring-up on an Ubuntu machine
@@ -135,6 +136,8 @@ started: its socket is a SUB socket, which cannot send, and the binary sends wit
     --condition cold --repeat 1
 ```
 
+Other flags: `--repeat N` (default 1), `--condition` (default `na`), `--notes`, `--seconds S` (stop after S
+seconds instead of Ctrl-C), `--decode <directory>`, and `key=value` overrides of `configs/deploy_recorder.yaml`.
 `--unit`, `--routine` and `--condition` are free labels (letters, digits, `.`, `-`); use the same words for the
 same thing so recordings can be grouped by unit, by routine, and cold against warm. `host=<address>` records a
 binary on another machine. One recording is one directory, `runs/deploy_logs/<UTC start>_<unit>_<routine>_<condition>_r<repeat>/`:
@@ -176,7 +179,9 @@ What it does not record:
 
 ## Configs read
 
-`configs/deploy.yaml`: `bind_host`, `port`, `topic`, `lookahead_frames` (at least 45), `send_queue_messages`.
+`configs/deploy.yaml`: `bind_host`, `port`, `topic`, `lookahead_frames` (at least 45), `send_queue_messages`;
+`wire_format` (`pose` default, or `onboard_command`) is a `StreamConfig` field set by `configs/deploy_onboard.yaml`
+(`extends: deploy`, `wire_format: onboard_command`, `topic: command`), which `--onboard` loads.
 `configs/deploy_recorder.yaml`: `host`, `port`, `topic`, `config_topic`, `out_dir`, `receive_queue_messages`,
 `status_every_s`.
 
@@ -210,4 +215,5 @@ per tick, the onboard input capacity. This gives nine future frames at 50 Hz.
 The 45-frame lookahead of the upstream policy requires a compatible receiver
 or a separately validated policy configuration. Check tracking in simulation
 before using this shorter horizon on hardware. The publisher leaves start,
-stop and planner flags false. A receiver or decoder test can run with motors idle.
+stop and planner flags false. A receiver or decoder test can run with motors idle. `test_onboard_reference_matches_timeline` checks the message
+against the timeline window (skipped without `msgpack`).

@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Render orchestrator run directories (``telemetry.npz``) side by side as a small MuJoCo EGL clip (sonic env, headless).
+"""DEBUG ONLY: render orchestrator run directories (``telemetry.npz``) side by side as a small MuJoCo EGL clip (sonic env, headless).
+
+Not the run's video: Isaac runs record their own (``<run>/video/``, Isaac RTX camera; ``orchestrator.video``). Every
+frame here is labelled ``KINEMATIC REPLAY - no physics``.
 
 Each panel replays the *recorded* robot state (kinematic replay of the SONIC/Isaac run, not a new simulation) with the
 button wall and cap (cap displaced by the recorded travel) and a travel bar. Panels: ``--runs DIR:LABEL ...``.
@@ -57,7 +60,7 @@ def button_objects(face: np.ndarray, yaw: float) -> list[dict]:
 
 
 def panel(run_dir: Path, label: str, size, fps_out: float, camera: dict | None = None, around: tuple[float, float] | None = None):
-    from agentic_humanoids.render.core import MotionArrays, render_frames
+    from agentic_humanoids.render.core import MotionArrays, replay_frames as render_frames
 
     z = np.load(run_dir / "telemetry.npz", allow_pickle=False)
     res = json.loads((run_dir / "result.json").read_text())

@@ -1,10 +1,12 @@
 """Unit tests for the skill registry (issue 030). No GPU. Run: .envs/trajgen/bin/python -m pytest tests/unit -q"""
+import copy
 import re
 import shutil
 import time
 from pathlib import Path
 
 import pytest
+import yaml
 
 from agentic_humanoids.common.errors import AHError, ErrorCode
 from agentic_humanoids.motiongen.registry import SkillSpec, load_registry
@@ -12,8 +14,9 @@ from agentic_humanoids.motiongen.registry import SkillSpec, load_registry
 REPO = Path(__file__).resolve().parents[2]
 UPSTREAM = REPO / "submodules/DreamControl/TrajGen/utils/text_control_example.py"
 IDS = {"press_button", "press_button_stand", "reach", "kick_ball", "sit", "pick_side_table", "pick_top_table",
-       "pick_ground", "play_motion", "walk_to"}
-GENERATED = IDS - {"play_motion", "walk_to"}  # shipped clip (named_clip) / SONIC planner walk: nothing is generated
+       "pick_ground", "play_motion", "walk_to", "rotate_wrist"}
+# shipped clip (named_clip) / SONIC planner walk / mechanical wrist rotation (orchestrator.wrist): nothing is generated
+GENERATED = IDS - {"play_motion", "walk_to", "rotate_wrist"}
 
 
 def test_nine_skills_with_status_and_reason():
@@ -75,7 +78,7 @@ def test_named_clip_skill_has_no_generation_refs_and_nothing_else_may_omit_them(
     pm = reg.get("play_motion")
     assert (pm.target_kind, pm.hint_template, pm.pipeline, pm.text_prompt, pm.generates) == ("named_clip", None, None, None, False)
     assert pm.required_inputs == ["clip"] and pm.success_detector == "completed_without_fall"
-    assert {s for s in reg.skills if not reg.get(s).generates} == {"play_motion", "walk_to"}
+    assert {s for s in reg.skills if not reg.get(s).generates} == {"play_motion", "walk_to", "rotate_wrist"}
     # nothing generated => nothing unresolved to report; every other non-unsupported skill still needs a hint template
     assert not [u for u in reg.validate_refs()["unresolved"] if u.startswith("play_motion")]
     assert all(reg.get(s).hint_template for s in GENERATED if reg.get(s).status != "unsupported")
@@ -85,13 +88,18 @@ def test_named_clip_skill_has_no_generation_refs_and_nothing_else_may_omit_them(
 
 
 def test_named_clip_must_not_set_generation_fields_and_others_need_a_hint_template(tmp_path):
-    txt = (REPO / "configs/skills.yaml").read_text()
+    # catalogue v2: a named_clip skill must not have a motion section (prompt / preset / pipeline)
+    doc = yaml.safe_load((REPO / "configs/skills.yaml").read_text())
     bad = tmp_path / "a.yaml"
-    bad.write_text(txt.replace("    hint_template: null\n", "    hint_template: wrist_press\n", 1))
+    d = copy.deepcopy(doc)
+    d["skills"]["play_motion"]["motion"] = {"preset": "wrist_press"}
+    bad.write_text(yaml.safe_dump(d, sort_keys=False))
     with pytest.raises(Exception, match="named_clip"):
         load_registry(bad)
-    # an ordinary skill with a null hint template (the old loophole) is still rejected by validate_refs
-    bad.write_text(txt.replace("hint_template: wrist_press\n", "hint_template: null\n", 1))
+    # an ordinary skill with a null preset (hint template; the old loophole) is still rejected by validate_refs
+    d = copy.deepcopy(doc)
+    d["skills"]["press_button"]["motion"]["preset"] = None
+    bad.write_text(yaml.safe_dump(d, sort_keys=False))
     with pytest.raises(ValueError, match="unresolved refs"):
         load_registry(bad).validate_refs()
 
@@ -126,3 +134,17 @@ def test_sonic_planner_skill_is_not_generated_and_may_not_set_a_prompt():
     assert not [u for u in reg.validate_refs()["unresolved"] if u.startswith("walk_to")]
     with pytest.raises(ValueError, match="sonic_planner"):
         SkillSpec.model_validate({**w.model_dump(), "text_prompt": "a person walks"})
+
+
+def test_mechanical_skill_generates_nothing_and_must_not_set_generation_fields(tmp_path):
+    rw = load_registry().get("rotate_wrist")
+    assert (rw.pipeline, rw.target_kind, rw.hint_template, rw.text_prompt, rw.generates) == (
+        "mechanical", "joint_command", None, None, False)
+    assert rw.required_inputs == ["side", "axis"] and not rw.agent_enabled   # + exactly one of angle_deg / target_deg
+    assert load_registry().get("turn the wrist").skill_id == "rotate_wrist"
+    doc = yaml.safe_load((REPO / "configs/skills.yaml").read_text())
+    doc["skills"]["rotate_wrist"]["motion"] = {"text": "a person turns a wrist"}
+    bad = tmp_path / "a.yaml"
+    bad.write_text(yaml.safe_dump(doc, sort_keys=False))
+    with pytest.raises(Exception, match="mechanical skill is not generated"):
+        load_registry(bad)

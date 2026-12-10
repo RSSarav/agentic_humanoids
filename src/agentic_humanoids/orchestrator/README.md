@@ -298,7 +298,10 @@ and `contact_step_planned` (guard runs only); pre-freeze round: `press_hand` (`s
 Status: SUCCEEDED (detector success) | TASK_FAILED (executed, no press) | ABORTED (`ROBOT_FELL`) | ERROR (could not execute).
 
 CLI (077): `python -m agentic_humanoids.orchestrator.cli run-skill --skill press_button --target 1.6 0.1 1.0 --out runs/...`
-and `... run-instruction "Press the elevator button" --case-id direct_001`; exactly one JSON line on stdout (while the
+and `... run-instruction "Press the elevator button" --case-id direct_001`. All flags: `run-skill --skill --target X Y Z
+[--frame robot_base] [--slow-down 1.0] [--seed 0] [--open-loop] [--condition C] [--dry-run] [--out DIR] [--gpu N]
+[--set a.b=v ...]`; `run-instruction TEXT [--case-id] [--cassette] [--provider replay] [--button X Y Z (default 1.6 0.1
+1.0)] [--seed 0] [--condition C] [--out DIR] [--gpu N] [--set a.b=v ...]`. Exactly one JSON line on stdout (while the
 simulator runs, fd 1 goes to `<out>/sim_stdout.log`: SONIC's motion library prints progress bars); exit codes
 0 SUCCEEDED, 1 TASK_FAILED, 2 validation (no simulator started), 3 ERROR (incl. a simulator crash: `SIM_ERROR` line,
 never a traceback on stdout), 4 ABORTED, 5 NEEDS_CLARIFICATION, 6 unavailable. Offline-check ranges: `cli` block of
@@ -324,6 +327,132 @@ hands it to `runtime.extra["walk"]` (`(req, plan) -> ExecutionResult`). Nothing 
 G1 executor (`real.executor`) writes the plan to `walk.json`; `scripts/real/robot/sonic_planner.py` sends it to the
 deploy's `zmq_manager` input. Open loop: re-perceive before a precise reach.
 
+### `rotate_wrist` (wave2, `wrist.py`, `configs/orchestrator_rotate_wrist.yaml`)
+A mechanical skill: the caller (the agent) gives semantic parameters, the skill builds the motion. Nothing is generated,
+trained or solved with IK.
+```python
+execute_skill(SkillRequest(skill_id="rotate_wrist", options={"side": "right", "axis": "roll", "angle_deg": 90}), rt)
+# options: side left|right, axis roll|pitch|yaw, exactly one of angle_deg (relative) / target_deg (absolute joint angle)
+```
+* **Reference** (`build_wrist_motion`): a 29-DoF `CanonicalMotion` (MuJoCo/SDK order, wxyz) that starts at the robot's
+  current pose (`hold_from: measured` = `robot_state()["q"]`, or `reference` = the frame SONIC tracks now), holds
+  every other joint and the measured pelvis, and moves `<side>_wrist_<axis>_joint` on a minimum-jerk profile whose
+  peak speed is `max_speed_deg_s` (90 deg/s: a 90 deg turn takes 1.875 s). The target is clamped to the G1 MJCF limits
+  (`schemas.g1.JOINT_LOWER/UPPER`, minus `limit_margin_deg`); `clamped` and `provenance.extra.clamp_note` report it.
+  The measured pelvis already has the soles on the ground plane; `execution.ground_fix_m` (0) is subtracted because the
+  executor adds it, so the adapter's +0.035 m fix is never applied twice.
+* **Execution**: `runtime.sim.execute(..., align=True)`, the hot-swap path of `play_motion` and the pick runtime, **without
+  a reset**, so it runs mid-task. With a pick runtime (`PickRuntime` or `OrchestratorRuntime.extra["pick"]`) an attached
+  object keeps following the palm pose (the attach driver runs every step) and the motion becomes
+  `PickRuntime.last_reference`, so a later `place` starts from the rotated wrist.
+* **Closed loop** (`correction`): SONIC tracks the wrist joints with a steady-state error, so after the profile and
+  `settle_s` the measured angle is compared with the target; while it misses by more than `trigger_deg`, the wrist
+  command is shifted by the residual (at most `max_iterations` = 2 times, at most `max_offset_deg` beyond the target,
+  inside the same margin-shrunk limits as the target). `provenance.extra.open_loop` is true only when no correction ran.
+  The control period comes from the runtime (`sim.step_s`).
+* **Success is judged against the requested angle**: `success` = no fall, object still attached and
+  `requested_error_deg` (|requested - measured|) <= `success_tol_deg` = 10. A request the joint limit cuts short is
+  `TASK_FAILED` with `TARGET_UNREACHABLE` (`detail.reason = joint_limit`, requested / reached / limit angles), even
+  when the wrist reached the clamped target (e.g. a +90 deg request with the wrist already at the limit is a no-op and
+  fails); a tracking miss is `TASK_FAILED` with `TRACKING_FAULT`.
+* **Metrics**: `success`, `fell`, `clamped`, `start_deg`, `requested_target_deg`, `commanded_target_deg`,
+  `measured_final_deg`, `final_error_deg` (vs the commanded target), `requested_error_deg`, `achieved_delta_deg`
+  (measured final - start), `limit_lower_deg` / `limit_upper_deg`, `max_tracking_error_deg` (measured vs the profile),
+  `profile_error_deg` (before any correction), `corrections`, `final_command_deg`, `duration_s`, `steps`; holding an
+  object also `still_attached`, `palm_rot_deg`, `object_rot_deg`, `object_rel_rot_deg`.
+* **Attachment grasp (sim weld)**: while an object is held, the pick runtime's attach driver re-poses it on the palm every
+  step. `still_attached` and `object_rel_rot_deg = 0` therefore hold **by construction**; they say the weld followed the
+  palm, not that a hand held the object. Such results carry `provenance.extra.grasp_mode` = `attach (sim weld): ...`.
+* **Registration**: `register_rotate_wrist()` runs when `agentic_humanoids.orchestrator` is imported
+  (`skill_executors.register_skill_executor`, with `validate_rotate_wrist`); registry entry `pipeline: mechanical` in
+  `configs/skills.yaml`; agent loop tool `rotate_wrist(side, axis, angle_deg | target_deg)` (`agent/README.md`): the
+  absolute `target_deg` lets the agent pick an angle inside the reported `limits_deg` instead of a relative turn that
+  the limit would cut short.
+* **Agent path** (`agent_env.py`, `SkillToolEnv`): the agent loop's `ToolEnv` backed by API-2. Each tool call becomes one
+  `execute_skill` on the same runtime without a reset: `pick_side_table` / `place` with the named object id and its
+  world position, `rotate_wrist` with the model's arguments verbatim. The tool result is `ok` only for `SUCCEEDED` and
+  shows the model `state.wrist_deg` (current wrist angles), the reached / requested / limit angles of a turn and the
+  grasp disclosure. `rotate_wrist_run.py --only agent` runs `AgentLoop` with the deterministic `SortPolicyProvider`
+  (pick -> rotate_wrist +90 -> place -> rotate_wrist -90 -> done) through it in Isaac.
+
+**Isaac results (clifford, 2026-12-09, `scripts/orchestrator/rotate_wrist_run.py`, Isaac RTX world-camera video per
+episode, commit 323ed5e).** Standing (`runs/orchestrator/wrist/standing_v2`, seeds 0-2, 15 calls): 0 falls, 0 clamped,
+12/15 calls succeed (final error <= 10 deg).
+
+| sequence | calls ok | final error median / max (deg) | error before correction median / max | max tracking error median |
+|---|---|---|---|---|
+| right roll +90 then -90 | 6/6 | 2.4 / 4.3 (+90: 3.8-4.3, back: 0.3-1.1) | 4.9 / 8.9 | 8.6 |
+| left roll -90 | 3/3 | 2.7 / 2.9 | 14.2 / 14.4 | 14.2 |
+| right pitch +40 | **0/3** | 17.4 / 17.5 | 23.4 / 23.6 | 26.6 |
+| right yaw +40 | 3/3 | 2.1 / 2.8 | 2.1 / 4.3 | 9.3 |
+
+Right wrist pitch saturates near +23 deg: with the closed loop's full `max_offset_deg` (+70 deg commanded for a
++40 deg target) the measured angle is 23.1-23.2 deg. Re-commanding does not fix it. **Cause (wave3 A-fixes,
+`scripts/orchestrator/wrist_effort_probe.py`, physics only, seed 0): SONIC's pretrained policy does not command the
+angle.** Per control step the probe logs the reference (`ref_q`), the policy's raw action, the PD target the env's action
+term sends (`processed_actions` = default 0 + 0.0745 rad x action for wrist pitch), the measured angle and the PD torque
+before and after the effort clip, plus the asset's limits as Isaac reads them. Its calls and verdict thresholds are the
+`probe` block of `configs/orchestrator_rotate_wrist.yaml` (verdict "tracking" = within `success_tol_deg` of the
+reference). The table is the rerun with that config (`logs/afx_wrist_effort_v2.log`, clifford GPU 8,
+`runs/orchestrator/wrist/effort_v2/`); every verdict below is the one the log records:
+
+| call (`target_deg`, closed loop) | reference at the end | PD target max | measured max | applied torque | raw action peak | verdict (logged) |
+|---|---|---|---|---|---|---|
+| right pitch +40 | 70.0 | 20.55 | 24.08 | -0.97 .. -1.40 N m | 4.82 | policy_target (TASK_FAILED) |
+| right pitch -40 | -70.0 | -26.54 | -23.12 | -0.99 .. -1.41 N m | -6.22 | policy_target (TASK_FAILED) |
+| left pitch +40 | 70.0 | 28.00 | 30.94 | -0.85 .. -1.33 N m | 6.56 | policy_target (call succeeded, 30.9 deg) |
+| right yaw +40 (control) | 40.0 | 42.31 | 42.22 | -0.11 .. 0.14 N m | 9.91 | tracking |
+| right roll +40 (control) | 48.3 | 39.94 | 39.22 | -0.04 .. 0.09 N m | 1.59 | tracking |
+
+The first run (`logs/a3_wrist_effort_v1.log`, bluesclues, before the thresholds moved to the config) gave the same
+pitch numbers within 0.1 deg (right +40: PD max 20.549, measured max 24.079); it logged the roll control call as
+`policy_target` (reference 43.9, PD target 38.9, measured 38.8) because `classify` then had no "within
+`success_tol_deg`" rule.
+
+* Not the joint limits: Isaac reads the URDF limits (pitch +-92.5 deg, the same as the MJCF; soft limits +-83.25 deg,
+  `soft_joint_pos_limit_factor` 0.9), and the joint stops at 23-31 deg.
+* Not the effort limit: the wrist pitch drive (stiffness 16.78 N m/rad, damping 1.07, effort limit 5 N m, PhysX max
+  force 5 N m) applies at most 1.41 N m (28 % of the limit). The torque is a steady -1 to -1.4 N m that holds the hand
+  against gravity; it puts the joint 3-4 deg past its PD target (1.1 N m / 16.78 N m/rad = 3.8 deg), so the measured
+  angle tracks the PD target, not the reference.
+* The policy: the PD target for wrist pitch stays at 20.5-28.0 deg while the reference asks for 70 deg; the raw
+  action peaks at 4.8-6.6, against 9.9 for the yaw joint with the same action scale in the same episode, so the action
+  range is not clipped. SONIC (`submodules/GR00T-WholeBodyControl`, pretrained) is not ours; no change here fixes it.
+  Use for callers: a wrist pitch request beyond about +-20-25 deg (right) / 28 deg (left, standing) is not reached in
+  Isaac; `requested_error_deg` reports the miss and the call fails as before. The probe reruns the measurement:
+  `scripts/remote/clifford/run_job.sh <gpu> logs/<name>.log env PYTHONPATH=src .envs/sonic/bin/python
+  scripts/orchestrator/wrist_effort_probe.py --out runs/orchestrator/wrist/<name> --hard-exit` (one standing episode,
+  about 3 min with Kit start).
+
+Without the correction (`standing_v1`, commit b7059e9, same seeds),
+right roll +90 missed by 8.7-8.9 deg and the return by 5.0-5.7 deg. Left roll -90 missed by 13.9-14.4 deg (0/3
+succeeded), and pitch +40 by 23.3-23.6 deg. Calls succeeded 9/15, with 0 falls.
+
+Holding (`runs/orchestrator/wrist/holding_v2`, `t_sort_probe` with 10 cm tall cubes, layouts 0 and 2, seeds 0-2;
+**attachment grasp, sim weld**): 6/6 picks succeed and 6/6 rotate calls finish with no fall; the palm turned
+76.7-85.6 deg. `still_attached` 6/6 and an object rotation relative to the palm of 0.0 deg in 6/6 are guaranteed by the
+attach driver (it re-poses the cube on the palm every step) and are not evidence of a physical grasp; in the Isaac
+frames the cube floats above the fingertips. Final roll error is 0.35-2.9 deg in 4/6. In the other 2 (layout 2, seeds
+0 and 2) the pick left the wrist at 25-27 deg, so +90 deg was clamped to the 111 deg limit (`clamped: true`); they
+reached 97.6-97.7 deg and reported TASK_FAILED (that run, commit 323ed5e, judged success against the clamped target
+and failed them on its 13.3-13.5 deg miss; the current rule fails them as `TARGET_UNREACHABLE` because the requested
+115-117 deg is beyond the limit). The `place` that follows releases the cube in 6/6 and reports `failure_mode: drop`
+in 6/6. Its planned release point is 0.60-0.62 m above the basket rim (`release_height_above_rim_m` in each
+`place/result.json`) and 56.8-282.1 mm from the basket centre in xy (`place_xy_err_mm`); the cube ends inside the
+basket's AABB in 5/6 (`final_obj_in_aabb`). Why the detector says `drop` while the cube ends inside the AABB is not
+established here (this run does not log the detector's rejection reason; the release height is above the 0.35-0.55 m
+already linked to rim bounces). `place` also ignores the rotated object orientation and plans for an upright object.
+
+Agent-driven (`runs/orchestrator/wrist/agent_v3`, commit a629a4e, layout 0 seed 0, `--only standing agent`, Isaac RTX
+world camera): the loop (`SortPolicyProvider`, deterministic test double, not a live model) drove the robot through
+`SkillToolEnv`: `pick_side_table(cube_red)` SUCCEEDED (attachment grasp), `rotate_wrist(right, roll, +90)` SUCCEEDED
+(start 2.3 deg, reached 91.4 deg, requested error 0.96 deg, palm turned 83.9 deg, cube still attached by the weld),
+`place(basket)` TASK_FAILED with `failure_mode: drop` (cube released and ends inside the basket AABB, planned release
+0.60 m above the rim, 122.4 mm from the centre). Because place reported a failure, the policy re-perceived and tried to
+pick `cube_red` again from the basket: `grasp_window` once, then the robot fell (`ROBOT_FELL`), and the loop ended with
+`report_infeasible` after 8 tool calls (3 failures). The standing roll in the same run: +90 reached 87.6 deg (error 4.27
+deg after 2 corrections), the return reached -1.4 deg (error 1.05 deg, no correction, `open_loop: true`).
+
 ## Run directory (080)
 `result.json` (ExecutionResult/TaskResult), `plan.json`, `approach.json`, `motion_reach.npz` / `motion_approach<k>.npz`
 (CanonicalMotion), `telemetry.npz` (per step: pelvis pose, q, tracker `q_ref`, hand press tips, wrist poses, cap
@@ -333,6 +462,69 @@ retry events with their attempt index), `llm_transcript.jsonl` (redacted), `mani
 config hash of the effective config (API-3: orchestrator + retry + agent config), seeds, file list incl. telemetry;
 written last). `reporting.load_run(dir)` reads it back. A run dir that cannot be created is recorded in
 `provenance.extra.notes`; the APIs still return a result.
+
+## UI events (`events.py`, ticket M7)
+
+The agent UI (M8) replays `runs/ui/<run>/events.jsonl` (schema `schemas/ui_events.py`) and `state.jsonl`. The
+orchestrator's emit points, all no-ops without an emitter:
+
+* `execute_skill` (API-2): `skill_start`, one `detector_status` per detector result in the `ExecutionResult`
+  (`pick_detector` -> `pick`, `container_detector` -> `container` (the place success authority), `basket_detector` -> `basket` (the older inside-the-basket check), press `detector` -> `button`) and `skill_result`
+  (status, typed error, failure mode, scalar metrics, `grasp_mode`, `why`: `executor` = the dispatch path that
+  ran (`executor_path(skill_id)`: `pick` / `walk` / `play_motion` / `press` / `skill_executors:<id>`; the dispatch uses
+  the same function), `motion_source` from API-1's provenance, `profiles` (API-1 profile / variant, pick profile),
+  `files` (motion clip, telemetry, run folder), condition). Every `skill_start` gets its `skill_result`: an executor
+  that raises gives an ERROR result, and a payload that cannot be built gives a minimal one (the failure is counted
+  in `emitter.errors`). `detector_status` carries the detector's echoed scalar `thresholds`;
+  the press path's `target_source=perception` also emits `perception_result` (`source: skill_target`);
+* `SkillToolEnv.perceive`: `perception_result` with the backend / algorithm the configuration chose
+  (`perceiver_info`: `gt` / `GTPickPerceiver` for the privileged scene graph);
+* pick runtimes (`IsaacPickRuntime._after_step`, `KinematicPickRuntime._advance`): `StateSampler` rows at
+  `events.state_hz` of sim time when `sim.state_sampler` is set (one attribute check per step otherwise);
+* `RunVideoMixin`: `video` start / stop events; `video_frame_index()` is stamped on every event (`video_frame`), so
+  the UI shows mp4 frame `video_frame - 1` next to the chat card. `attach_events(..., stop_video_on_complete=True)`
+  registers `sim.stop_video` as a `task_complete` hook: the video stops (and its stop event is written) just before
+  `task_complete`, so `task_complete` stays the last event; the episode's later `stop_video()` / `close()` finds
+  nothing recording. To pass `stop_video(**extra)` yourself, attach with `stop_video_on_complete=False` and register
+  `emitter.on_task_complete(lambda: sim.stop_video(success=...))`.
+
+```python
+from agentic_humanoids.common.events import EventEmitter, StateSampler
+from agentic_humanoids.orchestrator.events import attach_events
+run_dir = run_dir_for("<run>")                                                   # common.events: runs/ui/<run>
+em = attach_events(runtime, EventEmitter.for_run(run_dir), StateSampler(run_dir))   # sim time + video frame bound
+env = SkillToolEnv(runtime); AgentLoop(provider).run(instruction, env)              # the loop finds env.events
+```
+
+Measured (CPU, `tests/unit/test_ui_events.py::test_kinematic_fake_three_cube_sort_writes_valid_events`, bluesclues,
+`logs/m7fix_suite_after.log`): a scripted 3 x (`pick_side_table`, `place` into the basket) on the kinematic fake
+(`t_sort_probe` layout 0, robot reset at the first cube's pick stance, no walking) writes an `events.jsonl` that
+validates, with every invariant holding. Skill outcomes in that run: pick 1 SUCCEEDED, place 1 SUCCEEDED, pick 2
+SUCCEEDED, place 2 ERROR (`ik`: no hand pose over the container opening), pick 3 TASK_FAILED (`grasp_window`), place
+3 SUCCEEDED. `t_sort_probe` has one basket; the colour sort into three buckets needs M5's `sort_scene`, which is not
+on main yet, so the plan's "kinematic-fake sort" is covered here as a 3-cube pick-and-place, not a colour sort.
+
+## Run videos (`video.py`, `configs/ui.yaml` `video`)
+Both Isaac runtimes (`isaac_runtime.IsaacButtonRuntime`, `pick.runtime.IsaacPickRuntime`) mix in `RunVideoMixin`. A
+runtime records only when asked: `video="auto"` or a `sim.cameras.VideoSession` (`make_video_session(scene_kind)`,
+built before SONIC launches so the Isaac RTX cameras are part of the scene). The default `video=None` adds no cameras
+and leaves Kit's render settings alone. The recording scripts opt in: `pick_run.py`, `run_play_motion.py`,
+`run_nl_demo.py` (through `build_pipeline(video=...)`). A runtime with perception's RTX torso camera gets no video
+unless `video.record.with_perception: true` (`video.runtime_video`; why: [docs/modules/orchestrator.md](../../../docs/modules/orchestrator.md)).
+
+```python
+rt.start_video("<run>/video", run="t_sort_probe_L0_s0")   # Isaac RTX world (+ close-up for pick scenes), 1280x720, 25 fps
+rt.set_video_label("skill", "place")                        # banner label; the segment name is shown as `phase`
+rt.add_video_overlay(lambda ctx: [f"step {ctx['step']}"])   # generic hook: extra banner lines per captured step
+rt.stop_video()        # -> world_camera.mp4, closeup_camera.mp4, composite.mp4, provenance.json (source, why)
+```
+
+While the attachment grasp holds an object the banner reads `ATTACHED: <obj> (sim weld, not a physical grasp)`.
+`execute_pick_skill` sets the `skill` label itself. On hosts without Isaac RTX (no `AH_ISOLATE=bwrap`, or a blocked
+driver) the same calls produce the MuJoCo replica, every frame labelled `KINEMATIC REPLAY - no physics`. Scripts that
+record: `scripts/orchestrator/pick_run.py` (`<out>/<run_id>/video/`), `run_nl_demo.py` (`<out>/<case>_s<seed>/video/`),
+`run_play_motion.py` (`<out>/video/<clip>_s<seed>/`); each has `--no-video`. Details and measured cost:
+[`sim/cameras/README.md`](../sim/cameras/README.md).
 
 ## Retry policy (079, `configs/orchestrator_retry.yaml`)
 | code | action |
@@ -354,6 +546,9 @@ and every retry is a `{"event": "retry", "attempt": k}` row in the state log. Pe
 |---|---|
 | `config.py` | `OrchestratorConfig` (`configs/orchestrator.yaml`) |
 | `play_motion.py` | API-2 `play_motion`: one named SONIC example clip, open loop, success = finished without a fall (155) |
+| `wrist.py` | API-2 `rotate_wrist` (wave2): mechanical wrist rotation from the current pose (minimum jerk, joint-limit clamp, closed-loop correction), no reset, registered at package import |
+| `agent_env.py` | `SkillToolEnv`: the agent loop's `ToolEnv` backed by API-2 `execute_skill` on a pick runtime (agent -> pick / rotate_wrist / place in sim); `events=` attaches a UI emitter, `perceive()` emits `perception_result`, `perception_info()`, `grasp_mode` |
+| `events.py` | UI event wiring (M7): `attach_events(runtime, emitter, state_sampler=None, *, stop_video_on_complete=True)` (``extra["events"]``, sim time, video frame, video stop before `task_complete`, `sim.state_sampler`), `perceiver_info(perceiver)` (backend / algorithm / class), `perception_fields`, `skill_result_fields`, `detector_events`, `DETECTOR_KEYS` |
 | `geometry.py` | pelvis / robot_base frames, world<->pelvis, hand contact patch |
 | `motion_ops.py` | dwell, approach truncation (+stand blend, arm-raise onset, walking arm pose), reach arm lead-in from the measured arms (`fit` cut / pad), whole-body lead-in (`body_leadin_motion` pre-pose, `blend_body_from`), segment hand-off from the last tracked reference (`handoff_reference`, `reference_lead_in`), `prepend_frames` (frame numbers shifted), `pelvis_pitch_deg`, re-anchoring, tracker arguments |
 | `clearance.py` | hand clearance from the button face plane before the pre-press point (`enforce_clearance`), stroke on the press normal |
@@ -366,14 +561,21 @@ and every retry is a `{"event": "retry", "attempt": k}` row in the state log. Pe
 | `drift_warp.py` | 152: arm re-IK / heading warp of the remaining reference; `ArmServo` (pre-press hand feedback + opt-in executed clearance guard, `frame_step`); `on_step` callbacks |
 | `approach.py` | 140: standoff state (per hand), walk bank (double-support stops; foot-displacement index `feet_index` / `best_feet`), approach selection, corrective-step policy, `feet_midpoint` |
 | `runtime.py` | `SimRuntime` protocol, step recorder, segment result |
-| `isaac_runtime.py` | SONIC + button wall + in-loop detector (GPU); last tracked reference frame (`reference_frame`) |
+| `isaac_runtime.py` | SONIC + button wall + in-loop detector (GPU); last tracked reference frame (`reference_frame`); run video (`RunVideoMixin`) |
+| `video.py` | run videos of the Isaac runtimes: `make_video_session`, `runtime_video` (opt-in, perception-safe), `RunVideoMixin` (`start_video` / `set_video_label` / `add_video_overlay` / `stop_video`; `video_frame_index()` and `video` start / stop UI events) |
 | `skill_executors.py` | registry of skill executors: a new skill plugs into API-2 / API-3 with `register_skill_executor` |
 | `pipeline.py` | `configs/pipeline.yaml` -> wired API-3 runtime: agent provider, perceiver (gt or live camera), motion source |
 | `live_perception.py` | API-3 perceiver on live Isaac RTX torso-camera frames (perception backends; bwrap); `make_c3p_runtime` (C3p: fiducial in view, capture retries, `orch.extra["c3p"]` handles) |
 | `fakes.py` | kinematic test double + synthetic press clip (CPU) |
 | `metrics.py` | press metrics, error decomposition, Wilson CI |
-| `execute_skill.py` | API-2 |
-| `state_machine.py`, `retry.py`, `reporting.py`, `execute_instruction.py`, `cli.py` | 078 / 079 / 080 / 081 / 077 |
+| `execute_skill.py` | API-2 (dispatch: registered executors, then `pick.PICK_SKILLS`, `play_motion`, the press skills) |
+| `pick/` | pick / place skills (`execute_pick_skill`, attachment grasp, `configs/orchestrator_pick.yaml`); own `pick/README.md` |
+| `press_clip.py`, `motion_bank.py`, `sources.py` | see above |
+| `state_machine.py` | 078: `STATES`, `TRANSITIONS`, `StateMachine`, `CancelToken`, `Clock` / `FakeClock` |
+| `retry.py` | 079: `RetryPolicy` (`configs/orchestrator_retry.yaml`) |
+| `reporting.py` | 080: run directory writer, `load_run` |
+| `execute_instruction.py` | 081: API-3, `InstructionRuntime`, `AgentCallConfig`, `GTButtonPerceiver` |
+| `cli.py` | 077: `run-skill` / `run-instruction` |
 
 Scripts: `scripts/orchestrator/{build_press_bank.py (trajgen), run_button_experiment.py, run_nl_button.py, run_nl_demo.py + render_nl_demo.py
 (end-to-end skills demo through API-3, `configs/demo_nl_skills.yaml`; stages from `configs/pipeline.yaml`),
@@ -384,13 +586,19 @@ stance at the hand-over, pressing hand + contacting link, press depth in the str
 measured pelvis), stroke follow, corrective-step foot displacement; `--summary`), analyze_handoff.py (segment
 hand-off settings compared on paired runs: `q_ref` step at each boundary, knee speed, robot / reference jerk RMS,
 success), diag_c3p_landmarks.py (C3p: label pixels,
-fiducial read-back, camera vs FK per reset; RTX, bwrap)}`; `run_button_experiment.py --runtime c3p --dr on|off --conds c3p`
+fiducial read-back, camera vs FK per reset; RTX, bwrap), run_play_motion.py + render_play_motion_clip.py (`play_motion`), rotate_wrist_run.py (`rotate_wrist` Isaac validation:
+standing rotations, pick -> rotate -> place, and the agent loop driving it through `SkillToolEnv` (`--only agent`);
+Isaac RTX video per episode with `--video`),
+pick_run.py, pick_report.py, pick_compare.py, pick_render_clip.py, pick_ground_workspace.py, pick_walk_calibration.py
+(pick / place, see `pick/README.md`), smoke_api1_live.sh (live API-1 reach escalation), rehearse_offline.sh (CPU-only
+rehearsal)}`; `run_button_experiment.py --runtime c3p --dr on|off --conds c3p`
 runs C3p presses.
 
 ## Tests
 ```bash
 OMP_NUM_THREADS=2 CUDA_VISIBLE_DEVICES= .envs/sonic/bin/python -m pytest tests/unit/test_orchestrator_*.py \
     --doctest-modules src/agentic_humanoids/orchestrator -q -p no:cacheprovider          # CPU, ~1-2 min
+OMP_NUM_THREADS=4 .envs/sonic/bin/python -m pytest -q tests/unit/test_run_video.py   # run videos with fake cameras (CPU)
 OMP_NUM_THREADS=4 scripts/remote/clifford/run_job.sh 6 logs/orch_test_sim.log .envs/sonic/bin/python -m pytest \
     tests/sim/test_orchestrator_sim.py -m sim -q -p no:cacheprovider                    # GPU, Isaac + SONIC
 ```
@@ -415,6 +623,32 @@ and the switch off; API-1 left requests; mirrored standoff; C3p fiducial placeme
 in the dwell / bound / switch off / deeper on the fake with backward drift; foot-matched corrective stops and measured
 foot displacement; the real walk bank excludes bp_12's half step; eval requests: ambiguous motion-source words,
 API-1 candidate index).
+
+`rotate_wrist`: `tests/unit/test_rotate_wrist.py` (reference holds the other joints, minimum jerk within the speed
+limit, MJCF clamp, no reset, relative / absolute targets, fall, ground fix once, `hold_from`, closed-loop correction,
+attached object turning with the palm and `last_reference` for place, success vs the requested angle /
+`TARGET_UNREACHABLE` at the limit, correction clipped to the margin-shrunk limits, `open_loop` flag, control period from
+the runtime, one angle bound shared with the agent schema); `tests/unit/test_orchestrator_agent_env.py` (`SkillToolEnv`:
+loop calls reach API-2 verbatim, limit / unknown-object failures, grasp disclosure); `tests/sim/test_rotate_wrist_sim.py`
+(Isaac: standing right roll +90 and back, and one agent-loop call, bounds from `standing_v2`).
+
+## Extending this module
+- **New skill:** write `run(req, runtime) -> ExecutionResult` (never raise; return structured `ErrorInfo`) and an optional
+  `validate(req) -> ErrorInfo | None`, then `skill_executors.register_skill_executor(skill_id, run, validate)`.
+  `validate_request` and `execute_skill` consult the registry before the built-in skills, so API-2, API-3 and the CLI
+  pick it up unchanged. For the agent to choose it, add it to `configs/skills.yaml` (and `configs/skill_semantics.yaml`
+  if it needs grounding rules; owned by agent/motiongen, request it there). Put tunables in a new
+  `configs/orchestrator_<skill>.yaml` with a pydantic model (pattern: `play_motion.py`).
+- **New condition:** add a preset to `conditions:` in `configs/orchestrator.yaml` (`closed_loop` + dotted `set:` overrides);
+  no code change unless it needs a new switch.
+- **New API-3 state:** edit `STATES` / `TRANSITIONS` in `state_machine.py` together with `state_timeouts_s`; tests in
+  `tests/unit/test_orchestrator_state_retry.py` check the edges.
+- **New retry rule:** `configs/orchestrator_retry.yaml` (keyed by `ErrorCode`), `retry.py`.
+- **New perceiver / agent provider / motion source:** wired from `configs/pipeline.yaml` by `pipeline.build_pipeline`;
+  perceivers implement the `execute_instruction.Perceiver` protocol and must not depend on a specific perception backend.
+- Tests: CPU unit tests against `fakes.make_fake_runtime()` in `tests/unit/test_orchestrator_*.py`, a sim test in
+  `tests/sim/` for runtime changes. Keep the contracts: `CanonicalMotion` (wxyz, 29 joints), results never raise, the
+  run directory's `manifest.json` written last.
 
 ## Known limits
 - Left-hand presses are mirrored right-hand clips (`press.allow_left_mirror`, default on; pre-freeze round):

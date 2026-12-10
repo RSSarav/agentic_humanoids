@@ -10,6 +10,13 @@ described in the schema); without such a skill the schema is unchanged. ``select
 (it has no ``motion`` field): use ``plan_sequence``. Adapters give OpenAI-style and Anthropic-style dicts
 (pure dicts, no SDK import).
 
+``derive_tools(registry, scene_graph, cfg)`` (ticket M0f) emits the *loop-mode* tools instead: ``perceive``,
+``get_state``, one tool per configured skill (``pick_side_table(object_id)``, ``place(object_id)``, the ``object_id``
+enum = scene objects whose class the skill accepts; an object-less skill with semantic ``arguments`` such as
+``rotate_wrist(side, axis, angle_deg | target_deg)`` gets those properties instead), ``done(summary)`` and
+``report_infeasible(reason)``. Skills with ``arguments`` never appear in the plan-mode tools (``plan_sequence`` has no
+field for them).
+
 Example:
     >>> from agentic_humanoids.agent.semantics import load_agent_registry
     >>> from agentic_humanoids.schemas import SceneGraph
@@ -33,13 +40,15 @@ from __future__ import annotations
 from typing import Any
 
 from agentic_humanoids.agent.config import AgentConfig, load_agent_config
+from agentic_humanoids.agent.loop_config import LoopToolsConfig, load_loop_config
 from agentic_humanoids.agent.models import CLARIFY_REASONS, INFEASIBLE_CODES
 from agentic_humanoids.agent.motions import clip_names, describe_clips
-from agentic_humanoids.agent.semantics import AgentRegistry
+from agentic_humanoids.agent.semantics import AgentRegistry, AgentSkill
 from agentic_humanoids.schemas import SceneGraph
 from agentic_humanoids.schemas.base import AHModel
 
-__all__ = ["ToolSpec", "build_tools", "validate_tool_schemas", "catalogue_text"]
+__all__ = ["ToolSpec", "build_tools", "derive_tools", "accepted_ids", "validate_tool_schemas", "catalogue_text",
+           "LOOP_META_TOOLS"]
 
 SCHEMA_URI = "https://json-schema.org/draft/2020-12/schema"
 
@@ -95,6 +104,8 @@ def catalogue_text(registry: AgentRegistry) -> str:
     """
     lines = []
     for s in registry.enabled():
+        if s.takes_arguments:  # loop tools only (plan_sequence cannot carry their arguments)
+            continue
         lines.append(
             f"- {s.skill_id}: {s.description} accepts={list(s.accepts_classes)} "
             f"requires={list(s.requires)} effects={list(s.effects)} slow_down_factor={list(s.slow_down_range)}"
@@ -130,7 +141,7 @@ def build_tools(
         False
     """
     cfg = cfg or load_agent_config()
-    skills = registry.enabled_ids()
+    skills = [k for k in registry.enabled_ids() if not registry.get(k).takes_arguments]  # loop tools only
     objs: list[Any] = [*scene_graph.ids(), None]
     lo = min((registry.get(k).slow_down_range[0] for k in skills), default=1.0)
     hi = max((registry.get(k).slow_down_range[1] for k in skills), default=3.0)
@@ -253,6 +264,125 @@ def build_tools(
     if cfg.expose_select_skill:
         tools.append(select)
     tools += [ask, infeasible]
+    if provider_format == "neutral":
+        return tools
+    if provider_format == "openai":
+        return [t.to_openai() for t in tools]
+    if provider_format == "anthropic":
+        return [t.to_anthropic() for t in tools]
+    raise ValueError(f"unknown provider_format {provider_format!r}")
+
+
+#: Tools of the loop that are not skills (handled by the loop itself or by ``ToolEnv.perceive/get_state``).
+LOOP_META_TOOLS = ("perceive", "get_state", "done", "report_infeasible")
+
+
+def accepted_ids(skill: AgentSkill, scene_graph: SceneGraph, extra_classes: list[str] | None = None) -> list[str]:
+    """Scene object ids (scene order) whose class the skill accepts (``*`` accepts every object).
+
+    Example:
+        >>> from agentic_humanoids.agent.semantics import load_agent_registry
+        >>> from agentic_humanoids.schemas import SceneGraph
+        >>> g = SceneGraph.model_validate({"stamp_s": 0, "objects": [
+        ...     {"object_id": "cube_red", "class": "cube", "centroid": [.4, 0, .8], "extents": [.06] * 3,
+        ...      "distance_m": .4, "bearing_deg": 0},
+        ...     {"object_id": "mug_1", "class": "mug", "centroid": [.4, .2, .8], "extents": [.08] * 3,
+        ...      "distance_m": .45, "bearing_deg": 26}]})
+        >>> pick = load_agent_registry("all_skills").get("pick_side_table")
+        >>> accepted_ids(pick, g), accepted_ids(pick, g, ["cube"])
+        (['mug_1'], ['cube_red', 'mug_1'])
+    """
+    classes = {*skill.accepts_classes, *(extra_classes or [])}
+    return [o.object_id for o in scene_graph.objects if "*" in classes or o.class_name in classes]
+
+
+def _skill_description(skill: AgentSkill, note: str | None) -> str:
+    parts = [skill.description.rstrip(".") + "."]
+    if note:
+        parts.append(note)
+    if skill.requires:
+        parts.append("Requires: " + ", ".join(skill.requires) + ".")
+    if skill.effects:
+        parts.append("Effects: " + ", ".join(skill.effects) + ".")
+    parts.append(f"Status: {skill.status}.")
+    return " ".join(parts)
+
+
+def derive_tools(
+    registry: AgentRegistry,
+    scene_graph: SceneGraph,
+    cfg: LoopToolsConfig | None = None,
+    provider_format: str = "neutral",
+) -> list[ToolSpec] | list[dict[str, Any]]:
+    """Loop-mode tools for the current scene, derived from the registry and ``skill_semantics``.
+
+    One tool per skill in ``cfg.skills`` (named after the skill; its only argument ``object_id`` is an enum of the
+    scene objects whose class is in ``accepts_classes`` + ``cfg.extra_accepts[skill]``); a skill with no matching
+    object in the scene gets no tool. An object-less skill with semantic ``arguments`` (``rotate_wrist``) always gets
+    its tool, with exactly those properties (``required`` = the semantics ``arguments_required``, default all; enums
+    and bounds from ``skill_semantics.yaml``). The skill list of ``cfg`` overrides the registry profile's ``agent_enabled``
+    (the loop profile is chosen by configuration). Then ``perceive()``, ``get_state()``, ``done(summary)`` and
+    ``report_infeasible(reason)``. No tool carries a coordinate.
+
+    Example:
+        >>> from agentic_humanoids.agent.semantics import load_agent_registry
+        >>> from agentic_humanoids.agent.fake_sort import FakeSortExecutor
+        >>> g = FakeSortExecutor().perceive()
+        >>> tools = derive_tools(load_agent_registry("all_skills"), g)
+        >>> [t.name for t in tools]
+        ['perceive', 'get_state', 'pick_side_table', 'place', 'done', 'report_infeasible']
+        >>> tools[2].parameters["properties"]["object_id"]["enum"]
+        ['cube_red', 'cube_green', 'cube_blue']
+        >>> tools[3].parameters["properties"]["object_id"]["enum"]
+        ['bucket_green', 'bucket_blue', 'bucket_red']
+        >>> "target_xyz" in str(tools)
+        False
+        >>> from agentic_humanoids.agent.loop_config import LoopToolsConfig
+        >>> w = derive_tools(load_agent_registry("all_skills"), g, LoopToolsConfig(skills=["rotate_wrist"]))[2]
+        >>> w.name, w.parameters["required"], w.parameters["properties"]["axis"]["enum"]
+        ('rotate_wrist', ['side', 'axis'], ['roll', 'pitch', 'yaw'])
+        >>> sorted(w.parameters["properties"])
+        ['angle_deg', 'axis', 'side', 'target_deg']
+    """
+    cfg = cfg or load_loop_config().tools
+    empty = {"$schema": SCHEMA_URI, "type": "object", "properties": {}, "additionalProperties": False}
+    tools = [
+        ToolSpec(name="perceive", description="Look at the scene again; returns the scene graph (object ids, "
+                 "classes, colours, positions in robot_base metres, x forward, y left, z up).", parameters=empty),
+        ToolSpec(name="get_state", description="What the robot holds and which objects were placed in which "
+                 "container.", parameters=empty),
+    ]  # fmt: skip
+    for sid in cfg.skills:
+        if not registry.exists(sid):
+            raise ValueError(f"loop tool skill {sid!r} is not in the registry or skill_semantics.yaml")
+        skill = registry.get(sid)
+        if skill.takes_arguments:  # object-less, semantic arguments only (never coordinates)
+            tools.append(ToolSpec(
+                name=sid, description=_skill_description(skill, cfg.notes.get(sid)),
+                parameters={"$schema": SCHEMA_URI, "type": "object", "properties": {k: dict(v) for k, v in skill.arguments.items()},
+                            "required": list(skill.arguments_required or skill.arguments), "additionalProperties": False},
+            ))  # fmt: skip
+            continue
+        ids = accepted_ids(skill, scene_graph, cfg.extra_accepts.get(sid))
+        if not ids:
+            continue
+        tools.append(ToolSpec(
+            name=sid, description=_skill_description(skill, cfg.notes.get(sid)),
+            parameters={"$schema": SCHEMA_URI, "type": "object",
+                        "properties": {"object_id": {"type": "string", "enum": ids}},
+                        "required": ["object_id"], "additionalProperties": False},
+        ))  # fmt: skip
+    tools += [
+        ToolSpec(name="done", description="The instruction is fulfilled: stop and summarise in one sentence.",
+                 parameters={"$schema": SCHEMA_URI, "type": "object",
+                             "properties": {"summary": {"type": "string", "minLength": 1}},
+                             "required": ["summary"], "additionalProperties": False}),
+        ToolSpec(name="report_infeasible", description="The instruction cannot be fulfilled: stop and say why.",
+                 parameters={"$schema": SCHEMA_URI, "type": "object",
+                             "properties": {"reason": {"type": "string", "minLength": 1},
+                                            "reason_code": {"type": "string", "enum": list(INFEASIBLE_CODES)}},
+                             "required": ["reason"], "additionalProperties": False}),
+    ]  # fmt: skip
     if provider_format == "neutral":
         return tools
     if provider_format == "openai":

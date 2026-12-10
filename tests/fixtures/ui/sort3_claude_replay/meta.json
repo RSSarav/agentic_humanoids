@@ -1,0 +1,20 @@
+{
+ "scenario": "claude_replay",
+ "generator": "agentic_humanoids.ui.demo_episode.run_demo_episode",
+ "env": "DemoSortWorld = agent.fake_sort.FakeSortExecutor (pure Python, no physics, no motion) + skill events",
+ "provider": "replay",
+ "cassette": "tests/fixtures/agent/loop_sort_claude_cli.jsonl",
+ "instruction": "Sort the cubes into the buckets by colour.",
+ "injected_failure": {
+  "skill": "place",
+  "object_id": "bucket_green",
+  "error_code": "TRACKING_FAULT",
+  "failure_mode": "missed_opening"
+ },
+ "status": "done",
+ "n_tool_calls": 9,
+ "n_failures": 1,
+ "n_sorted": 3,
+ "n_events": 52,
+ "invariants": "ok"
+}

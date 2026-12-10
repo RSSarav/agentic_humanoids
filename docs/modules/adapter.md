@@ -39,19 +39,26 @@ CanonicalMotion(s) --enforce_strict (waist roll/pitch == 0, or arm re-IK) --expo
 
 ```python
 import_dc_pkl(path, task: str | None = None, cfg: AdapterConfig | None = None, run_validation: bool = True) -> CanonicalMotion  # trajgen
-import_dc_dict(d, task=...) ; import_dc_folder(...)          # MotionImportError: GENERATION_FAILED, detail.reason in
+import_dc_dict(d, task, kind="sim", source_path=None, cfg=None, run_validation=True)
+import_dc_folder(folder, out_dir, task=None, cfg=None, limit=None, pattern="*_n.pkl") -> list[dict]          # MotionImportError: GENERATION_FAILED, detail.reason in
                                                              #   {length_mismatch, missing_key, bad_shape, unknown_task, unreadable}
 resample(motion, fps_out: float = 50.0, method: str = "linear", return_qd: bool = False, clamp: bool = True)
 time_scale(motion, factor: float | dict[str, float], method: str = "cubic", return_qd: bool = False, cfg=None)
 blend_from_state(motion, q_now, root_pose_now, qd_now=None, duration_s=None, method="minjerk", return_qd=False, cfg=None)
-validate(motion, cfg=None, limits="mjcf", contact=False, attach=False) -> ValidationReport ; repair(...)   # opt-in repair
-map_27_to_29(...) ; map_29_to_27(..., return_report=False)   # strict
-enforce_strict(...) ; mapping_report(...) ; reik_arms(...)   # strict.py
+validate(motion, cfg=None, limits="mjcf", contact=False, attach=False) -> ValidationReport
+repair(motion, cfg=None, limits="mjcf") -> (CanonicalMotion, list[dict])   # opt-in repair
+validate_arrays(q, root_pos, root_quat, fps, cfg=None, limits="mjcf", ...) -> ValidationReport
+contact_labels(motion, cfg=None) ; contact_stats(motion, cfg=None) ; check_contact(motion, cfg=None)   # 044
+convert_root(global_pose_wxyz_xyz) ; reground(motion, method=None, offset_m=None, frames=None, force=False, cfg=None)
+map_27_to_29(q27, names27=DC_JOINT_NAMES, waist_fill=0.0)
+map_29_to_27(q29, names29=G1_JOINT_NAMES, policy=None, cfg=None, return_report=False)   # strict
+enforce_strict(motion, cfg=None, policy=None) -> (CanonicalMotion, report) ; mapping_report(q, ...) ; reik_arms(q29, frames=None, cfg=None)
 export_motionlib(motions: dict[str, CanonicalMotion], path, extra_height_m: float = 0.0, compress: bool = True,
                  cfg=None, policy: str | None = None) -> Path
-fk_positions(...) ; effector_pos(...) ; foot_sole_height(...)  # numpy FK of the 30 MJCF bodies (incl. *_rubber_hand)
-human_to_sonic_smpl(joints_world, fps)                       # SONIC SMPL-encoder inputs from 22 human joints (E6)
-DualRetargeter                                               # DreamControl retarget with the 27- and the free-waist 29-DoF G1 (trajgen)
+fk_positions(q, root_pos, root_quat_wxyz, links=...) ; effector_pos(..., name="right_rubber_hand") ; fk_bodies(...) ; foot_sole_points(...) ; foot_sole_height(...)  # numpy FK of the 30 MJCF bodies (incl. *_rubber_hand)
+human_to_sonic_smpl(p_world, fps, skeleton=None, cfg=None)                      # SONIC SMPL-encoder inputs from 22 human joints (E6)
+load_adapter_config(overrides=None) -> AdapterConfig
+DualRetargeter(cfg=None)                                     # DreamControl retarget with the 27- and the free-waist 29-DoF G1 (trajgen)
 ```
 
 Example (the importer runs in trajgen, everything else in any env):
@@ -70,12 +77,19 @@ export_motionlib({"button0": m}, "runs/x/clips.pkl")       # SONIC motion-lib di
 ```
 
 Bulk CLI: `JAX_PLATFORMS=cpu .envs/trajgen/bin/python -m agentic_humanoids.adapter.import_dc <folder> <out_dir>
---task Button_Press` writes `<out_dir>/*.npz`, `summary.csv` and `summary.json`.
+[--task Button_Press] [--limit N]` writes `<out_dir>/*.npz`, `summary.csv` and `summary.json`.
 
 Validation codes (thresholds in `configs/adapter/adapter.yaml`): `NAN_INF, SHAPE, JOINT_LIMIT, JOINT_VEL,
 JOINT_ACC, ROOT_SPEED, JUMP, QUAT_FLIP, DURATION, PENETRATION, SKATE, STAND_DRIFT, TARGET_MISMATCH,
 WAIST_NONZERO`. `validate()` only reports. `repair()` is opt-in: it clamps overshoot up to 0.1 rad, unwraps the
 quaternion sign, and logs every repair.
+
+Errors (all `AHError` subclasses): `MotionImportError` (GENERATION_FAILED, `detail.reason`), `JointMapError` /
+`WaistNonZeroError` (INVALID_REQUEST), `ExportError` (INVALID_REQUEST), `SlowDownError` (INVALID_REQUEST),
+`GroundingError` (INVALID_REQUEST, conflicting second grounding).
+
+Re-IK measurement CLI: `.envs/sonic/bin/python -m agentic_humanoids.adapter.strict <npz_dir> <out.json> [--limit N]`.
+Evidence scripts live in `scripts/adapter/` (see `scripts/adapter/README.md`).
 
 ## Configs read
 

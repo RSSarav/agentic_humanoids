@@ -3,8 +3,9 @@
 **Env:** any (`.envs/trajgen` py3.10 and `.envs/sonic` py3.11 both tested). Pure numpy + pydantic + pyyaml (scipy only for the optional Wilcoxon p; pandas not used).
 **GPU:** none in this package's own code. The metric/analysis/figure code reads files only; the **sweep runner** (issue 094) launches
 worker processes, one GPU each, through `scripts/remote/clifford/run_job.sh` and calls the executors (API-2 / SONIC tracker) there.
-Configs: `configs/eval_gates.yaml` (thresholds, statistics, T1/T2/T3 gates), `configs/experiments/` (protocol, cells, experiments, arms,
-noise, runner settings), `configs/eval_regression.yaml` (regression suite). Nothing numeric is hard-coded in code.
+Configs: `configs/eval_gates.yaml` (thresholds, statistics, T1/T2/T3 gates), `configs/experiments/` (protocol, cells v1/v2, experiments, arms,
+noise, runner settings, `failure_modes*.yaml`, `press_verify.yaml`, `m4_plan.yaml`, `post_hoc/`), `configs/eval_regression.yaml` (regression suite),
+`configs/eval/results_doc.yaml` (results write-up). Nothing numeric is hard-coded in code.
 
 ## Experiment infrastructure (M4: issues 084, 117, 094, 095, 097, 098, 099, 100, E1-E6, 153)
 Protocol + pre-registration: `configs/experiments/protocol_v1.yaml` and the experiment files below; results: [M4 headline runs](#m4-headline-runs-e1-e4-abl).
@@ -416,14 +417,17 @@ tracked, so the snapshot is what makes the doc reproducible from the repository.
 | `selection_replay.py` | 151: best-of-K replay (`select`, `replay`, `selection_summary`, `paired_selector_diff`, `spearman`, `score_correlations`) |
 | `verdicts.py` | 117 decision rules H1-H4 (`verdict_h1..h4`, `apply_verdict`, `permutation_p_spearman`) |
 | `analysis.py` | 098 on a sweep dir: DR split (headline first), all pairs, exclusions, out-of-workspace, plan vs results, motion provenance, verdict (+ amendment-3 refusals), `report.md`; CLI |
-| `figures/` | 099: `style.py` (palette, deterministic save, `wrap_title`, `footer`), `plots.py` (6 figures + `results_table_dr<dr>.{md,tex}`, every output per DR condition; the tracking example reads API-2's `<run>/orchestrator/telemetry.npz`, the heatmap the profile's grid, one map per factor level), CLI `python -m agentic_humanoids.eval.figures` |
+| `figures/` | 099: `style.py` (palette, deterministic save, `wrap_title`, `footer`), `plots.py` (7 figures: success heatmap, EE-error CDF, drift decomposition, latency stack, success vs noise, tracking example, failure modes; + `results_table_dr<dr>.{md,tex}`, every output per DR condition; the tracking example reads API-2's `<run>/orchestrator/telemetry.npz`, the heatmap the profile's grid, one map per factor level), CLI `python -m agentic_humanoids.eval.figures` |
 | `regression.py` | 100: checks + `report.{json,md}`; CLI `python -m agentic_humanoids.eval.regression [--quick] [--mutate no_height_fix] [--launch-sim GPU]` |
 | `failure_modes.py` | 119-style failure labels (`classify`, `label_rows`, `failure_table`); rules in `configs/experiments/failure_modes.yaml` (v2) and `failure_modes_v1.yaml` (frozen v1) |
 | `failure_report.py` | pooled failure report: `read_runs_csv`, `named_share`, `threshold_sensitivity`, `spec_rule_agreement`, `review_sample`, `score_review`, `success_metric_correlation`; CLI `scripts/eval/failure_report.py` |
 | `figures/review.py` | `review_panel`: the four-plot blind-review panel of one run's telemetry |
 | `timing_report.py` | execution time: `run_times` (robot time to contact / press, recording length, API-2 wall timings), `quantiles`, `time_table`, `latency_table` (API-1 latency study); CLI `scripts/eval/timing_report.py` |
+| `press_verify.py` | press-success verification of API-2 runs from the recorded telemetry (`verify_press`, `verify_rows`, `max_run`); thresholds in `configs/experiments/press_verify.yaml` |
+| `post_hoc.py` | post hoc experiment registry (`load_post_hoc`, `post_hoc_entry`, `post_hoc_arm_dirs`, `post_hoc_files_hash`, `post_hoc_record`); `configs/experiments/post_hoc/registry.yaml` |
+| `surface_press.py` | `score_surface_press`, `SurfacePressResult` (fixed-hand surface press, section below) |
 | `results_doc.py` | results write-up: `snapshot` (analysis outputs -> `docs/results_data/` + manifest), `render` / `resolve` / `parse_placeholder` (placeholders), `bare_table_numbers`, `splice` / `section_text` (generated doc sections), `check`; CLI `scripts/eval/results_doc.py`, check `scripts/dev/trace_numbers.py` |
-| `../../../scripts/eval/run_m4_benchmarks.sh` | the M4 benchmark driver: E1 -> E3 -> E2C -> E2 -> E4 -> ABL (sweep + analysis + figures), packed, background, `logs/eval_m4_driver.log` |
+| `../../../scripts/eval/run_m4_benchmarks.sh` | the M4 benchmark driver: CAND (alias E2C) -> E1 -> E3 -> E2 -> E4 -> ABL, plus the opt-in post hoc stage E1W (sweep + analysis + figures), packed, background, `logs/eval_m4_driver.log` |
 | `../../../scripts/eval/regression_sim.py` | sim part of 100 (Isaac, run through run_job.sh): 14 DC clips with / without the 0.035 m ground fix |
 
 ## Definitions (SONIC code lines read in this repo)
@@ -553,13 +557,15 @@ analyze("/tmp/e3")["verdict"]["hypothesis"]   # 'H3'  (numbers are SYNTHETIC wit
 
 | Module | Public names |
 |---|---|
-| `metrics` | `tracking_per_frame`, `tracking_metrics`, `ee_metrics`, `stability_metrics`, `jitter_ratio`, `max_joint_speed`, `phase_masks`, `contact_row` |
-| `stats` | `wilson_interval`, `bootstrap_ci`, `cluster_bootstrap_ci`, `paired_compare`, `paired_proportion_diff`, `summarize` |
+| `metrics` | `evaluate_run`, `flatten_metrics`, `to_execution_metrics`, `tracking_per_frame`, `tracking_metrics`, `ee_metrics`, `stability_metrics`, `jitter_metrics`, `jitter_ratio`, `max_joint_speed`, `reference_quality`, `contact_stability_metrics`, `telemetry_row`, `phase_masks`, `contact_row`, `estimate_press_normal`, `p_mpjpe` |
+| `stats` | `wilson_interval`, `bootstrap_ci`, `cluster_bootstrap_ci`, `paired_compare`, `paired_proportion_diff`, `summarize`, `rule_of_three_upper` |
 | `gates` | `evaluate_gates`, `tier_verdicts`, `GateResult` |
-| `telemetry` | `Telemetry`, `load_telemetry`, `load_compat_traj`, `from_arrays`, `synthetic_telemetry` |
+| `telemetry` | `Telemetry`, `load_telemetry`, `load_compat_traj`, `from_arrays`, `is_api2_layout`, `synthetic_telemetry`, `synthetic_api2_arrays` |
 | `aggregate` | `load_experiment`, `summarize_rows`, `paired_table`, `failure_histogram`, `write_outputs` |
-| `sweep` | `build_jobs`, `run_sweep`, `plan_summary` (CLI: `python -m agentic_humanoids.eval.sweep`) |
-| `protocol` | `Protocol`, `HypothesisCfg`, `ExperimentCfg`, `Cell`, `CellsFile` (pre-registration, `configs/experiments/protocol_v1.yaml`) |
+| `sweep` | `build_jobs`, `run_sweep`, `plan_summary`, `reuse_completed`, `default_exp_dir`, `next_launch` (CLI: `python -m agentic_humanoids.eval.sweep plan / run / worker / status`) |
+| `analysis` | `analyze(exp_dir, exp_id=None, *, out_dir=None, ...)`, `success_definitions` (CLI: `python -m agentic_humanoids.eval.analysis <exp_dir> [--exp E] [--out DIR]`) |
+| `backends` | `ArmBackend`, `RunOutcome`, `REGISTRY` (`stub`, `execute_skill`, `track_motion`), `get_backend`, `error_info` |
+| `protocol` | `Protocol`, `HypothesisCfg`, `ExperimentCfg`, `Cell`, `CellsFile`, `load_protocol`, `load_cells`, `load_experiment_cfg`, `bundle_hash` (pre-registration, `configs/experiments/protocol_v1.yaml`) |
 
 ## Tests
 
@@ -573,3 +579,22 @@ analysis tests (`test_eval_m4_*.py`, `test_eval_post_hoc_e1w.py`, `test_eval_noi
 ## Fixed-hand surface press
 
 `surface_press.score_surface_press` scores a complete single-patch trial from timestamped digital contact samples. Supply fixture-specific contact dwell, release dwell and maximum sampling gap in seconds. It returns passed, failed or unscored and the observed event start times. It measures the patch signal only. Fixture acquisition, hand attribution and run alignment belong to the calling runtime.
+
+## Extending this module
+
+* **Metric.** Add a function to `metrics.py` (or a new small file) taking a `Telemetry` and returning a flat dict of named
+  floats with units in the key (`*_mm`, `*_s`); wire it into `evaluate_run` / `flatten_metrics` so it reaches the per-run row.
+  Thresholds and window sizes go in a sub-model of `config.py` backed by `configs/eval_gates.yaml`, never inline. Add a
+  docstring example on `synthetic_telemetry()` and a test in `tests/unit/test_eval_metrics.py`.
+* **Gate.** Add an entry under `gates:` in `configs/eval_gates.yaml` (`id`, `tier` T1/T2/T3, `metric` = a flat row column,
+  `op`, `gate`, optional `goal`, `stat`, `applies` / `exclude` / `requires`, `min_n`, `provisional`). No code change is needed
+  unless a new `op` or `stat` is required (`gates.check_op` / the reducer in `gates.py`); test it in `tests/unit/test_eval_gates.py`.
+* **Arm backend.** Subclass `backends/base.ArmBackend` (`process_key`, `preflight`, `setup`, `run -> RunOutcome`, `close`),
+  register it in `backends/base.REGISTRY` (or pass a `module:Class` entry, see `load_entry`), and test it in
+  `tests/unit/test_eval_backends.py`. Task failures are `RunOutcome`s with an error code, never exceptions.
+* **Arm / experiment.** Add `configs/experiments/ablations/<arm>.yaml` (`ArmConfig`) and `configs/experiments/<E>.yaml`
+  (`ExperimentCfg`). Files read by `protocol_files` are part of the pre-registration bundle hash; an experiment designed after
+  results were seen goes in `configs/experiments/post_hoc/` instead (section Post hoc experiments). Check counts with
+  `python -m agentic_humanoids.eval.sweep plan <E> --profile smoke --strict`.
+* **Failure mode.** Add a rule to `configs/experiments/failure_modes.yaml` (v2); never edit the frozen `failure_modes_v1.yaml`.
+* **Figure.** Add a `fig_*(adir, out, dr)` to `figures/plots.py` returning paths or `"skipped: reason"`, and register it in `FIGURES`.

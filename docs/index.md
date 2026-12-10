@@ -1,6 +1,6 @@
 # Agentic Humanoids: documentation
 
-The simulation runtime executes grounded instructions on a 29-DoF G1 in Isaac Lab. The deployment package streams references and records telemetry. The [real-robot workflow](real_robot.md) exports standing presses for operator playback. See the [proposal audit](proposal_audit.md) for measured outcomes.
+The simulation runtime executes grounded instructions on a 29-DoF G1 in Isaac Lab. The deployment package streams references and records telemetry. The [real-robot workflow](real_robot.md) exports standing presses for operator playback. See the [original proposal](proposal.md), the [progress report](progress_report.md), the [motion generation options](motion_generation_options.md), the [generalist + sorting MVP plan](plan_generalist_mvp.md) and its [live status](status.md) and the [proposal audit](proposal_audit.md) for measured outcomes.
 
 ```
 instruction ──► perception ──► agent (replay or live) ──► grounding ──► API-2 execute_skill
@@ -46,6 +46,7 @@ Errors never cross a module boundary as bare exceptions: they come back as an `E
 | [schemas](modules/schemas.md) | `CanonicalMotion` (the cross-env motion format), API / scene / agent models, G1 joint constants | any |
 | [frames](modules/frames.md) | coordinate frames (world, robot_base, pelvis, camera, HumanML3D), wxyz quaternions, `Pose` | any |
 | [adapter](modules/adapter.md) | DreamControl 27-DoF -> `CanonicalMotion` -> SONIC motion library; validation, resampling, blending | any (importer: trajgen) |
+| [skills](modules/skills.md) | skill catalogue (`configs/skills.yaml` v2): SkillSpec entries, constraint presets, legacy registry view, spec hashes | any |
 | [motiongen](modules/motiongen.md) | target-conditioned DreamControl generation, skill registry, ranking, cache/bank (API-1 core) | trajgen + GPU |
 | [motiongen/ik](modules/motiongen_ik.md) | reachability maps and the target-correcting arm IK | any (CPU) |
 | [motiongen/service](modules/motiongen_service.md) | API-1 service wrapper, HTTP job server (`services/motiongen_server`), client | server: trajgen; client: any |
@@ -57,7 +58,8 @@ Errors never cross a module boundary as bare exceptions: they come back as an `E
 | [orchestrator](modules/orchestrator.md) | re-grounding, API-2, API-3 state machine, retry policy, run reports, CLI | sonic + GPU |
 | [eval](modules/eval.md) | metrics, statistics, gates, experiment protocol and sweep runner, figures, regression | any |
 | [deploy](modules/deploy.md) | ZMQ reference publisher and read-only controller telemetry recorder | any (CPU) |
-| [real](modules/real.md) | camera and low-state capture, bank-based standing press, SONIC folder export and sim-to-sim checks | planning on CPU, simulator on GPU |
+| [ui](modules/ui.md) | agent UI: replay a run's events in the browser (chat cards per tool call, "why?", detector chips, 2D scene, video) | sonic (fastapi, uvicorn) |
+| [real](modules/real.md) | camera and low-state capture, bank-based standing press, SONIC folder export and sim-to-sim checks ; Inspire hand bring-up tools (`scripts/real/hand_task.sh`, [inspire_hands.md](inspire_hands.md)) | planning on CPU, simulator on GPU; hand tools: Python 3.8+ stdlib |
 
 Other top-level folders: `configs/` (every tunable number), `services/motiongen_server/` (API-1 launcher),
 `scripts/` (experiments, setup, demos), `tests/{unit,contract,gpu,sim}/`, `schemas/json/` (exported JSON Schemas).
@@ -68,10 +70,18 @@ Other top-level folders: `configs/` (every tunable number), `services/motiongen_
    the CPU tests and a first smoke run. [reproduce.md](reproduce.md) has the full version.
 2. [apis.md](apis.md): the three entry points with runnable examples.
 3. [architecture.md](architecture.md): how the processes and modules fit together.
+   - **Learning the code?** Start with the [learning map](architecture.md#12-learning-map-where-to-read-first). It is
+     a "where to read first" route through every pipeline stage, with 1-3 files and functions per stage.
+   - **Architecture v2 (in progress):** [architecture.md §11](architecture.md#11-architecture-v2-in-progress) shows what
+     exists today and what the [generalist + sorting MVP plan](plan_generalist_mvp.md) will add. It also explains how
+     perception algorithms are chosen (by configuration, not by the LLM).
 4. The module page of whatever you want to change.
 5. [results.md](results.md): what has been measured so far and how to re-run it.
 6. [real_robot.md](real_robot.md): planning one task for the real G1 and running it yourself on the robot.
-7. [inspire_hands.md](inspire_hands.md): finding, reading and moving the G1's Inspire hands.
+7. [inspire_hands.md](inspire_hands.md): finding, reading, moving and grasping with the G1's Inspire hands.
+8. [building_on_the_code.md](building_on_the_code.md): where new code goes and how to extend a module.
+9. [safety_feasibility.md](safety_feasibility.md): safety and feasibility notes; [proposal_audit.md](proposal_audit.md): proposal versus measured outcomes.
+10. [release_review.md](release_review.md): licences of every dependency, model and dataset, what may be redistributed, a recommended licence and the pre-release checklist (with scan results).
 
 ## Conventions used everywhere
 

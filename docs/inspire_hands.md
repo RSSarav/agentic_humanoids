@@ -210,7 +210,7 @@ AH_HAND_LEFT= AH_HAND_RIGHT=tcp:127.0.0.1:6000 scripts/real/hand_task.sh wiggle
 ## 8. What was verified, and what was not
 
 Without hardware: the serial frames equal the bytes Unitree's driver sends (`dfx_inspire_service`,
-`include/inspire.h`: read position, read force, clear error, set position); probe, status, wiggle, move and clear run
+`include/inspire.h`: read position, read force, clear error, set position); probe, status, wiggle, move, calibrate and clear run
 against the fake hand over Modbus TCP, the Inspire serial protocol and Modbus RTU, with and without an echoing RS-485
 adapter; the contact-stop grasp holds each blocked joint at its contact angle; `track` fires actions within 0.1 s
 of their time from a deploy-style log and drops them after the playback stops, and within 0.1 s of their time from

@@ -81,8 +81,9 @@ motions with MuJoCo EGL.
 
 ## Configs read
 
-`configs/motiongen_service.yaml` (`server.*`: host, port, `max_queue`, `keep_finished_jobs`, `deterministic`;
-`api.*`; `client.*`), plus everything [motiongen](motiongen.md) reads.
+`configs/motiongen_service.yaml` (`server.*`: host, port, backend, `load_models_at_startup`, warmup, `jobs_dir`, `max_queue`,
+`watchdog_s`, `max_body_bytes`, `keep_finished_jobs`, `deterministic`; `api.*`: `default_timeout_s`,
+`supported_end_effectors`, `allowed_options` (incl. `variant` for pick skills); `client.*`: `base_url`, timeouts, polling, `download_dir`), plus everything [motiongen](motiongen.md) reads.
 
 ## Tests
 
