@@ -480,7 +480,7 @@ def markdown_report(records: list[dict[str, Any]], title: str = "Per-cell API-1 
     for g, rs in grids.items():
         lines.append(f"| {g} | {len(rs)} | " + " | ".join(str(sum(r['outcome'] == o for r in rs)) for o in OUTCOMES) + " |")
     lines += ["", "## Per cell", "",
-              "| grid | cell | skill | target | requests | refused (reason) | references (source) | tracked | fell | contact | "
+              "| grid | cell | skill | target | requests | refused or failed (reason) | references (source) | tracked | fell | contact | "
               "lifted | picked | live gen s (median) |", "|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
     for c in cell_summary(records):
         ref = str(c["refused"] + c["failed"]) + (f" ({'; '.join(c['refusal_reasons'])})" if c["refusal_reasons"] else "")
