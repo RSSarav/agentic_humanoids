@@ -6,7 +6,8 @@ Why (Isaac telemetry, wave4 sort runs, 18 episodes / 28 picks): the holds before
 the same leg posture (hip pitch -0.20, knee 0.42, ankle -0.23 rad), so the first clip's 0.5 s lead-in moved the pelvis
 +3.2 cm forward over the planted feet (19/19 first picks): pick 1 was planned from a posture it did not run in. With
 ``settle_pose: bank_frame0`` the holds track frame 0 of a pick-bank clip instead (legs, waist and arms of that frame), so
-the robot already stands in the pick posture when the first pick is planned and the first clip's lead-in is a no-op.
+the robot already stands in the pick posture when the first pick is planned; the first clip's lead-in is then a no-op
+in joints and root height (and in pelvis pitch unless a forward walk step preceded it; pick/README.md).
 
 * ``bank_frame0``: frame 0 of the first ``pick_side_table`` entry (by id) of the pick bank
   (``configs/motiongen/pick.yaml`` ``bank``: ``runs/motiongen/bank_pick/v1``) whose variant is

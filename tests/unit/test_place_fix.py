@@ -232,16 +232,16 @@ _SONIC_CAP = {j: (-np.radians(d), np.radians(d)) for j, d in ((17, 48.0), (24, 4
 _LEGACY = ["place.correction_mode=resolve", "place.ik_joint_limits_deg={}", "place.correction_lower_z=true", "place.release_keep_inside=false"]
 
 
-def _sort_place(pc, layout: int, cube: str, cap=None, bias=None):
-    """Sort scene on the fake (SONIC-like joint caps ``cap``, joint bias ``bias``): pick ``cube`` from the default sort
-    spawn (``sort_spawn_xy_yaw``: stance moved back by ``sort.standoff_back_m``) with its bucket's hand, then place it into
-    its bucket."""
+def _sort_place(pc, layout: int, cube: str, cap=None, bias=None, spawn=None, lean=None):
+    """Sort scene on the fake (SONIC-like joint caps ``cap``, joint bias ``bias``): pick ``cube`` from ``spawn`` (default:
+    the default sort spawn ``sort_spawn_xy_yaw``, the stance moved back by ``sort.standoff_back_m``; ``lean``: the fake's
+    ``settle_lean_m``, default the config's) with its bucket's hand, then place it into its bucket."""
     from agentic_humanoids.orchestrator.pick.scenes import sort_scene, sort_spawn_xy_yaw
 
     _need_bank()
-    sim = KinematicPickRuntime(pc, sort_scene(pc, layout), q_cap=cap)
+    sim = KinematicPickRuntime(pc, sort_scene(pc, layout), q_cap=cap, settle_lean_m=lean)
     rt = PickRuntime.from_config(sim, pcfg=pc, walk=False)
-    sim.reset(0, sort_spawn_xy_yaw(pc))
+    sim.reset(0, sort_spawn_xy_yaw(pc) if spawn is None else tuple(spawn))
     sx, o = sim.spec.extras["sort"], sim.objects()[cube]
     pick = execute_pick_skill(SkillRequest(skill_id="pick_side_table", object_id=cube, target={"position": list(o["pos"]), "frame": "world"},
                                            options={"hand": sx["hand"][cube]}), rt)  # fmt: skip
@@ -261,8 +261,11 @@ def _need_bank():
 @pytest.mark.slow
 def test_resolve_correction_diverges_under_sonic_joint_caps():
     """The measured failure on the fake: with SONIC's joint stops the unboxed place IK commands poses the arm does not
-    reach, and the IK re-solve correction jumps arm branches (> 90 deg) and ends further off: refused out_of_reach."""
-    place, rt = _sort_place(load_pick_config(_LEGACY), 4, "cube_blue", cap=_SONIC_CAP)
+    reach, and the IK re-solve correction jumps arm branches (> 90 deg) and ends further off: refused out_of_reach.
+    Pinned to the geometry it was measured in (pelvis at the sort stance, no settle lean; before the wave4 posture fix):
+    from the default spawn (standoff 0.045, lean 0.024) the legacy correction ends inside the opening (45 mm off)."""
+    pc = load_pick_config(_LEGACY)
+    place, rt = _sort_place(pc, 4, "cube_blue", cap=_SONIC_CAP, spawn=pc.sort.stance_xy_yaw, lean=0.0)
     pe = place.provenance.extra
     corr = pe["release_corrections"]
     assert corr[0]["err_xy_mm"] > 30.0 and max(c.get("cmd_jump_deg") or 0.0 for c in corr) > 90.0, corr
