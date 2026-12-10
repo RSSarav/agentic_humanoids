@@ -203,6 +203,13 @@ python -m agentic_humanoids.ui --replay <run> --set sim3d.three_url=/static/vend
 
 `sim3d.enabled: false` removes the panel and its script.
 
+Measured (cluster, CPU only, recorded sort run `t200_sort_L0_s0`, 1041 rows): 644-660 B per state row on disk
+(unchanged); frames JSON 1.90 MB for the run (about 1.8 kB per row), meshes 5.67 MB once. Live (rows re-written at
+10 Hz into a `--live` run): row written -> received over `/api/sim3d/frames` p50 105 ms, p90 185 ms, max 207 ms (the
+0.2 s poll dominates); in headless Chromium with software GL on a shared CPU the page had each row p50 605 ms,
+p90 4.8 s after it was written. The view redraws only on a change (pose, camera, mesh, size), and one frames
+request is in flight at a time.
+
 ## How it works
 
 - **Separate process.** The server only reads a run folder (`events.jsonl`, optional `state.jsonl`, `video/*.mp4`).

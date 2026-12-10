@@ -215,6 +215,17 @@ The stage strip sits inside the tool-call card, so one turn reads top to bottom:
     name.
   - three.js 0.160 from a configurable URL (CDN default; offline: a local copy, documented); a load failure shows a
     message in the panel.
+  - Measured (cluster, CPU only; the recorded sort run `t200_sort_L0_s0`, 1041 state rows):
+    - state row on disk 644-660 B (unchanged schema); `/api/sim3d/frames` JSON 1.90 MB for the 1041 rows (about
+      1.8 kB per row: 30 body poses + object poses); meshes 5.67 MB once (49 of 49);
+    - replay in headless Chromium (software GL): first frame drawn 6.0-8.8 s after load;
+    - live (a feeder re-writing the rows at 10 Hz into a `--live` run; no Isaac, no GPU was free): row written ->
+      received over `/api/sim3d/frames` polled every 0.2 s: p50 105 ms, p90 185 ms, max 207 ms (1000 rows; the poll
+      interval dominates). Row written -> the page has it, in headless Chromium with software GL on a CPU shared with
+      other jobs: p50 605 ms, p90 4.8 s, max 9.5 s; all 1041 rows arrived once, in order.
+    - Fixed by this measurement: the live poll asked again while a request was in flight (rows doubled, lag
+      inflated) and the view redrew 315k vertices every animation frame (now only when a pose, the camera, a mesh or
+      the size changes: 225 redraws in the 110 s run).
 
 ## 6. Built, measured, shown
 
