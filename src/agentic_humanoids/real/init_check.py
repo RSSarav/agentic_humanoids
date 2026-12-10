@@ -232,7 +232,7 @@ def run_init(c: Any, lowstate_cards: Callable[[], list[dict[str, Any]]], frame: 
         robot = hosts.get("AH_ROBOT")
         if not robot:
             return "failed", "AH_ROBOT is not set in configs/real/hosts.env", {}
-        rc, out = _sh([*SSH, robot, "pgrep -a -x g1_deploy_onnx_ || pgrep -af g1_deploy_onnx || true"], 15)
+        rc, out = _sh([*SSH, robot, "pgrep -a -x g1_deploy_onnx_ || true"], 15)
         if rc != 0:
             return "failed", f"cannot reach {robot} over ssh: {out}", {}
         running = bool(out.strip())
