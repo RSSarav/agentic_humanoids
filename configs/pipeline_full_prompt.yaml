@@ -1,0 +1,21 @@
+# configs/pipeline_full.yaml plus the agent's motion prompt: the live Claude agent may write one sentence on HOW to
+# press (plan_sequence `motion_prompt`), which replaces the skill's text in DreamControl's live generation; the target
+# position still comes from perception. Run: FULL_PIPELINE=configs/pipeline_full_prompt.yaml
+# FULL_ARGS='--instruction "Gently touch the elevator button with one fingertip"' scripts/orchestrator/run_full_pipeline.sh <gpu>
+agent:
+  provider: claude
+  provider_kwargs:
+    model: claude-fable-5-2
+    effort: high
+    api_key_file: ~/.anthropic_key   # a file holding only the key (or unset it and export ANTHROPIC_API_KEY)
+  overrides: ["motion_prompt_skills=[press_button, press_button_stand]"]
+perception:
+  backend: oracle
+  overrides: []
+motion:
+  source: api1
+  api1_url: http://127.0.0.1:8799
+  num_candidates: 8
+  timeout_s: 1500
+  execute_timeout_s: 2400
+orchestrator_overrides: []

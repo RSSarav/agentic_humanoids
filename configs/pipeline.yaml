@@ -3,6 +3,7 @@
 agent:
   provider: replay          # replay (pre-built outputs) | mock | a registered name | "package.module:factory" (live LLM)
   provider_kwargs: {}       # passed to the provider factory (model name, API-key env var, ...)
+  overrides: []             # dotted configs/agent/agent.yaml overrides, e.g. motion_prompt_skills=[press_button_stand]
 perception:
   backend: gt               # gt (simulator state) | oracle | hybrid | learned | hsv_ransac (live Isaac RTX torso camera, bwrap)
   overrides: []             # dotted configs/perception.yaml overrides for the live camera
