@@ -339,11 +339,11 @@ coordinates.
 
 | Concern | Today (read this code) | v2 |
 |---|---|---|
-| Skill definition | `configs/skills.yaml` version 2 (12 skills incl. M3 `free_motion`; M1 done): `src/agentic_humanoids/schemas/skill.py`, `src/agentic_humanoids/skills/catalogue.py`; the registry (`src/agentic_humanoids/motiongen/registry.py`) is its legacy view. `configs/skill_semantics.yaml` (agent side) is still merged by `load_agent_registry` in `src/agentic_humanoids/agent/semantics.py` | one catalogue incl. semantics: the merge is ticket G1 |
+| Skill definition | `configs/skills.yaml` version 2 (15 skills incl. M3 `free_motion`; M1 + G1 done): `src/agentic_humanoids/schemas/skill.py`, `src/agentic_humanoids/skills/catalogue.py`; the registry (`src/agentic_humanoids/motiongen/registry.py`) is its legacy view; the agent registry (`load_agent_registry` in `src/agentic_humanoids/agent/semantics.py`) reads its `agent` + `semantics` sections | done (G1): one catalogue incl. semantics |
 | API-1 routing | M2 done: `route` + `_generate` in `src/agentic_humanoids/motiongen/api.py`: catalogue spec -> `configs/motiongen/profiles.yaml` pipeline -> reach profile -> profile bundle -> the bundle's generator (`src/agentic_humanoids/motiongen/generators/`) -> `_post` | same (11.4) |
 | Hint construction | M1 done: constraint presets in `configs/motiongen/constraint_presets.yaml` built by `src/agentic_humanoids/motiongen/constraints.py`; `TEMPLATES` (`src/agentic_humanoids/motiongen/hints.py`, `src/agentic_humanoids/motiongen/pick/hint_templates.py`) kept as the parity oracle | same; M2 feeds presets to `generators[...]` directly |
 | Retarget post-processing | M2 done: `Retargeter` + contact rules (`max_forward_reach`, `nearest_to_constraint`, `none`) in `src/agentic_humanoids/motiongen/retarget.py`, named in profile bundles (`src/agentic_humanoids/motiongen/profiles.py`); `ButtonRetargeter` and `make_pick_postprocess` are thin delegates | same |
-| API-2 dispatch | `execute_skill` in `src/agentic_humanoids/orchestrator/execute_skill.py`: registered executor (override layer), then the executor kind of the skill id from `configs/orchestrator_executors.yaml` (`src/agentic_humanoids/orchestrator/executors/`, M4: `generated_reach`, `engineered_place`, `walk`, `named_clip`, `ready`; M3: `free_motion`), otherwise the press path `_execute_press` | kind chosen by `spec.executor.kind` once the M1 catalogue lands |
+| API-2 dispatch | `execute_skill` in `src/agentic_humanoids/orchestrator/execute_skill.py`: registered executor (override layer), then the catalogue `executor.kind` of the skill id (`configs/skills.yaml`; `src/agentic_humanoids/orchestrator/executors/`, M4 + G1: `generated_reach`, `engineered_place`, `walk`, `named_clip`, `ready`, `mechanical`, `walk_bank_step`; M3: `free_motion`), otherwise the press path `_execute_press` | done (G1) |
 | Robot/world facts between steps | `WorldState` in `src/agentic_humanoids/schemas/world_state.py`, built from a pick runtime by `world_state` in `src/agentic_humanoids/orchestrator/world.py` (M4; used by the scripted sort); API-3 still grounds each step against the PERCEIVE scene graph | API-3 / the agent loop read and update `WorldState` (M6) |
 | Agent loop | API-3 plan mode: one `AgentDriver.run` call returns a whole plan (`src/agentic_humanoids/agent/driver.py`) | closed tool loop `AgentLoop` in `src/agentic_humanoids/agent/loop.py` (planned) by M0f prototype, M6 in API-3 |
 | Sort task | `src/agentic_humanoids/sim/detectors/container.py` (`ContainerRestDetector`) and `src/agentic_humanoids/sim/detectors/sort.py` (`SortDetector`); scripted sort `run_scripted_sort` in `src/agentic_humanoids/orchestrator/pick/sort.py` (M5) | the agent loop drives the sort (M6) |
@@ -482,7 +482,7 @@ capture when `AH_M2_PARITY_GRID_REF` is given (`--capture-grid`).
 ### 11.5 How it works: free_motion, a target-free DC-SONIC skill (M3)
 
 ```
-Claude (loop tool)  free_motion(text="a person waves with the right hand")      configs/skill_semantics.yaml arguments.text
+Claude (loop tool)  free_motion(text="a person waves with the right hand")      configs/skills.yaml semantics.arguments.text
   │ SkillToolEnv.run_skill -> API-2 SkillRequest(skill_id=free_motion, options={"text": ...})
   ▼
 orchestrator/executors/free_motion.py   (executor kind free_motion; configs/orchestrator_free_motion.yaml)
@@ -538,6 +538,32 @@ Kimodo). API-1 returns that error as a `FAILED` result, and `api._post` never ru
 alone. The request runs through import, IK, validation and ranking, and `api.py` does not change. The open questions
 and the two API-1 differences a 29-DoF, 30 Hz output would hit are in `docs/modules/motiongen.md`, "Kimodo generator
 (M12)". Read first: `src/agentic_humanoids/motiongen/generators/__init__.py`, then `generators/kimodo.py`.
+
+### 11.8 How it works: one skill catalogue for the agent and the dispatch (G1)
+
+`configs/skills.yaml` is the only place a skill is declared. One entry carries generation (`motion`), the executor kind
+API-2 runs (`executor.kind` + `params`), the detector, the agent's tool text and p0 switch (`agent.description`,
+`agent.enabled`) and the agent's planning semantics (`semantics`: `accepts_classes`, `requires` / `effects` in the
+top-level `predicates` vocabulary, tool `arguments`). Two readers derive their views from it and nothing else:
+
+```
+configs/skills.yaml ──load_catalogue──► agent.semantics.load_agent_registry ──► plan tools / loop tools (Claude)
+                    └──────────────────► orchestrator.executors.load_executors_config ──► kind_for_skill ──► execute_skill
+```
+
+The former `configs/skill_semantics.yaml` (agent semantics, ANDed with the catalogue's flag) and
+`configs/orchestrator_executors.yaml` (id -> kind map, ready numbers) are gone. `place`, `return_to_ready` and
+`shift_stance` became catalogue entries; `rotate_wrist` / `shift_stance` dispatch through the kinds `mechanical` /
+`walk_bank_step` instead of import-time override registrations. `tests/unit/test_skill_catalogue_single_source.py`
+compares the agent view, every plan/loop tool text (the Isaac sort profile included) and every dispatch outcome with a
+frozen snapshot of main before G1 (`tests/fixtures/agent/g1_main_snapshot.json`); the only differences are the
+documented ones in `src/agentic_humanoids/orchestrator/README.md` ("Which file decides the executor").
+
+Unblocking the agent for the sort (G1 acceptance) changes no catalogue text either: a deployment lists in
+`configs/agent/agent.yaml` overrides the `planned` skills it runs (`executable_skills`) and the scene classes it adds
+(`extra_accepts`); "the cubes" in the instruction is a collective reference, so validation keeps every id. With
+`configs/pipeline_sort.yaml` (`task: sort`) the replayed case `sort_001` is one 6-step `plan_sequence` that validates
+and runs through API-3 on the pick runtime (`tests/unit/test_agent_sort_plan.py`).
 
 ## 12. Learning map: where to read first
 

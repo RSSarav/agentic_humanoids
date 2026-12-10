@@ -10,10 +10,11 @@ budget:
 calls_per_turn: 1               # extra tool calls in one reply are answered "not executed", never run
 tools:
   # Skill tools exposed in the loop (the sort profile). Each becomes one tool whose object_id enum is the scene objects
-  # whose class the skill accepts (skill_semantics.yaml accepts_classes + extra_accepts below).
+  # whose class the skill accepts (configs/skills.yaml semantics.accepts_classes + extra_accepts below).
   skills: [pick_side_table, place]
-  # Stopgap until G1 merges skill_semantics into the catalogue: classes the sort scene uses that the semantics file
-  # does not list yet. Removed by G1.
+  # Classes the sort scene uses that the catalogue's accepts_classes do not list. Kept after G1 on purpose: folding
+  # cube / bucket into accepts_classes would also change the plan-mode catalogue text (accepts=[...]) of the
+  # all_skills profile and so the recorded plan cassettes; the loop tools are the same either way.
   extra_accepts:
     pick_side_table: [cube]
     place: [bucket]
@@ -21,7 +22,7 @@ tools:
   notes:
     pick_side_table: "Grasp is an attachment abstraction (the fixed-finger hand is rigidly attached to the object)."
     place: "Puts the object currently held into the named container and releases it."
-  # Optional "how" arguments of the object skills (skill_semantics.yaml `arguments`: pick hand; place release_height_m /
+  # Optional "how" arguments of the object skills (configs/skills.yaml semantics.arguments: pick hand; place release_height_m /
   # release_point). Off here so the recorded cassettes keep their tool list; the Isaac sort turns it on
   # (--set tools.skill_options=true, plus tools.skills [..., return_to_ready, shift_stance]).
   skill_options: false

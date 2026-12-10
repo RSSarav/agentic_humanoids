@@ -1,5 +1,12 @@
-from agentic_humanoids.orchestrator.pick.shift_stance import register_shift_stance
-from agentic_humanoids.orchestrator.wrist import register_rotate_wrist
+"""Orchestrator (API-2 ``execute_skill``, API-3 ``execute_instruction``).
 
-register_rotate_wrist()  # API-2 skill "rotate_wrist" (orchestrator.wrist) is available wherever the package is imported
-register_shift_stance()  # API-2 skill "shift_stance" (orchestrator.pick.shift_stance): one walk-bank step, agent tool
+Every skill's executor is its catalogue ``executor.kind`` (``configs/skills.yaml``; ``orchestrator.executors``): since
+ticket G1 ``rotate_wrist`` (kind ``mechanical``) and ``shift_stance`` (kind ``walk_bank_step``) are no longer registered
+here through ``skill_executors.register_skill_executor``. ``orchestrator.wrist.register_rotate_wrist`` and
+``orchestrator.pick.shift_stance.register_shift_stance`` remain for callers that want the override layer explicitly.
+
+Example:
+    >>> from agentic_humanoids.orchestrator.execute_skill import executor_path
+    >>> executor_path("rotate_wrist"), executor_path("shift_stance")
+    ('mechanical', 'walk_bank_step')
+"""

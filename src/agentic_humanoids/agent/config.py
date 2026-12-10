@@ -56,8 +56,11 @@ class AgentConfig(ConfigModel):
     auto_approach: bool = True
     motion_prompt_skills: list[str] = []  # skills whose plan steps may carry ``motion_prompt`` ([] = field not offered)
     motion_prompt_max_chars: int = 200
+    executable_skills: list[str] = []  # planned catalogue skills this deployment runs (orchestrator executor kind); text unchanged
+    extra_accepts: dict[str, list[str]] = {}  # skill -> scene classes this deployment adds to the catalogue accepts_classes
     blocked_classes: list[str] = ["person", "human", "child", "animal", "dog", "cat"]
     class_synonyms: dict[str, list[str]] = {}
+    plural_suffixes: list[str] = ["s", "es"]  # a class word + suffix in the instruction = a collective reference ("the cubes")
     colors: list[str] = []
     spatial_words: dict[str, list[str]] = {}
     ignore_phrases: list[str] = []

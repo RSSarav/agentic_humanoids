@@ -13,6 +13,8 @@ Stage order, cheapest first, short-circuiting at the first failing stage (all er
                null (its arguments travel in the loop tool call, checked by that tool's JSON schema)
 4. ambiguity   several scene objects match and nothing separates them         -> ``AMBIGUOUS_INSTRUCTION`` (policy ``ask``)
                or: pick the nearest and record an assumption (policy ``pick_nearest``)
+               not ambiguous: a collective reference, i.e. the clause names the class in the plural ("sort the cubes")
+               and the plan runs the step's skill on every matching object (ids are kept as the agent wrote them)
 5. ranges      ``slow_down_factor`` within the skill range, finite xyz        -> ``INVALID_REQUEST``
    approach    (``cfg.auto_approach``) a step whose object the reachability callback says is out of reach gets an
                enabled skill with the effect ``reachable($obj)`` (``walk_to``) inserted before it; recorded as an assumption
@@ -52,7 +54,7 @@ from typing import Any
 from pydantic import Field
 
 from agentic_humanoids.agent.config import AgentConfig
-from agentic_humanoids.agent.lexicon import candidates_for, split_clauses
+from agentic_humanoids.agent.lexicon import candidates_for, mentions_plural, split_clauses
 from agentic_humanoids.agent.models import Clarification, Plan, RobotState, Subgoal
 from agentic_humanoids.agent.motions import clip_names
 from agentic_humanoids.agent.predicates import (
@@ -275,6 +277,9 @@ def validate_plan(
             )
             if len(cand_ids) > 1:
                 cls = objs[s.object_id].class_name
+                acted_on = {t.object_id for t in steps if t.skill_id == s.skill_id}
+                if set(cand_ids) <= acted_on and mentions_plural(per_step[i], cls, cfg):
+                    continue  # collective reference ("the cubes"): the plan acts on every candidate, nothing to choose
                 if cfg.ambiguity_policy == "ask":
                     errs.append(_e(ambiguous_instruction, f"{s.step_id}: {len(cand_ids)} {cls} objects match and nothing in the instruction separates them", s.step_id, "multiple_matches", candidate_object_ids=cand_ids, object_class=cls))  # fmt: skip
                     if clar is None:

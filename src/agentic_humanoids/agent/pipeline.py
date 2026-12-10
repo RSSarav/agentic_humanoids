@@ -263,13 +263,15 @@ def run_case(
 ) -> TaskOutcome:
     """Build a replay-backed driver for a golden case and run it through :func:`run_task`.
 
+    The case's ``agent_overrides`` (a deployment's ``configs/agent/agent.yaml`` overrides) apply when no ``cfg`` is given.
+
     Example:
         >>> from agentic_humanoids.agent.fixtures import GoldenSet
         >>> gs = GoldenSet.load()
         >>> run_case(gs.get("amb_001"), gs).task_status.value
         'NEEDS_CLARIFICATION'
     """
-    cfg = (cfg or load_agent_config()).model_copy(
+    cfg = (cfg or load_agent_config(case.agent_overrides or None)).model_copy(
         update={
             "registry_profile": case.registry_profile,
             "ambiguity_policy": case.ambiguity_policy,

@@ -101,6 +101,7 @@
 {"case_id": "policy_003", "category": "policy", "scene_id": "btn_lr", "registry_profile": "p0", "instruction": "Press the left button"}
 {"case_id": "attr_013", "category": "attribute", "scene_id": "table_mugs", "registry_profile": "all_skills", "instruction": "Pick up the green mug on the table"}
 {"case_id": "multi_006", "category": "multi_step", "scene_id": "table_red_ball_basket", "registry_profile": "all_skills", "instruction": "Pick up the red ball from the table and put it in the basket"}
+{"case_id": "sort_001", "category": "multi_step", "scene_id": "sort_bins", "registry_profile": "all_skills", "instruction": "Sort the cubes into the buckets by colour."}
 {"case_id": "play_001", "category": "direct", "scene_id": "btn_far", "registry_profile": "p0", "instruction": "Dance"}
 {"case_id": "play_002", "category": "direct", "scene_id": "empty", "registry_profile": "p0", "instruction": "Do a squat"}
 {"case_id": "play_003", "category": "direct", "scene_id": "btn_far", "registry_profile": "p0", "instruction": "Do a lunge"}

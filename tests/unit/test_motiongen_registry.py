@@ -13,18 +13,21 @@ from agentic_humanoids.motiongen.registry import SkillSpec, load_registry
 
 REPO = Path(__file__).resolve().parents[2]
 UPSTREAM = REPO / "submodules/DreamControl/TrajGen/utils/text_control_example.py"
+# G1: place / return_to_ready / shift_stance (engineered, status planned) joined the catalogue, so the legacy view too
+G1_IDS = {"place", "return_to_ready", "shift_stance"}
 IDS = {"press_button", "press_button_stand", "reach", "kick_ball", "sit", "pick_side_table", "pick_top_table",
        "pick_ground", "play_motion", "walk_to", "rotate_wrist", "free_motion",
-       "squat", "punch", "press_table", "place_generated"}   # + the M14 data-only skills
-# shipped clip (named_clip) / SONIC planner walk / mechanical wrist rotation (orchestrator.wrist): nothing is generated
-GENERATED = IDS - {"play_motion", "walk_to", "rotate_wrist"}
+       "squat", "punch", "press_table", "place_generated"} | G1_IDS   # + the M14 data-only skills
+# shipped clip (named_clip) / SONIC planner walk / mechanical wrist rotation (orchestrator.wrist) / the G1 engineered
+# skills: nothing is generated
+GENERATED = IDS - {"play_motion", "walk_to", "rotate_wrist"} - G1_IDS
 
 
 def test_nine_skills_with_status_and_reason():
     reg = load_registry()
     assert set(reg.skills) == IDS
     for s in reg.skills.values():
-        assert s.status in {"supported", "experimental", "unsupported"}
+        assert s.status in {"supported", "experimental", "unsupported"} or (s.skill_id in G1_IDS and s.status == "planned")
         assert s.status == "supported" or s.status_reason
     assert reg.get("press_button").status == "supported" and reg.get("pick_side_table").status == "experimental"
 
@@ -79,7 +82,7 @@ def test_named_clip_skill_has_no_generation_refs_and_nothing_else_may_omit_them(
     pm = reg.get("play_motion")
     assert (pm.target_kind, pm.hint_template, pm.pipeline, pm.text_prompt, pm.generates) == ("named_clip", None, None, None, False)
     assert pm.required_inputs == ["clip"] and pm.success_detector == "completed_without_fall"
-    assert {s for s in reg.skills if not reg.get(s).generates} == {"play_motion", "walk_to", "rotate_wrist"}
+    assert {s for s in reg.skills if not reg.get(s).generates} == {"play_motion", "walk_to", "rotate_wrist"} | G1_IDS
     # nothing generated => nothing unresolved to report; every other non-unsupported skill still needs a hint template
     assert not [u for u in reg.validate_refs()["unresolved"] if u.startswith("play_motion")]
     assert all(reg.get(s).hint_template for s in GENERATED - {"free_motion"} if reg.get(s).status != "unsupported")

@@ -1,0 +1,157 @@
+{
+ "case_id": "sort_001",
+ "category": "multi_step",
+ "description": "G1 acceptance (plan_generalist_mvp section 5): the 3-colour sort as ONE plan_sequence of 6 steps (pick_side_table / place per cube, cube_<c> -> bucket_<c>) on the gt scene graph of the t200_sort scene, layout 0 (KinematicPickRuntime, configs/pipeline_sort.yaml). Agent config = the sort deployment (agent_overrides, the same list as configs/pipeline_sort.yaml agent.overrides): place (catalogue status planned) runs, cube/bucket accepted, max_steps 10. 'the cubes' / 'the buckets' is a collective reference, so validation keeps every id as written; executable, all 6 steps reach the executor.",
+ "registry_profile": "all_skills",
+ "agent_overrides": [
+  "registry_profile=all_skills",
+  "max_steps=10",
+  "executable_skills=[place]",
+  "extra_accepts={pick_side_table: [cube], place: [bucket]}"
+ ],
+ "scene_id": "sort_bins",
+ "instruction": "Sort the cubes into the buckets by colour.",
+ "expected": {
+  "tool": "plan_sequence",
+  "steps": [
+   {
+    "skill_id": "pick_side_table",
+    "object_id": "cube_red"
+   },
+   {
+    "skill_id": "place",
+    "object_id": "bucket_red"
+   },
+   {
+    "skill_id": "pick_side_table",
+    "object_id": "cube_green"
+   },
+   {
+    "skill_id": "place",
+    "object_id": "bucket_green"
+   },
+   {
+    "skill_id": "pick_side_table",
+    "object_id": "cube_blue"
+   },
+   {
+    "skill_id": "place",
+    "object_id": "bucket_blue"
+   }
+  ]
+ },
+ "replay_response": {
+  "tool_name": "plan_sequence",
+  "steps": [
+   {
+    "step_id": "s1",
+    "skill_id": "pick_side_table",
+    "object_id": "cube_red",
+    "slow_down_factor": 1.0,
+    "depends_on": [],
+    "rationale": ""
+   },
+   {
+    "step_id": "s2",
+    "skill_id": "place",
+    "object_id": "bucket_red",
+    "slow_down_factor": 1.0,
+    "depends_on": [
+     "s1"
+    ],
+    "rationale": ""
+   },
+   {
+    "step_id": "s3",
+    "skill_id": "pick_side_table",
+    "object_id": "cube_green",
+    "slow_down_factor": 1.0,
+    "depends_on": [
+     "s2"
+    ],
+    "rationale": ""
+   },
+   {
+    "step_id": "s4",
+    "skill_id": "place",
+    "object_id": "bucket_green",
+    "slow_down_factor": 1.0,
+    "depends_on": [
+     "s3"
+    ],
+    "rationale": ""
+   },
+   {
+    "step_id": "s5",
+    "skill_id": "pick_side_table",
+    "object_id": "cube_blue",
+    "slow_down_factor": 1.0,
+    "depends_on": [
+     "s4"
+    ],
+    "rationale": ""
+   },
+   {
+    "step_id": "s6",
+    "skill_id": "place",
+    "object_id": "bucket_blue",
+    "slow_down_factor": 1.0,
+    "depends_on": [
+     "s5"
+    ],
+    "rationale": ""
+   }
+  ],
+  "assumptions": [],
+  "rationale": ""
+ },
+ "pipeline_expect": {
+  "validate": "ok",
+  "agent_status": "PLAN",
+  "task_status": "SUCCEEDED",
+  "error_code": null,
+  "execute_calls": [
+   "pick_side_table",
+   "place",
+   "pick_side_table",
+   "place",
+   "pick_side_table",
+   "place"
+  ],
+  "grounded_targets": {
+   "bucket_red": [
+    0.11650000000000005,
+    -0.4347,
+    0.581
+   ],
+   "bucket_green": [
+    -0.2,
+    0.3464,
+    0.381
+   ],
+   "bucket_blue": [
+    0.11650000000000005,
+    0.4347,
+    0.581
+   ],
+   "cube_red": [
+    0.33319907327301546,
+    -0.12376979365903992,
+    0.911
+   ],
+   "cube_green": [
+    0.3341088506196437,
+    0.1976978671376387,
+    0.911
+   ],
+   "cube_blue": [
+    0.31549582906585594,
+    0.05533175598000681,
+    0.911
+   ]
+  },
+  "executable": true,
+  "plan_only": false,
+  "assumptions_min": 0
+ }
+}

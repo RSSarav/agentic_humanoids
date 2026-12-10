@@ -1,0 +1,27 @@
+# The 3-colour sort through API-3 in plan mode (plan_generalist_mvp section 3, ticket G1): one plan_sequence of 6 steps
+# (pick_side_table / place per cube) on the pick runtime of the sort scene. Same keys as configs/pipeline.yaml
+# (src/agentic_humanoids/orchestrator/pipeline.py); load with load_pipeline_config(path="configs/pipeline_sort.yaml").
+# The replayed decision is the golden case sort_001 (tests/data/agent_golden/cases/sort_001.json, same agent overrides).
+task: sort
+pick:
+  task_id: t200_sort        # configs/orchestrator_pick.yaml: table + cube_<c> + bucket_<c> on stands (sort_bins.yaml layouts)
+  layout: 0
+  overrides: []             # dotted configs/orchestrator_pick.yaml overrides
+agent:
+  provider: replay          # replay (case sort_001) | claude | claude_cli | ... (any registered provider)
+  provider_kwargs: {}
+  overrides:                # dotted configs/agent/agent.yaml overrides: the sort deployment
+    - "registry_profile=all_skills"
+    - "max_steps=10"                    # 6 steps (+ room for inserted approach steps); the default stays 6
+    - "executable_skills=[place]"       # place (status planned) runs with the engineered executor; its text is unchanged
+    - "extra_accepts={pick_side_table: [cube], place: [bucket]}"   # the sort scene's classes (as loop.yaml extra_accepts)
+perception:
+  backend: gt               # privileged simulator state (stated in every result); a live backend needs Isaac + bwrap
+  overrides: []
+motion:
+  source: auto              # the press motion source; picks use configs/orchestrator_pick.yaml motion_source
+  api1_url: http://127.0.0.1:8799
+  num_candidates: 8
+  timeout_s: 1500
+  execute_timeout_s: 2400
+orchestrator_overrides: []
