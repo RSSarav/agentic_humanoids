@@ -226,7 +226,7 @@ def build_pipeline(pc: PipelineConfig, *, fake: bool = False, runs_dir: str | Pa
         >>> build_pipeline(load_pipeline_config(), fake=True).orch.sim.__class__.__name__
         'KinematicRuntime'
         >>> p = build_pipeline(load_pipeline_config(path="configs/pipeline_sort.yaml"), fake=True)
-        >>> p.orch.sim.__class__.__name__, p.perceiver.perceive().ids()[:3], p.describe()["pick_task"]
+        >>> p.orch.sim.__class__.__name__, p.perceiver.perceive().ids()[3:], p.describe()["pick_task"]
         ('KinematicPickRuntime', ['cube_red', 'cube_green', 'cube_blue'], 't200_sort')
     """
     from agentic_humanoids.orchestrator.config import load_orchestrator_config
