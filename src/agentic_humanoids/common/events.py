@@ -66,6 +66,7 @@ class EventsConfig(BaseModel):
     state_hz: float = 10.0
     state_decimals: int = 4
     max_text_chars: int = 4000
+    max_prompt_chars: int = 6000
     max_errors_kept: int = 20
 
 

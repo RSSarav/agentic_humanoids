@@ -1,8 +1,9 @@
-"""``python -m agentic_humanoids.ui --replay <run dir>`` or ``--live <run dir>``: serve the agent UI for one run.
+"""``python -m agentic_humanoids.ui --replay <run dir>``, ``--live <run dir>`` or ``--harness``: serve the agent UI.
 
 ``--replay`` (ticket M8) streams a finished run, paced by its recorded times. ``--live`` (ticket M9) watches a run an
 episode is writing right now (the folder may not exist yet): events as they appear, the cameras as MJPEG, the mp4s
-once the run has finished. Binds ``server.host:server.port`` of ``configs/ui.yaml`` (127.0.0.1:8200); from a laptop:
+once the run has finished. ``--harness`` serves the chat page: type a task, press Start, and the server launches a sort
+run with Claude as the agent on a GPU of ``harness.gpus`` (``run_job.sh``) and shows it live; Stop kills that job. Binds ``server.host:server.port`` of ``configs/ui.yaml`` (127.0.0.1:8200); from a laptop:
 ``ssh -N -L 8200:localhost:8200 <cluster>``, then open http://localhost:8200.
 
 Example:
@@ -11,6 +12,8 @@ Example:
     ('tests/fixtures/ui/sort3_out_of_reach', None, 2.0, ['server.port=8300'])
     >>> parse_args(["--live", "runs/ui/live_sort/t200_sort_L0_s0"]).live
     'runs/ui/live_sort/t200_sort_L0_s0'
+    >>> parse_args(["--harness", "--set", "harness.gpus=[9]"]).harness
+    True
 """
 
 from __future__ import annotations
@@ -30,6 +33,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     mode = ap.add_mutually_exclusive_group(required=True)
     mode.add_argument("--replay", default=None, help="finished run folder holding events.jsonl (e.g. runs/ui/<run>)")
     mode.add_argument("--live", default=None, help="run folder an episode is writing now (may not exist yet)")
+    mode.add_argument("--harness", action="store_true", help="chat page that starts a sort run (harness block of configs/ui.yaml)")
     ap.add_argument("--host", default=None, help="bind address (default server.host)")
     ap.add_argument("--port", type=int, default=None, help="port (default server.port)")
     ap.add_argument("--speed", type=float, default=None, help="replay speed (default replay.speed; 0 = instant)")
@@ -49,12 +53,22 @@ def main(argv: list[str] | None = None) -> int:
     sets = list(a.set) + ([f"replay.speed={a.speed}"] if a.speed is not None else [])
     cfg = load_ui_config(sets)
     host, port = a.host or cfg.server.host, a.port or cfg.server.port
+    import uvicorn
+
+    if a.harness:
+        from agentic_humanoids.ui.harness import Harness
+        from agentic_humanoids.ui.launcher import JobLauncher
+
+        app = create_app(cfg=cfg, harness=Harness(cfg, JobLauncher(cfg.harness)))
+        hc = cfg.harness
+        print(f"ui: harness ({hc.agent} sort runs on GPUs {hc.gpus}, task {hc.task}) at http://{host}:{port}", flush=True)
+        uvicorn.run(app, host=host, port=port, log_level="warning")
+        return 0
     try:
         app = create_app(a.live or a.replay, cfg, live=a.live is not None)
     except FileNotFoundError as e:
         print(f"ui: {e}", file=sys.stderr)
         return 2
-    import uvicorn
 
     run = app.state.run
     if a.live is not None:

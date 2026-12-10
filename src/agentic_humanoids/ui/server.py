@@ -22,7 +22,15 @@ messages, and the cameras stream as MJPEG from the frames the run video writes. 
                           ``X-Send-Time`` (server epoch s). Ends when the run has finished and no newer frame comes
 ``GET /live/frame/<cam>`` live only: the newest complete frame as one JPEG (204 when there is none yet)
 ``GET /api/time``         ``{"t": <server epoch s>}``: lets a client on another host estimate the clock offset
+``POST /api/start``       harness only: ``{"instruction": "<typed task>", "layout": 0}`` starts a sort run (one GPU job,
+                          :mod:`~agentic_humanoids.ui.launcher`); 200 ``{"ok", "job"}``, 400 bad input, 409 a run is
+                          running, 503 no GPU accepted it (``tried``). The page then follows the new run live
+``POST /api/stop``        harness only: kill the running job (its process group only); 200 ``{"ok", "job"}``, 409 none
 ========================  ===============================================================================================
+
+**Harness** (``create_app(harness=Harness(...))``, ``python -m agentic_humanoids.ui --harness``): live mode for the run
+the page started; before the first start ``/api/run`` has ``mode: idle``, and every ``/api/run`` carries a ``harness``
+block (job, busy, layouts, example text). A WebSocket opened before a run exists waits for one.
 
 **WebSocket protocol.** Connect to ``/ws?resume_from=N&speed=S`` (both optional; ``resume_from`` = the next seq
 wanted, i.e. last received + 1; ``speed`` default ``replay.speed``). The server sends ``{"type": "hello", "mode":
@@ -80,7 +88,7 @@ from agentic_humanoids.ui.frames import (MJPEG_BOUNDARY, LiveFrames, list_videos
 from agentic_humanoids.ui.replay import ReplayControl, events_from, finite_nonneg, replay_delays, valid_speed
 from agentic_humanoids.ui.tail import EventTail, events_path, load_run_events
 
-__all__ = ["STATIC_DIR", "ReplayRun", "LiveRun", "load_state_rows", "state_row", "create_app"]
+__all__ = ["STATIC_DIR", "ReplayRun", "LiveRun", "load_state_rows", "state_row", "idle_summary", "create_app"]
 
 #: the page's files (index.html, app.js, style.css)
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -152,13 +160,14 @@ class ReplayRun:
             >>> from agentic_humanoids.common.runs import repo_root
             >>> s = ReplayRun(repo_root() / "tests/fixtures/ui/sort3_out_of_reach").summary()
             >>> s["mode"], s["n_events"] > 30, s["has_state"], sorted(s["config"])
-            ('replay', True, False, ['canvas', 'replay'])
+            ('replay', True, False, ['canvas', 'replay', 'skills'])
         """
         return {"run_id": self.run_id, "run_dir": self.run_dir.name, "mode": "replay", "n_events": len(self.events),
                 "last_seq": self.events[-1]["seq"] if self.events else None, "problems": self.problems,
                 "videos": [{"name": n, "url": f"/video/{n}"} for n in self.videos], "video_fps": video_fps(self.events),
                 "has_state": self.has_state,
-                "config": {"replay": self.cfg.replay.model_dump(), "canvas": self.cfg.canvas.model_dump()}}  # fmt: skip
+                "config": {"replay": self.cfg.replay.model_dump(), "canvas": self.cfg.canvas.model_dump(),
+                           "skills": self.cfg.skills.model_dump()}}  # fmt: skip
 
 
 class LiveRun:
@@ -237,28 +246,60 @@ class LiveRun:
                 "has_state": bool(self.state_rows), "finished": self.finished,
                 "cameras": [{"name": c, "url": f"/live/mjpeg/{c}"} for c in live_cameras(self.run_dir, self.cfg.live.camera_order)],
                 "config": {"replay": self.cfg.replay.model_dump(), "live": self.cfg.live.model_dump(),
-                           "canvas": self.cfg.canvas.model_dump()}}  # fmt: skip
+                           "canvas": self.cfg.canvas.model_dump(), "skills": self.cfg.skills.model_dump()}}  # fmt: skip
+
+
+def idle_summary(cfg: UIConfig) -> dict[str, Any]:
+    """``GET /api/run`` of a harness page before its first run (mode ``idle``: nothing to show yet).
+
+    Example:
+        >>> s = idle_summary(load_ui_config()); s["mode"], s["run_id"], s["n_events"], sorted(s["config"])
+        ('idle', None, 0, ['canvas', 'live', 'replay', 'skills'])
+    """
+    return {"run_id": None, "run_dir": None, "mode": "idle", "n_events": 0, "last_seq": None, "problems": [],
+            "videos": [], "video_fps": None, "has_state": False, "finished": False, "cameras": [],
+            "config": {"replay": cfg.replay.model_dump(), "live": cfg.live.model_dump(), "canvas": cfg.canvas.model_dump(),
+                       "skills": cfg.skills.model_dump()}}  # fmt: skip
 
 
 def _nonneg(v: str | None, default: float) -> float | None:
     return default if v is None else finite_nonneg(v)
 
 
-def create_app(run_dir: str | Path, cfg: UIConfig | None = None, *, live: bool = False) -> Any:
-    """FastAPI app replaying ``run_dir``, or watching it while an episode writes it (``live=True``); see the module
-    docstring for the routes and the WebSocket protocol.
+def create_app(run_dir: str | Path | None = None, cfg: UIConfig | None = None, *, live: bool = False,
+               harness: Any = None) -> Any:  # fmt: skip
+    """FastAPI app replaying ``run_dir``, or watching it while an episode writes it (``live=True``), or the chat page
+    that starts runs itself (``harness``: a :class:`~agentic_humanoids.ui.harness.Harness`; ``run_dir`` unused). See
+    the module docstring for the routes and the WebSocket protocol.
 
     Example: see the module docstring.
     """
-    from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
+    from fastapi import Body, FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
     from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
     from fastapi.staticfiles import StaticFiles
 
     cfg = cfg or load_ui_config()
-    run: Any = LiveRun(run_dir, cfg) if live else ReplayRun(run_dir, cfg)
+    if harness is None and run_dir is None:
+        raise ValueError("create_app needs a run folder (replay / live) or a harness")
+    fixed: Any = None if harness is not None else (LiveRun(run_dir, cfg) if live else ReplayRun(run_dir, cfg))
+    live = live or harness is not None
     app = FastAPI(title="agentic_humanoids UI", docs_url=None, redoc_url=None)
-    app.state.run = run
+    app.state.run = fixed
+    app.state.harness = harness
     app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+
+    def cur() -> Any:
+        """The run the routes serve: the fixed one, or the harness's current run (None before the first start)."""
+        if harness is None:
+            return fixed
+        harness.check()
+        return harness.run
+
+    def need_run() -> Any:
+        run = cur()
+        if run is None:
+            raise HTTPException(404, "no run yet: start one from the page")
+        return run
 
     @app.get("/")
     def index() -> FileResponse:
@@ -266,18 +307,28 @@ def create_app(run_dir: str | Path, cfg: UIConfig | None = None, *, live: bool =
 
     @app.get("/api/run")
     def api_run() -> JSONResponse:
-        return JSONResponse(run.summary())
+        run = cur()
+        out = idle_summary(cfg) if run is None else run.summary()
+        if harness is not None:
+            out["harness"] = harness.status()
+        return JSONResponse(out)
 
     @app.get("/api/events")
     def api_events(resume_from: int = 0) -> JSONResponse:
         if resume_from < 0:
             raise HTTPException(400, "resume_from must be >= 0")
+        run = cur()
+        if run is None:
+            return JSONResponse([])
         if live:
             run.refresh()
         return JSONResponse(events_from(run.events, resume_from))
 
     @app.get("/api/state")
     def api_state() -> JSONResponse:
+        run = cur()
+        if run is None:
+            return JSONResponse({"rows": []})
         if live:
             run.refresh()
             return JSONResponse({"rows": list(run.state_rows)})
@@ -289,10 +340,36 @@ def create_app(run_dir: str | Path, cfg: UIConfig | None = None, *, live: bool =
 
     @app.get("/video/{name}")
     def video(name: str) -> FileResponse:
-        p = video_file(run.run_dir, name)
+        p = video_file(need_run().run_dir, name)
         if p is None:
             raise HTTPException(404, f"no video {name!r} in this run")
         return FileResponse(p, media_type="video/mp4")
+
+    if harness is not None:
+        from agentic_humanoids.ui.harness import HarnessError
+
+        @app.post("/api/start")
+        def api_start(body: dict = Body(...)) -> JSONResponse:  # noqa: B008 - FastAPI's way to read a JSON body
+            try:
+                return JSONResponse(harness.start(body.get("instruction"), body.get("layout")))
+            except HarnessError as e:
+                return JSONResponse(e.detail, status_code=e.status)
+
+        @app.post("/api/stop")
+        def api_stop() -> JSONResponse:
+            try:
+                return JSONResponse(harness.stop())
+            except HarnessError as e:
+                return JSONResponse(e.detail, status_code=e.status)
+
+    async def wait_for_run() -> Any:
+        """Harness: the current run, waiting (up to ``live.wait_for_run_s``) while there is none yet."""
+        t0 = time.monotonic()
+        while True:
+            run = await asyncio.to_thread(cur)
+            if run is not None or time.monotonic() - t0 > cfg.live.wait_for_run_s:
+                return run
+            await asyncio.sleep(cfg.live.poll_s * 5)
 
     async def ws(websocket: WebSocket) -> None:
         q = websocket.query_params
@@ -302,6 +379,11 @@ def create_app(run_dir: str | Path, cfg: UIConfig | None = None, *, live: bool =
             await websocket.close(code=1008)
             return
         await websocket.accept()
+        run = fixed if harness is None else await wait_for_run()
+        if run is None:  # harness: no run was started while this socket waited
+            with contextlib.suppress(WebSocketDisconnect, RuntimeError):
+                await websocket.send_json({"type": "end", "last_seq": None, "n_events": 0, "finished": False})
+            return
         evs = events_from(run.events, int(start))
         gaps = replay_delays(evs, 1.0, cfg.replay.min_gap_s, cfg.replay.max_gap_s)  # speed applied by ReplayControl
         ctl = ReplayControl(speed, cfg.server.poll_s, cfg.replay.min_speed)
@@ -337,7 +419,7 @@ def create_app(run_dir: str | Path, cfg: UIConfig | None = None, *, live: bool =
         reader = asyncio.create_task(commands())
         if live:
             try:
-                await _live_stream(websocket, send, reader, ctl, int(start), q.get("state_from"))
+                await _live_stream(run, send, reader, ctl, int(start), q.get("state_from"))
             except (WebSocketDisconnect, RuntimeError):
                 return
             finally:
@@ -360,7 +442,7 @@ def create_app(run_dir: str | Path, cfg: UIConfig | None = None, *, live: bool =
         finally:
             reader.cancel()
 
-    async def _live_stream(websocket: Any, send: Any, reader: Any, ctl: ReplayControl, start: int,
+    async def _live_stream(run: Any, send: Any, reader: Any, ctl: ReplayControl, start: int,
                            state_from: str | None) -> None:  # fmt: skip
         sf = _nonneg(state_from, 0.0)
         k_state = 0 if sf is None else int(sf)
@@ -374,6 +456,8 @@ def create_app(run_dir: str | Path, cfg: UIConfig | None = None, *, live: bool =
         while True:
             if reader.done():  # the browser went away
                 return
+            if harness is not None:
+                await asyncio.to_thread(harness.check)  # a job that died / was stopped gets its closing events
             run.refresh()
             if k_state < len(run.state_rows):
                 rows = run.state_rows[k_state:]
@@ -410,7 +494,7 @@ def create_app(run_dir: str | Path, cfg: UIConfig | None = None, *, live: bool =
         def live_frame(camera: str) -> Response:
             if not valid_camera_name(camera):
                 raise HTTPException(404, "bad camera name")
-            got = LiveFrames(run.run_dir, cfg.live.frame_recent).latest(camera)
+            got = LiveFrames(need_run().run_dir, cfg.live.frame_recent).latest(camera)
             if got is None:
                 return Response(status_code=204)
             name, data, mtime = got
@@ -421,6 +505,7 @@ def create_app(run_dir: str | Path, cfg: UIConfig | None = None, *, live: bool =
             if not valid_camera_name(camera):
                 raise HTTPException(404, "bad camera name")
             lc = cfg.live
+            run = need_run()
             frames = LiveFrames(run.run_dir, lc.frame_recent)
 
             async def gen() -> Any:

@@ -27,7 +27,8 @@ Example:
 
 UI events (M7): with an :class:`~agentic_humanoids.common.events.EventEmitter` (``AgentLoop(events=...)``, ``run(...,
 events=...)`` or the environment's own ``env.events``) the loop emits ``session_state`` and ``user_message`` at the
-start, ``agent_text`` per turn, ``tool_call_start`` (``attempt`` counts calls with the same tool and arguments; ``retry_of`` names the previous one
+start, ``agent_prompt`` before every model request (what the loop sends: the messages added since the previous request
+and, when it changed, the tool list; :func:`prompt_event_fields`), ``agent_text`` per turn, ``tool_call_start`` (``attempt`` counts calls with the same tool and arguments; ``retry_of`` names the previous one
 when it failed) and
 ``tool_call_result`` per call (events the environment emits inside a call carry its ``call_id``), ``error`` for a
 reply without a tool call or a provider failure, and ``session_state`` + ``task_complete`` (always last) at the end.
@@ -61,7 +62,8 @@ from agentic_humanoids.common.events import EventEmitter, emitter_of
 from agentic_humanoids.schemas import SceneGraph
 from agentic_humanoids.schemas.base import AHModel
 
-__all__ = ["ToolResult", "ToolEnv", "LoopStep", "LoopResult", "AgentLoop", "scene_view", "tool_kind", "BUILTIN_TOOLS"]
+__all__ = ["ToolResult", "ToolEnv", "LoopStep", "LoopResult", "AgentLoop", "scene_view", "tool_kind", "BUILTIN_TOOLS",
+           "prompt_event_fields"]
 
 Observer = Callable[[str, dict[str, Any]], None]
 
@@ -80,6 +82,50 @@ def tool_kind(name: str, known: bool = True) -> str:
     if name in BUILTIN_TOOLS:
         return BUILTIN_TOOLS[name]
     return "skill" if known else "unknown"
+
+
+def _cut_text(v: Any, cap: int) -> tuple[Any, int, bool]:
+    if not isinstance(v, str):
+        return v, 0, False
+    return (v if len(v) <= cap else v[: max(cap - 3, 0)] + "..."), len(v), len(v) > cap
+
+
+def prompt_event_fields(messages: list[dict[str, Any]], start: int, tools: list[dict[str, Any]],
+                        prev_tool_names: list[str] | None, cap: int) -> dict[str, Any]:  # fmt: skip
+    """Fields of an ``agent_prompt`` UI event: the messages from ``messages[start:]`` (the ones added since the last
+    request), each content cut to ``cap`` characters; the tool specs when their names differ from ``prev_tool_names``
+    (None = first request); ``chars`` = characters of the whole request (every message content + tools as JSON).
+
+    Example:
+        >>> msgs = [{"role": "system", "content": "s" * 10}, {"role": "user", "content": "<instruction>sort</instruction>"}]
+        >>> tools = [{"name": "perceive", "description": "look", "parameters": {"type": "object"}}]
+        >>> f = prompt_event_fields(msgs, 0, tools, None, cap=8)
+        >>> [m["content"] for m in f["messages"]], f["messages"][1]["chars"], f["messages"][1]["truncated"]
+        (['sssss...', '<inst...'], 31, True)
+        >>> f["n_messages"], f["tool_names"], f["tools"][0]["name"], f["chars"] > 41
+        (2, ['perceive'], 'perceive', True)
+        >>> prompt_event_fields(msgs, 2, tools, ["perceive"], cap=8)["tools"] is None   # unchanged tool list
+        True
+    """
+    out = []
+    for m in messages[start:]:
+        content, n, cut = _cut_text(m.get("content"), cap)
+        pm: dict[str, Any] = {"role": m["role"], "content": content, "chars": n, "truncated": cut}
+        for k in ("name", "tool_call_id"):
+            if m.get(k) is not None:
+                pm[k] = m[k]
+        if m.get("tool_calls"):
+            pm["tool_calls"] = [{"id": c.get("id"), "name": c.get("name"), "arguments": c.get("arguments")}
+                                for c in m["tool_calls"]]  # fmt: skip
+        out.append(pm)
+    names = [t.get("name") for t in tools]
+    full = None
+    if prev_tool_names is None or names != prev_tool_names:
+        full = [{"name": t.get("name"), "description": _cut_text(t.get("description"), cap)[0],
+                 "parameters": t.get("parameters")} for t in tools]  # fmt: skip
+    chars = sum(len(m["content"]) for m in messages if isinstance(m.get("content"), str))
+    chars += len(json.dumps(tools, sort_keys=True, default=str))
+    return {"messages": out, "n_messages": len(messages), "tool_names": names, "tools": full, "chars": chars}
 
 
 class ToolResult(AHModel):
@@ -259,6 +305,7 @@ class AgentLoop:
         n_calls = n_fail = consecutive = turn = 0
 
         history: dict[str, list[tuple[str, bool]]] = {}  # (tool, args) -> [(call id, ok)]: attempt / retry_of
+        sent_upto, sent_tools = 0, None  # agent_prompt: messages / tool names already shown in an earlier request
 
         def finish(status: str, reason: str, summary: str | None = None, error: ErrorInfo | None = None) -> LoopResult:
             res = LoopResult(status=status, stop_reason=reason, summary=summary, steps=steps, turns=turn,
@@ -277,9 +324,15 @@ class AgentLoop:
                 return finish("budget_exhausted", "wall_s")
             turn += 1
             specs = {t.name: t for t in derive_tools(self.registry, scene, self.cfg.tools)}
+            neutral = [t.to_neutral() for t in specs.values()]
+            if self._em is not None:
+                pf = prompt_event_fields(messages, sent_upto, neutral, sent_tools, self._em.cfg.max_prompt_chars)
+                self._ui("agent_prompt", turn=turn, **pf, model=self.cfg.request_model,
+                         provider=getattr(self.provider, "name", None))  # fmt: skip
+                sent_upto, sent_tools = len(messages), pf["tool_names"]
             try:
                 resp = self.provider.complete(
-                    messages, [t.to_neutral() for t in specs.values()], None, self.cfg.temperature,
+                    messages, neutral, None, self.cfg.temperature,
                     model=self.cfg.request_model, metadata={"turn": turn},
                 )  # fmt: skip
             except AHError as e:
