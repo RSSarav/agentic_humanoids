@@ -170,6 +170,39 @@ what the code writes (wall-clock fields aside).
   cards appeared, with the failed place card in red showing `TARGET_UNREACHABLE`, `out_of_reach` and
   `still holding cube_green`. The task verdict showed 3/3 correct, and the canvas showed the cubes in their buckets.
 
+## Measured (M9, live mode)
+
+Two live Claude sorts (`run_episode.py --isaac --agent claude_cli`, `t200_sort` layout 0 seed 0, the `claude` CLI on
+`PATH`, model reported by the provider `claude-haiku-5-5`), Isaac RTX run video on (world + close-up + hand, 1280x720,
+`AH_ISOLATE=bwrap`), one GPU of the cluster, the live server (`serve.py --live`) on the same host. Perception = simulator
+ground truth (privileged); grasp = attachment abstraction. Clients: `scripts/ui/measure_live.py` on the cluster
+(loopback) and on the laptop through `ssh -N -L 8200:localhost:8200`, connected before the episode started.
+
+| | Run 1 | Run 2 |
+|---|---|---|
+| Sort outcome | 2/3 correct, `agent:report_infeasible` (the robot fell during a `place` into `bucket_blue`, `ABORTED`; Claude then reported it infeasible) | 2/3 correct, `agent:report_infeasible` (`cube_blue` pick failed twice, not placed) |
+| Events / state rows written | 103 / 1211 | 115 / 1041 |
+| Emit-to-browser latency, cluster loopback (ms) | p50 10.5, p90 21.0, p99 23.4, max 60.6 (n 103) | p50 10.0, p90 20.2, p99 22.7, max 53.0 (n 115) |
+| of which server side (emit → `t_send`, ms) | p50 10.1, p90 20.7 | p50 9.6, p90 19.8 |
+| Emit-to-browser latency, laptop through `ssh -L` (ms, clock offset removed) | p50 29.8, p90 52.2, p99 163.6, max 165.8 (n 103) | no result: the client died twice on a WebSocket keepalive timeout while the SSH tunnel stalled (the server answered on the cluster in 2-3 ms throughout) |
+| State-row lag, loopback (ms) | p50 11.8, p90 20.4 | p50 11.2, p90 19.9 (1023 of 1041 rows: 18 were written after `task_complete`, when the live socket ends) |
+| Live camera `world`, loopback | **broken**: 259 of 3026 frames delivered (index.jsonl lag, fixed) | 2559 frames delivered, 0 skipped; 1-s bins with a frame: p50 2 fps (max 3); frame age p50 16.9 ms, p99 30.2 ms. The last 3 frames were re-sent ~214 s old during the `frames/` cleanup (fixed after the run: frames only move forward, unit-tested) |
+| Frames produced by the sim | 1.85 frames/s median while stepping: the sim ran 3.7 steps/s (p10 2.9, p90 4.5) with the three RTX cameras; 1658 of 2192 s were spent stepping | same setup |
+| Replay of the fetched run on the laptop (`measure_live.py --replay-check`) | 103 of 103 events identical to what the laptop received live; page rendered in headless Chrome: 20 tool calls, 6 failures, all cards | 115 of 115 identical to what the cluster client received live |
+
+**StateSampler cost** (run 2, after the sort, sim reset to a standing robot, `--steps-probe 4 --steps-probe-hold-s 5`,
+on/off order shuffled per round, paired per round):
+
+| Run video | Sampler on (median steps/s) | Sampler off | Paired slowdown median (min, max) | Sampler time per step |
+|---|---|---|---|---|
+| on (as in a live run) | 4.37 | 4.53 | 3.2% (1.5%, 4.6%) | 1.84 ms |
+| off | 8.22 | 8.36 | 1.0% (-8.2%, 4.9%) | 0.25 ms |
+
+The target was a slowdown of 5% or less: met in the medians and in every paired round, but the video-off spread (-8.2%
+to 4.9%) shows that 4 rounds of 5 s cannot resolve a 1% effect. The live camera's fps is set by the sim: about 2 new
+frames per second while it steps, none while Claude is deciding. The emit-to-browser latency is mostly the server's
+20 ms poll (`live.poll_s`).
+
 ## Tests
 
 `tests/unit/test_ui_live.py` (CPU, M9): a run folder that grows while a live socket is open is streamed in seq order,
