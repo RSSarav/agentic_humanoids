@@ -314,7 +314,7 @@ def pick_tracked_records(task: str, rows: list[dict[str, Any]], lift_min_m: floa
             oc = "attached_not_picked" if x.get("attached") else "no_attach"
         out.append({
             "grid": f"pick/{task}", "cell_id": re.sub(r"_s\d+$", "", str(x.get("run_id"))),
-            "seed": int(x.get("seed", 0)), "skill_id": x.get("skill_id"), "target": x.get("object_xy") or x.get("object_id"),
+            "seed": int(x.get("seed") or 0), "skill_id": x.get("skill_id"), "target": x.get("object_xy") or x.get("object_id"),
             "arm": x.get("side"), "request": req, "refusal": f"{err}: {x.get('error_reason')}" if refused else None,
             "source": "refusal" if refused else (api1.get("source") or "none"),
             "gen_s": _f((x.get("timings") or {}).get("generation_s")), "tracked": executed, "fell": x.get("fell") if executed else None,

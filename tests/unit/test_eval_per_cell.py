@@ -38,7 +38,7 @@ def test_press_records_outcomes():
 
 
 def test_pick_tracked_records_refusal_and_attach():
-    rows = [{"run_id": "t062_F0", "layout": 0, "seed": 0, "skill_id": "pick_ground", "status": "ERROR", "executed": False,
+    rows = [{"run_id": "t062_F0", "seed": None, "skill_id": "pick_ground", "status": "ERROR", "executed": False,
              "error": "TARGET_UNREACHABLE", "error_reason": "out_of_workspace", "api1": {}},
             {"run_id": "t062_P1_s0", "layout": 1, "seed": 0, "skill_id": "pick_ground", "status": "TASK_FAILED", "executed": True,
              "fell": False, "attached": True, "success": False, "max_lift_m": 0.01, "api1": {"source": "bank"},
