@@ -379,7 +379,7 @@ workstation for a simulated run (one GPU, no `bwrap`):
 
 ```bash
 PATH="<dir of the claude CLI>:$PATH" .envs/sonic/bin/python scripts/ui/serve.py --harness \
-  --set harness.gpus=[0] harness.isolate= &
+  --set harness.gpus=[0] "harness.isolate=''" &
 sleep 5; xdg-open http://127.0.0.1:8200          # type the task, press Start
 .envs/sonic/bin/python scripts/ui/serve.py --replay tests/fixtures/ui/sort3_out_of_reach --port 8201   # smoke test, no GPU
 ```
