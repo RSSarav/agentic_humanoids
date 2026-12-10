@@ -19,8 +19,9 @@ Usage:
 Agent-driven sort (plan M6; Claude chooses every skill call, ``sort.agent`` in ``configs/orchestrator_pick.yaml``):
     AH_ISOLATE=bwrap scripts/remote/clifford/run_job.sh 0 logs/sort_agent_L0.log env PYTHONPATH=src .envs/sonic/bin/python scripts/orchestrator/sort_run.py --agent claude_cli --out runs/orchestrator/sort/agent_v1 --layouts 0 --hard-exit --run-timeout-s 900 --resume
 CPU dry run (kinematic fake, no physics):  .envs/sonic/bin/python scripts/orchestrator/sort_run.py --fake --out runs/orchestrator/sort/fake
-Pre-pick posture / standoff (wave4 posture fix; defaults in configs/orchestrator_pick.yaml): ``--set sort.standoff_back_m=0.0``
-spawns at the sort stance (posture only), ``--set execution.settle_pose=standing sort.standoff_back_m=0.0`` = before the fix.
+Pre-pick posture / standoff (wave4 posture fix; defaults in configs/orchestrator_pick.yaml): the default spawns at the sort
+stance (``sort.standoff_back_m`` 0); ``--set sort.standoff_back_m=0.03`` spawns 3 cm behind it;
+``--set execution.settle_pose=standing`` = before the fix.
 
 Example output line (one per episode):
     {"run_id": "t200_sort_L0_s0", "success": true, "n_correct": 3, "failure": null, "wall_s": 412.3, ...}

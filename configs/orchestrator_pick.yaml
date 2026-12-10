@@ -316,10 +316,11 @@ execution:
                                 # Measured with bank_frame0 (Isaac, 24482cc, L0 s0, posture_a/b/c): object_settle moves the pelvis
                                 # +24.9 / +26.8 / +26.7 mm forward (x 0.2801->0.3050, 0.2351->0.2619, 0.2501->0.2768), generation_hold
                                 # about -2.5 mm; SONIC ends the holds at knee 0.296-0.304 rad (ref 0.42), hip pitch -0.122..-0.125 (ref -0.20)
-  fake_settle_lean_m: 0.024     # CPU fake only (KinematicPickRuntime; sort_run.py / pick_run.py --fake-settle-lean-m overrides): one-off
-                                # forward pelvis move when the fake first holds pick-bank frame 0 (not under standing). Measured
-                                # (Isaac, 24482cc, L0 s0): first-pick planning pelvis +22.3 / +24.5 / +25.3 mm from the spawn
-                                # (posture_a / b / c = sort.standoff_back_m 0 / 0.045 / 0.03)
+  fake_settle_lean_m: 0.024     # CPU fake only (KinematicPickRuntime; sort_run.py --fake-settle-lean-m, pick_run.py --set
+                                # execution.fake_settle_lean_m=<v> override): one-off forward pelvis move when the fake first
+                                # holds pick-bank frame 0 (not under standing). 0.024 = mean of the measured first-pick planning
+                                # pelvis moves from the spawn, +22.3 / +24.5 / +25.3 mm (Isaac, 24482cc, L0 s0; posture_a / b / c
+                                # = sort.standoff_back_m 0 / 0.045 / 0.03)
   object_settle_s: 0.6          # objects settle on their support after a layout is written
   generation_hold_s: 1.0        # hold while API-1 answers (sim paused; bank 1-7 s wall)
   max_segment_s: 40.0
@@ -429,19 +430,16 @@ tasks:                          # seeded runs (scripts/orchestrator/pick_run.py)
 
 sort:                           # sort scene (orchestrator.pick.scenes.sort_scene)
   stance_xy_yaw: [0.28, 0.0, 0.0]  # pelvis pose the layouts are relative to: cube strip centre x (0.61) - approach.calib_target_x_m (0.33).
-                                # Buckets (sort_bins.yaml sites) and the table stay here; only the robot's spawn stands back:
-  standoff_back_m: 0.045        # the robot spawns this far behind stance_xy_yaw (along its heading). PENDING the Isaac A/B
-                                # (posture_a/b/c, pick/README.md): the value may change when posture_c ends. Derivation: with settle_pose
-                                # bank_frame0 the first-pick planning pelvis stands +22.3 / +24.5 / +25.3 mm ahead of the spawn
-                                # (Isaac, 24482cc, L0 s0; standoff 0 / 0.045 / 0.03); later picks before the fix stood a median
-                                # +29.6 mm ahead (base_v2 L0-L5 s0-s2 + integ_v1 L0 s0; a recount gave +29.2). The 44.8 mm median
-                                # later-minus-first difference of those runs is NOT the lean: ~15 mm of it was the standing-posture
-                                # setback (first picks -16.6..-13.1 mm) that bank_frame0 removes. First-pick pelvis vs
-                                # stance_xy_yaw: +22.3 mm at 0, -4.7 at 0.03, -20.5 at 0.045. Isaac sort (L0 s0, n=1, Claude
-                                # agent): 0 -> 3/3 cubes, 6 calls, no failures; 0.045 -> 2/3 (green pick: palm never in range 4x,
-                                # then report_infeasible); 0.03 -> red + green ok (green place after shift_stance + near_edge), blue pick
-                                # failing (run not finished). Place reach (place IK box) of all 18 bucket sites holds at the
-                                # margin tier for a pelvis -0.03..+0.02 m off stance_xy_yaw. CPU fake sort: pick/README.md
+                                # Buckets (sort_bins.yaml sites) and the table stay here; only the robot's spawn may stand back:
+  standoff_back_m: 0.0          # the robot spawns this far behind stance_xy_yaw (along its heading); 0 = at the stance. Isaac A/B
+                                # (24482cc, sort_run.py --agent claude_cli --limit 1 = L0 s0, n=1 per value, one layout):
+                                # 0 -> 3/3 cubes, 6 calls, no failures; 0.03 -> 2/3 (blue pick failed 4x, then agent
+                                # report_infeasible); 0.045 -> 2/3 (green pick failed 4x, then report_infeasible). 0 is the
+                                # only value measured 3/3 in Isaac. CPU fake (6 layouts x 3 seeds, lean 0.024): 0 -> 12/18 sorts
+                                # 47/54 cubes; 0.03 -> 16/18, 52/54; 0.045 -> 14/18, 48/54. The fake ranks them differently and
+                                # does not reproduce Isaac (at L0 s0 it sorts 3/3 at all three; Isaac failed 0.03 and 0.045). First-pick
+                                # planning pelvis vs stance_xy_yaw (Isaac): +22.3 mm at 0, -4.7 at 0.03, -20.5 at 0.045. Kept
+                                # as a setting (--set sort.standoff_back_m=<v>); pick/README.md "Pre-pick posture and sort standoff"
   stand_m: 0.5                  # stand height for a site without its own stand_m (sort_bins.yaml sites set 0.3 / 0.5; rim 0.662 m @0.5)
   colors: [red, green, blue]    # bucket / cube colours; layout L gives site i the colour colors[(i + L) % 3] (rotate_colors)
   rotate_colors: true

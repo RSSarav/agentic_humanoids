@@ -263,7 +263,8 @@ def test_resolve_correction_diverges_under_sonic_joint_caps():
     """The measured failure on the fake: with SONIC's joint stops the unboxed place IK commands poses the arm does not
     reach, and the IK re-solve correction jumps arm branches (> 90 deg) and ends further off: refused out_of_reach.
     Pinned to the geometry it was measured in (pelvis at the sort stance, no settle lean; before the wave4 posture fix):
-    from the default spawn (standoff 0.045, lean 0.024) the legacy correction ends inside the opening (45 mm off)."""
+    from standoff 0.045 with lean 0.024 (the default spawn at 2d1ae7b) the legacy correction ended inside the opening
+    (45 mm off)."""
     pc = load_pick_config(_LEGACY)
     place, rt = _sort_place(pc, 4, "cube_blue", cap=_SONIC_CAP, spawn=pc.sort.stance_xy_yaw, lean=0.0)
     pe = place.provenance.extra

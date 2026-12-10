@@ -65,7 +65,7 @@ def test_settle_reference_standing_and_missing_bank(tmp_path):
 
 def test_config_defaults():
     c = load_pick_config()
-    assert c.execution.settle_pose == "bank_frame0" and c.sort.standoff_back_m == pytest.approx(0.045)
+    assert c.execution.settle_pose == "bank_frame0" and c.sort.standoff_back_m == 0.0  # Isaac A/B: 0 sorted 3/3 (pick/README.md)
     from agentic_humanoids.orchestrator.pick.config import ExecCfg, SortCfg
 
     assert ExecCfg().settle_pose == "standing" and SortCfg().standoff_back_m == 0.0  # model defaults = before the fix
@@ -152,14 +152,16 @@ def test_ready_without_reference_uses_settle_pose(bank, pose):
 
 
 def test_standoff_moves_only_the_spawn():
-    c, c0 = load_pick_config(), load_pick_config(["sort.standoff_back_m=0.0"])
+    c, c0 = load_pick_config(["sort.standoff_back_m=0.045"]), load_pick_config()  # default 0: spawn at the stance
     assert sort_spawn_xy_yaw(c) == (0.235, 0.0, 0.0) and sort_spawn_xy_yaw(c0) == (0.28, 0.0, 0.0)
     assert task_spawn_xy_yaw(c, "t200_sort") == (0.235, 0.0, 0.0) and task_spawn_xy_yaw(c, "t061") == (-0.5, 0.0, 0.0)
+    assert task_spawn_xy_yaw(c0, "t200_sort") == (0.28, 0.0, 0.0)
     for L in range(6):
         s, s0 = sort_scene(c, L), sort_scene(c0, L)
         assert s.extras["containers"] == s0.extras["containers"]  # buckets stay with the table
         assert [o.pos for o in s.objects] == [o.pos for o in s0.objects]  # cubes, stands, table too
         assert s.extras["sort"]["spawn_xy_yaw"] == [0.235, 0.0, 0.0] and s.extras["sort"]["standoff_back_m"] == 0.045
+        assert s0.extras["sort"]["spawn_xy_yaw"] == [0.28, 0.0, 0.0] and s0.extras["sort"]["standoff_back_m"] == 0.0
     with pytest.raises(ValueError):
         TaskCfg(scene="sort", spawn_xy_yaw=(0.28, 0.0, 0.0))
     with pytest.raises(ConfigError):
@@ -170,7 +172,7 @@ def test_sort_begin_settles_in_pick_posture_at_the_standoff_spawn(bank):
     from agentic_humanoids.orchestrator.pick.execute import PickRuntime
     from agentic_humanoids.orchestrator.pick.sort import _begin
 
-    pc = load_pick_config()
+    pc = load_pick_config(["sort.standoff_back_m=0.045"])  # a non-zero standoff (the default is 0)
     rt = PickRuntime.from_config(KinematicPickRuntime(pc, sort_scene(pc, 0), settle_lean_m=0.032), pcfg=pc, walk=False)
     rt.sim._settle = settle_reference(pc, bank=bank)
     sx, ws, p_start = _begin(rt, 0, sort_spawn_xy_yaw(pc), True)
