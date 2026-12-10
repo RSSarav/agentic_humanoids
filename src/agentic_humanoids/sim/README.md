@@ -212,8 +212,9 @@ for dynamic props, `prop_probe_*`, `grasp_active`, `attached` (object index + 1,
   say "attachment grasp".
 
 ## Known limits
-- **Attachment grasp, not a finger grasp**: the object is driven kinematically while attached (gravity off, pose written
-  every 20 ms); disclose in every result. Scripted smoke tests use a kinematic palm probe, not the robot hand.
+- **Attachment grasp is the default, not a finger grasp**: in `grasp_mode: attach` the object is driven kinematically
+  while attached (gravity off, pose written every 20 ms); disclose in every result. `grasp_mode: physics` (section 4b)
+  holds by finger contact and friction only; it stays opt-in until its pick numbers match attach. Scripted smoke tests use a kinematic palm probe, not the robot hand.
 - Kick: at the kick frame of the 68 shipped Kick_sim2 imports the right_ankle_roll_link origin is 0.29-0.87 m above the
   ground (lowest foot point 0.24-0.82 m; `scripts/sim/measure_kick_placements.py`), an aerial target, so the
   motion-placed ball floats (gravity off until first touch); the foot velocity points steeply down in 39/68 clips.

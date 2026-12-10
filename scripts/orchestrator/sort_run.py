@@ -8,7 +8,8 @@ ground truth (privileged, stated in every row). Scene: ``tasks.t200_sort`` of ``
 One Isaac process for the listed layouts (props fixed per process; layouts move them). Every episode writes
 ``<out>/<run_id>/`` (one sub-directory per skill) and one JSON row in ``<out>/rows.jsonl``; ``<out>/summary.json`` has
 the full-sort success with its Wilson 95% CI, the mean cubes correct, the per-skill success, the failure histogram,
-stance shifts, pelvis drift and wall times. **Grasp = attachment abstraction** (SONIC's G1 has fixed Dex3 fingers).
+stance shifts, pelvis drift and wall times. **Grasp mode** is disclosed in every row: attachment abstraction by default;
+``--set grasp.mode=physics`` = articulated Dex3 fingers, friction-only hold (``sim/README.md`` section 4b).
 **Video**: as ``pick_run.py`` (``configs/ui.yaml`` preset ``sort``: world + overhead close-up + composite, RTX needs
 ``AH_ISOLATE=bwrap`` on clifford); ``--no-video`` turns it off. Stall guard and ``--resume`` as ``pick_run.py``.
 

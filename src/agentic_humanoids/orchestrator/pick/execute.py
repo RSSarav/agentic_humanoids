@@ -1,8 +1,10 @@
 """API-2 for picks and place (issues 061, 062, 083): ``execute_pick_skill(SkillRequest, runtime) -> ExecutionResult``.
 
 Reached through ``orchestrator.execute_skill.execute_skill`` (registration: ``PICK_SKILLS`` are dispatched here) or
-called directly. In-process, synchronous, never raises. **Grasp = attachment abstraction** (SONIC's G1 has fixed Dex3
-fingers; sim 141 welds the object to the palm point inside the grasp window) - stated in ``provenance.extra``.
+called directly. In-process, synchronous, never raises. **Grasp mode** (stated in ``provenance.extra["grasp_mode"]``):
+``attach`` (default; SONIC's G1 has fixed Dex3 fingers and sim 141 welds the object to the palm point inside the grasp
+window) or ``physics`` (articulated Dex3 fingers closed by PD at the grasp and opened at place release; friction-only
+hold, no attachment), chosen by ``grasp.mode`` / ``configs/sim/grasp.yaml``.
 
 ``pick_side_table`` (061, profile ``table``) / ``pick_ground`` (062, profile ``ground``):
 

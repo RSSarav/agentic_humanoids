@@ -1,4 +1,10 @@
-"""Attachment grasp in Isaac Lab (issue 141): kinematic follow + optional weight on the robot hand (sonic env).
+"""Grasp drivers in Isaac Lab (sonic env): attachment grasp (issue 141) and physics finger grasp (wave 6).
+
+``grasp_mode: attach`` -> :class:`IsaacAttachDriver`; ``grasp_mode: physics`` -> :class:`IsaacFingerGraspDriver`, which
+only commands the articulated Dex3 fingers (``dex3_hand.FingerDriver``) and never moves the object: the object is held by
+finger/palm contact and friction alone, with gravity on.
+
+Attachment grasp: kinematic follow + optional weight on the robot hand.
 
 ``IsaacAttachDriver.step`` runs one :class:`~agentic_humanoids.sim.grasp.AttachGrasp` per env. While an object is
 attached, its gravity is switched off and every control step its pose is written to ``palm @ rel`` (attach-time

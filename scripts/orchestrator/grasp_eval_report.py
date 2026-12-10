@@ -9,8 +9,12 @@ Per cell (``<out>/<run_id>/{pick,place}/telemetry.npz`` + ``result.json``), from
   the end of that hold window;
 * ``hand_pen_mm`` / ``hand_pen_body``: deepest hand-hull vertex inside the table-top slab over the whole cell (per-link
   Dex3 hulls, ``sim.penetration``); ``cube_pen_mm``: deepest corner of ANY cube inside the slab;
-* pick / place success (detectors), fall, ``tracking_err_mm`` (pick result), finger closure + contact force at the
-  hold start (physics).
+* pick / place success (detectors), fall, ``tracking_err_mm`` (pick result), ``joint_track_err_deg`` (SONIC body
+  tracking over the pick: mean ``|q - q_ref|`` over the 29 joints and all steps), ``pelvis_z_min_m``, finger closure +
+  contact force at the hold start (physics).
+
+A cell whose pick ended before execution (no telemetry, e.g. approach ``out_of_workspace``) is reported as
+``{"not_executed": <failure_mode>}`` and counted separately (``not_executed`` in the summary): no grasp was attempted.
 
 Usage (sonic env; or any env with numpy/pydantic/scipy-free imports):
     .envs/sonic/bin/python scripts/orchestrator/grasp_eval_report.py runs/orchestrator/pick/real_grasp_physics_v1 \
@@ -68,8 +72,11 @@ def cell_metrics(cell: Path, slab, sizes: dict, lift_m: float, hold_s: float, pa
     pick = json.loads((cell / "pick" / "result.json").read_text())
     tel_p = cell / "place" / "telemetry.npz"
     tel_p = tel_p if tel_p.exists() else cell / "pick" / "telemetry.npz"
-    z = np.load(tel_p, allow_pickle=False)
     ex = pick["provenance"]["extra"]
+    if not tel_p.exists():  # the pick ended before execution (e.g. approach out_of_workspace): no grasp to measure
+        gm = "physics" if str(ex.get("grasp_mode", "")).startswith("physics") else "attach"
+        return {"run": f"{cell.parent.name}/{cell.name}", "grasp_mode": gm, "not_executed": ex.get("failure_mode") or pick.get("status")}
+    z = np.load(tel_p, allow_pickle=False)
     oid = ex.get("object_id")
     ids = [str(x) for x in z["object_ids"]]
     j = ids.index(oid)
@@ -120,6 +127,10 @@ def cell_metrics(cell: Path, slab, sizes: dict, lift_m: float, hold_s: float, pa
            "slip_mm": slip, "hand_pen_mm": round(1000 * hand_pen, 1), "hand_pen_body": body, "cube_pen_mm": round(1000 * cube_pen, 1),
            "cube_pen_obj": cube_who, "tracking_err_mm": m.get("tracking_err_mm"),
            "ever_weld": bool(gm == "attach" and (z["attached"] >= 0).any())}  # fmt: skip
+    if "q_ref" in z.files:  # SONIC body tracking over the whole pick: mean |q - q_ref| over the 29 joints and all steps
+        zp = np.load(cell / "pick" / "telemetry.npz", allow_pickle=False)
+        out["joint_track_err_deg"] = round(float(np.degrees(np.abs(zp["q"] - zp["q_ref"]).mean())), 2)
+        out["pelvis_z_min_m"] = round(float(zp["root_pos"][:, 2].min()), 3)
     if "finger_contact_n" in z.files and n > 0:
         out["finger_contact_n_at_lift"] = round(float(z["finger_contact_n"][s]), 2)
         out["finger_closure_at_lift"] = round(float(z["finger_closure"][s, side_i]), 3)
@@ -153,15 +164,19 @@ def main() -> int:
             print(json.dumps(r), flush=True)
     summ = {}
     for gm in sorted({r.get("grasp_mode") for r in rows if "grasp_mode" in r}):
-        rr = [r for r in rows if r.get("grasp_mode") == gm]
+        rn = [r for r in rows if r.get("grasp_mode") == gm and "not_executed" in r]
+        rr = [r for r in rows if r.get("grasp_mode") == gm and "not_executed" not in r]
         def mx(k):
             v = [r[k] for r in rr if r.get(k) is not None]
             return max(v) if v else None
-        summ[gm] = {"cells": len(rr), "lift_hold_2s": sum(r["lift_hold"] for r in rr), "pick_success": sum(bool(r["pick_success"]) for r in rr),
+        summ[gm] = {"cells": len(rr), "not_executed": len(rn), "lift_hold_2s": sum(r["lift_hold"] for r in rr), "pick_success": sum(bool(r["pick_success"]) for r in rr),
                     "place_success": sum(bool(r["place_success"]) for r in rr), "falls": sum(r["fell"] for r in rr),
                     "slip_mm_max": mx("slip_mm"), "hand_pen_mm_max": mx("hand_pen_mm"), "cube_pen_mm_max": mx("cube_pen_mm"),
                     "tracking_err_mm_mean": round(float(np.mean([r["tracking_err_mm"] for r in rr if r.get("tracking_err_mm") is not None])), 1)
-                    if any(r.get("tracking_err_mm") is not None for r in rr) else None}  # fmt: skip
+                    if any(r.get("tracking_err_mm") is not None for r in rr) else None,
+                    "joint_track_err_deg_mean": round(float(np.mean([r["joint_track_err_deg"] for r in rr if "joint_track_err_deg" in r])), 2)
+                    if any("joint_track_err_deg" in r for r in rr) else None,
+                    "pelvis_z_min_m": min((r["pelvis_z_min_m"] for r in rr if "pelvis_z_min_m" in r), default=None)}  # fmt: skip
     print(json.dumps({"summary": summ}, indent=1))
     if a.json:
         Path(a.json).write_text(json.dumps({"rows": rows, "summary": summ, "lift_m": a.lift_m, "hold_s": a.hold_s}, indent=1))
