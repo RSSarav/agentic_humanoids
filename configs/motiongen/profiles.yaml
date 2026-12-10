@@ -57,7 +57,7 @@ pipelines:                    # skills.yaml motion.pipeline -> variant -> bundle
     variants: {approach: punch}
   press_table:                # M14 tabletop downward press: stand in place, wrist hovers, descends onto the point, lifts
     reach: none
-    variants: {stand: press_table}
+    variants: {stand: press_table}   # variant name = the catalogue's (stand-in-place prompt); bundle.variant = adapter kind
   place_generated:            # M14 generated place: stand in place, wrist held over the container opening
     reach: none
     variants: {stand: place_generated}
@@ -211,7 +211,8 @@ bundles:
   press_table:
     generator: dreamcontrol
     impl: generic
-    variant: stand            # adapter kind real: STAND_DRIFT checked (feet stay)
+    variant: approach         # adapter kind sim: no STAND_DRIFT gate. Probe runs/motiongen/m14_probe/v1 with kind real:
+                              # 48/48 candidates failed STAND_DRIFT (> 3 cm; there is no stand refine for a downward press)
     retarget: stand
     contact_rule: nearest_to_constraint
     rule_params: {freeze_for: 10, search: 140, filters: []}  # hold the press 10 frames (0.5 s) at contact
@@ -226,7 +227,7 @@ bundles:
   place_generated:
     generator: dreamcontrol
     impl: generic
-    variant: stand
+    variant: approach         # adapter kind sim, as press_table (probe with kind real: 45/48 failed STAND_DRIFT, 3 import)
     retarget: stand
     contact_rule: nearest_to_constraint
     rule_params: {freeze_for: 10, search: 140, filters: []}

@@ -30,7 +30,7 @@ Example:
     >>> bundle_for("pick_side_table", "stand")[0], bundle_for("press_button")[0]
     ('pick_side_stand', 'press_approach')
     >>> sorted(generatable_skills())
-    ['free_motion', 'pick_ground', 'pick_side_table', 'pick_top_table', 'press_button', 'press_button_stand']
+    ['free_motion', 'pick_ground', 'pick_side_table', 'pick_top_table', 'place_generated', 'press_button', 'press_button_stand', 'press_table', 'punch', 'squat']
     >>> generation_status("reach")[1].startswith("press pipeline with a hold")
     True
 """
