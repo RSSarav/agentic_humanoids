@@ -18,6 +18,7 @@ Usage:
     .envs/sonic/bin/python scripts/orchestrator/summarize_sort.py runs/orchestrator/sort/v1     # merge per-layout processes
 Agent-driven sort (plan M6; Claude chooses every skill call, ``sort.agent`` in ``configs/orchestrator_pick.yaml``):
     AH_ISOLATE=bwrap scripts/remote/clifford/run_job.sh 0 logs/sort_agent_L0.log env PYTHONPATH=src .envs/sonic/bin/python scripts/orchestrator/sort_run.py --agent claude_cli --out runs/orchestrator/sort/agent_v1 --layouts 0 --hard-exit --run-timeout-s 900 --resume
+``--instruction "<text>"`` gives the agent another task text (default ``sort.agent.instruction``).
 CPU dry run (kinematic fake, no physics):  .envs/sonic/bin/python scripts/orchestrator/sort_run.py --fake --out runs/orchestrator/sort/fake
 Pre-pick posture / standoff (wave4 posture fix; defaults in configs/orchestrator_pick.yaml): the default spawns at the sort
 stance (``sort.standoff_back_m`` 0); ``--set sort.standoff_back_m=0.03`` spawns 3 cm behind it;
@@ -147,6 +148,8 @@ def main() -> None:
     ap.add_argument("--agent", default=None, help="agent provider (claude_cli | mock_loop | replay | package.module:factory): "
                     "the agent drives the sort through the tool loop (plan M6); default: the scripted no-LLM baseline")
     ap.add_argument("--agent-set", nargs="*", default=[], help="configs/agent/loop.yaml overrides on top of sort.agent.loop_set")
+    ap.add_argument("--instruction", default=None, help="--agent: the task given to the agent (default: sort.agent.instruction "
+                    "of configs/orchestrator_pick.yaml)")  # fmt: skip
     a = ap.parse_args()
     a.perception = "gt"
     pcfg = load_pick_config(a.set)
@@ -154,7 +157,7 @@ def main() -> None:
     out.mkdir(parents=True, exist_ok=True)
     (out / "config_snapshot.json").write_text(json.dumps({"pick": pcfg.model_dump(mode="json"), "set": a.set, "oset": a.oset, "vset": a.vset,
                                                           "no_video": a.no_video, "task": a.task, "fake": a.fake, "layouts": a.layouts,
-                                                          "agent": a.agent, "agent_set": a.agent_set}, indent=1))  # fmt: skip
+                                                          "agent": a.agent, "agent_set": a.agent_set, "instruction": a.instruction}, indent=1))  # fmt: skip
     prov = None
     if a.agent:
         from agentic_humanoids.agent.llm.registry import make_provider
@@ -189,7 +192,7 @@ def main() -> None:
                                                               failure_mode=s.get("failure_mode"))))  # fmt: skip
                 else:
                     ep = run_agent_sort(rt, prov, seed=cell["seed"], spawn_xy_yaw=spawn, run_dir=out / cell["run_id"], reset=False,
-                                        loop_set=a.agent_set, on_call=agent_call_hook(rt.sim, rec, cell["run_id"], prov.name))  # fmt: skip
+                                        instruction=a.instruction, loop_set=a.agent_set, on_call=agent_call_hook(rt.sim, rec, cell["run_id"], prov.name))  # fmt: skip
                 vid = video_stop(rt.sim, run_id=cell["run_id"], sort_success=ep["success"], n_correct=ep["n_correct"]) if recording else None
             row = {"run_id": cell["run_id"], "layout": cell["layout"], "seed": cell["seed"], "spawn_xy_yaw": [round(float(v), 4) for v in spawn],
                    "order": spec.extras["sort"]["order"], "hand": spec.extras["sort"]["hand"], "video": vid,

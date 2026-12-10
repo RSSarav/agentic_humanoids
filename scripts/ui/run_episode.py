@@ -5,9 +5,11 @@ CPU demo (default): the colour sort on the pure-Python world through the real ag
 (``agentic_humanoids.ui.demo_episode``); prints the run's meta.json.
 
 ``--isaac`` (M9): the agent sort of ``scripts/orchestrator/sort_run.py --agent <provider>`` (same runtime, scene,
-layouts, seeds, video and ``run_agent_sort``: the agent chooses every skill call) for ONE run, with the UI event
-emitter and the 10 Hz StateSampler attached, so ``<out>/<run_id>/`` holds ``events.jsonl``, ``state.jsonl`` and
-``video/`` while it runs. Serve it with ``scripts/ui/serve.py --live <out>/<run_id>`` (docs/getting_started.md).
+layouts, seeds, spawn, video and ``run_agent_sort``: the agent chooses every skill call) for ONE run, with the UI event
+emitter and the 10 Hz StateSampler attached, so ``<out>/<run_id>/`` (``<out>/<run name>/`` with ``--run-name``) holds
+``events.jsonl``, ``state.jsonl`` and ``video/`` while it runs. ``--instruction "<text>"`` is the task the agent is given
+(default ``sort.agent.instruction``); the UI harness (``python -m agentic_humanoids.ui --harness``) launches this script
+with the text the user typed. Serve it with ``scripts/ui/serve.py --live <out>/<run_id>`` (docs/getting_started.md).
 ``--steps-probe N`` then measures sim steps/s with the StateSampler on vs off: the sim is reset to a standing robot,
 then N rounds each hold it for ``--steps-probe-hold-s`` simulated seconds once per condition (order shuffled per
 round), with the run video recording (``--steps-probe-video on``, as in a live run), without it (``off``, the
@@ -140,20 +142,19 @@ def run_isaac(a: argparse.Namespace) -> int:
     from agentic_humanoids.orchestrator.events import attach_events
     from agentic_humanoids.orchestrator.pick.config import load_pick_config
     from agentic_humanoids.orchestrator.pick.execute import GRASP_MODE
-    from agentic_humanoids.orchestrator.pick.scenes import spawn_for_seed, task_scene
+    from agentic_humanoids.orchestrator.pick.scenes import spawn_for_seed, task_scene, task_spawn_xy_yaw
     from agentic_humanoids.orchestrator.pick.sort import PERCEPTION, run_agent_sort
 
     a.perception = "gt"
     task = a.task or TASK
     pcfg = load_pick_config(a.set)
-    tc = pcfg.tasks[task]
     todo = [c for c in cells(pcfg, task, None, a.layouts) if a.seed is None or c["seed"] == a.seed][:1]
     if not todo:
         print(f"run_episode: no cell of {task} for layouts {a.layouts} seed {a.seed}", file=sys.stderr)
         return 2
     cell = todo[0]
     out = Path(a.out)
-    run_dir = out / cell["run_id"]
+    run_dir = out / (a.run_name or cell["run_id"])
     run_dir.mkdir(parents=True, exist_ok=True)
     for f in ("events.jsonl", "state.jsonl"):  # a fresh run: the live view must not mix two runs
         (run_dir / f).unlink(missing_ok=True)
@@ -162,11 +163,11 @@ def run_isaac(a: argparse.Namespace) -> int:
     spec = task_scene(pcfg, task, layout=cell["layout"])
     rt, _ = make_runtime(a, pcfg, task, spec)
     log(event="launched", s=round(time.time() - t0, 1), task=task, run_dir=str(run_dir), perception=PERCEPTION)
-    spawn = spawn_for_seed(pcfg, tc.spawn_xy_yaw, cell["seed"])
+    spawn = spawn_for_seed(pcfg, task_spawn_xy_yaw(pcfg, task), cell["seed"])  # sort: sort.stance_xy_yaw - sort.standoff_back_m
     rc = 0
     try:
         if prov is not None:
-            em = EventEmitter.for_run(run_dir, run_id=cell["run_id"])
+            em = EventEmitter.for_run(run_dir, run_id=run_dir.name)  # = the cell run id unless --run-name
             sampler = None if a.no_state else TimedStateSampler(run_dir)
             attach_events(rt, em, sampler)
             rec = Recorder(out, resume=False, timeout_s=a.run_timeout_s)
@@ -177,14 +178,15 @@ def run_isaac(a: argparse.Namespace) -> int:
                 rt.sim.hold(pcfg.execution.object_settle_s, name="object_settle")
                 s0, w0 = rt.sim._step, time.time()
                 ep = run_agent_sort(rt, prov, seed=cell["seed"], spawn_xy_yaw=spawn, run_dir=run_dir, reset=False,
-                                    loop_set=a.agent_set, on_call=agent_call_hook(rt.sim, rec, cell["run_id"], prov.name))  # fmt: skip
+                                    instruction=a.instruction, loop_set=a.agent_set, on_call=agent_call_hook(rt.sim, rec, cell["run_id"], prov.name))  # fmt: skip
                 steps, wall = rt.sim._step - s0, time.time() - w0
                 vid = video_stop(rt.sim, run_id=cell["run_id"], sort_success=ep["success"], n_correct=ep["n_correct"]) if recording else None
             em.close()
             if sampler is not None:
                 sampler.close()
-            row = {"run_id": cell["run_id"], "layout": cell["layout"], "seed": cell["seed"],
-                   "agent": f"{prov.name} ({getattr(prov, 'model', None)})", "perception": PERCEPTION, "grasp_mode": GRASP_MODE,
+            row = {"run_id": cell["run_id"], "run_dir": run_dir.name, "layout": cell["layout"], "seed": cell["seed"],
+                   "agent": f"{prov.name} ({getattr(prov, 'model', None)})", "instruction": ep["agent"]["instruction"],
+                   "perception": PERCEPTION, "grasp_mode": GRASP_MODE,
                    "success": ep["success"], "n_correct": ep["n_correct"], "failure": ep["failure"], "wall_s": ep["wall_s"],
                    "sim_steps": steps, "episode_wall_s": round(wall, 2), "video": vid, "n_events": em.seq,
                    "emit_errors": list(em.errors), "state_rows": None if sampler is None else sampler.n,
@@ -232,6 +234,10 @@ def main(argv: list[str] | None = None) -> int:
     g.add_argument("--isaac", action="store_true")
     g.add_argument("--agent", default="claude_cli", help="agent provider (claude_cli | mock_loop | replay | package.module:factory)")
     g.add_argument("--agent-set", nargs="*", default=[], help="configs/agent/loop.yaml overrides on top of sort.agent.loop_set")
+    g.add_argument("--instruction", default=None, help="the task given to the agent (default: sort.agent.instruction of "
+                   "configs/orchestrator_pick.yaml); the UI harness passes what the user typed")  # fmt: skip
+    g.add_argument("--run-name", default=None, help="run folder name under --out (default: the cell's run id, e.g. "
+                   "t200_sort_L0_s0); the UI harness names every launched run")  # fmt: skip
     g.add_argument("--task", default=None, help="pick task (default t200_sort)")
     g.add_argument("--layouts", type=int, nargs="*", default=[0])
     g.add_argument("--seed", type=int, default=None, help="seed (default: the task's first)")

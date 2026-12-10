@@ -4,7 +4,9 @@ Replay mode: ``python -m agentic_humanoids.ui --replay runs/ui/<run>`` serves a 
 call with the arguments the model chose and the measured result, a "why?" toggle with the model's text, session
 status, detector chips, a top-down 2D scene and the run video) and streams ``events.jsonl`` over a WebSocket in seq
 order, resumable with ``resume_from``. The episode side only writes files (``common.events``); nothing here is
-imported by it. ``server`` needs ``fastapi`` / ``uvicorn`` (``.envs/sonic``); the other modules are pure Python.
+imported by it. Live mode (M9) watches a run while it is written; harness mode (``--harness``) is the chat page that
+starts a sort run with Claude as the agent (``launcher``, ``harness``) and shows what Claude is sent and answers each
+turn (``agent_prompt`` events). ``server`` needs ``fastapi`` / ``uvicorn`` (``.envs/sonic``); the other modules are pure Python.
 
 Example:
     >>> from agentic_humanoids.ui import load_ui_config, replay_delays

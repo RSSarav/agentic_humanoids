@@ -86,11 +86,12 @@ def test_live_resume_and_state_from(tmp_path):
     run = tmp_path / "r"
     _writer(run, _fixture_lines(), 0.0, state_every=10).join()
     c = TestClient(create_app(run, _cfg(), live=True))
-    with c.websocket_connect("/ws?resume_from=50&state_from=3") as ws:
+    n = len(_fixture_lines())
+    with c.websocket_connect(f"/ws?resume_from={n - 4}&state_from=3") as ws:
         hello, evs, states, end = _collect(ws)
-    assert [m["event"]["seq"] for m in evs] == [50, 51, 52, 53]
-    assert sum(len(m["rows"]) for m in states) == len(range(0, 54, 10)) - 3
-    assert hello["resume_from"] == 50 and end["finished"]
+    assert [m["event"]["seq"] for m in evs] == list(range(n - 4, n))
+    assert sum(len(m["rows"]) for m in states) == len(range(0, n, 10)) - 3
+    assert hello["resume_from"] == n - 4 and end["finished"]
 
 
 def test_live_pause_holds_and_play_releases(tmp_path):
@@ -135,7 +136,7 @@ def test_live_summary_cameras_and_videos(tmp_path):
     s = c.get("/api/run").json()
     assert s["mode"] == "live" and s["finished"] is False and s["n_events"] == 0
     assert [x["name"] for x in s["cameras"]] == ["world", "closeup"] and s["cameras"][0]["url"] == "/live/mjpeg/world"
-    assert sorted(s["config"]) == ["canvas", "live", "replay"]
+    assert sorted(s["config"]) == ["canvas", "live", "replay", "skills"]
     (run / "video" / "world_camera.mp4").write_bytes(b"mp4")
     assert [v["name"] for v in c.get("/api/run").json()["videos"]] == ["world_camera.mp4"]
     assert abs(c.get("/api/time").json()["t"] - time.time()) < 5

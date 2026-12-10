@@ -137,7 +137,8 @@ evs = read_events("runs/ui/<run>"); check_invariants(evs)   # [] when every star
 
 Sample line: `{"kind":"tool_call_start","run_id":"run1","seq":3,"t_wall":1765300000.1,"t_sim":null,"video_frame":null,"call_id":"c1_0","turn":1,"skill":"pick_side_table","args":{"object_id":"cube_red"},"tool_kind":"skill","attempt":1,"retry_of":null,"catalogue_ref":"skill:pick_side_table"}`.
 `StateSampler` rows (`state.jsonl`): `{t_sim, t_wall, video_frame, root_pos, root_quat_wxyz, q[29], objects: {id: [x,y,z,qw,qx,qy,qz]}, attached, window}`.
-Numbers (`state_hz` 10, rounding, file names, text cut-off) are in `configs/ui.yaml` `events`.
+Numbers (`state_hz` 10, rounding, file names, text cut-off `max_text_chars`, the per-message cut of `agent_prompt` events
+`max_prompt_chars`) are in `configs/ui.yaml` `events`.
 
 Measured (bluesclues, `OMP_NUM_THREADS=4 PYTHONPATH=src .envs/sonic/bin/python -m pytest -q -rf -m "not sim and not gpu"
 tests/unit --junitxml=...`; the two runs ran at the same time on the same node, load average about 7). Before M7

@@ -1,12 +1,15 @@
-"""UI server settings: the ``server``, ``replay``, ``live`` and ``canvas`` blocks of ``configs/ui.yaml`` (M8, M9).
+"""UI server settings: the ``server``, ``replay``, ``live``, ``canvas``, ``harness`` and ``skills`` blocks of
+``configs/ui.yaml`` (M8 replay, M9 live, harness: the chat page that starts a sort run).
 
 The ``video`` block of the same file belongs to ``sim.cameras`` and the ``events`` block to ``common.events``; this
-module reads only its own four blocks.
+module reads only its own blocks.
 
 Example:
     >>> c = load_ui_config(["replay.speed=2"])
     >>> c.server.port, c.replay.speed, c.canvas.footprint_m["cube"], c.live.max_frame_hz
     (8200, 2.0, 0.06, 25.0)
+    >>> c.harness.gpus, c.skills.label_of("place")
+    ([8, 9], 'IK motion')
 """
 
 from __future__ import annotations
@@ -15,7 +18,8 @@ from pydantic import Field, model_validator
 
 from agentic_humanoids.schemas.base import AHModel
 
-__all__ = ["ServerConfig", "ReplayConfig", "LiveConfig", "CanvasConfig", "UIConfig", "load_ui_config"]
+__all__ = ["ServerConfig", "ReplayConfig", "LiveConfig", "CanvasConfig", "HarnessConfig", "SkillKind", "ToolLabel",
+           "SkillsConfig", "UIConfig", "load_ui_config"]
 
 
 class ServerConfig(AHModel):
@@ -88,6 +92,91 @@ class CanvasConfig(AHModel):
     footprint_m: dict[str, float] = Field(default_factory=lambda: {"default": 0.08})
 
 
+class HarnessConfig(AHModel):
+    """``harness`` block: how the chat page starts a sort run (:mod:`agentic_humanoids.ui.launcher`).
+
+    Example:
+        >>> h = HarnessConfig(); h.gpus, h.agent, h.default_layout
+        ([8, 9], 'claude_cli', 0)
+    """
+
+    gpus: list[int] = Field(default_factory=lambda: [8, 9], min_length=1)
+    task: str = "t200_sort"
+    layouts: list[int] = Field(default_factory=lambda: [0], min_length=1)
+    default_layout: int = 0
+    agent: str = "claude_cli"
+    python: str = ".envs/sonic/bin/python"
+    script: str = "scripts/ui/run_episode.py"
+    run_job: str = "scripts/remote/clifford/run_job.sh"
+    runs_subdir: str = "runs/ui/harness"
+    isolate: str = "bwrap"
+    run_timeout_s: float = Field(default=1800.0, ge=0.0, allow_inf_nan=False)
+    extra_args: list[str] = Field(default_factory=list)
+    max_instruction_chars: int = Field(default=500, ge=1)
+    start_timeout_s: float = Field(default=60.0, gt=0.0, allow_inf_nan=False)
+    stop_grace_s: float = Field(default=10.0, ge=0.0, allow_inf_nan=False)
+    job_poll_s: float = Field(default=1.0, gt=0.0, allow_inf_nan=False)
+    example: str = "sort the cubes into the buckets by colour"
+
+    @model_validator(mode="after")
+    def _default_layout_offered(self) -> "HarnessConfig":
+        if self.default_layout not in self.layouts:
+            raise ValueError(f"harness.default_layout {self.default_layout} is not in harness.layouts {self.layouts}")
+        return self
+
+
+class SkillKind(AHModel):
+    """One kind of skill as the page names it (``label``) and what does the work (``how``).
+
+    Example:
+        >>> SkillKind(label="DC-SONIC motion", how="DreamControl generates, SONIC tracks").label
+        'DC-SONIC motion'
+    """
+
+    label: str
+    how: str = ""
+
+
+class ToolLabel(AHModel):
+    """A tool's kinds (in the order they run) and one line on what moves.
+
+    Example:
+        >>> ToolLabel(kinds=["dc_sonic", "ik"]).detail
+        ''
+    """
+
+    kinds: list[str] = Field(min_length=1)
+    detail: str = ""
+
+
+class SkillsConfig(AHModel):
+    """``skills`` block: the label of every tool call card (perception skill, DC-SONIC motion, IK motion, ...).
+
+    Example:
+        >>> s = SkillsConfig(kinds={"ik": SkillKind(label="IK motion")}, tools={"place": ToolLabel(kinds=["ik"])})
+        >>> s.label_of("place"), s.label_of("fly")
+        ('IK motion', None)
+    """
+
+    kinds: dict[str, SkillKind] = Field(default_factory=dict)
+    tools: dict[str, ToolLabel] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def _kinds_defined(self) -> "SkillsConfig":
+        bad = sorted({k for t in self.tools.values() for k in t.kinds if k not in self.kinds})
+        if bad:
+            raise ValueError(f"skills.tools use kinds {bad} that skills.kinds does not define")
+        return self
+
+    def label_of(self, tool: str) -> str | None:
+        """The tool's kinds as one label (``"DC-SONIC motion + IK motion"``), None for a tool without an entry.
+
+        Example: see the class docstring.
+        """
+        t = self.tools.get(tool)
+        return None if t is None else " + ".join(self.kinds[k].label for k in t.kinds)
+
+
 class UIConfig(AHModel):
     """The UI server's part of ``configs/ui.yaml``.
 
@@ -100,10 +189,13 @@ class UIConfig(AHModel):
     replay: ReplayConfig = Field(default_factory=ReplayConfig)
     live: LiveConfig = Field(default_factory=LiveConfig)
     canvas: CanvasConfig = Field(default_factory=CanvasConfig)
+    harness: HarnessConfig = Field(default_factory=HarnessConfig)
+    skills: SkillsConfig = Field(default_factory=SkillsConfig)
 
 
 def load_ui_config(overrides: list[str] | None = None) -> UIConfig:
-    """Validated ``server`` / ``replay`` / ``live`` / ``canvas`` blocks of ``configs/ui.yaml`` (overrides like ``replay.speed=0``).
+    """Validated ``server`` / ``replay`` / ``live`` / ``canvas`` / ``harness`` / ``skills`` blocks of ``configs/ui.yaml``
+    (overrides like ``replay.speed=0``).
 
     Example:
         >>> load_ui_config(["server.port=8300"]).server.port
@@ -112,4 +204,4 @@ def load_ui_config(overrides: list[str] | None = None) -> UIConfig:
     from agentic_humanoids.common.config import load_config_dict
 
     raw = load_config_dict("ui", overrides)
-    return UIConfig(**{k: raw.get(k) or {} for k in ("server", "replay", "live", "canvas")})
+    return UIConfig(**{k: raw.get(k) or {} for k in ("server", "replay", "live", "canvas", "harness", "skills")})

@@ -1,6 +1,7 @@
 """UI event schema (ticket M7): what an episode writes to ``runs/ui/<run>/events.jsonl`` for the agent UI.
 
-The stream shows the **agentic** part of a run: what the user asked, what the agent said, which tool it called with
+The stream shows the **agentic** part of a run: what the user asked, what the loop sent to the model each turn
+(``agent_prompt``), what the agent said, which tool it called with
 which arguments (and whether it is a retry), which skill API-2 ran, which perception backend / algorithm answered,
 what the detectors decided, and how the task ended. Low-level robot state is *not* in this stream; it goes to
 ``state.jsonl`` (:class:`agentic_humanoids.common.events.StateSampler`).
@@ -22,7 +23,7 @@ Example:
     >>> type(ev).__name__, ev.t_sim, ev.thinking
     ('AgentText', None, None)
     >>> sorted(EVENT_KINDS)[:4]
-    ['agent_text', 'detector_status', 'error', 'generation_status']
+    ['agent_prompt', 'agent_text', 'detector_status', 'error']
 """
 
 from __future__ import annotations
@@ -33,7 +34,8 @@ from pydantic import Field, TypeAdapter
 
 from agentic_humanoids.schemas.base import AHModel
 
-__all__ = ["UI_EVENTS_VERSION", "EventBase", "SessionState", "UserMessage", "AgentText", "ToolCallStart",
+__all__ = ["UI_EVENTS_VERSION", "EventBase", "SessionState", "UserMessage", "AgentPrompt", "PromptMessage", "AgentText",
+           "ToolCallStart",
            "ToolCallResult", "SkillStart", "SkillResult", "PerceptionResult", "PerceivedObject", "GenerationStatus",
            "MotionProgress", "DetectorStatus", "VideoEvent", "TaskComplete", "ErrorEvent", "UIEvent", "EVENT_KINDS",
            "parse_event", "ui_event_adapter", "ui_events_json_schema"]  # fmt: skip
@@ -81,6 +83,57 @@ class UserMessage(EventBase):
 
     kind: Literal["user_message"] = "user_message"
     text: str
+
+
+class PromptMessage(AHModel):
+    """One transcript message of an :class:`AgentPrompt` (``content`` cut to ``events.max_prompt_chars``).
+
+    ``role``: ``system`` / ``user`` / ``assistant`` (the model's own earlier reply, echoed back) / ``tool`` (a tool
+    result; ``name`` = the tool, ``tool_call_id`` = the call it answers). ``chars`` is the full length before the cut.
+
+    Example:
+        >>> m = PromptMessage(role="tool", content='{"ok": true}', name="place", tool_call_id="c3_0", chars=12)
+        >>> m.truncated, m.tool_calls
+        (False, None)
+    """
+
+    role: Literal["system", "user", "assistant", "tool"]
+    content: str | None = None
+    name: str | None = None
+    tool_call_id: str | None = None
+    tool_calls: list[dict[str, Any]] | None = None
+    chars: int = Field(default=0, ge=0)
+    truncated: bool = False
+
+
+class AgentPrompt(EventBase):
+    """What the agent loop sends to the model in one turn, emitted just before the request (the UI shows "thinking"
+    until the turn's ``agent_text`` / ``tool_call_start`` / ``error``).
+
+    The loop resends the whole transcript every turn; ``messages`` holds only the messages added since the previous
+    request (turn 1: the system prompt and the user message with the instruction and scene graph; later turns: the
+    model's previous reply and the tool results), ``n_messages`` the length of the transcript actually sent.
+    ``tools`` (name, description, argument schema) is filled when the tool list differs from the previous turn's
+    (always on turn 1), else None; ``tool_names`` is always filled. ``chars`` = characters of the full request
+    (all message contents + the tool specs as JSON). Provider-specific wrapping (e.g. ``claude_cli``'s reply-protocol
+    text and JSON schema) is not included. ``model`` = the model name the loop requests (``request_model``).
+
+    Example:
+        >>> e = AgentPrompt(run_id="r", seq=2, t_wall=0.0, turn=1, n_messages=2, tool_names=["perceive"],
+        ...                 messages=[{"role": "user", "content": "<instruction>sort</instruction>", "chars": 30}])
+        >>> e.kind, e.messages[0].role, e.tools is None
+        ('agent_prompt', 'user', True)
+    """
+
+    kind: Literal["agent_prompt"] = "agent_prompt"
+    turn: int = Field(ge=0)
+    messages: list[PromptMessage] = Field(default_factory=list)
+    n_messages: int = Field(default=0, ge=0)
+    tool_names: list[str] = Field(default_factory=list)
+    tools: list[dict[str, Any]] | None = None
+    chars: int = Field(default=0, ge=0)
+    model: str | None = None
+    provider: str | None = None
 
 
 class AgentText(EventBase):
@@ -328,7 +381,7 @@ class ErrorEvent(EventBase):
 
 
 UIEvent = Annotated[
-    Union[SessionState, UserMessage, AgentText, ToolCallStart, ToolCallResult, SkillStart, SkillResult, PerceptionResult,
+    Union[SessionState, UserMessage, AgentPrompt, AgentText, ToolCallStart, ToolCallResult, SkillStart, SkillResult, PerceptionResult,
           GenerationStatus, MotionProgress, DetectorStatus, VideoEvent, TaskComplete, ErrorEvent],
     Field(discriminator="kind"),
 ]  # fmt: skip
@@ -336,7 +389,7 @@ UIEvent = Annotated[
 #: kind -> event class
 EVENT_KINDS: dict[str, type[EventBase]] = {
     c.model_fields["kind"].default: c
-    for c in (SessionState, UserMessage, AgentText, ToolCallStart, ToolCallResult, SkillStart, SkillResult, PerceptionResult,
+    for c in (SessionState, UserMessage, AgentPrompt, AgentText, ToolCallStart, ToolCallResult, SkillStart, SkillResult, PerceptionResult,
               GenerationStatus, MotionProgress, DetectorStatus, VideoEvent, TaskComplete, ErrorEvent)
 }  # fmt: skip
 
@@ -373,6 +426,6 @@ def ui_events_json_schema() -> dict:
 
     Example:
         >>> sorted(ui_events_json_schema()["discriminator"]["mapping"])[:2]
-        ['agent_text', 'detector_status']
+        ['agent_prompt', 'agent_text']
     """
     return ui_event_adapter().json_schema()

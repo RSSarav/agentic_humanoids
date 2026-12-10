@@ -1,4 +1,4 @@
-# ui: agent UI (replay and live mode)
+# ui: agent UI (replay, live and harness mode)
 
 `src/agentic_humanoids/ui/`. **Env:** `.envs/sonic` (`fastapi`, `uvicorn`; pinned in `scripts/env/install_sonic_env.sh`).
 CPU only. Tickets M8 (replay) and M9 (live) of [plan_generalist_mvp.md](../plan_generalist_mvp.md) section 4.
@@ -8,6 +8,31 @@ CPU only. Tickets M8 (replay) and M9 (live) of [plan_generalist_mvp.md](../plan_
 This module shows what the **agent** decided in a run, and what happened when the robot carried it out. It is a
 browser page served by its own process. The page reads a run folder that the episode wrote through
 `common.events` ([common.md](common.md)): `events.jsonl`, optionally `state.jsonl` and `video/*.mp4`.
+
+## Harness: start a sort run from the page
+
+`python -m agentic_humanoids.ui --harness` serves a chat page. Type a task ("sort the cubes into the buckets by colour"),
+pick a layout and press **Start**: the server starts one sort run in Isaac with **Claude** as the agent
+(`scripts/ui/run_episode.py --isaac --agent claude_cli --instruction "<typed text>"`) as a GPU job through
+`scripts/remote/clifford/run_job.sh` on the first GPU of `harness.gpus` (default `[8, 9]`) that is idle (busy GPUs are
+refused), in a new folder `runs/ui/harness/<YYYYmmdd_HHMMSS>_L<layout>/` (with the job's `job.log`), and the page follows
+it live. **Stop run** kills only that job's process group. Claude orchestrates every movement by calling skills, and the
+page shows each turn:
+
+- **Prompt → Claude**: what the loop sent this turn (`agent_prompt` event): turn 1 the system prompt, the user message
+  with the instruction highlighted and the scene graph, and the tool list; later turns the tool results sent back.
+- **"Claude is thinking…"** with a seconds counter until the reply, then **Claude answered · after N s** with its text.
+- **One skill card per call**, labelled in the project's wording: perception skill, **DC-SONIC motion** (DreamControl
+  generates, SONIC tracks), **IK motion** (IK computes, SONIC tracks); `pick_side_table` is DC-SONIC + IK (DreamControl
+  reach, IK fine grasp and lift), `place` IK, `shift_stance` DC-SONIC, `return_to_ready` a ready-pose joint blend. The
+  card runs a timer, then shows the measured result (status, ErrorCode, failure mode, `err_xy_mm`, detectors, duration).
+- The live Isaac camera, the task verdict, detectors and the top-down scene beside it.
+
+Routes: `POST /api/start` `{"instruction", "layout"}` (200 / 400 bad input / 409 a run is running / 503 no GPU, with
+what each GPU answered), `POST /api/stop` (200 / 409). A stopped run, or a job that exits before `task_complete`, gets
+closing events (`session_state` + `task_complete` with status `stopped` / `job_exited`) written by the server.
+Configuration: `harness` and `skills` blocks of `configs/ui.yaml`. Open it from a laptop:
+[getting_started.md section 7](../getting_started.md#7-watch-a-live-agent-sort-from-a-laptop-browser).
 
 ## What the page shows
 
@@ -64,7 +89,7 @@ python -m agentic_humanoids.ui --replay <run folder>                        # ->
 These are the server's whole third-party imports (`fastapi`, `uvicorn`, `pydantic`, `yaml`, `numpy`) plus `websockets`,
 which `uvicorn` needs to serve `/ws` (without it the page loads and the event stream gets 404). Checked in a fresh
 Python 3.11.17 venv with only these packages (fastapi 0.166.0, uvicorn 0.56.0, websockets 17.4): `/api/run` and all
-52 events of `tests/fixtures/ui/sort3_claude_replay` over `/ws`.
+52 events of `tests/fixtures/ui/sort3_claude_replay` over `/ws` (61 since the `agent_prompt` event was added).
 
 ## Interface
 

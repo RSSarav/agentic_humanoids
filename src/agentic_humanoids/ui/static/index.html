@@ -1,5 +1,6 @@
 <!DOCTYPE html>
-<!-- Agent UI (replay: ticket M8, live: ticket M9). Vanilla HTML/JS/CSS, no build step. Served by agentic_humanoids.ui.server. -->
+<!-- Agent UI (replay: ticket M8, live: ticket M9, harness: chat page that starts a sort run). Vanilla HTML/JS/CSS, no build
+     step. Served by agentic_humanoids.ui.server. -->
 <html lang="en">
 <head>
   <meta charset="utf-8">
@@ -24,6 +25,8 @@
       <span id="lag-box" class="hidden" title="emit-to-browser latency of the last event (server clock offset removed)">lag <b id="c-lag">-</b></span>
     </div>
     <div class="controls">
+      <span id="job-info" class="small muted mono"></span>
+      <button id="btn-stop" class="danger hidden" title="kill this run's GPU job (only that job)">Stop run</button>
       <button id="btn-play" title="pause / play the replay">pause</button>
       <label>speed <select id="speed"></select></label>
       <button id="btn-restart" title="replay from the first event">restart</button>
@@ -33,13 +36,22 @@
 
   <main>
     <section id="chat-col">
-      <h2>Agent decisions <span class="muted small">one card per tool call: what the agent chose, and what happened</span></h2>
+      <h2>Agent decisions <span class="muted small">what Claude is sent each turn, what it answers, each skill it calls and the measured result</span></h2>
       <div id="chat"></div>
+      <form id="composer" class="composer hidden" autocomplete="off">
+        <textarea id="instruction" rows="2" placeholder="sort the cubes into the buckets by colour"></textarea>
+        <div class="composer-row">
+          <select id="layout" title="scene layout (bucket positions)"></select>
+          <button id="btn-start" type="submit" class="primary">Start</button>
+          <span id="composer-note" class="small muted"></span>
+        </div>
+        <div id="composer-error" class="small fail-text"></div>
+      </form>
     </section>
 
     <section id="side-col">
       <div class="panel" id="video-panel">
-        <h2>Video <select id="video-select" hidden></select><select id="camera-select" hidden></select>
+        <h2>Isaac camera <select id="video-select" hidden></select><select id="camera-select" hidden></select>
           <label class="small muted"><input type="checkbox" id="video-follow" checked> follow events</label>
           <span id="live-fps" class="small muted"></span></h2>
         <img id="live-img" alt="live Isaac camera" hidden>

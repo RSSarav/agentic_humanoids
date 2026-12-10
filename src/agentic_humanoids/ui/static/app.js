@@ -1,7 +1,10 @@
-// Agent UI (replay: ticket M8, live: ticket M9): vanilla JS, no build step. Reads /api/run, then streams the run's
+// Agent UI (replay: ticket M8, live: ticket M9, harness: chat page that starts a sort run): vanilla JS, no build step. Reads /api/run, then streams the run's
 // events over /ws and turns them into chat cards (one per agent tool call), status, detector chips, a top-down scene
 // and video seeks. Live mode: events arrive as the episode writes them, state rows as "state" messages, the Isaac
 // cameras as MJPEG (/live/mjpeg/<camera>); once the run has finished the page switches to the encoded mp4s.
+// Harness: a chat box POSTs the typed task to /api/start, the page follows the new run live; agent_prompt events become
+// "Prompt -> Claude" cards with a "Claude is thinking" indicator until the turn's answer; each tool call card is labelled
+// with its skill kind (configs/ui.yaml `skills`: perception skill, DC-SONIC motion, IK motion, ...); Stop = /api/stop.
 // Event schema: src/agentic_humanoids/schemas/ui_events.py. WebSocket protocol: src/agentic_humanoids/ui/server.py.
 // The pure helpers at the top are exported for node (`node -e "require('./app.js')"`); the page code runs in browsers.
 "use strict";
@@ -105,7 +108,36 @@ function perceivedToWorld(xyz, frame, rbRow) {
   return [rbRow.root_pos[0] + c * xyz[0] - s * xyz[1], rbRow.root_pos[1] + s * xyz[0] + c * xyz[1]];
 }
 
-const Helpers = { fmtValue, callParts, callSignature, errorDetails, verdictOf, toCanvas, stateRowAt, yawOfWxyz, deciderLabel, perceivedToWorld };
+// Label of a tool call card in the project's wording (configs/ui.yaml `skills`): perception skill, DC-SONIC motion
+// (DreamControl generates, SONIC tracks), IK motion (IK computes, SONIC tracks), ... null when the tool has no entry.
+function skillLabel(skillsCfg, tool) {
+  const cfg = skillsCfg || {}, t = (cfg.tools || {})[tool];
+  if (!t) return null;
+  const kinds = (t.kinds || []).map(k => Object.assign({ kind: k }, (cfg.kinds || {})[k] || { label: k, how: "" }));
+  return { kinds: kinds, label: kinds.map(k => k.label).join(" + "), how: kinds.map(k => k.how).filter(Boolean).join("; "),
+    detail: t.detail || "" };
+}
+
+// The instruction inside the loop's first user message ("<instruction>\n...\n</instruction>"), or null.
+function instructionOf(content) {
+  const m = /<instruction>\s*([\s\S]*?)\s*<\/instruction>/.exec(content || "");
+  return m ? m[1] : null;
+}
+
+// One line for a tool-result message the loop sent back to the model: "OK: scene perceived" / "FAILED TARGET_UNREACHABLE: ...".
+function toolResultLine(content) {
+  let r;
+  try { r = JSON.parse(content); } catch (e) { return String(content || "").slice(0, 200); }
+  if (!r || typeof r !== "object") return String(content).slice(0, 200);
+  const head = r.ok ? "OK" : "FAILED" + (r.error_code ? " " + r.error_code : "");
+  return head + (r.message ? ": " + r.message : "");
+}
+
+// "1.2k" style character counts.
+function fmtChars(n) { return n >= 1000 ? (Math.round(n / 100) / 10) + "k" : String(n || 0); }
+
+const Helpers = { fmtValue, callParts, callSignature, errorDetails, verdictOf, toCanvas, stateRowAt, yawOfWxyz, deciderLabel,
+  perceivedToWorld, skillLabel, instructionOf, toolResultLine, fmtChars };
 if (typeof module !== "undefined" && module.exports) module.exports = Helpers;
 
 // ------------------------------------------------------------------------------------------------------- page
@@ -117,7 +149,11 @@ if (typeof document !== "undefined") (function page() {
     cards: {}, turnText: {}, turnThinking: {}, objects: {}, frame: null, worldState: { holding: null, placed: {} },
     perObject: null, nCalls: 0, nFail: 0, turn: 0, provider: null, model: null, videoFps: null, stateRows: [], tWall: 0,
     nDetectors: 0, live: false, stateNext: 0, clockOffset: 0, lagMs: null, connectT: null,
+    harness: null, thinking: null, prompts: {}, skills: {},
   };
+  // what a headless recorder reads back: emit-to-browser lag of every live event (ms), events handled
+  const stats = { lags: [], events: 0, runs: [] };
+  window.ahStats = stats;
 
   function el(tag, cls, text) {
     const e = document.createElement(tag);
@@ -127,6 +163,14 @@ if (typeof document !== "undefined") (function page() {
   }
   function chip(text, cls) { return el("span", "chip " + (cls || ""), text); }
   function addChat(node) { const c = $("chat"); c.appendChild(node); node.scrollIntoView({ block: "nearest" }); return node; }
+  function nowServer() { return Date.now() / 1000 + S.clockOffset; }
+  function details(summary, body, open) {
+    const d = el("details");
+    if (open) d.open = true;
+    d.appendChild(el("summary", null, summary));
+    d.appendChild(typeof body === "string" ? el("pre", null, body) : body);
+    return d;
+  }
 
   function setPill(state) {
     const p = $("status-pill");
@@ -145,6 +189,89 @@ if (typeof document !== "undefined") (function page() {
 
   function showAgent() { $("provider").textContent = "agent: " + deciderLabel(S.provider, S.model, true); }
 
+  // ------------------------------------------------------------------------------------- prompt / thinking / answer
+  function renderMessage(m, turn) {
+    const box = el("div", "pm pm-" + m.role);
+    const cut = m.truncated ? " (cut: " + fmtChars(m.chars) + " chars sent)" : "";
+    if (m.role === "system") {
+      box.appendChild(details("system prompt · " + fmtChars(m.chars) + " chars" + cut, m.content || ""));
+    } else if (m.role === "user") {
+      const ins = instructionOf(m.content);
+      if (ins !== null) {
+        const row = el("div", "pm-line");
+        row.appendChild(el("b", null, "instruction: "));
+        row.appendChild(el("span", "instr", ins));
+        box.appendChild(row);
+        box.appendChild(details("full user message (instruction + scene graph) · " + fmtChars(m.chars) + " chars" + cut, m.content || ""));
+      } else {
+        box.appendChild(el("div", "pm-line", "user: " + (m.content || "")));
+      }
+    } else if (m.role === "assistant") {
+      const calls = (m.tool_calls || []).map(c => callSignature(c.name, c.arguments)).join(", ");
+      box.appendChild(el("div", "pm-line muted", "its own previous reply, sent back: " + (calls || "(no tool call)")));
+    } else if (m.role === "tool") {
+      const line = el("div", "pm-line");
+      line.appendChild(el("b", null, "tool result · " + (m.name || "?") + " (" + (m.tool_call_id || "") + "): "));
+      line.appendChild(el("span", /^OK/.test(toolResultLine(m.content)) ? "ok-text" : "fail-text", toolResultLine(m.content)));
+      box.appendChild(line);
+      box.appendChild(details("full result · " + fmtChars(m.chars) + " chars" + cut, m.content || ""));
+    }
+    return box;
+  }
+
+  function renderPrompt(ev) {
+    const node = el("div", "prompt");
+    const head = el("div", "prompt-head");
+    head.appendChild(el("span", "turn", "T" + ev.turn));
+    head.appendChild(el("b", null, "Prompt → Claude"));
+    head.appendChild(el("span", "muted small", (ev.turn === 1 ? "" : "new since last turn · ") + "transcript " +
+      ev.n_messages + " messages, " + fmtChars(ev.chars) + " chars" + (ev.provider ? " · via " + ev.provider : "")));
+    node.appendChild(head);
+    for (const m of ev.messages || []) node.appendChild(renderMessage(m, ev.turn));
+    if (ev.tools) {
+      const list = el("div", "tools-list");
+      for (const t of ev.tools) {
+        const row = el("div", "tool-row");
+        row.appendChild(el("code", null, t.name));
+        const lab = skillLabel(S.skills, t.name);
+        if (lab) row.appendChild(el("span", "kind-mini", lab.label));
+        row.appendChild(el("div", "small muted", t.description || ""));
+        row.appendChild(details("arguments schema", JSON.stringify(t.parameters || {}, null, 1)));
+        list.appendChild(row);
+      }
+      node.appendChild(details("tool list sent (" + ev.tools.length + "): " + (ev.tool_names || []).join(", "), list));
+    } else {
+      node.appendChild(el("div", "small muted", "tool list unchanged (" + (ev.tool_names || []).length + " tools)"));
+    }
+    S.prompts[ev.turn] = ev;
+    addChat(node);
+  }
+
+  function startThinking(ev) {
+    stopThinking();
+    const node = el("div", "thinking");
+    node.appendChild(el("span", "spinner"));
+    const t = el("span", null, "Claude is thinking… (turn " + ev.turn + ")");
+    node.appendChild(t);
+    S.thinking = { turn: ev.turn, t0: ev.t_wall, node: node, text: t };
+    addChat(node);
+  }
+  function stopThinking() {
+    if (S.thinking) { S.thinking.node.remove(); S.thinking = null; }
+  }
+  function answerHeader(ev) {  // "Claude answered · turn N · 8.4 s" once per turn
+    const p = S.prompts[ev.turn];
+    if (p && !p.answered) {
+      p.answered = true;
+      const dt = ev.t_wall - p.t_wall;
+      const h = el("div", "answer-head");
+      h.appendChild(el("span", "turn", "T" + ev.turn));
+      h.appendChild(el("b", null, "Claude answered"));
+      h.appendChild(el("span", "muted small", "after " + dt.toFixed(1) + " s" + (ev.model ? " · " + ev.model : "")));
+      addChat(h);
+    }
+  }
+
   // ------------------------------------------------------------------------------------------- tool-call cards
   function sigNode(skill, args) {
     const c = callParts(skill, args);
@@ -161,16 +288,25 @@ if (typeof document !== "undefined") (function page() {
 
   function newCard(ev) {
     const node = el("div", "card");
+    const lab = skillLabel(S.skills, ev.skill);
+    if (lab) {
+      const k = el("div", "kinds");
+      for (const kd of lab.kinds) { const c = el("span", "kind kind-" + kd.kind, kd.label); c.title = kd.how; k.appendChild(c); }
+      k.appendChild(el("span", "small muted", lab.how));
+      node.appendChild(k);
+    }
     const head = el("div", "card-head");
     head.appendChild(el("span", "turn", "T" + ev.turn));
     head.appendChild(sigNode(ev.skill, ev.args));
-    if (ev.tool_kind && ev.tool_kind !== "skill") head.appendChild(chip(ev.tool_kind));
+    if (ev.tool_kind && ev.tool_kind !== "skill" && !lab) head.appendChild(chip(ev.tool_kind));
     if (ev.attempt > 1) head.appendChild(chip("attempt " + ev.attempt + (ev.retry_of ? " · retry of " + ev.retry_of : ""), "retry"));
     head.appendChild(el("span", "decided", "chosen by " + deciderLabel(S.provider, ev.model, false)));
     node.appendChild(head);
+    if (lab && lab.detail) node.appendChild(el("div", "small muted", lab.detail));
     const result = el("div", "result");
     result.appendChild(el("span", "spinner"));
-    result.appendChild(el("span", "muted small", "running"));
+    const running = el("span", "muted small", "running");
+    result.appendChild(running);
     node.appendChild(result);
     const progress = el("div", "summary muted hidden");
     node.appendChild(progress);
@@ -182,11 +318,11 @@ if (typeof document !== "undefined") (function page() {
     const bWhy = el("button", null, "why?"), bDet = el("button", null, "details");
     toggles.appendChild(bWhy); toggles.appendChild(bDet);
     node.appendChild(toggles);
-    const why = el("div", "why hidden"), details = el("div", "details hidden");
-    node.appendChild(why); node.appendChild(details);
-    const card = { ev, node, result, progress, summary, dets, why, details, sr: null, tcr: null, extra: [] };
+    const why = el("div", "why hidden"), detailsBox = el("div", "details hidden");
+    node.appendChild(why); node.appendChild(detailsBox);
+    const card = { ev, node, result, running, progress, summary, dets, why, details: detailsBox, sr: null, tcr: null, extra: [], done: false };
     bWhy.onclick = e => { e.stopPropagation(); renderWhy(card); why.classList.toggle("hidden"); };
-    bDet.onclick = e => { e.stopPropagation(); renderDetails(card); details.classList.toggle("hidden"); };
+    bDet.onclick = e => { e.stopPropagation(); renderDetails(card); detailsBox.classList.toggle("hidden"); };
     node.onclick = () => seekTo(ev);
     S.cards[ev.call_id] = card;
     addChat(node);
@@ -223,7 +359,7 @@ if (typeof document !== "undefined") (function page() {
   }
 
   function finishCard(card, ev) {
-    card.tcr = ev;
+    card.tcr = ev; card.done = true;
     card.node.classList.add("st-" + ev.status);
     const r = card.result;
     r.textContent = "";
@@ -232,9 +368,29 @@ if (typeof document !== "undefined") (function page() {
     if (card.sr && card.sr.failure_mode) r.appendChild(chip(card.sr.failure_mode, "code failed"));
     for (const d of errorDetails(ev, card.sr)) r.appendChild(el("span", "detail", d));
     r.appendChild(el("span", "muted small", (ev.duration_s || 0).toFixed(2) + " s"));
+    if (card.sr && card.sr.why && card.sr.why.motion_source) r.appendChild(el("span", "muted small", "· motion: " + card.sr.why.motion_source));
     if (ev.summary) { card.summary.textContent = ev.summary; card.summary.classList.remove("hidden"); }
     card.progress.classList.add("hidden");
   }
+
+  function interruptCards(why) {  // a run that ended (stopped / job died) while a call was running: no result exists
+    for (const c of Object.values(S.cards)) {
+      if (c.done) continue;
+      c.done = true; c.node.classList.add("st-failed");
+      c.result.textContent = "";
+      c.result.appendChild(chip("NO RESULT", "failed"));
+      c.result.appendChild(el("span", "muted small", why));
+    }
+  }
+
+  // live timers: "Claude is thinking… 12 s", "running 34 s"
+  function tick() {
+    if (!S.live || S.ended) return;
+    const now = nowServer();
+    if (S.thinking) S.thinking.text.textContent = "Claude is thinking… (turn " + S.thinking.turn + ", " + Math.max(0, now - S.thinking.t0).toFixed(0) + " s)";
+    for (const c of Object.values(S.cards)) if (!c.done) c.running.textContent = "running " + Math.max(0, now - c.ev.t_wall).toFixed(0) + " s";
+  }
+  setInterval(tick, 250);
 
   // --------------------------------------------------------------------------------------------- side panels
   function renderVerdicts() {
@@ -268,16 +424,12 @@ if (typeof document !== "undefined") (function page() {
     const P = (x, y) => toCanvas(x, y, dims, xr, yr);
     const mPerPx = (xr[1] - xr[0]) / cv.height;
     ctx.clearRect(0, 0, cv.width, cv.height);
-    // grid every 0.25 m
     ctx.strokeStyle = "#eceef2"; ctx.lineWidth = 1;
     for (let x = Math.ceil(xr[0] * 4) / 4; x <= xr[1]; x += 0.25) { const [, py] = P(x, 0); ctx.beginPath(); ctx.moveTo(0, py); ctx.lineTo(cv.width, py); ctx.stroke(); }
     for (let y = Math.ceil(yr[0] * 4) / 4; y <= yr[1]; y += 0.25) { const [px] = P(0, y); ctx.beginPath(); ctx.moveTo(px, 0); ctx.lineTo(px, cv.height); ctx.stroke(); }
-    const row = stateRowAt(S.stateRows, S.tWall);
+    const row = stateRowAt(S.stateRows, S.live ? Infinity : S.tWall);
     const pelvis = row && row.root_pos ? [row.root_pos[0], row.root_pos[1]] : [0, 0];
     const yaw = row ? yawOfWxyz(row.root_quat_wxyz) : 0;
-    // One frame per drawing. With a state row: world (pelvis and objects from state.jsonl; an object the row lacks is
-    // moved from its perception frame into world, or left out when that pose is unknown). Without: the perception
-    // frame, robot at its origin.
     const pos = {}, moved = [], skipped = [];
     for (const id of Object.keys(S.objects)) {
       const o = S.objects[id];
@@ -295,7 +447,7 @@ if (typeof document !== "undefined") (function page() {
     $("scene-frame").textContent = label;
     const ho = cfg.hand_offset_m || [0.3, -0.2];
     const hand = [pelvis[0] + ho[0] * Math.cos(yaw) - ho[1] * Math.sin(yaw), pelvis[1] + ho[0] * Math.sin(yaw) + ho[1] * Math.cos(yaw)];
-    if (!row) {  // no physics state: place objects from the agent-visible world state
+    if (!row) {
       const ws = S.worldState || {};
       const k = {};
       for (const [cube, b] of Object.entries(ws.placed || {})) if (pos[b]) { k[b] = (k[b] || 0) + 1; pos[cube] = [pos[b][0] + 0.04 * (k[b] - 2), pos[b][1]]; }
@@ -317,11 +469,10 @@ if (typeof document !== "undefined") (function page() {
       ctx.strokeRect(px - side / 2, py - side / 2, side, side);
       if ((S.worldState || {}).holding === id) { ctx.strokeStyle = "#111"; ctx.setLineDash([3, 3]); ctx.strokeRect(px - side / 2 - 3, py - side / 2 - 3, side + 6, side + 6); ctx.setLineDash([]); }
       ctx.fillStyle = "#374151"; ctx.font = "11px sans-serif"; ctx.textAlign = "center";
-      if (isContainer) ctx.fillText(id, px, nCont++ % 2 ? py + side / 2 + 13 : py - side / 2 - 5);  // alternate above / below
-      else if (!placed[id]) ctx.fillText(id, px, py + side / 2 + 12);                               // placed cubes: colour only
+      if (isContainer) ctx.fillText(id, px, nCont++ % 2 ? py + side / 2 + 13 : py - side / 2 - 5);
+      else if (!placed[id]) ctx.fillText(id, px, py + side / 2 + 12);
       ctx.textAlign = "left";
     }
-    // robot pelvis: circle + heading
     const [rx, ry] = P(pelvis[0], pelvis[1]);
     ctx.fillStyle = "#1f2937"; ctx.beginPath(); ctx.arc(rx, ry, 9, 0, 2 * Math.PI); ctx.fill();
     const [hx, hy] = P(pelvis[0] + 0.15 * Math.cos(yaw), pelvis[1] + 0.15 * Math.sin(yaw));
@@ -330,11 +481,18 @@ if (typeof document !== "undefined") (function page() {
   }
 
   // -------------------------------------------------------------------------------------------------- video
+  function resetVideo() {
+    const v = $("video"), img = $("live-img");
+    v.pause(); v.removeAttribute("src"); v.hidden = true; $("video-select").textContent = ""; $("video-select").hidden = true;
+    img.hidden = true; img.removeAttribute("src"); $("camera-select").hidden = true;
+    $("video-wait").classList.add("hidden"); $("video-none").classList.remove("hidden");
+  }
   function setupVideo(videos) {
     const sel = $("video-select"), v = $("video");
     if (!videos.length) return;
     $("video-none").classList.add("hidden");
     v.hidden = false; sel.hidden = videos.length < 2;
+    sel.textContent = "";
     for (const it of videos) { const o = el("option", null, it.name); o.value = it.url; sel.appendChild(o); }
     v.src = videos[0].url;
     sel.onchange = () => { const t = v.currentTime; v.src = sel.value; v.currentTime = t; };
@@ -348,9 +506,10 @@ if (typeof document !== "undefined") (function page() {
 
   // ------------------------------------------------------------------------------------------- event handling
   function handle(ev) {
-    if (ev.seq <= S.lastSeq) return;  // already shown (a resumed stream never repeats, but be safe)
+    if (ev.seq <= S.lastSeq) return;
     S.lastSeq = ev.seq;
     S.tWall = ev.t_wall;
+    stats.events++;
     const card = ev.call_id ? S.cards[ev.call_id] : null;
     switch (ev.kind) {
       case "session_state": {
@@ -361,14 +520,24 @@ if (typeof document !== "undefined") (function page() {
         break;
       }
       case "user_message": addChat(el("div", "bubble user", ev.text)); break;
-      case "agent_text":
+      case "agent_prompt": renderPrompt(ev); startThinking(ev); break;
+      case "agent_text": {
         S.turn = Math.max(S.turn, ev.turn);
         S.turnText[ev.turn] = ev.text;
         if (ev.thinking) S.turnThinking[ev.turn] = ev.thinking;
+        if (S.thinking && S.thinking.turn === ev.turn) stopThinking();
+        answerHeader(ev);
+        const b = el("div", "bubble agent");
+        b.appendChild(el("div", "small muted", "Claude, turn " + ev.turn + ":"));
+        b.appendChild(document.createTextNode(ev.text));
+        addChat(b);
         break;
+      }
       case "tool_call_start":
         S.turn = Math.max(S.turn, ev.turn);
         if (ev.model && ev.model !== S.model) { S.model = ev.model; showAgent(); }
+        if (S.thinking && S.thinking.turn === ev.turn) stopThinking();
+        answerHeader(ev);
         newCard(ev);
         break;
       case "skill_start": if (card) card.extra.push(ev); break;
@@ -384,7 +553,7 @@ if (typeof document !== "undefined") (function page() {
         S.objects = {};
         for (const o of ev.objects || []) S.objects[o.id] = { cls: o.class, color: o.color, xyz: o.xyz, frame: ev.frame, tWall: ev.t_wall };
         S.frame = ev.frame;
-        const note = "perceived " + ev.n_objects + " objects · backend " + ev.backend + (ev.algorithm ? " (" + ev.algorithm + ")" : "");
+        const note = "perception skill: " + ev.n_objects + " objects · backend " + ev.backend + (ev.algorithm ? " (" + ev.algorithm + ")" : "");
         if (card) { card.extra.push(ev); card.dets.appendChild(chip(note)); }
         else addChat(el("div", "bubble note", note));
         break;
@@ -400,17 +569,20 @@ if (typeof document !== "undefined") (function page() {
       }
       case "video": if (ev.fps) S.videoFps = ev.fps; break;
       case "error": {
+        if (S.thinking) stopThinking();
         const b = addChat(el("div", "bubble error", ev.code + ": " + ev.message + (ev.recoverable ? " (recoverable)" : "")));
         if (S.turnText[S.turn]) b.appendChild(el("div", "small", "agent text: " + S.turnText[S.turn]));
-        S.nFail++;  // a turn without a tool call or a provider error (the loop counts these as failures too)
+        S.nFail++;
         break;
       }
       case "task_complete": {
+        stopThinking();
+        interruptCards("the run ended (" + ev.status + ") while this call was running");
         S.perObject = ev.per_object || {};
         const ok = ev.success === true;
-        const f = el("div", "final " + (ok ? "ok" : ev.success === false ? "bad" : ""));
+        const f = el("div", "final " + (ok ? "ok" : ev.success === false || ev.status === "stopped" || ev.status === "job_exited" ? "bad" : ""));
         f.appendChild(el("b", null, "Task " + ev.status + (ev.success === null || ev.success === undefined ? "" : ok ? ": success" : ": not successful")));
-        if (ev.summary) f.appendChild(el("div", "summary", "agent summary: " + ev.summary));
+        if (ev.summary) f.appendChild(el("div", "summary", (ev.status === "done" || ev.status === "infeasible" ? "agent summary: " : "") + ev.summary));
         const m = ev.metrics || {};
         const keys = ["n_sorted", "n_cubes", "n_tool_calls", "n_failures", "turns", "wall_s"].filter(k => k in m);
         f.appendChild(el("div", "small muted", keys.map(k => k + " " + fmtValue(m[k])).join(" · ") + (ev.grasp_mode ? " · grasp: " + ev.grasp_mode : "")));
@@ -434,8 +606,9 @@ if (typeof document !== "undefined") (function page() {
     setConn(S.lastSeq >= 0 ? "resuming" : "connecting");
     ws.onopen = () => { S.retry = 0; setConn("live"); if (S.paused) ws.send(JSON.stringify({ cmd: "pause" })); };
     ws.onmessage = m => {
+      if (ws !== S.ws) return;  // a socket of an earlier run
       const msg = JSON.parse(m.data);
-      if (msg.type === "hello") S.connectT = Date.now() / 1000 + S.clockOffset;
+      if (msg.type === "hello") S.connectT = nowServer();
       else if (msg.type === "event") {
         if (S.live) showLag(msg.event);
         handle(msg.event);
@@ -444,20 +617,21 @@ if (typeof document !== "undefined") (function page() {
       } else if (msg.type === "end") {
         S.ended = true; setConn("done");
         if (S.live) setTimeout(afterLive, 500);
+        if (S.harness) refreshHarness();
       }
     };
     ws.onclose = () => {
-      if (ws !== S.ws) return;  // an old socket closed after a restart
+      if (ws !== S.ws) return;
       if (S.userClosed || S.ended) { if (!S.ended) setConn("offline"); return; }
       S.retry++;
       setConn("reconnecting");
-      setTimeout(connect, Math.min(1000 * S.retry, 5000));  // resumes at lastSeq + 1
+      setTimeout(connect, Math.min(1000 * S.retry, 5000));
     };
   }
   function send(cmd) { if (S.ws && S.ws.readyState === 1) S.ws.send(JSON.stringify(cmd)); }
 
   // ------------------------------------------------------------------------------------------------ live (M9)
-  async function syncClock() {  // server clock - page clock, from the fastest of a few /api/time round trips
+  async function syncClock() {
     let best = null;
     for (let k = 0; k < 5; k++) {
       const t0 = Date.now() / 1000, r = await (await fetch("/api/time")).json(), t1 = Date.now() / 1000;
@@ -465,9 +639,10 @@ if (typeof document !== "undefined") (function page() {
     }
     S.clockOffset = best.off;
   }
-  function showLag(ev) {  // only events emitted while connected (a backlog sent on connect is not latency)
+  function showLag(ev) {
     if (S.connectT === null || ev.t_wall < S.connectT) return;
-    S.lagMs = Math.round(1000 * (Date.now() / 1000 + S.clockOffset - ev.t_wall));
+    S.lagMs = Math.round(1000 * (nowServer() - ev.t_wall));
+    stats.lags.push({ seq: ev.seq, kind: ev.kind, lag_ms: S.lagMs });
     $("lag-box").classList.remove("hidden"); $("c-lag").textContent = S.lagMs + " ms";
   }
   function setupLiveCameras(cams) {
@@ -478,21 +653,24 @@ if (typeof document !== "undefined") (function page() {
     sel.textContent = "";
     for (const c of cams) { const o = el("option", null, c.name); o.value = c.url; sel.appendChild(o); }
     sel.hidden = cams.length < 2; img.hidden = false;
-    img.src = cams[0].url;
-    sel.onchange = () => { img.src = sel.value; };
+    img.src = cams[0].url + "?r=" + Date.now();
+    sel.onchange = () => { img.src = sel.value + "?r=" + Date.now(); };
     img.onerror = () => { if (!S.ended) setTimeout(() => { img.src = sel.value + "?r=" + Date.now(); }, 1000); };
     return true;
   }
-  async function waitForCameras() {  // the run may not have started recording yet
-    while (!S.ended) {
+  async function waitForCameras(runId) {
+    while (!S.ended && S.runId === runId) {
       const run = await (await fetch("/api/run")).json();
+      if (run.run_id !== null && run.run_dir !== S.runDir) return;  // another run started
       if (run.cameras && run.cameras.length) { setupLiveCameras(run.cameras); return; }
       await new Promise(r => setTimeout(r, 1000));
     }
   }
-  async function afterLive() {  // the run finished: show the encoded mp4s (the replay player) instead of the stream
+  async function afterLive() {
+    const runDir = S.runDir;
     for (let k = 0; k < 30; k++) {
       const run = await (await fetch("/api/run")).json();
+      if (run.run_dir !== runDir) return;
       if (run.videos && run.videos.length) {
         $("live-img").hidden = true; $("live-img").removeAttribute("src"); $("camera-select").hidden = true;
         $("video-wait").classList.add("hidden");
@@ -505,21 +683,115 @@ if (typeof document !== "undefined") (function page() {
 
   function resetView() {
     Object.assign(S, { lastSeq: -1, ended: false, cards: {}, turnText: {}, turnThinking: {}, objects: {}, frame: null,
-      worldState: { holding: null, placed: {} }, perObject: null, nCalls: 0, nFail: 0, turn: 0, tWall: 0, nDetectors: 0 });
+      worldState: { holding: null, placed: {} }, perObject: null, nCalls: 0, nFail: 0, turn: 0, tWall: 0, nDetectors: 0,
+      stateRows: [], stateNext: 0, prompts: {}, connectT: null, lagMs: null, provider: null, model: null });
+    stopThinking();
     $("chat").textContent = "";
     $("detector-chips").textContent = "";
     $("detector-chips").appendChild(el("span", "muted small", "none yet"));
+    $("lag-box").classList.add("hidden");
     counters(); renderVerdicts(); drawScene();
+  }
+
+  function applyRun(run) {
+    S.run = run; S.runId = run.run_id; S.runDir = run.run_dir;
+    S.speed = run.config.replay.speed;
+    S.videoFps = run.video_fps;
+    S.skills = run.config.skills || {};
+    $("run-id").textContent = run.run_id || (S.harness ? "no run yet" : "-");
+    $("mode-badge").textContent = run.mode;
+    S.live = run.mode === "live";
+    $("mode-badge").classList.toggle("live", S.live);
+  }
+
+  async function startLive(run) {
+    $("btn-play").classList.remove("hidden");
+    for (const id of ["speed", "btn-restart"]) $(id).closest("label, button").classList.add("hidden");
+    $("video-follow").closest("label").classList.add("hidden");
+    $("btn-play").title = "hold / release the live event stream (nothing is lost)";
+    if (run.problems && run.problems.length) addChat(el("div", "bubble error", "event file problems: " + run.problems.join("; ")));
+    try { await syncClock(); } catch (e) { S.clockOffset = 0; }
+    if (!setupLiveCameras(run.cameras || [])) waitForCameras(run.run_id);
+    counters(); renderVerdicts(); drawScene();
+    connect();
+  }
+
+  // ------------------------------------------------------------------------------------------- harness (chat page)
+  function jobLine(h) {
+    const j = h.job;
+    if (!j) return "";
+    const t = (j.t_end || nowServer()) - j.t_start;
+    return "GPU " + j.gpu + " · " + j.run_dir + " · " + j.state + (j.exit_code !== null && j.exit_code !== undefined ? " (exit " + j.exit_code + ")" : "") + " · " + Math.round(t) + " s";
+  }
+  function showHarness(h) {
+    S.harness = h;
+    $("composer").classList.remove("hidden");
+    $("btn-start").disabled = h.busy;
+    $("instruction").disabled = h.busy;
+    $("layout").disabled = h.busy;
+    $("btn-stop").classList.toggle("hidden", !h.busy);
+    $("job-info").textContent = jobLine(h);
+  }
+  async function refreshHarness() {
+    try {
+      const run = await (await fetch("/api/run")).json();
+      if (run.harness) showHarness(run.harness);
+    } catch (e) { /* server restarting: try again on the next tick */ }
+  }
+  function setupComposer(h) {
+    const lay = $("layout");
+    lay.textContent = "";
+    for (const L of h.layouts) { const o = el("option", null, "layout " + L); o.value = L; if (L === h.default_layout) o.selected = true; lay.appendChild(o); }
+    $("instruction").placeholder = h.example + "  (Enter = Start)";
+    $("instruction").maxLength = h.max_instruction_chars;
+    $("composer-note").textContent = "Claude (" + h.agent + ") gets this text as its task, then calls skills on " + h.task +
+      " in Isaac on one of GPUs " + h.gpus.join(", ") + ".";
+    $("composer").onsubmit = e => { e.preventDefault(); startRun(); };
+    $("instruction").onkeydown = e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); startRun(); } };
+    $("btn-stop").onclick = stopRun;
+    setInterval(() => { if (S.harness && S.harness.busy) refreshHarness(); }, 2000);
+  }
+  async function startRun() {
+    const text = $("instruction").value.trim() || "";
+    $("composer-error").textContent = "";
+    if (!text) { $("composer-error").textContent = "Type a task first."; return; }
+    $("btn-start").disabled = true;
+    const r = await fetch("/api/start", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ instruction: text, layout: Number($("layout").value) }) });
+    const body = await r.json();
+    if (!r.ok) {
+      $("btn-start").disabled = false;
+      let msg = body.error || ("start failed (" + r.status + ")");
+      if (body.tried && body.tried.length) msg += ": " + body.tried.map(t => "GPU " + t.gpu + " exit " + t.exit_code + " " + (t.message || "")).join("; ");
+      $("composer-error").textContent = msg;
+      return;
+    }
+    stats.runs.push(body.job);
+    await beginRun();
+  }
+  async function stopRun() {
+    $("btn-stop").disabled = true;
+    const r = await fetch("/api/stop", { method: "POST" });
+    const body = await r.json();
+    $("btn-stop").disabled = false;
+    if (!r.ok) addChat(el("div", "bubble error", body.error || "stop failed"));
+    refreshHarness();
+  }
+  async function beginRun() {  // switch the page to the run the server just started (live mode)
+    S.userClosed = true;
+    if (S.ws) S.ws.close();
+    S.ws = null;
+    resetView(); resetVideo();
+    const run = await (await fetch("/api/run")).json();
+    applyRun(run);
+    if (run.harness) showHarness(run.harness);
+    $("instruction").value = "";
+    await startLive(run);
   }
 
   async function start() {
     const run = await (await fetch("/api/run")).json();
-    S.run = run;
-    S.speed = run.config.replay.speed;
-    S.videoFps = run.video_fps;
-    $("run-id").textContent = run.run_id;
-    $("mode-badge").textContent = run.mode;
-    S.live = run.mode === "live";
+    applyRun(run);
     const sp = $("speed");
     for (const v of run.config.replay.speeds) {
       const o = el("option", null, v === 0 ? "instant" : v + "x"); o.value = v;
@@ -532,18 +804,20 @@ if (typeof document !== "undefined") (function page() {
       send({ cmd: S.paused ? "pause" : "play" });
       $("btn-play").textContent = S.paused ? "play" : "pause";
     };
-    if (S.live) {
-      $("mode-badge").classList.add("live");
-      for (const id of ["speed", "btn-restart"]) $(id).closest("label, button").classList.add("hidden");
-      $("video-follow").closest("label").classList.add("hidden");
-      $("btn-play").title = "hold / release the live event stream (nothing is lost)";
-      if (run.problems && run.problems.length) addChat(el("div", "bubble error", "event file problems: " + run.problems.join("; ")));
-      try { await syncClock(); } catch (e) { S.clockOffset = 0; }
-      if (!setupLiveCameras(run.cameras || [])) waitForCameras();
-      counters(); renderVerdicts(); drawScene();
-      connect();
+    if (run.harness) {
+      setupComposer(run.harness);
+      showHarness(run.harness);
+      if (run.mode === "idle") {
+        for (const id of ["speed", "btn-restart"]) $(id).closest("label, button").classList.add("hidden");
+        $("btn-play").classList.add("hidden");
+        setConn("idle"); counters(); renderVerdicts(); drawScene();
+        addChat(el("div", "bubble note", "Type a task below and press Start: a sort run starts in Isaac with Claude as the agent."));
+        return;
+      }
+      await startLive(run);  // a page opened (or reloaded) during or after a run shows that run
       return;
     }
+    if (S.live) { await startLive(run); return; }
     $("btn-restart").onclick = () => { S.userClosed = true; if (S.ws) S.ws.close(); resetView(); connect(); };
     if (run.problems && run.problems.length) addChat(el("div", "bubble error", "event file problems: " + run.problems.join("; ")));
     setupVideo(run.videos || []);
