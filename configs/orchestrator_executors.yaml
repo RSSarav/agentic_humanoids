@@ -1,0 +1,24 @@
+# Executor kinds of API-2 (plan M4; agentic_humanoids.orchestrator.executors). Maps a skill id to the executor kind that
+# runs it, with the kind's params. A skill id not listed here goes through the press path of execute_skill (registry
+# aliases, UNKNOWN_SKILL vs "not executable" errors unchanged). register_skill_executor (orchestrator.skill_executors)
+# still overrides any id. Kinds: generated_reach (API-1 clip re-planned in the measured pelvis frame; params.grasp: the
+# attachment-grasp pick of orchestrator.pick, else the press path), engineered_place (orchestrator.pick place),
+# walk (orchestrator.walk), named_clip (orchestrator.play_motion), ready (return to the ready posture,
+# orchestrator.executors.ready). API-2 dispatch reads THIS file, not the executor.kind of configs/skills.yaml (M1
+# catalogue); the two are not reconciled yet (differences: orchestrator/README.md "Which file decides the executor").
+config_version: 1
+skills:
+  press_button: {kind: generated_reach}
+  press_button_stand: {kind: generated_reach}
+  pick_side_table: {kind: generated_reach, params: {grasp: true}}
+  pick_ground: {kind: generated_reach, params: {grasp: true}}
+  place: {kind: engineered_place}
+  walk_to: {kind: walk}
+  play_motion: {kind: named_clip}
+  return_to_ready: {kind: ready}
+ready:                          # return_to_ready (between pick / place pairs of the sort)
+  move_s: 1.5                   # joint blend from the last commanded pose to the ready pose
+  hold_s: 0.5                   # hold the ready pose afterwards (lets SONIC settle the arms)
+  pose: reference_start         # ready arms: frame 0 of the last PICK reference (the clip's standing arms; place / shift_stance /
+                                # rotate_wrist / return_to_ready do not change it), zeros before any pick; standing = always zeros
+  keep_held_arm: true           # while holding an object, keep the holding arm where it is (only the free arm returns)

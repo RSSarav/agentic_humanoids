@@ -339,14 +339,14 @@ coordinates.
 
 | Concern | Today (read this code) | v2 |
 |---|---|---|
-| Skill definition | `configs/skills.yaml` (10 skills) + `configs/skill_semantics.yaml` (agent side), merged by `load_agent_registry` in `src/agentic_humanoids/agent/semantics.py` | one catalogue: `src/agentic_humanoids/schemas/skill.py`, `src/agentic_humanoids/skills/catalogue.py` (planned) by M1; semantics merge in G1 |
+| Skill definition | `configs/skills.yaml` version 2 (11 skills; M1 done): `src/agentic_humanoids/schemas/skill.py`, `src/agentic_humanoids/skills/catalogue.py`; the registry (`src/agentic_humanoids/motiongen/registry.py`) is its legacy view. `configs/skill_semantics.yaml` (agent side) is still merged by `load_agent_registry` in `src/agentic_humanoids/agent/semantics.py` | one catalogue incl. semantics: the merge is ticket G1 |
 | API-1 routing | `_generate` in `src/agentic_humanoids/motiongen/api.py`: `PICK_SKILLS` goes to `generate_pick`, otherwise `SKILL_VARIANT` picks the button pipeline | spec, then reach profile, then `generators[spec.motion.generator]`, then `_post`: `src/agentic_humanoids/motiongen/generators/` (planned) by M2 |
-| Hint construction | one Python function per template in `TEMPLATES` (`src/agentic_humanoids/motiongen/hints.py`) and `PICK_TEMPLATES` (`src/agentic_humanoids/motiongen/pick/hint_templates.py`) | constraint lists in YAML built by `src/agentic_humanoids/motiongen/constraints.py` (planned) by M1; `TEMPLATES` kept as the parity oracle |
+| Hint construction | M1 done: constraint presets in `configs/motiongen/constraint_presets.yaml` built by `src/agentic_humanoids/motiongen/constraints.py`; `TEMPLATES` (`src/agentic_humanoids/motiongen/hints.py`, `src/agentic_humanoids/motiongen/pick/hint_templates.py`) kept as the parity oracle | same; M2 feeds presets to `generators[...]` directly |
 | Retarget post-processing | `ButtonRetargeter._postprocess` in `src/agentic_humanoids/motiongen/upstream_adapted/button_retarget.py` and `make_pick_postprocess` in `src/agentic_humanoids/motiongen/pick/retarget.py` | `src/agentic_humanoids/motiongen/retarget.py` + named rules in `src/agentic_humanoids/motiongen/profiles.py` (planned) by M2 |
-| API-2 dispatch | `execute_skill` in `src/agentic_humanoids/orchestrator/execute_skill.py`: registered executor, then `play_motion`, then `PICK_SKILLS`, then `WALK_SKILLS`, otherwise the press path `_run_press` | executor kinds in `src/agentic_humanoids/orchestrator/executors/` (planned) by M4, chosen by `spec.executor.kind` |
-| Robot/world facts between steps | none persisted: each API-3 step grounds against the scene graph from PERCEIVE | `WorldState` in `src/agentic_humanoids/schemas/world_state.py` (planned) by M4 |
+| API-2 dispatch | `execute_skill` in `src/agentic_humanoids/orchestrator/execute_skill.py`: registered executor (override layer), then the executor kind of the skill id from `configs/orchestrator_executors.yaml` (`src/agentic_humanoids/orchestrator/executors/`, M4: `generated_reach`, `engineered_place`, `walk`, `named_clip`, `ready`), otherwise the press path `_execute_press` | kind chosen by `spec.executor.kind` once the M1 catalogue lands |
+| Robot/world facts between steps | `WorldState` in `src/agentic_humanoids/schemas/world_state.py`, built from a pick runtime by `world_state` in `src/agentic_humanoids/orchestrator/world.py` (M4; used by the scripted sort); API-3 still grounds each step against the PERCEIVE scene graph | API-3 / the agent loop read and update `WorldState` (M6) |
 | Agent loop | API-3 plan mode: one `AgentDriver.run` call returns a whole plan (`src/agentic_humanoids/agent/driver.py`) | closed tool loop `AgentLoop` in `src/agentic_humanoids/agent/loop.py` (planned) by M0f prototype, M6 in API-3 |
-| Sort task | single basket: `BasketDetector` in `src/agentic_humanoids/sim/detectors/basket.py` | `src/agentic_humanoids/sim/detectors/container.py` and `src/agentic_humanoids/sim/detectors/sort.py` (planned) by M5 |
+| Sort task | `src/agentic_humanoids/sim/detectors/container.py` (`ContainerRestDetector`) and `src/agentic_humanoids/sim/detectors/sort.py` (`SortDetector`); scripted sort `run_scripted_sort` in `src/agentic_humanoids/orchestrator/pick/sort.py` (M5) | the agent loop drives the sort (M6) |
 | UI | event stream (M7): `src/agentic_humanoids/common/events.py` (emitter, sinks, `StateSampler`), schema `src/agentic_humanoids/schemas/ui_events.py`, emit points in `AgentLoop`, `SkillToolEnv`, `execute_skill`, the pick runtimes and `RunVideoMixin` | UI server `src/agentic_humanoids/ui/` (planned) by M8 |
 
 ```mermaid
@@ -395,6 +395,38 @@ mask and depth to give a 3D point plus a confidence, and `inspect(object_id, que
 question for verification and never returns coordinates. Both arrive with P1 (planned). Every result discloses the
 backend that produced it.
 
+### 11.3 How it works: the skill catalogue and constraint presets (M1)
+
+```
+configs/skills.yaml (version: 2) ──load_catalogue──▶ Catalogue{id: schemas.skill.SkillSpec}
+   press_button:                                          │ legacy_view(spec)
+     target:   {kind: point_on_surface, effector, ...}    ▼
+     motion:   {text: <verbatim upstream>, preset: wrist_press, hint_box_hml, pipeline: button_approach,
+                default_variant: approach, variants: {approach: {}}}
+     executor: {kind: generated_reach}   detector: {name: button_pressed}   agent: {enabled: true, ...}
+                                                  motiongen.registry.load_registry()  (version-1 fields, unchanged)
+configs/motiongen/constraint_presets.yaml                 │ hints.build_hint(spec, target_hml)
+   wrist_press:                                           ▼
+     t_contact: {affine: [fwd, 70, 20, 1.4, 0.4], round_scope: term, check: [0, 40]}   # 70 + int(20 (z-1.4)/0.4)
+     constraints:                                  constraints.build_control(preset, target)
+       - {joint: right_wrist, window: [0, 20],   rel: contact}                         -> control (J,196,3),
+       - {joint: right_wrist, window: [40, end], rel: contact, offset: {fwd: -0.2}}       joint ids, t_contact
+```
+
+A skill is data. The catalogue entry says what the skill targets, how its motion is made, which executor kind runs it
+and how the agent sees it. Its spatial hint is a named preset: each constraint holds one joint at the target (plus an
+offset, a polar elbow offset or a linear ramp, in robot axes `fwd`/`left`/`up`) over a frame window, absolute or
+relative to the contact frame, and the contact frame is a constant or an affine function of one target coordinate.
+`build_control` evaluates each value with the same floating-point operations in the same order as the old template
+functions, so the 11 presets reproduce the 11 templates bit for bit over the upstream grids
+(`tests/unit/test_motiongen_constraints_parity.py`). The old registry object is derived (`legacy_view`), field for
+field equal to the version-1 file (`tests/unit/test_skill_catalogue.py`), so nothing downstream changed. What did
+change: the catalogue and preset file bytes are part of `motiongen.api.config_hash` and `Registry.version`, so API-1
+config hashes and cache keys changed once, and every precomputed eval candidate set made before M1 is reported stale
+(`eval.candidate_cache.entry_status`) and must be regenerated. The pick hint numbers now come from the presets;
+`pick.yaml` `hint_templates` only feeds the oracle template functions. Read first: `src/agentic_humanoids/schemas/skill.py`, then
+`src/agentic_humanoids/skills/catalogue.py` (`legacy_view`), then `src/agentic_humanoids/motiongen/constraints.py`.
+
 ## 12. Learning map: where to read first
 
 This is a route through the code in pipeline order. For each stage, read the files in the order given, with the
@@ -414,8 +446,8 @@ agent and `gt` perception, then runs one instruction through API-3:
 | 3 | Agent | `src/agentic_humanoids/agent/driver.py`: `AgentDriver.run`; `src/agentic_humanoids/agent/tools.py`: `build_tools`; `src/agentic_humanoids/agent/validation.py`: `validate_plan` | Tools are generated from the registry and the scene's object ids (enums). The provider answer is parsed (with a repair round) and then validated symbolically. The agent outputs ids, never numbers. |
 | 3v2 | Agent (v2) | `src/agentic_humanoids/agent/loop.py`: `AgentLoop.run`, `derive_tools` (planned) by M0f/M6 | A tool loop with a budget: each tool call is gated by predicates, grounded and executed, and the result goes back to the model. |
 | 4 | API-3 | `src/agentic_humanoids/orchestrator/execute_instruction.py`: `execute_instruction`; `src/agentic_humanoids/orchestrator/state_machine.py`: `TRANSITIONS`; `src/agentic_humanoids/agent/grounding.py`: `ground` | The states OBSERVE → PERCEIVE → DECIDE → GROUND → VALIDATE → EXECUTE_SKILL → VERIFY, with retries via `run_with_retry`. `ground` turns `(skill_id, object_id)` into a numeric `SkillRequest` from the scene graph. |
-| 5 | API-2 | `src/agentic_humanoids/orchestrator/execute_skill.py`: `execute_skill`, then `_run_press`; `src/agentic_humanoids/orchestrator/regrounding.py`: `ReGrounder.plan` / `plan_press_reach`; `src/agentic_humanoids/orchestrator/pick/execute.py`: `execute_pick_skill` | First the dispatch order (registered executor, `play_motion`, picks, walks, press). Then the press: workspace verdict, approach walks, a pelvis measurement, a reach planned in the **measured** pelvis frame, and `sim.execute` with the `ArmServo` callback. |
-| 5v2 | API-2 (v2) | `src/agentic_humanoids/orchestrator/executors/` (planned) by M4 | Executor kinds (`generated_reach`, `engineered_place`, `grasp`, `walk`, `named_clip`, `free_motion`) replace the skill-id tables. |
+| 5 | API-2 | `src/agentic_humanoids/orchestrator/execute_skill.py`: `execute_skill`, then `_run_press`; `src/agentic_humanoids/orchestrator/regrounding.py`: `ReGrounder.plan` / `plan_press_reach`; `src/agentic_humanoids/orchestrator/pick/execute.py`: `execute_pick_skill` | First the dispatch order (registered executor, then the executor kind, then the press path). Then the press: workspace verdict, approach walks, a pelvis measurement, a reach planned in the **measured** pelvis frame, and `sim.execute` with the `ArmServo` callback. |
+| 5v2 | API-2 (v2) | `src/agentic_humanoids/orchestrator/executors/` (M4) | Executor kinds (`generated_reach`, `engineered_place`, `walk`, `named_clip`, `ready`; `grasp` and `free_motion` planned) replace the skill-id tables. |
 | 6 | Motion source choice | `src/agentic_humanoids/orchestrator/execute_skill.py`: `_select_source_raw`; `src/agentic_humanoids/orchestrator/sources.py`: `Api1Source` | `regrounding.motion_source` = `auto` / `bank` / `ik` / `api1`. `auto` uses the press bank and escalates to API-1. `Api1Source` calls the HTTP service through a client. |
 | 7 | API-1 entry | `src/agentic_humanoids/motiongen/api.py`: `generate_motion`, then `_generate`; `src/agentic_humanoids/motiongen/service/server.py`: `ServiceApp.submit` | The routing (`PICK_SKILLS`, `SKILL_VARIANT`), a reachability pre-flight, and the modes `live` / `cache_first` / `bank_only`. The HTTP server validates at POST and queues one job per GPU. |
 | 8 | API-1 hints | `src/agentic_humanoids/motiongen/hint_frame.py`: `to_hint_frame`; `src/agentic_humanoids/motiongen/hints.py`: `build_hint`, `TEMPLATES` | Robot target → per-skill human map → HumanML3D axes (`hml = (y, z, x)`). A template places the wrist (or foot, or pelvis) at the target on contact frames. |

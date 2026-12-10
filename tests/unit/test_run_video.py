@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import types
 
@@ -21,8 +22,11 @@ from agentic_humanoids.sim.cameras import (
     resolve_source,
     rtx_available,
 )
-from agentic_humanoids.sim.cameras.overlay import BannerLine, burn_banner
+from agentic_humanoids.sim.cameras.overlay import BannerLine, base_lines, burn_banner
 from agentic_humanoids.sim.cameras.recorder import RenderGate
+
+# the encode / replica path imports mujoco (sonic env); the trajgen env has none
+needs_mujoco = pytest.mark.skipif(importlib.util.find_spec("mujoco") is None, reason="needs mujoco (sonic env)")
 
 
 class FakeCam:
@@ -92,10 +96,11 @@ def _sort_scene_points():
 
 def test_tabletop_preset_frames_the_sort_scene():
     """Table, cubes, the whole basket and the robot (start and pick stance) project inside the 1280x720 world image;
-    the close-up sees the cubes on the table edge, the whole basket (floor to rim) and the held cube at lift height.
+    the close-up sees the cubes on the table edge, the whole basket (floor to rim) and the held cube at lift height
+    below the banner.
     Scene points come from configs/orchestrator_pick.yaml, so moving the scene there re-checks the framing."""
     cams = camera_set(load_video_config(), "tabletop")
-    assert sorted(cams) == ["closeup", "world"]
+    assert sorted(cams) == ["closeup", "hand", "world"]
     table, basket, cubes = _sort_scene_points()
     robot = [(x, y, z) for x in (-0.5, 0.27) for y in (-0.25, 0.25) for z in (0.0, 1.35)]
 
@@ -107,9 +112,21 @@ def test_tabletop_preset_frames_the_sort_scene():
     w, cl = cams["world"], cams["closeup"]
     assert inside(w, table + basket + cubes + robot, margin=10)
     assert inside(cl, basket + cubes, margin=20)
-    # the cube held at lift height (pick lift 0.25 m from the 0.89 m strip -> ~1.15 m; 1.2 m margin) stays in frame
-    held = [(x, y, z) for x in (0.35, 0.6) for y in (-0.3, 0.1) for z in (1.0, 1.2)]
+    # the held cube: its path measured in Isaac (a1_closeup_B2 telemetry, scripts/ui/measure_closeup.py ->
+    # logs/afx_closeup_measure_B2.log "held": x 0.631-0.698, y -0.277..-0.150, z 0.942-1.147 m while lifted), mirrored in y
+    # for left-hand picks, as the box x 0.62-0.71, |y| 0.14-0.29, z 0.94-1.16 m (contains the measured range) plus the
+    # 3 cm half cube, stays in frame and below a 3-line banner. Both mirror images are in the list, so their convex hull
+    # spans y -0.32..0.32 and covers lifts near the centre line too (target_y_abs 0.06-0.20): a perspective projection
+    # maps the hull into the hull of the projected corners, and the frame and the below-banner half-plane are convex.
+    held = [(x + dx, sy * y + dy, z + dz) for x in (0.62, 0.71) for y in (0.14, 0.29) for sy in (-1, 1) for z in (0.94, 1.16)
+            for dx in (-0.03, 0.03) for dy in (-0.03, 0.03) for dz in (-0.03, 0.03)]  # fmt: skip
     assert inside(cl, held, margin=8)
+    labels = {"skill": "place(basket)", "phase": "place", "run": "t_sort_probe_L0_s0",
+              "last": "pick_side_table(cube_red) SUCCEEDED (pick_success)"}
+    banner = burn_banner(np.full((cl.height, cl.width, 3), 120, np.uint8), base_lines(31.48, labels, attached="cube_red"))
+    rows = np.nonzero((banner[: cl.height // 2] != 120).any(axis=(1, 2)))[0]
+    assert len(base_lines(31.48, labels, attached="cube_red")) == 2 and rows.max() > 80      # wrapped to 3 rows
+    assert project(cl, held)[:, 1].min() >= rows.max() + 4                                   # held cube below the banner
     # a true close-up: every 6 cm cube on the strip spans >= 80 px (smaller side of its projected bounding box)
     for c in cubes:
         corners = [(c[0] + dx, c[1] + dy, c[2] + dz) for dx in (-0.03, 0.03) for dy in (-0.03, 0.03) for dz in (-0.03, 0.03)]
@@ -126,6 +143,27 @@ def test_tabletop_preset_frames_the_sort_scene():
     assert camera_set(load_video_config(), None).keys() == {"world"}   # no preset: world camera only
 
 
+def test_hand_camera_follows_the_palm_and_frames_the_held_cube():
+    """The hand camera is placed relative to the palm point (follow_pose): the palm and a 6 x 6 x 10 cm cube beside it
+    (palm side, either hand) project well inside the image wherever the hand is (grasp at the table edge, carry over
+    the basket); the replica fallback records only the fixed cameras."""
+    from agentic_humanoids.sim.cameras.world_camera import follow_pose
+
+    vc = load_video_config()
+    hc = camera_set(vc, "tabletop")["hand"]
+    assert hc.follow == "palm" and camera_set(vc, "tabletop", closeup=False).keys() == {"world", "hand"}
+    for palm in ([0.55, -0.2, 0.95], [0.36, -0.42, 1.3], [0.55, 0.2, 0.95]):
+        eye, tgt = follow_pose(hc, palm)
+        placed = hc.model_copy(update={"eye_m": tuple(eye), "target_m": tuple(tgt), "follow": "none"})
+        cube = [np.add(palm, (dx, dy, dz)) for dx in (0.055, 0.115) for dy in (-0.085, 0.085) for dz in (-0.05, 0.05)]
+        uv = project(placed, [palm] + cube)
+        assert np.allclose(uv[0], [hc.width / 2, hc.height / 2], atol=1.0)     # the palm is at the image centre
+        assert np.all((uv[:, 0] > 80) & (uv[:, 0] < hc.width - 80) & (uv[:, 1] > 80) & (uv[:, 1] < hc.height - 80))
+    off = load_video_config(overrides=["video.record.hand=false"])
+    assert "hand" not in camera_set(off, "tabletop")
+
+
+@needs_mujoco
 def test_recorder_gated_multi_camera_with_overlay(tmp_path):
     sim = FakeSim()
     gate = RenderGate(sim)
@@ -209,6 +247,7 @@ class _FakeScene:
         pass
 
 
+@needs_mujoco
 def test_session_fallback_replica_is_labelled(tmp_path, monkeypatch):
     import agentic_humanoids.render.scene as scene_mod
 
@@ -251,7 +290,7 @@ def test_runtime_mixin_labels_phase_and_attachment(tmp_path):
         def __init__(self):
             sim = FakeSim()
             self.video = VideoSession(load_video_config(), preset="tabletop", env={"AH_ISOLATE": "bwrap"}, driver="570.1")
-            self.video.sensors = {"world": FakeCam(sim), "closeup": FakeCam(sim)}   # what attach() finds after launch
+            self.video.sensors = {"world": FakeCam(sim), "closeup": FakeCam(sim), "hand": FakeCam(sim)}   # what attach() finds
             self.video._placed = {}
             self.held = None
 
@@ -274,6 +313,7 @@ def test_runtime_mixin_labels_phase_and_attachment(tmp_path):
     assert rt.stop_video() is None
 
 
+@needs_mujoco
 def test_keep_frames_and_failed_encode_keep_the_frames(tmp_path, monkeypatch):
     import agentic_humanoids.sim.cameras.run_video as rv
 
@@ -348,3 +388,35 @@ def test_execute_pick_skill_never_raises_around_video_labels(monkeypatch):
     rt = types.SimpleNamespace(sim=types.SimpleNamespace(set_video_label=bad_label), pcfg=types.SimpleNamespace(skills={}))
     monkeypatch.setattr(ex, "pick_runtime_of", lambda r: rt)
     assert ex.execute_pick_skill(req, object()).status.value == "ERROR"   # unknown profile; the label error stays inside
+
+
+def test_sort_preset_frames_every_sort_layout():
+    """The ``sort`` preset (M5): for all 6 layouts the three buckets (outer walls, floor to rim) and the three cubes
+    project inside the world and the overhead close-up images; the robot at the sort stance (+- the seed perturbation,
+    feet to head) is inside the world image."""
+    from agentic_humanoids.orchestrator.pick.config import load_pick_config
+    from agentic_humanoids.orchestrator.pick.scenes import sort_scene
+
+    vc = load_video_config()
+    assert vc.scene_presets["sort"] == "sort"
+    cams = camera_set(vc, "sort")
+    pc = load_pick_config()
+
+    def inside(c, pts, margin):
+        uv = project(c, pts)
+        return bool(np.all((uv[:, 0] >= margin) & (uv[:, 0] <= c.width - margin) & (uv[:, 1] >= margin) & (uv[:, 1] <= c.height - margin)))
+
+    for layout in range(6):
+        s = sort_scene(pc, layout)
+        pts = []
+        for c in s.extras["containers"].values():
+            lo, hi = c["inner_aabb"]
+            pts += [(x, y, z) for x in (lo[0] - 0.012, hi[0] + 0.012) for y in (lo[1] - 0.012, hi[1] + 0.012) for z in (lo[2], hi[2])]
+        for o in s.objects:
+            if o.object_id.startswith("cube_"):
+                pts += [(o.pos[0] + dx, o.pos[1] + dy, o.pos[2] + dz) for dx in (-0.05, 0.05) for dy in (-0.05, 0.05) for dz in (-0.05, 0.05)]
+        assert inside(cams["world"], pts, margin=20), layout
+        assert inside(cams["closeup"], pts, margin=10), layout
+    sx, sy, _ = pc.sort.stance_xy_yaw
+    robot = [(sx + dx, sy + dy, z) for dx in (-0.1, 0.1) for dy in (-0.3, 0.3) for z in (0.0, 1.35)]
+    assert inside(cams["world"], robot, margin=20)

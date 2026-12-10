@@ -3,7 +3,14 @@
 **GRASP = ATTACHMENT ABSTRACTION.** SONIC's G1 asset has fixed Dex3 fingers. The simulator (sim 141) welds the object to
 the palm point (`*_wrist_yaw_link` + `palm_offset_m`, DreamControl's `rubber_hand`) once that point is within 4 cm of the
 object's surface with a relative speed < 0.25 m/s while the motion's grasp window is open. Fingers never close. Every
-result says so (`provenance.extra.grasp_mode`).
+result says so (`provenance.extra.grasp_mode`). Since place-fix the table pick uses the stricter rule (`grasp.attach_rule:
+region`): attach only when the object centre is inside a palm-frame box between the thumb and the finger plate and the
+object's near face is within `region_max_gap_m` (2.5 cm) of the palm surface, then snap it (`grasp.snap: true`, 0.3 s
+blend) to a canonical in-hand pose; a weld whose snap would exceed `max_snap_m` / `max_snap_deg` (5 cm / 30 deg) is
+refused. Every pick row reports `attach_dist_mm` (palm point to the object's SURFACE at the weld, the quantity the 4 cm
+rule tests), `attach_centre_mm` (palm point to the object centre), `snap_mm` / `snap_deg` (the displacement the snap
+applied), `attach_refused_{region,speed,snap}_steps`, and the video banner says `ATTACHED ... (sim weld, not a physical
+grasp)`.
 
 Env: sonic (py3.11). The simulator part needs one GPU (headless); planning, fakes and tests are CPU.
 
@@ -16,9 +23,21 @@ Env: sonic (py3.11). The simulator part needs one GPU (headless); planning, fake
 |---|---|---|
 | `pick_side_table` (061, 082) | `table` | walk-bank approach until the object is in the stand pick band -> generation hold -> measure the simulator pelvis -> `side_back` grasp plan -> API-1 pick clip (step-1 generation, pick bank by default) -> generated reach kept until the hand would enter the table keep-out box, IK transit over the table edge, settle (pick servo), descent, stroke, dwell (window opens at contact), IK lift, hold -> SONIC + PickDetector |
 | `pick_ground` (062) | `ground` | API-1 ground clip (walks + crouches) re-anchored on the robot -> `side_back_down` plan (fingers down beside the ball on a low stand) -> settle (servo), vertical stroke, dwell -> the clip's own stand-up carries the ball -> PickDetector |
-| `place` (083) | `place` | needs a held object; IK carry so the held object hangs `release_height_m` over the container centre, release (window closes), BasketDetector. Engineering, not generated. |
+| `place` (083) | `place` | needs a held object. `place.mode: closed_loop` (place-fix, default; `place_exec.py`): IK on the held object's centre to the lowest reachable release over the opening (`release_clearances_m` above the rim, centre / half-way / near point), measure the object, correct up to `max_release_corrections` times until it is within `release_gate_max_err_m` of the plan and over the opening, release, hold until `ContainerRestDetector` is done (BasketDetector reported alongside). `open_loop`: the earlier carry to `release_height_m` over the centre + BasketDetector. Engineering, not generated. |
 
-Why `side_back` (measured on the hand mesh): the fixed thumb sticks 11 cm out of the palm, so a palm-facing approach
+**Default grasp style `side_palm` (place-fix).** Same hand orientation as `side_back` but the hand is on the object's
+OUTBOARD side, palm toward it: the object sits `pocket_x_m` (0.085 m) along the fingers between the finger plate
+(palm surface 0.020 m from the palm point) and the thumb. The approach band follows the side (`approach.style_lateral`),
+and `tasks.<task>.pick_hand: container` picks with the hand on the bucket's side (forwarded as
+`SkillRequest.options["hand"]`). `clearance.gate: true` re-plans a pick whose kinematic hand-table clearance check
+reports penetration (up to `max_replans`, raising the palm by `replan_raise_m` each time) and fails it with
+`plan_collision` instead of executing it. `align_to_faces: true` turns the hand about the table normal onto the
+object's nearest box face (at most `align_max_deg`, 45 deg) so the palm meets a face flat; when the turned hand has no IK
+solution the pick tries the fractions in `align_fallback_fracs` (0.5, then 0 = no turn) and records the attempts in
+`provenance.extra.align_attempts` and `metrics.hand_yaw_deg`. `config.PRE_PLACE_FIX` is the override list that restores the earlier
+behaviour (side_back, surface rule, no snap, open-loop place, no gate).
+
+Why `side_back` was used before (measured on the hand mesh): the fixed thumb sticks 11 cm out of the palm, so a palm-facing approach
 hits the object with the thumb. The back of the hand goes beside the object (palm point ~2 cm from its surface), the
 fingers along the approach. The fingers stick 17.5 cm ahead of the palm point, so the generated reach (which rises at
 ~45 deg) would push them through the table top; the reach is cut before that and an IK transit (fingers pitched,
@@ -53,8 +72,11 @@ plan-only fixture is `multi_001`. For the executed 083 the engineering `place` i
 | `reference.py` | executed reference from a generated clip (cut + transit / blend, block IK, clip retract), `resolve_block` (servo), `place_reference` |
 | `servo.py` | `PickServo` on_step callback (settle hold only, `servo.mode: settle`); `remaining_pick` (window-aware hot-swap) |
 | `grasp_servo.py` | `GraspServo` (closed-loop grasp, `servo.mode: grasp`), `replan_tail`, `make_pick_servo` |
-| `stance.py` | approach correction (`approach.mode: corrective`): `stance_check`, `corrective_step`, `reverse_walk`, `approach_corrective` |
+| `stance.py` | approach correction (`approach.mode: corrective`): `stance_check`, `corrective_step`, `reverse_walk`, `approach_corrective`; `step_directions` / `directions_summary` (which pure steps the bank serves) |
+| `shift_stance.py` | API-2 `shift_stance` (one bounded stance step from the walk bank; refusals carry `failure_detail` with the available steps) |
 | `place_search.py` | 083 release-point search over the container opening (`place.fallback: closest_reachable`) |
+| `place_exec.py` | closed-loop place (`place.mode: closed_loop`): `release_candidates`, IK on the held object's centre, measured-vs-planned release, correction loop (keep-inside revert), container detector |
+| `place_correct.py` | release correction: SONIC-trackable place IK box (`arm_limits`), local joint-step correction on the measured arm (`local_correction`), `arm_move_reference` |
 | `sort_reach.py` | M0a sort reach map, pure part: `configs/sim/scenes/sort_bins.yaml` model, bucket AABB, robot / table keep-outs (robot box moved by a stance error), stance perturbations (`box_perturbations`, `to_perturbed_rb`, `perturbation_counts`), sweep cells, `sites_of` / `robust_of` / `candidates_robust`, `select_layouts` |
 | `sort_reach_ik.py` | M0a sort reach map, kinematic part: held-cube pose after a standing side pick (`held_state`), one bucket cell through `closest_reachable_release` from the nominal or a perturbed stance (`evaluate_cell(..., delta=(dx, dy, dyaw_deg))`) |
 | `metrics.py` | pure per-run numbers: palm-to-grasp-point distance at the grasp / at the window opening, Wilson text |
@@ -68,7 +90,7 @@ recreate earlier settings), `pick_report.py` (markdown tables), `pick_compare.py
 recomputed from telemetry), `pick_ground_workspace.py` (062: lowest palm reachable from the generated / executed crouch),
 `pick_render_clip.py` (debug only: MuJoCo kinematic replay from telemetry, every frame labelled `KINEMATIC REPLAY - no
 physics`; any task id, the run's `config_snapshot.json` overrides, `pick/` + `place/` cells), `sort_reach_map.py` (M0a
-bucket reach map, below).
+bucket reach map, below), `stance_step_coverage.py` (which `shift_stance` requests the walk bank serves, section "Stance steps").
 
 **Videos.** `pick_run.py` records every cell into `<out>/<run_id>/video/` with the Isaac RTX cameras (`configs/ui.yaml`
 `video`, preset `tabletop` for `table` / `ball_basket` tasks): `world_camera.mp4`, `closeup_camera.mp4` (table edge +
@@ -224,6 +246,164 @@ layouts, counts, `per_perturbation`, `n_layouts_robust_by_axis`, `recorded_candi
 perturbation counts, layouts with their status at every perturbed stance, per stand and hand radius x bearing grids),
 `reach_map.png` (predicted cube centre per cell) and `layouts.png`.
 
+## Sort episodes: scripted baseline vs agent (M5 / M6)
+`sort.py` has two episode drivers on the same scene (`sort_scene`), scoring (SortDetector) and row keys:
+* `run_scripted_sort` — the **no-LLM baseline** of the skills' reliability: per cube pick (hand on the bucket's side)
+  -> place -> return_to_ready, never recovers. A place that refuses to release because the cube is not over the
+  opening (`place.release_outside_opening: false`, failure `out_of_reach`, cube still held) ends the episode.
+* `run_agent_sort` — the agent (`--agent claude_cli`; `mock_loop` for plumbing) chooses every call through
+  `AgentLoop` + `SkillToolEnv`: which cube, `hand`, `release_point` / `release_height_m`, `return_to_ready`,
+  `shift_stance`, retries and when to stop (`sort.agent` in `configs/orchestrator_pick.yaml`). A fall ends skill
+  execution (`_FallGuardEnv`). Failure label: `agent:<stop_reason>` if the loop did not finish, else the last failing
+  call, else `sort:<status>`.
+`scripts/orchestrator/sort_run.py [--agent PROVIDER]` runs either; the stall guard is reset after every skill
+(`RunWatchdog.beat`), so `--run-timeout-s` limits the time without progress, not the episode. Video: the `agent`
+banner label shows each call and its outcome.
+
+Why the agent needs `shift_stance` (reach map `v9_palm_mixed`, stands 0.3 / 0.4 / 0.5 m, bluesclues CPU, 635 s): 6
+layouts are reachable from the nominal stance but **0 are robust** to the ±5 cm / ±5° stance box (8 of 63 sites
+robust). Robust per axis: x 4 layouts, y 0, yaw 0; under dy ±5 cm only 35-37 of 72 cells are reached (15-18 blocked),
+under yaw ±5° 48 of 72. SONIC's pelvis drifts 6-8 cm during a carry, so a fixed layout cannot absorb it; re-stepping
+from the measured offset is the agent's job.
+
+## Place: release correction (wave4 place-correction, measured diagnosis)
+
+**Symptom.** Scripted sort baseline (`runs/orchestrator/sort/base_v2_L*`, clifford, 2026-12-09, 17 finished places):
+8 succeeded, 9 were refused `out_of_reach` with the cube held 64-432 mm off the plan. Back sites (robot_base x -0.2,
+behind the shoulder line) failed 8 of 9 (L3 s1 green succeeded at the same site where L3 s0 green failed); front sites
+failed 1 of 8 (L4 s0 green: 52.1 mm over the opening -> 158.0 -> 116.0 mm off it, refused).
+
+**Reconstruction** (telemetry `q`, `q_ref`, `palm`, `wrist_quat`, `obj_pos` at the end of each check segment, the arm
+FK of `motiongen.ik.arm_chain`; scripts were read-only CPU analysis of those directories):
+* Frame / pelvis drift is not it: cube minus FK of the MEASURED joints at the measured pelvis (upright, yaw only) is
+  <= 5 mm in xy at every check of every place (L3 s0 green 8.2 mm; z up to 33 mm where the pelvis tilts). The whole
+  error (`tracking_err_mm`, cube minus FK of the COMMANDED joints, up to 432 mm) is arm joint tracking.
+* Swing is not it: the cube moved 0.5-4.3 mm in the last 0.1 s before a check (L0 s0, L2 s0, L4 s0).
+* Sign / gain are not it: L4 check 0 had +43 mm y error, the command was pre-compensated by -43 mm (right sign).
+* **The correction jumped arm branches (the divergence).** Re-solving the IK (24 random restarts, weak orientation)
+  for "plan - tracking error" changes the command either a little or by 142-243 deg in some joint (L4 s0: wrist yaw
+  70.9 -> -71.1 -> 83.0 deg, shoulder yaw -83.9 -> -36.2 -> -121.6). All 7 corrections that moved the command <= 49 deg
+  converged in one move (88.6 -> 18.7, 166.4 -> 25.1, 59.0 -> 13.8, 56.9 -> 13.2, 50.4 -> 13.6, 45.9 -> 3.4,
+  41.6 -> 17.5 mm). None of the 10 that moved it 142-243 deg reached the 30 mm gate (6 grew the error, e.g. L4 s0
+  52.1 -> 158.0, L2 s0 117.1 -> 218.1; final 73.7-218.1 mm): the tracking error of the new branch has nothing to do with
+  the measured one. L2 s1 alternated between two branches and its error with them (64.5 -> 98.1 -> 73.7 mm: the error
+  repeats with the command, which the keep-inside revert relies on).
+* **Zero corrections** (L0 s0, L0 s1, L1 s0 blue, L3 s0 green; L2 s0's second): the pre-compensated point had no IK
+  (`ik_place`) and the loop stopped with the cube off the opening. At L0 s0 and L2 s0 the 3-D pre-compensation put the
+  cube 12 / 19 cm LOWER (z tracking error +121 / +192 mm): residual 52.2 / 177.4 mm > `search_max_err_m` 50 mm, the
+  same points at the planned z 0.0 / 7.6 mm. (The other three started 216-432 mm off; not re-solved offline.)
+* **Why back sites are worse: commands SONIC does not track.** Steady state over the first 9 place telemetries: right
+  shoulder yaw commands of -60..-90 deg end at -48..+22 deg (median error +43 deg; within +-40 deg: median 1-6 deg); left
+  -90..-180 deg end at -80..-65; wrist pitch stops near +-23 deg (right; commands of -40..-90 deg: error 31-55 deg);
+  wrist roll commands beyond +-90 deg end at 55-101 deg. 16 of 17 place plans commanded |shoulder yaw| 82-147 deg
+  (measured 27-77), and the plans flip the wrist roll from one limit to the other (L3 s0 / s1 green: -110 -> +110 and
+  +110 -> -110 deg from the carry pose). Where the commanded pose is outside the tracked range the result is a lottery:
+  the same back site with such a command ended 431.9 mm (L3 s0) and 6.2 mm (L3 s1) off. Front sites start 41.6-105.4 mm
+  off and converge when the correction stays on the branch; back sites start 64.5-431.9 mm off (6.2 once).
+  Kinematically there is an exact pose inside |shoulder yaw| <= 45, |wrist pitch| <= 23, |wrist roll| <= 90 deg for
+  all 17 stored targets (0-9.1 mm, as without the box), front and back.
+* The wrist pitch command has no effect there: L1 s0 green moved it -43.7 -> -33.3 deg, measured 1.7 -> 1.9 deg.
+
+**On the kinematic fake** (scripted sort, `q_cap` = shoulder yaw +-48, wrist pitch +-23 deg, clifford CPU): the earlier
+config sorted 1/3 cubes in L0 and L4 (L4 blue 148.8 -> 220.6 -> 99.7 mm with a 212.9 deg command jump, refused; L0
+blue 70.5 -> 94.3 -> 162.6 mm, jump 160.7 deg); with this fix 3/3 in both; the local correction alone (box off, so the
+caps bite) also 3/3 (L4 blue 148.8 -> 12.2 mm, L0 blue 70.5 -> 35.7 -> 6.0 mm, jumps 10-34 deg); with caps tighter than
+the box (yaw +-35, pitch +-15 deg) plus a 0.05 rad shoulder bias: earlier config 0/3 (L4) and 1/3 (L0), fix 3/3 and 3/3.
+
+**Fix** (`place_correct.py`, `place_exec.py`, `configs/orchestrator_pick.yaml` `place:`):
+* `ik_joint_limits_deg` (shoulder yaw +-45, wrist pitch +-23, wrist roll +-90 deg) narrows every place IK to the range SONIC tracks
+  (`solve_hand_pose(..., limits=)` via `place_reference`).
+* `correction_mode: local`: the correction is a damped least-squares joint step computed on the MEASURED arm (Jacobian
+  of the held-cube point) for `gain x (planned - measured)`, added to the command, each joint <= 0.6 rad, no restarts,
+  `correction_frozen_joints: [wrist_pitch]`. `resolve` keeps the earlier re-solve for comparison runs.
+* `correction_lower_z: false`: a correction never commands the cube below the planned release height.
+* `release_keep_inside: true`: a check over the opening is never corrected out of it: once the error grows past the best
+  over-the-opening check the loop stops (`release_correction_stop: error_grew`), and if the cube ended off the opening
+  the arm goes back to that check's command (`release_reverted_to`, one more check recorded with `revert_to`). It is
+  released only if the last check is over the opening (`release_outside_opening: false` unchanged).
+* Each check records `arm_cmd_deg`, `arm_track_err_deg` and `cmd_jump_deg`; the fake has `q_cap` (SONIC-like joint
+  stops) so the CPU tests reproduce a configuration-dependent tracking error.
+
+Unverified on SONIC: whether the box removes most of the initial error (elbow and wrist yaw also missed by 10-50 deg at
+those poses), whether SONIC's error stays close enough under a local step at back sites, and whether a revert reproduces
+the earlier position. The GPU check is the baseline rerun (`sort_run.py`, layouts 0, 2,
+4, seeds 0-1) on this branch, compared on `release_corrections[*].err_xy_mm`, `cmd_jump_deg` and `arm_track_err_deg`.
+
+## Stance steps (`shift_stance`): what the walk bank can do, and the design for lateral / turn steps
+
+**Measured failure (t200_sort L0 s0, agent run, clifford, 2026-12-09).** The place into `bucket_green` was refused
+(`out_of_reach`, cube 194 mm off the opening). Claude then called `shift_stance(dx 0, dy +0.15, dyaw 0)`:
+`no_matching_walk`, match cost 0.1181 m > `max_match_cost_m` 0.10. Then `shift_stance(0, 0, dyaw +25)`:
+`below_min_step`, a bug: the step size counted only dx, dy. Fixed here (`corrective.min_turn_deg` 5: a turn is a step);
+with the fix the 25 deg turn is `no_matching_walk` (cost 0.112 m), since the bank has no in-place turn. The turn rule
+applies to `shift_stance` only: the pick approach (`approach_corrective`, reference selection) calls
+`corrective_step(..., turn_is_step=False)` and keeps the earlier rule (a residual under `min_step_m` in dx, dy is no
+step, whatever its yaw), because a turn step during the pick approach (on this bank a ~4 cm forward + ~12 deg left-turn
+prefix) has never been run on SONIC.
+
+**Coverage map** (`scripts/orchestrator/stance_step_coverage.py`, CPU; full tables
+[docs/investigations/stance_step_coverage.md](../../../../docs/investigations/stance_step_coverage.md), map
+[docs/investigations/stance_step_coverage.png](../../../../docs/investigations/stance_step_coverage.png)): `corrective_step` over dx -0.20..0.25 x
+dy -0.20..0.20 (0.05 m) x dyaw -30..30 (15 deg), shipped bank (96 DreamControl walk-up clips) and config:
+
+| request | backward: false (shipped) | backward: true |
+|---|---|---|
+| all 450 requests | walk 129, no_matching_walk 140, too_close_no_backward_step 180, below_min_step 1 | walk 217, no_matching_walk 232, below_min_step 1 |
+| pure left dy +0.05 / +0.10 | walk (both the same prefix 69_n@20, reference move dx +0.01 dy +0.04) | same |
+| pure left dy +0.15 / +0.20 | no_matching_walk (0.118 / 0.168) | same |
+| pure right dy -0.05 .. -0.20 | no_matching_walk (0.106-0.211): 0/4 | same |
+| \|dy\| >= 0.15 with dx 0 or 0.05 (any yaw) | walk 1/40 | |
+| pure turn +15 deg | walk (88_n@20: dx +0.04 dy +0.02, yaw +12) | same |
+| pure turn -15 / +30 / -30 deg | no_matching_walk (0.135 / 0.114 / 0.189) | same |
+| pure backward | refused (disabled) | walk for -0.05..-0.20 with \|dy\| <= 0.10 (time-reversed prefixes) |
+
+So the sideways failure is confirmed: the bank holds forward walks only (matched forward prefixes move at most 0.093 m
+left / 0.115 m right, always with a forward component; 0.126 m left only with `backward: true`, a time-reversed prefix
+that moves backward), pure right steps and in-place turns do not exist. And "walk" cells are
+REFERENCE moves: of the 67 distinct prefixes the grid selects, only 8_n@24 was ever executed by SONIC (n 16, commanded
+0.24 m, moved +0.003 m forward / -0.026 m lateral). Every SONIC-executed prefix commanding <= 0.27 m (5 prefixes,
+30 executions, `walk_sonic_calibration.json`) moved the pelvis <= 0.043 m. Short bank prefixes barely move SONIC.
+
+**What a refused step tells the agent now.** `error.detail` (scalars only, the agent's tool result drops nested values):
+`reason`, `why`, `match_cost_m` / `max_match_cost_m`, `min_step_m`, `min_turn_deg`, `backward_enabled`, the requested
+step, `available_directions` and `available` (`stance.step_directions`: per direction the largest probe of
+`probe_steps_m` / `probe_turns_deg` that matches AND whose prefix moves at least `probe_min_progress` of it that way).
+On the shipped bank: `forward up to 0.25 m; backward none; left up to 0.05 m (recorded step moves dx +0.01 dy +0.04 m);
+right none; turn_left up to 20 deg (recorded step moves dx +0.04 dy +0.02 m, yaw +12 deg); turn_right none`.
+
+**Options in the repo for lateral / backward / turn steps** (measured numbers only):
+
+| option | can do | measured | effort to wire into shift_stance | GPU to validate |
+|---|---|---|---|---|
+| walk-bank prefixes (today) | forward 0.05-0.25 m; left <= 0.05 m; turn left ~12 deg with a 4 cm step | short prefixes: SONIC moved <= 0.043 m for commands <= 0.27 m (30 runs); long walks cover 30-100 % | done | yes: none of the selected short prefixes except 8_n@24 was executed |
+| time-reversed prefixes (`corrective.backward`) | backward 0.05-0.20 m, \|dy\| <= 0.10 | never executed on SONIC | flag only | yes |
+| `MirroredWalkBank` (left-hand walk-ups) | the bank's mirror: right drift instead of left | none for short steps | small (choose bank by sign of dy) | yes; still no pure sideways / in-place turn |
+| `walk_to` (`orchestrator/walk.py`, SONIC deploy planner over zmq) | strafe + forward (same heading), real G1 / MuJoCo sim gate | not run in the sim gate or on the robot (`docs/real_robot.md`); Isaac runtime returns `runtime_cannot_walk` | large: needs the deploy binary in the loop | yes |
+| M0d `planner_sonic.onnx` rollout (`orchestrator/walk_sim.py`, `probe_planner_walk.py`) | by its interface: strafe, backward, in-place turn (`movement_direction` / `facing_direction`; `specific_target_positions` + `specific_target_headings` = a dx, dy, dyaw target) | planned, never built: the files do not exist on any branch, no `planner_sonic.onnx` under `assets/` or `submodules/` on clifford or bluesclues, `onnxruntime` not in `.envs/sonic` | medium-large: download the model (`nvidia/GEAR-SONIC`), add onnxruntime, rollout + 30->50 Hz + CanonicalMotion | yes (M0d protocol) |
+| OmniControl free text (M0e) | "steps to the left and then back to the right" | 3/4 adapter-valid, 2/2 tracked without a fall; fidelity / distance not measured. "turns around in place": 0/4 valid, 0/2 (fell) | medium: trajgen env + GPU per request, distance uncontrolled without a pelvis hint | yes |
+| decoupled WBC `GR00T-WholeBodyControl-Walk.onnx` (in the submodule) | velocity-commanded locomotion | not used anywhere in this repo | large: a second controller swapped in mid-episode | yes |
+
+**Recommendation: the SONIC kinematic planner as the step source (`shift_stance` source `planner`, plan ticket M0d).**
+It is the only option built for lateral, backward and in-place turn steps, it takes the request directly as a target
+(`has_specific_target`, root position + heading in world frame), and its output is the motion SONIC is deployed to
+track. The bank cannot be extended to sideways steps or turns (it has none), and its short prefixes measurably do not
+move SONIC. Design:
+* `orchestrator/walk_sim.py` `planner_step(context_qpos, target_xy_yaw, cfg) -> CanonicalMotion`: 4 measured qpos
+  frames as context (36-D MuJoCo qpos, root wxyz, world frame), `mode` slowWalk/idle, target = start robot_base @
+  (dx, dy, dyaw); repeat tokens until the predicted root is within tolerance, append a stand hold, resample to the
+  CanonicalMotion rate, joints already in MuJoCo/SDK order; configs in `configs/walk.yaml` `sim:`.
+* `approach.corrective.step_source: bank | planner` (default `bank`); `planner` makes `corrective_step` call
+  `planner_step` for any request (forward included); `step_directions` then reports every direction. The held object
+  stays on the attachment driver; `shift_stance` keeps reporting the MEASURED move.
+* Not CPU-implementable now: the model file is not on the clusters and onnxruntime is not in the sonic env, so nothing
+  can be run or tested; stopped at this design.
+
+GPU validation needed (Isaac, clifford): per request left/right 0.10 and 0.15 m, back 0.10 m, turns +-15 and +-25
+deg, each empty-handed and holding a cube, 3 seeds: measured xy / yaw error against the request, falls, cube
+retention. Go if |xy error| <= 0.05 m and |yaw error| <= 5 deg (the reach map's robustness box) with no falls. Also
+worth one run with today's bank: `shift_stance` forward 0.10 / 0.25, left 0.05, turn +15 to measure what the
+matched short prefixes actually move.
+
 ## Tests / runs
 
 ```bash
@@ -333,3 +513,141 @@ scripts/remote/clifford/run_job.sh <gpu> logs/m0b_sort_probe_tall10.log .envs/so
 `final_rest_in_container` (+ `_given_pick`; added after the two runs above, whose stored `summary.json` predates it:
 their final-pose counts come from `pick_place_summary` applied to their `rows.jsonl`), the failure modes,
 `by_side`, `release_from_centre_mm` and `wall_s_per_episode`.
+
+## Place fix: palm grasp, table gate, closed-loop place, container detector (`t_sort_probe`, 2026-12-09)
+
+**Grasp = attachment abstraction** (fixed Dex3 fingers; sim weld, now only inside the palm region, then a 0.3 s snap
+to a canonical in-hand pose; every row has `attach_dist_mm`, `snap_mm`, `snap_deg`; every video frame while held says
+`ATTACHED: <cube> (sim weld, not a physical grasp)`). Same 9 cells and seeds as M0b (`t_sort_probe`, layouts 0-2 x
+seeds 0-2), 6 x 6 x 10 cm cubes, Isaac physics + SONIC, Isaac RTX world + close-up camera videos. Defaults of
+`configs/orchestrator_pick.yaml` at the run's commit (`config_snapshot.json` in each run dir):
+
+```bash
+AH_ISOLATE=bwrap scripts/remote/clifford/run_job.sh <gpu> logs/t_sort_fix_v3_L<L>.log env PYTHONPATH=src .envs/sonic/bin/python \
+  scripts/orchestrator/pick_run.py --task t_sort_probe --out runs/orchestrator/pick/t_sort_fix_v3/L<L> --layouts <L> \
+  --run-timeout-s 900 --resume --hard-exit --set "scenes.objects.cube_red.size=[0.06,0.06,0.10]" \
+  "scenes.objects.cube_green.size=[0.06,0.06,0.10]" "scenes.objects.cube_blue.size=[0.06,0.06,0.10]"
+# basket on a 0.5 m stand: add "scenes.basket_stand_m=0.5" (run t_sort_fix_stand, layouts 0 and 2)
+```
+
+| run (cells) | pick (PickDetector) | placed = at rest in the basket (ContainerRestDetector) | full (pick and place) | strict BasketDetector (087), alongside | release height (cube's lowest point above the rim) | measured release error xy (after corrections) |
+|---|---|---|---|---|---|---|
+| M0b `t_sort_probe_tall10` (before, 9) | 7/9 | 0/9 by the detector of the time (3/9 final pose in the basket) | 0/9 | 0/9 | 0.6 m planned (centre), not measured | not measured (cube 84-162 mm off at release, investigation) |
+| `t_sort_fix_v3` (9) | **9/9** (Wilson 95% 0.70-1.00) | **6/9** (0.35-0.88) | **6/9** | 3/9 | 0.42-0.62 m (median 0.51) | 13.9-23.8 mm (median 21.6) |
+| `t_sort_fix_stand` (basket on a 0.5 m stand; right-hand layouts 0 and 2, 6) | 6/6 | 6/6 | 6/6 | 2/6 | **0.002-0.071 m** (median 0.06) | 16.4-114.1 mm (median 26.0) |
+
+Per cell (`t_sort_fix_v3`; hand from `tasks.t_sort_probe.pick_hand: container` with the cross-body rule):
+
+| cell | hand | pick | placed | 087 | failure | attach mm | snap mm / deg | release above rim m | release err xy mm: first -> released | corrections |
+|---|---|---|---|---|---|---|---|---|---|---|
+| L0 s0 | right | 1 | 1 | 0 | - | 114.3 | 65.2 / 41.2 | 0.424 | 47.6 -> 20.6 | 2 |
+| L0 s1 | right | 1 | 1 | 0 | - | 93.0 | 57.1 / 30.2 | 0.513 | 43.1 -> 22.7 | 1 |
+| L0 s2 | right | 1 | 1 | 1 | - | 86.7 | 28.0 / 39.0 | 0.516 | 49.6 -> 13.9 | 1 |
+| L1 s0 | left | 1 | 0 | - | place: ik (no left-hand pose over the right-side basket) | 85.0 | 38.8 / 18.7 | - | - | - |
+| L1 s1 | left | 1 | 0 | - | place: ik | 89.6 | 38.4 / 20.4 | - | - | - |
+| L1 s2 | left | 1 | 0 | - | place: ik | 86.4 | 44.7 / 21.4 | - | - | - |
+| L2 s0 | right | 1 | 1 | 0 | - | 87.1 | 43.3 / 34.9 | 0.621 | 91.1 -> 19.7 | 1 |
+| L2 s1 | right | 1 | 1 | 1 | - | 81.7 | 32.6 / 18.4 | 0.511 | 64.0 -> 23.7 | 1 |
+| L2 s2 | right | 1 | 1 | 1 | - | 93.1 | 41.1 / 13.7 | 0.513 | 48.1 -> 23.8 | 1 |
+
+What the numbers say:
+- **Pick 9/9.** All attaches passed the v3 palm-region rule (the looser box, no gap or snap limit). `attach_dist_mm`
+  is the palm point to the cube's SURFACE (what the 4 cm surface rule tests), 81.7-114.3 mm: the cube was welded up to
+  7 cm away from the palm surface. The snap then moved the cube by 28-65 mm and 14-41 deg (median 41 mm). The review
+  fixes below (`t_sort_fix_v4`) tighten the region and refuse snaps over 5 cm / 30 deg.
+- **Place 6/9.** Every right-hand place succeeded (6/6); every left-hand place failed in planning (3/3, `ik`: no left-hand
+  pose over the right-side basket, the same reach limit M0b found: release points 0.52-0.55 m right of the pelvis). The left hand was used because the green cube is
+  0.19 m to the left (`cross_body_max_m`): a forced right-hand cross-body pick failed `ik_transit` in `t_sort_fix_v1` L1 s0.
+- **Closed loop.** The first measured release error was 43-91 mm (SONIC tracking plus pelvis drift, as in the
+  investigation); 1-2 corrections brought it to 13.9-23.8 mm in all 6 floor-basket cells (gate 30 mm). On the stand 4 of
+  6 ended within 30 mm; L0 s1 ended at 45.7 mm and L2 s0 at 114.1 mm after the 2 allowed corrections (released anyway,
+  both came to rest inside).
+- **Release height.** The goal "release just above the rim" is NOT met with the basket on the floor: the right hand
+  reaches over the opening only 0.42-0.62 m above the rim (IK residual 389 mm at 0.06 m, 19.8 mm at 0.50 m in v2 L2 s0),
+  so the cube is dropped; every v3 drop still came to rest inside (container detector). Only on a 0.5 m stand is the
+  release 2-71 mm above the rim.
+- **Strict BasketDetector** (087, kept alongside): 3/9 and 2/6, it fails cubes that land, bounce or tip inside.
+- **3-colour sort**: not run. `t_sort_probe` has one basket; there is no three-bucket pick scene yet (`sort_bins.yaml`
+  is only the M0a kinematic sweep).
+
+### Review fixes (`t_sort_fix_v4`, `t_sort_fix_stand_v2`)
+
+Changes after review: region box `[[0.04, 0.020, -0.044], [0.17, 0.12, 0.044]]` (palm frame) plus `region_max_gap_m`
+0.025 (near face at most 2.5 cm from the palm surface), snap limit 5 cm / 30 deg (`snap_limit: refuse`), cylinder snaps
+keep the turn about the axis, `snap_keep_z` (no vertical snap), `align_to_faces` (hand turned onto the nearest box face,
+fallback 0.5 / 0 turn), `attach_dist_mm` = palm point to surface + `attach_centre_mm`, refusal counts per row, a hand
+camera that follows the palm (`hand_camera.mp4`, Isaac RTX). Same command as above with `--out
+runs/orchestrator/pick/t_sort_fix_v4/L<L>` (logs `t_sort_fix_v4_L<L>.log`) and, with `scenes.basket_stand_m=0.5`,
+`runs/orchestrator/pick/t_sort_fix_stand_v2` (layouts 0 and 2, log `t_sort_fix_stand_v2.log`).
+
+Like-for-like headline (9 cells, same seeds; final pose in the basket = `final_rest_in_container`, strict = 087
+BasketDetector):
+
+| run | pick | final pose in the basket | strict 087 | right-hand place | left-hand place |
+|---|---|---|---|---|---|
+| M0b `t_sort_probe_tall10` (before) | 7/9 | 3/9 | 0/9 | - | - |
+| `t_sort_fix_v3` | 9/9 | 6/9 | 3/9 | 6/6 | 0/3 (`ik`) |
+| `t_sort_fix_v4` (review fixes) | 8/9 | 4/9 | 2/9 | 4/6 (4/5 picked) | 0/3 (`ik`) |
+
+The left-hand place (layout 1, green cube 0.19 m left) is structurally impossible under the current hand rule: no
+left-hand pose reaches over the right-side basket (`place: ik` in v3 and v4). So at most 6/9 is reachable in this scene.
+
+| cell | hand | pick | placed | 087 | failure | attach surface / centre mm | snap mm / deg | hand yaw deg (align frac) | release above rim m | release err xy mm | corrections |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| L0 s0 | right | 1 | 0 | 0 | place: bounced_out | 67.1 / 111.2 | 9.9 / 11.8 | -31.6 (1.0) | 0.644 | 257.0 | 0 |
+| L0 s1 | right | 1 | 1 | 0 | - | 69.4 / 114.5 | 18.0 / 9.0 | -31.6 (1.0) | 0.508 | 4.2 | 1 |
+| L0 s2 | right | 1 | 1 | 1 | - | 59.2 / 102.7 | 15.3 / 8.3 | -31.6 (1.0) | 0.501 | 21.4 | 1 |
+| L1 s0 | left | 1 | 0 | - | place: ik | 72.3 / 115.3 | 10.2 / 12.0 | -24.5 (1.0) | - | - | - |
+| L1 s1 | left | 1 | 0 | - | place: ik | 65.8 / 110.2 | 5.0 / 11.5 | -24.5 (1.0) | - | - | - |
+| L1 s2 | left | 1 | 0 | - | place: ik | 58.4 / 103.3 | 11.6 / 9.1 | -24.5 (1.0) | - | - | - |
+| L2 s0 | right | 1 | 1 | 1 | - | 73.8 / 114.0 | 21.5 / 26.8 | 10.8 (0.5) | 0.505 | 14.0 | 1 |
+| L2 s1 | right | 1 | 1 | 0 | - | 68.3 / 111.2 | 18.0 / 6.4 | 21.6 (1.0) | 0.475 | 32.2 (gate not met) | 2 |
+| L2 s2 | right | 0 | 0 | - | pick: grasp_window | - | - | 10.8 (0.5) | - | - | - |
+
+What changed and what did not:
+- **Snap** 5.0-21.5 mm and 6.4-26.8 deg (v3: 28-65 mm, 14-41 deg). The cube is now welded 58-74 mm from the palm
+  point to its surface (v3 82-114 mm). No region, speed or snap refusals in any v4 cell.
+- **Two new failures**, both from the tighter hand pose, not from the attach rule. L0 s0: the closed-loop place measured
+  the palm 185 mm forward and 239 mm above plan (SONIC tracking), the correction had no IK (`ik_place`), the cube was
+  released 0.644 m above the rim 257 mm off and bounced out. L2 s2: the full face turn had no IK, the half turn
+  (10.8 deg) knocked the cube over before the weld (moved 159 mm, tilted 106 deg), so the grasp window closed.
+- **Release height** with the basket on the floor: 0.475-0.644 m above the rim (dropped, as in v3).
+- **The release gate uses simulator ground truth** for the held object's pose (privileged state, not perception).
+- Wall time 465-707 s per cell (median 615 s).
+
+Basket on a 0.5 m stand (`t_sort_fix_stand_v2`): pick 4/6, placed 4/6 (4/4 picked), strict 087 2/6
+(v3 `t_sort_fix_stand`: 6/6, 6/6, 2/6). Release 0.043-0.060 m above the rim, release error 6.4-25.5 mm (all 4 within the
+30 mm gate after 0-2 corrections). The two failures are layout-2 picks where the snap limit refused the weld: L2 s0
+`pick: drift` (align fallback down to no turn; 18 region- and 60 snap-refused steps, never attached), L2 s2
+`pick: grasp_window` (16 region- and 66 snap-refused steps). In v4 (floor basket, same layout-2 cube poses) L2 s0
+attached with a 26.8 deg snap, just under the limit: the layout-2 cubes are near the 30 deg snap limit. L0 s0 attached
+after 34 region-refused steps.
+
+Videos (Isaac RTX world, close-up, palm-following hand camera and composite, `<cell>/video/{world_camera,closeup_camera,
+hand_camera,composite}.mp4`): success `runs/orchestrator/pick/t_sort_fix_v4/L2/t_sort_probe_L2_s0/` (cube against the
+palm in the hand camera, `ATTACHED` banner, cube at rest in the basket at 37 s), failures
+`runs/orchestrator/pick/t_sort_fix_v4/L0/t_sort_probe_L0_s0/` (bounced out),
+`runs/orchestrator/pick/t_sort_fix_v4/L1/t_sort_probe_L1_s0/` (`place: ik`),
+`runs/orchestrator/pick/t_sort_fix_v4/L2/t_sort_probe_L2_s2/` (cube knocked over).
+
+Runs on the way (same commit family, not counted above): `t_sort_fix_v1` (pick_hand forced to the basket side, side_palm
+`pre_out_m` 0.025; stopped after 4 cells: L0 s0 the fingertips knocked the cube over during the transit (SONIC yawed the
+hand ~35 deg inward), L1 s0/s1 cross-body right-hand picks failed, L2 s0 the walk prefix `53_n@67` overshot 0.91 m vs
+0.755 m calibrated), `t_sort_fix_v2` (stopped after 2 cells: both places `ik` with release clearances <= 0.50 m).
+
+Videos (Isaac RTX, `<cell>/video/{world_camera,closeup_camera,composite}.mp4`): success
+`runs/orchestrator/pick/t_sort_fix_v3/L0/t_sort_probe_L0_s0/` (cube against the palm at 19.4-21.5 s, released at 35.9 s,
+on its side inside the basket at 40.5 s), failure `runs/orchestrator/pick/t_sort_fix_v3/L1/t_sort_probe_L1_s0/` (left hand
+holds the green cube, `place(basket) ERROR (ik)`), low release `runs/orchestrator/pick/t_sort_fix_stand/L2/t_sort_probe_L2_s0/`.
+
+**Hand-table collision in Isaac** (`scripts/orchestrator/table_collision_probe.py`, run `table_collision_probe_v3`): an
+IK reference commands the right hand's plate 6 cm below the table top (palm commanded up to 113 mm above the top, then
+down). Measured: no hand vertex went more than 0.8 mm into the 4 cm table-top slab (144 steps touching it); the palm stayed
+at or below 33 mm under the top and ended 173 mm from its command, while the same motion 0.22 m in front of the table
+(control) ended 49 mm from its command. Verdict: **the hand and the table collide** (PhysX stops the hand at the slab's
+edge and underside). That trial never brought the hand over the table top (palm x <= 0.537 m), so
+`table_collision_probe_v4` adds `table_top_down`: the hand moves over the top (pre waypoint 0.15 m inside the edge,
+0.10 m above), then is commanded 118.6 mm below the top. Measured: 450 steps over the top, lowest hand vertex over the
+table -0.4 mm, at most 0.4 mm into the slab: **the top surface stops the hand** (verdict `verdict_top_down`). The v4
+edge trial repeated the v3 numbers (0.8 mm, 173 mm vs control 49 mm). The kinematic clearance gate (`clearance.gate: true`) therefore re-plans (up to 3 times, +1 cm) or
+fails with `plan_collision` before execution; in `t_sort_fix_v3` no plan needed a re-plan (`clearance_replans` 0 in 9/9).

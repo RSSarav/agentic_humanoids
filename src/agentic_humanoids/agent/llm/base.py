@@ -153,8 +153,8 @@ def response_from_raw(raw: Any, model: str = "") -> LLMResponse:
 
     Accepted forms: ``{"tool_name": ..., **args}`` (one call), a list of those (several calls), a plain string
     (text, no tool call), ``{"tool_calls": [{"tool_name": ..., **args}, ...], "text": str | None}`` (calls plus the
-    model's text; the loop-mode cassette form, M0f) and ``{"__fault__": "timeout" | "unavailable"}`` (raises the typed
-    provider error).
+    model's text; the loop-mode cassette form, M0f; an optional ``"model"`` key there is the model that wrote the
+    reply and replaces ``model``) and ``{"__fault__": "timeout" | "unavailable"}`` (raises the typed provider error).
 
     Example:
         >>> response_from_raw("I think you should press the button").text[:6]
@@ -164,6 +164,8 @@ def response_from_raw(raw: Any, model: str = "") -> LLMResponse:
         >>> r = response_from_raw({"tool_calls": [{"tool_name": "done", "summary": "ok"}], "text": "all sorted"})
         >>> (r.text, r.tool_calls[0].arguments)
         ('all sorted', {'summary': 'ok'})
+        >>> response_from_raw({"tool_calls": [{"tool_name": "done"}], "text": None, "model": "claude-x"}, "loop-v1").model
+        'claude-x'
         >>> response_from_raw({"__fault__": "timeout"})
         Traceback (most recent call last):
         ...
@@ -180,6 +182,7 @@ def response_from_raw(raw: Any, model: str = "") -> LLMResponse:
     text = None
     if isinstance(raw, dict) and "tool_calls" in raw and "tool_name" not in raw:
         items, text = list(raw["tool_calls"]), raw.get("text")
+        model = raw.get("model") or model
     else:
         items = raw if isinstance(raw, list) else [raw]
     calls = []

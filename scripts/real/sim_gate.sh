@@ -55,13 +55,19 @@ fi
 FIRST="${AH_SIM_CORES%%-*}"; LAST="${AH_SIM_CORES##*-}"
 SIM_CORE="$FIRST"; DEP_CORES="$((FIRST + 1))-$LAST"
 L="$STEP/sim_gate"; rm -rf "$L"; mkdir -p "$L/deploy"
+# Opt-in (HD-05): hands mounted (gripper.enabled in configs/real/g1_real.yaml) -> hand_mass.json is written and the sim
+# puts the Inspire hands' mass on the wrists (sim/inspire_hand_mass.py). Not mounted: no file, no flag, sim as before.
+HAND_FLAG=""
+PYTHONPATH="$REPO/src${PYTHONPATH:+:$PYTHONPATH}" "$AH_PY" -m agentic_humanoids.real.hand_model --sim-payload "$L/hand_mass.json" \
+  || { echo "GATE FAIL hand mass for the sim could not be prepared"; exit 2; }
+[ -f "$L/hand_mass.json" ] && HAND_FLAG="--hand-mass $L/hand_mass.json"
 S="ah_gate_$$"
 T1="OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 NUMEXPR_NUM_THREADS=1"
 echo "sim_gate: $REF/$NAME ($FRAMES frames, stream=$STREAM, walks=${#WALKS[@]}), GPU $AH_SIM_GPU, sim core $SIM_CORE, deploy cores $DEP_CORES, logs $L"
 cleanup() { tmux kill-session -t "$S" 2>/dev/null; }
 trap cleanup EXIT
 tmux new-session -d -s "$S" -n sim -x 200 -y 50
-tmux send-keys -t "$S:sim" "cd $AH_GR00T_WBC_DIR && $T1 MUJOCO_GL=egl taskset -c $SIM_CORE $AH_SIM_PY $HERE/sim/headless_sim.py --band-trigger $L/release_band --interface lo --print-every 5 --stand-z 0.70 --slack-m $SLACK $SLACK_FLAG > $L/sim.log 2>&1" Enter
+tmux send-keys -t "$S:sim" "cd $AH_GR00T_WBC_DIR && $T1 MUJOCO_GL=egl taskset -c $SIM_CORE $AH_SIM_PY $HERE/sim/headless_sim.py --band-trigger $L/release_band --interface lo --print-every 5 --stand-z 0.70 --slack-m $SLACK $SLACK_FLAG $HAND_FLAG > $L/sim.log 2>&1" Enter
 for i in $(seq 60); do grep -q "\[sim\] t=" "$L/sim.log" 2>/dev/null && break; sleep 1; done
 touch "$L/release_band.lower"
 for i in $(seq 60); do grep -q "band lowered" "$L/sim.log" 2>/dev/null && break; sleep 1; done

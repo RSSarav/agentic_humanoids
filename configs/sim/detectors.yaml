@@ -11,6 +11,15 @@ basket:                       # 087: ball centre inside the inner AABB (shrunk b
   max_final_speed_mps: 0.05
   top_open: true              # the volume above the rim counts (a ball dropped from 0.3 m is inside while falling)
   floor_tolerance_m: 0.003    # contact penetration allowance at the basket floor
+container:                    # place success (sim.detectors.container): after release the object comes to REST inside the
+  settle_speed_mps: 0.05      #   container's inner volume, any orientation, bounces allowed: its oriented bounding box inside
+  settle_s: 0.5               #   the inner walls (+ wall_tol_m) above the floor (- floor_tol_m), its centre below the rim, and
+  timeout_s: 5.0              #   speed < settle_speed_mps for settle_s; decided at the first such settle or at timeout_s
+  wall_tol_m: 0.005           #   after release (reasons: inside | bounced_out | rim_resting | still_moving | not_released)
+  floor_tol_m: 0.005
+sort:                         # plan M5 (sim.detectors.sort.SortDetector): per object held | moving | correct (at rest inside a
+  settle_speed_mps: 0.05      #   container of its colour; container rule above, any orientation) | swapped (another colour) |
+  settle_s: 0.5               #   on_rim | dropped (was held, rests outside) | not_placed (never held, outside)
 kick:                         # 067.1: ball displaced HORIZONTALLY along the kick direction's horizontal part (a fall never counts)
   min_displacement_m: 0.10
 sit:                          # 067.2: pelvis over the seat, low and still (and seat force if measured) for >= min_seated_s

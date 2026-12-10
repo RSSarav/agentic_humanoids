@@ -74,8 +74,9 @@ class PickRuntime:
     Attributes:
         sim: :class:`~.runtime.IsaacPickRuntime` or :class:`~.fakes.KinematicPickRuntime`. pcfg / ocfg: pick and
         orchestrator configs. walk_bank: approach clips (None = no walking). api1: ``dict -> MotionResult`` (default:
-        in-process ``motiongen.api.generate_motion``). runs_dir: run directories. last_reference: last executed pick
-        reference (the held pose a ``place`` starts from).
+        in-process ``motiongen.api.generate_motion``). runs_dir: run directories. last_reference: last executed
+        reference of a pick, return_to_ready, shift_stance or rotate_wrist (the pose a ``place`` starts from).
+        last_pick_reference: last executed pick reference only (``return_to_ready`` aims at its frame-0 arms).
 
     Example:
         >>> from agentic_humanoids.orchestrator.pick.fakes import KinematicPickRuntime
@@ -93,6 +94,7 @@ class PickRuntime:
     api1: Callable[[dict], Any] | None = None
     runs_dir: Path | None = None
     last_reference: Any = None
+    last_pick_reference: Any = None
     extra: dict[str, Any] = field(default_factory=dict)
 
     @classmethod
@@ -338,13 +340,18 @@ def _run_pick(req: SkillRequest, rt: PickRuntime, prof: str, closed: bool, extra
                        metrics=metrics, extra=extra, timings=timings | {"execution_s": t_exec}, telemetry_path=tel)  # fmt: skip
 
     # ---- approach (table) ------------------------------------------------------------------------------------------
+    gcp = pc.grasp.for_profile(prof)
+    hand = req.options.get("hand") or (None if gcp.hand == "auto" else gcp.hand)  # e.g. the container's side (M0a)
+    if hand not in (None, "left", "right"):
+        return fail_plan(invalid_request(f"unknown hand {hand!r}", stage="request", detail={"reason": "hand"}), "request")
+    extra["hand_request"] = hand
     t1 = time.time()
     if prof == "table" and pc.approach.enabled and rt.walk_bank is not None and closed:
         if pc.approach.mode == "corrective":  # bounded corrective steps into the standing pick's band (.stance)
             from agentic_humanoids.orchestrator.pick.stance import approach_corrective, face_yaw_of
 
             fy = face_yaw_of([1.0, 0.0, 0.0]) if pc.approach.face_heading == "table" else None  # table front normal (scene convention)
-            in_reach, seg_fail = approach_corrective(rt, center, extra, writer, fy)
+            in_reach, seg_fail = approach_corrective(rt, center, extra, writer, fy, side=hand)
         else:
             in_reach, seg_fail = _approach(rt, center, extra, writer)
         if seg_fail is not None:
@@ -357,14 +364,14 @@ def _run_pick(req: SkillRequest, rt: PickRuntime, prof: str, closed: bool, extra
         return aborted(hold)
     # ---- re-ground + plan ------------------------------------------------------------------------------------------
     stance = robot_base_pose(sim.pelvis_pose())
-    gcp = pc.grasp.for_profile(prof)
     edge_x = (sim.spec.extras or {}).get("front_edge_x")
     keepout = None
     if prof == "table" and edge_x is not None:  # table front face: x = front_edge_x, normal +x (into the table; scene convention)
         keepout = {"edge_w": [float(edge_x), 0.0, 0.0], "approach": [1.0, 0.0, 0.0], "top_z": support,
                    "margin_x": pc.reference.keepout_margin_x_m, "margin_z": pc.reference.keepout_margin_z_m}  # fmt: skip
-    plan = plan_side_back(obj_plan, stance, support, pc, gc=gcp, front_edge_w=None if keepout is None else keepout["edge_w"],
-                          approach_w=None if keepout is None else keepout["approach"])  # fmt: skip
+    plan_kw = {"gc": gcp, "side": hand, "front_edge_w": None if keepout is None else keepout["edge_w"],
+               "approach_w": None if keepout is None else keepout["approach"]}
+    plan = plan_side_back(obj_plan, stance, support, pc, **plan_kw)
     extra["grasp_plan"] = plan.to_dict()
     extra["stance_w"] = {"pos": np.round(stance.pos, 4).tolist(), "yaw": round(float(quat_yaw(stance.quat)), 4)}
     t1 = time.time()
@@ -419,32 +426,66 @@ def _run_pick(req: SkillRequest, rt: PickRuntime, prof: str, closed: bool, extra
     extra["api1"]["clip_start_offset_m"] = round(float(np.linalg.norm((stance.inverse() @ c0).pos[:2])), 4)
     clip = reanchor(clip, sim.pelvis_pose())  # the tracker aligns frame 0 on the robot: plan where it will actually run
     t1 = time.time()
-    try:
-        ref, binfo = build_pick_reference(clip, plan, pc, keepout=keepout)
-    except AHError as e:
-        timings["plan_s"] = time.time() - t1
-        return fail_plan(e.info, "ik")
-    timings["plan_s"] = time.time() - t1
-    extra["pick_block"] = {k: v for k, v in binfo.items() if k not in ("rot_target_pelvis",)}
     table = None
     if prof == "table":
         t = pc.scenes.table
         table = {"center_xy": t["center_xy"], "top_size": t["top_size"], "height_m": t["height_m"], "top_thickness_m": t["top_thickness_m"]}
-    clr = clearance_report(ref, plan.side, table=table, obj=obj_true, window_frame=binfo["window_open_frame"],
-                           start_frame=binfo["ramp_start"], decimate=pc.clearance.decimate)  # fmt: skip
+    replans: list[dict] = []
+    best = None  # (plan, ref, binfo, clr) of the last plan that solved
+    if abs(float(plan.extra.get("hand_yaw_rad", 0.0))) > 0 and gcp.align_fallback_fracs:
+        # side_palm align_to_faces: when the full turn onto the face has no arm pose, try a partial turn (the residual
+        # angle is reported and bounded by the sim's snap limit)
+        tries = []
+        for f in [1.0, *gcp.align_fallback_fracs]:
+            p_f = plan if f == 1.0 else plan_side_back(obj_plan, stance, support, pc, align_frac=f, **plan_kw)
+            try:
+                build_pick_reference(clip, p_f, pc, keepout=keepout)
+                tries.append({"align_frac": f, "hand_yaw_rad": p_f.extra.get("hand_yaw_rad"), "ok": True})
+                plan, plan_kw = p_f, plan_kw | {"align_frac": f}
+                break
+            except AHError as e:
+                tries.append({"align_frac": f, "hand_yaw_rad": p_f.extra.get("hand_yaw_rad"), "error": (e.info.detail or {}).get("reason")})
+        extra["align_attempts"] = tries
+        extra["grasp_plan"] = plan.to_dict()
+    metrics["hand_yaw_deg"] = round(float(np.degrees(plan.extra.get("hand_yaw_rad", 0.0))), 2)
+    for k in range(max(0, int(pc.clearance.max_replans)) + 1):  # clearance gate: a plan through the table is re-planned, never run
+        p_k = plan if k == 0 else plan_side_back(obj_plan, stance, support, pc, raise_m=k * pc.clearance.replan_raise_m, **plan_kw)
+        try:
+            r_k, b_k = build_pick_reference(clip, p_k, pc, keepout=keepout)
+        except AHError as e:
+            replans.append({"attempt": k, "raise_m": round(k * pc.clearance.replan_raise_m, 4), "error": (e.info.detail or {}).get("reason")})
+            if k == 0:
+                timings["plan_s"] = time.time() - t1
+                extra["clearance_replans"] = replans
+                return fail_plan(e.info, "ik")
+            continue
+        c_k = clearance_report(r_k, p_k.side, table=table, obj=obj_true, window_frame=b_k["window_open_frame"],
+                               start_frame=b_k["ramp_start"], decimate=pc.clearance.decimate)  # fmt: skip
+        replans.append({"attempt": k, "raise_m": round(k * pc.clearance.replan_raise_m, 4), "table_penetration_m": c_k["table_penetration_m"]})
+        best = (p_k, r_k, b_k, c_k)
+        if not pc.clearance.gate or c_k["table_penetration_m"] <= pc.clearance.table_tol_m:
+            break
+    plan, ref, binfo, clr = best
+    timings["plan_s"] = time.time() - t1
+    extra["clearance_replans"] = replans
+    extra["grasp_plan"] = plan.to_dict()
+    extra["pick_block"] = {k: v for k, v in binfo.items() if k not in ("rot_target_pelvis",)}
     extra["clearance"] = clr
     metrics["plan_table_penetration_mm"] = round(1000 * clr["table_penetration_m"], 1)
     metrics["plan_object_contact_frames"] = clr["object_contact_frames"]
+    metrics["clearance_replans"] = len(replans) - 1
     if pc.clearance.gate and clr["table_penetration_m"] > pc.clearance.table_tol_m:
-        return fail_plan(make_error("TARGET_UNREACHABLE", "planned hand path penetrates the table", stage="plan",
-                                    detail={"reason": "plan_collision", **clr}), "ik")  # fmt: skip
+        return fail_plan(make_error("TARGET_UNREACHABLE", "planned hand path penetrates the table (after re-planning)", stage="plan",
+                                    detail={"reason": "plan_collision", "replans": replans, **clr}), "plan_collision")  # fmt: skip
     if writer is not None:
         writer.write_motion("motion_clip.npz", clip)
         writer.write_motion("motion_pick.npz", ref)
         writer.write_json("plan.json", {"grasp_plan": plan.to_dict(), "pick_block": binfo, "clearance": clr, "api1": extra["api1"]})
     # ---- execute -----------------------------------------------------------------------------------------------
-    sim.set_grasp_side(plan.side)
+    sim.set_grasp_side(plan.side, attach_rule=gcp.attach_rule, snap=gcp.snap)
+    extra["attach_rule"] = gcp.attach_rule
     sim.start_pick_detector(oid, support)
+    ref0 = dict(sim.grasp_refusals())
     n0 = len(sim.recorder)
     servo = make_pick_servo(pc, ref, plan, n_lead=int(round(rt.ocfg.execution.lead_in_s * 50)),
                             swap_lead=int(round(pc.servo.swap_lead_s * 50))) if closed and pc.servo.enabled else None  # fmt: skip
@@ -455,6 +496,7 @@ def _run_pick(req: SkillRequest, rt: PickRuntime, prof: str, closed: bool, extra
         seg.terminated = h.terminated
     t_exec += time.time() - t1
     rt.last_reference = servo.full if servo is not None else ref
+    rt.last_pick_reference = rt.last_reference  # return_to_ready's target (frame-0 arms), unchanged by later skills
     extra["servo"] = None if servo is None else servo.log
     extra["servo_mode"] = None if servo is None else pc.servo.mode
     if servo is not None and hasattr(servo, "stats"):
@@ -469,9 +511,24 @@ def _run_pick(req: SkillRequest, rt: PickRuntime, prof: str, closed: bool, extra
     metrics |= {"executed": True, "success": bool(pr.get("success", False)), "max_lift_m": pr.get("max_lift_m"),
                 "hold_time_s": pr.get("hold_time_s"), "attached": bool(pr.get("attached", False)), "dropped": bool(pr.get("dropped", False)),
                 "duration_s": round(seg.steps * sim.step_s, 3)} | diag  # fmt: skip
+    extra["hand"] = plan.side  # strings go in extra (ExecutionResult.metrics is numeric)
     extra["pick_detector"] = pr
     extra["grasp_moment"] = diag.get("grasp_moment")
     extra["grasp_events"] = [e for e in sim.events]
+    att_ev = next((e for e in sim.events if e.get("kind") == "attach" and e.get("object_id") == oid), None)
+    if att_ev is not None:  # attach distance (palm point to the object SURFACE), object centre in the palm frame, snap
+        metrics["attach_dist_mm"] = round(1000 * float(att_ev["distance_m"]), 1)
+        c = att_ev.get("obj_in_palm_m")
+        metrics["attach_centre_mm"] = None if c is None else round(1000 * float(np.linalg.norm(c)), 1)
+        metrics["snap_mm"] = None if att_ev.get("snap_m") is None else round(1000 * float(att_ev["snap_m"]), 1)
+        metrics["snap_deg"] = att_ev.get("snap_deg")
+        metrics["snap_over_limit"] = bool(att_ev.get("snap_over_limit", False))
+        extra["attach_obj_in_palm_m"] = c
+    # control steps in the grasp window on which an attach was refused, by reason (region: near the hand but not in the
+    # palm pocket; speed; snap: over max_snap_m / max_snap_deg)
+    extra["attach_refusals"] = {k: int(v) - int(ref0.get(k, 0)) for k, v in sim.grasp_refusals().items()}
+    for k, v in extra["attach_refusals"].items():
+        metrics[f"attach_refused_{k}_steps"] = v
     mode = classify_failure(metrics, pc)
     extra["failure_mode"] = mode
     tel = sim.save_telemetry(str(writer.dir / "telemetry.npz")) if writer is not None else None
@@ -601,6 +658,14 @@ def _held_radius(obj: dict) -> float:
 
 
 def _run_place(req: SkillRequest, rt: PickRuntime, extra: dict, timings: dict, writer: RunWriter | None) -> ExecutionResult:
+    if rt.pcfg.place.mode == "closed_loop":  # measured, closed-loop drop (place_exec); "open_loop" = the 083 place below
+        from agentic_humanoids.orchestrator.pick.place_exec import run_place
+
+        return run_place(req, rt, extra, timings, writer)
+    return _run_place_open_loop(req, rt, extra, timings, writer)
+
+
+def _run_place_open_loop(req: SkillRequest, rt: PickRuntime, extra: dict, timings: dict, writer: RunWriter | None) -> ExecutionResult:
     from agentic_humanoids.motiongen.ik.arm_chain import ArmChain
     from agentic_humanoids.orchestrator.pick.grasp import hand_axes_world, palm_offset
 
@@ -612,12 +677,12 @@ def _run_place(req: SkillRequest, rt: PickRuntime, extra: dict, timings: dict, w
         return _result(req, ExecutionStatus.ERROR, metrics=metrics, extra=extra,
                        error=invalid_request("place needs a held object (precondition holding(*))", stage="request",
                                              detail={"reason": "not_holding"}))  # fmt: skip
-    aabb = (sim.spec.extras or {}).get("basket_inner_aabb")
+    from agentic_humanoids.orchestrator.executors.place import container_inner_aabb
+
+    aabb, _src, why = container_inner_aabb(req, sim.spec.extras, 0.1, 0.0)  # open loop (083): fixed 0.1 m target box
     if aabb is None:
-        if req.target is None:
-            return _result(req, ExecutionStatus.ERROR, metrics=metrics, extra=extra, error=invalid_request("place needs a container", stage="request"))
-        c = np.asarray(req.target.to_world() if req.target.frame == "world" else req.target.frame_pose_world.to_pose().apply(req.target.position))
-        aabb = [[c[0] - 0.1, c[1] - 0.1, 0.0], [c[0] + 0.1, c[1] + 0.1, float(c[2])]]
+        return _result(req, ExecutionStatus.ERROR, metrics=metrics, extra=extra,
+                       error=invalid_request(f"place needs a container ({why})", stage="request", detail={"reason": why}))  # fmt: skip
     lo, hi = np.asarray(aabb[0], dtype=np.float64), np.asarray(aabb[1], dtype=np.float64)
     o = sim.objects()[held]
     r = _held_radius(o)

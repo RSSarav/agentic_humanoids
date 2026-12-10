@@ -1,0 +1,351 @@
+{
+  "$defs": {
+    "Constraint": {
+      "additionalProperties": false,
+      "description": "One joint held at one position over a frame window (``[start, end)``; ``\"end\"`` = last frame).\n\nThe position per axis is the target coordinate (``pos: target``, or ``\"target\"`` per axis) or an absolute number\n(a dict; axes it omits stay 0, i.e. unconstrained by upstream's mask convention), then ``offset`` is added, then\n``offset_polar`` ``(r, deg, a1, a2)`` adds ``r cos(deg)`` to ``a1`` and ``r sin(deg)`` to ``a2`` (the upstream elbow\noffset), then ``ramp`` adds ``start + k (stop - start) / frames`` (``form: lerp``) or ``start (1 - k / frames)``\n(``form: descend``) on frame ``k`` of the window (its length must equal ``frames``, so a ramp window cannot end at\n``\"end\"``). ``rel: contact`` makes the window relative to the contact frame; only such a window may start below 0\n(the preset's ``t_contact.check`` must then cover it, see :class:`ConstraintPreset`).\n\nExample:\n    >>> c = Constraint(joint=\"right_elbow\", window=(0, 20), rel=\"contact\", offset_polar=(-0.26, 45.0, \"left\", \"fwd\"))\n    >>> c.joint_id, c.offset_polar\n    (19, (-0.26, 45.0, 'left', 'fwd'))\n    >>> Constraint(joint=\"pelvis\", window=(0, \"end\"), pos={\"up\": 0.95}).pos\n    {'up': 0.95}\n    >>> try:\n    ...     Constraint(joint=\"right_wrist\", window=(20, \"end\"), ramp={\"up\": (0.0, 0.1, 10)})\n    ... except ValueError as e:\n    ...     \"fixed-length window\" in str(e)\n    True",
+      "properties": {
+        "joint": {
+          "enum": [
+            "pelvis",
+            "right_wrist",
+            "left_wrist",
+            "right_elbow",
+            "left_elbow",
+            "right_foot",
+            "left_foot"
+          ],
+          "title": "Joint",
+          "type": "string"
+        },
+        "offset": {
+          "additionalProperties": {
+            "type": "number"
+          },
+          "propertyNames": {
+            "enum": [
+              "fwd",
+              "left",
+              "up"
+            ]
+          },
+          "title": "Offset",
+          "type": "object"
+        },
+        "offset_polar": {
+          "anyOf": [
+            {
+              "maxItems": 4,
+              "minItems": 4,
+              "prefixItems": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "number"
+                },
+                {
+                  "enum": [
+                    "fwd",
+                    "left",
+                    "up"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "enum": [
+                    "fwd",
+                    "left",
+                    "up"
+                  ],
+                  "type": "string"
+                }
+              ],
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Offset Polar"
+        },
+        "pos": {
+          "anyOf": [
+            {
+              "const": "target",
+              "type": "string"
+            },
+            {
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "const": "target",
+                    "type": "string"
+                  }
+                ]
+              },
+              "propertyNames": {
+                "enum": [
+                  "fwd",
+                  "left",
+                  "up"
+                ]
+              },
+              "type": "object"
+            }
+          ],
+          "default": "target",
+          "title": "Pos"
+        },
+        "ramp": {
+          "additionalProperties": {
+            "maxItems": 3,
+            "minItems": 3,
+            "prefixItems": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "integer"
+              }
+            ],
+            "type": "array"
+          },
+          "propertyNames": {
+            "enum": [
+              "fwd",
+              "left",
+              "up"
+            ]
+          },
+          "title": "Ramp",
+          "type": "object"
+        },
+        "ramp_form": {
+          "default": "lerp",
+          "enum": [
+            "lerp",
+            "descend"
+          ],
+          "title": "Ramp Form",
+          "type": "string"
+        },
+        "rel": {
+          "default": "abs",
+          "enum": [
+            "abs",
+            "contact"
+          ],
+          "title": "Rel",
+          "type": "string"
+        },
+        "window": {
+          "maxItems": 2,
+          "minItems": 2,
+          "prefixItems": [
+            {
+              "type": "integer"
+            },
+            {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "const": "end",
+                  "type": "string"
+                }
+              ]
+            }
+          ],
+          "title": "Window",
+          "type": "array"
+        }
+      },
+      "required": [
+        "joint",
+        "window"
+      ],
+      "title": "Constraint",
+      "type": "object"
+    },
+    "TContact": {
+      "additionalProperties": false,
+      "description": "Contact-frame rule: a constant, or ``base + num (c - c0) / den`` on the target coordinate ``c`` of one axis.\n\n``rounding``: ``trunc`` (``int``) or ``round`` (Python ``round``); ``round_scope``: ``sum`` rounds the whole\nexpression, ``term`` only the fraction (``base + int(num (c - c0) / den)``, the press schedule). ``clip`` bounds\nthe result. ``check`` ``(lo, hi)``: the request is invalid unless ``t + lo >= 0`` and ``t + hi <= n_frames``;\n``check_message`` picks the error text (``contact`` or ``window``).\n\nExample:\n    >>> TContact(const=30).frame({\"fwd\": 9.0, \"left\": 0.0, \"up\": 0.0})\n    30\n    >>> t = TContact(affine=(\"fwd\", 50, 10, 1.0, 0.2))           # int(50 + (z - 1) 10 / 0.2)\n    >>> t.frame({\"fwd\": 1.1, \"left\": 0.0, \"up\": 1.1}), t.frame({\"fwd\": 0.99, \"left\": 0.0, \"up\": 1.1})\n    (55, 49)\n    >>> TContact(affine=(\"fwd\", 60, 40.0, 0.6, 1.0), rounding=\"round\", clip=(45, 130)).frame({\"fwd\": 10.0, \"left\": 0, \"up\": 0})\n    130",
+      "properties": {
+        "affine": {
+          "anyOf": [
+            {
+              "maxItems": 5,
+              "minItems": 5,
+              "prefixItems": [
+                {
+                  "enum": [
+                    "fwd",
+                    "left",
+                    "up"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "number"
+                }
+              ],
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Affine"
+        },
+        "check": {
+          "anyOf": [
+            {
+              "maxItems": 2,
+              "minItems": 2,
+              "prefixItems": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "integer"
+                }
+              ],
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Check"
+        },
+        "check_message": {
+          "default": "contact",
+          "enum": [
+            "contact",
+            "window"
+          ],
+          "title": "Check Message",
+          "type": "string"
+        },
+        "clip": {
+          "anyOf": [
+            {
+              "maxItems": 2,
+              "minItems": 2,
+              "prefixItems": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "integer"
+                }
+              ],
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Clip"
+        },
+        "const": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Const"
+        },
+        "round_scope": {
+          "default": "sum",
+          "enum": [
+            "sum",
+            "term"
+          ],
+          "title": "Round Scope",
+          "type": "string"
+        },
+        "rounding": {
+          "default": "trunc",
+          "enum": [
+            "trunc",
+            "round"
+          ],
+          "title": "Rounding",
+          "type": "string"
+        }
+      },
+      "title": "TContact",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "A named constraint list + contact rule (``configs/motiongen/constraint_presets.yaml``).\n\nA ``rel: contact`` window that starts before the contact frame (negative start) needs ``t_contact.check`` with\n``check[0] <= start``, so a request whose window would begin before frame 0 is refused instead of being sliced\nwrongly.\n\nExample:\n    >>> p = ConstraintPreset(t_contact=TContact(const=30), constraints=[Constraint(joint=\"right_wrist\", window=(20, 40))])\n    >>> p.joint_ids\n    [21]\n    >>> try:\n    ...     ConstraintPreset(t_contact={\"const\": 5}, constraints=[{\"joint\": \"right_wrist\", \"window\": (-15, -5),\n    ...                                                             \"rel\": \"contact\"}])\n    ... except ValueError as e:\n    ...     \"t_contact.check\" in str(e)\n    True",
+  "properties": {
+    "constraints": {
+      "items": {
+        "$ref": "#/$defs/Constraint"
+      },
+      "minItems": 1,
+      "title": "Constraints",
+      "type": "array"
+    },
+    "description": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Description"
+    },
+    "t_contact": {
+      "$ref": "#/$defs/TContact"
+    },
+    "upstream": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Upstream"
+    }
+  },
+  "required": [
+    "t_contact",
+    "constraints"
+  ],
+  "title": "ConstraintPreset",
+  "type": "object"
+}

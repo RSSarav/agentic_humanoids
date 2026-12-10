@@ -46,6 +46,34 @@ class BasketDetectorConfig(BaseModel):
     floor_tolerance_m: float = 0.003
 
 
+class ContainerDetectorConfig(BaseModel):
+    """"Placed" = the object comes to rest inside a container's inner volume (``container.ContainerRestDetector``).
+
+    Example:
+        >>> ContainerDetectorConfig().settle_s, ContainerDetectorConfig().timeout_s
+        (0.5, 5.0)
+    """
+
+    settle_speed_mps: float = 0.05
+    settle_s: float = 0.5
+    timeout_s: float = 5.0
+    wall_tol_m: float = 0.005
+    floor_tol_m: float = 0.005
+
+
+class SortDetectorConfig(BaseModel):
+    """Sort detector (``sort.SortDetector``, plan M5): an object counts as at rest after ``settle_s`` below
+    ``settle_speed_mps`` (the inside test uses the ``container`` slack).
+
+    Example:
+        >>> SortDetectorConfig().settle_s
+        0.5
+    """
+
+    settle_speed_mps: float = 0.05
+    settle_s: float = 0.5
+
+
 class KickDetectorConfig(BaseModel):
     """Issue 067.1 threshold (horizontal displacement along the kick direction's horizontal part).
 
@@ -113,6 +141,8 @@ class DetectorsConfig(BaseModel):
     dt_s: float = 0.02
     pick: PickDetectorConfig = PickDetectorConfig()
     basket: BasketDetectorConfig = BasketDetectorConfig()
+    container: ContainerDetectorConfig = ContainerDetectorConfig()
+    sort: SortDetectorConfig = SortDetectorConfig()
     kick: KickDetectorConfig = KickDetectorConfig()
     sit: SitDetectorConfig = SitDetectorConfig()
     squat: SquatDetectorConfig = SquatDetectorConfig()

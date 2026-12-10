@@ -131,6 +131,35 @@ class WristValidationConfig(BaseModel):
     agent_loop_set: list[str] = Field(default_factory=lambda: ["tools.skills=[pick_side_table,place,rotate_wrist]"])
 
 
+class WristProbeCall(BaseModel):
+    """One call of ``scripts/orchestrator/wrist_effort_probe.py``: a name and the ``rotate_wrist`` options.
+
+    Example:
+        >>> WristProbeCall(name="r", options={"side": "right", "axis": "pitch", "target_deg": 40.0}).options["axis"]
+        'pitch'
+    """
+
+    model_config = ConfigDict(extra="forbid")
+    name: str
+    options: dict[str, Any]
+
+
+class WristProbeConfig(BaseModel):
+    """Calls and verdict thresholds of the wrist effort probe (``probe`` block; not read by the skill itself).
+    The probe's "short of the reference" tolerance is the skill's ``success_tol_deg``. ``calls`` is required and
+    non-empty, so a probe block without calls fails at load instead of running zero calls.
+
+    Example:
+        >>> p = load_rotate_wrist_config().probe; (len(p.calls), p.tol_deg, p.effort_frac)
+        (5, 3.0, 0.9)
+    """
+
+    model_config = ConfigDict(extra="forbid")
+    calls: list[WristProbeCall] = Field(min_length=1)
+    tol_deg: float = Field(3.0, gt=0)
+    effort_frac: float = Field(0.9, gt=0, le=1.0)
+
+
 class WristCorrectionConfig(BaseModel):
     """Closed-loop re-command after the profile (``correction`` block): SONIC tracks the wrist with a steady-state error,
     so while ``|target - measured| > trigger_deg`` the wrist command is moved by ``gain x`` that residual (at most
@@ -168,6 +197,7 @@ class RotateWristConfig(ConfigModel):
     hold_from: Literal["measured", "reference"] = "measured"
     correction: WristCorrectionConfig = Field(default_factory=WristCorrectionConfig)
     validation: WristValidationConfig = Field(default_factory=WristValidationConfig)
+    probe: WristProbeConfig | None = None   # None: no probe block (the skill runs without one; the probe script refuses)
 
 
 @functools.lru_cache(maxsize=1)

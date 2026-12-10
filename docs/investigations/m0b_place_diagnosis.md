@@ -99,3 +99,50 @@ I did not re-check the 6 cm run (`t_sort_probe_v1`) myself. Those numbers come f
 - **H1 (detector):** right for 3 of the 4 drops.
 - **H2 (the cube physically leaves the basket):** true only for L2_s0. Its other proposed mechanisms are refuted.
 - **H3 (planning):** confirmed for the left hand. For the right hand it correctly found that execution error, not planning, dominates.
+## Fix results (branch `wave2/place-fix`, December 9, 2026)
+
+What was changed, by the fixes proposed above:
+
+| proposal above | what the branch does | config |
+|---|---|---|
+| measure honestly | every place records the planned and the measured release (object and palm) at the detach step: `release_err_xy_mm`, `release_palm_err_mm`, `release_measured_from_centre_mm`, `release_clearance_above_rim_m`; `release_from_centre_mm` stays the plan | - |
+| close the loop before releasing | `place.mode: closed_loop` (`orchestrator/pick/place_exec.py`): IK on the held object's centre to the lowest reachable release, measure, re-solve from the measured pelvis with the measured tracking error pre-compensated, at most 2 corrections, then release | `place.release_clearances_m`, `release_gate_max_err_m: 0.03`, `max_release_corrections: 2`, `correction_gain` |
+| shape-aware, settle-based detector | `sim/detectors/container.py` `ContainerRestDetector`: oriented-box extents, any orientation, bounces allowed, at rest (< 0.05 m/s for 0.5 s) inside the inner walls within 5 s; reasons `inside` / `bounced_out` / `rim_resting` / `still_moving`; the strict BasketDetector is reported alongside | `configs/sim/detectors.yaml` `container` |
+| left hand | not fixed: no re-stance step. The pick uses the hand on the basket's side unless the cube is > 5 cm across the body (a forced cross-body pick failed `ik_transit`) | `tasks.t_sort_probe.pick_hand`, `cross_body_max_m` |
+| lower the release | the lowest reachable clearance is tried first; with the basket on the floor that is 0.42-0.62 m; a basket on a 0.5 m stand gives 2-71 mm | `scenes.basket_stand_m` |
+
+Also changed (ticket): the attach rule is now honest (weld only with the cube centre inside a palm-frame region between
+the thumb and the fingers, then a 0.3 s snap; attach distance and snap displacement in every row), the grasp puts the
+PALM toward the cube (`side_palm`), and a kinematic hand-table clearance gate re-plans penetrating plans. A separate Isaac
+probe showed that the hand and the table do collide in PhysX (max 0.8 mm into the table-top slab; the palm ended 173 mm
+from its command vs 49 mm for the same motion in free space).
+
+Re-run on the same 9 cells and seeds (6 x 6 x 10 cm cubes), measured on clifford:
+
+| | pick | placed (cube at rest in the basket) | full | strict BasketDetector |
+|---|---|---|---|---|
+| before (`t_sort_probe_tall10`) | 7/9 | 0/9 by the strict detector (3/9 by final pose) | 0/9 | 0/9 |
+| after (`t_sort_fix_v3`) | 9/9 | 6/9 | 6/9 | 3/9 |
+| after, basket on a 0.5 m stand (`t_sort_fix_stand`, right-hand layouts) | 6/6 | 6/6 | 6/6 | 2/6 |
+| after review fixes (`t_sort_fix_v4`: tighter palm region, 5 cm / 30 deg snap limit, hand turned onto the cube face) | 8/9 | 4/9 | 4/9 | 2/9 |
+| after review fixes, basket on a 0.5 m stand (`t_sort_fix_stand_v2`, right-hand layouts) | 4/6 | 4/6 | 4/6 | 2/6 |
+
+Per failure mode: the 3 failures are the 3 left-hand cells (L1), all `ik_place` in planning, the reach limit found above.
+The right hand placed 6/6 (floor) and 6/6 (stand).
+
+Against the pass criteria of experiment C above ("measured cube xy within 30 mm of the plan in at least 3 of 4
+releases"): floor 6/6 within 30 mm (13.9-23.8 mm after 1-2 corrections; first attempt 43-91 mm), stand 4/6 (16.4-27.6
+mm; 45.7 and 114.1 mm after the 2 allowed corrections). So the error before correction is SONIC tracking, as concluded
+above, and one or two re-planned moves from the measured pelvis remove most of it at the high floor-basket release; near
+the low stand release the correction did not always converge.
+
+Like for like (final pose in the basket / strict 087): before 3/9 / 0/9, v3 6/9 / 3/9, v4 4/9 / 2/9. The 3 left-hand
+cells cannot succeed under the current hand rule (no left-hand pose over the right-side basket), so 6/9 is the ceiling
+in this scene. v4 lost two right-hand cells: L0 s0 (palm 185 mm forward / 239 mm above plan at release, correction had
+no IK, released 0.644 m above the rim, bounced out) and L2 s2 (cube knocked over before the weld during a half-turned
+approach). The v4 snap is 5.0-21.5 mm / 6.4-26.8 deg. The floor-basket release is still a drop (0.475-0.644 m above the
+rim); "just above the rim" needs the basket raised. The release gate measures the cube with simulator ground truth.
+
+Still open: a re-stance step for the left hand (or a basket on each side), the 3-colour sort scene (one basket today), and
+the two v4 right-hand failures above. Details and per-cell numbers:
+`src/agentic_humanoids/orchestrator/pick/README.md` ("Place fix").

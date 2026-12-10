@@ -46,6 +46,7 @@ Errors never cross a module boundary as bare exceptions: they come back as an `E
 | [schemas](modules/schemas.md) | `CanonicalMotion` (the cross-env motion format), API / scene / agent models, G1 joint constants | any |
 | [frames](modules/frames.md) | coordinate frames (world, robot_base, pelvis, camera, HumanML3D), wxyz quaternions, `Pose` | any |
 | [adapter](modules/adapter.md) | DreamControl 27-DoF -> `CanonicalMotion` -> SONIC motion library; validation, resampling, blending | any (importer: trajgen) |
+| [skills](modules/skills.md) | skill catalogue (`configs/skills.yaml` v2): SkillSpec entries, constraint presets, legacy registry view, spec hashes | any |
 | [motiongen](modules/motiongen.md) | target-conditioned DreamControl generation, skill registry, ranking, cache/bank (API-1 core) | trajgen + GPU |
 | [motiongen/ik](modules/motiongen_ik.md) | reachability maps and the target-correcting arm IK | any (CPU) |
 | [motiongen/service](modules/motiongen_service.md) | API-1 service wrapper, HTTP job server (`services/motiongen_server`), client | server: trajgen; client: any |
@@ -57,6 +58,7 @@ Errors never cross a module boundary as bare exceptions: they come back as an `E
 | [orchestrator](modules/orchestrator.md) | re-grounding, API-2, API-3 state machine, retry policy, run reports, CLI | sonic + GPU |
 | [eval](modules/eval.md) | metrics, statistics, gates, experiment protocol and sweep runner, figures, regression | any |
 | [deploy](modules/deploy.md) | ZMQ reference publisher and read-only controller telemetry recorder | any (CPU) |
+| [ui](modules/ui.md) | agent UI: replay a run's events in the browser (chat cards per tool call, "why?", detector chips, 2D scene, video) | sonic (fastapi, uvicorn) |
 | [real](modules/real.md) | camera and low-state capture, bank-based standing press, SONIC folder export and sim-to-sim checks ; Inspire hand bring-up tools (`scripts/real/hand_task.sh`, [inspire_hands.md](inspire_hands.md)) | planning on CPU, simulator on GPU; hand tools: Python 3.8+ stdlib |
 
 Other top-level folders: `configs/` (every tunable number), `services/motiongen_server/` (API-1 launcher),

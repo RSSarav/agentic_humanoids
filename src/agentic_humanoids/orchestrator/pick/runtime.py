@@ -48,7 +48,7 @@ from agentic_humanoids.orchestrator.runtime import OnStep, SegmentResult, StepRe
 from agentic_humanoids.orchestrator.video import RunVideoMixin, runtime_video
 from agentic_humanoids.schemas import CanonicalMotion
 
-__all__ = ["PickRuntimeBase", "IsaacPickRuntime", "object_dicts", "bottom_z"]
+__all__ = ["PickRuntimeBase", "IsaacPickRuntime", "object_dicts", "bottom_z", "grasp_config_for"]
 
 SIDES = ("left", "right")
 
@@ -70,6 +70,20 @@ def object_dicts(spec: Any, graspable_only: bool = True) -> dict[str, dict[str, 
                             "size": tuple(float(x) for x in o.size), "pos": tuple(float(x) for x in o.pos), "yaw": float(o.yaw),
                             "mass_kg": float(o.mass_kg)}  # fmt: skip
     return out
+
+
+def grasp_config_for(attach_rule: str | None = None, snap: bool | None = None) -> Any:
+    """``configs/sim/grasp.yaml`` with the caller's attach rule / snap (None = the yaml value).
+
+    Example:
+        >>> g = grasp_config_for("region", True); g.attach_rule, g.snap, grasp_config_for().attach_rule
+        ('region', True, 'surface')
+    """
+    from agentic_humanoids.sim.grasp import GraspConfig
+
+    g = GraspConfig.from_yaml()
+    up = {k: v for k, v in (("attach_rule", attach_rule), ("snap", snap)) if v is not None}
+    return g.model_copy(update=up) if up else g
 
 
 def bottom_z(obj: dict, pose: Pose) -> float:
@@ -127,6 +141,11 @@ class PickRuntimeBase:
         self._pick_obj: str | None = None
         self._basket_det: Any = None
         self._basket_obj: str | None = None
+        self._cont_det: Any = None
+        self._cont_obj: str | None = None
+        #: extra detectors fed every step with ALL objects: ``name -> obj`` with ``update(step, poses, vels, held)``
+        #: (``{id: (pos, quat)}``, ``{id: vel}``, held id); e.g. the M5 SortDetector (:meth:`start_sort_detector`)
+        self.step_detectors: dict[str, Any] = {}
         self._step, self._seg = 0, -1
         self._prev_palm: np.ndarray | None = None
 
@@ -143,6 +162,15 @@ class PickRuntimeBase:
             True
         """
         return None
+
+    def grasp_refusals(self) -> dict[str, int]:  # overridden
+        """Grasp-window steps on which an attach was refused so far, by reason (``sim.grasp.AttachGrasp.refusals``).
+
+        Example:
+            >>> PickRuntimeBase().grasp_refusals()
+            {}
+        """
+        return {}
 
     def _schedule_window(self, motion: CanonicalMotion, start_step: int, n_lead: int, time_scale: float) -> None:
         w = (motion.provenance or {}).get("grasp_window") or {}
@@ -199,6 +227,53 @@ class PickRuntimeBase:
         self._basket_det = BasketDetector(inner_aabb, ball_radius_m, DetectorsConfig.from_yaml().basket)
         self._basket_obj = ball_id
 
+    def start_container_detector(self, inner_aabb, object_id: str, half_extents) -> None:
+        """(Re)start the rest-inside container detector (``sim.detectors.container``) for ``object_id``.
+
+        Example:
+            >>> b = PickRuntimeBase(); b._window_reset(); b.start_container_detector([[0, 0, 0], [1, 1, 1]], "cube", (0.03, 0.03, 0.03))
+            >>> b.container_result()["reason"]
+            'not_released'
+        """
+        from agentic_humanoids.sim.detectors import ContainerRestDetector, DetectorsConfig
+
+        dc = DetectorsConfig.from_yaml()
+        self._cont_det = ContainerRestDetector(inner_aabb, half_extents, dc.container, dt_s=dc.dt_s)
+        self._cont_obj = object_id
+
+    def container_result(self) -> dict:
+        """Container detector result (``success``, ``done``, ``reason``, ``settle_time_s``, ...).
+
+        Example:
+            >>> b = PickRuntimeBase(); b._window_reset(); b.container_result()
+            {}
+        """
+        return {} if self._cont_det is None else self._cont_det.result()
+
+    def start_sort_detector(self, containers: dict[str, dict], objects: dict[str, dict]) -> None:
+        """(Re)start the M5 :class:`~agentic_humanoids.sim.detectors.SortDetector` over every listed object
+        (``containers``: ``{id: {inner_aabb, color}}``; ``objects``: ``{id: {half_extents, color}}``).
+
+        Example:
+            >>> b = PickRuntimeBase(); b._window_reset()
+            >>> b.start_sort_detector({}, {"cube_red": {"half_extents": (0.03, 0.03, 0.05), "color": "red"}}); b.sort_result()["n_correct"]
+            0
+        """
+        from agentic_humanoids.sim.detectors import DetectorsConfig, SortDetector
+
+        dc = DetectorsConfig.from_yaml()
+        self.step_detectors["sort"] = SortDetector(containers, objects, dc.sort, dc.container, dt_s=dc.dt_s)
+
+    def sort_result(self) -> dict:
+        """SortDetector result (``{}`` when not started).
+
+        Example:
+            >>> b = PickRuntimeBase(); b._window_reset(); b.sort_result()
+            {}
+        """
+        d = getattr(self, "step_detectors", {}).get("sort")
+        return {} if d is None else d.result()
+
     def basket_result(self) -> dict:
         """BasketDetector result.
 
@@ -209,7 +284,7 @@ class PickRuntimeBase:
         return {} if self._basket_det is None else self._basket_det.result()
 
     def _feed_detectors(self, obj_poses: dict[str, Pose], obj_vels: dict[str, np.ndarray], objs: dict[str, dict]) -> None:
-        from agentic_humanoids.sim.detectors import BasketState, PickState
+        from agentic_humanoids.sim.detectors import BasketState, ContainerState, PickState
 
         att = self.attached()
         if self._pick_det is not None and self._pick_obj in obj_poses:
@@ -218,6 +293,15 @@ class PickRuntimeBase:
         if self._basket_det is not None and self._basket_obj in obj_poses:
             self._basket_det.update(BasketState(self._step, obj_poses[self._basket_obj].pos.copy(),
                                                 np.asarray(obj_vels.get(self._basket_obj, np.zeros(3))), att == self._basket_obj))
+        if getattr(self, "_cont_det", None) is not None and self._cont_obj in obj_poses:
+            p = obj_poses[self._cont_obj]
+            self._cont_det.update(ContainerState(self._step, p.pos.copy(), np.asarray(p.quat, dtype=np.float64).copy(),
+                                                 np.asarray(obj_vels.get(self._cont_obj, np.zeros(3))), att == self._cont_obj))
+        dets = getattr(self, "step_detectors", None)
+        if dets:
+            poses = {k: (p.pos, p.quat) for k, p in obj_poses.items()}
+            for d in dets.values():
+                d.update(self._step, poses, obj_vels, att)
 
 
 class IsaacPickRuntime(RunVideoMixin, PickRuntimeBase):
@@ -297,28 +381,32 @@ class IsaacPickRuntime(RunVideoMixin, PickRuntimeBase):
         self.spec = spec
         self._objs = object_dicts(spec)
         self.handle.apply_layouts([spec])
+        self._driver = None
         self.set_grasp_side(self.side)
-        self._pick_det = self._basket_det = None
+        self._pick_det = self._basket_det = self._cont_det = None
 
-    def set_grasp_side(self, side: str) -> None:
-        """Hand that grasps (weight goes on its wrist). Keeps no attachment (call before a pick).
+    def set_grasp_side(self, side: str, attach_rule: str | None = None, snap: bool | None = None) -> None:
+        """Hand that grasps (weight goes on its wrist) and, optionally, the attach rule / snap of ``configs/sim/grasp.yaml``
+        to use (``orchestrator.pick`` passes ``grasp.attach_rule`` / ``grasp.snap``). Keeps no attachment (call before a pick).
 
         Example (GPU)::
 
-            rt.set_grasp_side("left")
+            rt.set_grasp_side("left", attach_rule="region", snap=True)
         """
-        from agentic_humanoids.sim.grasp import GraspConfig
         from agentic_humanoids.sim.grasp_isaac import IsaacAttachDriver
 
         if self._driver is not None and self.attached() is not None and side != self.side:
             raise AHError(sim_error("cannot switch the grasp hand while holding an object", stage="grasp"))
-        if self._driver is not None and side == self.side:
+        gcfg = grasp_config_for(attach_rule, snap)
+        key = (side, gcfg.attach_rule, gcfg.snap)
+        if self._driver is not None and key == getattr(self, "_grasp_key", None):
             return
-        gcfg = GraspConfig.from_yaml()
+        if self._driver is not None and self.attached() is not None:
+            return  # holding: keep the running attachment (its rule no longer matters)
         objs = {k: (v["shape"], v["size"]) for k, v in self._objs.items()}
         self._driver = IsaacAttachDriver(self.handle, [objs], gcfg, {k: v["mass_kg"] for k, v in self._objs.items()},
-                                         robot=self.tr.robot, weight_body=f"{side}_wrist_yaw_link")  # fmt: skip
-        self.side = side
+                                         robot=self.tr.robot, weight_body=f"{side}_wrist_yaw_link", side=side)  # fmt: skip
+        self.side, self._grasp_key = side, key
 
     def attached(self) -> str | None:
         """Attached object id or None.
@@ -328,6 +416,15 @@ class IsaacPickRuntime(RunVideoMixin, PickRuntimeBase):
             rt.attached()         # 'mug_red'
         """
         return None if self._driver is None else self._driver.attached()[0]
+
+    def grasp_refusals(self) -> dict[str, int]:
+        """Refused attach steps by reason of the current grasp driver (a new driver starts from zero).
+
+        Example (GPU)::
+
+            rt.grasp_refusals()   # {'region': 12, 'speed': 0, 'snap': 3}
+        """
+        return {} if self._driver is None else dict(self._driver.grasps[0].refusals)
 
     def attach_rel(self) -> Pose | None:
         """Attached object pose relative to the palm frame (None when free).
@@ -512,6 +609,7 @@ class IsaacPickRuntime(RunVideoMixin, PickRuntimeBase):
         vel = np.zeros((2, 3)) if self._prev_palm is None else (pp - self._prev_palm) / self.step_s
         self._prev_palm = pp
         i = 0 if self.side == "left" else 1
+        self._follow_pt = pp[i].copy()
         if self.window_open or self.attached() is not None:  # nothing can attach / follow otherwise (saves GPU syncs)
             ev = self._driver.step(self._step, np.array([self.window_open]), [palms[self.side]], vel[i : i + 1])[0]
             for e in ev:
@@ -544,6 +642,9 @@ class IsaacPickRuntime(RunVideoMixin, PickRuntimeBase):
 
     def _video_replica_objects(self) -> list[dict]:
         return self.spec.render_objects()
+
+    def _video_follow_point(self):
+        return getattr(self, "_follow_pt", None)  # palm point of the grasping hand (hand camera)
 
     # ------------------------------------------------------------------ outputs
     def tracker_telemetry(self) -> dict:

@@ -30,7 +30,12 @@ events=...)`` or the environment's own ``env.events``) the loop emits ``session_
 start, ``agent_text`` per turn, ``tool_call_start`` (``attempt`` counts calls with the same tool and arguments; ``retry_of`` names the previous one
 when it failed) and
 ``tool_call_result`` per call (events the environment emits inside a call carry its ``call_id``), ``error`` for a
-reply without a tool call or a provider failure, and ``session_state`` + ``task_complete`` (always last) at the end:
+reply without a tool call or a provider failure, and ``session_state`` + ``task_complete`` (always last) at the end.
+A ``tool_call_start``'s ``model`` is the model that wrote the reply (``LLMResponse.model``; a replayed cassette
+reports the model it was recorded with), None when the provider only echoed the loop's ``request_model`` placeholder
+(mocks, test doubles). A ``tool_call_result``'s ``why`` names the path (``tool_kind`` = ``executor_kind``, ``catalogue_ref``, ``handler``);
+for a skill, the API-2 detail (executor path, profiles, files) is on the nested ``skill_result`` with the same
+``call_id``. A perception result's ``backend`` comes from ``env.perception_info()`` (``unknown`` without one):
 
     >>> from agentic_humanoids.common.events import EventEmitter, MemorySink, check_invariants
     >>> em = EventEmitter(MemorySink(), "r1")
@@ -210,13 +215,19 @@ class AgentLoop:
             self._em.emit(kind, **fields)
 
     def _perceive(self, env: ToolEnv, source: str) -> SceneGraph:
-        """``env.perceive()`` plus a ``perception_result`` event unless the environment emits its own."""
+        """``env.perceive()`` plus a ``perception_result`` event unless the environment emits its own. The backend
+        comes from ``env.perception_info()``; an environment without one is reported as backend ``unknown`` (its class
+        goes in ``perceiver`` only, never in ``backend``)."""
         t0 = time.monotonic()
         scene = env.perceive()
         if self._em is not None and not getattr(env, "emits_perception", False):
             info_fn = getattr(env, "perception_info", None)
-            info = info_fn() if callable(info_fn) else {"backend": type(env).__name__, "algorithm": None,
-                                                        "perceiver": type(env).__name__}  # fmt: skip
+            info = {"backend": "unknown", "algorithm": None, "perceiver": type(env).__name__}
+            if callable(info_fn):
+                try:
+                    info = dict(info_fn())
+                except Exception as e:  # noqa: BLE001 - a broken info hook must not stop the loop
+                    self._em.errors.append(f"perception_info: {type(e).__name__}: {e}")
             objs = [{"id": o.object_id, "class": o.class_name, "color": o.color_name, "xyz": list(o.centroid),
                      "reachable": o.reachable} for o in scene.objects]  # fmt: skip
             self._ui("perception_result", **info, source=source, frame=scene.frame, objects=objs, n_objects=len(objs),
@@ -276,6 +287,7 @@ class AgentLoop:
                 return finish("provider_error", "provider_error", error=e.info)
             usage = Usage(input_tokens=usage.input_tokens + resp.usage.input_tokens,
                           output_tokens=usage.output_tokens + resp.usage.output_tokens)  # fmt: skip
+            decided_by = resp.model if resp.model and resp.model != self.cfg.request_model else None
             calls = [{"id": f"c{turn}_{i}", "name": c.name, "arguments": dict(c.arguments)}
                      for i, c in enumerate(resp.tool_calls)]  # fmt: skip
             messages.append({"role": "assistant", "content": resp.text, "tool_calls": calls})
@@ -297,7 +309,7 @@ class AgentLoop:
                                                     else f"skill:{call['name']}")  # fmt: skip
                 self._ui("tool_call_start", call_id=call["id"], turn=turn, skill=call["name"], args=call["arguments"],
                          tool_kind=tk, attempt=len(prev) + 1, retry_of=prev[-1][0] if prev and not prev[-1][1] else None,
-                         catalogue_ref=ref)  # fmt: skip
+                         catalogue_ref=ref, model=decided_by)  # fmt: skip
                 tc0 = time.monotonic()
                 executed = False
                 if n_calls >= b.max_tool_calls:
@@ -316,7 +328,7 @@ class AgentLoop:
                 self._ui("tool_call_result", call_id=call["id"], turn=turn, skill=call["name"],
                          status="ok" if res.ok else ("failed" if executed else "rejected"), error_code=res.error_code,
                          summary=res.message, duration_s=round(time.monotonic() - tc0, 4), data=res.data,
-                         why={"tool_kind": tk, "catalogue_ref": ref,
+                         why={"tool_kind": tk, "executor_kind": tk, "catalogue_ref": ref,
                               "handler": "ToolEnv.run_skill" if tk == "skill" else ("ToolEnv." + call["name"]
                                          if tk in ("perception", "state") else "AgentLoop")})  # fmt: skip
                 prev.append((call["id"], res.ok))
@@ -374,7 +386,8 @@ class AgentLoop:
             if name in ("done", "report_infeasible"):
                 return ToolResult(ok=True, message=name), scene
             if "object_id" in spec.parameters.get("properties", {}):
-                return env.run_skill(name, args["object_id"]), scene
+                opts = {k: v for k, v in args.items() if k != "object_id"}  # optional "how" choices (tools.skill_options)
+                return (env.run_skill(name, args["object_id"], opts) if opts else env.run_skill(name, args["object_id"])), scene
             return env.run_skill(name, None, dict(args)), scene  # object-less skill: semantic arguments (rotate_wrist)
         except AHError as e:
             return ToolResult(ok=False, error_code=e.info.code.value, message=e.info.message), scene

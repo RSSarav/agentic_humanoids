@@ -203,6 +203,20 @@ class RealPressExecutor:
         t0 = time.time()
         if req.skill_id == self.cfg.walk.skill_id:
             return self._walk(req, k, t0)
+        if req.skill_id == self.cfg.pick.skill_id:  # pick with the Inspire hand: real.pick_step
+            from agentic_humanoids.real.pick_step import plan_pick_step
+
+            return plan_pick_step(self, req, k, t0)
+        if self.cfg.gripper.enabled and self.cfg.gripper.hand_skills:  # close_hand / open_hand: real.hand_step
+            from agentic_humanoids.real.hand_step import hand_action_of, plan_hand_step
+
+            if hand_action_of(req.skill_id):
+                return plan_hand_step(self, req, k, t0)
+        if self.cfg.gripper.enabled and self.cfg.gripper.dc_policy_skills:  # DreamControl policy: real.dc_policy_step
+            from agentic_humanoids.real.dc_policy_step import offered_ids, plan_dc_policy_step
+
+            if req.skill_id in offered_ids():
+                return plan_dc_policy_step(self, req, k, t0)
         res_tt = getattr(self.perceiver, "last_result", None)
         tgt = None if res_tt is None else res_tt.targets.get(req.object_id or "")
         if tgt is None:

@@ -20,8 +20,8 @@ instruction + `SceneGraph` -> tools generated from the registry -> prompt (`conf
 | `grounding.py` | `ground(step, scene_graph, frame_pose_world=None, *, observation, coordinate_source, llm_xyz, held_object_id, perception_tier, seed)` -> `GroundResult` (`.request: SkillRequest` or `.error`) (075); `robot_base_pose_world(observation)`; a step with `motion` becomes `SkillRequest(skill_id, options={"clip": motion}, target=None)` |
 | `validation.py` | `validate_plan` (076): skill -> object (or clip, for `play_motion`) -> ambiguity -> ranges -> preconditions -> reachability |
 | `driver.py` | `AgentDriver(provider, registry=None, cfg=None, reachability=None).run(instruction, scene_graph, *, robot_state, case_id, scene_id, turn, user_reply, previous_question, failures, replans_used)` -> `AgentResult` |
-| `loop.py`, `loop_config.py` | **Closed tool loop (M0f)**: `AgentLoop(provider, registry=None, cfg=None, *, clock, observer, events=None).run(instruction, env, budget=None, events=None) -> LoopResult` (UI events, M7: `session_state`, `user_message`, `agent_text`, `tool_call_start` with `attempt` / `retry_of`, `tool_call_result`, `error`, `task_complete` last; see `common/events.py`); `ToolEnv` protocol (`perceive()`, `get_state()`, `run_skill(skill_id, object_id) -> ToolResult`); budget and tool profile from `configs/agent/loop.yaml` |
-| `fake_sort.py` | `FakeSortExecutor`: pure-Python 3-cube colour-sort world implementing `ToolEnv` (cubes, buckets, holding; `rotate_wrist(side, axis, angle_deg | target_deg)` with the real skill's argument check, clamp and success rule, arguments recorded verbatim in `received_args`), `InjectedFailure`, `verdict()`. The robot-backed `ToolEnv` is `orchestrator.agent_env.SkillToolEnv` |
+| `loop.py`, `loop_config.py` | **Closed tool loop (M0f)**: `AgentLoop(provider, registry=None, cfg=None, *, clock, observer, events=None).run(instruction, env, budget=None, events=None) -> LoopResult` (UI events, M7: `session_state`, `user_message`, `agent_text`, `tool_call_start` with `attempt` / `retry_of`, `tool_call_result`, `error`, `task_complete` last; see `common/events.py`); `ToolEnv` protocol (`perceive()`, `get_state()`, `run_skill(skill_id, object_id) -> ToolResult`; optional `perception_info()` names the perception backend for UI events, else `unknown`); budget and tool profile from `configs/agent/loop.yaml` |
+| `fake_sort.py` | `FakeSortExecutor`: pure-Python 3-cube colour-sort world implementing `ToolEnv` (`perception_info()` -> backend `gt`; cubes, buckets, holding; `rotate_wrist(side, axis, angle_deg | target_deg)` with the real skill's argument check, clamp and success rule, arguments recorded verbatim in `received_args`), `InjectedFailure`, `verdict()`. The robot-backed `ToolEnv` is `orchestrator.agent_env.SkillToolEnv` |
 | `llm/mock_loop.py`, `llm/claude_cli.py` | loop providers: `SortPolicyProvider` (`mock_loop`, deterministic test double; `wrist={...}` makes it call `rotate_wrist` once per held object before the place and the negated angle after it; `objects`, `any_container`) and `ClaudeCliProvider` (`claude_cli`, live model through the local `claude -p --json-schema`, no API key) |
 | `fixtures.py`, `pipeline.py`, `scoring.py` | golden set loader, dry-run task pipeline with a spy executor, minimal scorer (145) |
 
@@ -88,6 +88,22 @@ Rules:
   place -> rotate back for 3 cubes, relative and absolute, a limit-cut turn failing with the reached / limit angles,
   `target_deg` avoiding that limit, both / neither angle refused, rejected out-of-schema calls, plan validation); `tests/unit/test_orchestrator_agent_env.py` (the API-2-backed `ToolEnv`).
 
+## Object-skill options and stance tools (M6): the agent chooses the "how"
+A skill's "how" is a tool argument the model chooses, never a rule inside the executor. `skill_semantics.yaml`
+`arguments` on an **object** skill are optional options (`AgentSkill.option_arguments`; `arguments_required` is refused
+there): `pick_side_table(object_id, hand?: left|right)`, `place(object_id, release_height_m?: 0.02..0.8,
+release_point?: auto|center|toward_hand|near_edge)`. `derive_tools` adds them next to `object_id` only with
+`tools.skill_options: true` (default false, so the recorded M0f cassette keeps its tool list); `AgentLoop` passes them
+to `ToolEnv.run_skill(skill, object_id, options)` and `SkillToolEnv` forwards them as `SkillRequest.options`.
+Two object-less tools: `return_to_ready()` (arms back to the ready posture) and `shift_stance(dx_m: 0..0.25,
+dy_m: -0.2..0.2, dyaw_deg: -30..30)` (one step from the recorded forward walk bank, `orchestrator/pick/shift_stance.py`;
+no backward step, < 4 cm not stepped, sideways / yaw approximate: the result reports the measured move as
+`shift_measured_dx_m / _dy_m / _yaw_deg`). Tool results carry measured values only (`still_holding`,
+`release_measured_from_centre_mm`, `container_reason`, `hand`, ...) and `error_detail` (e.g. a place that refuses to
+release off the opening: `reason: out_of_reach`, `err_xy_mm`, `still_holding: true`). The Isaac sort profile is
+`configs/orchestrator_pick.yaml` `sort.agent` (`loop_set` + `notes`; `orchestrator.pick.sort.run_agent_sort`).
+Tests: `tests/unit/test_agent_skill_options.py`, `tests/unit/test_agent_sort.py`.
+
 ## Auto-approach (`walk_to`)
 `walk_to` (`skill_semantics.yaml`: `requires: [standing, visible($obj)]`, `effects: [reachable($obj)]`) is off in p0
 (`skills.yaml` `agent_enabled: false`); a deployment enables it (`real.runtime.agent_registry` when
@@ -130,7 +146,9 @@ python scripts/agent/run_loop_fake.py --provider claude_cli --inject-place-failu
 The recorded live run (`tests/fixtures/agent/loop_sort_claude_cli.meta.json`): CLI default model `claude-haiku-5-5`,
 place into `bucket_green` failed once on purpose; the model called `get_state`, retried, and finished: `done`,
 9 tool calls, 1 failure, 3/3 sorted, 26.44 s, 0.0081 USD. The cluster's `claude` CLI (0.2.29) has no `--json-schema`;
-record on a machine with Claude Code 2.x, or set `claude_cli.use_json_schema: false`.
+record on a machine with Claude Code 2.x, or set `claude_cli.use_json_schema: false`. Each cassette line's response
+carries `"model"` (added to this cassette from its meta's `models`; `RecordingProvider` writes it for new recordings), so a
+replay reports the recorded model (`LLMResponse.model`, `tool_call_start.model`) instead of the request placeholder.
 Not wired into API-3 yet (M6); `ClaudeProvider` (API) does not map `tool` messages yet (M6).
 
 ## Extending this module

@@ -35,12 +35,14 @@ from agentic_humanoids.sim.cameras.settings import RecordConfig, RtxConfig
 
 __all__ = ["CAMERA_KEY", "CAMERA_KEYS", "camera_set", "cameras_app_hook","TableConfig", "ProbeConfig", "WorldCameraConfig", "VideoConfig", "load_video_config",
            "look_at_rotation", "look_at_quat", "intrinsics", "project", "mujoco_orbit", "capture_due",
-           "make_world_camera_cfg", "world_camera_app_hook", "place_world_camera", "hide_debug_markers", "table_prop"]
+           "make_world_camera_cfg", "world_camera_app_hook", "place_world_camera", "hide_debug_markers", "table_prop",
+           "follow_pose"]
 
 #: scene key of the camera inside SONIC's Isaac Lab scene (``tracker.isaac_scene[CAMERA_KEY]``)
 CAMERA_KEY = "ui_world_camera"
 #: ``(scene key, prim name)`` of every run-video camera, by :func:`camera_set` name
-CAMERA_KEYS = {"world": (CAMERA_KEY, "UiWorldCamera"), "closeup": ("ui_closeup_camera", "UiCloseupCamera")}
+CAMERA_KEYS = {"world": (CAMERA_KEY, "UiWorldCamera"), "closeup": ("ui_closeup_camera", "UiCloseupCamera"),
+               "hand": ("ui_hand_camera", "UiHandCamera")}
 VIDEO_SOURCES = ("mujoco_egl", "isaac_rtx", "replay_mp4")
 
 
@@ -51,8 +53,10 @@ class _Strict(BaseModel):
 class WorldCameraConfig(_Strict):
     """``video.world_camera`` of ``configs/ui.yaml``.
 
-    ``enabled`` is used by the optional close-up camera (``video.closeup_camera``); the world camera is always on when
-    recording.
+    ``enabled`` is used by the optional close-up / hand cameras (``video.closeup_camera``, ``video.hand_camera``); the
+    world camera is always on when recording. ``follow: palm`` makes the camera move with the grasping hand: ``eye_m``
+    and ``target_m`` are then offsets (world axes, metres) from the palm point, re-applied before every capture
+    (:func:`follow_pose`).
 
     Example:
         >>> WorldCameraConfig().width, WorldCameraConfig().height, WorldCameraConfig().every_n_steps
@@ -73,6 +77,7 @@ class WorldCameraConfig(_Strict):
     renders_per_capture: int = Field(1, ge=1)
     hide_debug_markers: bool = True
     gate_rendering: bool = True
+    follow: Literal["none", "palm"] = "none"
 
 
 class TableConfig(_Strict):
@@ -137,6 +142,7 @@ class VideoConfig(_Strict):
     fps: float | None = Field(None, gt=0.0)   # derived from world_camera.every_n_steps when None
     world_camera: WorldCameraConfig = WorldCameraConfig()
     closeup_camera: WorldCameraConfig = WorldCameraConfig()
+    hand_camera: WorldCameraConfig = WorldCameraConfig(follow="palm")
     presets: dict[str, dict[str, dict[str, Any]]] = {}
     scene_presets: dict[str, str] = {}
     record: RecordConfig = RecordConfig()
@@ -155,11 +161,12 @@ class VideoConfig(_Strict):
 
 
 def camera_set(vc: VideoConfig, preset: str | None = None, closeup: bool | None = None) -> dict[str, WorldCameraConfig]:
-    """Cameras of a run video: ``{"world": ..., "closeup": ...}`` with ``vc.presets[preset]`` applied (validated).
+    """Cameras of a run video: ``{"world": ..., "closeup": ..., "hand": ...}`` with ``vc.presets[preset]`` applied.
 
     The close-up is included when ``closeup`` (default ``vc.record.closeup``) is true, the preset defines a
     ``closeup_camera`` (a scene without a workspace preset gets the world camera only) and the merged config is
-    ``enabled``.
+    ``enabled``. The hand camera (follows the grasping palm) likewise needs ``vc.record.hand`` and a preset
+    ``hand_camera``.
 
     Raises:
         KeyError: unknown preset.
@@ -182,7 +189,29 @@ def camera_set(vc: VideoConfig, preset: str | None = None, closeup: bool | None 
         cc = merged(vc.closeup_camera, p["closeup_camera"])
         if cc.enabled:
             out["closeup"] = cc
+    if vc.record.hand and "hand_camera" in p:
+        hc = merged(vc.hand_camera, p["hand_camera"])
+        if hc.enabled:
+            out["hand"] = hc
     return out
+
+
+def follow_pose(cfg: WorldCameraConfig, point: Sequence[float] | None) -> tuple[np.ndarray, np.ndarray]:
+    """Eye and look-at target (env-local world) of a camera: fixed cameras (and a follow camera without a point) use
+    ``eye_m`` / ``target_m`` as given; ``follow: palm`` adds them to ``point`` (the palm point).
+
+    Example:
+        >>> c = WorldCameraConfig(follow="palm", eye_m=(0.5, 0.0, 0.3), target_m=(0.0, 0.0, 0.0))
+        >>> [v.tolist() for v in follow_pose(c, [0.4, -0.2, 1.0])]
+        [[0.9, -0.2, 1.3], [0.4, -0.2, 1.0]]
+        >>> follow_pose(WorldCameraConfig(), [1, 2, 3])[0].tolist()
+        [-1.3, -2.4, 1.8]
+    """
+    eye, tgt = np.asarray(cfg.eye_m, dtype=np.float64), np.asarray(cfg.target_m, dtype=np.float64)
+    if cfg.follow == "none" or point is None:
+        return eye, tgt
+    p = np.asarray(point, dtype=np.float64)
+    return p + eye, p + tgt
 
 
 def load_video_config(path: str | Path | None = None, overrides: Sequence[str] | None = None) -> VideoConfig:
@@ -336,8 +365,11 @@ def make_world_camera_cfg(cfg: WorldCameraConfig, prim_name: str = "UiWorldCamer
                      update_latest_camera_pose=True)
 
 
-def place_world_camera(camera, cfg: WorldCameraConfig, origin_w: Sequence[float]) -> dict:
+def place_world_camera(camera, cfg: WorldCameraConfig, origin_w: Sequence[float], point: Sequence[float] | None = None,
+                       spawned: bool = True) -> dict:
     """Write the camera's world pose at runtime (``eye_m`` + env origin, look-at orientation, ``ros`` convention).
+    A ``follow`` camera is placed relative to ``point`` (env-local; :func:`follow_pose`). ``spawned=False`` skips
+    reading back the spawn pose (per-capture moves of a follow camera).
 
     Returns the pose Isaac reported at spawn and the pose written (``camera.data`` refreshes only on the next sensor
     update, so the written pose is returned, not re-read). Required after every launch; see :func:`make_world_camera_cfg`.
@@ -350,14 +382,17 @@ def place_world_camera(camera, cfg: WorldCameraConfig, origin_w: Sequence[float]
     import torch
 
     d = camera.data
-    spawned = {"pos_w": [round(float(v), 4) for v in d.pos_w[0].tolist()],
-               "quat_w_ros": [round(float(v), 4) for v in d.quat_w_ros[0].tolist()]}
-    pos_np = np.add(cfg.eye_m, origin_w)
-    quat_np = look_at_quat(cfg.eye_m, cfg.target_m, cfg.up)
+    spawn = None
+    if spawned:
+        spawn = {"pos_w": [round(float(v), 4) for v in d.pos_w[0].tolist()],
+                 "quat_w_ros": [round(float(v), 4) for v in d.quat_w_ros[0].tolist()]}
+    eye, tgt = follow_pose(cfg, point)
+    pos_np = np.add(eye, origin_w)
+    quat_np = look_at_quat(eye, tgt, cfg.up)
     dev = d.pos_w.device
     camera.set_world_poses(positions=torch.tensor(pos_np[None], dtype=torch.float32, device=dev),
                            orientations=torch.tensor(quat_np[None], dtype=torch.float32, device=dev), convention="ros")
-    return {"spawned": spawned, "set": {"pos_w": [round(float(v), 4) for v in pos_np],
+    return {"spawned": spawn, "set": {"pos_w": [round(float(v), 4) for v in pos_np],
                                         "quat_w_ros": [round(float(v), 4) for v in quat_np]}}
 
 

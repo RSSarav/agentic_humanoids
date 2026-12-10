@@ -27,6 +27,11 @@ template           upstream function (line)                          schedule (f
                                                                      generalises ``wrist_text_lift_real`` :1227)
 =================  ================================================  =====================================
 
+Since M1 (plan_generalist_mvp) :func:`build_hint` builds the control array from the named **constraint preset** in
+``configs/motiongen/constraint_presets.yaml`` (:func:`agentic_humanoids.motiongen.constraints.build_control`); the
+template functions above stay as the bit-exact oracle (``tests/unit/test_motiongen_constraints_parity.py``) and as the
+fallback selected by ``preset_impl: legacy`` in that file. A skill's ``hint_template`` is the preset name.
+
 Templates are pure functions of the target (HumanML3D axes: x lateral, y up, z forward, metres); there is no RNG inside.
 Normalisation uses ``dataset/humanml_spatial_norm/{Mean_raw,Std_raw}.npy`` exactly like upstream; the mask is
 ``control.sum(-1) != 0`` evaluated *before* normalisation. A hint whose three coordinates sum to exactly 0 would be
@@ -204,7 +209,7 @@ def build_hint(skill_spec, target_hml3d: Sequence[float], n_frames: int = N_FRAM
     """Build the OmniControl text + spatial hint for an arbitrary HumanML3D target.
 
     Args:
-        skill_spec: a registry ``SkillSpec`` (provides prompt, template id, hint box).
+        skill_spec: a registry ``SkillSpec`` (provides prompt, preset/template id, hint box).
         target_hml3d: (x lateral, y up, z forward) metres in HumanML3D axes (use ``hint_frame.to_hint_frame``).
         n_frames: 196 (upstream hard-codes it).
 
@@ -218,7 +223,14 @@ def build_hint(skill_spec, target_hml3d: Sequence[float], n_frames: int = N_FRAM
         >>> r.meta["joint_ids"], r.meta["t_contact"], int(r.mask[:, 21].sum()), int(r.mask[:, 0].sum())
         ([21, 0], 30, 30, 196)
     """
-    tmpl = TEMPLATES.get(skill_spec.hint_template or "")
+    from .constraints import build_control, load_presets, preset_impl
+
+    name = skill_spec.hint_template or ""
+    if preset_impl() == "legacy":
+        tmpl = TEMPLATES.get(name)
+    else:  # data path: the named preset of configs/motiongen/constraint_presets.yaml (bit-identical, M1 parity test)
+        preset = load_presets().get(name)
+        tmpl = None if preset is None else (lambda tg, n: build_control(preset, tg, n, name=name))
     if tmpl is None:
         raise AHError(invalid_request(f"skill '{skill_spec.skill_id}' has no hint template "
                                       f"(hint_template={skill_spec.hint_template})", stage="request"))

@@ -1,0 +1,103 @@
+# Constraint presets (plan_generalist_mvp M1): the OmniControl spatial hint of every generated skill, as data.
+# Owner: motiongen (loaded by agentic_humanoids.motiongen.constraints.load_presets, schema schemas/skill.py
+# ConstraintPreset; skills reference a preset by name from configs/skills.yaml).
+#
+# Each preset is the data form of one hint template function (motiongen/hints.py TEMPLATES and
+# motiongen/pick/hint_templates.py, kept as the parity oracle). tests/unit/test_motiongen_constraints_parity.py checks
+# np.array_equal of control, joint ids and contact frame against the template over the upstream sampling grids.
+#
+# Units: generator frame = HumanML3D, metres, human scale; frames at 20 Hz, 196 per clip. Axes: fwd (hml z), left
+# (hml x, lateral), up (hml y). A constraint holds one joint over window [start, end) ("end" = to the last frame),
+# relative to the contact frame when rel: contact. Position = target per axis (pos: target) or absolute numbers
+# (pos: {axis: value | target}; omitted axes stay 0 = unconstrained), then + offset, + offset_polar (r, deg, a1, a2):
+# a1 += r cos(deg), a2 += r sin(deg), then + ramp {axis: [start, stop, frames]} (lerp: start + k (stop - start) / frames;
+# descend: start (1 - k / frames)) over the window (length must equal frames).
+# t_contact: const, or affine [axis, base, num, c0, den] = base + num (c - c0) / den, rounding trunc|round applied to the
+# sum (round_scope: sum) or to the fraction only (term), optional clip [lo, hi]; check [lo, hi]: INVALID_REQUEST unless
+# t + lo >= 0 and t + hi <= 196.
+#
+# preset_impl: constraints = hints are built from these presets (default); legacy = the template functions (fallback
+# switch kept while the generic path is new; both give identical arrays, see the parity test).
+preset_impl: constraints
+
+presets:
+  wrist_press:                 # wrist_press_button (text_control_example.py:943)
+    upstream: "text_control_example.py:943 wrist_press_button"
+    t_contact: {affine: [fwd, 70, 20, 1.4, 0.4], rounding: trunc, round_scope: term, check: [0, 40]}   # 70 + int(20 (z-1.4)/0.4)
+    constraints:
+      - {joint: right_wrist, window: [0, 20], rel: contact}
+      - {joint: right_wrist, window: [40, end], rel: contact, offset: {fwd: -0.2}}   # press through, then retract 0.2 m
+
+  wrist_press_stand:           # wrist_press_button_real (text_control_example.py:991)
+    upstream: "text_control_example.py:991 wrist_press_button_real"
+    t_contact: {const: 30}
+    constraints:
+      - {joint: right_wrist, window: [20, 30], ramp: {fwd: [-0.05, 0.0, 10]}}   # approach ramp -0.05 -> -0.005 m
+      - {joint: right_wrist, window: [30, 50]}
+      - {joint: pelvis, window: [0, end], pos: {up: 0.95}}                       # pelvis height held every frame
+
+  wrist_hold_lift:             # wrist_text_hold (text_control_example.py:1173); pick_side_table approach
+    upstream: "text_control_example.py:1173 wrist_text_hold"
+    t_contact: {affine: [fwd, 50, 10, 1.0, 0.2], rounding: trunc, round_scope: sum, check: [0, 40]}    # int(50 + (z-1) 10/0.2)
+    constraints:
+      - {joint: right_wrist, window: [0, 20], rel: contact}
+      - {joint: right_elbow, window: [0, 20], rel: contact, offset_polar: [-0.26, 45.0, left, fwd]}
+      - {joint: right_wrist, window: [40, end], rel: contact, offset: {up: 0.2}}
+
+  foot_kick:                   # foot_kick (text_control_example.py:800)
+    upstream: "text_control_example.py:800 foot_kick"
+    t_contact: {const: 30}
+    constraints:
+      - {joint: right_foot, window: [17, 40]}
+
+  wrist_reach_hold:            # no upstream function: the wrist_press schedule without the retract, held to the end
+    t_contact: {affine: [fwd, 70, 20, 1.4, 0.4], rounding: trunc, round_scope: term, check: [0, 40]}
+    constraints:
+      - {joint: right_wrist, window: [0, end], rel: contact}
+
+  pelvis_squat:                # pelvis_squat_real (text_control_example.py:654), indices 0-4
+    upstream: "text_control_example.py:654 pelvis_squat_real (indices 0-4)"
+    t_contact: {const: 40}
+    constraints:
+      - {joint: pelvis, window: [36, 44]}
+
+  pelvis_squat_short:          # pelvis_squat_real (text_control_example.py:654), indices 5-9
+    upstream: "text_control_example.py:654 pelvis_squat_real (indices 5-9)"
+    t_contact: {const: 40}
+    constraints:
+      - {joint: pelvis, window: [38, 42]}
+
+  wrist_punch:                 # wrist_boxing (text_control_example.py:1132)
+    upstream: "text_control_example.py:1132 wrist_boxing"
+    t_contact: {const: 30}
+    constraints:
+      - {joint: right_wrist, window: [20, 40]}
+
+  # pick presets: numbers equal configs/motiongen/pick.yaml hint_templates (checked by the parity test)
+  wrist_lift_stand:            # generalises wrist_text_lift_real (text_control_example.py:1227); pick_side_table stand
+    upstream: "text_control_example.py:1227 wrist_text_lift_real (generalised)"
+    t_contact: {const: 30, check: [0, 40], check_message: window}
+    constraints:
+      - {joint: right_wrist, window: [0, 20], rel: contact}
+      - {joint: right_wrist, window: [20, 40], rel: contact, ramp: {up: [0.0, 0.15, 20]}}   # lift ramp
+      - {joint: right_wrist, window: [40, end], rel: contact, offset: {up: 0.15}}
+      - {joint: right_elbow, window: [0, 20], rel: contact, offset_polar: [-0.26, 45.0, left, fwd]}
+      - {joint: pelvis, window: [0, end], pos: {up: 0.95}}
+
+  wrist_top_lift_stand:        # 039 top grasp: hover 0.12 m above, descend over 5 frames, grasp + lift; elbow above wrist
+    t_contact: {const: 30, check: [-15, 40], check_message: window}
+    constraints:
+      - {joint: right_wrist, window: [-15, -5], rel: contact, offset: {up: 0.12}}
+      - {joint: right_wrist, window: [-5, 0], rel: contact, ramp: {up: [0.12, 0.0, 5]}, ramp_form: descend}
+      - {joint: right_wrist, window: [0, 20], rel: contact}
+      - {joint: right_wrist, window: [20, 40], rel: contact, ramp: {up: [0.0, 0.15, 20]}}
+      - {joint: right_wrist, window: [40, end], rel: contact, offset: {up: 0.15}}
+      - {joint: right_elbow, window: [-10, 20], rel: contact, offset: {left: -0.05, up: 0.20, fwd: 0.0}}
+      - {joint: pelvis, window: [0, end], pos: {up: 0.95}}
+
+  wrist_ground_pick:           # 040 ground pick: t = round(60 + 40 (z - 0.6)) clipped to [45, 130]
+    t_contact: {affine: [fwd, 60, 40.0, 0.6, 1.0], rounding: round, round_scope: sum, clip: [45, 130], check: [0, 40], check_message: window}
+    constraints:
+      - {joint: right_wrist, window: [0, 20], rel: contact}
+      - {joint: right_wrist, window: [40, end], rel: contact, offset: {up: 0.45}}
+      - {joint: pelvis, window: [0, 20], rel: contact, pos: {left: target, up: 0.55, fwd: target}, offset: {left: 0.15, fwd: -0.35}}

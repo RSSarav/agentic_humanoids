@@ -2,10 +2,12 @@
 
 :class:`KinematicPickRuntime` follows every reference exactly (FK of the WS-ik arm chain), re-anchored on the current
 robot_base like the tracker's ``align``; walks can be shortened (``walk_gain``, SONIC walks short) and the arm can carry
-a constant joint bias (``q_bias``, SONIC's arm error). Objects stay where the layout put them unless attached; the
+a constant joint bias (``q_bias``, SONIC's arm error) and joint caps (``q_cap``: executed joints clipped to a box, SONIC's
+measured steady-state stops: right shoulder yaw near -48 deg, wrist pitch near +-23 deg; a tracking error that depends on
+the commanded arm configuration). Objects stay where the layout put them unless attached; the
 attachment grasp is the sim module's pure :class:`~agentic_humanoids.sim.grasp.AttachGrasp` (same 4 cm / 0.25 m/s
 rule), and the 086 / 087 detectors run on the object poses. A dropped (released) object falls straight down to its
-support (or the basket floor) in one step. ``drift_xy_mps`` adds a constant pelvis drift while a reference plays (SONIC does
+support (or the floor of the basket / sort bucket under it) in one step. ``drift_xy_mps`` adds a constant pelvis drift while a reference plays (SONIC does
 not track the root position: the robot creeps while it reaches); a hot-swap re-aligns on the drifted pelvis, as the
 tracker does.
 
@@ -46,6 +48,7 @@ class KinematicPickRuntime(PickRuntimeBase):
         q_bias: (29,) joint bias added to every executed frame. fall_after_s: simulated fall after this much execution.
         lead_in_s: lead-in used when ``execute`` gets none (the tracker's default is 0.5 s).
         drift_xy_mps: (2,) world pelvis drift velocity while a reference plays (default none).
+        q_cap: ``{joint index: (lo, hi)}`` radians: executed joint clipped to this box (after ``q_bias``).
 
     Example:
         >>> from agentic_humanoids.orchestrator.pick.config import load_pick_config
@@ -56,12 +59,13 @@ class KinematicPickRuntime(PickRuntimeBase):
     """
 
     def __init__(self, pcfg: Any, spec: Any, *, walk_gain: float = 1.0, q_bias=None, fall_after_s: float | None = None,
-                 lead_in_s: float = 0.5, drift_xy_mps=None) -> None:  # fmt: skip
+                 lead_in_s: float = 0.5, drift_xy_mps=None, q_cap: dict | None = None) -> None:  # fmt: skip
         from agentic_humanoids.orchestrator.pick.grasp import palm_offset
 
         self.pcfg, self.spec = pcfg, spec
         self.walk_gain, self.fall_after_s, self.lead_in_s = float(walk_gain), fall_after_s, float(lead_in_s)
         self.q_bias = np.zeros(29) if q_bias is None else np.asarray(q_bias, dtype=np.float64)
+        self.q_cap = dict(q_cap or {})
         self.drift_xy_mps = np.zeros(2) if drift_xy_mps is None else np.asarray(drift_xy_mps, dtype=np.float64).reshape(2)
         self._palm_local = {s: palm_offset(s) for s in SIDES}
         self.camera = None
@@ -99,11 +103,11 @@ class KinematicPickRuntime(PickRuntimeBase):
         self.spec = spec
         self._objs = object_dicts(spec)
         self._pose = {k: Pose(np.asarray(v["pos"], dtype=np.float64), quat_from_yaw(v["yaw"])) for k, v in self._objs.items()}
-        self._grasp = AttachGrasp(GraspConfig.from_yaml(), {k: (v["shape"], v["size"]) for k, v in self._objs.items()})
-        self._pick_det = self._basket_det = None
+        self._grasp = AttachGrasp(GraspConfig.from_yaml(), {k: (v["shape"], v["size"]) for k, v in self._objs.items()}, side=self.side)
+        self._pick_det = self._basket_det = self._cont_det = None
 
-    def set_grasp_side(self, side: str) -> None:
-        """Grasping hand.
+    def set_grasp_side(self, side: str, attach_rule: str | None = None, snap: bool | None = None) -> None:
+        """Grasping hand and attach rule / snap (as :meth:`IsaacPickRuntime.set_grasp_side`).
 
         Example:
             >>> from agentic_humanoids.orchestrator.pick.config import load_pick_config
@@ -111,7 +115,13 @@ class KinematicPickRuntime(PickRuntimeBase):
             >>> rt = KinematicPickRuntime(load_pick_config(), task_scene(load_pick_config(), "t061")); rt.set_grasp_side("left"); rt.side
             'left'
         """
+        from agentic_humanoids.orchestrator.pick.runtime import grasp_config_for
+        from agentic_humanoids.sim.grasp import AttachGrasp
+
         self.side = side
+        g = getattr(self, "_grasp", None)
+        if g is not None and g.attached is None:
+            self._grasp = AttachGrasp(grasp_config_for(attach_rule, snap), g.objects, side=side)
 
     def attached(self) -> str | None:
         """Attached object id.
@@ -123,6 +133,17 @@ class KinematicPickRuntime(PickRuntimeBase):
             True
         """
         return getattr(self, "_grasp", None) and self._grasp.attached
+
+    def grasp_refusals(self) -> dict[str, int]:
+        """Refused attach steps by reason (``AttachGrasp.refusals``).
+
+        Example:
+            >>> from agentic_humanoids.orchestrator.pick.config import load_pick_config
+            >>> from agentic_humanoids.orchestrator.pick.scenes import task_scene
+            >>> KinematicPickRuntime(load_pick_config(), task_scene(load_pick_config(), "t061")).grasp_refusals()
+            {'region': 0, 'speed': 0, 'snap': 0}
+        """
+        return dict(self._grasp.refusals)
 
     def attach_rel(self) -> Pose | None:
         """Attached object pose relative to the palm.
@@ -270,6 +291,8 @@ class KinematicPickRuntime(PickRuntimeBase):
             else:
                 f = min(int(np.floor(kk * cur.fps * time_scale / 50.0)), cur.num_frames - 1)
                 q = np.asarray(cur.q[f], dtype=np.float64) + self.q_bias
+                for j, (a, b) in self.q_cap.items():
+                    q[j] = min(max(q[j], a), b)
                 pel = Pose(rp[f] + dd, rq[f])
                 if f >= cur.num_frames - 1 and done_at is None:
                     done_at, res.ref_done = k, True
@@ -327,11 +350,16 @@ class KinematicPickRuntime(PickRuntimeBase):
         p = self._pose[oid].pos.copy()
         h = o["size"][0] if o["shape"] == "sphere" else (o["size"][1] / 2 if o["shape"] == "cylinder" else o["size"][2] / 2)
         floor = 0.0
-        bb = (self.spec.extras or {}).get("basket_inner_aabb")
-        if bb is not None and bb[0][0] <= p[0] <= bb[1][0] and bb[0][1] <= p[1] <= bb[1][1]:
-            floor = float(bb[0][2])
+        ex = self.spec.extras or {}
+        boxes = [c["inner_aabb"] for c in (ex.get("containers") or {}).values()]  # sort scene (M5): every bucket
+        if ex.get("basket_inner_aabb") is not None:
+            boxes.append(ex["basket_inner_aabb"])
+        for bb in boxes:
+            if bb[0][0] <= p[0] <= bb[1][0] and bb[0][1] <= p[1] <= bb[1][1]:
+                floor = float(bb[0][2])
+                break
         p[2] = floor + h
-        self._pose[oid] = Pose(p, self._pose[oid].quat)
+        self._pose[oid] = Pose(p, quat_from_yaw(float(quat_yaw(self._pose[oid].quat))))  # lands upright on a face
 
     def save_telemetry(self, path: str) -> str | None:
         """Write the recorder arrays (npz).

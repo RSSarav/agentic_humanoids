@@ -119,6 +119,8 @@ def standoff_state(pelvis: Pose, face_world, press_yaw: float, cfg: Orchestrator
 
 class WalkBank:
     """Walk-up clips indexed by the pelvis displacement (start robot_base frame) at every frame up to the stop.
+    The index is cached in ``cache`` (version 2); a cached index without clips is rebuilt when the directory has clips
+    (an index written before the bank was linked in would otherwise refuse every step as ``empty walk bank``).
 
     Example:
         >>> WalkBank.__name__
@@ -131,7 +133,8 @@ class WalkBank:
         data = None
         if self.cache and self.cache.exists():
             data = json.loads(self.cache.read_text())
-        if data is None or data.get("version") != 2:
+        stale = data is not None and not data.get("clips") and any(self.dir.glob("*.npz"))  # empty index, clips on disk
+        if data is None or data.get("version") != 2 or stale:
             data = self._build()
             if self.cache:
                 self.cache.parent.mkdir(parents=True, exist_ok=True)

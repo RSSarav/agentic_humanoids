@@ -21,6 +21,7 @@ from agentic_humanoids.orchestrator.fakes import KinematicRuntime, make_fake_run
 from agentic_humanoids.orchestrator.skill_executors import registered_skills
 from agentic_humanoids.orchestrator.wrist import (
     RotateWristConfig,
+    WristProbeConfig,
     build_wrist_motion,
     load_rotate_wrist_config,
     min_jerk,
@@ -228,3 +229,18 @@ def test_control_period_comes_from_the_runtime():
 
     r = execute_rotate_wrist(req(side="right", axis="roll", angle_deg=30), rt)
     assert r.status.value == "SUCCEEDED" and r.metrics["max_tracking_error_deg"] <= 2.0   # profile time from sim.step_s
+
+
+def test_probe_block_needs_calls():
+    """The wrist effort probe never runs zero calls: a ``probe`` block without calls fails at load; no block -> None."""
+    from pydantic import ValidationError
+
+    from agentic_humanoids.agent.config import repo_root
+
+    assert len(load_rotate_wrist_config().probe.calls) == 5
+    for bad in ({}, {"calls": []}):
+        with pytest.raises(ValidationError):
+            WristProbeConfig(**bad)
+    raw = yaml.safe_load((repo_root() / "configs" / "orchestrator_rotate_wrist.yaml").read_text())
+    raw.pop("probe")
+    assert RotateWristConfig(**raw).probe is None

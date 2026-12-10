@@ -7,6 +7,7 @@
   waist fixed, step 1 / 037).
 * ``ball_basket``: the table scene + the 066 basket on the floor to the robot's front-right, reachable from the pick
   stance (083).
+* ``sort`` (plan M5, :func:`sort_scene`): the table + 3 cubes + 3 colour buckets on stands at an M0a layout.
 
 Every layout is a :class:`agentic_humanoids.sim.scenes.base.SceneSpec` (same props in every layout of a task, so one
 Isaac process serves all seeds), with ``extras`` ``support_top_z`` (the surface the object rests on), ``front_edge_x``
@@ -40,7 +41,7 @@ from agentic_humanoids.orchestrator.pick.config import PickConfig
 from agentic_humanoids.sim.scenes.base import SceneObjectSpec, SceneSpec, primitive_extents
 
 __all__ = ["task_scene", "table_scene", "ground_scene", "object_spec", "spawn_for_seed", "object_half_height",
-           "union_spec", "target_of"]  # fmt: skip
+           "union_spec", "target_of", "sort_scene", "footprint_radius"]  # fmt: skip
 
 SPAWN_CLEARANCE_M = 0.001
 
@@ -126,9 +127,121 @@ def table_scene(cfg: PickConfig, objects: Sequence[str], layout: int, y_range=(-
         from agentic_humanoids.sim.scenes.ball_basket import BasketConfig, basket_object
 
         b, aabb = basket_object(BasketConfig(**cfg.scenes.basket))
+        hs = float(cfg.scenes.basket_stand_m)
+        if hs > 0:  # basket on a static stand of its outer footprint (M0a sort layouts use 0.3 / 0.5 m stands)
+            ox = float(cfg.scenes.basket["inner_size"][0]) + 2 * float(cfg.scenes.basket.get("wall_thickness_m", 0.012))
+            oy = float(cfg.scenes.basket["inner_size"][1]) + 2 * float(cfg.scenes.basket.get("wall_thickness_m", 0.012))
+            objs.append(SceneObjectSpec(object_id="basket_stand", class_name="stand", color_name="gray", shape="box", size=(ox, oy, hs),
+                                        pos=(float(b.pos[0]), float(b.pos[1]), hs / 2), static=True))  # fmt: skip
+            b = b.model_copy(update={"pos": (b.pos[0], b.pos[1], b.pos[2] + hs)})
+            aabb = [[aabb[0][0], aabb[0][1], aabb[0][2] + hs], [aabb[1][0], aabb[1][1], aabb[1][2] + hs]]
         objs.append(b)
-        extras |= {"basket_inner_aabb": aabb, "ball_radius_m": 0.04}
+        extras |= {"basket_inner_aabb": aabb, "ball_radius_m": 0.04, "basket_stand_m": hs}
     return SceneSpec(name=name, seed=int(layout), objects=objs, extras=extras)
+
+
+def footprint_radius(o: SceneObjectSpec) -> float:
+    """Half the diagonal of an object's footprint (any yaw fits inside this circle).
+
+    Example:
+        >>> from agentic_humanoids.orchestrator.pick.config import load_pick_config
+        >>> round(footprint_radius(object_spec(load_pick_config(), "cube_red")), 4)
+        0.0424
+    """
+    return float(np.linalg.norm(primitive_extents(o.shape, o.size)[:2]) / 2)
+
+
+def sort_scene(cfg: PickConfig, layout: int, bins: Any = None) -> SceneSpec:
+    """3-colour sort scene (plan M5): the table, 3 buckets on stands (height: the site's ``stand_m``, else ``sort.stand_m``)
+    at the M0a layout ``layout``
+    (``configs/sim/scenes/sort_bins.yaml`` ``layouts.candidates``; bucket centres in the robot_base of
+    ``sort.stance_xy_yaw``) and 3 cubes of ``sort.cube_size``. Site ``i`` gets the colour ``colors[(i + layout) % 3]``.
+    Each cube lies in the side-grasp strip on the side of its bucket's placing hand: the side with one bucket at
+    ``|y|`` in ``single_y_abs``, the side with two at ``outer_y_abs`` (picked first) and ``inner_y_abs`` (seeded by
+    ``layout``, footprints ``min_gap_m`` apart).
+
+    ``extras``: ``containers`` (``{bucket_<colour>: {inner_aabb, color, hand, site, xy_rb, stand_m}}``, what ``place``
+    reads), ``sort`` (``stance_xy_yaw``, ``order`` = pick order, ``target`` cube -> bucket, ``hand`` cube -> hand),
+    ``support_top_z`` / ``table_top_z`` / ``front_edge_x`` / ``layout``.
+
+    Example:
+        >>> from agentic_humanoids.orchestrator.pick.config import load_pick_config
+        >>> s = sort_scene(load_pick_config(), 0)
+        >>> sorted(s.extras["containers"]), s.extras["sort"]["order"]
+        (['bucket_blue', 'bucket_green', 'bucket_red'], ['cube_green', 'cube_blue', 'cube_red'])
+        >>> s.extras["sort"]["hand"], round(s.extras["containers"]["bucket_red"]["inner_aabb"][1][2], 3)
+        ({'cube_green': 'left', 'cube_blue': 'left', 'cube_red': 'right'}, 0.662)
+        >>> s.get("cube_red").size, s.get("cube_red").pos[1] < 0 < s.get("cube_blue").pos[1] < s.get("cube_green").pos[1]
+        ((0.06, 0.06, 0.1), True)
+    """
+    from agentic_humanoids.frames import Pose, quat_from_yaw
+    from agentic_humanoids.orchestrator.pick.sort_reach import load_sort_bins_config
+    from agentic_humanoids.sim.scenes.ball_basket import BasketConfig, basket_object
+
+    bins = bins or load_sort_bins_config()
+    sc = cfg.sort
+    cands = bins.layouts.candidates
+    if not 0 <= int(layout) < len(cands):
+        raise ValueError(f"sort layout {layout} not in 0..{len(cands) - 1} (sort_bins.yaml layouts.candidates)")
+    sites = cands[int(layout)]
+    sx, sy, syaw = (float(v) for v in sc.stance_xy_yaw)
+    stance = Pose([sx, sy, 0.0], quat_from_yaw(syaw))
+    t, tab = _table(cfg)
+    front = float(t.center_xy[0] - t.top_size[0] / 2)
+    objs: list[SceneObjectSpec] = [tab]
+    containers: dict[str, dict[str, Any]] = {}
+    bk = bins.bucket
+    wt, ft = float(bk.wall_thickness_m), float(bk.floor_thickness_m)
+    color_of_site = [sc.colors[(i + (int(layout) if sc.rotate_colors else 0)) % len(sc.colors)] for i in range(len(sites))]
+    for i, site in enumerate(sites):
+        col = color_of_site[i]
+        hs = float(site.get("stand_m", sc.stand_m))  # per site (reach map v9: 0.3 / 0.5 m stands)
+        c = stance.apply(np.array([float(site["xy_rb"][0]), float(site["xy_rb"][1]), 0.0]))
+        b, aabb = basket_object(BasketConfig(center_xy=(float(c[0]), float(c[1])), inner_size=tuple(bk.inner_size), wall_thickness_m=wt,
+                                             floor_thickness_m=ft, color_name=col), object_id=f"bucket_{col}")  # fmt: skip
+        if hs > 0:
+            ox, oy = float(bk.inner_size[0]) + 2 * wt, float(bk.inner_size[1]) + 2 * wt
+            objs.append(SceneObjectSpec(object_id=f"stand_{col}", class_name="stand", color_name=sc.stand_color_name, shape="box",
+                                        size=(ox, oy, hs), pos=(float(c[0]), float(c[1]), hs / 2), static=True))  # fmt: skip
+            b = b.model_copy(update={"pos": (b.pos[0], b.pos[1], b.pos[2] + hs)})
+            aabb = [[aabb[0][0], aabb[0][1], aabb[0][2] + hs], [aabb[1][0], aabb[1][1], aabb[1][2] + hs]]
+        objs.append(b)
+        containers[b.object_id] = {"inner_aabb": [[round(float(v), 6) for v in p] for p in aabb], "color": col, "hand": site["hand"],
+                                   "site": i, "xy_rb": [float(v) for v in site["xy_rb"]], "stand_m": hs}  # fmt: skip
+    # cubes: on the side of their bucket's hand; the side with two buckets gets an outer (picked first) and an inner cube
+    rng = np.random.default_rng(int(layout))
+    by_side: dict[str, list[str]] = {"right": [], "left": []}
+    for i, site in enumerate(sites):
+        by_side[site["hand"]].append(color_of_site[i])
+    slots: list[tuple[str, str, tuple[float, float]]] = []  # (colour, hand, |y| band) in pick order
+    for hand in sorted(by_side, key=lambda h: -len(by_side[h])):
+        cols = by_side[hand]
+        bands = [sc.single_y_abs] if len(cols) == 1 else [sc.outer_y_abs] + [sc.inner_y_abs] * (len(cols) - 1)
+        slots += [(col, hand, tuple(bands[k])) for k, col in enumerate(cols)]
+    x_lo, x_hi = front + cfg.scenes.strip_x[0], front + cfg.scenes.strip_x[1]
+    cubes: dict[str, SceneObjectSpec] = {}
+    taken: list[tuple[np.ndarray, float]] = []
+    for col, hand, band in slots:
+        o = object_spec(cfg, f"cube_{col}").model_copy(update={"size": tuple(float(v) for v in sc.cube_size)})
+        r = footprint_radius(o)
+        sgn = -1.0 if hand == "right" else 1.0
+        for _ in range(4000):
+            p = stance.apply(np.array([rng.uniform(x_lo, x_hi) - sx, sgn * rng.uniform(*band), 0.0]))[:2]
+            if all(np.linalg.norm(p - q) >= r + rq + sc.min_gap_m for q, rq in taken):
+                break
+        else:  # pragma: no cover - bands too tight
+            raise ValueError(f"sort layout {layout}: no free spot for cube_{col}")
+        yaw = float(rng.uniform(*cfg.scenes.yaw_range_rad))
+        z = t.height_m + object_half_height(o) + SPAWN_CLEARANCE_M
+        cubes[o.object_id] = o.model_copy(update={"pos": (float(p[0]), float(p[1]), z), "yaw": yaw})
+        taken.append((p, r))
+    objs += [cubes[f"cube_{c}"] for c in sc.colors if f"cube_{c}" in cubes]  # stable prop order across layouts
+    extras: dict[str, Any] = {"table_top_z": t.height_m, "support_top_z": t.height_m, "front_edge_x": front, "layout": int(layout),
+                              "containers": containers,
+                              "sort": {"stance_xy_yaw": [sx, sy, syaw], "order": [f"cube_{col}" for col, _, _ in slots],
+                                       "target": {f"cube_{col}": f"bucket_{col}" for col, _, _ in slots},
+                                       "hand": {f"cube_{col}": hand for col, hand, _ in slots}}}  # fmt: skip
+    return SceneSpec(name="pick_sort", seed=int(layout), objects=objs, extras=extras)
 
 
 def ground_scene(cfg: PickConfig, ball_id: str, xy, name: str = "pick_ground", height_m: float | None = None) -> SceneSpec:
@@ -160,6 +273,8 @@ def task_scene(cfg: PickConfig, task: str, *, layout: int = 0, position=None) ->
         ['table', 'ball_red', 'mug_green', 'basket']
     """
     tc = cfg.tasks[task]
+    if tc.scene == "sort":
+        return sort_scene(cfg, layout)
     if tc.scene == "ground":
         pos = position if position is not None else tc.positions[0]
         return ground_scene(cfg, tc.ball or "ball_red", pos, height_m=tc.platform_height_m)
