@@ -77,7 +77,10 @@ class RtxConfig(_Strict):
 
 
 def nvidia_driver() -> str | None:
-    """NVIDIA driver version of the first GPU (``nvidia-smi``), or None without one.
+    """NVIDIA driver version of the first healthy GPU (``nvidia-smi``), or None without one.
+
+    A faulted GPU makes ``nvidia-smi`` print ``Unable to determine the device handle for GPU1: ... Unknown Error`` on
+    stdout (and exit non-zero) before the healthy GPUs' versions: only version-looking lines count.
 
     Example:
         >>> v = nvidia_driver(); v is None or v[0].isdigit()
@@ -86,8 +89,8 @@ def nvidia_driver() -> str | None:
     try:
         out = subprocess.run(["nvidia-smi", "--query-gpu=driver_version", "--format=csv,noheader"], capture_output=True,
                              text=True, timeout=30)
-        lines = out.stdout.strip().splitlines() if out.returncode == 0 else []
-        return lines[0].strip() if lines else None
+        lines = [ln.strip() for ln in out.stdout.splitlines() if ln.strip()[:1].isdigit()]
+        return lines[0] if lines else None
     except (OSError, subprocess.SubprocessError):
         return None
 
