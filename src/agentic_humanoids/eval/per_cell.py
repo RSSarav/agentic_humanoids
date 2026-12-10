@@ -345,7 +345,8 @@ def pick_bench_records(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
             code = "NO_FEASIBLE_CANDIDATE" if x.get("candidates") else "FAILED"
         refused = code in ("TARGET_UNREACHABLE", "INVALID_REQUEST", "UNKNOWN_SKILL")
         cands = x.get("candidates") or []
-        reasons = sorted({r for c in cands for r in (c.get("reasons") or [])})
+        per_cand = det.get("reasons") if isinstance(det, dict) and isinstance(det.get("reasons"), dict) else {}
+        reasons = sorted({r for c in cands for r in (c.get("reasons") or [])} | {r for v in per_cand.values() for r in (v or [])})
         reason = det.get("reason") if isinstance(det, dict) and det.get("reason") else (", ".join(reasons[:3]) or None)
         t = x.get("target") or [None, None, None]
         out.append({

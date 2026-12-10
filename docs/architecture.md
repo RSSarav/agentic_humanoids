@@ -469,6 +469,24 @@ bank entries are keyed `<skill>:<bundle>` (old keys still read; `scripts/tools/r
 `configs/motiongen/profiles.yaml`, then `src/agentic_humanoids/motiongen/profiles.py`, then `api.route` / `api._generate`,
 then `src/agentic_humanoids/motiongen/generators/`.
 
+### 11.5 How it works: the per-cell API-1 table (P2)
+
+```
+press bench rows (results.csv, one per cell x seed) ──┐            pick_run.py rows (API-2 pick, bank reference) ──┐
+  SUCCEEDED -> motion.npz (robot_base)                │            live pick bench rows (kinematic)                 │
+  track_press_reference(sim, motion, target, arm):    │            gap requests (sit, reach, kick_ball, squat, punch)│
+    reset nominal spawn -> settle -> button face =    │                                                             │
+    target + 0.1545 m along +x (robot_base) ->        ├──> records: request -> source / seconds -> tracked / fell -> contact
+    sim.execute(reference as returned, align=False)   │     cell_summary (one row per cell), timing_split (live / cache / bank / refusal)
+    -> ButtonDetector (contact rule), hand-tip gap    ┘     markdown_report -> runs/eval/p2_per_cell/per_cell.md
+```
+
+`src/agentic_humanoids/eval/per_cell.py` holds the joins and the tracking routine; it works on any `SimRuntime`, so the
+same code runs on the kinematic fake (unit tests) and on `IsaacButtonRuntime` (GPU). The press references are tracked open
+loop exactly as API-1 returned them, so the table measures the reference, not API-2's re-grounding. Read first:
+`scripts/eval/per_cell_table.py` (stages), then `track_press_reference` and `press_records`. Settings:
+`configs/experiments/per_cell_table.yaml`.
+
 ## 12. Learning map: where to read first
 
 This is a route through the code in pipeline order. For each stage, read the files in the order given, with the
