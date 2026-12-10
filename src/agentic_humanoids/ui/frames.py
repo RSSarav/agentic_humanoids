@@ -267,9 +267,9 @@ def frame_jpeg(run_dir: str | Path, camera: str, k: int, every_n: int | None = N
     Example:
         >>> import tempfile
         >>> d = Path(tempfile.mkdtemp()); f = d / "video" / "frames" / "hand"; f.mkdir(parents=True)
-        >>> _ = (f / "f000004.jpg").write_bytes(b"\xff\xd8x\xff\xd9")
+        >>> _ = (f / "f000004.jpg").write_bytes(b"\\xff\\xd8x\\xff\\xd9")
         >>> frame_jpeg(d, "hand", 1, every_n=2), frame_jpeg(d, "hand", 7, every_n=2), frame_jpeg(d, "../x", 0)
-        (b'\xff\xd8x\xff\xd9', None, None)
+        (b'\\xff\\xd8x\\xff\\xd9', None, None)
     """
     if not valid_camera_name(camera) or k < 0:
         return None
