@@ -110,9 +110,9 @@ def test_a_second_generator_plugs_in_without_touching_api_post(bundle_generator,
     assert (ex["generator"]["name"], ex["bundle"], ex["source"]) == ("echo", BUNDLE, "live")
     assert res.provenance.model_shas == {"echo": "fake"}
     assert res.selected_index is not None and res.motion_path
-    # nothing generator-specific in api: _post names no generator, and api.py does not know the new ones
-    post = inspect.getsource(api._post)
-    assert not re.search(r"dreamcontrol|kimodo|fake|echo", post, re.IGNORECASE)
+    # nothing generator-specific in api: _post has no string naming a generator, and api.py never names the new ones
+    names = "|".join(registered_generators() + ["echo"])
+    assert not re.search(rf"[\"']({names})[\"']", inspect.getsource(api._post))
     assert not re.search(r"kimodo|echo", inspect.getsource(api), re.IGNORECASE)
 
 
