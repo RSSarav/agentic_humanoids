@@ -1,5 +1,146 @@
 {
   "$defs": {
+    "AgentPrompt": {
+      "additionalProperties": false,
+      "description": "What the agent loop sends to the model in one turn, emitted just before the request (the UI shows \"thinking\"\nuntil the turn's ``agent_text`` / ``tool_call_start`` / ``error``).\n\nThe loop resends the whole transcript every turn; ``messages`` holds only the messages added since the previous\nrequest (turn 1: the system prompt and the user message with the instruction and scene graph; later turns: the\nmodel's previous reply and the tool results), ``n_messages`` the length of the transcript actually sent.\n``tools`` (name, description, argument schema) is filled when the tool list differs from the previous turn's\n(always on turn 1), else None; ``tool_names`` is always filled. ``chars`` = characters of the full request\n(all message contents + the tool specs as JSON). Provider-specific wrapping (e.g. ``claude_cli``'s reply-protocol\ntext and JSON schema) is not included. ``model`` = the model name the loop requests (``request_model``).\n\nExample:\n    >>> e = AgentPrompt(run_id=\"r\", seq=2, t_wall=0.0, turn=1, n_messages=2, tool_names=[\"perceive\"],\n    ...                 messages=[{\"role\": \"user\", \"content\": \"<instruction>sort</instruction>\", \"chars\": 30}])\n    >>> e.kind, e.messages[0].role, e.tools is None\n    ('agent_prompt', 'user', True)",
+      "properties": {
+        "call_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Call Id"
+        },
+        "chars": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Chars",
+          "type": "integer"
+        },
+        "kind": {
+          "const": "agent_prompt",
+          "default": "agent_prompt",
+          "title": "Kind",
+          "type": "string"
+        },
+        "messages": {
+          "items": {
+            "$ref": "#/$defs/PromptMessage"
+          },
+          "title": "Messages",
+          "type": "array"
+        },
+        "model": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Model"
+        },
+        "n_messages": {
+          "default": 0,
+          "minimum": 0,
+          "title": "N Messages",
+          "type": "integer"
+        },
+        "provider": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Provider"
+        },
+        "run_id": {
+          "title": "Run Id",
+          "type": "string"
+        },
+        "seq": {
+          "minimum": 0,
+          "title": "Seq",
+          "type": "integer"
+        },
+        "t_sim": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "T Sim"
+        },
+        "t_wall": {
+          "title": "T Wall",
+          "type": "number"
+        },
+        "tool_names": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Tool Names",
+          "type": "array"
+        },
+        "tools": {
+          "anyOf": [
+            {
+              "items": {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Tools"
+        },
+        "turn": {
+          "minimum": 0,
+          "title": "Turn",
+          "type": "integer"
+        },
+        "video_frame": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Video Frame"
+        }
+      },
+      "required": [
+        "run_id",
+        "seq",
+        "t_wall",
+        "turn"
+      ],
+      "title": "AgentPrompt",
+      "type": "object"
+    },
     "AgentText": {
       "additionalProperties": false,
       "description": "Text the model wrote in one turn (``thinking``: its reasoning summary when the provider returns one).\n\nExample:\n    >>> AgentText(run_id=\"r\", seq=2, t_wall=0.0, turn=1, text=\"I will pick the red cube first.\").turn\n    1",
@@ -707,6 +848,90 @@
         "source"
       ],
       "title": "PerceptionResult",
+      "type": "object"
+    },
+    "PromptMessage": {
+      "additionalProperties": false,
+      "description": "One transcript message of an :class:`AgentPrompt` (``content`` cut to ``events.max_prompt_chars``).\n\n``role``: ``system`` / ``user`` / ``assistant`` (the model's own earlier reply, echoed back) / ``tool`` (a tool\nresult; ``name`` = the tool, ``tool_call_id`` = the call it answers). ``chars`` is the full length before the cut.\n\nExample:\n    >>> m = PromptMessage(role=\"tool\", content='{\"ok\": true}', name=\"place\", tool_call_id=\"c3_0\", chars=12)\n    >>> m.truncated, m.tool_calls\n    (False, None)",
+      "properties": {
+        "chars": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Chars",
+          "type": "integer"
+        },
+        "content": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Content"
+        },
+        "name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Name"
+        },
+        "role": {
+          "enum": [
+            "system",
+            "user",
+            "assistant",
+            "tool"
+          ],
+          "title": "Role",
+          "type": "string"
+        },
+        "tool_call_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Tool Call Id"
+        },
+        "tool_calls": {
+          "anyOf": [
+            {
+              "items": {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Tool Calls"
+        },
+        "truncated": {
+          "default": false,
+          "title": "Truncated",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "role"
+      ],
+      "title": "PromptMessage",
       "type": "object"
     },
     "SessionState": {
@@ -1668,6 +1893,7 @@
   },
   "discriminator": {
     "mapping": {
+      "agent_prompt": "#/$defs/AgentPrompt",
       "agent_text": "#/$defs/AgentText",
       "detector_status": "#/$defs/DetectorStatus",
       "error": "#/$defs/ErrorEvent",
@@ -1691,6 +1917,9 @@
     },
     {
       "$ref": "#/$defs/UserMessage"
+    },
+    {
+      "$ref": "#/$defs/AgentPrompt"
     },
     {
       "$ref": "#/$defs/AgentText"
