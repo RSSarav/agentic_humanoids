@@ -116,7 +116,7 @@ if (typeof document !== "undefined") (function page() {
     run: null, ws: null, lastSeq: -1, ended: false, userClosed: false, paused: false, speed: 1, retry: 0,
     cards: {}, turnText: {}, turnThinking: {}, objects: {}, frame: null, worldState: { holding: null, placed: {} },
     perObject: null, nCalls: 0, nFail: 0, turn: 0, provider: null, model: null, videoFps: null, stateRows: [], tWall: 0,
-    nDetectors: 0, live: false, stateNext: 0, clockOffset: 0, lagMs: null,
+    nDetectors: 0, live: false, stateNext: 0, clockOffset: 0, lagMs: null, connectT: null,
   };
 
   function el(tag, cls, text) {
@@ -435,7 +435,8 @@ if (typeof document !== "undefined") (function page() {
     ws.onopen = () => { S.retry = 0; setConn("live"); if (S.paused) ws.send(JSON.stringify({ cmd: "pause" })); };
     ws.onmessage = m => {
       const msg = JSON.parse(m.data);
-      if (msg.type === "event") {
+      if (msg.type === "hello") S.connectT = Date.now() / 1000 + S.clockOffset;
+      else if (msg.type === "event") {
         if (S.live) showLag(msg.event);
         handle(msg.event);
       } else if (msg.type === "state") {
@@ -464,7 +465,8 @@ if (typeof document !== "undefined") (function page() {
     }
     S.clockOffset = best.off;
   }
-  function showLag(ev) {
+  function showLag(ev) {  // only events emitted while connected (a backlog sent on connect is not latency)
+    if (S.connectT === null || ev.t_wall < S.connectT) return;
     S.lagMs = Math.round(1000 * (Date.now() / 1000 + S.clockOffset - ev.t_wall));
     $("lag-box").classList.remove("hidden"); $("c-lag").textContent = S.lagMs + " ms";
   }
