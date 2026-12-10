@@ -52,6 +52,7 @@ class LoopToolsConfig(_Block):
     notes: dict[str, str] = {}
     skill_options: bool = False  # True: object-skill tools also take their optional "how" arguments (configs/skills.yaml semantics
     #                              `arguments` of pick_side_table / place: hand, release_height_m, release_point)
+    perception_tools: list[str] = []  # P1: "locate" / "inspect" (offered only when the environment supports them)
 
 
 class ClaudeCliConfig(_Block):

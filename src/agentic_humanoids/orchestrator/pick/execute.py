@@ -56,6 +56,7 @@ from typing import Any, Callable
 
 import numpy as np
 
+from agentic_humanoids.common.events import default_events_config
 from agentic_humanoids.common.errors import AHError, ErrorInfo, from_exception, invalid_request, make_error, robot_fell, unknown_skill
 from agentic_humanoids.frames import Pose, quat_from_yaw, quat_yaw
 from agentic_humanoids.orchestrator.geometry import robot_base_pose
@@ -326,6 +327,9 @@ def _run_pick(req: SkillRequest, rt: PickRuntime, prof: str, closed: bool, extra
     if req.options.get("target_source") == "sim":
         obj_plan = dict(obj)
         center = np.asarray(obj["pos"], dtype=np.float64)
+    elif req.options.get("target_yaw_rad") is not None:  # P1: a camera-perceived box yaw replaces the simulator's
+        obj_plan["yaw"] = float(req.options["target_yaw_rad"])
+        extra["planned_yaw_source"] = "request"
     support = float(req.options.get("support_top_z", (sim.spec.extras or {}).get("support_top_z", 0.0)))
     extra |= {"object_id": oid, "object_class": obj.get("class_name"), "planned_center_w": np.round(center, 4).tolist(),
               "true_center_w": np.round(np.asarray(obj_true["pos"]), 4).tolist(),
@@ -391,6 +395,8 @@ def _run_pick(req: SkillRequest, rt: PickRuntime, prof: str, closed: bool, extra
             "frame_pose_world": {"pos": stance.pos.tolist(), "quat_wxyz": stance.quat.tolist()}},
             "end_effector": f"{plan.side}_rubber_hand", "seed": req.seed, "num_candidates": pc.motion_source.num_candidates,
             "options": {"mode": pc.motion_source.mode} | ({"variant": pc.motion_source.variant} if prof == "table" else {})}  # fmt: skip
+    _running(rt, req, "generate", f"API-1 {pc.motion_source.mode}: DreamControl clip for the {plan.side} hand",
+             {"target_rb": np.round(grasp_rb, 4).tolist(), "num_candidates": pc.motion_source.num_candidates})
     mres = api1(mreq)
     if (mres.state.value != "SUCCEEDED" and mres.error is not None and mres.error.code.value == "TARGET_UNREACHABLE"
             and pc.motion_source.retreat_m > 0):  # API-1's 037 gate is for its own grasp point: the clip is only the reach
@@ -415,11 +421,16 @@ def _run_pick(req: SkillRequest, rt: PickRuntime, prof: str, closed: bool, extra
             break  # keep the first clip (its offset is absorbed by the block IK, or reported as an IK failure)
         mreq, mres = mreq | {"target": mreq["target"] | {"position": np.round(new, 5).tolist()}}, m2
     timings["generation_s"] = time.time() - t1
+    caps = default_events_config()
     extra["api1"] = {"state": mres.state.value, "source": (mres.provenance.extra or {}).get("source"), "motion_path": mres.motion_path,
                      "profile": (mres.provenance.extra or {}).get("profile"), "variant": (mres.provenance.extra or {}).get("variant"),
                      "bank_distance_m": (mres.provenance.extra or {}).get("bank_distance_m"), "target_rb": np.round(grasp_rb, 4).tolist(),
                      "target_waypoint": gcp.api1_target,
-                     "generation_s": round(timings["generation_s"], 3)}  # fmt: skip
+                     "generation_s": round(timings["generation_s"], 3), "selected_index": getattr(mres, "selected_index", None),
+                     "stage_timings": (mres.provenance.extra or {}).get("stage_timings"),
+                     "candidates": [{"index": c.index, "valid": c.valid, "score": c.score, "ee_error_mm": c.ee_error_mm,
+                                     "rejection_reasons": list(c.rejection_reasons or [])[:caps.stage_reasons_max]}
+                                    for c in (getattr(mres, "candidates", None) or [])][:caps.stage_candidates_max]}  # fmt: skip
     if mres.state.value != "SUCCEEDED" or not mres.motion_path:
         err = mres.error or make_error("GENERATION_FAILED", "API-1 returned no motion", stage="generate")
         mode = "out_of_workspace" if err.code.value == "TARGET_UNREACHABLE" else "generation"
@@ -434,6 +445,7 @@ def _run_pick(req: SkillRequest, rt: PickRuntime, prof: str, closed: bool, extra
 
     c0 = robot_base_pose(Pose(np.asarray(clip.root_pos[0], dtype=float), np.asarray(clip.root_quat[0], dtype=float)))
     extra["api1"]["clip_start_offset_m"] = round(float(np.linalg.norm((stance.inverse() @ c0).pos[:2])), 4)
+    _stage_now(rt, req, extra, "generate")  # the UI's DreamControl chip turns ok now, not at the end of the call
     clip = reanchor(clip, sim.pelvis_pose())  # the tracker aligns frame 0 on the robot: plan where it will actually run
     t1 = time.time()
     table = None
@@ -500,7 +512,9 @@ def _run_pick(req: SkillRequest, rt: PickRuntime, prof: str, closed: bool, extra
     servo = make_pick_servo(pc, ref, plan, n_lead=int(round(rt.ocfg.execution.lead_in_s * 50)),
                             swap_lead=int(round(pc.servo.swap_lead_s * 50))) if closed and pc.servo.enabled else None  # fmt: skip
     t1 = time.time()
+    _running(rt, req, "track", f"SONIC tracking the pick reference ({len(ref.q)} frames)" + (" with the pick servo" if servo else ""))
     seg = sim.execute(ref, name="pick", align=True, on_step=servo, max_s=pc.execution.max_segment_s)
+    extra["pick_segment"] = {"start_step": seg.start_step, "steps": seg.steps}  # the UI's track/grasp stage window
     if not seg.terminated and pc.execution.hold_after_s > 0:
         h = sim.hold(pc.execution.hold_after_s, name="pick_hold")
         seg.terminated = h.terminated
@@ -556,6 +570,53 @@ def _run_pick(req: SkillRequest, rt: PickRuntime, prof: str, closed: bool, extra
         err = pick_failure_error(req.skill_id, oid, metrics, facts)
     return _result(req, st, metrics=metrics, extra=extra, timings=timings, motion_path=(writer.dir / "motion_pick.npz") if writer else None,
                    telemetry_path=tel, error=err)  # fmt: skip
+
+
+def _running(rt: PickRuntime, req: SkillRequest, stage: str, summary: str, numbers: dict | None = None) -> None:
+    """``skill_stage`` ``running`` marker for the UI (no emitter: nothing). Never raises.
+
+    Example:
+        >>> _running(object(), SkillRequest(skill_id="place"), "track", "x") is None
+        True
+    """
+    try:
+        from agentic_humanoids.common.events import emitter_of
+        from agentic_humanoids.orchestrator.stages import mark_running, running_stage
+
+        em = emitter_of(rt)
+        if em is None:
+            return None
+        vf = getattr(getattr(rt, "sim", None), "video_frame_index", None)
+        em.emit("skill_stage", **running_stage(req.skill_id, stage, req.request_id, summary, numbers,
+                                               frame_start=vf() if callable(vf) else None))  # fmt: skip
+        mark_running(em, req.request_id, stage)  # execute_skill closes it if no final stage replaces it
+    except Exception:  # noqa: BLE001 - a UI marker never breaks API-2
+        pass
+    return None
+
+
+def _stage_now(rt: PickRuntime, req: SkillRequest, extra: dict, stage: str) -> None:
+    """Emit one finished stage mid-call, built by ``stages.pick_stages`` from what ``extra`` holds so far (the call's
+    final stages, emitted by ``execute_skill`` before its result, replace it). No emitter: nothing. Never raises.
+
+    Example:
+        >>> _stage_now(object(), SkillRequest(skill_id="pick_side_table"), {"api1": {"state": "SUCCEEDED"}}, "generate") is None
+        True
+    """
+    try:
+        from agentic_humanoids.common.events import emitter_of
+        from agentic_humanoids.orchestrator.stages import pick_stages
+
+        em = emitter_of(rt)
+        if em is None:
+            return None
+        res = {"request_id": req.request_id, "skill_id": req.skill_id, "metrics": {}, "provenance": {"extra": dict(extra)}}
+        for f in pick_stages(res):
+            if f["stage"] == stage:
+                em.emit("skill_stage", **f)
+    except Exception:  # noqa: BLE001 - a UI stage never breaks API-2
+        pass
+    return None
 
 
 def pick_facts(stance: Pose, obj_pos_w: Any, hand: str) -> dict[str, Any]:

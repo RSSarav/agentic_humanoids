@@ -306,15 +306,15 @@ def execute_skill(req: SkillRequest, runtime: OrchestratorRuntime, *, closed_loo
         ('ERROR', 'UNKNOWN_SKILL')
 
     UI events (M7): when the runtime carries an emitter (``runtime.extra["events"]``, see
-    ``orchestrator.events.attach_events``) the call emits ``skill_start``, one ``detector_status`` per detector result
-    and ``skill_result`` (always, also when the executor raised: then an ERROR result; ``why.executor`` is the
+    ``orchestrator.events.attach_events``) the call emits ``skill_start``, its pipeline stages (``skill_stage``,
+    :mod:`agentic_humanoids.orchestrator.stages`), one ``detector_status`` per detector result and ``skill_result`` (always, also when the executor raised: then an ERROR result; ``why.executor`` is the
     :func:`executor_path` that ran). Building an event never raises out of API-2: a failure is counted in the
     emitter's ``errors``. Without an emitter nothing extra happens.
 
         >>> from agentic_humanoids.common.events import EventEmitter, MemorySink
         >>> rt = make_fake_runtime(); rt.extra["events"] = EventEmitter(MemorySink(), "r1")
         >>> _ = execute_skill(bad, rt); [(e.kind, e.status if e.kind == "skill_result" else e.skill) for e in rt.extra["events"].sink.events]
-        [('skill_start', 'make_sandwich'), ('skill_result', 'ERROR')]
+        [('skill_start', 'make_sandwich'), ('skill_stage', 'make_sandwich'), ('skill_result', 'ERROR')]
     """
     from agentic_humanoids.common.events import emitter_of
 
@@ -327,7 +327,7 @@ def execute_skill(req: SkillRequest, runtime: OrchestratorRuntime, *, closed_loo
         except Exception as e:  # noqa: BLE001 - API boundary
             return _result(req, ExecutionStatus.ERROR, error=from_exception(e, stage="execute_skill"),
                            timings={"total_s": time.time() - t0})  # fmt: skip
-    _guarded_emit(em, "skill_start", lambda: {
+    ev0 = _guarded_emit(em, "skill_start", lambda: {
         "request_id": req.request_id, "skill": req.skill_id, "object_id": req.object_id, "options": dict(req.options or {}),
         "target": None if req.target is None else req.target.model_dump(mode="json", exclude_none=True)})  # fmt: skip
     t0 = time.time()
@@ -338,7 +338,7 @@ def execute_skill(req: SkillRequest, runtime: OrchestratorRuntime, *, closed_loo
         res = _result(req, ExecutionStatus.ERROR, error=from_exception(e, stage="execute_skill"),
                       timings={"total_s": time.time() - t0})  # fmt: skip
     finally:
-        _emit_skill_end(em, req, res, path, time.time() - t0)
+        _emit_skill_end(em, req, res, path, time.time() - t0, runtime, t_start=getattr(ev0, "t_sim", None))
     return res
 
 
@@ -354,11 +354,24 @@ def _guarded_emit(em: Any, kind: str, fields: Callable[[], dict[str, Any]]) -> A
     return em.emit(kind, **f)
 
 
-def _emit_skill_end(em: Any, req: SkillRequest, res: ExecutionResult | None, path: str, duration_s: float) -> None:
-    """``detector_status`` per detector and the closing ``skill_result`` (a minimal one when the full payload cannot
+def _emit_skill_end(em: Any, req: SkillRequest, res: ExecutionResult | None, path: str, duration_s: float,
+                    runtime: Any = None, t_start: float | None = None) -> None:  # fmt: skip
+    """The call's pipeline stages (``skill_stage``, :mod:`agentic_humanoids.orchestrator.stages`; telemetry rows
+    after ``t_start``, the sim time of the call's ``skill_start``), then
+    ``detector_status`` per detector and the closing ``skill_result`` (a minimal one when the full payload cannot
     be built, so every ``skill_start`` has its ``skill_result``)."""
-    from agentic_humanoids.orchestrator.events import detector_events, skill_result_fields
+    from agentic_humanoids.orchestrator.events import _sim_of, detector_events, skill_result_fields
+    from agentic_humanoids.orchestrator.stages import close_running, emit_stages, result_stages
 
+    if res is not None:
+        try:
+            final = result_stages(res, _sim_of(runtime) if runtime is not None else None, em.cfg.stage_series_max, t_start=t_start)
+            # a running marker no final stage replaced (the call raised / returned early): close it as failed
+            final += close_running(em, req.request_id, final, res.status.value, None if res.error is None else res.error.code.value)
+            emit_stages(em, final)
+        except Exception as e:  # noqa: BLE001 - UI events must not break API-2
+            if len(em.errors) < em.cfg.max_errors_kept:
+                em.errors.append(f"skill_stage: fields: {type(e).__name__}: {e}")
     if res is not None:
         try:
             dets = detector_events(res, req.object_id)

@@ -1,12 +1,15 @@
-"""UI server settings: the ``server``, ``replay`` and ``canvas`` blocks of ``configs/ui.yaml`` (ticket M8).
+"""UI server settings: the ``server``, ``replay``, ``live``, ``canvas``, ``harness`` and ``skills`` blocks of
+``configs/ui.yaml`` (M8 replay, M9 live, harness: the chat page that starts a sort run).
 
 The ``video`` block of the same file belongs to ``sim.cameras`` and the ``events`` block to ``common.events``; this
-module reads only its own three blocks.
+module reads only its own blocks.
 
 Example:
     >>> c = load_ui_config(["replay.speed=2"])
-    >>> c.server.port, c.replay.speed, c.canvas.footprint_m["cube"]
-    (8200, 2.0, 0.06)
+    >>> c.server.port, c.replay.speed, c.canvas.footprint_m["cube"], c.live.max_frame_hz
+    (8200, 2.0, 0.06, 25.0)
+    >>> c.harness.gpus, c.skills.label_of("place")
+    ([8, 9], 'IK motion')
 """
 
 from __future__ import annotations
@@ -15,7 +18,8 @@ from pydantic import Field, model_validator
 
 from agentic_humanoids.schemas.base import AHModel
 
-__all__ = ["ServerConfig", "ReplayConfig", "CanvasConfig", "UIConfig", "load_ui_config"]
+__all__ = ["ServerConfig", "ReplayConfig", "LiveConfig", "CanvasConfig", "HarnessConfig", "SkillKind", "ToolLabel",
+           "SkillsConfig", "UIConfig", "load_ui_config"]
 
 
 class ServerConfig(AHModel):
@@ -30,6 +34,8 @@ class ServerConfig(AHModel):
     port: int = Field(default=8200, ge=1, le=65535)
     poll_s: float = Field(default=0.05, gt=0.0)
     video_order: list[str] = Field(default_factory=lambda: ["composite", "world_camera"])
+    frame_jpeg_quality: int = Field(default=85, ge=1, le=100)
+    frame_max_age_s: int = Field(default=3600, ge=0)
 
 
 class ReplayConfig(AHModel):
@@ -45,6 +51,7 @@ class ReplayConfig(AHModel):
     min_gap_s: float = Field(default=0.3, ge=0.0)
     max_gap_s: float = Field(default=2.5, ge=0.0)
     speeds: list[float] = Field(default_factory=lambda: [0.5, 1.0, 2.0, 4.0, 0.0])
+    frame_grab_timeout_ms: int = Field(default=8000, ge=0)
 
     @model_validator(mode="after")
     def _speeds_reach_min_speed(self) -> "ReplayConfig":
@@ -54,6 +61,24 @@ class ReplayConfig(AHModel):
         if bad:  # NaN in the menu would reach /api/run as bare NaN (invalid JSON); a negative is never accepted
             raise ValueError(f"replay speeds {bad} must be 0 or finite >= min_speed {self.min_speed}")
         return self
+
+
+class LiveConfig(AHModel):
+    """``live`` block (ticket M9): how often a live server looks for new events, state rows and camera frames.
+
+    Example:
+        >>> LiveConfig().poll_s, LiveConfig().camera_order[0]
+        (0.02, 'world')
+    """
+
+    poll_s: float = Field(default=0.02, gt=0.0, allow_inf_nan=False)
+    frame_poll_s: float = Field(default=0.02, gt=0.0, allow_inf_nan=False)
+    max_frame_hz: float = Field(default=25.0, gt=0.0, allow_inf_nan=False)
+    frame_recent: int = Field(default=64, ge=2)
+    rescan_s: float = Field(default=0.2, ge=0.0, allow_inf_nan=False)
+    wait_for_run_s: float = Field(default=1800.0, ge=0.0, allow_inf_nan=False)
+    end_idle_s: float = Field(default=2.0, ge=0.0, allow_inf_nan=False)
+    camera_order: list[str] = Field(default_factory=lambda: ["world", "closeup", "hand"])
 
 
 class CanvasConfig(AHModel):
@@ -70,6 +95,110 @@ class CanvasConfig(AHModel):
     footprint_m: dict[str, float] = Field(default_factory=lambda: {"default": 0.08})
 
 
+class Sim3DConfig(AHModel):
+    """``sim3d`` block: the page's 3D simulation view (three.js; robot + scene from ``ui.sim3d``).
+
+    Example:
+        >>> c = Sim3DConfig(); c.enabled, c.poll_s, c.three_url.endswith("three.module.js")
+        (True, 0.2, True)
+    """
+
+    enabled: bool = True
+    three_url: str = "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js"
+    addons_url: str = "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+    poll_s: float = Field(default=0.2, gt=0)
+    max_frames_per_fetch: int = Field(default=5000, ge=1)
+    mesh_max_age_s: int = Field(default=86400, ge=0)
+    follow_live: bool = True
+    camera_eye_m: list[float] = Field(default_factory=lambda: [-1.3, -2.4, 1.8], min_length=3, max_length=3)
+    camera_target_m: list[float] = Field(default_factory=lambda: [0.5, 0.0, 0.7], min_length=3, max_length=3)
+
+
+class HarnessConfig(AHModel):
+    """``harness`` block: how the chat page starts a sort run (:mod:`agentic_humanoids.ui.launcher`).
+
+    Example:
+        >>> h = HarnessConfig(); h.gpus, h.agent, h.default_layout
+        ([8, 9], 'claude_cli', 0)
+    """
+
+    gpus: list[int] = Field(default_factory=lambda: [8, 9], min_length=1)
+    task: str = "t200_sort"
+    layouts: list[int] = Field(default_factory=lambda: [0], min_length=1)
+    default_layout: int = 0
+    agent: str = "claude_cli"
+    python: str = ".envs/sonic/bin/python"
+    script: str = "scripts/ui/run_episode.py"
+    run_job: str = "scripts/remote/clifford/run_job.sh"
+    runs_subdir: str = "runs/ui/harness"
+    isolate: str = "bwrap"
+    run_timeout_s: float = Field(default=1800.0, ge=0.0, allow_inf_nan=False)
+    extra_args: list[str] = Field(default_factory=list)
+    max_instruction_chars: int = Field(default=500, ge=1)
+    start_timeout_s: float = Field(default=60.0, gt=0.0, allow_inf_nan=False)
+    stop_grace_s: float = Field(default=10.0, ge=0.0, allow_inf_nan=False)
+    job_poll_s: float = Field(default=1.0, gt=0.0, allow_inf_nan=False)
+    example: str = "sort the cubes into the buckets by colour"
+
+    @model_validator(mode="after")
+    def _default_layout_offered(self) -> "HarnessConfig":
+        if self.default_layout not in self.layouts:
+            raise ValueError(f"harness.default_layout {self.default_layout} is not in harness.layouts {self.layouts}")
+        return self
+
+
+class SkillKind(AHModel):
+    """One kind of skill as the page names it (``label``) and what does the work (``how``).
+
+    Example:
+        >>> SkillKind(label="DC-SONIC motion", how="DreamControl generates, SONIC tracks").label
+        'DC-SONIC motion'
+    """
+
+    label: str
+    how: str = ""
+
+
+class ToolLabel(AHModel):
+    """A tool's kinds (in the order they run) and one line on what moves.
+
+    Example:
+        >>> ToolLabel(kinds=["dc_sonic", "ik"]).detail
+        ''
+    """
+
+    kinds: list[str] = Field(min_length=1)
+    detail: str = ""
+
+
+class SkillsConfig(AHModel):
+    """``skills`` block: the label of every tool call card (perception skill, DC-SONIC motion, IK motion, ...).
+
+    Example:
+        >>> s = SkillsConfig(kinds={"ik": SkillKind(label="IK motion")}, tools={"place": ToolLabel(kinds=["ik"])})
+        >>> s.label_of("place"), s.label_of("fly")
+        ('IK motion', None)
+    """
+
+    kinds: dict[str, SkillKind] = Field(default_factory=dict)
+    tools: dict[str, ToolLabel] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def _kinds_defined(self) -> "SkillsConfig":
+        bad = sorted({k for t in self.tools.values() for k in t.kinds if k not in self.kinds})
+        if bad:
+            raise ValueError(f"skills.tools use kinds {bad} that skills.kinds does not define")
+        return self
+
+    def label_of(self, tool: str) -> str | None:
+        """The tool's kinds as one label (``"DC-SONIC motion + IK motion"``), None for a tool without an entry.
+
+        Example: see the class docstring.
+        """
+        t = self.tools.get(tool)
+        return None if t is None else " + ".join(self.kinds[k].label for k in t.kinds)
+
+
 class UIConfig(AHModel):
     """The UI server's part of ``configs/ui.yaml``.
 
@@ -80,11 +209,16 @@ class UIConfig(AHModel):
 
     server: ServerConfig = Field(default_factory=ServerConfig)
     replay: ReplayConfig = Field(default_factory=ReplayConfig)
+    live: LiveConfig = Field(default_factory=LiveConfig)
     canvas: CanvasConfig = Field(default_factory=CanvasConfig)
+    harness: HarnessConfig = Field(default_factory=HarnessConfig)
+    skills: SkillsConfig = Field(default_factory=SkillsConfig)
+    sim3d: Sim3DConfig = Field(default_factory=Sim3DConfig)
 
 
 def load_ui_config(overrides: list[str] | None = None) -> UIConfig:
-    """Validated ``server`` / ``replay`` / ``canvas`` blocks of ``configs/ui.yaml`` (overrides like ``replay.speed=0``).
+    """Validated ``server`` / ``replay`` / ``live`` / ``canvas`` / ``harness`` / ``skills`` / ``sim3d`` blocks of ``configs/ui.yaml``
+    (overrides like ``replay.speed=0``).
 
     Example:
         >>> load_ui_config(["server.port=8300"]).server.port
@@ -93,4 +227,4 @@ def load_ui_config(overrides: list[str] | None = None) -> UIConfig:
     from agentic_humanoids.common.config import load_config_dict
 
     raw = load_config_dict("ui", overrides)
-    return UIConfig(**{k: raw.get(k) or {} for k in ("server", "replay", "canvas")})
+    return UIConfig(**{k: raw.get(k) or {} for k in ("server", "replay", "live", "canvas", "harness", "skills", "sim3d")})

@@ -15,6 +15,6 @@
  "n_tool_calls": 9,
  "n_failures": 1,
  "n_sorted": 3,
- "n_events": 54,
+ "n_events": 63,
  "invariants": "ok"
 }

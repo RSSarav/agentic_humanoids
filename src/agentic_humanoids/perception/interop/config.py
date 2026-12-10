@@ -102,6 +102,9 @@ class HsvCfg(_Strict):
     shrink_px: int = Field(0, ge=0)
     min_area_px: int = Field(30, ge=1)
     max_detections: int = Field(5, ge=1)
+    # P1: colour words tried for a multi-instance class (learned.multi_instance_classes) with a grounder that needs a
+    # colour in its query (HSV): one query per colour, every component an instance <class>_<colour>
+    instance_colors: list[str] = Field(default_factory=lambda: ["red", "orange", "yellow", "green", "cyan", "blue", "purple", "pink"])
 
 
 class SkillPreset(_Strict):

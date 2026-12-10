@@ -281,6 +281,15 @@ def test_skill_tool_env_pick_place_events_and_state(tmp_path):
     # skill / detector events sit inside the agent's tool call (same call_id)
     pick_call = next(e.call_id for e in evs if e.kind == "tool_call_start" and e.skill == "pick_side_table")
     inner = [e for e in evs if e.call_id == pick_call and e.kind not in ("tool_call_start", "tool_call_result")]
+    # pipeline stages (skill_stage): running markers while the pick runs, then the finished stages, before the verdicts
+    running = [e.stage for e in inner if e.kind == "skill_stage" and e.status == "running"]
+    final = [e.stage for e in inner if e.kind == "skill_stage" and e.status != "running"]
+    assert running == ["generate", "track"] and {"plan", "generate", "refine", "track", "grasp"} <= set(final) and final[-1] == "verify"
+    # the DreamControl stage turns ok as soon as API-1 returns (before SONIC starts), not only at the end of the call
+    assert [(e.stage, e.status) for e in inner if e.kind == "skill_stage"][:3] == [("generate", "running"), ("generate", "ok"), ("track", "running")]
+    kinds = [e.kind for e in inner]
+    assert max(i for i, k in enumerate(kinds) if k == "skill_stage") < kinds.index("detector_status")
+    inner = [e for e in inner if e.kind != "skill_stage"]
     assert [e.kind for e in inner] == ["skill_start", "detector_status", "skill_result"]
     sr = inner[-1]
     assert sr.skill == "pick_side_table" and sr.why["executor"] == "pick" and sr.why["motion_source"] == "stub"

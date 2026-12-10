@@ -12,10 +12,10 @@ Example:
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Any, Literal
 
 import numpy as np
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from agentic_humanoids.common.config import ConfigModel, load_config
 
@@ -196,6 +196,21 @@ class LocalizeConfig(_Strict):
     min_visible_fraction: float = Field(0.7, ge=0.0, le=1.0)
 
 
+class InstanceColorConfig(_Strict):
+    """Colour of a multi-instance mask (``learned.instance_color``; :func:`~.color.dominant_color_name`): the median
+    hue of the mask's saturated pixels (saturation >= ``min_sat``, value >= ``min_val``) when they are at least
+    ``min_frac`` of the mask, else the plain median colour (a lit top face is pale and would read ``white``).
+
+    Example:
+        >>> InstanceColorConfig().min_sat, InstanceColorConfig().min_frac
+        (0.15, 0.2)
+    """
+
+    min_sat: float = Field(0.15, ge=0.0, le=1.0)
+    min_val: float = Field(0.15, ge=0.0, le=1.0)
+    min_frac: float = Field(0.2, ge=0.0, le=1.0)
+
+
 class LearnedConfig(_Strict):
     """Learned models (R5); loaded lazily from the local HF cache (``HF_HOME``), offline.
 
@@ -218,6 +233,13 @@ class LearnedConfig(_Strict):
     default_classes: list[str] = Field(default_factory=lambda: ["button"])  # classes detected when no query is given
     device: str = "cuda"
     hf_offline: bool = True
+    # P1 multi-instance ids: every detection of these classes becomes its own object ``<class>_<colour>`` (colour read from
+    # the mask's pixels; ``_2``, ``_3`` for repeats, ``<class>_<k>`` without a colour). Other classes keep the single
+    # instance ``<class>_1`` (button scenes, the C3p marker). Used by the learned / hybrid / grounder / hsv_ransac masks.
+    multi_instance_classes: list[str] = Field(default_factory=list)
+    max_instances: int = Field(6, ge=1)          # detections kept per multi-instance class (after NMS)
+    nms_iou: float = Field(0.5, gt=0.0, le=1.0)  # box IoU above which two detections are one object (higher score kept)
+    instance_color: InstanceColorConfig = Field(default_factory=InstanceColorConfig)
 
 
 class HybridConfig(_Strict):
@@ -280,6 +302,12 @@ class TabletopConfig(_Strict):
     min_points: int = Field(30, ge=3)
     leak_radius_frac: float = Field(0.75, gt=0.0)
     reachability: bool = True
+    # where the 037 reach check stands: ``config`` = pick_stance_xy_yaw (071 captures, perceive-then-approach);
+    # ``frame`` = the robot_base of the frame's own pelvis (live perception from the stance the robot picks from)
+    reach_from: Literal["config", "frame"] = "config"
+    size_gate: bool = False      # P1 (sort: on via sort.perception.set): drop a detection whose height / footprint does not fit its class metadata
+    size_tol_frac: float = Field(0.5, gt=0.0)
+    size_footprint_pct: float = Field(98.0, gt=50.0, le=100.0)  # footprint radius = this percentile of the points' distance to the centre
     # An object resting on something raised (a stand, a shelf, another object): when its own lowest points
     # (``raised_bottom_pct`` percentile of its heights) are more than ``raised_min_gap_m`` above the table, its height
     # and centre are measured from that bottom instead of the table (``GraspTarget.support_z``). Off by default: a box
@@ -333,18 +361,80 @@ class SceneGraphConfig(_Strict):
     max_json_bytes: int = 2048
 
 
+class LocateToolConfig(_Strict):
+    """Agent tool ``locate(phrase)`` (P1, plan section 4b): which mask source finds the phrase is configuration, never
+    the agent's choice. ``grounder``: ``owlv2`` / ``grounding_dino`` (open-vocabulary box, SAM 2.1 mask) or ``hsv``
+    (colour mask; needs a colour word). 3D point from the mask's sensor-depth points (MAD depth outliers dropped): for
+    a class in ``tabletop.graspable_classes`` with ``objects`` metadata, the tabletop class-rule centre
+    (``localize_tabletop.estimate_grasp_target``, table height from the object's lowest points); otherwise, or when
+    that fails, the median of the visible surface points (not the object centre).
+
+    Example:
+        >>> LocateToolConfig().grounder, LocateToolConfig().min_confidence
+        ('owlv2', 0.1)
+    """
+
+    grounder: Literal["owlv2", "grounding_dino", "hsv"] = "owlv2"
+    min_confidence: float = Field(0.10, ge=0.0, le=1.0)
+    id_prefix: str = "located"
+    merge_radius_m: float = Field(0.05, ge=0.0)  # a located point this close to a known object of its class -> that id
+
+
+class InspectToolConfig(_Strict):
+    """Agent tool ``inspect(object_id, question)`` (P1): a vision-language model looks at the camera image (crop around
+    the object, or the whole frame) and answers yes / no / unsure with a reason. Never a source of coordinates.
+    ``provider: claude_cli`` = the local ``claude -p`` (image passed as a base64 content block).
+
+    Example:
+        >>> InspectToolConfig().provider, InspectToolConfig().crop_margin_px
+        ('claude_cli', 60)
+    """
+
+    provider: Literal["claude_cli"] = "claude_cli"
+    command: str = "claude"
+    model: str | None = None
+    timeout_s: float = Field(120.0, gt=0.0)
+    crop: Literal["object", "frame"] = "object"
+    crop_margin_px: int = Field(60, ge=0)
+    min_crop_px: int = Field(160, ge=16)
+    object_size_m: float = Field(0.1, gt=0.0)  # object size projected for the crop when its metadata is unknown
+
+
+class PerceptionToolsConfig(_Strict):
+    """Perception tools the agent can call besides ``perceive()`` (``configs/perception.yaml: tools``).
+
+    Example:
+        >>> PerceptionToolsConfig().locate.grounder
+        'owlv2'
+    """
+
+    locate: LocateToolConfig = Field(default_factory=LocateToolConfig)
+    inspect: InspectToolConfig = Field(default_factory=InspectToolConfig)
+
+
 class PerceptionConfig(ConfigModel):
     """Root config of the perception module.
+
+    ``camera_preset`` (P1) names an entry of ``camera_presets`` whose fields replace those of ``camera`` (e.g. the real
+    G1's head D435 mount for tabletop work, where the default 5 deg torso camera cannot see a table at arm's length).
+    :func:`load_perception_config` applies the preset before the caller's ``camera.*`` overrides, so an explicit
+    ``camera.width=640`` wins over the preset's width.
 
     Example:
         >>> c = PerceptionConfig(config_version=1)
         >>> c.backend, c.hybrid.mask_source
         ('oracle', 'learned')
+        >>> c = PerceptionConfig(config_version=1, camera_presets={"down": {"pitch_deg": 40.0}}, camera_preset="down")
+        >>> c.camera.pitch_deg, c.camera.width
+        (40.0, 640)
     """
 
     backend: BackendName = "oracle"
     pelvis_source: Literal["sim", "perceived"] = "sim"  # "perceived" is rejected: C3p uses perception.pelvis_pose instead
     camera: CameraConfig = Field(default_factory=CameraConfig)
+    camera_presets: dict[str, dict[str, Any]] = Field(default_factory=dict)
+    camera_preset: str | None = None
+    tools: PerceptionToolsConfig = Field(default_factory=PerceptionToolsConfig)
     capture: CaptureConfig = Field(default_factory=CaptureConfig)
     objects: dict[str, ObjectMeta] = Field(
         default_factory=lambda: {"button_1": ObjectMeta(class_name="button", color_name="red", shape="cylinder",
@@ -357,6 +447,14 @@ class PerceptionConfig(ConfigModel):
     tabletop: TabletopConfig = Field(default_factory=TabletopConfig)
     pelvis_estimator: PelvisEstimatorConfig = Field(default_factory=PelvisEstimatorConfig)
     scene_graph: SceneGraphConfig = Field(default_factory=SceneGraphConfig)
+
+    @model_validator(mode="after")
+    def _apply_camera_preset(self) -> PerceptionConfig:
+        if self.camera_preset is not None:
+            if self.camera_preset not in self.camera_presets:
+                raise ValueError(f"camera_preset {self.camera_preset!r} is not in camera_presets {sorted(self.camera_presets)}")
+            self.__dict__["camera"] = CameraConfig(**{**self.camera.model_dump(), **self.camera_presets[self.camera_preset]})
+        return self
 
     def meta_for(self, object_id: str, class_name: str | None = None) -> ObjectMeta | None:
         """Scene metadata by object id, else the first object of ``class_name`` (learned masks), else None.
@@ -371,11 +469,43 @@ class PerceptionConfig(ConfigModel):
         return next((m for m in self.objects.values() if class_name and m.class_name == class_name), None)
 
 
+def _is_camera_override(ov: str) -> bool:
+    """Whether a dotted override sets a ``camera`` field (applied after the camera preset).
+
+    Example:
+        >>> _is_camera_override("camera.width=640"), _is_camera_override("camera_preset=g1_head_d435")
+        (True, False)
+    """
+    key = ov.split("=", 1)[0].strip()
+    return key == "camera" or key.startswith("camera.")
+
+
 def load_perception_config(overrides: list[str] | None = None) -> PerceptionConfig:
     """Load ``configs/perception.yaml`` with optional dotted overrides (``["backend=gt"]``).
+
+    Order: the YAML, the non-camera overrides (``camera_preset=<name>`` among them), the preset's camera fields, then the
+    caller's ``camera.*`` overrides (an explicit camera field always wins over the preset).
 
     Example:
         >>> load_perception_config(["camera.pitch_deg=0.0"]).camera.pitch_deg
         0.0
+        >>> c = load_perception_config(["camera_preset=g1_head_d435", "camera.width=640"])
+        >>> c.camera.width, c.camera.pitch_deg, c.camera_preset
+        (640, 47.6, 'g1_head_d435')
     """
-    return load_config("perception", overrides, model=PerceptionConfig)  # type: ignore[return-value]
+    from pydantic import ValidationError
+
+    from agentic_humanoids.common.config import ConfigError, apply_overrides
+
+    ovs = list(overrides or [])
+    cam = [o for o in ovs if _is_camera_override(o)]
+    cfg: PerceptionConfig = load_config("perception", [o for o in ovs if not _is_camera_override(o)], model=PerceptionConfig)  # type: ignore[assignment]
+    if not cam:
+        return cfg
+    merged = apply_overrides({"camera": cfg.camera.model_dump(mode="json")}, cam)["camera"]
+    try:
+        camera = CameraConfig.model_validate(merged)
+    except ValidationError as e:
+        key = "camera." + ".".join(str(x) for x in e.errors()[0]["loc"])
+        raise ConfigError(f"{e.errors()[0]['msg']} (key {key})", key=key) from e
+    return cfg.model_copy(update={"camera": camera})
