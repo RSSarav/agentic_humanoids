@@ -104,14 +104,14 @@ def test_table_check_catches_a_dip_anywhere_in_the_motion():
     from agentic_humanoids.real.export import safety_check
 
     cfg = load_real_config(overrides={"gripper": {"enabled": True}})
-    a = _arrays_with_right_wrist(0.72)  # 0.72 - 0.04 (hand half-height) = 0.68 < table 0.70
+    a = _arrays_with_right_wrist(0.72)  # 0.72 - 0.054 (open Inspire hand half-height, URDF box + skin) = 0.666 < table 0.70
     info = {"q_mj": np.zeros((len(a["joint_pos"]), 29)), "root_pos": np.tile([0.0, 0.0, 0.79], (len(a["joint_pos"]), 1)),
             "root_quat": np.tile([1.0, 0.0, 0.0, 0.0], (len(a["joint_pos"]), 1)), "task_frames": [0, len(a["joint_pos"])]}
     rep = safety_check(a, info, cfg.safety, **table_check_args(cfg, 0.70, hand_closed=False))
-    assert rep["metrics"]["min_hand_table_clearance_m"] == pytest.approx(-0.02, abs=1e-3)
+    assert rep["metrics"]["min_hand_table_clearance_m"] == pytest.approx(-0.034, abs=1e-3)
     assert any("above the table" in f for f in rep["failures"])
     ok = safety_check(_arrays_with_right_wrist(0.80), info, cfg.safety, **table_check_args(cfg, 0.70, hand_closed=False))
-    assert ok["metrics"]["min_hand_table_clearance_m"] == pytest.approx(0.06, abs=1e-3)
+    assert ok["metrics"]["min_hand_table_clearance_m"] == pytest.approx(0.046, abs=1e-3)
     assert not any("above the table" in f for f in ok["failures"])
 
 

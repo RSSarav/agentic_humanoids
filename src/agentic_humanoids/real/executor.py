@@ -18,7 +18,7 @@ Example:
     >>> np.round(press_point([0.37, -0.15, 0.95], 0.0, [0.1, 0.1, 0.1], 1.0, cfg), 3).tolist()
     [0.32, -0.15, 0.97]
     >>> np.round(hand_target([0.32, -0.15, 0.97], cfg), 3).tolist()
-    [0.305, -0.15, 0.97]
+    [0.171, -0.183, 0.97]
 """
 
 from __future__ import annotations
