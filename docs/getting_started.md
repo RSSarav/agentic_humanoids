@@ -195,6 +195,25 @@ unchanged; a multi-step plan runs its steps in order and stops at the first fail
 
 ## 7. Watch a live agent sort from a laptop browser
 
+**Easiest: the harness page** (type the task in the browser, it starts the run). On the GPU host, in the repository
+root, with the `claude` CLI on `PATH` (the job inherits the server's environment):
+
+```bash
+export PATH="$(ls -d $HOME/.vscode-server/extensions/anthropic.claude-code-*/resources/native-binary | tail -1):$PATH"
+.envs/sonic/bin/python scripts/ui/serve.py --harness          # -> ui: harness (claude_cli sort runs on GPUs [8, 9] ...)
+# on the laptop:
+ssh -N -L 8200:localhost:8200 <cluster>                        # then open http://localhost:8200
+```
+
+Type "sort the cubes into the buckets by colour", choose the layout, press **Start**. The server launches the run on the
+first idle GPU of `harness.gpus` (`configs/ui.yaml`, default `[8, 9]`; change with `--set "harness.gpus=[3]"`) through
+`run_job.sh` with `AH_ISOLATE=bwrap` (RTX cameras), into `runs/ui/harness/<time>_L<layout>/`. Isaac takes a minute or
+two to start before the first prompt appears. **Stop run** kills only that job. Afterwards the folder replays like any
+other run (`serve.py --replay runs/ui/harness/<run>`). To record the page itself: `scripts/ui/capture_page.py`
+(Playwright in its own venv; see its docstring).
+
+**By hand** (start the run from a shell, the page only watches):
+
 The agent UI (`src/agentic_humanoids/ui/`) watches a run while Isaac writes it: Claude's decisions appear as chat cards
 as they happen, with the Isaac RTX camera frames streamed next to them. Everything runs on the GPU host; the laptop only
 opens an SSH tunnel and a browser. `<cluster>` is your SSH alias of the GPU host and `<gpu>` an idle GPU. The `claude`
