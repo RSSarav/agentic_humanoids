@@ -29,7 +29,7 @@ Example (a synthetic camera frame; one object; image + mask written to a tempora
     >>> [o["type"] for o in ev["media"][0]["overlays"]], ev["media"][0]["path"], (run / ev["media"][0]["path"]).is_file()
     (['mask', 'box', 'point', 'text'], 'sensors/s000/rgb.jpg', True)
     >>> ev["media"][0]["overlays"][1]["box"], ev["media"][0]["overlays"][1]["source"]
-    ([27.0, 19.0, 37.0, 29.0], 'mask bbox')
+    ([29.0, 21.0, 35.0, 27.0], 'mask bbox')
 """
 
 from __future__ import annotations
@@ -166,7 +166,7 @@ def projected_box(frame: Any, center_w: Any, half_xy: float, z0: float, z1: floa
     Example:
         >>> from agentic_humanoids.perception.types import PerceptionFrame
         >>> projected_box(PerceptionFrame.synthetic_example(), [0.99, 0.0, 1.0], 0.05, 0.95, 1.05)
-        [27.4, 19.1, 36.6, 28.9]
+        [28.7, 20.7, 35.3, 27.3]
     """
     c, s = np.cos(yaw), np.sin(yaw)
     cx, cy = float(center_w[0]), float(center_w[1])
@@ -304,7 +304,8 @@ def scene_graph_sensor_call(tool: str, objects: list[dict[str, Any]], *, backend
 
 def tabletop_objects(result: Any, frame: Any, pcfg: Any = None, rb_xyz: dict[str, list[float]] | None = None) -> list[dict[str, Any]]:
     """Objects of a ``perception.localize_tabletop.TabletopResult`` for :func:`camera_sensor_call`: world centre (for
-    projection), the upright box (half size from the object's metadata extents, table -> top z, yaw) and the
+    projection), the upright box (half size from the object's metadata extents, None without ``pcfg``: then
+    ``sensor_calls.box_half_m``; table -> top z; yaw) and the
     ``robot_base`` position the agent got (``rb_xyz``, from the scene graph).
 
     Example:
@@ -312,7 +313,7 @@ def tabletop_objects(result: Any, frame: Any, pcfg: Any = None, rb_xyz: dict[str
         >>> t = N(class_name="cube", color_name="red", center_w=np.array([0.6, -0.1, 0.91]), yaw_rad=0.2, table_z=0.86, top_z=0.96)
         >>> o = tabletop_objects(N(targets={"cube_red": t}), None, None, {"cube_red": [0.3, -0.1, 0.91]})[0]
         >>> o["object_id"], o["z0"], o["z1"], o["xyz"], o["half_xy_m"]
-        ('cube_red', 0.86, 0.96, [0.3, -0.1, 0.91], 0.03)
+        ('cube_red', 0.86, 0.96, [0.3, -0.1, 0.91], None)
     """
     out = []
     for oid, t in sorted((getattr(result, "targets", None) or {}).items()):
