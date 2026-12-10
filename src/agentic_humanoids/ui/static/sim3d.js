@@ -8,7 +8,7 @@ import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 const $ = id => document.getElementById(id);
 const V = {
   cfg: null, live: false, frames: [], next: 0, k: -1, bodies: [], objects: {}, playing: false, followChat: true,
-  lastT: 0, clockOffset: 0, lags: [], meshesLoaded: 0, meshesTotal: 0,
+  lastT: 0, pendingT: null, clockOffset: 0, lags: [], meshesLoaded: 0, meshesTotal: 0,
 };
 window.ahStats = window.ahStats || {};
 window.ahStats.sim3d = { lags: [], rows: 0, row_bytes: null, frames_bytes: 0, mesh_bytes: 0, first_frame_ms: null };
@@ -155,7 +155,8 @@ async function init() {
   if (!V.frames.length) notes.push("no state rows (state.jsonl) yet");
   else notes.push(V.frames.length + " state rows" + (info.row_bytes ? ", " + Math.round(info.row_bytes) + " B each" : ""));
   setStatus(notes.join(" · "));
-  show(V.live ? V.frames.length - 1 : 0);
+  // live: the newest row; replay: where the chat is (its events may have arrived before the rows did)
+  show(V.live ? V.frames.length - 1 : V.pendingT !== null ? indexAt("t", V.pendingT) : 0);
 
   $("sim3d-slider").oninput = e => { V.followChat = false; $("sim3d-follow").checked = false; V.playing = false; $("sim3d-play").textContent = "play"; show(+e.target.value); };
   $("sim3d-follow").onchange = e => { V.followChat = e.target.checked; if (V.followChat && V.live) show(V.frames.length - 1); };
@@ -189,7 +190,11 @@ async function init() {
 
 window.ahSim3d = {
   // every event the chat handles: the view follows its sim time (replay; live follows the newest row)
-  follow(ev) { if (!V.live && V.followChat && ev.t_sim !== null && ev.t_sim !== undefined && V.frames.length) show(indexAt("t", ev.t_sim)); },
+  follow(ev) {
+    if (V.live || !V.followChat || ev.t_sim === null || ev.t_sim === undefined) return;
+    V.pendingT = ev.t_sim;
+    if (V.historyDone && V.frames.length) show(indexAt("t", ev.t_sim));
+  },
   // a card / stage click: jump there (sim time, else the video frame)
   seek(ev) {
     if (!V.frames.length) return;

@@ -269,3 +269,77 @@ def test_frontend_stage_helpers_in_node():
     out = json.loads(subprocess.run(["node", "-e", code], capture_output=True, text=True, check=True).stdout)
     assert out == [["generate", "track"], "ok", "/api/frame/hand/5", None, "src-priv", "DreamControl bank", "0.0,10.0 10.0,0.0",
                    ["t_s:a", "servo_t_s:servo_err_mm"]]
+
+
+# ------------------------------------------------------------------ physics (finger) grasp, wave6/real-grasp keys
+def _physics_pick() -> tuple[dict, dict]:
+    """A physics-mode pick as wave6/real-grasp records it (fixture: its telemetry keys, cumulative rows; this call's
+    pick = rows 10..19, the right hand closes at step 12 and holds cube_red from step 14)."""
+    res = json.loads(json.dumps(PICK))
+    ex = res["provenance"]["extra"]
+    ex["grasp_mode"] = "physics (articulated Dex3 fingers closed by PD at the grasp; friction-only hold, no attachment)"
+    ex["pick_segment"] = {"start_step": 9, "steps": 10}
+    ex["grasp_events"] = [{"kind": "close", "object_id": "cube_green", "step": 3}, {"kind": "held", "object_id": "cube_green", "step": 4},
+                          {"kind": "close", "object_id": "cube_red", "step": 12}, {"kind": "held", "object_id": "cube_red", "step": 14,
+                                                                                    "obj_in_palm_m": [0.07, 0.0, -0.01]}]
+    res["metrics"] = {**res["metrics"], "attach_dist_mm": None, "snap_mm": None}
+    tel = _cumulative_telemetry()
+    n = len(tel["step"])
+    cl = np.zeros((n, 2)); cl[11:, 1] = np.linspace(0.1, 0.95, n - 11)
+    fq = np.zeros((n, 2, 7)); fq[:, 1, :] = cl[:, 1:2] * 1.2
+    cn = np.zeros(n); cn[13:] = 7.5
+    tel |= {"finger_closure": cl, "finger_q": fq, "finger_contact_n": cn, "grasp_mode": np.asarray("physics"),
+            "hand_body_names": np.array(["left_wrist_yaw_link", "right_wrist_yaw_link"]),
+            "hand_body_pos": np.zeros((n, 2, 3)), "hand_body_quat": np.tile([1.0, 0, 0, 0], (n, 2, 1))}
+    return res, tel
+
+
+def test_physics_grasp_stage_reads_the_finger_rows():
+    res, tel = _physics_pick()
+    fi = FrameIndex([{"t_sim": 0.02 * k} for k in range(1, 20)])
+    by = {s["stage"]: s for s in pick_stages(res, tel, fi, ["hand"], t_start=0.12)}
+    g = by["grasp"]
+    assert g["title"] == "Grasp: fingers (physics)" and g["status"] == "ok" and g["source"].startswith("sim (finger contact")
+    assert g["numbers"]["held_step"] == 14 and g["numbers"]["close_step"] == 12      # this call's events, not cube_green's
+    assert g["numbers"]["contact_n_max"] == 7.5 and g["numbers"]["closure_max"] == 0.95
+    assert g["frame_start"] == 13 and len(g["series"]["finger_closure"]) == 10      # the pick rows 10..19 only
+    assert len(g["numbers"]["finger_q_deg (at held)"]) == 7
+    assert by["track"]["numbers"]["steps"] == 10                                    # hand_body_names not sliced as rows
+
+
+def test_attach_grasp_path_unchanged():
+    st = {s["stage"]: s for s in pick_stages(PICK, _telemetry(), FrameIndex([{"t_sim": 0.02 * k} for k in range(1, 11)]), ["hand"])}
+    assert st["grasp"]["title"].startswith("Grasp (attach") and st["grasp"]["numbers"]["attach_dist_mm"] == 72.6
+
+
+def test_physics_place_release_shows_the_fingers_opening():
+    tel = _telemetry()
+    n = len(tel["step"])
+    tel |= {"finger_closure": np.c_[np.zeros(n), np.r_[np.full(5, 0.9), np.zeros(n - 5)]], "grasp_mode": np.asarray("physics")}
+    res = {"request_id": "c1", "skill_id": "place", "status": "SUCCEEDED", "metrics": {"success": True, "executed": True, "released": True},
+           "provenance": {"extra": {"container_id": "bucket_red", "hand": "right", "place_plan": {"ik_err_mm": 0.0},
+                                    "grasp_events": [{"kind": "open", "object_id": "cube_red", "step": 6}]}}}
+    rel = {s["stage"]: s for s in place_stages(res, tel, FrameIndex([{"t_sim": 0.02 * k} for k in range(1, 11)]))}["release"]
+    assert rel["title"] == "Release: fingers open (physics)" and rel["numbers"]["fingers_open_step"] == 6 and rel["frame_start"] == 5
+    assert rel["series"]["finger_closure"][:6] == [0.9] * 5 + [0.0]
+
+
+# ------------------------------------------------------------------ camera completion check (wave6/perception-loop contract)
+def test_camera_check_fills_the_verify_stage_or_leaves_the_placeholder():
+    from agentic_humanoids.orchestrator.stages import camera_check_stage
+
+    res = {"request_id": "c1", "skill_id": "place", "status": "SUCCEEDED", "metrics": {"success": True, "executed": True, "released": True},
+           "provenance": {"extra": {"container_id": "bucket_red", "hand": "right", "container_detector": {"reason": "inside"}}}}
+    v0 = {s["stage"]: s for s in place_stages(res)}["verify"]
+    assert any(i.get("placeholder") for i in v0["images"]) and "camera" not in v0["title"]
+    res["provenance"]["extra"]["camera_check"] = {"verdict": "not_inside", "success": False, "backend": "hsv_ransac",
+                                                  "frame_path": "calls/c1/check.jpg", "mask_path": "calls/c1/mask.png",
+                                                  "numbers": {"mask_px": 812}}
+    v = {s["stage"]: s for s in place_stages(res)}["verify"]
+    assert not any(i.get("placeholder") for i in v["images"]) and [i["path"] for i in v["images"]] == ["calls/c1/check.jpg", "calls/c1/mask.png"]
+    assert v["numbers"]["camera_agrees_with_detector"] is False and v["numbers"]["camera_mask_px"] == 812
+    assert "DISAGREES" in v["summary"] and v["status"] == "ok" and v["source"].endswith("+ camera check")   # the detector stays the verdict
+    st = camera_check_stage({"verdict": "inside", "success": True, "camera": "closeup", "video_frame": 40}, "check_placed", "c2")
+    assert st["source"] == "camera" and st["images"][0] == {"camera": "closeup", "video_frame": 40, "caption": "camera check: frame"}
+    parse_event({"kind": "skill_stage", "run_id": "r", "seq": 0, "t_wall": 0.0, **st})
+    parse_event({"kind": "skill_stage", "run_id": "r", "seq": 0, "t_wall": 0.0, **v})

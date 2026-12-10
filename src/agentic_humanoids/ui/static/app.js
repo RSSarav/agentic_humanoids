@@ -154,6 +154,7 @@ function mergeStage(stages, ev) {
 function sourceBadge(source) {
   const s = String(source || "");
   if (!s) return null;
+  if (/privileged|^sim|detector/.test(s) && /camera/.test(s)) return { text: "simulator (privileged) + camera: " + s, cls: "src-priv" };
   if (/camera/.test(s)) return { text: "camera", cls: "src-camera" };
   if (/privileged|^sim/.test(s)) return { text: "simulator (privileged): " + s, cls: "src-priv" };
   if (/^(bank|cache|live)$/.test(s)) return { text: "DreamControl " + s, cls: "src-dc" };

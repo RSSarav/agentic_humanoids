@@ -178,7 +178,7 @@ def call_rows(tel: dict[str, np.ndarray] | None, t_start: float | None = None,
     return {k: (np.asarray(v)[keep] if np.ndim(v) and len(v) == len(t) and k not in _NOT_ROWS else v) for k, v in tel.items()}
 
 
-_NOT_ROWS = ("body_names", "object_ids")
+_NOT_ROWS = ("body_names", "object_ids", "hand_body_names")
 
 
 def pick_start_step(tel: dict[str, np.ndarray] | None, extra: dict[str, Any], metrics: dict[str, Any]) -> int | None:
@@ -399,6 +399,28 @@ def pick_stages(res: dict[str, Any], tel: dict[str, np.ndarray] | None = None, f
                  images=_cam(cameras, "closeup", f1, "close-up camera at the end of the pick")))  # fmt: skip
     if not executed:
         return out
+    if is_physics_grasp(ex, tel):  # articulated Dex3 fingers (wave6/real-grasp): finger rows instead of the attach
+        out.append(physics_grasp_stage(res, call_rows(tel, step_start=s0), s0, fi, cameras, n_max))
+    else:
+        out.append(_attach_grasp_stage(res, tel, s0, fi, cameras))
+    pdet = ex.get("pick_detector") or {}
+    cimg, cnum, csum = camera_check_parts(ex.get("camera_check"), m.get("success"))
+    out.append(S("verify", "ok" if m.get("success") else "failed", title="Verify: object lifted (pick detector" + (" + camera)" if cnum else ")"),
+                 summary=f"lift {m.get('max_lift_m')} m (need {(pdet.get('thresholds') or {}).get('lift_m')}), held {m.get('hold_time_s')} s; "
+                         + ("success" if m.get("success") else f"failed: {ex.get('failure_mode')}") + csum,
+                 numbers={"success": m.get("success"), "max_lift_m": m.get("max_lift_m"), "hold_time_s": m.get("hold_time_s"),
+                          "dropped": m.get("dropped"), "thresholds": pdet.get("thresholds"), "failure_mode": ex.get("failure_mode"), **cnum},
+                 frame_end=f1, source="detector (sim privileged object pose)" + (" + camera check" if cnum else ""),
+                 images=_cam(cameras, "closeup", f1, "close-up camera when the detector decided") + cimg))  # fmt: skip
+    return out
+
+
+def _attach_grasp_stage(res: dict[str, Any], tel: dict[str, np.ndarray] | None, s0: int | None, fi: FrameIndex | None,
+                        cameras: list[str] | None) -> dict[str, Any]:  # fmt: skip
+    """The grasp stage of an attachment grasp (the object is welded to the palm point inside the grasp window)."""
+    sk, rid = res.get("skill_id", "pick"), res.get("request_id")
+    ex, m = _extra(res), res.get("metrics") or {}
+    S = lambda *a, **k: stage_fields(sk, *a, request_id=rid, **k)  # noqa: E731
     att_step = m.get("attach_step")
     if att_step is None:  # ``grasp_events`` are cumulative over the run: this call's last attach of its object
         ge = [e for e in ex.get("grasp_events") or [] if e.get("kind") == "attach" and e.get("object_id") == ex.get("object_id")
@@ -409,7 +431,7 @@ def pick_stages(res: dict[str, Any], tel: dict[str, np.ndarray] | None = None, f
     t_att = _step_time(tel, att_step)
     f_att = None if fi is None else fi.frame_at(t_att)
     mode = ex.get("grasp_mode") or ""
-    out.append(S("grasp", "ok" if m.get("attached") else "failed", title="Grasp (" + (mode.split(" ")[0] or "attach") + ")",
+    return S("grasp", "ok" if m.get("attached") else "failed", title="Grasp (" + (mode.split(" ")[0] or "attach") + ")",
                  summary=(f"attached at {m.get('attach_dist_mm')} mm from the palm point, snap {m.get('snap_mm')} mm / {m.get('snap_deg')} deg"
                           if m.get("attached") else f"no grasp: {ex.get('failure_mode')} (palm-object min {m.get('palm_obj_min_mm')} mm)")
                          + (f" · {mode}" if mode else ""),
@@ -419,17 +441,80 @@ def pick_stages(res: dict[str, Any], tel: dict[str, np.ndarray] | None = None, f
                           "attach_refusals": ex.get("attach_refusals"), "contacts": ex.get("contacts"), "finger_q": ex.get("finger_q")},
                  frame_start=f_att, frame_end=f_att, source="sim (grasp window)",
                  images=_cam(cameras, "hand", f_att, "hand camera at the grasp step" if m.get("attached")
-                             else "hand camera at the palm's closest approach (no attach)")))  # fmt: skip
-    pdet = ex.get("pick_detector") or {}
-    out.append(S("verify", "ok" if m.get("success") else "failed", title="Verify: object lifted (pick detector)",
-                 summary=f"lift {m.get('max_lift_m')} m (need {(pdet.get('thresholds') or {}).get('lift_m')}), held {m.get('hold_time_s')} s; "
-                         + ("success" if m.get("success") else f"failed: {ex.get('failure_mode')}"),
-                 numbers={"success": m.get("success"), "max_lift_m": m.get("max_lift_m"), "hold_time_s": m.get("hold_time_s"),
-                          "dropped": m.get("dropped"), "thresholds": pdet.get("thresholds"), "failure_mode": ex.get("failure_mode")},
-                 frame_end=f1, source="detector (sim privileged object pose)",
-                 images=_cam(cameras, "closeup", f1, "close-up camera when the detector decided")
-                        + [_placeholder("camera completion check (head camera + VLM): not in this run")]))  # fmt: skip
-    return out
+                             else "hand camera at the palm's closest approach (no attach)"))  # fmt: skip
+
+
+def is_physics_grasp(extra: dict[str, Any], tel: dict[str, np.ndarray] | None = None) -> bool:
+    """True when the pick ran with articulated fingers (``grasp_mode: physics``, branch wave6/real-grasp): its
+    ``extra.grasp_mode`` text starts with ``physics``, or the telemetry's ``grasp_mode`` says so.
+
+    Example:
+        >>> is_physics_grasp({"grasp_mode": "physics (articulated Dex3 fingers ...)"}), is_physics_grasp({"grasp_mode": "attach (...)"})
+        (True, False)
+    """
+    if str(extra.get("grasp_mode") or "").startswith("physics"):
+        return True
+    return tel is not None and "grasp_mode" in tel and str(np.asarray(tel["grasp_mode"])) == "physics"
+
+
+def physics_grasp_stage(res: dict[str, Any], rows: dict[str, np.ndarray] | None, s0: int | None = None,
+                        fi: FrameIndex | None = None, cameras: list[str] | None = None, n_max: int = 120) -> dict[str, Any]:  # fmt: skip
+    """The grasp stage of a physics (finger) grasp: the fingers close when the grasp window opens and the object is
+    held by finger contact and friction (no weld). ``rows`` = the pick's telemetry rows (:func:`call_rows`) with the
+    recorder columns of wave6/real-grasp: ``finger_closure`` (N, 2: left, right; 0 open .. 1 closed), ``finger_q``
+    (N, 2, 7; rad) and ``finger_contact_n`` (N: contact force on the grasping hand's finger links). Grasp events
+    ``close`` / ``held`` / ``lost`` / ``open`` come from ``extra.grasp_events`` (cumulative over the run: only
+    those from ``s0`` on count). The frame is the object's first ``held`` (else the ``close``).
+
+    Example (synthetic: the right hand closes at step 3 and holds from step 5):
+        >>> n = 8; cl = np.zeros((n, 2)); cl[3:, 1] = np.linspace(0.2, 0.9, 5)
+        >>> rows = {"step": np.arange(1, n + 1), "time_s": np.arange(1, n + 1) * 0.02, "finger_closure": cl,
+        ...         "finger_q": np.zeros((n, 2, 7)), "finger_contact_n": np.r_[np.zeros(4), np.full(4, 6.5)]}
+        >>> res = {"skill_id": "pick_side_table", "metrics": {"attached": True}, "provenance": {"extra": {
+        ...        "object_id": "cube_red", "hand": "right", "grasp_mode": "physics (articulated Dex3 fingers ...)",
+        ...        "grasp_events": [{"kind": "close", "object_id": "cube_red", "step": 3},
+        ...                         {"kind": "held", "object_id": "cube_red", "step": 5}]}}}
+        >>> st = physics_grasp_stage(res, rows, s0=1)
+        >>> st["title"], st["status"], st["numbers"]["held_step"], st["numbers"]["contact_n_max"], len(st["series"]["finger_closure"])
+        ('Grasp: fingers (physics)', 'ok', 5, 6.5, 8)
+    """
+    sk, rid = res.get("skill_id", "pick"), res.get("request_id")
+    ex, m = _extra(res), res.get("metrics") or {}
+    side = ex.get("hand") or (ex.get("grasp_plan") or {}).get("side")
+    si = SIDE_IDX.get(side, 1)
+    oid = ex.get("object_id")
+    evs = [e for e in ex.get("grasp_events") or [] if s0 is None or (e.get("step") or 0) >= s0]
+    ev_close = next((e for e in evs if e.get("kind") == "close"), None)
+    ev_held = next((e for e in evs if e.get("kind") == "held" and e.get("object_id") == oid), None)
+    n_lost = sum(1 for e in evs if e.get("kind") == "lost" and e.get("object_id") == oid)
+    held = bool(m.get("attached")) or ev_held is not None
+    step = (ev_held or ev_close or {}).get("step")
+    fr = None if fi is None else fi.frame_at(_step_time(rows, step))
+    nums: dict[str, Any] = {"grasp_mode": ex.get("grasp_mode"), "held": held, "object_id": oid, "hand": side,
+                            "close_step": (ev_close or {}).get("step"), "held_step": (ev_held or {}).get("step"),
+                            "lost_events": n_lost, "obj_in_palm_m (at held)": (ev_held or {}).get("obj_in_palm_m"),
+                            "palm_obj_min_mm": m.get("palm_obj_min_mm"), "max_lift_m": m.get("max_lift_m")}  # fmt: skip
+    ser: dict[str, list] | None = None
+    if rows is not None and "finger_closure" in rows and len(rows["finger_closure"]):
+        tt = np.asarray(rows["time_s"], float) if "time_s" in rows else np.arange(len(rows["finger_closure"])) * 0.02
+        cl = np.asarray(rows["finger_closure"], float)[:, si]
+        ser = {"t_s": resample(tt, n_max), "finger_closure": resample(cl, n_max)}
+        nums["closure_max"] = float(cl.max())
+        if "finger_contact_n" in rows:
+            cn = np.asarray(rows["finger_contact_n"], float).reshape(len(tt), -1)[:, 0]
+            ser["finger_contact_n"] = resample(cn, n_max)
+            nums |= {"contact_n_max": float(cn.max()), "contact_n_final": float(cn[-1])}
+        if "finger_q" in rows and step is not None and "step" in rows:
+            k = int(np.clip(np.searchsorted(np.asarray(rows["step"]), int(step)), 0, len(tt) - 1))
+            nums["finger_q_deg (at held)"] = np.round(np.degrees(np.asarray(rows["finger_q"], float)[k, si]), 1).tolist()
+    summ = (f"{side or '?'} hand fingers closed at step {nums['close_step']}; "
+            + (f"holding {oid} by finger contact from step {nums['held_step']}" if held else f"not held ({ex.get('failure_mode')})")
+            + (f"; contact up to {nums['contact_n_max']:.1f} N" if "contact_n_max" in nums else "")
+            + (f"; lost {n_lost}x" if n_lost else ""))  # fmt: skip
+    return stage_fields(sk, "grasp", "ok" if held else "failed", request_id=rid, title="Grasp: fingers (physics)", summary=summ,
+                        numbers=_r(nums), series=ser, frame_start=fr, frame_end=fr, source="sim (finger contact, physics; no attachment)",
+                        images=_cam(cameras, "hand", fr, "hand camera when the fingers hold the object" if held
+                                    else "hand camera when the fingers closed"))  # fmt: skip
 
 
 # ------------------------------------------------------------------------------------------------------------ place
@@ -496,15 +581,28 @@ def place_stages(res: dict[str, Any], tel: dict[str, np.ndarray] | None = None, 
                           "still_holding": m.get("still_holding")},
                  frame_start=f_rel, frame_end=f_rel, source="sim_privileged object pose",
                  images=_cam(cameras, "hand", f_rel, "hand camera at the release")))  # fmt: skip
+    if is_physics_grasp(ex, tel) and tel is not None and "finger_closure" in tel and len(tel["finger_closure"]):
+        # physics grasp: releasing = the fingers open (``open`` grasp event); the closure curve shows it
+        si = SIDE_IDX.get(side, 1)
+        ev_open = next((e for e in reversed(ex.get("grasp_events") or []) if e.get("kind") == "open"), None)
+        tt = np.asarray(tel["time_s"], float) if "time_s" in tel else np.arange(len(tel["finger_closure"])) * 0.02
+        rs = out[-1]
+        rs["title"] = "Release: fingers open (physics)"
+        rs["series"] = {"t_s": resample(tt, n_max), "finger_closure": resample(np.asarray(tel["finger_closure"], float)[:, si], n_max)}
+        if ev_open is not None:
+            rs["numbers"]["fingers_open_step"] = ev_open.get("step")
+        if f_rel is None and ev_open is not None and fi is not None:
+            rs["frame_start"] = rs["frame_end"] = fi.frame_at(_step_time(tel, ev_open.get("step")))
     fin = cd.get("final") or {}
-    out.append(S("verify", "ok" if m.get("success") else "failed", title="Verify: object in the container (container detector)",
-                 summary=f"{cd.get('reason')}; final xy error {m.get('place_xy_err_mm')} mm, settled {m.get('settle_time_s')} s",
+    cimg, cnum, csum = camera_check_parts(ex.get("camera_check"), m.get("success"))
+    out.append(S("verify", "ok" if m.get("success") else "failed",
+                 title="Verify: object in the container (container detector" + (" + camera)" if cnum else ")"),
+                 summary=f"{cd.get('reason')}; final xy error {m.get('place_xy_err_mm')} mm, settled {m.get('settle_time_s')} s" + csum,
                  numbers={"success": m.get("success"), "reason": cd.get("reason"), "place_xy_err_mm": m.get("place_xy_err_mm"),
                           "final_pos_w (sim)": fin.get("pos"), "settled": fin.get("settled"), "basket_detector": m.get("basket_detector_success"),
-                          "thresholds": cd.get("thresholds")},
-                 frame_end=f1, source="detector (sim privileged object pose)",
-                 images=_cam(cameras, "closeup", f1, "close-up camera when the detector decided")
-                        + [_placeholder("camera completion check (head camera + VLM): not in this run")]))  # fmt: skip
+                          "thresholds": cd.get("thresholds"), **cnum},
+                 frame_end=f1, source="detector (sim privileged object pose)" + (" + camera check" if cnum else ""),
+                 images=_cam(cameras, "closeup", f1, "close-up camera when the detector decided") + cimg))  # fmt: skip
     return out
 
 
@@ -559,6 +657,73 @@ def stages_for_result(res: dict[str, Any], tel: dict[str, np.ndarray] | None = N
     if sk == "place":
         return place_stages(res, tel, fi, cameras, n_max, t_start)
     return generic_stages(res, tel, fi, cameras, n_max, t_start)
+
+
+# ---------------------------------------------------------------------------------------------- camera check
+CAMERA_CHECK_PLACEHOLDER = "camera completion check (head camera + VLM): not in this run"
+
+
+def camera_check_parts(check: dict[str, Any] | None, detector_success: bool | None = None,
+                       ) -> tuple[list[dict[str, Any]], dict[str, Any], str]:  # fmt: skip
+    """Pictures, numbers and a summary suffix of a **camera completion check** for a ``verify`` stage; with no check,
+    the labelled placeholder picture (and no numbers).
+
+    Contract (what ``wave6/perception-loop``'s post-pick / post-place camera check writes, as
+    ``ExecutionResult.provenance.extra["camera_check"]``, or passes to :func:`camera_check_stage`); every key optional:
+
+    * ``verdict`` (str: ``inside`` / ``not_inside`` / ``lifted`` / ``on_table`` / ...), ``success`` (bool: the camera's
+      yes / no for the skill's goal), ``confidence`` (0..1), ``backend`` (e.g. ``hsv_ransac``, ``vlm:<model>``);
+    * ``object_id``, ``container_id``;
+    * ``frame_path``, ``mask_path``, ``overlay_path``: pictures inside the run folder (relative paths, png / jpg /
+      webp / svg; served by ``GET /api/file/<path>``), or ``camera`` + ``video_frame`` (a frame of the run video);
+    * ``detector_success`` (the simulator detector's verdict it was compared with; default: the stage's own) and
+      ``agrees_with_detector`` (default: computed from the two);
+    * ``numbers``: any measured values to list (e.g. ``{"centroid_err_mm": 12.3, "mask_px": 812}``).
+
+    Example:
+        >>> cc = {"verdict": "inside", "success": True, "frame_path": "calls/c1/check.jpg", "mask_path": "calls/c1/mask.png",
+        ...       "backend": "hsv_ransac", "numbers": {"mask_px": 812}}
+        >>> imgs, nums, summ = camera_check_parts(cc, detector_success=True)
+        >>> [i["path"] for i in imgs], nums["camera_agrees_with_detector"], summ
+        (['calls/c1/check.jpg', 'calls/c1/mask.png'], True, '; camera: inside (agrees with the detector)')
+        >>> camera_check_parts(None)[0][0]["placeholder"], camera_check_parts(None)[1]
+        (True, {})
+    """
+    if not check:
+        return [_placeholder(CAMERA_CHECK_PLACEHOLDER)], {}, ""
+    imgs: list[dict[str, Any]] = []
+    for key, cap in (("frame_path", "camera check: frame"), ("overlay_path", "camera check: overlay"), ("mask_path", "camera check: mask")):
+        if check.get(key):
+            imgs.append({"path": str(check[key]), "caption": cap + (f" ({check.get('backend')})" if check.get("backend") else "")})
+    if not imgs and check.get("camera") and check.get("video_frame") is not None:
+        imgs.append({"camera": str(check["camera"]), "video_frame": int(check["video_frame"]), "caption": "camera check: frame"})
+    det = check.get("detector_success", detector_success)
+    ok = check.get("success")
+    agree = check.get("agrees_with_detector")
+    if agree is None and ok is not None and det is not None:
+        agree = bool(ok) == bool(det)
+    nums = {"camera_verdict": check.get("verdict"), "camera_success": ok, "camera_confidence": check.get("confidence"),
+            "camera_backend": check.get("backend"), "camera_agrees_with_detector": agree,
+            **{f"camera_{k}": v for k, v in (check.get("numbers") or {}).items()}}  # fmt: skip
+    summ = f"; camera: {check.get('verdict') or ('yes' if ok else 'no' if ok is not None else '?')}"
+    summ += "" if agree is None else (" (agrees with the detector)" if agree else " (DISAGREES with the detector)")
+    return imgs, {k: v for k, v in nums.items() if v is not None}, summ
+
+
+def camera_check_stage(check: dict[str, Any], skill: str, request_id: str | None = None) -> dict[str, Any]:
+    """A ``verify`` stage made only of a camera check (contract: :func:`camera_check_parts`), for a stand-alone
+    check (its own tool call) that a perception loop emits with ``emit_stages``.
+
+    Example:
+        >>> st = camera_check_stage({"verdict": "not_inside", "success": False, "detector_success": True}, "check_placed", "c9")
+        >>> st["stage"], st["status"], st["source"], st["summary"]
+        ('verify', 'failed', 'camera', 'camera: not_inside (DISAGREES with the detector)')
+    """
+    imgs, nums, summ = camera_check_parts(check)
+    ok = check.get("success")
+    return stage_fields(skill, "verify", "skipped" if ok is None else ("ok" if ok else "failed"), request_id=request_id,
+                        title="Verify: camera completion check", summary=summ.lstrip("; "), numbers=nums,
+                        images=imgs, source="camera")  # fmt: skip
 
 
 # ------------------------------------------------------------------------------------------------------- perception
