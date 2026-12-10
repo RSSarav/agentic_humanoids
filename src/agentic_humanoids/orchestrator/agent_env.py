@@ -433,6 +433,66 @@ class SkillToolEnv:
                           data={"answer": r["answer"], "reason": r["reason"], "model": r["model"], "crop": r.get("crop"),
                                 **({"crop_note": r["crop_note"]} if r.get("crop_note") else {})})  # fmt: skip
 
+    # --- robot sensors (perception.sensors registry) --------------------------------------------------------------
+    @property
+    def sensors(self) -> Any:
+        """The sensor suite of this environment: ``mode="sim"`` over the runtime's simulator and the perceiver
+        (``perception.sensors``); built on first use, or set ``env.sensors`` to a real-robot suite.
+
+        Example:
+            >>> e = SkillToolEnv.__new__(SkillToolEnv); e.sim, e.perceiver = None, None
+            >>> e.sensors.ctx.mode
+            'sim'
+        """
+        if getattr(self, "_sensors", None) is None:
+            from agentic_humanoids.perception.sensors import SensorContext, SensorSuite
+
+            self._sensors = SensorSuite(SensorContext(mode="sim", sim=self.sim, perceiver=self.perceiver))
+        return self._sensors
+
+    @sensors.setter
+    def sensors(self, suite: Any) -> None:
+        self._sensors = suite
+
+    def sensor_tool_names(self) -> list[str]:
+        """Sensors this environment serves (the camera only with a camera perceiver; the rest need a simulator).
+
+        Example:
+            >>> e = SkillToolEnv.__new__(SkillToolEnv); e.sim, e.perceiver = object(), object()
+            >>> e.sensor_tool_names()
+            ['lidar', 'imu', 'joint_encoders', 'hand_force', 'hand_angles', 'battery', 'speaker']
+        """
+        s = self.sensors
+        if s.ctx.mode != "sim":
+            return s.names()
+        cam = callable(getattr(self.perceiver, "fresh_frame", None))
+        return [n for n in s.names() if (n != "camera" or cam) and self.sim is not None]
+
+    def read_sensor(self, name: str, arguments: dict[str, Any] | None = None) -> ToolResult:
+        """Read one sensor through the registry; emits its ``sensor_call`` card (inline in the tool's card) and returns
+        the LLM view (``SensorReading.tool_data``). A failed reading is a failed tool result with its error code.
+
+        Example (kinematic pick fake):
+            >>> from agentic_humanoids.orchestrator.pick.config import load_pick_config
+            >>> from agentic_humanoids.orchestrator.pick.execute import PickRuntime
+            >>> from agentic_humanoids.orchestrator.pick.fakes import KinematicPickRuntime
+            >>> from agentic_humanoids.orchestrator.pick.scenes import task_scene
+            >>> pcfg = load_pick_config()
+            >>> sim = KinematicPickRuntime(pcfg, task_scene(pcfg, "t_sort_probe", layout=0)); _ = sim.reset(0, (-0.5, 0.0, 0.0))
+            >>> r = SkillToolEnv(PickRuntime.from_config(sim, pcfg=pcfg, walk=False)).read_sensor("imu")
+            >>> r.ok, r.data["data"]["stable"]
+            (True, True)
+        """
+        from agentic_humanoids.orchestrator.sensor_calls import reading_sensor_call
+
+        args = dict(arguments or {})
+        rd = self.sensors.read(name, **args)
+        tool = self.sensors.cfg.sensors[name].tool_name(name) if name in self.sensors.cfg.sensors else name
+        self._sensor_call(lambda rdir: reading_sensor_call(rd, tool, rdir, request=args))
+        if rd.status != "ok":
+            return ToolResult(ok=False, error_code=rd.error_code or "SENSOR_FAULT", message=rd.summary[:300], data=rd.tool_data())
+        return ToolResult(ok=True, message=rd.summary[:300], data=rd.tool_data())
+
     # --- internals -----------------------------------------------------------------------------------------------
     def _forget_located(self, object_id: str | None) -> None:
         """Drop a located object's stored position from the perceiver (``forget_located``), if it has one.

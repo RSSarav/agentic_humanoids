@@ -80,6 +80,9 @@ def plan_instruction(instruction: str, capture: Capture, cfg: RealConfig, out_di
         from agentic_humanoids.real.motion_prompt import with_motion_prompt
 
         df = with_motion_prompt(df, cfg)
+    from agentic_humanoids.real.claude_agent import attach_sensors
+
+    sensor_calls = attach_sensors(df.provider, capture, cfg, out)  # Claude may read the robot's sensors first
     rt = InstructionRuntime(perceiver=perceiver, executor=executor, sim=RealRobot(perceiver.frame.robot.pelvis_w),
                             driver_factory=df, runs_dir=out / "api3")  # fmt: skip
     res = execute_instruction(text, None, rt, {"case_id": "real", "perception_tier": "real"})
@@ -97,6 +100,7 @@ def plan_instruction(instruction: str, capture: Capture, cfg: RealConfig, out_di
         "plan": {k: v for k, v in executor.last.items() if k != "status"},
         "walk": list(executor.walks),
         "reachability": dict(getattr(perceiver, "reach", {}) or {}),
+        "sensor_calls": sensor_calls,
     }  # fmt: skip
     ref = (executor.last.get("export") or {}).get("reference_dir")
     safe = bool((executor.last.get("safety") or {}).get("passed"))

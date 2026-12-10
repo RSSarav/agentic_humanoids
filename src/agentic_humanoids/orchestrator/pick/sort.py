@@ -255,6 +255,13 @@ class _FallGuardEnv:
         fn = getattr(self.env, "perception_tool_names", None)
         return list(fn()) if callable(fn) else []
 
+    def sensor_tool_names(self) -> list[str]:
+        fn = getattr(self.env, "sensor_tool_names", None)
+        return list(fn()) if callable(fn) else []
+
+    def read_sensor(self, name: str, arguments: dict[str, Any] | None = None) -> Any:
+        return self.env.read_sensor(name, arguments)
+
     def locate(self, phrase: str) -> Any:
         return self.env.locate(phrase)
 

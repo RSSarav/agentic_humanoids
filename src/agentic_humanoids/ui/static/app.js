@@ -210,8 +210,10 @@ function sensorValueRows(values) {
     if (v && typeof v === "object" && !Array.isArray(v) && Object.values(v).every(x => x && typeof x === "object" && !Array.isArray(x))) {
       for (const [id, o] of Object.entries(v)) {
         const xyz = o.xyz ? "(" + o.xyz.map(x => Number(x).toFixed(3)).join(", ") + ")" : null;
-        rows.push([id, [o.class_name || o.class, o.color_name || o.color, xyz, o.score !== undefined && o.score !== null ? "score " + fmtValue(o.score) : null,
-          o.source].filter(x => x !== undefined && x !== null && x !== "").join(" · ")]);
+        const txt = [o.class_name || o.class, o.color_name || o.color, xyz, o.score !== undefined && o.score !== null ? "score " + fmtValue(o.score) : null,
+          o.source].filter(x => x !== undefined && x !== null && x !== "").join(" · ");
+        // not a perceived object (e.g. per-finger forces of one hand): "key value" pairs
+        rows.push([id, txt || Object.entries(o).map(([a, b]) => a + " " + fmtValue(b)).join(" · ")]);
       }
     } else rows.push([k, fmtValue(v)]);
   }
@@ -262,7 +264,25 @@ function seriesPlots(series) {
   return out;
 }
 
-const Helpers = { fmtValue, callParts, callSignature, errorDetails, verdictOf, toCanvas, stateRowAt, yawOfWxyz, deciderLabel,
+// Robot-sensor cards (perception.sensors via orchestrator.sensor_calls.reading_sensor_call): per-finger force bars.
+// values.forces_n = {hand: {finger|palm: N or null}} -> [{hand, part, n, frac}] (frac of the largest force, min scale 5 N).
+function forceBars(values) {
+  const f = (values && values.forces_n) || {}, out = [];
+  let mx = 5;
+  for (const h of Object.keys(f)) for (const v of Object.values(f[h] || {})) if (typeof v === "number") mx = Math.max(mx, v);
+  for (const h of Object.keys(f)) for (const [p, v] of Object.entries(f[h] || {}))
+    out.push({ hand: h, part: p, n: typeof v === "number" ? v : null, frac: typeof v === "number" ? Math.max(0, v) / mx : 0 });
+  return out;
+}
+
+// IMU card: pelvis tilt / roll / pitch and the stable flag from the values table ("pelvis rpy (deg)" = [r, p, y]).
+function imuTilt(values) {
+  const v = values || {}, rpy = v["pelvis rpy (deg)"] || [0, 0, 0];
+  return { tilt: Number(v["pelvis tilt (deg)"] || 0), roll: Number(rpy[0] || 0), pitch: Number(rpy[1] || 0),
+    torso_tilt: Number(v["torso tilt (deg)"] || 0), stable: !!v.stable };
+}
+
+const Helpers = { forceBars, imuTilt, fmtValue, callParts, callSignature, errorDetails, verdictOf, toCanvas, stateRowAt, yawOfWxyz, deciderLabel,
   perceivedToWorld, skillLabel, instructionOf, toolResultLine, fmtChars, STAGE_ORDER, mergeStage, closeRunningStages, sourceBadge, stageImageUrl,
   sparkPoints, seriesPlots, overlayOps, sensorValueRows, sensorHeader, OVERLAY_KINDS, generationLine };
 if (typeof module !== "undefined" && module.exports) module.exports = Helpers;
@@ -512,6 +532,41 @@ if (typeof document !== "undefined") (function page() {
     const m = /^#?([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(String(c || ""));
     return m ? [parseInt(m[1], 16), parseInt(m[2], 16), parseInt(m[3], 16)] : [245, 158, 11];
   }
+  function svgEl(tag, attrs, text) {
+    const n = document.createElementNS("http://www.w3.org/2000/svg", tag);
+    for (const [k, v] of Object.entries(attrs || {})) n.setAttribute(k, v);
+    if (text !== undefined) n.textContent = text;
+    return n;
+  }
+
+  // Per-finger force bars (one row per hand part; grey "n/a" when the sensor has no value).
+  function forceBarsSvg(values) {
+    const bars = forceBars(values), W = 300, row = 13;
+    const svg = svgEl("svg", { width: W, height: bars.length * row + 4, class: "sensor-force" });
+    bars.forEach((b, i) => {
+      const y = i * row + 2;
+      svg.appendChild(svgEl("text", { x: 0, y: y + 10, "font-size": 10, fill: "#64748b" }, b.hand + " " + b.part));
+      svg.appendChild(svgEl("rect", { x: 92, y: y, width: 150, height: 10, fill: "#f1f5f9" }));
+      if (b.n !== null) svg.appendChild(svgEl("rect", { x: 92, y: y, width: Math.max(1, 150 * b.frac), height: 10, fill: "#0891b2" }));
+      svg.appendChild(svgEl("text", { x: 248, y: y + 10, "font-size": 10, fill: "#334155" }, b.n === null ? "n/a" : fmtValue(b.n) + " N"));
+    });
+    return svg;
+  }
+
+  // IMU tilt: a bubble level (roll right, pitch forward = up; ring = 10 deg) and the stable flag.
+  function imuTiltSvg(values) {
+    const t = imuTilt(values), R = 40, c = R + 4, s = R / 20;   // 20 deg at the rim
+    const svg = svgEl("svg", { width: 2 * c + 150, height: 2 * c, class: "sensor-imu" });
+    svg.appendChild(svgEl("circle", { cx: c, cy: c, r: R, fill: "#f8fafc", stroke: "#94a3b8" }));
+    svg.appendChild(svgEl("circle", { cx: c, cy: c, r: 10 * s, fill: "none", stroke: "#cbd5e1", "stroke-dasharray": "3 2" }));
+    const x = c + Math.max(-R, Math.min(R, t.roll * s)), y = c - Math.max(-R, Math.min(R, t.pitch * s));
+    svg.appendChild(svgEl("circle", { cx: x, cy: y, r: 5, fill: t.stable ? "#16a34a" : "#dc2626" }));
+    svg.appendChild(svgEl("text", { x: 2 * c + 6, y: 18, "font-size": 11, fill: "#334155" }, "tilt " + fmtValue(t.tilt) + " deg"));
+    svg.appendChild(svgEl("text", { x: 2 * c + 6, y: 34, "font-size": 11, fill: "#334155" }, "torso " + fmtValue(t.torso_tilt) + " deg"));
+    svg.appendChild(svgEl("text", { x: 2 * c + 6, y: 50, "font-size": 11, fill: t.stable ? "#16a34a" : "#dc2626" }, t.stable ? "stable" : "NOT stable"));
+    return svg;
+  }
+
   function renderSensorCall(ev) {
     const box = el("div", "sensor-call" + (ev.status === "failed" ? " failed" : "") + (ev.privileged ? " privileged" : ""));
     box.appendChild(el("div", "sensor-head small", sensorHeader(ev)));
@@ -550,6 +605,8 @@ if (typeof document !== "undefined") (function page() {
       if (m.caption) fig.appendChild(el("div", "small muted", m.caption));
       box.appendChild(fig);
     }
+    if (ev.sensor_kind === "force") box.appendChild(forceBarsSvg(ev.values));
+    if (ev.sensor_kind === "imu") box.appendChild(imuTiltSvg(ev.values));
     const rows = sensorValueRows(ev.values);
     if (rows.length) {
       const t = el("table", "sensor-values small");
