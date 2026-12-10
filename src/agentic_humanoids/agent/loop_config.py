@@ -53,6 +53,7 @@ class LoopToolsConfig(_Block):
     skill_options: bool = False  # True: object-skill tools also take their optional "how" arguments (configs/skills.yaml semantics
     #                              `arguments` of pick_side_table / place: hand, release_height_m, release_point)
     perception_tools: list[str] = []  # P1: "locate" / "inspect" (offered only when the environment supports them)
+    sensor_tools: list[str] = []  # robot sensors (configs/sensors.yaml names) offered as read_<name> tools (only those the env serves)
 
 
 class ClaudeCliConfig(_Block):

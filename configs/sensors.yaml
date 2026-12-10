@@ -1,0 +1,113 @@
+# G1 sensor registry (perception/sensors; schema: perception.sensors.config.SensorsConfig). The single source of every
+# sensor the agent can call as a tool and every automatic check can read by name. Each entry:
+#   kind: sensor_call sensor_kind (camera | lidar | imu | joint_states | force | hand_joints | power | speaker)
+#   device: sensor_call `sensor` name (the UI badge)
+#   description: the tool text Claude sees, verbatim (the tool is named `read_<name>`; output-only tools `<name>`)
+#   arguments: JSON-schema properties of the tool ({} = no arguments); arguments_required: their "required"
+#   rate_hz: the most a caller should poll it (the real readers subscribe at this rate; checks never read faster)
+#   thresholds: numbers the reading's derived flags use (all in the units named)
+#   real: what the real G1 implementation connects to (hosts come from here or configs/real/g1_real.yaml, never code)
+# The agent sees a sensor only when the loop config lists it (configs/agent/loop.yaml tools.sensor_tools, default [])
+# AND the environment can serve it (SkillToolEnv.sensor_tool_names). Microphone: deliberately not a sensor.
+config_version: 1
+sensors:
+  camera:
+    kind: camera
+    device: head_rgbd
+    description: "Read the head RGB-D camera (RealSense D435i): image size, depth range and the fraction of valid depth pixels. Use locate / inspect to find or ask about objects in it."
+    arguments: {}
+    rate_hz: 15.0
+    thresholds: {min_valid_depth_frac: 0.5}   # below this the depth is called unreliable
+    real: {driver: pyrealsense2, width: 640, height: 480, fps: 15}
+  lidar:
+    kind: lidar
+    device: livox_mid360
+    description: "Read the head LiDAR (Livox MID-360): the nearest obstacle in each direction around the robot (distance in metres, direction in degrees, 0 = straight ahead, + = left, and the obstacle's top height), and the nearest obstacle overall."
+    arguments: {}
+    rate_hz: 10.0
+    thresholds: {ground_z_m: 0.03, max_range_m: 5.0, near_m: 0.35}   # points below ground_z are floor; near_m: "too close" flag
+    sectors: 8                    # directions the summary reports (360 / sectors degrees each)
+    plot: {px: 320, range_m: 3.0}  # top-down plot for the UI (robot at the centre, x forward = up)
+    sim:
+      # MID-360 pose in the torso_link frame (approximate, from Unitree's g1_29dof URDF mid360 joint; NOT MEASURED on our
+      # robot). The G1 mounts it upside down (roll pi) so its 59 deg vertical field looks down and forward.
+      mount_xyz_m: [0.0003, 0.0, 0.4162]
+      mount_rpy_rad: [3.141593, 0.0401, 0.0]
+      n_azimuth: 180
+      elevation_deg: [-7, -2, 3, 8, 13, 18, 23, 28, 33, 38, 43, 48, 52]   # sensor frame, the MID-360's -7..52 deg field
+    real: {driver: livox_sdk2, host: 192.168.123.120}
+  imu:
+    kind: imu
+    device: body_imu
+    description: "Read the body IMUs (pelvis and torso): roll / pitch / yaw in degrees, tilt from vertical, angular rate (deg/s) and a stable flag (upright and not rotating)."
+    arguments: {}
+    rate_hz: 50.0
+    thresholds: {stable_tilt_deg: 10.0, stable_gyro_deg_s: 20.0}
+    real: {driver: unitree_sdk2, pelvis_topic: rt/lowstate, torso_topic: rt/secondary_imu}
+  joint_encoders:
+    kind: joint_states
+    device: joint_encoders
+    description: "Read the 29 joint encoders and motor states: angle (deg), speed (deg/s), torque (N m) and motor temperature per joint, the joints close to a limit, and both palm positions from forward kinematics (robot_base metres)."
+    arguments: {}
+    rate_hz: 50.0
+    thresholds: {near_limit_deg: 5.0, hot_motor_c: 70.0}
+    sim: {nominal_temp_c: 35.0}   # the simulator has no motor temperature: this value, flagged simulated
+    real: {driver: unitree_sdk2, topic: rt/lowstate, pelvis_z_m: 0.793}   # pelvis height for the palms' robot_base z (no root height on the robot)
+  hand_force:
+    kind: force
+    device: inspire_force
+    description: "Read the hand force sensors: force per finger (thumb, index, middle, ring, little) and palm, in newtons, per hand, and whether each hand is in contact."
+    arguments: {hand: {type: string, enum: [left, right, both]}}
+    arguments_required: []
+    rate_hz: 30.0
+    thresholds: {contact_n: 1.0}
+    real: {driver: inspire_modbus, counts_per_n: 100.0}   # FORCE_ACT counts per newton (Inspire RH56: 1 count = 0.01 N; not measured)
+  hand_angles:
+    kind: hand_joints
+    device: inspire_angles
+    description: "Read the hand finger joint angles per hand: closing fraction per finger (0 = open, 1 = closed) and the jaw width (0 = pinched, 1 = open)."
+    arguments: {hand: {type: string, enum: [left, right, both]}}
+    arguments_required: []
+    rate_hz: 30.0
+    thresholds: {}
+    real: {driver: inspire_modbus}
+  battery:
+    kind: power
+    device: battery
+    description: "Read the battery (state of charge %, voltage, current) and the hottest motor temperature."
+    arguments: {}
+    rate_hz: 1.0
+    thresholds: {low_soc_pct: 20.0}
+    sim: {soc_pct: 100.0, voltage_v: 54.0, current_a: 0.0}   # nominal values, flagged simulated
+    real: {driver: unitree_sdk2, topic: rt/lowstate}
+  speaker:
+    kind: speaker
+    device: speaker_led
+    output_only: true
+    description: "Say a short sentence on the robot's speaker (and blink the head LED). Output only: it reads nothing."
+    arguments: {text: {type: string, minLength: 1, maxLength: 200}}
+    rate_hz: 0.5
+    thresholds: {}
+    real: {driver: unitree_sdk2_audio}
+# Automatic subtask checks: each names the sensors it reads (read through the same registry) and conditions
+# "<sensor>.<data key> <op> <value>" (op: == != < <= > >=) on the readings' data. perception.sensors.run_check.
+checks:
+  standing_stable:
+    sensors: [imu]
+    all: ["imu.stable == true"]
+  hands_free:
+    sensors: [hand_force]
+    all: ["hand_force.any_contact == false"]
+  path_clear_ahead:
+    sensors: [lidar]
+    all: ["lidar.front_clear == true"]
+# The real G1 planner (real.plan.plan_instruction -> real.claude_agent.ClaudeCodeProvider): sensors Claude may read
+# (read_sensor replies) before its plan, from the robot capture (lowstate + D435i) and, with connect_hands, the Inspire
+# hands over Modbus (real.gripper; only from a machine on the robot network). iface: live DDS rt/lowstate +
+# rt/secondary_imu instead of the capture (null = capture only). Each read is a sensor_call card (summary.json sensor_calls).
+agent_real:
+  enabled: true
+  sensors: [camera, imu, joint_encoders, hand_force, hand_angles, lidar, battery]
+  connect_hands: false
+  iface: null
+  max_reads: 4

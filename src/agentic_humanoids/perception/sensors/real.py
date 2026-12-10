@@ -1,0 +1,306 @@
+"""REAL implementations of the G1 sensors: the same readings as ``sensors.sim``, from the robot.
+
+Sources live in ``SensorContext.real`` (injected, so every reader is unit-tested without hardware):
+
+* ``lowstate`` - ``() -> dict``: ``q``, ``dq``, ``tau``, ``temp_c`` (29 each, MuJoCo/SDK order), ``imu_quat`` (wxyz),
+  ``imu_gyro`` (rad/s, pelvis frame), optionally ``battery`` (``soc_pct``, ``voltage_v``, ``current_a``). Build one
+  from unitree_sdk2 ``rt/lowstate`` with :func:`unitree_lowstate_source` (needs ``unitree_sdk2py``; not run here);
+* ``secondary_imu`` - ``() -> dict`` ``quat`` (wxyz), ``gyro`` (the torso IMU, ``rt/secondary_imu``); without it the
+  torso orientation comes from the pelvis IMU + waist joint FK (noted);
+* ``lidar`` - ``() -> (N, 3)`` points in robot_base (the Livox MID-360 at ``sensors.lidar.real.host``; no SDK bridge
+  in this repo yet: inject one);
+* ``camera`` - ``() -> PerceptionFrame`` (the D435i; e.g. ``real.capture.frame_from_capture``);
+* ``hands`` - ``{"left": InspireHand, "right": InspireHand}`` (``real.gripper``; :func:`inspire_hands` builds them
+  from ``configs/real/g1_real.yaml`` ``gripper:``). ``FORCE_ACT`` has the 6 finger actuators, no palm: palm is None.
+
+A source that is not connected is a ``failed`` reading with ``SENSOR_NOT_CONNECTED`` (structured, never a crash).
+
+Example (fake lowstate + fake Inspire hands, no hardware):
+    >>> import numpy as np
+    >>> from agentic_humanoids.real.gripper import DEFAULTS, FakeModbus, InspireHand
+    >>> from agentic_humanoids.perception.sensors.registry import SensorContext, SensorSuite
+    >>> ls = lambda: {"q": np.zeros(29), "dq": np.zeros(29), "tau": np.zeros(29), "temp_c": [40.0] * 29,
+    ...               "imu_quat": [1.0, 0, 0, 0], "imu_gyro": [0.0, 0.0, 0.0]}
+    >>> hands = {h: InspireHand(FakeModbus(), DEFAULTS) for h in ("left", "right")}
+    >>> s = SensorSuite(SensorContext(mode="real", real={"lowstate": ls, "hands": hands}))
+    >>> s.read("imu").data["stable"], s.read("joint_encoders").data["max_temp_c"]
+    (True, 40.0)
+    >>> s.read("hand_angles", hand="left").data["jaw_width"], s.read("hand_force").data["any_contact"]
+    ({'left': 1.0}, False)
+    >>> s.read("lidar").error_code
+    'SENSOR_NOT_CONNECTED'
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+import numpy as np
+
+from agentic_humanoids.perception.sensors.config import SensorSpec
+from agentic_humanoids.perception.sensors.registry import SensorContext, SensorReading, SensorUnavailable, register
+from agentic_humanoids.perception.sensors.sim import (FINGERS, _force_reading, _hands, _imu_reading, _joints_reading,
+                                                      force_data, imu_data, joints_data, palms_base)  # fmt: skip
+
+__all__ = ["unitree_lowstate_source", "unitree_secondary_imu_source", "capture_sources", "real_sensor_context",
+           "inspire_hands", "INSPIRE_FINGER_ORDER", "SensorNotConnected"]
+
+#: ``FORCE_ACT`` / ``ANGLE_ACT`` register order of real.gripper (little, ring, middle, index, thumb bend, thumb rotation)
+INSPIRE_FINGER_ORDER = ("little", "ring", "middle", "index", "thumb", "thumb_rotation")
+
+
+class SensorNotConnected(SensorUnavailable):
+    """A real device whose transport is not wired up yet (e.g. the Livox LiDAR): a structured ``failed`` reading.
+
+    Example:
+        >>> SensorNotConnected("x").code
+        'SENSOR_NOT_CONNECTED'
+    """
+
+    code = "SENSOR_NOT_CONNECTED"
+
+
+def _src(ctx: SensorContext, key: str) -> Any:
+    s = ctx.real.get(key)
+    if s is None:
+        raise SensorNotConnected(f"real {key!r} source not connected (SensorContext.real[{key!r}]; see real_sensor_context)")
+    return s
+
+
+def unitree_lowstate_source(iface: str, timeout_s: float = 0.5) -> Any:
+    """``() -> dict`` over unitree_sdk2 ``rt/lowstate`` (``unitree_hg`` LowState_) on network interface ``iface``, read
+    the way ``scripts/real/robot/capture_lowstate.py`` reads it (read-only subscriber, ``Read(timeout)`` per call,
+    publishes nothing). Needs ``unitree_sdk2py`` + cyclonedds (the robot-side python); not run in this repo's tests.
+
+    Example::
+
+        src = unitree_lowstate_source("eth0"); src()["q"].shape      # (29,)
+    """
+    try:
+        from unitree_sdk2py.core.channel import ChannelFactoryInitialize, ChannelSubscriber
+        from unitree_sdk2py.idl.unitree_hg.msg.dds_ import LowState_
+    except ImportError as e:
+        raise SensorNotConnected(f"unitree_sdk2py not installed here: {e}") from e
+    ChannelFactoryInitialize(0, iface)
+    sub = ChannelSubscriber("rt/lowstate", LowState_)
+    sub.Init()
+
+    def read() -> dict[str, Any]:
+        m = sub.Read(timeout_s)
+        if m is None:
+            raise SensorNotConnected(f"no rt/lowstate within {timeout_s} s (robot on, network up, interface {iface!r}?)")
+        ms = [m.motor_state[i] for i in range(29)]
+        temp = [float(max(x.temperature)) if hasattr(x.temperature, "__len__") else float(x.temperature) for x in ms]
+        return {"q": np.array([x.q for x in ms]), "dq": np.array([x.dq for x in ms]), "tau": np.array([x.tau_est for x in ms]),
+                "temp_c": temp, "imu_quat": list(m.imu_state.quaternion), "imu_gyro": list(m.imu_state.gyroscope)}  # fmt: skip
+
+    return read
+
+
+def unitree_secondary_imu_source(iface: str, timeout_s: float = 0.5) -> Any:
+    """``() -> {"quat", "gyro"}`` over ``rt/secondary_imu`` (torso IMU, ``unitree_hg`` IMUState_); call after
+    :func:`unitree_lowstate_source` initialised the channel factory on ``iface``. Not run in this repo's tests.
+
+    Example::
+
+        unitree_secondary_imu_source("eth0")()["quat"]      # [w, x, y, z]
+    """
+    try:
+        from unitree_sdk2py.core.channel import ChannelSubscriber
+        from unitree_sdk2py.idl.unitree_hg.msg.dds_ import IMUState_
+    except ImportError as e:
+        raise SensorNotConnected(f"unitree_sdk2py not installed here: {e}") from e
+    sub = ChannelSubscriber("rt/secondary_imu", IMUState_)
+    sub.Init()
+
+    def read() -> dict[str, Any]:
+        m = sub.Read(timeout_s)
+        if m is None:
+            raise SensorNotConnected(f"no rt/secondary_imu within {timeout_s} s")
+        return {"quat": list(m.quaternion), "gyro": list(m.gyroscope)}
+
+    return read
+
+
+def capture_sources(cap: Any, cfg: Any = None) -> dict[str, Any]:
+    """Real sources from one robot capture (``real.capture.Capture``: ``robot_capture.sh`` rgbd.npz + lowstate.npz),
+    the transport the real planner already uses: ``lowstate`` (q, dq when captured, pelvis IMU) and ``camera``
+    (``real.capture.frame_from_capture``). Torques / temperatures are not in a capture (None, said in the reading).
+
+    Example:
+        >>> from agentic_humanoids.real.capture import synthetic_capture
+        >>> src = capture_sources(synthetic_capture()); sorted(src), src["lowstate"]()["q"].shape
+        (['camera', 'lowstate'], (29,))
+    """
+    from agentic_humanoids.real.capture import frame_from_capture
+    from agentic_humanoids.real.config import load_real_config
+
+    rc = cfg or load_real_config()
+    dq = cap.meta.get("dq")
+
+    def lowstate() -> dict[str, Any]:
+        return {"q": np.asarray(cap.q29, np.float64), "dq": None if dq is None else np.asarray(dq, np.float64), "tau": None,
+                "temp_c": None, "imu_quat": list(cap.imu_quat_wxyz), "imu_gyro": None}  # fmt: skip
+
+    return {"lowstate": lowstate, "camera": lambda: frame_from_capture(cap, rc)}
+
+
+def real_sensor_context(capture: Any = None, *, iface: str | None = None, hands: Any = None, cfg: Any = None,
+                        extra: dict[str, Any] | None = None) -> SensorContext:  # fmt: skip
+    """A ``mode="real"`` context: a capture's lowstate + camera, live DDS (``iface``: rt/lowstate + rt/secondary_imu,
+    replacing the capture's lowstate), the Inspire hands (``hands=True``: :func:`inspire_hands`, or a dict of
+    ``InspireHand``), plus ``extra`` sources (e.g. ``lidar``). Modbus sockets open only on a read.
+
+    Example:
+        >>> from agentic_humanoids.real.capture import synthetic_capture
+        >>> sorted(real_sensor_context(synthetic_capture()).real)
+        ['camera', 'lowstate']
+    """
+    real: dict[str, Any] = {}
+    if capture is not None:
+        real |= capture_sources(capture, cfg)
+    if iface:
+        real["lowstate"] = unitree_lowstate_source(iface)
+        real["secondary_imu"] = unitree_secondary_imu_source(iface)
+    if hands is True:
+        real["hands"] = inspire_hands()
+    elif hands:
+        real["hands"] = hands
+    return SensorContext(mode="real", real=real | dict(extra or {}))
+
+
+
+def inspire_hands(real_cfg: dict[str, Any] | None = None) -> dict[str, Any]:
+    """``{"left", "right"} -> real.gripper.InspireHand`` over Modbus TCP, hosts from ``configs/real/g1_real.yaml``
+    ``gripper:`` (or ``real.gripper.DEFAULTS``). Opens no socket until a read.
+
+    Example:
+        >>> sorted(inspire_hands())
+        ['left', 'right']
+    """
+    from agentic_humanoids.real.gripper import DEFAULTS, InspireHand, ModbusTCP
+
+    cfg = {**DEFAULTS, **(real_cfg or {})}
+    return {h: InspireHand(ModbusTCP(c["ip"], int(c.get("port", 6000)), int(c.get("unit", 1))), cfg) for h, c in cfg["hands"].items()}
+
+
+def _quat_mat(q: Any) -> np.ndarray:
+    from agentic_humanoids.frames import quat_to_mat
+
+    return quat_to_mat(np.asarray(q, np.float64))
+
+
+@register("imu", "real")
+def imu(ctx: SensorContext, spec: SensorSpec) -> SensorReading:
+    """Pelvis IMU (``rt/lowstate``) + torso IMU (``rt/secondary_imu``, else pelvis + waist FK)."""
+    from agentic_humanoids.adapter.fk import BODY_NAMES, fk_bodies
+
+    ls = _src(ctx, "lowstate")()
+    rp = _quat_mat(ls["imu_quat"])
+    notes: list[str] = []
+    sec = ctx.real.get("secondary_imu")
+    if sec is not None:
+        rt = _quat_mat(sec()["quat"])
+    else:
+        _, rot = fk_bodies(np.asarray(ls["q"], np.float64), np.zeros(3), np.asarray(ls["imu_quat"], np.float64))
+        rt = rot[0, BODY_NAMES.index("torso_link")]
+        notes.append("torso orientation from the pelvis IMU + waist joints (rt/secondary_imu not connected)")
+    gyro = None if ls.get("imu_gyro") is None else np.asarray(ls["imu_gyro"], np.float64)
+    return _imu_reading(imu_data(rp, rt, gyro, spec.thresholds), spec, "real", notes)
+
+
+@register("joint_encoders", "real")
+def joint_encoders(ctx: SensorContext, spec: SensorSpec) -> SensorReading:
+    """29 motors from ``rt/lowstate``; palms by the adapter FK at the configured pelvis height."""
+    ls = _src(ctx, "lowstate")()
+    st = {"q": np.asarray(ls["q"], np.float64), "root_quat": np.asarray(ls["imu_quat"], np.float64),
+          "root_pos": np.array([0.0, 0.0, float(spec.real.get("pelvis_z_m", 0.793))])}  # fmt: skip
+    d = joints_data(st["q"], None if ls.get("dq") is None else np.asarray(ls["dq"]), None if ls.get("tau") is None else np.asarray(ls["tau"]),
+                    None if ls.get("temp_c") is None else list(ls["temp_c"]), palms_base(st), spec.thresholds)  # fmt: skip
+    notes = [f"palm z assumes pelvis height {st['root_pos'][2]} m"]
+    notes += [f"{k} not in this source (e.g. a capture)" for k in ("dq", "tau", "temp_c") if ls.get(k) is None]
+    return _joints_reading(d, spec, "real", [], notes)
+
+
+@register("battery", "real")
+def battery(ctx: SensorContext, spec: SensorSpec) -> SensorReading:
+    """Battery from the lowstate source's ``battery`` block (BMS) and the hottest motor."""
+    ls = _src(ctx, "lowstate")()
+    b = ls.get("battery")
+    if b is None:
+        raise SensorNotConnected("the lowstate source has no battery block (BMS not subscribed)")
+    d = {k: (None if b.get(k) is None else float(b[k])) for k in ("soc_pct", "voltage_v", "current_a")}
+    d["max_motor_temp_c"] = None if ls.get("temp_c") is None else float(max(ls["temp_c"]))
+    d["low"] = d["soc_pct"] is not None and d["soc_pct"] < spec.thresholds.get("low_soc_pct", 20.0)
+    return SensorReading(sensor="battery", kind=spec.kind, device=spec.device, mode="real", data=d, values=dict(d),
+                         summary=f"battery {d['soc_pct']}%, {d['voltage_v']} V, hottest motor {d['max_motor_temp_c']} C")  # fmt: skip
+
+
+@register("hand_force", "real")
+def hand_force(ctx: SensorContext, spec: SensorSpec, hand: str | None = None) -> SensorReading:
+    """Inspire ``FORCE_ACT`` per finger (real.gripper ``InspireHand.forces``), counts / ``counts_per_n`` = N."""
+    hands = _src(ctx, "hands")
+    k = float(spec.real.get("counts_per_n", 100.0))
+    per: dict[str, dict[str, float | None]] = {}
+    for h in _hands(hand):
+        raw = dict(zip(INSPIRE_FINGER_ORDER, hands[h].forces()))
+        per[h] = {**{f: round(raw[f] / k, 2) for f in FINGERS}, "palm": None}
+    return _force_reading(force_data(per, spec.thresholds.get("contact_n", 1.0)), spec, "real",
+                          ["FORCE_ACT has no palm channel (palm None); counts_per_n not measured on our hands"], [])  # fmt: skip
+
+
+@register("hand_angles", "real")
+def hand_angles(ctx: SensorContext, spec: SensorSpec, hand: str | None = None) -> SensorReading:
+    """Inspire ``ANGLE_ACT`` per finger as closing 0..1 (1000 = open), jaw width by ``real.gripper.width_of``."""
+    from agentic_humanoids.real.gripper import width_of
+
+    hands = _src(ctx, "hands")
+    per, width = {}, {}
+    for h in _hands(hand):
+        a = hands[h].angles()
+        raw = dict(zip(INSPIRE_FINGER_ORDER, a))
+        per[h] = {f: round(1.0 - raw[f] / 1000.0, 3) for f in FINGERS}
+        width[h] = round(float(width_of(a, hands[h].cfg)), 3)
+    d = {"closing": per, "jaw_width": width, "holding": None}
+    return SensorReading(sensor="hand_angles", kind=spec.kind, device=spec.device, mode="real", data=d,
+                         values={"closing": per, "jaw_width": width},
+                         summary="; ".join(f"{h}: width {w}" for h, w in width.items()))  # fmt: skip
+
+
+@register("lidar", "real")
+def lidar(ctx: SensorContext, spec: SensorSpec) -> SensorReading:
+    """Livox MID-360 points (robot_base) from the injected source, summarised like the twin."""
+    from agentic_humanoids.perception.sensors.lidar import summarise_points, topdown_plot
+
+    if ctx.real.get("lidar") is None:
+        raise SensorNotConnected(f"Livox MID-360 ({spec.real.get('host')}) not connected: no Livox SDK2 bridge in this "
+                                 "repo yet; inject SensorContext.real['lidar'] = () -> (N, 3) robot_base points")
+    pts = np.asarray(ctx.real["lidar"](), np.float64).reshape(-1, 3)
+    th = spec.thresholds
+    s = summarise_points(pts, sectors=spec.sectors, ground_z=th.get("ground_z_m", 0.03), near_m=th.get("near_m", 0.35),
+                         max_range=float(th.get("max_range_m", 5.0)))  # fmt: skip
+    n = s["nearest"]
+    img = topdown_plot(pts, px=int(spec.plot.get("px", 320)), range_m=float(spec.plot.get("range_m", 3.0)))
+    return SensorReading(sensor="lidar", kind=spec.kind, device=spec.device, mode="real", data=s, images={"topdown": img},
+                         summary="no obstacle in range" if n is None else f"nearest obstacle {n['distance_m']} m at {n['direction_deg']} deg",
+                         values={"nearest": n, "front_clear": s["front_clear"]})  # fmt: skip
+
+
+@register("camera", "real")
+def camera(ctx: SensorContext, spec: SensorSpec) -> SensorReading:
+    """D435i frame from the injected source (same summary as the sim camera)."""
+    from agentic_humanoids.perception.sensors import sim
+
+    frame = _src(ctx, "camera")()
+    holder = SensorContext(mode="real", perceiver=type("P", (), {"fresh_frame": staticmethod(lambda: frame)})())
+    return sim.camera(holder, spec).model_copy(update={"mode": "real"})
+
+
+@register("speaker", "real")
+def speaker(ctx: SensorContext, spec: SensorSpec, text: str = "") -> SensorReading:
+    """Say ``text`` through the injected ``speaker(text)`` (unitree_sdk2 audio client on the robot)."""
+    _src(ctx, "speaker")(text)
+    return SensorReading(sensor="speaker", kind=spec.kind, device=spec.device, mode="real", summary=f"said: {text}"[:200],
+                         data={"said": text}, values={"said": text})  # fmt: skip
+
+

@@ -42,7 +42,7 @@ import numpy as np
 from pydantic import BaseModel, Field
 
 __all__ = ["SensorCallsConfig", "load_sensor_calls_config", "sensor_call_fields", "camera_sensor_call", "scene_graph_sensor_call",
-           "perceiver_sensor_call", "tabletop_objects", "emit_sensor_call", "run_folder_of", "box_of_mask", "projected_box",
+           "perceiver_sensor_call", "tabletop_objects", "reading_sensor_call", "emit_sensor_call", "run_folder_of", "box_of_mask", "projected_box",
            "next_sensor_dir"]  # fmt: skip
 
 
@@ -357,6 +357,46 @@ def perceiver_sensor_call(perceiver: Any, fields: dict[str, Any], run_dir: str |
                              summary=f"{len(cam_objs)} objects in the camera frame" + (f", {len(others)} from the layout" if others else ""),
                              values={"other_objects": others} if others else None, cfg=cfg)  # fmt: skip
     return out
+
+
+def reading_sensor_call(reading: Any, tool: str, run_dir: str | Path | None, *, request: dict[str, Any] | None = None,
+                        cfg: SensorCallsConfig | None = None) -> dict[str, Any]:  # fmt: skip
+    """``sensor_call`` fields of one registry read (``perception.sensors.SensorReading``): its ``values`` table (plus
+    ``mode``, ``simulated`` and ``notes`` rows), and its pictures written once under ``<run>/sensors/s<NNN>/``: a camera
+    frame (``images["frame"]``) through :func:`camera_sensor_call`, any other image (the LiDAR's ``topdown``) as a PNG.
+    The page draws per-sensor cards from ``sensor_kind`` + ``values`` (force bars, IMU tilt, LiDAR plot).
+
+    Example:
+        >>> import tempfile
+        >>> from agentic_humanoids.perception.sensors import SensorReading
+        >>> r = SensorReading(sensor="lidar", kind="lidar", device="livox_mid360", mode="sim", summary="clear",
+        ...                   values={"front_clear": True}, images={"topdown": np.zeros((8, 8, 3), np.uint8)})
+        >>> f = reading_sensor_call(r, "read_lidar", Path(tempfile.mkdtemp()))
+        >>> f["sensor"], f["sensor_kind"], f["media"][0]["path"], f["values"]["mode"]
+        ('livox_mid360', 'lidar', 'sensors/s000/topdown.png', 'sim')
+    """
+    cfg = cfg or _default_cfg()
+    vals = {"mode": reading.mode, **dict(reading.values)}
+    if reading.simulated:
+        vals["simulated"] = list(reading.simulated)
+    if reading.notes:
+        vals["notes"] = list(reading.notes)
+    frame = reading.images.get("frame")
+    if frame is not None:
+        return camera_sensor_call(frame, tool, [], run_dir, backend=reading.mode, request=request, summary=reading.summary,
+                                  status=reading.status, values=vals, duration_s=reading.duration_s,
+                                  sensor=reading.device, cfg=cfg)  # fmt: skip
+    media: list[dict[str, Any]] = []
+    if run_dir is not None:
+        for name, img in reading.images.items():
+            from PIL import Image
+
+            rel = f"{next_sensor_dir(run_dir, cfg)}/{name}.png"
+            Image.fromarray(np.asarray(img, np.uint8)).save(Path(run_dir) / rel)
+            media.append({"path": rel, "width": int(img.shape[1]), "height": int(img.shape[0]), "caption": f"{name} (robot at the centre, forward = up)"})
+    return sensor_call_fields(tool, reading.device, reading.kind, backend=reading.mode, privileged=reading.privileged,
+                              request=request, status=reading.status, summary=reading.summary, media=media, values=vals,
+                              duration_s=reading.duration_s, error_code=reading.error_code)  # fmt: skip
 
 
 def emit_sensor_call(em: Any, fields: dict[str, Any] | None) -> Any:

@@ -190,6 +190,13 @@ appears in the skills' enums. No tool takes a coordinate, and `inspect` never re
 sends one image to `claude -p` as a base64 content block (`--input-format stream-json`) and returns yes / no / unsure
 + reason (`INSPECT_SCHEMA`); the orchestrator wires it as the `inspect` VLM.
 
+## Robot sensor tools (`tools.sensor_tools`)
+
+`LoopToolsConfig.sensor_tools` (default `[]`, so the snapshot tool lists are unchanged) lists sensors of
+`configs/sensors.yaml`; `tools.sensor_tool_specs` makes one `read_<name>` tool each (`speaker` keeps its name: output
+only), with the config's description and arguments verbatim. The loop offers only those the environment serves
+(`env.sensor_tool_names()`) and dispatches them to `env.read_sensor(name, args)`; their UI `tool_kind` is `perception`.
+
 ## Extending this module
 * **New LLM provider**: write a class with `name` and `complete(messages, tools, images=None, temperature=0.0, seed=None, *, model=None, metadata=None) -> LLMResponse` (see `llm/base.py`, `llm/claude.py`); convert SDK output with `response_from_raw`; raise `AHError` (never a bare exception) for typed failures. Register it with `register_provider(name, factory)` in `llm/registry.py` or pass `"package.module:factory"` as the provider. Keep SDK imports lazy and add the dependency to an optional extra. Add a unit test with a fake SDK client (pattern: `tests/unit/test_agent_live_provider.py`); tests that call a real model must be marked `llm` (never selected).
 * **New tool**: add the call model in `models.py` (and `normalise_call`), its schema in `tools.py` (`build_tools`; check with `validate_tool_schemas`), parsing in `planner.py`, then regenerate `tests/data/agent_golden/golden_tools/` with `scripts/agent/gen_tool_goldens.py`. Tools must never carry numeric targets (coordinates come from `ground()`).

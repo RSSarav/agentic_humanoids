@@ -26,6 +26,9 @@ tools:
   # release_point). Off here so the recorded cassettes keep their tool list; the Isaac sort turns it on
   # (--set tools.skill_options=true, plus tools.skills [..., return_to_ready, shift_stance]).
   skill_options: false
+  # Robot sensors offered as read_<name> tools (configs/sensors.yaml; perception.sensors). Default none so the recorded
+  # cassettes keep their tool list; e.g. --set "tools.sensor_tools=[imu,joint_encoders,lidar,hand_force,hand_angles]".
+  sensor_tools: []
 claude_cli:                     # agent.llm.claude_cli.ClaudeCliProvider (local `claude -p`, no API key)
   command: claude
   model: null                   # null = the CLI's default model
