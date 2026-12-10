@@ -20,6 +20,13 @@ readonly UV="${UV:-$(command -v uv 2>/dev/null || echo "${HOME}/.local/bin/uv")}
 readonly NVIDIA_INDEX="https://pypi.nvidia.com"
 readonly TORCH_CU121_INDEX="https://download.pytorch.org/whl/cu121"
 readonly TORCH_CU126_INDEX="https://download.pytorch.org/whl/cu126"
+# Optional CUDA build of torch for `sonic` and `trajgen`, e.g. AH_TORCH_CUDA=cu128 for Blackwell GPUs
+# (RTX 50xx, sm_120), which the cu126 builds have no kernels for. Empty keeps each installer's default.
+readonly AH_TORCH_CUDA="${AH_TORCH_CUDA:-}"
+if [[ -n "${AH_TORCH_CUDA}" && ! "${AH_TORCH_CUDA}" =~ ^cu[0-9]+$ ]]; then
+  echo "AH_TORCH_CUDA must look like cu128 (got '${AH_TORCH_CUDA}')" >&2
+  exit 1
+fi
 
 #######################################
 # Prints a timestamped message to stderr.

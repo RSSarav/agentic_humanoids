@@ -58,6 +58,20 @@ What it does (idempotent and safe to re-run):
 Do not copy `.envs/` from another machine: a virtualenv holds absolute paths. To build by hand, run the two
 `scripts/env/install_*_env.sh` scripts after cloning the submodules yourself, then do the editable install.
 
+**Blackwell GPUs (RTX 50xx, sm_120).** The default torch builds (cu126 in `trajgen`, the PyPI build in `sonic`)
+have no kernels for these GPUs. Set `AH_TORCH_CUDA` to pick another CUDA build of the same torch versions from
+`https://download.pytorch.org/whl/<AH_TORCH_CUDA>`:
+
+```bash
+AH_TORCH_CUDA=cu128 UV_PYTHON_PREFERENCE=only-managed scripts/remote/clifford/02_setup_envs.sh sonic
+AH_TORCH_CUDA=cu128 UV_PYTHON_PREFERENCE=only-managed scripts/remote/clifford/02_setup_envs.sh trajgen
+```
+
+`sonic` then holds torch 2.7.0+cu128 / torchvision 0.22.0+cu128 (swapped in after the re-pin step) and `trajgen`
+torch 2.8.0+cu128 / torchvision 0.23.0+cu128. Unset, nothing changes. The NVIDIA driver must support CUDA 12.8
+(driver 570 or newer). `scripts/tools/versions_manifest.py --check` reports the `+cu128` local versions as a
+difference from `configs/versions.yaml`, which records the cu126 reference build.
+
 ## 2. External assets a clone must fetch
 
 | Asset | Where it goes | How |
