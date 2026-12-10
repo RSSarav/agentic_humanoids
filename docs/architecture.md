@@ -469,6 +469,16 @@ bank entries are keyed `<skill>:<bundle>` (old keys still read; `scripts/tools/r
 `configs/motiongen/profiles.yaml`, then `src/agentic_humanoids/motiongen/profiles.py`, then `api.route` / `api._generate`,
 then `src/agentic_humanoids/motiongen/generators/`.
 
+M2 review follow-ups (how they work): `load_profiles()` also rejects a bundle whose `generator` is not registered,
+whose `retarget` weight set is missing from `motiongen.yaml retarget.weights_*`, or whose `variant` is not a key of
+`generation.ik_postpass`, so such a typo fails at load time rather than on the first request. The cache key (with
+`spec_hash`) also records `constraint_presets.yaml preset_impl`, so switching the hint builder to `legacy` never serves
+a cached entry built by the other one. `options.variant` is now checked for presses too (`unknown_variant`; before M2
+the press path ignored it). The `FakeGenerator` reads its ground offset (`retarget.ground_offset_m`) and contact window
+(`fake_generator.contact_window_frames`) from `motiongen.yaml`. The GPU gate fails without the pre-refactor capture
+(`AH_M2_PARITY_REF`), asserts the 81 reachable press-grid requests, and compares the grid with a pre-refactor grid
+capture when `AH_M2_PARITY_GRID_REF` is given (`--capture-grid`).
+
 ## 12. Learning map: where to read first
 
 This is a route through the code in pipeline order. For each stage, read the files in the order given, with the

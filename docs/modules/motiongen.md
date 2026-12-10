@@ -128,7 +128,13 @@ functions, which stay as the parity oracle).
 
 `api.generatable_skills()` lists what `generate_motion` actually runs (skills whose pipeline has a `profiles.yaml`
 entry): `press_button`, `press_button_stand` and the three pick skills. `reach` is listed under `not_generated` in
-`profiles.yaml` (no press-hold refine yet), so it answers INVALID_REQUEST `no_pipeline` with that reason.
+`profiles.yaml` (no press-hold refine yet), so it answers INVALID_REQUEST `no_pipeline` with that reason (the API-1
+service validator, `service/validation.skill_variant`, answers the same case with `skill_not_generatable`).
+
+`options.variant` is checked by the pipeline's reach profile for every skill. Since M2 this includes the presses: a
+variant the pipeline does not have (e.g. `press_button` with `variant: "stand"`) answers INVALID_REQUEST
+`unknown_variant`, and `auto` or no variant lets the reach profile decide. Before M2 the press path ignored
+`options.variant`; no caller in `src/`, `scripts/` or the services passes one for a press.
 
 | skill | pipeline | variant -> bundle |
 |---|---|---|

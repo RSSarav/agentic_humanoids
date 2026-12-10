@@ -114,3 +114,5 @@ bank:                         # 135 (b): precomputed motion bank + arm IK to the
   max_distance_m: 0.15        # nearest bank entry must be within this (the IK correction radius ik.max_correction_m is
                               # 0.30 m, configs/motiongen/ik.yaml; 0.15 m keeps bank IK corrections small)
   max_contact_error_m: 0.02   # bank result is gated (NO_FEASIBLE_CANDIDATE) above this post-IK contact error (135 bound)
+fake_generator:               # M2 FakeGenerator (generators/fake.py): deterministic CPU clips for API-1 contract tests
+  contact_window_frames: 5    # frames the fake hand stays at the contact (phase "contact" = [c, c + this))
