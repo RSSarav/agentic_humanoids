@@ -10,6 +10,11 @@ Called by :func:`~.execute.execute_pick_skill`. Engineering, not generated. Step
    The agent may choose instead (``SkillRequest.options``): ``release_height_m`` (only that height is tried) and/or
    ``release_point`` (``center`` | ``toward_hand`` | ``near_edge``; ``auto`` = all three in that order). An explicit
    choice is never replaced by the fallback search: without an arm pose the place fails ``ik`` and the agent decides.
+   **Table check** (``place.path_table_margin_m``, wave6): a candidate whose planned carry (forward kinematics of every
+   frame, held object box) dips below the table top + margin inside the table footprint is skipped (``place_tried``
+   error ``path_table``); if every IK-feasible candidate does, the lowest one is kept and ``path_table_violation_mm``
+   says so. Measured in the physics grasp: the lowest release swept the held cube into the table corner, which stripped
+   it from the fingers (the attachment grasp wrote the welded cube through the table, so this went unnoticed).
 2. **Move without releasing** (``place_reference(..., release=False)``; the grasp window stays open).
 3. **Close the loop** (``max_release_corrections``): re-measure the pelvis and the held object. The tracking error is
    the measured object minus the object predicted by forward kinematics of the commanded arm pose at the MEASURED
@@ -52,7 +57,7 @@ from agentic_humanoids.orchestrator.geometry import robot_base_pose
 from agentic_humanoids.orchestrator.pick.place_correct import arm_limits, arm_move_reference, frozen_mask, local_correction
 from agentic_humanoids.schemas import ExecutionStatus
 
-__all__ = ["run_place", "release_candidates", "footprint_half", "RELEASE_POINTS"]
+__all__ = ["table_slab", "table_path_violation", "run_place", "release_candidates", "footprint_half", "RELEASE_POINTS"]
 
 #: ``place`` option ``release_point`` (agent-chosen); the last three are the order :func:`release_candidates` returns
 RELEASE_POINTS = ("auto", "center", "toward_hand", "near_edge")
@@ -118,6 +123,51 @@ def _predict(q, body: Pose, side: str, relp) -> tuple[np.ndarray, np.ndarray]:
     Rb = quat_to_mat(body.quat)
     palm = body.apply(p[0])
     return palm, palm + (Rb @ R[0]) @ np.asarray(relp, float)
+
+
+def table_slab(extras: dict, table_cfg: dict | None) -> tuple[tuple[float, float], tuple[float, float], float] | None:
+    """Table top as ``((x0, x1), (y0, y1), top_z)`` world, from the scene's ``table_top_z`` and the configured footprint
+    (``scenes.table`` center_xy / top_size); None for a scene without a table.
+
+    Example:
+        >>> table_slab({"table_top_z": 0.86}, {"center_xy": [0.85, 0.0], "top_size": [0.60, 1.00]})
+        ((0.55, 1.15), (-0.5, 0.5), 0.86)
+        >>> table_slab({}, {"center_xy": [0.85, 0.0], "top_size": [0.60, 1.00]}) is None
+        True
+    """
+    if "table_top_z" not in extras or not table_cfg:
+        return None
+    (cx, cy), (sx, sy) = table_cfg["center_xy"], table_cfg["top_size"]
+    r = lambda v: round(float(v), 4)  # noqa: E731
+    return (r(cx - sx / 2), r(cx + sx / 2)), (r(cy - sy / 2), r(cy + sy / 2)), r(extras["table_top_z"])
+
+
+def table_path_violation(q_path, body: Pose, side: str, relp, half_ext, slab, margin: float) -> tuple[float, int]:
+    """Deepest intrusion (m) of the held object (axis-aligned box ``half_ext`` around its forward-kinematics centre) below
+    ``top + margin`` inside the table footprint over the arm path ``q_path`` (T, 29), and the frame; ``(0.0, -1)`` clear.
+
+    Example (right arm at zero pose, pelvis 0.78 m: the held point is well below a 1.2 m "table" right in front):
+        >>> body = Pose([0.0, 0.0, 0.78])
+        >>> d, k = table_path_violation(np.zeros((3, 29)), body, "right", [0.1, 0.0, 0.0], [0.03, 0.03, 0.05],
+        ...                             ((-1.0, 1.0), (-1.0, 1.0), 1.2), 0.01)
+        >>> d > 0.3, k
+        (True, 0)
+        >>> table_path_violation(np.zeros((3, 29)), body, "right", [0.1, 0.0, 0.0], [0.03, 0.03, 0.05],
+        ...                      ((2.0, 3.0), (-1.0, 1.0), 1.2), 0.01)
+        (0.0, -1)
+    """
+    from agentic_humanoids.motiongen.ik.arm_chain import ArmChain
+    from agentic_humanoids.orchestrator.pick.grasp import palm_offset
+
+    p, R = ArmChain(side, tuple(palm_offset(side))).tip_pos_rot(np.asarray(q_path, dtype=np.float64).reshape(-1, 29))
+    Rb = quat_to_mat(body.quat)
+    c = (Rb @ (p + R @ np.asarray(relp, float)).T).T + body.pos  # held object centres (world)
+    h = np.asarray(half_ext, float)
+    (x0, x1), (y0, y1), top = slab
+    inside = (c[:, 0] + h[0] > x0) & (c[:, 0] - h[0] < x1) & (c[:, 1] + h[1] > y0) & (c[:, 1] - h[1] < y1)
+    d = np.where(inside, top + margin - (c[:, 2] - h[2]), 0.0)
+    k = int(np.argmax(d))
+    return (round(float(d[k]), 4), k) if d[k] > 0 else (0.0, -1)
 
 
 def _body(pel: Pose, root_z: float | None) -> Pose:
@@ -249,15 +299,29 @@ def run_place(req, rt, extra: dict, timings: dict, writer) -> Any:
     ref = pinfo = None
     tried: list[dict] = []
     target = palm_tgt = None
+    slab = table_slab(sim.spec.extras, pc.scenes.table) if plc.path_table_margin_m is not None else None
+    first_ok = None  # lowest IK-feasible release (the earlier choice) in case every one sweeps through the table
     for cand in cands:
         try:
             ref, pinfo, palm_tgt = _solve(q_from, body, side, cand, approach, relp, pc)
-            target = cand
-            break
         except AHError as e:
             tried.append({"object_target_w": np.round(cand, 3).tolist(), "error": (e.info.detail or {}).get("reason"),
                           "ik_err_mm": round(1000 * float(((e.info.detail or {}).get("ik") or {}).get("pos_err_m", np.nan)), 1)})  # fmt: skip
             ref = None
+            continue
+        if slab is not None:  # the carry must not push the held object into the table (a physics grasp loses it there)
+            d, k = table_path_violation(ref.q, body, side, relp, half_w, slab, float(plc.path_table_margin_m))
+            if d > 0:
+                tried.append({"object_target_w": np.round(cand, 3).tolist(), "error": "path_table", "path_table_mm": round(1000 * d, 1),
+                              "frame": k})  # fmt: skip
+                first_ok = first_ok or (ref, pinfo, palm_tgt, cand, d)
+                ref = None
+                continue
+        target = cand
+        break
+    if ref is None and first_ok is not None:  # no clear carry: keep the earlier choice, disclosed
+        ref, pinfo, palm_tgt, target, d = first_ok
+        extra["path_table_violation_mm"] = round(1000 * d, 1)
     extra["place_tried"] = tried
     release_mode = "ordered" if ref is not None else None
     if ref is None and plc.fallback == "closest_reachable" and opt_h is None and opt_pt == "auto":  # an explicit choice is not overridden

@@ -283,6 +283,31 @@ def test_place_uses_the_cube_half_extent_on_the_fake(pcfg_both, tmp_path):
         assert min(abs(dz - h) for h in pcfg.place.release_heights_m) < 2e-4  # rounded to 0.1 mm
 
 
+@pytest.mark.parametrize("margin", [None, 0.01])
+def test_place_carry_is_checked_against_the_table(pcfg, tmp_path, margin):
+    """wave6: a release whose planned carry sweeps the held cube into the table top is skipped (path_table) for the next
+    candidate; the chosen carry is clear, or the violation is disclosed. ``null`` = the earlier behaviour (no check)."""
+    from agentic_humanoids.orchestrator.pick.place_exec import table_slab
+
+    cfg = pcfg.model_copy(update={"place": pcfg.place.model_copy(update={"path_table_margin_m": margin})})
+    rt = _rt(cfg, "t_sort_probe", tmp_path)
+    tgt = target_of(cfg, "t_sort_probe", 0)[0]
+    o = rt.sim.objects()[tgt]
+    rt.sim.reset(0, (float(o["pos"][0]) - cfg.approach.standoff_x_m, _stance_y(cfg, o["pos"][1]), 0.0))
+    assert execute_pick_skill(_req(rt, tgt), rt).status.value == "SUCCEEDED"
+    place = execute_pick_skill(SkillRequest(skill_id="place", object_id="basket", target={"position": [0.36, -0.42, 0.1]}), rt)
+    ex = place.provenance.extra
+    flagged = [t for t in ex.get("place_tried", []) if t["error"] == "path_table"]
+    if margin is None:
+        assert not flagged and "path_table_violation_mm" not in ex
+        return
+    assert all(t["path_table_mm"] > 0 and t["frame"] >= 0 for t in flagged)
+    slab = table_slab(rt.sim.spec.extras, cfg.scenes.table)
+    assert slab is not None and slab[2] == rt.sim.spec.extras["table_top_z"]
+    if ex.get("place_release_mode") == "ordered" and "path_table_violation_mm" not in ex:  # the chosen carry is clear
+        assert np.round(ex["object_target_w"], 3).tolist() not in [t["object_target_w"] for t in flagged]
+
+
 def test_pick_place_summary_counts_final_rest_separately_from_the_detector():
     """M0b review: a cube released outside the BasketDetector's shrunk box that lands inside the basket is a detector
     failure but a final-rest success; the summary reports both."""
