@@ -211,7 +211,7 @@ class Registry:
             >>> [s.skill_id for s in load_registry().list(for_agent=True)]
             ['press_button', 'press_button_stand']
             >>> len(load_registry().list())
-            12
+            16
         """
         out = list(self.skills.values())
         if not for_agent:
@@ -270,7 +270,7 @@ class Registry:
         Example:
             >>> d = load_registry().dump()
             >>> sorted(d)[:2], len(d["skills"])
-            (['skills', 'version'], 12)
+            (['skills', 'version'], 16)
         """
         return {"version": self.version,
                 "skills": {k: v.model_dump(mode="json") for k, v in sorted(self.skills.items())}}
@@ -286,7 +286,7 @@ def load_registry(path: str | Path | None = None) -> Registry:
     Example:
         >>> reg = load_registry()
         >>> len(reg.skills), reg.get("sit").status
-        (12, 'unsupported')
+        (16, 'unsupported')
     """
     p = Path(path) if path else default_skills_path()
     raw = p.read_bytes()

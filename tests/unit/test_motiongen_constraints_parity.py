@@ -78,7 +78,9 @@ GRIDS = {
 
 
 def test_eleven_templates_eleven_presets_and_constraints_impl_is_default():
-    assert len(hints.TEMPLATES) == 11 and set(hints.TEMPLATES) == set(load_presets()) == set(GRIDS)
+    # every legacy template has its preset (bit-exact below); M14 adds presets with no legacy template to compare against
+    assert len(hints.TEMPLATES) == 11 and set(hints.TEMPLATES) == set(GRIDS) and set(hints.TEMPLATES) <= set(load_presets())
+    assert set(load_presets()) - set(hints.TEMPLATES) == {"pelvis_squat_fixed", "wrist_press_down", "wrist_place_stand"}
     assert preset_impl() == "constraints"
 
 

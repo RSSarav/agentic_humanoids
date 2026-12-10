@@ -84,8 +84,9 @@ def test_named_clip_skill_has_no_generation_refs_and_nothing_else_may_omit_them(
     assert not [u for u in reg.validate_refs()["unresolved"] if u.startswith("play_motion")]
     assert all(reg.get(s).hint_template for s in GENERATED - {"free_motion"} if reg.get(s).status != "unsupported")
     assert reg.get("free_motion").hint_template is None   # M3: text-only generation, no hint
-    for alias in ("dance", "squat", "lunge", "jump", "macarena", "walk in a circle"):
+    for alias in ("dance", "do a squat", "lunge", "jump", "macarena", "walk in a circle"):
         assert reg.get(alias).skill_id == "play_motion", alias
+    assert reg.get("squat").skill_id == "squat"   # M14: the generated skill id wins over play_motion's bare alias
     assert reg.get("kick").skill_id == "kick_ball"  # the bare alias stays with the ball skill
 
 

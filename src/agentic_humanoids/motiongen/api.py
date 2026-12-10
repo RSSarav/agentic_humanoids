@@ -280,7 +280,8 @@ def generatable_skills() -> set[str]:
 
     Example:
         >>> sorted(generatable_skills())
-        ['free_motion', 'pick_ground', 'pick_side_table', 'pick_top_table', 'press_button', 'press_button_stand']
+        ['free_motion', 'pick_ground', 'pick_side_table', 'pick_top_table', 'place_generated', 'press_button',
+         'press_button_stand', 'press_table', 'punch', 'squat']
     """
     from .profiles import generatable_skills as _gen
 

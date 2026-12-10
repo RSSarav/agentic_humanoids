@@ -5,5 +5,6 @@ resolved by ``configs/motiongen/profiles.yaml`` (:mod:`agentic_humanoids.motiong
 Example:
     >>> from agentic_humanoids.motiongen.profiles import load_profiles
     >>> sorted(load_profiles().pipelines)
-    ['button_approach', 'button_stand', 'free', 'pick_ground', 'pick_side', 'pick_top']
+    ['button_approach', 'button_stand', 'free', 'pick_ground', 'pick_side', 'pick_top', 'place_generated',
+     'press_table', 'punch', 'squat']
 """

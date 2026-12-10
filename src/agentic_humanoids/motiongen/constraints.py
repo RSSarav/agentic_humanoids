@@ -62,7 +62,7 @@ def load_presets(path: str | Path | None = None) -> dict[str, ConstraintPreset]:
 
     Example:
         >>> sorted(load_presets())[:3]
-        ['foot_kick', 'pelvis_squat', 'pelvis_squat_short']
+        ['foot_kick', 'pelvis_squat', 'pelvis_squat_fixed']
         >>> load_presets()["wrist_hold_lift"].joint_ids
         [21, 19]
     """
