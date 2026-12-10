@@ -272,8 +272,9 @@ def build_pipeline(pc: PipelineConfig, *, fake: bool = False, runs_dir: str | Pa
 def _build_pick_pipeline(pc: PipelineConfig, cfg: Any, *, fake: bool, runs_dir: str | Path | None,
                          tracker_overrides: dict | None, video: Any) -> Pipeline:  # fmt: skip
     """``task: pick | sort``: the pick runtime (:class:`~.pick.execute.PickRuntime` in ``orch.extra["pick"]``) on the
-    task's scene, reset to the task's ``spawn_xy_yaw`` (seed 0); ``gt`` perception (:class:`~.pick.instruction.GTPickPerceiver`)
-    or a live backend on the torso camera (:class:`~.pick.instruction.LiveTabletopPerceiver`, Isaac only).
+    task's scene, reset (seed 0) to the task's ``spawn_xy_yaw`` (a sort: :func:`~.pick.scenes.sort_spawn_xy_yaw`);
+    ``gt`` perception (:class:`~.pick.instruction.GTPickPerceiver`) or a live backend on the torso camera
+    (:class:`~.pick.instruction.LiveTabletopPerceiver`, Isaac only).
 
     Example (CPU):
         >>> p = _build_pick_pipeline(load_pipeline_config(["task=pick"]), None, fake=True, runs_dir=None,
@@ -286,7 +287,7 @@ def _build_pick_pipeline(pc: PipelineConfig, cfg: Any, *, fake: bool, runs_dir: 
     from agentic_humanoids.orchestrator.pick.config import load_pick_config
     from agentic_humanoids.orchestrator.pick.execute import PickRuntime
     from agentic_humanoids.orchestrator.pick.instruction import GTPickPerceiver, LiveTabletopPerceiver, pick_perception_config
-    from agentic_humanoids.orchestrator.pick.scenes import task_scene
+    from agentic_humanoids.orchestrator.pick.scenes import sort_spawn_xy_yaw, task_scene
 
     cfg = cfg or load_orchestrator_config(orchestrator_overrides(pc))
     pcfg = load_pick_config(list(pc.pick.overrides))
@@ -310,7 +311,8 @@ def _build_pick_pipeline(pc: PipelineConfig, cfg: Any, *, fake: bool, runs_dir: 
             os.environ["CUDA_VISIBLE_DEVICES"] = "0"  # the bwrap namespace exposes exactly one GPU (ordinal 0)
         sim = IsaacPickRuntime(cfg, pcfg, spec, tracker_overrides=tracker_overrides or {"gpu": 0}, camera=cam, video=video)
     prt = PickRuntime.from_config(sim, pcfg=pcfg, ocfg=cfg, walk=tc.scene != "ground", runs_dir=runs_dir)
-    sim.reset(0, tuple(float(v) for v in tc.spawn_xy_yaw))
+    spawn = sort_spawn_xy_yaw(pcfg) if tc.scene == "sort" else tuple(float(v) for v in tc.spawn_xy_yaw)
+    sim.reset(0, spawn)
     orch = OrchestratorRuntime(sim=sim, cfg=cfg, press_source=None, extra={"pick": prt})  # type: ignore[arg-type]
     perceiver = LiveTabletopPerceiver(sim, cam) if cam is not None else GTPickPerceiver(sim)
     return Pipeline(pc=pc, orch=orch, perceiver=perceiver, extra={"pick_task": task_id, "layout": pc.pick.layout})
