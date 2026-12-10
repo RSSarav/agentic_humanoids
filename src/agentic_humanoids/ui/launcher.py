@@ -64,6 +64,7 @@ class RunRequest(AHModel):
 
     instruction: str = Field(min_length=1)
     layout: int = 0
+    action: str | None = None  # a quick-action button of the real-robot page (configs/real/quick_actions.yaml)
 
 
 @dataclass

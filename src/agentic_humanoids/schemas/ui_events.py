@@ -40,7 +40,7 @@ from agentic_humanoids.schemas.base import AHModel
 __all__ = ["UI_EVENTS_VERSION", "EventBase", "SessionState", "UserMessage", "AgentPrompt", "PromptMessage", "AgentText",
            "ToolCallStart",
            "ToolCallResult", "SkillStart", "SkillResult", "PerceptionResult", "PerceivedObject", "GenerationStatus",
-           "MotionProgress", "SkillStage", "StageImage", "STAGES", "SensorCall", "SensorMedia", "SensorOverlay", "OVERLAY_TYPES", "DetectorStatus", "VideoEvent", "TaskComplete",
+           "MotionProgress", "SkillStage", "StageImage", "STAGES", "SensorCall", "SensorMedia", "SensorOverlay", "OVERLAY_TYPES", "DetectorStatus", "VideoEvent", "ApprovalRequest", "ApprovalResult", "TaskComplete",
            "ErrorEvent", "UIEvent", "EVENT_KINDS",
            "parse_event", "ui_event_adapter", "ui_events_json_schema"]  # fmt: skip
 
@@ -539,6 +539,44 @@ class TaskComplete(EventBase):
     grasp_mode: str | None = None
 
 
+class ApprovalRequest(EventBase):
+    """Approval mode: the run is paused before an execution step until the user approves or rejects it in the page.
+
+    ``approval_id`` names the request (the page answers ``POST /api/approval/<id>``); ``tool`` / ``args`` = the call
+    about to run, ``summary`` one line, ``details`` what the user should see (plan text, target, DreamControl prompt,
+    sim-gate result, ...).
+
+    Example:
+        >>> ApprovalRequest(run_id="r", seq=0, t_wall=0.0, approval_id="a1", tool="press_button_stand",
+        ...                 args={"object_id": "box_1"}, summary="press box_1").kind
+        'approval_request'
+    """
+
+    kind: Literal["approval_request"] = "approval_request"
+    approval_id: str
+    tool: str
+    args: dict[str, Any] = Field(default_factory=dict)
+    summary: str = ""
+    details: dict[str, Any] = Field(default_factory=dict)
+
+
+class ApprovalResult(EventBase):
+    """The answer to an :class:`ApprovalRequest`: ``decision`` ``approved`` / ``rejected``, ``by`` ``user`` or
+    ``approval off`` (the mode was switched off while it waited), the user's ``note``.
+
+    Example:
+        >>> ApprovalResult(run_id="r", seq=1, t_wall=0.0, approval_id="a1", decision="rejected", by="user", note="wrong box").decision
+        'rejected'
+    """
+
+    kind: Literal["approval_result"] = "approval_result"
+    approval_id: str
+    decision: Literal["approved", "rejected"]
+    by: str = "user"
+    note: str | None = None
+    wait_s: float | None = Field(default=None, ge=0.0)
+
+
 class ErrorEvent(EventBase):
     """An error outside a tool result (provider failure, a reply without a tool call, an episode crash).
 
@@ -555,7 +593,8 @@ class ErrorEvent(EventBase):
 
 UIEvent = Annotated[
     Union[SessionState, UserMessage, AgentPrompt, AgentText, ToolCallStart, ToolCallResult, SkillStart, SkillResult, PerceptionResult,
-          SkillStage, SensorCall, GenerationStatus, MotionProgress, DetectorStatus, VideoEvent, TaskComplete, ErrorEvent],
+          SkillStage, SensorCall, GenerationStatus, MotionProgress, DetectorStatus, VideoEvent, ApprovalRequest, ApprovalResult,
+          TaskComplete, ErrorEvent],
     Field(discriminator="kind"),
 ]  # fmt: skip
 

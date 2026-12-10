@@ -881,6 +881,78 @@ if (typeof document !== "undefined") (function page() {
   }
 
   // ------------------------------------------------------------------------------------------- event handling
+  // ------------------------------------------------------------------------------------------- approval mode
+  // approval_request: the run (scripts/real/ui_run.py) waits before an execution step; the buttons answer through
+  // POST /api/approval/<id>, the run then writes approval_result (which closes the card here).
+  function renderApproval(ev) {
+    S.approvals = S.approvals || {};
+    const c = el("div", "approval");
+    c.appendChild(el("div", "approval-head", "Approval needed: " + ev.tool + "(" + Object.entries(ev.args || {}).map(([k, v]) => k + "=" + fmtValue(v)).join(", ") + ")"));
+    if (ev.summary) c.appendChild(el("div", "small", ev.summary));
+    const tbl = el("table", "approval-details");
+    for (const [k, v] of Object.entries(ev.details || {})) {
+      const tr = el("tr");
+      tr.appendChild(el("th", null, k.replace(/_/g, " ")));
+      tr.appendChild(el("td", null, typeof v === "string" ? v : JSON.stringify(v, null, 1)));
+      tbl.appendChild(tr);
+    }
+    c.appendChild(tbl);
+    const row = el("div", "approval-row");
+    const note = el("input"); note.type = "text"; note.placeholder = "note for Claude (why, what instead)";
+    const ok = el("button", "primary", "Approve"), no = el("button", "danger", "Reject");
+    const status = el("span", "small muted", S.live ? "the robot waits for you" : "(recorded run)");
+    async function answer(decision) {
+      ok.disabled = no.disabled = true;
+      status.textContent = "sending...";
+      try {
+        const r = await fetch("/api/approval/" + encodeURIComponent(ev.approval_id), { method: "POST",
+          headers: { "Content-Type": "application/json", "X-AH-UI": "1" }, body: JSON.stringify({ decision, note: note.value || null }) });
+        const b = await r.json();
+        status.textContent = r.ok ? decision + " (waiting for the run)" : (b.error || "failed");
+        if (!r.ok) ok.disabled = no.disabled = false;
+      } catch (e) { status.textContent = "failed: " + e; ok.disabled = no.disabled = false; }
+    }
+    ok.onclick = () => answer("approved");
+    no.onclick = () => answer("rejected");
+    if (!S.live) ok.disabled = no.disabled = note.disabled = true;
+    row.append(note, ok, no, status);
+    c.appendChild(row);
+    S.approvals[ev.approval_id] = { card: c, ok, no, note, status };
+    addChat(c);
+  }
+  function decideApproval(ev) {
+    const a = (S.approvals || {})[ev.approval_id];
+    if (!a) { addChat(el("div", "bubble note", "approval " + ev.approval_id + ": " + ev.decision)); return; }
+    a.ok.disabled = a.no.disabled = a.note.disabled = true;
+    a.card.classList.add(ev.decision === "approved" ? "approved" : "rejected");
+    a.status.textContent = ev.decision + " by " + ev.by + (ev.note ? ": " + ev.note : "") + (ev.wait_s !== null && ev.wait_s !== undefined ? " · waited " + Math.round(ev.wait_s) + " s" : "");
+  }
+  function showApprovalToggle(h) {
+    const b = $("btn-approval");
+    if (!h.real) { b.classList.add("hidden"); return; }
+    b.classList.remove("hidden");
+    b.textContent = "Approval: " + (h.real.approval ? "ON" : "OFF");
+    b.classList.toggle("on", !!h.real.approval);
+    b.onclick = async () => {
+      const r = await fetch("/api/approval_mode", { method: "POST", headers: { "Content-Type": "application/json", "X-AH-UI": "1" },
+        body: JSON.stringify({ on: !h.real.approval }) });
+      if (r.ok) { h.real.approval = (await r.json()).approval; showApprovalToggle(h); }
+    };
+  }
+  function setupHeadCamera(cam) {  // the robot head camera, all the time (not only at perception steps)
+    const p = $("headcam-panel");
+    if (!cam) { p.classList.add("hidden"); return; }
+    p.classList.remove("hidden");
+    const img = $("headcam-img");
+    if (!img.src) img.src = "/real/camera.mjpg";
+    img.onerror = () => { setTimeout(() => { img.src = "/real/camera.mjpg?t=" + Date.now(); }, 2000); };
+    const info = c => (c.source || "") + (c.measured_fps ? " · " + c.measured_fps + " fps" : c.fps ? " · " + c.fps + " fps" : "") + (c.error ? " · " + c.error : "");
+    $("headcam-info").textContent = info(cam);
+    if (!S.camTimer) S.camTimer = setInterval(async () => {
+      try { const r = await (await fetch("/api/run")).json(); if (r.head_camera) $("headcam-info").textContent = info(r.head_camera); } catch (e) { /* retry */ }
+    }, 3000);
+  }
+
   function handle(ev) {
     if (ev.seq <= S.lastSeq) return;
     S.lastSeq = ev.seq;
@@ -893,9 +965,11 @@ if (typeof document !== "undefined") (function page() {
         setPill(ev.state);
         const m = /provider=([^\s,]+)/.exec(ev.detail || "");
         if (m) { S.provider = m[1]; showAgent(); }
-        if (ev.state !== "running") addChat(el("div", "bubble note", "session " + ev.state + (ev.detail ? " (" + ev.detail + ")" : "")));
+        if (ev.state !== "running" && ev.state !== "paused") addChat(el("div", "bubble note", "session " + ev.state + (ev.detail ? " (" + ev.detail + ")" : "")));
         break;
       }
+      case "approval_request": renderApproval(ev); break;
+      case "approval_result": decideApproval(ev); break;
       case "user_message": addChat(el("div", "bubble user", ev.text)); break;
       case "agent_prompt": renderPrompt(ev); startThinking(ev); break;
       case "agent_text": {
@@ -1083,7 +1157,10 @@ if (typeof document !== "undefined") (function page() {
       worldState: { holding: null, placed: {} }, perObject: null, nCalls: 0, nFail: 0, turn: 0, tWall: 0, nDetectors: 0,
       stateRows: [], stateNext: 0, prompts: {}, connectT: null, lagMs: null, provider: null, model: null, lastPerceiveSeq: -1 });
     stopThinking();
-    $("chat").textContent = "";
+    S.approvals = {};
+    if (S.harness && S.harness.real && $("chat").childNodes.length) {  // real robot: one chat across commands
+      $("chat").appendChild(el("div", "chat-sep", "new command"));
+    } else $("chat").textContent = "";
     $("detector-chips").textContent = "";
     $("detector-chips").appendChild(el("span", "muted small", "none yet"));
     $("lag-box").classList.add("hidden");
@@ -1099,6 +1176,7 @@ if (typeof document !== "undefined") (function page() {
     $("mode-badge").textContent = run.mode;
     S.live = run.mode === "live";
     $("mode-badge").classList.toggle("live", S.live);
+    setupHeadCamera(run.head_camera);
   }
 
   async function startLive(run) {
@@ -1118,7 +1196,7 @@ if (typeof document !== "undefined") (function page() {
     const j = h.job;
     if (!j) return "";
     const t = (j.t_end || nowServer()) - j.t_start;
-    return "GPU " + j.gpu + " · " + j.run_dir + " · " + j.state + (j.exit_code !== null && j.exit_code !== undefined ? " (exit " + j.exit_code + ")" : "") + " · " + Math.round(t) + " s";
+    return (j.gpu === null || j.gpu === undefined ? (h.real ? (h.real.dry_run ? "dry run" : "real G1") : "local") : "GPU " + j.gpu) + " · " + j.run_dir + " · " + j.state + (j.exit_code !== null && j.exit_code !== undefined ? " (exit " + j.exit_code + ")" : "") + " · " + Math.round(t) + " s";
   }
   function showHarness(h) {
     S.harness = h;
@@ -1128,6 +1206,8 @@ if (typeof document !== "undefined") (function page() {
     $("layout").disabled = h.busy;
     $("btn-stop").classList.toggle("hidden", !h.busy);
     $("job-info").textContent = jobLine(h);
+    for (const b of $("quick-actions").querySelectorAll("button")) b.disabled = h.busy;
+    showApprovalToggle(h);
   }
   async function refreshHarness() {
     try {
@@ -1143,6 +1223,22 @@ if (typeof document !== "undefined") (function page() {
     $("instruction").maxLength = h.max_instruction_chars;
     $("composer-note").textContent = "Claude (" + h.agent + ") gets this text as its task, then calls skills on " + h.task +
       " in Isaac on one of GPUs " + h.gpus.join(", ") + ".";
+    if (h.real) {  // the real G1: a chat with the robot (one command per run; the history stays)
+      lay.classList.add("hidden");
+      $("chat-title").textContent = "Chat with the robot";
+      $("chat-sub").textContent = "your commands, Claude's plan and reasoning, every sensor it reads and every step, in order";
+      $("btn-start").textContent = "Send";
+      $("composer-note").textContent = (h.real.dry_run ? "DRY RUN (no robot): " : "Real G1: ") + "Claude plans from the head camera and the joint state; " +
+        "each step: perceive -> DreamControl -> checks -> sim gate -> robot (" + h.real.execute + "). Approval mode pauses before every step.";
+      const qa = $("quick-actions");
+      qa.textContent = "";
+      for (const a of h.real.actions || []) {  // fixed commands: same approval -> checks -> sim gate -> robot path
+        const b = el("button", "quick", a.label); b.type = "button"; b.title = a.text;
+        b.onclick = () => startAction(a);
+        qa.appendChild(b);
+      }
+      qa.classList.toggle("hidden", !(h.real.actions || []).length);
+    }
     $("composer").onsubmit = e => { e.preventDefault(); startRun(); };
     $("instruction").onkeydown = e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); startRun(); } };
     $("btn-stop").onclick = stopRun;
@@ -1163,6 +1259,14 @@ if (typeof document !== "undefined") (function page() {
       $("composer-error").textContent = msg;
       return;
     }
+    stats.runs.push(body.job);
+    await beginRun();
+  }
+  async function startAction(a) {
+    $("composer-error").textContent = "";
+    const r = await fetch("/api/action", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: a.name }) });
+    const body = await r.json();
+    if (!r.ok) { $("composer-error").textContent = body.error || ("start failed (" + r.status + ")"); return; }
     stats.runs.push(body.job);
     await beginRun();
   }
@@ -1208,7 +1312,7 @@ if (typeof document !== "undefined") (function page() {
         for (const id of ["speed", "btn-restart"]) $(id).closest("label, button").classList.add("hidden");
         $("btn-play").classList.add("hidden");
         setConn("idle"); counters(); renderVerdicts(); drawScene();
-        addChat(el("div", "bubble note", "Type a task below and press Start: a sort run starts in Isaac with Claude as the agent."));
+        addChat(el("div", "bubble note", run.harness.real ? "Type a command for the robot below (or press a quick action): Claude plans it from the head camera; with approval on, every step waits for you." : "Type a task below and press Start: a sort run starts in Isaac with Claude as the agent."));
         return;
       }
       await startLive(run);  // a page opened (or reloaded) during or after a run shows that run

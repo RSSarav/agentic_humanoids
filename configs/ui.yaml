@@ -222,7 +222,23 @@ harness:                    # --harness (chat page that starts a sort run; pytho
   stop_grace_s: 10.0        # Stop: SIGTERM to the job's process group, SIGKILL after this
   job_poll_s: 1.0           # how often the server checks that the job is still alive (an exit without task_complete is shown)
   example: "sort the cubes into the buckets by colour"   # placeholder of the chat box
-skills:                     # how the page labels each tool call (the project's wording): Claude orchestrates by calling skills
+real:                       # --real (live real-G1 page; python -m agentic_humanoids.ui --real [--dry-run]; ui.real_launcher)
+  python: ""                # interpreter of each run ("" = the UI server's own python; else repo-relative or absolute)
+  script: scripts/real/ui_run.py        # launched as: <script> --instruction=<typed text> --out <runs_subdir>/<run> ...
+  runs_subdir: runs/real    # each run: runs/real/<run_prefix><YYYYmmdd_HHMMSS>/ (a normal plan folder: g1_task.sh push/review work)
+  run_prefix: ui_
+  execute: push             # after a ready plan + sim gate: none | push (copy to the robot) | stream (push + play: the robot MOVES)
+  approval_default: true    # approval mode at server start (header toggle): each execution step waits for Approve / Reject
+  sim_gate: true            # run scripts/real/sim_gate.sh on each planned step (also needs configs/real/g1_real.yaml sim_gate.enabled)
+  extra_args: []            # appended to the ui_run.py command (e.g. ["--set", "agent.provider=mock"])
+  camera_fps: 5.0           # head-camera panel rate (the UI polls cam_stream.py /color.jpg on the robot; AH_ROBOT_CAM_URL)
+  camera_jpeg_quality: 80   # dry-run frames re-encoded at this quality
+  camera_stale_s: 5.0       # a robot frame older than this is not shown (the panel says the stream stopped)
+  dry_run_frames: ""        # dry run: folder of recorded rgbd.npz (+ lowstate.npz) or .jpg frames; "" = the synthetic scene
+  stop_grace_s: 10.0        # Stop: SIGTERM to the run's process group, SIGKILL after this
+  max_instruction_chars: 500
+  example: "touch the orange box"       # placeholder of the chat box
+skills:                    # how the page labels each tool call (the project's wording): Claude orchestrates by calling skills
   kinds:                    # kind -> label and what does the work
     perception: {label: "perception skill", how: "the perception backend reports the scene graph"}
     dc_sonic: {label: "DC-SONIC motion", how: "DreamControl generates, SONIC tracks"}
@@ -241,3 +257,7 @@ skills:                     # how the page labels each tool call (the project's 
     return_to_ready: {kinds: [ready], detail: "arms back to the ready posture between place and the next pick"}
     done: {kinds: [terminal], detail: "Claude says the task is finished"}
     report_infeasible: {kinds: [terminal], detail: "Claude says the task cannot be done"}
+    capture: {kinds: [perception], detail: "real G1: one head D435i RGB-D frame + averaged rt/lowstate (read-only)"}
+    press_button_stand: {kinds: [dc_sonic], detail: "real G1: DreamControl press (API-1) exported for the deploy, gantry checks, sim gate"}
+    walk_to: {kinds: [dc_sonic], detail: "real G1: SONIC planner walk until the object is in reach"}
+    execute_on_robot: {kinds: [dc_sonic], detail: "real G1: copy the checked plan to the robot (push) and, if configured, play it (stream)"}

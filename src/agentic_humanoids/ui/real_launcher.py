@@ -1,0 +1,201 @@
+"""Start and stop a real-G1 agent run for the chat page (``--real``): one local process per typed instruction.
+
+:class:`RealLauncher` is the real-robot counterpart of :class:`~agentic_humanoids.ui.launcher.JobLauncher` (same
+:class:`~agentic_humanoids.ui.launcher.Launcher` protocol, so :class:`~agentic_humanoids.ui.harness.Harness`, the
+routes and the page are unchanged). It runs ``scripts/real/ui_run.py`` on this machine (the Legion: planning, sim gate
+and the robot network are local) instead of a GPU job:
+
+* the typed text goes to the run unchanged as one ``--instruction=<text>`` argument (never through a shell);
+* each run gets a new plan folder ``<real.runs_subdir>/<real.run_prefix><YYYYmmdd_HHMMSS>/`` that ``ui_run.py``
+  fills (``events.jsonl`` for the page; ``summary.json``, ``step*/`` for ``g1_task.sh``); its output is ``job.log``;
+* the process starts in its own session (process group); Stop sends SIGTERM to that group only (SIGKILL after
+  ``real.stop_grace_s``);
+* ``dry_run=True`` adds ``--dry-run`` (no robot: recorded / synthetic capture, nothing sent).
+
+Example (a stub stands in for ``subprocess.Popen``)::
+
+    >>> import tempfile
+    >>> from agentic_humanoids.ui.config import RealUIConfig
+    >>> class P:
+    ...     pid = 4242
+    ...     def __init__(self, argv, **kw): P.argv = argv
+    ...     def poll(self): return None
+    >>> L = RealLauncher(RealUIConfig(), root=Path(tempfile.mkdtemp()), dry_run=True, popen=P, clock=lambda: 0.0)
+    >>> job = L.start(RunRequest(instruction="touch the orange box"))
+    >>> job.name, job.pid, job.gpu, [x for x in P.argv if x.startswith("--instruction")], "--dry-run" in P.argv
+    ('ui_19700101_000000', 4242, None, ['--instruction=touch the orange box'], True)
+    >>> L.status_extra()["real"]["dry_run"]
+    True
+"""
+
+from __future__ import annotations
+
+import os
+import signal
+import subprocess
+import sys
+import time
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+from agentic_humanoids.ui.config import RealUIConfig
+from agentic_humanoids.ui.launcher import Job, LaunchError, RunRequest
+
+__all__ = ["RealLauncher", "real_argv"]
+
+
+def real_argv(cfg: RealUIConfig, root: Path, req: RunRequest, run_dir: Path, *, dry_run: bool,
+              frames: str | None = None, approval: bool | None = None) -> list[str]:  # fmt: skip
+    """The run's command: ``<python> scripts/real/ui_run.py --instruction=<text> --out <run_dir> --execute <mode>``,
+    plus ``--dry-run [--frames <dir>]`` / ``--no-gate`` / ``extra_args``.
+
+    Example:
+        >>> a = real_argv(RealUIConfig(), Path("/r"), RunRequest(instruction="--help; rm -rf x"), Path("/r/runs/real/ui_1"), dry_run=True)
+        >>> a[1:], a[0] == sys.executable
+        (['/r/scripts/real/ui_run.py', '--instruction=--help; rm -rf x', '--out', '/r/runs/real/ui_1', '--execute', 'push', '--approval', 'on', '--dry-run'], True)
+    """
+    py = cfg.python or sys.executable
+    if cfg.python and not Path(py).is_absolute():
+        py = str(root / py)
+    on = cfg.approval_default if approval is None else approval
+    argv = [py, str(root / cfg.script), f"--instruction={req.instruction}", "--out", str(run_dir), "--execute", cfg.execute,
+            "--approval", "on" if on else "off"]
+    if req.action:  # a quick-action button: --action <name> (the label is the chat text)
+        argv += ["--action", req.action]
+    if dry_run:
+        argv.append("--dry-run")
+        if frames:
+            argv += ["--frames", frames]
+    if not cfg.sim_gate:
+        argv.append("--no-gate")
+    return argv + list(cfg.extra_args)
+
+
+class RealLauncher:
+    """Runs ``scripts/real/ui_run.py`` locally, one run at a time (see module docstring).
+
+    Args:
+        cfg: the ``real`` block of ``configs/ui.yaml``.
+        root: repository root (default ``common.runs.repo_root``).
+        dry_run: no robot (adds ``--dry-run``).
+        popen / killpg / clock: injectable for tests.
+
+    Example: see the module docstring.
+    """
+
+    def __init__(self, cfg: RealUIConfig, root: Path | None = None, *, dry_run: bool = False, popen: Any = subprocess.Popen,
+                 killpg: Callable[[int, int], None] = os.killpg, clock: Callable[[], float] = time.time) -> None:  # fmt: skip
+        from agentic_humanoids.common.runs import repo_root
+
+        self.cfg, self.dry_run = cfg, dry_run
+        self.root = Path(root) if root is not None else repo_root()
+        self.popen, self.killpg, self.clock = popen, killpg, clock
+        self.procs: dict[str, Any] = {}
+        self.last_argv: list[str] = []
+        self.approval_on = cfg.approval_default  # the page's toggle (ui.server POST /api/approval_mode)
+
+    def _frames(self) -> str | None:
+        f = self.cfg.dry_run_frames
+        if not f:
+            return None
+        return str(Path(f) if Path(f).is_absolute() else self.root / f)
+
+    def start(self, req: RunRequest) -> Job:
+        """Start ``ui_run.py`` for ``req`` in a new plan folder; raises :class:`LaunchError` when it cannot start.
+
+        Example: see the module docstring.
+        """
+        now = self.clock()
+        name = self.cfg.run_prefix + time.strftime("%Y%m%d_%H%M%S", time.localtime(now))
+        run_dir = self.root / self.cfg.runs_subdir / name
+        if run_dir.exists():
+            raise LaunchError(f"run folder {name} already exists (two starts within one second?)")
+        run_dir.mkdir(parents=True)
+        log = run_dir / "job.log"
+        argv = real_argv(self.cfg, self.root, req, run_dir, dry_run=self.dry_run, frames=self._frames(), approval=self.approval_on)
+        self.last_argv = argv
+        env = dict(os.environ, AH_ROOT=str(self.root), PYTHONPATH=str(self.root / "src"), PYTHONUNBUFFERED="1")
+        try:
+            with log.open("w") as fh:
+                p = self.popen(argv, cwd=str(self.root), env=env, stdout=fh, stderr=subprocess.STDOUT,
+                               stdin=subprocess.DEVNULL, start_new_session=True)  # fmt: skip
+        except OSError as e:
+            raise LaunchError(f"could not start {self.cfg.script}: {e}", [{"gpu": None, "exit_code": None, "message": str(e)[:300]}]) from e
+        self.procs[name] = p
+        return Job(name=name, run_dir=run_dir, gpu=None, pid=p.pid, log=log, instruction=req.instruction, layout=req.layout,
+                   t_start=now)  # fmt: skip
+
+    def poll(self, job: Job) -> Job:
+        """Mark an ended run ``exited`` with its exit code.
+
+        Example:
+            >>> from agentic_humanoids.ui.config import RealUIConfig
+            >>> L = RealLauncher(RealUIConfig(), clock=lambda: 5.0)
+            >>> class Done:
+            ...     def poll(self): return 0
+            >>> L.procs["r"] = Done()
+            >>> j = Job(name="r", run_dir=Path("r"), gpu=None, pid=1, log=Path("r/job.log"), instruction="x", layout=0, t_start=0.0)
+            >>> L.poll(j).state, j.exit_code, j.t_end
+            ('exited', 0, 5.0)
+        """
+        p = self.procs.get(job.name)
+        if job.state == "running" and p is not None:
+            rc = p.poll()
+            if rc is not None:
+                job.state, job.exit_code, job.t_end = "exited", int(rc), self.clock()
+        return job
+
+    def stop(self, job: Job) -> Job:
+        """SIGTERM the run's process group, SIGKILL after ``stop_grace_s``.
+
+        Example (a real child in its own session stands in for a run)::
+
+            >>> from agentic_humanoids.ui.config import RealUIConfig
+            >>> p = subprocess.Popen(["sleep", "30"], start_new_session=True)
+            >>> L = RealLauncher(RealUIConfig(stop_grace_s=0.5)); L.procs["r"] = p
+            >>> j = Job(name="r", run_dir=Path("r"), gpu=None, pid=p.pid, log=Path("r/job.log"), instruction="x", layout=0, t_start=0.0)
+            >>> L.stop(j).state, p.returncode
+            ('stopped', -15)
+        """
+        p = self.procs.get(job.name)
+        if job.state != "running" or p is None:
+            return job
+        for sig in (signal.SIGTERM, signal.SIGKILL):
+            try:
+                self.killpg(p.pid, sig)
+            except ProcessLookupError:
+                break
+            try:
+                p.wait(timeout=self.cfg.stop_grace_s)
+                break
+            except subprocess.TimeoutExpired:
+                continue
+        job.state, job.exit_code, job.t_end = "stopped", p.poll(), self.clock()
+        return job
+
+    def actions(self) -> list[dict[str, str]]:
+        """The quick-action buttons (``configs/real/quick_actions.yaml``): ``[{name, label, text, kind}]``; ``[]`` when
+        the file cannot be read.
+
+        Example:
+            >>> [a["label"] for a in RealLauncher(RealUIConfig()).actions()]
+            ['Stand', 'Raise right arm']
+        """
+        try:
+            from agentic_humanoids.real.quick_actions import load_quick_actions
+
+            return [{"name": k, "label": str(v.get("label", k)), "text": str(v.get("text", "")), "kind": str(v.get("kind"))}
+                    for k, v in load_quick_actions().items()]  # fmt: skip
+        except Exception:  # noqa: BLE001 - no buttons rather than no page
+            return []
+
+    def status_extra(self) -> dict[str, Any]:
+        """What the page needs to label a real run (merged into ``/api/run`` ``harness``).
+
+        Example: see the module docstring.
+        """
+        return {"real": {"dry_run": self.dry_run, "execute": "none (dry run)" if self.dry_run else self.cfg.execute,
+                         "sim_gate": self.cfg.sim_gate and not self.dry_run, "runs_subdir": self.cfg.runs_subdir,
+                         "approval": self.approval_on, "actions": self.actions()},
+                "example": self.cfg.example, "max_instruction_chars": self.cfg.max_instruction_chars}  # fmt: skip

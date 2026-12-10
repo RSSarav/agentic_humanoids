@@ -14,11 +14,13 @@ Example:
 
 from __future__ import annotations
 
+from typing import Literal
+
 from pydantic import Field, model_validator
 
 from agentic_humanoids.schemas.base import AHModel
 
-__all__ = ["ServerConfig", "ReplayConfig", "LiveConfig", "CanvasConfig", "HarnessConfig", "SkillKind", "ToolLabel",
+__all__ = ["ServerConfig", "ReplayConfig", "LiveConfig", "CanvasConfig", "HarnessConfig", "RealUIConfig", "SkillKind", "ToolLabel",
            "SkillsConfig", "UIConfig", "load_ui_config"]
 
 
@@ -147,6 +149,31 @@ class HarnessConfig(AHModel):
         return self
 
 
+class RealUIConfig(AHModel):
+    """``real`` block: the live real-G1 page (``--real``; :mod:`agentic_humanoids.ui.real_launcher`).
+
+    Example:
+        >>> r = RealUIConfig(); r.script, r.execute, r.camera_fps, r.runs_subdir
+        ('scripts/real/ui_run.py', 'push', 5.0, 'runs/real')
+    """
+
+    python: str = ""
+    script: str = "scripts/real/ui_run.py"
+    runs_subdir: str = "runs/real"
+    run_prefix: str = "ui_"
+    execute: Literal["none", "push", "stream"] = "push"
+    sim_gate: bool = True
+    approval_default: bool = True
+    extra_args: list[str] = Field(default_factory=list)
+    camera_fps: float = Field(default=5.0, gt=0.0, le=30.0, allow_inf_nan=False)
+    camera_jpeg_quality: int = Field(default=80, ge=1, le=100)
+    camera_stale_s: float = Field(default=5.0, gt=0.0, allow_inf_nan=False)
+    dry_run_frames: str = ""
+    stop_grace_s: float = Field(default=10.0, ge=0.0, allow_inf_nan=False)
+    max_instruction_chars: int = Field(default=500, ge=1)
+    example: str = "touch the orange box"
+
+
 class SkillKind(AHModel):
     """One kind of skill as the page names it (``label``) and what does the work (``how``).
 
@@ -212,6 +239,7 @@ class UIConfig(AHModel):
     live: LiveConfig = Field(default_factory=LiveConfig)
     canvas: CanvasConfig = Field(default_factory=CanvasConfig)
     harness: HarnessConfig = Field(default_factory=HarnessConfig)
+    real: RealUIConfig = Field(default_factory=RealUIConfig)
     skills: SkillsConfig = Field(default_factory=SkillsConfig)
     sim3d: Sim3DConfig = Field(default_factory=Sim3DConfig)
 
@@ -227,4 +255,4 @@ def load_ui_config(overrides: list[str] | None = None) -> UIConfig:
     from agentic_humanoids.common.config import load_config_dict
 
     raw = load_config_dict("ui", overrides)
-    return UIConfig(**{k: raw.get(k) or {} for k in ("server", "replay", "live", "canvas", "harness", "skills", "sim3d")})
+    return UIConfig(**{k: raw.get(k) or {} for k in ("server", "replay", "live", "canvas", "harness", "real", "skills", "sim3d")})

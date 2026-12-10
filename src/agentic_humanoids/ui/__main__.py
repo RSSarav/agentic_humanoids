@@ -14,6 +14,14 @@ Example:
     'runs/ui/live_sort/t200_sort_L0_s0'
     >>> parse_args(["--harness", "--set", "harness.gpus=[9]"]).harness
     True
+    >>> a = parse_args(["--real", "--dry-run"]); a.real, a.dry_run
+    (True, True)
+
+``--real`` serves the same chat page for the real G1 (one command on the Legion, docs/real_robot.md "Live UI"): each
+typed instruction runs ``scripts/real/ui_run.py`` here (capture -> perceive -> Claude -> API-1 -> sim gate -> push /
+stream, every step streamed to the chat), and a side panel shows the robot head camera continuously (MJPEG of
+``cam_stream.py`` on the robot, ``AH_ROBOT_CAM_URL`` in ``configs/real/hosts.env``). ``--real --dry-run``: no robot
+(recorded or synthetic frames; nothing sent).
 """
 
 from __future__ import annotations
@@ -34,6 +42,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     mode.add_argument("--replay", default=None, help="finished run folder holding events.jsonl (e.g. runs/ui/<run>)")
     mode.add_argument("--live", default=None, help="run folder an episode is writing now (may not exist yet)")
     mode.add_argument("--harness", action="store_true", help="chat page that starts a sort run (harness block of configs/ui.yaml)")
+    mode.add_argument("--real", action="store_true", help="chat page that runs the real G1 agent + live head camera (real block)")
+    ap.add_argument("--dry-run", action="store_true", help="with --real: no robot (recorded / synthetic frames, nothing sent)")
     ap.add_argument("--host", default=None, help="bind address (default server.host)")
     ap.add_argument("--port", type=int, default=None, help="port (default server.port)")
     ap.add_argument("--speed", type=float, default=None, help="replay speed (default replay.speed; 0 = instant)")
@@ -55,6 +65,29 @@ def main(argv: list[str] | None = None) -> int:
     host, port = a.host or cfg.server.host, a.port or cfg.server.port
     import uvicorn
 
+    if a.real:
+        from agentic_humanoids.real.config import load_hosts
+        from agentic_humanoids.real.head_camera import head_camera
+        from agentic_humanoids.ui.harness import Harness
+        from agentic_humanoids.ui.real_launcher import RealLauncher
+
+        rc = cfg.real
+        hosts = load_hosts()
+        url = hosts.get("AH_ROBOT_CAM_URL") or None
+        rs = (hosts.get("AH_ROBOT_RS_HOST", ""), int(hosts.get("AH_ROBOT_RS_PORT") or 5005))
+        frames = rc.dry_run_frames or None
+        try:
+            cam = head_camera(a.dry_run, url, frames, rc.camera_fps, rc.camera_jpeg_quality, rs=rs)
+        except ValueError as e:
+            print(f"ui: {e} (or start with --dry-run)", file=sys.stderr)
+            return 2
+        if not a.dry_run:
+            cam.stale_s = rc.camera_stale_s
+        app = create_app(cfg=cfg, harness=Harness(cfg, RealLauncher(rc, dry_run=a.dry_run)), head_camera=cam)
+        print(f"ui: real G1 page ({'DRY RUN: no robot, ' + cam.describe()['source'] + ' frames' if a.dry_run else 'head camera ' + cam.describe()['source']}; "
+              f"after a ready plan: {'nothing sent' if a.dry_run else rc.execute}) at http://{host}:{port}", flush=True)  # fmt: skip
+        uvicorn.run(app, host=host, port=port, log_level="warning")
+        return 0
     if a.harness:
         from agentic_humanoids.ui.harness import Harness
         from agentic_humanoids.ui.launcher import JobLauncher
