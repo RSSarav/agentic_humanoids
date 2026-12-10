@@ -102,7 +102,7 @@ def add_stages(events: list[dict[str, Any]], run_dir: str | Path | None, n_max: 
             else:
                 info["calls"].append(rid)
                 tel = load_telemetry(d / "telemetry.npz")
-            for f in stages_for_result(res, tel, fi, cams, n_max):
+            for f in stages_for_result(res, tel, fi, cams, n_max, t_start=starts.get(rid, {}).get("t_sim")):
                 put(f, _env(e))
         out.append(dict(e))
         if k == "perception_result" and not have_perception:

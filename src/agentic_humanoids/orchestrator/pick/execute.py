@@ -511,6 +511,7 @@ def _run_pick(req: SkillRequest, rt: PickRuntime, prof: str, closed: bool, extra
     t1 = time.time()
     _running(rt, req, "track", f"SONIC tracking the pick reference ({len(ref.q)} frames)" + (" with the pick servo" if servo else ""))
     seg = sim.execute(ref, name="pick", align=True, on_step=servo, max_s=pc.execution.max_segment_s)
+    extra["pick_segment"] = {"start_step": seg.start_step, "steps": seg.steps}  # the UI's track/grasp stage window
     if not seg.terminated and pc.execution.hold_after_s > 0:
         h = sim.hold(pc.execution.hold_after_s, name="pick_hold")
         seg.terminated = h.terminated

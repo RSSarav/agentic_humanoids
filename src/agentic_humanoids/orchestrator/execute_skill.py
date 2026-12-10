@@ -327,7 +327,7 @@ def execute_skill(req: SkillRequest, runtime: OrchestratorRuntime, *, closed_loo
         except Exception as e:  # noqa: BLE001 - API boundary
             return _result(req, ExecutionStatus.ERROR, error=from_exception(e, stage="execute_skill"),
                            timings={"total_s": time.time() - t0})  # fmt: skip
-    _guarded_emit(em, "skill_start", lambda: {
+    ev0 = _guarded_emit(em, "skill_start", lambda: {
         "request_id": req.request_id, "skill": req.skill_id, "object_id": req.object_id, "options": dict(req.options or {}),
         "target": None if req.target is None else req.target.model_dump(mode="json", exclude_none=True)})  # fmt: skip
     t0 = time.time()
@@ -338,7 +338,7 @@ def execute_skill(req: SkillRequest, runtime: OrchestratorRuntime, *, closed_loo
         res = _result(req, ExecutionStatus.ERROR, error=from_exception(e, stage="execute_skill"),
                       timings={"total_s": time.time() - t0})  # fmt: skip
     finally:
-        _emit_skill_end(em, req, res, path, time.time() - t0, runtime)
+        _emit_skill_end(em, req, res, path, time.time() - t0, runtime, t_start=getattr(ev0, "t_sim", None))
     return res
 
 
@@ -355,8 +355,9 @@ def _guarded_emit(em: Any, kind: str, fields: Callable[[], dict[str, Any]]) -> A
 
 
 def _emit_skill_end(em: Any, req: SkillRequest, res: ExecutionResult | None, path: str, duration_s: float,
-                    runtime: Any = None) -> None:  # fmt: skip
-    """The call's pipeline stages (``skill_stage``, :mod:`agentic_humanoids.orchestrator.stages`), then
+                    runtime: Any = None, t_start: float | None = None) -> None:  # fmt: skip
+    """The call's pipeline stages (``skill_stage``, :mod:`agentic_humanoids.orchestrator.stages`; telemetry rows
+    after ``t_start``, the sim time of the call's ``skill_start``), then
     ``detector_status`` per detector and the closing ``skill_result`` (a minimal one when the full payload cannot
     be built, so every ``skill_start`` has its ``skill_result``)."""
     from agentic_humanoids.orchestrator.events import _sim_of, detector_events, skill_result_fields
@@ -364,7 +365,8 @@ def _emit_skill_end(em: Any, req: SkillRequest, res: ExecutionResult | None, pat
 
     if res is not None:
         try:
-            emit_stages(em, result_stages(res, _sim_of(runtime) if runtime is not None else None, em.cfg.stage_series_max))
+            emit_stages(em, result_stages(res, _sim_of(runtime) if runtime is not None else None, em.cfg.stage_series_max,
+                                          t_start=t_start))
         except Exception as e:  # noqa: BLE001 - UI events must not break API-2
             if len(em.errors) < em.cfg.max_errors_kept:
                 em.errors.append(f"skill_stage: fields: {type(e).__name__}: {e}")

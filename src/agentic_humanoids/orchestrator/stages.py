@@ -151,16 +151,73 @@ def load_telemetry(path: str | Path | None) -> dict[str, np.ndarray] | None:
         return {k: z[k] for k in z.files}
 
 
-def track_numbers(tel: dict[str, np.ndarray] | None, side: str | None, n_max: int = 120,
-                  segment: str | None = None) -> tuple[dict[str, Any], dict[str, list] | None]:  # fmt: skip
-    """SONIC tracking numbers + plot series of one telemetry: per control step the arm joint tracking error (RMS of
-    measured - reference over the hand's 7 arm joints, deg; needs ``q_ref``), the whole-body RMS (deg) and the palm
-    height; rows of ``segment`` only when given (e.g. ``pick``).
+def call_rows(tel: dict[str, np.ndarray] | None, t_start: float | None = None,
+              step_start: int | None = None) -> dict[str, np.ndarray] | None:
+    """The rows of a telemetry that belong to one call. A call's ``telemetry.npz`` is CUMULATIVE since the last
+    reset (every earlier call of the run is in it) and its ``segment`` column is a counter (``0``, ``1``, ...), not
+    a name: keep the rows after ``t_start`` (the sim time of the call's ``skill_start``) and from ``step_start`` on.
+    Per-row arrays are sliced, the rest (``body_names``, ``object_ids``) kept. None in -> None out.
+
+    Example (rows at t = 0.02 .. 0.10; the call started at t = 0.06):
+        >>> tel = {"time_s": np.arange(1, 6) * 0.02, "step": np.arange(1, 6), "object_ids": np.array(["a", "b"])}
+        >>> c = call_rows(tel, t_start=0.06); c["step"].tolist(), c["object_ids"].tolist()
+        ([4, 5], ['a', 'b'])
+        >>> call_rows(tel, step_start=5)["step"].tolist()
+        [5]
+    """
+    if tel is None or "time_s" not in tel:
+        return tel
+    t = np.asarray(tel["time_s"], float)
+    keep = np.ones(len(t), bool)
+    if t_start is not None:
+        keep &= t > float(t_start) + 1e-6
+    if step_start is not None and "step" in tel:
+        keep &= np.asarray(tel["step"]) >= int(step_start)
+    if keep.all():
+        return tel
+    return {k: (np.asarray(v)[keep] if np.ndim(v) and len(v) == len(t) and k not in _NOT_ROWS else v) for k, v in tel.items()}
+
+
+_NOT_ROWS = ("body_names", "object_ids")
+
+
+def pick_start_step(tel: dict[str, np.ndarray] | None, extra: dict[str, Any], metrics: dict[str, Any]) -> int | None:
+    """First control step of the pick segment (``sim.execute(ref, name="pick")``) in a call's rows: the recorded
+    ``pick_segment.start_step`` when the result has it; else the start of the segment holding the grasp
+    (``attach_step`` / ``grasp_step``); else of the longest segment (the pick is the longest motion of a call: the
+    approach walks and the hold are shorter).
+
+    Example (segments 3 (approach, 2 rows) and 4 (pick, 4 rows); the attach is at step 13):
+        >>> tel = {"step": np.arange(10, 16), "segment": np.array(["3", "3", "4", "4", "4", "4"])}
+        >>> pick_start_step(tel, {}, {"attach_step": 13}), pick_start_step(tel, {}, {})
+        (12, 12)
+        >>> pick_start_step(tel, {"pick_segment": {"start_step": 11}}, {})
+        12
+    """
+    ps = extra.get("pick_segment") or {}
+    if ps.get("start_step") is not None:
+        return int(ps["start_step"]) + 1  # rows are recorded after each step: the segment's first row is start + 1
+    if tel is None or "step" not in tel or "segment" not in tel or not len(tel["step"]):
+        return None
+    steps, seg = np.asarray(tel["step"]), np.asarray(tel["segment"]).astype(str)
+    anchor = next((metrics.get(k) for k in ("attach_step", "grasp_step") if metrics.get(k) is not None), None)
+    if anchor is not None:
+        k = int(np.searchsorted(steps, int(anchor)))
+        if k < len(steps):
+            return int(steps[np.argmax(seg == seg[k])])
+    vals, counts = np.unique(seg, return_counts=True)
+    return int(steps[np.argmax(seg == vals[np.argmax(counts)])])
+
+
+def track_numbers(tel: dict[str, np.ndarray] | None, side: str | None,
+                  n_max: int = 120) -> tuple[dict[str, Any], dict[str, list] | None]:  # fmt: skip
+    """SONIC tracking numbers + plot series of the given telemetry rows (slice them to one call first:
+    :func:`call_rows`): per control step the arm joint tracking error (RMS of measured - reference over the hand's 7
+    arm joints, deg; needs ``q_ref``), the whole-body RMS (deg) and the palm height.
 
     Example (synthetic telemetry: a constant 1 deg error on the right arm):
         >>> n = 5; q = np.zeros((n, 29)); qr = q.copy(); qr[:, 22:29] = np.radians(1.0)
-        >>> tel = {"time_s": np.arange(n) * 0.02, "q": q, "q_ref": qr, "palm": np.zeros((n, 2, 3)),
-        ...        "segment": np.array(["pick"] * n)}
+        >>> tel = {"time_s": np.arange(n) * 0.02, "q": q, "q_ref": qr, "palm": np.zeros((n, 2, 3))}
         >>> nums, ser = track_numbers(tel, "right")
         >>> nums["arm_err_rms_deg_mean"], nums["arm_err_rms_deg_max"], nums["steps"], len(ser["t_s"])
         (1.0, 1.0, 5, 5)
@@ -168,10 +225,6 @@ def track_numbers(tel: dict[str, np.ndarray] | None, side: str | None, n_max: in
     if tel is None or "q" not in tel or len(tel["q"]) == 0:
         return {}, None
     keep = np.ones(len(tel["q"]), bool)
-    if segment is not None and "segment" in tel:
-        seg = np.asarray(tel["segment"]).astype(str)
-        if (seg == segment).any():
-            keep = seg == segment
     t = np.asarray(tel.get("time_s", np.arange(len(keep)) * 0.02), float)[keep]
     nums: dict[str, Any] = {"steps": int(keep.sum()), "t_start_s": float(t[0]), "t_end_s": float(t[-1])}
     ser: dict[str, list] = {"t_s": resample(t, n_max)}
@@ -216,14 +269,13 @@ def _status(ok: bool | None) -> str:
     return "skipped" if ok is None else ("ok" if ok else "failed")
 
 
-def _tel_window(tel: dict[str, np.ndarray] | None, segment: str) -> tuple[float | None, float | None]:
+def _tel_window(tel: dict[str, np.ndarray] | None, step_end: int | None = None) -> tuple[float | None, float | None]:
+    """(first, last) row time of ``tel``, rows before ``step_end`` only when given."""
     if tel is None or "time_s" not in tel:
         return None, None
     t = np.asarray(tel["time_s"], float)
-    if "segment" in tel:
-        seg = np.asarray(tel["segment"]).astype(str)
-        if (seg == segment).any():
-            t = t[seg == segment]
+    if step_end is not None and "step" in tel:
+        t = t[np.asarray(tel["step"]) < step_end]
     return (float(t[0]), float(t[-1])) if len(t) else (None, None)
 
 
@@ -238,9 +290,12 @@ def _step_time(tel: dict[str, np.ndarray] | None, step: Any) -> float | None:
 
 # ------------------------------------------------------------------------------------------------------------- pick
 def pick_stages(res: dict[str, Any], tel: dict[str, np.ndarray] | None = None, fi: FrameIndex | None = None,
-                cameras: list[str] | None = None, n_max: int = 120) -> list[dict[str, Any]]:  # fmt: skip
+                cameras: list[str] | None = None, n_max: int = 120,
+                t_start: float | None = None) -> list[dict[str, Any]]:  # fmt: skip
     """Stages of a ``pick_side_table`` / ``pick_ground`` result: approach, plan, generate, refine, track, grasp,
     verify (a stage whose data the result does not carry is left out; one that did not run is ``skipped``).
+    ``tel`` = the call's telemetry, ``t_start`` = the sim time of its ``skill_start`` (rows before it belong to
+    earlier calls: :func:`call_rows`).
 
     Example:
         >>> res = {"request_id": "c0", "skill_id": "pick_side_table", "status": "TASK_FAILED",
@@ -257,10 +312,12 @@ def pick_stages(res: dict[str, Any], tel: dict[str, np.ndarray] | None = None, f
     side = ex.get("hand") or (ex.get("grasp_plan") or {}).get("side")
     out: list[dict[str, Any]] = []
     S = lambda *a, **k: stage_fields(sk, *a, request_id=rid, **k)  # noqa: E731
+    tel = call_rows(tel, t_start)
+    s0 = pick_start_step(tel, ex, m)  # the approach walks are the rows before it, the pick (+ hold) the rows from it
 
     if ex.get("approach_final") or ex.get("approach"):
         fin = ex.get("approach_final") or {}
-        t0, t1 = _tel_window(tel, "approach0")
+        t0, t1 = _tel_window(tel, s0)  # (None, None) when the call did not walk
         f0, f1 = _frames(fi, t0, t1)
         out.append(S("approach", _status(fin.get("in_band", ex.get("approach_in_reach"))), title="Approach (walk into the pick band)",
                      summary=f"{ex.get('approach_walks', 0)} walk(s); object in band: {fin.get('in_band')} ({fin.get('reason')})",
@@ -319,14 +376,16 @@ def pick_stages(res: dict[str, Any], tel: dict[str, np.ndarray] | None = None, f
         if not blk:
             return out
     executed = m.get("executed")
-    nums, ser = track_numbers(tel, side, n_max, segment="pick")
+    ran = executed or m.get("fell")  # a pick that did not reach SONIC has no tracking rows of its own
+    nums, ser = track_numbers(call_rows(tel, step_start=s0), side, n_max) if ran else ({}, None)
     t0, t1 = nums.get("t_start_s"), nums.get("t_end_s")
     f0, f1 = _frames(fi, t0, t1)
     servo = ex.get("servo") or []
     sv = [s for s in servo if s.get("err_mm") is not None]
     if sv:
         ser = ser or {}
-        ser["servo_t_s"] = [_r(_step_time(tel, s.get("step"))) for s in sv]
+        # a servo log ``step`` is the loop index k inside the pick segment: its row is s0 + k
+        ser["servo_t_s"] = [None if s0 is None else _r(_step_time(tel, s0 + int(s.get("step", 0)))) for s in sv]
         ser["servo_err_mm"] = [_r(float(np.linalg.norm(s["err_mm"])), 1) for s in sv]
     out.append(S("track", "skipped" if not executed else ("failed" if m.get("fell") else "ok"),
                  title="SONIC tracking + in-loop IK corrections",
@@ -340,8 +399,12 @@ def pick_stages(res: dict[str, Any], tel: dict[str, np.ndarray] | None = None, f
                  images=_cam(cameras, "closeup", f1, "close-up camera at the end of the pick")))  # fmt: skip
     if not executed:
         return out
-    ge = next((e for e in ex.get("grasp_events") or [] if e.get("kind") == "attach"), None)
-    t_att = _step_time(tel, (ge or {}).get("step"))
+    att_step = m.get("attach_step")
+    if att_step is None:  # ``grasp_events`` are cumulative over the run: this call's last attach of its object
+        ge = [e for e in ex.get("grasp_events") or [] if e.get("kind") == "attach" and e.get("object_id") == ex.get("object_id")
+              and (s0 is None or (e.get("step") or 0) >= s0)]  # fmt: skip
+        att_step = ge[-1].get("step") if ge else None
+    t_att = _step_time(tel, att_step)
     f_att = None if fi is None else fi.frame_at(t_att)
     mode = ex.get("grasp_mode") or ""
     out.append(S("grasp", "ok" if m.get("attached") else "failed", title="Grasp (" + (mode.split(" ")[0] or "attach") + ")",
@@ -368,7 +431,8 @@ def pick_stages(res: dict[str, Any], tel: dict[str, np.ndarray] | None = None, f
 
 # ------------------------------------------------------------------------------------------------------------ place
 def place_stages(res: dict[str, Any], tel: dict[str, np.ndarray] | None = None, fi: FrameIndex | None = None,
-                 cameras: list[str] | None = None, n_max: int = 120) -> list[dict[str, Any]]:  # fmt: skip
+                 cameras: list[str] | None = None, n_max: int = 120,
+                 t_start: float | None = None) -> list[dict[str, Any]]:  # fmt: skip
     """Stages of a ``place`` result: plan (release point, IK), track (SONIC carries the arm), refine (release
     corrections: measured error per check), release, verify (container detector).
 
@@ -388,6 +452,7 @@ def place_stages(res: dict[str, Any], tel: dict[str, np.ndarray] | None = None, 
     side = ex.get("hand")
     S = lambda *a, **k: stage_fields(sk, *a, request_id=rid, **k)  # noqa: E731
     out: list[dict[str, Any]] = []
+    tel = call_rows(tel, t_start)
     pp = ex.get("place_plan") or {}
     if pp or ex.get("container_id"):
         out.append(S("plan", "ok" if pp else "failed", title="Release plan (IK over the container)",
@@ -400,7 +465,7 @@ def place_stages(res: dict[str, Any], tel: dict[str, np.ndarray] | None = None, 
                      source="ik"))  # fmt: skip
     if not m.get("executed"):
         return out
-    nums, ser = track_numbers(tel, side, n_max, segment="place")
+    nums, ser = track_numbers(tel, side, n_max)
     f0, f1 = _frames(fi, nums.get("t_start_s"), nums.get("t_end_s"))
     out.append(S("track", "failed" if m.get("fell") else "ok", title="SONIC tracking (carry to the release pose)",
                  summary=f"arm tracking error {nums.get('arm_err_rms_deg_mean')} deg mean, {nums.get('arm_err_rms_deg_max')} deg max",
@@ -442,7 +507,8 @@ def place_stages(res: dict[str, Any], tel: dict[str, np.ndarray] | None = None, 
 
 # ---------------------------------------------------------------------------------------------------------- generic
 def generic_stages(res: dict[str, Any], tel: dict[str, np.ndarray] | None = None, fi: FrameIndex | None = None,
-                   cameras: list[str] | None = None, n_max: int = 120) -> list[dict[str, Any]]:  # fmt: skip
+                   cameras: list[str] | None = None, n_max: int = 120,
+                   t_start: float | None = None) -> list[dict[str, Any]]:  # fmt: skip
     """Stages of any other skill (``shift_stance``, ``return_to_ready``, ``rotate_wrist``, press, walk, ...): the
     motion source when it has one, SONIC tracking from its telemetry, and an ``execute`` summary of its metrics.
 
@@ -460,7 +526,7 @@ def generic_stages(res: dict[str, Any], tel: dict[str, np.ndarray] | None = None
                                 title="DreamControl motion (API-1)", summary=f"source {a1.get('source')}",
                                 numbers={k: a1.get(k) for k in ("source", "profile", "variant", "target_rb", "bank_distance_m", "generation_s")},
                                 source=a1.get("source")))  # fmt: skip
-    nums, ser = track_numbers(tel, ex.get("hand"), n_max)
+    nums, ser = track_numbers(call_rows(tel, t_start), ex.get("hand"), n_max)
     if nums:
         f0, f1 = _frames(fi, nums.get("t_start_s"), nums.get("t_end_s"))
         out.append(stage_fields(sk, "track", "ok", request_id=rid, title="SONIC tracking",
@@ -478,17 +544,18 @@ def generic_stages(res: dict[str, Any], tel: dict[str, np.ndarray] | None = None
 
 
 def stages_for_result(res: dict[str, Any], tel: dict[str, np.ndarray] | None = None, fi: FrameIndex | None = None,
-                      cameras: list[str] | None = None, n_max: int = 120) -> list[dict[str, Any]]:  # fmt: skip
+                      cameras: list[str] | None = None, n_max: int = 120,
+                      t_start: float | None = None) -> list[dict[str, Any]]:  # fmt: skip
     """Stages of one ``ExecutionResult`` (as a JSON dict): pick, place or generic (see the module doc).
 
     Example: see the module doc.
     """
     sk = res.get("skill_id")
     if sk in ("pick_side_table", "pick_ground"):
-        return pick_stages(res, tel, fi, cameras, n_max)
+        return pick_stages(res, tel, fi, cameras, n_max, t_start)
     if sk == "place":
-        return place_stages(res, tel, fi, cameras, n_max)
-    return generic_stages(res, tel, fi, cameras, n_max)
+        return place_stages(res, tel, fi, cameras, n_max, t_start)
+    return generic_stages(res, tel, fi, cameras, n_max, t_start)
 
 
 # ------------------------------------------------------------------------------------------------------- perception
@@ -578,9 +645,10 @@ def emit_stages(em: Any, stages: list[dict[str, Any]]) -> int:
     return n
 
 
-def result_stages(res: Any, sim: Any = None, n_max: int = 120) -> list[dict[str, Any]]:
-    """Stages of an ``ExecutionResult`` (model or dict) in a live run: its telemetry file, the live run video's
-    frame index and cameras (from ``sim``). Used by ``execute_skill`` before ``skill_result``.
+def result_stages(res: Any, sim: Any = None, n_max: int = 120, t_start: float | None = None) -> list[dict[str, Any]]:
+    """Stages of an ``ExecutionResult`` (model or dict) in a live run: its telemetry file (rows after ``t_start``,
+    the sim time at the call's ``skill_start``), the live run video's frame index and cameras (from ``sim``). Used by
+    ``execute_skill`` before ``skill_result``.
 
     Example:
         >>> from agentic_humanoids.schemas import ExecutionResult
@@ -598,7 +666,7 @@ def result_stages(res: Any, sim: Any = None, n_max: int = 120) -> list[dict[str,
 
             p = repo_root() / p
         tel = load_telemetry(p)
-    return stages_for_result(d, tel, live_frame_index(sim), video_cameras(sim), n_max)
+    return stages_for_result(d, tel, live_frame_index(sim), video_cameras(sim), n_max, t_start)
 
 
 def video_cameras(sim: Any) -> list[str]:

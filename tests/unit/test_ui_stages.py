@@ -38,7 +38,7 @@ PICK = {"request_id": "call0_pick_side_table", "skill_id": "pick_side_table", "s
             "pick_block": {"reach_mode": "cut_transit", "ik_err_max_mm": 0.0, "counts": {"settle": 24, "stroke": 30}},
             "clearance": {"object_contact_frames": 0},
             "servo": [{"step": 3, "err_mm": [3.4, -8.7, 12.3]}, {"step": 6, "err_mm": [0.3, 4.6, 1.6]}],
-            "grasp_events": [{"kind": "attach", "step": 6, "distance_m": 0.0726}],
+            "grasp_events": [{"kind": "attach", "object_id": "cube_red", "step": 6, "distance_m": 0.0726}],
             "pick_detector": {"success": True, "thresholds": {"lift_m": 0.1}}}}}  # fmt: skip
 
 
@@ -74,6 +74,42 @@ def test_pick_stages_in_pipeline_order_with_sources_and_numbers():
     assert any(im.get("placeholder") for im in by["verify"]["images"])          # camera completion check: not in this run
     for s in st:                                                                  # every stage is a valid event
         parse_event({"kind": "skill_stage", "run_id": "r", "seq": 0, "t_wall": 0.0, **s})
+
+
+def _cumulative_telemetry() -> dict[str, np.ndarray]:
+    """A later call's telemetry as the runtimes save it: every row since reset, ``segment`` a counter. Rows 1-6: two
+    earlier calls (segments 0, 1; 20 deg error); rows 7-9: this call's approach walk (segment 2); rows 10-17: its pick
+    (segment 3; 2 -> 0.5 deg); rows 18-19: the hold (segment 4)."""
+    n = 19
+    q, qr = np.zeros((n, 29)), np.zeros((n, 29))
+    qr[:6, 22:29] = np.radians(20.0)
+    qr[9:17, 22:29] = np.radians(np.linspace(2.0, 0.5, 8))[:, None]
+    seg = np.array([str(x) for x in [0] * 3 + [1] * 3 + [2] * 3 + [3] * 8 + [4] * 2])
+    return {"step": np.arange(1, n + 1), "time_s": np.arange(1, n + 1) * 0.02, "segment": seg, "q": q, "q_ref": qr,
+            "palm": np.zeros((n, 2, 3)), "body_names": np.array(["pelvis"])}  # fmt: skip
+
+
+@pytest.mark.parametrize("how", ["events", "attach_step", "pick_segment"])
+def test_pick_stages_use_only_the_calls_rows_of_a_cumulative_telemetry(how):
+    res = json.loads(json.dumps(PICK))
+    ex = res["provenance"]["extra"]
+    ex["approach"] = [{"iteration": 0, "walk": True}]
+    # an earlier call attached the same object at step 2: this call's attach is step 13 (pick row 4, servo k = 3)
+    ex["grasp_events"] = [{"kind": "attach", "object_id": "cube_red", "step": 2}, {"kind": "detach", "object_id": "cube_red", "step": 5},
+                          {"kind": "attach", "object_id": "cube_green", "step": 12}, {"kind": "attach", "object_id": "cube_red", "step": 13}]
+    ex["servo"] = [{"step": 0, "err_mm": [3.0, 4.0, 0.0]}, {"step": 3, "err_mm": [0.0, 0.0, 1.0]}]
+    if how == "attach_step":
+        res["metrics"]["attach_step"] = 13
+    if how == "pick_segment":
+        ex["pick_segment"] = {"start_step": 9, "steps": 8}
+    fi = FrameIndex([{"t_sim": 0.02 * k} for k in range(1, 20)])  # video frame k-1 at row k
+    by = {s["stage"]: s for s in pick_stages(res, _cumulative_telemetry(), fi, ["world", "hand"], t_start=0.12)}
+    tr = by["track"]
+    assert (tr["frame_start"], tr["frame_end"]) == (9, 18)                      # the pick + hold rows 10..19, not row 1
+    assert tr["numbers"]["steps"] == 10 and tr["numbers"]["arm_err_rms_deg_max"] == 2.0   # the earlier 20 deg excluded
+    assert tr["series"]["servo_t_s"] == [0.2, 0.26]                             # servo k -> row 10 + k
+    assert (by["approach"]["frame_start"], by["approach"]["frame_end"]) == (6, 8)
+    assert by["grasp"]["frame_start"] == 12                                     # this call's attach (step 13), not step 2
 
 
 def test_failed_generation_stops_the_pipeline():
