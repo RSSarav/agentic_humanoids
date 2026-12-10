@@ -1,7 +1,11 @@
-"""UI server, replay mode (ticket M8): serves the page, a recorded run's events over a WebSocket, its state and videos.
+"""UI server: serves the page, a run's events over a WebSocket, its state and videos; replay (M8) and live (M9) modes.
 
 The server is its own process (plan section 4): it only reads a run folder (``events.jsonl``, optional
-``state.jsonl`` and ``video/*.mp4``) and never imports the episode code. One port carries everything:
+``state.jsonl``, ``video/*.mp4`` and, while a run records, ``video/frames/``) and never imports the episode code.
+**Replay** (``create_app(run)``) streams a finished run, paced by its recorded times. **Live**
+(``create_app(run, live=True)``) watches a run that an episode is still writing: every new ``events.jsonl`` line goes
+to the browser as soon as the server's poll (``live.poll_s``) sees it, new ``state.jsonl`` rows follow as ``state``
+messages, and the cameras stream as MJPEG from the frames the run video writes. One port carries everything:
 
 ========================  ===============================================================================================
 ``GET /``                 the page (``ui/static/index.html``; vanilla JS, no build step)
@@ -13,6 +17,11 @@ The server is its own process (plan section 4): it only reads a run folder (``ev
                           ``objects``, ``attached``) for the 2D canvas; ``{"rows": []}`` when the run has none
 ``GET /video/<name>``     one ``<run>/video/<name>`` mp4 (only names listed by ``/api/run``)
 ``WS /ws``                the event stream (below)
+``GET /live/mjpeg/<cam>`` live only: ``multipart/x-mixed-replace`` JPEG stream of camera ``<cam>`` (``world``,
+                          ``closeup``, ``hand``); each part carries ``X-Frame`` (file name), ``X-Frame-Mtime`` and
+                          ``X-Send-Time`` (server epoch s). Ends when the run has finished and no newer frame comes
+``GET /live/frame/<cam>`` live only: the newest complete frame as one JPEG (204 when there is none yet)
+``GET /api/time``         ``{"t": <server epoch s>}``: lets a client on another host estimate the clock offset
 ========================  ===============================================================================================
 
 **WebSocket protocol.** Connect to ``/ws?resume_from=N&speed=S`` (both optional; ``resume_from`` = the next seq
@@ -26,6 +35,14 @@ frame"``, all with ``cmd`` null; the
 stream goes on). A negative, non-numeric or non-finite (``nan``, ``inf``) ``resume_from`` / ``speed``, or a ``speed``
 between 0 and ``replay.min_speed``, closes the socket with code 1008; a speed command with such a value is acknowledged ``"bad speed"`` and changes nothing.
 
+**Live WebSocket.** Same URL and messages, with ``"mode": "live"`` in ``hello`` (``n_events`` = events seen so far,
+``cameras`` = live camera folders). Events go out as they appear, in file order (= seq order: one emitter per run),
+each message also carrying ``t_send`` (server epoch s, for latency measurements). ``state_from=K`` (default 0) asks
+for the ``state.jsonl`` rows from row K on; they arrive as ``{"type": "state", "rows": [...], "next": K'}`` without
+the joint vector. After ``task_complete`` the server sends ``end`` (with ``"finished": true``); a run whose
+``events.jsonl`` does not appear within ``live.wait_for_run_s`` gets ``end`` with ``"finished": false``. ``pause``
+holds the stream (nothing is lost) and ``play`` releases it; ``speed`` is acknowledged ``"live: no speed"``.
+
 Example (needs ``fastapi`` + ``httpx``, present in ``.envs/sonic``)::
 
     >>> from fastapi.testclient import TestClient
@@ -37,6 +54,14 @@ Example (needs ``fastapi`` + ``httpx``, present in ``.envs/sonic``)::
     ...     hello = ws.receive_json(); first = ws.receive_json()
     >>> hello["resume_from"], first["type"], first["event"]["seq"]
     (40, 'event', 40)
+
+Live (the run folder may still be empty; here a finished fixture is watched)::
+
+    >>> live = TestClient(create_app(repo_root() / "tests/fixtures/ui/sort3_out_of_reach", live=True))
+    >>> with live.websocket_connect("/ws?resume_from=52") as ws:
+    ...     msgs = [ws.receive_json() for _ in range(4)]
+    >>> [m["type"] for m in msgs], msgs[0]["mode"], msgs[3]["finished"]
+    (['hello', 'event', 'event', 'end'], 'live', True)
 """
 
 from __future__ import annotations
@@ -44,20 +69,33 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import threading
+import time
 from pathlib import Path
 from typing import Any
 
 from agentic_humanoids.ui.config import UIConfig, load_ui_config
-from agentic_humanoids.ui.frames import list_videos, video_file, video_fps
+from agentic_humanoids.ui.frames import (MJPEG_BOUNDARY, LiveFrames, list_videos, live_cameras, mjpeg_part,
+                                         valid_camera_name, video_file, video_fps)  # fmt: skip
 from agentic_humanoids.ui.replay import ReplayControl, events_from, finite_nonneg, replay_delays, valid_speed
-from agentic_humanoids.ui.tail import load_run_events
+from agentic_humanoids.ui.tail import EventTail, events_path, load_run_events
 
-__all__ = ["STATIC_DIR", "ReplayRun", "load_state_rows", "create_app"]
+__all__ = ["STATIC_DIR", "ReplayRun", "LiveRun", "load_state_rows", "state_row", "create_app"]
 
 #: the page's files (index.html, app.js, style.css)
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
 _STATE_KEYS = ("t_wall", "t_sim", "video_frame", "root_pos", "root_quat_wxyz", "objects", "attached")
+
+
+def state_row(r: dict[str, Any]) -> dict[str, Any]:
+    """One ``state.jsonl`` row without the joint vector (the keys the canvas reads).
+
+    Example:
+        >>> state_row({"t_wall": 1.0, "q": [0.0] * 29, "root_pos": [0, 0, 0.78], "window": True})
+        {'t_wall': 1.0, 'root_pos': [0, 0, 0.78]}
+    """
+    return {k: r[k] for k in _STATE_KEYS if k in r}
 
 
 def load_state_rows(run_dir: str | Path) -> list[dict[str, Any]]:
@@ -83,7 +121,7 @@ def load_state_rows(run_dir: str | Path) -> list[dict[str, Any]]:
             r = json.loads(ln)
         except json.JSONDecodeError:
             continue
-        rows.append({k: r[k] for k in _STATE_KEYS if k in r})
+        rows.append(state_row(r))
     return rows
 
 
@@ -123,21 +161,101 @@ class ReplayRun:
                 "config": {"replay": self.cfg.replay.model_dump(), "canvas": self.cfg.canvas.model_dump()}}  # fmt: skip
 
 
+class LiveRun:
+    """A run folder an episode is still writing: events and state rows read incrementally (one reader per server,
+    shared by every connection), live cameras and the mp4s once encoded.
+
+    The folder may not exist yet when the server starts; it is read once it appears. :meth:`refresh` is cheap (it
+    reads only the bytes appended since the last call) and thread-safe (routes run in FastAPI's thread pool).
+
+    Example:
+        >>> import tempfile
+        >>> d = Path(tempfile.mkdtemp()) / "sort_live"; r = LiveRun(d)
+        >>> r.refresh(); r.summary()["n_events"], r.finished
+        (0, False)
+        >>> d.mkdir(); ev = {"kind": "user_message", "run_id": "sort_live", "seq": 0, "t_wall": 1.0, "text": "sort"}
+        >>> _ = (d / "events.jsonl").write_text(json.dumps(ev) + "\\n")
+        >>> r.refresh(); [e["kind"] for e in r.events], r.summary()["mode"]
+        (['user_message'], 'live')
+    """
+
+    def __init__(self, run_dir: str | Path, cfg: UIConfig | None = None) -> None:
+        from agentic_humanoids.common.events import load_events_config
+
+        self.run_dir = Path(run_dir)
+        self.cfg = cfg or load_ui_config()
+        self.events: list[dict[str, Any]] = []
+        self.state_rows: list[dict[str, Any]] = []
+        self.finished = False
+        self.run_id = self.run_dir.name
+        self._ev_tail = EventTail(self.run_dir)
+        self._st_tail = EventTail(self.run_dir / load_events_config().state_file, validate=False)
+        self._lock = threading.Lock()
+        self.t_started = time.time()
+
+    @property
+    def problems(self) -> list[str]:
+        """Event lines skipped so far (schema errors), as ``tail.EventTail.errors``.
+
+        Example: ``LiveRun(d).problems`` -> ``[]``.
+        """
+        return list(self._ev_tail.errors)
+
+    def refresh(self) -> None:
+        """Read the event and state lines appended since the last call.
+
+        Example: see the class docstring.
+        """
+        with self._lock:
+            for ev in self._ev_tail.poll():
+                if self.events and ev["seq"] <= self.events[-1]["seq"]:
+                    self._ev_tail.errors.append(f"seq {ev['seq']} after {self.events[-1]['seq']}: skipped")
+                    continue
+                self.events.append(ev)
+                if ev["kind"] == "task_complete":
+                    self.finished = True
+                self.run_id = ev.get("run_id") or self.run_id
+            self.state_rows.extend(state_row(r) for r in self._st_tail.poll() if isinstance(r, dict))
+
+    def has_events_file(self) -> bool:
+        """True once the episode wrote its first event.
+
+        Example: ``LiveRun("runs/ui/not_started").has_events_file()`` -> ``False``.
+        """
+        return events_path(self.run_dir).exists()
+
+    def summary(self) -> dict[str, Any]:
+        """What ``GET /api/run`` returns in live mode (the replay keys plus ``finished`` and ``cameras``).
+
+        Example: see the class docstring.
+        """
+        self.refresh()
+        videos = list_videos(self.run_dir, self.cfg.server.video_order)
+        return {"run_id": self.run_id, "run_dir": self.run_dir.name, "mode": "live", "n_events": len(self.events),
+                "last_seq": self.events[-1]["seq"] if self.events else None, "problems": self.problems,
+                "videos": [{"name": n, "url": f"/video/{n}"} for n in videos], "video_fps": video_fps(self.events),
+                "has_state": bool(self.state_rows), "finished": self.finished,
+                "cameras": [{"name": c, "url": f"/live/mjpeg/{c}"} for c in live_cameras(self.run_dir, self.cfg.live.camera_order)],
+                "config": {"replay": self.cfg.replay.model_dump(), "live": self.cfg.live.model_dump(),
+                           "canvas": self.cfg.canvas.model_dump()}}  # fmt: skip
+
+
 def _nonneg(v: str | None, default: float) -> float | None:
     return default if v is None else finite_nonneg(v)
 
 
-def create_app(run_dir: str | Path, cfg: UIConfig | None = None) -> Any:
-    """FastAPI app replaying ``run_dir`` (see module docstring for the routes and the WebSocket protocol).
+def create_app(run_dir: str | Path, cfg: UIConfig | None = None, *, live: bool = False) -> Any:
+    """FastAPI app replaying ``run_dir``, or watching it while an episode writes it (``live=True``); see the module
+    docstring for the routes and the WebSocket protocol.
 
     Example: see the module docstring.
     """
-    from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
-    from fastapi.responses import FileResponse, JSONResponse
+    from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
+    from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
     from fastapi.staticfiles import StaticFiles
 
     cfg = cfg or load_ui_config()
-    run = ReplayRun(run_dir, cfg)
+    run: Any = LiveRun(run_dir, cfg) if live else ReplayRun(run_dir, cfg)
     app = FastAPI(title="agentic_humanoids UI", docs_url=None, redoc_url=None)
     app.state.run = run
     app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
@@ -154,11 +272,20 @@ def create_app(run_dir: str | Path, cfg: UIConfig | None = None) -> Any:
     def api_events(resume_from: int = 0) -> JSONResponse:
         if resume_from < 0:
             raise HTTPException(400, "resume_from must be >= 0")
+        if live:
+            run.refresh()
         return JSONResponse(events_from(run.events, resume_from))
 
     @app.get("/api/state")
     def api_state() -> JSONResponse:
+        if live:
+            run.refresh()
+            return JSONResponse({"rows": list(run.state_rows)})
         return JSONResponse({"rows": load_state_rows(run.run_dir)})
+
+    @app.get("/api/time")
+    def api_time() -> JSONResponse:
+        return JSONResponse({"t": time.time()})
 
     @app.get("/video/{name}")
     def video(name: str) -> FileResponse:
@@ -205,7 +332,17 @@ def create_app(run_dir: str | Path, cfg: UIConfig | None = None) -> Any:
                         msg, result = {}, "not a command object"
                 await send({"type": "ack", "cmd": msg.get("cmd"), "result": result})
 
+        if live:
+            ctl.apply = _live_apply(ctl)  # type: ignore[method-assign]
         reader = asyncio.create_task(commands())
+        if live:
+            try:
+                await _live_stream(websocket, send, reader, ctl, int(start), q.get("state_from"))
+            except (WebSocketDisconnect, RuntimeError):
+                return
+            finally:
+                reader.cancel()
+            return
         try:
             await send({"type": "hello", "mode": "replay", "run_id": run.run_id, "n_events": len(run.events),
                         "resume_from": int(start), "speed": speed})  # fmt: skip
@@ -223,6 +360,106 @@ def create_app(run_dir: str | Path, cfg: UIConfig | None = None) -> Any:
         finally:
             reader.cancel()
 
+    async def _live_stream(websocket: Any, send: Any, reader: Any, ctl: ReplayControl, start: int,
+                           state_from: str | None) -> None:  # fmt: skip
+        sf = _nonneg(state_from, 0.0)
+        k_state = 0 if sf is None else int(sf)
+        lc = cfg.live
+        run.refresh()
+        await send({"type": "hello", "mode": "live", "run_id": run.run_id, "n_events": len(run.events),
+                    "resume_from": start, "speed": None,
+                    "cameras": live_cameras(run.run_dir, lc.camera_order)})  # fmt: skip
+        i = next((k for k, e in enumerate(run.events) if e["seq"] >= start), len(run.events))
+        t_wait = time.monotonic()
+        while True:
+            if reader.done():  # the browser went away
+                return
+            run.refresh()
+            if k_state < len(run.state_rows):
+                rows = run.state_rows[k_state:]
+                k_state += len(rows)
+                await send({"type": "state", "rows": rows, "next": k_state})
+            while i < len(run.events):
+                await ctl.wait(0.0)  # holds while paused
+                if reader.done():
+                    return
+                ev = run.events[i]
+                i += 1
+                if ev["seq"] < start:
+                    continue
+                await send({"type": "event", "event": ev, "t_send": time.time()})
+            if run.finished:
+                last = run.events[-1]["seq"] if run.events else None
+                await send({"type": "end", "last_seq": last, "n_events": len(run.events), "finished": True})
+                with contextlib.suppress(WebSocketDisconnect, RuntimeError):
+                    await reader
+                return
+            if not run.events and time.monotonic() - t_wait > lc.wait_for_run_s:
+                await send({"type": "end", "last_seq": None, "n_events": 0, "finished": False})
+                with contextlib.suppress(WebSocketDisconnect, RuntimeError):
+                    await reader
+                return
+            await asyncio.sleep(lc.poll_s)
+
     ws.__annotations__["websocket"] = WebSocket  # this module uses string annotations; FastAPI needs the class
     app.add_api_websocket_route("/ws", ws)
+
+    if live:
+
+        @app.get("/live/frame/{camera}")
+        def live_frame(camera: str) -> Response:
+            if not valid_camera_name(camera):
+                raise HTTPException(404, "bad camera name")
+            got = LiveFrames(run.run_dir, cfg.live.frame_recent).latest(camera)
+            if got is None:
+                return Response(status_code=204)
+            name, data, mtime = got
+            return Response(data, media_type="image/jpeg", headers={"X-Frame": name, "X-Frame-Mtime": f"{mtime:.6f}",
+                                                                    "Cache-Control": "no-store"})  # fmt: skip
+
+        async def live_mjpeg(camera: str, request: Request) -> Any:
+            if not valid_camera_name(camera):
+                raise HTTPException(404, "bad camera name")
+            lc = cfg.live
+            frames = LiveFrames(run.run_dir, lc.frame_recent)
+
+            async def gen() -> Any:
+                last, t_last_sent, t_last_new, t0 = None, 0.0, time.monotonic(), time.monotonic()
+                while True:
+                    if await request.is_disconnected():
+                        return
+                    got = await asyncio.to_thread(frames.latest, camera)
+                    now = time.monotonic()
+                    if got is not None and got[0] != last and now - t_last_sent >= 1.0 / lc.max_frame_hz:
+                        name, data, mtime = got
+                        last, t_last_sent, t_last_new = name, now, now
+                        yield mjpeg_part(data, {"X-Frame": name, "X-Frame-Mtime": f"{mtime:.6f}",
+                                                "X-Send-Time": f"{time.time():.6f}"})  # fmt: skip
+                        continue
+                    run.refresh()
+                    idle = now - (t_last_new if last is not None else t0)
+                    if (run.finished and idle > lc.end_idle_s) or (last is None and idle > lc.wait_for_run_s):
+                        return
+                    await asyncio.sleep(lc.frame_poll_s)
+
+            return StreamingResponse(gen(), media_type=f"multipart/x-mixed-replace; boundary={MJPEG_BOUNDARY}",
+                                     headers={"Cache-Control": "no-store"})  # fmt: skip
+
+        live_mjpeg.__annotations__.update(request=Request, camera=str)
+        app.add_api_route("/live/mjpeg/{camera}", live_mjpeg, methods=["GET"])
     return app
+
+
+def _live_apply(ctl: ReplayControl) -> Any:
+    """``ReplayControl.apply`` for a live connection: pause / play as in replay, no speed (events come as they happen).
+
+    Example:
+        >>> c = ReplayControl(1.0); f = _live_apply(c); f({"cmd": "speed", "value": 2}), f({"cmd": "pause"}), c.paused
+        ('live: no speed', 'paused', True)
+    """
+    base = ctl.apply
+
+    def apply(msg: dict[str, Any]) -> str:
+        return "live: no speed" if msg.get("cmd") == "speed" else base(msg)
+
+    return apply

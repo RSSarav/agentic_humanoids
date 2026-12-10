@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<!-- Agent UI (ticket M8). Vanilla HTML/JS/CSS, no build step. Served by agentic_humanoids.ui.server. -->
+<!-- Agent UI (replay: ticket M8, live: ticket M9). Vanilla HTML/JS/CSS, no build step. Served by agentic_humanoids.ui.server. -->
 <html lang="en">
 <head>
   <meta charset="utf-8">
@@ -21,6 +21,7 @@
       <span>tool calls <b id="c-calls">0</b></span>
       <span>failures <b id="c-fail">0</b></span>
       <span>events <b id="c-events">0</b>/<b id="c-total">0</b></span>
+      <span id="lag-box" class="hidden" title="emit-to-browser latency of the last event (server clock offset removed)">lag <b id="c-lag">-</b></span>
     </div>
     <div class="controls">
       <button id="btn-play" title="pause / play the replay">pause</button>
@@ -38,10 +39,13 @@
 
     <section id="side-col">
       <div class="panel" id="video-panel">
-        <h2>Video <select id="video-select" hidden></select>
-          <label class="small muted"><input type="checkbox" id="video-follow" checked> follow events</label></h2>
+        <h2>Video <select id="video-select" hidden></select><select id="camera-select" hidden></select>
+          <label class="small muted"><input type="checkbox" id="video-follow" checked> follow events</label>
+          <span id="live-fps" class="small muted"></span></h2>
+        <img id="live-img" alt="live Isaac camera" hidden>
         <video id="video" controls muted playsinline hidden></video>
         <div id="video-none" class="placeholder">This run has no recorded video (<span class="mono">video/*.mp4</span>).</div>
+        <div id="video-wait" class="placeholder hidden">Live: waiting for the run's first camera frame (<span class="mono">video/frames/</span>).</div>
       </div>
 
       <div class="panel" id="eval-panel">

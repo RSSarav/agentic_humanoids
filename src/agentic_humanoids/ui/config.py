@@ -1,12 +1,12 @@
-"""UI server settings: the ``server``, ``replay`` and ``canvas`` blocks of ``configs/ui.yaml`` (ticket M8).
+"""UI server settings: the ``server``, ``replay``, ``live`` and ``canvas`` blocks of ``configs/ui.yaml`` (M8, M9).
 
 The ``video`` block of the same file belongs to ``sim.cameras`` and the ``events`` block to ``common.events``; this
-module reads only its own three blocks.
+module reads only its own four blocks.
 
 Example:
     >>> c = load_ui_config(["replay.speed=2"])
-    >>> c.server.port, c.replay.speed, c.canvas.footprint_m["cube"]
-    (8200, 2.0, 0.06)
+    >>> c.server.port, c.replay.speed, c.canvas.footprint_m["cube"], c.live.max_frame_hz
+    (8200, 2.0, 0.06, 25.0)
 """
 
 from __future__ import annotations
@@ -15,7 +15,7 @@ from pydantic import Field, model_validator
 
 from agentic_humanoids.schemas.base import AHModel
 
-__all__ = ["ServerConfig", "ReplayConfig", "CanvasConfig", "UIConfig", "load_ui_config"]
+__all__ = ["ServerConfig", "ReplayConfig", "LiveConfig", "CanvasConfig", "UIConfig", "load_ui_config"]
 
 
 class ServerConfig(AHModel):
@@ -56,6 +56,23 @@ class ReplayConfig(AHModel):
         return self
 
 
+class LiveConfig(AHModel):
+    """``live`` block (ticket M9): how often a live server looks for new events, state rows and camera frames.
+
+    Example:
+        >>> LiveConfig().poll_s, LiveConfig().camera_order[0]
+        (0.02, 'world')
+    """
+
+    poll_s: float = Field(default=0.02, gt=0.0, allow_inf_nan=False)
+    frame_poll_s: float = Field(default=0.02, gt=0.0, allow_inf_nan=False)
+    max_frame_hz: float = Field(default=25.0, gt=0.0, allow_inf_nan=False)
+    frame_recent: int = Field(default=64, ge=2)
+    wait_for_run_s: float = Field(default=1800.0, ge=0.0, allow_inf_nan=False)
+    end_idle_s: float = Field(default=2.0, ge=0.0, allow_inf_nan=False)
+    camera_order: list[str] = Field(default_factory=lambda: ["world", "closeup", "hand"])
+
+
 class CanvasConfig(AHModel):
     """``canvas`` block: area and object footprints of the top-down 2D scene drawn by the page.
 
@@ -80,11 +97,12 @@ class UIConfig(AHModel):
 
     server: ServerConfig = Field(default_factory=ServerConfig)
     replay: ReplayConfig = Field(default_factory=ReplayConfig)
+    live: LiveConfig = Field(default_factory=LiveConfig)
     canvas: CanvasConfig = Field(default_factory=CanvasConfig)
 
 
 def load_ui_config(overrides: list[str] | None = None) -> UIConfig:
-    """Validated ``server`` / ``replay`` / ``canvas`` blocks of ``configs/ui.yaml`` (overrides like ``replay.speed=0``).
+    """Validated ``server`` / ``replay`` / ``live`` / ``canvas`` blocks of ``configs/ui.yaml`` (overrides like ``replay.speed=0``).
 
     Example:
         >>> load_ui_config(["server.port=8300"]).server.port
@@ -93,4 +111,4 @@ def load_ui_config(overrides: list[str] | None = None) -> UIConfig:
     from agentic_humanoids.common.config import load_config_dict
 
     raw = load_config_dict("ui", overrides)
-    return UIConfig(**{k: raw.get(k) or {} for k in ("server", "replay", "canvas")})
+    return UIConfig(**{k: raw.get(k) or {} for k in ("server", "replay", "live", "canvas")})

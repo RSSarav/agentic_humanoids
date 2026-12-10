@@ -1,8 +1,15 @@
-"""Video of a run for the UI (ticket M8, replay mode): which mp4s ``<run>/video/`` holds and where an event sits in them.
+"""Video of a run for the UI: recorded mp4s (ticket M8) and live camera frames while the run is recording (ticket M9).
 
 Isaac runs record ``<run>/video/{world_camera,closeup_camera,hand_camera,composite}.mp4`` (``sim.cameras.run_video``).
 Every UI event carries ``video_frame`` (frames captured when it was emitted), so the page can seek the player to
-``(video_frame - 1) / fps`` when a chat card is clicked. Live frames (MJPEG from ``frames/``) are ticket M9.
+``(video_frame - 1) / fps`` when a chat card is clicked.
+
+**Live (M9).** While recording, the run video's writer threads write ``<run>/video/frames/<camera>/f<step>.jpg`` and
+the sim thread appends one row per capture (``{"step", "t_sim", "file", ...}``) to ``<run>/video/index.jsonl``.
+:class:`LiveFrames` tails that index and returns the newest frame whose JPEG is complete (a file still being written
+by a writer thread lacks the end-of-image marker and is skipped). :func:`mjpeg_part` wraps one JPEG as a part of a
+``multipart/x-mixed-replace`` stream, which a browser ``<img>`` shows as video. After the run the recorder encodes the
+mp4s and deletes ``frames/`` (``video.record.keep_frames``), and the page switches to the mp4 player.
 
 Example:
     >>> import tempfile
@@ -17,13 +24,25 @@ Example:
 
 from __future__ import annotations
 
+import json
+import os
+import re
+from collections import deque
 from pathlib import Path
 from typing import Any
 
-__all__ = ["VIDEO_SUBDIR", "list_videos", "video_file", "frame_time_s", "video_fps"]
+__all__ = ["VIDEO_SUBDIR", "FRAMES_SUBDIR", "FRAME_INDEX", "MJPEG_BOUNDARY", "list_videos", "video_file", "frame_time_s",
+           "video_fps", "is_complete_jpeg", "live_cameras", "valid_camera_name", "LiveFrames", "mjpeg_part"]  # fmt: skip
 
 #: run sub-folder the run videos are written to (``sim.cameras.session``)
 VIDEO_SUBDIR = "video"
+#: ``<run>/video/<FRAMES_SUBDIR>/<camera>/f<step>.jpg``: frames written while recording (``sim.cameras.run_video``)
+FRAMES_SUBDIR = "frames"
+#: ``<run>/video/<FRAME_INDEX>``: one JSON row per capture, written by the sim thread
+FRAME_INDEX = "index.jsonl"
+#: part separator of the live ``multipart/x-mixed-replace`` stream
+MJPEG_BOUNDARY = "ahframe"
+_CAMERA_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
 
 def list_videos(run_dir: str | Path, order: list[str] | None = None) -> list[str]:
@@ -74,3 +93,139 @@ def video_fps(events: list[dict[str, Any]]) -> float | None:
         if e.get("kind") == "video" and e.get("fps"):
             return float(e["fps"])
     return None
+
+
+def is_complete_jpeg(data: bytes) -> bool:
+    """True for bytes that start with the JPEG start-of-image marker and end with the end-of-image marker (a frame a
+    writer thread is still writing does not end with it yet).
+
+    Example:
+        >>> is_complete_jpeg(b"\\xff\\xd8abc\\xff\\xd9"), is_complete_jpeg(b"\\xff\\xd8ab"), is_complete_jpeg(b"")
+        (True, False, False)
+    """
+    return len(data) >= 4 and data[:2] == b"\xff\xd8" and data.rstrip(b"\x00\r\n")[-2:] == b"\xff\xd9"
+
+
+def valid_camera_name(name: str) -> bool:
+    """A camera folder name the server accepts in a URL (letters, digits, ``_``, ``-``; no path tricks).
+
+    Example:
+        >>> valid_camera_name("world"), valid_camera_name("../etc"), valid_camera_name("")
+        (True, False, False)
+    """
+    return bool(_CAMERA_RE.match(name or ""))
+
+
+def live_cameras(run_dir: str | Path, order: list[str] | None = None) -> list[str]:
+    """Camera folders under ``<run>/video/frames/`` (names in ``order`` first, the rest sorted); [] when none.
+
+    Example:
+        >>> import tempfile
+        >>> d = Path(tempfile.mkdtemp())
+        >>> for n in ("hand", "world", "closeup"):
+        ...     (d / "video" / "frames" / n).mkdir(parents=True)
+        >>> live_cameras(d, ["world", "closeup"]), live_cameras(d / "nothing")
+        (['world', 'closeup', 'hand'], [])
+    """
+    d = Path(run_dir) / VIDEO_SUBDIR / FRAMES_SUBDIR
+    try:
+        names = sorted(e.name for e in os.scandir(d) if e.is_dir() and valid_camera_name(e.name))
+    except OSError:  # not recording (yet), or frames/ deleted after the encode
+        return []
+    rank = {n: i for i, n in enumerate(order or [])}
+    return sorted(names, key=lambda n: (rank.get(n, len(rank)), n))
+
+
+class LiveFrames:
+    """Newest complete frame of each camera of a run that is recording (see module docstring).
+
+    Args:
+        run_dir: the run folder (frames under ``<run>/video/frames/<camera>/``).
+        recent: how many of the newest frame names (from ``index.jsonl``) are kept as candidates.
+
+    Example:
+        >>> import tempfile
+        >>> d = Path(tempfile.mkdtemp()); f = d / "video" / "frames" / "world"; f.mkdir(parents=True)
+        >>> lf = LiveFrames(d); lf.latest("world") is None                    # nothing captured yet
+        True
+        >>> _ = (f / "f000002.jpg").write_bytes(b"\\xff\\xd8one\\xff\\xd9")
+        >>> _ = (f / "f000004.jpg").write_bytes(b"\\xff\\xd8tw")                # still being written
+        >>> _ = (d / "video" / "index.jsonl").write_text('{"step": 2, "file": "f000002.jpg"}\\n{"step": 4, "file": "f000004.jpg"}\\n')
+        >>> name, data, mtime = lf.latest("world"); name, data
+        ('f000002.jpg', b'\\xff\\xd8one\\xff\\xd9')
+        >>> _ = (f / "f000004.jpg").write_bytes(b"\\xff\\xd8two\\xff\\xd9"); lf.latest("world")[0]
+        'f000004.jpg'
+    """
+
+    def __init__(self, run_dir: str | Path, recent: int = 64) -> None:
+        self.run_dir = Path(run_dir)
+        self.index = self.run_dir / VIDEO_SUBDIR / FRAME_INDEX
+        self.names: deque[str] = deque(maxlen=max(2, int(recent)))
+        self._offset = 0
+        self._buf = b""
+        self._ino: int | None = None
+
+    def _poll_index(self) -> None:
+        try:
+            st = self.index.stat()
+        except OSError:
+            return
+        if self._ino is not None and (st.st_ino != self._ino or st.st_size < self._offset):  # a new recording
+            self._offset, self._buf = 0, b""
+            self.names.clear()
+        self._ino = st.st_ino
+        if st.st_size <= self._offset:
+            return
+        with self.index.open("rb") as fh:
+            fh.seek(self._offset)
+            chunk = fh.read()
+        self._offset += len(chunk)
+        *lines, self._buf = (self._buf + chunk).split(b"\n")
+        for raw in lines:
+            try:
+                name = json.loads(raw).get("file")
+            except (ValueError, AttributeError):
+                continue
+            if isinstance(name, str) and name.endswith(".jpg"):
+                self.names.append(name)
+
+    def _scan(self, camera: str) -> list[str]:
+        try:
+            return sorted((e.name for e in os.scandir(self.run_dir / VIDEO_SUBDIR / FRAMES_SUBDIR / camera)
+                           if e.name.endswith(".jpg")), reverse=True)[: self.names.maxlen]  # fmt: skip
+        except OSError:
+            return []
+
+    def latest(self, camera: str) -> tuple[str, bytes, float] | None:
+        """``(file name, jpeg bytes, file mtime)`` of the newest complete frame of ``camera``, None when there is none.
+        Without ``index.jsonl`` (another frame producer) the folder is listed instead.
+
+        Example: see the class docstring.
+        """
+        if not valid_camera_name(camera):
+            return None
+        self._poll_index()
+        cands = list(reversed(self.names)) if self.names else self._scan(camera)
+        d = self.run_dir / VIDEO_SUBDIR / FRAMES_SUBDIR / camera
+        for name in cands:
+            p = d / name
+            try:
+                data = p.read_bytes()
+                mtime = p.stat().st_mtime
+            except OSError:
+                continue
+            if is_complete_jpeg(data):
+                return name, data, mtime
+        return None
+
+
+def mjpeg_part(jpeg: bytes, headers: dict[str, Any] | None = None, boundary: str = MJPEG_BOUNDARY) -> bytes:
+    """One part of a ``multipart/x-mixed-replace; boundary=<boundary>`` stream: the boundary line, headers, the JPEG.
+
+    Example:
+        >>> mjpeg_part(b"JPG", {"X-Frame": "f000002.jpg"}).split(b"\\r\\n")[:4]
+        [b'--ahframe', b'Content-Type: image/jpeg', b'Content-Length: 3', b'X-Frame: f000002.jpg']
+    """
+    h = {"Content-Type": "image/jpeg", "Content-Length": len(jpeg), **(headers or {})}
+    head = "".join(f"{k}: {v}\r\n" for k, v in h.items())
+    return f"--{boundary}\r\n{head}\r\n".encode() + jpeg + b"\r\n"
