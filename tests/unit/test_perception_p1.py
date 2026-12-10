@@ -100,7 +100,7 @@ def test_size_gate_drops_a_flat_blob():
 
     m = ObjectMeta(class_name="cube", shape="box", extents=[0.06, 0.06, 0.1])
     g = make_grasp_target("cube_yellow", "cube", "box", [0.5, 0.2, 0.8], 0.8, 0.86, 0.0, TabletopConfig(reachability=False), Pose())
-    assert size_check(g, np.zeros((0, 3)), m, TabletopConfig()).startswith("height")
+    assert size_check(g, np.zeros((0, 3)), m, TabletopConfig(size_gate=True)).startswith("height")
     assert size_check(g, np.zeros((0, 3)), m, TabletopConfig(size_gate=False)) is None
 
 

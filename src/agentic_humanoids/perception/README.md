@@ -221,7 +221,8 @@ backend: it reads the SceneGraph and the perceiver's world targets.
   depth, the table from the RANSAC support plane (HSV finds no unsaturated table), then the 071 class rules.
 - **Size check** (`tabletop.size_gate`, `size_tol_frac`): a detection whose height above the table or footprint radius
   does not fit its class metadata is dropped with a typed `implausible_size` entry in `errors`. HSV and OWLv2 masks also
-  cover the robot's yellow hands and white / grey arm parts.
+  cover the robot's yellow hands and white / grey arm parts. Off by default (callers whose metadata does not describe
+  their objects, e.g. `real`'s box, keep the old behaviour); the sort turns it on in `sort.perception.set`.
 - **Tabletop `reachable`**: the scene graph carries the 037 flag of each tabletop object's side-grasp point;
   `tabletop.reach_from: frame` checks it from the frame's own robot_base (live sort) instead of `pick_stance_xy_yaw`.
 - **Agent tools** (`tools.py`; served by `orchestrator.agent_env.SkillToolEnv`, offered by the loop when

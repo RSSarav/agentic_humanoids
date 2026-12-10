@@ -45,7 +45,7 @@ oracle sensing, learned models or a mix, and each is compared against simulator 
    (a wall fiducial or the button cap) and feeds the orchestrator's `perception_pose`.
 8. **Camera-only grounding of the sort** (P1): a head-camera preset (`camera_preset=g1_head_d435`, the real G1 D435
    mount, 848x480), multi-instance ids `<class>_<colour>` in the learned, grounder and `hsv_ransac` mask sources
-   (`instances.py`), `hsv_ransac` on tabletops (HSV masks + RANSAC table + the 071 rules), a size check that drops
+   (`instances.py`), `hsv_ransac` on tabletops (HSV masks + RANSAC table + the 071 rules), a size check (opt-in, on for the sort) that drops
    robot-hand blobs, `reachable` in the tabletop scene graph, and the agent tools `locate(phrase)` / `inspect(object_id,
    question)` (`tools.py`). Measured: 54 / 54 cubes, centroid p95 0.57 mm (oracle) and 0.92 mm (hsv_ransac) on 18
    captures; learned 0 / 54 (monocular depth about 1 m off). Details: the module README, section P1.

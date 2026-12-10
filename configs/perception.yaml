@@ -174,7 +174,7 @@ tabletop:                  # issue 071 (perception/localize_tabletop.py; capture
   leak_radius_frac: 0.75   # object points further than this x (metadata box diagonal) from their median point are dropped
   reachability: true       # 037 is_reachable (motiongen.ik) of the side-grasp point from pick_stance_xy_yaw
   reach_from: config       # P1: config = from pick_stance_xy_yaw; frame = from the frame's own robot_base (live sort)
-  size_gate: true          # P1: drop a detection whose height (top - table) or footprint radius does not fit its class
+  size_gate: false         # P1 (on in sort.perception.set): drop a detection whose height (top - table) or footprint radius does not fit its class
   size_tol_frac: 0.5       #   metadata within this fraction (HSV / OWLv2 masks also find the robot's yellow / white hands)
   raised_support: false    # object on a stand: measure its height from its own bottom (raised_bottom_pct percentile of
   raised_bottom_pct: 2.0   # its point heights) when that is more than raised_min_gap_m above the table (support_z)

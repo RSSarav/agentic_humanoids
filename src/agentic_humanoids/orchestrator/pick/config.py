@@ -430,7 +430,8 @@ class SortPerceptionCfg(_Sub):
         (['basket'], True)
     """
 
-    set: list[str] = Field(default_factory=lambda: ["camera_preset=g1_head_d435", "tabletop.reach_from=frame"])
+    set: list[str] = Field(default_factory=lambda: ["camera_preset=g1_head_d435", "tabletop.reach_from=frame",
+                                                         "tabletop.size_gate=true"])
     fixture_classes: list[str] = Field(default_factory=lambda: ["basket"])
     target_yaw: bool = True
 
