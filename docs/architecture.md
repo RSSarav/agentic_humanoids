@@ -552,7 +552,7 @@ MJPEG part. The browser reaches the server through `ssh -L`, since the server bi
 only for the sampler's 10 Hz JSON line (the frames are written by the run video anyway), and a finished run folder is
 exactly what replay mode reads, which is why a fetched run replays the same events the live page showed.
 
-### 11.5 How it works: the harness page (start a run from the browser)
+### 11.9 How it works: the harness page (start a run from the browser)
 
 `python -m agentic_humanoids.ui --harness` adds run control to the live page and nothing to the episode. `POST
 /api/start` hands the typed text to `ui.launcher.JobLauncher`, which runs `run_job.sh <gpu> <run>/job.log
