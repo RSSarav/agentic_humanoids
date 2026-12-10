@@ -1,4 +1,4 @@
-# ui - agent UI server and page (ticket M8: replay mode; ticket M9: live mode)
+# ui - agent UI server and page (ticket M8: replay mode; ticket M9: live mode; harness: start a sort run from the page)
 
 ## Purpose
 
@@ -19,7 +19,7 @@ handler → grasp mode. Around the chat the page shows:
   pose at perception time, or not drawn when that pose is unknown), else the perception frame with the robot at its origin;
 - the run video when `<run>/video/*.mp4` exists. Clicking a card seeks the video to that event's frame.
 
-Two modes, one page and one protocol:
+Three modes, one page and one protocol:
 - **Replay** (M8): `python -m agentic_humanoids.ui --replay runs/ui/<run>` streams a recorded `events.jsonl` (schema
   `schemas/ui_events.py`, written by `common.events`) in seq order over a WebSocket, paced by the recorded times. A
   reconnect resumes with `resume_from`.
@@ -29,6 +29,52 @@ Two modes, one page and one protocol:
   MJPEG from the frames the run video writes. Once the run has finished the page switches to the encoded mp4s.
   Laptop access: `ssh -N -L 8200:localhost:8200 <cluster>` (exact commands in
   [docs/getting_started.md](../../../docs/getting_started.md#7-watch-a-live-agent-sort-from-a-laptop-browser)).
+
+- **Harness**: `python -m agentic_humanoids.ui --harness` is the chat page that starts the run itself. Type a task
+  ("sort the cubes into the buckets by colour"), pick a layout, press **Start**: the server launches one sort run with
+  **Claude** as the agent (`scripts/ui/run_episode.py --isaac --agent claude_cli --instruction "<the typed text>"`) as
+  a GPU job through `scripts/remote/clifford/run_job.sh` on the first GPU of `harness.gpus` (default `[8, 9]`) that it
+  accepts (it refuses busy GPUs), in a new folder `runs/ui/harness/<YYYYmmdd_HHMMSS>_L<layout>/`, and the page switches to
+  live mode for it. **Stop** kills only that job (its process group). See "Harness" below.
+
+## Harness: what the page shows
+
+Claude orchestrates every movement by calling skills: **perception skills**, **DC-SONIC motions** (DreamControl
+generates, SONIC tracks; standard movements) and **IK motions** (IK computes, SONIC tracks; specific things such as the
+fine grasp and the place). The page shows that loop turn by turn:
+
+- **Chat box** (bottom of the chat column): the task text, the layout menu and **Start** (Enter starts too). Disabled
+  while a run is running. A refused start shows why (empty text, a run already running, or every GPU refused, with
+  `run_job.sh`'s message per GPU).
+- **Header**: run folder, `live` badge, session status, the agent (model name once the first reply arrives), turn /
+  tool-call / failure / event counters, the emit-to-browser **lag** of the last event, the job line (`GPU 9 ·
+  <run folder> · running · 312 s`) and the red **Stop run** button while the job runs.
+- **Chat, per turn**:
+  1. **Prompt → Claude** card (`agent_prompt` event): what the loop sent this turn. Turn 1: the system prompt
+     (collapsed), the user message with the **instruction** highlighted (the full message with the scene graph
+     collapsed) and the **tool list** (collapsed: each tool's name, its skill label, description and argument schema).
+     Later turns: only what is new, Claude's own previous reply echoed back (one line) and the **tool result** sent
+     back (`OK: ...` / `FAILED <ErrorCode>: ...`, full JSON collapsed); "tool list unchanged (N tools)" unless the list
+     changed. The header gives the transcript size actually sent (messages, characters).
+  2. **"Claude is thinking… (turn N, 12 s)"** while the request is out (from `agent_prompt` until the turn's
+     `agent_text` / `tool_call_start` / `error`; the seconds tick in live mode).
+  3. **Claude answered · after 8.4 s · <model>**, then Claude's text for the turn (its one-sentence reasoning) as a
+     purple bubble.
+  4. One **skill card** per call: the skill label in the project's wording (`perception skill`, `DC-SONIC motion`,
+     `DC-SONIC motion + IK motion` for `pick_side_table`, `IK motion` for `place`, ...; `skills` block of
+     `configs/ui.yaml`) with what does the work ("DreamControl generates, SONIC tracks"), the call as Claude wrote it
+     (`place(bucket_green, release_point=center)`), a "running 34 s" timer, then the measured result: `OK` / `FAILED`
+     chip, `ErrorCode`, failure mode, measured details (`err_xy_mm=...`, `still holding cube_green`), duration, the
+     motion source API-2 reports, detector chips, and the "why?" / "details" toggles as in replay.
+  5. At the end the task verdict card (`task_complete`: success, per-cube verdicts, counters). A stopped run ends with
+     "Task stopped"; a job that died with "Task job_exited" (these closing events are written by the UI server; a
+     call that was running then shows "NO RESULT").
+- **Side panels**: the live **Isaac camera** (MJPEG of the run video's frames; menu `world` / `closeup` / `hand`; the
+  encoded mp4s once the run has finished), the task verdict and detector chips, and the top-down scene, which in live
+  mode follows the newest `state.jsonl` row (the robot moves in real time).
+
+`window.ahStats` (lag samples per live event, events handled, the runs started) is what
+`scripts/ui/capture_page.py` reads back when it records the page.
 
 ## How it works
 
@@ -79,8 +125,8 @@ no WebSocket implementation, so the page loads but `/ws` answers 404.
 
 | Item | Purpose |
 |---|---|
-| `python -m agentic_humanoids.ui (--replay <run> \| --live <run>) [--port N] [--host H] [--speed S] [--set k=v ...]` | serve the page for one run (also `scripts/ui/serve.py`) |
-| `server.create_app(run_dir, cfg=None, *, live=False) -> FastAPI` | the app. Routes: `GET /`, `/static/*`, `/api/run`, `/api/events?resume_from=N`, `/api/state`, `/api/time`, `/video/<name>`, `WS /ws?resume_from=N&speed=S` (live: `&state_from=K`); live only: `/live/mjpeg/<cam>`, `/live/frame/<cam>` |
+| `python -m agentic_humanoids.ui (--replay <run> \| --live <run> \| --harness) [--port N] [--host H] [--speed S] [--set k=v ...]` | serve the page for one run, or the harness chat page (also `scripts/ui/serve.py`) |
+| `server.create_app(run_dir=None, cfg=None, *, live=False, harness=None) -> FastAPI` | the app. Routes: `GET /`, `/static/*`, `/api/run`, `/api/events?resume_from=N`, `/api/state`, `/api/time`, `/video/<name>`, `WS /ws?resume_from=N&speed=S` (live: `&state_from=K`); live only: `/live/mjpeg/<cam>`, `/live/frame/<cam>` |
 | `server.ReplayRun(run_dir, cfg)`, `.summary()` | loaded run: events, problems, videos, `has_state` |
 | `server.LiveRun(run_dir, cfg)`, `.refresh()`, `.summary()`, `.finished` | a run being written: events and state rows read incrementally |
 | `server.load_state_rows(run_dir)`, `server.state_row(row)` | `state.jsonl` rows without the joint vector |
@@ -88,7 +134,10 @@ no WebSocket implementation, so the page loads but `/ws` answers 404.
 | `replay.events_from(events, resume_from)`, `replay.replay_delays(events, speed, min_gap_s, max_gap_s)`, `replay.ReplayControl` | which events, how long to wait, browser commands |
 | `frames.list_videos(run_dir, order)`, `frames.video_file(run_dir, name)`, `frames.frame_time_s(video_frame, fps)`, `frames.video_fps(events)` | run videos and event → player time |
 | `frames.LiveFrames(run_dir, recent).latest(cam) -> (name, jpeg, mtime) \| None`, `frames.live_cameras(run_dir, order)`, `frames.is_complete_jpeg(b)`, `frames.mjpeg_part(jpeg, headers)`, `frames.valid_camera_name(n)` | live camera frames |
-| `config.load_ui_config(overrides) -> UIConfig` (`ServerConfig`, `ReplayConfig`, `LiveConfig`, `CanvasConfig`) | the `server` / `replay` / `live` / `canvas` blocks of `configs/ui.yaml` |
+| `config.load_ui_config(overrides) -> UIConfig` (`ServerConfig`, `ReplayConfig`, `LiveConfig`, `CanvasConfig`, `HarnessConfig`, `SkillsConfig`) | the `server` / `replay` / `live` / `canvas` / `harness` / `skills` blocks of `configs/ui.yaml`; `SkillsConfig.label_of(tool)` |
+| harness routes (`--harness`): `POST /api/start` `{"instruction", "layout"}` -> 200 `{"ok", "job"}` / 400 / 409 (a run is running) / 503 (no GPU, `tried`); `POST /api/stop` -> 200 / 409; `/api/run` adds `harness` (`busy`, `job`, `layouts`, `default_layout`, `gpus`, `example`, `runs_subdir`) and is `mode: idle` before the first run | start / stop a sort run from the page |
+| `harness.Harness(cfg, launcher)`: `.start(text, layout)`, `.stop()`, `.check()`, `.status()`, `.run` (the `LiveRun`), `.job`; `harness.append_closing_events(run_dir, status, detail, error)` | one running job and its live run; `session_state` + `task_complete` (`stopped` / `job_exited`) appended when the episode could not write them |
+| `launcher.JobLauncher(cfg.harness, root)`: `.start(RunRequest) -> Job`, `.poll(job)`, `.stop(job)`; `launcher.episode_argv(...)`, `run_name(layout, now)`, `job_exit_code(log)`, `LaunchError(tried)` | the run as a `run_job.sh` GPU job: GPUs tried in order (exit 3 = busy -> next), typed text as one argv element, SIGTERM / SIGKILL to the job's own process group only |
 | `demo_episode.run_demo_episode(out_dir, scenario)`, `DemoSortWorld`, `NarratedSortPolicy`, `SCENARIOS` | CPU demo runs through the real loop + emitter (fixtures; `scripts/ui/run_episode.py`) |
 
 **WebSocket messages** (server → browser): `{"type": "hello", "mode": "replay", "run_id", "n_events", "resume_from",
@@ -116,7 +165,11 @@ code 1008; a `speed` command with such a value is answered `"bad speed"` and cha
   `why`, `grasp_mode`);
 - chips: `detector_status`;
 - progress line: `generation_status` / `motion_progress`;
-- "why?": `agent_text` of the same `turn` (`text`, `thinking`).
+- "why?": `agent_text` of the same `turn` (`text`, `thinking`);
+- prompt card: `agent_prompt` (`turn`, `messages` with `role` / `content` / `name` / `tool_call_id` / `tool_calls`,
+  `chars`, `truncated`; `tools` when the list changed, `tool_names`, `n_messages`, `chars`, `provider`); the "thinking"
+  indicator runs from it to the turn's first `agent_text` / `tool_call_start` / `error`;
+- skill label: the `skills` config of `/api/run` (`config.skills`) for the card's tool.
 
 ## Example
 
@@ -124,7 +177,8 @@ code 1008; a `speed` command with such a value is answered `"bad speed"` and cha
 # on the cluster (sonic env); laptop: ssh -N -L 8200:localhost:8200 <cluster>, then open http://localhost:8200
 .envs/sonic/bin/python scripts/ui/serve.py --live runs/ui/live_sort/t200_sort_L0_s0     # while run_episode.py --isaac runs
 .envs/sonic/bin/python scripts/ui/serve.py --replay tests/fixtures/ui/sort3_out_of_reach
-# -> ui: replaying sort3_out_of_reach (54 events, 0 videos) at http://127.0.0.1:8200
+# -> ui: replaying sort3_out_of_reach (63 events, 0 videos) at http://127.0.0.1:8200
+PATH="<dir of the claude CLI>:$PATH" .envs/sonic/bin/python scripts/ui/serve.py --harness   # chat page: type a task, Start
 .envs/sonic/bin/python scripts/ui/run_episode.py --scenario claude_replay     # writes runs/ui/demo_claude_replay/
 ```
 
@@ -133,7 +187,7 @@ code 1008; a `speed` command with such a value is answered `"bad speed"` and cha
 >>> from agentic_humanoids.ui.server import create_app
 >>> from agentic_humanoids.ui.config import load_ui_config
 >>> c = TestClient(create_app("tests/fixtures/ui/sort3_out_of_reach", load_ui_config(["replay.speed=0"])))
->>> with c.websocket_connect("/ws?resume_from=52") as ws:
+>>> with c.websocket_connect("/ws?resume_from=61") as ws:
 ...     msgs = [ws.receive_json() for _ in range(4)]
 >>> [m["type"] for m in msgs], msgs[1]["event"]["kind"], msgs[2]["event"]["kind"]
 (['hello', 'event', 'event', 'end'], 'session_state', 'task_complete')
@@ -147,12 +201,12 @@ Python, **no physics, no motion**) plus the `skill_start` / `detector_status` / 
 with `why.executor = "fake_sort"`. `test_fixture_regenerates_from_the_emit_path` checks that the files still match
 what the code writes (wall-clock fields aside).
 
-- `sort3_out_of_reach` (54 events): 3 cubes. The first `place(bucket_green)` fails with `TARGET_UNREACHABLE` /
+- `sort3_out_of_reach` (63 events, 9 of them `agent_prompt`): 3 cubes. The first `place(bucket_green)` fails with `TARGET_UNREACHABLE` /
   `out_of_reach` and the cube stays in the hand. The failure is **injected**: the fake world has no reach model, so
   there is no `err_xy_mm` here. The policy calls `perceive`, then retries (`attempt 2`, `retry_of c4_0`), and the
   retry succeeds. 9 tool calls, 1 failure, 3/3 sorted. Provider: `NarratedSortPolicy`, the deterministic
   `SortPolicyProvider` test double with one templated sentence per decision. It is **not a model**.
-- `sort3_claude_replay` (52 events): the recorded live Claude run `tests/fixtures/agent/loop_sort_claude_cli.jsonl`
+- `sort3_claude_replay` (61 events, 9 of them `agent_prompt`): the recorded live Claude run `tests/fixtures/agent/loop_sort_claude_cli.jsonl`
   (`claude-haiku-5-5`), replayed by hash. Its "why?" texts are the model's own. The injected `TRACKING_FAULT` on
   `bucket_green` leads the model to call `get_state` and retry. 9 tool calls, 1 failure, 3/3 sorted.
 
@@ -161,7 +215,7 @@ what the code writes (wall-clock fields aside).
 - CPU, cluster `.envs/sonic`: `tests/unit/test_ui_server.py` 22 passed (3 consecutive runs); `--doctest-modules
   src/agentic_humanoids/ui` passed.
 - A real uvicorn server on loopback (`scripts/ui/serve.py`, fixture `sort3_out_of_reach`) answered `GET /` (200,
-  2521 B) and `/static/app.js` (200). A `websockets` client at `speed=4` received all 54 events in seq order in
+  2521 B) and `/static/app.js` (200). A `websockets` client at `speed=4` received all 54 events (the fixture before `agent_prompt` existed) in seq order in
   4.17 s wall. The configured pacing predicts 53 × 0.3 s / 4 = 3.98 s. A second connection with `resume_from=50`
   received `[50, 51, 52, 53]`.
 - The page was rendered in headless Chrome through an `ssh -L` tunnel, with the fixture replayed at speed 0. All 9
@@ -169,6 +223,16 @@ what the code writes (wall-clock fields aside).
   `still holding cube_green`. The task verdict showed 3/3 correct, and the canvas showed the cubes in their buckets.
 
 ## Tests
+
+`tests/unit/test_ui_harness.py` (CPU, harness): one `agent_prompt` per turn, before that turn's answer; turn 1 carries
+the typed instruction verbatim and the tool list, turn 2 only the echoed reply + tool result (tool list unchanged);
+contents cut to `events.max_prompt_chars`; schema-valid against the golden; every sort tool has a label in the project
+wording; with an in-process fake launcher: idle page, start with the typed text (stripped, otherwise unchanged) and a
+live stream of exactly the episode's lines, 400 / 409 / 503 refusals, Stop (closing events appended after a half-written
+line, seq without gap, socket ends, a new run may start), a dead job gets `job_exited`, live routes follow the current
+run; `JobLauncher` with a stub `run_job.sh`: GPUs in order (busy 8 -> 9), env `AH_ISOLATE=bwrap` / `AH_ROOT`, the
+typed text as one argv element, no second GPU after a non-busy failure; every flag of the command is accepted by
+`run_episode.py --help`; Stop kills a real process group and leaves another process alone.
 
 `tests/unit/test_ui_live.py` (CPU, M9): a run folder that grows while a live socket is open is streamed in seq order,
 exactly the file's lines, with its state rows (no `q`) and `end` after `task_complete`; `resume_from` / `state_from`;
@@ -200,14 +264,19 @@ run sends exactly what the live socket sent.
 - `server` (host 127.0.0.1, port 8200, poll_s, video_order);
 - `replay` (speed, min_gap_s, max_gap_s, speeds menu);
 - `live` (poll_s, frame_poll_s, max_frame_hz, frame_recent, wait_for_run_s, end_idle_s, camera_order);
-- `canvas` (x/y range, hand_offset_m, footprint_m per class).
+- `canvas` (x/y range, hand_offset_m, footprint_m per class);
+- `harness` (gpus `[8, 9]`, task `t200_sort`, layouts, default_layout, agent `claude_cli`, python, script, run_job,
+  runs_subdir `runs/ui/harness`, isolate `bwrap`, run_timeout_s, extra_args, max_instruction_chars, start_timeout_s,
+  stop_grace_s, job_poll_s, example);
+- `skills` (`kinds`: label + what does the work; `tools`: kinds per tool and one detail line). `return_to_ready` is a
+  joint blend to the ready posture, which is neither a DC-SONIC nor an IK motion; it is labelled `ready-pose motion`.
 
 The `video` block belongs to `sim.cameras` and the `events` block to `common.events`.
 
 ## Not done here (later tickets)
 
-- **Starting and steering a run from the page** (`POST /api/start`, stop / inject through `control.jsonl`): not done.
-  Live mode watches a run started from a shell; the page's pause holds only the browser's stream, not the robot.
+- **Steering a running run** (inject a message, pause the robot): not done. The harness starts and stops a run; the
+  page's pause holds only the browser's stream, not the robot. One run at a time per server.
 - `render/scene.py` (quat) and `render/core.py` (key aliases), in the M9 file list for a MuJoCo-rendered live view, were
   not needed: the live view streams the Isaac RTX frames the run video already writes.
 - `scripts/ui/render_run_video.py` (in the M8 file list, a demo video from a UI replay) is not written. It needs a run

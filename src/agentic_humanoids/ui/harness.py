@@ -233,4 +233,5 @@ class Harness:
         hc = self.cfg.harness
         return {"enabled": True, "busy": self.busy, "job": self.job.summary() if self.job else None,
                 "layouts": hc.layouts, "default_layout": hc.default_layout, "task": hc.task, "agent": hc.agent,
-                "gpus": hc.gpus, "example": hc.example, "max_instruction_chars": hc.max_instruction_chars}  # fmt: skip
+                "gpus": hc.gpus, "example": hc.example, "max_instruction_chars": hc.max_instruction_chars,
+                "runs_subdir": hc.runs_subdir}  # fmt: skip
