@@ -381,6 +381,21 @@ def stance_pose(xy_yaw) -> Pose:
     return Pose([float(xy_yaw[0]), float(xy_yaw[1]), 0.0], quat_from_yaw(float(xy_yaw[2])))
 
 
+def reach_stance(frame: PerceptionFrame, tc: TabletopConfig) -> Pose:
+    """Stance of the 037 reach check: ``pick_stance_xy_yaw`` (``reach_from: config``) or the frame's own robot_base
+    (``reach_from: frame``, P1: live perception from the stance the robot picks from).
+
+    Example:
+        >>> f = PerceptionFrame.synthetic_example()
+        >>> reach_stance(f, TabletopConfig()).pos.tolist(), reach_stance(f, TabletopConfig(reach_from="frame")).pos.tolist()
+        ([0.0, 0.0, 0.0], [-0.08, 0.0, 0.0])
+    """
+    if tc.reach_from == "frame":
+        rb = frame.robot.robot_base_w()
+        return Pose([float(rb.pos[0]), float(rb.pos[1]), 0.0], rb.quat)
+    return stance_pose(tc.pick_stance_xy_yaw)
+
+
 def reach_check(point_w, stance: Pose) -> tuple[bool | None, float | None, str, str | None]:
     """037 reachability (``motiongen.ik.workspace.is_reachable``, ``arm=auto``) of a world point from a stance.
 
@@ -493,6 +508,39 @@ def estimate_grasp_target(points_w: np.ndarray, object_id: str, class_name: str,
                              support_z=support_z, n_points=int(len(p)), **kw)
 
 
+def size_check(g: GraspTarget, points_w: np.ndarray, meta: ObjectMeta | None, cfg: TabletopConfig) -> str | None:
+    """P1 plausibility gate of a detection against its class metadata (``tabletop.size_gate``): ``None`` when the
+    measured height (top - table / support) is within ``size_tol_frac`` of the metadata height and the points' footprint
+    radius (``size_footprint_pct`` percentile around the centre) is at most ``1 + size_tol_frac`` times the metadata half diagonal; else
+    the reason. Masks of a mask source that is not the renderer's ids can cover the robot's own hands or arms.
+
+    Example:
+        >>> g = make_grasp_target("cube_red", "cube", "box", [0.6, 0.0, 0.91], 0.96, 0.86, 0.0, TabletopConfig(reachability=False), Pose())
+        >>> m = ObjectMeta(class_name="cube", shape="box", extents=[0.06, 0.06, 0.1])
+        >>> pts = np.c_[np.random.default_rng(0).uniform(-0.03, 0.03, (50, 2)) + [0.6, 0.0], np.full(50, 0.96)]
+        >>> on = TabletopConfig(size_gate=True)
+        >>> size_check(g, pts, m, on), size_check(g, pts * [1, 1, 0] + [0, 0, 0.86], m, on)
+        (None, None)
+        >>> low = make_grasp_target("x", "cube", "box", [0.6, 0.0, 0.86], 0.87, 0.86, 0.0, TabletopConfig(reachability=False), Pose())
+        >>> size_check(low, pts, m, on), size_check(low, pts, m, TabletopConfig())  # off by default
+        ('height 0.010 m vs 0.100 m', None)
+    """
+    if not cfg.size_gate or meta is None:
+        return None
+    tol = cfg.size_tol_frac
+    base = g.table_z if g.support_z is None else g.support_z
+    h, H = float(g.top_z - base), float(meta.extents[2])
+    if abs(h - H) > tol * H:
+        return f"height {h:.3f} m vs {H:.3f} m"
+    p = np.asarray(points_w, float).reshape(-1, 3)
+    if len(p):
+        r = float(np.percentile(np.linalg.norm(p[:, :2] - np.asarray(g.center_w)[:2], axis=1), cfg.size_footprint_pct))
+        rmax = (1.0 + tol) * 0.5 * float(np.linalg.norm(meta.extents[:2]))
+        if r > rmax:
+            return f"footprint radius {r:.3f} m > {rmax:.3f} m"
+    return None
+
+
 def raised_support_z(points_w: np.ndarray, table_z: float, cfg: TabletopConfig) -> float | None:
     """Bottom height of an object resting on something raised, or ``None`` when it stands on the table (or
     ``cfg.raised_support`` is off): the ``raised_bottom_pct`` percentile of its point heights, when that is more than
@@ -564,7 +612,7 @@ def gt_grasp_targets(frame: PerceptionFrame, cfg: PerceptionConfig) -> tuple[flo
         raise AHError(invalid_request(f"frame {frame.frame_id} has no sim_gt (not a tabletop capture)",
                                       stage="perception"))
     tc = cfg.tabletop
-    stance = stance_pose(tc.pick_stance_xy_yaw)
+    stance = reach_stance(frame, tc)
     table_z = gt_table_height(sim_gt, cfg)
     out = {}
     for o in sim_gt["objects"]:
@@ -632,7 +680,11 @@ def _scene_graph(targets: dict[str, GraspTarget], cfg: PerceptionConfig, frame: 
                else np.zeros(3))
         ests.append(TargetEstimate(t.object_id, t.class_name, t.center_w, None, t.color_name, extents=ext,
                                    n_points=t.n_points, sources=t.sources, truncated=t.truncated))
-    return build_scene_graph(ests, frame.robot.pelvis_w, frame.obs.stamp_s)
+    g = build_scene_graph(ests, frame.robot.pelvis_w, frame.obs.stamp_s)
+    # P1 tabletop ``reachable``: the 037 flag of the side-grasp point (None when the check is off or unavailable)
+    objs = [o.model_copy(update={"reachable": targets[o.object_id].reachable}) if o.object_id in targets else o
+            for o in g.objects]  # fmt: skip
+    return g.model_copy(update={"objects": objs})
 
 
 def localize_tabletop(frame: PerceptionFrame, cfg: PerceptionConfig, backend=None) -> TabletopResult:
@@ -658,7 +710,7 @@ def localize_tabletop(frame: PerceptionFrame, cfg: PerceptionConfig, backend=Non
 
     t0 = time.perf_counter()
     tc = cfg.tabletop
-    stance = stance_pose(tc.pick_stance_xy_yaw)
+    stance = reach_stance(frame, tc)
     name = backend if isinstance(backend, str) else (getattr(backend, "name", None) or cfg.backend)
     errors: list[ErrorInfo] = []
     timings: dict[str, float] = {}
@@ -670,6 +722,8 @@ def localize_tabletop(frame: PerceptionFrame, cfg: PerceptionConfig, backend=Non
         table = TablePlane(np.array([cxy[0], cxy[1], table_z]), np.array([0.0, 0.0, 1.0]), 0, 0.0)
     else:
         b = make_backend(cfg, name) if isinstance(backend, str) or backend is None else backend
+        if not isinstance(b, SensingBackend) and callable(getattr(b, "tabletop_backend", None)):
+            b = b.tabletop_backend()  # e.g. hsv_ransac: HSV masks + RANSAC support plane, then the class rules below
         if not isinstance(b, SensingBackend):
             raise AHError(invalid_request(f"backend {name!r} cannot localize tabletop objects", stage="perception"))
         errors.extend(guard_warnings(frame, cfg))
@@ -700,12 +754,19 @@ def localize_tabletop(frame: PerceptionFrame, cfg: PerceptionConfig, backend=Non
             m = c.mask
             trunc = bool(m[0].any() or m[-1].any() or m[:, 0].any() or m[:, -1].any())
             try:
-                targets[c.object_id] = estimate_grasp_target(
+                t = estimate_grasp_target(
                     pts, c.object_id, c.class_name, meta, table, tc, stance, view_xy=o.T_world_cam.pos[:2],
                     color_name=c.color_name,
                     sources={"mask": c.mask_kind, "depth": b.depth_source}, truncated=trunc)
             except AHError as exc:
                 errors.append(exc.info)
+                continue
+            why = size_check(t, pts, meta, tc)
+            if why is not None:  # e.g. a robot hand in a colour / open-vocabulary mask
+                errors.append(perception_failed(f"{c.object_id}: implausible {c.class_name} ({why}); dropped", stage="perception",
+                                                detail={"object_id": c.object_id, "kind": "implausible_size", "reason": why}))  # fmt: skip
+                continue
+            targets[c.object_id] = t
         if table is None and targets:
             errors.append(perception_failed("table plane not found: table height from each object's lowest points",
                                             stage="perception", detail={"kind": "no_table", "severity": "warning"}))

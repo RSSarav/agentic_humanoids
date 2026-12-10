@@ -560,6 +560,32 @@ right hand.", tools `pick_side_table`, `place`, `free_motion`): Claude called `f
 right hand")`, SUCCEEDED (no fall, root-relative MPJPE 10.8 mm), then `done`; 2 tool calls. Prompt fidelity (does the
 motion show the text) was not measured; look at the videos.
 
+## Camera-grounded agent sort (P1; `agent_env.py`, `pick/instruction.py`, `pick/execute.py`)
+- `SkillToolEnv(runtime, perceiver, target_yaw=False, vlm=None)`: with a camera perceiver (one with
+  `world_target(object_id)`, e.g. `pick.instruction.SortCameraPerceiver`) an object skill's target is the perceived
+  world position. A cube the camera did not perceive fails with `PERCEPTION_FAILED`, with no simulator fallback. The
+  perceiver's `fixture_classes` (the sort's buckets, class `basket`) come from the scene layout. With `target_yaw` a pick
+  request carries `options.target_yaw_rad` (the perceived box yaw). Each call records `target_source` and the pick's
+  `target_error_mm` (perceived vs true centre; evaluation only, never shown to the model). `locate` / `inspect` serve
+  the agent's perception tools (`perception.tools`), and `perception_calls` logs them with the error of each located
+  point vs the nearest true object (evaluation only). `locate` takes ids in use and merge candidates from both the last
+  scene graph and the objects located before (two `locate` calls on different things give `located_1`, `located_2`).
+  `inspect` falls back to the whole frame for an object off the image (`data["crop"] = "frame_fallback"`, `crop_note`)
+  and returns any failure as a structured error (`INTERNAL` for a non-`AHError`). A successful pick of a located object,
+  or the place of a held one, calls the perceiver's `forget_located` (its stored position is stale).
+- `SortCameraPerceiver` stores only the world position (+ class, colour, yaw) of a located object (`add_located`) and
+  rebuilds its scene object (robot_base centroid, distance, bearing, `reachable`) from the pelvis of every new
+  perception; a located object the robot holds is dropped. `reachable` of every object is `pick_reachable`
+  (approach-inclusive: the pick walks up first); perception's 037 tabletop flag (side-grasp point from the current
+  stance, no walk) stays in `LiveTabletopPerceiver.last_result` and is not shown to the agent.
+- `pick.execute`: `options.target_yaw_rad` replaces the simulator yaw in the grasp plan (`extra.planned_yaw_source =
+  "request"`); without it nothing changes.
+- `pick.instruction`: `sort_perception_config(spec, pcfg, backend)` (`sort.perception.set` of
+  `configs/orchestrator_pick.yaml`), `SortCameraPerceiver`, `LiveTabletopPerceiver.grab_frame()`.
+  `pick_perception_config` now limits the tabletop classes to the scene's graspable classes.
+- `run_agent_sort(..., perceiver=None, vlm=None)`; `scripts/orchestrator/sort_run.py --perception <backend> [--pset ...]
+  [--no-vlm]` (agent sort in Isaac only; `--perception gt` is the default and unchanged).
+
 ## Run directory (080)
 `result.json` (ExecutionResult/TaskResult), `plan.json`, `approach.json`, `motion_reach.npz` / `motion_approach<k>.npz`
 (CanonicalMotion), `telemetry.npz` (per step: pelvis pose, q, tracker `q_ref`, hand press tips, wrist poses, cap
@@ -589,8 +615,29 @@ orchestrator's emit points, all no-ops without an emitter:
   the press path's `target_source=perception` also emits `perception_result` (`source: skill_target`);
 * the pick's API-1 requests (`pick/motion_source.py`, wave6): `generation_status` `requested` -> `done` / `failed` with
   the mode, the source that served, the text DreamControl got and the elapsed seconds;
+* `execute_skill` also emits the call's pipeline stages (`skill_stage`, `stages.py`), after its `skill_start` and
+  before its `detector_status` / `skill_result`.
+  - Pick: approach, plan, generate, refine, track, grasp, verify. Place: plan, track, refine, release, verify. Other
+    skills: generate / track / execute.
+  - They are built from the `ExecutionResult` and the rows of the call's `telemetry.npz` after the `skill_start` sim
+    time (the file is cumulative since reset).
+  - `pick/execute.py` emits `running` markers for `generate` (before API-1) and `track` (before `sim.execute`) and
+    records them (`stages.mark_running`); a marker that no final stage replaces (the call raised or returned first)
+    gets a `failed` stage from `execute_skill` before the `skill_result` (`stages.close_running`).
+  - Physics grasp (`grasp_mode: physics`, finger telemetry) gives a "fingers (physics)" grasp stage, the attach path
+    is unchanged; `extra.camera_check` (camera completion check) fills the verify stage (contract in `stages.py`).
+  - It records what the stages read: `extra.api1.{selected_index, stage_timings, candidates}`, and
+    `extra.pick_segment` `{start_step, steps}` (the window of the track / grasp stages);
 * `SkillToolEnv.perceive`: `perception_result` with the backend / algorithm the configuration chose
-  (`perceiver_info`: `gt` / `GTPickPerceiver` for the privileged scene graph);
+  (`perceiver_info`: `gt` / `GTPickPerceiver` for the privileged scene graph), then the `perceive` / `segment` /
+  `localize` stages (`stages.perception_stages`). A camera backend shows its masks and pixel -> world numbers there by
+  exposing `last_stage_info` (contract in `stages.py`); the wording follows the backend (`gt` privileged scene graph,
+  `oracle` privileged segmentation ids, others `camera (<backend>)`), and the perceiver's `fixture_classes` rows are
+  labelled `sim_privileged (layout fixture)`;
+* `SkillToolEnv.perceive` / `locate` / `inspect`: one `sensor_call` each, inside the tool call (`sensor_calls.py`:
+  the camera frame written once to `<run>/sensors/s<NNN>/`, the objects as overlays - mask, box, projected point,
+  label - for the page to draw; gt perception: the scene graph as privileged values). A failing builder never breaks
+  the tool (kept on `em.errors`);
 * pick runtimes (`IsaacPickRuntime._after_step`, `KinematicPickRuntime._advance`): `StateSampler` rows at
   `events.state_hz` of sim time when `sim.state_sampler` is set (one attribute check per step otherwise);
 * `RunVideoMixin`: `video` start / stop events; `video_frame_index()` is stamped on every event (`video_frame`), so
@@ -675,6 +722,8 @@ and every retry is a `{"event": "retry", "attempt": k}` row in the state log. Pe
 | `approach.py` | 140: standoff state (per hand), walk bank (double-support stops; foot-displacement index `feet_index` / `best_feet`), approach selection, corrective-step policy, `feet_midpoint` |
 | `runtime.py` | `SimRuntime` protocol, step recorder, segment result |
 | `isaac_runtime.py` | SONIC + button wall + in-loop detector (GPU); last tracked reference frame (`reference_frame`); run video (`RunVideoMixin`) |
+| `stages.py` | UI pipeline stages of a skill call (`skill_stage` events): `pick_stages`, `place_stages`, `generic_stages`, `stages_for_result`, `result_stages` (live), `perception_stages` (+ the `last_stage_info` camera contract), `call_rows` (a call's rows of the cumulative telemetry), `pick_start_step`, `track_numbers`, `FrameIndex` (sim time -> run video frame), `running_stage`, `mark_running` / `close_running`, `physics_grasp_stage`, `camera_check_stage`, `emit_stages` |
+| `sensor_calls.py` | `sensor_call` events (sensor reads inline in the chat): `sensor_call_fields` (any sensor), `camera_sensor_call` (image + masks + overlays), `scene_graph_sensor_call`, `perceiver_sensor_call`, `tabletop_objects`, `emit_sensor_call`, `run_folder_of`; config `configs/ui.yaml` `sensor_calls` |
 | `video.py` | run videos of the Isaac runtimes: `make_video_session`, `runtime_video` (opt-in, perception-safe), `RunVideoMixin` (`start_video` / `set_video_label` / `add_video_overlay` / `stop_video`; `video_frame_index()` and `video` start / stop UI events) |
 | `skill_executors.py` | registry of skill executors: a new skill plugs into API-2 / API-3 with `register_skill_executor` |
 | `pipeline.py` | `configs/pipeline.yaml` (`configs/pipeline_sort.yaml`) -> wired API-3 runtime: task (button / pick / sort), agent provider, perceiver (gt or live camera), motion source |

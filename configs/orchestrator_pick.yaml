@@ -472,10 +472,19 @@ sort:                           # sort scene (orchestrator.pick.scenes.sort_scen
       - "budget.max_tool_calls=40"
       - "budget.max_consecutive_failures=4"
       - "budget.wall_s=3600"                  # Isaac skills take 30-60 s each
+      - "tools.perception_tools=[locate,inspect]"  # P1: offered only with a camera perceiver (--perception); gt: not offered
     notes:                      # appended to the tool descriptions (merged into loop tools.notes)
       pick_side_table: "Grasp is an attachment abstraction (the fixed-finger hand is rigidly attached to the object). The robot holds one object at a time; the holding hand also places it."
       place: "The object is only released when it is measured over the container opening. Otherwise the place fails with error_detail.reason out_of_reach, err_xy_mm (how far off) and still_holding true: the object stays in the hand and you decide what to do next (e.g. return_to_ready and place again, another release_point or release_height_m, or shift_stance toward the container)."
       return_to_ready: "Bring the arms back to the ready posture (a holding arm stays where it is). Use it between a place and the next pick."
+
+  perception:                   # P1 camera sort (sort_run.py --perception oracle|learned|hybrid|hsv_ransac; gt = privileged)
+    set:                        # configs/perception.yaml overrides of the live camera
+      - "camera_preset=g1_head_d435"          # real G1 head D435 mount: the 5 deg torso camera cannot see the cubes here
+      - "tabletop.reach_from=frame"           # 037 reach check from the robot's own stance
+      - "tabletop.size_gate=true"             # drop the robot's hands found by the colour masks (size vs class metadata)
+    fixture_classes: [basket]   # the buckets (class basket): out of the camera's view from the sort stance (beside / behind the robot): from the layout
+    target_yaw: true            # the pick plans with the perceived box yaw (false: the simulator's yaw)
 
 experiment:                     # spawn perturbation per seed (button-experiment convention): seed 0 nominal
   perturb_xy_m: 0.05

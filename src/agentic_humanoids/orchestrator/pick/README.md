@@ -591,10 +591,16 @@ can instead generate it now, through API-1 on a GPU, and let the agent describe 
 ```bash
 services/motiongen_server/start_server.sh <idle gpu> 8790                     # API-1 service (trajgen env, warm models)
 AH_ISOLATE=bwrap scripts/remote/clifford/run_job.sh <idle gpu> logs/sort_live.log env PYTHONPATH=src .envs/sonic/bin/python \
-  scripts/orchestrator/sort_run.py --agent claude_cli --task t_sort_probe --layouts 0 --limit 1 --events --no-video \
+  scripts/orchestrator/sort_run.py --agent claude_cli --layouts 0 --limit 1 --events --no-video \
   --out runs/orchestrator/sort/live_v1 --hard-exit --run-timeout-s 3600 \
   --set motion_source.mode=live motion_source.transport=http motion_source.url=http://127.0.0.1:8790
 ```
+
+The task is the default `t200_sort` (a sort scene: `t_sort_probe` has one basket and is refused with "a sort episode
+needs a sort scene"). `--agent claude_cli` needs the `claude` CLI on `PATH` inside the job (`run_job.sh` does not
+add it): put its directory first, e.g. `bash -c 'export PATH=<claude cli dir>:$PATH; exec env ... sort_run.py ...'`,
+else the sort ends at once with `agent:provider_error` ("cannot run 'claude'").
+
 
 | setting (`configs/orchestrator_pick.yaml`) | default | what it does |
 |---|---|---|
@@ -626,6 +632,29 @@ What happens in a pick (`motion_source.py`, called from `execute.py` `_run_pick`
 
 Only the pick reach is a DC-SONIC motion in the sort: the approach / `shift_stance` steps are recorded walk-bank clips,
 `place` and `return_to_ready` are engineered IK references, so `motion_source` is the one switch.
+
+**Measured (Isaac, clifford GPU 9, 2026-12-10; layout 0 seed 0; attach grasp, gt perception; `--set
+motion_source.mode=live motion_source.transport=http`, `num_candidates=1`, `timeout_s=3000`; instruction "Sort the cubes
+into the buckets by colour, and pick each cube up slowly and gently with one hand.").** Claude (`claude_cli`) passed a
+`motion_prompt` on every pick (e.g. "a person stands in place, slowly and gently reaches out with the right hand, and
+lifts the cube from the side with a soft, careful grip"); every pick clip was generated live from it (`source: live`,
+`prompt_source: request`):
+
+| step | live generation (s) | skill result | skill wall (s) |
+|---|---|---|---|
+| pick cube_red (right) | 597 | SUCCEEDED | 779 |
+| place bucket_red | (IK, not generated) | SUCCEEDED | 79 |
+| pick cube_green (left) | 374 | SUCCEEDED | 574 |
+| place bucket_green | (IK) | SUCCEEDED | - |
+| pick cube_blue (right) | 398 | SUCCEEDED | 604 |
+| place bucket_blue | (IK) | 7 x TARGET_UNREACHABLE ("no hand pose over the container opening") | 9-39 each |
+
+Sort run outcome: 2 of 3 cubes correct (red, green), blue held; Claude replanned after each failed place (a
+`release_point: near_edge` retry, two `shift_stance` steps of dy +0.08 m, a `return_to_ready`) and ended with
+`report_infeasible` after 2460 s. Load average during the run 64-90 (shared cluster); the API-1 warm-up for M14 on the
+same cluster measured sample 130 s + retarget 323 s for one candidate, so the live latency above is dominated by load, not
+by the request. Two place retries repeated the failed call unchanged: the agent has no retry cap or measured
+hand-to-opening error yet (both are planned for the checkpointed pick / place harness).
 
 Tests: `tests/unit/test_pick_live_motion.py` (stub API-1: prompt flow, bank-only refusal, explicit fallback, events, HTTP
 transport), `tests/unit/test_motiongen_pick.py::test_request_prompt_reaches_the_pick_engine`.

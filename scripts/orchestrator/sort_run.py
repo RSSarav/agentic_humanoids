@@ -18,11 +18,18 @@ Usage:
     .envs/sonic/bin/python scripts/orchestrator/summarize_sort.py runs/orchestrator/sort/v1     # merge per-layout processes
 Agent-driven sort (plan M6; Claude chooses every skill call, ``sort.agent`` in ``configs/orchestrator_pick.yaml``):
     AH_ISOLATE=bwrap scripts/remote/clifford/run_job.sh 0 logs/sort_agent_L0.log env PYTHONPATH=src .envs/sonic/bin/python scripts/orchestrator/sort_run.py --agent claude_cli --out runs/orchestrator/sort/agent_v1 --layouts 0 --hard-exit --run-timeout-s 900 --resume
+``--instruction "<text>"`` gives the agent another task text (default ``sort.agent.instruction``).
+Camera grounding (P1; agent sort only): ``--perception oracle|learned|hybrid|hsv_ransac`` puts the sort's live camera on
+the robot (``sort.perception.set``: the G1 head D435 preset) and the agent's ``perceive`` / skill targets come from it
+(:class:`~agentic_humanoids.orchestrator.pick.instruction.SortCameraPerceiver`; buckets from the layout: out of view);
+``locate`` / ``inspect`` are offered (``sort.agent.loop_set``), ``inspect`` through the claude CLI (``--no-vlm``: off).
+Video with a perception camera needs ``--vset video.record.with_perception=true``:
+    AH_ISOLATE=bwrap scripts/remote/clifford/run_job.sh 5 logs/p1_sort_hsv_L0.log env PYTHONPATH=src .envs/sonic/bin/python scripts/orchestrator/sort_run.py --agent claude_cli --perception hsv_ransac --vset video.record.with_perception=true --out runs/orchestrator/sort/p1_hsv --layouts 0 --limit 1 --hard-exit --run-timeout-s 900 --resume
 Live DreamControl in the sort (wave6): the pick reach is generated now by the API-1 service instead of read from the pick
 bank, and Claude's pick tool gains ``motion_prompt`` (its text for DreamControl; ``sort.agent.motion_prompt: auto``).
 Start the service on an idle GPU first, then point the pick at it (``--events`` writes ``<out>/<run_id>/events.jsonl``):
     services/motiongen_server/start_server.sh 4 8790
-    AH_ISOLATE=bwrap scripts/remote/clifford/run_job.sh 5 logs/sort_live_L0.log env PYTHONPATH=src .envs/sonic/bin/python scripts/orchestrator/sort_run.py --agent claude_cli --task t_sort_probe --layouts 0 --limit 1 --events --no-video --out runs/orchestrator/sort/live_v1 --set motion_source.mode=live motion_source.transport=http motion_source.url=http://127.0.0.1:8790 --hard-exit --run-timeout-s 3600
+    AH_ISOLATE=bwrap scripts/remote/clifford/run_job.sh 5 logs/sort_live_L0.log env PYTHONPATH=src .envs/sonic/bin/python scripts/orchestrator/sort_run.py --agent claude_cli --layouts 0 --limit 1 --events --no-video --out runs/orchestrator/sort/live_v1 --set motion_source.mode=live motion_source.transport=http motion_source.url=http://127.0.0.1:8790 --hard-exit --run-timeout-s 3600
 ``--set motion_source.fallback=bank_only`` adds the explicit bank fallback (recorded per pick; default none).
 CPU dry run (kinematic fake, no physics):  .envs/sonic/bin/python scripts/orchestrator/sort_run.py --fake --out runs/orchestrator/sort/fake
 Pre-pick posture / standoff (wave4 posture fix; defaults in configs/orchestrator_pick.yaml): the default spawns at the sort
@@ -196,14 +203,22 @@ def main() -> None:
     ap.add_argument("--events", action="store_true", help="--agent: write the UI event stream of each episode to "
                     "<out>/<run_id>/events.jsonl (configs/ui.yaml events; tool calls, skill_start / skill_result, "
                     "generation_status with the motion source and the text DreamControl got)")  # fmt: skip
+    ap.add_argument("--instruction", default=None, help="--agent: the task given to the agent (default: sort.agent.instruction "
+                    "of configs/orchestrator_pick.yaml)")  # fmt: skip
+    ap.add_argument("--perception", default="gt", help="gt (privileged) | oracle | learned | hybrid | hsv_ransac (camera; agent sort only)")
+    ap.add_argument("--pset", nargs="*", default=[], help="perception config overrides after sort.perception.set")
+    ap.add_argument("--no-vlm", action="store_true", help="camera sort without the inspect tool's VLM")
     a = ap.parse_args()
-    a.perception = "gt"
     pcfg = load_pick_config(a.set)
+    if a.perception != "gt" and (a.agent is None or a.fake):
+        raise SystemExit("--perception other than gt is wired into the agent sort in Isaac only (--agent, no --fake)")
+    a.perception_set = [*pcfg.sort.perception.set, *a.pset]
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
     (out / "config_snapshot.json").write_text(json.dumps({"pick": pcfg.model_dump(mode="json"), "set": a.set, "oset": a.oset, "vset": a.vset,
                                                           "no_video": a.no_video, "task": a.task, "fake": a.fake, "layouts": a.layouts,
-                                                          "agent": a.agent, "agent_set": a.agent_set}, indent=1))  # fmt: skip
+                                                          "agent": a.agent, "agent_set": a.agent_set, "perception": a.perception,
+                                                          "perception_set": a.perception_set, "instruction": a.instruction}, indent=1))  # fmt: skip
     prov = None
     if a.agent:
         from agentic_humanoids.agent.llm.registry import make_provider
@@ -213,8 +228,16 @@ def main() -> None:
     t0 = time.time()
     spec0 = task_scene(pcfg, a.task, layout=todo[0]["layout"])
     spawned_sizes = {o.object_id: tuple(o.size) for o in spec0.objects}
-    rt, _ = make_runtime(a, pcfg, a.task, spec0)
-    log(event="launched", s=round(time.time() - t0, 1), task=a.task, fake=a.fake, perception=PERCEPTION)
+    rt, cam = make_runtime(a, pcfg, a.task, spec0)
+    vlm = None
+    if cam is not None and not a.no_vlm:
+        from agentic_humanoids.agent.llm.claude_cli import ClaudeCliProvider
+
+        ic = cam.tools.inspect
+        vlm = ClaudeCliProvider(command=ic.command, model=ic.model, timeout_s=ic.timeout_s).ask_image
+    perception_label = PERCEPTION if cam is None else None
+    log(event="launched", s=round(time.time() - t0, 1), task=a.task, fake=a.fake, perception=a.perception,
+        camera=None if cam is None else cam.camera.model_dump())  # fmt: skip
     rec = Recorder(out, resume=a.resume, timeout_s=a.run_timeout_s)
     try:
         for cell in todo:
@@ -237,10 +260,17 @@ def main() -> None:
                                                               obj=s["object_id"], status=s["status"], success=s["success"],
                                                               failure_mode=s.get("failure_mode"))))  # fmt: skip
                 else:
+                    perceiver = None
+                    if cam is not None:
+                        from agentic_humanoids.orchestrator.pick.instruction import SortCameraPerceiver
+
+                        perceiver = SortCameraPerceiver(rt.sim, cam, pcfg.sort.perception.fixture_classes, backend=a.perception)
+                        perception_label = perceiver.tier
                     em = episode_events(rt, out / cell["run_id"], cell["run_id"]) if a.events else None
                     try:
                         ep = run_agent_sort(rt, prov, seed=cell["seed"], spawn_xy_yaw=spawn, run_dir=out / cell["run_id"], reset=False,
-                                            loop_set=a.agent_set, on_call=agent_call_hook(rt.sim, rec, cell["run_id"], prov.name))  # fmt: skip
+                                            instruction=a.instruction, loop_set=a.agent_set, on_call=agent_call_hook(rt.sim, rec, cell["run_id"], prov.name),
+                                            perceiver=perceiver, vlm=vlm)  # fmt: skip
                     finally:
                         if em is not None:
                             detach_events(rt, em)
@@ -252,7 +282,7 @@ def main() -> None:
             log(event="episode", run_id=cell["run_id"], success=ep["success"], n_correct=ep["n_correct"], failure=ep["failure"],
                 statuses={o: v["status"] for o, v in ep["sort"]["per_object"].items()}, wall_s=ep["wall_s"])  # fmt: skip
     finally:
-        summ = {"task": a.task, "grasp_mode": GRASP_MODE, "perception": PERCEPTION,
+        summ = {"task": a.task, "grasp_mode": GRASP_MODE, "perception": perception_label or a.perception,
                 "agent": "scripted (no LLM)" if prov is None else f"{prov.name} ({getattr(prov, 'model', None)})",
                 "skills": list(SORT_SKILLS if prov is None else AGENT_SORT_SKILLS),
                 "fake_sim": a.fake, "layouts": a.layouts, "summary": sort_summary(rec.rows), "wall_s_total": round(time.time() - t0, 1)}  # fmt: skip

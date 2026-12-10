@@ -1,7 +1,11 @@
-"""UI server, replay mode (ticket M8): serves the page, a recorded run's events over a WebSocket, its state and videos.
+"""UI server: serves the page, a run's events over a WebSocket, its state and videos; replay (M8) and live (M9) modes.
 
 The server is its own process (plan section 4): it only reads a run folder (``events.jsonl``, optional
-``state.jsonl`` and ``video/*.mp4``) and never imports the episode code. One port carries everything:
+``state.jsonl``, ``video/*.mp4`` and, while a run records, ``video/frames/``) and never imports the episode code.
+**Replay** (``create_app(run)``) streams a finished run, paced by its recorded times. **Live**
+(``create_app(run, live=True)``) watches a run that an episode is still writing: every new ``events.jsonl`` line goes
+to the browser as soon as the server's poll (``live.poll_s``) sees it, new ``state.jsonl`` rows follow as ``state``
+messages, and the cameras stream as MJPEG from the frames the run video writes. One port carries everything:
 
 ========================  ===============================================================================================
 ``GET /``                 the page (``ui/static/index.html``; vanilla JS, no build step)
@@ -12,8 +16,28 @@ The server is its own process (plan section 4): it only reads a run folder (``ev
 ``GET /api/state``        ``state.jsonl`` rows without the joint vector (``t_wall``, ``t_sim``, ``root_pos``,
                           ``objects``, ``attached``) for the 2D canvas; ``{"rows": []}`` when the run has none
 ``GET /video/<name>``     one ``<run>/video/<name>`` mp4 (only names listed by ``/api/run``)
+``GET /api/frame/<cam>/<k>`` frame ``k`` of a run camera as JPEG (stage pictures: the live frame file, else an OpenCV
+                          decode of the mp4); 404 when the server cannot produce it (the page then grabs it from the mp4)
+``GET /api/file/<path>``  a picture inside the run folder (``skill_stage`` images; png / jpg / webp only)
+``GET /api/sim3d``         3D view: ``sim3d`` config, robot (bodies, visual geoms, meshes), scene prims, row count and size
+``GET /api/sim3d/mesh/<i>`` one robot mesh of the compiled model (``ui.sim3d.encode_mesh``; only the drawn meshes)
+``GET /api/sim3d/frames?start=K&n=N`` 3D frames of state rows K.. (body poses by server FK, object poses, t_sim, frame)
 ``WS /ws``                the event stream (below)
+``GET /live/mjpeg/<cam>`` live only: ``multipart/x-mixed-replace`` JPEG stream of camera ``<cam>`` (``world``,
+                          ``closeup``, ``hand``); each part carries ``X-Frame`` (file name), ``X-Frame-Mtime`` and
+                          ``X-Send-Time`` (server epoch s). Frames only move forward (:func:`~agentic_humanoids.ui.frames.is_newer_frame`).
+                          Ends when the run has finished and no newer frame comes
+``GET /live/frame/<cam>`` live only: the newest complete frame as one JPEG (204 when there is none yet)
+``GET /api/time``         ``{"t": <server epoch s>}``: lets a client on another host estimate the clock offset
+``POST /api/start``       harness only: ``{"instruction": "<typed task>", "layout": 0}`` starts a sort run (one GPU job,
+                          :mod:`~agentic_humanoids.ui.launcher`); 200 ``{"ok", "job"}``, 400 bad input, 409 a run is
+                          running, 503 no GPU accepted it (``tried``). The page then follows the new run live
+``POST /api/stop``        harness only: kill the running job (its process group only); 200 ``{"ok", "job"}``, 409 none
 ========================  ===============================================================================================
+
+**Harness** (``create_app(harness=Harness(...))``, ``python -m agentic_humanoids.ui --harness``): live mode for the run
+the page started; before the first start ``/api/run`` has ``mode: idle``, and every ``/api/run`` carries a ``harness``
+block (job, busy, layouts, example text). A WebSocket opened before a run exists waits for one.
 
 **WebSocket protocol.** Connect to ``/ws?resume_from=N&speed=S`` (both optional; ``resume_from`` = the next seq
 wanted, i.e. last received + 1; ``speed`` default ``replay.speed``). The server sends ``{"type": "hello", "mode":
@@ -26,6 +50,15 @@ frame"``, all with ``cmd`` null; the
 stream goes on). A negative, non-numeric or non-finite (``nan``, ``inf``) ``resume_from`` / ``speed``, or a ``speed``
 between 0 and ``replay.min_speed``, closes the socket with code 1008; a speed command with such a value is acknowledged ``"bad speed"`` and changes nothing.
 
+**Live WebSocket.** Same URL and messages, with ``"mode": "live"`` in ``hello`` (``n_events`` = events seen so far,
+``cameras`` = live camera folders). Events go out as they appear, in file order (= seq order: one emitter per run),
+each message also carrying ``t_send`` (server epoch s, for latency measurements). ``state_from=K`` (default 0) asks
+for the ``state.jsonl`` rows from row K on; they arrive as ``{"type": "state", "rows": [...], "next": K'}`` without
+the joint vector. After ``task_complete`` the server sends ``end`` (with ``"finished": true``; state rows the episode
+writes after it are not streamed, a replay reads them from the file); a run whose
+``events.jsonl`` does not appear within ``live.wait_for_run_s`` gets ``end`` with ``"finished": false``. ``pause``
+holds the stream (nothing is lost) and ``play`` releases it; ``speed`` is acknowledged ``"live: no speed"``.
+
 Example (needs ``fastapi`` + ``httpx``, present in ``.envs/sonic``)::
 
     >>> from fastapi.testclient import TestClient
@@ -37,6 +70,14 @@ Example (needs ``fastapi`` + ``httpx``, present in ``.envs/sonic``)::
     ...     hello = ws.receive_json(); first = ws.receive_json()
     >>> hello["resume_from"], first["type"], first["event"]["seq"]
     (40, 'event', 40)
+
+Live (the run folder may still be empty; here a finished fixture is watched)::
+
+    >>> live = TestClient(create_app(repo_root() / "tests/fixtures/ui/sort3_out_of_reach", live=True))
+    >>> with live.websocket_connect("/ws?resume_from=61") as ws:
+    ...     msgs = [ws.receive_json() for _ in range(4)]
+    >>> [m["type"] for m in msgs], msgs[0]["mode"], msgs[3]["finished"]
+    (['hello', 'event', 'event', 'end'], 'live', True)
 """
 
 from __future__ import annotations
@@ -44,20 +85,33 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import threading
+import time
 from pathlib import Path
 from typing import Any
 
 from agentic_humanoids.ui.config import UIConfig, load_ui_config
-from agentic_humanoids.ui.frames import list_videos, video_file, video_fps
+from agentic_humanoids.ui.frames import (MJPEG_BOUNDARY, LiveFrames, is_newer_frame, list_videos, live_cameras,
+                                         mjpeg_part, valid_camera_name, video_file, video_fps, frame_jpeg, run_file, IMAGE_TYPES)  # fmt: skip
 from agentic_humanoids.ui.replay import ReplayControl, events_from, finite_nonneg, replay_delays, valid_speed
-from agentic_humanoids.ui.tail import load_run_events
+from agentic_humanoids.ui.tail import EventTail, events_path, load_run_events
 
-__all__ = ["STATIC_DIR", "ReplayRun", "load_state_rows", "create_app"]
+__all__ = ["STATIC_DIR", "ReplayRun", "LiveRun", "load_state_rows", "state_row", "idle_summary", "create_app"]
 
 #: the page's files (index.html, app.js, style.css)
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
 _STATE_KEYS = ("t_wall", "t_sim", "video_frame", "root_pos", "root_quat_wxyz", "objects", "attached")
+
+
+def state_row(r: dict[str, Any]) -> dict[str, Any]:
+    """One ``state.jsonl`` row without the joint vector (the keys the canvas reads).
+
+    Example:
+        >>> state_row({"t_wall": 1.0, "q": [0.0] * 29, "root_pos": [0, 0, 0.78], "window": True})
+        {'t_wall': 1.0, 'root_pos': [0, 0, 0.78]}
+    """
+    return {k: r[k] for k in _STATE_KEYS if k in r}
 
 
 def load_state_rows(run_dir: str | Path) -> list[dict[str, Any]]:
@@ -83,7 +137,7 @@ def load_state_rows(run_dir: str | Path) -> list[dict[str, Any]]:
             r = json.loads(ln)
         except json.JSONDecodeError:
             continue
-        rows.append({k: r[k] for k in _STATE_KEYS if k in r})
+        rows.append(state_row(r))
     return rows
 
 
@@ -114,58 +168,301 @@ class ReplayRun:
             >>> from agentic_humanoids.common.runs import repo_root
             >>> s = ReplayRun(repo_root() / "tests/fixtures/ui/sort3_out_of_reach").summary()
             >>> s["mode"], s["n_events"] > 30, s["has_state"], sorted(s["config"])
-            ('replay', True, False, ['canvas', 'replay'])
+            ('replay', True, False, ['canvas', 'replay', 'skills'])
         """
         return {"run_id": self.run_id, "run_dir": self.run_dir.name, "mode": "replay", "n_events": len(self.events),
                 "last_seq": self.events[-1]["seq"] if self.events else None, "problems": self.problems,
                 "videos": [{"name": n, "url": f"/video/{n}"} for n in self.videos], "video_fps": video_fps(self.events),
                 "has_state": self.has_state,
-                "config": {"replay": self.cfg.replay.model_dump(), "canvas": self.cfg.canvas.model_dump()}}  # fmt: skip
+                "config": {"replay": self.cfg.replay.model_dump(), "canvas": self.cfg.canvas.model_dump(),
+                           "skills": self.cfg.skills.model_dump()}}  # fmt: skip
+
+
+class LiveRun:
+    """A run folder an episode is still writing: events and state rows read incrementally (one reader per server,
+    shared by every connection), live cameras and the mp4s once encoded.
+
+    The folder may not exist yet when the server starts; it is read once it appears. :meth:`refresh` is cheap (it
+    reads only the bytes appended since the last call) and thread-safe (routes run in FastAPI's thread pool).
+
+    Example:
+        >>> import tempfile
+        >>> d = Path(tempfile.mkdtemp()) / "sort_live"; r = LiveRun(d)
+        >>> r.refresh(); r.summary()["n_events"], r.finished
+        (0, False)
+        >>> d.mkdir(); ev = {"kind": "user_message", "run_id": "sort_live", "seq": 0, "t_wall": 1.0, "text": "sort"}
+        >>> _ = (d / "events.jsonl").write_text(json.dumps(ev) + "\\n")
+        >>> r.refresh(); [e["kind"] for e in r.events], r.summary()["mode"]
+        (['user_message'], 'live')
+    """
+
+    def __init__(self, run_dir: str | Path, cfg: UIConfig | None = None) -> None:
+        from agentic_humanoids.common.events import load_events_config
+
+        self.run_dir = Path(run_dir)
+        self.cfg = cfg or load_ui_config()
+        self.events: list[dict[str, Any]] = []
+        self.state_rows: list[dict[str, Any]] = []
+        self.finished = False
+        self.run_id = self.run_dir.name
+        self._ev_tail = EventTail(self.run_dir)
+        self._st_tail = EventTail(self.run_dir / load_events_config().state_file, validate=False)
+        self._lock = threading.Lock()
+        self.t_started = time.time()
+
+    @property
+    def problems(self) -> list[str]:
+        """Event lines skipped so far (schema errors), as ``tail.EventTail.errors``.
+
+        Example: ``LiveRun(d).problems`` -> ``[]``.
+        """
+        return list(self._ev_tail.errors)
+
+    def refresh(self) -> None:
+        """Read the event and state lines appended since the last call.
+
+        Example: see the class docstring.
+        """
+        with self._lock:
+            n_ev, n_st = self._ev_tail.restarts, self._st_tail.restarts
+            evs, sts = self._ev_tail.poll(), self._st_tail.poll()
+            if self._ev_tail.restarts != n_ev:   # the run was rerun into this folder: follow the new run from seq 0
+                self.events, self.finished = [], False
+            if self._st_tail.restarts != n_st:
+                self.state_rows = []
+            for ev in evs:
+                if self.events and ev["seq"] <= self.events[-1]["seq"]:
+                    self._ev_tail.errors.append(f"seq {ev['seq']} after {self.events[-1]['seq']}: skipped")
+                    continue
+                self.events.append(ev)
+                if ev["kind"] == "task_complete":
+                    self.finished = True
+                self.run_id = ev.get("run_id") or self.run_id
+            self.state_rows.extend(state_row(r) for r in sts if isinstance(r, dict))
+
+    def has_events_file(self) -> bool:
+        """True once the episode wrote its first event.
+
+        Example: ``LiveRun("runs/ui/not_started").has_events_file()`` -> ``False``.
+        """
+        return events_path(self.run_dir).exists()
+
+    def summary(self) -> dict[str, Any]:
+        """What ``GET /api/run`` returns in live mode (the replay keys plus ``finished`` and ``cameras``).
+
+        Example: see the class docstring.
+        """
+        self.refresh()
+        videos = list_videos(self.run_dir, self.cfg.server.video_order)
+        return {"run_id": self.run_id, "run_dir": self.run_dir.name, "mode": "live", "n_events": len(self.events),
+                "last_seq": self.events[-1]["seq"] if self.events else None, "problems": self.problems,
+                "videos": [{"name": n, "url": f"/video/{n}"} for n in videos], "video_fps": video_fps(self.events),
+                "has_state": bool(self.state_rows), "finished": self.finished,
+                "cameras": [{"name": c, "url": f"/live/mjpeg/{c}"} for c in live_cameras(self.run_dir, self.cfg.live.camera_order)],
+                "config": {"replay": self.cfg.replay.model_dump(), "live": self.cfg.live.model_dump(),
+                           "canvas": self.cfg.canvas.model_dump(), "skills": self.cfg.skills.model_dump()}}  # fmt: skip
+
+
+def idle_summary(cfg: UIConfig) -> dict[str, Any]:
+    """``GET /api/run`` of a harness page before its first run (mode ``idle``: nothing to show yet).
+
+    Example:
+        >>> s = idle_summary(load_ui_config()); s["mode"], s["run_id"], s["n_events"], sorted(s["config"])
+        ('idle', None, 0, ['canvas', 'live', 'replay', 'skills'])
+    """
+    return {"run_id": None, "run_dir": None, "mode": "idle", "n_events": 0, "last_seq": None, "problems": [],
+            "videos": [], "video_fps": None, "has_state": False, "finished": False, "cameras": [],
+            "config": {"replay": cfg.replay.model_dump(), "live": cfg.live.model_dump(), "canvas": cfg.canvas.model_dump(),
+                       "skills": cfg.skills.model_dump()}}  # fmt: skip
 
 
 def _nonneg(v: str | None, default: float) -> float | None:
     return default if v is None else finite_nonneg(v)
 
 
-def create_app(run_dir: str | Path, cfg: UIConfig | None = None) -> Any:
-    """FastAPI app replaying ``run_dir`` (see module docstring for the routes and the WebSocket protocol).
+def create_app(run_dir: str | Path | None = None, cfg: UIConfig | None = None, *, live: bool = False,
+               harness: Any = None) -> Any:  # fmt: skip
+    """FastAPI app replaying ``run_dir``, or watching it while an episode writes it (``live=True``), or the chat page
+    that starts runs itself (``harness``: a :class:`~agentic_humanoids.ui.harness.Harness`; ``run_dir`` unused). See
+    the module docstring for the routes and the WebSocket protocol.
 
     Example: see the module docstring.
     """
-    from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
-    from fastapi.responses import FileResponse, JSONResponse
+    from fastapi import Body, FastAPI, Header, HTTPException, Request, WebSocket, WebSocketDisconnect
+    from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
     from fastapi.staticfiles import StaticFiles
 
     cfg = cfg or load_ui_config()
-    run = ReplayRun(run_dir, cfg)
+    if harness is None and run_dir is None:
+        raise ValueError("create_app needs a run folder (replay / live) or a harness")
+    fixed: Any = None if harness is not None else (LiveRun(run_dir, cfg) if live else ReplayRun(run_dir, cfg))
+    live = live or harness is not None
     app = FastAPI(title="agentic_humanoids UI", docs_url=None, redoc_url=None)
-    app.state.run = run
+    app.state.run = fixed
+    app.state.harness = harness
     app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
+    def cur() -> Any:
+        """The run the routes serve: the fixed one, or the harness's current run (None before the first start)."""
+        if harness is None:
+            return fixed
+        harness.check()
+        return harness.run
+
+    def need_run() -> Any:
+        run = cur()
+        if run is None:
+            raise HTTPException(404, "no run yet: start one from the page")
+        return run
+
     @app.get("/")
-    def index() -> FileResponse:
-        return FileResponse(STATIC_DIR / "index.html", media_type="text/html")
+    def index() -> Response:
+        html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+        imap = {"imports": {"three": cfg.sim3d.three_url, "three/addons/": cfg.sim3d.addons_url}}
+        tag = f'<script type="importmap">{json.dumps(imap)}</script>'
+        if not cfg.sim3d.enabled:  # no 3D panel: the module is not loaded
+            tag = "<style>#sim3d-panel{display:none}</style>"
+            html = html[: html.index("<!--SIM3D-->")] + html[html.index("<!--/SIM3D-->") :]
+        return Response(html.replace("<!--IMPORTMAP: the server puts the configured three.js URLs here (configs/ui.yaml sim3d)-->", tag),
+                        media_type="text/html")  # fmt: skip
 
     @app.get("/api/run")
     def api_run() -> JSONResponse:
-        return JSONResponse(run.summary())
+        run = cur()
+        out = idle_summary(cfg) if run is None else run.summary()
+        if harness is not None:
+            out["harness"] = harness.status()
+        return JSONResponse(out)
 
     @app.get("/api/events")
     def api_events(resume_from: int = 0) -> JSONResponse:
         if resume_from < 0:
             raise HTTPException(400, "resume_from must be >= 0")
+        run = cur()
+        if run is None:
+            return JSONResponse([])
+        if live:
+            run.refresh()
         return JSONResponse(events_from(run.events, resume_from))
 
     @app.get("/api/state")
     def api_state() -> JSONResponse:
+        run = cur()
+        if run is None:
+            return JSONResponse({"rows": []})
+        if live:
+            run.refresh()
+            return JSONResponse({"rows": list(run.state_rows)})
         return JSONResponse({"rows": load_state_rows(run.run_dir)})
+
+    @app.get("/api/time")
+    def api_time() -> JSONResponse:
+        return JSONResponse({"t": time.time()})
+
+    @app.get("/api/frame/{camera}/{k}")
+    def api_frame(camera: str, k: int) -> Response:
+        run = need_run()
+        if k < 0 or not valid_camera_name(camera):
+            raise HTTPException(404, "bad camera or frame")
+        if live:
+            run.refresh()
+        ev = next((e for e in run.events if e.get("kind") == "video" and e.get("every_n_steps")), None)
+        data = frame_jpeg(run.run_dir, camera, k, None if ev is None else int(ev["every_n_steps"]), quality=cfg.server.frame_jpeg_quality)
+        if data is None:
+            raise HTTPException(404, f"frame {k} of {camera!r} is not available on the server")
+        return Response(data, media_type="image/jpeg", headers={"Cache-Control": f"max-age={cfg.server.frame_max_age_s}"})
+
+    @app.get("/api/file/{rel:path}")
+    def api_file(rel: str) -> FileResponse:
+        p = run_file(need_run().run_dir, rel)
+        if p is None:
+            raise HTTPException(404, "no such picture in this run")
+        return FileResponse(p, media_type=IMAGE_TYPES[p.suffix.lower()])
+
+    # ------------------------------------------------------------------ 3D simulation view (ui/sim3d.py)
+    from agentic_humanoids.ui.sim3d import RobotModel, StateRows, scene_for_run
+
+    robot = RobotModel()
+    states: dict[str, StateRows] = {}
+
+    def state_of(run: Any) -> StateRows:
+        key = str(run.run_dir)
+        if key not in states:
+            states[key] = StateRows(run.run_dir)
+        return states[key]
+
+    def robot_or_none() -> Any:
+        try:
+            robot.summary()
+            return robot
+        except Exception:  # noqa: BLE001 - no mujoco / MJCF: the view draws the scene and says why
+            return None
+
+    @app.get("/api/sim3d")
+    def api_sim3d() -> JSONResponse:
+        run = need_run()
+        st = state_of(run)
+        try:
+            rob: Any = robot.summary()
+        except Exception as e:  # noqa: BLE001
+            rob = {"error": f"{type(e).__name__}: {e}"}
+        return JSONResponse({"config": cfg.sim3d.model_dump(), "robot": rob, "scene": scene_for_run(run.run_dir),
+                             "n_rows": (st.refresh(), len(st.rows))[1], "row_bytes": st.row_bytes()})  # fmt: skip
+
+    @app.get("/api/sim3d/mesh/{mesh_id}")
+    def api_sim3d_mesh(mesh_id: int) -> Response:
+        try:
+            data = robot.mesh_bytes(mesh_id)
+        except Exception:  # noqa: BLE001
+            data = None
+        if data is None:
+            raise HTTPException(404, "no such mesh")
+        return Response(data, media_type="application/octet-stream", headers={"Cache-Control": f"max-age={cfg.sim3d.mesh_max_age_s}"})
+
+    @app.get("/api/sim3d/frames")
+    def api_sim3d_frames(start: int = 0, n: int | None = None) -> JSONResponse:
+        if start < 0 or (n is not None and n < 1):
+            raise HTTPException(400, "start must be >= 0 and n >= 1")
+        st = state_of(need_run())
+        fr = st.frames(robot_or_none(), start, min(n or cfg.sim3d.max_frames_per_fetch, cfg.sim3d.max_frames_per_fetch))
+        return JSONResponse({"frames": fr, "next": start + len(fr), "n_rows": len(st.rows), "t_send": time.time()})
 
     @app.get("/video/{name}")
     def video(name: str) -> FileResponse:
-        p = video_file(run.run_dir, name)
+        p = video_file(need_run().run_dir, name)
         if p is None:
             raise HTTPException(404, f"no video {name!r} in this run")
         return FileResponse(p, media_type="video/mp4")
+
+    if harness is not None:
+        from agentic_humanoids.ui.harness import HarnessError
+
+        @app.post("/api/start")
+        def api_start(body: dict = Body(...)) -> JSONResponse:  # noqa: B008 - FastAPI's way to read a JSON body
+            try:
+                return JSONResponse(harness.start(body.get("instruction"), body.get("layout")))
+            except HarnessError as e:
+                return JSONResponse(e.detail, status_code=e.status)
+
+        @app.post("/api/stop")
+        def api_stop(x_ah_ui: str | None = Header(None)) -> JSONResponse:  # noqa: B008 - FastAPI's way to read a header
+            # a custom header forces a CORS preflight (never approved), so another site open in the browser cannot stop
+            # the run through the ssh tunnel; the page's own fetch sends it
+            if x_ah_ui != "1":
+                return JSONResponse({"error": "missing X-AH-UI header"}, status_code=403)
+            try:
+                return JSONResponse(harness.stop())
+            except HarnessError as e:
+                return JSONResponse(e.detail, status_code=e.status)
+
+    async def wait_for_run() -> Any:
+        """Harness: the current run, waiting (up to ``live.wait_for_run_s``) while there is none yet."""
+        t0 = time.monotonic()
+        while True:
+            run = await asyncio.to_thread(cur)
+            if run is not None or time.monotonic() - t0 > cfg.live.wait_for_run_s:
+                return run
+            await asyncio.sleep(cfg.live.poll_s * 5)
 
     async def ws(websocket: WebSocket) -> None:
         q = websocket.query_params
@@ -175,6 +472,11 @@ def create_app(run_dir: str | Path, cfg: UIConfig | None = None) -> Any:
             await websocket.close(code=1008)
             return
         await websocket.accept()
+        run = fixed if harness is None else await wait_for_run()
+        if run is None:  # harness: no run was started while this socket waited
+            with contextlib.suppress(WebSocketDisconnect, RuntimeError):
+                await websocket.send_json({"type": "end", "last_seq": None, "n_events": 0, "finished": False})
+            return
         evs = events_from(run.events, int(start))
         gaps = replay_delays(evs, 1.0, cfg.replay.min_gap_s, cfg.replay.max_gap_s)  # speed applied by ReplayControl
         ctl = ReplayControl(speed, cfg.server.poll_s, cfg.replay.min_speed)
@@ -205,7 +507,17 @@ def create_app(run_dir: str | Path, cfg: UIConfig | None = None) -> Any:
                         msg, result = {}, "not a command object"
                 await send({"type": "ack", "cmd": msg.get("cmd"), "result": result})
 
+        if live:
+            ctl.apply = _live_apply(ctl)  # type: ignore[method-assign]
         reader = asyncio.create_task(commands())
+        if live:
+            try:
+                await _live_stream(run, send, reader, ctl, int(start), q.get("state_from"))
+            except (WebSocketDisconnect, RuntimeError):
+                return
+            finally:
+                reader.cancel()
+            return
         try:
             await send({"type": "hello", "mode": "replay", "run_id": run.run_id, "n_events": len(run.events),
                         "resume_from": int(start), "speed": speed})  # fmt: skip
@@ -223,6 +535,109 @@ def create_app(run_dir: str | Path, cfg: UIConfig | None = None) -> Any:
         finally:
             reader.cancel()
 
+    async def _live_stream(run: Any, send: Any, reader: Any, ctl: ReplayControl, start: int,
+                           state_from: str | None) -> None:  # fmt: skip
+        sf = _nonneg(state_from, 0.0)
+        k_state = 0 if sf is None else int(sf)
+        lc = cfg.live
+        run.refresh()
+        await send({"type": "hello", "mode": "live", "run_id": run.run_id, "n_events": len(run.events),
+                    "resume_from": start, "speed": None,
+                    "cameras": live_cameras(run.run_dir, lc.camera_order)})  # fmt: skip
+        i = next((k for k, e in enumerate(run.events) if e["seq"] >= start), len(run.events))
+        t_wait = time.monotonic()
+        while True:
+            if reader.done():  # the browser went away
+                return
+            if harness is not None:
+                await asyncio.to_thread(harness.check)  # a job that died / was stopped gets its closing events
+            run.refresh()
+            if k_state < len(run.state_rows):
+                rows = run.state_rows[k_state:]
+                k_state += len(rows)
+                await send({"type": "state", "rows": rows, "next": k_state})
+            while i < len(run.events):
+                await ctl.wait(0.0)  # holds while paused
+                if reader.done():
+                    return
+                ev = run.events[i]
+                i += 1
+                if ev["seq"] < start:
+                    continue
+                await send({"type": "event", "event": ev, "t_send": time.time()})
+            if run.finished:
+                last = run.events[-1]["seq"] if run.events else None
+                await send({"type": "end", "last_seq": last, "n_events": len(run.events), "finished": True})
+                with contextlib.suppress(WebSocketDisconnect, RuntimeError):
+                    await reader
+                return
+            if not run.events and time.monotonic() - t_wait > lc.wait_for_run_s:
+                await send({"type": "end", "last_seq": None, "n_events": 0, "finished": False})
+                with contextlib.suppress(WebSocketDisconnect, RuntimeError):
+                    await reader
+                return
+            await asyncio.sleep(lc.poll_s)
+
     ws.__annotations__["websocket"] = WebSocket  # this module uses string annotations; FastAPI needs the class
     app.add_api_websocket_route("/ws", ws)
+
+    if live:
+
+        @app.get("/live/frame/{camera}")
+        def live_frame(camera: str) -> Response:
+            if not valid_camera_name(camera):
+                raise HTTPException(404, "bad camera name")
+            got = LiveFrames(need_run().run_dir, cfg.live.frame_recent, 0.0).latest(camera)
+            if got is None:
+                return Response(status_code=204)
+            name, data, mtime = got
+            return Response(data, media_type="image/jpeg", headers={"X-Frame": name, "X-Frame-Mtime": f"{mtime:.6f}",
+                                                                    "Cache-Control": "no-store"})  # fmt: skip
+
+        async def live_mjpeg(camera: str, request: Request) -> Any:
+            if not valid_camera_name(camera):
+                raise HTTPException(404, "bad camera name")
+            lc = cfg.live
+            run = need_run()
+            frames = LiveFrames(run.run_dir, lc.frame_recent, lc.rescan_s)
+
+            async def gen() -> Any:
+                last, last_mtime, t_last_sent, t_last_new, t0 = None, 0.0, 0.0, time.monotonic(), time.monotonic()
+                while True:
+                    if await request.is_disconnected():
+                        return
+                    got = await asyncio.to_thread(frames.latest, camera)
+                    now = time.monotonic()
+                    if got is not None and is_newer_frame(got[0], got[2], last, last_mtime) and now - t_last_sent >= 1.0 / lc.max_frame_hz:
+                        name, data, mtime = got
+                        last, last_mtime, t_last_sent, t_last_new = name, mtime, now, now
+                        yield mjpeg_part(data, {"X-Frame": name, "X-Frame-Mtime": f"{mtime:.6f}",
+                                                "X-Send-Time": f"{time.time():.6f}"})  # fmt: skip
+                        continue
+                    run.refresh()
+                    idle = now - (t_last_new if last is not None else t0)
+                    if (run.finished and idle > lc.end_idle_s) or (last is None and idle > lc.wait_for_run_s):
+                        return
+                    await asyncio.sleep(lc.frame_poll_s)
+
+            return StreamingResponse(gen(), media_type=f"multipart/x-mixed-replace; boundary={MJPEG_BOUNDARY}",
+                                     headers={"Cache-Control": "no-store"})  # fmt: skip
+
+        live_mjpeg.__annotations__.update(request=Request, camera=str)
+        app.add_api_route("/live/mjpeg/{camera}", live_mjpeg, methods=["GET"])
     return app
+
+
+def _live_apply(ctl: ReplayControl) -> Any:
+    """``ReplayControl.apply`` for a live connection: pause / play as in replay, no speed (events come as they happen).
+
+    Example:
+        >>> c = ReplayControl(1.0); f = _live_apply(c); f({"cmd": "speed", "value": 2}), f({"cmd": "pause"}), c.paused
+        ('live: no speed', 'paused', True)
+    """
+    base = ctl.apply
+
+    def apply(msg: dict[str, Any]) -> str:
+        return "live: no speed" if msg.get("cmd") == "speed" else base(msg)
+
+    return apply

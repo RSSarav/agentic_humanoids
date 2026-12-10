@@ -1,5 +1,146 @@
 {
   "$defs": {
+    "AgentPrompt": {
+      "additionalProperties": false,
+      "description": "What the agent loop sends to the model in one turn, emitted just before the request (the UI shows \"thinking\"\nuntil the turn's ``agent_text`` / ``tool_call_start`` / ``error``).\n\nThe loop resends the whole transcript every turn; ``messages`` holds only the messages added since the previous\nrequest (turn 1: the system prompt and the user message with the instruction and scene graph; later turns: the\nmodel's previous reply and the tool results), ``n_messages`` the length of the transcript actually sent.\n``tools`` (name, description, argument schema) is filled when the tool list differs from the previous turn's\n(always on turn 1), else None; ``tool_names`` is always filled. ``chars`` = characters of the full request\n(all message contents + the tool specs as JSON). Provider-specific wrapping (e.g. ``claude_cli``'s reply-protocol\ntext and JSON schema) is not included. ``model`` = the model name the loop requests (``request_model``).\n\nExample:\n    >>> e = AgentPrompt(run_id=\"r\", seq=2, t_wall=0.0, turn=1, n_messages=2, tool_names=[\"perceive\"],\n    ...                 messages=[{\"role\": \"user\", \"content\": \"<instruction>sort</instruction>\", \"chars\": 30}])\n    >>> e.kind, e.messages[0].role, e.tools is None\n    ('agent_prompt', 'user', True)",
+      "properties": {
+        "call_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Call Id"
+        },
+        "chars": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Chars",
+          "type": "integer"
+        },
+        "kind": {
+          "const": "agent_prompt",
+          "default": "agent_prompt",
+          "title": "Kind",
+          "type": "string"
+        },
+        "messages": {
+          "items": {
+            "$ref": "#/$defs/PromptMessage"
+          },
+          "title": "Messages",
+          "type": "array"
+        },
+        "model": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Model"
+        },
+        "n_messages": {
+          "default": 0,
+          "minimum": 0,
+          "title": "N Messages",
+          "type": "integer"
+        },
+        "provider": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Provider"
+        },
+        "run_id": {
+          "title": "Run Id",
+          "type": "string"
+        },
+        "seq": {
+          "minimum": 0,
+          "title": "Seq",
+          "type": "integer"
+        },
+        "t_sim": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "T Sim"
+        },
+        "t_wall": {
+          "title": "T Wall",
+          "type": "number"
+        },
+        "tool_names": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Tool Names",
+          "type": "array"
+        },
+        "tools": {
+          "anyOf": [
+            {
+              "items": {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Tools"
+        },
+        "turn": {
+          "minimum": 0,
+          "title": "Turn",
+          "type": "integer"
+        },
+        "video_frame": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Video Frame"
+        }
+      },
+      "required": [
+        "run_id",
+        "seq",
+        "t_wall",
+        "turn"
+      ],
+      "title": "AgentPrompt",
+      "type": "object"
+    },
     "AgentText": {
       "additionalProperties": false,
       "description": "Text the model wrote in one turn (``thinking``: its reasoning summary when the provider returns one).\n\nExample:\n    >>> AgentText(run_id=\"r\", seq=2, t_wall=0.0, turn=1, text=\"I will pick the red cube first.\").turn\n    1",
@@ -306,7 +447,7 @@
     },
     "GenerationStatus": {
       "additionalProperties": false,
-      "description": "API-1 progress of a skill's motion request (``stage``: ``requested`` / ``done`` / ``failed``; the pick emits\nthem, ``orchestrator.pick.motion_source``). wave6 fields (all optional): ``request_id`` (the API-2 request),\n``mode`` asked (``live`` / ``cache_first`` / ``bank_only``), ``source`` that served (``live`` / ``cache`` /\n``bank``), ``text`` = the text DreamControl sampled from (on ``requested``: the agent's prompt when one is sent),\n``prompt_source`` (``request`` = the agent's text, ``skill`` = the catalogue / profile text), ``state``,\n``error_code`` and ``fallback`` (True on the explicit bank re-request after a failed live request).\n\nExample:\n    >>> e = GenerationStatus(run_id=\"r\", seq=8, t_wall=0.0, skill=\"pick_side_table\", stage=\"done\", elapsed_s=41.5,\n    ...                      mode=\"live\", source=\"live\", text=\"a person reaches out and grabs the cup\", prompt_source=\"request\")\n    >>> e.stage, e.source, e.fallback\n    ('done', 'live', None)",
+      "description": "API-1 progress (``stage``: queued / sampling / retarget / done; reserved for the motion-generation emit point).\n``text`` is the DreamControl text prompt when the call has one, ``prompt_source`` where it came from (e.g.\n``skill_template``, ``agent``); both optional.\n\nExample:\n    >>> GenerationStatus(run_id=\"r\", seq=8, t_wall=0.0, skill=\"pick_side_table\", stage=\"sampling\", elapsed_s=12.0).stage\n    'sampling'\n    >>> GenerationStatus(run_id=\"r\", seq=9, t_wall=0.0, skill=\"free_motion\", stage=\"sampling\", elapsed_s=3.0,\n    ...                  text=\"a person waves\", prompt_source=\"agent\").text\n    'a person waves'",
       "properties": {
         "call_id": {
           "anyOf": [
@@ -325,47 +466,11 @@
           "title": "Elapsed S",
           "type": "number"
         },
-        "error_code": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Error Code"
-        },
-        "fallback": {
-          "anyOf": [
-            {
-              "type": "boolean"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Fallback"
-        },
         "kind": {
           "const": "generation_status",
           "default": "generation_status",
           "title": "Kind",
           "type": "string"
-        },
-        "mode": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Mode"
         },
         "prompt_source": {
           "anyOf": [
@@ -378,18 +483,6 @@
           ],
           "default": null,
           "title": "Prompt Source"
-        },
-        "request_id": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Request Id"
         },
         "run_id": {
           "title": "Run Id",
@@ -404,33 +497,9 @@
           "title": "Skill",
           "type": "string"
         },
-        "source": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Source"
-        },
         "stage": {
           "title": "Stage",
           "type": "string"
-        },
-        "state": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "State"
         },
         "t_sim": {
           "anyOf": [
@@ -805,6 +874,485 @@
       "title": "PerceptionResult",
       "type": "object"
     },
+    "PromptMessage": {
+      "additionalProperties": false,
+      "description": "One transcript message of an :class:`AgentPrompt` (``content`` cut to ``events.max_prompt_chars``).\n\n``role``: ``system`` / ``user`` / ``assistant`` (the model's own earlier reply, echoed back) / ``tool`` (a tool\nresult; ``name`` = the tool, ``tool_call_id`` = the call it answers). ``chars`` is the full length before the cut.\n\nExample:\n    >>> m = PromptMessage(role=\"tool\", content='{\"ok\": true}', name=\"place\", tool_call_id=\"c3_0\", chars=12)\n    >>> m.truncated, m.tool_calls\n    (False, None)",
+      "properties": {
+        "chars": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Chars",
+          "type": "integer"
+        },
+        "content": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Content"
+        },
+        "name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Name"
+        },
+        "role": {
+          "enum": [
+            "system",
+            "user",
+            "assistant",
+            "tool"
+          ],
+          "title": "Role",
+          "type": "string"
+        },
+        "tool_call_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Tool Call Id"
+        },
+        "tool_calls": {
+          "anyOf": [
+            {
+              "items": {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Tool Calls"
+        },
+        "truncated": {
+          "default": false,
+          "title": "Truncated",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "role"
+      ],
+      "title": "PromptMessage",
+      "type": "object"
+    },
+    "SensorCall": {
+      "additionalProperties": false,
+      "description": "One read of a robot sensor by an agent tool (``perceive``, ``locate``, ``inspect``, ``verify_placed``, ...), shown\ninline in the tool's chat card. Generic over sensors: ``sensor`` names the device (``head_rgbd``, ``imu``,\n``joint_states``, ``hand_tactile``, ``lidar``, or ``sim_scene_graph`` for the simulator's privileged state),\n``sensor_kind`` its type (``camera``, ``depth``, ``lidar``, ``imu``, ``joint_states``, ``force_torque``,\n``tactile``, ``scene_graph``, ...). Images go in ``media`` with their overlays (the UI draws them, so they can be\ntoggled); any sensor's readings go in ``values`` (scalars, short lists, or one row per object).\n``privileged`` marks data a real robot would not have.\n\nExample:\n    >>> ev = SensorCall(run_id=\"r\", seq=4, t_wall=0.0, tool=\"perceive\", sensor=\"head_rgbd\", sensor_kind=\"camera\",\n    ...                 backend=\"hsv_ransac\", summary=\"3 objects\", media=[{\"path\": \"sensors/s000/rgb.jpg\",\n    ...                 \"overlays\": [{\"type\": \"box\", \"box\": [1, 2, 30, 40], \"label\": \"cube_red\"}]}])\n    >>> ev.kind, ev.status, ev.media[0].overlays[0].label, ev.privileged\n    ('sensor_call', 'ok', 'cube_red', False)",
+      "properties": {
+        "backend": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Backend"
+        },
+        "call_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Call Id"
+        },
+        "duration_s": {
+          "anyOf": [
+            {
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Duration S"
+        },
+        "error_code": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Error Code"
+        },
+        "kind": {
+          "const": "sensor_call",
+          "default": "sensor_call",
+          "title": "Kind",
+          "type": "string"
+        },
+        "media": {
+          "items": {
+            "$ref": "#/$defs/SensorMedia"
+          },
+          "title": "Media",
+          "type": "array"
+        },
+        "privileged": {
+          "default": false,
+          "title": "Privileged",
+          "type": "boolean"
+        },
+        "request": {
+          "additionalProperties": true,
+          "title": "Request",
+          "type": "object"
+        },
+        "run_id": {
+          "title": "Run Id",
+          "type": "string"
+        },
+        "sensor": {
+          "title": "Sensor",
+          "type": "string"
+        },
+        "sensor_kind": {
+          "title": "Sensor Kind",
+          "type": "string"
+        },
+        "seq": {
+          "minimum": 0,
+          "title": "Seq",
+          "type": "integer"
+        },
+        "status": {
+          "default": "ok",
+          "enum": [
+            "ok",
+            "failed"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "summary": {
+          "default": "",
+          "title": "Summary",
+          "type": "string"
+        },
+        "t_sim": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "T Sim"
+        },
+        "t_wall": {
+          "title": "T Wall",
+          "type": "number"
+        },
+        "tool": {
+          "title": "Tool",
+          "type": "string"
+        },
+        "values": {
+          "additionalProperties": true,
+          "title": "Values",
+          "type": "object"
+        },
+        "video_frame": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Video Frame"
+        }
+      },
+      "required": [
+        "run_id",
+        "seq",
+        "t_wall",
+        "tool",
+        "sensor",
+        "sensor_kind"
+      ],
+      "title": "SensorCall",
+      "type": "object"
+    },
+    "SensorMedia": {
+      "additionalProperties": false,
+      "description": "One picture of a sensor call: a file in the run folder (``path``) or a run-camera frame (``camera`` +\n``video_frame``), its pixel size, a caption and the overlays drawn on it.\n\nExample:\n    >>> m = SensorMedia(path=\"sensors/s000/rgb.jpg\", width=640, height=480, overlays=[{\"type\": \"point\", \"uv\": [320, 240]}])\n    >>> m.kind, m.overlays[0].type\n    ('image', 'point')",
+      "properties": {
+        "camera": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Camera"
+        },
+        "caption": {
+          "default": "",
+          "title": "Caption",
+          "type": "string"
+        },
+        "height": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Height"
+        },
+        "kind": {
+          "const": "image",
+          "default": "image",
+          "title": "Kind",
+          "type": "string"
+        },
+        "overlays": {
+          "items": {
+            "$ref": "#/$defs/SensorOverlay"
+          },
+          "title": "Overlays",
+          "type": "array"
+        },
+        "path": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Path"
+        },
+        "video_frame": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Video Frame"
+        },
+        "width": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Width"
+        }
+      },
+      "title": "SensorMedia",
+      "type": "object"
+    },
+    "SensorOverlay": {
+      "additionalProperties": false,
+      "description": "One shape drawn over a sensor image, in that image's pixels (origin top-left, ``u`` right, ``v`` down):\n\n* ``box``: ``box = [u0, v0, u1, v1]``;\n* ``mask``: ``path`` = a PNG in the run folder, same size as the image, non-zero = the object;\n* ``point``: ``uv = [u, v]``;\n* ``text``: ``text`` at ``uv``.\n\n``label`` names it (object id), ``color`` is a CSS colour (None: the UI picks one per label), ``xyz`` + ``frame``\nthe 3D position the perception produced for it, ``score`` a detector score, ``source`` how it was obtained\n(e.g. ``mask bbox`` vs ``3D estimate projected``).\n\nExample:\n    >>> SensorOverlay(type=\"box\", box=[10, 20, 50, 60], label=\"cube_red\", xyz=[0.31, -0.12, 0.91]).frame\n    'robot_base'\n    >>> try:\n    ...     SensorOverlay(type=\"box\", uv=[1, 2])\n    ... except ValueError as e:\n    ...     print(\"a box overlay needs box\" in str(e))\n    True",
+      "properties": {
+        "box": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "number"
+              },
+              "maxItems": 4,
+              "minItems": 4,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Box"
+        },
+        "color": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Color"
+        },
+        "frame": {
+          "default": "robot_base",
+          "title": "Frame",
+          "type": "string"
+        },
+        "label": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Label"
+        },
+        "path": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Path"
+        },
+        "score": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Score"
+        },
+        "source": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Source"
+        },
+        "text": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Text"
+        },
+        "type": {
+          "enum": [
+            "box",
+            "mask",
+            "point",
+            "text"
+          ],
+          "title": "Type",
+          "type": "string"
+        },
+        "uv": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "number"
+              },
+              "maxItems": 2,
+              "minItems": 2,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Uv"
+        },
+        "xyz": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Xyz"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "title": "SensorOverlay",
+      "type": "object"
+    },
     "SessionState": {
       "additionalProperties": false,
       "description": "Run lifecycle: ``running`` at the start, ``finished`` / ``failed`` / ``stopped`` at the end.\n\nExample:\n    >>> SessionState(run_id=\"r\", seq=0, t_wall=0.0, state=\"running\").kind\n    'session_state'",
@@ -1047,6 +1595,220 @@
       "title": "SkillResult",
       "type": "object"
     },
+    "SkillStage": {
+      "additionalProperties": false,
+      "description": "One pipeline stage of a skill call (CaP-X-style per-step view): ``stage`` (see :data:`STAGES`), ``status``\n(``running`` when it starts, then ``ok`` / ``failed`` / ``skipped``), a one-line ``summary``, the measured\n``numbers`` (scalars or short lists), optional ``series`` for a small plot (``{\"x\": [...], \"<name>\": [...]}``,\n<= ``events.stage_series_max`` points), ``images`` (optional; a missing picture is a ``placeholder``),\n``frame_start`` / ``frame_end`` (run video frames the stage covers) and ``source`` (where the numbers come from:\n``sim_privileged``, ``camera``, ``bank``, ``api1``, ``ik``, ``sonic``, ``detector``, ...). ``request_id`` ties it\nto the ``skill_start`` / ``skill_result`` of the same API-2 call (``call_id`` in the envelope to the tool call).\n\nExample:\n    >>> ev = SkillStage(run_id=\"r\", seq=7, t_wall=0.0, skill=\"pick_side_table\", stage=\"generate\", status=\"ok\",\n    ...                 numbers={\"source\": \"bank\", \"bank_distance_m\": 0.079})\n    >>> ev.kind, ev.images, ev.title\n    ('skill_stage', [], '')",
+      "properties": {
+        "call_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Call Id"
+        },
+        "duration_s": {
+          "anyOf": [
+            {
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Duration S"
+        },
+        "frame_end": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Frame End"
+        },
+        "frame_start": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Frame Start"
+        },
+        "images": {
+          "items": {
+            "$ref": "#/$defs/StageImage"
+          },
+          "title": "Images",
+          "type": "array"
+        },
+        "kind": {
+          "const": "skill_stage",
+          "default": "skill_stage",
+          "title": "Kind",
+          "type": "string"
+        },
+        "numbers": {
+          "additionalProperties": true,
+          "title": "Numbers",
+          "type": "object"
+        },
+        "request_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Request Id"
+        },
+        "run_id": {
+          "title": "Run Id",
+          "type": "string"
+        },
+        "seq": {
+          "minimum": 0,
+          "title": "Seq",
+          "type": "integer"
+        },
+        "series": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "items": {
+                  "anyOf": [
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "type": "array"
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Series"
+        },
+        "skill": {
+          "title": "Skill",
+          "type": "string"
+        },
+        "source": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Source"
+        },
+        "stage": {
+          "enum": [
+            "perceive",
+            "segment",
+            "localize",
+            "approach",
+            "plan",
+            "generate",
+            "refine",
+            "track",
+            "grasp",
+            "release",
+            "verify",
+            "execute"
+          ],
+          "title": "Stage",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "running",
+            "ok",
+            "failed",
+            "skipped"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "summary": {
+          "default": "",
+          "title": "Summary",
+          "type": "string"
+        },
+        "t_sim": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "T Sim"
+        },
+        "t_wall": {
+          "title": "T Wall",
+          "type": "number"
+        },
+        "title": {
+          "default": "",
+          "title": "Title",
+          "type": "string"
+        },
+        "video_frame": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Video Frame"
+        }
+      },
+      "required": [
+        "run_id",
+        "seq",
+        "t_wall",
+        "skill",
+        "stage",
+        "status"
+      ],
+      "title": "SkillStage",
+      "type": "object"
+    },
     "SkillStart": {
       "additionalProperties": false,
       "description": "API-2 ``execute_skill`` started (``request_id`` pairs it with its :class:`SkillResult`).\n\nExample:\n    >>> SkillStart(run_id=\"r\", seq=5, t_wall=0.0, request_id=\"call0_place\", skill=\"place\", object_id=\"basket\").options\n    {}",
@@ -1154,6 +1916,61 @@
         "skill"
       ],
       "title": "SkillStart",
+      "type": "object"
+    },
+    "StageImage": {
+      "additionalProperties": false,
+      "description": "One picture of a stage: a file in the run folder (``path``, relative to the run folder), or a frame of a run\ncamera (``camera`` + ``video_frame``: the UI fetches ``/api/frame/<camera>/<video_frame>``). ``caption`` says what\nit shows; ``placeholder`` marks a slot that has no picture yet (the UI draws an empty box with the caption).\n\nExample:\n    >>> StageImage(camera=\"hand\", video_frame=310, caption=\"hand camera at the attach step\").path is None\n    True",
+      "properties": {
+        "camera": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Camera"
+        },
+        "caption": {
+          "default": "",
+          "title": "Caption",
+          "type": "string"
+        },
+        "path": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Path"
+        },
+        "placeholder": {
+          "default": false,
+          "title": "Placeholder",
+          "type": "boolean"
+        },
+        "video_frame": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Video Frame"
+        }
+      },
+      "title": "StageImage",
       "type": "object"
     },
     "TaskComplete": {
@@ -1764,14 +2581,17 @@
   },
   "discriminator": {
     "mapping": {
+      "agent_prompt": "#/$defs/AgentPrompt",
       "agent_text": "#/$defs/AgentText",
       "detector_status": "#/$defs/DetectorStatus",
       "error": "#/$defs/ErrorEvent",
       "generation_status": "#/$defs/GenerationStatus",
       "motion_progress": "#/$defs/MotionProgress",
       "perception_result": "#/$defs/PerceptionResult",
+      "sensor_call": "#/$defs/SensorCall",
       "session_state": "#/$defs/SessionState",
       "skill_result": "#/$defs/SkillResult",
+      "skill_stage": "#/$defs/SkillStage",
       "skill_start": "#/$defs/SkillStart",
       "task_complete": "#/$defs/TaskComplete",
       "tool_call_result": "#/$defs/ToolCallResult",
@@ -1787,6 +2607,9 @@
     },
     {
       "$ref": "#/$defs/UserMessage"
+    },
+    {
+      "$ref": "#/$defs/AgentPrompt"
     },
     {
       "$ref": "#/$defs/AgentText"
@@ -1805,6 +2628,12 @@
     },
     {
       "$ref": "#/$defs/PerceptionResult"
+    },
+    {
+      "$ref": "#/$defs/SkillStage"
+    },
+    {
+      "$ref": "#/$defs/SensorCall"
     },
     {
       "$ref": "#/$defs/GenerationStatus"

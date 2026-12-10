@@ -47,7 +47,11 @@ from typing import Any
 from agentic_humanoids.agent.llm.base import LLMResponse, ToolCall, Usage
 from agentic_humanoids.common.errors import AHError, service_unavailable, timeout_error
 
-__all__ = ["ClaudeCliProvider", "render_transcript", "first_json_object", "reply_schema"]
+__all__ = ["ClaudeCliProvider", "render_transcript", "first_json_object", "reply_schema", "INSPECT_SCHEMA"]
+
+#: structured answer of :meth:`ClaudeCliProvider.ask_image` (P1 ``inspect``)
+INSPECT_SCHEMA = {"type": "object", "properties": {"answer": {"type": "string", "enum": ["yes", "no", "unsure"]},
+                                                   "reason": {"type": "string"}}, "required": ["answer", "reason"]}
 
 TOOL_PROTOCOL = """
 Reply protocol: you cannot call tools natively here. Reply with ONE JSON object
@@ -195,3 +199,62 @@ class ClaudeCliProvider:
                            "output_tokens": usage.output_tokens, "tool_calls": [c.model_dump() for c in calls],
                            "text": text, **(metadata or {})})  # fmt: skip
         return LLMResponse(tool_calls=calls, text=text, usage=usage, latency_s=latency, model=used_model, raw=raw)
+
+    def ask_image(self, png: bytes, question: str, system: str | None = None) -> dict[str, Any]:
+        """P1 ``inspect``: one ``claude -p`` call with the PNG as a base64 image content block (``--input-format
+        stream-json``) and a yes / no / unsure answer (``INSPECT_SCHEMA``). Returns ``{"answer", "reason", "model",
+        "cost_usd", "latency_s"}``; failures are typed like :meth:`complete`.
+
+        Example (a stub runner stands in for the ``claude`` binary):
+            >>> import json
+            >>> from types import SimpleNamespace as NS
+            >>> line = {"type": "result", "is_error": False, "structured_output": {"answer": "yes", "reason": "red cube in bucket"},
+            ...         "modelUsage": {"claude-x": {}}, "total_cost_usd": 0.001}
+            >>> p = ClaudeCliProvider(runner=lambda cmd, **kw: NS(returncode=0, stdout=json.dumps(line), stderr=""))
+            >>> r = p.ask_image(b"\\x89PNG", "is it inside?"); r["answer"], r["model"]
+            ('yes', 'claude-x')
+        """
+        import base64
+
+        exe, *rest = shlex.split(self.command)
+        local = os.path.expanduser("~/.local/bin/" + exe)
+        exe = shutil.which(exe) or (local if os.path.isfile(local) else exe)
+        sysmsg = system or ("You inspect one image from a humanoid robot's head camera. Answer the question about what is "
+                            "visible with yes, no or unsure and one short reason. Never give coordinates.")
+        cmd = [exe, *rest, "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--tools", "",
+               "--strict-mcp-config", "--setting-sources", "", "--no-session-persistence", "--system-prompt", sysmsg,
+               "--json-schema", json.dumps(INSPECT_SCHEMA)]  # fmt: skip
+        if self.model:
+            cmd += ["--model", self.model]
+        msg = {"type": "user", "message": {"role": "user", "content": [
+            {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": base64.b64encode(png).decode()}},
+            {"type": "text", "text": question}]}}  # fmt: skip
+        t0 = time.time()
+        try:
+            out = self.runner(cmd, input=json.dumps(msg) + "\n", capture_output=True, text=True, timeout=self.timeout_s)
+        except subprocess.TimeoutExpired as e:
+            raise AHError(timeout_error(f"claude -p (image) timed out after {self.timeout_s} s", stage="agent.llm")) from e
+        except OSError as e:
+            raise AHError(service_unavailable(f"cannot run {self.command!r}: {e}", stage="agent.llm")) from e
+        if out.returncode != 0:
+            raise AHError(service_unavailable(f"claude exited {out.returncode}: {(out.stderr or out.stdout)[-300:]}", stage="agent.llm"))
+        res = None
+        for ln in (out.stdout or "").splitlines():
+            try:
+                d = json.loads(ln)
+            except json.JSONDecodeError:
+                continue
+            if d.get("type") == "result":
+                res = d
+        if res is None or res.get("is_error"):
+            raise AHError(service_unavailable(f"claude image call failed: {str((res or {}).get('result', out.stdout))[:300]}",
+                                              stage="agent.llm"))  # fmt: skip
+        try:
+            ans = res.get("structured_output") or first_json_object(str(res.get("result", "")))
+        except ValueError:
+            ans = {"answer": "unsure", "reason": str(res.get("result", ""))[:300]}
+        model = next(iter(res.get("modelUsage") or {}), None) or self.model or "claude_cli"
+        self.calls.append({"provider": self.name, "model": model, "kind": "inspect", "latency_s": round(time.time() - t0, 2),
+                           "cost_usd": res.get("total_cost_usd"), "question": question[:200], "answer": ans})  # fmt: skip
+        return {"answer": str(ans.get("answer", "unsure")), "reason": str(ans.get("reason", "")), "model": model,
+                "cost_usd": res.get("total_cost_usd"), "latency_s": round(time.time() - t0, 2)}

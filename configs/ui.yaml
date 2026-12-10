@@ -132,7 +132,23 @@ events:                     # M7 event stream (common.events): what an episode w
   state_hz: 10.0            # StateSampler rate in simulator time (plan section 4: 10 Hz)
   state_decimals: 4         # rounding of state.jsonl numbers (0.1 mm / 1e-4 rad)
   max_text_chars: 4000      # agent text / tool summaries longer than this are cut (marked with ...)
+  max_prompt_chars: 6000    # agent_prompt events: each message's content (and each tool description) is cut to this
+                            #   (marked with ...; the message keeps its full length in `chars` and `truncated: true`)
   max_errors_kept: 20       # emit failures remembered on the emitter (an emit never stops a run)
+  stage_series_max: 120     # skill_stage events: a plot series (e.g. SONIC tracking error per step) is resampled to <= this many points
+  stage_candidates_max: 16  # skill_stage generate: at most this many API-1 candidates listed (pick extra['api1']['candidates'] too)
+  stage_reasons_max: 3      # ... and at most this many rejection reasons per candidate
+  stage_numbers_max: 24     # skill_stage execute (generic skills): at most this many scalar metrics shown
+sensor_calls:               # sensor_call events (orchestrator/sensor_calls.py): each sensor an agent tool reads, inline in its chat card
+  enabled: true
+  subdir: sensors           # <run>/sensors/s<NNN>/rgb.jpg (+ mask_<object>.png): the image once; boxes / masks / points are
+                            #   overlays in the event, drawn by the page (toggleable), never baked into the picture
+  camera_sensor: head_rgbd  # sensor name of the robot camera the perception reads
+  jpeg_quality: 85
+  max_image_px: 960         # longer image side; a larger frame is downscaled (overlay pixels scaled with it)
+  max_objects: 24           # objects (overlays + value rows) per call
+  box_half_m: 0.03          # half size of the projected 3D box when the object's metadata has no extents
+  colors: {red: "#dc2626", green: "#16a34a", blue: "#2563eb", yellow: "#ca8a04", default: "#f59e0b"}   # by object colour name
 closeup_measure:            # scripts/ui/measure_closeup.py: cube pixel sizes and held-cube path in a recorded close-up
   times_s: [8.0]            # close-up frame times (s) whose cube bounding boxes are measured
   min_delta: 15             # colour mask: the cube's channel exceeds each other channel by this (0-255; lit tops are pale:
@@ -145,6 +161,8 @@ server:                     # UI server (ui.server, ticket M8): one port carries
   port: 8200
   poll_s: 0.05              # how often a waiting / paused replay checks for browser commands (pause, play, speed)
   video_order: [composite, world_camera, closeup_camera, hand_camera]   # <run>/video/<name>.mp4 shown first (others listed after)
+  frame_jpeg_quality: 85    # /api/frame: JPEG quality of a frame cut from a run mp4 (cv2 fallback of ui.frames.frame_jpeg)
+  frame_max_age_s: 3600     # /api/frame: Cache-Control max-age (a frame of a recorded camera never changes)
 replay:                     # --replay <run dir>: events go out in seq order, spaced by their recorded t_wall
   speed: 1.0                # x recorded time; 0 = no waiting (everything at once: tests, "skip to end")
   min_speed: 0.05           # smallest non-zero speed a browser or ?speed= may set (a speed of 1e-300 stalled the replay)
@@ -152,6 +170,18 @@ replay:                     # --replay <run dir>: events go out in seq order, sp
                             #   event within milliseconds is still watchable
   max_gap_s: 2.5            # at most this long (divided by speed), so a minutes-long API-1 generation does not stall it
   speeds: [0.5, 1.0, 2.0, 4.0, 0.0]   # speed menu in the page (0 = instant)
+  frame_grab_timeout_ms: 8000   # page: a stage picture cut from the run video in the browser gives up after this long
+live:                       # --live <run dir> (ticket M9): watch a run while the episode writes it (same page, same protocol)
+  poll_s: 0.02              # how often the server checks events.jsonl / state.jsonl for new lines (sets the poll part of the
+                            #   emit-to-browser latency: about poll_s / 2 on average)
+  frame_poll_s: 0.02        # how often an MJPEG stream checks for a newer camera frame
+  max_frame_hz: 25.0        # cap on frames sent per MJPEG stream (the run video records 25 fps: every_n_steps 2 at 50 Hz)
+  frame_recent: 64          # newest frame names of a camera folder tried (a frame still being written is skipped)
+  rescan_s: 0.2             # list a camera folder at least this often (its mtime is coarse on some file systems and missed
+                            #   two files written within one tick in the unit tests on the GPU cluster)
+  wait_for_run_s: 1800.0    # a live socket / stream waits this long for events.jsonl / frames to appear, then ends
+  end_idle_s: 2.0           # an MJPEG stream ends this long after its last new frame once the run has finished
+  camera_order: [world, closeup, hand]   # live camera shown first (<run>/video/frames/<name>/); others listed after
 canvas:                     # top-down 2D scene in the page: objects from perception_result events, the robot pelvis from
                             #   state.jsonl when the run has one (else the robot_base origin, where perception's frame starts)
   x_range_m: [-0.3, 1.2]    # forward axis drawn upwards in the page
@@ -162,3 +192,52 @@ canvas:                     # top-down 2D scene in the page: objects from percep
     bucket: 0.25
     basket: 0.30
     default: 0.08
+sim3d:                      # 3D simulation view next to the chat (ui/sim3d.py, static/sim3d.js): the G1 from the render
+                            #   module's MuJoCo model (configs/render.yaml), body poses by server-side FK of each state.jsonl
+                            #   row, table / buckets / cubes from <run>/scene.json (or the task layout of the run name)
+  enabled: true
+  three_url: https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js   # ES module; loaded by the browser
+  addons_url: https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/          # OrbitControls
+  poll_s: 0.2               # live: how often the page asks for new rows (state rows are written at events.state_hz)
+  max_frames_per_fetch: 5000
+  mesh_max_age_s: 86400     # /api/sim3d/mesh: Cache-Control max-age (meshes change only with configs/render.yaml)
+  follow_live: true         # live: show the newest row (unticking the box in the panel scrubs freely)
+  camera_eye_m: [-1.3, -2.4, 1.8]    # initial orbit camera = the world camera of the run video (video.world_camera)
+  camera_target_m: [0.5, 0.0, 0.7]
+harness:                    # --harness (chat page that starts a sort run; python -m agentic_humanoids.ui --harness)
+  gpus: [8, 9]              # GPUs a run may use, tried in this order; run_job.sh refuses a busy GPU and the next one is tried
+  task: t200_sort           # pick task of configs/orchestrator_pick.yaml the run uses (run_episode.py --task)
+  layouts: [0, 1, 2, 3, 4, 5]   # layouts offered in the page
+  default_layout: 0
+  agent: claude_cli         # agent provider (run_episode.py --agent): Claude through the local Claude Code CLI
+  python: .envs/sonic/bin/python        # interpreter of the run (repo-relative)
+  script: scripts/ui/run_episode.py     # launched as: <script> --isaac --agent <agent> --instruction <typed text> ...
+  run_job: scripts/remote/clifford/run_job.sh   # GPU job runner (refuses busy GPUs, pins the GPU, detaches the job)
+  runs_subdir: runs/ui/harness          # each run: <runs_subdir>/<YYYYmmdd_HHMMSS>_L<layout>/ (events, state, video/, job.log)
+  isolate: bwrap            # AH_ISOLATE of the job (Isaac RTX cameras need bwrap on the GPU cluster); "" = none
+  run_timeout_s: 1800.0     # run_episode.py --run-timeout-s (stall guard: no skill progress for this long ends the job)
+  extra_args: []            # appended to the run_episode.py command (e.g. ["--set", "sort.standoff_back_m=0.03"])
+  max_instruction_chars: 500
+  start_timeout_s: 60.0     # run_job.sh must return (job started or GPU refused) within this
+  stop_grace_s: 10.0        # Stop: SIGTERM to the job's process group, SIGKILL after this
+  job_poll_s: 1.0           # how often the server checks that the job is still alive (an exit without task_complete is shown)
+  example: "sort the cubes into the buckets by colour"   # placeholder of the chat box
+skills:                     # how the page labels each tool call (the project's wording): Claude orchestrates by calling skills
+  kinds:                    # kind -> label and what does the work
+    perception: {label: "perception skill", how: "the perception backend reports the scene graph"}
+    dc_sonic: {label: "DC-SONIC motion", how: "DreamControl generates, SONIC tracks"}
+    ik: {label: "IK motion", how: "IK computes, SONIC tracks"}
+    ready: {label: "ready-pose motion", how: "joint blend to the ready posture (neither DreamControl nor IK), SONIC tracks"}
+    state: {label: "state query", how: "no motion"}
+    terminal: {label: "end of task", how: "no motion"}
+  tools:                    # tool -> kinds (in the order they run) and one line on what moves
+    perceive: {kinds: [perception], detail: "object ids, colours and positions"}
+    get_state: {kinds: [state], detail: "what is held and what was placed where"}
+    locate: {kinds: [perception], detail: "camera: find the object a text describes (mask -> 3D point), returns a located id"}
+    inspect: {kinds: [perception], detail: "camera: crop around an object and ask a vision model a yes/no question"}
+    pick_side_table: {kinds: [dc_sonic, ik], detail: "DreamControl pick clip (bank) for the reach; IK transit over the table edge, fine grasp and lift"}
+    place: {kinds: [ik], detail: "IK release over the bucket opening, measured and corrected before release"}
+    shift_stance: {kinds: [dc_sonic], detail: "one stance step from the DreamControl walk bank"}
+    return_to_ready: {kinds: [ready], detail: "arms back to the ready posture between place and the next pick"}
+    done: {kinds: [terminal], detail: "Claude says the task is finished"}
+    report_infeasible: {kinds: [terminal], detail: "Claude says the task cannot be done"}

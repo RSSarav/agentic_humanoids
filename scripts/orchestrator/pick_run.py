@@ -177,7 +177,7 @@ def make_runtime(a, pcfg, task: str, spec0):
         if a.perception not in (None, "gt"):
             from agentic_humanoids.orchestrator.pick.instruction import pick_perception_config
 
-            cam = pick_perception_config(spec0, a.perception)
+            cam = pick_perception_config(spec0, a.perception, getattr(a, "perception_set", None))  # sort: sort.perception.set
         if os.environ.get("AH_ISOLATE") == "bwrap" or "CUDA_VISIBLE_DEVICES" not in os.environ:
             os.environ["CUDA_VISIBLE_DEVICES"] = "0"  # bwrap namespace: the one visible GPU is ordinal 0
         from agentic_humanoids.orchestrator.video import make_video_session
