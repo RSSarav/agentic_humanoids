@@ -45,7 +45,10 @@ local_motion_path(result: MotionResult) -> Path | None
 ```
 
 `MotionRequest` fields: `skill_id` (`press_button_stand` = stand-in-place reach, the main mode; `press_button` =
-walk up then press; pick skills are experimental), `target: TargetSpec`, `slow_down_factor` 1..3 (1),
+walk up then press; pick skills and `free_motion` are experimental), `target: TargetSpec | None` (required for every
+skill except target-free ones: INVALID_REQUEST `missing_target`), `text: str | None` (M3: the prompt of a
+`text_mode: free` skill, i.e. `free_motion`, at most `generation.free_text.max_chars` = 200 characters; other skills
+refuse it with `text_not_accepted`; `free_motion` refuses a target with `target_not_accepted`), `slow_down_factor` 1..3 (1),
 `num_candidates` K 1..32 (8), `seed` (None -> 0), `timeout_s`, `end_effector` (`right_rubber_hand` /
 `left_rubber_hand`, default chosen by side: right for robot_base y <= 0, left (mirrored generation) for y > 0),
 `initial_q` (29), `options`:
@@ -53,6 +56,12 @@ walk up then press; pick skills are experimental), `target: TargetSpec`, `slow_d
 `save_candidates`, `variant` (a variant of the skill's pipeline: `stand` | `approach` | `auto` for
 `pick_side_table`; omitted = the catalogue default), `robot_base_pose_world` / `pelvis_pose_world` (needed for `world` /
 `camera` targets), `out_dir` (in-process only).
+
+Target-free request (M3), e.g. `{"skill_id": "free_motion", "text": "a person waves with the right hand",
+"num_candidates": 4, "seed": 0, "options": {"pelvis_pose_world": {...}}}`: the `free` bundle generates from the text
+alone (DreamControl text-only OmniControl, no hint, no reach gate, no IK), imports with the adapter task `Free`, ranks
+on validation and smoothness only (no contact terms) and places the motion at the given robot pose (default the world
+origin). `bank_only` is refused (`no_bank`); `cache_first` is keyed by the text.
 
 Routing (M2) is data: the skill's catalogue `motion.pipeline` names an entry of `configs/motiongen/profiles.yaml`, whose
 reach profile picks the variant, and the variant names a *profile bundle* (generator, contact rule, refine, IK,

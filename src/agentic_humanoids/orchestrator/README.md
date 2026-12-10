@@ -446,6 +446,29 @@ pick `cube_red` again from the basket: `grasp_window` once, then the robot fell 
 `report_infeasible` after 8 tool calls (3 failures). The standing roll in the same run: +90 reached 87.6 deg (error 4.27
 deg after 2 corrections), the return reached -1.4 deg (error 1.05 deg, no correction, `open_loop: true`).
 
+### `free_motion` (M3, `executors/free_motion.py`, `configs/orchestrator_free_motion.yaml`)
+
+```python
+execute_skill(SkillRequest(skill_id="free_motion", options={"text": "a person waves with the right hand"}, seed=0), rt)
+```
+
+* **What it does**: sends `MotionRequest(skill_id="free_motion", text=..., target=None)` to API-1 (HTTP by default,
+  `api1.transport`; `runtime.extra["free_motion_api1"]` overrides the client, e.g. `FakeApi1Client` for CPU tests),
+  with the measured pelvis pose in `options.pelvis_pose_world` so the clip starts where the robot stands, then tracks
+  the returned `CanonicalMotion` with SONIC (`sim.execute(align=True, lead_in_s, extra_hold_s)`).
+* **Success** (`fall_guard`): the reference finished and SONIC did not terminate. A fall is `ABORTED` / `ROBOT_FELL`;
+  an API-1 failure is `ERROR` with API-1's error; a missing / too long text is `INVALID_REQUEST` before any call.
+* **Metrics**: `success`, `fell`, `duration_s`, `steps`, `mpjpe_l_mm` (root-relative MPJPE of this segment, SONIC's
+  `mpjpe_l`), `mpjpe_g_mm`. `provenance.extra` holds the text, the API-1 request id / candidate and
+  `prompt_fidelity: "not measured"`.
+* **Agent**: loop tool `free_motion(text)` (`configs/skill_semantics.yaml`, maxLength the single text bound), reached
+  through `SkillToolEnv.run_skill("free_motion", None, {"text": ...})`. Off in the plan profiles.
+* **Registration**: `register_free_motion()` at package import (`skill_executors`).
+* **Isaac validation**: `scripts/orchestrator/run_free_motion.sh <gpu> <port>` (API-1 server + warm-up + Isaac job on
+  the same GPU via `AH_GPU_SHARE`) runs `free_motion_run.py`: `validation.prompts` x `validation.seeds` through API-2 on
+  the `t_sort_probe` scene (spawn 0.7 m further back than the pick runs, so whole-body motions clear the table), an
+  Isaac RTX video for `video_seeds`, and one live-agent run of `agent_instruction`.
+
 ## Run directory (080)
 `result.json` (ExecutionResult/TaskResult), `plan.json`, `approach.json`, `motion_reach.npz` / `motion_approach<k>.npz`
 (CanonicalMotion), `telemetry.npz` (per step: pelvis pose, q, tracker `q_ref`, hand press tips, wrist poses, cap
@@ -539,6 +562,7 @@ and every retry is a `{"event": "retry", "attempt": k}` row in the state log. Pe
 |---|---|
 | `config.py` | `OrchestratorConfig` (`configs/orchestrator.yaml`) |
 | `play_motion.py` | API-2 `play_motion`: one named SONIC example clip, open loop, success = finished without a fall (155) |
+| `executors/free_motion.py` | API-2 `free_motion` (M3): text -> API-1 (no target) -> SONIC, `fall_guard`, root-relative MPJPE; registered at package import |
 | `wrist.py` | API-2 `rotate_wrist` (wave2): mechanical wrist rotation from the current pose (minimum jerk, joint-limit clamp, closed-loop correction), no reset, registered at package import |
 | `agent_env.py` | `SkillToolEnv`: the agent loop's `ToolEnv` backed by API-2 `execute_skill` on a pick runtime (agent -> pick / rotate_wrist / place in sim); `events=` attaches a UI emitter, `perceive()` emits `perception_result`, `perception_info()`, `grasp_mode` |
 | `events.py` | UI event wiring (M7): `attach_events(runtime, emitter, state_sampler=None, *, stop_video_on_complete=True)` (``extra["events"]``, sim time, video frame, video stop before `task_complete`, `sim.state_sampler`), `perceiver_info(perceiver)` (backend / algorithm / class), `perception_fields`, `skill_result_fields`, `detector_events`, `DETECTOR_KEYS` |

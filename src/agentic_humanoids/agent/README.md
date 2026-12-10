@@ -88,6 +88,15 @@ Rules:
   place -> rotate back for 3 cubes, relative and absolute, a limit-cut turn failing with the reached / limit angles,
   `target_deg` avoiding that limit, both / neither angle refused, rejected out-of-schema calls, plan validation); `tests/unit/test_orchestrator_agent_env.py` (the API-2-backed `ToolEnv`).
 
+## free_motion (M3): object-less loop tool with a text argument
+`free_motion(text: string, 1..120 characters)` asks API-1 for a whole-body motion from the text alone (DreamControl
+text-only, no target) and tracks it with SONIC (`orchestrator/executors/free_motion.py`). The model writes the text like
+a HumanML3D caption ("a person waves with the right hand"); it never writes joint values or coordinates. Semantics:
+`requires: [standing]`, no effects, `agent_enabled: false` (a loop tool only when `tools.skills` lists it, e.g.
+`--set "tools.skills=[pick_side_table,place,free_motion]"`). The `maxLength` in `configs/skill_semantics.yaml` is the
+only text bound on the agent side; API-1 has its own ceiling (`generation.free_text.max_chars`). Tests:
+`tests/contract/test_free_motion.py` (tool schema derived from the semantics).
+
 ## Auto-approach (`walk_to`)
 `walk_to` (`skill_semantics.yaml`: `requires: [standing, visible($obj)]`, `effects: [reachable($obj)]`) is off in p0
 (`skills.yaml` `agent_enabled: false`); a deployment enables it (`real.runtime.agent_registry` when

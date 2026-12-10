@@ -17,6 +17,7 @@ This README is drafted from each file's own docstring or header comment (`script
 | `orchestrator.yaml` | Orchestrator (APIs 2/3, closed-loop re-grounding). Loaded by agentic_humanoids.orchestrator.config.load_orchestrator_config(). |
 | `orchestrator_play_motion.yaml` | play_motion execution (issue 155): lead-in, final hold and time margin for one SONIC example clip. |
 | `orchestrator_rotate_wrist.yaml` | rotate_wrist execution (wave2): mechanical wrist rotation (minimum-jerk speed, lead-in, settle, joint-limit margin, closed-loop correction, success tolerance vs the requested angle) and the Isaac validation matrix (standing, holding, agent episodes). The agent angle bound lives only in `skill_semantics.yaml`. |
+| `orchestrator_free_motion.yaml` | free_motion execution (M3): API-1 client (transport, timeout, candidates, mode), SONIC lead-in / hold / time margin, and the Isaac validation matrix (prompts, seeds, video seeds, spawn, agent instruction and loop overrides). The text bound lives only in `skill_semantics.yaml` (agent) and `motiongen/motiongen.yaml` `generation.free_text` (API-1). |
 | `orchestrator_pick.yaml` | Pick / place execution through SONIC (orchestrator.pick; issues 061 tabletop side pick, 062 ground pick, |
 | `orchestrator_retry.yaml` | Failure handling / retry policy (issue 079). Loaded by agentic_humanoids.orchestrator.retry.load_retry_policy(). |
 | `perception.yaml` | Perception module (src/agentic_humanoids/perception). Loaded by perception.config.load_perception_config(). |

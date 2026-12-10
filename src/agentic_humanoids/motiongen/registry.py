@@ -38,7 +38,8 @@ from agentic_humanoids.common.errors import AHError, unknown_skill
 
 from .config import repo_root
 
-__all__ = ["SkillSpec", "Registry", "load_registry", "default_skills_path", "NAMED_CLIP", "SONIC_PLANNER", "MECHANICAL"]
+__all__ = ["SkillSpec", "Registry", "load_registry", "default_skills_path", "NAMED_CLIP", "SONIC_PLANNER", "MECHANICAL",
+           "TARGET_FREE"]
 
 #: ``target_kind`` of a skill that plays a shipped clip chosen by name (``play_motion``): nothing is generated, so
 #: ``hint_template``, ``pipeline`` and ``text_prompt`` must be null. The only kind allowed to omit a hint template.
@@ -51,6 +52,9 @@ SONIC_PLANNER = "sonic_planner"
 #: ``hint_template`` and ``text_prompt`` must be null.
 MECHANICAL = "mechanical"
 NOT_GENERATED_PIPELINES = (SONIC_PLANNER, MECHANICAL)
+#: ``target_kind`` of a target-free generated skill (M3 ``free_motion``, catalogue ``motion.text_mode: free``): it is
+#: generated from ``MotionRequest.text`` alone, with no spatial hint, so a null ``hint_template`` is its normal state.
+TARGET_FREE = "none"
 
 
 class HintBox(BaseModel):
@@ -221,15 +225,17 @@ class Registry:
         Unresolved ids are tolerated only for ``status`` ``unsupported`` or ``planned`` (an unresolved pipeline also for
         ``experimental``); for others a ``ValueError`` is raised.
         A ``named_clip`` (``play_motion``), ``sonic_planner`` (``walk_to``) or ``mechanical`` (``rotate_wrist``) skill has no generation refs: it is
-        skipped here (the model validator already guarantees its ``hint_template`` is null).
+        skipped here (the model validator already guarantees its ``hint_template`` is null). A target-free generated skill
+        (``target_kind`` ``none`` with a null ``hint_template``, ``free_motion``) has no hint to resolve; only its pipeline
+        is checked.
         ``success_detector`` / ``workspace`` belong to other modules and are listed under ``external`` unchecked.
 
         Example:
             >>> r = load_registry().validate_refs()
             >>> "kick_ball:pipeline=None" in r["unresolved"], any(u.startswith("press_button") for u in r["unresolved"])
             (True, False)
-            >>> any(u.startswith("play_motion") for u in r["unresolved"])
-            False
+            >>> any(u.startswith("play_motion") for u in r["unresolved"]), any(u.startswith("free_motion") for u in r["unresolved"])
+            (False, False)
         """
         from . import hints as _hints  # lazy name tables (numpy only)
         from .constraints import load_presets, preset_impl
@@ -244,6 +250,8 @@ class Registry:
                 continue
             for kind, val, table in (("hint_template", s.hint_template, templates),
                                      ("pipeline", s.pipeline, set(load_profiles().pipelines))):
+                if kind == "hint_template" and val is None and s.target_kind == TARGET_FREE:
+                    continue   # text-only generation: no hint by design
                 if val in table:
                     continue
                 unresolved.append(f"{s.skill_id}:{kind}={val}")

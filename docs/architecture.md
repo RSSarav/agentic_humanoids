@@ -339,7 +339,7 @@ coordinates.
 
 | Concern | Today (read this code) | v2 |
 |---|---|---|
-| Skill definition | `configs/skills.yaml` version 2 (11 skills; M1 done): `src/agentic_humanoids/schemas/skill.py`, `src/agentic_humanoids/skills/catalogue.py`; the registry (`src/agentic_humanoids/motiongen/registry.py`) is its legacy view. `configs/skill_semantics.yaml` (agent side) is still merged by `load_agent_registry` in `src/agentic_humanoids/agent/semantics.py` | one catalogue incl. semantics: the merge is ticket G1 |
+| Skill definition | `configs/skills.yaml` version 2 (12 skills incl. M3 `free_motion`; M1 done): `src/agentic_humanoids/schemas/skill.py`, `src/agentic_humanoids/skills/catalogue.py`; the registry (`src/agentic_humanoids/motiongen/registry.py`) is its legacy view. `configs/skill_semantics.yaml` (agent side) is still merged by `load_agent_registry` in `src/agentic_humanoids/agent/semantics.py` | one catalogue incl. semantics: the merge is ticket G1 |
 | API-1 routing | M2 done: `route` + `_generate` in `src/agentic_humanoids/motiongen/api.py`: catalogue spec -> `configs/motiongen/profiles.yaml` pipeline -> reach profile -> profile bundle -> the bundle's generator (`src/agentic_humanoids/motiongen/generators/`) -> `_post` | same (11.4) |
 | Hint construction | M1 done: constraint presets in `configs/motiongen/constraint_presets.yaml` built by `src/agentic_humanoids/motiongen/constraints.py`; `TEMPLATES` (`src/agentic_humanoids/motiongen/hints.py`, `src/agentic_humanoids/motiongen/pick/hint_templates.py`) kept as the parity oracle | same; M2 feeds presets to `generators[...]` directly |
 | Retarget post-processing | M2 done: `Retargeter` + contact rules (`max_forward_reach`, `nearest_to_constraint`, `none`) in `src/agentic_humanoids/motiongen/retarget.py`, named in profile bundles (`src/agentic_humanoids/motiongen/profiles.py`); `ButtonRetargeter` and `make_pick_postprocess` are thin delegates | same |
@@ -468,6 +468,34 @@ cache key now holds the skill's `spec_hash` instead of the whole-catalogue versi
 bank entries are keyed `<skill>:<bundle>` (old keys still read; `scripts/tools/rekey_bank.py`). Read first:
 `configs/motiongen/profiles.yaml`, then `src/agentic_humanoids/motiongen/profiles.py`, then `api.route` / `api._generate`,
 then `src/agentic_humanoids/motiongen/generators/`.
+
+### 11.5 How it works: free_motion, a target-free DC-SONIC skill (M3)
+
+```
+Claude (loop tool)  free_motion(text="a person waves with the right hand")      configs/skill_semantics.yaml arguments.text
+  │ SkillToolEnv.run_skill -> API-2 SkillRequest(skill_id=free_motion, options={"text": ...})
+  ▼
+orchestrator/executors/free_motion.py   (registered with skill_executors; configs/orchestrator_free_motion.yaml)
+  │ API-1 over HTTP: MotionRequest(skill_id=free_motion, text=..., target=None, options.pelvis_pose_world)
+  ▼
+motiongen.api.route -> check_text_and_target (catalogue target.kind none + motion.text_mode free) -> pipelines.free
+  -> bundle free {contact_rule: none, refine: none, ik: none, import_task: Free, hint_map: none, reach: none}
+  -> DreamControlGenerator._free: OmniControl(text, hints=None) -> Retargeter(hint_abs=None) + rule none (ground shift,
+     nominal middle contact frame) -> adapter task Free -> validate -> rank (no contact terms) -> motion.npz
+  ▼
+SONIC tracks it from the current pose (align to the measured pelvis, lead-in, hold); fall_guard: success = reference
+finished and no SONIC termination; metrics include root-relative MPJPE of the segment
+```
+
+The skill is data plus one executor: a catalogue entry (`target.kind: none`, `motion.text_mode: free`,
+`pipeline: free`, `executor.kind: free_motion`, `detector: fall_guard`), a profiles bundle that reuses M2's `none`
+contact rule, `ik_none`, `reach_none` and the M0e probe recipe (approach retarget weights, per-frame ground shift, no
+refine), and the adapter's `Free` import task (added by an adapter-owned commit; the contact frame and target of a free
+motion are nominal). API-1 decides "target-free" from the catalogue, never from a skill id, so a second text-only skill
+is YAML only. Claude produces only the text, never joint values or coordinates; the prompt is written like a HumanML3D
+caption. Prompt fidelity (whether the motion matches the text) is not measured; M0e found 36/40 text-only motions
+tracked without a fall, which is why the skill ships `experimental` with `fall_guard` and is a loop tool only when a
+deployment lists it in `configs/agent/loop.yaml tools.skills`.
 
 ## 12. Learning map: where to read first
 

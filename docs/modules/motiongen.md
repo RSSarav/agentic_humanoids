@@ -93,6 +93,16 @@ near_limit | below_floor), GENERATION_FAILED or NO_FEASIBLE_CANDIDATE. Request a
 hint map: `skill` = the skill's map file; `pick_profile` = every file named in `pick.yaml`; the hash only names them). Both run without a model in either environment; the benchmark's candidate cache
 uses them to refuse stored candidate sets made with another configuration.
 
+Target-free requests (M3, `free_motion`): `MotionRequest.target` is optional and `MotionRequest.text` carries the
+prompt of a `text_mode: free` skill. `api.check_text_and_target(req, catalogue_spec, cfg)` refuses `missing_target`,
+`target_not_accepted`, `missing_text`, `text_too_long` and `text_not_accepted` (INVALID_REQUEST); `api.resolve_target`
+returns a `ResolvedTarget` with `target_free=True` (robot pose only); the job reaching the generator has
+`target_gen_rb=None`. `DreamControlGenerator._free` is the text-only path (OmniControl `hints=None` -> retarget with
+contact rule `none` -> refine profile), used for every target-free job whatever `generator_impl` is;
+`FakeGenerator` serves target-free jobs on the CPU. New profiles: `import_task: Free`
+(`convert.free_candidate_to_motion`, adapter task `Free`) and `hint_map: none`. `_post` skips the target, contact
+metrics and IK for such requests; ranking then uses validation and smoothness terms only.
+
 Routing and generators (M2): `api.route(req) -> Route` (skill, pipeline, variant, bundle, resolved target, reach
 verdict, effective config; no model), `profiles.{load_profiles, bundle_for, pipeline_for, generation_status,
 generatable_skills, bundle_skills, register_profile, resolve, rule_params}`, `generators.{get_generator,
@@ -125,9 +135,10 @@ functions, which stay as the parity oracle).
 | `kick_ball`, `sit` | unsupported | no | scene and detector only, no generator |
 | `play_motion` | experimental | yes | plays a shipped SONIC example clip by name through API-2 (`target_kind: named_clip`); nothing is generated |
 | `rotate_wrist` | experimental | no (agent loop tool) | `pipeline: mechanical`: the orchestrator turns one wrist joint from the current pose (`orchestrator/wrist.py`); nothing is generated |
+| `free_motion` | experimental | no (agent loop tool) | M3: `target.kind: none`, `motion.text_mode: free`; text-only DreamControl (`pipeline: free`), executor `orchestrator/executors/free_motion.py`, detector `fall_guard` |
 
 `api.generatable_skills()` lists what `generate_motion` actually runs (skills whose pipeline has a `profiles.yaml`
-entry): `press_button`, `press_button_stand` and the three pick skills. `reach` is listed under `not_generated` in
+entry): `press_button`, `press_button_stand`, the three pick skills and `free_motion`. `reach` is listed under `not_generated` in
 `profiles.yaml` (no press-hold refine yet), so it answers INVALID_REQUEST `no_pipeline` with that reason.
 
 | skill | pipeline | variant -> bundle |
@@ -137,6 +148,7 @@ entry): `press_button`, `press_button_stand` and the three pick skills. `reach` 
 | `pick_side_table` | `pick_side` (reach `stance_search`) | `stand` -> `pick_side_stand`, `approach` -> `pick_side_approach` |
 | `pick_top_table` | `pick_top` (reach `stance_search`) | `stand` -> `pick_top_stand` |
 | `pick_ground` | `pick_ground` (reach `stance_search`) | `approach` -> `pick_ground` |
+| `free_motion` | `free` (reach `none`) | `free` -> `free` (text-only, contact rule `none`, import task `Free`) |
 
 `provenance.extra` records `variant` and `bundle` (pick bundles also `profile`, `kind`, `grasp_mode = "attach"`) and,
 for live results, `generator` (`{name, impl}`). TARGET_UNREACHABLE carries `detail = {reason, margin_m, arm, variant,

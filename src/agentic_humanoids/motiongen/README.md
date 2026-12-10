@@ -47,6 +47,18 @@ No code in this module branches on a skill id (`tests/unit/test_no_legacy_routin
 on CPU (`tests/unit/test_motiongen_generator_equivalence.py`) and switched on only after the GPU gate
 `tests/gpu/test_generator_parity.py` (written, not yet run) passes.
 
+**Target-free requests (M3, `free_motion`).** `MotionRequest.target` may be `None` and `MotionRequest.text` carries
+the prompt when the catalogue entry has `target.kind: none` and `motion.text_mode: free`; `api.check_text_and_target`
+enforces the pairing (`missing_target`, `target_not_accepted`, `missing_text`, `text_too_long` > `generation.free_text.max_chars`,
+`text_not_accepted`). The `free` bundle (`profiles.yaml`) is the M0e probe recipe: `DreamControlGenerator._free`
+samples OmniControl from the text with `hints=None` (no reach gate, `hint_map: none`), retargets with the `approach`
+weights and contact rule `none` (per-frame ground shift, nominal contact frame at half the clip), no refine, imports
+with the adapter task `Free` (`convert.free_candidate_to_motion`), no IK, and `_post` ranks on validation and
+smoothness only. The motion is placed at `options.robot_base_pose_world` / `pelvis_pose_world` (default the world
+origin); `result.target` is `{"frame_pose_world": ..., "target_free": true}`. `cache_first` keys on the text;
+`bank_only` answers `no_bank`. The HTTP service's `fake` backend still covers only the reach skills; CPU tests use the
+library with `FakeGenerator` (`tests/contract/test_free_motion.py`).
+
 ## Public interface
 
 ```python
@@ -116,7 +128,7 @@ Lower-level entry points: `pipelines.button.generate_button_candidates(target, f
 | `blas.py` | limits numpy's OpenBLAS pool around small IK solves (64 threads cost ~6 s per solve on a loaded host) |
 | `determinism.py` | `generation.deterministic` switch (XLA deterministic ops / torch deterministic algorithms), applied by `load_models` |
 | `config.py` | loads `configs/motiongen/motiongen.yaml`, repo/TrajGen paths |
-| `registry.py` + `configs/skills.yaml` | skill registry (issue 030): 11 skills (incl. `play_motion`, `walk_to`, `rotate_wrist`), status, prompts, templates, aliases, version hash (pick variants: `configs/motiongen/pick.yaml`). Since M1 the file is the version-2 skill catalogue (`src/agentic_humanoids/skills/`) and the registry is its `legacy_view`, field for field equal to the version-1 registry |
+| `registry.py` + `configs/skills.yaml` | skill registry (issue 030): 12 skills (incl. `play_motion`, `walk_to`, `rotate_wrist`, `free_motion`), status, prompts, templates, aliases, version hash (pick variants: `configs/motiongen/pick.yaml`). Since M1 the file is the version-2 skill catalogue (`src/agentic_humanoids/skills/`) and the registry is its `legacy_view`, field for field equal to the version-1 registry |
 | `hint_frame.py` | robot_base/world/pelvis target <-> HumanML3D hint frame, per-skill human_from_robot maps, boxes (031.1); `file` profile + optional `calibration_key` (a map of a multi-map set) and its `hint_clip` (`HintPoint.clipped`) |
 | `calibration.py` + `configs/motiongen/hint_calibration.yaml` | 031.2 hint -> hand calibration: map fits (offset / height_affine / per_axis / affine / height_quadratic), leave-one-hint-out CV, inverse checks, the calibration set and its loader switch (`calibration_overrides`, `with_calibration`; opt-in for every key except `press_button`; `default_keys` lists the keys the default configs read) |
 | `hints.py` | bit-exact port of the upstream hint functions as templates (032.1); since M1 `build_hint` builds from the skill's constraint preset (`constraints.py`) and `TEMPLATES` is the parity oracle and the `preset_impl: legacy` fallback |
@@ -222,6 +234,7 @@ the executor backend).
 | pick_ground | experimental | no | wrist_ground_pick | pick_ground | 040 research skill; grasp points >= ~0.25 m only |
 | kick_ball, sit | unsupported | no | foot_kick / pelvis_sit | none | scene + detector only; `pelvis_sit` is not in `hints.TEMPLATES` (no generator) |
 | play_motion | experimental | yes | none | none | 155: `target_kind: named_clip`; plays a shipped SONIC example clip by name through API-2 (`orchestrator/play_motion.py`); nothing is generated, so `hint_template`, `pipeline` and `text_prompt` must be null (the only kind allowed to omit them; `SkillSpec` and `validate_refs` enforce it) |
+| free_motion | experimental | no (loop tool) | none | free | M3: `target.kind: none`, `motion.text_mode: free`; text-only DreamControl (bundle `free`, import task `Free`), executed by `orchestrator/executors/free_motion.py` with `fall_guard`; prompt fidelity not measured |
 | rotate_wrist | experimental | no (loop tool) | none | mechanical | wave2: `pipeline: mechanical`, `target_kind: joint_command`; the orchestrator builds the reference from the current pose (`orchestrator/wrist.py`: one wrist joint, minimum jerk); nothing is generated (`generates == False`, `hint_template` / `text_prompt` null, enforced by `SkillSpec`) |
 
 Hint templates ready for skills not yet registered (bit-exact against upstream, `tests/unit/test_motiongen_hints_squat_punch.py`):

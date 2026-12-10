@@ -25,7 +25,7 @@ Example (kinematic fake runtime + API-1 in-process with the CPU ``FakeGenerator`
     >>> rt = make_fake_runtime(); rt.extra["free_motion_api1"] = FakeApi1Client(out_dir=tempfile.mkdtemp())
     >>> r = execute_free_motion(SkillRequest(skill_id="free_motion", options={"text": "a person bows"}, seed=0), rt)
     >>> r.status.value, r.metrics["success"], r.metrics["fell"], r.metrics["duration_s"]
-    ('SUCCEEDED', True, False, 9.75)
+    ('SUCCEEDED', True, False, 9.8)
 """
 
 from __future__ import annotations
