@@ -1,0 +1,223 @@
+# Agent UI: per-step pipeline view (CaP-X style)
+
+Status: **built** on `wave6/ui-pipeline-design` (stage events, live emit, back-fill, page). The camera perception
+pictures and the camera completion check come from `wave6/perception-loop`. The real finger grasp numbers come from
+`wave6/real-grasp`. Until those branches land, the page shows those slots as **placeholders**, and each slot says so.
+
+Architecture terms used here: Claude (the agent) calls one skill per tool call. Skills are perception skills, DC-SONIC
+motions (DreamControl generates, SONIC tracks) and IK motions (IK computes, SONIC tracks; fine grasp, place). A
+"sort run" is one agent episode of the colour sort.
+
+## 1. What CaP-X shows (sources opened)
+
+Sources:
+- Repo `github.com/capgym/cap-x` at `acac62f` (2026-11-23): `web-ui/README.md`, `web-ui/src/types/messages.ts`,
+  `web-ui/src/components/{ChatMessage,ExecutionDetailDropdown,VisualizationPanel}.tsx`,
+  `capx/web/async_trial_runner.py`, `capx/integrations/franka/{control,control_reduced}.py`,
+  `capx/envs/simulators/franka_real.py`.
+- Paper arXiv 2603.22435 (HTML): appendix B.1 "User Interface", figures 9-10, section 3.2 (Visual Differencing
+  Module).
+- Project page `capgym.github.io` (source repo `capgym/capgym.github.io`). I extracted frames from two of its demo
+  videos: `AgiBot Pyramid.mp4` (the web UI is inset in the corner) and `sim_put_bowl_in_drawer_w_retry.mp4`.
+
+What the UI is:
+- **Layout.** A React chat panel takes 50 % of the width. The other 50 % is a Viser 3D view in an iframe. A config
+  and model picker sits at the top. A chat box at the bottom lets the user inject text between turns, and a "pause
+  each turn" option waits for that input. Paper figure 9: "select the task and model at the top, view the model's
+  responses and execution details in the middle, and provide instructions at the bottom".
+- **One turn.**
+  - A "Thinking..." / "Reasoning" block, collapsible.
+  - The model's answer, with its Python code blocks.
+  - One "Block N" card per code block: Running / Completed / Failed, then stdout / stderr.
+  - The reward or completion flag.
+- **Per API call inside a block: the "Execution Details" dropdown.** Every perception or control API the generated
+  code calls logs a step with `_log_step(tool_name, text, images)`, sent live as an `execution_step` WebSocket event.
+  Seen in the code and the demo video:
+  - `get_observation`: camera RGB.
+  - "SAM3 Segmentation": the RGB with the masks overlaid, plus "Best detection score: 0.87".
+  - "OWL-ViT Detection" / "Molmo Point Prompt": the image with the point or box drawn.
+  - "Point Cloud + OBB": text "Position: [x y z] (1.2s)". There is no picture; the point cloud and box go to the
+    Viser view.
+  - "Contact GraspNet": "N candidates, best score=..., Grasp position: [...]".
+  - "IK Solver": "IK converged".
+  - "Go to Pose": "Moving to pose [x y z] and quaternion [...] with right arm", then the head and wrist camera
+    images when the pose is reached.
+  - "Close Gripper" / "Open Gripper": text only.
+  - "Query VLM": the prompt, the response and the image it looked at.
+  - "Robot Says": a status line.
+- **Verification.**
+  - A VLM pass called the Visual Differencing Module (M3 in the paper). It takes the task and the previous and
+    current images, describes what changed and says whether the task is complete. It shows as a "State Comparison"
+    card (`image_analysis` event).
+  - The agent's own checks inside its code, for example comparing object heights to confirm a stack.
+  - The environment reward on the block result.
+- **3D.**
+  - A Viser iframe with the robot URDF, the depth point cloud, the segmented object's points, the oriented box frame,
+    the best grasp frame and the camera frustum with the camera image.
+  - Paper appendix B.1: "live robot URDF, trajectories, and a depth pointcloud".
+- **Live vs replay.**
+  - Everything is live over a WebSocket: `model_streaming_delta`, `code_execution_start/result`, `execution_step`,
+    `visual_feedback`, `image_analysis`, `trial_complete`.
+  - I found no replay mode in the web UI. The demo videos are screen recordings.
+
+## 2. What our page had, and the gap
+
+| | before this branch |
+|---|---|
+| agent turn | `agent_prompt` card (what Claude is sent), Claude's text, "why?" toggle with the handling path |
+| tool call | one card: signature, OK/FAILED chip, error code, failure mode, a few `_mm` metrics, detector chips |
+| camera | the Isaac RTX cameras: live MJPEG (M9) or the recorded mp4s, seeked to the card's event |
+| inside a call | **nothing**: no perception picture, no 3D target computation, no motion source, no IK numbers, no tracking error, no grasp detail, no completion picture |
+
+## 3. Design: a stage strip on every tool-call card
+
+Each tool-call card shows a row of stage buttons in pipeline order:
+
+`camera · segment · 3D position · approach · plan · DreamControl · IK refine · SONIC track · grasp · release · verify · result`
+
+- Colour: blue (spinning) while the stage runs, green when ok, red when failed, grey dashed when skipped.
+- Clicking a stage opens its detail:
+  - the title and status;
+  - a **source badge** that says where the numbers come from:
+    - `camera` (green);
+    - `simulator (privileged)` (amber);
+    - `DreamControl bank / live / cache` (violet);
+    - `ik`, `sonic`, `detector ...`;
+  - a one-line summary;
+  - the pictures;
+  - a small plot when the stage has a series;
+  - a numbers table;
+  - a "video frame a–b" link that seeks the run video to the stage.
+- The newest finished stage opens on its own until the user picks one.
+
+### 3.1 Per stage: what it shows and where it comes from
+
+All of it is one event kind, `skill_stage`. Section 4 has the fields.
+
+| stage | shows | data source (emit point) | real today | placeholder today |
+|---|---|---|---|---|
+| perceive | backend, object count, camera intrinsics; picture: camera RGB | `perception_result` fields + perceiver `last_stage_info` (`orchestrator.agent_env.SkillToolEnv.perceive`) | observer `world` camera frame at that moment; backend name and numbers | robot head-camera RGB (needs camera perception) |
+| segment | per-object mask pixels, confidence; pictures: mask overlay, depth with mask outline | `last_stage_info.images.mask/depth`, `objects[id].mask_px` | none with `gt` perception (status `skipped`, says why) | mask overlay |
+| localize (3D position) | per object: `pixel_uv` -> `depth_m` -> `p_cam` -> `p_world` -> `robot_base` position, error vs simulator; picture: estimated centre (cross) vs simulator (ring) | `last_stage_info.objects[id]` + scene graph | scene-graph positions in `robot_base` (labelled simulator, privileged) | pixel/depth/camera-frame rows and the picture |
+| approach | walks, object in band, object and band target in robot_base, yaw error | pick `extra.approach_final`, `approach_walks` | yes | - |
+| plan | object id, planned centre vs simulator centre (mm), stance, grasp / pre / lift waypoints, hand yaw | pick `extra.grasp_plan`, `planned_center_w`, `true_center_w`, `target_error_mm` | yes | - |
+| generate (DreamControl) | source (bank / cache / live), profile, target in robot_base, bank distance, candidates (index, valid, score, ee_error_mm, rejection) and the chosen one, generation time, retreat retry, error (e.g. `bank_miss`) | pick `extra.api1` (+ `candidates`, `selected_index`, `stage_timings`, added here); a `running` marker before the API-1 call | yes; bank runs have no candidate list (the bank returns one clip) | - |
+| refine (IK) | pick: reach mode, IK error max, transit IK error, phase frame counts, table penetration, clearance re-plans, waypoints in the pelvis frame. place: release checks, measured error per check (plot), joint step per correction, stop reason | pick `extra.pick_block`, `clearance`; place `extra.release_corrections` | yes | - |
+| track (SONIC) | per control step: arm joint tracking error (RMS of measured minus reference over the hand's 7 joints, deg), whole-body RMS, palm height (plot); servo re-solve error per update (plot); duration, drift, fall | `telemetry.npz` (`q`, `q_ref`, `palm`, `segment`, `time_s`) + `extra.servo`; a `running` marker before `sim.execute` | yes (needs `q_ref` in the telemetry; Isaac runs have it) | - |
+| grasp | grasp mode, attached, attach distance and centre (mm), snap (mm / deg), palm-object minimum, refusals; picture: hand camera at the attach step; later finger joint closure and contacts | pick `metrics.attach_*`, `extra.grasp_events`; `extra.finger_q` / `extra.contacts` once `wave6/real-grasp` writes them | yes; today's grasp is the attachment abstraction, and the stage title says "attach" | finger close / contact rows (empty until real-grasp) |
+| release | released, xy error from the planned point, palm error, planned vs measured object; picture: hand camera at release | place `metrics.release_*`, `extra.release` | yes | - |
+| verify | detector verdict and readings (lift, hold, inside container, final xy error); picture: close-up camera when the detector decided; camera completion check | `extra.pick_detector` / `container_detector` | simulator detector verdict (labelled privileged) | camera completion check (head camera + VLM verdict), until `wave6/perception-loop` emits it |
+| result (execute) | any other skill (`shift_stance`, `return_to_ready`, press, ...): status and scalar metrics, plus SONIC tracking when it has telemetry | `ExecutionResult` | yes | - |
+
+The stage pictures are not new files. Each picture is a **frame of a run camera** at the stage's video frame. The
+server serves it from the live frame files or decodes it from the mp4 (`GET /api/frame/<cam>/<k>`). If the server
+cannot, the page grabs the frame from the mp4 in the browser. Perception pictures are files in the run folder
+(`GET /api/file/<path>`).
+
+### 3.2 Live vs replay
+
+- **Live.**
+  - `generate` and `track` light up (`running`) when they start.
+  - When the API-2 call returns, `execute_skill` emits the finished stages. They are built from the result and its
+    `telemetry.npz`, and they come before the detector verdicts and `skill_result`.
+  - The perception stages follow each `perception_result`.
+  - Camera frames come from `video/frames/<cam>/` while recording, and from the mp4 afterwards.
+- **Replay.** The same events, from `events.jsonl`. A run recorded before this branch gets its stages from
+  `scripts/ui/add_stages.py`, which uses the same builders on the run's `calls/<request>/` files. That script writes a
+  new folder and leaves the recorded run unchanged.
+
+### 3.3 Claude's prompt and response per turn
+
+This part is unchanged and already live:
+- `agent_prompt`: the transcript sent, the tool list and the instruction highlighted;
+- "Claude is thinking" with a timer;
+- `agent_text`: the answer;
+- the tool-call card: "chosen by <model>".
+
+The stage strip sits inside the tool-call card, so one turn reads top to bottom: prompt, answer, call, stages, verdict.
+
+## 4. Events and artifacts
+
+### New: `skill_stage` (`src/agentic_humanoids/schemas/ui_events.py`, golden `schemas/json/ui_events.json`)
+
+| field | type | meaning |
+|---|---|---|
+| envelope | `run_id, seq, t_wall, t_sim, video_frame, call_id` | as every event; `call_id` puts it on the tool-call card |
+| `request_id` | str or None | the API-2 call (same as `skill_start` / `skill_result`) |
+| `skill` | str | skill id (`perceive` for perception stages) |
+| `stage` | one of `perceive, segment, localize, approach, plan, generate, refine, track, grasp, release, verify, execute` | |
+| `status` | `running / ok / failed / skipped` | |
+| `title`, `summary` | str | |
+| `numbers` | dict | scalars or short lists / dicts |
+| `series` | dict of lists or None | plot data, <= `events.stage_series_max` (120) points; x = `t_s` or `check`; `servo_*` pairs with `servo_t_s` |
+| `images` | list of `StageImage` | `{path}` (run file) or `{camera, video_frame}`; `caption`; `placeholder: true` = empty slot |
+| `frame_start`, `frame_end` | int or None | run video frames the stage covers |
+| `source` | str | `camera`, `sim_privileged`, `bank`/`cache`/`live`, `ik`, `sonic`, `detector (sim privileged ...)` |
+| `duration_s` | float or None | |
+
+### Emit points
+
+| where | what |
+|---|---|
+| `orchestrator/stages.py` (new) | pure builders: `pick_stages`, `place_stages`, `generic_stages`, `perception_stages`, `stages_for_result`, `result_stages`, `track_numbers`, `FrameIndex` |
+| `orchestrator/execute_skill.py` `_emit_skill_end` | `emit_stages(result_stages(res, sim))` before the detectors and `skill_result` |
+| `orchestrator/pick/execute.py` `_running` | `running` markers before the API-1 call (`generate`) and before `sim.execute` (`track`); `extra.api1` now records `candidates`, `selected_index`, `stage_timings` |
+| `orchestrator/agent_env.py` `SkillToolEnv.perceive` | `perception_stages(fields, perceiver.last_stage_info)` after `perception_result` |
+| `ui/backfill.py` + `scripts/ui/add_stages.py` (new) | stages for a recorded run, from `calls/<request>/result.json`, `telemetry.npz`, `video/index.jsonl` |
+| `ui/server.py` | `GET /api/frame/<cam>/<k>`, `GET /api/file/<path>` |
+
+### Contracts for the parallel branches (nothing else to change in the UI)
+
+- **`wave6/perception-loop`** (camera perception and the camera completion check):
+  - Set `perceiver.last_stage_info` after each perceive:
+    - `camera`;
+    - `K: [fx, fy, cx, cy]`;
+    - `images: {rgb, mask, depth, target}`, as paths relative to the run folder (e.g.
+      `perception/<n>/01_rgb.png` from `perception.steps.save_steps`);
+    - `objects: {id: {pixel_uv, depth_m, p_cam, p_world, p_robot_base, mask_px, points, confidence, err_mm_vs_sim}}`.
+  - The camera completion check: emit a `skill_stage` with `stage="verify"` and `source="camera"`, carrying the image
+    and `numbers: {answer, reason, model, question}`. Alternatively, put `extra["camera_check"] = {image, answer,
+    reason, model}` in the place result, and `place_stages` will show it in place of the placeholder (one line to add
+    when the key exists).
+- **`wave6/real-grasp`** (finger grasp in place of the attachment):
+  - Put `extra["finger_q"]` (commanded vs measured finger closure, rad, at the grasp), `extra["contacts"]` (per
+    finger: in contact, force N) and `grasp_mode` (the stage title shows its first word) in the pick result.
+  - The grasp stage lists them as they are. A per-step finger plot needs the finger joints in the telemetry: add
+    them as `q_hand` and `track_numbers` can plot them the same way.
+
+## 5. "UI version of the simulation"
+
+- **(a) Isaac camera streams in the page: done.**
+  - Live: MJPEG of `world` / `closeup` / `hand` (M9).
+  - After the run: the mp4s.
+  - Per stage: the camera frame at the stage (this branch).
+  - Cost to add the robot's own head camera as a fourth stream: one more camera in `configs/sim/cameras` (the head
+    D435 preset exists in P1). It renders about 0.1 s per capture at 848x480, so the sim slows by about the same as
+    one existing camera (M9 measured about 0.09 s per render).
+- **(b) A browser 3D view (three.js, rotatable), rebuilt from `state.jsonl`: not built.**
+  - What it needs:
+    1. `state.jsonl` rows with `q[29]` and the root pose. These exist at 10 Hz, but the UI server drops `q` from
+       `/api/state` today, so add `?q=1`.
+    2. The object poses `objects{id: [x, y, z, qw, qx, qy, qz]}`. These exist.
+    3. G1 link meshes as glTF plus the kinematic tree (joint axes and offsets from the MJCF/URDF), exported once by a
+       script (about 2-4 MB of meshes after decimation).
+    4. Forward kinematics in JS (29 revolute joints, the same chain as `adapter/g1_kinematics.py`).
+    5. Boxes and cylinders for the cubes, buckets and table from the scene spec, served as JSON.
+  - Optional overlays: the grasp plan waypoints and the stage's target point (already in the `plan` / `generate`
+    stage numbers), and the perceived point cloud (needs perception-loop to save the points).
+  - Cost: about 2 days (an export script plus about 400 lines of JS; three.js vendored as one file, no build step).
+  - Risk: the mesh export from the SONIC USD asset, so MJCF meshes from the G1 description are the safer source.
+
+## 6. Built, measured, shown
+
+The commits, tests and screenshots for this design are listed in the branch's final report and in the ui README
+section "Pipeline stages".
+
+## 7. What is next (build plan)
+
+1. Perception-loop lands: `last_stage_info` + camera `verify` stage; then the page shows the camera, mask, 3D chain
+   and camera check with no UI change.
+2. Real-grasp lands: `finger_q` / `contacts` in the grasp stage; add `q_hand` to the telemetry for a closure plot.
+3. three.js view (section 5b), after 1 and 2, because it needs the same `state.jsonl` with `q`.
+4. A per-turn "Visual Differencing" style picture pair (before / after, from the `world` camera at `skill_start` and
+   `skill_result`). It is cheap: two `/api/frame` URLs, no new event.
