@@ -207,15 +207,23 @@ def test_api2_table_pick_via_execute_skill_dispatch(pcfg_both, tmp_path):
     assert res.metrics["max_lift_m"] >= 0.10 and res.metrics["hold_time_s"] >= 1.0
 
 
-def test_api2_failures_are_typed(pcfg_both, tmp_path):
-    pcfg = pcfg_both
-    rt = _rt(pcfg, "t061", tmp_path)
+def _pick_9cm_off(pcfg, tmp_path, **fake_kw):
+    """t061 pick from the pick stance with the target layer 9 cm off in y (e.g. perception): (runtime, result)."""
+    rt = _rt(pcfg, "t061", tmp_path, **fake_kw)
     tgt = target_of(pcfg, "t061", 0)[0]
     o = rt.sim.objects()[tgt]
     rt.sim.reset(0, (float(o["pos"][0]) - pcfg.approach.standoff_x_m, _stance_y(pcfg, o["pos"][1]), 0.0))
     p = list(o["pos"])
-    p[1] += 0.09  # target layer 9 cm off (e.g. perception): the palm never comes within the 4 cm attach distance
-    res = execute_pick_skill(SkillRequest(skill_id="pick_side_table", object_id=tgt, target={"position": p, "frame": "world"}), rt)
+    p[1] += 0.09
+    return rt, execute_pick_skill(SkillRequest(skill_id="pick_side_table", object_id=tgt, target={"position": p, "frame": "world"}), rt)
+
+
+def test_api2_failures_are_typed(pcfg_both, tmp_path):
+    pcfg = pcfg_both
+    # settle_lean_m=0: the pelvis stays at the pick stance through the settle (the geometry this case was designed
+    # for); with the config's lean see test_api2_9cm_off_target_with_the_settle_lean
+    _, res = _pick_9cm_off(pcfg, tmp_path, settle_lean_m=0.0)
+    # the palm never comes within the 4 cm attach distance
     assert res.status.value == "TASK_FAILED" and res.provenance.extra["failure_mode"] in ("tracking", "grasp_window", "drift")
     rt2 = _rt(pcfg, "t062", tmp_path, position=[0.62, -0.18])
     rt2.api1 = StubApi1(tmp_path, fail="TARGET_UNREACHABLE")
@@ -223,6 +231,21 @@ def test_api2_failures_are_typed(pcfg_both, tmp_path):
     assert r2.status.value == "ERROR" and r2.provenance.extra["failure_mode"] == "out_of_workspace"
     r3 = execute_pick_skill(SkillRequest(skill_id="place", object_id="basket", target={"position": [0.4, -0.4, 0.1]}), rt2)
     assert r3.error.code.value == "INVALID_REQUEST" and r3.error.detail["reason"] == "not_holding"
+
+
+def test_api2_9cm_off_target_with_the_settle_lean(pcfg_both, tmp_path):
+    """The same 9 cm-off target with the config's fake settle lean (``execution.fake_settle_lean_m``, 0.024): the pelvis
+    moves 24 mm toward the table on the first bank-frame-0 hold. Measured on the fake: the earlier back-of-hand grasp
+    still fails in execution (TASK_FAILED tracking); the side_palm defaults find no collision-free IK transit to the
+    off target from the nearer pelvis and refuse before executing (ERROR ik, TARGET_UNREACHABLE ik_transit)."""
+    pcfg = pcfg_both
+    rt, res = _pick_9cm_off(pcfg, tmp_path)
+    assert rt.sim.settle_lean_m == pytest.approx(pcfg.execution.fake_settle_lean_m) and rt.sim.settle_lean_m > 0
+    if pcfg.grasp.style == "side_palm":
+        assert res.status.value == "ERROR" and res.provenance.extra["failure_mode"] == "ik"
+        assert res.error.code.value == "TARGET_UNREACHABLE" and res.error.detail["reason"] == "ik_transit"
+    else:
+        assert res.status.value == "TASK_FAILED" and res.provenance.extra["failure_mode"] in ("tracking", "grasp_window", "drift")
 
 
 def test_classify_failure_table():

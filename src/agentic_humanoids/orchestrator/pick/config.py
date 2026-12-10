@@ -15,7 +15,7 @@ from __future__ import annotations
 
 from typing import Any, Literal, Sequence
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from agentic_humanoids.common.config import ConfigModel, load_config
 
@@ -326,13 +326,20 @@ class PlaceCfg(_Sub):
 
 
 class ExecCfg(_Sub):
-    """Holds around the planned segments.
+    """Holds around the planned segments. ``settle_pose``: what the holds track before any motion has executed
+    (:mod:`.posture`): ``bank_frame0`` = frame 0 of a pick-bank clip (the pick posture; ``configs/orchestrator_pick.yaml``)
+    | ``standing`` = all-zero joints (the model default, the behaviour before the wave4 posture fix, so a config without
+    the key is unchanged). ``fake_settle_lean_m``: the CPU fake's (:class:`~.fakes.KinematicPickRuntime`) one-off forward
+    pelvis move when it first holds pick-bank frame 0 (SONIC's measured move onto the bank legs; model default 0 = none,
+    ``configs/orchestrator_pick.yaml`` sets the Isaac measurement). The Isaac runtime ignores it.
 
     Example:
-        >>> ExecCfg().generation_hold_s
-        1.0
+        >>> ExecCfg().generation_hold_s, ExecCfg().settle_pose, ExecCfg().fake_settle_lean_m
+        (1.0, 'standing', 0.0)
     """
 
+    settle_pose: Literal["bank_frame0", "standing"] = "standing"
+    fake_settle_lean_m: float = 0.0
     object_settle_s: float = 0.6
     generation_hold_s: float = 1.0
     max_segment_s: float = 40.0
@@ -374,11 +381,18 @@ class ScenesCfg(_Sub):
 
 
 class TaskCfg(_Sub):
-    """One seeded task grid (scripts/orchestrator/pick_run.py).
+    """One seeded task grid (scripts/orchestrator/pick_run.py). A ``sort`` task takes its spawn from the ``sort:`` block
+    (:func:`~.scenes.sort_spawn_xy_yaw`: ``sort.stance_xy_yaw`` moved back by ``sort.standoff_back_m``), so it may not set
+    ``spawn_xy_yaw`` (one number for the standoff).
 
     Example:
         >>> TaskCfg(scene="table").seeds
         [0]
+        >>> try:
+        ...     TaskCfg(scene="sort", spawn_xy_yaw=(0.28, 0.0, 0.0))
+        ... except ValueError as e:
+        ...     "sort.standoff_back_m" in str(e)
+        True
     """
 
     scene: Literal["table", "ground", "ball_basket", "sort"]
@@ -402,6 +416,13 @@ class TaskCfg(_Sub):
     pick_hand: Literal["auto", "container"] = "auto"
     cross_body_max_m: float = 0.05
 
+    @model_validator(mode="after")
+    def _sort_spawn_from_sort_block(self) -> TaskCfg:
+        if self.scene == "sort" and "spawn_xy_yaw" in self.model_fields_set:
+            raise ValueError("a sort task spawns at sort.stance_xy_yaw moved back by sort.standoff_back_m "
+                             "(scenes.sort_spawn_xy_yaw); do not set tasks.<task>.spawn_xy_yaw")
+        return self
+
 
 class SortAgentCfg(_Sub):
     """The agent-driven sort (plan M6, ``sort.agent``; :func:`~.sort.run_agent_sort`): the instruction, the
@@ -420,14 +441,18 @@ class SortAgentCfg(_Sub):
 
 class SortCfg(_Sub):
     """The 3-cube colour sort scene (plan M5, ``sort:``; :func:`~.scenes.sort_scene`). Bucket sites come from
-    ``configs/sim/scenes/sort_bins.yaml`` ``layouts.candidates`` (robot_base of the sort stance).
+    ``configs/sim/scenes/sort_bins.yaml`` ``layouts.candidates`` (robot_base of the sort stance ``stance_xy_yaw``; the
+    buckets and the table stay there). The robot spawns ``standoff_back_m`` behind that stance along its heading
+    (:func:`~.scenes.sort_spawn_xy_yaw`; model default 0 = the spawn at the stance, the behaviour before the wave4
+    posture fix).
 
     Example:
-        >>> SortCfg().stand_m, SortCfg().colors
-        (0.5, ['red', 'green', 'blue'])
+        >>> SortCfg().stand_m, SortCfg().colors, SortCfg().standoff_back_m
+        (0.5, ['red', 'green', 'blue'], 0.0)
     """
 
     stance_xy_yaw: tuple[float, float, float] = (0.28, 0.0, 0.0)
+    standoff_back_m: float = 0.0
     stand_m: float = 0.5
     colors: list[str] = Field(default_factory=lambda: ["red", "green", "blue"])
     rotate_colors: bool = True

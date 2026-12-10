@@ -49,6 +49,7 @@ class AgentSection(_Strict):
 
     provider: str = "replay"
     provider_kwargs: dict[str, Any] = {}
+    overrides: list[str] = []
 
 
 class PerceptionSection(_Strict):
@@ -165,6 +166,7 @@ class Pipeline:
         from agentic_humanoids.orchestrator.execute_instruction import AgentCallConfig
 
         return AgentCallConfig(provider=self.pc.agent.provider, provider_kwargs=dict(self.pc.agent.provider_kwargs),
+                               overrides=list(self.pc.agent.overrides),
                                case_id=case_id, perception_tier=getattr(self.perceiver, "tier", self.pc.perception.backend))  # fmt: skip
 
     def describe(self) -> dict[str, Any]:

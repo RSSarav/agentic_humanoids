@@ -172,6 +172,10 @@ motion, re-targeted by IK, gated like a live candidate; for interactive demos on
 `provenance.extra.source`, which is `live | cache | bank | none`. Build a bank from a benchmark run:
 `.envs/sonic/bin/python scripts/motiongen/build_bank.py --from-bench runs/bench/generation/v1 --version v1`.
 
+`options.prompt` (press skills, `live` / `cache_first`) replaces the skill's text in the sampler; the target still sets
+the spatial hint. It is part of the cache key and recorded in `provenance.prompt`; limits in
+`configs/motiongen/prompt.yaml`.
+
 ### Determinism
 
 `generation.deterministic` in `configs/motiongen/motiongen.yaml` defaults to off. With `xla: true`, two identical

@@ -19,7 +19,7 @@ Part of the [`orchestrator` module](../README.md) (section "Executor kinds, `ret
 |---|---|
 | `__init__.py` | `ExecutorKind`, `register_executor_kind(kind, override=False)`, `unregister_executor_kind`, `get_executor_kind`, `executor_kinds`, `kind_for_skill(skill_id, cfg=None)`, `mapped_skills`, `ExecutorsConfig` / `load_executors_config` |
 | `builtin.py` | built-in kinds: `generated_reach` (press path, or with `params.grasp` the attachment-grasp pick), `engineered_place`, `walk`, `named_clip`, `ready` |
-| `ready.py` | `return_to_ready`: `ready_reference(...)` (min-jerk arm blend, legs / waist held, root fixed) and `execute_return_to_ready(req, runtime, run_dir=None, cfg=None)` |
+| `ready.py` | `return_to_ready`: `ready_reference(...)` (min-jerk arm blend, legs / waist held, root fixed) and `execute_return_to_ready(req, runtime, run_dir=None, cfg=None)`; without an executed reference the pick runtime's pre-pick posture (`sim.settle_motion()`, `execution.settle_pose`: pick-bank frame 0) is the reference (before the wave4 posture fix: standing zeros) |
 | `place.py` | `container_inner_aabb(req, extras, half_m, floor_z)`: the container a `place` request targets (`extras["containers"][object_id]`, else the 083 basket, else a box around the target; `unknown_container` / `no_container` errors) |
 
 ## Environment

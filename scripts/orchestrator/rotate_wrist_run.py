@@ -249,7 +249,7 @@ def main() -> None:
         PickRuntime,
         execute_pick_skill,
     )
-    from agentic_humanoids.orchestrator.pick.scenes import spawn_for_seed, target_of, task_scene
+    from agentic_humanoids.orchestrator.pick.scenes import spawn_for_seed, target_of, task_scene, task_spawn_xy_yaw
     from agentic_humanoids.orchestrator.wrist import GRASP_DISCLOSURE, load_rotate_wrist_config
     from agentic_humanoids.schemas import SkillRequest
 
@@ -311,7 +311,7 @@ def main() -> None:
     def episode(name: str, layout: int, seed: int, wrist_keys: list[str]):
         spec = task_scene(lcfg, vc.task, layout=layout)
         rt.sim.set_layout(spec)
-        rt.sim.reset(seed, spawn_for_seed(pcfg, tc.spawn_xy_yaw, seed))
+        rt.sim.reset(seed, spawn_for_seed(pcfg, task_spawn_xy_yaw(pcfg, vc.task), seed))
         rt.last_reference = None
         if video is not None:
             video.start(out / name, wrist_keys=wrist_keys, run=name)

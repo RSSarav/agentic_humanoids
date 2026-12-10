@@ -276,6 +276,12 @@ class DreamControlGenerator:
             eng = self.models.engine if self.models is not None else None
             if eng is None:
                 eng = self._engine()
+            from ..registry import load_registry
+
+            # a request prompt (motiongen/prompt.py) replaces the skill's text; the skill's own text is not forwarded,
+            # so a request without one samples exactly as before (the M2 parity gate)
+            if job.text is not None and job.text != load_registry().get(job.skill_id).text_prompt:
+                kw["text"] = job.text
             return eng.run(job.target_gen_rb, "robot_base", bundle.variant, job.seed, job.k, params=job.sampling, **kw)
         from ..pick.config import load_pick_config
         from ..pick.pipeline import PickEngine

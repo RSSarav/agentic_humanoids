@@ -1,0 +1,24 @@
+# scripts/motiongen/shift_vs_ik.py: two ways of putting a generated stand press on the requested target.
+#   ik    = DreamControl refine (shift 0) + our arm-IK post-pass (motiongen/ik, what API-1 does)
+#   shift = DreamControl refine with its own wrist-shift set to (target - where the shift-0 refine left the hand), no IK
+config_version: 1
+seed: 0
+num_candidates: 8
+targets_robot_base:              # hand target (right_rubber_hand), x forward, y left, z from the floor (m)
+  - [0.30, -0.20, 0.95]
+  - [0.31, -0.20, 0.91]          # the gold touch on the real G1, 2026-12-09
+shift:
+  max_iters: 2000                # Adam iterations of the shifted refine (configs/motiongen/motiongen.yaml refine.stand.max_iters)
+  second_pass: true              # also: re-shift by the error the first shifted refine left, refine again
+  upstream_max_iters: 10000      # DreamControl's own iteration count, run on the first `upstream_candidates` of target 0
+  upstream_candidates: 3
+com:                             # stage `com` (sonic env, MuJoCo): centre of mass over the feet
+  mjcf_candidates:               # first existing file is used
+    - submodules/DreamControl/Sim2Real/resources/robots/g1_description/g1_29dof_rev_1_0.xml
+    - submodules/DreamControl/Sim2Real/resources/robots/g1_description/g1_29dof.xml
+    - submodules/DreamControl/Sim2Real/resources/robots/g1_description/g1_29dof_with_hand.xml
+track:                           # stage `track` (sonic env, one GPU): SONIC plays the saved clips as they are
+  methods: [ik, shift2, shift]
+  candidates_per_target: 2
+  set: [regrounding.motion_source=bank, regrounding.ik_postpass=false, regrounding.max_contact_error_m=1.0,
+        servo.enabled=false]

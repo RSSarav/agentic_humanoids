@@ -1,0 +1,34 @@
+# scripts/orchestrator/handover_probe.py: a stand-in-place press through API-2 from different poses SONIC may hold,
+# with different motion sources (bank + arm IK, DreamControl generated live, live with a text prompt).
+config_version: 1
+skill_id: press_button_stand
+api1_url: http://127.0.0.1:8799     # API-1 service of the live arms (services/motiongen_server/start_server.sh)
+arms:                               # name -> orchestrator overrides (+ the agent's text for the sampler)
+  bank:
+    set: [regrounding.motion_source=bank]
+  live:
+    set: [regrounding.motion_source=api1, api1.transport=http, api1.mode=live, api1.num_candidates=8,
+          api1.timeout_s=1500, state_timeouts_s.EXECUTE_SKILL=2400]
+  live_prompt:
+    set: [regrounding.motion_source=api1, api1.transport=http, api1.mode=live, api1.num_candidates=8,
+          api1.timeout_s=1500, state_timeouts_s.EXECUTE_SKILL=2400]
+    prompt: "a person stands in place, gently touches a small object in front with the right hand"
+  live_noik:                        # the generated clip as sampled + retargeted: no arm IK in API-1 or in API-2
+    set: [regrounding.motion_source=api1, api1.transport=http, api1.mode=live, api1.num_candidates=8,
+          api1.timeout_s=1500, state_timeouts_s.EXECUTE_SKILL=2400, api1.ik_postpass=false,
+          regrounding.ik_postpass=false, regrounding.max_contact_error_m=1.0]
+points_robot_base:                  # button face, robot_base at request time (x forward, y left, z from the floor), metres
+  - [0.47, -0.20, 0.95]
+  - [0.50, -0.15, 1.05]
+  - [0.45, -0.25, 0.88]
+poses:                              # held before the press: joint offsets (rad, MuJoCo joint index) from standing,
+  stand: {}                         # or `clip: <name>` = play that SONIC example clip first and keep its end pose
+  right_arm_raised: {offsets: {22: -2.2, 25: -0.8}}
+  arms_out: {offsets: {16: 1.3, 23: -1.3, 18: 0.9, 25: 0.9}}
+  crouched: {offsets: {0: -0.6, 3: 1.2, 4: -0.6, 6: -0.6, 9: 1.2, 10: -0.6}}
+  torso_twisted: {offsets: {12: 0.9, 14: 0.3, 22: -0.9}}
+  after_kick: {clip: neutral_kick_R_001__A543}
+  after_squat: {clip: squat_001__A359}
+  after_dance: {clip: dance_in_da_party_001__A464}
+pose_blend_s: 2.0                   # standing -> offset pose (speed-capped by the adapter, may take longer)
+pose_hold_s: 1.5                    # SONIC holds the pose this long before the press is requested

@@ -52,7 +52,9 @@ walk up then press; pick skills are experimental), `target: TargetSpec`, `slow_d
 `mode` (`live` | `cache_first` | `bank_only`), `sampling` (e.g. `{"respacing": "ddim50"}`), `ik_postpass`,
 `save_candidates`, `variant` (a variant of the skill's pipeline: `stand` | `approach` | `auto` for
 `pick_side_table`; omitted = the catalogue default), `robot_base_pose_world` / `pelvis_pose_world` (needed for `world` /
-`camera` targets), `out_dir` (in-process only).
+`camera` targets), `out_dir` (in-process only), `prompt` (text that replaces the skill's own in the diffusion
+sampler while the target still sets the spatial hint; press skills, `live` / `cache_first` only, limits in
+`configs/motiongen/prompt.yaml`; recorded in `provenance.prompt`, `extra.prompt_source` = `request | skill`).
 
 Routing (M2) is data: the skill's catalogue `motion.pipeline` names an entry of `configs/motiongen/profiles.yaml`, whose
 reach profile picks the variant, and the variant names a *profile bundle* (generator, contact rule, refine, IK,
@@ -113,7 +115,9 @@ OrchestratorRuntime.from_config(cfg=None, *, sim=None, tracker_overrides: dict |
 
 `SkillRequest` fields: `skill_id`, `target: TargetSpec | None`, `object_id`, `slow_down_factor` (1.0),
 `num_candidates` (8), `seed`, `closed_loop` (True), `timeout_s`, `options` (`condition`, `motion_source`
-(`auto | bank | api1 | ik`), `candidate_index`, `target_noise`, `target_source`). Skills without a target read their
+(`auto | bank | api1 | ik`), `candidate_index`, `target_noise`, `target_source`, `motion_prompt` (the agent's text for
+the motion generator, forwarded to API-1 `options.prompt` when the motion source generates live; the result's
+`extra.motion_prompt` says whether it was applied)). Skills without a target read their
 parameters from `options`: `play_motion` `{"clip"}`, `rotate_wrist` `{"side", "axis", "angle_deg" | "target_deg"}`
 (no reset; see [orchestrator](modules/orchestrator.md)).
 `condition` selects a named experiment preset. The default is **C3+S2**: re-ground on the simulator pelvis, then

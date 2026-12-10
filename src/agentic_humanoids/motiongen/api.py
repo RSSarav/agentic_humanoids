@@ -555,7 +555,8 @@ def generate_motion(req: MotionRequest | dict, *, models: LoadedModels | None = 
             ``sampling`` (SamplingParams fields, e.g. ``{"respacing": "ddim100"}``; another ``respacing`` without
             ``guide_steps`` drops the skill's own ``guide_steps``, see :func:`_sampling_params`), ``ik_postpass`` (bool),
             ``save_candidates`` (bool: also write every candidate's npz), ``robot_base_pose_world`` /
-            ``pelvis_pose_world`` (for ``world``/``camera`` targets), ``out_dir``.
+            ``pelvis_pose_world`` (for ``world``/``camera`` targets), ``out_dir``, ``prompt`` (text that replaces the
+            skill's own in the sampler, the target hint unchanged; press skills, live generation only: :mod:`.prompt`).
         models: warm models from :func:`load_models` (default: the process-wide engine, built lazily).
         cfg: motiongen config overrides (merged over ``configs/motiongen/motiongen.yaml``).
 
@@ -603,6 +604,9 @@ def _generate(req: MotionRequest, models: LoadedModels | None, cfg: dict, t0: fl
     g = cfg["generation"]
     reg = load_registry()
     spec = reg.get(req.skill_id)  # AHError(UNKNOWN_SKILL)
+    from .prompt import request_prompt
+
+    prompt = request_prompt(req.options, spec.skill_id, (req.options or {}).get("mode", g["mode"]))  # INVALID_REQUEST
     r = route(req, cfg, spec)
     b, cfg_eff, rt = r.bundle, r.cfg, r.rt
     opts = req.options or {}
@@ -618,8 +622,9 @@ def _generate(req: MotionRequest, models: LoadedModels | None, cfg: dict, t0: fl
                      grasp_mode="attach")  # fmt: skip
     extra.update(arm=rt.side, mirrored=rt.side == "left", target_robot_base=rt.target_rb.tolist(),
                  target_world=rt.target_world.tolist(), robot_base_pose_world=rt.base_pose_world.to_dict(),
-                 notes=rt.notes, registry_version=reg.version, source="none", mode=mode)  # fmt: skip
-    prov = Provenance(skill_id=spec.skill_id, prompt=eff.text, seed=seed,
+                 notes=rt.notes, registry_version=reg.version, source="none", mode=mode,
+                 prompt_source="request" if prompt else "skill")  # fmt: skip
+    prov = Provenance(skill_id=spec.skill_id, prompt=prompt or eff.text, seed=seed,
                       git_sha=_git_sha(), config_hash=config_hash(cfg_eff), extra=extra)  # fmt: skip
     if mode not in _MODES:
         raise AHError(make_error("INVALID_REQUEST", f"options.mode must be live|cache_first|bank_only, got {mode!r}",
@@ -650,12 +655,12 @@ def _generate(req: MotionRequest, models: LoadedModels | None, cfg: dict, t0: fl
                                  ik_cfg=ik.ik_cfg, ik_fn=ik.ik_fn, max_distance_m=bp.max_distance_m,
                                  max_contact_error_m=bp.max_contact_error_m, extra=xtra)  # fmt: skip
     key = cache_key(f"{spec.skill_id}:{r.bundle_name}", rt, b.variant, seed, req.num_candidates, params, ik.ik_on,
-                    cfg_eff, spec_hash=spec_hash(cat_spec, r.variant))  # fmt: skip
+                    cfg_eff, spec_hash=spec_hash(cat_spec, r.variant), prompt=prompt)  # fmt: skip
     if mode == "cache_first":
         hit = cache_get(key, req, rt, cfg_eff, prov, out_dir, t0)
         if hit is not None:
             return hit
-    res, motion_rb = _live(req, models, cfg, cfg_eff, r, eff, seed, params, ik, xtra, prov, out_dir, t0)
+    res, motion_rb = _live(req, models, cfg, cfg_eff, r, eff, seed, params, ik, xtra, prov, out_dir, t0, prompt)
     if mode == "cache_first" and motion_rb is not None:
         from .mirror import mirror_motion
 
@@ -674,8 +679,10 @@ def _generator(name: str, models: LoadedModels | None, cfg: dict) -> Any:
 
 
 def _live(req: MotionRequest, models: LoadedModels | None, cfg: dict, cfg_eff: dict, r: Route, eff: Any, seed: int,
-          params: dict, ik: Any, xtra: Any, prov: Provenance, out_dir: Path, t0: float):  # fmt: skip
-    """Live generation with the bundle's generator; returns ``(MotionResult, selected motion in robot_base or None)``."""
+          params: dict, ik: Any, xtra: Any, prov: Provenance, out_dir: Path, t0: float,
+          prompt: str | None = None):  # fmt: skip
+    """Live generation with the bundle's generator; returns ``(MotionResult, selected motion in robot_base or None)``.
+    ``prompt``: request text that replaces the variant's own in the sampler (:mod:`.prompt`); the hint is unchanged."""
     from .determinism import determinism_state
     from .generators import REQUIRED_KEYS, GenerationJob, check_run
     from .profiles import resolve
@@ -683,8 +690,8 @@ def _live(req: MotionRequest, models: LoadedModels | None, cfg: dict, cfg_eff: d
     b = r.bundle
     gen = _generator(b.generator, models, cfg)
     job = GenerationJob(skill_id=r.skill_id, variant=r.variant, bundle=r.bundle_name, seed=seed, k=req.num_candidates,
-                        text=eff.text, preset=eff.preset, target_gen_rb=tuple(float(v) for v in r.rt.gen_target_rb),
-                        sampling=params)  # fmt: skip
+                        text=prompt or eff.text, preset=eff.preset,
+                        target_gen_rb=tuple(float(v) for v in r.rt.gen_target_rb), sampling=params)  # fmt: skip
     run = gen.generate(job)
     if not run["candidates"]:
         raise AHError(make_error("GENERATION_FAILED", "the generator returned no candidates", stage="generate",

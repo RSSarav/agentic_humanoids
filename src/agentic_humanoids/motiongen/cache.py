@@ -79,8 +79,9 @@ def _model_sha(cfg: dict) -> str:
 
 def cache_key(skill_id: str, rt: Any, variant: str, seed: int, k: int, params: dict, ik_on: bool, cfg: dict,
               *, registry_version: str | None = None, model_sha: str | None = None,
-              spec_hash: str | None = None) -> str:  # fmt: skip
-    """Content address of a live request (see module docs). ``rt`` is a :class:`~.api.ResolvedTarget`.
+              spec_hash: str | None = None, prompt: str | None = None) -> str:  # fmt: skip
+    """Content address of a live request (see module docs). ``rt`` is a :class:`~.api.ResolvedTarget`. ``prompt``: the
+    request's text prompt (``options.prompt``); ``None`` keeps the key of a request without one.
 
     ``spec_hash`` (M2; :func:`agentic_humanoids.skills.spec_hash` of the requested skill and variant): when given, the
     key covers that skill's catalogue entry and resolved preset instead of the whole catalogue (``registry_version``
@@ -113,6 +114,9 @@ def cache_key(skill_id: str, rt: Any, variant: str, seed: int, k: int, params: d
         ... finally:
         ...     C.preset_impl = real
         False
+        >>> a == cache_key("press_button_stand", rt, "stand", 0, 8, {}, True, load_config(), registry_version="r", model_sha="m",
+        ...                prompt="a person stands in place, touches a small object")
+        False
     """
     from .api import config_hash
 
@@ -132,6 +136,8 @@ def cache_key(skill_id: str, rt: Any, variant: str, seed: int, k: int, params: d
 
             registry_version = load_registry().version
         payload.update(registry_version=registry_version, config_hash=config_hash(cfg))
+    if prompt:
+        payload["prompt"] = prompt
     return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
 
 
