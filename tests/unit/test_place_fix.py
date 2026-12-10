@@ -91,9 +91,11 @@ def _pick(rt, tgt, o):
 
 def _earlier_carry(pc):
     """The correction-loop scenarios below are calibrated (joint biases, error sizes) on the release the planner chose
-    before the wave6 carry table check (``place.path_table_margin_m`` / ``retreat_margin_m``, tested in
-    test_orchestrator_pick.py): keep that choice here so they keep testing the correction loop only."""
-    return pc.model_copy(update={"place": pc.place.model_copy(update={"path_table_margin_m": None, "retreat_margin_m": None})})
+    before the wave6 carry table / rim checks (``place.path_table_margin_m`` / ``path_container_margin_m`` /
+    ``retreat_margin_m``, tested in test_orchestrator_pick.py): keep that choice here so they keep testing the correction
+    loop only."""
+    return pc.model_copy(update={"place": pc.place.model_copy(update={"path_table_margin_m": None, "path_container_margin_m": None,
+                                                                      "retreat_margin_m": None})})
 
 
 def _biased_place(pcfg, bias: float = 0.06, rt_out: list | None = None):
