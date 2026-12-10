@@ -4,6 +4,9 @@ an agent such as Claude chooses every skill call through the tool loop; same sce
 Scripted: perceive -> for each cube: pick -> place in the bucket of its colour -> return to ready. Every step goes
 through API-2 ``execute_skill`` (executor kinds, plan M4).
 
+0. **Start**: (reset at the spawn = ``sort.stance_xy_yaw`` moved back by ``sort.standoff_back_m``,
+   :func:`~.scenes.sort_spawn_xy_yaw`, then) the ``object_settle`` hold, which tracks the pre-pick posture
+   (``execution.settle_pose``: frame 0 of a pick-bank clip), so the first pick is planned in the posture it runs in.
 1. **Perceive** with the simulator's ground-truth object poses (``gt``, privileged; stated in the result as
    ``perception: gt``) into a :class:`~agentic_humanoids.schemas.world_state.WorldState` (:func:`~..world.world_state`).
    The colour -> bucket assignment is by colour name (``bucket_<colour>``), the order and the placing hand come from
@@ -23,12 +26,12 @@ Example (CPU kinematic fake: every reference is followed exactly; API-1 from the
     >>> from agentic_humanoids.orchestrator.pick.config import load_pick_config
     >>> from agentic_humanoids.orchestrator.pick.execute import PickRuntime
     >>> from agentic_humanoids.orchestrator.pick.fakes import KinematicPickRuntime
-    >>> from agentic_humanoids.orchestrator.pick.scenes import sort_scene
+    >>> from agentic_humanoids.orchestrator.pick.scenes import sort_scene, sort_spawn_xy_yaw
     >>> pcfg = load_pick_config()
     >>> rt = PickRuntime.from_config(KinematicPickRuntime(pcfg, sort_scene(pcfg, 0)), pcfg=pcfg, walk=False)
     >>> import os
     >>> if os.path.exists(rt.ocfg.path("runs/motiongen/bank_pick/v1/index.json")):
-    ...     ep = run_scripted_sort(rt, seed=0, spawn_xy_yaw=pcfg.sort.stance_xy_yaw); out = (ep["n_correct"], ep["success"])
+    ...     ep = run_scripted_sort(rt, seed=0, spawn_xy_yaw=sort_spawn_xy_yaw(pcfg)); out = (ep["n_correct"], ep["success"])
     ... else:
     ...     out = (3, True)
     >>> out
@@ -96,7 +99,8 @@ def run_scripted_sort(rt: Any, *, seed: int, spawn_xy_yaw, run_dir: str | Path |
                       on_step: Any = None) -> dict[str, Any]:  # fmt: skip
     """One scripted sort episode on the pick runtime ``rt`` (its ``sim.spec`` = a :func:`~.scenes.sort_scene`).
 
-    Returns ``{success, n_correct, n_objects, sort, steps, skills, stance, world_state, perception, grasp_mode, wall_s}``;
+    Returns ``{success, n_correct, n_objects, sort, steps, skills, stance, world_state, perception, grasp_mode,
+    pre_pick_posture, wall_s}``;
     ``on_step(step_row)`` is called after every skill (logging / video labels).
 
     Example:
@@ -158,8 +162,9 @@ def run_scripted_sort(rt: Any, *, seed: int, spawn_xy_yaw, run_dir: str | Path |
 
 
 def _begin(rt: Any, seed: int, spawn_xy_yaw, reset: bool) -> tuple[dict, Any, Any]:
-    """Episode start shared by the scripted and the agent sort: (reset +) settle, start the SortDetector, perceive.
-    Returns ``(spec.extras["sort"], world_state, start pelvis pose)``."""
+    """Episode start shared by the scripted and the agent sort: (reset +) settle (the hold tracks the pre-pick posture,
+    ``execution.settle_pose``), start the SortDetector, perceive. Returns ``(spec.extras["sort"], world_state, start
+    pelvis pose)``."""
     from agentic_humanoids.orchestrator.world import containers_of, world_state
     from agentic_humanoids.sim.grasp import primitive_half_extents
 
@@ -198,6 +203,7 @@ def _finish(rt: Any, steps: list[dict], fell: bool, ws: Any, p_start: Any, stanc
             "failure": failure_of(sres), "fell": fell, "sort": sres, "steps": steps, "skills": skills,
             "stance": {"per_pick": stance_log, "end_from_start_mm": round(1000 * float(np.linalg.norm(pel.pos[:2] - p_start.pos[:2])), 1)},
             "world_state": ws.model_dump(mode="json"), "perception": PERCEPTION, "grasp_mode": GRASP_MODE,
+            "pre_pick_posture": (sim.settle_motion().provenance or {}).get("source") if hasattr(sim, "settle_motion") else None,
             "wall_s": round(time.time() - t0, 1)}  # fmt: skip
 
 
@@ -298,12 +304,12 @@ def run_agent_sort(rt: Any, provider: Any, *, seed: int, spawn_xy_yaw, run_dir: 
         >>> from agentic_humanoids.orchestrator.pick.config import load_pick_config
         >>> from agentic_humanoids.orchestrator.pick.execute import PickRuntime
         >>> from agentic_humanoids.orchestrator.pick.fakes import KinematicPickRuntime
-        >>> from agentic_humanoids.orchestrator.pick.scenes import sort_scene
+        >>> from agentic_humanoids.orchestrator.pick.scenes import sort_scene, sort_spawn_xy_yaw
         >>> pcfg = load_pick_config()
         >>> rt = PickRuntime.from_config(KinematicPickRuntime(pcfg, sort_scene(pcfg, 0)), pcfg=pcfg, walk=False)
         >>> import os
         >>> if os.path.exists(rt.ocfg.path("runs/motiongen/bank_pick/v1/index.json")):
-        ...     ep = run_agent_sort(rt, SortPolicyProvider(), seed=0, spawn_xy_yaw=pcfg.sort.stance_xy_yaw)
+        ...     ep = run_agent_sort(rt, SortPolicyProvider(), seed=0, spawn_xy_yaw=sort_spawn_xy_yaw(pcfg))
         ...     out = (ep["agent"]["loop_status"], ep["steps"][0]["skill"])
         ... else:
         ...     out = ("done", "pick_side_table")

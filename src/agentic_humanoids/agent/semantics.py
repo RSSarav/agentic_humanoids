@@ -238,7 +238,7 @@ def load_agent_registry(profile: str = "p0", skills_path: str | Path | None = No
     Example:
         >>> r = load_agent_registry("all_skills")
         >>> (r.source, len(r.skills), r.get("rotate_wrist").arguments_required)
-        ('skills.yaml', 14, ('side', 'axis'))
+        ('skills.yaml', 15, ('side', 'axis'))
     """
     from agentic_humanoids.skills.catalogue import load_catalogue
 

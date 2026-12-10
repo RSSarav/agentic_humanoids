@@ -36,7 +36,7 @@ import torch
 import torch.optim as optim
 from isaac_utils.rotations import quaternion_to_matrix, slerp
 
-from .button_retarget import JOINT_NAMES_27
+from ..retarget import JOINT_NAMES_27
 
 __all__ = ["refine_approach", "refine_stand", "refine_stand_batch"]
 

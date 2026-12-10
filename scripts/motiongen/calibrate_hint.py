@@ -36,12 +36,13 @@ ap.add_argument("--model", choices=["affine", "height_affine"], default="affine"
 a = ap.parse_args()
 
 from agentic_humanoids.motiongen.latency import guide_variant  # noqa: E402
-from agentic_humanoids.motiongen.pipelines.button import VARIANT_SKILL, ButtonEngine  # noqa: E402
+from agentic_humanoids.motiongen.pipelines.button import ButtonEngine  # noqa: E402
+from agentic_humanoids.motiongen.profiles import bundle_for  # noqa: E402
 
 STAND_GRID = [(0.42, -0.10, 1.15), (0.42, -0.35, 1.15), (0.45, -0.10, 1.35), (0.45, -0.35, 1.35),
               (0.48, -0.10, 1.55), (0.48, -0.30, 1.50), (0.55, -0.15, 1.30)]
 WALK_GRID = [(1.45, -0.10, 1.05), (1.60, -0.30, 1.10), (1.75, -0.10, 1.20), (1.60, 0.0, 1.30), (1.50, -0.25, 1.25)]
-variant = {v: k for k, v in VARIANT_SKILL.items()}[a.skill]
+variant = bundle_for(a.skill)[1].variant
 hints = a.hints or (STAND_GRID if variant == "stand" else WALK_GRID)
 out = Path(a.out)
 out.mkdir(parents=True, exist_ok=True)

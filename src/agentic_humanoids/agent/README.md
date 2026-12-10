@@ -117,6 +117,15 @@ release off the opening: `reason: out_of_reach`, `err_xy_mm`, `still_holding: tr
 `configs/orchestrator_pick.yaml` `sort.agent` (`loop_set` + `notes`; `orchestrator.pick.sort.run_agent_sort`).
 Tests: `tests/unit/test_agent_skill_options.py`, `tests/unit/test_agent_sort.py`.
 
+## free_motion (M3): object-less loop tool with a text argument
+`free_motion(text: string, 1..120 characters)` asks API-1 for a whole-body motion from the text alone (DreamControl
+text-only, no target) and tracks it with SONIC (`orchestrator/executors/free_motion.py`). The model writes the text like
+a HumanML3D caption ("a person waves with the right hand"); it never writes joint values or coordinates. Semantics:
+`requires: [standing]`, no effects, `agent_enabled: false` (a loop tool only when `tools.skills` lists it, e.g.
+`--set "tools.skills=[pick_side_table,place,free_motion]"`). The `maxLength` in `configs/skill_semantics.yaml` is the
+only text bound on the agent side; API-1 has its own ceiling (`generation.free_text.max_chars`). Tests:
+`tests/contract/test_free_motion.py` (tool schema derived from the semantics).
+
 ## Auto-approach (`walk_to`)
 `walk_to` (`configs/skills.yaml` `semantics`: `requires: [standing, visible($obj)]`, `effects: [reachable($obj)]`) is off in p0
 (`skills.yaml` `agent.enabled: false`); a deployment enables it (`real.runtime.agent_registry` when

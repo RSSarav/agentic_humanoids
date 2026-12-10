@@ -22,7 +22,9 @@
 #           pick of orchestrator.pick, else the press path), engineered_place (orchestrator.pick place), walk
 #           (orchestrator.walk), named_clip (orchestrator.play_motion), mechanical (orchestrator.wrist), ready
 #           (orchestrator.executors.ready; its params are the ready-posture numbers), walk_bank_step (one step from the
-#           measured walk-clip bank, orchestrator.pick.shift_stance). executor null = nothing can run it.
+#           measured walk-clip bank, orchestrator.pick.shift_stance), free_motion (M3: text-only API-1 motion tracked by
+#           SONIC, orchestrator.executors.free_motion; its own settings are configs/orchestrator_free_motion.yaml).
+#           executor null = nothing can run it.
 #   detector: success detector name (sim).
 #   agent: enabled (the ONE switch for profile p0; unsupported / planned skills cannot be enabled), description (the
 #           text the agent sees, verbatim in its tools), required_arguments (request inputs, version-1 field).
@@ -346,6 +348,35 @@ skills:
       #                                    angle_deg / target_deg (INVALID_REQUEST, missing_angle). No top-level oneOf:
       #                                    provider tool schemas do not accept it
 
+
+  free_motion:
+    status: experimental
+    status_reason: "M3: text-only DreamControl (OmniControl with no spatial hint) -> PyRoki retarget (contact rule none) -> adapter 'Free' import -> SONIC; no target, so no success detector beyond fall_guard (finished without a SONIC fall). M0e: 36/40 tracked runs without a fall; prompt fidelity is not measured"
+    upstream_source: "none (OmniControl text-only sampling, the HumanML3D text prompt only; no upstream task folder)"
+    aliases: [free motion, move freely, do a free motion]
+    target:
+      kind: none                         # target-free: API-1 takes MotionRequest.text instead of a target
+      required_inputs: [text]
+      effector: {link: whole_body, tip_offset_m: [0.0, 0.0, 0.0]}
+      contact_semantics: none
+    motion:
+      generator: dreamcontrol
+      text_mode: free                    # the prompt comes from the request (the agent's tool argument), not this file
+      pipeline: free                     # configs/motiongen/profiles.yaml pipelines.free -> bundle free
+      default_variant: free
+      variants: {free: {}}
+    executor: {kind: free_motion, slow_down_factor: 1.0, slow_down_range: [1.0, 3.0]}
+    detector: {name: fall_guard}
+    agent:
+      enabled: false                     # loop tool: configs/agent/loop.yaml tools.skills (plan_sequence has no text field)
+      description: "Perform a short whole-body motion described in plain English (for example 'a person waves with the right hand'); no object, about 10 s at most. The motion is generated from the text, so it may not match the text exactly."
+      required_arguments: [text]
+    semantics:                           # object-less (ticket G1: the former configs/skill_semantics.yaml entry, M3)
+      accepts_classes: []                # [] = object-less step: no object_id; the semantic argument below instead
+      requires: [standing]
+      effects: []
+      arguments:                         # JSON-schema properties of the loop tool (agent.tools.derive_tools)
+        text: {type: string, minLength: 1, maxLength: 120, description: "The motion in plain English, written like a motion caption, e.g. 'a person waves with the right hand' or 'a person bows'. One short whole-body motion (at most about 10 s), no objects, no coordinates."}
   # --- Engineered skills the sort uses (ticket G1: formerly only in skill_semantics.yaml / orchestrator_executors.yaml).
   # Nothing is generated for them. status stays `planned` on purpose: the agent's tool text ends "Status: <status>."
   # and the loop tools Claude used in the Isaac sort runs said "Status: planned."; changing it changes those tool texts

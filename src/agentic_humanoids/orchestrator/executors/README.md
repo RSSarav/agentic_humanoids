@@ -21,8 +21,9 @@ Part of the [`orchestrator` module](../README.md) (section "Executor kinds, `ret
 | File | Purpose |
 |---|---|
 | `__init__.py` | `ExecutorKind`, `register_executor_kind(kind, override=False)`, `unregister_executor_kind`, `get_executor_kind`, `executor_kinds`, `kind_for_skill(skill_id, cfg=None)`, `mapped_skills`, `ExecutorsConfig` / `load_executors_config(overrides=None, skills_path=None)` (built from the catalogue) |
-| `builtin.py` | built-in kinds: `generated_reach` (press path, or with `params.grasp` the attachment-grasp pick), `engineered_place`, `walk`, `named_clip`, `ready`, `mechanical` (`rotate_wrist`), `walk_bank_step` (`shift_stance`); the last two validate the request before running, as the override layer did |
-| `ready.py` | `return_to_ready`: `ready_reference(...)` (min-jerk arm blend, legs / waist held, root fixed) and `execute_return_to_ready(req, runtime, run_dir=None, cfg=None)` |
+| `builtin.py` | built-in kinds: `generated_reach` (press path, or with `params.grasp` the attachment-grasp pick), `engineered_place`, `walk`, `named_clip`, `ready`, `mechanical` (`rotate_wrist`), `walk_bank_step` (`shift_stance`), `free_motion`; `mechanical` / `walk_bank_step` validate the request before running, as the override layer did |
+| `ready.py` | `return_to_ready`: `ready_reference(...)` (min-jerk arm blend, legs / waist held, root fixed) and `execute_return_to_ready(req, runtime, run_dir=None, cfg=None)`; without an executed reference the pick runtime's pre-pick posture (`sim.settle_motion()`, `execution.settle_pose`: pick-bank frame 0) is the reference (before the wave4 posture fix: standing zeros) |
+| `free_motion.py` | M3 `free_motion` (kind `free_motion`): `execute_free_motion(req, runtime, run_dir=None, cfg=None, client=None)` (text -> API-1 text-only motion -> SONIC, `fall_guard`), `validate_free_motion(req)`, `FakeApi1Client` (CPU API-1 with the `FakeGenerator`), `FreeMotionConfig` (`configs/orchestrator_free_motion.yaml`) |
 | `place.py` | `container_inner_aabb(req, extras, half_m, floor_z)`: the container a `place` request targets (`extras["containers"][object_id]`, else the 083 basket, else a box around the target; `unknown_container` / `no_container` errors) |
 
 ## Environment
@@ -33,10 +34,11 @@ sonic env (the kinds call the Isaac / fake runtimes); the registry and config lo
 
 `configs/skills.yaml`: each entry's `executor: {kind, params}`; the `return_to_ready` entry's `executor.params` are the
 ready numbers (`move_s`, `hold_s`, `pose`, `keep_held_arm`), exposed as `ExecutorsConfig.ready`. Overrides:
-`load_executors_config(["ready.move_s=2.0"])`.
+`load_executors_config(["ready.move_s=2.0"])`. `configs/orchestrator_free_motion.yaml` (`free_motion`: API-1 transport,
+tracking timings, Isaac validation matrix).
 
 ## Tests
 
 ```bash
-OMP_NUM_THREADS=4 PYTHONPATH=src .envs/sonic/bin/python -m pytest -q tests/unit/test_orchestrator_executor_kinds.py tests/unit/test_skill_catalogue_single_source.py tests/unit/test_pick_sort_scene.py --doctest-modules src/agentic_humanoids/orchestrator/executors
+OMP_NUM_THREADS=4 PYTHONPATH=src .envs/sonic/bin/python -m pytest -q tests/unit/test_orchestrator_executor_kinds.py tests/unit/test_skill_catalogue_single_source.py tests/unit/test_pick_sort_scene.py tests/contract/test_free_motion.py --doctest-modules src/agentic_humanoids/orchestrator/executors
 ```

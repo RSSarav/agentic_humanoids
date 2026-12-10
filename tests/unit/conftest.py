@@ -14,6 +14,10 @@ import os
 
 import pytest
 
+#: helper modules imported by tests, never collected themselves: ``_postprocess_oracle.py`` (the frozen pre-M2
+#: retarget post-process, trajgen env only) would otherwise be imported by ``--doctest-modules`` in the sonic env
+collect_ignore = ["_postprocess_oracle.py"]
+
 #: ``MUJOCO_GL`` as the test session started (conftest files are imported before the test modules of their folder)
 MUJOCO_GL_AT_START = os.environ.get("MUJOCO_GL")
 

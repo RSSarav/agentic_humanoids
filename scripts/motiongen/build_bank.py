@@ -6,6 +6,9 @@
 For every reachable cell the best SUCCEEDED request over seeds (lowest post-IK contact error, then lowest score) is
 stored right-handed in robot_base under runs/motiongen/bank/<version>/ (index.json + entries/*.npz). Left-arm (y > 0)
 results are mirrored back, so the bank holds each mirror pair once. Requests then use options.mode = "bank_only".
+Entries are keyed ``<skill>:<bundle>`` (M2; the skill's default bundle in configs/motiongen/profiles.yaml) with the
+bundle's adapter variant; banks built before M2 (key ``<skill>``) are still read, or re-key them with
+scripts/tools/rekey_bank.py.
 """
 import argparse
 import json
@@ -24,6 +27,7 @@ from agentic_humanoids.motiongen.cache import MotionBank  # noqa: E402
 from agentic_humanoids.motiongen.config import load_config, repo_root, resolve_path  # noqa: E402
 from agentic_humanoids.motiongen.convert import place_motion  # noqa: E402
 from agentic_humanoids.motiongen.mirror import mirror_motion, mirror_point  # noqa: E402
+from agentic_humanoids.motiongen.profiles import bundle_for  # noqa: E402
 from agentic_humanoids.schemas import load_npz  # noqa: E402
 
 cfg = load_config()
@@ -50,7 +54,8 @@ for (skill, *_), b in sorted(best.items()):
     m = place_motion(m, inv.pos, inv.quat)                       # world -> robot_base
     if r["arm"] == "left":
         m = mirror_motion(m)
-    bank.add(m, skill, "stand" if skill == "press_button_stand" else "approach", b["gen"],
+    bname, bundle = bundle_for(skill)
+    bank.add(m, f"{skill}:{bname}", bundle.variant, b["gen"],
              {"source_request": r["request_id"], "seed": int(r["seed"]), "contact_error_m": b["err"],
               "source_runs": [Path(d).as_posix() for d in a.from_bench]})
     n += 1

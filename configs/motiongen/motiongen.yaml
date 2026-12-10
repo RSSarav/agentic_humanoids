@@ -56,9 +56,8 @@ retarget:
                      root_smoothness: 2.0, foot_skating: 2.0, world_collision: 1.0}
   weights_stand:    {local_alignment: 2.0, global_alignment: 1.0, floor_contact: 1.0,
                      root_smoothness: 1.0, foot_skating: 1.0, world_collision: 1.0}
-  freeze_for: {approach: 10, stand: 20}
-  max_heading_deg_approach: 60.0       # upstream: acos(x_axis.x) > pi/3 -> reject
-  forward_margin_m_approach: 0.05      # upstream: max_pos_x + 0.05 > grab_x -> reject ("moves after press")
+  # freeze_for and the walk-up heading / forward-margin filters moved to configs/motiongen/profiles.yaml (M2: the
+  # press bundles' contact-rule parameters, rule_params of press_approach / press_stand)
 
 filters:
   max_hand_error_m: 0.15      # spec: reject when the hand ends > 0.15 m from the (mapped) target
@@ -107,6 +106,10 @@ generation:                   # 047.1 generate_motion(): the library API-1 wraps
     # freeze (1,090 instead of 5,900 guide gradient steps per sample, ~30-50 s less per request at +<=2 cm pre-IK error,
     # internal/results/phase1_M2A_latency.md); walk-up keeps the shared schedule (the short burst loses walk-up requests).
     press_button_stand: {guidance_scale: 0.5, guide_steps: {steps: 10, final_steps: 100, final_t_below: 1}}
+    # free_motion (M3): text only, no hint, so guidance_scale / guide_steps do nothing; ddim100 + cfg 2.5 = the M0e probe
+    free_motion: {respacing: ddim100, cfg_scale: 2.5}
+  free_text:                  # M3: skills with catalogue motion.text_mode free (free_motion) take MotionRequest.text
+    max_chars: 200            # longer prompts -> INVALID_REQUEST text_too_long (HumanML3D captions are one short sentence)
 cache:                        # 135 (a): exact-match cache, content-addressed
   dir: runs/motiongen/cache
 bank:                         # 135 (b): precomputed motion bank + arm IK to the exact target
@@ -115,3 +118,5 @@ bank:                         # 135 (b): precomputed motion bank + arm IK to the
   max_distance_m: 0.15        # nearest bank entry must be within this (the IK correction radius ik.max_correction_m is
                               # 0.30 m, configs/motiongen/ik.yaml; 0.15 m keeps bank IK corrections small)
   max_contact_error_m: 0.02   # bank result is gated (NO_FEASIBLE_CANDIDATE) above this post-IK contact error (135 bound)
+fake_generator:               # M2 FakeGenerator (generators/fake.py): deterministic CPU clips for API-1 contract tests
+  contact_window_frames: 5    # frames the fake hand stays at the contact (phase "contact" = [c, c + this))

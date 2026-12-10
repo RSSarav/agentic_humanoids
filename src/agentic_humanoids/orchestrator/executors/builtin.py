@@ -10,6 +10,7 @@ outputs of the old ids are unchanged; the kind registry only replaces the ``if s
 | ``ready`` | :func:`~.ready.execute_return_to_ready` | none |
 | ``mechanical`` | ``orchestrator.wrist.execute_rotate_wrist`` (``rotate_wrist``) | ``validate_rotate_wrist`` (also before running) |
 | ``walk_bank_step`` | ``orchestrator.pick.shift_stance.execute_shift_stance`` (``shift_stance``) | ``validate_shift_stance`` (also before running) |
+| ``free_motion`` | :func:`~.free_motion.execute_free_motion` (M3: API-1 text-only motion, SONIC, ``fall_guard``) | :func:`~.free_motion.validate_free_motion` (text, no target / object) |
 
 ``mechanical`` and ``walk_bank_step`` replace the import-time ``register_skill_executor`` registrations of
 ``rotate_wrist`` / ``shift_stance`` (ticket G1: the catalogue's ``executor.kind`` decides the dispatch). They validate
@@ -23,6 +24,8 @@ Example:
     'missing_target'
     >>> get_executor_kind("walk_bank_step").validate(SkillRequest(skill_id="shift_stance"), {}, None)[1].detail["reason"]
     'missing_argument'
+    >>> get_executor_kind("free_motion").validate(SkillRequest(skill_id="free_motion"), {}, None)[1].detail["reason"]
+    'missing_text'
 """
 
 from __future__ import annotations
@@ -142,6 +145,17 @@ def _step_run(req: Any, runtime: Any, *, run_dir=None) -> Any:
     from agentic_humanoids.orchestrator.pick.shift_stance import execute_shift_stance
 
     return execute_shift_stance(req, runtime, run_dir=run_dir)
+def _free_run(req: Any, runtime: Any, params: dict, *, run_dir=None, **_: Any) -> Any:
+    from agentic_humanoids.orchestrator.executors.free_motion import execute_free_motion
+
+    return execute_free_motion(req, runtime, run_dir=run_dir)
+
+
+def _free_validate(req: Any, params: dict, registry: Any) -> tuple[str | None, Any]:
+    from agentic_humanoids.orchestrator.executors.free_motion import validate_free_motion
+
+    e = validate_free_motion(req)
+    return (None, e) if e is not None else (req.skill_id, None)
 
 
 BUILTIN_KINDS = [
@@ -155,6 +169,8 @@ BUILTIN_KINDS = [
                  validate=_as_kind_validate(_wrist_validate), doc="joint-space wrist rotation from the current pose"),
     ExecutorKind("walk_bank_step", needs_target=False, run=_validated(_step_validate, _step_run),
                  validate=_as_kind_validate(_step_validate), doc="one step from the measured walk-clip bank"),
+    ExecutorKind("free_motion", needs_target=False, run=_free_run, validate=_free_validate,
+                 doc="text-only API-1 motion tracked by SONIC (M3)"),
 ]  # fmt: skip
 
 for _k in BUILTIN_KINDS:

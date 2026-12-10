@@ -65,6 +65,7 @@ def _default_tasks() -> dict[str, TaskSpec]:
         "Kick": TaskSpec(tag_key="kick_pos", effector=r),
         "Sit": TaskSpec(tag_key="sit_pos", effector="pelvis", tag_tol_m=0.2),
         "Open_Drawer": TaskSpec(tag_key="open_drawer_pos", effector=r, tag_tol_m=0.06),
+        "Free": TaskSpec(tag_key="hit_pos", effector=r),   # M3 free_motion: target-free, nominal contact frame
     }
 
 

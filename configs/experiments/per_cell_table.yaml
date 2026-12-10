@@ -1,0 +1,34 @@
+# Per-cell API-1 table (ticket P2): request -> refusal reason or valid reference -> SONIC tracking in Isaac -> contact outcome,
+# for the press generation grid and the pick grids. Loaded by agentic_humanoids.eval.per_cell.load_per_cell_config();
+# run by scripts/eval/per_cell_table.py (stages track-press, gaps, table). Not part of the protocol bundle.
+config_version: 1
+press:
+  # API-1 press generation benchmark (issue 049, scripts/motiongen/bench_generation.py): one results.csv row per (cell, seed);
+  # seeds 0-1 in v1, seed 2 in v1_s2. Each SUCCEEDED row has its reference at <motion_path> (robot_base of the nominal spawn).
+  bench_dirs: [runs/bench/generation/v1, runs/bench/generation/v1_s2]
+  # The bench cells are rubber_hand (palm) points, like the protocol cells: the button FACE goes this far ahead along the press
+  # direction (+x of robot_base) = orchestrator reach.palm_to_patch_m 0.172 - press.penetration_m 0.0175
+  # (= configs/experiments/protocol_v1.yaml fixed_settings.button_face_offset_m; a unit test checks the identity).
+  button_face_offset_m: 0.1545
+  settle_s: 1.0                  # stand still after the reset before the button is placed and the reference starts
+  spawn_seed: 0                  # tracker reset seed: 0 = nominal spawn at the origin facing +x (the frame the cells are in)
+  domain_randomization: false    # tracker DR during the tracking stage (push events always off)
+  run_timeout_s: 600.0           # watchdog per tracked reference (exit 75 + a TIMEOUT row; relaunch with --resume)
+pick:
+  # Pick grids tracked in Isaac through API-2 (scripts/orchestrator/pick_run.py --task <t>): API-1 serves the reference
+  # (configs/orchestrator_pick.yaml motion_source: bank_only), SONIC tracks it, the pick detector scores attach / lift / hold.
+  tracked_dirs: {t061: runs/eval/p2_per_cell/pick/t061, t062: runs/eval/p2_per_cell/pick/t062}
+  # API-1 pick generation benchmark (scripts/motiongen/pick_experiments.py, live diffusion, kinematic only): one row per
+  # request in bench/rows.jsonl. Its references are not tracked here (the tracked pick cells above use the bank).
+  bench_rows: runs/motiongen/pick/v1/bench/rows.jsonl
+  lift_min_m: 0.05               # "lifted" column: max object lift >= this (the pick detector's own success rule is reported too)
+gaps:
+  # Skills the proposal lists that API-1 does not generate today: each is requested once (CPU, no models) and the refusal
+  # code + reason are recorded. Target in robot_base of a nominal robot at the origin.
+  skills: [sit, reach, kick_ball, squat, punch]
+  target_robot_base: [0.30, -0.20, 1.00]
+  mode: live
+timing:
+  # Rows are split by how API-1 served them: live (fresh diffusion + retarget + refine), cache (exact-match cache hit,
+  # e.g. a y > 0 mirror cell), bank (nearest bank entry), refusal (rejected before generation).
+  sources: [live, cache, bank, refusal]

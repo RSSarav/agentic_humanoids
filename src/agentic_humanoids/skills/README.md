@@ -23,8 +23,8 @@ configs/skills.yaml (version 2)            configs/motiongen/constraint_presets.
 
 `legacy_view` maps the v2 fields back onto the version-1 registry object, so `load_registry()` returns exactly what it
 returned before the rewrite (field-for-field equality with the frozen v1 file `tests/fixtures/skills/skills_v1.yaml` for
-all 11 version-1 skills; the 3 G1 entries `place`, `return_to_ready`, `shift_stance` have no version-1 counterpart and map
-to `pipeline: mechanical`, so `generates` is False). The mapping: `variant`/`variants` = `motion.default_variant` / the variant names; `hint_template` = the
+all 11 version-1 skills; `free_motion`, added in M3, is not in that file; the 3 G1 entries `place`, `return_to_ready`,
+`shift_stance` have no version-1 counterpart and map to `pipeline: mechanical`, so `generates` is False). The mapping: `variant`/`variants` = `motion.default_variant` / the variant names; `hint_template` = the
 default variant's preset name; `pipeline` = its generation pipeline, or for a skill that generates nothing the
 executor's backend (`EXECUTOR_PIPELINE`: `named_clip` -> null, `walk` -> `sonic_planner`, `mechanical`, `engineered_place`, `ready`,
 `walk_bank_step` -> `mechanical`); `controlled_joints` = the preset's joints in first-appearance order (explicit only for `sit`, whose
@@ -86,7 +86,7 @@ OMP_NUM_THREADS=4 PYTHONPATH=src .envs/sonic/bin/python -m pytest -q tests/unit/
 PYTHONPATH=src .envs/sonic/bin/python -m pytest -q --doctest-modules src/agentic_humanoids/skills src/agentic_humanoids/schemas/skill.py
 ```
 
-- `test_skill_catalogue.py`: legacy view == v1 registry for all 11 skills; `validate_refs`, aliases, agent lists
+- `test_skill_catalogue.py`: legacy view == v1 registry for the 11 version-1 skills (`free_motion` checked apart); `validate_refs`, aliases, agent lists
   unchanged; every skill/variant preset equals its template; pick variants agree with `configs/motiongen/pick.yaml`;
   prompt grep against upstream; `spec_hash` semantics; a new skill is one entry; schema rejections.
 - `test_motiongen_constraints_parity.py`: the 11 presets vs the 11 template functions, `np.array_equal` of control,

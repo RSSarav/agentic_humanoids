@@ -25,7 +25,8 @@ REPO = Path(__file__).resolve().parents[2]
 V1 = REPO / "tests/fixtures/skills/skills_v1.yaml"
 UPSTREAM = REPO / "submodules/DreamControl/TrajGen/utils/text_control_example.py"
 IDS = ["press_button", "press_button_stand", "reach", "kick_ball", "sit", "pick_side_table", "pick_top_table",
-       "pick_ground", "play_motion", "walk_to", "rotate_wrist"]
+       "pick_ground", "play_motion", "walk_to", "rotate_wrist"]   # the frozen version-1 skills
+NEW_IDS = ["free_motion"]   # added after the v1 freeze (M3), absent from skills_v1.yaml
 
 
 @pytest.fixture(scope="module")
@@ -33,12 +34,12 @@ def cat() -> Catalogue:
     return load_catalogue()
 
 
-#: G1: the engineered skills that were only in configs/skill_semantics.yaml / orchestrator_executors.yaml
+#: G1: the engineered skills that were only in configs/skill_semantics.yaml / orchestrator_executors.yaml (after M3's free_motion)
 G1_IDS = ["place", "return_to_ready", "shift_stance"]
 
 
-def test_catalogue_has_the_eleven_skills_in_order(cat):
-    assert list(cat.skills) == IDS + G1_IDS
+def test_catalogue_has_the_v1_skills_then_the_new_ones_in_order(cat):
+    assert list(cat.skills) == IDS + NEW_IDS + G1_IDS
     assert yaml.safe_load((REPO / "configs/skills.yaml").read_text())["version"] == 2
 
 
@@ -52,13 +53,13 @@ def test_legacy_view_equals_the_version1_registry_entry(cat, sid):
 
 def test_registry_reads_through_the_legacy_view_and_refs_resolve_identically():
     new, old = load_registry(), load_registry(V1)
-    assert list(new.skills) == list(old.skills) + G1_IDS          # G1 appended the three engineered skills
+    assert list(new.skills) == list(old.skills) + NEW_IDS + G1_IDS   # M3 free_motion, then G1's engineered skills
     assert all(new.skills[k] == old.skills[k] for k in old.skills)
     assert all(new.skills[k].status == "planned" and not new.skills[k].generates for k in G1_IDS)
-    rn, ro = new.validate_refs(), old.validate_refs()
-    assert rn["unresolved"] == ro["unresolved"]
-    assert rn["external"] == ro["external"] + ["place:success_detector=container_rest"]
-    assert {k: v for k, v in new.dump()["skills"].items() if k in old.skills} == old.dump()["skills"]
+    added = NEW_IDS + G1_IDS
+    v1_refs = {k: [u for u in v if u.split(":")[0] not in added] for k, v in new.validate_refs().items()}
+    assert v1_refs == old.validate_refs()
+    assert {k: v for k, v in new.dump()["skills"].items() if k not in added} == old.dump()["skills"]
     assert [s.skill_id for s in new.list(for_agent=True, include_experimental=True)] == [
         s.skill_id for s in old.list(for_agent=True, include_experimental=True)]
     for alias in ("kick", "turn the wrist", "dance", "walk up to", "grab the cup"):
@@ -83,6 +84,8 @@ def test_every_variant_preset_reproduces_its_template(cat):
         for var in list(spec.motion.variants) or [None]:
             eff = spec.motion.resolve(var)
             preset = cat.presets.get(eff.preset)
+            if eff.preset is None and spec.motion.text_mode == "free":
+                continue   # free_motion (M3): text-only, no hint
             if preset is None:
                 assert spec.status == "unsupported" and eff.preset not in hints.TEMPLATES   # sit: pelvis_sit
                 continue
@@ -116,8 +119,8 @@ def test_every_prompt_and_variant_prompt_is_verbatim_upstream(cat):
     src = UPSTREAM.read_text()
     n = 0
     for spec in cat.skills.values():
-        if spec.motion is None or spec.status == "planned":
-            continue
+        if spec.motion is None or spec.status == "planned" or spec.motion.text_mode == "free":
+            continue   # free_motion: the text comes with each request
         for var in list(spec.motion.variants) or [None]:
             text = spec.motion.resolve(var).text
             assert text and f"'{text}'" in src, (spec.id, var, text)
