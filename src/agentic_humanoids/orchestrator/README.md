@@ -536,10 +536,10 @@ execute_skill(SkillRequest(skill_id="free_motion", options={"text": "a person wa
 * **Metrics**: `success`, `fell`, `duration_s`, `steps`, `mpjpe_l_mm` (root-relative MPJPE of this segment, SONIC's
   `mpjpe_l`), `mpjpe_g_mm`. `provenance.extra` holds the text, the API-1 request id / candidate and
   `prompt_fidelity: "not measured"`.
-* **Agent**: loop tool `free_motion(text)` (`configs/skill_semantics.yaml`, maxLength the single text bound), reached
+* **Agent**: loop tool `free_motion(text)` (`configs/skills.yaml` `free_motion.semantics`, maxLength the single text bound), reached
   through `SkillToolEnv.run_skill("free_motion", None, {"text": ...})`. Off in the plan profiles.
-* **Registration**: executor kind `free_motion` (`executors/builtin.py`), mapped in `configs/orchestrator_executors.yaml`
-  (`free_motion: {kind: free_motion}`), the same kind as the catalogue's `executor.kind`.
+* **Registration**: executor kind `free_motion` (`executors/builtin.py`), named by the catalogue entry's
+  `executor.kind` (`configs/skills.yaml`, the one source since G1).
 * **Isaac validation**: `scripts/orchestrator/run_free_motion.sh <gpu> <port>` (API-1 server + warm-up + Isaac job on
   the same GPU via `AH_GPU_SHARE`) runs `free_motion_run.py`: `validation.prompts` x `validation.seeds` through API-2 on
   the `t_sort_probe` scene (spawn 0.7 m further back than the pick runs, so whole-body motions clear the table), an

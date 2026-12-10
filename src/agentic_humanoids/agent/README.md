@@ -122,7 +122,7 @@ Tests: `tests/unit/test_agent_skill_options.py`, `tests/unit/test_agent_sort.py`
 text-only, no target) and tracks it with SONIC (`orchestrator/executors/free_motion.py`). The model writes the text like
 a HumanML3D caption ("a person waves with the right hand"); it never writes joint values or coordinates. Semantics:
 `requires: [standing]`, no effects, `agent_enabled: false` (a loop tool only when `tools.skills` lists it, e.g.
-`--set "tools.skills=[pick_side_table,place,free_motion]"`). The `maxLength` in `configs/skill_semantics.yaml` is the
+`--set "tools.skills=[pick_side_table,place,free_motion]"`). The `maxLength` in `configs/skills.yaml` (`free_motion.semantics.arguments.text`) is the
 only text bound on the agent side; API-1 has its own ceiling (`generation.free_text.max_chars`). Tests:
 `tests/contract/test_free_motion.py` (tool schema derived from the semantics).
 

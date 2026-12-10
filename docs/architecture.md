@@ -482,7 +482,7 @@ capture when `AH_M2_PARITY_GRID_REF` is given (`--capture-grid`).
 ### 11.5 How it works: free_motion, a target-free DC-SONIC skill (M3)
 
 ```
-Claude (loop tool)  free_motion(text="a person waves with the right hand")      configs/skill_semantics.yaml arguments.text
+Claude (loop tool)  free_motion(text="a person waves with the right hand")      configs/skills.yaml semantics.arguments.text
   │ SkillToolEnv.run_skill -> API-2 SkillRequest(skill_id=free_motion, options={"text": ...})
   ▼
 orchestrator/executors/free_motion.py   (executor kind free_motion; configs/orchestrator_free_motion.yaml)
