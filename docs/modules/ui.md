@@ -83,6 +83,14 @@ JPEG of `<run>/video/frames/<cam>/` as `multipart/x-mixed-replace`; `GET /live/f
 Pacing (replay): each event waits for its recorded `t_wall` gap, clamped to `[replay.min_gap_s, replay.max_gap_s]` and divided
 by the speed (`configs/ui.yaml`). Full table in the [module README](../../src/agentic_humanoids/ui/README.md).
 
+## Measured (live)
+
+Two live Claude sorts on the GPU cluster (details in the [module README](../../src/agentic_humanoids/ui/README.md#measured-m9-live-mode)):
+emit-to-browser latency p50 10 ms / p99 23 ms on the cluster, p50 30 ms / p99 164 ms on a laptop through `ssh -L`;
+the live camera delivered every frame the sim made (2559, about 2 per second while the sim steps, frame age p50 17 ms);
+the StateSampler slowed the sim by a median 3.2% with video on (1.0% with video off); both fetched runs replayed
+event-for-event identically.
+
 ## Fixtures
 
 `tests/fixtures/ui/sort3_out_of_reach` and `sort3_claude_replay` come from `scripts/ui/run_episode.py`, which runs the

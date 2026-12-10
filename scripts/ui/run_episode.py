@@ -10,9 +10,10 @@ emitter and the 10 Hz StateSampler attached, so ``<out>/<run_id>/`` (``<out>/<ru
 ``events.jsonl``, ``state.jsonl`` and ``video/`` while it runs. ``--instruction "<text>"`` is the task the agent is given
 (default ``sort.agent.instruction``); the UI harness (``python -m agentic_humanoids.ui --harness``) launches this script
 with the text the user typed. Serve it with ``scripts/ui/serve.py --live <out>/<run_id>`` (docs/getting_started.md).
-``--steps-probe N`` then measures sim steps/s with the StateSampler on vs off: N rounds, each holding the standing
-robot for ``--steps-probe-hold-s`` simulated seconds once per condition (order shuffled per round, video recording as
-in the run), written to ``<out>/<run_id>/steps_probe.json``. Perception = simulator ground truth (privileged, as in
+``--steps-probe N`` then measures sim steps/s with the StateSampler on vs off: the sim is reset to a standing robot,
+then N rounds each hold it for ``--steps-probe-hold-s`` simulated seconds once per condition (order shuffled per
+round), with the run video recording (``--steps-probe-video on``, as in a live run), without it (``off``, the
+smaller denominator) or both; written to ``<out>/<run_id>/steps_probe.json``. ``--steps-probe-only`` skips the sort. Perception = simulator ground truth (privileged, as in
 sort_run). Grasp = attachment abstraction.
 
 Examples:
@@ -157,51 +158,69 @@ def run_isaac(a: argparse.Namespace) -> int:
     run_dir.mkdir(parents=True, exist_ok=True)
     for f in ("events.jsonl", "state.jsonl"):  # a fresh run: the live view must not mix two runs
         (run_dir / f).unlink(missing_ok=True)
-    prov = make_provider(a.agent)
+    prov = None if a.steps_probe_only else make_provider(a.agent)
     t0 = time.time()
     spec = task_scene(pcfg, task, layout=cell["layout"])
     rt, _ = make_runtime(a, pcfg, task, spec)
     log(event="launched", s=round(time.time() - t0, 1), task=task, run_dir=str(run_dir), perception=PERCEPTION)
-    em = EventEmitter.for_run(run_dir, run_id=run_dir.name)  # = the cell run id unless --run-name
-    sampler = None if a.no_state else TimedStateSampler(run_dir)
-    attach_events(rt, em, sampler)
-    rec = Recorder(out, resume=False, timeout_s=a.run_timeout_s)
     spawn = spawn_for_seed(pcfg, task_spawn_xy_yaw(pcfg, task), cell["seed"])  # sort: sort.stance_xy_yaw - sort.standoff_back_m
-    with rec.run(cell):
-        rt.sim.set_layout(spec)
-        rt.sim.reset(cell["seed"], spawn)
-        recording = video_start(rt.sim, run_dir / "video", run=cell["run_id"]) is not None
-        rt.sim.hold(pcfg.execution.object_settle_s, name="object_settle")
-        s0, w0 = rt.sim._step, time.time()
-        ep = run_agent_sort(rt, prov, seed=cell["seed"], spawn_xy_yaw=spawn, run_dir=run_dir, reset=False,
-                            instruction=a.instruction, loop_set=a.agent_set, on_call=agent_call_hook(rt.sim, rec, cell["run_id"], prov.name))  # fmt: skip
-        steps, wall = rt.sim._step - s0, time.time() - w0
-        vid = video_stop(rt.sim, run_id=cell["run_id"], sort_success=ep["success"], n_correct=ep["n_correct"]) if recording else None
-    em.close()
-    if sampler is not None:
-        sampler.close()
-    row = {"run_id": cell["run_id"], "run_dir": run_dir.name, "layout": cell["layout"], "seed": cell["seed"],
-           "agent": f"{prov.name} ({getattr(prov, 'model', None)})", "instruction": ep["agent"]["instruction"],
-           "perception": PERCEPTION, "grasp_mode": GRASP_MODE, "success": ep["success"], "n_correct": ep["n_correct"],
-           "failure": ep["failure"], "wall_s": ep["wall_s"], "sim_steps": steps, "episode_wall_s": round(wall, 2),
-           "video": vid, "n_events": em.seq, "emit_errors": list(em.errors),
-           "state_rows": None if sampler is None else sampler.n,
-           "sampler_busy_s": None if sampler is None else round(sampler.busy_s, 4),
-           "statuses": {o: v["status"] for o, v in ep["sort"]["per_object"].items()}}  # fmt: skip
-    rec.write(row)
-    log(event="episode", **{k: v for k, v in row.items() if k != "video"})
-    if a.steps_probe > 0:
-        res = steps_probe(rt.sim, run_dir.parent / f"{cell['run_id']}_steps_probe", a.steps_probe, a.steps_probe_hold_s,
-                          video=not a.no_video)  # fmt: skip
-        (run_dir / "steps_probe.json").write_text(json.dumps(res, indent=1))
-        log(event="steps_probe", **{k: v for k, v in res.items() if k != "runs"})
+    rc = 0
+    try:
+        if prov is not None:
+            em = EventEmitter.for_run(run_dir, run_id=run_dir.name)  # = the cell run id unless --run-name
+            sampler = None if a.no_state else TimedStateSampler(run_dir)
+            attach_events(rt, em, sampler)
+            rec = Recorder(out, resume=False, timeout_s=a.run_timeout_s)
+            with rec.run(cell):
+                rt.sim.set_layout(spec)
+                rt.sim.reset(cell["seed"], spawn)
+                recording = video_start(rt.sim, run_dir / "video", run=cell["run_id"]) is not None
+                rt.sim.hold(pcfg.execution.object_settle_s, name="object_settle")
+                s0, w0 = rt.sim._step, time.time()
+                ep = run_agent_sort(rt, prov, seed=cell["seed"], spawn_xy_yaw=spawn, run_dir=run_dir, reset=False,
+                                    instruction=a.instruction, loop_set=a.agent_set, on_call=agent_call_hook(rt.sim, rec, cell["run_id"], prov.name))  # fmt: skip
+                steps, wall = rt.sim._step - s0, time.time() - w0
+                vid = video_stop(rt.sim, run_id=cell["run_id"], sort_success=ep["success"], n_correct=ep["n_correct"]) if recording else None
+            em.close()
+            if sampler is not None:
+                sampler.close()
+            row = {"run_id": cell["run_id"], "run_dir": run_dir.name, "layout": cell["layout"], "seed": cell["seed"],
+                   "agent": f"{prov.name} ({getattr(prov, 'model', None)})", "instruction": ep["agent"]["instruction"],
+                   "perception": PERCEPTION, "grasp_mode": GRASP_MODE,
+                   "success": ep["success"], "n_correct": ep["n_correct"], "failure": ep["failure"], "wall_s": ep["wall_s"],
+                   "sim_steps": steps, "episode_wall_s": round(wall, 2), "video": vid, "n_events": em.seq,
+                   "emit_errors": list(em.errors), "state_rows": None if sampler is None else sampler.n,
+                   "sampler_busy_s": None if sampler is None else round(sampler.busy_s, 4),
+                   "statuses": {o: v["status"] for o, v in ep["sort"]["per_object"].items()}}  # fmt: skip
+            rec.write(row)
+            log(event="episode", **{k: v for k, v in row.items() if k != "video"})
+        if a.steps_probe > 0:
+            res = {}
+            rt.sim.state_sampler, rt.sim.ui_events = None, None  # the finished run's files get nothing more
+            for vid_on in {"on": [True], "off": [False], "both": [True, False]}[a.steps_probe_video]:
+                if a.no_video and vid_on:
+                    continue
+                rt.sim.set_layout(spec)
+                rt.sim.reset(cell["seed"], spawn)  # a fresh standing robot (the sort may have ended with a fall)
+                rt.sim.hold(pcfg.execution.object_settle_s, name="object_settle")
+                key = "video_on" if vid_on else "video_off"
+                res[key] = steps_probe(rt.sim, run_dir.parent / f"{cell['run_id']}_steps_probe_{key}", a.steps_probe,
+                                       a.steps_probe_hold_s, video=vid_on)  # fmt: skip
+                log(event="steps_probe", condition=key, **{k: v for k, v in res[key].items() if k != "runs"})
+            (run_dir / "steps_probe.json").write_text(json.dumps(res, indent=1))
+    except BaseException as e:  # noqa: BLE001 - logged; the process must still exit (Kit may hang on close)
+        import traceback
+
+        traceback.print_exc()
+        log(event="error", error=f"{type(e).__name__}: {e}"[:500])
+        rc = 1
     if a.hard_exit:
         sys.stdout.flush()
         sys.stderr.flush()
-        os._exit(0)
+        os._exit(rc)
     if hasattr(rt.sim, "close"):
         rt.sim.close()
-    return 0
+    return rc
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -233,6 +252,9 @@ def main(argv: list[str] | None = None) -> int:
     g.add_argument("--run-timeout-s", type=float, default=0.0, help="stall guard (exit 75); 0 = off")
     g.add_argument("--steps-probe", type=int, default=0, help="after the run: N rounds of sim steps/s, StateSampler on vs off")
     g.add_argument("--steps-probe-hold-s", type=float, default=10.0, help="simulated seconds per probe condition")
+    g.add_argument("--steps-probe-video", default="on", choices=["on", "off", "both"],
+                   help="probe with the run video recording (as in a live run), without, or both")
+    g.add_argument("--steps-probe-only", action="store_true", help="no agent sort: only the steps probe (no LLM)")
     a = ap.parse_args(argv)
     if a.isaac:
         a.out = a.out or str(run_dir_for("live_sort"))

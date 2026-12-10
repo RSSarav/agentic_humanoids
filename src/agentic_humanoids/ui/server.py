@@ -19,7 +19,8 @@ messages, and the cameras stream as MJPEG from the frames the run video writes. 
 ``WS /ws``                the event stream (below)
 ``GET /live/mjpeg/<cam>`` live only: ``multipart/x-mixed-replace`` JPEG stream of camera ``<cam>`` (``world``,
                           ``closeup``, ``hand``); each part carries ``X-Frame`` (file name), ``X-Frame-Mtime`` and
-                          ``X-Send-Time`` (server epoch s). Ends when the run has finished and no newer frame comes
+                          ``X-Send-Time`` (server epoch s). Frames only move forward (:func:`~agentic_humanoids.ui.frames.is_newer_frame`).
+                          Ends when the run has finished and no newer frame comes
 ``GET /live/frame/<cam>`` live only: the newest complete frame as one JPEG (204 when there is none yet)
 ``GET /api/time``         ``{"t": <server epoch s>}``: lets a client on another host estimate the clock offset
 ``POST /api/start``       harness only: ``{"instruction": "<typed task>", "layout": 0}`` starts a sort run (one GPU job,
@@ -47,7 +48,8 @@ between 0 and ``replay.min_speed``, closes the socket with code 1008; a speed co
 ``cameras`` = live camera folders). Events go out as they appear, in file order (= seq order: one emitter per run),
 each message also carrying ``t_send`` (server epoch s, for latency measurements). ``state_from=K`` (default 0) asks
 for the ``state.jsonl`` rows from row K on; they arrive as ``{"type": "state", "rows": [...], "next": K'}`` without
-the joint vector. After ``task_complete`` the server sends ``end`` (with ``"finished": true``); a run whose
+the joint vector. After ``task_complete`` the server sends ``end`` (with ``"finished": true``; state rows the episode
+writes after it are not streamed, a replay reads them from the file); a run whose
 ``events.jsonl`` does not appear within ``live.wait_for_run_s`` gets ``end`` with ``"finished": false``. ``pause``
 holds the stream (nothing is lost) and ``play`` releases it; ``speed`` is acknowledged ``"live: no speed"``.
 
@@ -83,8 +85,8 @@ from pathlib import Path
 from typing import Any
 
 from agentic_humanoids.ui.config import UIConfig, load_ui_config
-from agentic_humanoids.ui.frames import (MJPEG_BOUNDARY, LiveFrames, list_videos, live_cameras, mjpeg_part,
-                                         valid_camera_name, video_file, video_fps)  # fmt: skip
+from agentic_humanoids.ui.frames import (MJPEG_BOUNDARY, LiveFrames, is_newer_frame, list_videos, live_cameras,
+                                         mjpeg_part, valid_camera_name, video_file, video_fps)  # fmt: skip
 from agentic_humanoids.ui.replay import ReplayControl, events_from, finite_nonneg, replay_delays, valid_speed
 from agentic_humanoids.ui.tail import EventTail, events_path, load_run_events
 
@@ -494,7 +496,7 @@ def create_app(run_dir: str | Path | None = None, cfg: UIConfig | None = None, *
         def live_frame(camera: str) -> Response:
             if not valid_camera_name(camera):
                 raise HTTPException(404, "bad camera name")
-            got = LiveFrames(need_run().run_dir, cfg.live.frame_recent).latest(camera)
+            got = LiveFrames(need_run().run_dir, cfg.live.frame_recent, 0.0).latest(camera)
             if got is None:
                 return Response(status_code=204)
             name, data, mtime = got
@@ -506,18 +508,18 @@ def create_app(run_dir: str | Path | None = None, cfg: UIConfig | None = None, *
                 raise HTTPException(404, "bad camera name")
             lc = cfg.live
             run = need_run()
-            frames = LiveFrames(run.run_dir, lc.frame_recent)
+            frames = LiveFrames(run.run_dir, lc.frame_recent, lc.rescan_s)
 
             async def gen() -> Any:
-                last, t_last_sent, t_last_new, t0 = None, 0.0, time.monotonic(), time.monotonic()
+                last, last_mtime, t_last_sent, t_last_new, t0 = None, 0.0, 0.0, time.monotonic(), time.monotonic()
                 while True:
                     if await request.is_disconnected():
                         return
                     got = await asyncio.to_thread(frames.latest, camera)
                     now = time.monotonic()
-                    if got is not None and got[0] != last and now - t_last_sent >= 1.0 / lc.max_frame_hz:
+                    if got is not None and is_newer_frame(got[0], got[2], last, last_mtime) and now - t_last_sent >= 1.0 / lc.max_frame_hz:
                         name, data, mtime = got
-                        last, t_last_sent, t_last_new = name, now, now
+                        last, last_mtime, t_last_sent, t_last_new = name, mtime, now, now
                         yield mjpeg_part(data, {"X-Frame": name, "X-Frame-Mtime": f"{mtime:.6f}",
                                                 "X-Send-Time": f"{time.time():.6f}"})  # fmt: skip
                         continue

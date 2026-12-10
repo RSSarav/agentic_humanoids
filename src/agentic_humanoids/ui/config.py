@@ -72,6 +72,7 @@ class LiveConfig(AHModel):
     frame_poll_s: float = Field(default=0.02, gt=0.0, allow_inf_nan=False)
     max_frame_hz: float = Field(default=25.0, gt=0.0, allow_inf_nan=False)
     frame_recent: int = Field(default=64, ge=2)
+    rescan_s: float = Field(default=0.2, ge=0.0, allow_inf_nan=False)
     wait_for_run_s: float = Field(default=1800.0, ge=0.0, allow_inf_nan=False)
     end_idle_s: float = Field(default=2.0, ge=0.0, allow_inf_nan=False)
     camera_order: list[str] = Field(default_factory=lambda: ["world", "closeup", "hand"])

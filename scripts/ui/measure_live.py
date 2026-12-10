@@ -111,29 +111,40 @@ async def clock_offset(base: str, rounds: int) -> dict[str, float]:
     return {k: round(v, 6) for k, v in best.items()}
 
 
-async def read_events(base: str, off: float, out: list[dict[str, Any]], info: dict[str, Any]) -> None:
-    """Receive every event of a live run; ``out`` gets ``{"event", "t_recv", "t_send"}`` (server clock).
+async def read_events(base: str, off: float, out: list[dict[str, Any]], info: dict[str, Any], retries: int = 20) -> None:
+    """Receive every event of a live run; ``out`` gets ``{"event", "t_recv", "t_send"}`` (server clock). A dropped
+    connection (a stalled tunnel) reconnects with ``resume_from`` / ``state_from`` as the page does; ``info["reconnects"]``
+    counts them.
 
     Example: see the module docstring.
     """
     import websockets
 
-    url = base.replace("http", "ws", 1) + "/ws?resume_from=0"
-    async with websockets.connect(url, max_size=None) as ws:
-        info["t_connect"] = time.time() + off
-        async for raw in ws:
-            t = time.time() + off
-            m = json.loads(raw)
-            if m["type"] == "hello":
-                info["hello"] = m
-            elif m["type"] == "event":
-                out.append({"event": m["event"], "t_recv": t, "t_send": m.get("t_send")})
-            elif m["type"] == "state":
-                info["state_rows"] = info.get("state_rows", 0) + len(m["rows"])
-                info.setdefault("state_lag_ms", []).extend(round(1000 * (t - r["t_wall"]), 1) for r in m["rows"])
-            elif m["type"] == "end":
-                info["end"] = m
-                return
+    info.setdefault("reconnects", 0)
+    for attempt in range(retries + 1):
+        nxt = out[-1]["event"]["seq"] + 1 if out else 0
+        url = base.replace("http", "ws", 1) + f"/ws?resume_from={nxt}&state_from={info.get('state_rows', 0)}"
+        try:
+            async with websockets.connect(url, max_size=None) as ws:
+                t_conn = time.time() + off
+                async for raw in ws:
+                    t = time.time() + off
+                    m = json.loads(raw)
+                    if m["type"] == "hello":
+                        info["hello"] = m
+                    elif m["type"] == "event":
+                        out.append({"event": m["event"], "t_recv": t, "t_send": m.get("t_send"), "t_conn": t_conn})
+                    elif m["type"] == "state":
+                        info["state_rows"] = info.get("state_rows", 0) + len(m["rows"])
+                        info.setdefault("state_lag_ms", []).extend(round(1000 * (t - r["t_wall"]), 1) for r in m["rows"])
+                    elif m["type"] == "end":
+                        info["end"] = m
+                        return
+        except (OSError, websockets.exceptions.WebSocketException) as e:
+            info["reconnects"] += 1
+            info.setdefault("disconnects", []).append({"t": round(time.time() + off, 3), "error": f"{type(e).__name__}: {e}"[:200]})
+            await asyncio.sleep(min(1.0 + attempt, 5.0))
+    raise RuntimeError(f"gave up after {retries} reconnects")
 
 
 async def read_mjpeg(base: str, camera: str, off: float, out: list[dict[str, Any]], info: dict[str, Any],
@@ -175,14 +186,16 @@ async def measure(a: argparse.Namespace) -> dict[str, Any]:
     if a.camera:
         tasks.append(asyncio.create_task(read_mjpeg(base, a.camera, clk["offset_s"], frames, info, a.video_s)))
     await asyncio.wait_for(asyncio.gather(*tasks), timeout=a.timeout_s)
-    live = [e for e in evs if e["event"]["t_wall"] >= info["t_connect"]]  # emitted while connected
+    live = [e for e in evs if e["event"]["t_wall"] >= e["t_conn"]]  # emitted while connected (no reconnect backlog)
     lat = [round(1000 * (e["t_recv"] - e["event"]["t_wall"]), 2) for e in live]
     srv = [round(1000 * (e["t_send"] - e["event"]["t_wall"]), 2) for e in live if e["t_send"] is not None]
-    return {"url_host_is_loopback": "127.0.0.1" in base or "localhost" in base, "clock": clk,
+    return {"url": base, "clock": clk,
             "n_events": len(evs), "n_events_live": len(live), "latency_ms": percentiles(lat),
             "latency_server_side_ms": percentiles(srv),
             "state_rows": info.get("state_rows", 0), "state_lag_ms": percentiles(info.get("state_lag_ms", [])),
-            "end": info.get("end"), "camera": a.camera, "video": frame_stats(frames, a.every_n),
+            "end": info.get("end"), "reconnects": info.get("reconnects", 0), "disconnects": info.get("disconnects", []),
+            "camera": a.camera, "video": frame_stats(frames, a.every_n),
+            "frames": [{k: f[k] for k in ("name", "t_recv", "mtime", "bytes")} for f in frames],
             "received": [e["event"] for e in evs]}  # fmt: skip
 
 
@@ -239,7 +252,7 @@ def main(argv: list[str] | None = None) -> int:
     if a.out:
         Path(a.out).parent.mkdir(parents=True, exist_ok=True)
         Path(a.out).write_text(json.dumps(rep, indent=1))
-    print(json.dumps({k: v for k, v in rep.items() if k != "received"}, indent=1))
+    print(json.dumps({k: v for k, v in rep.items() if k not in ("received", "frames")}, indent=1))
     return 0
 
 
