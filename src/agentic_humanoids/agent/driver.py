@@ -56,7 +56,8 @@ class AgentDriver:
     """Provider-agnostic agent driver.
 
     ``reachability`` is the injected issue-037 callback ``(skill_id, SceneObject) -> bool | None`` (default: the
-    scene graph's ``reachable`` flag). ``registry`` defaults to the profile in ``cfg``.
+    scene graph's ``reachable`` flag). ``registry`` defaults to the profile in ``cfg``; ``cfg.executable_skills`` /
+    ``cfg.extra_accepts`` are applied to it (:meth:`~agentic_humanoids.agent.semantics.AgentRegistry.for_deployment`).
 
     Example:
         >>> from agentic_humanoids.agent.llm.mock import MockProvider
@@ -74,7 +75,9 @@ class AgentDriver:
         reachability: Reachability | None = None,
     ):
         self.cfg = cfg or load_agent_config()
-        self.registry = registry or load_agent_registry(self.cfg.registry_profile)
+        self.registry = (registry or load_agent_registry(self.cfg.registry_profile)).for_deployment(
+            self.cfg.executable_skills, self.cfg.extra_accepts
+        )  # deployment settings (G1: the sort runs the planned place; cube / bucket classes); no-op by default
         self.provider = provider
         self.reachability = reachability
 

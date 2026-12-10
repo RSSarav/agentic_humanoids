@@ -1,7 +1,8 @@
 """API-3 for picks (082 NL tabletop pick, 083 ball-to-basket): perceivers + an ``InstructionRuntime`` over the pick runtime.
 
-``orchestrator.execute_instruction.execute_instruction`` runs unchanged: perceive -> replayed agent (pre-built outputs,
-no live LLM) -> ground (object id -> numeric target from the scene graph) -> API-2 per step. The executor calls
+``orchestrator.execute_instruction.execute_instruction`` runs unchanged: perceive -> agent (the provider named by the
+call's ``AgentCallConfig``, default ``replay``: pre-built outputs) -> ground (object id -> numeric target from the scene
+graph) -> API-2 per step. The executor calls
 ``orchestrator.execute_skill.execute_skill``, which dispatches ``PICK_SKILLS`` to :mod:`.execute` (registration), on an
 ``OrchestratorRuntime`` whose ``extra["pick"]`` is the :class:`~.execute.PickRuntime`; steps run without a simulator
 reset in between (the held object carries over from ``pick_side_table`` to ``place``).
@@ -13,9 +14,13 @@ Perceivers (``perceive() -> SceneGraph`` + ``tier``):
   the configured backend (``oracle`` by default; 082). Object metadata of the pick scene is added to the perception
   config in-process (perception's yaml lists the 065 objects only).
 
-Both set ``reachable`` with :func:`pick_reachable` (the pick skill walks up first, so reachability includes the approach).
-The agent registry is the ``all_skills`` profile; for the executed ball-to-basket the orchestrator's engineering
-``place`` is marked executable in-process (:func:`agent_registry`; ``place`` is not in ``skills.yaml``).
+Both set ``reachable`` with :func:`pick_reachable` (the pick skill walks up first, so reachability includes the approach);
+in the sort scene the buckets are reachable too (:func:`sort_bucket_ids`: they stand at M0a reach-map sites, chosen so
+``place`` reaches them from the sort stance, also beside or behind the pelvis where the pick band ends).
+The agent registry is the ``all_skills`` profile. ``place`` is a catalogue entry with status ``planned`` (plan-only for
+the plan-mode validator); the executed ball-to-basket and the sort run it with the orchestrator's engineered executor
+through the agent config ``executable_skills=[place]`` (``place_executable=True`` here; ``configs/pipeline_sort.yaml``
+for the sort), which leaves its status and every text the agent sees unchanged (ticket G1).
 
 Example (CPU fake runtime, replayed case ``multi_006`` = pick the red ball, place it in the basket). The kinematic fake
 walks exactly the reference distance, so the example selects walks by their reference displacement at gain 1.0; the
@@ -43,7 +48,6 @@ shipped ``approach.walk_select: calibrated`` and ``first_walk_gain`` model SONIC
 
 from __future__ import annotations
 
-import dataclasses
 from pathlib import Path
 from typing import Any
 
@@ -51,8 +55,8 @@ import numpy as np
 
 from agentic_humanoids.orchestrator.pick.execute import PickRuntime
 
-__all__ = ["GTPickPerceiver", "LiveTabletopPerceiver", "SortCameraPerceiver", "pick_reachable", "agent_registry",
-           "make_pick_instruction_runtime", "pick_perception_config", "sort_perception_config"]  # fmt: skip
+__all__ = ["GTPickPerceiver", "LiveTabletopPerceiver", "SortCameraPerceiver", "pick_reachable", "sort_bucket_ids", "agent_overrides",
+           "agent_registry", "make_pick_instruction_runtime", "pick_perception_config", "sort_perception_config"]  # fmt: skip
 
 #: approach-inclusive pick reachability (robot_base): the pick skills walk up to the object first
 REACH_BAND = {"x": (0.0, 2.0), "y": (-0.60, 0.60), "z": (0.0, 1.20)}
@@ -69,8 +73,25 @@ def pick_reachable(centroid_rb) -> bool:
     return bool(all(REACH_BAND[k][0] <= c[i] <= REACH_BAND[k][1] for i, k in enumerate("xyz")))
 
 
-def _with_reach(graph: Any) -> Any:
-    objs = [o.model_copy(update={"reachable": pick_reachable(o.centroid)}) for o in graph.objects]
+def sort_bucket_ids(spec: Any) -> set[str]:
+    """Container ids of a sort scene (``spec.extras["sort"]`` set): buckets at M0a reach-map sites, placed so that
+    ``place`` reaches them from the sort stance. Empty for every other scene.
+
+    Example:
+        >>> from agentic_humanoids.orchestrator.pick.config import load_pick_config
+        >>> from agentic_humanoids.orchestrator.pick.scenes import task_scene
+        >>> sorted(sort_bucket_ids(task_scene(load_pick_config(), "t200_sort", layout=0)))
+        ['bucket_blue', 'bucket_green', 'bucket_red']
+        >>> sort_bucket_ids(task_scene(load_pick_config(), "t083", layout=0))
+        set()
+    """
+    ex = getattr(spec, "extras", None) or {}
+    return set(ex.get("containers") or {}) if ex.get("sort") else set()
+
+
+def _with_reach(graph: Any, spec: Any = None) -> Any:
+    placed = sort_bucket_ids(spec)
+    objs = [o.model_copy(update={"reachable": pick_reachable(o.centroid) or o.object_id in placed}) for o in graph.objects]
     return graph.model_copy(update={"objects": objs})
 
 
@@ -99,7 +120,7 @@ class GTPickPerceiver:
             >>> GTPickPerceiver.tier
             'gt (privileged simulator state)'
         """
-        return _with_reach(self.sim.ground_truth_scene_graph())
+        return _with_reach(self.sim.ground_truth_scene_graph(), getattr(self.sim, "spec", None))
 
 
 def pick_perception_config(spec: Any, backend: str = "oracle", overrides: list[str] | None = None) -> Any:
@@ -177,7 +198,7 @@ class LiveTabletopPerceiver:
         frame = self.grab_frame()
         r = localize_tabletop(frame, self.pcfg, self.backend)
         self.last_frame, self.last_result = frame, r
-        return _with_reach(r.scene_graph)
+        return _with_reach(r.scene_graph, self.sim.spec)
 
     def grab_frame(self) -> Any:
         """A fresh camera frame (render hold, grab; simulator truth kept in ``extra["sim_gt"]`` for evaluation only),
@@ -266,7 +287,7 @@ class SortCameraPerceiver:
         Example: see the class docstring.
         """
         g = self.camera.perceive()
-        gt = _with_reach(self.sim.ground_truth_scene_graph())
+        gt = _with_reach(self.sim.ground_truth_scene_graph(), getattr(self.sim, "spec", None))
         fixtures = [o for o in gt.objects if o.class_name in self.fixture_classes]
         cam = [o for o in g.objects if o.class_name not in self.fixture_classes]
         ids = {o.object_id for o in cam} | {o.object_id for o in fixtures}
@@ -333,47 +354,61 @@ class SortCameraPerceiver:
         return self.camera.errors_mm()
 
 
-def agent_registry(place_executable: bool = False) -> Any:
-    """Agent registry ``all_skills``; with ``place_executable`` the orchestrator's engineering ``place`` (not in
-    ``skills.yaml``) is marked executable in-process so a pick -> place plan runs instead of stopping as plan-only.
+def agent_overrides(place_executable: bool = False) -> list[str]:
+    """Agent config overrides of a pick runtime: the ``all_skills`` profile, plus ``executable_skills=[place]`` when the
+    orchestrator's engineered ``place`` runs (a catalogue entry with status ``planned``; status and text unchanged).
 
     Example:
-        >>> agent_registry().get("place").executable, agent_registry(True).get("place").executable
-        (False, True)
+        >>> agent_overrides(), agent_overrides(True)
+        (['registry_profile=all_skills'], ['registry_profile=all_skills', 'executable_skills=[place]'])
+    """
+    return ["registry_profile=all_skills", *(["executable_skills=[place]"] if place_executable else [])]
+
+
+def agent_registry(place_executable: bool = False) -> Any:
+    """Agent registry of a pick runtime (:func:`agent_overrides` applied): ``all_skills``; ``place`` executable when
+    ``place_executable``, with its catalogue status and description (no in-process patch).
+
+    Example:
+        >>> r0, r1 = agent_registry(), agent_registry(True)
+        >>> r0.get("place").executable, r1.get("place").executable, r1.get("place").status
+        (False, True, 'planned')
     """
     from agentic_humanoids.agent import load_agent_registry
+    from agentic_humanoids.agent.config import load_agent_config
 
-    reg = load_agent_registry("all_skills")
-    if place_executable:
-        s = reg.skills["place"]
-        reg.skills["place"] = dataclasses.replace(s, in_registry=True, status="experimental",
-                                                  description=s.description + " (orchestrator.pick engineering place)")  # fmt: skip
-    return reg
+    cfg = load_agent_config(agent_overrides(place_executable))
+    return load_agent_registry(cfg.registry_profile).for_deployment(cfg.executable_skills, cfg.extra_accepts)
 
 
 def make_pick_instruction_runtime(prt: PickRuntime, perceiver: Any, *, runs_dir: str | Path | None = None, retry: Any = None,
                                   place_executable: bool = False, golden_dir: str | None = None) -> Any:  # fmt: skip
     """``InstructionRuntime`` whose executor is API-2 (``execute_skill`` -> pick dispatch) on the pick runtime.
 
+    The agent is the provider of each call's ``AgentCallConfig`` (default ``replay`` over the golden store, ``golden_dir``
+    when the call names none), with :func:`agent_overrides` (``all_skills``; ``place`` executable when
+    ``place_executable``) applied before the call's own ``overrides``.
+
     Example:
         >>> make_pick_instruction_runtime.__name__
         'make_pick_instruction_runtime'
     """
-    from agentic_humanoids.agent import AgentDriver, GoldenSet
-    from agentic_humanoids.agent.llm.replay import ReplayProvider
-    from agentic_humanoids.orchestrator.execute_instruction import InstructionRuntime
+    from agentic_humanoids.orchestrator.execute_instruction import InstructionRuntime, _default_driver
     from agentic_humanoids.orchestrator.execute_skill import OrchestratorRuntime, execute_skill
     from agentic_humanoids.orchestrator.retry import load_retry_policy
 
     orch = OrchestratorRuntime(sim=prt.sim, cfg=prt.ocfg, press_source=None, extra={"pick": prt})  # type: ignore[arg-type]
     rd = Path(runs_dir) if runs_dir is not None else None
-    reg = agent_registry(place_executable)
+    deploy = agent_overrides(place_executable)
 
     def ex(req, k: int):
         return execute_skill(req, orch, run_dir=None if rd is None else rd / f"step{k}_{req.skill_id}")
 
-    def driver(cfg: Any) -> Any:
-        return AgentDriver(ReplayProvider(store=GoldenSet.load(cfg.golden_dir or golden_dir)), registry=reg)
+    def driver(call: Any) -> Any:
+        upd: dict[str, Any] = {"overrides": [*deploy, *call.overrides]}
+        if call.provider == "replay" and golden_dir and not (call.golden_dir or call.cassette):
+            upd["golden_dir"] = golden_dir
+        return _default_driver(call.model_copy(update=upd))
 
     return InstructionRuntime(perceiver=perceiver, executor=ex, sim=prt.sim, retry=retry or load_retry_policy(["benchmark_mode=true"]),
                               runs_dir=rd, driver_factory=driver, timeouts_s=dict(prt.ocfg.state_timeouts_s), config=prt.ocfg)  # fmt: skip

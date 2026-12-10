@@ -41,7 +41,7 @@ The module READMEs have the details. This is the short version.
 
 | You want to… | Touch | Test with |
 |---|---|---|
-| Add a skill | `configs/skills.yaml` (catalogue v2, the single source of truth) and `configs/skill_semantics.yaml` (agent-facing, owned by `agent`), a constraint preset in `configs/motiongen/constraint_presets.yaml` / a pipeline in `motiongen`, a success detector in `sim`, and the execution path in `orchestrator` if the skill is not a plain reach | `tests/unit` registry and agent tests, then a `sim` test on one GPU |
+| Add a skill | `configs/skills.yaml` (catalogue v2, the single source of truth: generation, `executor.kind`, detector, and the agent-facing `agent` + `semantics`), a constraint preset in `configs/motiongen/constraint_presets.yaml` / a pipeline in `motiongen`, a success detector in `sim`, and the execution path in `orchestrator` if the skill is not a plain reach | `tests/unit` registry and agent tests, then a `sim` test on one GPU |
 | Add a perception backend | `src/agentic_humanoids/perception/` and register it under `perception.backend` in `configs/perception.yaml`. Downstream code must stay backend-agnostic | `tests/unit/test_perception*` |
 | Add an agent provider or tool | `src/agentic_humanoids/agent/`. Tools derive from the skill registry, and the agent outputs ids only (never numbers) | agent unit tests with replayed outputs. `llm`-marked tests never run in CI |
 | Add a metric, gate or sweep | `src/agentic_humanoids/eval/`, `configs/eval_gates.yaml`, `configs/experiments/` | `tests/unit/test_eval*`, `tests/contract/test_eval_regression.py` |

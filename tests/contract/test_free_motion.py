@@ -113,7 +113,7 @@ def test_api2_free_motion_on_the_kinematic_fake(tmp_path):
     from agentic_humanoids.orchestrator.executors import kind_for_skill
     from agentic_humanoids.orchestrator.skill_executors import get_skill_executor
 
-    # dispatched as executor kind free_motion (configs/orchestrator_executors.yaml, = the catalogue's executor.kind)
+    # dispatched as executor kind free_motion (the catalogue configs/skills.yaml executor.kind; ticket G1)
     assert kind_for_skill("free_motion")[0].name == "free_motion" and get_skill_executor("free_motion") is None
     assert executor_path("free_motion") == "free_motion"
     rt = make_fake_runtime()

@@ -3,7 +3,7 @@
 A registered executor is ``executor(req: SkillRequest, runtime, *, run_dir) -> ExecutionResult``; an optional
 ``validator(req) -> ErrorInfo | None`` replaces API-2's target checks for that skill. ``execute_skill`` and
 ``validate_request`` consult this registry before the built-in skills, so registering under a built-in id overrides it.
-For the agent to choose the skill, it also needs an entry in ``configs/skills.yaml`` (+ ``configs/skill_semantics.yaml``).
+For the agent to choose the skill, it also needs an entry in ``configs/skills.yaml`` (``agent`` + ``semantics``).
 
 Example (a stand-in ``wave`` skill on the kinematic fake):
     >>> from agentic_humanoids.orchestrator.execute_skill import execute_skill

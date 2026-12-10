@@ -1,0 +1,131 @@
+{
+ "schema_version": "1",
+ "stamp_s": 0.0,
+ "frame": "robot_base",
+ "objects": [
+  {
+   "object_id": "bucket_red",
+   "class": "basket",
+   "color_name": "red",
+   "centroid": [
+    0.11650000000000005,
+    -0.4347,
+    0.581
+   ],
+   "extents": [
+    0.24400000000000002,
+    0.24400000000000002,
+    0.16199999999999998
+   ],
+   "normal": null,
+   "distance_m": 0.4500403759664237,
+   "bearing_deg": -74.99723479007137,
+   "reachable": true,
+   "visible_fraction": 1.0
+  },
+  {
+   "object_id": "bucket_green",
+   "class": "basket",
+   "color_name": "green",
+   "centroid": [
+    -0.2,
+    0.3464,
+    0.381
+   ],
+   "extents": [
+    0.24400000000000002,
+    0.24400000000000002,
+    0.16199999999999998
+   ],
+   "normal": null,
+   "distance_m": 0.39999119990319787,
+   "bearing_deg": 120.00072778082736,
+   "reachable": true,
+   "visible_fraction": 1.0
+  },
+  {
+   "object_id": "bucket_blue",
+   "class": "basket",
+   "color_name": "blue",
+   "centroid": [
+    0.11650000000000005,
+    0.4347,
+    0.581
+   ],
+   "extents": [
+    0.24400000000000002,
+    0.24400000000000002,
+    0.16199999999999998
+   ],
+   "normal": null,
+   "distance_m": 0.4500403759664237,
+   "bearing_deg": 74.99723479007137,
+   "reachable": true,
+   "visible_fraction": 1.0
+  },
+  {
+   "object_id": "cube_red",
+   "class": "cube",
+   "color_name": "red",
+   "centroid": [
+    0.33319907327301546,
+    -0.12376979365903992,
+    0.911
+   ],
+   "extents": [
+    0.06,
+    0.06,
+    0.1
+   ],
+   "normal": null,
+   "distance_m": 0.35544420694730366,
+   "bearing_deg": -20.37796712876914,
+   "reachable": true,
+   "visible_fraction": 1.0
+  },
+  {
+   "object_id": "cube_green",
+   "class": "cube",
+   "color_name": "green",
+   "centroid": [
+    0.3341088506196437,
+    0.1976978671376387,
+    0.911
+   ],
+   "extents": [
+    0.06,
+    0.06,
+    0.1
+   ],
+   "normal": null,
+   "distance_m": 0.38821794231224144,
+   "bearing_deg": 30.613521970253835,
+   "reachable": true,
+   "visible_fraction": 1.0
+  },
+  {
+   "object_id": "cube_blue",
+   "class": "cube",
+   "color_name": "blue",
+   "centroid": [
+    0.31549582906585594,
+    0.05533175598000681,
+    0.911
+   ],
+   "extents": [
+    0.06,
+    0.06,
+    0.1
+   ],
+   "normal": null,
+   "distance_m": 0.32031113214776474,
+   "bearing_deg": 9.947386746978024,
+   "reachable": true,
+   "visible_fraction": 1.0
+  }
+ ],
+ "robot": {
+  "pelvis_height": 0.778,
+  "heading_rad": 0.0
+ }
+}

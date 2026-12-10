@@ -202,7 +202,7 @@ class RotateWristConfig(ConfigModel):
 
 @functools.lru_cache(maxsize=1)
 def agent_angle_bound_deg() -> float:
-    """Largest ``|angle_deg|`` a request may carry: the ``maximum`` of ``angle_deg`` in ``configs/skill_semantics.yaml``
+    """Largest ``|angle_deg|`` a request may carry: the ``maximum`` of ``angle_deg`` in ``configs/skills.yaml``
     (``rotate_wrist.arguments``), the one source the agent tool schema and this skill's validation share.
 
     Example:
@@ -279,7 +279,7 @@ def parse_rotate_wrist(options: dict[str, Any], cfg: RotateWristConfig | None = 
     """Check ``SkillRequest.options`` -> ``({side, axis, angle_deg | None, target_deg | None}, None)`` or ``(None, error)``.
 
     Exactly one of ``angle_deg`` (relative) / ``target_deg`` (absolute) must be a finite number; ``|angle_deg|`` must
-    not exceed :func:`agent_angle_bound_deg` (``configs/skill_semantics.yaml``). Errors are ``INVALID_REQUEST`` with ``detail.reason``.
+    not exceed :func:`agent_angle_bound_deg` (``configs/skills.yaml`` ``rotate_wrist.semantics``). Errors are ``INVALID_REQUEST`` with ``detail.reason``.
 
     Example:
         >>> parse_rotate_wrist({"side": "right", "axis": "roll", "angle_deg": 90})[0]
@@ -588,12 +588,15 @@ def execute_rotate_wrist(req: SkillRequest, runtime: Any, *, run_dir: Any = None
 
 
 def register_rotate_wrist() -> None:
-    """Register ``rotate_wrist`` in the API-2 executor registry (done when ``agentic_humanoids.orchestrator`` is imported).
+    """Register ``rotate_wrist`` in the API-2 override layer (``skill_executors``). Not done at import since ticket G1:
+    API-2 runs ``rotate_wrist`` through its catalogue executor kind ``mechanical``, which calls the same validator and
+    executor; this is for callers that want the override layer explicitly.
 
     Example:
-        >>> from agentic_humanoids.orchestrator.skill_executors import registered_skills
+        >>> from agentic_humanoids.orchestrator.skill_executors import registered_skills, unregister_skill_executor
         >>> register_rotate_wrist(); "rotate_wrist" in registered_skills()
         True
+        >>> unregister_skill_executor("rotate_wrist")
     """
     from agentic_humanoids.orchestrator.skill_executors import register_skill_executor
 

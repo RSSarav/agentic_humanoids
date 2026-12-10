@@ -2,7 +2,7 @@
   "$defs": {
     "AgentExposure": {
       "additionalProperties": false,
-      "description": "How the agent sees the skill.\n\nExample:\n    >>> AgentExposure(enabled=True, description=\"press\", required_arguments=[\"target_xyz\"]).enabled\n    True",
+      "description": "How the agent sees the skill: ``enabled`` is the one switch for profile ``p0`` (planned / unsupported skills\ncannot be enabled), ``description`` the tool text, ``required_arguments`` the request inputs (version-1 field).\n\nExample:\n    >>> AgentExposure(enabled=True, description=\"press\", required_arguments=[\"target_xyz\"]).enabled\n    True",
       "properties": {
         "description": {
           "anyOf": [
@@ -34,8 +34,51 @@
     },
     "AgentSemantics": {
       "additionalProperties": false,
-      "description": "Planning predicates (filled when ``configs/skill_semantics.yaml`` merges in, ticket G1).\n\nExample:\n    >>> AgentSemantics(requires=[\"hand_free\"]).effects\n    []",
+      "description": "What the agent may assume about a skill (ticket G1: the former ``configs/skill_semantics.yaml`` entry).\n\n``accepts_classes``: scene-graph ``class_name`` values the skill can target (``\"*\"`` = any; ``[]`` = the step takes\nno object). ``requires`` / ``effects``: predicates of the closed vocabulary (the catalogue's top-level\n``predicates``); the LLM never authors them, the agent's validator executes them. ``arguments``: JSON-schema\nproperties of the skill's loop tool: the tool's only arguments for an object-less skill (``rotate_wrist``), optional\n\"how\" choices next to ``object_id`` for an object skill (``place`` ``release_point``); ``{}`` = an object-less tool\nwith no arguments (``return_to_ready``), ``None`` = no argument block. ``arguments_required``: the tool schema's\n``required`` (``None`` = every argument; object-less skills only). ``deployment_only``: visible only when a\ndeployment enables the skill (``walk_to``), never through the ``all_skills`` profile.\n\nExample:\n    >>> AgentSemantics(requires=[\"hand_free\"]).effects, AgentSemantics().accepts_classes\n    ([], ['*'])\n    >>> AgentSemantics(accepts_classes=[], arguments={\"side\": {\"type\": \"string\"}}, arguments_required=[\"side\"]).arguments_required\n    ['side']\n    >>> try:\n    ...     AgentSemantics(accepts_classes=[\"box\"], arguments={\"h\": {\"type\": \"number\"}}, arguments_required=[\"h\"])\n    ... except ValueError as e:\n    ...     \"optional\" in str(e)\n    True",
       "properties": {
+        "accepts_classes": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Accepts Classes",
+          "type": "array"
+        },
+        "arguments": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Arguments"
+        },
+        "arguments_required": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Arguments Required"
+        },
+        "deployment_only": {
+          "default": false,
+          "title": "Deployment Only",
+          "type": "boolean"
+        },
         "effects": {
           "items": {
             "type": "string"
@@ -76,7 +119,7 @@
     },
     "ExecutorRef": {
       "additionalProperties": false,
-      "description": "Which executor kind runs the skill (orchestrator; registry of kinds arrives in M4) and its timing limits.\n\nExample:\n    >>> ExecutorRef(kind=\"generated_reach\").slow_down_range\n    (1.0, 3.0)",
+      "description": "Which executor kind runs the skill and its timing limits. API-2 dispatch reads ``kind`` and ``params`` from\nhere (``orchestrator.executors.kind_for_skill``, ticket G1); the kind must be registered in\n``orchestrator.executors``.\n\nExample:\n    >>> ExecutorRef(kind=\"generated_reach\").slow_down_range\n    (1.0, 3.0)",
       "properties": {
         "kind": {
           "title": "Kind",

@@ -30,6 +30,7 @@ __all__ = [
     "resolve_spatial",
     "candidates_for",
     "class_of_word",
+    "mentions_plural",
 ]
 
 
@@ -104,6 +105,23 @@ def class_of_word(word: str, cfg: AgentConfig) -> str | None:
         if word in words:
             return cls
     return None
+
+
+def mentions_plural(clause: str, class_name: str, cfg: AgentConfig) -> bool:
+    """True if ``clause`` names ``class_name`` in the plural: the class or one of its ``class_synonyms`` words plus a
+    ``plural_suffixes`` ending ("the cubes", "the bins"). The validator reads that as a collective reference.
+
+    Example:
+        >>> from agentic_humanoids.agent.config import load_agent_config
+        >>> cfg = load_agent_config()
+        >>> mentions_plural("Sort the cubes into the buckets by colour.", "cube", cfg)
+        True
+        >>> mentions_plural("Put the blocks in the bins", "bucket", cfg), mentions_plural("Press the button", "button", cfg)
+        (True, False)
+    """
+    toks = set(tokenize(clause, cfg))
+    words = {class_name, *cfg.class_synonyms.get(class_name, [])}
+    return any(w + suf in toks for w in words for suf in cfg.plural_suffixes)
 
 
 def _gap_unique(vals: list[tuple[float, SceneObject]], tol: float) -> SceneObject | None:

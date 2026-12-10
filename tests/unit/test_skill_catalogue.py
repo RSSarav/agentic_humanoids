@@ -34,8 +34,12 @@ def cat() -> Catalogue:
     return load_catalogue()
 
 
+#: G1: the engineered skills that were only in configs/skill_semantics.yaml / orchestrator_executors.yaml (after M3's free_motion)
+G1_IDS = ["place", "return_to_ready", "shift_stance"]
+
+
 def test_catalogue_has_the_v1_skills_then_the_new_ones_in_order(cat):
-    assert list(cat.skills) == IDS + NEW_IDS
+    assert list(cat.skills) == IDS + NEW_IDS + G1_IDS
     assert yaml.safe_load((REPO / "configs/skills.yaml").read_text())["version"] == 2
 
 
@@ -49,11 +53,13 @@ def test_legacy_view_equals_the_version1_registry_entry(cat, sid):
 
 def test_registry_reads_through_the_legacy_view_and_refs_resolve_identically():
     new, old = load_registry(), load_registry(V1)
-    assert list(new.skills) == list(old.skills) + NEW_IDS
+    assert list(new.skills) == list(old.skills) + NEW_IDS + G1_IDS   # M3 free_motion, then G1's engineered skills
     assert all(new.skills[k] == old.skills[k] for k in old.skills)
-    v1_refs = {k: [u for u in v if u.split(":")[0] not in NEW_IDS] for k, v in new.validate_refs().items()}
+    assert all(new.skills[k].status == "planned" and not new.skills[k].generates for k in G1_IDS)
+    added = NEW_IDS + G1_IDS
+    v1_refs = {k: [u for u in v if u.split(":")[0] not in added] for k, v in new.validate_refs().items()}
     assert v1_refs == old.validate_refs()
-    assert {k: v for k, v in new.dump()["skills"].items() if k not in NEW_IDS} == old.dump()["skills"]
+    assert {k: v for k, v in new.dump()["skills"].items() if k not in added} == old.dump()["skills"]
     assert [s.skill_id for s in new.list(for_agent=True, include_experimental=True)] == [
         s.skill_id for s in old.list(for_agent=True, include_experimental=True)]
     for alias in ("kick", "turn the wrist", "dance", "walk up to", "grab the cup"):

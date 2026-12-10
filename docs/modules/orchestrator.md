@@ -125,7 +125,7 @@ the pick runtimes feed a `StateSampler` (`state.jsonl`) and the run video emits 
 before `task_complete`) and stamps `video_frame` on every event (schema: [schemas.md](schemas.md#ui-events-m7)). `agent_env.SkillToolEnv` is the agent loop's
 `ToolEnv` over API-2 (each tool call -> one `execute_skill` on the same runtime), so the agent drives `rotate_wrist`,
 `pick_side_table` and `place` in sim. `free_motion` (M3, `executors/free_motion.py`,
-`configs/orchestrator_free_motion.yaml`) is executor kind `free_motion` (`configs/orchestrator_executors.yaml`): `options={"text": str}` -> API-1
+`configs/orchestrator_free_motion.yaml`) is executor kind `free_motion` (`configs/skills.yaml` `executor.kind`): `options={"text": str}` -> API-1
 `MotionRequest(text=..., target=None)` (HTTP by default) placed at the measured pelvis -> SONIC tracking with
 `fall_guard` (`ABORTED` / `ROBOT_FELL` on a fall); metrics `success`, `fell`, `duration_s`, `mpjpe_l_mm`
 (root-relative), `mpjpe_g_mm`; prompt fidelity is not measured. A pick that executed without success (`TASK_FAILED`) carries an error since
@@ -237,17 +237,18 @@ cube pick -> place grid, results in `src/agentic_humanoids/orchestrator/pick/REA
 result in `orchestrator/pick/README.md`). Always cap BLAS threads
 (`OMP_NUM_THREADS`).
 
-API-2 dispatch (plan M4): `configs/orchestrator_executors.yaml` maps each skill id to an executor kind
+API-2 dispatch (plan M4, G1): the `executor` section of each `configs/skills.yaml` entry gives its executor kind
 (`generated_reach`, with `params.grasp` for the attachment-grasp picks; `engineered_place`; `walk`; `named_clip`;
-`ready` = `return_to_ready`, the arms back to the clip's standing pose between pick / place pairs; `free_motion`, M3); a new kind is
-registered with `orchestrator.executors.register_executor_kind`. Ids not in the map keep the press path and its errors
+`ready` = `return_to_ready`, the arms back to the clip's standing pose between pick / place pairs, its params the ready
+numbers; `mechanical` = `rotate_wrist`; `walk_bank_step` = `shift_stance`; `free_motion`, M3); a new kind is
+registered with `orchestrator.executors.register_executor_kind`. Ids without an executor keep the press path and its errors
 (`UNKNOWN_SKILL` vs `INVALID_REQUEST` `skill_not_executable`). New skills can still plug in through
 `orchestrator.skill_executors.register_skill_executor(skill_id, run, validate=None)`, which `execute_skill` and
 `validate_request` consult before the kinds, so API-2 and API-3 dispatch to the new executor unchanged (the agent also
 needs the skill in `configs/skills.yaml`). `orchestrator.world.world_state(sim, prev)` builds a `schemas.WorldState`
 (objects, containers, which hand holds what; simulator ground truth) between skills. The scripted colour sort (plan M5,
 `orchestrator.pick.sort.run_scripted_sort`, `scripts/orchestrator/sort_run.py`) runs pick -> place -> ready per cube. The whole pipeline is wired
-from `configs/pipeline.yaml` by `orchestrator.pipeline.build_pipeline` (see [getting_started](../getting_started.md#6-the-whole-pipeline-end-to-end)).
+from `configs/pipeline.yaml` (`task: button | pick | sort`; the sort in plan mode: `configs/pipeline_sort.yaml`) by `orchestrator.pipeline.build_pipeline` (see [getting_started](../getting_started.md#6-the-whole-pipeline-end-to-end)).
 
 ## Limitations
 
