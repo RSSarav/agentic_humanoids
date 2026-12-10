@@ -1,13 +1,14 @@
 # Quick-action buttons of the live real-G1 page (python -m agentic_humanoids.ui --real; src/agentic_humanoids/real/quick_actions.py).
-# Each button posts into the chat like a typed command and runs scripts/real/ui_run.py --action <name>: approval card
-# (approval mode) -> the action -> sim gate -> approval card -> robot, exactly like a planned step.
+# Each button posts into the chat like a typed command and runs scripts/real/ui_run.py --action <name>:
+# the action (a joint motion: built + export checks, refused if they fail) -> approval card (approval mode) -> robot,
+# exactly like a planned step. No sim gate: the optional MuJoCo sim check is off by default and advisory.
 #
 # kind controller_start: the existing "scripts/real/g1_task.sh start" (WALK=1 controller: start control, the robot goes to
-#   the policy's standing pose). No reference motion exists, so the sim gate has nothing to check (the card says so).
+#   the policy's standing pose): approval only.
 # kind joint_motion: a short joint-space reference from the bank stance (real.capture.dc_stance_q29) to the listed
 #   joint targets (radians, MuJoCo/SDK joint names; every other joint stays at the stance), min-jerk ramp, then held;
-#   exported and checked like a press (real.executor.export_checked: joint limits / speed / gantry checks), sim-gated,
-#   pushed and streamed by g1_task.sh push / stream. The targets below are a first guess: CHECK the sim gate's video.
+#   exported and checked like a press (real.executor.export_checked: joint limits / speed / gantry checks), approved,
+#   pushed and streamed by g1_task.sh push / stream. The targets below are a first guess (opt in to the sim check to see it).
 config_version: 1
 actions:
   stand:

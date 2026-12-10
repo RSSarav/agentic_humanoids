@@ -151,7 +151,7 @@ class HarnessConfig(AHModel):
 
 class RealAskConfig(AHModel):
     """``real.ask``: perception questions on the head camera (``real.ask``; primitives in
-    ``configs/real/perception_tools.yaml``).
+    ``library/perception.yaml``).
 
     Example:
         >>> a = RealAskConfig(); a.grounder, a.preload, a.sensor_cards
@@ -179,7 +179,7 @@ class RealUIConfig(AHModel):
     runs_subdir: str = "runs/real"
     run_prefix: str = "ui_"
     execute: Literal["none", "push", "stream"] = "push"
-    sim_gate: bool = True
+    sim_gate: bool = False  # advisory sim check per run (header toggle); never blocks
     approval_default: bool = True
     extra_args: list[str] = Field(default_factory=list)
     camera_fps: float = Field(default=5.0, gt=0.0, le=30.0, allow_inf_nan=False)

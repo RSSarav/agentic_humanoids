@@ -125,9 +125,9 @@ class SafetyCfg(_M):
 
 
 class SimGateCfg(_M):
-    """MuJoCo sim2sim gate thresholds."""
+    """MuJoCo sim2sim check thresholds (off by default; advisory when on: see ``configs/real/g1_real.yaml``)."""
 
-    enabled: bool = True
+    enabled: bool = False
     timeout_s: float = 300.0
     window_s: float = 1.0
     max_reach_shortfall_m: float = 0.01

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""One real-G1 agent run for the live UI: instruction -> capture -> perceive -> Claude -> API-1 -> sim gate -> robot.
+"""One real-G1 agent run for the live UI: instruction -> capture -> perceive -> Claude -> API-1 -> checks -> approval -> robot.
 
 Started by the UI server (``python -m agentic_humanoids.ui --real``, ``ui.real_launcher.RealLauncher``) with the typed
 text (or a quick-action button: ``--action``); writes ``<out>/events.jsonl`` as each step happens
@@ -10,16 +10,19 @@ Steps (real mode; hosts from ``configs/real/hosts.env``, planning on this machin
   1. capture: RGB-D from ``rs_stream_server.py`` on PC2 (``AH_ROBOT_RS_HOST``; the stream the page shows: one
      RealSense user) + ``g1_task.sh capture-lowstate``; without it ``g1_task.sh capture`` (cam_stream.py / capture_rgbd.py)
   2. plan: ``real.plan.plan_instruction`` with events (perceive, Claude, each step's API-1 + export + checks)
-  3. sim gate per step with a reference folder: ``scripts/real/sim_gate.sh <step>`` (``sim_gate.enabled``)
+  3. optional, advisory MuJoCo sim check per step with a reference folder (``--sim-gate`` or ``sim_gate.enabled``;
+     OFF by default): ``scripts/real/sim_gate.sh <step>``; its result and numbers go on the approval card, it never
+     blocks (the instant joint-limit / speed / gantry export checks of step 2 do: a motion that fails them is refused)
   4. execute (``--execute``): ``none`` (print the command), ``push`` (copy to the robot; default), ``stream`` (push,
      then ``g1_task.sh stream <run>``: the robot MOVES; needs a STREAM=1 controller with streaming on)
-Approval mode (``--approval on``, the page's toggle): before the capture, each plan step and the execution the run
-waits for Approve / Reject (``real.approval``); a rejection goes back to Claude as feedback and it re-plans
-(``--max-replans``).
+Approval mode (``--approval on``, the page's toggle) is the ONLY blocking step: before a motion goes to the robot the
+run waits for Approve / Reject (``real.approval``); a rejection goes back to Claude as feedback and it re-plans
+(``--max-replans``). Sensors, perception and planning never wait for approval (they move nothing).
 Quick actions (``--action stand|raise_right_arm``, ``configs/real/quick_actions.yaml``): no capture / Claude; the
-fixed command goes through the same approval, checks, sim gate and execution.
+fixed command goes through the same checks, approval and execution (Stand: approval only).
 Dry run (``--dry-run``, no robot): the capture is a recorded frame (``--frames`` folder of rgbd.npz, or
-``--rgbd``/``--lowstate``) or the synthetic scene; no deploy writer, no sim gate, nothing sent to the robot.
+``--rgbd``/``--lowstate``) or the synthetic scene; no deploy writer (so no reference folder), no sim check, nothing
+sent to the robot; the approval card is still shown when the checks pass.
 
 Usage:
   <python> scripts/real/ui_run.py --instruction="touch the orange box" --out runs/real/ui_20261210_120000 [--dry-run]
@@ -52,7 +55,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--rgbd", default=None)
     ap.add_argument("--lowstate", default=None)
     ap.add_argument("--execute", choices=("none", "push", "stream"), default="push")
-    ap.add_argument("--no-gate", action="store_true", help="skip the sim gate (AH_SKIP_GATE=1 for push)")
+    ap.add_argument("--sim-gate", action="store_true",
+                    help="opt in: run the advisory MuJoCo sim check on each step (never blocks; shown on the approval card)")
+    ap.add_argument("--no-gate", action="store_true", help="no sim check even when configs/real/g1_real.yaml sim_gate.enabled")
     ap.add_argument("--approval", choices=("on", "off"), default="on",
                     help="approval mode at the start: wait for Approve / Reject in the page before each execution step")
     ap.add_argument("--max-replans", type=int, default=2, help="after a rejected step: re-plan with the user's note at most N times")
@@ -285,6 +290,45 @@ def run_init_checks(c) -> int:
     return 0 if r["ok"] else 1
 
 
+def advisory_gate_details(gates: dict):
+    """The approval card's advisory sim-check entry: ``"not run"`` or per step PASS / FAIL with failures and numbers.
+
+    >>> advisory_gate_details({})
+    'not run (opt in: --sim-gate)'
+    >>> advisory_gate_details({"step0": {"passed": False, "failures": ["reach short"], "metrics": {"tilt_deg": 3.1}}})
+    {'step0': {'result': 'FAIL (advisory)', 'failures': ['reach short'], 'numbers': {'tilt_deg': 3.1}}}
+    """
+    if not gates:
+        return "not run (opt in: --sim-gate)"
+    return {k: {"result": ("PASS" if g.get("passed") else "FAIL") + " (advisory)", "failures": list(g.get("failures") or []),
+                "numbers": dict(g.get("metrics") or {})} for k, g in gates.items()}  # fmt: skip
+
+
+def checks_text(summary: dict) -> str:
+    """The instant export checks (joint limits / speed / gantry; ``real.executor.export_checked``) of a summary.
+
+    >>> checks_text({"plan": {"safety": {"passed": True}}}), checks_text({"plan": {"safety": {"passed": False, "failures": ["x"]}}})
+    ('PASS', 'FAIL: x')
+    >>> checks_text({})
+    'not run (no motion planned)'
+    """
+    s = (summary.get("plan") or {}).get("safety") if isinstance(summary.get("plan"), dict) else None
+    if not s:
+        return "not run (no motion planned)"
+    return "PASS" if s.get("passed") else "FAIL: " + "; ".join(map(str, s.get("failures") or []))[:300]
+
+
+def dry_ready(summary: dict) -> bool:
+    """A dry run never writes a reference folder (no deploy writer), so ``summary["ready"]`` is False; this says
+    whether the plan WOULD be ready: it planned and its export checks passed.
+
+    >>> dry_ready({"status": "SUCCEEDED", "plan": {"safety": {"passed": True}}}), dry_ready({"status": "TASK_FAILED"})
+    (True, False)
+    """
+    s = (summary.get("plan") or {}).get("safety") if isinstance(summary.get("plan"), dict) else None
+    return summary.get("status") == "SUCCEEDED" and bool(s and s.get("passed")) and not summary.get("robot_problems")
+
+
 class Ctx:
     """What the steps of one run share."""
 
@@ -293,9 +337,10 @@ class Ctx:
         self.hosts, self.env, self.log, self.run_dir, self.name = hosts, env, log, run_dir, run_dir.name
 
     def sim_gate(self):
-        """The sim-gate function for ``RealRunEvents.gate`` (None in a dry run / disabled)."""
+        """The advisory sim-check function for ``RealRunEvents.gate``: None (not run) unless opted in (``--sim-gate`` or
+        ``sim_gate.enabled``), and never in a dry run or with ``--no-gate``."""
         a, cfg = self.a, self.cfg
-        if a.dry_run or not cfg.sim_gate.enabled or a.no_gate:
+        if a.dry_run or a.no_gate or not (a.sim_gate or cfg.sim_gate.enabled):
             return None
 
         def gate(step_dir: Path):
@@ -316,12 +361,13 @@ class Ctx:
         return load_writer(self.hosts["AH_SONIC_DEPLOY_DIR"])
 
     def ask_execute(self, summary: dict, gates: dict) -> bool:
-        """Approval card before the plan goes to the robot (what will run, DreamControl text, sim gate)."""
+        """Approval card before the motion goes to the robot (the only blocking step): what will run, the DreamControl
+        text, the export checks, and the advisory sim check's result and numbers when it was run."""
         a, name = self.a, self.name
         details = {"plan": self.ev.plan_text or None, "skill": summary.get("skill_id"), "reference": summary.get("reference_dir"),
                    "dreamcontrol_text": ((summary.get("plan") or {}).get("api1") or {}).get("prompt") or summary.get("quick_action") and "(joint motion, no text)" or "(the skill's own text)",
-                   "sim_gate": {k: ("PASS" if g.get("passed") else "FAIL") for k, g in gates.items()} or "not run",
-                   "checks": "PASS" if ((summary.get("plan") or {}).get("safety") or {}).get("passed") else "see summary",
+                   "sim_check (advisory)": advisory_gate_details(gates),
+                   "checks": checks_text(summary),
                    "command": self.command(), "moves_robot": a.execute == "stream" and not a.dry_run}  # fmt: skip
         ok, _ = self.approval.ask("execute_on_robot", {"mode": "dry run" if a.dry_run else a.execute},
                                   ("(dry run) " if a.dry_run else "") + f"{a.execute} the checked plan {name} to the robot", details)
@@ -331,20 +377,21 @@ class Ctx:
         c = f"scripts/real/g1_task.sh push {self.name}"
         return c + (f" && scripts/real/g1_task.sh stream {self.name}" if self.a.execute == "stream" else "")
 
-    def execute(self, summary: dict, ready: bool, gate_ok: bool) -> bool:
-        """Push / stream a ready plan (the approval was asked before); returns True when the robot played it."""
+    def execute(self, summary: dict, ready: bool) -> bool:
+        """Push / stream a ready plan (the approval was asked before); returns True when the robot played it. The sim
+        check is advisory: ``g1_task.sh push`` gets ``AH_SKIP_GATE=1``."""
         a, ev, name, log = self.a, self.ev, self.name, self.log
         if a.dry_run:
             ev.execute_card("skipped", f"dry run: robot not connected; a real run would now: {self.command()}")
             return False
         if not ready:
-            why = "; ".join(summary.get("errors") or summary.get("robot_problems") or []) or ("sim gate failed" if not gate_ok else "see summary.json")
+            why = "; ".join(summary.get("errors") or summary.get("robot_problems") or []) or checks_text(summary)
             ev.execute_card("skipped", f"not sent to the robot: plan not ready ({why})"[:500])
             return False
         if a.execute == "none":
             ev.execute_card("skipped", f"--execute none: run it yourself: {self.command()}")
             return False
-        penv = dict(self.env, AH_SKIP_GATE="1" if a.no_gate else self.env.get("AH_SKIP_GATE", "0"))
+        penv = dict(self.env, AH_SKIP_GATE="1")  # the sim check never blocks (advisory; shown on the approval card)
         rc, tail = _sh(["bash", "scripts/real/g1_task.sh", "push", name], log, penv, timeout=300)
         if rc != 0:
             ev.execute_card("failed", f"push failed (exit {rc}): {tail}")
@@ -358,8 +405,8 @@ class Ctx:
 
 
 def run_action(c: Ctx) -> int:
-    """A quick-action button (``configs/real/quick_actions.yaml``): approval -> the command (-> checks + sim gate ->
-    approval -> robot for a joint motion)."""
+    """A quick-action button (``configs/real/quick_actions.yaml``). Stand: approval -> the command. A joint motion:
+    build + export checks (a failure refuses it) -> [advisory sim check] -> approval -> robot."""
     from agentic_humanoids.real.quick_actions import QuickMotionExecutor, load_quick_actions, write_summary
     from agentic_humanoids.schemas import SkillRequest
 
@@ -376,7 +423,7 @@ def run_action(c: Ctx) -> int:
         cmd = "scripts/real/g1_task.sh start"
         ok, note = c.approval.ask(a.action, {}, f"{act.get('label')}: {cmd}", {
             "command": cmd + " (its 'yes' prompt is answered by this approval)", "moves_robot": not a.dry_run,
-            "sim_gate": "nothing to gate: no reference motion, the controller's own standing pose",
+            "motion": "the controller's own standing pose (no reference motion)",
             "needs": "a running WALK=1 controller on the robot (WALK=1 bash run_real.sh)"})  # fmt: skip
         if not ok:
             ev.execute_card("skipped", f"rejected by the user{': ' + note if note else ''}")
@@ -392,37 +439,33 @@ def run_action(c: Ctx) -> int:
         return 0 if rc == 0 else 1
     ev.gate = c.sim_gate()
     ex = QuickMotionExecutor(a.action, act, c.cfg, c.run_dir, c.writer())
-    res = ev.instrument_executor(ex)(SkillRequest(skill_id=a.action, options={}), 0)  # approval card inside
+    res = ev.instrument_executor(ex)(SkillRequest(skill_id=a.action, options={}), 0)
     summary = write_summary(c.run_dir, a.action, a.instruction, res, ex.last)
     gates = {k: v for k, v in ev.gates.items() if v is not None}
-    gate_ok = all(bool(g.get("passed")) for g in gates.values())
-    ready = bool(summary["ready"]) and gate_ok and not c.approval.rejections
+    ready = bool(summary["ready"]) or (a.dry_run and dry_ready(summary))
     if ready and not c.ask_execute(summary, gates):
         ev.execute_card("skipped", "rejected by the user: nothing sent")
         ev.finish({**summary, "headline": "rejected before execution"}, "rejected", False)
         return 1
-    executed = c.execute(summary, ready, gate_ok)
-    summary["headline"] = f"{act.get('label')}: checks {'PASS' if summary['ready'] else 'FAIL'}" + (
-        ", sim gate " + ("PASS" if gate_ok else "FAIL") if gates else "") + (", played on the robot" if executed else "") + ("; dry run" if a.dry_run else "")
+    executed = c.execute(summary, bool(summary["ready"]) or a.dry_run)
+    no_ref = "" if summary.get("reference_dir") or not dry_ready(summary) else (
+        " (dry run: no deploy writer, no reference folder)" if a.dry_run else " but no reference folder (AH_SONIC_DEPLOY_DIR not set?)")
+    summary["headline"] = f"{act.get('label')}: checks {checks_text(summary)}{no_ref}" + (
+        ", sim check (advisory) " + ("PASS" if all(g.get("passed") for g in gates.values()) else "FAIL") if gates else "") + (
+        ", played on the robot" if executed else "") + ("; dry run" if a.dry_run else "")  # fmt: skip
     ev.finish(summary, "done" if ready else "not_ready", ready)
     return 0 if ready else 1
 
 
 def run_instruction(c: Ctx) -> int:
-    """Question -> answered from the head camera (``run_question``); action: capture -> plan (Claude, API-1, checks,
-    sim gate) -> execute; a rejection re-plans with the user's note."""
+    """Question -> answered from the head camera (``run_question``); action: capture -> plan (Claude, API-1, export
+    checks, [advisory sim check]) -> approval -> execute; a rejection re-plans with the user's note."""
     a, ev, em, name, approval = c.a, c.ev, c.em, c.name, c.approval
     if a.ask == "on":
         rq = run_question(c)
         if rq is not None:
             return rq
     src_txt = "dry run (recorded / synthetic frame)" if a.dry_run else "head D435i frame (rs_stream / cam_stream) + rt/lowstate"
-    ok, note = approval.ask("capture", {"source": src_txt}, "read the head camera and the joint / IMU state",
-                            {"next": "perceive: HSV grounder + table plane on the frame, robot pose from the feet + IMU"})  # fmt: skip
-    if not ok:
-        ev.execute_card("skipped", f"capture rejected by the user{': ' + note if note else ''}: nothing done")
-        ev.finish({"headline": "capture rejected by the user"}, "rejected", False)
-        return 1
     cid = "c0_capture"
     with em.call_scope(cid):
         em.emit("tool_call_start", call_id=cid, turn=0, skill="capture", tool_kind="perception", args={"source": src_txt})
@@ -442,14 +485,13 @@ def run_instruction(c: Ctx) -> int:
     writer = c.writer()
     from agentic_humanoids.real.plan import plan_instruction
 
-    instr, summary, ready, gates, gate_ok = a.instruction, {}, False, {}, True
+    instr, summary, ready, gates = a.instruction, {}, False, {}
     for attempt in range(a.max_replans + 1):
         n_rej = len(approval.rejections)
         ev.gates = {}
         _, summary = plan_instruction(instr, cap, c.cfg, c.run_dir, writer, events=ev)
         gates = {k: v for k, v in ev.gates.items() if v is not None}
-        gate_ok = all(bool(g.get("passed")) for g in gates.values())
-        ready = bool(summary.get("ready")) and gate_ok
+        ready = bool(summary.get("ready")) or (a.dry_run and dry_ready(summary))
         if len(approval.rejections) == n_rej and ready and (a.dry_run or a.execute != "none"):
             c.ask_execute(summary, gates)
         new = approval.rejections[n_rej:]
@@ -464,8 +506,9 @@ def run_instruction(c: Ctx) -> int:
         em.emit("user_message", text=f"(re-plan {attempt + 1}/{a.max_replans}) rejected: {fb}")
         instr = (f"{a.instruction}\nUser feedback: the user rejected {fb}. Make a different plan that respects this, "
                  "or report_infeasible / ask_clarification.")  # fmt: skip
-    executed = c.execute(summary, ready, gate_ok)
-    summary["headline"] = (f"plan {summary.get('status')}, ready {ready}" + (", sim gate " + ("PASS" if gate_ok else "FAIL") if gates else "")
+    executed = c.execute(summary, ready)
+    gate_ok = all(bool(g.get("passed")) for g in gates.values())
+    summary["headline"] = (f"plan {summary.get('status')}, ready {ready}" + (", sim check (advisory) " + ("PASS" if gate_ok else "FAIL") if gates else "")
                            + (", streamed on the robot" if executed else "") + ("; dry run" if a.dry_run else ""))  # fmt: skip
     ev.finish(summary, "done" if ready else "not_ready", ready)
     print(f"ui_run: {'dry run ' if a.dry_run else ''}{name}: {em.seq} events, plan status {summary.get('status')}, ready {ready} "
@@ -491,7 +534,7 @@ def main(argv: list[str] | None = None) -> int:
     hosts = load_hosts()
     env = dict(os.environ, AH_SERVER=os.environ.get("AH_SERVER", hosts.get("AH_SERVER", "local")))
     approval = ApprovalGate(em, run_dir, default_on=a.approval == "on")
-    ev = RealRunEvents(em, run_dir, cfg, approval=approval)
+    ev = RealRunEvents(em, run_dir, cfg)  # no per-step approval: only the motion's execution waits (Ctx.ask_execute)
     c = Ctx(a, em, ev, approval, cfg, hosts, env, run_dir / "steps.log", run_dir)
     try:
         if a.init:

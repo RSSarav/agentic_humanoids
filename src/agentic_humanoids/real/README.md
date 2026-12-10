@@ -56,7 +56,7 @@ D435i RGB-D + lowstate --> real.capture: pelvis pose from feet + IMU, camera pos
 | `live_events.py` | live real-robot UI (`python -m agentic_humanoids.ui --real`): `RealRunEvents` wraps the perceiver (capture card, `sensor_call` for the head camera with HSV masks / boxes / projected points via `camera_card` + `grounder_masks`, and for `rt/lowstate` via `lowstate_card`; perceive / segment / localize stages), the provider (`agent_prompt`, `agent_text` with the plan, `read_sensor` readings as `sensor_call`) and the executor (per step: approval, `skill_start`, `generation_status`, `step_stages` plan / generate / refine, sim gate `gate_stage`, `skill_result`); `execute_card`, `finish` |
 | `approval.py` | approval mode: `ApprovalGate.ask` writes `approval_request`, blocks until `<run>/approval/<id>.json` (written by the UI server's Approve / Reject) or the mode is switched off (`<run>/approval/mode.json`), writes `approval_result`; `write_answer`, `set_mode`, `read_mode` |
 | `head_camera.py` | the head camera for the live UI: `RsStreamHeadCamera` (client of `rs_stream_server.py` on PC2: header + `>II` JPEG / 16-bit depth PNG frames), `grab_rs_rgbd` (one RGB-D frame for perception from the same stream), `StreamHeadCamera` (`cam_stream.py` `/color.jpg`), `ReplayHeadCamera` (dry run: recorded or synthetic frames), `SwitchableHeadCamera` (follows the page's Dry run / Real robot switch), `head_camera` |
-| `ask.py` | perception questions in the live UI: `Primitives` (`detect`, `segment`, `deproject`, `colour_of`, `locate` on one head-camera frame; `configs/real/perception_tools.yaml`), `PerceptionService` (models loaded once in the UI server; `/api/perception/*`), `HttpPerception` / `LocalPerception`, `ClaudeAsker` (`claude -p` with the image, one tool per turn) / `KeywordAsker` (dry run), `answer_question` (events: one card per call, the answer) |
+| `ask.py` | perception questions in the live UI: `Primitives` (`detect`, `segment`, `deproject`, `colour_of`, `locate` on one head-camera frame; `library/perception.yaml`), `PerceptionService` (models loaded once in the UI server; `/api/perception/*`), `HttpPerception` / `LocalPerception`, `ClaudeAsker` (`claude -p` with the image, one tool per turn) / `KeywordAsker` (dry run), `answer_question` (events: one card per call, the answer) |
 | `init_check.py` | read-only bring-up checklist of the UI's Real robot mode: `robot_hosts` + `ping`, `port_open` + `rs_start_command` (start `rs_stream_server.py` on PC2), lowstate / hand cards, models, controller status; `run_init` |
 | `quick_actions.py` | page buttons (`configs/real/quick_actions.yaml`): `load_quick_actions`, `joint_motion` (stance -> joint targets, min-jerk, hold), `QuickMotionExecutor` (export + checks like a press), `write_summary` (for `g1_task.sh push` / `stream`) |
 | `sim_gate.py` | `evaluate_gate` (deploy CSV logs vs plan; used for the sim gate and for `g1_task.sh review` of a real run), `evaluate_walk` (commanded vs measured walk in the sim gate) |
@@ -230,7 +230,7 @@ Not verified:
   link-frame origins from the URDF, finger thickness not included. A `close_hand` step after the pick replaces the
   pick's grasp action, type included (`real.hand_step`).
 
-## Sensors for the planner (`configs/sensors.yaml` `agent_real`)
+## Sensors for the planner (`library/sensors.yaml` `agent_real`)
 
 `real.plan.plan_instruction` gives a `ClaudeCodeProvider` the robot's sensors (`claude_agent.attach_sensors`,
 registry `perception.sensors`): before its plan Claude may reply `{"tool_name": "read_sensor", "sensor": "imu"}` (at

@@ -35,6 +35,7 @@ messages, and the cameras stream as MJPEG from the frames the run video writes. 
 ``POST /api/stop``        harness only: kill the running job (its process group only); 200 ``{"ok", "job"}``, 409 none
 ``POST /api/action``      real: ``{"action": "raise_right_arm"}`` starts a quick-action run (``configs/real/quick_actions.yaml``)
 ``POST /api/approval_mode`` real: ``{"on": true|false}`` approval mode for the next runs and the running one
+``POST /api/sim_gate_mode`` real: ``{"on": true|false}`` advisory MuJoCo sim check for the next runs (never blocks)
 ``POST /api/approval/<id>`` real: ``{"decision": "approved"|"rejected", "note": "..."}`` answers a waiting run
 ``GET /real/camera.mjpg`` with a head camera (``--real``): the robot head camera as MJPEG at ``real.camera_fps``,
                           continuously, independent of the run (``real.head_camera``)
@@ -492,6 +493,17 @@ def create_app(run_dir: str | Path | None = None, cfg: UIConfig | None = None, *
                 if harness.run is not None and harness.busy:  # ... and the running one switches now
                     set_mode(harness.run.run_dir, on)
                 return JSONResponse({"ok": True, "approval": on})
+
+            @app.post("/api/sim_gate_mode")
+            def api_sim_gate_mode(body: dict = Body(...), x_ah_ui: str | None = Header(None)) -> JSONResponse:  # noqa: B008
+                """Opt the next runs in / out of the advisory MuJoCo sim check (it never blocks)."""
+                if x_ah_ui != "1":
+                    return JSONResponse({"error": "missing X-AH-UI header"}, status_code=403)
+                on = body.get("on")
+                if not isinstance(on, bool):
+                    return JSONResponse({"error": "on must be true or false"}, status_code=400)
+                harness.launcher.sim_gate_on = on
+                return JSONResponse({"ok": True, "sim_gate": on})
 
             @app.post("/api/action")
             def api_action(body: dict = Body(...)) -> JSONResponse:  # noqa: B008

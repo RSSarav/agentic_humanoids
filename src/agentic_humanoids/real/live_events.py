@@ -14,8 +14,9 @@ types of :mod:`agentic_humanoids.schemas.ui_events` (nothing real-specific in th
   ``sensor_call`` card too (:meth:`RealRunEvents.instrument_provider`);
 * **each plan step** (tool card per skill: ``tool_call_start``, ``skill_start``, stages, ``skill_result``): ``plan``
   (press / grasp geometry), ``generate`` (API-1: mode, source, the DreamControl text, bank entry; plus
-  ``generation_status`` requested / done), ``refine`` (export + gantry checks), ``verify`` (the MuJoCo sim gate, when a
-  gate function is given and the step has a reference folder);
+  ``generation_status`` requested / done), ``refine`` (export + gantry checks), ``verify`` (the optional MuJoCo sim
+  check, when a gate function is given and the step has a reference folder; ADVISORY: a failed sim check is shown, it
+  never fails the step - only the user's approval blocks a motion);
 * :meth:`RealRunEvents.execute_card` - the ``execute`` stage of a separate ``execute_on_robot`` card (push / stream or
   skipped in a dry run), and :meth:`RealRunEvents.finish` - ``task_complete``.
 
@@ -219,21 +220,24 @@ def step_stages(last: dict[str, Any], status: str) -> list[dict[str, Any]]:
 
 
 def gate_stage(gate: dict[str, Any] | None, reason: str | None = None) -> dict[str, Any]:
-    """The ``verify`` stage of the MuJoCo sim gate from its ``gate.json`` (``passed``, ``failures``, ``metrics``), or
+    """The ``verify`` stage of the advisory MuJoCo sim check from its ``gate.json`` (``passed``, ``failures``, ``metrics``), or
     ``skipped`` with ``reason``.
 
     Example:
         >>> gate_stage({"passed": True, "failures": [], "metrics": {"max_tilt_deg": 3.1}})["status"]
         'ok'
         >>> gate_stage(None, "dry run")["summary"]
-        'sim gate skipped: dry run'
+        'sim check skipped: dry run'
+        >>> gate_stage({"passed": False, "failures": ["reach short"]})["summary"]
+        'sim check FAIL (advisory, does not block): reach short'
     """
+    title = "sim check (advisory; MuJoCo + deploy)"
     if gate is None:
-        return {"stage": "verify", "status": "skipped", "title": "sim gate (MuJoCo + deploy)", "source": "sim_gate",
-                "summary": f"sim gate skipped: {reason or 'not run'}"}  # fmt: skip
+        return {"stage": "verify", "status": "skipped", "title": title, "source": "sim_gate",
+                "summary": f"sim check skipped: {reason or 'not run'}"}  # fmt: skip
     ok = bool(gate.get("passed"))
-    return {"stage": "verify", "status": "ok" if ok else "failed", "title": "sim gate (MuJoCo + deploy)", "source": "sim_gate",
-            "summary": "sim gate PASS" if ok else "sim gate FAIL: " + "; ".join(map(str, gate.get("failures") or []))[:300],
+    return {"stage": "verify", "status": "ok" if ok else "failed", "title": title, "source": "sim_gate",
+            "summary": "sim check PASS" if ok else "sim check FAIL (advisory, does not block): " + "; ".join(map(str, gate.get("failures") or []))[:300],
             "numbers": {k: _num(v) for k, v in (gate.get("metrics") or {}).items()}}  # fmt: skip
 
 
@@ -244,7 +248,7 @@ class RealRunEvents:
         em: the run's :class:`~agentic_humanoids.common.events.EventEmitter`.
         run_dir: run folder (sensor pictures go to ``<run_dir>/sensors/``).
         cfg: real config (``RealConfig``).
-        gate: optional ``step_dir -> (gate dict | None, reason)``: the sim gate, run on each step with a reference
+        gate: optional ``step_dir -> (gate dict | None, reason)``: the advisory sim check, run on each step with a reference
             folder (``verify`` stage). None: the stage says it was skipped.
         approval: optional :class:`~agentic_humanoids.real.approval.ApprovalGate`: each plan step waits for the user's
             Approve / Reject before it runs (approval mode); a rejected step is not run and returns a structured
@@ -416,7 +420,7 @@ class RealRunEvents:
                        "xyz_robot_base_m": [round(float(v), 3) for v in o.centroid], "reachable": o.reachable}  # fmt: skip
         mp = (req.options or {}).get("motion_prompt")
         return {"plan": self.plan_text or None, "target": tgt, "dreamcontrol_text": mp or "(the skill's own text)",
-                "generation_mode": gen_mode, "next": "build the motion (API-1 or joint targets) + export + gantry checks + sim gate; nothing moves yet"}  # fmt: skip
+                "generation_mode": gen_mode, "next": "build the motion (API-1 or joint targets) + export + gantry checks; nothing moves yet"}  # fmt: skip
 
     def _rejected(self, cid: str, req: Any, args: dict[str, Any], note: str | None) -> Any:
         """Tool card + structured result of a step the user rejected (not run)."""
@@ -494,26 +498,26 @@ class RealRunEvents:
                 ref = (last.get("export") or {}).get("reference_dir")
                 gate, why = None, None
                 if self.gate is None:
-                    why = "no sim gate in this run"
+                    why = "off (opt in per run: --sim-gate / the page's Sim check toggle)"
                 elif step_dir is None or not ref:
                     why = "the step has no reference folder"
                 elif str(getattr(res.status, "value", res.status)) != "SUCCEEDED":
                     why = "the step did not plan"
                 else:
                     self._emit("skill_stage", request_id=req.request_id, skill=str(req.skill_id), stage="verify", status="running",
-                               title="sim gate (MuJoCo + deploy)", summary="MuJoCo sim2sim with the deploy binary (~1-2 min)")  # fmt: skip
+                               title="sim check (advisory; MuJoCo + deploy)", summary="MuJoCo sim2sim with the deploy binary (~1-2 min)")  # fmt: skip
                     gate, why = self.gate(step_dir)
                 if step_dir is not None:
                     self.gates[step_dir.name] = gate
                 self._emit("skill_stage", request_id=req.request_id, skill=str(req.skill_id), **gate_stage(gate, why))
                 self._emit("skill_result", **skill_result_fields(res, dt, executor="real." + type(executor).__name__))
                 st = str(getattr(res.status, "value", res.status))
-                ok = st == "SUCCEEDED" and (gate is None or bool(gate.get("passed")))
+                ok = st == "SUCCEEDED"  # the sim check is advisory: it never fails the step
                 self.n_failed += 0 if ok else 1
                 err = getattr(res, "error", None)
                 self._emit("tool_call_result", call_id=cid, turn=self.turn, skill=str(req.skill_id), status="ok" if ok else "failed",
-                           error_code=None if ok else (err.code.value if err is not None else ("SIM_GATE_FAILED" if gate else st)),
-                           summary=(err.message if err is not None else st)[:300] + (" + sim gate PASS" if gate and gate.get("passed") else ""),
+                           error_code=None if ok else (err.code.value if err is not None else st),
+                           summary=(err.message if err is not None else st)[:300] + ("" if gate is None else " + sim check " + ("PASS" if gate.get("passed") else "FAIL (advisory)")),
                            duration_s=dt, data={"status": st, "step_dir": None if step_dir is None else step_dir.name})  # fmt: skip
             return res
 

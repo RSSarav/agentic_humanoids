@@ -1,12 +1,13 @@
 """Quick actions of the live real-G1 page ("Stand", "Raise right arm"): fixed commands that go through the same
-approval -> sim gate -> robot path as a planned step (``configs/real/quick_actions.yaml``).
+checks -> approval -> robot path as a planned step (``configs/real/quick_actions.yaml``). Stand needs only the
+approval; no sim gate (the optional MuJoCo sim check is off by default and advisory).
 
 * ``controller_start`` (Stand): the existing ``scripts/real/g1_task.sh start``; nothing is planned here.
 * ``joint_motion`` (Raise right arm): :func:`joint_motion` builds a ``CanonicalMotion`` from the bank stance to the
   configured joint targets (min-jerk ramp, hold, optional return); :class:`QuickMotionExecutor` exports and checks it
   exactly like a press (``real.executor.export_checked``: joint limits, speed, gantry checks), writes the reference
   folder and ``step0/plan.json``, and :func:`write_summary` writes the ``summary.json`` that ``g1_task.sh push`` /
-  ``stream`` read. ``ui_run.py --action`` wraps the executor with the UI events (approval card, stages, sim gate).
+  ``stream`` read. ``ui_run.py --action`` wraps the executor with the UI events (stages, approval card).
 
 Example:
     >>> qa = load_quick_actions()

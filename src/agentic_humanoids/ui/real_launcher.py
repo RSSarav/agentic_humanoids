@@ -46,15 +46,18 @@ __all__ = ["RealLauncher", "real_argv"]
 
 
 def real_argv(cfg: RealUIConfig, root: Path, req: RunRequest, run_dir: Path, *, dry_run: bool,
-              frames: str | None = None, approval: bool | None = None) -> list[str]:  # fmt: skip
+              frames: str | None = None, approval: bool | None = None, sim_gate: bool | None = None) -> list[str]:  # fmt: skip
     """The run's command: ``<python> scripts/real/ui_run.py --instruction=<text> --out <run_dir> --execute <mode>``,
-    plus ``--dry-run [--frames <dir>]`` / ``--no-gate`` / ``extra_args``.
+    plus ``--dry-run [--frames <dir>]`` / ``--sim-gate`` (opt-in advisory sim check; default ``cfg.sim_gate``, off) /
+    ``extra_args``.
 
     Example:
         >>> a = real_argv(RealUIConfig(), Path("/r"), RunRequest(instruction="--help; rm -rf x"), Path("/r/runs/real/ui_1"), dry_run=True)
         >>> a[1:9], a[9:], a[0] == sys.executable  # doctest: +NORMALIZE_WHITESPACE
         (['/r/scripts/real/ui_run.py', '--instruction=--help; rm -rf x', '--out', '/r/runs/real/ui_1', '--execute', 'push', '--approval', 'on'],
          ['--ask', 'on', '--grounder', 'owlv2', '--sensor-cards', 'imu,joint_encoders', '--dry-run'], True)
+        >>> "--sim-gate" in real_argv(RealUIConfig(), Path("/r"), RunRequest(instruction="x"), Path("/x"), dry_run=False, sim_gate=True)
+        True
         >>> "--init" in real_argv(RealUIConfig(), Path("/r"), RunRequest(instruction="Init", action="init"), Path("/x"), dry_run=False)
         True
     """
@@ -74,8 +77,8 @@ def real_argv(cfg: RealUIConfig, root: Path, req: RunRequest, run_dir: Path, *, 
         argv.append("--dry-run")
         if frames:
             argv += ["--frames", frames]
-    if not cfg.sim_gate:
-        argv.append("--no-gate")
+    if (cfg.sim_gate if sim_gate is None else sim_gate) and not dry_run:
+        argv.append("--sim-gate")
     return argv + list(cfg.extra_args)
 
 
@@ -101,6 +104,7 @@ class RealLauncher:
         self.procs: dict[str, Any] = {}
         self.last_argv: list[str] = []
         self.approval_on = cfg.approval_default  # the page's toggle (ui.server POST /api/approval_mode)
+        self.sim_gate_on = cfg.sim_gate  # the page's "Sim check" toggle (POST /api/sim_gate_mode): advisory, next runs
         self.ui_url: str | None = None  # this server's URL, given to each run as AH_UI_URL (perception service)
         self.camera: Any = None  # real.head_camera.SwitchableHeadCamera: follows the Dry run / Real robot switch
 
@@ -133,7 +137,8 @@ class RealLauncher:
             raise LaunchError(f"run folder {name} already exists (two starts within one second?)")
         run_dir.mkdir(parents=True)
         log = run_dir / "job.log"
-        argv = real_argv(self.cfg, self.root, req, run_dir, dry_run=self.dry_run, frames=self._frames(), approval=self.approval_on)
+        argv = real_argv(self.cfg, self.root, req, run_dir, dry_run=self.dry_run, frames=self._frames(), approval=self.approval_on,
+                         sim_gate=self.sim_gate_on)  # fmt: skip
         self.last_argv = argv
         env = dict(os.environ, AH_ROOT=str(self.root), PYTHONPATH=str(self.root / "src"), PYTHONUNBUFFERED="1")
         if self.ui_url:
@@ -218,6 +223,6 @@ class RealLauncher:
         Example: see the module docstring.
         """
         return {"real": {"dry_run": self.dry_run, "execute": "none (dry run)" if self.dry_run else self.cfg.execute,
-                         "sim_gate": self.cfg.sim_gate and not self.dry_run, "runs_subdir": self.cfg.runs_subdir,
+                         "sim_gate": self.sim_gate_on and not self.dry_run, "runs_subdir": self.cfg.runs_subdir,
                          "approval": self.approval_on, "actions": self.actions(), "ask": self.cfg.ask.enabled},
                 "example": self.cfg.example, "max_instruction_chars": self.cfg.max_instruction_chars}  # fmt: skip

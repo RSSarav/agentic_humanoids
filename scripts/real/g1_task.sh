@@ -1,16 +1,16 @@
 #!/usr/bin/env bash
-# Workstation orchestrator for the real G1: language instruction -> capture (robot) -> plan + sim gate (planning
+# Workstation orchestrator for the real G1: language instruction -> capture (robot) -> plan [+ advisory sim check, off by default] (planning
 # machine with an NVIDIA GPU) -> reference folder on the robot. It NEVER starts the controller: the last step prints the command you run yourself
 # on the robot (gantry, E-stop in hand). Full walkthrough: docs/real_robot.md.
 #
 #   scripts/real/g1_task.sh check                       # reachability + everything each machine needs
 #   scripts/real/g1_task.sh setup                       # sync repo to the server, build the bank, install robot tools
 #   scripts/real/g1_task.sh capture [run]               # robot: RGB-D + lowstate -> server + runs/real/<run>/ here
-#   scripts/real/g1_task.sh plan <run> "<instruction>"  # server: API-3 -> API-1 bank_only -> export -> sim gate
+#   scripts/real/g1_task.sh plan <run> "<instruction>"  # server: API-3 -> API-1 bank_only -> export -> [sim check: off by default, advisory]
 #   scripts/real/g1_task.sh push <run>                  # copy the checked folder to the robot, print the run command
 #   scripts/real/g1_task.sh go "<instruction>"          # capture + plan + push in one go
 #   scripts/real/g1_task.sh synthetic "<instruction>"   # plan + gate on a rendered test scene (no robot needed)
-#   AH_SKIP_GATE=1 scripts/real/g1_task.sh go "..."     # any command without the sim gate (plan skips it, push allows it)
+#   AH_SKIP_GATE=1 scripts/real/g1_task.sh go "..."     # any command without the sim check (off by default; advisory when on)
 #   scripts/real/g1_task.sh review <run> [robot_log_dir] # after a run on the robot: fetch its logs, check the press
 #   scripts/real/g1_task.sh view <run>                  # (re)build runs/real/<run>/viewer.html here (plan/review do it too)
 #   scripts/real/g1_task.sh stream <run>                # play a pushed plan in a running STREAM=1 controller (from the stand)
@@ -178,7 +178,8 @@ cmd_plan() {
     server "cd $AH_SERVER_REPO && AH_SIM_STREAM=${AH_SIM_STREAM:-1} bash scripts/real/sim_gate.sh runs/real/$run/$ps" | grep -vE "^\s*$" | tail -5 || rc=$?
     fetch "$AH_SERVER_REPO/runs/real/$run/$ps/sim_gate/gate.json" "$REPO/runs/real/$run/" 2>/dev/null || true
     cmd_view "$run"
-    [ $rc = 0 ] || { echo "GATE did not pass (runs/real/$run/gate.json): run the same plan command once more; twice: move the box"; return 1; }
+    # advisory (configs/real/g1_real.yaml sim_gate): reported, never refuses the plan; the operator decides
+    [ $rc = 0 ] || echo "SIM CHECK did not pass (advisory, runs/real/$run/gate.json): look at the viewer before you push / stream"
   else
     cmd_view "$run"
   fi
@@ -198,7 +199,7 @@ if not s.get('ready'):
     sys.exit('plan not ready: ' + '; '.join(s.get('errors') or s.get('robot_problems') or ['see summary.json']))
 g = Path('$src/sim_gate/gate.json')
 if load_real_config().sim_gate.enabled and '${AH_SKIP_GATE:-0}' != '1' and not (g.exists() and json.loads(g.read_text())['passed']):
-    sys.exit('sim gate did not pass: ' + (str(json.loads(g.read_text())['failures']) if g.exists() else 'not run'))
+    print('WARNING sim check (advisory) did not pass: ' + (str(json.loads(g.read_text())['failures']) if g.exists() else 'not run'))
 EOF"
   _push_hands "$run" "$src" || return 1  # a pick: its hand schedule goes to the robot first (g1_hands.sh)
   local name; name="$(server "ls $src/reference | head -1")"
@@ -355,7 +356,7 @@ _ground_plan() {  # [--grasp X Y Z | --in-place] [--hold S] [--no-walk]  -> prin
   server "cd $AH_SERVER_REPO && $AH_PY -c 'import json, sys; sys.exit(0 if json.load(open(\"runs/real/$run/step1/plan.json\"))[\"ok\"] else 1)'" \
     || { echo "PLAN NOT READY: runs/real/$run/step1/plan.json (ik / safety)" >&2; return 1; }
   if [ "${AH_GROUND_GATE:-0}" = 1 ]; then  # opt-in: the full MuJoCo sim gate (needs an idle GPU on the planning machine)
-    server "cd $AH_SERVER_REPO && bash scripts/real/sim_gate.sh runs/real/$run/step1" >&2 || { echo "SIM GATE FAILED (runs/real/$run/step1/sim_gate)" >&2; return 1; }
+    server "cd $AH_SERVER_REPO && bash scripts/real/sim_gate.sh runs/real/$run/step1" >&2 || echo "SIM CHECK FAILED (advisory; runs/real/$run/step1/sim_gate)" >&2
   fi
   _ground_push "$run" >&2 || return 1
   echo "$run"

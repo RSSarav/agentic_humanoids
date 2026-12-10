@@ -996,6 +996,19 @@ if (typeof document !== "undefined") (function page() {
       if (r.ok) { h.real.approval = (await r.json()).approval; showApprovalToggle(h); }
     };
   }
+  function showSimGateToggle(h) {  // opt-in advisory sim check for the next runs (POST /api/sim_gate_mode); never blocks
+    const b = $("btn-simgate");
+    if (!b) return;
+    if (!h.real || h.real.dry_run) { b.classList.add("hidden"); return; }
+    b.classList.remove("hidden");
+    b.textContent = "Sim check: " + (h.real.sim_gate ? "ON" : "OFF");
+    b.classList.toggle("on", !!h.real.sim_gate);
+    b.onclick = async () => {
+      const r = await fetch("/api/sim_gate_mode", { method: "POST", headers: { "Content-Type": "application/json", "X-AH-UI": "1" },
+        body: JSON.stringify({ on: !h.real.sim_gate }) });
+      if (r.ok) { h.real.sim_gate = (await r.json()).sim_gate; showSimGateToggle(h); }
+    };
+  }
   function showModeSwitch(h) {  // Dry run <-> Real robot (POST /api/mode); to the robot: the init checklist runs
     const b = $("btn-mode"), ri = $("btn-reinit");
     if (!h.real) { b.classList.add("hidden"); ri.classList.add("hidden"); return; }
@@ -1289,6 +1302,7 @@ if (typeof document !== "undefined") (function page() {
     $("job-info").textContent = jobLine(h);
     for (const b of $("quick-actions").querySelectorAll("button")) b.disabled = h.busy;
     showApprovalToggle(h);
+    showSimGateToggle(h);
     showModeSwitch(h);
   }
   async function refreshHarness() {
@@ -1311,10 +1325,10 @@ if (typeof document !== "undefined") (function page() {
       $("chat-sub").textContent = "your commands, Claude's plan and reasoning, every sensor it reads and every step, in order";
       $("btn-start").textContent = "Send";
       $("composer-note").textContent = (h.real.dry_run ? "DRY RUN (no robot): " : "Real G1: ") + "Claude plans from the head camera and the joint state; " +
-        "each step: perceive -> DreamControl -> checks -> sim gate -> robot (" + h.real.execute + "). Approval mode pauses before every step.";
+        "each motion: perceive -> DreamControl -> checks" + (h.real.sim_gate ? " -> sim check (advisory)" : "") + " -> approval -> robot (" + h.real.execute + "). Approval mode pauses only before a motion goes to the robot.";
       const qa = $("quick-actions");
       qa.textContent = "";
-      for (const a of h.real.actions || []) {  // fixed commands: same approval -> checks -> sim gate -> robot path
+      for (const a of h.real.actions || []) {  // fixed commands: same checks -> approval -> robot path
         const b = el("button", "quick", a.label); b.type = "button"; b.title = a.text;
         b.onclick = () => startAction(a);
         qa.appendChild(b);
