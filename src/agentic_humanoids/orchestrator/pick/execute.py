@@ -320,6 +320,9 @@ def _run_pick(req: SkillRequest, rt: PickRuntime, prof: str, closed: bool, extra
     if req.options.get("target_source") == "sim":
         obj_plan = dict(obj)
         center = np.asarray(obj["pos"], dtype=np.float64)
+    elif req.options.get("target_yaw_rad") is not None:  # P1: a camera-perceived box yaw replaces the simulator's
+        obj_plan["yaw"] = float(req.options["target_yaw_rad"])
+        extra["planned_yaw_source"] = "request"
     support = float(req.options.get("support_top_z", (sim.spec.extras or {}).get("support_top_z", 0.0)))
     extra |= {"object_id": oid, "object_class": obj.get("class_name"), "planned_center_w": np.round(center, 4).tolist(),
               "true_center_w": np.round(np.asarray(obj_true["pos"]), 4).tolist(),

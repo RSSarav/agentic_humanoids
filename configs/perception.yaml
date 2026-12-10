@@ -196,6 +196,7 @@ tools:                     # P1 agent perception tools besides perceive() (plan 
     grounder: owlv2        # owlv2 | grounding_dino | hsv (colour mask; the phrase needs a colour word)
     min_confidence: 0.10   # detector score below this -> not found
     id_prefix: located     # id of a located object that is not a known class/colour: located_<k>
+    merge_radius_m: 0.05   # a located point this close to a known object of the same class returns that object's id
   inspect:                 # inspect(object_id, question): VLM on the camera image -> yes / no / unsure + reason (no coordinates)
     provider: claude_cli   # local `claude -p`, image as a base64 content block (stream-json input)
     command: claude

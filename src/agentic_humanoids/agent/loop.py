@@ -66,7 +66,8 @@ __all__ = ["ToolResult", "ToolEnv", "LoopStep", "LoopResult", "AgentLoop", "scen
 Observer = Callable[[str, dict[str, Any]], None]
 
 #: loop-level tools (not catalogue skills) -> ``tool_kind`` of their UI events
-BUILTIN_TOOLS = {"perceive": "perception", "get_state": "state", "done": "terminal", "report_infeasible": "terminal"}
+BUILTIN_TOOLS = {"perceive": "perception", "get_state": "state", "locate": "perception", "inspect": "perception",
+                 "done": "terminal", "report_infeasible": "terminal"}
 
 
 def tool_kind(name: str, known: bool = True) -> str:
@@ -276,7 +277,7 @@ class AgentLoop:
             if self.clock() - t0 >= b.wall_s:
                 return finish("budget_exhausted", "wall_s")
             turn += 1
-            specs = {t.name: t for t in derive_tools(self.registry, scene, self.cfg.tools)}
+            specs = {t.name: t for t in derive_tools(self.registry, scene, self._tools_cfg(env))}
             try:
                 resp = self.provider.complete(
                     messages, [t.to_neutral() for t in specs.values()], None, self.cfg.temperature,
@@ -344,6 +345,17 @@ class AgentLoop:
                 if res.ok and i < self.cfg.calls_per_turn and call["name"] == "report_infeasible":
                     return finish("infeasible", "report_infeasible", summary=call["arguments"].get("reason"))
 
+    def _tools_cfg(self, env: ToolEnv) -> Any:
+        """``cfg.tools`` with the perception tools the environment does not implement removed (P1: ``locate`` /
+        ``inspect`` need ``env.locate`` / ``env.inspect`` and ``env.perception_tool_names()`` listing them)."""
+        tc = self.cfg.tools
+        if not tc.perception_tools:
+            return tc
+        fn = getattr(env, "perception_tool_names", None)
+        have = set(fn()) if callable(fn) else set()
+        keep = [n for n in tc.perception_tools if n in have and callable(getattr(env, n, None))]
+        return tc if keep == list(tc.perception_tools) else tc.model_copy(update={"perception_tools": keep})
+
     def _task_complete(self, res: LoopResult, env: ToolEnv) -> None:
         """Emit the closing ``session_state`` and ``task_complete`` (the task verdict when ``env.verdict()`` exists)."""
         verdict: dict[str, Any] | None = None
@@ -383,6 +395,17 @@ class AgentLoop:
                 return ToolResult(ok=True, message="scene perceived", data={"scene_graph": scene_view(scene)}), scene
             if name == "get_state":
                 return ToolResult(ok=True, message="state", data=env.get_state()), scene
+            if name == "locate":  # P1: the env returns the found object; it joins the scene graph (and the skills' enums)
+                res = env.locate(args["phrase"])  # type: ignore[attr-defined]
+                obj = (res.data or {}).get("scene_object") if res.ok else None
+                if obj is not None:
+                    from agentic_humanoids.schemas.scene import SceneObject
+
+                    so = SceneObject.model_validate(obj)
+                    scene = scene.model_copy(update={"objects": [o for o in scene.objects if o.object_id != so.object_id] + [so]})
+                return res, scene
+            if name == "inspect":
+                return env.inspect(args["object_id"], args["question"]), scene  # type: ignore[attr-defined]
             if name in ("done", "report_infeasible"):
                 return ToolResult(ok=True, message=name), scene
             if "object_id" in spec.parameters.get("properties", {}):

@@ -356,6 +356,7 @@ class LocateToolConfig(_Strict):
     grounder: Literal["owlv2", "grounding_dino", "hsv"] = "owlv2"
     min_confidence: float = Field(0.10, ge=0.0, le=1.0)
     id_prefix: str = "located"
+    merge_radius_m: float = Field(0.05, ge=0.0)  # a located point this close to a known object of its class -> that id
 
 
 class InspectToolConfig(_Strict):

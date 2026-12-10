@@ -172,7 +172,22 @@ class LiveTabletopPerceiver:
 
             perceiver.perceive().ids()        # ['box_blue', 'mug_green', 'mug_red']
         """
-        from agentic_humanoids.perception.localize_tabletop import gt_objects_from_sim_gt, localize_tabletop
+        from agentic_humanoids.perception.localize_tabletop import localize_tabletop
+
+        frame = self.grab_frame()
+        r = localize_tabletop(frame, self.pcfg, self.backend)
+        self.last_frame, self.last_result = frame, r
+        return _with_reach(r.scene_graph)
+
+    def grab_frame(self) -> Any:
+        """A fresh camera frame (render hold, grab; simulator truth kept in ``extra["sim_gt"]`` for evaluation only),
+        without localization (P1 ``locate`` / ``inspect`` look at it).
+
+        Example (GPU)::
+
+            perceiver.grab_frame().obs.rgb.shape        # (480, 848, 3) with the head-camera preset
+        """
+        from agentic_humanoids.perception.localize_tabletop import gt_objects_from_sim_gt
 
         if self.refresh_s > 0:
             self.sim.hold(self.refresh_s, name="perception_capture")
@@ -180,9 +195,8 @@ class LiveTabletopPerceiver:
         self._n += 1
         frame = self.sim.camera.grab(f"pick{self._n:03d}", gt_objects_from_sim_gt(sim_gt, self.pcfg), {"set": "pick"})
         frame.extra.update(sim_gt=sim_gt)
-        r = localize_tabletop(frame, self.pcfg, self.backend)
-        self.last_frame, self.last_result = frame, r
-        return _with_reach(r.scene_graph)
+        self.last_frame = frame
+        return frame
 
     def errors_mm(self) -> dict[str, float]:
         """Perceived vs simulator object centre (mm) of the last frame.
@@ -222,6 +236,21 @@ class SortCameraPerceiver:
         self.tier = (f"{self.backend} (live Isaac RTX head camera, perception.localize_tabletop; "
                      f"{', '.join(self.fixture_classes) or 'no'} fixtures from the scene layout)")  # fmt: skip
         self.located: dict[str, dict[str, Any]] = {}
+
+    @property
+    def pcfg(self) -> Any:
+        """The perception config of the camera (``tools`` settings of ``locate`` / ``inspect``).
+
+        Example: ``p.pcfg.tools.locate.grounder`` -> ``'owlv2'``.
+        """
+        return self.camera.pcfg
+
+    def fresh_frame(self) -> Any:
+        """A new camera frame without localization (``LiveTabletopPerceiver.grab_frame``).
+
+        Example (GPU): ``p.fresh_frame().frame_id`` -> ``'pick004'``.
+        """
+        return self.camera.grab_frame()
 
     @property
     def last_frame(self) -> Any:
