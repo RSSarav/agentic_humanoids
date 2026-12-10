@@ -18,7 +18,9 @@ sensors:
     arguments: {}
     rate_hz: 15.0
     thresholds: {min_valid_depth_frac: 0.5}   # below this the depth is called unreliable
-    real: {driver: pyrealsense2, width: 640, height: 480, fps: 15}
+    # rs_stream: PC2's rs_stream_server.py (D435i colour JPEG + aligned 16-bit depth PNG over TCP; protocol in
+    # perception.sensors.real.rs_stream_source). Read-only; many clients may connect at once.
+    real: {driver: rs_stream, host: 192.168.123.164, port: 5005, timeout_s: 5.0}
   lidar:
     kind: lidar
     device: livox_mid360
@@ -60,7 +62,9 @@ sensors:
     arguments: {hand: {type: string, enum: [left, right, both]}}
     arguments_required: []
     rate_hz: 30.0
-    thresholds: {contact_n: 1.0}
+    # contact_n: read-only probe 2026-12-10, both hands open and touching nothing: FORCE_ACT -24..236 counts (left ring
+    # 236), i.e. up to 2.4 N of offset at the assumed scale, so contact needs more than that (no zeroing yet)
+    thresholds: {contact_n: 3.0}
     real: {driver: inspire_modbus, counts_per_n: 100.0}   # FORCE_ACT counts per newton (Inspire RH56: 1 count = 0.01 N; not measured)
   hand_angles:
     kind: hand_joints

@@ -9,7 +9,7 @@ Sources live in ``SensorContext.real`` (injected, so every reader is unit-tested
   torso orientation comes from the pelvis IMU + waist joint FK (noted);
 * ``lidar`` - ``() -> (N, 3)`` points in robot_base (the Livox MID-360 at ``sensors.lidar.real.host``; no SDK bridge
   in this repo yet: inject one);
-* ``camera`` - ``() -> PerceptionFrame`` (the D435i; e.g. ``real.capture.frame_from_capture``);
+* ``camera`` - ``() -> PerceptionFrame``: the live D435i stream of PC2 (:func:`rs_stream_source`, host in config) or a capture;
 * ``hands`` - ``{"left": InspireHand, "right": InspireHand}`` (``real.gripper``; :func:`inspire_hands` builds them
   from ``configs/real/g1_real.yaml`` ``gripper:``). ``FORCE_ACT`` has the 6 finger actuators, no palm: palm is None.
 
@@ -42,7 +42,7 @@ from agentic_humanoids.perception.sensors.registry import SensorContext, SensorR
 from agentic_humanoids.perception.sensors.sim import (FINGERS, _force_reading, _hands, _imu_reading, _joints_reading,
                                                       force_data, imu_data, joints_data, palms_base)  # fmt: skip
 
-__all__ = ["unitree_lowstate_source", "unitree_secondary_imu_source", "capture_sources", "real_sensor_context",
+__all__ = ["unitree_lowstate_source", "unitree_secondary_imu_source", "capture_sources", "real_sensor_context", "rs_stream_source", "read_rs_stream",
            "inspire_hands", "INSPIRE_FINGER_ORDER", "SensorNotConnected"]
 
 #: ``FORCE_ACT`` / ``ANGLE_ACT`` register order of real.gripper (little, ring, middle, index, thumb bend, thumb rotation)
@@ -122,6 +122,75 @@ def unitree_secondary_imu_source(iface: str, timeout_s: float = 0.5) -> Any:
     return read
 
 
+def read_rs_stream(sock_file: Any) -> tuple[dict[str, Any], np.ndarray, np.ndarray]:
+    """``(header, rgb uint8 (H, W, 3), depth_m (H, W))`` of one frame of PC2's ``rs_stream_server.py``.
+
+    Protocol: ``>I`` header length + JSON header (``width``, ``height``, ``fx``, ``fy``, ``cx``, ``cy``, ``dist``,
+    ``depth_scale``), then per frame ``>II`` (jpeg_len, depth_png_len) + the colour JPEG (BGR-encoded by OpenCV, so
+    decoded straight to RGB) + the aligned 16-bit depth PNG.
+
+    Example (an in-memory stream):
+        >>> import io, json, struct
+        >>> from PIL import Image
+        >>> j, p = io.BytesIO(), io.BytesIO()
+        >>> Image.new("RGB", (4, 2), (255, 0, 0)).save(j, "JPEG"); Image.fromarray(np.full((2, 4), 1000, np.uint16)).save(p, "PNG")
+        >>> h = json.dumps({"width": 4, "height": 2, "fx": 1, "fy": 1, "cx": 2, "cy": 1, "depth_scale": 0.001}).encode()
+        >>> buf = struct.pack(">I", len(h)) + h + struct.pack(">II", len(j.getvalue()), len(p.getvalue())) + j.getvalue() + p.getvalue()
+        >>> hdr, rgb, d = read_rs_stream(io.BytesIO(buf)); rgb.shape, float(d[0, 0]), hdr["depth_scale"]
+        ((2, 4, 3), 1.0, 0.001)
+    """
+    import io
+    import json
+    import struct
+
+    from PIL import Image
+
+    def exact(n: int) -> bytes:
+        b = sock_file.read(n)
+        if b is None or len(b) < n:
+            raise SensorNotConnected("rs_stream closed the connection mid-frame")
+        return b
+
+    (n,) = struct.unpack(">I", exact(4))
+    hdr = json.loads(exact(n))
+    jl, pl = struct.unpack(">II", exact(8))
+    rgb = np.asarray(Image.open(io.BytesIO(exact(jl))).convert("RGB"), np.uint8)
+    depth = np.asarray(Image.open(io.BytesIO(exact(pl))), np.float64) * float(hdr.get("depth_scale", 0.001))
+    return hdr, rgb, depth
+
+
+def rs_stream_source(host: str, port: int, timeout_s: float = 5.0, real: dict[str, Any] | None = None, cfg: Any = None) -> Any:
+    """``() -> PerceptionFrame`` from PC2's D435i stream (:func:`read_rs_stream`; one fresh connection per read, read
+    only). The pelvis / camera pose comes from ``real["lowstate"]`` when connected (``real.capture.frame_from_capture``),
+    else the DreamControl stance with a level IMU (``frame.extra["pose_source"]`` says which).
+
+    Example::
+
+        rs_stream_source("192.168.123.164", 5005)().obs.rgb.shape      # (480, 640, 3)
+    """
+    import socket
+
+    def read() -> Any:
+        from agentic_humanoids.real.capture import Capture, dc_stance_q29, frame_from_capture
+        from agentic_humanoids.real.config import load_real_config
+
+        try:
+            with socket.create_connection((host, int(port)), timeout=timeout_s) as s, s.makefile("rb") as f:
+                hdr, rgb, depth = read_rs_stream(f)
+        except OSError as e:
+            raise SensorNotConnected(f"D435i stream {host}:{port} not reachable ({e}); is rs_stream_server.py running on PC2?") from e
+        K = np.array([[hdr["fx"], 0, hdr["cx"]], [0, hdr["fy"], hdr["cy"]], [0, 0, 1.0]])
+        ls_src = (real or {}).get("lowstate")
+        ls = ls_src() if ls_src is not None else None
+        q = np.asarray(ls["q"], float) if ls else dc_stance_q29()
+        quat = np.asarray(ls["imu_quat"], float) if ls else np.array([1.0, 0, 0, 0])
+        frame = frame_from_capture(Capture(rgb=rgb, depth_m=depth, K=K, q29=q, imu_quat_wxyz=quat), cfg or load_real_config())
+        frame.extra["pose_source"] = "rt/lowstate" if ls else "assumed DreamControl stance, level IMU (lowstate not connected)"
+        return frame
+
+    return read
+
+
 def capture_sources(cap: Any, cfg: Any = None) -> dict[str, Any]:
     """Real sources from one robot capture (``real.capture.Capture``: ``robot_capture.sh`` rgbd.npz + lowstate.npz),
     the transport the real planner already uses: ``lowstate`` (q, dq when captured, pelvis IMU) and ``camera``
@@ -146,8 +215,9 @@ def capture_sources(cap: Any, cfg: Any = None) -> dict[str, Any]:
 
 
 def real_sensor_context(capture: Any = None, *, iface: str | None = None, hands: Any = None, cfg: Any = None,
-                        extra: dict[str, Any] | None = None) -> SensorContext:  # fmt: skip
-    """A ``mode="real"`` context: a capture's lowstate + camera, live DDS (``iface``: rt/lowstate + rt/secondary_imu,
+                        extra: dict[str, Any] | None = None, camera_stream: bool = True) -> SensorContext:  # fmt: skip
+    """A ``mode="real"`` context: a capture's lowstate + camera (no capture: the live D435i stream,
+    :func:`rs_stream_source`, unless ``camera_stream=False``), live DDS (``iface``: rt/lowstate + rt/secondary_imu,
     replacing the capture's lowstate), the Inspire hands (``hands=True``: :func:`inspire_hands`, or a dict of
     ``InspireHand``), plus ``extra`` sources (e.g. ``lidar``). Modbus sockets open only on a read.
 
@@ -159,6 +229,11 @@ def real_sensor_context(capture: Any = None, *, iface: str | None = None, hands:
     real: dict[str, Any] = {}
     if capture is not None:
         real |= capture_sources(capture, cfg)
+    elif camera_stream:  # live D435i from PC2's rs_stream_server (configs/sensors.yaml camera.real)
+        from agentic_humanoids.perception.sensors.config import default_sensors_config
+
+        cr = default_sensors_config().sensors["camera"].real
+        real["camera"] = rs_stream_source(cr["host"], int(cr["port"]), float(cr.get("timeout_s", 5.0)), real, cfg)
     if iface:
         real["lowstate"] = unitree_lowstate_source(iface)
         real["secondary_imu"] = unitree_secondary_imu_source(iface)

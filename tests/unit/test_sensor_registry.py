@@ -188,3 +188,39 @@ def test_page_sensor_card_helpers_in_node():
     bars, tilt = json.loads(subprocess.run(["node", "-e", code], capture_output=True, text=True, check=True).stdout)
     assert bars == [{"hand": "left", "part": "thumb", "n": 10, "frac": 1}, {"hand": "left", "part": "palm", "n": None, "frac": 0}]
     assert tilt == {"tilt": 2.2, "roll": 1, "pitch": -2, "torso_tilt": 0, "stable": False}
+
+
+def test_real_camera_reads_the_pc2_rs_stream_protocol():
+    """A local server speaking rs_stream_server.py's protocol; the camera reader connects, decodes, closes."""
+    import io
+    import socket
+    import struct
+    import threading
+
+    from PIL import Image
+
+    from agentic_humanoids.perception.sensors.real import rs_stream_source
+
+    j, p = io.BytesIO(), io.BytesIO()
+    Image.new("RGB", (640, 480), (200, 50, 50)).save(j, "JPEG")
+    Image.fromarray(np.full((480, 640), 800, np.uint16)).save(p, "PNG")
+    hdr = json.dumps({"width": 640, "height": 480, "fx": 600.0, "fy": 600.0, "cx": 320.0, "cy": 240.0, "dist": [0] * 5,
+                      "depth_scale": 0.001}).encode()  # fmt: skip
+    srv = socket.socket()
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(1)
+
+    def serve():
+        c, _ = srv.accept()
+        c.sendall(struct.pack(">I", len(hdr)) + hdr + struct.pack(">II", len(j.getvalue()), len(p.getvalue()))
+                  + j.getvalue() + p.getvalue())  # fmt: skip
+        c.close()
+
+    threading.Thread(target=serve, daemon=True).start()
+    cam = rs_stream_source("127.0.0.1", srv.getsockname()[1], 5.0)
+    r = SensorSuite(SensorContext(mode="real", real={"camera": cam})).read("camera")
+    assert r.status == "ok" and r.data["width"] == 640 and r.data["depth_min_m"] == 0.8
+    assert "assumed" in r.images["frame"].extra["pose_source"]
+    srv.close()
+    dead = SensorSuite(SensorContext(mode="real", real={"camera": rs_stream_source("127.0.0.1", 1, 1.0)})).read("camera")
+    assert dead.error_code == "SENSOR_NOT_CONNECTED" and "rs_stream_server" in dead.summary

@@ -390,11 +390,11 @@ when a sensor is missing: never a silent pass).
 
 | sensor | REAL (first-class) | SIM twin |
 |---|---|---|
-| `camera` | D435i frame: a robot capture (`real.capture.frame_from_capture`) | camera perceiver `fresh_frame` (none with gt) |
+| `camera` | live D435i from PC2's `rs_stream_server.py` (TCP, `rs_stream_source`; pose from lowstate when connected, else the stance, stated) or a robot capture (`real.capture.frame_from_capture`) | camera perceiver `fresh_frame` (none with gt) |
 | `lidar` | Livox MID-360 (host in config): **no SDK bridge yet**, `SENSOR_NOT_CONNECTED` until `real["lidar"]` is injected | Isaac `lidar_points()` if the runtime has it, else rays cast from the URDF head mount (not measured) on the scene boxes; nearest obstacle per 45 deg sector + top-down plot |
 | `imu` | `rt/lowstate` pelvis IMU + `rt/secondary_imu` torso (else waist FK) | root pose + FK; gyro from `root_angvel` when tracked |
 | `joint_encoders` | `rt/lowstate` q / dq / tau_est / temperature; palms by `adapter.fk` (pelvis z from config) | `robot_state()`; torques only if exposed; temperature nominal (simulated) |
-| `hand_force` | Inspire `FORCE_ACT` via `real.gripper.InspireHand.forces` (no palm channel; counts/N not measured) | Inspire fingertip links from `configs/real/inspire_hand_model.yaml` when the runtime has `hand_contact_forces()`; until the Inspire asset lands, the current hand's wrist contact as palm, fingers None (said in `notes`) |
+| `hand_force` | Inspire `FORCE_ACT` via `real.gripper.InspireHand.forces` (no palm channel; counts/N not measured; read-only probe 2026-12-10: open idle hands read -24..236 counts, hence `contact_n` 3 N) | Inspire fingertip links from `configs/real/inspire_hand_model.yaml` when the runtime has `hand_contact_forces()`; until the Inspire asset lands, the current hand's wrist contact as palm, fingers None (said in `notes`) |
 | `hand_angles` | Inspire `ANGLE_ACT` + `real.gripper.width_of` | `hand_joint_closing()` if present, else fixed fingers (None) |
 | `battery` | the lowstate source's `battery` block (not subscribed yet: `SENSOR_NOT_CONNECTED`) | nominal values, all simulated |
 | `speaker` | output only, injected `real["speaker"](text)` | text recorded |
