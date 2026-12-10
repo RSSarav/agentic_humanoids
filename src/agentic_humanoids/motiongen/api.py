@@ -427,7 +427,8 @@ def config_hash(cfg: dict, *, catalogue: bool = True) -> str:
     profile bundles), the ``generation.sampling_file`` (033.2 ``recommended`` block, merged into every request) and,
     with ``catalogue=True`` (provenance), the skill catalogue ``configs/skills.yaml`` and
     ``configs/motiongen/constraint_presets.yaml``. The cache key uses ``catalogue=False`` plus the requested skill's
-    :func:`agentic_humanoids.skills.spec_hash`, so editing another skill does not invalidate it. The hint-calibration
+    :func:`agentic_humanoids.skills.spec_hash` (and the presets file's ``preset_impl`` switch, see
+    :func:`.cache.cache_key`), so editing another skill does not invalidate it. The hint-calibration
     files the config names enter by path only; their bytes are covered by :func:`hint_files_sha16`.
 
     Example:

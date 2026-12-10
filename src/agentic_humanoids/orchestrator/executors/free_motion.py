@@ -19,6 +19,9 @@ this segment, SONIC's ``eval/all/mpjpe_l`` definition, lead-in excluded) and ``m
 tracker telemetry). ``provenance.extra`` carries the text, the API-1 request id / selected candidate / provenance and
 ``prompt_fidelity: "not measured"``. Never raises.
 
+Dispatch: API-2 runs it as executor kind ``free_motion`` (:mod:`.builtin`; ``configs/orchestrator_executors.yaml``
+``free_motion: {kind: free_motion}``, matching the catalogue's ``executor.kind``).
+
 Example (kinematic fake runtime + API-1 in-process with the CPU ``FakeGenerator``, no GPU):
     >>> import tempfile
     >>> from agentic_humanoids.orchestrator.fakes import make_fake_runtime
@@ -43,7 +46,7 @@ from agentic_humanoids.schemas import ExecutionResult, ExecutionStatus, SkillReq
 from agentic_humanoids.schemas.api import JobState, MotionRequest, Provenance, Timings
 
 __all__ = ["FREE_MOTION_SKILL", "FreeMotionConfig", "load_free_motion_config", "text_max_chars", "validate_free_motion",
-           "make_api1_client", "FakeApi1Client", "execute_free_motion", "register_free_motion"]
+           "make_api1_client", "FakeApi1Client", "execute_free_motion"]
 
 FREE_MOTION_SKILL = "free_motion"
 
@@ -324,17 +327,3 @@ def execute_free_motion(req: SkillRequest, runtime: Any, *, run_dir: Any = None,
         return _result(req, ExecutionStatus.ERROR, error=from_exception(e, stage="orchestrator.free_motion"), extra=extra,
                        timings={"total_s": time.time() - t0})  # fmt: skip
 
-
-def register_free_motion() -> None:
-    """Register ``free_motion`` with API-2 (:mod:`agentic_humanoids.orchestrator.skill_executors`).
-
-    Example:
-        >>> from agentic_humanoids.orchestrator.skill_executors import registered_skills
-        >>> register_free_motion(); "free_motion" in registered_skills()
-        True
-    """
-    from agentic_humanoids.orchestrator.skill_executors import register_skill_executor
-
-    register_skill_executor(FREE_MOTION_SKILL,
-                            lambda req, runtime, *, run_dir=None: execute_free_motion(req, runtime, run_dir=run_dir),
-                            validate_free_motion)  # fmt: skip

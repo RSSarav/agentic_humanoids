@@ -118,7 +118,7 @@ Lower-level entry points: `pipelines.button.generate_button_candidates(target, f
 | `profiles.py` + `configs/motiongen/profiles.yaml` | M2 named profile registries (contact_rule, filter, refine, ik, reach, import_task, hint_map, sampling, extra, config, bank), the validated pipelines / bundles file, `bundle_for`, `generation_status`, `rule_params` |
 | `profile_impls.py` | the built-in reach / ik / hint_map / sampling / extra / config / bank profiles: thin wrappers over the pre-M2 press and pick functions |
 | `retarget.py` | M2 neutral `Retargeter` (the PyRoki/JAX solve shared by every skill, `solve` + `retarget`) and the contact rules `max_forward_reach` / `nearest_to_constraint` / `none` (bit-exact to the pre-M2 post-processes), trajgen env |
-| `generators/` | M2 `MotionGenerator` protocol + registry (`base.py`, `__init__.py`), `DreamControlGenerator` (`dreamcontrol.py`: `legacy` engines or the `generic` profile-driven path; the refine profiles) and the CPU `FakeGenerator` (`fake.py`) |
+| `generators/` | M2 `MotionGenerator` protocol + registry (`base.py`, `__init__.py`), `DreamControlGenerator` (`dreamcontrol.py`: `legacy` engines or the `generic` profile-driven path; the refine profiles) and the CPU `FakeGenerator` (`fake.py`; ground offset and contact window from `motiongen.yaml`) |
 | `ranking.py` + `configs/motiongen/ranking.yaml` | hard gates + weighted, saturating score terms, pluggable scorers (131) |
 | `cache.py` | exact-match cache and precomputed motion bank + IK re-target (135) |
 | `mirror.py` | left/right mirroring of G1-29 motions (left hand for y > 0) |

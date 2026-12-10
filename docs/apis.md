@@ -25,7 +25,7 @@ in `.envs/trajgen` on one GPU. Other envs use the HTTP client.
 # library (trajgen): agentic_humanoids.motiongen.api
 load_models(cfg: dict | None = None, *, eager: bool = True) -> LoadedModels            # once per process
 generate_motion(req: MotionRequest | dict, *, models: LoadedModels | None = None, cfg: dict | None = None) -> MotionResult
-route(req: MotionRequest, cfg: dict | None = None) -> Route    # M2: skill -> pipeline -> variant -> profile bundle; no model
+route(req: MotionRequest, cfg: dict | None = None, spec=None) -> Route   # M2: skill -> pipeline -> variant -> profile bundle; no model (spec: a resolved registry spec, default looked up from req.skill_id)
 request_reachability(req: MotionRequest, cfg: dict | None = None) -> dict   # 037 pre-flight of the bundle's reach profile
 # generators (M2): agentic_humanoids.motiongen.generators
 get_generator(name: str, models=None, cfg=None) -> MotionGenerator ; register_generator(name, factory, *, override=False)
@@ -66,7 +66,11 @@ origin). `bank_only` is refused (`no_bank`); `cache_first` is keyed by the text.
 Routing (M2) is data: the skill's catalogue `motion.pipeline` names an entry of `configs/motiongen/profiles.yaml`, whose
 reach profile picks the variant, and the variant names a *profile bundle* (generator, contact rule, refine, IK,
 importer, hint map, sampling, extra gates, config, bank). Every skill runs the same `generate_motion` path; a skill
-without a pipeline entry answers INVALID_REQUEST `detail.reason = "no_pipeline"`. See
+without a pipeline entry answers INVALID_REQUEST `detail.reason = "no_pipeline"` (the API-1 service validator answers the
+same case with `skill_not_generatable`). `options.variant` is validated for every skill, presses included: a variant
+the skill's pipeline does not have (e.g. `press_button` with `variant: "stand"`) answers INVALID_REQUEST
+`unknown_variant`; `auto` or no variant lets the reach profile decide. Before M2 the press path ignored
+`options.variant`. See
 [modules/motiongen](modules/motiongen.md#how-it-works).
 
 `MotionResult` fields: `request_id`, `job_id`, `state` (`QUEUED RUNNING SUCCEEDED FAILED CANCELLED TIMED_OUT`),

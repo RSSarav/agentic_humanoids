@@ -301,7 +301,7 @@ def to_pelvis_dir(pelvis: Pose, d_world) -> np.ndarray:
 
 def solve_hand_pose(side: str, q_init, target_pelvis, rot_target_pelvis=None, *, w_finger: float = 0.6, w_palm: float = 0.4,
                     iters: int = 200, restarts: int = 0, margin: float = 0.05, max_err_m: float = 0.01, seed: int = 0,
-                    tip=None, q_nom=None, w_reg: float = 0.0, stop_rel: float = 0.0) -> tuple[np.ndarray, dict[str, Any]]:  # fmt: skip
+                    tip=None, q_nom=None, w_reg: float = 0.0, stop_rel: float = 0.0, limits=None) -> tuple[np.ndarray, dict[str, Any]]:  # fmt: skip
     """Arm IK (7 joints of ``side``): palm point on ``target_pelvis`` and wrist axes x / y toward the columns of
     ``rot_target_pelvis`` (weights ``w_finger`` / ``w_palm``; None = position only). Warm start ``q_init`` (29,), plus
     ``restarts`` uniform restarts (rng ``seed``) when the warm start's position error exceeds ``max_err_m``.
@@ -312,6 +312,9 @@ def solve_hand_pose(side: str, q_init, target_pelvis, rot_target_pelvis=None, *,
     ``stop_rel`` > 0 ends the Levenberg-Marquardt loop early once every start has gone 4 iterations without lowering its
     cost by more than ``stop_rel`` (relative); 0 (default) runs all ``iters`` iterations.
 
+    ``limits`` = ``(lower (7,), upper (7,))`` radians narrows the 7 arm joints' box (intersected with the hard limits minus
+    ``margin``), e.g. to the range SONIC actually tracks (``place.ik_joint_limits_deg``).
+
     Returns ``(q (29,), info)`` with ``pos_err_m``, ``finger_err_rad``, ``palm_err_rad``, ``restart_used``.
 
     Example:
@@ -321,12 +324,17 @@ def solve_hand_pose(side: str, q_init, target_pelvis, rot_target_pelvis=None, *,
         >>> q, info = solve_hand_pose("right", q0, p0 + [0.05, 0.02, 0.05], None)
         >>> info["pos_err_m"] < 1e-4
         True
+        >>> lim = (np.full(7, -0.4), np.full(7, 0.4))
+        >>> bool(np.abs(solve_hand_pose("right", q0, p0 + [0.0, 0.0, 0.02], None, limits=lim)[0][22:29]).max() <= 0.4)
+        True
     """
     from agentic_humanoids.motiongen.ik.arm_chain import ArmChain
 
     tip = palm_offset(side) if tip is None else np.asarray(tip, dtype=np.float64)
     ch = ArmChain(side, tuple(float(x) for x in tip))
     lo, hi = ch.lower + margin, ch.upper - margin
+    if limits is not None:
+        lo, hi = np.maximum(lo, np.asarray(limits[0], dtype=np.float64)), np.minimum(hi, np.asarray(limits[1], dtype=np.float64))
     tgt = np.asarray(target_pelvis, dtype=np.float64).reshape(3)
     R_t = None if rot_target_pelvis is None else np.asarray(rot_target_pelvis, dtype=np.float64)
     q0 = np.asarray(q_init, dtype=np.float64).reshape(29)
@@ -401,10 +409,10 @@ def solve_hand_pose(side: str, q_init, target_pelvis, rot_target_pelvis=None, *,
             q, err, fe, pe, used = qr[i : i + 1], er[i : i + 1], fr[i : i + 1], pr[i : i + 1], True
     if x_nom is not None and w_reg > 0:  # the posture term picks the branch; refine without it for an exact pose
         q2, e2 = solve_hand_pose(side, q[0], tgt, R_t, w_finger=w_finger, w_palm=w_palm, iters=iters, margin=margin, tip=tip,
-                                 stop_rel=stop_rel)  # fmt: skip
+                                 stop_rel=stop_rel, limits=limits)  # fmt: skip
         if e2["pos_err_m"] > max_err_m:  # the preferred branch cannot reach: feasibility first (no posture term)
             q3, e3 = solve_hand_pose(side, q0, tgt, R_t, w_finger=w_finger, w_palm=w_palm, iters=iters, restarts=restarts, margin=margin,
-                                     max_err_m=max_err_m, seed=seed, tip=tip, stop_rel=stop_rel)  # fmt: skip
+                                     max_err_m=max_err_m, seed=seed, tip=tip, stop_rel=stop_rel, limits=limits)  # fmt: skip
             if e3["pos_err_m"] < e2["pos_err_m"]:
                 return q3, e3 | {"posture_refined": False}
         return q2, e2 | {"restart_used": used, "posture_refined": True}

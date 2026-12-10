@@ -42,6 +42,8 @@ skills:
     accepts_classes: [mug, ball, bottle]
     requires: [standing, hand_free, "visible($obj)", "reachable($obj)"]
     effects: ["holding($obj)"]
+    arguments:                   # optional "how" choices of the loop tool (an object skill's arguments are never required)
+      hand: {type: string, enum: [left, right], description: "Which hand grasps (robot's left = +y). Omit to let the skill choose the hand on the object's side. The hand that holds the object also places it."}
   pick_top_table:
     agent_enabled: false
     accepts_classes: [mug, ball, bottle, box]
@@ -93,13 +95,36 @@ skills:
     accepts_classes: ["*"]
     requires: [standing, "visible($obj)"]
     effects: ["reachable($obj)"]
-  place:                       # DOES NOT EXIST in skills.yaml yet (plan-only; no upstream place/drop generator)
+  place:                       # not in skills.yaml (nothing is generated): executor kind engineered_place (orchestrator/pick/place_exec.py)
     planned: true
     agent_enabled: false
     description: "Place the held object into a container (basket/box/bin) in front of the robot, then release it."
+    # (not released while it is not over the opening: the result is out_of_reach with the measured offset, object still held)
     accepts_classes: [basket, box, bin]
     requires: [standing, "holding(*)", "visible($obj)", "reachable($obj)"]
     effects: ["in($held,$obj)", "!holding($held)"]
+    arguments:                   # optional "how" choices of the loop tool
+      release_height_m: {type: number, minimum: 0.02, maximum: 0.8, description: "Height of the held object's lowest point above the container rim at release, metres. Lower = less bounce, but harder to reach. Omit for the lowest height the arm reaches."}
+      release_point: {type: string, enum: [auto, center, toward_hand, near_edge], description: "Where over the opening to release: the centre, half-way toward the holding hand, or the edge nearest the hand (shortest reach). auto (default) tries them in that order."}
+  return_to_ready:             # executor kind ready (orchestrator/executors/ready.py): arms back to the ready posture
+    planned: true
+    agent_enabled: false
+    description: "Bring the arms back to the ready posture. An arm that holds an object stays where it is (only the free arm moves; the object stays held), so this does not give the holding arm a fresh pose. Use it between a place and the next pick."
+    accepts_classes: []
+    requires: [standing]
+    effects: []
+    arguments: {}
+  shift_stance:                # orchestrator/pick/shift_stance.py: one bounded step from the measured walk bank
+    planned: true
+    agent_enabled: false
+    description: "Take one small step to move the robot's standing position (robot frame: x forward, y left). The step is a recorded FORWARD walking clip chosen to match the whole request (dx, dy and dyaw together); a request no clip matches is refused and nothing moves. Measured on the clip bank (reference moves; SONIC moves less, see below). WITHOUT a forward part (dx 0): a left step of about 4 cm (dy +0.05..+0.10 requested); a left turn of up to 20 deg requested (the same as error_detail.available: turn_left up to 20 deg; the clip turns ~12 deg while stepping ~4 cm forward); a 30 deg left turn together with dy +0.05..+0.10 (the clip moves +0.09 m forward, +0.07 m left, +30 deg). With dx 0 there is no right step, no right turn and no 30 deg turn on the spot. WITH a forward part, combined requests are served: forward 0.05-0.25 m; right moves from dx 0.05 (dx 0.10, dy -0.05 -> the clip moves +0.11 m, -0.05 m); right turns from dx 0.10 (dx 0.15, dy -0.10, dyaw -30 -> +0.15 m, -0.11 m, -28 deg; dx 0.20, dy -0.05, dyaw -15 -> -15 deg); left turns up to 30 deg; sideways at most ~0.09 m left / ~0.11 m right. NOT possible: backward steps; a sideways move of 0.15 m or more (such requests are refused or matched by a smaller move); requests moving under 4 cm and turning under 5 deg. Even a matched short step may move the robot only a few cm (earlier short clips moved it at most 4.3 cm). On a refusal, error_detail.reason says why and error_detail.available lists pure steps only (one direction at a time: forward, backward, left, right, turn_left, turn_right); a combined forward + side / turn request can still match where it says none. The result reports the MEASURED move; perceive again after it."
+    accepts_classes: []
+    requires: [standing]
+    effects: []
+    arguments:
+      dx_m: {type: number, minimum: 0.0, maximum: 0.25, description: "Forward move, metres (0 for a sideways / turning step)."}
+      dy_m: {type: number, minimum: -0.2, maximum: 0.2, description: "Left (+) / right (-) move, metres."}
+      dyaw_deg: {type: number, minimum: -30, maximum: 30, description: "Turn left (+) / right (-), degrees."}
 
 profiles:
   p0: "skills enabled as shipped (agent_enabled true here AND in the registry)"

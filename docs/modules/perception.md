@@ -39,7 +39,8 @@ oracle sensing, learned models or a mix, and each is compared against simulator 
 5. **Scene graph**: objects sorted by id, with centroid and normal in `robot_base`, horizontal `distance_m`,
    `bearing_deg`, colour, `visible_fraction` and an AABB `extents`. The JSON is at most 2 KB.
 6. **Tabletop** (`localize_tabletop.py`): table plane, class-rule centres (box, cylinder, sphere), and side and top
-   grasp targets with a reachability flag.
+   grasp targets with a reachability flag. With `tabletop.raised_support`, an object on a stand is measured from its
+   own bottom (`GraspTarget.support_z`, also in `to_dict()`), not from the table.
 7. **Perceived pelvis** (`pelvis_pose.py`, condition C3p): estimates the pelvis from a landmark with a known pose
    (a wall fiducial or the button cap) and feeds the orchestrator's `perception_pose`.
 

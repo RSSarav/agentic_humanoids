@@ -110,7 +110,12 @@ def test_api2_free_motion_on_the_kinematic_fake(tmp_path):
     from agentic_humanoids.orchestrator.executors.free_motion import FakeApi1Client
     from agentic_humanoids.orchestrator.fakes import KinematicRuntime, make_fake_runtime
 
-    assert executor_path("free_motion") == "skill_executors:free_motion"
+    from agentic_humanoids.orchestrator.executors import kind_for_skill
+    from agentic_humanoids.orchestrator.skill_executors import get_skill_executor
+
+    # dispatched as executor kind free_motion (configs/orchestrator_executors.yaml, = the catalogue's executor.kind)
+    assert kind_for_skill("free_motion")[0].name == "free_motion" and get_skill_executor("free_motion") is None
+    assert executor_path("free_motion") == "free_motion"
     rt = make_fake_runtime()
     client = FakeApi1Client(out_dir=tmp_path)
     rt.extra["free_motion_api1"] = client

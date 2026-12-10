@@ -222,7 +222,10 @@ class PipelineEntry(BaseModel):
 
 class Profiles(BaseModel):
     """``configs/motiongen/profiles.yaml``, validated: every name used is registered, every variant names a bundle,
-    and every filter is implemented by its bundle's contact rule.
+    and every filter is implemented by its bundle's contact rule. A bundle's ``generator`` must be a registered
+    generator (:func:`.generators.registered_generators`), its ``retarget`` weight set must exist in ``motiongen.yaml``
+    (``retarget.weights_<name>``) and its ``variant`` must be one the IK post-pass knows (``generation.ik_postpass``),
+    so a typo fails at load time instead of at request time.
 
     Example:
         >>> try:
@@ -230,6 +233,13 @@ class Profiles(BaseModel):
         ... except ValueError as e:
         ...     "reach profile 'nope'" in str(e)
         True
+        >>> b = load_profiles().bundles["press_stand"].model_dump()
+        >>> try:
+        ...     Profiles.model_validate({"pipelines": {}, "bundles": {"x": {**b, "generator": "dreamcontral",
+        ...                                                               "retarget": "sit", "variant": "crouch"}}})
+        ... except ValueError as e:
+        ...     [k in str(e) for k in ("generator 'dreamcontral'", "weight set 'sit'", "variant 'crouch'")]
+        [True, True, True]
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -243,6 +253,13 @@ class Profiles(BaseModel):
     def _names_resolve(self) -> Profiles:
         if self.generator_impl not in ("legacy", "generic"):
             raise ValueError(f"generator_impl must be legacy | generic, got {self.generator_impl!r}")
+        from .config import load_config
+        from .generators import registered_generators
+
+        gens = set(registered_generators())
+        cfg = load_config()
+        weight_sets = {k[len("weights_"):] for k in cfg["retarget"] if k.startswith("weights_")}
+        ik_variants = set(cfg["generation"]["ik_postpass"])
         errs: list[str] = []
         for pid, p in self.pipelines.items():
             if p.reach not in _REGISTRY["reach"]:
@@ -259,6 +276,14 @@ class Profiles(BaseModel):
             for kind in ("contact_rule", "refine", "ik", "import_task", "hint_map", "sampling", "extra", "config"):
                 if getattr(b, kind) not in _REGISTRY[kind]:
                     errs.append(f"bundle {bid}: {kind} profile {getattr(b, kind)!r} is not registered")
+            if b.generator not in gens:
+                errs.append(f"bundle {bid}: generator {b.generator!r} is not registered (have {sorted(gens)})")
+            if b.retarget not in weight_sets:
+                errs.append(f"bundle {bid}: retarget weight set {b.retarget!r} is not in motiongen.yaml "
+                            f"(retarget.weights_*: {sorted(weight_sets)})")
+            if b.variant not in ik_variants:
+                errs.append(f"bundle {bid}: variant {b.variant!r} is not one of generation.ik_postpass "
+                            f"{sorted(ik_variants)}")
             if b.bank is not None and b.bank not in _REGISTRY["bank"]:
                 errs.append(f"bundle {bid}: bank profile {b.bank!r} is not registered")
             for f in b.rule_params.get("filters") or []:

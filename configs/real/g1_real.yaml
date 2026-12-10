@@ -22,6 +22,8 @@ perception:
     - "localize.min_pixels=200"
     - "tabletop.graspable_classes=[box]"   # only look for the box (no mug/ball "not detected" errors)
     - "tabletop.reachability=false"        # the sim pick-stance check does not apply; API-1 checks reachability
+    - "tabletop.raised_support=true"       # the lab's orange level sits on a black stand ~0.18 m above the table:
+                                           # model the level itself (its own bottom), not a block down to the table
   interop_overrides:
     - "query_text=class"
     - "hsv.min_sat=0.40"
@@ -68,6 +70,35 @@ walk:
   min_reach_margin_m: 0.03   # the usual press spot (0.30, -0.15) has 0.055 m
 
 
+
+ground_pick:
+  # DreamControl's top-grasp ground pick (sim-only in their paper), with its steps removed: the robot walks with SONIC's
+  # planner until the grasp point sits where the planted clip expects it, then plays stand -> crouch -> grasp -> stand
+  # with both feet fixed (real.planted). Measured 2026-12-09 on the clip as released: in the MuJoCo sim gate its own
+  # walk-in drifted 0.22-0.37 m sideways and the hand missed by ~0.3 m, hence the planted version.
+  clip_npz: runs/real/dc_ground_npz/Ground_Pick_Top_sim2.npz   # scripts/real/build_ground_pick.py dump
+  dc_task: Ground_Pick_Top
+  arm: right
+  plant:
+    crouch_start_dz_m: 0.02   # crouch window: where the clip's pelvis is this far below standing
+    margin_s: 0.5             # clip time kept on each side of the window
+    upper_ramp_s: 1.0         # waist/arms blend in from (and back to) the standing pose
+    grasp_hold_s: 1.0         # hold at the grasp frame: time for the fingers to close (not measured on the hands)
+    ik_iters: 40
+    ik_damping: 1.0e-4
+    ik_tol_m: 1.0e-4
+    joint_margin_rad: 0.02
+    # balance (2026-12-09): DreamControl's clip is not balanced at its grasp (it stands on one foot, CoM 0.11 m ahead
+    # of it); planted as is, the CoM sat ~5 cm past the toes. The pelvis is moved (back / height / pitch) at the grasp
+    # frame so the CoM is com_target_x_m ahead of the ankles, scaled by the crouch depth over the motion.
+    balance: true
+    com_target_x_m: 0.035     # support polygon: heel -0.051 .. toe +0.119 m from the ankles
+    hand_z_tol_m: 0.03        # cost scale: the hand rising above the clip's grasp height
+    hand_x_tol_m: 0.10        # cost scale: the hand moving forward/back
+    max_shift_m: 0.30
+    min_pelvis_z_m: 0.50      # the balance step never squats deeper (safety.whole_body.min_pelvis_height_m 0.45)
+  max_ik_correction_m: 0.10   # the arm IK moves the hand at most this far from the clip's grasp point
+
 gripper:
   # Two Inspire hands on the robot network, Modbus TCP (real.gripper; you open/close them with
   # scripts/real/g1_task.sh gripper ...). Measured read-only 2026-12-08: .210 and .211, port 6000, unit 1, hand id 1.
@@ -104,6 +135,129 @@ gripper:
   table_edge_margin_m: 0.02     # procedure: the box sits at the table's near edge (docs/real_robot.md)
   table_check_min_x_m: 0.20
   table_check_arms: [right]
+  # Hand driver (scripts/real/robot/inspire_hand.py grasp): fingertip force that counts as contact, and how often it is
+  # read while the hand closes.
+  contact_force: 150
+  contact_poll_s: 0.03
+  hand_skills: true    # offer close_hand / open_hand (scripted grasps, configs/real/hand_grasps.yaml) to the agent
+  dc_policy_skills: false   # offer DreamControl's shipped pick policy (configs/real/dc_policies.yaml); planned only
+  # Pick (real.pick). The three keys below are from Unitree's URDF via HD-05, not measured on our hands.
+  # Frame: the right *_wrist_yaw_link (x along the hand, right palm faces +y); y is mirrored for the left hand.
+  # Grasp centre = the point between the thumb tip and the index/middle fingertips in a side grasp of a 0.05 m object
+  # (over usable widths: x 0.203-0.227, y 0.063-0.080, z 0.028-0.031). The pick puts it on the grasp point with the
+  # wrist orientation of the clip.
+  grasp_center_offset_m: [0.216, 0.080, 0.029]   # from Unitree's URDF via HD-05, not measured on our hands
+  grasp_axis_wrist: [0.0, 1.0, 0.0]              # closing axis = palm normal; same source
+  # Widest object (along the closing axis) the open hand takes; wider objects are refused (INVALID_REQUEST).
+  max_grasp_width_m: 0.10                        # from Unitree's URDF via HD-05, not measured on our hands
+
+pick:
+  # pick_stand: stand in place, side grasp with the Inspire hand, lift and keep holding (real.pick). Motion = nearest
+  # clip of DreamControl's released Pick_real2 in the bank (scripts/real/build_dc_pick_bank.py) + arm IK carried
+  # through the lift. The agent may choose it only when this AND gripper.enabled are true.
+  enabled: true
+  skill_id: pick_stand
+  aliases: [pick up, pick, grab, grasp, take, lift, hold]
+  motion_name: pick_stand         # reference folder name; hand_schedule.json "motion"
+  # The arm holds still at the contact frame for dwell_s while the fingers close (not timed on the hands yet); playback
+  # speed ramps 1 -> 0 over dwell_ease_s before it and 0 -> 1 after it. The sim gate checks the hand +-sim_gate.window_s
+  # around the middle of the dwell, so keep dwell_s >= 2 x sim_gate.window_s.
+  dwell_s: 2.5
+  dwell_ease_s: 0.5
+  # The released clips end with the hand lifted over the table. The exported pick holds the lift for hold_lifted_s
+  # and then brings the hand back along the approach, played backwards, the lift faded out along it (the lift is over
+  # when the hand is within lift_settle_m of the clip's last hand position). The object stays in the hand.
+  hold_lifted_s: 1.0
+  lift_settle_m: 0.005
+  # From the end of the lift the held object's bottom (its footprint, fixed to the wrist when the hand closes) must
+  # stay this far above the table wherever it is over the table.
+  object_clearance_m: 0.02
+  # Open-hand envelope used by the pick for its table check and grasp height, with gripper.points_open/points_closed
+  # (the press keeps using only those): box corners in the right *_wrist_yaw_link frame, y mirrored for the left hand.
+  # From Unitree's URDF via HD-05, not measured on our hands: reaches x = 0.30, y -0.025..0.125, z -0.05..0.05
+  # (it starts at x = 0.04 like the press's points).
+  hand_points_open: [[0.04, -0.025, -0.05], [0.04, -0.025, 0.05], [0.04, 0.125, -0.05], [0.04, 0.125, 0.05],
+                     [0.30, -0.025, -0.05], [0.30, -0.025, 0.05], [0.30, 0.125, -0.05], [0.30, 0.125, 0.05]]
+  # Grasp height: the object's centre, raised until the lowest point of the hand is gripper.table_clearance_m +
+  # table_margin_m above the table; it must stay top_margin_m below the object's top, else the pick is refused.
+  # With the values here the lowest grasp centre is 0.104 m above the table (hand 0.05 m below the wrist axis, grasp
+  # centre 0.029 m above it), so an object shorter than 0.114 m standing on the table is refused.
+  table_margin_m: 0.005
+  top_margin_m: 0.01
+  # A plan is repeated at most refine_iters times: with the hand target moved by the error while the grasp centre (FK
+  # of the planned motion at the contact frame) is more than grasp_tol_m from the grasp point; then, when the hand
+  # comes closer to the table than allowed on its way in (the clips dip before they rest), with the grasp point
+  # raised by the shortfall + table_margin_m, by at most max_approach_raise_m in all.
+  grasp_tol_m: 0.005
+  refine_iters: 2
+  max_approach_raise_m: 0.02
+  # false: the hand keeps holding the object when the motion ends. true: a "release" action release_before_end_s
+  # before the end of the exported motion (the arm is back at the robot's side by then).
+  release: false
+  release_before_end_s: 0.5
+
+pick_bimanual:
+  # Two-hand variant of pick_stand (real.pick_bimanual): both open hands press on the two side faces of a box too wide
+  # for one hand, lift it, set it back down and let go. Chosen by pick_step when enabled and the object's width
+  # (the footprint extent across the robot) is >= min_width_m; narrower objects stay with the one-hand pick.
+  # No released clip fits (scripts/real/measure_dc_bimanual.py), so the arms are solved frame by frame.
+  # NOT TRIED ON THE ROBOT. Lengths in m, times in s.
+  enabled: true
+  min_width_m: 0.18
+  max_width_m: 0.40               # wider: refused (the clamp grasp type's upper width in hand_grasps.yaml; a guess)
+  max_yaw_deg: 12.0               # box turned further than this from square to the robot: refused (15 deg is out of reach)
+  # The open hand as a paddle, right *_wrist_yaw_link frame (y mirrored for the left hand). From the URDF hand model
+  # (configs/real/inspire_hand_model.yaml), not measured: the finger pads lie in the plane y = 0.013, 0.16 m (palm
+  # centre) to 0.287 m (fingertips) ahead of the wrist and 0.040 m below to 0.035 m above its axis; the thumb stands
+  # 0.116 m above it.
+  contact_offset_m: [0.22, 0.013, 0.0]  # the pad point put on the face: middle of the fingers
+  fingertip_ahead_m: 0.067        # fingertips ahead of the pad point
+  fingertip_inset_m: 0.01         # fingertips end this far short of the box's far face (a shallow box: hands stay back)
+  thumb_below_top_m: 0.04         # pad point this far under the box's top: finger pads on the face, thumb above the edge
+  top_margin_m: 0.015             # ...raised to clear the table if needed; refused when less face than this is left above
+  # The squeeze: at the contact each pad plane is squeeze_depth_m inside the face it presses on. Force is whatever the
+  # joint gains make of that (plan "squeeze": 1.4 to 6.8 N per hand over the sweep, an estimate from arm_kp_nm_per_rad).
+  squeeze_depth_m: 0.04
+  approach_clearance_m: 0.05      # pad planes this far off the faces when the hands arrive beside the box
+  approach_raise_m: 0.03          # the raised pose is this much above the contact height
+  max_separation_change_m: 0.003  # check: distance between the pad points from the grasp to the end of the set-down
+  max_palm_tilt_deg: 3.0          # check: palm normal against the box's width axis at the grasp
+  # Raised pose (beside the body, before the hands go over the table): wrist at most pre_wrist_x_m forward and
+  # pre_half_width_m to the side, fingers pitched up pre_pitch_deg; every hand point stays raise_edge_gap_m behind
+  # the table edge (gripper.table_edge_margin_m before the box) while the hands come up, twice that when they are up.
+  pre_wrist_x_m: 0.12
+  pre_half_width_m: 0.30
+  pre_pitch_deg: 50.0
+  raise_edge_gap_m: 0.02
+  # The motion before export.slow_down_factor (20 Hz): stance, raise, approach, squeeze, rest, lift.
+  fps: 20.0
+  hold_s: 0.5
+  raise_s: 1.5
+  approach_s: 1.2
+  squeeze_s: 0.75
+  rest_s: 0.3
+  lift_m: 0.06
+  lift_s: 1.0
+  # The exported motion: still for dwell_s with the squeeze on (the sim gate looks at its middle), lifted for
+  # hold_lifted_s, lowered, still for set_down_settle_s, then the hands open sideways and go back the way they came.
+  dwell_s: 2.0
+  hold_lifted_s: 2.0
+  set_down_settle_s: 1.0
+  # hand_schedule.json: both hands open before the motion; hand_actions adds "grasp" with "grasp": grasp_type on both
+  # at the contact and, with release, "release" on both once the box is down. false: no timed actions (open paddles).
+  grasp_type: clamp
+  hand_actions: true
+  release: true
+  # One frame of arm IK (position + orientation of the pad point): refused as out of reach above the tolerances.
+  ik_iters: 60
+  ik_rot_weight_m: 0.1
+  ik_pos_tol_m: 0.002
+  ik_rot_tol_deg: 1.0
+  ik_joint_margin_rad: 0.05
+  # Force estimate only: gear_sonic_deploy policy_parameters.hpp position gains of the seven arm joints (N m/rad,
+  # shoulder pitch/roll/yaw, elbow, wrist roll/pitch/yaw) and an assumed pad-on-box friction coefficient.
+  arm_kp_nm_per_rad: [14.25, 14.25, 14.25, 14.25, 14.25, 16.78, 16.78]
+  assumed_friction: 0.5
 
 executor:
   # Fist front surface along +x from the right_rubber_hand origin, and how far past the face to aim.
@@ -132,6 +286,14 @@ safety:
   max_leg_motion_rad: 0.001      # legs must not move (gantry)
   max_root_motion_m: 0.001       # pelvis must not move (gantry)
   start_end_match_rad: 0.001     # last frame == first frame: the deploy's wrap to frame 0 does not jump
+  whole_body:                    # clips that step or crouch (DreamControl ground pick): replaces "legs/pelvis still"
+    max_root_lin_speed_m_s: 0.6   # pelvis speed (the DC ground picks walk in at ~0.3 m/s)
+    max_root_ang_speed_rad_s: 2.0 # pelvis turn + tilt rate (DC top-grasp ground pick: 1.67 at 1x)
+    max_root_travel_m: 1.0        # how far the clip itself may move the robot
+    min_pelvis_height_m: 0.45     # crouch depth limit (DC ground picks: 0.41 side grasp, 0.52 top grasp)
+    min_body_floor_clearance_m: 0.05  # knees, hips, wrists, torso stay this far above the floor (ankles excluded)
+    min_com_support_margin_m: 0.02    # static balance: CoM inside the feet's support polygon by this much (real.balance)
+    wrist_extra_mass_kg: 0.5          # Inspire hand vs the model's rubber hand, per wrist (estimate, not weighed)
 
 sim_gate:
   # MuJoCo sim2sim of the exported folder with the x86 build of the same deploy binary (scripts/real/sim_gate.sh).

@@ -59,7 +59,22 @@ __all__ = ["SkillToolEnv", "WRIST_RESULT_KEYS", "wrist_angles_deg"]
 #: rotate_wrist metrics the model sees in ``data["wrist"]``
 WRIST_RESULT_KEYS = ("start_deg", "requested_target_deg", "commanded_target_deg", "measured_final_deg", "achieved_delta_deg",
                      "requested_error_deg", "clamped", "fell", "still_attached")  # fmt: skip
-_METRIC_KEYS = ("success", "fell", "released", "lift_m", "release_from_centre_mm", "final_obj_in_aabb")
+#: what the model sees of a skill result: measured values only (release_from_centre_mm is the FK plan, so it is not shown).
+#: Metrics are numeric; the string facts (``hand``, ``container_reason``) come from provenance.extra (:func:`_facts`).
+_METRIC_KEYS = ("success", "fell", "released", "still_holding", "lift_m", "release_measured_from_centre_mm",
+                "release_clearance_above_rim_m", "final_obj_in_aabb",
+                "shift_measured_dx_m", "shift_measured_dy_m", "shift_measured_yaw_deg")  # fmt: skip
+
+
+def _facts(extra: dict[str, Any]) -> dict[str, Any]:
+    """String facts of a skill result the model sees: the hand used, the container detector's verdict.
+
+    Example:
+        >>> _facts({"hand": "left", "container_detector": {"reason": "inside"}, "other": 1})
+        {'hand': 'left', 'container_reason': 'inside'}
+    """
+    out = {"hand": extra.get("hand"), "container_reason": (extra.get("container_detector") or {}).get("reason")}
+    return {k: v for k, v in out.items() if v is not None}
 
 
 def wrist_angles_deg(q: Any) -> dict[str, float]:
@@ -195,7 +210,7 @@ class SkillToolEnv:
                 return ToolResult(ok=False, error_code="INVALID_REQUEST", message=f"{object_id!r} is not in the scene",
                                   data={"state": self.get_state()})  # fmt: skip
             req = SkillRequest(skill_id=skill_id, object_id=object_id, seed=self.seed, request_id=rid,
-                               target={"position": pos, "frame": "world"})  # fmt: skip
+                               target={"position": pos, "frame": "world"}, options=dict(arguments or {}))  # fmt: skip
         held_before = self.get_state()["holding"]
         info = {"k": k, "skill_id": skill_id, "object_id": object_id, "arguments": dict(arguments or {})}
         if self.on_call is not None:
@@ -206,9 +221,10 @@ class SkillToolEnv:
             self.placed[held_before] = object_id or ""
         out = self._tool_result(res, ok)
         self.calls.append({**info, "status": res.status.value, "error": None if res.error is None else res.error.code.value,
+                           "error_reason": None if res.error is None else (res.error.detail or {}).get("reason"),
                            "failure_mode": (res.provenance.extra or {}).get("failure_mode"), "ok": ok,
                            "metrics": dict(res.metrics),
-                           "grasp_mode": (res.provenance.extra or {}).get("grasp_mode")})  # fmt: skip
+                           "grasp_mode": (res.provenance.extra or {}).get("grasp_mode"), **_facts(res.provenance.extra or {})})  # fmt: skip
         if self.on_call is not None:
             self.on_call("end", {**info, "ok": ok, "status": res.status.value, "message": out.message})
         return out
@@ -228,11 +244,14 @@ class SkillToolEnv:
     def _tool_result(self, res: ExecutionResult, ok: bool) -> ToolResult:
         ex = res.provenance.extra or {}
         data: dict[str, Any] = {"state": self.get_state(), "status": res.status.value,
-                                "metrics": {k: res.metrics[k] for k in _METRIC_KEYS if res.metrics.get(k) is not None}}  # fmt: skip
+                                "metrics": {k: res.metrics[k] for k in _METRIC_KEYS if res.metrics.get(k) is not None},
+                                **_facts(ex)}  # fmt: skip
         if ex.get("grasp_mode"):
             data["grasp_mode"] = ex["grasp_mode"]
         if ex.get("failure_mode"):
             data["failure_mode"] = ex["failure_mode"]
+        if res.error is not None and res.error.detail:  # e.g. place out_of_reach: err_xy_mm, still_holding
+            data["error_detail"] = {k: v for k, v in res.error.detail.items() if isinstance(v, (str, int, float, bool)) or v is None}
         if res.skill_id == "rotate_wrist":
             data["wrist"] = {"side": ex.get("side"), "axis": ex.get("axis"), "limits_deg": ex.get("limits_deg"),
                              **{k: res.metrics.get(k) for k in WRIST_RESULT_KEYS if k in res.metrics}}  # fmt: skip

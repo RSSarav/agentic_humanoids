@@ -82,7 +82,19 @@ class AgentSkill:
             >>> sorted(r.get("rotate_wrist").arguments), r.get("rotate_wrist").arguments_required
             (['angle_deg', 'axis', 'side', 'target_deg'], ('side', 'axis'))
         """
-        return self.arguments is not None
+        return self.arguments is not None and not self.accepts_classes
+
+    @property
+    def option_arguments(self) -> dict:
+        """Optional semantic arguments of an object skill (how to do it: ``pick_side_table`` ``hand``, ``place``
+        ``release_height_m`` / ``release_point``); added to its loop tool next to ``object_id``. ``{}`` if none.
+
+        Example:
+            >>> r = load_agent_registry("all_skills")
+            >>> sorted(r.get("place").option_arguments), r.get("rotate_wrist").option_arguments
+            (['release_height_m', 'release_point'], {})
+        """
+        return dict(self.arguments or {}) if self.accepts_classes else {}
 
     @property
     def executable(self) -> bool:
@@ -250,13 +262,13 @@ def load_agent_registry(
             status, desc, aliases = "planned", sm.get("description", sid), ()
             reg_enabled, in_reg, srange, takes_motion = False, False, (1.0, 3.0), False
         arguments = sm.get("arguments")
-        if arguments is not None and (sm.get("accepts_classes", ["*"]) or not isinstance(arguments, dict)
-                                      or not all(isinstance(v, dict) for v in arguments.values())):  # fmt: skip
-            raise ValueError(f"{sid}: semantics 'arguments' must map names to JSON-schema dicts on an object-less "
-                             "skill (accepts_classes: [])")  # fmt: skip
+        if arguments is not None and (not isinstance(arguments, dict) or not all(isinstance(v, dict) for v in arguments.values())):
+            raise ValueError(f"{sid}: semantics 'arguments' must map names to JSON-schema dicts")
         required = sm.get("arguments_required")
         if required is not None and (arguments is None or not set(required) <= set(arguments)):
             raise ValueError(f"{sid}: semantics 'arguments_required' must name entries of 'arguments' (got {required})")
+        if required and sm.get("accepts_classes", ["*"]):  # an object skill's arguments are optional "how" choices
+            raise ValueError(f"{sid}: an object skill's 'arguments' are optional (no 'arguments_required')")
         if sid not in sem_skills:
             warnings.append(f"{sid}: no entry in skill_semantics.yaml (disabled for the agent)")
         enabled = bool(sm.get("agent_enabled", False)) and reg_enabled

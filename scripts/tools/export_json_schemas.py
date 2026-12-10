@@ -3,6 +3,10 @@
 
 Usage:  python scripts/tools/export_json_schemas.py            # (re)write
         python scripts/tools/export_json_schemas.py --check    # exit 1 if checked-in files differ
+
+The models are imported from this checkout's ``src`` (put first on ``sys.path``), never from whatever
+``agentic_humanoids`` the interpreter has installed: an env shared by several worktrees has the package installed
+editable from one of them, and exporting or checking against that tree compares the goldens with the wrong models.
 """
 
 from __future__ import annotations
@@ -12,7 +16,9 @@ import json
 import sys
 from pathlib import Path
 
-from agentic_humanoids.schemas import (
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
+
+from agentic_humanoids.schemas import (  # noqa: E402
     ExecutionResult,
     MotionRequest,
     MotionResult,
@@ -20,14 +26,15 @@ from agentic_humanoids.schemas import (
     SkillRequest,
     TaskRequest,
     TaskResult,
+    WorldState,
 )
-from agentic_humanoids.schemas.agent import (
+from agentic_humanoids.schemas.agent import (  # noqa: E402
     AskClarificationCall,
     ReportInfeasibleCall,
     SelectSkillCall,
 )
-from agentic_humanoids.schemas.skill import ConstraintPreset, SkillSpec
-from agentic_humanoids.schemas.ui_events import ui_events_json_schema
+from agentic_humanoids.schemas.skill import ConstraintPreset, SkillSpec  # noqa: E402
+from agentic_humanoids.schemas.ui_events import ui_events_json_schema  # noqa: E402
 
 OUT = Path(__file__).resolve().parents[2] / "schemas" / "json"
 MODELS = [
@@ -41,6 +48,7 @@ MODELS = [
     SelectSkillCall,
     AskClarificationCall,
     ReportInfeasibleCall,
+    WorldState,
     SkillSpec,
     ConstraintPreset,
 ]

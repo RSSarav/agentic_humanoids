@@ -1,0 +1,149 @@
+# Scripted grasp library for the G1's Inspire RH56DFTP hands (real.grasp_library; robot side: scripts/real/robot/hand_skill.py).
+# Guide: docs/hand_skills.md. The robot reads the JSON export of this file, not the YAML:
+#   python -m agentic_humanoids.real.grasp_library export --out hand_grasps.json
+#
+# Joints: pinky, ring, middle, index, thumb_bend, thumb_rot. Angles 0-1000, 1000 = open; thumb_rot 1000 = thumb out to
+# the side, 0 = thumb across the palm.
+#
+# WHAT IS MEASURED AND WHAT IS A GUESS (docs/inspire_hands.md section 8 has the measurements):
+#   * Only `power` has been tried on the real hands (status: tried): its staging (four fingers, thumb rotation, thumb
+#     bend, every goal 0, from the open hand, speed 300, force limit 500) held a 3D-printed T-handle in each hand, one
+#     run per hand, closing to fixed angles. The pinky closed past the handle and the thumb wrap was partial.
+#   * Every other grasp (status: guess) is a starting guess: no pose, goal, width range or held rule in it has been
+#     tried on a real hand.
+#   * The contact stop itself (contact_force 150) has run on the fake hand only.
+#   * Every width_m range and every number under `selection` is a guess: no object width has been measured in a hand.
+config_version: 1
+
+defaults:
+  speed: 300              # SPEED_SET, 0-1000. Used for every real-hand motion so far.
+  force_limit: 500        # FORCE_SET. Does NOT stop a finger (one read 3505 at this limit): the contact stop does.
+  contact_force: 150      # fingertip force at which a closing joint is frozen at its measured angle. Never tried on a real hand.
+  idle_force_max: 100     # guess. A joint about to close that already reads this much is not closed (force sensors
+                          # need `hand_task.sh calibrate`). Idle readings after calibration: -111 to 43.
+  tol: 30                 # angle tolerance for "arrived"; a contact counts when it is more than this short of the goal
+  poll_s: 0.03            # seconds between force readings while a joint moves
+  stage_timeout_s: 4.0    # a joint still moving after this long is frozen where it is
+  stall_polls: 5          # guess. A joint that has not moved for this many readings, short of its goal, is frozen ("blocked")
+  stall_grace_s: 0.4      # no "blocked" verdict before this long after a command (the hand needs time to start moving)
+  settle_s: 0.3           # wait before the final reading
+  reply_timeout_s: 0.5    # how long to wait for a hand's reply to one request (inspire_hand.py's Modbus TCP value)
+
+release:                  # `release`, and the first step of every `grasp`
+  pose: {pinky: 1000, ring: 1000, middle: 1000, index: 1000, thumb_bend: 1000, thumb_rot: 1000}
+  tol: 30                 # measured: after `open` every joint read 986-1000
+  operator_first: "Support the object, or have it over the place it goes: the hand opens at once."
+
+grasps:
+  power:
+    status: tried         # see the header: staging tried, one run per hand; contact stop not tried
+    use_for: "Handles and bars the fingers wrap around, thumb over them; blocks too big for a tripod."
+    hands: one
+    width_m: [0.02, 0.09]           # guess (the T-handle's diameter was not recorded)
+    preshape: {pinky: 1000, ring: 1000, middle: 1000, index: 1000, thumb_bend: 1000, thumb_rot: 1000}
+    stages:
+      - {name: fingers, goals: {pinky: 0, ring: 0, middle: 0, index: 0}}
+      - {name: thumb_rotation, goals: {thumb_rot: 0}}
+      - {name: thumb_bend, goals: {thumb_bend: 0}}
+    held_when:                      # every line must hold
+      - {joints: [pinky, ring, middle, index], at_least: 1}
+      - {joints: [thumb_bend, thumb_rot], at_least: 1}
+    operator_first: "Hold the handle across the open palm, under the four fingers."
+
+  hook:
+    status: guess
+    use_for: "Bars, straps and loops carried on the four fingers; the thumb stays out."
+    hands: one
+    width_m: [0.015, 0.12]
+    preshape: {pinky: 1000, ring: 1000, middle: 1000, index: 1000, thumb_bend: 1000, thumb_rot: 1000}
+    stages:
+      - {name: fingers, goals: {pinky: 0, ring: 0, middle: 0, index: 0}}
+    held_when:
+      - {joints: [pinky, ring, middle, index], at_least: 2}
+    operator_first: "Hold the bar across the open fingers, between their middle and their tips."
+
+  pinch:
+    status: guess
+    use_for: "Small cubes up to 3 cm: thumb tip against index tip."
+    hands: one
+    width_m: [0.005, 0.03]
+    # Thumb across the palm before closing. Goals stop short of a full close so that, with nothing between them, the
+    # index and thumb should not meet; where they do meet is not known (closing all six joints together stopped
+    # the index at 431-446, probably on the thumb). Calibrate with an empty pinch: see docs/hand_skills.md.
+    preshape: {pinky: 1000, ring: 1000, middle: 1000, index: 1000, thumb_bend: 1000, thumb_rot: 0}
+    stages:
+      - {name: pinch, goals: {index: 400, thumb_bend: 400}}
+    held_when:
+      - {joints: [index], at_least: 1}
+      - {joints: [thumb_bend], at_least: 1}
+    operator_first: "Hold the cube between the open thumb tip and index fingertip."
+
+  tripod:
+    status: guess
+    use_for: "Cubes of 3 to 6 cm: thumb against index and middle."
+    hands: one
+    width_m: [0.02, 0.06]
+    preshape: {pinky: 1000, ring: 1000, middle: 1000, index: 1000, thumb_bend: 1000, thumb_rot: 0}
+    stages:
+      - {name: tripod, goals: {middle: 400, index: 400, thumb_bend: 400}}
+    held_when:
+      - {joints: [middle, index], at_least: 1}
+      - {joints: [thumb_bend], at_least: 1}
+    operator_first: "Hold the cube between the open thumb and the index and middle fingertips."
+
+  clamp:
+    status: guess
+    use_for: "Flat or wide objects held between both hands; the arms squeeze, the fingers do not close."
+    hands: both
+    width_m: [0.08, 0.40]           # distance between the two hands
+    # Slightly curled paddles, thumbs out to the side. No closing stage: after the pre-shape the skill watches the
+    # fingertip forces for hold_wait_s while the arms (or a person) press the hands onto the object.
+    # Whether an object pressed on a paddle reads on the fingertip force sensors is not known.
+    preshape: {pinky: 900, ring: 900, middle: 900, index: 900, thumb_bend: 1000, thumb_rot: 1000}
+    stages: []
+    hold_wait_s: 10.0
+    held_when:                      # on each hand
+      - {joints: [pinky, ring, middle, index], at_least: 2}
+    operator_first: "Hold the object between the two hands, palms facing each other, until both report contact."
+
+selection:                # real.grasp_library.select_grasp; every number here is a guess
+  # Shape of a class that is listed; any other class gets its shape from its extents.
+  class_shape:
+    handle: bar
+    t_handle: bar
+    bar: bar
+    rod: bar
+    pole: bar
+    tool: bar
+    strap: loop
+    loop: loop
+    bag: loop
+    cube: block
+    block: block
+    tray: wide
+    plate: wide
+    book: wide
+    board: wide
+    lid: wide
+  bar_min_aspect: 2.5     # unlisted class: longest extent at least this many times the middle one = bar
+  wide_min_m: 0.12        # unlisted class, not a bar: middle extent at least this = wide
+  # Grasp types tried in order for each shape; the first whose width_m holds the object's grip width is chosen.
+  candidates:
+    block: [pinch, tripod, power, clamp]
+    bar: [power, hook, clamp]
+    loop: [hook]
+    wide: [clamp]
+
+skill:                    # real.hand_skill_plan: what the agent sees and the command the robot runs
+  close_id: close_hand
+  open_id: open_hand
+  close_aliases: [close, grip, grasp, squeeze, hold, clamp]
+  open_aliases: [open, release, let go, drop]
+  default_hand: right               # when no hand is named and no motion step came before
+  default_grasp: power              # when no grasp type is named and there is no grounded object to choose from
+  robot_tools_dir: ah_tools         # relative to the robot's working folder (AH_ROBOT_DIR in configs/real/hosts.env)
+  script: hand_skill.py
+  grasps_file: hand_grasps.json     # the export of this file
+  hands_file: gripper.json          # hand addresses (GripperCfg.robot_json)
+  result_file: hand_result.json
+  operator_always: "Keep your own fingers out from between the robot's fingers and from between the two hands."

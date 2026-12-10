@@ -31,7 +31,6 @@ from .base import GenerationJob, GeneratorCaps, StageHook
 
 __all__ = ["FakeGenerator"]
 
-_GZ = 0.035          # DreamControl ankle-on-floor -> sole-at-0 offset (same constant as the real pipeline)
 _GEN_FRAMES = 196    # the generator clip the presets' contact frames refer to
 
 
@@ -40,7 +39,8 @@ class FakeGenerator:
 
     Args:
         models: ignored (the factory signature of :func:`agentic_humanoids.motiongen.generators.get_generator`).
-        cfg: motiongen config overrides (default pose, ground offset).
+        cfg: motiongen config overrides (default pose ``refine.init_joint_angles``, ground offset
+            ``retarget.ground_offset_m``, contact window ``fake_generator.contact_window_frames``).
         num_frames: clip length T at 20 fps (default 196 = the DreamControl clip; the importers' press / pick phase
             schedules need about 30 frames before the contact, so short clips only suit pure generator tests).
 
@@ -60,8 +60,10 @@ class FakeGenerator:
         self.cfg = load_config(cfg)
         self.num_frames = int(num_frames)
         self.q0 = np.asarray(self.cfg["refine"]["init_joint_angles"], dtype=np.float64)
+        self.gz = float(self.cfg["retarget"]["ground_offset_m"])   # DC ankle-on-floor -> sole-at-0 (as the real path)
+        self.contact_frames = int(self.cfg["fake_generator"]["contact_window_frames"])
         h = foot_sole_height(map_27_to_29(self.q0[None].astype(np.float32)), np.zeros((1, 3)), np.array([[1.0, 0, 0, 0]]))
-        self.root_z = -float(min(h["left"][0], h["right"][0])) - _GZ   # raw DC root height (lowest sole at -0.035 m)
+        self.root_z = -float(min(h["left"][0], h["right"][0])) - self.gz   # raw DC root height (lowest sole at -gz)
         self.calls: list[GenerationJob] = []
 
     def caps(self) -> GeneratorCaps:
@@ -138,7 +140,7 @@ class FakeGenerator:
         hook("sample:start")
         hook("retarget:start")
         hook("refine:start")
-        T = self.num_frames
+        T, w, gz = self.num_frames, self.contact_frames, self.gz
         c, t_gen = self.contact_frame(job)
         free = job.target_gen_rb is None          # target-free job (M3 free_motion): no target, nominal contact frame
         target = np.asarray(job.target_gen_rb if not free else (0.0, 0.0, 0.0), dtype=np.float64)
@@ -151,14 +153,14 @@ class FakeGenerator:
             root = np.tile([0.0, 0.0, self.root_z], (T, 1))
             quat = np.tile([1.0, 0.0, 0.0, 0.0], (T, 1))
             hand_dc = effector_pos(map_27_to_29(q[c:c + 1]), root[c:c + 1], quat[c:c + 1], "right_rubber_hand")[0]
-            hand_rb = hand_dc + np.array([0.0, 0.0, _GZ])
-            phases = [("hold", 0, 1), ("reach", 1, c), ("contact", c, c + 5), ("retract", c + 5, T)]
+            hand_rb = hand_dc + np.array([0.0, 0.0, gz])
+            phases = [("hold", 0, 1), ("reach", 1, c), ("contact", c, c + w), ("retract", c + w, T)]
             cand: dict[str, Any] = {
                 "candidate_index": i, "seed": int(job.seed), "variant": bundle.variant, "skill_id": job.skill_id,
                 "accepted": True, "reject_reasons": [], "refined": True, "joint_names": list(DC_JOINT_NAMES),
                 "q27": q.astype(np.float32), "root_pos": root.astype(np.float32),
                 "root_quat_wxyz": quat.astype(np.float32), "fps": 20.0, "contact_frame": c, "phases": phases,
-                "ground_offset_m": _GZ, "hand_pos_dc": hand_dc, "hand_pos_robot_base": hand_rb,
+                "ground_offset_m": gz, "hand_pos_dc": hand_dc, "hand_pos_robot_base": hand_rb,
                 "hand_error_m": float("nan") if free else float(np.linalg.norm(hand_rb - target)),
                 "hit_pos_retarget": hand_dc, "target_robot_base": None if free else target,
                 "hint_hml3d": None if free else np.zeros(3),
@@ -167,9 +169,10 @@ class FakeGenerator:
                                "seed": int(job.seed), "candidate_index": i, "model_sha256": "fake"},
             }  # fmt: skip
             if pc is not None:
-                cand.update(profile=bundle.pick_profile, kind=pc["kind"], contact_end=c + 5,
-                            pelvis_z_contact_m=float(root[c, 2]) + _GZ, retarget_meta={"fake": True},
-                            sole_reground=False, sole_reground_smooth_frames=5)
+                cand.update(profile=bundle.pick_profile, kind=pc["kind"], contact_end=c + w,
+                            pelvis_z_contact_m=float(root[c, 2]) + gz, retarget_meta={"fake": True},
+                            sole_reground=False,
+                            sole_reground_smooth_frames=int(pc.get("sole_reground_smooth_frames", 5)))
             cands.append(cand)
         dt = time.time() - t0
         return {"candidates": cands,
