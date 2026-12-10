@@ -36,8 +36,12 @@ __all__ = ["Catalogue", "load_catalogue", "catalogue_from_doc", "legacy_view", "
            "EXECUTOR_PIPELINE"]
 
 #: Executor kinds that generate nothing -> the version-1 registry ``pipeline`` value (``None`` for a shipped clip).
-#: Compatibility only: the version-1 schema stored the execution backend of these skills in ``pipeline``.
-EXECUTOR_PIPELINE: dict[str, str | None] = {"named_clip": None, "walk": "sonic_planner", "mechanical": "mechanical"}
+#: Compatibility only: the version-1 schema stored the execution backend of these skills in ``pipeline``. The G1 kinds
+#: (``engineered_place``, ``ready``, ``walk_bank_step``) had no version-1 entry; they map to ``mechanical`` (the
+#: orchestrator builds the reference, nothing goes through API-1), so the legacy ``generates`` is False for them.
+EXECUTOR_PIPELINE: dict[str, str | None] = {"named_clip": None, "walk": "sonic_planner", "mechanical": "mechanical",
+                                            "engineered_place": "mechanical", "ready": "mechanical",
+                                            "walk_bank_step": "mechanical"}
 
 
 def _repo_root() -> Path:
@@ -159,6 +163,8 @@ def legacy_view(spec: SkillSpec, catalogue: Catalogue | None = None) -> Any:
         ('mechanical', 'joint_command', None, False)
         >>> legacy_view(cat.get("press_button_stand"), cat).controlled_joints
         [21, 0]
+        >>> legacy_view(cat.get("place"), cat).pipeline, legacy_view(cat.get("place"), cat).generates
+        ('mechanical', False)
     """
     from agentic_humanoids.motiongen.registry import HintBox
     from agentic_humanoids.motiongen.registry import SkillSpec as LegacySpec
