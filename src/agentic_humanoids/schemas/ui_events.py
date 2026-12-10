@@ -26,7 +26,7 @@ Example:
     >>> type(ev).__name__, ev.t_sim, ev.thinking
     ('AgentText', None, None)
     >>> sorted(EVENT_KINDS)[:4]
-    ['agent_prompt', 'agent_text', 'detector_status', 'error']
+    ['agent_prompt', 'agent_text', 'approval_request', 'approval_result']
 """
 
 from __future__ import annotations
