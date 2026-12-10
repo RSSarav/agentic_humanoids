@@ -41,6 +41,10 @@ from .config import repo_root
 __all__ = ["SkillSpec", "Registry", "load_registry", "default_skills_path", "NAMED_CLIP", "SONIC_PLANNER", "MECHANICAL",
            "TARGET_FREE"]
 
+#: libyaml's safe loader when PyYAML has it (same document, ~14x faster on the ~31 KB catalogue every API-1 request
+#: parses; keeps ``load_registry`` well under its 100 ms budget), else the pure-python one.
+_SAFE_YAML_LOADER = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
+
 #: ``target_kind`` of a skill that plays a shipped clip chosen by name (``play_motion``): nothing is generated, so
 #: ``hint_template``, ``pipeline`` and ``text_prompt`` must be null. The only kind allowed to omit a hint template.
 NAMED_CLIP = "named_clip"
@@ -290,7 +294,7 @@ def load_registry(path: str | Path | None = None) -> Registry:
     """
     p = Path(path) if path else default_skills_path()
     raw = p.read_bytes()
-    doc = yaml.safe_load(raw)
+    doc = yaml.load(raw, Loader=_SAFE_YAML_LOADER)
     if isinstance(doc, dict) and doc.get("version") == 2:   # catalogue v2 (M1): the registry is its legacy view
         from agentic_humanoids.skills.catalogue import catalogue_from_doc, legacy_view
 

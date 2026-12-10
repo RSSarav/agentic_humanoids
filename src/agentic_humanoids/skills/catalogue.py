@@ -43,6 +43,10 @@ EXECUTOR_PIPELINE: dict[str, str | None] = {"named_clip": None, "walk": "sonic_p
                                             "engineered_place": "mechanical", "ready": "mechanical",
                                             "walk_bank_step": "mechanical"}
 
+#: libyaml's safe loader when PyYAML was built with it (same document, ~14x faster on the ~31 KB G1 catalogue, which
+#: every API-1 request and agent registry build parses), else the pure-python one.
+_SAFE_YAML_LOADER = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
+
 
 def _repo_root() -> Path:
     from agentic_humanoids.motiongen.config import repo_root  # AH_ROOT-aware; pure python
@@ -124,7 +128,7 @@ def load_catalogue(path: str | Path | None = None, presets_path: str | Path | No
     """
     p = Path(path) if path else default_catalogue_path()
     raw = p.read_bytes()
-    return catalogue_from_doc(yaml.safe_load(raw), raw, p, presets_path)
+    return catalogue_from_doc(yaml.load(raw, Loader=_SAFE_YAML_LOADER), raw, p, presets_path)
 
 
 def catalogue_from_doc(doc: Any, raw: bytes, source: Path, presets_path: str | Path | None = None) -> Catalogue:
