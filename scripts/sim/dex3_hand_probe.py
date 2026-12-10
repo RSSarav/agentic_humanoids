@@ -7,6 +7,9 @@ after the first clip and open again after the second. Per phase it records SONIC
 bodies, mm), pelvis height range and, with dex3, the finger angles reached vs the PD targets (an empty hand closes
 fully). Compare the two ``result.json`` files: the finger joints must not change body tracking.
 
+Also the sim sanity check of the Inspire hands (``--hand-model inspire``: grafted asset, 24 PD finger joints, heavier
+hands; needs ``scripts/setup/fetch_inspire_hand.sh`` once): compare against ``fixed`` the same way.
+
 Usage (GPU, sonic env, clifford; one run per hand model):
     scripts/remote/clifford/run_job.sh 0 logs/dex3_probe_fixed.log env PYTHONPATH=src AH_ROOT=$PWD .envs/sonic/bin/python \
         scripts/sim/dex3_hand_probe.py --hand-model fixed --out runs/sim/dex3_probe/fixed
@@ -46,7 +49,7 @@ def bank_clips(n: int) -> list[Path]:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("--hand-model", choices=["fixed", "dex3"], default="dex3")
+    ap.add_argument("--hand-model", choices=["fixed", "dex3", "inspire"], default="dex3")
     ap.add_argument("--out", required=True)
     ap.add_argument("--clips", type=int, default=2)
     ap.add_argument("--stand-s", type=float, default=5.0)

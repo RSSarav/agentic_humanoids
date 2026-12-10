@@ -17,6 +17,7 @@ from typing import Any, Literal
 import yaml
 from pydantic import BaseModel, ConfigDict, Field
 
+from agentic_humanoids.real.hand_weight import HandWeightCfg
 from agentic_humanoids.real.pick_bimanual_config import PickBimanualCfg
 
 __all__ = ["RealConfig", "load_real_config", "parse_env_file", "load_hosts", "REPO_ROOT"]
@@ -94,6 +95,7 @@ class ExportCfg(_M):
     end_blend_s: float = 2.0
     end_hold_s: float = 1.0
     motion_name: str = "press_stand"
+    hand_weight: HandWeightCfg = HandWeightCfg()  # Inspire hand weight compensation (real.hand_weight; off by default)
 
 
 class WholeBodySafetyCfg(_M):
@@ -110,7 +112,8 @@ class WholeBodySafetyCfg(_M):
     max_root_travel_m: float = 1.0
     min_pelvis_height_m: float = 0.45
     min_com_support_margin_m: float = 0.02  # static balance: CoM this far inside the feet's support polygon, every frame
-    wrist_extra_mass_kg: float = 0.5  # Inspire hand vs the model's rubber hand, at each wrist (estimate, not weighed)
+    wrist_extra_mass_kg: float = 0.708  # Inspire hand minus the model's rubber hand, per wrist (URDF model, not weighed)
+    wrist_extra_offset_m: float = 0.145  # ... its centre of mass along the wrist yaw link's x (real.hand_weight.added_load)
     min_body_floor_clearance_m: float = 0.05  # every SONIC body except the ankles (knees, wrists, ...) above the floor
 
 

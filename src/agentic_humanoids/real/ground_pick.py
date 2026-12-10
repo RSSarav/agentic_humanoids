@@ -51,7 +51,8 @@ def planted_clip(cfg: RealConfig) -> CanonicalMotion:
 
     g = cfg.ground_pick
     key = (g.clip_npz, g.dc_task, g.plant.model_dump_json(), tuple(cfg.export.controller_default_q_mj),
-           cfg.export.slow_down_factor, cfg.safety.whole_body.wrist_extra_mass_kg)
+           cfg.export.slow_down_factor, cfg.safety.whole_body.wrist_extra_mass_kg,
+           cfg.safety.whole_body.wrist_extra_offset_m)
     if key not in _CACHE:
         if g.clip_npz == "<demo>":
             src = _demo_clip()
@@ -64,7 +65,8 @@ def planted_clip(cfg: RealConfig) -> CanonicalMotion:
                 d["ground_grab_pos"] = d["ground_grab_pos_new"]
             src = import_dc_dict(d, g.dc_task, "sim", str(z["source"]), run_validation=False)
         _CACHE[key] = plant_feet(src, g.plant, cfg.export.controller_default_q_mj, time_scale=cfg.export.slow_down_factor,
-                                 wrist_extra_mass_kg=cfg.safety.whole_body.wrist_extra_mass_kg)  # fmt: skip
+                                 wrist_extra_mass_kg=cfg.safety.whole_body.wrist_extra_mass_kg,
+                                 wrist_extra_offset_m=cfg.safety.whole_body.wrist_extra_offset_m)  # fmt: skip
     return _CACHE[key]
 
 

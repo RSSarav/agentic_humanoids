@@ -376,7 +376,8 @@ class IsaacPickRuntime(RunVideoMixin, PickRuntimeBase):
         props = spec.prop_specs()
         ov = dict(ocfg.tracker_overrides) | dict(tracker_overrides or {})
         if self.grasp_mode == "physics":
-            ov["hand_model"] = "dex3"  # articulated Dex3 fingers (sim.dex3_hand)
+            if ov.get("hand_model") != "inspire":  # articulated fingers: Dex3 (sim.dex3_hand) unless Inspire asked for
+                ov["hand_model"] = "dex3"
         self.video = runtime_video(video, None, perception_camera=camera is not None)
         hooks = []
         if self.video is not None:

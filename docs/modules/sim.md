@@ -74,6 +74,25 @@ perception's `gt` and `oracle` backends use.
 Button tiers: **main** (radius 40 mm, travel 10 mm, press threshold 5 mm) and **stress** (radius 10-19 mm,
 travel 2-3 mm). The commanded press goes 15-20 mm past the face with a 0.3-0.5 s dwell.
 
+## Inspire RH56DFTP hands (tracking `hand_model: inspire`; not yet validated on GPU)
+
+`inspire_hand.py` (pure) + `inspire_isaac.py` (sonic env) + `inspire_sim_hand.py`, config `configs/sim/inspire_hand.yaml`.
+The asset is SONIC's `main.urdf` with the merged Dex3 hand below each `*_wrist_yaw_link` replaced by the Inspire subtree of
+Unitree's `g1_29dof_rev_1_0_with_inspire_hand_FTP.urdf` (`graft_inspire`, `build_inspire_urdf`; fetch the URDF + 60 meshes
+once with `scripts/setup/fetch_inspire_hand.sh`, pinned commit, sha256 checked against
+`configs/real/inspire_hand_model.yaml`). The 29-DoF body is untouched; SONIC commands only the 29 body joints (same patch
+points as `dex3_hand.py`). Per hand 6 actuated joints in register order (pinky, ring, middle, index, thumb_bend, thumb_rot ->
+`little_1, ring_1, middle_1, index_1, thumb_2, thumb_1`) and 6 mimic joints, `<mimic>` stripped and PD-driven to
+`multiplier x parent target`. Registers: `q = upper - r/1000 (upper - lower)` (1000 open; thumb_rot 0 = opposed).
+`InspireFingerDriver` has the Dex3 `FingerDriver` API (physics grasp drives it unchanged) and is the plant of
+`SimInspireHand`, which answers `read(field)`/`write(field, v)` (as `scripts/real/robot/inspire_hand.py` `Hand`) and
+`read(addr, n)`/`write(addr, v)` (as `real.gripper.InspireHand`'s transport), so the real grasp library and contact stop run
+on it; force registers = contact force on the finger links x `force_register_per_n` (assumed gram-force).
+Hand mass in this sim vs SONIC's asset: SONIC's G1 carries the merged **Dex3** hand (0.697 kg at x 0.108 m), not the
+0.17 kg rubber hand of the MuJoCo model, so the Inspire hand (0.878 kg at x 0.138-0.145 m) adds only 0.18 kg per wrist here
+(+0.71 kg is vs the rubber hand of the real-robot model, `real.hand_weight`). Sanity run:
+`scripts/sim/dex3_hand_probe.py --hand-model inspire` vs `--hand-model fixed`.
+
 ## Configs read
 
 `configs/scenes/button.yaml` (button base = main tier), `configs/sim/button_tiers.yaml`,

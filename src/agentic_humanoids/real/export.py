@@ -97,6 +97,10 @@ def sonic_arrays(motion: CanonicalMotion, cfg: ExportCfg,
     m = time_scale(motion, float(cfg.slow_down_factor), method="cubic") if cfg.slow_down_factor > 1.0 else motion
     m50 = resample(m, FPS, method="cubic", clamp=True)
     q, rp, rq = (np.asarray(x, np.float64) for x in (m50.q, m50.root_pos, m50.root_quat))
+    if cfg.hand_weight.gravity_bias:  # Inspire hand weight: arm references raised by tau / kp (real.hand_weight; off by default)
+        from agentic_humanoids.real.hand_weight import gravity_bias
+
+        q = q + gravity_bias(q, rp, rq, cfg.hand_weight)
     n0, nb, ne = int(round(cfg.start_hold_s * FPS)), int(round(cfg.end_blend_s * FPS)), int(round(cfg.end_hold_s * FPS))
     s = _min_jerk(nb)[:, None]
     if not whole_body:
@@ -214,7 +218,7 @@ def _whole_body_failures(arrays: dict[str, np.ndarray], info: dict[str, Any], cf
     from agentic_humanoids.real.balance import com_positions, support_margin
 
     q, rq = np.asarray(info["q_mj"], float), np.asarray(info["root_quat"], float)
-    margin = support_margin(com_positions(q, rp, rq, w.wrist_extra_mass_kg), q, rp, rq)
+    margin = support_margin(com_positions(q, rp, rq, w.wrist_extra_mass_kg, w.wrist_extra_offset_m), q, rp, rq)
     met["min_com_support_margin_m"] = float(margin.min())
     met["min_com_support_margin_at_s"] = round(float(np.argmin(margin)) / FPS, 2)
     f = []

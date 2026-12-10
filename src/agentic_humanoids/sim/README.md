@@ -77,6 +77,25 @@ Paths: the repo root is `$AH_ROOT` or derived from `__file__` (`paths.py`); no h
    (env-local) and `robot_base`, plus pelvis pose and extras; `.to_scene_graph()` = the exact `SceneGraph` a perfect
    perception backend returns; `.object_for_prim(path)` labels a segmentation prim path (prefix match).
 
+### Inspire RH56DFTP hands (tracking `hand_model: inspire`; not yet validated on GPU)
+
+`inspire_hand.py` (pure) + `inspire_isaac.py` (sonic env) + `inspire_sim_hand.py`, config `configs/sim/inspire_hand.yaml`.
+The asset is SONIC's `main.urdf` with the merged Dex3 hand below each `*_wrist_yaw_link` replaced by the Inspire subtree of
+Unitree's `g1_29dof_rev_1_0_with_inspire_hand_FTP.urdf` (`graft_inspire`, `build_inspire_urdf`; fetch the URDF + 60 meshes
+once with `scripts/setup/fetch_inspire_hand.sh`, pinned commit, sha256 checked against
+`configs/real/inspire_hand_model.yaml`). The 29-DoF body is untouched; SONIC commands only the 29 body joints (same patch
+points as `dex3_hand.py`). Per hand 6 actuated joints in register order (pinky, ring, middle, index, thumb_bend, thumb_rot ->
+`little_1, ring_1, middle_1, index_1, thumb_2, thumb_1`) and 6 mimic joints, `<mimic>` stripped and PD-driven to
+`multiplier x parent target`. Registers: `q = upper - r/1000 (upper - lower)` (1000 open; thumb_rot 0 = opposed).
+`InspireFingerDriver` has the Dex3 `FingerDriver` API (physics grasp drives it unchanged) and is the plant of
+`SimInspireHand`, which answers `read(field)`/`write(field, v)` (as `scripts/real/robot/inspire_hand.py` `Hand`) and
+`read(addr, n)`/`write(addr, v)` (as `real.gripper.InspireHand`'s transport), so the real grasp library and contact stop run
+on it; force registers = contact force on the finger links x `force_register_per_n` (assumed gram-force).
+Hand mass in this sim vs SONIC's asset: SONIC's G1 carries the merged **Dex3** hand (0.697 kg at x 0.108 m), not the
+0.17 kg rubber hand of the MuJoCo model, so the Inspire hand (0.878 kg at x 0.138-0.145 m) adds only 0.18 kg per wrist here
+(+0.71 kg is vs the rubber hand of the real-robot model, `real.hand_weight`). Sanity run:
+`scripts/sim/dex3_hand_probe.py --hand-model inspire` vs `--hand-model fixed`.
+
 ## Public interface (sample I/O in each docstring)
 | call | what |
 |---|---|
@@ -98,6 +117,7 @@ Paths: the repo root is `$AH_ROOT` or derived from `__file__` (`paths.py`); no h
 | `build_button_urdf(cfg)`, `write_button_urdf(cfg, out_dir)` | button-wall URDF (`button_urdf.py`) |
 | `load_hand_vertices(side)`, `build_hand_vertices(side)` | merged-hand collision vertices (`hand_geometry.py`) |
 | `Dex3HandConfig.from_yaml()`, `build_dex3_urdf()`, `unfix_finger_joints(text)`, `hand_pose(cfg, side, closure)`, `install_dex3_patch()`, `patch_env_cfg(env_cfg, cfg, urdf)`, `FingerDriver(robot, cfg).set(side, closure)` / `.step()` / `.q(side)` | articulated Dex3 hands (`dex3_hand.py`) |
+| `InspireHandConfig.from_yaml()`, `registers_to_radians` / `radians_to_registers`, `full_targets`, `graft_inspire`, `build_inspire_urdf()`, `inspire_frames()`; `install_inspire_patch()`, `InspireFingerDriver`; `SimInspireHand(plant, side, cfg)` | Inspire hands (`inspire_hand.py`, `inspire_isaac.py`, `inspire_sim_hand.py`) |
 | `FingerGrasp(cfg, objects, side).update(step, active, palm_pose, obj_poses, finger_contact_n) -> (events, command)`; `IsaacFingerGraspDriver(handle, objects, cfg, fingers, contact_sensor, side).step(step, active, palm_pose)` | physics finger grasp (`finger_grasp.py`, `grasp_isaac.py`) |
 | `slab_depth(points, lo, hi)`, `box_corners(c, q, size)`, `table_slab(...)`, `hand_hulls(body_names)`, `hand_penetration(...)` | measured interpenetration (`penetration.py`) |
 | `ButtonDetector(cfg, env_id=0).update(SimState(..., contact=CapContact or None))`; `.result()` adds `rule, contact_data, success_contact, success_legacy, activating_link, peak_hand_force_n, peak_total_force_n, peak_non_hand_push_n, hand_contact_steps, uncontacted_travel_steps`; `.contact_trace()` | contact-verified button rule |

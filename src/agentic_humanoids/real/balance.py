@@ -3,7 +3,8 @@
 Slow motions (the planted ground pick crouches over ~2 s and holds) need the CoM over the feet in every frame: SONIC
 tracks the pose it is given, and DreamControl's top-grasp clip is *not* balanced by itself (at its grasp frame it stands
 on one foot with the CoM 0.11 m ahead of it; docs/real_robot.md "Known problem"). Masses: ``real.g1_mass`` (SONIC MJCF,
-33.3 kg, rubber hands) plus ``wrist_extra_mass_kg`` at each wrist for the Inspire hands (an estimate, not weighed).
+33.3 kg, rubber hands) plus ``wrist_extra_mass_kg`` at each wrist for the Inspire hands, ``wrist_extra_offset_m`` along
+the hand (``safety.whole_body``: 0.708 kg at 0.145 m from Unitree's URDF, ``real.hand_weight.added_load``; not weighed).
 
 Example (the controller's standing pose: CoM just ahead of the ankles, well inside the feet):
     >>> import numpy as np

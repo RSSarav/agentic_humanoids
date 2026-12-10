@@ -73,7 +73,7 @@ tr.close()
 | `execute(motion, *, max_s, extra_hold_s, telemetry_path, **kw)` | RunSummary `{status: ok/fell/fault/timeout/invalid, error (ErrorInfo dict), segment, steps, time_s, mpjpe_l_mm, pelvis_drift_m}`; never raises for runtime faults |
 | `robot_state()` | ground-truth q, qd, pelvis pose, 14 tracked body positions |
 | `body_poses()`, `origin()`, `isaac_scene()` | all robot bodies incl. the Dex3 hand links (merged into the wrist with `hand_model: fixed`, own bodies with `dex3`) (env-local, wxyz); env 0 origin; the live Isaac Lab `InteractiveScene` |
-| `hands` | `sim.dex3_hand.FingerDriver` with `hand_model: dex3` (`set(side, closure)`, `q(side)`), else None |
+| `hands` | `sim.dex3_hand.FingerDriver` with `hand_model: dex3`, `sim.inspire_isaac.InspireFingerDriver` with `hand_model: inspire` (same API: `set(side, closure)`, `q(side)`), else None. `hand_model: rubber` = alias of `fixed` |
 | `segment_frame(src_frame, src_fps)`, `reference_body_pose(body, frame)` | where a source frame landed in the 50 Hz library; reference body pose there (SONIC FK) |
 | `set_button(xyz, yaw)`, `button_travel()`, `scene` | button scene helpers (needs `scene:`) |
 | `add_step_callback(fn)` | `fn(tracker, row)` after every step (in-loop detectors) |
