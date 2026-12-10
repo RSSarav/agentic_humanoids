@@ -119,7 +119,14 @@ the joint limit cuts short is `TASK_FAILED` / `TARGET_UNREACHABLE`. UI events (M
 the pick runtimes feed a `StateSampler` (`state.jsonl`) and the run video emits `video` start / stop (the stop just
 before `task_complete`) and stamps `video_frame` on every event (schema: [schemas.md](schemas.md#ui-events-m7)). `agent_env.SkillToolEnv` is the agent loop's
 `ToolEnv` over API-2 (each tool call -> one `execute_skill` on the same runtime), so the agent drives `rotate_wrist`,
-`pick_side_table` and `place` in sim.
+`pick_side_table` and `place` in sim. A pick that executed without success (`TASK_FAILED`) carries an error since
+wave4 pick-failure-reason (it was `null`): `TRACKING_FAULT`, a one-line message with the measured numbers, and flat
+scalar `detail` that `SkillToolEnv` hands to the model as `data["error_detail"]` (`reason` no_attach / dropped /
+released / lift_short, `failed_phase` grasp / lift / hold, `release_lift_m` when the attach ended before the end, hand, object x / y in the stance robot frame, `palm_obj_min_mm`,
+the attach rule and thresholds from `configs/sim/grasp.yaml`, refused attach steps, `align_frac`, drift, lift vs the
+PickDetector thresholds; `orchestrator/pick/failure.py`). Plan failures (`ERROR`) add hand, object x / y and
+`failure_mode` to their detail; `ik_transit` names the variant the transit search ranks first (fewest keep-out frames within the IK limit, else the
+smallest IK error, saying none met the limit) with its own IK error and keep-out frames.
 
 Pre-pick posture and sort spawn (wave4 posture fix; `configs/orchestrator_pick.yaml`, measurements in
 `src/agentic_humanoids/orchestrator/pick/README.md` "Pre-pick posture and sort standoff"):
