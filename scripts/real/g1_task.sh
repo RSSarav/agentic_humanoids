@@ -20,6 +20,8 @@
 #   scripts/real/g1_task.sh run <run>                   # walk if the plan says so, re-plan from the new stance, press
 # Inspire hands (parallel jaw; configs/real/g1_real.yaml gripper:):
 #   scripts/real/g1_task.sh gripper <left|right|both> <status|open|close|width W>   # status is read-only
+# Ground pick (DreamControl top grasp, feet planted; walk first if the object is further away):
+#   scripts/real/g1_task.sh ground setup | plan --grasp X Y Z | plan --in-place [--hold S] | run <run>
 #
 # Hosts and paths: configs/real/hosts.env (template configs/real/hosts.example.env). The robot side only reads
 # sensors (scripts/real/robot/capture.sh) and receives files under AH_ROBOT_DIR; nothing else on the robot is touched.
@@ -240,7 +242,7 @@ cmd_run() {  # WALK=1 controller: walk (if planned) -> capture + plan again from
   local dst="$AH_ROBOT_DEPLOY_DIR/reference/ah_$run" wdir="$AH_ROBOT_DIR/logs/ah_walk/$run" name walks
   robot "pgrep -x g1_deploy_onnx_ >/dev/null" || { echo "no controller running (WALK=1 bash run_real.sh, then g1_task.sh start)"; return 1; }
   name="$(robot "ls $dst 2>/dev/null | head -1")"
-  walks="$(robot "ls $wdir/*.json 2>/dev/null" || true)"
+  walks="$(robot "ls $wdir/step*.json 2>/dev/null" || true)"  # walk plans only (odom.json is the last walk's log)
   if [ -z "$walks" ]; then
     [ -n "$name" ] || { echo "no $dst on the robot (run: scripts/real/g1_task.sh push $run)"; return 1; }
     echo "== no walk in plan $run: streaming the press from where the robot stands"
@@ -294,6 +296,100 @@ cmd_review() {
   return $rc
 }
 
+# ---------------------------------------------------------------------------------------------------------------------
+# Ground pick (DreamControl's top-grasp clip, feet planted; src/agentic_humanoids/real/ground_pick.py, docs/real_robot.md)
+_ground_push() {  # copy a ground plan to the robot: the motion into the deploy's reference dir, walk + plan beside the run
+  local run="$1" src="$AH_SERVER_REPO/runs/real/$1/step1" dst="$AH_ROBOT_DEPLOY_DIR/reference/ah_$1" wdir="$AH_ROBOT_DIR/logs/ah_ground/$1"
+  robot "mkdir -p $dst/ground_pick && rm -rf $wdir && mkdir -p $wdir"
+  "${SCP[@]}" -3 "$(sv "$src/reference/ground_pick")"/* "$AH_ROBOT:$dst/ground_pick/"
+  robot "test -f $dst/ground_pick/joint_pos.csv" || { echo "copy to the robot failed"; return 1; }
+  "${SCP[@]}" -3 "$(sv "$src/plan.json")" "$AH_ROBOT:$wdir/plan.json"
+  if server "test -f $AH_SERVER_REPO/runs/real/$run/step0/walk.json"; then
+    "${SCP[@]}" -3 "$(sv "$AH_SERVER_REPO/runs/real/$run/step0/walk.json")" "$AH_ROBOT:$wdir/step0.json"
+  fi
+}
+
+_ground_info() {  # grasp_time_s hold_s duration_s min_pelvis_z in_place gx gy gz walk_m of a ground plan
+  server "cd $AH_SERVER_REPO && $AH_PY -c 'import json; p = json.load(open(\"runs/real/$1/step1/plan.json\")); \
+w = p[\"after_walk_m\"] or [0, 0]; print(p[\"grasp_time_s\"], p[\"hold_s\"], p[\"export\"][\"duration_s\"], p[\"planted\"][\"min_pelvis_z_m\"], \
+int(p[\"in_place\"]), *p[\"grasp_rb\"], round((w[0] ** 2 + w[1] ** 2) ** 0.5, 3))'"
+}
+
+_ground_plan() {  # [--grasp X Y Z | --in-place] [--hold S] [--no-walk]  -> prints the run id on its last line
+  local run="ground_$(date +%Y%m%d_%H%M%S)"
+  server "test -f $AH_SERVER_REPO/runs/real/dc_ground_npz/Ground_Pick_Top_sim2.npz" \
+    || { echo "DreamControl clip missing on the planning machine: scripts/real/g1_task.sh ground setup" >&2; return 1; }
+  server "$SPY scripts/real/plan_ground_pick.py $* --out runs/real/$run 2>&1 | grep -v -e '^  Timesteps' -e 'Saved 7 files'" >&2
+  server "cd $AH_SERVER_REPO && $AH_PY -c 'import json, sys; sys.exit(0 if json.load(open(\"runs/real/$run/step1/plan.json\"))[\"ok\"] else 1)'" \
+    || { echo "PLAN NOT READY: runs/real/$run/step1/plan.json (ik / safety)" >&2; return 1; }
+  if [ "${AH_GROUND_GATE:-0}" = 1 ]; then  # opt-in: the full MuJoCo sim gate (needs an idle GPU on the planning machine)
+    server "cd $AH_SERVER_REPO && bash scripts/real/sim_gate.sh runs/real/$run/step1" >&2 || { echo "SIM GATE FAILED (runs/real/$run/step1/sim_gate)" >&2; return 1; }
+  fi
+  _ground_push "$run" >&2 || return 1
+  echo "$run"
+}
+
+cmd_ground() {  # setup | plan [--grasp X Y Z | --in-place] [--hold S] | run <run>
+  local sub="${1:-}"; shift || true
+  local port="${AH_ROBOT_ZMQ_PORT:-5556}"
+  case "$sub" in
+    setup)
+      server "cd $AH_SERVER_REPO && JAX_PLATFORMS=cpu $AH_DC_PYTHON scripts/real/build_ground_pick.py dump --dc-dir $AH_DC_DIR --out runs/real/dc_ground_npz" ;;
+    plan)
+      local run; run="$(_ground_plan "$@")" || return 1
+      local gt hold dur pz inplace gx gy gz wm; read -r gt hold dur pz inplace gx gy gz wm <<< "$(_ground_info "$run")"
+      cat <<EOT
+
+READY: ground pick $run ($( [ "$inplace" = 1 ] && echo "crouch only, in place" || echo "grasp point ($gx, $gy, $gz) m, walk $wm m first" )).
+The motion: $dur s; crouch to pelvis $pz m (standing ~0.76 m); grasp pose from $gt s, held $hold s. Feet stay planted.
+Robot: WALK=1 controller started (WALK=1 bash run_real.sh, then scripts/real/g1_task.sh start), standing, E-stop in hand.
+The rope must give at least 25 cm during the crouch. Then:  scripts/real/g1_task.sh ground run $run
+EOT
+      ;;
+    run)
+      local run="${1:?run}" wdir="$AH_ROBOT_DIR/logs/ah_ground/$1" dst="$AH_ROBOT_DEPLOY_DIR/reference/ah_$1" ok
+      robot "pgrep -x g1_deploy_onnx_ >/dev/null" || { echo "no controller running (WALK=1 bash run_real.sh, then g1_task.sh start)"; return 1; }
+      _walk_mode || return 1
+      robot "test -f $dst/ground_pick/joint_pos.csv" || { echo "no $dst/ground_pick on the robot (plan it: g1_task.sh ground plan ...)"; return 1; }
+      local gt hold dur pz inplace gx gy gz wm; read -r gt hold dur pz inplace gx gy gz wm <<< "$(_ground_info "$run")"
+      [ -n "$gt" ] || { echo "could not read runs/real/$run/step1/plan.json on the planning machine"; return 1; }
+      server "cd $AH_SERVER_REPO && $AH_PY -c 'import json, sys; p = json.load(open(\"runs/real/$run/step1/plan.json\")); sys.exit(0 if p[\"ok\"] and (p[\"planted\"] or {}).get(\"balance\") else 1)'" \
+        || { echo "plan $run was made before the balance fix (or did not pass): re-plan it (g1_task.sh ground plan ...)"; return 1; }
+      if robot "test -f $wdir/step0.json"; then
+        read -r -p "The robot is about to WALK $wm m. Gantry follows it / spotter on the harness, path clear, E-stop in hand? Type 'yes': " ok
+        [ "$ok" = "yes" ] || { echo "not walking"; return 1; }
+        robot "CYCLONEDDS_HOME=$AH_ROBOT_CYCLONEDDS_HOME $AH_ROBOT_SIM_PY $TOOLS/sonic_planner.py walk $wdir/step0.json --port $port --odom-iface $AH_ROBOT_IFACE --log $wdir/odom.json" \
+          || { echo "walk failed: robot stands (planner IDLE); not crouching"; return 1; }
+        if [ "${AH_GROUND_REPLAN:-1}" = 1 ]; then  # the measured walk comes off the grasp point; re-plan from here, no walk
+          local wx wy; read -r wx wy <<< "$(robot "python3 -c 'import json; print(*json.load(open(\"$wdir/odom.json\"))[\"after_settle_m\"])'" 2>/dev/null)"
+          [ -n "$wy" ] || { echo "no odometry result in $wdir/odom.json: not crouching (re-plan by hand: ground plan --grasp ... --no-walk)"; return 1; }
+          local nx ny; nx="$(awk -v a="$gx" -v b="$wx" 'BEGIN{printf "%.4f", a - b}')"; ny="$(awk -v a="$gy" -v b="$wy" 'BEGIN{printf "%.4f", a - b}')"
+          echo "== walked ($wx, $wy) m by odometry: grasp point now ($nx, $ny, $gz); re-planning from this stance (no walk)"
+          local new; new="$(_ground_plan --grasp "$nx" "$ny" "$gz" --no-walk --hold "$hold")" \
+            || { echo "re-plan failed (box too far from where the robot stopped for the arm IK): robot stands, not crouching"; return 1; }
+          run="$new"; dst="$AH_ROBOT_DEPLOY_DIR/reference/ah_$new"; wdir="$AH_ROBOT_DIR/logs/ah_ground/$new"
+          read -r gt hold dur pz inplace gx gy gz wm <<< "$(_ground_info "$run")"
+        fi
+      fi
+      local hand=""; hand="$(server "$SPY -c 'import sys; sys.path.insert(0, \"src\"); from agentic_humanoids.real.config import load_real_config as l; c = l(); print(c.ground_pick.arm if c.gripper.enabled else \"\")'")"
+      if [ -n "$hand" ]; then
+        echo "== opening the $hand hand before the crouch (gripper.enabled)"
+        cmd_gripper "$hand" open || { echo "could not open the $hand hand: not crouching"; return 1; }
+      fi
+      read -r -p "The robot will CROUCH: pelvis down to $pz m for a $dur s motion, grasp pose from $gt s held $hold s, feet planted. Rope gives >= 25 cm, E-stop in hand? Type 'yes': " ok
+      [ "$ok" = "yes" ] || { echo "not crouching (robot stands)"; return 1; }
+      if [ -n "$hand" ] && [ -n "${AH_GROUND_CLOSE_WIDTH:-}" ]; then  # opt-in timed close (approximate timing; HD-03 replaces this)
+        local t; t="$(awk -v a="$gt" -v b="${AH_GROUND_CLOSE_LEAD:-0.2}" 'BEGIN{v = a - b; printf "%.2f", (v > 0 ? v : 0)}')"
+        echo "== the $hand hand closes to width $AH_GROUND_CLOSE_WIDTH at ~$t s (AH_GROUND_CLOSE_WIDTH; force limit only, no contact stop)"
+        robot "nohup sh -c 'sleep $t; python3 $TOOLS/gripper.py width $AH_GROUND_CLOSE_WIDTH --hand $hand --config $TOOLS/gripper.json' > $wdir/hand.log 2>&1 &"
+      fi
+      robot "python3 $TOOLS/stream_motion.py $dst/ground_pick --port $port --manager" || return 1
+      echo "streamed: the robot crouches now and stands up at the end ($dur s), where it is. Afterwards: scripts/real/g1_task.sh gripper $hand open"
+      ;;
+    *) echo "usage: g1_task.sh ground setup | plan [--grasp X Y Z | --in-place] [--hold S] [--no-walk] | run <run>"; return 2 ;;
+  esac
+}
+
 case "${1:-}" in
   check) cmd_check ;;
   setup) cmd_setup ;;
@@ -305,8 +401,9 @@ case "${1:-}" in
   stream) shift; cmd_stream "$@" ;;
   start) cmd_start ;;
   gripper) shift; cmd_gripper "$@" ;;
+  ground) shift; cmd_ground "$@" ;;
   run) shift; cmd_run "$@" ;;
   go) shift; run="$(date +%Y%m%d_%H%M%S)"; cmd_capture "$run" && cmd_plan "$run" "${1:?instruction}" && cmd_push "$run" ;;
   synthetic) shift; cmd_plan synthetic "${1:?instruction}" ;;
-  *) sed -n '2,27p' "$0"; exit 2 ;;
+  *) sed -n '2,29p' "$0"; exit 2 ;;
 esac

@@ -29,7 +29,8 @@ def test_hosts_template_lists_every_key_the_scripts_use():
     optional = {"AH_SIM_GPU", "AH_SIM_SLACK_M", "AH_SIM_SLACK_AFTER_START", "AH_ROBOT_NET", "AH_INIT_FROM_REF",
                 "AH_SIM_STREAM", "AH_SIM_ZMQ_PORT", "AH_SIM_STAND_S", "AH_ROBOT_ZMQ_PORT", "AH_VIEW_GPU", "AH_SKIP_GATE",
                 "AH_WALK", "AH_SIM_WALK", "AH_REPLAN_AFTER_WALK", "AH_RUN_DEPTH",
-                "AH_WALK_ODOM", "AH_SIM_WALK_ODOM"}
+                "AH_WALK_ODOM", "AH_SIM_WALK_ODOM", "AH_SIM_FREE",
+                "AH_GROUND_GATE", "AH_GROUND_REPLAN", "AH_GROUND_CLOSE_WIDTH", "AH_GROUND_CLOSE_LEAD"}
     assert used - optional <= keys, sorted(used - optional - keys)
 
 

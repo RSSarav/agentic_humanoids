@@ -70,6 +70,10 @@ holds DreamControl's own diffusion + retarget outputs for the real robot; the ar
     the motion is mirrored to the left arm),
   * with the face's upper part at **0.90 to 1.00 m above the floor**. The press point is 3 cm below the box's top
     edge, so a 10 cm box needs a table top at about 0.85 to 0.95 m. A lower table: raise the box on a stand.
+    Perception sees an object on a stand as itself (`tabletop.raised_support=true` in `configs/real/g1_real.yaml`): its
+    height is measured from its own bottom, not from the table, and an object under 6 cm tall (the orange spirit
+    level, about 4 cm) is pressed at its middle. The stand itself is not seen (it is not orange): keep it behind the
+    object's near face, out of the hand's path.
   * Square to the robot (the yaw is measured and handled, but square is the tested case).
 * Light enough to slide if pushed, and not fixed to the table: the plan aims the fist 2 cm into the face, and in the
   sim gate SONIC leans into the reach and carries the fist 3.5-7.2 cm past the planned point.
@@ -474,7 +478,63 @@ with the hand open it would have passed 0.007 m above it at the end of the motio
 Not done yet: a real grasp skill (approach, close, lift, release) using these hands. When it comes, it runs the cheap
 checks on every grasp; the full MuJoCo sim gate stays opt-in (`AH_SKIP_GATE=1` already skips it per command).
 
-## 5. What can go wrong, and what to change
+### Ground pick: DreamControl's top grasp with the feet planted (`g1_task.sh ground`, experimental)
+
+DreamControl released a top-grasp ground pick (sim only in their paper): walk in about 0.65 m, crouch (pelvis 0.52 m),
+grasp the top of an object about 0.3 m tall, step back. Played as released in the MuJoCo sim gate (2026-12-09) SONIC
+tracked its steps without falling, but the robot ended 0.22-0.37 m to the side and turned 13-15 deg, so the hand missed
+the grasp point by about 0.3 m (SONIC does not track where the pelvis ends up). So the robot walks with SONIC's planner
+(leg odometry stops it), and then plays the clip **with its steps removed** (`src/agentic_humanoids/real/planted.py`):
+stand -> crouch -> grasp (held) -> stand, both feet fixed, the arm IK-corrected onto the grasp point
+(`src/agentic_humanoids/real/ground_pick.py`). Grasp points 0.30-0.35 m high plan; 0.25 m high misses by 38 mm and is
+refused. **Not yet verified in the sim gate or on the robot**, and the fingers are not closed at the grasp frame by the
+plan (opt-in timed close below; the contact-stop grasp is HD-02/HD-07).
+
+**Balance (found and fixed 2026-12-09).** The first planted crouch passed every check but its centre of mass (CoM) at
+the bottom was 0.166 m ahead of the ankles, about 5 cm past the toes (the foot contact points end 0.12 m ahead of the
+ankle), for about 9 s: standing still, that tips forward. The cause is DreamControl's clip, not where the robot starts
+(the start stance already matches: feet side by side, 0.237 m apart, against our 0.238 m). From frame 30 to 80 the
+clip stands on its left foot with the right foot lifted (ankle 0.11-0.15 m up, turned 27 deg), with the CoM outside the
+support, 0.11 m ahead of the standing foot at the grasp (frame 60). DreamControl's per-task RL policy turns that
+reference into something balanced in their sim; SONIC tracks the pose it is given, so copying the clip's pelvis pose and
+forward lean (hip pitch -1.94 rad; waist pitch is locked at 0 in the 27-DoF clip) kept the imbalance. Fix:
+`ground_pick.plant.balance` moves the pelvis at the grasp frame (search over shift, height and pitch) until the CoM is
+`com_target_x_m` (0.035 m) ahead of the ankles, never lower than `min_pelvis_z_m` (0.50 m), and every whole-body plan
+is now refused unless its CoM stays `safety.whole_body.min_com_support_margin_m` (0.02 m) inside the feet in every frame
+(`real/balance.py`; masses from SONIC's MJCF plus an estimated 0.5 kg per Inspire hand, not weighed). Result on the top
+grasp: pelvis 16 cm further back and down to 0.50 m (0.53 m before), CoM +0.030..+0.054 m ahead of the ankles over the
+whole motion (checked again with the deploy's own `g1/g1_29dof.xml`, 35.1 kg), ankle pitch 0.35 rad from its limit (0.07
+before). The hand reaches the same height (0.32 m) but 0.14 m closer to the feet, about 0.20 m ahead of the knees, so
+the object should be at most about 0.25 m deep. `grasp_hold_s` is now robot time (it was clip time: a 4 s hold lasted
+about 9 s). `ground run` refuses plans made before this fix. Static balance only: the sim gate and the robot have not
+run the balanced crouch yet.
+
+```bash
+scripts/real/g1_task.sh ground setup                         # once: dump DreamControl's clips on the planning machine
+```
+First test, crouch only (no walk, nothing to pick; hold 4 s at the bottom):
+```bash
+scripts/real/g1_task.sh ground plan --in-place --hold 4
+```
+Pick: the grasp point is the top centre of the object, robot frame (x forward, y left, z up from the floor), measured
+by hand for now (no floor-object perception yet):
+```bash
+scripts/real/g1_task.sh ground plan --grasp 1.0 -0.15 0.30
+```
+Run (WALK=1 controller started with `scripts/real/g1_task.sh start`, robot standing, E-stop in hand, **rope giving at
+least 25 cm**: the pelvis drops from about 0.76 m to 0.53 m):
+```bash
+scripts/real/g1_task.sh ground run <run>
+```
+`run` asks before the walk and before the crouch. After a walk it takes the walk measured by leg odometry off the grasp
+point and re-plans from where the robot stopped without walking again (the arm IK absorbs up to
+`ground_pick.max_ik_correction_m`, 0.10 m; more and it stops with the robot standing; `AH_GROUND_REPLAN=0` skips this).
+With `gripper.enabled` it opens the hand first. `AH_GROUND_CLOSE_WIDTH=0.3` also closes the hand to that width about
+`AH_GROUND_CLOSE_LEAD` (0.2 s) before the grasp time (timing approximate: it starts when the motion is sent; force limit
+only, which does not cap the squeeze). `AH_GROUND_GATE=1` runs the full MuJoCo sim gate in `plan` (needs an idle GPU).
+Checks on every plan (`safety.whole_body`): pelvis speed, turn rate, travel, crouch depth (>= 0.45 m), and every body
+but the feet at least 5 cm above the floor.
+
 
 | Symptom | Cause | Fix |
 |---|---|---|

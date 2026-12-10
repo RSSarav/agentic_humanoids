@@ -9,5 +9,6 @@ This README is drafted from each file's own docstring or header comment (`script
 | `export_json_schemas.py` | Export JSON Schemas of the API models to schemas/json/*.json (contract artifacts, issue 007). |
 | `gen_g1_constants.py` | Regenerate src/agentic_humanoids/schemas/g1_limits.py from the SONIC G1 MJCF (issue 008). |
 | `gen_g1_kinematics.py` | Generate ``src/agentic_humanoids/adapter/g1_kinematics.py`` (issue 041). |
+| `gen_g1_mass.py` | Generate ``src/agentic_humanoids/real/g1_mass.py`` (body masses for `real.balance`; same MJCF). |
 | `release_scan.py` | Pre-release scan of the git history: secrets, host names, absolute paths, `internal/` references, large blobs (P4-licence; rules in `configs/release_scan.yaml`, findings in `docs/release_review.md`). |
 | `versions_manifest.py` | Write or check ``configs/versions.yaml``: env versions, upstream pins, checkpoint hashes (issue 002). |

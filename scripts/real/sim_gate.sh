@@ -13,6 +13,7 @@
 # virtual gantry would hold the robot in place), stand, sonic_planner.py walk, then stream_motion.py --manager. The eval
 # then also reports how far the robot really walked (walk_window, from the sim's pelvis xy). AH_SIM_WALK=0: ignore walks.
 #
+# AH_SIM_FREE=1: band released and the motion streamed in a zmq_manager deploy, with no planner walk (whole-body clips).
 # Usage:   scripts/real/sim_gate.sh <step_dir>          (step_dir = runs/real/<run>/step0, holds plan.json + reference/)
 # Output:  <step_dir>/sim_gate/{sim.log,deploy.log,deploy/*.csv,gate.json}; last line "GATE PASS" or "GATE FAIL ...".
 # Needs:   configs/real/hosts.env (AH_SONIC_DEPLOY_DIR, AH_DEPLOY_ENV_SH, AH_GR00T_WBC_DIR, AH_SIM_PY, AH_SIM_CORES, AH_PY).
@@ -40,6 +41,9 @@ if [ "${AH_SIM_WALK:-1}" = 1 ] && [ -n "$K" ]; then
   for j in $(seq 0 $((K - 1))); do [ -f "$STEP/../step$j/walk.json" ] && WALKS+=("$(cd "$STEP/../step$j" && pwd)/walk.json"); done
 fi
 WALK=0; [ ${#WALKS[@]} -gt 0 ] && { WALK=1; STREAM=1; }
+# AH_SIM_FREE=1: the WALK=1 procedure without a planner walk (band released, stream --manager): for whole-body clips that
+# step or crouch on their own (a fixed band would hold the pelvis in place)
+[ "${AH_SIM_FREE:-0}" = 1 ] && { WALK=1; STREAM=1; }
 INPUT="--input-type keyboard"; [ "$STREAM" = 1 ] && INPUT="--input-type zmq --zmq-port $ZP"
 [ "$WALK" = 1 ] && INPUT="--input-type zmq_manager --zmq-port $ZP"
 INIT_FLAG=""; [ "${AH_INIT_FROM_REF:-0}" = 1 ] && INIT_FLAG="--init-pose-from-reference"   # needs the init-pose patch
@@ -82,7 +86,7 @@ if [ "$WALK" = 1 ]; then                                       # stand, walk, th
   sleep "${AH_SIM_STAND_S:-10}"
   W0=$(wc -l < "$L/sim.log")
   ODOM=(); [ "${AH_SIM_WALK_ODOM:-1}" = 1 ] && ODOM=(--odom-iface lo --log "$L/odom.json")  # closed loop, as on the robot
-  "$AH_SIM_PY" "$HERE/robot/sonic_planner.py" walk "${WALKS[@]}" --port "$ZP" "${ODOM[@]}" >> "$L/planner.log" 2>&1; sleep 1
+  [ ${#WALKS[@]} -gt 0 ] && { "$AH_SIM_PY" "$HERE/robot/sonic_planner.py" walk "${WALKS[@]}" --port "$ZP" "${ODOM[@]}" >> "$L/planner.log" 2>&1; sleep 1; }
   W1=$(wc -l < "$L/sim.log"); echo "$W0 $W1" > "$L/walk_window"; printf '%s\n' "${WALKS[@]}" > "$L/walk_files"
   A=$(wc -l < "$L/sim.log")
   "$AH_SIM_PY" "$HERE/robot/stream_motion.py" "$REF/$NAME" --port "$ZP" --manager > "$L/stream.log" 2>&1; sleep "$PLAY_S"

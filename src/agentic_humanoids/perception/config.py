@@ -280,6 +280,13 @@ class TabletopConfig(_Strict):
     min_points: int = Field(30, ge=3)
     leak_radius_frac: float = Field(0.75, gt=0.0)
     reachability: bool = True
+    # An object resting on something raised (a stand, a shelf, another object): when its own lowest points
+    # (``raised_bottom_pct`` percentile of its heights) are more than ``raised_min_gap_m`` above the table, its height
+    # and centre are measured from that bottom instead of the table (``GraspTarget.support_z``). Off by default: a box
+    # whose near face is hidden would look raised; the real robot turns it on (configs/real/g1_real.yaml).
+    raised_support: bool = False
+    raised_bottom_pct: float = Field(2.0, ge=0.0, lt=50.0)
+    raised_min_gap_m: float = Field(0.05, gt=0.0)
 
 
 class MarkerConfig(_Strict):

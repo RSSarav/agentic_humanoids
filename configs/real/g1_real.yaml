@@ -22,6 +22,8 @@ perception:
     - "localize.min_pixels=200"
     - "tabletop.graspable_classes=[box]"   # only look for the box (no mug/ball "not detected" errors)
     - "tabletop.reachability=false"        # the sim pick-stance check does not apply; API-1 checks reachability
+    - "tabletop.raised_support=true"       # the lab's orange level sits on a black stand ~0.18 m above the table:
+                                           # model the level itself (its own bottom), not a block down to the table
   interop_overrides:
     - "query_text=class"
     - "hsv.min_sat=0.40"
@@ -67,6 +69,35 @@ walk:
   # margin press (hand target x 0.36, y -0.09) missed by 0.060 m in the sim gate (limit 0.05).
   min_reach_margin_m: 0.03   # the usual press spot (0.30, -0.15) has 0.055 m
 
+
+
+ground_pick:
+  # DreamControl's top-grasp ground pick (sim-only in their paper), with its steps removed: the robot walks with SONIC's
+  # planner until the grasp point sits where the planted clip expects it, then plays stand -> crouch -> grasp -> stand
+  # with both feet fixed (real.planted). Measured 2026-12-09 on the clip as released: in the MuJoCo sim gate its own
+  # walk-in drifted 0.22-0.37 m sideways and the hand missed by ~0.3 m, hence the planted version.
+  clip_npz: runs/real/dc_ground_npz/Ground_Pick_Top_sim2.npz   # scripts/real/build_ground_pick.py dump
+  dc_task: Ground_Pick_Top
+  arm: right
+  plant:
+    crouch_start_dz_m: 0.02   # crouch window: where the clip's pelvis is this far below standing
+    margin_s: 0.5             # clip time kept on each side of the window
+    upper_ramp_s: 1.0         # waist/arms blend in from (and back to) the standing pose
+    grasp_hold_s: 1.0         # hold at the grasp frame: time for the fingers to close (not measured on the hands)
+    ik_iters: 40
+    ik_damping: 1.0e-4
+    ik_tol_m: 1.0e-4
+    joint_margin_rad: 0.02
+    # balance (2026-12-09): DreamControl's clip is not balanced at its grasp (it stands on one foot, CoM 0.11 m ahead
+    # of it); planted as is, the CoM sat ~5 cm past the toes. The pelvis is moved (back / height / pitch) at the grasp
+    # frame so the CoM is com_target_x_m ahead of the ankles, scaled by the crouch depth over the motion.
+    balance: true
+    com_target_x_m: 0.035     # support polygon: heel -0.051 .. toe +0.119 m from the ankles
+    hand_z_tol_m: 0.03        # cost scale: the hand rising above the clip's grasp height
+    hand_x_tol_m: 0.10        # cost scale: the hand moving forward/back
+    max_shift_m: 0.30
+    min_pelvis_z_m: 0.50      # the balance step never squats deeper (safety.whole_body.min_pelvis_height_m 0.45)
+  max_ik_correction_m: 0.10   # the arm IK moves the hand at most this far from the clip's grasp point
 
 gripper:
   # Two Inspire hands on the robot network, Modbus TCP (real.gripper; you open/close them with
@@ -132,6 +163,14 @@ safety:
   max_leg_motion_rad: 0.001      # legs must not move (gantry)
   max_root_motion_m: 0.001       # pelvis must not move (gantry)
   start_end_match_rad: 0.001     # last frame == first frame: the deploy's wrap to frame 0 does not jump
+  whole_body:                    # clips that step or crouch (DreamControl ground pick): replaces "legs/pelvis still"
+    max_root_lin_speed_m_s: 0.6   # pelvis speed (the DC ground picks walk in at ~0.3 m/s)
+    max_root_ang_speed_rad_s: 2.0 # pelvis turn + tilt rate (DC top-grasp ground pick: 1.67 at 1x)
+    max_root_travel_m: 1.0        # how far the clip itself may move the robot
+    min_pelvis_height_m: 0.45     # crouch depth limit (DC ground picks: 0.41 side grasp, 0.52 top grasp)
+    min_body_floor_clearance_m: 0.05  # knees, hips, wrists, torso stay this far above the floor (ankles excluded)
+    min_com_support_margin_m: 0.02    # static balance: CoM inside the feet's support polygon by this much (real.balance)
+    wrist_extra_mass_kg: 0.5          # Inspire hand vs the model's rubber hand, per wrist (estimate, not weighed)
 
 sim_gate:
   # MuJoCo sim2sim of the exported folder with the x86 build of the same deploy binary (scripts/real/sim_gate.sh).

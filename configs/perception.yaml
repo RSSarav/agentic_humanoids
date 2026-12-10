@@ -157,6 +157,9 @@ tabletop:                  # issue 071 (perception/localize_tabletop.py; capture
   min_points: 30           # fewer object points -> PERCEPTION_FAILED for that object
   leak_radius_frac: 0.75   # object points further than this x (metadata box diagonal) from their median point are dropped
   reachability: true       # 037 is_reachable (motiongen.ik) of the side-grasp point from pick_stance_xy_yaw
+  raised_support: false    # object on a stand: measure its height from its own bottom (raised_bottom_pct percentile of
+  raised_bottom_pct: 2.0   # its point heights) when that is more than raised_min_gap_m above the table (support_z)
+  raised_min_gap_m: 0.05
 
 pelvis_estimator:          # C3p ablation: pelvis pose from a known landmark seen by the torso camera (perception/pelvis_pose.py)
   landmarks: [marker_1, button_1]      # tried by visible pixel count; the button is out of view at the press stance

@@ -29,6 +29,7 @@ _DEPLOY_DEFAULT_Q = (-0.312, 0.0, 0.0, 0.669, -0.363, 0.0, -0.312, 0.0, 0.0, 0.6
                      0.2, 0.2, 0.0, 0.6, 0.0, 0.0, 0.0, 0.2, -0.2, 0.0, 0.6, 0.0, 0.0, 0.0)
 
 
+
 class _M(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -86,6 +87,24 @@ class ExportCfg(_M):
     motion_name: str = "press_stand"
 
 
+class WholeBodySafetyCfg(_M):
+    """Checks for clips that step or crouch (``export.sonic_arrays(..., whole_body=True)``), in place of "legs and pelvis
+    still": root speed and travel, crouch depth, and no body but the feet near the floor.
+
+    Example:
+        >>> WholeBodySafetyCfg().min_pelvis_height_m
+        0.45
+    """
+
+    max_root_lin_speed_m_s: float = 0.6
+    max_root_ang_speed_rad_s: float = 2.0
+    max_root_travel_m: float = 1.0
+    min_pelvis_height_m: float = 0.45
+    min_com_support_margin_m: float = 0.02  # static balance: CoM this far inside the feet's support polygon, every frame
+    wrist_extra_mass_kg: float = 0.5  # Inspire hand vs the model's rubber hand, at each wrist (estimate, not weighed)
+    min_body_floor_clearance_m: float = 0.05  # every SONIC body except the ankles (knees, wrists, ...) above the floor
+
+
 class SafetyCfg(_M):
     """Checks every exported motion must pass."""
 
@@ -93,6 +112,7 @@ class SafetyCfg(_M):
     max_leg_motion_rad: float = 0.001
     max_root_motion_m: float = 0.001
     start_end_match_rad: float = 0.001
+    whole_body: WholeBodySafetyCfg = WholeBodySafetyCfg()
 
 
 class SimGateCfg(_M):
@@ -173,6 +193,45 @@ class GripperCfg(_M):
                                         "timeout_s", "settle_tol"})  # fmt: skip
 
 
+class PlantCfg(_M):
+    """Tunables of :func:`plant_feet` (``configs/real/g1_real.yaml`` ``ground_pick.plant``).
+
+    Example:
+        >>> PlantCfg().grasp_hold_s
+        1.0
+    """
+
+    crouch_start_dz_m: float = 0.02  # the window starts/ends where the clip's pelvis is this far below standing
+    margin_s: float = 0.5  # extra clip time kept on each side of the window
+    upper_ramp_s: float = 1.0  # waist/arm blend from (and back to) the standing pose
+    grasp_hold_s: float = 1.0  # the grasp frame is held this long (time for the fingers to close)
+    ik_iters: int = 40
+    ik_damping: float = 1e-4
+    ik_tol_m: float = 1e-4
+    joint_margin_rad: float = 0.02
+    balance: bool = True  # move the pelvis (back, height, pitch) so the CoM sits over the feet (real.balance)
+    com_target_x_m: float = 0.035  # CoM target ahead of the ankles (support polygon: -0.051 .. +0.119 m)
+    hand_z_tol_m: float = 0.03  # balance cost scale for the hand rising above the clip's grasp height
+    hand_x_tol_m: float = 0.10  # ... and for the hand moving forward/back
+    max_shift_m: float = 0.30  # largest pelvis shift the balance step may use
+    min_pelvis_z_m: float = 0.50  # the balance step never puts the pelvis lower (safety.whole_body: 0.45)
+
+
+class GroundPickCfg(_M):
+    """Ground pick from DreamControl's top-grasp clip, feet planted (``real.planted``), after a SONIC planner walk.
+
+    Example:
+        >>> GroundPickCfg().plant.grasp_hold_s, GroundPickCfg().arm
+        (1.0, 'right')
+    """
+
+    clip_npz: str = "runs/real/dc_ground_npz/Ground_Pick_Top_sim2.npz"  # build_ground_pick.py dump (DreamControl pkl)
+    dc_task: str = "Ground_Pick_Top"
+    arm: str = "right"
+    plant: PlantCfg = PlantCfg()
+    max_ik_correction_m: float = 0.10  # after the walk the box should be within this of the clip's grasp point
+
+
 class ViewerCfg(_M):
     """Run viewer (``real.viewer``): one self-contained HTML page per run."""
 
@@ -200,6 +259,7 @@ class RealConfig(_M):
     viewer: ViewerCfg = ViewerCfg()
     walk: WalkRealCfg = WalkRealCfg()
     gripper: GripperCfg = GripperCfg()
+    ground_pick: GroundPickCfg = GroundPickCfg()
 
 
 def load_real_config(path: str | Path | None = None, overrides: dict | None = None) -> RealConfig:

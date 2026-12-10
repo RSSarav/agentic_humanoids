@@ -76,7 +76,9 @@ def press_geometry(perceiver: Any, tgt: Any, cfg: RealConfig, offset_xy=(0.0, 0.
     """
     meta = perceiver.pc.meta_for(tgt.object_id, tgt.class_name)
     ext = list(meta.extents) if meta is not None else list(cfg.perception.box_extents_m)
-    center = np.asarray(tgt.center_w, float) - np.array([float(offset_xy[0]), float(offset_xy[1]), 0.0])
+    if getattr(tgt, "support_z", None) is not None:  # resting on a stand: its measured height, not the configured box's
+        ext = ext[:2] + [round(float(tgt.top_z) - float(tgt.support_z), 4)]
+    center =np.asarray(tgt.center_w, float) - np.array([float(offset_xy[0]), float(offset_xy[1]), 0.0])
     press = press_point(center, tgt.yaw_rad, ext, float(tgt.top_z), cfg)
     return {"center": center, "extents": ext, "press_point": press, "hand_target": hand_target(press, cfg)}
 
