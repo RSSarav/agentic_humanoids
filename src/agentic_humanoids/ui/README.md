@@ -48,9 +48,11 @@ Two modes, one page and one protocol:
   order; a line out of order is skipped and reported in `problems`. `task_complete` ends the stream with
   `end` (`finished: true`). Each event message also carries `t_send` (server clock), and `GET /api/time` lets a client on
   another host estimate the clock offset; the page shows the resulting emit-to-browser "lag" in the header.
-- **Live camera.** The run video's writer threads write `<run>/video/frames/<cam>/f<step>.jpg` and the sim thread
-  appends a row per capture to `<run>/video/index.jsonl`. `frames.LiveFrames` tails the index and returns the newest
-  frame whose JPEG is complete (ends with the end-of-image marker; a file still being written is skipped).
+- **Live camera.** The run video's writer threads write `<run>/video/frames/<cam>/f<step>.jpg`. `frames.LiveFrames`
+  lists that folder again only when its mtime changes (a new file) and returns the newest frame whose JPEG is complete
+  (ends with the end-of-image marker; a file still being written is skipped and re-checked). It does not read
+  `<run>/video/index.jsonl`: the recorder writes that file block-buffered, so in the first live sort it lagged the
+  frames on disk by ~30 captures and the stream delivered 259 of 3026 frames (fixed; measured below).
   `/live/mjpeg/<cam>` sends it as one part of a `multipart/x-mixed-replace` stream whenever a newer one appears (at most
   `live.max_frame_hz`), which a plain `<img>` shows as video. The episode process is not touched: no extra encode,
   no socket in the sim loop.
@@ -173,7 +175,7 @@ what the code writes (wall-clock fields aside).
 `tests/unit/test_ui_live.py` (CPU, M9): a run folder that grows while a live socket is open is streamed in seq order,
 exactly the file's lines, with its state rows (no `q`) and `end` after `task_complete`; `resume_from` / `state_from`;
 pause holds and play releases; no events → `end` with `finished: false`; `/api/run` lists cameras and mp4s; the newest
-complete frame is chosen (a half-written JPEG is skipped, with and without `index.jsonl`); `/live/frame` (204 / 200 /
+complete frame is chosen (a half-written JPEG is skipped; a lagging `index.jsonl` is ignored); `/live/frame` (204 / 200 /
 404 for a bad name) and the MJPEG stream's parts and end; an out-of-order seq is skipped; a replay of the finished
 run sends exactly what the live socket sent.
 

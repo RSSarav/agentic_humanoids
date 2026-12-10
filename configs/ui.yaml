@@ -157,7 +157,7 @@ live:                       # --live <run dir> (ticket M9): watch a run while th
                             #   emit-to-browser latency: about poll_s / 2 on average)
   frame_poll_s: 0.02        # how often an MJPEG stream checks for a newer camera frame
   max_frame_hz: 25.0        # cap on frames sent per MJPEG stream (the run video records 25 fps: every_n_steps 2 at 50 Hz)
-  frame_recent: 64          # newest frame names kept from <run>/video/index.jsonl (a frame still being written is skipped)
+  frame_recent: 64          # newest frame names of a camera folder tried (a frame still being written is skipped)
   wait_for_run_s: 1800.0    # a live socket / stream waits this long for events.jsonl / frames to appear, then ends
   end_idle_s: 2.0           # an MJPEG stream ends this long after its last new frame once the run has finished
   camera_order: [world, closeup, hand]   # live camera shown first (<run>/video/frames/<name>/); others listed after

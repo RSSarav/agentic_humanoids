@@ -155,12 +155,14 @@ def test_latest_frame_skips_a_frame_still_being_written(tmp_path):
     assert is_complete_jpeg(JPG) and not is_complete_jpeg(JPG[:-1]) and live_cameras(tmp_path) == ["world"]
 
 
-def test_latest_frame_without_index_lists_the_folder(tmp_path):
+def test_latest_frame_follows_the_folder_not_the_buffered_index(tmp_path):
     f = tmp_path / "video" / "frames" / "world"
     f.mkdir(parents=True)
+    (tmp_path / "video" / "index.jsonl").write_text(json.dumps({"step": 2, "file": "f000002.jpg"}) + "\n")  # lags
+    lf = LiveFrames(tmp_path)
     for s in (2, 4, 6):
         (f / f"f{s:06d}.jpg").write_bytes(JPG)
-    assert LiveFrames(tmp_path).latest("world")[0] == "f000006.jpg"
+        assert lf.latest("world")[0] == f"f{s:06d}.jpg"
 
 
 def test_frame_routes_and_mjpeg_stream(tmp_path):

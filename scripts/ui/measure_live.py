@@ -178,11 +178,12 @@ async def measure(a: argparse.Namespace) -> dict[str, Any]:
     live = [e for e in evs if e["event"]["t_wall"] >= info["t_connect"]]  # emitted while connected
     lat = [round(1000 * (e["t_recv"] - e["event"]["t_wall"]), 2) for e in live]
     srv = [round(1000 * (e["t_send"] - e["event"]["t_wall"]), 2) for e in live if e["t_send"] is not None]
-    return {"url_host_is_loopback": "127.0.0.1" in base or "localhost" in base, "clock": clk,
+    return {"url": base, "clock": clk,
             "n_events": len(evs), "n_events_live": len(live), "latency_ms": percentiles(lat),
             "latency_server_side_ms": percentiles(srv),
             "state_rows": info.get("state_rows", 0), "state_lag_ms": percentiles(info.get("state_lag_ms", [])),
             "end": info.get("end"), "camera": a.camera, "video": frame_stats(frames, a.every_n),
+            "frames": [{k: f[k] for k in ("name", "t_recv", "mtime", "bytes")} for f in frames],
             "received": [e["event"] for e in evs]}  # fmt: skip
 
 
@@ -239,7 +240,7 @@ def main(argv: list[str] | None = None) -> int:
     if a.out:
         Path(a.out).parent.mkdir(parents=True, exist_ok=True)
         Path(a.out).write_text(json.dumps(rep, indent=1))
-    print(json.dumps({k: v for k, v in rep.items() if k != "received"}, indent=1))
+    print(json.dumps({k: v for k, v in rep.items() if k not in ("received", "frames")}, indent=1))
     return 0
 
 
