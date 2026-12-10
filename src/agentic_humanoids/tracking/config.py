@@ -16,6 +16,8 @@ Example:
     (True, 1)
     >>> TrackerConfig.load().dr_per_reset          # DR on: re-drawn on every reset(seed)
     True
+    >>> TrackerConfig.load().hand_model, TrackerConfig.load(overrides={"hand_model": "dex3"}).hand_model
+    ('fixed', 'dex3')
 """
 
 from __future__ import annotations
@@ -60,6 +62,7 @@ class TrackerConfig:
     settle_s: float = 0.0
     contact_force_threshold_n: float = 1.0
     enable_cameras: bool = False
+    hand_model: str = "fixed"
     dr: dict = field(default_factory=dict)
     ground_fix_m: float = 0.0
     height_check: bool = True
@@ -82,6 +85,8 @@ class TrackerConfig:
             raise ValueError("velocity_source must be 'loader' or 'analytic'")
         if self.use_encoder not in ("g1", "smpl", "teleop"):
             raise ValueError("use_encoder must be g1|smpl|teleop")
+        if self.hand_model not in ("fixed", "dex3"):
+            raise ValueError("hand_model must be fixed|dex3")
         if self.lead_in_s < 0 or self.end_hold_s < 0 or self.settle_s < 0:
             raise ValueError("lead_in_s, end_hold_s and settle_s must be >= 0")
         if int(self.num_envs) < 1:

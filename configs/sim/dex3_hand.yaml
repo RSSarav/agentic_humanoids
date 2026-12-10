@@ -1,0 +1,26 @@
+# Articulated Dex3 hands for the physics grasp (sim.dex3_hand; tracking hand_model: dex3).
+# The robot is SONIC's own G1 URDF (body identical: masses, inertias, collision shapes) with ONLY the 14 Dex3 finger
+# joints switched from type="fixed" to "revolute" (axes and limits are already in SONIC's main.urdf). SONIC's
+# g1_29dof_with_hand.urdf was NOT used: its body differs from the asset the policy was trained on (torso 8.562 vs
+# 6.78 kg, waist_roll 0.047 vs 0.086 kg, 4 vs 7 foot collision spheres, mesh instead of primitive collisions).
+# SONIC still commands exactly the 29 body joints (action and joint observations restricted to them by name); the
+# fingers have their own implicit PD actuator and are driven by sim.dex3_hand.FingerDriver.
+source_urdf: gear_sonic/data/assets/robot_description/urdf/g1/main.urdf   # relative to the SONIC checkout
+out_dir: assets/g1_dex3          # generated URDF (git-ignored, rebuilt when missing or when the source changes)
+finger_joints: [thumb_0, thumb_1, thumb_2, index_0, index_1, middle_0, middle_1]   # <side>_hand_<name>_joint
+# Implicit PD per finger joint. Effort limits are the URDF's (2.45 N m thumb_0, 1.4 N m others). Armature keeps the
+# light finger links (20-86 g) stable at the 200 Hz physics step.
+stiffness: 3.0                   # N m / rad
+damping: 0.1                     # N m s / rad
+armature: 0.001                  # kg m^2
+velocity_limit: 6.0              # rad / s
+effort_limit: {thumb_0: 2.45, default: 1.4}
+# Poses of the RIGHT hand in radians (the left hand is mirrored: thumb_1, thumb_2, index_*, middle_* change sign).
+# open = the fixed asset's pose (all 0): the pick plans (finger plate, thumb post) were made for it.
+# close = targets past contact on a 6 cm cube held in the side_palm pocket: the thumb curls onto the near face, the
+# finger distal links wrap the far face; each joint stops at contact and squeezes with stiffness * (target - q),
+# capped by its effort limit.
+open: {thumb_0: 0.0, thumb_1: 0.0, thumb_2: 0.0, index_0: 0.0, index_1: 0.0, middle_0: 0.0, middle_1: 0.0}
+close: {thumb_0: 0.0, thumb_1: -1.0, thumb_2: -0.9, index_0: 0.4, index_1: 1.6, middle_0: 0.4, middle_1: 1.6}
+close_s: 0.5                     # closing ramp open -> close (targets interpolated each control step)
+open_s: 0.3                      # opening ramp at release

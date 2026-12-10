@@ -39,7 +39,8 @@ class StateReader:
         robot: the robot ``Articulation``.
         contact_sensor: SONIC's ``contact_forces`` ``ContactSensor`` or ``None`` (contacts then read as 0).
         origin: (3,) env-0 origin in the world (subtracted from every position).
-        il2mj: index array, ``q_mj = q_il[il2mj]``.
+        il2mj: index array, ``q_mj = q_il[il2mj]`` (over the first 29 Isaac Lab joints = the body joints; with the
+            articulated Dex3 hands the 14 finger joints follow them and are not read here).
         body_names: the 14 tracked body names (SONIC command order).
         button: ``sim.scene_builder.ButtonSceneHandle`` or ``None``.
         props: list of ``(name, RigidObject)``.
@@ -97,7 +98,7 @@ class StateReader:
         mc, d = self.mc, self.robot.data
         nb = len(self.body_names)
         parts = [
-            mc.robot_joint_pos[0], mc.joint_pos[0], mc.robot_joint_vel[0],
+            mc.robot_joint_pos[0, :29], mc.joint_pos[0], mc.robot_joint_vel[0, :29],
             mc.body_pos_w[0], mc.robot_body_pos_w[0], mc.body_quat_w[0], mc.robot_body_quat_w[0],
             d.root_pos_w[0], d.root_quat_w[0], d.root_lin_vel_w[0], d.root_ang_vel_w[0],
             (mc.motion_start_time_steps + mc.time_steps)[:1],
