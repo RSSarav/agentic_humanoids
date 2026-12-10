@@ -80,7 +80,9 @@ def row_for(case_id: str, seed: int, res: Any, wall_s: float) -> dict:
             "steps": [{"skill_id": s.skill_id, "status": s.status.value, "clip": (s.provenance.extra or {}).get("clip"),
                        "success": (s.metrics or {}).get("success"), "fell": (s.metrics or {}).get("fell"),
                        "max_travel_mm": (s.metrics or {}).get("max_travel_mm"),
-                       "motion_source": (s.provenance.extra or {}).get("motion_source")} for s in res.step_results],
+                       "motion_source": (s.provenance.extra or {}).get("motion_source"),
+                       "motion_prompt": (s.provenance.extra or {}).get("motion_prompt"),
+                       "ee_err_world_mm_at_contact": (s.metrics or {}).get("ee_err_world_mm_at_contact")} for s in res.step_results],
             "errors": [e.code.value for e in res.errors], "clarification": res.clarification,
             "assumptions": list(res.provenance.extra.get("assumptions") or []), "wall_s": round(wall_s, 1)}  # fmt: skip
 
@@ -112,6 +114,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--out", required=True)
     ap.add_argument("--config", default=None)
     ap.add_argument("--cases", nargs="*", default=None, help="subset of the config's case ids")
+    ap.add_argument("--instruction", action="append", default=[],
+                    help="free-text instruction run as case free_<n> (repeatable; needs a live agent provider)")
     ap.add_argument("--seeds", nargs="*", type=int, default=None)
     ap.add_argument("--fake", action="store_true", help="kinematic fake simulator (CPU)")
     ap.add_argument("--pipeline", default=None, help="pipeline config (default configs/pipeline.yaml; full: configs/pipeline_full.yaml)")
@@ -128,7 +132,8 @@ def main(argv: list[str] | None = None) -> int:
     from agentic_humanoids.orchestrator.pipeline import build_pipeline, load_pipeline_config
 
     dc = load_demo_config(a.config)
-    cases = a.cases or dc.cases
+    free = {f"free_{i + 1:03d}": t for i, t in enumerate(a.instruction)}
+    cases = list(free) + (a.cases or ([] if free else dc.cases))
     seeds = a.seeds if a.seeds is not None else dc.seeds
     golden = GoldenSet.load().cases
     out = Path(a.out)
@@ -140,7 +145,7 @@ def main(argv: list[str] | None = None) -> int:
     print(json.dumps({"event": "launched", "s": round(time.time() - t0, 1), **pipe.describe()}), flush=True)
     rows = []
     for cid in cases:
-        instr = golden[cid].instruction
+        instr = free[cid] if cid in free else golden[cid].instruction
         for seed in seeds:
             rd = out / f"{cid}_s{seed}"
             orch.sim.reset(seed=seed)

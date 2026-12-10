@@ -102,6 +102,7 @@ Lower-level entry points: `pipelines.button.generate_button_candidates(target, f
 | `calibration.py` + `configs/motiongen/hint_calibration.yaml` | 031.2 hint -> hand calibration: map fits (offset / height_affine / per_axis / affine / height_quadratic), leave-one-hint-out CV, inverse checks, the calibration set and its loader switch (`calibration_overrides`, `with_calibration`; opt-in for every key except `press_button`; `default_keys` lists the keys the default configs read) |
 | `hints.py` | bit-exact port of the upstream hint functions as templates (032.1); since M1 `build_hint` builds from the skill's constraint preset (`constraints.py`) and `TEMPLATES` is the parity oracle and the `preset_impl: legacy` fallback |
 | `constraints.py` + `configs/motiongen/constraint_presets.yaml` | M1 generic constraint builder: `load_presets()`, `build_control(preset, target)` -> `(control (J,196,3), joint_ids, t_contact)`, `preset_impl()`; `HML_AXES` maps robot axes fwd/left/up to HumanML3D z/x/y. Bit-identical to the 11 templates over the upstream grids (`tests/unit/test_motiongen_constraints_parity.py`) |
+| `prompt.py` + `configs/motiongen/prompt.yaml` | request text prompt (`options.prompt`): `request_prompt` validation, limits |
 | `sampling.py` | `SamplingParams` validators + documented step totals (033.1) |
 | `sampler.py` | `OmniControlSampler`: model loaded once, SMPL-free (032.2) |
 | `trajgen_env.py` | puts the read-only TrajGen on `sys.path`, cwd guard for its relative reads |
@@ -184,6 +185,18 @@ the calibration report).
   NO_FEASIBLE_CANDIDATE). Engineering fallback for interactive demos only; never for headline results.
 * Every result has `provenance.extra.source` (`live` | `cache` | `bank`, or `none` when the request failed before
   anything was generated or looked up, e.g. TARGET_UNREACHABLE) and `provenance.extra.mode` (the requested mode).
+
+## Request text prompt (`options.prompt`, `prompt.py`)
+
+A live press request may carry its own text: `options: {"prompt": "a person stands in place, gently touches a small
+object"}`. It replaces the skill's text (`configs/skills.yaml` `motion.text`) in the sampler; the spatial hint is still
+built from the target, and retarget, filters, refine, arm IK and ranking run as before. Limits in
+`configs/motiongen/prompt.yaml` (`max_chars`, `skills`: the two press skills). Refused with INVALID_REQUEST
+(`detail.field = options.prompt`): not a string, empty, too long, not printable, a skill outside the list (the pick
+skills), or `mode: bank_only` (the bank holds clips sampled with the skill's own text). `provenance.prompt` is the text
+used and `extra.prompt_source` is `request` or `skill`; the prompt is part of the `cache_first` key, and a request
+without one keeps its previous key and config hash. Study: `scripts/motiongen/prompt_study.py`
+(`configs/motiongen/prompt_study.yaml`).
 
 ## Skills (configs/skills.yaml)
 

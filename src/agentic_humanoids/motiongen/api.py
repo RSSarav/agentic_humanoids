@@ -489,7 +489,8 @@ def generate_motion(req: MotionRequest | dict, *, models: LoadedModels | None = 
             ``sampling`` (SamplingParams fields, e.g. ``{"respacing": "ddim100"}``; another ``respacing`` without
             ``guide_steps`` drops the skill's own ``guide_steps``, see :func:`_sampling_params`), ``ik_postpass`` (bool),
             ``save_candidates`` (bool: also write every candidate's npz), ``robot_base_pose_world`` /
-            ``pelvis_pose_world`` (for ``world``/``camera`` targets), ``out_dir``.
+            ``pelvis_pose_world`` (for ``world``/``camera`` targets), ``out_dir``, ``prompt`` (text that replaces the
+            skill's own in the sampler, the target hint unchanged; press skills, live generation only: :mod:`.prompt`).
         models: warm models from :func:`load_models` (default: the process-wide engine, built lazily).
         cfg: motiongen config overrides (merged over ``configs/motiongen/motiongen.yaml``).
 
@@ -529,6 +530,9 @@ def _generate(req: MotionRequest, models: LoadedModels | None, cfg: dict, t0: fl
     reg = load_registry()
     spec = reg.get(req.skill_id)  # AHError(UNKNOWN_SKILL)
     from .pick import PICK_SKILLS
+    from .prompt import request_prompt
+
+    prompt = request_prompt(req.options, spec.skill_id, (req.options or {}).get("mode", g["mode"]))  # INVALID_REQUEST
 
     if spec.skill_id in PICK_SKILLS:  # 038/039/040: same post-processing, pick generation profiles (pick/api.py)
         from .pick.api import generate_pick
@@ -542,9 +546,10 @@ def _generate(req: MotionRequest, models: LoadedModels | None, cfg: dict, t0: fl
     rt = resolve_target(req)
     opts = req.options or {}
     seed = int(req.seed if req.seed is not None else g["default_seed"])
-    prov = Provenance(skill_id=spec.skill_id, prompt=spec.text_prompt, seed=seed, git_sha=_git_sha(),
+    prov = Provenance(skill_id=spec.skill_id, prompt=prompt or spec.text_prompt, seed=seed, git_sha=_git_sha(),
                       config_hash=config_hash(cfg),
                       extra={"variant": variant, "arm": rt.side, "mirrored": rt.side == "left",
+                             "prompt_source": "request" if prompt else "skill",
                              "target_robot_base": rt.target_rb.tolist(), "target_world": rt.target_world.tolist(),
                              "robot_base_pose_world": rt.base_pose_world.to_dict(), "notes": rt.notes,
                              "registry_version": reg.version, "source": "none"})  # fmt: skip
@@ -571,12 +576,12 @@ def _generate(req: MotionRequest, models: LoadedModels | None, cfg: dict, t0: fl
 
         with limit_blas_threads(int(g.get("blas_threads", 1))):
             return bank_generate(req, rt, variant, cfg, prov, out_dir, t0)
-    key = cache_key(spec.skill_id, rt, variant, seed, req.num_candidates, params, ik_on, cfg)
+    key = cache_key(spec.skill_id, rt, variant, seed, req.num_candidates, params, ik_on, cfg, prompt=prompt)
     if mode == "cache_first":
         hit = cache_get(key, req, rt, cfg, prov, out_dir, t0)
         if hit is not None:
             return hit
-    res, motion_rb = _live(req, models, cfg, spec, variant, rt, seed, params, ik_on, prov, out_dir, t0)
+    res, motion_rb = _live(req, models, cfg, spec, variant, rt, seed, params, ik_on, prov, out_dir, t0, prompt)
     if mode == "cache_first" and motion_rb is not None:
         from .mirror import mirror_motion
 
@@ -585,8 +590,10 @@ def _generate(req: MotionRequest, models: LoadedModels | None, cfg: dict, t0: fl
 
 
 def _live(req: MotionRequest, models: LoadedModels | None, cfg: dict, spec, variant: str, rt: ResolvedTarget,
-          seed: int, params: dict, ik_on: bool, prov: Provenance, out_dir: Path, t0: float):  # fmt: skip
-    """Live generation; returns ``(MotionResult, selected motion in robot_base or None)``."""
+          seed: int, params: dict, ik_on: bool, prov: Provenance, out_dir: Path, t0: float,
+          prompt: str | None = None):  # fmt: skip
+    """Live generation; returns ``(MotionResult, selected motion in robot_base or None)``. ``prompt``: request text
+    that replaces the skill's own (:mod:`.prompt`)."""
     from .pipelines.button import generate_button_candidates
 
     g = cfg["generation"]
@@ -596,7 +603,7 @@ def _live(req: MotionRequest, models: LoadedModels | None, cfg: dict, spec, vari
 
         enable_determinism(**determinism_plan(cfg))
     run = generate_button_candidates(rt.gen_target_rb, "robot_base", variant, seed, req.num_candidates, params=params,
-                                     engine=eng, return_run=True)  # fmt: skip
+                                     engine=eng, return_run=True, **({"text": prompt} if prompt else {}))  # fmt: skip
     if not run["candidates"]:
         raise AHError(make_error("GENERATION_FAILED", "the generator returned no candidates", stage="generate",
                                  detail={"reason": "no_candidates"}))  # fmt: skip

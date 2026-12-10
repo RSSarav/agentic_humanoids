@@ -16,7 +16,12 @@ fingers; sim 141 welds the object to the palm point inside the grasp window) - s
    hold; :mod:`.reference`), kinematic clearance report;
 4. execute on SONIC with the pick servo (:mod:`.servo`), the grasp window and the 086 PickDetector in the loop;
 5. metrics + failure mode (generation / ik / approach / fall / tracking / drift / grasp_window / drop / lift_short),
-   run directory.
+   run directory. A pick that executed without success (``TASK_FAILED``) carries
+   :func:`~.failure.pick_failure_error`: ``TRACKING_FAULT``, a one-line message with the measured numbers and flat
+   scalar ``detail`` (``reason`` no_attach / dropped / released / lift_short, ``failed_phase``, hand, object x / y in the stance
+   robot_base frame, palm-object minimum, attach thresholds from ``configs/sim/grasp.yaml``, refused attach steps,
+   align fraction, drift, lift). Plan failures (``ERROR``) add the hand, object x / y and ``failure_mode`` to their
+   error detail.
 
 ``place`` (083, profile ``place``; engineering, not generated): needs a held object; IK carry of the hand so the held
 object hangs ``release_height_m`` above the container's inner centre, release (window closes), 087 BasketDetector.
@@ -62,7 +67,8 @@ from agentic_humanoids.orchestrator.pick.grasp_servo import make_pick_servo
 from agentic_humanoids.orchestrator.reporting import RunWriter
 from agentic_humanoids.schemas import ExecutionResult, ExecutionStatus, Provenance, SkillRequest, Timings
 
-__all__ = ["PickRuntime", "execute_pick_skill", "pick_runtime_of", "skill_outcome_text", "GRASP_MODE", "classify_failure"]
+__all__ = ["PickRuntime", "execute_pick_skill", "pick_runtime_of", "skill_outcome_text", "GRASP_MODE", "classify_failure",
+           "pick_facts"]
 
 GRASP_MODE = "attach (attachment abstraction: fixed Dex3 fingers)"
 
@@ -328,10 +334,13 @@ def _run_pick(req: SkillRequest, rt: PickRuntime, prof: str, closed: bool, extra
               "true_center_w": np.round(np.asarray(obj_true["pos"]), 4).tolist(),
               "target_error_mm": round(1000 * float(np.linalg.norm(center - np.asarray(obj_true["pos"]))), 2), "support_top_z": support}  # fmt: skip
     metrics: dict[str, Any] = {"success": False, "fell": False, "executed": False}
+    ctx: dict[str, Any] = {}  # scalar facts merged into a plan failure's error detail once known (hand, object x / y)
 
     def fail_plan(err: ErrorInfo, mode: str) -> ExecutionResult:
         extra["failure_mode"] = mode
         metrics["failure_" + mode] = True
+        if isinstance(err, ErrorInfo) and ctx:
+            err = err.model_copy(update={"detail": {**ctx, "failure_mode": mode, **(err.detail or {})}})
         return _result(req, ExecutionStatus.ERROR, error=err, metrics=metrics, extra=extra, timings=timings | {"execution_s": t_exec})
 
     def aborted(seg) -> ExecutionResult:
@@ -376,6 +385,7 @@ def _run_pick(req: SkillRequest, rt: PickRuntime, prof: str, closed: bool, extra
                "approach_w": None if keepout is None else keepout["approach"]}
     plan = plan_side_back(obj_plan, stance, support, pc, **plan_kw)
     extra["grasp_plan"] = plan.to_dict()
+    ctx |= pick_facts(stance, obj_true["pos"], plan.side)
     extra["stance_w"] = {"pos": np.round(stance.pos, 4).tolist(), "yaw": round(float(quat_yaw(stance.quat)), 4)}
     t1 = time.time()
     api1 = rt.api1 or _api1_default(pc)
@@ -537,8 +547,30 @@ def _run_pick(req: SkillRequest, rt: PickRuntime, prof: str, closed: bool, extra
     tel = sim.save_telemetry(str(writer.dir / "telemetry.npz")) if writer is not None else None
     timings["execution_s"] = t_exec
     st = ExecutionStatus.SUCCEEDED if metrics["success"] else ExecutionStatus.TASK_FAILED
+    err = None
+    if not metrics["success"]:  # measured facts for the caller (the agent sees detail as error_detail); no decision here
+        from agentic_humanoids.orchestrator.pick.failure import attach_limits, pick_failure_error
+
+        thr = pr.get("thresholds") or {}
+        facts = ctx | {"failure_mode": mode, "align_frac": plan_kw.get("align_frac") if "align_attempts" in extra else None,
+                       "approach_in_reach": extra.get("approach_in_reach"), **attach_limits(gcp.attach_rule, gcp.snap),
+                       "lift_required_m": thr.get("lift_m"), "hold_required_s": thr.get("hold_s"),
+                       "lifted": pr.get("first_lift_time_s") is not None}  # fmt: skip
+        err = pick_failure_error(req.skill_id, oid, metrics, facts)
     return _result(req, st, metrics=metrics, extra=extra, timings=timings, motion_path=(writer.dir / "motion_pick.npz") if writer else None,
-                   telemetry_path=tel)  # fmt: skip
+                   telemetry_path=tel, error=err)  # fmt: skip
+
+
+def pick_facts(stance: Pose, obj_pos_w: Any, hand: str) -> dict[str, Any]:
+    """Scalar context of a pick for its error detail: the hand and the object centre in the robot_base frame of the
+    pick stance (``object_x_rb_m`` ahead, ``object_y_rb_m`` to the left).
+
+    Example:
+        >>> pick_facts(Pose([0.28, 0.0, 0.0]), [0.565, 0.068, 0.91], "left")
+        {'hand': 'left', 'object_x_rb_m': 0.285, 'object_y_rb_m': 0.068}
+    """
+    b = stance.inverse().apply(np.asarray(obj_pos_w, dtype=np.float64))
+    return {"hand": hand, "object_x_rb_m": round(float(b[0]), 3), "object_y_rb_m": round(float(b[1]), 3)}
 
 
 def _clip_start_offset(motion_path: str, stance: Pose) -> np.ndarray:
@@ -573,6 +605,8 @@ def _diagnostics(sim: Any, n0: int, oid: str, plan: Any, seg: Any, ref: Any) -> 
     att_i = np.where(att == j)[0]
     other = np.where((att >= 0) & (att != j))[0]
     first_att = int(att_i[0]) if len(att_i) else None
+    last_att = int(att_i[-1]) if len(att_i) else None
+    released = last_att is not None and last_att < len(steps) - 1  # attached, then not attached at the end of the pick
     stop = first_att if first_att is not None else len(steps)
     dists = [surface_distance(palm[i], o["shape"], o["size"], Pose(obj_p[i], obj_q[i])) for i in range(len(steps)) if win[i] and i <= stop]
     eps = GraspConfig.from_yaml().epsilon_m
@@ -580,6 +614,13 @@ def _diagnostics(sim: Any, n0: int, oid: str, plan: Any, seg: Any, ref: Any) -> 
     out: dict[str, Any] = {
         "attach_step": None if first_att is None else int(steps[first_att]),
         "attached_other_object": bool(len(other)),
+        # the attach state over the pick (recorder rows): ``released`` = the target was attached and is not attached at
+        # the last step; ``release_lift_m`` = its height on the last attached step above its height at the pick start
+        # (the PickDetector's rest height), measured whether or not the detector counted a drop (it counts one only
+        # after the lift reached its lift_m)
+        "attached_at_end": last_att is not None and not released,
+        "released": bool(released),
+        "release_lift_m": round(float(obj_p[last_att][2] - obj_p[0][2]), 4) if released else None,
         "window_opened": bool(win.any()),
         "palm_obj_min_mm": None if not dists else round(1000 * float(min(dists)), 1),
         "palm_within_eps": bool(dists and min(dists) <= eps),

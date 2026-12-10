@@ -1,0 +1,6 @@
+# Stand-in-place touch for scripts/orchestrator/run_nl_demo.py --config configs/demo_nl_touch.yaml --instruction "...":
+# the button is within arm's reach of the spawn, so the agent plans press_button_stand (no walk).
+button_world: [0.47, -0.20, 0.95]
+button_yaw: 0.0
+seeds: [0]
+cases: []

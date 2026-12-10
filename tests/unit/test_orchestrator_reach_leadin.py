@@ -424,3 +424,24 @@ def test_corrective_step_passes_are_all_logged(monkeypatch):
         assert ex["reach_leadin_passes"][-1]["reach_body_leadin"] == ex["reach_body_leadin"]
     passes = [p["after_corrective_steps"] for p in ex.get("reach_leadin_passes", [{"after_corrective_steps": 1}])]
     assert passes[-1] == 1
+
+
+@pytest.mark.parametrize("over, walk_scale", [((), 1.0), (("execution.slow_down_walk=true",), 1.0 / 1.5)])
+def test_slow_down_factor_slows_the_reach_not_the_walk(over, walk_scale):
+    """A slowed walk clip carries the robot further than the approach gains assume (3 of 3 Isaac walk-ups at 1.5 ended
+    inside the too-close limit), so slow_down_factor reaches the walk only with ``execution.slow_down_walk``."""
+    rt = _walkup(over)
+    seen: list[tuple[str, float]] = []
+    inner = rt.sim.execute
+
+    def execute(motion, *, name, time_scale=1.0, **kw):
+        seen.append((name, float(time_scale)))
+        return inner(motion, name=name, time_scale=time_scale, **kw)
+
+    rt.sim.execute = execute
+    res = execute_skill(_walk_req().model_copy(update={"slow_down_factor": 1.5}), rt)
+    walks = [s for n, s in seen if n.startswith(("approach", "corrective"))]
+    reach = [s for n, s in seen if n == "reach"]
+    assert walks and all(s == pytest.approx(walk_scale) for s in walks)
+    assert reach and all(s == pytest.approx(1.0 / 1.5) for s in reach)
+    assert res.provenance.extra["slow_down"] == {"reach": 1.5, "walk": round(1.0 / walk_scale, 3)}

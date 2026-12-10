@@ -21,7 +21,7 @@ api:                            # generation itself (defaults, sampling, IK, ran
                                 # configs/motiongen/motiongen.yaml 'generation:'; this layer only validates and times out
   default_timeout_s: 1800.0     # per-request deadline when MotionRequest.timeout_s is null (generation takes minutes)
   supported_end_effectors: [right_rubber_hand, left_rubber_hand]
-  allowed_options: [mode, sampling, ik_postpass, save_candidates, robot_base_pose_world, pelvis_pose_world, out_dir, fake, variant]   # variant: pick skills (stand | approach | auto)
+  allowed_options: [mode, sampling, ik_postpass, save_candidates, robot_base_pose_world, pelvis_pose_world, out_dir, fake, variant, prompt]   # variant: pick skills (stand | approach | auto)
 
 client:
   base_url: http://127.0.0.1:8765

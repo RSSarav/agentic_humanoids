@@ -1,4 +1,7 @@
-"""The ``executor`` slot of API-3 for the real G1: grounded box -> press point -> API-1 ``bank_only`` -> SONIC folder.
+"""The ``executor`` slot of API-3 for the real G1: grounded box -> press point -> API-1 -> SONIC folder.
+
+API-1 runs ``bank_only`` in this process by default; ``executor.generation_mode: live`` sends the same request to the
+API-1 service (DreamControl generates the clip for this target on a GPU) with the agent's ``motion_prompt``, if any.
 
 Nothing is sent to the robot here. A ``SUCCEEDED`` step means "a checked reference folder is ready to play"; the
 result says so (``provenance.extra.executed_on_robot = False``) and carries the folder path and the run command.
@@ -30,7 +33,7 @@ import numpy as np
 from agentic_humanoids.real.config import REPO_ROOT, RealConfig
 from agentic_humanoids.schemas import ExecutionResult, Provenance, SkillRequest, Timings
 
-__all__ = ["press_point", "hand_target", "press_geometry", "export_checked", "RealPressExecutor"]
+__all__ = ["aim_point", "press_point", "hand_target", "press_geometry", "export_checked", "RealPressExecutor"]
 
 
 def press_point(center, yaw_rad: float | None, extents, top_z: float, cfg: RealConfig) -> np.ndarray:
@@ -54,7 +57,9 @@ def press_point(center, yaw_rad: float | None, extents, top_z: float, cfg: RealC
 
 def hand_target(press_p, cfg: RealConfig) -> np.ndarray:
     """Rubber-hand origin target: the fist surface (``hand_contact_offset_m`` ahead of it; with ``gripper.enabled`` the
-    closed Inspire hand's front, ``gripper.press_contact_offset_m``) ``press_depth_m`` into the face.
+    closed Inspire hand's front, ``gripper.press_contact_offset_m``, which sits ``gripper.press_contact_side_m``
+    [left, up] of the hand's axis: right hand for a press point right of centre, mirrored in y on the left)
+    ``press_depth_m`` into the face.
 
     Example:
         >>> from agentic_humanoids.real.config import load_real_config
@@ -63,7 +68,32 @@ def hand_target(press_p, cfg: RealConfig) -> np.ndarray:
     """
     e = cfg.executor
     off = cfg.gripper.press_contact_offset_m if cfg.gripper.enabled else e.hand_contact_offset_m  # Inspire hand closed
-    return np.asarray(press_p, float) + np.array([e.press_depth_m - off, 0.0, 0.0])
+    p = np.asarray(press_p, float)
+    side = np.array([0.0, 0.0])
+    if cfg.gripper.enabled:  # the front point is beside the hand's axis: right hand as given, left hand mirrored in y
+        side = np.asarray(cfg.gripper.press_contact_side_m, float) * np.array([1.0 if p[1] <= 0.0 else -1.0, 1.0])
+    return p + np.array([e.press_depth_m - off, -side[0], -side[1]])
+
+
+def aim_point(hand, pelvis_xy, cfg: RealConfig) -> np.ndarray:
+    """Where the clip's hand is solved to so that the real hand ends at ``hand``: the clip has the pelvis over the feet
+    as in DreamControl's stance, the robot has it at ``pelvis_xy`` (``real.capture``; None = unknown, e.g. after a
+    walk), so with ``executor.aim_from_measured_pelvis`` the aim moves by ``-pelvis_xy``; ``executor.target_bias_m``
+    is added in any case.
+
+    Example (pelvis 2 cm behind the stance: aim 2 cm further forward):
+        >>> from agentic_humanoids.real.config import load_real_config
+        >>> cfg = load_real_config(overrides={"executor": {"aim_from_measured_pelvis": True, "target_bias_m": [0.0, 0.0, 0.01]}})
+        >>> aim_point([0.30, -0.20, 0.90], [-0.02, -0.01], cfg).round(3).tolist()
+        [0.32, -0.19, 0.91]
+        >>> aim_point([0.30, -0.20, 0.90], [-0.02, -0.01], load_real_config()).round(3).tolist()
+        [0.3, -0.2, 0.9]
+    """
+    e = cfg.executor
+    aim = np.asarray(hand, float) + np.asarray(e.target_bias_m, float)
+    if e.aim_from_measured_pelvis and pelvis_xy is not None:
+        aim[:2] -= np.asarray(pelvis_xy, float)[:2]
+    return aim
 
 
 def press_geometry(perceiver: Any, tgt: Any, cfg: RealConfig, offset_xy=(0.0, 0.0)) -> dict[str, Any]:
@@ -225,20 +255,36 @@ class RealPressExecutor:
         geo = press_geometry(self.perceiver, tgt, self.cfg, self.walked_xy)
         center, ext, press, hand = geo["center"], geo["extents"], geo["press_point"], geo["hand_target"]
         step_dir = self.out_dir / f"step{k}"
+        pelvis_xy = self.perceiver.frame.extra.get("robot", {}).get("pelvis_xy_from_feet_m")
+        aim = aim_point(hand, None if self.walks else pelvis_xy, self.cfg)  # where the clip is solved to (see aim_point)
         mreq = {"request_id": f"{req.request_id}-api1", "skill_id": req.skill_id, "seed": req.seed,
-                "target": {"position": [float(v) for v in hand], "frame": "robot_base",
+                "target": {"position": [float(v) for v in aim], "frame": "robot_base",
                            "frame_pose_world": {"pos": [0.0, 0.0, 0.0], "quat_wxyz": [1.0, 0.0, 0.0, 0.0]}},
                 "options": {"mode": "bank_only", "out_dir": str(step_dir / "api1")}}  # fmt: skip
         plan = {"frame": "motion (feet-anchored world, z = 0 at the soles)", "object_id": tgt.object_id,
                 "box_center": center.round(4).tolist(), "box_yaw_rad": tgt.yaw_rad, "box_extents_m": ext,
                 "box_top_z_m": round(float(tgt.top_z), 4), "table_z_m": round(float(tgt.table_z), 4),
-                "pelvis_xy_from_feet_m": self.perceiver.frame.extra.get("robot", {}).get("pelvis_xy_from_feet_m"),
+                "pelvis_xy_from_feet_m": pelvis_xy,
                 "press_point": press.round(4).tolist(), "hand_target": hand.round(4).tolist(),
+                "aim": aim.round(4).tolist(), "aim_shift_m": (aim - hand).round(4).tolist(),
                 "after_walk_m": [round(float(v), 4) for v in self.walked_xy] if self.walks else None}  # fmt: skip
         t1 = time.time()
-        mres = generate_motion(mreq, cfg=dict(self.cfg.executor.motiongen_overrides))
+        ex = self.cfg.executor
+        prompt = (req.options or {}).get("motion_prompt") if ex.generation_mode == "live" else None
+        if ex.generation_mode == "live":  # generated for this target by the API-1 service (GPU), not taken from the bank
+            from agentic_humanoids.motiongen.service.client import MotionGenClient
+
+            mreq |= {"num_candidates": ex.api1_num_candidates, "options": {"mode": "live"} | ({"prompt": prompt} if prompt else {})}
+            mres = MotionGenClient(base_url=ex.api1_url, download_dir=step_dir / "api1").generate_motion(mreq, timeout_s=ex.api1_timeout_s)
+        else:
+            mres = generate_motion(mreq, cfg=dict(ex.motiongen_overrides))
         gen_s = time.time() - t1
-        plan["api1"] = {"state": mres.state.value, "motion_path": mres.motion_path,
+        sel = next((c for c in (mres.candidates or []) if c.index == mres.selected_index), None)
+        plan["api1"] = {"state": mres.state.value, "motion_path": mres.motion_path, "mode": ex.generation_mode,
+                        "source": mres.provenance.extra.get("source"), "prompt": mres.provenance.prompt if prompt else None,
+                        "generation_s": round(gen_s, 1), "valid_candidates": sum(1 for c in (mres.candidates or []) if c.valid),
+                        "pre_ik_error_mm": None if sel is None or sel.metrics.get("contact_error_pre_ik_m") is None
+                        else round(1000.0 * float(sel.metrics["contact_error_pre_ik_m"]), 1),
                         "error": None if mres.error is None else mres.error.model_dump(mode="json"),
                         **{k_: mres.provenance.extra.get(k_) for k_ in ("bank_entry", "bank_distance_m", "ik", "arm")}}  # fmt: skip
         step_dir.mkdir(parents=True, exist_ok=True)
@@ -266,7 +312,7 @@ class RealPressExecutor:
         extra = {"executed_on_robot": False, "plan": plan, "step_dir": str(step_dir),
                  "note": "planned + exported only; run it on the robot with scripts/real/g1_task.sh (docs/real_robot.md)"}  # fmt: skip
         met = {"duration_s": info["duration_s"], "max_joint_speed_rad_s": safety["metrics"]["max_joint_speed_rad_s"],
-               "ee_err_plan_mm": None if pf is None else float(1000 * np.linalg.norm(hand_plan[pf] - hand))}  # fmt: skip
+               "ee_err_plan_mm": None if pf is None else float(1000 * np.linalg.norm(hand_plan[pf] - aim))}  # fmt: skip
         tim = Timings(generation_s=gen_s, total_s=time.time() - t0)
         if not safety["passed"]:
             from agentic_humanoids.common.errors import make_error
