@@ -218,7 +218,13 @@ class LiveRun:
         Example: see the class docstring.
         """
         with self._lock:
-            for ev in self._ev_tail.poll():
+            n_ev, n_st = self._ev_tail.restarts, self._st_tail.restarts
+            evs, sts = self._ev_tail.poll(), self._st_tail.poll()
+            if self._ev_tail.restarts != n_ev:   # the run was rerun into this folder: follow the new run from seq 0
+                self.events, self.finished = [], False
+            if self._st_tail.restarts != n_st:
+                self.state_rows = []
+            for ev in evs:
                 if self.events and ev["seq"] <= self.events[-1]["seq"]:
                     self._ev_tail.errors.append(f"seq {ev['seq']} after {self.events[-1]['seq']}: skipped")
                     continue
@@ -226,7 +232,7 @@ class LiveRun:
                 if ev["kind"] == "task_complete":
                     self.finished = True
                 self.run_id = ev.get("run_id") or self.run_id
-            self.state_rows.extend(state_row(r) for r in self._st_tail.poll() if isinstance(r, dict))
+            self.state_rows.extend(state_row(r) for r in sts if isinstance(r, dict))
 
     def has_events_file(self) -> bool:
         """True once the episode wrote its first event.
@@ -358,7 +364,11 @@ def create_app(run_dir: str | Path | None = None, cfg: UIConfig | None = None, *
                 return JSONResponse(e.detail, status_code=e.status)
 
         @app.post("/api/stop")
-        def api_stop() -> JSONResponse:
+        def api_stop(request: Request) -> JSONResponse:
+            # a custom header forces a CORS preflight (never approved), so another site open in the browser cannot stop
+            # the run through the ssh tunnel; the page's own fetch sends it
+            if request.headers.get("x-ah-ui") != "1":
+                return JSONResponse({"error": "missing X-AH-UI header"}, status_code=403)
             try:
                 return JSONResponse(harness.stop())
             except HarnessError as e:

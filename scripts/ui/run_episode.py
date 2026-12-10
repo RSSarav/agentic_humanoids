@@ -170,7 +170,7 @@ def run_isaac(a: argparse.Namespace) -> int:
             em = EventEmitter.for_run(run_dir, run_id=run_dir.name)  # = the cell run id unless --run-name
             sampler = None if a.no_state else TimedStateSampler(run_dir)
             attach_events(rt, em, sampler)
-            rec = Recorder(out, resume=False, timeout_s=a.run_timeout_s)
+            rec = Recorder(run_dir if a.run_name else out, resume=False, timeout_s=a.run_timeout_s)  # named (harness) runs share --out: rows stay in the run's folder
             with rec.run(cell):
                 rt.sim.set_layout(spec)
                 rt.sim.reset(cell["seed"], spawn)

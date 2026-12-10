@@ -82,6 +82,25 @@ def test_live_streams_a_growing_run_in_seq_order_with_state(tmp_path):
     assert states[-1]["next"] == len(rows)
 
 
+
+def test_live_run_follows_a_rerun_into_the_same_folder(tmp_path):
+    """run_episode.py --isaac deletes events.jsonl and starts again from seq 0 in the same folder (review finding 5)."""
+    run = tmp_path / "live_run"
+    run.mkdir()
+    lines = _fixture_lines()
+    ev = run / "events.jsonl"
+    ev.write_text("\n".join(lines) + "\n")                    # run 1, finished
+    lr = LiveRun(run, _cfg())
+    lr.refresh()
+    assert len(lr.events) == len(lines) and lr.finished
+    ev.unlink()                                                   # run 2: a fresh, shorter file (new inode)
+    ev.write_text("\n".join(lines[:3]) + "\n")
+    lr.refresh()
+    assert [e["seq"] for e in lr.events] == [0, 1, 2] and lr.finished is False
+    ev.write_text("\n".join(lines[:2]) + "\n")                  # rewritten in place, shorter than the read offset
+    lr.refresh()
+    assert [e["seq"] for e in lr.events] == [0, 1] and lr._ev_tail.restarts == 2
+
 def test_live_resume_and_state_from(tmp_path):
     run = tmp_path / "r"
     _writer(run, _fixture_lines(), 0.0, state_every=10).join()
