@@ -4,7 +4,8 @@ and the kind runs it. ``execute_skill`` looks up, in this order: the per-skill o
 not in the map: registry aliases and the UNKNOWN_SKILL / "not executable" errors are unchanged).
 
 Built-in kinds (:mod:`.builtin`): ``generated_reach`` (press path, or with ``params.grasp`` the attachment-grasp pick),
-``engineered_place``, ``walk``, ``named_clip``, ``ready`` (:mod:`.ready`). A new kind is registered with
+``engineered_place``, ``walk``, ``named_clip``, ``ready`` (:mod:`.ready`), ``free_motion`` (:mod:`.free_motion`, M3:
+text-only DreamControl motion tracked by SONIC). A new kind is registered with
 :func:`register_executor_kind` and named in the yaml; registering an existing name needs ``override=True``.
 
 Example:
@@ -157,7 +158,7 @@ def executor_kinds() -> list[str]:
     """Names of the registered kinds.
 
     Example:
-        >>> {"generated_reach", "engineered_place", "walk", "named_clip", "ready"} <= set(executor_kinds())
+        >>> {"generated_reach", "engineered_place", "walk", "named_clip", "ready", "free_motion"} <= set(executor_kinds())
         True
     """
     _ensure_builtins()

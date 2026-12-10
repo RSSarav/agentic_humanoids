@@ -42,9 +42,54 @@ from ..hints import build_hint, denormalize_hint
 from ..registry import load_registry
 from ..sampling import SamplingParams, validate_params
 
-__all__ = ["generate_button_candidates", "ButtonEngine", "get_engine", "ButtonRun", "VARIANT_SKILL"]
+__all__ = ["generate_button_candidates", "ButtonEngine", "get_engine", "ButtonRun", "press_bundle_for", "press_skill_for",
+           "press_variants"]
 
-VARIANT_SKILL = {"approach": "press_button", "stand": "press_button_stand"}
+
+def press_variants() -> list[str]:
+    """Adapter variants with a press bundle (contact rule ``max_forward_reach`` in ``configs/motiongen/profiles.yaml``).
+
+    Example:
+        >>> press_variants()
+        ['approach', 'stand']
+    """
+    from ..profiles import load_profiles
+
+    return sorted({b.variant for b in load_profiles().bundles.values() if b.contact_rule == "max_forward_reach"})
+
+
+def press_bundle_for(variant: str) -> str:
+    """Name of the press bundle (contact rule ``max_forward_reach``) whose adapter variant is ``variant``.
+
+    Raises ``AHError`` INVALID_REQUEST for a variant without one.
+
+    Example:
+        >>> press_bundle_for("stand"), press_bundle_for("approach")
+        ('press_stand', 'press_approach')
+    """
+    from ..profiles import load_profiles
+
+    for name, b in load_profiles().bundles.items():
+        if b.contact_rule == "max_forward_reach" and b.variant == variant:
+            return name
+    raise AHError(invalid_request(f"variant must be one of {press_variants()}, got '{variant}'", stage="request"))
+
+
+def press_skill_for(variant: str) -> str:
+    """The skill generated with the press bundle of ``variant`` (``profiles.yaml`` + the skill catalogue; replaces the
+    pre-M2 variant -> skill table).
+
+    Example:
+        >>> press_skill_for("approach"), press_skill_for("stand")
+        ('press_button', 'press_button_stand')
+    """
+    from ..profiles import bundle_skills
+
+    name = press_bundle_for(variant)
+    skills = bundle_skills(name)
+    if not skills:
+        raise AHError(invalid_request(f"no generatable skill uses bundle {name!r}", stage="request"))
+    return skills[0][0]
 
 
 class ButtonRun(dict):
@@ -163,11 +208,8 @@ class ButtonEngine:
             # [(205, 27), (205, 27)], ['refine_s', 'retarget_s', 'sample_s']
         """
         hook = stage_hook or (lambda _name: None)
-        if variant not in VARIANT_SKILL:
-            raise AHError(invalid_request(f"variant must be one of {sorted(VARIANT_SKILL)}, got '{variant}'",
-                                          stage="request"))
+        skill = press_skill_for(variant)          # AHError(INVALID_REQUEST) for a variant without a press bundle
         t_all = time.time()
-        skill = VARIANT_SKILL[variant]
         spec = self.registry.get(skill)
         p = validate_params({**(params if isinstance(params, dict) else
                                 (params.model_dump() if params is not None else {})),

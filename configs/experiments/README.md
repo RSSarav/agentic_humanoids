@@ -18,6 +18,7 @@ This README is drafted from each file's own docstring or header comment (`script
 | `failure_modes.yaml` | Failure taxonomy (issue 119 style) for the M4 button sweeps. Read by agentic_humanoids.eval.failure_modes. |
 | `failure_modes_v1.yaml` | FROZEN v1 of the failure taxonomy: the rule table every M4 analysis (E1-E4, ABL) was first labelled with. Do not edit; |
 | `m4_plan.yaml` | M4 headline launch planner settings (agentic_humanoids.eval.m4_plan): run-time model for the wall-time estimate. |
+| `per_cell_table.yaml` | Per-cell API-1 table (ticket P2): request -> refusal reason or valid reference -> SONIC tracking in Isaac -> contact outcome, |
 | `press_verify.yaml` | Offline geometric re-verification of button presses from a run's telemetry (eval.press_verify): the headline for runs recorded |
 | `protocol_v1.yaml` | Experiment protocol v1 (issue 084) + pre-registration (issue 117), machine-readable half. |
 | `sweep.yaml` | Sweep runner settings (issue 094). Loaded by agentic_humanoids.eval.sweep_config.load_sweep_config(). |

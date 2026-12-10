@@ -25,7 +25,8 @@ REPO = Path(__file__).resolve().parents[2]
 V1 = REPO / "tests/fixtures/skills/skills_v1.yaml"
 UPSTREAM = REPO / "submodules/DreamControl/TrajGen/utils/text_control_example.py"
 IDS = ["press_button", "press_button_stand", "reach", "kick_ball", "sit", "pick_side_table", "pick_top_table",
-       "pick_ground", "play_motion", "walk_to", "rotate_wrist"]
+       "pick_ground", "play_motion", "walk_to", "rotate_wrist"]   # the frozen version-1 skills
+NEW_IDS = ["free_motion"]   # added after the v1 freeze (M3), absent from skills_v1.yaml
 
 
 @pytest.fixture(scope="module")
@@ -33,8 +34,8 @@ def cat() -> Catalogue:
     return load_catalogue()
 
 
-def test_catalogue_has_the_eleven_skills_in_order(cat):
-    assert list(cat.skills) == IDS
+def test_catalogue_has_the_v1_skills_then_the_new_ones_in_order(cat):
+    assert list(cat.skills) == IDS + NEW_IDS
     assert yaml.safe_load((REPO / "configs/skills.yaml").read_text())["version"] == 2
 
 
@@ -48,10 +49,11 @@ def test_legacy_view_equals_the_version1_registry_entry(cat, sid):
 
 def test_registry_reads_through_the_legacy_view_and_refs_resolve_identically():
     new, old = load_registry(), load_registry(V1)
-    assert list(new.skills) == list(old.skills)
+    assert list(new.skills) == list(old.skills) + NEW_IDS
     assert all(new.skills[k] == old.skills[k] for k in old.skills)
-    assert new.validate_refs() == old.validate_refs()
-    assert new.dump()["skills"] == old.dump()["skills"]
+    v1_refs = {k: [u for u in v if u.split(":")[0] not in NEW_IDS] for k, v in new.validate_refs().items()}
+    assert v1_refs == old.validate_refs()
+    assert {k: v for k, v in new.dump()["skills"].items() if k not in NEW_IDS} == old.dump()["skills"]
     assert [s.skill_id for s in new.list(for_agent=True, include_experimental=True)] == [
         s.skill_id for s in old.list(for_agent=True, include_experimental=True)]
     for alias in ("kick", "turn the wrist", "dance", "walk up to", "grab the cup"):
@@ -76,6 +78,8 @@ def test_every_variant_preset_reproduces_its_template(cat):
         for var in list(spec.motion.variants) or [None]:
             eff = spec.motion.resolve(var)
             preset = cat.presets.get(eff.preset)
+            if eff.preset is None and spec.motion.text_mode == "free":
+                continue   # free_motion (M3): text-only, no hint
             if preset is None:
                 assert spec.status == "unsupported" and eff.preset not in hints.TEMPLATES   # sit: pelvis_sit
                 continue
@@ -109,8 +113,8 @@ def test_every_prompt_and_variant_prompt_is_verbatim_upstream(cat):
     src = UPSTREAM.read_text()
     n = 0
     for spec in cat.skills.values():
-        if spec.motion is None or spec.status == "planned":
-            continue
+        if spec.motion is None or spec.status == "planned" or spec.motion.text_mode == "free":
+            continue   # free_motion: the text comes with each request
         for var in list(spec.motion.variants) or [None]:
             text = spec.motion.resolve(var).text
             assert text and f"'{text}'" in src, (spec.id, var, text)

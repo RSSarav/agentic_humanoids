@@ -90,8 +90,9 @@ def resolve_skill(skill_id: str, registry: Any = None) -> Any:
 def skill_variant(spec: Any) -> str:
     """Registry variant of a generatable skill (``approach`` | ``stand``); raises ``AHError(INVALID_REQUEST)``.
 
-    Generatable = the library can generate it (``motiongen.api.generatable_skills()``: the button skills and the pick
-    skills 038/039/040), its status is ``supported`` or ``experimental`` and its pipeline is registered.
+    Generatable = its status is ``supported`` or ``experimental`` and the library can generate it
+    (:func:`agentic_humanoids.motiongen.profiles.generation_status`: its pipeline has a ``profiles.yaml`` entry and it
+    is not listed under ``not_generated``).
 
     Example:
         >>> skill_variant(resolve_skill("press_button")), skill_variant(resolve_skill("press_button_stand"))
@@ -104,11 +105,9 @@ def skill_variant(spec: Any) -> str:
         ...     e.code.value, e.info.detail["reason"]
         ('INVALID_REQUEST', 'skill_not_generatable')
     """
-    from agentic_humanoids.motiongen.api import generatable_skills
-    from agentic_humanoids.motiongen.pipelines import PIPELINE_IDS
+    from agentic_humanoids.motiongen.profiles import generation_status
 
-    if (spec.status in ("unsupported", "planned") or spec.skill_id not in generatable_skills() or spec.pipeline not in PIPELINE_IDS
-            or spec.variant is None):
+    if spec.status in ("unsupported", "planned") or not generation_status(spec.skill_id)[0] or spec.variant is None:
         raise AHError(invalid_request(
             f"skill '{spec.skill_id}' has no supported generation pipeline (status={spec.status})",
             stage="request",

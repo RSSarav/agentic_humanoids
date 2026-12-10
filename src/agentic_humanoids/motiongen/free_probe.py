@@ -122,7 +122,8 @@ def load_probe_config(path: str | Path | None = None, overrides: dict[str, Any] 
 
 def make_free_postprocess(chain, hand_joint: int, ground: str = "per_frame",
                           contact_frame_fraction: float = 0.5) -> Callable[..., Any]:  # fmt: skip
-    """Generic ``postprocess(i, global_position, global_orientation, joints)`` hook for ``ButtonRetargeter.retarget``.
+    """Generic ``postprocess(i, global_position, global_orientation, joints)`` hook for ``Retargeter.retarget``
+    (M2: the ``none`` contact rule of :mod:`.retarget`, moved there verbatim).
 
     Unlike the button / pick hooks it detects nothing, freezes nothing and rejects nothing: the solve output is kept,
     only shifted so the lowest link origin sits at z = 0 (``per_frame``: every frame, the upstream convention;
@@ -138,33 +139,10 @@ def make_free_postprocess(chain, hand_joint: int, ground: str = "per_frame",
     """
     if ground not in ("per_frame", "clip_min"):
         raise ValueError(f"ground must be per_frame|clip_min, got {ground}")
-    import torch
+    from .retarget import make_postprocess
 
-    from .trajgen_env import ensure_retarget_helpers_on_path
-
-    ensure_retarget_helpers_on_path()
-    from retarget_helpers._utils import get_keypts, transform_keypts
-
-    from .upstream_adapted.button_retarget import JOINT_NAMES_27, RetargetOut
-
-    def post(i: int, global_position, global_orientation, joints) -> RetargetOut:
-        keypts = get_keypts(joints, JOINT_NAMES_27, pk2_robot=chain)
-        gk = transform_keypts(keypts, global_orientation, global_position)
-        min_z = torch.min(gk[:, :, 2], dim=1).values                  # (T,) lowest link origin per frame
-        shift = min_z if ground == "per_frame" else torch.full_like(min_z, float(torch.min(min_z)))
-        global_position[:, 2] -= shift
-        T = int(joints.shape[0])
-        c = int(min(T - 1, max(0, round(contact_frame_fraction * (T - 1)))))
-        hit = gk[c, hand_joint, :].clone()
-        hit[2] -= shift[c]
-        return RetargetOut(global_position=global_position.numpy().astype(np.float32),
-                           global_orientation=global_orientation.numpy().astype(np.float32),
-                           joints=joints.numpy().astype(np.float32),
-                           hit_pos=hit.detach().numpy().astype(np.float32), grab_idx=c, reject_reason=None,
-                           meta={"ground": ground, "ground_shift_range_m": [float(shift.min()), float(shift.max())],
-                                 "height_span_m": float(min_z.max() - min_z.min())})  # fmt: skip
-
-    return post
+    return make_postprocess("none", chain=chain, effector_joint=int(hand_joint), ground=ground,
+                            contact_frame_fraction=contact_frame_fraction)
 
 
 def issue_codes(validation: dict[str, Any] | None) -> tuple[list[str], list[str]]:

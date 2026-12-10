@@ -56,6 +56,7 @@ configs/experiments/protocol_v1.yaml + cells_button_v1.yaml + E*.yaml + ablation
 | `analysis.py`, `verdicts.py`, `figures/` | analysis and the pre-registered H1-H4 rules; seven figures (success heatmap, EE-error CDF, drift decomposition, latency stack, success vs noise, tracking example, failure modes) plus results tables |
 | `failure_modes.py`, `failure_report.py` | one failure label per run (`classify`; rule tables v1 frozen and v2 live); the pooled report over several experiments: named share, threshold sensitivity, comparison with the original drift rule, success vs MPJPE-L, and a blind manual-review sample with its scoring (`scripts/eval/failure_report.py build / score`) |
 | `timing_report.py` | execution time per run (simulated time to contact and to press, API-2 wall timings) summarised per arm and per target cell, with API-1's live latency per K (`scripts/eval/timing_report.py build`) |
+| `per_cell.py` | ticket P2 per-cell API-1 table: one record per API-1 request (refusal or reference, live / cache / bank source and seconds, SONIC tracking, contact); `track_press_reference(sim, motion_rb, target_rb, arm, cfg)` tracks one press reference open loop on any `SimRuntime`; `press_records`, `pick_tracked_records`, `pick_bench_records`, `gap_record`, `cell_summary`, `timing_split`, `markdown_report` (CLI `scripts/eval/per_cell_table.py --stage track-press / gaps / table`) |
 | `regression.py` | benchmark regression suite (`--quick`, `--mutate no_height_fix`, `--launch-sim GPU`) |
 | `results_doc.py` | the generated benchmark section of `docs/results.md`: placeholders in `docs/results_data/benchmark.md.in` resolved against a tracked snapshot of the analysis outputs (`scripts/eval/results_doc.py snapshot / render / check`; `scripts/dev/trace_numbers.py` fails on any untraced number) |
 
@@ -83,7 +84,7 @@ over the analysed experiments, written to `runs/failure_analysis/`), `scripts/ev
 
 `configs/eval_gates.yaml` (thresholds, T1/T2/T3 gates), `configs/experiments/` (`protocol_v1.yaml`,
 `cells_button_v1.yaml`, `cells_button_v2.yaml`, `E1-E4.yaml`, `E6.yaml`, `R153.yaml`, `ABL.yaml`, `ablations/`, `noise/`, `sweep.yaml`,
-`post_hoc/`, `failure_modes.yaml` and the frozen `failure_modes_v1.yaml`, `press_verify.yaml`, `m4_plan.yaml`), `configs/eval_regression.yaml`,
+`post_hoc/`, `failure_modes.yaml` and the frozen `failure_modes_v1.yaml`, `press_verify.yaml`, `m4_plan.yaml`, `per_cell_table.yaml`), `configs/eval_regression.yaml`,
 `configs/eval/results_doc.yaml`. No number is
 hard-coded.
 

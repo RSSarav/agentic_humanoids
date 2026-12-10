@@ -270,7 +270,7 @@ def stage_wide(a: argparse.Namespace, study: dict, out: Path, models: Any) -> No
     from agentic_humanoids.motiongen.convert import candidate_to_motion, ee_contact_point
     from agentic_humanoids.motiongen.hint_frame import ROT_MAT
     from agentic_humanoids.motiongen.pick.convert import pick_candidate_to_motion
-    from agentic_humanoids.motiongen.api import SKILL_VARIANT
+    from agentic_humanoids.motiongen.profiles import bundle_for
 
     done = {(r["key"], tuple(r["hint_robot"]), r["seed"]) for r in stage_rows(out, "wide")}
     k = int(a.k or study["k"])
@@ -292,7 +292,7 @@ def stage_wide(a: argparse.Namespace, study: dict, out: Path, models: Any) -> No
                     run = eng.run(hint, g["skill"], int(seed), k, profile=key.split(":", 1)[1], params=sampling)
                     to_motion = pick_candidate_to_motion
                 else:
-                    run = eng.run(hint, "robot_base", SKILL_VARIANT[g["skill"]], int(seed), k, params=sampling)
+                    run = eng.run(hint, "robot_base", bundle_for(g["skill"])[1].variant, int(seed), k, params=sampling)
                     to_motion = candidate_to_motion
                 hint_hml = run["meta"]["hint"]["hml3d"]
                 cands = []

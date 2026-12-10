@@ -32,7 +32,7 @@ import torch
 from isaac_utils.rotations import quaternion_to_matrix
 
 from ..upstream_adapted.button_refine import _ground_and_blend_root, _prepend_hold_blend
-from ..upstream_adapted.button_retarget import JOINT_NAMES_27
+from ..retarget import JOINT_NAMES_27
 
 __all__ = ["refine_pick"]
 

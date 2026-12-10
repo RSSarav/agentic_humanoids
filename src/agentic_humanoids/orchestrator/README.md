@@ -479,7 +479,7 @@ layer); the `executor.kind` of the M1 catalogue (`configs/skills.yaml`) is not r
 reconciled yet; they differ for `reach` and `pick_top_table` (catalogue `generated_reach`, not mapped here: the press
 path, `reach` is `INVALID_REQUEST` `skill_not_executable`), `rotate_wrist` (catalogue `mechanical`, runs through the
 override layer), and `place` / `return_to_ready` (mapped here, not in the catalogue). `shift_stance` is in neither (override
-layer, `orchestrator/__init__.py`). `test_orchestrator_executor_kinds.py::test_catalogue_vs_dispatch_kinds_known_differences`
+layer, `orchestrator/__init__.py`). `free_motion` (M3) agrees in both (`executor.kind: free_motion`). `test_orchestrator_executor_kinds.py::test_catalogue_vs_dispatch_kinds_known_differences`
 pins this list, so a new difference fails until it is written down here.
 
 | kind | runs | skills (yaml) |
@@ -489,6 +489,7 @@ pins this list, so a new difference fails until it is written down here.
 | `walk` | `walk.execute_walk_skill` (finite target required, `missing_target`) | `walk_to` |
 | `named_clip` | `play_motion.execute_play_motion` | `play_motion` |
 | `ready` | `executors.ready.execute_return_to_ready` | `return_to_ready` |
+| `free_motion` | `executors.free_motion.execute_free_motion` (M3, text-only API-1 motion, `fall_guard`) | `free_motion` |
 
 A new kind: `executors.register_executor_kind(ExecutorKind(name, needs_target, run, validate))` (an existing name needs
 `override=True`), then name it in the yaml. For a mapped skill whose kind is not registered `kind_for_skill` raises
@@ -530,6 +531,41 @@ privileged; the in-container test is `sim.detectors.ContainerRestDetector.inside
   `pick_perception_config` now limits the tabletop classes to the scene's graspable classes.
 - `run_agent_sort(..., perceiver=None, vlm=None)`; `scripts/orchestrator/sort_run.py --perception <backend> [--pset ...]
   [--no-vlm]` (agent sort in Isaac only; `--perception gt` is the default and unchanged).
+
+### `free_motion` (M3, `executors/free_motion.py`, `configs/orchestrator_free_motion.yaml`)
+
+```python
+execute_skill(SkillRequest(skill_id="free_motion", options={"text": "a person waves with the right hand"}, seed=0), rt)
+```
+
+* **What it does**: sends `MotionRequest(skill_id="free_motion", text=..., target=None)` to API-1 (HTTP by default,
+  `api1.transport`; `runtime.extra["free_motion_api1"]` overrides the client, e.g. `FakeApi1Client` for CPU tests),
+  with the measured pelvis pose in `options.pelvis_pose_world` so the clip starts where the robot stands, then tracks
+  the returned `CanonicalMotion` with SONIC (`sim.execute(align=True, lead_in_s, extra_hold_s)`).
+* **Success** (`fall_guard`): the reference finished and SONIC did not terminate. A fall is `ABORTED` / `ROBOT_FELL`;
+  an API-1 failure is `ERROR` with API-1's error; a missing / too long text is `INVALID_REQUEST` before any call.
+* **Metrics**: `success`, `fell`, `duration_s`, `steps`, `mpjpe_l_mm` (root-relative MPJPE of this segment, SONIC's
+  `mpjpe_l`), `mpjpe_g_mm`. `provenance.extra` holds the text, the API-1 request id / candidate and
+  `prompt_fidelity: "not measured"`.
+* **Agent**: loop tool `free_motion(text)` (`configs/skill_semantics.yaml`, maxLength the single text bound), reached
+  through `SkillToolEnv.run_skill("free_motion", None, {"text": ...})`. Off in the plan profiles.
+* **Registration**: executor kind `free_motion` (`executors/builtin.py`), mapped in `configs/orchestrator_executors.yaml`
+  (`free_motion: {kind: free_motion}`), the same kind as the catalogue's `executor.kind`.
+* **Isaac validation**: `scripts/orchestrator/run_free_motion.sh <gpu> <port>` (API-1 server + warm-up + Isaac job on
+  the same GPU via `AH_GPU_SHARE`) runs `free_motion_run.py`: `validation.prompts` x `validation.seeds` through API-2 on
+  the `t_sort_probe` scene (spawn 0.7 m further back than the pick runs, so whole-body motions clear the table), an
+  Isaac RTX video for `video_seeds`, and one live-agent run of `agent_instruction`.
+
+**Isaac results (clifford, 2026-12-10, one GPU shared by the API-1 server and Isaac, K = 4 candidates, live mode,
+`runs/orchestrator/free_motion/v1`).** 5 prompts x 3 seeds: 12/15 tracked to the end without a fall (0 falls); the 3
+failures are all "a person squats down and stands back up", where API-1 rejected all 4 candidates of every seed
+(NO_FEASIBLE_CANDIDATE, adapter `validation:PENETRATION`), so nothing reached SONIC. Root-relative MPJPE over the 12
+tracked runs: mean 19.0 mm, median 17.9 mm (8.6-38.6); per prompt (mean of 3): wave right hand 13.9, bow 22.2, raise
+both arms 27.7, clap 12.1 mm. Global MPJPE: median 48.2 mm (15.3-623.1; SONIC does not track root position). API-1
+time per request (HTTP, K = 4, after a warm-up): median 21.2 s. Live agent (`claude_cli`, instruction "Wave with your
+right hand.", tools `pick_side_table`, `place`, `free_motion`): Claude called `free_motion(text="a person waves with the
+right hand")`, SUCCEEDED (no fall, root-relative MPJPE 10.8 mm), then `done`; 2 tool calls. Prompt fidelity (does the
+motion show the text) was not measured; look at the videos.
 
 ## Run directory (080)
 `result.json` (ExecutionResult/TaskResult), `plan.json`, `approach.json`, `motion_reach.npz` / `motion_approach<k>.npz`
@@ -625,6 +661,7 @@ and every retry is a `{"event": "retry", "attempt": k}` row in the state log. Pe
 |---|---|
 | `config.py` | `OrchestratorConfig` (`configs/orchestrator.yaml`) |
 | `play_motion.py` | API-2 `play_motion`: one named SONIC example clip, open loop, success = finished without a fall (155) |
+| `executors/free_motion.py` | API-2 `free_motion` (M3): text -> API-1 (no target) -> SONIC, `fall_guard`, root-relative MPJPE; registered at package import |
 | `wrist.py` | API-2 `rotate_wrist` (wave2): mechanical wrist rotation from the current pose (minimum jerk, joint-limit clamp, closed-loop correction), no reset, registered at package import |
 | `agent_env.py` | `SkillToolEnv`: the agent loop's `ToolEnv` backed by API-2 `execute_skill` on a pick runtime (agent -> pick / rotate_wrist / place in sim); `events=` attaches a UI emitter, `perceive()` emits `perception_result`, `perception_info()`, `grasp_mode` |
 | `events.py` | UI event wiring (M7): `attach_events(runtime, emitter, state_sampler=None, *, stop_video_on_complete=True)` (``extra["events"]``, sim time, video frame, video stop before `task_complete`, `sim.state_sampler`), `perceiver_info(perceiver)` (backend / algorithm / class), `perception_fields`, `skill_result_fields`, `detector_events`, `DETECTOR_KEYS` |
