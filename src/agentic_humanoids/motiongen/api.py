@@ -279,7 +279,7 @@ def generatable_skills() -> set[str]:
     not listed under ``not_generated``), see :func:`agentic_humanoids.motiongen.profiles.generation_status`.
 
     Example:
-        >>> sorted(generatable_skills())
+        >>> sorted(generatable_skills())  # doctest: +NORMALIZE_WHITESPACE
         ['free_motion', 'pick_ground', 'pick_side_table', 'pick_top_table', 'place_generated', 'press_button',
          'press_button_stand', 'press_table', 'punch', 'squat']
     """
