@@ -85,7 +85,9 @@ def cache_key(skill_id: str, rt: Any, variant: str, seed: int, k: int, params: d
     ``spec_hash`` (M2; :func:`agentic_humanoids.skills.spec_hash` of the requested skill and variant): when given, the
     key covers that skill's catalogue entry and resolved preset instead of the whole catalogue (``registry_version``
     and the catalogue bytes in :func:`~.api.config_hash` are left out), so editing another skill keeps the entry.
-    ``generate_motion`` passes it, with ``skill_id = "<skill>:<bundle>"``.
+    ``generate_motion`` passes it, with ``skill_id = "<skill>:<bundle>"``. The key then also records the
+    ``preset_impl`` switch of ``configs/motiongen/constraint_presets.yaml`` (``constraints`` | ``legacy``), which the
+    spec hash does not cover, so switching to the legacy hint builder never serves an entry built with the other one.
 
     Example:
         >>> from types import SimpleNamespace
@@ -102,6 +104,15 @@ def cache_key(skill_id: str, rt: Any, variant: str, seed: int, k: int, params: d
         >>> b == cache_key("press_button_stand:press_stand", rt, "stand", 0, 8, {}, True, load_config(), model_sha="m",
         ...                spec_hash="s2")
         False
+        >>> import agentic_humanoids.motiongen.constraints as C
+        >>> real = C.preset_impl
+        >>> C.preset_impl = lambda path=None: "legacy"      # the constraint_presets.yaml fallback switch
+        >>> try:
+        ...     b == cache_key("press_button_stand:press_stand", rt, "stand", 0, 8, {}, True, load_config(),
+        ...                    model_sha="m", spec_hash="s1")
+        ... finally:
+        ...     C.preset_impl = real
+        False
     """
     from .api import config_hash
 
@@ -112,7 +123,9 @@ def cache_key(skill_id: str, rt: Any, variant: str, seed: int, k: int, params: d
         "model_sha256": model_sha or _model_sha(cfg),
     }  # fmt: skip
     if spec_hash is not None:
-        payload.update(spec_hash=spec_hash, config_hash=config_hash(cfg, catalogue=False))
+        from .constraints import preset_impl
+
+        payload.update(spec_hash=spec_hash, config_hash=config_hash(cfg, catalogue=False), preset_impl=preset_impl())
     else:
         if registry_version is None:
             from .registry import load_registry

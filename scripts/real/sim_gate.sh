@@ -13,6 +13,7 @@
 # virtual gantry would hold the robot in place), stand, sonic_planner.py walk, then stream_motion.py --manager. The eval
 # then also reports how far the robot really walked (walk_window, from the sim's pelvis xy). AH_SIM_WALK=0: ignore walks.
 #
+# AH_SIM_FREE=1: band released and the motion streamed in a zmq_manager deploy, with no planner walk (whole-body clips).
 # Usage:   scripts/real/sim_gate.sh <step_dir>          (step_dir = runs/real/<run>/step0, holds plan.json + reference/)
 # Output:  <step_dir>/sim_gate/{sim.log,deploy.log,deploy/*.csv,gate.json}; last line "GATE PASS" or "GATE FAIL ...".
 # Needs:   configs/real/hosts.env (AH_SONIC_DEPLOY_DIR, AH_DEPLOY_ENV_SH, AH_GR00T_WBC_DIR, AH_SIM_PY, AH_SIM_CORES, AH_PY).
@@ -40,6 +41,9 @@ if [ "${AH_SIM_WALK:-1}" = 1 ] && [ -n "$K" ]; then
   for j in $(seq 0 $((K - 1))); do [ -f "$STEP/../step$j/walk.json" ] && WALKS+=("$(cd "$STEP/../step$j" && pwd)/walk.json"); done
 fi
 WALK=0; [ ${#WALKS[@]} -gt 0 ] && { WALK=1; STREAM=1; }
+# AH_SIM_FREE=1: the WALK=1 procedure without a planner walk (band released, stream --manager): for whole-body clips that
+# step or crouch on their own (a fixed band would hold the pelvis in place)
+[ "${AH_SIM_FREE:-0}" = 1 ] && { WALK=1; STREAM=1; }
 INPUT="--input-type keyboard"; [ "$STREAM" = 1 ] && INPUT="--input-type zmq --zmq-port $ZP"
 [ "$WALK" = 1 ] && INPUT="--input-type zmq_manager --zmq-port $ZP"
 INIT_FLAG=""; [ "${AH_INIT_FROM_REF:-0}" = 1 ] && INIT_FLAG="--init-pose-from-reference"   # needs the init-pose patch
@@ -51,13 +55,19 @@ fi
 FIRST="${AH_SIM_CORES%%-*}"; LAST="${AH_SIM_CORES##*-}"
 SIM_CORE="$FIRST"; DEP_CORES="$((FIRST + 1))-$LAST"
 L="$STEP/sim_gate"; rm -rf "$L"; mkdir -p "$L/deploy"
+# Opt-in (HD-05): hands mounted (gripper.enabled in configs/real/g1_real.yaml) -> hand_mass.json is written and the sim
+# puts the Inspire hands' mass on the wrists (sim/inspire_hand_mass.py). Not mounted: no file, no flag, sim as before.
+HAND_FLAG=""
+PYTHONPATH="$REPO/src${PYTHONPATH:+:$PYTHONPATH}" "$AH_PY" -m agentic_humanoids.real.hand_model --sim-payload "$L/hand_mass.json" \
+  || { echo "GATE FAIL hand mass for the sim could not be prepared"; exit 2; }
+[ -f "$L/hand_mass.json" ] && HAND_FLAG="--hand-mass $L/hand_mass.json"
 S="ah_gate_$$"
 T1="OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 NUMEXPR_NUM_THREADS=1"
 echo "sim_gate: $REF/$NAME ($FRAMES frames, stream=$STREAM, walks=${#WALKS[@]}), GPU $AH_SIM_GPU, sim core $SIM_CORE, deploy cores $DEP_CORES, logs $L"
 cleanup() { tmux kill-session -t "$S" 2>/dev/null; }
 trap cleanup EXIT
 tmux new-session -d -s "$S" -n sim -x 200 -y 50
-tmux send-keys -t "$S:sim" "cd $AH_GR00T_WBC_DIR && $T1 MUJOCO_GL=egl taskset -c $SIM_CORE $AH_SIM_PY $HERE/sim/headless_sim.py --band-trigger $L/release_band --interface lo --print-every 5 --stand-z 0.70 --slack-m $SLACK $SLACK_FLAG > $L/sim.log 2>&1" Enter
+tmux send-keys -t "$S:sim" "cd $AH_GR00T_WBC_DIR && $T1 MUJOCO_GL=egl taskset -c $SIM_CORE $AH_SIM_PY $HERE/sim/headless_sim.py --band-trigger $L/release_band --interface lo --print-every 5 --stand-z 0.70 --slack-m $SLACK $SLACK_FLAG $HAND_FLAG > $L/sim.log 2>&1" Enter
 for i in $(seq 60); do grep -q "\[sim\] t=" "$L/sim.log" 2>/dev/null && break; sleep 1; done
 touch "$L/release_band.lower"
 for i in $(seq 60); do grep -q "band lowered" "$L/sim.log" 2>/dev/null && break; sleep 1; done
@@ -82,7 +92,7 @@ if [ "$WALK" = 1 ]; then                                       # stand, walk, th
   sleep "${AH_SIM_STAND_S:-10}"
   W0=$(wc -l < "$L/sim.log")
   ODOM=(); [ "${AH_SIM_WALK_ODOM:-1}" = 1 ] && ODOM=(--odom-iface lo --log "$L/odom.json")  # closed loop, as on the robot
-  "$AH_SIM_PY" "$HERE/robot/sonic_planner.py" walk "${WALKS[@]}" --port "$ZP" "${ODOM[@]}" >> "$L/planner.log" 2>&1; sleep 1
+  [ ${#WALKS[@]} -gt 0 ] && { "$AH_SIM_PY" "$HERE/robot/sonic_planner.py" walk "${WALKS[@]}" --port "$ZP" "${ODOM[@]}" >> "$L/planner.log" 2>&1; sleep 1; }
   W1=$(wc -l < "$L/sim.log"); echo "$W0 $W1" > "$L/walk_window"; printf '%s\n' "${WALKS[@]}" > "$L/walk_files"
   A=$(wc -l < "$L/sim.log")
   "$AH_SIM_PY" "$HERE/robot/stream_motion.py" "$REF/$NAME" --port "$ZP" --manager > "$L/stream.log" 2>&1; sleep "$PLAY_S"

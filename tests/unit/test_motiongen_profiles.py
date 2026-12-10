@@ -144,6 +144,19 @@ def test_filter_must_be_implemented_by_the_rule():
         P.Profiles.model_validate(bad)
 
 
+@pytest.mark.parametrize("field, value, msg", [
+    ("generator", "dreamcontral", "generator 'dreamcontral' is not registered"),
+    ("retarget", "sit", "retarget weight set 'sit' is not in motiongen.yaml"),
+    ("variant", "crouch", "variant 'crouch' is not one of generation.ik_postpass"),
+])
+def test_generator_weight_set_and_variant_are_checked_at_load(field, value, msg):
+    """A typo in a bundle's generator / retarget / variant fails load_profiles(), not the first request."""
+    bad = copy.deepcopy(_raw())
+    bad["bundles"]["press_stand"][field] = value
+    with pytest.raises(ValueError, match=msg):
+        P.Profiles.model_validate(bad)
+
+
 def test_bundle_skills_reverse_lookup():
     assert P.bundle_skills("press_approach") == [("press_button", "approach")]
     assert P.bundle_skills("pick_side_stand") == [("pick_side_table", "stand")]

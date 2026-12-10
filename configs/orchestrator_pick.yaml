@@ -126,6 +126,10 @@ reference:                      # executed block after the clip's reach (enginee
   min_ramp_frames: 20           # ground profile: the clip's reach is blended toward the reach-end pose over >= this many frames
   transit_rot_frac: 0.4         # first transit leg: the hand rotation completes at this fraction of the rise (spread over the whole
                                 # rise it swung the fingertips 4-9 cm under the table edge in the kinematic check)
+  transit_level_first: true     # M5: try the level_first transit first (rise beside the approach line while levelling the fingers,
+  transit_level_rot_frac: 0.6   #   rotation done at this fraction of the rise, hold, then straight in). rise_first levels the fingers
+  transit_level_hold_s: 0.4     #   while moving toward the object: SONIC lagged that rotation and the fingertips knocked the cube
+                                #   over (t_sort_fix_v4 L2 s2, measured: fingers still 64 deg below level at contact). false = before
   transit_max_err_m: 0.025      # a collision-free transit may miss its path by this much (it only has to clear the table) ...
   transit_blend_s: 0.4          # ... the exact reach-end pose is then blended in over this time
   retract_blend_s: 0.5          # clip_retract: the arm is blended back to the clip's contact pose over this time, then the clip resumes
@@ -226,12 +230,18 @@ approach:                       # walk-bank approach (issue 140 machinery) to th
   corrective:
     max_step_m: 0.25            # a corrective step commands at most this far (never more than the need)
     min_step_m: 0.04            # smaller residuals: no step (the arm absorbs them)
+    min_turn_deg: 5.0           # ... unless the request turns at least this much (a pure turn is a step: shift_stance dyaw 25 deg was
+                                # refused below_min_step because only dx, dy counted). shift_stance only: the pick approach
+                                # keeps the dx, dy rule (corrective_step turn_is_step=False; a turn step there is unmeasured on SONIC)
     min_frac: 0.0               # the step may stop at any double-support frame of a bank walk (its first steps)
     max_match_cost_m: 0.10      # skip a step whose best bank prefix matches the need worse than this
     backward: false             # reference selection, too close -> step back with a time-reversed bank walk prefix (never executed on
                                 # SONIC: no calibration for reversed prefixes, short prefixes do not move SONIC)
     hold_s: 0.8                 # stand blend after the step's stop frame
     end_hold_s: 0.4             # backward step: hold appended after the reversed prefix
+    probe_steps_m: [0.05, 0.10, 0.15, 0.20, 0.25]   # stance.step_directions: pure steps probed per direction (shift_stance
+    probe_turns_deg: [10.0, 20.0, 30.0]            # failure detail `available`: what the bank can serve under these limits)
+    probe_min_progress: 0.5     # ... a probe counts only when the matched prefix's reference move covers this fraction of it
 
 place:
   mode: closed_loop             # closed_loop (orchestrator.pick.place_exec): lowest reachable release, measure + correct before the
@@ -241,9 +251,37 @@ place:
                                 # t_sort_fix_v2 L2 s0 -> 0.60 / 0.70 added; on a 0.5 m stand (scenes.basket_stand_m) the low ones)
   release_gate_max_err_m: 0.03  # release only when the measured object xy is within this of the planned point ...
   release_gate_margin_m: 0.0    # ... and its footprint inside the opening by this; else re-solve in the measured pelvis frame
-  max_release_corrections: 2    # ... at most this many correction moves, then release anyway (recorded)
+  max_release_corrections: 2    # ... at most this many correction moves, then release (recorded) ...
+  release_outside_opening: false  # ... unless the object is still NOT over the opening: then keep holding it and fail with
+                                #   place:out_of_reach (the caller re-stances and retries). M5 smoke L0 s0: correction IK failed,
+                                #   the cube was released 140 mm off and fell to the floor
+
   correction_move_s: 1.0
-  correction_gain: 1.0          # fraction of the measured tracking error (object vs FK at the measured pelvis) pre-compensated
+  correction_gain: 1.0          # fraction of the measured error corrected per move (local: planned - measured object;
+                                # resolve: tracking error = object vs FK of the commanded arm at the measured pelvis)
+  # Release correction (place_correct.py). Measured cause of the place failures of the scripted sort baseline (clifford
+  # runs/orchestrator/sort/base_v2_L*, 2026-12-09; orchestrator/pick/README.md "Place: release correction"): the cube's
+  # error at the check is SONIC's arm JOINT tracking error (cube - FK(measured joints, measured pelvis) <= 4 mm xy at every
+  # check; pelvis drift is not it). Steady state, SONIC stops the right shoulder yaw at -48 deg for commands of -60..-90
+  # (median error +43 deg) and the wrist pitch near +-23 deg; every place plan commanded shoulder yaw -83..-147 deg.
+  ik_joint_limits_deg:          # place IK box (all place IK: ordered points, search, correction): the range SONIC tracks.
+    shoulder_yaw: [-45.0, 45.0] # commands within +-40 deg were tracked to a median 1-6 deg; the 18 stored place targets
+    wrist_pitch: [-23.0, 23.0]  # (front and back sites) all have an IK pose inside this box (0-9.1 mm, as without it)
+    wrist_roll: [-90.0, 90.0]   # plans flipped the wrist roll 220 deg (one limit to the other) from the carry pose; commands
+                                # beyond +-90 ended at 55-101 deg; same back site + flip: 6.2 mm (L3 s1) and 431.9 mm (L3 s0)
+  correction_mode: local        # local = joint step from the MEASURED arm, no restarts (place_correct.local_correction) |
+                                # resolve = re-solve the IK (24 restarts) for plan - gain x tracking error: it jumped arm
+                                # branches (command changes 142-243 deg; L4 s0 52 -> 158 -> 116 mm); the two converged
+                                # base_v2 places moved the command 16 / 36 deg
+  correction_frozen_joints: [wrist_pitch]   # local: SONIC caps it (L1 s0 green: command -43.7 -> -33.3 deg, measured 1.7 -> 1.9)
+  correction_damping_m: 0.02    # local: damped least squares damping (m) ...
+  correction_max_step_rad: 0.6  # ... each joint at most this far from its measured angle per correction ...
+  correction_iters: 30          # ... iterations on the kinematic model
+  correction_lower_z: false     # never command the object below the planned release height (the 3-D pre-compensation sent
+                                # it 12-19 cm down: no IK, residual 52-177 mm, so L0 s0 made 0 corrections; at the planned z 0-8 mm)
+  release_keep_inside: true     # an over-the-opening check is never corrected out of the opening: stop when the error grows,
+                                # and if the object ended off the opening, move back to the best over-the-opening command
+                                # (provenance release_reverted_to); release only if that check is over the opening
   settle_poll_s: 0.5            # after the release, hold in steps of this until the container detector decides
   settle_extra_s: 1.0           # ... for at most the container detector's timeout_s + this
   settle_fallback_timeout_s: 5.0   # container detector timeout used when its result carries no thresholds
@@ -369,6 +407,38 @@ tasks:                          # seeded runs (scripts/orchestrator/pick_run.py)
     cross_body_max_m: 0.05      # ... unless the cube is further than this across the body (spawn frame): then the cube's side.
                                 # A cross-body right-hand pick of a cube at y +0.19 failed ik_transit (t_sort_fix_v1 L1 s0): the walk
                                 # bank cannot step sideways
+
+  t200_sort:                    # M5: scripted 3-colour sort. Table + 3 cubes (6 x 6 x 10 cm, sort.cube_size) + 3 buckets (red,
+    scene: sort                 # green, blue) on stands (per-site 0.3 / 0.5 m) at the reach-map layouts (sort_bins.yaml candidates; layout = index).
+    objects: [cube_red, cube_green, cube_blue]   # each cube lies on the side of its bucket's hand (the placing hand picks it)
+    layouts: [0, 1, 2, 3, 4, 5]
+    seeds: [0, 1, 2]
+    spawn_xy_yaw: [0.28, 0.0, 0.0]   # = sort.stance_xy_yaw: the robot starts at the sort stance (seeds perturb it, experiment:)
+
+sort:                           # sort scene (orchestrator.pick.scenes.sort_scene)
+  stance_xy_yaw: [0.28, 0.0, 0.0]  # pelvis pose the layouts are relative to: cube strip centre x (0.61) - approach.calib_target_x_m (0.33)
+  stand_m: 0.5                  # stand height for a site without its own stand_m (sort_bins.yaml sites set 0.3 / 0.5; rim 0.662 m @0.5)
+  colors: [red, green, blue]    # bucket / cube colours; layout L gives site i the colour colors[(i + L) % 3] (rotate_colors)
+  rotate_colors: true
+  cube_size: [0.06, 0.06, 0.10] # the cube size that picks reliably (M0b tall10 7/9; 6 cm cubes 4/9)
+  single_y_abs: [0.08, 0.14]    # |y| of a cube (robot_base of the stance) on the side with ONE bucket
+  inner_y_abs: [0.035, 0.06]    # ... the two cubes on the side with TWO buckets: inner one (picked second) and outer one (picked
+  outer_y_abs: [0.195, 0.205]   #     first, so the side_palm hand passes outboard of a free table); inside approach.style_lateral band
+  min_gap_m: 0.05               # surface gap between cube footprints (rotated: footprint radius = half diagonal)
+  stand_color_name: gray
+  final_hold_s: 1.5             # hold after the last return_to_ready before the SortDetector is read (cubes settle)
+  agent:                        # sort_run.py --agent <provider>: the agent drives the sort (plan M6, run_agent_sort); no scripted recovery
+    instruction: "Sort the cubes into the buckets by colour."
+    loop_set:                   # configs/agent/loop.yaml overrides (the Isaac sort profile)
+      - "tools.skills=[pick_side_table,place,return_to_ready,shift_stance]"
+      - "tools.skill_options=true"            # pick hand, place release_height_m / release_point
+      - "budget.max_tool_calls=40"
+      - "budget.max_consecutive_failures=4"
+      - "budget.wall_s=3600"                  # Isaac skills take 30-60 s each
+    notes:                      # appended to the tool descriptions (merged into loop tools.notes)
+      pick_side_table: "Grasp is an attachment abstraction (the fixed-finger hand is rigidly attached to the object). The robot holds one object at a time; the holding hand also places it."
+      place: "The object is only released when it is measured over the container opening. Otherwise the place fails with error_detail.reason out_of_reach, err_xy_mm (how far off) and still_holding true: the object stays in the hand and you decide what to do next (e.g. return_to_ready and place again, another release_point or release_height_m, or shift_stance toward the container)."
+      return_to_ready: "Bring the arms back to the ready posture (a holding arm stays where it is). Use it between a place and the next pick."
 
 experiment:                     # spawn perturbation per seed (button-experiment convention): seed 0 nominal
   perturb_xy_m: 0.05

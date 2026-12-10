@@ -1,0 +1,223 @@
+{
+  "$defs": {
+    "PoseModel": {
+      "additionalProperties": false,
+      "description": "JSON pose: position (m) + quaternion wxyz. Converts to/from :class:`~agentic_humanoids.frames.Pose`.\n\nExample:\n    >>> p = PoseModel(pos=[1, 2, 3])\n    >>> p.quat_wxyz, p.to_pose().pos.tolist()\n    ([1.0, 0.0, 0.0, 0.0], [1.0, 2.0, 3.0])",
+      "properties": {
+        "pos": {
+          "items": {
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "title": "Pos",
+          "type": "array"
+        },
+        "quat_wxyz": {
+          "items": {
+            "type": "number"
+          },
+          "maxItems": 4,
+          "minItems": 4,
+          "title": "Quat Wxyz",
+          "type": "array"
+        }
+      },
+      "required": [
+        "pos"
+      ],
+      "title": "PoseModel",
+      "type": "object"
+    },
+    "WorldContainer": {
+      "additionalProperties": false,
+      "description": "A container (bucket / basket): id, colour, world inner box ``[[xmin, ymin, floor_top], [xmax, ymax, rim]]``.\n\nExample:\n    >>> c = WorldContainer(object_id=\"bucket_blue\", color=\"blue\", inner_aabb=[[0, 0, 0.5], [0.2, 0.2, 0.65]]); c.center_xy()\n    [0.1, 0.1]",
+      "properties": {
+        "color": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Color"
+        },
+        "inner_aabb": {
+          "items": {
+            "items": {
+              "type": "number"
+            },
+            "maxItems": 3,
+            "minItems": 3,
+            "type": "array"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "title": "Inner Aabb",
+          "type": "array"
+        },
+        "object_id": {
+          "title": "Object Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "object_id",
+        "inner_aabb"
+      ],
+      "title": "WorldContainer",
+      "type": "object"
+    },
+    "WorldObject": {
+      "additionalProperties": false,
+      "description": "A movable object: id, class, colour, centre (world, m), and where it is.\n\n``in_container`` = the container whose inner volume holds it (None = not in one); ``held_by`` = the hand that holds\nit (None = free).\n\nExample:\n    >>> WorldObject(object_id=\"cube_red\", pos=[0.6, 0.0, 0.9]).in_container is None\n    True",
+      "properties": {
+        "class_name": {
+          "default": "object",
+          "title": "Class Name",
+          "type": "string"
+        },
+        "color": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Color"
+        },
+        "held_by": {
+          "anyOf": [
+            {
+              "enum": [
+                "left",
+                "right"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Held By"
+        },
+        "in_container": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "In Container"
+        },
+        "object_id": {
+          "title": "Object Id",
+          "type": "string"
+        },
+        "pos": {
+          "items": {
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "title": "Pos",
+          "type": "array"
+        },
+        "quat_wxyz": {
+          "items": {
+            "type": "number"
+          },
+          "maxItems": 4,
+          "minItems": 4,
+          "title": "Quat Wxyz",
+          "type": "array"
+        }
+      },
+      "required": [
+        "object_id",
+        "pos"
+      ],
+      "title": "WorldObject",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "Executor-side world model (see module docstring).\n\nExample:\n    >>> WorldState().holding\n    {'left': None, 'right': None}",
+  "properties": {
+    "containers": {
+      "additionalProperties": {
+        "$ref": "#/$defs/WorldContainer"
+      },
+      "title": "Containers",
+      "type": "object"
+    },
+    "facts": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Facts",
+      "type": "array"
+    },
+    "holding": {
+      "additionalProperties": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "title": "Holding",
+      "type": "object"
+    },
+    "last_reference_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Last Reference Id"
+    },
+    "objects": {
+      "additionalProperties": {
+        "$ref": "#/$defs/WorldObject"
+      },
+      "title": "Objects",
+      "type": "object"
+    },
+    "robot_pose_world": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/PoseModel"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "scene_version": {
+      "default": 0,
+      "title": "Scene Version",
+      "type": "integer"
+    }
+  },
+  "title": "WorldState",
+  "type": "object"
+}

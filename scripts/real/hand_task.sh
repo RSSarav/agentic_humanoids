@@ -10,6 +10,8 @@
 #   scripts/real/hand_task.sh clear                      # clear latched faults
 #   scripts/real/hand_task.sh calibrate                  # MOVES: opens the hands, zeroes the fingertip force sensors
 #   scripts/real/hand_task.sh grasp                      # MOVES: opens, closes fingers then thumb; HELD or EMPTY
+#   scripts/real/hand_task.sh track --at 12.5:right:grasp --at 20:right:release --start-on CSV
+#                                                        # MOVES: timed actions from a reference playback's start
 #
 # Arguments after the command go to scripts/real/robot/inspire_hand.py. The hands come from configs/real/hosts.env:
 #   AH_HAND_LEFT / AH_HAND_RIGHT   tcp:IP | serial:PORT | rtu:PORT   (default: Unitree's G1 Ethernet addresses)
@@ -38,7 +40,8 @@ AH_ROBOT_KEY="${AH_ROBOT_KEY:-}"                          # private key for the 
 tool() {  # run inspire_hand.py where the hands are
   if [ "$AH_HAND_RUN_ON" = robot ]; then
     [ -n "$AH_ROBOT" ] || { echo "AH_HAND_RUN_ON=robot needs AH_ROBOT in configs/real/hosts.env"; exit 2; }
-    "${SSH[@]}" "$AH_ROBOT" python3 - "$@" < "$TOOL"
+    local q; q="$(printf '%q ' "$@")"   # quoted for the robot's shell, so a glob or ~ reaches the tool as typed
+    "${SSH[@]}" "$AH_ROBOT" "python3 - $q" < "$TOOL"
   else
     python3 "$TOOL" "$@"
   fi
@@ -75,12 +78,12 @@ case "${1:-}" in
   net) cmd_net ;;
   probe) shift; tool probe "$@" ;;
   status | clear) c="$1"; shift; need_hands; tool "$c" "${H[@]}" "$@" ;;
-  wiggle | move | calibrate | grasp)
+  wiggle | move | calibrate | grasp | track)
     c="$1"; shift; need_hands
     case " $* " in *" --yes "*) ;; *)
       read -r -p "About to $c ${H[*]} (run on: $AH_HAND_RUN_ON). Hands clear of people, cables and the table? Type yes: " a
       [ "$a" = yes ] || { echo "not moved"; exit 2; }; set -- "$@" --yes ;;
     esac
     tool "$c" "${H[@]}" "$@" ;;
-  *) sed -n '2,13p' "${BASH_SOURCE[0]}"; exit 2 ;;
+  *) sed -n '2,15p' "${BASH_SOURCE[0]}"; exit 2 ;;
 esac

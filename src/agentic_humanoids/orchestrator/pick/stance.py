@@ -38,8 +38,8 @@ from agentic_humanoids.frames import Pose, quat_yaw
 from agentic_humanoids.orchestrator.geometry import robot_base_pose
 from agentic_humanoids.schemas import CanonicalMotion
 
-__all__ = ["stance_check", "lateral_band", "reverse_walk", "corrective_step", "approach_corrective", "face_yaw_of", "load_walk_calibration",
-           "calibrated_walk"]
+__all__ = ["stance_check", "lateral_band", "reverse_walk", "corrective_step", "step_directions", "directions_summary", "approach_corrective",
+           "face_yaw_of", "load_walk_calibration", "calibrated_walk"]
 
 
 def _wrap(a: float) -> float:
@@ -139,13 +139,60 @@ def _arm(bank: Any, ocfg: Any) -> dict[str, Any]:
     return {}
 
 
-def corrective_step(bank: Any, need, ocfg: Any, cfg: Any) -> tuple[CanonicalMotion | None, dict[str, Any]]:
+def _turn_deg(cc: Any) -> float:
+    return float(getattr(cc, "min_turn_deg", 5.0))
+
+
+def _match(bank: Any, need, cfg: Any, *, turn_is_step: bool = True) -> tuple[dict[str, Any], tuple[str, int, float, bool] | None]:
+    """The bank match of a corrective step without building the motion: ``(info, (clip, stop_frame, cost, backward))``
+    or ``(info with the refusal reason, None)`` (rules in :func:`corrective_step`).
+
+    Example:
+        >>> from agentic_humanoids.orchestrator.fakes import StraightWalkBank
+        >>> from agentic_humanoids.orchestrator.pick.config import load_pick_config
+        >>> _match(StraightWalkBank(), [0.0, 0.0, np.radians(2.0)], load_pick_config())[0]["reason"]
+        'below_min_step'
+        >>> _match(StraightWalkBank(), [0.0, 0.0, np.radians(20.0)], load_pick_config())[1]
+        ('straight', 0, 0.0, False)
+        >>> _match(StraightWalkBank(), [0.0, 0.0, np.radians(20.0)], load_pick_config(), turn_is_step=False)[0]["reason"]
+        'below_min_step'
+    """
+    cc = cfg.approach.corrective
+    d = np.asarray(need, dtype=np.float64).copy()
+    dist = float(np.linalg.norm(d[:2]))
+    turn = abs(float(np.degrees(d[2])))
+    info: dict[str, Any] = {"needed": np.round(d, 4).tolist(), "distance_m": round(dist, 4), "turn_deg": round(turn, 2)}
+    if dist < cc.min_step_m and (not turn_is_step or turn < _turn_deg(cc)):  # shift_stance: a turn is a step too
+        return info | {"walk": False, "reason": "below_min_step"}, None
+    if dist > cc.max_step_m:
+        d[:2] *= cc.max_step_m / dist
+    back = bool(d[0] < 0) and dist >= cc.min_step_m  # a turn with a tiny negative dx is matched as a turn, not a back step
+    if back and not cc.backward:
+        return info | {"walk": False, "reason": "too_close_no_backward_step"}, None
+    cmd = -d if back else d
+    try:
+        b = bank.best(cmd, min_frac=float(cc.min_frac))
+    except TypeError:
+        b = bank.best(cmd)
+    if b is None:
+        return info | {"walk": False, "reason": "empty walk bank"}, None
+    f, sf, cost = b
+    if cost > cc.max_match_cost_m:
+        return info | {"walk": False, "reason": "no_matching_walk", "match_cost_m": round(cost, 4), "max_match_cost_m": cc.max_match_cost_m,
+                       "clip": f}, None  # fmt: skip
+    return info, (f, int(sf), float(cost), back)
+
+
+def corrective_step(bank: Any, need, ocfg: Any, cfg: Any, *, turn_is_step: bool = True) -> tuple[CanonicalMotion | None, dict[str, Any]]:
     """One bounded corrective step for the robot_base displacement ``need = (dx, dy, dyaw)``.
 
     Forward (``dx >= 0``): the bank walk prefix (any double-support stop) best matching ``need`` clipped to
     ``corrective.max_step_m`` (gain 1: never a larger command than the need). Backward (``dx < 0``, ``corrective.backward``):
     the prefix best matching ``-need`` (clipped), time-reversed. ``None`` when the need is below ``corrective.min_step_m``
-    or the best match is worse than ``corrective.max_match_cost_m``.
+    AND (``turn_is_step`` False, or its turn below ``corrective.min_turn_deg``), or the best match is worse than
+    ``corrective.max_match_cost_m``. ``turn_is_step`` False (the pick approach, :func:`approach_corrective`) keeps the
+    rule measured on SONIC before ``min_turn_deg``: only dx, dy count; ``shift_stance`` uses the default True.
+    (match cost = xy error + 0.3 m/rad x yaw error of the prefix's REFERENCE move; what SONIC does with it is not checked).
 
     Example (walk bank test double: every clip matches exactly):
         >>> from agentic_humanoids.orchestrator.config import load_orchestrator_config
@@ -157,33 +204,96 @@ def corrective_step(bank: Any, need, ocfg: Any, cfg: Any) -> tuple[CanonicalMoti
         ('backward', [-0.12, 0.0])
     """
     cc = cfg.approach.corrective
-    d = np.asarray(need, dtype=np.float64).copy()
-    dist = float(np.linalg.norm(d[:2]))
-    info: dict[str, Any] = {"needed": np.round(d, 4).tolist(), "distance_m": round(dist, 4)}
-    if dist < cc.min_step_m:
-        return None, info | {"walk": False, "reason": "below_min_step"}
-    if dist > cc.max_step_m:
-        d[:2] *= cc.max_step_m / dist
-    back = bool(d[0] < 0)
-    if back and not cc.backward:
-        return None, info | {"walk": False, "reason": "too_close_no_backward_step"}
-    cmd = -d if back else d
-    try:
-        b = bank.best(cmd, min_frac=float(cc.min_frac))
-    except TypeError:
-        b = bank.best(cmd)
-    if b is None:
-        return None, info | {"walk": False, "reason": "empty walk bank"}
-    f, sf, cost = b
-    if cost > cc.max_match_cost_m:
-        return None, info | {"walk": False, "reason": "no_matching_walk", "match_cost_m": round(cost, 4), "clip": f}
+    info, hit = _match(bank, need, cfg, turn_is_step=turn_is_step)
+    if hit is None:
+        return None, info
+    f, sf, cost, back = hit
     m = bank.motion(f, sf, hold_s=cc.hold_s, **_arm(bank, ocfg))
     if back:
         m = reverse_walk(m, cc.end_hold_s)
     s0 = robot_base_pose(Pose(np.asarray(m.root_pos[0], dtype=float), np.asarray(m.root_quat[0], dtype=float)))
     s1 = robot_base_pose(Pose(np.asarray(m.root_pos[-1], dtype=float), np.asarray(m.root_quat[-1], dtype=float)))
+    rel = s0.inverse() @ s1
     return m, info | {"walk": True, "direction": "backward" if back else "forward", "clip": f, "stop_frame": int(sf),
-                      "match_cost_m": round(cost, 4), "commanded_xy": np.round((s0.inverse() @ s1).pos[:2], 4).tolist()}  # fmt: skip
+                      "match_cost_m": round(cost, 4), "commanded_xy": np.round(rel.pos[:2], 4).tolist(),
+                      "commanded_dyaw_deg": round(float(np.degrees(quat_yaw(rel.quat))), 2)}  # fmt: skip
+
+
+_DIRECTIONS = {"forward": (1.0, 0.0, 0.0), "backward": (-1.0, 0.0, 0.0), "left": (0.0, 1.0, 0.0), "right": (0.0, -1.0, 0.0),
+               "turn_left": (0.0, 0.0, 1.0), "turn_right": (0.0, 0.0, -1.0)}  # fmt: skip
+
+
+def _prefix_move(bank: Any, clip: str, frame: int, cmd) -> list[float]:
+    """Reference ``[dx, dy, dyaw_deg]`` of a bank prefix (walk index row; the mirror of the inner bank's for a mirrored
+    bank; the command itself for a bank without an index, e.g. the straight test double).
+
+    Example:
+        >>> from agentic_humanoids.orchestrator.fakes import StraightWalkBank
+        >>> _prefix_move(StraightWalkBank(), "straight", 0, [0.1, 0.0, 0.0])
+        [0.1, 0.0, 0.0]
+    """
+    inner = getattr(bank, "inner", None)
+    if inner is not None:
+        dx, dy, yaw = _prefix_move(inner, clip, frame, [cmd[0], -cmd[1], -cmd[2]])
+        return [dx, -dy if dy else 0.0, -yaw if yaw else 0.0]
+    for c in getattr(bank, "clips", None) or []:
+        if c.get("file") == clip:
+            for r in c["disp"]:
+                if int(r[3]) == int(frame):
+                    return [round(float(r[0]), 3), round(float(r[1]), 3), round(float(np.degrees(r[2])), 1)]
+    return [round(float(cmd[0]), 3), round(float(cmd[1]), 3), round(float(np.degrees(cmd[2])), 1)]
+
+
+def step_directions(bank: Any, cfg: Any) -> dict[str, list[dict[str, Any]]]:
+    """Which pure steps the bank can serve under the configured limits: per direction (forward, backward, left, right,
+    turn_left, turn_right), the probe sizes (``corrective.probe_steps_m`` / ``probe_turns_deg``) that match AND whose
+    matched prefix's REFERENCE move ``[dx, dy, dyaw_deg]`` goes at least ``probe_min_progress`` of the size in that direction
+    (the match cost mixes axes: on the real bank a 0.10 m left request matches a prefix that moves 4 cm left).
+
+    Example (straight test double: every probe matches exactly, backward disabled in the shipped config):
+        >>> from agentic_humanoids.orchestrator.fakes import StraightWalkBank
+        >>> from agentic_humanoids.orchestrator.pick.config import load_pick_config
+        >>> d = step_directions(StraightWalkBank(), load_pick_config())
+        >>> [p["size"] for p in d["left"]], d["backward"]
+        ([0.05, 0.1, 0.15, 0.2, 0.25], [])
+    """
+    cc = cfg.approach.corrective
+    out: dict[str, list[dict[str, Any]]] = {}
+    for name, u in _DIRECTIONS.items():
+        rows = []
+        sizes = list(cc.probe_turns_deg) if u[2] else list(cc.probe_steps_m)
+        for s in sizes:
+            need = [u[0] * s, u[1] * s, float(np.radians(u[2] * s))]
+            _, hit = _match(bank, need, cfg)
+            if hit is not None:
+                f, sf, cost, back = hit
+                mv = _prefix_move(bank, f, sf, need if not back else [-need[0], -need[1], -need[2]])
+                if back:
+                    mv = [-mv[0], -mv[1], -mv[2]]  # time-reversed prefix (approximately: the forward move undone)
+                prog = (mv[2] * u[2] if u[2] else mv[0] * u[0] + mv[1] * u[1]) / s
+                if prog >= cc.probe_min_progress:  # the match cost mixes axes: a 2 cm forward prefix "matches" 5 cm right
+                    rows.append({"size": s, "prefix_move": mv, "match_cost_m": round(cost, 4), "progress": round(prog, 2)})
+        out[name] = rows
+    return out
+
+
+def directions_summary(dirs: dict[str, list[dict[str, Any]]]) -> str:
+    """One line for the agent: per direction the largest matched probe and its prefix's reference move, or ``none``.
+
+    Example:
+        >>> directions_summary({"left": [{"size": 0.1, "prefix_move": [0.01, 0.04, 2.0]}], "right": []})
+        'left up to 0.1 m (recorded step moves dx +0.01 dy +0.04 m, yaw +2 deg); right none'
+    """
+    parts = []
+    for name, rows in dirs.items():
+        if not rows:
+            parts.append(f"{name} none")
+            continue
+        r = rows[-1]
+        unit = "deg" if name.startswith("turn") else "m"
+        mv = r["prefix_move"]
+        parts.append(f"{name} up to {r['size']:g} {unit} (recorded step moves dx {mv[0]:+.2f} dy {mv[1]:+.2f} m, yaw {mv[2]:+.0f} deg)")
+    return "; ".join(parts)
 
 
 def load_walk_calibration(path: str | None, cfg: Any) -> list[dict[str, Any]]:
@@ -298,7 +408,7 @@ def approach_corrective(rt: Any, center, extra: dict, writer: Any, face_yaw: flo
             m, info = plan_approach(rt.walk_bank, st, oc, gain=ac.first_walk_gain, iteration=0)
             info["direction"] = "forward (long walk)"
         else:
-            m, info = corrective_step(rt.walk_bank, need, oc, pc)
+            m, info = corrective_step(rt.walk_bank, need, oc, pc, turn_is_step=False)  # pick: a yaw-only residual is no step
         entry |= info
         if m is None:
             break

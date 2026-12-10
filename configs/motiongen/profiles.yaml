@@ -47,8 +47,9 @@ pipelines:                    # skills.yaml motion.pipeline -> variant -> bundle
     reach: stance_search
     variants: {approach: pick_ground}
 
-# Skills whose pipeline resolves but which are not generated yet, with the reason (API-1 answers INVALID_REQUEST
-# skill_not_generatable). Data, not routing: remove an entry once the skill has a parity-tested bundle (M14).
+# Skills whose pipeline resolves but which are not generated yet, with the reason. API-1 answers INVALID_REQUEST:
+# detail.reason no_pipeline from the library (motiongen.api) and skill_not_generatable from the service validator
+# (motiongen.service.validation). Data, not routing: remove an entry once the skill has a parity-tested bundle (M14).
 not_generated:
   reach: "press pipeline with a hold instead of the press-through retract: needs its own refine profile (no press_hold refine yet); evaluated in 094 only"
 

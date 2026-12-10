@@ -6,11 +6,15 @@ The gate for switching ``configs/motiongen/profiles.yaml generator_impl`` to ``g
 
 * ``test_candidates_bit_identical``: press_button (walk-up), press_button_stand, pick_side_table (stand + approach) and
   pick_ground at K = 8, seeds 0 and 1: every candidate of ``impl="generic"`` equals ``impl="legacy"`` (the engines)
-  with max |dq| = 0 on q27, root position and root quaternion, and identical contact frames and reject reasons. With
-  ``AH_M2_PARITY_REF=<npz>`` both are also compared with a capture made BEFORE the refactor (see below).
+  with max |dq| = 0 on q27, root position and root quaternion, and identical contact frames and reject reasons, and
+  both equal the capture made BEFORE the refactor (``AH_M2_PARITY_REF=<npz>``, see below). "legacy" alone is not
+  pre-refactor code (ButtonEngine / PickEngine now call the M2 contact rules through shims), so the test FAILS when
+  the capture is missing; ``AH_M2_PARITY_ALLOW_NO_REF=1`` runs the generic-vs-legacy check alone (not the gate).
 * ``test_press_grid_accepted_count``: the 049 press benchmark grid (``configs/motiongen/bench.yaml``, the reachable
-  cells x its seeds = 81 requests) through ``generate_motion`` with each impl: the same SUCCEEDED count, the same
-  selected candidate and the same number of valid candidates per request.
+  cells x its seeds = 81 requests, asserted) through ``generate_motion`` with each impl: the same SUCCEEDED count, the
+  same selected candidate and the same number of valid candidates per request. With ``AH_M2_PARITY_GRID_REF=<json>``
+  (a pre-refactor grid capture, ``--capture-grid`` below) both are also compared with it row by row; without it the
+  test prints that the pre-refactor comparison was not made.
 
 Pre-refactor capture (run from a checkout of the M2 base commit, copying this file there; capture mode only uses the
 engine APIs that existed before M2, ``pipelines.button.get_engine`` and ``pick.pipeline.PickEngine``)::
@@ -18,14 +22,21 @@ engine APIs that existed before M2, ``pipelines.button.get_engine`` and ``pick.p
     scripts/remote/clifford/run_job.sh <gpu> logs/m2_parity_capture.log env XLA_FLAGS=--xla_gpu_deterministic_ops=true \\
         PYTHONPATH=src .envs/trajgen/bin/python tests/gpu/test_generator_parity.py --capture runs/motiongen/m2_parity_ref.npz
 
+The pre-refactor grid rows (same base checkout; about as long as the grid test itself)::
+
+    scripts/remote/clifford/run_job.sh <gpu> logs/m2_parity_grid_capture.log env XLA_FLAGS=--xla_gpu_deterministic_ops=true \\
+        PYTHONPATH=src .envs/trajgen/bin/python tests/gpu/test_generator_parity.py --capture-grid runs/motiongen/m2_grid_ref.json
+
 Run the gate (on the M2 branch)::
 
     scripts/remote/clifford/run_job.sh <gpu> logs/m2_parity.log env AH_M2_PARITY_REF=runs/motiongen/m2_parity_ref.npz \\
+        AH_M2_PARITY_GRID_REF=runs/motiongen/m2_grid_ref.json \\
         PYTHONPATH=src .envs/trajgen/bin/python -m pytest -p no:cacheprovider -m gpu tests/gpu/test_generator_parity.py -s
 """
 
 from __future__ import annotations
 
+import json
 import os
 import sys
 from pathlib import Path
@@ -46,6 +57,8 @@ CASES = [
     ("pick_ground", "approach", "pick_ground", (0.80, -0.15, 0.30)),
 ]
 ARRAYS = ("q27", "root_pos", "root_quat_wxyz")
+#: reachable requests of the 049 press grid (plan_generalist_mvp M2 acceptance: "the 81-request press grid")
+GRID_REQUESTS = 81
 DET = {"generation": {"deterministic": {"xla": True}}}
 
 
@@ -96,6 +109,9 @@ def test_candidates_bit_identical(models, case, seed):
     leg, gen = _run(models, "legacy", case, seed), _run(models, "generic", case, seed)
     assert len(leg["candidates"]) == len(gen["candidates"]) == K
     ref_path = os.environ.get("AH_M2_PARITY_REF")
+    if not ref_path and os.environ.get("AH_M2_PARITY_ALLOW_NO_REF") != "1":
+        pytest.fail("AH_M2_PARITY_REF is not set: the gate needs the pre-refactor capture (module docs, --capture); "
+                    "AH_M2_PARITY_ALLOW_NO_REF=1 runs the generic-vs-legacy check alone")
     ref = np.load(ref_path, allow_pickle=False) if ref_path else None
     worst = 0.0
     for a, b in zip(leg["candidates"], gen["candidates"]):
@@ -111,10 +127,10 @@ def test_candidates_bit_identical(models, case, seed):
     assert worst == 0.0
 
 
-def test_press_grid_accepted_count(models, tmp_path):
-    from agentic_humanoids.motiongen.api import LoadedModels, generate_motion, request_reachability
+def _grid_requests() -> list[dict]:
+    """The reachable requests of the 049 press grid (functions that exist before and after M2)."""
+    from agentic_humanoids.motiongen.api import request_reachability
     from agentic_humanoids.motiongen.bench import build_cells, load_bench_config
-    from agentic_humanoids.motiongen.generators.dreamcontrol import DreamControlGenerator
     from agentic_humanoids.schemas.api import MotionRequest
 
     bc = load_bench_config()
@@ -126,6 +142,19 @@ def test_press_grid_accepted_count(models, tmp_path):
                  "target": {"position": list(cell.target), "frame": "robot_base", "frame_pose_world": {"pos": [0, 0, 0]}}}
             if request_reachability(MotionRequest.model_validate(r))["reachable"]:
                 reqs.append(r)
+    return reqs
+
+
+def _grid_row(res) -> list:
+    return [res.state.value, res.selected_index, sum(c.valid for c in res.candidates)]
+
+
+def test_press_grid_accepted_count(models, tmp_path):
+    from agentic_humanoids.motiongen.api import LoadedModels, generate_motion
+    from agentic_humanoids.motiongen.generators.dreamcontrol import DreamControlGenerator
+
+    reqs = _grid_requests()
+    assert len(reqs) == GRID_REQUESTS, f"press grid has {len(reqs)} reachable requests, the M2 gate is {GRID_REQUESTS}"
     out = {}
     for impl in ("legacy", "generic"):
         lm = LoadedModels(engine=models.engine, determinism=models.determinism,
@@ -133,11 +162,19 @@ def test_press_grid_accepted_count(models, tmp_path):
         rows = []
         for r in reqs:
             res = generate_motion({**r, "options": {"out_dir": str(tmp_path / impl)}}, models=lm, cfg=DET)
-            rows.append((res.state.value, res.selected_index, sum(c.valid for c in res.candidates)))
+            rows.append(_grid_row(res))
         out[impl] = rows
+    grid_ref = os.environ.get("AH_M2_PARITY_GRID_REF")
+    if grid_ref:
+        ref = json.loads(Path(grid_ref).read_text())
+        assert [r["request_id"] for r in reqs] == list(ref), "grid requests differ from the capture"
+        out["pre_m2"] = [ref[r["request_id"]] for r in reqs]
     n_ok = {k: sum(s == "SUCCEEDED" for s, _, _ in v) for k, v in out.items()}
-    print(f"press grid: {len(reqs)} requests (expected 81), SUCCEEDED {n_ok}")
+    print(f"press grid: {len(reqs)} requests, SUCCEEDED {n_ok}"
+          + ("" if grid_ref else " (pre-refactor comparison NOT made: AH_M2_PARITY_GRID_REF unset)"))
     assert out["legacy"] == out["generic"], n_ok
+    if grid_ref:
+        assert out["generic"] == out["pre_m2"], n_ok
 
 
 # ------------------------------------------------------------------------------------------- pre-refactor capture
@@ -194,8 +231,29 @@ def capture(path: str) -> None:
     print("wrote", path, len(arrays), "arrays")
 
 
+def capture_grid(path: str) -> None:
+    """Write ``{request_id: [state, selected_index, n_valid]}`` of the press grid with the checkout's own
+    ``generate_motion`` (run on the M2 base commit for the pre-refactor rows)."""
+    import tempfile
+
+    from agentic_humanoids.motiongen.api import generate_motion, load_models
+
+    models = load_models(DET)
+    rows = {}
+    with tempfile.TemporaryDirectory() as tmp:
+        for r in _grid_requests():
+            res = generate_motion({**r, "options": {"out_dir": tmp}}, models=models, cfg=DET)
+            rows[r["request_id"]] = _grid_row(res)
+            print(r["request_id"], rows[r["request_id"]], flush=True)
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    Path(path).write_text(json.dumps(rows, indent=1))
+    print("wrote", path, len(rows), "requests,", sum(v[0] == "SUCCEEDED" for v in rows.values()), "SUCCEEDED")
+
+
 if __name__ == "__main__":
     if len(sys.argv) == 3 and sys.argv[1] == "--capture":
         capture(sys.argv[2])
+    elif len(sys.argv) == 3 and sys.argv[1] == "--capture-grid":
+        capture_grid(sys.argv[2])
     else:
-        sys.exit("usage: test_generator_parity.py --capture <out.npz>")
+        sys.exit("usage: test_generator_parity.py --capture <out.npz> | --capture-grid <out.json>")

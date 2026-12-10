@@ -11,6 +11,7 @@
 #   scripts/cluster/ah_remote.sh exec <cmd...>            # run a (CPU) command in the cluster checkout, output streamed back
 #   scripts/cluster/ah_remote.sh run <name> [--gpu N|auto] -- <cmd...>
 #                                                         # sync, then run_job.sh on one idle GPU -> logs/<name>.log there
+#                                                         # (forwards AH_ISOLATE / AH_PRIVATE_TMP if set locally)
 #   scripts/cluster/ah_remote.sh status <name>            # last log lines and the EXIT_CODE once finished
 #   scripts/cluster/ah_remote.sh wait <name> [timeout_s]  # block until the job's log has "[run_job] EXIT_CODE=", print it
 #   scripts/cluster/ah_remote.sh fetch [path...]          # rsync paths (default: logs/ runs/ui/) into outputs/<host>[/<branch>]/
@@ -142,8 +143,10 @@ cmd_run() {
   cmd_sync
   if [[ "${gpu}" == auto ]]; then gpu="$(pick_gpu)"; [[ -n "${gpu}" ]] || die "no idle GPU on ${HOST_TAG}" 1; fi
   local q=""; for a in "$@"; do q+=" $(printf %q "$a")"; done
+  # run_job.sh reads these from its own environment: forward the local values (AH_ISOLATE=bwrap = Isaac RTX video)
+  local fwd="" v; for v in AH_ISOLATE AH_PRIVATE_TMP; do [[ -n "${!v:-}" ]] && fwd+="${v}=$(printf %q "${!v}") "; done
   rsh "mkdir -p logs && printf '%s\t%s\t%s\t%s\n' \"\$(date -u +%FT%TZ)\" '${name}' '${gpu}' \"\$(git rev-parse --short HEAD)\" >> logs/jobs.tsv &&
-       scripts/remote/clifford/run_job.sh ${gpu} logs/${name}.log${q}" || die "run_job refused or failed" 1
+       ${fwd}scripts/remote/clifford/run_job.sh ${gpu} logs/${name}.log${q}" || die "run_job refused or failed" 1
   echo "job ${name} on gpu ${gpu}: scripts/cluster/ah_remote.sh wait ${name}"
 }
 

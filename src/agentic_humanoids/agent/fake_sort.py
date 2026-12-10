@@ -6,7 +6,10 @@ angle_deg | target_deg)`` (relative or absolute; the real skill's ``parse_rotate
 = G1 MJCF minus ``configs/orchestrator_rotate_wrist.yaml`` ``limit_margin_deg``; a held cube turns with the hand) and,
 like the real skill, fails with ``TARGET_UNREACHABLE`` when the joint limit cuts the requested angle short by more than
 ``success_tol_deg`` (the result still reports the start, reached and limit angles so the model can pick a smaller
-angle). They check their own
+angle). ``return_to_ready`` succeeds without changing anything, ``shift_stance(dx_m, dy_m, dyaw_deg)`` reports the
+requested move as the measured one (this world has no drift), and the optional pick/place arguments (``hand``,
+``release_height_m``, ``release_point``) are recorded in :attr:`FakeSortExecutor.received_options`, not simulated.
+They check their own
 preconditions (hand free / holding something, object class) and can be made to fail on purpose
 (:class:`InjectedFailure`) so the loop's failure handling can be tested. Every object id the executor receives is
 recorded in :attr:`FakeSortExecutor.received` (the "ids are never rewritten" check). Geometry comes from
@@ -38,6 +41,7 @@ from agentic_humanoids.schemas import SceneGraph, SceneObject
 __all__ = ["InjectedFailure", "FakeSortExecutor"]
 
 PICK, PLACE, ROTATE = "pick_side_table", "place", "rotate_wrist"
+READY, SHIFT = "return_to_ready", "shift_stance"
 
 
 @dataclass
@@ -81,6 +85,7 @@ class FakeSortExecutor:
         self.placed: dict[str, str] = {}
         self.received: list[tuple[str, str]] = []
         self.received_args: list[tuple[str, dict[str, Any]]] = []  # object-less skills: (skill_id, arguments) verbatim
+        self.received_options: list[tuple[str, str, dict[str, Any]]] = []  # object skills given options: (skill, id, args)
         self.wrist_deg: dict[str, float] = {}  # "<side>_<axis>" -> current joint angle (0 at start)
 
     # --- ToolEnv -----------------------------------------------------------------------------------------------
@@ -141,10 +146,28 @@ class FakeSortExecutor:
             >>> r = FakeSortExecutor().run_skill("rotate_wrist", None, {"side": "right", "axis": "pitch", "target_deg": -30})
             >>> (r.ok, r.data["wrist"]["measured_final_deg"]), FakeSortExecutor().run_skill("rotate_wrist", None, {"side": "right", "axis": "pitch"}).error_code
             ((True, -30.0), 'INVALID_REQUEST')
+            >>> r = FakeSortExecutor().run_skill("shift_stance", None, {"dx_m": 0.1})
+            >>> (r.ok, r.data["shift_measured_dx_m"], r.data["shift_measured_yaw_deg"])
+            (True, 0.1, 0.0)
+            >>> env = FakeSortExecutor(); _ = env.run_skill("pick_side_table", "cube_red", {"hand": "left"})
+            >>> env.received_options, env.run_skill("return_to_ready", None).ok
+            ([('pick_side_table', 'cube_red', {'hand': 'left'})], True)
         """
         if skill_id == ROTATE:
             self.received_args.append((skill_id, dict(arguments or {})))
             return self._rotate(arguments or {})
+        if skill_id == READY:  # no pose in this world: nothing to undo
+            self.received_args.append((skill_id, dict(arguments or {})))
+            return self._ok("returned to the ready pose")
+        if skill_id == SHIFT:  # no drift in this world: the measured move is the requested one
+            a = dict(arguments or {})
+            self.received_args.append((skill_id, a))
+            m = {"shift_measured_dx_m": round(float(a.get("dx_m", 0.0)), 3),
+                 "shift_measured_dy_m": round(float(a.get("dy_m", 0.0)), 3),
+                 "shift_measured_yaw_deg": round(float(a.get("dyaw_deg", 0.0)), 3)}
+            return self._ok("shifted the stance", **m)
+        if arguments:  # the fake world has no hands or heights: options are recorded, not simulated
+            self.received_options.append((skill_id, object_id, dict(arguments)))
         self.received.append((skill_id, object_id))
         if skill_id == PICK:
             return self._pick(object_id)

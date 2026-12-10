@@ -187,8 +187,9 @@ def synthetic_capture(box_near_face=(0.32, -0.15, 0.95), size_m: float = 0.10, c
     rays_c = np.stack([(us + 0.5 - Kc[0, 2]) / Kc[0, 0], (vs + 0.5 - Kc[1, 2]) / Kc[1, 1], np.ones(us.shape)], -1)
     rays = rays_c @ T[:3, :3].T
     o = T[:3, 3]
-    lo = np.asarray(box_near_face, float) - [0.0, size_m / 2, size_m / 2]
-    hi = lo + size_m
+    size = np.broadcast_to(np.asarray(size_m, float), (3,))  # a cube, or a box's [depth, width, height]
+    lo = np.asarray(box_near_face, float) - [0.0, size[1] / 2, size[2] / 2]
+    hi = lo + size
     with np.errstate(divide="ignore", invalid="ignore"):
         t1, t2 = (lo - o) / rays, (hi - o) / rays
         tmin = np.nanmax(np.minimum(t1, t2), axis=-1)
