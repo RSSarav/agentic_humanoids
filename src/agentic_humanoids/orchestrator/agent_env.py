@@ -55,6 +55,7 @@ from typing import Any
 import numpy as np
 
 from agentic_humanoids.agent.loop import ToolResult
+from agentic_humanoids.common.errors import AHError
 from agentic_humanoids.schemas import ExecutionResult, ExecutionStatus, SkillRequest
 
 __all__ = ["SkillToolEnv", "WRIST_RESULT_KEYS", "wrist_angles_deg"]
@@ -105,6 +106,12 @@ class SkillToolEnv:
         on_call: optional ``on_call(phase, info)`` hook, ``phase`` = ``start`` | ``end`` (e.g. a video label).
         events: optional UI :class:`~agentic_humanoids.common.events.EventEmitter`; it is attached to the runtime
             (``orchestrator.events.attach_events``). Default: the runtime's own emitter, if any.
+        target_yaw: P1, with a camera perceiver: pass the perceived box yaw to pick skills (``target_yaw_rad``).
+        vlm: P1 ``inspect`` model, ``vlm(png_bytes, question) -> {"answer", "reason", "model"}`` (None: no inspect tool).
+
+    Camera perceivers (P1; they have ``world_target(object_id)``, e.g. ``SortCameraPerceiver``): an object skill's target
+    is the *perceived* world position from the last perception; an object the camera did not perceive fails with
+    ``PERCEPTION_FAILED`` (never a simulator fallback), except the perceiver's ``fixture_classes`` (layout fixtures).
 
     Example:
         >>> SkillToolEnv.__name__, SkillToolEnv.emits_perception
@@ -115,7 +122,7 @@ class SkillToolEnv:
     emits_perception = True
 
     def __init__(self, runtime: Any, perceiver: Any = None, *, run_dir: str | Path | None = None, seed: int = 0,
-                 on_call: Any = None, events: Any = None) -> None:  # fmt: skip
+                 on_call: Any = None, events: Any = None, target_yaw: bool = False, vlm: Any = None) -> None:  # fmt: skip
         from agentic_humanoids.orchestrator.pick.execute import pick_runtime_of
         from agentic_humanoids.orchestrator.pick.instruction import GTPickPerceiver
 
@@ -128,6 +135,9 @@ class SkillToolEnv:
         self.on_call = on_call
         self.placed: dict[str, str] = {}
         self.calls: list[dict[str, Any]] = []
+        self.target_yaw, self.vlm = bool(target_yaw), vlm
+        self.last_scene: Any = None
+        self.perception_calls: list[dict[str, Any]] = []
         if events is not None:
             from agentic_humanoids.orchestrator.events import attach_events
 
@@ -181,6 +191,7 @@ class SkillToolEnv:
 
         t0 = time.time()
         scene = self.perceiver.perceive()
+        self.last_scene = scene
         em = self.events
         if em is not None:
             from agentic_humanoids.orchestrator.events import perception_fields
@@ -205,15 +216,22 @@ class SkillToolEnv:
 
         k = len(self.calls)
         rid = f"call{k}_{skill_id}"
+        target_source = None
         if object_id is None:
             req = SkillRequest(skill_id=skill_id, options=dict(arguments or {}), seed=self.seed, request_id=rid)
         else:
-            pos = self._world_position(object_id)
+            pos, yaw, src = self._target(object_id)
             if pos is None:
-                return ToolResult(ok=False, error_code="INVALID_REQUEST", message=f"{object_id!r} is not in the scene",
-                                  data={"state": self.get_state()})  # fmt: skip
+                code = "PERCEPTION_FAILED" if src == "not_perceived" else "INVALID_REQUEST"
+                msg = (f"{object_id!r} was not perceived by the camera: call perceive() or locate() first"
+                       if src == "not_perceived" else f"{object_id!r} is not in the scene")  # fmt: skip
+                return ToolResult(ok=False, error_code=code, message=msg, data={"state": self.get_state()})
+            opts = dict(arguments or {})
+            if yaw is not None and self.target_yaw and skill_id.startswith("pick"):
+                opts["target_yaw_rad"] = yaw
             req = SkillRequest(skill_id=skill_id, object_id=object_id, seed=self.seed, request_id=rid,
-                               target={"position": pos, "frame": "world"}, options=dict(arguments or {}))  # fmt: skip
+                               target={"position": pos, "frame": "world"}, options=opts)  # fmt: skip
+            target_source = src
         held_before = self.get_state()["holding"]
         info = {"k": k, "skill_id": skill_id, "object_id": object_id, "arguments": dict(arguments or {})}
         if self.on_call is not None:
@@ -227,12 +245,130 @@ class SkillToolEnv:
                            "error_reason": None if res.error is None else (res.error.detail or {}).get("reason"),
                            "failure_mode": (res.provenance.extra or {}).get("failure_mode"), "ok": ok,
                            "metrics": dict(res.metrics),
-                           "grasp_mode": (res.provenance.extra or {}).get("grasp_mode"), **_facts(res.provenance.extra or {})})  # fmt: skip
+                           "grasp_mode": (res.provenance.extra or {}).get("grasp_mode"), "target_source": target_source,
+                           "target_error_mm": (res.provenance.extra or {}).get("target_error_mm"),
+                           **_facts(res.provenance.extra or {})})  # fmt: skip
         if self.on_call is not None:
             self.on_call("end", {**info, "ok": ok, "status": res.status.value, "message": out.message})
         return out
 
+    # --- P1 perception tools -------------------------------------------------------------------------------------
+    def perception_tool_names(self) -> list[str]:
+        """Perception tools this environment can serve: ``locate`` with a camera perceiver (``fresh_frame``), ``inspect``
+        when a VLM is also set. The gt perceiver has no camera, so neither.
+
+        Example:
+            >>> class Cam:
+            ...     def fresh_frame(self): return None
+            >>> e = SkillToolEnv.__new__(SkillToolEnv); e.perceiver, e.vlm = object(), None
+            >>> e.perception_tool_names()
+            []
+            >>> e.perceiver, e.vlm = Cam(), (lambda png, q: {}); e.perception_tool_names()
+            ['locate', 'inspect']
+        """
+        if not callable(getattr(self.perceiver, "fresh_frame", None)):
+            return []
+        return ["locate"] + (["inspect"] if self.vlm is not None else [])
+
+    def locate(self, phrase: str) -> ToolResult:
+        """``locate(phrase)``: a fresh camera frame -> configured grounder -> mask + sensor depth -> 3D point
+        (:func:`agentic_humanoids.perception.tools.locate`); a found object joins the perceiver's targets
+        (``add_located``) and the scene graph (``data["scene_object"]``).
+
+        Example: GPU only (camera); see ``tests/unit/test_perception_tools.py`` for the CPU path with a fake perceiver.
+        """
+        import time
+
+        from agentic_humanoids.perception.tools import locate
+
+        if "locate" not in self.perception_tool_names():
+            return ToolResult(ok=False, error_code="INVALID_REQUEST", message="locate needs a camera perceiver")
+        t0 = time.time()
+        frame = self.perceiver.fresh_frame()
+        known = {}
+        for o in (self.last_scene.objects if self.last_scene is not None else []):
+            wt = self.perceiver.world_target(o.object_id)
+            if wt is not None:
+                known[o.object_id] = {"class_name": o.class_name, "position_w": wt["pos"]}
+        taken = {o.object_id for o in (self.last_scene.objects if self.last_scene is not None else [])}
+        r = locate(frame, phrase, self.perceiver.pcfg, known=known, taken=taken)
+        rec = {"tool": "locate", "phrase": phrase, **{k: v for k, v in r.items() if not k.startswith("_")},
+               "wall_s": round(time.time() - t0, 2)}  # fmt: skip
+        gt = {o["object_id"]: o["pos_w"] for o in ((frame.extra or {}).get("sim_gt") or {}).get("objects", [])}
+        if r.get("position_w") is not None and gt:  # evaluation only (never shown to the model): error vs the nearest truth
+            d = {k: float(np.linalg.norm(np.asarray(v) - np.asarray(r["position_w"]))) for k, v in gt.items()}
+            near = min(d, key=d.get)
+            rec["eval_nearest_gt"], rec["eval_err_mm"] = near, round(1000 * d[near], 1)
+        self.perception_calls.append(rec)
+        if r["status"] != "ok":
+            return ToolResult(ok=False, error_code="PERCEPTION_FAILED", message=f"{phrase!r}: {r['status']}",
+                              data={"status": r["status"], "confidence": r.get("confidence")})  # fmt: skip
+        from agentic_humanoids.perception.scene_graph import build_scene_graph
+        from agentic_humanoids.perception.localize import TargetEstimate
+
+        g = build_scene_graph([TargetEstimate(r["object_id"], r["class_name"], np.asarray(r["position_w"]), None, r["color_name"],
+                                              extents=np.zeros(3))], frame.robot.pelvis_w, frame.obs.stamp_s, reachability=False)  # fmt: skip
+        from agentic_humanoids.orchestrator.pick.instruction import pick_reachable
+
+        so = g.objects[0].model_copy(update={"reachable": pick_reachable(g.objects[0].centroid)})
+        if not r.get("merged") and callable(getattr(self.perceiver, "add_located", None)):
+            self.perceiver.add_located(r["object_id"], r["position_w"], so, source=f"locate:{r['grounder']}")
+        view = {"object_id": so.object_id, "class": so.class_name, "color": so.color_name, "centroid": list(so.centroid),
+                "reachable": so.reachable, "confidence": r["confidence"], "already_known": bool(r.get("merged"))}  # fmt: skip
+        return ToolResult(ok=True, message=f"located {so.object_id}", data={"object": view,
+                                                                              "scene_object": so.model_dump(mode="json", by_alias=True)})
+
+    def inspect(self, object_id: str, question: str) -> ToolResult:
+        """``inspect(object_id, question)``: the VLM answers yes / no / unsure about a crop of a fresh camera frame around
+        the object (perceived position; a layout fixture's position) - no coordinates come back.
+
+        Example: GPU + VLM only; see ``tests/unit/test_perception_tools.py`` for the CPU path with fakes.
+        """
+        import time
+
+        from agentic_humanoids.perception.tools import inspect
+
+        if "inspect" not in self.perception_tool_names():
+            return ToolResult(ok=False, error_code="INVALID_REQUEST", message="inspect needs a camera perceiver and a VLM")
+        t0 = time.time()
+        pos, _, _ = self._target(object_id)
+        frame = self.perceiver.fresh_frame()
+        try:
+            r = inspect(frame, question, pos, self.perceiver.pcfg, vlm=self.vlm)
+        except AHError as e:
+            return ToolResult(ok=False, error_code=e.info.code.value, message=e.info.message[:300])
+        png = r.pop("_png", None)
+        if png is not None and self.run_dir is not None:
+            d = self.run_dir / "inspect"
+            d.mkdir(parents=True, exist_ok=True)
+            (d / f"inspect{len(self.perception_calls)}.png").write_bytes(png)
+        self.perception_calls.append({"tool": "inspect", "object_id": object_id, "question": question, **r,
+                                      "wall_s": round(time.time() - t0, 2)})  # fmt: skip
+        return ToolResult(ok=True, message=f"{r['answer']}: {r['reason']}"[:300],
+                          data={"answer": r["answer"], "reason": r["reason"], "model": r["model"]})
+
     # --- internals -----------------------------------------------------------------------------------------------
+    def _target(self, object_id: str) -> tuple[list[float] | None, float | None, str | None]:
+        """``(world position, yaw or None, source)`` of an object skill's target: a camera perceiver's perceived target,
+        a layout fixture, or (gt perceiver) the simulator; ``(None, None, "not_perceived")`` for a camera object the
+        camera did not see."""
+        wt = getattr(self.perceiver, "world_target", None)
+        if callable(wt):
+            t = wt(object_id)
+            if t is not None:
+                return list(t["pos"]), t.get("yaw_rad"), str(t.get("source"))
+            fixtures = tuple(getattr(self.perceiver, "fixture_classes", ()))
+            spec = getattr(self.sim, "spec", None)
+            try:
+                o = spec.get(object_id) if spec is not None else None
+            except (KeyError, AttributeError):
+                o = None
+            if o is not None and o.class_name in fixtures:
+                return [float(x) for x in o.pos], None, "layout"
+            return None, None, ("not_perceived" if o is not None else None)
+        pos = self._world_position(object_id)
+        return pos, None, (None if pos is None else "gt")
+
     def _world_position(self, object_id: str) -> list[float] | None:
         objs = self.sim.objects() if hasattr(self.sim, "objects") else {}
         if object_id in objs:

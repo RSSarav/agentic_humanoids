@@ -191,6 +191,7 @@ class HsvGrounder:
         self.min_area_px, self.max_detections = int(min_area_px), int(max_detections)
         self.shrink_px = int(shrink_px)
         self.name = "hsv"
+        self.needs_color = True  # P1: a query without a colour word finds nothing (multi-instance queries add one)
 
     @classmethod
     def from_config(cls, cfg=None, icfg=None) -> HsvGrounder:

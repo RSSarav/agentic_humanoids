@@ -150,6 +150,12 @@ Pre-pick posture and sort spawn (wave4 posture fix; `configs/orchestrator_pick.y
 `task_spawn_xy_yaw(pcfg, task)` = the nominal spawn of any task (sort: `sort_spawn_xy_yaw`; others: `tasks.<id>.spawn_xy_yaw`).
 A sort task may not set its own `spawn_xy_yaw` (config error).
 
+Camera grounding (P1: `SkillToolEnv(runtime, perceiver=None, *, run_dir, seed, on_call, events, target_yaw=False, vlm=None)` targets
+object skills at a camera perceiver's perceived positions (`world_target`; `PERCEPTION_FAILED` for an unseen cube, the
+layout for fixture classes) and serves `locate` / `inspect`; `pick.instruction.SortCameraPerceiver`,
+`sort_perception_config`; `run_agent_sort(..., perceiver=None, vlm=None)`; `sort_run.py --perception <backend>`; pick
+option `target_yaw_rad` (perceived box yaw).
+
 API-3 is a state machine (`state_machine.py`, `TRANSITIONS` is the single source of truth): OBSERVE -> PERCEIVE ->
 DECIDE (agent provider: `replay` by default, or any provider from `configs/pipeline.yaml` / `--provider`) -> GROUND -> VALIDATE -> EXECUTE_SKILL ->
 VERIFY -> (GROUND for the next plan step) -> DONE. Any state can end in ABORTED (cancel, fall), ERROR (timeout,

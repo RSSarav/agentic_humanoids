@@ -439,6 +439,24 @@ class SortAgentCfg(_Sub):
     notes: dict[str, str] = Field(default_factory=dict)
 
 
+class SortPerceptionCfg(_Sub):
+    """Camera perception of the sort (P1, ``sort.perception``; ``sort_run.py --perception <backend>``): the perception
+    config overrides of the live camera (``set``, e.g. the head-camera preset) and the classes that are static fixtures
+    taken from the scene layout because the camera cannot see them from the sort stance (``fixture_classes``: the buckets
+    stand beside and behind the robot). ``target_yaw``: pass the perceived box yaw to the pick (else the pick plans with
+    the simulator's yaw).
+
+    Example:
+        >>> SortPerceptionCfg().fixture_classes, SortPerceptionCfg().target_yaw
+        (['basket'], True)
+    """
+
+    set: list[str] = Field(default_factory=lambda: ["camera_preset=g1_head_d435", "tabletop.reach_from=frame",
+                                                         "tabletop.size_gate=true"])
+    fixture_classes: list[str] = Field(default_factory=lambda: ["basket"])
+    target_yaw: bool = True
+
+
 class SortCfg(_Sub):
     """The 3-cube colour sort scene (plan M5, ``sort:``; :func:`~.scenes.sort_scene`). Bucket sites come from
     ``configs/sim/scenes/sort_bins.yaml`` ``layouts.candidates`` (robot_base of the sort stance ``stance_xy_yaw``; the
@@ -464,6 +482,7 @@ class SortCfg(_Sub):
     stand_color_name: str = "gray"
     final_hold_s: float = 1.5
     agent: SortAgentCfg = Field(default_factory=SortAgentCfg)
+    perception: SortPerceptionCfg = Field(default_factory=SortPerceptionCfg)
 
 
 class ExperimentCfg(_Sub):

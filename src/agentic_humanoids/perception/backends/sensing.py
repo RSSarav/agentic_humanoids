@@ -31,8 +31,9 @@ import numpy as np
 
 from agentic_humanoids.common.errors import AHError, ErrorInfo, perception_failed
 from agentic_humanoids.perception.backends.base import BackendBase, register_backend
-from agentic_humanoids.perception.color import color_name
+from agentic_humanoids.perception.color import color_name, dominant_color_name
 from agentic_humanoids.perception.config import PerceptionConfig
+from agentic_humanoids.perception.instances import instance_id, is_multi_instance, nms
 from agentic_humanoids.perception.localize import TargetEstimate, estimate_from_mask
 from agentic_humanoids.perception.types import PerceptionFrame
 
@@ -158,6 +159,7 @@ class SensingBackend(BackendBase):
         det = OpenVocabDetector(lc.detector, model_id, lc.device, lc.hf_offline)
         classes = [query] if query else list(lc.default_classes)
         out = []
+        taken: set[str] = set()
         for cls in classes:
             prompts = lc.prompts.get(cls, [f"a {cls}"])
             t0 = time.perf_counter()
@@ -167,23 +169,30 @@ class SensingBackend(BackendBase):
                 errors.append(perception_failed(f"no {cls} detected (threshold {lc.score_threshold})",
                                                 stage="perception", detail={"class": cls}))
                 continue
-            d = dets[0]  # one instance per class (single-button scenes); multi-instance is future work
-            kind = f"{lc.detector}_box"
-            mask = box_inner_mask(rgb.shape[:2], d.box, lc.inner_crop)
-            if lc.use_sam:
-                from agentic_humanoids.perception.models.segmenter import BoxSegmenter
+            if is_multi_instance(self.cfg, cls):  # P1: every detection is its own object, id <class>_<colour>
+                keep = nms([d.box for d in dets], [d.score for d in dets], lc.nms_iou, lc.max_instances)
+                chosen = [dets[i] for i in keep]
+            else:
+                chosen = [dets[0]]  # one instance per class (single-button scenes): id <class>_1
+            for d in chosen:
+                kind = f"{lc.detector}_box"
+                mask = box_inner_mask(rgb.shape[:2], d.box, lc.inner_crop)
+                if lc.use_sam:
+                    from agentic_humanoids.perception.models.segmenter import BoxSegmenter
 
-                t0 = time.perf_counter()
-                sam, _ = BoxSegmenter(lc.sam_model, lc.device, lc.hf_offline).segment(rgb, d.box, lc.sam_multimask)
-                timings[f"sam_{cls}"] = 1000.0 * (time.perf_counter() - t0)
-                box_mask = box_inner_mask(sam.shape, d.box, 1.0)
-                sam &= box_mask
-                if sam.sum() >= lc.min_mask_box_frac * max(1, box_mask.sum()):
-                    mask, kind = sam, f"{lc.detector}+sam"
-                else:  # SAM returned a fragment of the object -> keep the DC-style inner box crop
-                    kind = f"{lc.detector}_box(sam_fragment)"
-            out.append(Candidate(f"{cls}_1", cls, color_name(rgb[mask]), mask, d.score, [round(v, 1) for v in d.box],
-                                 kind))
+                    t0 = time.perf_counter()
+                    sam, _ = BoxSegmenter(lc.sam_model, lc.device, lc.hf_offline).segment(rgb, d.box, lc.sam_multimask)
+                    timings[f"sam_{cls}"] = timings.get(f"sam_{cls}", 0.0) + 1000.0 * (time.perf_counter() - t0)
+                    box_mask = box_inner_mask(sam.shape, d.box, 1.0)
+                    sam &= box_mask
+                    if sam.sum() >= lc.min_mask_box_frac * max(1, box_mask.sum()):
+                        mask, kind = sam, f"{lc.detector}+sam"
+                    else:  # SAM returned a fragment of the object -> keep the DC-style inner box crop
+                        kind = f"{lc.detector}_box(sam_fragment)"
+                multi = is_multi_instance(self.cfg, cls)
+                col = dominant_color_name(rgb[mask]) if multi else color_name(rgb[mask])
+                oid = instance_id(cls, col, taken) if multi else f"{cls}_1"
+                out.append(Candidate(oid, cls, col, mask, d.score, [round(v, 1) for v in d.box], kind))
         return out
 
     # ------------------------------------------------------------------ public pieces (071 tabletop, C3p landmarks)
