@@ -53,17 +53,21 @@ verify (sim gate), the `execute` card, the verdict. Config: `real` block of `con
 
 - **Chat**: the left column is titled "Chat with the robot"; Send starts a run; the chat keeps earlier commands
   (a "new command" line separates them; a page reload shows the current run only).
-- **Approval mode**: header button (`POST /api/approval_mode {"on"}`; default `real.approval_default: true`). The run
-  blocks before the capture, each plan step and the execution (`real.approval.ApprovalGate`) and writes
-  `approval_request` (tool, args, summary, details: plan text, target, DreamControl text, sim gate, command); the
+- **Approval mode**: header button (`POST /api/approval_mode {"on"}`; default `real.approval_default: true`). The ONLY
+  blocking step: the run blocks once, before a motion goes to the robot (`real.approval.ApprovalGate`; sensors,
+  perception and planning never wait) and writes `approval_request` (tool, args, summary, details: plan text,
+  DreamControl text, export checks, advisory sim-check result + numbers, command); the
   page's Approve / Reject (+ note) posts `POST /api/approval/<id>`, the server writes `<run>/approval/<id>.json`, the
   run writes `approval_result`. A rejection is a `tool_call_result` with status `rejected`, `error_code
   USER_REJECTED`, and Claude re-plans with the note (`ui_run.py --max-replans`, default 2).
 - **Quick actions** (`configs/real/quick_actions.yaml`, `POST /api/action {"action"}`): Stand (`g1_task.sh start`),
-  Raise right arm (joint-space reference, checks, sim gate, push / stream). Same approval path.
+  Raise right arm (joint-space reference, export checks, approval, push / stream). Stand: approval only.
+- **Sim check**: header button (`POST /api/sim_gate_mode {"on"}`; default `real.sim_gate: false`): the next runs get
+  `ui_run.py --sim-gate`, the MuJoCo sim2sim check per planned motion. Advisory: shown on the step and approval cards,
+  never blocks.
 - **Questions** (`real.ask`, `configs/ui.yaml` `real.ask`): each typed line starts with a `look` (one head-camera
   frame); Claude calls the perception primitives `detect` / `segment` / `deproject` / `colour_of` / `locate`
-  (`library/perception.yaml`) one per turn and answers, or says it is an action (then the plan path
+  (skill-library entries: `library/perception.yaml`) one per turn and answers, or says it is an action (then the plan path
   above). The models live in this server (`real.ask.PerceptionService`, preloaded at start); the run calls
   `GET /api/perception/frame` and `POST /api/perception/call` (`AH_UI_URL` in its environment).
 - **Mode switch + init**: header **Mode: DRY RUN / REAL ROBOT** (`POST /api/mode {"dry_run"}`, refused while a run

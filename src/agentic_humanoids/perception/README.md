@@ -382,7 +382,10 @@ interop: `scripts/perception/{eval_hse_interop.py, run_external_grounder.py}` (C
 ## Robot sensors (`sensors/`): one registry, REAL first, SIM twin
 
 `library/sensors.yaml` is the single source of every G1 sensor (all but the microphone): tool text, arguments, rate,
-thresholds, the real transport, the automatic checks and the real planner's sensor list (`agent_real`).
+thresholds, the real transport, the automatic checks and the real planner's sensor list (`agent_real`). It is the
+skill library's `sensor` category (`library/README.md`): each sensor also carries `version`, `status`,
+`calibration_status` and `backend_status`, and `@register(name, mode)` also registers the reader in
+`library.registry` (so `library.derive_tools` offers `read_<name>` where a backend is built).
 Interface: `SensorSuite(SensorContext(mode="real"|"sim", ...)).get(name).read(**args) -> SensorReading`
 (`summary` for the LLM, small `data` for tools and checks, `values` / `images` for the UI card, `simulated` and `notes`
 saying what is a stand-in, `error_code` on failure; never raises). Checks: `run_check(name, suite)` (`passed` None

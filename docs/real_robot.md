@@ -220,10 +220,11 @@ Then open http://localhost:8200 (another machine: `ssh -N -L 8200:localhost:8200
   controller is running (reported, never started). Nothing in init moves the robot or writes a hand register.
 * **Questions about the scene** ("can you see the bottle?", "where is the cup?", "what is on the table?"): Claude
   looks at the current head-camera frame and calls perception **primitives** on it, one per turn, until it answers
-  (`real.ask`; texts and arguments in `library/perception.yaml`): `detect(phrase)` (OWLv2 or Grounding
-  DINO boxes + scores), `segment(det_id)` (SAM 2.1 mask from the box), `deproject(mask_id)` (3D point from the
-  D435i's aligned depth, camera frame: x right, y down, z forward), `colour_of(mask_id)`, and `locate(phrase)` (the
-  four composed). Each call is a card with the frame, its boxes / masks / 3D labels and scores; then Claude's answer,
+  (`real.ask`; the tools are skill-library entries, texts / arguments / defaults in `library/perception.yaml`, see
+  `library/README.md`): `detect(phrase)` (OWLv2 or Grounding DINO boxes + scores), `segment(det_id)` (SAM 2.1 mask
+  from the box), `deproject(mask_id)` (3D point from the D435i's aligned depth, camera frame: x right, y down, z
+  forward), `colour_of(mask_id)`, and `locate(phrase, method, depth_source)` (the four composed; after a failed call
+  Claude may retry with `method` `colour` or `detect_segment` and `depth_source` `mono`). Each call is a card with the frame, its boxes / masks / 3D labels and scores; then Claude's answer,
   then IMU + joint cards (`real.ask.sensor_cards`). A question moves nothing: no approval, no plan, no sim gate.
   When the line is an action, Claude says so and the run continues as below. The models are loaded once, when the
   server starts (`real.ask.preload`; `hf_offline: false` downloads them into the Hugging Face cache the first time),
@@ -234,22 +235,29 @@ Then open http://localhost:8200 (another machine: `ssh -N -L 8200:localhost:8200
   **sensor cards** (head camera frame with the HSV masks, mask boxes, projected centres and the 3D position each
   object got; the `rt/lowstate` reading: pelvis height, tilt, feet, IMU quaternion, 29 joint angles); the prompt sent
   to Claude and Claude's plan and reasoning; one card per plan step with its stages (plan geometry -> DreamControl
-  API-1 with the text it sampled -> export + gantry checks -> **sim gate**) and its result; the **execute** card
+  API-1 with the text it sampled -> export + gantry checks -> the optional advisory **sim check**) and its result; the
+  **execute** card
   (push / stream, or why nothing was sent); the verdict. Sensor reads Claude makes itself (`read_sensor`, the
   `perception.sensors` registry) appear as the same `sensor_call` cards.
-* **Approval mode** (header button, ON by default: `configs/ui.yaml` `real.approval_default`): the run stops before
-  the capture, before each plan step and before sending the plan to the robot, and the chat shows an approval card
-  (tool + arguments, Claude's plan text, the target as perceived, the DreamControl text, the sim-gate result, the
-  command that will run). **Approve** continues; **Reject** (with an optional note) is returned to Claude as a
-  structured "user rejected" result and it re-plans with the note (at most 2 times). The gate is in the run process
-  (`real.approval`), not in the browser: a run waits even with no page open. Switching the mode OFF lets a waiting
-  step through.
+* **Approval mode** (header button, ON by default: `configs/ui.yaml` `real.approval_default`) is the **only blocking
+  step**: the run stops before a motion is sent to the robot, and the chat shows an approval card (Claude's plan
+  text, the DreamControl text, the export checks, the advisory sim-check result and numbers when it ran, the command
+  that will run). Sensors, perception and planning never wait: they move nothing. **Approve** continues; **Reject**
+  (with an optional note) is returned to Claude as a structured "user rejected" result and it re-plans with the note
+  (at most 2 times). The wait is in the run process (`real.approval`), not in the browser: a run waits even with no
+  page open. Switching the mode OFF lets a waiting step through.
+* **Sim check** (header button, OFF by default: `configs/ui.yaml` `real.sim_gate`, `configs/real/g1_real.yaml`
+  `sim_gate.enabled`): opts the next runs in to the MuJoCo sim2sim check of each planned motion (`--sim-gate`,
+  ~1-2 min per step on a GPU). It is **advisory**: its PASS / FAIL and numbers go on the step card and the approval
+  card, it never refuses a plan (`g1_task.sh push` gets `AH_SKIP_GATE=1`). The instant joint-limit / speed / gantry
+  export checks (`real.executor.export_checked`) are not a sim gate and still refuse a motion that fails them.
 * **Quick actions** (above the chat box; `configs/real/quick_actions.yaml`): **Stand** runs the existing
-  `g1_task.sh start` (WALK=1 controller: the robot goes to the policy's standing pose; no reference motion, so the
-  sim gate has nothing to check, which the card says). **Raise right arm** builds a short joint-space reference from
-  the bank stance to the configured right-arm targets (min-jerk ramp, hold), exported and checked like a press, then
-  sim-gated, approved and pushed / streamed like any plan. Both go through approval mode. The arm targets are a first
-  guess: check the sim gate's video before approving the execution.
+  `g1_task.sh start` (WALK=1 controller: the robot goes to the policy's standing pose): approval only. **Raise right
+  arm** builds a short joint-space reference from the bank stance to the configured right-arm targets (min-jerk ramp,
+  hold), exported and checked like a press (joint limits, speed, gantry), then approved and pushed / streamed like any
+  plan. The arm targets are a first guess. In a dry run there is no deploy writer, so no reference folder is written;
+  the verdict says so and reports the export checks (dry run 2026-12-10: checks PASS, 0 joint-limit violations, peak
+  joint speed 1.66 rad/s against the 3.0 rad/s limit).
 * **Robot head camera (right)**: the D435i colour image, continuously (MJPEG at `real.camera_fps`, default 5 fps).
 * **Stop run** kills the run process (its process group only).
 
@@ -266,7 +274,8 @@ else opens the camera; the joint state comes from `g1_task.sh capture-lowstate` 
 
 **Dry run first.** `--real --dry-run` needs nothing but this checkout: the frame is the synthetic scene, or
 `--set real.dry_run_frames=runs/real/<an earlier capture>` for a recorded `rgbd.npz` (+ `lowstate.npz`); no deploy
-writer, no sim gate, nothing is sent. Approval cards, sensor cards and the event stream are the same as for real.
+writer, no sim check, nothing is sent. Approval cards (shown when the export checks pass), sensor cards and the event
+stream are the same as for real.
 
 ## 4. Step by step, with a check after each stage
 
@@ -360,7 +369,10 @@ Pass:
 
 Note the `RUN` id; the next stages use it as `<run>`.
 
-### Stage 4. Plan (perception -> agent -> grounding -> API-1 -> export -> sim gate)
+### Stage 4. Plan (perception -> agent -> grounding -> API-1 -> export -> [sim gate])
+
+The sim gate below runs only when `sim_gate.enabled` is true in `configs/real/g1_real.yaml` (default **false**), and
+it is advisory: `GATE FAIL` is printed with the numbers, it no longer refuses the plan or the push.
 
 ```bash
 scripts/real/g1_task.sh plan <run> "touch the orange box"

@@ -59,6 +59,7 @@ Errors never cross a module boundary as bare exceptions: they come back as an `E
 | [eval](modules/eval.md) | metrics, statistics, gates, experiment protocol and sweep runner, figures, regression | any |
 | [deploy](modules/deploy.md) | ZMQ reference publisher and read-only controller telemetry recorder | any (CPU) |
 | [ui](modules/ui.md) | agent UI: replay a run's events in the browser (chat cards per tool call, "why?", detector chips, 2D scene, video) | sonic (fastapi, uvicorn) |
+| [library](modules/library.md) | skill library: `library/*.yaml` catalogue (sensors, perception), `@register(entry_id, backend)` registry, Claude tools derived from it, provenance | any (CPU) |
 | [real](modules/real.md) | camera and low-state capture, bank-based standing press, SONIC folder export and sim-to-sim checks ; Inspire hand bring-up tools (`scripts/real/hand_task.sh`, [inspire_hands.md](inspire_hands.md)) | planning on CPU, simulator on GPU; hand tools: Python 3.8+ stdlib |
 
 Other top-level folders: `configs/` (every tunable number), `services/motiongen_server/` (API-1 launcher),
