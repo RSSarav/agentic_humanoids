@@ -868,8 +868,8 @@ floor basket beside the table) swept the held cube 218 / 48.5 mm into the table 
 was clear). The attach cube went through the table unnoticed. `place.path_table_margin_m` (0.01) now checks every carry;
 `place.retreat_margin_m` (0.04) re-plans a hitting carry in two stages (pull the held object straight back behind the
 table edge at carry height, then the release move; `extra.place_carry`). Offline on the failing L0 s0 state the lowest
-release went from 233 mm into the table to clear. v5: 8 of 9 places in each mode used the retreat carry; physics place
-4/9 -> 6/9.
+release went from 233 mm into the table to clear. v5: the retreat carry was used in 6 of 6 physics places that reached a
+release (L0, L2) and 5 of 6 attach places (L2 s1's direct carry was clear); physics place 4/9 -> 6/9.
 
 **Sort (t200_sort, layout 0, seeds 0-2, same code, mode read from each run's `config_snapshot.json`):**
 
