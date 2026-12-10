@@ -49,14 +49,17 @@ def finger_joints_all(cfg: InspireHandConfig) -> list[str]:
     return [n for s in SIDES for n in all_joint_names(s, cfg)]
 
 
-def open_pose(cfg: InspireHandConfig) -> dict[str, float]:
-    """Joint angles of both hands at ``open_registers``.
+def open_pose(cfg: InspireHandConfig, margin: float = 1e-3) -> dict[str, float]:
+    """Joint angles of both hands at ``open_registers``, actuated joints kept ``margin`` inside their limits (Isaac Lab
+    rejects a default position on a limit: measured, thumb_1 at its upper limit 1.1641 read 1.164 not in [0, 1.164]).
 
     Example:
         >>> p = open_pose(InspireHandConfig.from_yaml()); round(p["right_thumb_1_joint"], 4), p["left_index_2_joint"]
-        (1.1641, 0.0)
+        (1.164, 0.0)
     """
-    q = full_targets(registers_to_radians(cfg.open_registers, cfg), cfg)
+    lo = np.array([cfg.actuated[r].lower for r in REGISTERS]) + margin
+    hi = np.array([cfg.actuated[r].upper for r in REGISTERS]) - margin
+    q = full_targets(np.clip(registers_to_radians(cfg.open_registers, cfg), lo, hi), cfg)
     return {n: float(v) for s in SIDES for n, v in zip(all_joint_names(s, cfg), q)}
 
 
