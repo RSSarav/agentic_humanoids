@@ -138,10 +138,11 @@ def test_perceive_writes_a_trace_and_emits_it(ws_env):
     env, em, d = ws_env
     env.perceive()
     kinds = [e.kind for e in em.sink.events]
-    assert kinds[-2:] == ["perception_result", "perception_trace"]
-    tr = em.sink.events[-1]
+    i = kinds.index("perception_result")
+    assert kinds[i + 1] == "perception_trace"  # skill_stage / sensor_call (UI pipeline stages) may follow
+    tr = em.sink.events[i + 1]
     assert tr.backend == "hsv_ransac" and (d / tr.files["frame"]).is_file() and tr.n_objects == 3
-    assert em.sink.events[-2].image == tr.files["overlay"]
+    assert em.sink.events[i].image == tr.files["overlay"]
 
 
 def test_place_runs_the_camera_check_and_hides_the_sim_verdict(ws_env):

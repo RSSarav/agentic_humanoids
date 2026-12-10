@@ -102,7 +102,7 @@ def test_agent_view_equals_main_before_g1():
 
 
 #: P1 camera tools the sort loop offers on top of the pre-G1 snapshot (sort.agent.loop_set in configs/orchestrator_pick.yaml)
-P1_SORT_TOOLS = ("locate", "inspect")
+P1_SORT_TOOLS = ("locate", "inspect", "verify_placed")  # verify_placed: wave6 camera completion check
 
 
 @pytest.mark.parametrize("name", ["loop_tools_isaac_sort", "loop_tools_with_wrist", "loop_tools_with_free_motion",
