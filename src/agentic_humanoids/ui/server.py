@@ -66,7 +66,7 @@ Example (needs ``fastapi`` + ``httpx``, present in ``.envs/sonic``)::
 Live (the run folder may still be empty; here a finished fixture is watched)::
 
     >>> live = TestClient(create_app(repo_root() / "tests/fixtures/ui/sort3_out_of_reach", live=True))
-    >>> with live.websocket_connect("/ws?resume_from=52") as ws:
+    >>> with live.websocket_connect("/ws?resume_from=61") as ws:
     ...     msgs = [ws.receive_json() for _ in range(4)]
     >>> [m["type"] for m in msgs], msgs[0]["mode"], msgs[3]["finished"]
     (['hello', 'event', 'event', 'end'], 'live', True)

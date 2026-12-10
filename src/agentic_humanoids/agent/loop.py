@@ -42,7 +42,7 @@ for a skill, the API-2 detail (executor path, profiles, files) is on the nested 
     >>> em = EventEmitter(MemorySink(), "r1")
     >>> res = AgentLoop(SortPolicyProvider(), events=em).run("sort the cubes", FakeSortExecutor())
     >>> evs = em.sink.events; [e.kind for e in evs[:4]], evs[-1].kind, evs[-1].success, check_invariants(evs)
-    (['session_state', 'user_message', 'perception_result', 'tool_call_start'], 'task_complete', True, [])
+    (['session_state', 'user_message', 'perception_result', 'agent_prompt'], 'task_complete', True, [])
 """
 
 from __future__ import annotations

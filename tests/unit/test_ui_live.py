@@ -136,7 +136,7 @@ def test_live_summary_cameras_and_videos(tmp_path):
     s = c.get("/api/run").json()
     assert s["mode"] == "live" and s["finished"] is False and s["n_events"] == 0
     assert [x["name"] for x in s["cameras"]] == ["world", "closeup"] and s["cameras"][0]["url"] == "/live/mjpeg/world"
-    assert sorted(s["config"]) == ["canvas", "live", "replay"]
+    assert sorted(s["config"]) == ["canvas", "live", "replay", "skills"]
     (run / "video" / "world_camera.mp4").write_bytes(b"mp4")
     assert [v["name"] for v in c.get("/api/run").json()["videos"]] == ["world_camera.mp4"]
     assert abs(c.get("/api/time").json()["t"] - time.time()) < 5
