@@ -395,6 +395,10 @@ class RealPressExecutor:
         t0 = time.time()
         if req.skill_id == self.cfg.walk.skill_id:
             return self._walk(req, k, t0)
+        if req.skill_id == self.cfg.press_point.skill_id:  # scripted press of a camera point: real.press_point
+            from agentic_humanoids.real.press_point import plan_press_point_step
+
+            return plan_press_point_step(self, req, k, t0)
         if req.skill_id == self.cfg.pick.skill_id:  # pick with the Inspire hand: real.pick_step
             from agentic_humanoids.real.pick_step import plan_pick_step
 

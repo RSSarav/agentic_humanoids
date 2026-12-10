@@ -532,6 +532,26 @@ class EncoderCfg(_M):
         return self
 
 
+class PressPointCfg(_M):
+    """``press_point`` (``real.press_point``): the scripted press of a point the head camera sees. No agent: observe
+    the point, walk if it is out of reach and look again, plan the press with the straight approach and the reach
+    servo, play it. ``button_extents_m`` is the volume assumed behind the seen point ([depth, width, height], the point
+    at the centre of its near face): what the plan check and the touch score treat as the object.
+    """
+
+    skill_id: str = "press_point"
+    button_extents_m: list[float] = Field(default=[0.10, 0.10, 0.10], min_length=3, max_length=3)
+    approach: bool = True  # executor.approach on for this skill
+    servo: bool = True  # executor.servo on for this skill
+    require_approach: bool = True  # a plan whose straight approach could not be shaped is refused (walk closer instead)
+    max_walks: int = Field(default=2, ge=0, le=4)  # walk, look again, walk again
+    walk_overrides: list[str] = []  # configs/walk.yaml key=value, after walk.overrides
+    walk_goal_x_m: list[float] = [0.30, 0.26, 0.22, 0.34]  # hand-target x after a walk: the first from which the point can be pressed
+    min_depth_m: float = Field(default=0.15, gt=0.0)  # camera depth of the point: closer / farther is not a measurement
+    max_depth_m: float = Field(default=3.0, gt=0.0)
+    image_margin_px: float = Field(default=8.0, ge=0.0)  # the point must be this far inside the image
+
+
 class RealConfig(_M):
     """Whole ``configs/real/g1_real.yaml``."""
 
@@ -553,6 +573,7 @@ class RealConfig(_M):
     pick_bimanual: PickBimanualCfg = PickBimanualCfg()  # two-hand variant of the pick (real.pick_bimanual)
     touch: TouchCfg = TouchCfg()
     encoders: EncoderCfg = EncoderCfg()
+    press_point: PressPointCfg = PressPointCfg()
 
 
 def load_real_config(path: str | Path | None = None, overrides: dict | None = None) -> RealConfig:
