@@ -40,4 +40,3 @@ ignore_phrases: [right in front, right now, right away, right there, right next]
 clause_separators: [" and then ", ", then ", " then ", ";"]
 paths:
   golden_dir: tests/data/agent_golden
-  semantics: configs/skill_semantics.yaml

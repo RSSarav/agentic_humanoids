@@ -8,12 +8,21 @@ outputs of the old ids are unchanged; the kind registry only replaces the ``if s
 | ``walk`` | ``orchestrator.walk.execute_walk_skill`` | a finite target |
 | ``named_clip`` | ``orchestrator.play_motion.execute_play_motion`` | ``validate_play_motion`` |
 | ``ready`` | :func:`~.ready.execute_return_to_ready` | none |
+| ``mechanical`` | ``orchestrator.wrist.execute_rotate_wrist`` (``rotate_wrist``) | ``validate_rotate_wrist`` (also before running) |
+| ``walk_bank_step`` | ``orchestrator.pick.shift_stance.execute_shift_stance`` (``shift_stance``) | ``validate_shift_stance`` (also before running) |
+
+``mechanical`` and ``walk_bank_step`` replace the import-time ``register_skill_executor`` registrations of
+``rotate_wrist`` / ``shift_stance`` (ticket G1: the catalogue's ``executor.kind`` decides the dispatch). They validate
+then run exactly as the override layer did, so the results are the same; only ``why.executor`` of a ``skill_result``
+event changes, from ``skill_executors:<id>`` to the kind name.
 
 Example:
     >>> from agentic_humanoids.orchestrator.executors import get_executor_kind
     >>> from agentic_humanoids.schemas import SkillRequest
     >>> get_executor_kind("walk").validate(SkillRequest(skill_id="walk_to"), {}, None)[1].detail["reason"]
     'missing_target'
+    >>> get_executor_kind("walk_bank_step").validate(SkillRequest(skill_id="shift_stance"), {}, None)[1].detail["reason"]
+    'missing_argument'
 """
 
 from __future__ import annotations
@@ -88,6 +97,53 @@ def _ready_run(req: Any, runtime: Any, params: dict, *, run_dir=None, **_: Any) 
     return execute_return_to_ready(req, runtime, run_dir=run_dir)
 
 
+def _validated(validate: Any, run: Any) -> Any:
+    """Kind ``run`` that checks the request first (as the override layer did): an ``ERROR`` result on a bad request."""
+
+    def _run(req: Any, runtime: Any, params: dict, *, run_dir=None, **_: Any) -> Any:
+        from agentic_humanoids.orchestrator.execute_skill import _result
+        from agentic_humanoids.schemas import ExecutionStatus
+
+        err = validate(req)
+        if err is not None:
+            return _result(req, ExecutionStatus.ERROR, error=err)
+        return run(req, runtime, run_dir=run_dir)
+
+    return _run
+
+
+def _as_kind_validate(validate: Any) -> Any:
+    def _v(req: Any, params: dict, registry: Any) -> tuple[str | None, Any]:
+        e = validate(req)
+        return (None, e) if e is not None else (req.skill_id, None)
+
+    return _v
+
+
+def _wrist_validate(req: Any) -> Any:
+    from agentic_humanoids.orchestrator.wrist import validate_rotate_wrist
+
+    return validate_rotate_wrist(req)
+
+
+def _wrist_run(req: Any, runtime: Any, *, run_dir=None) -> Any:
+    from agentic_humanoids.orchestrator.wrist import execute_rotate_wrist
+
+    return execute_rotate_wrist(req, runtime, run_dir=run_dir)
+
+
+def _step_validate(req: Any) -> Any:
+    from agentic_humanoids.orchestrator.pick.shift_stance import validate_shift_stance
+
+    return validate_shift_stance(req)
+
+
+def _step_run(req: Any, runtime: Any, *, run_dir=None) -> Any:
+    from agentic_humanoids.orchestrator.pick.shift_stance import execute_shift_stance
+
+    return execute_shift_stance(req, runtime, run_dir=run_dir)
+
+
 BUILTIN_KINDS = [
     ExecutorKind("generated_reach", needs_target=True, run=_gr_run, validate=_gr_validate,
                  doc="API-1 clip re-planned in the measured pelvis frame (press, or the attachment-grasp pick)"),
@@ -95,6 +151,10 @@ BUILTIN_KINDS = [
     ExecutorKind("walk", needs_target=True, run=_walk_run, validate=_walk_validate, doc="SONIC planner walk"),
     ExecutorKind("named_clip", needs_target=False, run=_clip_run, validate=_clip_validate, doc="named SONIC example clip"),
     ExecutorKind("ready", needs_target=False, run=_ready_run, validate=_owned, doc="return to the ready posture"),
+    ExecutorKind("mechanical", needs_target=False, run=_validated(_wrist_validate, _wrist_run),
+                 validate=_as_kind_validate(_wrist_validate), doc="joint-space wrist rotation from the current pose"),
+    ExecutorKind("walk_bank_step", needs_target=False, run=_validated(_step_validate, _step_run),
+                 validate=_as_kind_validate(_step_validate), doc="one step from the measured walk-clip bank"),
 ]  # fmt: skip
 
 for _k in BUILTIN_KINDS:

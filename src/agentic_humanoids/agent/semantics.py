@@ -1,10 +1,11 @@
-"""Agent-facing skill view: ``skills.yaml`` (motiongen) merged with ``skill_semantics.yaml`` (agent).
+"""Agent-facing skill view, read from the skill catalogue ``configs/skills.yaml`` (the one source; ticket G1).
 
-The registry owns generation/execution facts (status, description, aliases, ranges); the semantics file owns
-``requires`` / ``effects`` / ``accepts_classes`` / ``agent_enabled`` and, for object-less parametric skills
-(``rotate_wrist``), ``arguments`` (the JSON-schema properties of the loop tool). The LLM never authors any of them.
-If ``configs/skills.yaml`` is missing, a small built-in list is used (press_button, press_button_stand, reach,
-pick_side_table, kick_ball, sit, place) so the module stays usable and testable.
+Each catalogue entry gives the agent its id, status, aliases, playback range (``executor``), the tool text
+(``agent.description``), the p0 switch (``agent.enabled``) and its planning semantics (``semantics``:
+``accepts_classes``, ``requires`` / ``effects`` in the catalogue's closed predicate vocabulary, and ``arguments`` /
+``arguments_required`` / ``deployment_only``). The LLM never authors any of them. Before G1 the semantics lived in a
+second file, ``configs/skill_semantics.yaml``, ANDed with the catalogue's flag; that file is gone and there is no
+fallback: a missing or invalid catalogue raises.
 
 Example:
     >>> from agentic_humanoids.agent.semantics import load_agent_registry
@@ -13,32 +14,18 @@ Example:
     ['press_button', 'press_button_stand', 'play_motion']
     >>> sorted(load_agent_registry("all_skills").get("place").requires)[:2]
     ['holding(*)', 'reachable($obj)']
-    >>> load_agent_registry("all_skills").get("place").in_registry
-    False
+    >>> load_agent_registry("all_skills").get("place").status, reg.source
+    ('planned', 'skills.yaml')
 """
 
 from __future__ import annotations
 
-import hashlib
 from dataclasses import dataclass, field
 from pathlib import Path
 
-import yaml
-
-from agentic_humanoids.agent.config import repo_root
 from agentic_humanoids.agent.predicates import DEFAULT_ARITY, parse_predicate
 
-__all__ = ["AgentSkill", "AgentRegistry", "load_agent_registry", "BUILTIN_SKILLS"]
-
-#: Used only when configs/skills.yaml is absent: (status, in_registry description).
-BUILTIN_SKILLS: dict[str, dict] = {
-    "press_button": {"status": "supported", "description": "Walk up to a wall button (about 1.4 to 1.8 m ahead) and press it with the right hand.", "aliases": ["press the button"]},
-    "press_button_stand": {"status": "supported", "description": "Stand in place and press a nearby wall button (about 0.35 to 0.45 m in front) with the right hand.", "aliases": ["press button standing"]},
-    "reach": {"status": "experimental", "description": "Reach the right hand to a point and hold.", "aliases": ["reach to the point"]},
-    "pick_side_table": {"status": "experimental", "description": "Walk to a side table and pick up a cup.", "aliases": []},
-    "kick_ball": {"status": "unsupported", "description": "Kick a ball with the right foot.", "aliases": ["kick"]},
-    "sit": {"status": "unsupported", "description": "Walk to a chair and sit.", "aliases": ["sit down"]},
-}  # fmt: skip
+__all__ = ["AgentSkill", "AgentRegistry", "load_agent_registry"]
 
 
 @dataclass(frozen=True)
@@ -54,15 +41,15 @@ class AgentSkill:
     skill_id: str
     description: str
     status: str  # supported | experimental | unsupported | planned
-    in_registry: bool  # present in skills.yaml (False => plan-only, nothing can execute it)
+    in_registry: bool  # present in skills.yaml (always True since G1; kept for callers that patch it)
     accepts_classes: tuple[str, ...]
     requires: tuple[str, ...]
     effects: tuple[str, ...]
     slow_down_range: tuple[float, float] = (1.0, 3.0)
     aliases: tuple[str, ...] = ()
-    agent_enabled: bool = False  # p0 flag (semantics AND registry)
+    agent_enabled: bool = False  # p0 flag (catalogue ``agent.enabled``)
     takes_motion: bool = False  # registry target_kind == named_clip: takes ``Subgoal.motion`` (a clip name), no object
-    deployment_only: bool = False  # semantics ``deployment_only``: needs a runtime capability (walk_to: SONIC planner);
+    deployment_only: bool = False  # catalogue ``semantics.deployment_only``: needs a runtime capability (walk_to: SONIC planner);
     #                               visible only when a deployment enables it, never through the ``all_skills`` profile
     arguments: dict | None = field(default=None, compare=False, hash=False)  # semantics ``arguments``: JSON-schema
     #   properties of an object-less parametric skill (rotate_wrist: side, axis, angle_deg, target_deg); a loop tool only
@@ -98,7 +85,8 @@ class AgentSkill:
 
     @property
     def executable(self) -> bool:
-        """True if an executor could run it today (in the registry and not ``unsupported``).
+        """True if the catalogue status is ``supported`` or ``experimental`` (``planned`` / ``unsupported`` are
+        plan-only for the plan-mode validator).
 
         Example:
             >>> r = load_agent_registry("all_skills")
@@ -136,7 +124,12 @@ class AgentRegistry:
     warnings: list[str] = field(default_factory=list)
 
     def exists(self, skill_id: str) -> bool:
-        """Known to the registry or the semantics file (whether or not enabled)."""
+        """Known to the catalogue (whether or not enabled).
+
+        Example:
+            >>> load_agent_registry("p0").exists("place"), load_agent_registry("p0").exists("fly")
+            (True, False)
+        """
         return skill_id in self.skills
 
     def is_enabled(self, skill_id: str) -> bool:
@@ -155,7 +148,12 @@ class AgentRegistry:
                                                 and not s.takes_arguments))  # fmt: skip
 
     def get(self, skill_id: str) -> AgentSkill:
-        """Skill by canonical id (KeyError if unknown)."""
+        """Skill by canonical id (KeyError if unknown).
+
+        Example:
+            >>> load_agent_registry("p0").get("play_motion").takes_motion
+            True
+        """
         return self.skills[skill_id]
 
     def enabled_ids(self) -> list[str]:
@@ -168,7 +166,12 @@ class AgentRegistry:
         return [k for k in self.skills if self.is_enabled(k)]
 
     def enabled(self) -> list[AgentSkill]:
-        """Enabled skills in registry order."""
+        """Enabled skills in registry order.
+
+        Example:
+            >>> [s.skill_id for s in load_agent_registry("p0").enabled()][:1]
+            ['press_button']
+        """
         return [self.skills[k] for k in self.enabled_ids()]
 
     def with_profile(self, profile: str) -> AgentRegistry:
@@ -181,107 +184,38 @@ class AgentRegistry:
         return AgentRegistry(self.skills, profile, self.source, self.version, self.warnings)
 
 
-def _slow_range(spec) -> tuple[float, float]:
-    r = getattr(spec, "slow_down_range", None)
-    return (float(r[0]), float(r[1])) if r else (1.0, 3.0)
+def load_agent_registry(profile: str = "p0", skills_path: str | Path | None = None) -> AgentRegistry:
+    """Build the :class:`AgentRegistry` from the skill catalogue (``configs/skills.yaml``, or ``skills_path``).
 
-
-def load_agent_registry(
-    profile: str = "p0",
-    skills_path: str | Path | None = None,
-    semantics_path: str | Path | None = None,
-) -> AgentRegistry:
-    """Merge ``skills.yaml`` and ``skill_semantics.yaml`` into an :class:`AgentRegistry`.
-
-    ``skills_path`` may point to a non-existent file to force the built-in fallback.
-    Every predicate in the semantics file is validated against the closed vocabulary at load time.
+    Every ``requires`` / ``effects`` predicate is validated against the catalogue's ``predicates`` vocabulary (plus
+    :data:`~agentic_humanoids.agent.predicates.DEFAULT_ARITY`) at load time; ``version`` is the first 16 hex digits of
+    the catalogue's sha256.
 
     Example:
-        >>> r = load_agent_registry("p0", skills_path="/nonexistent/skills.yaml")
-        >>> (r.source, r.enabled_ids())
-        ('builtin', ['press_button', 'press_button_stand'])
+        >>> r = load_agent_registry("all_skills")
+        >>> (r.source, len(r.skills), r.get("rotate_wrist").arguments_required)
+        ('skills.yaml', 14, ('side', 'axis'))
     """
+    from agentic_humanoids.skills.catalogue import load_catalogue
+
     if profile not in ("p0", "all_skills"):
         raise ValueError(f"unknown registry profile {profile!r}")
-    sem_path = Path(semantics_path or repo_root() / "configs" / "skill_semantics.yaml")
-    sem = yaml.safe_load(sem_path.read_text())
-    arity = {**DEFAULT_ARITY, **sem.get("predicates", {})}
-    sem_skills: dict = sem.get("skills", {})
-    warnings: list[str] = []
-
-    reg_specs: dict[str, object] = {}
-    named_clip = (
-        "named_clip"  # == motiongen.registry.NAMED_CLIP (re-read below when the registry imports)
-    )
-    source = "builtin"
-    version = hashlib.sha256(sem_path.read_bytes()).hexdigest()[:16]
-    sk_path = Path(skills_path) if skills_path else None
-    try:
-        from agentic_humanoids.motiongen.registry import (
-            NAMED_CLIP,
-            default_skills_path,
-            load_registry,
-        )
-
-        named_clip = NAMED_CLIP
-
-        p = sk_path or default_skills_path()
-        if Path(p).exists():
-            r = load_registry(p)
-            reg_specs = dict(r.skills)
-            source = "skills.yaml"
-            version = f"{r.version[:16]}+{version}"
-    except Exception as exc:  # registry owned by motiongen; tolerate absence/format drift
-        warnings.append(f"skills.yaml not usable ({type(exc).__name__}); using built-in skill list")
-        reg_specs = {}
-        source = "builtin"
-
+    cat = load_catalogue(skills_path)
+    arity = {**DEFAULT_ARITY, **cat.predicates}
     skills: dict[str, AgentSkill] = {}
-    ids = list(reg_specs) if reg_specs else list(BUILTIN_SKILLS)
-    for extra in sem_skills:  # semantics-only (planned) skills such as `place`
-        if extra not in ids:
-            ids.append(extra)
-    for sid in ids:
-        sm = sem_skills.get(sid, {})
-        for text in [*sm.get("requires", []), *sm.get("effects", [])]:
+    for sid, spec in cat.skills.items():
+        sm = spec.semantics
+        for text in [*sm.requires, *sm.effects]:
             parse_predicate(text, arity)
-        spec = reg_specs.get(sid)
-        if spec is not None:
-            status = spec.status
-            desc = (spec.agent or {}).get("description") or sm.get("description") or sid
-            aliases = tuple(getattr(spec, "aliases", []) or [])
-            reg_enabled = bool(spec.agent_enabled) and spec.status != "unsupported"
-            in_reg, srange = True, _slow_range(spec)
-            takes_motion = getattr(spec, "target_kind", None) == named_clip
-        elif sid in BUILTIN_SKILLS and not reg_specs:
-            b = BUILTIN_SKILLS[sid]
-            status, desc, aliases = b["status"], b["description"], tuple(b["aliases"])
-            reg_enabled = status == "supported"
-            in_reg, srange, takes_motion = True, (1.0, 3.0), False
-        else:  # planned: not in skills.yaml
-            status, desc, aliases = "planned", sm.get("description", sid), ()
-            reg_enabled, in_reg, srange, takes_motion = False, False, (1.0, 3.0), False
-        arguments = sm.get("arguments")
-        if arguments is not None and (not isinstance(arguments, dict) or not all(isinstance(v, dict) for v in arguments.values())):
-            raise ValueError(f"{sid}: semantics 'arguments' must map names to JSON-schema dicts")
-        required = sm.get("arguments_required")
-        if required is not None and (arguments is None or not set(required) <= set(arguments)):
-            raise ValueError(f"{sid}: semantics 'arguments_required' must name entries of 'arguments' (got {required})")
-        if required and sm.get("accepts_classes", ["*"]):  # an object skill's arguments are optional "how" choices
-            raise ValueError(f"{sid}: an object skill's 'arguments' are optional (no 'arguments_required')")
-        if sid not in sem_skills:
-            warnings.append(f"{sid}: no entry in skill_semantics.yaml (disabled for the agent)")
-        enabled = bool(sm.get("agent_enabled", False)) and reg_enabled
-        if bool(sm.get("agent_enabled", False)) and not reg_enabled:
-            warnings.append(f"{sid}: agent_enabled in semantics but vetoed by the registry")
+        ex = spec.executor
+        srange = (float(ex.slow_down_range[0]), float(ex.slow_down_range[1])) if ex is not None else (1.0, 3.0)
         skills[sid] = AgentSkill(
-            skill_id=sid, description=desc, status=status, in_registry=in_reg,
-            takes_motion=takes_motion,
-            accepts_classes=tuple(sm.get("accepts_classes", ["*"])),
-            requires=tuple(sm.get("requires", [])), effects=tuple(sm.get("effects", [])),
-            slow_down_range=srange, aliases=aliases, agent_enabled=enabled,
-            deployment_only=bool(sm.get("deployment_only", False)),
-            arguments=None if arguments is None else {k: dict(v) for k, v in arguments.items()},
-            arguments_required=None if required is None else tuple(required),
+            skill_id=sid, description=spec.agent.description or sid, status=spec.status, in_registry=True,
+            takes_motion=spec.target.kind == "named_clip",
+            accepts_classes=tuple(sm.accepts_classes), requires=tuple(sm.requires), effects=tuple(sm.effects),
+            slow_down_range=srange, aliases=tuple(spec.aliases), agent_enabled=bool(spec.agent.enabled),
+            deployment_only=sm.deployment_only,
+            arguments=None if sm.arguments is None else {k: dict(v) for k, v in sm.arguments.items()},
+            arguments_required=None if sm.arguments_required is None else tuple(sm.arguments_required),
         )  # fmt: skip
-    return AgentRegistry(skills, profile, source, version, warnings)
+    return AgentRegistry(skills, profile, "skills.yaml", cat.version[:16], [])

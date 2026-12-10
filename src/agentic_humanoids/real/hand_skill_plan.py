@@ -96,7 +96,7 @@ def hand_skills(library: GraspLibrary | None = None) -> list[dict[str, Any]]:
 
     For a keyword provider: ``skill_id`` and ``aliases``. For an LLM provider: ``description``, ``when_to_choose`` and
     ``parameters`` (a JSON-schema object; every parameter is optional). ``action`` is the robot / schedule action;
-    ``requires`` / ``effects`` use the predicate vocabulary of ``configs/skill_semantics.yaml``.
+    ``requires`` / ``effects`` use the predicate vocabulary of ``configs/skills.yaml`` (``predicates``).
 
     Example:
         >>> close, open_ = hand_skills()

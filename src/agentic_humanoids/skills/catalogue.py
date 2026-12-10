@@ -1,6 +1,9 @@
 """Skill catalogue (plan_generalist_mvp M1): ``configs/skills.yaml`` version 2 -> validated SkillSpec v2 entries.
 
-The catalogue is the single source of truth for skills. Each entry is a
+The catalogue is the single source of truth for skills: skill ids, generation, the executor kind API-2 dispatches on
+(``orchestrator.executors``), the detector, and everything the agent sees (``agent`` + ``semantics``, read by
+``agent.semantics.load_agent_registry``; ticket G1 merged the former ``configs/skill_semantics.yaml`` and
+``configs/orchestrator_executors.yaml`` into it). Each entry is a
 :class:`agentic_humanoids.schemas.skill.SkillSpec`; motion presets resolve against
 ``configs/motiongen/constraint_presets.yaml``. :func:`legacy_view` turns an entry into the version-1 registry object
 (:class:`agentic_humanoids.motiongen.registry.SkillSpec`) so every existing caller keeps working unchanged while the
@@ -9,7 +12,7 @@ generic path lands (M2 replaces the callers). Pure python (pydantic + pyyaml): i
 Example:
     >>> cat = load_catalogue()
     >>> len(cat.skills), cat.get("press_button").motion.preset, cat.get("rotate_wrist").executor.kind
-    (11, 'wrist_press', 'mechanical')
+    (14, 'wrist_press', 'mechanical')
     >>> lv = legacy_view(cat.get("pick_side_table"), cat)
     >>> lv.variant, lv.variants, lv.hint_template, lv.controlled_joints
     ('approach', ['approach', 'stand'], 'wrist_hold_lift', [21, 19])
@@ -55,12 +58,13 @@ def default_catalogue_path() -> Path:
 
 class Catalogue:
     """Loaded catalogue: ``skills`` ``{id: SkillSpec}`` in file order, ``presets`` ``{name: ConstraintPreset}``,
-    ``version`` (sha256 of the catalogue bytes) and ``source``.
+    ``version`` (sha256 of the catalogue bytes), ``source`` and ``predicates`` (the agent's closed predicate
+    vocabulary ``{name: arity}``, used by every skill's ``semantics.requires`` / ``effects``).
 
     Example:
         >>> cat = load_catalogue()
-        >>> cat.get("turn the wrist").id, cat.get("kick").id
-        ('rotate_wrist', 'kick_ball')
+        >>> cat.get("turn the wrist").id, cat.get("kick").id, cat.predicates["holding"]
+        ('rotate_wrist', 'kick_ball', 1)
         >>> try:
         ...     cat.get("fly")
         ... except AHError as e:
@@ -69,11 +73,12 @@ class Catalogue:
     """
 
     def __init__(self, skills: dict[str, SkillSpec], presets: dict[str, ConstraintPreset], version: str,
-                 source: Path):
+                 source: Path, predicates: dict[str, int] | None = None):
         self.skills = skills
         self.presets = presets
         self.version = version
         self.source = source
+        self.predicates = dict(predicates or {})  # agent predicate vocabulary {name: arity} (top-level ``predicates``)
         self._alias = {a.lower(): sid for sid, s in skills.items() for a in [sid, *s.aliases]}
 
     def get(self, skill_id: str) -> SkillSpec:
@@ -133,7 +138,10 @@ def catalogue_from_doc(doc: Any, raw: bytes, source: Path, presets_path: str | P
     if not isinstance(doc, dict) or doc.get("version") != 2:
         raise ValueError(f"{source}: not a version-2 skill catalogue (top-level 'version: 2' missing)")
     skills = {sid: SkillSpec.model_validate({"id": sid, **body}) for sid, body in (doc.get("skills") or {}).items()}
-    return Catalogue(skills, load_presets(presets_path), hashlib.sha256(raw).hexdigest(), Path(source))
+    preds = doc.get("predicates") or {}
+    if not isinstance(preds, dict) or not all(isinstance(v, int) and v >= 0 for v in preds.values()):
+        raise ValueError(f"{source}: 'predicates' must map predicate names to arities (ints >= 0)")
+    return Catalogue(skills, load_presets(presets_path), hashlib.sha256(raw).hexdigest(), Path(source), preds)
 
 
 def legacy_view(spec: SkillSpec, catalogue: Catalogue | None = None) -> Any:

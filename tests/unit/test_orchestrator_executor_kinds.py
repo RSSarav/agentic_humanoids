@@ -1,6 +1,6 @@
-"""Executor-kind registry of API-2 (plan M4, orchestrator.executors): skill id -> kind from
-configs/orchestrator_executors.yaml; the register_skill_executor override layer wins over the kind; ids outside the map
-keep the press-path errors (UNKNOWN_SKILL vs INVALID_REQUEST skill_not_executable)."""
+"""Executor-kind registry of API-2 (plan M4, orchestrator.executors): skill id -> kind from the catalogue's
+executor.kind (configs/skills.yaml, ticket G1); the register_skill_executor override layer wins over the kind; ids
+without an executor keep the press-path errors (UNKNOWN_SKILL vs INVALID_REQUEST skill_not_executable)."""
 
 from __future__ import annotations
 
@@ -108,25 +108,20 @@ def test_unregistered_kind_is_an_error_result_without_an_emitter():
         register_executor_kind(old, override=True)
 
 
-#: skill id -> (catalogue configs/skills.yaml executor.kind, dispatch configs/orchestrator_executors.yaml kind); documented
-#: in orchestrator/README.md "Which file decides the executor" (the dispatch reads only the second)
-KNOWN_KIND_DIFFERENCES = {
-    "pick_top_table": ("generated_reach", None),
-    "reach": ("generated_reach", None),
-    "rotate_wrist": ("mechanical", None),
-    "place": (None, "engineered_place"),
-    "return_to_ready": (None, "ready"),
-}
-
-
-def test_catalogue_vs_dispatch_kinds_known_differences():
+def test_dispatch_kind_is_the_catalogue_kind_for_every_skill():
+    """G1: one source. Before G1 a second file mapped ids to kinds and five ids differed (pinned here then)."""
     from agentic_humanoids.skills.catalogue import load_catalogue
 
     cat, cfg = load_catalogue(), load_executors_config()
-    diff = {}
-    for sid in sorted(set(cat.skills) | set(cfg.skills)):
-        a = getattr(getattr(cat.skills.get(sid), "executor", None), "kind", None)
-        b = cfg.skills[sid].kind if sid in cfg.skills else None
-        if a != b:
-            diff[sid] = (a, b)
-    assert diff == KNOWN_KIND_DIFFERENCES
+    for sid, spec in cat.skills.items():
+        want = None if spec.executor is None else spec.executor.kind
+        assert (cfg.skills[sid].kind if sid in cfg.skills else None) == want, sid
+    assert kind_for_skill("rotate_wrist")[0].name == "mechanical" and kind_for_skill("shift_stance")[0].name == "walk_bank_step"
+
+
+def test_rotate_wrist_and_shift_stance_kinds_validate_before_running():
+    """The kinds check the request first, as the override layer did (an ERROR result, nothing runs)."""
+    r = execute_skill(SkillRequest(skill_id="shift_stance"), make_fake_runtime())
+    assert r.status.value == "ERROR" and r.error.detail["reason"] == "missing_argument"
+    r = execute_skill(SkillRequest(skill_id="rotate_wrist", options={"side": "middle", "axis": "roll", "angle_deg": 1}), make_fake_runtime())
+    assert r.status.value == "ERROR" and r.error.detail["reason"] == "bad_side"

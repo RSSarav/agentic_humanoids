@@ -1,11 +1,15 @@
-"""Executor-kind registry of API-2 (plan M4): a skill id maps to an executor KIND (``configs/orchestrator_executors.yaml``),
-and the kind runs it. ``execute_skill`` looks up, in this order: the per-skill override layer
-(``orchestrator.skill_executors.register_skill_executor``), then the kind of the skill id, then the press path (ids
-not in the map: registry aliases and the UNKNOWN_SKILL / "not executable" errors are unchanged).
+"""Executor-kind registry of API-2 (plan M4): a skill id maps to an executor KIND, and the kind runs it. The map is the
+``executor`` section (``kind`` + ``params``) of every entry of the skill catalogue ``configs/skills.yaml`` (ticket G1:
+the one source; the former ``configs/orchestrator_executors.yaml`` is gone, its ``ready:`` numbers are the
+``return_to_ready`` executor params). ``execute_skill`` looks up, in this order: the per-skill override layer
+(``orchestrator.skill_executors.register_skill_executor``, for plug-ins and tests), then the catalogue kind of the
+skill id (exact id, no alias), then the press path (ids with no executor: registry aliases and the UNKNOWN_SKILL /
+"not executable" errors are unchanged).
 
 Built-in kinds (:mod:`.builtin`): ``generated_reach`` (press path, or with ``params.grasp`` the attachment-grasp pick),
-``engineered_place``, ``walk``, ``named_clip``, ``ready`` (:mod:`.ready`). A new kind is registered with
-:func:`register_executor_kind` and named in the yaml; registering an existing name needs ``override=True``.
+``engineered_place``, ``walk``, ``named_clip``, ``ready`` (:mod:`.ready`), ``mechanical`` (``rotate_wrist``) and
+``walk_bank_step`` (``shift_stance``). A new kind is registered with :func:`register_executor_kind` and named in a
+catalogue entry; registering an existing name needs ``override=True``.
 
 Example:
     >>> from agentic_humanoids.schemas import ExecutionResult, ExecutionStatus, SkillRequest
@@ -31,7 +35,7 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
-from agentic_humanoids.common.config import ConfigModel, load_config
+from agentic_humanoids.common.config import ConfigError, ConfigModel, apply_overrides
 
 __all__ = ["ExecutorKind", "ExecutorsConfig", "register_executor_kind", "unregister_executor_kind", "get_executor_kind",
            "executor_kinds", "kind_for_skill", "load_executors_config", "mapped_skills"]  # fmt: skip
@@ -42,7 +46,7 @@ class ExecutorKind:
     """One executor kind.
 
     Attributes:
-        name: kind name used in ``configs/orchestrator_executors.yaml``.
+        name: kind name used in ``executor.kind`` of ``configs/skills.yaml``.
         needs_target: the request must carry a target (checked by ``validate`` when it is set).
         run: ``run(req, runtime, params, *, run_dir=None, closed_loop=None, condition=None) -> ExecutionResult``; never raises
             across the API (``execute_skill`` also catches).
@@ -87,7 +91,8 @@ class ReadyCfg(BaseModel):
 
 
 class ExecutorsConfig(ConfigModel):
-    """``configs/orchestrator_executors.yaml``.
+    """API-2 executor map derived from the catalogue: ``skills`` ``{id: {kind, params}}`` (every catalogue entry with
+    an ``executor``) and ``ready`` (the ``return_to_ready`` executor params).
 
     Example:
         >>> load_executors_config().skills["pick_side_table"].params
@@ -101,14 +106,32 @@ class ExecutorsConfig(ConfigModel):
 _KINDS: dict[str, ExecutorKind] = {}
 
 
-def load_executors_config(overrides: list[str] | None = None) -> ExecutorsConfig:
-    """Load ``configs/orchestrator_executors.yaml`` (``key=value`` overrides).
+def load_executors_config(overrides: list[str] | None = None, skills_path: str | None = None) -> ExecutorsConfig:
+    """Build the executor map from the skill catalogue (``configs/skills.yaml`` or ``skills_path``), then apply
+    ``key=value`` overrides (``skills.<id>.kind=...``, ``ready.move_s=...``).
 
     Example:
         >>> load_executors_config(["ready.move_s=2.0"]).ready.move_s
         2.0
+        >>> c = load_executors_config(); c.skills["shift_stance"].kind, c.ready.pose, "kick_ball" in c.skills
+        ('walk_bank_step', 'reference_start', False)
     """
-    return load_config("orchestrator_executors", overrides, model=ExecutorsConfig)  # type: ignore[return-value]
+    from pydantic import ValidationError
+
+    from agentic_humanoids.skills.catalogue import load_catalogue
+
+    cat = load_catalogue(skills_path)
+    doc: dict[str, Any] = {"config_version": 1, "skills": {}, "ready": {}}
+    for sid, spec in cat.skills.items():
+        if spec.executor is not None:
+            doc["skills"][sid] = {"kind": spec.executor.kind, "params": dict(spec.executor.params)}
+            if spec.executor.kind == "ready":
+                doc["ready"] = dict(spec.executor.params)
+    doc = apply_overrides(doc, overrides)
+    try:
+        return ExecutorsConfig.model_validate(doc)
+    except ValidationError as e:
+        raise ConfigError(f"executor map from {cat.source.name} is invalid: {e}") from e
 
 
 @lru_cache(maxsize=1)
@@ -165,18 +188,19 @@ def executor_kinds() -> list[str]:
 
 
 def mapped_skills(cfg: ExecutorsConfig | None = None) -> list[str]:
-    """Skill ids that have an executor kind in the config.
+    """Skill ids that have an executor kind (catalogue entries with an ``executor``).
 
     Example:
-        >>> "return_to_ready" in mapped_skills(), "reach" in mapped_skills()
-        (True, False)
+        >>> "return_to_ready" in mapped_skills(), "reach" in mapped_skills(), "sit" in mapped_skills()
+        (True, True, False)
     """
     return sorted((cfg or _default_config()).skills)
 
 
 def kind_for_skill(skill_id: str, cfg: ExecutorsConfig | None = None) -> tuple[ExecutorKind, dict[str, Any]] | None:
-    """``(kind, params)`` of ``skill_id``, or None (not mapped: the press path decides). A mapped skill whose kind is
-    not registered raises ``KeyError`` (a config error, not a request error).
+    """``(kind, params)`` of ``skill_id`` from the catalogue's ``executor`` section, or None (no executor, or not a
+    catalogue id: the press path decides). A mapped skill whose kind is not registered raises ``KeyError`` (a config
+    error, not a request error).
 
     Example:
         >>> kind_for_skill("pick_ground")[0].name, kind_for_skill("pick_ground")[1]

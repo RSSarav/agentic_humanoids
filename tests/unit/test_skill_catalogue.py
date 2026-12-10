@@ -33,8 +33,12 @@ def cat() -> Catalogue:
     return load_catalogue()
 
 
+#: G1: the engineered skills that were only in configs/skill_semantics.yaml / orchestrator_executors.yaml
+G1_IDS = ["place", "return_to_ready", "shift_stance"]
+
+
 def test_catalogue_has_the_eleven_skills_in_order(cat):
-    assert list(cat.skills) == IDS
+    assert list(cat.skills) == IDS + G1_IDS
     assert yaml.safe_load((REPO / "configs/skills.yaml").read_text())["version"] == 2
 
 
@@ -48,10 +52,13 @@ def test_legacy_view_equals_the_version1_registry_entry(cat, sid):
 
 def test_registry_reads_through_the_legacy_view_and_refs_resolve_identically():
     new, old = load_registry(), load_registry(V1)
-    assert list(new.skills) == list(old.skills)
+    assert list(new.skills) == list(old.skills) + G1_IDS          # G1 appended the three engineered skills
     assert all(new.skills[k] == old.skills[k] for k in old.skills)
-    assert new.validate_refs() == old.validate_refs()
-    assert new.dump()["skills"] == old.dump()["skills"]
+    assert all(new.skills[k].status == "planned" and not new.skills[k].generates for k in G1_IDS)
+    rn, ro = new.validate_refs(), old.validate_refs()
+    assert rn["unresolved"] == ro["unresolved"]
+    assert rn["external"] == ro["external"] + ["place:success_detector=container_rest"]
+    assert {k: v for k, v in new.dump()["skills"].items() if k in old.skills} == old.dump()["skills"]
     assert [s.skill_id for s in new.list(for_agent=True, include_experimental=True)] == [
         s.skill_id for s in old.list(for_agent=True, include_experimental=True)]
     for alias in ("kick", "turn the wrist", "dance", "walk up to", "grab the cup"):
