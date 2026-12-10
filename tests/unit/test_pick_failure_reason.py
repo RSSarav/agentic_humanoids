@@ -90,9 +90,9 @@ def test_no_attach_error_from_the_measured_posture_c_numbers():
     assert "grasp_moment" not in d  # only the listed metric keys
     for s in ("61.4 mm", "85.6 mm", "region 80", "x 0.285 y 0.068 m", "13.4 mm", "left hand"):
         assert s in e.message, (s, e.message)
-    assert "palm min 61.4 mm to object surface (not a region-rule test)" in e.message  # region rule: palm value not compared
+    assert "palm min 61.4 mm to surface (not compared: region rule)" in e.message  # region rule: palm value not compared
     s = pick_failure_error("pick_side_table", "cube_blue", m, {"hand": "left", **attach_limits("surface", False)}).message
-    assert "palm <= 40.0 mm from surface" in s and "not a region-rule test" not in s
+    assert "palm <= 40.0 mm from surface" in s and "not compared" not in s
     assert len(e.message) <= 300  # SkillToolEnv shows the first 300 characters
     assert not any(w in e.message.lower() for w in ("try", "should", "retry", "switch"))  # facts, no advice
 
@@ -101,7 +101,7 @@ def test_transit_failure_reports_one_variant_with_its_own_numbers():
     tried = [{"variant": "level_first", "ik_err_mm": 4.2, "keepout_frames": 6}, {"variant": "pitched_-40", "ik_err_mm": 12.5, "keepout_frames": 2}]
     d = transit_failure(tried, 0.025)
     assert (d["closest_variant"], d["closest_ik_err_mm"], d["closest_keepout_frames"]) == ("pitched_-40", 12.5, 2)
-    assert "pitched_-40, IK 12.5 mm, 2 keep-out frames" in d["message"]
+    assert "pitched_-40 (fewest keep-out frames within the IK limit), IK 12.5 mm, 2 keep-out frames" in d["message"]
     assert "4.2" not in d["message"]  # the earlier message paired level_first's 4.2 mm with pitched_-40's 2 frames
     assert "0 keep-out frames" not in transit_failure(tried, 0.025, gate=False)["message"]
 
