@@ -3,14 +3,20 @@
 No motion, no plan, no sim gate: the live UI (``python -m agentic_humanoids.ui --real``) sends each typed line to
 ``scripts/real/ui_run.py``, which grabs one head-camera frame and lets Claude call **perception primitives** on it, one
 per turn, until it answers (or says the line is an action: then the normal plan -> API-1 -> sim gate -> approval path
-runs). The primitives (texts and arguments: ``configs/real/perception_tools.yaml``; nothing object-specific):
+runs). The primitives are entries of the skill library (texts, arguments, defaults: ``library/perception.yaml``; the
+tool list Claude sees: ``library.tools.ask_tool_specs``; each call goes through ``library.registry.call_entry`` to the
+real backends of ``real.library_backends``, which wrap :class:`Primitives`; nothing object-specific):
 
 * ``detect(phrase, max_n)`` - open-vocabulary boxes + scores (OWLv2 / Grounding DINO; ``configs/perception.yaml``
   ``learned``) -> det ids;
 * ``segment(det_id)`` - SAM 2.1 mask prompted with the box (inner box when SAM returns a fragment) -> mask id;
 * ``deproject(mask_id)`` - 3D point from the D435i's aligned depth (camera frame), distance, valid-depth fraction;
 * ``colour_of(mask_id)`` - dominant colour name of the mask;
-* ``locate(phrase, max_n)`` - the composition of the four.
+* ``locate(phrase, max_n, method, depth_source)`` - the composition of the four; on a retry Claude may switch
+  ``method`` (auto / detect_segment / colour) and ``depth_source`` (sensor / mono).
+
+Every result carries ``_provenance`` (library + entry version, resolved-parameter hash, git sha, model ids); the
+question loop moves it out of what Claude sees into the call record and the ``tool_call_result`` data.
 
 Each call is one ``tool_call_start`` -> ``sensor_call`` (the frame with its boxes / masks / 3D labels, or the values)
 -> ``tool_call_result`` in the chat; Claude's reasoning and answer are ``agent_text``. The models live in the UI server
@@ -48,7 +54,6 @@ __all__ = ["STEP_SCHEMA", "load_tool_specs", "synthetic_rgbd", "frame_from_rgbd"
            "PerceptionService", "LocalPerception", "HttpPerception", "KeywordAsker", "ClaudeAsker", "answer_question",
            "encode_mask", "decode_mask"]  # fmt: skip
 
-TOOLS_YAML = Path(__file__).resolve().parents[3] / "configs/real/perception_tools.yaml"
 STEP_SCHEMA = {"type": "object", "properties": {
     "tool": {"type": "string"}, "arguments": {"type": "object"}, "answer": {"type": "string"}, "reasoning": {"type": "string"}},
     "required": ["tool"]}  # fmt: skip
@@ -63,16 +68,21 @@ SYSTEM = (
 
 
 def load_tool_specs(path: str | Path | None = None) -> dict[str, Any]:
-    """``configs/real/perception_tools.yaml``: ``{"max_steps", "defaults", "tools" {name: {description, arguments,
-    required}}}``.
+    """The question tools: ``{"max_steps", "defaults", "tools" {name: {description, arguments, required}}}`` derived
+    from the skill library (``library.tools.ask_tool_specs``: ``library/perception.yaml`` ``ask`` + entries, real
+    backend). ``path``: a YAML file of that shape instead (tests, experiments).
 
     Example:
         >>> s = load_tool_specs(); sorted(s["tools"]), s["defaults"]["max_n"]
         (['colour_of', 'deproject', 'detect', 'locate', 'segment'], 3)
     """
-    import yaml
+    if path is not None:
+        import yaml
 
-    return yaml.safe_load(Path(path or TOOLS_YAML).read_text())
+        return yaml.safe_load(Path(path).read_text())
+    from agentic_humanoids.library.tools import ask_tool_specs
+
+    return ask_tool_specs(backend="real")
 
 
 def synthetic_rgbd(w: int = 160, h: int = 120) -> dict[str, Any]:
@@ -185,16 +195,14 @@ class Primitives:
         self.masks: dict[str, np.ndarray] = {}
 
     def call(self, tool: str, args: dict[str, Any]) -> dict[str, Any]:
-        """Run one tool; errors are returned (``{"error": ...}``), never raised. Masks made by the call come back under
-        ``_masks`` (``{mask_id: bool array}``) for the card."""
-        fn = {"detect": self.detect, "segment": self.segment, "deproject": self.deproject, "colour_of": self.colour_of,
-              "locate": self.locate}.get(tool)  # fmt: skip
-        if fn is None:
-            return {"error": f"unknown tool {tool!r}; tools: detect, segment, deproject, colour_of, locate"}
-        try:
-            return fn(**{k: v for k, v in (args or {}).items() if k in fn.__code__.co_varnames})
-        except TypeError as e:
-            return {"error": f"bad arguments for {tool}: {e}"[:300]}
+        """Run one library entry on this frame (``library.registry.call_entry``, real backend); errors are returned
+        (``{"error": ...}``), never raised. Masks made by the call come back under ``_masks`` (``{mask_id: bool
+        array}``) for the card; ``_provenance`` says what produced the result."""
+        from agentic_humanoids.library.registry import call_entry
+
+        g = self.g
+        model = [m for m in (getattr(g, "model_id", None), getattr(g, "sam_model", None) if getattr(g, "use_sam", False) else None) if m]
+        return call_entry(tool, "real", self, args or {}, model=model or getattr(g, "name", type(g).__name__))
 
     def detect(self, phrase: str, max_n: int | None = None) -> dict[str, Any]:
         """Boxes + scores for ``phrase``."""
@@ -482,7 +490,7 @@ class KeywordAsker:
 
 class ClaudeAsker:
     """``claude -p`` with the head-camera image each turn (``agent.llm.claude_cli.ClaudeCliProvider.ask_image`` with
-    ``STEP_SCHEMA``): the tools of ``configs/real/perception_tools.yaml`` and the calls so far in the text.
+    ``STEP_SCHEMA``): the library's question tools (:func:`load_tool_specs`) and the calls so far in the text.
 
     Example (a stub stands in for the CLI):
         >>> class P:
@@ -626,14 +634,15 @@ def answer_question(question: str, perception: Any, asker: Any, em: Any, run_dir
             res = perception.call(fid, tool, args) if tool in specs["tools"] else {"error": f"unknown tool {tool!r}"}
             dt = time.time() - t2
             masks = res.pop("_masks", None) or {}
+            prov = res.pop("_provenance", None)
             em.emit("sensor_call", **_card(tool, args, res, rgbd, fid, masks, run_dir, backend, dt))
             err = res.get("error")
             em.emit("tool_call_result", call_id=cid, turn=turn, skill=tool, status="failed" if err else "ok",
                     error_code="PERCEPTION_FAILED" if err else None, duration_s=dt,
                     summary=str(err or json.dumps({k: v for k, v in res.items() if k != "detections"} | (
                         {"detections": [{k: d.get(k) for k in ("det_id", "score", "distance_m", "colour")} for d in res["detections"]]}
-                        if res.get("detections") is not None else {})))[:300])  # fmt: skip
-        history.append({"tool": tool, "arguments": args, "result": res})
+                        if res.get("detections") is not None else {})))[:300], data={"provenance": prov} if prov else {})  # fmt: skip
+        history.append({"tool": tool, "arguments": args, "result": res, "provenance": prov})
     for card in (sensor_cards() if sensor_cards else []):
         em.emit("sensor_call", **card)
     return {"intent": "question", "calls": history, "answer": answer, "frame_id": fid}
