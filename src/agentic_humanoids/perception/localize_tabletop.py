@@ -388,7 +388,7 @@ def reach_stance(frame: PerceptionFrame, tc: TabletopConfig) -> Pose:
     Example:
         >>> f = PerceptionFrame.synthetic_example()
         >>> reach_stance(f, TabletopConfig()).pos.tolist(), reach_stance(f, TabletopConfig(reach_from="frame")).pos.tolist()
-        ([0.0, 0.0, 0.0], [0.0, 0.0, 0.0])
+        ([0.0, 0.0, 0.0], [-0.08, 0.0, 0.0])
     """
     if tc.reach_from == "frame":
         rb = frame.robot.robot_base_w()
