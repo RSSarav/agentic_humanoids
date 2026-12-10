@@ -22,7 +22,7 @@ Example:
     >>> type(ev).__name__, ev.t_sim, ev.thinking
     ('AgentText', None, None)
     >>> sorted(EVENT_KINDS)[:4]
-    ['agent_text', 'detector_status', 'error', 'generation_status']
+    ['agent_text', 'completion_check', 'detector_status', 'error']
 """
 
 from __future__ import annotations
@@ -34,7 +34,8 @@ from pydantic import Field, TypeAdapter
 from agentic_humanoids.schemas.base import AHModel
 
 __all__ = ["UI_EVENTS_VERSION", "EventBase", "SessionState", "UserMessage", "AgentText", "ToolCallStart",
-           "ToolCallResult", "SkillStart", "SkillResult", "PerceptionResult", "PerceivedObject", "GenerationStatus",
+           "ToolCallResult", "SkillStart", "SkillResult", "PerceptionResult", "PerceivedObject", "PerceptionTrace",
+           "CompletionCheck", "GenerationStatus",
            "MotionProgress", "DetectorStatus", "VideoEvent", "TaskComplete", "ErrorEvent", "UIEvent", "EVENT_KINDS",
            "parse_event", "ui_event_adapter", "ui_events_json_schema"]  # fmt: skip
 
@@ -230,6 +231,68 @@ class PerceptionResult(EventBase):
     error_code: str | None = None
 
 
+class PerceptionTrace(EventBase):
+    """wave6: the files and numbers of one camera perception call (``source``: ``perceive`` / ``locate``), written by
+    ``perception.trace.write_perception_trace`` under the run folder. Paths are relative to the run folder: ``files``
+    (``frame`` RGB JPEG, ``depth`` JPEG, ``overlay`` all masks, ``trace`` the JSON record) and per object
+    ``mask_image``. Per object (``objects``, dicts as in ``trace.json``): ``pixel_centroid_uv``,
+    ``depth_at_centroid_m``, ``median_depth_m``, ``centroid_ray_point`` / ``estimate`` in ``camera`` / ``world`` /
+    ``robot_base``, ``grasp`` (point, approach, yaw) and ``evaluation`` (simulator truth and error in mm,
+    ``evaluation_only: true``: never shown to the agent). ``camera``: intrinsics ``K``, ``T_world_cam``,
+    ``T_robot_base_cam``.
+
+    Example:
+        >>> e = PerceptionTrace(run_id="r", seq=3, t_wall=0.0, source="perceive", backend="hsv_ransac", call=0,
+        ...                     files={"frame": "perception/perceive00/frame.jpg"}, objects=[{"object_id": "cube_red"}])
+        >>> e.kind, e.files["frame"], e.n_objects
+        ('perception_trace', 'perception/perceive00/frame.jpg', 0)
+    """
+
+    kind: Literal["perception_trace"] = "perception_trace"
+    source: str
+    backend: str
+    algorithm: str | None = None
+    call: int = Field(default=0, ge=0)
+    frame_id: str | None = None
+    files: dict[str, str] = Field(default_factory=dict)
+    camera: dict[str, Any] = Field(default_factory=dict)
+    robot_base_world: dict[str, Any] | None = None
+    objects: list[dict[str, Any]] = Field(default_factory=list)
+    n_objects: int = Field(default=0, ge=0)
+    errors: list[str] = Field(default_factory=list)
+
+
+class CompletionCheck(EventBase):
+    """wave6: a camera completion check "is ``object_id`` inside ``container_id``?" (``perception.container_check``).
+    ``trigger``: ``after_place`` (automatic, after a place that released the object), ``verify_placed`` (the agent's
+    tool) or ``episode_end``. ``verdict``: ``inside`` / ``not_inside`` / ``unsure``; ``camera`` the camera used;
+    ``files`` (``image`` = evidence overlay, ``frame`` = raw RGB, ``record`` = JSON; relative to the run folder);
+    ``container`` / ``object`` the measured numbers (opening, rim, floor, point counts). ``evaluation`` (evaluation
+    only, never shown to the agent): the simulator SortDetector's status of the object (``gt_status``,
+    ``gt_container``), ``gt_inside`` and ``agree`` (None when the camera was unsure).
+
+    Example:
+        >>> e = CompletionCheck(run_id="r", seq=9, t_wall=0.0, object_id="cube_red", container_id="bucket_red",
+        ...                     trigger="after_place", verdict="inside", camera="workspace_cam",
+        ...                     evaluation={"gt_status": "correct", "gt_inside": True, "agree": True, "evaluation_only": True})
+        >>> e.kind, e.verdict, e.evaluation["agree"]
+        ('completion_check', 'inside', True)
+    """
+
+    kind: Literal["completion_check"] = "completion_check"
+    object_id: str
+    container_id: str
+    trigger: str
+    verdict: Literal["inside", "not_inside", "unsure"]
+    reason: str | None = None
+    method: str | None = None
+    camera: str | None = None
+    files: dict[str, str] = Field(default_factory=dict)
+    container: dict[str, Any] | None = None
+    object: dict[str, Any] | None = None
+    evaluation: dict[str, Any] | None = None
+
+
 class GenerationStatus(EventBase):
     """API-1 progress (``stage``: queued / sampling / retarget / done; reserved for the motion-generation emit point).
 
@@ -329,7 +392,7 @@ class ErrorEvent(EventBase):
 
 UIEvent = Annotated[
     Union[SessionState, UserMessage, AgentText, ToolCallStart, ToolCallResult, SkillStart, SkillResult, PerceptionResult,
-          GenerationStatus, MotionProgress, DetectorStatus, VideoEvent, TaskComplete, ErrorEvent],
+          PerceptionTrace, CompletionCheck, GenerationStatus, MotionProgress, DetectorStatus, VideoEvent, TaskComplete, ErrorEvent],
     Field(discriminator="kind"),
 ]  # fmt: skip
 
@@ -337,7 +400,7 @@ UIEvent = Annotated[
 EVENT_KINDS: dict[str, type[EventBase]] = {
     c.model_fields["kind"].default: c
     for c in (SessionState, UserMessage, AgentText, ToolCallStart, ToolCallResult, SkillStart, SkillResult, PerceptionResult,
-              GenerationStatus, MotionProgress, DetectorStatus, VideoEvent, TaskComplete, ErrorEvent)
+              PerceptionTrace, CompletionCheck, GenerationStatus, MotionProgress, DetectorStatus, VideoEvent, TaskComplete, ErrorEvent)
 }  # fmt: skip
 
 _ADAPTER: TypeAdapter | None = None
@@ -373,6 +436,6 @@ def ui_events_json_schema() -> dict:
 
     Example:
         >>> sorted(ui_events_json_schema()["discriminator"]["mapping"])[:2]
-        ['agent_text', 'detector_status']
+        ['agent_text', 'completion_check']
     """
     return ui_event_adapter().json_schema()

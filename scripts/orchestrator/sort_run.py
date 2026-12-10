@@ -18,6 +18,10 @@ Usage:
     .envs/sonic/bin/python scripts/orchestrator/summarize_sort.py runs/orchestrator/sort/v1     # merge per-layout processes
 Agent-driven sort (plan M6; Claude chooses every skill call, ``sort.agent`` in ``configs/orchestrator_pick.yaml``):
     AH_ISOLATE=bwrap scripts/remote/clifford/run_job.sh 0 logs/sort_agent_L0.log env PYTHONPATH=src .envs/sonic/bin/python scripts/orchestrator/sort_run.py --agent claude_cli --out runs/orchestrator/sort/agent_v1 --layouts 0 --hard-exit --run-timeout-s 900 --resume
+Camera perception loop (wave6): an agent sort in Isaac perceives with ``sort.perception.backend`` (hsv_ransac) unless
+``--perception`` says otherwise, writes a trace per perceive and a camera completion check after every place / per
+``verify_placed`` / at episode end under ``<out>/<run_id>/perception/`` and the UI events to ``<out>/<run_id>/events.jsonl``:
+    AH_ISOLATE=bwrap scripts/remote/clifford/run_job.sh 5 logs/w6_sort_L0.log env PYTHONPATH=src .envs/sonic/bin/python scripts/orchestrator/sort_run.py --agent claude_cli --vset video.record.with_perception=true --out runs/orchestrator/sort/w6_cam --layouts 0 --limit 1 --hard-exit --run-timeout-s 900 --resume
 Camera grounding (P1; agent sort only): ``--perception oracle|learned|hybrid|hsv_ransac`` puts the sort's live camera on
 the robot (``sort.perception.set``: the G1 head D435 preset) and the agent's ``perceive`` / skill targets come from it
 (:class:`~agentic_humanoids.orchestrator.pick.instruction.SortCameraPerceiver`; buckets from the layout: out of view);
@@ -153,11 +157,15 @@ def main() -> None:
     ap.add_argument("--agent", default=None, help="agent provider (claude_cli | mock_loop | replay | package.module:factory): "
                     "the agent drives the sort through the tool loop (plan M6); default: the scripted no-LLM baseline")
     ap.add_argument("--agent-set", nargs="*", default=[], help="configs/agent/loop.yaml overrides on top of sort.agent.loop_set")
-    ap.add_argument("--perception", default="gt", help="gt (privileged) | oracle | learned | hybrid | hsv_ransac (camera; agent sort only)")
+    ap.add_argument("--perception", default=None, help="gt (privileged) | oracle | learned | hybrid | hsv_ransac (camera; agent sort "
+                    "in Isaac only). Default: sort.perception.backend (hsv_ransac) for an agent sort in Isaac, else gt")
+    ap.add_argument("--no-events", action="store_true", help="agent sort: no UI event stream (<run>/events.jsonl)")
     ap.add_argument("--pset", nargs="*", default=[], help="perception config overrides after sort.perception.set")
     ap.add_argument("--no-vlm", action="store_true", help="camera sort without the inspect tool's VLM")
     a = ap.parse_args()
     pcfg = load_pick_config(a.set)
+    if a.perception is None:  # wave6: the agent sort in Isaac perceives with the configured camera backend
+        a.perception = pcfg.sort.perception.backend if (a.agent is not None and not a.fake) else "gt"
     if a.perception != "gt" and (a.agent is None or a.fake):
         raise SystemExit("--perception other than gt is wired into the agent sort in Isaac only (--agent, no --fake)")
     a.perception_set = [*pcfg.sort.perception.set, *a.pset]
@@ -214,16 +222,31 @@ def main() -> None:
 
                         perceiver = SortCameraPerceiver(rt.sim, cam, pcfg.sort.perception.fixture_classes, backend=a.perception)
                         perception_label = perceiver.tier
+                    em = None
+                    if not a.no_events:  # wave6: UI events (tool calls, skills, perception_trace, completion_check) per run
+                        from agentic_humanoids.common.events import EventEmitter, JsonlSink
+                        from agentic_humanoids.orchestrator.events import attach_events
+
+                        em = attach_events(rt, EventEmitter(JsonlSink(out / cell["run_id"]), run_id=cell["run_id"]),
+                                           stop_video_on_complete=False)  # fmt: skip
                     ep = run_agent_sort(rt, prov, seed=cell["seed"], spawn_xy_yaw=spawn, run_dir=out / cell["run_id"], reset=False,
                                         loop_set=a.agent_set, on_call=agent_call_hook(rt.sim, rec, cell["run_id"], prov.name),
                                         perceiver=perceiver, vlm=vlm)  # fmt: skip
+                    if em is not None:
+                        em.close()
+                        for r in (rt, getattr(rt, "sim", None)):
+                            if isinstance(getattr(r, "extra", None), dict):
+                                r.extra.pop("events", None)
+                        rt.sim.ui_events = None
                 vid = video_stop(rt.sim, run_id=cell["run_id"], sort_success=ep["success"], n_correct=ep["n_correct"]) if recording else None
             row = {"run_id": cell["run_id"], "layout": cell["layout"], "seed": cell["seed"], "spawn_xy_yaw": [round(float(v), 4) for v in spawn],
                    "order": spec.extras["sort"]["order"], "hand": spec.extras["sort"]["hand"], "video": vid,
                    **{k: v for k, v in ep.items() if k != "world_state"}, "final_world_state": ep["world_state"]}  # fmt: skip
             rec.write(row)
             log(event="episode", run_id=cell["run_id"], success=ep["success"], n_correct=ep["n_correct"], failure=ep["failure"],
-                statuses={o: v["status"] for o, v in ep["sort"]["per_object"].items()}, wall_s=ep["wall_s"])  # fmt: skip
+                statuses={o: v["status"] for o, v in ep["sort"]["per_object"].items()}, wall_s=ep["wall_s"],
+                perceive_error_mm={k: v for k, v in (ep.get("perceive_error_mm") or {}).items() if k != "per_call"} or None,
+                completion_checks=ep.get("completion_check_summary"))  # fmt: skip
     finally:
         summ = {"task": a.task, "grasp_mode": GRASP_MODE, "perception": perception_label or a.perception,
                 "agent": "scripted (no LLM)" if prov is None else f"{prov.name} ({getattr(prov, 'model', None)})",

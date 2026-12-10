@@ -302,6 +302,29 @@ class SortCameraPerceiver:
         """
         self.located[object_id] = {"pos_w": [float(v) for v in pos_w], "scene_object": scene_object, "source": source}
 
+    @property
+    def has_workspace_camera(self) -> bool:
+        """True when the runtime carries the world-fixed workspace RGB-D camera (wave6 completion check;
+        ``perception.workspace_camera.enabled``).
+
+        Example:
+            >>> SortCameraPerceiver(None, None, backend="oracle", camera=object()).has_workspace_camera
+            False
+        """
+        return getattr(self.sim, "workspace_camera", None) is not None
+
+    def workspace_frame(self, hold_s: float = 0.0) -> dict[str, Any]:
+        """A fresh workspace-camera frame ``{frame_id, rgb, depth, K, T_world_cam, extra}`` after holding the current
+        posture ``max(hold_s, refresh_s)`` of simulated time (renders; a released object settles).
+
+        Example (GPU): ``p.workspace_frame(0.3)["rgb"].shape`` -> ``(480, 848, 3)``.
+        """
+        hold = max(float(hold_s), float(getattr(self.camera, "refresh_s", 0.0)))
+        if hold > 0:
+            self.sim.hold(hold, name="verify_capture")
+        self._n_ws = getattr(self, "_n_ws", 0) + 1
+        return self.sim.workspace_camera.grab(f"ws{self._n_ws:03d}")
+
     def errors_mm(self) -> dict[str, float]:
         """Perceived vs simulator centre (mm) of the camera objects of the last frame (``LiveTabletopPerceiver``).
 

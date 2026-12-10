@@ -27,6 +27,9 @@ from agentic_humanoids.perception.config import CameraConfig
 
 CAMERA_KEY = "perception_camera"
 DATA_TYPES = ["rgb", "distance_to_image_plane", "normals", "instance_id_segmentation_fast"]
+#: wave6 world-fixed workspace RGB-D camera (``configs/perception.yaml: workspace_camera``; completion check)
+WORKSPACE_KEY = "perception_workspace_camera"
+WORKSPACE_DATA_TYPES = ["rgb", "distance_to_image_plane"]
 PARK_POS = (0.0, 0.0, -40.0)  # where perception props wait while not used by a capture case
 
 
@@ -67,6 +70,49 @@ def make_camera_cfg(cam: CameraConfig, data_types: list[str] | None = None):
         colorize_instance_id_segmentation=False, update_latest_camera_pose=True,
         depth_clipping_behavior="zero", update_period=0.0,
     )
+
+
+def make_workspace_camera_cfg(ws):
+    """Isaac Lab ``CameraCfg`` of the world-fixed workspace camera (RGB + z-depth; ``ros`` = OpenCV optical, look-at
+    pose). Spawned under the env namespace at ``eye_m``; SONIC's env prim is not translated to the env origin, so
+    :func:`place_workspace_camera` moves it to ``eye_m + origin`` after launch (as ``sim.cameras.place_world_camera``).
+
+    Example (sonic env with the Isaac app running)::
+
+        c = make_workspace_camera_cfg(WorkspaceCameraConfig(enabled=True)); c.width, c.offset.convention   # (848, 'ros')
+    """
+    import isaaclab.sim as sim_utils
+    from isaaclab.sensors import CameraCfg
+
+    from agentic_humanoids.sim.cameras.world_camera import look_at_quat
+
+    K = ws.K()
+    spawn = sim_utils.PinholeCameraCfg.from_intrinsic_matrix(
+        intrinsic_matrix=K.reshape(-1).tolist(), width=ws.width, height=ws.height, clipping_range=(ws.clip_near_m, ws.clip_far_m))
+    rot = tuple(float(v) for v in look_at_quat(ws.eye_m, ws.target_m, ws.up))
+    return CameraCfg(prim_path="{ENV_REGEX_NS}/PerceptionWorkspaceCam",
+                     offset=CameraCfg.OffsetCfg(pos=tuple(float(v) for v in ws.eye_m), rot=rot, convention="ros"),
+                     spawn=spawn, data_types=list(WORKSPACE_DATA_TYPES), width=ws.width, height=ws.height,
+                     update_period=0.0, update_latest_camera_pose=True, depth_clipping_behavior="zero")  # fmt: skip
+
+
+def place_workspace_camera(camera, ws, origin_w) -> dict:
+    """Write the workspace camera's world pose (``eye_m`` + env origin, look-at orientation, ``ros`` convention).
+
+    Example (sonic env, GPU)::
+
+        place_workspace_camera(scene[WORKSPACE_KEY], ws, origin)["set"]["pos_w"]    # [-19.75, -76.0, 2.404] on clifford
+    """
+    import torch
+
+    from agentic_humanoids.sim.cameras.world_camera import look_at_quat
+
+    pos = np.add(ws.eye_m, origin_w)
+    quat = look_at_quat(ws.eye_m, ws.target_m, ws.up)
+    dev = camera.data.pos_w.device
+    camera.set_world_poses(positions=torch.tensor(pos[None], dtype=torch.float32, device=dev),
+                           orientations=torch.tensor(quat[None], dtype=torch.float32, device=dev), convention="ros")
+    return {"set": {"pos_w": [round(float(v), 4) for v in pos], "quat_w_ros": [round(float(v), 4) for v in quat]}}
 
 
 def key_light_quat(down_deg: float) -> tuple[float, float, float, float]:
@@ -136,7 +182,7 @@ def place_marker(prop_handle, button_face_w, wall_yaw: float, cfg, protrusion_m:
 
 
 def install_capture_patches(cam: CameraConfig, button_cfg, key_light: tuple[float, float] | None = None,
-                            props: list | None = None) -> None:
+                            props: list | None = None, workspace=None) -> None:
     """Wrap ``AppLauncher.__init__`` (force cameras on; after start-up add button wall + cameras to the scene).
 
     Args:
@@ -144,6 +190,8 @@ def install_capture_patches(cam: CameraConfig, button_cfg, key_light: tuple[floa
         button_cfg: ``sim.config.ButtonSceneConfig``, or None for a scene without the button wall (tabletop capture).
         key_light: optional ``(intensity, down_deg)`` of a frontal distant light.
         props: optional ``PropSpec`` list (``perception_props(cfg)``) added through ``sim.scene_builder``.
+        workspace: optional ``WorkspaceCameraConfig`` (wave6): also add the world-fixed workspace RGB-D camera
+            (``scene[WORKSPACE_KEY]``; place it after launch with :func:`place_workspace_camera`).
 
     Example (sonic env, before ``SonicTracker()``)::
 
@@ -171,6 +219,9 @@ def install_capture_patches(cam: CameraConfig, button_cfg, key_light: tuple[floa
         def init(scene_self, config, **kw):
             scene_init(scene_self, config, **kw)
             setattr(scene_self, CAMERA_KEY, make_camera_cfg(cam))
+            if workspace is not None:
+                setattr(scene_self, WORKSPACE_KEY, make_workspace_camera_cfg(workspace))
+                print(f"[perception.capture] added {WORKSPACE_KEY} at {list(workspace.eye_m)}", flush=True)
             if key_light is not None:
                 scene_self.perception_key_light = make_key_light_cfg(*key_light)
             print(f"[perception.capture] added {CAMERA_KEY} on {cam.parent_link}", flush=True)

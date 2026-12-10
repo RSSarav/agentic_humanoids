@@ -258,6 +258,9 @@ class _FallGuardEnv:
     def inspect(self, object_id: str, question: str) -> Any:
         return self.env.inspect(object_id, question)
 
+    def verify_placed(self, object_id: str, container_id: str) -> Any:
+        return self.env.verify_placed(object_id, container_id)
+
     def get_state(self) -> dict[str, Any]:
         return self.env.get_state()
 
@@ -343,9 +346,18 @@ def run_agent_sort(rt: Any, provider: Any, *, seed: int, spawn_xy_yaw, run_dir: 
     rd = None if run_dir is None else Path(run_dir)
     lcfg = load_loop_config([*ac.loop_set, *(loop_set or [])])
     lcfg = lcfg.model_copy(update={"tools": lcfg.tools.model_copy(update={"notes": {**lcfg.tools.notes, **ac.notes}})})
+    sp = rt.pcfg.sort.perception
     env = _FallGuardEnv(SkillToolEnv(rt, perceiver, run_dir=None if rd is None else rd / "calls", seed=seed, on_call=on_call,
-                                     target_yaw=bool(perceiver is not None and rt.pcfg.sort.perception.target_yaw), vlm=vlm))  # fmt: skip
+                                     target_yaw=bool(perceiver is not None and sp.target_yaw), vlm=vlm,
+                                     artifacts_dir=rd if perceiver is not None else None,
+                                     hide_sim_container_verdict=bool(perceiver is not None and sp.hide_sim_container_verdict)))  # fmt: skip
+    finals: list[dict[str, Any]] = []
+    em = env.env.events
+    if em is not None:  # wave6: the episode-end camera checks run (and emit) just before task_complete
+        em.on_task_complete(lambda: finals.extend(env.env.final_checks()) if not env.fell else None)
     res = AgentLoop(provider, cfg=lcfg).run(instruction or ac.instruction, env)
+    if em is None and not env.fell:
+        finals.extend(env.env.final_checks())
     steps = [{"skill": c["skill_id"], "object_id": c["object_id"], "arguments": c["arguments"], "status": c["status"],
               "success": bool(c["ok"]), "failure_mode": c.get("failure_mode"), "error": c.get("error"),
               "error_reason": c.get("error_reason"), "hand": c.get("hand"),
@@ -362,6 +374,23 @@ def run_agent_sort(rt: Any, provider: Any, *, seed: int, spawn_xy_yaw, run_dir: 
     if perceiver is not None:
         ep["perception"] = str(getattr(perceiver, "tier", type(perceiver).__name__))
     ep["perception_calls"] = list(getattr(env.env, "perception_calls", []))
+    if perceiver is not None:  # wave6 camera records (evaluation-only truth inside "evaluation" blocks)
+        from agentic_humanoids.orchestrator.perception_loop import perceive_errors, summarize_checks
+
+        checks = list(env.env.completion_checks)
+        final_status = {o: v.get("status") for o, v in (ep["sort"].get("per_object") or {}).items()}
+        for c in finals:  # also compare with the SortDetector's final verdict (after the settle hold)
+            st = final_status.get(c["object_id"])
+            gi = None if st is None else bool(st == "correct")
+            c["evaluation_final"] = {"evaluation_only": True, "gt_status": st, "gt_inside": gi,
+                                     "agree": None if (gi is None or c["inside"] is None) else bool(c["inside"] == gi)}  # fmt: skip
+        ep["perception_traces"] = [{"call": i, "files": t.get("files"), "backend": t.get("backend"),
+                                    "objects": [{k: o.get(k) for k in ("object_id", "pixel_centroid_uv", "median_depth_m", "estimate", "evaluation")}
+                                                for o in t.get("objects", [])]} for i, t in enumerate(env.env.perception_traces)]  # fmt: skip
+        ep["perceive_error_mm"] = perceive_errors(env.env.perception_traces)
+        ep["completion_checks"] = [{k: c.get(k) for k in ("object_id", "container_id", "trigger", "verdict", "reason", "files",
+                                                         "evaluation", "evaluation_final")} for c in checks]  # fmt: skip
+        ep["completion_check_summary"] = summarize_checks(checks)
     ep["agent"] = {"provider": getattr(provider, "name", None), "model": getattr(provider, "model", None),
                    "instruction": instruction or ac.instruction, "loop_status": res.status, "stop_reason": res.stop_reason,
                    "summary": res.summary, "n_tool_calls": res.n_tool_calls, "n_failures": res.n_failures,

@@ -530,7 +530,34 @@ privileged; the in-container test is `sim.detectors.ContainerRestDetector.inside
   `configs/orchestrator_pick.yaml`), `SortCameraPerceiver`, `LiveTabletopPerceiver.grab_frame()`.
   `pick_perception_config` now limits the tabletop classes to the scene's graspable classes.
 - `run_agent_sort(..., perceiver=None, vlm=None)`; `scripts/orchestrator/sort_run.py --perception <backend> [--pset ...]
-  [--no-vlm]` (agent sort in Isaac only; `--perception gt` is the default and unchanged).
+  [--no-vlm]` (agent sort in Isaac only).
+
+## Camera perception loop of the agent sort (wave6; `perception_loop.py`, `agent_env.py`, `pick/sort.py`)
+Claude orchestrates the sort by calling skills: perception skills (`perceive`, `locate`, `inspect`, `verify_placed`),
+DC-SONIC motions and IK motions. In Isaac the perception skills now look through cameras, not the simulator:
+
+- **Backend by config**: `sort_run.py --agent ...` without `--perception` uses `sort.perception.backend`
+  (`hsv_ransac`); scripted and `--fake` sorts stay `gt`. Every `perceive` result the model sees carries
+  `perception: {backend, algorithm}`; the episode row has `perception` (the perceiver's tier).
+- **Per-perceive trace**: `SkillToolEnv(..., artifacts_dir=<run>)` writes `perception/perceive<k>/` (frame, depth, mask
+  overlays, `trace.json`; `perception.trace`) after every `perceive` and emits `perception_trace` (paths relative to
+  the run folder); `perception_result.image` = the overlay. Truth and error are in `evaluation` blocks only.
+- **Completion check**: `SkillToolEnv.verify_placed(object_id, container_id)` (agent tool `verify_placed`, offered when
+  the perceiver has the workspace camera) and automatically after every `place` that released the object
+  (`data["camera_check"]` in the place result; `tools.verify_placed.after_place`) and at episode end for every cube vs
+  the bucket of its colour (`final_checks`, run from the emitter's `on_task_complete` hook). Each check:
+  `perception_loop.completion_check` -> `perception/check<k>_<obj>_<cont>/` (`check.jpg` evidence, `frame.jpg`,
+  `check.json`) and a `completion_check` event; `evaluation` = the SortDetector's status at that moment
+  (`gt_status`, `gt_inside`, `agree`), never shown to the model. `hide_sim_container_verdict`
+  (`sort.perception.hide_sim_container_verdict`, true) removes `container_reason` and `metrics.final_obj_in_aabb` from
+  what the model sees of a place. The place's own status still comes from the simulator's container detector (the
+  skill's success criterion), and the place release gate still measures the held object with the simulator pose.
+- **Episode row** (`run_agent_sort`): `perception_traces` (per call: files, per-object estimate + evaluation),
+  `perceive_error_mm` (per call, p50 / p95 / max, evaluation only), `completion_checks` (with `evaluation_final` = the
+  SortDetector's final status after the settle hold) and `completion_check_summary` (per trigger: verdicts, agree /
+  disagree / unsure).
+- **Events**: `sort_run.py` attaches a UI event stream per agent episode (`<out>/<run_id>/events.jsonl`;
+  `--no-events` turns it off).
 
 ### `free_motion` (M3, `executors/free_motion.py`, `configs/orchestrator_free_motion.yaml`)
 

@@ -183,6 +183,12 @@ appears in the skills' enums. No tool takes a coordinate, and `inspect` never re
 sends one image to `claude -p` as a base64 content block (`--input-format stream-json`) and returns yes / no / unsure
 + reason (`INSPECT_SCHEMA`); the orchestrator wires it as the `inspect` VLM.
 
+wave6: `verify_placed(object_id, container_id)` is the third perception tool (`tools.perception_tools`, offered when the
+environment lists it: `SkillToolEnv` with the workspace camera). Its description tells the model how the check works
+(fixed camera above the robot, colour pixels -> opening / floor / object points -> `inside` / `not_inside` / `unsure`)
+and that it also runs after every place (`camera_check` in the place result). The loop's `perceive` result carries
+`perception: {backend, algorithm}` when the environment has `perception_info()`.
+
 ## Extending this module
 * **New LLM provider**: write a class with `name` and `complete(messages, tools, images=None, temperature=0.0, seed=None, *, model=None, metadata=None) -> LLMResponse` (see `llm/base.py`, `llm/claude.py`); convert SDK output with `response_from_raw`; raise `AHError` (never a bare exception) for typed failures. Register it with `register_provider(name, factory)` in `llm/registry.py` or pass `"package.module:factory"` as the provider. Keep SDK imports lazy and add the dependency to an optional extra. Add a unit test with a fake SDK client (pattern: `tests/unit/test_agent_live_provider.py`); tests that call a real model must be marked `llm` (never selected).
 * **New tool**: add the call model in `models.py` (and `normalise_call`), its schema in `tools.py` (`build_tools`; check with `validate_tool_schemas`), parsing in `planner.py`, then regenerate `tests/data/agent_golden/golden_tools/` with `scripts/agent/gen_tool_goldens.py`. Tools must never carry numeric targets (coordinates come from `ground()`).

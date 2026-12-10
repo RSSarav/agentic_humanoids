@@ -67,6 +67,7 @@ Observer = Callable[[str, dict[str, Any]], None]
 
 #: loop-level tools (not catalogue skills) -> ``tool_kind`` of their UI events
 BUILTIN_TOOLS = {"perceive": "perception", "get_state": "state", "locate": "perception", "inspect": "perception",
+                 "verify_placed": "perception",
                  "done": "terminal", "report_infeasible": "terminal"}
 
 
@@ -392,7 +393,11 @@ class AgentLoop:
         try:
             if name == "perceive":
                 scene = self._perceive(env, "perceive")
-                return ToolResult(ok=True, message="scene perceived", data={"scene_graph": scene_view(scene)}), scene
+                data: dict[str, Any] = {"scene_graph": scene_view(scene)}
+                info = getattr(env, "perception_info", None)
+                if callable(info):  # wave6: every perception result names the backend that produced it
+                    data["perception"] = {k: v for k, v in info().items() if k in ("backend", "algorithm")}
+                return ToolResult(ok=True, message="scene perceived", data=data), scene
             if name == "get_state":
                 return ToolResult(ok=True, message="state", data=env.get_state()), scene
             if name == "locate":  # P1: the env returns the found object; it joins the scene graph (and the skills' enums)
@@ -406,6 +411,8 @@ class AgentLoop:
                 return res, scene
             if name == "inspect":
                 return env.inspect(args["object_id"], args["question"]), scene  # type: ignore[attr-defined]
+            if name == "verify_placed":  # wave6 camera completion check
+                return env.verify_placed(args["object_id"], args["container_id"]), scene  # type: ignore[attr-defined]
             if name in ("done", "report_infeasible"):
                 return ToolResult(ok=True, message=name), scene
             if "object_id" in spec.parameters.get("properties", {}):

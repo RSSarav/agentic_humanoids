@@ -81,6 +81,8 @@ AgentLoop(provider, registry=None, cfg=None, *, clock=time.monotonic, observer=N
   .run(instruction, env: ToolEnv, budget=None, events=None) -> LoopResult   # status done | infeasible | budget_exhausted | provider_error
 # ToolEnv: perceive() -> SceneGraph; get_state() -> dict; run_skill(skill_id, object_id, arguments=None) -> ToolResult(ok, error_code, message, data)
 # P1 (optional): perception_tool_names() -> ["locate", "inspect"]; locate(phrase) -> ToolResult; inspect(object_id, question) -> ToolResult
+# wave6 (optional): "verify_placed" in perception_tool_names(); verify_placed(object_id, container_id) -> ToolResult
+#   (data: verdict inside / not_inside / unsure, reason, method, camera, measured opening and point counts)
 #   offered when loop tools.perception_tools lists them and the env serves them; ClaudeCliProvider.ask_image(png, question)
 env = FakeSortExecutor(failures=[InjectedFailure("place", "bucket_green")])
 res = AgentLoop(make_provider("mock_loop")).run("sort the cubes by colour", env)

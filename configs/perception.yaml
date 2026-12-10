@@ -32,6 +32,21 @@ camera:
 camera_presets:
   g1_head_d435: {mount_pos: [0.0576235, 0.01753, 0.42987], pitch_deg: 47.6, width: 848, height: 480, cx: 424.0, cy: 240.0}
 camera_preset: null
+# wave6 completion check: a world-fixed RGB-D camera above the robot looking straight down (eye-to-hand). The head D435
+# cannot see the sort buckets from the sort stance (geometric check, 6 layouts: no bucket opening projects into the head
+# image at waist yaw 0; it would need 60-90 deg of waist yaw). Image up = world +x (the table), 69 deg horizontal FOV
+# (same fx as the D435 colour stream). Covers |y| <= ~1.2 m and x in ~[-0.45, 0.95] at the bucket rims (z 0.46-0.66).
+workspace_camera:
+  enabled: false           # the sort's camera runs turn it on (configs/orchestrator_pick.yaml sort.perception.set)
+  name: workspace_cam
+  eye_m: [0.25, 0.0, 2.4]
+  target_m: [0.25, 0.0, 0.0]
+  up: [1.0, 0.0, 0.0]
+  width: 848
+  height: 480
+  hfov_deg: 69.15
+  clip_near_m: 0.05
+  clip_far_m: 20.0
 
 capture:                   # RTX spike (scripts/perception/capture_rtx_frames.py)
   settle_steps: 100        # SONIC stand steps (50 Hz) before the first capture
@@ -207,3 +222,22 @@ tools:                     # P1 agent perception tools besides perceive() (plan 
     crop: object           # object = crop around the object's projected box; frame = the whole image
     crop_margin_px: 60
     min_crop_px: 160
+  verify_placed:           # verify_placed(object_id, container_id): workspace RGB-D frame -> "is the object inside the container?"
+    camera: workspace      # the world-fixed workspace_camera above
+    segmenter: hsv         # colour masks (interop.yaml hsv thresholds) of the container's and the object's colour
+    wall_thickness_m: 0.012   # opening = outer rim rectangle shrunk by this (sort_bins.yaml bucket.wall_thickness_m)
+    inner_height_m: 0.15   # floor = rim - this when no floor pixel is visible (sort_bins.yaml bucket.inner_size z)
+    rim_pct: 99.0          # rim height = this percentile of the container points' z
+    rim_band_m: 0.02       # container points within this below the rim give the outer rectangle
+    floor_pct: 5.0         # floor height = this percentile of the container points inside the opening
+    interior_margin_m: 0.015   # object points must be this far inside the opening (keeps the inner wall faces out)
+    min_height_above_floor_m: 0.025   # same colour as the container: object points must stand this far above the floor
+    above_rim_tol_m: 0.02  # object points up to this above the rim still count as inside (a cube standing on end)
+    min_object_points: 15  # inside / not_inside need at least this many object points (else unsure)
+    min_container_points: 200
+    after_place: true      # SkillToolEnv runs the check after every place that released the object
+    hold_s: 0.3            # simulated settle time before that check's frame
+  artifacts:               # per-call files under the run folder (perception/<call>/): frame JPEG, mask overlays, numbers JSON
+    enabled: true
+    jpeg_quality: 90
+    mask_alpha: 0.55

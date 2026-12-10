@@ -57,6 +57,11 @@ from agentic_humanoids.perception import load_perception_config, make_backend, P
 cfg = load_perception_config(["backend=oracle"])          # load_perception_config(overrides: list[str] | None = None)
 # P1: load_perception_config(["camera_preset=g1_head_d435"]); perception.tools.locate(frame, phrase, cfg) -> dict;
 #     perception.tools.inspect(frame, question, point_w, cfg, vlm=...) -> {"answer", "reason", ...}
+# wave6: perception.trace.write_perception_trace(frame, tabletop_result, out_dir, source="perceive", rel_to=run_dir) -> record
+#        (frame / depth / overlay / mask_<id> JPEGs + trace.json: pixel centroid, depth, 3D point in camera / world /
+#        robot_base, grasp, evaluation-only error); perception.container_check.check_placed(rgb, depth, K, T_world_cam,
+#        object_color, container_color, cfg.tools.verify_placed) -> {"verdict": "inside" | "not_inside" | "unsure", ...};
+#        cfg.workspace_camera (world-fixed RGB-D camera of the check; capture.live.LiveWorkspaceCamera in Isaac)
 frame = PerceptionFrame.load("runs/perception/m3b/rtx/frames/f004.npz")   # a captured frame (sim_state)
 graph = make_backend(cfg).observe(frame, query="button")  # make_backend(cfg, name: str | None = None) -> SceneGraph
 btn = require_object(graph, "button_1")                   # raises AHError(PERCEPTION_FAILED) if not perceived

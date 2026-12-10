@@ -328,7 +328,9 @@ class IsaacPickRuntime(RunVideoMixin, PickRuntimeBase):
         ocfg: orchestrator config (execution lead-in / ground fix, tracker overrides, warp lead-in for swaps).
         pcfg: pick config. spec: first layout (props are fixed for the process; later layouts move them).
         tracker_overrides: extra ``TrackerConfig`` overrides (e.g. ``{"gpu": 0}``).
-        camera: perception config (with ``capture.seg_labels``) to add the torso RTX camera (bwrap), or None.
+        camera: perception config (with ``capture.seg_labels``) to add the torso RTX camera (bwrap), or None. With
+            ``workspace_camera.enabled`` also the world-fixed workspace RGB-D camera (``self.workspace_camera``, a
+            ``perception.capture.live.LiveWorkspaceCamera``; wave6 completion check).
         video: None (default: no video cameras, Kit render settings untouched), ``"auto"`` (default camera of
             ``configs/ui.yaml``) or a ``sim.cameras.VideoSession`` (``orchestrator.video.make_video_session``). With a
             perception ``camera`` it is dropped unless ``video.record.with_perception`` is true (``runtime_video``).
@@ -359,7 +361,8 @@ class IsaacPickRuntime(RunVideoMixin, PickRuntimeBase):
             from agentic_humanoids.perception.capture.isaac_scene import install_capture_patches
 
             cc = camera.capture
-            install_capture_patches(camera.camera, None, (cc.key_light_intensity, cc.key_light_down_deg), props)
+            ws = camera.workspace_camera if camera.workspace_camera.enabled else None  # wave6 completion-check camera
+            install_capture_patches(camera.camera, None, (cc.key_light_intensity, cc.key_light_down_deg), props, workspace=ws)
         else:
             ov["props"] = [dataclasses.asdict(p) for p in props]
         t0 = time.time()
@@ -372,10 +375,15 @@ class IsaacPickRuntime(RunVideoMixin, PickRuntimeBase):
         self.prop_names = [p.name for p in props]
         self.handle = PropSceneHandle(self.tr.isaac_scene, self.prop_names, robot=self.tr.robot)
         self.camera = None
+        self.workspace_camera = None  # wave6: world-fixed RGB-D camera of the completion check (perception workspace_camera)
         if camera is not None:
             from agentic_humanoids.perception.capture.live import LiveTorsoCamera
 
             self.camera = LiveTorsoCamera(self.tr, camera)
+            if camera.workspace_camera.enabled:
+                from agentic_humanoids.perception.capture.live import LiveWorkspaceCamera
+
+                self.workspace_camera = LiveWorkspaceCamera(self.tr, camera.workspace_camera)
         names = list(self.tr.body_poses()["names"])
         self.body_names = names
         self._wrist_idx = {s: names.index(f"{s}_wrist_yaw_link") for s in SIDES}

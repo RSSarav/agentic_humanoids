@@ -266,6 +266,39 @@ AH_ISOLATE=bwrap scripts/remote/clifford/run_job.sh <gpu> logs/p1_capture.log ba
 scripts/remote/clifford/run_job.sh <gpu> logs/p1_eval.log env PYTHONPATH=src .envs/sonic/bin/python scripts/perception/eval_sort_frames.py --frames runs/perception/sort/rtx/frames --out runs/perception/sort/eval --backends oracle hsv_ransac learned
 ```
 
+## wave6: perception traces and the camera completion check (`trace.py`, `container_check.py`)
+
+The agent sort in Isaac perceives with the camera (`sort.perception.backend: hsv_ransac` in
+`configs/orchestrator_pick.yaml`; any backend is accepted, nothing below depends on which one made the masks).
+
+**Per-call trace** (`trace.write_perception_trace(frame, result, out_dir, source=..., rel_to=...)`): for one frame and its
+`TabletopResult` (which now keeps the `masks` and the `depth` image it used; not serialised) it writes `frame.jpg`,
+`depth.jpg`, `overlay.jpg` (all masks), `mask_<object_id>.jpg` (mask tint, mask centroid = yellow, estimate projected =
+cyan, true centre = green, evaluation only) and `trace.json`. Per object (`trace.object_trace`): `pixel_centroid_uv`,
+`depth_at_centroid_m`, `median_depth_m`, `centroid_ray_point` (centroid pixel back-projected at the median depth) and
+`estimate` (the backend's class-rule centre, what the skills target) each in `camera` / `world` / `robot_base`, `grasp`
+(point, approach, yaw, n_points, sources), and `evaluation` (`evaluation_only: true`: true centre and error in mm, only
+when the frame carries `extra["sim_gt"]`). The record also holds `K`, `T_world_cam`, `T_robot_base_cam` and the frame's
+`robot_base` pose.
+
+**Completion check** (`container_check.check_placed(rgb, depth, K, T_world_cam, object_color, container_color, cfg)`,
+settings `tools.verify_placed`): HSV mask of the container colour (largest component) -> world points -> rim (99th
+percentile z), outer rectangle of the points just below the rim (minimum-area rectangle, 1-99 % extents) shrunk by the
+wall thickness = opening, floor (5th percentile inside) -> object-colour points inside the opening (15 mm in from the inner
+walls) between floor and rim + 2 cm (same colour as the container: only points >= 25 mm above the floor) -> `inside`
+(>= 15 points), `not_inside` (the object seen elsewhere; its median point is given) or `unsure` (not visible).
+`check_overlay` draws the evidence (container cyan, opening white, object points inside yellow / elsewhere magenta).
+`synthetic_bucket_frame()` is the analytic top-down test frame.
+
+**Workspace camera** (`workspace_camera` in `configs/perception.yaml`, off by default; the sort turns it on): the head
+D435 cannot see the buckets from the sort stance (projection check over the 6 layouts: no bucket opening lands in the
+head image at waist yaw 0; 60-90 deg of waist yaw would be needed, the back sites not even then). The check therefore looks
+through a world-fixed RGB-D camera 2.4 m above the stance looking straight down (848 x 480, 69 deg horizontal FOV;
+every bucket opening of the 6 layouts projects 70-80 px wide inside the image). Isaac: `capture.isaac_scene.
+install_capture_patches(..., workspace=ws)` adds it (`scene["perception_workspace_camera"]`, RGB + depth),
+`capture.live.LiveWorkspaceCamera` places it after launch and grabs `{rgb, depth, K, T_world_cam, extra}` (the rendered
+pose vs the configured one in `extra["extrinsics_dev"]`). This is an eye-to-hand camera, not the robot's own sensor.
+
 ## Example I/O
 Input: `runs/perception/m3b/rtx/frames/f004.npz` (button 1.0 m ahead, y=0, z=1.1 m). Output of `oracle` (`to_json(graph)`, 361 B):
 ```json

@@ -293,14 +293,15 @@ def build_tools(
 
 
 #: Tools of the loop that are not skills (handled by the loop itself or by ``ToolEnv.perceive/get_state``).
-LOOP_META_TOOLS = ("perceive", "get_state", "locate", "inspect", "done", "report_infeasible")
+LOOP_META_TOOLS = ("perceive", "get_state", "locate", "inspect", "verify_placed", "done", "report_infeasible")
 #: P1 perception tools (``LoopToolsConfig.perception_tools``); the configuration, never the model, picks the algorithm
-PERCEPTION_TOOLS = ("locate", "inspect")
+PERCEPTION_TOOLS = ("locate", "inspect", "verify_placed")
 
 
 def perception_tool_specs(names: list[str] | tuple[str, ...], scene_graph: SceneGraph) -> list[ToolSpec]:
-    """Tool specs of the P1 perception tools ``locate(phrase)`` and ``inspect(object_id, question)`` (in ``names`` order;
-    ``inspect`` needs at least one scene object). No tool takes or returns a coordinate the model must supply.
+    """Tool specs of the perception tools ``locate(phrase)``, ``inspect(object_id, question)`` (P1) and
+    ``verify_placed(object_id, container_id)`` (wave6 camera completion check), in ``names`` order (``inspect`` and
+    ``verify_placed`` need at least one scene object). No tool takes a coordinate the model must supply.
 
     Example:
         >>> from agentic_humanoids.agent.fake_sort import FakeSortExecutor
@@ -325,6 +326,18 @@ def perception_tool_specs(names: list[str] | tuple[str, ...], scene_graph: Scene
                 parameters={"$schema": SCHEMA_URI, "type": "object", "properties": {
                     "object_id": {"type": "string", "enum": ids}, "question": {"type": "string", "minLength": 1}},
                     "required": ["object_id", "question"], "additionalProperties": False}))  # fmt: skip
+        elif n == "verify_placed" and ids:
+            out.append(ToolSpec(name="verify_placed", description=(
+                "Check with the camera whether an object is inside a container (e.g. after a place). A fixed camera above "
+                "the robot (the head camera cannot see the buckets) takes a depth image; the container's colour pixels "
+                "give its opening and floor, the object's colour pixels give its 3D points; the verdict is 'inside' (object "
+                "points within the opening between floor and rim), 'not_inside' (the object is seen elsewhere; its "
+                "position is given) or 'unsure' (not visible, e.g. a hand still over the opening: return_to_ready and "
+                "check again). It runs automatically after every place that released the object (camera_check in the "
+                "place result)."),
+                parameters={"$schema": SCHEMA_URI, "type": "object", "properties": {
+                    "object_id": {"type": "string", "enum": ids}, "container_id": {"type": "string", "enum": ids}},
+                    "required": ["object_id", "container_id"], "additionalProperties": False}))  # fmt: skip
         elif n not in PERCEPTION_TOOLS:
             raise ValueError(f"unknown perception tool {n!r}; known: {PERCEPTION_TOOLS}")
     return out

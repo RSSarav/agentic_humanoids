@@ -108,6 +108,11 @@ class SkillToolEnv:
             (``orchestrator.events.attach_events``). Default: the runtime's own emitter, if any.
         target_yaw: P1, with a camera perceiver: pass the perceived box yaw to pick skills (``target_yaw_rad``).
         vlm: P1 ``inspect`` model, ``vlm(png_bytes, question) -> {"answer", "reason", "model"}`` (None: no inspect tool).
+        artifacts_dir: wave6 run folder for perception artifacts (``<dir>/perception/...``; paths in records and events
+            are relative to it). None: no artifacts, no ``perception_trace`` / ``completion_check`` events.
+        hide_sim_container_verdict: wave6 camera sort: leave the simulator container detector's verdict
+            (``container_reason``, ``metrics.final_obj_in_aabb``) out of what the model sees of a place; the camera
+            check (``camera_check``) is shown instead.
 
     Camera perceivers (P1; they have ``world_target(object_id)``, e.g. ``SortCameraPerceiver``): an object skill's target
     is the *perceived* world position from the last perception; an object the camera did not perceive fails with
@@ -122,7 +127,8 @@ class SkillToolEnv:
     emits_perception = True
 
     def __init__(self, runtime: Any, perceiver: Any = None, *, run_dir: str | Path | None = None, seed: int = 0,
-                 on_call: Any = None, events: Any = None, target_yaw: bool = False, vlm: Any = None) -> None:  # fmt: skip
+                 on_call: Any = None, events: Any = None, target_yaw: bool = False, vlm: Any = None,
+                 artifacts_dir: str | Path | None = None, hide_sim_container_verdict: bool = False) -> None:  # fmt: skip
         from agentic_humanoids.orchestrator.pick.execute import pick_runtime_of
         from agentic_humanoids.orchestrator.pick.instruction import GTPickPerceiver
 
@@ -138,6 +144,10 @@ class SkillToolEnv:
         self.target_yaw, self.vlm = bool(target_yaw), vlm
         self.last_scene: Any = None
         self.perception_calls: list[dict[str, Any]] = []
+        self.artifacts_dir = None if artifacts_dir is None else Path(artifacts_dir)
+        self.hide_sim_container_verdict = bool(hide_sim_container_verdict)
+        self.perception_traces: list[dict[str, Any]] = []
+        self.completion_checks: list[dict[str, Any]] = []
         if events is not None:
             from agentic_humanoids.orchestrator.events import attach_events
 
@@ -192,12 +202,34 @@ class SkillToolEnv:
         t0 = time.time()
         scene = self.perceiver.perceive()
         self.last_scene = scene
+        dt = time.time() - t0
+        rec = self._trace("perceive")
         em = self.events
         if em is not None:
             from agentic_humanoids.orchestrator.events import perception_fields
 
-            em.emit("perception_result", **perception_fields(self.perceiver, scene, "perceive", time.time() - t0))
+            f = perception_fields(self.perceiver, scene, "perceive", dt)
+            if rec is not None:
+                f["image"] = rec["files"].get("overlay")
+            em.emit("perception_result", **f)
+            if rec is not None:
+                from agentic_humanoids.orchestrator.perception_loop import trace_event_fields
+
+                em.emit("perception_trace", **trace_event_fields(rec, len(self.perception_traces) - 1))
         return scene
+
+    def _trace(self, source: str) -> dict[str, Any] | None:
+        """wave6: write the trace of the camera perceiver's last frame (``perception_loop.trace_perceive``)."""
+        if self.artifacts_dir is None:
+            return None
+        from agentic_humanoids.orchestrator.perception_loop import trace_perceive
+
+        k = len(self.perception_traces)
+        rec = trace_perceive(self.perceiver, self.artifacts_dir / "perception" / f"{source}{k:02d}", self.artifacts_dir,
+                             source=source, info=self.perception_info())  # fmt: skip
+        if rec is not None:
+            self.perception_traces.append(rec)
+        return rec
 
     def get_state(self) -> dict[str, Any]:
         """``{"holding": id | None, "placed": {object: container}, "wrist_deg": {"<side>_<axis>": deg}}``.
@@ -241,6 +273,13 @@ class SkillToolEnv:
         if ok and skill_id == "place" and held_before is not None:
             self.placed[held_before] = object_id or ""
         out = self._tool_result(res, ok)
+        if skill_id == "place" and held_before is not None and self.get_state()["holding"] is None and object_id is not None \
+                and "verify_placed" in self.perception_tool_names() and self.perceiver.pcfg.tools.verify_placed.after_place:
+            chk = self._check(held_before, object_id, "after_place")  # wave6: camera check after the object left the hand
+            if chk is not None:
+                from agentic_humanoids.orchestrator.perception_loop import model_view_of_check
+
+                out.data["camera_check"] = model_view_of_check(chk)
         self.calls.append({**info, "status": res.status.value, "error": None if res.error is None else res.error.code.value,
                            "error_reason": None if res.error is None else (res.error.detail or {}).get("reason"),
                            "failure_mode": (res.provenance.extra or {}).get("failure_mode"), "ok": ok,
@@ -255,7 +294,8 @@ class SkillToolEnv:
     # --- P1 perception tools -------------------------------------------------------------------------------------
     def perception_tool_names(self) -> list[str]:
         """Perception tools this environment can serve: ``locate`` with a camera perceiver (``fresh_frame``), ``inspect``
-        when a VLM is also set. The gt perceiver has no camera, so neither.
+        when a VLM is also set, ``verify_placed`` when the perceiver has the workspace camera (wave6). The gt perceiver
+        has no camera, so none.
 
         Example:
             >>> class Cam:
@@ -268,7 +308,8 @@ class SkillToolEnv:
         """
         if not callable(getattr(self.perceiver, "fresh_frame", None)):
             return []
-        return ["locate"] + (["inspect"] if self.vlm is not None else [])
+        ws = ["verify_placed"] if getattr(self.perceiver, "has_workspace_camera", False) else []
+        return ["locate"] + (["inspect"] if self.vlm is not None else []) + ws
 
     def locate(self, phrase: str) -> ToolResult:
         """``locate(phrase)``: a fresh camera frame -> configured grounder -> mask + sensor depth -> 3D point
@@ -347,6 +388,58 @@ class SkillToolEnv:
         return ToolResult(ok=True, message=f"{r['answer']}: {r['reason']}"[:300],
                           data={"answer": r["answer"], "reason": r["reason"], "model": r["model"]})
 
+    def verify_placed(self, object_id: str, container_id: str) -> ToolResult:
+        """``verify_placed(object_id, container_id)`` (wave6): the workspace camera judges whether the object is inside
+        the container (``perception.container_check``); ``data`` = verdict, reason, method, camera and the measured
+        opening / point counts. The simulator's verdict is recorded for evaluation only, never returned.
+
+        Example: GPU only (workspace camera); see ``tests/unit/test_perception_loop.py`` for the CPU path with fakes.
+        """
+        from agentic_humanoids.orchestrator.perception_loop import model_view_of_check
+
+        if "verify_placed" not in self.perception_tool_names():
+            return ToolResult(ok=False, error_code="INVALID_REQUEST", message="verify_placed needs the workspace camera")
+        chk = self._check(object_id, container_id, "verify_placed")
+        if chk is None:
+            return ToolResult(ok=False, error_code="INVALID_REQUEST",
+                              message=f"no colour known for {object_id!r} or {container_id!r}: call perceive() first")  # fmt: skip
+        return ToolResult(ok=True, message=f"{chk['verdict']}: {chk['reason']}"[:300], data=model_view_of_check(chk))
+
+    def final_checks(self) -> list[dict[str, Any]]:
+        """wave6 episode end: one camera check per object of the last scene graph that has a container of its colour
+        (``trigger`` ``episode_end``), to compare with the SortDetector's final verdict (evaluation only).
+
+        Example: GPU only; CPU path in ``tests/unit/test_perception_loop.py``.
+        """
+        if "verify_placed" not in self.perception_tool_names() or self.last_scene is None:
+            return []
+        fixtures = tuple(getattr(self.perceiver, "fixture_classes", ()))
+        conts = {o.color_name: o.object_id for o in self.last_scene.objects if o.class_name in fixtures and o.color_name}
+        out = []
+        for o in self.last_scene.objects:
+            if o.class_name not in fixtures and o.color_name in conts:
+                c = self._check(o.object_id, conts[o.color_name], "episode_end")
+                if c is not None:
+                    out.append(c)
+        return out
+
+    def _check(self, object_id: str, container_id: str, trigger: str) -> dict[str, Any] | None:
+        """Run, record and emit one completion check; None when a colour is unknown or there is no artifacts folder."""
+        from agentic_humanoids.orchestrator.perception_loop import check_event_fields, completion_check
+
+        col = {o.object_id: o.color_name for o in (self.last_scene.objects if self.last_scene is not None else [])}
+        if self.artifacts_dir is None or not col.get(object_id) or not col.get(container_id):
+            return None
+        k = len(self.completion_checks)
+        rec = completion_check(self.perceiver, self.sim, object_id, container_id, col[object_id], col[container_id],
+                               self.artifacts_dir / "perception" / f"check{k:02d}_{object_id}_{container_id}",
+                               rel_to=self.artifacts_dir, trigger=trigger)  # fmt: skip
+        self.completion_checks.append(rec)
+        em = self.events
+        if em is not None:
+            em.emit("completion_check", **check_event_fields(rec))
+        return rec
+
     # --- internals -----------------------------------------------------------------------------------------------
     def _target(self, object_id: str) -> tuple[list[float] | None, float | None, str | None]:
         """``(world position, yaw or None, source)`` of an object skill's target: a camera perceiver's perceived target,
@@ -385,6 +478,9 @@ class SkillToolEnv:
         data: dict[str, Any] = {"state": self.get_state(), "status": res.status.value,
                                 "metrics": {k: res.metrics[k] for k in _METRIC_KEYS if res.metrics.get(k) is not None},
                                 **_facts(ex)}  # fmt: skip
+        if self.hide_sim_container_verdict:  # wave6 camera sort: the camera check replaces the simulator's container verdict
+            data.pop("container_reason", None)
+            data["metrics"].pop("final_obj_in_aabb", None)
         if ex.get("grasp_mode"):
             data["grasp_mode"] = ex["grasp_mode"]
         if ex.get("failure_mode"):

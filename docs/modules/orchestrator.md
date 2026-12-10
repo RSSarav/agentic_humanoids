@@ -143,6 +143,14 @@ layout for fixture classes) and serves `locate` / `inspect`; `pick.instruction.S
 `sort_perception_config`; `run_agent_sort(..., perceiver=None, vlm=None)`; `sort_run.py --perception <backend>`; pick
 option `target_yaw_rad` (perceived box yaw).
 
+wave6 (camera perception loop): `SkillToolEnv(..., artifacts_dir=None, hide_sim_container_verdict=False)` writes a
+perception trace per `perceive` (`perception_trace` event) and serves `verify_placed(object_id, container_id)` (also run
+after every place that released the object: `data["camera_check"]`, and at episode end: `final_checks()`; each a
+`completion_check` event with an evaluation-only SortDetector comparison); `orchestrator/perception_loop.py`. The agent
+sort in Isaac defaults to `sort.perception.backend` (`hsv_ransac`); episode rows add `perception_traces`,
+`perceive_error_mm`, `completion_checks`, `completion_check_summary`. See `src/agentic_humanoids/orchestrator/README.md`
+"Camera perception loop of the agent sort".
+
 Pre-pick posture and sort spawn (wave4 posture fix; `configs/orchestrator_pick.yaml`, measurements in
 `src/agentic_humanoids/orchestrator/pick/README.md` "Pre-pick posture and sort standoff"):
 

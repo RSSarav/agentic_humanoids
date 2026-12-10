@@ -444,15 +444,20 @@ class SortPerceptionCfg(_Sub):
     config overrides of the live camera (``set``, e.g. the head-camera preset) and the classes that are static fixtures
     taken from the scene layout because the camera cannot see them from the sort stance (``fixture_classes``: the buckets
     stand beside and behind the robot). ``target_yaw``: pass the perceived box yaw to the pick (else the pick plans with
-    the simulator's yaw).
+    the simulator's yaw). wave6: ``backend`` = the agent sort's camera backend in Isaac when ``--perception`` is not
+    given; ``hide_sim_container_verdict`` = the model sees the camera's completion check of a place instead of the
+    simulator container detector's verdict; ``workspace_camera.enabled=true`` in ``set`` adds the fixed camera of
+    ``verify_placed``.
 
     Example:
-        >>> SortPerceptionCfg().fixture_classes, SortPerceptionCfg().target_yaw
-        (['basket'], True)
+        >>> SortPerceptionCfg().fixture_classes, SortPerceptionCfg().target_yaw, SortPerceptionCfg().backend
+        (['basket'], True, 'hsv_ransac')
     """
 
+    backend: str = "hsv_ransac"
+    hide_sim_container_verdict: bool = True
     set: list[str] = Field(default_factory=lambda: ["camera_preset=g1_head_d435", "tabletop.reach_from=frame",
-                                                         "tabletop.size_gate=true"])
+                                                         "tabletop.size_gate=true", "workspace_camera.enabled=true"])
     fixture_classes: list[str] = Field(default_factory=lambda: ["basket"])
     target_yaw: bool = True
 
