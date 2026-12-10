@@ -44,22 +44,36 @@ _INSIDE = ("correct", "swapped")
 
 
 def gt_inside(sim: Any, object_id: str, container_id: str) -> dict[str, Any] | None:
-    """Evaluation only: the simulator SortDetector's status of ``object_id`` now and whether that means "inside
-    ``container_id``" (``correct`` / ``swapped`` in that container). None without a sort detector.
+    """Evaluation only: the simulator SortDetector's status of ``object_id`` now (``gt_status``, ``gt_container``) and
+    ``gt_inside``: the SortDetector's geometric inside rule (``ContainerRestDetector.inside``: oriented box within the
+    inner walls, above the floor, centre below the rim) for the live pose in ``container_id`` - without its settle
+    condition, so an object still rocking right after a release is judged by where it is. Without the live detector
+    (a stub sim): ``gt_inside`` = status ``correct`` / ``swapped`` in that container. None without a sort result.
 
     Example:
         >>> class S:
         ...     def sort_result(self): return {"per_object": {"cube_red": {"status": "on_rim", "container": "bucket_red"}}}
         >>> gt_inside(S(), "cube_red", "bucket_red")
-        {'evaluation_only': True, 'gt_status': 'on_rim', 'gt_container': 'bucket_red', 'gt_inside': False}
+        {'evaluation_only': True, 'gt_status': 'on_rim', 'gt_container': 'bucket_red', 'gt_inside': False, 'gt_rule': 'status'}
     """
     fn = getattr(sim, "sort_result", None)
     res = fn() if callable(fn) else {}
     st = (res or {}).get("per_object", {}).get(object_id)
     if st is None:
         return None
-    return {"evaluation_only": True, "gt_status": st.get("status"), "gt_container": st.get("container"),
-            "gt_inside": bool(st.get("status") in _INSIDE and st.get("container") == container_id)}  # fmt: skip
+    out = {"evaluation_only": True, "gt_status": st.get("status"), "gt_container": st.get("container"),
+           "gt_inside": bool(st.get("status") in _INSIDE and st.get("container") == container_id), "gt_rule": "status"}  # fmt: skip
+    det = (getattr(sim, "step_detectors", None) or {}).get("sort")
+    objs = sim.objects() if callable(getattr(sim, "objects", None)) else {}
+    if det is not None and container_id in getattr(det, "containers", {}) and object_id in getattr(det, "objects", {}) and object_id in objs:
+        from agentic_humanoids.sim.detectors.container import ContainerRestDetector
+
+        geo = ContainerRestDetector(det.containers[container_id]["inner_aabb"], det.objects[object_id]["half_extents"], det.ccfg)
+        o = objs[object_id]
+        out["gt_inside"] = bool(geo.inside(np.asarray(o["pos"], float), np.asarray(o["quat"], float)))
+        out["gt_rule"] = "ContainerRestDetector.inside (live pose, no settle condition)"
+        out["gt_pos_w"] = [round(float(v), 4) for v in o["pos"]]
+    return out
 
 
 def trace_perceive(perceiver: Any, out_dir: str | Path, rel_to: str | Path, *, source: str = "perceive",
