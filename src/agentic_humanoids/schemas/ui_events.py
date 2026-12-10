@@ -106,12 +106,14 @@ class ToolCallStart(EventBase):
     ``retry_of``: ``call_id`` of the previous call with the same tool and arguments when that call failed (a retry),
     else None.
     ``catalogue_ref``: the registry entry that defines the tool (``skill:<id>`` / ``builtin:<name>``).
+    ``model``: the model that wrote the reply with this call (e.g. ``claude-haiku-5-5``; for a replayed cassette the
+    model it was recorded with), None when the provider is not a model (a mock or scripted policy) or did not say.
 
     Example:
         >>> e = ToolCallStart(run_id="r", seq=3, t_wall=0.0, call_id="c1_0", turn=1, skill="pick_side_table",
         ...                   args={"object_id": "cube_red"}, tool_kind="skill", attempt=1)
-        >>> e.retry_of is None, e.catalogue_ref
-        (True, None)
+        >>> e.retry_of is None, e.catalogue_ref, e.model
+        (True, None, None)
     """
 
     kind: Literal["tool_call_start"] = "tool_call_start"
@@ -123,6 +125,7 @@ class ToolCallStart(EventBase):
     attempt: int = Field(default=1, ge=1)
     retry_of: str | None = None
     catalogue_ref: str | None = None
+    model: str | None = None
 
 
 class ToolCallResult(EventBase):

@@ -161,6 +161,41 @@ def test_perception_backend_without_info_is_unknown():
     assert (p.backend, p.perceiver) == ("unknown", "NoInfo")
 
 
+def test_tool_call_start_names_the_model_that_decided():
+    """``model`` = the reply's ``LLMResponse.model``; None when the provider only echoed the request placeholder."""
+
+    class Named(Scripted):
+        def complete(self, *a, **k):
+            return super().complete(*a, **k).model_copy(update={"model": "claude-x"})
+
+    em = EventEmitter(MemorySink(), "r", strict=True)
+    AgentLoop(Named([("done", {"summary": "x"})]), events=em).run("x", FakeSortExecutor())
+    assert [e.model for e in em.sink.events if e.kind == "tool_call_start"] == ["claude-x"]
+    em = EventEmitter(MemorySink(), "r", strict=True)
+    AgentLoop(SortPolicyProvider(), events=em).run("sort", FakeSortExecutor())   # echoes request_model "loop-v1"
+    assert {e.model for e in em.sink.events if e.kind == "tool_call_start"} == {None}
+
+
+def test_recorded_cassette_replays_its_model(tmp_path):
+    from agentic_humanoids.agent.llm.replay import RecordingProvider, ReplayProvider, read_cassette, write_cassette
+
+    class Named(Scripted):
+        def complete(self, *a, **k):
+            r = super().complete(*a, **k)
+            raw = {"tool_calls": [{"tool_name": c.name, **c.arguments} for c in r.tool_calls], "text": r.text}
+            return r.model_copy(update={"model": "claude-x", "raw": raw})
+
+    rec = RecordingProvider(Named([("done", {"summary": "x"})]))
+    AgentLoop(rec).run("x", FakeSortExecutor())
+    cas = tmp_path / "c.jsonl"
+    write_cassette(cas, rec.records)
+    assert {r["model"] for r in read_cassette(cas).values()} == {"claude-x"}
+    em = EventEmitter(MemorySink(), "r", strict=True)
+    rp = ReplayProvider(cassette=cas, mode="by_hash", model=load_loop_config().request_model)
+    AgentLoop(rp, events=em).run("x", FakeSortExecutor())
+    assert [e.model for e in em.sink.events if e.kind == "tool_call_start"] == ["claude-x"]
+
+
 @pytest.mark.parametrize("with_events", [False, True])
 def test_observer_payloads_unchanged(with_events):
     """The console observer sees exactly what it saw before M7: the golden was captured at the pre-M7 commit fbf580d

@@ -193,23 +193,27 @@ MUJOCO_GL=egl CUDA_VISIBLE_DEVICES=<gpu> .envs/sonic/bin/python scripts/orchestr
 
 ## `rotate_wrist`: why the wrist pitch stops near 23 deg in Isaac (wave3 A-fixes)
 
-`scripts/orchestrator/wrist_effort_probe.py` (one standing episode, seed 0, physics only, bluesclues; log
-`logs/a3_wrist_effort_v1.log`, data `runs/orchestrator/wrist/effort_v1/`) logged, per control step, the reference
-angle, SONIC's raw action, the PD target of the env's action term (default + 0.0745 rad x action for the wrist
-pitch/yaw), the measured angle and the PD torque, and read the asset's limits and gains from Isaac.
+`scripts/orchestrator/wrist_effort_probe.py` (one standing episode, seed 0, physics only, clifford; log
+`logs/afx_wrist_effort_v2.log`, data `runs/orchestrator/wrist/effort_v2/`; calls and thresholds in the `probe` block of
+`configs/orchestrator_rotate_wrist.yaml`) logged, per control step, the reference angle, SONIC's raw action, the PD
+target of the env's action term (default + 0.0745 rad x action for the wrist pitch/yaw), the measured angle and the PD
+torque, and read the asset's limits and gains from Isaac. Verdicts are the ones the log records.
 
-| call (`target_deg`, closed loop) | reference | PD target max | measured max | applied torque | effort limit |
-|---|---|---|---|---|---|
-| right pitch +40 | 70 | 20.55 | 24.08 | -0.95 .. -1.42 N m | 5 N m |
-| right pitch -40 | -70 | -26.51 | -23.10 | -0.99 .. -1.41 N m | 5 N m |
-| left pitch +40 | 70 | 28.10 | 31.01 | -0.91 .. -1.31 N m | 5 N m |
-| right yaw +40 (control) | 40 | 42.95 | 42.77 | -0.09 .. 0.15 N m | 5 N m |
+| call (`target_deg`, closed loop) | reference | PD target max | measured max | applied torque | effort limit | verdict |
+|---|---|---|---|---|---|---|
+| right pitch +40 | 70 | 20.55 | 24.08 | -0.97 .. -1.40 N m | 5 N m | policy_target |
+| right pitch -40 | -70 | -26.54 | -23.12 | -0.99 .. -1.41 N m | 5 N m | policy_target |
+| left pitch +40 | 70 | 28.00 | 30.94 | -0.85 .. -1.33 N m | 5 N m | policy_target |
+| right yaw +40 (control) | 40 | 42.31 | 42.22 | -0.11 .. 0.14 N m | 5 N m | tracking |
+| right roll +40 (control) | 48.3 | 39.94 | 39.22 | -0.04 .. 0.09 N m | 5 N m | tracking |
 
-* The PD target, i.e. SONIC's pretrained policy output, stops at 20.5-28.1 deg while the reference asks for 70 deg
-  (raw action 4.8-6.6; the yaw joint, same action scale, reached 10.06). The measured angle follows the PD target (3-4
+The first run (`logs/a3_wrist_effort_v1.log`, bluesclues) matches within 0.1 deg on the pitch calls.
+
+* The PD target, i.e. SONIC's pretrained policy output, stops at 20.5-28.0 deg while the reference asks for 70 deg
+  (raw action 4.8-6.6; the yaw joint, same action scale, reached 9.9). The measured angle follows the PD target (3-4
   deg past it under the hand's weight: ~1.1 N m / 16.78 N m/rad).
 * Not the joint limits (Isaac reads +-92.5 deg, the MJCF value; soft limits +-83.25 deg) and not the effort limit
-  (at most 1.42 N m of 5 N m). SONIC is upstream and pretrained, so nothing in this repository fixes it; a wrist pitch
+  (at most 1.41 N m of 5 N m). SONIC is upstream and pretrained, so nothing in this repository fixes it; a wrist pitch
   request beyond about 20-28 deg is not reached in Isaac. Details:
   [`orchestrator/README.md`](../src/agentic_humanoids/orchestrator/README.md) (`rotate_wrist`).
 
