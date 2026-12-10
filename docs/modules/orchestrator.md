@@ -119,7 +119,27 @@ the joint limit cuts short is `TASK_FAILED` / `TARGET_UNREACHABLE`. UI events (M
 the pick runtimes feed a `StateSampler` (`state.jsonl`) and the run video emits `video` start / stop (the stop just
 before `task_complete`) and stamps `video_frame` on every event (schema: [schemas.md](schemas.md#ui-events-m7)). `agent_env.SkillToolEnv` is the agent loop's
 `ToolEnv` over API-2 (each tool call -> one `execute_skill` on the same runtime), so the agent drives `rotate_wrist`,
-`pick_side_table` and `place` in sim.
+`pick_side_table` and `place` in sim. A pick that executed without success (`TASK_FAILED`) carries an error since
+wave4 pick-failure-reason (it was `null`): `TRACKING_FAULT`, a one-line message with the measured numbers, and flat
+scalar `detail` that `SkillToolEnv` hands to the model as `data["error_detail"]` (`reason` no_attach / dropped /
+released / lift_short, `failed_phase` grasp / lift / hold, `release_lift_m` when the attach ended before the end, hand, object x / y in the stance robot frame, `palm_obj_min_mm`,
+the attach rule and thresholds from `configs/sim/grasp.yaml`, refused attach steps, `align_frac`, drift, lift vs the
+PickDetector thresholds; `orchestrator/pick/failure.py`). Plan failures (`ERROR`) add hand, object x / y and
+`failure_mode` to their detail; `ik_transit` names the variant the transit search ranks first (fewest keep-out frames within the IK limit, else the
+smallest IK error, saying none met the limit) with its own IK error and keep-out frames.
+
+Pre-pick posture and sort spawn (wave4 posture fix; `configs/orchestrator_pick.yaml`, measurements in
+`src/agentic_humanoids/orchestrator/pick/README.md` "Pre-pick posture and sort standoff"):
+
+| key | default (yaml) | model default | what it does |
+|---|---|---|---|
+| `execution.settle_pose` | `bank_frame0` | `standing` | what the holds before any motion (`object_settle`, `generation_hold`) and `return_to_ready` without a reference track: frame 0 of the first `pick_side_table` pick-bank entry (`orchestrator/pick/posture.py`, `settle_reference(pcfg, bank=None)`, used by `PickRuntimeBase.settle_motion`; no bank on the host -> standing with a warning) or all-zero joints |
+| `execution.fake_settle_lean_m` | 0.024 | 0.0 | CPU fake only (`KinematicPickRuntime`, `settle_lean_m=None` reads it; overridden by `sort_run.py --fake-settle-lean-m` or `pick_run.py --set execution.fake_settle_lean_m=<v>`): one-off forward pelvis move the first time the fake holds pick-bank frame 0 (none under `standing`), modelling SONIC's measured move onto the bank legs; 0.024 = mean of the measured first-pick moves +22.3 / +24.5 / +25.3 mm (Isaac, `24482cc`, L0 s0) |
+| `sort.standoff_back_m` | 0.0 | 0.0 | the sort robot spawns this far behind `sort.stance_xy_yaw` along its heading; buckets, cubes and table stay at the stance. 0 is the only value that sorted 3/3 in the Isaac A/B (L0 s0, n=1 per value: 0.03 and 0.045 sorted 2/3); kept as a setting (`--set sort.standoff_back_m=<v>`); `orchestrator/pick/README.md` "Pre-pick posture and sort standoff" |
+
+`orchestrator/pick/scenes.py`: `sort_spawn_xy_yaw(pcfg)` = `sort.stance_xy_yaw` moved back by `sort.standoff_back_m`;
+`task_spawn_xy_yaw(pcfg, task)` = the nominal spawn of any task (sort: `sort_spawn_xy_yaw`; others: `tasks.<id>.spawn_xy_yaw`).
+A sort task may not set its own `spawn_xy_yaw` (config error).
 
 API-3 is a state machine (`state_machine.py`, `TRANSITIONS` is the single source of truth): OBSERVE -> PERCEIVE ->
 DECIDE (agent provider: `replay` by default, or any provider from `configs/pipeline.yaml` / `--provider`) -> GROUND -> VALIDATE -> EXECUTE_SKILL ->

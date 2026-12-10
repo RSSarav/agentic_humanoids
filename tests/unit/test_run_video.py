@@ -392,10 +392,10 @@ def test_execute_pick_skill_never_raises_around_video_labels(monkeypatch):
 
 def test_sort_preset_frames_every_sort_layout():
     """The ``sort`` preset (M5): for all 6 layouts the three buckets (outer walls, floor to rim) and the three cubes
-    project inside the world and the overhead close-up images; the robot at the sort stance (+- the seed perturbation,
-    feet to head) is inside the world image."""
+    project inside the world and the overhead close-up images; the robot at the sort spawn (``sort_spawn_xy_yaw``: stance
+    moved back by ``sort.standoff_back_m``; +- the seed perturbation, feet to head) is inside the world image."""
     from agentic_humanoids.orchestrator.pick.config import load_pick_config
-    from agentic_humanoids.orchestrator.pick.scenes import sort_scene
+    from agentic_humanoids.orchestrator.pick.scenes import sort_scene, sort_spawn_xy_yaw
 
     vc = load_video_config()
     assert vc.scene_presets["sort"] == "sort"
@@ -417,6 +417,6 @@ def test_sort_preset_frames_every_sort_layout():
                 pts += [(o.pos[0] + dx, o.pos[1] + dy, o.pos[2] + dz) for dx in (-0.05, 0.05) for dy in (-0.05, 0.05) for dz in (-0.05, 0.05)]
         assert inside(cams["world"], pts, margin=20), layout
         assert inside(cams["closeup"], pts, margin=10), layout
-    sx, sy, _ = pc.sort.stance_xy_yaw
+    sx, sy, _ = sort_spawn_xy_yaw(pc)
     robot = [(sx + dx, sy + dy, z) for dx in (-0.1, 0.1) for dy in (-0.3, 0.3) for z in (0.0, 1.35)]
     assert inside(cams["world"], robot, margin=20)

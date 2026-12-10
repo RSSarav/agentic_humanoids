@@ -47,7 +47,7 @@ sys.path.insert(0, str(REPO / "src"))
 from agentic_humanoids.orchestrator.metrics import wilson_ci  # noqa: E402
 from agentic_humanoids.orchestrator.pick.config import load_pick_config  # noqa: E402
 from agentic_humanoids.orchestrator.pick.execute import GRASP_MODE, PickRuntime, execute_pick_skill  # noqa: E402
-from agentic_humanoids.orchestrator.pick.scenes import spawn_for_seed, target_of, task_scene  # noqa: E402
+from agentic_humanoids.orchestrator.pick.scenes import spawn_for_seed, target_of, task_scene, task_spawn_xy_yaw  # noqa: E402
 from agentic_humanoids.schemas import SkillRequest  # noqa: E402
 
 ROW_METRICS = ("success", "executed", "fell", "attached", "dropped", "max_lift_m", "hold_time_s", "palm_obj_min_mm", "palm_err_at_contact_mm",
@@ -170,7 +170,7 @@ def make_runtime(a, pcfg, task: str, spec0):
     if a.fake:
         from agentic_humanoids.orchestrator.pick.fakes import KinematicPickRuntime
 
-        sim = KinematicPickRuntime(pcfg, spec0, walk_gain=a.fake_walk_gain)
+        sim = KinematicPickRuntime(pcfg, spec0, walk_gain=a.fake_walk_gain, settle_lean_m=getattr(a, "fake_settle_lean_m", None))
     else:
         from agentic_humanoids.orchestrator.pick.runtime import IsaacPickRuntime
 
@@ -232,7 +232,7 @@ def run_api2(a, pcfg, task: str, rt, out: Path, rec: Recorder) -> None:
         t0 = time.time()
         with rec.run(cell):
             rt.sim.set_layout(spec)
-            rt.sim.reset(cell["seed"], spawn_for_seed(pcfg, tc.spawn_xy_yaw, cell["seed"]))
+            rt.sim.reset(cell["seed"], spawn_for_seed(pcfg, task_spawn_xy_yaw(pcfg, task), cell["seed"]))
             video_start(rt.sim, out / cell["run_id"] / "video", run=cell["run_id"])
             rt.sim.hold(pcfg.execution.object_settle_s, name="object_settle")
             o = rt.sim.objects()[oid]
@@ -397,11 +397,11 @@ def run_pick_place(a, pcfg, task: str, rt, out: Path, rec: Recorder) -> None:
         t0 = time.time()
         with rec.run(cell):
             rt.sim.set_layout(spec)
-            rt.sim.reset(cell["seed"], spawn_for_seed(pcfg, tc.spawn_xy_yaw, cell["seed"]))
+            rt.sim.reset(cell["seed"], spawn_for_seed(pcfg, task_spawn_xy_yaw(pcfg, task), cell["seed"]))
             recording = video_start(rt.sim, out / cell["run_id"] / "video", run=cell["run_id"]) is not None
             rt.sim.hold(pcfg.execution.object_settle_s, name="object_settle")
             o = rt.sim.objects()[oid]
-            spawn = spawn_for_seed(pcfg, tc.spawn_xy_yaw, cell["seed"])
+            spawn = spawn_for_seed(pcfg, task_spawn_xy_yaw(pcfg, task), cell["seed"])
             opts = {"hand": container_hand(spec, spawn, oid, tc.cross_body_max_m)} if tc.pick_hand == "container" else {}
             req = SkillRequest(skill_id="pick_side_table", object_id=oid, target={"position": list(o["pos"]), "frame": "world"},
                                seed=cell["seed"], request_id=f"{cell['run_id']}_pick", options=opts)  # fmt: skip
@@ -459,7 +459,7 @@ def run_api3(a, pcfg, task: str, rt, cam, out: Path, rec: Recorder) -> dict:
         t0 = time.time()
         with rec.run(cell):
             rt.sim.set_layout(spec)
-            rt.sim.reset(cell["seed"], spawn_for_seed(pcfg, tc.spawn_xy_yaw, cell["seed"]))
+            rt.sim.reset(cell["seed"], spawn_for_seed(pcfg, task_spawn_xy_yaw(pcfg, task), cell["seed"]))
             video_start(rt.sim, out / cell["run_id"] / "video", run=cell["run_id"])
             rt.sim.hold(pcfg.execution.object_settle_s, name="object_settle")
             perceiver = LiveTabletopPerceiver(rt.sim, cam) if cam is not None else GTPickPerceiver(rt.sim)

@@ -9,7 +9,14 @@ attachment grasp is the sim module's pure :class:`~agentic_humanoids.sim.grasp.A
 rule), and the 086 / 087 detectors run on the object poses. A dropped (released) object falls straight down to its
 support (or the floor of the basket / sort bucket under it) in one step. ``drift_xy_mps`` adds a constant pelvis drift while a reference plays (SONIC does
 not track the root position: the robot creeps while it reaches); a hot-swap re-aligns on the drifted pelvis, as the
-tracker does.
+tracker does. Before any reference has executed, :meth:`~KinematicPickRuntime.hold` holds the pre-pick posture
+(``execution.settle_pose``, ``PickRuntimeBase.settle_motion``) like the Isaac runtime; when that pose is pick-bank
+frame 0 (``settle_pose: bank_frame0`` with a bank), ``settle_lean_m`` (default ``execution.fake_settle_lean_m``, 0.024 in
+``configs/orchestrator_pick.yaml``; 0 = off) moves the pelvis that far forward along its heading the first time it does
+(SONIC's pelvis move onto the bank legs: Isaac first-pick planning pelvis +22.3 / +24.5 / +25.3 mm from the spawn). The
+standing pose (``settle_pose: standing``, or no pick bank) gets no lean.
+``drop_at_lift_m`` forces a drop: once the attached object is that far above where it was attached, the
+grasp window closes (``release()``) and the object falls (a CPU stand-in for an object lost during the lift).
 
 Example:
     >>> from agentic_humanoids.orchestrator.pick.config import load_pick_config
@@ -49,6 +56,9 @@ class KinematicPickRuntime(PickRuntimeBase):
         lead_in_s: lead-in used when ``execute`` gets none (the tracker's default is 0.5 s).
         drift_xy_mps: (2,) world pelvis drift velocity while a reference plays (default none).
         q_cap: ``{joint index: (lo, hi)}`` radians: executed joint clipped to this box (after ``q_bias``).
+        settle_lean_m: pelvis move (m, forward) when the pre-pick posture is first held after a reset, applied only when
+            that posture is pick-bank frame 0; None (default) = ``pcfg.execution.fake_settle_lean_m`` (0 without one).
+        drop_at_lift_m: release the attached object once it is this far (m) above its attach height (None = never).
 
     Example:
         >>> from agentic_humanoids.orchestrator.pick.config import load_pick_config
@@ -56,16 +66,23 @@ class KinematicPickRuntime(PickRuntimeBase):
         >>> rt = KinematicPickRuntime(load_pick_config(), task_scene(load_pick_config(), "t062", position=[0.6, -0.1]))
         >>> rt.hold(0.5).steps
         25
+        >>> KinematicPickRuntime(load_pick_config(), rt.spec, drop_at_lift_m=0.12).drop_at_lift_m
+        0.12
     """
 
     def __init__(self, pcfg: Any, spec: Any, *, walk_gain: float = 1.0, q_bias=None, fall_after_s: float | None = None,
-                 lead_in_s: float = 0.5, drift_xy_mps=None, q_cap: dict | None = None) -> None:  # fmt: skip
+                 lead_in_s: float = 0.5, drift_xy_mps=None, q_cap: dict | None = None, settle_lean_m: float | None = None,
+                 drop_at_lift_m: float | None = None) -> None:  # fmt: skip
         from agentic_humanoids.orchestrator.pick.grasp import palm_offset
 
         self.pcfg, self.spec = pcfg, spec
         self.walk_gain, self.fall_after_s, self.lead_in_s = float(walk_gain), fall_after_s, float(lead_in_s)
         self.q_bias = np.zeros(29) if q_bias is None else np.asarray(q_bias, dtype=np.float64)
         self.q_cap = dict(q_cap or {})
+        if settle_lean_m is None:  # the config's value (execution.fake_settle_lean_m) unless the caller overrides it
+            settle_lean_m = getattr(getattr(pcfg, "execution", None), "fake_settle_lean_m", 0.0)
+        self.settle_lean_m = float(settle_lean_m)
+        self.drop_at_lift_m = None if drop_at_lift_m is None else float(drop_at_lift_m)
         self.drift_xy_mps = np.zeros(2) if drift_xy_mps is None else np.asarray(drift_xy_mps, dtype=np.float64).reshape(2)
         self._palm_local = {s: palm_offset(s) for s in SIDES}
         self.camera = None
@@ -86,7 +103,9 @@ class KinematicPickRuntime(PickRuntimeBase):
         self.pelvis = Pose([float(x), float(y), STAND_Z], quat_from_yaw(float(yaw)))
         self.q = np.asarray(CanonicalMotion.standing(2).q[0], dtype=np.float64)
         self._exec_s = 0.0
+        self._attach_z = 0.0
         self._last: CanonicalMotion | None = None
+        self._leaned = False
         self.set_layout(self.spec)
         return self.robot_state()
 
@@ -222,17 +241,35 @@ class KinematicPickRuntime(PickRuntimeBase):
 
     # ------------------------------------------------------------------ stepping
     def hold(self, seconds: float, name: str = "hold") -> SegmentResult:
-        """Hold the last pose.
+        """Hold the last pose; before any reference has executed, the pre-pick posture (:meth:`settle_motion`, plus the
+        one-off ``settle_lean_m`` pelvis move when that posture is pick-bank frame 0).
 
         Example:
             >>> from agentic_humanoids.orchestrator.pick.config import load_pick_config
+            >>> from agentic_humanoids.orchestrator.pick.posture import static_motion
             >>> from agentic_humanoids.orchestrator.pick.scenes import task_scene
-            >>> KinematicPickRuntime(load_pick_config(), task_scene(load_pick_config(), "t061")).hold(0.2).steps
+            >>> pc = load_pick_config(["execution.settle_pose=standing"])
+            >>> rt = KinematicPickRuntime(pc, task_scene(pc, "t061"), settle_lean_m=0.03); rt.hold(0.2).steps
             10
+            >>> round(float(rt.pelvis_pose().pos[0]), 3)                       # standing pose: no lean
+            0.0
+            >>> rt = KinematicPickRuntime(pc, task_scene(pc, "t061"), settle_lean_m=0.03)
+            >>> rt._settle = static_motion(np.zeros(29), [0.0, 0.0, 0.778], [1, 0, 0, 0], 50.0, provenance={"settle_pose": "bank_frame0"})
+            >>> _ = rt.hold(0.2); round(float(rt.pelvis_pose().pos[0]), 3), rt.hold(0.2).steps, round(float(rt.pelvis_pose().pos[0]), 3)   # once
+            (0.03, 10, 0.03)
         """
         n = max(0, int(round(seconds / self.step_s)))
         res = SegmentResult(name, start_step=self._step)
         self._seg += 1
+        if self._last is None and n > 0:  # nothing executed since the reset: hold the pre-pick posture (execution.settle_pose)
+            settle = self.settle_motion()
+            self.q = np.asarray(settle.q[-1], dtype=np.float64).copy()
+            on_bank_legs = (settle.provenance or {}).get("settle_pose") == "bank_frame0"  # standing / no bank: no lean
+            if not self._leaned and on_bank_legs and self.settle_lean_m != 0.0:
+                yaw = float(quat_yaw(self.pelvis.quat))
+                d = self.settle_lean_m * np.array([np.cos(yaw), np.sin(yaw), 0.0])
+                self.pelvis = Pose(self.pelvis.pos + d, self.pelvis.quat)
+            self._leaned = True
         for _ in range(n):
             self._advance(self.q, self.pelvis)
             res.steps += 1
@@ -334,6 +371,10 @@ class KinematicPickRuntime(PickRuntimeBase):
             self.events.append(dataclasses.asdict(e) | {"side": self.side})
         if self._grasp.attached is not None:
             self._pose[self._grasp.attached] = self._grasp.object_target(palms[self.side])
+            if was is None:
+                self._attach_z = float(self._pose[self._grasp.attached].pos[2])
+            if self.drop_at_lift_m is not None and self._pose[self._grasp.attached].pos[2] - self._attach_z >= self.drop_at_lift_m:
+                self.release()  # forced drop: the window closes, the object is detached (and falls) on the next step
         elif was is not None:  # released: falls onto its support (basket floor if above the basket)
             self._drop(was)
         self._feed_detectors(self._pose, {k: np.zeros(3) for k in self._pose}, self._objs)
