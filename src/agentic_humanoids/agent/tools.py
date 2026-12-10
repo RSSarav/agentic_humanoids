@@ -400,7 +400,9 @@ def derive_tools(
         ('rotate_wrist', ['side', 'axis'], ['roll', 'pitch', 'yaw'])
         >>> sorted(w.parameters["properties"])
         ['angle_deg', 'axis', 'side', 'target_deg']
-        >>> p = derive_tools(load_agent_registry("all_skills"), g, LoopToolsConfig(motion_prompt=True))[2]
+        >>> from agentic_humanoids.agent.loop_config import load_loop_config
+        >>> mp = load_loop_config().tools.model_copy(update={"motion_prompt": True})   # the yaml's cube/bucket accepts
+        >>> p = derive_tools(load_agent_registry("all_skills"), g, mp)[2]
         >>> p.name, sorted(p.parameters["properties"]), p.parameters["properties"]["motion_prompt"]["maxLength"]
         ('pick_side_table', ['motion_prompt', 'object_id'], 200)
     """
