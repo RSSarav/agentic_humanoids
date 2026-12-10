@@ -89,11 +89,20 @@ def test_every_skill_the_agent_sees_is_a_catalogue_entry_with_the_catalogue_text
         assert set(plan.parameters["properties"]["steps"]["items"]["properties"]["skill_id"]["enum"]) <= set(cat.skills)
 
 
+#: M14 skills (squat, punch, press_table, place_generated): catalogue entries with semantics.deployment_only (no API-2
+#: executor yet), so they are in the registry but never enabled for the agent; the pre-G1 snapshot predates them
+M14_DEPLOYMENT_ONLY = ("squat", "punch", "press_table", "place_generated")
+
+
 def test_agent_view_equals_main_before_g1():
     reg = load_agent_registry("all_skills")
     now = {k: {f: (list(v) if isinstance(v, tuple) else v) for f, v in dataclasses.asdict(s).items()} for k, s in reg.skills.items()}
     before = SNAP["registry_all_skills"]   # key-sorted JSON: order is pinned by the enabled lists and tool lists below
-    assert sorted(now) == sorted(before)
+    extra = sorted(set(now) - set(before))  # M14 (after G1): deployment-only entries, never offered to the agent
+    assert extra == sorted(M14_DEPLOYMENT_ONLY), extra
+    for sid in extra:
+        assert now[sid]["deployment_only"] is True and sid not in reg.enabled_ids(), sid
+    assert sorted(set(now) - set(extra)) == sorted(before)
     for sid in before:
         diff = {f: (now[sid][f], before[sid][f]) for f in before[sid] if _plain(now[sid][f]) != before[sid][f]}
         if sid in MOTION_PROMPT_SKILLS:                          # documented (wave6): + the motion_prompt argument

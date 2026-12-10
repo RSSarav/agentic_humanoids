@@ -59,7 +59,8 @@ def test_health_and_skills(client):
     assert h["ready"] is True and h["backend"] == "fake" and h["version"] == "api1/1"
     sk = client.skills()
     assert [s["skill_id"] for s in sk["skills"]] == ["press_button", "press_button_stand", "pick_side_table",
-                                                     "pick_top_table", "pick_ground", "free_motion"]   # picks: 038/039/040, free_motion: M3 (experimental)
+                                                     "pick_top_table", "pick_ground", "free_motion", "squat", "punch",
+                                                     "press_table", "place_generated"]   # picks: 038/039/040, free_motion: M3, the rest M14
     assert len(sk["registry_version"]) == 64
 
 

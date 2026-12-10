@@ -16,7 +16,8 @@ UPSTREAM = REPO / "submodules/DreamControl/TrajGen/utils/text_control_example.py
 # G1: place / return_to_ready / shift_stance (engineered, status planned) joined the catalogue, so the legacy view too
 G1_IDS = {"place", "return_to_ready", "shift_stance"}
 IDS = {"press_button", "press_button_stand", "reach", "kick_ball", "sit", "pick_side_table", "pick_top_table",
-       "pick_ground", "play_motion", "walk_to", "rotate_wrist", "free_motion"} | G1_IDS
+       "pick_ground", "play_motion", "walk_to", "rotate_wrist", "free_motion",
+       "squat", "punch", "press_table", "place_generated"} | G1_IDS   # + the M14 data-only skills
 # shipped clip (named_clip) / SONIC planner walk / mechanical wrist rotation (orchestrator.wrist) / the G1 engineered
 # skills: nothing is generated
 GENERATED = IDS - {"play_motion", "walk_to", "rotate_wrist"} - G1_IDS
@@ -54,7 +55,7 @@ def test_agent_list_default_and_experimental():
 def test_prompts_match_upstream_verbatim():
     src = UPSTREAM.read_text()
     for s in load_registry().list():
-        if not s.generates or s.target_kind == "none":  # play_motion / walk_to / rotate_wrist; free_motion: text per request
+        if not s.generates or s.skill_id == "free_motion":  # play_motion / walk_to / rotate_wrist; free_motion: text per request
             assert s.text_prompt is None
         elif s.status in ("supported", "experimental") or s.skill_id in ("kick_ball", "sit"):
             assert s.text_prompt and f"'{s.text_prompt}'" in src, (s.skill_id, s.text_prompt)
@@ -86,8 +87,9 @@ def test_named_clip_skill_has_no_generation_refs_and_nothing_else_may_omit_them(
     assert not [u for u in reg.validate_refs()["unresolved"] if u.startswith("play_motion")]
     assert all(reg.get(s).hint_template for s in GENERATED - {"free_motion"} if reg.get(s).status != "unsupported")
     assert reg.get("free_motion").hint_template is None   # M3: text-only generation, no hint
-    for alias in ("dance", "squat", "lunge", "jump", "macarena", "walk in a circle"):
+    for alias in ("dance", "do a squat", "lunge", "jump", "macarena", "walk in a circle"):
         assert reg.get(alias).skill_id == "play_motion", alias
+    assert reg.get("squat").skill_id == "squat"   # M14: the generated skill id wins over play_motion's bare alias
     assert reg.get("kick").skill_id == "kick_ball"  # the bare alias stays with the ball skill
 
 

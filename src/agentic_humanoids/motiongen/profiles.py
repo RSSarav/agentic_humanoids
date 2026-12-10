@@ -30,7 +30,7 @@ Example:
     >>> bundle_for("pick_side_table", "stand")[0], bundle_for("press_button")[0]
     ('pick_side_stand', 'press_approach')
     >>> sorted(generatable_skills())
-    ['free_motion', 'pick_ground', 'pick_side_table', 'pick_top_table', 'press_button', 'press_button_stand']
+    ['free_motion', 'pick_ground', 'pick_side_table', 'pick_top_table', 'place_generated', 'press_button', 'press_button_stand', 'press_table', 'punch', 'squat']
     >>> generation_status("reach")[1].startswith("press pipeline with a hold")
     True
 """
@@ -184,10 +184,17 @@ class Bundle(BaseModel):
     ``pick_profile`` takes them (and its prompt / template override, hint map, sampling) from that ``pick.yaml``
     profile instead (:func:`rule_params`).
 
+    ``impl`` pins the :class:`~agentic_humanoids.motiongen.generators.dreamcontrol.DreamControlGenerator`
+    implementation for this bundle (``legacy`` | ``generic``; ``None`` = the file-wide ``generator_impl``). A bundle the
+    pre-M2 engines cannot run (M14: a new constraint skill, whose prompt and preset only the generic path reads) sets
+    ``impl: generic``; the press and pick bundles keep following ``generator_impl``.
+
     Example:
         >>> b = load_profiles().bundles["press_approach"]
-        >>> b.variant, b.retarget, b.rule_params["freeze_for"], b.ik
-        ('approach', 'approach', 10, 'arm_target')
+        >>> b.variant, b.retarget, b.rule_params["freeze_for"], b.ik, b.impl
+        ('approach', 'approach', 10, 'arm_target', None)
+        >>> load_profiles().bundles["punch"].impl
+        'generic'
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -205,6 +212,7 @@ class Bundle(BaseModel):
     extra: str = "none"
     config: str = "motiongen"
     bank: str | None = None
+    impl: str | None = None
 
 
 class PipelineEntry(BaseModel):
@@ -284,6 +292,8 @@ class Profiles(BaseModel):
             if b.variant not in ik_variants:
                 errs.append(f"bundle {bid}: variant {b.variant!r} is not one of generation.ik_postpass "
                             f"{sorted(ik_variants)}")
+            if b.impl not in (None, "legacy", "generic"):
+                errs.append(f"bundle {bid}: impl must be legacy | generic | null, got {b.impl!r}")
             if b.bank is not None and b.bank not in _REGISTRY["bank"]:
                 errs.append(f"bundle {bid}: bank profile {b.bank!r} is not registered")
             for f in b.rule_params.get("filters") or []:

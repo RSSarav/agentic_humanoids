@@ -386,6 +386,111 @@ skills:
       effects: []
       arguments:                         # JSON-schema properties of the loop tool (agent.tools.derive_tools)
         text: {type: string, minLength: 1, maxLength: 120, description: "The motion in plain English, written like a motion caption, e.g. 'a person waves with the right hand' or 'a person bows'. One short whole-body motion (at most about 10 s), no objects, no coordinates."}
+
+  # ---- M14: new skills as pure data (catalogue entry + constraint preset + profiles.yaml bundle; no per-skill code).
+  # Agent exposure stays off: API-2 has no executor kinds yet (M4); they were run and measured in Isaac by
+  # scripts/orchestrator/m14_skills_run.py (results: src/agentic_humanoids/orchestrator/README.md, M14).
+  squat:
+    status: experimental
+    status_reason: "M14: target-free; DreamControl with the pelvis_squat_fixed hint (pelvis 0.4 m up at frame 40, human scale) -> adapter 'Free' -> SONIC; detector squatted (sim SquatDetector, pelvis drop + recovery). Not on API-2 yet (executor kinds: M4)"
+    upstream_source: "pelvis_squat_real (text_control_example.py:654), index 2 numbers fixed; TrajGen/sample/Squat_real"
+    aliases: [squat in place, generated squat]
+    target:
+      kind: none                         # nothing to aim at: the preset fixes the low point
+      required_inputs: []
+      effector: {link: pelvis, tip_offset_m: [0.0, 0.0, 0.0]}
+      contact_semantics: none
+    motion:
+      text: "A person squats in place and stands up."                   # text_control_example.py:657
+      preset: pelvis_squat_fixed
+      pipeline: squat
+      default_variant: stand
+      variants: {stand: {}}
+    executor: {kind: free_motion, slow_down_factor: 1.0, slow_down_range: [1.0, 3.0]}
+    detector: {name: squatted}
+    agent: {enabled: false, description: "Squat down in place and stand back up.", required_arguments: []}
+    semantics:                           # no API-2 executor yet (M4): never offered to the agent
+      deployment_only: true
+      accepts_classes: []
+      requires: [standing]
+      effects: []
+
+  punch:
+    status: experimental
+    status_reason: "M14: right fist to a point ahead (upstream wrist_boxing hints it 1.2-1.5 m ahead, so the motion steps in); arm IK post-pass onto the point; detector punch_hit (sim PunchDetector on a virtual pad at the point: no physical pad in the scene). Not on API-2 yet (M4)"
+    upstream_source: "wrist_boxing (text_control_example.py:1132)"
+    aliases: [punch, throw a punch, punch the point]
+    target:
+      kind: point_in_space
+      required_inputs: [target_xyz, frame]
+      effector: {link: right_rubber_hand, tip_offset_m: [0.0, 0.0, 0.0]}
+      contact_semantics: punch
+    motion:
+      text: "a person performs a single boxing punch with his right hand"  # text_control_example.py:1135
+      preset: wrist_punch
+      hint_box_hml: {lo: [-0.2, 1.0, 1.2], hi: [0.0, 1.5, 1.5]}
+      pipeline: punch
+      default_variant: approach
+      variants: {approach: {}}
+    executor: {kind: generated_reach, slow_down_factor: 1.0, slow_down_range: [1.0, 3.0]}
+    detector: {name: punch_hit}
+    agent: {enabled: false, description: "Step in and punch a point ahead with the right fist.", required_arguments: [target_xyz, frame]}
+    semantics:                           # no API-2 executor yet (M4): never offered to the agent
+      deployment_only: true
+      accepts_classes: []
+      requires: [standing]
+      effects: []
+
+  press_table:
+    status: experimental
+    status_reason: "M14: tabletop downward press, standing: the wrist hovers 0.12 m above the point, descends onto it, holds, lifts (preset wrist_press_down); no upstream table-press prompt, reuses the standing button-press prompt; detector hand_contact (palm on the table top near the point). Not on API-2 yet (M4)"
+    upstream_source: "none for the motion (preset wrist_press_down); prompt of wrist_press_button_real (text_control_example.py:991)"
+    aliases: [press the table, press down on the table, press the tabletop]
+    target:
+      kind: point_on_surface
+      required_inputs: [target_xyz, frame]
+      effector: {link: right_rubber_hand, tip_offset_m: [0.0, 0.0, 0.0]}
+      contact_semantics: press
+    motion:
+      text: "a person stands in place, presses elevator button"          # text_control_example.py:1020 (no table-press prompt)
+      preset: wrist_press_down
+      pipeline: press_table
+      default_variant: stand
+      variants: {stand: {}}
+    executor: {kind: generated_reach, slow_down_factor: 1.0, slow_down_range: [1.0, 3.0]}
+    detector: {name: hand_contact}
+    agent: {enabled: false, description: "Stand at a table and press down on a point of its top with the right hand.", required_arguments: [target_xyz, frame]}
+    semantics:                           # no API-2 executor yet (M4): never offered to the agent
+      deployment_only: true
+      accepts_classes: []
+      requires: [standing]
+      effects: []
+
+  place_generated:
+    status: experimental
+    status_reason: "M14: a DreamControl place, next to the IK place (place, unchanged and still the sort's place): standing, the wrist held over the container opening (preset wrist_place_stand), the grasp opened at the contact frame (open_at_contact); detector in_container (sim ContainerRestDetector, the sort's place detector). No upstream place prompt: reuses the standing pick prompt. Not on API-2 yet (M4)"
+    upstream_source: "none for the motion (preset wrist_place_stand); prompt of wrist_text_lift_real (text_control_example.py:1227)"
+    aliases: [place with a generated motion, generated place]
+    target:
+      kind: point_in_space               # the wrist point over the opening (from the container and the held object)
+      required_inputs: [target_xyz, frame]
+      effector: {link: right_rubber_hand, tip_offset_m: [0.0, 0.0, 0.0]}
+      contact_semantics: release
+    motion:
+      text: "a person stands in place, grabs the cup from side and lifts up"   # text_control_example.py:1254 (no place prompt)
+      preset: wrist_place_stand
+      pipeline: place_generated
+      default_variant: stand
+      variants: {stand: {}}
+    executor: {kind: generated_reach, slow_down_factor: 1.0, slow_down_range: [1.0, 3.0]}
+    detector: {name: in_container}
+    agent: {enabled: false, description: "Put the held object into a container with a generated arm motion (the grasp opens at the contact frame).", required_arguments: [target_xyz, frame]}
+    semantics:                           # no API-2 executor yet (M4): never offered to the agent
+      deployment_only: true
+      accepts_classes: []
+      requires: [standing]
+      effects: []
+
   # --- Engineered skills the sort uses (ticket G1: formerly only in skill_semantics.yaml / orchestrator_executors.yaml).
   # Nothing is generated for them. status stays `planned` on purpose: the agent's tool text ends "Status: <status>."
   # and the loop tools Claude used in the Isaac sort runs said "Status: planned."; changing it changes those tool texts

@@ -31,10 +31,10 @@ def test_profiles_file_validates_and_names_resolve():
 
 
 def test_generatable_skills_unchanged_by_the_refactor():
-    """The same five skills as before M2 (button + pick routing tables) plus M3's free_motion; reach stays refused,
-    with a reason."""
+    """The same five skills as before M2 (button + pick routing tables) plus M3's free_motion and the four M14
+    data-only skills; reach stays refused, with a reason."""
     assert P.generatable_skills() == {"press_button", "press_button_stand", "pick_side_table", "pick_top_table",
-                                      "pick_ground", "free_motion"}
+                                      "pick_ground", "free_motion", "squat", "punch", "press_table", "place_generated"}
     ok, why = P.generation_status("reach")
     assert not ok and "refine" in why
     for sid in ("kick_ball", "sit", "play_motion", "walk_to", "rotate_wrist"):

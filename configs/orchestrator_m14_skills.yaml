@@ -1,0 +1,46 @@
+# M14 Isaac acceptance of the data-only skills (squat, punch, press_table, place_generated), read by
+# scripts/orchestrator/m14_skills_run.py (one Isaac process: SONIC + the t_sort_probe props, IsaacPickRuntime) and, for
+# the probe section only, by scripts/motiongen/m14_probe.py (API-1 library, no Isaac).
+# Per skill and seed: reset at the skill's spawn -> API-1 MotionRequest (HTTP; DreamControl generates, the catalogue
+# entry + preset + profiles.yaml bundle decide everything) -> SONIC tracks the selected motion from the measured pelvis
+# -> the skill's detector. These skills are not on API-2 yet (executor kinds arrive with M4): the runner does the
+# executor's work (request, track, detect) and says so in every row.
+config_version: 1
+api1:
+  url: null                 # null = $AH_MOTIONGEN_URL or http://127.0.0.1:8765 (the launcher passes --api1-url)
+  timeout_s: 2400.0          # per API-1 request; 900 s timed out on clifford at load average ~85 (2026-12-10, K = 8 live)
+  num_candidates: 8         # K per request; adapter-valid rate is counted over all K
+  mode: live
+scene: {task: t_sort_probe, layout: 0}    # configs/orchestrator_pick.yaml: table (top 0.86 m, front edge x 0.55), 3 cubes, floor basket
+seeds: [0, 1, 2]            # API-1 sampling seed and the spawn perturbation (orchestrator_pick.yaml experiment; seed 0 nominal)
+video_seeds: [0]            # Isaac RTX video (AH_ISOLATE=bwrap) for these seeds, one per skill
+execution:                  # tracking of the generated motion (same values as configs/orchestrator_free_motion.yaml)
+  settle_s: 1.0             # standing hold after each reset
+  lead_in_s: 1.0
+  extra_hold_s: 1.0
+  max_extra_s: 10.0
+skills:
+  squat:
+    spawn_xy_yaw: [-1.2, 0.0, 0.0]        # clear of the table (as free_motion)
+  punch:
+    spawn_xy_yaw: [-1.2, 0.0, 0.0]
+    target_rb: [1.0, -0.15, 1.0]          # fist target, robot_base at request time (the motion steps in, as upstream)
+    pad_size_yz: [0.20, 0.30]             # virtual pad face at the target (no physical pad), normal = -heading
+  press_table:
+    stand_off_edge_m: 0.30                # spawn so the table's front edge is this far ahead of the pelvis (robot_base x)
+    target_behind_edge_m: 0.06            # press point this far behind the front edge (the cube strip depth) ...
+    target_y_rb: -0.15                    # ... at this robot_base y (right hand); spawn y = gap y - this
+    gap_min_m: 0.12                       # press point at least this far (xy) from every cube centre
+    hand_above_top_m: 0.03                # API-1 target (right_rubber_hand point) this far above the table top
+    contact_tol_m: 0.05                   # hand_contact: palm point within this of the top ...
+    contact_xy_tol_m: 0.10                # ... and within this (xy) of the press point
+  place_generated:
+    pick_spawn: true                      # pick first: API-2 pick_side_table (the IK pick) from the task spawn, right hand
+    release_clearance_m: 0.55             # held object's centre this far above the container rim at the contact frame
+    settle_poll_s: 0.5                    # after the release, hold until the container detector decides
+    settle_extra_s: 1.0
+probe:                                    # scripts/motiongen/m14_probe.py: nominal robot_base targets (no Isaac)
+  targets_rb:
+    punch: [1.0, -0.15, 1.0]
+    press_table: [0.36, -0.15, 0.89]
+    place_generated: [0.12, -0.36, 0.80]
