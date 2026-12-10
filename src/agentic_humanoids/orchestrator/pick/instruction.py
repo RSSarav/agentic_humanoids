@@ -213,7 +213,7 @@ class LiveTabletopPerceiver:
 
 class SortCameraPerceiver:
     """Camera scene graph of the sort (P1): the tabletop objects (cubes) from :class:`LiveTabletopPerceiver` with the
-    configured backend, plus the ``fixture_classes`` (buckets) from the scene layout, because the camera cannot see them
+    configured backend, plus the ``fixture_classes`` (the buckets, class ``basket``) from the scene layout, because the camera cannot see them
     from the sort stance (stated in ``tier``). ``reachable`` = :func:`pick_reachable` for both, as the gt perceiver.
 
     ``world_target(object_id)`` gives the skills the *perceived* world position (and box yaw) of a camera object from the
@@ -222,12 +222,12 @@ class SortCameraPerceiver:
 
     Example (no GPU: a stand-in camera perceiver)::
 
-        p = SortCameraPerceiver(sim, sort_perception_config(spec, pcfg, "hsv_ransac"), ["bucket"])
+        p = SortCameraPerceiver(sim, sort_perception_config(spec, pcfg, "hsv_ransac"), ["basket"])
         g = p.perceive(); g.ids()               # ['bucket_blue', 'bucket_green', 'bucket_red', 'cube_blue', ...]
         p.world_target("cube_red")              # {'pos': [0.61, -0.12, 0.91], 'yaw_rad': 0.31, 'source': 'hsv_ransac'}
     """
 
-    def __init__(self, sim: Any, pcfg: Any, fixture_classes: list[str] | tuple[str, ...] = ("bucket",),
+    def __init__(self, sim: Any, pcfg: Any, fixture_classes: list[str] | tuple[str, ...] = ("basket",),
                  backend: str | None = None, refresh_s: float = 0.2, camera: Any = None) -> None:  # fmt: skip
         self.sim = sim
         self.camera = camera if camera is not None else LiveTabletopPerceiver(sim, pcfg, backend, refresh_s)

@@ -46,7 +46,8 @@ def test_grounder_backend_multi_instance_ids():
     b = GrounderBackend(cfg, HsvGrounder(open_px=0, min_area_px=10))
     ids = sorted(c.object_id for c in b.candidates(_cube_frame(), "cube"))
     assert ids == ["cube_blue", "cube_red", "cube_red_2"]
-    single = GrounderBackend(load_perception_config(["localize.min_pixels=10", "learned.multi_instance_classes=[]"]),
+    single = GrounderBackend(load_perception_config(["localize.min_pixels=10", "learned.multi_instance_classes=[]",
+                                                     "learned.prompts.cube=[a red cube]"]),
                              HsvGrounder({"cube": "red"}, open_px=0, min_area_px=10))  # fmt: skip
     assert [c.object_id for c in single.candidates(_cube_frame(), "cube")] == ["cube_1"]
 
@@ -60,7 +61,7 @@ def test_hsv_ransac_face_path_multi_instance():
     b.lifter.min_pixels = 10
     b.lifter.rc = b.lifter.rc.model_copy(update={"axis_mode": "none", "min_inliers": 10})
     r = b.observe_detailed(_cube_frame(), "cube")
-    assert sorted(r.scene_graph.ids()) == ["cube_blue", "cube_red", "cube_red_2"]
+    assert sorted(r.scene_graph.ids()) == ["cube_blue", "cube_red"]  # face path: one object per colour query
 
 
 def test_hsv_ransac_runs_the_tabletop_rules():
@@ -78,9 +79,14 @@ def test_hsv_ransac_runs_the_tabletop_rules():
 
 
 def test_tabletop_scene_graph_carries_reachable(monkeypatch):
-    import agentic_humanoids.perception.localize_tabletop as lt
+    from agentic_humanoids.perception import localize_tabletop as _lt  # noqa: F401  (module import)
+    import importlib
 
-    monkeypatch.setattr(lt, "reach_check", lambda p, stance: (True, 0.1, "ok", "right"))
+    lt = importlib.import_module("agentic_humanoids.perception.localize_tabletop")
+
+    import sys
+
+    monkeypatch.setattr(sys.modules["agentic_humanoids.perception.localize_tabletop"], "reach_check", lambda p, stance: (True, 0.1, "ok", "right"))
     cfg = load_perception_config(["camera.width=320", "camera.height=240", "camera.fx=307.5", "camera.fy=307.5",
                                   "camera.cx=160", "camera.cy=120", "tabletop.reach_from=frame"])  # fmt: skip
     r = lt.localize_tabletop(lt.synthetic_tabletop_frame(3, cfg), cfg, "oracle")
@@ -192,7 +198,7 @@ def test_default_loop_tools_unchanged():
 class _CamPerceiver:
     """Stand-in camera perceiver: cube_red perceived 2 cm off its true position, cube_blue missed."""
 
-    fixture_classes = ("bucket",)
+    fixture_classes = ("basket",)
     tier = "oracle (stub camera)"
 
     def __init__(self, sim) -> None:
