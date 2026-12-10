@@ -190,13 +190,10 @@ def test_backfilled_run_folder_leaves_the_source_alone_and_replays(tmp_path):
 
 def test_add_stages_script(tmp_path):
     src = _recorded_run(tmp_path / "rec")
-    r = subprocess.run(["python", str(ROOT / "scripts" / "ui" / "add_stages.py"), "--run", str(src), "--out", str(tmp_path / "o")],
-                       capture_output=True, text=True, cwd=ROOT)  # fmt: skip
     import sys
 
-    if r.returncode != 0 and "No module named" in r.stderr:                       # plain `python` without numpy/pydantic
-        r = subprocess.run([sys.executable, str(ROOT / "scripts" / "ui" / "add_stages.py"), "--run", str(src), "--out", str(tmp_path / "o")],
-                           capture_output=True, text=True, cwd=ROOT)  # fmt: skip
+    r = subprocess.run([sys.executable, str(ROOT / "scripts" / "ui" / "add_stages.py"), "--run", str(src), "--out", str(tmp_path / "o")],
+                       capture_output=True, text=True, cwd=ROOT)  # fmt: skip
     assert r.returncode == 0, r.stderr
     assert json.loads(r.stdout.splitlines()[-1])["added"] == 10
 

@@ -1176,6 +1176,220 @@
       "title": "SkillResult",
       "type": "object"
     },
+    "SkillStage": {
+      "additionalProperties": false,
+      "description": "One pipeline stage of a skill call (CaP-X-style per-step view): ``stage`` (see :data:`STAGES`), ``status``\n(``running`` when it starts, then ``ok`` / ``failed`` / ``skipped``), a one-line ``summary``, the measured\n``numbers`` (scalars or short lists), optional ``series`` for a small plot (``{\"x\": [...], \"<name>\": [...]}``,\n<= ``events.stage_series_max`` points), ``images`` (optional; a missing picture is a ``placeholder``),\n``frame_start`` / ``frame_end`` (run video frames the stage covers) and ``source`` (where the numbers come from:\n``sim_privileged``, ``camera``, ``bank``, ``api1``, ``ik``, ``sonic``, ``detector``, ...). ``request_id`` ties it\nto the ``skill_start`` / ``skill_result`` of the same API-2 call (``call_id`` in the envelope to the tool call).\n\nExample:\n    >>> ev = SkillStage(run_id=\"r\", seq=7, t_wall=0.0, skill=\"pick_side_table\", stage=\"generate\", status=\"ok\",\n    ...                 numbers={\"source\": \"bank\", \"bank_distance_m\": 0.079})\n    >>> ev.kind, ev.images, ev.title\n    ('skill_stage', [], '')",
+      "properties": {
+        "call_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Call Id"
+        },
+        "duration_s": {
+          "anyOf": [
+            {
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Duration S"
+        },
+        "frame_end": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Frame End"
+        },
+        "frame_start": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Frame Start"
+        },
+        "images": {
+          "items": {
+            "$ref": "#/$defs/StageImage"
+          },
+          "title": "Images",
+          "type": "array"
+        },
+        "kind": {
+          "const": "skill_stage",
+          "default": "skill_stage",
+          "title": "Kind",
+          "type": "string"
+        },
+        "numbers": {
+          "additionalProperties": true,
+          "title": "Numbers",
+          "type": "object"
+        },
+        "request_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Request Id"
+        },
+        "run_id": {
+          "title": "Run Id",
+          "type": "string"
+        },
+        "seq": {
+          "minimum": 0,
+          "title": "Seq",
+          "type": "integer"
+        },
+        "series": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "items": {
+                  "anyOf": [
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "type": "array"
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Series"
+        },
+        "skill": {
+          "title": "Skill",
+          "type": "string"
+        },
+        "source": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Source"
+        },
+        "stage": {
+          "enum": [
+            "perceive",
+            "segment",
+            "localize",
+            "approach",
+            "plan",
+            "generate",
+            "refine",
+            "track",
+            "grasp",
+            "release",
+            "verify",
+            "execute"
+          ],
+          "title": "Stage",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "running",
+            "ok",
+            "failed",
+            "skipped"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "summary": {
+          "default": "",
+          "title": "Summary",
+          "type": "string"
+        },
+        "t_sim": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "T Sim"
+        },
+        "t_wall": {
+          "title": "T Wall",
+          "type": "number"
+        },
+        "title": {
+          "default": "",
+          "title": "Title",
+          "type": "string"
+        },
+        "video_frame": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Video Frame"
+        }
+      },
+      "required": [
+        "run_id",
+        "seq",
+        "t_wall",
+        "skill",
+        "stage",
+        "status"
+      ],
+      "title": "SkillStage",
+      "type": "object"
+    },
     "SkillStart": {
       "additionalProperties": false,
       "description": "API-2 ``execute_skill`` started (``request_id`` pairs it with its :class:`SkillResult`).\n\nExample:\n    >>> SkillStart(run_id=\"r\", seq=5, t_wall=0.0, request_id=\"call0_place\", skill=\"place\", object_id=\"basket\").options\n    {}",
@@ -1283,6 +1497,61 @@
         "skill"
       ],
       "title": "SkillStart",
+      "type": "object"
+    },
+    "StageImage": {
+      "additionalProperties": false,
+      "description": "One picture of a stage: a file in the run folder (``path``, relative to the run folder), or a frame of a run\ncamera (``camera`` + ``video_frame``: the UI fetches ``/api/frame/<camera>/<video_frame>``). ``caption`` says what\nit shows; ``placeholder`` marks a slot that has no picture yet (the UI draws an empty box with the caption).\n\nExample:\n    >>> StageImage(camera=\"hand\", video_frame=310, caption=\"hand camera at the attach step\").path is None\n    True",
+      "properties": {
+        "camera": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Camera"
+        },
+        "caption": {
+          "default": "",
+          "title": "Caption",
+          "type": "string"
+        },
+        "path": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Path"
+        },
+        "placeholder": {
+          "default": false,
+          "title": "Placeholder",
+          "type": "boolean"
+        },
+        "video_frame": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Video Frame"
+        }
+      },
+      "title": "StageImage",
       "type": "object"
     },
     "TaskComplete": {
@@ -1902,6 +2171,7 @@
       "perception_result": "#/$defs/PerceptionResult",
       "session_state": "#/$defs/SessionState",
       "skill_result": "#/$defs/SkillResult",
+      "skill_stage": "#/$defs/SkillStage",
       "skill_start": "#/$defs/SkillStart",
       "task_complete": "#/$defs/TaskComplete",
       "tool_call_result": "#/$defs/ToolCallResult",
@@ -1938,6 +2208,9 @@
     },
     {
       "$ref": "#/$defs/PerceptionResult"
+    },
+    {
+      "$ref": "#/$defs/SkillStage"
     },
     {
       "$ref": "#/$defs/GenerationStatus"
