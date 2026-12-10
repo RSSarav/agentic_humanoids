@@ -220,10 +220,9 @@ def walls_violation(centres, half_ext, walls, margin: float) -> tuple[float, int
             (ix0, iy0), (ix1, iy1) = opening
             over &= ~((c[:, 0] - h[0] >= ix0) & (c[:, 0] + h[0] <= ix1) & (c[:, 1] - h[1] >= iy0) & (c[:, 1] + h[1] <= iy1))
         d = np.maximum(d, np.where(over, rim + margin - (c[:, 2] - h[2]), 0.0))
-    if not len(d) or d.max() <= 0:
-        return 0.0, -1
-    k = int(np.argmax(d))
-    return round(float(d[k]), 4), k
+    k = int(np.argmax(d)) if len(d) else -1
+    dk = round(float(d[k]), 4) if k >= 0 else 0.0
+    return (dk, k) if dk > 0 else (0.0, -1)  # judged at 0.1 mm: a box resting exactly at rim + margin is clear
 
 
 def held_centres(q_path, body: Pose, side: str, relp) -> np.ndarray:
