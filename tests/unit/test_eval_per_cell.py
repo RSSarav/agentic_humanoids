@@ -44,7 +44,7 @@ def test_pick_tracked_records_refusal_and_attach():
              "fell": False, "attached": True, "success": False, "max_lift_m": 0.01, "api1": {"source": "bank"},
              "timings": {"generation_s": 4.0}}]
     a, b = pick_tracked_records("t062", rows)
-    assert (a["outcome"], a["source"], a["tracked"]) == ("refused", "refusal", False)
+    assert (a["outcome"], a["source"], a["tracked"], a["cell_id"]) == ("refused", "refusal", False, "t062_F0")
     assert (b["outcome"], b["contact"], b["lifted"], b["gen_s"]) == ("attached_not_picked", True, False, 4.0)
 
 

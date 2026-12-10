@@ -35,6 +35,7 @@ Example:
 from __future__ import annotations
 
 import json
+import re
 from collections import defaultdict
 from pathlib import Path
 from typing import Any, Iterable
@@ -287,8 +288,8 @@ def pick_tracked_records(task: str, rows: list[dict[str, Any]], lift_min_m: floa
         >>> row = {"run_id": "t061_L0_s0", "layout": 0, "seed": 0, "skill_id": "pick_side_table", "status": "SUCCEEDED",
         ...        "executed": True, "fell": False, "attached": True, "dropped": False, "max_lift_m": 0.2, "hold_time_s": 3.0,
         ...        "success": True, "object_id": "mug_red", "api1": {"source": "bank"}, "timings": {"generation_s": 1.2}}
-        >>> r = pick_tracked_records("t061", [row])[0]; r["source"], r["contact"], r["lifted"], r["outcome"]
-        ('bank', True, True, 'picked')
+        >>> r = pick_tracked_records("t061", [row])[0]; r["cell_id"], r["source"], r["contact"], r["lifted"], r["outcome"]
+        ('t061_L0', 'bank', True, True, 'picked')
     """
     out = []
     for x in rows:
@@ -312,7 +313,7 @@ def pick_tracked_records(task: str, rows: list[dict[str, Any]], lift_min_m: floa
         else:
             oc = "attached_not_picked" if x.get("attached") else "no_attach"
         out.append({
-            "grid": f"pick/{task}", "cell_id": f"{task}_{'L' if 'layout' in x else 'P'}{x.get('layout')}",
+            "grid": f"pick/{task}", "cell_id": re.sub(r"_s\d+$", "", str(x.get("run_id"))),
             "seed": int(x.get("seed", 0)), "skill_id": x.get("skill_id"), "target": x.get("object_xy") or x.get("object_id"),
             "arm": x.get("side"), "request": req, "refusal": f"{err}: {x.get('error_reason')}" if refused else None,
             "source": "refusal" if refused else (api1.get("source") or "none"),
