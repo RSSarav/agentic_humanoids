@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from agentic_humanoids.real.pick_bimanual_config import PickBimanualCfg
 
@@ -69,6 +69,88 @@ class AgentCfg(_M):
     motion_prompt: bool = False  # the agent may write the text DreamControl generates the press from (real.motion_prompt)
 
 
+class ApproachCfg(_M):
+    """Straight final approach along the face normal (``real.approach.shape_approach``), applied to the API-1 clip
+    before export. Seconds are on the robot (after ``export.slow_down_factor``). ``corridor``: everywhere else the
+    tip keeps ``standoff_m`` in front of the face plane, so the only way to the object (and over the table's edge in
+    front of it) is the straight approach."""
+
+    enabled: bool = False
+    standoff_m: float = 0.06
+    approach_s: float = 1.0
+    retract_s: float = 0.8
+    blend_s: float = 0.8
+    dwell_s: float = 0.0
+    align_hand: bool = True
+    rot_weight_m: float = 0.1
+    ik_iters: int = 30
+    joint_margin_rad: float = 0.02
+    max_tip_err_m: float = 0.003
+    max_rot_err_deg: float = 5.0
+    settle_s: float = 0.4  # hold at the standoff point before the straight approach (the hand's tracking lag settles)
+    standoff_rise_m: float = 0.0  # the standoff point this much higher: a gently descending approach (arm sag near the body)
+    table_edge_x_m: float = 0.22  # table's near edge (motion-frame x) when not perceived: just past the robot's toes
+    edge_margin_m: float = 0.03  # the straight approach starts with the tool front this far behind that edge
+    corridor: bool = True  # outside the straight approach / retract the tip stays >= standoff_m before the face plane
+    corridor_smooth_m: float = 0.02  # smooth-max width of that limit (no kink where the clip's path meets it)
+    near_m: float = 0.0  # > 0: hold this far before the contact point on the straight approach (reach servo's fine step)
+    near_hold_s: float = 1.2
+    near_approach_s: float = 0.6  # the last near_m, from the near hold to the contact
+    clear_back_m: float = 0.0  # > 0: the settle hold is this much further back than the standoff point (n) ...
+    clear_lift_m: float = 0.0  # ... and this much higher; then clear_move_s to the standoff point (the reach servo's
+    clear_move_s: float = 0.6  # first hold, out of the table's way while the hand's error is still unmeasured)
+    max_pad_s: float = 8.0  # a clip too short for the shaped window is padded by holding its first / last pose, up to this
+    posture_gain: float = 0.3  # per IK step, toward the clip's own arm angles in the pose task's null space (0 = off)
+
+
+class AimModelCfg(_M):
+    """Feed-forward touch correction added to the aim (``executor.aim_point``): ``b + B (hand_target - t0)`` [m],
+    the systematic error of the closed loop (SONIC tracking, pelvis lean, arm sag) predicted from the target, fitted by
+    ``scripts/real/fit_touch_model.py`` from touch-bench (or robot) results. ``tilt_deg``: the hand orientation the
+    straight approach commands (``executor.approach``) is turned this much nose-down / to the right, against the
+    measured mean tilt at the touch. Zeros = no correction."""
+
+    t0: list[float] = Field(default=[0.30, -0.15, 0.95], min_length=3, max_length=3)
+    b: list[float] = Field(default=[0.0, 0.0, 0.0], min_length=3, max_length=3)
+    B: list[list[float]] = [[0.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]]
+    tilt_deg: list[float] = Field(default=[0.0, 0.0], min_length=2, max_length=2)  # [pitch down, yaw right] pre-tilt
+    source: str = ""
+
+
+class ServoCfg(_M):
+    """Reach servo (``real.reach_servo`` plans it, ``scripts/real/robot/reach_servo.py`` runs it next to
+    ``stream_motion.py``): while the reference holds the hand at the standoff point (``approach.settle_s``, which must
+    cover ``lag_settle_s + measure_s + lead_s + ramp_s``), measure the tool by forward kinematics of ``rt/lowstate``
+    and re-send the rest of the motion shifted by ``-gain`` x the error, ramped in over ``ramp_s`` and faded out over
+    the last ``fade_out_s``. An error above ``max_plausible_m`` is not corrected, one above ``max_correction_m`` is
+    clipped, one below ``min_correction_m`` is left. ``lateral_only``: drop the component along the face normal.
+    The error depends on the arm's pose (sim: 3.5 cm of sag at the standoff point, none at the face), so the servo also
+    holds ``near_m`` before the face and corrects there; each hold runs ``iterations_*`` cycles of ``lag_settle_s`` +
+    ``measure_s`` + ``lead_s`` + ``ramp_s`` (SONIC follows a joint change only partly at first: the cycles converge).
+    Corrections add up and are always measured against the planned tool path."""
+
+    enabled: bool = False
+    gain: float = Field(default=1.0, ge=0.0, le=1.0)
+    hold_speed_m_s: float = 0.01  # the reference tool slower than this = the hold
+    lag_settle_s: float = 0.4  # after the hold starts, SONIC's tracking lag settles before measuring
+    measure_s: float = 0.3
+    lead_s: float = 0.1  # measurement end -> first frame overwritten (compute + send + merge)
+    ramp_s: float = 0.3
+    fade_out_s: float = 1.5
+    latency_s: float = 0.03  # send -> the controller starts playing frame 0
+    max_correction_m: float = 0.12
+    max_plausible_m: float = 0.15
+    min_correction_m: float = 0.003
+    dls_lambda: float = 0.03
+    rot_weight_m: float = 0.1
+    lateral_only: bool = False
+    near_m: float = 0.03  # the fine step's hold this far in front of the face (sets approach.near_m when the servo is on)
+    clear_back_m: float = 0.0  # the first hold (unmeasured hand) this much behind the standoff point (sets
+    clear_lift_m: float = 0.0  # approach.clear_*): ... and higher. Sim, +1 kg per hand: up to 11 cm low, 5 cm forward
+    iterations_standoff: int = Field(default=1, ge=0, le=4)  # measure-and-correct cycles in the standoff hold
+    iterations_near: int = Field(default=2, ge=0, le=4)  # ... and in the near hold
+
+
 class ExecutorCfg(_M):
     """Press point -> hand target, and the API-1 config overrides."""
 
@@ -81,6 +163,10 @@ class ExecutorCfg(_M):
     api1_timeout_s: float = Field(default=900.0, gt=0.0)
     aim_from_measured_pelvis: bool = False
     target_bias_m: list[float] = Field(default=[0.0, 0.0, 0.0], min_length=3, max_length=3)
+    approach: ApproachCfg = ApproachCfg()
+    aim_model: AimModelCfg = AimModelCfg()
+    servo: ServoCfg = ServoCfg()
+    lean_gain: float = 0.0  # aim this fraction of the reach's CoM shift further (real.balance.com_shift_xy); 0 = off
 
 
 class ExportCfg(_M):
@@ -137,6 +223,33 @@ class SimGateCfg(_M):
     max_leg_drift_rad: float = 0.6
     min_pelvis_height_m: float = 0.65
     max_walk_heading_deg: float = 15.0
+    # world-frame touch score from the sim's true state (real.touch_eval; sim_gate.sh writes state.csv)
+    touch_gate: bool = True
+    max_touch_err_m: float = 0.03
+
+
+class TouchCfg(_M):
+    """Touch scoring (``real.touch_eval``) and the touch bench (``scripts/real/touch_sim.py``).
+
+    ``tool``: ``fist`` = the closed hand's flat front (``fist_half_size_m`` [y, z] around the press contact point, which
+    is ``executor.hand_contact_offset_m`` / ``gripper.press_contact_offset_m`` ahead of the rubber-hand origin), or
+    ``point`` = one point ``point_tool_wrist_m`` (right hand, wrist-yaw frame; y mirrored for the left), e.g. an
+    extended fingertip for a button. ``hand_points_wrist_m``: the rest of the hand, which must not touch first.
+    ``object_margin_m`` / ``table_clearance_m``: clearance the non-tool points / every point must keep before the
+    touch (0 = no penetration). ``plan_check``: every press plan scores its own reference motion the same way, against
+    the box moved by the plan's aim shift (where the reference itself is solved to); ``refuse`` = a reference whose
+    hand or forearms meet the table or the box before the tool does is not exported.
+    """
+
+    tool: Literal["fist", "point"] = "fist"
+    fist_half_size_m: list[float] = Field(default=[0.045, 0.04], min_length=2, max_length=2)
+    point_tool_wrist_m: list[float] = Field(default=[0.1315, 0.0, 0.0], min_length=3, max_length=3)
+    hand_points_wrist_m: list[list[float]] = [[0.0, 0.0, 0.0], [0.04, -0.045, -0.04], [0.04, -0.045, 0.04],
+                                              [0.04, 0.045, -0.04], [0.04, 0.045, 0.04]]  # fmt: skip
+    forearm_samples: int = 3
+    object_margin_m: float = 0.0
+    table_clearance_m: float = 0.0
+    plan_check: Literal["off", "report", "refuse"] = "refuse"  # score the planned reference itself (touch_bench.check_reference)
 
 
 class WalkRealCfg(_M):
@@ -277,6 +390,59 @@ class PlantCfg(_M):
     min_pelvis_z_m: float = 0.50  # the balance step never puts the pelvis lower (safety.whole_body: 0.45)
 
 
+class PushChairCfg(_M):
+    """Push a wheeled chair onto a floor marker (``real.push_chair``; ``configs/real/g1_real.yaml`` ``push_chair``).
+
+    Example:
+        >>> PushChairCfg().chair_depth_m
+        0.25
+    """
+
+    max_depth_m: float = 4.0  # ignore depth beyond this
+    chair_min_z_m: float = 0.15  # chair points: above this height (casters/base below are skipped)
+    search_half_width_m: float = 0.8  # chair points: within this of the robot's centre line
+    backrest_depth_m: float = 0.12  # backrest = chair points within this of the nearest one
+    min_points: int = 400
+    marker_min_brightness: int = 170  # marker pixels: every RGB channel above this (white tape on carpet)
+    floor_tol_m: float = 0.12  # marker pixels: within this of the floor plane
+    hidden_margin_m: float = 0.05  # marker near edge within this of the floor hidden behind the chair = hidden
+    chair_depth_m: float = 0.25  # chair centre behind its backrest face (lands on the marker centre)
+    hand_below_top_m: float = 0.12  # hands this far below the backrest top...
+    hand_height_m: tuple[float, float] = (0.75, 0.90)  # ...within this range
+    hand_spacing_m: float = 0.30
+    contact_gap_m: float = 0.03  # hands start this short of the backrest (contact comes with the first step)
+    hand_point_offset_m: float = 0.10  # hand contact point along the wrist_yaw link x (Inspire palm, estimate)
+    ik_iters: int = 60
+    ik_damping: float = 1e-3
+    max_ik_residual_m: float = 0.02
+    arm_ramp_s: float = 2.0  # arms from standing to the push pose (and back), robot standing
+    arm_hold_s: float = 1.0  # hold the push pose before walking
+    walk_overrides: list[str] = []  # configs/walk.yaml key=value for the push walk (after walk.overrides)
+
+
+class GroundLocateCfg(_M):
+    """Where the object to pick from the ground is, from one RGB-D frame (``real.ground_object``): geometry only.
+
+    Example:
+        >>> GroundLocateCfg().near_radius_m, GroundLocateCfg().grasp_inset_m
+        (0.3, 0.07)
+    """
+
+    min_height_m: float = 0.12  # object points: this far above the floor plane (z = 0)
+    max_height_m: float = 1.2
+    x_range_m: list[float] = Field(default=[0.25, 2.5], min_length=2, max_length=2)
+    half_width_m: float = 0.8
+    near_radius_m: float = 0.3  # with a point to search near: object points within this of it (xy)
+    min_points: int = 300
+    top_band_m: float = 0.06  # top face: points within this of the top (98th percentile of z)
+    local_top_half_m: float = 0.04  # top height at the grasp point: median of top points within this (x)
+    own_hand_radius_m: float = 0.06  # depth points this close to the robot's own hand envelope are ignored
+    split_jump_m: float = 0.05  # neighbouring pixels further apart than this (3D) are not the same object
+    grasp_inset_m: float = 0.07  # grasp point this far behind the top's near edge (or the top's centre if nearer)
+    grasp_below_top_m: float = 0.03  # grasp point (the hand's grasp centre) this far below the top: fingers over the edge
+    max_recheck_shift_m: float = 0.10  # after the walk: the measured point may differ this much from odometry's
+
+
 class GroundPickCfg(_M):
     """Ground pick from DreamControl's top-grasp clip, feet planted (``real.planted``), after a SONIC planner walk.
 
@@ -290,6 +456,36 @@ class GroundPickCfg(_M):
     arm: str = "right"
     plant: PlantCfg = PlantCfg()
     max_ik_correction_m: float = 0.10  # after the walk the box should be within this of the clip's grasp point
+    # real hand minus planned hand at the grasp, robot frame (x fwd, y left, z up); the plan aims grasp - offset
+    tracking_offset_m: list[float] = Field(default=[0.0, 0.0, 0.0], min_length=3, max_length=3)
+    # the same, measured at the Inspire hand's grasp centre: used when gripper.enabled (the plan then aims that point)
+    tracking_offset_grasp_center_m: list[float] = Field(default=[0.0, 0.0, 0.0], min_length=3, max_length=3)
+    locate: GroundLocateCfg = GroundLocateCfg()
+
+
+class BimanualDcCfg(_M):
+    """Two-hand box pick from DreamControl's released ``Bimanual_Pick_real`` clip, feet planted (``real.bimanual_dc``).
+
+    Example:
+        >>> BimanualDcCfg().dc_task, BimanualDcCfg().lift_hold_s
+        ('Pick', 2.0)
+    """
+
+    clip_npz: str = "runs/real/dc_bimanual_npz/0_n_500.npz"  # measure_dc_bimanual.py dump (DreamControl pkl)
+    dc_task: str = "Pick"
+    dc_kind: str = "real"
+    contact_shift_frames: int = 5  # DreamControl's grab_idx is 5 frames before the hands rest on the box
+    lift_hold_s: float = 2.0  # hold the lifted box this long (robot seconds), then set it down the same way
+    plant: PlantCfg = PlantCfg()
+    max_ik_correction_m: float = 0.15  # each pad point at most this far from the clip's
+    arm_ramp_s: float = 1.0  # the arm correction blends in before the squeeze and out after the set-down (clip s)
+    ik_tol_m: float = 0.005
+    ik_rot_tol_deg: float = 3.0
+    tracking_offset_m: list[float] = Field(default=[0.0, 0.0, 0.0], min_length=3, max_length=3)  # real - planned pads
+    min_platform_points: int = 300  # the box's support: object points outside the box top's footprint
+    look_depth_frac: float = 0.8  # after the walk: bend this far into the squat (arms down) to see the box again
+    look_hold_s: float = 4.0  # hold the bent pose this long (robot seconds); the capture runs in it
+    look_capture_delay_s: float = 1.0  # start the capture this long into the hold
 
 
 class ViewerCfg(_M):
@@ -305,6 +501,37 @@ class ViewerCfg(_M):
     table_size_m: list[float] = Field(default=[0.6, 1.0], min_length=2, max_length=2)
 
 
+class EncoderCfg(_M):
+    """Joint encoder zero corrections (``real.encoder_offsets``): what each encoder reads too much, in degrees, by
+    joint name (MuJoCo names, e.g. ``left_ankle_pitch_joint``). Our readers of ``rt/lowstate`` subtract them; the
+    controller does too when started with ``AH_JOINT_OFFSETS`` (``scripts/real/deploy_patches/apply_joint_offset_patch.py``,
+    ``run_real.sh`` reads ``encoder_offsets.env``). Measure with ``scripts/real/calibrate_encoders.py``.
+
+    Example:
+        >>> EncoderCfg(offsets_deg={"left_ankle_pitch_joint": -3.0}).offsets_deg["left_ankle_pitch_joint"]
+        -3.0
+    """
+
+    offsets_deg: dict[str, float] = {}
+    # Foot reading change per Nm of that joint's torque (deflection between the encoder and the sole), removed before
+    # estimating the offsets. Fitted on the 12-10 log (20 min, 2419 still samples, r 0.94 / 0.95).
+    compliance_deg_per_nm: dict[str, float] = {"left_ankle_pitch_joint": 0.061, "right_ankle_pitch_joint": 0.179}
+    # g1_task.sh check / calibrate_encoders.py --check: a standing state must read within this of flat after correction
+    gate_deg: float = 0.8
+    max_abs_deg: float = 6.0  # refuse larger values (a typo, or a mechanical fault that needs Unitree's calibration)
+
+    @model_validator(mode="after")
+    def _check(self) -> "EncoderCfg":
+        from agentic_humanoids.schemas.g1 import G1_JOINT_NAMES
+
+        for k, v in self.offsets_deg.items():
+            if k not in G1_JOINT_NAMES:
+                raise ValueError(f"encoders.offsets_deg: unknown joint {k!r}")
+            if abs(v) > self.max_abs_deg:
+                raise ValueError(f"encoders.offsets_deg[{k}] = {v} deg is above max_abs_deg {self.max_abs_deg}")
+        return self
+
+
 class RealConfig(_M):
     """Whole ``configs/real/g1_real.yaml``."""
 
@@ -317,11 +544,15 @@ class RealConfig(_M):
     safety: SafetyCfg = SafetyCfg()
     sim_gate: SimGateCfg = SimGateCfg()
     viewer: ViewerCfg = ViewerCfg()
+    bimanual_dc: BimanualDcCfg = BimanualDcCfg()
     walk: WalkRealCfg = WalkRealCfg()
     gripper: GripperCfg = GripperCfg()
     ground_pick: GroundPickCfg = GroundPickCfg()
+    push_chair: PushChairCfg = PushChairCfg()
     pick: PickCfg = PickCfg()
     pick_bimanual: PickBimanualCfg = PickBimanualCfg()  # two-hand variant of the pick (real.pick_bimanual)
+    touch: TouchCfg = TouchCfg()
+    encoders: EncoderCfg = EncoderCfg()
 
 
 def load_real_config(path: str | Path | None = None, overrides: dict | None = None) -> RealConfig:

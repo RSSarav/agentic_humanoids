@@ -15,6 +15,11 @@ topic with planner=0, which switches that controller from its walking planner to
 
 With --hands FILE (a pick's hand_schedule.json) the hands act during the motion: see hand_run.py, next to this file.
 
+With --servo FILE (the press's servo.json, written at plan time) the reach servo (reach_servo.py, next to this file)
+measures the hand from rt/lowstate while the motion holds it at the standoff point and re-sends the rest of the
+motion corrected; it needs unitree_sdk2py (run with the SDK python + CYCLONEDDS_HOME, --servo-iface <robot iface>).
+A servo that cannot measure sends nothing: the planned motion plays on unchanged.
+
 Needs numpy + pyzmq (the Orin's system python3 has both). Usage:
   python3 stream_motion.py <deploy>/reference/ah_<run>/<motion> [--port 5556] [--topic pose] [--manager]
 Sample output:
@@ -83,6 +88,10 @@ def main():
     ap.add_argument("--hand-config", metavar="PATH", help="hand config (default: gripper.json next to this script, if there)")
     ap.add_argument("--hand-t0-offset", type=float, default=0.0, metavar="S",
                     help="seconds added to the send time to get the hands' time zero")
+    ap.add_argument("--servo", metavar="FILE", help="servo.json of a press: correct the reach from rt/lowstate (reach_servo.py)")
+    ap.add_argument("--servo-iface", default="lo", help="network interface for rt/lowstate (robot: its DDS interface)")
+    ap.add_argument("--servo-log", metavar="FILE", help="servo log JSON (default: servo_log.json next to FILE)")
+    ap.add_argument("--servo-measure-only", action="store_true", help="measure and log the hand error, send no correction")
     a = ap.parse_args()
     import zmq
 
@@ -93,6 +102,25 @@ def main():
     if a.hands:  # exits 3 here, before anything is sent, if the hands cannot do their part
         import hand_run
         hands = hand_run.prepare(a, n)
+    servo = None
+    if a.servo:
+        with open(a.servo) as f:
+            spec = json.load(f)
+        if spec.get("enabled"):
+            import reach_servo
+
+            jp, jv, bq = load_reference(a.motion_dir)
+            spec["topic"] = a.topic
+            spec["measure_only"] = bool(a.servo_measure_only)
+            try:
+                low = reach_servo.LowState(a.servo_iface)
+            except Exception as ex:  # no SDK / DDS: the motion plays uncorrected
+                print(f"reach_servo: no rt/lowstate ({ex}); the motion plays uncorrected", flush=True)
+                low = None
+            servo = (reach_servo, reach_servo.prepare({"joint_pos": jp, "joint_vel": jv, "body_quat": bq}, spec), low,
+                     a.servo_log or os.path.join(os.path.dirname(os.path.abspath(a.servo)), "servo_log.json"))
+        else:
+            print(f"reach_servo: off ({spec.get('reason')})", flush=True)
     sock = zmq.Context.instance().socket(zmq.PUB)
     sock.setsockopt(zmq.LINGER, 2000)
     sock.bind(f"tcp://{a.host}:{a.port}")
@@ -105,7 +133,14 @@ def main():
     sock.send(msg)
     if hands:
         hands.start(time.time())
+    t_send = time.time()
     print(f"sent ({len(msg) // 1000} KB); the controller plays it now (if ZMQ streaming mode is on: Enter)", flush=True)
+    if servo:
+        mod, ctx, low, log = servo
+        try:
+            mod.run(sock, pack, ctx, t_send, low, log)
+        except Exception as ex:  # never take the motion down with it: the original keeps playing
+            print(f"reach_servo: failed ({type(ex).__name__}: {ex}); the motion plays uncorrected", flush=True)
     time.sleep(1.0)
     sock.close()
     if hands:  # exit 4: the motion was sent, the hand tool failed

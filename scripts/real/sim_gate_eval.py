@@ -67,6 +67,37 @@ def main() -> int:
         v["walk"] = walk
         v["failures"] += walk["failures"]
         v["passed"] = not v["failures"]
+    if not a.real_logs and (g / "state.csv").exists() and (g / "play_t0").exists():  # the touch, in the world
+        from agentic_humanoids.real.touch_bench import scene_from_plan, score_run
+
+        scene = scene_from_plan(plan, cfg)
+        if scene is not None:
+            t = score_run(g / "state.csv", float((g / "play_t0").read_text().split()[0]), scene, cfg,
+                          side=(plan.get("api1") or {}).get("arm") or "right")
+            v["touch"] = t
+            if cfg.sim_gate.touch_gate:
+                if not t.get("touched"):
+                    v["failures"].append(f"no touch: the tool stops {t.get('shortfall_m')} m short of the face")
+                elif t["collisions"]:
+                    v["failures"].append("collision before the touch: " + ", ".join(f"{c['what']} ({c['set']}) at {c['t_s']} s" for c in t["collisions"]))
+                elif t["first_entry"]["where"] != "near":
+                    v["failures"].append(f"touch through the {t['first_entry']['where']} face, not the near one")
+                elif float(np.linalg.norm(t["tool_center_err_face_m"])) > cfg.sim_gate.max_touch_err_m:
+                    v["failures"].append(f"touch {float(np.linalg.norm(t['tool_center_err_face_m'])):.3f} m from the press point "
+                                         f"(> {cfg.sim_gate.max_touch_err_m})")
+                v["passed"] = not v["failures"]
+    if a.real_logs:  # the touch on the robot, from its own joint + IMU logs (feet assumed fixed); reported, not gated
+        from agentic_humanoids.real.touch_bench import scene_from_plan, score_deploy_logs
+
+        scene = scene_from_plan(plan, cfg)
+        if scene is not None:
+            try:
+                v["touch"] = score_deploy_logs(deploy, scene, cfg, side=(plan.get("api1") or {}).get("arm") or "right",
+                                               start_edge="last" if plan.get("after_walk_m") else "first")
+            except Exception as ex:  # a log without base_quat / q: the rest of the review stands
+                v["touch"] = {"touched": False, "error": f"{type(ex).__name__}: {ex}"}
+        if (deploy / "servo_log.json").exists():
+            v["servo"] = json.loads((deploy / "servo_log.json").read_text())
     out.write_text(json.dumps(v, indent=1))
     m = v["metrics"]
     if "arm_err_mean_rad" in m:
@@ -81,6 +112,22 @@ def main() -> int:
         if w.get("odometry_m") is not None:
             print(f"leg odometry: estimated {w['odometry_m']} m vs sim {w['measured_m']} m, error {w['odometry_error_m']} m "
                   f"(stop: {w['odometry_stop']})")
+    t = v.get("touch")
+    src = "robot logs: joints + IMU, feet assumed fixed" if a.real_logs else "world, sim truth"
+    if v.get("servo"):
+        sv = v["servo"]
+        print("reach servo: " + "; ".join(
+            f"checkpoint {i} at frames {c['measure']}: error {c.get('error_m')} m -> total {c['total_correction_m']} m"
+            if c.get("sent") else f"checkpoint {i}: nothing sent ({c.get('reason')})" for i, c in enumerate(sv.get("checkpoints", []))))
+    if t:
+        if t.get("touched"):
+            c = t["tool_center_err_face_m"]
+            print(f"touch ({src}): at {t['t_touch_s']} s, tool centre {float(np.linalg.norm(c)):.3f} m from the press "
+                  f"point [left {c[0]:+.3f}, up {c[1]:+.3f}], first contact {t['err_m']:.3f} m, through the "
+                  f"{t['first_entry']['where']} face ({t['first_entry']['set']}), depth {t['press_depth_m']:.3f} m, "
+                  f"collisions {len(t['collisions'])}")
+        else:
+            print(f"touch ({src}): none, tool {t.get('shortfall_m')} m short of the face {t.get('error', '')}")
     st = m.get("start_transition") or {}
     if st:
         print(f"after ]: max |dq| {st['after_max_dq_rad_s']:.2f} rad/s, max |tau| {st['after_max_tau_nm']:.1f} Nm in the first 1 s")

@@ -8,6 +8,7 @@
 #   MOTION_DIR=reference/ah_<run>/ bash <AH_ROBOT_DIR>/run_real.sh          # a planned press: ] then T
 #   STREAM=1 bash <AH_ROBOT_DIR>/run_real.sh                                # stand, plan while standing, stream (below)
 #   WALK=1 bash <AH_ROBOT_DIR>/run_real.sh                                  # like STREAM=1, plus walking (below)
+#   JOINT_OFFSETS=0 bash <AH_ROBOT_DIR>/run_real.sh                         # without the encoder corrections
 #
 # STREAM=1 (plan while standing): ZMQ input on localhost:${ZMQ_PORT:-5556}; loaded motion = reference/ah_synthetic/ (its
 # frame 0 is the standing pose; do NOT press T in this mode). "]" -> it stands; on the workstation run
@@ -62,6 +63,22 @@ if ! grep -qa "HistoryPad" "$D/target/release/g1_deploy_onnx_ref"; then  # see s
   echo "         jolt (sim: up to 18 rad/s). Patch: python3 $W/ah_tools/apply_history_pad_patch.py \\"
   echo "         $D/src/g1/g1_deploy_onnx_ref/src/state_logger.cpp, then rebuild as for the soft-stop patch."
 fi
+# Encoder zero corrections (scripts/real/deploy_patches/apply_joint_offset_patch.py): encoder_offsets.env next to this
+# script, written by "g1_task.sh setup" / "g1_task.sh calibrate" from configs/real/g1_real.yaml encoders.offsets_deg.
+# JOINT_OFFSETS=0 starts without them (the uncorrected behaviour: the robot stands several cm back on its heels).
+unset AH_JOINT_OFFSETS
+if [ "${JOINT_OFFSETS:-1}" = 1 ] && [ -f "$W/encoder_offsets.env" ]; then
+  # shellcheck disable=SC1091
+  source "$W/encoder_offsets.env"
+  if [ -n "${AH_JOINT_OFFSETS:-}" ]; then
+    if ! grep -qa "JointOffset" "$D/target/release/g1_deploy_onnx_ref"; then
+      echo "encoder_offsets.env sets corrections but the binary lacks the joint-offset patch:"
+      echo "  bash $W/ah_tools/apply_all.sh $D, rebuild (docs/real_robot.md 3c); or JOINT_OFFSETS=0 to run uncorrected."
+      exit 1
+    fi
+    export AH_JOINT_OFFSETS
+  fi
+fi
 if [ ! -d "$D/$MOTION_DIR" ]; then
   echo "Motion folder $D/$MOTION_DIR not found"; [ "$STREAM" = 1 ] && echo "(STREAM=1: run 'g1_task.sh push synthetic' once)"; exit 1
 fi
@@ -91,6 +108,12 @@ echo "REAL ROBOT on $IFACE. Policy: policy/release (md5-identical to the robot's
 echo "Command: (cd $D && ${CMD[*]})"
 echo "Motions: $MOTION_DIR ($(ls "$D/$MOTION_DIR" | tr '\n' ' '))"
 echo "Logs:    $L"
+if [ -n "${AH_JOINT_OFFSETS:-}" ]; then
+  echo "Encoder corrections ON ($W/encoder_offsets.env): logs record corrected angles."
+  cp "$W/encoder_offsets.env" "$L/" 2>/dev/null || true
+else
+  echo "Encoder corrections OFF (no encoder_offsets.env, or JOINT_OFFSETS=0)."
+fi
 echo "The robot will move to its standing pose (3 s ramp) as soon as it starts. Ctrl-C = ${SOFT_STOP_S} s soft stop."
 [ "$WALK" = 1 ] && echo "WALK=1: no ] key; after 'Init Done' run 'scripts/real/g1_task.sh start' on the workstation. It may WALK: gantry must follow."
 read -r -p "Robot on gantry, E-stop in hand, built-in locomotion released? Type 'yes' to start: " ok

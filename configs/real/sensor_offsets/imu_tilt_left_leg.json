@@ -1,0 +1,2 @@
+{"_doc": "Real G1 2026-12-06..10: standing captures read the feet tilted (left -3.0, right -1.3 deg pitch, left roll -0.9). Hypothesis 1: pelvis IMU tilted, plus a left-leg pitch zero.",
+ "imu_pitch_deg": -1.3, "joint_offsets_deg": {"left_ankle_pitch_joint": -1.7, "left_ankle_roll_joint": -0.9}}

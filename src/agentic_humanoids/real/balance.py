@@ -25,7 +25,7 @@ from agentic_humanoids.adapter.fk import BODY_NAMES, fk_bodies
 from agentic_humanoids.adapter.g1_kinematics import FOOT_SPHERES
 from agentic_humanoids.real.g1_mass import BODY_COM, BODY_MASS
 
-__all__ = ["com_positions", "support_polygon", "support_margin"]
+__all__ = ["com_positions", "support_polygon", "support_margin", "com_shift_xy"]
 
 _M = np.asarray(BODY_MASS, float)
 _C = np.asarray(BODY_COM, float)
@@ -114,3 +114,20 @@ def support_margin(com: Any, q: Any, root_pos: Any, root_quat: Any) -> np.ndarra
         n = np.stack([e[:, 1], -e[:, 0]], axis=1) / np.linalg.norm(e, axis=1, keepdims=True)  # outward (CCW hull)
         out[t] = float(-((com[t, :2] - h) * n).sum(1).max())
     return out
+
+
+def com_shift_xy(motion: Any, frame: int, ref_frame: int = 0, wrist_extra_mass_kg: float = 0.0) -> np.ndarray:
+    """How far the whole-body CoM moves (xy, world) from ``ref_frame`` to ``frame`` of a reference motion. SONIC
+    keeps the CoM over the feet, so a stand-in-place reach that moves the CoM forward by ``d`` moves the body (and the
+    hand with it) back by about ``d``: ``real.executor.plan_press`` aims ``executor.lean_gain * d`` further.
+
+    Example (the right arm raised forward: the CoM moves forward):
+        >>> from agentic_humanoids.schemas import CanonicalMotion
+        >>> m = CanonicalMotion.standing(2, pelvis_height_m=0.78)
+        >>> m.q[1, 22] = -1.4
+        >>> d = com_shift_xy(m, 1, 0, wrist_extra_mass_kg=0.5); bool(0.005 < d[0] < 0.02)
+        True
+    """
+    c = com_positions(np.asarray(motion.q)[[ref_frame, frame]], np.asarray(motion.root_pos)[[ref_frame, frame]],
+                      np.asarray(motion.root_quat)[[ref_frame, frame]], wrist_extra_mass_kg)  # fmt: skip
+    return c[1, :2] - c[0, :2]

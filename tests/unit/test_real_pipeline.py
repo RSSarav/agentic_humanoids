@@ -30,7 +30,8 @@ def test_hosts_template_lists_every_key_the_scripts_use():
                 "AH_SIM_STREAM", "AH_SIM_ZMQ_PORT", "AH_SIM_STAND_S", "AH_ROBOT_ZMQ_PORT", "AH_VIEW_GPU", "AH_SKIP_GATE",
                 "AH_WALK", "AH_SIM_WALK", "AH_REPLAN_AFTER_WALK", "AH_RUN_DEPTH",
                 "AH_WALK_ODOM", "AH_SIM_WALK_ODOM", "AH_SIM_FREE",
-                "AH_GROUND_GATE", "AH_GROUND_REPLAN", "AH_GROUND_CLOSE_WIDTH", "AH_GROUND_CLOSE_LEAD"}
+                "AH_GROUND_GATE", "AH_GROUND_REPLAN", "AH_GROUND_CLOSE_WIDTH", "AH_GROUND_CLOSE_LEAD", "AH_GROUND_RECHECK", "AH_BI_LOOK", "AH_BI_STOP", "AH_TWIN", "AH_TWIN_ITERS",
+                "AH_JOINT_OFFSETS"}  # AH_JOINT_OFFSETS: from encoder_offsets.env, not hosts.env
     assert used - optional <= keys, sorted(used - optional - keys)
 
 

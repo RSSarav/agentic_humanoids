@@ -187,11 +187,15 @@ def balance_offset(q: np.ndarray, rp: np.ndarray, R: np.ndarray, o_s: np.ndarray
 
 
 def plant_feet(m: CanonicalMotion, cfg: PlantCfg, standing_q: Any, time_scale: float = 1.0,
-               wrist_extra_mass_kg: float = 0.0) -> CanonicalMotion:  # fmt: skip
+               wrist_extra_mass_kg: float = 0.0, lift_hold_s: float | None = None) -> CanonicalMotion:  # fmt: skip
     """Stand -> crouch -> grasp (held) -> stand with both feet fixed at ``standing_q``'s stance (see the module doc).
 
     The result starts and ends exactly at ``standing_q`` with the pelvis at xy 0, yaw 0 above the stance (robot_base);
     ``provenance["planted"]`` reports the window, the solve error and the crouch depth.
+
+    ``lift_hold_s``: for a clip that ends holding the object (DreamControl's two-hand pick): play the approach, the
+    grasp hold, the clip from the grasp to its end (the lift), hold there ``lift_hold_s``, then the same frames
+    backwards (set down, hold, back out); the contact phase covers grasp to set-down.
     """
     fps = float(m.fps)
     T = len(m.q)
@@ -209,7 +213,14 @@ def plant_feet(m: CanonicalMotion, cfg: PlantCfg, standing_q: Any, time_scale: f
     mg = int(round(cfg.margin_s * fps))
     a, b = max(0, a - mg), min(T - 1, b + mg)
     hold = int(round(cfg.grasp_hold_s * fps / max(time_scale, 1e-6)))  # seconds on the robot (after the slow-down)
-    idx = np.concatenate([np.arange(a, c + 1), np.full(hold, c), np.arange(c + 1, b + 1)])
+    if lift_hold_s is None:
+        idx = np.concatenate([np.arange(a, c + 1), np.full(hold, c), np.arange(c + 1, b + 1)])
+        contact_end = (c - a) + hold + 1
+    else:
+        lh = int(round(lift_hold_s * fps / max(time_scale, 1e-6)))
+        up, app = np.arange(c + 1, T), np.arange(a, c + 1)
+        idx = np.concatenate([app, np.full(hold, c), up, np.full(lh, T - 1), up[::-1], np.full(hold, c), app[::-1]])
+        contact_end = (c - a) + hold + len(up) + lh + len(up) + hold + 1
     n = len(idx)
     c_new = c - a  # the first grasp frame (the hand stays there for ``hold`` frames)
 
@@ -252,13 +263,14 @@ def plant_feet(m: CanonicalMotion, cfg: PlantCfg, standing_q: Any, time_scale: f
     q[0], q[-1] = qd, qd
     rp[0], rp[-1], rq[0], rq[-1] = rp0[0], rp0[0], rq0[0], rq0[0]
 
-    phases = [Phase("hold", 0, 1), Phase("reach", 1, max(2, c_new)), Phase("contact", c_new, c_new + hold + 1),
-              Phase("retract", c_new + hold + 1, n)]  # fmt: skip
+    phases = [Phase("hold", 0, 1), Phase("reach", 1, max(2, c_new)), Phase("contact", c_new, contact_end),
+              Phase("retract", contact_end, n)]  # fmt: skip
     prov = {**dict(m.provenance or {}), "planted": {
         "source_window_frames": [int(a), int(b)], "source_grasp_frame": c, "grasp_hold_frames": hold,
         "max_foot_error_m": round(err, 6), "min_pelvis_z_m": round(float(rp[:, 2].min()), 4),
         "clip_min_pelvis_z_m": round(float(z.min()), 4), "standing_pelvis_z_m": round(float(h0), 4),
-        "grasp_hold_s": round(hold / fps * time_scale, 3), "balance": bal}}  # fmt: skip
+        "grasp_hold_s": round(hold / fps * time_scale, 3), "balance": bal, "contact_end_frame": int(contact_end),
+        "lift_hold_s": lift_hold_s}}  # fmt: skip
     out = CanonicalMotion(q=q.astype(np.float32), root_pos=rp, root_quat=rq, fps=fps, phases=phases, contact_frame=c_new,
                           end_effector=m.end_effector, provenance=prov)  # fmt: skip
     from agentic_humanoids.motiongen.convert import ee_contact_point

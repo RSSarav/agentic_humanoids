@@ -1,0 +1,37 @@
+# Touch bench suites (scripts/real/touch_sim.py, real.touch_bench.scene_grid): where the virtual box is placed relative
+# to the robot's stance for each trial (motion frame: x forward, y left, z up from the soles; metres, radians).
+# Each range is [lo, hi] (uniform) or a fixed value. face_x = the box's near face; top_z = its top; table_gap = how far
+# the box sits in from the table's near edge (the hand must pass over that much table); press_dy/dz = press point
+# offset [left, up] from the face's default point (centre, perception.press_below_top_m under the top).
+suites:
+  stand:            # stationary: the documented placement window (docs/real_robot.md section 2)
+    n: 12
+    seed: 0
+    stand_s: 8.0
+    between_s: 3.0
+    ranges: {face_x: [0.28, 0.36], y: [-0.25, -0.10], top_z: [0.93, 1.03], depth: 0.10, width: 0.10, height: 0.10,
+             yaw: 0.0, table_gap: [0.0, 0.10], press_dy: 0.0, press_dz: 0.0}
+  stand_wide:       # harder: the edges of the clip bank (hand x 0.26-0.37, y -0.29..-0.04, z 0.87-1.03) and box yaw
+    n: 16
+    seed: 1
+    stand_s: 8.0
+    between_s: 3.0
+    ranges: {face_x: [0.26, 0.38], y: [-0.30, -0.04], top_z: [0.90, 1.06], depth: [0.06, 0.15], width: [0.06, 0.20],
+             height: [0.06, 0.15], yaw: [-0.25, 0.25], table_gap: [0.0, 0.15], press_dy: [-0.02, 0.02], press_dz: [-0.02, 0.0]}
+  walk:             # out of reach: walk (closed-loop leg odometry), re-perceive, press
+    n: 6
+    seed: 2
+    walk: true
+    stand_s: 8.0
+    settle_s: 2.0
+    between_s: 3.0
+    ranges: {face_x: [0.70, 1.10], y: [-0.35, 0.05], top_z: [0.93, 1.03], depth: 0.10, width: 0.10, height: 0.10,
+             yaw: 0.0, table_gap: [0.0, 0.10], press_dy: 0.0, press_dz: 0.0}
+  stand_edge_unknown:  # stand, but the planner is not told where the table edge is (as on the robot today)
+    n: 12
+    seed: 1
+    edge_known: false
+    stand_s: 8.0
+    between_s: 3.0
+    ranges: {face_x: [0.28, 0.36], y: [-0.25, -0.10], top_z: [0.93, 1.03], depth: 0.10, width: 0.10, height: 0.10,
+             yaw: 0.0, table_gap: [0.0, 0.10], press_dy: 0.0, press_dz: 0.0}

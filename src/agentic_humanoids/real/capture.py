@@ -75,7 +75,7 @@ def load_capture(rgbd_npz: str, lowstate_npz: str) -> Capture:
                    K=np.asarray(a["K"], float), q29=np.asarray(b["q"], float).reshape(29),
                    imu_quat_wxyz=np.asarray(b["imu_quat_wxyz"], float).reshape(4),
                    stamp=str(a["stamp"]) if "stamp" in a.files else "",
-                   meta={k: b[k].tolist() for k in b.files if k not in ("q", "imu_quat_wxyz")})  # fmt: skip
+                   meta={k: b[k].tolist() for k in b.files if k not in ("q", "imu_quat_wxyz")})  # tau, dq, ... kept  # fmt: skip
 
 
 def dc_stance_q29() -> np.ndarray:
@@ -153,15 +153,18 @@ def frame_from_capture(cap: Capture, cfg: RealConfig, frame_id: str = "real000")
     from agentic_humanoids.perception.types import PerceptionFrame, RobotState
     from agentic_humanoids.schemas import SceneObservation
 
-    pelvis, diag = pelvis_pose_from_state(cap.q29, cap.imu_quat_wxyz)
+    from agentic_humanoids.real.encoder_offsets import corrected
+
+    q = corrected(cap.q29, cfg)  # raw rt/lowstate readings -> true angles (encoders.offsets_deg)
+    pelvis, diag = pelvis_pose_from_state(q, cap.imu_quat_wxyz)
     cam = camera_config(cap.K, cap.depth_m.shape, cfg)
-    T_w_cam = camera_pose_world(pelvis, cap.q29, cam)
+    T_w_cam = camera_pose_world(pelvis, q, cam)
     rb = make_robot_base(pelvis)
     depth = np.where(np.isfinite(cap.depth_m) & (cap.depth_m > 0), cap.depth_m, np.inf).astype(np.float32)
     obs = SceneObservation(stamp_s=0.0, depth=depth, instance_ids=np.zeros(depth.shape, np.int32), K=np.asarray(cap.K, float),
                            T_world_cam=T_w_cam, T_robot_base_cam=rb.inverse() @ T_w_cam, rgb=np.asarray(cap.rgb, np.uint8),
                            meta={"camera": cam.model_dump(), "stamp": cap.stamp})  # fmt: skip
-    return PerceptionFrame(obs=obs, robot=RobotState(pelvis, np.asarray(cap.q29, float)), gt_objects=[], labels={},
+    return PerceptionFrame(obs=obs, robot=RobotState(pelvis, q), gt_objects=[], labels={},
                            source="real_d435i", frame_id=frame_id, extra={"robot": diag, **cap.meta})  # fmt: skip
 
 
@@ -206,4 +209,7 @@ def synthetic_capture(box_near_face=(0.32, -0.15, 0.95), size_m: float = 0.10, c
         rgb[on] = (200, 180, 150)
     depth[hit] = tmin[hit]  # ray z component is 1 in the camera frame, so t is the z depth
     rgb[hit] = (235, 45, 20)
-    return Capture(rgb=rgb, depth_m=depth, K=Kc, q29=q, imu_quat_wxyz=quat, stamp="synthetic")
+    from agentic_humanoids.real.encoder_offsets import offsets_rad
+
+    # what the robot's encoders would read (true angle + encoders.offsets_deg), so frame_from_capture recovers ``q``
+    return Capture(rgb=rgb, depth_m=depth, K=Kc, q29=q + offsets_rad(cfg), imu_quat_wxyz=quat, stamp="synthetic")

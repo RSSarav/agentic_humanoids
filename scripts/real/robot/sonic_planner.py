@@ -9,6 +9,9 @@ zmq_manager has no "]" key: control starts with the 'command' topic, the walking
                      With --odom-iface: closed loop. Leg odometry from rt/lowstate (leg_odometry.py) measures the
                      walked distance; the planner is steered toward the target and stopped there (timed fallback if
                      no lowstate arrives). Needs unitree_sdk2py (+ CYCLONEDDS_HOME), as capture_lowstate.py.
+                     With --upper-body pose.json: the arms are ramped from "start" to "push" while standing, held
+                     "hold_s", kept there through the walk (planner message field upper_body_position: SONIC walks
+                     the legs, the arms hold the pose; real.push_chair), then ramped back and released.
   idle               back to planner mode (standing IDLE) after a streamed motion
   stop               stop control (the controller's soft stop / damping, as its O key)
 Wire format: gear_sonic/utils/teleop/zmq/zmq_planner_sender.py ([topic][1280-byte JSON header][fields]).
@@ -33,11 +36,32 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from stream_motion import command_message, pack  # noqa: E402  (same folder on the robot: ah_tools/)
 
 
+UPPER = {"q": None}  # set by --upper-body: 17 upper-body joint targets sent with every planner message
+
+
 def planner_message(mode, movement, facing, speed=-1.0, height=-1.0):
-    """zmq_manager 'planner' topic: LocomotionMode, movement / facing direction (planner frame), speed, height."""
+    """zmq_manager 'planner' topic: LocomotionMode, movement / facing direction (planner frame), speed, height
+    (+ upper_body_position, 17 joints, while UPPER["q"] is set)."""
     f = lambda v, n: np.asarray(v, np.float32).reshape(n)
-    return pack({"mode": np.array([int(mode)], np.int32), "movement": f(movement, 3), "facing": f(facing, 3),
-                 "speed": f([speed], 1), "height": f([height], 1)}, "planner")
+    fields = {"mode": np.array([int(mode)], np.int32), "movement": f(movement, 3), "facing": f(facing, 3),
+              "speed": f([speed], 1), "height": f([height], 1)}
+    if UPPER["q"] is not None:
+        fields["upper_body_position"] = f(UPPER["q"], 17)
+    return pack(fields, "planner")
+
+
+def ramp_upper(sock, a, b, seconds, hz, facing=(1.0, 0.0, 0.0)):
+    """Standing (IDLE), move the upper-body target from ``a`` to ``b`` (17 values) over ``seconds`` (smoothstep)."""
+    a, b = np.asarray(a, float), np.asarray(b, float)
+    n, t0 = 0, time.monotonic()
+    while True:
+        s = min(1.0, (time.monotonic() - t0) / max(seconds, 1e-3))
+        UPPER["q"] = a + (b - a) * (s * s * (3 - 2 * s))
+        sock.send(planner_message(0, [0.0, 0.0, 0.0], list(facing), -1.0))
+        n += 1
+        if s >= 1.0:
+            return n
+        time.sleep(1.0 / hz)
 
 
 def send_walk(sock, plan, hz):
@@ -51,6 +75,20 @@ def send_walk(sock, plan, hz):
             n += 1
             time.sleep(1.0 / hz)
     return n
+
+
+def joint_offsets() -> np.ndarray:
+    """Encoder zero corrections (29 rad, MuJoCo order; raw reading - true angle) the controller also applies:
+    ``$AH_JOINT_OFFSETS``, else ``AH_JOINT_OFFSETS=`` in ``encoder_offsets.env`` one folder up (the robot's
+    AH_ROBOT_DIR, written by g1_task.sh setup), else zeros. Example: ``joint_offsets().shape`` -> ``(29,)``."""
+    v = os.environ.get("AH_JOINT_OFFSETS")
+    p = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "encoder_offsets.env")
+    if v is None and os.path.exists(p):
+        for line in open(p):
+            if line.startswith("AH_JOINT_OFFSETS="):
+                v = line.split("=", 1)[1].strip()
+    o = np.array([float(x) for x in (v or "").replace(",", " ").split()]) if v else np.zeros(29)
+    return o if o.shape == (29,) and np.all(np.abs(o) < 0.2) else np.zeros(29)
 
 
 class LowStateOdometry:
@@ -69,6 +107,7 @@ class LowStateOdometry:
 
         self.lock, self.n, self._xy = threading.Lock(), 0, np.zeros(2)
         self.odo = LegOdometry(switch_margin_m)
+        self.q_off = joint_offsets()
         ChannelFactoryInitialize(domain, iface)
         self.sub = ChannelSubscriber("rt/lowstate", LowState_)
         self.sub.Init(self._on_state, 10)
@@ -77,7 +116,7 @@ class LowStateOdometry:
         q = [msg.motor_state[i].q for i in range(12)] + [0.0] * 17
         quat = list(msg.imu_state.quaternion)
         with self.lock:
-            self._xy = self.odo.update(q, quat)
+            self._xy = self.odo.update(np.asarray(q, float) - self.q_off, quat)
             self.n += 1
 
     def reset(self, switch_margin_m):
@@ -188,6 +227,7 @@ def main():
     ap.add_argument("--odom-iface", default=None, help="walk: closed loop on leg odometry from rt/lowstate on this interface")
     ap.add_argument("--odom-domain", type=int, default=0)
     ap.add_argument("--log", default=None, help="walk --odom-iface: write the odometry trace (JSON; one file per plan: _k suffix)")
+    ap.add_argument("--upper-body", default=None, help="walk: hold this arm pose during the walk (JSON: start, push, ramp_s, hold_s)")
     a = ap.parse_args()
     import zmq
 
@@ -210,22 +250,36 @@ def main():
             sock.send(command_message(planner=True))
             time.sleep(0.1)
         odom = LowStateOdometry(a.odom_iface, a.odom_domain) if a.odom_iface else None
-        for k, p in enumerate(plans):
-            if p.get("error") or not p.get("needed", True):
-                print(f"sonic_planner walk: skipped ({p.get('error') or 'not needed'})", flush=True)
-                continue
-            d = p["displacement_m"]
-            segs = p["segments"]
-            hz = float(p.get("heartbeat_hz") or 20.0)
-            if odom is not None and p.get("closed_loop"):
-                print(f"sonic_planner walk: {p['distance_m']:.2f} m ({d[0]:+.2f}, {d[1]:+.2f}), closed loop (leg odometry on "
-                      f"{a.odom_iface}, max {p['closed_loop']['max_s']:.1f} s) -> {url}", flush=True)
-                log = None if not a.log else (a.log if len(plans) == 1 else a.log.replace(".json", f"_{k}.json"))
-                print(f"sent {walk_closed_loop(sock, p, hz, odom, log)} planner messages; IDLE", flush=True)
-                continue
-            print(f"sonic_planner walk: {p['distance_m']:.2f} m ({d[0]:+.2f}, {d[1]:+.2f}) in {segs[0]['duration_s']:.1f} s"
-                  f" + {sum(s['duration_s'] for s in segs[1:]):.1f} s settle -> {url}", flush=True)
-            print(f"sent {send_walk(sock, p, hz)} planner messages; IDLE", flush=True)
+        ub = json.load(open(a.upper_body)) if a.upper_body else None
+        try:
+            if ub:
+                print(f"arms: to the push pose in {ub['ramp_s']:.1f} s, hold {ub['hold_s']:.1f} s", flush=True)
+                ramp_upper(sock, ub["start"], ub["push"], float(ub["ramp_s"]), 50.0)
+                ramp_upper(sock, ub["push"], ub["push"], float(ub["hold_s"]), 50.0)
+            for k, p in enumerate(plans):
+                if p.get("error") or not p.get("needed", True):
+                    print(f"sonic_planner walk: skipped ({p.get('error') or 'not needed'})", flush=True)
+                    continue
+                d = p["displacement_m"]
+                segs = p["segments"]
+                hz = float(p.get("heartbeat_hz") or 20.0)
+                if odom is not None and p.get("closed_loop"):
+                    print(f"sonic_planner walk: {p['distance_m']:.2f} m ({d[0]:+.2f}, {d[1]:+.2f}), closed loop (leg odometry on "
+                          f"{a.odom_iface}, max {p['closed_loop']['max_s']:.1f} s) -> {url}", flush=True)
+                    log = None if not a.log else (a.log if len(plans) == 1 else a.log.replace(".json", f"_{k}.json"))
+                    print(f"sent {walk_closed_loop(sock, p, hz, odom, log)} planner messages; IDLE", flush=True)
+                    continue
+                print(f"sonic_planner walk: {p['distance_m']:.2f} m ({d[0]:+.2f}, {d[1]:+.2f}) in {segs[0]['duration_s']:.1f} s"
+                      f" + {sum(s['duration_s'] for s in segs[1:]):.1f} s settle -> {url}", flush=True)
+                print(f"sent {send_walk(sock, p, hz)} planner messages; IDLE", flush=True)
+        finally:
+            if ub:  # also after an error or Ctrl-C: arms back down, then release
+                print(f"arms: back to standing in {ub['ramp_s']:.1f} s", flush=True)
+                ramp_upper(sock, UPPER["q"] if UPPER["q"] is not None else ub["push"], ub["start"], float(ub["ramp_s"]), 50.0)
+                UPPER["q"] = None  # release: planner messages without upper_body_position
+                for _ in range(10):
+                    sock.send(planner_message(0, [0.0, 0.0, 0.0], [1.0, 0.0, 0.0], -1.0))
+                    time.sleep(0.05)
     time.sleep(0.3)
     sock.close()
 

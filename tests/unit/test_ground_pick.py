@@ -5,10 +5,11 @@ import pytest
 
 from agentic_humanoids.adapter.fk import BODY_NAMES, fk_bodies
 from agentic_humanoids.real.config import load_real_config
-from agentic_humanoids.real.ground_pick import plan_ground_pick, planted_clip
+from agentic_humanoids.real.ground_pick import clip_aim_point, plan_ground_pick, planted_clip
 from agentic_humanoids.real.planted import _demo_clip, plant_feet
 
-DEMO = {"ground_pick": {"clip_npz": "<demo>"}}
+Z3 = [0.0, 0.0, 0.0]
+DEMO = {"ground_pick": {"clip_npz": "<demo>", "tracking_offset_m": Z3, "tracking_offset_grasp_center_m": Z3}}  # offset: own test
 
 
 def _feet_xyz(m):
@@ -34,7 +35,7 @@ def test_planted_clip_keeps_both_feet_still_and_the_crouch():
 
 def test_plan_walks_until_the_grasp_point_is_where_the_clip_reaches():
     cfg = load_real_config(overrides=DEMO)
-    goal = np.asarray(planted_clip(cfg).target["world"])
+    goal = clip_aim_point(cfg)[0]
     p = plan_ground_pick(goal + [0.6, 0.05, 0.0], cfg)
     assert p["walk"]["needed"] and p["walk"]["displacement_m"] == pytest.approx([0.6, 0.05], abs=1e-3)
     assert p["ok"] and p["ik"]["delta_m"] < 1e-3
@@ -42,7 +43,7 @@ def test_plan_walks_until_the_grasp_point_is_where_the_clip_reaches():
 
 def test_plan_refuses_a_grasp_point_the_arm_cannot_reach_from_the_crouch():
     cfg = load_real_config(overrides=DEMO)
-    goal = np.asarray(planted_clip(cfg).target["world"])
+    goal = clip_aim_point(cfg)[0]
     p = plan_ground_pick(goal + [0.6, 0.0, -0.25], cfg)  # 25 cm lower than the clip's hand
     assert not p["ok"] and not p["ik"]["ok"] and "max_ik_correction_m" in p["ik"]["error"]
 
@@ -71,8 +72,9 @@ def test_cli_in_place_writes_a_plan_without_a_walk(tmp_path):
 def test_cli_walks_unless_told_not_to(tmp_path):
     import json
 
-    cfg = load_real_config(overrides=DEMO)
-    g = np.asarray(planted_clip(cfg).target["world"]) + [0.5, 0.0, 0.0]
+    cfg = load_real_config(overrides=DEMO)  # the CLI reads the yaml (with its tracking offset): aim where the hand lands
+    gp = load_real_config().ground_pick
+    g = clip_aim_point(cfg)[0] + gp.tracking_offset_grasp_center_m + [0.5, 0.0, 0.0]
     args = ["--demo", "--grasp", *map(str, g), "--no-reference"]
     assert _cli().main(args + ["--out", str(tmp_path / "a")]) == 0
     assert (tmp_path / "a/step0/walk.json").exists()
@@ -107,3 +109,13 @@ def test_whole_body_check_refuses_an_unbalanced_pose():
     a, i = sonic_arrays(m, cfg.export, whole_body=True)
     r = safety_check(a, i, cfg.safety)
     assert r["metrics"]["min_com_support_margin_m"] < 0 and any("min_com_support_margin_m" in f for f in r["failures"])
+
+
+def test_tracking_offset_aims_the_reference_so_the_real_hand_lands_on_the_object():
+    o = [0.0, 0.0, 0.2]
+    cfg = load_real_config(overrides={"ground_pick": {**DEMO["ground_pick"], "tracking_offset_m": o, "tracking_offset_grasp_center_m": o}})
+    goal = clip_aim_point(cfg)[0]
+    p = plan_ground_pick(goal + [0.0, 0.0, 0.2], cfg, allow_walk=False)
+    assert p["ok"] and p["ik"]["delta_m"] < 1e-6 and np.allclose(p["reference_hand_rb"], goal, atol=1e-4)
+    assert not plan_ground_pick(goal, cfg, allow_walk=False)["ok"]  # 0.2 m below where the real hand can go
+    assert plan_ground_pick(goal, cfg, allow_walk=False, tracking_offset=False)["ok"]  # the crouch-only test

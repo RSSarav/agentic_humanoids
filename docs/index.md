@@ -78,6 +78,7 @@ Other top-level folders: `configs/` (every tunable number), `services/motiongen_
 4. The module page of whatever you want to change.
 5. [results.md](results.md): what has been measured so far and how to re-run it.
 6. [real_robot.md](real_robot.md): planning one task for the real G1 and running it yourself on the robot.
+   The touch harness and the root cause of the real short touch (ankle encoder offsets): [touch_harness/README.md](touch_harness/README.md), steps in [touch_harness/HOWTO.md](touch_harness/HOWTO.md).
 7. [inspire_hands.md](inspire_hands.md): finding, reading, moving and grasping with the G1's Inspire hands.
 8. [building_on_the_code.md](building_on_the_code.md): where new code goes and how to extend a module.
 9. [safety_feasibility.md](safety_feasibility.md): safety and feasibility notes; [proposal_audit.md](proposal_audit.md): proposal versus measured outcomes.

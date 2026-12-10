@@ -50,12 +50,12 @@ def main(argv: list[str] | None = None) -> int:
         ov["plant"] = {"grasp_hold_s": a.hold}
     cfg = load_real_config(overrides={"ground_pick": ov} if ov else None)
     if a.in_place:
-        from agentic_humanoids.real.ground_pick import planted_clip
+        from agentic_humanoids.real.ground_pick import clip_aim_point
 
-        grasp = list(np.asarray(planted_clip(cfg).target["world"], float))
+        grasp = list(clip_aim_point(cfg)[0])
     else:
         grasp = a.grasp
-    p = plan_ground_pick(grasp, cfg, allow_walk=not (a.no_walk or a.in_place))
+    p = plan_ground_pick(grasp, cfg, allow_walk=not (a.no_walk or a.in_place), tracking_offset=not a.in_place)
     out = Path(a.out)
     s0, s1 = out / "step0", out / "step1"
     s0.mkdir(parents=True, exist_ok=True)
@@ -66,6 +66,7 @@ def main(argv: list[str] | None = None) -> int:
         (s0 / "walk.json").write_text(json.dumps(rec, indent=1, default=float))
     info = p["info"]
     plan = {"skill": "pick_ground_planted", "grasp_rb": p["grasp_rb"], "grasp_after_walk_rb": p["grasp_after_walk_rb"],
+            "reference_hand_rb": p["reference_hand_rb"], "tracking_offset_m": p["tracking_offset_m"], "aim": p["aim"],
             "clip_grasp_rb": p["clip_grasp_rb"], "ik": p["ik"], "safety": p["safety"], "grasp": p["grasp"],
             "api1": {"arm": cfg.ground_pick.arm}, "after_walk_m": w["displacement_m"] if w["needed"] else None,
             "export": {"press_frame": info["press_frame"], "task_frames": info["task_frames"], "whole_body": True,

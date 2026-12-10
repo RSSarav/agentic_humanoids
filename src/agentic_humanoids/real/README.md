@@ -33,7 +33,8 @@ D435i RGB-D + lowstate --> real.capture: pelvis pose from feet + IMU, camera pos
 | File | Contents |
 |---|---|
 | `config.py` | `configs/real/g1_real.yaml` models (`load_real_config`) and the git-ignored host file (`load_hosts`) |
-| `capture.py` | `Capture`, `load_capture`, `pelvis_pose_from_state`, `frame_from_capture` -> `PerceptionFrame`, `synthetic_capture` (rendered test scene) |
+| `capture.py` | `Capture`, `load_capture`, `pelvis_pose_from_state`, `frame_from_capture` -> `PerceptionFrame` (joint angles corrected by `encoders.offsets_deg`), `synthetic_capture` (rendered test scene; its readings carry the offsets like the robot's) |
+| `encoder_offsets.py` | ankle encoder zero corrections: `offsets_rad`, `corrected`, `deploy_env_value` (`AH_JOINT_OFFSETS`), `foot_tilt_deg`, `flat_foot_reading_deg` (torque-compliance removed), `estimate_from_standing`, `check_standing` (the per-session gate); `scripts/real/calibrate_encoders.py`, `g1_task.sh calibrate` |
 | `runtime.py` | `RealTabletopPerceiver`, `RealRobot` (pose only), `agent_registry` / `driver_factory`, `rewrite_instruction` |
 | `claude_agent.py` | `ClaudeCodeProvider`: the agent's LLM through headless `claude -p` (the planning machine's Claude Code login, no API key; no tools/MCP/settings), keyword `MockProvider` fallback; `agent.provider` in `configs/real/g1_real.yaml` |
 | `executor.py` | `press_point`, `hand_target`, `press_geometry` (an object on a stand, `GraspTarget.support_z`: its measured height replaces `box_extents_m[2]`), `table_check_args`, `export_checked`, `RealPressExecutor` (API-3's executor slot; never drives the robot; a `walk_to` step writes `walk.json`) |
@@ -61,13 +62,93 @@ D435i RGB-D + lowstate --> real.capture: pelvis pose from feet + IMU, camera pos
 | `g1_mass.py` | GENERATED body masses / centres of mass (SONIC MJCF; `scripts/tools/gen_g1_mass.py`) |
 | `ground_pick.py` | `planted_clip`, `plan_ground_pick` (SONIC planner walk to the clip's grasp spot, planted DreamControl top-grasp clip, arm IK, whole-body export and checks); CLI `scripts/real/plan_ground_pick.py`, robot path `g1_task.sh ground setup/plan/run` |
 | `leg_odometry.py` | `LegOdometry`: pelvis displacement from leg joint angles + IMU (rt/lowstate), used by `sonic_planner.py walk --odom-iface` to stop walks at the target (numpy only, runs on the robot) |
+| `touch_eval.py` | world-frame touch score from a TRUE trajectory: `TouchScene` (box on a table, press point, face normal), `motion_frame` (feet-anchored frame of a stance), `tool_geometry` (fist front or a point tool, at the planner's contact point), `arm_points`, `score_touch` (first contact, valid = tool through the near face with nothing earlier, contact error in the face plane, collisions with the table / object before the touch, press depth, shortfall), `evaluate_trajectory` |
+| `touch_bench.py` | touch bench helpers: `scene_from_spec`, `scene_grid` (suites of `configs/real/touch_bench.yaml`), `scene_from_plan`, `rebase_scene` (the same world box after a walk = a perfect re-perception), `plan_geometry`, `load_state` (`headless_sim.py --state-log`), `score_run`, `score_deploy_logs` (a robot run from its own CSV logs), `check_reference`, `touch_error`, `summarize` |
+| `approach.py` | `shape_approach`: straight final approach along the face normal (standoff, settle hold, optional near-face hold, held/aligned hand orientation, optional dwell, straight retract, corridor, padding) as an arm-IK post-pass on the API-1 clip (`executor.approach`); `standoff_for` (start behind the table edge) |
+| `reach_servo.py` | plan side of the reach servo: `servo_spec` (the holds and measure-and-correct checkpoints in export frames -> `servo.json` in the reference folder), `hold_seconds`, `tool_path` (the robot tool's own FK over the export) |
+| `plan_graph.py`, `plan_graph_html.py` | what every run tried, as a graph: `run_graph` (a robot run's `summary.json`: the agent's steps with `depends_on`, reasoning and assumptions, and per step its stages: perception + grounding, walk plan, target and aim shifts, DreamControl motion, approach shaping, reference collision check, export checks, sim gate), `trial_graph` (a touch-bench trial: place box, walk, re-perceive, plan, stream, score), `collect`, `render` (one self-contained page); `scripts/real/make_plan_graph.py` |
 | `viewer.py`, `viewer_data.py`, `viewer_media.py` | `build_viewer`: one self-contained `viewer.html` per run (agent, perception + segmentation, DreamControl motion videos, sim gate and real run vs reference); `scripts/real/make_viewer.py`, `g1_task.sh view` |
 
 Scripts: `scripts/real/g1_task.sh` (workstation orchestrator: check, setup, capture, plan, push, go, synthetic, review, view, stream, start, run, gripper, hand; its hand part is `g1_hands.sh`), `plan_task.py` (server entry), `sim_gate.sh` +
-`sim_gate_eval.py`, `build_dc_stand_bank.py` (bank), `build_dc_pick_bank.py` (pick clips of the bank), `measure_dc_bimanual.py` (FK numbers of DreamControl's two-hand clips), `sweep_pick_bimanual.py` (two-hand pick over box widths and positions), `sim/headless_sim.py`, `robot/` (read-only capture, camera
+`sim_gate_eval.py` (with the sim's `state.csv`: the world-frame touch score, `sim_gate.touch_gate`), `touch_sim.py` (touch bench: many scored touches in one MuJoCo session, stand or walk + re-perceive, `--iterations` per-target learning), `fit_touch_model.py` (fits `executor.aim_model` from bench results), `build_dc_stand_bank.py` (bank), `build_dc_pick_bank.py` (pick clips of the bank), `measure_dc_bimanual.py` (FK numbers of DreamControl's two-hand clips), `sweep_pick_bimanual.py` (two-hand pick over box widths and positions), `sim/headless_sim.py`, `robot/` (read-only capture, camera
 server, `run_real.sh` (`WALK=1`: zmq_manager input), `stream_motion.py` (`--hands`: with `hand_run.py`, the hand tool starts at the send), `hand_run.py`, `hand_skill.py`, `sonic_planner.py` (walk commands)), `deploy_patches/` (gear_sonic_deploy patches, applied to deploy copies only with `apply_all.sh`: soft stop on
 Ctrl-C, optional init pose, and the history-pad patch: the stock deploy zero-pads the policy's 10-frame history for 0.2 s after "]", a zero gravity vector the policy
 never saw in training, and the legs jolt; the patch repeats the oldest real entry, as Isaac Lab does).
+
+## Touch accuracy (`touch_eval`, `touch_sim.py`, `approach`, `reach_servo`, `aim_model`)
+
+The press used to be checked only in the pelvis frame (arm joints vs reference). A touch happens in the world, and
+SONIC tracks joint angles, not the hand: the pelvis leans while the arm is out and the arm sags, so the same arm angles
+put the hand elsewhere (robot, 2026-12-09: hand 60 mm short, 41-50 mm of it the pelvis). The touch harness measures
+and removes that, in this order (each one is a config switch, measured by the bench before it is turned on):
+
+1. **Measure in the world.** `headless_sim.py --state-log` writes the simulator's true pelvis pose and joints;
+   `touch_eval` scores the touch against a virtual box on a table in the feet-anchored motion frame: where the tool
+   first met the object (interpolated between ticks), its offset from the press point on the face, which face it came
+   through, any table / object contact of hand or forearm before it, and how deep it pressed. The sim gate does this
+   for every plan (`sim_gate.touch_gate`); `scripts/real/touch_sim.py` runs a suite of placements (or walk + touch) in
+   one sim session with the real deploy binary.
+2. **Remove the stance offset**: `executor.aim_from_measured_pelvis` (pelvis vs DreamControl's stance at capture).
+3. **Straight final approach** (`executor.approach`): the last few cm along the face normal, hand orientation held
+   and turned into the face. Depth errors stop turning into sideways errors at the contact, and nothing but the tool
+   arrives at the object first.
+   The rest of the clip keeps the tip at least `standoff_m` in front of the face plane (`corridor`), the straight
+   part starts behind the table's near edge (`standoff_for`, `table_edge_x_m` / perceived edge), and a clip too
+   short for the shaped window is padded by holding its first / last pose (`max_pad_s`).
+4. **Reach servo** (`executor.servo`; `real.reach_servo` plans it, `scripts/real/robot/reach_servo.py` runs it inside
+   `stream_motion.py --servo`): the reference holds the hand still at the standoff point; while it does, the robot
+   computes the tool from its own joint angles and IMU (`rt/lowstate`, forward kinematics in the frame of the feet),
+   subtracts the reference's tool at the same frames, and re-sends the rest of the motion with the arm shifted by
+   minus that error (damped least squares on the 7 arm joints, hand orientation kept), ramped in during the hold and
+   faded out at the end. gear_sonic_deploy's stream merger overwrites the frames not yet played and keeps the playback
+   position. It is feedback, not a model: it removes whatever the lean, the sag and the tracking do on that robot,
+   with no fitted numbers, so it does not depend on the sim matching the robot. When it cannot measure (no lowstate,
+   too few samples, error > `max_plausible_m`) it sends nothing and the planned motion plays on; errors above
+   `max_correction_m` are clipped. Log: `servo_log.json` next to `servo.json` (`g1_task.sh review` fetches it).
+   The sim gate and the touch bench run it exactly as the robot does (`--servo-iface lo`).
+5. **Feed-forward correction** (`executor.aim_model`, `scripts/real/fit_touch_model.py`): the closed loop's remaining
+   systematic error, affine in the target, subtracted from the aim. **Fitted in sim it is wrong for the robot**: the
+   sim overshoots (~+2.7 cm) where the real G1 fell 6 cm short, so `configs/real/g1_real.yaml` keeps it at zero and
+   bench runs set it with `--set`. Fit it for the robot only from robot runs (`touch_bench.score_deploy_logs`).
+6. **Per-target iterations** (`touch_sim.py --iterations`, `AH_TWIN=1`): the same target again with the sim's last
+   error subtracted: sim only, for the same reason.
+
+Measured in sim (`touch_sim.py`, standing suite, seed 1, 6 placements, tool-centre error at the touch; no sim-fitted
+correction; 2026-12-10):
+
+| Setup | Valid touches | Tool-centre error mean / median | Note |
+|---|---|---|---|
+| approach, no servo (12 placements) | 9 / 12 | 2.2 cm / - | 2 table hits, 1 out of reach |
+| approach + servo (2 holds) | 4 / 6 | 2.1 / 1.8 cm | 2 not planned (since fixed: padding at the contact) |
+| sim made wrong: +1 kg per hand, no servo | 0 / 6 | 7.5 / 7.4 cm | every trial hits the table; 6.6 cm low |
+| same, servo on | 1 / 6 | 1.7 / 1.5 cm | the error is gone; 5 table hits before the servo's first hold |
+
+In the nominal sim the hand sways about 1-1.5 cm with the reference held still (SONIC's balance), which no one-shot
+correction removes; the servo's job is the large steady error, as the +1 kg rows show. The table hits there came on the
+way to the first hold (unmeasured hand up to 11 cm low and 5 cm too far forward, against about 3 cm of planned
+clearance) or after a correction cut short by the 8 cm cap (now 12 cm). Moving the standoff back 7 cm or 3 cm higher,
+or holding first at a clear point 4 cm back / 6 cm up (`approach.clear_*`, `servo.clear_*`), did not help: the
+approach IK from there misses and the plan falls back to the unshaped clip, which the table check refuses (4 of 6
+placements). The clear point stays available but off (0). The cause of the real robot's large error is the encoder
+offsets (below), which are corrected before the servo has to.
+
+Root cause of the real short touch (`encoder_offsets.py`, `docs/real_robot.md` "Encoder zero offsets"): the robot's
+ankle encoders read its flat feet tilted (12-10 log, zero-torque: left pitch -3.96, right -1.34, left roll -0.76 deg),
+so SONIC stands 4.6-5.4 cm back on its heels (sim: 6 cm forward) and the hand comes up short. Checked in the sim
+(`touch_sim.py --sensor-offsets`, stand suite, 6 placements, approach on):
+
+| sim | standing pelvis vs feet | touch depth past the face (2 cm planned) | tool-centre error |
+|---|---|---|---|
+| no offsets | +6.1 cm | 5.2 cm | 2.5 cm |
+| ankle offsets 12-06..10 captures (L -3.0, R -1.3, L roll -0.9) | -1.2..+1.2 cm | 0.8 cm | 3.0 cm, 1 table hit |
+| same, as IMU +2 deg + ankles 2 deg more | -5.1..-6.3 cm | no touch (10-15 cm short) | - |
+| ankle offsets, servo on | - | 2.7 cm | 2.3 cm (5 / 6 valid) |
+
+Robot runs are scored from the deploy's own CSV logs (`touch_bench.score_deploy_logs`: feet-anchored FK of `q.csv` +
+`base_quat.csv`, no camera). Checked against sim truth on 23 sim touches: it reads 12.6 mm (sd 3.0) further left,
+3.4 mm (sd 3.4) lower and 5.9 mm (sd 2.1) deeper than the truth; most of the sideways part is foot slip the feet-fixed assumption
+cannot see (the sim's feet slid 6-9 mm sideways during the reach).
+Visual servoing is not used.
 
 ## Walking (`walk.enabled`, off by default)
 An out-of-reach object gets a `walk_to` step (SONIC planner) before the press, then the robot re-captures and re-plans.

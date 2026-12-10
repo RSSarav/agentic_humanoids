@@ -15,7 +15,9 @@
 #
 # AH_SIM_FREE=1: band released and the motion streamed in a zmq_manager deploy, with no planner walk (whole-body clips).
 # Usage:   scripts/real/sim_gate.sh <step_dir>          (step_dir = runs/real/<run>/step0, holds plan.json + reference/)
-# Output:  <step_dir>/sim_gate/{sim.log,deploy.log,deploy/*.csv,gate.json}; last line "GATE PASS" or "GATE FAIL ...".
+# Output:  <step_dir>/sim_gate/{sim.log,deploy.log,deploy/*.csv,state.csv,play_t0,gate.json}; last line "GATE PASS" or
+#          "GATE FAIL ...". state.csv (the sim's true pelvis pose + joints) lets the eval score the touch in the world
+#          (real.touch_eval: contact point vs the press point, collisions with the table / object before the touch).
 # Needs:   configs/real/hosts.env (AH_SONIC_DEPLOY_DIR, AH_DEPLOY_ENV_SH, AH_GR00T_WBC_DIR, AH_SIM_PY, AH_SIM_CORES, AH_PY).
 # GPU:     the deploy's TensorRT policy needs ~0.2 GB. AH_SIM_GPU picks one; else the first GPU with < 5 % utilisation and
 #          < 2000 MiB used (this server has no GPU without other users' small idle processes, so run_job.sh's strict
@@ -67,7 +69,7 @@ echo "sim_gate: $REF/$NAME ($FRAMES frames, stream=$STREAM, walks=${#WALKS[@]}),
 cleanup() { tmux kill-session -t "$S" 2>/dev/null; }
 trap cleanup EXIT
 tmux new-session -d -s "$S" -n sim -x 200 -y 50
-tmux send-keys -t "$S:sim" "cd $AH_GR00T_WBC_DIR && $T1 MUJOCO_GL=egl taskset -c $SIM_CORE $AH_SIM_PY $HERE/sim/headless_sim.py --band-trigger $L/release_band --interface lo --print-every 5 --stand-z 0.70 --slack-m $SLACK $SLACK_FLAG $HAND_FLAG > $L/sim.log 2>&1" Enter
+tmux send-keys -t "$S:sim" "cd $AH_GR00T_WBC_DIR && $T1 MUJOCO_GL=egl taskset -c $SIM_CORE $AH_SIM_PY $HERE/sim/headless_sim.py --band-trigger $L/release_band --interface lo --print-every 5 --stand-z 0.70 --slack-m $SLACK $SLACK_FLAG $HAND_FLAG --state-log $L/state.csv > $L/sim.log 2>&1" Enter
 for i in $(seq 60); do grep -q "\[sim\] t=" "$L/sim.log" 2>/dev/null && break; sleep 1; done
 touch "$L/release_band.lower"
 for i in $(seq 60); do grep -q "band lowered" "$L/sim.log" 2>/dev/null && break; sleep 1; done
@@ -88,20 +90,21 @@ if [ "$AFTER" = 1 ]; then                                      # slack only now 
   touch "$L/release_band.slack"
   for i in $(seq 20); do grep -q "slack added" "$L/sim.log" 2>/dev/null && break; sleep 1; done; sleep 3
 fi
+SV=(); [ -f "$REF/$NAME/servo.json" ] && SV=(--servo "$REF/$NAME/servo.json" --servo-iface lo --servo-log "$L/servo_log.json")  # reach servo, as on the robot
 if [ "$WALK" = 1 ]; then                                       # stand, walk, then stream the planned press
   sleep "${AH_SIM_STAND_S:-10}"
   W0=$(wc -l < "$L/sim.log")
   ODOM=(); [ "${AH_SIM_WALK_ODOM:-1}" = 1 ] && ODOM=(--odom-iface lo --log "$L/odom.json")  # closed loop, as on the robot
   [ ${#WALKS[@]} -gt 0 ] && { "$AH_SIM_PY" "$HERE/robot/sonic_planner.py" walk "${WALKS[@]}" --port "$ZP" "${ODOM[@]}" >> "$L/planner.log" 2>&1; sleep 1; }
   W1=$(wc -l < "$L/sim.log"); echo "$W0 $W1" > "$L/walk_window"; printf '%s\n' "${WALKS[@]}" > "$L/walk_files"
-  A=$(wc -l < "$L/sim.log")
-  "$AH_SIM_PY" "$HERE/robot/stream_motion.py" "$REF/$NAME" --port "$ZP" --manager > "$L/stream.log" 2>&1; sleep "$PLAY_S"
+  A=$(wc -l < "$L/sim.log"); date +%s.%N > "$L/play_t0"
+  "$AH_SIM_PY" "$HERE/robot/stream_motion.py" "$REF/$NAME" --port "$ZP" --manager "${SV[@]}" > "$L/stream.log" 2>&1; sleep "$PLAY_S"
 elif [ "$STREAM" = 1 ]; then                                   # stand, then stream the planned motion into it
   sleep "${AH_SIM_STAND_S:-10}"; tmux send-keys -t "$S:deploy" Enter; sleep 1
-  A=$(wc -l < "$L/sim.log")
-  "$AH_SIM_PY" "$HERE/robot/stream_motion.py" "$REF/$NAME" --port "$ZP" > "$L/stream.log" 2>&1; sleep "$PLAY_S"
+  A=$(wc -l < "$L/sim.log"); date +%s.%N > "$L/play_t0"
+  "$AH_SIM_PY" "$HERE/robot/stream_motion.py" "$REF/$NAME" --port "$ZP" "${SV[@]}" > "$L/stream.log" 2>&1; sleep "$PLAY_S"
 else
-  A=$(wc -l < "$L/sim.log"); tmux send-keys -t "$S:deploy" "t"; sleep "$PLAY_S"
+  A=$(wc -l < "$L/sim.log"); date +%s.%N > "$L/play_t0"; tmux send-keys -t "$S:deploy" "t"; sleep "$PLAY_S"
 fi
 B=$(wc -l < "$L/sim.log"); echo "$A $B" > "$L/sim_window"   # sim.log lines printed while the motion played
 tmux send-keys -t "$S:deploy" C-c; sleep 6

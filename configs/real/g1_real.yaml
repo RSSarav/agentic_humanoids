@@ -101,6 +101,97 @@ ground_pick:
     max_shift_m: 0.30
     min_pelvis_z_m: 0.50      # the balance step never squats deeper (safety.whole_body.min_pelvis_height_m 0.45)
   max_ik_correction_m: 0.10   # the arm IK moves the hand at most this far from the clip's grasp point
+  # Real hand minus planned hand at the grasp (x fwd, y left, z up); the plan aims the reference at grasp - offset, so
+  # the real hand lands on the grasp point. Measured on the robot 2026-12-10, plan ground_20261209_184959 (in place),
+  # logs real_20261210_145332, twice (65 s and 1168 s, the second with the gantry rope clearly slack): pelvis bottomed
+  # at 0.631 / 0.635 m (plan 0.50 m), hand offset [-0.025, -0.056, +0.180] / [-0.023, -0.054, +0.170] m. SONIC bends
+  # at the hips (hip pitch -1.7 rad, plan -2.2) with the knees short (1.0-1.2 rad, plan 1.6). Valid near this crouch
+  # only: the object top should be near 0.32 + 0.175 = 0.50 m.
+  tracking_offset_m: [-0.024, -0.055, 0.175]            # at the rubber_hand origin (no gripper)
+  # At the Inspire hand's grasp centre (gripper.grasp_center_offset_m), what the plan aims when gripper.enabled:
+  # [+0.025, -0.068, +0.206] / [+0.028, -0.066, +0.197] m in the same two crouches (the real wrist also turns: fingers
+  # less steeply down). The real grasp centre bottomed at 0.385 / 0.376 m: an object top near 0.41 m.
+  tracking_offset_grasp_center_m: [0.027, -0.067, 0.20]
+  locate:                     # real.ground_object: the object from one RGB-D frame, geometry only (no colour)
+    min_height_m: 0.12        # object points this far above z = 0 (the far floor reads up to ~0.07 m: camera pitch)
+    max_height_m: 1.2
+    x_range_m: [0.25, 2.5]
+    half_width_m: 0.8
+    near_radius_m: 0.3        # around the expected point (after the walk: the odometry prediction)
+    min_points: 300
+    top_band_m: 0.06          # top face band below the highest point (the top reads 2-4 cm higher at its far end)
+    local_top_half_m: 0.04    # top height at the grasp point: median of the top within this along x
+    own_hand_radius_m: 0.06   # ignore depth points this close to the robot's own hands (FK from the capture)
+    split_jump_m: 0.05        # cut the object where neighbouring depth pixels jump more than this (hands in front)
+    grasp_inset_m: 0.07       # grasp this far behind the top's near edge (the hand cannot span a long top)
+    grasp_below_top_m: 0.03   # the hand's grasp centre this far below the top (fingers over the top edge)
+    max_recheck_shift_m: 0.10 # camera vs odometry after the walk: more than this and the robot does not crouch
+
+bimanual_dc:
+  # Two-hand box pick from DreamControl's released Bimanual_Pick_real clip (real.bimanual_dc, g1_task.sh bimanual):
+  # a short squat (pelvis 0.78 -> 0.66 m) to a 0.37 m wide box on a 0.50 m platform, open hands pressing on the two
+  # side faces, lifted with the legs. Planted feet + balance as the ground pick (real.planted); both arms re-solved so
+  # the paddle pads (pick_bimanual.contact_offset_m) sit pick_bimanual.squeeze_depth_m inside the measured faces.
+  # The clip ends holding: the motion lifts, holds lift_hold_s, then plays back (set down, let go, back out).
+  # NOT TRIED ON THE ROBOT; the squeeze force is not measured (pick_bimanual's estimate: a few N per hand).
+  clip_npz: runs/real/dc_bimanual_npz/0_n_500.npz   # scripts/real/measure_dc_bimanual.py dump
+  dc_task: Pick
+  dc_kind: real
+  contact_shift_frames: 5     # grab_idx 137 still moves 0.05 m/s; the hands rest from 138
+  lift_hold_s: 2.0
+  plant:
+    crouch_start_dz_m: 0.02
+    margin_s: 0.5
+    upper_ramp_s: 1.0
+    grasp_hold_s: 1.0         # hold at the squeeze before the lift
+    ik_iters: 40
+    ik_damping: 1.0e-4
+    ik_tol_m: 1.0e-4
+    joint_margin_rad: 0.02
+    balance: true
+    com_target_x_m: 0.035
+    hand_z_tol_m: 0.03
+    hand_x_tol_m: 0.10
+    max_shift_m: 0.30
+    min_pelvis_z_m: 0.50
+  max_ik_correction_m: 0.15
+  arm_ramp_s: 1.0            # arm correction blends in before the squeeze, out after the set-down (clip seconds)
+  ik_tol_m: 0.01        # pad pose IK refused above 1 cm / 6 deg (box close and low: 7 mm / 4.9 deg on 2026-12-10)
+  ik_rot_tol_deg: 6.0
+  tracking_offset_m: [0.0, 0.0, 0.0]   # not measured yet: run the in-place test squat, then g1_task.sh bimanual measure
+  min_platform_points: 300
+  # after the walk the box is below the head camera's view: bend into the squat (arms down), capture, stand, re-plan
+  look_depth_frac: 0.8
+  look_hold_s: 4.0
+  look_capture_delay_s: 1.0
+
+push_chair:
+  # Push a wheeled chair onto a floor marker (real.push_chair, g1_task.sh chair): SONIC's own walk with the arms held on
+  # the backrest (zmq_manager planner message upper_body_position), closed loop on leg odometry. Perception: one RGB-D
+  # frame; the chair is the nearest thing above the floor ahead, the marker the largest bright blob on the floor.
+  max_depth_m: 4.0
+  chair_min_z_m: 0.15
+  search_half_width_m: 0.8
+  backrest_depth_m: 0.12
+  min_points: 400
+  marker_min_brightness: 170   # white tape on the lab carpet (2026-12-10 frame: the square was the largest such blob)
+  floor_tol_m: 0.12           # the floor reads ~6.5 cm low at 2.5 m (camera pitch ~1.5 deg off; 2026-12-10 frame)
+  hidden_margin_m: 0.05        # marker near edge this close to the floor hidden behind the backrest = hidden
+  chair_depth_m: 0.25          # office chair: centre of its base behind the backrest face (not measured)
+  hand_below_top_m: 0.12
+  hand_height_m: [0.75, 0.90]
+  hand_spacing_m: 0.30
+  contact_gap_m: 0.03
+  hand_point_offset_m: 0.10    # Inspire palm along the wrist x (estimate)
+  ik_iters: 60
+  ik_damping: 1.0e-3
+  max_ik_residual_m: 0.02
+  arm_ramp_s: 2.0
+  arm_hold_s: 1.0
+  walk_overrides:              # pushing: longer and slower than walk_to, no backward correction walks
+    - max_distance_m=2.5
+    - speed_m_s=0.2
+    - odom_max_corrections=0
 
 gripper:
   # Two Inspire hands on the robot network, Modbus TCP (real.gripper; you open/close them with
@@ -287,6 +378,69 @@ executor:
   # Added to the aim point after that [forward, left, up] (m): what the reach still misses by on the robot (the
   # backward lean while the arm is out, arm sag). Measure it on a run before setting it; zeros = no bias.
   target_bias_m: [0.0, 0.0, 0.0]
+  # Feed-forward touch correction added to the aim: b + B (hand_target - t0) [m], the closed loop's systematic error
+  # predicted from the target; fitted by scripts/real/fit_touch_model.py from touch-bench / robot results (refit on top
+  # of the current one: the fit adds to it). Zeros = none.
+  aim_model:
+    t0: [0.30, -0.15, 0.95]
+    b: [0.0, 0.0, 0.0]
+    B: [[0.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]]
+    tilt_deg: [0.0, 0.0]   # [pitch down, yaw right] of the approach's hand orientation (needs executor.approach)
+    source: ""
+  # Straight final approach (real.approach): the last standoff_m before the contact runs along the face normal with
+  # the hand orientation held (align_hand: its x axis turned into the face), dwell_s at the contact, then straight back
+  # out; blend_s joins the clip's own path. Seconds on the robot. Arm IK per frame, refused above max_tip_err_m.
+  approach:
+    enabled: false
+    standoff_m: 0.06
+    approach_s: 1.0
+    retract_s: 0.8
+    blend_s: 0.8
+    dwell_s: 0.0
+    align_hand: true
+    rot_weight_m: 0.1
+    ik_iters: 30
+    joint_margin_rad: 0.02
+    max_tip_err_m: 0.003
+    max_rot_err_deg: 5.0
+    settle_s: 0.4            # hold at the approach's start point first (the hand's tracking lag settles)
+    standoff_rise_m: 0.0     # start that point higher: a gently descending approach (the arm sags near the body)
+    table_edge_x_m: 0.22     # table's near edge (motion-frame x) when perception does not give it: past the toes
+    edge_margin_m: 0.03      # the straight approach starts with the tool front this far behind that edge
+    corridor: true           # elsewhere the tip stays >= the standoff in front of the face (only way in: straight)
+    corridor_smooth_m: 0.02
+    posture_gain: 0.3        # IK keeps the clip's own arm posture in the 7-DoF arm's free direction
+    near_m: 0.0              # > 0: also hold this far before the contact (the servo sets it from servo.near_m)
+    near_hold_s: 1.2
+    near_approach_s: 0.6     # the last near_m, from that hold to the contact
+    clear_back_m: 0.0        # > 0: the settle hold is this much further back than the standoff point and
+    clear_lift_m: 0.0        # this much higher, then clear_move_s to it (the servo sets these: its first hold)
+    clear_move_s: 0.6
+    max_pad_s: 8.0           # a clip too short for these windows holds its first / last pose longer, up to this
+  # Reach servo (real.reach_servo; scripts/real/robot/reach_servo.py inside stream_motion.py --servo): while the
+  # reference holds the hand (at the standoff point, then near_m in front of the face), the robot computes its tool
+  # from rt/lowstate (joints + IMU, forward kinematics in the feet frame), compares it with the plan and re-sends the
+  # rest of the motion with the arm shifted by minus the error; iterations_* measure-and-correct cycles per hold,
+  # accumulated. Feedback on the robot itself: no sim-fitted numbers. Needs executor.approach. No measurement (no
+  # lowstate, too few samples, error > max_plausible_m): nothing is sent and the planned motion plays.
+  servo:
+    enabled: false
+    gain: 1.0
+    near_m: 0.03
+    clear_back_m: 0.0        # the first hold (the hand's error not yet measured) this much behind the standoff point
+    clear_lift_m: 0.0        # ... and higher: in sim with +1 kg per hand the unmeasured hand was up to 11 cm low
+    iterations_standoff: 1
+    iterations_near: 2
+    lag_settle_s: 0.4        # after each hold start / correction, before measuring
+    measure_s: 0.3
+    lead_s: 0.1
+    ramp_s: 0.3
+    fade_out_s: 1.5
+    latency_s: 0.03
+    max_correction_m: 0.12   # bound on the accumulated correction
+    max_plausible_m: 0.15
+    min_correction_m: 0.003
+    lateral_only: false
 
 export:
   # The released clips reach arm speeds of ~5-6 rad/s at 1x; DreamControl itself slows real presses 1.5x.
@@ -331,6 +485,11 @@ sim_gate:
   max_arm_tracking_err_rad: 0.15  # right arm, mean over the motion
   max_leg_drift_rad: 0.6          # balance motion is expected (0.1-0.45 rad measured); feet off the floor gave 0.9
   min_pelvis_height_m: 0.65
+  # World-frame touch from the sim's TRUE state (state.csv; real.touch_eval): the tool must touch the box through its
+  # near face, nothing (hand, forearms) may touch the table or the box first, and the tool centre must land within
+  # max_touch_err_m of the press point. The table's near edge is assumed gripper.table_edge_margin_m before the face.
+  touch_gate: true
+  max_touch_err_m: 0.03
 
 viewer:
   # scripts/real/make_viewer.py -> runs/real/<run>/viewer.html (agent, perception + segmentation, DreamControl motion,
@@ -343,3 +502,35 @@ viewer:
   mjcf_in_gr00t: gear_sonic/data/assets/robot_description/mjcf/g1_29dof_rev_1_0.xml   # under AH_GR00T_WBC_DIR
   hand: rubber                    # the deploy's G1 has the MJCF rubber hands
   table_size_m: [0.6, 1.0]        # drawn table (depth, width); only its height is measured
+
+touch:
+  # Touch scoring (real.touch_eval) and the touch bench (scripts/real/touch_sim.py, suites in configs/real/touch_bench.yaml).
+  # tool: fist = the closed hand's flat front, fist_half_size_m [y, z] around the press contact point (the point the
+  # planner aims: gripper.press_contact_offset_m ahead of the rubber-hand origin); point = point_tool_wrist_m (wrist-yaw
+  # frame, right hand), e.g. an extended fingertip. hand_points_wrist_m: the rest of the hand; with both forearms they
+  # must not touch the object (object_margin_m) or the table (table_clearance_m) before the tool does.
+  tool: fist
+  fist_half_size_m: [0.045, 0.04]
+  point_tool_wrist_m: [0.1315, 0.0, 0.0]
+  hand_points_wrist_m: [[0.0, 0.0, 0.0], [0.04, -0.045, -0.04], [0.04, -0.045, 0.04], [0.04, 0.045, -0.04], [0.04, 0.045, 0.04]]
+  forearm_samples: 3
+  object_margin_m: 0.0
+  table_clearance_m: 0.0
+  # Every press plan scores its own reference (kinematic, before export) against the box moved by the aim shift:
+  # refuse = no export when a hand / forearm meets the table or the box before the tool (plan.json "touch_check").
+  plan_check: refuse
+
+# Joint encoder zero corrections, degrees, read = true + offset (src/agentic_humanoids/real/encoder_offsets.py).
+# With both soles flat the feet read pitched (zero-torque intercept of the 12-10 log: left -3.96, right -1.34, left
+# roll -0.76 deg; the IMU checked against the measured ankle torque to ~0.5 deg). The reading also moves with ankle
+# torque (compliance_deg_per_nm) and changed by ~2.6 deg between sessions (12-08 vs 12-10): re-measure every session
+# (scripts/real/calibrate_encoders.py; g1_task.sh check gates on it). Our rt/lowstate readers subtract the offsets;
+# the controller does when started with AH_JOINT_OFFSETS (deploy patch apply_joint_offset_patch.py; g1_task.sh setup
+# writes encoder_offsets.env for run_real.sh). Empty {} = no corrections anywhere.
+encoders:
+  offsets_deg:
+    left_ankle_pitch_joint: -3.96
+    right_ankle_pitch_joint: -1.34
+    left_ankle_roll_joint: -0.76
+  compliance_deg_per_nm: {left_ankle_pitch_joint: 0.061, right_ankle_pitch_joint: 0.179}
+  gate_deg: 0.8

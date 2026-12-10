@@ -1,0 +1,2 @@
+{"_doc": "Hypothesis 2b: the same foot-tilt reading split as IMU +2.0 deg and both ankle pitch zeros 2 deg further off (the reading constrains only their sum per foot).",
+ "imu_pitch_deg": 2.0, "joint_offsets_deg": {"left_ankle_pitch_joint": -5.0, "right_ankle_pitch_joint": -3.3, "left_ankle_roll_joint": -0.9}}

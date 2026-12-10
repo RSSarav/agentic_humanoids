@@ -153,7 +153,7 @@ source <AH_DEPLOY_ENV_SH> && cd <AH_SONIC_DEPLOY_DIR> && mkdir -p build && cd bu
 binary the sim gate numbers in this guide come from. Then `g1_task.sh check` must show every planning-machine line
 `ok`, and the dry run above must end in `GATE PASS` (investigate a failure and retain its logs).
 
-### 3c. The robot's deploy binary: three local patches
+### 3c. The robot's deploy binary: four local patches
 
 `run_real.sh` needs the robot's `g1_deploy_onnx_ref` built with these patches (all in `scripts/real/deploy_patches/`,
 each changes only the deploy's own sources, never a submodule):
@@ -163,6 +163,7 @@ each changes only the deploy's own sources, never a submodule):
 | `apply_softstop_patch.py` | `Ctrl-C` ramps the gains to damping over 3 s instead of killing the process with the motors on their last command | yes (`run_real.sh` refuses without it) |
 | `apply_history_pad_patch.py` | see below: no leg jolt at `]` | yes (`run_real.sh` warns without it) |
 | `apply_initpose_patch.py` | optional `--init-pose-from-reference` (`INIT_FROM_REF=1`); not used by this guide | harmless when unused |
+| `apply_joint_offset_patch.py` | with `AH_JOINT_OFFSETS` set, the policy, logs and motor PD use encoder readings minus the measured zero offsets (section "Encoder zero offsets") | yes, for the touch (`run_real.sh` refuses to start with `encoder_offsets.env` and no patch; `JOINT_OFFSETS=0` runs without) |
 
 Why the history-pad patch: the stock deploy fills the policy's 10-frame observation history with **zero entries** for
 the first 10 ticks after `]` (it starts logging state only then). A zero entry has the quaternion (0, 0, 0, 0), so the
@@ -189,12 +190,9 @@ Check that the new binary has both required patches (each prints a count above 0
 ```bash
 grep -ac HistoryPad <AH_ROBOT_DEPLOY_DIR>/target/release/g1_deploy_onnx_ref; grep -ac SoftStop <AH_ROBOT_DEPLOY_DIR>/target/release/g1_deploy_onnx_ref
 ```
-`g1_task.sh check` also reports `deploy binary with soft stop ok` and `history-pad patch ok`. `setup` leaves an
-existing `run_real.sh` on the robot alone; to get the current one (it warns when the patch is missing), copy it once
-from the workstation:
-```bash
-scp scripts/real/robot/run_real.sh <AH_ROBOT>:<AH_ROBOT_DIR>/run_real.sh
-```
+`g1_task.sh check` also reports `deploy binary with soft stop ok`, `history-pad patch ok` and `joint-offset patch ok`
+(`grep -ac JointOffset` on the binary is the same check). `setup` leaves an existing `run_real.sh` on the robot alone
+unless it predates the encoder corrections; then it saves it as `run_real.sh.bak_<date>` and installs the current one.
 On the robot, SONIC (policy, encoder and planner) runs on the Orin's GPU through TensorRT; the CPU runs the 50 Hz
 control loop around it.
 
@@ -416,6 +414,79 @@ If the box was moved or the robot repositioned since stage 3, the plan no longer
 
 Stop at any time with `Ctrl-C` (soft stop), `O` (instant damping) or the E-stop. Logs go to
 `<AH_ROBOT_DIR>/logs/real_<time>/`.
+
+### Encoder zero offsets: calibrate every session (`encoders` in `configs/real/g1_real.yaml`)
+
+The root cause of the 2026-12-09 short touch. Standing on a flat floor, the robot's leg encoders plus its IMU say
+the feet are tilted: in the 12-10 log (20 min, 2419 still samples), at zero ankle torque the left foot reads -3.96
+deg in pitch, the right -1.34 deg and the left -0.76 deg in roll. A flat foot reads 0, and does in the sim. The IMU
+is not the cause: at the robot's own joint angles, the sim's mass model predicts the ankle torque the robot measures
+standing (-0.5 vs -0.2..-1.5 Nm), and 1 deg of IMU pitch would change that by 4 Nm. SONIC balances on what it reads.
+So the robot stands with its pelvis 4.6-5.4 cm behind its feet, while the sim stands 6 cm in front. SONIC does not
+track the pelvis position, so the hand rides back with it. Replaying the offsets in the sim (`touch_sim.py
+--sensor-offsets`) moves the standing pelvis back and makes the touch 4-5 cm shorter, the robot's own symptom.
+
+Two more findings change how the offsets must be handled:
+* **The reading moves with ankle torque**, by 0.061 (left) and 0.179 (right) deg per Nm (r 0.94 and 0.95, residual
+  0.06-0.15 deg). That is deflection between encoder and sole, so the calibration removes it (`encoders.compliance_deg_per_nm`;
+  `capture_lowstate.py` records `tau_est`).
+* **The zero changes between sessions.** On 12-08 both feet read about 2.6 deg further toes-down than on 12-09/12-10.
+  The difference between the feet (left about 2.2-2.6 deg more toes-up) stayed on every day. Re-measure every session.
+  Whether the cause is the encoders or the floor under the feet, the correction is right either way: it makes a
+  flat-footed stance read flat, the stance SONIC was trained on.
+
+The correction is applied in two places, from the same numbers. The controller gets `AH_JOINT_OFFSETS` (the
+joint-offset patch, section 3c): the policy and the motors' PD work on the true angle. Our own `rt/lowstate` readers
+also subtract the offsets: capture geometry, the reach servo (`servo.json` carries them) and walking odometry.
+
+Every session, after `]` with the robot standing still (the rope may carry it or be slack):
+```bash
+scripts/real/g1_task.sh calibrate
+```
+It prints the per-sample flat-foot reading and the offsets (5 samples, 3 s apart; NOT OK if they disagree by more
+than 1 deg). If they differ from the configured ones by more than about 0.5 deg:
+```bash
+scripts/real/g1_task.sh calibrate --write
+```
+That writes `encoders.offsets_deg` into `configs/real/g1_real.yaml` and the robot's `encoder_offsets.env`. Then
+restart the controller (gantry carrying, `Ctrl-C`, `bash run_real.sh`, `]`). With the controller standing,
+`g1_task.sh check` samples the robot again and passes only if every ankle reads within `encoders.gate_deg` (0.8 deg)
+of flat after the correction (`ENCODER CHECK OK`).
+
+What to expect after the restart: the robot should stand like the sim, with its weight further forward. In the sim
+the pelvis is about 6 cm in front of the feet; the robot uncorrected is about 5 cm behind. Watch the first stand on
+the gantry with the rope carrying it, then let the rope go slack. In the sim, correcting the injected offsets restores the stance and touch
+of the sim without offsets (numbers below). Not yet run on the robot: the first real run is the check.
+
+### Touch accuracy on the robot: straight approach and reach servo (`executor.approach`, `executor.servo`)
+
+SONIC tracks joint angles, not the hand. On 2026-12-09 the fist stopped about 6 cm short, 4-5 cm of it the pelvis
+standing back on the heels: the ankle encoder offsets of the previous section (calibrate and correct them first). The sim errs the other way (about 2.7 cm too far), so a correction fitted in sim
+(`executor.aim_model`, `AH_TWIN=1`) must not be used on the robot. The reach servo corrects on the robot itself. The
+reference holds the fist still twice: first at the start of the straight approach (`approach.standoff_m` before the
+face), then `servo.near_m` (3 cm) in front of it. In each hold, `stream_motion.py --servo` computes the fist from `rt/lowstate` (joint angles and IMU,
+forward kinematics from the feet, which do not move). It compares that with the plan and re-sends the frames not yet
+played with the arm shifted by minus the error. The planned path, corridor and table checks stay as they are; only
+the arm's offset changes, by at most `max_correction_m` (12 cm) in all. Without a measurement (no lowstate, too few
+samples, an implausible error) it sends nothing and the planned motion plays.
+
+Turn it on with `executor.approach.enabled: true` and `executor.servo.enabled: true` in `configs/real/g1_real.yaml`,
+then plan as usual (the plan gets `reference/<motion>/servo.json`; the sim gate runs the servo too). Roll it out in
+this order, on the gantry:
+1. `AH_SERVO=measure scripts/real/g1_task.sh stream <run>` (or `run`): the planned motion plays unchanged, and the
+   servo logs what it would have corrected. `scripts/real/g1_task.sh review <run>` prints each checkpoint's measured
+   error. Pass: the errors are plausible (a few cm; the robot was about 6 cm short) and consistent between the two holds.
+2. `scripts/real/g1_task.sh stream <run>` with the box removed: the fist should stop at the face position with the
+   corrections applied (review: `touch (robot logs: ...)`).
+3. With the box: as stage R3.
+Why not command the hand in the world instead: none of SONIC's encoders take one. Mode 0 (g1, used here) takes joint
+angles; mode 1 (teleop) takes the wrists and head relative to the root (gear_sonic_deploy builds
+`vr_3point_local_target` by subtracting the root position and rotating by the inverse root orientation); mode 2 (smpl)
+takes human joints relative to their own root. The pelvis is wherever balance puts it in all three, so the
+correction has to be made on our side, in the frame of the feet.
+`AH_SERVO=0` presses without the servo even when the plan has one. The servo needs the robot's SDK Python
+(`AH_ROBOT_SIM_PY`, `CYCLONEDDS_HOME`) and `reach_servo.py` + `g1_kinematics.py` in the tools folder
+(`g1_task.sh setup` copies them). Nothing of this has run on the robot yet.
 
 ### Walking up to an out-of-reach object (`walk_to`, off by default)
 
