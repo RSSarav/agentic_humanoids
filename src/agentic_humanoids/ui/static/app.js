@@ -182,6 +182,49 @@ function stageImageUrl(img) {
   return null;
 }
 
+// ---- sensor calls (sensor_call events; schema ui_events.SensorCall): one renderer for every sensor
+const OVERLAY_KINDS = ["mask", "box", "point", "text"];
+const OVERLAY_PALETTE = ["#f59e0b", "#0891b2", "#be185d", "#4d7c0f", "#7c3aed", "#b45309"];
+
+// Draw operations for one image's overlays, in canvas pixels (scale = canvas px per image px), for the overlay kinds
+// switched on in `show` ({box: true, ...}; missing = on). Colours: the overlay's own, else one per label.
+function overlayOps(media, show, scale) {
+  const s = scale || 1, on = k => !show || show[k] !== false, ops = [], byLabel = {};
+  const colorOf = o => o.color || (byLabel[o.label] = byLabel[o.label] || OVERLAY_PALETTE[Object.keys(byLabel).length % OVERLAY_PALETTE.length]);
+  for (const o of (media && media.overlays) || []) {
+    if (!on(o.type)) continue;
+    const c = colorOf(o);
+    if (o.type === "box" && o.box) ops.push({ op: "rect", x: o.box[0] * s, y: o.box[1] * s, w: (o.box[2] - o.box[0]) * s, h: (o.box[3] - o.box[1]) * s, color: c, label: o.label || "" });
+    else if (o.type === "mask" && o.path) ops.push({ op: "mask", url: stageImageUrl({ path: o.path }), color: c, label: o.label || "" });
+    else if (o.type === "point" && o.uv) ops.push({ op: "dot", x: o.uv[0] * s, y: o.uv[1] * s, color: c, label: o.label || "" });
+    else if (o.type === "text" && o.uv && o.text) ops.push({ op: "text", x: o.uv[0] * s, y: o.uv[1] * s, text: o.text, color: c });
+  }
+  const order = { mask: 0, rect: 1, dot: 2, text: 3 };   // masks under boxes under points under labels
+  return ops.sort((a, b) => order[a.op] - order[b.op]);
+}
+
+// A sensor call's readings as [name, text] rows: one row per object for "objects" maps, else one per value.
+function sensorValueRows(values) {
+  const rows = [];
+  for (const [k, v] of Object.entries(values || {})) {
+    if (v && typeof v === "object" && !Array.isArray(v) && Object.values(v).every(x => x && typeof x === "object" && !Array.isArray(x))) {
+      for (const [id, o] of Object.entries(v)) {
+        const xyz = o.xyz ? "(" + o.xyz.map(x => Number(x).toFixed(3)).join(", ") + ")" : null;
+        rows.push([id, [o.class_name || o.class, o.color_name || o.color, xyz, o.score !== undefined && o.score !== null ? "score " + fmtValue(o.score) : null,
+          o.source].filter(x => x !== undefined && x !== null && x !== "").join(" · ")]);
+      }
+    } else rows.push([k, fmtValue(v)]);
+  }
+  return rows;
+}
+
+// The badge line of a sensor call: sensor (kind) · tool · backend · privileged · duration.
+function sensorHeader(ev) {
+  return [ev.sensor + (ev.sensor_kind && ev.sensor_kind !== ev.sensor ? " (" + ev.sensor_kind + ")" : ""), "by " + ev.tool,
+    ev.backend ? "backend " + ev.backend : null, ev.privileged ? "simulator-privileged" : null,
+    ev.duration_s !== null && ev.duration_s !== undefined ? fmtValue(ev.duration_s) + " s" : null].filter(Boolean).join(" · ");
+}
+
 // SVG polyline points of ys over xs in a w x h box (null values break nothing: they are skipped); also the ranges.
 function sparkPoints(xs, ys, w, h, yr) {
   const pts = [];
@@ -215,7 +258,7 @@ function seriesPlots(series) {
 
 const Helpers = { fmtValue, callParts, callSignature, errorDetails, verdictOf, toCanvas, stateRowAt, yawOfWxyz, deciderLabel,
   perceivedToWorld, skillLabel, instructionOf, toolResultLine, fmtChars, STAGE_ORDER, mergeStage, closeRunningStages, sourceBadge, stageImageUrl,
-  sparkPoints, seriesPlots };
+  sparkPoints, seriesPlots, overlayOps, sensorValueRows, sensorHeader, OVERLAY_KINDS };
 if (typeof module !== "undefined" && module.exports) module.exports = Helpers;
 
 // ------------------------------------------------------------------------------------------------------- page
@@ -392,6 +435,8 @@ if (typeof document !== "undefined") (function page() {
     node.appendChild(summary);
     const dets = el("div", "dets");
     node.appendChild(dets);
+    const sensors = el("div", "sensors");
+    node.appendChild(sensors);
     const strip = el("div", "stage-strip hidden"), stageBox = el("div", "stage-detail hidden");
     node.appendChild(strip); node.appendChild(stageBox);
     const toggles = el("div", "toggles");
@@ -400,7 +445,7 @@ if (typeof document !== "undefined") (function page() {
     node.appendChild(toggles);
     const why = el("div", "why hidden"), detailsBox = el("div", "details hidden");
     node.appendChild(why); node.appendChild(detailsBox);
-    const card = { ev, node, result, running, progress, summary, dets, why, details: detailsBox, sr: null, tcr: null, extra: [], done: false,
+    const card = { ev, node, result, running, progress, summary, dets, sensors, why, details: detailsBox, sr: null, tcr: null, extra: [], done: false,
       strip, stageBox, stages: {}, shown: null, pinned: false };
     bWhy.onclick = e => { e.stopPropagation(); renderWhy(card); why.classList.toggle("hidden"); };
     bDet.onclick = e => { e.stopPropagation(); renderDetails(card); detailsBox.classList.toggle("hidden"); };
@@ -410,6 +455,102 @@ if (typeof document !== "undefined") (function page() {
     for (const c of document.querySelectorAll(".card.current")) c.classList.remove("current");
     node.classList.add("current");
     return card;
+  }
+
+  // ------------------------------------------------------------------------------- sensor calls in the chat
+  // One renderer for every sensor: the image(s) with the overlays drawn client-side (toggle per kind), and the readings
+  // as a compact table. A call outside a tool card (the loop's own perceive) gets its own chat bubble.
+  function drawSensorImage(canvas, img, media, show) {
+    const W = canvas.width, H = canvas.height, s = W / (media.width || img.naturalWidth || W);
+    const g = canvas.getContext("2d");
+    g.clearRect(0, 0, W, H); g.drawImage(img, 0, 0, W, H);
+    const ops = overlayOps(media, show, s);
+    const later = [];
+    for (const op of ops) {
+      if (op.op === "mask") {
+        const m = new Image();
+        later.push(new Promise(res => { m.onload = () => res([op, m]); m.onerror = () => res(null); }));
+        m.src = op.url;
+      }
+    }
+    Promise.all(later).then(masks => {
+      g.clearRect(0, 0, W, H); g.drawImage(img, 0, 0, W, H);
+      for (const mm of masks) {
+        if (!mm) continue;
+        const [op, m] = mm, off = document.createElement("canvas");
+        off.width = W; off.height = H;
+        const o = off.getContext("2d");
+        o.drawImage(m, 0, 0, W, H);
+        const d = o.getImageData(0, 0, W, H), rgb = hexRgb(op.color);
+        for (let i = 0; i < d.data.length; i += 4) {
+          const on = d.data[i] > 127;
+          d.data[i] = rgb[0]; d.data[i + 1] = rgb[1]; d.data[i + 2] = rgb[2]; d.data[i + 3] = on ? 110 : 0;
+        }
+        o.putImageData(d, 0, 0);
+        g.drawImage(off, 0, 0);
+      }
+      g.lineWidth = 2; g.font = "12px sans-serif"; g.textBaseline = "bottom";
+      for (const op of ops) {
+        g.strokeStyle = op.color; g.fillStyle = op.color;
+        if (op.op === "rect") g.strokeRect(op.x, op.y, op.w, op.h);
+        else if (op.op === "dot") { g.beginPath(); g.arc(op.x, op.y, 4, 0, 2 * Math.PI); g.fill(); g.strokeStyle = "#fff"; g.lineWidth = 1; g.stroke(); g.lineWidth = 2; }
+        else if (op.op === "text") {
+          const w = g.measureText(op.text).width + 6;
+          g.fillStyle = "rgba(255,255,255,0.85)"; g.fillRect(op.x, op.y - 15, w, 15);
+          g.fillStyle = op.color; g.fillText(op.text, op.x + 3, op.y - 1);
+        }
+      }
+    });
+  }
+  function hexRgb(c) {
+    const m = /^#?([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(String(c || ""));
+    return m ? [parseInt(m[1], 16), parseInt(m[2], 16), parseInt(m[3], 16)] : [245, 158, 11];
+  }
+  function renderSensorCall(ev) {
+    const box = el("div", "sensor-call" + (ev.status === "failed" ? " failed" : "") + (ev.privileged ? " privileged" : ""));
+    box.appendChild(el("div", "sensor-head small", sensorHeader(ev)));
+    if (ev.summary) box.appendChild(el("div", "summary", ev.summary));
+    for (const m of ev.media || []) {
+      const url = stageImageUrl(m);
+      if (!url) continue;
+      const fig = el("div", "sensor-media");
+      const cv = el("canvas", "sensor-canvas");
+      const show = {};
+      const img = new Image();
+      img.onload = () => {
+        const w = m.width || img.naturalWidth, h = m.height || img.naturalHeight;
+        cv.width = w; cv.height = h;
+        drawSensorImage(cv, img, m, show);
+      };
+      img.src = url;
+      cv.title = (m.caption || "") + " (click: full size)";
+      cv.onclick = e => { e.stopPropagation(); window.open(url, "_blank"); };
+      fig.appendChild(cv);
+      const kinds = OVERLAY_KINDS.filter(k => (m.overlays || []).some(o => o.type === k));
+      if (kinds.length) {
+        const bar = el("div", "sensor-toggles small");
+        for (const k of kinds) {
+          const lab = el("label"), cb = el("input");
+          cb.type = "checkbox"; cb.checked = true;
+          cb.onclick = e => e.stopPropagation();
+          cb.onchange = () => { show[k] = cb.checked; if (img.complete && img.naturalWidth) drawSensorImage(cv, img, m, show); };
+          lab.appendChild(cb); lab.appendChild(document.createTextNode(" " + k + (k === "box" ? "es" : "s")));
+          bar.appendChild(lab);
+        }
+        const srcs = [...new Set((m.overlays || []).filter(o => o.type === "box" && o.source).map(o => o.source))];
+        if (srcs.length) bar.appendChild(el("span", "muted", "boxes: " + srcs.join(", ")));
+        fig.appendChild(bar);
+      }
+      if (m.caption) fig.appendChild(el("div", "small muted", m.caption));
+      box.appendChild(fig);
+    }
+    const rows = sensorValueRows(ev.values);
+    if (rows.length) {
+      const t = el("table", "sensor-values small");
+      for (const [k, v] of rows) { const tr = el("tr"); tr.appendChild(el("td", "k", k)); tr.appendChild(el("td", null, v)); t.appendChild(tr); }
+      box.appendChild(t);
+    }
+    return box;
   }
 
   // ------------------------------------------------------------------------------- pipeline stages of a call
@@ -782,6 +923,12 @@ if (typeof document !== "undefined") (function page() {
         if (card) { card.progress.textContent = ev.source + " motion, frame " + ev.frame + "/" + ev.n_frames + (ev.phase ? " · " + ev.phase : ""); card.progress.classList.remove("hidden"); }
         break;
       case "skill_stage": { const c = stageCardFor(ev); addStage(c, ev); if (c.extra) c.extra.push(ev); break; }
+      case "sensor_call": {
+        const n = renderSensorCall(ev);
+        if (card && card.sensors) { card.sensors.appendChild(n); card.extra.push(ev); }
+        else { const b = el("div", "bubble note sensor-bubble"); b.appendChild(n); addChat(b); }
+        break;
+      }
       case "perception_result": {
         if (!card) S.lastPerceiveSeq = ev.seq;
         S.objects = {};

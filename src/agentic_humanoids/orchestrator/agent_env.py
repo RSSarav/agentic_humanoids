@@ -56,6 +56,7 @@ import numpy as np
 
 from agentic_humanoids.agent.loop import ToolResult
 from agentic_humanoids.common.errors import AHError
+from agentic_humanoids.orchestrator.sensor_calls import camera_sensor_call, perceiver_sensor_call
 from agentic_humanoids.schemas import ExecutionResult, ExecutionStatus, SkillRequest
 
 __all__ = ["SkillToolEnv", "WRIST_RESULT_KEYS", "wrist_angles_deg"]
@@ -212,7 +213,28 @@ class SkillToolEnv:
             except Exception as e:  # noqa: BLE001 - UI events must not break the tool
                 if len(em.errors) < em.cfg.max_errors_kept:
                     em.errors.append(f"skill_stage: perceive: {type(e).__name__}: {e}")
+            self._sensor_call(lambda rd: perceiver_sensor_call(self.perceiver, fields, rd, "perceive", time.time() - t0))
         return scene
+
+    def _sensor_call(self, build: Any) -> None:
+        """Emit the ``sensor_call`` that ``build(run_folder)`` returns (inline in the tool's chat card); never raises.
+
+        Example:
+            >>> e = SkillToolEnv.__new__(SkillToolEnv); e.events = None; e._sensor_call(lambda rd: 1/0) is None
+            True
+        """
+        em = self.events
+        if em is None:
+            return None
+        try:
+            from agentic_humanoids.orchestrator.sensor_calls import emit_sensor_call, run_folder_of
+
+            rd = getattr(self, "run_dir", None)
+            emit_sensor_call(em, build(run_folder_of(em, None if rd is None else Path(rd).parent)))
+        except Exception as e:  # noqa: BLE001 - UI events must not break the tool
+            if len(em.errors) < em.cfg.max_errors_kept:
+                em.errors.append(f"sensor_call: {type(e).__name__}: {e}")
+        return None
 
     def get_state(self) -> dict[str, Any]:
         """``{"holding": id | None, "placed": {object: container}, "wrist_deg": {"<side>_<axis>": deg}}``.
@@ -315,7 +337,12 @@ class SkillToolEnv:
             near = min(d, key=d.get)
             rec["eval_nearest_gt"], rec["eval_err_mm"] = near, round(1000 * d[near], 1)
         self.perception_calls.append(rec)
+        backend = f"locate:{r.get('grounder')}"
         if r["status"] != "ok":
+            self._sensor_call(lambda rd: camera_sensor_call(
+                frame, "locate", [], rd, backend=backend, request={"phrase": phrase}, status="failed",
+                summary=f"{phrase!r}: {r['status']}", values={"status": r["status"], "confidence": r.get("confidence")},
+                duration_s=time.time() - t0))  # fmt: skip
             return ToolResult(ok=False, error_code="PERCEPTION_FAILED", message=f"{phrase!r}: {r['status']}",
                               data={"status": r["status"], "confidence": r.get("confidence")})  # fmt: skip
         from agentic_humanoids.perception.scene_graph import build_scene_graph
@@ -330,6 +357,14 @@ class SkillToolEnv:
             self.perceiver.add_located(r["object_id"], r["position_w"], so, source=f"locate:{r['grounder']}")
         view = {"object_id": so.object_id, "class": so.class_name, "color": so.color_name, "centroid": list(so.centroid),
                 "reachable": so.reachable, "confidence": r["confidence"], "already_known": bool(r.get("merged"))}  # fmt: skip
+        found = {"object_id": so.object_id, "class_name": so.class_name, "color_name": so.color_name, "position_w": r["position_w"],
+                 "xyz": [round(float(v), 4) for v in so.centroid], "score": r["confidence"], "box": r.get("bbox"),
+                 "box_source": "detector box"}  # fmt: skip
+        self._sensor_call(lambda rd: camera_sensor_call(
+            frame, "locate", [found], rd, backend=backend, request={"phrase": phrase},
+            summary=f"{phrase!r} -> {so.object_id} (confidence {r['confidence']}, {r.get('mask_px')} mask px)",
+            values={"grounder": r.get("grounder"), "mask_px": r.get("mask_px"), "n_points": r.get("n_points"),
+                    "already_known": bool(r.get("merged"))}, duration_s=time.time() - t0))  # fmt: skip
         return ToolResult(ok=True, message=f"located {so.object_id}", data={"object": view,
                                                                               "scene_object": so.model_dump(mode="json", by_alias=True)})
 
@@ -359,6 +394,11 @@ class SkillToolEnv:
             (d / f"inspect{len(self.perception_calls)}.png").write_bytes(png)
         self.perception_calls.append({"tool": "inspect", "object_id": object_id, "question": question, **r,
                                       "wall_s": round(time.time() - t0, 2)})  # fmt: skip
+        crop = {"object_id": object_id, "position_w": pos, "box": r.get("crop_px"), "box_source": "crop sent to the VLM"}
+        self._sensor_call(lambda rd: camera_sensor_call(
+            frame, "inspect", [crop], rd, backend=f"vlm:{r.get('model')}", request={"object_id": object_id, "question": question},
+            summary=f"{r['answer']}: {r['reason']}"[:200], values={"answer": r["answer"], "reason": r["reason"], "model": r.get("model")},
+            duration_s=time.time() - t0))  # fmt: skip
         return ToolResult(ok=True, message=f"{r['answer']}: {r['reason']}"[:300],
                           data={"answer": r["answer"], "reason": r["reason"], "model": r["model"]})
 

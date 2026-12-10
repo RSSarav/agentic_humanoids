@@ -4,8 +4,9 @@ The stream shows the **agentic** part of a run: what the user asked, what the lo
 (``agent_prompt``), what the agent said, which tool it called with
 which arguments (and whether it is a retry), which skill API-2 ran, which perception backend / algorithm answered,
 what the detectors decided, the pipeline stages of each skill call (``skill_stage``: perception, segmentation, 3D
-localization, DreamControl generation, IK refinement, SONIC tracking, grasp, verification; numbers and optional pictures)
-and how the task ended. Low-level robot state is *not* in this stream; it goes to
+localization, DreamControl generation, IK refinement, SONIC tracking, grasp, verification; numbers and optional pictures),
+every sensor the agent's tools read (``sensor_call``: the camera image with the boxes / masks / points the perception
+produced, drawn by the UI; non-image sensors as values) and how the task ended. Low-level robot state is *not* in this stream; it goes to
 ``state.jsonl`` (:class:`agentic_humanoids.common.events.StateSampler`).
 
 Every event is one JSON line and carries the envelope ``{kind, run_id, seq, t_wall, t_sim, video_frame, call_id}``:
@@ -32,14 +33,14 @@ from __future__ import annotations
 
 from typing import Annotated, Any, Literal, Union
 
-from pydantic import Field, TypeAdapter
+from pydantic import Field, TypeAdapter, model_validator
 
 from agentic_humanoids.schemas.base import AHModel
 
 __all__ = ["UI_EVENTS_VERSION", "EventBase", "SessionState", "UserMessage", "AgentPrompt", "PromptMessage", "AgentText",
            "ToolCallStart",
            "ToolCallResult", "SkillStart", "SkillResult", "PerceptionResult", "PerceivedObject", "GenerationStatus",
-           "MotionProgress", "SkillStage", "StageImage", "STAGES", "DetectorStatus", "VideoEvent", "TaskComplete",
+           "MotionProgress", "SkillStage", "StageImage", "STAGES", "SensorCall", "SensorMedia", "SensorOverlay", "OVERLAY_TYPES", "DetectorStatus", "VideoEvent", "TaskComplete",
            "ErrorEvent", "UIEvent", "EVENT_KINDS",
            "parse_event", "ui_event_adapter", "ui_events_json_schema"]  # fmt: skip
 
@@ -369,6 +370,105 @@ class SkillStage(EventBase):
     duration_s: float | None = Field(default=None, ge=0.0)
 
 
+#: overlay shapes a ``sensor_call`` image can carry (drawn by the UI over the image, never baked into the file)
+OVERLAY_TYPES = ("box", "mask", "point", "text")
+
+
+class SensorOverlay(AHModel):
+    """One shape drawn over a sensor image, in that image's pixels (origin top-left, ``u`` right, ``v`` down):
+
+    * ``box``: ``box = [u0, v0, u1, v1]``;
+    * ``mask``: ``path`` = a PNG in the run folder, same size as the image, non-zero = the object;
+    * ``point``: ``uv = [u, v]``;
+    * ``text``: ``text`` at ``uv``.
+
+    ``label`` names it (object id), ``color`` is a CSS colour (None: the UI picks one per label), ``xyz`` + ``frame``
+    the 3D position the perception produced for it, ``score`` a detector score, ``source`` how it was obtained
+    (e.g. ``mask bbox`` vs ``3D estimate projected``).
+
+    Example:
+        >>> SensorOverlay(type="box", box=[10, 20, 50, 60], label="cube_red", xyz=[0.31, -0.12, 0.91]).frame
+        'robot_base'
+        >>> try:
+        ...     SensorOverlay(type="box", uv=[1, 2])
+        ... except ValueError as e:
+        ...     print("a box overlay needs box" in str(e))
+        True
+    """
+
+    type: Literal[OVERLAY_TYPES]  # type: ignore[valid-type]
+    label: str | None = None
+    color: str | None = None
+    box: list[float] | None = Field(default=None, min_length=4, max_length=4)
+    uv: list[float] | None = Field(default=None, min_length=2, max_length=2)
+    path: str | None = None
+    text: str | None = None
+    xyz: list[float] | None = Field(default=None, min_length=3, max_length=3)
+    frame: str = "robot_base"
+    score: float | None = None
+    source: str | None = None
+
+    @model_validator(mode="after")
+    def _shape_has_its_geometry(self) -> "SensorOverlay":
+        need = {"box": ("box", "box=[u0, v0, u1, v1]"), "mask": ("path", "path (a mask PNG)"), "point": ("uv", "uv=[u, v]"),
+                "text": ("text", "text")}[self.type]  # fmt: skip
+        if getattr(self, need[0]) is None or (self.type == "text" and self.uv is None):
+            raise ValueError(f"a {self.type} overlay needs {need[1]}" + (" and uv" if self.type == "text" else ""))
+        return self
+
+
+class SensorMedia(AHModel):
+    """One picture of a sensor call: a file in the run folder (``path``) or a run-camera frame (``camera`` +
+    ``video_frame``), its pixel size, a caption and the overlays drawn on it.
+
+    Example:
+        >>> m = SensorMedia(path="sensors/s000/rgb.jpg", width=640, height=480, overlays=[{"type": "point", "uv": [320, 240]}])
+        >>> m.kind, m.overlays[0].type
+        ('image', 'point')
+    """
+
+    kind: Literal["image"] = "image"
+    path: str | None = None
+    camera: str | None = None
+    video_frame: int | None = Field(default=None, ge=0)
+    width: int | None = Field(default=None, ge=1)
+    height: int | None = Field(default=None, ge=1)
+    caption: str = ""
+    overlays: list[SensorOverlay] = Field(default_factory=list)
+
+
+class SensorCall(EventBase):
+    """One read of a robot sensor by an agent tool (``perceive``, ``locate``, ``inspect``, ``verify_placed``, ...), shown
+    inline in the tool's chat card. Generic over sensors: ``sensor`` names the device (``head_rgbd``, ``imu``,
+    ``joint_states``, ``hand_tactile``, ``lidar``, or ``sim_scene_graph`` for the simulator's privileged state),
+    ``sensor_kind`` its type (``camera``, ``depth``, ``lidar``, ``imu``, ``joint_states``, ``force_torque``,
+    ``tactile``, ``scene_graph``, ...). Images go in ``media`` with their overlays (the UI draws them, so they can be
+    toggled); any sensor's readings go in ``values`` (scalars, short lists, or one row per object).
+    ``privileged`` marks data a real robot would not have.
+
+    Example:
+        >>> ev = SensorCall(run_id="r", seq=4, t_wall=0.0, tool="perceive", sensor="head_rgbd", sensor_kind="camera",
+        ...                 backend="hsv_ransac", summary="3 objects", media=[{"path": "sensors/s000/rgb.jpg",
+        ...                 "overlays": [{"type": "box", "box": [1, 2, 30, 40], "label": "cube_red"}]}])
+        >>> ev.kind, ev.status, ev.media[0].overlays[0].label, ev.privileged
+        ('sensor_call', 'ok', 'cube_red', False)
+    """
+
+    kind: Literal["sensor_call"] = "sensor_call"
+    tool: str
+    sensor: str
+    sensor_kind: str
+    backend: str | None = None
+    privileged: bool = False
+    request: dict[str, Any] = Field(default_factory=dict)
+    status: Literal["ok", "failed"] = "ok"
+    summary: str = ""
+    media: list[SensorMedia] = Field(default_factory=list)
+    values: dict[str, Any] = Field(default_factory=dict)
+    duration_s: float | None = Field(default=None, ge=0.0)
+    error_code: str | None = None
+
+
 class DetectorStatus(EventBase):
     """A success detector's verdict for one skill (``passed``: None = undecided; ``value``: its scalar readings).
 
@@ -439,7 +539,7 @@ class ErrorEvent(EventBase):
 
 UIEvent = Annotated[
     Union[SessionState, UserMessage, AgentPrompt, AgentText, ToolCallStart, ToolCallResult, SkillStart, SkillResult, PerceptionResult,
-          SkillStage, GenerationStatus, MotionProgress, DetectorStatus, VideoEvent, TaskComplete, ErrorEvent],
+          SkillStage, SensorCall, GenerationStatus, MotionProgress, DetectorStatus, VideoEvent, TaskComplete, ErrorEvent],
     Field(discriminator="kind"),
 ]  # fmt: skip
 
@@ -447,7 +547,7 @@ UIEvent = Annotated[
 EVENT_KINDS: dict[str, type[EventBase]] = {
     c.model_fields["kind"].default: c
     for c in (SessionState, UserMessage, AgentPrompt, AgentText, ToolCallStart, ToolCallResult, SkillStart, SkillResult, PerceptionResult,
-              SkillStage, GenerationStatus, MotionProgress, DetectorStatus, VideoEvent, TaskComplete, ErrorEvent)
+              SkillStage, SensorCall, GenerationStatus, MotionProgress, DetectorStatus, VideoEvent, TaskComplete, ErrorEvent)
 }  # fmt: skip
 
 _ADAPTER: TypeAdapter | None = None

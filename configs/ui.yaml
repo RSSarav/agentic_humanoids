@@ -139,6 +139,16 @@ events:                     # M7 event stream (common.events): what an episode w
   stage_candidates_max: 16  # skill_stage generate: at most this many API-1 candidates listed (pick extra['api1']['candidates'] too)
   stage_reasons_max: 3      # ... and at most this many rejection reasons per candidate
   stage_numbers_max: 24     # skill_stage execute (generic skills): at most this many scalar metrics shown
+sensor_calls:               # sensor_call events (orchestrator/sensor_calls.py): each sensor an agent tool reads, inline in its chat card
+  enabled: true
+  subdir: sensors           # <run>/sensors/s<NNN>/rgb.jpg (+ mask_<object>.png): the image once; boxes / masks / points are
+                            #   overlays in the event, drawn by the page (toggleable), never baked into the picture
+  camera_sensor: head_rgbd  # sensor name of the robot camera the perception reads
+  jpeg_quality: 85
+  max_image_px: 960         # longer image side; a larger frame is downscaled (overlay pixels scaled with it)
+  max_objects: 24           # objects (overlays + value rows) per call
+  box_half_m: 0.03          # half size of the projected 3D box when the object's metadata has no extents
+  colors: {red: "#dc2626", green: "#16a34a", blue: "#2563eb", yellow: "#ca8a04", default: "#f59e0b"}   # by object colour name
 closeup_measure:            # scripts/ui/measure_closeup.py: cube pixel sizes and held-cube path in a recorded close-up
   times_s: [8.0]            # close-up frame times (s) whose cube bounding boxes are measured
   min_delta: 15             # colour mask: the cube's channel exceeds each other channel by this (0-255; lit tops are pale:

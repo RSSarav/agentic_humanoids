@@ -28,7 +28,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-__all__ = ["add_stages", "read_run_events", "write_backfilled_run"]
+__all__ = ["add_stages", "read_run_events", "write_backfilled_run", "check_new_run_folder", "write_run_copy"]
 
 _ENVELOPE = ("run_id", "t_wall", "t_sim", "video_frame", "call_id")
 
@@ -152,27 +152,59 @@ def write_backfilled_run(src: str | Path, dst: str | Path, n_max: int = 120) -> 
         >>> write_backfilled_run(s, d)["added"], (d / "events.jsonl").is_file()
         (0, True)
     """
-    import shutil
+    s, d = check_new_run_folder(src, dst)
+    events, info = add_stages(read_run_events(s), s, n_max)
+    write_run_copy(s, d, events, "stages_backfill.json", info)
+    return info
 
+
+def check_new_run_folder(src: str | Path, dst: str | Path) -> tuple[Path, Path]:
+    """``(src, dst)`` resolved, after refusing (``ValueError``) a ``dst`` that is ``src`` or already holds an
+    ``events.jsonl`` (a derived run never overwrites a recorded one).
+
+    Example:
+        >>> import tempfile; s = Path(tempfile.mkdtemp())
+        >>> check_new_run_folder(s, s / "new")[1].name
+        'new'
+        >>> try:
+        ...     check_new_run_folder(s, s)
+        ... except ValueError as e:
+        ...     print("source run" in str(e))
+        True
+    """
     s, d = Path(src).resolve(), Path(dst).resolve()
     if d == s:
-        raise ValueError(f"--out is the source run ({s.name}): write the stages into a new folder")
+        raise ValueError(f"--out is the source run ({s.name}): write into a new folder")
     if (d / "events.jsonl").exists():
         raise ValueError(f"{d.name} already holds an events.jsonl: choose a new folder (nothing was written)")
+    return s, d
+
+
+def write_run_copy(src: Path, dst: Path, events: list[dict[str, Any]], report_file: str, report: dict[str, Any]) -> None:
+    """Write ``dst`` as a replayable copy of ``src`` with ``events``: ``events.jsonl``, ``state.jsonl`` copied,
+    ``scene.json`` (copied or rebuilt), ``video/`` and ``calls/`` linked, ``report_file`` = ``{"source_run", **report}``.
+    Call :func:`check_new_run_folder` first.
+
+    Example:
+        >>> import tempfile; s, d = Path(tempfile.mkdtemp()), Path(tempfile.mkdtemp()) / "o"
+        >>> write_run_copy(s, d, [{"kind": "user_message"}], "r.json", {"n": 1}); sorted(p.name for p in d.iterdir())
+        ['events.jsonl', 'r.json']
+    """
+    import shutil
+
+    d = Path(dst)
     d.mkdir(parents=True, exist_ok=True)
-    events, info = add_stages(read_run_events(s), s, n_max)
     with open(d / "events.jsonl", "w", encoding="utf-8") as fh:
         for ev in events:
             fh.write(json.dumps(ev) + "\n")
-    if (s / "state.jsonl").is_file():
-        shutil.copyfile(s / "state.jsonl", d / "state.jsonl")
+    if (src / "state.jsonl").is_file():
+        shutil.copyfile(src / "state.jsonl", d / "state.jsonl")
     from agentic_humanoids.ui.sim3d import scene_spec_for_run, write_scene
 
-    spec, _ = scene_spec_for_run(s)  # the 3D view's scene (the new folder's name no longer names the layout)
+    spec, _ = scene_spec_for_run(src)  # the 3D view's scene (the new folder's name no longer names the layout)
     if spec is not None:
         write_scene(d, spec)
     for sub in ("video", "calls"):
-        if (s / sub).is_dir() and not (d / sub).exists():
-            (d / sub).symlink_to(s / sub, target_is_directory=True)
-    (d / "stages_backfill.json").write_text(json.dumps({"source_run": str(s), **info}, indent=1))
-    return info
+        if (src / sub).is_dir() and not (d / sub).exists():
+            (d / sub).symlink_to(src / sub, target_is_directory=True)
+    (d / report_file).write_text(json.dumps({"source_run": str(src), **report}, indent=1))
