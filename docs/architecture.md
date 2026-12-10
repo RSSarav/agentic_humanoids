@@ -525,6 +525,20 @@ loop exactly as API-1 returned them, so the table measures the reference, not AP
 `scripts/eval/per_cell_table.py` (stages), then `track_press_reference` and `press_records`. Settings:
 `configs/experiments/per_cell_table.yaml`.
 
+### 11.7 How it works: the Kimodo generator stub (M12)
+
+A generator is chosen by name: a `profiles.yaml` bundle says `generator: <name>`, `api._live` asks
+`generators.get_generator(name)` for an instance and calls `generate(GenerationJob)`, and `api._post` post-processes
+the candidates the same way for every generator. `generators/kimodo.py` registers `kimodo` this way as a stub (being registered is also what lets a bundle name it
+past the load-time generator check above). No
+Kimodo repo or API has been given to the project, so the stub calls nothing. `generate` and `load` raise
+`GENERATION_FAILED` (`retryable = false`, `detail.reason = "not_implemented"`, `detail.needed` = what is needed from
+Kimodo). API-1 returns that error as a `FAILED` result, and `api._post` never runs. No bundle names `kimodo` yet.
+`tests/unit/test_generator_registry.py` registers a second generator and points the press bundle at it with YAML
+alone. The request runs through import, IK, validation and ranking, and `api.py` does not change. The open questions
+and the two API-1 differences a 29-DoF, 30 Hz output would hit are in `docs/modules/motiongen.md`, "Kimodo generator
+(M12)". Read first: `src/agentic_humanoids/motiongen/generators/__init__.py`, then `generators/kimodo.py`.
+
 ## 12. Learning map: where to read first
 
 This is a route through the code in pipeline order. For each stage, read the files in the order given, with the
