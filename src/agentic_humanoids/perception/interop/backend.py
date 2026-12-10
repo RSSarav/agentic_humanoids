@@ -30,7 +30,7 @@ import numpy as np
 
 from agentic_humanoids.common.errors import AHError, ErrorInfo, perception_failed
 from agentic_humanoids.perception.backends.sensing import _DEPTH_WORDS, Candidate, SensingBackend
-from agentic_humanoids.perception.color import color_name
+from agentic_humanoids.perception.color import color_name, dominant_color_name
 from agentic_humanoids.perception.config import PerceptionConfig
 from agentic_humanoids.perception.interop.config import InteropConfig, load_interop_config
 from agentic_humanoids.perception.interop.convert import detection2d_to_mask, uv_api_to_ours
@@ -167,7 +167,10 @@ class GrounderBackend(SensingBackend):
                 box = None if d.box is None else [round(float(v), 1) for v in
                                                   uv_api_to_ours(np.asarray(d.box, float).reshape(2, 2)).reshape(4)]
                 g = getattr(self.grounder, "name", None) or type(self.grounder).__name__
-                col = color_name(rgb[mask])
+                if multi and getattr(self.grounder, "needs_color", False) and getattr(d, "label", None):
+                    col = str(d.label)  # an HSV mask's colour is the hue bin it was found with
+                else:
+                    col = dominant_color_name(rgb[mask]) if multi else color_name(rgb[mask])
                 oid = instance_id(cls, col, taken) if multi else f"{cls}_1"
                 out.append(Candidate(oid, cls, col, mask, float(d.score), box, f"{g}:{kind}"))
         return out
