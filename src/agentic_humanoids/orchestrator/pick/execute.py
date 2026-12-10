@@ -443,6 +443,7 @@ def _run_pick(req: SkillRequest, rt: PickRuntime, prof: str, closed: bool, extra
 
     c0 = robot_base_pose(Pose(np.asarray(clip.root_pos[0], dtype=float), np.asarray(clip.root_quat[0], dtype=float)))
     extra["api1"]["clip_start_offset_m"] = round(float(np.linalg.norm((stance.inverse() @ c0).pos[:2])), 4)
+    _stage_now(rt, req, extra, "generate")  # the UI's DreamControl chip turns ok now, not at the end of the call
     clip = reanchor(clip, sim.pelvis_pose())  # the tracker aligns frame 0 on the robot: plan where it will actually run
     t1 = time.time()
     table = None
@@ -587,6 +588,30 @@ def _running(rt: PickRuntime, req: SkillRequest, stage: str, summary: str, numbe
         em.emit("skill_stage", **running_stage(req.skill_id, stage, req.request_id, summary, numbers,
                                                frame_start=vf() if callable(vf) else None))  # fmt: skip
     except Exception:  # noqa: BLE001 - a UI marker never breaks API-2
+        pass
+    return None
+
+
+def _stage_now(rt: PickRuntime, req: SkillRequest, extra: dict, stage: str) -> None:
+    """Emit one finished stage mid-call, built by ``stages.pick_stages`` from what ``extra`` holds so far (the call's
+    final stages, emitted by ``execute_skill`` before its result, replace it). No emitter: nothing. Never raises.
+
+    Example:
+        >>> _stage_now(object(), SkillRequest(skill_id="pick_side_table"), {"api1": {"state": "SUCCEEDED"}}, "generate") is None
+        True
+    """
+    try:
+        from agentic_humanoids.common.events import emitter_of
+        from agentic_humanoids.orchestrator.stages import pick_stages
+
+        em = emitter_of(rt)
+        if em is None:
+            return None
+        res = {"request_id": req.request_id, "skill_id": req.skill_id, "metrics": {}, "provenance": {"extra": dict(extra)}}
+        for f in pick_stages(res):
+            if f["stage"] == stage:
+                em.emit("skill_stage", **f)
+    except Exception:  # noqa: BLE001 - a UI stage never breaks API-2
         pass
     return None
 

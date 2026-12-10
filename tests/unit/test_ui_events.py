@@ -285,6 +285,8 @@ def test_skill_tool_env_pick_place_events_and_state(tmp_path):
     running = [e.stage for e in inner if e.kind == "skill_stage" and e.status == "running"]
     final = [e.stage for e in inner if e.kind == "skill_stage" and e.status != "running"]
     assert running == ["generate", "track"] and {"plan", "generate", "refine", "track", "grasp"} <= set(final) and final[-1] == "verify"
+    # the DreamControl stage turns ok as soon as API-1 returns (before SONIC starts), not only at the end of the call
+    assert [(e.stage, e.status) for e in inner if e.kind == "skill_stage"][:3] == [("generate", "running"), ("generate", "ok"), ("track", "running")]
     kinds = [e.kind for e in inner]
     assert max(i for i, k in enumerate(kinds) if k == "skill_stage") < kinds.index("detector_status")
     inner = [e for e in inner if e.kind != "skill_stage"]
