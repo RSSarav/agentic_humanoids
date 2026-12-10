@@ -82,6 +82,10 @@ def tool_kind(name: str, known: bool = True) -> str:
     """
     if name in BUILTIN_TOOLS:
         return BUILTIN_TOOLS[name]
+    from agentic_humanoids.agent.tools import sensor_of_tool
+
+    if known and sensor_of_tool(name) is not None:   # robot sensor tools (read_imu, ...): a perception card
+        return "perception"
     return "skill" if known else "unknown"
 
 
@@ -402,6 +406,12 @@ class AgentLoop:
         """``cfg.tools`` with the perception tools the environment does not implement removed (P1: ``locate`` /
         ``inspect`` need ``env.locate`` / ``env.inspect`` and ``env.perception_tool_names()`` listing them)."""
         tc = self.cfg.tools
+        if tc.sensor_tools:  # robot sensors: only those the env serves (env.sensor_tool_names + env.read_sensor)
+            fn = getattr(env, "sensor_tool_names", None)
+            have = set(fn()) if callable(fn) and callable(getattr(env, "read_sensor", None)) else set()
+            keep = [n for n in tc.sensor_tools if n in have]
+            if keep != list(tc.sensor_tools):
+                tc = tc.model_copy(update={"sensor_tools": keep})
         if not tc.perception_tools:
             return tc
         fn = getattr(env, "perception_tool_names", None)
@@ -461,6 +471,11 @@ class AgentLoop:
                 return env.inspect(args["object_id"], args["question"]), scene  # type: ignore[attr-defined]
             if name in ("done", "report_infeasible"):
                 return ToolResult(ok=True, message=name), scene
+            from agentic_humanoids.agent.tools import sensor_of_tool
+
+            sensor = sensor_of_tool(name)
+            if sensor is not None and callable(getattr(env, "read_sensor", None)):   # robot sensor (perception.sensors)
+                return env.read_sensor(sensor, dict(args)), scene  # type: ignore[attr-defined]
             if "object_id" in spec.parameters.get("properties", {}):
                 opts = {k: v for k, v in args.items() if k != "object_id"}  # optional "how" choices (tools.skill_options)
                 return (env.run_skill(name, args["object_id"], opts) if opts else env.run_skill(name, args["object_id"])), scene

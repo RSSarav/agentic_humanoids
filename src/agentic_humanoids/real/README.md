@@ -35,7 +35,7 @@ D435i RGB-D + lowstate --> real.capture: pelvis pose from feet + IMU, camera pos
 | `config.py` | `configs/real/g1_real.yaml` models (`load_real_config`) and the git-ignored host file (`load_hosts`) |
 | `capture.py` | `Capture`, `load_capture`, `pelvis_pose_from_state`, `frame_from_capture` -> `PerceptionFrame`, `synthetic_capture` (rendered test scene) |
 | `runtime.py` | `RealTabletopPerceiver`, `RealRobot` (pose only), `agent_registry` / `driver_factory`, `rewrite_instruction` |
-| `claude_agent.py` | `ClaudeCodeProvider`: the agent's LLM through headless `claude -p` (the planning machine's Claude Code login, no API key; no tools/MCP/settings), keyword `MockProvider` fallback; `agent.provider` in `configs/real/g1_real.yaml` |
+| `claude_agent.py` | `ClaudeCodeProvider`: the agent's LLM through headless `claude -p` (the planning machine's Claude Code login, no API key; no tools/MCP/settings), keyword `MockProvider` fallback; optional `read_sensor` rounds over `perception.sensors` (`attach_sensors`); `agent.provider` in `configs/real/g1_real.yaml` |
 | `executor.py` | `press_point`, `hand_target`, `press_geometry` (an object on a stand, `GraspTarget.support_z`: its measured height replaces `box_extents_m[2]`), `table_check_args`, `export_checked`, `RealPressExecutor` (API-3's executor slot; never drives the robot; a `walk_to` step writes `walk.json`) |
 | `motion_prompt.py` | `with_motion_prompt`: lets the real agent write `motion_prompt` (`agent.motion_prompt: true`); the press forwards it to API-1 `options.prompt` in `live` mode |
 | `export.py` | `sonic_arrays`, `safety_check`, `load_writer`, `write_reference_folder` |
@@ -227,6 +227,15 @@ Not verified:
   (fingertips 0.006-0.010 m below the top edge) against a sim-gate aim tolerance of 0.05 m; the hand numbers are
   link-frame origins from the URDF, finger thickness not included. A `close_hand` step after the pick replaces the
   pick's grasp action, type included (`real.hand_step`).
+
+## Sensors for the planner (`configs/sensors.yaml` `agent_real`)
+
+`real.plan.plan_instruction` gives a `ClaudeCodeProvider` the robot's sensors (`claude_agent.attach_sensors`,
+registry `perception.sensors`): before its plan Claude may reply `{"tool_name": "read_sensor", "sensor": "imu"}` (at
+most `max_reads`), gets a `<sensor_reading>` back, then plans. Sources: the capture (lowstate + D435i), live DDS with
+`iface`, the Inspire hands over Modbus with `connect_hands` (only from a machine on the robot network). The LiDAR and
+battery are not connected yet and return `SENSOR_NOT_CONNECTED`. Every read is a `sensor_call` in `summary.json`
+`sensor_calls` (LiDAR plot under `<run>/sensors/`); the mock provider gets no sensors and the prompt is unchanged.
 
 ## Scope and limits (stated plainly)
 * One skill: `press_button_stand` used as "touch/press/tap an object" with the right fist (left if the object is left
