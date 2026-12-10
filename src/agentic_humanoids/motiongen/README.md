@@ -105,7 +105,7 @@ Lower-level entry points: `pipelines.button.generate_button_candidates(target, f
 | `profiles.py` + `configs/motiongen/profiles.yaml` | M2 named profile registries (contact_rule, filter, refine, ik, reach, import_task, hint_map, sampling, extra, config, bank), the validated pipelines / bundles file, `bundle_for`, `generation_status`, `rule_params` |
 | `profile_impls.py` | the built-in reach / ik / hint_map / sampling / extra / config / bank profiles: thin wrappers over the pre-M2 press and pick functions |
 | `retarget.py` | M2 neutral `Retargeter` (the PyRoki/JAX solve shared by every skill, `solve` + `retarget`) and the contact rules `max_forward_reach` / `nearest_to_constraint` / `none` (bit-exact to the pre-M2 post-processes), trajgen env |
-| `generators/` | M2 `MotionGenerator` protocol + registry (`base.py`, `__init__.py`), `DreamControlGenerator` (`dreamcontrol.py`: `legacy` engines or the `generic` profile-driven path; the refine profiles) and the CPU `FakeGenerator` (`fake.py`) |
+| `generators/` | M2 `MotionGenerator` protocol + registry (`base.py`, `__init__.py`), `DreamControlGenerator` (`dreamcontrol.py`: `legacy` engines or the `generic` profile-driven path; the refine profiles) the CPU `FakeGenerator` (`fake.py`) and the M12 `KimodoGenerator` stub (`kimodo.py`: registered as `kimodo`; `generate` / `load` raise `GENERATION_FAILED` with `detail.reason = "not_implemented"` and `detail.needed`, the questions in `docs/modules/motiongen.md` "Kimodo generator (M12)") |
 | `ranking.py` + `configs/motiongen/ranking.yaml` | hard gates + weighted, saturating score terms, pluggable scorers (131) |
 | `cache.py` | exact-match cache and precomputed motion bank + IK re-target (135) |
 | `mirror.py` | left/right mirroring of G1-29 motions (left hand for y > 0) |
@@ -247,6 +247,12 @@ on frames [36,44) / [38,42); prompt "A person squats in place and stands up.") a
   the orchestrator. A skill whose reference the orchestrator builds itself uses `executor.kind: mechanical` (legacy
   `pipeline: mechanical`, `registry.MECHANICAL`, like `rotate_wrist`) or `walk` (legacy `sonic_planner`, `walk_to`);
   the schema rejects a motion section on these kinds, and `generates` is False.
+- **New generator** (M12 pattern): a class with `name`, `caps()`, `load(cfg)` and `generate(job, stage_hook=None)`
+  returning `{"candidates", "timings", "meta"}` (candidate keys: `generators.base.CANDIDATE_KEYS`, 27-DoF `q27`),
+  registered with `generators.register_generator(name, factory)` (or a lazy `"module:attr"` entry in
+  `generators/__init__.py`), and a `profiles.yaml` bundle with `generator: <name>`. `api._post` does not change
+  (`tests/unit/test_generator_registry.py` runs a second generator through API-1 this way). `kimodo` is registered as a
+  stub until a Kimodo repo/API is given; what it needs is listed in `docs/modules/motiongen.md` "Kimodo generator (M12)".
 - **New ranking term:** `ranking.register_scorer(name)` + a weight in `configs/motiongen/ranking.yaml`.
 - Contracts: outputs are `CanonicalMotion` (29 joints MuJoCo order, wxyz, soles at z = 0, +0.035 m applied once by the
   adapter importer); data leaves the trajgen env only as `.npz` + JSON; new numbers go in `configs/motiongen/`; picks
@@ -492,12 +498,14 @@ PYTHONDONTWRITEBYTECODE=1 .envs/sonic/bin/python -m pytest -p no:cacheprovider -
   tests/unit/test_run_button_pipeline_cli.py tests/unit/test_free_motion_probe.py
 PYTHONDONTWRITEBYTECODE=1 .envs/sonic/bin/python -m pytest -p no:cacheprovider -o addopts='' -q --doctest-modules \
   src/agentic_humanoids/motiongen/{free_probe,config,registry,hint_frame,hints,sampling,api,cache,ranking,convert,mirror,bench,latency,latency_study,blas,determinism,sampler,calibration,profiles,profile_impls}.py \
-  src/agentic_humanoids/motiongen/generators/{__init__,base,fake,dreamcontrol}.py \
+  src/agentic_humanoids/motiongen/generators/{__init__,base,fake,dreamcontrol,kimodo}.py \
   src/agentic_humanoids/motiongen/pipelines/{__init__,button}.py \
   src/agentic_humanoids/motiongen/pick/{__init__,config,hint_templates,reach,metrics,convert,pipeline,api,ik_carry}.py
 # M2 (CPU): profiles, generators, the YAML-only-skill / FakeGenerator contract, the legacy-routing guard
 PYTHONDONTWRITEBYTECODE=1 .envs/sonic/bin/python -m pytest -p no:cacheprovider -o addopts='' -q tests/unit/test_motiongen_profiles.py \
   tests/unit/test_motiongen_generators.py tests/unit/test_no_legacy_routing.py tests/contract/test_generate_motion_generic.py
+# M12 (CPU): the kimodo stub's structured not_implemented error, and a second generator through API-1 (no api._post change)
+PYTHONDONTWRITEBYTECODE=1 .envs/sonic/bin/python -m pytest -p no:cacheprovider -o addopts='' -q tests/unit/test_generator_registry.py
 # M2 (CPU, trajgen env: JAX): contact rules == pre-M2 post-processes on stored solves; generic == legacy generator
 PYTHONDONTWRITEBYTECODE=1 .envs/trajgen/bin/python -m pytest -p no:cacheprovider -o addopts='' -q \
   tests/unit/test_motiongen_postprocess_parity.py tests/unit/test_motiongen_generator_equivalence.py

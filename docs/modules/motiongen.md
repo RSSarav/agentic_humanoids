@@ -38,7 +38,7 @@ the catalogue entry (prompt, constraint preset, pipeline id) and a *profile bund
 
 | profile kind | names in use | what it decides |
 |---|---|---|
-| `generator` | `dreamcontrol`, `fake` | who makes the K candidates (`generators.register_generator` adds one) |
+| `generator` | `dreamcontrol`, `fake` (`kimodo` is registered as a stub, named by no bundle) | who makes the K candidates (`generators.register_generator` adds one) |
 | `contact_rule` (+ `rule_params`) | `max_forward_reach` (press), `nearest_to_constraint` (picks), `none` | contact frame, freeze window, retarget-stage filters (`retarget.py`) |
 | `refine` | `press_approach`, `press_stand`, `prepend_blend`, `none` | refinement after the retarget |
 | `reach` (per pipeline) | `press_depth`, `stance_search`, `none` | variant selection + the 037 gate |
@@ -97,7 +97,9 @@ Routing and generators (M2): `api.route(req) -> Route` (skill, pipeline, variant
 verdict, effective config; no model), `profiles.{load_profiles, bundle_for, pipeline_for, generation_status,
 generatable_skills, bundle_skills, register_profile, resolve, rule_params}`, `generators.{get_generator,
 register_generator, GenerationJob, MotionGenerator, check_run}` (a generator returns `{"candidates", "timings", "meta"}`;
-candidate keys in `generators.base.CANDIDATE_KEYS`), `generators.fake.FakeGenerator` (CPU), `retarget.{Retargeter,
+candidate keys in `generators.base.CANDIDATE_KEYS`), `generators.fake.FakeGenerator` (CPU),
+`generators.kimodo.{KimodoGenerator, NEEDED, NOT_IMPLEMENTED, not_implemented_error}` (M12 stub; see
+[Kimodo generator (M12)](#kimodo-generator-m12)), `retarget.{Retargeter,
 make_postprocess}` (trajgen). `LoadedModels.generators` (name -> instance) overrides the registry, e.g. to run API-1 on
 the `FakeGenerator` in CPU tests.
 
@@ -173,6 +175,42 @@ requests give byte-identical joints, at the cost of a retarget about 4.6x slower
 PyRoki/JAX retarget is non-deterministic (about 1e-4 rad), and the refine amplifies that to about 0.04 rad.
 Call `load_models` before any other GPU code in the process.
 
+## Kimodo generator (M12)
+
+`generators/kimodo.py` registers `kimodo` in the generator registry as a **stub**. No Kimodo repo or API has been
+handed to this project, so the stub calls nothing and guesses no API. `KimodoGenerator.generate` and `.load` raise
+`AHError` with `GENERATION_FAILED`, `retryable = false`, `stage = generate` and
+`detail = {reason: "not_implemented", generator: "kimodo", needed: {...}, skill_id, bundle, doc}`. A bundle with
+`generator: kimodo` therefore makes `generate_motion` return `FAILED` with that error before `api._post` runs.
+`caps()` reports nothing: 0 frames, 0 fps, `text_only = false`, `spatial_constraints = false`, `joints = unknown`.
+The 14 canonical error codes have no `NOT_IMPLEMENTED`, and adding one would change `common` (ADR-10). So "not
+implemented" is `GENERATION_FAILED` with `detail.reason = "not_implemented"`. No bundle in `profiles.yaml` names
+`kimodo` yet.
+
+What is needed from Kimodo before the stub can become a generator. The table matches `kimodo.NEEDED` and the error's
+`detail.needed`, and `tests/unit/test_generator_registry.py` keeps the two equal:
+
+| key | needed |
+|---|---|
+| `repo_or_api` | Which Kimodo to integrate: the repo and commit (or a service URL), and the call that turns a text prompt (and constraints, if any) into a motion |
+| `output_layout` | What that call returns: G1 robot joints (joint count and order, root position, root quaternion order, fps, clip length), or a human skeleton (which skeleton, joint order, units, fps) |
+| `retarget` | Whether the PyRoki human-to-G1 retarget is needed. Only a human-skeleton output needs it; robot joints go straight to the importer |
+
+`docs/motion_generation_options.md` section 2 has notes from reading one Kimodo checkout. The code was not run here.
+Those notes say the G1 checkpoints write 29 G1 joints in MuJoCo order plus root xyz and a wxyz root quaternion, at
+30 Hz, at most 10 s per prompt. If that output is confirmed, no retarget is needed, and two places in API-1 still
+differ:
+* candidates are 27-DoF DreamControl dicts (`generators.base.CANDIDATE_KEYS`, `q27`). A 29-DoF output either goes
+  through `adapter.joint_map.map_29_to_27`, which is exact only when waist roll and pitch are 0 (the adapter rejects
+  non-zero values unless `arm_reik` is configured), or needs a 29-DoF importer profile;
+* the importers' phase schedules assume 20 fps and a DreamControl-length clip, so a 30 Hz clip needs resampling or
+  its own `import_task` profile.
+
+Neither change is made here. It depends on the answers above. Once the stub becomes a real generator, it is a
+registered factory plus bundles naming it (`generator: kimodo`), and `api._post` does not change. A second generator
+already plugs in this way in `tests/unit/test_generator_registry.py`. Its own environment would come from
+`scripts/env/install_kimodo_env.sh`, which is planned and not written yet.
+
 ## Configs read
 
 `configs/motiongen/motiongen.yaml` (paths, sampler, hint frame, refine, IK post-pass, cache/bank dirs),
@@ -209,7 +247,8 @@ services/motiongen_server/run_gpu.sh <gpu> logs/motiongen_demo.log .envs/trajgen
 ```bash
 # CPU (sonic or trajgen; about 1.5 min) + doctests of the pure modules
 PYTHONDONTWRITEBYTECODE=1 .envs/sonic/bin/python -m pytest -p no:cacheprovider -o addopts='' -q tests/unit/test_motiongen_*.py \
-  tests/unit/test_run_button_pipeline_cli.py tests/unit/test_no_legacy_routing.py tests/contract/test_generate_motion_generic.py
+  tests/unit/test_run_button_pipeline_cli.py tests/unit/test_no_legacy_routing.py tests/contract/test_generate_motion_generic.py \
+  tests/unit/test_generator_registry.py
 # CPU, trajgen only (JAX): contact rules == the pre-M2 post-processes on stored solves; generic == legacy generator
 .envs/trajgen/bin/python -m pytest -q tests/unit/test_motiongen_postprocess_parity.py tests/unit/test_motiongen_generator_equivalence.py
 # GPU (trajgen, minutes): sampler == upstream CLI, pipeline regressions, determinism

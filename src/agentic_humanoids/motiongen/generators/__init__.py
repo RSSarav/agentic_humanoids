@@ -2,12 +2,14 @@
 
 A profiles.yaml bundle names its generator (``generator: dreamcontrol``); ``motiongen.api`` gets it with
 :func:`get_generator`. Built-ins: ``dreamcontrol`` (:class:`.dreamcontrol.DreamControlGenerator`: OmniControl + PyRoki,
-trajgen env) and ``fake`` (:class:`.fake.FakeGenerator`: deterministic CPU motions for contract tests). A second
-generator (Kimodo, M12) plugs in with :func:`register_generator` and a bundle that names it; ``api._post`` is untouched.
+trajgen env) and ``fake`` (:class:`.fake.FakeGenerator`: deterministic CPU motions for contract tests) and ``kimodo``
+(:class:`.kimodo.KimodoGenerator`, M12: a stub that raises a structured ``not_implemented`` error until a Kimodo repo or
+API is integrated). Any other generator plugs in with :func:`register_generator` and a bundle that names it;
+``api._post`` is untouched (``tests/unit/test_generator_registry.py``).
 
 Example:
     >>> sorted(registered_generators())
-    ['dreamcontrol', 'fake']
+    ['dreamcontrol', 'fake', 'kimodo']
     >>> get_generator("fake").caps().name
     'fake'
 """
@@ -26,6 +28,7 @@ __all__ = ["register_generator", "get_generator", "registered_generators", "Gene
 _GENERATORS: dict[str, Any] = {
     "dreamcontrol": "agentic_humanoids.motiongen.generators.dreamcontrol:DreamControlGenerator",
     "fake": "agentic_humanoids.motiongen.generators.fake:FakeGenerator",
+    "kimodo": "agentic_humanoids.motiongen.generators.kimodo:KimodoGenerator",   # M12 stub: not_implemented
 }
 
 
