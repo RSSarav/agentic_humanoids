@@ -158,6 +158,12 @@ fed to tracking directly or the user must approve a relaxation. `motion_to_entry
   (`bundles.press_stand.rule_params.freeze_for`, still 20); please update the comment when the adapter next touches the
   file (values unchanged, nothing reads the comment).
 
+- From motiongen (M3, `free_motion`): an importer task for target-free motions. **Done** (adapter-owned commit):
+  `importer.tasks.Free` (`configs/adapter/adapter.yaml` and the `config.py` defaults; tag `hit_pos`, effector
+  `right_rubber_hand`) and `import_dc.FREE_TASK`. The conversion is the same as every DC task (27 -> 29, the single
+  +0.035 m ground fix, 043/044 validation); the contact frame, phases and target of a `Free` motion are nominal (the
+  generator's middle frame) and `provenance["note"]` says so. Test: `tests/unit/test_adapter_free_task.py`.
+
 ## Extending this module
 - New conversion or check steps go in their own small file here (one issue per file, as above) and take an optional
   `cfg: AdapterConfig`; new thresholds go in `configs/adapter/adapter.yaml` and the matching pydantic section in

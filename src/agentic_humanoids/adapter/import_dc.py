@@ -57,6 +57,7 @@ from agentic_humanoids.common.errors import AHError, ErrorCode, make_error
 from agentic_humanoids.schemas import CanonicalMotion, Phase, save_npz
 
 __all__ = [
+    "FREE_TASK",
     "MotionImportError",
     "to_numpy",
     "load_dc_pkl",
@@ -68,6 +69,8 @@ __all__ = [
 ]
 
 IMPORTER_VERSION = "1"
+#: importer task of target-free motions (M3 ``free_motion``; ``configs/adapter/adapter.yaml`` ``importer.tasks.Free``)
+FREE_TASK = "Free"
 _REPO = Path(__file__).resolve().parents[3]
 
 
@@ -201,6 +204,8 @@ def import_dc_dict(
         d: keys ``global_pose`` (T,7 wxyz_xyz), ``joints`` (T,27), ``global_position`` (T,3), ``grab_idx``
             and the task tag (``hit_pos`` / ``grab_pos`` / ``kick_pos`` / ``sit_pos`` / ...).
         task: task folder prefix (``Button_Press``, ``Pick``, ``Kick``, ``Sit``, ...); see config ``importer.tasks``.
+            ``Free`` (:data:`FREE_TASK`, M3) imports a target-free motion: same conversion, the contact frame and
+            target are only nominal (``provenance["note"]`` says so).
         kind: ``sim`` or ``real``; ``real`` motions are marked ``provenance.variant = 'stand'``.
         run_validation: attach the 043 + 044 report in ``motion.validation`` (importer never repairs).
 
@@ -257,6 +262,9 @@ def import_dc_dict(
     }
     if task == "Kick":
         prov["note"] = "kick_pos tag is the RIGHT HAND (upstream mislabel), not a foot"
+    if task == FREE_TASK:
+        prov["note"] = ("target-free motion (M3 free_motion): contact_frame, phases and target are nominal (the "
+                        "generator's middle frame), not a contact")
     m = CanonicalMotion(
         q=q29, root_pos=pos, root_quat=quat, fps=cfg.importer.dc_fps,
         phases=_phases(c, t, cfg), contact_frame=c, end_effector=spec.effector, provenance=prov,
