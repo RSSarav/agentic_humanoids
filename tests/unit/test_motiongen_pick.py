@@ -137,7 +137,8 @@ class FakePickEngine:
         self.calls: list[dict] = []
 
     def run(self, target_xyz, skill_id, seed=0, num_candidates=8, *, profile=None, params=None, stage_hook=None, **kw):
-        self.calls.append({"target": list(map(float, target_xyz)), "skill_id": skill_id, "profile": profile})
+        self.calls.append({"target": list(map(float, target_xyz)), "skill_id": skill_id, "profile": profile,
+                           "text": kw.get("text")})  # text: a request prompt (absent = the profile's own text)
         T = self.fe.num_frames
         cands = []
         for i in range(num_candidates):
@@ -188,6 +189,23 @@ def test_live_side_stand_succeeds_and_reports_pre_post_ik(fake_models, tmp_path)
     m = load_npz(repo_root() / res.motion_path if not res.motion_path.startswith("/") else res.motion_path)
     assert m.provenance["grasp_mode"] == "attach" and [p.name for p in m.phases][-2:] == ["contact", "retract"]
     assert m.provenance["task"] == "Pick"
+
+
+def test_request_prompt_reaches_the_pick_engine(fake_models, tmp_path):
+    """wave6: options.prompt (the agent's motion_prompt) replaces the pick profile's text in the legacy pick path;
+    without one the engine is called exactly as before (no text keyword)."""
+    tgt = _fake_hand() + np.array([0.02, 0.03, 0.04])
+    prompt = "a person stands in place, reaches out with the right hand and grabs the cup from the side"
+    res = generate_motion(_req("pick_side_table", tgt, tmp_path, variant="stand", prompt=prompt), models=fake_models)
+    assert res.state.value == "SUCCEEDED", res.error
+    assert fake_models.pick_engine.calls[-1]["text"] == prompt
+    assert res.provenance.prompt == prompt and res.provenance.extra["prompt_source"] == "request"
+    r0 = generate_motion(_req("pick_side_table", tgt, tmp_path, variant="stand"), models=fake_models)
+    assert r0.state.value == "SUCCEEDED" and fake_models.pick_engine.calls[-1]["text"] is None
+    assert r0.provenance.extra["prompt_source"] == "skill" and r0.provenance.prompt.startswith("a person stands in place")
+    rb = generate_motion(_req("pick_side_table", tgt, tmp_path, variant="stand", prompt=prompt, mode="bank_only"),
+                         models=fake_models)
+    assert rb.error.code is ErrorCode.INVALID_REQUEST and rb.error.detail["reason"] == "prompt_needs_live_generation"
 
 
 def test_left_arm_target_is_mirrored(fake_models, tmp_path):

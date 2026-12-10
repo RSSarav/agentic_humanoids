@@ -124,6 +124,17 @@ release off the opening: `reason: out_of_reach`, `err_xy_mm`, `still_holding: tr
 `configs/orchestrator_pick.yaml` `sort.agent` (`loop_set` + `notes`; `orchestrator.pick.sort.run_agent_sort`).
 Tests: `tests/unit/test_agent_skill_options.py`, `tests/unit/test_agent_sort.py`.
 
+**`motion_prompt` loop argument (wave6).** The generated target skills (`press_button`, `press_button_stand`,
+`pick_side_table`, `pick_ground`) declare an optional `motion_prompt` in `semantics.arguments` (string, <= 200
+characters = API-1's `configs/motiongen/prompt.yaml` limit; the catalogue's skills with it are exactly that file's
+allow-list, `tests/unit/test_skill_catalogue_single_source.py`). `derive_tools` offers it only with
+`tools.motion_prompt: true` (default false, independent of `skill_options`, so recorded cassettes and the Isaac sort
+tool texts are unchanged); the Isaac sort turns it on when the pick is generated live (`sort.agent.motion_prompt:
+auto`). The argument description tells the model to write one caption-style sentence on HOW to move ("a person stands in
+place, reaches out with the right hand and grabs the cup from the side"); the skill sends it to DreamControl and the
+tool result's `motion` says what text DreamControl got (`motion.text`) and whether it was the model's
+(`motion.prompt_applied`). `free_motion` needs no such argument: its `text` is already the whole prompt.
+
 ## free_motion (M3): object-less loop tool with a text argument
 `free_motion(text: string, 1..120 characters)` asks API-1 for a whole-body motion from the text alone (DreamControl
 text-only, no target) and tracks it with SONIC (`orchestrator/executors/free_motion.py`). The model writes the text like

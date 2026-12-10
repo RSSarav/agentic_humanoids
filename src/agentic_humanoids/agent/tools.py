@@ -50,9 +50,12 @@ from agentic_humanoids.schemas import SceneGraph
 from agentic_humanoids.schemas.base import AHModel
 
 __all__ = ["ToolSpec", "build_tools", "derive_tools", "accepted_ids", "validate_tool_schemas", "catalogue_text",
-           "LOOP_META_TOOLS"]
+           "LOOP_META_TOOLS", "MOTION_PROMPT_ARG"]
 
 SCHEMA_URI = "https://json-schema.org/draft/2020-12/schema"
+#: catalogue ``semantics.arguments`` name of the agent's text for DreamControl (wave6): a loop tool offers it only with
+#: ``LoopToolsConfig.motion_prompt``; the skill receives it as ``SkillRequest.options["motion_prompt"]``
+MOTION_PROMPT_ARG = "motion_prompt"
 
 
 class ToolSpec(AHModel):
@@ -371,8 +374,8 @@ def derive_tools(
 
     One tool per skill in ``cfg.skills`` (named after the skill; its required argument ``object_id`` is an enum of the
     scene objects whose class is in ``accepts_classes`` + ``cfg.extra_accepts[skill]``; with ``cfg.skill_options`` also the
-    skill's optional ``option_arguments`` from the catalogue ``semantics.arguments``, e.g. ``place`` ``release_height_m``); a skill
-    with no matching object in the scene gets no tool. An object-less skill with semantic ``arguments`` (``rotate_wrist``) always gets
+    skill's optional ``option_arguments`` from the catalogue ``semantics.arguments``, e.g. ``place`` ``release_height_m``, except
+    ``motion_prompt``, which ``cfg.motion_prompt`` adds on its own); a skill with no matching object in the scene gets no tool. An object-less skill with semantic ``arguments`` (``rotate_wrist``) always gets
     its tool, with exactly those properties (``required`` = the semantics ``arguments_required``, default all; enums
     and bounds from the catalogue ``semantics.arguments``). The skill list of ``cfg`` overrides the registry profile's ``agent_enabled``
     (the loop profile is chosen by configuration). Then ``perceive()``, ``get_state()``, ``done(summary)`` and
@@ -397,6 +400,11 @@ def derive_tools(
         ('rotate_wrist', ['side', 'axis'], ['roll', 'pitch', 'yaw'])
         >>> sorted(w.parameters["properties"])
         ['angle_deg', 'axis', 'side', 'target_deg']
+        >>> from agentic_humanoids.agent.loop_config import load_loop_config
+        >>> mp = load_loop_config().tools.model_copy(update={"motion_prompt": True})   # the yaml's cube/bucket accepts
+        >>> p = derive_tools(load_agent_registry("all_skills"), g, mp)[2]
+        >>> p.name, sorted(p.parameters["properties"]), p.parameters["properties"]["motion_prompt"]["maxLength"]
+        ('pick_side_table', ['motion_prompt', 'object_id'], 200)
     """
     cfg = cfg or load_loop_config().tools
     empty = {"$schema": SCHEMA_URI, "type": "object", "properties": {}, "additionalProperties": False}
@@ -422,8 +430,10 @@ def derive_tools(
         if not ids:
             continue
         props: dict[str, Any] = {"object_id": {"type": "string", "enum": ids}}
-        if cfg.skill_options:  # optional "how" choices (hand, release height, ...); off by default (recorded cassettes)
-            props |= {k: dict(v) for k, v in skill.option_arguments.items()}
+        # optional "how" choices (hand, release height, ...) with skill_options; the agent's text for DreamControl
+        # (motion_prompt) with cfg.motion_prompt; both off by default (recorded cassettes)
+        props |= {k: dict(v) for k, v in skill.option_arguments.items()
+                  if (cfg.motion_prompt if k == MOTION_PROMPT_ARG else cfg.skill_options)}
         tools.append(ToolSpec(
             name=sid, description=_skill_description(skill, cfg.notes.get(sid)),
             parameters={"$schema": SCHEMA_URI, "type": "object", "properties": props,

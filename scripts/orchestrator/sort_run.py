@@ -25,6 +25,12 @@ the robot (``sort.perception.set``: the G1 head D435 preset) and the agent's ``p
 ``locate`` / ``inspect`` are offered (``sort.agent.loop_set``), ``inspect`` through the claude CLI (``--no-vlm``: off).
 Video with a perception camera needs ``--vset video.record.with_perception=true``:
     AH_ISOLATE=bwrap scripts/remote/clifford/run_job.sh 5 logs/p1_sort_hsv_L0.log env PYTHONPATH=src .envs/sonic/bin/python scripts/orchestrator/sort_run.py --agent claude_cli --perception hsv_ransac --vset video.record.with_perception=true --out runs/orchestrator/sort/p1_hsv --layouts 0 --limit 1 --hard-exit --run-timeout-s 900 --resume
+Live DreamControl in the sort (wave6): the pick reach is generated now by the API-1 service instead of read from the pick
+bank, and Claude's pick tool gains ``motion_prompt`` (its text for DreamControl; ``sort.agent.motion_prompt: auto``).
+Start the service on an idle GPU first, then point the pick at it (``--events`` writes ``<out>/<run_id>/events.jsonl``):
+    services/motiongen_server/start_server.sh 4 8790
+    AH_ISOLATE=bwrap scripts/remote/clifford/run_job.sh 5 logs/sort_live_L0.log env PYTHONPATH=src .envs/sonic/bin/python scripts/orchestrator/sort_run.py --agent claude_cli --layouts 0 --limit 1 --events --no-video --out runs/orchestrator/sort/live_v1 --set motion_source.mode=live motion_source.transport=http motion_source.url=http://127.0.0.1:8790 --hard-exit --run-timeout-s 3600
+``--set motion_source.fallback=bank_only`` adds the explicit bank fallback (recorded per pick; default none).
 CPU dry run (kinematic fake, no physics):  .envs/sonic/bin/python scripts/orchestrator/sort_run.py --fake --out runs/orchestrator/sort/fake
 Pre-pick posture / standoff (wave4 posture fix; defaults in configs/orchestrator_pick.yaml): the default spawns at the sort
 stance (``sort.standoff_back_m`` 0); ``--set sort.standoff_back_m=0.03`` spawns 3 cm behind it;
@@ -134,6 +140,46 @@ def agent_call_hook(sim, rec, run_id: str, provider: str):
     return hook
 
 
+def episode_events(rt, run_dir: Path, run_id: str):
+    """Attach a UI event emitter writing ``<run_dir>/events.jsonl`` to the runtime for one agent episode (the run video,
+    if any, is stopped by this script, not by ``task_complete``); returns it.
+
+    Example:
+        >>> import tempfile
+        >>> from agentic_humanoids.orchestrator.pick.config import load_pick_config
+        >>> from agentic_humanoids.orchestrator.pick.execute import PickRuntime
+        >>> from agentic_humanoids.orchestrator.pick.fakes import KinematicPickRuntime
+        >>> from agentic_humanoids.orchestrator.pick.scenes import task_scene
+        >>> pcfg = load_pick_config(); rt = PickRuntime.from_config(KinematicPickRuntime(pcfg, task_scene(pcfg, "t_sort_probe")), pcfg=pcfg, walk=False)
+        >>> d = Path(tempfile.mkdtemp()); em = episode_events(rt, d, "e0"); _ = em.emit("user_message", text="sort")
+        >>> detach_events(rt, em); (d / "events.jsonl").exists(), rt.extra.get("events") is None
+        (True, True)
+    """
+    from agentic_humanoids.common.events import EventEmitter
+    from agentic_humanoids.orchestrator.events import attach_events
+
+    return attach_events(rt, EventEmitter.for_run(run_dir, run_id), stop_video_on_complete=False)
+
+
+def detach_events(rt, em) -> None:
+    """Remove an episode's emitter from the runtime and close its file (the next episode gets its own).
+
+    Example: see :func:`episode_events`.
+    """
+    from agentic_humanoids.orchestrator.pick.execute import pick_runtime_of
+
+    for r in (rt, pick_runtime_of(rt)):
+        if r is not None and isinstance(getattr(r, "extra", None), dict):
+            r.extra.pop("events", None)
+    sim = getattr(rt, "sim", None)
+    if sim is not None and getattr(sim, "ui_events", None) is em:
+        sim.ui_events = None
+    try:
+        em.sink.close()
+    except Exception:  # noqa: BLE001 - closing the event file never fails the run
+        pass
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--out", required=True)
@@ -154,6 +200,9 @@ def main() -> None:
     ap.add_argument("--agent", default=None, help="agent provider (claude_cli | mock_loop | replay | package.module:factory): "
                     "the agent drives the sort through the tool loop (plan M6); default: the scripted no-LLM baseline")
     ap.add_argument("--agent-set", nargs="*", default=[], help="configs/agent/loop.yaml overrides on top of sort.agent.loop_set")
+    ap.add_argument("--events", action="store_true", help="--agent: write the UI event stream of each episode to "
+                    "<out>/<run_id>/events.jsonl (configs/ui.yaml events; tool calls, skill_start / skill_result, "
+                    "generation_status with the motion source and the text DreamControl got)")  # fmt: skip
     ap.add_argument("--instruction", default=None, help="--agent: the task given to the agent (default: sort.agent.instruction "
                     "of configs/orchestrator_pick.yaml)")  # fmt: skip
     ap.add_argument("--perception", default="gt", help="gt (privileged) | oracle | learned | hybrid | hsv_ransac (camera; agent sort only)")
@@ -217,9 +266,14 @@ def main() -> None:
 
                         perceiver = SortCameraPerceiver(rt.sim, cam, pcfg.sort.perception.fixture_classes, backend=a.perception)
                         perception_label = perceiver.tier
-                    ep = run_agent_sort(rt, prov, seed=cell["seed"], spawn_xy_yaw=spawn, run_dir=out / cell["run_id"], reset=False,
-                                        instruction=a.instruction, loop_set=a.agent_set, on_call=agent_call_hook(rt.sim, rec, cell["run_id"], prov.name),
-                                        perceiver=perceiver, vlm=vlm)  # fmt: skip
+                    em = episode_events(rt, out / cell["run_id"], cell["run_id"]) if a.events else None
+                    try:
+                        ep = run_agent_sort(rt, prov, seed=cell["seed"], spawn_xy_yaw=spawn, run_dir=out / cell["run_id"], reset=False,
+                                            instruction=a.instruction, loop_set=a.agent_set, on_call=agent_call_hook(rt.sim, rec, cell["run_id"], prov.name),
+                                            perceiver=perceiver, vlm=vlm)  # fmt: skip
+                    finally:
+                        if em is not None:
+                            detach_events(rt, em)
                 vid = video_stop(rt.sim, run_id=cell["run_id"], sort_success=ep["success"], n_correct=ep["n_correct"]) if recording else None
             row = {"run_id": cell["run_id"], "layout": cell["layout"], "seed": cell["seed"], "spawn_xy_yaw": [round(float(v), 4) for v in spawn],
                    "order": spec.extras["sort"]["order"], "hand": spec.extras["sort"]["hand"], "video": vid,

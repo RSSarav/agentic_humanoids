@@ -138,16 +138,41 @@ def pick_runtime_of(runtime: Any) -> PickRuntime | None:
     return ex.get("pick") if isinstance(ex, dict) else None
 
 
-def _api1_default(pcfg: PickConfig) -> Callable[[dict], Any]:
-    sc = pcfg.motion_source
+def _api1_default(pcfg: PickConfig, sc: Any = None) -> Callable[[dict], Any]:
+    """API-1 call of ``motion_source.transport``: ``http`` = ``MotionGenClient.generate_motion`` (the API-1 service:
+    live diffusion on its GPU; wave6 fixed the call, which named a method the client does not have), ``library`` =
+    in-process ``generate_motion`` (sonic env: bank_only / cache hits; a ``live`` request without jax answers
+    SERVICE_UNAVAILABLE instead of failing inside the sampler).
+
+    Example (no request is sent; the HTTP client only connects on the first call):
+        >>> callable(_api1_default(load_pick_config())), callable(_api1_default(load_pick_config(["motion_source.transport=http"])))
+        (True, True)
+    """
+    sc = sc or pcfg.motion_source  # the skill's source (SourceCfg.for_skill: its own num_candidates / timeout_s)
     if sc.transport == "http":
         from agentic_humanoids.motiongen.service.client import MotionGenClient
 
         client = MotionGenClient(sc.url) if sc.url else MotionGenClient()
-        return lambda req: client.generate(req, timeout_s=sc.timeout_s)  # type: ignore[attr-defined]
-    from agentic_humanoids.motiongen.api import generate_motion
+        return lambda req: client.generate_motion(req, timeout_s=sc.timeout_s)
+    from agentic_humanoids.orchestrator.sources import LibraryApi1Client
 
-    return lambda req: generate_motion(req)
+    lib = LibraryApi1Client()
+    return lambda req: lib.generate_motion(req)
+
+
+def _motion_source_text(a1: dict[str, Any]) -> str:
+    """One line for ``provenance.extra.motion_source``: transport / requested mode -> the source that served.
+
+    Example:
+        >>> _motion_source_text({"transport": "http", "requested_mode": "live", "source": "bank",
+        ...                      "fallback": {"error": "TIMEOUT"}})
+        'API-1 http/live -> bank (FALLBACK after TIMEOUT; step-1 pick generation)'
+        >>> _motion_source_text({"transport": "http", "requested_mode": "live", "source": "live", "fallback": None})
+        'API-1 http/live -> live (step-1 pick generation)'
+    """
+    fb = a1.get("fallback")
+    why = f"FALLBACK after {fb.get('error')}; " if fb else ""
+    return f"API-1 {a1.get('transport')}/{a1.get('requested_mode')} -> {a1.get('source')} ({why}step-1 pick generation)"
 
 
 def _rel(p) -> str | None:
@@ -360,6 +385,12 @@ def _run_pick(req: SkillRequest, rt: PickRuntime, prof: str, closed: bool, extra
                        metrics=metrics, extra=extra, timings=timings | {"execution_s": t_exec}, telemetry_path=tel)  # fmt: skip
 
     # ---- approach (table) ------------------------------------------------------------------------------------------
+    from agentic_humanoids.orchestrator.pick.motion_source import pick_motion_prompt
+
+    msrc = pc.motion_source.for_skill(req.skill_id)  # wave6: per-skill num_candidates / timeout_s (motion_source.per_skill)
+    prompt, prompt_rec = pick_motion_prompt(req.options, req.skill_id, msrc)  # INVALID_REQUEST before any motion
+    if prompt_rec is not None:
+        extra["motion_prompt"] = prompt_rec
     gcp = pc.grasp.for_profile(prof)
     hand = req.options.get("hand") or (None if gcp.hand == "auto" else gcp.hand)  # e.g. the container's side (M0a)
     if hand not in (None, "left", "right"):
@@ -396,25 +427,30 @@ def _run_pick(req: SkillRequest, rt: PickRuntime, prof: str, closed: bool, extra
     ctx |= pick_facts(stance, obj_true["pos"], plan.side)
     extra["stance_w"] = {"pos": np.round(stance.pos, 4).tolist(), "yaw": round(float(quat_yaw(stance.quat)), 4)}
     t1 = time.time()
-    api1 = rt.api1 or _api1_default(pc)
+    from agentic_humanoids.common.events import emitter_of
+    from agentic_humanoids.orchestrator.pick.motion_source import PickMotionSource
+
+    api1 = PickMotionSource(rt.api1 or _api1_default(pc, msrc), msrc, prompt, emitter=emitter_of(rt), skill=req.skill_id,
+                            request_id=req.request_id)  # prompt, explicit bank fallback, per-request latency, UI events
     grasp_rb = stance.inverse().apply(plan.hi_w if gcp.api1_target == "hi" else plan.grasp_w)
     mreq = {"skill_id": req.skill_id, "target": {"position": np.round(grasp_rb, 5).tolist(), "frame": "robot_base",
             "frame_pose_world": {"pos": stance.pos.tolist(), "quat_wxyz": stance.quat.tolist()}},
-            "end_effector": f"{plan.side}_rubber_hand", "seed": req.seed, "num_candidates": pc.motion_source.num_candidates,
-            "options": {"mode": pc.motion_source.mode} | ({"variant": pc.motion_source.variant} if prof == "table" else {})}  # fmt: skip
-    _running(rt, req, "generate", f"API-1 {pc.motion_source.mode}: DreamControl clip for the {plan.side} hand",
-             {"target_rb": np.round(grasp_rb, 4).tolist(), "num_candidates": pc.motion_source.num_candidates})
+            "end_effector": f"{plan.side}_rubber_hand", "seed": req.seed, "num_candidates": msrc.num_candidates,
+            "timeout_s": msrc.timeout_s,  # the server's job deadline too (else its api.default_timeout_s, 1800 s)
+            "options": {"mode": msrc.mode} | ({"variant": msrc.variant} if prof == "table" else {})}  # fmt: skip
+    _running(rt, req, "generate", f"API-1 {msrc.mode}: DreamControl clip for the {plan.side} hand",
+             {"target_rb": np.round(grasp_rb, 4).tolist(), "num_candidates": msrc.num_candidates})
     mres = api1(mreq)
     if (mres.state.value != "SUCCEEDED" and mres.error is not None and mres.error.code.value == "TARGET_UNREACHABLE"
-            and pc.motion_source.retreat_m > 0):  # API-1's 037 gate is for its own grasp point: the clip is only the reach
-        back = stance.inverse().apply(plan.grasp_w - pc.motion_source.retreat_m * plan.approach_w)  # source; the block IK decides
+            and msrc.retreat_m > 0):  # API-1's 037 gate is for its own grasp point: the clip is only the reach
+        back = stance.inverse().apply(plan.grasp_w - msrc.retreat_m * plan.approach_w)  # source; the block IK decides
         m2 = api1(mreq | {"target": mreq["target"] | {"position": np.round(back, 5).tolist()}})
-        extra["api1_retreat"] = {"first_error": (mres.error.detail or {}).get("reason"), "retreat_m": pc.motion_source.retreat_m,
+        extra["api1_retreat"] = {"first_error": (mres.error.detail or {}).get("reason"), "retreat_m": msrc.retreat_m,
                                  "state": m2.state.value}  # fmt: skip
         if m2.state.value == "SUCCEEDED" and m2.motion_path:
             mreq, mres = mreq | {"target": mreq["target"] | {"position": np.round(back, 5).tolist()}}, m2
     tgt0 = np.asarray(mreq["target"]["position"], dtype=np.float64)
-    for _ in range(pc.motion_source.start_offset_iters if prof == "ground" else 0):
+    for _ in range(msrc.start_offset_iters if prof == "ground" else 0):
         # walking clips start offset from the request frame; the tracker aligns frame 0 on the robot, so ask again for the
         # target shifted by that offset (the clip's hand then lands on the object after the alignment)
         if mres.state.value != "SUCCEEDED" or not mres.motion_path:
@@ -433,11 +469,16 @@ def _run_pick(req: SkillRequest, rt: PickRuntime, prof: str, closed: bool, extra
                      "profile": (mres.provenance.extra or {}).get("profile"), "variant": (mres.provenance.extra or {}).get("variant"),
                      "bank_distance_m": (mres.provenance.extra or {}).get("bank_distance_m"), "target_rb": np.round(grasp_rb, 4).tolist(),
                      "target_waypoint": gcp.api1_target,
-                     "generation_s": round(timings["generation_s"], 3), "selected_index": getattr(mres, "selected_index", None),
+                     "generation_s": round(timings["generation_s"], 3), "job_id": getattr(mres, "job_id", None),
+                     "selected_index": getattr(mres, "selected_index", None),
                      "stage_timings": (mres.provenance.extra or {}).get("stage_timings"),
                      "candidates": [{"index": c.index, "valid": c.valid, "score": c.score, "ee_error_mm": c.ee_error_mm,
                                      "rejection_reasons": list(c.rejection_reasons or [])[:caps.stage_reasons_max]}
-                                    for c in (getattr(mres, "candidates", None) or [])][:caps.stage_candidates_max]}  # fmt: skip
+                                    for c in (getattr(mres, "candidates", None) or [])][:caps.stage_candidates_max]} | api1.record(mres)  # fmt: skip
+    extra["motion_source"] = _motion_source_text(extra["api1"])
+    if prompt_rec is not None and prompt_rec["applied"] and extra["api1"].get("prompt_source") != "request":
+        extra["motion_prompt"] = prompt_rec | {"applied": False, "reason": "the clip that served was not generated from it "
+                                               f"(source {extra['api1'].get('source')}, fallback {bool(api1.fallback)})"}
     if mres.state.value != "SUCCEEDED" or not mres.motion_path:
         err = mres.error or make_error("GENERATION_FAILED", "API-1 returned no motion", stage="generate")
         mode = "out_of_workspace" if err.code.value == "TARGET_UNREACHABLE" else "generation"

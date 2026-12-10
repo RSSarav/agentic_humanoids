@@ -483,7 +483,7 @@
     },
     "GenerationStatus": {
       "additionalProperties": false,
-      "description": "API-1 progress (``stage``: queued / sampling / retarget / done; reserved for the motion-generation emit point).\n``text`` is the DreamControl text prompt when the call has one, ``prompt_source`` where it came from (e.g.\n``skill_template``, ``agent``); both optional.\n\nExample:\n    >>> GenerationStatus(run_id=\"r\", seq=8, t_wall=0.0, skill=\"pick_side_table\", stage=\"sampling\", elapsed_s=12.0).stage\n    'sampling'\n    >>> GenerationStatus(run_id=\"r\", seq=9, t_wall=0.0, skill=\"free_motion\", stage=\"sampling\", elapsed_s=3.0,\n    ...                  text=\"a person waves\", prompt_source=\"agent\").text\n    'a person waves'",
+      "description": "API-1 progress of a skill's motion request (``stage``: ``requested`` / ``done`` / ``failed``; the pick emits\nthem, ``orchestrator.pick.motion_source``). wave6 fields (all optional): ``request_id`` (the API-2 request),\n``mode`` asked (``live`` / ``cache_first`` / ``bank_only``), ``source`` that served (``live`` / ``cache`` /\n``bank``), ``text`` = the text DreamControl sampled from (on ``requested``: the agent's prompt when one is sent),\n``prompt_source`` (``request`` = the agent's text, ``skill`` = the catalogue / profile text), ``state``,\n``error_code`` and ``fallback`` (True on the explicit bank re-request after a failed live request). The UI's\ngenerate stage and progress line show ``text`` / ``prompt_source`` when present.\n\nExample:\n    >>> e = GenerationStatus(run_id=\"r\", seq=8, t_wall=0.0, skill=\"pick_side_table\", stage=\"done\", elapsed_s=41.5,\n    ...                      mode=\"live\", source=\"live\", text=\"a person reaches out and grabs the cup\", prompt_source=\"request\")\n    >>> e.stage, e.source, e.fallback\n    ('done', 'live', None)",
       "properties": {
         "call_id": {
           "anyOf": [
@@ -502,11 +502,47 @@
           "title": "Elapsed S",
           "type": "number"
         },
+        "error_code": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Error Code"
+        },
+        "fallback": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Fallback"
+        },
         "kind": {
           "const": "generation_status",
           "default": "generation_status",
           "title": "Kind",
           "type": "string"
+        },
+        "mode": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Mode"
         },
         "prompt_source": {
           "anyOf": [
@@ -519,6 +555,18 @@
           ],
           "default": null,
           "title": "Prompt Source"
+        },
+        "request_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Request Id"
         },
         "run_id": {
           "title": "Run Id",
@@ -533,9 +581,33 @@
           "title": "Skill",
           "type": "string"
         },
+        "source": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Source"
+        },
         "stage": {
           "title": "Stage",
           "type": "string"
+        },
+        "state": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "State"
         },
         "t_sim": {
           "anyOf": [
