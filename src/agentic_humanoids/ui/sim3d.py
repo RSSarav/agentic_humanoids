@@ -1,0 +1,304 @@
+"""Data of the page's 3D simulation view (the "UI version of the simulation", next to the chat, in the role of
+CaP-X's Viser panel): the G1 robot, its meshes, its body poses over the run, and the scene's table / buckets / cubes.
+
+* **Robot**: the MuJoCo model the ``render`` module builds (``configs/render.yaml``: SONIC's G1 MJCF with the Dex3 hand
+  STLs as fixed visual geoms). Its visual mesh geoms are drawn; the meshes are sent from the *compiled* model (the
+  vertices MuJoCo uses, in each mesh's own frame), so no file path is ever served.
+* **Poses**: forward kinematics runs on the server (``mujoco.mj_kinematics``, about 6 us a row) for each
+  ``state.jsonl`` row (``root_pos``, ``root_quat_wxyz``, ``q[29]`` in MuJoCo order, written at ``events.state_hz``).
+  The browser only places each body; it has no kinematics of its own.
+* **Scene**: ``<run>/scene.json`` (the ``SceneSpec`` the episode ran, written by ``scripts/ui/run_episode.py``); for a
+  run recorded without it, the task layout is rebuilt from the run folder name ``<task>_L<layout>_s<seed>``
+  (:func:`scene_for_run`). Objects that move take their pose from the state rows.
+
+Mesh wire format (:func:`encode_mesh`, little endian): ``b"AHM1"``, uint32 ``nvert``, uint32 ``nface``, uint32
+index size (2 or 4), float32 ``min[3]``, float32 ``extent[3]``, uint16 vertices (``nvert*3``, quantized in the mesh's
+bounding box: error <= extent / 131070), zero padding to 4 bytes, then the triangle indices.
+
+Example:
+    >>> import numpy as np
+    >>> b = encode_mesh(np.array([[0, 0, 0], [1, 0, 0], [0, 2, 0]], float), np.array([[0, 1, 2]]))
+    >>> v, f = decode_mesh(b); bool(np.abs(v - [[0, 0, 0], [1, 0, 0], [0, 2, 0]]).max() < 1e-4), f.tolist()
+    (True, [[0, 1, 2]])
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import struct
+import threading
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+MAGIC = b"AHM1"
+RUN_NAME = re.compile(r"^(?P<task>[A-Za-z0-9_]+?)_L(?P<layout>\d+)_s(?P<seed>\d+)$")
+
+
+def encode_mesh(vert: np.ndarray, face: np.ndarray) -> bytes:
+    """Quantized binary mesh (module doc). ``vert`` (n, 3) float, ``face`` (m, 3) int.
+
+    Example: see the module doc.
+    """
+    v = np.asarray(vert, np.float64).reshape(-1, 3)
+    f = np.asarray(face, np.int64).reshape(-1, 3)
+    lo = v.min(axis=0) if len(v) else np.zeros(3)
+    ext = (v.max(axis=0) - lo) if len(v) else np.zeros(3)
+    ext = np.where(ext > 0, ext, 1e-9)
+    qv = np.round((v - lo) / ext * 65535.0).astype("<u2")
+    isz = 2 if len(v) <= 65536 else 4
+    head = MAGIC + struct.pack("<3I", len(v), len(f), isz) + np.asarray([*lo, *ext], "<f4").tobytes()
+    body = qv.tobytes()
+    pad = b"\0" * ((-len(head) - len(body)) % 4)
+    return head + body + pad + f.astype("<u2" if isz == 2 else "<u4").tobytes()
+
+
+def decode_mesh(data: bytes) -> tuple[np.ndarray, np.ndarray]:
+    """Inverse of :func:`encode_mesh` (what the page does in JS).
+
+    Example: see the module doc.
+    """
+    if data[:4] != MAGIC:
+        raise ValueError("not an AHM1 mesh")
+    nv, nf, isz = struct.unpack("<3I", data[4:16])
+    lo_ext = np.frombuffer(data[16:40], "<f4").astype(np.float64)
+    o = 40
+    qv = np.frombuffer(data[o:o + 6 * nv], "<u2").reshape(-1, 3)
+    o += 6 * nv
+    o += (-o) % 4
+    f = np.frombuffer(data[o:o + 3 * isz * nf], "<u2" if isz == 2 else "<u4").reshape(-1, 3)
+    return lo_ext[:3] + qv / 65535.0 * lo_ext[3:], f.astype(np.int64)
+
+
+class RobotModel:
+    """The G1 drawn in the 3D view: compiled once (about 2 s), then shared by every request.
+
+    Example (needs ``mujoco`` and the SONIC submodule's MJCF):
+        >>> m = RobotModel()                                            # doctest: +SKIP
+        >>> s = m.summary(); len(s["bodies"]), s["nq"]                   # doctest: +SKIP
+        (30, 36)
+        >>> len(m.body_poses({"root_pos": [0, 0, 0.79], "root_quat_wxyz": [1, 0, 0, 0], "q": [0.0] * 29}))  # doctest: +SKIP
+        30
+    """
+
+    def __init__(self, render_overrides: dict | None = None) -> None:
+        self.render_overrides = render_overrides
+        self._lock = threading.Lock()
+        self._m: Any = None
+
+    def _model(self) -> Any:
+        with self._lock:
+            if self._m is None:
+                import mujoco
+
+                from agentic_humanoids.render.config import load_config
+                from agentic_humanoids.render.scene import build_robot_spec
+
+                m = build_robot_spec(load_config(self.render_overrides)).compile()
+                mesh = mujoco.mjtGeom.mjGEOM_MESH
+                geoms = [g for g in range(m.ngeom) if m.geom_type[g] == mesh and m.geom_contype[g] == 0 and m.geom_conaffinity[g] == 0]
+                if not geoms:  # a model without visual-only geoms: draw its mesh geoms
+                    geoms = [g for g in range(m.ngeom) if m.geom_type[g] == mesh]
+                self._geoms = geoms
+                self._bodies = sorted({int(m.geom_bodyid[g]) for g in geoms})
+                self._meshes = sorted({int(m.geom_dataid[g]) for g in geoms})
+                self._d = mujoco.MjData(m)
+                self._mj = mujoco
+                self._m = m
+            return self._m
+
+    def summary(self) -> dict[str, Any]:
+        """Bodies (in the order :meth:`body_poses` returns them), visual geoms (body index into ``bodies``, mesh id,
+        pose in the body frame, rgba) and the meshes (id, vertex / face counts).
+
+        Example: see the class docstring.
+        """
+        m = self._model()
+        import mujoco
+
+        bi = {b: i for i, b in enumerate(self._bodies)}
+        name = lambda t, i: mujoco.mj_id2name(m, t, i) or f"{i}"  # noqa: E731
+        return {"nq": int(m.nq), "bodies": [name(mujoco.mjtObj.mjOBJ_BODY, b) for b in self._bodies],
+                "geoms": [{"body": bi[int(m.geom_bodyid[g])], "mesh": int(m.geom_dataid[g]),
+                           "pos": np.round(m.geom_pos[g], 6).tolist(), "quat": np.round(m.geom_quat[g], 6).tolist(),
+                           "rgba": np.round(m.geom_rgba[g], 3).tolist()} for g in self._geoms],
+                "meshes": [{"id": j, "name": name(mujoco.mjtObj.mjOBJ_MESH, j), "nvert": int(m.mesh_vertnum[j]),
+                            "nface": int(m.mesh_facenum[j])} for j in self._meshes]}  # fmt: skip
+
+    def mesh_bytes(self, mesh_id: int) -> bytes | None:
+        """:func:`encode_mesh` of one drawn mesh (None for any other id: the allow-list is the drawn meshes).
+
+        Example: see the class docstring.
+        """
+        m = self._model()
+        if mesh_id not in self._meshes:
+            return None
+        v0, nv = int(m.mesh_vertadr[mesh_id]), int(m.mesh_vertnum[mesh_id])
+        f0, nf = int(m.mesh_faceadr[mesh_id]), int(m.mesh_facenum[mesh_id])
+        return encode_mesh(m.mesh_vert[v0:v0 + nv], m.mesh_face[f0:f0 + nf])
+
+    def body_poses(self, row: dict[str, Any], decimals: int = 4) -> list[list[float]] | None:
+        """World pose ``[x, y, z, qw, qx, qy, qz]`` of each drawn body for one state row (None if the row has no
+        joint vector).
+
+        Example: see the class docstring.
+        """
+        m = self._model()
+        q = row.get("q")
+        if q is None or row.get("root_pos") is None or row.get("root_quat_wxyz") is None:
+            return None
+        with self._lock:
+            d = self._d
+            d.qpos[:] = 0.0
+            d.qpos[0:3] = row["root_pos"]
+            d.qpos[3:7] = row["root_quat_wxyz"]
+            n = min(len(q), m.nq - 7)
+            d.qpos[7:7 + n] = q[:n]
+            self._mj.mj_kinematics(m, d)
+            out = np.concatenate([d.xpos[self._bodies], d.xquat[self._bodies]], axis=1)
+        return np.round(out, decimals).tolist()
+
+
+class StateRows:
+    """``<run>/state.jsonl`` read incrementally (a live run keeps appending; a line cut off mid-write waits for the
+    next read) with the 3D frame of each row computed once.
+
+    Example:
+        >>> import tempfile
+        >>> d = Path(tempfile.mkdtemp()); p = d / "state.jsonl"
+        >>> _ = p.write_text(json.dumps({"t_sim": 0.1, "objects": {"cube": [1, 0, 0.9, 1, 0, 0, 0]}}) + "\\n{\\"t_sim\\": 0.2")
+        >>> s = StateRows(d); [f["t"] for f in s.frames(None, 0)]           # the half line is not read yet
+        [0.1]
+        >>> _ = open(p, "a").write("}\\n"); [f["t"] for f in s.frames(None, 0)]
+        [0.1, 0.2]
+    """
+
+    def __init__(self, run_dir: str | Path, state_file: str = "state.jsonl") -> None:
+        self.path = Path(run_dir) / state_file
+        self.rows: list[dict[str, Any]] = []
+        self.bytes_read = 0
+        self._pos = 0
+        self._frames: list[dict[str, Any]] = []
+        self._lock = threading.Lock()
+
+    def refresh(self) -> int:
+        """Read the complete new lines; returns how many rows were added.
+
+        Example: see the class docstring.
+        """
+        with self._lock:
+            if not self.path.exists():
+                return 0
+            size = self.path.stat().st_size
+            if size < self._pos:  # rewritten (a rerun into the same folder): start over
+                self.rows, self._frames, self._pos, self.bytes_read = [], [], 0, 0
+            if size == self._pos:
+                return 0
+            with open(self.path, "rb") as f:
+                f.seek(self._pos)
+                chunk = f.read(size - self._pos)
+            end = chunk.rfind(b"\n") + 1
+            n0 = len(self.rows)
+            for line in chunk[:end].splitlines():
+                try:
+                    self.rows.append(json.loads(line))
+                except ValueError:
+                    continue
+            self._pos += end
+            self.bytes_read += end
+            return len(self.rows) - n0
+
+    def frames(self, robot: RobotModel | None, start: int, n_max: int = 100000) -> list[dict[str, Any]]:
+        """3D frames of rows ``start ..`` (at most ``n_max``): ``{"k", "t" (sim s), "tw" (wall s), "vf" (video frame),
+        "b" (body poses or None), "o" (object poses), "a" (attached)}``.
+
+        Example: see the class docstring.
+        """
+        self.refresh()
+        with self._lock:
+            while len(self._frames) < len(self.rows):
+                k = len(self._frames)
+                r = self.rows[k]
+                self._frames.append({"k": k, "t": r.get("t_sim"), "tw": r.get("t_wall"), "vf": r.get("video_frame"),
+                                     "b": None if robot is None else robot.body_poses(r), "o": r.get("objects") or {},
+                                     "a": r.get("attached")})  # fmt: skip
+            return self._frames[max(0, start):max(0, start) + n_max]
+
+    def row_bytes(self) -> float | None:
+        """Mean size of a row on disk (bytes), None before the first row.
+
+        Example:
+            >>> StateRows("/nonexistent").row_bytes() is None
+            True
+        """
+        self.refresh()
+        return None if not self.rows else self.bytes_read / len(self.rows)
+
+
+def scene_spec_for_run(run_dir: str | Path) -> tuple[Any, str | None]:
+    """``(SceneSpec, source)`` of a run: ``<run>/scene.json``, else the configured task's layout rebuilt from the
+    folder name ``<task>_L<layout>_s<seed>``; ``(None, None)`` when neither works.
+
+    Example:
+        >>> scene_spec_for_run("/nonexistent/not_a_task_name")
+        (None, None)
+    """
+    from agentic_humanoids.sim.scenes.base import SceneSpec
+
+    rd = Path(run_dir)
+    p = rd / "scene.json"
+    if p.is_file():
+        try:
+            return SceneSpec(**json.loads(p.read_text())), "scene.json"
+        except Exception:  # noqa: BLE001 - a bad file falls back to the layout
+            pass
+    mt = RUN_NAME.match(rd.name)
+    if mt is None:
+        return None, None
+    try:
+        from agentic_humanoids.orchestrator.pick.config import load_pick_config
+        from agentic_humanoids.orchestrator.pick.scenes import task_scene
+
+        pc = load_pick_config()
+        if mt["task"] not in pc.tasks:
+            return None, None
+        return (task_scene(pc, mt["task"], layout=int(mt["layout"])),
+                f"rebuilt from the run name (task {mt['task']}, layout {mt['layout']})")
+    except Exception:  # noqa: BLE001 - no scene: the view draws the robot only
+        return None, None
+
+
+def scene_for_run(run_dir: str | Path) -> dict[str, Any] | None:
+    """The scene of a run for the 3D view (:func:`scene_spec_for_run`), None when there is none. Returns
+    ``{"name", "source", "prims": SceneSpec.render_objects(), "objects": [{id, class, color, static}]}`` (prims are
+    MuJoCo-style: box half sizes, sphere radius, cylinder radius + half length; world pose).
+
+    Example:
+        >>> scene_for_run("/nonexistent/not_a_task_name") is None
+        True
+    """
+    spec, source = scene_spec_for_run(run_dir)
+    if spec is None:
+        return None
+    return {"name": spec.name, "source": source, "prims": spec.render_objects(),
+            "objects": [{"id": o.object_id, "class": o.class_name, "color": o.color_name, "static": o.static} for o in spec.objects]}
+
+
+def write_scene(run_dir: str | Path, spec: Any) -> Path:
+    """Write ``<run>/scene.json`` (a ``SceneSpec``) for the 3D view.
+
+    Example:
+        >>> import tempfile
+        >>> from agentic_humanoids.sim.scenes.base import SceneSpec, SceneObjectSpec
+        >>> d = Path(tempfile.mkdtemp())
+        >>> _ = write_scene(d, SceneSpec(name="x", objects=[SceneObjectSpec(object_id="a", class_name="box", shape="box",
+        ...                                                                 size=(0.1, 0.1, 0.1), pos=(0.5, 0, 0.9))]))
+        >>> [p["name"] for p in scene_for_run(d)["prims"]], scene_for_run(d)["source"]
+        (['a'], 'scene.json')
+    """
+    p = Path(run_dir) / "scene.json"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps(spec.model_dump(mode="json")))
+    return p

@@ -10,6 +10,8 @@
 /submodules/
 /from_clifford/
 /.claude/
+# three.js copied for offline hosts (configs/ui.yaml sim3d.three_url; see src/agentic_humanoids/ui/README.md)
+/src/agentic_humanoids/ui/static/vendor/
 
 # --- Python / tooling caches and build outputs (anywhere) ---
 __pycache__/

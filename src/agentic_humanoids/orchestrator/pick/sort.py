@@ -248,6 +248,16 @@ class _FallGuardEnv:
     def perceive(self) -> Any:
         return self.env.perceive()
 
+    def perception_tool_names(self) -> list[str]:
+        fn = getattr(self.env, "perception_tool_names", None)
+        return list(fn()) if callable(fn) else []
+
+    def locate(self, phrase: str) -> Any:
+        return self.env.locate(phrase)
+
+    def inspect(self, object_id: str, question: str) -> Any:
+        return self.env.inspect(object_id, question)
+
     def get_state(self) -> dict[str, Any]:
         return self.env.get_state()
 
@@ -289,7 +299,8 @@ def agent_episode_failure(steps: list[dict], sort_res: dict, loop_status: str, s
 
 
 def run_agent_sort(rt: Any, provider: Any, *, seed: int, spawn_xy_yaw, run_dir: str | Path | None = None, reset: bool = True,
-                   instruction: str | None = None, loop_set: list[str] | None = None, on_call: Any = None) -> dict[str, Any]:  # fmt: skip
+                   instruction: str | None = None, loop_set: list[str] | None = None, on_call: Any = None,
+                   perceiver: Any = None, vlm: Any = None) -> dict[str, Any]:  # fmt: skip
     """One sort episode driven by an agent (plan M6): ``provider`` (an :class:`~agentic_humanoids.agent.llm.base.LLMClient`,
     e.g. ``claude_cli``) runs the tool loop (:class:`~agentic_humanoids.agent.loop.AgentLoop`) over
     :class:`~agentic_humanoids.orchestrator.agent_env.SkillToolEnv`: every tool call is one API-2 skill on ``rt``. Which
@@ -298,6 +309,12 @@ def run_agent_sort(rt: Any, provider: Any, *, seed: int, spawn_xy_yaw, run_dir: 
     are merged into the tool notes. Scored by the SortDetector like :func:`run_scripted_sort` (same row keys with the
     same meaning, e.g. ``hand`` = the hand the skill used, ``hand_request`` = the hand asked for; plus ``agent``:
     provider, loop status, every tool call). ``on_call(phase, info)`` is SkillToolEnv's call hook.
+
+    P1 camera grounding: ``perceiver`` (e.g. :class:`~.instruction.SortCameraPerceiver`) replaces the gt perceiver;
+    object skills then target the perceived positions (``sort.perception.target_yaw``: and the perceived box yaw), each
+    step records ``target_source`` and ``target_error_mm`` (perceived vs true centre, evaluation only), and
+    ``perception`` names the perceiver's tier. ``vlm`` enables the ``inspect`` tool (``locate`` needs only the camera);
+    the loop offers them when ``tools.perception_tools`` lists them.
 
     Example (kinematic fake, the deterministic ``mock_loop`` test double):
         >>> from agentic_humanoids.agent.llm.mock_loop import SortPolicyProvider
@@ -326,12 +343,15 @@ def run_agent_sort(rt: Any, provider: Any, *, seed: int, spawn_xy_yaw, run_dir: 
     rd = None if run_dir is None else Path(run_dir)
     lcfg = load_loop_config([*ac.loop_set, *(loop_set or [])])
     lcfg = lcfg.model_copy(update={"tools": lcfg.tools.model_copy(update={"notes": {**lcfg.tools.notes, **ac.notes}})})
-    env = _FallGuardEnv(SkillToolEnv(rt, run_dir=None if rd is None else rd / "calls", seed=seed, on_call=on_call))
+    env = _FallGuardEnv(SkillToolEnv(rt, perceiver, run_dir=None if rd is None else rd / "calls", seed=seed, on_call=on_call,
+                                     target_yaw=bool(perceiver is not None and rt.pcfg.sort.perception.target_yaw), vlm=vlm))  # fmt: skip
     res = AgentLoop(provider, cfg=lcfg).run(instruction or ac.instruction, env)
     steps = [{"skill": c["skill_id"], "object_id": c["object_id"], "arguments": c["arguments"], "status": c["status"],
               "success": bool(c["ok"]), "failure_mode": c.get("failure_mode"), "error": c.get("error"),
               "error_reason": c.get("error_reason"), "hand": c.get("hand"),
-              "hand_request": (c.get("arguments") or {}).get("hand"), "container_reason": c.get("container_reason"), "metrics": {k: v for k, v in (c.get("metrics") or {}).items()
+              "hand_request": (c.get("arguments") or {}).get("hand"), "container_reason": c.get("container_reason"),
+              "target_source": c.get("target_source"), "target_error_mm": c.get("target_error_mm"),
+              "metrics": {k: v for k, v in (c.get("metrics") or {}).items()
                                                                  if isinstance(v, (int, float, str, bool)) or v is None}}
              for c in env.env.calls]  # fmt: skip
     if rd is not None:
@@ -339,6 +359,9 @@ def run_agent_sort(rt: Any, provider: Any, *, seed: int, spawn_xy_yaw, run_dir: 
         (rd / "loop.json").write_text(json.dumps(res.model_dump(mode="json"), indent=1, default=str))
     ep = _finish(rt, steps, env.fell, ws, p_start, [], t0,
                  lambda sres: agent_episode_failure(steps, sres, res.status, res.stop_reason))
+    if perceiver is not None:
+        ep["perception"] = str(getattr(perceiver, "tier", type(perceiver).__name__))
+    ep["perception_calls"] = list(getattr(env.env, "perception_calls", []))
     ep["agent"] = {"provider": getattr(provider, "name", None), "model": getattr(provider, "model", None),
                    "instruction": instruction or ac.instruction, "loop_status": res.status, "stop_reason": res.stop_reason,
                    "summary": res.summary, "n_tool_calls": res.n_tool_calls, "n_failures": res.n_failures,
