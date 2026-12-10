@@ -53,6 +53,7 @@ def main() -> None:
     ap.add_argument("--slack-m", type=float, default=0.0, help="extra band lowering once the feet carry the robot")
     ap.add_argument("--slack-on-trigger", action="store_true", help="add --slack-m only when <band-trigger>.slack exists")
     ap.add_argument("--print-every", type=int, default=10, help="status line every N x 0.1 s (10 = 1 Hz)")
+    ap.add_argument("--hand-mass", default=None, help="optional: wrist-mass JSON (inspire_hand_mass.py); absent = upstream model")
     a = ap.parse_args()
     cfg = ArgsConfig(interface=a.interface, enable_onscreen=False, enable_offscreen=False)
     wbc = cfg.load_wbc_yaml()
@@ -60,6 +61,10 @@ def main() -> None:
     sim = SimWrapper(robot_model=instantiate_g1_robot_model(), env_name=cfg.env_name, config=wbc,
                      onscreen=False, offscreen=False, enable_image_publish=False).sim
     env = sim.sim_env
+    if a.hand_mass:  # opt-in (HD-05): the Inspire hands' mass on the wrists; see inspire_hand_mass.py next to this file
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        from inspire_hand_mass import apply_file
+        print(apply_file(env.mj_model, env.mj_data, a.hand_mass), flush=True)
     steps = [0]
     orig = env.sim_step
 

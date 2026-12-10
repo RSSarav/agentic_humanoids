@@ -1,0 +1,20 @@
+{
+ "scenario": "out_of_reach",
+ "generator": "agentic_humanoids.ui.demo_episode.run_demo_episode",
+ "env": "DemoSortWorld = agent.fake_sort.FakeSortExecutor (pure Python, no physics, no motion) + skill events",
+ "provider": "narrated_mock_loop",
+ "cassette": null,
+ "instruction": "Sort the cubes into the buckets by colour.",
+ "injected_failure": {
+  "skill": "place",
+  "object_id": "bucket_green",
+  "error_code": "TARGET_UNREACHABLE",
+  "failure_mode": "out_of_reach"
+ },
+ "status": "done",
+ "n_tool_calls": 9,
+ "n_failures": 1,
+ "n_sorted": 3,
+ "n_events": 54,
+ "invariants": "ok"
+}

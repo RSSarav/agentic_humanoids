@@ -109,6 +109,10 @@ def wrap_lines(lines: Sequence[Any], max_w: float, measure: Callable[[str], floa
         ['t = 1.00 s   skill: place(basket)', 'phase: place']
         >>> [ln.text for ln in wrap_lines([BannerLine("ATTACHED: cube_red (sim weld)", "attached")], 12, len)]
         ['ATTACHED:', 'cube_red', '(sim weld)']
+        >>> [ln.text for ln in wrap_lines(["a-long-field   b-long-field   c"], 13, len)]
+        ['a-long-field', 'b-long-field', 'c']
+        >>> [ln.text for ln in wrap_lines(["abcdefghij klm   n"], 10, len)]
+        ['abcdefghij', 'klm n']
     """
     out: list[BannerLine] = []
     for ln in normalize_lines(lines):
@@ -120,7 +124,9 @@ def wrap_lines(lines: Sequence[Any], max_w: float, measure: Callable[[str], floa
             if len(parts) > 1 and all(measure(p) <= max_w for p in parts):
                 break
         cur = ""
-        for p in parts:
+        for p in (p.strip() for p in parts):
+            if not p:  # a wider separator split on single spaces leaves empty pieces
+                continue
             cand = p if not cur else cur + sep + p
             if cur and measure(cand) > max_w:
                 out.append(BannerLine(cur, ln.style))
@@ -147,8 +153,9 @@ def burn_banner(img: np.ndarray, lines: Sequence[Any], font_px: int = 0, source:
                 record: Any = None) -> np.ndarray:
     """Draw ``lines`` top-left on a translucent dark strip and ``source`` bottom-right; returns a new uint8 array.
 
-    Lines wider than the image are wrapped (:func:`wrap_lines`), so the banner fits every panel of a composite; the
-    font shrinks (down to ``font_min_px``) only when one word alone is wider than the image.
+    Lines wider than the image are wrapped (:func:`wrap_lines`), so the banner fits every panel of a composite. With
+    the automatic font size (``font_px`` = 0) the font also shrinks (down to ``font_min_px``) when one word alone is
+    wider than the image; an explicit ``font_px`` > 0 is always honoured (such a word is then clipped at the edge).
 
     ``record`` (``settings.RecordConfig``, default ``RecordConfig()``) gives the line colours (``banner_colors``) and the
     font floor (``font_min_px``).
@@ -170,12 +177,12 @@ def burn_banner(img: np.ndarray, lines: Sequence[Any], font_px: int = 0, source:
     px = font_px_for(h, font_px, record.font_min_px)
     layer = Image.new("RGBA", im.size, (0, 0, 0, 0))
     d = ImageDraw.Draw(layer)
-    while True:  # wrap to the image width; shrink the font only if a single word is still too wide
+    while True:  # wrap to the image width; shrink an automatic font only if a single word is still too wide
         f = _font(px)
         pad, gap = max(3, px // 4), max(2, px // 6)
         max_w = im.width - 2 * pad - 2
         wrapped = wrap_lines(lines, max_w, lambda s: d.textlength(s, font=f))
-        if px <= record.font_min_px or all(d.textlength(ln.text, font=f) <= max_w for ln in wrapped):
+        if font_px > 0 or px <= record.font_min_px or all(d.textlength(ln.text, font=f) <= max_w for ln in wrapped):
             break
         px -= 1
     lines = wrapped
