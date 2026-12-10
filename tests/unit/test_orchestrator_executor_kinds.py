@@ -116,6 +116,12 @@ KNOWN_KIND_DIFFERENCES = {
     "rotate_wrist": ("mechanical", None),
     "place": (None, "engineered_place"),
     "return_to_ready": (None, "ready"),
+    # M14 data-only skills: generated and accepted through scripts/orchestrator/m14_skills_run.py; no API-2 dispatch
+    # yet (configs/skill_semantics.yaml keeps them away from the agent: deployment_only)
+    "squat": ("free_motion", None),
+    "punch": ("generated_reach", None),
+    "press_table": ("generated_reach", None),
+    "place_generated": ("generated_reach", None),
 }
 
 
