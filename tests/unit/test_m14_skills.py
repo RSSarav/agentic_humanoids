@@ -3,7 +3,7 @@
 Each skill is a catalogue entry + a constraint preset + a ``profiles.yaml`` bundle made of existing profile names: no
 skill id appears in Python code, the presets build the windows they document, every new targeted bundle pins the
 generic DreamControl implementation, and API-1 serves each skill end to end with the CPU ``FakeGenerator``.
-The IK ``place`` (orchestrator.pick) is untouched: ``place`` is still not a catalogue skill.
+The IK ``place`` (orchestrator.pick) is untouched: its catalogue entry (G1) still dispatches to ``engineered_place``.
 """
 
 from __future__ import annotations
@@ -43,7 +43,7 @@ def test_skills_are_catalogue_entries_with_existing_profiles():
     # the targeted bundles run the generic path whatever generator_impl says (the legacy engines know press/pick only)
     assert [bundle_for(s)[1].impl for s in M14[1:]] == ["generic"] * 3 and bundle_for("squat")[1].impl is None
     assert all(prof.bundles[b].impl is None for b in ("press_approach", "press_stand", "pick_side_stand", "free"))
-    assert "place" not in cat.skills        # the IK place stays the orchestrator's (not replaced)
+    assert cat.skills["place"].executor.kind == "engineered_place"   # the IK place stays the orchestrator's (not replaced)
 
 
 def test_presets_build_the_documented_windows():
