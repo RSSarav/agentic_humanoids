@@ -469,6 +469,17 @@ execute_skill(SkillRequest(skill_id="free_motion", options={"text": "a person wa
   the `t_sort_probe` scene (spawn 0.7 m further back than the pick runs, so whole-body motions clear the table), an
   Isaac RTX video for `video_seeds`, and one live-agent run of `agent_instruction`.
 
+**Isaac results (clifford, 2026-12-10, one GPU shared by the API-1 server and Isaac, K = 4 candidates, live mode,
+`runs/orchestrator/free_motion/v1`).** 5 prompts x 3 seeds: 12/15 tracked to the end without a fall (0 falls); the 3
+failures are all "a person squats down and stands back up", where API-1 rejected all 4 candidates of every seed
+(NO_FEASIBLE_CANDIDATE, adapter `validation:PENETRATION`), so nothing reached SONIC. Root-relative MPJPE over the 12
+tracked runs: mean 19.0 mm, median 17.9 mm (8.6-38.6); per prompt (mean of 3): wave right hand 13.9, bow 22.2, raise
+both arms 27.7, clap 12.1 mm. Global MPJPE: median 48.2 mm (15.3-623.1; SONIC does not track root position). API-1
+time per request (HTTP, K = 4, after a warm-up): median 21.2 s. Live agent (`claude_cli`, instruction "Wave with your
+right hand.", tools `pick_side_table`, `place`, `free_motion`): Claude called `free_motion(text="a person waves with the
+right hand")`, SUCCEEDED (no fall, root-relative MPJPE 10.8 mm), then `done`; 2 tool calls. Prompt fidelity (does the
+motion show the text) was not measured; look at the videos.
+
 ## Run directory (080)
 `result.json` (ExecutionResult/TaskResult), `plan.json`, `approach.json`, `motion_reach.npz` / `motion_approach<k>.npz`
 (CanonicalMotion), `telemetry.npz` (per step: pelvis pose, q, tracker `q_ref`, hand press tips, wrist poses, cap
