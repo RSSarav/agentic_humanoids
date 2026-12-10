@@ -198,6 +198,57 @@ scp scripts/real/robot/run_real.sh <AH_ROBOT>:<AH_ROBOT_DIR>/run_real.sh
 On the robot, SONIC (policy, encoder and planner) runs on the Orin's GPU through TensorRT; the CPU runs the 50 Hz
 control loop around it.
 
+## Live UI: chat with the robot from the Legion (one command)
+
+The same pipeline as stages 3-5, driven from a browser chat on the planning laptop (the Legion, `AH_SERVER=local`,
+cabled to the robot network). Start it with one command from the repository root:
+
+```bash
+.envs/sonic/bin/python -m agentic_humanoids.ui --real            # the real robot
+.envs/sonic/bin/python -m agentic_humanoids.ui --real --dry-run  # no robot: synthetic (or recorded) frames, nothing sent
+```
+Then open http://localhost:8200 (another machine: `ssh -N -L 8200:localhost:8200 <legion>`). What the page does:
+
+* **Chat (left)**: type a command ("touch the orange box") and press Send (Enter). Each command is one run in
+  `runs/real/ui_<YYYYmmdd_HHMMSS>/` (a normal plan folder: `g1_task.sh push|stream|review` work on it), and the chat
+  keeps every earlier command above it. In order, the chat shows: the capture; the **perceive** card with the
+  **sensor cards** (head camera frame with the HSV masks, mask boxes, projected centres and the 3D position each
+  object got; the `rt/lowstate` reading: pelvis height, tilt, feet, IMU quaternion, 29 joint angles); the prompt sent
+  to Claude and Claude's plan and reasoning; one card per plan step with its stages (plan geometry -> DreamControl
+  API-1 with the text it sampled -> export + gantry checks -> **sim gate**) and its result; the **execute** card
+  (push / stream, or why nothing was sent); the verdict. Sensor reads Claude makes itself (`read_sensor`, the
+  `perception.sensors` registry) appear as the same `sensor_call` cards.
+* **Approval mode** (header button, ON by default: `configs/ui.yaml` `real.approval_default`): the run stops before
+  the capture, before each plan step and before sending the plan to the robot, and the chat shows an approval card
+  (tool + arguments, Claude's plan text, the target as perceived, the DreamControl text, the sim-gate result, the
+  command that will run). **Approve** continues; **Reject** (with an optional note) is returned to Claude as a
+  structured "user rejected" result and it re-plans with the note (at most 2 times). The gate is in the run process
+  (`real.approval`), not in the browser: a run waits even with no page open. Switching the mode OFF lets a waiting
+  step through.
+* **Quick actions** (above the chat box; `configs/real/quick_actions.yaml`): **Stand** runs the existing
+  `g1_task.sh start` (WALK=1 controller: the robot goes to the policy's standing pose; no reference motion, so the
+  sim gate has nothing to check, which the card says). **Raise right arm** builds a short joint-space reference from
+  the bank stance to the configured right-arm targets (min-jerk ramp, hold), exported and checked like a press, then
+  sim-gated, approved and pushed / streamed like any plan. Both go through approval mode. The arm targets are a first
+  guess: check the sim gate's video before approving the execution.
+* **Robot head camera (right)**: the D435i colour image, continuously (MJPEG at `real.camera_fps`, default 5 fps).
+* **Stop run** kills the run process (its process group only).
+
+After a ready plan the run does `real.execute` (default `push`: copy to the robot and print the stream command;
+`stream`: push and play it in a running STREAM=1 controller, the robot MOVES). Set `--set real.execute=stream` only
+when the controller is running and you hold the E-stop.
+
+**One RealSense user.** The head camera comes from `rs_stream_server.py` on the robot PC2 (D435i colour JPEG + aligned
+16-bit depth PNG over TCP; many clients): set `AH_ROBOT_RS_HOST` / `AH_ROBOT_RS_PORT` in `configs/real/hosts.env`.
+The page's panel and each run's perception frame are two clients of that stream (`real.head_camera`), so nothing
+else opens the camera; the joint state comes from `g1_task.sh capture-lowstate` (ssh, read-only). Without
+`AH_ROBOT_RS_HOST`, the panel polls `cam_stream.py` (`AH_ROBOT_CAM_URL`, new `/color.jpg` route) and the capture is
+`g1_task.sh capture` (which uses cam_stream's snapshot when it runs).
+
+**Dry run first.** `--real --dry-run` needs nothing but this checkout: the frame is the synthetic scene, or
+`--set real.dry_run_frames=runs/real/<an earlier capture>` for a recorded `rgbd.npz` (+ `lowstate.npz`); no deploy
+writer, no sim gate, nothing is sent. Approval cards, sensor cards and the event stream are the same as for real.
+
 ## 4. Step by step, with a check after each stage
 
 Do the stages in order. Each one says what to run, what it should print, and what must be true before you go on. If
