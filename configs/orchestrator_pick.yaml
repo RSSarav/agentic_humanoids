@@ -26,6 +26,17 @@ skills:                         # API-2 skill id -> execution profile (anything 
 motion_source:                  # API-1 (step 1 pick generation) as the reference source
   transport: library            # library = in-process motiongen.api.generate_motion | http = API-1 service (live diffusion)
   mode: bank_only               # bank_only (pick bank runs/motiongen/bank_pick/v1, 1-7 s in the sonic env) | cache_first | live
+  #                               live generation in the sort (wave6): --set motion_source.mode=live motion_source.transport=http
+  #                               (+ motion_source.url=http://127.0.0.1:<port> of services/motiongen_server/start_server.sh)
+  fallback: none                # none = a failed live / cache_first request fails the pick (default; no silent fallback)
+  #                               bank_only = one re-request from the pick bank on an error in fallback_on; the result says
+  #                               so (provenance.extra.api1.fallback, skill_result why.motion_fallback, tool result motion)
+  fallback_on: [SERVICE_UNAVAILABLE, TIMEOUT, GENERATION_FAILED, NO_FEASIBLE_CANDIDATE, INTERNAL]
+  per_skill:                    # wave6: per-skill num_candidates (K of a live request) / timeout_s (client deadline);
+    pick_side_table: {num_candidates: 2, timeout_s: 1800.0}   # unset = the values above. Live generation on a loaded
+    pick_ground: {num_candidates: 2, timeout_s: 1800.0}       # clifford took minutes per request (measured, see
+    #                                                           src/agentic_humanoids/orchestrator/pick/README.md "Live
+    #                                                           DreamControl"); cache_first serves a repeated request at once
   variant: stand                # pick_side_table variant requested after the approach (stand-in-place = main table mode)
   url: null                     # http: null = $AH_MOTIONGEN_URL or http://127.0.0.1:8765
   timeout_s: 900.0
@@ -453,6 +464,8 @@ sort:                           # sort scene (orchestrator.pick.scenes.sort_scen
   final_hold_s: 1.5             # hold after the last return_to_ready before the SortDetector is read (cubes settle)
   agent:                        # sort_run.py --agent <provider>: the agent drives the sort (plan M6, run_agent_sort); no scripted recovery
     instruction: "Sort the cubes into the buckets by colour."
+    motion_prompt: auto         # wave6: pick_side_table's optional motion_prompt tool argument (the agent's text for DreamControl);
+    #                             auto = offered only when motion_source generates live (mode live / cache_first) | true | false
     loop_set:                   # configs/agent/loop.yaml overrides (the Isaac sort profile)
       - "tools.skills=[pick_side_table,place,return_to_ready,shift_stance]"
       - "tools.skill_options=true"            # pick hand, place release_height_m / release_point

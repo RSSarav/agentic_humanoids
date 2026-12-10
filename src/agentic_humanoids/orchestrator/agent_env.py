@@ -55,6 +55,7 @@ from typing import Any
 import numpy as np
 
 from agentic_humanoids.agent.loop import ToolResult
+from agentic_humanoids.orchestrator.pick.motion_source import motion_facts, motion_record
 from agentic_humanoids.schemas import ExecutionResult, ExecutionStatus, SkillRequest
 
 __all__ = ["SkillToolEnv", "WRIST_RESULT_KEYS", "wrist_angles_deg"]
@@ -227,7 +228,8 @@ class SkillToolEnv:
                            "error_reason": None if res.error is None else (res.error.detail or {}).get("reason"),
                            "failure_mode": (res.provenance.extra or {}).get("failure_mode"), "ok": ok,
                            "metrics": dict(res.metrics),
-                           "grasp_mode": (res.provenance.extra or {}).get("grasp_mode"), **_facts(res.provenance.extra or {})})  # fmt: skip
+                           "grasp_mode": (res.provenance.extra or {}).get("grasp_mode"), **_facts(res.provenance.extra or {}),
+                           **motion_record(res.provenance.extra or {})})  # fmt: skip
         if self.on_call is not None:
             self.on_call("end", {**info, "ok": ok, "status": res.status.value, "message": out.message})
         return out
@@ -249,6 +251,9 @@ class SkillToolEnv:
         data: dict[str, Any] = {"state": self.get_state(), "status": res.status.value,
                                 "metrics": {k: res.metrics[k] for k in _METRIC_KEYS if res.metrics.get(k) is not None},
                                 **_facts(ex)}  # fmt: skip
+        motion = motion_facts(ex)
+        if motion:
+            data["motion"] = motion
         if ex.get("grasp_mode"):
             data["grasp_mode"] = ex["grasp_mode"]
         if ex.get("failure_mode"):

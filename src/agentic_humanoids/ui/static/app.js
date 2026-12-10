@@ -205,10 +205,13 @@ if (typeof document !== "undefined") (function page() {
     const path = [];
     if (card.ev.catalogue_ref || tw.catalogue_ref) path.push("catalogue " + (card.ev.catalogue_ref || tw.catalogue_ref));
     if (sw.executor || tw.executor_kind) path.push("executor " + (sw.executor || tw.executor_kind));
-    if (sw.motion_source) path.push("motion " + sw.motion_source);
+    if (sw.motion_source) path.push("motion " + sw.motion_source + (sw.motion_mode && sw.motion_mode !== sw.motion_source ? " (asked " + sw.motion_mode + ")" : ""));
     if (sw.handler || tw.handler) path.push("handler " + (sw.handler || tw.handler));
     if (card.sr && card.sr.grasp_mode) path.push("grasp " + card.sr.grasp_mode);
     if (path.length) w.appendChild(el("div", "path", "Handled by: " + path.join(" → ")));
+    if (sw.motion_text) w.appendChild(el("div", "path", "DreamControl text (" + (sw.motion_text_source === "request" ? "the agent's motion_prompt" : "catalogue") + "): " + sw.motion_text));
+    if (sw.motion_prompt && !sw.motion_prompt.applied) w.appendChild(el("div", "path", "motion_prompt not applied: " + sw.motion_prompt.reason));
+    if (sw.motion_fallback) w.appendChild(el("div", "path", "bank fallback after " + sw.motion_fallback.error + " (" + sw.motion_fallback.from_mode + " request failed)"));
   }
 
   function renderDetails(card) {
@@ -373,7 +376,14 @@ if (typeof document !== "undefined") (function page() {
       case "skill_result": if (card) { card.sr = ev; card.extra.push(ev); } break;
       case "detector_status": { const c = addDetector(ev); if (card) { card.dets.appendChild(c); card.extra.push(ev); } break; }
       case "generation_status":
-        if (card) { card.progress.textContent = "generating motion: " + ev.stage + " (" + ev.elapsed_s.toFixed(0) + " s)"; card.progress.classList.remove("hidden"); }
+        if (card) {
+          card.extra.push(ev);
+          const how = (ev.mode ? ev.mode : "") + (ev.source ? " -> " + ev.source : "") + (ev.fallback ? " (bank fallback)" : "");
+          card.progress.textContent = "DreamControl motion " + ev.stage + (how ? " [" + how + "]" : "") + " (" + ev.elapsed_s.toFixed(0) + " s)";
+          card.progress.classList.remove("hidden");
+          // the text DreamControl sampled from (wave6): the agent's motion_prompt or the catalogue text
+          if (ev.stage !== "requested" && ev.text) card.dets.appendChild(chip("DreamControl text (" + (ev.prompt_source === "request" ? "from the agent" : "catalogue") + "): " + ev.text));
+        }
         break;
       case "motion_progress":
         if (card) { card.progress.textContent = ev.source + " motion, frame " + ev.frame + "/" + ev.n_frames + (ev.phase ? " · " + ev.phase : ""); card.progress.classList.remove("hidden"); }
