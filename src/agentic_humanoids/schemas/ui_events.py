@@ -289,16 +289,23 @@ class PerceptionResult(EventBase):
 
 class GenerationStatus(EventBase):
     """API-1 progress (``stage``: queued / sampling / retarget / done; reserved for the motion-generation emit point).
+    ``text`` is the DreamControl text prompt when the call has one, ``prompt_source`` where it came from (e.g.
+    ``skill_template``, ``agent``); both optional.
 
     Example:
         >>> GenerationStatus(run_id="r", seq=8, t_wall=0.0, skill="pick_side_table", stage="sampling", elapsed_s=12.0).stage
         'sampling'
+        >>> GenerationStatus(run_id="r", seq=9, t_wall=0.0, skill="free_motion", stage="sampling", elapsed_s=3.0,
+        ...                  text="a person waves", prompt_source="agent").text
+        'a person waves'
     """
 
     kind: Literal["generation_status"] = "generation_status"
     skill: str
     stage: str
     elapsed_s: float = Field(ge=0.0)
+    text: str | None = None
+    prompt_source: str | None = None
 
 
 class MotionProgress(EventBase):

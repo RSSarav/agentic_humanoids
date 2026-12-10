@@ -40,7 +40,7 @@ from agentic_humanoids.common.events import default_events_config as _caps
 
 __all__ = ["stage_fields", "resample", "FrameIndex", "load_telemetry", "track_numbers", "pick_stages", "place_stages",
            "generic_stages", "stages_for_result", "perception_stages", "running_stage", "emit_stages", "video_cameras",
-           "live_frame_index", "result_stages"]  # fmt: skip
+           "live_frame_index", "result_stages", "dc_text"]  # fmt: skip
 
 #: G1 29-DoF (MuJoCo order) arm joint indices per hand (``schemas.g1.G1_JOINT_NAMES``: 15-21 left, 22-28 right)
 ARM_IDX = {"left": list(range(15, 22)), "right": list(range(22, 29))}
@@ -268,6 +268,25 @@ def _extra(res: dict[str, Any]) -> dict[str, Any]:
     return ((res.get("provenance") or {}).get("extra")) or {}
 
 
+def dc_text(api1: dict[str, Any] | None) -> tuple[str, dict[str, Any]]:
+    """The DreamControl text prompt of an API-1 call, when the call recorded one (``extra.api1.text`` and
+    ``prompt_source``, e.g. ``skill_template`` / ``agent``; the live-DC path): ``(summary prefix, numbers)``; both
+    empty when absent, so older results are unchanged.
+
+    Example:
+        >>> dc_text({"text": "a person reaches for a cube on the table", "prompt_source": "skill_template"})
+        ('text "a person reaches for a cube on the table" (skill_template); ', {'text': 'a person reaches for a cube on the table', 'prompt_source': 'skill_template'})
+        >>> dc_text({"source": "bank"})
+        ('', {})
+    """
+    a1 = api1 or {}
+    t = a1.get("text")
+    if not isinstance(t, str) or not t.strip():
+        return "", {}
+    ps = a1.get("prompt_source")
+    return f'text "{t.strip()}"' + (f" ({ps})" if ps else "") + "; ", {"text": t.strip(), **({"prompt_source": ps} if ps else {})}
+
+
 def _status(ok: bool | None) -> str:
     return "skipped" if ok is None else ("ok" if ok else "failed")
 
@@ -352,8 +371,9 @@ def pick_stages(res: dict[str, Any], tel: dict[str, np.ndarray] | None = None, f
         summ = (f"{how}; " + (f"bank clip {a1['bank_distance_m'] * 100:.1f} cm from the target" if a1.get("bank_distance_m") is not None else
                               f"{len(cands)} candidates, chose #{a1.get('selected_index')}" if cands else "")
                 if ok else f"no motion: {err.get('code')} {((err.get('detail') or {}).get('reason')) or ''}")  # fmt: skip
-        out.append(S("generate", "ok" if ok else "failed", title="DreamControl motion (API-1)", summary=summ.strip("; "),
-                     numbers={"source": src, "profile": a1.get("profile"), "variant": a1.get("variant"),
+        tx, txn = dc_text(a1)
+        out.append(S("generate", "ok" if ok else "failed", title="DreamControl motion (API-1)", summary=(tx + summ).strip("; "),
+                     numbers={**txn, "source": src, "profile": a1.get("profile"), "variant": a1.get("variant"),
                               "target_rb": a1.get("target_rb"), "target_waypoint": a1.get("target_waypoint"),
                               "bank_distance_m": a1.get("bank_distance_m"), "n_candidates": len(cands) or None,
                               "selected_index": a1.get("selected_index"), "generation_s": a1.get("generation_s", tm.get("generation_s")),
@@ -628,8 +648,8 @@ def generic_stages(res: dict[str, Any], tel: dict[str, np.ndarray] | None = None
     a1 = ex.get("api1") or {}
     if a1:
         out.append(stage_fields(sk, "generate", "ok" if a1.get("state") == "SUCCEEDED" else "failed", request_id=rid,
-                                title="DreamControl motion (API-1)", summary=f"source {a1.get('source')}",
-                                numbers={k: a1.get(k) for k in ("source", "profile", "variant", "target_rb", "bank_distance_m", "generation_s")},
+                                title="DreamControl motion (API-1)", summary=dc_text(a1)[0] + f"source {a1.get('source')}",
+                                numbers={**dc_text(a1)[1], **{k: a1.get(k) for k in ("source", "profile", "variant", "target_rb", "bank_distance_m", "generation_s")}},
                                 source=a1.get("source")))  # fmt: skip
     nums, ser = track_numbers(call_rows(tel, t_start), ex.get("hand"), n_max)
     if nums:

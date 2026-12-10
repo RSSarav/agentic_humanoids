@@ -218,6 +218,12 @@ function sensorValueRows(values) {
   return rows;
 }
 
+// The progress line of a generation_status event; the DreamControl text prompt (and where it came from) when present.
+function generationLine(ev) {
+  const t = ev.text ? ' "' + ev.text + '"' + (ev.prompt_source ? " (" + ev.prompt_source + ")" : "") : "";
+  return "generating motion" + t + ": " + ev.stage + " (" + Number(ev.elapsed_s || 0).toFixed(0) + " s)";
+}
+
 // The badge line of a sensor call: sensor (kind) · tool · backend · privileged · duration.
 function sensorHeader(ev) {
   return [ev.sensor + (ev.sensor_kind && ev.sensor_kind !== ev.sensor ? " (" + ev.sensor_kind + ")" : ""), "by " + ev.tool,
@@ -258,7 +264,7 @@ function seriesPlots(series) {
 
 const Helpers = { fmtValue, callParts, callSignature, errorDetails, verdictOf, toCanvas, stateRowAt, yawOfWxyz, deciderLabel,
   perceivedToWorld, skillLabel, instructionOf, toolResultLine, fmtChars, STAGE_ORDER, mergeStage, closeRunningStages, sourceBadge, stageImageUrl,
-  sparkPoints, seriesPlots, overlayOps, sensorValueRows, sensorHeader, OVERLAY_KINDS };
+  sparkPoints, seriesPlots, overlayOps, sensorValueRows, sensorHeader, OVERLAY_KINDS, generationLine };
 if (typeof module !== "undefined" && module.exports) module.exports = Helpers;
 
 // ------------------------------------------------------------------------------------------------------- page
@@ -917,7 +923,7 @@ if (typeof document !== "undefined") (function page() {
         break;
       case "detector_status": { const c = addDetector(ev); if (card) { card.dets.appendChild(c); card.extra.push(ev); } break; }
       case "generation_status":
-        if (card) { card.progress.textContent = "generating motion: " + ev.stage + " (" + ev.elapsed_s.toFixed(0) + " s)"; card.progress.classList.remove("hidden"); }
+        if (card) { card.progress.textContent = generationLine(ev); card.progress.classList.remove("hidden"); }
         break;
       case "motion_progress":
         if (card) { card.progress.textContent = ev.source + " motion, frame " + ev.frame + "/" + ev.n_frames + (ev.phase ? " · " + ev.phase : ""); card.progress.classList.remove("hidden"); }

@@ -96,6 +96,10 @@ Stages per skill (from the `ExecutionResult` and the call's `telemetry.npz`; `or
 | perception (`perceive` / `locate` / `inspect`) | perceive, segment, localize; wording and source badge follow the backend (below) |
 | any other skill | generate (if it used API-1), track (if it has telemetry), execute (metrics) |
 
+When the API-1 call recorded a DreamControl text prompt (`extra.api1.text`, `prompt_source`; the live-DC path),
+the `generate` stage leads with it and lists both; a `generation_status` event's `text` / `prompt_source` show in the
+card's progress line. Without them nothing changes.
+
 In live mode, `generate` and `track` appear as `running` chips while API-1 and SONIC are working. The final stages
 then replace them, before the call's `detector_status` / `skill_result`. A marker that no final stage replaces (the
 call raised after it, e.g. before API-1 answered) is closed twice over: `execute_skill` emits a `failed` stage for it

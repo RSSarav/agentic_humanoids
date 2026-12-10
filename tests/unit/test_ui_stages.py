@@ -454,3 +454,31 @@ def test_stage_caps_come_from_the_events_config():
     res = {"request_id": "g", "skill_id": "wave", "status": "SUCCEEDED", "metrics": {f"m{i}": i for i in range(40)}}
     ex = stages_for_result(res)[-1]
     assert ex["stage"] == "execute" and len(ex["numbers"]) == c.stage_numbers_max
+
+
+def test_generate_stage_shows_the_dreamcontrol_text_when_recorded():
+    """live-DC records extra.api1.text + prompt_source; without them the generate stage is as before."""
+    plain = [s for s in pick_stages(PICK) if s["stage"] == "generate"][0]
+    assert "text" not in plain["numbers"] and not plain["summary"].startswith("text")
+    dc = json.loads(json.dumps(PICK))
+    dc["provenance"]["extra"]["api1"] |= {"text": "a person reaches for the red cube", "prompt_source": "skill_template"}
+    g = [s for s in pick_stages(dc) if s["stage"] == "generate"][0]
+    assert g["summary"].startswith('text "a person reaches for the red cube" (skill_template); ')
+    assert (g["numbers"]["text"], g["numbers"]["prompt_source"]) == ("a person reaches for the red cube", "skill_template")
+    gen = {"request_id": "q", "skill_id": "free_motion", "status": "SUCCEEDED",
+           "provenance": {"extra": {"api1": {"state": "SUCCEEDED", "source": "live", "text": "a person waves"}}}}
+    s = [x for x in stages_for_result(gen) if x["stage"] == "generate"][0]
+    assert s["summary"] == 'text "a person waves"; source live' and "prompt_source" not in s["numbers"]
+    ev = parse_event({"kind": "generation_status", "run_id": "r", "seq": 0, "t_wall": 0.0, "skill": "free_motion",
+                      "stage": "sampling", "elapsed_s": 2.0, "text": "a person waves", "prompt_source": "agent"})
+    assert ev.text == "a person waves"
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_generation_progress_line_in_node():
+    js = ROOT / "src" / "agentic_humanoids" / "ui" / "static" / "app.js"
+    code = (f"const H = require({json.dumps(str(js))});"
+            "console.log(JSON.stringify([H.generationLine({stage: 'sampling', elapsed_s: 12.4}),"
+            "H.generationLine({stage: 'sampling', elapsed_s: 3, text: 'a person waves', prompt_source: 'agent'})]));")  # fmt: skip
+    out = json.loads(subprocess.run(["node", "-e", code], capture_output=True, text=True, check=True).stdout)
+    assert out == ["generating motion: sampling (12 s)", 'generating motion "a person waves" (agent): sampling (3 s)']
