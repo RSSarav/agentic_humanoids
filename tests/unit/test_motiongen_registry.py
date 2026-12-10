@@ -14,7 +14,8 @@ from agentic_humanoids.motiongen.registry import SkillSpec, load_registry
 REPO = Path(__file__).resolve().parents[2]
 UPSTREAM = REPO / "submodules/DreamControl/TrajGen/utils/text_control_example.py"
 IDS = {"press_button", "press_button_stand", "reach", "kick_ball", "sit", "pick_side_table", "pick_top_table",
-       "pick_ground", "play_motion", "walk_to", "rotate_wrist", "free_motion"}
+       "pick_ground", "play_motion", "walk_to", "rotate_wrist", "free_motion",
+       "squat", "punch", "press_table", "place_generated"}   # + the M14 data-only skills
 # shipped clip (named_clip) / SONIC planner walk / mechanical wrist rotation (orchestrator.wrist): nothing is generated
 GENERATED = IDS - {"play_motion", "walk_to", "rotate_wrist"}
 
@@ -51,7 +52,7 @@ def test_agent_list_default_and_experimental():
 def test_prompts_match_upstream_verbatim():
     src = UPSTREAM.read_text()
     for s in load_registry().list():
-        if not s.generates or s.target_kind == "none":  # play_motion / walk_to / rotate_wrist; free_motion: text per request
+        if not s.generates or s.skill_id == "free_motion":  # play_motion / walk_to / rotate_wrist; free_motion: text per request
             assert s.text_prompt is None
         elif s.status in ("supported", "experimental") or s.skill_id in ("kick_ball", "sit"):
             assert s.text_prompt and f"'{s.text_prompt}'" in src, (s.skill_id, s.text_prompt)

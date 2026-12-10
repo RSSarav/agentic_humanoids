@@ -38,6 +38,11 @@ hint_frame:
     press_button_stand:
       profile: file
       calibration_file: configs/motiongen/calib_press_button_stand.yaml
+    # M14 (scripts/motiongen/m14_probe.py, runs/motiongen/m14_probe/v1, 3 seeds x K=8 per map, median pre-IK contact error):
+    # punch keeps the global identity map (138 mm; x1.32 put the fist 316 mm off and the IK refused 17/24), press_table and
+    # place_generated scale the target by SMPL/G1 height 1.74/1.32 (press 63 mm vs 118 mm identity, place 136 vs 159 mm)
+    press_table: {profile: identity, scale_xy: 1.32, scale_z: 1.32}
+    place_generated: {profile: identity, scale_xy: 1.32, scale_z: 1.32}
   # Affine map robot_hand = A * hint_world + b fitted on the 96 shipped Button_Press_sim2 samples
   # (hint in robot-world axes -> retargeted right_rubber_hand position). Used only when
   # profile == shipped_affine_v0; its inverse converts a desired hand position into a hint.

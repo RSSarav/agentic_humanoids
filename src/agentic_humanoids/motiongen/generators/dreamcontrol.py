@@ -1,6 +1,6 @@
 """``DreamControlGenerator``: OmniControl diffusion + PyRoki retarget + refine, driven by a profiles.yaml bundle.
 
-Two implementations, chosen by ``profiles.yaml generator_impl``:
+Two implementations, chosen by ``profiles.yaml generator_impl`` (a bundle may pin one with ``impl``, M14):
 
 * ``legacy`` (default until the GPU parity test passes): the pre-M2 engines run the GPU part unchanged —
   :class:`~agentic_humanoids.motiongen.pipelines.button.ButtonEngine` for bundles without a ``pick_profile``,
@@ -19,7 +19,8 @@ Two implementations, chosen by ``profiles.yaml generator_impl``:
 
 * target-free jobs (M3 ``free_motion``: ``target_gen_rb`` None, bundle ``hint_map: none``) always take the text-only
   path :meth:`DreamControlGenerator._free` (OmniControl with no hint -> retarget with the bundle's contact rule ``none``
-  -> refine profile), whatever ``impl`` is.
+  -> refine profile), whatever ``impl`` is. A target-free job that names a preset (M14 ``squat``) gets that preset's
+  hint; every constraint of such a preset is absolute (:func:`absolute_preset_hint`).
 
 The refine profiles live here: ``refine(ctx: RefineContext) -> list[dict | None]`` (one entry per retarget output:
 ``None`` = not refined, ``{"reject": reason}``, or the refined arrays + ``phases``).
@@ -52,7 +53,7 @@ from agentic_humanoids.common.errors import AHError, make_error
 from .base import GenerationJob, GeneratorCaps, StageHook
 
 __all__ = ["DreamControlGenerator", "RefineContext", "refine_press_approach", "refine_press_stand",
-           "refine_prepend_blend", "refine_none"]
+           "refine_prepend_blend", "refine_none", "absolute_preset_hint"]
 
 
 @dataclass
@@ -194,6 +195,37 @@ def refine_none(ctx: RefineContext) -> list[dict[str, Any] | None]:
     return [None] * len(ctx.outs)
 
 
+def absolute_preset_hint(spec: Any) -> Any:
+    """Hint of a target-free skill whose preset fixes every constrained point in absolute generator coordinates
+    (M14 ``squat``: pelvis at a fixed HumanML3D point on a fixed window). ``hints.build_hint`` needs a target; it is
+    not read by such a preset, so a placeholder is passed. Raises ``AHError`` INVALID_REQUEST
+    (``preset_needs_target``) when the preset reads the target (``pos: target``, a ``target`` axis, an affine contact
+    frame), because a target-free request has none.
+
+    Example:
+        >>> from agentic_humanoids.motiongen.registry import load_registry
+        >>> r = absolute_preset_hint(load_registry().get("squat"))
+        >>> r.meta["joint_ids"], r.meta["t_contact"], int(r.mask[:, 0].sum())
+        ([0], 40, 8)
+        >>> try:
+        ...     absolute_preset_hint(load_registry().get("punch"))
+        ... except AHError as e:
+        ...     e.info.detail["reason"]
+        'preset_needs_target'
+    """
+    from ..constraints import load_presets
+    from ..hints import build_hint
+
+    preset = load_presets().get(spec.hint_template or "")
+    reads = preset is None or preset.t_contact.affine is not None or any(
+        c.pos == "target" or "target" in c.pos.values() for c in preset.constraints)  # fmt: skip
+    if reads:
+        raise AHError(make_error("INVALID_REQUEST", f"preset {spec.hint_template!r} of target-free skill "
+                                 f"{spec.skill_id!r} reads a target", stage="request",
+                                 detail={"reason": "preset_needs_target", "preset": spec.hint_template}))  # fmt: skip
+    return build_hint(spec, (0.0, 1.0, 0.0))   # placeholder target: no constraint of this preset reads it
+
+
 class DreamControlGenerator:
     """OmniControl + PyRoki generator (see module docs).
 
@@ -273,7 +305,7 @@ class DreamControlGenerator:
                                          "hint_map 'none' generates from text alone)", stage="request",
                                          detail={"reason": "target_required", "bundle": job.bundle}))  # fmt: skip
             return self._free(job, bundle, stage_hook)
-        if self.impl == "legacy":
+        if (bundle.impl or self.impl) == "legacy":   # a bundle may pin its implementation (profiles.Bundle.impl)
             return self._legacy(job, bundle, stage_hook)
         return self._generic(job, bundle, stage_hook)
 
@@ -306,7 +338,8 @@ class DreamControlGenerator:
 
     # ------------------------------------------------------------------------------------------------------------
     def _free(self, job: GenerationJob, bundle: Any, hook_: StageHook | None) -> dict[str, Any]:
-        """Text-only path (M3 ``free_motion``; the M0e probe recipe): OmniControl with ``hints=None`` on ``job.text``
+        """Text-only path (M3 ``free_motion``; the M0e probe recipe): OmniControl with ``hints=None`` (or the absolute
+        preset hint of :func:`absolute_preset_hint` when ``job.preset`` is set, M14 ``squat``) on ``job.text``
         -> ``Retargeter.retarget(hint_abs=None, weights=bundle.retarget, postprocess=<bundle contact rule>)`` -> refine
         profile -> candidates. Used for target-free jobs whatever ``impl`` is (the legacy engines have no text-only
         path). ``hand_error_m`` is NaN (there is no target) and the contact frame is the rule's nominal frame.
@@ -338,9 +371,17 @@ class DreamControlGenerator:
             raise AHError(make_error("GENERATION_FAILED", f"engine {type(eng).__name__} has no text-only path",
                                      stage="generate", retryable=False,
                                      detail={"reason": "text_only_unsupported", "engine": type(eng).__name__}))
+        hints = hint_abs = hint_meta = None
+        if job.preset:   # M14: a target-free preset with absolute constraints (e.g. squat: the pelvis low point)
+            from ..hints import denormalize_hint
+
+            hr = absolute_preset_hint(self._spec(job, bundle))
+            hints = np.repeat(hr.hint[None], K, axis=0)
+            hint_abs = denormalize_hint(hints)
+            hint_meta = {"preset": job.preset, "joint_ids": hr.meta["joint_ids"], "t_contact": hr.meta["t_contact"]}
         t0 = time.time()
         hook("sample:start")
-        motion, s_tim = eng.sampler.sample([job.text] * K, None, p, progress=False)
+        motion, s_tim = eng.sampler.sample([job.text] * K, hints, p, progress=False)
         sample_s = time.time() - t0
 
         from ..retarget import make_postprocess, right_hand_fk
@@ -351,7 +392,7 @@ class DreamControlGenerator:
         post = make_postprocess(bundle.contact_rule, chain=rt.chain, effector_joint=int(rt.rc["right_hand_joint_index"]),
                                 wrist_index=int(rt.rc["right_hand_index"]), motion_xyz=motion,
                                 **rule_params(bundle, cfg))  # fmt: skip
-        outs = rt.retarget(motion, None, bundle.retarget, post)
+        outs = rt.retarget(motion, hint_abs, bundle.retarget, post)
         retarget_s = time.time() - t0
         gz = float(cfg["retarget"]["ground_offset_m"])
         ckpt_sha = _checkpoint_sha256(eng.sampler.checkpoint)
@@ -380,7 +421,7 @@ class DreamControlGenerator:
                 "hand_pos_dc": hand_dc.astype(np.float64), "hand_pos_robot_base": hand_dc + np.array([0.0, 0.0, gz]),
                 "hand_error_m": float("nan"), "hit_pos_retarget": o.hit_pos.astype(np.float64), "target_robot_base": None,
                 "hint_hml3d": None, "retarget_meta": {k: v for k, v in (o.meta or {}).items() if k != "all_reasons"},
-                "provenance": {"skill_id": job.skill_id, "text_prompt": job.text, "hint": None, "seed": int(job.seed),
+                "provenance": {"skill_id": job.skill_id, "text_prompt": job.text, "hint": hint_meta, "seed": int(job.seed),
                                "candidate_index": i, "sampling": p.effective(), "model_sha256": ckpt_sha,
                                "registry_version": reg_version, "bundle": job.bundle, "text_only": True},
             })  # fmt: skip
@@ -388,7 +429,8 @@ class DreamControlGenerator:
         timings = {"sample_s": sample_s, "retarget_s": retarget_s, "refine_s": refine_s,
                    "total_s": time.time() - t_all, "sampler_load_s": s_tim.get("load_s", 0.0),
                    "sampler": {k: v for k, v in s_tim.items() if k != "effective"}}
-        meta = {"hint": {"text_only": True, "text": job.text}, "n_accepted": sum(c["accepted"] for c in cands),
+        meta = {"hint": {"text_only": hints is None, "text": job.text, **(hint_meta or {})},
+                "n_accepted": sum(c["accepted"] for c in cands),
                 "num_candidates": K, "variant": bundle.variant, "sampling": p.effective(),
                 "generator": {"name": self.name, "impl": "text_only", "bundle": job.bundle}}  # fmt: skip
         return {"candidates": cands, "timings": timings, "meta": meta}

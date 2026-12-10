@@ -101,3 +101,26 @@ presets:
       - {joint: right_wrist, window: [0, 20], rel: contact}
       - {joint: right_wrist, window: [40, end], rel: contact, offset: {up: 0.45}}
       - {joint: pelvis, window: [0, 20], rel: contact, pos: {left: target, up: 0.55, fwd: target}, offset: {left: 0.15, fwd: -0.35}}
+
+  # M14 (new skills as pure data): presets with no template function (no parity oracle; tests/unit/test_m14_skills.py
+  # checks their windows and the arrays they build)
+  pelvis_squat_fixed:          # squat (target-free): pelvis_squat_real index 2 as fixed numbers (pelvis 0.4 m up, 0.1 m back)
+    upstream: "text_control_example.py:654 pelvis_squat_real index 2, numbers fixed (no target)"
+    t_contact: {const: 40}
+    constraints:
+      - {joint: pelvis, window: [36, 44], pos: {left: 0.0, up: 0.4, fwd: -0.1}}
+
+  wrist_press_down:            # press_table: hover 0.12 m above the point, descend over 5 frames, hold, lift 0.15 m; pelvis held
+    t_contact: {const: 30, check: [-15, 40], check_message: window}
+    constraints:
+      - {joint: right_wrist, window: [-15, -5], rel: contact, offset: {up: 0.12}}
+      - {joint: right_wrist, window: [-5, 0], rel: contact, ramp: {up: [0.12, 0.0, 5]}, ramp_form: descend}
+      - {joint: right_wrist, window: [0, 10], rel: contact}
+      - {joint: right_wrist, window: [20, end], rel: contact, offset: {up: 0.15}}
+      - {joint: pelvis, window: [0, end], pos: {up: 0.95}}
+
+  wrist_place_stand:           # place_generated: the wrist held at the point over the opening for 20 frames; pelvis held
+    t_contact: {const: 30, check: [0, 40], check_message: window}
+    constraints:
+      - {joint: right_wrist, window: [0, 20], rel: contact}
+      - {joint: pelvis, window: [0, end], pos: {up: 0.95}}

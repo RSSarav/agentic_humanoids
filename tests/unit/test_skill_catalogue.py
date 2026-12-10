@@ -26,7 +26,8 @@ V1 = REPO / "tests/fixtures/skills/skills_v1.yaml"
 UPSTREAM = REPO / "submodules/DreamControl/TrajGen/utils/text_control_example.py"
 IDS = ["press_button", "press_button_stand", "reach", "kick_ball", "sit", "pick_side_table", "pick_top_table",
        "pick_ground", "play_motion", "walk_to", "rotate_wrist"]   # the frozen version-1 skills
-NEW_IDS = ["free_motion"]   # added after the v1 freeze (M3), absent from skills_v1.yaml
+NEW_IDS = ["free_motion", "squat", "punch", "press_table", "place_generated"]   # added after the v1 freeze (M3, M14)
+M14_PRESETS = {"pelvis_squat_fixed", "wrist_press_down", "wrist_place_stand"}    # no template function: no parity oracle
 
 
 @pytest.fixture(scope="module")
@@ -83,13 +84,15 @@ def test_every_variant_preset_reproduces_its_template(cat):
             if preset is None:
                 assert spec.status == "unsupported" and eff.preset not in hints.TEMPLATES   # sit: pelvis_sit
                 continue
+            if eff.preset in M14_PRESETS:   # checked in tests/unit/test_m14_skills.py
+                continue
             box = eff.hint_box_hml
             tgt = np.array([0.0, 1.1, 1.1]) if box is None else (np.array(box.lo) + np.array(box.hi)) / 2.0
             want = hints.TEMPLATES[eff.preset](tgt, 196)
             got = build_control(preset, tgt, name=eff.preset)
             assert np.array_equal(got[0], want[0]) and got[1].tolist() == list(want[1]) and got[2] == want[2]
             n += 1
-    assert n == 8   # 7 generated skills with a preset + the pick_side_table stand variant
+    assert n == 9   # 7 generated skills with a preset + the pick_side_table stand variant + punch (wrist_punch, M14)
 
 
 def test_pick_variants_agree_with_pick_yaml(cat):
@@ -119,7 +122,7 @@ def test_every_prompt_and_variant_prompt_is_verbatim_upstream(cat):
             text = spec.motion.resolve(var).text
             assert text and f"'{text}'" in src, (spec.id, var, text)
             n += 1
-    assert n == 9
+    assert n == 13   # + squat, punch, press_table, place_generated (M14)
 
 
 def test_spec_hash_ignores_formatting_but_not_content(cat, tmp_path):
