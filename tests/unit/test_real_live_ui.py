@@ -83,33 +83,84 @@ def test_approval_gate_blocks_until_the_page_answers(tmp_path):
         write_answer(tmp_path, "../../etc", "approved")
 
 
-def test_rejected_capture_ends_the_run_and_rejected_step_replans(tmp_path):
-    run = tmp_path / "ui_rej"
-    p = subprocess.Popen([sys.executable, str(UI_RUN), "--instruction=touch the orange box", "--out", str(run), "--dry-run",
-                          "--set", "agent.provider=mock", "--max-replans", "1"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)  # fmt: skip
+def _load_ui_run():
+    import importlib.util
 
-    def wait_for(aid: str) -> None:
-        t_end = time.monotonic() + 300
-        while time.monotonic() < t_end:
+    spec = importlib.util.spec_from_file_location("ui_run_under_test", UI_RUN)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _answer_when_asked(run: Path, answers: list[tuple[str, str | None]], stop: threading.Event) -> None:
+    """Stand-in for the page: answer approval a0, a1, ... in order as each request appears."""
+    for i, (decision, note) in enumerate(answers):
+        aid = f"a{i}"
+        while not stop.is_set():
             if (run / "events.jsonl").exists() and any(e["kind"] == "approval_request" and e["approval_id"] == aid for e in _events(run)):
-                return
-            assert p.poll() is None, p.communicate()[1][-2000:]
-            time.sleep(0.1)
-        raise AssertionError(f"no approval request {aid}")
+                write_answer(run, aid, decision, note)
+                break
+            time.sleep(0.05)
 
-    wait_for("a0")
-    write_answer(run, "a0", "approved")  # capture
-    wait_for("a1")
-    write_answer(run, "a1", "rejected", "not that one")  # the first plan step -> re-plan with the note
-    wait_for("a2")
-    write_answer(run, "a2", "rejected")  # the re-planned step: no re-plans left
-    p.wait(300)
+
+def test_only_the_motion_waits_for_approval_and_a_rejection_replans(tmp_path, monkeypatch):
+    """Gate policy: capture, perception and plan steps never wait; the motion's execution does; a rejection re-plans."""
+    import agentic_humanoids.real.plan as plan_mod
+
+    ui_run = _load_ui_run()
+    seen: list[str] = []
+
+    def fake_plan(instr, cap, cfg, run_dir, writer, events=None):  # a plan whose export checks pass (no API-1 needed)
+        seen.append(instr)
+        return None, {"status": "SUCCEEDED", "ready": False, "skill_id": "press_button_stand", "errors": [], "robot_problems": [],
+                      "plan": {"safety": {"passed": True, "failures": []}, "api1": {"prompt": "press the box"}}}  # fmt: skip
+
+    monkeypatch.setattr(plan_mod, "plan_instruction", fake_plan)
+    monkeypatch.chdir(tmp_path)
+    run = tmp_path / "ui_rej"
+    stop = threading.Event()
+    th = threading.Thread(target=_answer_when_asked, args=(run, [("rejected", "not that one"), ("rejected", None)], stop), daemon=True)
+    th.start()
+    try:
+        rc = ui_run.main(["--instruction=touch the orange box", "--out", str(run), "--dry-run", "--ask", "off",
+                          "--max-replans", "1", "--set", "agent.provider=mock"])  # fmt: skip
+    finally:
+        stop.set()
     evs = _events(run)
+    asks = [e for e in evs if e["kind"] == "approval_request"]
+    assert rc == 1 and [a["tool"] for a in asks] == ["execute_on_robot", "execute_on_robot"]  # no capture / plan-step approval
+    assert asks[0]["details"]["checks"] == "PASS" and asks[0]["details"]["sim_check (advisory)"].startswith("not run")
+    assert len(seen) == 2 and "not that one" in seen[1]
     msgs = [e["text"] for e in evs if e["kind"] == "user_message"]
     assert len(msgs) == 2 and "not that one" in msgs[1]
-    rej = [e for e in evs if e["kind"] == "tool_call_result" and e["status"] == "rejected"]
-    assert len(rej) == 2 and rej[0]["error_code"] == "USER_REJECTED"
     assert evs[-1]["kind"] == "task_complete" and evs[-1]["status"] == "rejected"
+
+
+def test_advisory_sim_check_never_fails_a_step():
+    from agentic_humanoids.common.events import EventEmitter, MemorySink
+    from agentic_humanoids.real.live_events import RealRunEvents
+    from agentic_humanoids.schemas import ExecutionResult, SkillRequest
+
+    class Ex:
+        last: dict = {}
+
+        def __call__(self, req, k):
+            self.last = {"export": {"reference_dir": "x/reference"}, "safety": {"passed": True}}
+            return ExecutionResult(request_id=req.request_id, skill_id=req.skill_id, status="SUCCEEDED", run_dir="x/step0")
+
+    sink = MemorySink()
+    ev = RealRunEvents(EventEmitter(sink, "r"), ".", None, gate=lambda d: ({"passed": False, "failures": ["reach short"]}, None))
+    ev.instrument_executor(Ex())(SkillRequest(skill_id="raise_right_arm"), 0)
+    res = [e for e in sink.events if e.kind == "tool_call_result"][-1]
+    ver = [e for e in sink.events if e.kind == "skill_stage" and e.stage == "verify"][-1]
+    assert res.status == "ok" and "FAIL (advisory)" in res.summary and "does not block" in ver.summary and ev.n_failed == 0
+
+
+def test_sim_check_is_off_by_default_everywhere():
+    from agentic_humanoids.real.config import load_real_config
+    from agentic_humanoids.ui.config import load_ui_config
+
+    assert load_real_config().sim_gate.enabled is False and load_ui_config().real.sim_gate is False
 
 
 def test_quick_action_raise_right_arm_dry_run(tmp_path):
@@ -123,7 +174,26 @@ def test_quick_action_raise_right_arm_dry_run(tmp_path):
     plan = json.loads((run / "step0/plan.json").read_text())
     assert plan["joint_targets"]["right_shoulder_pitch_joint"] == -1.4 and plan["safety"]["passed"]
     assert json.loads((run / "summary.json").read_text())["press_step"] == "step0"
-    assert evs[-1]["kind"] == "task_complete"
+    assert evs[-1]["kind"] == "task_complete" and evs[-1]["success"] is True
+    # the dry run has no deploy writer (no reference folder); the headline reports the export checks, which pass
+    assert evs[-1]["summary"].startswith("Raise right arm: checks PASS (dry run: no deploy writer, no reference folder)")
+
+
+def test_quick_action_waits_only_for_execution_approval(tmp_path):
+    run = tmp_path / "ui_qa_appr"
+    stop = threading.Event()
+    th = threading.Thread(target=_answer_when_asked, args=(run, [("rejected", "not now")], stop), daemon=True)
+    th.start()
+    try:
+        p = subprocess.run([sys.executable, str(UI_RUN), "--instruction=Raise right arm", "--action", "raise_right_arm", "--out", str(run),
+                            "--dry-run", "--approval", "on"], capture_output=True, text=True, timeout=300)  # fmt: skip
+    finally:
+        stop.set()
+    evs = _events(run)
+    asks = [e for e in evs if e["kind"] == "approval_request"]
+    assert p.returncode == 1 and [a["tool"] for a in asks] == ["execute_on_robot"], p.stderr[-2000:]
+    assert asks[0]["details"]["checks"] == "PASS"
+    assert evs[-1]["status"] == "rejected"
 
 
 def _rs_server(frames: int = 50):
@@ -196,6 +266,9 @@ def test_server_real_routes(tmp_path):
     assert j.status_code == 200 and j.content[:2] == b"\xff\xd8"
     assert c.post("/api/approval_mode", json={"on": False}).status_code == 403  # header required
     assert c.post("/api/approval_mode", json={"on": False}, headers={"X-AH-UI": "1"}).json()["approval"] is False
+    assert r["harness"]["real"]["sim_gate"] is False  # advisory sim check: off by default
+    assert c.post("/api/sim_gate_mode", json={"on": True}).status_code == 403
+    assert c.post("/api/sim_gate_mode", json={"on": True}, headers={"X-AH-UI": "1"}).json()["sim_gate"] is True and L.sim_gate_on
     assert c.post("/api/action", json={"action": "fly"}).status_code == 400
     s = c.post("/api/action", json={"action": "raise_right_arm"}).json()
     assert s["ok"] and P.argv[P.argv.index("--action") + 1] == "raise_right_arm" and P.argv[P.argv.index("--approval") + 1] == "off"
