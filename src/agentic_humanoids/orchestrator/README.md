@@ -681,6 +681,57 @@ record: `scripts/orchestrator/pick_run.py` (`<out>/<run_id>/video/`), `run_nl_de
 `run_play_motion.py` (`<out>/video/<clip>_s<seed>/`); each has `--no-video`. Details and measured cost:
 [`sim/cameras/README.md`](../sim/cameras/README.md).
 
+## Subtask chain with automatic checks (wave7; `subtasks/`, `configs/orchestrator/subtask_checks.yaml`)
+A pick (and a place) can run as a chain of subtasks instead of one open-loop motion. Each subtask gets fresh
+perception, its own motion generated from the robot's **current measured state**, the robot executes it, then the
+subtask's checks (plain code verifiers) run before the next subtask. The first failed check stops the chain.
+
+| skill | subtasks (motion) |
+|---|---|
+| pick (`pick_side_table`; real `pick_stand`) | stance (walk only if out of reach) -> approach (DreamControl whole-body reach to a pre-grasp point `pre_grasp_standoff_m` 8 cm off, with the agent's `motion_prompt`) -> pre_grasp (IK correction from the measured palm to the freshly perceived target) -> close (IK stroke + hand close) -> lift (IK, 6 cm) |
+| `place` | transport (IK) -> lower (IK) -> release (hand open) -> retreat (IK) |
+
+Checks (YAML: `check`, `sensors`, `when`, `error_code`, thresholds):
+
+| check | id | sensors | passes when |
+|---|---|---|---|
+| C1 target fresh | `target_fresh` | camera | object moved <= 2 cm since the plan |
+| C2 stance | `stance` | camera, odometry, imu | object inside the reach band, tilt <= 10 deg |
+| C4a approach | `approach_window` | joint_encoders, camera | palm 2-15 cm from the grasp point (HERO window) |
+| C4 pre-grasp | `palm_to_target` | joint_encoders, camera | palm <= 3 cm from the fresh pre-grasp point, hand <= 25 deg off |
+| C5 contact | `contact` | hand_force | >= 2 fingers over 0.5 N (sim) / 150 raw FORCE_ACT (Inspire); attachment grasp: the weld (disclosed) |
+| C6 lift | `lift` | camera, joint_encoders | object rose >= 3 cm, palm-object lag <= 2 cm |
+| C7 transport | `in_hand` | camera, joint_encoders, hand_force | held, object <= 12 cm from the palm |
+| C8 place | `placed` | camera, container, hand_force | object inside the container footprint, released |
+
+* **Sensors**: `subtasks.sensors.SensorSource` = anything with `read(name, **args) -> dict` (the wave7 sensor
+  registry has this shape and replaces the adapters). Real G1: `real.subtask_runner.RealSensorSource` (rt/lowstate
+  joints + FK palm at the feet/IMU pelvis, IMU tilt, Inspire `FORCE_ACT`, head-camera `locate`; every read logged with
+  its camera evidence; no ground truth). Sim: `SimSensorSource` + `GroundTruthSensorSource` (privileged state grades
+  every check: `gt_passed`, `agree`, `check_accuracy`).
+* **Limits (code-enforced, `limits`)**: a retry identical to the failed attempt (same target incl. aim offset, stance,
+  hand, grasp yaw, subtask) is refused before anything moves (`INVALID_REQUEST`, `reason: identical_retry`); at most 3
+  replans per object (`TARGET_UNREACHABLE`, `replan_budget_exhausted`, `escalate: true`); the same (subtask, check)
+  failing 3 times sets `escalate: true`.
+* **What the agent sees**: `ExecutionResult` `SUCCEEDED` / `TASK_FAILED` (`ERROR` when nothing moved); the error
+  message names subtask, check and numbers ("pick_side_table(cube) stopped at pre_grasp: pre_grasp failed: palm 4.1 cm
+  left, 2.3 cm short, 0.0 cm high: 4.7 cm from the pre-grasp point (limit 3.0 cm)"); `error.detail`: `failed_subtask`,
+  `failed_check`, `m_<measured>`, `t_<threshold>`, `escalate`, `replans`; `provenance.extra.subtasks` (per subtask ok
+  + each check's verdict and message, also `ToolResult.data["subtasks"]` in `SkillToolEnv`). Options:
+  `subtask` (run one), `from_subtask`, `aim_dx_cm` / `aim_dy_cm` / `aim_dz_cm`, `hand`, `grasp_yaw_deg`, `motion_prompt`.
+* **UI**: each subtask = `skill_stage` (`running`, then `ok` / `failed`; additive `subtask`), each check =
+  `detector_status` `check:<id>` (additive `subtask`, `message`, `sensors`, `gt_passed`), drawn as a chip with the
+  message.
+* **Where it runs**: real G1: `real.subtask_runner.attach_subtask_chain(executor, RealSubtaskBackend(sensors, cfg,
+  generate=..., execute=..., walk=...))` routes `RealPressExecutor`'s pick / place through the chain (`generate` /
+  `execute` / `walk` are injected: live API-1 DreamControl, export + gantry checks + stream on the robot, SONIC planner
+  walk; without the attach the one-shot reference folder is planned as before). Sim: `enabled: false` (default) keeps
+  the one-shot `pick.execute`; `enabled: true` or `SkillRequest.options["subtask_chain"] = true` runs
+  `subtasks.sim_backend.execute_sim_chain`.
+* **Not verified**: nothing of the chain has run on the robot or in Isaac; only CPU unit tests with fake sensors /
+  a fake robot (`tests/unit/test_subtask_checks.py`). The agent tool schema does not expose `subtask` / `aim_*` yet
+  (catalogue change in `configs/skills.yaml` + its snapshot test).
+
 ## Retry policy (079, `configs/orchestrator_retry.yaml`)
 | code | action |
 |---|---|

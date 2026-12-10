@@ -227,7 +227,14 @@ def execute_pick_skill(req: SkillRequest, runtime: Any, *, closed_loop: bool | N
         extra |= {"profile": prof, "closed_loop": closed, "condition": condition or ("closed (re-ground + pick servo)" if closed else "open loop"),
                   "motion_source": f"API-1 {rt.pcfg.motion_source.transport}/{rt.pcfg.motion_source.mode} (step-1 pick generation)",
                   "grasp_style": rt.pcfg.grasp.style}  # fmt: skip
-        if prof == "place":
+        from agentic_humanoids.orchestrator.subtasks.sim_backend import execute_sim_chain, use_subtask_chain
+
+        if prof in ("table", "place") and use_subtask_chain(req):  # configs/orchestrator/subtask_checks.yaml (default off)
+            from agentic_humanoids.common.events import emitter_of
+
+            em = emitter_of(rt)
+            res = execute_sim_chain(req, rt, emit=None if em is None else em.emit)
+        elif prof == "place":
             res = _run_place(req, rt, extra, timings, writer)
         else:
             res = _run_pick(req, rt, prof, closed, extra, timings, writer)

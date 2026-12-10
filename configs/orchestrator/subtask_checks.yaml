@@ -1,0 +1,87 @@
+# Subtask chain with automatic checks (wave7/subtask-checks; read by src/agentic_humanoids/orchestrator/subtasks/).
+#
+# A pick (and a place) is a chain of subtasks. Each subtask gets fresh perception, its own motion generated from the
+# robot's CURRENT measured state, SONIC executes it, then the subtask's checks (plain code verifiers) run before the
+# next subtask starts. The first failed check stops the chain and returns a structured result to the agent (failed
+# subtask, check, measured numbers, threshold). The simulator's privileged state grades every check (gt_passed): the
+# recorded agreement is the per-check accuracy.
+#
+# Sensor names are those of the sensor registry (branch wave7/sensor-tools): camera, joint_encoders, imu, odometry,
+# hand_force, container. Until that lands they are read through subtasks.sensors.SimSensorSource.
+config_version: 1
+
+# false = the existing one-shot pick / place (pick.execute) stays the default; a request can still opt in with
+# SkillRequest.options["subtask_chain"] = true (and opt out with false when this is true). Turn on for the sort only
+# after the Isaac validation (docs/modules/orchestrator.md "Subtask chain").
+enabled: false
+
+limits:
+  max_replans_per_object: 3      # chain runs for one object after its first failure; one more is refused (escalate)
+  max_identical_failures: 3      # the same (subtask, check) failing this often for one object -> escalate to the agent
+  # a retry must differ from the failed attempt in at least one of these (else INVALID_REQUEST identical_retry)
+  min_target_change_m: 0.01      # perceived target moved, or the aim offset changed, by at least this
+  min_stance_change_m: 0.02      # measured pelvis xy moved by at least this
+  min_stance_change_deg: 3.0     # or its yaw by at least this
+
+motion:
+  pre_grasp_standoff_m: 0.08     # approach ends this far from the grasp point, back along the approach direction
+  ik_move_s: 1.0                 # IK subtasks: min-jerk move duration
+  ik_hold_s: 0.4                 # IK subtasks: hold after the move (SONIC settles)
+  close_stroke_s: 1.0            # close: IK stroke from the pre-grasp pose to the grasp point
+  close_dwell_s: 0.6             # close: dwell with the grasp window open
+  lift_m: 0.06                   # lift: IK palm rise
+  transport_clearance_m: 0.15    # place transport: held object's lowest point above the rim
+  lower_clearance_m: 0.03        # place lower: held object's lowest point above the rim at release
+  retreat_m: 0.08                # place retreat: palm back along -approach (and up by the same)
+  release_hold_s: 0.8            # release: hold after opening (object settles)
+  approach_hold_s: 0.5           # DreamControl approach: hold appended after the cut frame
+  pass_motion_prompt: true       # send the agent's motion_prompt as API-1 text; a skill that refuses free text
+  #                                (text_not_accepted) is retried with the catalogue prompt (recorded: motion_prompt_used)
+
+# subtask order per skill; motion: dreamcontrol (API-1, whole body) | ik (arm IK motion) | hand | walk | none
+# stage: the UI pipeline chip the subtask is shown on (schemas/ui_events.py STAGES)
+skills:
+  pick_side_table:
+    - {name: stance,    motion: walk,         stage: approach, checks: [target_fresh, stance]}
+    - {name: approach,  motion: dreamcontrol, stage: generate, checks: [target_fresh, approach_window]}
+    - {name: pre_grasp, motion: ik,           stage: refine,   checks: [target_fresh, pre_grasp]}
+    - {name: close,     motion: hand,         stage: grasp,    checks: [contact]}
+    - {name: lift,      motion: ik,           stage: track,    checks: [lift]}
+  place:
+    - {name: transport, motion: ik,           stage: generate, checks: [in_hand]}
+    - {name: lower,     motion: ik,           stage: refine,   checks: [in_hand]}
+    - {name: release,   motion: hand,         stage: release,  checks: [placed]}
+    - {name: retreat,   motion: ik,           stage: track,    checks: []}
+
+# check id -> verifier (subtasks.checks.CHECKS), sensors it reads, thresholds, when it runs (pre = before the subtask's
+# motion, post = after), and the ErrorCode of a failure
+checks:
+  target_fresh:      # C1: object moved < 2 cm since the plan
+    {check: target_fresh, when: pre, sensors: [camera], error_code: PERCEPTION_FAILED, max_move_cm: 2.0}
+  stance:            # C2: object inside the standing pick's reach band, IMU stable
+    {check: stance, when: post, sensors: [camera, odometry, imu], error_code: TARGET_UNREACHABLE, max_tilt_deg: 10.0}
+  approach_window:   # C4a: after the whole-body reach the palm is inside HERO's 2-15 cm goal-shift window
+    {check: approach_window, when: post, sensors: [joint_encoders, camera], error_code: TRACKING_FAULT, min_cm: 2.0, max_cm: 15.0}
+  pre_grasp:         # C4: palm on the freshly perceived pre-grasp point, approach angle
+    {check: palm_to_target, when: post, sensors: [joint_encoders, camera], error_code: TRACKING_FAULT, max_error_cm: 3.0,
+     max_angle_deg: 25.0}
+  contact:           # C5: >= 2 fingers in contact (hand force); attachment grasp: the weld is the only signal (disclosed)
+    {check: contact, when: post, sensors: [hand_force], error_code: TRACKING_FAULT, min_fingers: 2, min_force_n: 0.5,
+     min_force_raw: 150}   # raw = Inspire FORCE_ACT units (configs/real/g1_real.yaml gripper.contact_force)
+  lift:              # C6: object rose with the hand
+    {check: lift, when: post, sensors: [camera, joint_encoders], error_code: TRACKING_FAULT, min_rise_cm: 3.0,
+     max_lag_cm: 2.0}
+  in_hand:           # C7: object still in the hand during transport
+    {check: in_hand, when: post, sensors: [camera, joint_encoders, hand_force], error_code: TRACKING_FAULT,
+     max_palm_object_cm: 12.0}
+  placed:            # C8: object inside the container footprint and released
+    {check: placed, when: post, sensors: [camera, container, hand_force], error_code: TRACKING_FAULT, margin_cm: 0.0}
+
+# real G1 (src/agentic_humanoids/real/subtask_runner.py): reach box of the standing clips in the feet-anchored motion
+# frame (real/README.md "Scope and limits": x 0.26-0.37 m, |y| 0.04-0.29 m), the hand that counts as holding
+real:
+  reach_box_x_m: [0.26, 0.37]
+  reach_abs_y_m: [0.04, 0.29]
+  max_object_rb_z_m: 1.10
+  held_min_fingers: 2
+  evidence_dir: runs/real/subtasks   # camera evidence of every check (relative to the repo root)

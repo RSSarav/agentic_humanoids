@@ -139,6 +139,8 @@ class SkillToolEnv:
         self.target_yaw, self.vlm = bool(target_yaw), vlm
         self.last_scene: Any = None
         self.perception_calls: list[dict[str, Any]] = []
+        if prt is not None and isinstance(getattr(prt, "extra", None), dict):  # the subtask chain re-perceives through it
+            prt.extra.setdefault("perceiver", self.perceiver)
         if events is not None:
             from agentic_humanoids.orchestrator.events import attach_events
 
@@ -483,6 +485,8 @@ class SkillToolEnv:
             data["grasp_mode"] = ex["grasp_mode"]
         if ex.get("failure_mode"):
             data["failure_mode"] = ex["failure_mode"]
+        if ex.get("subtasks"):  # subtask chain: per subtask ok + every check's verdict and message (orchestrator.subtasks)
+            data["subtasks"] = ex["subtasks"]
         if res.error is not None and res.error.detail:  # e.g. place out_of_reach: err_xy_mm, still_holding
             data["error_detail"] = {k: v for k, v in res.error.detail.items() if isinstance(v, (str, int, float, bool)) or v is None}
         if res.skill_id == "rotate_wrist":

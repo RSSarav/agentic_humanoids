@@ -233,6 +233,11 @@ class RealPressExecutor:
         t0 = time.time()
         if req.skill_id == self.cfg.walk.skill_id:
             return self._walk(req, k, t0)
+        chain = getattr(self, "subtask_chain", None)  # live robot loop: real.subtask_runner.attach_subtask_chain
+        if chain is not None and req.skill_id in (self.cfg.pick.skill_id, "place"):
+            from agentic_humanoids.real.subtask_runner import execute_real_chain
+
+            return execute_real_chain(chain, req, t0, pick_skill_id=self.cfg.pick.skill_id)
         if req.skill_id == self.cfg.pick.skill_id:  # pick with the Inspire hand: real.pick_step
             from agentic_humanoids.real.pick_step import plan_pick_step
 
