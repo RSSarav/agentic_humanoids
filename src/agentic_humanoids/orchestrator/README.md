@@ -606,6 +606,8 @@ DC-SONIC motions and IK motions. In Isaac the perception skills now look through
   (`sort.perception.hide_sim_container_verdict`, true) removes `container_reason` and `metrics.final_obj_in_aabb` from
   what the model sees of a place. The place's own status still comes from the simulator's container detector (the
   skill's success criterion), and the place release gate still measures the held object with the simulator pose.
+  A check that fails (camera, simulator, I/O) never fails the place: it is recorded as verdict `unsure` with `error`
+  (`verify_placed` then returns `PERCEPTION_FAILED`).
 - **Episode row** (`run_agent_sort`): `perception_traces` (per call: files, per-object estimate + evaluation),
   `perceive_error_mm` (per call, p50 / p95 / max, evaluation only), `completion_checks` (with `evaluation_final` = the
   SortDetector's final status after the settle hold) and `completion_check_summary` (per trigger: verdicts, agree /

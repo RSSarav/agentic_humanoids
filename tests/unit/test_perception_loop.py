@@ -156,6 +156,24 @@ def test_place_runs_the_camera_check_and_hides_the_sim_verdict(ws_env):
     assert (d / chk.files["image"]).is_file()
 
 
+def test_a_failing_camera_check_never_fails_the_place(ws_env, monkeypatch):
+    env, em, _ = ws_env
+    env.perceive()
+
+    def boom(hold_s=0.0):
+        raise RuntimeError("render failed")
+
+    monkeypatch.setattr(env.perceiver, "workspace_frame", boom)
+    r = env.run_skill("place", "bucket_red")
+    assert r.ok and r.data["camera_check"]["verdict"] == "unsure" and "render failed" in r.data["camera_check"]["reason"]
+    assert env.calls[-1]["ok"] is True  # the place is still recorded
+    chk = [e for e in em.sink.events if e.kind == "completion_check"][-1]
+    assert chk.verdict == "unsure"
+    v = env.verify_placed("cube_red", "bucket_red")
+    assert not v.ok and v.error_code == "PERCEPTION_FAILED"
+    assert [c["verdict"] for c in env.final_checks()] == ["unsure"] * 3
+
+
 def test_verify_placed_tool_and_final_checks(ws_env):
     env, em, _ = ws_env
     assert "verify_placed" in env.perception_tool_names()

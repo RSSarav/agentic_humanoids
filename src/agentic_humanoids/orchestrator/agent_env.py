@@ -482,6 +482,8 @@ class SkillToolEnv:
         if chk is None:
             return ToolResult(ok=False, error_code="INVALID_REQUEST",
                               message=f"no colour known for {object_id!r} or {container_id!r}: call perceive() first")  # fmt: skip
+        if chk.get("error"):
+            return ToolResult(ok=False, error_code="PERCEPTION_FAILED", message=chk["reason"], data=model_view_of_check(chk))
         return ToolResult(ok=True, message=f"{chk['verdict']}: {chk['reason']}"[:300], data=model_view_of_check(chk))
 
     def final_checks(self) -> list[dict[str, Any]]:
@@ -503,16 +505,26 @@ class SkillToolEnv:
         return out
 
     def _check(self, object_id: str, container_id: str, trigger: str) -> dict[str, Any] | None:
-        """Run, record and emit one completion check; None when a colour is unknown or there is no artifacts folder."""
+        """Run, record and emit one completion check; None when a colour is unknown or there is no artifacts folder.
+        Never raises: a check that fails (camera, simulator, I/O) is recorded as verdict ``unsure`` with ``error``.
+
+        Example: GPU only; CPU path in ``tests/unit/test_perception_loop.py``.
+        """
         from agentic_humanoids.orchestrator.perception_loop import check_event_fields, completion_check
 
         col = {o.object_id: o.color_name for o in (self.last_scene.objects if self.last_scene is not None else [])}
         if self.artifacts_dir is None or not col.get(object_id) or not col.get(container_id):
             return None
         k = len(self.completion_checks)
-        rec = completion_check(self.perceiver, self.sim, object_id, container_id, col[object_id], col[container_id],
-                               self.artifacts_dir / "perception" / f"check{k:02d}_{object_id}_{container_id}",
-                               rel_to=self.artifacts_dir, trigger=trigger)  # fmt: skip
+        try:
+            rec = completion_check(self.perceiver, self.sim, object_id, container_id, col[object_id], col[container_id],
+                                   self.artifacts_dir / "perception" / f"check{k:02d}_{object_id}_{container_id}",
+                                   rel_to=self.artifacts_dir, trigger=trigger)  # fmt: skip
+        except Exception as e:  # noqa: BLE001 - a failed camera check is an "unsure" verdict, never a failed place
+            err = f"{type(e).__name__}: {e}"[:300]
+            rec = {"object_id": object_id, "container_id": container_id, "trigger": trigger, "verdict": "unsure",
+                   "inside": None, "reason": f"camera check failed: {err}", "method": None, "error": err,
+                   "files": {}, "evaluation": None}  # fmt: skip
         self.completion_checks.append(rec)
         em = self.events
         if em is not None:
