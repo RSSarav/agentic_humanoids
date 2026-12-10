@@ -209,6 +209,25 @@ cabled to the robot network). Start it with one command from the repository root
 ```
 Then open http://localhost:8200 (another machine: `ssh -N -L 8200:localhost:8200 <legion>`). What the page does:
 
+* **Mode switch + init (header)**: **Mode: DRY RUN / REAL ROBOT** switches the next runs and the camera panel
+  between the dry run and the robot. Switching to the robot (and **Re-init**) runs a read-only checklist in the chat
+  (`real.init_check`), one PASS / FAIL / SKIPPED card per step: (1) ping the motion PC, PC2, the hands
+  (`configs/real/hosts.env`) and the LiDAR (`configs/sensors.yaml`); (2) head camera: if `rs_stream_server.py` is
+  not listening on `AH_ROBOT_RS_HOST:AH_ROBOT_RS_PORT`, start it on PC2 over ssh (`AH_ROBOT_PC2`, key auth;
+  `setsid nohup python3 rs_stream_server.py ... &` in `AH_ROBOT_RS_DIR`), then show one frame; (3) one
+  `g1_task.sh capture-lowstate` -> IMU + joint cards; (4) Inspire hand angles + forces (Modbus reads only);
+  (5) the perception models the server preloaded (detector + SAM 2.1 on the GPU); (6) whether the SONIC deploy
+  controller is running (reported, never started). Nothing in init moves the robot or writes a hand register.
+* **Questions about the scene** ("can you see the bottle?", "where is the cup?", "what is on the table?"): Claude
+  looks at the current head-camera frame and calls perception **primitives** on it, one per turn, until it answers
+  (`real.ask`; texts and arguments in `configs/real/perception_tools.yaml`): `detect(phrase)` (OWLv2 or Grounding
+  DINO boxes + scores), `segment(det_id)` (SAM 2.1 mask from the box), `deproject(mask_id)` (3D point from the
+  D435i's aligned depth, camera frame: x right, y down, z forward), `colour_of(mask_id)`, and `locate(phrase)` (the
+  four composed). Each call is a card with the frame, its boxes / masks / 3D labels and scores; then Claude's answer,
+  then IMU + joint cards (`real.ask.sensor_cards`). A question moves nothing: no approval, no plan, no sim gate.
+  When the line is an action, Claude says so and the run continues as below. The models are loaded once, when the
+  server starts (`real.ask.preload`; `hf_offline: false` downloads them into the Hugging Face cache the first time),
+  in the server process; runs call them over `/api/perception/*`.
 * **Chat (left)**: type a command ("touch the orange box") and press Send (Enter). Each command is one run in
   `runs/real/ui_<YYYYmmdd_HHMMSS>/` (a normal plan folder: `g1_task.sh push|stream|review` work on it), and the chat
   keeps every earlier command above it. In order, the chat shows: the capture; the **perceive** card with the

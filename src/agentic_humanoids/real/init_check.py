@@ -22,7 +22,7 @@ Example (dry run; the perception step has no server: skipped):
     >>> c = NS(a=NS(dry_run=True), em=em, hosts={}, run_dir=__import__("pathlib").Path(d), env={}, log=None, name="init")
     >>> res = run_init(c, lowstate_cards=lambda: [], frame=lambda: None, perception_status=None)
     >>> [(r["step"], r["status"]) for r in res["steps"]]  # doctest: +NORMALIZE_WHITESPACE
-    [('network', 'skipped'), ('head_camera', 'skipped'), ('lowstate', 'ok'), ('hands', 'skipped'),
+    [('network', 'skipped'), ('head_camera', 'skipped'), ('lowstate', 'skipped'), ('hands', 'skipped'),
      ('perception', 'skipped'), ('controller', 'skipped')]
 """
 

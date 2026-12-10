@@ -23,8 +23,8 @@ Example (synthetic frame, colour grounder, the keyword stand-in for Claude; no m
     >>> svc = LocalPerception(lambda: synthetic_rgbd(), grounder_for("hsv"))
     >>> d = tempfile.mkdtemp(); em = EventEmitter.for_run(d, "ask")
     >>> r = answer_question("can you see the red box?", svc, KeywordAsker(), em, d)
-    >>> r["intent"], [c["tool"] for c in r["calls"]], r["answer"][:30]
-    ('question', ['locate'], 'Yes, I see the red box about 0.')
+    >>> r["intent"], [c["tool"] for c in r["calls"]], r["answer"]
+    ('question', ['locate'], 'Yes, I see the red box about 0.7 m from the camera (score 1.0).')
     >>> [e.kind for e in em.events if e.kind in ("sensor_call", "tool_call_result")]
     ['sensor_call', 'tool_call_result']
 """

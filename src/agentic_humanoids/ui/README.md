@@ -61,6 +61,14 @@ verify (sim gate), the `execute` card, the verdict. Config: `real` block of `con
   USER_REJECTED`, and Claude re-plans with the note (`ui_run.py --max-replans`, default 2).
 - **Quick actions** (`configs/real/quick_actions.yaml`, `POST /api/action {"action"}`): Stand (`g1_task.sh start`),
   Raise right arm (joint-space reference, checks, sim gate, push / stream). Same approval path.
+- **Questions** (`real.ask`, `configs/ui.yaml` `real.ask`): each typed line starts with a `look` (one head-camera
+  frame); Claude calls the perception primitives `detect` / `segment` / `deproject` / `colour_of` / `locate`
+  (`configs/real/perception_tools.yaml`) one per turn and answers, or says it is an action (then the plan path
+  above). The models live in this server (`real.ask.PerceptionService`, preloaded at start); the run calls
+  `GET /api/perception/frame` and `POST /api/perception/call` (`AH_UI_URL` in its environment).
+- **Mode switch + init**: header **Mode: DRY RUN / REAL ROBOT** (`POST /api/mode {"dry_run"}`, refused while a run
+  is active; the camera panel follows: `real.head_camera.SwitchableHeadCamera`) and **Re-init** (`POST /api/init`):
+  a `ui_run.py --init` run with the read-only checklist (`real.init_check`).
 - **Head camera**: `GET /real/camera.mjpg` / `/real/camera.jpg` from `real.head_camera`: `RsStreamHeadCamera`
   (`AH_ROBOT_RS_HOST` / `AH_ROBOT_RS_PORT`: `rs_stream_server.py` on PC2), else `StreamHeadCamera`
   (`AH_ROBOT_CAM_URL`: `cam_stream.py`), `ReplayHeadCamera` in a dry run (`real.dry_run_frames` or synthetic).
