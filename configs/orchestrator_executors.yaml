@@ -4,7 +4,8 @@
 # still overrides any id. Kinds: generated_reach (API-1 clip re-planned in the measured pelvis frame; params.grasp: the
 # attachment-grasp pick of orchestrator.pick, else the press path), engineered_place (orchestrator.pick place),
 # walk (orchestrator.walk), named_clip (orchestrator.play_motion), ready (return to the ready posture,
-# orchestrator.executors.ready).
+# orchestrator.executors.ready). API-2 dispatch reads THIS file, not the executor.kind of configs/skills.yaml (M1
+# catalogue); the two are not reconciled yet (differences: orchestrator/README.md "Which file decides the executor").
 config_version: 1
 skills:
   press_button: {kind: generated_reach}
@@ -18,5 +19,6 @@ skills:
 ready:                          # return_to_ready (between pick / place pairs of the sort)
   move_s: 1.5                   # joint blend from the last commanded pose to the ready pose
   hold_s: 0.5                   # hold the ready pose afterwards (lets SONIC settle the arms)
-  pose: reference_start         # ready arms: frame 0 of the last pick reference (the clip's standing arms); standing = zeros
+  pose: reference_start         # ready arms: frame 0 of the last PICK reference (the clip's standing arms; place / shift_stance /
+                                # rotate_wrist / return_to_ready do not change it), zeros before any pick; standing = always zeros
   keep_held_arm: true           # while holding an object, keep the holding arm where it is (only the free arm returns)

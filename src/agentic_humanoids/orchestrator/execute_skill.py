@@ -318,7 +318,12 @@ def execute_skill(req: SkillRequest, runtime: OrchestratorRuntime, *, closed_loo
     em = emitter_of(runtime)
     path = executor_path(req.skill_id)
     if em is None:
-        return _execute_skill(req, runtime, path, closed_loop=closed_loop, run_dir=run_dir, condition=condition)
+        t0 = time.time()
+        try:  # never raise, with or without an emitter (e.g. a skill mapped to an unregistered executor kind)
+            return _execute_skill(req, runtime, path, closed_loop=closed_loop, run_dir=run_dir, condition=condition)
+        except Exception as e:  # noqa: BLE001 - API boundary
+            return _result(req, ExecutionStatus.ERROR, error=from_exception(e, stage="execute_skill"),
+                           timings={"total_s": time.time() - t0})  # fmt: skip
     _guarded_emit(em, "skill_start", lambda: {
         "request_id": req.request_id, "skill": req.skill_id, "object_id": req.object_id, "options": dict(req.options or {}),
         "target": None if req.target is None else req.target.model_dump(mode="json", exclude_none=True)})  # fmt: skip

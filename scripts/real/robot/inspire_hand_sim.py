@@ -2,7 +2,8 @@
 """A fake Inspire RH56 hand for dry runs and tests of inspire_hand.py: no hardware, Python 3.8+ standard library only.
 
 Six joints move toward angle_set at speed_set (speed 1000 = full stroke in 0.8 s); joints listed in --stuck never
-move and report a stall. Serves the same three wire protocols as the real hands.
+move and report a stall. A joint blocked by an object (FakeHand(block=...)) reads a force that keeps rising while it is
+commanded further closed, past force_set, as measured on the real hand; it holds its force once the command stops. Serves the same three wire protocols as the real hands.
 
 Usage:
   inspire_hand_sim.py tcp [--port 6000] [--stuck index]         # Modbus TCP on 127.0.0.1
@@ -27,6 +28,7 @@ WORDS = {1474: "pos_set", 1486: "angle_set", 1498: "force_set", 1522: "speed_set
          1582: "force_act", 1594: "current"}
 BYTES = {1606: "err", 1612: "status", 1618: "temp"}
 FULL_STROKE_S = 0.8
+FORCE_RAMP, FORCE_MAX = 5000, 4000   # a blocked finger: force rise per second while commanded on, and its cap
 
 
 class FakeHand:
@@ -44,6 +46,7 @@ class FakeHand:
         self.f["speed_set"], self.f["force_set"] = [1000] * 6, [500] * 6
         self.f["status"], self.f["temp"], self.f["force_act"] = [2] * 6, [30] * 6, list(force)   # force: idle offsets
         self.angle = [float(a) for a in angles]
+        self.press = [0.0] * 6     # force of each blocked joint on its object
         self.clears, self.last = 0, time.monotonic()
         self.lock = threading.Lock()
 
@@ -54,7 +57,9 @@ class FakeHand:
             goal = self.f["angle_set"][i]
             gap = 0.0 if goal < 0 else goal - self.angle[i]
             if i in self.block and gap < 0 and self.angle[i] <= self.block[i]:   # pressing on the object
-                self.f["status"][i], self.f["force_act"][i], self.f["current"][i] = 3, self.f["force_set"][i], 300
+                self.press[i] = min(FORCE_MAX, self.press[i] + FORCE_RAMP * dt)   # keeps rising past force_set
+                self.f["force_act"][i], self.f["current"][i] = int(self.press[i]), 300
+                self.f["status"][i] = 3 if self.press[i] >= self.f["force_set"][i] else 1
             elif abs(gap) < 0.5:
                 self.f["status"][i], self.f["current"][i] = 2, 0
             elif name in self.stuck:
@@ -63,7 +68,7 @@ class FakeHand:
                 move = min(abs(gap), self.f["speed_set"][i] / FULL_STROKE_S * dt)
                 self.angle[i] += move if gap > 0 else -move
                 if i in self.block:
-                    self.angle[i], self.f["force_act"][i] = max(self.angle[i], self.block[i]), 0
+                    self.angle[i], self.f["force_act"][i], self.press[i] = max(self.angle[i], self.block[i]), 0, 0.0
                 self.f["status"][i], self.f["current"][i] = (0 if gap > 0 else 1), 200
             self.f["angle_act"][i] = self.f["pos_act"][i] = int(round(self.angle[i]))
 

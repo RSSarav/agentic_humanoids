@@ -92,3 +92,41 @@ def test_ready_runs_on_the_press_fake_and_errors_without_a_simulator():
     assert r.status.value == "SUCCEEDED" and r.metrics["ready_arm_err_rad"] is not None
     r = execute_skill(SkillRequest(skill_id="return_to_ready"), SimpleNamespace(sim=None, extra={}))
     assert r.status.value == "ERROR" and r.error.detail.get("reason") == "no_simulator"
+
+
+def test_unregistered_kind_is_an_error_result_without_an_emitter():
+    """API-2 never raises: a skill mapped to a kind that is not registered is an ERROR result whether or not a UI event
+    emitter is attached (before, only the emitter wrapper caught the KeyError)."""
+    from agentic_humanoids.orchestrator.executors import unregister_executor_kind
+
+    old = get_executor_kind("ready")
+    unregister_executor_kind("ready")
+    try:
+        r = execute_skill(SkillRequest(skill_id="return_to_ready"), make_fake_runtime())
+        assert r.status.value == "ERROR" and "not registered" in r.error.message
+    finally:
+        register_executor_kind(old, override=True)
+
+
+#: skill id -> (catalogue configs/skills.yaml executor.kind, dispatch configs/orchestrator_executors.yaml kind); documented
+#: in orchestrator/README.md "Which file decides the executor" (the dispatch reads only the second)
+KNOWN_KIND_DIFFERENCES = {
+    "pick_top_table": ("generated_reach", None),
+    "reach": ("generated_reach", None),
+    "rotate_wrist": ("mechanical", None),
+    "place": (None, "engineered_place"),
+    "return_to_ready": (None, "ready"),
+}
+
+
+def test_catalogue_vs_dispatch_kinds_known_differences():
+    from agentic_humanoids.skills.catalogue import load_catalogue
+
+    cat, cfg = load_catalogue(), load_executors_config()
+    diff = {}
+    for sid in sorted(set(cat.skills) | set(cfg.skills)):
+        a = getattr(getattr(cat.skills.get(sid), "executor", None), "kind", None)
+        b = cfg.skills[sid].kind if sid in cfg.skills else None
+        if a != b:
+            diff[sid] = (a, b)
+    assert diff == KNOWN_KIND_DIFFERENCES

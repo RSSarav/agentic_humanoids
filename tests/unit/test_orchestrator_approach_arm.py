@@ -154,3 +154,23 @@ def test_default_config_is_the_fix():
     legacy = load_orchestrator_config(["approach.arm_pose=reach_freeze", "execution.reach_arm_blend_s=0"])
     assert legacy.approach.arm_pose == "reach_freeze" and legacy.execution.reach_arm_blend_s == 0.0
 
+
+
+def test_walk_bank_rebuilds_an_empty_cached_index_when_clips_exist(tmp_path, monkeypatch):
+    """A cached version-2 index with no clips (written before the bank was linked in) is rebuilt, not trusted."""
+    import json
+
+    from agentic_humanoids.orchestrator.approach import WalkBank
+
+    bank_dir, cache = tmp_path / "bank", tmp_path / "walk_index.json"
+    bank_dir.mkdir()
+    (bank_dir / "0_n.npz").write_bytes(b"")
+    cache.write_text(json.dumps({"version": 2, "clips": []}))
+    built = {"version": 2, "clips": [{"file": "0_n.npz", "disp": [[0.1, 0.0, 0.0, 20, 1]]}]}
+    monkeypatch.setattr(WalkBank, "_build", lambda self: built)
+    assert WalkBank(bank_dir, cache=cache).clips == built["clips"]
+    assert json.loads(cache.read_text()) == built  # the cache is rewritten
+    empty_dir = tmp_path / "empty"
+    empty_dir.mkdir()
+    cache.write_text(json.dumps({"version": 2, "clips": []}))
+    assert WalkBank(empty_dir, cache=cache).clips == []  # nothing on disk: the empty index stands

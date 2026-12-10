@@ -388,28 +388,35 @@ episode, commit 323ed5e).** Standing (`runs/orchestrator/wrist/standing_v2`, see
 
 Right wrist pitch saturates near +23 deg: with the closed loop's full `max_offset_deg` (+70 deg commanded for a
 +40 deg target) the measured angle is 23.1-23.2 deg. Re-commanding does not fix it. **Cause (wave3 A-fixes,
-`scripts/orchestrator/wrist_effort_probe.py`, bluesclues GPU 9, physics only, seed 0, `logs/a3_wrist_effort_v1.log`,
-`runs/orchestrator/wrist/effort_v1/`): SONIC's pretrained policy does not command the angle.** Per control step the
-probe logs the reference (`ref_q`), the policy's raw action, the PD target the env's action term sends
-(`processed_actions` = default 0 + 0.0745 rad x action for wrist pitch), the measured angle and the PD torque before and
-after the effort clip, plus the asset's limits as Isaac reads them:
+`scripts/orchestrator/wrist_effort_probe.py`, physics only, seed 0): SONIC's pretrained policy does not command the
+angle.** Per control step the probe logs the reference (`ref_q`), the policy's raw action, the PD target the env's action
+term sends (`processed_actions` = default 0 + 0.0745 rad x action for wrist pitch), the measured angle and the PD torque
+before and after the effort clip, plus the asset's limits as Isaac reads them. Its calls and verdict thresholds are the
+`probe` block of `configs/orchestrator_rotate_wrist.yaml` (verdict "tracking" = within `success_tol_deg` of the
+reference). The table is the rerun with that config (`logs/afx_wrist_effort_v2.log`, clifford GPU 8,
+`runs/orchestrator/wrist/effort_v2/`); every verdict below is the one the log records:
 
-| call (`target_deg`, closed loop) | reference at the end | PD target max | measured max | applied torque | verdict |
-|---|---|---|---|---|---|
-| right pitch +40 | 70.0 | 20.55 | 24.08 | -0.95 .. -1.42 N m | policy target |
-| right pitch -40 | -70.0 | -26.51 | -23.10 | -0.99 .. -1.41 N m | policy target |
-| left pitch +40 | 70.0 | 28.10 | 31.01 | -0.91 .. -1.31 N m | policy target (call succeeded, 31.0 deg) |
-| right yaw +40 (control) | 40.0 | 42.95 | 42.77 | -0.09 .. 0.15 N m | tracks (action 10.06) |
-| right roll +40 (control) | 43.9 | 39.12 | 38.80 | -0.07 .. 0.05 N m | tracks |
+| call (`target_deg`, closed loop) | reference at the end | PD target max | measured max | applied torque | raw action peak | verdict (logged) |
+|---|---|---|---|---|---|---|
+| right pitch +40 | 70.0 | 20.55 | 24.08 | -0.97 .. -1.40 N m | 4.82 | policy_target (TASK_FAILED) |
+| right pitch -40 | -70.0 | -26.54 | -23.12 | -0.99 .. -1.41 N m | -6.22 | policy_target (TASK_FAILED) |
+| left pitch +40 | 70.0 | 28.00 | 30.94 | -0.85 .. -1.33 N m | 6.56 | policy_target (call succeeded, 30.9 deg) |
+| right yaw +40 (control) | 40.0 | 42.31 | 42.22 | -0.11 .. 0.14 N m | 9.91 | tracking |
+| right roll +40 (control) | 48.3 | 39.94 | 39.22 | -0.04 .. 0.09 N m | 1.59 | tracking |
+
+The first run (`logs/a3_wrist_effort_v1.log`, bluesclues, before the thresholds moved to the config) gave the same
+pitch numbers within 0.1 deg (right +40: PD max 20.549, measured max 24.079); it logged the roll control call as
+`policy_target` (reference 43.9, PD target 38.9, measured 38.8) because `classify` then had no "within
+`success_tol_deg`" rule.
 
 * Not the joint limits: Isaac reads the URDF limits (pitch +-92.5 deg, the same as the MJCF; soft limits +-83.25 deg,
   `soft_joint_pos_limit_factor` 0.9), and the joint stops at 23-31 deg.
 * Not the effort limit: the wrist pitch drive (stiffness 16.78 N m/rad, damping 1.07, effort limit 5 N m, PhysX max
-  force 5 N m) applies at most 1.42 N m (28 % of the limit). The torque is a steady -1 to -1.4 N m that holds the hand
+  force 5 N m) applies at most 1.41 N m (28 % of the limit). The torque is a steady -1 to -1.4 N m that holds the hand
   against gravity; it puts the joint 3-4 deg past its PD target (1.1 N m / 16.78 N m/rad = 3.8 deg), so the measured
   angle tracks the PD target, not the reference.
-* The policy: the PD target for wrist pitch stays at 20.5-28.1 deg while the reference asks for 70 deg; the raw
-  action peaks at 4.8-6.6, against 10.06 for the yaw joint with the same action scale in the same episode, so the action
+* The policy: the PD target for wrist pitch stays at 20.5-28.0 deg while the reference asks for 70 deg; the raw
+  action peaks at 4.8-6.6, against 9.9 for the yaw joint with the same action scale in the same episode, so the action
   range is not clipped. SONIC (`submodules/GR00T-WholeBodyControl`, pretrained) is not ours; no change here fixes it.
   Use for callers: a wrist pitch request beyond about +-20-25 deg (right) / 28 deg (left, standing) is not reached in
   Isaac; `requested_error_deg` reports the miss and the call fails as before. The probe reruns the measurement:
@@ -455,6 +462,14 @@ and `execute_skill` / `validate_request` look up, in order:
    `UNKNOWN_SKILL` for ids the 030 registry does not know and `INVALID_REQUEST` `skill_not_executable` for known ids API-2
    cannot run are unchanged.
 
+**Which file decides the executor.** API-2 dispatch reads only `configs/orchestrator_executors.yaml` (and the override
+layer); the `executor.kind` of the M1 catalogue (`configs/skills.yaml`) is not read by the dispatch. The two are not
+reconciled yet; they differ for `reach` and `pick_top_table` (catalogue `generated_reach`, not mapped here: the press
+path, `reach` is `INVALID_REQUEST` `skill_not_executable`), `rotate_wrist` (catalogue `mechanical`, runs through the
+override layer), and `place` / `return_to_ready` (mapped here, not in the catalogue). `shift_stance` is in neither (override
+layer, `orchestrator/__init__.py`). `test_orchestrator_executor_kinds.py::test_catalogue_vs_dispatch_kinds_known_differences`
+pins this list, so a new difference fails until it is written down here.
+
 | kind | runs | skills (yaml) |
 |---|---|---|
 | `generated_reach` | the press path; with `params.grasp: true` the attachment-grasp pick (`pick.execute_pick_skill`) | `press_button`, `press_button_stand`, `pick_side_table`, `pick_ground` |
@@ -464,17 +479,22 @@ and `execute_skill` / `validate_request` look up, in order:
 | `ready` | `executors.ready.execute_return_to_ready` | `return_to_ready` |
 
 A new kind: `executors.register_executor_kind(ExecutorKind(name, needs_target, run, validate))` (an existing name needs
-`override=True`), then name it in the yaml. A mapped skill whose kind is not registered raises `KeyError` (config
-error). A kind that raises becomes an `ERROR` result (never raises across the API).
+`override=True`), then name it in the yaml. For a mapped skill whose kind is not registered `kind_for_skill` raises
+`KeyError` (config error); `execute_skill` returns it as an `ERROR` result (`INTERNAL`), with or without a UI event
+emitter. A kind that raises also becomes an `ERROR` result (never raises across the API).
 
 `return_to_ready` (`executors/ready.py`, yaml `ready:`): min-jerk blend of the arms from the measured pose to the ready
-arms (`pose: reference_start` = frame 0 of the last pick / place reference, i.e. the clip's standing arms; `zeros`
-otherwise) over `move_s`, then `hold_s`; legs and waist from the last reference's end frame, root at the measured pelvis
-xy / yaw. Without a reference (nothing executed yet) the pick runtime's pre-pick posture stands in for it
-(`sim.settle_motion()`, `execution.settle_pose` of `configs/orchestrator_pick.yaml`: frame 0 of a pick-bank clip; see
-`pick/README.md` "Pre-pick posture and sort standoff"). While an object is held (`keep_held_arm`) the holding arm stays where it is. Metric `ready_arm_err_rad` (max
-|measured - ready| over the returned arm joints after the hold). It is not in `configs/skills.yaml` (the agent does not
-choose it; the scripted sort calls it).
+arms (`pose: reference_start` = frame 0 of the last PICK reference, `PickRuntime.last_pick_reference`, i.e. the
+clip's standing arms; place, shift_stance, rotate_wrist and return_to_ready do not change it; zeros when a non-pick
+reference ran before any pick; `pose: standing` = always the zeros of `CanonicalMotion.standing`) over `move_s`, then
+`hold_s`; legs and waist from the last reference's end frame, root at the measured pelvis xy / yaw. Without any
+reference (nothing executed yet) the pick runtime's pre-pick posture stands in for it (`sim.settle_motion()`,
+`execution.settle_pose` of `configs/orchestrator_pick.yaml`: frame 0 of a pick-bank clip, legs, waist, root height and
+the `reference_start` arms; see `pick/README.md` "Pre-pick posture and sort standoff"). While an object is held
+(`keep_held_arm`) the holding arm stays where it is. Metric `ready_arm_err_rad` (max
+|measured - ready| over the returned arm joints after the hold). It is not in `configs/skills.yaml` (nothing is
+generated). The agent can choose it: `configs/skill_semantics.yaml` defines it as a tool and the agent sort enables it
+(`sort.agent.loop_set` in `configs/orchestrator_pick.yaml`); the scripted sort calls it after every cube.
 
 `schemas.WorldState` (golden `schemas/json/WorldState.json`): objects (pose, colour, `in_container`, `held_by`),
 containers (inner AABB, colour), `holding` per hand, robot pelvis pose, `scene_version`, facts (`holding(cube_red)`,

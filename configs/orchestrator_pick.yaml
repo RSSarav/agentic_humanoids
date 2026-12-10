@@ -231,7 +231,8 @@ approach:                       # walk-bank approach (issue 140 machinery) to th
     max_step_m: 0.25            # a corrective step commands at most this far (never more than the need)
     min_step_m: 0.04            # smaller residuals: no step (the arm absorbs them)
     min_turn_deg: 5.0           # ... unless the request turns at least this much (a pure turn is a step: shift_stance dyaw 25 deg was
-                                # refused below_min_step because only dx, dy counted)
+                                # refused below_min_step because only dx, dy counted). shift_stance only: the pick approach
+                                # keeps the dx, dy rule (corrective_step turn_is_step=False; a turn step there is unmeasured on SONIC)
     min_frac: 0.0               # the step may stop at any double-support frame of a bank walk (its first steps)
     max_match_cost_m: 0.10      # skip a step whose best bank prefix matches the need worse than this
     backward: false             # reference selection, too close -> step back with a time-reversed bank walk prefix (never executed on

@@ -1,0 +1,273 @@
+# DreamControl's shipped task policies (Sim2Real/deploy/policies/*.pt) as skills, with our Inspire hand driver.
+# Read by src/agentic_humanoids/real/dc_policy.py. The DreamControl checkout comes from AH_DC_DIR (never a path here).
+# Every number below is either copied from DreamControl's deploy/training code (source named) or measured in MuJoCo on
+# this repo's runner (docs/dc_policy_skills.md). Nothing here has run on the robot.
+config_version: 1
+
+dreamcontrol:
+  mujoco_dir: Sim2Real/deploy/deploy_mujoco        # configs/<file>.yaml: joint names, gains, default angles
+  real_dir: Sim2Real/deploy/deploy_real
+  policies_dir: Sim2Real/deploy/policies
+  robot_dir: Sim2Real/resources/robots/g1_description
+  sim_step_s: 0.002                                # deploy_mujoco configs: simulation_dt
+  action_scale: 0.5                                # joint target = default + 0.5 * action
+  grasp_below: 0.5                                 # deploy_real_Pick*.py: action[-1] < 0.5 -> grasp("right"), else release
+  hand_state_window_s: 0.7                         # second hand observation: 1 within +-0.7 s of the pick time
+
+# scripts/real/robot/dc_hand_adapter.py (arguments of inspire_hand.py grasp_close; register units, 1000 = open)
+hand_adapter:
+  speed: 300
+  force: 500                 # the hand's own limit; it does NOT stop the fingers (3505 read at 500), hence contact_force
+  contact_force: 150         # a joint freezes where its fingertip force first reads this
+  fingers: 0
+  thumb_rot: 0
+  thumb_bend: 0
+  poll_s: 0.03
+  tol: 30
+  timeout_s: 4.0
+  debounce_ticks: 5          # a grasp/release request must repeat on this many publish_cmd() calls (0.1 s at 50 Hz)
+
+# The 29-DoF G1: the two joints the 27-DoF policies neither observe nor command. DreamControl's real configs append them
+# to joint_names with kp 200, kd 5 and default angle 0 (deploy_real/configs/g1*.yaml); its 29-DoF MuJoCo config uses 1000.
+waist_hold:
+  joints: [waist_roll_joint, waist_pitch_joint]
+  kp: 200.0
+  kd: 5.0
+
+policies:
+  dc_pick_side_ub:
+    checkpoint: Pick_UB.pt
+    body: upper
+    mujoco_config: g1.yaml
+    real_script: deploy_real_Pick_UB.py
+    real_controller: ControllerPick
+    real_config: g1.yaml
+    num_obs: 57
+    num_actions: 17
+    control_dt_s: 0.02                 # real config control_dt; training 4 x 0.005 s. deploy_mujoco g1.yaml runs 0.04 s
+    phase_period_s: 15.0               # real script and training episode_length_s; deploy_mujoco_Pick_UB.py uses 10
+    pick_time_s: 4.75                  # PICK_TIME: the hand-state observations switch here (fixed time)
+    policy_time_s: 11.0                # POLICY_TIME: the real script leaves the policy after this
+    hand_state: step
+    hands: {policy: [right], closed_at_start: [left], open_at_start: [right]}
+    target:
+      frame: pelvis_start              # x forward, y left, origin at the pelvis when the policy starts (yaw only)
+      base_height_m: 0.753             # training: observation z = world z - 0.753 (fixed-base pelvis height)
+      x_range_m: [0.34, 0.44]          # CommandsCfg_eval and deploy_mujoco resets; the real script clamps x to 0.35-0.43
+      y_range_m: [-0.30, 0.0]
+      z_fixed_m: 0.293                 # every shipped script feeds 0.293 (training eval range 0.292-0.296)
+      z_tolerance_m: 0.04              # measured: support 0.86-0.92 m 9/9 lifted, 0.84 / 0.94 / 0.96 m 8/9 (trained 0.90)
+      object_offset_m: [0.015, 0.015]  # training reset: object centre = target + this
+      above_support_m: 0.146           # 0.753 + 0.293 - 0.90: the target is 4.6 cm above the centre of the 20 cm cuboid
+    object:                            # training env motion_tracking_pick_ub_real_env.py
+      shape: upright cuboid, side grasp
+      size_m: [0.05, 0.05, 0.20]
+      mass_kg: [0.1, 1.0]
+      support_top_m: 0.90
+    status:
+      sim: works
+      sim_note: "fixed base, Dex3 hand, training scene, 50 Hz, 11 s: 9/9 positions lifted and held, 0.039-0.065 m
+        (29-DoF model with the waist held: 9/9, 0.034-0.063 m). 1.0 kg object: 0/9. 5 cm cube: 0/9 held."
+      real: not_run
+      real_blockers: []
+
+  dc_pick_top_ub:
+    checkpoint: Pick_Top_UB.pt
+    body: upper
+    mujoco_config: g1.yaml
+    real_script: deploy_real_Pick_Top_UB.py
+    real_controller: ControllerPickTop
+    real_config: g1.yaml
+    num_obs: 57
+    num_actions: 17
+    control_dt_s: 0.02
+    phase_period_s: 15.0
+    pick_time_s: 4.75                  # defined in the script but unused: see hand_state
+    policy_time_s: 11.0
+    hand_state: exp                    # exp(-|t - 0.475|) and exp(-0.5 |t - 0.475|): the hand closes on the policy's own timing
+    hands: {policy: [right], closed_at_start: [left], open_at_start: [right]}
+    target:
+      frame: pelvis_start
+      base_height_m: 0.753
+      x_range_m: [0.34, 0.44]
+      y_range_m: [-0.30, 0.0]
+      z_fixed_m: 0.213                 # training fix_height; NOTE deploy_real_Pick_Top_UB.py with obj = "none" feeds 0.293
+      z_tolerance_m: null              # not measured: the policy lifts nothing in simulation
+      object_offset_m: [0.013, 0.0]
+      above_support_m: 0.066           # 0.753 + 0.213 - 0.90
+    object:                            # training env motion_tracking_pick_top_ub_real_env.py
+      shape: flat block, top grasp
+      size_m: [0.05, 0.15, 0.08]
+      mass_kg: [0.1, 0.1]
+      support_top_m: 0.90
+    status:
+      sim: fails
+      sim_note: "0/9 positions lifted and held in every scene tried; in the training scene the largest lift is 0.013 m
+        and the hand does not touch the block at 5 of 9 positions"
+      real: not_run
+      real_blockers: []
+
+  dc_pick_side:
+    checkpoint: Pick.pt
+    body: full
+    mujoco_config: g1_full_body.yaml
+    real_script: deploy_real_Pick.py
+    real_controller: ControllerPick
+    real_config: g1_full_body.yaml
+    num_obs: 96
+    num_actions: 29
+    control_dt_s: 0.02
+    phase_period_s: 15.0
+    pick_time_s: 4.75
+    policy_time_s: 15.0
+    hand_state: step
+    stand_still_checkpoint: Stand_Still.pt   # the real script balances with this policy until the operator presses B
+    hands: {policy: [right], closed_at_start: [left], open_at_start: [right]}
+    target:
+      frame: pelvis_start
+      base_height_m: 0.0               # z is not measured: training feeds the constant below
+      x_range_m: [0.34, 0.44]
+      y_range_m: [-0.30, 0.0]
+      z_fixed_m: 0.213
+      z_tolerance_m: null
+    object:                            # training env motion_tracking_pick_real_env.py
+      shape: upright cuboid, side grasp
+      size_m: [0.05, 0.05, 0.30]
+      mass_kg: [0.1, 0.1]
+      support_top_m: 0.80
+    status:
+      sim: partly
+      sim_note: "the robot stays up 9/9 (pelvis 0.76-0.78 m, tilt under 5 deg); the object is lifted at 1/9 positions in
+        the training scene and 2/9 in the shipped scene with the platform moved under the object (peak 0.045-0.049 m at
+        10.6 s) and is back on the support or dropped before the policy ends at 15 s. 29-DoF model: 0/9 lifted, fell 1/9."
+      real: not_run
+      real_blockers:
+        - "deploy_real_Pick.py calls controller.run(exec_cmd=False) but ControllerPick.run() takes no argument: TypeError
+          after the A button, with the robot already in debug mode"
+        - "the script drives all 27 joints on rt/lowcmd (debug mode) and ends with a damping command: the robot goes limp"
+
+  dc_bimanual_pick:
+    checkpoint: Bimanual_Pick.pt
+    body: full
+    mujoco_config: g1_full_body.yaml
+    real_script: deploy_real_Bimanual_Pick.py
+    real_controller: ControllerBimanualPick
+    real_config: g1_full_body.yaml
+    num_obs: 96
+    num_actions: 29
+    control_dt_s: 0.02
+    phase_period_s: 10.0
+    pick_time_s: 6.85                  # real script; deploy_mujoco_Bimanual_Pick.py uses 7.5
+    policy_time_s: 15.0                # the real script's POLICY_TIME is 400 s; the MuJoCo script restarts after 15 s
+    hand_state: step
+    stand_still_checkpoint: Stand_Still.pt
+    stand_still_s: 5.0
+    hands: {policy: [], closed_at_start: [left, right], open_at_start: []}   # both hands stay closed; never commanded
+    target:
+      frame: floor_height              # observation = (0, 0, height of the box centre above the floor)
+      base_height_m: 0.0
+      x_range_m: [0.0, 0.0]
+      y_range_m: [0.0, 0.0]
+      z_fixed_m: null
+      z_range_m: [0.5853, 0.8257]      # the three heights in deploy_real_Bimanual_Pick.py (0.6495 active)
+      z_tolerance_m: null
+    object:                            # training env motion_tracking_bimanual_pick_real_env.py
+      shape: box held between both hands
+      size_m: [0.15, 0.37, 0.20]
+      mass_kg: [0.1, 1.0]
+      support_top_m: 0.50
+    status:
+      sim: fails
+      sim_note: "deploy_mujoco_Bimanual_Pick.py does not start (scene_full_kick.xml is not in the checkout). With
+        scene_full.xml substituted, and on this runner with the script's values (height 0.5853, pick 7.5 s), the robot
+        steps backwards and falls 5 s after the policy starts. With the real script's values (0.6495, 6.85 s) it stays up
+        (pelvis down to 0.66 m, tilt up to 27.9 deg), pushes the box 0.055 m and does not lift it."
+      real: not_run
+      real_blockers:
+        - "deploy_real_Bimanual_Pick.py builds Controller(config, hands): policy_name is missing (TypeError), and the base
+          Controller has no run(); ControllerBimanualPick is defined but unused"
+        - "the script drives all 27 joints on rt/lowcmd (debug mode) and ends with a damping command: the robot goes limp"
+
+# MuJoCo test scenes for scripts/real/robot/dc_policy_run.py sim (robot at the origin facing +x).
+# "shipped" = the scene DreamControl's deploy_mujoco script loads; "training" = platform and object of the training env.
+# In the shipped scenes the object's free joint inherits the robot's joint defaults (joint_*): 0.1 N / 0.1 N m of
+# friction loss on every axis of a 0.1 kg object. The training scenes use a plain free body.
+scenes:
+  dc_pick_side_ub:
+    shipped:
+      robot_xml: g1_27dof_with_hand_rev_1_0_fixed.xml
+      pelvis_z_m: 0.753
+      start_pose: zero
+      settle_steps: 400
+      floor_friction: 1.0
+      platform: {centre_m: [1.41, 0.0, 0.43], size_m: [2.0, 2.0, 0.86]}
+      object: {size_m: [0.04, 0.04, 0.20], mass_kg: 0.1, friction: 1.0, diaginertia: [0.01, 0.01, 0.01],
+               joint_damping: 0.001, joint_armature: 0.01, joint_frictionloss: 0.1}
+      object_offset_m: [0.0, 0.0]
+      object_drop_z_m: 1.293           # height above the floor at which the object centre is released
+    training:
+      robot_xml: g1_27dof_with_hand_rev_1_0_fixed.xml
+      pelvis_z_m: 0.753
+      start_pose: default
+      settle_steps: 400
+      floor_friction: 1.0
+      platform: {centre_m: [0.81, 0.0, 0.45], size_m: [1.0, 2.0, 0.90]}
+      object: {size_m: [0.05, 0.05, 0.20], mass_kg: 0.1, friction: 1.2, diaginertia: null}
+      object_offset_m: [0.015, 0.015]  # reset_object params "offset"
+      object_drop_z_m: 1.05
+  dc_pick_top_ub:
+    shipped:
+      robot_xml: g1_27dof_with_hand_rev_1_0_fixed.xml
+      pelvis_z_m: 0.753
+      start_pose: zero
+      settle_steps: 400
+      floor_friction: 1.0
+      platform: {centre_m: [1.41, 0.0, 0.43], size_m: [2.0, 2.0, 0.86]}
+      object: {size_m: [0.04, 0.04, 0.20], mass_kg: 0.1, friction: 1.0, diaginertia: [0.01, 0.01, 0.01],
+               joint_damping: 0.001, joint_armature: 0.01, joint_frictionloss: 0.1}
+      object_offset_m: [0.0, 0.0]
+      object_drop_z_m: 1.213
+    training:
+      robot_xml: g1_27dof_with_hand_rev_1_0_fixed.xml
+      pelvis_z_m: 0.753
+      start_pose: default
+      settle_steps: 400
+      floor_friction: 1.0
+      platform: {centre_m: [0.81, 0.0, 0.45], size_m: [1.0, 2.0, 0.90]}
+      object: {size_m: [0.05, 0.15, 0.08], mass_kg: 0.1, friction: 1.2, diaginertia: null}
+      object_offset_m: [0.013, 0.0]
+      object_drop_z_m: 1.05
+  dc_pick_side:
+    shipped:
+      robot_xml: g1_27dof_with_hand_rev_1_0.xml
+      pelvis_z_m: 0.883
+      start_pose: default
+      settle_steps: 0
+      floor_friction: 0.5
+      platform: {centre_m: [1.86, 0.0, 0.43], size_m: [2.0, 2.0, 0.86]}
+      object: {size_m: [0.04, 0.04, 0.20], mass_kg: 0.1, friction: 1.3, diaginertia: [0.01, 0.01, 0.01],
+               joint_damping: 0.001, joint_armature: 0.01, joint_frictionloss: 0.1}
+      object_offset_m: [0.015, 0.015]
+      object_drop_z_m: 1.213
+    training:
+      robot_xml: g1_27dof_with_hand_rev_1_0.xml
+      pelvis_z_m: 0.883
+      start_pose: default
+      settle_steps: 0
+      floor_friction: 0.5
+      platform: {centre_m: [0.84, 0.0, 0.70], size_m: [1.0, 2.0, 0.20]}
+      object: {size_m: [0.05, 0.05, 0.30], mass_kg: 0.1, friction: 1.2, diaginertia: null}
+      object_offset_m: [0.0, 0.0]
+      object_drop_z_m: 1.05
+  dc_bimanual_pick:
+    training:                          # the shipped script loads scene_full_kick.xml, which is not in the repository
+      robot_xml: g1_27dof_with_hand_rev_1_0.xml
+      pelvis_z_m: 0.783
+      start_pose: default
+      settle_steps: 0
+      floor_friction: 0.5
+      platform: {centre_m: [0.75, 0.01, 0.25], size_m: [1.0, 2.0, 0.50]}
+      object: {size_m: [0.15, 0.37, 0.20], mass_kg: 0.1, friction: 1.2, diaginertia: null}
+      object_xy_m: [0.33, 0.05]        # the object's place does not come from the target (reset_object "offset")
+      object_offset_m: [0.0, 0.0]
+      object_drop_z_m: 0.63

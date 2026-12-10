@@ -74,8 +74,9 @@ class PickRuntime:
     Attributes:
         sim: :class:`~.runtime.IsaacPickRuntime` or :class:`~.fakes.KinematicPickRuntime`. pcfg / ocfg: pick and
         orchestrator configs. walk_bank: approach clips (None = no walking). api1: ``dict -> MotionResult`` (default:
-        in-process ``motiongen.api.generate_motion``). runs_dir: run directories. last_reference: last executed pick
-        reference (the held pose a ``place`` starts from).
+        in-process ``motiongen.api.generate_motion``). runs_dir: run directories. last_reference: last executed
+        reference of a pick, return_to_ready, shift_stance or rotate_wrist (the pose a ``place`` starts from).
+        last_pick_reference: last executed pick reference only (``return_to_ready`` aims at its frame-0 arms).
 
     Example:
         >>> from agentic_humanoids.orchestrator.pick.fakes import KinematicPickRuntime
@@ -93,6 +94,7 @@ class PickRuntime:
     api1: Callable[[dict], Any] | None = None
     runs_dir: Path | None = None
     last_reference: Any = None
+    last_pick_reference: Any = None
     extra: dict[str, Any] = field(default_factory=dict)
 
     @classmethod
@@ -494,6 +496,7 @@ def _run_pick(req: SkillRequest, rt: PickRuntime, prof: str, closed: bool, extra
         seg.terminated = h.terminated
     t_exec += time.time() - t1
     rt.last_reference = servo.full if servo is not None else ref
+    rt.last_pick_reference = rt.last_reference  # return_to_ready's target (frame-0 arms), unchanged by later skills
     extra["servo"] = None if servo is None else servo.log
     extra["servo_mode"] = None if servo is None else pc.servo.mode
     if servo is not None and hasattr(servo, "stats"):

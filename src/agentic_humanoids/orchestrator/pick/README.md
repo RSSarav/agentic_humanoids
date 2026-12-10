@@ -339,7 +339,11 @@ the earlier position. The GPU check is the baseline rerun (`sort_run.py`, layout
 (`out_of_reach`, cube 194 mm off the opening). Claude then called `shift_stance(dx 0, dy +0.15, dyaw 0)`:
 `no_matching_walk`, match cost 0.1181 m > `max_match_cost_m` 0.10. Then `shift_stance(0, 0, dyaw +25)`:
 `below_min_step`, a bug: the step size counted only dx, dy. Fixed here (`corrective.min_turn_deg` 5: a turn is a step);
-with the fix the 25 deg turn is `no_matching_walk` (cost 0.112 m), since the bank has no in-place turn.
+with the fix the 25 deg turn is `no_matching_walk` (cost 0.112 m), since the bank has no in-place turn. The turn rule
+applies to `shift_stance` only: the pick approach (`approach_corrective`, reference selection) calls
+`corrective_step(..., turn_is_step=False)` and keeps the earlier rule (a residual under `min_step_m` in dx, dy is no
+step, whatever its yaw), because a turn step during the pick approach (on this bank a ~4 cm forward + ~12 deg left-turn
+prefix) has never been run on SONIC.
 
 **Coverage map** (`scripts/orchestrator/stance_step_coverage.py`, CPU; full tables
 [docs/investigations/stance_step_coverage.md](../../../../docs/investigations/stance_step_coverage.md), map
@@ -357,8 +361,9 @@ dy -0.20..0.20 (0.05 m) x dyaw -30..30 (15 deg), shipped bank (96 DreamControl w
 | pure turn -15 / +30 / -30 deg | no_matching_walk (0.135 / 0.114 / 0.189) | same |
 | pure backward | refused (disabled) | walk for -0.05..-0.20 with \|dy\| <= 0.10 (time-reversed prefixes) |
 
-So the sideways failure is confirmed: the bank holds forward walks only (matched prefixes move at most 0.126 m left /
-0.115 m right, always with a forward component), right steps and in-place turns do not exist. And "walk" cells are
+So the sideways failure is confirmed: the bank holds forward walks only (matched forward prefixes move at most 0.093 m
+left / 0.115 m right, always with a forward component; 0.126 m left only with `backward: true`, a time-reversed prefix
+that moves backward), pure right steps and in-place turns do not exist. And "walk" cells are
 REFERENCE moves: of the 67 distinct prefixes the grid selects, only 8_n@24 was ever executed by SONIC (n 16, commanded
 0.24 m, moved +0.003 m forward / -0.026 m lateral). Every SONIC-executed prefix commanding <= 0.27 m (5 prefixes,
 30 executions, `walk_sonic_calibration.json`) moved the pelvis <= 0.043 m. Short bank prefixes barely move SONIC.

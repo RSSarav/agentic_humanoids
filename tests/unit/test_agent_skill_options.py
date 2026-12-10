@@ -61,7 +61,7 @@ def test_return_to_ready_and_shift_stance_tools():
     assert set(s["properties"]) == {"dx_m", "dy_m", "dyaw_deg"} and "object_id" not in s["properties"]
     assert (s["properties"]["dx_m"]["minimum"], s["properties"]["dx_m"]["maximum"]) == (0, 0.25)  # forward clips only
     assert "backward" in t["shift_stance"].description  # the limits are disclosed to the model
-    for s in ("FORWARD", "right turns", "25 deg", "error_detail.available", "MEASURED"):  # measured coverage (pick README "Stance steps")
+    for s in ("FORWARD", "dx 0", "right turns from dx 0.10", "error_detail.available", "MEASURED"):  # measured coverage (pick README "Stance steps")
         assert s in t["shift_stance"].description
 
 

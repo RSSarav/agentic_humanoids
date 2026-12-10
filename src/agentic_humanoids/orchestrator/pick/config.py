@@ -15,7 +15,7 @@ from __future__ import annotations
 
 from typing import Any, Literal, Sequence
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from agentic_humanoids.common.config import ConfigModel, load_config
 
@@ -301,6 +301,28 @@ class PlaceCfg(_Sub):
     basket_window_margin_s: float = 0.1
     fallback_container_half_m: float = 0.10
     fallback_container_floor_z_m: float = 0.0
+
+    @field_validator("ik_joint_limits_deg")
+    @classmethod
+    def _known_joints_lo_le_hi(cls, v: dict[str, list[float]]) -> dict[str, list[float]]:
+        """Arm joint suffixes only (``place_correct``), each ``[lo, hi]`` with ``lo <= hi`` (checked at load, not at place time)."""
+        from agentic_humanoids.orchestrator.pick.place_correct import _suffix_index
+
+        for name, b in v.items():
+            _suffix_index(name)
+            if len(b) != 2 or float(b[0]) > float(b[1]):
+                raise ValueError(f"ik_joint_limits_deg.{name} must be [lo, hi] with lo <= hi, got {b}")
+        return v
+
+    @field_validator("correction_frozen_joints")
+    @classmethod
+    def _known_frozen_joints(cls, v: list[str]) -> list[str]:
+        """Arm joint suffixes only (``place_correct``)."""
+        from agentic_humanoids.orchestrator.pick.place_correct import _suffix_index
+
+        for name in v:
+            _suffix_index(str(name))
+        return v
 
 
 class ExecCfg(_Sub):

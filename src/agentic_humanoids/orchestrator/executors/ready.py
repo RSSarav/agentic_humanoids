@@ -3,13 +3,15 @@ pick / place pairs, so the next pick starts from the pose its clip starts from i
 
 The reference blends, over ``ready.move_s`` (min-jerk), each arm from its MEASURED joint angles to the ready arm pose,
 and holds it for ``ready.hold_s``. Ready arm pose (``ready.pose``): ``reference_start`` = the arm joints of frame 0 of
-the last executed pick reference (the generated clip's standing arms); ``standing`` = the zeros of
-``CanonicalMotion.standing``. Legs and waist keep the last commanded pose (the last reference's final frame), the root
-stays at the measured pelvis xy / yaw (the tracker aligns frame 0 on the robot). Without a reference (nothing executed
-yet) the pre-pick posture of the pick runtime stands in for it (``sim.settle_motion()``, ``execution.settle_pose`` of
-``configs/orchestrator_pick.yaml``: frame 0 of a pick-bank clip, so legs, waist, root height and the ``reference_start``
-arms are the pick posture's, the pose the runtime's holds already track); a simulator without ``settle_motion`` uses
-``CanonicalMotion.standing``. With ``keep_held_arm`` the arm that
+the last executed PICK reference (``PickRuntime.last_pick_reference``: the generated clip's standing arms), else the
+standing zeros; ``standing`` = the zeros of ``CanonicalMotion.standing``. Only a pick sets that reference: place,
+shift_stance, rotate_wrist and return_to_ready itself (which update ``last_reference``, the pose a later place starts
+from) do not change the ready target. Legs and waist keep the last commanded pose (the last reference's final frame), the
+root stays at the measured pelvis xy / yaw (the tracker aligns frame 0 on the robot). Without any reference (nothing
+executed yet) the pre-pick posture of the pick runtime stands in for it (``sim.settle_motion()``,
+``execution.settle_pose`` of ``configs/orchestrator_pick.yaml``: frame 0 of a pick-bank clip, so legs, waist, root
+height and the ``reference_start`` arms are the pick posture's, the pose the runtime's holds already track); a simulator
+without ``settle_motion`` uses ``CanonicalMotion.standing``. With ``keep_held_arm`` the arm that
 holds an object keeps its measured pose. Engineering, not generated.
 
 Works on any runtime whose simulator has ``robot_state() / pelvis_pose() / execute() / hold()`` (the pick runtimes:
@@ -105,12 +107,14 @@ def execute_return_to_ready(req: SkillRequest, runtime: Any, *, run_dir=None, cf
                                                                     detail={"reason": "no_simulator"}))  # fmt: skip
         rc = (cfg or load_executors_config()).ready
         last = getattr(prt, "last_reference", None)
+        pick_ref = getattr(prt, "last_pick_reference", None)  # not last_reference: that may be a ready / step / wrist motion
         # no reference executed yet: the pick runtime's pre-pick posture (execution.settle_pose) stands in for it
         base = last if last is not None else (sim.settle_motion() if hasattr(sim, "settle_motion") else CanonicalMotion.standing(2))
         q_meas = np.asarray(sim.robot_state()["q"], dtype=np.float64)
         q_body = np.asarray(base.q[-1], dtype=np.float64)
-        if rc.pose == "reference_start":
-            ready = np.asarray(base.q[0], dtype=np.float64)
+        arm_src = pick_ref if pick_ref is not None else (base if last is None else None)  # ready arms: pick clip frame 0
+        if rc.pose == "reference_start" and arm_src is not None:
+            ready = np.asarray(arm_src.q[0], dtype=np.float64)
         else:
             ready = np.asarray(CanonicalMotion.standing(2).q[0], dtype=np.float64)
         held = sim.attached() if hasattr(sim, "attached") else None
@@ -119,8 +123,13 @@ def execute_return_to_ready(req: SkillRequest, runtime: Any, *, run_dir=None, cf
         z = float(base.root_pos[-1][2])
         body = Pose([float(pel.pos[0]), float(pel.pos[1]), z], quat_from_yaw(float(quat_yaw(pel.quat))))
         m = ready_reference(q_meas, q_body, ready, body.pos, body.quat, move_s=rc.move_s, hold_s=rc.hold_s, keep=keep)
-        no_ref = f"{rc.pose} of the pre-pick posture (no reference): {(base.provenance or {}).get('source', 'CanonicalMotion.standing')}"
-        extra |= {"ready_pose": rc.pose if last is not None else no_ref,
+        if last is None and pick_ref is None:
+            ready_pose = f"{rc.pose} of the pre-pick posture (no reference): {(base.provenance or {}).get('source', 'CanonicalMotion.standing')}"
+        elif rc.pose == "reference_start" and pick_ref is None:
+            ready_pose = "standing (no pick reference)"
+        else:
+            ready_pose = rc.pose
+        extra |= {"ready_pose": ready_pose,
                   "kept_arms": list(keep), "held_object": held, "move_s": rc.move_s, "hold_s": rc.hold_s}  # fmt: skip
         label = getattr(sim, "set_video_label", None)
         if label is not None:

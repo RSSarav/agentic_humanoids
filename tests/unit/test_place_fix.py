@@ -336,3 +336,41 @@ def test_correction_out_of_the_opening_without_keep_inside_is_refused(pcfg, monk
     pe = place.provenance.extra
     assert pe["release_corrections"][0]["inside"] and not pe["release_corrections"][-1]["inside"], pe["release_corrections"]
     assert place.status.value == "TASK_FAILED" and pe["failure_mode"] == "out_of_reach" and pe["release_reverted_to"] is None
+
+
+@pytest.mark.parametrize("override, match", [
+    ("place.ik_joint_limits_deg={shoulder_yawx: [-45, 45]}", "shoulder_yawx"),
+    ("place.ik_joint_limits_deg={shoulder_yaw: [45, -45]}", "lo <= hi"),
+    ("place.correction_frozen_joints=[wrist_pich]", "wrist_pich"),
+])
+def test_place_joint_names_and_bounds_are_checked_at_load(override, match):
+    """A misspelled arm joint or reversed bounds fail when the config loads, not at place time."""
+    from agentic_humanoids.common.config import ConfigError
+
+    with pytest.raises(ConfigError, match=match):
+        load_pick_config([override])
+    load_pick_config(["place.ik_joint_limits_deg={shoulder_yaw: [-45, 45]}", "place.correction_frozen_joints=[wrist_pitch_joint]"])
+
+
+@pytest.mark.parametrize("mode", ["local", "resolve"])
+def test_correction_lower_z_false_never_commands_below_the_release_height(monkeypatch, mode):
+    """``correction_lower_z: false`` on its own (the other fix flags unchanged): a correction never commands the held
+    object below the planned release z; ``true`` (the earlier behaviour) commands it lower. Kinematics are stubbed: only the
+    commanded object point of ``place_exec._correction`` is checked."""
+    from agentic_humanoids.orchestrator.pick import place_exec
+
+    monkeypatch.setattr(place_exec, "local_correction", lambda q_meas, *a, **k: (np.asarray(q_meas, float), {}))
+    monkeypatch.setattr(place_exec, "arm_move_reference", lambda *a, **k: "ref")
+    monkeypatch.setattr(place_exec, "_solve", lambda *a, **k: ("ref", None, None))
+    target = np.array([0.5, -0.2, 0.80])
+    obj_k = target + [0.03, 0.02, 0.10]  # measured object above the plan (local: the step would move it down)
+    e_track = np.array([0.03, 0.02, 0.15])  # tracking error up (resolve: the pre-compensated point goes down)
+    z = {}
+    for lower in (False, True):
+        pc = load_pick_config([f"place.correction_mode={mode}", f"place.correction_lower_z={str(lower).lower()}"])
+        _, rec = place_exec._correction(np.zeros(29), np.zeros(29), Pose([0.0, 0.0, 0.78]), "right", target, obj_k, e_track,
+                                        np.array([1.0, 0.0, 0.0]), np.zeros(3), pc)  # fmt: skip
+        assert rec["mode"] == mode
+        z[lower] = rec["object_cmd_w"][2]
+    assert z[False] >= target[2] - 1e-9, z
+    assert z[True] < z[False] - 0.05, z  # with the flag true the correction moves the object down (resolve: below the plan)

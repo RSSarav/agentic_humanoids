@@ -15,9 +15,10 @@ Called by :func:`~.execute.execute_pick_skill`. Engineering, not generated. Step
    the measured object minus the object predicted by forward kinematics of the commanded arm pose at the MEASURED
    pelvis (pelvis drift is already in that prediction). If the object is outside the opening (footprint +
    ``release_gate_margin_m``) or more than ``release_gate_max_err_m`` from the planned point in xy, run a short
-   correction move (``correction_mode``): ``local`` (default) = a joint step computed on the MEASURED arm for
-   ``correction_gain`` x (planned - measured), no IK restarts, the wrist pitch left alone (:mod:`.place_correct`);
-   ``resolve`` = the earlier re-solve for the planned point minus ``correction_gain`` x the tracking error (it jumped
+   correction move (``correction_mode``): ``local`` (set in ``configs/orchestrator_pick.yaml``) = a joint step
+   computed on the MEASURED arm for ``correction_gain`` x (planned - measured), no IK restarts, the wrist pitch left
+   alone (:mod:`.place_correct`); ``resolve`` (the ``PlaceCfg`` model default, used by a config built without the
+   YAML) = the earlier re-solve for the planned point minus ``correction_gain`` x the tracking error (it jumped
    arm branches on SONIC: see the README "Place: release correction"). Every place IK stays in
    ``ik_joint_limits_deg`` (the joint range SONIC tracks). With ``release_keep_inside`` a check over the opening is never
    corrected out of it: the loop stops when the error grows past the best over-the-opening check and, if the object

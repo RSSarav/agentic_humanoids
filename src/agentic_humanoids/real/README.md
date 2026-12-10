@@ -36,6 +36,19 @@ D435i RGB-D + lowstate --> real.capture: pelvis pose from feet + IMU, camera pos
 | `claude_agent.py` | `ClaudeCodeProvider`: the agent's LLM through headless `claude -p` (the planning machine's Claude Code login, no API key; no tools/MCP/settings), keyword `MockProvider` fallback; `agent.provider` in `configs/real/g1_real.yaml` |
 | `executor.py` | `press_point`, `hand_target`, `press_geometry`, `table_check_args`, `export_checked`, `RealPressExecutor` (API-3's executor slot; never drives the robot; a `walk_to` step writes `walk.json`) |
 | `export.py` | `sonic_arrays`, `safety_check`, `load_writer`, `write_reference_folder` |
+| `pick.py` | pick with an Inspire hand, pure functions: `grasp_geometry`, `with_retreat`, `with_dwell`, `export_pick`, `hand_schedule` |
+| `pick_step.py` | `plan_pick_step` (called by `RealPressExecutor` for `pick.skill_id`), `bank_pick_motion`, `agent_registry` / `driver_factory` with the pick skill |
+| `pick_bimanual.py`, `pick_bimanual_config.py` | two-hand variant of the pick for a box too wide for one hand, pure functions: `two_hands_wanted`, `clamp_geometry`, `pose_ik`, `clamp_motion`, `squeeze_estimate`, `with_set_down`, `export_bimanual`, `clamp_checks`, `clamp_schedule`; config model `PickBimanualCfg` |
+| `pick_bimanual_step.py` | `plan_bimanual_step` (called by `plan_pick_step` when `two_hands_wanted`) |
+| `pick_top.py` | grasp from above for `pick_stand` (`configs/real/pick_top.yaml`): `top_variant`, `top_grasp_geometry`, `top_margins`, `top_grasp_type`, `top_config`, `check_top_grasp` |
+| `pick_top_motion.py` | arm motion of a top grasp: `top_pick_ik` (`early_arrival`, `approach_offsets`, `descent_offsets`, `approach_raise`, `hold_pose_shift`) |
+| `grasp_library.py` | scripted grasp types for the Inspire hands (`configs/real/hand_grasps.yaml`): `load_grasp_library`, `select_grasp`, JSON for the robot |
+| `hand_skill_plan.py` | the agent skills `close_hand` / `open_hand`: `hand_skills`, `build_hand_step`, `add_to_schedule` |
+| `hand_step.py` | the two hand skills in a plan: `agent_registry` / `driver_factory` with them, `plan_hand_step` (called by `RealPressExecutor`), `summarize` (`hand_steps` in `summary.json`) |
+| `dc_policy.py`, `dc_policy_sim.py` | DreamControl's shipped task policies (`configs/real/dc_policies.yaml`): observation, target frame, step record, MuJoCo runner (`docs/dc_policy_skills.md`) |
+| `dc_policy_step.py` | a shipped policy as a planned-only step of a plan (`gripper.dc_policy_skills`, off by default): `plan_dc_policy_step`, `dc_policy_steps` in `summary.json` |
+| `hand_steps.py` | the `now` hand steps of a plan for `g1_task.sh`: `plan_hands`, `robot_steps` (the robot's `hand_steps.json`), `review_steps`; CLI `kind`, `export`, `describe`, `review` |
+| `hand_review.py` | `review_hands`: the hand tool's result against a pick's `hand_schedule.json` (fired, on time, held, grasp type; pre-shapes, two-hand grasps and a tool error are reported); `describe_schedule` |
 | `plan.py` | `check_robot_state`, `plan_instruction` (API-3 on the real runtime + `summary.json`) |
 | `sim_gate.py` | `evaluate_gate` (deploy CSV logs vs plan; used for the sim gate and for `g1_task.sh review` of a real run), `evaluate_walk` (commanded vs measured walk in the sim gate) |
 | `check_image.py` | `check_image` / `save_check_image`: box outline, press point and hand target on the head-camera picture (`perception_check.png` of every plan) |
@@ -43,15 +56,11 @@ D435i RGB-D + lowstate --> real.capture: pelvis pose from feet + IMU, camera pos
 | `leg_odometry.py` | `LegOdometry`: pelvis displacement from leg joint angles + IMU (rt/lowstate), used by `sonic_planner.py walk --odom-iface` to stop walks at the target (numpy only, runs on the robot) |
 | `viewer.py`, `viewer_data.py`, `viewer_media.py` | `build_viewer`: one self-contained `viewer.html` per run (agent, perception + segmentation, DreamControl motion videos, sim gate and real run vs reference); `scripts/real/make_viewer.py`, `g1_task.sh view` |
 
-Scripts: `scripts/real/g1_task.sh` (workstation orchestrator: check, setup, capture, plan, push, go, synthetic, review, view, stream, start, run), `plan_task.py` (server entry), `sim_gate.sh` +
-`sim_gate_eval.py`, `build_dc_stand_bank.py` (bank), `sim/headless_sim.py`, `robot/` (read-only capture, camera
-server, `run_real.sh` (`WALK=1`: zmq_manager input), `stream_motion.py`, `sonic_planner.py` (walk commands)), `deploy_patches/` (gear_sonic_deploy patches, applied to deploy copies only with `apply_all.sh`: soft stop on
+Scripts: `scripts/real/g1_task.sh` (workstation orchestrator: check, setup, capture, plan, push, go, synthetic, review, view, stream, start, run, gripper, hand; its hand part is `g1_hands.sh`), `plan_task.py` (server entry), `sim_gate.sh` +
+`sim_gate_eval.py`, `build_dc_stand_bank.py` (bank), `build_dc_pick_bank.py` (pick clips of the bank), `measure_dc_bimanual.py` (FK numbers of DreamControl's two-hand clips), `sweep_pick_bimanual.py` (two-hand pick over box widths and positions), `sim/headless_sim.py`, `robot/` (read-only capture, camera
+server, `run_real.sh` (`WALK=1`: zmq_manager input), `stream_motion.py` (`--hands`: with `hand_run.py`, the hand tool starts at the send), `hand_run.py`, `hand_skill.py`, `sonic_planner.py` (walk commands)), `deploy_patches/` (gear_sonic_deploy patches, applied to deploy copies only with `apply_all.sh`: soft stop on
 Ctrl-C, optional init pose, and the history-pad patch: the stock deploy zero-pads the policy's 10-frame history for 0.2 s after "]", a zero gravity vector the policy
 never saw in training, and the legs jolt; the patch repeats the oldest real entry, as Isaac Lab does).
-
-Inspire hands (separate from the press pipeline): `scripts/real/hand_task.sh` + `robot/inspire_hand.py` find, read, move,
-calibrate and grasp with the G1's Inspire RH56 hands over their registers (Ethernet or RS-485), `robot/inspire_hand_sim.py` is a fake hand for
-dry runs. Guide: [docs/inspire_hands.md](../../../docs/inspire_hands.md). Run on the lab G1's two RH56DFTP hands (December 7, 2026): all 12 joints moved (wiggle), `calibrate` zeroed idle force, `grasp` reported `HELD` on a handle with either hand and `EMPTY` with empty hands.
 
 ## Walking (`walk.enabled`, off by default)
 An out-of-reach object gets a `walk_to` step (SONIC planner) before the press, then the robot re-captures and re-plans.
@@ -62,6 +71,22 @@ An out-of-reach object gets a `walk_to` step (SONIC planner) before the press, t
 `gripper.enabled` (hands mounted): the press aims the closed Inspire hand and the hand is closed before streaming.
 Every export runs `export.hand_table_clearance` over all frames against the measured table plane (`safety` failure if
 any hand point over the table is within `gripper.table_clearance_m`). See docs/real_robot.md "Inspire hands".
+
+Inspire hands (separate from the press pipeline): `scripts/real/hand_task.sh` + `robot/inspire_hand.py` find, read, move
+and calibrate the G1's Inspire RH56 hands over their registers (Ethernet or RS-485), close them on an object until contact (`grasp`)
+and fire timed hand actions from the start of a reference playback (`track`); `robot/inspire_hand_sim.py` is a fake
+hand for dry runs. Guide: [docs/inspire_hands.md](../../../docs/inspire_hands.md). Run on the lab G1's two RH56DFTP hands (December 7, 2026): all 12 joints moved (wiggle), `calibrate` zeroed idle force, `grasp` reported `HELD` on a handle with either hand and `EMPTY` with empty hands.
+
+Hands in a run (`g1_task.sh`; guide: docs/real_robot.md "A pick run" and "Hand skills"):
+
+| Command | Pick (`hand_schedule.json`) | `now` hand steps (`summary.json` `hand_steps`) |
+|---|---|---|
+| `push <run>` | schedule -> `<AH_ROBOT_DIR>/logs/ah_hand/<run>/` | `hand_steps.json` there; a plan without a motion copies no reference |
+| `stream <run>`, `run <run>` | sets the `before` hand state, then `stream_motion.py --hands`: `inspire_hand.py track` fires the timed actions from the send | asks for `yes`; steps before the motion, the motion, steps after it once it has ended (send time + duration + 1 s); a plan without a motion runs the steps only |
+| `review <run>` | `hand_review.json`, `HAND REVIEW PASS` / `FAIL` | `hand_steps_review.json`, `HAND STEPS PASS` / `FAIL` |
+| `hand <args>` | | `hand_skill.py` on the robot by hand: `list`, `grasp --type T --hand H`, `release --hand H` |
+
+A press without hand steps runs as before. Nothing of this has run on the robot.
 
 ## The start ("]") and the gantry
 The reference starts and ends in the controller's standing pose (`export.start_pose: controller_default`), so "]" asks
@@ -80,10 +105,108 @@ rope slack 8.1-13.5 rad/s (6 runs); patched deploy, rope carrying 5.3-6.6 rad/s 
 * Camera: `perception.camera.camera_pose_world` with the real head D435 mount
   (`perception.interop.extrinsics.hse_mount_override`, 47.6 deg down) + `perception.pitch_correction_deg`.
 
+## Pick (`pick_stand`)
+Planned when the instruction asks for it ("pick up", "grab", "grasp", "take", "lift", "hold": `pick.aliases`) and both
+`pick.enabled` and `gripper.enabled` are true; "touch / press" still plans the press, and `walk_to` goes in front of
+either. The skill is not in `configs/skills.yaml`: `real.pick_step` adds it to the real agent's registry and plans it
+from the bank directly, so `motiongen.api.generate_motion` and `real.runtime` (reach check, walk target) do not know
+it; a walk before a pick aims the press hand target.
+
+* **Bank**: 300 clips of DreamControl's released `Pick_real2`, stored next to the presses under `pick_stand`
+  (`g1_task.sh setup` does not build them):
+  ```bash
+  <dc_python> scripts/real/build_dc_pick_bank.py dump  --dc-dir <DreamControl> --out runs/real/dc_pick_real2_npz
+  <ah_python> scripts/real/build_dc_pick_bank.py build --npz-dir runs/real/dc_pick_real2_npz
+  ```
+  The contact frame is the first frame at which the hand rests after the released `grab_idx` (frame 36 of 195 in 253
+  clips, 35 in 18, 33 in 29); the hand is then at x 0.27..0.39, y -0.40..-0.03, z 1.04..1.05 m and the wrist within
+  2.5 deg of the pelvis axes: a side grasp, hand along +x, right palm toward +y. It rests 0.3 s, lifts about 6 cm and
+  stays lifted to the end of the clip.
+* **Grasp**: grasp point = object centre, raised until the hand envelope is `gripper.table_clearance_m` +
+  `pick.table_margin_m` above the table. The hand target puts `gripper.grasp_center_offset_m` on it with the wrist
+  orientation the clip has at its contact frame (FK). The plan is repeated (`pick.refine_iters`) while the grasp
+  centre of the planned motion is more than `pick.grasp_tol_m` off, or, with the grasp raised by the shortfall, when
+  the hand dips closer to the table than allowed on its way in. Refused with `INVALID_REQUEST`: an object wider than
+  `gripper.max_grasp_width_m` along the closing axis, or one whose top is less than `pick.top_margin_m` above the
+  lowest grasp height. With the config values that height is 0.104 m above the table, so objects shorter than
+  0.114 m are refused, the configured 0.10 m box included.
+* **Motion**: slow-down and 50 Hz as for a press; the arm holds still for `pick.dwell_s` at the contact frame (speed
+  eased in and out over `pick.dwell_ease_s`); after the lift and `pick.hold_lifted_s` the hand goes back along the
+  approach, played backwards, so the blend to the start pose does not cross the table. The object stays in the hand.
+* **Checks**: those of a press, with the picking arm's open and closed hand envelopes (`pick.hand_points_open` added
+  to the press's points) and the held object's bottom (`pick.object_clearance_m`) in the table check.
+* **Files**: the step folder of a pick also holds `hand_schedule.json`, times and frames in the exported motion:
+  ```json
+  {"version": 1, "motion": "pick_stand", "fps": 50, "frames": 1352, "duration_s": 27.04, "arm": "right",
+   "before": [{"hand": "right", "action": "open"}],
+   "actions": [{"t_s": 8.08, "frame": 404, "hand": "right", "action": "grasp"}]}
+  ```
+  `grasp` is at the first frame of the dwell. `pick.release: true` adds a `release` near the end; a press writes no
+  schedule. `summary.json` gains `skill_id` and `hand_schedule` (path in the run folder, or null); `press_step` stays
+  the step whose reference is gated and pushed. In `plan.json`, `export.grasp_frame` is the start of the dwell and
+  `export.press_frame` its middle, the frame the sim gate checks the hand around.
+
+* **Two hands**: an object at least `pick_bimanual.min_width_m` wide across the robot is planned with both hands
+  (`real.pick_bimanual`, `"variant": "two_hand"` in the plan, `"arm": "both"` in the schedule): open hands pressed on
+  the two side faces, lifted, set back down and released. Same step folder and summary keys; no bank entries needed.
+  Geometry, the squeeze and what is not verified: `docs/hand_skills.md`, "Two-hand pick".
+
+### Top grasp (`real.pick_top`, `real.pick_top_motion`, `configs/real/pick_top.yaml`)
+The agent asks for `pick_stand` as before. When the side grasp refuses the object as too low or too wide
+(`pick_top.after_side_refusals`) the planner tries a grasp from above: palm down, fingers forward, the straight thumb
+at the object's near face, the index and middle fingertips coming down behind its far face. `plan.json`
+`grasp.variant` is `side` or `top` (null when both refuse) and `grasp.variant_why` says why; a top plan adds
+`grasp.side_refusal` and `grasp.top` (`margins`, `margins_at_grasp`, `grasp_type`, `ik`). Step folder, `summary.json`
+keys, `export` keys and the schedule's shape are the side pick's; the grasp action carries the grasp type:
+`{"t_s": 6.84, "frame": 342, "hand": "right", "action": "grasp", "grasp": "tripod"}`.
+
+* **Bank**: 300 of the 301 clips of DreamControl's released `Pick_Top_real1`, under `pick_top_stand` (commands and
+  measurements: `scripts/real/build_dc_pick_bank.py`). At the contact frame the wrist is within 2.6 deg of palm
+  down and the hand rests 0.87-0.89 m above the floor, so over a 0.90 m table the clip is moved up about 0.15 m
+  (`pick_top.bank_max_distance_m`).
+* **Hand geometry** (Unitree's URDF, not measured): with the thumb across the palm its tip is 0.112 m below the
+  wrist axis, the lowest point. The fingertips start 0.013 m below it and come down and back as they close, to at
+  most 0.080 m. The hand closes along its own length, so the object's size along the hand is what must fit.
+* **Where the hand stops** (`top_grasp_geometry`): the thumb tip `gripper.table_clearance_m` + `pick.table_margin_m`
+  above the table, so the wrist is 0.137 m above it; the object the same distance from the thumb and from where the
+  fingertips pass its top edge. Refused: `object_too_low` (the fingertips do not get `min_finger_below_top_m` below
+  the top edge: cubes under about 0.065 m on a table), `object_too_wide` (less than `min_x_tolerance_m` on each
+  side: over about 0.105 m), `wrist_not_palm_down`. For a 0.10 m cube the margins are 0.005 m on each side and the
+  fingertips 0.009 m below the top edge.
+* **Grasp type** (`top_grasp_type`): `select_grasp`'s choice when its pre-shape has the thumb across the palm
+  (`pick_top.grasp_types`), else `tripod`. For the 0.10 m cube `select_grasp` gives the two-hand clamp, and for
+  0.08 m `power`, which closes the fingers with the thumb out to the side; both become `tripod`, whose guessed
+  width range (0.02-0.06 m) does not cover them. The plan is for a hand that travels pre-shaped, thumb across the
+  palm, which is what `inspire_hand.py track --grasps` does with a typed grasp; without `--grasps` the tracker
+  closes the fingers with the thumb out to the side, which is not this grasp.
+* **Motion** (`top_pick_ik`, in place of API-1's arm IK for this grasp): the clip's hand path is moved onto the hand
+  target with the clip's wrist orientation kept in every frame; the way down is straight from where the thumb tip
+  is 0.03 m above the object's top and ends at rest two clip frames before the contact frame (the clips stop from
+  0.5 m/s within one frame); the approach is raised where a hand point, or on the way back the held object's
+  bottom, would be over the table lower than allowed. A hand pose the arm cannot hold fails with
+  `TARGET_UNREACHABLE` (`pose_shift_residual`).
+* **Checks**: those of the side pick with the top grasp's envelope (fingertips of the open, thumb-across and closed
+  poses, the closing paths, the palm), plus `check_top_grasp`: the margins of the exported pose the hand closes in
+  and the thumb's distance from the near face on the way down.
+
+Not verified:
+* The sim gate has not been run on a pick. Its arithmetic passes on a perfect log of a pick reference (unit test);
+  it checks the arm only (no fingers, no object) and its messages say "fist" and "face".
+* Nothing has been run on the robot: not the motion, not the schedule with `inspire_hand.py track`.
+* `grasp_center_offset_m`, `max_grasp_width_m` and `pick.hand_points_open` come from Unitree's URDF via HD-05, not
+  from measurements on our hands.
+* The Claude provider has not been asked for a pick; the keyword fallback has (unit tests).
+* Top grasp: not run in simulation or on the robot. The `tripod` type is a guess in `hand_grasps.yaml` and has not
+  closed on a real object; a 0.07-0.10 m cube is outside its guessed width range. The margins are 0.003-0.008 m
+  (fingertips 0.006-0.010 m below the top edge) against a sim-gate aim tolerance of 0.05 m; the hand numbers are
+  link-frame origins from the URDF, finger thickness not included. A `close_hand` step after the pick replaces the
+  pick's grasp action, type included (`real.hand_step`).
+
 ## Scope and limits (stated plainly)
 * One skill: `press_button_stand` used as "touch/press/tap an object" with the right fist (left if the object is left
   of the pelvis: API-1 mirrors). Picking and walking are reported as infeasible by the agent: the G1 has rubber hands
-  and is in a gantry.
+  and is in a gantry. With the Inspire hands mounted (`gripper.enabled`) and `pick.enabled`, the agent may also
+  choose `pick_stand` (section above).
 * Reach: the bank covers hand targets x 0.26-0.37 m, y -0.29..-0.04 m, z 0.87-1.03 m (mirrored for y > 0); API-1
   accepts targets within 0.15 m of a clip and checks arm reachability (`TARGET_UNREACHABLE` otherwise).
 * Perception is a colour threshold (HSV) on one RGB-D frame plus the tabletop rules; the box size comes from config.
@@ -100,5 +223,9 @@ scripts/real/hand_task.sh status                 # read-only Inspire hand state 
 ## Tests
 ```bash
 .envs/sonic/bin/python -m pytest -m "not sim and not gpu" tests/unit/test_real_pipeline.py tests/unit/test_inspire_hand.py --doctest-modules src/agentic_humanoids/real
+.envs/sonic/bin/python -m pytest tests/unit/test_real_pick.py    # the pick; bank tests skip without the pick clips
+.envs/sonic/bin/python -m pytest tests/unit/test_hand_run.py     # the hands in g1_task.sh (fake ssh / scp, stub tools)
+.envs/sonic/bin/python -m pytest tests/unit/test_hand_chain.py   # planner -> g1_task.sh -> robot tools on fake hands (241 s on a laptop)
+.envs/sonic/bin/python -m pytest tests/unit/test_real_pick_bimanual.py    # the two-hand variant; needs no bank
 ```
 The two end-to-end tests need the bank (`runs/motiongen/bank/dc_real_v1`, built by `g1_task.sh setup`).
