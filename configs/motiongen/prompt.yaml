@@ -1,5 +1,12 @@
 # Request text prompts of API-1 (MotionRequest.options.prompt, src/agentic_humanoids/motiongen/prompt.py).
-# A request prompt replaces the skill's own text (configs/skills.yaml motion.text) in the diffusion sampler; the spatial
-# hint built from the target is unchanged. Kept out of motiongen.yaml so the default config hash and cache keys stay.
+# A request prompt replaces the skill's own text (configs/skills.yaml motion.text, or the pick profile's text_prompt in
+# configs/motiongen/pick.yaml) in the diffusion sampler; the spatial hint built from the target is unchanged. Kept out of
+# motiongen.yaml so the default config hash and cache keys stay.
+#
+# `skills` is the allow-list of target skills whose DreamControl text a caller (the agent's `motion_prompt` tool
+# argument, SkillRequest.options.motion_prompt) may replace. Every object skill of configs/skills.yaml that declares the
+# `motion_prompt` argument in semantics.arguments is listed here (tests/unit/test_skill_catalogue_single_source.py).
+# free_motion is the text-mode-free case: its whole prompt is MotionRequest.text (the tool's `text` argument), so it
+# needs no entry here.
 max_chars: 200                                   # longer prompts are refused (CLIP reads 77 tokens)
-skills: [press_button, press_button_stand]       # skills whose live pipeline takes a request prompt
+skills: [press_button, press_button_stand, pick_side_table, pick_ground]   # skills whose live pipeline takes a request prompt

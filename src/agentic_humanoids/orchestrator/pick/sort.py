@@ -49,7 +49,8 @@ import numpy as np
 
 from agentic_humanoids.schemas import SkillRequest
 
-__all__ = ["run_scripted_sort", "run_agent_sort", "SORT_SKILLS", "AGENT_SORT_SKILLS", "episode_failure", "agent_episode_failure"]
+__all__ = ["run_scripted_sort", "run_agent_sort", "SORT_SKILLS", "AGENT_SORT_SKILLS", "episode_failure", "agent_episode_failure",
+           "agent_motion_prompt"]
 
 SORT_SKILLS = ("pick_side_table", "place", "return_to_ready")
 AGENT_SORT_SKILLS = ("pick_side_table", "place", "return_to_ready", "shift_stance")  # sort.agent.loop_set
@@ -57,6 +58,8 @@ PERCEPTION = "gt (simulator ground-truth object poses; privileged)"
 
 
 def _skill_row(req: SkillRequest, res: Any) -> dict[str, Any]:
+    from agentic_humanoids.orchestrator.pick.motion_source import motion_record
+
     ex = res.provenance.extra or {}
     m = res.metrics or {}
     keep = ("success", "attached", "fell", "snap_mm", "snap_deg", "hand_yaw_deg", "attach_dist_mm", "obj_moved_before_attach_mm",
@@ -70,7 +73,7 @@ def _skill_row(req: SkillRequest, res: Any) -> dict[str, Any]:
             "transit": ((ex.get("pick_block") or {}).get("transit") or {}).get("variant"),
             "container_reason": (ex.get("container_detector") or {}).get("reason"),
             "metrics": {k: m.get(k) for k in keep if k in m}, "wall_s": round(float(res.timings.total_s or 0.0), 1),
-            "run_dir": res.run_dir}  # fmt: skip
+            "run_dir": res.run_dir, "motion": motion_record(ex).get("motion")}  # fmt: skip
 
 
 def episode_failure(steps: list[dict], sort_res: dict) -> str | None:
@@ -301,6 +304,22 @@ def agent_episode_failure(steps: list[dict], sort_res: dict, loop_status: str, s
     return f"sort:{bad[0]}" if bad else "sort:unknown"
 
 
+def agent_motion_prompt(pcfg: Any) -> bool:
+    """Whether the agent's pick tool offers ``motion_prompt`` (``sort.agent.motion_prompt``): ``true`` / ``false``, or
+    ``auto`` (default) = only when the pick clip is generated (``motion_source.mode`` live / cache_first), because a
+    bank clip cannot follow a text.
+
+    Example:
+        >>> from agentic_humanoids.orchestrator.pick.config import load_pick_config
+        >>> agent_motion_prompt(load_pick_config()), agent_motion_prompt(load_pick_config(["motion_source.mode=live"]))
+        (False, True)
+        >>> agent_motion_prompt(load_pick_config(["motion_source.mode=live", "sort.agent.motion_prompt=false"]))
+        False
+    """
+    m = pcfg.sort.agent.motion_prompt
+    return bool(pcfg.motion_source.takes_prompt) if m == "auto" else bool(m)
+
+
 def run_agent_sort(rt: Any, provider: Any, *, seed: int, spawn_xy_yaw, run_dir: str | Path | None = None, reset: bool = True,
                    instruction: str | None = None, loop_set: list[str] | None = None, on_call: Any = None,
                    perceiver: Any = None, vlm: Any = None) -> dict[str, Any]:  # fmt: skip
@@ -313,6 +332,10 @@ def run_agent_sort(rt: Any, provider: Any, *, seed: int, spawn_xy_yaw, run_dir: 
     same meaning, e.g. ``hand`` = the hand the skill used, ``hand_request`` = the hand asked for; plus ``agent``:
     provider, loop status, every tool call). ``on_call(phase, info)`` is SkillToolEnv's call hook.
 
+    wave6: when the pick clip is generated live (``motion_source.mode`` ``live`` / ``cache_first``; see
+    :func:`agent_motion_prompt`) the ``pick_side_table`` tool also takes ``motion_prompt``, the agent's text for
+    DreamControl; every step records it (``motion_prompt``) and what served the clip (``motion``: source, the text
+    DreamControl got, prompt applied, per-request latency); ``ep["motion_source"]`` names the configured source.
     P1 camera grounding: ``perceiver`` (e.g. :class:`~.instruction.SortCameraPerceiver`) replaces the gt perceiver;
     object skills then target the perceived positions (``sort.perception.target_yaw``: and the perceived box yaw), each
     step records ``target_source`` and ``target_error_mm`` (perceived vs true centre, evaluation only), and
@@ -345,7 +368,11 @@ def run_agent_sort(rt: Any, provider: Any, *, seed: int, spawn_xy_yaw, run_dir: 
     _, ws, p_start = _begin(rt, seed, spawn_xy_yaw, reset)
     rd = None if run_dir is None else Path(run_dir)
     lcfg = load_loop_config([*ac.loop_set, *(loop_set or [])])
-    lcfg = lcfg.model_copy(update={"tools": lcfg.tools.model_copy(update={"notes": {**lcfg.tools.notes, **ac.notes}})})
+    mp = agent_motion_prompt(rt.pcfg)  # wave6: the pick tool's motion_prompt argument (live generation only, by default)
+    if ac.motion_prompt == "auto":
+        mp = mp or lcfg.tools.motion_prompt  # a loop_set tools.motion_prompt=true still turns it on
+    lcfg = lcfg.model_copy(update={"tools": lcfg.tools.model_copy(update={"notes": {**lcfg.tools.notes, **ac.notes},
+                                                                          "motion_prompt": mp})})
     sp = rt.pcfg.sort.perception
     env = _FallGuardEnv(SkillToolEnv(rt, perceiver, run_dir=None if rd is None else rd / "calls", seed=seed, on_call=on_call,
                                      target_yaw=bool(perceiver is not None and sp.target_yaw), vlm=vlm,
@@ -362,6 +389,7 @@ def run_agent_sort(rt: Any, provider: Any, *, seed: int, spawn_xy_yaw, run_dir: 
               "success": bool(c["ok"]), "failure_mode": c.get("failure_mode"), "error": c.get("error"),
               "error_reason": c.get("error_reason"), "hand": c.get("hand"),
               "hand_request": (c.get("arguments") or {}).get("hand"), "container_reason": c.get("container_reason"),
+              "motion_prompt": (c.get("arguments") or {}).get("motion_prompt"), "motion": c.get("motion"),
               "target_source": c.get("target_source"), "target_error_mm": c.get("target_error_mm"),
               "metrics": {k: v for k, v in (c.get("metrics") or {}).items()
                                                                  if isinstance(v, (int, float, str, bool)) or v is None}}
@@ -371,6 +399,8 @@ def run_agent_sort(rt: Any, provider: Any, *, seed: int, spawn_xy_yaw, run_dir: 
         (rd / "loop.json").write_text(json.dumps(res.model_dump(mode="json"), indent=1, default=str))
     ep = _finish(rt, steps, env.fell, ws, p_start, [], t0,
                  lambda sres: agent_episode_failure(steps, sres, res.status, res.stop_reason))
+    ep["motion_source"] = {"mode": rt.pcfg.motion_source.mode, "transport": rt.pcfg.motion_source.transport,
+                           "fallback": rt.pcfg.motion_source.fallback, "motion_prompt_tool": bool(lcfg.tools.motion_prompt)}
     if perceiver is not None:
         ep["perception"] = str(getattr(perceiver, "tier", type(perceiver).__name__))
     ep["perception_calls"] = list(getattr(env.env, "perception_calls", []))

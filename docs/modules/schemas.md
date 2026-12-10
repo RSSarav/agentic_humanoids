@@ -113,4 +113,5 @@ agent tool call it belongs to, or null)`.
 | `video` | action (`start` / `stop`), path, source, fps, every_n_steps, frames, mp4 | `RunVideoMixin.start_video` / `stop_video` |
 | `task_complete` | status, stop_reason, success, summary, per_object, metrics, grasp_mode | `AgentLoop.run` end (always last: the run video's stop event is emitted before it, later events are refused) |
 | `error` | code, message, recoverable | `AgentLoop` (no tool call, provider failure) |
-| `generation_status`, `motion_progress` | (reserved for M8/M9; no emit point yet) | |
+| `generation_status` | the pick's API-1 requests (`orchestrator.pick.motion_source`, wave6): `stage` requested / done / failed, `mode`, `source`, `text` (what DreamControl sampled from), `prompt_source`, `fallback` | |
+| `motion_progress` | (reserved for M8/M9; no emit point yet) | |

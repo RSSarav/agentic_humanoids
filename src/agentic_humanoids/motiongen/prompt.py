@@ -2,7 +2,9 @@
 
 The agent (or any caller) describes HOW the body should move; WHERE it goes still comes from the request target, which
 becomes the spatial hint. Only live generation can honour a prompt (``mode`` ``live`` / ``cache_first``): the bank holds
-clips sampled with each skill's own text. Limits in ``configs/motiongen/prompt.yaml``. Pure python, imports in every env.
+clips sampled with each skill's own text. Limits and the allow-list (press and pick skills; wave6 added
+``pick_side_table`` / ``pick_ground``, whose pick profile text the prompt replaces) in ``configs/motiongen/prompt.yaml``.
+``free_motion`` is not listed: its whole prompt is ``MotionRequest.text``. Pure python, imports in every env.
 
 Example:
     >>> request_prompt({"prompt": " a person stands in place, touches a small object "}, "press_button_stand")
@@ -51,7 +53,7 @@ def request_prompt(options: dict[str, Any] | None, skill_id: str, mode: str | No
 
     Example:
         >>> from agentic_humanoids.common.errors import AHError
-        >>> for o, s, m in [({"prompt": 3}, "press_button", None), ({"prompt": "wave"}, "pick_ground", None),
+        >>> for o, s, m in [({"prompt": 3}, "press_button", None), ({"prompt": "wave"}, "reach", None),
         ...                 ({"prompt": "press"}, "press_button", "bank_only")]:
         ...     try:
         ...         request_prompt(o, s, m)

@@ -612,8 +612,8 @@ DC-SONIC motions and IK motions. In Isaac the perception skills now look through
   `perceive_error_mm` (per call, p50 / p95 / max, evaluation only), `completion_checks` (with `evaluation_final` = the
   SortDetector's final status after the settle hold) and `completion_check_summary` (per trigger: verdicts, agree /
   disagree / unsure).
-- **Events**: `sort_run.py` attaches a UI event stream per agent episode (`<out>/<run_id>/events.jsonl`;
-  `--no-events` turns it off).
+- **Events**: `sort_run.py --events` attaches a UI event stream per agent episode (`<out>/<run_id>/events.jsonl`,
+  incl. `perception_trace` / `completion_check`); without it the episode-end checks still run (after the loop).
 
 ## Run directory (080)
 `result.json` (ExecutionResult/TaskResult), `plan.json`, `approach.json`, `motion_reach.npz` / `motion_approach<k>.npz`
@@ -636,10 +636,14 @@ orchestrator's emit points, all no-ops without an emitter:
   ran (`executor_path(skill_id)`: `pick` / `walk` / `play_motion` / `ready` / `mechanical` / `walk_bank_step` / `press` / `skill_executors:<id>`, read
   from the same override layer and catalogue executor kinds (`configs/skills.yaml`) that the dispatch uses),
   `motion_source` from API-1's provenance, `profiles` (API-1 profile / variant, pick profile),
-  `files` (motion clip, telemetry, run folder), condition). Every `skill_start` gets its `skill_result`: an executor
+  `files` (motion clip, telemetry, run folder), condition; wave6: `motion_mode`, `motion_text` + `motion_text_source`
+  = the text DreamControl sampled from and whether it was the agent's, `motion_prompt`, `motion_fallback`,
+  `generation_s`). Every `skill_start` gets its `skill_result`: an executor
   that raises gives an ERROR result, and a payload that cannot be built gives a minimal one (the failure is counted
   in `emitter.errors`). `detector_status` carries the detector's echoed scalar `thresholds`;
   the press path's `target_source=perception` also emits `perception_result` (`source: skill_target`);
+* the pick's API-1 requests (`pick/motion_source.py`, wave6): `generation_status` `requested` -> `done` / `failed` with
+  the mode, the source that served, the text DreamControl got and the elapsed seconds;
 * `execute_skill` also emits the call's pipeline stages (`skill_stage`, `stages.py`), after its `skill_start` and
   before its `detector_status` / `skill_result`.
   - Pick: approach, plan, generate, refine, track, grasp, verify. Place: plan, track, refine, release, verify. Other
@@ -732,7 +736,7 @@ and every retry is a `{"event": "retry", "attempt": k}` row in the state log. Pe
 | `play_motion.py` | API-2 `play_motion`: one named SONIC example clip, open loop, success = finished without a fall (155) |
 | `executors/free_motion.py` | API-2 `free_motion` (M3): text -> API-1 (no target) -> SONIC, `fall_guard`, root-relative MPJPE; registered at package import |
 | `wrist.py` | API-2 `rotate_wrist` (wave2): mechanical wrist rotation from the current pose (minimum jerk, joint-limit clamp, closed-loop correction), no reset, registered at package import |
-| `agent_env.py` | `SkillToolEnv`: the agent loop's `ToolEnv` backed by API-2 `execute_skill` on a pick runtime (agent -> pick / rotate_wrist / place in sim); `events=` attaches a UI emitter, `perceive()` emits `perception_result`, `perception_info()`, `grasp_mode` |
+| `agent_env.py` | `SkillToolEnv`: the agent loop's `ToolEnv` backed by API-2 `execute_skill` on a pick runtime (agent -> pick / rotate_wrist / place in sim); `events=` attaches a UI emitter, `perceive()` emits `perception_result`, `perception_info()`, `grasp_mode`; tool results carry `motion` (source, DreamControl text, prompt applied; wave6) |
 | `events.py` | UI event wiring (M7): `attach_events(runtime, emitter, state_sampler=None, *, stop_video_on_complete=True)` (``extra["events"]``, sim time, video frame, video stop before `task_complete`, `sim.state_sampler`), `perceiver_info(perceiver)` (backend / algorithm / class), `perception_fields`, `skill_result_fields`, `detector_events`, `DETECTOR_KEYS` |
 | `geometry.py` | pelvis / robot_base frames, world<->pelvis, hand contact patch |
 | `motion_ops.py` | dwell, approach truncation (+stand blend, arm-raise onset, walking arm pose), reach arm lead-in from the measured arms (`fit` cut / pad), whole-body lead-in (`body_leadin_motion` pre-pose, `blend_body_from`), segment hand-off from the last tracked reference (`handoff_reference`, `reference_lead_in`), `prepend_frames` (frame numbers shifted), `pelvis_pitch_deg`, re-anchoring, tracker arguments |

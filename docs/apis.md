@@ -126,7 +126,8 @@ OrchestratorRuntime.from_config(cfg=None, *, sim=None, tracker_overrides: dict |
 `num_candidates` (8), `seed`, `closed_loop` (True), `timeout_s`, `options` (`condition`, `motion_source`
 (`auto | bank | api1 | ik`), `candidate_index`, `target_noise`, `target_source`, `motion_prompt` (the agent's text for
 the motion generator, forwarded to API-1 `options.prompt` when the motion source generates live; the result's
-`extra.motion_prompt` says whether it was applied)). Skills without a target read their
+`extra.motion_prompt` says whether it was applied; press skills and, since wave6, `pick_side_table` / `pick_ground`, where
+the pick's `motion_source` decides: `extra.api1.source` / `.text` / `.fallback`)). Skills without a target read their
 parameters from `options`: `play_motion` `{"clip"}`, `rotate_wrist` `{"side", "axis", "angle_deg" | "target_deg"}`
 (no reset; see [orchestrator](modules/orchestrator.md)).
 `condition` selects a named experiment preset. The default is **C3+S2**: re-ground on the simulator pelvis, then
