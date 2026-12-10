@@ -42,7 +42,7 @@ D435i RGB-D + lowstate --> real.capture: pelvis pose from feet + IMU, camera pos
 | `viewer.py`, `viewer_data.py`, `viewer_media.py` | `build_viewer`: one self-contained `viewer.html` per run (agent, perception + segmentation, DreamControl motion videos, sim gate and real run vs reference); `scripts/real/make_viewer.py`, `g1_task.sh view` |
 
 Scripts: `scripts/real/g1_task.sh` (workstation orchestrator: check, setup, capture, plan, push, go, synthetic, review), `plan_task.py` (server entry), `sim_gate.sh` +
-`sim_gate_eval.py`, `build_dc_stand_bank.py` (bank), `sim/headless_sim.py`, `robot/` (read-only capture, camera
+`sim_gate_eval.py`, `build_dc_stand_bank.py` (bank), `sim/headless_sim.py`, `push_sim.py` (chair push with a physical chair in the sim, `real/sim_objects.py`; not run yet), `robot/` (read-only capture, camera
 server, `run_real.sh`), `deploy_patches/` (gear_sonic_deploy patches, applied to deploy copies only with `apply_all.sh`: soft stop on
 Ctrl-C, optional init pose, and the history-pad patch: the stock deploy zero-pads the policy's 10-frame history for 0.2 s after "]", a zero gravity vector the policy
 never saw in training, and the legs jolt; the patch repeats the oldest real entry, as Isaac Lab does).

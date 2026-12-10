@@ -516,6 +516,45 @@ Safety: the robot leaves the spot. The gantry must follow it (or a spotter on th
 E-stop in hand. Walks are limited to `max_distance_m` (1.5 m) and `max_lateral_m` (0.5 m); the walk is open loop, so
 the distance actually walked differs from the command (calibrate `distance_gain` from the sim gate's `walk` numbers).
 
+### Chair push (`g1_task.sh chair`, `push_chair` in `configs/real/g1_real.yaml`)
+
+Push a wheeled chair onto a floor marker. No trajectory is generated: SONIC's own planner walks, and the planner
+message's `upper_body_position` keeps both arms on the backrest (`real.push_chair`).
+
+What the planner does, from one capture:
+* perception (`push_chair.perceive`): the chair is the nearest thing standing above the floor ahead; its backrest face
+  at hand height and its top come from depth. The marker is the largest bright blob on the floor (white tape); a
+  marker cut off by the image top or half hidden behind the chair is taken as a square from the edge that is seen.
+* arm pose (`push_arm_pose`): both hands `contact_gap_m` (3 cm) short of the backrest, `hand_below_top_m` under its top.
+* walk (`plan_push`): the chair centre (`chair_depth_m` beyond the backrest face) has to land on the marker centre;
+  the robot walks that displacement plus the gap at 0.2 m/s, stopped by leg odometry. The plan is refused when the
+  arms cannot reach, the walk is too long, or the arm pose leaves the centre of mass too close to the edge of the feet.
+
+On the robot (controller started with `WALK=1`, robot standing on its own):
+```bash
+scripts/real/g1_task.sh chair plan        # capture + plan; look at runs/real/<run>/push/seen.png
+scripts/real/g1_task.sh chair run <run>   # asks for 'yes'; arms up (2 s), walk, arms down
+```
+The gantry must follow the robot and the chair's path must be clear. `chair plan` again afterwards shows where the
+chair ended and plans the rest of the push, if any.
+
+In the MuJoCo sim (`scripts/real/push_sim.py`, planning machine with the sim stack of `touch_sim.py`):
+```bash
+$AH_PY scripts/real/push_sim.py --suite base --out runs/real/push_sim/base
+```
+One sim session with the deploy binary; per trial a chair is teleported in front of the robot
+(`headless_sim.py --scene-objects / --object-place`), its true pose stands in for perception
+(`sim_objects.seen_from_truth`), the same planner and `sonic_planner.py walk --upper-body` run, and the trial is scored
+from the sim's true logs (`sim_objects.score_push`): chair centre to marker at the end (`pass_tolerance_m`), chair
+tipped, robot fell, hands kept on the backrest. The sim chair is a stand-in with assumed mass and dimensions and
+casters modelled as low-friction sliders (`push_chair.sim.chair`). The sim robot has upstream's Dex3 hands, which reach
+0.217 m along the wrist against the planner's 0.10 m hand point, so `push_sim.py` plans with
+`push_chair.sim.hand_point_offset_m` and stands the chair 0.57 m ahead (about the same arm pose as 0.45 m on the robot).
+
+Status: the planner, the sim chair and the score are CPU-tested; `headless_sim.py` with a chair in the scene was run
+only without the deploy binary (robot hanging in the band); `push_sim.py` has not been run, and no chair has been
+pushed in the sim or on the robot, so whether SONIC's walk stays up against the load is not known.
+
 ### Inspire hands as parallel-jaw grippers (`gripper:`, off by default)
 
 Two Inspire hands sit on the robot network (measured read-only on 2026-12-08): 192.168.123.210 and .211, Modbus TCP

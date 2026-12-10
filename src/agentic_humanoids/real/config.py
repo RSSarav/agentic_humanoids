@@ -390,6 +390,87 @@ class PlantCfg(_M):
     min_pelvis_z_m: float = 0.50  # the balance step never puts the pelvis lower (safety.whole_body: 0.45)
 
 
+class ChairSimCfg(_M):
+    """The sim's office-chair stand-in (``real.sim_objects.chair_mjcf``). Every number is an assumption: no chair was
+    measured. Chair frame: origin = centre of the caster ring on the floor, +x = the way the chair faces.
+
+    Example:
+        >>> ChairSimCfg().mass_kg, ChairSimCfg().backrest_face_m
+        (12.0, 0.25)
+    """
+
+    mass_kg: float = 12.0
+    mass_split: tuple[float, float, float] = (0.5, 0.3, 0.2)  # base (casters + hub + column), seat, backrest
+    n_casters: int = 5
+    base_radius_m: float = 0.28  # caster ring
+    caster_radius_m: float = 0.03
+    caster_phase_deg: float = 0.0  # 0: one caster straight ahead, so two straddle the robot's side
+    slide_friction: float = 0.08  # casters are spheres that SLIDE with this coefficient (no rolling, no swivel)
+    body_friction: float = 1.0  # seat / backrest / column against the hands
+    column_radius_m: float = 0.03
+    seat_size_m: tuple[float, float, float] = (0.45, 0.45, 0.06)  # depth, width, thickness
+    seat_top_m: float = 0.46
+    backrest_face_m: float = 0.25  # rear face (the hands push it) behind the chair centre
+    backrest_width_m: float = 0.42
+    backrest_thickness_m: float = 0.04
+    backrest_z_m: tuple[float, float] = (0.50, 0.97)  # bottom, top
+
+
+class PushTrialCfg(_M):
+    """One chair-push sim trial, in the robot's stance frame at the start of the trial (x forward, y left).
+
+    Example:
+        >>> PushTrialCfg(marker_x_m=1.8).backrest_x_m
+        0.57
+    """
+
+    backrest_x_m: float = 0.57  # chair distance: its backrest face ahead of the pelvis
+    chair_y_m: float = 0.0  # lateral offset of the chair centre
+    chair_yaw_deg: float = 0.0  # chair heading relative to the robot's
+    marker_x_m: float  # marker centre
+    marker_y_m: float = 0.0
+    mass_kg: float | None = None  # None = sim.chair.mass_kg
+
+
+class PushSuiteCfg(_M):
+    """A list of chair-push trials run in one sim session (``scripts/real/push_sim.py --suite``).
+
+    Example:
+        >>> PushSuiteCfg(trials=[{"marker_x_m": 1.8}]).settle_s
+        3.0
+    """
+
+    stand_s: float = 8.0  # after the band release, before the first trial
+    settle_s: float = 3.0  # after the walk, before scoring
+    between_s: float = 3.0
+    trials: list[PushTrialCfg] = []
+
+
+class PushSimCfg(_M):
+    """Chair push in the MuJoCo sim (``real.sim_objects``, ``scripts/real/push_sim.py``): the chair, the score's
+    thresholds, the suites.
+
+    Example:
+        >>> PushSimCfg().pass_tolerance_m, PushSimCfg().tip_deg
+        (0.15, 15.0)
+    """
+
+    chair: ChairSimCfg = ChairSimCfg()
+    hand_point_offset_m: float | None = 0.217  # the sim robot's hand front along the wrist x; None = the planner's
+    marker_side_m: float = 0.5  # the marker "seen" is a square this wide
+    pass_tolerance_m: float = 0.15  # reached: chair centre within this of the marker centre at the end
+    tip_deg: float = 15.0  # chair tipped: its axis this far from vertical at any tick
+    robot_fell_z_m: float = 0.5  # robot fell: pelvis below this at any tick
+    contact_max_gap_m: float = 0.06  # a tick has contact: the nearer hand point within this of the backrest face
+    contact_min_fraction: float = 0.8  # contact kept: this share of the walk's ticks have contact
+    contact_skip_m: float = 0.05  # walk ticks: pelvis farther than this from its first and last position
+    park_xy_m: tuple[float, float] = (0.0, 30.0)  # chairs not in use stand here (world), park_spacing_m apart in x
+    park_spacing_m: float = 1.5
+    place_settle_s: float = 1.0  # after placing the chair, before "perceiving" it
+    place_tolerance_m: float = 0.03  # the placed chair must be within this of where it was put
+    suites: dict[str, PushSuiteCfg] = {}
+
+
 class PushChairCfg(_M):
     """Push a wheeled chair onto a floor marker (``real.push_chair``; ``configs/real/g1_real.yaml`` ``push_chair``).
 
@@ -418,6 +499,7 @@ class PushChairCfg(_M):
     arm_ramp_s: float = 2.0  # arms from standing to the push pose (and back), robot standing
     arm_hold_s: float = 1.0  # hold the push pose before walking
     walk_overrides: list[str] = []  # configs/walk.yaml key=value for the push walk (after walk.overrides)
+    sim: PushSimCfg = PushSimCfg()  # the MuJoCo test of the push (real.sim_objects)
 
 
 class GroundLocateCfg(_M):

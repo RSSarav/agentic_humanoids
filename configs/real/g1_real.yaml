@@ -192,6 +192,58 @@ push_chair:
     - max_distance_m=2.5
     - speed_m_s=0.2
     - odom_max_corrections=0
+  sim:
+    # The push in the MuJoCo sim (real.sim_objects, scripts/real/push_sim.py). Nothing here was measured.
+    chair:
+      # ASSUMED office chair: nobody measured a chair. Chair frame: origin = centre of the caster ring on the floor,
+      # +x = the way the chair faces (the push direction).
+      mass_kg: 12.0               # assumed (office chairs are roughly 10-20 kg)
+      mass_split: [0.5, 0.3, 0.2] # assumed share of the mass in base (casters, hub, column) / seat / backrest
+      n_casters: 5                # assumed five-star base
+      base_radius_m: 0.28         # assumed caster ring radius
+      caster_radius_m: 0.03       # assumed
+      caster_phase_deg: 0.0       # 0: one caster straight ahead, two straddling the robot's side
+      slide_friction: 0.08        # assumed. Casters are NOT modelled: spheres that slide with this coefficient
+                                  # (no rolling, no swivel, the same in every direction; a guess for casters on carpet)
+      body_friction: 1.0          # assumed: seat / backrest against the hands (the upstream floor and robot use 1.0)
+      column_radius_m: 0.03       # assumed
+      seat_size_m: [0.45, 0.45, 0.06]   # assumed depth, width, thickness
+      seat_top_m: 0.46            # assumed
+      backrest_face_m: 0.25       # assumed: rear face behind the chair centre (the planner's chair_depth_m above)
+      backrest_width_m: 0.42      # assumed
+      backrest_thickness_m: 0.04  # assumed
+      backrest_z_m: [0.50, 0.97]  # assumed bottom / top of the backrest slab
+    # The sim robot has upstream's Dex3 hands, not the Inspire hands: their collision meshes reach 0.217 m along the
+    # wrist x from the wrist_yaw origin (finger joints at 0; measured on the upstream MJCF), against the 0.10 m of
+    # hand_point_offset_m above. push_sim.py plans and scores with this value so the planned gap is the gap of the hand
+    # the sim has; null = plan with hand_point_offset_m (the fingers then start inside the backrest).
+    hand_point_offset_m: 0.217
+    marker_side_m: 0.5            # the marker "seen" is a square this wide (it is a point for the score)
+    pass_tolerance_m: 0.15        # reached: chair centre within this of the marker centre at the end (chosen, not derived)
+    tip_deg: 15.0                 # chair counted as tipped beyond this tilt at any tick
+    robot_fell_z_m: 0.5           # robot counted as fallen with the pelvis below this (as touch_sim.py)
+    contact_max_gap_m: 0.06       # hand point within this of the backrest face = contact (geometric, from FK: one
+                                  # point on the wrist axis stands for the hand; chosen, not derived)
+    contact_min_fraction: 0.8
+    contact_skip_m: 0.05
+    park_xy_m: [0.0, 30.0]        # chairs not in use (one chair per distinct mass in a suite) stand here
+    park_spacing_m: 1.5
+    place_settle_s: 1.0
+    place_tolerance_m: 0.03
+    suites:
+      # Per trial, in the robot's stance frame at the start of the trial: backrest_x_m (chair distance: backrest face
+      # ahead of the pelvis; default 0.57 = the robot's 0.45 plus the longer sim hand: about the same arm pose),
+      # chair_y_m (lateral offset), chair_yaw_deg, marker_x_m / marker_y_m (marker centre), mass_kg (default:
+      # chair.mass_kg). The chair centre travels marker - (backrest_x_m + backrest_face_m).
+      base:
+        stand_s: 8.0
+        settle_s: 3.0
+        between_s: 3.0
+        trials:
+          - {marker_x_m: 1.82}                                    # 1.0 m straight
+          - {marker_x_m: 2.32}                                    # 1.5 m straight
+          - {chair_y_m: 0.05, marker_x_m: 2.32, marker_y_m: 0.30} # chair off centre, marker to the left
+          - {marker_x_m: 1.82, mass_kg: 18.0}                     # 1.0 m straight, heavier chair
 
 gripper:
   # Two Inspire hands on the robot network, Modbus TCP (real.gripper; you open/close them with
