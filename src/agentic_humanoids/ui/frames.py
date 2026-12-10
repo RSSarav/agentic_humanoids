@@ -29,7 +29,7 @@ from pathlib import Path
 from typing import Any
 
 __all__ = ["VIDEO_SUBDIR", "FRAMES_SUBDIR", "MJPEG_BOUNDARY", "list_videos", "video_file", "frame_time_s",
-           "video_fps", "is_complete_jpeg", "live_cameras", "valid_camera_name", "LiveFrames", "mjpeg_part"]  # fmt: skip
+           "video_fps", "is_complete_jpeg", "is_newer_frame", "live_cameras", "valid_camera_name", "LiveFrames", "mjpeg_part"]  # fmt: skip
 
 #: run sub-folder the run videos are written to (``sim.cameras.session``)
 VIDEO_SUBDIR = "video"
@@ -202,6 +202,22 @@ class LiveFrames:
                 self._last[camera] = (name, data, mtime)
                 return self._last[camera]
         return None
+
+
+def is_newer_frame(name: str, mtime: float, last: str | None, last_mtime: float) -> bool:
+    """True when frame ``name`` (written at ``mtime``) should follow the last one sent: a later file name, or a newer
+    file (a new recording restarted the step count). Not true for an older frame, which becomes the newest left while
+    the recorder deletes ``frames/`` after the encode (the first live sort sent its last frames backwards, ~214 s old).
+
+    Example:
+        >>> is_newer_frame("f000006.jpg", 10.0, "f000004.jpg", 9.0), is_newer_frame("f000002.jpg", 5.0, "f000006.jpg", 10.0)
+        (True, False)
+        >>> is_newer_frame("f000002.jpg", 11.0, "f000006.jpg", 10.0), is_newer_frame("f000002.jpg", 1.0, None, 0.0)
+        (True, True)
+    """
+    if last is None:
+        return True
+    return name > last or (name != last and mtime > last_mtime)
 
 
 def mjpeg_part(jpeg: bytes, headers: dict[str, Any] | None = None, boundary: str = MJPEG_BOUNDARY) -> bytes:

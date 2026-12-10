@@ -218,3 +218,28 @@ def test_main_parses_live():
     assert parse_args(["--live", "runs/ui/x"]).live == "runs/ui/x"
     with pytest.raises(SystemExit):
         parse_args(["--live", "a", "--replay", "b"])
+
+
+def test_mjpeg_never_goes_back_while_frames_are_deleted(tmp_path):
+    import os
+
+    run = tmp_path / "r"
+    f = run / "video" / "frames" / "world"
+    f.mkdir(parents=True)
+    for k, s in enumerate((2, 4, 6)):
+        (f / f"f{s:06d}.jpg").write_bytes(JPG)
+        os.utime(f / f"f{s:06d}.jpg", (100.0 + k, 100.0 + k))
+    (run / "events.jsonl").write_text(_fixture_lines()[-1] + "\n")  # finished run
+
+    def delete_newest_first() -> None:  # as the recorder's cleanup after the encode
+        time.sleep(0.05)
+        for s in (6, 4):
+            (f / f"f{s:06d}.jpg").unlink()
+            time.sleep(0.05)
+
+    c = TestClient(create_app(run, _cfg(), live=True))
+    threading.Thread(target=delete_newest_first, daemon=True).start()
+    with c.stream("GET", "/live/mjpeg/world") as resp:
+        body = b"".join(resp.iter_bytes())
+    sent = [ln.split(b": ")[1] for ln in body.split(b"\r\n") if ln.startswith(b"X-Frame: ")]
+    assert sent == [b"f000006.jpg"]
