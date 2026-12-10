@@ -35,6 +35,9 @@ TASK = "sort the cubes into the buckets by colour"
 
 
 # ------------------------------------------------------------------------------------------------- agent_prompt
+#: the header the page sends with /api/stop (server.py api_stop)
+UI_HDR = {"X-AH-UI": "1"}
+
 def _loop_events(text: str = TASK, sets: list[str] | None = None):
     em = EventEmitter(MemorySink(), "r1", cfg=load_events_config(sets)) if sets else EventEmitter(MemorySink(), "r1")
     res = AgentLoop(SortPolicyProvider(), events=em).run(text, FakeSortExecutor())
@@ -199,7 +202,8 @@ def test_start_refuses_bad_input_and_a_second_run(tmp_path):
     assert c.post("/api/start", json={"instruction": "x" * 501}).status_code == 400
     assert c.post("/api/start", json={"instruction": TASK, "layout": 9}).status_code == 400
     assert c.post("/api/start", json={"instruction": TASK, "layout": True}).status_code == 400
-    assert c.post("/api/stop").status_code == 409                                         # nothing runs
+    assert c.post("/api/start", json={"instruction": "sort\x00 the cubes"}).status_code == 400   # control character
+    assert c.post("/api/stop", headers=UI_HDR).status_code == 409                                         # nothing runs
     assert c.post("/api/start", json={"instruction": TASK}).json()["job"]["layout"] == 0   # default layout
     r = c.post("/api/start", json={"instruction": TASK})
     assert r.status_code == 409 and r.json()["job"]["state"] == "running" and len(fl.started) == 1
@@ -213,13 +217,21 @@ def test_no_gpu_accepted_is_a_503_with_what_was_tried(tmp_path):
     assert c.get("/api/run").json()["mode"] == "idle"
 
 
+def test_stop_needs_the_page_header(tmp_path):
+    """A cross-site form POST cannot add X-AH-UI (it would need a CORS preflight the server never approves)."""
+    c, fl = _harness_client(tmp_path)
+    c.post("/api/start", json={"instruction": TASK})
+    assert c.post("/api/stop").status_code == 403 and fl.stopped == []
+    assert c.post("/api/stop", headers=UI_HDR).status_code == 200
+
+
 def test_stop_kills_the_job_and_closes_the_run(tmp_path):
     c, fl = _harness_client(tmp_path)
     c.post("/api/start", json={"instruction": TASK})
     job = fl.started[0]
     lines = _episode(job.run_dir, TASK)[:9]                       # the episode got this far, then a half-written line
     (job.run_dir / "events.jsonl").write_text("\n".join(lines) + '\n{"kind": "tool_call_')
-    r = c.post("/api/stop")
+    r = c.post("/api/stop", headers=UI_HDR)
     assert r.status_code == 200 and r.json()["job"]["state"] == "stopped" and fl.stopped == [job.name]
     rows = read_jsonl(job.run_dir / "events.jsonl")
     assert [e["kind"] for e in rows[-2:]] == ["session_state", "task_complete"]
@@ -229,7 +241,7 @@ def test_stop_kills_the_job_and_closes_the_run(tmp_path):
         ws.receive_json()
         msgs = [ws.receive_json() for _ in range(len(rows) + 1)]
     assert msgs[-1]["type"] == "end" and msgs[-1]["finished"] is True
-    assert c.post("/api/stop").status_code == 409
+    assert c.post("/api/stop", headers=UI_HDR).status_code == 409
     assert c.get("/api/run").json()["harness"]["busy"] is False
     assert c.post("/api/start", json={"instruction": TASK}).status_code == 200          # a new run may start
 
@@ -294,8 +306,7 @@ def test_launcher_tries_the_configured_gpus_in_order(tmp_path):
     assert argv[0] == str(tmp_path / "scripts/remote/clifford/run_job.sh") and argv[2] == str(job.log)
     assert job.run_dir.parent == tmp_path / "runs/ui/harness" and job.log.name == "job.log"
     assert kw["env"]["AH_ISOLATE"] == "bwrap" and kw["env"]["AH_ROOT"] == str(tmp_path) and kw["cwd"] == str(tmp_path)
-    i = argv.index("--instruction")
-    assert argv[i + 1] == TASK and "--isaac" in argv and argv[argv.index("--agent") + 1] == "claude_cli"
+    assert f"--instruction={TASK}" in argv and "--isaac" in argv and argv[argv.index("--agent") + 1] == "claude_cli"
     assert argv[argv.index("--run-name") + 1] == job.name
 
 
@@ -315,7 +326,7 @@ def test_episode_command_is_accepted_by_run_episode():
     out = subprocess.run([sys.executable, str(ROOT / "scripts/ui/run_episode.py"), "--help"], capture_output=True,
                          text=True, check=True, env={**os.environ, "PYTHONPATH": str(ROOT / "src")}).stdout  # fmt: skip
     argv = episode_argv(load_ui_config().harness, ROOT, RunRequest(instruction=TASK), "n")
-    flags = [a for a in argv[5:] if a.startswith("--")]
+    flags = [a.split("=", 1)[0] for a in argv[5:] if a.startswith("--")]  # --instruction=<text> is one element
     assert flags and all(f in out for f in flags), [f for f in flags if f not in out]
 
 

@@ -293,7 +293,41 @@ def build_tools(
 
 
 #: Tools of the loop that are not skills (handled by the loop itself or by ``ToolEnv.perceive/get_state``).
-LOOP_META_TOOLS = ("perceive", "get_state", "done", "report_infeasible")
+LOOP_META_TOOLS = ("perceive", "get_state", "locate", "inspect", "done", "report_infeasible")
+#: P1 perception tools (``LoopToolsConfig.perception_tools``); the configuration, never the model, picks the algorithm
+PERCEPTION_TOOLS = ("locate", "inspect")
+
+
+def perception_tool_specs(names: list[str] | tuple[str, ...], scene_graph: SceneGraph) -> list[ToolSpec]:
+    """Tool specs of the P1 perception tools ``locate(phrase)`` and ``inspect(object_id, question)`` (in ``names`` order;
+    ``inspect`` needs at least one scene object). No tool takes or returns a coordinate the model must supply.
+
+    Example:
+        >>> from agentic_humanoids.agent.fake_sort import FakeSortExecutor
+        >>> t = perception_tool_specs(["locate", "inspect"], FakeSortExecutor().perceive())
+        >>> [x.name for x in t], t[0].parameters["required"], t[1].parameters["properties"]["object_id"]["enum"][:1]
+        (['locate', 'inspect'], ['phrase'], ['cube_red'])
+    """
+    out: list[ToolSpec] = []
+    ids = [o.object_id for o in scene_graph.objects]
+    for n in names:
+        if n == "locate":
+            out.append(ToolSpec(name="locate", description=(
+                "Look for an object the scene graph lacks, described in words (e.g. 'the small red block'). The camera "
+                "pipeline (fixed by configuration) finds it and returns its id, class, colour, position (robot_base m) and "
+                "the detector confidence; a found object is added to the scene graph."),
+                parameters={"$schema": SCHEMA_URI, "type": "object", "properties": {"phrase": {"type": "string", "minLength": 1}},
+                            "required": ["phrase"], "additionalProperties": False}))  # fmt: skip
+        elif n == "inspect" and ids:
+            out.append(ToolSpec(name="inspect", description=(
+                "Ask a yes/no question about what the camera sees around one object (e.g. 'is cube_red inside "
+                "bucket_red?'). A vision-language model answers yes / no / unsure with a reason. It never gives positions."),
+                parameters={"$schema": SCHEMA_URI, "type": "object", "properties": {
+                    "object_id": {"type": "string", "enum": ids}, "question": {"type": "string", "minLength": 1}},
+                    "required": ["object_id", "question"], "additionalProperties": False}))  # fmt: skip
+        elif n not in PERCEPTION_TOOLS:
+            raise ValueError(f"unknown perception tool {n!r}; known: {PERCEPTION_TOOLS}")
+    return out
 
 
 def accepted_ids(skill: AgentSkill, scene_graph: SceneGraph, extra_classes: list[str] | None = None) -> list[str]:
@@ -372,6 +406,7 @@ def derive_tools(
         ToolSpec(name="get_state", description="What the robot holds and which objects were placed in which "
                  "container.", parameters=empty),
     ]  # fmt: skip
+    tools += perception_tool_specs(cfg.perception_tools, scene_graph)
     for sid in cfg.skills:
         if not registry.exists(sid):
             raise ValueError(f"loop tool skill {sid!r} is not in the registry or skill_semantics.yaml")

@@ -137,7 +137,7 @@ no WebSocket implementation, so the page loads but `/ws` answers 404.
 | `frames.list_videos(run_dir, order)`, `frames.video_file(run_dir, name)`, `frames.frame_time_s(video_frame, fps)`, `frames.video_fps(events)` | run videos and event → player time |
 | `frames.LiveFrames(run_dir, recent).latest(cam) -> (name, jpeg, mtime) \| None`, `frames.live_cameras(run_dir, order)`, `frames.is_complete_jpeg(b)`, `frames.mjpeg_part(jpeg, headers)`, `frames.valid_camera_name(n)` | live camera frames |
 | `config.load_ui_config(overrides) -> UIConfig` (`ServerConfig`, `ReplayConfig`, `LiveConfig`, `CanvasConfig`, `HarnessConfig`, `SkillsConfig`) | the `server` / `replay` / `live` / `canvas` / `harness` / `skills` blocks of `configs/ui.yaml`; `SkillsConfig.label_of(tool)` |
-| harness routes (`--harness`): `POST /api/start` `{"instruction", "layout"}` -> 200 `{"ok", "job"}` / 400 / 409 (a run is running) / 503 (no GPU, `tried`); `POST /api/stop` -> 200 / 409; `/api/run` adds `harness` (`busy`, `job`, `layouts`, `default_layout`, `gpus`, `example`, `runs_subdir`) and is `mode: idle` before the first run | start / stop a sort run from the page |
+| harness routes (`--harness`): `POST /api/start` `{"instruction", "layout"}` -> 200 `{"ok", "job"}` / 400 / 409 (a run is running) / 503 (no GPU, `tried`); `POST /api/stop` (header `X-AH-UI: 1`, which the page sends; without it 403, so another site open in the browser cannot stop the run through the tunnel) -> 200 / 409; `/api/run` adds `harness` (`busy`, `job`, `layouts`, `default_layout`, `gpus`, `example`, `runs_subdir`) and is `mode: idle` before the first run | start / stop a sort run from the page |
 | `harness.Harness(cfg, launcher)`: `.start(text, layout)`, `.stop()`, `.check()`, `.status()`, `.run` (the `LiveRun`), `.job`; `harness.append_closing_events(run_dir, status, detail, error)` | one running job and its live run; `session_state` + `task_complete` (`stopped` / `job_exited`) appended when the episode could not write them |
 | `launcher.JobLauncher(cfg.harness, root)`: `.start(RunRequest) -> Job`, `.poll(job)`, `.stop(job)`; `launcher.episode_argv(...)`, `run_name(layout, now)`, `job_exit_code(log)`, `LaunchError(tried)` | the run as a `run_job.sh` GPU job: GPUs tried in order (exit 3 = busy -> next), typed text as one argv element, SIGTERM / SIGKILL to the job's own process group only |
 | `demo_episode.run_demo_episode(out_dir, scenario)`, `DemoSortWorld`, `NarratedSortPolicy`, `SCENARIOS` | CPU demo runs through the real loop + emitter (fixtures; `scripts/ui/run_episode.py`) |
@@ -309,6 +309,15 @@ run sends exactly what the live socket sent.
 The `video` block belongs to `sim.cameras` and the `events` block to `common.events`.
 
 ## Not done here (later tickets)
+
+Harness limits (review of the M9 + harness merge, 2026-12-10): the routes always follow the harness's *current* run, so
+a second tab that reconnects after another tab stopped run 1 and started run 2 joins run 2 (the single-page flow resets
+correctly); the running job lives only in the server's memory, so after a server restart the page shows idle while the
+GPU job continues (the `harness.gpus` list and `run_job.sh`'s idle check still cap concurrent runs). Fixed in that
+merge: a harness run's `rows.jsonl` is written in its own run folder (`--run-name`), the shared `runs/ui/harness/rows.jsonl`
+is no longer truncated by each start; start / stop no longer hold the harness lock while `run_job.sh` / the process-group
+kill run, and polls skip instead of waiting (no event-loop stall); the typed task is one `--instruction=<text>` argument
+and control characters are a 400; a live server follows a rerun into the same folder (`EventTail.restarts`).
 
 - **Steering a running run** (inject a message, pause the robot): not done. The harness starts and stops a run; the
   page's pause holds only the browser's stream, not the robot. One run at a time per server.

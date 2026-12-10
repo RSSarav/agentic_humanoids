@@ -27,8 +27,8 @@ Example (a stub stands in for ``run_job.sh``: GPU 8 busy, GPU 9 starts the job):
     >>> job = L.start(RunRequest(instruction="sort the cubes into the buckets by colour", layout=0))
     >>> job.gpu, job.pid, job.run_dir.name, [t["gpu"] for t in job.refused]
     (9, 4242, '19700101_000000_L0', [8])
-    >>> argv = L.last_argv; argv[argv.index("--instruction") + 1], argv[argv.index("--run-name") + 1]
-    ('sort the cubes into the buckets by colour', '19700101_000000_L0')
+    >>> argv = L.last_argv; [x for x in argv if x.startswith("--instruction=")], argv[argv.index("--run-name") + 1]
+    (['--instruction=sort the cubes into the buckets by colour'], '19700101_000000_L0')
 """
 
 from __future__ import annotations
@@ -150,15 +150,18 @@ def run_name(layout: int, now: float) -> str:
 
 def episode_argv(cfg: HarnessConfig, root: Path, req: RunRequest, name: str) -> list[str]:
     """The run's command (what ``run_job.sh`` runs after the GPU argument and the log): ``run_episode.py --isaac``
-    with the typed instruction as one argument, ``PYTHONPATH`` / ``AH_ROOT`` set to this checkout.
+    with the typed instruction as one ``--instruction=<text>`` argument, ``PYTHONPATH`` / ``AH_ROOT`` set to this checkout.
 
     Example:
         >>> a = episode_argv(HarnessConfig(), Path("/r"), RunRequest(instruction="put 'red' first; rm -rf x", layout=1), "n1")
-        >>> a[:3], a[a.index("--instruction") + 1], a[a.index("--layouts") + 1], a[a.index("--out") + 1]
-        (['env', 'PYTHONPATH=/r/src', 'AH_ROOT=/r'], "put 'red' first; rm -rf x", '1', '/r/runs/ui/harness')
+        >>> a[:3], [x for x in a if x.startswith("--instruction")], a[a.index("--layouts") + 1], a[a.index("--out") + 1]
+        (['env', 'PYTHONPATH=/r/src', 'AH_ROOT=/r'], ["--instruction=put 'red' first; rm -rf x"], '1', '/r/runs/ui/harness')
+        >>> [x for x in episode_argv(HarnessConfig(), Path("/r"), RunRequest(instruction="--help", layout=0), "n")
+        ...  if "help" in x]                     # one argv element: argparse cannot read a typed "--help" as a flag
+        ['--instruction=--help']
     """
     return ["env", f"PYTHONPATH={root / 'src'}", f"AH_ROOT={root}", str(root / cfg.python), str(root / cfg.script),
-            "--isaac", "--agent", cfg.agent, "--instruction", req.instruction, "--task", cfg.task,
+            "--isaac", "--agent", cfg.agent, f"--instruction={req.instruction}", "--task", cfg.task,
             "--out", str(root / cfg.runs_subdir), "--run-name", name, "--layouts", str(req.layout), "--hard-exit",
             "--run-timeout-s", f"{cfg.run_timeout_s:g}", *cfg.extra_args]  # fmt: skip
 

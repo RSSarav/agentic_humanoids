@@ -985,7 +985,7 @@ if (typeof document !== "undefined") (function page() {
   }
   async function stopRun() {
     $("btn-stop").disabled = true;
-    const r = await fetch("/api/stop", { method: "POST" });
+    const r = await fetch("/api/stop", { method: "POST", headers: { "X-AH-UI": "1" } });
     const body = await r.json();
     $("btn-stop").disabled = false;
     if (!r.ok) addChat(el("div", "bubble error", body.error || "stop failed"));

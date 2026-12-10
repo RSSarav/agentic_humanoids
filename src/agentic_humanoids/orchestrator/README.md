@@ -550,6 +550,23 @@ right hand.", tools `pick_side_table`, `place`, `free_motion`): Claude called `f
 right hand")`, SUCCEEDED (no fall, root-relative MPJPE 10.8 mm), then `done`; 2 tool calls. Prompt fidelity (does the
 motion show the text) was not measured; look at the videos.
 
+## Camera-grounded agent sort (P1; `agent_env.py`, `pick/instruction.py`, `pick/execute.py`)
+- `SkillToolEnv(runtime, perceiver, target_yaw=False, vlm=None)`: with a camera perceiver (one with
+  `world_target(object_id)`, e.g. `pick.instruction.SortCameraPerceiver`) an object skill's target is the perceived
+  world position. A cube the camera did not perceive fails with `PERCEPTION_FAILED`, with no simulator fallback. The
+  perceiver's `fixture_classes` (the sort's buckets, class `basket`) come from the scene layout. With `target_yaw` a pick
+  request carries `options.target_yaw_rad` (the perceived box yaw). Each call records `target_source` and the pick's
+  `target_error_mm` (perceived vs true centre; evaluation only, never shown to the model). `locate` / `inspect` serve
+  the agent's perception tools (`perception.tools`), and `perception_calls` logs them with the error of each located
+  point vs the nearest true object (evaluation only).
+- `pick.execute`: `options.target_yaw_rad` replaces the simulator yaw in the grasp plan (`extra.planned_yaw_source =
+  "request"`); without it nothing changes.
+- `pick.instruction`: `sort_perception_config(spec, pcfg, backend)` (`sort.perception.set` of
+  `configs/orchestrator_pick.yaml`), `SortCameraPerceiver`, `LiveTabletopPerceiver.grab_frame()`.
+  `pick_perception_config` now limits the tabletop classes to the scene's graspable classes.
+- `run_agent_sort(..., perceiver=None, vlm=None)`; `scripts/orchestrator/sort_run.py --perception <backend> [--pset ...]
+  [--no-vlm]` (agent sort in Isaac only; `--perception gt` is the default and unchanged).
+
 ## Run directory (080)
 `result.json` (ExecutionResult/TaskResult), `plan.json`, `approach.json`, `motion_reach.npz` / `motion_approach<k>.npz`
 (CanonicalMotion), `telemetry.npz` (per step: pelvis pose, q, tracker `q_ref`, hand press tips, wrist poses, cap

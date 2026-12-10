@@ -205,6 +205,8 @@ skills:                     # how the page labels each tool call (the project's 
   tools:                    # tool -> kinds (in the order they run) and one line on what moves
     perceive: {kinds: [perception], detail: "object ids, colours and positions"}
     get_state: {kinds: [state], detail: "what is held and what was placed where"}
+    locate: {kinds: [perception], detail: "camera: find the object a text describes (mask -> 3D point), returns a located id"}
+    inspect: {kinds: [perception], detail: "camera: crop around an object and ask a vision model a yes/no question"}
     pick_side_table: {kinds: [dc_sonic, ik], detail: "DreamControl pick clip (bank) for the reach; IK transit over the table edge, fine grasp and lift"}
     place: {kinds: [ik], detail: "IK release over the bucket opening, measured and corrected before release"}
     shift_stance: {kinds: [dc_sonic], detail: "one stance step from the DreamControl walk bank"}

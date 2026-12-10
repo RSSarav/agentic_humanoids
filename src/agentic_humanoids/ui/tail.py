@@ -64,6 +64,10 @@ class EventTail:
         self.errors: list[str] = []
         self._buf = b""
         self._line_no = 0
+        #: times the file was rewritten under the reader (shorter than ``offset`` or a new inode: a rerun into the same
+        #: folder); each restart reads the new file from its first byte
+        self.restarts = 0
+        self._ino: int | None = None
 
     def poll(self, final: bool = False) -> list[dict[str, Any]]:
         """New complete, valid event lines since the last call (in file order). ``final=True`` also parses a last line
@@ -73,6 +77,10 @@ class EventTail:
         """
         if not self.path.exists():
             return []
+        st = self.path.stat()
+        if (self._ino is not None and st.st_ino != self._ino) or st.st_size < self.offset:
+            self.offset, self._buf, self._line_no, self.restarts = 0, b"", 0, self.restarts + 1
+        self._ino = st.st_ino
         with self.path.open("rb") as fh:
             fh.seek(self.offset)
             chunk = fh.read()

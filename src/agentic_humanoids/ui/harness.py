@@ -146,6 +146,9 @@ class Harness:
         self.run: Any = None  # LiveRun of the current / last job's folder
         self._lock = threading.Lock()
         self._t_check = 0.0
+        #: "starting" | "stopping" while the launcher works; the slow launcher calls (run_job.sh up to
+        #: start_timeout_s per GPU, stop_grace_s) run outside ``_lock`` so a poll never waits on them
+        self._pending: str | None = None
 
     @property
     def busy(self) -> bool:
@@ -153,7 +156,7 @@ class Harness:
 
         Example: see the module docstring.
         """
-        return self.job is not None and self.job.state == "running"
+        return self._pending is not None or (self.job is not None and self.job.state == "running")
 
     def start(self, instruction: Any, layout: Any = None) -> dict[str, Any]:
         """Start a run with the typed instruction (stripped; 1..``max_instruction_chars`` characters) on ``layout``
@@ -172,14 +175,22 @@ class Harness:
         lay = hc.default_layout if layout is None else layout
         if not isinstance(lay, int) or isinstance(lay, bool) or lay not in hc.layouts:
             raise HarnessError(400, {"error": f"layout {layout!r} is not one of {hc.layouts}"})
+        if any(ord(c) < 32 and c not in "\t\n" for c in text):
+            raise HarnessError(400, {"error": "the instruction has control characters"})
         with self._lock:
             self._check_locked()
             if self.busy:
-                raise HarnessError(409, {"error": "a run is already running: stop it first", "job": self.job.summary()})
-            try:
-                job = self.launcher.start(RunRequest(instruction=text, layout=lay))
-            except LaunchError as e:
-                raise HarnessError(503, {"error": str(e), "tried": e.tried}) from e
+                raise HarnessError(409, {"error": f"a run is already {self._pending or 'running'}: stop it first",
+                                         "job": self.job.summary() if self.job else None})  # fmt: skip
+            self._pending = "starting"
+        try:  # outside the lock: run_job.sh may take start_timeout_s per GPU
+            job = self.launcher.start(RunRequest(instruction=text, layout=lay))
+        except LaunchError as e:
+            raise HarnessError(503, {"error": str(e), "tried": e.tried}) from e
+        finally:
+            with self._lock:
+                self._pending = None
+        with self._lock:
             self.job = job
             self.run = LiveRun(job.run_dir, self.cfg)
             return {"ok": True, "job": job.summary()}
@@ -192,9 +203,17 @@ class Harness:
         """
         with self._lock:
             self._check_locked()
+            if self._pending is not None:
+                raise HarnessError(409, {"error": f"the run is {self._pending}: try again in a moment"})
             if not self.busy:
                 raise HarnessError(409, {"error": "no run is running", "job": self.job.summary() if self.job else None})
-            job = self.launcher.stop(self.job)
+            self._pending, job = "stopping", self.job
+        try:  # outside the lock: the launcher waits up to stop_grace_s for the process group
+            job = self.launcher.stop(job)
+        finally:
+            with self._lock:
+                self._pending = None
+        with self._lock:
             append_closing_events(job.run_dir, "stopped", f"stopped from the UI: the job (GPU {job.gpu}) was killed; "
                                   "written by the UI server")  # fmt: skip
             return {"ok": True, "job": job.summary()}
@@ -207,12 +226,16 @@ class Harness:
         """
         if not force and time.monotonic() - self._t_check < self.cfg.harness.job_poll_s:
             return
-        with self._lock:
+        if not self._lock.acquire(blocking=force):  # busy (a start / stop): poll next time, never block a request
+            return
+        try:
             self._check_locked()
+        finally:
+            self._lock.release()
 
     def _check_locked(self) -> None:
         self._t_check = time.monotonic()
-        if self.job is None or self.job.state != "running":
+        if self._pending is not None or self.job is None or self.job.state != "running":
             return
         self.launcher.poll(self.job)
         if self.job.state == "exited":

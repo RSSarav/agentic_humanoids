@@ -173,6 +173,16 @@ carries `"model"` (added to this cassette from its meta's `models`; `RecordingPr
 replay reports the recorded model (`LLMResponse.model`, `tool_call_start.model`) instead of the request placeholder.
 Not wired into API-3 yet (M6); `ClaudeProvider` (API) does not map `tool` messages yet (M6).
 
+## Perception tools `locate` / `inspect` (P1)
+`LoopToolsConfig.perception_tools` (`configs/agent/loop.yaml` `tools.perception_tools`, default `[]`; the Isaac sort sets
+`[locate,inspect]` in `sort.agent.loop_set`) adds `locate(phrase)` and `inspect(object_id, question)`
+(`tools.perception_tool_specs`). The loop offers a tool only when the environment serves it
+(`env.perception_tool_names()`, e.g. `SkillToolEnv` with a camera perceiver; the gt perceiver has no camera, so gt runs
+see the same tool list as before). A successful `locate` adds its object to the loop's scene graph, so the object's id
+appears in the skills' enums. No tool takes a coordinate, and `inspect` never returns one. `ClaudeCliProvider.ask_image(png, question)`
+sends one image to `claude -p` as a base64 content block (`--input-format stream-json`) and returns yes / no / unsure
++ reason (`INSPECT_SCHEMA`); the orchestrator wires it as the `inspect` VLM.
+
 ## Extending this module
 * **New LLM provider**: write a class with `name` and `complete(messages, tools, images=None, temperature=0.0, seed=None, *, model=None, metadata=None) -> LLMResponse` (see `llm/base.py`, `llm/claude.py`); convert SDK output with `response_from_raw`; raise `AHError` (never a bare exception) for typed failures. Register it with `register_provider(name, factory)` in `llm/registry.py` or pass `"package.module:factory"` as the provider. Keep SDK imports lazy and add the dependency to an optional extra. Add a unit test with a fake SDK client (pattern: `tests/unit/test_agent_live_provider.py`); tests that call a real model must be marked `llm` (never selected).
 * **New tool**: add the call model in `models.py` (and `normalise_call`), its schema in `tools.py` (`build_tools`; check with `validate_tool_schemas`), parsing in `planner.py`, then regenerate `tests/data/agent_golden/golden_tools/` with `scripts/agent/gen_tool_goldens.py`. Tools must never carry numeric targets (coordinates come from `ground()`).

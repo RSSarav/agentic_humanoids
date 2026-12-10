@@ -22,6 +22,17 @@ camera:
   clip_near_m: 0.05
   clip_far_m: 20.0
 
+# P1: named camera mounts; camera_preset=<name> replaces the camera fields above with the preset's (null = as above).
+# The default torso_cam (5 deg pitch, user decision for the button wall) cannot see a table at arm's length: at the sort
+# stance the cubes project ~420 px below the image. g1_head_d435 = the real G1's head D435 (humanoid_skill_execution
+# g1_camera.py, 47.6 deg nose-down) folded onto our waist chain: perception.interop.extrinsics.hse_mount_override()
+# (a unit test checks these numbers against it), colour stream 848x480 (16:9, 69 deg horizontal FOV at fx 615; the 640x480
+# mode's 55 deg cut the cubes at |y| 0.2 m by the image border: oracle error 12-57 mm on those in the first captures).
+# The sort's camera runs select it (configs/orchestrator_pick.yaml sort.perception).
+camera_presets:
+  g1_head_d435: {mount_pos: [0.0576235, 0.01753, 0.42987], pitch_deg: 47.6, width: 848, height: 480, cx: 424.0, cy: 240.0}
+camera_preset: null
+
 capture:                   # RTX spike (scripts/perception/capture_rtx_frames.py)
   settle_steps: 100        # SONIC stand steps (50 Hz) before the first capture
   steps_per_capture: 12    # control steps after moving the button (renders + lets the cap settle)
@@ -119,10 +130,15 @@ learned:
     mug: ["a red mug", "a red cup"]
     box: ["a blue box", "a blue block"]
     ball: ["a green ball"]
+    cube: ["a small colored block", "a cube"]   # P1 sort cubes (multi-instance: colour from the mask pixels)
     table: ["a brown table", "a wooden table top"]
   default_classes: [button] # classes detected when the caller gives no query (the tabletop step queries its classes)
   device: cuda
   hf_offline: true
+  multi_instance_classes: [cube]   # P1: every detection of these classes is its own object <class>_<colour> (cube_red);
+                                   #   other classes keep the single instance <class>_1 (button_1, marker_1 pipelines)
+  max_instances: 6                 # detections kept per multi-instance class, after NMS
+  nms_iou: 0.5                     # box IoU above which two detections are the same object (higher score kept)
 
 hybrid:                    # 2x2 factorial cell used by the 'hybrid' backend (R5): who supplies mask / depth
   mask_source: learned     # oracle | learned
@@ -157,6 +173,9 @@ tabletop:                  # issue 071 (perception/localize_tabletop.py; capture
   min_points: 30           # fewer object points -> PERCEPTION_FAILED for that object
   leak_radius_frac: 0.75   # object points further than this x (metadata box diagonal) from their median point are dropped
   reachability: true       # 037 is_reachable (motiongen.ik) of the side-grasp point from pick_stance_xy_yaw
+  reach_from: config       # P1: config = from pick_stance_xy_yaw; frame = from the frame's own robot_base (live sort)
+  size_gate: false         # P1 (on in sort.perception.set): drop a detection whose height (top - table) or footprint radius does not fit its class
+  size_tol_frac: 0.5       #   metadata within this fraction (HSV / OWLv2 masks also find the robot's yellow / white hands)
   raised_support: false    # object on a stand: measure its height from its own bottom (raised_bottom_pct percentile of
   raised_bottom_pct: 2.0   # its point heights) when that is more than raised_min_gap_m above the table (support_z)
   raised_min_gap_m: 0.05
@@ -173,3 +192,18 @@ pelvis_estimator:          # C3p ablation: pelvis pose from a known landmark see
 
 scene_graph:
   max_json_bytes: 2048
+
+tools:                     # P1 agent perception tools besides perceive() (plan section 4b); the agent never picks the algorithm
+  locate:                  # locate(phrase): open-vocabulary box -> SAM 2.1 mask -> sensor depth -> 3D point + confidence
+    grounder: owlv2        # owlv2 | grounding_dino | hsv (colour mask; the phrase needs a colour word)
+    min_confidence: 0.10   # detector score below this -> not found
+    id_prefix: located     # id of a located object that is not a known class/colour: located_<k>
+    merge_radius_m: 0.05   # a located point this close to a known object of the same class returns that object's id
+  inspect:                 # inspect(object_id, question): VLM on the camera image -> yes / no / unsure + reason (no coordinates)
+    provider: claude_cli   # local `claude -p`, image as a base64 content block (stream-json input)
+    command: claude
+    model: null            # null = the CLI's default model
+    timeout_s: 120
+    crop: object           # object = crop around the object's projected box; frame = the whole image
+    crop_margin_px: 60
+    min_crop_px: 160
