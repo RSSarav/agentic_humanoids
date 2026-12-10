@@ -19,6 +19,9 @@ messages, and the cameras stream as MJPEG from the frames the run video writes. 
 ``GET /api/frame/<cam>/<k>`` frame ``k`` of a run camera as JPEG (stage pictures: the live frame file, else an OpenCV
                           decode of the mp4); 404 when the server cannot produce it (the page then grabs it from the mp4)
 ``GET /api/file/<path>``  a picture inside the run folder (``skill_stage`` images; png / jpg / webp / svg only)
+``GET /api/sim3d``         3D view: ``sim3d`` config, robot (bodies, visual geoms, meshes), scene prims, row count and size
+``GET /api/sim3d/mesh/<i>`` one robot mesh of the compiled model (``ui.sim3d.encode_mesh``; only the drawn meshes)
+``GET /api/sim3d/frames?start=K&n=N`` 3D frames of state rows K.. (body poses by server FK, object poses, t_sim, frame)
 ``WS /ws``                the event stream (below)
 ``GET /live/mjpeg/<cam>`` live only: ``multipart/x-mixed-replace`` JPEG stream of camera ``<cam>`` (``world``,
                           ``closeup``, ``hand``); each part carries ``X-Frame`` (file name), ``X-Frame-Mtime`` and
@@ -313,8 +316,15 @@ def create_app(run_dir: str | Path | None = None, cfg: UIConfig | None = None, *
         return run
 
     @app.get("/")
-    def index() -> FileResponse:
-        return FileResponse(STATIC_DIR / "index.html", media_type="text/html")
+    def index() -> Response:
+        html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+        imap = {"imports": {"three": cfg.sim3d.three_url, "three/addons/": cfg.sim3d.addons_url}}
+        tag = f'<script type="importmap">{json.dumps(imap)}</script>'
+        if not cfg.sim3d.enabled:  # no 3D panel: the module is not loaded
+            tag = "<style>#sim3d-panel{display:none}</style>"
+            html = html.replace('<script type="module" src="/static/sim3d.js"></script>', "")
+        return Response(html.replace("<!--IMPORTMAP: the server puts the configured three.js URLs here (configs/ui.yaml sim3d)-->", tag),
+                        media_type="text/html")  # fmt: skip
 
     @app.get("/api/run")
     def api_run() -> JSONResponse:
@@ -368,6 +378,54 @@ def create_app(run_dir: str | Path | None = None, cfg: UIConfig | None = None, *
         if p is None:
             raise HTTPException(404, "no such picture in this run")
         return FileResponse(p, media_type=IMAGE_TYPES[p.suffix.lower()])
+
+    # ------------------------------------------------------------------ 3D simulation view (ui/sim3d.py)
+    from agentic_humanoids.ui.sim3d import RobotModel, StateRows, scene_for_run
+
+    robot = RobotModel()
+    states: dict[str, StateRows] = {}
+
+    def state_of(run: Any) -> StateRows:
+        key = str(run.run_dir)
+        if key not in states:
+            states[key] = StateRows(run.run_dir)
+        return states[key]
+
+    def robot_or_none() -> Any:
+        try:
+            robot.summary()
+            return robot
+        except Exception:  # noqa: BLE001 - no mujoco / MJCF: the view draws the scene and says why
+            return None
+
+    @app.get("/api/sim3d")
+    def api_sim3d() -> JSONResponse:
+        run = need_run()
+        st = state_of(run)
+        try:
+            rob: Any = robot.summary()
+        except Exception as e:  # noqa: BLE001
+            rob = {"error": f"{type(e).__name__}: {e}"}
+        return JSONResponse({"config": cfg.sim3d.model_dump(), "robot": rob, "scene": scene_for_run(run.run_dir),
+                             "n_rows": (st.refresh(), len(st.rows))[1], "row_bytes": st.row_bytes()})  # fmt: skip
+
+    @app.get("/api/sim3d/mesh/{mesh_id}")
+    def api_sim3d_mesh(mesh_id: int) -> Response:
+        try:
+            data = robot.mesh_bytes(mesh_id)
+        except Exception:  # noqa: BLE001
+            data = None
+        if data is None:
+            raise HTTPException(404, "no such mesh")
+        return Response(data, media_type="application/octet-stream", headers={"Cache-Control": "max-age=86400"})
+
+    @app.get("/api/sim3d/frames")
+    def api_sim3d_frames(start: int = 0, n: int | None = None) -> JSONResponse:
+        if start < 0 or (n is not None and n < 1):
+            raise HTTPException(400, "start must be >= 0 and n >= 1")
+        st = state_of(need_run())
+        fr = st.frames(robot_or_none(), start, min(n or cfg.sim3d.max_frames_per_fetch, cfg.sim3d.max_frames_per_fetch))
+        return JSONResponse({"frames": fr, "next": start + len(fr), "n_rows": len(st.rows), "t_send": time.time()})
 
     @app.get("/video/{name}")
     def video(name: str) -> FileResponse:

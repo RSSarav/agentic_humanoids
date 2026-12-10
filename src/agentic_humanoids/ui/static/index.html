@@ -7,6 +7,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Agentic humanoid - run viewer</title>
   <link rel="stylesheet" href="/static/style.css">
+  <!--IMPORTMAP: the server puts the configured three.js URLs here (configs/ui.yaml sim3d)-->
 </head>
 <body>
   <header id="top">
@@ -50,6 +51,17 @@
     </section>
 
     <section id="side-col">
+      <div class="panel" id="sim3d-panel">
+        <h2>3D simulation <span class="muted small">robot, table, buckets and cubes from the run's state rows; drag to orbit</span></h2>
+        <div id="sim3d-view"></div>
+        <div class="sim3d-bar">
+          <button id="sim3d-play" type="button">play</button>
+          <input id="sim3d-slider" type="range" min="0" max="0" value="0">
+          <label class="small muted"><input type="checkbox" id="sim3d-follow" checked> follow</label>
+        </div>
+        <div class="small muted"><span id="sim3d-time"></span> <span id="sim3d-lag"></span></div>
+        <div id="sim3d-status" class="small muted">loading the 3D view...</div>
+      </div>
       <div class="panel" id="video-panel">
         <h2>Isaac camera <select id="video-select" hidden></select><select id="camera-select" hidden></select>
           <label class="small muted"><input type="checkbox" id="video-follow" checked> follow events</label>
@@ -75,5 +87,6 @@
   </main>
 
   <script src="/static/app.js"></script>
+  <script type="module" src="/static/sim3d.js"></script>
 </body>
 </html>

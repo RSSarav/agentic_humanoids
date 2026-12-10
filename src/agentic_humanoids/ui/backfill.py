@@ -136,8 +136,8 @@ def read_run_events(run_dir: str | Path) -> list[dict[str, Any]]:
 
 
 def write_backfilled_run(src: str | Path, dst: str | Path, n_max: int = 120) -> dict[str, Any]:
-    """Write ``dst`` = ``src`` with stage events: ``events.jsonl`` (new), ``state.jsonl`` (copied), ``video/`` and
-    ``calls/`` linked to the source folders (nothing in ``src`` changes). Returns the :func:`add_stages` report.
+    """Write ``dst`` = ``src`` with stage events: ``events.jsonl`` (new), ``state.jsonl`` (copied), ``scene.json``
+    (copied or rebuilt, for the 3D view), ``video/`` and ``calls/`` linked to the source folders (nothing in ``src`` changes). Returns the :func:`add_stages` report.
 
     Example:
         >>> import tempfile
@@ -156,6 +156,11 @@ def write_backfilled_run(src: str | Path, dst: str | Path, n_max: int = 120) -> 
             fh.write(json.dumps(ev) + "\n")
     if (s / "state.jsonl").is_file():
         shutil.copyfile(s / "state.jsonl", d / "state.jsonl")
+    from agentic_humanoids.ui.sim3d import scene_spec_for_run, write_scene
+
+    spec, _ = scene_spec_for_run(s)  # the 3D view's scene (the new folder's name no longer names the layout)
+    if spec is not None:
+        write_scene(d, spec)
     for sub in ("video", "calls"):
         if (s / sub).is_dir() and not (d / sub).exists():
             (d / sub).symlink_to(s / sub, target_is_directory=True)

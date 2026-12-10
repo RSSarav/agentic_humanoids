@@ -156,11 +156,14 @@ def run_isaac(a: argparse.Namespace) -> int:
     out = Path(a.out)
     run_dir = out / (a.run_name or cell["run_id"])
     run_dir.mkdir(parents=True, exist_ok=True)
-    for f in ("events.jsonl", "state.jsonl"):  # a fresh run: the live view must not mix two runs
+    for f in ("events.jsonl", "state.jsonl", "scene.json"):  # a fresh run: the live view must not mix two runs
         (run_dir / f).unlink(missing_ok=True)
     prov = None if a.steps_probe_only else make_provider(a.agent)
     t0 = time.time()
     spec = task_scene(pcfg, task, layout=cell["layout"])
+    from agentic_humanoids.ui.sim3d import write_scene
+
+    write_scene(run_dir, spec)  # the UI's 3D view draws the table / buckets / cubes from it
     rt, _ = make_runtime(a, pcfg, task, spec)
     log(event="launched", s=round(time.time() - t0, 1), task=task, run_dir=str(run_dir), perception=PERCEPTION)
     spawn = spawn_for_seed(pcfg, task_spawn_xy_yaw(pcfg, task), cell["seed"])  # sort: sort.stance_xy_yaw - sort.standoff_back_m

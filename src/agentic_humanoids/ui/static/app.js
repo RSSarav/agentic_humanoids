@@ -710,6 +710,7 @@ if (typeof document !== "undefined") (function page() {
     sel.onchange = () => { const t = v.currentTime; v.src = sel.value; v.currentTime = t; };
   }
   function seekTo(ev, onlyIfFollow) {
+    if (!onlyIfFollow && window.ahSim3d) window.ahSim3d.seek(ev);   // a click: the 3D view jumps there too
     const v = $("video");
     if (v.hidden || ev.video_frame === null || ev.video_frame === undefined || !S.videoFps) return;
     if (onlyIfFollow && !$("video-follow").checked) return;
@@ -722,6 +723,7 @@ if (typeof document !== "undefined") (function page() {
     S.lastSeq = ev.seq;
     S.tWall = ev.t_wall;
     stats.events++;
+    if (window.ahSim3d) window.ahSim3d.follow(ev);
     const card = ev.call_id ? S.cards[ev.call_id] : null;
     switch (ev.kind) {
       case "session_state": {

@@ -92,6 +92,24 @@ class CanvasConfig(AHModel):
     footprint_m: dict[str, float] = Field(default_factory=lambda: {"default": 0.08})
 
 
+class Sim3DConfig(AHModel):
+    """``sim3d`` block: the page's 3D simulation view (three.js; robot + scene from ``ui.sim3d``).
+
+    Example:
+        >>> c = Sim3DConfig(); c.enabled, c.poll_s, c.three_url.endswith("three.module.js")
+        (True, 0.2, True)
+    """
+
+    enabled: bool = True
+    three_url: str = "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js"
+    addons_url: str = "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+    poll_s: float = Field(default=0.2, gt=0)
+    max_frames_per_fetch: int = Field(default=5000, ge=1)
+    follow_live: bool = True
+    camera_eye_m: list[float] = Field(default_factory=lambda: [-1.3, -2.4, 1.8], min_length=3, max_length=3)
+    camera_target_m: list[float] = Field(default_factory=lambda: [0.5, 0.0, 0.7], min_length=3, max_length=3)
+
+
 class HarnessConfig(AHModel):
     """``harness`` block: how the chat page starts a sort run (:mod:`agentic_humanoids.ui.launcher`).
 
@@ -191,10 +209,11 @@ class UIConfig(AHModel):
     canvas: CanvasConfig = Field(default_factory=CanvasConfig)
     harness: HarnessConfig = Field(default_factory=HarnessConfig)
     skills: SkillsConfig = Field(default_factory=SkillsConfig)
+    sim3d: Sim3DConfig = Field(default_factory=Sim3DConfig)
 
 
 def load_ui_config(overrides: list[str] | None = None) -> UIConfig:
-    """Validated ``server`` / ``replay`` / ``live`` / ``canvas`` / ``harness`` / ``skills`` blocks of ``configs/ui.yaml``
+    """Validated ``server`` / ``replay`` / ``live`` / ``canvas`` / ``harness`` / ``skills`` / ``sim3d`` blocks of ``configs/ui.yaml``
     (overrides like ``replay.speed=0``).
 
     Example:
@@ -204,4 +223,4 @@ def load_ui_config(overrides: list[str] | None = None) -> UIConfig:
     from agentic_humanoids.common.config import load_config_dict
 
     raw = load_config_dict("ui", overrides)
-    return UIConfig(**{k: raw.get(k) or {} for k in ("server", "replay", "live", "canvas", "harness", "skills")})
+    return UIConfig(**{k: raw.get(k) or {} for k in ("server", "replay", "live", "canvas", "harness", "skills", "sim3d")})

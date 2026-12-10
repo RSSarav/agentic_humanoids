@@ -176,6 +176,17 @@ canvas:                     # top-down 2D scene in the page: objects from percep
     bucket: 0.25
     basket: 0.30
     default: 0.08
+sim3d:                      # 3D simulation view next to the chat (ui/sim3d.py, static/sim3d.js): the G1 from the render
+                            #   module's MuJoCo model (configs/render.yaml), body poses by server-side FK of each state.jsonl
+                            #   row, table / buckets / cubes from <run>/scene.json (or the task layout of the run name)
+  enabled: true
+  three_url: https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js   # ES module; loaded by the browser
+  addons_url: https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/          # OrbitControls
+  poll_s: 0.2               # live: how often the page asks for new rows (state rows are written at events.state_hz)
+  max_frames_per_fetch: 5000
+  follow_live: true         # live: show the newest row (unticking the box in the panel scrubs freely)
+  camera_eye_m: [-1.3, -2.4, 1.8]    # initial orbit camera = the world camera of the run video (video.world_camera)
+  camera_target_m: [0.5, 0.0, 0.7]
 harness:                    # --harness (chat page that starts a sort run; python -m agentic_humanoids.ui --harness)
   gpus: [8, 9]              # GPUs a run may use, tried in this order; run_job.sh refuses a busy GPU and the next one is tried
   task: t200_sort           # pick task of configs/orchestrator_pick.yaml the run uses (run_episode.py --task)

@@ -142,3 +142,8 @@ table.nums { margin-top: 6px; border-collapse: collapse; font-size: 12px; width:
 table.nums th { text-align: left; font-weight: normal; color: var(--muted); padding: 1px 8px 1px 0; vertical-align: top; white-space: nowrap; }
 table.nums td { padding: 1px 0; word-break: break-word; }
 .card.stage-only { border-left-color: #0ea5e9; }
+
+/* 3D simulation view (sim3d.js) */
+#sim3d-view { width: 100%; height: 380px; border: 1px solid #e5e7eb; border-radius: 6px; overflow: hidden; background: #f3f4f6; }
+.sim3d-bar { display: flex; gap: 8px; align-items: center; margin: 6px 0 2px; }
+.sim3d-bar input[type=range] { flex: 1; }
