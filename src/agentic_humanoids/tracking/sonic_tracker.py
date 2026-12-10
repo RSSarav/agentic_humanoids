@@ -615,7 +615,7 @@ class SonicTracker:
             obs = self.env.reset_all()
         self.policy.init_rollout()
         self._reset_props()
-        if self.hands is not None:
+        if getattr(self, "hands", None) is not None:  # absent on trackers built without __init__ (tests)
             self.hands.reset()  # both hands open
         self._obs = obs
         self._dones = torch.zeros(self.env.num_envs, dtype=torch.long, device=self.device)
@@ -778,7 +778,7 @@ class SonicTracker:
         done_steps = 0
         self.last_event = None
         for _ in range(int(n)):
-            if self.hands is not None:
+            if getattr(self, "hands", None) is not None:
                 self.hands.step()  # finger PD targets (SONIC's action covers the 29 body joints only)
             with torch.no_grad():
                 a = self.policy.act_inference(obs_dict=self._obs, cur_dones=self._dones, skip_episode_attnmask=True)
