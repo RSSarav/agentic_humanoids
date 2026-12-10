@@ -38,7 +38,8 @@ from agentic_humanoids.frames import Pose
 from agentic_humanoids.orchestrator.pick.grasp import GraspPlan, palm_offset, solve_hand_pose, to_pelvis_dir
 from agentic_humanoids.schemas import CanonicalMotion, Phase
 
-__all__ = ["build_pick_reference", "resolve_block", "place_reference", "plan_error", "ARM_SLICE", "min_jerk", "palm_pelvis"]
+__all__ = ["build_pick_reference", "resolve_block", "place_reference", "plan_error", "ARM_SLICE", "min_jerk", "palm_pelvis",
+           "transit_failure"]
 
 ARM_SLICE = {"right": slice(22, 29), "left": slice(15, 22)}
 _WP = ("hi", "pre", "grasp", "lift")
@@ -232,7 +233,32 @@ def _plan_transit(side: str, q_k: np.ndarray, p_k: np.ndarray, R_k: np.ndarray, 
         return best[3], best[0], {"variant": best[2], "tried": tried, "violations": 0}
     if best[3] is not None and not cfg.clearance.gate:  # report-only: take the least-violating IK-feasible variant
         return best[3], best[0], {"variant": best[2], "tried": tried, "violations": best[1]}
-    return None, min(t["ik_err_mm"] for t in tried) / 1000.0, {"tried": tried, "violations": min(t["keepout_frames"] for t in tried)}
+    info = transit_failure(tried, cfg.reference.transit_max_err_m, cfg.clearance.gate)
+    return None, info["closest_ik_err_mm"] / 1000.0, info
+
+
+def transit_failure(tried: list[dict[str, Any]], transit_max_err_m: float, gate: bool = True) -> dict[str, Any]:
+    """Error detail of a failed transit search: the closest variant (fewest keep-out frames, then the smallest IK
+    error: the order :func:`_plan_transit` prefers) with ITS OWN IK error and keep-out frame count (the earlier message
+    combined the smallest IK error of one variant with the fewest keep-out frames of another), the acceptance limits and
+    a one-line ``message``. ``tried`` and ``violations`` (= the closest variant's keep-out frames) are kept.
+
+    Example:
+        >>> t = [{"variant": "level_first", "ik_err_mm": 4.2, "keepout_frames": 6}, {"variant": "rise_first", "ik_err_mm": 31.0, "keepout_frames": 0},
+        ...      {"variant": "pitched_-40", "ik_err_mm": 12.5, "keepout_frames": 2}]
+        >>> d = transit_failure(t, 0.025)
+        >>> d["closest_variant"], d["closest_ik_err_mm"], d["closest_keepout_frames"], d["violations"]
+        ('rise_first', 31.0, 0, 0)
+        >>> print(d["message"])
+        no transit over the table edge: closest variant rise_first, IK 31.0 mm, 0 keep-out frames (accepted: IK <= 25.0 mm and 0 keep-out frames; 3 variants tried)
+    """
+    c = min(tried, key=lambda t: (t["keepout_frames"], t["ik_err_mm"]))
+    need = f"IK <= {1000 * transit_max_err_m:.1f} mm" + (" and 0 keep-out frames" if gate else "")
+    msg = (f"no transit over the table edge: closest variant {c['variant']}, IK {c['ik_err_mm']:.1f} mm, {c['keepout_frames']} "
+           f"keep-out frames (accepted: {need}; {len(tried)} variants tried)")
+    return {"tried": tried, "violations": c["keepout_frames"], "closest_variant": c["variant"], "closest_ik_err_mm": c["ik_err_mm"],
+            "closest_keepout_frames": c["keepout_frames"], "transit_max_err_mm": round(1000 * transit_max_err_m, 1),
+            "n_variants": len(tried), "message": msg}  # fmt: skip
 
 
 def cut_frame(m: CanonicalMotion, side: str, keepout: dict, start: int, end: int, decimate: int = 25) -> int:
@@ -354,8 +380,7 @@ def build_pick_reference(m: CanonicalMotion, plan: GraspPlan, cfg: Any, keepout:
         Rt_k = np.stack([to_pelvis_dir(pel_k, col) for col in plan.rot_target_w().T], axis=1)
         rows, e_tr, tinfo = _plan_transit(side, q_k, p_k[0], R_k[0], pel_k, plan, keepout, cfg, fps, q_nom=q_nom)
         if rows is None:
-            raise plan_error("ik_transit", f"no transit over the table edge (best: IK {1000 * e_tr:.1f} mm, "
-                             f"{tinfo.get('violations')} keep-out frames)", **tinfo)  # fmt: skip
+            raise plan_error("ik_transit", tinfo["message"], **{k: v for k, v in tinfo.items() if k != "message"})
         n_tr = len(rows)
         tr = np.repeat(q_k[None], n_tr, 0)
         tr[:, arm] = np.asarray(rows)[:, arm]

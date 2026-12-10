@@ -9,7 +9,8 @@ attachment grasp is the sim module's pure :class:`~agentic_humanoids.sim.grasp.A
 rule), and the 086 / 087 detectors run on the object poses. A dropped (released) object falls straight down to its
 support (or the floor of the basket / sort bucket under it) in one step. ``drift_xy_mps`` adds a constant pelvis drift while a reference plays (SONIC does
 not track the root position: the robot creeps while it reaches); a hot-swap re-aligns on the drifted pelvis, as the
-tracker does.
+tracker does. ``drop_at_lift_m`` forces a drop: once the attached object is that far above where it was attached, the
+grasp window closes (``release()``) and the object falls (a CPU stand-in for an object lost during the lift).
 
 Example:
     >>> from agentic_humanoids.orchestrator.pick.config import load_pick_config
@@ -49,6 +50,7 @@ class KinematicPickRuntime(PickRuntimeBase):
         lead_in_s: lead-in used when ``execute`` gets none (the tracker's default is 0.5 s).
         drift_xy_mps: (2,) world pelvis drift velocity while a reference plays (default none).
         q_cap: ``{joint index: (lo, hi)}`` radians: executed joint clipped to this box (after ``q_bias``).
+        drop_at_lift_m: release the attached object once it is this far (m) above its attach height (None = never).
 
     Example:
         >>> from agentic_humanoids.orchestrator.pick.config import load_pick_config
@@ -56,16 +58,20 @@ class KinematicPickRuntime(PickRuntimeBase):
         >>> rt = KinematicPickRuntime(load_pick_config(), task_scene(load_pick_config(), "t062", position=[0.6, -0.1]))
         >>> rt.hold(0.5).steps
         25
+        >>> KinematicPickRuntime(load_pick_config(), rt.spec, drop_at_lift_m=0.12).drop_at_lift_m
+        0.12
     """
 
     def __init__(self, pcfg: Any, spec: Any, *, walk_gain: float = 1.0, q_bias=None, fall_after_s: float | None = None,
-                 lead_in_s: float = 0.5, drift_xy_mps=None, q_cap: dict | None = None) -> None:  # fmt: skip
+                 lead_in_s: float = 0.5, drift_xy_mps=None, q_cap: dict | None = None,
+                 drop_at_lift_m: float | None = None) -> None:  # fmt: skip
         from agentic_humanoids.orchestrator.pick.grasp import palm_offset
 
         self.pcfg, self.spec = pcfg, spec
         self.walk_gain, self.fall_after_s, self.lead_in_s = float(walk_gain), fall_after_s, float(lead_in_s)
         self.q_bias = np.zeros(29) if q_bias is None else np.asarray(q_bias, dtype=np.float64)
         self.q_cap = dict(q_cap or {})
+        self.drop_at_lift_m = None if drop_at_lift_m is None else float(drop_at_lift_m)
         self.drift_xy_mps = np.zeros(2) if drift_xy_mps is None else np.asarray(drift_xy_mps, dtype=np.float64).reshape(2)
         self._palm_local = {s: palm_offset(s) for s in SIDES}
         self.camera = None
@@ -86,6 +92,7 @@ class KinematicPickRuntime(PickRuntimeBase):
         self.pelvis = Pose([float(x), float(y), STAND_Z], quat_from_yaw(float(yaw)))
         self.q = np.asarray(CanonicalMotion.standing(2).q[0], dtype=np.float64)
         self._exec_s = 0.0
+        self._attach_z = 0.0
         self._last: CanonicalMotion | None = None
         self.set_layout(self.spec)
         return self.robot_state()
@@ -334,6 +341,10 @@ class KinematicPickRuntime(PickRuntimeBase):
             self.events.append(dataclasses.asdict(e) | {"side": self.side})
         if self._grasp.attached is not None:
             self._pose[self._grasp.attached] = self._grasp.object_target(palms[self.side])
+            if was is None:
+                self._attach_z = float(self._pose[self._grasp.attached].pos[2])
+            if self.drop_at_lift_m is not None and self._pose[self._grasp.attached].pos[2] - self._attach_z >= self.drop_at_lift_m:
+                self.release()  # forced drop: the window closes, the object is detached (and falls) on the next step
         elif was is not None:  # released: falls onto its support (basket floor if above the basket)
             self._drop(was)
         self._feed_detectors(self._pose, {k: np.zeros(3) for k in self._pose}, self._objs)

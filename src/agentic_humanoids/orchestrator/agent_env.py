@@ -12,7 +12,10 @@ runtime without a reset, so a held object carries over from ``pick_side_table`` 
   semantic arguments verbatim (side / axis / angle_deg or target_deg; the tool schema already bounded them).
 
 The ``ToolResult`` is ``ok`` only when the API-2 status is ``SUCCEEDED``; ``error_code`` / ``message`` come from the
-``ExecutionResult`` error (or its ``failure_mode``), ``data`` carries ``state`` (``holding``, ``placed`` and the current
+``ExecutionResult`` error (or its ``failure_mode``), ``data["error_detail"]`` = the error's scalar ``detail`` entries (a
+failed pick: ``reason`` no_attach / dropped / lift_short, ``failed_phase``, hand, object x / y in the robot frame,
+``palm_obj_min_mm``, the attach thresholds, refused attach steps, ``align_frac``, drift, lift: see
+``orchestrator.pick.failure``; a place ``out_of_reach``: ``err_xy_mm``, ``still_holding``), ``data`` carries ``state`` (``holding``, ``placed`` and the current
 wrist joint angles ``wrist_deg``), the skill's compact metrics and, for ``rotate_wrist``, ``wrist`` (start, reached,
 requested and limit angles: the model can choose a smaller angle near a limit). Pick / place / held-object rotate results
 disclose ``grasp_mode`` (attachment grasp). Every call is kept in :attr:`SkillToolEnv.calls` (request, status, metrics).
