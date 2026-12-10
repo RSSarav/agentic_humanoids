@@ -326,7 +326,7 @@ def test_episode_command_is_accepted_by_run_episode():
     out = subprocess.run([sys.executable, str(ROOT / "scripts/ui/run_episode.py"), "--help"], capture_output=True,
                          text=True, check=True, env={**os.environ, "PYTHONPATH": str(ROOT / "src")}).stdout  # fmt: skip
     argv = episode_argv(load_ui_config().harness, ROOT, RunRequest(instruction=TASK), "n")
-    flags = [a for a in argv[5:] if a.startswith("--")]
+    flags = [a.split("=", 1)[0] for a in argv[5:] if a.startswith("--")]  # --instruction=<text> is one element
     assert flags and all(f in out for f in flags), [f for f in flags if f not in out]
 
 
