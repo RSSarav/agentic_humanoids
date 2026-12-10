@@ -33,7 +33,24 @@ messages, and the cameras stream as MJPEG from the frames the run video writes. 
                           :mod:`~agentic_humanoids.ui.launcher`); 200 ``{"ok", "job"}``, 400 bad input, 409 a run is
                           running, 503 no GPU accepted it (``tried``). The page then follows the new run live
 ``POST /api/stop``        harness only: kill the running job (its process group only); 200 ``{"ok", "job"}``, 409 none
+``POST /api/action``      real: ``{"action": "raise_right_arm"}`` starts a quick-action run (``configs/real/quick_actions.yaml``)
+``POST /api/approval_mode`` real: ``{"on": true|false}`` approval mode for the next runs and the running one
+``POST /api/approval/<id>`` real: ``{"decision": "approved"|"rejected", "note": "..."}`` answers a waiting run
+``GET /real/camera.mjpg`` with a head camera (``--real``): the robot head camera as MJPEG at ``real.camera_fps``,
+                          continuously, independent of the run (``real.head_camera``)
+``GET /real/camera.jpg``  with a head camera: the newest frame as one JPEG (204 when the robot sends none)
+``POST /api/mode``        real: ``{"dry_run": true|false}`` the header switch (no run may be active); to the robot it
+                          starts the read-only init checklist (``real.init_on_switch``; ``real.init_check``)
+``POST /api/init``        real: run the init checklist again ("Re-init")
+``GET /api/perception/status``  with ``perception`` (``real.ask.PerceptionService``): models, device, load state
+``GET /api/perception/frame``   newest head-camera frame as ``.npz`` (rgb, depth_m, K, meta) + its frame id (X-AH-UI)
+``POST /api/perception/call``   ``{"frame_id", "tool", "arguments"}``: one perception primitive (detect, segment,
+                          deproject, colour_of, locate) on that frame; masks as base64 PNG (X-AH-UI)
 ========================  ===============================================================================================
+
+**Real robot** (``create_app(harness=Harness(cfg, RealLauncher(...)), head_camera=...)``, ``python -m
+agentic_humanoids.ui --real [--dry-run]``): the harness page, each Start runs ``scripts/real/ui_run.py`` on this
+machine; ``/api/run`` also carries ``head_camera`` (source, rate, last error) and the ``harness.real`` block.
 
 **Harness** (``create_app(harness=Harness(...))``, ``python -m agentic_humanoids.ui --harness``): live mode for the run
 the page started; before the first start ``/api/run`` has ``mode: idle``, and every ``/api/run`` carries a ``harness``
@@ -84,6 +101,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import io
 import json
 import threading
 import time
@@ -281,10 +299,12 @@ def _nonneg(v: str | None, default: float) -> float | None:
 
 
 def create_app(run_dir: str | Path | None = None, cfg: UIConfig | None = None, *, live: bool = False,
-               harness: Any = None) -> Any:  # fmt: skip
+               harness: Any = None, head_camera: Any = None, perception: Any = None) -> Any:  # fmt: skip
     """FastAPI app replaying ``run_dir``, or watching it while an episode writes it (``live=True``), or the chat page
     that starts runs itself (``harness``: a :class:`~agentic_humanoids.ui.harness.Harness`; ``run_dir`` unused). See
-    the module docstring for the routes and the WebSocket protocol.
+    the module docstring for the routes and the WebSocket protocol. ``head_camera`` (``real.head_camera``: any object
+    with ``latest_jpeg()`` / ``describe()``) adds the continuous robot camera routes ``/real/camera.*``;
+    ``perception`` (``real.ask.PerceptionService``) the ``/api/perception/*`` routes the runs call.
 
     Example: see the module docstring.
     """
@@ -332,6 +352,8 @@ def create_app(run_dir: str | Path | None = None, cfg: UIConfig | None = None, *
         out = idle_summary(cfg) if run is None else run.summary()
         if harness is not None:
             out["harness"] = harness.status()
+        if head_camera is not None:
+            out["head_camera"] = head_camera.describe()
         return JSONResponse(out)
 
     @app.get("/api/events")
@@ -454,6 +476,110 @@ def create_app(run_dir: str | Path | None = None, cfg: UIConfig | None = None, *
                 return JSONResponse(harness.stop())
             except HarnessError as e:
                 return JSONResponse(e.detail, status_code=e.status)
+
+        if hasattr(harness.launcher, "approval_on"):  # approval mode (real robot; real.approval)
+
+            @app.post("/api/approval_mode")
+            def api_approval_mode(body: dict = Body(...), x_ah_ui: str | None = Header(None)) -> JSONResponse:  # noqa: B008
+                from agentic_humanoids.real.approval import set_mode
+
+                if x_ah_ui != "1":
+                    return JSONResponse({"error": "missing X-AH-UI header"}, status_code=403)
+                on = body.get("on")
+                if not isinstance(on, bool):
+                    return JSONResponse({"error": "on must be true or false"}, status_code=400)
+                harness.launcher.approval_on = on  # the next runs start with it
+                if harness.run is not None and harness.busy:  # ... and the running one switches now
+                    set_mode(harness.run.run_dir, on)
+                return JSONResponse({"ok": True, "approval": on})
+
+            @app.post("/api/action")
+            def api_action(body: dict = Body(...)) -> JSONResponse:  # noqa: B008
+                """A quick-action button: starts a run with ``--action <name>`` (its label is the chat text)."""
+                acts = {x["name"]: x for x in harness.launcher.actions()}
+                name = body.get("action")
+                if name not in acts:
+                    return JSONResponse({"error": f"unknown action {name!r}; known: {sorted(acts)}"}, status_code=400)
+                try:
+                    return JSONResponse(harness.start(acts[name]["label"], None, action=name))
+                except HarnessError as e:
+                    return JSONResponse(e.detail, status_code=e.status)
+
+            @app.post("/api/approval/{approval_id}")
+            def api_approval(approval_id: str, body: dict = Body(...), x_ah_ui: str | None = Header(None)) -> JSONResponse:  # noqa: B008
+                from agentic_humanoids.real.approval import write_answer
+
+                if x_ah_ui != "1":
+                    return JSONResponse({"error": "missing X-AH-UI header"}, status_code=403)
+                if harness.run is None or not harness.busy:
+                    return JSONResponse({"error": "no run is waiting"}, status_code=409)
+                try:
+                    write_answer(harness.run.run_dir, approval_id, body.get("decision"), body.get("note"))
+                except ValueError as e:
+                    return JSONResponse({"error": str(e)}, status_code=400)
+                return JSONResponse({"ok": True, "approval_id": approval_id, "decision": body.get("decision")})
+
+        if hasattr(harness.launcher, "set_dry_run"):  # header switch Dry run <-> Real robot + init checklist
+
+            def start_init() -> JSONResponse:
+                try:
+                    return JSONResponse(harness.start("Init: read-only robot checks", None, action="init"))
+                except HarnessError as e:
+                    return JSONResponse(e.detail, status_code=e.status)
+
+            @app.post("/api/mode")
+            def api_mode(body: dict = Body(...), x_ah_ui: str | None = Header(None)) -> JSONResponse:  # noqa: B008
+                if x_ah_ui != "1":
+                    return JSONResponse({"error": "missing X-AH-UI header"}, status_code=403)
+                dry = body.get("dry_run")
+                if not isinstance(dry, bool):
+                    return JSONResponse({"error": "dry_run must be true or false"}, status_code=400)
+                if harness.busy:
+                    return JSONResponse({"error": "a run is active: stop it or wait before switching"}, status_code=409)
+                harness.launcher.set_dry_run(dry)
+                out: dict[str, Any] = {"ok": True, "dry_run": dry}
+                if not dry and harness.launcher.cfg.init_on_switch:
+                    r = start_init()
+                    out["init"] = json.loads(r.body)
+                return JSONResponse(out)
+
+            @app.post("/api/init")
+            def api_init(x_ah_ui: str | None = Header(None)) -> JSONResponse:  # noqa: B008
+                if x_ah_ui != "1":
+                    return JSONResponse({"error": "missing X-AH-UI header"}, status_code=403)
+                return start_init()
+
+    if perception is not None:  # perception primitives for the runs (real.ask; models loaded once in this process)
+
+        @app.get("/api/perception/status")
+        def api_perception_status() -> JSONResponse:
+            return JSONResponse(perception.describe())
+
+        @app.get("/api/perception/frame")
+        def api_perception_frame(x_ah_ui: str | None = Header(None)) -> Response:  # noqa: B008
+            if x_ah_ui != "1":
+                return JSONResponse({"error": "missing X-AH-UI header"}, status_code=403)
+            import numpy as np
+
+            fid, f = perception.snapshot()
+            if f is None:
+                return JSONResponse({"error": "no head-camera frame"}, status_code=503)
+            buf = io.BytesIO()
+            meta = json.dumps({"frame_id": fid, "stamp": str(f.get("stamp", "")), "source": str(f.get("source", "rs_stream"))})
+            np.savez(buf, rgb=np.asarray(f["rgb"], np.uint8), depth_m=np.asarray(f["depth_m"], np.float32), K=np.asarray(f["K"], float),
+                     meta=np.array(meta))  # fmt: skip
+            return Response(buf.getvalue(), media_type="application/octet-stream", headers={"Cache-Control": "no-store"})
+
+        @app.post("/api/perception/call")
+        def api_perception_call(body: dict = Body(...), x_ah_ui: str | None = Header(None)) -> JSONResponse:  # noqa: B008
+            from agentic_humanoids.real.ask import encode_mask
+
+            if x_ah_ui != "1":
+                return JSONResponse({"error": "missing X-AH-UI header"}, status_code=403)
+            r = perception.call(str(body.get("frame_id")), str(body.get("tool")), dict(body.get("arguments") or {}))
+            if "_masks" in r:
+                r["_masks"] = {k: encode_mask(v) for k, v in r["_masks"].items()}
+            return JSONResponse(json.loads(json.dumps(r, default=lambda o: o.tolist() if hasattr(o, "tolist") else str(o))))
 
     async def wait_for_run() -> Any:
         """Harness: the current run, waiting (up to ``live.wait_for_run_s``) while there is none yet."""
@@ -625,6 +751,30 @@ def create_app(run_dir: str | Path | None = None, cfg: UIConfig | None = None, *
 
         live_mjpeg.__annotations__.update(request=Request, camera=str)
         app.add_api_route("/live/mjpeg/{camera}", live_mjpeg, methods=["GET"])
+
+    if head_camera is not None:  # the robot head camera, shown all the time (not only per perception step)
+        period = 1.0 / max(cfg.real.camera_fps, 0.1)
+
+        @app.get("/real/camera.jpg")
+        def real_camera_jpg() -> Response:
+            jpg = head_camera.latest_jpeg()
+            if jpg is None:
+                return Response(status_code=204, headers={"Cache-Control": "no-store"})
+            return Response(jpg, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+
+        async def real_camera_mjpeg(request: Request) -> Any:
+            async def gen() -> Any:
+                while not await request.is_disconnected():  # every period, even an unchanged frame (browsers draw a
+                    jpg = await asyncio.to_thread(head_camera.latest_jpeg)  # part when the next one arrives)
+                    if jpg is not None:
+                        yield mjpeg_part(jpg, {"X-Send-Time": f"{time.time():.6f}"})
+                    await asyncio.sleep(period)
+
+            return StreamingResponse(gen(), media_type=f"multipart/x-mixed-replace; boundary={MJPEG_BOUNDARY}",
+                                     headers={"Cache-Control": "no-store"})  # fmt: skip
+
+        real_camera_mjpeg.__annotations__.update(request=Request)
+        app.add_api_route("/real/camera.mjpg", real_camera_mjpeg, methods=["GET"])
     return app
 
 

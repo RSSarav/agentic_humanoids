@@ -158,7 +158,7 @@ class Harness:
         """
         return self._pending is not None or (self.job is not None and self.job.state == "running")
 
-    def start(self, instruction: Any, layout: Any = None) -> dict[str, Any]:
+    def start(self, instruction: Any, layout: Any = None, action: str | None = None) -> dict[str, Any]:
         """Start a run with the typed instruction (stripped; 1..``max_instruction_chars`` characters) on ``layout``
         (default ``harness.default_layout``); raises :class:`HarnessError`.
 
@@ -184,7 +184,7 @@ class Harness:
                                          "job": self.job.summary() if self.job else None})  # fmt: skip
             self._pending = "starting"
         try:  # outside the lock: run_job.sh may take start_timeout_s per GPU
-            job = self.launcher.start(RunRequest(instruction=text, layout=lay))
+            job = self.launcher.start(RunRequest(instruction=text, layout=lay, action=action))
         except LaunchError as e:
             raise HarnessError(503, {"error": str(e), "tried": e.tried}) from e
         finally:
@@ -214,7 +214,7 @@ class Harness:
             with self._lock:
                 self._pending = None
         with self._lock:
-            append_closing_events(job.run_dir, "stopped", f"stopped from the UI: the job (GPU {job.gpu}) was killed; "
+            append_closing_events(job.run_dir, "stopped", f"stopped from the UI: the job ({'GPU ' + str(job.gpu) if job.gpu is not None else 'local process'}) was killed; "
                                   "written by the UI server")  # fmt: skip
             return {"ok": True, "job": job.summary()}
 
@@ -254,7 +254,9 @@ class Harness:
             (False, None, 0)
         """
         hc = self.cfg.harness
-        return {"enabled": True, "busy": self.busy, "job": self.job.summary() if self.job else None,
-                "layouts": hc.layouts, "default_layout": hc.default_layout, "task": hc.task, "agent": hc.agent,
-                "gpus": hc.gpus, "example": hc.example, "max_instruction_chars": hc.max_instruction_chars,
-                "runs_subdir": hc.runs_subdir}  # fmt: skip
+        out = {"enabled": True, "busy": self.busy, "job": self.job.summary() if self.job else None,
+               "layouts": hc.layouts, "default_layout": hc.default_layout, "task": hc.task, "agent": hc.agent,
+               "gpus": hc.gpus, "example": hc.example, "max_instruction_chars": hc.max_instruction_chars,
+               "runs_subdir": hc.runs_subdir}  # fmt: skip
+        extra = getattr(self.launcher, "status_extra", None)  # the real-robot launcher labels its runs (ui.real_launcher)
+        return out | (extra() if callable(extra) else {})

@@ -27,7 +27,10 @@
     </div>
     <div class="controls">
       <span id="job-info" class="small muted mono"></span>
-      <button id="btn-stop" class="danger hidden" title="kill this run's GPU job (only that job)">Stop run</button>
+      <button id="btn-mode" class="mode-toggle hidden" title="switch between the dry run (no robot) and the real robot; switching to the robot runs the read-only init checks">Mode: DRY RUN</button>
+      <button id="btn-reinit" class="hidden" title="run the read-only robot checks again (network, head camera, joints + IMU, hands, perception models, controller status)">Re-init</button>
+      <button id="btn-approval" class="approval-toggle hidden" title="approval mode: the run waits for Approve / Reject before every execution step">Approval: ON</button>
+      <button id="btn-stop" class="danger hidden" title="kill this run's job (only that job)">Stop run</button>
       <button id="btn-play" title="pause / play the replay">pause</button>
       <label>speed <select id="speed"></select></label>
       <button id="btn-restart" title="replay from the first event">restart</button>
@@ -37,9 +40,10 @@
 
   <main>
     <section id="chat-col">
-      <h2>Agent decisions <span class="muted small">what Claude is sent each turn, what it answers, each skill it calls and the measured result</span></h2>
+      <h2><span id="chat-title">Agent decisions</span> <span id="chat-sub" class="muted small">what Claude is sent each turn, what it answers, each skill it calls and the measured result</span></h2>
       <div id="chat"></div>
       <form id="composer" class="composer hidden" autocomplete="off">
+        <div id="quick-actions" class="quick-actions hidden"></div>
         <textarea id="instruction" rows="2" placeholder="sort the cubes into the buckets by colour"></textarea>
         <div class="composer-row">
           <select id="layout" title="scene layout (bucket positions)"></select>
@@ -51,6 +55,11 @@
     </section>
 
     <section id="side-col">
+      <div class="panel hidden" id="headcam-panel">
+        <h2>Robot head camera <span class="muted small">live, all the time (D435i colour)</span></h2>
+        <img id="headcam-img" alt="robot head camera">
+        <div id="headcam-info" class="small muted mono"></div>
+      </div>
       <div class="panel" id="sim3d-panel">
         <h2>3D simulation <span class="muted small">robot, table, buckets and cubes from the run's state rows; drag to orbit</span></h2>
         <div id="sim3d-view"></div>

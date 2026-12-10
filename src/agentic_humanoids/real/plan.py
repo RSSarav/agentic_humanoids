@@ -41,10 +41,12 @@ def check_robot_state(diag: dict[str, Any], cfg: RealConfig) -> list[str]:
 
 
 def plan_instruction(instruction: str, capture: Capture, cfg: RealConfig, out_dir: str | Path,
-                     writer: Any = None) -> tuple[Any, dict[str, Any]]:  # fmt: skip
+                     writer: Any = None, events: Any = None) -> tuple[Any, dict[str, Any]]:  # fmt: skip
     """Run API-3 on the real runtime; returns ``(TaskResult, summary)`` and writes ``<out_dir>/summary.json``.
 
     ``summary`` holds ``ready`` (a checked folder exists), ``reference_dir``, the plan numbers and any problems.
+    ``events``: a :class:`~agentic_humanoids.real.live_events.RealRunEvents` (the live real-robot UI): perception,
+    the agent's decision and every step are then emitted as UI events while they run; None (default) emits nothing.
 
     Example (needs the bank, see ``scripts/real/build_dc_stand_bank.py``)::
 
@@ -83,7 +85,12 @@ def plan_instruction(instruction: str, capture: Capture, cfg: RealConfig, out_di
     from agentic_humanoids.real.claude_agent import attach_sensors
 
     sensor_calls = attach_sensors(df.provider, capture, cfg, out)  # Claude may read the robot's sensors first
-    rt = InstructionRuntime(perceiver=perceiver, executor=executor, sim=RealRobot(perceiver.frame.robot.pelvis_w),
+    run_step: Any = executor
+    if events is not None:  # live UI: the same calls, each one also written to events.jsonl (real.live_events)
+        events.instrument_perceiver(perceiver)
+        events.instrument_provider(df, sensor_calls)  # its read_sensor readings become sensor_call cards
+        run_step = events.instrument_executor(executor)
+    rt = InstructionRuntime(perceiver=perceiver, executor=run_step, sim=RealRobot(perceiver.frame.robot.pelvis_w),
                             driver_factory=df, runs_dir=out / "api3")  # fmt: skip
     res = execute_instruction(text, None, rt, {"case_id": "real", "perception_tier": "real"})
     tab = perceiver.last_result

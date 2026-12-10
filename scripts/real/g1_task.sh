@@ -130,6 +130,19 @@ cmd_capture() {
   echo "RUN $run"
 }
 
+cmd_capture_lowstate() {  # rt/lowstate only (the RGB-D frame comes from rs_stream_server.py; scripts/real/ui_run.py)
+  local run="${1:?run}" rdir="$AH_ROBOT_DIR/logs/ah_capture/${1}"
+  echo "== lowstate on the robot -> $rdir/lowstate.npz (read-only)"
+  robot "mkdir -p $rdir && CYCLONEDDS_HOME=$AH_ROBOT_CYCLONEDDS_HOME $AH_ROBOT_SIM_PY $TOOLS/capture_lowstate.py $AH_ROBOT_IFACE $rdir/lowstate.npz"
+  mkdir -p "$REPO/runs/real/$run"
+  "${SCP[@]}" "$AH_ROBOT:$rdir/lowstate.npz" "$REPO/runs/real/$run/"
+  if [ $SAME != 1 ]; then
+    server "mkdir -p $AH_SERVER_REPO/runs/real/$run"
+    "${SCP[@]}" "$REPO/runs/real/$run/lowstate.npz" "$REPO/runs/real/$run/rgbd.npz" "$(sv "$AH_SERVER_REPO/runs/real/$run/")" 2>/dev/null || true
+  fi
+  echo "RUN $run"
+}
+
 _gate_enabled() {  # AH_SKIP_GATE=1: skip the sim gate for this command only (config sim_gate.enabled stays as is)
   [ "${AH_SKIP_GATE:-0}" = 1 ] && { echo False; return; }
   server "$SPY -c 'import sys; sys.path.insert(0, \"src\"); from agentic_humanoids.real.config import load_real_config as l; print(l().sim_gate.enabled)'"
@@ -413,6 +426,7 @@ case "${1:-}" in
   check) cmd_check ;;
   setup) cmd_setup ;;
   capture) shift; cmd_capture "$@" ;;
+  capture-lowstate) shift; cmd_capture_lowstate "$@" ;;
   plan) shift; cmd_plan "$@" ;;
   push) shift; cmd_push "$@" ;;
   review) shift; cmd_review "$@" ;;

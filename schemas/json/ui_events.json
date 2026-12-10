@@ -233,6 +233,213 @@
       "title": "AgentText",
       "type": "object"
     },
+    "ApprovalRequest": {
+      "additionalProperties": false,
+      "description": "Approval mode: the run is paused before an execution step until the user approves or rejects it in the page.\n\n``approval_id`` names the request (the page answers ``POST /api/approval/<id>``); ``tool`` / ``args`` = the call\nabout to run, ``summary`` one line, ``details`` what the user should see (plan text, target, DreamControl prompt,\nsim-gate result, ...).\n\nExample:\n    >>> ApprovalRequest(run_id=\"r\", seq=0, t_wall=0.0, approval_id=\"a1\", tool=\"press_button_stand\",\n    ...                 args={\"object_id\": \"box_1\"}, summary=\"press box_1\").kind\n    'approval_request'",
+      "properties": {
+        "approval_id": {
+          "title": "Approval Id",
+          "type": "string"
+        },
+        "args": {
+          "additionalProperties": true,
+          "title": "Args",
+          "type": "object"
+        },
+        "call_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Call Id"
+        },
+        "details": {
+          "additionalProperties": true,
+          "title": "Details",
+          "type": "object"
+        },
+        "kind": {
+          "const": "approval_request",
+          "default": "approval_request",
+          "title": "Kind",
+          "type": "string"
+        },
+        "run_id": {
+          "title": "Run Id",
+          "type": "string"
+        },
+        "seq": {
+          "minimum": 0,
+          "title": "Seq",
+          "type": "integer"
+        },
+        "summary": {
+          "default": "",
+          "title": "Summary",
+          "type": "string"
+        },
+        "t_sim": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "T Sim"
+        },
+        "t_wall": {
+          "title": "T Wall",
+          "type": "number"
+        },
+        "tool": {
+          "title": "Tool",
+          "type": "string"
+        },
+        "video_frame": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Video Frame"
+        }
+      },
+      "required": [
+        "run_id",
+        "seq",
+        "t_wall",
+        "approval_id",
+        "tool"
+      ],
+      "title": "ApprovalRequest",
+      "type": "object"
+    },
+    "ApprovalResult": {
+      "additionalProperties": false,
+      "description": "The answer to an :class:`ApprovalRequest`: ``decision`` ``approved`` / ``rejected``, ``by`` ``user`` or\n``approval off`` (the mode was switched off while it waited), the user's ``note``.\n\nExample:\n    >>> ApprovalResult(run_id=\"r\", seq=1, t_wall=0.0, approval_id=\"a1\", decision=\"rejected\", by=\"user\", note=\"wrong box\").decision\n    'rejected'",
+      "properties": {
+        "approval_id": {
+          "title": "Approval Id",
+          "type": "string"
+        },
+        "by": {
+          "default": "user",
+          "title": "By",
+          "type": "string"
+        },
+        "call_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Call Id"
+        },
+        "decision": {
+          "enum": [
+            "approved",
+            "rejected"
+          ],
+          "title": "Decision",
+          "type": "string"
+        },
+        "kind": {
+          "const": "approval_result",
+          "default": "approval_result",
+          "title": "Kind",
+          "type": "string"
+        },
+        "note": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Note"
+        },
+        "run_id": {
+          "title": "Run Id",
+          "type": "string"
+        },
+        "seq": {
+          "minimum": 0,
+          "title": "Seq",
+          "type": "integer"
+        },
+        "t_sim": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "T Sim"
+        },
+        "t_wall": {
+          "title": "T Wall",
+          "type": "number"
+        },
+        "video_frame": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Video Frame"
+        },
+        "wait_s": {
+          "anyOf": [
+            {
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Wait S"
+        }
+      },
+      "required": [
+        "run_id",
+        "seq",
+        "t_wall",
+        "approval_id",
+        "decision"
+      ],
+      "title": "ApprovalResult",
+      "type": "object"
+    },
     "DetectorStatus": {
       "additionalProperties": false,
       "description": "A success detector's verdict for one skill (``passed``: None = undecided; ``value``: its scalar readings).\n\nExample:\n    >>> DetectorStatus(run_id=\"r\", seq=10, t_wall=0.0, name=\"pick\", subject=\"cube_red\", passed=True,\n    ...                value={\"max_lift_m\": 0.12}).request_id is None\n    True",
@@ -2655,6 +2862,8 @@
     "mapping": {
       "agent_prompt": "#/$defs/AgentPrompt",
       "agent_text": "#/$defs/AgentText",
+      "approval_request": "#/$defs/ApprovalRequest",
+      "approval_result": "#/$defs/ApprovalResult",
       "detector_status": "#/$defs/DetectorStatus",
       "error": "#/$defs/ErrorEvent",
       "generation_status": "#/$defs/GenerationStatus",
@@ -2718,6 +2927,12 @@
     },
     {
       "$ref": "#/$defs/VideoEvent"
+    },
+    {
+      "$ref": "#/$defs/ApprovalRequest"
+    },
+    {
+      "$ref": "#/$defs/ApprovalResult"
     },
     {
       "$ref": "#/$defs/TaskComplete"

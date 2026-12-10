@@ -37,6 +37,48 @@ Three modes, one page and one protocol:
   accepts (it refuses busy GPUs), in a new folder `runs/ui/harness/<YYYYmmdd_HHMMSS>_L<layout>/`, and the page switches to
   live mode for it. **Stop** kills only that job (its process group). See "Harness" below.
 
+- **Real robot** (wave7): `python -m agentic_humanoids.ui --real [--dry-run]` is the harness page for the real G1,
+  served on the planning laptop (the Legion). See "Real robot" below and
+  [docs/real_robot.md](../../../docs/real_robot.md#live-ui-chat-with-the-robot-from-the-legion-one-command).
+
+## Real robot: chat, approval mode, head camera, quick actions
+
+`ui.real_launcher.RealLauncher` (same `Launcher` protocol as the GPU harness, so `Harness`, the routes and the page are
+shared) runs `scripts/real/ui_run.py --instruction=<typed text> --out runs/real/ui_<time>/ --approval on|off
+--execute <real.execute> [--dry-run] [--action <name>]` locally, in its own process group. The run writes the same
+`events.jsonl` (`real.live_events`); every existing card type appears: capture and perceive tool cards with
+`sensor_call` cards (head camera frame + HSV masks / boxes / projected points; `rt/lowstate`), Claude's prompt and
+plan, one card per plan step with stages plan / generate (DreamControl text) / refine (export + gantry checks) /
+verify (sim gate), the `execute` card, the verdict. Config: `real` block of `configs/ui.yaml` (`RealUIConfig`).
+
+- **Chat**: the left column is titled "Chat with the robot"; Send starts a run; the chat keeps earlier commands
+  (a "new command" line separates them; a page reload shows the current run only).
+- **Approval mode**: header button (`POST /api/approval_mode {"on"}`; default `real.approval_default: true`). The run
+  blocks before the capture, each plan step and the execution (`real.approval.ApprovalGate`) and writes
+  `approval_request` (tool, args, summary, details: plan text, target, DreamControl text, sim gate, command); the
+  page's Approve / Reject (+ note) posts `POST /api/approval/<id>`, the server writes `<run>/approval/<id>.json`, the
+  run writes `approval_result`. A rejection is a `tool_call_result` with status `rejected`, `error_code
+  USER_REJECTED`, and Claude re-plans with the note (`ui_run.py --max-replans`, default 2).
+- **Quick actions** (`configs/real/quick_actions.yaml`, `POST /api/action {"action"}`): Stand (`g1_task.sh start`),
+  Raise right arm (joint-space reference, checks, sim gate, push / stream). Same approval path.
+- **Questions** (`real.ask`, `configs/ui.yaml` `real.ask`): each typed line starts with a `look` (one head-camera
+  frame); Claude calls the perception primitives `detect` / `segment` / `deproject` / `colour_of` / `locate`
+  (`configs/real/perception_tools.yaml`) one per turn and answers, or says it is an action (then the plan path
+  above). The models live in this server (`real.ask.PerceptionService`, preloaded at start); the run calls
+  `GET /api/perception/frame` and `POST /api/perception/call` (`AH_UI_URL` in its environment).
+- **Mode switch + init**: header **Mode: DRY RUN / REAL ROBOT** (`POST /api/mode {"dry_run"}`, refused while a run
+  is active; the camera panel follows: `real.head_camera.SwitchableHeadCamera`) and **Re-init** (`POST /api/init`):
+  a `ui_run.py --init` run with the read-only checklist (`real.init_check`).
+- **Head camera**: `GET /real/camera.mjpg` / `/real/camera.jpg` from `real.head_camera`: `RsStreamHeadCamera`
+  (`AH_ROBOT_RS_HOST` / `AH_ROBOT_RS_PORT`: `rs_stream_server.py` on PC2), else `StreamHeadCamera`
+  (`AH_ROBOT_CAM_URL`: `cam_stream.py`), `ReplayHeadCamera` in a dry run (`real.dry_run_frames` or synthetic).
+  `/api/run` carries `head_camera` (source, measured rate, last error).
+
+Verified (dry run, CPU, no robot): `tests/unit/test_real_live_ui.py` (event sequence of a dry-run instruction,
+approval gate, reject -> re-plan, quick action, rs_stream client against a local stand-in server, server routes) and a
+`curl` session against `--real --dry-run` (docs/real_robot.md). Needs the robot: the rs_stream panel and capture
+against PC2, lowstate over ssh, the sim gate of a real plan on the Legion, push / stream, Stand.
+
 ## Harness: what the page shows
 
 Claude orchestrates every movement by calling skills: **perception skills**, **DC-SONIC motions** (DreamControl
