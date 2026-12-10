@@ -1,8 +1,9 @@
 # skills — the skill catalogue (SkillSpec v2, plan_generalist_mvp M1)
 
 **Purpose.** One declarative entry per skill in `configs/skills.yaml` (`version: 2`): what the skill targets, how its
-motion is generated (prompt, constraint preset, generation pipeline, variants), which executor kind runs it, which
-detector judges it and how the agent sees it. Code looks a skill up by name instead of keeping its own routing table.
+motion is generated (prompt, constraint preset, generation pipeline, variants), which executor kind runs it (API-2
+dispatches on it), which detector judges it and how the agent sees it (`agent` + `semantics`; ticket G1 merged the
+former `configs/skill_semantics.yaml` and `configs/orchestrator_executors.yaml` here). Code looks a skill up by name instead of keeping its own routing table.
 This module loads and validates the catalogue and derives the version-1 registry view the existing callers use.
 
 **Environment:** any (pydantic v2 + pyyaml; the preset loader in `motiongen.constraints` adds numpy). No torch/jax.
@@ -22,10 +23,11 @@ configs/skills.yaml (version 2)            configs/motiongen/constraint_presets.
 
 `legacy_view` maps the v2 fields back onto the version-1 registry object, so `load_registry()` returns exactly what it
 returned before the rewrite (field-for-field equality with the frozen v1 file `tests/fixtures/skills/skills_v1.yaml` for
-the 11 version-1 skills; `free_motion`, added in M3, is not in that file). The mapping: `variant`/`variants` = `motion.default_variant` / the variant names; `hint_template` = the
+all 11 version-1 skills; `free_motion`, added in M3, is not in that file; the 3 G1 entries `place`, `return_to_ready`,
+`shift_stance` have no version-1 counterpart and map to `pipeline: mechanical`, so `generates` is False). The mapping: `variant`/`variants` = `motion.default_variant` / the variant names; `hint_template` = the
 default variant's preset name; `pipeline` = its generation pipeline, or for a skill that generates nothing the
-executor's backend (`EXECUTOR_PIPELINE`: `named_clip` -> null, `walk` -> `sonic_planner`, `mechanical` ->
-`mechanical`); `controlled_joints` = the preset's joints in first-appearance order (explicit only for `sit`, whose
+executor's backend (`EXECUTOR_PIPELINE`: `named_clip` -> null, `walk` -> `sonic_planner`, `mechanical`, `engineered_place`, `ready`,
+`walk_bank_step` -> `mechanical`); `controlled_joints` = the preset's joints in first-appearance order (explicit only for `sit`, whose
 preset `pelvis_sit` does not exist yet); target, effector, playback limits, detector and agent fields copy over.
 
 ## Public interface
@@ -99,5 +101,8 @@ PYTHONPATH=src .envs/sonic/bin/python -m pytest -q --doctest-modules src/agentic
   so a new pipeline needs the motiongen steps in `src/agentic_humanoids/motiongen/README.md`.
 - **New executor kind that generates nothing:** add it to `schemas.skill.NOT_GENERATED_EXECUTORS` and, while the
   legacy view exists, to `EXECUTOR_PIPELINE`.
-- Agent semantics (`configs/skill_semantics.yaml`) merge into the catalogue in ticket G1 (agent lane); the
-  `semantics` field is reserved for it.
+- **What the agent sees** (ticket G1, done): `agent` (`enabled` = the one p0 switch, `description` = the tool text) and
+  `semantics` (`accepts_classes`, `requires` / `effects` in the top-level `predicates` vocabulary, `arguments`,
+  `arguments_required`, `deployment_only`) of the entry; `agent.semantics.load_agent_registry` reads nothing else.
+- **Which executor runs it**: `executor.kind` (+ `params`) is what API-2 dispatches on
+  (`orchestrator.executors.kind_for_skill`); the kind must be registered there.

@@ -184,12 +184,15 @@ def execute_shift_stance(req: SkillRequest, runtime: Any, *, run_dir: Any = None
 
 
 def register_shift_stance() -> None:
-    """Register ``shift_stance`` in the API-2 executor registry (done when ``agentic_humanoids.orchestrator`` is imported).
+    """Register ``shift_stance`` in the API-2 override layer (``skill_executors``). Not done at import since ticket G1:
+    API-2 runs ``shift_stance`` through its catalogue executor kind ``walk_bank_step``, which calls the same validator
+    and executor; this is for callers that want the override layer explicitly.
 
     Example:
-        >>> from agentic_humanoids.orchestrator.skill_executors import registered_skills
+        >>> from agentic_humanoids.orchestrator.skill_executors import registered_skills, unregister_skill_executor
         >>> register_shift_stance(); "shift_stance" in registered_skills()
         True
+        >>> unregister_skill_executor("shift_stance")
     """
     from agentic_humanoids.orchestrator.skill_executors import register_skill_executor
 

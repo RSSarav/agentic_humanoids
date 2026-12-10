@@ -9,7 +9,9 @@ Layout (``tests/data/agent_golden/``)::
 
 ``expected`` = what a CORRECT agent returns (scorer reference, frozen before replay outputs are attached);
 ``replay_response`` = what the fake model returns (equals ``expected`` for positives, differs for fault injection);
-``pipeline_expect`` = what the downstream code must do with ``replay_response``.
+``pipeline_expect`` = what the downstream code must do with ``replay_response``. ``agent_overrides`` (optional) are
+dotted ``configs/agent/agent.yaml`` overrides of a deployment, e.g. ``sort_001`` carries the sort pipeline's
+(``configs/pipeline_sort.yaml`` ``agent.overrides``).
 
 Example:
     >>> gs = GoldenSet.load()
@@ -84,6 +86,7 @@ class GoldenCase(BaseModel):
     description: str = ""
     registry_profile: str = "p0"
     ambiguity_policy: str = "ask"
+    agent_overrides: list[str] = Field(default_factory=list)  # dotted configs/agent/agent.yaml overrides (a deployment)
     scene_id: str
     robot_state: RobotState = Field(default_factory=RobotState)
     instruction: str

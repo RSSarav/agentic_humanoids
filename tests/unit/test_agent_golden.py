@@ -138,7 +138,8 @@ def test_ball_to_basket_is_plan_only_with_the_ball_on_a_table_and_a_missing_plac
     )  # ball is on the table, not on the floor
     reg = load_agent_registry("all_skills")
     assert [s["skill_id"] for s in c.expected["steps"]] == ["pick_side_table", "place"]
-    assert reg.exists("place") and not reg.get("place").in_registry  # not-yet-existing skill
+    # G1: place is a catalogue entry now, still status planned, so the plan-mode validator treats it as plan-only
+    assert reg.exists("place") and reg.get("place").status == "planned" and not reg.get("place").executable
     out = run_case(c, GS)
     assert (
         out.validate_ == "ok"

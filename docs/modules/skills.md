@@ -69,4 +69,7 @@ What that invalidates:
 - A planned skill (`status: planned`) or a new variant name is accepted by both the catalogue and the legacy registry
   view (`tests/unit/test_skill_catalogue.py`); API-1 still refuses to generate a planned skill.
 - Generation still routes by pipeline id (`motiongen.api`); M2 moves it onto `spec.motion.generator` and profiles.
-- `configs/skill_semantics.yaml` is not merged yet (ticket G1); `SkillSpec.semantics` is empty for every entry.
+- G1 merged `configs/skill_semantics.yaml` and `configs/orchestrator_executors.yaml` into the catalogue: every entry
+  has `semantics` (accepts_classes, requires/effects, tool arguments), the top level has `predicates`, and `executor`
+  (kind + params) is what API-2 dispatches on. `place`, `return_to_ready` and `shift_stance` are entries (`status:
+  planned` kept so the agent's tool text, which ends "Status: planned.", is unchanged).

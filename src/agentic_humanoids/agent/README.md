@@ -10,7 +10,7 @@ instruction + `SceneGraph` -> tools generated from the registry -> prompt (`conf
 |---|---|
 | `config.py` | `AgentConfig` / `load_agent_config()` from `configs/agent/agent.yaml` |
 | `motions.py` | clip catalogue for `play_motion` (`configs/agent/motions.yaml`): `clip_names()`, `describe_clips()` (155) |
-| `semantics.py` | merges `configs/skills.yaml` (motiongen) with `configs/skill_semantics.yaml` (requires/effects/accepts_classes/agent_enabled, and `arguments` for object-less parametric skills such as `rotate_wrist`: `AgentSkill.takes_arguments`); profiles `p0` / `all_skills` (argument skills are loop tools, hidden from both plan profiles unless a deployment sets `agent_enabled`); built-in fallback list if skills.yaml is absent |
+| `semantics.py` | `load_agent_registry(profile, skills_path=None)`: the agent's skill view, read from the catalogue `configs/skills.yaml` alone (ticket G1): `agent.description` / `agent.enabled` and `semantics` (requires/effects/accepts_classes, and `arguments` for object-less parametric skills such as `rotate_wrist`: `AgentSkill.takes_arguments`), predicates from the top-level `predicates`; profiles `p0` / `all_skills` (argument skills are loop tools, hidden from both plan profiles unless a deployment sets `agent_enabled`); no fallback list (a missing catalogue raises) |
 | `lexicon.py` | tokenising, class/colour/spatial word matching (`tokenize`, `resolve_spatial`, `candidates_for`) driven by `class_synonyms`, `colors`, `spatial_words`, `ignore_phrases` in `agent.yaml` |
 | `predicates.py` | closed predicate vocabulary + `SymbolicState` |
 | `tools.py` | `build_tools(registry, scene_graph, provider_format)` (072): `plan_sequence`, `select_skill`, `ask_clarification`, `report_infeasible`; neutral/OpenAI/Anthropic dicts; `plan_sequence` steps get an optional `motion` field (clip enum + descriptions) only while a `named_clip` skill is visible |
@@ -38,7 +38,14 @@ Reachability is an injected callback `AgentDriver(provider, reachability=lambda 
 ## Policies
 * Ambiguity: `ambiguity_policy: ask` (default) -> `CLARIFICATION` + `AMBIGUOUS_INSTRUCTION`; `pick_nearest` -> nearest candidate chosen and an assumption recorded (`AgentResult.assumptions`, `TaskResult.provenance.extra["assumptions"]`).
 * Replan: at most `max_replans` (1) per task, only if a failed step is retryable; the model gets a structured `FailureRecord`. `AgentDriver.run(..., failures=[...], replans_used=n)`.
-* Plan-only: a plan whose skill is not executable today (`place` is not in skills.yaml; `kick_ball`/`sit` are unsupported) validates and grounds but the dry-run pipeline does not execute it.
+* Plan-only: a plan whose skill is not executable today (`place`, `return_to_ready`, `shift_stance` are catalogue entries with status `planned`; `kick_ball`/`sit` are unsupported) validates and grounds but the dry-run pipeline does not execute it, unless the deployment runs the skill (`executable_skills`, below).
+* Collective reference (validation stage 4): when a clause names the object's class in the plural (the class or a `class_synonyms` word + a `plural_suffixes` ending: "the cubes", "the bins") and the plan runs the step's skill on every matching object, the step is not ambiguous and its id is kept as written (also under `pick_nearest`). A plural with only some of the objects, or a singular, is still ambiguous.
+
+## Deployment settings and the sort plan (ticket G1)
+A deployment changes what the agent may do through `configs/agent/agent.yaml` keys, applied by `AgentDriver` with `AgentRegistry.for_deployment(executable_skills, extra_accepts)`; the catalogue and every text the agent sees stay as they are:
+* `executable_skills`: `planned` catalogue skills this deployment runs (the orchestrator has their executor kind). `AgentSkill.executable` becomes True (`deployment_executable`); the status ("Status: planned." in the tools), description and semantics are unchanged. Unknown or `unsupported` ids raise.
+* `extra_accepts`: scene classes a deployment adds to a skill's `accepts_classes` (the same idea as `configs/agent/loop.yaml` `tools.extra_accepts` for the loop tools); the plan catalogue text of that deployment lists them.
+* The sort (`configs/pipeline_sort.yaml` `agent.overrides`): `registry_profile=all_skills`, `max_steps=10` (the default stays 6), `executable_skills=[place]`, `extra_accepts={pick_side_table: [cube], place: [bucket]}`. With it, "Sort the cubes into the buckets by colour." is one 6-step `plan_sequence` (pick / place per cube) that validates with every id intact and executes. The golden case `sort_001` (scene `sort_bins`: the gt scene graph of the `t200_sort` scene, layout 0) carries the same list in `agent_overrides` (`GoldenCase.agent_overrides`, applied by `run_case`), and its request is in `cassettes/provider_contract.jsonl`; `tests/unit/test_agent_sort_plan.py` replays it by case and by hash.
 
 ## play_motion (155): object-less skill, clip named in `motion`
 `play_motion` (`target_kind: named_clip` in `skills.yaml`, `accepts_classes: []`, `requires: [standing]`, no effects, status `experimental`) plays one of the 13 shipped SONIC clips. The model emits `{"skill_id": "play_motion", "object_id": null, "motion": "<clip>"}` in `plan_sequence`; never coordinates. Rules:
@@ -66,7 +73,7 @@ joint on a minimum-jerk profile, SONIC tracking, no reset, clamped to the joint 
 **semantic parameters**, never joint trajectories:
 `rotate_wrist(side: "left"|"right", axis: "roll"|"pitch"|"yaw", angle_deg | target_deg: -180..180)`: exactly one of
 `angle_deg` (relative to the current angle) or `target_deg` (absolute joint angle, 0 = the joint's zero pose).
-The schema (enums, bounds, descriptions) is the `arguments` block of `configs/skill_semantics.yaml`; `derive_tools`
+The schema (enums, bounds, descriptions) is the `semantics.arguments` block of `rotate_wrist` in `configs/skills.yaml`; `derive_tools`
 copies it into the loop tool with `required` = the semantics `arguments_required` (`[side, axis]`), no `object_id`.
 "Exactly one of" is not in the schema (provider tool schemas reject a top-level `oneOf`); the skill checks it
 (`orchestrator.wrist.parse_rotate_wrist`) and a call with both or neither fails with `INVALID_REQUEST`
@@ -102,8 +109,8 @@ Rules:
   `target_deg` avoiding that limit, both / neither angle refused, rejected out-of-schema calls, plan validation); `tests/unit/test_orchestrator_agent_env.py` (the API-2-backed `ToolEnv`).
 
 ## Object-skill options and stance tools (M6): the agent chooses the "how"
-A skill's "how" is a tool argument the model chooses, never a rule inside the executor. `skill_semantics.yaml`
-`arguments` on an **object** skill are optional options (`AgentSkill.option_arguments`; `arguments_required` is refused
+A skill's "how" is a tool argument the model chooses, never a rule inside the executor. The catalogue's
+`semantics.arguments` on an **object** skill are optional options (`AgentSkill.option_arguments`; `arguments_required` is refused
 there): `pick_side_table(object_id, hand?: left|right)`, `place(object_id, release_height_m?: 0.02..0.8,
 release_point?: auto|center|toward_hand|near_edge)`. `derive_tools` adds them next to `object_id` only with
 `tools.skill_options: true` (default false, so the recorded M0f cassette keeps its tool list); `AgentLoop` passes them
@@ -122,19 +129,19 @@ Tests: `tests/unit/test_agent_skill_options.py`, `tests/unit/test_agent_sort.py`
 text-only, no target) and tracks it with SONIC (`orchestrator/executors/free_motion.py`). The model writes the text like
 a HumanML3D caption ("a person waves with the right hand"); it never writes joint values or coordinates. Semantics:
 `requires: [standing]`, no effects, `agent_enabled: false` (a loop tool only when `tools.skills` lists it, e.g.
-`--set "tools.skills=[pick_side_table,place,free_motion]"`). The `maxLength` in `configs/skill_semantics.yaml` is the
+`--set "tools.skills=[pick_side_table,place,free_motion]"`). The `maxLength` in `configs/skills.yaml` (`free_motion.semantics.arguments.text`) is the
 only text bound on the agent side; API-1 has its own ceiling (`generation.free_text.max_chars`). Tests:
 `tests/contract/test_free_motion.py` (tool schema derived from the semantics).
 
 ## Auto-approach (`walk_to`)
-`walk_to` (`skill_semantics.yaml`: `requires: [standing, visible($obj)]`, `effects: [reachable($obj)]`) is off in p0
-(`skills.yaml` `agent_enabled: false`); a deployment enables it (`real.runtime.agent_registry` when
+`walk_to` (`configs/skills.yaml` `semantics`: `requires: [standing, visible($obj)]`, `effects: [reachable($obj)]`) is off in p0
+(`skills.yaml` `agent.enabled: false`); a deployment enables it (`real.runtime.agent_registry` when
 `walk.enabled`). With `auto_approach: true` (`configs/agent/agent.yaml`) validation stage 5b (`insert_approach`) puts an
 enabled `reachable($obj)` provider before any step whose object the reachability callback marks out of reach, and the
 later reachability stage skips steps an earlier walk made reachable. Nothing changes when no such skill is enabled.
 
 ## Golden fixtures (`tests/data/agent_golden/`)
-`scenes/*.scene_graph.json`, `cases/<case_id>.json` (119 cases; one JSON per file; `expected` separate from `replay_response`; `registry_profile`; `pipeline_expect`; fault-injection cases), `registry_profiles.yaml`, `cassettes/provider_contract.jsonl` (hash cassette), `golden_tools/*.json`, plus `tests/data/agent_golden.jsonl` index.
+`scenes/*.scene_graph.json`, `cases/<case_id>.json` (120 cases; one JSON per file; `expected` separate from `replay_response`; `registry_profile`; `pipeline_expect`; fault-injection cases), `registry_profiles.yaml`, `cassettes/provider_contract.jsonl` (hash cassette), `golden_tools/*.json`, plus `tests/data/agent_golden.jsonl` index.
 Regenerate: `scripts/agent/gen_golden.py`, then `scripts/agent/record_cassette.py`, `scripts/agent/gen_tool_goldens.py`.
 Caution: `gen_golden.py` rewrites `cases/` and `scenes/` from scratch but does not author `attr_013`, `multi_006` and the scene `table_red_ball_basket` (and their index lines in `agent_golden.jsonl`); after running it, restore those from git or they are lost.
 
@@ -146,7 +153,7 @@ Caution: `gen_golden.py` rewrites `cases/` and `scenes/` from scratch but does n
 ```
 
 ## Configs read
-`configs/agent/agent.yaml` (`registry_profile`, `ambiguity_policy`, `coordinate_source`, `expose_select_skill`, `max_steps`, `max_replans`, `repair_rounds`, `temperature`, `model`, `prompt_path`, `min_visible_fraction`, `spatial_tolerance_m`, `unknown_reachability`, `blocked_classes`, lexicon lists, `paths`), `configs/agent/prompts/v1.md`, `configs/agent/motions.yaml`, `configs/agent/loop.yaml` + `configs/agent/prompts/loop_v1.md` (loop mode), `configs/skills.yaml`, `configs/skill_semantics.yaml`. (`configs/agent/example.yaml` is a template stub, not read by the module.)
+`configs/agent/agent.yaml` (`registry_profile`, `ambiguity_policy`, `coordinate_source`, `expose_select_skill`, `max_steps`, `max_replans`, `repair_rounds`, `temperature`, `model`, `prompt_path`, `min_visible_fraction`, `spatial_tolerance_m`, `unknown_reachability`, `auto_approach`, `motion_prompt_skills`, `executable_skills`, `extra_accepts`, `blocked_classes`, lexicon lists incl. `class_synonyms` / `plural_suffixes`, `paths`), `configs/agent/prompts/v1.md`, `configs/agent/motions.yaml`, `configs/agent/loop.yaml` + `configs/agent/prompts/loop_v1.md` (loop mode), `configs/skills.yaml` (`agent`, `semantics`, `predicates`). (`configs/agent/example.yaml` is a template stub, not read by the module.)
 Provider choice for API-3 is not in `agent.yaml`: it is `AgentCallConfig.provider` / `provider_kwargs` in `src/agentic_humanoids/orchestrator/execute_instruction.py`, built with `make_provider`.
 
 ## Closed tool loop (M0f, CPU prototype)
@@ -154,7 +161,7 @@ Plan mode asks the model once for a whole plan. Loop mode lets it act one tool c
 `perceive()`, `get_state()`, one tool per skill in `loop.yaml tools.skills` (`pick_side_table(object_id)`,
 `place(object_id)`), `done(summary)`, `report_infeasible(reason)`. `tools.derive_tools(registry, scene_graph, cfg)`
 builds them each turn: a skill tool's `object_id` enum is the scene objects whose class the skill accepts
-(`skill_semantics.yaml accepts_classes` + the `extra_accepts` stopgap `cube`/`bucket`, removed by G1). Every call is
+(`configs/skills.yaml` `semantics.accepts_classes` + `extra_accepts` `cube`/`bucket` in `loop.yaml`; G1 kept it, since folding them into `accepts_classes` would change the plan-mode catalogue text and the recorded plan cassettes). Every call is
 validated against its schema before it runs: an id outside the enum is rejected with `AGENT_INVALID_OUTPUT` and never
 corrected. Stop conditions: `done`, `report_infeasible`, `max_tool_calls` (30), `max_consecutive_failures` (3; a reply
 without a tool call counts), `wall_s` (1800), or a provider error (`LoopResult.status = provider_error`).
@@ -176,9 +183,9 @@ Not wired into API-3 yet (M6); `ClaudeProvider` (API) does not map `tool` messag
 ## Extending this module
 * **New LLM provider**: write a class with `name` and `complete(messages, tools, images=None, temperature=0.0, seed=None, *, model=None, metadata=None) -> LLMResponse` (see `llm/base.py`, `llm/claude.py`); convert SDK output with `response_from_raw`; raise `AHError` (never a bare exception) for typed failures. Register it with `register_provider(name, factory)` in `llm/registry.py` or pass `"package.module:factory"` as the provider. Keep SDK imports lazy and add the dependency to an optional extra. Add a unit test with a fake SDK client (pattern: `tests/unit/test_agent_live_provider.py`); tests that call a real model must be marked `llm` (never selected).
 * **New tool**: add the call model in `models.py` (and `normalise_call`), its schema in `tools.py` (`build_tools`; check with `validate_tool_schemas`), parsing in `planner.py`, then regenerate `tests/data/agent_golden/golden_tools/` with `scripts/agent/gen_tool_goldens.py`. Tools must never carry numeric targets (coordinates come from `ground()`).
-* **New skill visible to the agent**: add it to `configs/skills.yaml` (motiongen) and to `configs/skill_semantics.yaml` (`requires`, `effects`, `accepts_classes`, `agent_enabled`); new predicates go in the closed vocabulary there and in `predicates.py`. Add golden cases via `scripts/agent/gen_golden.py`, then re-record the cassette.
+* **New skill visible to the agent**: one entry in `configs/skills.yaml`: `agent` (`enabled`, `description`) and `semantics` (`requires`, `effects`, `accepts_classes`, optional `arguments`); new predicates go in the catalogue's top-level `predicates` and in `predicates.py` (`DEFAULT_ARITY`; a test keeps them equal). Add golden cases via `scripts/agent/gen_golden.py`, then re-record the cassette.
 * **New object-less parametric skill** (like `rotate_wrist`): `accepts_classes: []` plus an `arguments` block of
-  JSON-schema properties in `configs/skill_semantics.yaml` (optional `arguments_required`: the schema's `required`,
+  JSON-schema properties in the entry's `semantics` in `configs/skills.yaml` (optional `arguments_required`: the schema's `required`,
   default every argument; keep "one of" rules in the skill, not in the schema), list it in `configs/agent/loop.yaml` `tools.skills`; never
   put coordinates or joint values in the arguments.
 * **New `play_motion` clip**: add it to `configs/agent/motions.yaml`; the name must match `tracking.example_clips.list_example_clips()`.

@@ -50,7 +50,7 @@ class LoopToolsConfig(_Block):
     skills: list[str] = ["pick_side_table", "place"]
     extra_accepts: dict[str, list[str]] = {}
     notes: dict[str, str] = {}
-    skill_options: bool = False  # True: object-skill tools also take their optional "how" arguments (skill_semantics.yaml
+    skill_options: bool = False  # True: object-skill tools also take their optional "how" arguments (configs/skills.yaml semantics
     #                              `arguments` of pick_side_table / place: hand, release_height_m, release_point)
 
 

@@ -77,8 +77,8 @@ def test_tool_description_matches_keep_held_arm():
 
     from agentic_humanoids.orchestrator.executors import load_executors_config
 
-    sem = yaml.safe_load((Path(__file__).resolve().parents[2] / "configs" / "skill_semantics.yaml").read_text())
-    desc = sem["skills"]["return_to_ready"]["description"]
+    cat = yaml.safe_load((Path(__file__).resolve().parents[2] / "configs" / "skills.yaml").read_text())
+    desc = cat["skills"]["return_to_ready"]["agent"]["description"]
     if load_executors_config().ready.keep_held_arm:
         assert "both arms" not in desc.lower() and "fresh arm pose" not in desc
         assert "holds an object stays where it is" in desc
