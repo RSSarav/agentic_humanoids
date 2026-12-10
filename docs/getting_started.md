@@ -193,6 +193,34 @@ write its executor `run(req, runtime, *, run_dir) -> ExecutionResult`, register 
 `configs/skills.yaml` (+ `configs/skill_semantics.yaml`) so the agent can choose it. API-2 and API-3 then dispatch to it
 unchanged; a multi-step plan runs its steps in order and stops at the first failed step.
 
+## 7. Watch a live agent sort from a laptop browser
+
+The agent UI (`src/agentic_humanoids/ui/`) watches a run while Isaac writes it: Claude's decisions appear as chat cards
+as they happen, with the Isaac RTX camera frames streamed next to them. Everything runs on the GPU host; the laptop only
+opens an SSH tunnel and a browser. `<cluster>` is your SSH alias of the GPU host and `<gpu>` an idle GPU. The `claude`
+CLI must be on `PATH` for `--agent claude_cli` (on a host where only the VS Code extension installed it, it is under
+`$HOME/.vscode-server/extensions/anthropic.claude-code-*/resources/native-binary`).
+
+```bash
+# on the GPU host, in the repository root. Shell 1: the UI server (CPU only; the run folder may not exist yet)
+.envs/sonic/bin/python scripts/ui/serve.py --live runs/ui/live_sort/t200_sort_L0_s0
+# shell 2: the live sort (the agent chooses every skill call; perception = simulator ground truth, disclosed)
+AH_ISOLATE=bwrap scripts/remote/clifford/run_job.sh <gpu> logs/live_sort.log bash -c \
+  'export PATH="$(ls -d $HOME/.vscode-server/extensions/anthropic.claude-code-*/resources/native-binary | tail -1):$PATH";
+   exec env PYTHONPATH=src .envs/sonic/bin/python scripts/ui/run_episode.py --isaac --agent claude_cli \
+     --out runs/ui/live_sort --layouts 0 --hard-exit --run-timeout-s 1800'
+
+# on the laptop: forward the UI port, then open http://localhost:8200
+ssh -N -L 8200:localhost:8200 <cluster>
+```
+
+The server binds `127.0.0.1` only (`server.host` in `configs/ui.yaml`), so the tunnel is the only way in. Another port:
+`serve.py --live ... --port 8300` and `ssh -N -L 8300:localhost:8300 <cluster>`. While the run records, the video panel
+shows the live camera (`world`, `closeup`, `hand`); once the run has finished, the page switches to the encoded mp4s.
+After the run the same folder replays: `serve.py --replay runs/ui/live_sort/t200_sort_L0_s0`, or on the laptop after
+fetching `events.jsonl` and `state.jsonl` (`scripts/cluster/ah_remote.sh fetch runs/ui/live_sort/<run>/events.jsonl ...`).
+`scripts/ui/measure_live.py` is a headless client that measures what a browser would get (event latency, camera fps).
+
 ## Shared-host habits
 
 * Keep each process on one GPU. JAX must not preallocate. Cap BLAS threads (`OMP_NUM_THREADS`,

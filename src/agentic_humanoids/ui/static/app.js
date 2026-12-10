@@ -1,5 +1,7 @@
-// Agent UI (ticket M8): vanilla JS, no build step. Reads /api/run, then streams the run's events over /ws and turns
-// them into chat cards (one per agent tool call), status, detector chips, a top-down scene and video seeks.
+// Agent UI (replay: ticket M8, live: ticket M9): vanilla JS, no build step. Reads /api/run, then streams the run's
+// events over /ws and turns them into chat cards (one per agent tool call), status, detector chips, a top-down scene
+// and video seeks. Live mode: events arrive as the episode writes them, state rows as "state" messages, the Isaac
+// cameras as MJPEG (/live/mjpeg/<camera>); once the run has finished the page switches to the encoded mp4s.
 // Event schema: src/agentic_humanoids/schemas/ui_events.py. WebSocket protocol: src/agentic_humanoids/ui/server.py.
 // The pure helpers at the top are exported for node (`node -e "require('./app.js')"`); the page code runs in browsers.
 "use strict";
@@ -114,7 +116,7 @@ if (typeof document !== "undefined") (function page() {
     run: null, ws: null, lastSeq: -1, ended: false, userClosed: false, paused: false, speed: 1, retry: 0,
     cards: {}, turnText: {}, turnThinking: {}, objects: {}, frame: null, worldState: { holding: null, placed: {} },
     perObject: null, nCalls: 0, nFail: 0, turn: 0, provider: null, model: null, videoFps: null, stateRows: [], tWall: 0,
-    nDetectors: 0,
+    nDetectors: 0, live: false, stateNext: 0, clockOffset: 0, lagMs: null, connectT: null,
   };
 
   function el(tag, cls, text) {
@@ -133,7 +135,7 @@ if (typeof document !== "undefined") (function page() {
   }
   function counters() {
     $("c-turn").textContent = S.turn; $("c-calls").textContent = S.nCalls; $("c-fail").textContent = S.nFail;
-    $("c-events").textContent = S.lastSeq + 1; $("c-total").textContent = S.run ? S.run.n_events : 0;
+    $("c-events").textContent = S.lastSeq + 1; $("c-total").textContent = S.live ? "live" : S.run ? S.run.n_events : 0;
   }
   function setConn(state) {
     const c = $("conn");
@@ -426,14 +428,23 @@ if (typeof document !== "undefined") (function page() {
   // ------------------------------------------------------------------------------------------------ socket
   function connect() {
     const proto = location.protocol === "https:" ? "wss" : "ws";
-    const ws = new WebSocket(proto + "://" + location.host + "/ws?resume_from=" + (S.lastSeq + 1) + "&speed=" + S.speed);
+    const q = S.live ? "&state_from=" + S.stateNext : "&speed=" + S.speed;
+    const ws = new WebSocket(proto + "://" + location.host + "/ws?resume_from=" + (S.lastSeq + 1) + q);
     S.ws = ws; S.userClosed = false;
     setConn(S.lastSeq >= 0 ? "resuming" : "connecting");
     ws.onopen = () => { S.retry = 0; setConn("live"); if (S.paused) ws.send(JSON.stringify({ cmd: "pause" })); };
     ws.onmessage = m => {
       const msg = JSON.parse(m.data);
-      if (msg.type === "event") handle(msg.event);
-      else if (msg.type === "end") { S.ended = true; setConn("done"); }
+      if (msg.type === "hello") S.connectT = Date.now() / 1000 + S.clockOffset;
+      else if (msg.type === "event") {
+        if (S.live) showLag(msg.event);
+        handle(msg.event);
+      } else if (msg.type === "state") {
+        S.stateRows.push(...msg.rows); S.stateNext = msg.next; drawScene();
+      } else if (msg.type === "end") {
+        S.ended = true; setConn("done");
+        if (S.live) setTimeout(afterLive, 500);
+      }
     };
     ws.onclose = () => {
       if (ws !== S.ws) return;  // an old socket closed after a restart
@@ -444,6 +455,53 @@ if (typeof document !== "undefined") (function page() {
     };
   }
   function send(cmd) { if (S.ws && S.ws.readyState === 1) S.ws.send(JSON.stringify(cmd)); }
+
+  // ------------------------------------------------------------------------------------------------ live (M9)
+  async function syncClock() {  // server clock - page clock, from the fastest of a few /api/time round trips
+    let best = null;
+    for (let k = 0; k < 5; k++) {
+      const t0 = Date.now() / 1000, r = await (await fetch("/api/time")).json(), t1 = Date.now() / 1000;
+      if (!best || t1 - t0 < best.rtt) best = { rtt: t1 - t0, off: r.t - (t0 + t1) / 2 };
+    }
+    S.clockOffset = best.off;
+  }
+  function showLag(ev) {  // only events emitted while connected (a backlog sent on connect is not latency)
+    if (S.connectT === null || ev.t_wall < S.connectT) return;
+    S.lagMs = Math.round(1000 * (Date.now() / 1000 + S.clockOffset - ev.t_wall));
+    $("lag-box").classList.remove("hidden"); $("c-lag").textContent = S.lagMs + " ms";
+  }
+  function setupLiveCameras(cams) {
+    const sel = $("camera-select"), img = $("live-img");
+    $("video-none").classList.add("hidden");
+    if (!cams.length) { $("video-wait").classList.remove("hidden"); return false; }
+    $("video-wait").classList.add("hidden");
+    sel.textContent = "";
+    for (const c of cams) { const o = el("option", null, c.name); o.value = c.url; sel.appendChild(o); }
+    sel.hidden = cams.length < 2; img.hidden = false;
+    img.src = cams[0].url;
+    sel.onchange = () => { img.src = sel.value; };
+    img.onerror = () => { if (!S.ended) setTimeout(() => { img.src = sel.value + "?r=" + Date.now(); }, 1000); };
+    return true;
+  }
+  async function waitForCameras() {  // the run may not have started recording yet
+    while (!S.ended) {
+      const run = await (await fetch("/api/run")).json();
+      if (run.cameras && run.cameras.length) { setupLiveCameras(run.cameras); return; }
+      await new Promise(r => setTimeout(r, 1000));
+    }
+  }
+  async function afterLive() {  // the run finished: show the encoded mp4s (the replay player) instead of the stream
+    for (let k = 0; k < 30; k++) {
+      const run = await (await fetch("/api/run")).json();
+      if (run.videos && run.videos.length) {
+        $("live-img").hidden = true; $("live-img").removeAttribute("src"); $("camera-select").hidden = true;
+        $("video-wait").classList.add("hidden");
+        S.videoFps = run.video_fps; setupVideo(run.videos); return;
+      }
+      await new Promise(r => setTimeout(r, 2000));
+    }
+    $("live-img").hidden = true; $("video-wait").classList.add("hidden"); $("video-none").classList.remove("hidden");
+  }
 
   function resetView() {
     Object.assign(S, { lastSeq: -1, ended: false, cards: {}, turnText: {}, turnThinking: {}, objects: {}, frame: null,
@@ -461,6 +519,7 @@ if (typeof document !== "undefined") (function page() {
     S.videoFps = run.video_fps;
     $("run-id").textContent = run.run_id;
     $("mode-badge").textContent = run.mode;
+    S.live = run.mode === "live";
     const sp = $("speed");
     for (const v of run.config.replay.speeds) {
       const o = el("option", null, v === 0 ? "instant" : v + "x"); o.value = v;
@@ -473,6 +532,18 @@ if (typeof document !== "undefined") (function page() {
       send({ cmd: S.paused ? "pause" : "play" });
       $("btn-play").textContent = S.paused ? "play" : "pause";
     };
+    if (S.live) {
+      $("mode-badge").classList.add("live");
+      for (const id of ["speed", "btn-restart"]) $(id).closest("label, button").classList.add("hidden");
+      $("video-follow").closest("label").classList.add("hidden");
+      $("btn-play").title = "hold / release the live event stream (nothing is lost)";
+      if (run.problems && run.problems.length) addChat(el("div", "bubble error", "event file problems: " + run.problems.join("; ")));
+      try { await syncClock(); } catch (e) { S.clockOffset = 0; }
+      if (!setupLiveCameras(run.cameras || [])) waitForCameras();
+      counters(); renderVerdicts(); drawScene();
+      connect();
+      return;
+    }
     $("btn-restart").onclick = () => { S.userClosed = true; if (S.ws) S.ws.close(); resetView(); connect(); };
     if (run.problems && run.problems.length) addChat(el("div", "bubble error", "event file problems: " + run.problems.join("; ")));
     setupVideo(run.videos || []);

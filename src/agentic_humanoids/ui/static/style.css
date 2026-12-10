@@ -19,6 +19,7 @@ header#top { position: sticky; top: 0; z-index: 2; display: flex; gap: 18px; ali
 .controls { margin-left: auto; }
 button, select { font: inherit; padding: 3px 10px; border: 1px solid var(--line); border-radius: 6px; background: #fff; cursor: pointer; }
 button:hover { background: #f0f2f5; }
+.badge.live { background: #fde8e8; color: var(--fail); font-weight: 700; }
 .badge { font-size: 11px; text-transform: uppercase; padding: 1px 7px; border-radius: 4px; background: #eef0f3; color: var(--muted); }
 .pill { font-size: 12px; padding: 2px 10px; border-radius: 999px; font-weight: 600; }
 .pill-idle { background: #eef0f3; color: var(--muted); }
@@ -77,7 +78,8 @@ main { display: grid; grid-template-columns: minmax(420px, 46%) 1fr; gap: 16px; 
 .final.bad { border-color: #f5c2bd; background: var(--fail-bg); }
 
 /* side */
-video { width: 100%; border-radius: 6px; background: #000; }
+video, #live-img { width: 100%; border-radius: 6px; background: #000; display: block; }
+video[hidden], #live-img[hidden], select[hidden] { display: none; }
 .placeholder { padding: 24px; text-align: center; color: var(--muted); background: #f7f8fa; border-radius: 6px; font-size: 13px; }
 .chips { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 10px; }
 canvas#scene { width: 100%; max-width: 420px; border: 1px solid var(--line); border-radius: 6px; background: #fbfbfc; }
