@@ -80,6 +80,9 @@ cmd_sync() {
          mkdir -p \"\$(dirname ${wd})\"
          git worktree add -q -B '${BRANCH}' ${wd} 'origin/${BRANCH}'
          for d in .envs assets submodules; do [ -e \"\$PWD/\$d\" ] && ln -sfn \"\$PWD/\$d\" ${wd}/\$d; done
+         # measured SONIC walk table (git-ignored runs/): without it the pick approach falls back to short steps SONIC does not execute
+         c=runs/orchestrator/pick/walk_sonic_calibration.json
+         if [ -e \"\$PWD/\$c\" ]; then mkdir -p ${wd}/runs/orchestrator/pick; ln -sfn \"\$PWD/\$c\" ${wd}/\$c; fi
          echo 'created worktree ${WORKDIR}'
        fi
        cd ${wd}

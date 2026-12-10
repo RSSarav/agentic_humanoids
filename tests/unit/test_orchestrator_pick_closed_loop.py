@@ -289,3 +289,21 @@ def test_calibrated_walks_land_in_the_band(pcfg, tmp_path):
     ok, _ = approach_corrective(rt, np.asarray(rt.sim.objects()[tgt]["pos"]), extra, None, 0.0)
     assert ok and extra["approach_walks"] == 1, extra["approach"]
     assert abs(extra["approach_final"]["object_rb"][0] - cfg.approach.calib_target_x_m) < 0.1
+    assert extra["walk_calibration"] == {"select": "calibrated", "path": ac.walk_calibration, "found": True, "rows": 5, "fallback": False}
+
+
+def test_missing_walk_calibration_is_disclosed(pcfg, tmp_path, caplog):
+    """walk_select: calibrated with no table (a fresh worktree's git-ignored runs/): the fallback is recorded + warned."""
+    from agentic_humanoids.orchestrator.pick.stance import approach_corrective
+
+    ac = pcfg.approach.model_copy(update={"walk_select": "calibrated", "walk_calibration": str(tmp_path / "missing.json")})
+    cfg = pcfg.model_copy(update={"approach": ac})
+    spec = task_scene(cfg, "t061", layout=0)
+    rt = PickRuntime.from_config(KinematicPickRuntime(cfg, spec, walk_gain=0.6), pcfg=cfg, walk=False, api1=StubApi1(tmp_path))
+    rt.walk_bank = LengthWalkBank()
+    rt.sim.reset(0, (-0.5, 0.0, 0.0))
+    extra: dict = {}
+    with caplog.at_level("WARNING"):
+        approach_corrective(rt, np.asarray(rt.sim.objects()[target_of(cfg, "t061", 0)[0]]["pos"]), extra, None, 0.0)
+    assert extra["walk_calibration"] == {"select": "calibrated", "path": ac.walk_calibration, "found": False, "rows": 0, "fallback": True}
+    assert any(r.getMessage() == "walk_calibration_missing" for r in caplog.records)
