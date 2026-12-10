@@ -354,6 +354,36 @@ status strip and one section per stage:
 Videos need mujoco, imageio-ffmpeg and an idle NVIDIA GPU on the planning machine (EGL). Without them the page is
 written without videos.
 
+### Watching on the workstation screen
+
+When the workstation is also the planning machine (`AH_SERVER=local`, a Linux computer with an NVIDIA GPU and both
+envs built), the operator sitting at it watches a real run like this. Run from the repository root in a terminal of the
+desktop session (or prefix `DISPLAY=:0` from ssh):
+
+```bash
+run=$(date +%Y%m%d_%H%M%S); scripts/real/g1_task.sh capture "$run" && scripts/real/g1_task.sh plan "$run" "touch the orange box" \
+  && xdg-open "runs/real/$run/viewer.html" && scripts/real/g1_task.sh push "$run"
+```
+
+This is `g1_task.sh go` split so the run name is known: the terminal shows each stage as it finishes (agent decision and
+its reasoning, perception, API-1, export checks, sim gate), and `viewer.html` opens in the desktop browser before the
+folder is copied to the robot. After the robot has played it, `scripts/real/g1_task.sh review "$run"` rebuilds the
+viewer with the measured joints; reload the page.
+
+**What the agent UI (`agentic_humanoids.ui`) can and cannot show here.** The UI follows a run folder's `events.jsonl`
+(`--live <run>`) or starts a simulated sort run itself (`--harness`). The real path (`real/plan.py`, API-3
+`execute_instruction`) does not write `events.jsonl` yet, so `--live runs/real/<run>` shows an empty page and ends after
+`live.wait_for_run_s`. Streaming the real path into the UI needs an `EventEmitter` (`common.events`) in
+`real/plan.py` / `orchestrator.execute_instruction`; until then use `viewer.html`. The UI does work on the
+workstation for a simulated run (one GPU, no `bwrap`):
+
+```bash
+PATH="<dir of the claude CLI>:$PATH" .envs/sonic/bin/python scripts/ui/serve.py --harness \
+  --set harness.gpus=[0] harness.isolate= &
+sleep 5; xdg-open http://127.0.0.1:8200          # type the task, press Start
+.envs/sonic/bin/python scripts/ui/serve.py --replay tests/fixtures/ui/sort3_out_of_reach --port 8201   # smoke test, no GPU
+```
+
 ### Stage 5. Copy to the robot
 
 ```bash
