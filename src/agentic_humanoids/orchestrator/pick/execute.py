@@ -67,10 +67,23 @@ from agentic_humanoids.orchestrator.pick.grasp_servo import make_pick_servo
 from agentic_humanoids.orchestrator.reporting import RunWriter
 from agentic_humanoids.schemas import ExecutionResult, ExecutionStatus, Provenance, SkillRequest, Timings
 
-__all__ = ["PickRuntime", "execute_pick_skill", "pick_runtime_of", "skill_outcome_text", "GRASP_MODE", "classify_failure",
+__all__ = ["PickRuntime", "execute_pick_skill", "pick_runtime_of", "skill_outcome_text", "GRASP_MODE", "GRASP_MODE_PHYSICS",
+           "grasp_mode_text", "classify_failure",
            "pick_facts"]
 
 GRASP_MODE = "attach (attachment abstraction: fixed Dex3 fingers)"
+GRASP_MODE_PHYSICS = "physics (articulated Dex3 fingers closed by PD at the grasp; friction-only hold, no attachment)"
+
+
+def grasp_mode_text(sim: Any) -> str:
+    """Disclosure string of the runtime's grasp mode (``sim.grasp_mode``; runtimes without one use the attachment).
+
+    Example:
+        >>> from types import SimpleNamespace as N
+        >>> grasp_mode_text(object()) == GRASP_MODE, grasp_mode_text(N(grasp_mode="physics")).split(" ")[0]
+        (True, 'physics')
+    """
+    return GRASP_MODE_PHYSICS if getattr(sim, "grasp_mode", "attach") == "physics" else GRASP_MODE
 
 
 @dataclass
@@ -213,6 +226,7 @@ def execute_pick_skill(req: SkillRequest, runtime: Any, *, closed_loop: bool | N
             return _result(req, ExecutionStatus.ERROR, extra=extra, timings={"total_s": time.time() - t0},
                            error=invalid_request("no pick runtime (OrchestratorRuntime.extra['pick'] = PickRuntime)", stage="request",
                                                  detail={"reason": "no_pick_runtime"}))  # fmt: skip
+        extra["grasp_mode"] = grasp_mode_text(rt.sim)
         prof = rt.pcfg.skills.get(req.skill_id)
         if prof is None or req.skill_id not in PICK_SKILLS:
             return _result(req, ExecutionStatus.ERROR, extra=extra, error=unknown_skill(f"not a pick skill: {req.skill_id!r}", stage="request"))
@@ -245,7 +259,7 @@ def execute_pick_skill(req: SkillRequest, runtime: Any, *, closed_loop: bool | N
         try:
             res.run_dir = _rel(rd)
             writer.write_json("result.json", res)
-            writer.close(seeds={"request": req.seed}, extra={"api": "API-2", "skill_id": req.skill_id, "grasp_mode": GRASP_MODE})
+            writer.close(seeds={"request": req.seed}, extra={"api": "API-2", "skill_id": req.skill_id, "grasp_mode": extra["grasp_mode"]})
         except Exception:  # noqa: BLE001
             pass
     return res

@@ -75,6 +75,7 @@ class GraspCfg(_Sub):
     """
 
     style: Literal["side_back", "side_back_down", "top_back", "side_palm"] = "side_back"
+    mode: Literal["attach", "physics"] | None = None  # None = configs/sim/grasp.yaml grasp_mode (runtime-wide, fixed at launch)
     hand: Literal["auto", "right", "left"] = "auto"
     attach_rule: Literal["surface", "region"] = "surface"
     snap: bool = False

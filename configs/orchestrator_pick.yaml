@@ -37,6 +37,9 @@ motion_source:                  # API-1 (step 1 pick generation) as the referenc
 
 grasp:
   style: side_palm              # side_palm (palm toward the object, hand outboard) | side_back (back of the hand, earlier default)
+  mode: null                    # grasp mode of the Isaac runtime (fixed at launch): null = configs/sim/grasp.yaml grasp_mode |
+                                # attach (attachment abstraction, fixed fingers) | physics (articulated Dex3 fingers close at the
+                                # grasp window and open at release; friction-only hold; tracking hand_model dex3)
   hand: auto                    # auto = by the object's side (side_split_y_m) | right | left; a request may set options.hand
   attach_rule: region           # sim attach rule for this pick: region = object centre in the palm-side grasp region (honest)
                                 # | surface = palm point within 4 cm of the surface on any side (earlier rule)

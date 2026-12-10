@@ -7,7 +7,8 @@ One Isaac process per task (props fixed per process; layouts move them). Every r
 row in ``<out>/rows.jsonl``; ``<out>/summary.json`` has success with Wilson 95% CIs, failure modes and wall times.
 Stall guard: ``--run-timeout-s 900`` ends the process with exit code 75 (after a TIMEOUT row, ``failure_mode: timeout``)
 when one run makes no progress for 900 s; relaunch with ``--resume`` until the exit code is not 75.
-**Grasp = attachment abstraction** (SONIC's G1 has fixed Dex3 fingers), stated in every row and summary.
+**Grasp mode** stated in every row and summary: ``attach`` (attachment abstraction; SONIC's G1 has fixed Dex3 fingers) or,
+with ``--set grasp.mode=physics``, the real finger grasp (articulated Dex3 fingers close at the grasp, friction-only hold).
 **Video**: every cell is recorded into ``<out>/<run_id>/video/`` (``world_camera.mp4``, ``closeup_camera.mp4``,
 ``composite.mp4``, ``provenance.json``) by the Isaac RTX cameras of ``configs/ui.yaml`` ``video`` (preset from
 ``video.scene_presets[<task scene>]``), at 25 fps = sim real time, with a banner (sim time, skill, phase, and
@@ -46,7 +47,7 @@ sys.path.insert(0, str(REPO / "src"))
 
 from agentic_humanoids.orchestrator.metrics import wilson_ci  # noqa: E402
 from agentic_humanoids.orchestrator.pick.config import load_pick_config  # noqa: E402
-from agentic_humanoids.orchestrator.pick.execute import GRASP_MODE, PickRuntime, execute_pick_skill  # noqa: E402
+from agentic_humanoids.orchestrator.pick.execute import GRASP_MODE, PickRuntime, execute_pick_skill, grasp_mode_text  # noqa: E402
 from agentic_humanoids.orchestrator.pick.scenes import spawn_for_seed, target_of, task_scene, task_spawn_xy_yaw  # noqa: E402
 from agentic_humanoids.schemas import SkillRequest  # noqa: E402
 
@@ -102,7 +103,7 @@ class Recorder:
         c = self._cell if self._cell.get("run_id") == run_id else {}
         row = {"run_id": run_id, "layout": c.get("layout"), "seed": c.get("seed"), "status": "TIMEOUT", "error": "TIMEOUT",
                "error_reason": f"no progress for {elapsed_s:.0f} s", "failure_mode": "timeout", "success": False,
-               "executed": False, "grasp_mode": GRASP_MODE, "wall_s": round(elapsed_s, 1)}  # fmt: skip
+               "executed": False, "grasp_mode": _GM["text"], "wall_s": round(elapsed_s, 1)}  # fmt: skip
         log(**row)
         self.write(row)
 
@@ -186,7 +187,11 @@ def make_runtime(a, pcfg, task: str, spec0):
                                    perception_camera=cam is not None)  # None with perception (video.record.with_perception)
         log(event="video", **(video.describe() if video is not None else {"source": "off", "reason": "perception camera"}))
         sim = IsaacPickRuntime(ocfg, pcfg, spec0, tracker_overrides={"gpu": 0}, camera=cam, video=video)
+    _GM["text"] = grasp_mode_text(sim)  # attach | physics (--set grasp.mode=physics: articulated Dex3 finger grasp)
     return PickRuntime.from_config(sim, pcfg=pcfg, ocfg=ocfg, walk=walk), cam
+
+
+_GM = {"text": GRASP_MODE}  # disclosure of the runtime's grasp mode (set once the runtime exists)
 
 
 def row_of(cell: dict, res, extra: dict | None = None) -> dict:
@@ -196,7 +201,7 @@ def row_of(cell: dict, res, extra: dict | None = None) -> dict:
          "error_reason": None if res.error is None else (res.error.detail or {}).get("reason"), "object_id": ex.get("object_id"),
          "side": (ex.get("grasp_plan") or {}).get("side"), "api1": {k: (ex.get("api1") or {}).get(k) for k in ("source", "profile", "bank_distance_m", "clip_start_offset_m")},
          "approach_walks": ex.get("approach_walks"), "approach_in_reach": ex.get("approach_in_reach"), "target_error_mm": ex.get("target_error_mm"),
-         "transit": ((ex.get("pick_block") or {}).get("transit") or {}).get("variant"), "grasp_mode": GRASP_MODE,
+         "transit": ((ex.get("pick_block") or {}).get("transit") or {}).get("variant"), "grasp_mode": _GM["text"],
          "approach_backward_steps": ex.get("approach_backward_steps"), "servo_mode": ex.get("servo_mode"), "grasp_moment": ex.get("grasp_moment"),
          "place_release_mode": ex.get("place_release_mode"), "plan_s": (ex.get("timings_extra_s") or {}).get("plan_s"),
          "hand_request": ex.get("hand_request"), "attach_rule": ex.get("attach_rule"), "attach_obj_in_palm_m": ex.get("attach_obj_in_palm_m"),
@@ -256,7 +261,7 @@ def run_api2(a, pcfg, task: str, rt, out: Path, rec: Recorder) -> None:
             row = {"run_id": f"{task}_floor{i}", "seed": None, "skill_id": "pick_ground", "status": "ERROR" if r.error else "NOT_EXECUTED",
                    "failure_mode": "out_of_workspace" if (r.error and r.error.code.value == "TARGET_UNREACHABLE") else "generation",
                    "error": None if r.error is None else r.error.code.value, "error_reason": None if r.error is None else (r.error.detail or {}).get("reason"),
-                   "grasp_point_rb": p, "success": False, "executed": False, "grasp_mode": GRASP_MODE}  # fmt: skip
+                   "grasp_point_rb": p, "success": False, "executed": False, "grasp_mode": _GM["text"]}  # fmt: skip
             rec.write(row)
             log(**row)
 
@@ -423,7 +428,7 @@ def run_pick_place(a, pcfg, task: str, rt, out: Path, rec: Recorder) -> None:
                "success": ok_place, "pick_success": ok_pick, "place_success": ok_place, "failure_mode": mode,
                "release_from_centre_mm": place.metrics.get("release_from_centre_mm"), "place_release_mode": plr.get("place_release_mode"),
                "basket_detector_success": place.metrics.get("basket_detector_success"),
-               "grasp_mode": GRASP_MODE, "wall_s": round(time.time() - t0, 1), "pick_wall_s": round(t_pick, 1), "video": vid,
+               "grasp_mode": _GM["text"], "wall_s": round(time.time() - t0, 1), "pick_wall_s": round(t_pick, 1), "video": vid,
                "pick": pr, "place": plr}  # fmt: skip
         rec.write(row)
         log(**{k: v for k, v in row.items() if k not in ("pick", "place")})
@@ -476,7 +481,7 @@ def run_api3(a, pcfg, task: str, rt, cam, out: Path, rec: Recorder) -> dict:
                "place_success": None if plc is None else bool(plc.metrics.get("success")),
                "failure_mode": None if res.status.value == "SUCCEEDED" else _mode(res, steps),
                "errors": [e.code.value for e in res.errors], "perception_tier": res.provenance.extra.get("perception_tier"),
-               "agent_source": res.provenance.extra.get("agent_source"), "grasp_mode": GRASP_MODE,
+               "agent_source": res.provenance.extra.get("agent_source"), "grasp_mode": _GM["text"],
                "perceived_error_mm": perceiver.errors_mm().get(oid) if hasattr(perceiver, "errors_mm") else 0.0,
                "pick": None if pick is None else row_of(cell, pick), "place": None if plc is None else row_of(cell, plc),
                "timings": res.timings.model_dump(), "wall_s": round(time.time() - t0, 1), "video": vid}  # fmt: skip
@@ -540,7 +545,7 @@ def main() -> None:
             extra = run_api3(a, pcfg, a.task, rt, cam, out, rec)
     finally:
         rows = rec.rows  # rows.jsonl already holds every row (written as each run finished)
-        summ = {"task": a.task, "grasp_mode": GRASP_MODE, "fake_sim": a.fake, "perception": a.perception,
+        summ = {"task": a.task, "grasp_mode": _GM["text"], "fake_sim": a.fake, "perception": a.perception,
                 "agent_source": "replay (pre-built outputs)" if tc.case_id else None,
                 "summary": summarize(rows), "wall_s_total": round(time.time() - t0, 1), **extra}  # fmt: skip
         if tc.case_id:

@@ -1,6 +1,14 @@
-# Attachment grasp (issue 141, ADR-08). SONIC's G1 asset has FIXED Dex3 fingers, so picking welds the object to the palm.
-# Every result that uses it must say "attachment grasp". Loaded by agentic_humanoids.sim.grasp.GraspConfig.from_yaml().
+# Grasp mode. Loaded by agentic_humanoids.sim.grasp.GraspConfig.from_yaml(); callers may override it (orchestrator.pick:
+# grasp.mode in configs/orchestrator_pick.yaml, scripts: --grasp-mode).
+#   attach  = attachment grasp (issue 141, ADR-08): SONIC's G1 asset has FIXED Dex3 fingers, so picking welds the object to
+#             the palm (kinematic follow, gravity off). Every result that uses it must say "attachment grasp". Fallback.
+#   physics = real finger grasp (wave 6): the same G1 with the 14 Dex3 finger joints articulated (tracking hand_model:
+#             dex3, configs/sim/dex3_hand.yaml); the fingers close at the grasp window and open at release; the object
+#             stays a free rigid body with gravity on, held only by finger contact and friction (sim.finger_grasp).
 grasp_mode: attach
+physics_region_palm_m: [[0.0, -0.01, -0.08], [0.20, 0.15, 0.08]]   # physics: "held" report = object centre in this hand
+                           # box (palm frame, right hand; y mirrored for the left) while the fingers are closed and touch
+physics_contact_min_n: 0.5 # physics: summed finger-link contact force (N) that counts as touching
 epsilon_m: 0.04            # attach only if the palm point is within this distance of the object's surface (box/sphere/cylinder)
 max_rel_speed_mps: 0.25    # ... and the palm-object relative speed is below this
 apply_weight: true         # robot hand: apply the object's weight (m*g, world -z) to the hand body while attached

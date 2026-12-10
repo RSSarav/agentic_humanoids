@@ -7,7 +7,15 @@ with ``AH_ISOLATE=bwrap``). Every control step it reads the wrist poses, forms t
 advances :class:`agentic_humanoids.sim.grasp_isaac.IsaacAttachDriver` (kinematic follow + object weight on the wrist)
 with the current grasp-window state, feeds the PickDetector / BasketDetector and records telemetry.
 
-**ATTACHMENT GRASP**: SONIC's G1 has fixed Dex3 fingers; the object is welded to the palm point inside the window.
+**Grasp mode** (``grasp_mode``, fixed at launch: argument, else ``pcfg.grasp.mode``, else ``configs/sim/grasp.yaml``):
+
+* ``attach`` (ATTACHMENT GRASP): SONIC's G1 has fixed Dex3 fingers; the object is welded to the palm point inside the
+  window (``sim.grasp_isaac.IsaacAttachDriver``);
+* ``physics`` (real finger grasp): the robot is launched with articulated Dex3 fingers (tracking ``hand_model: dex3``);
+  when the window opens the grasping hand's fingers close (PD ramp, ``configs/sim/dex3_hand.yaml``), when it closes
+  (place release, :meth:`release`) they open (``sim.grasp_isaac.IsaacFingerGraspDriver``). Nothing is attached:
+  :meth:`attached` reports the object HELD by finger contact (``sim.finger_grasp``); the recorder adds
+  ``finger_closure``, ``finger_q`` and ``finger_contact_n``.
 
 Grasp window: a reference may carry ``provenance["grasp_window"] = {open_frame, release_frame}``; the runtime maps the
 frames to control steps (lead-in + time scale, also after a servo hot-swap). The window is sticky: once open it stays
@@ -48,7 +56,7 @@ from agentic_humanoids.orchestrator.runtime import OnStep, SegmentResult, StepRe
 from agentic_humanoids.orchestrator.video import RunVideoMixin, runtime_video
 from agentic_humanoids.schemas import CanonicalMotion
 
-__all__ = ["PickRuntimeBase", "IsaacPickRuntime", "object_dicts", "bottom_z", "grasp_config_for"]
+__all__ = ["PickRuntimeBase", "IsaacPickRuntime", "object_dicts", "bottom_z", "grasp_config_for", "resolve_grasp_mode"]
 
 SIDES = ("left", "right")
 
@@ -84,6 +92,21 @@ def grasp_config_for(attach_rule: str | None = None, snap: bool | None = None) -
     g = GraspConfig.from_yaml()
     up = {k: v for k, v in (("attach_rule", attach_rule), ("snap", snap)) if v is not None}
     return g.model_copy(update=up) if up else g
+
+
+def resolve_grasp_mode(explicit: str | None, pcfg: Any, gcfg: Any) -> str:
+    """Grasp mode of a runtime: the explicit argument, else the pick config's ``grasp.mode``, else
+    ``configs/sim/grasp.yaml`` ``grasp_mode``.
+
+    Example:
+        >>> from types import SimpleNamespace as N
+        >>> resolve_grasp_mode(None, N(grasp=N(mode=None)), N(grasp_mode="attach")), resolve_grasp_mode("physics", None, None)
+        ('attach', 'physics')
+    """
+    m = explicit or getattr(getattr(pcfg, "grasp", None), "mode", None) or getattr(gcfg, "grasp_mode", "attach")
+    if m not in ("attach", "physics"):
+        raise ValueError(f"grasp mode must be attach|physics, got {m!r}")
+    return m
 
 
 def bottom_z(obj: dict, pose: Pose) -> float:
@@ -342,14 +365,18 @@ class IsaacPickRuntime(RunVideoMixin, PickRuntimeBase):
     """
 
     def __init__(self, ocfg: Any, pcfg: Any, spec: Any, tracker_overrides: dict | None = None, camera: Any = None,
-                 video: Any = None, app_hooks: list | None = None) -> None:  # fmt: skip
+                 video: Any = None, app_hooks: list | None = None, grasp_mode: str | None = None) -> None:  # fmt: skip
+        from agentic_humanoids.sim.grasp import GraspConfig
         from agentic_humanoids.tracking.config import TrackerConfig
         from agentic_humanoids.tracking.sonic_tracker import SonicTracker
 
         self._base_init()
         self.cfg, self.pcfg, self.spec = ocfg, pcfg, spec
+        self.grasp_mode = resolve_grasp_mode(grasp_mode, pcfg, GraspConfig.from_yaml())
         props = spec.prop_specs()
         ov = dict(ocfg.tracker_overrides) | dict(tracker_overrides or {})
+        if self.grasp_mode == "physics":
+            ov["hand_model"] = "dex3"  # articulated Dex3 fingers (sim.dex3_hand)
         self.video = runtime_video(video, None, perception_camera=camera is not None)
         hooks = []
         if self.video is not None:
@@ -379,6 +406,12 @@ class IsaacPickRuntime(RunVideoMixin, PickRuntimeBase):
         names = list(self.tr.body_poses()["names"])
         self.body_names = names
         self._wrist_idx = {s: names.index(f"{s}_wrist_yaw_link") for s in SIDES}
+        # hand bodies recorded every step (table-penetration analysis): the wrist (fixed asset: palm + fingers merged
+        # into it) and, with articulated Dex3 hands, the 7 finger links of each side
+        fingers = ("thumb_0", "thumb_1", "thumb_2", "index_0", "index_1", "middle_0", "middle_1")
+        hb = [f"{s}_wrist_yaw_link" for s in SIDES] + [f"{s}_hand_{n}_link" for s in SIDES for n in fingers]
+        self.hand_body_names = [n for n in hb if n in names]
+        self._hand_body_idx = [names.index(n) for n in self.hand_body_names]
         from agentic_humanoids.orchestrator.pick.grasp import palm_offset
 
         self._palm_local = {s: palm_offset(s) for s in SIDES}
@@ -399,6 +432,8 @@ class IsaacPickRuntime(RunVideoMixin, PickRuntimeBase):
         self._objs = object_dicts(spec)
         self.handle.apply_layouts([spec])
         self._driver = None
+        if getattr(self.tr, "hands", None) is not None:
+            self.tr.hands.reset()  # physics grasp: both hands open for the new layout
         self.set_grasp_side(self.side)
         self._pick_det = self._basket_det = self._cont_det = None
 
@@ -410,19 +445,28 @@ class IsaacPickRuntime(RunVideoMixin, PickRuntimeBase):
 
             rt.set_grasp_side("left", attach_rule="region", snap=True)
         """
-        from agentic_humanoids.sim.grasp_isaac import IsaacAttachDriver
+        from agentic_humanoids.sim.grasp_isaac import IsaacAttachDriver, IsaacFingerGraspDriver
 
         if self._driver is not None and self.attached() is not None and side != self.side:
             raise AHError(sim_error("cannot switch the grasp hand while holding an object", stage="grasp"))
-        gcfg = grasp_config_for(attach_rule, snap)
+        gcfg = grasp_config_for(attach_rule, snap).model_copy(update={"grasp_mode": self.grasp_mode})
         key = (side, gcfg.attach_rule, gcfg.snap)
         if self._driver is not None and key == getattr(self, "_grasp_key", None):
             return
         if self._driver is not None and self.attached() is not None:
             return  # holding: keep the running attachment (its rule no longer matters)
         objs = {k: (v["shape"], v["size"]) for k, v in self._objs.items()}
-        self._driver = IsaacAttachDriver(self.handle, [objs], gcfg, {k: v["mass_kg"] for k, v in self._objs.items()},
-                                         robot=self.tr.robot, weight_body=f"{side}_wrist_yaw_link", side=side)  # fmt: skip
+        if self.grasp_mode == "physics":  # fingers close / open; no weld, no gravity change, no weight force
+            if self._driver is not None and getattr(self._driver, "fsm", None) is not None and self._driver.fsm.closing:
+                self.tr.hands.set(self._driver.side, 0.0)  # switching hands: the previous hand opens
+            try:
+                contact = self.tr.isaac_scene["contact_forces"]
+            except Exception:  # noqa: BLE001 - no sensor: held = never (reported), the grasp itself still works
+                contact = None
+            self._driver = IsaacFingerGraspDriver(self.handle, objs, gcfg, self.tr.hands, contact, side=side)
+        else:
+            self._driver = IsaacAttachDriver(self.handle, [objs], gcfg, {k: v["mass_kg"] for k, v in self._objs.items()},
+                                             robot=self.tr.robot, weight_body=f"{side}_wrist_yaw_link", side=side)  # fmt: skip
         self.side, self._grasp_key = side, key
 
     def attached(self) -> str | None:
@@ -432,7 +476,10 @@ class IsaacPickRuntime(RunVideoMixin, PickRuntimeBase):
 
             rt.attached()         # 'mug_red'
         """
-        return None if self._driver is None else self._driver.attached()[0]
+        if self._driver is None:
+            return None
+        a = self._driver.attached()
+        return a if self.grasp_mode == "physics" else a[0]
 
     def grasp_refusals(self) -> dict[str, int]:
         """Refused attach steps by reason of the current grasp driver (a new driver starts from zero).
@@ -441,16 +488,27 @@ class IsaacPickRuntime(RunVideoMixin, PickRuntimeBase):
 
             rt.grasp_refusals()   # {'region': 12, 'speed': 0, 'snap': 3}
         """
-        return {} if self._driver is None else dict(self._driver.grasps[0].refusals)
+        if self._driver is None or self.grasp_mode == "physics":
+            return {}
+        return dict(self._driver.grasps[0].refusals)
 
     def attach_rel(self) -> Pose | None:
-        """Attached object pose relative to the palm frame (None when free).
+        """Attached object pose relative to the palm frame (None when free); physics mode: the held object's measured
+        pose in the palm frame.
 
         Example (GPU)::
 
             rt.attach_rel().pos   # array([0.003, -0.021, -0.02])
         """
-        return None if self._driver is None else self._driver.grasps[0].rel
+        if self._driver is None:
+            return None
+        if self.grasp_mode == "physics":  # measured: the held object's live pose in the palm frame
+            held = self.attached()
+            if held is None:
+                return None
+            p, q, _ = self.handle.poses(held)
+            return self.palm_pose(self.side).inverse() @ Pose(p[0], q[0])
+        return self._driver.grasps[0].rel
 
     def objects(self) -> dict[str, dict[str, Any]]:
         """Graspable objects with their LIVE pose (``pos``, ``yaw``, ``quat``).
@@ -628,11 +686,16 @@ class IsaacPickRuntime(RunVideoMixin, PickRuntimeBase):
         self._prev_palm = pp
         i = 0 if self.side == "left" else 1
         self._follow_pt = pp[i].copy()
-        if self.window_open or self.attached() is not None:  # nothing can attach / follow otherwise (saves GPU syncs)
+        obj_poses, obj_vels = self._object_states()
+        if self.grasp_mode == "physics":
+            if self.window_open or self._driver.fsm.closing:
+                for e in self._driver.step(self._step, self.window_open, palms[self.side], obj_poses):
+                    self.events.append(dataclasses.asdict(e) | {"side": self.side})
+        elif self.window_open or self.attached() is not None:  # nothing can attach / follow otherwise (saves GPU syncs)
             ev = self._driver.step(self._step, np.array([self.window_open]), [palms[self.side]], vel[i : i + 1])[0]
             for e in ev:
                 self.events.append(dataclasses.asdict(e) | {"side": self.side})
-        obj_poses, obj_vels = self._object_states()
+            obj_poses, obj_vels = self._object_states()  # the attached object was just moved
         self._feed_detectors(obj_poses, obj_vels, self._objs)
         att = self.attached()
         ids = list(self._objs)
@@ -641,16 +704,26 @@ class IsaacPickRuntime(RunVideoMixin, PickRuntimeBase):
             root_quat=np.asarray(s["root_quat"], dtype=np.float64), q=np.asarray(s["q"], dtype=np.float64), palm=pp,
             wrist_pos=np.asarray(bp["pos"])[[self._wrist_idx["left"], self._wrist_idx["right"]]],
             wrist_quat=np.asarray(bp["quat"])[[self._wrist_idx["left"], self._wrist_idx["right"]]],
-            window=bool(self.window_open), attached=-1 if att is None else ids.index(att),
+            hand_body_pos=np.asarray(bp["pos"])[self._hand_body_idx], hand_body_quat=np.asarray(bp["quat"])[self._hand_body_idx],
+            window=bool(self.window_open), attached=-1 if att is None else ids.index(att), **self._finger_row(),
             obj_pos=np.stack([obj_poses[o].pos for o in ids]), obj_quat=np.stack([obj_poses[o].quat for o in ids]),
             terminated=bool(s.get("terminated", False)))  # fmt: skip
         self._last_obj_poses = obj_poses
         self._sample_state(s["root_pos"], s["root_quat"], s["q"], obj_poses)
         self._video_step(self._step * self.step_s)
 
+    def _finger_row(self) -> dict:
+        """Recorder columns of the articulated hands (physics mode): closure, finger angles, finger contact force."""
+        h = getattr(self.tr, "hands", None)
+        if h is None:
+            return {}
+        return {"finger_closure": np.array([h.closure("left"), h.closure("right")]),
+                "finger_q": np.stack([h.q("left"), h.q("right")]),
+                "finger_contact_n": float(getattr(self._driver, "last_contact_n", 0.0))}  # fmt: skip
+
     # ------------------------------------------------------------------ video hooks (orchestrator.video)
     def _video_attached(self) -> str | None:
-        return self.attached()
+        return None if self.grasp_mode == "physics" else self.attached()  # the weld banner is for the attachment only
 
     def _video_state(self) -> dict:
         s = self.tr.robot_state()
@@ -692,7 +765,8 @@ class IsaacPickRuntime(RunVideoMixin, PickRuntimeBase):
             pass
         out = Path(path)
         out.parent.mkdir(parents=True, exist_ok=True)
-        np.savez_compressed(out, **a, object_ids=np.asarray(list(self._objs)), body_names=np.asarray(self.body_names))
+        np.savez_compressed(out, **a, object_ids=np.asarray(list(self._objs)), body_names=np.asarray(self.body_names),
+                            hand_body_names=np.asarray(self.hand_body_names), grasp_mode=np.asarray(self.grasp_mode))
         return str(out)
 
     def close(self) -> None:
