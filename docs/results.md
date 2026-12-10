@@ -92,6 +92,91 @@ services/motiongen_server/run_gpu.sh <gpu> logs/pick_experiments.log .envs/trajg
   --out runs/motiongen/pick/v1 --stages calib,bench,bank,bank_eval
 ```
 
+## Per-cell API-1 table (ticket P2)
+
+One record per API-1 request: request -> refusal or valid reference -> SONIC tracking in Isaac -> contact. Measured on
+clifford (one RTX GPU, Isaac Sim 5.1, SONIC `last.pt`, DR off, nominal spawn), branch `wave5/p2-per-cell`. The full table
+(every cell) is written to `runs/eval/p2_per_cell/per_cell.md`; this section gives the totals.
+
+**Press grid.** The 132 requests of the API-1 generation benchmark above (44 cells x 3 seeds, K = 8). Each valid
+reference was tracked **open loop, exactly as API-1 returned it** (no re-grounding, no IK correction, no servo): reset at
+the nominal spawn, 1 s settle, button face placed 0.1545 m (= `reach.palm_to_patch_m` - `press.penetration_m`) ahead of
+the requested palm point in the measured robot_base frame. Contact = the button detector's contact rule (PhysX contact
+sensor on the cap, `contact_data: sensor` in all 81 runs). This measures the API-1 reference alone; API-2's closed loop is
+measured in the benchmark below (E1).
+
+| group | requests | refused (`TARGET_UNREACHABLE`) | references | tracked | fell | contact |
+|---|---|---|---|---|---|---|
+| main (stand, x 0.30) | 105 | 48 | 57 (live 36, cache 21) | 57 | 0 | **19/57** |
+| depth (stand, x 0.25 / 0.35 / 0.40, z 1.1) | 9 | 3 | 6 | 6 | 0 | **0/6** |
+| walk-up (x 1.6) | 18 | 0 | 18 | 18 | 0 | **0/18** |
+| total | 132 | 51 | 81 | 81 | 0 | **19/81** |
+
+* Contact by height (main group, all y and seeds): z 0.9 **7/9**, z 1.0 **9/15**, z 1.1 **3/15**, z 1.2 **0/9**, z 1.3 **0/9**.
+  z 1.4 and 1.5 are refused at every y.
+* Pressing hand contact patch to the button face centre, minimum over the reference: stand median 47.2 mm (22.7 mm in
+  the runs with contact, 54.5 mm in the runs without); walk-up median 522.6 mm (SONIC does not track root position, so the
+  open-loop walk ends short of the button). 19 of the 44 stand runs without contact moved the cap, but less than the
+  5 mm threshold for 3 steps. The contact links were finger links (`*_hand_middle_1_link` 17, `*_hand_index_1_link` 2).
+
+**Pick grids, tracked** (API-2 pick, `scripts/orchestrator/pick_run.py --no-video`; API-1 serves the reference from the
+pick bank, `bank_only`; grasp = **attachment abstraction**, fixed Dex3 fingers).
+
+| task | requests | refused by API-1 | tracked | fell | attached | lifted >= 5 cm | picked (detector) |
+|---|---|---|---|---|---|---|---|
+| t061 side table pick (3 layouts x 3 spawn seeds) | 9 | 5 (`TARGET_UNREACHABLE` out_of_reach, after the approach walks ended out of reach) | 4 | 0 | 4 | 4 | **4/9** |
+| t062 ground pick, ball on a 0.36 m stand (3 positions x 2 seeds) | 6 | 0 | 6 | 0 | 1 | 1 | **1/6** |
+| t062 floor-level cells | 3 | 3 (`TARGET_UNREACHABLE` out_of_reach) | 0 | - | - | - | - |
+
+Picked runs lifted the object 0.26-0.29 m. The five t062 runs without attach failed at the grasp window (4) or with
+drift (1) (`failure_mode` of the pick detector).
+
+**Pick generation grid** (live API-1, K = 8, kinematic only, not tracked; `runs/motiongen/pick/v1`): 52 requests,
+30 references (side stand 8, side walk-up 6, top with the palm-down IK fallback 10, ground 6), 8 refused
+(`TARGET_UNREACHABLE`), 14 `NO_FEASIBLE_CANDIDATE` (top without the fallback 10: `grasp:not_top`; ground 4:
+`heading_too_large`, `ik:out_of_workspace`, `ik:carry_residual`, `pelvis_not_crouched`, `contact_error_exceeds_max`).
+
+**Sit / reach gaps.** One API-1 request per skill on this branch (`--stage gaps`), each refused before generation:
+
+| skill | API-1 answer | s |
+|---|---|---|
+| sit | `INVALID_REQUEST` no_pipeline (status unsupported) | 0.89 |
+| reach | `INVALID_REQUEST` no_pipeline (press pipeline with a hold: needs its own refine profile, no `press_hold` refine yet) | 0.66 |
+| kick_ball | `INVALID_REQUEST` no_pipeline (status unsupported) | 0.71 |
+| squat | resolved to `play_motion`, `INVALID_REQUEST` no_pipeline (not generated) | 0.73 |
+| punch | `UNKNOWN_SKILL` | 0.05 |
+
+**Timing split** (API-1 seconds per request, every grid above; `runs/eval/p2_per_cell/timing.json`):
+
+| served as | n | median | p90 | max |
+|---|---|---|---|---|
+| live generation | 104 | 95.3 | 137.7 | 234.4 |
+| cache hit (mirrored y > 0 press cells) | 21 | 0.089 | 0.302 | 0.479 |
+| bank hit (tracked picks) | 10 | 5.2 | 6.7 | 7.0 |
+| refusal | 69 | 0.051 | 0.713 | 1.551 |
+
+Live per skill (median): `press_button_stand` 133.1 s (n 42), `press_button` 76.1 s (18), `pick_side_table` 81.8 s (14),
+`pick_top_table` 79.4 s (20), `pick_ground` 115.7 s (10). Live includes the `NO_FEASIBLE_CANDIDATE` requests (they ran
+the full generation). Bank: `pick_side_table` median 2.9 s (n 4), `pick_ground` 5.8 s (6).
+
+**Benchmark asset fingerprints: recovered.** The frozen cell files pin the 037 workspace maps by
+`assets_sha256_16` {right: `972b40f63a3a127b`, left: `ca5d87ba2ec6c3b9`}. The copies on clifford
+(`assets/workspace/g1_29_{right,left}_rubber_hand_waist-fixed.npz`, 1332891 / 1332808 bytes) match both fingerprints,
+and `scripts/eval/build_protocol_cells.py --check` reports `v1: up to date` and `v2: up to date` (exit 0). The Bluesclues
+checkout, where the audit's check failed, holds a different build of the same two files (sha256 prefixes `f8046b297224fdb4`
+right, `038f1d9d014c0e01` left). Copying clifford's two files to a host restores the pinned inputs; no protocol amendment
+is needed. Bluesclues' files were not changed.
+
+```bash
+scripts/remote/clifford/run_job.sh <gpu> logs/p2_pick_grids.log bash -c 'for t in t061 t062; do .envs/sonic/bin/python \
+  scripts/orchestrator/pick_run.py --task $t --out runs/eval/p2_per_cell/pick/$t --no-video --run-timeout-s 900 --resume; done'
+scripts/remote/clifford/run_job.sh <gpu> logs/p2_track_press.log env PYTHONPATH=src .envs/sonic/bin/python \
+  scripts/eval/per_cell_table.py --stage track-press --out runs/eval/p2_per_cell
+.envs/sonic/bin/python scripts/eval/per_cell_table.py --stage gaps --out runs/eval/p2_per_cell
+.envs/sonic/bin/python scripts/eval/per_cell_table.py --stage table --out runs/eval/p2_per_cell
+.envs/sonic/bin/python scripts/eval/build_protocol_cells.py --check
+```
+
 ## Hint calibration: where the DreamControl target hint puts the robot hand (ticket 031.2)
 
 A grid sweep generated candidates at known hints and recorded the retargeted robot contact point before arm IK
