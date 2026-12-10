@@ -58,6 +58,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--max-replans", type=int, default=2, help="after a rejected step: re-plan with the user's note at most N times")
     ap.add_argument("--config", default=None, help="default configs/real/g1_real.yaml")
     ap.add_argument("--set", nargs="*", default=[], help="real-config overrides a.b=value (yaml values)")
+    ap.add_argument("--ask", choices=("on", "off"), default="on",
+                    help="on: Claude first decides question vs action; a question is answered from the head camera (real.ask)")
+    ap.add_argument("--grounder", default="owlv2", help="perception questions without the UI server: hsv | owlv2 | grounding_dino")
+    ap.add_argument("--sensor-cards", default="imu,joint_encoders", help="registry sensors shown after an answer ('' = none)")
+    ap.add_argument("--init", action="store_true", help="the read-only init checklist (real.init_check) instead of a command")
     return ap.parse_args(argv)
 
 
@@ -144,6 +149,140 @@ def real_capture(name: str, hosts: dict, log: Path, env: dict):
         return None, src, rc or 1, tail
     return load_capture(str(d / "rgbd.npz"), str(d / "lowstate.npz")), src, 0, tail
 
+
+def _lowstate_capture(c, rgbd: dict | None):
+    """A ``real.capture.Capture`` for the registry sensors: the dry run's synthetic stance, else one read-only
+    ``g1_task.sh capture-lowstate`` (rt/lowstate over ssh). Returns (capture | None, note)."""
+    import numpy as np
+
+    from agentic_humanoids.real.capture import load_capture, synthetic_capture
+
+    if c.a.dry_run:
+        return synthetic_capture(cfg=c.cfg), "dry run: synthetic stance"
+    d = REPO / "runs/real" / c.name
+    d.mkdir(parents=True, exist_ok=True)
+    rc, tail = _sh(["bash", "scripts/real/g1_task.sh", "capture-lowstate", c.name], c.log, c.env, timeout=60)
+    if rc != 0 or not (d / "lowstate.npz").exists():
+        return None, f"capture-lowstate exit {rc}: {tail}"[:300]
+    if rgbd is None:
+        rgbd = {k: getattr(synthetic_capture(cfg=c.cfg), k) for k in ("rgb", "depth_m", "K")}
+    np.savez_compressed(d / "rgbd.npz", rgb=rgbd["rgb"], depth_m=rgbd["depth_m"], K=rgbd["K"])
+    return load_capture(str(d / "rgbd.npz"), str(d / "lowstate.npz")), "rt/lowstate (ssh)"
+
+
+def sensor_cards(c, rgbd: dict | None) -> list:
+    """``sensor_call`` fields of the registry sensors in ``--sensor-cards`` (IMU, joints) over one lowstate read."""
+    names = [n.strip() for n in c.a.sensor_cards.split(",") if n.strip()]
+    if not names:
+        return []
+    from agentic_humanoids.orchestrator.sensor_calls import reading_sensor_call, sensor_call_fields
+    from agentic_humanoids.perception.sensors import SensorSuite
+    from agentic_humanoids.perception.sensors.real import real_sensor_context
+
+    cap, note = _lowstate_capture(c, rgbd)
+    if cap is None:
+        return [sensor_call_fields("read_sensor", "lowstate", "joint_states", backend="rt/lowstate", status="failed",
+                                   summary=f"no joint / IMU reading: {note}")]  # fmt: skip
+    suite = SensorSuite(real_sensor_context(cap, cfg=c.cfg, camera_stream=False))
+    return [reading_sensor_call(suite.read(n), f"read_{n}", c.run_dir) for n in names]
+
+
+def ask_perception(c):
+    """The perception service for questions: the UI server's (``AH_UI_URL``, models preloaded there), else in-process
+    (dry run: the recorded / synthetic frame; real: one rs_stream frame per question)."""
+    from agentic_humanoids.real.ask import HttpPerception, LocalPerception, grounder_for
+
+    url = os.environ.get("AH_UI_URL")
+    if url:
+        hp = HttpPerception(url)
+        if hp.describe().get("state") != "unreachable":
+            return hp
+    if c.a.dry_run:
+        cap, src = dry_capture(c.a, c.cfg)
+        rgbd = {"rgb": cap.rgb, "depth_m": cap.depth_m, "K": cap.K, "source": f"dry run: {src}"}
+
+        def cam():
+            return rgbd
+    else:
+        from agentic_humanoids.real.head_camera import grab_rs_rgbd
+
+        host, port = c.hosts.get("AH_ROBOT_RS_HOST"), int(c.hosts.get("AH_ROBOT_RS_PORT") or 5005)
+
+        def cam():
+            return None if not host else grab_rs_rgbd(host, port) | {"source": f"rs_stream {host}:{port}"}
+    return LocalPerception(cam, grounder_for(c.a.grounder, offline=False))
+
+
+def ask_asker(c):
+    """Claude (``agent.provider: claude_code``) with the image, else the keyword stand-in."""
+    from agentic_humanoids.real.ask import ClaudeAsker, KeywordAsker
+
+    ag = c.cfg.agent
+    if ag.provider != "claude_code":
+        return KeywordAsker()
+    from agentic_humanoids.agent.llm.claude_cli import ClaudeCliProvider
+
+    return ClaudeAsker(ClaudeCliProvider(command=ag.claude_command, model=ag.claude_model))
+
+
+def run_question(c) -> int | None:
+    """Claude looks at the head camera first: a question is answered here (``real.ask``; no motion, no approval);
+    returns None for an action (the caller plans it)."""
+    from agentic_humanoids.real.ask import answer_question
+
+    per = ask_perception(c)
+    seen: dict = {}
+    snap = per.snapshot
+
+    def snapshot():
+        fid, f = snap()
+        seen["rgbd"] = f
+        return fid, f
+
+    per.snapshot = snapshot
+    c.em.emit("session_state", state="running", detail=f"looking (perception {per.describe().get('where', '')})")
+    r = answer_question(c.a.instruction, per, ask_asker(c), c.em, c.run_dir, sensor_cards=lambda: sensor_cards(c, seen.get("rgbd")))
+    if r["intent"] == "action":
+        return None
+    (c.run_dir / "answer.json").write_text(json.dumps(r, indent=1, default=str))
+    ok = r["intent"] == "question"
+    c.ev.finish({"headline": r["answer"][:300]}, "done" if ok else "no_frame", ok)
+    print(f"ui_run: question {c.name}: {r['answer'][:200]}")
+    return 0 if ok else 1
+
+
+def run_init_checks(c) -> int:
+    """The read-only init checklist (``real.init_check``): network, head camera (starts rs_stream_server on PC2 if
+    needed), joints + IMU, hands (reads), perception models (the UI server's), controller status."""
+    from agentic_humanoids.perception.sensors.config import default_sensors_config
+    from agentic_humanoids.real.ask import HttpPerception
+    from agentic_humanoids.real.init_check import run_init
+
+    scfg = default_sensors_config()
+    url = os.environ.get("AH_UI_URL")
+    per = ask_perception(c) if url or c.a.dry_run else None
+
+    def frame():
+        if c.a.dry_run:
+            return per.snapshot()[1] if per is not None else None
+        from agentic_humanoids.real.head_camera import grab_rs_rgbd
+
+        return grab_rs_rgbd(c.hosts["AH_ROBOT_RS_HOST"], int(c.hosts.get("AH_ROBOT_RS_PORT") or 5005))
+
+    def hand_cards():
+        from agentic_humanoids.orchestrator.sensor_calls import reading_sensor_call
+        from agentic_humanoids.perception.sensors import SensorSuite
+        from agentic_humanoids.perception.sensors.real import real_sensor_context
+
+        suite = SensorSuite(real_sensor_context(None, hands=True, cfg=c.cfg, camera_stream=False))
+        return [reading_sensor_call(suite.read(n), f"read_{n}", c.run_dir) for n in ("hand_angles", "hand_force")]
+
+    lidar = (scfg.sensors.get("lidar").real or {}).get("host") if scfg.sensors.get("lidar") else None
+    status = HttpPerception(url).describe if url else None
+    r = run_init(c, lowstate_cards=lambda: sensor_cards(c, None), frame=frame, perception_status=status,
+                 hand_cards=hand_cards, lidar_host=lidar)  # fmt: skip
+    print(f"ui_run: init {c.name}: " + ", ".join(f"{s['step']} {s['status']}" for s in r["steps"]))
+    return 0 if r["ok"] else 1
 
 
 class Ctx:
@@ -270,8 +409,13 @@ def run_action(c: Ctx) -> int:
 
 
 def run_instruction(c: Ctx) -> int:
-    """Capture -> plan (Claude, API-1, checks, sim gate) -> execute; a rejection re-plans with the user's note."""
+    """Question -> answered from the head camera (``run_question``); action: capture -> plan (Claude, API-1, checks,
+    sim gate) -> execute; a rejection re-plans with the user's note."""
     a, ev, em, name, approval = c.a, c.ev, c.em, c.name, c.approval
+    if a.ask == "on":
+        rq = run_question(c)
+        if rq is not None:
+            return rq
     src_txt = "dry run (recorded / synthetic frame)" if a.dry_run else "head D435i frame (rs_stream / cam_stream) + rt/lowstate"
     ok, note = approval.ask("capture", {"source": src_txt}, "read the head camera and the joint / IMU state",
                             {"next": "perceive: HSV grounder + table plane on the frame, robot pose from the feet + IMU"})  # fmt: skip
@@ -350,6 +494,8 @@ def main(argv: list[str] | None = None) -> int:
     ev = RealRunEvents(em, run_dir, cfg, approval=approval)
     c = Ctx(a, em, ev, approval, cfg, hosts, env, run_dir / "steps.log", run_dir)
     try:
+        if a.init:
+            return run_init_checks(c)
         return run_action(c) if a.action else run_instruction(c)
     except Exception as e:  # noqa: BLE001 - close the run for the page, then fail
         import traceback

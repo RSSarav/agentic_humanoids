@@ -31,7 +31,7 @@ from typing import Any
 
 import numpy as np
 
-__all__ = ["StreamHeadCamera", "RsStreamHeadCamera", "ReplayHeadCamera", "head_camera", "encode_jpeg", "load_frames",
+__all__ = ["StreamHeadCamera", "RsStreamHeadCamera", "SwitchableHeadCamera", "ReplayHeadCamera", "head_camera", "encode_jpeg", "load_frames",
            "grab_rs_rgbd", "read_rs_header", "read_rs_frame", "decode_rs_frame"]
 
 
@@ -366,6 +366,64 @@ class RsStreamHeadCamera:
         Example: see the class docstring.
         """
         self._stop.set()
+
+
+class SwitchableHeadCamera:
+    """The panel's camera across the header's Dry run / Real robot switch: the dry-run frames, or the robot camera
+    (made on the first switch to real by ``real_factory``; a factory error is shown as the camera's error).
+
+    Example:
+        >>> cam = SwitchableHeadCamera(lambda: ReplayHeadCamera(load_frames(None)), lambda: (_ for _ in ()).throw(ValueError("no host")), True)
+        >>> cam.describe()["dry_run"], cam.latest_jpeg()[:2]
+        (True, b'\\xff\\xd8')
+        >>> cam.set_dry_run(False); cam.latest_jpeg(), cam.describe()["error"]
+        (None, 'no host')
+    """
+
+    def __init__(self, dry_factory: Any, real_factory: Any, dry_run: bool) -> None:
+        self._dry_f, self._real_f = dry_factory, real_factory
+        self._dry: Any = None
+        self._real: Any = None
+        self.error: str | None = None
+        self.dry_run = True
+        self.set_dry_run(dry_run)
+
+    def set_dry_run(self, dry_run: bool) -> None:
+        """Switch source (the robot camera is kept once made: switching back is instant)."""
+        self.dry_run = bool(dry_run)
+        try:
+            if self.dry_run and self._dry is None:
+                self._dry = self._dry_f()
+            if not self.dry_run and self._real is None:
+                self._real = self._real_f()
+            self.error = None
+        except Exception as e:  # noqa: BLE001 - shown on the panel
+            self.error = str(e)[:300]
+
+    @property
+    def cur(self) -> Any:
+        """The active camera (None when it could not be made)."""
+        return self._dry if self.dry_run else self._real
+
+    def latest_jpeg(self) -> bytes | None:
+        """See :class:`RsStreamHeadCamera`."""
+        return None if self.cur is None else self.cur.latest_jpeg()
+
+    def latest_rgbd(self) -> dict[str, Any] | None:
+        """See :class:`RsStreamHeadCamera`."""
+        return None if self.cur is None else self.cur.latest_rgbd()
+
+    def describe(self) -> dict[str, Any]:
+        """The active camera's description (or the error that kept it from starting)."""
+        if self.cur is None:
+            return {"source": "none", "error": self.error, "dry_run": self.dry_run}
+        return self.cur.describe() | {"dry_run": self.dry_run}
+
+    def close(self) -> None:
+        """Close both."""
+        for c in (self._dry, self._real):
+            if c is not None:
+                c.close()
 
 
 def head_camera(dry_run: bool, url: str | None = None, frames_dir: str | Path | None = None, fps: float = 5.0,

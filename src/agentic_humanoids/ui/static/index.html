@@ -27,6 +27,8 @@
     </div>
     <div class="controls">
       <span id="job-info" class="small muted mono"></span>
+      <button id="btn-mode" class="mode-toggle hidden" title="switch between the dry run (no robot) and the real robot; switching to the robot runs the read-only init checks">Mode: DRY RUN</button>
+      <button id="btn-reinit" class="hidden" title="run the read-only robot checks again (network, head camera, joints + IMU, hands, perception models, controller status)">Re-init</button>
       <button id="btn-approval" class="approval-toggle hidden" title="approval mode: the run waits for Approve / Reject before every execution step">Approval: ON</button>
       <button id="btn-stop" class="danger hidden" title="kill this run's job (only that job)">Stop run</button>
       <button id="btn-play" title="pause / play the replay">pause</button>

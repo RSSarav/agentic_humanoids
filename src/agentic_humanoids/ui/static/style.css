@@ -174,6 +174,8 @@ table.nums td { padding: 1px 0; word-break: break-word; }
 .approval-row input { flex: 1; min-width: 160px; }
 .approval-toggle { font-weight: 600; }
 .approval-toggle.on { background: #f08c00; color: #fff; border-color: #f08c00; }
+.mode-toggle { font-weight: 700; }
+.mode-toggle.real { background: #c92a2a; color: #fff; border-color: #c92a2a; }
 .quick-actions { display: flex; gap: 6px; margin-bottom: 6px; flex-wrap: wrap; }
 .quick-actions button.quick { font-size: 12px; }
 .chat-sep { align-self: stretch; text-align: center; font-size: 11px; color: var(--muted); border-top: 1px dashed var(--line); padding-top: 4px; }

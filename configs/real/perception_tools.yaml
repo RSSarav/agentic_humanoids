@@ -1,0 +1,32 @@
+# Perception primitive tools of the live real-G1 UI (src/agentic_humanoids/real/ask.py). Claude calls them one at a time
+# on the head-camera frame it is looking at; each call is one card in the chat. Names, texts and arguments are what
+# Claude sees, verbatim. They work on any phrase (open-vocabulary detector); nothing here is specific to an object.
+# The frame: the newest rs_stream frame when the question starts (one frame per question, so ids stay valid).
+# 3D: camera frame (OpenCV: x right, y down, z forward, metres), from the D435i's aligned depth.
+max_steps: 8                 # tool calls per question before Claude must answer
+defaults:
+  max_n: 3                   # detections returned by detect / locate unless the call asks for another number
+  min_score: 0.10            # detections below this score are dropped
+  mad_k: 3.0                 # deproject: depth outliers beyond mad_k robust sigmas of the mask median are dropped
+  min_points: 5              # deproject: fewer valid depth pixels than this -> no 3D point
+tools:
+  detect:
+    description: "Open-vocabulary 2D detection on the current head-camera frame: boxes [x0, y0, x1, y1] (pixels) and scores 0-1 for a short noun phrase (e.g. 'bottle', 'red cup'). Returns det ids for segment."
+    arguments: {phrase: {type: string}, max_n: {type: integer}}
+    required: [phrase]
+  segment:
+    description: "Pixel mask of one detection (SAM 2.1 prompted with its box; the inner box when SAM fails). Returns a mask id for deproject / colour_of and the mask area in pixels."
+    arguments: {det_id: {type: string}}
+    required: [det_id]
+  deproject:
+    description: "3D point of a mask from the aligned depth: median of its valid depth pixels in the camera frame (x right, y down, z forward, metres), its distance from the camera and the valid-depth fraction."
+    arguments: {mask_id: {type: string}}
+    required: [mask_id]
+  colour_of:
+    description: "Dominant colour name of a mask's pixels (red, orange, yellow, green, blue, purple, white, grey, black, brown, ...)."
+    arguments: {mask_id: {type: string}}
+    required: [mask_id]
+  locate:
+    description: "detect + segment + deproject + colour_of in one call for a phrase: per detection its box, score, mask id, 3D point, distance and colour. Use it for 'can you see / where is' questions."
+    arguments: {phrase: {type: string}, max_n: {type: integer}}
+    required: [phrase]

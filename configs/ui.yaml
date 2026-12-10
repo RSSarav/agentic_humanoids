@@ -237,7 +237,15 @@ real:                       # --real (live real-G1 page; python -m agentic_human
   dry_run_frames: ""        # dry run: folder of recorded rgbd.npz (+ lowstate.npz) or .jpg frames; "" = the synthetic scene
   stop_grace_s: 10.0        # Stop: SIGTERM to the run's process group, SIGKILL after this
   max_instruction_chars: 500
-  example: "touch the orange box"       # placeholder of the chat box
+  example: "can you see the bottle?"    # placeholder of the chat box
+  init_on_switch: true      # header switch Dry run -> Real robot runs the read-only init checklist (real.init_check); also "Re-init"
+  ask:                      # perception questions (real.ask): Claude calls detect / segment / deproject / colour_of / locate
+    enabled: true           #   (configs/real/perception_tools.yaml) on the live head-camera frame; an action goes to the planner
+    grounder: owlv2         # owlv2 | grounding_dino (+ SAM 2.1, configs/perception.yaml learned) | hsv (colour only, no model)
+    preload: true           # load the detector + SAM on the GPU when the server starts (first question is not slow)
+    hf_offline: false       # false: download the weights into the Hugging Face cache on first start
+    device: cuda
+    sensor_cards: [imu, joint_encoders]   # registry sensors (configs/sensors.yaml) shown after each answer (one rt/lowstate read)
 skills:                    # how the page labels each tool call (the project's wording): Claude orchestrates by calling skills
   kinds:                    # kind -> label and what does the work
     perception: {label: "perception skill", how: "the perception backend reports the scene graph"}
@@ -251,6 +259,11 @@ skills:                    # how the page labels each tool call (the project's w
     get_state: {kinds: [state], detail: "what is held and what was placed where"}
     locate: {kinds: [perception], detail: "camera: find the object a text describes (mask -> 3D point), returns a located id"}
     inspect: {kinds: [perception], detail: "camera: crop around an object and ask a vision model a yes/no question"}
+    look: {kinds: [perception], detail: "real robot: grab the head-camera frame a question is answered on"}
+    detect: {kinds: [perception], detail: "camera: open-vocabulary boxes + scores for a phrase (OWLv2 / Grounding DINO)"}
+    segment: {kinds: [perception], detail: "camera: SAM 2.1 mask of one detection box"}
+    deproject: {kinds: [perception], detail: "depth: 3D point of a mask in the camera frame (aligned D435i depth)"}
+    colour_of: {kinds: [perception], detail: "camera: dominant colour of a mask"}
     read_camera: {kinds: [perception], detail: "head RGB-D camera: size, depth range, valid depth (configs/sensors.yaml)"}
     read_lidar: {kinds: [perception], detail: "head LiDAR: nearest obstacle per direction + top-down plot"}
     read_imu: {kinds: [perception], detail: "pelvis + torso IMU: roll / pitch / tilt, angular rate, stable flag"}

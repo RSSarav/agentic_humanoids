@@ -52,8 +52,11 @@ def real_argv(cfg: RealUIConfig, root: Path, req: RunRequest, run_dir: Path, *, 
 
     Example:
         >>> a = real_argv(RealUIConfig(), Path("/r"), RunRequest(instruction="--help; rm -rf x"), Path("/r/runs/real/ui_1"), dry_run=True)
-        >>> a[1:], a[0] == sys.executable
-        (['/r/scripts/real/ui_run.py', '--instruction=--help; rm -rf x', '--out', '/r/runs/real/ui_1', '--execute', 'push', '--approval', 'on', '--dry-run'], True)
+        >>> a[1:9], a[9:], a[0] == sys.executable  # doctest: +NORMALIZE_WHITESPACE
+        (['/r/scripts/real/ui_run.py', '--instruction=--help; rm -rf x', '--out', '/r/runs/real/ui_1', '--execute', 'push', '--approval', 'on'],
+         ['--ask', 'on', '--grounder', 'owlv2', '--sensor-cards', 'imu,joint_encoders', '--dry-run'], True)
+        >>> "--init" in real_argv(RealUIConfig(), Path("/r"), RunRequest(instruction="Init", action="init"), Path("/x"), dry_run=False)
+        True
     """
     py = cfg.python or sys.executable
     if cfg.python and not Path(py).is_absolute():
@@ -61,8 +64,12 @@ def real_argv(cfg: RealUIConfig, root: Path, req: RunRequest, run_dir: Path, *, 
     on = cfg.approval_default if approval is None else approval
     argv = [py, str(root / cfg.script), f"--instruction={req.instruction}", "--out", str(run_dir), "--execute", cfg.execute,
             "--approval", "on" if on else "off"]
-    if req.action:  # a quick-action button: --action <name> (the label is the chat text)
+    if req.action == "init":  # the read-only init checklist (header switch to Real robot / Re-init)
+        argv.append("--init")
+    elif req.action:  # a quick-action button: --action <name> (the label is the chat text)
         argv += ["--action", req.action]
+    ask = cfg.ask
+    argv += ["--ask", "on" if ask.enabled else "off", "--grounder", ask.grounder, "--sensor-cards", ",".join(ask.sensor_cards)]
     if dry_run:
         argv.append("--dry-run")
         if frames:
@@ -94,6 +101,19 @@ class RealLauncher:
         self.procs: dict[str, Any] = {}
         self.last_argv: list[str] = []
         self.approval_on = cfg.approval_default  # the page's toggle (ui.server POST /api/approval_mode)
+        self.ui_url: str | None = None  # this server's URL, given to each run as AH_UI_URL (perception service)
+        self.camera: Any = None  # real.head_camera.SwitchableHeadCamera: follows the Dry run / Real robot switch
+
+    def set_dry_run(self, dry_run: bool) -> None:
+        """The header switch (``POST /api/mode``): the next runs (and the head-camera panel) use the robot or not.
+
+        Example:
+            >>> L = RealLauncher(RealUIConfig(), dry_run=True); L.set_dry_run(False); L.dry_run, L.status_extra()["real"]["dry_run"]
+            (False, False)
+        """
+        self.dry_run = bool(dry_run)
+        if self.camera is not None and hasattr(self.camera, "set_dry_run"):
+            self.camera.set_dry_run(self.dry_run)
 
     def _frames(self) -> str | None:
         f = self.cfg.dry_run_frames
@@ -116,6 +136,8 @@ class RealLauncher:
         argv = real_argv(self.cfg, self.root, req, run_dir, dry_run=self.dry_run, frames=self._frames(), approval=self.approval_on)
         self.last_argv = argv
         env = dict(os.environ, AH_ROOT=str(self.root), PYTHONPATH=str(self.root / "src"), PYTHONUNBUFFERED="1")
+        if self.ui_url:
+            env["AH_UI_URL"] = self.ui_url
         try:
             with log.open("w") as fh:
                 p = self.popen(argv, cwd=str(self.root), env=env, stdout=fh, stderr=subprocess.STDOUT,
@@ -197,5 +219,5 @@ class RealLauncher:
         """
         return {"real": {"dry_run": self.dry_run, "execute": "none (dry run)" if self.dry_run else self.cfg.execute,
                          "sim_gate": self.cfg.sim_gate and not self.dry_run, "runs_subdir": self.cfg.runs_subdir,
-                         "approval": self.approval_on, "actions": self.actions()},
+                         "approval": self.approval_on, "actions": self.actions(), "ask": self.cfg.ask.enabled},
                 "example": self.cfg.example, "max_instruction_chars": self.cfg.max_instruction_chars}  # fmt: skip

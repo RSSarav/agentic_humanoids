@@ -996,6 +996,30 @@ if (typeof document !== "undefined") (function page() {
       if (r.ok) { h.real.approval = (await r.json()).approval; showApprovalToggle(h); }
     };
   }
+  function showModeSwitch(h) {  // Dry run <-> Real robot (POST /api/mode); to the robot: the init checklist runs
+    const b = $("btn-mode"), ri = $("btn-reinit");
+    if (!h.real) { b.classList.add("hidden"); ri.classList.add("hidden"); return; }
+    b.classList.remove("hidden"); ri.classList.remove("hidden");
+    b.textContent = "Mode: " + (h.real.dry_run ? "DRY RUN" : "REAL ROBOT");
+    b.classList.toggle("real", !h.real.dry_run);
+    b.disabled = ri.disabled = !!h.busy;
+    b.onclick = async () => {
+      const to = !h.real.dry_run;
+      if (!to && !confirm("Switch to the REAL ROBOT? The read-only init checks run now (no motion; motion still needs approval).")) return;
+      const r = await fetch("/api/mode", { method: "POST", headers: { "Content-Type": "application/json", "X-AH-UI": "1" }, body: JSON.stringify({ dry_run: to }) });
+      const body = await r.json();
+      if (!r.ok) { $("composer-error").textContent = body.error || ("switch failed (" + r.status + ")"); return; }
+      h.real.dry_run = body.dry_run;
+      const img = $("headcam-img"); img.src = "/real/camera.mjpg?t=" + Date.now();
+      if (body.init && body.init.job) { stats.runs.push(body.init.job); await beginRun(); } else { refreshHarness(); }
+    };
+    ri.onclick = async () => {
+      const r = await fetch("/api/init", { method: "POST", headers: { "X-AH-UI": "1" } });
+      const body = await r.json();
+      if (!r.ok) { $("composer-error").textContent = body.error || ("init failed (" + r.status + ")"); return; }
+      stats.runs.push(body.job); await beginRun();
+    };
+  }
   function setupHeadCamera(cam) {  // the robot head camera, all the time (not only at perception steps)
     const p = $("headcam-panel");
     if (!cam) { p.classList.add("hidden"); return; }
@@ -1265,6 +1289,7 @@ if (typeof document !== "undefined") (function page() {
     $("job-info").textContent = jobLine(h);
     for (const b of $("quick-actions").querySelectorAll("button")) b.disabled = h.busy;
     showApprovalToggle(h);
+    showModeSwitch(h);
   }
   async function refreshHarness() {
     try {

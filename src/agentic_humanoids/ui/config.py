@@ -20,7 +20,7 @@ from pydantic import Field, model_validator
 
 from agentic_humanoids.schemas.base import AHModel
 
-__all__ = ["ServerConfig", "ReplayConfig", "LiveConfig", "CanvasConfig", "HarnessConfig", "RealUIConfig", "SkillKind", "ToolLabel",
+__all__ = ["ServerConfig", "ReplayConfig", "LiveConfig", "CanvasConfig", "HarnessConfig", "RealUIConfig", "RealAskConfig", "SkillKind", "ToolLabel",
            "SkillsConfig", "UIConfig", "load_ui_config"]
 
 
@@ -149,12 +149,29 @@ class HarnessConfig(AHModel):
         return self
 
 
+class RealAskConfig(AHModel):
+    """``real.ask``: perception questions on the head camera (``real.ask``; primitives in
+    ``configs/real/perception_tools.yaml``).
+
+    Example:
+        >>> a = RealAskConfig(); a.grounder, a.preload, a.sensor_cards
+        ('owlv2', True, ['imu', 'joint_encoders'])
+    """
+
+    enabled: bool = True
+    grounder: Literal["owlv2", "grounding_dino", "hsv"] = "owlv2"
+    preload: bool = True
+    hf_offline: bool = False
+    device: str = "cuda"
+    sensor_cards: list[str] = Field(default_factory=lambda: ["imu", "joint_encoders"])
+
+
 class RealUIConfig(AHModel):
     """``real`` block: the live real-G1 page (``--real``; :mod:`agentic_humanoids.ui.real_launcher`).
 
     Example:
-        >>> r = RealUIConfig(); r.script, r.execute, r.camera_fps, r.runs_subdir
-        ('scripts/real/ui_run.py', 'push', 5.0, 'runs/real')
+        >>> r = RealUIConfig(); r.script, r.execute, r.camera_fps, r.runs_subdir, r.ask.grounder
+        ('scripts/real/ui_run.py', 'push', 5.0, 'runs/real', 'owlv2')
     """
 
     python: str = ""
@@ -172,6 +189,8 @@ class RealUIConfig(AHModel):
     stop_grace_s: float = Field(default=10.0, ge=0.0, allow_inf_nan=False)
     max_instruction_chars: int = Field(default=500, ge=1)
     example: str = "touch the orange box"
+    init_on_switch: bool = True
+    ask: RealAskConfig = Field(default_factory=RealAskConfig)
 
 
 class SkillKind(AHModel):

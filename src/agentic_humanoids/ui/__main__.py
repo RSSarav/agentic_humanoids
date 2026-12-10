@@ -66,8 +66,9 @@ def main(argv: list[str] | None = None) -> int:
     import uvicorn
 
     if a.real:
+        from agentic_humanoids.real.ask import PerceptionService, grounder_for
         from agentic_humanoids.real.config import load_hosts
-        from agentic_humanoids.real.head_camera import head_camera
+        from agentic_humanoids.real.head_camera import SwitchableHeadCamera, head_camera
         from agentic_humanoids.ui.harness import Harness
         from agentic_humanoids.ui.real_launcher import RealLauncher
 
@@ -76,16 +77,27 @@ def main(argv: list[str] | None = None) -> int:
         url = hosts.get("AH_ROBOT_CAM_URL") or None
         rs = (hosts.get("AH_ROBOT_RS_HOST", ""), int(hosts.get("AH_ROBOT_RS_PORT") or 5005))
         frames = rc.dry_run_frames or None
-        try:
-            cam = head_camera(a.dry_run, url, frames, rc.camera_fps, rc.camera_jpeg_quality, rs=rs)
-        except ValueError as e:
-            print(f"ui: {e} (or start with --dry-run)", file=sys.stderr)
+
+        def real_cam():
+            c = head_camera(False, url, frames, rc.camera_fps, rc.camera_jpeg_quality, rs=rs)
+            c.stale_s = rc.camera_stale_s
+            return c
+
+        cam = SwitchableHeadCamera(lambda: head_camera(True, url, frames, rc.camera_fps, rc.camera_jpeg_quality), real_cam, a.dry_run)
+        if not a.dry_run and cam.cur is None:
+            print(f"ui: {cam.error} (or start with --dry-run)", file=sys.stderr)
             return 2
-        if not a.dry_run:
-            cam.stale_s = rc.camera_stale_s
-        app = create_app(cfg=cfg, harness=Harness(cfg, RealLauncher(rc, dry_run=a.dry_run)), head_camera=cam)
+        launcher = RealLauncher(rc, dry_run=a.dry_run)
+        launcher.camera, launcher.ui_url = cam, f"http://127.0.0.1:{port}"
+        perception = None
+        if rc.ask.enabled:  # the models load once here (rc.ask.preload: at start, in the background)
+            perception = PerceptionService(cam, grounder_for(rc.ask.grounder, offline=rc.ask.hf_offline, device=rc.ask.device))
+            if rc.ask.preload:
+                perception.preload()
+        app = create_app(cfg=cfg, harness=Harness(cfg, launcher), head_camera=cam, perception=perception)
         print(f"ui: real G1 page ({'DRY RUN: no robot, ' + cam.describe()['source'] + ' frames' if a.dry_run else 'head camera ' + cam.describe()['source']}; "
-              f"after a ready plan: {'nothing sent' if a.dry_run else rc.execute}) at http://{host}:{port}", flush=True)  # fmt: skip
+              f"after a ready plan: {'nothing sent' if a.dry_run else rc.execute}; perception {rc.ask.grounder if rc.ask.enabled else 'off'}"
+              f"{' (loading in the background)' if perception is not None and rc.ask.preload else ''}) at http://{host}:{port}", flush=True)  # fmt: skip
         uvicorn.run(app, host=host, port=port, log_level="warning")
         return 0
     if a.harness:
