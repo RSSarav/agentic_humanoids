@@ -3,8 +3,8 @@
 - every skill the agent sees (registry, plan tools, loop tools) is a catalogue entry, and its text/semantics are the
   catalogue's;
 - every executor kind API-2 dispatches on is the catalogue's ``executor.kind`` (and is a registered kind);
-- the values equal the frozen snapshot of origin/main before G1 (``tests/fixtures/agent/g1_main_snapshot.json``): the
-  tool texts Claude used in the Isaac sort runs are unchanged. The documented differences are listed below.
+- the values equal the frozen snapshot of origin/main before G1 merged (``tests/fixtures/agent/g1_main_snapshot.json``,
+  main 83df310 incl. M3 free_motion): the tool texts Claude used in the Isaac sort runs are unchanged. The documented differences are listed below.
 """
 
 from __future__ import annotations
@@ -101,8 +101,8 @@ def test_agent_view_equals_main_before_g1():
     assert catalogue_text(reg) == SNAP["catalogue_text_all_skills"]
 
 
-@pytest.mark.parametrize("name", ["loop_tools_isaac_sort", "loop_tools_with_wrist", "loop_tools_default",
-                                  "plan_tools_p0", "plan_tools_all_skills"])
+@pytest.mark.parametrize("name", ["loop_tools_isaac_sort", "loop_tools_with_wrist", "loop_tools_with_free_motion",
+                                  "loop_tools_default", "plan_tools_p0", "plan_tools_all_skills"])
 def test_tool_texts_equal_main_before_g1(name):
     """The tools Claude saw (Isaac sort: pick hand, place release options, return_to_ready, shift_stance) are identical."""
     g = FakeSortExecutor().perceive()
@@ -113,6 +113,9 @@ def test_tool_texts_equal_main_before_g1(name):
         cfg = load_loop_config(yaml.safe_load((REPO / "configs/orchestrator_pick.yaml").read_text())["sort"]["agent"]["loop_set"]).tools
         cfg = cfg.model_copy(update={"skills": ["rotate_wrist", "pick_side_table", "place", "return_to_ready", "shift_stance"]})
         tools = derive_tools(reg_all, g, cfg, "anthropic")
+    elif name == "loop_tools_with_free_motion":   # M3: the free_motion(text) loop tool (semantics now in skills.yaml)
+        cfg = load_loop_config(yaml.safe_load((REPO / "configs/orchestrator_pick.yaml").read_text())["sort"]["agent"]["loop_set"]).tools
+        tools = derive_tools(reg_all, g, cfg.model_copy(update={"skills": ["pick_side_table", "place", "free_motion"]}), "anthropic")
     elif name == "loop_tools_default":
         tools = derive_tools(reg_all, g, load_loop_config().tools, "anthropic")
     else:

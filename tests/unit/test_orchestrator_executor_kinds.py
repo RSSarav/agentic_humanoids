@@ -28,7 +28,8 @@ def _result(req, status=ExecutionStatus.SUCCEEDED, **metrics):
 
 def test_config_maps_every_builtin_skill_to_a_registered_kind():
     cfg = load_executors_config()
-    assert {"press_button", "pick_side_table", "place", "walk_to", "play_motion", "return_to_ready"} <= set(mapped_skills(cfg))
+    assert {"press_button", "pick_side_table", "place", "walk_to", "play_motion", "return_to_ready", "free_motion"} <= set(mapped_skills(cfg))
+    assert kind_for_skill("free_motion", cfg)[0].name == "free_motion"  # M3, from the catalogue entry (G1)
     for sid in mapped_skills(cfg):
         assert kind_for_skill(sid, cfg)[0].name in executor_kinds()
     assert kind_for_skill("place", cfg)[0].name == "engineered_place"

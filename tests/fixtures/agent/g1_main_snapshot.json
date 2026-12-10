@@ -1,5 +1,5 @@
 {
- "_about": "Frozen from origin/main 5a8f94f before ticket G1 (scratch snapshot script: agent registry fields, plan/loop tool texts in anthropic format on the FakeSortExecutor scene, API-2 dispatch outcomes, ready numbers). tests/unit/test_skill_catalogue_single_source.py compares the catalogue-derived values against it.",
+ "_about": "Frozen from origin/main 83df310 before ticket G1 merged (first frozen at 5a8f94f; refreshed after main gained M3 free_motion, whose entries are the only change): agent registry fields, plan/loop tool texts in anthropic format on the FakeSortExecutor scene (incl. a loop tool set with free_motion), API-2 dispatch outcomes, ready numbers. tests/unit/test_skill_catalogue_single_source.py compares the catalogue-derived values against it.",
  "catalogue_text_all_skills": "- press_button: Walk up to a wall button (about 1.4 to 1.8 m ahead) and press it with the right hand. accepts=['button'] requires=['standing', 'hand_free', 'visible($obj)', 'reachable($obj)'] effects=['pressed($obj)'] slow_down_factor=[1.0, 3.0]\n- press_button_stand: Stand in place and press a nearby wall button (about 0.35 to 0.45 m in front) with the right hand. accepts=['button'] requires=['standing', 'hand_free', 'visible($obj)', 'reachable($obj)'] effects=['pressed($obj)'] slow_down_factor=[1.0, 3.0]\n- reach: Reach the right hand to a point and hold. accepts=['*'] requires=['standing', 'hand_free', 'visible($obj)', 'reachable($obj)'] effects=['reached($obj)'] slow_down_factor=[1.0, 3.0]\n- kick_ball: Kick a ball with the right foot. accepts=['ball'] requires=['standing', 'visible($obj)', 'reachable($obj)'] effects=['kicked($obj)'] slow_down_factor=[1.0, 3.0]\n- sit: Walk to a chair and sit. accepts=['chair'] requires=['standing', 'visible($obj)', 'reachable($obj)'] effects=['seated', '!standing'] slow_down_factor=[1.0, 3.0]\n- pick_side_table: Walk to a side table and pick up a cup. accepts=['mug', 'ball', 'bottle'] requires=['standing', 'hand_free', 'visible($obj)', 'reachable($obj)'] effects=['holding($obj)'] slow_down_factor=[1.0, 3.0]\n- pick_top_table: Pick from the top of a table. accepts=['mug', 'ball', 'bottle', 'box'] requires=['standing', 'hand_free', 'visible($obj)', 'reachable($obj)'] effects=['holding($obj)'] slow_down_factor=[1.0, 3.0]\n- pick_ground: Pick an object from the ground. accepts=['ball', 'mug', 'bottle', 'box'] requires=['standing', 'hand_free', 'visible($obj)'] effects=['holding($obj)'] slow_down_factor=[1.0, 3.0]\n- play_motion: Play one of the shipped whole-body example clips (dance, macarena, squat, lunge, kick, one-leg jump, walk in a circle) from a standing start; no object, chosen by clip name. accepts=[] requires=['standing'] effects=[] slow_down_factor=[1.0, 1.0]\n- place: Place the held object into a container (basket/box/bin) in front of the robot, then release it. accepts=['basket', 'box', 'bin'] requires=['standing', 'holding(*)', 'visible($obj)', 'reachable($obj)'] effects=['in($held,$obj)', '!holding($held)'] slow_down_factor=[1.0, 3.0]",
  "catalogue_text_p0": "- press_button: Walk up to a wall button (about 1.4 to 1.8 m ahead) and press it with the right hand. accepts=['button'] requires=['standing', 'hand_free', 'visible($obj)', 'reachable($obj)'] effects=['pressed($obj)'] slow_down_factor=[1.0, 3.0]\n- press_button_stand: Stand in place and press a nearby wall button (about 0.35 to 0.45 m in front) with the right hand. accepts=['button'] requires=['standing', 'hand_free', 'visible($obj)', 'reachable($obj)'] effects=['pressed($obj)'] slow_down_factor=[1.0, 3.0]\n- play_motion: Play one of the shipped whole-body example clips (dance, macarena, squat, lunge, kick, one-leg jump, walk in a circle) from a standing start; no object, chosen by clip name. accepts=[] requires=['standing'] effects=[] slow_down_factor=[1.0, 1.0]",
  "dispatch": {
@@ -15,6 +15,23 @@
     null,
     "INVALID_REQUEST",
     "skill_not_executable"
+   ]
+  },
+  "free_motion": {
+   "kind": [
+    "free_motion",
+    {}
+   ],
+   "none": [
+    null,
+    "INVALID_REQUEST",
+    "missing_text"
+   ],
+   "path": "free_motion",
+   "tgt": [
+    null,
+    "INVALID_REQUEST",
+    "missing_text"
    ]
   },
   "grab the cup": {
@@ -588,6 +605,162 @@
     "type": "object"
    },
    "name": "shift_stance"
+  },
+  {
+   "description": "The instruction is fulfilled: stop and summarise in one sentence.",
+   "input_schema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "properties": {
+     "summary": {
+      "minLength": 1,
+      "type": "string"
+     }
+    },
+    "required": [
+     "summary"
+    ],
+    "type": "object"
+   },
+   "name": "done"
+  },
+  {
+   "description": "The instruction cannot be fulfilled: stop and say why.",
+   "input_schema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "properties": {
+     "reason": {
+      "minLength": 1,
+      "type": "string"
+     },
+     "reason_code": {
+      "enum": [
+       "no_matching_skill",
+       "no_matching_object",
+       "out_of_workspace",
+       "skill_not_enabled",
+       "unsafe_request"
+      ],
+      "type": "string"
+     }
+    },
+    "required": [
+     "reason"
+    ],
+    "type": "object"
+   },
+   "name": "report_infeasible"
+  }
+ ],
+ "loop_tools_with_free_motion": [
+  {
+   "description": "Look at the scene again; returns the scene graph (object ids, classes, colours, positions in robot_base metres, x forward, y left, z up).",
+   "input_schema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "properties": {},
+    "type": "object"
+   },
+   "name": "perceive"
+  },
+  {
+   "description": "What the robot holds and which objects were placed in which container.",
+   "input_schema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "properties": {},
+    "type": "object"
+   },
+   "name": "get_state"
+  },
+  {
+   "description": "Walk to a side table and pick up a cup. Grasp is an attachment abstraction (the fixed-finger hand is rigidly attached to the object). Requires: standing, hand_free, visible($obj), reachable($obj). Effects: holding($obj). Status: experimental.",
+   "input_schema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "properties": {
+     "hand": {
+      "description": "Which hand grasps (robot's left = +y). Omit to let the skill choose the hand on the object's side. The hand that holds the object also places it.",
+      "enum": [
+       "left",
+       "right"
+      ],
+      "type": "string"
+     },
+     "object_id": {
+      "enum": [
+       "cube_red",
+       "cube_green",
+       "cube_blue"
+      ],
+      "type": "string"
+     }
+    },
+    "required": [
+     "object_id"
+    ],
+    "type": "object"
+   },
+   "name": "pick_side_table"
+  },
+  {
+   "description": "Place the held object into a container (basket/box/bin) in front of the robot, then release it. Puts the object currently held into the named container and releases it. Requires: standing, holding(*), visible($obj), reachable($obj). Effects: in($held,$obj), !holding($held). Status: planned.",
+   "input_schema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "properties": {
+     "object_id": {
+      "enum": [
+       "bucket_green",
+       "bucket_blue",
+       "bucket_red"
+      ],
+      "type": "string"
+     },
+     "release_height_m": {
+      "description": "Height of the held object's lowest point above the container rim at release, metres. Lower = less bounce, but harder to reach. Omit for the lowest height the arm reaches.",
+      "maximum": 0.8,
+      "minimum": 0.02,
+      "type": "number"
+     },
+     "release_point": {
+      "description": "Where over the opening to release: the centre, half-way toward the holding hand, or the edge nearest the hand (shortest reach). auto (default) tries them in that order.",
+      "enum": [
+       "auto",
+       "center",
+       "toward_hand",
+       "near_edge"
+      ],
+      "type": "string"
+     }
+    },
+    "required": [
+     "object_id"
+    ],
+    "type": "object"
+   },
+   "name": "place"
+  },
+  {
+   "description": "Perform a short whole-body motion described in plain English (for example 'a person waves with the right hand'); no object, about 10 s at most. The motion is generated from the text, so it may not match the text exactly. Requires: standing. Status: experimental.",
+   "input_schema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "properties": {
+     "text": {
+      "description": "The motion in plain English, written like a motion caption, e.g. 'a person waves with the right hand' or 'a person bows'. One short whole-body motion (at most about 10 s), no objects, no coordinates.",
+      "maxLength": 120,
+      "minLength": 1,
+      "type": "string"
+     }
+    },
+    "required": [
+     "text"
+    ],
+    "type": "object"
+   },
+   "name": "free_motion"
   },
   {
    "description": "The instruction is fulfilled: stop and summarise in one sentence.",
@@ -1357,6 +1530,38 @@
   "pose": "reference_start"
  },
  "registry_all_skills": {
+  "free_motion": {
+   "accepts_classes": [],
+   "agent_enabled": false,
+   "aliases": [
+    "free motion",
+    "move freely",
+    "do a free motion"
+   ],
+   "arguments": {
+    "text": {
+     "description": "The motion in plain English, written like a motion caption, e.g. 'a person waves with the right hand' or 'a person bows'. One short whole-body motion (at most about 10 s), no objects, no coordinates.",
+     "maxLength": 120,
+     "minLength": 1,
+     "type": "string"
+    }
+   },
+   "arguments_required": null,
+   "deployment_only": false,
+   "description": "Perform a short whole-body motion described in plain English (for example 'a person waves with the right hand'); no object, about 10 s at most. The motion is generated from the text, so it may not match the text exactly.",
+   "effects": [],
+   "in_registry": true,
+   "requires": [
+    "standing"
+   ],
+   "skill_id": "free_motion",
+   "slow_down_range": [
+    1.0,
+    3.0
+   ],
+   "status": "experimental",
+   "takes_motion": false
+  },
   "kick_ball": {
    "accepts_classes": [
     "ball"
