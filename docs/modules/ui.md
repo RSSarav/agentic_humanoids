@@ -1,7 +1,7 @@
-# ui: agent UI (replay mode)
+# ui: agent UI (replay and live mode)
 
 `src/agentic_humanoids/ui/`. **Env:** `.envs/sonic` (`fastapi`, `uvicorn`; pinned in `scripts/env/install_sonic_env.sh`).
-CPU only. Ticket M8 of [plan_generalist_mvp.md](../plan_generalist_mvp.md) section 4; live mode is M9.
+CPU only. Tickets M8 (replay) and M9 (live) of [plan_generalist_mvp.md](../plan_generalist_mvp.md) section 4.
 
 ## Purpose
 
@@ -31,9 +31,22 @@ browser page served by its own process. The page reads a run folder that the epi
   - every `detector_status` as a chip;
   - a top-down canvas of objects, buckets and the robot pelvis, in one labelled frame: world with `state.jsonl`
     (perceived objects the state lacks are moved into world, or left out), else the perception frame;
-  - the run video (a card click seeks it to that event's `video_frame`).
+  - the run video (a card click seeks it to that event's `video_frame`); in live mode the Isaac RTX cameras as they
+    record (camera menu: `world`, `closeup`, `hand`), then the encoded mp4s once the run has finished.
 
 ## Run it
+
+**Live** (M9): watch an agent sort in Isaac on the GPU host from a laptop browser. Exact commands (server, the sort job,
+the `ssh -N -L 8200:localhost:8200 <cluster>` tunnel) are in
+[getting_started.md section 7](../getting_started.md#7-watch-a-live-agent-sort-from-a-laptop-browser):
+
+```bash
+.envs/sonic/bin/python -m agentic_humanoids.ui --live runs/ui/live_sort/t200_sort_L0_s0   # folder may not exist yet
+.envs/sonic/bin/python scripts/ui/run_episode.py --isaac --agent claude_cli --out runs/ui/live_sort --layouts 0 ...
+.envs/sonic/bin/python scripts/ui/measure_live.py --url http://127.0.0.1:8200 --out logs/live_measure.json   # headless client
+```
+
+**Replay** (M8):
 
 ```bash
 .envs/sonic/bin/python -m agentic_humanoids.ui --replay runs/ui/<run>      # or tests/fixtures/ui/sort3_out_of_reach
@@ -61,7 +74,13 @@ The event stream is the WebSocket `/ws?resume_from=N&speed=S`:
 - `resume_from` is the next seq wanted, so a reconnect continues with no gap and no repeat;
 - the browser may send `{"cmd": "pause" | "play"}` or `{"cmd": "speed", "value": S}`.
 
-Pacing: each event waits for its recorded `t_wall` gap, clamped to `[replay.min_gap_s, replay.max_gap_s]` and divided
+Live mode (`create_app(run, live=True)`, `--live`): the same socket sends each new `events.jsonl` line as soon as the
+server's poll (`live.poll_s`, 20 ms) sees it, with `t_send`; new `state.jsonl` rows come as `state` messages
+(`state_from=K` to resume them); `end` follows `task_complete`. `GET /live/mjpeg/<cam>` streams the newest complete
+JPEG of `<run>/video/frames/<cam>/` as `multipart/x-mixed-replace`; `GET /live/frame/<cam>` returns one frame;
+`GET /api/time` gives the server clock for latency measurements from another host.
+
+Pacing (replay): each event waits for its recorded `t_wall` gap, clamped to `[replay.min_gap_s, replay.max_gap_s]` and divided
 by the speed (`configs/ui.yaml`). Full table in the [module README](../../src/agentic_humanoids/ui/README.md).
 
 ## Fixtures
