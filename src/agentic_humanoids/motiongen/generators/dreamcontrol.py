@@ -17,6 +17,10 @@ Two implementations, chosen by ``profiles.yaml generator_impl``:
   equivalence.py`` checks generic == legacy on CPU with stored solve outputs, ``tests/gpu/test_generator_parity.py``
   on the GPU with real sampling (max |dq| = 0 at K = 8, fixed seeds).
 
+* target-free jobs (M3 ``free_motion``: ``target_gen_rb`` None, bundle ``hint_map: none``) always take the text-only
+  path :meth:`DreamControlGenerator._free` (OmniControl with no hint -> retarget with the bundle's contact rule ``none``
+  -> refine profile), whatever ``impl`` is.
+
 The refine profiles live here: ``refine(ctx: RefineContext) -> list[dict | None]`` (one entry per retarget output:
 ``None`` = not refined, ``{"reject": reason}``, or the refined arrays + ``phases``).
 
@@ -264,8 +268,11 @@ class DreamControlGenerator:
         if bundle is None:
             raise AHError(make_error("INVALID_REQUEST", f"unknown profile bundle {job.bundle!r}", stage="request"))
         if job.target_gen_rb is None:
-            raise AHError(make_error("INVALID_REQUEST", "DreamControlGenerator needs a target (target-free generation "
-                                     "is M3)", stage="request", detail={"reason": "target_required"}))  # fmt: skip
+            if bundle.hint_map != "none":
+                raise AHError(make_error("INVALID_REQUEST", f"bundle {job.bundle!r} needs a target (only a bundle with "
+                                         "hint_map 'none' generates from text alone)", stage="request",
+                                         detail={"reason": "target_required", "bundle": job.bundle}))  # fmt: skip
+            return self._free(job, bundle, stage_hook)
         if self.impl == "legacy":
             return self._legacy(job, bundle, stage_hook)
         return self._generic(job, bundle, stage_hook)
@@ -292,6 +299,89 @@ class DreamControlGenerator:
                         params=job.sampling, **kw)  # fmt: skip
 
     # ------------------------------------------------------------------------------------------------------------
+    def _free(self, job: GenerationJob, bundle: Any, hook_: StageHook | None) -> dict[str, Any]:
+        """Text-only path (M3 ``free_motion``; the M0e probe recipe): OmniControl with ``hints=None`` on ``job.text``
+        -> ``Retargeter.retarget(hint_abs=None, weights=bundle.retarget, postprocess=<bundle contact rule>)`` -> refine
+        profile -> candidates. Used for target-free jobs whatever ``impl`` is (the legacy engines have no text-only
+        path). ``hand_error_m`` is NaN (there is no target) and the contact frame is the rule's nominal frame.
+
+        Example (CPU: a target-free job without text is refused before any model is touched):
+            >>> try:
+            ...     DreamControlGenerator().generate(GenerationJob(skill_id="free_motion", variant="free",
+            ...                                                    bundle="free", seed=0, k=1))
+            ... except AHError as e:
+            ...     e.code.value, e.info.detail["reason"]
+            ('INVALID_REQUEST', 'missing_text')
+        """
+        from ..pipelines.button import _checkpoint_sha256
+        from ..profiles import resolve, rule_params
+        from ..registry import load_registry
+        from ..sampling import validate_params
+
+        if not job.text:
+            raise AHError(make_error("INVALID_REQUEST", "a target-free job needs a text prompt", stage="request",
+                                     detail={"reason": "missing_text"}))  # fmt: skip
+        hook = hook_ or (lambda _name: None)
+        t_all = time.time()
+        cfg = resolve("config", bundle.config)(self.cfg)
+        p = validate_params({**job.sampling, "seed": job.seed, "num_candidates": job.k})
+        K = p.num_candidates
+        eng = self._engine()
+        t0 = time.time()
+        hook("sample:start")
+        motion, s_tim = eng.sampler.sample([job.text] * K, None, p, progress=False)
+        sample_s = time.time() - t0
+
+        from ..retarget import make_postprocess, right_hand_fk
+
+        rt = eng.retargeter
+        t0 = time.time()
+        hook("retarget:start")
+        post = make_postprocess(bundle.contact_rule, chain=rt.chain, effector_joint=int(rt.rc["right_hand_joint_index"]),
+                                wrist_index=int(rt.rc["right_hand_index"]), motion_xyz=motion,
+                                **rule_params(bundle, cfg))  # fmt: skip
+        outs = rt.retarget(motion, None, bundle.retarget, post)
+        retarget_s = time.time() - t0
+        gz = float(cfg["retarget"]["ground_offset_m"])
+        ckpt_sha = _checkpoint_sha256(eng.sampler.checkpoint)
+        reg_version = load_registry().version
+        t1 = time.time()
+        refs = resolve("refine", bundle.refine)(RefineContext(rt.chain, outs, cfg, None, hook))
+        cands: list[dict[str, Any]] = []
+        for i, o in enumerate(outs):
+            reasons = list((o.meta or {}).get("all_reasons") or ([o.reject_reason] if o.reject_reason else []))
+            ref = refs[i]
+            if ref is not None and "reject" in ref:
+                reasons.append(ref["reject"])
+                ref = None
+            if ref is not None:
+                q27, root_pos, root_quat, grab, phases = (ref["joints"], ref["root_pos"], ref["root_quat"],
+                                                          ref["grab_idx"], ref.get("phases", []))  # fmt: skip
+            else:
+                q27, root_pos, root_quat, grab, phases = o.joints, o.global_position, o.global_orientation, o.grab_idx, []
+            hand_dc = right_hand_fk(rt.chain, q27, root_pos, root_quat)[grab]
+            cands.append({
+                "candidate_index": i, "seed": int(job.seed), "variant": bundle.variant, "skill_id": job.skill_id,
+                "accepted": not reasons, "reject_reasons": reasons, "refined": ref is not None,
+                "joint_names": list(_joint_names()), "q27": np.asarray(q27, dtype=np.float32),
+                "root_pos": np.asarray(root_pos, dtype=np.float32), "root_quat_wxyz": np.asarray(root_quat, dtype=np.float32),
+                "fps": 20.0, "contact_frame": int(grab), "phases": phases, "ground_offset_m": gz,
+                "hand_pos_dc": hand_dc.astype(np.float64), "hand_pos_robot_base": hand_dc + np.array([0.0, 0.0, gz]),
+                "hand_error_m": float("nan"), "hit_pos_retarget": o.hit_pos.astype(np.float64), "target_robot_base": None,
+                "hint_hml3d": None, "retarget_meta": {k: v for k, v in (o.meta or {}).items() if k != "all_reasons"},
+                "provenance": {"skill_id": job.skill_id, "text_prompt": job.text, "hint": None, "seed": int(job.seed),
+                               "candidate_index": i, "sampling": p.effective(), "model_sha256": ckpt_sha,
+                               "registry_version": reg_version, "bundle": job.bundle, "text_only": True},
+            })  # fmt: skip
+        refine_s = time.time() - t1
+        timings = {"sample_s": sample_s, "retarget_s": retarget_s, "refine_s": refine_s,
+                   "total_s": time.time() - t_all, "sampler_load_s": s_tim.get("load_s", 0.0),
+                   "sampler": {k: v for k, v in s_tim.items() if k != "effective"}}
+        meta = {"hint": {"text_only": True, "text": job.text}, "n_accepted": sum(c["accepted"] for c in cands),
+                "num_candidates": K, "variant": bundle.variant, "sampling": p.effective(),
+                "generator": {"name": self.name, "impl": "text_only", "bundle": job.bundle}}  # fmt: skip
+        return {"candidates": cands, "timings": timings, "meta": meta}
+
     def _spec(self, job: GenerationJob, bundle: Any) -> Any:
         """Registry spec carrying the catalogue prompt / preset / hint box of the job's variant (for ``build_hint``)."""
         from agentic_humanoids.skills import load_catalogue

@@ -106,6 +106,10 @@ generation:                   # 047.1 generate_motion(): the library API-1 wraps
     # freeze (1,090 instead of 5,900 guide gradient steps per sample, ~30-50 s less per request at +<=2 cm pre-IK error,
     # internal/results/phase1_M2A_latency.md); walk-up keeps the shared schedule (the short burst loses walk-up requests).
     press_button_stand: {guidance_scale: 0.5, guide_steps: {steps: 10, final_steps: 100, final_t_below: 1}}
+    # free_motion (M3): text only, no hint, so guidance_scale / guide_steps do nothing; ddim100 + cfg 2.5 = the M0e probe
+    free_motion: {respacing: ddim100, cfg_scale: 2.5}
+  free_text:                  # M3: skills with catalogue motion.text_mode free (free_motion) take MotionRequest.text
+    max_chars: 200            # longer prompts -> INVALID_REQUEST text_too_long (HumanML3D captions are one short sentence)
 cache:                        # 135 (a): exact-match cache, content-addressed
   dir: runs/motiongen/cache
 bank:                         # 135 (b): precomputed motion bank + arm IK to the exact target

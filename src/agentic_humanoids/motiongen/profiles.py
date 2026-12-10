@@ -30,7 +30,7 @@ Example:
     >>> bundle_for("pick_side_table", "stand")[0], bundle_for("press_button")[0]
     ('pick_side_stand', 'press_approach')
     >>> sorted(generatable_skills())
-    ['pick_ground', 'pick_side_table', 'pick_top_table', 'press_button', 'press_button_stand']
+    ['free_motion', 'pick_ground', 'pick_side_table', 'pick_top_table', 'press_button', 'press_button_stand']
     >>> generation_status("reach")[1].startswith("press pipeline with a hold")
     True
 """
@@ -80,8 +80,10 @@ _REGISTRY: dict[str, dict[str, Any]] = {
     "reach": {"press_depth": f"{_M}.profile_impls:reach_press_depth",
               "stance_search": f"{_M}.profile_impls:reach_stance_search", "none": f"{_M}.profile_impls:reach_none"},
     "import_task": {"Button_Press": f"{_M}.convert:candidate_to_motion",
-                    "Pick": f"{_M}.pick.convert:pick_candidate_to_motion"},
-    "hint_map": {"skill": f"{_M}.profile_impls:hint_map_skill", "pick_profile": f"{_M}.profile_impls:hint_map_pick"},
+                    "Pick": f"{_M}.pick.convert:pick_candidate_to_motion",
+                    "Free": f"{_M}.convert:free_candidate_to_motion"},
+    "hint_map": {"skill": f"{_M}.profile_impls:hint_map_skill", "pick_profile": f"{_M}.profile_impls:hint_map_pick",
+                 "none": f"{_M}.profile_impls:hint_map_none"},
     "sampling": {"skill": f"{_M}.profile_impls:sampling_skill", "pick_profile": f"{_M}.profile_impls:sampling_pick"},
     "extra": {"none": f"{_M}.profile_impls:extra_none", "pick_grasp": f"{_M}.profile_impls:extra_pick_grasp"},
     "config": {"motiongen": f"{_M}.profile_impls:config_motiongen",

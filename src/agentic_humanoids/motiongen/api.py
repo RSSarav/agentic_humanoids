@@ -20,6 +20,13 @@ SONIC-ready :class:`CanonicalMotion` ``.npz`` plus a JSON-serialisable result. S
 7. the selected motion is placed in world with the robot_base pose and written to
    ``runs/motiongen/requests/<request_id>/motion.npz`` (+ ``result.json``).
 
+Target-free skills (M3, ``free_motion``: catalogue ``target.kind: none`` and ``motion.text_mode: free``) take the same
+path with ``MotionRequest.text`` instead of a target: no arm rule, no reach gate (reach profile ``none``), the bundle's
+generator gets a job with ``target_gen_rb=None`` and the request's text (DreamControl: text-only OmniControl), the
+``Free`` importer, no IK, no contact metrics; the motion is placed at the request's robot pose
+(``options.robot_base_pose_world`` / ``pelvis_pose_world``, default the world origin). Every other skill still needs a
+target (INVALID_REQUEST ``missing_target``) and refuses ``text`` (``text_not_accepted``).
+
 Errors never raise across this boundary: they come back as ``MotionResult(state=FAILED, error=ErrorInfo)``
 (INVALID_REQUEST, UNKNOWN_SKILL, TARGET_UNREACHABLE, GENERATION_FAILED, NO_FEASIBLE_CANDIDATE, INTERNAL).
 ``motion_path`` is relative to the repository root (``motiongen.config.repo_root()``) unless absolute.
@@ -67,7 +74,7 @@ from .config import load_config, repo_root, resolve_path
 from .mirror import mirror_point, side_for_y
 
 __all__ = ["LoadedModels", "load_models", "generate_motion", "ResolvedTarget", "resolve_target", "Route", "route",
-           "check_reachability", "config_hash", "expected_config_hash", "hint_files_sha16", "generatable_skills",
+           "check_text_and_target", "check_reachability", "config_hash", "expected_config_hash", "hint_files_sha16", "generatable_skills",
            "request_reachability"]  # fmt: skip
 
 
@@ -122,7 +129,8 @@ class ResolvedTarget:
 
     ``base_pose_world`` is the ``robot_base`` pose in world at request time; ``target_rb`` the target in ``robot_base``;
     ``side`` the arm (``right``/``left``); ``gen_target_rb`` the right-hand target given to the generator (mirrored
-    for the left arm).
+    for the left arm). A target-free request (M3) has ``target_world`` / ``target_rb`` / ``gen_target_rb`` None and
+    side ``right``.
 
     Example:
         >>> rt = ResolvedTarget(Pose(), np.array([0.3, 0.2, 1.0]), np.array([0.3, 0.2, 1.0]), "left", np.array([0.3, -0.2, 1.0]))
@@ -131,11 +139,21 @@ class ResolvedTarget:
     """
 
     base_pose_world: Pose
-    target_world: np.ndarray
-    target_rb: np.ndarray
+    target_world: np.ndarray | None
+    target_rb: np.ndarray | None
     side: str
-    gen_target_rb: np.ndarray
+    gen_target_rb: np.ndarray | None
     notes: list[str] = field(default_factory=list)
+
+    @property
+    def target_free(self) -> bool:
+        """True for a target-free request (M3 ``free_motion``).
+
+        Example:
+            >>> ResolvedTarget(Pose(), None, None, "right", None).target_free
+            True
+        """
+        return self.target_rb is None
 
 
 def _pose_from(d: Any) -> Pose:
@@ -154,6 +172,9 @@ def resolve_target(req: MotionRequest) -> ResolvedTarget:
     ``options.robot_base_pose_world`` or ``options.pelvis_pose_world``). ``end_effector`` ``right_*``/``left_*`` overrides
     the y-sign arm rule.
 
+    A request without a target (M3 ``free_motion``) resolves only the robot pose: ``options.robot_base_pose_world``,
+    else ``options.pelvis_pose_world``, else the world origin (noted); the target fields are None.
+
     Raises:
         AHError: INVALID_REQUEST when the robot pose cannot be determined.
 
@@ -163,11 +184,24 @@ def resolve_target(req: MotionRequest) -> ResolvedTarget:
         >>> t = resolve_target(req)
         >>> t.side, t.gen_target_rb.round(6).tolist(), t.target_world.round(6).tolist()
         ('left', [0.3, -0.2, 1.0], [1.3, 0.2, 1.0])
+        >>> f = resolve_target(MotionRequest(skill_id="free_motion", text="a person bows",
+        ...                                  options={"robot_base_pose_world": {"pos": [2.0, 1.0, 0.0]}}))
+        >>> f.target_free, f.side, f.base_pose_world.pos.tolist()
+        (True, 'right', [2.0, 1.0, 0.0])
     """
     tg = req.target
-    p = np.asarray(tg.position, dtype=np.float64)
     notes: list[str] = []
     opts = req.options or {}
+    if tg is None:
+        if "robot_base_pose_world" in opts:
+            base = yaw_only(_pose_from(opts["robot_base_pose_world"]))
+        elif "pelvis_pose_world" in opts:
+            base = make_robot_base(_pose_from(opts["pelvis_pose_world"]))
+        else:
+            base = Pose()
+            notes.append("no robot pose given: the motion is placed at the world origin")
+        return ResolvedTarget(base, None, None, "right", None, notes)
+    p = np.asarray(tg.position, dtype=np.float64)
     if tg.frame == "robot_base":
         fp = tg.frame_pose_world.to_pose()
         base = yaw_only(fp)
@@ -246,7 +280,7 @@ def generatable_skills() -> set[str]:
 
     Example:
         >>> sorted(generatable_skills())
-        ['pick_ground', 'pick_side_table', 'pick_top_table', 'press_button', 'press_button_stand']
+        ['free_motion', 'pick_ground', 'pick_side_table', 'pick_top_table', 'press_button', 'press_button_stand']
     """
     from .profiles import generatable_skills as _gen
 
@@ -308,6 +342,7 @@ def route(req: MotionRequest, cfg: dict | None = None, spec: Any = None) -> Rout
     ok, why = generation_status(spec.skill_id)
     if not ok:
         raise _no_pipeline(spec.skill_id, why)
+    check_text_and_target(req, load_catalogue().get(spec.skill_id), cfg)
     prof = load_profiles()
     pid, entry = pipeline_for(spec.skill_id, None, prof)
     rt = resolve_target(req)
@@ -319,6 +354,50 @@ def route(req: MotionRequest, cfg: dict | None = None, spec: Any = None) -> Rout
     name = entry.variants[variant]
     bundle = prof.bundles[name]
     return Route(spec.skill_id, pid, entry, variant, name, bundle, rt, reach, resolve("config", bundle.config)(cfg))
+
+
+def check_text_and_target(req: MotionRequest, cat_spec: Any, cfg: dict) -> None:
+    """Request fields against the skill's catalogue entry (M3): a skill with ``target.kind: none`` must not get a target,
+    every other skill needs one; a ``text_mode: free`` skill needs ``text`` (at most ``generation.free_text.max_chars``),
+    a fixed-prompt skill refuses it. Raises ``AHError`` INVALID_REQUEST with ``detail.reason`` ``missing_target`` |
+    ``target_not_accepted`` | ``missing_text`` | ``text_too_long`` | ``text_not_accepted``.
+
+    Example:
+        >>> from agentic_humanoids.skills import load_catalogue
+        >>> cat, cfg = load_catalogue(), load_config()
+        >>> check_text_and_target(MotionRequest(skill_id="free_motion", text="a person bows"), cat.get("free_motion"), cfg)
+        >>> def reason(**kw):
+        ...     try:
+        ...         check_text_and_target(MotionRequest(**kw), cat.get(kw["skill_id"]), cfg)
+        ...     except AHError as e:
+        ...         return e.info.detail["reason"]
+        >>> reason(skill_id="free_motion"), reason(skill_id="press_button_stand")
+        ('missing_text', 'missing_target')
+        >>> reason(skill_id="press_button_stand", target={"position": [0.3, -0.15, 1.0]}, text="wave")
+        'text_not_accepted'
+        >>> reason(skill_id="free_motion", text="x" * 201), reason(skill_id="free_motion", text="a", target={"position": [1, 0, 1]})
+        ('text_too_long', 'target_not_accepted')
+    """
+    sid = cat_spec.id
+    target_free = cat_spec.target.kind == "none"
+    free_text = cat_spec.motion is not None and cat_spec.motion.text_mode == "free"
+
+    def bad(reason: str, msg: str) -> AHError:
+        return AHError(make_error("INVALID_REQUEST", f"skill '{sid}': {msg}", stage="request",
+                                  detail={"reason": reason, "skill_id": sid}))  # fmt: skip
+
+    if target_free and req.target is not None:
+        raise bad("target_not_accepted", "is target-free and takes no target")
+    if not target_free and req.target is None:
+        raise bad("missing_target", "needs a target")
+    if free_text:
+        if not req.text or not req.text.strip():
+            raise bad("missing_text", "needs MotionRequest.text (its prompt comes from the request)")
+        mx = int(((cfg.get("generation") or {}).get("free_text") or {}).get("max_chars", 200))
+        if len(req.text) > mx:
+            raise bad("text_too_long", f"text has {len(req.text)} characters (max {mx})")
+    elif req.text is not None:
+        raise bad("text_not_accepted", "has a fixed catalogue prompt and takes no text")
 
 
 def request_reachability(req: MotionRequest, cfg: dict | None = None) -> dict[str, Any]:
@@ -609,14 +688,18 @@ def _generate(req: MotionRequest, models: LoadedModels | None, cfg: dict, t0: fl
     mode = str(opts.get("mode", g["mode"]))
     cat_spec = load_catalogue().get(spec.skill_id)
     eff = cat_spec.motion.resolve(r.variant)     # the variant's text / preset / hint box (catalogue v2)
+    if cat_spec.motion.text_mode == "free":      # M3: the prompt comes from the request (checked in route)
+        eff = eff.model_copy(update={"text": req.text})
     extra: dict[str, Any] = {"variant": r.variant, "bundle": r.bundle_name}
     if b.pick_profile is not None:   # the pick bundles disclose the pick.yaml profile and the attachment grasp
         from .pick.config import profile_cfg
 
         extra.update(profile=b.pick_profile, kind=profile_cfg(b.pick_profile, cfg_eff["pick"])["kind"],
                      grasp_mode="attach")  # fmt: skip
-    extra.update(arm=rt.side, mirrored=rt.side == "left", target_robot_base=rt.target_rb.tolist(),
-                 target_world=rt.target_world.tolist(), robot_base_pose_world=rt.base_pose_world.to_dict(),
+    extra.update(arm=rt.side, mirrored=rt.side == "left",
+                 target_robot_base=None if rt.target_free else rt.target_rb.tolist(),
+                 target_world=None if rt.target_free else rt.target_world.tolist(),
+                 robot_base_pose_world=rt.base_pose_world.to_dict(), target_free=rt.target_free,
                  notes=rt.notes, registry_version=reg.version, source="none", mode=mode)  # fmt: skip
     prov = Provenance(skill_id=spec.skill_id, prompt=eff.text, seed=seed,
                       git_sha=_git_sha(), config_hash=config_hash(cfg_eff), extra=extra)  # fmt: skip
@@ -643,13 +726,17 @@ def _generate(req: MotionRequest, models: LoadedModels | None, cfg: dict, t0: fl
     xtra = resolve("extra", b.extra)(b, cfg_eff)
     out_dir = resolve_path(opts.get("out_dir") or g["out_dir"]) / req.request_id
     if mode == "bank_only":
+        if b.bank is None:   # e.g. free_motion: nothing precomputed to look up
+            raise AHError(make_error("INVALID_REQUEST", f"skill '{spec.skill_id}' has no motion bank (bundle "
+                                     f"{r.bundle_name!r}); use mode live or cache_first", stage="request",
+                                     detail={"reason": "no_bank", "bundle": r.bundle_name}))  # fmt: skip
         bp = resolve("bank", b.bank)(r.bundle_name, b, spec.skill_id, cfg_eff)
         with limit_blas_threads(int(g.get("blas_threads", 1))):
             return bank_generate(req, rt, b.variant, cfg_eff, prov, out_dir, t0, bank=bp.bank, bank_skill=bp.keys,
                                  ik_cfg=ik.ik_cfg, ik_fn=ik.ik_fn, max_distance_m=bp.max_distance_m,
                                  max_contact_error_m=bp.max_contact_error_m, extra=xtra)  # fmt: skip
     key = cache_key(f"{spec.skill_id}:{r.bundle_name}", rt, b.variant, seed, req.num_candidates, params, ik.ik_on,
-                    cfg_eff, spec_hash=spec_hash(cat_spec, r.variant))  # fmt: skip
+                    cfg_eff, spec_hash=spec_hash(cat_spec, r.variant), text=req.text)  # fmt: skip
     if mode == "cache_first":
         hit = cache_get(key, req, rt, cfg_eff, prov, out_dir, t0)
         if hit is not None:
@@ -682,8 +769,8 @@ def _live(req: MotionRequest, models: LoadedModels | None, cfg: dict, cfg_eff: d
     b = r.bundle
     gen = _generator(b.generator, models, cfg)
     job = GenerationJob(skill_id=r.skill_id, variant=r.variant, bundle=r.bundle_name, seed=seed, k=req.num_candidates,
-                        text=eff.text, preset=eff.preset, target_gen_rb=tuple(float(v) for v in r.rt.gen_target_rb),
-                        sampling=params)  # fmt: skip
+                        text=eff.text, preset=eff.preset, sampling=params,
+                        target_gen_rb=None if r.rt.target_free else tuple(float(v) for v in r.rt.gen_target_rb))  # fmt: skip
     run = gen.generate(job)
     if not run["candidates"]:
         raise AHError(make_error("GENERATION_FAILED", "the generator returned no candidates", stage="generate",
@@ -756,6 +843,20 @@ def _post(req: MotionRequest, cfg: dict, variant: str, rt: ResolvedTarget, seed:
             prov.submodule_shas = {"DreamControl": str(m.provenance["dc_commit"])}
         if rt.side == "left":
             m = mirror_motion(m)
+        if rt.target_free:   # M3: no target, so no contact metrics and no IK; validate and rank on the motion alone
+            ta = time.time()
+            rep_v, m = validate(m, adapter_config(), contact=True, attach=True)
+            val_s += time.time() - ta
+            metrics["validation_passed"] = bool(rep_v.passed)
+            metrics["validation_errors"] = sorted(rep_v.codes("error"))
+            if extra is not None:
+                mx, rx = extra(c, m)
+                metrics.update(mx)
+                reasons.extend(rx)
+            motions.append(m)
+            rcands.append(RankCandidate(c["candidate_index"], seed, m, reasons, metrics))
+            infos_metrics.append(metrics)
+            continue
         # requested target, in the motion's frame (= robot_base at request time)
         tgt = rt.target_rb
         r0 = _quat_mat(m.root_quat[0])
@@ -797,7 +898,7 @@ def _post(req: MotionRequest, cfg: dict, variant: str, rt: ResolvedTarget, seed:
         infos_metrics.append(metrics)
     st.update(import_s=imp_s, ik_s=ik_s, validate_s=val_s)
 
-    ranked = rank(rcands, ctx={"target_rb": rt.target_rb})
+    ranked = rank(rcands, ctx={"target_rb": rt.target_rb})   # None for a target-free request (contact terms skipped)
     st["rank_ms"] = ranked.elapsed_ms
     prov.extra["ranking"] = {"skipped_terms": ranked.skipped_terms, "weights": ranked.weights, "order": ranked.order}
     infos = []
@@ -890,8 +991,11 @@ def _finish(req: MotionRequest, m_rb: CanonicalMotion, rt: ResolvedTarget, out_d
     b = rt.base_pose_world
     m_w = place_motion(m_rb, b.pos, b.quat)
     tgt = dict(m_w.target)
-    tgt.update(world=rt.target_world.tolist(), robot_base=rt.target_rb.tolist(),
-               frame_pose_world={"pos": [float(v) for v in b.pos], "quat_wxyz": [float(v) for v in b.quat]})
+    fpw = {"pos": [float(v) for v in b.pos], "quat_wxyz": [float(v) for v in b.quat]}
+    if rt.target_free:   # M3: the importer's FK point is nominal, so the motion carries no target (only the robot pose)
+        tgt = {"frame_pose_world": fpw, "target_free": True}
+    else:
+        tgt.update(world=rt.target_world.tolist(), robot_base=rt.target_rb.tolist(), frame_pose_world=fpw)
     pv = dict(m_w.provenance)
     pv["api1"] = {"request_id": req.request_id, "skill_id": prov.skill_id, "seed": prov.seed,
                   "source": prov.extra.get("source"), "selected_index": sel, "arm": rt.side}  # fmt: skip
