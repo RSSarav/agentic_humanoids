@@ -56,8 +56,9 @@ weights and contact rule `none` (per-frame ground shift, nominal contact frame a
 with the adapter task `Free` (`convert.free_candidate_to_motion`), no IK, and `_post` ranks on validation and
 smoothness only. The motion is placed at `options.robot_base_pose_world` / `pelvis_pose_world` (default the world
 origin); `result.target` is `{"frame_pose_world": ..., "target_free": true}`. `cache_first` keys on the text;
-`bank_only` answers `no_bank`. The HTTP service's `fake` backend still covers only the reach skills; CPU tests use the
-library with `FakeGenerator` (`tests/contract/test_free_motion.py`).
+`bank_only` answers `no_bank`. The HTTP service's `fake` backend covers only the reach skills (a text-only request answers GENERATION_FAILED
+`text_only_unsupported`, not retryable); CPU tests use the library with `FakeGenerator`
+(`tests/contract/test_free_motion.py`).
 
 ## Public interface
 
