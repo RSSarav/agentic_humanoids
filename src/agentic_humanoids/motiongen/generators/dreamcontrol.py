@@ -293,6 +293,8 @@ class DreamControlGenerator:
         from ..pick.config import load_pick_config
         from ..pick.pipeline import PickEngine
 
+        if job.text is not None and job.text not in _own_pick_texts(job, bundle.pick_profile):
+            kw["text"] = job.text  # a request prompt: replaces the pick profile's text (a request without one: as before)
         peng = getattr(self.models, "pick_engine", None) if self.models is not None else None
         if peng is None:
             base = self.models.engine if self.models is not None else None
@@ -534,3 +536,29 @@ def _joint_names() -> list[str]:
     from ..retarget import JOINT_NAMES_27
 
     return JOINT_NAMES_27
+
+
+def _own_pick_texts(job: GenerationJob, pick_profile: str) -> set[str]:
+    """Texts that are NOT a request prompt for a pick job: the catalogue variant's text (what API-1 puts in
+    ``job.text`` without ``options.prompt``), the pick profile's ``text_prompt`` and the registry text. The legacy pick
+    path forwards ``job.text`` to :class:`~agentic_humanoids.motiongen.pick.pipeline.PickEngine` only when it is none
+    of them, so a request without a prompt samples exactly as before.
+
+    Example:
+        >>> j = GenerationJob(skill_id="pick_side_table", variant="stand", bundle="pick_side_stand", seed=0, k=1)
+        >>> from agentic_humanoids.motiongen.registry import load_registry
+        >>> load_registry().get("pick_side_table").text_prompt in _own_pick_texts(j, "side_stand")   # prompts live in YAML only
+        True
+        >>> "a person reaches out and grabs the cup" in _own_pick_texts(j, "side_stand")
+        False
+    """
+    from ...skills import load_catalogue
+    from ..pick.config import profile_spec
+    from ..registry import load_registry
+
+    reg = load_registry().get(job.skill_id)
+    out = {reg.text_prompt, profile_spec(reg, pick_profile).text_prompt}
+    motion = load_catalogue().get(job.skill_id).motion
+    if motion is not None:
+        out.add(motion.resolve(job.variant).text)
+    return {t for t in out if t}

@@ -81,7 +81,7 @@ class PickEngine:
     def run(self, target_xyz, skill_id: str, seed: int = 0, num_candidates: int = 8, *, profile: str | None = None,
             frame: str = "robot_base", frame_ctx: FrameContext | None = None,
             params: SamplingParams | dict | None = None, stage_hook: Callable[[str], None] | None = None,
-            progress: bool = False) -> dict[str, Any]:  # fmt: skip
+            progress: bool = False, text: str | None = None) -> dict[str, Any]:  # fmt: skip
         """Generate K candidates for a RIGHT-handed grasp target (mirror left-arm targets first, as API-1 does).
 
         Args:
@@ -91,6 +91,9 @@ class PickEngine:
                 with :func:`agentic_humanoids.motiongen.pick.reach.select_profile` on a robot_base target).
             seed / num_candidates / params: sampling (``SamplingParams`` fields).
             stage_hook: ``callable(name)`` at ``sample:start``, ``retarget:start``, ``refine:start`` (may raise to cancel).
+            text: a request prompt (``MotionRequest.options.prompt``, :mod:`agentic_humanoids.motiongen.prompt`) that
+                replaces the profile's own text in the sampler; the spatial hint is unchanged. ``None`` (default) = the
+                profile's text, exactly as before. Candidate provenance ``text_prompt`` is the text the sampler got.
 
         Returns:
             ``{"candidates": [...], "timings": {sample_s, retarget_s, refine_s, total_s, ...}, "meta": {hint, ...}}``.
@@ -120,6 +123,8 @@ class PickEngine:
             raise AHError(invalid_request(f"profile {profile!r} is not a variant of {skill_id!r}", stage="request"))
         scfg = profile_cfg(profile, self.pcfg)
         spec = profile_spec(self.registry.get(skill_id), profile, self.pcfg)
+        if text is not None and text != spec.text_prompt:  # the agent's text replaces the profile's in the sampler
+            spec = spec.model_copy(update={"text_prompt": text})
         p = validate_params({**(params if isinstance(params, dict) else
                                 (params.model_dump() if params is not None else {})),
                              "seed": seed, "num_candidates": num_candidates})
