@@ -1,0 +1,37 @@
+# Object variety of the DreamControl pick tasks trained for ticket HD-12.
+# Read by the Isaac Lab task overlay (scripts/training/dreamcontrol/overlay/, package
+# ah_object_variety); scripts/training/dreamcontrol/sync.sh copies this file next to it as
+# object_variety.yaml. Every range is uniform and drawn once per environment: sizes before the
+# simulation starts (USD scale), mass and friction at start-up. Lengths in metres, mass in kg.
+#
+# The reset height and lift thresholds are NOT here: they are derived from the released task's
+# own numbers (see variety.make_lift_relative).
+
+# Isaac-Motion-Tracking-AH-Cube-Top-Pick-UB-Real-v0, from Pick-Top-UB-Real
+# (released object: 0.05 x 0.15 x 0.08 box, 0.1 kg, friction 1.2).
+cube_top_pick:
+  # The released grasp closes across the 0.05 m side. The range brackets it: 0.04 is 80 % of
+  # it, 0.07 is an ASSUMED upper limit for an Inspire RH56 thumb-to-finger grasp (not measured
+  # on the hand); the simulated hand is the G1's three-finger hand, not an Inspire.
+  edge_m: [0.04, 0.07]
+  # Wood at 0.04 m (about 0.04 kg) up to a dense 0.07 m cube.
+  mass_kg: [0.03, 0.30]
+  # Released value is 1.2 with combine mode "max", so the contact never has less friction
+  # than the robot's own (randomised 0.5 to 1.5) material.
+  friction: [0.5, 1.2]
+
+# Isaac-Motion-Tracking-AH-Side-Pick-UB-Real-v0, from Pick-UB-Real
+# (released object: 0.05 x 0.05 x 0.20, mass 0.1 + [0, 0.9] kg, kept).
+side_pick:
+  width_m: [0.03, 0.06]   # x and y are drawn independently
+  # The table top is at 0.90 m and the reference grasp point is about 1.05 m above the ground,
+  # so the object has to be taller than about 0.15 m to be there at all; 0.20 and 0.30 are the
+  # two released heights (upper-body and whole-body Pick).
+  height_m: [0.18, 0.30]
+
+# Isaac-Motion-Tracking-AH-Bimanual-Box-Pick-Real-v0, from Bimanual-Pick-Real
+# (released object: 0.15 x 0.37 x 0.20, mass 0.1 + [0, 0.9] kg, kept).
+bimanual_box_pick:
+  depth_m: [0.12, 0.20]   # x, away from the robot
+  width_m: [0.30, 0.42]   # y, between the hands
+  height_m: [0.15, 0.25]  # z
