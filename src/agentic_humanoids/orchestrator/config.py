@@ -136,6 +136,8 @@ class ExecutionCfg(_Sub):
     reach_body_blend_s: float = Field(1.0, gt=0.0)
     reach_leadin_settle_s: float = Field(1.0, ge=0.0)
     reach_leadin_after: Literal["walk", "always"] = "walk"  # whole_body only after an approach / corrective walk (stand: no pitch step)
+    slow_down_walk: bool = False  # True = slow_down_factor also stretches the walk-up clips (behaviour before the fix)
+    reach_leadin_gap_speed_rad_s: float = Field(2.0, ge=0.0)  # also whole_body when the short lead-ins would need more (0 = off)
 
 
 class DriftWarpCfg(_Sub):
@@ -281,6 +283,7 @@ class Api1Cfg(_Sub):
     timeout_s: float = Field(900.0, gt=0.0)
     num_candidates: int = Field(4, ge=1)
     palm_to_patch_m: float = Field(0.172, ge=0.0)
+    ik_postpass: bool | None = None
 
 
 class CliCfg(_Sub):

@@ -77,6 +77,11 @@ actually is and re-plans the reach there. It also implements API-2 (`execute_ski
    re-fitted there (`regrounding.late_reground`), so the approach to the pre-press point and the stroke use the
    post-lead-in pelvis. `execution.reach_leadin=arms regrounding.late_reground=false press.clearance_m=0
    approach.corrective.enabled=false` restores the previous behaviour.
+   The same pre-pose also runs without a walk when the pose SONIC holds is far from the reach clip's first frame (an
+   arm still raised, a crouch, the end of a played clip): `execution.reach_leadin_gap_speed_rad_s` (2.0 rad/s; 0 = off)
+   is the joint speed the short lead-ins may need before the whole-body pre-pose takes over.
+   `SkillRequest.options["motion_prompt"]` (written by the agent) is sent to API-1 as `options.prompt` when the motion
+   source generates live (`motion.source=api1`); `extra.motion_prompt` records whether it was applied.
 7. **Result:** metrics, an error split (generation / tracking / drift), a run directory and an `ExecutionResult`.
    It never raises.
 

@@ -76,6 +76,15 @@ execution:
   reach_leadin_after: walk       # walk = whole_body only when an approach / corrective walk ran (the pitched stop pose comes
                                  # from the walk clip; a stand-in-place reach starts from SONIC's upright standing pose and
                                  # keeps the arm-only lead-in); always = also for press_button_stand / no-walk walk-ups
+  slow_down_walk: false          # slow_down_factor slows the reach only. A walk-up clip played 1.5x slower carried the
+                                 # robot 20 cm further (3 of 3 Isaac runs ended with the button 34 cm ahead, inside the 38 cm
+                                 # minimum, and the reach was refused); true = also slow the walk (previous behaviour)
+  reach_leadin_gap_speed_rad_s: 2.0   # hand-over from ANY pose SONIC holds: when the short lead-ins (arms over
+                                 # reach_arm_blend_s, the other joints over lead_in_s) would need a peak joint speed above
+                                 # this to reach the clip's frame 0 from the measured pose, the whole-body pre-pose runs
+                                 # first (speed-capped quintic blend, stretched as long as the gap needs, then the reach is
+                                 # re-planned from the settled pose). SONIC's usual standing offsets (0.2 rad at a knee)
+                                 # stay below it. 0 = off (pre-pose only as reach_leadin_after says)
 drift_warp:
   enabled: false                 # issue 152; enabling it turns the servo off (one online correction at a time)
   regrounding: false             # false = C2 (open-loop plan + warp, no re-grounding); true = C3+152 (re-ground, then warp)
@@ -179,6 +188,7 @@ api1:                            # API-1 source (press_button_stand): reach esca
   url: null                      # http transport base URL (null = $AH_MOTIONGEN_URL or http://127.0.0.1:8765)
   timeout_s: 900.0               # client deadline per generation request (API-1 source)
   num_candidates: 4              # K of a live request (API-1 ranks and returns the best; E2 passes its own K)
+  ik_postpass: null              # null = API-1's default (on); false = generated clips without API-1's arm-IK pass (studies)
   palm_to_patch_m: 0.172         # API-1 hint = rubber_hand point = fingertip contact patch - this along the press direction
 reach:                           # buttons the bank + 25 cm IK radius cannot reach (z above ~1.2-1.25 m)
   escalation: [ext_radius, api1] # tried in order when the bank plan fails (motion_source auto); [] = previous behaviour
