@@ -103,7 +103,7 @@ All of it is one event kind, `skill_stage`. Section 4 has the fields.
 | plan | object id, planned centre vs simulator centre (mm), stance, grasp / pre / lift waypoints, hand yaw | pick `extra.grasp_plan`, `planned_center_w`, `true_center_w`, `target_error_mm` | yes | - |
 | generate (DreamControl) | source (bank / cache / live), profile, target in robot_base, bank distance, candidates (index, valid, score, ee_error_mm, rejection) and the chosen one, generation time, retreat retry, error (e.g. `bank_miss`) | pick `extra.api1` (+ `candidates`, `selected_index`, `stage_timings`, added here); a `running` marker before the API-1 call | yes; bank runs have no candidate list (the bank returns one clip) | - |
 | refine (IK) | pick: reach mode, IK error max, transit IK error, phase frame counts, table penetration, clearance re-plans, waypoints in the pelvis frame. place: release checks, measured error per check (plot), joint step per correction, stop reason | pick `extra.pick_block`, `clearance`; place `extra.release_corrections` | yes | - |
-| track (SONIC) | per control step: arm joint tracking error (RMS of measured minus reference over the hand's 7 joints, deg), whole-body RMS, palm height (plot); servo re-solve error per update (plot); duration, drift, fall | `telemetry.npz` (`q`, `q_ref`, `palm`, `segment`, `time_s`) + `extra.servo`; a `running` marker before `sim.execute` | yes (needs `q_ref` in the telemetry; Isaac runs have it) | - |
+| track (SONIC) | per control step: arm joint tracking error (RMS of measured minus reference over the hand's 7 joints, deg), whole-body RMS, palm height (plot); servo re-solve error per update (plot); duration, drift, fall | `telemetry.npz` (`q`, `q_ref`, `palm`, `step`, `time_s`): only the call's own rows (the file is cumulative since reset; rows after the call's `skill_start` time, the pick from `extra.pick_segment`) + `extra.servo`; a `running` marker before `sim.execute` | yes (needs `q_ref` in the telemetry; Isaac runs have it) | - |
 | grasp | grasp mode, attached, attach distance and centre (mm), snap (mm / deg), palm-object minimum, refusals; picture: hand camera at the attach step; later finger joint closure and contacts | pick `metrics.attach_*`, `extra.grasp_events`; `extra.finger_q` / `extra.contacts` once `wave6/real-grasp` writes them | yes; today's grasp is the attachment abstraction, and the stage title says "attach" | finger close / contact rows (empty until real-grasp) |
 | release | released, xy error from the planned point, palm error, planned vs measured object; picture: hand camera at release | place `metrics.release_*`, `extra.release` | yes | - |
 | verify | detector verdict and readings (lift, hold, inside container, final xy error); picture: close-up camera when the detector decided; camera completion check | `extra.pick_detector` / `container_detector` | simulator detector verdict (labelled privileged) | camera completion check (head camera + VLM verdict), until `wave6/perception-loop` emits it |
@@ -117,7 +117,8 @@ cannot, the page grabs the frame from the mp4 in the browser. Perception picture
 ### 3.2 Live vs replay
 
 - **Live.**
-  - `generate` and `track` light up (`running`) when they start.
+  - `generate` and `track` light up (`running`) when they start. `generate` turns ok/failed as soon as API-1
+    returns, so it does not keep spinning while SONIC tracks.
   - When the API-2 call returns, `execute_skill` emits the finished stages. They are built from the result and its
     `telemetry.npz`, and they come before the detector verdicts and `skill_result`.
   - The perception stages follow each `perception_result`.
@@ -210,8 +211,46 @@ The stage strip sits inside the tool-call card, so one turn reads top to bottom:
 
 ## 6. Built, measured, shown
 
-The commits, tests and screenshots for this design are listed in the branch's final report and in the ui README
-section "Pipeline stages".
+The page has been built (the static mock planned in the first draft was not needed). The module docs are the ui
+README section "Pipeline stages" and `docs/modules/ui.md`.
+
+**Replay of a recorded Claude sort** (`live_sort_r2`, Claude haiku, Isaac, `gt` perception; recorded before
+`skill_stage` existed). The stages were added by `scripts/ui/add_stages.py`:
+- 75 stages on 10 calls with a `calls/` folder;
+- 4 `shift_stance` calls without a folder: result stage only;
+- 8 perception calls;
+- 190 events, stream invariants hold.
+
+Measured on the page (screenshots under the run's `replay_r2_stages_shots3/`):
+
+| call | stage | shows |
+|---|---|---|
+| T3 `pick_side_table(cube_green)` | DreamControl | bank clip 5.6 cm from the target, 0.559 s |
+| T3 `pick_side_table(cube_green)` | SONIC track | frames 748-1164; 833 control steps (16.66 s); arm tracking error 14.6 deg mean, 36.9 deg max; 7 servo re-solves (24.3 -> 22.0 mm); pelvis drift 21 mm |
+| T3 `pick_side_table(cube_green)` | grasp | attach at frame 986, 70 mm from the palm point, snap 15.8 mm / 6.67 deg; hand camera picture |
+| T2 `place(bucket_red)` | IK refine | one check, 14.2 mm, stop `gate_ok` |
+| T2 `place(bucket_red)` | release | 14.2 mm xy from the planned point, 0.031 m above the rim, frame 612 |
+| T2 `place(bucket_red)` | verify | inside, 6.2 mm final xy error; camera completion check shown as a placeholder |
+| T11 `pick_side_table(cube_blue)` | DreamControl | failed `GENERATION_FAILED bank_miss` (nearest bank clip 0.209 m away); the strip stops there |
+
+What the numbers say:
+- The arm tracking error is real, not a joint-order artefact: shifting `q` against `q_ref` by up to 40 steps does
+  not reduce it.
+- It is dominated by the wrist. In call 0 the right wrist pitch has a 25 deg mean error. At t = 18 s its reference
+  asks for 90 deg and SONIC reaches 30.
+
+**Fixed during the build.** A call's `telemetry.npz` holds every row since reset, and its `segment` column is a
+counter. The first version therefore:
+- started every track window at frame 0;
+- mixed earlier calls into the tracking error;
+- showed the run's first attach (frame 311) for every grasp.
+
+`stages.call_rows` and `stages.pick_start_step` now cut the rows to the call. The test is
+`test_pick_stages_use_only_the_calls_rows_of_a_cumulative_telemetry`.
+
+**Live Isaac sort** (`run_episode.py --isaac --agent claude_cli`, layout 0, GPU job, `gt` perception): the stages
+arrive with the calls. The page shows the `running` chips during API-1 and SONIC, then the finished stages. Results:
+see the branch's final report.
 
 ## 7. What is next (build plan)
 
