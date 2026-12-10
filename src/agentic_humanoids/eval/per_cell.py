@@ -182,7 +182,7 @@ def track_press_reference(sim: Any, motion_rb: Any, target_rb: Iterable[float], 
         >>> from agentic_humanoids.orchestrator.fakes import KinematicRuntime, synthetic_press_clip, STAND_Z
         >>> c = load_per_cell_config().press
         >>> m = synthetic_press_clip((0.45, -0.18, 0.15))                    # patch reaches (0.45, -0.18, STAND_Z + 0.15)
-        >>> tgt = [0.45 - c.button_face_offset_m + 0.012, -0.18, STAND_Z + 0.15]   # face 12 mm short of the patch
+        >>> tgt = [0.45 - c.button_face_offset_m - 0.012, -0.18, STAND_Z + 0.15]   # face 12 mm before the patch
         >>> r = track_press_reference(KinematicRuntime(walk_gain=1.0), m, tgt, "right", c)
         >>> r["fell"], r["contact"], r["max_travel_mm"] > 5.0
         (False, True, True)

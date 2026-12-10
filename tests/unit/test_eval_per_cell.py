@@ -72,7 +72,7 @@ def test_track_press_reference_on_the_kinematic_fake():
 
     c = load_per_cell_config().press
     m = synthetic_press_clip((0.45, -0.18, 0.15))
-    near = [0.45 - c.button_face_offset_m + 0.012, -0.18, STAND_Z + 0.15]
+    near = [0.45 - c.button_face_offset_m - 0.012, -0.18, STAND_Z + 0.15]
     far = [0.45 - c.button_face_offset_m + 0.10, -0.18, STAND_Z + 0.15]  # face 10 cm beyond the patch: no press
     r1 = track_press_reference(KinematicRuntime(walk_gain=1.0), m, near, "right", c)
     r2 = track_press_reference(KinematicRuntime(walk_gain=1.0), m, far, "right", c)
