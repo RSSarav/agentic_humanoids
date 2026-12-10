@@ -55,7 +55,7 @@ def open_pose(cfg: InspireHandConfig, margin: float = 1e-3) -> dict[str, float]:
 
     Example:
         >>> p = open_pose(InspireHandConfig.from_yaml()); round(p["right_thumb_1_joint"], 4), p["left_index_2_joint"]
-        (1.164, 0.0)
+        (1.1631, 0.0)
     """
     lo = np.array([cfg.actuated[r].lower for r in REGISTERS]) + margin
     hi = np.array([cfg.actuated[r].upper for r in REGISTERS]) - margin
