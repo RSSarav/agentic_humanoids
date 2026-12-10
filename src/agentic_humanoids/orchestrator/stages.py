@@ -404,6 +404,8 @@ def pick_stages(res: dict[str, Any], tel: dict[str, np.ndarray] | None = None, f
         ge = [e for e in ex.get("grasp_events") or [] if e.get("kind") == "attach" and e.get("object_id") == ex.get("object_id")
               and (s0 is None or (e.get("step") or 0) >= s0)]  # fmt: skip
         att_step = ge[-1].get("step") if ge else None
+    if att_step is None:  # no attach: the step of the palm's closest approach in the grasp window
+        att_step = m.get("grasp_step")
     t_att = _step_time(tel, att_step)
     f_att = None if fi is None else fi.frame_at(t_att)
     mode = ex.get("grasp_mode") or ""
@@ -416,7 +418,8 @@ def pick_stages(res: dict[str, Any], tel: dict[str, np.ndarray] | None = None, f
                           "palm_obj_min_mm": m.get("palm_obj_min_mm"), "window_opened": m.get("window_opened"),
                           "attach_refusals": ex.get("attach_refusals"), "contacts": ex.get("contacts"), "finger_q": ex.get("finger_q")},
                  frame_start=f_att, frame_end=f_att, source="sim (grasp window)",
-                 images=_cam(cameras, "hand", f_att, "hand camera at the grasp step")))  # fmt: skip
+                 images=_cam(cameras, "hand", f_att, "hand camera at the grasp step" if m.get("attached")
+                             else "hand camera at the palm's closest approach (no attach)")))  # fmt: skip
     pdet = ex.get("pick_detector") or {}
     out.append(S("verify", "ok" if m.get("success") else "failed", title="Verify: object lifted (pick detector)",
                  summary=f"lift {m.get('max_lift_m')} m (need {(pdet.get('thresholds') or {}).get('lift_m')}), held {m.get('hold_time_s')} s; "
