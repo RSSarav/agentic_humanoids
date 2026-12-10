@@ -598,13 +598,19 @@ orchestrator's emit points, all no-ops without an emitter:
     skills: generate / track / execute.
   - They are built from the `ExecutionResult` and the rows of the call's `telemetry.npz` after the `skill_start` sim
     time (the file is cumulative since reset).
-  - `pick/execute.py` emits `running` markers for `generate` (before API-1) and `track` (before `sim.execute`).
+  - `pick/execute.py` emits `running` markers for `generate` (before API-1) and `track` (before `sim.execute`) and
+    records them (`stages.mark_running`); a marker that no final stage replaces (the call raised or returned first)
+    gets a `failed` stage from `execute_skill` before the `skill_result` (`stages.close_running`).
+  - Physics grasp (`grasp_mode: physics`, finger telemetry) gives a "fingers (physics)" grasp stage, the attach path
+    is unchanged; `extra.camera_check` (camera completion check) fills the verify stage (contract in `stages.py`).
   - It records what the stages read: `extra.api1.{selected_index, stage_timings, candidates}`, and
     `extra.pick_segment` `{start_step, steps}` (the window of the track / grasp stages);
 * `SkillToolEnv.perceive`: `perception_result` with the backend / algorithm the configuration chose
   (`perceiver_info`: `gt` / `GTPickPerceiver` for the privileged scene graph), then the `perceive` / `segment` /
   `localize` stages (`stages.perception_stages`). A camera backend shows its masks and pixel -> world numbers there by
-  exposing `last_stage_info` (contract in `stages.py`);
+  exposing `last_stage_info` (contract in `stages.py`); the wording follows the backend (`gt` privileged scene graph,
+  `oracle` privileged segmentation ids, others `camera (<backend>)`), and the perceiver's `fixture_classes` rows are
+  labelled `sim_privileged (layout fixture)`;
 * pick runtimes (`IsaacPickRuntime._after_step`, `KinematicPickRuntime._advance`): `StateSampler` rows at
   `events.state_hz` of sim time when `sim.state_sampler` is set (one attribute check per step otherwise);
 * `RunVideoMixin`: `video` start / stop events; `video_frame_index()` is stamped on every event (`video_frame`), so
@@ -689,7 +695,7 @@ and every retry is a `{"event": "retry", "attempt": k}` row in the state log. Pe
 | `approach.py` | 140: standoff state (per hand), walk bank (double-support stops; foot-displacement index `feet_index` / `best_feet`), approach selection, corrective-step policy, `feet_midpoint` |
 | `runtime.py` | `SimRuntime` protocol, step recorder, segment result |
 | `isaac_runtime.py` | SONIC + button wall + in-loop detector (GPU); last tracked reference frame (`reference_frame`); run video (`RunVideoMixin`) |
-| `stages.py` | UI pipeline stages of a skill call (`skill_stage` events): `pick_stages`, `place_stages`, `generic_stages`, `stages_for_result`, `result_stages` (live), `perception_stages` (+ the `last_stage_info` camera contract), `call_rows` (a call's rows of the cumulative telemetry), `pick_start_step`, `track_numbers`, `FrameIndex` (sim time -> run video frame), `running_stage`, `emit_stages` |
+| `stages.py` | UI pipeline stages of a skill call (`skill_stage` events): `pick_stages`, `place_stages`, `generic_stages`, `stages_for_result`, `result_stages` (live), `perception_stages` (+ the `last_stage_info` camera contract), `call_rows` (a call's rows of the cumulative telemetry), `pick_start_step`, `track_numbers`, `FrameIndex` (sim time -> run video frame), `running_stage`, `mark_running` / `close_running`, `physics_grasp_stage`, `camera_check_stage`, `emit_stages` |
 | `video.py` | run videos of the Isaac runtimes: `make_video_session`, `runtime_video` (opt-in, perception-safe), `RunVideoMixin` (`start_video` / `set_video_label` / `add_video_overlay` / `stop_video`; `video_frame_index()` and `video` start / stop UI events) |
 | `skill_executors.py` | registry of skill executors: a new skill plugs into API-2 / API-3 with `register_skill_executor` |
 | `pipeline.py` | `configs/pipeline.yaml` -> wired API-3 runtime: agent provider, perceiver (gt or live camera), motion source |

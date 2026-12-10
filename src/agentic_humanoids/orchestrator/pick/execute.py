@@ -56,6 +56,7 @@ from typing import Any, Callable
 
 import numpy as np
 
+from agentic_humanoids.common.events import default_events_config
 from agentic_humanoids.common.errors import AHError, ErrorInfo, from_exception, invalid_request, make_error, robot_fell, unknown_skill
 from agentic_humanoids.frames import Pose, quat_from_yaw, quat_yaw
 from agentic_humanoids.orchestrator.geometry import robot_base_pose
@@ -420,6 +421,7 @@ def _run_pick(req: SkillRequest, rt: PickRuntime, prof: str, closed: bool, extra
             break  # keep the first clip (its offset is absorbed by the block IK, or reported as an IK failure)
         mreq, mres = mreq | {"target": mreq["target"] | {"position": np.round(new, 5).tolist()}}, m2
     timings["generation_s"] = time.time() - t1
+    caps = default_events_config()
     extra["api1"] = {"state": mres.state.value, "source": (mres.provenance.extra or {}).get("source"), "motion_path": mres.motion_path,
                      "profile": (mres.provenance.extra or {}).get("profile"), "variant": (mres.provenance.extra or {}).get("variant"),
                      "bank_distance_m": (mres.provenance.extra or {}).get("bank_distance_m"), "target_rb": np.round(grasp_rb, 4).tolist(),
@@ -427,8 +429,8 @@ def _run_pick(req: SkillRequest, rt: PickRuntime, prof: str, closed: bool, extra
                      "generation_s": round(timings["generation_s"], 3), "selected_index": getattr(mres, "selected_index", None),
                      "stage_timings": (mres.provenance.extra or {}).get("stage_timings"),
                      "candidates": [{"index": c.index, "valid": c.valid, "score": c.score, "ee_error_mm": c.ee_error_mm,
-                                     "rejection_reasons": list(c.rejection_reasons or [])[:3]}
-                                    for c in (getattr(mres, "candidates", None) or [])][:16]}  # fmt: skip
+                                     "rejection_reasons": list(c.rejection_reasons or [])[:caps.stage_reasons_max]}
+                                    for c in (getattr(mres, "candidates", None) or [])][:caps.stage_candidates_max]}  # fmt: skip
     if mres.state.value != "SUCCEEDED" or not mres.motion_path:
         err = mres.error or make_error("GENERATION_FAILED", "API-1 returned no motion", stage="generate")
         mode = "out_of_workspace" if err.code.value == "TARGET_UNREACHABLE" else "generation"
@@ -579,7 +581,7 @@ def _running(rt: PickRuntime, req: SkillRequest, stage: str, summary: str, numbe
     """
     try:
         from agentic_humanoids.common.events import emitter_of
-        from agentic_humanoids.orchestrator.stages import running_stage
+        from agentic_humanoids.orchestrator.stages import mark_running, running_stage
 
         em = emitter_of(rt)
         if em is None:
@@ -587,6 +589,7 @@ def _running(rt: PickRuntime, req: SkillRequest, stage: str, summary: str, numbe
         vf = getattr(getattr(rt, "sim", None), "video_frame_index", None)
         em.emit("skill_stage", **running_stage(req.skill_id, stage, req.request_id, summary, numbers,
                                                frame_start=vf() if callable(vf) else None))  # fmt: skip
+        mark_running(em, req.request_id, stage)  # execute_skill closes it if no final stage replaces it
     except Exception:  # noqa: BLE001 - a UI marker never breaks API-2
         pass
     return None

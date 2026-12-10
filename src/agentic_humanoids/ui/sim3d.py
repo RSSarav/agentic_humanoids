@@ -18,7 +18,7 @@ bounding box: error <= extent / 131070), zero padding to 4 bytes, then the trian
 Example:
     >>> import numpy as np
     >>> b = encode_mesh(np.array([[0, 0, 0], [1, 0, 0], [0, 2, 0]], float), np.array([[0, 1, 2]]))
-    >>> v, f = decode_mesh(b); np.abs(v - [[0, 0, 0], [1, 0, 0], [0, 2, 0]]).max() < 1e-4, f.tolist()
+    >>> v, f = decode_mesh(b); bool(np.abs(v - [[0, 0, 0], [1, 0, 0], [0, 2, 0]]).max() < 1e-4), f.tolist()
     (True, [[0, 1, 2]])
 """
 

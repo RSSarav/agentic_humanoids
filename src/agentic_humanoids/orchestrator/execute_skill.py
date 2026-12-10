@@ -361,12 +361,14 @@ def _emit_skill_end(em: Any, req: SkillRequest, res: ExecutionResult | None, pat
     ``detector_status`` per detector and the closing ``skill_result`` (a minimal one when the full payload cannot
     be built, so every ``skill_start`` has its ``skill_result``)."""
     from agentic_humanoids.orchestrator.events import _sim_of, detector_events, skill_result_fields
-    from agentic_humanoids.orchestrator.stages import emit_stages, result_stages
+    from agentic_humanoids.orchestrator.stages import close_running, emit_stages, result_stages
 
     if res is not None:
         try:
-            emit_stages(em, result_stages(res, _sim_of(runtime) if runtime is not None else None, em.cfg.stage_series_max,
-                                          t_start=t_start))
+            final = result_stages(res, _sim_of(runtime) if runtime is not None else None, em.cfg.stage_series_max, t_start=t_start)
+            # a running marker no final stage replaced (the call raised / returned early): close it as failed
+            final += close_running(em, req.request_id, final, res.status.value, None if res.error is None else res.error.code.value)
+            emit_stages(em, final)
         except Exception as e:  # noqa: BLE001 - UI events must not break API-2
             if len(em.errors) < em.cfg.max_errors_kept:
                 em.errors.append(f"skill_stage: fields: {type(e).__name__}: {e}")

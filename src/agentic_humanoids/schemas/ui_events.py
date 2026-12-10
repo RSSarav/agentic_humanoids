@@ -356,8 +356,7 @@ class SkillStage(EventBase):
     kind: Literal["skill_stage"] = "skill_stage"
     request_id: str | None = None
     skill: str
-    stage: Literal["perceive", "segment", "localize", "approach", "plan", "generate", "refine", "track", "grasp",
-                   "release", "verify", "execute"]  # fmt: skip
+    stage: Literal[STAGES]  # type: ignore[valid-type]  # one list: STAGES (app.js STAGE_ORDER is tested equal)
     status: Literal["running", "ok", "failed", "skipped"]
     title: str = ""
     summary: str = ""

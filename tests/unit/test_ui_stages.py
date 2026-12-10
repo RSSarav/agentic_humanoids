@@ -157,7 +157,7 @@ def test_perception_stages_gt_and_camera_contract():
             "objects": {"cube_red": {"pixel_uv": [412, 300], "depth_m": 0.52, "p_cam": [0.1, 0.2, 0.52], "mask_px": 900,
                                      "err_mm_vs_sim": 0.6}}}  # fmt: skip
     cam = {s["stage"]: s for s in perception_stages(p | {"backend": "hsv_ransac"}, info)}
-    assert cam["perceive"]["source"] == "camera" and cam["perceive"]["images"][0]["path"] == "perception/p0/01_rgb.png"
+    assert cam["perceive"]["source"] == "camera (hsv_ransac)" and cam["perceive"]["images"][0]["path"] == "perception/p0/01_rgb.png"
     assert cam["segment"]["status"] == "ok" and cam["segment"]["numbers"]["cube_red"]["mask_px"] == 900
     assert cam["localize"]["numbers"]["cube_red"]["pixel_uv"] == [412, 300]
 
@@ -343,3 +343,114 @@ def test_camera_check_fills_the_verify_stage_or_leaves_the_placeholder():
     assert st["source"] == "camera" and st["images"][0] == {"camera": "closeup", "video_frame": 40, "caption": "camera check: frame"}
     parse_event({"kind": "skill_stage", "run_id": "r", "seq": 0, "t_wall": 0.0, **st})
     parse_event({"kind": "skill_stage", "run_id": "r", "seq": 0, "t_wall": 0.0, **v})
+
+
+# ------------------------------------------------------------------------------------------------- review fixes
+def test_backfill_refuses_to_write_into_the_source_or_an_existing_run(tmp_path):
+    """--out = the source run (or a folder that already holds events.jsonl) is refused before anything is written:
+    the source events.jsonl stays byte-identical and no scene.json / stages_backfill.json appears in it."""
+    import sys
+
+    src = _recorded_run(tmp_path / "rec")
+    before = sorted(p.name for p in src.iterdir()), (src / "events.jsonl").read_bytes()
+    for dst in (src, tmp_path / "rec" / ".." / "rec"):
+        with pytest.raises(ValueError, match="source run"):
+            write_backfilled_run(src, dst)
+    other = tmp_path / "other"
+    other.mkdir()
+    (other / "events.jsonl").write_text("x\n")
+    with pytest.raises(ValueError, match="already holds"):
+        write_backfilled_run(src, other)
+    assert (other / "events.jsonl").read_text() == "x\n"
+    assert (sorted(p.name for p in src.iterdir()), (src / "events.jsonl").read_bytes()) == before
+    r = subprocess.run([sys.executable, str(ROOT / "scripts" / "ui" / "add_stages.py"), "--run", str(src), "--out", str(src)],
+                       capture_output=True, text=True, cwd=ROOT)  # fmt: skip
+    assert r.returncode == 2 and "add_stages:" in r.stderr
+    assert (sorted(p.name for p in src.iterdir()), (src / "events.jsonl").read_bytes()) == before
+
+
+def test_backfill_without_call_folder_takes_status_from_the_calls_skill_result(tmp_path):
+    """A failed call whose first event is a passing detector_status still shows failed (the skill_result decides)."""
+    env = {"run_id": "r", "t_wall": 1.0, "call_id": "c0"}
+    evs = [{"kind": "skill_start", "seq": 0, **env, "request_id": "q", "skill": "make_sandwich"},
+           {"kind": "detector_status", "seq": 1, **env, "request_id": "q", "name": "pick", "passed": True},
+           {"kind": "skill_result", "seq": 2, **env, "request_id": "q", "skill": "make_sandwich", "status": "TASK_FAILED",
+            "duration_s": 1.0, "error_code": "GRASP_FAILED", "message": "no attach"}]  # fmt: skip
+    out, info = add_stages(evs, None)
+    st = [e for e in out if e["kind"] == "skill_stage"]
+    assert info["calls_without_folder"] == ["q"] and st[-1]["status"] == "failed"
+    assert "TASK_FAILED" in st[-1]["summary"] and "GRASP_FAILED" in st[-1]["summary"]
+
+
+def test_perception_wording_follows_the_backend():
+    p = {"backend": "hsv_ransac", "frame": "robot_base", "n_objects": 2,
+         "objects": [{"id": "cube_red", "class": "cube", "xyz": [0.31, -0.12, 0.91]},
+                     {"id": "bucket_red", "class": "basket", "xyz": [0.0, -0.4, 0.58]}]}  # fmt: skip
+    cam = {s["stage"]: s for s in perception_stages(p)}
+    text = json.dumps(cam)
+    assert "no pixels" not in text and "gt perception" not in text and "simulator's (privileged)" not in text
+    assert cam["perceive"]["source"] == "camera (hsv_ransac)" and cam["perceive"]["numbers"]["fixtures_from_layout"] == ["basket"]
+    assert cam["localize"]["numbers"]["cube_red"]["source"] == "camera (hsv_ransac)"
+    assert cam["localize"]["numbers"]["bucket_red"]["source"] == "sim_privileged (layout fixture)"
+    orc = perception_stages(p | {"backend": "oracle"})
+    assert all("privileged" in s["source"] and "segmentation" in s["source"] for s in orc)
+    gt = perception_stages(p | {"backend": "gt"})
+    assert {s["source"] for s in gt} == {"sim_privileged"} and "no pixels" in gt[2]["summary"]
+    assert "source" not in gt[2]["numbers"]["bucket_red"]
+    no_fx = perception_stages(p, fixture_classes=())
+    assert no_fx[2]["numbers"]["bucket_red"]["source"] == "camera (hsv_ransac)"
+
+
+def test_backfill_of_a_camera_run_labels_its_perception(tmp_path):
+    src = _recorded_run(tmp_path / "rec")
+    evs = [json.loads(x) for x in (src / "events.jsonl").read_text().splitlines()]
+    evs[0] = evs[0] | {"backend": "hsv_ransac", "objects": evs[0]["objects"] + [{"id": "bucket_red", "class": "basket", "xyz": [0, -0.4, 0.58]}]}
+    out, _ = add_stages(evs, src)
+    loc = [e for e in out if e["kind"] == "skill_stage" and e["stage"] == "localize"][0]
+    assert loc["source"] == "camera (hsv_ransac)" and loc["numbers"]["bucket_red"]["source"] == "sim_privileged (layout fixture)"
+
+
+def test_pick_plan_source_is_privileged_under_gt():
+    plan = [s for s in pick_stages(PICK) if s["stage"] == "plan"][0]
+    assert plan["source"] == "sim_privileged target"
+    noisy = json.loads(json.dumps(PICK))
+    noisy["provenance"]["extra"]["target_error_mm"] = 12.0
+    assert [s for s in pick_stages(noisy) if s["stage"] == "plan"][0]["source"] == "perception target"
+
+
+def test_a_call_that_raises_after_a_running_marker_closes_it_failed():
+    """pick/execute emits generate "running" before API-1; if the call raises before generate's final stage, execute_skill
+    emits a failed generate stage before the ERROR skill_result (the UI chip would spin forever otherwise)."""
+    from agentic_humanoids.orchestrator.execute_skill import execute_skill
+    from agentic_humanoids.orchestrator.fakes import make_fake_runtime
+    from agentic_humanoids.orchestrator.pick.execute import _running
+    from agentic_humanoids.orchestrator.skill_executors import register_skill_executor, unregister_skill_executor
+    from agentic_humanoids.schemas import SkillRequest
+
+    def boom(req, rt, *, run_dir=None):
+        _running(rt, req, "generate", "API-1 generating")
+        raise RuntimeError("diffusion server went away")
+
+    register_skill_executor("boom_pick", boom)
+    try:
+        rt = make_fake_runtime()
+        em = rt.extra["events"] = EventEmitter(MemorySink(), "r1", strict=True)
+        res = execute_skill(SkillRequest(skill_id="boom_pick", request_id="c9"), rt)
+    finally:
+        unregister_skill_executor("boom_pick")
+    assert res.status.value == "ERROR"
+    evs = em.sink.events
+    gen = [(e.status, e.summary) for e in evs if e.kind == "skill_stage" and e.stage == "generate"]
+    assert gen[0][0] == "running" and gen[-1][0] == "failed" and "ERROR" in gen[-1][1]
+    assert evs[-1].kind == "skill_result"
+    assert [e.kind for e in evs].index("skill_result") > max(i for i, e in enumerate(evs) if e.kind == "skill_stage")
+
+
+def test_stage_caps_come_from_the_events_config():
+    from agentic_humanoids.common.events import default_events_config
+
+    c = default_events_config()
+    assert (c.stage_candidates_max, c.stage_reasons_max, c.stage_numbers_max) == (16, 3, 24)
+    res = {"request_id": "g", "skill_id": "wave", "status": "SUCCEEDED", "metrics": {f"m{i}": i for i in range(40)}}
+    ex = stages_for_result(res)[-1]
+    assert ex["stage"] == "execute" and len(ex["numbers"]) == c.stage_numbers_max

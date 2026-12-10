@@ -206,8 +206,9 @@ class SkillToolEnv:
 
                 fi = live_frame_index(self.sim)
                 vf = None if fi is None or not fi.t else len(fi.t) - 1
+                fx = getattr(self.perceiver, "fixture_classes", None)
                 emit_stages(em, perception_stages(fields, getattr(self.perceiver, "last_stage_info", None), cameras=video_cameras(self.sim),
-                                                  video_frame=vf))  # fmt: skip
+                                                  video_frame=vf, fixture_classes=None if fx is None else tuple(fx)))  # fmt: skip
             except Exception as e:  # noqa: BLE001 - UI events must not break the tool
                 if len(em.errors) < em.cfg.max_errors_kept:
                     em.errors.append(f"skill_stage: perceive: {type(e).__name__}: {e}")

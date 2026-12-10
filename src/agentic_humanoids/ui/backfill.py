@@ -67,15 +67,18 @@ def add_stages(events: list[dict[str, Any]], run_dir: str | Path | None, n_max: 
 
     Example: see the module doc.
     """
+    from agentic_humanoids.orchestrator.pick.config import load_pick_config
     from agentic_humanoids.orchestrator.stages import FrameIndex, load_telemetry, perception_stages, stages_for_result
     from agentic_humanoids.schemas.ui_events import parse_event
 
     rd = None if run_dir is None else Path(run_dir)
+    fixtures = tuple(load_pick_config().sort.perception.fixture_classes)  # camera runs: buckets come from the layout
     fi = FrameIndex.from_file(rd / "video" / "index.jsonl") if rd is not None else None
     cams = _cameras(rd)
     have = {e.get("request_id") for e in events if e.get("kind") == "skill_stage"}
     have_perception = any(e.get("kind") == "skill_stage" and e.get("skill") == "perceive" for e in events)
     starts = {e.get("request_id"): e for e in events if e.get("kind") == "skill_start"}
+    results = {e.get("request_id"): e for e in events if e.get("kind") == "skill_result"}
     done: set[str] = set()
     out: list[dict[str, Any]] = []
     info: dict[str, Any] = {"added": 0, "calls": [], "calls_without_folder": [], "perception": 0}
@@ -93,10 +96,11 @@ def add_stages(events: list[dict[str, Any]], run_dir: str | Path | None, n_max: 
         if k in ("detector_status", "skill_result") and rid and rid not in done and rid not in have:
             done.add(rid)
             res, d = _result_of(rd, rid)
-            if res is None:
-                st = starts.get(rid, {})
-                res = {"request_id": rid, "skill_id": e.get("skill") or st.get("skill"),
-                       "status": e.get("status", "SUCCEEDED"), "metrics": e.get("metrics") or {}}  # fmt: skip
+            if res is None:  # no calls/ folder: the call's own skill_result (not a detector event) gives status + metrics
+                st, sr = starts.get(rid, {}), results.get(rid, {})
+                res = {"request_id": rid, "skill_id": sr.get("skill") or st.get("skill") or e.get("skill"),
+                       "status": sr.get("status") or "ERROR", "metrics": sr.get("metrics") or {},
+                       "error": {"code": sr["error_code"], "message": sr.get("message") or ""} if sr.get("error_code") else None}  # fmt: skip
                 info["calls_without_folder"].append(rid)
                 tel = None
             else:
@@ -107,7 +111,7 @@ def add_stages(events: list[dict[str, Any]], run_dir: str | Path | None, n_max: 
         out.append(dict(e))
         if k == "perception_result" and not have_perception:
             vf = e.get("video_frame")
-            for f in perception_stages(e, None, skill="perceive", cameras=cams,
+            for f in perception_stages(e, None, skill="perceive", cameras=cams, fixture_classes=fixtures,
                                        video_frame=None if vf is None else max(0, int(vf) - 1)):  # fmt: skip
                 put(f, _env(e))
             info["perception"] += 1
@@ -137,7 +141,9 @@ def read_run_events(run_dir: str | Path) -> list[dict[str, Any]]:
 
 def write_backfilled_run(src: str | Path, dst: str | Path, n_max: int = 120) -> dict[str, Any]:
     """Write ``dst`` = ``src`` with stage events: ``events.jsonl`` (new), ``state.jsonl`` (copied), ``scene.json``
-    (copied or rebuilt, for the 3D view), ``video/`` and ``calls/`` linked to the source folders (nothing in ``src`` changes). Returns the :func:`add_stages` report.
+    (copied or rebuilt, for the 3D view), ``video/`` and ``calls/`` linked to the source folders (nothing in ``src``
+    changes). Refuses (``ValueError``, nothing written) when ``dst`` is ``src`` or already holds an ``events.jsonl``.
+    Returns the :func:`add_stages` report.
 
     Example:
         >>> import tempfile
@@ -148,7 +154,11 @@ def write_backfilled_run(src: str | Path, dst: str | Path, n_max: int = 120) -> 
     """
     import shutil
 
-    s, d = Path(src).resolve(), Path(dst)
+    s, d = Path(src).resolve(), Path(dst).resolve()
+    if d == s:
+        raise ValueError(f"--out is the source run ({s.name}): write the stages into a new folder")
+    if (d / "events.jsonl").exists():
+        raise ValueError(f"{d.name} already holds an events.jsonl: choose a new folder (nothing was written)")
     d.mkdir(parents=True, exist_ok=True)
     events, info = add_stages(read_run_events(s), s, n_max)
     with open(d / "events.jsonl", "w", encoding="utf-8") as fh:

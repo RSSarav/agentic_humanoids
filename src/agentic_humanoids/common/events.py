@@ -38,6 +38,7 @@ Example:
 from __future__ import annotations
 
 import contextlib
+import functools
 import json
 import math
 import threading
@@ -48,7 +49,7 @@ from typing import Any, Protocol, runtime_checkable
 
 from pydantic import BaseModel
 
-__all__ = ["EventsConfig", "load_events_config", "EventSink", "NullSink", "MemorySink", "JsonlSink", "FanoutSink",
+__all__ = ["EventsConfig", "load_events_config", "default_events_config", "EventSink", "NullSink", "MemorySink", "JsonlSink", "FanoutSink",
            "EventEmitter", "StateSampler", "emitter_of", "emit", "jsonable", "read_events", "check_invariants", "run_dir_for"]  # fmt: skip
 
 
@@ -69,6 +70,9 @@ class EventsConfig(BaseModel):
     max_prompt_chars: int = 6000
     max_errors_kept: int = 20
     stage_series_max: int = 120
+    stage_candidates_max: int = 16
+    stage_reasons_max: int = 3
+    stage_numbers_max: int = 24
 
 
 def load_events_config(overrides: list[str] | None = None) -> EventsConfig:
@@ -81,6 +85,17 @@ def load_events_config(overrides: list[str] | None = None) -> EventsConfig:
     from agentic_humanoids.common.config import load_config_dict
 
     return EventsConfig(**(load_config_dict("ui", overrides).get("events") or {}))
+
+
+@functools.lru_cache(maxsize=1)
+def default_events_config() -> EventsConfig:
+    """The ``events`` block of ``configs/ui.yaml`` without overrides, read once per process (stage caps, emit limits).
+
+    Example:
+        >>> default_events_config().stage_candidates_max, default_events_config() is default_events_config()
+        (16, True)
+    """
+    return load_events_config()
 
 
 def run_dir_for(run_id: str, cfg: EventsConfig | None = None) -> Path:

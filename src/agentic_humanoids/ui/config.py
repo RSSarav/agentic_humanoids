@@ -34,6 +34,8 @@ class ServerConfig(AHModel):
     port: int = Field(default=8200, ge=1, le=65535)
     poll_s: float = Field(default=0.05, gt=0.0)
     video_order: list[str] = Field(default_factory=lambda: ["composite", "world_camera"])
+    frame_jpeg_quality: int = Field(default=85, ge=1, le=100)
+    frame_max_age_s: int = Field(default=3600, ge=0)
 
 
 class ReplayConfig(AHModel):
@@ -49,6 +51,7 @@ class ReplayConfig(AHModel):
     min_gap_s: float = Field(default=0.3, ge=0.0)
     max_gap_s: float = Field(default=2.5, ge=0.0)
     speeds: list[float] = Field(default_factory=lambda: [0.5, 1.0, 2.0, 4.0, 0.0])
+    frame_grab_timeout_ms: int = Field(default=8000, ge=0)
 
     @model_validator(mode="after")
     def _speeds_reach_min_speed(self) -> "ReplayConfig":
@@ -105,6 +108,7 @@ class Sim3DConfig(AHModel):
     addons_url: str = "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
     poll_s: float = Field(default=0.2, gt=0)
     max_frames_per_fetch: int = Field(default=5000, ge=1)
+    mesh_max_age_s: int = Field(default=86400, ge=0)
     follow_live: bool = True
     camera_eye_m: list[float] = Field(default_factory=lambda: [-1.3, -2.4, 1.8], min_length=3, max_length=3)
     camera_target_m: list[float] = Field(default_factory=lambda: [0.5, 0.0, 0.7], min_length=3, max_length=3)

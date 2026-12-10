@@ -33,7 +33,7 @@ __all__ = ["VIDEO_SUBDIR", "FRAMES_SUBDIR", "MJPEG_BOUNDARY", "list_videos", "vi
            "video_fps", "is_complete_jpeg", "is_newer_frame", "live_cameras", "valid_camera_name", "LiveFrames", "mjpeg_part", "frame_jpeg", "run_file", "IMAGE_TYPES"]  # fmt: skip
 
 #: run files the page may fetch through ``/api/file`` (stage pictures): suffix -> media type
-IMAGE_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp", ".svg": "image/svg+xml"}
+IMAGE_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp"}
 
 #: run sub-folder the run videos are written to (``sim.cameras.session``)
 VIDEO_SUBDIR = "video"
@@ -257,7 +257,7 @@ def _index_file(run_dir: Path, k: int) -> str | None:
     return None
 
 
-def frame_jpeg(run_dir: str | Path, camera: str, k: int, every_n: int | None = None) -> bytes | None:
+def frame_jpeg(run_dir: str | Path, camera: str, k: int, every_n: int | None = None, quality: int = 85) -> bytes | None:
     """JPEG of frame ``k`` (0-based, = the k-th frame of the camera's mp4) of a run camera, None when it cannot be had.
 
     Order: the live frame file (``video/frames/<camera>/<file>``: the file of index row ``k``, else
@@ -296,7 +296,7 @@ def frame_jpeg(run_dir: str | Path, camera: str, k: int, every_n: int | None = N
         ok, img = cap.read()
         if not ok:
             return None
-        ok, buf = cv2.imencode(".jpg", img, [int(cv2.IMWRITE_JPEG_QUALITY), 85])
+        ok, buf = cv2.imencode(".jpg", img, [int(cv2.IMWRITE_JPEG_QUALITY), int(quality)])
         return bytes(buf) if ok else None
     finally:
         cap.release()

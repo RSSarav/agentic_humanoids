@@ -18,7 +18,7 @@ messages, and the cameras stream as MJPEG from the frames the run video writes. 
 ``GET /video/<name>``     one ``<run>/video/<name>`` mp4 (only names listed by ``/api/run``)
 ``GET /api/frame/<cam>/<k>`` frame ``k`` of a run camera as JPEG (stage pictures: the live frame file, else an OpenCV
                           decode of the mp4); 404 when the server cannot produce it (the page then grabs it from the mp4)
-``GET /api/file/<path>``  a picture inside the run folder (``skill_stage`` images; png / jpg / webp / svg only)
+``GET /api/file/<path>``  a picture inside the run folder (``skill_stage`` images; png / jpg / webp only)
 ``GET /api/sim3d``         3D view: ``sim3d`` config, robot (bodies, visual geoms, meshes), scene prims, row count and size
 ``GET /api/sim3d/mesh/<i>`` one robot mesh of the compiled model (``ui.sim3d.encode_mesh``; only the drawn meshes)
 ``GET /api/sim3d/frames?start=K&n=N`` 3D frames of state rows K.. (body poses by server FK, object poses, t_sim, frame)
@@ -322,7 +322,7 @@ def create_app(run_dir: str | Path | None = None, cfg: UIConfig | None = None, *
         tag = f'<script type="importmap">{json.dumps(imap)}</script>'
         if not cfg.sim3d.enabled:  # no 3D panel: the module is not loaded
             tag = "<style>#sim3d-panel{display:none}</style>"
-            html = html.replace('<script type="module" src="/static/sim3d.js"></script>', "")
+            html = html[: html.index("<!--SIM3D-->")] + html[html.index("<!--/SIM3D-->") :]
         return Response(html.replace("<!--IMPORTMAP: the server puts the configured three.js URLs here (configs/ui.yaml sim3d)-->", tag),
                         media_type="text/html")  # fmt: skip
 
@@ -367,10 +367,10 @@ def create_app(run_dir: str | Path | None = None, cfg: UIConfig | None = None, *
         if live:
             run.refresh()
         ev = next((e for e in run.events if e.get("kind") == "video" and e.get("every_n_steps")), None)
-        data = frame_jpeg(run.run_dir, camera, k, None if ev is None else int(ev["every_n_steps"]))
+        data = frame_jpeg(run.run_dir, camera, k, None if ev is None else int(ev["every_n_steps"]), quality=cfg.server.frame_jpeg_quality)
         if data is None:
             raise HTTPException(404, f"frame {k} of {camera!r} is not available on the server")
-        return Response(data, media_type="image/jpeg", headers={"Cache-Control": "max-age=3600"})
+        return Response(data, media_type="image/jpeg", headers={"Cache-Control": f"max-age={cfg.server.frame_max_age_s}"})
 
     @app.get("/api/file/{rel:path}")
     def api_file(rel: str) -> FileResponse:
@@ -417,7 +417,7 @@ def create_app(run_dir: str | Path | None = None, cfg: UIConfig | None = None, *
             data = None
         if data is None:
             raise HTTPException(404, "no such mesh")
-        return Response(data, media_type="application/octet-stream", headers={"Cache-Control": "max-age=86400"})
+        return Response(data, media_type="application/octet-stream", headers={"Cache-Control": f"max-age={cfg.sim3d.mesh_max_age_s}"})
 
     @app.get("/api/sim3d/frames")
     def api_sim3d_frames(start: int = 0, n: int | None = None) -> JSONResponse:

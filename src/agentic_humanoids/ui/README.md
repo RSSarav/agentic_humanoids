@@ -91,18 +91,37 @@ Stages per skill (from the `ExecutionResult` and the call's `telemetry.npz`; `or
 
 | skill | stages |
 |---|---|
-| `pick_side_table` / `pick_ground` | approach (walks into the pick band), plan (grasp plan), generate (DreamControl, API-1: bank / cache / live, candidates), refine (IK pick block, clearance re-plans), track (SONIC + pick servo: arm error, palm height, servo error), grasp (attach event, hand camera), verify (pick detector) |
-| `place` | plan (IK release pose), track (SONIC carry), refine (IK release corrections: error per check), release, verify (container detector) |
-| perception (`perceive` / `locate` / `inspect`) | perceive, segment, localize. With `gt` perception, `segment` is a placeholder and `localize` lists the simulator's positions (`sim_privileged`) |
+| `pick_side_table` / `pick_ground` | approach (walks into the pick band), plan (grasp plan), generate (DreamControl, API-1: bank / cache / live, candidates), refine (IK pick block, clearance re-plans), track (SONIC + pick servo: arm error, palm height, servo error), grasp (attach event, hand camera; or "fingers (physics)", below), verify (pick detector, + camera check when present) |
+| `place` | plan (IK release pose), track (SONIC carry), refine (IK release corrections: error per check), release (detach; or the fingers opening in physics mode), verify (container detector, + camera check when present) |
+| perception (`perceive` / `locate` / `inspect`) | perceive, segment, localize; wording and source badge follow the backend (below) |
 | any other skill | generate (if it used API-1), track (if it has telemetry), execute (metrics) |
 
 In live mode, `generate` and `track` appear as `running` chips while API-1 and SONIC are working. The final stages
-then replace them, before the call's `detector_status` / `skill_result`.
+then replace them, before the call's `detector_status` / `skill_result`. A marker that no final stage replaces (the
+call raised after it, e.g. before API-1 answered) is closed twice over: `execute_skill` emits a `failed` stage for it
+before the `skill_result` (`stages.mark_running` / `close_running`), and the page turns any chip of the card still
+`running` at `skill_result` into `failed` (`closeRunningStages` in `app.js`).
 
-What the stages show is measured. A dashed **placeholder** marks a picture this run does not have:
-- camera completion check (head camera + VLM): not built yet;
-- segmentation masks: these need a camera perception backend that fills the `last_stage_info` contract in
-  `orchestrator/stages.py`.
+**Perception wording** (`stages.perception_stages`): `gt` = the simulator's scene graph (`sim_privileged`, "no
+pixels"); `oracle` = camera with the renderer's segmentation ids, marked privileged; any other backend (`hsv_ransac`,
+`learned`, ...) = `camera (<backend>)`, and its masks show only if it exposes `last_stage_info` (else the placeholder
+says the backend did not expose them). With a camera backend, objects of the perceiver's `fixture_classes` (pick config
+`sort.perception.fixture_classes`: the buckets) come from the layout and their rows say `sim_privileged (layout fixture)`.
+
+**Grasp** (`stages.is_physics_grasp`): when the pick's `grasp_mode` starts with `physics` or its telemetry has
+`finger_closure`, the grasp stage is "Grasp: fingers (physics)": close / held step, lost events, closure and contact
+force series, finger q at held (keys `finger_closure` (N,2), `finger_q` (N,2,7), `finger_contact_n` (N),
+`hand_body_pos` / `hand_body_quat` / `hand_body_names`; grasp events `close` / `held` / `lost` / `open`). The place
+release then shows the fingers opening. Otherwise the attach stage is unchanged.
+
+**Camera completion check** (`stages.camera_check_parts` / `camera_check_stage`): when the result's `extra` has
+`camera_check` (`verdict`, `success`, `confidence`, `backend`, `object_id`, `container_id`, `frame_path`, `mask_path`,
+`overlay_path` or `camera` + `video_frame`, `detector_success`, `agrees_with_detector`, `numbers`), the verify stage
+shows its frame / mask / overlay, its numbers (prefixed `camera_`) and whether it agrees with the simulator detector;
+without it a dashed placeholder says the check did not run.
+
+What the stages show is measured. A dashed **placeholder** marks a picture this run does not have (no camera check, a
+camera backend that does not expose its masks, gt perception).
 
 A call's `telemetry.npz` is cumulative since reset, and its `segment` column is a counter. So the stages keep only the
 rows after the call's `skill_start` time (`call_rows`). Within those rows, the pick's track and grasp window starts at
@@ -111,7 +130,42 @@ rows after the call's `skill_start` time (`call_rows`). Within those rows, the p
 **Older runs:** `scripts/ui/add_stages.py --run <run> --out <new run folder>` adds the stages to a run recorded before
 `skill_stage` existed. It reads `calls/<request_id>/{result.json, telemetry.npz}` and `video/index.jsonl`, and puts the
 stages exactly where a live run writes them. The output is a new folder: new `events.jsonl` and `state.jsonl`,
-`video/` and `calls/` linked, and `stages_backfill.json` as the report. The source run is not changed.
+`video/` and `calls/` linked, `scene.json` for the 3D view, and `stages_backfill.json` as the report. The source run is
+not changed: an `--out` that is the source run, or that already holds an `events.jsonl`, is refused (exit 2, nothing
+written). A call without a `calls/` folder takes its status, metrics and error from its own `skill_result`.
+
+## 3D simulation view
+
+A three.js panel next to the chat (like CaP-X's Viser panel) shows the G1, the table, the buckets and the cubes of the
+run, moving with the run (`ui/sim3d.py`, `static/sim3d.js`):
+- **robot**: the render module's MuJoCo model (`configs/render.yaml`: G1 MJCF + Dex3 meshes). The server runs forward
+  kinematics (`mj_kinematics`) on each `state.jsonl` row (`root_pos`, `root_quat_wxyz`, `q`) and sends 30 body poses per
+  row; the browser never sees joint angles or file paths. Meshes go out once each, quantized (`AHM1`: uint16 vertices in
+  the bounding box, uint16 / uint32 indices; `sim3d.encode_mesh`), by mesh id: only the meshes the model draws are
+  served (the allow-list), so no path from the URL ever reaches the file system;
+- **scene**: `<run>/scene.json` (the `SceneSpec` written by `scripts/ui/run_episode.py` and by the backfill), else
+  rebuilt from a run name `<task>_L<layout>_s<seed>`; static prims as boxes / cylinders, the dynamic objects posed by
+  the rows' `objects` (`[x, y, z, qw, qx, qy, qz]`);
+- **replay**: the view follows the chat (the newest event's `t_sim`); play / scrub with the slider, untick `follow` to
+  move freely. Clicking a chat event seeks the view too. **Live**: it polls for new rows and shows the newest.
+
+Routes: `GET /api/sim3d` (config, robot summary or error, scene, `n_rows`, `row_bytes`), `GET /api/sim3d/mesh/<id>`
+(404 unless drawn; cached for `sim3d.mesh_max_age_s`), `GET /api/sim3d/frames?start=K&n=N` (`{frames: [{k, t, tw, vf,
+b, o, a}], next, n_rows, t_send}`).
+
+**three.js** is an ES module loaded by the browser from `sim3d.three_url` / `sim3d.addons_url` (default the jsdelivr CDN,
+three 0.160.0); the server writes them into the page's importmap. Without internet the page says so in the panel (the
+module script's `error` event) instead of staying blank. For an offline host, copy three once into the git-ignored
+`src/agentic_humanoids/ui/static/vendor/` and point the config there:
+
+```bash
+mkdir -p src/agentic_humanoids/ui/static/vendor && cd src/agentic_humanoids/ui/static/vendor
+curl -sL https://registry.npmjs.org/three/-/three-0.160.0.tgz | tar xz && mv package three   # on a host with internet
+python -m agentic_humanoids.ui --replay <run> --set sim3d.three_url=/static/vendor/three/build/three.module.js \
+    --set sim3d.addons_url=/static/vendor/three/examples/jsm/
+```
+
+`sim3d.enabled: false` removes the panel and its script.
 
 ## How it works
 
@@ -175,7 +229,11 @@ no WebSocket implementation, so the page loads but `/ws` answers 404.
 | `frames.LiveFrames(run_dir, recent).latest(cam) -> (name, jpeg, mtime) \| None`, `frames.live_cameras(run_dir, order)`, `frames.is_complete_jpeg(b)`, `frames.mjpeg_part(jpeg, headers)`, `frames.valid_camera_name(n)` | live camera frames |
 | `frames.frame_jpeg(run_dir, camera, k, every_n) -> bytes \| None`, `frames.run_file(run_dir, rel) -> Path \| None` | a stage's camera frame / image |
 | `backfill.add_stages(events, run_dir, n_max) -> (events, report)`, `backfill.write_backfilled_run(src, dst)`, `backfill.read_run_events(run_dir)` | stages for a run recorded without them (`scripts/ui/add_stages.py`) |
-| `config.load_ui_config(overrides) -> UIConfig` (`ServerConfig`, `ReplayConfig`, `LiveConfig`, `CanvasConfig`, `HarnessConfig`, `SkillsConfig`) | the `server` / `replay` / `live` / `canvas` / `harness` / `skills` blocks of `configs/ui.yaml`; `SkillsConfig.label_of(tool)` |
+| `config.load_ui_config(overrides) -> UIConfig` (`ServerConfig`, `ReplayConfig`, `LiveConfig`, `CanvasConfig`, `Sim3DConfig`, `HarnessConfig`, `SkillsConfig`) | the `server` / `replay` / `live` / `canvas` / `sim3d` / `harness` / `skills` blocks of `configs/ui.yaml`; `SkillsConfig.label_of(tool)` |
+| `sim3d.RobotModel(render_overrides)`: `.summary()`, `.mesh_bytes(mesh_id) -> bytes \| None`, `.body_poses(row) -> [[x, y, z, qw, qx, qy, qz]]` | the 3D view's robot: drawn geoms, quantized meshes, forward kinematics of a state row |
+| `sim3d.StateRows(run_dir)`: `.refresh()`, `.frames(robot, start, n_max)`, `.row_bytes()`; `sim3d.encode_mesh` / `decode_mesh` | state rows read incrementally (restart on rewrite) and turned into 3D frames |
+| `sim3d.scene_for_run(run_dir)`, `sim3d.scene_spec_for_run(run_dir) -> (SceneSpec \| None, source)`, `sim3d.write_scene(run_dir, spec)` | the run's scene (`scene.json`, else from the run name) |
+| sim3d routes: `GET /api/sim3d`, `/api/sim3d/mesh/<id>`, `/api/sim3d/frames?start&n` | 3D view data (section above) |
 | harness routes (`--harness`): `POST /api/start` `{"instruction", "layout"}` -> 200 `{"ok", "job"}` / 400 / 409 (a run is running) / 503 (no GPU, `tried`); `POST /api/stop` (header `X-AH-UI: 1`, which the page sends; without it 403, so another site open in the browser cannot stop the run through the tunnel) -> 200 / 409; `/api/run` adds `harness` (`busy`, `job`, `layouts`, `default_layout`, `gpus`, `example`, `runs_subdir`) and is `mode: idle` before the first run | start / stop a sort run from the page |
 | `harness.Harness(cfg, launcher)`: `.start(text, layout)`, `.stop()`, `.check()`, `.status()`, `.run` (the `LiveRun`), `.job`; `harness.append_closing_events(run_dir, status, detail, error)` | one running job and its live run; `session_state` + `task_complete` (`stopped` / `job_exited`) appended when the episode could not write them |
 | `launcher.JobLauncher(cfg.harness, root)`: `.start(RunRequest) -> Job`, `.poll(job)`, `.stop(job)`; `launcher.episode_argv(...)`, `run_name(layout, now)`, `job_exit_code(log)`, `LaunchError(tried)` | the run as a `run_job.sh` GPU job: GPUs tried in order (exit 3 = busy -> next), typed text as one argv element, SIGTERM / SIGKILL to the job's own process group only |
@@ -350,17 +408,22 @@ run sends exactly what the live socket sent.
 ## Configuration
 
 `configs/ui.yaml`:
-- `server` (host 127.0.0.1, port 8200, poll_s, video_order);
-- `replay` (speed, min_gap_s, max_gap_s, speeds menu);
+- `server` (host 127.0.0.1, port 8200, poll_s, video_order, frame_jpeg_quality 85 and frame_max_age_s 3600 for
+  `/api/frame`);
+- `replay` (speed, min_gap_s, max_gap_s, speeds menu, frame_grab_timeout_ms 8000: a stage picture cut from the video in
+  the browser);
 - `live` (poll_s, frame_poll_s, max_frame_hz, frame_recent, wait_for_run_s, end_idle_s, camera_order);
 - `canvas` (x/y range, hand_offset_m, footprint_m per class);
+- `sim3d` (enabled, three_url, addons_url, poll_s, max_frames_per_fetch, mesh_max_age_s, follow_live, camera_eye_m,
+  camera_target_m);
 - `harness` (gpus `[8, 9]`, task `t200_sort`, layouts, default_layout, agent `claude_cli`, python, script, run_job,
   runs_subdir `runs/ui/harness`, isolate `bwrap`, run_timeout_s, extra_args, max_instruction_chars, start_timeout_s,
   stop_grace_s, job_poll_s, example);
 - `skills` (`kinds`: label + what does the work; `tools`: kinds per tool and one detail line). `return_to_ready` is a
   joint blend to the ready posture, which is neither a DC-SONIC nor an IK motion; it is labelled `ready-pose motion`.
 
-The `video` block belongs to `sim.cameras` and the `events` block to `common.events`.
+The `video` block belongs to `sim.cameras` and the `events` block to `common.events` (its `stage_series_max`,
+`stage_candidates_max`, `stage_reasons_max` and `stage_numbers_max` cap what a `skill_stage` carries).
 
 ## Not done here (later tickets)
 

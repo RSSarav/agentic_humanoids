@@ -48,9 +48,17 @@ Configuration: `harness` and `skills` blocks of `configs/ui.yaml`. Open it from 
   - Perception: perceive → segment → localize.
   - A chip opens the stage's detail: a source badge (simulator-privileged, perception, bank, IK, SONIC, detector), a
     video-frame link, camera frames, plots and a numbers table.
-  - Pictures this run does not have are shown as labelled placeholders (camera completion check; segmentation masks
-    under `gt` perception).
-  - Live runs show `running` chips for generate / track while they run.
+  - Grasp: the attach event, or "fingers (physics)" (finger closure, contact force, finger q) when the pick ran with
+    `grasp_mode: physics`; the place release then shows the fingers opening.
+  - Verify: the simulator detector, plus the camera completion check (frame, mask, verdict, agreement with the
+    detector) when the result carries `extra.camera_check`.
+  - Perception wording follows the backend: `gt` is the simulator's scene graph (privileged, no pixels), `oracle` is
+    the camera with renderer segmentation ids (privileged), other backends are `camera (<backend>)`; bucket rows taken
+    from the layout say `sim_privileged (layout fixture)`.
+  - Pictures this run does not have are shown as labelled placeholders (camera completion check not run; masks a
+    backend did not expose; `gt` perception).
+  - Live runs show `running` chips for generate / track while they run; a chip still running when the call's result
+    arrives turns `failed`.
   - Older runs get stages through `scripts/ui/add_stages.py`.
   - Design and the CaP-X comparison: [docs/ui_pipeline_design.md](../ui_pipeline_design.md).
 - **"why?"** on each card: the model's text for that turn, its reasoning summary when the provider gives one, and the
@@ -64,6 +72,10 @@ Configuration: `harness` and `skills` blocks of `configs/ui.yaml`. Open it from 
   - turn, tool-call, failure and event counters;
   - replay controls: pause/play, speed, restart.
 - **Side panels:**
+  - a **3D view** (three.js): the G1 from the render module's MuJoCo model, posed by server-side forward kinematics of
+    each `state.jsonl` row, with the table, buckets and cubes of the run's `scene.json`. Replay follows the chat (and
+    play / scrub); live shows the newest row. three.js comes from `sim3d.three_url` (a CDN by default; an offline host
+    points it at a local copy, see the module README); without it the panel says it could not load;
   - per-cube sort chips (final `per_object` verdicts);
   - every `detector_status` as a chip;
   - a top-down canvas of objects, buckets and the robot pelvis, in one labelled frame: world with `state.jsonl`
@@ -106,8 +118,10 @@ Python 3.11.17 venv with only these packages (fastapi 0.166.0, uvicorn 0.56.0, w
 ## Interface
 
 The routes are `GET /`, `/static/*`, `/api/run`, `/api/events?resume_from=N`, `/api/state`, `/video/<name>`,
-`/api/frame/<cam>/<k>` (one run-video frame as JPEG, for a stage) and `/api/file/<rel>` (a stage image inside the run
-folder).
+`/api/frame/<cam>/<k>` (one run-video frame as JPEG, for a stage), `/api/file/<rel>` (a stage image inside the run
+folder: png / jpg / webp) and the 3D view's `/api/sim3d` (config, robot summary, scene, row count),
+`/api/sim3d/mesh/<id>` (a quantized mesh of the robot model; only drawn meshes, by id) and
+`/api/sim3d/frames?start=K&n=N` (body poses by server-side forward kinematics, object poses, per state row).
 The event stream is the WebSocket `/ws?resume_from=N&speed=S`:
 - the server sends `hello`, then one `event` message per event (the `events.jsonl` line, in seq order), then `end`;
 - `resume_from` is the next seq wanted, so a reconnect continues with no gap and no repeat;

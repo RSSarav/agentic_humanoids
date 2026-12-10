@@ -365,3 +365,22 @@ def test_frontend_moves_perceived_objects_into_world_or_skips_them():
             "H.perceivedToWorld([0.5, 0.0, 0.8], 'robot_base', {root_pos: [1, 2, 0.78]})]));")  # fmt: skip
     out = json.loads(subprocess.run(["node", "-e", code], capture_output=True, text=True, check=True).stdout)
     assert out == [[1.0, 2.5], [0.5, 0.1], None, None, None]
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_frontend_stage_order_is_the_schema_list_and_running_stages_close_on_result():
+    """app.js STAGE_ORDER is schemas.ui_events.STAGES (one list); a stage still running when skill_result arrives
+    turns failed (the chip would spin forever otherwise), finished stages stay as they are."""
+    from agentic_humanoids.schemas.ui_events import STAGES, SkillStage
+
+    js = ROOT / "src" / "agentic_humanoids" / "ui" / "static" / "app.js"
+    stages = {"plan": {"stage": "plan", "status": "ok"}, "generate": {"stage": "generate", "status": "running", "title": "API-1"}}
+    code = (f"const H = require({json.dumps(str(js))}); const st = {json.dumps(stages)};"
+            "console.log(JSON.stringify([H.STAGE_ORDER, H.closeRunningStages(st, {status: 'ERROR'}),"
+            "H.closeRunningStages({}, null)]));")  # fmt: skip
+    order, closed, none = json.loads(subprocess.run(["node", "-e", code], capture_output=True, text=True, check=True).stdout)
+    assert tuple(order) == STAGES
+    assert none == [] and len(closed) == 1
+    assert closed[0]["stage"] == "generate" and closed[0]["status"] == "failed" and closed[0]["title"] == "API-1"
+    assert "ERROR" in closed[0]["summary"]
+    assert list(SkillStage.model_json_schema()["properties"]["stage"]["enum"]) == list(STAGES)

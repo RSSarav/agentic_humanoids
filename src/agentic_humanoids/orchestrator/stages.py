@@ -29,11 +29,14 @@ Example (a pick result as the pick executor records it; no telemetry):
 from __future__ import annotations
 
 import bisect
+import contextlib
 import json
 from pathlib import Path
 from typing import Any
 
 import numpy as np
+
+from agentic_humanoids.common.events import default_events_config as _caps
 
 __all__ = ["stage_fields", "resample", "FrameIndex", "load_telemetry", "track_numbers", "pick_stages", "place_stages",
            "generic_stages", "stages_for_result", "perception_stages", "running_stage", "emit_stages", "video_cameras",
@@ -336,7 +339,8 @@ def pick_stages(res: dict[str, Any], tel: dict[str, np.ndarray] | None = None, f
                               "stance_w": (ex.get("stance_w") or {}).get("pos"), "stance_yaw_rad": (ex.get("stance_w") or {}).get("yaw"),
                               "grasp_w": gp.get("grasp_w"), "pre_w": gp.get("pre_w"), "lift_w": gp.get("lift_w"),
                               "hand_yaw_deg": m.get("hand_yaw_deg"), "plan_s": (ex.get("timings_extra_s") or {}).get("plan_s")},
-                     source="perception target"))  # fmt: skip
+                     # a planned centre exactly on the simulator's is a privileged target (gt perception or target_source=sim)
+                     source="sim_privileged target" if terr == 0.0 else "perception target"))  # fmt: skip
     a1 = ex.get("api1") or {}
     if a1:
         ok = a1.get("state") == "SUCCEEDED"
@@ -356,7 +360,7 @@ def pick_stages(res: dict[str, Any], tel: dict[str, np.ndarray] | None = None, f
                               "clip_start_offset_m": a1.get("clip_start_offset_m"), "retreat": a1.get("api1_retreat") or ex.get("api1_retreat"),
                               "motion_path": a1.get("motion_path"), "error": err.get("code"),
                               "candidates": [{k: c.get(k) for k in ("index", "valid", "score", "ee_error_mm", "rejection_reasons") if c.get(k) is not None}
-                                             for c in cands][:16] or None},
+                                             for c in cands][:_caps().stage_candidates_max] or None},
                      source=src, duration_s=a1.get("generation_s", tm.get("generation_s"))))  # fmt: skip
         if not ok:
             return out
@@ -640,7 +644,7 @@ def generic_stages(res: dict[str, Any], tel: dict[str, np.ndarray] | None = None
     ok = res.get("status") == "SUCCEEDED"
     out.append(stage_fields(sk, "execute", "ok" if ok else "failed", request_id=rid, title=f"{sk} result",
                             summary=res.get("status", "") + (f": {err.get('code')} {err.get('message', '')}" if err else ""),
-                            numbers=dict(list(scal.items())[:24]), source="sim"))  # fmt: skip
+                            numbers=dict(list(scal.items())[:_caps().stage_numbers_max]), source="sim"))  # fmt: skip
     return out
 
 
@@ -727,14 +731,23 @@ def camera_check_stage(check: dict[str, Any], skill: str, request_id: str | None
 
 
 # ------------------------------------------------------------------------------------------------------- perception
+PRIVILEGED_BACKENDS = {"gt": "sim_privileged", "oracle": "camera (oracle: renderer segmentation ids, privileged)"}
+FIXTURE_CLASSES = ("basket",)  # layout fixtures a camera perceiver takes from the scene layout (pick config sort.perception)
+
+
 def perception_stages(perception: dict[str, Any], info: dict[str, Any] | None = None, skill: str = "perceive",
-                      request_id: str | None = None, cameras: list[str] | None = None,
-                      video_frame: int | None = None) -> list[dict[str, Any]]:  # fmt: skip
+                      request_id: str | None = None, cameras: list[str] | None = None, video_frame: int | None = None,
+                      fixture_classes: tuple[str, ...] | list[str] | None = None) -> list[dict[str, Any]]:  # fmt: skip
     """``perceive`` / ``segment`` / ``localize`` stages of a perception call. ``perception`` = the fields of its
     ``perception_result`` event (``orchestrator.events.perception_fields``). ``info`` = what a camera backend exposes
-    about its last frame (contract below; None for ``gt``): then the stages show its pictures and the per-object
-    pixel -> camera -> world -> robot_base numbers; without it ``segment`` is a placeholder and ``localize`` lists
-    the scene graph positions with their source.
+    about its last frame (contract below): then the stages show its pictures and the per-object pixel -> camera ->
+    world -> robot_base numbers.
+
+    The wording follows the backend: ``gt`` = the simulator's scene graph (privileged, no pixels); ``oracle`` = the
+    camera with the renderer's segmentation ids (privileged); any other backend (``hsv_ransac``, ``learned``, ...) =
+    camera perception, whose masks show only when it exposes ``info``. With a camera backend, objects of
+    ``fixture_classes`` (default :data:`FIXTURE_CLASSES`; the sort's buckets, out of the camera's view) come from
+    the scene layout and are labelled ``sim_privileged``.
 
     ``info`` contract (a perceiver attribute ``last_stage_info``, written by camera perception, e.g.
     ``wave6/perception-loop``): ``{"camera": "head", "images": {"rgb": <path>, "mask": <path>, "depth": <path>,
@@ -742,45 +755,59 @@ def perception_stages(perception: dict[str, Any], info: dict[str, Any] | None = 
     "p_robot_base": [..], "mask_px": n, "points": n, "confidence": c, "err_mm_vs_sim": e}}, "K": [fx, fy, cx, cy]}``;
     image paths are relative to the run folder. Any key may be missing.
 
-    Example (gt perception: no camera info):
-        >>> p = {"backend": "gt", "frame": "robot_base", "n_objects": 1, "duration_s": 0.01,
-        ...      "objects": [{"id": "cube_red", "class": "cube", "color": "red", "xyz": [0.31, -0.12, 0.91]}]}
-        >>> st = perception_stages(p)
-        >>> [(s["stage"], s["status"], s["source"]) for s in st]
+    Example (gt perception, then a camera backend that exposes nothing):
+        >>> p = {"backend": "gt", "frame": "robot_base", "n_objects": 2, "duration_s": 0.01,
+        ...      "objects": [{"id": "cube_red", "class": "cube", "color": "red", "xyz": [0.31, -0.12, 0.91]},
+        ...                  {"id": "bucket_red", "class": "basket", "color": "red", "xyz": [0.0, -0.4, 0.58]}]}
+        >>> [(s["stage"], s["status"], s["source"]) for s in perception_stages(p)]
         [('perceive', 'ok', 'sim_privileged'), ('segment', 'skipped', 'sim_privileged'), ('localize', 'ok', 'sim_privileged')]
+        >>> st = perception_stages(p | {"backend": "hsv_ransac"})
+        >>> st[0]["source"], st[1]["summary"], st[2]["numbers"]["bucket_red"]["source"], st[2]["numbers"]["cube_red"]["source"]
+        ('camera (hsv_ransac)', 'the hsv_ransac backend did not expose its masks (no last_stage_info)', 'sim_privileged (layout fixture)', 'camera (hsv_ransac)')
     """
-    cam_based = info is not None
-    src = "camera" if cam_based else ("sim_privileged" if perception.get("backend") in ("gt", None) else str(perception.get("backend")))
+    backend = perception.get("backend")
+    gt = backend == "gt"
+    src = PRIVILEGED_BACKENDS.get(str(backend), f"camera ({backend})")
+    fixtures = set(FIXTURE_CLASSES if fixture_classes is None else fixture_classes) if not gt else set()
     imgs = (info or {}).get("images") or {}
     S = lambda *a, **k: stage_fields(skill, *a, request_id=request_id, **k)  # noqa: E731
+    no_rgb = ("robot head camera RGB: not captured (gt perception)" if gt else
+              f"robot camera RGB: the {backend} backend did not expose its frame")  # fmt: skip
     view = ([{"path": imgs["rgb"], "caption": f"{info.get('camera', 'robot')} camera RGB"}] if imgs.get("rgb") else
             _cam(cameras, "world", video_frame, "world camera (observer view, not the robot's camera)")
-            + ([] if cam_based else [_placeholder("robot head camera RGB: not captured (gt perception)")]))  # fmt: skip
+            + ([] if info is not None else [_placeholder(no_rgb)]))  # fmt: skip
     out = [S("perceive", "ok" if perception.get("error_code") is None else "failed", title="Perceive (what the robot sees)",
-             summary=f"{perception.get('n_objects', 0)} objects · backend {perception.get('backend')}"
+             summary=f"{perception.get('n_objects', 0)} objects · backend {backend}"
                      + (f" ({perception.get('algorithm')})" if perception.get("algorithm") else ""),
-             numbers={"backend": perception.get("backend"), "algorithm": perception.get("algorithm"), "frame": perception.get("frame"),
+             numbers={"backend": backend, "algorithm": perception.get("algorithm"), "frame": perception.get("frame"),
                       "n_objects": perception.get("n_objects"), "duration_s": perception.get("duration_s"),
-                      "camera": (info or {}).get("camera"), "K": (info or {}).get("K")},
+                      "camera": (info or {}).get("camera"), "K": (info or {}).get("K"),
+                      "fixtures_from_layout": sorted(fixtures) or None},
              images=view, frame_end=video_frame, source=src)]  # fmt: skip
     seg_imgs = [{"path": imgs[k], "caption": c} for k, c in (("mask", "segmentation masks"), ("depth", "depth + mask outline"))
                 if imgs.get(k)]  # fmt: skip
     objs_info = (info or {}).get("objects") or {}
+    seg_none = ("no camera segmentation: positions are the simulator's (privileged)" if gt else
+                f"the {backend} backend did not expose its masks (no last_stage_info)")  # fmt: skip
     out.append(S("segment", "ok" if seg_imgs or objs_info else "skipped", title="Segment (masks per object)",
-                 summary=(f"{len(objs_info)} masks" if objs_info else "no camera segmentation: positions are the simulator's (privileged)"),
+                 summary=f"{len(objs_info)} masks" if objs_info else seg_none,
                  numbers={oid: {"mask_px": o.get("mask_px"), "confidence": o.get("confidence")} for oid, o in objs_info.items()} or {},
-                 images=seg_imgs or [_placeholder("segmentation mask overlay: needs camera perception")], source=src))  # fmt: skip
+                 images=seg_imgs or [_placeholder("segmentation mask overlay: needs camera perception" if gt else
+                                                  f"segmentation mask overlay: not exposed by {backend}")], source=src))  # fmt: skip
     rows = {}
     for o in perception.get("objects") or []:
         oi = objs_info.get(o["id"], {})
+        osrc = "sim_privileged (layout fixture)" if o.get("class") in fixtures else src
         rows[o["id"]] = {k: v for k, v in {"pixel_uv": oi.get("pixel_uv"), "depth_m": oi.get("depth_m"), "p_cam": oi.get("p_cam"),
                                            "p_world": oi.get("p_world"), perception.get("frame") or "xyz": o.get("xyz"),
-                                           "reachable": o.get("reachable"), "err_mm_vs_sim": oi.get("err_mm_vs_sim")}.items() if v is not None}  # fmt: skip
+                                           "reachable": o.get("reachable"), "err_mm_vs_sim": oi.get("err_mm_vs_sim"),
+                                           "source": None if gt else osrc}.items() if v is not None}  # fmt: skip
     tgt = [{"path": imgs["target"], "caption": "estimated centres (cross) vs simulator (ring)"}] if imgs.get("target") else []
+    summ = (f"scene graph in {perception.get('frame')} from simulator poses (no pixels involved)" if gt and info is None else
+            "depth back-projection per mask, then camera -> world -> robot_base"
+            + (f"; {', '.join(sorted(fixtures))} fixtures from the scene layout (privileged)" if fixtures else ""))  # fmt: skip
     out.append(S("localize", "ok" if rows else "failed", title="Localize (pixel -> camera -> world -> robot_base)",
-                 summary=("depth back-projection per mask, then camera -> world -> robot_base" if cam_based else
-                          f"scene graph in {perception.get('frame')} from simulator poses (no pixels involved)"),
-                 numbers=rows, images=tgt, source=src))  # fmt: skip
+                 summary=summ, numbers=rows, images=tgt, source=src))  # fmt: skip
     return out
 
 
@@ -794,6 +821,50 @@ def running_stage(skill: str, stage: str, request_id: str | None = None, summary
     """
     return stage_fields(skill, stage, "running", request_id=request_id, summary=summary, numbers=numbers,
                         frame_start=frame_start)  # fmt: skip
+
+
+_OPEN: Any = None  # emitter -> {request_id: [stage, ...]} of running markers not closed yet (weak: dies with the emitter)
+
+
+def mark_running(em: Any, request_id: str | None, stage: str) -> None:
+    """Remember that ``stage`` of ``request_id`` got a ``running`` marker (:func:`close_running` ends it).
+
+    Example: see :func:`close_running`.
+    """
+    global _OPEN
+    import weakref
+
+    if em is None or request_id is None:
+        return
+    if _OPEN is None:
+        _OPEN = weakref.WeakKeyDictionary()
+    with contextlib.suppress(TypeError):  # an emitter that cannot be weakly referenced: nothing tracked
+        lst = _OPEN.setdefault(em, {}).setdefault(request_id, [])
+        if stage not in lst:
+            lst.append(stage)
+
+
+def close_running(em: Any, request_id: str | None, final: list[dict[str, Any]], status: str | None = None,
+                  error: str | None = None) -> list[dict[str, Any]]:  # fmt: skip
+    """Stages to emit for running markers of ``request_id`` that no final stage replaced (the call raised or
+    returned before that stage reported): ``failed``, saying how the call ended. Forgets the request.
+
+    Example:
+        >>> class Em: pass
+        >>> em = Em(); mark_running(em, "c0", "generate"); mark_running(em, "c0", "track")
+        >>> [(s["stage"], s["status"]) for s in close_running(em, "c0", [{"stage": "generate"}], "ERROR", "INTERNAL")]
+        [('track', 'failed')]
+        >>> close_running(em, "c0", [])
+        []
+    """
+    if _OPEN is None or em is None or request_id is None or em not in _OPEN:
+        return []
+    names = _OPEN[em].pop(request_id, [])
+    done = {f.get("stage") for f in final}
+    skill = next((f.get("skill") for f in final if f.get("skill")), None)
+    return [stage_fields(skill or "skill", n, "failed", request_id=request_id, title=n,
+                         summary=f"did not report: the call ended {status or ''}{(' ' + error) if error else ''} before this stage finished".replace("  ", " "))
+            for n in names if n not in done]  # fmt: skip
 
 
 def emit_stages(em: Any, stages: list[dict[str, Any]]) -> int:

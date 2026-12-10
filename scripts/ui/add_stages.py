@@ -36,7 +36,11 @@ def main(argv: list[str] | None = None) -> int:
     if not (Path(a.run) / "events.jsonl").is_file():
         print(f"add_stages: no events.jsonl in {a.run}", file=sys.stderr)
         return 2
-    info = write_backfilled_run(a.run, a.out, load_events_config().stage_series_max)
+    try:
+        info = write_backfilled_run(a.run, a.out, load_events_config().stage_series_max)
+    except ValueError as e:
+        print(f"add_stages: {e}", file=sys.stderr)
+        return 2
     print(json.dumps(info))
     return 0
 

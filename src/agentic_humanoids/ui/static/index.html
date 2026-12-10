@@ -87,6 +87,18 @@
   </main>
 
   <script src="/static/app.js"></script>
-  <script type="module" src="/static/sim3d.js"></script>
+  <!--SIM3D-->
+  <script>
+    // three.js comes from configs/ui.yaml sim3d.three_url (a CDN by default): without internet the module graph fails to
+    // load, the script element gets an error event and the panel says so instead of staying blank
+    function ahSim3dFailed() {
+      var s = document.getElementById("sim3d-status");
+      if (s) s.textContent = "3D view unavailable: three.js could not be loaded (no internet?). Point sim3d.three_url and " +
+        "sim3d.addons_url in configs/ui.yaml at a local copy (src/agentic_humanoids/ui/static/vendor/, see ui/README.md) " +
+        "or set sim3d.enabled: false.";
+    }
+  </script>
+  <script type="module" src="/static/sim3d.js" onerror="ahSim3dFailed()"></script>
+  <!--/SIM3D-->
 </body>
 </html>

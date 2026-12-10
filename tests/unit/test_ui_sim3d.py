@@ -92,6 +92,7 @@ def test_routes_and_importmap(tmp_path):
     c = TestClient(create_app(d, load_ui_config(["sim3d.three_url=https://example.invalid/three.js"])))
     html = c.get("/").text
     assert '"three": "https://example.invalid/three.js"' in html and "/static/sim3d.js" in html
+    assert 'onerror="ahSim3dFailed()"' in html and "function ahSim3dFailed" in html   # offline: a message, not a blank panel
     info = c.get("/api/sim3d").json()
     assert info["n_rows"] == 4 and info["row_bytes"] > 100 and info["scene"]["source"].startswith("rebuilt")
     fr = c.get("/api/sim3d/frames", params={"start": 1, "n": 2}).json()
@@ -100,7 +101,10 @@ def test_routes_and_importmap(tmp_path):
     assert c.get("/api/sim3d/mesh/999999").status_code == 404     # only the drawn meshes are served
     assert c.get("/api/sim3d/mesh/..%2F..%2Fetc").status_code in (404, 422)
     off = TestClient(create_app(d, load_ui_config(["sim3d.enabled=false"]))).get("/").text
-    assert "/static/sim3d.js" not in off and "#sim3d-panel{display:none}" in off
+    assert "/static/sim3d.js" not in off and "ahSim3dFailed" not in off and "#sim3d-panel{display:none}" in off
+    vend = load_ui_config(["sim3d.three_url=/static/vendor/three/build/three.module.js",
+                           "sim3d.addons_url=/static/vendor/three/examples/jsm/"])  # fmt: skip
+    assert '"three/addons/": "/static/vendor/three/examples/jsm/"' in TestClient(create_app(d, vend)).get("/").text
 
 
 @ROBOT

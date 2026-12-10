@@ -136,6 +136,9 @@ events:                     # M7 event stream (common.events): what an episode w
                             #   (marked with ...; the message keeps its full length in `chars` and `truncated: true`)
   max_errors_kept: 20       # emit failures remembered on the emitter (an emit never stops a run)
   stage_series_max: 120     # skill_stage events: a plot series (e.g. SONIC tracking error per step) is resampled to <= this many points
+  stage_candidates_max: 16  # skill_stage generate: at most this many API-1 candidates listed (pick extra['api1']['candidates'] too)
+  stage_reasons_max: 3      # ... and at most this many rejection reasons per candidate
+  stage_numbers_max: 24     # skill_stage execute (generic skills): at most this many scalar metrics shown
 closeup_measure:            # scripts/ui/measure_closeup.py: cube pixel sizes and held-cube path in a recorded close-up
   times_s: [8.0]            # close-up frame times (s) whose cube bounding boxes are measured
   min_delta: 15             # colour mask: the cube's channel exceeds each other channel by this (0-255; lit tops are pale:
@@ -148,6 +151,8 @@ server:                     # UI server (ui.server, ticket M8): one port carries
   port: 8200
   poll_s: 0.05              # how often a waiting / paused replay checks for browser commands (pause, play, speed)
   video_order: [composite, world_camera, closeup_camera, hand_camera]   # <run>/video/<name>.mp4 shown first (others listed after)
+  frame_jpeg_quality: 85    # /api/frame: JPEG quality of a frame cut from a run mp4 (cv2 fallback of ui.frames.frame_jpeg)
+  frame_max_age_s: 3600     # /api/frame: Cache-Control max-age (a frame of a recorded camera never changes)
 replay:                     # --replay <run dir>: events go out in seq order, spaced by their recorded t_wall
   speed: 1.0                # x recorded time; 0 = no waiting (everything at once: tests, "skip to end")
   min_speed: 0.05           # smallest non-zero speed a browser or ?speed= may set (a speed of 1e-300 stalled the replay)
@@ -155,6 +160,7 @@ replay:                     # --replay <run dir>: events go out in seq order, sp
                             #   event within milliseconds is still watchable
   max_gap_s: 2.5            # at most this long (divided by speed), so a minutes-long API-1 generation does not stall it
   speeds: [0.5, 1.0, 2.0, 4.0, 0.0]   # speed menu in the page (0 = instant)
+  frame_grab_timeout_ms: 8000   # page: a stage picture cut from the run video in the browser gives up after this long
 live:                       # --live <run dir> (ticket M9): watch a run while the episode writes it (same page, same protocol)
   poll_s: 0.02              # how often the server checks events.jsonl / state.jsonl for new lines (sets the poll part of the
                             #   emit-to-browser latency: about poll_s / 2 on average)
@@ -184,6 +190,7 @@ sim3d:                      # 3D simulation view next to the chat (ui/sim3d.py, 
   addons_url: https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/          # OrbitControls
   poll_s: 0.2               # live: how often the page asks for new rows (state rows are written at events.state_hz)
   max_frames_per_fetch: 5000
+  mesh_max_age_s: 86400     # /api/sim3d/mesh: Cache-Control max-age (meshes change only with configs/render.yaml)
   follow_live: true         # live: show the newest row (unticking the box in the panel scrubs freely)
   camera_eye_m: [-1.3, -2.4, 1.8]    # initial orbit camera = the world camera of the run video (video.world_camera)
   camera_target_m: [0.5, 0.0, 0.7]

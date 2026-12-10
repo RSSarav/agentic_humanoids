@@ -150,6 +150,18 @@ function mergeStage(stages, ev) {
   return STAGE_ORDER.filter(n => n in stages);
 }
 
+// Stages of a call still "running" when its skill_result arrives never reported (e.g. an exception after the marker):
+// the failed stage events that close them, so no chip spins forever.
+function closeRunningStages(stages, result) {
+  const out = [];
+  for (const n of STAGE_ORDER) {
+    const st = stages[n];
+    if (st && st.status === "running")
+      out.push({ ...st, status: "failed", summary: "no result: the call ended (" + ((result && result.status) || "unknown") + ") before this stage reported" });
+  }
+  return out;
+}
+
 // Where the numbers of a stage come from, as a short badge: {text, cls}. Privileged simulator data is marked as such.
 function sourceBadge(source) {
   const s = String(source || "");
@@ -202,7 +214,7 @@ function seriesPlots(series) {
 }
 
 const Helpers = { fmtValue, callParts, callSignature, errorDetails, verdictOf, toCanvas, stateRowAt, yawOfWxyz, deciderLabel,
-  perceivedToWorld, skillLabel, instructionOf, toolResultLine, fmtChars, STAGE_ORDER, mergeStage, sourceBadge, stageImageUrl,
+  perceivedToWorld, skillLabel, instructionOf, toolResultLine, fmtChars, STAGE_ORDER, mergeStage, closeRunningStages, sourceBadge, stageImageUrl,
   sparkPoints, seriesPlots };
 if (typeof module !== "undefined" && module.exports) module.exports = Helpers;
 
@@ -539,7 +551,7 @@ if (typeof document !== "undefined") (function page() {
       v.addEventListener("seeked", done);
       const seek = () => { v.currentTime = Math.max(0, (k + 0.5) / S.videoFps); };
       if (v.readyState >= 1) seek(); else v.addEventListener("loadedmetadata", seek, { once: true });
-      setTimeout(() => resolve(null), 8000);
+      setTimeout(() => resolve(null), (S.run && S.run.config.replay.frame_grab_timeout_ms) || 8000);
     }));
     return g.queue;
   }
@@ -756,7 +768,12 @@ if (typeof document !== "undefined") (function page() {
         newCard(ev);
         break;
       case "skill_start": if (card) card.extra.push(ev); break;
-      case "skill_result": if (card) { card.sr = ev; card.extra.push(ev); } break;
+      case "skill_result":
+        if (card) {
+          card.sr = ev; card.extra.push(ev);
+          for (const st of closeRunningStages(card.stages || {}, ev)) addStage(card, st);
+        }
+        break;
       case "detector_status": { const c = addDetector(ev); if (card) { card.dets.appendChild(c); card.extra.push(ev); } break; }
       case "generation_status":
         if (card) { card.progress.textContent = "generating motion: " + ev.stage + " (" + ev.elapsed_s.toFixed(0) + " s)"; card.progress.classList.remove("hidden"); }
