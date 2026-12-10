@@ -139,6 +139,9 @@ def pick_failure_error(skill_id: str, object_id: str | None, m: dict[str, Any], 
     detail: dict[str, Any] = {"reason": reason, "failed_phase": phase, "object_id": object_id}
     detail |= {k: v for k, v in facts.items() if k != "lifted" and (v is None or isinstance(v, scal))}
     detail |= {k: m[k] for k in FAILURE_METRIC_KEYS if k in m and (m[k] is None or isinstance(m[k], scal))}
+    for k, nd in (("max_lift_m", 4), ("hold_time_s", 3)):  # the detector's raw floats, rounded for the reader
+        if isinstance(detail.get(k), float):
+            detail[k] = round(detail[k], nd)
     hand = facts.get("hand") or "?"
     head = f"{skill_id}({object_id})" if object_id else skill_id
     if reason == "no_attach":

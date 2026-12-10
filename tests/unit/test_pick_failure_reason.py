@@ -146,3 +146,17 @@ def test_drop_before_the_detector_lift_is_the_lift_phase(pcfg):
     d = r.data["error_detail"]
     assert r.ok is False and (d["reason"], d["failed_phase"], d["attached"]) == ("lift_short", "lift", True)
     assert d["max_lift_m"] < 0.10
+
+
+def test_plan_failure_detail_has_the_hand_and_object_position(pcfg):
+    env, cube, hand = _env(pcfg)
+    sx, sy, syaw = pcfg.sort.stance_xy_yaw
+    env.sim.reset(0, (sx - 0.30, sy, syaw))  # 30 cm behind the pick stance (walk=False: no approach): the plan cannot reach
+    r = env.run_skill("pick_side_table", cube, {"hand": hand})
+    assert r.ok is False and r.data["status"] == "ERROR"
+    d = r.data["error_detail"]
+    assert d["hand"] == hand and d["failure_mode"] == r.data["failure_mode"] and "reason" in d
+    o = env.sim.objects()[cube]["pos"]
+    assert abs(d["object_x_rb_m"] - (o[0] - sx + 0.30)) < 0.01
+    if d["reason"] == "ik_transit":  # the transit search: one variant with its own numbers
+        assert {"closest_variant", "closest_ik_err_mm", "closest_keepout_frames"} <= set(d) and d["closest_variant"] in r.message

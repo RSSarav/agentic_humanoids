@@ -83,6 +83,7 @@ plan-only fixture is `multi_001`. For the executed 083 the engineering `place` i
 | `runtime.py` | `IsaacPickRuntime`: SONIC + props + attach driver + Pick/Basket detectors, sticky grasp window, telemetry, run video (Isaac RTX world + close-up camera, `orchestrator.video`) |
 | `fakes.py` | `KinematicPickRuntime` (CPU stand-in, same interface) |
 | `execute.py` | API-2 pick / place, diagnostics, failure classification, run directories |
+| `failure.py` | the structured error of a failed pick (`pick_failure_error`, `attach_limits`): what the agent sees, section "What the agent sees when a pick fails" |
 | `instruction.py` | API-3 perceivers, agent registry (place executable), `make_pick_instruction_runtime` |
 
 Scripts: `scripts/orchestrator/pick_run.py` (seeded grids, rows.jsonl + summary.json with Wilson CIs; `--set` overrides
@@ -266,6 +267,57 @@ robust). Robust per axis: x 4 layouts, y 0, yaw 0; under dy ±5 cm only 35-37 of
 under yaw ±5° 48 of 72. SONIC's pelvis drifts 6-8 cm during a carry, so a fixed layout cannot absorb it; re-stepping
 from the measured offset is the agent's job.
 
+## What the agent sees when a pick fails (wave4 pick-failure-reason)
+
+Measured problem (Isaac sort runs with the Claude agent): a `pick_side_table` that ran without PickDetector success
+returned `TASK_FAILED` with `error = null`; the agent saw only `failure_mode` and the generic message. Example: posture_c
+call 6 (left hand, blue cube 0.285 m ahead, y 0.068 m): `palm_obj_min_mm` 61.4, `palm_err_at_contact_mm` 85.6,
+`attach_refused_region_steps` 80, `attached` false, `drift_mm_at_grasp` 13.4; posture_b calls 2-3 (green): palm min 68.5
+and 633.9 mm. With no reason the agent repeated the identical call or switched hands, then gave up.
+
+Now every non-success pick result carries an `ErrorInfo` (`failure.py`, measured facts only: no advice, no new decision
+logic). `SkillToolEnv` (`orchestrator/agent_env.py`) gives the model `error_code`, `message` (first 300 characters) and
+`data["error_detail"]` = the scalar entries of `error.detail`:
+
+| status | `error.code` | `detail.reason` / `failed_phase` | when |
+|---|---|---|---|
+| `TASK_FAILED` | `TRACKING_FAULT` (stage `execute`; the code `SkillToolEnv` already reported for an error-less failure and the one `rotate_wrist` uses for a lost object) | `no_attach` / `grasp` | the attachment grasp never held the target (`failure_mode` `grasp_window`, `tracking` or `drift` = which error term `classify_failure` found larger; the pick has no separate drift abort) |
+| | | `dropped` / `hold` (or `lift`) | attached, then the object fell while free after it reached the detector's `lift_m` (`hold`) or before (`lift`) |
+| | | `lift_short` / `lift` or `hold` | attached, not dropped, the detector's lift + hold not met |
+| `ERROR` | as before (`TARGET_UNREACHABLE` for plan failures, `GENERATION_FAILED`, ...) | as before (`ik_waypoint`, `ik_path`, `ik_transit`, `plan_collision`, ...) | plan / generation failed: nothing executed; the detail now also has `hand`, `object_x_rb_m`, `object_y_rb_m`, `failure_mode` |
+| `ABORTED` | `ROBOT_FELL` | guard detail | as before |
+
+`error_detail` of a `TASK_FAILED` pick (flat scalars): `reason`, `failed_phase`, `failure_mode`, `object_id`, `hand`,
+`object_x_rb_m` / `object_y_rb_m` (object centre in the robot_base frame of the measured pick stance), `align_frac` (the
+fraction of the face-alignment turn used, None when no turn was needed), `hand_yaw_deg`, `approach_in_reach`; the attach
+rule and its thresholds from `configs/sim/grasp.yaml` with the pick's rule / snap (`attach_rule`,
+`attach_max_rel_speed_mps`, surface rule `attach_epsilon_mm`, region rule `attach_region_palm_mm` (the palm-frame box)
+and `attach_region_max_gap_mm`, with the snap limit `attach_max_snap_mm` / `attach_max_snap_deg`); the measurements
+`attached`, `attached_other_object`, `dropped`, `window_opened`, `palm_obj_min_mm` (palm point to the object SURFACE,
+minimum over the open window before any attach), `palm_err_at_contact_mm`, `palm_grasp_mm_at_grasp`,
+`attach_refused_{region,speed,snap}_steps`, `drift_mm_at_grasp`, `drift_mm`, `tracking_err_mm`,
+`obj_moved_before_attach_mm`, `obj_tilt_before_attach_deg`, `max_lift_m`, `hold_time_s`; and the PickDetector
+thresholds `lift_required_m` / `hold_required_s` (`configs/sim/detectors.yaml`). `palm_obj_min_mm` is compared with a
+threshold only under the surface rule (`attach_epsilon_mm`); the region rule decides on the object centre in the
+palm-frame box, so an attached cube can be 80 mm from the palm point (fake below: 79.8 mm).
+
+Messages produced on the kinematic fake (`sort_scene` layout 0, `cube_green`, left hand; `tests/unit/test_pick_failure_reason.py`):
+
+```
+pick_side_table(cube_green): no attach, left hand (region rule, face gap <= 25.0 mm); palm min 87.3 mm to object surface, 143.5 mm off grasp point at contact; refused window steps: region 83, speed 0, snap 108; object x 0.334 y 0.198 m (robot frame); pelvis drift at grasp 0.0 mm
+pick_side_table(cube_green): attached to the left hand, then dropped (hold phase); max lift 0.122 m, held 0.18 s (detector: lift >= 0.100 m held >= 1.00 s)
+pick_side_table(cube_green): attached to the left hand, not lifted and held (lift phase); max lift 0.034 m, held 0.00 s (detector: lift >= 0.100 m held >= 1.00 s)
+```
+
+(no attach forced with the left shoulder pitch capped at -0.2 rad, `KinematicPickRuntime(q_cap=...)`; drops with
+`KinematicPickRuntime(drop_at_lift_m=0.12 / 0.03)`, which releases the attached object that far above its attach height.)
+
+`ik_transit` (plan): the message and detail name the **closest** transit variant (fewest keep-out frames, then the
+smallest IK error, the order the search prefers) with its own IK error and keep-out frames (`closest_variant`,
+`closest_ik_err_mm`, `closest_keepout_frames`, `transit_max_err_mm`, `n_variants`; `tried` keeps every variant). The
+earlier message combined the smallest IK error of one variant with the fewest keep-out frames of another. A successful
+pick's transit variant stays in `provenance.extra.pick_block.transit.variant`.
+
 ## Place: release correction (wave4 place-correction, measured diagnosis)
 
 **Symptom.** Scripted sort baseline (`runs/orchestrator/sort/base_v2_L*`, clifford, 2026-12-09, 17 finished places):
@@ -407,7 +459,7 @@ matched short prefixes actually move.
 ## Tests / runs
 
 ```bash
-CUDA_VISIBLE_DEVICES= .envs/sonic/bin/python -m pytest -q -o addopts="" tests/unit/test_orchestrator_pick.py tests/unit/test_orchestrator_pick_closed_loop.py --doctest-modules src/agentic_humanoids/orchestrator/pick
+CUDA_VISIBLE_DEVICES= .envs/sonic/bin/python -m pytest -q -o addopts="" tests/unit/test_orchestrator_pick.py tests/unit/test_orchestrator_pick_closed_loop.py tests/unit/test_pick_failure_reason.py --doctest-modules src/agentic_humanoids/orchestrator/pick
 scripts/remote/clifford/run_job.sh 2 logs/pick_t061_v1.log .envs/sonic/bin/python scripts/orchestrator/pick_run.py --task t061 --out runs/orchestrator/pick/t061_v1
 ```
 
