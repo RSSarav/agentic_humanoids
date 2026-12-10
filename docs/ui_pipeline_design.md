@@ -248,9 +248,27 @@ counter. The first version therefore:
 `stages.call_rows` and `stages.pick_start_step` now cut the rows to the call. The test is
 `test_pick_stages_use_only_the_calls_rows_of_a_cumulative_telemetry`.
 
-**Live Isaac sort** (`run_episode.py --isaac --agent claude_cli`, layout 0, GPU job, `gt` perception): the stages
-arrive with the calls. The page shows the `running` chips during API-1 and SONIC, then the finished stages. Results:
-see the branch's final report.
+**Live Isaac sort** (2026-12-10; `run_episode.py --isaac --agent claude_cli`, layout 0, one GPU job, `gt`
+perception, Claude haiku). Run summary:
+- 99 events, all schema-valid, stream invariants hold, 0 emit errors;
+- 33 stage chips on 8 tool calls plus the perception cards;
+- the page showed `running` chips for DreamControl and SONIC while the call ran, then the finished stages.
+
+Episode, as the strips show it:
+
+| turn | call | outcome | stages |
+|---|---|---|---|
+| T1 | `pick(cube_red)` | ok | approach frames 22-55; bank clip 7.9 cm; track frames 55-487 (864 steps, arm 9.9 deg mean, 10 servo re-solves); attach frame 309; lift 0.31 m |
+| T2 | `place(bucket_red)` | ok | release corrections 78.5 -> 39.8 -> 10.8 mm; release frame 717; inside, 15.9 mm |
+| T3 | `pick(cube_blue)` | failed `drift` | left hand; arm error 38.4 deg mean, rising to an 86 deg plateau; palm-object minimum 82.5 mm; no attach |
+| T4 | `pick(cube_blue, hand=right)` | ok | attach frame 1653, lift 0.32 m |
+| T5-T7 | `place(bucket_blue)` ×3 (default, `toward_hand`, `near_edge`) | `ik` error | plan stage failed: no release pose |
+| T8 | `shift_stance(dy 0.08)` | failed | "empty walk bank": the walk-clip bank was not present in this branch's cluster worktree (`runs/` is per worktree). This is an environment gap, not a skill result |
+
+The episode ended on `agent:max_consecutive_failures` with 1 of 3 cubes correct.
+
+Screenshots are under the run's `live_sort_stages_shots/` (finished run) and `live_sort_stages_shots_midrun/` (running
+chips). This run loaded the code before two refinements: the early DreamControl result and the failed-grasp frame.
 
 ## 7. What is next (build plan)
 
