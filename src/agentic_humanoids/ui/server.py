@@ -282,7 +282,7 @@ def create_app(run_dir: str | Path | None = None, cfg: UIConfig | None = None, *
 
     Example: see the module docstring.
     """
-    from fastapi import Body, FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
+    from fastapi import Body, FastAPI, Header, HTTPException, Request, WebSocket, WebSocketDisconnect
     from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
     from fastapi.staticfiles import StaticFiles
 
@@ -364,10 +364,10 @@ def create_app(run_dir: str | Path | None = None, cfg: UIConfig | None = None, *
                 return JSONResponse(e.detail, status_code=e.status)
 
         @app.post("/api/stop")
-        def api_stop(request: Request) -> JSONResponse:
+        def api_stop(x_ah_ui: str | None = Header(None)) -> JSONResponse:  # noqa: B008 - FastAPI's way to read a header
             # a custom header forces a CORS preflight (never approved), so another site open in the browser cannot stop
             # the run through the ssh tunnel; the page's own fetch sends it
-            if request.headers.get("x-ah-ui") != "1":
+            if x_ah_ui != "1":
                 return JSONResponse({"error": "missing X-AH-UI header"}, status_code=403)
             try:
                 return JSONResponse(harness.stop())
