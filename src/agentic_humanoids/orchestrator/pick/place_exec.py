@@ -17,6 +17,12 @@ Called by :func:`~.execute.execute_pick_skill`. Engineering, not generated. Step
    straight back behind the table's front edge at carry height (:func:`retreat_point`), then the release move
    (:func:`concat_carry`; ``extra.place_carry``). Measured in the physics grasp: the lowest release swept the held cube into the table corner, which stripped
    it from the fingers (the attachment grasp wrote the welded cube through the table, so this went unnoticed).
+   **Rim check** (``place.path_container_margin_m``): the same carry check against every container's walls
+   (:func:`container_walls`, :func:`walls_violation`: below rim + margin over a wall footprint; the target's opening is
+   allowed); a hitting carry gets a lift-first via point (:func:`lift_point`, after the table retreat when there is one),
+   so the held object rises above the highest rim + margin before moving over any bucket (``place_tried`` error
+   ``path_rim``; ``extra.place_carry.mode`` ``lift`` / ``retreat+lift``). Measured in the physics sort: the carried cube
+   hit the blue bucket's rim under the table-only check.
 2. **Move without releasing** (``place_reference(..., release=False)``; the grasp window stays open).
 3. **Close the loop** (``max_release_corrections``): re-measure the pelvis and the held object. The tracking error is
    the measured object minus the object predicted by forward kinematics of the commanded arm pose at the MEASURED
@@ -170,6 +176,85 @@ def table_path_violation(q_path, body: Pose, side: str, relp, half_ext, slab, ma
     d = np.where(inside, top + margin - (c[:, 2] - h[2]), 0.0)
     k = int(np.argmax(d))
     return (round(float(d[k]), 4), k) if d[k] > 0 else (0.0, -1)
+
+
+def container_walls(extras: dict, target_id: str | None) -> list[tuple]:
+    """Wall obstacles of every container in ``extras["containers"]`` as ``(outer_lo_xy, outer_hi_xy, rim_z, opening)``
+    (world; outer = inner footprint grown by the container's ``wall_m``; ``opening`` = inner ``(lo_xy, hi_xy)`` for the
+    place target, which the held object may enter, else None). Empty for a scene without ``containers``.
+
+    Example:
+        >>> ex = {"containers": {"bucket_blue": {"inner_aabb": [[0.3, -0.5, 0.4], [0.5, -0.3, 0.6]], "wall_m": 0.01}}}
+        >>> container_walls(ex, "bucket_red")
+        [((0.29, -0.51), (0.51, -0.29), 0.6, None)]
+        >>> container_walls(ex, "bucket_blue")[0][3]
+        ((0.3, -0.5), (0.5, -0.3))
+    """
+    out = []
+    r = lambda v: round(float(v), 4)  # noqa: E731
+    for cid, c in ((extras or {}).get("containers") or {}).items():
+        (lx, ly, _), (hx, hy, hz) = c["inner_aabb"]
+        w = float(c.get("wall_m", 0.0))
+        opening = ((r(lx), r(ly)), (r(hx), r(hy))) if cid == target_id else None
+        out.append(((r(lx - w), r(ly - w)), (r(hx + w), r(hy + w)), r(hz), opening))
+    return out
+
+
+def walls_violation(centres, half_ext, walls, margin: float) -> tuple[float, int]:
+    """Deepest intrusion (m) of held-object boxes (``centres`` (T, 3), half extents ``half_ext``) below ``rim + margin``
+    where a box overlaps a container's outer footprint (and is not wholly inside the target's opening), and its frame;
+    ``(0.0, -1)`` clear. The rim check of the place carry (walls from :func:`container_walls`).
+
+    Example (a box sweeping at 0.55 m over a bucket whose rim is at 0.6 m; then the same box inside the target opening):
+        >>> w = [((0.29, -0.51), (0.51, -0.29), 0.6, None)]
+        >>> walls_violation([[0.2, -0.4, 0.9], [0.4, -0.4, 0.55]], [0.03, 0.03, 0.03], w, 0.03)
+        (0.11, 1)
+        >>> walls_violation([[0.4, -0.4, 0.55]], [0.03, 0.03, 0.03], [w[0][:3] + (((0.3, -0.5), (0.5, -0.3)),)], 0.03)
+        (0.0, -1)
+    """
+    c, h = np.asarray(centres, float).reshape(-1, 3), np.asarray(half_ext, float)
+    d = np.zeros(len(c))
+    for (x0, y0), (x1, y1), rim, opening in walls:
+        over = (c[:, 0] + h[0] > x0) & (c[:, 0] - h[0] < x1) & (c[:, 1] + h[1] > y0) & (c[:, 1] - h[1] < y1)
+        if opening is not None:
+            (ix0, iy0), (ix1, iy1) = opening
+            over &= ~((c[:, 0] - h[0] >= ix0) & (c[:, 0] + h[0] <= ix1) & (c[:, 1] - h[1] >= iy0) & (c[:, 1] + h[1] <= iy1))
+        d = np.maximum(d, np.where(over, rim + margin - (c[:, 2] - h[2]), 0.0))
+    if not len(d) or d.max() <= 0:
+        return 0.0, -1
+    k = int(np.argmax(d))
+    return round(float(d[k]), 4), k
+
+
+def held_centres(q_path, body: Pose, side: str, relp) -> np.ndarray:
+    """Held object centres (world, (T, 3)) by forward kinematics of the arm path ``q_path`` (T, 29).
+
+    Example:
+        >>> held_centres(np.zeros((2, 29)), Pose([0.0, 0.0, 0.78]), "right", [0.1, 0.0, 0.0]).shape
+        (2, 3)
+    """
+    from agentic_humanoids.motiongen.ik.arm_chain import ArmChain
+    from agentic_humanoids.orchestrator.pick.grasp import palm_offset
+
+    p, R = ArmChain(side, tuple(palm_offset(side))).tip_pos_rot(np.asarray(q_path, dtype=np.float64).reshape(-1, 29))
+    return (quat_to_mat(body.quat) @ (p + R @ np.asarray(relp, float)).T).T + body.pos
+
+
+def lift_point(c0, walls, half_ext, margin: float) -> np.ndarray | None:
+    """Via point of the lift-first carry: the held object (centre ``c0``) straight up until its bottom is ``margin`` above
+    the highest rim in ``walls``; None when it is already there (or there are no walls).
+
+    Example:
+        >>> lift_point([0.4, -0.2, 0.55], [((0.29, -0.51), (0.51, -0.29), 0.6, None)], [0.03, 0.03, 0.03], 0.04)
+        array([ 0.4 , -0.2 ,  0.67])
+        >>> lift_point([0.4, -0.2, 0.9], [((0.29, -0.51), (0.51, -0.29), 0.6, None)], [0.03, 0.03, 0.03], 0.04) is None
+        True
+    """
+    if not walls:
+        return None
+    c, h = np.asarray(c0, float), np.asarray(half_ext, float)
+    z = max(w[2] for w in walls) + h[2] + margin
+    return None if c[2] >= z else np.round(np.array([c[0], c[1], z]), 4)
 
 
 def retreat_point(c0, slab, half_ext, margin: float) -> np.ndarray | None:
@@ -344,7 +429,15 @@ def run_place(req, rt, extra: dict, timings: dict, writer) -> Any:
     tried: list[dict] = []
     target = palm_tgt = None
     slab = table_slab(sim.spec.extras, pc.scenes.table) if plc.path_table_margin_m is not None else None
-    first_ok = None  # lowest IK-feasible release (the earlier choice) in case every one sweeps through the table
+    walls = container_walls(sim.spec.extras, req.object_id) if plc.path_container_margin_m is not None else []
+
+    def _sweep(q_path) -> tuple[float, int, str]:
+        """Deepest carry intrusion into the table top or a container's walls: (m, frame, 'table' | 'rim')."""
+        dt, kt = table_path_violation(q_path, body, side, relp, half_w, slab, float(plc.path_table_margin_m)) if slab is not None else (0.0, -1)
+        dw, kw = walls_violation(held_centres(q_path, body, side, relp), half_w, walls, float(plc.path_container_margin_m)) if walls else (0.0, -1)
+        return (dt, kt, "table") if dt >= dw else (dw, kw, "rim")
+
+    first_ok = None  # lowest IK-feasible release (the earlier choice) in case every one sweeps through the table / a rim
     for cand in cands:
         try:
             ref, pinfo, palm_tgt = _solve(q_from, body, side, cand, approach, relp, pc)
@@ -353,42 +446,46 @@ def run_place(req, rt, extra: dict, timings: dict, writer) -> Any:
                           "ik_err_mm": round(1000 * float(((e.info.detail or {}).get("ik") or {}).get("pos_err_m", np.nan)), 1)})  # fmt: skip
             ref = None
             continue
-        if slab is not None:  # the carry must not push the held object into the table (a physics grasp loses it there)
-            d, k = table_path_violation(ref.q, body, side, relp, half_w, slab, float(plc.path_table_margin_m))
+        if slab is not None or walls:  # the carry must not push the held object into the table or a rim (a physics grasp loses it)
+            d, k, what = _sweep(ref.q)
             if d > 0:
-                tried.append({"object_target_w": np.round(cand, 3).tolist(), "error": "path_table", "path_table_mm": round(1000 * d, 1),
+                tried.append({"object_target_w": np.round(cand, 3).tolist(), "error": f"path_{what}", f"path_{what}_mm": round(1000 * d, 1),
                               "frame": k})  # fmt: skip
-                first_ok = first_ok or (ref, pinfo, palm_tgt, cand, d)
+                first_ok = first_ok or (ref, pinfo, palm_tgt, cand, d, what)
                 ref = None
-                if plc.retreat_margin_m is not None:  # two-stage carry: back off the table at carry height, then down
-                    via = via_ref = None
-                    _, c0 = _predict(q_from, body, side, relp)
+                _, c0 = _predict(q_from, body, side, relp)
+                via, mode = None, None
+                if slab is not None and plc.retreat_margin_m is not None:  # back off the table at carry height, then down
                     via = retreat_point(c0, slab, half_w, float(plc.retreat_margin_m))
-                    if via is not None:
-                        try:
-                            via_ref, _, _ = _solve(q_from, body, side, via, approach, relp, pc)
-                            refb, pinfob, palmb = _solve(np.asarray(via_ref.q[-1], dtype=np.float64), body, side, cand, approach, relp, pc)
-                            n_a = next(ph.end for ph in via_ref.phases if ph.name == "reach")
-                            comb = concat_carry(via_ref, n_a, refb)
-                            d2, k2 = table_path_violation(comb.q, body, side, relp, half_w, slab, float(plc.path_table_margin_m))
-                        except AHError as e:
-                            tried.append({"object_target_w": np.round(cand, 3).tolist(), "error": "ik_retreat",
-                                          "via_w": via.tolist(), "reason": (e.info.detail or {}).get("reason")})  # fmt: skip
-                            continue
-                        if d2 > 0:
-                            tried.append({"object_target_w": np.round(cand, 3).tolist(), "error": "path_table_retreat",
-                                          "path_table_mm": round(1000 * d2, 1), "frame": k2, "via_w": via.tolist()})  # fmt: skip
-                            continue
-                        ref, pinfo, palm_tgt = comb, pinfob | {"via_w": via.tolist()}, palmb
-                        extra["place_carry"] = {"mode": "retreat", "via_w": via.tolist(), "direct_path_table_mm": round(1000 * d, 1)}
-                        target = cand
-                        break
+                    mode = "retreat" if via is not None else None
+                lifted = lift_point(c0 if via is None else via, walls, half_w, float(plc.path_container_margin_m or 0.0))
+                if lifted is not None:  # rise above the highest rim + margin before moving over any container
+                    via, mode = lifted, "lift" if mode is None else "retreat+lift"
+                if via is not None:
+                    try:
+                        via_ref, _, _ = _solve(q_from, body, side, via, approach, relp, pc)
+                        refb, pinfob, palmb = _solve(np.asarray(via_ref.q[-1], dtype=np.float64), body, side, cand, approach, relp, pc)
+                        n_a = next(ph.end for ph in via_ref.phases if ph.name == "reach")
+                        comb = concat_carry(via_ref, n_a, refb)
+                        d2, k2, what2 = _sweep(comb.q)
+                    except AHError as e:
+                        tried.append({"object_target_w": np.round(cand, 3).tolist(), "error": f"ik_{mode}",
+                                      "via_w": via.tolist(), "reason": (e.info.detail or {}).get("reason")})  # fmt: skip
+                        continue
+                    if d2 > 0:
+                        tried.append({"object_target_w": np.round(cand, 3).tolist(), "error": f"path_{what2}_{mode}",
+                                      f"path_{what2}_mm": round(1000 * d2, 1), "frame": k2, "via_w": via.tolist()})  # fmt: skip
+                        continue
+                    ref, pinfo, palm_tgt = comb, pinfob | {"via_w": via.tolist()}, palmb
+                    extra["place_carry"] = {"mode": mode, "via_w": via.tolist(), f"direct_path_{what}_mm": round(1000 * d, 1)}
+                    target = cand
+                    break
                 continue
         target = cand
         break
     if ref is None and first_ok is not None:  # no clear carry: keep the earlier choice, disclosed
-        ref, pinfo, palm_tgt, target, d = first_ok
-        extra["path_table_violation_mm"] = round(1000 * d, 1)
+        ref, pinfo, palm_tgt, target, d, what = first_ok
+        extra[f"path_{what}_violation_mm"] = round(1000 * d, 1)
     extra["place_tried"] = tried
     release_mode = "ordered" if ref is not None else None
     if ref is None and plc.fallback == "closest_reachable" and opt_h is None and opt_pt == "auto":  # an explicit choice is not overridden

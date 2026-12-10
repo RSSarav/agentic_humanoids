@@ -309,7 +309,7 @@ def test_place_carry_is_checked_against_the_table(pcfg, tmp_path, margin):
     assert slab is not None and slab[2] == rt.sim.spec.extras["table_top_z"]
     if ex.get("place_release_mode") == "ordered" and "path_table_violation_mm" not in ex:  # the chosen carry is clear
         if "place_carry" in ex:  # two-stage: the via point is behind the table's front edge
-            assert ex["place_carry"]["mode"] == "retreat" and ex["place_carry"]["via_w"][0] < slab[0][0]
+            assert ex["place_carry"]["mode"].startswith("retreat") and ex["place_carry"]["via_w"][0] < slab[0][0]
         else:
             assert np.round(ex["object_target_w"], 3).tolist() not in [t["object_target_w"] for t in flagged]
     del Pose, table_path_violation
@@ -342,6 +342,35 @@ def test_two_stage_carry_clears_a_table_the_direct_move_crosses():
     d_direct, _ = table_path_violation(direct.q, body, "right", relp, half, slab, 0.01)
     d_two, _ = table_path_violation(two.q, body, "right", relp, half, slab, 0.01)
     assert d_two < d_direct, (d_two, d_direct)
+
+
+def test_carry_rim_check_covers_every_sort_bucket(pcfg):
+    """The carry clearance check sees every container's walls (not only the table): a held cube swept across a
+    non-target bucket below its rim is flagged; the lift-first via point clears every rim by the configured margin;
+    inside the target's opening is allowed."""
+    from agentic_humanoids.orchestrator.pick.place_exec import container_walls, lift_point, walls_violation
+    from agentic_humanoids.orchestrator.pick.scenes import sort_scene
+
+    m = float(pcfg.place.path_container_margin_m)
+    assert m > 0
+    ex = sort_scene(pcfg, 0).extras
+    walls = container_walls(ex, "bucket_red")
+    assert len(walls) == 3 and sum(w[3] is not None for w in walls) == 1
+    blue = ex["containers"]["bucket_blue"]
+    (lx, ly, _), (hx, hy, rim) = blue["inner_aabb"]
+    assert blue["wall_m"] > 0
+    half = [0.03, 0.03, 0.05]
+    # straight line at rim height across the blue bucket's wall: flagged by about half height + margin
+    path = [[lx - 0.2, 0.5 * (ly + hy), rim], [lx, 0.5 * (ly + hy), rim], [0.5 * (lx + hx), 0.5 * (ly + hy), rim]]
+    d, k = walls_violation(path, half, walls, m)
+    assert d == pytest.approx(half[2] + m, abs=1e-3) and k >= 1
+    via = lift_point(path[0], walls, half, m)
+    assert via is not None and via[2] - half[2] >= max(w[2] for w in walls) + m - 1e-6
+    lifted = [[p[0], p[1], via[2]] for p in path]
+    assert walls_violation(lifted, half, walls, m) == (0.0, -1)
+    # the same low point inside the target's (blue) opening is the place itself, not a hit
+    own = container_walls(ex, "bucket_blue")
+    assert walls_violation([path[2]], half, own, m) == (0.0, -1)
 
 
 def test_pick_place_summary_counts_final_rest_separately_from_the_detector():

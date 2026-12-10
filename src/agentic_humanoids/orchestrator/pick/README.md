@@ -871,6 +871,16 @@ table edge at carry height, then the release move; `extra.place_carry`). Offline
 release went from 233 mm into the table to clear. v5: the retreat carry was used in 6 of 6 physics places that reached a
 release (L0, L2) and 5 of 6 attach places (L2 s1's direct carry was clear); physics place 4/9 -> 6/9.
 
+**Rim check (containers).** In the 3-bucket sort the physics cube was knocked off by the blue bucket's rim during the
+place carry: the check above only knew the table. `place.path_container_margin_m` (0.03) extends it to every container
+in `extras.containers` (`place_exec.container_walls`: inner footprint grown by the scene's `wall_m`, rim = inner top;
+the target's opening is allowed): a carry frame whose held box overlaps a wall footprint below rim + margin is a
+`path_rim` hit (`walls_violation`). A hitting carry gets a lift-first via point (`lift_point`: straight up until the
+box bottom is margin above the highest rim; after the table retreat when that applies, `place_carry.mode`
+`lift` / `retreat+lift`), and the combined carry is re-checked against table and rims. None clear -> the first
+IK-feasible release, disclosed as `extra.path_rim_violation_mm` (or `path_table_violation_mm`). Not yet re-measured
+in sim (physics vs attach sort run pending).
+
 **Sort (t200_sort, layout 0, seeds 0-2, same code, mode read from each run's `config_snapshot.json`):**
 
 | episode | physics (`grasp.mode=physics`) | attach (`grasp.mode=attach`) |

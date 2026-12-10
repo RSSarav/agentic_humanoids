@@ -257,6 +257,10 @@ place:
                                 # IK-feasible one, disclosed (extra.path_table_violation_mm). null = off (before wave6). Measured
                                 # (wave6, physics grasp): the carry swept the held cube 3-5 cm into the table corner and stripped it
                                 # (t_sort_probe L0 s0/s2, sort L0); attach mode hid this (the welded cube is written through the table)
+  path_container_margin_m: 0.03 # the same check for every container in extras.containers: the held object box must stay above
+                                # rim + this wherever it overlaps a container's walls (outer footprint minus, for the target, the
+                                # opening); a hitting carry is retried with a lift-first via point (place_exec.lift_point).
+                                # wave6 physics sort: the carried cube hit the blue bucket's rim (table-only check). null = off
   retreat_margin_m: 0.04        # such a release is first retried as a two-stage carry: held object pulled straight back to this
                                 # behind the table's front edge at carry height, then the release move (place_exec.retreat_point);
                                 # wave6 physics t_sort_probe L0 s0: every direct carry to the floor basket swept 98-277 mm into the table
