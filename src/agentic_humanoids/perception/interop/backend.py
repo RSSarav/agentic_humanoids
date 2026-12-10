@@ -170,7 +170,7 @@ class GrounderBackend(SensingBackend):
                 if multi and getattr(self.grounder, "needs_color", False) and getattr(d, "label", None):
                     col = str(d.label)  # an HSV mask's colour is the hue bin it was found with
                 else:
-                    col = dominant_color_name(rgb[mask]) if multi else color_name(rgb[mask])
+                    col = dominant_color_name(rgb[mask], self.cfg.learned.instance_color) if multi else color_name(rgb[mask])
                 oid = instance_id(cls, col, taken) if multi else f"{cls}_1"
                 out.append(Candidate(oid, cls, col, mask, float(d.score), box, f"{g}:{kind}"))
         return out

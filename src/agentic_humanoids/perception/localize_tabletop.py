@@ -511,7 +511,7 @@ def estimate_grasp_target(points_w: np.ndarray, object_id: str, class_name: str,
 def size_check(g: GraspTarget, points_w: np.ndarray, meta: ObjectMeta | None, cfg: TabletopConfig) -> str | None:
     """P1 plausibility gate of a detection against its class metadata (``tabletop.size_gate``): ``None`` when the
     measured height (top - table / support) is within ``size_tol_frac`` of the metadata height and the points' footprint
-    radius (98th percentile around the centre) is at most ``1 + size_tol_frac`` times the metadata half diagonal; else
+    radius (``size_footprint_pct`` percentile around the centre) is at most ``1 + size_tol_frac`` times the metadata half diagonal; else
     the reason. Masks of a mask source that is not the renderer's ids can cover the robot's own hands or arms.
 
     Example:
@@ -534,7 +534,7 @@ def size_check(g: GraspTarget, points_w: np.ndarray, meta: ObjectMeta | None, cf
         return f"height {h:.3f} m vs {H:.3f} m"
     p = np.asarray(points_w, float).reshape(-1, 3)
     if len(p):
-        r = float(np.percentile(np.linalg.norm(p[:, :2] - np.asarray(g.center_w)[:2], axis=1), 98))
+        r = float(np.percentile(np.linalg.norm(p[:, :2] - np.asarray(g.center_w)[:2], axis=1), cfg.size_footprint_pct))
         rmax = (1.0 + tol) * 0.5 * float(np.linalg.norm(meta.extents[:2]))
         if r > rmax:
             return f"footprint radius {r:.3f} m > {rmax:.3f} m"

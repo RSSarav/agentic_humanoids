@@ -558,7 +558,16 @@ motion show the text) was not measured; look at the videos.
   request carries `options.target_yaw_rad` (the perceived box yaw). Each call records `target_source` and the pick's
   `target_error_mm` (perceived vs true centre; evaluation only, never shown to the model). `locate` / `inspect` serve
   the agent's perception tools (`perception.tools`), and `perception_calls` logs them with the error of each located
-  point vs the nearest true object (evaluation only).
+  point vs the nearest true object (evaluation only). `locate` takes ids in use and merge candidates from both the last
+  scene graph and the objects located before (two `locate` calls on different things give `located_1`, `located_2`).
+  `inspect` falls back to the whole frame for an object off the image (`data["crop"] = "frame_fallback"`, `crop_note`)
+  and returns any failure as a structured error (`INTERNAL` for a non-`AHError`). A successful pick of a located object,
+  or the place of a held one, calls the perceiver's `forget_located` (its stored position is stale).
+- `SortCameraPerceiver` stores only the world position (+ class, colour, yaw) of a located object (`add_located`) and
+  rebuilds its scene object (robot_base centroid, distance, bearing, `reachable`) from the pelvis of every new
+  perception; a located object the robot holds is dropped. `reachable` of every object is `pick_reachable`
+  (approach-inclusive: the pick walks up first); perception's 037 tabletop flag (side-grasp point from the current
+  stance, no walk) stays in `LiveTabletopPerceiver.last_result` and is not shown to the agent.
 - `pick.execute`: `options.target_yaw_rad` replaces the simulator yaw in the grasp plan (`extra.planned_yaw_source =
   "request"`); without it nothing changes.
 - `pick.instruction`: `sort_perception_config(spec, pcfg, backend)` (`sort.perception.set` of

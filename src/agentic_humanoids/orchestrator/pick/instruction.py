@@ -70,6 +70,18 @@ def pick_reachable(centroid_rb) -> bool:
 
 
 def _with_reach(graph: Any) -> Any:
+    """Every object's ``reachable`` = :func:`pick_reachable` (approach-inclusive: the pick skills walk up first). This
+    deliberately replaces perception's 037 flag (``localize_tabletop``: the side-grasp point checked from one stance,
+    no walk), which would mark objects the pick reaches after its approach walk as unreachable; that flag stays in
+    ``LiveTabletopPerceiver.last_result.targets[<id>].reachable``.
+
+    Example:
+        >>> from agentic_humanoids.schemas.scene import SceneGraph, SceneObject
+        >>> o = SceneObject(object_id="c", class_name="cube", centroid=[1.1, 0, 0.9], extents=[0, 0, 0], distance_m=1.1,
+        ...                 bearing_deg=0, reachable=False)
+        >>> _with_reach(SceneGraph(stamp_s=0.0, objects=[o])).objects[0].reachable
+        True
+    """
     objs = [o.model_copy(update={"reachable": pick_reachable(o.centroid)}) for o in graph.objects]
     return graph.model_copy(update={"objects": objs})
 
@@ -218,9 +230,12 @@ class SortCameraPerceiver:
 
     ``world_target(object_id)`` gives the skills the *perceived* world position (and box yaw) of a camera object from the
     last perception (``SkillToolEnv`` uses it instead of the simulator pose), or None for a fixture / unknown id.
-    :meth:`add_located` registers an object found by the agent's ``locate`` tool.
+    :meth:`add_located` registers an object found by the agent's ``locate`` tool: only its world position (+ class,
+    colour, yaw) is stored; every :meth:`perceive` rebuilds its scene object (robot_base centroid, distance, bearing,
+    ``reachable``) from that perception's pelvis. :meth:`forget_located` drops it once it is picked / placed
+    (``SkillToolEnv`` calls it), and :meth:`perceive` drops a located object the robot holds.
 
-    Example (no GPU: a stand-in camera perceiver)::
+    Example (GPU camera; ``tests/unit/test_perception_p1.py`` runs it with a stand-in camera)::
 
         p = SortCameraPerceiver(sim, sort_perception_config(spec, pcfg, "hsv_ransac"), ["basket"])
         g = p.perceive(); g.ids()               # ['bucket_blue', 'bucket_green', 'bucket_red', 'cube_blue', ...]
@@ -261,7 +276,9 @@ class SortCameraPerceiver:
         return self.camera.last_frame
 
     def perceive(self) -> Any:
-        """Camera objects + layout fixtures (+ located objects) as one SceneGraph (robot_base of the current pelvis).
+        """Camera objects + layout fixtures + located objects as one SceneGraph, all in the robot_base of this
+        perception's pelvis (the camera frame's; the simulator's when the camera has no frame). A located object the
+        robot holds is dropped; one the camera now reports under the same id is the camera's.
 
         Example: see the class docstring.
         """
@@ -269,9 +286,35 @@ class SortCameraPerceiver:
         gt = _with_reach(self.sim.ground_truth_scene_graph())
         fixtures = [o for o in gt.objects if o.class_name in self.fixture_classes]
         cam = [o for o in g.objects if o.class_name not in self.fixture_classes]
+        held = self.sim.attached() if callable(getattr(self.sim, "attached", None)) else None
+        if held in self.located:
+            self.forget_located(held)
         ids = {o.object_id for o in cam} | {o.object_id for o in fixtures}
-        loc = [d["scene_object"] for k, d in self.located.items() if k not in ids and d.get("scene_object") is not None]
-        return g.model_copy(update={"objects": [*cam, *fixtures, *loc]})
+        return g.model_copy(update={"objects": [*cam, *fixtures, *self._located_objects(ids, g.stamp_s)]})
+
+    def _located_objects(self, skip: set[str], stamp_s: float) -> list[Any]:
+        """Scene objects of the located entries (ids not in ``skip``), rebuilt from their world positions in the
+        robot_base of the current pelvis; ``reachable`` = :func:`pick_reachable`.
+
+        Example:
+            >>> from types import SimpleNamespace as NS
+            >>> from agentic_humanoids.frames import Pose
+            >>> p = SortCameraPerceiver(None, None, backend="oracle", camera=NS(last_frame=NS(robot=NS(pelvis_w=Pose([0.5, 0.0, 0.78])))))
+            >>> p.add_located("located_1", [1.1, 0.2, 0.9], class_name="object", color_name="blue")
+            >>> o = p._located_objects(set(), 0.0)[0]; o.centroid, o.distance_m, o.reachable
+            ([0.6, 0.2, 0.9], 0.6325, True)
+        """
+        todo = {k: d for k, d in self.located.items() if k not in skip}
+        if not todo:
+            return []
+        from agentic_humanoids.perception.localize import TargetEstimate
+        from agentic_humanoids.perception.scene_graph import build_scene_graph
+
+        frame = getattr(self.camera, "last_frame", None)
+        pelvis = frame.robot.pelvis_w if frame is not None else self.sim.pelvis_pose()
+        ests = [TargetEstimate(k, d["class_name"], np.asarray(d["pos_w"], float), None, d.get("color_name"), extents=np.zeros(3))
+                for k, d in todo.items()]  # fmt: skip
+        return list(_with_reach(build_scene_graph(ests, pelvis, stamp_s, reachability=False)).objects)
 
     def world_target(self, object_id: str) -> dict[str, Any] | None:
         """Perceived world target of a camera / located object: ``{"pos", "yaw_rad", "source"}`` (None: not perceived).
@@ -290,17 +333,30 @@ class SortCameraPerceiver:
             return {"pos": [round(float(v), 5) for v in t.center_w], "yaw_rad": None if yaw is None else float(yaw),
                     "source": self.backend}  # fmt: skip
         d = self.located.get(object_id)
-        return None if d is None else {"pos": list(d["pos_w"]), "yaw_rad": None, "source": d.get("source", "locate")}
+        return None if d is None else {"pos": list(d["pos_w"]), "yaw_rad": d.get("yaw_rad"), "source": d.get("source", "locate")}
 
-    def add_located(self, object_id: str, pos_w, scene_object: Any = None, source: str = "locate") -> None:
-        """Register an object found by ``locate`` (world position; optional SceneObject for the next scene graphs).
+    def add_located(self, object_id: str, pos_w, *, class_name: str = "object", color_name: str | None = None,
+                    yaw_rad: float | None = None, source: str = "locate") -> None:  # fmt: skip
+        """Register an object found by ``locate``: its world position (+ class, colour, box yaw); the scene object is
+        rebuilt from the current pelvis at every :meth:`perceive`.
 
         Example:
             >>> p = SortCameraPerceiver(None, None, backend="oracle", camera=object())
-            >>> p.add_located("located_1", [0.6, 0.0, 0.9]); p.world_target("located_1")["pos"]
-            [0.6, 0.0, 0.9]
+            >>> p.add_located("located_1", [0.6, 0.0, 0.9]); p.world_target("located_1")
+            {'pos': [0.6, 0.0, 0.9], 'yaw_rad': None, 'source': 'locate'}
         """
-        self.located[object_id] = {"pos_w": [float(v) for v in pos_w], "scene_object": scene_object, "source": source}
+        self.located[object_id] = {"pos_w": [float(v) for v in pos_w], "class_name": class_name, "color_name": color_name,
+                                   "yaw_rad": None if yaw_rad is None else float(yaw_rad), "source": source}  # fmt: skip
+
+    def forget_located(self, object_id: str) -> None:
+        """Drop a located object (picked, placed or held: its stored position is stale); unknown ids are ignored.
+
+        Example:
+            >>> p = SortCameraPerceiver(None, None, backend="oracle", camera=object())
+            >>> p.add_located("located_1", [0.6, 0.0, 0.9]); p.forget_located("located_1"); p.world_target("located_1") is None
+            True
+        """
+        self.located.pop(object_id, None)
 
     def errors_mm(self) -> dict[str, float]:
         """Perceived vs simulator centre (mm) of the camera objects of the last frame (``LiveTabletopPerceiver``).

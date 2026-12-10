@@ -11,8 +11,8 @@ frames, cubes, id detection rate, error p50 / p95 / max, false ids).
 Usage (learned needs a GPU for OWLv2 / SAM 2.1 / Depth Anything):
     scripts/remote/clifford/run_job.sh 5 logs/p1_eval.log env PYTHONPATH=src .envs/sonic/bin/python scripts/perception/eval_sort_frames.py --frames runs/perception/sort/rtx/frames --out runs/perception/sort/eval --backends oracle hsv_ransac learned
 
-Example summary entry:
-    {"oracle": {"frames": 18, "cubes": 54, "detected_id": 54, "err_mm": {"p50": 1.1, "p95": 2.3, "max": 3.0}, ...}}
+Example summary entry (measured, the perception README's P1 table):
+    {"oracle": {"frames": 18, "cubes": 54, "detected_id": 54, "err_mm": {"p50": 0.53, "p95": 0.57, "max": 0.59, ...}, ...}}
 """
 
 from __future__ import annotations

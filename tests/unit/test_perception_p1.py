@@ -299,3 +299,192 @@ def test_claude_cli_ask_image_command_and_parse():
     r = ClaudeCliProvider(runner=runner).ask_image(b"png", "is the bucket empty?")
     assert r["answer"] == "no" and r["model"] == "m"
     assert "--input-format" in seen["cmd"] and json.loads(seen["input"])["message"]["content"][0]["type"] == "image"
+
+
+# ------------------------------------------------------------------------------------- review fixes (P1 follow-up)
+def test_camera_overrides_win_over_the_preset():
+    from agentic_humanoids.common.config import ConfigError
+    from agentic_humanoids.orchestrator.pick.config import load_pick_config
+    from agentic_humanoids.orchestrator.pick.instruction import sort_perception_config
+    from agentic_humanoids.orchestrator.pick.scenes import sort_scene
+
+    for ovs in (["camera_preset=g1_head_d435", "camera.width=640"], ["camera.width=640", "camera_preset=g1_head_d435"]):
+        c = load_perception_config(ovs)
+        assert (c.camera.width, c.camera.pitch_deg, c.camera.height) == (640, 47.6, 480)
+    assert load_perception_config(["camera_preset=g1_head_d435"]).camera.width == 848
+    pc = load_pick_config()
+    assert sort_perception_config(sort_scene(pc, 0), pc, "oracle", ["camera.width=640"]).camera.width == 640
+    with pytest.raises(ConfigError):
+        load_perception_config(["camera.pitch_deg=90"])
+
+
+def _two_blob_frame() -> PerceptionFrame:
+    f = _cube_frame()
+    f.obs.rgb[30:38, 40:48] = (30, 200, 40)  # a green blob 20 px right of the blue one (about 0.33 m at 1 m)
+    return f
+
+
+class _FakeCamera:
+    """Stand-in for ``LiveTabletopPerceiver``: a fixed frame and scene graph (one camera cube)."""
+
+    def __init__(self, cfg, frame, graph) -> None:
+        self.pcfg, self.frame, self.graph, self.last_frame = cfg, frame, graph, None
+        self.last_result = NS(targets={})
+
+    def grab_frame(self):
+        self.last_frame = self.frame
+        return self.frame
+
+    def perceive(self):
+        self.last_frame = self.frame
+        return self.graph
+
+
+def _cam_graph():
+    from agentic_humanoids.schemas.scene import SceneGraph, SceneObject
+
+    o = SceneObject(object_id="cube_red", class_name="cube", color_name="red", centroid=[0.5, 0.0, 0.9], extents=[0, 0, 0],
+                    distance_m=0.5, bearing_deg=0.0)  # fmt: skip
+    return SceneGraph(stamp_s=1.0, objects=[o])
+
+
+@pytest.fixture()
+def cam_env(monkeypatch):
+    import agentic_humanoids.orchestrator.execute_skill as es
+    from agentic_humanoids.orchestrator import agent_env as ae
+    from agentic_humanoids.orchestrator.pick.config import load_pick_config
+    from agentic_humanoids.orchestrator.pick.execute import PickRuntime
+    from agentic_humanoids.orchestrator.pick.fakes import KinematicPickRuntime
+    from agentic_humanoids.orchestrator.pick.instruction import SortCameraPerceiver
+    from agentic_humanoids.orchestrator.pick.scenes import sort_scene
+    from agentic_humanoids.perception import tools as ptools
+    from agentic_humanoids.perception.interop.grounders import HsvGrounder
+
+    pcfg = load_pick_config()
+    sim = KinematicPickRuntime(pcfg, sort_scene(pcfg, 0))
+    sim.reset(0, tuple(pcfg.sort.stance_xy_yaw))
+    seen: list[Any] = []
+
+    def fake_execute(req, rt, run_dir=None):
+        from agentic_humanoids.schemas import ExecutionResult, ExecutionStatus
+
+        seen.append(req)
+        return ExecutionResult(request_id=req.request_id, skill_id=req.skill_id, status=ExecutionStatus.SUCCEEDED,
+                               metrics={"success": True}, provenance={"extra": {}})  # fmt: skip
+
+    monkeypatch.setattr(es, "execute_skill", fake_execute)
+    monkeypatch.setattr(ptools, "make_grounder", lambda cfg: HsvGrounder(open_px=0, min_area_px=10))
+    cfg = load_perception_config(["localize.min_pixels=10", "tools.inspect.min_crop_px=16"])
+    cam = _FakeCamera(cfg, _two_blob_frame(), _cam_graph())
+    perceiver = SortCameraPerceiver(sim, cfg, ["basket"], backend="oracle", camera=cam)
+    vlm_calls: list[str] = []
+
+    def vlm(png, q):
+        vlm_calls.append(q)
+        return {"answer": "yes", "reason": "seen", "model": "stub"}
+
+    env = ae.SkillToolEnv(PickRuntime.from_config(sim, pcfg=pcfg, walk=False), perceiver, vlm=vlm)
+    return env, seen, sim, cam, vlm_calls
+
+
+def test_two_locates_give_two_ids_and_a_repeat_merges(cam_env):
+    env, _, _, _, _ = cam_env
+    assert env.perception_tool_names() == ["locate", "inspect"]
+    a, b = env.locate("the blue thing"), env.locate("the green thing")
+    assert a.ok and b.ok, (a.message, b.message)
+    assert (a.data["object"]["object_id"], b.data["object"]["object_id"]) == ("located_1", "located_2")
+    assert sorted(env.perceiver.located) == ["located_1", "located_2"]
+    assert a.data["object"]["point"] == "visible_surface_median"  # "thing" is not a graspable class
+    again = env.locate("the blue thing")
+    assert again.data["object"]["object_id"] == "located_1" and again.data["object"]["already_known"]
+    assert sorted(env.perceiver.located) == ["located_1", "located_2"]
+
+
+def test_perceive_merges_fixtures_and_located_in_the_current_pelvis_frame(cam_env):
+    from agentic_humanoids.frames import Pose, make_robot_base
+    from agentic_humanoids.perception.types import RobotState
+
+    env, _, sim, cam, _ = cam_env
+    p = env.perceiver
+    pos = [1.0, 0.2, 0.9]
+    p.add_located("located_1", pos, class_name="object", color_name="blue")
+
+    def expect(pelvis):
+        return make_robot_base(pelvis).inverse().apply(np.asarray(pos))
+
+    g = env.perceive()
+    ids = g.ids()
+    assert "cube_red" in ids and "located_1" in ids and {"bucket_blue", "bucket_green", "bucket_red"} <= set(ids)
+    assert np.allclose(g.get("located_1").centroid, expect(cam.frame.robot.pelvis_w), atol=1e-3)
+    pelvis1 = Pose([0.3, -0.1, 0.78])  # the robot moved: the located object is re-expressed, not stale
+    cam.frame.robot = RobotState(pelvis1, np.zeros(29))
+    g1 = env.perceive()
+    assert np.allclose(g1.get("located_1").centroid, expect(pelvis1), atol=1e-3)
+    assert g1.get("located_1").distance_m == pytest.approx(float(np.hypot(*expect(pelvis1)[:2])), abs=1e-3)
+    assert g1.get("located_1").reachable is True
+    sim.attached = lambda: "located_1"  # held -> dropped
+    assert "located_1" not in env.perceive().ids() and "located_1" not in p.located
+
+
+def test_picked_located_object_is_forgotten(cam_env):
+    env, seen, _, _, _ = cam_env
+    assert env.locate("the green thing").ok
+    pos = env.perceiver.world_target("located_1")["pos"]
+    r = env.run_skill("pick_side_table", "located_1")
+    assert r.ok and seen[-1].target.position == pytest.approx(pos)
+    assert "located_1" not in env.perceiver.located
+    again = env.run_skill("pick_side_table", "located_1")
+    assert not again.ok and len(seen) == 1
+
+
+def test_inspect_off_image_falls_back_to_the_frame_and_errors_are_structured(cam_env):
+    env, _, _, _, vlm_calls = cam_env
+    env.perceiver.add_located("located_1", [1.0, 0.0, 1.0])
+    ok = env.inspect("located_1", "is it red?")
+    assert ok.ok and ok.data["crop"] == "object"
+    env.perceiver.add_located("located_2", [1.0, 0.0, 3.0])  # projects far above the image
+    off = env.inspect("located_2", "is it there?")
+    assert off.ok and off.data["crop"] == "frame_fallback" and "off the image" in off.data["crop_note"]
+    assert env.perception_calls[-1]["crop_px"] == [0, 0, 64, 48]
+    env.perceiver.add_located("located_3", [-1.0, 0.0, 1.0])  # behind the camera
+    assert env.inspect("located_3", "?").data["crop_note"].startswith("the object is behind the camera")
+
+    def broken(png, q):
+        raise RuntimeError("vlm down")
+
+    env.vlm = broken
+    bad = env.inspect("located_1", "is it red?")
+    assert not bad.ok and bad.error_code == "INTERNAL" and "vlm down" in bad.message
+    assert len(vlm_calls) == 3
+
+
+def test_crop_box_clamps_both_bounds():
+    from agentic_humanoids.perception.tools import crop_box
+
+    f = PerceptionFrame.synthetic_example()
+    cfg = load_perception_config(["tools.inspect.min_crop_px=16", "tools.inspect.crop_margin_px=2"])
+    left = crop_box(f, [1.0, 0.55, 1.0], 0.08, cfg)  # projects about 2 px left of the image: partly visible
+    assert left is not None and left[0] == 0 and 0 < left[2] < 16
+    assert crop_box(f, [1.0, 2.0, 1.0], 0.08, cfg) is None  # far off to the left: no overlap
+    assert crop_box(f, [1.0, 2.0, 1.0], 0.08, load_perception_config(["tools.inspect.crop=frame"])) == [0, 0, 64, 48]
+
+
+def test_locate_graspable_class_uses_the_tabletop_centre():
+    from agentic_humanoids.perception.interop.grounders import HsvGrounder
+    from agentic_humanoids.perception.localize_tabletop import synthetic_tabletop_frame
+    from agentic_humanoids.perception.tools import locate
+
+    cam = ["camera.width=320", "camera.height=240", "camera.fx=307.5", "camera.fy=307.5", "camera.cx=160", "camera.cy=120"]
+    cfg = load_perception_config([*cam, "localize.min_pixels=10"])
+    f = synthetic_tabletop_frame(3, cfg)
+    gt = {o["object_id"]: np.asarray(o["pos_w"]) for o in f.extra["sim_gt"]["objects"]}
+    g = HsvGrounder(open_px=0, min_area_px=10)
+    r = locate(f, "the blue box", cfg, grounder=g)
+    surf_cfg = load_perception_config([*cam, "localize.min_pixels=10", "tabletop.graspable_classes=[mug]"])
+    surf = locate(f, "the blue box", surf_cfg, grounder=g)
+    assert r["status"] == "ok" and r["point"] == "tabletop_centre" and r["yaw_rad"] is not None
+    assert surf["point"] == "visible_surface_median" and surf["yaw_rad"] is None
+    err_c = float(np.linalg.norm(np.asarray(r["position_w"]) - gt["box_blue"]))
+    err_s = float(np.linalg.norm(np.asarray(surf["position_w"]) - gt["box_blue"]))
+    print(f"locate box_blue: tabletop centre {1000 * err_c:.1f} mm, surface median {1000 * err_s:.1f} mm")
+    assert err_c < err_s and err_c < 0.015
