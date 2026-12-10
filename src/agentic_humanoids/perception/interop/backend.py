@@ -34,6 +34,7 @@ from agentic_humanoids.perception.color import color_name
 from agentic_humanoids.perception.config import PerceptionConfig
 from agentic_humanoids.perception.interop.config import InteropConfig, load_interop_config
 from agentic_humanoids.perception.interop.convert import detection2d_to_mask, uv_api_to_ours
+from agentic_humanoids.perception.instances import instance_id, is_multi_instance, nms
 from agentic_humanoids.perception.interop.planes import ransac_surface_mask
 from agentic_humanoids.perception.localize import erode
 from agentic_humanoids.perception.types import PerceptionFrame
@@ -133,10 +134,13 @@ class GrounderBackend(SensingBackend):
         key = f"{frame.source}:{frame.frame_id}"
         if key != self._det_key:  # one dict per frame (localize_tabletop queries each class separately)
             self.last_detections, self._det_key = {}, key
+        taken: set[str] = set()
         for cls in classes:
-            text = self.query_text(cls)
+            multi = is_multi_instance(self.cfg, cls)
+            texts = self.instance_queries(cls) if multi else [self.query_text(cls)]
+            text = texts[0]
             t0 = time.perf_counter()
-            dets = list(self.grounder.ground(rgb, text))
+            dets = [d for t in texts for d in self.grounder.ground(rgb, t)]
             timings[f"ground_{cls}"] = 1000.0 * (time.perf_counter() - t0)
             self.last_detections[cls] = dets
             if not dets:
@@ -148,17 +152,51 @@ class GrounderBackend(SensingBackend):
                 errors.append(perception_failed(f"no {cls} detected (grounder {self.describe()})", stage="perception",
                                                 detail={"class": cls, "query_text": text}))
                 continue
-            d = dets[0]  # one instance per class, as the learned backend
-            mask, kind = detection2d_to_mask(d, rgb.shape[:2], gc.mask_fallback, gc.inner_crop, gc.disc_radius_px)
-            if gc.tabletop_shrink_px and cls in self.cfg.tabletop.graspable_classes:
-                core = erode(mask, gc.tabletop_shrink_px)
-                if core.any():
-                    mask = core
-            box = None if d.box is None else [round(float(v), 1) for v in
-                                              uv_api_to_ours(np.asarray(d.box, float).reshape(2, 2)).reshape(4)]
-            g = getattr(self.grounder, "name", None) or type(self.grounder).__name__
-            out.append(Candidate(f"{cls}_1", cls, color_name(rgb[mask]), mask, float(d.score), box, f"{g}:{kind}"))
+            if multi:  # P1: every detection (after box NMS) is its own object <class>_<colour>
+                lc = self.cfg.learned
+                boxes = [self._box_of(d, rgb.shape[:2]) for d in dets]
+                chosen = [dets[i] for i in nms(boxes, [float(d.score) for d in dets], lc.nms_iou, lc.max_instances)]
+            else:
+                chosen = [dets[0]]  # one instance per class, as the learned backend
+            for d in chosen:
+                mask, kind = detection2d_to_mask(d, rgb.shape[:2], gc.mask_fallback, gc.inner_crop, gc.disc_radius_px)
+                if gc.tabletop_shrink_px and cls in self.cfg.tabletop.graspable_classes:
+                    core = erode(mask, gc.tabletop_shrink_px)
+                    if core.any():
+                        mask = core
+                box = None if d.box is None else [round(float(v), 1) for v in
+                                                  uv_api_to_ours(np.asarray(d.box, float).reshape(2, 2)).reshape(4)]
+                g = getattr(self.grounder, "name", None) or type(self.grounder).__name__
+                col = color_name(rgb[mask])
+                oid = instance_id(cls, col, taken) if multi else f"{cls}_1"
+                out.append(Candidate(oid, cls, col, mask, float(d.score), box, f"{g}:{kind}"))
         return out
+
+    def instance_queries(self, cls: str) -> list[str]:
+        """Grounder texts of a multi-instance class: the class text, or for a grounder that needs a colour word (HSV)
+        one ``"a <colour> <class>"`` per ``interop.yaml hsv.instance_colors``.
+
+        Example:
+            >>> from agentic_humanoids.perception.config import load_perception_config
+            >>> from agentic_humanoids.perception.interop.grounders import HsvGrounder
+            >>> GrounderBackend(load_perception_config(), HsvGrounder()).instance_queries("cube")[:2]
+            ['a red cube', 'a orange cube']
+        """
+        if getattr(self.grounder, "needs_color", False):
+            return [f"a {c} {cls}" for c in self.icfg.hsv.instance_colors]
+        return [self.query_text(cls)]
+
+    @staticmethod
+    def _box_of(d, shape) -> list[float]:
+        """``[x0, y0, x1, y1]`` of a detection (its box, else its mask's extent) for NMS."""
+        if d.box is not None:
+            return [float(v) for v in np.asarray(d.box, float).reshape(4)]
+        m = getattr(d, "mask", None)
+        if m is not None and np.asarray(m).any():
+            r, c = np.nonzero(np.asarray(m))
+            return [float(c.min()), float(r.min()), float(c.max() + 1), float(r.max() + 1)]
+        u, v = d.uv
+        return [float(u) - 1, float(v) - 1, float(u) + 1, float(v) + 1]
 
 
 def make_grounder_backend(cfg: PerceptionConfig, grounder=None, icfg: InteropConfig | None = None,

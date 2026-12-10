@@ -47,6 +47,8 @@ def main() -> None:
     ap.add_argument("--seeds", type=int, nargs="*", default=None, help="default: the task's seeds")
     ap.add_argument("--set", nargs="*", default=[], help="pick config overrides a.b=v")
     ap.add_argument("--pset", nargs="*", default=[], help="perception config overrides (after sort.perception.set)")
+    ap.add_argument("--max-attempts", type=int, default=3, help="resets per seed when the robot falls during the settle")
+    ap.add_argument("--min-pelvis-z", type=float, default=0.5, help="pelvis height below which the robot has fallen (m)")
     ap.add_argument("--hard-exit", action="store_true")
     a = ap.parse_args()
 
@@ -74,12 +76,20 @@ def main() -> None:
     rows = []
     for seed in (a.seeds if a.seeds is not None else list(tc.seeds)):
         spawn = spawn_for_seed(pcfg, tc.spawn_xy_yaw, seed)
-        sim.set_layout(spec)
-        sim.reset(seed, spawn)
-        sim.hold(pcfg.execution.object_settle_s, name="object_settle")
-        p = LiveTabletopPerceiver(sim, cam, backend="oracle")
-        g = p.perceive()
-        f = p.last_frame
+        for attempt in range(a.max_attempts):  # a fall during the settle gives a useless frame: reset and try again
+            sim.set_layout(spec)
+            sim.reset(seed, spawn)
+            sim.hold(pcfg.execution.object_settle_s, name="object_settle")
+            p = LiveTabletopPerceiver(sim, cam, backend="oracle")
+            g = p.perceive()
+            f = p.last_frame
+            pel_z = float(f.robot.pelvis_w.pos[2])
+            dev = f.extra.get("extrinsics_dev") or {}
+            fell = pel_z < a.min_pelvis_z or not dev.get("ok", True)
+            log(event="attempt", layout=a.layout, seed=seed, attempt=attempt, pelvis_z=round(pel_z, 3), extrinsics_dev=dev, fell=fell)
+            if not fell:
+                break
+        f.extra.update(attempts=attempt + 1, fell=fell)
         fid = f"L{a.layout}_s{seed}"
         f.frame_id = fid
         f.extra.update(layout=a.layout, seed=seed, spawn_xy_yaw=[float(v) for v in spawn], task=a.task)
@@ -90,7 +100,7 @@ def main() -> None:
             Image.fromarray(np.asarray(f.obs.rgb, np.uint8)).save(out / "rgb" / f"{fid}.png")
         except Exception as e:  # noqa: BLE001 - the png is a convenience
             log(event="png_failed", error=str(e))
-        row = {"event": "frame", "frame": fid, "ids": g.ids(), "oracle_err_mm": p.errors_mm(),
+        row = {"event": "frame", "frame": fid, "attempts": attempt + 1, "fell": fell, "ids": g.ids(), "oracle_err_mm": p.errors_mm(),
                "errors": [e.message for e in p.last_result.errors]}  # fmt: skip
         rows.append(row)
         log(**row)

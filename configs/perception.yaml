@@ -26,9 +26,11 @@ camera:
 # The default torso_cam (5 deg pitch, user decision for the button wall) cannot see a table at arm's length: at the sort
 # stance the cubes project ~420 px below the image. g1_head_d435 = the real G1's head D435 (humanoid_skill_execution
 # g1_camera.py, 47.6 deg nose-down) folded onto our waist chain: perception.interop.extrinsics.hse_mount_override()
-# (a unit test checks these numbers against it). The sort's camera runs select it (configs/orchestrator_pick.yaml sort.perception).
+# (a unit test checks these numbers against it), colour stream 848x480 (16:9, 69 deg horizontal FOV at fx 615; the 640x480
+# mode's 55 deg cut the cubes at |y| 0.2 m by the image border: oracle error 12-57 mm on those in the first captures).
+# The sort's camera runs select it (configs/orchestrator_pick.yaml sort.perception).
 camera_presets:
-  g1_head_d435: {mount_pos: [0.0576235, 0.01753, 0.42987], pitch_deg: 47.6}
+  g1_head_d435: {mount_pos: [0.0576235, 0.01753, 0.42987], pitch_deg: 47.6, width: 848, height: 480, cx: 424.0, cy: 240.0}
 camera_preset: null
 
 capture:                   # RTX spike (scripts/perception/capture_rtx_frames.py)

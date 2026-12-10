@@ -40,6 +40,8 @@ hsv:                        # HsvGrounder (model-free colour masks; hue bins = p
   shrink_px: 0              # erode every returned mask (0: the GrounderBackend erodes tabletop masks itself, see grounder)
   min_area_px: 30           # = localize.min_pixels
   max_detections: 5
+  instance_colors: [red, orange, yellow, green, cyan, blue, purple, pink]   # P1 multi-instance classes: one HSV query
+                            #   per colour, every component its own object <class>_<colour> (perception.color hue bins)
 skills:                     # SkillSpec presets (null bound = unbounded)
   button_press:             # DreamControl deploy_mujoco_Button_Press_UB.py: rel_pose_object ranges (pelvis frame)
     frame: pelvis

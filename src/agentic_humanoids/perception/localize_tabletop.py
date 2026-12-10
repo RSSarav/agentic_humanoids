@@ -381,6 +381,21 @@ def stance_pose(xy_yaw) -> Pose:
     return Pose([float(xy_yaw[0]), float(xy_yaw[1]), 0.0], quat_from_yaw(float(xy_yaw[2])))
 
 
+def reach_stance(frame: PerceptionFrame, tc: TabletopConfig) -> Pose:
+    """Stance of the 037 reach check: ``pick_stance_xy_yaw`` (``reach_from: config``) or the frame's own robot_base
+    (``reach_from: frame``, P1: live perception from the stance the robot picks from).
+
+    Example:
+        >>> f = PerceptionFrame.synthetic_example()
+        >>> reach_stance(f, TabletopConfig()).pos.tolist(), reach_stance(f, TabletopConfig(reach_from="frame")).pos.tolist()
+        ([0.0, 0.0, 0.0], [0.0, 0.0, 0.0])
+    """
+    if tc.reach_from == "frame":
+        rb = frame.robot.robot_base_w()
+        return Pose([float(rb.pos[0]), float(rb.pos[1]), 0.0], rb.quat)
+    return stance_pose(tc.pick_stance_xy_yaw)
+
+
 def reach_check(point_w, stance: Pose) -> tuple[bool | None, float | None, str, str | None]:
     """037 reachability (``motiongen.ik.workspace.is_reachable``, ``arm=auto``) of a world point from a stance.
 
@@ -564,7 +579,7 @@ def gt_grasp_targets(frame: PerceptionFrame, cfg: PerceptionConfig) -> tuple[flo
         raise AHError(invalid_request(f"frame {frame.frame_id} has no sim_gt (not a tabletop capture)",
                                       stage="perception"))
     tc = cfg.tabletop
-    stance = stance_pose(tc.pick_stance_xy_yaw)
+    stance = reach_stance(frame, tc)
     table_z = gt_table_height(sim_gt, cfg)
     out = {}
     for o in sim_gt["objects"]:
@@ -632,7 +647,11 @@ def _scene_graph(targets: dict[str, GraspTarget], cfg: PerceptionConfig, frame: 
                else np.zeros(3))
         ests.append(TargetEstimate(t.object_id, t.class_name, t.center_w, None, t.color_name, extents=ext,
                                    n_points=t.n_points, sources=t.sources, truncated=t.truncated))
-    return build_scene_graph(ests, frame.robot.pelvis_w, frame.obs.stamp_s)
+    g = build_scene_graph(ests, frame.robot.pelvis_w, frame.obs.stamp_s)
+    # P1 tabletop ``reachable``: the 037 flag of the side-grasp point (None when the check is off or unavailable)
+    objs = [o.model_copy(update={"reachable": targets[o.object_id].reachable}) if o.object_id in targets else o
+            for o in g.objects]  # fmt: skip
+    return g.model_copy(update={"objects": objs})
 
 
 def localize_tabletop(frame: PerceptionFrame, cfg: PerceptionConfig, backend=None) -> TabletopResult:
@@ -658,7 +677,7 @@ def localize_tabletop(frame: PerceptionFrame, cfg: PerceptionConfig, backend=Non
 
     t0 = time.perf_counter()
     tc = cfg.tabletop
-    stance = stance_pose(tc.pick_stance_xy_yaw)
+    stance = reach_stance(frame, tc)
     name = backend if isinstance(backend, str) else (getattr(backend, "name", None) or cfg.backend)
     errors: list[ErrorInfo] = []
     timings: dict[str, float] = {}
@@ -670,6 +689,8 @@ def localize_tabletop(frame: PerceptionFrame, cfg: PerceptionConfig, backend=Non
         table = TablePlane(np.array([cxy[0], cxy[1], table_z]), np.array([0.0, 0.0, 1.0]), 0, 0.0)
     else:
         b = make_backend(cfg, name) if isinstance(backend, str) or backend is None else backend
+        if not isinstance(b, SensingBackend) and callable(getattr(b, "tabletop_backend", None)):
+            b = b.tabletop_backend()  # e.g. hsv_ransac: HSV masks + RANSAC support plane, then the class rules below
         if not isinstance(b, SensingBackend):
             raise AHError(invalid_request(f"backend {name!r} cannot localize tabletop objects", stage="perception"))
         errors.extend(guard_warnings(frame, cfg))

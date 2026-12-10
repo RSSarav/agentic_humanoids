@@ -39,6 +39,7 @@ from agentic_humanoids.common.errors import ErrorInfo, perception_failed
 from agentic_humanoids.perception.backends.base import BackendBase
 from agentic_humanoids.perception.color import color_name
 from agentic_humanoids.perception.config import PerceptionConfig
+from agentic_humanoids.perception.instances import instance_id, is_multi_instance
 from agentic_humanoids.perception.interop.config import InteropConfig, load_interop_config
 from agentic_humanoids.perception.interop.convert import detection2d_to_mask, uv_api_to_ours
 from agentic_humanoids.perception.interop.hse_schema import LiftedPoint, TargetStatus
@@ -218,6 +219,21 @@ class HsvRansacBackend(BackendBase):
         g = "HSV colour" if g == "hsv" else g
         return f"{self.name} ({g} mask + simulator depth + RANSAC plane)"
 
+    def tabletop_backend(self):
+        """The tabletop form of this backend (P1, used by ``localize_tabletop``): the same HSV grounder as the mask source
+        of a ``GrounderBackend`` with sensor depth, the table from the RANSAC support plane (HSV finds no unsaturated
+        table: ``interop.yaml grounder.table_fallback``), then the 071 class rules (box / cylinder / sphere).
+
+        Example:
+            >>> from agentic_humanoids.perception.config import load_perception_config
+            >>> t = HsvRansacBackend(load_perception_config()).tabletop_backend()
+            >>> t.name, t.describe()
+            ('hsv_ransac', 'hsv_ransac (hsv mask + simulator depth)')
+        """
+        from agentic_humanoids.perception.interop.backend import GrounderBackend
+
+        return GrounderBackend(self.cfg, self.grounder, self.icfg, depth_source="sensor", name=self.name)
+
     def query_text(self, cls: str) -> str:
         """Grounder text of a class: first ``learned.prompts`` entry (its colour word drives the HSV mask), else the class.
 
@@ -244,23 +260,34 @@ class HsvRansacBackend(BackendBase):
         T_wc, T_bw = frame.obs.T_world_cam, frame.robot.robot_base_w().inverse()
         self.last_steps = {}
         out: list[TargetEstimate] = []
+        taken: set[str] = set()
+        jobs = []
         for cls in ([query] if query else list(self.cfg.learned.default_classes)):
-            text = self.query_text(cls)
+            multi = is_multi_instance(self.cfg, cls)  # P1: one query per colour, id <class>_<colour>
+            texts = [f"a {c} {cls}" for c in self.icfg.hsv.instance_colors] if multi else [self.query_text(cls)]
+            jobs += [(cls, text, multi) for text in texts]
+        for cls, text, multi in jobs:
             self.lifter.last = {}
             t0 = time.perf_counter()
             r = loc.locate(text, skill)
-            timings[f"locate_{cls}"] = 1000.0 * (time.perf_counter() - t0)
-            timings[f"ground_{cls}"] = grounder.ms
+            key = text if multi else cls
+            timings[f"locate_{key}"] = 1000.0 * (time.perf_counter() - t0)
+            timings[f"ground_{key}"] = grounder.ms
             if "lift_ms" in self.lifter.last:
-                timings[f"lift_ransac_{cls}"] = self.lifter.last["lift_ms"]
-            oid = f"{cls}_1"
+                timings[f"lift_ransac_{key}"] = self.lifter.last["lift_ms"]
             lt = self.lifter.last
+            m0 = lt.get("mask")
+            rgb0 = frame.obs.rgb
+            col0 = color_name(rgb0[m0]) if multi and rgb0 is not None and m0 is not None and m0.any() else None
+            if multi and r.status is TargetStatus.NOT_FOUND:
+                continue  # an absent colour of a multi-instance class is not an error
+            oid = instance_id(cls, col0, taken) if multi else f"{cls}_1"
             d = r.detection
             box = None if d is None or d.box is None else [round(float(v), 1) for v in
                                                            uv_api_to_ours(np.asarray(d.box, float).reshape(2, 2)).reshape(4)]
             st: dict[str, Any] = {"object_id": oid, "class_name": cls, "query_text": text, "status": r.status.value,
                                   "mask": lt.get("mask"), "mask_kind": lt.get("mask_kind"), "box": box}
-            self.last_steps[cls] = st
+            self.last_steps[oid if multi else cls] = st
             if r.status is TargetStatus.NOT_FOUND:
                 errors.append(perception_failed(f"no {cls} detected (grounder {self.describe()})", stage="perception",
                                                 detail={"class": cls, "query_text": text}))
