@@ -36,7 +36,7 @@ from typing import Any
 
 import numpy as np
 
-from agentic_humanoids.perception.color import color_name
+from agentic_humanoids.perception.color import dominant_color_name
 from agentic_humanoids.perception.config import PerceptionConfig
 from agentic_humanoids.perception.instances import instance_id, is_multi_instance
 from agentic_humanoids.perception.types import PerceptionFrame
@@ -114,7 +114,7 @@ def locate(frame: PerceptionFrame, phrase: str, cfg: PerceptionConfig, *, ground
         return out | {"status": "no_depth"}
     pos = np.median(pts, axis=0) if len(pts) else None
     cls = phrase_class(phrase, cfg)
-    col = color_name(rgb[mask])
+    col = dominant_color_name(rgb[mask])
     for oid, k in (known or {}).items():  # the same object already in the scene graph: its id, not a duplicate
         if k.get("class_name") == cls and np.linalg.norm(np.asarray(k["position_w"], float) - pos) <= tc.merge_radius_m:
             return out | {"status": "ok", "object_id": oid, "class_name": cls, "color_name": col, "merged": True,

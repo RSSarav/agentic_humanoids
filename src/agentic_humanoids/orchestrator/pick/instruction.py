@@ -119,15 +119,15 @@ def pick_perception_config(spec: Any, backend: str = "oracle", overrides: list[s
 
     c = load_perception_config([f"backend={backend}", *(overrides or [])]).model_copy(deep=True)
     objs = dict(c.objects)
-    classes = list(c.tabletop.graspable_classes)
+    classes: list[str] = []
     for o in spec.objects:
         if o.graspable:
             objs[o.object_id] = ObjectMeta(class_name=o.class_name, color_name=o.color_name, shape=o.shape,
                                            extents=[float(x) for x in primitive_extents(o.shape, o.size)])  # fmt: skip
-            if o.class_name not in classes:  # e.g. the sort's cubes: the tabletop step localizes this class too
+            if o.class_name not in classes:  # the scene's graspable classes (the sort: cube), not the 071 defaults
                 classes.append(o.class_name)
     c.objects = objs
-    c.tabletop.graspable_classes = classes
+    c.tabletop.graspable_classes = classes or list(c.tabletop.graspable_classes)
     c.capture.seg_labels = tabletop_seg_labels(spec)
     return c
 
@@ -213,7 +213,7 @@ class LiveTabletopPerceiver:
 
 class SortCameraPerceiver:
     """Camera scene graph of the sort (P1): the tabletop objects (cubes) from :class:`LiveTabletopPerceiver` with the
-    configured backend, plus the ``fixture_classes`` (buckets) from the scene layout, because the camera cannot see them
+    configured backend, plus the ``fixture_classes`` (the buckets, class ``basket``) from the scene layout, because the camera cannot see them
     from the sort stance (stated in ``tier``). ``reachable`` = :func:`pick_reachable` for both, as the gt perceiver.
 
     ``world_target(object_id)`` gives the skills the *perceived* world position (and box yaw) of a camera object from the
@@ -222,12 +222,12 @@ class SortCameraPerceiver:
 
     Example (no GPU: a stand-in camera perceiver)::
 
-        p = SortCameraPerceiver(sim, sort_perception_config(spec, pcfg, "hsv_ransac"), ["bucket"])
+        p = SortCameraPerceiver(sim, sort_perception_config(spec, pcfg, "hsv_ransac"), ["basket"])
         g = p.perceive(); g.ids()               # ['bucket_blue', 'bucket_green', 'bucket_red', 'cube_blue', ...]
         p.world_target("cube_red")              # {'pos': [0.61, -0.12, 0.91], 'yaw_rad': 0.31, 'source': 'hsv_ransac'}
     """
 
-    def __init__(self, sim: Any, pcfg: Any, fixture_classes: list[str] | tuple[str, ...] = ("bucket",),
+    def __init__(self, sim: Any, pcfg: Any, fixture_classes: list[str] | tuple[str, ...] = ("basket",),
                  backend: str | None = None, refresh_s: float = 0.2, camera: Any = None) -> None:  # fmt: skip
         self.sim = sim
         self.camera = camera if camera is not None else LiveTabletopPerceiver(sim, pcfg, backend, refresh_s)

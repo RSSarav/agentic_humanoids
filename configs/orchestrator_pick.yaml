@@ -469,7 +469,7 @@ sort:                           # sort scene (orchestrator.pick.scenes.sort_scen
     set:                        # configs/perception.yaml overrides of the live camera
       - "camera_preset=g1_head_d435"          # real G1 head D435 mount: the 5 deg torso camera cannot see the cubes here
       - "tabletop.reach_from=frame"           # 037 reach check from the robot's own stance
-    fixture_classes: [bucket]   # out of the camera's view from the sort stance (beside / behind the robot): from the layout
+    fixture_classes: [basket]   # the buckets (class basket): out of the camera's view from the sort stance (beside / behind the robot): from the layout
     target_yaw: true            # the pick plans with the perceived box yaw (false: the simulator's yaw)
 
 experiment:                     # spawn perturbation per seed (button-experiment convention): seed 0 nominal

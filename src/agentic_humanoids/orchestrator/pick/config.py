@@ -448,11 +448,11 @@ class SortPerceptionCfg(_Sub):
 
     Example:
         >>> SortPerceptionCfg().fixture_classes, SortPerceptionCfg().target_yaw
-        (['bucket'], True)
+        (['basket'], True)
     """
 
     set: list[str] = Field(default_factory=lambda: ["camera_preset=g1_head_d435", "tabletop.reach_from=frame"])
-    fixture_classes: list[str] = Field(default_factory=lambda: ["bucket"])
+    fixture_classes: list[str] = Field(default_factory=lambda: ["basket"])
     target_yaw: bool = True
 
 

@@ -37,7 +37,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from agentic_humanoids.common.config import ConfigModel, load_config
 from agentic_humanoids.common.errors import ErrorInfo, perception_failed
 from agentic_humanoids.perception.backends.base import BackendBase
-from agentic_humanoids.perception.color import color_name
+from agentic_humanoids.perception.color import color_name, dominant_color_name
 from agentic_humanoids.perception.config import PerceptionConfig
 from agentic_humanoids.perception.instances import instance_id, is_multi_instance
 from agentic_humanoids.perception.interop.config import InteropConfig, load_interop_config
@@ -278,7 +278,11 @@ class HsvRansacBackend(BackendBase):
             lt = self.lifter.last
             m0 = lt.get("mask")
             rgb0 = frame.obs.rgb
-            col0 = color_name(rgb0[m0]) if multi and rgb0 is not None and m0 is not None and m0.any() else None
+            col0 = None
+            if multi and r.detection is not None and getattr(r.detection, "label", None):
+                col0 = str(r.detection.label)  # the hue bin of the HSV query
+            elif multi and rgb0 is not None and m0 is not None and m0.any():
+                col0 = dominant_color_name(rgb0[m0])
             if multi and r.status is TargetStatus.NOT_FOUND:
                 continue  # an absent colour of a multi-instance class is not an error
             oid = instance_id(cls, col0, taken) if multi else f"{cls}_1"

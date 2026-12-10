@@ -31,7 +31,7 @@ import numpy as np
 
 from agentic_humanoids.common.errors import AHError, ErrorInfo, perception_failed
 from agentic_humanoids.perception.backends.base import BackendBase, register_backend
-from agentic_humanoids.perception.color import color_name
+from agentic_humanoids.perception.color import color_name, dominant_color_name
 from agentic_humanoids.perception.config import PerceptionConfig
 from agentic_humanoids.perception.instances import instance_id, is_multi_instance, nms
 from agentic_humanoids.perception.localize import TargetEstimate, estimate_from_mask
@@ -189,8 +189,9 @@ class SensingBackend(BackendBase):
                         mask, kind = sam, f"{lc.detector}+sam"
                     else:  # SAM returned a fragment of the object -> keep the DC-style inner box crop
                         kind = f"{lc.detector}_box(sam_fragment)"
-                col = color_name(rgb[mask])
-                oid = instance_id(cls, col, taken) if is_multi_instance(self.cfg, cls) else f"{cls}_1"
+                multi = is_multi_instance(self.cfg, cls)
+                col = dominant_color_name(rgb[mask]) if multi else color_name(rgb[mask])
+                oid = instance_id(cls, col, taken) if multi else f"{cls}_1"
                 out.append(Candidate(oid, cls, col, mask, d.score, [round(v, 1) for v in d.box], kind))
         return out
 

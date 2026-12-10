@@ -508,6 +508,38 @@ def estimate_grasp_target(points_w: np.ndarray, object_id: str, class_name: str,
                              support_z=support_z, n_points=int(len(p)), **kw)
 
 
+def size_check(g: GraspTarget, points_w: np.ndarray, meta: ObjectMeta | None, cfg: TabletopConfig) -> str | None:
+    """P1 plausibility gate of a detection against its class metadata (``tabletop.size_gate``): ``None`` when the
+    measured height (top - table / support) is within ``size_tol_frac`` of the metadata height and the points' footprint
+    radius (98th percentile around the centre) is at most ``1 + size_tol_frac`` times the metadata half diagonal; else
+    the reason. Masks of a mask source that is not the renderer's ids can cover the robot's own hands or arms.
+
+    Example:
+        >>> g = make_grasp_target("cube_red", "cube", "box", [0.6, 0.0, 0.91], 0.96, 0.86, 0.0, TabletopConfig(reachability=False), Pose())
+        >>> m = ObjectMeta(class_name="cube", shape="box", extents=[0.06, 0.06, 0.1])
+        >>> pts = np.c_[np.random.default_rng(0).uniform(-0.03, 0.03, (50, 2)) + [0.6, 0.0], np.full(50, 0.96)]
+        >>> size_check(g, pts, m, TabletopConfig()), size_check(g, pts * [1, 1, 0] + [0, 0, 0.86], m, TabletopConfig())
+        (None, None)
+        >>> low = make_grasp_target("x", "cube", "box", [0.6, 0.0, 0.86], 0.87, 0.86, 0.0, TabletopConfig(reachability=False), Pose())
+        >>> size_check(low, pts, m, TabletopConfig())
+        'height 0.010 m vs 0.100 m'
+    """
+    if not cfg.size_gate or meta is None:
+        return None
+    tol = cfg.size_tol_frac
+    base = g.table_z if g.support_z is None else g.support_z
+    h, H = float(g.top_z - base), float(meta.extents[2])
+    if abs(h - H) > tol * H:
+        return f"height {h:.3f} m vs {H:.3f} m"
+    p = np.asarray(points_w, float).reshape(-1, 3)
+    if len(p):
+        r = float(np.percentile(np.linalg.norm(p[:, :2] - np.asarray(g.center_w)[:2], axis=1), 98))
+        rmax = (1.0 + tol) * 0.5 * float(np.linalg.norm(meta.extents[:2]))
+        if r > rmax:
+            return f"footprint radius {r:.3f} m > {rmax:.3f} m"
+    return None
+
+
 def raised_support_z(points_w: np.ndarray, table_z: float, cfg: TabletopConfig) -> float | None:
     """Bottom height of an object resting on something raised, or ``None`` when it stands on the table (or
     ``cfg.raised_support`` is off): the ``raised_bottom_pct`` percentile of its point heights, when that is more than
@@ -721,12 +753,19 @@ def localize_tabletop(frame: PerceptionFrame, cfg: PerceptionConfig, backend=Non
             m = c.mask
             trunc = bool(m[0].any() or m[-1].any() or m[:, 0].any() or m[:, -1].any())
             try:
-                targets[c.object_id] = estimate_grasp_target(
+                t = estimate_grasp_target(
                     pts, c.object_id, c.class_name, meta, table, tc, stance, view_xy=o.T_world_cam.pos[:2],
                     color_name=c.color_name,
                     sources={"mask": c.mask_kind, "depth": b.depth_source}, truncated=trunc)
             except AHError as exc:
                 errors.append(exc.info)
+                continue
+            why = size_check(t, pts, meta, tc)
+            if why is not None:  # e.g. a robot hand in a colour / open-vocabulary mask
+                errors.append(perception_failed(f"{c.object_id}: implausible {c.class_name} ({why}); dropped", stage="perception",
+                                                detail={"object_id": c.object_id, "kind": "implausible_size", "reason": why}))  # fmt: skip
+                continue
+            targets[c.object_id] = t
         if table is None and targets:
             errors.append(perception_failed("table plane not found: table height from each object's lowest points",
                                             stage="perception", detail={"kind": "no_table", "severity": "warning"}))
