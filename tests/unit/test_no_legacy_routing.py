@@ -20,7 +20,6 @@ PATTERN = re.compile(r"\b(SKILL_VARIANT|VARIANT_SKILL|PIPELINE_IDS|PICK_SKILLS|W
 
 #: repo-relative files allowed to keep the orchestrator tables until M4 (lane B) removes them
 PENDING_M4 = {
-    "src/agentic_humanoids/orchestrator/README.md",
     "src/agentic_humanoids/orchestrator/execute_skill.py",
     "src/agentic_humanoids/orchestrator/walk.py",
     "src/agentic_humanoids/orchestrator/pick/README.md",

@@ -13,6 +13,8 @@ frame_index (N,) i64, catch_up False. The deploy SUB-connects to tcp://<host>:<p
 With --manager (controller started with --input-type zmq_manager, run_real.sh WALK=1) it first sends the 'command'
 topic with planner=0, which switches that controller from its walking planner to streamed-motion mode.
 
+With --hands FILE (a pick's hand_schedule.json) the hands act during the motion: see hand_run.py, next to this file.
+
 Needs numpy + pyzmq (the Orin's system python3 has both). Usage:
   python3 stream_motion.py <deploy>/reference/ah_<run>/<motion> [--port 5556] [--topic pose] [--manager]
 Sample output:
@@ -74,12 +76,23 @@ def main():
     ap.add_argument("--connect-wait-s", type=float, default=1.5, help="let the deploy's subscriber connect first")
     ap.add_argument("--manager", action="store_true",
                     help="controller runs --input-type zmq_manager (WALK=1): switch it to streamed-motion mode first")
+    # --hands (a pick): the hand actions of hand_schedule.json, timed from the send; all of it is in hand_run.py
+    ap.add_argument("--hands", metavar="FILE", help="hand_schedule.json of a pick: fire its hand actions during the motion")
+    ap.add_argument("--hand-out", metavar="DIR", help="folder for hand_log.jsonl and hand_result.json (default: next to FILE)")
+    ap.add_argument("--hand-tool", metavar="PATH", help="hand tool (default: inspire_hand.py next to this script)")
+    ap.add_argument("--hand-config", metavar="PATH", help="hand config (default: gripper.json next to this script, if there)")
+    ap.add_argument("--hand-t0-offset", type=float, default=0.0, metavar="S",
+                    help="seconds added to the send time to get the hands' time zero")
     a = ap.parse_args()
     import zmq
 
     msg, n = pose_message(a.motion_dir, a.topic)
     print(f"stream_motion: {os.path.basename(os.path.normpath(a.motion_dir))}, {n} frames ({n / 50:.1f} s at 50 Hz) "
           f"-> tcp://{a.host}:{a.port} topic '{a.topic}'", flush=True)
+    hands = None
+    if a.hands:  # exits 3 here, before anything is sent, if the hands cannot do their part
+        import hand_run
+        hands = hand_run.prepare(a, n)
     sock = zmq.Context.instance().socket(zmq.PUB)
     sock.setsockopt(zmq.LINGER, 2000)
     sock.bind(f"tcp://{a.host}:{a.port}")
@@ -90,9 +103,13 @@ def main():
             time.sleep(0.1)
         time.sleep(0.5)
     sock.send(msg)
+    if hands:
+        hands.start(time.time())
     print(f"sent ({len(msg) // 1000} KB); the controller plays it now (if ZMQ streaming mode is on: Enter)", flush=True)
     time.sleep(1.0)
     sock.close()
+    if hands:  # exit 4: the motion was sent, the hand tool failed
+        sys.exit(hands.finish())
 
 
 if __name__ == "__main__":

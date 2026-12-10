@@ -1,4 +1,5 @@
-"""Per-step stall watchdog: ends the process when one guarded step runs longer than its limit.
+"""Per-step stall watchdog: ends the process when one guarded step runs longer than its limit without progress
+(:meth:`RunWatchdog.beat` marks progress inside a long step, e.g. after each skill of a sort episode).
 
 A ``SIGALRM`` timeout only fires when the main thread returns to the Python interpreter; a simulator step stuck inside
 native code (main thread blocked on a lock, a worker thread spinning) never does. This watchdog runs on its own daemon
@@ -97,3 +98,20 @@ class RunWatchdog:
         finally:
             with self._lock:
                 self._key = None
+
+    def beat(self) -> None:
+        """Progress inside the guarded step (e.g. one skill of a multi-skill episode finished): restart its clock, so the
+        limit applies to the time since the last progress, not to the whole step. No-op outside a guard.
+
+        Example:
+            >>> exits = []
+            >>> wd = RunWatchdog(0.15, poll_s=0.01, exit_fn=exits.append)
+            >>> with wd.guard("long-episode"):
+            ...     for _ in range(4):
+            ...         time.sleep(0.08); wd.beat()   # 0.32 s in total, never 0.15 s without progress
+            >>> exits
+            []
+        """
+        with self._lock:
+            if self._key is not None:
+                self._t0 = time.monotonic()

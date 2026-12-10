@@ -70,6 +70,10 @@ holds DreamControl's own diffusion + retarget outputs for the real robot; the ar
     the motion is mirrored to the left arm),
   * with the face's upper part at **0.90 to 1.00 m above the floor**. The press point is 3 cm below the box's top
     edge, so a 10 cm box needs a table top at about 0.85 to 0.95 m. A lower table: raise the box on a stand.
+    Perception sees an object on a stand as itself (`tabletop.raised_support=true` in `configs/real/g1_real.yaml`): its
+    height is measured from its own bottom, not from the table, and an object under 6 cm tall (the orange spirit
+    level, about 4 cm) is pressed at its middle. The stand itself is not seen (it is not orange): keep it behind the
+    object's near face, out of the hand's path.
   * Square to the robot (the yaw is measured and handled, but square is the tested case).
 * Light enough to slide if pushed, and not fixed to the table: the plan aims the fist 2 cm into the face, and in the
   sim gate SONIC leans into the reach and carries the fist 3.5-7.2 cm past the planned point.
@@ -473,6 +477,191 @@ with the hand open it would have passed 0.007 m above it at the end of the motio
 
 Not done yet: a real grasp skill (approach, close, lift, release) using these hands. When it comes, it runs the cheap
 checks on every grasp; the full MuJoCo sim gate stays opt-in (`AH_SKIP_GATE=1` already skips it per command).
+
+### Ground pick: DreamControl's top grasp with the feet planted (`g1_task.sh ground`, experimental)
+
+DreamControl released a top-grasp ground pick (sim only in their paper): walk in about 0.65 m, crouch (pelvis 0.52 m),
+grasp the top of an object about 0.3 m tall, step back. Played as released in the MuJoCo sim gate (2026-12-09) SONIC
+tracked its steps without falling, but the robot ended 0.22-0.37 m to the side and turned 13-15 deg, so the hand missed
+the grasp point by about 0.3 m (SONIC does not track where the pelvis ends up). So the robot walks with SONIC's planner
+(leg odometry stops it), and then plays the clip **with its steps removed** (`src/agentic_humanoids/real/planted.py`):
+stand -> crouch -> grasp (held) -> stand, both feet fixed, the arm IK-corrected onto the grasp point
+(`src/agentic_humanoids/real/ground_pick.py`). Grasp points 0.30-0.35 m high plan; 0.25 m high misses by 38 mm and is
+refused. **Not yet verified in the sim gate or on the robot**, and the fingers are not closed at the grasp frame by the
+plan (opt-in timed close below; the contact-stop grasp is HD-02/HD-07).
+
+**Balance (found and fixed 2026-12-09).** The first planted crouch passed every check but its centre of mass (CoM) at
+the bottom was 0.166 m ahead of the ankles, about 5 cm past the toes (the foot contact points end 0.12 m ahead of the
+ankle), for about 9 s: standing still, that tips forward. The cause is DreamControl's clip, not where the robot starts
+(the start stance already matches: feet side by side, 0.237 m apart, against our 0.238 m). From frame 30 to 80 the
+clip stands on its left foot with the right foot lifted (ankle 0.11-0.15 m up, turned 27 deg), with the CoM outside the
+support, 0.11 m ahead of the standing foot at the grasp (frame 60). DreamControl's per-task RL policy turns that
+reference into something balanced in their sim; SONIC tracks the pose it is given, so copying the clip's pelvis pose and
+forward lean (hip pitch -1.94 rad; waist pitch is locked at 0 in the 27-DoF clip) kept the imbalance. Fix:
+`ground_pick.plant.balance` moves the pelvis at the grasp frame (search over shift, height and pitch) until the CoM is
+`com_target_x_m` (0.035 m) ahead of the ankles, never lower than `min_pelvis_z_m` (0.50 m), and every whole-body plan
+is now refused unless its CoM stays `safety.whole_body.min_com_support_margin_m` (0.02 m) inside the feet in every frame
+(`real/balance.py`; masses from SONIC's MJCF plus an estimated 0.5 kg per Inspire hand, not weighed). Result on the top
+grasp: pelvis 16 cm further back and down to 0.50 m (0.53 m before), CoM +0.030..+0.054 m ahead of the ankles over the
+whole motion (checked again with the deploy's own `g1/g1_29dof.xml`, 35.1 kg), ankle pitch 0.35 rad from its limit (0.07
+before). The hand reaches the same height (0.32 m) but 0.14 m closer to the feet, about 0.20 m ahead of the knees, so
+the object should be at most about 0.25 m deep. `grasp_hold_s` is now robot time (it was clip time: a 4 s hold lasted
+about 9 s). `ground run` refuses plans made before this fix. Static balance only: the sim gate and the robot have not
+run the balanced crouch yet.
+
+```bash
+scripts/real/g1_task.sh ground setup                         # once: dump DreamControl's clips on the planning machine
+```
+First test, crouch only (no walk, nothing to pick; hold 4 s at the bottom):
+```bash
+scripts/real/g1_task.sh ground plan --in-place --hold 4
+```
+Pick: the grasp point is the top centre of the object, robot frame (x forward, y left, z up from the floor), measured
+by hand for now (no floor-object perception yet):
+```bash
+scripts/real/g1_task.sh ground plan --grasp 1.0 -0.15 0.30
+```
+Run (WALK=1 controller started with `scripts/real/g1_task.sh start`, robot standing, E-stop in hand, **rope giving at
+least 25 cm**: the pelvis drops from about 0.76 m to 0.53 m):
+```bash
+scripts/real/g1_task.sh ground run <run>
+```
+`run` asks before the walk and before the crouch. After a walk it takes the walk measured by leg odometry off the grasp
+point and re-plans from where the robot stopped without walking again (the arm IK absorbs up to
+`ground_pick.max_ik_correction_m`, 0.10 m; more and it stops with the robot standing; `AH_GROUND_REPLAN=0` skips this).
+With `gripper.enabled` it opens the hand first. `AH_GROUND_CLOSE_WIDTH=0.3` also closes the hand to that width about
+`AH_GROUND_CLOSE_LEAD` (0.2 s) before the grasp time (timing approximate: it starts when the motion is sent; force limit
+only, which does not cap the squeeze). `AH_GROUND_GATE=1` runs the full MuJoCo sim gate in `plan` (needs an idle GPU).
+Checks on every plan (`safety.whole_body`): pelvis speed, turn rate, travel, crouch depth (>= 0.45 m), and every body
+but the feet at least 5 cm above the floor.
+
+### A pick run: the hands during the motion
+
+A pick step has a hand schedule next to its motion, `runs/real/<run>/<step>/hand_schedule.json`: the hand state to set
+before the motion (`before`: `open` or `close`) and timed `open` / `grasp` / `release` actions, in seconds from the
+start of the streamed motion. A press has no schedule and runs as before. A two-hand pick
+([hand_skills.md](hand_skills.md) "Two-hand pick") is a schedule with `"arm": "both"`: both hands opened before the
+motion, `"grasp": "clamp"` on both at the same time, `release` on both later; the steps below are the same.
+
+1. Once: `scripts/real/g1_task.sh setup` (installs `inspire_hand.py`, `hand_run.py` and `hand_skill.py` in the
+   robot's tools folder).
+2. `scripts/real/g1_task.sh go "<instruction>"` (or `push <run>`): the schedule goes to
+   `<AH_ROBOT_DIR>/logs/ah_hand/<run>/hand_schedule.json`, and after "READY on the robot" a `HANDS:` block lists what
+   the hands will do and when.
+3. Robot standing in a `STREAM=1` controller with streaming on (Enter), or in a `WALK=1` controller:
+   `scripts/real/g1_task.sh stream <run>` (or `run <run>`). It sets each `before` state (`gripper <hand> open|close`)
+   and does not stream if a hand fails to move. Then `stream_motion.py --hands` sends the motion and starts
+   `inspire_hand.py track` with the moment of the send as time zero; each hand action prints a line as it fires.
+   A hand whose first action is a typed grasp is moved to that grasp's pre-shape as soon as the tool starts. When the
+   tool ends, `hand_run.py` prints what its result says: each pre-shape (reached, idle-force check), each action with
+   its lateness, each grasp with its type, `together with <hand>` for a two-hand grasp, and `HELD`, `NOT HELD (why)`
+   or `REFUSED: why`.
+4. `scripts/real/g1_task.sh review <run>`: also copies `hand_log.jsonl` and `hand_result.json` from the robot to
+   `runs/real/<run>/<step>/robot_logs/hand/`, writes `<step>/hand_review.json` and prints `HAND REVIEW PASS` or
+   `HAND REVIEW FAIL: <why>`. `review` fails if the motion check or the hand review fails.
+
+* The hand review (`src/agentic_humanoids/real/hand_review.py`) passes when every scheduled action fired, none more
+  than 0.5 s late (`--max-late-s`), every grasp was reported held, a grasp with a type (`"grasp": "tripod"`) ran as
+  that type, and the hand tool did not stop early or with an error. No result file is a failed review.
+  `hand_review.json` also has the pre-shapes (`preshapes`), per grasp `together_with`, `idle_check`,
+  `idle_check_why` and `refused`, and for a tool that gave up its `error` and `held_at` (the angles each hand was
+  commanded to hold). A pre-shape that was not reached, or whose idle-force check failed, is reported and does not
+  fail the review by itself: the grasp checks again when it fires, and the review fails when that grasp was refused
+  or did not hold. A two-hand grasp holds on both hands or on neither.
+* `stream_motion.py --hands` exits 3 without sending anything when the schedule cannot be read, does not fit the
+  motion (frame count, an action after its end), has actions and no hand tool, or names a grasp type that
+  `hand_grasps.json` in the tools folder cannot run (see the next subsection); it exits 4 when the hand tool
+  failed after the motion was sent (the motion keeps playing; stop it in the controller terminal if needed).
+* Whether a plan has a schedule is what its `summary.json` says (`hand_schedule`); `push` stops if the file it names
+  is not `<step>/hand_schedule.json` or is missing.
+* Time zero is the send, not the first played frame. `stream_motion.py --hand-t0-offset <seconds>` shifts it;
+  `g1_task.sh` does not pass it yet.
+* With `run_real.sh` and `T` nothing moves the hands; the `HANDS:` block prints the `track` command to start in a
+  second terminal on the robot before pressing `T` (time zero from `motion_playing.csv`, `docs/inspire_hands.md`
+  section 6).
+
+On the fake hands (`tests/unit/test_hand_chain.py`), seconds after the send: a `power` pre-shape was reached at 3.5 s
+and the grasp planned at 8.08 s closed the hand from 8.17 s; in the two-hand pick the left hand was a paddle at 3.5 s
+and the right at 6.5 s (one after the other), the clamp planned at 11.04 s was held at 11.67 s, and the releases
+planned at 20.50 s fired 0.00 s (left) and 0.32 s (right) late: the tool opens one hand after the other. With every
+hand test file running on the same machine the right release was 0.53 s and 0.56 s late, over the review's limit,
+and the review failed on it. When one hand feels nothing the clamp waits its `hold_wait_s` (10 s), longer than the
+9.46 s to the planned release: both grasps are `NOT HELD`, the releases fired 1.30 s and 1.63 s late, and the
+review fails on all four.
+
+Not verified:
+* anything on the robot or on real hands. `tests/unit/test_hand_chain.py` runs planner, `push`, `run` / `stream` and
+  `review` with the robot tools (`stream_motion.py`, `hand_run.py`, `inspire_hand.py track`, `gripper.py`) on two
+  fake hands; `ssh` / `scp`, the controller and its logs are stand-ins, and the pick is planned without the
+  deploy's CSV writer (the test writes a reference folder with the planned number of frames);
+* that an object pressed on a paddle reads on the fingertip force sensors (the fake hands of the two-hand test get
+  a force on four fingers 1 s before the planned grasp);
+* the delay between the send and the controller's first played frame (not measured, so no offset is applied);
+* the `run_real.sh` + `T` path with `track --start-on '<logs>/real_*/motion_playing.csv'`;
+* the motion check of `review` on a pick step (`sim_gate_eval.py --real-logs` checks a press);
+* `run` with a walk and a re-plan before a pick.
+
+### Hand skills: close_hand / open_hand
+
+The scripted hand skill (`scripts/real/robot/hand_skill.py`, grasp types and results in
+[hand_skills.md](hand_skills.md)) closes or opens a hand on its own; the body does not move. `setup` installs it.
+Every use first refreshes two files in the robot's tools folder from the planning machine: `hand_grasps.json`
+(`configs/real/hand_grasps.yaml`) and `gripper.json` (the hand addresses).
+
+By hand, zeroed force sensors and the object in place:
+```bash
+scripts/real/g1_task.sh hand list
+```
+```bash
+scripts/real/g1_task.sh hand grasp --type pinch --hand right
+```
+```bash
+scripts/real/g1_task.sh hand release --hand both
+```
+`grasp`, `release` and `preshape` ask for `yes` here, then run with `--yes`; other arguments go to `hand_skill.py`
+as typed.
+
+In a plan (the planner's rules: [hand_skills.md](hand_skills.md) "In a plan"), `runs/real/<run>/summary.json` lists
+the hand steps under `hand_steps`. A step with `when: "at_contact"` is already in the motion's hand schedule and
+runs as the previous subsection says; a step with `when: "now"` is a `hand_skill.py` command:
+
+| Plan | What `run` / `stream` do |
+|---|---|
+| `close_hand` or `open_hand` alone | no motion: the hand step only |
+| `pick_stand`, then `close_hand` | the pick, with the chosen grasp type fired by the schedule at the contact |
+| `pick_stand`, then `open_hand` | the pick with its own grasp, then `release` after the motion |
+| `press_button_stand`, then `open_hand` | the press as every press (the pressing hand is closed first), then `release` after the motion |
+
+* A plan with hand steps and no motion (`press_step: null`): `plan` skips the sim gate, `push <run>` copies no
+  reference and lists the steps, `run <run>` (or `stream <run>`) asks for `yes` and runs them in order, with no
+  controller needed, and `review <run>` checks the results only.
+* A plan with a motion: `push` lists the steps under `HAND STEPS:`. `run` / `stream` ask for `yes` once, run the
+  steps listed before the motion step, set the motion's own hand state (the schedule's `before`, or the closed hand
+  of a press), stream the motion, wait until it has ended, then run the steps listed after it. The end is the
+  motion's duration (its frame count at 50 Hz) plus a margin of 1 s (`hand_run.py steps --margin-s`; `g1_task.sh`
+  uses the default) after the send. With a hand schedule the send time is the one `stream_motion.py --hands` wrote
+  to `motion_sent.json` in the run's hand folder; a press has none, and the wait is counted from the return of
+  `stream_motion.py`, about 1 s after the send. A send time that is missing, of another motion or in the future is
+  not used. On the fake hands the release after a 27.04 s pick started 28.3 s after the send, the one after a
+  28.40 s press 30.7 s after it.
+* A step that does not succeed stops the ones after it, and a failed step before the motion stops the motion.
+* Results: `<AH_ROBOT_DIR>/logs/ah_hand/<run>/<step>_result.json`. `review` copies them next to the hand log
+  (`robot_logs/hand/`), writes `runs/real/<run>/hand_steps_review.json` and prints `HAND STEPS PASS` or
+  `HAND STEPS FAIL: <why>`: a `close_hand` must end `HELD` and an `open_hand` `OPEN` on every hand, and a step with
+  no result fails.
+* A timed grasp with a type (`"grasp": "pinch"` in the schedule): `stream_motion.py --hands` passes
+  `--grasps hand_grasps.json` to `inspire_hand.py track`, and sends nothing (exit 3) when that file or `hand_skill.py`
+  is not in the tools folder, the file does not have the type, or a two-hand type (one without closing stages:
+  `clamp`) is not scheduled for both hands at the same time.
+
+Not verified:
+* anything on the robot or on real hands. `tests/unit/test_hand_chain.py` runs the four plans of the table and the
+  two-hand pick from the planner through `push`, `run` / `stream` and `review` with the robot tools on two fake
+  hands (stand-ins as in the previous subsection; the plans with two steps and the two-hand pick come from a
+  fixed-reply stand-in for `claude`);
+* that the 1 s margin after the motion is long enough on the robot (the controller's start delay is not measured);
+* a press followed by `open_hand` with the left arm: the press closes the hand named first in
+  `gripper.table_check_arms`, the step opens the hand of the motion's arm.
 
 ## 5. What can go wrong, and what to change
 

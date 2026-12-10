@@ -74,8 +74,9 @@ class PickRuntime:
     Attributes:
         sim: :class:`~.runtime.IsaacPickRuntime` or :class:`~.fakes.KinematicPickRuntime`. pcfg / ocfg: pick and
         orchestrator configs. walk_bank: approach clips (None = no walking). api1: ``dict -> MotionResult`` (default:
-        in-process ``motiongen.api.generate_motion``). runs_dir: run directories. last_reference: last executed pick
-        reference (the held pose a ``place`` starts from).
+        in-process ``motiongen.api.generate_motion``). runs_dir: run directories. last_reference: last executed
+        reference of a pick, return_to_ready, shift_stance or rotate_wrist (the pose a ``place`` starts from).
+        last_pick_reference: last executed pick reference only (``return_to_ready`` aims at its frame-0 arms).
 
     Example:
         >>> from agentic_humanoids.orchestrator.pick.fakes import KinematicPickRuntime
@@ -93,6 +94,7 @@ class PickRuntime:
     api1: Callable[[dict], Any] | None = None
     runs_dir: Path | None = None
     last_reference: Any = None
+    last_pick_reference: Any = None
     extra: dict[str, Any] = field(default_factory=dict)
 
     @classmethod
@@ -494,6 +496,7 @@ def _run_pick(req: SkillRequest, rt: PickRuntime, prof: str, closed: bool, extra
         seg.terminated = h.terminated
     t_exec += time.time() - t1
     rt.last_reference = servo.full if servo is not None else ref
+    rt.last_pick_reference = rt.last_reference  # return_to_ready's target (frame-0 arms), unchanged by later skills
     extra["servo"] = None if servo is None else servo.log
     extra["servo_mode"] = None if servo is None else pc.servo.mode
     if servo is not None and hasattr(servo, "stats"):
@@ -508,6 +511,7 @@ def _run_pick(req: SkillRequest, rt: PickRuntime, prof: str, closed: bool, extra
     metrics |= {"executed": True, "success": bool(pr.get("success", False)), "max_lift_m": pr.get("max_lift_m"),
                 "hold_time_s": pr.get("hold_time_s"), "attached": bool(pr.get("attached", False)), "dropped": bool(pr.get("dropped", False)),
                 "duration_s": round(seg.steps * sim.step_s, 3)} | diag  # fmt: skip
+    extra["hand"] = plan.side  # strings go in extra (ExecutionResult.metrics is numeric)
     extra["pick_detector"] = pr
     extra["grasp_moment"] = diag.get("grasp_moment")
     extra["grasp_events"] = [e for e in sim.events]
@@ -673,12 +677,12 @@ def _run_place_open_loop(req: SkillRequest, rt: PickRuntime, extra: dict, timing
         return _result(req, ExecutionStatus.ERROR, metrics=metrics, extra=extra,
                        error=invalid_request("place needs a held object (precondition holding(*))", stage="request",
                                              detail={"reason": "not_holding"}))  # fmt: skip
-    aabb = (sim.spec.extras or {}).get("basket_inner_aabb")
+    from agentic_humanoids.orchestrator.executors.place import container_inner_aabb
+
+    aabb, _src, why = container_inner_aabb(req, sim.spec.extras, 0.1, 0.0)  # open loop (083): fixed 0.1 m target box
     if aabb is None:
-        if req.target is None:
-            return _result(req, ExecutionStatus.ERROR, metrics=metrics, extra=extra, error=invalid_request("place needs a container", stage="request"))
-        c = np.asarray(req.target.to_world() if req.target.frame == "world" else req.target.frame_pose_world.to_pose().apply(req.target.position))
-        aabb = [[c[0] - 0.1, c[1] - 0.1, 0.0], [c[0] + 0.1, c[1] + 0.1, float(c[2])]]
+        return _result(req, ExecutionStatus.ERROR, metrics=metrics, extra=extra,
+                       error=invalid_request(f"place needs a container ({why})", stage="request", detail={"reason": why}))  # fmt: skip
     lo, hi = np.asarray(aabb[0], dtype=np.float64), np.asarray(aabb[1], dtype=np.float64)
     o = sim.objects()[held]
     r = _held_radius(o)
