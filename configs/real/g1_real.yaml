@@ -529,8 +529,9 @@ touch:
 # writes encoder_offsets.env for run_real.sh). Empty {} = no corrections anywhere.
 encoders:
   offsets_deg:
-    left_ankle_pitch_joint: -3.96
-    right_ankle_pitch_joint: -1.34
-    left_ankle_roll_joint: -0.76
+    left_ankle_pitch_joint: -3.95
+    left_ankle_roll_joint: -0.78
+    right_ankle_pitch_joint: -1.37
+    right_ankle_roll_joint: 0.12
   compliance_deg_per_nm: {left_ankle_pitch_joint: 0.061, right_ankle_pitch_joint: 0.179}
   gate_deg: 0.8

@@ -41,6 +41,14 @@ error (as a mis-zeroed encoder does); physics and the truth log stay exact. Stan
 | Ankle offsets L -3.0, R -1.3, L roll -0.9 | -1.2 to +1.2 cm | 0.8 cm | 3.0 cm | 5 / 6 |
 | Robot's 12-10 offsets, uncorrected | - | 0.65 cm (3 of 6 never touched) | 3.0 cm | 2 / 6 |
 | Robot's 12-10 offsets, **corrected by the deploy patch** | +4.9 to +5.7 cm | 5.2 cm | 2.8 cm | 5 / 6 |
+| Same, corrected, **servo on** | - | 2.6 cm | **1.1 cm** (max 2.3) | **6 / 6, 0 collisions** |
+| Walk + touch (walk suite), corrected, servo on | - | 2.6 cm | 0.9 cm (max 1.3) | 4 / 6, 0 collisions; 2 refused at planning after the walk ended 9 cm too far / out of reach |
+
+"Tool-centre error" is the fist centre's offset from the target. The bench's "first-contact error" (4.3 cm standing,
+5.3 cm walking) is the first point of the fist's flat face (9 x 8 cm, `touch.fist_half_size_m`) to touch: a corner
+when the fist is slightly tilted. In stand trial 0, for example, the contact point is at (-4.3, -3.8) cm, the
+fist's corner, while its centre is 0.4 cm from the target. A button under the fist face is pressed. For a fingertip
+tool (`touch.tool: point`) the two would be the same point.
 | Ankle offsets, uncorrected, servo on | - | 2.7 cm | 2.3 cm | 5 / 6 |
 
 The patch restores the stance and the touch depth of the offset-free sim. With the offsets uncorrected the touch comes
@@ -106,13 +114,16 @@ the sim with offsets; nothing of this has run on the robot yet.
 ## 4. Open items
 
 * Not run on the robot: the patched controller, the calibration, the gate, the servo.
-* Calibrating from the 12-10 log gives L -3.95, R -1.37, L roll -0.78 deg (matches the config to 0.03 deg), but its
-  sample spread is too large for the script's 1 deg check. It includes moments when the feet were not flat. The
-  per-session `calibrate` uses 5 still samples instead.
+* Calibrated from the latest robot log (12-10, 6123 still samples, torque removed): left pitch -3.95, right pitch
+  -1.37, left roll -0.78, right roll +0.12 deg; 5th-95th percentile spread 0.19 / 0.27 / 0.27 / 0.62 deg (1 % of the
+  samples, crouch transitions, read off by more than 1 deg). These are in `configs/real/g1_real.yaml`. The sim checks
+  above used -3.96 / -1.34 / -0.76 (within 0.03 deg; right roll 0).
 * Older captures have no `tau`, so the gate on them is inconclusive (they read 1-2 deg off: the torque part cannot be
   removed).
 * Whether the session-to-session shift is the floor or the IMU: calibrate twice at one spot across a reboot, and at
   two spots in one session.
-* Still running in the bench when this was written: corrected + servo (stand), walk + touch corrected + servo, and the
-  patched controller with no offsets (must match the unpatched one).
+* Walk placement is the weak point of walk + touch: leg odometry ended 5-9 cm off the commanded displacement, and 2 of
+  6 walk trials were refused at planning (no motion) because of it.
+* The patched controller with `AH_JOINT_OFFSETS` unset behaves like the unpatched one: stand suite 5 / 6 valid, 2.8 cm,
+  depth 5.2 cm (unpatched, earlier: 2.5 cm, 5.2 cm), no `[JointOffset]` line in its log.
 * Ground pick, two-hand pick and crouching were not tested in the sim with offsets.

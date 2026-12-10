@@ -100,10 +100,13 @@ def main() -> int:
               "(scripts/real/calibrate_encoders.py <standing captures> --write, then g1_task.sh setup)")
         return 0 if states and not bad else 1
     r = estimate_from_standing(states, comp)
+    if len(states) > 20:
+        r.pop("readings_deg", None)
     print(f"{r['n']} states, spread {r.get('spread_deg')}, torque removed: {r.get('torque_removed')} "
           f"-> encoders.offsets_deg: {r['offsets_deg']}")
     if not r["ok"]:
-        print("NOT OK: need >= 3 standing states that agree to 1.0 deg (moving robot, a foot not flat, or a mixed set)")
+        print("NOT OK: need >= 3 standing states that agree to 1.0 deg (max - min; 5th-95th percentile from 20 states on): "
+              "moving robot, a foot not flat, or a mixed set")
         return 1
     if a.write:
         write_config(r["offsets_deg"])

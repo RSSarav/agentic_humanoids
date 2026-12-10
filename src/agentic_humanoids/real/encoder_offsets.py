@@ -130,7 +130,8 @@ def estimate_from_standing(states: Iterable[tuple], compliance: dict | None = No
     """Ankle encoder offsets (deg) from standing states ``(q29, imu_quat_wxyz[, tau29])`` (raw readings) with both
     soles flat on level ground: the median :func:`flat_foot_reading_deg` per foot (ankle pitch / roll offsets move the
     foot reading one-for-one; the IMU and the hips / knees are checked separately, see the module doc). Returns
-    ``offsets_deg`` (for ``encoders.offsets_deg``), the per-state readings, their spread (max - min per value),
+    ``offsets_deg`` (for ``encoders.offsets_deg``), the per-state readings, their spread (max - min per value; the
+5th-95th percentile range from 20 states on),
     ``torque_removed`` and ``ok`` (>= ``min_n`` states, every spread <= ``max_spread_deg``).
 
     Example (three readings of a robot whose left ankle pitch reads 2 deg too much):
@@ -146,7 +147,9 @@ def estimate_from_standing(states: Iterable[tuple], compliance: dict | None = No
         return {"ok": False, "n": 0, "offsets_deg": {}, "error": "no states"}
     t = np.array([flat_foot_reading_deg(s[0], s[1], s[2] if len(s) > 2 else None, compliance) for s in states])
     med = np.median(t, axis=0)
-    spread = t.max(0) - t.min(0)
+    # few samples (g1_task.sh calibrate: 5): max - min; many (a controller log): 5th-95th percentile, so the moments
+    # the feet were not flat (stepping, crouch transitions; 1 % of the 12-10 log) do not fail it
+    spread = t.max(0) - t.min(0) if len(t) < 20 else np.percentile(t, 95, axis=0) - np.percentile(t, 5, axis=0)
     off = {_FEET[f][k]: round(float(med[f, k]), 2) + 0.0 for f in range(2) for k in range(2)}
     return {"ok": bool(len(t) >= min_n and spread.max() <= max_spread_deg), "n": int(len(t)), "offsets_deg": off,
             "spread_deg": {_FEET[f][k]: round(float(spread[f, k]), 2) for f in range(2) for k in range(2)},

@@ -143,6 +143,10 @@ so SONIC stands 4.6-5.4 cm back on its heels (sim: 6 cm forward) and the hand co
 | ankle offsets 12-06..10 captures (L -3.0, R -1.3, L roll -0.9) | -1.2..+1.2 cm | 0.8 cm | 3.0 cm, 1 table hit |
 | same, as IMU +2 deg + ankles 2 deg more | -5.1..-6.3 cm | no touch (10-15 cm short) | - |
 | ankle offsets, servo on | - | 2.7 cm | 2.3 cm (5 / 6 valid) |
+| robot's 12-10 offsets, uncorrected | - | 0.65 cm (3 of 6 no touch) | 3.0 cm (2 / 6 valid) |
+| same, corrected by the deploy patch | +4.9..+5.7 cm | 5.2 cm | 2.8 cm (5 / 6 valid) |
+| same, corrected, servo on | - | 2.6 cm | 1.1 cm (6 / 6 valid, 0 collisions) |
+| walk + touch, corrected, servo on | - | 2.6 cm | 0.9 cm (4 / 6 valid, 0 collisions, 2 refused after the walk) |
 
 Robot runs are scored from the deploy's own CSV logs (`touch_bench.score_deploy_logs`: feet-anchored FK of `q.csv` +
 `base_quat.csv`, no camera). Checked against sim truth on 23 sim touches: it reads 12.6 mm (sd 3.0) further left,
