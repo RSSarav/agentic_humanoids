@@ -440,6 +440,13 @@ sort:                           # sort scene (orchestrator.pick.scenes.sort_scen
       place: "The object is only released when it is measured over the container opening. Otherwise the place fails with error_detail.reason out_of_reach, err_xy_mm (how far off) and still_holding true: the object stays in the hand and you decide what to do next (e.g. return_to_ready and place again, another release_point or release_height_m, or shift_stance toward the container)."
       return_to_ready: "Bring the arms back to the ready posture (a holding arm stays where it is). Use it between a place and the next pick."
 
+  perception:                   # P1 camera sort (sort_run.py --perception oracle|learned|hybrid|hsv_ransac; gt = privileged)
+    set:                        # configs/perception.yaml overrides of the live camera
+      - "camera_preset=g1_head_d435"          # real G1 head D435 mount: the 5 deg torso camera cannot see the cubes here
+      - "tabletop.reach_from=frame"           # 037 reach check from the robot's own stance
+    fixture_classes: [bucket]   # out of the camera's view from the sort stance (beside / behind the robot): from the layout
+    target_yaw: true            # the pick plans with the perceived box yaw (false: the simulator's yaw)
+
 experiment:                     # spawn perturbation per seed (button-experiment convention): seed 0 nominal
   perturb_xy_m: 0.05
   perturb_yaw_rad: 0.10

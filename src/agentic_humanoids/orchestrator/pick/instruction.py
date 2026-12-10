@@ -51,8 +51,8 @@ import numpy as np
 
 from agentic_humanoids.orchestrator.pick.execute import PickRuntime
 
-__all__ = ["GTPickPerceiver", "LiveTabletopPerceiver", "pick_reachable", "agent_registry", "make_pick_instruction_runtime",
-           "pick_perception_config"]  # fmt: skip
+__all__ = ["GTPickPerceiver", "LiveTabletopPerceiver", "SortCameraPerceiver", "pick_reachable", "agent_registry",
+           "make_pick_instruction_runtime", "pick_perception_config", "sort_perception_config"]  # fmt: skip
 
 #: approach-inclusive pick reachability (robot_base): the pick skills walk up to the object first
 REACH_BAND = {"x": (0.0, 2.0), "y": (-0.60, 0.60), "z": (0.0, 1.20)}
@@ -119,13 +119,31 @@ def pick_perception_config(spec: Any, backend: str = "oracle", overrides: list[s
 
     c = load_perception_config([f"backend={backend}", *(overrides or [])]).model_copy(deep=True)
     objs = dict(c.objects)
+    classes = list(c.tabletop.graspable_classes)
     for o in spec.objects:
         if o.graspable:
             objs[o.object_id] = ObjectMeta(class_name=o.class_name, color_name=o.color_name, shape=o.shape,
                                            extents=[float(x) for x in primitive_extents(o.shape, o.size)])  # fmt: skip
+            if o.class_name not in classes:  # e.g. the sort's cubes: the tabletop step localizes this class too
+                classes.append(o.class_name)
     c.objects = objs
+    c.tabletop.graspable_classes = classes
     c.capture.seg_labels = tabletop_seg_labels(spec)
     return c
+
+
+def sort_perception_config(spec: Any, pcfg: Any, backend: str = "oracle", overrides: list[str] | None = None) -> Any:
+    """:func:`pick_perception_config` of a sort scene with the sort's camera overrides (``sort.perception.set`` of
+    ``configs/orchestrator_pick.yaml``: the head-camera preset, reach checked from the robot's own stance) + ``overrides``.
+
+    Example:
+        >>> from agentic_humanoids.orchestrator.pick.config import load_pick_config
+        >>> from agentic_humanoids.orchestrator.pick.scenes import sort_scene
+        >>> pc = load_pick_config(); c = sort_perception_config(sort_scene(pc, 0), pc, "hsv_ransac")
+        >>> c.backend, c.camera.pitch_deg, "cube" in c.tabletop.graspable_classes, c.objects["cube_red"].color_name
+        ('hsv_ransac', 47.6, True, 'red')
+    """
+    return pick_perception_config(spec, backend, [*pcfg.sort.perception.set, *(overrides or [])])
 
 
 class LiveTabletopPerceiver:
@@ -177,6 +195,90 @@ class LiveTabletopPerceiver:
             return {}
         gt = {o["object_id"]: np.asarray(o["pos_w"], dtype=float) for o in self.last_frame.extra["sim_gt"]["objects"]}
         return {k: round(1000 * float(np.linalg.norm(np.asarray(t.center_w) - gt[k])), 2) for k, t in self.last_result.targets.items() if k in gt}
+
+
+class SortCameraPerceiver:
+    """Camera scene graph of the sort (P1): the tabletop objects (cubes) from :class:`LiveTabletopPerceiver` with the
+    configured backend, plus the ``fixture_classes`` (buckets) from the scene layout, because the camera cannot see them
+    from the sort stance (stated in ``tier``). ``reachable`` = :func:`pick_reachable` for both, as the gt perceiver.
+
+    ``world_target(object_id)`` gives the skills the *perceived* world position (and box yaw) of a camera object from the
+    last perception (``SkillToolEnv`` uses it instead of the simulator pose), or None for a fixture / unknown id.
+    :meth:`add_located` registers an object found by the agent's ``locate`` tool.
+
+    Example (no GPU: a stand-in camera perceiver)::
+
+        p = SortCameraPerceiver(sim, sort_perception_config(spec, pcfg, "hsv_ransac"), ["bucket"])
+        g = p.perceive(); g.ids()               # ['bucket_blue', 'bucket_green', 'bucket_red', 'cube_blue', ...]
+        p.world_target("cube_red")              # {'pos': [0.61, -0.12, 0.91], 'yaw_rad': 0.31, 'source': 'hsv_ransac'}
+    """
+
+    def __init__(self, sim: Any, pcfg: Any, fixture_classes: list[str] | tuple[str, ...] = ("bucket",),
+                 backend: str | None = None, refresh_s: float = 0.2, camera: Any = None) -> None:  # fmt: skip
+        self.sim = sim
+        self.camera = camera if camera is not None else LiveTabletopPerceiver(sim, pcfg, backend, refresh_s)
+        self.backend = backend or pcfg.backend
+        self.fixture_classes = tuple(fixture_classes)
+        self.tier = (f"{self.backend} (live Isaac RTX head camera, perception.localize_tabletop; "
+                     f"{', '.join(self.fixture_classes) or 'no'} fixtures from the scene layout)")  # fmt: skip
+        self.located: dict[str, dict[str, Any]] = {}
+
+    @property
+    def last_frame(self) -> Any:
+        """The last camera frame (``PerceptionFrame``), or None.
+
+        Example: ``p.last_frame.obs.rgb.shape`` -> ``(480, 640, 3)`` after a perceive (GPU).
+        """
+        return self.camera.last_frame
+
+    def perceive(self) -> Any:
+        """Camera objects + layout fixtures (+ located objects) as one SceneGraph (robot_base of the current pelvis).
+
+        Example: see the class docstring.
+        """
+        g = self.camera.perceive()
+        gt = _with_reach(self.sim.ground_truth_scene_graph())
+        fixtures = [o for o in gt.objects if o.class_name in self.fixture_classes]
+        cam = [o for o in g.objects if o.class_name not in self.fixture_classes]
+        ids = {o.object_id for o in cam} | {o.object_id for o in fixtures}
+        loc = [d["scene_object"] for k, d in self.located.items() if k not in ids and d.get("scene_object") is not None]
+        return g.model_copy(update={"objects": [*cam, *fixtures, *loc]})
+
+    def world_target(self, object_id: str) -> dict[str, Any] | None:
+        """Perceived world target of a camera / located object: ``{"pos", "yaw_rad", "source"}`` (None: not perceived).
+
+        Example:
+            >>> from types import SimpleNamespace as NS
+            >>> t = NS(center_w=np.array([0.6, -0.1, 0.91]), yaw_rad=0.2)
+            >>> p = SortCameraPerceiver(None, None, backend="oracle", camera=NS(last_result=NS(targets={"cube_red": t})))
+            >>> p.world_target("cube_red"), p.world_target("bucket_red")
+            ({'pos': [0.6, -0.1, 0.91], 'yaw_rad': 0.2, 'source': 'oracle'}, None)
+        """
+        r = getattr(self.camera, "last_result", None)
+        t = None if r is None else r.targets.get(object_id)
+        if t is not None:
+            yaw = getattr(t, "yaw_rad", None)
+            return {"pos": [round(float(v), 5) for v in t.center_w], "yaw_rad": None if yaw is None else float(yaw),
+                    "source": self.backend}  # fmt: skip
+        d = self.located.get(object_id)
+        return None if d is None else {"pos": list(d["pos_w"]), "yaw_rad": None, "source": d.get("source", "locate")}
+
+    def add_located(self, object_id: str, pos_w, scene_object: Any = None, source: str = "locate") -> None:
+        """Register an object found by ``locate`` (world position; optional SceneObject for the next scene graphs).
+
+        Example:
+            >>> p = SortCameraPerceiver(None, None, backend="oracle", camera=object())
+            >>> p.add_located("located_1", [0.6, 0.0, 0.9]); p.world_target("located_1")["pos"]
+            [0.6, 0.0, 0.9]
+        """
+        self.located[object_id] = {"pos_w": [float(v) for v in pos_w], "scene_object": scene_object, "source": source}
+
+    def errors_mm(self) -> dict[str, float]:
+        """Perceived vs simulator centre (mm) of the camera objects of the last frame (``LiveTabletopPerceiver``).
+
+        Example: ``p.errors_mm()`` -> ``{'cube_red': 1.4, ...}`` (GPU).
+        """
+        return self.camera.errors_mm()
 
 
 def agent_registry(place_executable: bool = False) -> Any:

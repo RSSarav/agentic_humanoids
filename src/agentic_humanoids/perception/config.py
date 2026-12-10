@@ -12,10 +12,10 @@ Example:
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Any, Literal
 
 import numpy as np
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from agentic_humanoids.common.config import ConfigModel, load_config
 
@@ -218,6 +218,12 @@ class LearnedConfig(_Strict):
     default_classes: list[str] = Field(default_factory=lambda: ["button"])  # classes detected when no query is given
     device: str = "cuda"
     hf_offline: bool = True
+    # P1 multi-instance ids: every detection of these classes becomes its own object ``<class>_<colour>`` (colour read from
+    # the mask's pixels; ``_2``, ``_3`` for repeats, ``<class>_<k>`` without a colour). Other classes keep the single
+    # instance ``<class>_1`` (button scenes, the C3p marker). Used by the learned / hybrid / grounder / hsv_ransac masks.
+    multi_instance_classes: list[str] = Field(default_factory=list)
+    max_instances: int = Field(6, ge=1)          # detections kept per multi-instance class (after NMS)
+    nms_iou: float = Field(0.5, gt=0.0, le=1.0)  # box IoU above which two detections are one object (higher score kept)
 
 
 class HybridConfig(_Strict):
@@ -280,6 +286,9 @@ class TabletopConfig(_Strict):
     min_points: int = Field(30, ge=3)
     leak_radius_frac: float = Field(0.75, gt=0.0)
     reachability: bool = True
+    # where the 037 reach check stands: ``config`` = pick_stance_xy_yaw (071 captures, perceive-then-approach);
+    # ``frame`` = the robot_base of the frame's own pelvis (live perception from the stance the robot picks from)
+    reach_from: Literal["config", "frame"] = "config"
     # An object resting on something raised (a stand, a shelf, another object): when its own lowest points
     # (``raised_bottom_pct`` percentile of its heights) are more than ``raised_min_gap_m`` above the table, its height
     # and centre are measured from that bottom instead of the table (``GraspTarget.support_z``). Off by default: a box
@@ -333,18 +342,74 @@ class SceneGraphConfig(_Strict):
     max_json_bytes: int = 2048
 
 
+class LocateToolConfig(_Strict):
+    """Agent tool ``locate(phrase)`` (P1, plan section 4b): which mask source finds the phrase is configuration, never
+    the agent's choice. ``grounder``: ``owlv2`` / ``grounding_dino`` (open-vocabulary box, SAM 2.1 mask) or ``hsv``
+    (colour mask; needs a colour word); 3D = the mask's points with the sensor depth (tabletop rules for a known
+    graspable class, else the plane-fit centroid).
+
+    Example:
+        >>> LocateToolConfig().grounder, LocateToolConfig().min_confidence
+        ('owlv2', 0.1)
+    """
+
+    grounder: Literal["owlv2", "grounding_dino", "hsv"] = "owlv2"
+    min_confidence: float = Field(0.10, ge=0.0, le=1.0)
+    id_prefix: str = "located"
+
+
+class InspectToolConfig(_Strict):
+    """Agent tool ``inspect(object_id, question)`` (P1): a vision-language model looks at the camera image (crop around
+    the object, or the whole frame) and answers yes / no / unsure with a reason. Never a source of coordinates.
+    ``provider: claude_cli`` = the local ``claude -p`` (image passed as a base64 content block).
+
+    Example:
+        >>> InspectToolConfig().provider, InspectToolConfig().crop_margin_px
+        ('claude_cli', 60)
+    """
+
+    provider: Literal["claude_cli"] = "claude_cli"
+    command: str = "claude"
+    model: str | None = None
+    timeout_s: float = Field(120.0, gt=0.0)
+    crop: Literal["object", "frame"] = "object"
+    crop_margin_px: int = Field(60, ge=0)
+    min_crop_px: int = Field(160, ge=16)
+
+
+class PerceptionToolsConfig(_Strict):
+    """Perception tools the agent can call besides ``perceive()`` (``configs/perception.yaml: tools``).
+
+    Example:
+        >>> PerceptionToolsConfig().locate.grounder
+        'owlv2'
+    """
+
+    locate: LocateToolConfig = Field(default_factory=LocateToolConfig)
+    inspect: InspectToolConfig = Field(default_factory=InspectToolConfig)
+
+
 class PerceptionConfig(ConfigModel):
     """Root config of the perception module.
+
+    ``camera_preset`` (P1) names an entry of ``camera_presets`` whose fields replace those of ``camera`` (e.g. the real
+    G1's head D435 mount for tabletop work, where the default 5 deg torso camera cannot see a table at arm's length).
 
     Example:
         >>> c = PerceptionConfig(config_version=1)
         >>> c.backend, c.hybrid.mask_source
         ('oracle', 'learned')
+        >>> c = PerceptionConfig(config_version=1, camera_presets={"down": {"pitch_deg": 40.0}}, camera_preset="down")
+        >>> c.camera.pitch_deg, c.camera.width
+        (40.0, 640)
     """
 
     backend: BackendName = "oracle"
     pelvis_source: Literal["sim", "perceived"] = "sim"  # "perceived" is rejected: C3p uses perception.pelvis_pose instead
     camera: CameraConfig = Field(default_factory=CameraConfig)
+    camera_presets: dict[str, dict[str, Any]] = Field(default_factory=dict)
+    camera_preset: str | None = None
+    tools: PerceptionToolsConfig = Field(default_factory=PerceptionToolsConfig)
     capture: CaptureConfig = Field(default_factory=CaptureConfig)
     objects: dict[str, ObjectMeta] = Field(
         default_factory=lambda: {"button_1": ObjectMeta(class_name="button", color_name="red", shape="cylinder",
@@ -357,6 +422,14 @@ class PerceptionConfig(ConfigModel):
     tabletop: TabletopConfig = Field(default_factory=TabletopConfig)
     pelvis_estimator: PelvisEstimatorConfig = Field(default_factory=PelvisEstimatorConfig)
     scene_graph: SceneGraphConfig = Field(default_factory=SceneGraphConfig)
+
+    @model_validator(mode="after")
+    def _apply_camera_preset(self) -> PerceptionConfig:
+        if self.camera_preset is not None:
+            if self.camera_preset not in self.camera_presets:
+                raise ValueError(f"camera_preset {self.camera_preset!r} is not in camera_presets {sorted(self.camera_presets)}")
+            self.__dict__["camera"] = CameraConfig(**{**self.camera.model_dump(), **self.camera_presets[self.camera_preset]})
+        return self
 
     def meta_for(self, object_id: str, class_name: str | None = None) -> ObjectMeta | None:
         """Scene metadata by object id, else the first object of ``class_name`` (learned masks), else None.
