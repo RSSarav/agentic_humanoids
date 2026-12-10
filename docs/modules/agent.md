@@ -36,14 +36,15 @@ instruction + SceneGraph -> tools generated from the skill registry -> prompt (c
   top, ...). The default policy `ask` returns `CLARIFICATION` with `AMBIGUOUS_INSTRUCTION`. The `pick_nearest`
   policy picks the nearest object and records an assumption.
 * Replan: at most `max_replans` (1) per task, and only after a retryable step failure.
-* The skill registry merges `configs/skills.yaml` with `configs/skill_semantics.yaml` (requires, effects, accepted
-  classes, `agent_enabled`). Profiles: `p0` (agent-enabled skills: `press_button`, `press_button_stand`, `play_motion`) and
+* The skill registry is read from the catalogue `configs/skills.yaml` alone (ticket G1): `agent.description` (tool
+  text), `agent.enabled` (the one p0 switch), `semantics` (requires, effects, accepted classes, tool arguments) and the
+  top-level `predicates` vocabulary. `configs/skill_semantics.yaml` is gone; there is no built-in fallback list. Profiles: `p0` (agent-enabled skills: `press_button`, `press_button_stand`, `play_motion`) and
   `all_skills`.
 * `play_motion` (155) takes no object: its step names a SONIC example clip in `motion` (enum from
   `configs/agent/motions.yaml`), `object_id` stays null, and grounding builds
   `SkillRequest(skill_id="play_motion", options={"clip": motion})`. A missing or unknown clip, an object on
   `play_motion`, or `motion` on another skill is `AGENT_INVALID_OUTPUT`.
-* `rotate_wrist` (wave2) is an object-less skill with semantic arguments (`skill_semantics.yaml` `arguments`:
+* `rotate_wrist` (wave2) is an object-less skill with semantic arguments (`configs/skills.yaml` `semantics.arguments`:
   `side` left/right, `axis` roll/pitch/yaw, and exactly one of `angle_deg` (relative) / `target_deg` (absolute joint
   angle), both -180..180; `arguments_required: [side, axis]`, the skill rejects both / neither angle with
   `INVALID_REQUEST`). It is a **loop tool** (`tools.derive_tools`, when
@@ -118,8 +119,8 @@ Regenerate them with `scripts/agent/gen_golden.py`, then `scripts/agent/record_c
 ## Configs read
 
 `configs/agent/agent.yaml` (policies, replans, profiles, lexicon), `configs/agent/prompts/v1.md`, `configs/agent/motions.yaml`,
-`configs/agent/loop.yaml` + `configs/agent/prompts/loop_v1.md` (loop budget, tool profile, `claude_cli`, fake sort world), `configs/skills.yaml`,
-`configs/skill_semantics.yaml`.
+`configs/agent/loop.yaml` + `configs/agent/prompts/loop_v1.md` (loop budget, tool profile, `claude_cli`, fake sort world), `configs/skills.yaml`
+(`agent`, `semantics`, `predicates`).
 
 ## Tests
 
@@ -139,5 +140,5 @@ for e in trajgen sonic; do .envs/$e/bin/python -m pytest tests/unit/test_agent_*
 * No images are given to the agent; it sees only the scene graph.
 * Loop mode is a CPU prototype against a pure-Python world (`FakeSortExecutor`). One live `claude -p` run is recorded
   (`claude-haiku-5-5`: 3/3 sorted after one injected place failure, 9 tool calls); that is one run, not a benchmark.
-* `cube` / `bucket` reach the loop tools through the `extra_accepts` stopgap in `loop.yaml` until G1 merges
-  `skill_semantics.yaml` into the catalogue.
+* `cube` / `bucket` reach the loop tools through `extra_accepts` in `loop.yaml`. G1 kept it: folding them into the
+  catalogue's `accepts_classes` would change the plan-mode catalogue text and so the recorded plan cassettes.

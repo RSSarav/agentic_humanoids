@@ -194,10 +194,11 @@ cube pick -> place grid, results in `src/agentic_humanoids/orchestrator/pick/REA
 result in `orchestrator/pick/README.md`). Always cap BLAS threads
 (`OMP_NUM_THREADS`).
 
-API-2 dispatch (plan M4): `configs/orchestrator_executors.yaml` maps each skill id to an executor kind
+API-2 dispatch (plan M4, G1): the `executor` section of each `configs/skills.yaml` entry gives its executor kind
 (`generated_reach`, with `params.grasp` for the attachment-grasp picks; `engineered_place`; `walk`; `named_clip`;
-`ready` = `return_to_ready`, the arms back to the clip's standing pose between pick / place pairs); a new kind is
-registered with `orchestrator.executors.register_executor_kind`. Ids not in the map keep the press path and its errors
+`ready` = `return_to_ready`, the arms back to the clip's standing pose between pick / place pairs, its params the ready
+numbers; `mechanical` = `rotate_wrist`; `walk_bank_step` = `shift_stance`); a new kind is
+registered with `orchestrator.executors.register_executor_kind`. Ids without an executor keep the press path and its errors
 (`UNKNOWN_SKILL` vs `INVALID_REQUEST` `skill_not_executable`). New skills can still plug in through
 `orchestrator.skill_executors.register_skill_executor(skill_id, run, validate=None)`, which `execute_skill` and
 `validate_request` consult before the kinds, so API-2 and API-3 dispatch to the new executor unchanged (the agent also

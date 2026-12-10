@@ -274,7 +274,7 @@ The constraint YAML above is my translation of the existing templates. Whether i
 **Deleted (only after the parity gates pass):**
 - `api.SKILL_VARIANT` (`api.py:69`), `pipelines/button.VARIANT_SKILL` and `ButtonEngine`, `pipelines/__init__.PIPELINE_IDS`, `pick/pipeline.PickEngine`. Their behaviour moves into `DreamControlGenerator`.
 - The `PICK_SKILLS` routing in `motiongen/api.py` and the tuple in `orchestrator/pick/__init__.py`. `walk.WALK_SKILLS`, `execute_skill.EXECUTABLE_SKILLS`, the `_known_skills` literal set, and the `skills:` → profile map in `configs/orchestrator_pick.yaml:16-19`.
-- `configs/skill_semantics.yaml` is merged into `skills.yaml`, which removes the AND-veto. This is done in its own ticket (G1) by the agent lane.
+- `configs/skill_semantics.yaml` is merged into `skills.yaml`, which removes the AND-veto. This is done in its own ticket (G1) by the agent lane. Done (G1): `skills.yaml` also carries the executor kind API-2 dispatches on (`configs/orchestrator_executors.yaml` removed); the forced ReplayProvider / place patch in `orchestrator/pick/instruction.py`, `max_steps` and `task: sort` in `pipeline.py` were not part of this change.
 - CI guard: `tests/unit/test_no_legacy_routing.py` greps `src/` for `SKILL_VARIANT|VARIANT_SKILL|PIPELINE_IDS|PICK_SKILLS|WALK_SKILLS|EXECUTABLE_SKILLS` and requires zero hits.
 
 ---
