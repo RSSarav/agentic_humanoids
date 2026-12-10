@@ -118,9 +118,10 @@ def _sh(argv: list[str], timeout: float) -> tuple[int, str]:
 def run_init(c: Any, lowstate_cards: Callable[[], list[dict[str, Any]]], frame: Callable[[], dict[str, Any] | None],
              perception_status: Callable[[], dict[str, Any]] | None, hand_cards: Callable[[], list[dict[str, Any]]] | None = None,
              lidar_host: str | None = None, ping_timeout_s: float = 1.0, rs_wait_s: float = 10.0,
-             models_wait_s: float = 180.0) -> dict[str, Any]:  # fmt: skip
+             models_wait_s: float = 180.0, close: bool = True) -> dict[str, Any]:  # fmt: skip
     """Run the checklist (module docstring) and close the run (``session_state`` + ``task_complete``). ``c``: the run
     context of ``scripts/real/ui_run.py`` (``a.dry_run``, ``em``, ``hosts``, ``run_dir``). Returns ``{"ok", "steps"}``.
+    ``close=False`` (the Init button's bring-up continues after the checks): no ``session_state`` / ``task_complete``.
 
     Example: see the module docstring.
     """
@@ -249,6 +250,8 @@ def run_init(c: Any, lowstate_cards: Callable[[], list[dict[str, Any]]], frame: 
     headline = ("init: all checks passed" if ok else f"init: {', '.join(failed)} failed") + (" (dry run)" if dry else "")
     mark = {"ok": "PASS", "failed": "FAIL", "skipped": "skipped"}
     em.emit("agent_text", turn=0, text=headline + ":\n" + "\n".join(f"- {s['step']}: {mark[s['status']]} - {s['summary']}" for s in steps))
+    if not close:
+        return {"ok": ok, "steps": steps}
     em.emit("session_state", state="finished" if ok else "failed", detail=headline)
     em.emit("task_complete", status="done" if ok else "init_failed", stop_reason="init", success=ok, summary=headline,
             metrics={"checks": len(steps), "failed": len(failed)})  # fmt: skip

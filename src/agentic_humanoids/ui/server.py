@@ -549,6 +549,32 @@ def create_app(run_dir: str | Path | None = None, cfg: UIConfig | None = None, *
                     return JSONResponse({"error": "missing X-AH-UI header"}, status_code=403)
                 return start_init()
 
+            @app.post("/api/bringup")
+            def api_bringup(x_ah_ui: str | None = Header(None)) -> JSONResponse:  # noqa: B008
+                """The header's Init button: checklist, release built-in locomotion, start the SONIC controller, stand
+                (``real.robot_init``; every motion step waits for Approve in the chat)."""
+                if x_ah_ui != "1":
+                    return JSONResponse({"error": "missing X-AH-UI header"}, status_code=403)
+                try:
+                    return JSONResponse(harness.start("Init: bring the robot up (checks, release locomotion, controller, stand)", None,
+                                                      action="bringup"))  # fmt: skip
+                except HarnessError as e:
+                    return JSONResponse(e.detail, status_code=e.status)
+
+            @app.post("/api/soft_stop")
+            def api_soft_stop(x_ah_ui: str | None = Header(None)) -> JSONResponse:  # noqa: B008
+                """The header's Soft stop: Ctrl-C into the controller's tmux session on the robot (hold, ramp to damping,
+                exit). Works while a run is active; never stops a run itself."""
+                if x_ah_ui != "1":
+                    return JSONResponse({"error": "missing X-AH-UI header"}, status_code=403)
+                if harness.launcher.dry_run:
+                    return JSONResponse({"ok": True, "sent": False, "message": "dry run: no robot, nothing sent"})
+                from agentic_humanoids.real.config import load_hosts
+                from agentic_humanoids.real.robot_init import soft_stop
+
+                sent, msg = soft_stop(load_hosts())
+                return JSONResponse({"ok": sent, "sent": sent, "message": msg}, status_code=200 if sent else 502)
+
     if perception is not None:  # perception primitives for the runs (real.ask; models loaded once in this process)
 
         @app.get("/api/perception/status")

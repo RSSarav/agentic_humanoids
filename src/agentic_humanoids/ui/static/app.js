@@ -997,9 +997,23 @@ if (typeof document !== "undefined") (function page() {
     };
   }
   function showModeSwitch(h) {  // Dry run <-> Real robot (POST /api/mode); to the robot: the init checklist runs
-    const b = $("btn-mode"), ri = $("btn-reinit");
-    if (!h.real) { b.classList.add("hidden"); ri.classList.add("hidden"); return; }
-    b.classList.remove("hidden"); ri.classList.remove("hidden");
+    const b = $("btn-mode"), ri = $("btn-reinit"), bu = $("btn-bringup"), ss = $("btn-softstop");
+    if (!h.real) { [b, ri, bu, ss].forEach(x => x.classList.add("hidden")); return; }
+    [b, ri, bu, ss].forEach(x => x.classList.remove("hidden"));
+    bu.disabled = !!h.busy || !!h.real.dry_run;  // Init moves the robot: real mode only
+    bu.title = h.real.dry_run ? "switch Mode to REAL ROBOT first" : bu.title;
+    bu.onclick = async () => {
+      if (!confirm("Init the robot?\n\nChecks first, then each of these asks for Approve in the chat:\n1. release Unitree built-in locomotion (the robot goes LIMP: it must hang on the gantry)\n2. start the SONIC controller (robot ramps to standing over 3 s)\n3. stand under the policy\n\nE-stop in hand?")) return;
+      const r = await fetch("/api/bringup", { method: "POST", headers: { "X-AH-UI": "1" } });
+      const body = await r.json();
+      if (!r.ok) { $("composer-error").textContent = body.error || ("init failed (" + r.status + ")"); return; }
+      stats.runs.push(body.job); await beginRun();
+    };
+    ss.onclick = async () => {  // no confirm: a stop must be one click
+      const r = await fetch("/api/soft_stop", { method: "POST", headers: { "X-AH-UI": "1" } });
+      const body = await r.json();
+      $("composer-error").textContent = body.message || body.error || ("soft stop failed (" + r.status + ")");
+    };
     b.textContent = "Mode: " + (h.real.dry_run ? "DRY RUN" : "REAL ROBOT");
     b.classList.toggle("real", !h.real.dry_run);
     b.disabled = ri.disabled = !!h.busy;

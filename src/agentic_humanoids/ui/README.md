@@ -69,6 +69,10 @@ verify (sim gate), the `execute` card, the verdict. Config: `real` block of `con
 - **Mode switch + init**: header **Mode: DRY RUN / REAL ROBOT** (`POST /api/mode {"dry_run"}`, refused while a run
   is active; the camera panel follows: `real.head_camera.SwitchableHeadCamera`) and **Re-init** (`POST /api/init`):
   a `ui_run.py --init` run with the read-only checklist (`real.init_check`).
+- **Init + Soft stop** (real mode only): **Init** (`POST /api/bringup`) runs `ui_run.py --bringup`: the checklist,
+  then `real.robot_init` releases the built-in locomotion, starts the WALK=1 SONIC controller in tmux on the robot and
+  stands; each of those three steps waits for Approve in the chat even when approval mode is off. **Soft stop**
+  (`POST /api/soft_stop`, also while a run is active) sends Ctrl-C to the controller's tmux session.
 - **Head camera**: `GET /real/camera.mjpg` / `/real/camera.jpg` from `real.head_camera`: `RsStreamHeadCamera`
   (`AH_ROBOT_RS_HOST` / `AH_ROBOT_RS_PORT`: `rs_stream_server.py` on PC2), else `StreamHeadCamera`
   (`AH_ROBOT_CAM_URL`: `cam_stream.py`), `ReplayHeadCamera` in a dry run (`real.dry_run_frames` or synthetic).

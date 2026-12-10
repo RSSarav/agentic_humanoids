@@ -23,6 +23,9 @@ Example (the answer is written by a thread standing in for the page):
     (['approval_request', 'session_state', 'approval_result', 'session_state'], 'rejected')
     >>> set_mode(run, False); g.ask("capture", {}, "capture")          # mode off: runs through, no card
     (True, None)
+    >>> t = threading.Timer(0.05, lambda: write_answer(run, "a1", "approved")); t.start()
+    >>> g.ask("start_sonic_controller", {}, "start", always=True)      # always: a card even with the mode off
+    (True, None)
 """
 
 from __future__ import annotations
@@ -126,12 +129,14 @@ class ApprovalGate:
         """
         return read_mode(self.run_dir, self.default_on)
 
-    def ask(self, tool: str, args: dict[str, Any], summary: str, details: dict[str, Any] | None = None) -> tuple[bool, str | None]:
-        """``(approved, note)``; returns at once (approved) when approval mode is off.
+    def ask(self, tool: str, args: dict[str, Any], summary: str, details: dict[str, Any] | None = None,
+            always: bool = False) -> tuple[bool, str | None]:
+        """``(approved, note)``; returns at once (approved) when approval mode is off, unless ``always`` (robot bring-up
+        steps: the card is shown and answered whatever the mode).
 
         Example: see the module docstring.
         """
-        if not self.on:
+        if not always and not self.on:
             return True, None
         aid = f"a{self.n}"
         self.n += 1
@@ -149,7 +154,7 @@ class ApprovalGate:
                     break
                 except (OSError, ValueError, KeyError):
                     pass
-            if not self.on:
+            if not always and not self.on:
                 decision, by = "approved", "approval off"
                 break
             if self.timeout_s is not None and time.monotonic() - t0 > self.timeout_s:

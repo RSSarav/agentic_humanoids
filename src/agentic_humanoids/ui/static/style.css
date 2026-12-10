@@ -173,6 +173,8 @@ table.nums td { padding: 1px 0; word-break: break-word; }
 .approval-row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
 .approval-row input { flex: 1; min-width: 160px; }
 .approval-toggle { font-weight: 600; }
+.bringup { font-weight: 600; background: #2b8a3e; color: #fff; border-color: #2b8a3e; }
+.bringup:disabled { opacity: 0.5; }
 .approval-toggle.on { background: #f08c00; color: #fff; border-color: #f08c00; }
 .mode-toggle { font-weight: 700; }
 .mode-toggle.real { background: #c92a2a; color: #fff; border-color: #c92a2a; }
