@@ -120,7 +120,7 @@ def hand_pose(cfg: Dex3HandConfig, side: str, closure: float) -> dict[str, float
 
     Example:
         >>> c = Dex3HandConfig.from_yaml()
-        >>> round(hand_pose(c, "right", 0.5)["right_hand_thumb_1_joint"], 3), hand_pose(c, "left", 0.0)["left_hand_thumb_1_joint"]
+        >>> round(hand_pose(c, "right", 0.5)["right_hand_thumb_1_joint"], 3), hand_pose(c, "left", 0.0)["left_hand_thumb_0_joint"]
         (-0.5, 0.0)
     """
     w = float(np.clip(closure, 0.0, 1.0))
