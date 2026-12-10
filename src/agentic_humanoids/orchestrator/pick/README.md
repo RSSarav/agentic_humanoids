@@ -87,6 +87,7 @@ plan-only fixture is `multi_001`. For the executed 083 the engineering `place` i
 | `runtime.py` | `IsaacPickRuntime`: SONIC + props + attach driver + Pick/Basket detectors, sticky grasp window, telemetry, run video (Isaac RTX world + close-up camera, `orchestrator.video`) |
 | `fakes.py` | `KinematicPickRuntime` (CPU stand-in, same interface) |
 | `execute.py` | API-2 pick / place, diagnostics, failure classification, run directories |
+| `motion_source.py` | wave6: `PickMotionSource` (the pick's API-1 requests: agent prompt -> `options.prompt`, explicit bank fallback, per-request latency, `generation_status` events), `pick_motion_prompt`, `motion_facts` / `motion_record` (what the agent and the sort rows see) |
 | `failure.py` | the structured error of a failed pick (`pick_failure_error`, `attach_limits`): what the agent sees, section "What the agent sees when a pick fails" |
 | `instruction.py` | API-3 perceivers (sort buckets reachable: `sort_bucket_ids`), agent overrides (`agent_overrides`: all_skills, `executable_skills=[place]` when placing; no in-process patch), `make_pick_instruction_runtime` (the call's provider, default replay) |
 
@@ -581,6 +582,53 @@ it (it sorts this episode 3/3 at every value, and over the grid ranks 0.03 > 0.0
 measurement. Commands at the current default: no `--set` = posture only (standoff 0);
 `--set sort.standoff_back_m=0.03` / `=0.045` = posture + standoff; `--set execution.settle_pose=standing` = before the
 fix (not run at this commit).
+
+## Live DreamControl and the agent's `motion_prompt` (wave6)
+
+By default the pick reach is the nearest clip of the pre-generated pick bank (`motion_source.mode: bank_only`). The sort
+can instead generate it now, through API-1 on a GPU, and let the agent describe the motion:
+
+```bash
+services/motiongen_server/start_server.sh <idle gpu> 8790                     # API-1 service (trajgen env, warm models)
+AH_ISOLATE=bwrap scripts/remote/clifford/run_job.sh <idle gpu> logs/sort_live.log env PYTHONPATH=src .envs/sonic/bin/python \
+  scripts/orchestrator/sort_run.py --agent claude_cli --task t_sort_probe --layouts 0 --limit 1 --events --no-video \
+  --out runs/orchestrator/sort/live_v1 --hard-exit --run-timeout-s 3600 \
+  --set motion_source.mode=live motion_source.transport=http motion_source.url=http://127.0.0.1:8790
+```
+
+| setting (`configs/orchestrator_pick.yaml`) | default | what it does |
+|---|---|---|
+| `motion_source.mode` | `bank_only` | `live` = DreamControl generates every pick reach; `cache_first` = exact-match cache hit at once, miss = live (then cached) |
+| `motion_source.transport` | `library` | `http` = the API-1 service (`MotionGenClient.generate_motion`); `library` = in-process (sonic env: bank / cache hits only; a live request answers SERVICE_UNAVAILABLE) |
+| `motion_source.fallback` | `none` | `bank_only` = ONE re-request from the pick bank when the live request fails with a code in `fallback_on`; later requests of that pick go to the bank too |
+| `motion_source.per_skill.<skill>` | pick skills: `num_candidates: 2`, `timeout_s: 1800` | K of a live request and the client deadline per skill (live generation is slow on a loaded GPU; the bank ignores K) |
+| `sort.agent.motion_prompt` | `auto` | `auto` = the agent's `pick_side_table` tool offers `motion_prompt` only when the pick is generated (`mode` live / cache_first); `true` / `false` force it |
+
+What happens in a pick (`motion_source.py`, called from `execute.py` `_run_pick`):
+
+1. `SkillRequest.options["motion_prompt"]` (the tool argument, declared in `configs/skills.yaml` `semantics.arguments`) is
+   validated with API-1's rules (`motiongen.prompt.request_prompt`; INVALID_REQUEST `detail.field =
+   options.motion_prompt` before any motion). With a live source it is sent as `MotionRequest.options.prompt`, which
+   replaces the pick profile's text in the sampler (`motiongen/pick/pipeline.py` `PickEngine.run(text=...)`); WHERE the
+   hand goes still comes from the target. With `bank_only` it is not sent and `provenance.extra.motion_prompt.applied`
+   is false with the reason.
+2. Each API-1 request is timed (`calls[i].s` client wall time incl. the HTTP queue, `calls[i].server_total_s` API-1's own
+   total) and announced with `generation_status` events (`requested` -> `done` / `failed`: mode, source, the text
+   DreamControl got, `prompt_source`).
+3. `provenance.extra.api1` records `source` (`live` / `cache` / `bank`, from API-1), `requested_mode`, `transport`, `text`
+   (the text the clip was sampled from; for a bank clip the profile text the bank was built with), `prompt_source`
+   (`request` = the agent's text, `skill`), `prompt_sent`, `fallback` (None, or `{from_mode, to_mode, error, message,
+   prompt_dropped}`), `calls`, `generation_calls_s`; `provenance.extra.motion_source` is one line, e.g. `API-1 http/live
+   -> bank (FALLBACK after TIMEOUT; step-1 pick generation)`. Nothing falls back silently.
+4. The agent's tool result carries `motion: {source, text, prompt_applied[, prompt_not_applied_reason, fallback_after]}`;
+   the UI `skill_result.why` carries `motion_source`, `motion_mode`, `motion_text`, `motion_text_source`, `motion_prompt`,
+   `motion_fallback`, `generation_s`; every sort step row has `motion_prompt` and `motion` (incl. per-request latency).
+
+Only the pick reach is a DC-SONIC motion in the sort: the approach / `shift_stance` steps are recorded walk-bank clips,
+`place` and `return_to_ready` are engineered IK references, so `motion_source` is the one switch.
+
+Tests: `tests/unit/test_pick_live_motion.py` (stub API-1: prompt flow, bank-only refusal, explicit fallback, events, HTTP
+transport), `tests/unit/test_motiongen_pick.py::test_request_prompt_reaches_the_pick_engine`.
 
 ## Tests / runs
 

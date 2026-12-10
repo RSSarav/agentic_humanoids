@@ -87,7 +87,9 @@ code 1008; a `speed` command with such a value is answered `"bad speed"` and cha
   and `skill_result` (`failure_mode`, numeric `metrics` whose key matches `err` / `error` / `margin` / `dist` / `_mm`,
   `why`, `grasp_mode`);
 - chips: `detector_status`;
-- progress line: `generation_status` / `motion_progress`;
+- progress line: `generation_status` / `motion_progress`; a finished `generation_status` adds a chip with the text
+  DreamControl sampled from (from the agent's `motion_prompt` or the catalogue), and "why?" shows `skill_result.why`
+  `motion_text` / `motion_prompt` / `motion_fallback` (wave6);
 - "why?": `agent_text` of the same `turn` (`text`, `thinking`).
 
 ## Example

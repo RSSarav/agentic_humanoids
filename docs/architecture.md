@@ -565,6 +565,35 @@ Unblocking the agent for the sort (G1 acceptance) changes no catalogue text eith
 `configs/pipeline_sort.yaml` (`task: sort`) the replayed case `sort_001` is one 6-step `plan_sequence` that validates
 and runs through API-3 on the pick runtime (`tests/unit/test_agent_sort_plan.py`).
 
+### 11.9 How it works: live DreamControl in the sort and the agent's text (wave6)
+
+The sort's only DC-SONIC motion is the pick reach (approach and `shift_stance` steps are recorded walk-bank clips,
+`place` / `return_to_ready` engineered IK references). Its source is `configs/orchestrator_pick.yaml` `motion_source`:
+the pick bank by default (`mode: bank_only`), or DreamControl generating now through the API-1 service
+(`mode: live`, or `cache_first` = exact-match cache hit at once, miss = live; `transport: http`). Claude's text reaches
+the sampler along one path:
+
+```
+Claude tool call pick_side_table(object_id, motion_prompt="a person stands in place, reaches out ...")
+  └─ agent.tools.derive_tools: argument from configs/skills.yaml semantics.arguments (offered when tools.motion_prompt;
+     the sort sets it when the pick is generated live: sort.agent.motion_prompt auto)
+     └─ SkillToolEnv.run_skill -> SkillRequest.options["motion_prompt"]                    (skill_start event: options)
+        └─ orchestrator.pick.motion_source.PickMotionSource: validate (motiongen.prompt rules), send as
+           MotionRequest.options.prompt; per-request timing; generation_status events (requested / done / failed)
+           └─ API-1 (services/motiongen_server) -> DreamControlGenerator -> PickEngine.run(text=...) replaces the pick
+              profile's text in OmniControl; the hint from the target is unchanged
+              └─ MotionResult.provenance.prompt (the text sampled), extra.source (live / cache / bank), extra.prompt_source
+                 └─ ExecutionResult.provenance.extra.api1 {source, text, prompt_source, fallback, calls} + extra.motion_prompt
+                    {prompt, applied, reason} -> tool result motion {...}, skill_result.why motion_* , sort step rows
+```
+
+No silent fallback: `motion_source.fallback: none` (default) fails a pick whose live request failed;
+`fallback: bank_only` re-requests once from the bank on the listed error codes and records `extra.api1.fallback`, and the
+agent sees `motion.fallback_after` and `prompt_applied: false`. A prompt with a bank-only source is not sent and is
+recorded as not applied. Per-skill `num_candidates` / `timeout_s` (`motion_source.per_skill`) keep a live pick small (K=2)
+on a loaded GPU. Measured latency and the acceptance run: `src/agentic_humanoids/orchestrator/pick/README.md`, "Live
+DreamControl and the agent's motion_prompt".
+
 ## 12. Learning map: where to read first
 
 This is a route through the code in pipeline order. For each stage, read the files in the order given, with the

@@ -82,6 +82,10 @@ actually is and re-plans the reach there. It also implements API-2 (`execute_ski
    is the joint speed the short lead-ins may need before the whole-body pre-pose takes over.
    `SkillRequest.options["motion_prompt"]` (written by the agent) is sent to API-1 as `options.prompt` when the motion
    source generates live (`motion.source=api1`); `extra.motion_prompt` records whether it was applied.
+   The pick skills (wave6) take the same option through their own source, `configs/orchestrator_pick.yaml`
+   `motion_source` (`mode: live` / `cache_first` + `transport: http`, explicit `fallback: bank_only`, per-skill K and
+   deadline): `extra.api1` records the source that served (`live` / `cache` / `bank`), the text DreamControl got and
+   any fallback (`src/agentic_humanoids/orchestrator/pick/README.md`, "Live DreamControl and the agent's motion_prompt").
 7. **Result:** metrics, an error split (generation / tracking / drift), a run directory and an `ExecutionResult`.
    It never raises.
 
