@@ -546,7 +546,8 @@ def _own_pick_texts(job: GenerationJob, pick_profile: str) -> set[str]:
 
     Example:
         >>> j = GenerationJob(skill_id="pick_side_table", variant="stand", bundle="pick_side_stand", seed=0, k=1)
-        >>> "a person stands in place, grabs the cup from side and lifts up" in _own_pick_texts(j, "side_stand")
+        >>> from agentic_humanoids.motiongen.registry import load_registry
+        >>> load_registry().get("pick_side_table").text_prompt in _own_pick_texts(j, "side_stand")   # prompts live in YAML only
         True
         >>> "a person reaches out and grabs the cup" in _own_pick_texts(j, "side_stand")
         False
