@@ -79,6 +79,7 @@ main { display: grid; grid-template-columns: minmax(420px, 46%) 1fr; gap: 16px; 
 
 /* side */
 video, #live-img { width: 100%; border-radius: 6px; background: #000; display: block; }
+video[hidden], #live-img[hidden], select[hidden] { display: none; }
 .placeholder { padding: 24px; text-align: center; color: var(--muted); background: #f7f8fa; border-radius: 6px; font-size: 13px; }
 .chips { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 10px; }
 canvas#scene { width: 100%; max-width: 420px; border: 1px solid var(--line); border-radius: 6px; background: #fbfbfc; }
