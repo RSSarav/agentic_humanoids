@@ -136,7 +136,7 @@ def project_point(frame: PerceptionFrame, point_w) -> tuple[float, float] | None
     Example:
         >>> f = PerceptionFrame.synthetic_example()
         >>> [round(v, 1) for v in project_point(f, [1.0, 0.0, 1.0])]
-        [16.0, 16.0]
+        [32.0, 24.0]
     """
     p = frame.obs.T_world_cam.inverse().apply(np.asarray(point_w, float))
     if p[2] <= 1e-6:
@@ -154,7 +154,7 @@ def crop_box(frame: PerceptionFrame, point_w, size_m: float, cfg: PerceptionConf
         >>> from agentic_humanoids.perception.config import load_perception_config
         >>> f = PerceptionFrame.synthetic_example()
         >>> crop_box(f, [1.0, 0.0, 1.0], 0.08, load_perception_config(["tools.inspect.min_crop_px=16", "tools.inspect.crop_margin_px=2"]))
-        [6, 6, 26, 26]
+        [24, 16, 40, 32]
     """
     ic = cfg.tools.inspect
     h, w = frame.obs.depth.shape
