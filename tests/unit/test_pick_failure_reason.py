@@ -129,7 +129,9 @@ def test_success_has_no_error(pcfg):
 
 def test_no_attach_reaches_the_agent_as_error_detail(pcfg):
     hand = _env(pcfg)[2]  # the hand the scripted sort uses for the first cube
-    env, cube, _ = _env(pcfg, q_cap={SHOULDER_PITCH[hand]: (-0.2, 0.5)})
+    # settle_lean_m=0: the shoulder cap forces a no-attach for the pelvis at the stance; the fake's pre-pick lean
+    # (execution.fake_settle_lean_m, 24 mm closer) lets the capped arm still reach the cube.
+    env, cube, _ = _env(pcfg, q_cap={SHOULDER_PITCH[hand]: (-0.2, 0.5)}, settle_lean_m=0.0)
     prov = Scripted([("pick_side_table", {"object_id": cube, "hand": hand}), ("done", {"summary": "stop"})])
     cfg = load_loop_config(list(pcfg.sort.agent.loop_set))
     res = AgentLoop(prov, cfg=cfg).run("sort", env)
@@ -205,7 +207,7 @@ def test_ik_transit_failure_none_within_the_ik_limit(pcfg):
 
 
 def test_plan_failure_detail_has_the_hand_and_object_position(pcfg):
-    env, cube, hand = _env(pcfg)
+    env, cube, hand = _env(pcfg, settle_lean_m=0.0)  # pelvis stays at the reset pose (no pre-pick lean) for the x check
     sx, sy, syaw = pcfg.sort.stance_xy_yaw
     env.sim.reset(0, (sx - 0.30, sy, syaw))  # 30 cm behind the pick stance (walk=False: no approach): the plan cannot reach
     r = env.run_skill("pick_side_table", cube, {"hand": hand})
