@@ -94,6 +94,17 @@ def test_bank_only_is_refused_and_cache_first_is_keyed_by_text(tmp_path):
     assert run("a person bows", "c3") == ("live", 1)
 
 
+def test_service_fake_backend_refuses_text_only_with_a_clear_reason(tmp_path):
+    """The HTTP service's ``fake`` engine replaces the reach engine only: a structured, non-retryable refusal."""
+    from agentic_humanoids.motiongen.service.api import generate_motion as service_generate
+    from agentic_humanoids.motiongen.service.api import load_models
+
+    r = service_generate({"skill_id": "free_motion", "text": "a person bows", "num_candidates": 1, "seed": 0},
+                         models=load_models("fake"), out_dir=str(tmp_path))
+    assert r.state.value == "FAILED" and r.error.code.value == "GENERATION_FAILED"
+    assert r.error.detail["reason"] == "text_only_unsupported" and r.error.retryable is False
+
+
 def test_api2_free_motion_on_the_kinematic_fake(tmp_path):
     from agentic_humanoids.orchestrator.execute_skill import execute_skill, executor_path
     from agentic_humanoids.orchestrator.executors.free_motion import FakeApi1Client

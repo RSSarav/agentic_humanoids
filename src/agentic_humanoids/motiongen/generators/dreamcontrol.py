@@ -327,6 +327,11 @@ class DreamControlGenerator:
         p = validate_params({**job.sampling, "seed": job.seed, "num_candidates": job.k})
         K = p.num_candidates
         eng = self._engine()
+        if getattr(eng, "sampler", None) is None or getattr(eng, "retargeter", None) is None:
+            # e.g. the HTTP service's ``fake`` backend (FakeEngine replaces the reach engine only): a clear refusal
+            raise AHError(make_error("GENERATION_FAILED", f"engine {type(eng).__name__} has no text-only path",
+                                     stage="generate", retryable=False,
+                                     detail={"reason": "text_only_unsupported", "engine": type(eng).__name__}))
         t0 = time.time()
         hook("sample:start")
         motion, s_tim = eng.sampler.sample([job.text] * K, None, p, progress=False)
