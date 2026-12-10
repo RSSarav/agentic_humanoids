@@ -25,8 +25,9 @@ Example (synthetic frame, colour grounder, the keyword stand-in for Claude; no m
     >>> r = answer_question("can you see the red box?", svc, KeywordAsker(), em, d)
     >>> r["intent"], [c["tool"] for c in r["calls"]], r["answer"]
     ('question', ['locate'], 'Yes, I see the red box about 0.7 m from the camera (score 1.0).')
-    >>> [e.kind for e in em.events if e.kind in ("sensor_call", "tool_call_result")]
-    ['sensor_call', 'tool_call_result']
+    >>> evs = [json.loads(x) for x in open(d + "/events.jsonl")]
+    >>> [e["kind"] for e in evs if e["kind"] in ("sensor_call", "tool_call_result")]
+    ['tool_call_result', 'sensor_call', 'tool_call_result']
 """
 
 from __future__ import annotations
@@ -311,7 +312,12 @@ class PerceptionService:
 
     def _grab(self) -> dict[str, Any] | None:
         cam = self.camera
-        return cam.latest_rgbd() if hasattr(cam, "latest_rgbd") else cam()
+        if not hasattr(cam, "latest_rgbd"):
+            return cam()
+        f = cam.latest_rgbd()
+        if f is not None and "source" not in f:  # say where the frame came from (robot stream / dry-run frames)
+            f = dict(f) | {"source": str(cam.describe().get("source", "head camera"))}
+        return f
 
     def preload(self, background: bool = True) -> None:
         """Load the detector and SAM (one call each on a blank image; downloads into the Hugging Face cache when the
@@ -505,8 +511,22 @@ class ClaudeAsker:
                 "Reply with the next JSON object.")  # fmt: skip
 
     def next(self, question: str, png: bytes, specs: dict[str, Any], history: list[dict[str, Any]]) -> dict[str, Any]:
-        """The next step (see :class:`KeywordAsker`)."""
-        r = self.provider.ask_image(png, self.prompt(question, specs, history), system=SYSTEM, schema=STEP_SCHEMA)
+        """The next step (see :class:`KeywordAsker`). When ``claude`` fails (missing, timeout, error) the step comes
+        from :class:`KeywordAsker` and ``reasoning`` says so (as the planner falls back to its keyword parser).
+
+        Example:
+            >>> class Broken:
+            ...     def ask_image(self, *a, **k): raise RuntimeError("claude not found")
+            >>> s = ClaudeAsker(Broken()).next("can you see a cup?", b"", load_tool_specs(), []); s["tool"], s["reasoning"][:30]
+            ('locate', 'claude failed (RuntimeError: c')
+        """
+        try:
+            r = self.provider.ask_image(png, self.prompt(question, specs, history), system=SYSTEM, schema=STEP_SCHEMA)
+        except Exception as e:  # noqa: BLE001 - AHError (timeout / unavailable) or a missing binary
+            s = KeywordAsker().next(question, png, specs, history)
+            note = f"claude failed ({type(e).__name__}: {e})"[:200] + "; keyword stand-in used"
+            return s | {"reasoning": note + (f"; {s['reasoning']}" if s.get("reasoning") else ""),
+                        "answer": s.get("answer", "") + (f" [{note}]" if s.get("tool") == "answer" else "")}  # fmt: skip
         self.model = r.get("model") or self.model
         return {"tool": str(r.get("tool") or "answer"), "arguments": dict(r.get("arguments") or {}),
                 "answer": str(r.get("answer") or ""), "reasoning": str(r.get("reasoning") or "")}  # fmt: skip
