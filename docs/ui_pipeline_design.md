@@ -176,15 +176,21 @@ The stage strip sits inside the tool-call card, so one turn reads top to bottom:
     - `images: {rgb, mask, depth, target}`, as paths relative to the run folder (e.g.
       `perception/<n>/01_rgb.png` from `perception.steps.save_steps`);
     - `objects: {id: {pixel_uv, depth_m, p_cam, p_world, p_robot_base, mask_px, points, confidence, err_mm_vs_sim}}`.
-  - The camera completion check: emit a `skill_stage` with `stage="verify"` and `source="camera"`, carrying the image
-    and `numbers: {answer, reason, model, question}`. Alternatively, put `extra["camera_check"] = {image, answer,
-    reason, model}` in the place result, and `place_stages` will show it in place of the placeholder (one line to add
-    when the key exists).
-- **`wave6/real-grasp`** (finger grasp in place of the attachment):
-  - Put `extra["finger_q"]` (commanded vs measured finger closure, rad, at the grasp), `extra["contacts"]` (per
-    finger: in contact, force N) and `grasp_mode` (the stage title shows its first word) in the pick result.
-  - The grasp stage lists them as they are. A per-step finger plot needs the finger joints in the telemetry: add
-    them as `q_hand` and `track_numbers` can plot them the same way.
+  - The camera completion check (built in the UI, coded against this contract and tested with a fixture): put
+    `extra["camera_check"] = {verdict, success, confidence, backend, object_id, container_id, frame_path, mask_path,
+    overlay_path (or camera + video_frame), detector_success, agrees_with_detector, numbers}` in the pick / place
+    result (paths relative to the run folder). The verify stage then shows the frame, mask and overlay, the numbers
+    (prefixed `camera_`) and "agrees" / "DISAGREES with the detector"; without the key a placeholder says the check
+    did not run. `stages.camera_check_stage` builds a stand-alone verify stage for a separate check call.
+  - The perception wording follows the backend: `gt` privileged scene graph, `oracle` privileged (renderer
+    segmentation ids), any other backend `camera (<backend>)`; layout fixtures (buckets) say `sim_privileged (layout
+    fixture)`.
+- **`wave6/real-grasp`** (finger grasp in place of the attachment; coded against its telemetry keys, not merged here):
+  - `grasp_mode` starting with `physics`, or `finger_closure` in the telemetry, gives the stage "Grasp: fingers
+    (physics)": close / held step, lost events, closure max, contact force max / final, finger q at held, and the
+    closure and contact-force series (keys `finger_closure` (N,2), `finger_q` (N,2,7), `finger_contact_n` (N),
+    `hand_body_pos` / `hand_body_quat` / `hand_body_names`; grasp events `close` / `held` / `lost` / `open`).
+  - The place release then shows the fingers opening (`open` event, closure series). The attach path is unchanged.
 
 ## 5. "UI version of the simulation"
 
@@ -195,19 +201,20 @@ The stage strip sits inside the tool-call card, so one turn reads top to bottom:
   - Cost to add the robot's own head camera as a fourth stream: one more camera in `configs/sim/cameras` (the head
     D435 preset exists in P1). It renders about 0.1 s per capture at 848x480, so the sim slows by about the same as
     one existing camera (M9 measured about 0.09 s per render).
-- **(b) A browser 3D view (three.js, rotatable), rebuilt from `state.jsonl`: not built.**
-  - What it needs:
-    1. `state.jsonl` rows with `q[29]` and the root pose. These exist at 10 Hz, but the UI server drops `q` from
-       `/api/state` today, so add `?q=1`.
-    2. The object poses `objects{id: [x, y, z, qw, qx, qy, qz]}`. These exist.
-    3. G1 link meshes as glTF plus the kinematic tree (joint axes and offsets from the MJCF/URDF), exported once by a
-       script (about 2-4 MB of meshes after decimation).
-    4. Forward kinematics in JS (29 revolute joints, the same chain as `adapter/g1_kinematics.py`).
-    5. Boxes and cylinders for the cubes, buckets and table from the scene spec, served as JSON.
-  - Optional overlays: the grasp plan waypoints and the stage's target point (already in the `plan` / `generate`
-    stage numbers), and the perceived point cloud (needs perception-loop to save the points).
-  - Cost: about 2 days (an export script plus about 400 lines of JS; three.js vendored as one file, no build step).
-  - Risk: the mesh export from the SONIC USD asset, so MJCF meshes from the G1 description are the safer source.
+- **(b) A browser 3D view (three.js, rotatable), rebuilt from `state.jsonl`: built** (`ui/sim3d.py`,
+  `static/sim3d.js`; module README "3D simulation view").
+  - The `state.jsonl` rows needed nothing new: they already carry `root_pos`, `root_quat_wxyz`, `q[29]` and
+    `objects{id: [x, y, z, qw, qx, qy, qz]}` at 10 Hz (660 B per row on disk, measured on the recorded sort run
+    below), so old runs replay unchanged.
+  - Forward kinematics runs on the server, not in JS: MuJoCo `mj_kinematics` on the render module's model
+    (`configs/render.yaml`: G1 MJCF + Dex3 meshes), about 6 us per row, giving 30 body poses per row. It matches
+    `render.scene.fk_body_positions` to < 1e-5 m (test). The browser never sees joint angles or file paths.
+  - Meshes come from the compiled model, quantized (uint16 vertices, `AHM1`): 49 meshes, 5.67 MB in all, sent
+    once each, by mesh id (only drawn meshes: the allow-list). No mesh conversion step and no binary in git.
+  - The scene: `<run>/scene.json` (written by `run_episode.py` and the backfill), else the task layout of the run
+    name.
+  - three.js 0.160 from a configurable URL (CDN default; offline: a local copy, documented); a load failure shows a
+    message in the panel.
 
 ## 6. Built, measured, shown
 
@@ -275,6 +282,7 @@ chips). This run loaded the code before two refinements: the early DreamControl 
 1. Perception-loop lands: `last_stage_info` + camera `verify` stage; then the page shows the camera, mask, 3D chain
    and camera check with no UI change.
 2. Real-grasp lands: `finger_q` / `contacts` in the grasp stage; add `q_hand` to the telemetry for a closure plot.
-3. three.js view (section 5b), after 1 and 2, because it needs the same `state.jsonl` with `q`.
+3. three.js view (section 5b): built. Next: overlays (the stage's target point, grasp waypoints) and, once
+   real-grasp lands, the Dex3 finger joints in `state.jsonl` (the view draws fixed fingers until then).
 4. A per-turn "Visual Differencing" style picture pair (before / after, from the `world` camera at `skill_start` and
    `skill_result`). It is cheap: two `/api/frame` URLs, no new event.

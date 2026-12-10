@@ -8,7 +8,7 @@ import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 const $ = id => document.getElementById(id);
 const V = {
   cfg: null, live: false, frames: [], next: 0, k: -1, bodies: [], objects: {}, playing: false, followChat: true,
-  lastT: 0, pendingT: null, clockOffset: 0, lags: [], meshesLoaded: 0, meshesTotal: 0,
+  lastT: 0, pendingT: null, clockOffset: 0, lags: [], meshesLoaded: 0, meshesTotal: 0, fetching: false,
 };
 window.ahStats = window.ahStats || {};
 window.ahStats.sim3d = { lags: [], rows: 0, row_bytes: null, frames_bytes: 0, mesh_bytes: 0, first_frame_ms: null };
@@ -75,24 +75,36 @@ function indexAt(key, value) {      // last frame with frame[key] <= value
   return ans;
 }
 
+// Frames from V.next on. One request at a time: a slow page must not ask twice for the same rows (the live poll timer
+// keeps firing while a fetch is in flight), and only the next contiguous row is kept.
 async function fetchFrames() {
+  if (V.fetching) return 0;
+  V.fetching = true;
+  try { return await fetchFramesOnce(); } finally { V.fetching = false; }
+}
+
+async function fetchFramesOnce() {
   const r = await fetch("/api/sim3d/frames?start=" + V.next);
   if (!r.ok) return 0;
   const txt = await r.text();
   const d = JSON.parse(txt);
   const now = Date.now() / 1000 + V.clockOffset;
   window.ahStats.sim3d.frames_bytes += txt.length;
+  if (d.n_rows < V.next) { V.frames = []; V.next = 0; V.k = -1; return 0; }   // state.jsonl rewritten (a rerun): start over
+  let added = 0;
   for (const f of d.frames) {
-    V.frames.push(f);
+    if (f.k !== V.frames.length) continue;
+    V.frames.push(f); added++;
     if (V.live && V.historyDone && f.tw) {  // the rows read at start are history, not latency samples
-      const lag = Math.round((now - f.tw) * 1000);
-      V.lags.push(lag); window.ahStats.sim3d.lags.push({ k: f.k, lag_ms: lag });
+      // lag_ms: row written -> page has it; server_ms: row written -> server sent it (file poll + FK)
+      const lag = Math.round((now - f.tw) * 1000), srv = d.t_send ? Math.round((d.t_send - f.tw) * 1000) : null;
+      V.lags.push(lag); window.ahStats.sim3d.lags.push({ k: f.k, lag_ms: lag, server_ms: srv });
     }
   }
   if (d.frames.length && window.ahStats.sim3d.first_frame_ms === null) window.ahStats.sim3d.first_frame_ms = Math.round(performance.now());
-  V.next = d.next;
+  V.next = V.frames.length;
   window.ahStats.sim3d.rows = V.frames.length;
-  return d.frames.length;
+  return added;
 }
 
 async function init() {
