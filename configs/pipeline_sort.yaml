@@ -11,10 +11,10 @@ agent:
   provider: replay          # replay (case sort_001) | claude | claude_cli | ... (any registered provider)
   provider_kwargs: {}
   overrides:                # dotted configs/agent/agent.yaml overrides: the sort deployment
-    - registry_profile=all_skills
-    - max_steps=10                      # 6 steps (+ room for inserted approach steps); the default stays 6
-    - executable_skills=[place]         # place (status planned) runs with the engineered executor; its text is unchanged
-    - extra_accepts={pick_side_table: [cube], place: [bucket]}   # the sort scene's classes (as loop.yaml extra_accepts)
+    - "registry_profile=all_skills"
+    - "max_steps=10"                    # 6 steps (+ room for inserted approach steps); the default stays 6
+    - "executable_skills=[place]"       # place (status planned) runs with the engineered executor; its text is unchanged
+    - "extra_accepts={pick_side_table: [cube], place: [bucket]}"   # the sort scene's classes (as loop.yaml extra_accepts)
 perception:
   backend: gt               # privileged simulator state (stated in every result); a live backend needs Isaac + bwrap
   overrides: []
