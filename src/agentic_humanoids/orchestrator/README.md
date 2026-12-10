@@ -288,7 +288,11 @@ rt = pipe.runtime(); execute_instruction("Press the button and then dance", None
 `"package.module:factory"`), `perception.backend` (`gt` | `oracle` | `hybrid` | `learned` | `hsv_ransac`; anything but
 `gt` installs the live Isaac RTX torso camera, run under `AH_ISOLATE=bwrap`) and `motion.source` (`auto` | `bank` | `ik` |
 `api1`, live generation over HTTP). `scripts/orchestrator/run_full_pipeline.sh <gpu>` starts the API-1 service and runs
-`run_nl_demo.py` with `configs/pipeline_full.yaml`.
+`run_nl_demo.py` with `configs/pipeline_full.yaml`. `task` picks the runtime: `button` (default) or `pick` / `sort`
+(the pick runtime on a `configs/orchestrator_pick.yaml` task scene, `pick.task_id` default `t083` / `t200_sort`,
+`pick.layout`, `pick.overrides`; API-3 through `pick.instruction.make_pick_instruction_runtime`). `configs/pipeline_sort.yaml`
+is the sort in plan mode: the replayed (or live) agent returns one 6-step plan, with the sort's agent overrides
+(`executable_skills=[place]`, cube / bucket classes, `max_steps=10`).
 `ExecutionResult.metrics`: `success, mpjpe_l_mm, mpjpe_g_mm, ee_err_world_mm_at_contact, ee_err_pelvis_mm,
 min_ee_target_dist_mm, fell, duration_s` (+ `tracking_err_mm, depth_err_mm, lateral_err_mm, drift_mm, predicted_error_mm,
 pre_ik_error_mm, max_travel_mm, approach_iterations, warp_swaps, ee_err_true_mm_at_contact, depth_err_true_mm,
@@ -669,7 +673,7 @@ and every retry is a `{"event": "retry", "attempt": k}` row in the state log. Pe
 | `isaac_runtime.py` | SONIC + button wall + in-loop detector (GPU); last tracked reference frame (`reference_frame`); run video (`RunVideoMixin`) |
 | `video.py` | run videos of the Isaac runtimes: `make_video_session`, `runtime_video` (opt-in, perception-safe), `RunVideoMixin` (`start_video` / `set_video_label` / `add_video_overlay` / `stop_video`; `video_frame_index()` and `video` start / stop UI events) |
 | `skill_executors.py` | registry of skill executors: a new skill plugs into API-2 / API-3 with `register_skill_executor` |
-| `pipeline.py` | `configs/pipeline.yaml` -> wired API-3 runtime: agent provider, perceiver (gt or live camera), motion source |
+| `pipeline.py` | `configs/pipeline.yaml` (`configs/pipeline_sort.yaml`) -> wired API-3 runtime: task (button / pick / sort), agent provider, perceiver (gt or live camera), motion source |
 | `live_perception.py` | API-3 perceiver on live Isaac RTX torso-camera frames (perception backends; bwrap); `make_c3p_runtime` (C3p: fiducial in view, capture retries, `orch.extra["c3p"]` handles) |
 | `fakes.py` | kinematic test double + synthetic press clip (CPU) |
 | `metrics.py` | press metrics, error decomposition, Wilson CI |

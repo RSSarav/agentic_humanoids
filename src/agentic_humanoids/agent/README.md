@@ -38,7 +38,14 @@ Reachability is an injected callback `AgentDriver(provider, reachability=lambda 
 ## Policies
 * Ambiguity: `ambiguity_policy: ask` (default) -> `CLARIFICATION` + `AMBIGUOUS_INSTRUCTION`; `pick_nearest` -> nearest candidate chosen and an assumption recorded (`AgentResult.assumptions`, `TaskResult.provenance.extra["assumptions"]`).
 * Replan: at most `max_replans` (1) per task, only if a failed step is retryable; the model gets a structured `FailureRecord`. `AgentDriver.run(..., failures=[...], replans_used=n)`.
-* Plan-only: a plan whose skill is not executable today (`place` is not in skills.yaml; `kick_ball`/`sit` are unsupported) validates and grounds but the dry-run pipeline does not execute it.
+* Plan-only: a plan whose skill is not executable today (`place`, `return_to_ready`, `shift_stance` are catalogue entries with status `planned`; `kick_ball`/`sit` are unsupported) validates and grounds but the dry-run pipeline does not execute it, unless the deployment runs the skill (`executable_skills`, below).
+* Collective reference (validation stage 4): when a clause names the object's class in the plural (the class or a `class_synonyms` word + a `plural_suffixes` ending: "the cubes", "the bins") and the plan runs the step's skill on every matching object, the step is not ambiguous and its id is kept as written (also under `pick_nearest`). A plural with only some of the objects, or a singular, is still ambiguous.
+
+## Deployment settings and the sort plan (ticket G1)
+A deployment changes what the agent may do through `configs/agent/agent.yaml` keys, applied by `AgentDriver` with `AgentRegistry.for_deployment(executable_skills, extra_accepts)`; the catalogue and every text the agent sees stay as they are:
+* `executable_skills`: `planned` catalogue skills this deployment runs (the orchestrator has their executor kind). `AgentSkill.executable` becomes True (`deployment_executable`); the status ("Status: planned." in the tools), description and semantics are unchanged. Unknown or `unsupported` ids raise.
+* `extra_accepts`: scene classes a deployment adds to a skill's `accepts_classes` (the same idea as `configs/agent/loop.yaml` `tools.extra_accepts` for the loop tools); the plan catalogue text of that deployment lists them.
+* The sort (`configs/pipeline_sort.yaml` `agent.overrides`): `registry_profile=all_skills`, `max_steps=10` (the default stays 6), `executable_skills=[place]`, `extra_accepts={pick_side_table: [cube], place: [bucket]}`. With it, "Sort the cubes into the buckets by colour." is one 6-step `plan_sequence` (pick / place per cube) that validates with every id intact and executes. The golden case `sort_001` (scene `sort_bins`: the gt scene graph of the `t200_sort` scene, layout 0) carries the same list in `agent_overrides` (`GoldenCase.agent_overrides`, applied by `run_case`), and its request is in `cassettes/provider_contract.jsonl`; `tests/unit/test_agent_sort_plan.py` replays it by case and by hash.
 
 ## play_motion (155): object-less skill, clip named in `motion`
 `play_motion` (`target_kind: named_clip` in `skills.yaml`, `accepts_classes: []`, `requires: [standing]`, no effects, status `experimental`) plays one of the 13 shipped SONIC clips. The model emits `{"skill_id": "play_motion", "object_id": null, "motion": "<clip>"}` in `plan_sequence`; never coordinates. Rules:
@@ -134,7 +141,7 @@ enabled `reachable($obj)` provider before any step whose object the reachability
 later reachability stage skips steps an earlier walk made reachable. Nothing changes when no such skill is enabled.
 
 ## Golden fixtures (`tests/data/agent_golden/`)
-`scenes/*.scene_graph.json`, `cases/<case_id>.json` (119 cases; one JSON per file; `expected` separate from `replay_response`; `registry_profile`; `pipeline_expect`; fault-injection cases), `registry_profiles.yaml`, `cassettes/provider_contract.jsonl` (hash cassette), `golden_tools/*.json`, plus `tests/data/agent_golden.jsonl` index.
+`scenes/*.scene_graph.json`, `cases/<case_id>.json` (120 cases; one JSON per file; `expected` separate from `replay_response`; `registry_profile`; `pipeline_expect`; fault-injection cases), `registry_profiles.yaml`, `cassettes/provider_contract.jsonl` (hash cassette), `golden_tools/*.json`, plus `tests/data/agent_golden.jsonl` index.
 Regenerate: `scripts/agent/gen_golden.py`, then `scripts/agent/record_cassette.py`, `scripts/agent/gen_tool_goldens.py`.
 Caution: `gen_golden.py` rewrites `cases/` and `scenes/` from scratch but does not author `attr_013`, `multi_006` and the scene `table_red_ball_basket` (and their index lines in `agent_golden.jsonl`); after running it, restore those from git or they are lost.
 
@@ -146,7 +153,7 @@ Caution: `gen_golden.py` rewrites `cases/` and `scenes/` from scratch but does n
 ```
 
 ## Configs read
-`configs/agent/agent.yaml` (`registry_profile`, `ambiguity_policy`, `coordinate_source`, `expose_select_skill`, `max_steps`, `max_replans`, `repair_rounds`, `temperature`, `model`, `prompt_path`, `min_visible_fraction`, `spatial_tolerance_m`, `unknown_reachability`, `blocked_classes`, lexicon lists, `paths`), `configs/agent/prompts/v1.md`, `configs/agent/motions.yaml`, `configs/agent/loop.yaml` + `configs/agent/prompts/loop_v1.md` (loop mode), `configs/skills.yaml` (`agent`, `semantics`, `predicates`). (`configs/agent/example.yaml` is a template stub, not read by the module.)
+`configs/agent/agent.yaml` (`registry_profile`, `ambiguity_policy`, `coordinate_source`, `expose_select_skill`, `max_steps`, `max_replans`, `repair_rounds`, `temperature`, `model`, `prompt_path`, `min_visible_fraction`, `spatial_tolerance_m`, `unknown_reachability`, `auto_approach`, `motion_prompt_skills`, `executable_skills`, `extra_accepts`, `blocked_classes`, lexicon lists incl. `class_synonyms` / `plural_suffixes`, `paths`), `configs/agent/prompts/v1.md`, `configs/agent/motions.yaml`, `configs/agent/loop.yaml` + `configs/agent/prompts/loop_v1.md` (loop mode), `configs/skills.yaml` (`agent`, `semantics`, `predicates`). (`configs/agent/example.yaml` is a template stub, not read by the module.)
 Provider choice for API-3 is not in `agent.yaml`: it is `AgentCallConfig.provider` / `provider_kwargs` in `src/agentic_humanoids/orchestrator/execute_instruction.py`, built with `make_provider`.
 
 ## Closed tool loop (M0f, CPU prototype)

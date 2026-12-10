@@ -234,7 +234,7 @@ registered with `orchestrator.executors.register_executor_kind`. Ids without an 
 needs the skill in `configs/skills.yaml`). `orchestrator.world.world_state(sim, prev)` builds a `schemas.WorldState`
 (objects, containers, which hand holds what; simulator ground truth) between skills. The scripted colour sort (plan M5,
 `orchestrator.pick.sort.run_scripted_sort`, `scripts/orchestrator/sort_run.py`) runs pick -> place -> ready per cube. The whole pipeline is wired
-from `configs/pipeline.yaml` by `orchestrator.pipeline.build_pipeline` (see [getting_started](../getting_started.md#6-the-whole-pipeline-end-to-end)).
+from `configs/pipeline.yaml` (`task: button | pick | sort`; the sort in plan mode: `configs/pipeline_sort.yaml`) by `orchestrator.pipeline.build_pipeline` (see [getting_started](../getting_started.md#6-the-whole-pipeline-end-to-end)).
 
 ## Limitations
 

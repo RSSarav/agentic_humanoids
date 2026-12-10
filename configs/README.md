@@ -8,6 +8,7 @@ This README is drafted from each file's own docstring or header comment (`script
 |---|---|
 | `demo_e2e.yaml` | Storyboard of the end-to-end presentation video (internal/results/demo_e2e.mp4). Built by: |
 | `pipeline.yaml` | API-3 pipeline switches (`orchestrator.pipeline`): agent provider, perception backend, motion source. |
+| `pipeline_sort.yaml` | The 3-colour sort through API-3 in plan mode (`task: sort`, `t200_sort` layout 0, replayed case `sort_001`; the sort's agent overrides: all_skills, `max_steps=10`, `executable_skills=[place]`, cube / bucket classes). |
 | `pipeline_full.yaml` | Everything live: Claude agent (`claude-fable-5-2`), oracle perception on the live torso camera, live API-1. |
 | `demo_nl_skills.yaml` | End-to-end skills demo: golden cases run through API-3 by `scripts/orchestrator/run_nl_demo.py`, and the button pose. |
 | `demo_v1.yaml` | Storyboard of the first simulation demo video (issue 120, draft v1). Built by: |

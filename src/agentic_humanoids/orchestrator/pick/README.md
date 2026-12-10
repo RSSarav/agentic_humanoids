@@ -88,7 +88,7 @@ plan-only fixture is `multi_001`. For the executed 083 the engineering `place` i
 | `fakes.py` | `KinematicPickRuntime` (CPU stand-in, same interface) |
 | `execute.py` | API-2 pick / place, diagnostics, failure classification, run directories |
 | `failure.py` | the structured error of a failed pick (`pick_failure_error`, `attach_limits`): what the agent sees, section "What the agent sees when a pick fails" |
-| `instruction.py` | API-3 perceivers, agent registry (place executable), `make_pick_instruction_runtime` |
+| `instruction.py` | API-3 perceivers (sort buckets reachable: `sort_bucket_ids`), agent overrides (`agent_overrides`: all_skills, `executable_skills=[place]` when placing; no in-process patch), `make_pick_instruction_runtime` (the call's provider, default replay) |
 
 Scripts: `scripts/orchestrator/pick_run.py` (seeded grids, rows.jsonl + summary.json with Wilson CIs; `--set` overrides
 recreate earlier settings), `pick_report.py` (markdown tables), `pick_compare.py` (old-vs-new table, grasp-point errors

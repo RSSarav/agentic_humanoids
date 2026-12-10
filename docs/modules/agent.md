@@ -40,6 +40,11 @@ instruction + SceneGraph -> tools generated from the skill registry -> prompt (c
   text), `agent.enabled` (the one p0 switch), `semantics` (requires, effects, accepted classes, tool arguments) and the
   top-level `predicates` vocabulary. `configs/skill_semantics.yaml` is gone; there is no built-in fallback list. Profiles: `p0` (agent-enabled skills: `press_button`, `press_button_stand`, `play_motion`) and
   `all_skills`.
+* Deployment settings (G1; `configs/agent/agent.yaml`): `executable_skills` (planned catalogue skills the deployment
+  runs, e.g. the sort's `place`; status and tool text unchanged) and `extra_accepts` (classes added to a skill's
+  `accepts_classes`), applied by `AgentRegistry.for_deployment`. A clause naming a class in the plural ("the cubes";
+  `class_synonyms` + `plural_suffixes`) is a collective reference: a plan acting on every such object is not ambiguous
+  and keeps its ids. The sort's plan mode is `configs/pipeline_sort.yaml`; golden case `sort_001` replays its 6 steps.
 * `play_motion` (155) takes no object: its step names a SONIC example clip in `motion` (enum from
   `configs/agent/motions.yaml`), `object_id` stays null, and grounding builds
   `SkillRequest(skill_id="play_motion", options={"clip": motion})`. A missing or unknown clip, an object on

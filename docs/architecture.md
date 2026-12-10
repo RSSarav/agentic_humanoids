@@ -559,6 +559,12 @@ compares the agent view, every plan/loop tool text (the Isaac sort profile inclu
 frozen snapshot of main before G1 (`tests/fixtures/agent/g1_main_snapshot.json`); the only differences are the
 documented ones in `src/agentic_humanoids/orchestrator/README.md` ("Which file decides the executor").
 
+Unblocking the agent for the sort (G1 acceptance) changes no catalogue text either: a deployment lists in
+`configs/agent/agent.yaml` overrides the `planned` skills it runs (`executable_skills`) and the scene classes it adds
+(`extra_accepts`); "the cubes" in the instruction is a collective reference, so validation keeps every id. With
+`configs/pipeline_sort.yaml` (`task: sort`) the replayed case `sort_001` is one 6-step `plan_sequence` that validates
+and runs through API-3 on the pick runtime (`tests/unit/test_agent_sort_plan.py`).
+
 ## 12. Learning map: where to read first
 
 This is a route through the code in pipeline order. For each stage, read the files in the order given, with the
