@@ -32,7 +32,9 @@
 #           the LLM): accepts_classes (scene-graph class_name values; "*" = any; [] = the step takes no object),
 #           requires / effects (predicates of the vocabulary below; effects: !name = remove), arguments (JSON-schema
 #           properties of the loop tool: an object-less skill's only arguments, or an object skill's optional "how"
-#           choices; {} = an object-less tool without arguments), arguments_required (the tool schema's "required",
+#           choices; {} = an object-less tool without arguments; the optional `motion_prompt` of a generated skill is the
+#           agent's text for DreamControl (wave6): offered only with loop tools.motion_prompt, its skills are exactly the
+#           target skills of configs/motiongen/prompt.yaml), arguments_required (the tool schema's "required",
 #           default every argument; object-less skills only), deployment_only (visible only when a deployment enables
 #           it, never through the all_skills profile).
 version: 2
@@ -85,6 +87,8 @@ skills:
       accepts_classes: [button]
       requires: [standing, hand_free, "visible($obj)", "reachable($obj)"]
       effects: ["pressed($obj)"]
+      arguments:                 # optional "how" choice of the loop tool (wave6: offered only with loop tools.motion_prompt)
+        motion_prompt: {type: string, minLength: 1, maxLength: 200, description: "Optional. One short sentence, written like a motion caption, describing HOW the body should move for this press, e.g. 'a person stands in place, gently touches a small object with the right hand'. DreamControl generates the motion from this text instead of its default one; WHERE the hand goes still comes from the button. Only used when the motion is generated live. Omit for the default text."}
 
   press_button_stand:
     status: supported
@@ -113,6 +117,8 @@ skills:
       accepts_classes: [button]
       requires: [standing, hand_free, "visible($obj)", "reachable($obj)"]
       effects: ["pressed($obj)"]
+      arguments:                 # optional "how" choice of the loop tool (wave6: offered only with loop tools.motion_prompt)
+        motion_prompt: {type: string, minLength: 1, maxLength: 200, description: "Optional. One short sentence, written like a motion caption, describing HOW the body should move for this press, e.g. 'a person stands in place, gently touches a small object with the right hand'. DreamControl generates the motion from this text instead of its default one; WHERE the hand goes still comes from the button. Only used when the motion is generated live. Omit for the default text."}
 
   reach:
     status: experimental
@@ -221,6 +227,7 @@ skills:
       effects: ["holding($obj)"]
       arguments:                 # optional "how" choices of the loop tool (an object skill's arguments are never required)
         hand: {type: string, enum: [left, right], description: "Which hand grasps (robot's left = +y). Omit to let the skill choose the hand on the object's side. The hand that holds the object also places it."}
+        motion_prompt: {type: string, minLength: 1, maxLength: 200, description: "Optional. One short sentence, written like a motion caption, describing HOW the body should move for this pick, e.g. 'a person stands in place, reaches out with the right hand and grabs the cup from the side'. DreamControl generates the reach from this text instead of its default one; WHERE the hand goes still comes from the object. Only used when the reach is generated live; the result's motion.text shows the text DreamControl got and motion.prompt_applied whether it was yours. Omit for the default text."}
 
   pick_top_table:
     status: experimental
@@ -272,6 +279,8 @@ skills:
       accepts_classes: [ball, mug, bottle, box]
       requires: [standing, hand_free, "visible($obj)"]
       effects: ["holding($obj)"]
+      arguments:                 # optional "how" choice of the loop tool (wave6: offered only with loop tools.motion_prompt)
+        motion_prompt: {type: string, minLength: 1, maxLength: 200, description: "Optional. One short sentence, written like a motion caption, describing HOW the body should move for this pick, e.g. 'a person stands in place, reaches out with the right hand and grabs the cup from the side'. DreamControl generates the reach from this text instead of its default one; WHERE the hand goes still comes from the object. Only used when the reach is generated live; the result's motion.text shows the text DreamControl got and motion.prompt_applied whether it was yours. Omit for the default text."}
 
   play_motion:
     status: experimental

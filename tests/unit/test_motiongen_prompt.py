@@ -29,7 +29,8 @@ class TextEngine(StubEngine):
     ("   ", "press_button_stand", None, "empty"),
     ("x" * 201, "press_button_stand", None, "too_long"),
     ("press\x00it", "press_button_stand", None, "not_printable"),
-    (PROMPT, "pick_side_table", None, "skill_takes_no_prompt"),
+    (PROMPT, "pick_top_table", None, "skill_takes_no_prompt"),
+    (PROMPT, "free_motion", None, "skill_takes_no_prompt"),        # its prompt is MotionRequest.text
     (PROMPT, "press_button_stand", "bank_only", "prompt_needs_live_generation"),
 ])
 def test_bad_prompts_are_invalid_requests(raw, skill, mode, reason):
@@ -42,6 +43,8 @@ def test_prompt_is_normalised_and_optional():
     assert request_prompt({"prompt": "  a person\n presses   a button "}, "press_button") == "a person presses a button"
     assert request_prompt({}, "press_button") is None and request_prompt(None, "pick_ground") is None
     assert load_prompt_config()["max_chars"] == 200
+    for sk in ("pick_side_table", "pick_ground"):                 # wave6: the pick reach takes the agent's text too
+        assert request_prompt({"prompt": PROMPT}, sk, "live") == PROMPT
 
 
 def test_live_request_samples_with_the_prompt(cfg):  # noqa: F811
@@ -61,7 +64,7 @@ def test_prompt_is_refused_before_sampling(cfg):  # noqa: F811
     m = LoadedModels(engine=eng)
     for req in (_req([0.30, -0.15, 1.0], options={"prompt": PROMPT, "mode": "bank_only"}),
                 _req([0.30, -0.15, 1.0], options={"prompt": 7}),
-                _req([0.45, -0.2, 0.8], skill_id="pick_side_table", options={"prompt": PROMPT})):
+                _req([0.45, -0.2, 0.8], skill_id="pick_top_table", options={"prompt": PROMPT})):
         r = generate_motion(req, models=m, cfg=cfg)
         assert r.state.value == "FAILED" and r.error.code.value == "INVALID_REQUEST", r.error
         assert r.error.detail["field"] == "options.prompt"

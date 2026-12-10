@@ -42,6 +42,11 @@ DISPATCH_CHANGES = {
     "return_to_ready": {"kind": ["ready", SNAP["ready"]]},   # the ready numbers are now the kind's catalogue params
 }
 
+#: wave6 (live DreamControl + the agent's text): the generated target skills declare the optional `motion_prompt` loop
+#: argument in semantics.arguments. It is offered only with loop tools.motion_prompt (off by default and in the recorded
+#: Isaac sort profile), so every tool text below is unchanged; only the registry's `arguments` field differs.
+MOTION_PROMPT_SKILLS = ("press_button", "press_button_stand", "pick_side_table", "pick_ground")
+
 
 def _plain(x):
     return json.loads(json.dumps(x, default=str))
@@ -100,6 +105,10 @@ def test_agent_view_equals_main_before_g1():
     assert sorted(set(now) - set(extra)) == sorted(before)
     for sid in before:
         diff = {f: (now[sid][f], before[sid][f]) for f in before[sid] if _plain(now[sid][f]) != before[sid][f]}
+        if sid in MOTION_PROMPT_SKILLS:                          # documented (wave6): + the motion_prompt argument
+            now_args, before_args = diff.pop("arguments")
+            assert set(now_args) == set(before_args or {}) | {"motion_prompt"}, (sid, now_args)
+            assert {k: v for k, v in now_args.items() if k != "motion_prompt"} == (before_args or {}), sid
         if sid in ("place", "return_to_ready", "shift_stance"):   # documented: now catalogue entries (in_registry True)
             assert diff == {"in_registry": (True, False)}, (sid, diff)
         else:
@@ -164,3 +173,30 @@ def test_dispatch_outcomes_equal_main_except_the_documented_changes():
             s, e = validate_request(req)
             row[tag] = [s, None if e is None else e.code.value, None if e is None else (e.detail or {}).get("reason")]
         assert row == {**before, **DISPATCH_CHANGES.get(sid, {})}, sid
+
+
+def test_motion_prompt_argument_matches_the_prompt_allow_list_and_is_off_by_default():
+    """wave6: the catalogue's `motion_prompt` arguments are the one list of skills whose DreamControl text the agent may
+    write; it equals the target skills of configs/motiongen/prompt.yaml (API-1's allow-list), and its limits are
+    API-1's. The loop tools offer it only with tools.motion_prompt."""
+    from agentic_humanoids.agent.tools import MOTION_PROMPT_ARG
+    from agentic_humanoids.motiongen.prompt import load_prompt_config
+
+    cat = load_catalogue()
+    declared = sorted(sid for sid, sp in cat.skills.items() if MOTION_PROMPT_ARG in (sp.semantics.arguments or {}))
+    pc = load_prompt_config()
+    assert declared == sorted(MOTION_PROMPT_SKILLS) == sorted(pc["skills"])
+    for sid in declared:
+        arg = cat.skills[sid].semantics.arguments[MOTION_PROMPT_ARG]
+        assert arg["type"] == "string" and arg["maxLength"] == pc["max_chars"] and cat.skills[sid].motion is not None
+        assert sid not in (cat.skills[sid].semantics.arguments_required or [])
+    g = FakeSortExecutor().perceive()
+    reg = load_agent_registry("all_skills")
+    off = derive_tools(reg, g, _isaac_sort_tools_cfg())
+    assert all(MOTION_PROMPT_ARG not in t.parameters["properties"] for t in off)
+    on = derive_tools(reg, g, _isaac_sort_tools_cfg().model_copy(update={"motion_prompt": True}))
+    pick = next(t for t in on if t.name == "pick_side_table")
+    assert sorted(pick.parameters["properties"]) == ["hand", "motion_prompt", "object_id"]
+    assert pick.parameters["required"] == ["object_id"]
+    place = next(t for t in on if t.name == "place")
+    assert MOTION_PROMPT_ARG not in place.parameters["properties"]          # engineered: nothing is generated
