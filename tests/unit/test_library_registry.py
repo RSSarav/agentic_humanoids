@@ -62,7 +62,7 @@ def test_derive_tools_uses_description_and_agent_parameters_only():
     assert set(d["properties"]) == {"phrase", "max_n"} and d["required"] == ["phrase"]  # min_score: config-fixed
     assert tools["detect"].description == lib.entries["detect"].description
     sim = {t.name for t in derive_tools(lib, "sim")}
-    assert "read_lidar" in sim and "locate" not in sim and "speaker" not in sim
+    assert "read_lidar" in sim and "speaker" in sim and "locate" not in sim  # sim: lidar twin + recorded speaker
     assert [t.name for t in derive_tools(lib, "real", ["locate", "detect"])] == ["locate", "detect"]  # enabled orders
 
 

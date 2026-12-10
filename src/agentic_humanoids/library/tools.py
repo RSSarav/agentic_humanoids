@@ -24,7 +24,7 @@ def is_tool(entry: Any, backend: str) -> bool:
         >>> from agentic_humanoids.library.schema import default_library
         >>> lib = default_library(); is_tool(lib.entries["locate"], "real"), is_tool(lib.entries["locate"], "sim")
         (True, False)
-        >>> is_tool(lib.entries["inspect"], "real"), is_tool(lib.entries["speaker"], "sim")
+        >>> is_tool(lib.entries["inspect"], "real"), is_tool(lib.entries["speaker"], "real")
         (False, False)
     """
     from agentic_humanoids.library.registry import get_backend
