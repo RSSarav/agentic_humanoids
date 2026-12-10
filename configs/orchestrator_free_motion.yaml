@@ -16,3 +16,19 @@ execution:                  # tracking (same values as configs/orchestrator_play
   lead_in_s: 1.0            # blend from the current pose into frame 0 of the reference
   extra_hold_s: 1.0         # hold the last frame; a fall in this window still counts
   max_extra_s: 10.0         # sim budget = clip duration + lead-in + hold + this
+validation:                 # scripts/orchestrator/free_motion_run.py (Isaac, clifford); not read by the skill itself
+  task: t_sort_probe        # configs/orchestrator_pick.yaml task: table + 3 cubes + basket (the sort scene), IsaacPickRuntime
+  layout: 0
+  spawn_xy_yaw: [-1.2, 0.0, 0.0]   # 0.7 m further back than the pick spawn, so whole-body motions stay clear of the table
+  settle_s: 1.0             # standing hold after each reset, before the free_motion call
+  prompts:                  # 5 prompts of the M0e probe set (configs/motiongen/free_motion_probe.yaml), in place
+    - a person waves with the right hand
+    - a person bows
+    - a person raises both arms above the head
+    - a person claps their hands
+    - a person squats down and stands back up
+  seeds: [0, 1, 2]          # SkillRequest.seed: the API-1 sampling seed and the spawn perturbation (seed 0 nominal)
+  video_seeds: [0]          # Isaac RTX video for these seeds (one per prompt)
+  agent_instruction: "Wave with your right hand."
+  agent_seed: 0
+  agent_loop_set: ["tools.skills=[pick_side_table,place,free_motion]"]   # configs/agent/loop.yaml overrides (free_motion is opt-in)

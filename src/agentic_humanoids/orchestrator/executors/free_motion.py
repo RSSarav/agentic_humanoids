@@ -78,16 +78,40 @@ class ExecCfg(BaseModel):
     max_extra_s: float = Field(10.0, ge=0)
 
 
+class ValidationCfg(BaseModel):
+    """Isaac validation matrix of ``scripts/orchestrator/free_motion_run.py`` (not read by the skill).
+
+    Example:
+        >>> ValidationCfg().seeds, ValidationCfg().video_seeds
+        ([0, 1, 2], [0])
+    """
+
+    model_config = ConfigDict(extra="forbid")
+    task: str = "t_sort_probe"
+    layout: int = 0
+    spawn_xy_yaw: tuple[float, float, float] = (-1.2, 0.0, 0.0)
+    settle_s: float = Field(1.0, ge=0)
+    prompts: list[str] = Field(default_factory=lambda: ["a person waves with the right hand"])
+    seeds: list[int] = Field(default_factory=lambda: [0, 1, 2])
+    video_seeds: list[int] = Field(default_factory=lambda: [0])
+    agent_instruction: str = "Wave with your right hand."
+    agent_seed: int = 0
+    agent_loop_set: list[str] = Field(default_factory=list)
+
+
 class FreeMotionConfig(ConfigModel):
     """``configs/orchestrator_free_motion.yaml``.
 
     Example:
         >>> FreeMotionConfig(config_version=1).execution.max_extra_s
         10.0
+        >>> len(load_free_motion_config().validation.prompts)
+        5
     """
 
     api1: Api1Cfg = Field(default_factory=Api1Cfg)
     execution: ExecCfg = Field(default_factory=ExecCfg)
+    validation: ValidationCfg = Field(default_factory=ValidationCfg)
 
 
 def load_free_motion_config(overrides: list[str] | None = None) -> FreeMotionConfig:
