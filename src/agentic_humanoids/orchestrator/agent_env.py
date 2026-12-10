@@ -220,8 +220,12 @@ class SkillToolEnv:
         """Emit the ``sensor_call`` that ``build(run_folder)`` returns (inline in the tool's chat card); never raises.
 
         Example:
-            >>> e = SkillToolEnv.__new__(SkillToolEnv); e.events = None; e._sensor_call(lambda rd: 1/0) is None
-            True
+            >>> from types import SimpleNamespace
+            >>> from agentic_humanoids.common.events import EventEmitter, MemorySink
+            >>> e = SkillToolEnv.__new__(SkillToolEnv); em = EventEmitter(MemorySink(), "r")
+            >>> e.runtime, e.run_dir = SimpleNamespace(extra={"events": em}), None
+            >>> e._sensor_call(lambda rd: 1 / 0), em.errors[-1]                  # a failing builder never breaks the tool
+            (None, 'sensor_call: ZeroDivisionError: division by zero')
         """
         em = self.events
         if em is None:
