@@ -518,11 +518,12 @@ def size_check(g: GraspTarget, points_w: np.ndarray, meta: ObjectMeta | None, cf
         >>> g = make_grasp_target("cube_red", "cube", "box", [0.6, 0.0, 0.91], 0.96, 0.86, 0.0, TabletopConfig(reachability=False), Pose())
         >>> m = ObjectMeta(class_name="cube", shape="box", extents=[0.06, 0.06, 0.1])
         >>> pts = np.c_[np.random.default_rng(0).uniform(-0.03, 0.03, (50, 2)) + [0.6, 0.0], np.full(50, 0.96)]
-        >>> size_check(g, pts, m, TabletopConfig()), size_check(g, pts * [1, 1, 0] + [0, 0, 0.86], m, TabletopConfig())
+        >>> on = TabletopConfig(size_gate=True)
+        >>> size_check(g, pts, m, on), size_check(g, pts * [1, 1, 0] + [0, 0, 0.86], m, on)
         (None, None)
         >>> low = make_grasp_target("x", "cube", "box", [0.6, 0.0, 0.86], 0.87, 0.86, 0.0, TabletopConfig(reachability=False), Pose())
-        >>> size_check(low, pts, m, TabletopConfig())
-        'height 0.010 m vs 0.100 m'
+        >>> size_check(low, pts, m, on), size_check(low, pts, m, TabletopConfig())  # off by default
+        ('height 0.010 m vs 0.100 m', None)
     """
     if not cfg.size_gate or meta is None:
         return None
