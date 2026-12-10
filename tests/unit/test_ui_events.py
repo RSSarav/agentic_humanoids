@@ -289,7 +289,11 @@ def test_skill_tool_env_pick_place_events_and_state(tmp_path):
     assert [(e.stage, e.status) for e in inner if e.kind == "skill_stage"][:3] == [("generate", "running"), ("generate", "ok"), ("track", "running")]
     kinds = [e.kind for e in inner]
     assert max(i for i, k in enumerate(kinds) if k == "skill_stage") < kinds.index("detector_status")
-    inner = [e for e in inner if e.kind != "skill_stage"]
+    # API-1 progress (generation_status: requested, then done) sits inside the call too, before the verdicts
+    gen = [e for e in inner if e.kind == "generation_status"]
+    assert [e.stage for e in gen] == ["requested", "done"], [e.stage for e in gen]
+    assert max(i for i, k in enumerate(kinds) if k == "generation_status") < kinds.index("detector_status")
+    inner = [e for e in inner if e.kind not in ("skill_stage", "generation_status")]
     assert [e.kind for e in inner] == ["skill_start", "detector_status", "skill_result"]
     sr = inner[-1]
     assert sr.skill == "pick_side_table" and sr.why["executor"] == "pick" and sr.why["motion_source"] == "stub"

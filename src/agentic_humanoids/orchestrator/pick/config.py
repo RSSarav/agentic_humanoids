@@ -19,20 +19,40 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 from agentic_humanoids.common.config import ConfigModel, load_config
 
-__all__ = ["PickConfig", "load_pick_config", "GraspCfg", "ReferenceCfg", "PickServoCfg", "PickApproachCfg", "CorrectiveStepCfg",
-           "PlaceCfg", "TaskCfg", "ScenesCfg", "SortCfg"]  # fmt: skip
+__all__ = ["PickConfig", "load_pick_config", "SourceCfg", "SourceSkillCfg", "GraspCfg", "ReferenceCfg", "PickServoCfg",
+           "PickApproachCfg", "CorrectiveStepCfg", "PlaceCfg", "TaskCfg", "ScenesCfg", "SortCfg"]  # fmt: skip
 
 
 class _Sub(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+class SourceSkillCfg(_Sub):
+    """Per-skill overrides of the pick motion source (``motion_source.per_skill.<skill>``; None = the source's value).
+
+    Example:
+        >>> SourceSkillCfg(num_candidates=2).timeout_s is None
+        True
+    """
+
+    num_candidates: int | None = Field(default=None, ge=1, le=32)
+    timeout_s: float | None = Field(default=None, gt=0)
+
+
 class SourceCfg(_Sub):
     """API-1 as the reference source (step 1 pick generation).
 
+    ``mode``: ``bank_only`` (pre-generated pick bank, the default), ``cache_first`` or ``live`` (DreamControl generates
+    the reach now; needs ``transport: http`` and a running API-1 service, or an in-process trajgen env). ``fallback``
+    (wave6): ``none`` (default) = a failed live / cache_first request fails the pick; ``bank_only`` = ONE re-request
+    from the pick bank when the error code is in ``fallback_on``. Every pick records which source served the clip
+    (``provenance.extra.api1.source`` / ``.fallback``); there is no silent fallback.
+
     Example:
-        >>> SourceCfg().mode, SourceCfg().variant
-        ('bank_only', 'stand')
+        >>> SourceCfg().mode, SourceCfg().variant, SourceCfg().fallback, SourceCfg().takes_prompt
+        ('bank_only', 'stand', 'none', False)
+        >>> SourceCfg(mode="live", transport="http").takes_prompt
+        True
     """
 
     transport: Literal["library", "http"] = "library"
@@ -43,6 +63,33 @@ class SourceCfg(_Sub):
     num_candidates: int = 4
     start_offset_iters: int = 2
     retreat_m: float = 0.05
+    fallback: Literal["none", "bank_only"] = "none"
+    fallback_on: list[str] = Field(default_factory=lambda: ["SERVICE_UNAVAILABLE", "TIMEOUT", "GENERATION_FAILED",
+                                                            "NO_FEASIBLE_CANDIDATE", "INTERNAL"])
+    per_skill: dict[str, SourceSkillCfg] = Field(default_factory=dict)
+
+    def for_skill(self, skill_id: str) -> SourceCfg:
+        """This source with ``per_skill[skill_id]``'s ``num_candidates`` / ``timeout_s`` applied (wave6: a live pick under
+        load wants a small K and a long deadline; the bank ignores K).
+
+        Example:
+            >>> s = SourceCfg(per_skill={"pick_side_table": {"num_candidates": 2, "timeout_s": 1800}})
+            >>> s.for_skill("pick_side_table").num_candidates, s.for_skill("pick_side_table").timeout_s, s.for_skill("pick_ground").num_candidates
+            (2, 1800.0, 4)
+        """
+        o = self.per_skill.get(skill_id)
+        if o is None:
+            return self
+        return self.model_copy(update={k: v for k, v in o.model_dump().items() if v is not None})
+
+    @property
+    def takes_prompt(self) -> bool:
+        """True when the pick clip is generated (``live`` / ``cache_first``): only then can the agent's
+        ``motion_prompt`` reach DreamControl (the bank holds clips sampled with the profile's own text).
+
+        Example: see the class docstring.
+        """
+        return self.mode != "bank_only"
 
 
 class GraspIkCfg(_Sub):
@@ -441,6 +488,8 @@ class SortAgentCfg(_Sub):
     instruction: str = "Sort the cubes into the buckets by colour."
     loop_set: list[str] = Field(default_factory=list)
     notes: dict[str, str] = Field(default_factory=dict)
+    motion_prompt: Literal["auto"] | bool = "auto"  # wave6: the pick tool's motion_prompt argument; auto = offered when
+    #                                                 motion_source generates live (SourceCfg.takes_prompt); true / false
 
 
 class SortPerceptionCfg(_Sub):
