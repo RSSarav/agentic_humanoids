@@ -1,0 +1,103 @@
+# Top grasp of pick_stand (real.pick_top): the Inspire hand comes down on the object palm down, fingers forward, the
+# thumb on the side toward the robot and the index and middle fingers on the far side. real.pick_step tries it when the
+# side grasp (real.pick.grasp_geometry) refuses the object. Read by real.pick_top.load_pick_top_config.
+#
+# NOT MEASURED ON OUR HANDS: every length below is from Unitree's URDF (configs/real/inspire_hand_model.yaml and the
+# forward kinematics of scripts/real/tools/inspire_hand_model.py). No top grasp has been run on the robot.
+config_version: 1
+enabled: true
+# The top grasp is tried when the side grasp is refused for one of these reasons.
+after_side_refusals: [object_too_low, object_too_wide]
+
+# Motion: DreamControl's released Pick_Top_real1 clips, in the same bank under this skill id
+# (scripts/real/build_dc_pick_bank.py). Their hand rests 0.87-0.89 m above the floor (rubber-hand origin); over a
+# 0.90 m table it has to rest about 1.04 m, so the nearest clip may be this far from the hand target.
+bank_skill_id: pick_top_stand
+bank_max_distance_m: 0.25
+# The wrist at the contact frame must have its palm within this of straight down (clips: at most 2.6 deg).
+max_palm_tilt_deg: 6.0
+# Arm IK of a top grasp (real.pick_top_motion): the clip's whole hand path is moved onto the hand target with the
+# clip's wrist orientation kept, the move complete when the clip's reach phase starts. Where that leaves a hand point
+# over the table with less than gripper.table_clearance_m + approach_margin_m on the way in or back, or the held
+# object's bottom with less than pick.object_clearance_m + approach_margin_m on the way back, the approach is raised
+# by the shortfall (smoothed over approach_smooth_frames clip frames, 20 Hz, on each side), by at most
+# approach_max_raise_m. The way back is built from the approach, so the raise is computed up to approach_iters times.
+# What is still too low after that fails the export's table checks (real.pick.export_pick).
+# The clips move up to 0.027 m sideways and 0.018 m below their rest height in the 0.3 s before they rest (measured),
+# and the thumb, across the palm, comes down in front of the object's near face with millimetres to spare: from
+# where the thumb tip is descent_straight_m above the object's top, the hand is kept straight above where it rests.
+descent_straight_m: 0.03
+# The clips come down at 0.5 m/s and stop within one clip frame (20 Hz), and the exported grasp frame can be up to
+# one clip frame early (two roundings in real.pick.slowed_50hz): the way down ends at rest descent_rest_frames clip
+# frames before the contact frame and starts descent_lead_frames earlier (taken from the 10 still frames at the start
+# of every clip), which keeps its speed for the shortest way down in the bank (4 frames).
+descent_lead_frames: 4
+descent_rest_frames: 2
+approach_margin_m: 0.005
+approach_smooth_frames: 2
+approach_iters: 4
+approach_max_raise_m: 0.13
+shift_iters: 20                  # damped least-squares steps per frame
+shift_rot_weight_m: 0.1          # a rotation-matrix error of 1 weighs this many metres of position error
+shift_max_pos_err_m: 0.002       # worst frame; above either the hand target is refused as out of reach
+shift_max_rot_err_deg: 2.0
+
+# Hand geometry, right *_wrist_yaw_link frame (x along the hand, y = palm normal: down in this grasp).
+# Closing axis: the thumb tip and the index/middle fingertips close along the hand (from the URDF: the line between
+# them is 0.86-0.92 along x for openings of 0.04-0.10 m), so the object's size along the hand is what must fit.
+closing_axis_wrist: [1.0, 0.0, 0.0]            # from Unitree's URDF, not measured on our hands
+# Path of the point midway between the index and middle fingertips while they close, thumb across the palm:
+# [closing fraction of the joint range, x, y]. From Unitree's URDF, not measured on our hands. The fingertips come
+# down and back: 0.013 m below the wrist axis when open, at most 0.080 m.
+finger_pad_path_m:
+  - [0.00, 0.2852, 0.0132]
+  - [0.05, 0.2829, 0.0236]
+  - [0.10, 0.2792, 0.0335]
+  - [0.15, 0.2743, 0.0428]
+  - [0.20, 0.2682, 0.0514]
+  - [0.25, 0.2611, 0.0590]
+  - [0.30, 0.2530, 0.0656]
+  - [0.35, 0.2443, 0.0710]
+  - [0.40, 0.2349, 0.0751]
+  - [0.45, 0.2252, 0.0780]
+  - [0.50, 0.2153, 0.0794]
+  - [0.55, 0.2054, 0.0796]
+# Tip of the thumb across the palm while it bends: [closing fraction, x, y, z]. From Unitree's URDF, not measured on
+# our hands. Straight, the tip is 0.112 m below the wrist axis: the lowest point of the hand in this grasp. The
+# tripod and pinch stages stop at 0.6.
+thumb_pad_path_m:
+  - [0.0, 0.1668, 0.1123, 0.0402]
+  - [0.1, 0.1750, 0.1067, 0.0394]
+  - [0.2, 0.1824, 0.1002, 0.0385]
+  - [0.3, 0.1891, 0.0928, 0.0374]
+  - [0.4, 0.1947, 0.0848, 0.0362]
+  - [0.5, 0.1994, 0.0762, 0.0350]
+  - [0.6, 0.2030, 0.0672, 0.0336]
+# Hand envelope of the table check: the fingertips of these poses of inspire_hand_model.yaml (open: thumb out to the
+# side; open_opposed: the pre-shape, thumb across the palm), the two paths above (the finger path at each of the four
+# fingers) and the palm centre. These are link-frame origins: the fingers' own thickness is not in the URDF and is
+# left to gripper.table_clearance_m. The side grasp's box corners (pick.hand_points_open) are not used: a box puts
+# the thumb's depth under the fingertips, 0.12 m ahead of where the thumb is.
+envelope_poses: [open, open_opposed, closed]
+
+# Where the hand stops. Height: the lowest envelope point gripper.table_clearance_m + pick.table_margin_m above the
+# table, and the open fingers palm_gap_m above the object's top, whichever is higher. Along the hand: the object's
+# near face ahead of the straight thumb and its far face short of where the fingertips come down past its top
+# edge, by the same distance on both sides (less on the thumb's side when the fingers would otherwise not reach
+# min_finger_below_top_m below the top edge).
+palm_gap_m: 0.01
+# Smallest margins a plan may have (refused below them). They are what the URDF geometry leaves for a 0.07-0.10 m
+# cube, not what the robot's accuracy needs: the plan records the actual margins (plan.json grasp.top.margins).
+min_x_tolerance_m: 0.003          # thumb to near face, and fingertips to far top edge as they come down
+min_finger_below_top_m: 0.005     # how far below the top edge the fingertips meet the far face
+
+# Planning: as pick.grasp_tol_m / pick.refine_iters / pick.max_approach_raise_m. Tighter tolerance because the
+# margins are millimetres; no raising of the grasp (it would take the fingertips off the far face).
+grasp_tol_m: 0.002
+refine_iters: 3
+max_approach_raise_m: 0.0
+
+# Scripted grasp types (configs/real/hand_grasps.yaml) a top grasp can use: the thumb is across the palm before the
+# fingers close. real.grasp_library.select_grasp chooses by class and size; when its choice is not in this list
+# (power closes the four fingers first with the thumb out to the side, clamp needs both hands) the first one is used.
+grasp_types: [tripod, pinch]
