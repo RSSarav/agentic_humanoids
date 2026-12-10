@@ -44,6 +44,9 @@ instruction + SceneGraph -> tools generated from the skill registry -> prompt (c
   `configs/agent/motions.yaml`), `object_id` stays null, and grounding builds
   `SkillRequest(skill_id="play_motion", options={"clip": motion})`. A missing or unknown clip, an object on
   `play_motion`, or `motion` on another skill is `AGENT_INVALID_OUTPUT`.
+* `motion_prompt` (off by default; `motion_prompt_skills` in `configs/agent/agent.yaml`): for the listed skills a
+  `plan_sequence` step may carry one sentence on how to move. It becomes `SkillRequest.options["motion_prompt"]` and
+  replaces the skill's text in DreamControl's live generation; the target position still comes from the scene object.
 * `rotate_wrist` (wave2) is an object-less skill with semantic arguments (`configs/skills.yaml` `semantics.arguments`:
   `side` left/right, `axis` roll/pitch/yaw, and exactly one of `angle_deg` (relative) / `target_deg` (absolute joint
   angle), both -180..180; `arguments_required: [side, axis]`, the skill rejects both / neither angle with

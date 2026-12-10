@@ -1,0 +1,5 @@
+# Request text prompts of API-1 (MotionRequest.options.prompt, src/agentic_humanoids/motiongen/prompt.py).
+# A request prompt replaces the skill's own text (configs/skills.yaml motion.text) in the diffusion sampler; the spatial
+# hint built from the target is unchanged. Kept out of motiongen.yaml so the default config hash and cache keys stay.
+max_chars: 200                                   # longer prompts are refused (CLIP reads 77 tokens)
+skills: [press_button, press_button_stand]       # skills whose live pipeline takes a request prompt

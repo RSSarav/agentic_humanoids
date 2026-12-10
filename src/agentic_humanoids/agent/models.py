@@ -75,11 +75,16 @@ class Subgoal(AHModel):
 
     ``motion`` names a shipped clip and is used only by ``named_clip`` skills (``play_motion``, which takes no object);
     the validator rejects it on every other skill and rejects a missing/unknown clip on ``play_motion``.
+    ``motion_prompt`` is the agent's own text for the motion generator (HOW to move; the target position still comes
+    from the scene object): only on skills in ``AgentConfig.motion_prompt_skills``, rejected elsewhere.
 
     Example:
         >>> Subgoal(step_id="s2", skill_id="place", object_id="basket_1", depends_on=["s1"]).slow_down_factor
         1.0
         >>> Subgoal(step_id="s1", skill_id="play_motion", motion="squat_001__A359").object_id is None
+        True
+        >>> Subgoal(step_id="s1", skill_id="press_button_stand", object_id="box_1",
+        ...         motion_prompt="a person stands in place, touches a small object").motion is None
         True
     """
 
@@ -87,6 +92,7 @@ class Subgoal(AHModel):
     skill_id: str = Field(min_length=1)
     object_id: str | None = None
     motion: str | None = None
+    motion_prompt: str | None = None
     slow_down_factor: Finite = Field(default=1.0, ge=1.0, le=3.0)
     depends_on: list[str] = Field(default_factory=list)
     rationale: str = Field(default="", max_length=200)

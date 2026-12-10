@@ -49,7 +49,9 @@ whose ``api1_candidate.index`` matches), per-candidate ``score_s1``/``score_s2``
 ``ee_err_true_mm_at_contact`` is measured against it) and ``target_noise`` ``{sigma_m, axis: iso|x|y|z|depth, seed}``
 (E4 / 095: target-layer noise injected into what the robot plans for); ``target_source`` (``request`` | ``perception``:
 the planned target comes from ``OrchestratorRuntime.target_perceiver``). C3p uses ``OrchestratorRuntime.perception_pose``
-(:func:`~.live_perception.make_c3p_runtime` wires perception's pelvis estimator).
+(:func:`~.live_perception.make_c3p_runtime` wires perception's pelvis estimator). ``motion_prompt`` (set by
+``agent.grounding`` from the plan step): the agent's text for the DreamControl sampler, sent to a live API-1 source as
+``options.prompt`` (:func:`~.sources.with_motion_prompt`); ``extra["motion_prompt"]`` records whether it was applied.
 
 Reach (issue 139 + ``reach:`` config): targets outside the 037 reachable set (``button_reachability`` from the request
 stance, or from the standoff for the walk-up skill) are answered ``TARGET_UNREACHABLE`` with ``reason: out_of_workspace``
@@ -88,7 +90,8 @@ from agentic_humanoids.orchestrator.geometry import robot_base_pose, yaw_of_dir
 from agentic_humanoids.orchestrator.left_hand import press_hand, side_standoff
 from agentic_humanoids.orchestrator.metrics import press_metrics
 from agentic_humanoids.orchestrator.motion_ops import (
-    ARM_IDX, blend_arms_from, blend_body_from, body_leadin_motion, reanchor, reference_lead_steps, reference_root_pos,
+    ARM_IDX, blend_arms_from, blend_body_from, body_leadin_motion, handover_gap, reanchor, reference_lead_steps,
+    reference_root_pos,
 )  # fmt: skip
 from agentic_humanoids.orchestrator.pick import PICK_SKILLS  # noqa: F401 - re-exported
 from agentic_humanoids.orchestrator.play_motion import PLAY_MOTION_SKILL  # noqa: F401 - re-exported
@@ -692,6 +695,9 @@ def _run_press(req: SkillRequest, sid: str, runtime: OrchestratorRuntime, cfg: O
                             "planned_face_world": [round(float(x), 5) for x in face],
                             "planned_minus_true_mm": round(1000.0 * float(np.linalg.norm(face - face_true)), 2)}  # fmt: skip
     ts = 1.0 / float(req.slow_down_factor)
+    ts_walk = ts if cfg.execution.slow_down_walk else 1.0  # walk clips keep the speed the approach gains were measured at
+    if ts != 1.0:
+        extra["slow_down"] = {"reach": float(req.slow_down_factor), "walk": round(1.0 / ts_walk, 3)}
     rd = None if writer is None else writer.dir
     c2 = cfg.drift_warp.enabled and not cfg.drift_warp.regrounding
     measure = closed and not c2  # re-measure the pelvis between segments (C3*); C1/C1b/C2 plan once from the request pose
@@ -744,7 +750,7 @@ def _run_press(req: SkillRequest, sid: str, runtime: OrchestratorRuntime, cfg: O
                 rb_plan = rb_req @ Pose([dx, dy, 0.0], quat_from_yaw(float(dyaw)))
                 m = reanchor(m, rb_req)
             t1 = time.time()
-            seg = sim.execute(m, name=f"approach{it}", align=measure, time_scale=ts)
+            seg = sim.execute(m, name=f"approach{it}", align=measure, time_scale=ts_walk)
             t_exec += time.time() - t1
             approach_log[-1]["segment"] = seg.to_dict()
             if writer is not None:
@@ -784,6 +790,11 @@ def _run_press(req: SkillRequest, sid: str, runtime: OrchestratorRuntime, cfg: O
     if src_err is not None:
         return _result(req, ExecutionStatus.ERROR, error=src_err, skill_id=sid, run_dir=rd, timings=timings | {"execution_s": t_exec},
                        extra=extra, metrics={"fell": False})  # fmt: skip
+    from agentic_humanoids.orchestrator.sources import with_motion_prompt
+
+    source, fallbacks, prompt_rec = with_motion_prompt(source, fallbacks, opts.get("motion_prompt"))
+    if prompt_rec is not None:  # the agent's text for the DreamControl sampler (agent.grounding -> API-1 options.prompt)
+        extra["motion_prompt"] = prompt_rec
     ci = opts.get("candidate_index")
     candidate = None if ci is None else (int(ci), int(req.num_candidates))
     rg = ReGrounder(cfg, source, gt_pose=sim.pelvis_pose, perception_pose=runtime.perception_pose)
@@ -806,7 +817,7 @@ def _run_press(req: SkillRequest, sid: str, runtime: OrchestratorRuntime, cfg: O
             if not dec["step"]:
                 break
             t1 = time.time()
-            entry, seg = _corrective_step(sim, runtime, cfg, face, yaw, gain, len(corrective), ts, writer, side=hand)
+            entry, seg = _corrective_step(sim, runtime, cfg, face, yaw, gain, len(corrective), ts_walk, writer, side=hand)
             t_exec += time.time() - t1
             corrective.append(entry | {"decision": dec})
             extra["corrective_steps"] = corrective
@@ -821,6 +832,14 @@ def _run_press(req: SkillRequest, sid: str, runtime: OrchestratorRuntime, cfg: O
             timings["generation_s"] = timings.get("generation_s", 0.0) + time.time() - t1
             leadin_done = False
             continue
+        if measure and not whole and cfg.execution.reach_leadin == "whole_body":  # hand-over from any pose SONIC holds
+            origin = _lead_origin(sim, cfg)
+            if origin is not None and "q" in origin and "root_quat" in origin:
+                gap0 = handover_gap(plan.motion, origin["q"], cfg.execution.reach_arm_blend_s, cfg.execution.lead_in_s,
+                                    cfg.execution.reach_leadin_gap_speed_rad_s)  # fmt: skip
+                extra["reach_leadin_gap"] = gap0
+                if gap0["needed"]:
+                    whole, extra["reach_leadin"] = True, "whole_body (pose far from the clip's first frame)"
         if whole and not leadin_done:
             t1 = time.time()
             seg, extra["reach_body_leadin"], pre_motion = _reach_body_prepose(sim, plan.motion, cfg, ts, d)

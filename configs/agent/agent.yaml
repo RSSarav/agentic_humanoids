@@ -16,6 +16,10 @@ min_visible_fraction: 0.2       # object below this visible_fraction is rejected
 spatial_tolerance_m: 0.05       # two candidates closer than this on the spatial axis are NOT separated by left/right/near/...
 unknown_reachability: allow     # allow | reject when the callback returns None and the scene says reachable=null
 auto_approach: true             # out-of-reach object: insert an enabled reachable($obj) skill (walk_to) before the step
+motion_prompt_skills: []        # skills whose plan steps may carry motion_prompt: the agent's own text for the DreamControl
+                                # diffusion sampler (how to move; the target still comes from perception). [] = not offered,
+                                # tool schemas unchanged. Needs live generation (motion.source=api1); e.g. [press_button_stand]
+motion_prompt_max_chars: 200    # longer prompts are rejected (same limit as configs/motiongen/prompt.yaml)
 blocked_classes: [person, human, child, animal, dog, cat]
 class_synonyms:
   button: [button, buzzer, switch]

@@ -7,7 +7,9 @@ graph ids. There is no coordinate field in the default tools (ADR-09); ``coordin
 ``select_skill`` for the H5 variant carrying ``target_xyz``. When a ``named_clip`` skill (``play_motion``) is visible,
 ``plan_sequence`` steps gain an optional ``motion`` field (enum of the clip catalogue in ``configs/agent/motions.yaml``,
 described in the schema); without such a skill the schema is unchanged. ``select_skill`` never offers those skills
-(it has no ``motion`` field): use ``plan_sequence``. Adapters give OpenAI-style and Anthropic-style dicts
+(it has no ``motion`` field): use ``plan_sequence``. When ``AgentConfig.motion_prompt_skills`` names a visible skill,
+``plan_sequence`` steps also gain an optional ``motion_prompt`` (free text for the motion generator: how to move, never
+where); with the default empty list the schema is unchanged. Adapters give OpenAI-style and Anthropic-style dicts
 (pure dicts, no SDK import).
 
 ``derive_tools(registry, scene_graph, cfg)`` (ticket M0f) emits the *loop-mode* tools instead: ``perceive``,
@@ -166,6 +168,23 @@ def build_tools(
         sid_select = {
             "type": "string",
             **_enum([k for k in skills if k not in motion_skills], strict_enums),
+        }
+
+    prompt_skills = [k for k in skills if k in cfg.motion_prompt_skills]
+    if prompt_skills:  # the agent's own text for the DreamControl sampler (API-1 options.prompt)
+        step_extra["motion_prompt"] = {
+            "type": ["string", "null"],
+            "maxLength": cfg.motion_prompt_max_chars,
+            "description": (
+                f"Optional, only for {', '.join(prompt_skills)}: one short caption for the motion generator. It generates "
+                "ONLY the final reach with the skill's hand while the robot stands still; a walk to the object (also in "
+                "press_button) is planned separately and must not appear here. So always begin with 'a person stands in "
+                "place' and never mention walking, stepping, turning or bending, e.g. 'a person stands in place, "
+                "presses elevator button'. Adapt only the manner to the instruction (gently, slowly, with a "
+                "fingertip, ...). The object's position comes from perception: never write coordinates, object ids or "
+                "distances. "
+                "null uses the skill's own text."
+            ),
         }
 
     plan = ToolSpec(

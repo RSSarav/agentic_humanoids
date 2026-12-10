@@ -76,6 +76,10 @@ def plan_instruction(instruction: str, capture: Capture, cfg: RealConfig, out_di
 
             df = dc_driver_factory(cfg)
         executor.hand_context = {"instruction": text, "provider": df.provider}
+    if cfg.agent.motion_prompt:  # the agent may write the text of the generated press (real.motion_prompt)
+        from agentic_humanoids.real.motion_prompt import with_motion_prompt
+
+        df = with_motion_prompt(df, cfg)
     rt = InstructionRuntime(perceiver=perceiver, executor=executor, sim=RealRobot(perceiver.frame.robot.pelvis_w),
                             driver_factory=df, runs_dir=out / "api3")  # fmt: skip
     res = execute_instruction(text, None, rt, {"case_id": "real", "perception_tier": "real"})

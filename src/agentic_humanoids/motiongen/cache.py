@@ -77,8 +77,10 @@ def _model_sha(cfg: dict) -> str:
 
 
 def cache_key(skill_id: str, rt: Any, variant: str, seed: int, k: int, params: dict, ik_on: bool, cfg: dict,
-              *, registry_version: str | None = None, model_sha: str | None = None) -> str:  # fmt: skip
-    """Content address of a live request (see module docs). ``rt`` is a :class:`~.api.ResolvedTarget`.
+              *, registry_version: str | None = None, model_sha: str | None = None,
+              prompt: str | None = None) -> str:  # fmt: skip
+    """Content address of a live request (see module docs). ``rt`` is a :class:`~.api.ResolvedTarget`. ``prompt``: the
+    request's text prompt (``options.prompt``); ``None`` keeps the key of a request without one.
 
     Example:
         >>> from types import SimpleNamespace
@@ -89,6 +91,9 @@ def cache_key(skill_id: str, rt: Any, variant: str, seed: int, k: int, params: d
         >>> a == cache_key("press_button_stand", rt2, "stand", 0, 8, {}, True, load_config(), registry_version="r", model_sha="m")
         True
         >>> a == cache_key("press_button_stand", rt, "stand", 1, 8, {}, True, load_config(), registry_version="r", model_sha="m")
+        False
+        >>> a == cache_key("press_button_stand", rt, "stand", 0, 8, {}, True, load_config(), registry_version="r", model_sha="m",
+        ...                prompt="a person stands in place, touches a small object")
         False
     """
     from .api import config_hash
@@ -104,6 +109,8 @@ def cache_key(skill_id: str, rt: Any, variant: str, seed: int, k: int, params: d
         "registry_version": registry_version, "model_sha256": model_sha or _model_sha(cfg),
         "config_hash": config_hash(cfg),
     }  # fmt: skip
+    if prompt:
+        payload["prompt"] = prompt
     return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
 
 
