@@ -468,3 +468,19 @@ agent and `gt` perception, then runs one instruction through API-3:
 Tests to read next to each stage: `tests/unit/test_agent_grounding_driver.py` (3, 4), `tests/unit/test_orchestrator_execute_skill.py`
 and `tests/unit/test_orchestrator_regrounding.py` (5), `tests/unit/test_motiongen_hints.py` (8),
 `tests/contract/test_api1_contract.py` (7), `tests/unit/test_adapter_strict.py` (13), `tests/unit/test_perception_backends.py` (2).
+
+### How it works: camera-only grounding of the sort (P1)
+
+`scripts/orchestrator/sort_run.py --agent claude_cli --perception <backend>` puts the sort's live camera on the robot
+(`configs/orchestrator_pick.yaml` `sort.perception.set`: the real G1 head D435 mount, `camera_preset=g1_head_d435`). The
+agent's `perceive()` goes to `orchestrator.pick.instruction.SortCameraPerceiver`: it grabs an Isaac RTX frame and runs
+`perception.localize_tabletop` with the configured backend. Every cube is its own object `cube_<colour>`, with the
+colour read from its mask. The buckets come from the scene layout because they are outside the camera's view. The
+scene graph's `reachable` uses the same approach-inclusive band as the gt perceiver. `SkillToolEnv` then targets each object skill at the
+**perceived** world position, and with `sort.perception.target_yaw` the pick also gets the perceived box yaw
+(`target_yaw_rad`). A cube the camera did not see fails with `PERCEPTION_FAILED`; the code never falls back to
+simulator truth. The pick reports `target_error_mm`, which the run rows keep for evaluation only. The loop also offers
+`locate(phrase)` and `inspect(object_id, question)`
+(`perception.tools`, `configs/perception.yaml` `tools`): the model says what to look for, configuration picks the
+grounder and the VLM. With `--perception gt` (default) nothing changes. Still privileged in a camera sort: the
+buckets' poses (layout), the attachment grasp, and the held cube's pose that `place` reads while releasing.

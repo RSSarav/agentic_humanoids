@@ -125,6 +125,10 @@ result = make_backend(cfg, "hybrid").observe_detailed(frame)   # + world targets
 | `interop.SimFrameSource / HsvGrounder / OpenVocabGrounder / MaskPlaneLifter / TablePlaneEstimator` | their `FrameSource` / `Grounder` / `Lifter` / `PlaneEstimator` Protocols | teammate API |
 | `interop.GrounderBackend / make_grounder_backend` | any `Grounder` as our mask source (not registered) | teammate API |
 | `interop.to_rgbd_frame / from_rgbd_frame / to_api` | `PerceptionFrame` <-> their `RGBDFrame`; our copy <-> their classes | teammate API |
+| `instances.instance_id / nms / is_multi_instance` | `(class, colour, taken) -> id` / box NMS / config check | P1 multi-instance ids |
+| `tools.locate / tools.inspect` | `(frame, phrase, cfg, grounder=None, known=None, taken=None) -> dict` / `(frame, question, point_w, cfg, vlm=...) -> dict` | P1 agent perception tools |
+| `localize_tabletop.size_check / reach_stance` | detection plausibility vs class metadata / stance of the reach check | P1 |
+| `HsvRansacBackend.tabletop_backend()` | `-> GrounderBackend` (HSV + RANSAC table) | P1: `localize_tabletop(frame, cfg, "hsv_ransac")` |
 | `make_backend(cfg, "hsv_ransac")` / `backend=hsv_ransac` | opt-in backend (`interop/hsv_ransac.py`), same contract as every backend | `backends.base.optional_backends()`; not in `available_backends()` |
 | `interop.hsv_ransac.RansacPlaneLifter` | their `Lifter`: mask + depth -> 3D points -> RANSAC plane -> inlier centroid; `.last` keeps the intermediates | `configs/perception/hsv_ransac.yaml` |
 | `steps.StepRecorder(backend)` + `steps.save_steps(dir, frame, result, recorder)` | 5 step images (raw RGB, detection, depth, 3D points + plane, target) + `steps.json` / `steps.npz` for any backend | `configs/perception/steps.yaml` |
@@ -194,6 +198,58 @@ ground truth marked. `StepRecorder` hooks the masks and depth of one backend **i
 are unchanged. `hsv_ransac` exposes its exact RANSAC intermediates. For mask-plane backends the 3D step re-runs the
 estimator's own plane fit, and `refit_vs_estimate_mm` reports the gap: 0.05 mm on the demo frame for `oracle` and for
 `hybrid`. `scripts/demo_e2e/run_e2e.py --save-steps` writes the steps of every capture to `perception/steps_<n>/`.
+
+## P1: camera-only grounding of the sort (multi-instance ids, head camera, `locate` / `inspect`)
+Plan `docs/plan_generalist_mvp.md` sections 4b and 6. The agent decides **what** to look for and **when**; configuration
+decides **how** (`perception.backend`, `tools.locate.grounder`, `tools.inspect.provider`). Downstream code never names a
+backend: it reads the SceneGraph and the perceiver's world targets.
+
+- **Head camera preset** (`camera_presets.g1_head_d435`, selected with `camera_preset=g1_head_d435`): the real G1's
+  head D435 mount (47.6 deg nose-down, `interop.extrinsics.hse_mount_override`; a unit test checks the numbers), colour
+  stream 848x480 (fx 615, 69 deg horizontal FOV). The default `camera` (5 deg torso camera, user decision for the
+  button wall) is unchanged; at the sort stance it cannot see the cubes (they project about 420 px below the image).
+  The 640x480 mode of the same mount cut the cubes at |y| 0.2 m by the image border (oracle error 12-57 mm on those in
+  the first captures), so the preset uses 848x480.
+- **Multi-instance ids** (`instances.py`, `learned.multi_instance_classes: [cube]`, `max_instances`, `nms_iou`): in the
+  learned / hybrid masks (`SensingBackend`), any `Grounder` (`GrounderBackend`, HSV included) and `hsv_ransac`, every
+  detection of a listed class (after box NMS) is its own object `<class>_<colour>` (`cube_red`; `_2` for a repeat,
+  `<class>_<k>` without a colour). The colour is read from the mask (`color.dominant_color_name`: the median hue of the
+  saturated pixels; an HSV mask uses the hue bin it was found with), never looked up in the scene. Other classes keep
+  `<class>_1` (button and marker pipelines unchanged). HSV queries a multi-instance class once per
+  `interop.yaml hsv.instance_colors` colour; the `hsv_ransac` face path (button wall) returns one object per colour query.
+- **`hsv_ransac` on a tabletop**: `localize_tabletop` uses `HsvRansacBackend.tabletop_backend()` = HSV masks + sensor
+  depth, the table from the RANSAC support plane (HSV finds no unsaturated table), then the 071 class rules.
+- **Size check** (`tabletop.size_gate`, `size_tol_frac`): a detection whose height above the table or footprint radius
+  does not fit its class metadata is dropped with a typed `implausible_size` entry in `errors`. HSV and OWLv2 masks also
+  cover the robot's yellow hands and white / grey arm parts.
+- **Tabletop `reachable`**: the scene graph carries the 037 flag of each tabletop object's side-grasp point;
+  `tabletop.reach_from: frame` checks it from the frame's own robot_base (live sort) instead of `pick_stance_xy_yaw`.
+- **Agent tools** (`tools.py`; served by `orchestrator.agent_env.SkillToolEnv`, offered by the loop when
+  `tools.perception_tools` lists them and the environment has a camera):
+  `locate(phrase)` = the configured grounder (`tools.locate.grounder`: OWLv2 / Grounding DINO + SAM 2.1, or HSV) on a
+  fresh frame, mask + sensor depth -> the median of the visible-surface points + the detector confidence; a point
+  within `merge_radius_m` of a known object of the same class returns that id. `inspect(object_id, question)` = a crop
+  around the object sent to a VLM (`tools.inspect`: the local `claude -p`, image as a base64 content block) -> yes / no /
+  unsure + reason, never coordinates.
+
+Measured on the sort scene (Isaac RTX, head preset 848x480, SONIC standing at each seed's spawn after the objects
+settle; 6 layouts x 3 seeds = 18 static captures, 54 cubes; error = estimated cube centre vs the simulator's):
+
+| backend | cubes with the right id | centroid error p50 / p95 / max (mm) | false objects |
+|---|---|---|---|
+| oracle (renderer segmentation ids + sensor depth) | 54 / 54 | 0.53 / 0.57 / 0.59 | 0 |
+| hsv_ransac (HSV colour mask + sensor depth + RANSAC table) | 54 / 54 | 0.55 / 0.92 / 0.94 | 0 |
+| learned (OWLv2 + SAM 2.1 + Depth Anything V2 metric), size check on | 0 / 54 | - | 0 |
+| learned, size check off | 54 / 54 | 922 / 1588 / 1730 | 48 |
+
+The learned backend's monocular depth is about 1 m off at this 0.45 m range, so the size check rejects every cube.
+Without it, 48 hand / arm blobs are also reported as cubes. Before the colour fix, `hsv_ransac` named 9 blue cubes
+`cube_white` (pale lit top faces). Every capture had the robot standing (pelvis 0.787-0.788 m).
+
+```bash
+AH_ISOLATE=bwrap scripts/remote/clifford/run_job.sh <gpu> logs/p1_capture.log bash -c 'for L in 0 1 2 3 4 5; do env PYTHONPATH=src .envs/sonic/bin/python scripts/perception/capture_sort_frames.py --out runs/perception/sort/rtx --layout $L --hard-exit || exit 1; done'
+scripts/remote/clifford/run_job.sh <gpu> logs/p1_eval.log env PYTHONPATH=src .envs/sonic/bin/python scripts/perception/eval_sort_frames.py --frames runs/perception/sort/rtx/frames --out runs/perception/sort/eval --backends oracle hsv_ransac learned
+```
 
 ## Example I/O
 Input: `runs/perception/m3b/rtx/frames/f004.npz` (button 1.0 m ahead, y=0, z=1.1 m). Output of `oracle` (`to_json(graph)`, 361 B):

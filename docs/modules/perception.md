@@ -43,12 +43,20 @@ oracle sensing, learned models or a mix, and each is compared against simulator 
    own bottom (`GraspTarget.support_z`, also in `to_dict()`), not from the table.
 7. **Perceived pelvis** (`pelvis_pose.py`, condition C3p): estimates the pelvis from a landmark with a known pose
    (a wall fiducial or the button cap) and feeds the orchestrator's `perception_pose`.
+8. **Camera-only grounding of the sort** (P1): a head-camera preset (`camera_preset=g1_head_d435`, the real G1 D435
+   mount, 848x480), multi-instance ids `<class>_<colour>` in the learned, grounder and `hsv_ransac` mask sources
+   (`instances.py`), `hsv_ransac` on tabletops (HSV masks + RANSAC table + the 071 rules), a size check that drops
+   robot-hand blobs, `reachable` in the tabletop scene graph, and the agent tools `locate(phrase)` / `inspect(object_id,
+   question)` (`tools.py`). Measured: 54 / 54 cubes, centroid p95 0.57 mm (oracle) and 0.92 mm (hsv_ransac) on 18
+   captures; learned 0 / 54 (monocular depth about 1 m off). Details: the module README, section P1.
 
 ## Public interface
 
 ```python
 from agentic_humanoids.perception import load_perception_config, make_backend, PerceptionFrame, require_object
 cfg = load_perception_config(["backend=oracle"])          # load_perception_config(overrides: list[str] | None = None)
+# P1: load_perception_config(["camera_preset=g1_head_d435"]); perception.tools.locate(frame, phrase, cfg) -> dict;
+#     perception.tools.inspect(frame, question, point_w, cfg, vlm=...) -> {"answer", "reason", ...}
 frame = PerceptionFrame.load("runs/perception/m3b/rtx/frames/f004.npz")   # a captured frame (sim_state)
 graph = make_backend(cfg).observe(frame, query="button")  # make_backend(cfg, name: str | None = None) -> SceneGraph
 btn = require_object(graph, "button_1")                   # raises AHError(PERCEPTION_FAILED) if not perceived
@@ -98,7 +106,8 @@ Failure semantics: an object that is not detected is **absent** from the graph, 
 
 ## Configs read
 
-`configs/perception.yaml`: `backend`, `camera` (intrinsics, mount), `localize`, `learned` (model ids: OWLv2
+`configs/perception.yaml`: `backend`, `camera` (intrinsics, mount), `camera_presets` / `camera_preset` (P1), `tools` (P1
+`locate` / `inspect`), `localize`, `learned` (model ids: OWLv2
 `google/owlv2-base-patch16-ensemble`, `IDEA-Research/grounding-dino-tiny`, `facebook/sam2.1-hiera-small`,
 `depth-anything/Depth-Anything-V2-Metric-Indoor-Small-hf`), `hybrid`, `capture`, `objects`,
 `twin`, `tabletop`, `pelvis_estimator`, `scene_graph`, and `pelvis_source` (`sim` only; `perceived` is rejected by
@@ -122,7 +131,11 @@ scripts/perception/run_m3b_tabletop.sh <gpu>   # tabletop, 30 deg waist-yaw cali
 * `oracle` uses renderer segmentation and exact simulator depth. It is an upper bound, not a perception result.
 * Learned results come from a detector run on simulator renders of a simple scene. They make no real-world claim.
   Monocular depth (`learned`) is off by decimetres (button 3D error median 234 mm, measured).
-* Learned masks return one instance per class, and the default learned classes are buttons only.
+* Learned masks return one instance per class except for `learned.multi_instance_classes` (P1: `cube`), and the
+  default learned classes are buttons only. The `hsv_ransac` face path returns one object per colour query.
+* P1 sort: the buckets stand beside and behind the robot, outside the head camera's view, so the sort takes them from
+  the scene layout (`sort.perception.fixture_classes`); `locate` reports the median of the visible-surface points
+  (biased toward the camera by up to half an object), not a class-rule centre.
 * Isaac's URDF import drops the button colours, so the capture binds materials and adds a key light. The MuJoCo
   twin matches mean colour but not RTX shading.
 * `reachable` for buttons is the 037 verdict **after the standard forward approach** (tip at `benchmark.standoff_m`,
