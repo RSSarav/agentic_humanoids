@@ -190,7 +190,7 @@ nohup scripts/orchestrator/run_full_pipeline.sh <gpu> > logs/full_pipeline_launc
 **Adding a skill** (for example `walk_to`, `carry_to` or a hand `open` / `close` for a pick -> carry -> place task):
 write its executor `run(req, runtime, *, run_dir) -> ExecutionResult`, register it with
 `orchestrator.skill_executors.register_skill_executor(skill_id, run, validate=None)`, and add it to
-`configs/skills.yaml` (+ `configs/skill_semantics.yaml`) so the agent can choose it. API-2 and API-3 then dispatch to it
+`configs/skills.yaml` (with its `agent` and `semantics` sections) so the agent can choose it. API-2 and API-3 then dispatch to it
 unchanged; a multi-step plan runs its steps in order and stops at the first failed step.
 
 ## 7. Watch a live agent sort from a laptop browser

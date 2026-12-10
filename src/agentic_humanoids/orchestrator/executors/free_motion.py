@@ -3,7 +3,7 @@
 Request: ``SkillRequest(skill_id="free_motion", options={"text": "a person waves with the right hand"})`` (no target,
 no object; the agent's loop tool ``free_motion(text)`` sends exactly this). Steps:
 
-1. check the text (non-empty, at most the ``maxLength`` of ``configs/skill_semantics.yaml`` ``free_motion.arguments.text``,
+1. check the text (non-empty, at most the ``maxLength`` of ``configs/skills.yaml`` ``free_motion.semantics.arguments.text``,
    the one limit the agent's tool schema and this skill share);
 2. API-1 (DC-SONIC: DreamControl generates): ``MotionRequest(skill_id="free_motion", text=..., seed=req.seed,
    num_candidates=K, options={"mode", "pelvis_pose_world": <measured pelvis>})`` through the configured client
@@ -19,8 +19,8 @@ this segment, SONIC's ``eval/all/mpjpe_l`` definition, lead-in excluded) and ``m
 tracker telemetry). ``provenance.extra`` carries the text, the API-1 request id / selected candidate / provenance and
 ``prompt_fidelity: "not measured"``. Never raises.
 
-Dispatch: API-2 runs it as executor kind ``free_motion`` (:mod:`.builtin`; ``configs/orchestrator_executors.yaml``
-``free_motion: {kind: free_motion}``, matching the catalogue's ``executor.kind``).
+Dispatch: API-2 runs it as executor kind ``free_motion`` (:mod:`.builtin`; the catalogue ``configs/skills.yaml``
+``free_motion.executor.kind``, ticket G1: the one source).
 
 Example (kinematic fake runtime + API-1 in-process with the CPU ``FakeGenerator``, no GPU):
     >>> import tempfile
@@ -131,8 +131,8 @@ def load_free_motion_config(overrides: list[str] | None = None) -> FreeMotionCon
 
 @functools.lru_cache(maxsize=1)
 def text_max_chars() -> int:
-    """Longest text a request may carry: ``maxLength`` of ``free_motion.arguments.text`` in
-    ``configs/skill_semantics.yaml`` (the agent tool schema and this skill share it).
+    """Longest text a request may carry: ``maxLength`` of ``free_motion.semantics.arguments.text`` in
+    ``configs/skills.yaml`` (the agent tool schema and this skill share it).
 
     Example:
         >>> text_max_chars()

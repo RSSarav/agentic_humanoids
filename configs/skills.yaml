@@ -17,8 +17,45 @@
 #   executor: kind (generated_reach | named_clip | walk | mechanical) + playback limits. named_clip (a shipped clip chosen
 #           by name), walk (SONIC's planner) and mechanical (the orchestrator builds the reference from the current pose,
 #           orchestrator/wrist.py) generate nothing, so they have no motion section.
-#   detector: success detector name (sim).   agent: enabled, description, required_arguments.
+#   executor: API-2 dispatch reads kind + params from here (orchestrator.executors.kind_for_skill; ticket G1). Kinds:
+#           generated_reach (API-1 clip re-planned in the measured pelvis frame; params.grasp: true = the attachment-grasp
+#           pick of orchestrator.pick, else the press path), engineered_place (orchestrator.pick place), walk
+#           (orchestrator.walk), named_clip (orchestrator.play_motion), mechanical (orchestrator.wrist), ready
+#           (orchestrator.executors.ready; its params are the ready-posture numbers), walk_bank_step (one step from the
+#           measured walk-clip bank, orchestrator.pick.shift_stance), free_motion (M3: text-only API-1 motion tracked by
+#           SONIC, orchestrator.executors.free_motion; its own settings are configs/orchestrator_free_motion.yaml).
+#           executor null = nothing can run it.
+#   detector: success detector name (sim).
+#   agent: enabled (the ONE switch for profile p0; unsupported / planned skills cannot be enabled), description (the
+#           text the agent sees, verbatim in its tools), required_arguments (request inputs, version-1 field).
+#   semantics (ticket G1; the former configs/skill_semantics.yaml entry; what the agent may assume, never authored by
+#           the LLM): accepts_classes (scene-graph class_name values; "*" = any; [] = the step takes no object),
+#           requires / effects (predicates of the vocabulary below; effects: !name = remove), arguments (JSON-schema
+#           properties of the loop tool: an object-less skill's only arguments, or an object skill's optional "how"
+#           choices; {} = an object-less tool without arguments), arguments_required (the tool schema's "required",
+#           default every argument; object-less skills only), deployment_only (visible only when a deployment enables
+#           it, never through the all_skills profile).
 version: 2
+
+# Closed predicate vocabulary of the agent (name: arity). Syntax: name | name(arg,...) | !name (effects only).
+# Args: $obj (the step's object_id), $held (the object currently held; implicit, never named by the LLM), * (any), or a
+# literal id. visible / reachable are scene-based (scene graph; reachable by the injected reachability callback, last).
+predicates:
+  standing: 0
+  seated: 0
+  hand_free: 0
+  holding: 1
+  visible: 1
+  reachable: 1
+  pressed: 1
+  kicked: 1
+  reached: 1
+  in: 2
+
+# Agent registry profiles (agent.semantics.load_agent_registry):
+#   p0: skills with agent.enabled true;  all_skills: every skill visible to the agent, including experimental,
+#   unsupported and planned (mock profile for fixtures), except deployment_only skills and object-less argument skills
+#   (those are loop tools only).
 
 skills:
   press_button:
@@ -44,6 +81,10 @@ skills:
       enabled: true
       description: "Walk up to a wall button (about 1.4 to 1.8 m ahead) and press it with the right hand."
       required_arguments: [target_xyz, frame]
+    semantics:
+      accepts_classes: [button]
+      requires: [standing, hand_free, "visible($obj)", "reachable($obj)"]
+      effects: ["pressed($obj)"]
 
   press_button_stand:
     status: supported
@@ -68,6 +109,10 @@ skills:
       enabled: true
       description: "Stand in place and press a nearby wall button (about 0.35 to 0.45 m in front) with the right hand."
       required_arguments: [target_xyz, frame]
+    semantics:
+      accepts_classes: [button]
+      requires: [standing, hand_free, "visible($obj)", "reachable($obj)"]
+      effects: ["pressed($obj)"]
 
   reach:
     status: experimental
@@ -93,6 +138,10 @@ skills:
       enabled: false
       description: "Reach the right hand to a point and hold."
       required_arguments: [target_xyz, frame]
+    semantics:
+      accepts_classes: ["*"]
+      requires: [standing, hand_free, "visible($obj)", "reachable($obj)"]
+      effects: ["reached($obj)"]
 
   kick_ball:
     status: unsupported
@@ -112,6 +161,10 @@ skills:
     executor: null                       # no execution issue
     detector: {name: ball_kicked}
     agent: {enabled: false, description: "Kick a ball with the right foot.", required_arguments: [target_xyz, frame]}
+    semantics:
+      accepts_classes: [ball]
+      requires: [standing, "visible($obj)", "reachable($obj)"]
+      effects: ["kicked($obj)"]
 
   sit:
     status: unsupported
@@ -131,6 +184,10 @@ skills:
     executor: null
     detector: {name: seated}
     agent: {enabled: false, description: "Walk to a chair and sit.", required_arguments: [target_xyz, frame]}
+    semantics:
+      accepts_classes: [chair]
+      requires: [standing, "visible($obj)", "reachable($obj)"]
+      effects: [seated, "!standing"]
 
   pick_side_table:
     status: experimental
@@ -155,9 +212,15 @@ skills:
           text: "a person stands in place, grabs the cup from side and lifts up"   # text_control_example.py:1254
           preset: wrist_lift_stand
           hint_box_hml: {lo: [-0.2, 1.25, 0.25], hi: [0.1, 1.25, 0.35]}
-    executor: {kind: generated_reach, slow_down_factor: 1.0, slow_down_range: [1.0, 3.0]}
+    executor: {kind: generated_reach, params: {grasp: true}, slow_down_factor: 1.0, slow_down_range: [1.0, 3.0]}
     detector: {name: object_lifted}
     agent: {enabled: false, description: "Walk to a side table and pick up a cup.", required_arguments: [target_xyz, frame]}
+    semantics:
+      accepts_classes: [mug, ball, bottle]
+      requires: [standing, hand_free, "visible($obj)", "reachable($obj)"]
+      effects: ["holding($obj)"]
+      arguments:                 # optional "how" choices of the loop tool (an object skill's arguments are never required)
+        hand: {type: string, enum: [left, right], description: "Which hand grasps (robot's left = +y). Omit to let the skill choose the hand on the object's side. The hand that holds the object also places it."}
 
   pick_top_table:
     status: experimental
@@ -176,9 +239,14 @@ skills:
       pipeline: pick_top
       default_variant: stand
       variants: {stand: {}}
-    executor: {kind: generated_reach, slow_down_factor: 1.0, slow_down_range: [1.0, 3.0]}
+    executor: {kind: generated_reach, slow_down_factor: 1.0, slow_down_range: [1.0, 3.0]}   # no grasp param: the press
+    #                                    path, which refuses it (skill_not_executable) until a top-grasp executor exists
     detector: {name: object_lifted}
     agent: {enabled: false, description: "Pick from the top of a table.", required_arguments: [target_xyz, frame]}
+    semantics:
+      accepts_classes: [mug, ball, bottle, box]
+      requires: [standing, hand_free, "visible($obj)", "reachable($obj)"]
+      effects: ["holding($obj)"]
 
   pick_ground:
     status: experimental
@@ -197,9 +265,13 @@ skills:
       pipeline: pick_ground
       default_variant: approach
       variants: {approach: {}}
-    executor: {kind: generated_reach, slow_down_factor: 1.0, slow_down_range: [1.0, 3.0]}
+    executor: {kind: generated_reach, params: {grasp: true}, slow_down_factor: 1.0, slow_down_range: [1.0, 3.0]}
     detector: {name: object_lifted}
     agent: {enabled: false, description: "Pick an object from the ground.", required_arguments: [target_xyz, frame]}
+    semantics:
+      accepts_classes: [ball, mug, bottle, box]
+      requires: [standing, hand_free, "visible($obj)"]
+      effects: ["holding($obj)"]
 
   play_motion:
     status: experimental
@@ -218,6 +290,10 @@ skills:
       enabled: true
       description: "Play one of the shipped whole-body example clips (dance, macarena, squat, lunge, kick, one-leg jump, walk in a circle) from a standing start; no object, chosen by clip name."
       required_arguments: [clip]
+    semantics:                           # a named shipped clip (Subgoal.motion), no scene object, no state change
+      accepts_classes: []                # [] = object-less step: object_id must be null, `motion` names the clip
+      requires: [standing]
+      effects: []
 
   walk_to:
     status: experimental
@@ -236,6 +312,11 @@ skills:
       enabled: false                     # enabled per deployment (configs/real/g1_real.yaml walk.enabled)
       description: "Walk (forward/back/sideways, same heading) until the object is in reach of the next skill. Put it before a skill whose object is out of reach (scene graph reachable=false)."
       required_arguments: [target_xyz, frame]
+    semantics:                           # its effect lets a later step reach $obj
+      deployment_only: true              # never via the all_skills profile: only a runtime with SONIC's planner enables it
+      accepts_classes: ["*"]
+      requires: [standing, "visible($obj)"]
+      effects: ["reachable($obj)"]
 
   rotate_wrist:
     status: experimental
@@ -254,6 +335,19 @@ skills:
       enabled: false                     # loop tool: configs/agent/loop.yaml tools.skills (plan_sequence has no argument field for it)
       description: "Rotate one wrist joint (left or right hand; roll, pitch or yaw) by an angle or to an absolute angle in degrees, holding the rest of the body still. Works while holding an object: the object turns with the hand."
       required_arguments: [side, axis]   # plus exactly one of angle_deg / target_deg
+    semantics:                           # object-less; keeps holding($held)
+      accepts_classes: []                # [] = object-less step: no object_id; the semantic arguments below instead
+      requires: [standing]
+      effects: []
+      arguments:                         # JSON-schema properties of the loop tool (agent.tools.derive_tools)
+        side: {type: string, enum: [left, right], description: "Which hand (robot's left = +y)."}
+        axis: {type: string, enum: [roll, pitch, yaw], description: "Wrist joint: roll turns the hand about the forearm, pitch bends it up/down, yaw swings it sideways."}
+        angle_deg: {type: number, minimum: -180, maximum: 180, description: "Rotation relative to the current angle, degrees. Give exactly one of angle_deg / target_deg; the skill clamps the target to the joint limits and reports clamped."}
+        target_deg: {type: number, minimum: -180, maximum: 180, description: "Absolute joint angle to turn to, degrees (0 = the joint's zero pose; get_state shows the current wrist angles, every rotate_wrist result the joint's limits). Give exactly one of angle_deg / target_deg; use target_deg to stay clear of a limit."}
+      arguments_required: [side, axis]   # the tool schema's "required"; the skill rejects a call without exactly one of
+      #                                    angle_deg / target_deg (INVALID_REQUEST, missing_angle). No top-level oneOf:
+      #                                    provider tool schemas do not accept it
+
 
   free_motion:
     status: experimental
@@ -277,3 +371,97 @@ skills:
       enabled: false                     # loop tool: configs/agent/loop.yaml tools.skills (plan_sequence has no text field)
       description: "Perform a short whole-body motion described in plain English (for example 'a person waves with the right hand'); no object, about 10 s at most. The motion is generated from the text, so it may not match the text exactly."
       required_arguments: [text]
+    semantics:                           # object-less (ticket G1: the former configs/skill_semantics.yaml entry, M3)
+      accepts_classes: []                # [] = object-less step: no object_id; the semantic argument below instead
+      requires: [standing]
+      effects: []
+      arguments:                         # JSON-schema properties of the loop tool (agent.tools.derive_tools)
+        text: {type: string, minLength: 1, maxLength: 120, description: "The motion in plain English, written like a motion caption, e.g. 'a person waves with the right hand' or 'a person bows'. One short whole-body motion (at most about 10 s), no objects, no coordinates."}
+  # --- Engineered skills the sort uses (ticket G1: formerly only in skill_semantics.yaml / orchestrator_executors.yaml).
+  # Nothing is generated for them. status stays `planned` on purpose: the agent's tool text ends "Status: <status>."
+  # and the loop tools Claude used in the Isaac sort runs said "Status: planned."; changing it changes those tool texts
+  # (and the plan-mode `executable` flag), so it is a separate, documented decision.
+  place:
+    status: planned
+    status_reason: "engineered, not generated: closed-loop place into a container (orchestrator/pick/place_exec.py, executor kind engineered_place); runs in the Isaac sort; agent-facing status kept 'planned' (see the comment above)"
+    upstream_source: "none (engineered place; orchestrator.pick)"
+    aliases: []
+    target:
+      kind: object_centroid
+      required_inputs: [object_id]
+      effector: {link: holding_hand, tip_offset_m: [0.0, 0.0, 0.0]}
+      contact_semantics: release
+    motion: null
+    executor: {kind: engineered_place, slow_down_factor: 1.0, slow_down_range: [1.0, 3.0]}
+    detector: {name: container_rest}     # sim.detectors.ContainerRestDetector (configs/sim/detectors.yaml container)
+    agent:
+      enabled: false
+      description: "Place the held object into a container (basket/box/bin) in front of the robot, then release it."
+      # (not released while it is not over the opening: the result is out_of_reach with the measured offset, object still held)
+      required_arguments: [object_id]
+    semantics:
+      accepts_classes: [basket, box, bin]
+      requires: [standing, "holding(*)", "visible($obj)", "reachable($obj)"]
+      effects: ["in($held,$obj)", "!holding($held)"]
+      arguments:                         # optional "how" choices of the loop tool
+        release_height_m: {type: number, minimum: 0.02, maximum: 0.8, description: "Height of the held object's lowest point above the container rim at release, metres. Lower = less bounce, but harder to reach. Omit for the lowest height the arm reaches."}
+        release_point: {type: string, enum: [auto, center, toward_hand, near_edge], description: "Where over the opening to release: the centre, half-way toward the holding hand, or the edge nearest the hand (shortest reach). auto (default) tries them in that order."}
+
+  return_to_ready:
+    status: planned
+    status_reason: "engineered, not generated: arms back to the ready posture (orchestrator/executors/ready.py, executor kind ready); runs in the Isaac sort; agent-facing status kept 'planned'"
+    upstream_source: "none (joint-space blend)"
+    aliases: []
+    target:
+      kind: none
+      required_inputs: []
+      effector: {link: arms, tip_offset_m: [0.0, 0.0, 0.0]}
+      contact_semantics: none
+    motion: null
+    executor:
+      kind: ready
+      params:                            # the ready-posture numbers (orchestrator.executors.ExecutorsConfig.ready)
+        move_s: 1.5                      # joint blend from the last commanded pose to the ready pose
+        hold_s: 0.5                      # hold the ready pose afterwards (lets SONIC settle the arms)
+        pose: reference_start            # ready arms: frame 0 of the last PICK reference (the clip's standing arms; place /
+        #                                  shift_stance / rotate_wrist / return_to_ready do not change it), zeros before
+        #                                  any pick; standing = always zeros
+        keep_held_arm: true              # while holding an object, keep the holding arm where it is (only the free arm returns)
+      slow_down_factor: 1.0
+      slow_down_range: [1.0, 3.0]
+    detector: null
+    agent:
+      enabled: false
+      description: "Bring the arms back to the ready posture. An arm that holds an object stays where it is (only the free arm moves; the object stays held), so this does not give the holding arm a fresh pose. Use it between a place and the next pick."
+      required_arguments: []
+    semantics:
+      accepts_classes: []
+      requires: [standing]
+      effects: []
+      arguments: {}
+
+  shift_stance:
+    status: planned
+    status_reason: "one bounded step from the measured walk-clip bank (orchestrator/pick/shift_stance.py, executor kind walk_bank_step); runs in the Isaac sort; agent-facing status kept 'planned'"
+    upstream_source: "recorded walk clips (runs/orchestrator/bank walk_index)"
+    aliases: []
+    target:
+      kind: none
+      required_inputs: [dx_m, dy_m, dyaw_deg]
+      effector: {link: pelvis, tip_offset_m: [0.0, 0.0, 0.0]}
+      contact_semantics: none
+    motion: null
+    executor: {kind: walk_bank_step, slow_down_factor: 1.0, slow_down_range: [1.0, 3.0]}
+    detector: null
+    agent:
+      enabled: false
+      description: "Take one small step to move the robot's standing position (robot frame: x forward, y left). The step is a recorded FORWARD walking clip chosen to match the whole request (dx, dy and dyaw together); a request no clip matches is refused and nothing moves. Measured on the clip bank (reference moves; SONIC moves less, see below). WITHOUT a forward part (dx 0): a left step of about 4 cm (dy +0.05..+0.10 requested); a left turn of up to 20 deg requested (the same as error_detail.available: turn_left up to 20 deg; the clip turns ~12 deg while stepping ~4 cm forward); a 30 deg left turn together with dy +0.05..+0.10 (the clip moves +0.09 m forward, +0.07 m left, +30 deg). With dx 0 there is no right step, no right turn and no 30 deg turn on the spot. WITH a forward part, combined requests are served: forward 0.05-0.25 m; right moves from dx 0.05 (dx 0.10, dy -0.05 -> the clip moves +0.11 m, -0.05 m); right turns from dx 0.10 (dx 0.15, dy -0.10, dyaw -30 -> +0.15 m, -0.11 m, -28 deg; dx 0.20, dy -0.05, dyaw -15 -> -15 deg); left turns up to 30 deg; sideways at most ~0.09 m left / ~0.11 m right. NOT possible: backward steps; a sideways move of 0.15 m or more (such requests are refused or matched by a smaller move); requests moving under 4 cm and turning under 5 deg. Even a matched short step may move the robot only a few cm (earlier short clips moved it at most 4.3 cm). On a refusal, error_detail.reason says why and error_detail.available lists pure steps only (one direction at a time: forward, backward, left, right, turn_left, turn_right); a combined forward + side / turn request can still match where it says none. The result reports the MEASURED move; perceive again after it."
+      required_arguments: [dx_m, dy_m, dyaw_deg]
+    semantics:
+      accepts_classes: []
+      requires: [standing]
+      effects: []
+      arguments:
+        dx_m: {type: number, minimum: 0.0, maximum: 0.25, description: "Forward move, metres (0 for a sideways / turning step)."}
+        dy_m: {type: number, minimum: -0.2, maximum: 0.2, description: "Left (+) / right (-) move, metres."}
+        dyaw_deg: {type: number, minimum: -30, maximum: 30, description: "Turn left (+) / right (-), degrees."}

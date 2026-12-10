@@ -95,7 +95,7 @@ header naming the source file and commit.
 5. **Scene + detector** — `src/agentic_humanoids/sim/scenes/` (`tabletop.py`, `ball_basket.py`, `kick.py`, `sit.py`,
    `base.py`) and `sim/detectors/` (`pick.py`, `basket.py`, `kick_sit.py`); button detector in `sim/detector.py`.
    Success always comes from simulator state, never from tracking error.
-6. **Agent** — `configs/skill_semantics.yaml` (owned by the agent module: `agent_enabled`, `accepts_classes`,
+6. **Agent** — `configs/skills.yaml` `semantics` / `agent` (since G1; formerly `configs/skill_semantics.yaml`, owned by the agent module: `agent_enabled`, `accepts_classes`,
    `requires`/`effects` predicates); golden cases in `tests/data/agent_golden/cases/` (one JSON per case, expected
    output separate from the replayed response), scenes in `tests/data/agent_golden/scenes/`; demo
    `scripts/agent/run_demo.py`. The validator executes plans symbolically; the LLM never authors preconditions.

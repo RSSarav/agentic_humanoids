@@ -149,8 +149,8 @@ def _description():
 
     import yaml
 
-    sem = yaml.safe_load((Path(__file__).resolve().parents[2] / "configs" / "skill_semantics.yaml").read_text())
-    return sem["skills"]["shift_stance"]["description"]
+    cat = yaml.safe_load((Path(__file__).resolve().parents[2] / "configs" / "skills.yaml").read_text())
+    return cat["skills"]["shift_stance"]["agent"]["description"]
 
 
 def test_description_does_not_rule_out_combined_right_moves_and_turns():

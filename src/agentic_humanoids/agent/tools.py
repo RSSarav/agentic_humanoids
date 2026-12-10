@@ -367,14 +367,14 @@ def derive_tools(
     cfg: LoopToolsConfig | None = None,
     provider_format: str = "neutral",
 ) -> list[ToolSpec] | list[dict[str, Any]]:
-    """Loop-mode tools for the current scene, derived from the registry and ``skill_semantics``.
+    """Loop-mode tools for the current scene, derived from the registry (the catalogue ``configs/skills.yaml``).
 
     One tool per skill in ``cfg.skills`` (named after the skill; its required argument ``object_id`` is an enum of the
     scene objects whose class is in ``accepts_classes`` + ``cfg.extra_accepts[skill]``; with ``cfg.skill_options`` also the
-    skill's optional ``option_arguments`` from ``skill_semantics.yaml``, e.g. ``place`` ``release_height_m``); a skill
+    skill's optional ``option_arguments`` from the catalogue ``semantics.arguments``, e.g. ``place`` ``release_height_m``); a skill
     with no matching object in the scene gets no tool. An object-less skill with semantic ``arguments`` (``rotate_wrist``) always gets
     its tool, with exactly those properties (``required`` = the semantics ``arguments_required``, default all; enums
-    and bounds from ``skill_semantics.yaml``). The skill list of ``cfg`` overrides the registry profile's ``agent_enabled``
+    and bounds from the catalogue ``semantics.arguments``). The skill list of ``cfg`` overrides the registry profile's ``agent_enabled``
     (the loop profile is chosen by configuration). Then ``perceive()``, ``get_state()``, ``done(summary)`` and
     ``report_infeasible(reason)``. No tool carries a coordinate.
 
@@ -409,7 +409,7 @@ def derive_tools(
     tools += perception_tool_specs(cfg.perception_tools, scene_graph)
     for sid in cfg.skills:
         if not registry.exists(sid):
-            raise ValueError(f"loop tool skill {sid!r} is not in the registry or skill_semantics.yaml")
+            raise ValueError(f"loop tool skill {sid!r} is not in the skill catalogue (configs/skills.yaml)")
         skill = registry.get(sid)
         if skill.takes_arguments:  # object-less, semantic arguments only (never coordinates)
             tools.append(ToolSpec(

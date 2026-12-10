@@ -1,4 +1,5 @@
-"""Issue 072 (tools generated from the registry) + registry/semantics merge."""
+"""Issue 072 (tools generated from the registry) + the agent view of the skill catalogue (G1: configs/skills.yaml is
+the one source of ids, descriptions, semantics and the p0 switch)."""
 
 from __future__ import annotations
 
@@ -54,12 +55,17 @@ def test_p0_enum_is_exactly_the_agent_enabled_skills():
     assert step["object_id"]["enum"] == ["b", None]
 
 
+def _catalogue_copy(tmp_path, edit):
+    doc = yaml.safe_load((repo_root() / "configs/skills.yaml").read_text())
+    edit(doc["skills"])
+    sp = tmp_path / "skills.yaml"
+    sp.write_text(yaml.safe_dump(doc, sort_keys=False))
+    return sp
+
+
 def _no_play_motion_registry(tmp_path):
-    sem = yaml.safe_load((repo_root() / "configs/skill_semantics.yaml").read_text())
-    sem["skills"]["play_motion"]["agent_enabled"] = False
-    mp = tmp_path / "s.yaml"
-    mp.write_text(yaml.safe_dump(sem))
-    return load_agent_registry("p0", semantics_path=mp)
+    sp = _catalogue_copy(tmp_path, lambda sk: sk["play_motion"]["agent"].update(enabled=False))
+    return load_agent_registry("p0", skills_path=sp)
 
 
 def test_motion_field_only_when_play_motion_is_visible(tmp_path):
@@ -116,24 +122,15 @@ def test_expose_select_skill_switch_and_max_steps_in_schema():
 
 
 def test_adding_a_skill_to_the_registry_changes_tools_without_code_edits(tmp_path):
-    skills = yaml.safe_load((repo_root() / "configs/skills.yaml").read_text())
-    skills["skills"]["press_button_stand"]["agent"]["description"] = "x"
-    new = copy.deepcopy(skills["skills"]["press_button"])   # catalogue v2 entry (agent.enabled)
-    new["agent"]["enabled"] = True
-    skills["skills"]["press_lever"] = new
-    sp = tmp_path / "skills.yaml"
-    sp.write_text(yaml.safe_dump(skills))
-    sem = yaml.safe_load((repo_root() / "configs/skill_semantics.yaml").read_text())
-    sem["skills"]["press_lever"] = {
-        "agent_enabled": True,
-        "accepts_classes": ["lever"],
-        "requires": ["standing"],
-        "effects": ["pressed($obj)"],
-    }
-    mp = tmp_path / "sem.yaml"
-    mp.write_text(yaml.safe_dump(sem))
-    reg = load_agent_registry("p0", skills_path=sp, semantics_path=mp)
-    assert "press_lever" in reg.enabled_ids()
+    def edit(sk):  # one catalogue entry (agent + semantics) is the whole change
+        sk["press_button_stand"]["agent"]["description"] = "x"
+        new = copy.deepcopy(sk["press_button"])
+        new["agent"]["enabled"] = True
+        new["semantics"] = {"accepts_classes": ["lever"], "requires": ["standing"], "effects": ["pressed($obj)"]}
+        sk["press_lever"] = new
+
+    reg = load_agent_registry("p0", skills_path=_catalogue_copy(tmp_path, edit))
+    assert "press_lever" in reg.enabled_ids() and reg.get("press_lever").accepts_classes == ("lever",)
     tools = build_tools(reg, scene(), cfg=CFG)
     assert (
         "press_lever"
@@ -150,42 +147,28 @@ def test_p0_and_all_skills_membership_and_plan_only_place():
     assert not P0.get("press_button").takes_motion
     assert {"reach", "pick_side_table", "kick_ball", "sit", "place"} <= set(ALL.enabled_ids())
     place = ALL.get("place")
-    assert not place.in_registry and place.status == "planned" and not place.executable
+    assert place.in_registry and place.status == "planned" and not place.executable   # G1: in the catalogue, still plan-only
     assert place.accepts_classes == ("basket", "box", "bin")
     assert ALL.get("pick_side_table").executable and not ALL.get("sit").executable
 
 
-def test_builtin_fallback_when_skills_yaml_is_absent():
-    r = load_agent_registry("all_skills", skills_path="/nonexistent/skills.yaml")
-    assert r.source == "builtin"
-    assert {
-        "press_button",
-        "press_button_stand",
-        "reach",
-        "pick_side_table",
-        "kick_ball",
-        "sit",
-        "place",
-    } <= set(r.skills)
-    assert load_agent_registry("p0", skills_path="/nonexistent/skills.yaml").enabled_ids() == [
-        "press_button",
-        "press_button_stand",
-    ]
+def test_no_builtin_fallback_a_missing_catalogue_raises(tmp_path):
+    """G1: the catalogue is the only source; there is no built-in skill list to fall back to."""
+    with pytest.raises(FileNotFoundError):
+        load_agent_registry("all_skills", skills_path=tmp_path / "missing.yaml")
+    assert load_agent_registry("p0").source == "skills.yaml"
 
 
-def test_registry_veto_and_unknown_profile_and_bad_predicate(tmp_path):
-    sem = yaml.safe_load((repo_root() / "configs/skill_semantics.yaml").read_text())
-    sem["skills"]["sit"]["agent_enabled"] = True  # registry says unsupported -> vetoed
-    mp = tmp_path / "s.yaml"
-    mp.write_text(yaml.safe_dump(sem))
-    r = load_agent_registry("p0", semantics_path=mp)
-    assert not r.is_enabled("sit") and any("vetoed" in w for w in r.warnings)
+def test_unsupported_cannot_be_enabled_unknown_profile_and_bad_predicate(tmp_path):
+    # G1: one switch (agent.enabled); enabling an unsupported skill is a load error, not a silent AND-veto
+    sp = _catalogue_copy(tmp_path, lambda sk: sk["sit"]["agent"].update(enabled=True))
+    with pytest.raises(ValueError, match="cannot be agent-enabled"):
+        load_agent_registry("p0", skills_path=sp)
     with pytest.raises(ValueError):
         load_agent_registry("nope")
-    sem["skills"]["sit"]["requires"] = ["flies($obj)"]
-    mp.write_text(yaml.safe_dump(sem))
+    sp = _catalogue_copy(tmp_path, lambda sk: sk["sit"]["semantics"].update(requires=["flies($obj)"]))
     with pytest.raises(ValueError, match="unknown predicate"):
-        load_agent_registry("p0", semantics_path=mp)
+        load_agent_registry("p0", skills_path=sp)
 
 
 def test_catalogue_text_is_generated_from_the_registry():
@@ -213,5 +196,5 @@ def test_predicate_state_machine():
 def test_semantics_predicate_vocabulary_matches_code():
     from agentic_humanoids.agent.predicates import DEFAULT_ARITY
 
-    sem = yaml.safe_load((repo_root() / "configs/skill_semantics.yaml").read_text())
-    assert sem["predicates"] == DEFAULT_ARITY
+    cat = yaml.safe_load((repo_root() / "configs/skills.yaml").read_text())
+    assert cat["predicates"] == DEFAULT_ARITY

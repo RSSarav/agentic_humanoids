@@ -274,7 +274,7 @@ The constraint YAML above is my translation of the existing templates. Whether i
 **Deleted (only after the parity gates pass):**
 - `api.SKILL_VARIANT` (`api.py:69`), `pipelines/button.VARIANT_SKILL` and `ButtonEngine`, `pipelines/__init__.PIPELINE_IDS`, `pick/pipeline.PickEngine`. Their behaviour moves into `DreamControlGenerator`.
 - The `PICK_SKILLS` routing in `motiongen/api.py` and the tuple in `orchestrator/pick/__init__.py`. `walk.WALK_SKILLS`, `execute_skill.EXECUTABLE_SKILLS`, the `_known_skills` literal set, and the `skills:` → profile map in `configs/orchestrator_pick.yaml:16-19`.
-- `configs/skill_semantics.yaml` is merged into `skills.yaml`, which removes the AND-veto. This is done in its own ticket (G1) by the agent lane.
+- `configs/skill_semantics.yaml` is merged into `skills.yaml`, which removes the AND-veto. This is done in its own ticket (G1) by the agent lane. Done (G1): `skills.yaml` also carries the executor kind API-2 dispatches on (`configs/orchestrator_executors.yaml` removed); the rest of the G1 row is done too: `orchestrator/pick/instruction.py` uses the call's provider and no place patch (`executable_skills=[place]` in the agent config instead; place keeps status planned so the tool texts are unchanged), `task: sort` in `pipeline.py` with `configs/pipeline_sort.yaml` (`max_steps=10` there; the default stays 6 so the recorded cassettes keep their bytes), synonyms `cube` / `bucket`, a collective-reference rule in `agent/validation.py`, and golden case `sort_001` (6 steps, ids intact; `tests/unit/test_agent_sort_plan.py`).
 - CI guard: `tests/unit/test_no_legacy_routing.py` greps `src/` for `SKILL_VARIANT|VARIANT_SKILL|PIPELINE_IDS|PICK_SKILLS|WALK_SKILLS|EXECUTABLE_SKILLS` and requires zero hits.
 
 ---

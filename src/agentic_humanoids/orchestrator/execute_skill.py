@@ -24,7 +24,7 @@ Pipeline for the button skills (``press_button`` = walk up then press, ``press_b
 7. metrics + error decomposition, run directory (issue 080 layout), ``ExecutionResult``
 
 Dispatch (plan M4): ``register_skill_executor`` overrides first, then the executor kind of the skill id
-(``configs/orchestrator_executors.yaml``, :mod:`~.executors`: picks / place / walk / named clips / return_to_ready), then
+(the catalogue ``executor.kind`` of ``configs/skills.yaml``, :mod:`~.executors`: picks / place / walk / named clips / return_to_ready / rotate_wrist / shift_stance), then
 the press path below (every id the map does not list: aliases and the UNKNOWN_SKILL / not-executable errors unchanged).
 
 Status: SUCCEEDED = executed + detector success; TASK_FAILED = executed, no success; ABORTED = robot fell / tracking
@@ -193,7 +193,7 @@ def validate_request(req: SkillRequest, registry: Any = None) -> tuple[str | Non
     if ext is not None:  # a registered executor (orchestrator.skill_executors) owns its validation
         e = ext.validate(req) if ext.validate is not None else None
         return (None, e) if e is not None else (req.skill_id, None)
-    kp = kind_for_skill(req.skill_id)  # executor kind (configs/orchestrator_executors.yaml, plan M4)
+    kp = kind_for_skill(req.skill_id)  # executor kind (catalogue configs/skills.yaml executor.kind; plan M4, G1)
     if kp is not None:
         kind, params = kp
         return kind.validate(req, params, registry) if kind.validate is not None else (req.skill_id, None)
@@ -376,7 +376,7 @@ def _emit_skill_end(em: Any, req: SkillRequest, res: ExecutionResult | None, pat
                 message="skill_result payload could not be built (see the emitter's errors)")  # fmt: skip
 
 
-#: executor kind (``configs/orchestrator_executors.yaml``) -> ``why.executor`` label; ``generated_reach`` is ``pick`` with
+#: executor kind (catalogue ``executor.kind``) -> ``why.executor`` label; ``generated_reach`` is ``pick`` with
 #: ``params.grasp`` and ``press`` without; a kind outside this table is labelled with its own name
 _KIND_PATHS = {"engineered_place": "pick", "walk": "walk", "named_clip": "play_motion", "ready": "ready"}
 
@@ -384,15 +384,18 @@ _KIND_PATHS = {"engineered_place": "pick", "walk": "walk", "named_clip": "play_m
 def executor_path(skill_id: str) -> str:
     """The API-2 executor path :func:`execute_skill` takes for ``skill_id``, read from the same layers the dispatch
     uses (so the ``why.executor`` of a ``skill_result`` event is the path that ran): ``skill_executors:<id>`` (a
-    registered executor), else the skill's executor kind (``configs/orchestrator_executors.yaml``, plan M4):
-    ``pick`` (grasp picks and place), ``walk``, ``play_motion``, ``ready`` (return_to_ready), ``press``; ids the map
-    does not list take the ``press`` path (registry reach / press, which also rejects unknown skills).
+    registered executor), else the skill's catalogue executor kind (``configs/skills.yaml``, plan M4 / G1):
+    ``pick`` (grasp picks and place), ``walk``, ``play_motion``, ``ready`` (return_to_ready), ``mechanical``
+    (rotate_wrist), ``walk_bank_step`` (shift_stance), ``press``; ids without an executor take the ``press`` path
+    (registry reach / press, which also rejects unknown skills).
 
     Example:
         >>> executor_path("place"), executor_path("walk_to"), executor_path("press_button_stand"), executor_path("nope")
         ('pick', 'walk', 'press', 'press')
         >>> executor_path("pick_ground"), executor_path("play_motion"), executor_path("return_to_ready")
         ('pick', 'play_motion', 'ready')
+        >>> executor_path("rotate_wrist"), executor_path("reach"), executor_path("sit")
+        ('mechanical', 'press', 'press')
     """
     from agentic_humanoids.orchestrator.executors import kind_for_skill
     from agentic_humanoids.orchestrator.skill_executors import get_skill_executor
@@ -426,7 +429,7 @@ def _execute_skill(req: SkillRequest, runtime: OrchestratorRuntime, path: str, *
             return _result(req, ExecutionStatus.ERROR, error=from_exception(e, stage="execute_skill"))
     from agentic_humanoids.orchestrator.executors import kind_for_skill
 
-    kp = kind_for_skill(req.skill_id)  # executor kind (configs/orchestrator_executors.yaml, plan M4)
+    kp = kind_for_skill(req.skill_id)  # executor kind (catalogue configs/skills.yaml executor.kind; plan M4, G1)
     if kp is not None:
         kind, params = kp
         try:  # a kind never raises across the API
@@ -438,7 +441,7 @@ def _execute_skill(req: SkillRequest, runtime: OrchestratorRuntime, path: str, *
 
 def _execute_press(req: SkillRequest, runtime: OrchestratorRuntime, *, closed_loop: bool | None = None,
                    run_dir: str | Path | None = None, condition: str | None = None) -> ExecutionResult:  # fmt: skip
-    """Press path (kind ``generated_reach`` without grasp, and every id the executor map does not list). Never raises.
+    """Press path (kind ``generated_reach`` without grasp, and every id without a catalogue executor). Never raises.
 
     Example:
         >>> from agentic_humanoids.orchestrator.fakes import make_fake_runtime
