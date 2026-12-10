@@ -592,8 +592,19 @@ orchestrator's emit points, all no-ops without an emitter:
   that raises gives an ERROR result, and a payload that cannot be built gives a minimal one (the failure is counted
   in `emitter.errors`). `detector_status` carries the detector's echoed scalar `thresholds`;
   the press path's `target_source=perception` also emits `perception_result` (`source: skill_target`);
+* `execute_skill` also emits the call's pipeline stages (`skill_stage`, `stages.py`), after its `skill_start` and
+  before its `detector_status` / `skill_result`.
+  - Pick: approach, plan, generate, refine, track, grasp, verify. Place: plan, track, refine, release, verify. Other
+    skills: generate / track / execute.
+  - They are built from the `ExecutionResult` and the rows of the call's `telemetry.npz` after the `skill_start` sim
+    time (the file is cumulative since reset).
+  - `pick/execute.py` emits `running` markers for `generate` (before API-1) and `track` (before `sim.execute`).
+  - It records what the stages read: `extra.api1.{selected_index, stage_timings, candidates}`, and
+    `extra.pick_segment` `{start_step, steps}` (the window of the track / grasp stages);
 * `SkillToolEnv.perceive`: `perception_result` with the backend / algorithm the configuration chose
-  (`perceiver_info`: `gt` / `GTPickPerceiver` for the privileged scene graph);
+  (`perceiver_info`: `gt` / `GTPickPerceiver` for the privileged scene graph), then the `perceive` / `segment` /
+  `localize` stages (`stages.perception_stages`). A camera backend shows its masks and pixel -> world numbers there by
+  exposing `last_stage_info` (contract in `stages.py`);
 * pick runtimes (`IsaacPickRuntime._after_step`, `KinematicPickRuntime._advance`): `StateSampler` rows at
   `events.state_hz` of sim time when `sim.state_sampler` is set (one attribute check per step otherwise);
 * `RunVideoMixin`: `video` start / stop events; `video_frame_index()` is stamped on every event (`video_frame`), so
@@ -678,6 +689,7 @@ and every retry is a `{"event": "retry", "attempt": k}` row in the state log. Pe
 | `approach.py` | 140: standoff state (per hand), walk bank (double-support stops; foot-displacement index `feet_index` / `best_feet`), approach selection, corrective-step policy, `feet_midpoint` |
 | `runtime.py` | `SimRuntime` protocol, step recorder, segment result |
 | `isaac_runtime.py` | SONIC + button wall + in-loop detector (GPU); last tracked reference frame (`reference_frame`); run video (`RunVideoMixin`) |
+| `stages.py` | UI pipeline stages of a skill call (`skill_stage` events): `pick_stages`, `place_stages`, `generic_stages`, `stages_for_result`, `result_stages` (live), `perception_stages` (+ the `last_stage_info` camera contract), `call_rows` (a call's rows of the cumulative telemetry), `pick_start_step`, `track_numbers`, `FrameIndex` (sim time -> run video frame), `running_stage`, `emit_stages` |
 | `video.py` | run videos of the Isaac runtimes: `make_video_session`, `runtime_video` (opt-in, perception-safe), `RunVideoMixin` (`start_video` / `set_video_label` / `add_video_overlay` / `stop_video`; `video_frame_index()` and `video` start / stop UI events) |
 | `skill_executors.py` | registry of skill executors: a new skill plugs into API-2 / API-3 with `register_skill_executor` |
 | `pipeline.py` | `configs/pipeline.yaml` -> wired API-3 runtime: agent provider, perceiver (gt or live camera), motion source |

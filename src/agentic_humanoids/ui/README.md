@@ -76,6 +76,43 @@ fine grasp and the place). The page shows that loop turn by turn:
 `window.ahStats` (lag samples per live event, events handled, the runs started) is what
 `scripts/ui/capture_page.py` reads back when it records the page.
 
+## Pipeline stages: what ran inside one skill call
+
+Each skill card (and each perception call) has a **stage strip**, one chip per stage in pipeline order, in the style of
+the CaP-X per-API steps (design: [docs/ui_pipeline_design.md](../../../docs/ui_pipeline_design.md)). A chip is
+coloured by its status (`running` / `ok` / `failed` / `skipped`). Clicking a chip opens its detail:
+- a title and a **source badge**: `sim_privileged`, `perception`, `bank` / `cache` / `live` (where the DreamControl
+  motion came from), `ik`, `sonic`, `detector`. This says where each number came from;
+- a "frame N" link that seeks the run video (live: the live frame) to the stage;
+- the summary, the camera frames of the stage (world / closeup / hand), the plots (SVG; e.g. arm tracking error per
+  control step, palm height, servo error, release error per check) and the numbers table.
+
+Stages per skill (from the `ExecutionResult` and the call's `telemetry.npz`; `orchestrator/stages.py`):
+
+| skill | stages |
+|---|---|
+| `pick_side_table` / `pick_ground` | approach (walks into the pick band), plan (grasp plan), generate (DreamControl, API-1: bank / cache / live, candidates), refine (IK pick block, clearance re-plans), track (SONIC + pick servo: arm error, palm height, servo error), grasp (attach event, hand camera), verify (pick detector) |
+| `place` | plan (IK release pose), track (SONIC carry), refine (IK release corrections: error per check), release, verify (container detector) |
+| perception (`perceive` / `locate` / `inspect`) | perceive, segment, localize. With `gt` perception, `segment` is a placeholder and `localize` lists the simulator's positions (`sim_privileged`) |
+| any other skill | generate (if it used API-1), track (if it has telemetry), execute (metrics) |
+
+In live mode, `generate` and `track` appear as `running` chips while API-1 and SONIC are working. The final stages
+then replace them, before the call's `detector_status` / `skill_result`.
+
+What the stages show is measured. A dashed **placeholder** marks a picture this run does not have:
+- camera completion check (head camera + VLM): not built yet;
+- segmentation masks: these need a camera perception backend that fills the `last_stage_info` contract in
+  `orchestrator/stages.py`.
+
+A call's `telemetry.npz` is cumulative since reset, and its `segment` column is a counter. So the stages keep only the
+rows after the call's `skill_start` time (`call_rows`). Within those rows, the pick's track and grasp window starts at
+`extra.pick_segment`, or at the segment that holds the attach.
+
+**Older runs:** `scripts/ui/add_stages.py --run <run> --out <new run folder>` adds the stages to a run recorded before
+`skill_stage` existed. It reads `calls/<request_id>/{result.json, telemetry.npz}` and `video/index.jsonl`, and puts the
+stages exactly where a live run writes them. The output is a new folder: new `events.jsonl` and `state.jsonl`,
+`video/` and `calls/` linked, and `stages_backfill.json` as the report. The source run is not changed.
+
 ## How it works
 
 - **Separate process.** The server only reads a run folder (`events.jsonl`, optional `state.jsonl`, `video/*.mp4`).
@@ -128,7 +165,7 @@ no WebSocket implementation, so the page loads but `/ws` answers 404.
 | Item | Purpose |
 |---|---|
 | `python -m agentic_humanoids.ui (--replay <run> \| --live <run> \| --harness) [--port N] [--host H] [--speed S] [--set k=v ...]` | serve the page for one run, or the harness chat page (also `scripts/ui/serve.py`) |
-| `server.create_app(run_dir=None, cfg=None, *, live=False, harness=None) -> FastAPI` | the app. Routes: `GET /`, `/static/*`, `/api/run`, `/api/events?resume_from=N`, `/api/state`, `/api/time`, `/video/<name>`, `WS /ws?resume_from=N&speed=S` (live: `&state_from=K`); live only: `/live/mjpeg/<cam>`, `/live/frame/<cam>` |
+| `server.create_app(run_dir=None, cfg=None, *, live=False, harness=None) -> FastAPI` | the app. Routes: `GET /`, `/static/*`, `/api/run`, `/api/events?resume_from=N`, `/api/state`, `/api/time`, `/video/<name>`, `/api/frame/<cam>/<k>` (run video frame k as JPEG: the live frame file, else decoded from `<cam>_camera.mp4`), `/api/file/<rel>` (an image inside the run folder; relative paths only), `WS /ws?resume_from=N&speed=S` (live: `&state_from=K`); live only: `/live/mjpeg/<cam>`, `/live/frame/<cam>` |
 | `server.ReplayRun(run_dir, cfg)`, `.summary()` | loaded run: events, problems, videos, `has_state` |
 | `server.LiveRun(run_dir, cfg)`, `.refresh()`, `.summary()`, `.finished` | a run being written: events and state rows read incrementally |
 | `server.load_state_rows(run_dir)`, `server.state_row(row)` | `state.jsonl` rows without the joint vector |
@@ -136,6 +173,8 @@ no WebSocket implementation, so the page loads but `/ws` answers 404.
 | `replay.events_from(events, resume_from)`, `replay.replay_delays(events, speed, min_gap_s, max_gap_s)`, `replay.ReplayControl` | which events, how long to wait, browser commands |
 | `frames.list_videos(run_dir, order)`, `frames.video_file(run_dir, name)`, `frames.frame_time_s(video_frame, fps)`, `frames.video_fps(events)` | run videos and event → player time |
 | `frames.LiveFrames(run_dir, recent).latest(cam) -> (name, jpeg, mtime) \| None`, `frames.live_cameras(run_dir, order)`, `frames.is_complete_jpeg(b)`, `frames.mjpeg_part(jpeg, headers)`, `frames.valid_camera_name(n)` | live camera frames |
+| `frames.frame_jpeg(run_dir, camera, k, every_n) -> bytes \| None`, `frames.run_file(run_dir, rel) -> Path \| None` | a stage's camera frame / image |
+| `backfill.add_stages(events, run_dir, n_max) -> (events, report)`, `backfill.write_backfilled_run(src, dst)`, `backfill.read_run_events(run_dir)` | stages for a run recorded without them (`scripts/ui/add_stages.py`) |
 | `config.load_ui_config(overrides) -> UIConfig` (`ServerConfig`, `ReplayConfig`, `LiveConfig`, `CanvasConfig`, `HarnessConfig`, `SkillsConfig`) | the `server` / `replay` / `live` / `canvas` / `harness` / `skills` blocks of `configs/ui.yaml`; `SkillsConfig.label_of(tool)` |
 | harness routes (`--harness`): `POST /api/start` `{"instruction", "layout"}` -> 200 `{"ok", "job"}` / 400 / 409 (a run is running) / 503 (no GPU, `tried`); `POST /api/stop` (header `X-AH-UI: 1`, which the page sends; without it 403, so another site open in the browser cannot stop the run through the tunnel) -> 200 / 409; `/api/run` adds `harness` (`busy`, `job`, `layouts`, `default_layout`, `gpus`, `example`, `runs_subdir`) and is `mode: idle` before the first run | start / stop a sort run from the page |
 | `harness.Harness(cfg, launcher)`: `.start(text, layout)`, `.stop()`, `.check()`, `.status()`, `.run` (the `LiveRun`), `.job`; `harness.append_closing_events(run_dir, status, detail, error)` | one running job and its live run; `session_state` + `task_complete` (`stopped` / `job_exited`) appended when the episode could not write them |
@@ -171,7 +210,9 @@ code 1008; a `speed` command with such a value is answered `"bad speed"` and cha
 - prompt card: `agent_prompt` (`turn`, `messages` with `role` / `content` / `name` / `tool_call_id` / `tool_calls`,
   `chars`, `truncated`; `tools` when the list changed, `tool_names`, `n_messages`, `chars`, `provider`); the "thinking"
   indicator runs from it to the turn's first `agent_text` / `tool_call_start` / `error`;
-- skill label: the `skills` config of `/api/run` (`config.skills`) for the card's tool.
+- skill label: the `skills` config of `/api/run` (`config.skills`) for the card's tool;
+- stage strip: `skill_stage` (`request_id`, `stage`, `status`, `title`, `summary`, `numbers`, `series`, `images`,
+  `frame_start` / `frame_end`, `source`); a perception stage without a call card gets its own "Perception" card.
 
 ## Example
 
@@ -258,6 +299,19 @@ frames per second while it steps, none while Claude is deciding. The emit-to-bro
 20 ms poll (`live.poll_s`).
 
 ## Tests
+
+`tests/unit/test_ui_stages.py` (CPU, pipeline stages):
+- the stage vocabulary is the schema literal;
+- pick stages: pipeline order, sources, numbers, frames, and a failed generation stops the strip;
+- pick stages on a cumulative telemetry use only the call's rows: track window, error, servo times and the call's own
+  attach. Tested three ways: from the events, from `attach_step`, and from `pick_segment`;
+- place stages show the release corrections;
+- perception stages with `gt` and with the camera contract;
+- `execute_skill` emits its stages before the result;
+- the backfill puts stages where a live run writes them, is idempotent, and leaves the source run alone (also tested
+  through the script);
+- `/api/file` and `/api/frame` are served;
+- the JS stage helpers run in node.
 
 `tests/unit/test_ui_harness.py` (CPU, harness): one `agent_prompt` per turn, before that turn's answer; turn 1 carries
 the typed instruction verbatim and the tool list, turn 2 only the echoed reply + tool result (tool list unchanged);

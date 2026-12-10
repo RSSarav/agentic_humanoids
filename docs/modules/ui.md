@@ -41,6 +41,18 @@ Configuration: `harness` and `skills` blocks of `configs/ui.yaml`. Open it from 
   - one card per tool call: `T4 place(bucket_green)`, with attempt / retry-of chips;
   - the result chip with `ErrorCode`, failure mode and measured details (`err_xy_mm=...`, `still holding cube_green`);
   - the step's detector chips.
+- **Stage strip** on each card: one chip per stage that ran inside the call.
+  - Pick: approach → plan → generate (DreamControl, API-1: bank / cache / live) → refine (IK) → track (SONIC + servo)
+    → grasp → verify.
+  - Place: plan → track → refine (release corrections) → release → verify.
+  - Perception: perceive → segment → localize.
+  - A chip opens the stage's detail: a source badge (simulator-privileged, perception, bank, IK, SONIC, detector), a
+    video-frame link, camera frames, plots and a numbers table.
+  - Pictures this run does not have are shown as labelled placeholders (camera completion check; segmentation masks
+    under `gt` perception).
+  - Live runs show `running` chips for generate / track while they run.
+  - Older runs get stages through `scripts/ui/add_stages.py`.
+  - Design and the CaP-X comparison: [docs/ui_pipeline_design.md](../ui_pipeline_design.md).
 - **"why?"** on each card: the model's text for that turn, its reasoning summary when the provider gives one, and the
   path that handled the call (catalogue entry → executor → motion source → handler → grasp mode). "details" shows the
   raw arguments, result data and metrics.
@@ -93,7 +105,9 @@ Python 3.11.17 venv with only these packages (fastapi 0.166.0, uvicorn 0.56.0, w
 
 ## Interface
 
-The routes are `GET /`, `/static/*`, `/api/run`, `/api/events?resume_from=N`, `/api/state` and `/video/<name>`.
+The routes are `GET /`, `/static/*`, `/api/run`, `/api/events?resume_from=N`, `/api/state`, `/video/<name>`,
+`/api/frame/<cam>/<k>` (one run-video frame as JPEG, for a stage) and `/api/file/<rel>` (a stage image inside the run
+folder).
 The event stream is the WebSocket `/ws?resume_from=N&speed=S`:
 - the server sends `hello`, then one `event` message per event (the `events.jsonl` line, in seq order), then `end`;
 - `resume_from` is the next seq wanted, so a reconnect continues with no gap and no repeat;
