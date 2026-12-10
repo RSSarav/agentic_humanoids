@@ -8,7 +8,7 @@
 config_version: 1
 api1:
   url: null                 # null = $AH_MOTIONGEN_URL or http://127.0.0.1:8765 (the launcher passes --api1-url)
-  timeout_s: 900.0
+  timeout_s: 2400.0          # per API-1 request; 900 s timed out on clifford at load average ~85 (2026-12-10, K = 8 live)
   num_candidates: 8         # K per request; adapter-valid rate is counted over all K
   mode: live
 scene: {task: t_sort_probe, layout: 0}    # configs/orchestrator_pick.yaml: table (top 0.86 m, front edge x 0.55), 3 cubes, floor basket
