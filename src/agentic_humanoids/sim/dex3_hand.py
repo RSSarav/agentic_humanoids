@@ -9,7 +9,8 @@ with their own implicit PD actuator (:class:`FingerDriver`).
 What the patch changes in SONIC's env cfg (``ModularTrackingEnvCfg.override_settings`` is wrapped):
 
 * ``scene.robot``: spawn the generated URDF; extra actuator group ``dex3_fingers`` (``configs/sim/dex3_hand.yaml``
-  gains / effort limits), finger joints start at the ``open`` pose;
+  gains / effort limits), finger joints start at the ``open`` pose; the hand self-collision pairs of ``filter_pairs``
+  (the palm hull overlaps thumb_1 at the open pose) are filtered on the spawned prims;
 * ``actions.joint_pos.joint_names``: the 29 body joints by name (SONIC's Isaac Lab order), so the policy's 29 actions
   map to the same joints as before and never to a finger;
 * every joint observation term (``joint_pos_rel``, ``joint_vel_rel``, ...): ``asset_cfg`` restricted to the 29 body
@@ -80,6 +81,7 @@ class Dex3HandConfig(BaseModel):
     effort_limit: dict[str, float] = {"thumb_0": 2.45, "default": 1.4}
     open: dict[str, float] = {}
     close: dict[str, float] = {}
+    filter_pairs: list[tuple[str, str]] = []
     close_s: float = 0.5
     open_s: float = 0.3
 
@@ -211,7 +213,51 @@ def restrict_joint_terms(observations: Any, joint_names: list[str], entity_cfg: 
     return done
 
 
-def dex3_robot_cfg(base: Any, urdf: Path, cfg: Dex3HandConfig) -> Any:
+def filtered_link_pairs(cfg: Dex3HandConfig) -> list[tuple[str, str]]:
+    """Link-name pairs (both sides) whose collisions are filtered (``cfg.filter_pairs`` suffixes).
+
+    Example:
+        >>> filtered_link_pairs(Dex3HandConfig(filter_pairs=[("wrist_yaw_link", "hand_thumb_1_link")]))[0]
+        ('left_wrist_yaw_link', 'left_hand_thumb_1_link')
+    """
+    return [(f"{s}_{a}", f"{s}_{b}") for s in SIDES for a, b in cfg.filter_pairs]
+
+
+def apply_filtered_pairs(root_path: str, pairs: list[tuple[str, str]], stage: Any = None) -> int:
+    """Author ``UsdPhysics.FilteredPairsAPI`` between rigid-body prims named by each pair under every prim matching
+    ``root_path`` (sonic env, before the simulation starts). Returns the number of pairs written.
+
+    Example (sonic env)::
+
+        apply_filtered_pairs("/World/envs/env_.*/Robot", [("right_wrist_yaw_link", "right_hand_thumb_1_link")])   # 1
+    """
+    import isaaclab.sim as sim_utils
+    from pxr import Usd, UsdPhysics
+
+    stage = stage or sim_utils.get_current_stage()
+    n = 0
+    for rp in sim_utils.find_matching_prim_paths(root_path):
+        bodies = {p.GetName(): p for p in Usd.PrimRange(stage.GetPrimAtPath(rp)) if p.HasAPI(UsdPhysics.RigidBodyAPI)}
+        for a, b in pairs:
+            if a in bodies and b in bodies:
+                UsdPhysics.FilteredPairsAPI.Apply(bodies[a]).CreateFilteredPairsRel().AddTarget(bodies[b].GetPath())
+                n += 1
+    return n
+
+
+def _spawn_with_filters(spawn_func: Any, pairs: list[tuple[str, str]], report: dict | None = None) -> Any:
+    def func(prim_path, cfg, *a, **k):
+        prim = spawn_func(prim_path, cfg, *a, **k)
+        n = apply_filtered_pairs(prim_path, pairs)
+        if report is not None:
+            report["filtered_pairs"] = n
+        print(f"[sim.dex3_hand] filtered {n} hand collision pairs under {prim_path}", flush=True)
+        return prim
+
+    return func
+
+
+def dex3_robot_cfg(base: Any, urdf: Path, cfg: Dex3HandConfig, report: dict | None = None) -> Any:
     """SONIC's robot ``ArticulationCfg`` with the articulated-finger URDF and the ``dex3_fingers`` actuator (sonic env).
 
     Example (sonic env)::
@@ -226,11 +272,14 @@ def dex3_robot_cfg(base: Any, urdf: Path, cfg: Dex3HandConfig) -> Any:
     act = ImplicitActuatorCfg(joint_names_expr=names, stiffness=cfg.stiffness, damping=cfg.damping, armature=cfg.armature,
                               effort_limit_sim=eff, velocity_limit_sim=cfg.velocity_limit)  # fmt: skip
     jp = dict(base.init_state.joint_pos) | {k: v for s in SIDES for k, v in hand_pose(cfg, s, 0.0).items()}
-    return base.replace(spawn=base.spawn.replace(asset_path=str(urdf)), init_state=base.init_state.replace(joint_pos=jp),
+    spawn = base.spawn.replace(asset_path=str(urdf))
+    if cfg.filter_pairs:
+        spawn = spawn.replace(func=_spawn_with_filters(base.spawn.func, filtered_link_pairs(cfg), report))
+    return base.replace(spawn=spawn, init_state=base.init_state.replace(joint_pos=jp),
                         actuators=dict(base.actuators) | {"dex3_fingers": act})  # fmt: skip
 
 
-def patch_env_cfg(env_cfg: Any, cfg: Dex3HandConfig, urdf: Path) -> dict:
+def patch_env_cfg(env_cfg: Any, cfg: Dex3HandConfig, urdf: Path, report: dict | None = None) -> dict:
     """Apply the articulated-hand changes (module docstring) to a built ``ModularTrackingEnvCfg`` (sonic env).
 
     Returns a summary ``{"urdf", "obs_terms", "action_joints"}``.
@@ -241,7 +290,7 @@ def patch_env_cfg(env_cfg: Any, cfg: Dex3HandConfig, urdf: Path) -> dict:
     """
     from isaaclab.managers import SceneEntityCfg
 
-    env_cfg.scene.robot = dex3_robot_cfg(env_cfg.scene.robot, urdf, cfg)
+    env_cfg.scene.robot = dex3_robot_cfg(env_cfg.scene.robot, urdf, cfg, report)
     a = env_cfg.actions.joint_pos
     a.joint_names = list(BODY_JOINTS_IL)
     a.preserve_order = True
@@ -273,7 +322,7 @@ def install_dex3_patch(cfg: Dex3HandConfig | None = None, report: dict | None = 
 
     def override_settings(env_cfg):
         orig(env_cfg)
-        s = patch_env_cfg(env_cfg, c, urdf)
+        s = patch_env_cfg(env_cfg, c, urdf, report)
         if report is not None:
             report.update(s)
         print(f"[sim.dex3_hand] articulated Dex3 hands: {s}", flush=True)

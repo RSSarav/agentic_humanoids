@@ -22,5 +22,11 @@ effort_limit: {thumb_0: 2.45, default: 1.4}
 # capped by its effort limit.
 open: {thumb_0: 0.0, thumb_1: 0.0, thumb_2: 0.0, index_0: 0.0, index_1: 0.0, middle_0: 0.0, middle_1: 0.0}
 close: {thumb_0: 0.0, thumb_1: -1.0, thumb_2: -0.9, index_0: 0.4, index_1: 1.6, middle_0: 0.4, middle_1: 1.6}
+# Self-collision pairs filtered out (PhysX FilteredPairsAPI on the spawned links), per side. Measured on the 64-vertex
+# hulls PhysX uses (configs/sim/dex3_link_hulls.npz): at the open pose the PALM hull (merged into wrist_yaw_link) already
+# overlaps thumb_1 by 7.3 mm (right) / 7.1 mm (left); thumb_1's parent is thumb_0, so PhysX does not filter that pair and
+# the depenetration jammed the thumb (phase-1 probe dex3_probe/dex3: thumb_1 reached -0.165 of -1.0 rad, thumb_0 pushed
+# to -0.21 / -0.44 rad against a 0 target). Parent-child pairs (palm-thumb_0/index_0/middle_0) are filtered by PhysX.
+filter_pairs: [[wrist_yaw_link, hand_thumb_1_link]]
 close_s: 0.5                     # closing ramp open -> close (targets interpolated each control step)
 open_s: 0.3                      # opening ramp at release
