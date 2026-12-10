@@ -72,7 +72,8 @@ tr.close()
 | `run_until_ref_done(max_s, extra_hold_s)` | until the motion ended / guard / termination / budget (`status='timeout'`) |
 | `execute(motion, *, max_s, extra_hold_s, telemetry_path, **kw)` | RunSummary `{status: ok/fell/fault/timeout/invalid, error (ErrorInfo dict), segment, steps, time_s, mpjpe_l_mm, pelvis_drift_m}`; never raises for runtime faults |
 | `robot_state()` | ground-truth q, qd, pelvis pose, 14 tracked body positions |
-| `body_poses()`, `origin()`, `isaac_scene()` | all robot bodies incl. merged Dex3 hand links (env-local, wxyz); env 0 origin; the live Isaac Lab `InteractiveScene` |
+| `body_poses()`, `origin()`, `isaac_scene()` | all robot bodies incl. the Dex3 hand links (merged into the wrist with `hand_model: fixed`, own bodies with `dex3`) (env-local, wxyz); env 0 origin; the live Isaac Lab `InteractiveScene` |
+| `hands` | `sim.dex3_hand.FingerDriver` with `hand_model: dex3` (`set(side, closure)`, `q(side)`), else None |
 | `segment_frame(src_frame, src_fps)`, `reference_body_pose(body, frame)` | where a source frame landed in the 50 Hz library; reference body pose there (SONIC FK) |
 | `set_button(xyz, yaw)`, `button_travel()`, `scene` | button scene helpers (needs `scene:`) |
 | `add_step_callback(fn)` | `fn(tracker, row)` after every step (in-loop detectors) |
@@ -201,7 +202,7 @@ parity, reset.
 ## Configs
 `configs/tracking.yaml` (`TrackerConfig`): `gpu`, `seed`, `use_encoder`, `observation_corruption`,
 `domain_randomization`, `dr_per_reset`, `push_events`, `sonic_terminations`, `num_envs`, `deterministic_physics`,
-`reset_physics`, `settle_s`, `contact_force_threshold_n`, `enable_cameras`, `dr`, `ground_fix_m`, `height_check`,
+`reset_physics`, `settle_s`, `contact_force_threshold_n`, `enable_cameras`, `hand_model`, `dr`, `ground_fix_m`, `height_check`,
 `height_check_tol_m`, `end_hold_s`, `lead_in_s`, `placeholder_s`, `velocity_source`, `checkpoint`, `scene`, `props`,
 `max_wall_s`, `guards` (`GuardConfig` fields), `work_dir`, `log_dir`. Also `configs/tracking/example_clips.yaml`
 (example-clip fps / directory), `configs/tracking_studies.yaml` (studies).
@@ -227,5 +228,13 @@ parity, reset.
   inside one process (DR off: `reset_physics: true` re-creates the PhysX scene on every reset after the first; DR on:
   `dr_per_reset: true` re-creates it and re-draws DR from the seed on every reset). Legacy `dr_per_reset: false`: one
   DR draw per process, same-process DR-on repeats not bitwise.
-* Fixed Dex3 fingers (SONIC asset): no grasp physics; grasp is an attachment abstraction handled by `sim`.
+* Hands: `hand_model: fixed` (default) = SONIC's asset, Dex3 fingers fixed and merged into the wrist body.
+  `hand_model: dex3` = the same URDF with the 14 finger joints articulated (`sim.dex3_hand`, installed as an app hook
+  before SONIC builds the env); SONIC's action and joint observations are restricted to the 29 body joints by name,
+  the first 29 Isaac Lab joints are checked to be SONIC's body joints (else `SIM_ERROR` at launch; `readout`, `dr`
+  and `il2mj` index them), the fingers follow `SonicTracker.hands` (`FingerDriver`, PD targets written before every
+  `env.step`, both hands open on `reset`). `run_meta()` records `hand_model` and `hand_patch`. Measured
+  (`scripts/sim/dex3_hand_probe.py`, clifford, seed 0, one run each): standing 5.6 s MPJPE 8.87 mm dex3 vs 8.80 mm
+  fixed, two bank pick clips 11.64 / 10.03 mm vs 11.70 / 12.43 mm, no fall, pelvis z 0.753-0.789 m in both; free-hand
+  close reached every finger target within 7.4 mrad.
 * SONIC mode 0 has no root-position input: open-loop references drift in the world (closed-loop re-grounding is 139).

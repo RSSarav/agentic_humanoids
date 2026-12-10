@@ -46,7 +46,7 @@ from pick_run import Recorder, cells, log, make_runtime, video_start, video_stop
 
 from agentic_humanoids.orchestrator.metrics import wilson_ci  # noqa: E402
 from agentic_humanoids.orchestrator.pick.config import load_pick_config  # noqa: E402
-from agentic_humanoids.orchestrator.pick.execute import GRASP_MODE  # noqa: E402
+from agentic_humanoids.orchestrator.pick.execute import grasp_mode_text  # noqa: E402
 from agentic_humanoids.orchestrator.pick.scenes import spawn_for_seed, task_scene, task_spawn_xy_yaw  # noqa: E402
 from agentic_humanoids.orchestrator.pick.sort import AGENT_SORT_SKILLS, PERCEPTION, SORT_SKILLS, run_agent_sort, run_scripted_sort  # noqa: E402
 
@@ -198,7 +198,7 @@ def main() -> None:
             log(event="episode", run_id=cell["run_id"], success=ep["success"], n_correct=ep["n_correct"], failure=ep["failure"],
                 statuses={o: v["status"] for o, v in ep["sort"]["per_object"].items()}, wall_s=ep["wall_s"])  # fmt: skip
     finally:
-        summ = {"task": a.task, "grasp_mode": GRASP_MODE, "perception": PERCEPTION,
+        summ = {"task": a.task, "grasp_mode": grasp_mode_text(rt.sim), "perception": PERCEPTION,
                 "agent": "scripted (no LLM)" if prov is None else f"{prov.name} ({getattr(prov, 'model', None)})",
                 "skills": list(SORT_SKILLS if prov is None else AGENT_SORT_SKILLS),
                 "fake_sim": a.fake, "layouts": a.layouts, "summary": sort_summary(rec.rows), "wall_s_total": round(time.time() - t0, 1)}  # fmt: skip

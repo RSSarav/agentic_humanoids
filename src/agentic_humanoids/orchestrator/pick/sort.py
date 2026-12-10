@@ -185,7 +185,7 @@ def _begin(rt: Any, seed: int, spawn_xy_yaw, reset: bool) -> tuple[dict, Any, An
 def _finish(rt: Any, steps: list[dict], fell: bool, ws: Any, p_start: Any, stance_log: list[dict], t0: float,
             failure_of: Any) -> dict[str, Any]:  # fmt: skip
     """Episode end shared by both sorts: settle (unless fallen), read the SortDetector, count skills."""
-    from agentic_humanoids.orchestrator.pick.execute import GRASP_MODE
+    from agentic_humanoids.orchestrator.pick.execute import grasp_mode_text
     from agentic_humanoids.orchestrator.world import world_state
 
     sim = rt.sim
@@ -202,7 +202,7 @@ def _finish(rt: Any, steps: list[dict], fell: bool, ws: Any, p_start: Any, stanc
     return {"success": bool(sres.get("success")), "n_correct": int(sres.get("n_correct", 0)), "n_objects": int(sres.get("n_objects", 0)),
             "failure": failure_of(sres), "fell": fell, "sort": sres, "steps": steps, "skills": skills,
             "stance": {"per_pick": stance_log, "end_from_start_mm": round(1000 * float(np.linalg.norm(pel.pos[:2] - p_start.pos[:2])), 1)},
-            "world_state": ws.model_dump(mode="json"), "perception": PERCEPTION, "grasp_mode": GRASP_MODE,
+            "world_state": ws.model_dump(mode="json"), "perception": PERCEPTION, "grasp_mode": grasp_mode_text(sim),
             "pre_pick_posture": (sim.settle_motion().provenance or {}).get("source") if hasattr(sim, "settle_motion") else None,
             "wall_s": round(time.time() - t0, 1)}  # fmt: skip
 

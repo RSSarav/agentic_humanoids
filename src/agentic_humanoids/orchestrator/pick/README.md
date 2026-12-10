@@ -1,6 +1,20 @@
 # orchestrator.pick — picking and placing through SONIC (issues 061, 062, 082, 083)
 
-**GRASP = ATTACHMENT ABSTRACTION.** SONIC's G1 asset has fixed Dex3 fingers. The simulator (sim 141) welds the object to
+**Grasp mode** (wave 6): `grasp.mode` (`configs/orchestrator_pick.yaml`, null = `configs/sim/grasp.yaml` `grasp_mode`,
+default `attach`) or `IsaacPickRuntime(..., grasp_mode=)`, fixed at launch. `physics` = real finger grasp: the runtime
+launches SONIC with articulated Dex3 fingers (tracking `hand_model: dex3`, `sim.dex3_hand`); when the grasp window
+opens (stroke end, `reference.window_open: contact`) the grasping hand's fingers close (0.5 s PD ramp to
+`configs/sim/dex3_hand.yaml` `close`, each joint stops at contact), when the window closes (`place` release,
+`release()`) they open; nothing is welded, gravity stays on, no weight force, the object is held by contact + friction
+only. `attached()` then means HELD (finger contact >= 0.5 N and the object centre in the hand box), `attach_rel()` is
+the held object's measured palm-frame pose (the place plan uses it), the recorder adds `finger_closure`, `finger_q`,
+`finger_contact_n`, `hand_body_pos/quat`, and the video shows no weld banner. Every result discloses the mode in
+`provenance.extra.grasp_mode`: `physics (articulated Dex3 fingers closed by PD at the grasp; friction-only hold, no
+attachment)` or `attach (attachment abstraction: fixed Dex3 fingers)`. `pick_run.py --set grasp.mode=physics` runs
+a grid in physics mode; `scripts/orchestrator/grasp_eval_report.py` measures lift-and-hold, slip and table
+penetration from the recorded cells (results below, "Physics grasp").
+
+**`grasp.mode: attach` = ATTACHMENT ABSTRACTION** (the fallback). SONIC's G1 asset has fixed Dex3 fingers. The simulator (sim 141) welds the object to
 the palm point (`*_wrist_yaw_link` + `palm_offset_m`, DreamControl's `rubber_hand`) once that point is within 4 cm of the
 object's surface with a relative speed < 0.25 m/s while the motion's grasp window is open. Fingers never close. Every
 result says so (`provenance.extra.grasp_mode`). Since place-fix the table pick uses the stricter rule (`grasp.attach_rule:
