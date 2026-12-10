@@ -122,10 +122,11 @@ before `task_complete`) and stamps `video_frame` on every event (schema: [schema
 `pick_side_table` and `place` in sim. A pick that executed without success (`TASK_FAILED`) carries an error since
 wave4 pick-failure-reason (it was `null`): `TRACKING_FAULT`, a one-line message with the measured numbers, and flat
 scalar `detail` that `SkillToolEnv` hands to the model as `data["error_detail"]` (`reason` no_attach / dropped /
-lift_short, `failed_phase` grasp / lift / hold, hand, object x / y in the stance robot frame, `palm_obj_min_mm`,
+released / lift_short, `failed_phase` grasp / lift / hold, `release_lift_m` when the attach ended before the end, hand, object x / y in the stance robot frame, `palm_obj_min_mm`,
 the attach rule and thresholds from `configs/sim/grasp.yaml`, refused attach steps, `align_frac`, drift, lift vs the
 PickDetector thresholds; `orchestrator/pick/failure.py`). Plan failures (`ERROR`) add hand, object x / y and
-`failure_mode` to their detail; `ik_transit` names the closest transit variant with its own IK error and keep-out frames.
+`failure_mode` to their detail; `ik_transit` names the variant the transit search ranks first (fewest keep-out frames within the IK limit, else the
+smallest IK error, saying none met the limit) with its own IK error and keep-out frames.
 
 API-3 is a state machine (`state_machine.py`, `TRANSITIONS` is the single source of truth): OBSERVE -> PERCEIVE ->
 DECIDE (agent provider: `replay` by default, or any provider from `configs/pipeline.yaml` / `--provider`) -> GROUND -> VALIDATE -> EXECUTE_SKILL ->

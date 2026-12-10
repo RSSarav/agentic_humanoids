@@ -18,7 +18,7 @@ fingers; sim 141 welds the object to the palm point inside the grasp window) - s
 5. metrics + failure mode (generation / ik / approach / fall / tracking / drift / grasp_window / drop / lift_short),
    run directory. A pick that executed without success (``TASK_FAILED``) carries
    :func:`~.failure.pick_failure_error`: ``TRACKING_FAULT``, a one-line message with the measured numbers and flat
-   scalar ``detail`` (``reason`` no_attach / dropped / lift_short, ``failed_phase``, hand, object x / y in the stance
+   scalar ``detail`` (``reason`` no_attach / dropped / released / lift_short, ``failed_phase``, hand, object x / y in the stance
    robot_base frame, palm-object minimum, attach thresholds from ``configs/sim/grasp.yaml``, refused attach steps,
    align fraction, drift, lift). Plan failures (``ERROR``) add the hand, object x / y and ``failure_mode`` to their
    error detail.
@@ -602,6 +602,8 @@ def _diagnostics(sim: Any, n0: int, oid: str, plan: Any, seg: Any, ref: Any) -> 
     att_i = np.where(att == j)[0]
     other = np.where((att >= 0) & (att != j))[0]
     first_att = int(att_i[0]) if len(att_i) else None
+    last_att = int(att_i[-1]) if len(att_i) else None
+    released = last_att is not None and last_att < len(steps) - 1  # attached, then not attached at the end of the pick
     stop = first_att if first_att is not None else len(steps)
     dists = [surface_distance(palm[i], o["shape"], o["size"], Pose(obj_p[i], obj_q[i])) for i in range(len(steps)) if win[i] and i <= stop]
     eps = GraspConfig.from_yaml().epsilon_m
@@ -609,6 +611,13 @@ def _diagnostics(sim: Any, n0: int, oid: str, plan: Any, seg: Any, ref: Any) -> 
     out: dict[str, Any] = {
         "attach_step": None if first_att is None else int(steps[first_att]),
         "attached_other_object": bool(len(other)),
+        # the attach state over the pick (recorder rows): ``released`` = the target was attached and is not attached at
+        # the last step; ``release_lift_m`` = its height on the last attached step above its height at the pick start
+        # (the PickDetector's rest height), measured whether or not the detector counted a drop (it counts one only
+        # after the lift reached its lift_m)
+        "attached_at_end": last_att is not None and not released,
+        "released": bool(released),
+        "release_lift_m": round(float(obj_p[last_att][2] - obj_p[0][2]), 4) if released else None,
         "window_opened": bool(win.any()),
         "palm_obj_min_mm": None if not dists else round(1000 * float(min(dists)), 1),
         "palm_within_eps": bool(dists and min(dists) <= eps),

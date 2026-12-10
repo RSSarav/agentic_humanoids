@@ -3,8 +3,9 @@
 Every non-success ``pick_side_table`` result carries an ``ErrorInfo`` (``TRACKING_FAULT``, stage ``execute``), a one-line
 message with the measured numbers and flat scalar ``detail`` that ``SkillToolEnv`` passes to the model as
 ``data["error_detail"]``. The failures are forced in the kinematic pick fake (``orchestrator.pick.fakes``): a capped
-shoulder joint (the hand never reaches the cube: no attach) and ``drop_at_lift_m`` (the cube is released during the
-lift). The end-to-end cases need the pick motion bank (``runs/motiongen/bank_pick/v1``).
+shoulder joint (the hand never reaches the cube: no attach), ``drop_at_lift_m`` (the cube is released during the
+lift) and a constrained transit search (keep-out margin / IK limit: ``ik_transit`` plan failure). The end-to-end cases
+need the pick motion bank (``runs/motiongen/bank_pick/v1``).
 Run: CUDA_VISIBLE_DEVICES= .envs/sonic/bin/python -m pytest -q tests/unit/test_pick_failure_reason.py
 """
 
@@ -35,6 +36,11 @@ NO_ATTACH_KEYS = {"reason", "failed_phase", "failure_mode", "hand", "object_id",
 @pytest.fixture(scope="module")
 def pcfg():
     return load_pick_config()
+
+
+def _ref_cfg(pcfg, **reference):
+    """``pcfg`` with ``reference`` fields replaced (a copy; the shared config is not changed)."""
+    return pcfg.model_copy(update={"reference": pcfg.reference.model_copy(update=reference)})
 
 
 def _env(pcfg, layout=0, **fake_kw):
@@ -84,6 +90,9 @@ def test_no_attach_error_from_the_measured_posture_c_numbers():
     assert "grasp_moment" not in d  # only the listed metric keys
     for s in ("61.4 mm", "85.6 mm", "region 80", "x 0.285 y 0.068 m", "13.4 mm", "left hand"):
         assert s in e.message, (s, e.message)
+    assert "palm min 61.4 mm to object surface (not a region-rule test)" in e.message  # region rule: palm value not compared
+    s = pick_failure_error("pick_side_table", "cube_blue", m, {"hand": "left", **attach_limits("surface", False)}).message
+    assert "palm <= 40.0 mm from surface" in s and "not a region-rule test" not in s
     assert len(e.message) <= 300  # SkillToolEnv shows the first 300 characters
     assert not any(w in e.message.lower() for w in ("try", "should", "retry", "switch"))  # facts, no advice
 
@@ -95,6 +104,19 @@ def test_transit_failure_reports_one_variant_with_its_own_numbers():
     assert "pitched_-40, IK 12.5 mm, 2 keep-out frames" in d["message"]
     assert "4.2" not in d["message"]  # the earlier message paired level_first's 4.2 mm with pitched_-40's 2 frames
     assert "0 keep-out frames" not in transit_failure(tried, 0.025, gate=False)["message"]
+
+
+def test_transit_failure_ranks_like_the_search():
+    """_plan_transit's fallback: IK error <= transit_max_err_m first, then (keep-out frames, IK error)."""
+    tried = [{"variant": "level_first", "ik_err_mm": 4.2, "keepout_frames": 6}, {"variant": "rise_first", "ik_err_mm": 31.0, "keepout_frames": 0},
+             {"variant": "pitched_-40", "ik_err_mm": 12.5, "keepout_frames": 2}, {"variant": "pitched_25", "ik_err_mm": 9.0, "keepout_frames": 2}]  # fmt: skip
+    d = transit_failure(tried, 0.025)  # rise_first has 0 frames but fails the IK limit: not named
+    assert (d["closest_variant"], d["closest_met_ik_limit"]) == ("pitched_25", True)  # 2 frames, 9.0 < 12.5 mm
+    d = transit_failure(tried, 0.004)  # nothing within 4 mm: the smallest IK error is named, and the message says so
+    assert (d["closest_variant"], d["closest_ik_err_mm"], d["closest_met_ik_limit"]) == ("level_first", 4.2, False)
+    assert "no variant met IK <= 4.0 mm" in d["message"]
+    # the unrounded errors decide the limit (4.04 mm rounds to 4.0 but is over a 4.0 mm limit)
+    assert transit_failure(tried, 0.004, errs_m=[0.00404, 0.031, 0.0125, 0.009])["closest_met_ik_limit"] is False
 
 
 # ------------------------------------------------------------------------------------------------- agent env (kinematic fake)
@@ -134,18 +156,52 @@ def test_drop_during_the_lift_reaches_the_agent(pcfg):
     r = env.run_skill("pick_side_table", cube, {"hand": hand})
     assert r.ok is False and r.error_code == "TRACKING_FAULT"
     d = r.data["error_detail"]
-    assert (d["reason"], d["failed_phase"], d["attached"], d["dropped"]) == ("dropped", "hold", True, True)
+    assert (d["reason"], d["failed_phase"], d["attached"], d["dropped"], d["released"]) == ("dropped", "hold", True, True, True)
     assert d["max_lift_m"] >= 0.12 - 1e-6 and d["lift_required_m"] == 0.10 and d["hold_required_s"] == 1.0
+    assert 0.12 - 1e-6 <= d["release_lift_m"] <= d["max_lift_m"] and d["attached_at_end"] is False
     assert r.data["failure_mode"] == "drop" and r.data["state"]["holding"] is None
-    assert f"attached to the {hand} hand, then dropped (hold phase)" in r.message
+    assert f"attached to the {hand} hand, then dropped at lift {d['release_lift_m']:.3f} m (hold phase)" in r.message
 
 
-def test_drop_before_the_detector_lift_is_the_lift_phase(pcfg):
-    env, cube, hand = _env(pcfg, drop_at_lift_m=0.03)  # released below the detector's lift_m: not a "drop", lift_short
+@pytest.mark.parametrize("drop_at", [0.03, 0.08])
+def test_release_below_the_detector_lift_is_stated(pcfg, drop_at):
+    """Released below the detector's lift_m (0.10): the detector counts no drop (it does only after lift_m), so the
+    error says what the per-step attach state measured: attached, then released at that lift height."""
+    env, cube, hand = _env(pcfg, drop_at_lift_m=drop_at)
     r = env.run_skill("pick_side_table", cube, {"hand": hand})
     d = r.data["error_detail"]
-    assert r.ok is False and (d["reason"], d["failed_phase"], d["attached"]) == ("lift_short", "lift", True)
-    assert d["max_lift_m"] < 0.10
+    assert r.ok is False and r.error_code == "TRACKING_FAULT"
+    assert (d["reason"], d["failed_phase"], d["attached"], d["dropped"], d["released"], d["attached_at_end"]) == (
+        "released", "lift", True, False, True, False)
+    assert drop_at - 1e-6 <= d["release_lift_m"] < d["lift_required_m"] and d["max_lift_m"] < d["lift_required_m"]
+    assert r.data["failure_mode"] == "lift_short" and r.data["state"]["holding"] is None  # classify_failure's label
+    assert f"then released at lift {d['release_lift_m']:.3f} m (lift phase; not attached at the end" in r.message
+    assert len(r.message) <= 300
+
+
+def test_ik_transit_failure_reaches_the_agent(pcfg):
+    """A forced ik_transit plan failure (every transit variant crosses a 0.5 m keep-out margin above the table) reaches
+    the model as error_detail through SkillToolEnv, naming the variant the search ranks first with its own numbers."""
+    env, cube, hand = _env(_ref_cfg(pcfg, keepout_margin_z_m=0.5))
+    r = env.run_skill("pick_side_table", cube, {"hand": hand})
+    assert r.ok is False and r.error_code == "TARGET_UNREACHABLE" and r.data["status"] == "ERROR"
+    d = r.data["error_detail"]
+    assert (d["reason"], d["hand"], d["failure_mode"]) == ("ik_transit", hand, r.data["failure_mode"])
+    assert d["closest_met_ik_limit"] is True and d["closest_ik_err_mm"] <= d["transit_max_err_mm"]
+    assert d["closest_keepout_frames"] == d["violations"] > 0 and d["n_variants"] >= 2
+    assert "tried" not in d  # the list stays in the error's detail; the agent gets scalars only
+    assert f"closest variant {d['closest_variant']} (fewest keep-out frames within the IK limit), IK {d['closest_ik_err_mm']:.1f} mm, " \
+           f"{d['closest_keepout_frames']} keep-out frames" in r.message
+
+
+def test_ik_transit_failure_none_within_the_ik_limit(pcfg):
+    """Same, with a 1 mm transit IK limit as well: no variant meets it, so the smallest-IK-error variant is named."""
+    env, cube, hand = _env(_ref_cfg(pcfg, keepout_margin_z_m=0.5, transit_max_err_m=0.001))
+    r = env.run_skill("pick_side_table", cube, {"hand": hand})
+    d = r.data["error_detail"]
+    assert r.ok is False and d["reason"] == "ik_transit" and d["closest_met_ik_limit"] is False
+    assert d["closest_ik_err_mm"] > 1.0 and d["transit_max_err_mm"] == 1.0
+    assert f"no variant met IK <= 1.0 mm; smallest IK error {d['closest_variant']}" in r.message
 
 
 def test_plan_failure_detail_has_the_hand_and_object_position(pcfg):

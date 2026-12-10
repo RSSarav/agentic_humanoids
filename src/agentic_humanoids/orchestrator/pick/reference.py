@@ -212,7 +212,7 @@ def _plan_transit(side: str, q_k: np.ndarray, p_k: np.ndarray, R_k: np.ndarray, 
         Rr = np.stack([to_pelvis_dir(pel_k, col) for col in plan.rot_target_w(pitch=pt).T], axis=1)
         variants.append((f"pitched_{deg:.0f}", [(p_k, to_k(tw), R_k, Rr), (to_k(tw), hi, Rr, Rt)]))
     best: tuple[float, int, str, list | None] = (np.inf, 10**9, "", None)
-    tried = []
+    tried, errs = [], []
     rp, rq = np.asarray(pel_k.pos), np.asarray(pel_k.quat)
     arm = ARM_SLICE[side]
     rc = cfg.reference
@@ -225,6 +225,7 @@ def _plan_transit(side: str, q_k: np.ndarray, p_k: np.ndarray, R_k: np.ndarray, 
         viol = keepout_violations(Q, np.repeat(rp[None], len(Q), 0), np.repeat(rq[None], len(Q), 0), side, keepout | {"margin_x": 0.0},
                                   cfg.clearance.decimate)  # fmt: skip
         tried.append({"variant": name, "ik_err_mm": round(1000 * err, 1), "keepout_frames": viol})
+        errs.append(float(err))
         if err <= cfg.grasp.ik.max_err_m and viol == 0:
             return rows, err, {"variant": name, "tried": tried}
         if (viol, err) < (best[1], best[0]) and err <= cfg.reference.transit_max_err_m:
@@ -233,32 +234,46 @@ def _plan_transit(side: str, q_k: np.ndarray, p_k: np.ndarray, R_k: np.ndarray, 
         return best[3], best[0], {"variant": best[2], "tried": tried, "violations": 0}
     if best[3] is not None and not cfg.clearance.gate:  # report-only: take the least-violating IK-feasible variant
         return best[3], best[0], {"variant": best[2], "tried": tried, "violations": best[1]}
-    info = transit_failure(tried, cfg.reference.transit_max_err_m, cfg.clearance.gate)
+    info = transit_failure(tried, cfg.reference.transit_max_err_m, cfg.clearance.gate, errs_m=errs)
     return None, info["closest_ik_err_mm"] / 1000.0, info
 
 
-def transit_failure(tried: list[dict[str, Any]], transit_max_err_m: float, gate: bool = True) -> dict[str, Any]:
-    """Error detail of a failed transit search: the closest variant (fewest keep-out frames, then the smallest IK
-    error: the order :func:`_plan_transit` prefers) with ITS OWN IK error and keep-out frame count (the earlier message
-    combined the smallest IK error of one variant with the fewest keep-out frames of another), the acceptance limits and
-    a one-line ``message``. ``tried`` and ``violations`` (= the closest variant's keep-out frames) are kept.
+def transit_failure(tried: list[dict[str, Any]], transit_max_err_m: float, gate: bool = True,
+                    errs_m: list[float] | None = None) -> dict[str, Any]:
+    """Error detail of a failed transit search, ranked exactly as :func:`_plan_transit` ranks its fallback: the variants
+    with IK error <= ``transit_max_err_m`` (``errs_m``, the unrounded errors in metres; default ``ik_err_mm`` / 1000),
+    then the fewest keep-out frames, then the smallest IK error (first in search order on a tie). If no variant meets
+    the IK limit, the variant with the smallest IK error is named and ``closest_met_ik_limit`` is False (the message
+    says no variant met it). The named variant's OWN IK error and keep-out frames are reported (the earlier message
+    combined the smallest IK error of one variant with the fewest keep-out frames of another); ``tried`` and
+    ``violations`` (= the named variant's keep-out frames) are kept.
 
     Example:
         >>> t = [{"variant": "level_first", "ik_err_mm": 4.2, "keepout_frames": 6}, {"variant": "rise_first", "ik_err_mm": 31.0, "keepout_frames": 0},
         ...      {"variant": "pitched_-40", "ik_err_mm": 12.5, "keepout_frames": 2}]
         >>> d = transit_failure(t, 0.025)
-        >>> d["closest_variant"], d["closest_ik_err_mm"], d["closest_keepout_frames"], d["violations"]
-        ('rise_first', 31.0, 0, 0)
+        >>> d["closest_variant"], d["closest_ik_err_mm"], d["closest_keepout_frames"], d["closest_met_ik_limit"], d["violations"]
+        ('pitched_-40', 12.5, 2, True, 2)
         >>> print(d["message"])
-        no transit over the table edge: closest variant rise_first, IK 31.0 mm, 0 keep-out frames (accepted: IK <= 25.0 mm and 0 keep-out frames; 3 variants tried)
+        no transit over the table edge: closest variant pitched_-40 (fewest keep-out frames within the IK limit), IK 12.5 mm, 2 keep-out frames (accepted: IK <= 25.0 mm and 0 keep-out frames; 3 variants tried)
+        >>> print(transit_failure(t, 0.003)["message"])
+        no transit over the table edge: no variant met IK <= 3.0 mm; smallest IK error level_first, IK 4.2 mm, 6 keep-out frames (accepted: IK <= 3.0 mm and 0 keep-out frames; 3 variants tried)
     """
-    c = min(tried, key=lambda t: (t["keepout_frames"], t["ik_err_mm"]))
+    errs = [t["ik_err_mm"] / 1000.0 for t in tried] if errs_m is None else [float(e) for e in errs_m]
+    ok = [i for i, e in enumerate(errs) if e <= transit_max_err_m]
+    if ok:
+        i = min(ok, key=lambda k: (tried[k]["keepout_frames"], errs[k]))
+        what = f"closest variant {tried[i]['variant']} (fewest keep-out frames within the IK limit)"
+    else:
+        i = min(range(len(tried)), key=lambda k: errs[k])
+        what = f"no variant met IK <= {1000 * transit_max_err_m:.1f} mm; smallest IK error {tried[i]['variant']}"
+    c = tried[i]
     need = f"IK <= {1000 * transit_max_err_m:.1f} mm" + (" and 0 keep-out frames" if gate else "")
-    msg = (f"no transit over the table edge: closest variant {c['variant']}, IK {c['ik_err_mm']:.1f} mm, {c['keepout_frames']} "
-           f"keep-out frames (accepted: {need}; {len(tried)} variants tried)")
+    msg = (f"no transit over the table edge: {what}, IK {c['ik_err_mm']:.1f} mm, {c['keepout_frames']} keep-out frames "
+           f"(accepted: {need}; {len(tried)} variants tried)")
     return {"tried": tried, "violations": c["keepout_frames"], "closest_variant": c["variant"], "closest_ik_err_mm": c["ik_err_mm"],
-            "closest_keepout_frames": c["keepout_frames"], "transit_max_err_mm": round(1000 * transit_max_err_m, 1),
-            "n_variants": len(tried), "message": msg}  # fmt: skip
+            "closest_keepout_frames": c["keepout_frames"], "closest_met_ik_limit": bool(ok),
+            "transit_max_err_mm": round(1000 * transit_max_err_m, 1), "n_variants": len(tried), "message": msg}  # fmt: skip
 
 
 def cut_frame(m: CanonicalMotion, side: str, keepout: dict, start: int, end: int, decimate: int = 25) -> int:

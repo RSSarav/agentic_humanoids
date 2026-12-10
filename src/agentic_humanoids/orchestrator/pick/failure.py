@@ -12,9 +12,15 @@ threshold read from ``configs/sim/grasp.yaml`` / ``configs/sim/detectors.yaml``.
 
 * ``no_attach`` / ``grasp``: the attachment grasp never held the target (``failure_mode`` ``grasp_window`` / ``tracking``
   / ``drift`` say which error term :func:`.execute.classify_failure` found larger);
-* ``dropped`` / ``lift`` or ``hold``: attached, then the object fell while free after it had been lifted
-  (``hold`` = it reached the detector's ``lift_m`` first, ``lift`` = it did not);
-* ``lift_short`` / ``lift`` or ``hold``: attached, not dropped, but the detector's lift + hold was not met.
+* ``dropped`` / ``hold``: the PickDetector counted a drop: the object reached the detector's ``lift_m``, then fell
+  below it while free (the detector counts a drop only after ``lift_m``, so this phase is always ``hold``);
+* ``released`` / ``lift`` or ``hold``: attached, then not attached at the end of the pick, and no detector drop (e.g.
+  lost below ``lift_m``): ``release_lift_m`` = its height above the pick-start height on the last attached step,
+  measured from the executor's per-step attach state; ``lift`` = it never reached ``lift_m``, ``hold`` = it did;
+* ``lift_short`` / ``lift`` or ``hold``: attached through the end of the pick, the detector's lift + hold not met.
+
+``failure_mode`` stays :func:`.execute.classify_failure`'s label (``drop`` only for a detector drop, so a ``released``
+pick has ``failure_mode`` ``lift_short``).
 
 Example:
     >>> m = {"success": False, "attached": False, "dropped": False, "palm_obj_min_mm": 61.4, "palm_err_at_contact_mm": 85.6,
@@ -26,7 +32,7 @@ Example:
     >>> e.code.value, e.detail["reason"], e.detail["failed_phase"], e.detail["attach_refused_region_steps"]
     ('TRACKING_FAULT', 'no_attach', 'grasp', 80)
     >>> print(e.message)
-    pick_side_table(cube_blue): no attach, left hand (region rule, face gap <= 25.0 mm); palm min 61.4 mm to object surface, 85.6 mm off grasp point at contact; refused window steps: region 80, speed 0, snap 0; object x 0.285 y 0.068 m (robot frame); pelvis drift at grasp 13.4 mm
+    pick_side_table(cube_blue): no attach, left hand (region rule, face gap <= 25.0 mm); palm min 61.4 mm to object surface (not a region-rule test), 85.6 mm off grasp point at contact; refused window steps: region 80, speed 0, snap 0; object x 0.285 y 0.068 m (robot frame); pelvis drift at grasp 13.4 mm
 """
 
 from __future__ import annotations
@@ -38,7 +44,7 @@ from agentic_humanoids.common.errors import ErrorInfo, tracking_fault
 __all__ = ["attach_limits", "failed_phase", "failure_reason", "pick_failure_error", "FAILURE_METRIC_KEYS"]
 
 #: pick metrics copied into ``ErrorInfo.detail`` (when present in the result's metrics)
-FAILURE_METRIC_KEYS = ("attached", "attached_other_object", "dropped", "window_opened", "palm_obj_min_mm", "palm_err_at_contact_mm",
+FAILURE_METRIC_KEYS = ("attached", "attached_other_object", "dropped", "released", "release_lift_m", "attached_at_end", "window_opened", "palm_obj_min_mm", "palm_err_at_contact_mm",
                        "palm_grasp_mm_at_grasp", "attach_refused_region_steps", "attach_refused_speed_steps",
                        "attach_refused_snap_steps", "hand_yaw_deg", "drift_mm_at_grasp", "drift_mm", "tracking_err_mm",
                        "obj_moved_before_attach_mm", "obj_tilt_before_attach_deg", "max_lift_m", "hold_time_s")  # fmt: skip
@@ -74,22 +80,27 @@ def attach_limits(attach_rule: str | None = None, snap: bool | None = None) -> d
 
 
 def failure_reason(m: dict[str, Any]) -> str:
-    """``no_attach`` | ``dropped`` | ``lift_short`` from a failed pick's metrics (``attached`` / ``dropped`` are the
-    PickDetector's).
+    """``no_attach`` | ``dropped`` | ``released`` | ``lift_short`` from a failed pick's metrics (``attached`` /
+    ``dropped`` are the PickDetector's; ``released`` = attached, then not attached at the end of the pick, from the
+    executor's per-step attach state).
 
     Example:
-        >>> failure_reason({"attached": False}), failure_reason({"attached": True, "dropped": True}), failure_reason({"attached": True})
-        ('no_attach', 'dropped', 'lift_short')
+        >>> failure_reason({"attached": False}), failure_reason({"attached": True, "dropped": True, "released": True})
+        ('no_attach', 'dropped')
+        >>> failure_reason({"attached": True, "released": True}), failure_reason({"attached": True})
+        ('released', 'lift_short')
     """
     if not m.get("attached"):
         return "no_attach"
-    return "dropped" if m.get("dropped") else "lift_short"
+    if m.get("dropped"):
+        return "dropped"
+    return "released" if m.get("released") else "lift_short"
 
 
 def failed_phase(m: dict[str, Any], lifted: bool) -> str:
     """Phase of the pick that failed: ``grasp`` (never attached), ``lift`` (attached, the object never reached the
-    detector's ``lift_m``), ``hold`` (it reached ``lift_m``, then fell or was not held long enough). ``lifted`` = the
-    PickDetector's ``first_lift_time_s`` is set.
+    detector's ``lift_m``), ``hold`` (it reached ``lift_m``, then fell, was released or was not held long enough).
+    ``lifted`` = the PickDetector's ``first_lift_time_s`` is set (a detector drop implies it).
 
     Example:
         >>> failed_phase({"attached": False}, False), failed_phase({"attached": True}, False), failed_phase({"attached": True}, True)
@@ -123,14 +134,21 @@ def pick_failure_error(skill_id: str, object_id: str | None, m: dict[str, Any], 
             ``lift_required_m`` / ``hold_required_s`` (PickDetector thresholds) and ``lifted`` (bool, the object reached
             ``lift_required_m``). Non-scalar values are dropped.
 
-    Example (a drop after the lift):
-        >>> m = {"attached": True, "dropped": True, "max_lift_m": 0.12, "hold_time_s": 0.3}
+    Example (a drop after the lift; then a release below the detector's lift_m):
+        >>> m = {"attached": True, "dropped": True, "released": True, "release_lift_m": 0.12, "max_lift_m": 0.12, "hold_time_s": 0.3}
         >>> e = pick_failure_error("pick_side_table", "cube_red", m, {"hand": "right", "lifted": True, "lift_required_m": 0.1,
         ...                                                          "hold_required_s": 1.0, "failure_mode": "drop"})
         >>> e.detail["reason"], e.detail["failed_phase"], e.detail["dropped"], e.stage
         ('dropped', 'hold', True, 'execute')
         >>> print(e.message)
-        pick_side_table(cube_red): attached to the right hand, then dropped (hold phase); max lift 0.120 m, held 0.30 s (detector: lift >= 0.100 m held >= 1.00 s)
+        pick_side_table(cube_red): attached to the right hand, then dropped at lift 0.120 m (hold phase); max lift 0.120 m, held 0.30 s (detector: lift >= 0.100 m held >= 1.00 s)
+        >>> m = {"attached": True, "dropped": False, "released": True, "release_lift_m": 0.03, "max_lift_m": 0.031, "hold_time_s": 0.0}
+        >>> e = pick_failure_error("pick_side_table", "cube_red", m, {"hand": "right", "lifted": False, "lift_required_m": 0.1,
+        ...                                                          "hold_required_s": 1.0, "failure_mode": "lift_short"})
+        >>> e.detail["reason"], e.detail["failed_phase"], e.detail["released"], e.detail["release_lift_m"]
+        ('released', 'lift', True, 0.03)
+        >>> print(e.message)
+        pick_side_table(cube_red): attached to the right hand, then released at lift 0.030 m (lift phase; not attached at the end, no detector drop); max lift 0.031 m, held 0.00 s (detector: lift >= 0.100 m held >= 1.00 s)
     """
     reason = failure_reason(m)
     lifted = bool(facts.get("lifted"))
@@ -139,7 +157,7 @@ def pick_failure_error(skill_id: str, object_id: str | None, m: dict[str, Any], 
     detail: dict[str, Any] = {"reason": reason, "failed_phase": phase, "object_id": object_id}
     detail |= {k: v for k, v in facts.items() if k != "lifted" and (v is None or isinstance(v, scal))}
     detail |= {k: m[k] for k in FAILURE_METRIC_KEYS if k in m and (m[k] is None or isinstance(m[k], scal))}
-    for k, nd in (("max_lift_m", 4), ("hold_time_s", 3)):  # the detector's raw floats, rounded for the reader
+    for k, nd in (("max_lift_m", 4), ("hold_time_s", 3), ("release_lift_m", 4)):  # the detector's raw floats, rounded for the reader
         if isinstance(detail.get(k), float):
             detail[k] = round(detail[k], nd)
     hand = facts.get("hand") or "?"
@@ -149,7 +167,9 @@ def pick_failure_error(skill_id: str, object_id: str | None, m: dict[str, Any], 
         parts = [f"no attach, {hand} hand ({_rule_text(facts)})"]
         if m.get("window_opened") is False:
             parts.append("grasp window never opened")
-        parts.append(f"palm min {_mm(m.get('palm_obj_min_mm'))} to object surface, {_mm(m.get('palm_err_at_contact_mm'))} off grasp point at contact")
+        # the region rule never compares the palm-surface distance (it tests the object centre in the palm box + face gap)
+        tested = "" if facts.get("attach_rule") == "surface" else " (not a region-rule test)"
+        parts.append(f"palm min {_mm(m.get('palm_obj_min_mm'))} to object surface{tested}, {_mm(m.get('palm_err_at_contact_mm'))} off grasp point at contact")
         parts.append(f"refused window steps: region {ref[0]}, speed {ref[1]}, snap {ref[2]}")
         if m.get("attached_other_object"):
             parts.append("another object attached")
@@ -160,7 +180,11 @@ def pick_failure_error(skill_id: str, object_id: str | None, m: dict[str, Any], 
             parts.append(f"pelvis drift at grasp {_mm(m['drift_mm_at_grasp'])}")
         msg = "; ".join(parts)
     else:
-        what = f"then dropped ({phase} phase)" if reason == "dropped" else f"not lifted and held ({phase} phase)"
+        rl = m.get("release_lift_m")
+        at = "" if rl is None else f" at lift {float(rl):.3f} m"
+        what = {"dropped": f"then dropped{at} ({phase} phase)",
+                "released": f"then released{at} ({phase} phase; not attached at the end, no detector drop)",
+                }.get(reason, f"still attached at the end, lift + hold not met ({phase} phase)")
         lift, hold = m.get("max_lift_m"), m.get("hold_time_s")
         msg = (f"attached to the {hand} hand, {what}; max lift {'n/a' if lift is None else f'{float(lift):.3f} m'}, held "
                f"{'n/a' if hold is None else f'{float(hold):.2f} s'}")
