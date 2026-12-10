@@ -9,6 +9,7 @@ const $ = id => document.getElementById(id);
 const V = {
   cfg: null, live: false, frames: [], next: 0, k: -1, bodies: [], objects: {}, playing: false, followChat: true,
   lastT: 0, pendingT: null, clockOffset: 0, lags: [], meshesLoaded: 0, meshesTotal: 0, fetching: false,
+  dirty: true,   // redraw only when a pose, the camera, a mesh or the size changed (a slow GPU / software GL stays responsive)
 };
 window.ahStats = window.ahStats || {};
 window.ahStats.sim3d = { lags: [], rows: 0, row_bytes: null, frames_bytes: 0, mesh_bytes: 0, first_frame_ms: null };
@@ -56,7 +57,7 @@ function setStatus(t) { $("sim3d-status").textContent = t; }
 function show(k) {
   if (!V.frames.length) return;
   k = Math.max(0, Math.min(V.frames.length - 1, k));
-  V.k = k;
+  V.k = k; V.dirty = true;
   const f = V.frames[k];
   if (f.b) for (let i = 0; i < V.bodies.length && i < f.b.length; i++) setPose(V.bodies[i], f.b[i]);
   for (const id in f.o) if (V.objects[id]) setPose(V.objects[id], f.o[id]);
@@ -132,6 +133,7 @@ async function init() {
   cam.position.set(...V.cfg.camera_eye_m);
   const ctl = new OrbitControls(cam, renderer.domElement);
   ctl.target.set(...V.cfg.camera_target_m); ctl.update();
+  ctl.addEventListener("change", () => { V.dirty = true; });
   scene.add(new THREE.HemisphereLight(0xffffff, 0x888899, 1.6));
   const sun = new THREE.DirectionalLight(0xffffff, 1.4); sun.position.set(2, -3, 5); scene.add(sun);
   const grid = new THREE.GridHelper(8, 32, 0xbbbbbb, 0xdddddd); grid.rotateX(Math.PI / 2); scene.add(grid);
@@ -157,7 +159,7 @@ async function init() {
         setPose(m, [...g.pos, ...g.quat]);
         V.bodies[g.body].add(m);
       }
-      V.meshesLoaded++;
+      V.meshesLoaded++; V.dirty = true;
     });
     Promise.all(loads).then(() => { window.ahStats.sim3d.meshes_ready_ms = Math.round(performance.now()); });
   } else notes.push("robot not drawn: " + ((info.robot && info.robot.error) || "no model"));
@@ -184,7 +186,7 @@ async function init() {
   }, 1000 * V.cfg.poll_s);
 
   new ResizeObserver(() => {
-    renderer.setSize(box.clientWidth, box.clientHeight); cam.aspect = box.clientWidth / box.clientHeight; cam.updateProjectionMatrix();
+    renderer.setSize(box.clientWidth, box.clientHeight); cam.aspect = box.clientWidth / box.clientHeight; cam.updateProjectionMatrix(); V.dirty = true;
   }).observe(box);
   (function loop(now) {
     if (V.playing && V.frames.length) {   // play at sim time: advance to the row at t + elapsed
@@ -195,7 +197,7 @@ async function init() {
         if (V.k >= V.frames.length - 1) { V.playing = false; $("sim3d-play").textContent = "play"; }
       }
     }
-    renderer.render(scene, cam);
+    if (V.dirty) { V.dirty = false; renderer.render(scene, cam); window.ahStats.sim3d.renders = (window.ahStats.sim3d.renders || 0) + 1; }
     requestAnimationFrame(loop);
   })(performance.now());
 }
