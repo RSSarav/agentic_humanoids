@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import os
 import re
+import time
 from pathlib import Path
 from typing import Any
 
@@ -134,19 +135,21 @@ def live_cameras(run_dir: str | Path, order: list[str] | None = None) -> list[st
 class LiveFrames:
     """Newest complete frame of each camera of a run that is recording (see module docstring).
 
-    The camera folder is listed again only when its mtime changes (a writer created a new file), so a poll costs one
-    ``stat`` while nothing new arrives. The newest name whose bytes are a complete JPEG wins; a file still being
+    The camera folder is listed again when its mtime changes (a writer created a new file) or when the listing is older
+    than ``rescan_s`` (folder mtimes are coarse on some file systems: on the GPU cluster two files written within one
+    tick left it unchanged), so a poll costs one ``stat`` most of the time. The newest name whose bytes are a complete JPEG wins; a file still being
     written is skipped and re-checked on the next call. ``<run>/video/index.jsonl`` is not used: the recorder writes it
     block-buffered (no flush per row), so it lagged the frames on disk by ~30 captures (measured in the M9 live sort).
 
     Args:
         run_dir: the run folder (frames under ``<run>/video/frames/<camera>/``).
         recent: how many of the newest names are tried before giving up (frames still being written).
+        rescan_s: list the folder at least this often even when its mtime looks unchanged (0 = on every call).
 
     Example:
         >>> import tempfile
         >>> d = Path(tempfile.mkdtemp()); f = d / "video" / "frames" / "world"; f.mkdir(parents=True)
-        >>> lf = LiveFrames(d); lf.latest("world") is None                    # nothing captured yet
+        >>> lf = LiveFrames(d, rescan_s=0.0); lf.latest("world") is None      # nothing captured yet
         True
         >>> _ = (f / "f000002.jpg").write_bytes(b"\\xff\\xd8one\\xff\\xd9")
         >>> _ = (f / "f000004.jpg").write_bytes(b"\\xff\\xd8tw")                # still being written
@@ -156,9 +159,11 @@ class LiveFrames:
         'f000004.jpg'
     """
 
-    def __init__(self, run_dir: str | Path, recent: int = 64) -> None:
+    def __init__(self, run_dir: str | Path, recent: int = 64, rescan_s: float = 0.2) -> None:
         self.run_dir = Path(run_dir)
         self.recent = max(2, int(recent))
+        self.rescan_s = float(rescan_s)
+        self._scanned: dict[str, float] = {}
         self._dir_mtime: dict[str, int] = {}
         self._names: dict[str, list[str]] = {}
         self._last: dict[str, tuple[str, bytes, float]] = {}
@@ -171,12 +176,14 @@ class LiveFrames:
             self._dir_mtime.pop(camera, None)
             self._names.pop(camera, None)
             return []
-        if self._dir_mtime.get(camera) != mt:
+        now = time.monotonic()
+        if self._dir_mtime.get(camera) != mt or now - self._scanned.get(camera, -1e9) >= self.rescan_s:
             try:
                 names = sorted((e.name for e in os.scandir(d) if e.name.endswith(".jpg")), reverse=True)
             except OSError:
                 return []
             self._dir_mtime[camera] = mt
+            self._scanned[camera] = now
             self._names[camera] = names[: self.recent]
         return self._names.get(camera, [])
 

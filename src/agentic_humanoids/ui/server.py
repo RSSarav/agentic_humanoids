@@ -412,7 +412,7 @@ def create_app(run_dir: str | Path, cfg: UIConfig | None = None, *, live: bool =
         def live_frame(camera: str) -> Response:
             if not valid_camera_name(camera):
                 raise HTTPException(404, "bad camera name")
-            got = LiveFrames(run.run_dir, cfg.live.frame_recent).latest(camera)
+            got = LiveFrames(run.run_dir, cfg.live.frame_recent, 0.0).latest(camera)
             if got is None:
                 return Response(status_code=204)
             name, data, mtime = got
@@ -423,7 +423,7 @@ def create_app(run_dir: str | Path, cfg: UIConfig | None = None, *, live: bool =
             if not valid_camera_name(camera):
                 raise HTTPException(404, "bad camera name")
             lc = cfg.live
-            frames = LiveFrames(run.run_dir, lc.frame_recent)
+            frames = LiveFrames(run.run_dir, lc.frame_recent, lc.rescan_s)
 
             async def gen() -> Any:
                 last, last_mtime, t_last_sent, t_last_new, t0 = None, 0.0, 0.0, time.monotonic(), time.monotonic()

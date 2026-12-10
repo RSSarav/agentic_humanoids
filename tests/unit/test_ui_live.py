@@ -147,7 +147,7 @@ def test_latest_frame_skips_a_frame_still_being_written(tmp_path):
     (f / "f000002.jpg").write_bytes(JPG)
     (f / "f000004.jpg").write_bytes(JPG[:50])
     (tmp_path / "video" / "index.jsonl").write_text("".join(json.dumps({"step": s, "file": f"f{s:06d}.jpg"}) + "\n" for s in (2, 4)))
-    lf = LiveFrames(tmp_path)
+    lf = LiveFrames(tmp_path, rescan_s=0.0)
     assert lf.latest("world")[0] == "f000002.jpg"
     assert lf.latest("../world") is None and lf.latest("hand") is None
     (f / "f000004.jpg").write_bytes(JPG)
@@ -159,7 +159,7 @@ def test_latest_frame_follows_the_folder_not_the_buffered_index(tmp_path):
     f = tmp_path / "video" / "frames" / "world"
     f.mkdir(parents=True)
     (tmp_path / "video" / "index.jsonl").write_text(json.dumps({"step": 2, "file": "f000002.jpg"}) + "\n")  # lags
-    lf = LiveFrames(tmp_path)
+    lf = LiveFrames(tmp_path, rescan_s=0.0)
     for s in (2, 4, 6):
         (f / f"f{s:06d}.jpg").write_bytes(JPG)
         assert lf.latest("world")[0] == f"f{s:06d}.jpg"
@@ -243,3 +243,19 @@ def test_mjpeg_never_goes_back_while_frames_are_deleted(tmp_path):
         body = b"".join(resp.iter_bytes())
     sent = [ln.split(b": ")[1] for ln in body.split(b"\r\n") if ln.startswith(b"X-Frame: ")]
     assert sent == [b"f000006.jpg"]
+
+
+def test_latest_frame_rescans_when_the_folder_mtime_did_not_move(tmp_path):
+    import os
+
+    f = tmp_path / "video" / "frames" / "world"
+    f.mkdir(parents=True)
+    (f / "f000002.jpg").write_bytes(JPG)
+    lf = LiveFrames(tmp_path, rescan_s=0.05)
+    assert lf.latest("world")[0] == "f000002.jpg"
+    st = f.stat()
+    (f / "f000004.jpg").write_bytes(JPG)
+    os.utime(f, ns=(st.st_atime_ns, st.st_mtime_ns))  # a coarse file system: same folder mtime after the new file
+    assert lf.latest("world")[0] == "f000002.jpg"  # cached listing
+    time.sleep(0.06)
+    assert lf.latest("world")[0] == "f000004.jpg"  # found by the periodic rescan
