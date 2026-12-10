@@ -247,6 +247,20 @@ The learned backend's monocular depth is about 1 m off at this 0.45 m range, so 
 Without it, 48 hand / arm blobs are also reported as cubes. Before the colour fix, `hsv_ransac` named 9 blue cubes
 `cube_white` (pale lit top faces). Every capture had the robot standing (pelvis 0.787-0.788 m).
 
+Claude sort runs with the camera (`sort_run.py --agent claude_cli --perception hsv_ransac`, seed 0, one sort run per
+layout; code: this branch merged with the posture fix of `wave4/posture-fix`, size check on):
+
+| layout | cubes correct | what happened | pick target error vs simulator (mm) |
+|---|---|---|---|
+| L0 | 2 / 3 | green picked and placed; blue: 1 drift failure, then 2 `ik_transit` errors, yet the checker counted blue in its bucket (not placed by a skill; not diagnosed); red: 3 `grasp_window` failures, then a fall | 4.37-5.11 |
+| L1 | 0 / 3 | the robot fell on the first pick (red, left hand); the agent then reported infeasible | 4.74 |
+| L2 | 2 / 3 | green (place out of reach once, then 3 `shift_stance` and placed) and blue placed; red: 3 `bank_miss` generation errors | 3.76-5.11 |
+
+For comparison, the only gt-perception (privileged) records on the posture-fix branch: Claude L0 seed 0 3 / 3
+(`posture_a_L0`), and the scripted agent on L1 / L2 3 / 3 (another spawn, other pick order). The per-pick target error in
+the sort runs (3.8-5.1 mm) is larger than the static captures' 0.55 / 0.92 mm (p50 / p95). `locate` was called once (L0,
+"the small blue cube": not found); `inspect` was not called.
+
 ```bash
 AH_ISOLATE=bwrap scripts/remote/clifford/run_job.sh <gpu> logs/p1_capture.log bash -c 'for L in 0 1 2 3 4 5; do env PYTHONPATH=src .envs/sonic/bin/python scripts/perception/capture_sort_frames.py --out runs/perception/sort/rtx --layout $L --hard-exit || exit 1; done'
 scripts/remote/clifford/run_job.sh <gpu> logs/p1_eval.log env PYTHONPATH=src .envs/sonic/bin/python scripts/perception/eval_sort_frames.py --frames runs/perception/sort/rtx/frames --out runs/perception/sort/eval --backends oracle hsv_ransac learned

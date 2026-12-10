@@ -483,4 +483,6 @@ simulator truth. The pick reports `target_error_mm`, which the run rows keep for
 `locate(phrase)` and `inspect(object_id, question)`
 (`perception.tools`, `configs/perception.yaml` `tools`): the model says what to look for, configuration picks the
 grounder and the VLM. With `--perception gt` (default) nothing changes. Still privileged in a camera sort: the
-buckets' poses (layout), the attachment grasp, and the held cube's pose that `place` reads while releasing.
+buckets' poses (layout), the attachment grasp, and the held cube's pose that `place` reads while releasing. Measured
+with `hsv_ransac` (seed 0, P1 + posture fix): L0 2 / 3, L1 0 / 3 (fall on the first pick), L2 2 / 3; details in
+`src/agentic_humanoids/perception/README.md`.
