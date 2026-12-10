@@ -154,6 +154,10 @@ learned:
                                    #   other classes keep the single instance <class>_1 (button_1, marker_1 pipelines)
   max_instances: 6                 # detections kept per multi-instance class, after NMS
   nms_iou: 0.5                     # box IoU above which two detections are the same object (higher score kept)
+  instance_color:                  # colour of a multi-instance mask: median hue of its saturated pixels (s >= min_sat,
+    min_sat: 0.15                  #   v >= min_val) when they are >= min_frac of the mask, else the plain median colour
+    min_val: 0.15                  #   (a lit top face of a blue cube is pale and reads white in the plain median)
+    min_frac: 0.2
 
 hybrid:                    # 2x2 factorial cell used by the 'hybrid' backend (R5): who supplies mask / depth
   mask_source: learned     # oracle | learned
@@ -191,6 +195,7 @@ tabletop:                  # issue 071 (perception/localize_tabletop.py; capture
   reach_from: config       # P1: config = from pick_stance_xy_yaw; frame = from the frame's own robot_base (live sort)
   size_gate: false         # P1 (on in sort.perception.set): drop a detection whose height (top - table) or footprint radius does not fit its class
   size_tol_frac: 0.5       #   metadata within this fraction (HSV / OWLv2 masks also find the robot's yellow / white hands)
+  size_footprint_pct: 98.0 #   footprint radius = this percentile of the points' horizontal distance to the centre
   raised_support: false    # object on a stand: measure its height from its own bottom (raised_bottom_pct percentile of
   raised_bottom_pct: 2.0   # its point heights) when that is more than raised_min_gap_m above the table (support_z)
   raised_min_gap_m: 0.05
@@ -210,6 +215,7 @@ scene_graph:
 
 tools:                     # P1 agent perception tools besides perceive() (plan section 4b); the agent never picks the algorithm
   locate:                  # locate(phrase): open-vocabulary box -> SAM 2.1 mask -> sensor depth -> 3D point + confidence
+                           #   (graspable class with metadata: tabletop class-rule centre; else the visible-surface median)
     grounder: owlv2        # owlv2 | grounding_dino | hsv (colour mask; the phrase needs a colour word)
     min_confidence: 0.10   # detector score below this -> not found
     id_prefix: located     # id of a located object that is not a known class/colour: located_<k>
@@ -222,6 +228,7 @@ tools:                     # P1 agent perception tools besides perceive() (plan 
     crop: object           # object = crop around the object's projected box; frame = the whole image
     crop_margin_px: 60
     min_crop_px: 160
+    object_size_m: 0.1     # object size projected for the crop when the object's metadata is unknown
   verify_placed:           # verify_placed(object_id, container_id): workspace RGB-D frame -> "is the object inside the container?"
     camera: workspace      # the world-fixed workspace_camera above
     segmenter: hsv         # colour masks (interop.yaml hsv thresholds) of the container's and the object's colour

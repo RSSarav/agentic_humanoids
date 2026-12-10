@@ -1,11 +1,13 @@
 <!DOCTYPE html>
-<!-- Agent UI (ticket M8). Vanilla HTML/JS/CSS, no build step. Served by agentic_humanoids.ui.server. -->
+<!-- Agent UI (replay: ticket M8, live: ticket M9, harness: chat page that starts a sort run). Vanilla HTML/JS/CSS, no build
+     step. Served by agentic_humanoids.ui.server. -->
 <html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Agentic humanoid - run viewer</title>
   <link rel="stylesheet" href="/static/style.css">
+  <!--IMPORTMAP: the server puts the configured three.js URLs here (configs/ui.yaml sim3d)-->
 </head>
 <body>
   <header id="top">
@@ -21,8 +23,11 @@
       <span>tool calls <b id="c-calls">0</b></span>
       <span>failures <b id="c-fail">0</b></span>
       <span>events <b id="c-events">0</b>/<b id="c-total">0</b></span>
+      <span id="lag-box" class="hidden" title="emit-to-browser latency of the last event (server clock offset removed)">lag <b id="c-lag">-</b></span>
     </div>
     <div class="controls">
+      <span id="job-info" class="small muted mono"></span>
+      <button id="btn-stop" class="danger hidden" title="kill this run's GPU job (only that job)">Stop run</button>
       <button id="btn-play" title="pause / play the replay">pause</button>
       <label>speed <select id="speed"></select></label>
       <button id="btn-restart" title="replay from the first event">restart</button>
@@ -32,16 +37,39 @@
 
   <main>
     <section id="chat-col">
-      <h2>Agent decisions <span class="muted small">one card per tool call: what the agent chose, and what happened</span></h2>
+      <h2>Agent decisions <span class="muted small">what Claude is sent each turn, what it answers, each skill it calls and the measured result</span></h2>
       <div id="chat"></div>
+      <form id="composer" class="composer hidden" autocomplete="off">
+        <textarea id="instruction" rows="2" placeholder="sort the cubes into the buckets by colour"></textarea>
+        <div class="composer-row">
+          <select id="layout" title="scene layout (bucket positions)"></select>
+          <button id="btn-start" type="submit" class="primary">Start</button>
+          <span id="composer-note" class="small muted"></span>
+        </div>
+        <div id="composer-error" class="small fail-text"></div>
+      </form>
     </section>
 
     <section id="side-col">
+      <div class="panel" id="sim3d-panel">
+        <h2>3D simulation <span class="muted small">robot, table, buckets and cubes from the run's state rows; drag to orbit</span></h2>
+        <div id="sim3d-view"></div>
+        <div class="sim3d-bar">
+          <button id="sim3d-play" type="button">play</button>
+          <input id="sim3d-slider" type="range" min="0" max="0" value="0">
+          <label class="small muted"><input type="checkbox" id="sim3d-follow" checked> follow</label>
+        </div>
+        <div class="small muted"><span id="sim3d-time"></span> <span id="sim3d-lag"></span></div>
+        <div id="sim3d-status" class="small muted">loading the 3D view...</div>
+      </div>
       <div class="panel" id="video-panel">
-        <h2>Video <select id="video-select" hidden></select>
-          <label class="small muted"><input type="checkbox" id="video-follow" checked> follow events</label></h2>
+        <h2>Isaac camera <select id="video-select" hidden></select><select id="camera-select" hidden></select>
+          <label class="small muted"><input type="checkbox" id="video-follow" checked> follow events</label>
+          <span id="live-fps" class="small muted"></span></h2>
+        <img id="live-img" alt="live Isaac camera" hidden>
         <video id="video" controls muted playsinline hidden></video>
         <div id="video-none" class="placeholder">This run has no recorded video (<span class="mono">video/*.mp4</span>).</div>
+        <div id="video-wait" class="placeholder hidden">Live: waiting for the run's first camera frame (<span class="mono">video/frames/</span>).</div>
       </div>
 
       <div class="panel" id="eval-panel">
@@ -59,5 +87,18 @@
   </main>
 
   <script src="/static/app.js"></script>
+  <!--SIM3D-->
+  <script>
+    // three.js comes from configs/ui.yaml sim3d.three_url (a CDN by default): without internet the module graph fails to
+    // load, the script element gets an error event and the panel says so instead of staying blank
+    function ahSim3dFailed() {
+      var s = document.getElementById("sim3d-status");
+      if (s) s.textContent = "3D view unavailable: three.js could not be loaded (no internet?). Point sim3d.three_url and " +
+        "sim3d.addons_url in configs/ui.yaml at a local copy (src/agentic_humanoids/ui/static/vendor/, see ui/README.md) " +
+        "or set sim3d.enabled: false.";
+    }
+  </script>
+  <script type="module" src="/static/sim3d.js" onerror="ahSim3dFailed()"></script>
+  <!--/SIM3D-->
 </body>
 </html>

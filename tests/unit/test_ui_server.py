@@ -29,6 +29,7 @@ FIX = ROOT / "tests" / "fixtures" / "ui"
 OOR = FIX / "sort3_out_of_reach"
 CLAUDE = FIX / "sort3_claude_replay"
 INSTANT = ["replay.speed=0"]
+N_OOR = len((OOR / "events.jsonl").read_text().splitlines())  # events in the out_of_reach fixture
 
 
 def _lines(run: Path) -> list[dict]:
@@ -129,7 +130,7 @@ def test_page_and_static_files_are_served():
     assert s["problems"] == [] and s["videos"] == [] and s["has_state"] is False and s["video_fps"] is None
     assert s["config"]["replay"]["speed"] == 0.0 and "footprint_m" in s["config"]["canvas"]
     assert "/" not in s["run_dir"]                                                       # no host path leaks
-    assert [e["seq"] for e in c.get("/api/events?resume_from=50").json()] == [50, 51, 52, 53]
+    assert [e["seq"] for e in c.get(f"/api/events?resume_from={N_OOR - 4}").json()] == list(range(N_OOR - 4, N_OOR))
     assert c.get("/api/events?resume_from=-1").status_code == 400
     assert c.get("/api/state").json() == {"rows": []}
 
@@ -144,10 +145,10 @@ def test_websocket_streams_every_event_in_seq_order():
     with _client().websocket_connect("/ws") as ws:
         hello = ws.receive_json()
         evs, end = _receive_events(ws)
-    assert hello == {"type": "hello", "mode": "replay", "run_id": "sort3_out_of_reach", "n_events": 54, "resume_from": 0,
+    assert hello == {"type": "hello", "mode": "replay", "run_id": "sort3_out_of_reach", "n_events": N_OOR, "resume_from": 0,
                      "speed": 0.0}  # fmt: skip
-    assert [e["seq"] for e in evs] == list(range(54)) and evs == _lines(OOR)
-    assert end == {"type": "end", "last_seq": 53, "n_events": 54}
+    assert [e["seq"] for e in evs] == list(range(N_OOR)) and evs == _lines(OOR)
+    assert end == {"type": "end", "last_seq": N_OOR - 1, "n_events": N_OOR}
 
 
 def test_out_of_order_file_is_replayed_in_seq_order(tmp_path):
@@ -170,14 +171,14 @@ def test_reconnect_with_resume_from_continues_without_gap_or_repeat(k):
         hello = ws.receive_json()
         rest, end = _receive_events(ws)
     assert hello["resume_from"] == k and rest[0]["seq"] == k
-    assert first + rest == _lines(OOR) and end["last_seq"] == 53
+    assert first + rest == _lines(OOR) and end["last_seq"] == N_OOR - 1
 
 
 def test_resume_past_the_end_and_bad_parameters():
     c = _client()
-    with c.websocket_connect("/ws?resume_from=54") as ws:
+    with c.websocket_connect(f"/ws?resume_from={N_OOR}") as ws:
         assert ws.receive_json()["type"] == "hello"
-        assert ws.receive_json() == {"type": "end", "last_seq": 53, "n_events": 54}
+        assert ws.receive_json() == {"type": "end", "last_seq": N_OOR - 1, "n_events": N_OOR}
     for q in ("resume_from=-1", "resume_from=abc", "speed=-2", "resume_from=1.5",
               "speed=nan", "speed=inf", "speed=-inf", "resume_from=nan", "resume_from=inf", "speed=1e-300", "speed=0.01"):
         with pytest.raises(WebSocketDisconnect) as e:
@@ -191,14 +192,14 @@ def test_commands_are_acknowledged_and_speed_applies_mid_stream():
     with c.websocket_connect("/ws") as ws:
         assert ws.receive_json()["type"] == "hello"
         ws.send_json({"cmd": "bogus"})
-        ws.send_json({"cmd": "speed", "value": 0})              # the rest goes out at once (54 x 0.05 s otherwise)
+        ws.send_json({"cmd": "speed", "value": 0})              # the rest goes out at once (N_OOR x 0.05 s otherwise)
         got, acks = [], []
         while len(acks) < 2 or not got or got[-1]["type"] != "end":   # acks may come before or after the end
             m = ws.receive_json()
             (acks if m["type"] == "ack" else got).append(m)
     assert acks == [{"type": "ack", "cmd": "bogus", "result": "unknown command"},
                     {"type": "ack", "cmd": "speed", "result": "speed=0.0"}]
-    assert [m["event"]["seq"] for m in got if m["type"] == "event"] == list(range(54))
+    assert [m["event"]["seq"] for m in got if m["type"] == "event"] == list(range(N_OOR))
 
 
 def test_non_object_json_command_gets_an_error_ack_and_the_reader_keeps_going():
@@ -227,7 +228,7 @@ def test_non_object_json_command_gets_an_error_ack_and_the_reader_keeps_going():
     assert acks[4:] == [{"type": "ack", "cmd": None, "result": "bad json"},
                         {"type": "ack", "cmd": None, "result": "not a text frame"},
                         {"type": "ack", "cmd": "speed", "result": "speed=0.0"}]
-    assert [m["event"]["seq"] for m in got if m["type"] == "event"] == list(range(54))
+    assert [m["event"]["seq"] for m in got if m["type"] == "event"] == list(range(N_OOR))
 
 
 # ------------------------------------------------------------------------------------------------- pacing + tail
@@ -364,3 +365,22 @@ def test_frontend_moves_perceived_objects_into_world_or_skips_them():
             "H.perceivedToWorld([0.5, 0.0, 0.8], 'robot_base', {root_pos: [1, 2, 0.78]})]));")  # fmt: skip
     out = json.loads(subprocess.run(["node", "-e", code], capture_output=True, text=True, check=True).stdout)
     assert out == [[1.0, 2.5], [0.5, 0.1], None, None, None]
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_frontend_stage_order_is_the_schema_list_and_running_stages_close_on_result():
+    """app.js STAGE_ORDER is schemas.ui_events.STAGES (one list); a stage still running when skill_result arrives
+    turns failed (the chip would spin forever otherwise), finished stages stay as they are."""
+    from agentic_humanoids.schemas.ui_events import STAGES, SkillStage
+
+    js = ROOT / "src" / "agentic_humanoids" / "ui" / "static" / "app.js"
+    stages = {"plan": {"stage": "plan", "status": "ok"}, "generate": {"stage": "generate", "status": "running", "title": "API-1"}}
+    code = (f"const H = require({json.dumps(str(js))}); const st = {json.dumps(stages)};"
+            "console.log(JSON.stringify([H.STAGE_ORDER, H.closeRunningStages(st, {status: 'ERROR'}),"
+            "H.closeRunningStages({}, null)]));")  # fmt: skip
+    order, closed, none = json.loads(subprocess.run(["node", "-e", code], capture_output=True, text=True, check=True).stdout)
+    assert tuple(order) == STAGES
+    assert none == [] and len(closed) == 1
+    assert closed[0]["stage"] == "generate" and closed[0]["status"] == "failed" and closed[0]["title"] == "API-1"
+    assert "ERROR" in closed[0]["summary"]
+    assert list(SkillStage.model_json_schema()["properties"]["stage"]["enum"]) == list(STAGES)

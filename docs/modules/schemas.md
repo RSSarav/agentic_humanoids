@@ -101,6 +101,7 @@ agent tool call it belongs to, or null)`.
 |---|---|---|
 | `session_state` | state (`running` / `finished` / `failed` / ...), detail | `AgentLoop.run` start and end |
 | `user_message` | text | `AgentLoop.run` start |
+| `agent_prompt` | turn, messages (role, content cut to `events.max_prompt_chars`, name, tool_call_id, tool_calls, chars, truncated; only those added since the previous request), n_messages, tool_names, tools (name, description, parameters; only when the list changed), chars (whole request), model (requested), provider | `AgentLoop` before every model request |
 | `agent_text` | turn, text, thinking | `AgentLoop` per turn with text |
 | `tool_call_start` | call_id, turn, skill, args, tool_kind (`skill` / `perception` / `state` / `terminal` / `unknown`), attempt, retry_of, catalogue_ref, model (the model that wrote the reply; None for a mock) | `AgentLoop` per call |
 | `tool_call_result` | call_id, turn, skill, status (`ok` / `failed` / `rejected`), error_code, summary, duration_s, data, why{tool_kind, executor_kind, catalogue_ref, handler} (for a skill, profiles / files are on the nested `skill_result` with the same call_id) | `AgentLoop` per call |

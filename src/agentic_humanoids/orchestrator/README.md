@@ -525,50 +525,6 @@ containers (inner AABB, colour), `holding` per hand, robot pelvis pose, `scene_v
 privileged; the in-container test is `sim.detectors.ContainerRestDetector.inside`); `world.containers_of(spec)` reads
 `extras["containers"]` (sort scene) or the 083 basket.
 
-## Camera-grounded agent sort (P1; `agent_env.py`, `pick/instruction.py`, `pick/execute.py`)
-- `SkillToolEnv(runtime, perceiver, target_yaw=False, vlm=None)`: with a camera perceiver (one with
-  `world_target(object_id)`, e.g. `pick.instruction.SortCameraPerceiver`) an object skill's target is the perceived
-  world position. A cube the camera did not perceive fails with `PERCEPTION_FAILED`, with no simulator fallback. The
-  perceiver's `fixture_classes` (the sort's buckets, class `basket`) come from the scene layout. With `target_yaw` a pick
-  request carries `options.target_yaw_rad` (the perceived box yaw). Each call records `target_source` and the pick's
-  `target_error_mm` (perceived vs true centre; evaluation only, never shown to the model). `locate` / `inspect` serve
-  the agent's perception tools (`perception.tools`), and `perception_calls` logs them with the error of each located
-  point vs the nearest true object (evaluation only).
-- `pick.execute`: `options.target_yaw_rad` replaces the simulator yaw in the grasp plan (`extra.planned_yaw_source =
-  "request"`); without it nothing changes.
-- `pick.instruction`: `sort_perception_config(spec, pcfg, backend)` (`sort.perception.set` of
-  `configs/orchestrator_pick.yaml`), `SortCameraPerceiver`, `LiveTabletopPerceiver.grab_frame()`.
-  `pick_perception_config` now limits the tabletop classes to the scene's graspable classes.
-- `run_agent_sort(..., perceiver=None, vlm=None)`; `scripts/orchestrator/sort_run.py --perception <backend> [--pset ...]
-  [--no-vlm]` (agent sort in Isaac only).
-
-## Camera perception loop of the agent sort (wave6; `perception_loop.py`, `agent_env.py`, `pick/sort.py`)
-Claude orchestrates the sort by calling skills: perception skills (`perceive`, `locate`, `inspect`, `verify_placed`),
-DC-SONIC motions and IK motions. In Isaac the perception skills now look through cameras, not the simulator:
-
-- **Backend by config**: `sort_run.py --agent ...` without `--perception` uses `sort.perception.backend`
-  (`hsv_ransac`); scripted and `--fake` sorts stay `gt`. Every `perceive` result the model sees carries
-  `perception: {backend, algorithm}`; the episode row has `perception` (the perceiver's tier).
-- **Per-perceive trace**: `SkillToolEnv(..., artifacts_dir=<run>)` writes `perception/perceive<k>/` (frame, depth, mask
-  overlays, `trace.json`; `perception.trace`) after every `perceive` and emits `perception_trace` (paths relative to
-  the run folder); `perception_result.image` = the overlay. Truth and error are in `evaluation` blocks only.
-- **Completion check**: `SkillToolEnv.verify_placed(object_id, container_id)` (agent tool `verify_placed`, offered when
-  the perceiver has the workspace camera) and automatically after every `place` that released the object
-  (`data["camera_check"]` in the place result; `tools.verify_placed.after_place`) and at episode end for every cube vs
-  the bucket of its colour (`final_checks`, run from the emitter's `on_task_complete` hook). Each check:
-  `perception_loop.completion_check` -> `perception/check<k>_<obj>_<cont>/` (`check.jpg` evidence, `frame.jpg`,
-  `check.json`) and a `completion_check` event; `evaluation` = the SortDetector's status at that moment
-  (`gt_status`, `gt_inside`, `agree`), never shown to the model. `hide_sim_container_verdict`
-  (`sort.perception.hide_sim_container_verdict`, true) removes `container_reason` and `metrics.final_obj_in_aabb` from
-  what the model sees of a place. The place's own status still comes from the simulator's container detector (the
-  skill's success criterion), and the place release gate still measures the held object with the simulator pose.
-- **Episode row** (`run_agent_sort`): `perception_traces` (per call: files, per-object estimate + evaluation),
-  `perceive_error_mm` (per call, p50 / p95 / max, evaluation only), `completion_checks` (with `evaluation_final` = the
-  SortDetector's final status after the settle hold) and `completion_check_summary` (per trigger: verdicts, agree /
-  disagree / unsure).
-- **Events**: `sort_run.py` attaches a UI event stream per agent episode (`<out>/<run_id>/events.jsonl`;
-  `--no-events` turns it off).
-
 ### `free_motion` (M3, `executors/free_motion.py`, `configs/orchestrator_free_motion.yaml`)
 
 ```python
@@ -604,6 +560,59 @@ right hand.", tools `pick_side_table`, `place`, `free_motion`): Claude called `f
 right hand")`, SUCCEEDED (no fall, root-relative MPJPE 10.8 mm), then `done`; 2 tool calls. Prompt fidelity (does the
 motion show the text) was not measured; look at the videos.
 
+## Camera-grounded agent sort (P1; `agent_env.py`, `pick/instruction.py`, `pick/execute.py`)
+- `SkillToolEnv(runtime, perceiver, target_yaw=False, vlm=None)`: with a camera perceiver (one with
+  `world_target(object_id)`, e.g. `pick.instruction.SortCameraPerceiver`) an object skill's target is the perceived
+  world position. A cube the camera did not perceive fails with `PERCEPTION_FAILED`, with no simulator fallback. The
+  perceiver's `fixture_classes` (the sort's buckets, class `basket`) come from the scene layout. With `target_yaw` a pick
+  request carries `options.target_yaw_rad` (the perceived box yaw). Each call records `target_source` and the pick's
+  `target_error_mm` (perceived vs true centre; evaluation only, never shown to the model). `locate` / `inspect` serve
+  the agent's perception tools (`perception.tools`), and `perception_calls` logs them with the error of each located
+  point vs the nearest true object (evaluation only). `locate` takes ids in use and merge candidates from both the last
+  scene graph and the objects located before (two `locate` calls on different things give `located_1`, `located_2`).
+  `inspect` falls back to the whole frame for an object off the image (`data["crop"] = "frame_fallback"`, `crop_note`)
+  and returns any failure as a structured error (`INTERNAL` for a non-`AHError`). A successful pick of a located object,
+  or the place of a held one, calls the perceiver's `forget_located` (its stored position is stale).
+- `SortCameraPerceiver` stores only the world position (+ class, colour, yaw) of a located object (`add_located`) and
+  rebuilds its scene object (robot_base centroid, distance, bearing, `reachable`) from the pelvis of every new
+  perception; a located object the robot holds is dropped. `reachable` of every object is `pick_reachable`
+  (approach-inclusive: the pick walks up first); perception's 037 tabletop flag (side-grasp point from the current
+  stance, no walk) stays in `LiveTabletopPerceiver.last_result` and is not shown to the agent.
+- `pick.execute`: `options.target_yaw_rad` replaces the simulator yaw in the grasp plan (`extra.planned_yaw_source =
+  "request"`); without it nothing changes.
+- `pick.instruction`: `sort_perception_config(spec, pcfg, backend)` (`sort.perception.set` of
+  `configs/orchestrator_pick.yaml`), `SortCameraPerceiver`, `LiveTabletopPerceiver.grab_frame()`.
+  `pick_perception_config` now limits the tabletop classes to the scene's graspable classes.
+- `run_agent_sort(..., perceiver=None, vlm=None)`; `scripts/orchestrator/sort_run.py --perception <backend> [--pset ...]
+  [--no-vlm]` (agent sort in Isaac only; `--perception gt` is the default and unchanged).
+
+## Camera perception loop of the agent sort (wave6; `perception_loop.py`, `agent_env.py`, `pick/sort.py`)
+Claude orchestrates the sort by calling skills: perception skills (`perceive`, `locate`, `inspect`, `verify_placed`),
+DC-SONIC motions and IK motions. In Isaac the perception skills now look through cameras, not the simulator:
+
+- **Backend by config**: `sort_run.py --agent ...` without `--perception` uses `sort.perception.backend`
+  (`hsv_ransac`); scripted and `--fake` sorts stay `gt`. Every `perceive` result the model sees carries
+  `perception: {backend, algorithm}`; the episode row has `perception` (the perceiver's tier).
+- **Per-perceive trace**: `SkillToolEnv(..., artifacts_dir=<run>)` writes `perception/perceive<k>/` (frame, depth, mask
+  overlays, `trace.json`; `perception.trace`) after every `perceive` and emits `perception_trace` (paths relative to
+  the run folder); `perception_result.image` = the overlay. Truth and error are in `evaluation` blocks only.
+- **Completion check**: `SkillToolEnv.verify_placed(object_id, container_id)` (agent tool `verify_placed`, offered when
+  the perceiver has the workspace camera) and automatically after every `place` that released the object
+  (`data["camera_check"]` in the place result; `tools.verify_placed.after_place`) and at episode end for every cube vs
+  the bucket of its colour (`final_checks`, run from the emitter's `on_task_complete` hook). Each check:
+  `perception_loop.completion_check` -> `perception/check<k>_<obj>_<cont>/` (`check.jpg` evidence, `frame.jpg`,
+  `check.json`) and a `completion_check` event; `evaluation` = the SortDetector's status at that moment
+  (`gt_status`, `gt_inside`, `agree`), never shown to the model. `hide_sim_container_verdict`
+  (`sort.perception.hide_sim_container_verdict`, true) removes `container_reason` and `metrics.final_obj_in_aabb` from
+  what the model sees of a place. The place's own status still comes from the simulator's container detector (the
+  skill's success criterion), and the place release gate still measures the held object with the simulator pose.
+- **Episode row** (`run_agent_sort`): `perception_traces` (per call: files, per-object estimate + evaluation),
+  `perceive_error_mm` (per call, p50 / p95 / max, evaluation only), `completion_checks` (with `evaluation_final` = the
+  SortDetector's final status after the settle hold) and `completion_check_summary` (per trigger: verdicts, agree /
+  disagree / unsure).
+- **Events**: `sort_run.py` attaches a UI event stream per agent episode (`<out>/<run_id>/events.jsonl`;
+  `--no-events` turns it off).
+
 ## Run directory (080)
 `result.json` (ExecutionResult/TaskResult), `plan.json`, `approach.json`, `motion_reach.npz` / `motion_approach<k>.npz`
 (CanonicalMotion), `telemetry.npz` (per step: pelvis pose, q, tracker `q_ref`, hand press tips, wrist poses, cap
@@ -629,8 +638,29 @@ orchestrator's emit points, all no-ops without an emitter:
   that raises gives an ERROR result, and a payload that cannot be built gives a minimal one (the failure is counted
   in `emitter.errors`). `detector_status` carries the detector's echoed scalar `thresholds`;
   the press path's `target_source=perception` also emits `perception_result` (`source: skill_target`);
+* `execute_skill` also emits the call's pipeline stages (`skill_stage`, `stages.py`), after its `skill_start` and
+  before its `detector_status` / `skill_result`.
+  - Pick: approach, plan, generate, refine, track, grasp, verify. Place: plan, track, refine, release, verify. Other
+    skills: generate / track / execute.
+  - They are built from the `ExecutionResult` and the rows of the call's `telemetry.npz` after the `skill_start` sim
+    time (the file is cumulative since reset).
+  - `pick/execute.py` emits `running` markers for `generate` (before API-1) and `track` (before `sim.execute`) and
+    records them (`stages.mark_running`); a marker that no final stage replaces (the call raised or returned first)
+    gets a `failed` stage from `execute_skill` before the `skill_result` (`stages.close_running`).
+  - Physics grasp (`grasp_mode: physics`, finger telemetry) gives a "fingers (physics)" grasp stage, the attach path
+    is unchanged; `extra.camera_check` (camera completion check) fills the verify stage (contract in `stages.py`).
+  - It records what the stages read: `extra.api1.{selected_index, stage_timings, candidates}`, and
+    `extra.pick_segment` `{start_step, steps}` (the window of the track / grasp stages);
 * `SkillToolEnv.perceive`: `perception_result` with the backend / algorithm the configuration chose
-  (`perceiver_info`: `gt` / `GTPickPerceiver` for the privileged scene graph);
+  (`perceiver_info`: `gt` / `GTPickPerceiver` for the privileged scene graph), then the `perceive` / `segment` /
+  `localize` stages (`stages.perception_stages`). A camera backend shows its masks and pixel -> world numbers there by
+  exposing `last_stage_info` (contract in `stages.py`); the wording follows the backend (`gt` privileged scene graph,
+  `oracle` privileged segmentation ids, others `camera (<backend>)`), and the perceiver's `fixture_classes` rows are
+  labelled `sim_privileged (layout fixture)`;
+* `SkillToolEnv.perceive` / `locate` / `inspect`: one `sensor_call` each, inside the tool call (`sensor_calls.py`:
+  the camera frame written once to `<run>/sensors/s<NNN>/`, the objects as overlays - mask, box, projected point,
+  label - for the page to draw; gt perception: the scene graph as privileged values). A failing builder never breaks
+  the tool (kept on `em.errors`);
 * pick runtimes (`IsaacPickRuntime._after_step`, `KinematicPickRuntime._advance`): `StateSampler` rows at
   `events.state_hz` of sim time when `sim.state_sampler` is set (one attribute check per step otherwise);
 * `RunVideoMixin`: `video` start / stop events; `video_frame_index()` is stamped on every event (`video_frame`), so
@@ -715,6 +745,8 @@ and every retry is a `{"event": "retry", "attempt": k}` row in the state log. Pe
 | `approach.py` | 140: standoff state (per hand), walk bank (double-support stops; foot-displacement index `feet_index` / `best_feet`), approach selection, corrective-step policy, `feet_midpoint` |
 | `runtime.py` | `SimRuntime` protocol, step recorder, segment result |
 | `isaac_runtime.py` | SONIC + button wall + in-loop detector (GPU); last tracked reference frame (`reference_frame`); run video (`RunVideoMixin`) |
+| `stages.py` | UI pipeline stages of a skill call (`skill_stage` events): `pick_stages`, `place_stages`, `generic_stages`, `stages_for_result`, `result_stages` (live), `perception_stages` (+ the `last_stage_info` camera contract), `call_rows` (a call's rows of the cumulative telemetry), `pick_start_step`, `track_numbers`, `FrameIndex` (sim time -> run video frame), `running_stage`, `mark_running` / `close_running`, `physics_grasp_stage`, `camera_check_stage`, `emit_stages` |
+| `sensor_calls.py` | `sensor_call` events (sensor reads inline in the chat): `sensor_call_fields` (any sensor), `camera_sensor_call` (image + masks + overlays), `scene_graph_sensor_call`, `perceiver_sensor_call`, `tabletop_objects`, `emit_sensor_call`, `run_folder_of`; config `configs/ui.yaml` `sensor_calls` |
 | `video.py` | run videos of the Isaac runtimes: `make_video_session`, `runtime_video` (opt-in, perception-safe), `RunVideoMixin` (`start_video` / `set_video_label` / `add_video_overlay` / `stop_video`; `video_frame_index()` and `video` start / stop UI events) |
 | `skill_executors.py` | registry of skill executors: a new skill plugs into API-2 / API-3 with `register_skill_executor` |
 | `pipeline.py` | `configs/pipeline.yaml` (`configs/pipeline_sort.yaml`) -> wired API-3 runtime: task (button / pick / sort), agent provider, perceiver (gt or live camera), motion source |

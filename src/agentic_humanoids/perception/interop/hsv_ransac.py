@@ -282,7 +282,7 @@ class HsvRansacBackend(BackendBase):
             if multi and r.detection is not None and getattr(r.detection, "label", None):
                 col0 = str(r.detection.label)  # the hue bin of the HSV query
             elif multi and rgb0 is not None and m0 is not None and m0.any():
-                col0 = dominant_color_name(rgb0[m0])
+                col0 = dominant_color_name(rgb0[m0], self.cfg.learned.instance_color)
             if multi and r.status is TargetStatus.NOT_FOUND:
                 continue  # an absent colour of a multi-instance class is not an error
             oid = instance_id(cls, col0, taken) if multi else f"{cls}_1"

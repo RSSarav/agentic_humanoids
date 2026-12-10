@@ -1,8 +1,12 @@
 """UI event schema (ticket M7): what an episode writes to ``runs/ui/<run>/events.jsonl`` for the agent UI.
 
-The stream shows the **agentic** part of a run: what the user asked, what the agent said, which tool it called with
+The stream shows the **agentic** part of a run: what the user asked, what the loop sent to the model each turn
+(``agent_prompt``), what the agent said, which tool it called with
 which arguments (and whether it is a retry), which skill API-2 ran, which perception backend / algorithm answered,
-what the detectors decided, and how the task ended. Low-level robot state is *not* in this stream; it goes to
+what the detectors decided, the pipeline stages of each skill call (``skill_stage``: perception, segmentation, 3D
+localization, DreamControl generation, IK refinement, SONIC tracking, grasp, verification; numbers and optional pictures),
+every sensor the agent's tools read (``sensor_call``: the camera image with the boxes / masks / points the perception
+produced, drawn by the UI; non-image sensors as values) and how the task ended. Low-level robot state is *not* in this stream; it goes to
 ``state.jsonl`` (:class:`agentic_humanoids.common.events.StateSampler`).
 
 Every event is one JSON line and carries the envelope ``{kind, run_id, seq, t_wall, t_sim, video_frame, call_id}``:
@@ -22,21 +26,22 @@ Example:
     >>> type(ev).__name__, ev.t_sim, ev.thinking
     ('AgentText', None, None)
     >>> sorted(EVENT_KINDS)[:4]
-    ['agent_text', 'completion_check', 'detector_status', 'error']
+    ['agent_prompt', 'agent_text', 'completion_check', 'detector_status']
 """
 
 from __future__ import annotations
 
 from typing import Annotated, Any, Literal, Union
 
-from pydantic import Field, TypeAdapter
+from pydantic import Field, TypeAdapter, model_validator
 
 from agentic_humanoids.schemas.base import AHModel
 
-__all__ = ["UI_EVENTS_VERSION", "EventBase", "SessionState", "UserMessage", "AgentText", "ToolCallStart",
-           "ToolCallResult", "SkillStart", "SkillResult", "PerceptionResult", "PerceivedObject", "PerceptionTrace",
-           "CompletionCheck", "GenerationStatus",
-           "MotionProgress", "DetectorStatus", "VideoEvent", "TaskComplete", "ErrorEvent", "UIEvent", "EVENT_KINDS",
+__all__ = ["UI_EVENTS_VERSION", "EventBase", "SessionState", "UserMessage", "AgentPrompt", "PromptMessage", "AgentText",
+           "ToolCallStart",
+           "ToolCallResult", "SkillStart", "SkillResult", "PerceptionResult", "PerceivedObject", "PerceptionTrace", "CompletionCheck", "GenerationStatus",
+           "MotionProgress", "SkillStage", "StageImage", "STAGES", "SensorCall", "SensorMedia", "SensorOverlay", "OVERLAY_TYPES", "DetectorStatus", "VideoEvent", "TaskComplete",
+           "ErrorEvent", "UIEvent", "EVENT_KINDS",
            "parse_event", "ui_event_adapter", "ui_events_json_schema"]  # fmt: skip
 
 #: version of the event schema (bump on a breaking field change)
@@ -82,6 +87,57 @@ class UserMessage(EventBase):
 
     kind: Literal["user_message"] = "user_message"
     text: str
+
+
+class PromptMessage(AHModel):
+    """One transcript message of an :class:`AgentPrompt` (``content`` cut to ``events.max_prompt_chars``).
+
+    ``role``: ``system`` / ``user`` / ``assistant`` (the model's own earlier reply, echoed back) / ``tool`` (a tool
+    result; ``name`` = the tool, ``tool_call_id`` = the call it answers). ``chars`` is the full length before the cut.
+
+    Example:
+        >>> m = PromptMessage(role="tool", content='{"ok": true}', name="place", tool_call_id="c3_0", chars=12)
+        >>> m.truncated, m.tool_calls
+        (False, None)
+    """
+
+    role: Literal["system", "user", "assistant", "tool"]
+    content: str | None = None
+    name: str | None = None
+    tool_call_id: str | None = None
+    tool_calls: list[dict[str, Any]] | None = None
+    chars: int = Field(default=0, ge=0)
+    truncated: bool = False
+
+
+class AgentPrompt(EventBase):
+    """What the agent loop sends to the model in one turn, emitted just before the request (the UI shows "thinking"
+    until the turn's ``agent_text`` / ``tool_call_start`` / ``error``).
+
+    The loop resends the whole transcript every turn; ``messages`` holds only the messages added since the previous
+    request (turn 1: the system prompt and the user message with the instruction and scene graph; later turns: the
+    model's previous reply and the tool results), ``n_messages`` the length of the transcript actually sent.
+    ``tools`` (name, description, argument schema) is filled when the tool list differs from the previous turn's
+    (always on turn 1), else None; ``tool_names`` is always filled. ``chars`` = characters of the full request
+    (all message contents + the tool specs as JSON). Provider-specific wrapping (e.g. ``claude_cli``'s reply-protocol
+    text and JSON schema) is not included. ``model`` = the model name the loop requests (``request_model``).
+
+    Example:
+        >>> e = AgentPrompt(run_id="r", seq=2, t_wall=0.0, turn=1, n_messages=2, tool_names=["perceive"],
+        ...                 messages=[{"role": "user", "content": "<instruction>sort</instruction>", "chars": 30}])
+        >>> e.kind, e.messages[0].role, e.tools is None
+        ('agent_prompt', 'user', True)
+    """
+
+    kind: Literal["agent_prompt"] = "agent_prompt"
+    turn: int = Field(ge=0)
+    messages: list[PromptMessage] = Field(default_factory=list)
+    n_messages: int = Field(default=0, ge=0)
+    tool_names: list[str] = Field(default_factory=list)
+    tools: list[dict[str, Any]] | None = None
+    chars: int = Field(default=0, ge=0)
+    model: str | None = None
+    provider: str | None = None
 
 
 class AgentText(EventBase):
@@ -295,16 +351,23 @@ class CompletionCheck(EventBase):
 
 class GenerationStatus(EventBase):
     """API-1 progress (``stage``: queued / sampling / retarget / done; reserved for the motion-generation emit point).
+    ``text`` is the DreamControl text prompt when the call has one, ``prompt_source`` where it came from (e.g.
+    ``skill_template``, ``agent``); both optional.
 
     Example:
         >>> GenerationStatus(run_id="r", seq=8, t_wall=0.0, skill="pick_side_table", stage="sampling", elapsed_s=12.0).stage
         'sampling'
+        >>> GenerationStatus(run_id="r", seq=9, t_wall=0.0, skill="free_motion", stage="sampling", elapsed_s=3.0,
+        ...                  text="a person waves", prompt_source="agent").text
+        'a person waves'
     """
 
     kind: Literal["generation_status"] = "generation_status"
     skill: str
     stage: str
     elapsed_s: float = Field(ge=0.0)
+    text: str | None = None
+    prompt_source: str | None = None
 
 
 class MotionProgress(EventBase):
@@ -320,6 +383,159 @@ class MotionProgress(EventBase):
     frame: int = Field(ge=0)
     n_frames: int = Field(ge=0)
     phase: str | None = None
+
+
+#: the pipeline stages a skill call can show (``SkillStage.stage``), in pipeline order
+STAGES = ("perceive", "segment", "localize", "approach", "plan", "generate", "refine", "track", "grasp", "release",
+          "verify", "execute")  # fmt: skip
+
+
+class StageImage(AHModel):
+    """One picture of a stage: a file in the run folder (``path``, relative to the run folder), or a frame of a run
+    camera (``camera`` + ``video_frame``: the UI fetches ``/api/frame/<camera>/<video_frame>``). ``caption`` says what
+    it shows; ``placeholder`` marks a slot that has no picture yet (the UI draws an empty box with the caption).
+
+    Example:
+        >>> StageImage(camera="hand", video_frame=310, caption="hand camera at the attach step").path is None
+        True
+    """
+
+    path: str | None = None
+    camera: str | None = None
+    video_frame: int | None = Field(default=None, ge=0)
+    caption: str = ""
+    placeholder: bool = False
+
+
+class SkillStage(EventBase):
+    """One pipeline stage of a skill call (CaP-X-style per-step view): ``stage`` (see :data:`STAGES`), ``status``
+    (``running`` when it starts, then ``ok`` / ``failed`` / ``skipped``), a one-line ``summary``, the measured
+    ``numbers`` (scalars or short lists), optional ``series`` for a small plot (``{"x": [...], "<name>": [...]}``,
+    <= ``events.stage_series_max`` points), ``images`` (optional; a missing picture is a ``placeholder``),
+    ``frame_start`` / ``frame_end`` (run video frames the stage covers) and ``source`` (where the numbers come from:
+    ``sim_privileged``, ``camera``, ``bank``, ``api1``, ``ik``, ``sonic``, ``detector``, ...). ``request_id`` ties it
+    to the ``skill_start`` / ``skill_result`` of the same API-2 call (``call_id`` in the envelope to the tool call).
+
+    Example:
+        >>> ev = SkillStage(run_id="r", seq=7, t_wall=0.0, skill="pick_side_table", stage="generate", status="ok",
+        ...                 numbers={"source": "bank", "bank_distance_m": 0.079})
+        >>> ev.kind, ev.images, ev.title
+        ('skill_stage', [], '')
+    """
+
+    kind: Literal["skill_stage"] = "skill_stage"
+    request_id: str | None = None
+    skill: str
+    stage: Literal[STAGES]  # type: ignore[valid-type]  # one list: STAGES (app.js STAGE_ORDER is tested equal)
+    status: Literal["running", "ok", "failed", "skipped"]
+    title: str = ""
+    summary: str = ""
+    numbers: dict[str, Any] = Field(default_factory=dict)
+    series: dict[str, list[float | None]] | None = None
+    images: list[StageImage] = Field(default_factory=list)
+    frame_start: int | None = Field(default=None, ge=0)
+    frame_end: int | None = Field(default=None, ge=0)
+    source: str | None = None
+    duration_s: float | None = Field(default=None, ge=0.0)
+
+
+#: overlay shapes a ``sensor_call`` image can carry (drawn by the UI over the image, never baked into the file)
+OVERLAY_TYPES = ("box", "mask", "point", "text")
+
+
+class SensorOverlay(AHModel):
+    """One shape drawn over a sensor image, in that image's pixels (origin top-left, ``u`` right, ``v`` down):
+
+    * ``box``: ``box = [u0, v0, u1, v1]``;
+    * ``mask``: ``path`` = a PNG in the run folder, same size as the image, non-zero = the object;
+    * ``point``: ``uv = [u, v]``;
+    * ``text``: ``text`` at ``uv``.
+
+    ``label`` names it (object id), ``color`` is a CSS colour (None: the UI picks one per label), ``xyz`` + ``frame``
+    the 3D position the perception produced for it, ``score`` a detector score, ``source`` how it was obtained
+    (e.g. ``mask bbox`` vs ``3D estimate projected``).
+
+    Example:
+        >>> SensorOverlay(type="box", box=[10, 20, 50, 60], label="cube_red", xyz=[0.31, -0.12, 0.91]).frame
+        'robot_base'
+        >>> try:
+        ...     SensorOverlay(type="box", uv=[1, 2])
+        ... except ValueError as e:
+        ...     print("a box overlay needs box" in str(e))
+        True
+    """
+
+    type: Literal[OVERLAY_TYPES]  # type: ignore[valid-type]
+    label: str | None = None
+    color: str | None = None
+    box: list[float] | None = Field(default=None, min_length=4, max_length=4)
+    uv: list[float] | None = Field(default=None, min_length=2, max_length=2)
+    path: str | None = None
+    text: str | None = None
+    xyz: list[float] | None = Field(default=None, min_length=3, max_length=3)
+    frame: str = "robot_base"
+    score: float | None = None
+    source: str | None = None
+
+    @model_validator(mode="after")
+    def _shape_has_its_geometry(self) -> "SensorOverlay":
+        need = {"box": ("box", "box=[u0, v0, u1, v1]"), "mask": ("path", "path (a mask PNG)"), "point": ("uv", "uv=[u, v]"),
+                "text": ("text", "text")}[self.type]  # fmt: skip
+        if getattr(self, need[0]) is None or (self.type == "text" and self.uv is None):
+            raise ValueError(f"a {self.type} overlay needs {need[1]}" + (" and uv" if self.type == "text" else ""))
+        return self
+
+
+class SensorMedia(AHModel):
+    """One picture of a sensor call: a file in the run folder (``path``) or a run-camera frame (``camera`` +
+    ``video_frame``), its pixel size, a caption and the overlays drawn on it.
+
+    Example:
+        >>> m = SensorMedia(path="sensors/s000/rgb.jpg", width=640, height=480, overlays=[{"type": "point", "uv": [320, 240]}])
+        >>> m.kind, m.overlays[0].type
+        ('image', 'point')
+    """
+
+    kind: Literal["image"] = "image"
+    path: str | None = None
+    camera: str | None = None
+    video_frame: int | None = Field(default=None, ge=0)
+    width: int | None = Field(default=None, ge=1)
+    height: int | None = Field(default=None, ge=1)
+    caption: str = ""
+    overlays: list[SensorOverlay] = Field(default_factory=list)
+
+
+class SensorCall(EventBase):
+    """One read of a robot sensor by an agent tool (``perceive``, ``locate``, ``inspect``, ``verify_placed``, ...), shown
+    inline in the tool's chat card. Generic over sensors: ``sensor`` names the device (``head_rgbd``, ``imu``,
+    ``joint_states``, ``hand_tactile``, ``lidar``, or ``sim_scene_graph`` for the simulator's privileged state),
+    ``sensor_kind`` its type (``camera``, ``depth``, ``lidar``, ``imu``, ``joint_states``, ``force_torque``,
+    ``tactile``, ``scene_graph``, ...). Images go in ``media`` with their overlays (the UI draws them, so they can be
+    toggled); any sensor's readings go in ``values`` (scalars, short lists, or one row per object).
+    ``privileged`` marks data a real robot would not have.
+
+    Example:
+        >>> ev = SensorCall(run_id="r", seq=4, t_wall=0.0, tool="perceive", sensor="head_rgbd", sensor_kind="camera",
+        ...                 backend="hsv_ransac", summary="3 objects", media=[{"path": "sensors/s000/rgb.jpg",
+        ...                 "overlays": [{"type": "box", "box": [1, 2, 30, 40], "label": "cube_red"}]}])
+        >>> ev.kind, ev.status, ev.media[0].overlays[0].label, ev.privileged
+        ('sensor_call', 'ok', 'cube_red', False)
+    """
+
+    kind: Literal["sensor_call"] = "sensor_call"
+    tool: str
+    sensor: str
+    sensor_kind: str
+    backend: str | None = None
+    privileged: bool = False
+    request: dict[str, Any] = Field(default_factory=dict)
+    status: Literal["ok", "failed"] = "ok"
+    summary: str = ""
+    media: list[SensorMedia] = Field(default_factory=list)
+    values: dict[str, Any] = Field(default_factory=dict)
+    duration_s: float | None = Field(default=None, ge=0.0)
+    error_code: str | None = None
 
 
 class DetectorStatus(EventBase):
@@ -391,16 +607,16 @@ class ErrorEvent(EventBase):
 
 
 UIEvent = Annotated[
-    Union[SessionState, UserMessage, AgentText, ToolCallStart, ToolCallResult, SkillStart, SkillResult, PerceptionResult,
-          PerceptionTrace, CompletionCheck, GenerationStatus, MotionProgress, DetectorStatus, VideoEvent, TaskComplete, ErrorEvent],
+    Union[SessionState, UserMessage, AgentPrompt, AgentText, ToolCallStart, ToolCallResult, SkillStart, SkillResult, PerceptionResult,
+          PerceptionTrace, CompletionCheck, SkillStage, SensorCall, GenerationStatus, MotionProgress, DetectorStatus, VideoEvent, TaskComplete, ErrorEvent],
     Field(discriminator="kind"),
 ]  # fmt: skip
 
 #: kind -> event class
 EVENT_KINDS: dict[str, type[EventBase]] = {
     c.model_fields["kind"].default: c
-    for c in (SessionState, UserMessage, AgentText, ToolCallStart, ToolCallResult, SkillStart, SkillResult, PerceptionResult,
-              PerceptionTrace, CompletionCheck, GenerationStatus, MotionProgress, DetectorStatus, VideoEvent, TaskComplete, ErrorEvent)
+    for c in (SessionState, UserMessage, AgentPrompt, AgentText, ToolCallStart, ToolCallResult, SkillStart, SkillResult, PerceptionResult,
+              PerceptionTrace, CompletionCheck, SkillStage, SensorCall, GenerationStatus, MotionProgress, DetectorStatus, VideoEvent, TaskComplete, ErrorEvent)
 }  # fmt: skip
 
 _ADAPTER: TypeAdapter | None = None
@@ -436,6 +652,6 @@ def ui_events_json_schema() -> dict:
 
     Example:
         >>> sorted(ui_events_json_schema()["discriminator"]["mapping"])[:2]
-        ['agent_text', 'completion_check']
+        ['agent_prompt', 'agent_text']
     """
     return ui_event_adapter().json_schema()

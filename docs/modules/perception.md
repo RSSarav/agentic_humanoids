@@ -139,8 +139,10 @@ scripts/perception/run_m3b_tabletop.sh <gpu>   # tabletop, 30 deg waist-yaw cali
 * Learned masks return one instance per class except for `learned.multi_instance_classes` (P1: `cube`), and the
   default learned classes are buttons only. The `hsv_ransac` face path returns one object per colour query.
 * P1 sort: the buckets stand beside and behind the robot, outside the head camera's view, so the sort takes them from
-  the scene layout (`sort.perception.fixture_classes`); `locate` reports the median of the visible-surface points
-  (biased toward the camera by up to half an object), not a class-rule centre.
+  the scene layout (`sort.perception.fixture_classes`). `locate` reports the tabletop class-rule centre for a graspable
+  class with metadata (no table plane: the table height is the object's lowest visible points) and otherwise the median
+  of the visible-surface points (biased toward the camera by up to half an object); `point` in its result says which.
+* `camera_preset` is applied before the caller's `camera.*` overrides (an explicit camera field wins).
 * Isaac's URDF import drops the button colours, so the capture binds materials and adds a key light. The MuJoCo
   twin matches mean colour but not RTX shading.
 * `reachable` for buttons is the 037 verdict **after the standard forward approach** (tip at `benchmark.standoff_m`,

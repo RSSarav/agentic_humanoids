@@ -209,29 +209,36 @@ backend: it reads the SceneGraph and the perceiver's world targets.
   stream 848x480 (fx 615, 69 deg horizontal FOV). The default `camera` (5 deg torso camera, user decision for the
   button wall) is unchanged; at the sort stance it cannot see the cubes (they project about 420 px below the image).
   The 640x480 mode of the same mount cut the cubes at |y| 0.2 m by the image border (oracle error 12-57 mm on those in
-  the first captures), so the preset uses 848x480.
+  the first captures), so the preset uses 848x480. `load_perception_config` applies the preset before the caller's
+  `camera.*` overrides: `["camera_preset=g1_head_d435", "camera.width=640"]` gives width 640 with the preset's mount.
 - **Multi-instance ids** (`instances.py`, `learned.multi_instance_classes: [cube]`, `max_instances`, `nms_iou`): in the
   learned / hybrid masks (`SensingBackend`), any `Grounder` (`GrounderBackend`, HSV included) and `hsv_ransac`, every
   detection of a listed class (after box NMS) is its own object `<class>_<colour>` (`cube_red`; `_2` for a repeat,
   `<class>_<k>` without a colour). The colour is read from the mask (`color.dominant_color_name`: the median hue of the
-  saturated pixels; an HSV mask uses the hue bin it was found with), never looked up in the scene. Other classes keep
+  saturated pixels, thresholds `learned.instance_color`; an HSV mask uses the hue bin it was found with), never looked up in the scene. Other classes keep
   `<class>_1` (button and marker pipelines unchanged). HSV queries a multi-instance class once per
   `interop.yaml hsv.instance_colors` colour; the `hsv_ransac` face path (button wall) returns one object per colour query.
 - **`hsv_ransac` on a tabletop**: `localize_tabletop` uses `HsvRansacBackend.tabletop_backend()` = HSV masks + sensor
   depth, the table from the RANSAC support plane (HSV finds no unsaturated table), then the 071 class rules.
-- **Size check** (`tabletop.size_gate`, `size_tol_frac`): a detection whose height above the table or footprint radius
-  does not fit its class metadata is dropped with a typed `implausible_size` entry in `errors`. HSV and OWLv2 masks also
+- **Size check** (`tabletop.size_gate`, `size_tol_frac`, `size_footprint_pct`): a detection whose height above the
+  table or footprint radius does not fit its class metadata is dropped with a typed `implausible_size` entry in `errors`. HSV and OWLv2 masks also
   cover the robot's yellow hands and white / grey arm parts. Off by default (callers whose metadata does not describe
   their objects, e.g. `real`'s box, keep the old behaviour); the sort turns it on in `sort.perception.set`.
 - **Tabletop `reachable`**: the scene graph carries the 037 flag of each tabletop object's side-grasp point;
   `tabletop.reach_from: frame` checks it from the frame's own robot_base (live sort) instead of `pick_stance_xy_yaw`.
+  The orchestrator's pick perceivers replace it with their approach-inclusive `pick_reachable` (the pick walks up first).
 - **Agent tools** (`tools.py`; served by `orchestrator.agent_env.SkillToolEnv`, offered by the loop when
   `tools.perception_tools` lists them and the environment has a camera):
   `locate(phrase)` = the configured grounder (`tools.locate.grounder`: OWLv2 / Grounding DINO + SAM 2.1, or HSV) on a
-  fresh frame, mask + sensor depth -> the median of the visible-surface points + the detector confidence; a point
-  within `merge_radius_m` of a known object of the same class returns that id. `inspect(object_id, question)` = a crop
-  around the object sent to a VLM (`tools.inspect`: the local `claude -p`, image as a base64 content block) -> yes / no /
-  unsure + reason, never coordinates.
+  fresh frame, mask + sensor depth -> a 3D point + the detector confidence. For a class in `tabletop.graspable_classes`
+  with `objects` metadata (the sort's `cube`) the point is the tabletop class-rule centre (`estimate_grasp_target`,
+  table height from the object's lowest points, box yaw in `yaw_rad`; `"point": "tabletop_centre"`); otherwise, or when
+  that fails (`point_note`), it is the median of the visible-surface points (`"point": "visible_surface_median"`: on the
+  surface facing the camera, not the centre). A point within `merge_radius_m` of a known or earlier located object of the
+  same class returns that id. `inspect(object_id, question)` = a crop around the object sent to a VLM (`tools.inspect`:
+  the local `claude -p`, image as a base64 content block) -> yes / no / unsure + reason, never coordinates; an object
+  with no position, behind the camera or projecting off the image gets the whole frame (`"crop": "frame_fallback"` +
+  `crop_note`); the crop's object size is `tools.inspect.object_size_m`.
 
 Measured on the sort scene (Isaac RTX, head preset 848x480, SONIC standing at each seed's spawn after the objects
 settle; 6 layouts x 3 seeds = 18 static captures, 54 cubes; error = estimated cube centre vs the simulator's):
@@ -404,6 +411,15 @@ interop: `scripts/perception/{eval_hse_interop.py, run_external_grounder.py}` (C
   (`GraspTarget.reachable`). All tabletop objects are out of 037 reach from the sim's spawn.
 - Monocular depth (`learned`) misses 071 (grasp p95 131 mm) and C3p (pelvis error 0.5-1.8 m).
 - The twin's RGB matches RTX in mean colour but not in shading detail (no RTX global illumination / tone mapping).
+
+## Requests from other modules
+
+- **UI sensor cards** (`orchestrator/sensor_calls.py`, `sensor_call` events; wave6/ui-pipeline-design): the chat draws
+  each perception call's masks and boxes over the camera image. Two small additions would let a live run show the
+  backend's own masks instead of the projected 3D estimates: (1) `localize_tabletop` keeping each candidate's mask
+  and detector box (e.g. `TabletopResult.masks: {object_id: bool array}`, `boxes: {object_id: [u0, v0, u1, v1]}`),
+  exposed by the perceiver as `last_stage_info["masks"]`; (2) `tools.locate` returning the chosen detection's `bbox`
+  (and `_mask`, underscore = not sent to the model). The UI reads both when present and needs no other change.
 
 ## Extending this module
 - **New backend.** Subclass `backends.base.BackendBase` (or `backends.sensing.SensingBackend` for a new mask/depth

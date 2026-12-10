@@ -22,6 +22,7 @@ Camera perception loop (wave6): an agent sort in Isaac perceives with ``sort.per
 ``--perception`` says otherwise, writes a trace per perceive and a camera completion check after every place / per
 ``verify_placed`` / at episode end under ``<out>/<run_id>/perception/`` and the UI events to ``<out>/<run_id>/events.jsonl``:
     AH_ISOLATE=bwrap scripts/remote/clifford/run_job.sh 5 logs/w6_sort_L0.log env PYTHONPATH=src .envs/sonic/bin/python scripts/orchestrator/sort_run.py --agent claude_cli --vset video.record.with_perception=true --out runs/orchestrator/sort/w6_cam --layouts 0 --limit 1 --hard-exit --run-timeout-s 900 --resume
+``--instruction "<text>"`` gives the agent another task text (default ``sort.agent.instruction``).
 Camera grounding (P1; agent sort only): ``--perception oracle|learned|hybrid|hsv_ransac`` puts the sort's live camera on
 the robot (``sort.perception.set``: the G1 head D435 preset) and the agent's ``perceive`` / skill targets come from it
 (:class:`~agentic_humanoids.orchestrator.pick.instruction.SortCameraPerceiver`; buckets from the layout: out of view);
@@ -157,6 +158,8 @@ def main() -> None:
     ap.add_argument("--agent", default=None, help="agent provider (claude_cli | mock_loop | replay | package.module:factory): "
                     "the agent drives the sort through the tool loop (plan M6); default: the scripted no-LLM baseline")
     ap.add_argument("--agent-set", nargs="*", default=[], help="configs/agent/loop.yaml overrides on top of sort.agent.loop_set")
+    ap.add_argument("--instruction", default=None, help="--agent: the task given to the agent (default: sort.agent.instruction "
+                    "of configs/orchestrator_pick.yaml)")  # fmt: skip
     ap.add_argument("--perception", default=None, help="gt (privileged) | oracle | learned | hybrid | hsv_ransac (camera; agent sort "
                     "in Isaac only). Default: sort.perception.backend (hsv_ransac) for an agent sort in Isaac, else gt")
     ap.add_argument("--no-events", action="store_true", help="agent sort: no UI event stream (<run>/events.jsonl)")
@@ -174,7 +177,7 @@ def main() -> None:
     (out / "config_snapshot.json").write_text(json.dumps({"pick": pcfg.model_dump(mode="json"), "set": a.set, "oset": a.oset, "vset": a.vset,
                                                           "no_video": a.no_video, "task": a.task, "fake": a.fake, "layouts": a.layouts,
                                                           "agent": a.agent, "agent_set": a.agent_set, "perception": a.perception,
-                                                          "perception_set": a.perception_set}, indent=1))  # fmt: skip
+                                                          "perception_set": a.perception_set, "instruction": a.instruction}, indent=1))  # fmt: skip
     prov = None
     if a.agent:
         from agentic_humanoids.agent.llm.registry import make_provider
@@ -230,7 +233,7 @@ def main() -> None:
                         em = attach_events(rt, EventEmitter(JsonlSink(out / cell["run_id"]), run_id=cell["run_id"]),
                                            stop_video_on_complete=False)  # fmt: skip
                     ep = run_agent_sort(rt, prov, seed=cell["seed"], spawn_xy_yaw=spawn, run_dir=out / cell["run_id"], reset=False,
-                                        loop_set=a.agent_set, on_call=agent_call_hook(rt.sim, rec, cell["run_id"], prov.name),
+                                        instruction=a.instruction, loop_set=a.agent_set, on_call=agent_call_hook(rt.sim, rec, cell["run_id"], prov.name),
                                         perceiver=perceiver, vlm=vlm)  # fmt: skip
                     if em is not None:
                         em.close()

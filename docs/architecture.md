@@ -565,6 +565,31 @@ Unblocking the agent for the sort (G1 acceptance) changes no catalogue text eith
 `configs/pipeline_sort.yaml` (`task: sort`) the replayed case `sort_001` is one 6-step `plan_sequence` that validates
 and runs through API-3 on the pick runtime (`tests/unit/test_agent_sort_plan.py`).
 
+### 11.9 How it works: watching a live sort (M9)
+
+The episode and the UI never share a process or a socket. The episode (`scripts/ui/run_episode.py --isaac`, the agent
+sort of `sort_run.py` with an `EventEmitter` and a `StateSampler` attached through `orchestrator.events.attach_events`)
+only appends to files in its run folder: `events.jsonl` (one line per agent decision, skill start / result, detector
+verdict, flushed per line), `state.jsonl` (pelvis and object poses at 10 Hz of sim time) and, from the run video's writer
+threads, `video/frames/<camera>/f<step>.jpg` plus `video/index.jsonl`. The UI server (`ui.server.create_app(run,
+live=True)`) tails those files: one `LiveRun` reads only the appended bytes every `live.poll_s` and pushes new events
+and state rows to every open WebSocket; `/live/mjpeg/<camera>` sends the newest frame whose JPEG is complete as an
+MJPEG part. The browser reaches the server through `ssh -L`, since the server binds loopback only. So the sim loop pays
+only for the sampler's 10 Hz JSON line (the frames are written by the run video anyway), and a finished run folder is
+exactly what replay mode reads, which is why a fetched run replays the same events the live page showed.
+
+### 11.10 How it works: the harness page (start a run from the browser)
+
+`python -m agentic_humanoids.ui --harness` adds run control to the live page and nothing to the episode. `POST
+/api/start` hands the typed text to `ui.launcher.JobLauncher`, which runs `run_job.sh <gpu> <run>/job.log
+run_episode.py --isaac --agent claude_cli --instruction "<text>" --run-name <run>` (GPUs tried in order, a busy GPU is
+refused by `run_job.sh`); `ui.harness.Harness` then points the live routes at that folder. The agent loop emits one
+`agent_prompt` event before each model request (the messages added since the last request and the tool list when it
+changed), so the page shows what Claude is sent, a thinking indicator, its answer, and each skill call labelled as a
+perception skill, DC-SONIC motion or IK motion with its measured result. Stop kills the job's process group (the
+`setsid` of `run_job.sh`) and the server appends `session_state` + `task_complete` (`stopped`) to `events.jsonl`, as it
+does (`job_exited`) for a job that dies without `task_complete`.
+
 ## 12. Learning map: where to read first
 
 This is a route through the code in pipeline order. For each stage, read the files in the order given, with the

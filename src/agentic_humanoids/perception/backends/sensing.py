@@ -190,7 +190,7 @@ class SensingBackend(BackendBase):
                     else:  # SAM returned a fragment of the object -> keep the DC-style inner box crop
                         kind = f"{lc.detector}_box(sam_fragment)"
                 multi = is_multi_instance(self.cfg, cls)
-                col = dominant_color_name(rgb[mask]) if multi else color_name(rgb[mask])
+                col = dominant_color_name(rgb[mask], self.cfg.learned.instance_color) if multi else color_name(rgb[mask])
                 oid = instance_id(cls, col, taken) if multi else f"{cls}_1"
                 out.append(Candidate(oid, cls, col, mask, d.score, [round(v, 1) for v in d.box], kind))
         return out
