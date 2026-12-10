@@ -7,6 +7,8 @@ Stage order, cheapest first, short-circuiting at the first failing stage (all er
 3. object      missing / not in scene / not visible / wrong class / blocked   -> ``AGENT_INVALID_OUTPUT`` / ``INVALID_REQUEST``
                object-less skill (``play_motion``): ``motion`` must be a catalogue clip and ``object_id`` null;
                ``motion`` on any other skill is rejected (never silently ignored)  -> ``AGENT_INVALID_OUTPUT``
+               ``motion_prompt`` on a skill outside ``cfg.motion_prompt_skills``, empty, too long or not printable
+               -> ``AGENT_INVALID_OUTPUT``
                object-less parametric skill (``rotate_wrist``, enabled by a deployment): ``object_id`` and ``motion``
                null (its arguments travel in the loop tool call, checked by that tool's JSON schema)
 4. ambiguity   several scene objects match and nothing separates them         -> ``AMBIGUOUS_INSTRUCTION`` (policy ``ask``)
@@ -205,6 +207,15 @@ def validate_plan(
     if errs:
         return _fail("skill", errs, plan, [])
     skills = {s.step_id: registry.get(s.skill_id) for s in steps}
+    for s in steps:  # the agent's text for the motion generator: only where the deployment offers it
+        if s.motion_prompt is None:
+            continue
+        if s.skill_id not in cfg.motion_prompt_skills:
+            errs.append(_e(agent_invalid_output, f"{s.step_id}: motion_prompt is not offered for {s.skill_id}", s.step_id, "motion_prompt_not_applicable", skill_id=s.skill_id))  # fmt: skip
+        elif not s.motion_prompt.strip() or len(s.motion_prompt) > cfg.motion_prompt_max_chars or not s.motion_prompt.isprintable():
+            errs.append(_e(agent_invalid_output, f"{s.step_id}: motion_prompt must be 1..{cfg.motion_prompt_max_chars} printable characters", s.step_id, "bad_motion_prompt", length=len(s.motion_prompt)))  # fmt: skip
+    if errs:
+        return _fail("skill", errs, plan, [])
 
     # 3. objects (perception mode); the H5 xyz variant carries coordinates instead
     objs = {o.object_id: o for o in scene_graph.objects}

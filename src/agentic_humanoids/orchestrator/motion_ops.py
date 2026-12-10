@@ -15,12 +15,15 @@ Example:
 
 from __future__ import annotations
 
+from typing import Any
+
 import numpy as np
 
 from agentic_humanoids.frames import Pose, quat_mul
 from agentic_humanoids.schemas import CanonicalMotion, Phase
 
 __all__ = ["add_dwell", "truncate_for_approach", "blend_arms_from", "blend_body_from", "body_leadin_motion", "pelvis_pitch_deg",
+           "handover_gap",
            "arm_raise_onset", "wrist_rise", "reanchor", "tracker_args", "phase_range", "prepend_frames", "reference_lead_in",
            "reference_lead_steps", "reference_root_pos", "handoff_reference", "ARM_IDX", "FRAME_INDEX_FIELDS"]
 
@@ -392,6 +395,36 @@ def body_leadin_motion(m: CanonicalMotion, q_now, root_pos_now, root_quat_now, b
                             "pitch_to_deg": round(pelvis_pitch_deg(m.root_quat[0]), 3),
                             "z_from_m": round(float(np.asarray(root_pos_now)[2]), 4), "z_to_m": round(float(m.root_pos[0, 2]), 4)}}  # fmt: skip
     return out.copy(provenance=prov)
+
+
+#: Peak speed of a quintic (minimum-jerk) blend over a unit distance in unit time.
+_QUINTIC_PEAK = 1.875
+
+
+def handover_gap(m: CanonicalMotion, q_now, arm_blend_s: float, lead_in_s: float, max_speed_rad_s: float) -> dict[str, Any]:
+    """How far the pose SONIC holds (``q_now``, 29 joints) is from frame 0 of the clip ``m``, as the peak joint speed the
+    short lead-ins would need to close it: arms blend over ``arm_blend_s``, every other joint over the tracker's
+    ``lead_in_s`` (both quintic, peak = 1.875 x distance / time). ``needed`` says the gap is too large for them
+    (above ``max_speed_rad_s``; 0 = never), so the hand-over must use the speed-capped whole-body pre-pose
+    (:func:`body_leadin_motion`) instead.
+
+    Example:
+        >>> from agentic_humanoids.schemas import CanonicalMotion
+        >>> m = CanonicalMotion.standing(30); now = np.array(m.q[0], dtype=float)
+        >>> now[3] += 0.2; handover_gap(m, now, 1.0, 0.5, 2.0)["needed"]          # SONIC's usual knee offset
+        False
+        >>> now[22] -= 2.0; g = handover_gap(m, now, 1.0, 0.5, 2.0)                # right arm raised
+        >>> g["needed"], g["joint"], g["max_gap_rad"], g["peak_speed_rad_s"]
+        (True, 22, 2.0, 3.75)
+    """
+    dq = np.abs(np.asarray(q_now, dtype=np.float64).reshape(29) - np.asarray(m.q[0], dtype=np.float64))
+    t = np.full(29, max(float(lead_in_s), 1e-3))
+    t[ARM_IDX] = max(float(arm_blend_s), float(lead_in_s), 1e-3)
+    speed = _QUINTIC_PEAK * dq / t
+    j = int(np.argmax(speed))
+    return {"needed": bool(max_speed_rad_s > 0 and speed[j] > max_speed_rad_s), "joint": j,
+            "max_gap_rad": round(float(dq.max()), 4), "peak_speed_rad_s": round(float(speed[j]), 3),
+            "limit_rad_s": float(max_speed_rad_s)}  # fmt: skip
 
 
 def prepend_frames(m: CanonicalMotion, q, root_pos, root_quat, phase: str = "hold") -> CanonicalMotion:

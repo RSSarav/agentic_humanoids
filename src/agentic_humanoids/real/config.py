@@ -66,6 +66,7 @@ class AgentCfg(_M):
     claude_command: str = "claude"
     claude_model: str | None = None
     claude_timeout_s: float = Field(default=120.0, gt=0.0)
+    motion_prompt: bool = False  # the agent may write the text DreamControl generates the press from (real.motion_prompt)
 
 
 class ExecutorCfg(_M):
@@ -74,6 +75,12 @@ class ExecutorCfg(_M):
     hand_contact_offset_m: float = 0.035
     press_depth_m: float = 0.02
     motiongen_overrides: dict[str, Any] = {}
+    generation_mode: Literal["bank_only", "live"] = "bank_only"
+    api1_url: str | None = None
+    api1_num_candidates: int = Field(default=8, ge=1, le=32)
+    api1_timeout_s: float = Field(default=900.0, gt=0.0)
+    aim_from_measured_pelvis: bool = False
+    target_bias_m: list[float] = Field(default=[0.0, 0.0, 0.0], min_length=3, max_length=3)
 
 
 class ExportCfg(_M):
@@ -177,6 +184,7 @@ class GripperCfg(_M):
     timeout_s: float = 2.0
     settle_tol: float = 0.05
     press_contact_offset_m: float = 0.09
+    press_contact_side_m: list[float] = Field(default=[0.0, 0.0], min_length=2, max_length=2)  # [left, up] of the right hand's front point
     points_open: list[list[float]] = [[x, y, z] for x in (0.04, 0.20) for y in (-0.045, 0.045) for z in (-0.04, 0.04)]
     points_closed: list[list[float]] = [[x, y, z] for x in (0.04, 0.13) for y in (-0.045, 0.045) for z in (-0.04, 0.04)]
     table_clearance_m: float = 0.02

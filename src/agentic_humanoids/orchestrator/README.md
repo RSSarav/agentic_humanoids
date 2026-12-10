@@ -112,6 +112,18 @@ The orchestrator closes the loop *outside* SONIC: it measures where the robot ac
    18 open-loop walk-up runs (the closed-loop walk-up uses the whole-body lead-in and was bit-identical). Success did not
    change (stand 12/17 closed, 11/17 open, in both settings) and robot jerk RMS moved by under 1 % (paired medians). The
    API-1 clips `pad` is meant for (8-19 hold frames) have not been run with it.
+   **Hand-over from any pose** (`execution.reach_leadin_gap_speed_rad_s`, default 2.0 rad/s; 0 = off): the pose SONIC
+   holds when the reach is requested can be far from the generated clip's first frame (an arm still raised, a crouch,
+   the end of a played clip). `motion_ops.handover_gap` computes the peak joint speed the short lead-ins would need
+   (arms over `reach_arm_blend_s`, the other joints over `lead_in_s`); above the limit the whole-body pre-pose runs
+   first, as after a walk: a quintic blend of every joint and the pelvis height / tilt from the measured state to the
+   clip's frame 0, stretched until no joint exceeds the adapter's `blend.max_joint_speed_rad_s`, a settle, then the
+   reach is re-planned from the settled pose. SONIC's usual standing offsets (0.2 rad at a knee) stay below the limit,
+   so those runs are unchanged. `extra.reach_leadin_gap` records the gap of every run. Probe:
+   `scripts/orchestrator/handover_probe.py` (`configs/handover_probe.yaml`).
+   **Agent prompt** (`options["motion_prompt"]`): `sources.with_motion_prompt` gives the text to the API-1 source that
+   generates live (`motion.source=api1`), which sends it as `options.prompt`; with a bank source the prompt is recorded
+   as not applied (`extra.motion_prompt`).
    **Segment hand-off** (`execution.lead_in_from`, default `measured` = the M4 results): every hot-swap's tracker lead-in
    (`SonicTracker.set_reference`) starts at the robot's *measured* joints, so the reference SONIC tracks jumps by SONIC's
    tracking error in one control step. Standing on the all-zero hold pose (`CanonicalMotion.standing`), SONIC keeps its

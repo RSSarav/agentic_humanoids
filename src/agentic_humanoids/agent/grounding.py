@@ -180,6 +180,8 @@ def ground(
     options: dict[str, Any] = {"grounding": prov}
     if held_object_id:
         options["held_object_id"] = held_object_id
+    if step.motion_prompt:  # the agent's text for the motion generator (API-2 forwards it to API-1 options.prompt)
+        options["motion_prompt"] = " ".join(step.motion_prompt.split())
     try:
         req = SkillRequest(
             skill_id=step.skill_id,

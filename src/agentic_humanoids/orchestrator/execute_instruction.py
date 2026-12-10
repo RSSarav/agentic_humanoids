@@ -142,7 +142,8 @@ def agent_source_label(provider: str) -> str:
 class AgentCallConfig(BaseModel):
     """How the agent is called. ``provider``: a name registered in ``agent.llm.registry`` (``replay``, ``mock``) or an
     import path ``"package.module:factory"``; ``provider_kwargs`` go to its factory. ``replay`` uses ``cassette`` /
-    ``golden_dir`` and looks responses up by ``case_id``.
+    ``golden_dir`` and looks responses up by ``case_id``. ``overrides``: dotted ``configs/agent/agent.yaml`` overrides
+    (e.g. ``motion_prompt_skills=[press_button_stand]``).
 
     Example:
         >>> AgentCallConfig(case_id="direct_001").provider
@@ -157,6 +158,7 @@ class AgentCallConfig(BaseModel):
     cassette: str | None = None
     golden_dir: str | None = None
     perception_tier: str = "gt"
+    overrides: list[str] = []
 
 
 @dataclass
@@ -211,6 +213,22 @@ class InstructionRuntime:
                    timeouts_s=dict(orch.cfg.state_timeouts_s), config=orch.cfg)  # fmt: skip
 
 
+def _retry_request(req: SkillRequest, attempt: int) -> SkillRequest:
+    """The request of retry ``attempt`` (0 = the request itself): a new seed, and without the agent's
+    ``motion_prompt``, so a prompt the generator could not turn into a feasible reach is tried once and the retry
+    regenerates from the skill's own text.
+
+    Example:
+        >>> r = _retry_request(SkillRequest(skill_id="press_button_stand", seed=3, options={"motion_prompt": "x", "a": 1}), 2)
+        >>> r.seed, r.options
+        (2003, {'a': 1})
+    """
+    if attempt == 0:
+        return req
+    opts = {k: v for k, v in (req.options or {}).items() if k != "motion_prompt"}
+    return req.model_copy(update={"seed": (req.seed or 0) + 1000 * attempt, "options": opts})
+
+
 def _default_driver(cfg: AgentCallConfig) -> Any:
     from agentic_humanoids.agent import AgentDriver
     from agentic_humanoids.agent.llm.registry import make_provider
@@ -222,6 +240,10 @@ def _default_driver(cfg: AgentCallConfig) -> Any:
         prov = make_provider(cfg.provider, **kw)
     except Exception as e:  # noqa: BLE001 - unknown / broken provider -> structured error
         raise AHError(from_exception(e, stage="agent")) from e
+    if cfg.overrides:
+        from agentic_humanoids.agent.config import load_agent_config
+
+        return AgentDriver(prov, cfg=load_agent_config(cfg.overrides))
     return AgentDriver(prov)
 
 
@@ -379,7 +401,7 @@ def execute_instruction(instruction: str, observation: SceneGraph | None, runtim
             step_attempts: list[ExecutionResult] = []
 
             def run_step(attempt: int, req=g.request, k=k, acc=step_attempts):
-                r = req if attempt == 0 else req.model_copy(update={"seed": (req.seed or 0) + 1000 * attempt})
+                r = _retry_request(req, attempt)
                 res = runtime.executor(r, k)
                 acc.append(res)
                 return res, (res.error if res.status.value in ("ERROR", "ABORTED") else None)
