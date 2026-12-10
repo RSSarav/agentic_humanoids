@@ -54,7 +54,7 @@ def extract_json(text: str) -> dict[str, Any]:
 
 
 def attach_sensors(provider: Any, capture: Any, cfg: Any, run_dir: Any = None) -> list[dict[str, Any]]:
-    """Give a :class:`ClaudeCodeProvider` the robot's sensors (``configs/sensors.yaml`` ``agent_real``): a real
+    """Give a :class:`ClaudeCodeProvider` the robot's sensors (``library/sensors.yaml`` ``agent_real``): a real
     ``SensorSuite`` over the capture (lowstate + D435i), live DDS when ``iface`` is set, the Inspire hands when
     ``connect_hands``. Returns the list each read's ``sensor_call`` fields are appended to (``summary.json``
     ``sensor_calls``; pictures under ``<run_dir>/sensors/``). Any other provider (mock): nothing attached, ``[]``.
@@ -81,7 +81,7 @@ def attach_sensors(provider: Any, capture: Any, cfg: Any, run_dir: Any = None) -
 
 
 def sensor_prompt(suite: Any, names: list[str]) -> str:
-    """System-prompt block that offers the robot's sensors (``perception.sensors``; texts from ``configs/sensors.yaml``):
+    """System-prompt block that offers the robot's sensors (``perception.sensors``; texts from ``library/sensors.yaml``):
     before the final answer the model may reply ``{"tool_name": "read_sensor", "sensor": ..., "arguments": {...}}`` and
     gets the reading back in a ``<sensor_reading>`` block.
 

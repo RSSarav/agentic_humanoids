@@ -347,7 +347,7 @@ def hand_angles(ctx: SensorContext, spec: SensorSpec, hand: str | None = None) -
 
 @register("battery", "sim")
 def battery(ctx: SensorContext, spec: SensorSpec) -> SensorReading:
-    """Nominal battery values from ``configs/sensors.yaml`` (every field simulated)."""
+    """Nominal battery values from ``library/sensors.yaml`` (every field simulated)."""
     s = spec.sim
     d = {"soc_pct": float(s.get("soc_pct", 100.0)), "voltage_v": float(s.get("voltage_v", 54.0)),
          "current_a": float(s.get("current_a", 0.0)), "max_motor_temp_c": default_temp(ctx)}  # fmt: skip

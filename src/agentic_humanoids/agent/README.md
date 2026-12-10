@@ -204,7 +204,7 @@ sends one image to `claude -p` as a base64 content block (`--input-format stream
 ## Robot sensor tools (`tools.sensor_tools`)
 
 `LoopToolsConfig.sensor_tools` (default `[]`, so the snapshot tool lists are unchanged) lists sensors of
-`configs/sensors.yaml`; `tools.sensor_tool_specs` makes one `read_<name>` tool each (`speaker` keeps its name: output
+`library/sensors.yaml`; `tools.sensor_tool_specs` makes one `read_<name>` tool each (`speaker` keeps its name: output
 only), with the config's description and arguments verbatim. The loop offers only those the environment serves
 (`env.sensor_tool_names()`) and dispatches them to `env.read_sensor(name, args)`; their UI `tool_kind` is `perception`.
 

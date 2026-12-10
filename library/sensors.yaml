@@ -1,5 +1,6 @@
-# G1 sensor registry (perception/sensors; schema: perception.sensors.config.SensorsConfig). The single source of every
-# sensor the agent can call as a tool and every automatic check can read by name. Each entry:
+# Skill library, category `sensor` (library/README.md): the G1 sensor registry (perception/sensors; schema:
+# perception.sensors.config.SensorsConfig; library view: agentic_humanoids.library.load_library). The single source of
+# every sensor the agent can call as a tool and every automatic check can read by name. Each entry:
 #   kind: sensor_call sensor_kind (camera | lidar | imu | joint_states | force | hand_joints | power | speaker)
 #   device: sensor_call `sensor` name (the UI badge)
 #   description: the tool text Claude sees, verbatim (the tool is named `read_<name>`; output-only tools `<name>`)
@@ -7,9 +8,13 @@
 #   rate_hz: the most a caller should poll it (the real readers subscribe at this rate; checks never read faster)
 #   thresholds: numbers the reading's derived flags use (all in the units named)
 #   real: what the real G1 implementation connects to (hosts come from here or configs/real/g1_real.yaml, never code)
+#   version (default 1), status (exists | hard-wired | new | guess), calibration_status ({constant: measured | guess}),
+#   backend_status ({sim|real: new}: that backend is declared but not built yet; the entry is no tool there)
 # The agent sees a sensor only when the loop config lists it (configs/agent/loop.yaml tools.sensor_tools, default [])
 # AND the environment can serve it (SkillToolEnv.sensor_tool_names). Microphone: deliberately not a sensor.
 config_version: 1
+category: sensor
+library_version: 1
 sensors:
   camera:
     kind: camera
@@ -23,6 +28,9 @@ sensors:
     real: {driver: rs_stream, host: 192.168.123.164, port: 5005, timeout_s: 5.0}
   lidar:
     kind: lidar
+    status: exists
+    calibration_status: {mount_xyz_m: guess, mount_rpy_rad: guess}
+    backend_status: {real: new}   # no Livox SDK2 bridge on the robot network yet
     device: livox_mid360
     description: "Read the head LiDAR (Livox MID-360): the nearest obstacle in each direction around the robot (distance in metres, direction in degrees, 0 = straight ahead, + = left, and the obstacle's top height), and the nearest obstacle overall."
     arguments: {}
@@ -48,6 +56,8 @@ sensors:
     real: {driver: unitree_sdk2, pelvis_topic: rt/lowstate, torso_topic: rt/secondary_imu}
   joint_encoders:
     kind: joint_states
+    status: exists
+    calibration_status: {pelvis_z_m: guess}
     device: joint_encoders
     description: "Read the 29 joint encoders and motor states: angle (deg), speed (deg/s), torque (N m) and motor temperature per joint, the joints close to a limit, and both palm positions from forward kinematics (robot_base metres)."
     arguments: {}
@@ -57,6 +67,8 @@ sensors:
     real: {driver: unitree_sdk2, topic: rt/lowstate, pelvis_z_m: 0.793}   # pelvis height for the palms' robot_base z (no root height on the robot)
   hand_force:
     kind: force
+    status: exists
+    calibration_status: {counts_per_n: guess, contact_n: measured}
     device: inspire_force
     description: "Read the hand force sensors: force per finger (thumb, index, middle, ring, little) and palm, in newtons, per hand, and whether each hand is in contact."
     arguments: {hand: {type: string, enum: [left, right, both]}}
@@ -77,6 +89,8 @@ sensors:
     real: {driver: inspire_modbus}
   battery:
     kind: power
+    status: exists
+    backend_status: {real: new}   # the lowstate source has no BMS block yet (the reader returns SENSOR_NOT_CONNECTED)
     device: battery
     description: "Read the battery (state of charge %, voltage, current) and the hottest motor temperature."
     arguments: {}
@@ -86,6 +100,8 @@ sensors:
     real: {driver: unitree_sdk2, topic: rt/lowstate}
   speaker:
     kind: speaker
+    status: exists
+    backend_status: {real: new}   # no unitree_sdk2 audio client on the robot yet
     device: speaker_led
     output_only: true
     description: "Say a short sentence on the robot's speaker (and blink the head LED). Output only: it reads nothing."

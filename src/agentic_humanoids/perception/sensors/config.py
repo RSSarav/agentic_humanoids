@@ -1,4 +1,4 @@
-"""Validated ``configs/sensors.yaml``: one :class:`SensorSpec` per G1 sensor, plus the automatic checks.
+"""Validated ``library/sensors.yaml`` (skill library, category ``sensor``): one :class:`SensorSpec` per G1 sensor, plus the automatic checks.
 
 Example:
     >>> c = load_sensors_config()
@@ -17,7 +17,8 @@ __all__ = ["SensorSpec", "CheckSpec", "SensorsConfig", "load_sensors_config", "d
 
 
 class SensorSpec(BaseModel):
-    """One sensor entry (see the header of ``configs/sensors.yaml``).
+    """One sensor entry (see the header of ``library/sensors.yaml``). ``version`` / ``status`` / ``calibration_status`` /
+    ``backend_status`` are the skill library's common fields (``library/README.md``).
 
     Example:
         >>> s = SensorSpec(kind="imu", device="body_imu", description="IMU."); s.tool_name("imu"), s.output_only
@@ -38,6 +39,10 @@ class SensorSpec(BaseModel):
     plot: dict[str, float] = Field(default_factory=dict)
     sim: dict[str, Any] = Field(default_factory=dict)
     real: dict[str, Any] = Field(default_factory=dict)
+    version: int = 1
+    status: str = "exists"
+    calibration_status: dict[str, str] = Field(default_factory=dict)
+    backend_status: dict[str, str] = Field(default_factory=dict)
 
     def tool_name(self, name: str) -> str:
         """Agent tool name: ``read_<name>``, or ``<name>`` for an output-only device.
@@ -62,7 +67,7 @@ class CheckSpec(BaseModel):
 
 
 class RealAgentSensors(BaseModel):
-    """``agent_real`` block: the sensors the real G1 planner offers Claude (see ``configs/sensors.yaml``).
+    """``agent_real`` block: the sensors the real G1 planner offers Claude (see ``library/sensors.yaml``).
 
     Example:
         >>> RealAgentSensors().max_reads
@@ -77,7 +82,7 @@ class RealAgentSensors(BaseModel):
 
 
 class SensorsConfig(BaseModel):
-    """The whole ``configs/sensors.yaml``.
+    """The whole ``library/sensors.yaml``.
 
     Example:
         >>> SensorsConfig(sensors={}).checks
@@ -85,6 +90,8 @@ class SensorsConfig(BaseModel):
     """
 
     config_version: int = 1
+    category: str = "sensor"
+    library_version: int = 1
     sensors: dict[str, SensorSpec]
     checks: dict[str, CheckSpec] = Field(default_factory=dict)
     agent_real: RealAgentSensors = Field(default_factory=RealAgentSensors)
@@ -100,15 +107,17 @@ class SensorsConfig(BaseModel):
 
 
 def load_sensors_config(overrides: list[str] | None = None) -> SensorsConfig:
-    """Load ``configs/sensors.yaml`` (overrides like ``sensors.imu.rate_hz=100``).
+    """Load ``library/sensors.yaml`` (overrides like ``sensors.imu.rate_hz=100``; ``$AH_LIBRARY_DIR`` moves the library).
 
     Example:
         >>> load_sensors_config(["sensors.imu.rate_hz=100"]).sensors["imu"].rate_hz
         100.0
     """
     from agentic_humanoids.common.config import load_config_dict
+    from agentic_humanoids.library.paths import library_root
 
-    return SensorsConfig(**load_config_dict("sensors", overrides))
+    root = library_root()
+    return SensorsConfig(**load_config_dict(root / "sensors.yaml", overrides, root=root))
 
 
 @functools.lru_cache(maxsize=1)

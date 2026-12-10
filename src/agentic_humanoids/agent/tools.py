@@ -334,7 +334,7 @@ def perception_tool_specs(names: list[str] | tuple[str, ...], scene_graph: Scene
 
 
 def sensor_tool_specs(names: list[str] | tuple[str, ...]) -> list[ToolSpec]:
-    """Tool specs of robot sensors (``configs/sensors.yaml``: description and arguments verbatim; tool name
+    """Tool specs of robot sensors (``library/sensors.yaml``: description and arguments verbatim; tool name
     ``read_<name>``, or ``<name>`` for an output-only device such as the speaker).
 
     Example:
@@ -348,7 +348,7 @@ def sensor_tool_specs(names: list[str] | tuple[str, ...]) -> list[ToolSpec]:
     out: list[ToolSpec] = []
     for n in names:
         if n not in cfg.sensors:
-            raise ValueError(f"unknown sensor {n!r}; known: {list(cfg.sensors)} (configs/sensors.yaml)")
+            raise ValueError(f"unknown sensor {n!r}; known: {list(cfg.sensors)} (library/sensors.yaml)")
         sp = cfg.sensors[n]
         req = list(sp.arguments) if sp.arguments_required is None else list(sp.arguments_required)
         out.append(ToolSpec(name=sp.tool_name(n), description=sp.description, parameters={

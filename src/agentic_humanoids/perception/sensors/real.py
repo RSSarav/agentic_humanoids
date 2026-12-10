@@ -229,7 +229,7 @@ def real_sensor_context(capture: Any = None, *, iface: str | None = None, hands:
     real: dict[str, Any] = {}
     if capture is not None:
         real |= capture_sources(capture, cfg)
-    elif camera_stream:  # live D435i from PC2's rs_stream_server (configs/sensors.yaml camera.real)
+    elif camera_stream:  # live D435i from PC2's rs_stream_server (library/sensors.yaml camera.real)
         from agentic_humanoids.perception.sensors.config import default_sensors_config
 
         cr = default_sensors_config().sensors["camera"].real

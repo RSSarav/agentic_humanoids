@@ -1,7 +1,7 @@
 """G1 sensor registry: every robot sensor as one named entry with a SIM and a REAL implementation.
 
 The agent calls them as tools (``read_<name>``; ``orchestrator.agent_env.SkillToolEnv.read_sensor``), each call emits a
-``sensor_call`` UI event, and automatic checks read them by name (``configs/sensors.yaml`` ``checks``, :func:`run_check`).
+``sensor_call`` UI event, and automatic checks read them by name (``library/sensors.yaml`` ``checks``, :func:`run_check`).
 See ``registry`` (interface), ``sim`` / ``real`` (implementations), ``lidar`` (ray caster, summary, plot).
 
 Example:

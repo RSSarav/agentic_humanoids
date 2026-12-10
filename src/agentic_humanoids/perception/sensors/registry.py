@@ -8,7 +8,7 @@
   ``perceiver`` = the camera perceiver) or ``real`` (``real`` = injected real-robot sources, see ``sensors.real``);
 * :func:`register` / :data:`REGISTRY` - ``name -> {"sim": fn, "real": fn}``, ``fn(ctx, spec, **args) -> SensorReading``;
 * :class:`SensorSuite` - ``suite.get("imu").read()`` / ``suite.read("hand_force", hand="left")`` (never raises: a broken
-  sensor is a ``failed`` reading with an ``error_code``); :func:`run_check` - an automatic check of ``configs/sensors.yaml``.
+  sensor is a ``failed`` reading with an ``error_code``); :func:`run_check` - an automatic check of ``library/sensors.yaml``.
 
 Example (pure-Python kinematic simulator twin, no GPU):
     >>> from agentic_humanoids.orchestrator.pick.config import load_pick_config
@@ -103,7 +103,9 @@ REGISTRY: dict[str, dict[str, Reader]] = {}
 
 
 def register(name: str, mode: str) -> Callable[[Reader], Reader]:
-    """Decorator: register ``fn(ctx, spec, **args) -> SensorReading`` as sensor ``name``'s ``mode`` implementation.
+    """Decorator: register ``fn(ctx, spec, **args) -> SensorReading`` as sensor ``name``'s ``mode`` implementation
+    (also in the skill library's registry, ``library.registry.REGISTRY[name][mode]``: sensors are library entries of
+    category ``sensor``; they are still read through :class:`SensorSuite`, which passes the spec).
 
     Example:
         >>> @register("_doc_probe", "sim")
@@ -113,7 +115,10 @@ def register(name: str, mode: str) -> Callable[[Reader], Reader]:
     """
 
     def deco(fn: Reader) -> Reader:
+        from agentic_humanoids.library.registry import register as library_register
+
         REGISTRY.setdefault(name, {})[mode] = fn
+        library_register(name, backend=mode)(fn)
         return fn
 
     return deco
@@ -249,7 +254,7 @@ def _lookup(data: dict[str, Any], key: str) -> Any:
 
 
 def run_check(name: str, suite: SensorSuite) -> dict[str, Any]:
-    """Run automatic check ``name`` of ``configs/sensors.yaml``: read its sensors, test every condition.
+    """Run automatic check ``name`` of ``library/sensors.yaml``: read its sensors, test every condition.
 
     ``passed`` is None when a sensor failed or a value is missing (undecided, never a silent pass).
 

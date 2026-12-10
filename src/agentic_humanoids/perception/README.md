@@ -381,7 +381,7 @@ interop: `scripts/perception/{eval_hse_interop.py, run_external_grounder.py}` (C
 
 ## Robot sensors (`sensors/`): one registry, REAL first, SIM twin
 
-`configs/sensors.yaml` is the single source of every G1 sensor (all but the microphone): tool text, arguments, rate,
+`library/sensors.yaml` is the single source of every G1 sensor (all but the microphone): tool text, arguments, rate,
 thresholds, the real transport, the automatic checks and the real planner's sensor list (`agent_real`).
 Interface: `SensorSuite(SensorContext(mode="real"|"sim", ...)).get(name).read(**args) -> SensorReading`
 (`summary` for the LLM, small `data` for tools and checks, `values` / `images` for the UI card, `simulated` and `notes`

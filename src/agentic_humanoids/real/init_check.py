@@ -4,7 +4,7 @@ Each step is one tool call in the chat (``tool_call_start`` -> ``tool_call_resul
 SKIPPED) plus a ``sensor_call`` card where there is a reading; a closing checklist message lists them all:
 
 1. ``network``: ping every robot-network host named in ``configs/real/hosts.env`` (``AH_ROBOT``, ``AH_ROBOT_RS_HOST``,
-   ``AH_HAND_LEFT`` / ``AH_HAND_RIGHT`` ``tcp:`` hands) and the LiDAR of ``configs/sensors.yaml``.
+   ``AH_HAND_LEFT`` / ``AH_HAND_RIGHT`` ``tcp:`` hands) and the LiDAR of ``library/sensors.yaml``.
 2. ``head_camera``: ``rs_stream_server.py`` on PC2 (``AH_ROBOT_RS_HOST:AH_ROBOT_RS_PORT``); when the port is closed and
    ``AH_ROBOT_PC2`` (ssh login, key auth) is set, start it there detached (``setsid nohup``), then grab one frame.
 3. ``lowstate``: one ``g1_task.sh capture-lowstate`` -> IMU + joint cards (``perception.sensors``).
@@ -48,7 +48,7 @@ def _host(v: str | None) -> str | None:
 
 
 def robot_hosts(hosts: dict[str, str], lidar_host: str | None = None) -> dict[str, str]:
-    """``{name: address}`` to ping, from the hosts.env values (and the LiDAR address of ``configs/sensors.yaml``).
+    """``{name: address}`` to ping, from the hosts.env values (and the LiDAR address of ``library/sensors.yaml``).
 
     Example:
         >>> robot_hosts({"AH_ROBOT": "unitree@10.0.0.161", "AH_ROBOT_RS_HOST": "10.0.0.164", "AH_HAND_LEFT": "tcp:10.0.0.210",
