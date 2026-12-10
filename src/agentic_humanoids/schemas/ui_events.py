@@ -602,7 +602,8 @@ UIEvent = Annotated[
 EVENT_KINDS: dict[str, type[EventBase]] = {
     c.model_fields["kind"].default: c
     for c in (SessionState, UserMessage, AgentPrompt, AgentText, ToolCallStart, ToolCallResult, SkillStart, SkillResult, PerceptionResult,
-              SkillStage, SensorCall, GenerationStatus, MotionProgress, DetectorStatus, VideoEvent, TaskComplete, ErrorEvent)
+              SkillStage, SensorCall, GenerationStatus, MotionProgress, DetectorStatus, VideoEvent, ApprovalRequest, ApprovalResult,
+              TaskComplete, ErrorEvent)
 }  # fmt: skip
 
 _ADAPTER: TypeAdapter | None = None

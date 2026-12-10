@@ -33,8 +33,9 @@ Example (keyword agent, synthetic capture, a fake executor in place of API-1; ev
     >>> p = ev.instrument_perceiver(RealTabletopPerceiver(synthetic_capture(), cfg)); _ = p.perceive()
     >>> fake = lambda req, k: ExecutionResult(request_id=req.request_id, skill_id=req.skill_id, status="SUCCEEDED")
     >>> df = ev.instrument_provider(driver_factory(cfg)); ex = ev.instrument_executor(fake)
-    >>> [e.kind for e in sink.events][:3], sink.events[1].sensor, len(sink.events[1].media[0].overlays) > 0
-    (['tool_call_start', 'sensor_call', 'sensor_call'], 'head_rgbd', True)
+    >>> sc = [e for e in sink.events if e.kind == "sensor_call"]
+    >>> sink.events[0].kind, [e.sensor for e in sc], len(sc[0].media[0].overlays) > 0, sink.events[-1].kind
+    ('tool_call_start', ['head_rgbd', 'lowstate'], True, 'tool_call_result')
 """
 
 from __future__ import annotations
@@ -144,7 +145,7 @@ def lowstate_card(perceiver: Any) -> dict[str, Any]:
         >>> from agentic_humanoids.real.config import load_real_config
         >>> from agentic_humanoids.real.runtime import RealTabletopPerceiver
         >>> f = lowstate_card(RealTabletopPerceiver(synthetic_capture(), load_real_config()))
-        >>> f["sensor"], f["sensor_kind"], f["values"]["pelvis_height_m"], len(f["values"]["q_deg"])
+        >>> f["sensor"], f["sensor_kind"], round(f["values"]["pelvis_height_m"], 3), len(f["values"]["q_deg"])
         ('lowstate', 'joint_states', 0.778, 29)
     """
     from agentic_humanoids.orchestrator.sensor_calls import sensor_call_fields
