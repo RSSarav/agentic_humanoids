@@ -32,7 +32,7 @@ Example:
     >>> e.code.value, e.detail["reason"], e.detail["failed_phase"], e.detail["attach_refused_region_steps"]
     ('TRACKING_FAULT', 'no_attach', 'grasp', 80)
     >>> print(e.message)
-    pick_side_table(cube_blue): no attach, left hand (region rule, face gap <= 25.0 mm); palm min 61.4 mm to surface (not compared: region rule), 85.6 mm off grasp point at contact; refused window steps: region 80, speed 0, snap 0; object x 0.285 y 0.068 m (robot frame); pelvis drift at grasp 13.4 mm
+    pick_side_table(cube_blue): no attach, left hand (region rule, face gap <= 25.0 mm); palm min 61.4 mm to surface (region rule: not used), 85.6 mm off grasp point at contact; refused attach steps: region 80, speed 0, snap 0; object x 0.285 y 0.068 m (robot frame); pelvis drift at grasp 13.4 mm
 """
 
 from __future__ import annotations
@@ -168,9 +168,9 @@ def pick_failure_error(skill_id: str, object_id: str | None, m: dict[str, Any], 
         if m.get("window_opened") is False:
             parts.append("grasp window never opened")
         # the region rule never compares the palm-surface distance (it tests the object centre in the palm box + face gap)
-        tested = "" if facts.get("attach_rule") == "surface" else " (not compared: region rule)"
+        tested = "" if facts.get("attach_rule") == "surface" else " (region rule: not used)"
         parts.append(f"palm min {_mm(m.get('palm_obj_min_mm'))} to surface{tested}, {_mm(m.get('palm_err_at_contact_mm'))} off grasp point at contact")
-        parts.append(f"refused window steps: region {ref[0]}, speed {ref[1]}, snap {ref[2]}")
+        parts.append(f"refused attach steps: region {ref[0]}, speed {ref[1]}, snap {ref[2]}")
         if m.get("attached_other_object"):
             parts.append("another object attached")
         x, y = facts.get("object_x_rb_m"), facts.get("object_y_rb_m")

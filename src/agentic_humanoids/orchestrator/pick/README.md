@@ -282,8 +282,9 @@ logic). `SkillToolEnv` (`orchestrator/agent_env.py`) gives the model `error_code
 | status | `error.code` | `detail.reason` / `failed_phase` | when |
 |---|---|---|---|
 | `TASK_FAILED` | `TRACKING_FAULT` (stage `execute`; the code `SkillToolEnv` already reported for an error-less failure and the one `rotate_wrist` uses for a lost object) | `no_attach` / `grasp` | the attachment grasp never held the target (`failure_mode` `grasp_window`, `tracking` or `drift` = which error term `classify_failure` found larger; the pick has no separate drift abort) |
-| | | `dropped` / `hold` (or `lift`) | attached, then the object fell while free after it reached the detector's `lift_m` (`hold`) or before (`lift`) |
-| | | `lift_short` / `lift` or `hold` | attached, not dropped, the detector's lift + hold not met |
+| | | `dropped` / `hold` | the PickDetector counted a drop: the object reached the detector's `lift_m`, then fell below it while free (the detector counts a drop only after `lift_m`, so the phase is always `hold`) |
+| | | `released` / `lift` (or `hold`) | attached, then not attached at the end of the pick, with no detector drop (e.g. lost below `lift_m`); `release_lift_m` = its height above the pick-start height on the last attached step; `lift` = it never reached `lift_m` |
+| | | `lift_short` / `lift` or `hold` | attached through the end of the pick, the detector's lift + hold not met |
 | `ERROR` | as before (`TARGET_UNREACHABLE` for plan failures, `GENERATION_FAILED`, ...) | as before (`ik_waypoint`, `ik_path`, `ik_transit`, `plan_collision`, ...) | plan / generation failed: nothing executed; the detail now also has `hand`, `object_x_rb_m`, `object_y_rb_m`, `failure_mode` |
 | `ABORTED` | `ROBOT_FELL` | guard detail | as before |
 
@@ -293,28 +294,42 @@ fraction of the face-alignment turn used, None when no turn was needed), `hand_y
 rule and its thresholds from `configs/sim/grasp.yaml` with the pick's rule / snap (`attach_rule`,
 `attach_max_rel_speed_mps`, surface rule `attach_epsilon_mm`, region rule `attach_region_palm_mm` (the palm-frame box)
 and `attach_region_max_gap_mm`, with the snap limit `attach_max_snap_mm` / `attach_max_snap_deg`); the measurements
-`attached`, `attached_other_object`, `dropped`, `window_opened`, `palm_obj_min_mm` (palm point to the object SURFACE,
+`attached`, `attached_other_object`, `dropped` (the detector's), `released` / `attached_at_end` / `release_lift_m`
+(the executor's per-step attach state of the target over the pick segment, recorder rows; `release_lift_m` is
+measured whether or not the detector counted a drop), `window_opened`, `palm_obj_min_mm` (palm point to the object SURFACE,
 minimum over the open window before any attach), `palm_err_at_contact_mm`, `palm_grasp_mm_at_grasp`,
 `attach_refused_{region,speed,snap}_steps`, `drift_mm_at_grasp`, `drift_mm`, `tracking_err_mm`,
 `obj_moved_before_attach_mm`, `obj_tilt_before_attach_deg`, `max_lift_m`, `hold_time_s`; and the PickDetector
 thresholds `lift_required_m` / `hold_required_s` (`configs/sim/detectors.yaml`). `palm_obj_min_mm` is compared with a
 threshold only under the surface rule (`attach_epsilon_mm`); the region rule decides on the object centre in the
-palm-frame box, so an attached cube can be 80 mm from the palm point (fake below: 79.8 mm).
+palm-frame box, so an attached cube can be 80 mm from the palm point (fake below: 79.8 mm); under the region rule the
+message labels the palm value "(region rule: not used)". `failure_mode` stays `classify_failure`'s label (`drop` only
+for a detector drop: a `released` pick has `failure_mode` `lift_short`).
 
 Messages produced on the kinematic fake (`sort_scene` layout 0, `cube_green`, left hand; `tests/unit/test_pick_failure_reason.py`):
 
 ```
-pick_side_table(cube_green): no attach, left hand (region rule, face gap <= 25.0 mm); palm min 87.3 mm to object surface, 143.5 mm off grasp point at contact; refused window steps: region 83, speed 0, snap 108; object x 0.334 y 0.198 m (robot frame); pelvis drift at grasp 0.0 mm
-pick_side_table(cube_green): attached to the left hand, then dropped (hold phase); max lift 0.122 m, held 0.18 s (detector: lift >= 0.100 m held >= 1.00 s)
-pick_side_table(cube_green): attached to the left hand, not lifted and held (lift phase); max lift 0.034 m, held 0.00 s (detector: lift >= 0.100 m held >= 1.00 s)
+pick_side_table(cube_green): no attach, left hand (region rule, face gap <= 25.0 mm); palm min 87.3 mm to surface (region rule: not used), 143.5 mm off grasp point at contact; refused attach steps: region 83, speed 0, snap 108; object x 0.334 y 0.198 m (robot frame); pelvis drift at grasp 0.0 mm
+pick_side_table(cube_green): attached to the left hand, then dropped at lift 0.122 m (hold phase); max lift 0.122 m, held 0.18 s (detector: lift >= 0.100 m held >= 1.00 s)
+pick_side_table(cube_green): attached to the left hand, then released at lift 0.034 m (lift phase; not attached at the end, no detector drop); max lift 0.034 m, held 0.00 s (detector: lift >= 0.100 m held >= 1.00 s)
+pick_side_table(cube_green): attached to the left hand, then released at lift 0.085 m (lift phase; not attached at the end, no detector drop); max lift 0.085 m, held 0.00 s (detector: lift >= 0.100 m held >= 1.00 s)
+no transit over the table edge: closest variant pitched_-60 (fewest keep-out frames within the IK limit), IK 21.3 mm, 11 keep-out frames (accepted: IK <= 25.0 mm and 0 keep-out frames; 7 variants tried)
+no transit over the table edge: no variant met IK <= 1.0 mm; smallest IK error level_first, IK 21.3 mm, 14 keep-out frames (accepted: IK <= 1.0 mm and 0 keep-out frames; 7 variants tried)
 ```
 
-(no attach forced with the left shoulder pitch capped at -0.2 rad, `KinematicPickRuntime(q_cap=...)`; drops with
-`KinematicPickRuntime(drop_at_lift_m=0.12 / 0.03)`, which releases the attached object that far above its attach height.)
+(no attach forced with the left shoulder pitch capped at -0.2 rad, `KinematicPickRuntime(q_cap=...)`; drop / releases
+with `KinematicPickRuntime(drop_at_lift_m=0.12 / 0.03 / 0.08)`, which releases the attached object that far above its
+attach height: the detector reports `dropped` only for 0.12 (it counts a drop only after its `lift_m` 0.10), the
+per-step attach state gives `released` and `release_lift_m` 0.1219 / 0.0335 / 0.0853 m; `ik_transit` (status `ERROR`,
+`TARGET_UNREACHABLE`) forced with `reference.keepout_margin_z_m` 0.5 (every variant crosses the keep-out box), the last
+line also with `reference.transit_max_err_m` 0.001.)
 
-`ik_transit` (plan): the message and detail name the **closest** transit variant (fewest keep-out frames, then the
-smallest IK error, the order the search prefers) with its own IK error and keep-out frames (`closest_variant`,
-`closest_ik_err_mm`, `closest_keepout_frames`, `transit_max_err_mm`, `n_variants`; `tried` keeps every variant). The
+`ik_transit` (plan): the message and detail name the variant the transit search's fallback ranks first: among the
+variants with IK error <= `reference.transit_max_err_m`, the fewest keep-out frames, then the smallest IK error; if no
+variant meets that IK limit, the variant with the smallest IK error, and the message says no variant met the limit
+(`closest_met_ik_limit` false). Its own IK error and keep-out frames are reported (`closest_variant`,
+`closest_ik_err_mm`, `closest_keepout_frames`, `closest_met_ik_limit`, `transit_max_err_mm`, `n_variants`; `tried`
+keeps every variant in the error detail, the agent gets the scalars). The
 earlier message combined the smallest IK error of one variant with the fewest keep-out frames of another. A successful
 pick's transit variant stays in `provenance.extra.pick_block.transit.variant`.
 

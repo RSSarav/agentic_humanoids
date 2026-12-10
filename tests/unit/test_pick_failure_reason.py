@@ -90,9 +90,9 @@ def test_no_attach_error_from_the_measured_posture_c_numbers():
     assert "grasp_moment" not in d  # only the listed metric keys
     for s in ("61.4 mm", "85.6 mm", "region 80", "x 0.285 y 0.068 m", "13.4 mm", "left hand"):
         assert s in e.message, (s, e.message)
-    assert "palm min 61.4 mm to surface (not compared: region rule)" in e.message  # region rule: palm value not compared
+    assert "palm min 61.4 mm to surface (region rule: not used)" in e.message  # region rule: palm value not compared
     s = pick_failure_error("pick_side_table", "cube_blue", m, {"hand": "left", **attach_limits("surface", False)}).message
-    assert "palm <= 40.0 mm from surface" in s and "not compared" not in s
+    assert "palm <= 40.0 mm from surface" in s and "region rule: not used" not in s
     assert len(e.message) <= 300  # SkillToolEnv shows the first 300 characters
     assert not any(w in e.message.lower() for w in ("try", "should", "retry", "switch"))  # facts, no advice
 
