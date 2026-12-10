@@ -30,7 +30,7 @@ class_synonyms:
   button: [button, buzzer, switch]
   mug: [mug, cup]
   ball: [ball]
-  basket: [basket, bin, container]
+  basket: [basket, bin, container, bucket]   # the sort's buckets are basket objects (class basket in gt)
   chair: [chair, seat]
   table: [table, desk]
   box: [box, crate]

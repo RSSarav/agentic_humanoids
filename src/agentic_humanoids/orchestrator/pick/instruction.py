@@ -14,7 +14,9 @@ Perceivers (``perceive() -> SceneGraph`` + ``tier``):
   the configured backend (``oracle`` by default; 082). Object metadata of the pick scene is added to the perception
   config in-process (perception's yaml lists the 065 objects only).
 
-Both set ``reachable`` with :func:`pick_reachable` (the pick skill walks up first, so reachability includes the approach).
+Both set ``reachable`` with :func:`pick_reachable` (the pick skill walks up first, so reachability includes the approach);
+in the sort scene the buckets are reachable too (:func:`sort_bucket_ids`: they stand at M0a reach-map sites, chosen so
+``place`` reaches them from the sort stance, also beside or behind the pelvis where the pick band ends).
 The agent registry is the ``all_skills`` profile. ``place`` is a catalogue entry with status ``planned`` (plan-only for
 the plan-mode validator); the executed ball-to-basket and the sort run it with the orchestrator's engineered executor
 through the agent config ``executable_skills=[place]`` (``place_executable=True`` here; ``configs/pipeline_sort.yaml``
@@ -53,7 +55,7 @@ import numpy as np
 
 from agentic_humanoids.orchestrator.pick.execute import PickRuntime
 
-__all__ = ["GTPickPerceiver", "LiveTabletopPerceiver", "pick_reachable", "agent_overrides", "agent_registry",
+__all__ = ["GTPickPerceiver", "LiveTabletopPerceiver", "pick_reachable", "sort_bucket_ids", "agent_overrides", "agent_registry",
            "make_pick_instruction_runtime", "pick_perception_config"]  # fmt: skip
 
 #: approach-inclusive pick reachability (robot_base): the pick skills walk up to the object first
@@ -71,8 +73,25 @@ def pick_reachable(centroid_rb) -> bool:
     return bool(all(REACH_BAND[k][0] <= c[i] <= REACH_BAND[k][1] for i, k in enumerate("xyz")))
 
 
-def _with_reach(graph: Any) -> Any:
-    objs = [o.model_copy(update={"reachable": pick_reachable(o.centroid)}) for o in graph.objects]
+def sort_bucket_ids(spec: Any) -> set[str]:
+    """Container ids of a sort scene (``spec.extras["sort"]`` set): buckets at M0a reach-map sites, placed so that
+    ``place`` reaches them from the sort stance. Empty for every other scene.
+
+    Example:
+        >>> from agentic_humanoids.orchestrator.pick.config import load_pick_config
+        >>> from agentic_humanoids.orchestrator.pick.scenes import task_scene
+        >>> sorted(sort_bucket_ids(task_scene(load_pick_config(), "t200_sort", layout=0)))
+        ['bucket_blue', 'bucket_green', 'bucket_red']
+        >>> sort_bucket_ids(task_scene(load_pick_config(), "t083", layout=0))
+        set()
+    """
+    ex = getattr(spec, "extras", None) or {}
+    return set(ex.get("containers") or {}) if ex.get("sort") else set()
+
+
+def _with_reach(graph: Any, spec: Any = None) -> Any:
+    placed = sort_bucket_ids(spec)
+    objs = [o.model_copy(update={"reachable": pick_reachable(o.centroid) or o.object_id in placed}) for o in graph.objects]
     return graph.model_copy(update={"objects": objs})
 
 
@@ -101,7 +120,7 @@ class GTPickPerceiver:
             >>> GTPickPerceiver.tier
             'gt (privileged simulator state)'
         """
-        return _with_reach(self.sim.ground_truth_scene_graph())
+        return _with_reach(self.sim.ground_truth_scene_graph(), getattr(self.sim, "spec", None))
 
 
 def pick_perception_config(spec: Any, backend: str = "oracle", overrides: list[str] | None = None) -> Any:
@@ -166,7 +185,7 @@ class LiveTabletopPerceiver:
         frame.extra.update(sim_gt=sim_gt)
         r = localize_tabletop(frame, self.pcfg, self.backend)
         self.last_frame, self.last_result = frame, r
-        return _with_reach(r.scene_graph)
+        return _with_reach(r.scene_graph, self.sim.spec)
 
     def errors_mm(self) -> dict[str, float]:
         """Perceived vs simulator object centre (mm) of the last frame.
