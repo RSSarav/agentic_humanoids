@@ -134,6 +134,42 @@ stages exactly where a live run writes them. The output is a new folder: new `ev
 not changed: an `--out` that is the source run, or that already holds an `events.jsonl`, is refused (exit 2, nothing
 written). A call without a `calls/` folder takes its status, metrics and error from its own `skill_result`.
 
+## Sensor calls in the chat
+
+Every sensor an agent tool reads shows **inline in that tool's chat card** (CaP-X style), from one event type,
+`sensor_call` (schema `schemas/ui_events.py` `SensorCall`; builders `orchestrator/sensor_calls.py`), and one renderer
+(`renderSensorCall` in `static/app.js`):
+- a header: sensor (kind), the tool, the backend, "simulator-privileged" when a real robot would not have the data
+  (dashed border), duration; then the summary;
+- each image of the call (`media`: a run file, or a run-camera frame) drawn on a canvas, with its **overlays drawn by
+  the page from the event data**: masks (a PNG per object, tinted), boxes, the projected 3D position (dot) and a label
+  with the position the agent got. One checkbox per overlay kind toggles it; nothing is baked into the picture. The
+  line under it says where the boxes came from (`mask bbox`, `detector box`, `3D estimate projected`, `crop sent to
+  the VLM`); a click opens the image full size;
+- the readings as a compact table (`values`: one row per object, or one per value; any sensor: IMU, joint states,
+  tactile, lidar summaries).
+
+Emitted by the perception tools inside the tool call (`SkillToolEnv`): `perceive` (camera frame + tabletop targets
+with a camera perceiver; the simulator's scene graph, privileged, with gt), `locate` (the frame, the found object, its
+position, confidence and mask size), `inspect` (the frame, the crop box sent to the VLM, its answer). A
+`verify_placed` tool emits through the same builder (`camera_sensor_call`). A call outside a tool card (the loop's
+own first look) gets its own chat bubble. Images go to `<run>/sensors/s<NNN>/` (`rgb.jpg`, `mask_<object>.png`),
+served by `/api/file`. Masks show when the perceiver exposes them (`last_stage_info["masks"]`); until then a camera
+perceive's boxes are its 3D estimates projected with the frame's camera (requested from perception: see its README).
+
+**Older runs:** `scripts/ui/add_sensor_calls.py --run <run> --frame <PerceptionFrame .npz> --out <new run>` runs the
+camera backend (default `hsv_ransac`) on a recorded head-camera frame and adds the camera card to the chosen
+perception calls (default the first); the others get the card of what the run used. The card states the frame's
+source (`values.frame_source`) and each estimate's error vs the simulator (`values.eval_err_mm`, evaluation only).
+Same refusals as `add_stages.py`.
+
+Verified on the recorded sort replay `t200_sort_L0_s0` (`runs/ui/replay_r2_sensors`, from `replay_r2_stages_v2`), with
+the P1 Isaac RTX head-camera capture of the same layout and seed (`L0_s0.npz`, 848x480, captured separately at the
+sort stance; the run's own perception was gt): hsv_ransac found the three cubes, each 0.5 mm from the simulator
+centre; the chat shows the frame with the three masks, mask boxes, projected points and robot_base labels, and the
+seven later `perceive` calls show the privileged scene-graph card inside their tool cards (8 sensor cards, 7 in tool
+cards). The backend took 52.4 s on that frame on a CPU shared with other jobs (that is the duration in the card).
+
 ## 3D simulation view
 
 A three.js panel next to the chat (like CaP-X's Viser panel) shows the G1, the table, the buckets and the cubes of the
@@ -234,6 +270,8 @@ no WebSocket implementation, so the page loads but `/ws` answers 404.
 | `sim3d.StateRows(run_dir)`: `.refresh()`, `.frames(robot, start, n_max)`, `.row_bytes()`; `sim3d.encode_mesh` / `decode_mesh` | state rows read incrementally (restart on rewrite) and turned into 3D frames |
 | `sim3d.scene_for_run(run_dir)`, `sim3d.scene_spec_for_run(run_dir) -> (SceneSpec \| None, source)`, `sim3d.write_scene(run_dir, spec)` | the run's scene (`scene.json`, else from the run name) |
 | sim3d routes: `GET /api/sim3d`, `/api/sim3d/mesh/<id>`, `/api/sim3d/frames?start&n` | 3D view data (section above) |
+| `sensor_call` events (`orchestrator.sensor_calls`; page: `renderSensorCall`, pure helpers `overlayOps`, `sensorValueRows`, `sensorHeader`) | sensor reads inline in the chat (section above) |
+| `backfill.check_new_run_folder(src, dst)`, `backfill.write_run_copy(src, dst, events, report_file, report)` | the derived-run writing both backfill scripts share |
 | harness routes (`--harness`): `POST /api/start` `{"instruction", "layout"}` -> 200 `{"ok", "job"}` / 400 / 409 (a run is running) / 503 (no GPU, `tried`); `POST /api/stop` (header `X-AH-UI: 1`, which the page sends; without it 403, so another site open in the browser cannot stop the run through the tunnel) -> 200 / 409; `/api/run` adds `harness` (`busy`, `job`, `layouts`, `default_layout`, `gpus`, `example`, `runs_subdir`) and is `mode: idle` before the first run | start / stop a sort run from the page |
 | `harness.Harness(cfg, launcher)`: `.start(text, layout)`, `.stop()`, `.check()`, `.status()`, `.run` (the `LiveRun`), `.job`; `harness.append_closing_events(run_dir, status, detail, error)` | one running job and its live run; `session_state` + `task_complete` (`stopped` / `job_exited`) appended when the episode could not write them |
 | `launcher.JobLauncher(cfg.harness, root)`: `.start(RunRequest) -> Job`, `.poll(job)`, `.stop(job)`; `launcher.episode_argv(...)`, `run_name(layout, now)`, `job_exit_code(log)`, `LaunchError(tried)` | the run as a `run_job.sh` GPU job: GPUs tried in order (exit 3 = busy -> next), typed text as one argv element, SIGTERM / SIGKILL to the job's own process group only |
@@ -416,6 +454,8 @@ run sends exactly what the live socket sent.
 - `canvas` (x/y range, hand_offset_m, footprint_m per class);
 - `sim3d` (enabled, three_url, addons_url, poll_s, max_frames_per_fetch, mesh_max_age_s, follow_live, camera_eye_m,
   camera_target_m);
+- `sensor_calls` (read by `orchestrator.sensor_calls`: enabled, subdir `sensors`, camera_sensor `head_rgbd`,
+  jpeg_quality, max_image_px 960, max_objects, box_half_m, colors per object colour);
 - `harness` (gpus `[8, 9]`, task `t200_sort`, layouts, default_layout, agent `claude_cli`, python, script, run_job,
   runs_subdir `runs/ui/harness`, isolate `bwrap`, run_timeout_s, extra_args, max_instruction_chars, start_timeout_s,
   stop_grace_s, job_poll_s, example);

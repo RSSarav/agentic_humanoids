@@ -611,6 +611,10 @@ orchestrator's emit points, all no-ops without an emitter:
   exposing `last_stage_info` (contract in `stages.py`); the wording follows the backend (`gt` privileged scene graph,
   `oracle` privileged segmentation ids, others `camera (<backend>)`), and the perceiver's `fixture_classes` rows are
   labelled `sim_privileged (layout fixture)`;
+* `SkillToolEnv.perceive` / `locate` / `inspect`: one `sensor_call` each, inside the tool call (`sensor_calls.py`:
+  the camera frame written once to `<run>/sensors/s<NNN>/`, the objects as overlays - mask, box, projected point,
+  label - for the page to draw; gt perception: the scene graph as privileged values). A failing builder never breaks
+  the tool (kept on `em.errors`);
 * pick runtimes (`IsaacPickRuntime._after_step`, `KinematicPickRuntime._advance`): `StateSampler` rows at
   `events.state_hz` of sim time when `sim.state_sampler` is set (one attribute check per step otherwise);
 * `RunVideoMixin`: `video` start / stop events; `video_frame_index()` is stamped on every event (`video_frame`), so
@@ -696,6 +700,7 @@ and every retry is a `{"event": "retry", "attempt": k}` row in the state log. Pe
 | `runtime.py` | `SimRuntime` protocol, step recorder, segment result |
 | `isaac_runtime.py` | SONIC + button wall + in-loop detector (GPU); last tracked reference frame (`reference_frame`); run video (`RunVideoMixin`) |
 | `stages.py` | UI pipeline stages of a skill call (`skill_stage` events): `pick_stages`, `place_stages`, `generic_stages`, `stages_for_result`, `result_stages` (live), `perception_stages` (+ the `last_stage_info` camera contract), `call_rows` (a call's rows of the cumulative telemetry), `pick_start_step`, `track_numbers`, `FrameIndex` (sim time -> run video frame), `running_stage`, `mark_running` / `close_running`, `physics_grasp_stage`, `camera_check_stage`, `emit_stages` |
+| `sensor_calls.py` | `sensor_call` events (sensor reads inline in the chat): `sensor_call_fields` (any sensor), `camera_sensor_call` (image + masks + overlays), `scene_graph_sensor_call`, `perceiver_sensor_call`, `tabletop_objects`, `emit_sensor_call`, `run_folder_of`; config `configs/ui.yaml` `sensor_calls` |
 | `video.py` | run videos of the Isaac runtimes: `make_video_session`, `runtime_video` (opt-in, perception-safe), `RunVideoMixin` (`start_video` / `set_video_label` / `add_video_overlay` / `stop_video`; `video_frame_index()` and `video` start / stop UI events) |
 | `skill_executors.py` | registry of skill executors: a new skill plugs into API-2 / API-3 with `register_skill_executor` |
 | `pipeline.py` | `configs/pipeline.yaml` -> wired API-3 runtime: agent provider, perceiver (gt or live camera), motion source |

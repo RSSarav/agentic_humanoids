@@ -41,6 +41,12 @@ Configuration: `harness` and `skills` blocks of `configs/ui.yaml`. Open it from 
   - one card per tool call: `T4 place(bucket_green)`, with attempt / retry-of chips;
   - the result chip with `ErrorCode`, failure mode and measured details (`err_xy_mm=...`, `still holding cube_green`);
   - the step's detector chips.
+- **Sensor calls inline in the chat:** every sensor a tool reads (`sensor_call` event) shows in that tool's card: the
+  camera image with the perception's masks, boxes, projected 3D points and labels drawn by the page from the event
+  (toggle per kind; nothing baked into the image), and the readings as a small table (any sensor: IMU, joint states,
+  tactile, the simulator's scene graph, marked privileged). Emitted by `perceive`, `locate`, `inspect`
+  (`orchestrator/sensor_calls.py`); `scripts/ui/add_sensor_calls.py` adds them to a recorded run from a recorded
+  head-camera frame.
 - **Stage strip** on each card: one chip per stage that ran inside the call.
   - Pick: approach → plan → generate (DreamControl, API-1: bank / cache / live) → refine (IK) → track (SONIC + servo)
     → grasp → verify.

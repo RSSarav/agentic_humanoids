@@ -934,6 +934,401 @@
       "title": "PromptMessage",
       "type": "object"
     },
+    "SensorCall": {
+      "additionalProperties": false,
+      "description": "One read of a robot sensor by an agent tool (``perceive``, ``locate``, ``inspect``, ``verify_placed``, ...), shown\ninline in the tool's chat card. Generic over sensors: ``sensor`` names the device (``head_rgbd``, ``imu``,\n``joint_states``, ``hand_tactile``, ``lidar``, or ``sim_scene_graph`` for the simulator's privileged state),\n``sensor_kind`` its type (``camera``, ``depth``, ``lidar``, ``imu``, ``joint_states``, ``force_torque``,\n``tactile``, ``scene_graph``, ...). Images go in ``media`` with their overlays (the UI draws them, so they can be\ntoggled); any sensor's readings go in ``values`` (scalars, short lists, or one row per object).\n``privileged`` marks data a real robot would not have.\n\nExample:\n    >>> ev = SensorCall(run_id=\"r\", seq=4, t_wall=0.0, tool=\"perceive\", sensor=\"head_rgbd\", sensor_kind=\"camera\",\n    ...                 backend=\"hsv_ransac\", summary=\"3 objects\", media=[{\"path\": \"sensors/s000/rgb.jpg\",\n    ...                 \"overlays\": [{\"type\": \"box\", \"box\": [1, 2, 30, 40], \"label\": \"cube_red\"}]}])\n    >>> ev.kind, ev.status, ev.media[0].overlays[0].label, ev.privileged\n    ('sensor_call', 'ok', 'cube_red', False)",
+      "properties": {
+        "backend": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Backend"
+        },
+        "call_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Call Id"
+        },
+        "duration_s": {
+          "anyOf": [
+            {
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Duration S"
+        },
+        "error_code": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Error Code"
+        },
+        "kind": {
+          "const": "sensor_call",
+          "default": "sensor_call",
+          "title": "Kind",
+          "type": "string"
+        },
+        "media": {
+          "items": {
+            "$ref": "#/$defs/SensorMedia"
+          },
+          "title": "Media",
+          "type": "array"
+        },
+        "privileged": {
+          "default": false,
+          "title": "Privileged",
+          "type": "boolean"
+        },
+        "request": {
+          "additionalProperties": true,
+          "title": "Request",
+          "type": "object"
+        },
+        "run_id": {
+          "title": "Run Id",
+          "type": "string"
+        },
+        "sensor": {
+          "title": "Sensor",
+          "type": "string"
+        },
+        "sensor_kind": {
+          "title": "Sensor Kind",
+          "type": "string"
+        },
+        "seq": {
+          "minimum": 0,
+          "title": "Seq",
+          "type": "integer"
+        },
+        "status": {
+          "default": "ok",
+          "enum": [
+            "ok",
+            "failed"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "summary": {
+          "default": "",
+          "title": "Summary",
+          "type": "string"
+        },
+        "t_sim": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "T Sim"
+        },
+        "t_wall": {
+          "title": "T Wall",
+          "type": "number"
+        },
+        "tool": {
+          "title": "Tool",
+          "type": "string"
+        },
+        "values": {
+          "additionalProperties": true,
+          "title": "Values",
+          "type": "object"
+        },
+        "video_frame": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Video Frame"
+        }
+      },
+      "required": [
+        "run_id",
+        "seq",
+        "t_wall",
+        "tool",
+        "sensor",
+        "sensor_kind"
+      ],
+      "title": "SensorCall",
+      "type": "object"
+    },
+    "SensorMedia": {
+      "additionalProperties": false,
+      "description": "One picture of a sensor call: a file in the run folder (``path``) or a run-camera frame (``camera`` +\n``video_frame``), its pixel size, a caption and the overlays drawn on it.\n\nExample:\n    >>> m = SensorMedia(path=\"sensors/s000/rgb.jpg\", width=640, height=480, overlays=[{\"type\": \"point\", \"uv\": [320, 240]}])\n    >>> m.kind, m.overlays[0].type\n    ('image', 'point')",
+      "properties": {
+        "camera": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Camera"
+        },
+        "caption": {
+          "default": "",
+          "title": "Caption",
+          "type": "string"
+        },
+        "height": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Height"
+        },
+        "kind": {
+          "const": "image",
+          "default": "image",
+          "title": "Kind",
+          "type": "string"
+        },
+        "overlays": {
+          "items": {
+            "$ref": "#/$defs/SensorOverlay"
+          },
+          "title": "Overlays",
+          "type": "array"
+        },
+        "path": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Path"
+        },
+        "video_frame": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Video Frame"
+        },
+        "width": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Width"
+        }
+      },
+      "title": "SensorMedia",
+      "type": "object"
+    },
+    "SensorOverlay": {
+      "additionalProperties": false,
+      "description": "One shape drawn over a sensor image, in that image's pixels (origin top-left, ``u`` right, ``v`` down):\n\n* ``box``: ``box = [u0, v0, u1, v1]``;\n* ``mask``: ``path`` = a PNG in the run folder, same size as the image, non-zero = the object;\n* ``point``: ``uv = [u, v]``;\n* ``text``: ``text`` at ``uv``.\n\n``label`` names it (object id), ``color`` is a CSS colour (None: the UI picks one per label), ``xyz`` + ``frame``\nthe 3D position the perception produced for it, ``score`` a detector score, ``source`` how it was obtained\n(e.g. ``mask bbox`` vs ``3D estimate projected``).\n\nExample:\n    >>> SensorOverlay(type=\"box\", box=[10, 20, 50, 60], label=\"cube_red\", xyz=[0.31, -0.12, 0.91]).frame\n    'robot_base'\n    >>> try:\n    ...     SensorOverlay(type=\"box\", uv=[1, 2])\n    ... except ValueError as e:\n    ...     print(\"a box overlay needs box\" in str(e))\n    True",
+      "properties": {
+        "box": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "number"
+              },
+              "maxItems": 4,
+              "minItems": 4,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Box"
+        },
+        "color": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Color"
+        },
+        "frame": {
+          "default": "robot_base",
+          "title": "Frame",
+          "type": "string"
+        },
+        "label": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Label"
+        },
+        "path": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Path"
+        },
+        "score": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Score"
+        },
+        "source": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Source"
+        },
+        "text": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Text"
+        },
+        "type": {
+          "enum": [
+            "box",
+            "mask",
+            "point",
+            "text"
+          ],
+          "title": "Type",
+          "type": "string"
+        },
+        "uv": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "number"
+              },
+              "maxItems": 2,
+              "minItems": 2,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Uv"
+        },
+        "xyz": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Xyz"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "title": "SensorOverlay",
+      "type": "object"
+    },
     "SessionState": {
       "additionalProperties": false,
       "description": "Run lifecycle: ``running`` at the start, ``finished`` / ``failed`` / ``stopped`` at the end.\n\nExample:\n    >>> SessionState(run_id=\"r\", seq=0, t_wall=0.0, state=\"running\").kind\n    'session_state'",
@@ -2169,6 +2564,7 @@
       "generation_status": "#/$defs/GenerationStatus",
       "motion_progress": "#/$defs/MotionProgress",
       "perception_result": "#/$defs/PerceptionResult",
+      "sensor_call": "#/$defs/SensorCall",
       "session_state": "#/$defs/SessionState",
       "skill_result": "#/$defs/SkillResult",
       "skill_stage": "#/$defs/SkillStage",
@@ -2211,6 +2607,9 @@
     },
     {
       "$ref": "#/$defs/SkillStage"
+    },
+    {
+      "$ref": "#/$defs/SensorCall"
     },
     {
       "$ref": "#/$defs/GenerationStatus"

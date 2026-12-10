@@ -372,6 +372,15 @@ interop: `scripts/perception/{eval_hse_interop.py, run_external_grounder.py}` (C
 - Monocular depth (`learned`) misses 071 (grasp p95 131 mm) and C3p (pelvis error 0.5-1.8 m).
 - The twin's RGB matches RTX in mean colour but not in shading detail (no RTX global illumination / tone mapping).
 
+## Requests from other modules
+
+- **UI sensor cards** (`orchestrator/sensor_calls.py`, `sensor_call` events; wave6/ui-pipeline-design): the chat draws
+  each perception call's masks and boxes over the camera image. Two small additions would let a live run show the
+  backend's own masks instead of the projected 3D estimates: (1) `localize_tabletop` keeping each candidate's mask
+  and detector box (e.g. `TabletopResult.masks: {object_id: bool array}`, `boxes: {object_id: [u0, v0, u1, v1]}`),
+  exposed by the perceiver as `last_stage_info["masks"]`; (2) `tools.locate` returning the chosen detection's `bbox`
+  (and `_mask`, underscore = not sent to the model). The UI reads both when present and needs no other change.
+
 ## Extending this module
 - **New backend.** Subclass `backends.base.BackendBase` (or `backends.sensing.SensingBackend` for a new mask/depth
   source) and implement `observe_detailed(sim_state, query=None) -> PerceptionResult` and `describe()`; `observe` comes
