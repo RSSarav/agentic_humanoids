@@ -307,14 +307,17 @@ class ExecCfg(_Sub):
     """Holds around the planned segments. ``settle_pose``: what the holds track before any motion has executed
     (:mod:`.posture`): ``bank_frame0`` = frame 0 of a pick-bank clip (the pick posture; ``configs/orchestrator_pick.yaml``)
     | ``standing`` = all-zero joints (the model default, the behaviour before the wave4 posture fix, so a config without
-    the key is unchanged).
+    the key is unchanged). ``fake_settle_lean_m``: the CPU fake's (:class:`~.fakes.KinematicPickRuntime`) one-off forward
+    pelvis move when it first holds pick-bank frame 0 (SONIC's measured move onto the bank legs; model default 0 = none,
+    ``configs/orchestrator_pick.yaml`` sets the Isaac measurement). The Isaac runtime ignores it.
 
     Example:
-        >>> ExecCfg().generation_hold_s, ExecCfg().settle_pose
-        (1.0, 'standing')
+        >>> ExecCfg().generation_hold_s, ExecCfg().settle_pose, ExecCfg().fake_settle_lean_m
+        (1.0, 'standing', 0.0)
     """
 
     settle_pose: Literal["bank_frame0", "standing"] = "standing"
+    fake_settle_lean_m: float = 0.0
     object_settle_s: float = 0.6
     generation_hold_s: float = 1.0
     max_segment_s: float = 40.0

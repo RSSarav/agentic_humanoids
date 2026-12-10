@@ -69,6 +69,7 @@ def test_config_defaults():
     from agentic_humanoids.orchestrator.pick.config import ExecCfg, SortCfg
 
     assert ExecCfg().settle_pose == "standing" and SortCfg().standoff_back_m == 0.0  # model defaults = before the fix
+    assert c.execution.fake_settle_lean_m == pytest.approx(0.024) and ExecCfg().fake_settle_lean_m == 0.0
     with pytest.raises(ConfigError):
         load_pick_config(["execution.settle_pose=crouch"])
 
@@ -100,6 +101,34 @@ def test_fake_hold_tracks_settle_pose_and_leans_once(bank):
     rt.reset(0, (0.235, 0.0, 0.0))
     rt.hold(0.2)
     assert rt.pelvis_pose().pos[0] == pytest.approx(0.267) and np.allclose(rt.q, _clip().q[0])
+
+
+def test_fake_lean_defaults_to_the_config(bank):
+    pc = load_pick_config()
+    rt = KinematicPickRuntime(pc, task_scene(pc, "t200_sort"))  # no settle_lean_m: execution.fake_settle_lean_m (0.024)
+    assert rt.settle_lean_m == pytest.approx(0.024)
+    rt._settle = settle_reference(pc, bank=bank)
+    rt.reset(0, (0.235, 0.0, 0.0))
+    rt.hold(0.6, name="object_settle")
+    assert rt.pelvis_pose().pos[0] == pytest.approx(0.235 + 0.024)
+    assert KinematicPickRuntime(load_pick_config(["execution.fake_settle_lean_m=0.01"]), task_scene(pc, "t061")).settle_lean_m == 0.01
+    assert KinematicPickRuntime(pc, task_scene(pc, "t061"), settle_lean_m=0.0).settle_lean_m == 0.0  # the argument overrides
+
+
+def test_fake_standing_pose_does_not_lean(tmp_path):
+    pc = load_pick_config(["execution.settle_pose=standing"])
+    rt = KinematicPickRuntime(pc, task_scene(pc, "t200_sort"), settle_lean_m=0.032)
+    rt.reset(0, (0.235, 0.0, 0.0))
+    rt.hold(0.6, name="object_settle")
+    assert rt.pelvis_pose().pos[0] == pytest.approx(0.235) and float(np.abs(rt.q).max()) == 0.0
+    pc = load_pick_config()  # bank_frame0 without a bank: the standing fallback, no lean either
+    rt = KinematicPickRuntime(pc, task_scene(pc, "t200_sort"), settle_lean_m=0.032)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        rt._settle = settle_reference(pc, bank=MotionBank(tmp_path / "empty"))
+    rt.reset(0, (0.235, 0.0, 0.0))
+    rt.hold(0.6, name="object_settle")
+    assert rt.pelvis_pose().pos[0] == pytest.approx(0.235)
 
 
 @pytest.mark.parametrize("pose", ["reference_start", "standing"])

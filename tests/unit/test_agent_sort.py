@@ -14,7 +14,7 @@ from agentic_humanoids.agent.llm.mock_loop import SortPolicyProvider
 from agentic_humanoids.orchestrator.pick.config import load_pick_config
 from agentic_humanoids.orchestrator.pick.execute import PickRuntime
 from agentic_humanoids.orchestrator.pick.fakes import KinematicPickRuntime
-from agentic_humanoids.orchestrator.pick.scenes import sort_scene
+from agentic_humanoids.orchestrator.pick.scenes import sort_scene, sort_spawn_xy_yaw
 from agentic_humanoids.orchestrator.pick.sort import _FallGuardEnv, run_agent_sort
 
 
@@ -45,7 +45,7 @@ class Scripted:
 
 def test_mock_agent_drives_a_scored_sort_episode(pcfg, tmp_path):
     rt = _rt(pcfg)
-    ep = run_agent_sort(rt, SortPolicyProvider(), seed=0, spawn_xy_yaw=pcfg.sort.stance_xy_yaw, run_dir=tmp_path)
+    ep = run_agent_sort(rt, SortPolicyProvider(), seed=0, spawn_xy_yaw=sort_spawn_xy_yaw(pcfg), run_dir=tmp_path)
     ag = ep["agent"]
     assert ag["provider"] == "mock_loop" and ag["loop_status"] in ("done", "infeasible", "budget_exhausted")
     assert ep["steps"] and ep["steps"][0]["skill"] == "pick_side_table" and ep["n_objects"] == 3
@@ -60,7 +60,7 @@ def test_agent_options_reach_the_skill(pcfg):
     cube = sx["order"][0]
     hand = sx["hand"][cube]
     prov = Scripted([("pick_side_table", {"object_id": cube, "hand": hand}), ("done", {"summary": "picked"})])
-    ep = run_agent_sort(rt, prov, seed=0, spawn_xy_yaw=pcfg.sort.stance_xy_yaw)
+    ep = run_agent_sort(rt, prov, seed=0, spawn_xy_yaw=sort_spawn_xy_yaw(pcfg))
     tool = {t["name"]: t for t in prov.tools}
     assert "hand" in tool["pick_side_table"]["parameters"]["properties"]  # sort.agent.loop_set: skill_options on
     assert {"return_to_ready", "shift_stance"} <= set(tool)

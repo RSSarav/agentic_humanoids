@@ -170,7 +170,7 @@ def make_runtime(a, pcfg, task: str, spec0):
     if a.fake:
         from agentic_humanoids.orchestrator.pick.fakes import KinematicPickRuntime
 
-        sim = KinematicPickRuntime(pcfg, spec0, walk_gain=a.fake_walk_gain, settle_lean_m=getattr(a, "fake_settle_lean_m", 0.0))
+        sim = KinematicPickRuntime(pcfg, spec0, walk_gain=a.fake_walk_gain, settle_lean_m=getattr(a, "fake_settle_lean_m", None))
     else:
         from agentic_humanoids.orchestrator.pick.runtime import IsaacPickRuntime
 

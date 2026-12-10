@@ -11,7 +11,7 @@ from agentic_humanoids.frames import Pose
 from agentic_humanoids.orchestrator.executors.place import container_inner_aabb
 from agentic_humanoids.orchestrator.pick.config import load_pick_config
 from agentic_humanoids.orchestrator.pick.fakes import KinematicPickRuntime
-from agentic_humanoids.orchestrator.pick.scenes import sort_scene, task_scene
+from agentic_humanoids.orchestrator.pick.scenes import sort_scene, sort_spawn_xy_yaw, task_scene
 from agentic_humanoids.orchestrator.pick.sort_reach import load_sort_bins_config
 from agentic_humanoids.orchestrator.world import containers_of, world_state
 from agentic_humanoids.schemas import SkillRequest
@@ -112,7 +112,7 @@ def test_scripted_sort_on_the_fake_sorts_all_three(pcfg):
     from agentic_humanoids.orchestrator.pick.sort import run_scripted_sort
 
     rt = PickRuntime.from_config(KinematicPickRuntime(pcfg, sort_scene(pcfg, 0)), pcfg=pcfg, walk=False)
-    ep = run_scripted_sort(rt, seed=0, spawn_xy_yaw=pcfg.sort.stance_xy_yaw)
+    ep = run_scripted_sort(rt, seed=0, spawn_xy_yaw=sort_spawn_xy_yaw(pcfg))  # the default sort spawn (stance - standoff)
     assert ep["success"] and ep["n_correct"] == 3 and ep["failure"] is None, ep["failure"]
     assert [s["skill"] for s in ep["steps"]] == ["pick_side_table", "place", "return_to_ready"] * 3
     picks = [s for s in ep["steps"] if s["skill"] == "pick_side_table"]

@@ -134,8 +134,8 @@ def main() -> None:
     ap.add_argument("--layouts", type=int, nargs="*", default=None, help="only these layouts (split the grid over GPUs)")
     ap.add_argument("--fake", action="store_true", help="CPU kinematic fake (no physics)")
     ap.add_argument("--fake-walk-gain", type=float, default=0.8)
-    ap.add_argument("--fake-settle-lean-m", type=float, default=0.0, help="fake: pelvis move onto the pre-pick posture "
-                    "(KinematicPickRuntime settle_lean_m; 0 = none, SONIC measured +0.032)")
+    ap.add_argument("--fake-settle-lean-m", type=float, default=None, help="fake: pelvis move onto the pre-pick posture "
+                    "(KinematicPickRuntime settle_lean_m; default: execution.fake_settle_lean_m of the pick config; 0 = none)")
     ap.add_argument("--set", nargs="*", default=[], help="pick config overrides a.b=v")
     ap.add_argument("--oset", nargs="*", default=[], help="orchestrator config overrides a.b=v")
     ap.add_argument("--hard-exit", action="store_true", help="os._exit(0) after the summary (RTX camera under bwrap)")

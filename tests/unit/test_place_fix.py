@@ -233,14 +233,15 @@ _LEGACY = ["place.correction_mode=resolve", "place.ik_joint_limits_deg={}", "pla
 
 
 def _sort_place(pc, layout: int, cube: str, cap=None, bias=None):
-    """Sort scene on the fake (SONIC-like joint caps ``cap``, joint bias ``bias``): pick ``cube`` from the sort stance with
-    its bucket's hand, then place it into its bucket."""
-    from agentic_humanoids.orchestrator.pick.scenes import sort_scene
+    """Sort scene on the fake (SONIC-like joint caps ``cap``, joint bias ``bias``): pick ``cube`` from the default sort
+    spawn (``sort_spawn_xy_yaw``: stance moved back by ``sort.standoff_back_m``) with its bucket's hand, then place it into
+    its bucket."""
+    from agentic_humanoids.orchestrator.pick.scenes import sort_scene, sort_spawn_xy_yaw
 
     _need_bank()
     sim = KinematicPickRuntime(pc, sort_scene(pc, layout), q_cap=cap)
     rt = PickRuntime.from_config(sim, pcfg=pc, walk=False)
-    sim.reset(0, tuple(pc.sort.stance_xy_yaw))
+    sim.reset(0, sort_spawn_xy_yaw(pc))
     sx, o = sim.spec.extras["sort"], sim.objects()[cube]
     pick = execute_pick_skill(SkillRequest(skill_id="pick_side_table", object_id=cube, target={"position": list(o["pos"]), "frame": "world"},
                                            options={"hand": sx["hand"][cube]}), rt)  # fmt: skip

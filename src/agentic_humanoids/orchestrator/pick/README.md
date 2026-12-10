@@ -54,7 +54,8 @@ for the clip's start offset (the tracker aligns frame 0 on the robot). Then, sel
 | `reference.lift_m` | 0.25 | 0.15 | IK lift after the grasp (PickDetector needs >= 0.10 m) |
 | `grasp.ik.stop_rel`, `reference.skip_precheck_block` | 1e-6, true | 0, false | planning time: LM early stop, no discarded pre-check block (identical plans on the t061_v7 clips) |
 | `execution.settle_pose` | `bank_frame0` | `standing` | holds before any motion (object settle, generation hold) track frame 0 of a pick-bank clip (`posture.py`), so the first pick is planned in the posture it runs in (section "Pre-pick posture and sort standoff") |
-| `sort.standoff_back_m` | 0.045 | 0.0 | the sort robot spawns this far behind `sort.stance_xy_yaw`; buckets, cubes and table stay (same section) |
+| `execution.fake_settle_lean_m` | 0.024 | 0.0 | CPU fake only: one-off forward pelvis move when `KinematicPickRuntime` first holds pick-bank frame 0 (none under `standing`); the measured Isaac move onto the bank legs (same section) |
+| `sort.standoff_back_m` | 0.045 (pending the Isaac A/B, same section) | 0.0 | the sort robot spawns this far behind `sort.stance_xy_yaw`; buckets, cubes and table stay (same section) |
 | `place.fallback` | `closest_reachable` | `none` | 083: when no ordered release point has an exact hand pose, release at the reachable point over the opening nearest its centre (`place_search.py`) |
 
 API-3 (`instruction.py`): `make_pick_instruction_runtime(prt, perceiver)` -> the unchanged
