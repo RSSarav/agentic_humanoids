@@ -123,7 +123,10 @@ def skill_result_fields(res: Any, duration_s: float, executor: str | None = None
     """Fields of a ``skill_result`` event for an ``ExecutionResult`` (scalar metrics only). ``why``: ``executor`` (the
     API-2 path that ran, as recorded by ``execute_skill``), ``motion_source`` (where the clip came from),
     ``profiles`` (API-1 profile / variant, pick profile), ``files`` (motion clip, telemetry, run folder) and the
-    ``condition``; keys without a value are left out.
+    ``condition``; keys without a value are left out. wave6: ``motion_text`` (the text DreamControl sampled the clip
+    from, ``motion_text_source`` ``request`` = the agent's ``motion_prompt`` / ``skill`` = the catalogue text),
+    ``motion_mode`` (the API-1 mode asked), ``motion_prompt`` (``{prompt, applied, reason}`` when the agent sent one),
+    ``motion_fallback`` (what failed when the bank served after a live request) and ``generation_s``.
 
     Example:
         >>> from agentic_humanoids.schemas import ExecutionResult, Provenance
@@ -134,6 +137,13 @@ def skill_result_fields(res: Any, duration_s: float, executor: str | None = None
         ('TASK_FAILED', 'drop', {'success': False})
         >>> f["why"]
         {'executor': 'pick', 'motion_source': 'bank', 'profiles': {'api1': 'side_stand'}, 'files': {'motion': 'runs/x/motion.npz'}}
+        >>> ex = {"api1": {"source": "live", "requested_mode": "live", "text": "a person grabs the cup gently",
+        ...                "prompt_source": "request", "generation_s": 41.2},
+        ...       "motion_prompt": {"prompt": "a person grabs the cup gently", "applied": True, "reason": "live generation"}}
+        >>> w = skill_result_fields(ExecutionResult(request_id="q2", skill_id="pick_side_table", status="SUCCEEDED",
+        ...                         provenance=Provenance(skill_id="pick_side_table", extra=ex)), 60.0)["why"]
+        >>> w["motion_source"], w["motion_text"], w["motion_text_source"], w["motion_prompt"]["applied"], w["generation_s"]
+        ('live', 'a person grabs the cup gently', 'request', True, 41.2)
     """
     ex = res.provenance.extra or {}
     api1 = ex.get("api1") if isinstance(ex.get("api1"), dict) else {}
@@ -144,7 +154,9 @@ def skill_result_fields(res: Any, duration_s: float, executor: str | None = None
     why = {"executor": executor, "motion_source": api1.get("source") or ex.get("motion_source"),
            "profiles": {k: v for k, v in profiles.items() if v is not None} or None,
            "files": {k: str(v) for k, v in files.items() if v is not None} or None,
-           "condition": ex.get("condition")}  # fmt: skip
+           "condition": ex.get("condition"), "motion_mode": api1.get("requested_mode"), "motion_text": api1.get("text"),
+           "motion_text_source": api1.get("prompt_source"), "motion_prompt": ex.get("motion_prompt"),
+           "motion_fallback": api1.get("fallback"), "generation_s": api1.get("generation_s")}  # fmt: skip
     return {"request_id": res.request_id, "skill": res.skill_id, "status": res.status.value,
             "error_code": None if res.error is None else res.error.code.value,
             "message": None if res.error is None else res.error.message, "failure_mode": ex.get("failure_mode"),

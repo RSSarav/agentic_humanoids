@@ -42,9 +42,14 @@ class LoopBudget(_Block):
 class LoopToolsConfig(_Block):
     """Which skills become tools, plus the sort-scene class stopgap and disclosure notes.
 
+    ``motion_prompt`` (wave6): the generated-motion skill tools (``pick_side_table``, ``pick_ground``, the press skills)
+    also take their optional ``motion_prompt`` argument (configs/skills.yaml ``semantics.arguments``): the agent's text
+    for DreamControl. Off by default (the recorded cassettes keep their tool list); the Isaac sort turns it on when the
+    pick clip is generated live (``sort.agent.motion_prompt: auto``). It is independent of ``skill_options``.
+
     Example:
-        >>> LoopToolsConfig().skills
-        ['pick_side_table', 'place']
+        >>> LoopToolsConfig().skills, LoopToolsConfig().motion_prompt
+        (['pick_side_table', 'place'], False)
     """
 
     skills: list[str] = ["pick_side_table", "place"]
@@ -52,6 +57,7 @@ class LoopToolsConfig(_Block):
     notes: dict[str, str] = {}
     skill_options: bool = False  # True: object-skill tools also take their optional "how" arguments (configs/skills.yaml semantics
     #                              `arguments` of pick_side_table / place: hand, release_height_m, release_point)
+    motion_prompt: bool = False  # True: ... and their `motion_prompt` argument (text DreamControl generates the motion from)
     perception_tools: list[str] = []  # P1: "locate" / "inspect" (offered only when the environment supports them)
     sensor_tools: list[str] = []  # robot sensors (configs/sensors.yaml names) offered as read_<name> tools (only those the env serves)
 

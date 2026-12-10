@@ -220,12 +220,15 @@ the calibration report).
 
 ## Request text prompt (`options.prompt`, `prompt.py`)
 
-A live press request may carry its own text: `options: {"prompt": "a person stands in place, gently touches a small
+A live press or pick request may carry its own text: `options: {"prompt": "a person stands in place, gently touches a small
 object"}`. It replaces the skill's text (`configs/skills.yaml` `motion.text`) in the sampler; the spatial hint is still
 built from the target, and retarget, filters, refine, arm IK and ranking run as before. Limits in
-`configs/motiongen/prompt.yaml` (`max_chars`, `skills`: the two press skills). Refused with INVALID_REQUEST
-(`detail.field = options.prompt`): not a string, empty, too long, not printable, a skill outside the list (the pick
-skills), or `mode: bank_only` (the bank holds clips sampled with the skill's own text). `provenance.prompt` is the text
+`configs/motiongen/prompt.yaml` (`max_chars`, `skills`: the two press skills and, since wave6, `pick_side_table` /
+`pick_ground`, whose pick profile text the prompt replaces: `PickEngine.run(text=...)`, forwarded by the legacy
+generator only when the job text is not the variant's / profile's own, so requests without a prompt sample as before).
+`free_motion` is not listed: its whole prompt is `MotionRequest.text`. Refused with INVALID_REQUEST
+(`detail.field = options.prompt`): not a string, empty, too long, not printable, a skill outside the list (e.g.
+`pick_top_table`), or `mode: bank_only` (the bank holds clips sampled with the skill's own text). `provenance.prompt` is the text
 used and `extra.prompt_source` is `request` or `skill`; the prompt is part of the `cache_first` key, and a request
 without one keeps its previous key and config hash. Study: `scripts/motiongen/prompt_study.py`
 (`configs/motiongen/prompt_study.yaml`).

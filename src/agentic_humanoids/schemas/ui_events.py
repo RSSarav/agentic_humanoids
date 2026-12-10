@@ -288,24 +288,33 @@ class PerceptionResult(EventBase):
 
 
 class GenerationStatus(EventBase):
-    """API-1 progress (``stage``: queued / sampling / retarget / done; reserved for the motion-generation emit point).
-    ``text`` is the DreamControl text prompt when the call has one, ``prompt_source`` where it came from (e.g.
-    ``skill_template``, ``agent``); both optional.
+    """API-1 progress of a skill's motion request (``stage``: ``requested`` / ``done`` / ``failed``; the pick emits
+    them, ``orchestrator.pick.motion_source``). wave6 fields (all optional): ``request_id`` (the API-2 request),
+    ``mode`` asked (``live`` / ``cache_first`` / ``bank_only``), ``source`` that served (``live`` / ``cache`` /
+    ``bank``), ``text`` = the text DreamControl sampled from (on ``requested``: the agent's prompt when one is sent),
+    ``prompt_source`` (``request`` = the agent's text, ``skill`` = the catalogue / profile text), ``state``,
+    ``error_code`` and ``fallback`` (True on the explicit bank re-request after a failed live request). The UI's
+    generate stage and progress line show ``text`` / ``prompt_source`` when present.
 
     Example:
-        >>> GenerationStatus(run_id="r", seq=8, t_wall=0.0, skill="pick_side_table", stage="sampling", elapsed_s=12.0).stage
-        'sampling'
-        >>> GenerationStatus(run_id="r", seq=9, t_wall=0.0, skill="free_motion", stage="sampling", elapsed_s=3.0,
-        ...                  text="a person waves", prompt_source="agent").text
-        'a person waves'
+        >>> e = GenerationStatus(run_id="r", seq=8, t_wall=0.0, skill="pick_side_table", stage="done", elapsed_s=41.5,
+        ...                      mode="live", source="live", text="a person reaches out and grabs the cup", prompt_source="request")
+        >>> e.stage, e.source, e.fallback
+        ('done', 'live', None)
     """
 
     kind: Literal["generation_status"] = "generation_status"
     skill: str
     stage: str
     elapsed_s: float = Field(ge=0.0)
+    request_id: str | None = None
+    mode: str | None = None
+    source: str | None = None
     text: str | None = None
     prompt_source: str | None = None
+    state: str | None = None
+    error_code: str | None = None
+    fallback: bool | None = None
 
 
 class MotionProgress(EventBase):

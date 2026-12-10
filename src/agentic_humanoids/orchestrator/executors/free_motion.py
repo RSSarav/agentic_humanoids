@@ -292,6 +292,8 @@ def execute_free_motion(req: SkillRequest, runtime: Any, *, run_dir: Any = None,
         extra["api1"] = {"request_id": mres.request_id, "state": mres.state.value, "selected_index": mres.selected_index,
                          "n_candidates": len(mres.candidates), "n_valid": sum(c.valid for c in mres.candidates),
                          "transport": type(client).__name__, "generation_s": round(gen_s, 3),
+                         "source": (mres.provenance.extra or {}).get("source"), "requested_mode": cfg.api1.mode,
+                         "text": mres.provenance.prompt, "prompt_source": "request",  # wave6: the text DreamControl got
                          "provenance": mres.provenance.model_dump(mode="json", include={"seed", "model_shas", "git_sha",
                                                                                          "config_hash"})}  # fmt: skip
         if mres.state is not JobState.SUCCEEDED:

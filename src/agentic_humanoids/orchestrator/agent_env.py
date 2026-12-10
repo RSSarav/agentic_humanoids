@@ -6,8 +6,10 @@ is the one that drives the robot: every skill call becomes one ``execute_skill(S
 runtime without a reset, so a held object carries over from ``pick_side_table`` through ``rotate_wrist`` to ``place``.
 
 * object skills (``pick_side_table``, ``place``): ``SkillRequest(skill_id, object_id, target={"position": <world
-  position of the object id>, "frame": "world"})``; the id is the one the model named (never rewritten), the position
-  comes from the simulator's object poses (privileged ground truth) or the scene spec (containers);
+  position of the object id>, "frame": "world"}, options=arguments)``; the id is the one the model named (never
+  rewritten), the position comes from the simulator's object poses (privileged ground truth) or the scene spec
+  (containers); the optional "how" arguments go to ``options`` verbatim (``hand``, ``release_point``, and the wave6
+  ``motion_prompt``: the model's text for DreamControl, sent to API-1 when the pick is generated live);
 * object-less argument skills (``rotate_wrist``): ``SkillRequest(skill_id, options=arguments)`` with the model's
   semantic arguments verbatim (side / axis / angle_deg or target_deg; the tool schema already bounded them).
 
@@ -18,7 +20,9 @@ failed pick: ``reason`` no_attach / dropped / released / lift_short, ``failed_ph
 ``orchestrator.pick.failure``; a place ``out_of_reach``: ``err_xy_mm``, ``still_holding``), ``data`` carries ``state`` (``holding``, ``placed`` and the current
 wrist joint angles ``wrist_deg``), the skill's compact metrics and, for ``rotate_wrist``, ``wrist`` (start, reached,
 requested and limit angles: the model can choose a smaller angle near a limit). Pick / place / held-object rotate results
-disclose ``grasp_mode`` (attachment grasp). Every call is kept in :attr:`SkillToolEnv.calls` (request, status, metrics).
+disclose ``grasp_mode`` (attachment grasp). A skill with an API-1 motion also returns ``data["motion"]`` (wave6,
+:func:`~agentic_humanoids.orchestrator.pick.motion_source.motion_facts`): the source that served (``live`` / ``cache`` /
+``bank``), the text DreamControl sampled from and whether it was the model's ``motion_prompt``. Every call is kept in :attr:`SkillToolEnv.calls` (request, status, metrics).
 Never raises for a failed skill.
 
 UI events (M7): with an emitter (``events=`` or the runtime's ``extra["events"]``), :meth:`SkillToolEnv.perceive` emits
@@ -55,6 +59,7 @@ from typing import Any
 import numpy as np
 
 from agentic_humanoids.agent.loop import ToolResult
+from agentic_humanoids.orchestrator.pick.motion_source import motion_facts, motion_record
 from agentic_humanoids.common.errors import AHError
 from agentic_humanoids.orchestrator.sensor_calls import camera_sensor_call, perceiver_sensor_call
 from agentic_humanoids.schemas import ExecutionResult, ExecutionStatus, SkillRequest
@@ -290,7 +295,8 @@ class SkillToolEnv:
                            "metrics": dict(res.metrics),
                            "grasp_mode": (res.provenance.extra or {}).get("grasp_mode"), "target_source": target_source,
                            "target_error_mm": (res.provenance.extra or {}).get("target_error_mm"),
-                           **_facts(res.provenance.extra or {})})  # fmt: skip
+                           **_facts(res.provenance.extra or {}),
+                           **motion_record(res.provenance.extra or {})})  # fmt: skip
         if self.on_call is not None:
             self.on_call("end", {**info, "ok": ok, "status": res.status.value, "message": out.message})
         return out
@@ -539,6 +545,9 @@ class SkillToolEnv:
         data: dict[str, Any] = {"state": self.get_state(), "status": res.status.value,
                                 "metrics": {k: res.metrics[k] for k in _METRIC_KEYS if res.metrics.get(k) is not None},
                                 **_facts(ex)}  # fmt: skip
+        motion = motion_facts(ex)
+        if motion:
+            data["motion"] = motion
         if ex.get("grasp_mode"):
             data["grasp_mode"] = ex["grasp_mode"]
         if ex.get("failure_mode"):
