@@ -1,0 +1,2064 @@
+{
+ "_about": "Frozen from origin/main 83df310 before ticket G1 merged (first frozen at 5a8f94f; refreshed after main gained M3 free_motion, whose entries are the only change): agent registry fields, plan/loop tool texts in anthropic format on the FakeSortExecutor scene (incl. a loop tool set with free_motion), API-2 dispatch outcomes, ready numbers. tests/unit/test_skill_catalogue_single_source.py compares the catalogue-derived values against it.",
+ "catalogue_text_all_skills": "- press_button: Walk up to a wall button (about 1.4 to 1.8 m ahead) and press it with the right hand. accepts=['button'] requires=['standing', 'hand_free', 'visible($obj)', 'reachable($obj)'] effects=['pressed($obj)'] slow_down_factor=[1.0, 3.0]\n- press_button_stand: Stand in place and press a nearby wall button (about 0.35 to 0.45 m in front) with the right hand. accepts=['button'] requires=['standing', 'hand_free', 'visible($obj)', 'reachable($obj)'] effects=['pressed($obj)'] slow_down_factor=[1.0, 3.0]\n- reach: Reach the right hand to a point and hold. accepts=['*'] requires=['standing', 'hand_free', 'visible($obj)', 'reachable($obj)'] effects=['reached($obj)'] slow_down_factor=[1.0, 3.0]\n- kick_ball: Kick a ball with the right foot. accepts=['ball'] requires=['standing', 'visible($obj)', 'reachable($obj)'] effects=['kicked($obj)'] slow_down_factor=[1.0, 3.0]\n- sit: Walk to a chair and sit. accepts=['chair'] requires=['standing', 'visible($obj)', 'reachable($obj)'] effects=['seated', '!standing'] slow_down_factor=[1.0, 3.0]\n- pick_side_table: Walk to a side table and pick up a cup. accepts=['mug', 'ball', 'bottle'] requires=['standing', 'hand_free', 'visible($obj)', 'reachable($obj)'] effects=['holding($obj)'] slow_down_factor=[1.0, 3.0]\n- pick_top_table: Pick from the top of a table. accepts=['mug', 'ball', 'bottle', 'box'] requires=['standing', 'hand_free', 'visible($obj)', 'reachable($obj)'] effects=['holding($obj)'] slow_down_factor=[1.0, 3.0]\n- pick_ground: Pick an object from the ground. accepts=['ball', 'mug', 'bottle', 'box'] requires=['standing', 'hand_free', 'visible($obj)'] effects=['holding($obj)'] slow_down_factor=[1.0, 3.0]\n- play_motion: Play one of the shipped whole-body example clips (dance, macarena, squat, lunge, kick, one-leg jump, walk in a circle) from a standing start; no object, chosen by clip name. accepts=[] requires=['standing'] effects=[] slow_down_factor=[1.0, 1.0]\n- place: Place the held object into a container (basket/box/bin) in front of the robot, then release it. accepts=['basket', 'box', 'bin'] requires=['standing', 'holding(*)', 'visible($obj)', 'reachable($obj)'] effects=['in($held,$obj)', '!holding($held)'] slow_down_factor=[1.0, 3.0]",
+ "catalogue_text_p0": "- press_button: Walk up to a wall button (about 1.4 to 1.8 m ahead) and press it with the right hand. accepts=['button'] requires=['standing', 'hand_free', 'visible($obj)', 'reachable($obj)'] effects=['pressed($obj)'] slow_down_factor=[1.0, 3.0]\n- press_button_stand: Stand in place and press a nearby wall button (about 0.35 to 0.45 m in front) with the right hand. accepts=['button'] requires=['standing', 'hand_free', 'visible($obj)', 'reachable($obj)'] effects=['pressed($obj)'] slow_down_factor=[1.0, 3.0]\n- play_motion: Play one of the shipped whole-body example clips (dance, macarena, squat, lunge, kick, one-leg jump, walk in a circle) from a standing start; no object, chosen by clip name. accepts=[] requires=['standing'] effects=[] slow_down_factor=[1.0, 1.0]",
+ "dispatch": {
+  "dance": {
+   "kind": null,
+   "none": [
+    null,
+    "INVALID_REQUEST",
+    "skill_not_executable"
+   ],
+   "path": "press",
+   "tgt": [
+    null,
+    "INVALID_REQUEST",
+    "skill_not_executable"
+   ]
+  },
+  "free_motion": {
+   "kind": [
+    "free_motion",
+    {}
+   ],
+   "none": [
+    null,
+    "INVALID_REQUEST",
+    "missing_text"
+   ],
+   "path": "free_motion",
+   "tgt": [
+    null,
+    "INVALID_REQUEST",
+    "missing_text"
+   ]
+  },
+  "grab the cup": {
+   "kind": null,
+   "none": [
+    null,
+    "INVALID_REQUEST",
+    "skill_not_executable"
+   ],
+   "path": "press",
+   "tgt": [
+    null,
+    "INVALID_REQUEST",
+    "skill_not_executable"
+   ]
+  },
+  "kick": {
+   "kind": null,
+   "none": [
+    null,
+    "INVALID_REQUEST",
+    "skill_not_executable"
+   ],
+   "path": "press",
+   "tgt": [
+    null,
+    "INVALID_REQUEST",
+    "skill_not_executable"
+   ]
+  },
+  "kick_ball": {
+   "kind": null,
+   "none": [
+    null,
+    "INVALID_REQUEST",
+    "skill_not_executable"
+   ],
+   "path": "press",
+   "tgt": [
+    null,
+    "INVALID_REQUEST",
+    "skill_not_executable"
+   ]
+  },
+  "make_sandwich": {
+   "kind": null,
+   "none": [
+    null,
+    "UNKNOWN_SKILL",
+    null
+   ],
+   "path": "press",
+   "tgt": [
+    null,
+    "UNKNOWN_SKILL",
+    null
+   ]
+  },
+  "pick_ground": {
+   "kind": [
+    "generated_reach",
+    {
+     "grasp": true
+    }
+   ],
+   "none": [
+    "pick_ground",
+    null,
+    null
+   ],
+   "path": "pick",
+   "tgt": [
+    "pick_ground",
+    null,
+    null
+   ]
+  },
+  "pick_side_table": {
+   "kind": [
+    "generated_reach",
+    {
+     "grasp": true
+    }
+   ],
+   "none": [
+    "pick_side_table",
+    null,
+    null
+   ],
+   "path": "pick",
+   "tgt": [
+    "pick_side_table",
+    null,
+    null
+   ]
+  },
+  "pick_top_table": {
+   "kind": null,
+   "none": [
+    null,
+    "INVALID_REQUEST",
+    "skill_not_executable"
+   ],
+   "path": "press",
+   "tgt": [
+    null,
+    "INVALID_REQUEST",
+    "skill_not_executable"
+   ]
+  },
+  "place": {
+   "kind": [
+    "engineered_place",
+    {}
+   ],
+   "none": [
+    "place",
+    null,
+    null
+   ],
+   "path": "pick",
+   "tgt": [
+    "place",
+    null,
+    null
+   ]
+  },
+  "play_motion": {
+   "kind": [
+    "named_clip",
+    {}
+   ],
+   "none": [
+    null,
+    "INVALID_REQUEST",
+    "missing_clip"
+   ],
+   "path": "play_motion",
+   "tgt": [
+    null,
+    "INVALID_REQUEST",
+    "missing_clip"
+   ]
+  },
+  "press the button": {
+   "kind": null,
+   "none": [
+    null,
+    "INVALID_REQUEST",
+    "missing_target"
+   ],
+   "path": "press",
+   "tgt": [
+    "press_button",
+    null,
+    null
+   ]
+  },
+  "press_button": {
+   "kind": [
+    "generated_reach",
+    {}
+   ],
+   "none": [
+    null,
+    "INVALID_REQUEST",
+    "missing_target"
+   ],
+   "path": "press",
+   "tgt": [
+    "press_button",
+    null,
+    null
+   ]
+  },
+  "press_button_stand": {
+   "kind": [
+    "generated_reach",
+    {}
+   ],
+   "none": [
+    null,
+    "INVALID_REQUEST",
+    "missing_target"
+   ],
+   "path": "press",
+   "tgt": [
+    "press_button_stand",
+    null,
+    null
+   ]
+  },
+  "reach": {
+   "kind": null,
+   "none": [
+    null,
+    "INVALID_REQUEST",
+    "skill_not_executable"
+   ],
+   "path": "press",
+   "tgt": [
+    null,
+    "INVALID_REQUEST",
+    "skill_not_executable"
+   ]
+  },
+  "return_to_ready": {
+   "kind": [
+    "ready",
+    {}
+   ],
+   "none": [
+    "return_to_ready",
+    null,
+    null
+   ],
+   "path": "ready",
+   "tgt": [
+    "return_to_ready",
+    null,
+    null
+   ]
+  },
+  "rotate_wrist": {
+   "kind": null,
+   "none": [
+    null,
+    "INVALID_REQUEST",
+    "bad_side"
+   ],
+   "path": "skill_executors:rotate_wrist",
+   "tgt": [
+    null,
+    "INVALID_REQUEST",
+    "bad_side"
+   ]
+  },
+  "shift_stance": {
+   "kind": null,
+   "none": [
+    null,
+    "INVALID_REQUEST",
+    "missing_argument"
+   ],
+   "path": "skill_executors:shift_stance",
+   "tgt": [
+    null,
+    "INVALID_REQUEST",
+    "missing_argument"
+   ]
+  },
+  "sit": {
+   "kind": null,
+   "none": [
+    null,
+    "INVALID_REQUEST",
+    "skill_not_executable"
+   ],
+   "path": "press",
+   "tgt": [
+    null,
+    "INVALID_REQUEST",
+    "skill_not_executable"
+   ]
+  },
+  "turn the wrist": {
+   "kind": null,
+   "none": [
+    null,
+    "INVALID_REQUEST",
+    "skill_not_executable"
+   ],
+   "path": "press",
+   "tgt": [
+    null,
+    "INVALID_REQUEST",
+    "skill_not_executable"
+   ]
+  },
+  "walk up to": {
+   "kind": null,
+   "none": [
+    null,
+    "INVALID_REQUEST",
+    "skill_not_executable"
+   ],
+   "path": "press",
+   "tgt": [
+    null,
+    "INVALID_REQUEST",
+    "skill_not_executable"
+   ]
+  },
+  "walk_to": {
+   "kind": [
+    "walk",
+    {}
+   ],
+   "none": [
+    null,
+    "INVALID_REQUEST",
+    "missing_target"
+   ],
+   "path": "walk",
+   "tgt": [
+    "walk_to",
+    null,
+    null
+   ]
+  }
+ },
+ "enabled_all_skills": [
+  "press_button",
+  "press_button_stand",
+  "reach",
+  "kick_ball",
+  "sit",
+  "pick_side_table",
+  "pick_top_table",
+  "pick_ground",
+  "play_motion",
+  "place"
+ ],
+ "enabled_p0": [
+  "press_button",
+  "press_button_stand",
+  "play_motion"
+ ],
+ "loop_tools_default": [
+  {
+   "description": "Look at the scene again; returns the scene graph (object ids, classes, colours, positions in robot_base metres, x forward, y left, z up).",
+   "input_schema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "properties": {},
+    "type": "object"
+   },
+   "name": "perceive"
+  },
+  {
+   "description": "What the robot holds and which objects were placed in which container.",
+   "input_schema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "properties": {},
+    "type": "object"
+   },
+   "name": "get_state"
+  },
+  {
+   "description": "Walk to a side table and pick up a cup. Grasp is an attachment abstraction (the fixed-finger hand is rigidly attached to the object). Requires: standing, hand_free, visible($obj), reachable($obj). Effects: holding($obj). Status: experimental.",
+   "input_schema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "properties": {
+     "object_id": {
+      "enum": [
+       "cube_red",
+       "cube_green",
+       "cube_blue"
+      ],
+      "type": "string"
+     }
+    },
+    "required": [
+     "object_id"
+    ],
+    "type": "object"
+   },
+   "name": "pick_side_table"
+  },
+  {
+   "description": "Place the held object into a container (basket/box/bin) in front of the robot, then release it. Puts the object currently held into the named container and releases it. Requires: standing, holding(*), visible($obj), reachable($obj). Effects: in($held,$obj), !holding($held). Status: planned.",
+   "input_schema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "properties": {
+     "object_id": {
+      "enum": [
+       "bucket_green",
+       "bucket_blue",
+       "bucket_red"
+      ],
+      "type": "string"
+     }
+    },
+    "required": [
+     "object_id"
+    ],
+    "type": "object"
+   },
+   "name": "place"
+  },
+  {
+   "description": "The instruction is fulfilled: stop and summarise in one sentence.",
+   "input_schema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "properties": {
+     "summary": {
+      "minLength": 1,
+      "type": "string"
+     }
+    },
+    "required": [
+     "summary"
+    ],
+    "type": "object"
+   },
+   "name": "done"
+  },
+  {
+   "description": "The instruction cannot be fulfilled: stop and say why.",
+   "input_schema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "properties": {
+     "reason": {
+      "minLength": 1,
+      "type": "string"
+     },
+     "reason_code": {
+      "enum": [
+       "no_matching_skill",
+       "no_matching_object",
+       "out_of_workspace",
+       "skill_not_enabled",
+       "unsafe_request"
+      ],
+      "type": "string"
+     }
+    },
+    "required": [
+     "reason"
+    ],
+    "type": "object"
+   },
+   "name": "report_infeasible"
+  }
+ ],
+ "loop_tools_isaac_sort": [
+  {
+   "description": "Look at the scene again; returns the scene graph (object ids, classes, colours, positions in robot_base metres, x forward, y left, z up).",
+   "input_schema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "properties": {},
+    "type": "object"
+   },
+   "name": "perceive"
+  },
+  {
+   "description": "What the robot holds and which objects were placed in which container.",
+   "input_schema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "properties": {},
+    "type": "object"
+   },
+   "name": "get_state"
+  },
+  {
+   "description": "Walk to a side table and pick up a cup. Grasp is an attachment abstraction (the fixed-finger hand is rigidly attached to the object). The robot holds one object at a time; the holding hand also places it. Requires: standing, hand_free, visible($obj), reachable($obj). Effects: holding($obj). Status: experimental.",
+   "input_schema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "properties": {
+     "hand": {
+      "description": "Which hand grasps (robot's left = +y). Omit to let the skill choose the hand on the object's side. The hand that holds the object also places it.",
+      "enum": [
+       "left",
+       "right"
+      ],
+      "type": "string"
+     },
+     "object_id": {
+      "enum": [
+       "cube_red",
+       "cube_green",
+       "cube_blue"
+      ],
+      "type": "string"
+     }
+    },
+    "required": [
+     "object_id"
+    ],
+    "type": "object"
+   },
+   "name": "pick_side_table"
+  },
+  {
+   "description": "Place the held object into a container (basket/box/bin) in front of the robot, then release it. The object is only released when it is measured over the container opening. Otherwise the place fails with error_detail.reason out_of_reach, err_xy_mm (how far off) and still_holding true: the object stays in the hand and you decide what to do next (e.g. return_to_ready and place again, another release_point or release_height_m, or shift_stance toward the container). Requires: standing, holding(*), visible($obj), reachable($obj). Effects: in($held,$obj), !holding($held). Status: planned.",
+   "input_schema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "properties": {
+     "object_id": {
+      "enum": [
+       "bucket_green",
+       "bucket_blue",
+       "bucket_red"
+      ],
+      "type": "string"
+     },
+     "release_height_m": {
+      "description": "Height of the held object's lowest point above the container rim at release, metres. Lower = less bounce, but harder to reach. Omit for the lowest height the arm reaches.",
+      "maximum": 0.8,
+      "minimum": 0.02,
+      "type": "number"
+     },
+     "release_point": {
+      "description": "Where over the opening to release: the centre, half-way toward the holding hand, or the edge nearest the hand (shortest reach). auto (default) tries them in that order.",
+      "enum": [
+       "auto",
+       "center",
+       "toward_hand",
+       "near_edge"
+      ],
+      "type": "string"
+     }
+    },
+    "required": [
+     "object_id"
+    ],
+    "type": "object"
+   },
+   "name": "place"
+  },
+  {
+   "description": "Bring the arms back to the ready posture. An arm that holds an object stays where it is (only the free arm moves; the object stays held), so this does not give the holding arm a fresh pose. Use it between a place and the next pick. Bring the arms back to the ready posture (a holding arm stays where it is). Use it between a place and the next pick. Requires: standing. Status: planned.",
+   "input_schema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "properties": {},
+    "required": [],
+    "type": "object"
+   },
+   "name": "return_to_ready"
+  },
+  {
+   "description": "Take one small step to move the robot's standing position (robot frame: x forward, y left). The step is a recorded FORWARD walking clip chosen to match the whole request (dx, dy and dyaw together); a request no clip matches is refused and nothing moves. Measured on the clip bank (reference moves; SONIC moves less, see below). WITHOUT a forward part (dx 0): a left step of about 4 cm (dy +0.05..+0.10 requested); a left turn of up to 20 deg requested (the same as error_detail.available: turn_left up to 20 deg; the clip turns ~12 deg while stepping ~4 cm forward); a 30 deg left turn together with dy +0.05..+0.10 (the clip moves +0.09 m forward, +0.07 m left, +30 deg). With dx 0 there is no right step, no right turn and no 30 deg turn on the spot. WITH a forward part, combined requests are served: forward 0.05-0.25 m; right moves from dx 0.05 (dx 0.10, dy -0.05 -> the clip moves +0.11 m, -0.05 m); right turns from dx 0.10 (dx 0.15, dy -0.10, dyaw -30 -> +0.15 m, -0.11 m, -28 deg; dx 0.20, dy -0.05, dyaw -15 -> -15 deg); left turns up to 30 deg; sideways at most ~0.09 m left / ~0.11 m right. NOT possible: backward steps; a sideways move of 0.15 m or more (such requests are refused or matched by a smaller move); requests moving under 4 cm and turning under 5 deg. Even a matched short step may move the robot only a few cm (earlier short clips moved it at most 4.3 cm). On a refusal, error_detail.reason says why and error_detail.available lists pure steps only (one direction at a time: forward, backward, left, right, turn_left, turn_right); a combined forward + side / turn request can still match where it says none. The result reports the MEASURED move; perceive again after it. Requires: standing. Status: planned.",
+   "input_schema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "properties": {
+     "dx_m": {
+      "description": "Forward move, metres (0 for a sideways / turning step).",
+      "maximum": 0.25,
+      "minimum": 0.0,
+      "type": "number"
+     },
+     "dy_m": {
+      "description": "Left (+) / right (-) move, metres.",
+      "maximum": 0.2,
+      "minimum": -0.2,
+      "type": "number"
+     },
+     "dyaw_deg": {
+      "description": "Turn left (+) / right (-), degrees.",
+      "maximum": 30,
+      "minimum": -30,
+      "type": "number"
+     }
+    },
+    "required": [
+     "dx_m",
+     "dy_m",
+     "dyaw_deg"
+    ],
+    "type": "object"
+   },
+   "name": "shift_stance"
+  },
+  {
+   "description": "The instruction is fulfilled: stop and summarise in one sentence.",
+   "input_schema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "properties": {
+     "summary": {
+      "minLength": 1,
+      "type": "string"
+     }
+    },
+    "required": [
+     "summary"
+    ],
+    "type": "object"
+   },
+   "name": "done"
+  },
+  {
+   "description": "The instruction cannot be fulfilled: stop and say why.",
+   "input_schema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "properties": {
+     "reason": {
+      "minLength": 1,
+      "type": "string"
+     },
+     "reason_code": {
+      "enum": [
+       "no_matching_skill",
+       "no_matching_object",
+       "out_of_workspace",
+       "skill_not_enabled",
+       "unsafe_request"
+      ],
+      "type": "string"
+     }
+    },
+    "required": [
+     "reason"
+    ],
+    "type": "object"
+   },
+   "name": "report_infeasible"
+  }
+ ],
+ "loop_tools_with_free_motion": [
+  {
+   "description": "Look at the scene again; returns the scene graph (object ids, classes, colours, positions in robot_base metres, x forward, y left, z up).",
+   "input_schema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "properties": {},
+    "type": "object"
+   },
+   "name": "perceive"
+  },
+  {
+   "description": "What the robot holds and which objects were placed in which container.",
+   "input_schema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "properties": {},
+    "type": "object"
+   },
+   "name": "get_state"
+  },
+  {
+   "description": "Walk to a side table and pick up a cup. Grasp is an attachment abstraction (the fixed-finger hand is rigidly attached to the object). Requires: standing, hand_free, visible($obj), reachable($obj). Effects: holding($obj). Status: experimental.",
+   "input_schema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "properties": {
+     "hand": {
+      "description": "Which hand grasps (robot's left = +y). Omit to let the skill choose the hand on the object's side. The hand that holds the object also places it.",
+      "enum": [
+       "left",
+       "right"
+      ],
+      "type": "string"
+     },
+     "object_id": {
+      "enum": [
+       "cube_red",
+       "cube_green",
+       "cube_blue"
+      ],
+      "type": "string"
+     }
+    },
+    "required": [
+     "object_id"
+    ],
+    "type": "object"
+   },
+   "name": "pick_side_table"
+  },
+  {
+   "description": "Place the held object into a container (basket/box/bin) in front of the robot, then release it. Puts the object currently held into the named container and releases it. Requires: standing, holding(*), visible($obj), reachable($obj). Effects: in($held,$obj), !holding($held). Status: planned.",
+   "input_schema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "properties": {
+     "object_id": {
+      "enum": [
+       "bucket_green",
+       "bucket_blue",
+       "bucket_red"
+      ],
+      "type": "string"
+     },
+     "release_height_m": {
+      "description": "Height of the held object's lowest point above the container rim at release, metres. Lower = less bounce, but harder to reach. Omit for the lowest height the arm reaches.",
+      "maximum": 0.8,
+      "minimum": 0.02,
+      "type": "number"
+     },
+     "release_point": {
+      "description": "Where over the opening to release: the centre, half-way toward the holding hand, or the edge nearest the hand (shortest reach). auto (default) tries them in that order.",
+      "enum": [
+       "auto",
+       "center",
+       "toward_hand",
+       "near_edge"
+      ],
+      "type": "string"
+     }
+    },
+    "required": [
+     "object_id"
+    ],
+    "type": "object"
+   },
+   "name": "place"
+  },
+  {
+   "description": "Perform a short whole-body motion described in plain English (for example 'a person waves with the right hand'); no object, about 10 s at most. The motion is generated from the text, so it may not match the text exactly. Requires: standing. Status: experimental.",
+   "input_schema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "properties": {
+     "text": {
+      "description": "The motion in plain English, written like a motion caption, e.g. 'a person waves with the right hand' or 'a person bows'. One short whole-body motion (at most about 10 s), no objects, no coordinates.",
+      "maxLength": 120,
+      "minLength": 1,
+      "type": "string"
+     }
+    },
+    "required": [
+     "text"
+    ],
+    "type": "object"
+   },
+   "name": "free_motion"
+  },
+  {
+   "description": "The instruction is fulfilled: stop and summarise in one sentence.",
+   "input_schema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "properties": {
+     "summary": {
+      "minLength": 1,
+      "type": "string"
+     }
+    },
+    "required": [
+     "summary"
+    ],
+    "type": "object"
+   },
+   "name": "done"
+  },
+  {
+   "description": "The instruction cannot be fulfilled: stop and say why.",
+   "input_schema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "properties": {
+     "reason": {
+      "minLength": 1,
+      "type": "string"
+     },
+     "reason_code": {
+      "enum": [
+       "no_matching_skill",
+       "no_matching_object",
+       "out_of_workspace",
+       "skill_not_enabled",
+       "unsafe_request"
+      ],
+      "type": "string"
+     }
+    },
+    "required": [
+     "reason"
+    ],
+    "type": "object"
+   },
+   "name": "report_infeasible"
+  }
+ ],
+ "loop_tools_with_wrist": [
+  {
+   "description": "Look at the scene again; returns the scene graph (object ids, classes, colours, positions in robot_base metres, x forward, y left, z up).",
+   "input_schema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "properties": {},
+    "type": "object"
+   },
+   "name": "perceive"
+  },
+  {
+   "description": "What the robot holds and which objects were placed in which container.",
+   "input_schema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "properties": {},
+    "type": "object"
+   },
+   "name": "get_state"
+  },
+  {
+   "description": "Rotate one wrist joint (left or right hand; roll, pitch or yaw) by an angle or to an absolute angle in degrees, holding the rest of the body still. Works while holding an object: the object turns with the hand. Requires: standing. Status: experimental.",
+   "input_schema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "properties": {
+     "angle_deg": {
+      "description": "Rotation relative to the current angle, degrees. Give exactly one of angle_deg / target_deg; the skill clamps the target to the joint limits and reports clamped.",
+      "maximum": 180,
+      "minimum": -180,
+      "type": "number"
+     },
+     "axis": {
+      "description": "Wrist joint: roll turns the hand about the forearm, pitch bends it up/down, yaw swings it sideways.",
+      "enum": [
+       "roll",
+       "pitch",
+       "yaw"
+      ],
+      "type": "string"
+     },
+     "side": {
+      "description": "Which hand (robot's left = +y).",
+      "enum": [
+       "left",
+       "right"
+      ],
+      "type": "string"
+     },
+     "target_deg": {
+      "description": "Absolute joint angle to turn to, degrees (0 = the joint's zero pose; get_state shows the current wrist angles, every rotate_wrist result the joint's limits). Give exactly one of angle_deg / target_deg; use target_deg to stay clear of a limit.",
+      "maximum": 180,
+      "minimum": -180,
+      "type": "number"
+     }
+    },
+    "required": [
+     "side",
+     "axis"
+    ],
+    "type": "object"
+   },
+   "name": "rotate_wrist"
+  },
+  {
+   "description": "Walk to a side table and pick up a cup. Grasp is an attachment abstraction (the fixed-finger hand is rigidly attached to the object). Requires: standing, hand_free, visible($obj), reachable($obj). Effects: holding($obj). Status: experimental.",
+   "input_schema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "properties": {
+     "hand": {
+      "description": "Which hand grasps (robot's left = +y). Omit to let the skill choose the hand on the object's side. The hand that holds the object also places it.",
+      "enum": [
+       "left",
+       "right"
+      ],
+      "type": "string"
+     },
+     "object_id": {
+      "enum": [
+       "cube_red",
+       "cube_green",
+       "cube_blue"
+      ],
+      "type": "string"
+     }
+    },
+    "required": [
+     "object_id"
+    ],
+    "type": "object"
+   },
+   "name": "pick_side_table"
+  },
+  {
+   "description": "Place the held object into a container (basket/box/bin) in front of the robot, then release it. Puts the object currently held into the named container and releases it. Requires: standing, holding(*), visible($obj), reachable($obj). Effects: in($held,$obj), !holding($held). Status: planned.",
+   "input_schema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "properties": {
+     "object_id": {
+      "enum": [
+       "bucket_green",
+       "bucket_blue",
+       "bucket_red"
+      ],
+      "type": "string"
+     },
+     "release_height_m": {
+      "description": "Height of the held object's lowest point above the container rim at release, metres. Lower = less bounce, but harder to reach. Omit for the lowest height the arm reaches.",
+      "maximum": 0.8,
+      "minimum": 0.02,
+      "type": "number"
+     },
+     "release_point": {
+      "description": "Where over the opening to release: the centre, half-way toward the holding hand, or the edge nearest the hand (shortest reach). auto (default) tries them in that order.",
+      "enum": [
+       "auto",
+       "center",
+       "toward_hand",
+       "near_edge"
+      ],
+      "type": "string"
+     }
+    },
+    "required": [
+     "object_id"
+    ],
+    "type": "object"
+   },
+   "name": "place"
+  },
+  {
+   "description": "Bring the arms back to the ready posture. An arm that holds an object stays where it is (only the free arm moves; the object stays held), so this does not give the holding arm a fresh pose. Use it between a place and the next pick. Requires: standing. Status: planned.",
+   "input_schema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "properties": {},
+    "required": [],
+    "type": "object"
+   },
+   "name": "return_to_ready"
+  },
+  {
+   "description": "Take one small step to move the robot's standing position (robot frame: x forward, y left). The step is a recorded FORWARD walking clip chosen to match the whole request (dx, dy and dyaw together); a request no clip matches is refused and nothing moves. Measured on the clip bank (reference moves; SONIC moves less, see below). WITHOUT a forward part (dx 0): a left step of about 4 cm (dy +0.05..+0.10 requested); a left turn of up to 20 deg requested (the same as error_detail.available: turn_left up to 20 deg; the clip turns ~12 deg while stepping ~4 cm forward); a 30 deg left turn together with dy +0.05..+0.10 (the clip moves +0.09 m forward, +0.07 m left, +30 deg). With dx 0 there is no right step, no right turn and no 30 deg turn on the spot. WITH a forward part, combined requests are served: forward 0.05-0.25 m; right moves from dx 0.05 (dx 0.10, dy -0.05 -> the clip moves +0.11 m, -0.05 m); right turns from dx 0.10 (dx 0.15, dy -0.10, dyaw -30 -> +0.15 m, -0.11 m, -28 deg; dx 0.20, dy -0.05, dyaw -15 -> -15 deg); left turns up to 30 deg; sideways at most ~0.09 m left / ~0.11 m right. NOT possible: backward steps; a sideways move of 0.15 m or more (such requests are refused or matched by a smaller move); requests moving under 4 cm and turning under 5 deg. Even a matched short step may move the robot only a few cm (earlier short clips moved it at most 4.3 cm). On a refusal, error_detail.reason says why and error_detail.available lists pure steps only (one direction at a time: forward, backward, left, right, turn_left, turn_right); a combined forward + side / turn request can still match where it says none. The result reports the MEASURED move; perceive again after it. Requires: standing. Status: planned.",
+   "input_schema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "properties": {
+     "dx_m": {
+      "description": "Forward move, metres (0 for a sideways / turning step).",
+      "maximum": 0.25,
+      "minimum": 0.0,
+      "type": "number"
+     },
+     "dy_m": {
+      "description": "Left (+) / right (-) move, metres.",
+      "maximum": 0.2,
+      "minimum": -0.2,
+      "type": "number"
+     },
+     "dyaw_deg": {
+      "description": "Turn left (+) / right (-), degrees.",
+      "maximum": 30,
+      "minimum": -30,
+      "type": "number"
+     }
+    },
+    "required": [
+     "dx_m",
+     "dy_m",
+     "dyaw_deg"
+    ],
+    "type": "object"
+   },
+   "name": "shift_stance"
+  },
+  {
+   "description": "The instruction is fulfilled: stop and summarise in one sentence.",
+   "input_schema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "properties": {
+     "summary": {
+      "minLength": 1,
+      "type": "string"
+     }
+    },
+    "required": [
+     "summary"
+    ],
+    "type": "object"
+   },
+   "name": "done"
+  },
+  {
+   "description": "The instruction cannot be fulfilled: stop and say why.",
+   "input_schema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "properties": {
+     "reason": {
+      "minLength": 1,
+      "type": "string"
+     },
+     "reason_code": {
+      "enum": [
+       "no_matching_skill",
+       "no_matching_object",
+       "out_of_workspace",
+       "skill_not_enabled",
+       "unsafe_request"
+      ],
+      "type": "string"
+     }
+    },
+    "required": [
+     "reason"
+    ],
+    "type": "object"
+   },
+   "name": "report_infeasible"
+  }
+ ],
+ "plan_tools_all_skills": [
+  {
+   "description": "Return an ordered plan of 1..6 steps (one action = one step). Each step names a catalogue skill and a scene-graph object_id; never coordinates. Preconditions/effects are owned by the catalogue. play_motion takes no object: object_id null, clip name in motion.",
+   "input_schema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "properties": {
+     "assumptions": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
+     "rationale": {
+      "maxLength": 300,
+      "type": "string"
+     },
+     "steps": {
+      "items": {
+       "additionalProperties": false,
+       "properties": {
+        "depends_on": {
+         "items": {
+          "type": "string"
+         },
+         "type": "array"
+        },
+        "motion": {
+         "description": "Clip to play; required for play_motion (with object_id null), null for every other skill. A name ending in _M is the left-right mirrored version; use the unmirrored clip unless the user asks for the other side. Clips:\ndance_in_da_party_001__A464: freestyle party dance (the default for 'dance')\ndance_in_da_party_001__A464_M: party dance, mirrored\nmacarena_001__A545: the Macarena dance\nmacarena_001__A545_M: the Macarena dance, mirrored\nsquat_001__A359: squat down and stand back up\nforward_lunge_R_001__A359_M: forward lunge (only the mirrored, left-side version ships; the default for 'lunge')\ntired_forward_lunge_R_001__A359_M: slow, tired forward lunge (mirrored; only if the user says tired)\ntired_one_leg_jumping_R_001__A359: tired one-leg hopping (the default for 'jump')\ntired_one_leg_jumping_R_001__A359_M: tired one-leg hopping, mirrored\nneutral_kick_R_001__A543: neutral standing kick with the right leg (the default for 'kick')\nneutral_kick_R_001__A543_M: neutral standing kick, mirrored (left leg)\nwalking_quip_360_R_002__A428: walk in a full 360-degree turn (the default for 'walk in a circle')\nwalking_quip_360_R_002__A428_M: walk in a full 360-degree turn, mirrored",
+         "enum": [
+          "dance_in_da_party_001__A464",
+          "dance_in_da_party_001__A464_M",
+          "macarena_001__A545",
+          "macarena_001__A545_M",
+          "squat_001__A359",
+          "forward_lunge_R_001__A359_M",
+          "tired_forward_lunge_R_001__A359_M",
+          "tired_one_leg_jumping_R_001__A359",
+          "tired_one_leg_jumping_R_001__A359_M",
+          "neutral_kick_R_001__A543",
+          "neutral_kick_R_001__A543_M",
+          "walking_quip_360_R_002__A428",
+          "walking_quip_360_R_002__A428_M",
+          null
+         ],
+         "type": [
+          "string",
+          "null"
+         ]
+        },
+        "object_id": {
+         "enum": [
+          "cube_red",
+          "cube_green",
+          "cube_blue",
+          "bucket_green",
+          "bucket_blue",
+          "bucket_red",
+          null
+         ],
+         "type": [
+          "string",
+          "null"
+         ]
+        },
+        "rationale": {
+         "maxLength": 200,
+         "type": "string"
+        },
+        "skill_id": {
+         "enum": [
+          "press_button",
+          "press_button_stand",
+          "reach",
+          "kick_ball",
+          "sit",
+          "pick_side_table",
+          "pick_top_table",
+          "pick_ground",
+          "play_motion",
+          "place"
+         ],
+         "type": "string"
+        },
+        "slow_down_factor": {
+         "default": 1.0,
+         "maximum": 3.0,
+         "minimum": 1.0,
+         "type": "number"
+        },
+        "step_id": {
+         "pattern": "^s[1-9][0-9]?$",
+         "type": "string"
+        }
+       },
+       "required": [
+        "step_id",
+        "skill_id",
+        "object_id"
+       ],
+       "type": "object"
+      },
+      "maxItems": 6,
+      "minItems": 1,
+      "type": "array"
+     }
+    },
+    "required": [
+     "steps"
+    ],
+    "type": "object"
+   },
+   "name": "plan_sequence"
+  },
+  {
+   "description": "One-step alias of plan_sequence: choose one catalogue skill and one scene-graph object_id.",
+   "input_schema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "properties": {
+     "object_id": {
+      "enum": [
+       "cube_red",
+       "cube_green",
+       "cube_blue",
+       "bucket_green",
+       "bucket_blue",
+       "bucket_red",
+       null
+      ],
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "rationale": {
+      "type": "string"
+     },
+     "skill_id": {
+      "enum": [
+       "press_button",
+       "press_button_stand",
+       "reach",
+       "kick_ball",
+       "sit",
+       "pick_side_table",
+       "pick_top_table",
+       "pick_ground",
+       "place"
+      ],
+      "type": "string"
+     },
+     "slow_down_factor": {
+      "default": 1.0,
+      "maximum": 3.0,
+      "minimum": 1.0,
+      "type": "number"
+     }
+    },
+    "required": [
+     "skill_id",
+     "object_id"
+    ],
+    "type": "object"
+   },
+   "name": "select_skill"
+  },
+  {
+   "description": "The instruction is ambiguous or missing a referent: ask one question instead of guessing.",
+   "input_schema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "properties": {
+     "candidate_object_ids": {
+      "items": {
+       "enum": [
+        "cube_red",
+        "cube_green",
+        "cube_blue",
+        "bucket_green",
+        "bucket_blue",
+        "bucket_red"
+       ],
+       "type": "string"
+      },
+      "type": "array"
+     },
+     "question": {
+      "minLength": 1,
+      "type": "string"
+     },
+     "reason": {
+      "enum": [
+       "multiple_matches",
+       "missing_referent",
+       "underspecified_skill"
+      ],
+      "type": "string"
+     }
+    },
+    "required": [
+     "question"
+    ],
+    "type": "object"
+   },
+   "name": "ask_clarification"
+  },
+  {
+   "description": "No catalogue skill / scene object can satisfy the instruction.",
+   "input_schema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "properties": {
+     "nearest_skill_id": {
+      "enum": [
+       "press_button",
+       "press_button_stand",
+       "reach",
+       "kick_ball",
+       "sit",
+       "pick_side_table",
+       "pick_top_table",
+       "pick_ground",
+       "play_motion",
+       "place",
+       null
+      ],
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "reason": {
+      "minLength": 1,
+      "type": "string"
+     },
+     "reason_code": {
+      "enum": [
+       "no_matching_skill",
+       "no_matching_object",
+       "out_of_workspace",
+       "skill_not_enabled",
+       "unsafe_request"
+      ],
+      "type": "string"
+     }
+    },
+    "required": [
+     "reason"
+    ],
+    "type": "object"
+   },
+   "name": "report_infeasible"
+  }
+ ],
+ "plan_tools_p0": [
+  {
+   "description": "Return an ordered plan of 1..6 steps (one action = one step). Each step names a catalogue skill and a scene-graph object_id; never coordinates. Preconditions/effects are owned by the catalogue. play_motion takes no object: object_id null, clip name in motion.",
+   "input_schema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "properties": {
+     "assumptions": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
+     "rationale": {
+      "maxLength": 300,
+      "type": "string"
+     },
+     "steps": {
+      "items": {
+       "additionalProperties": false,
+       "properties": {
+        "depends_on": {
+         "items": {
+          "type": "string"
+         },
+         "type": "array"
+        },
+        "motion": {
+         "description": "Clip to play; required for play_motion (with object_id null), null for every other skill. A name ending in _M is the left-right mirrored version; use the unmirrored clip unless the user asks for the other side. Clips:\ndance_in_da_party_001__A464: freestyle party dance (the default for 'dance')\ndance_in_da_party_001__A464_M: party dance, mirrored\nmacarena_001__A545: the Macarena dance\nmacarena_001__A545_M: the Macarena dance, mirrored\nsquat_001__A359: squat down and stand back up\nforward_lunge_R_001__A359_M: forward lunge (only the mirrored, left-side version ships; the default for 'lunge')\ntired_forward_lunge_R_001__A359_M: slow, tired forward lunge (mirrored; only if the user says tired)\ntired_one_leg_jumping_R_001__A359: tired one-leg hopping (the default for 'jump')\ntired_one_leg_jumping_R_001__A359_M: tired one-leg hopping, mirrored\nneutral_kick_R_001__A543: neutral standing kick with the right leg (the default for 'kick')\nneutral_kick_R_001__A543_M: neutral standing kick, mirrored (left leg)\nwalking_quip_360_R_002__A428: walk in a full 360-degree turn (the default for 'walk in a circle')\nwalking_quip_360_R_002__A428_M: walk in a full 360-degree turn, mirrored",
+         "enum": [
+          "dance_in_da_party_001__A464",
+          "dance_in_da_party_001__A464_M",
+          "macarena_001__A545",
+          "macarena_001__A545_M",
+          "squat_001__A359",
+          "forward_lunge_R_001__A359_M",
+          "tired_forward_lunge_R_001__A359_M",
+          "tired_one_leg_jumping_R_001__A359",
+          "tired_one_leg_jumping_R_001__A359_M",
+          "neutral_kick_R_001__A543",
+          "neutral_kick_R_001__A543_M",
+          "walking_quip_360_R_002__A428",
+          "walking_quip_360_R_002__A428_M",
+          null
+         ],
+         "type": [
+          "string",
+          "null"
+         ]
+        },
+        "object_id": {
+         "enum": [
+          "cube_red",
+          "cube_green",
+          "cube_blue",
+          "bucket_green",
+          "bucket_blue",
+          "bucket_red",
+          null
+         ],
+         "type": [
+          "string",
+          "null"
+         ]
+        },
+        "rationale": {
+         "maxLength": 200,
+         "type": "string"
+        },
+        "skill_id": {
+         "enum": [
+          "press_button",
+          "press_button_stand",
+          "play_motion"
+         ],
+         "type": "string"
+        },
+        "slow_down_factor": {
+         "default": 1.0,
+         "maximum": 3.0,
+         "minimum": 1.0,
+         "type": "number"
+        },
+        "step_id": {
+         "pattern": "^s[1-9][0-9]?$",
+         "type": "string"
+        }
+       },
+       "required": [
+        "step_id",
+        "skill_id",
+        "object_id"
+       ],
+       "type": "object"
+      },
+      "maxItems": 6,
+      "minItems": 1,
+      "type": "array"
+     }
+    },
+    "required": [
+     "steps"
+    ],
+    "type": "object"
+   },
+   "name": "plan_sequence"
+  },
+  {
+   "description": "One-step alias of plan_sequence: choose one catalogue skill and one scene-graph object_id.",
+   "input_schema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "properties": {
+     "object_id": {
+      "enum": [
+       "cube_red",
+       "cube_green",
+       "cube_blue",
+       "bucket_green",
+       "bucket_blue",
+       "bucket_red",
+       null
+      ],
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "rationale": {
+      "type": "string"
+     },
+     "skill_id": {
+      "enum": [
+       "press_button",
+       "press_button_stand"
+      ],
+      "type": "string"
+     },
+     "slow_down_factor": {
+      "default": 1.0,
+      "maximum": 3.0,
+      "minimum": 1.0,
+      "type": "number"
+     }
+    },
+    "required": [
+     "skill_id",
+     "object_id"
+    ],
+    "type": "object"
+   },
+   "name": "select_skill"
+  },
+  {
+   "description": "The instruction is ambiguous or missing a referent: ask one question instead of guessing.",
+   "input_schema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "properties": {
+     "candidate_object_ids": {
+      "items": {
+       "enum": [
+        "cube_red",
+        "cube_green",
+        "cube_blue",
+        "bucket_green",
+        "bucket_blue",
+        "bucket_red"
+       ],
+       "type": "string"
+      },
+      "type": "array"
+     },
+     "question": {
+      "minLength": 1,
+      "type": "string"
+     },
+     "reason": {
+      "enum": [
+       "multiple_matches",
+       "missing_referent",
+       "underspecified_skill"
+      ],
+      "type": "string"
+     }
+    },
+    "required": [
+     "question"
+    ],
+    "type": "object"
+   },
+   "name": "ask_clarification"
+  },
+  {
+   "description": "No catalogue skill / scene object can satisfy the instruction.",
+   "input_schema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "properties": {
+     "nearest_skill_id": {
+      "enum": [
+       "press_button",
+       "press_button_stand",
+       "play_motion",
+       null
+      ],
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "reason": {
+      "minLength": 1,
+      "type": "string"
+     },
+     "reason_code": {
+      "enum": [
+       "no_matching_skill",
+       "no_matching_object",
+       "out_of_workspace",
+       "skill_not_enabled",
+       "unsafe_request"
+      ],
+      "type": "string"
+     }
+    },
+    "required": [
+     "reason"
+    ],
+    "type": "object"
+   },
+   "name": "report_infeasible"
+  }
+ ],
+ "ready": {
+  "hold_s": 0.5,
+  "keep_held_arm": true,
+  "move_s": 1.5,
+  "pose": "reference_start"
+ },
+ "registry_all_skills": {
+  "free_motion": {
+   "accepts_classes": [],
+   "agent_enabled": false,
+   "aliases": [
+    "free motion",
+    "move freely",
+    "do a free motion"
+   ],
+   "arguments": {
+    "text": {
+     "description": "The motion in plain English, written like a motion caption, e.g. 'a person waves with the right hand' or 'a person bows'. One short whole-body motion (at most about 10 s), no objects, no coordinates.",
+     "maxLength": 120,
+     "minLength": 1,
+     "type": "string"
+    }
+   },
+   "arguments_required": null,
+   "deployment_only": false,
+   "description": "Perform a short whole-body motion described in plain English (for example 'a person waves with the right hand'); no object, about 10 s at most. The motion is generated from the text, so it may not match the text exactly.",
+   "effects": [],
+   "in_registry": true,
+   "requires": [
+    "standing"
+   ],
+   "skill_id": "free_motion",
+   "slow_down_range": [
+    1.0,
+    3.0
+   ],
+   "status": "experimental",
+   "takes_motion": false
+  },
+  "kick_ball": {
+   "accepts_classes": [
+    "ball"
+   ],
+   "agent_enabled": false,
+   "aliases": [
+    "kick",
+    "kick the ball"
+   ],
+   "arguments": null,
+   "arguments_required": null,
+   "deployment_only": false,
+   "description": "Kick a ball with the right foot.",
+   "effects": [
+    "kicked($obj)"
+   ],
+   "in_registry": true,
+   "requires": [
+    "standing",
+    "visible($obj)",
+    "reachable($obj)"
+   ],
+   "skill_id": "kick_ball",
+   "slow_down_range": [
+    1.0,
+    3.0
+   ],
+   "status": "unsupported",
+   "takes_motion": false
+  },
+  "pick_ground": {
+   "accepts_classes": [
+    "ball",
+    "mug",
+    "bottle",
+    "box"
+   ],
+   "agent_enabled": false,
+   "aliases": [],
+   "arguments": null,
+   "arguments_required": null,
+   "deployment_only": false,
+   "description": "Pick an object from the ground.",
+   "effects": [
+    "holding($obj)"
+   ],
+   "in_registry": true,
+   "requires": [
+    "standing",
+    "hand_free",
+    "visible($obj)"
+   ],
+   "skill_id": "pick_ground",
+   "slow_down_range": [
+    1.0,
+    3.0
+   ],
+   "status": "experimental",
+   "takes_motion": false
+  },
+  "pick_side_table": {
+   "accepts_classes": [
+    "mug",
+    "ball",
+    "bottle"
+   ],
+   "agent_enabled": false,
+   "aliases": [
+    "pick up the cup",
+    "grab the cup"
+   ],
+   "arguments": {
+    "hand": {
+     "description": "Which hand grasps (robot's left = +y). Omit to let the skill choose the hand on the object's side. The hand that holds the object also places it.",
+     "enum": [
+      "left",
+      "right"
+     ],
+     "type": "string"
+    }
+   },
+   "arguments_required": null,
+   "deployment_only": false,
+   "description": "Walk to a side table and pick up a cup.",
+   "effects": [
+    "holding($obj)"
+   ],
+   "in_registry": true,
+   "requires": [
+    "standing",
+    "hand_free",
+    "visible($obj)",
+    "reachable($obj)"
+   ],
+   "skill_id": "pick_side_table",
+   "slow_down_range": [
+    1.0,
+    3.0
+   ],
+   "status": "experimental",
+   "takes_motion": false
+  },
+  "pick_top_table": {
+   "accepts_classes": [
+    "mug",
+    "ball",
+    "bottle",
+    "box"
+   ],
+   "agent_enabled": false,
+   "aliases": [],
+   "arguments": null,
+   "arguments_required": null,
+   "deployment_only": false,
+   "description": "Pick from the top of a table.",
+   "effects": [
+    "holding($obj)"
+   ],
+   "in_registry": true,
+   "requires": [
+    "standing",
+    "hand_free",
+    "visible($obj)",
+    "reachable($obj)"
+   ],
+   "skill_id": "pick_top_table",
+   "slow_down_range": [
+    1.0,
+    3.0
+   ],
+   "status": "experimental",
+   "takes_motion": false
+  },
+  "place": {
+   "accepts_classes": [
+    "basket",
+    "box",
+    "bin"
+   ],
+   "agent_enabled": false,
+   "aliases": [],
+   "arguments": {
+    "release_height_m": {
+     "description": "Height of the held object's lowest point above the container rim at release, metres. Lower = less bounce, but harder to reach. Omit for the lowest height the arm reaches.",
+     "maximum": 0.8,
+     "minimum": 0.02,
+     "type": "number"
+    },
+    "release_point": {
+     "description": "Where over the opening to release: the centre, half-way toward the holding hand, or the edge nearest the hand (shortest reach). auto (default) tries them in that order.",
+     "enum": [
+      "auto",
+      "center",
+      "toward_hand",
+      "near_edge"
+     ],
+     "type": "string"
+    }
+   },
+   "arguments_required": null,
+   "deployment_only": false,
+   "description": "Place the held object into a container (basket/box/bin) in front of the robot, then release it.",
+   "effects": [
+    "in($held,$obj)",
+    "!holding($held)"
+   ],
+   "in_registry": false,
+   "requires": [
+    "standing",
+    "holding(*)",
+    "visible($obj)",
+    "reachable($obj)"
+   ],
+   "skill_id": "place",
+   "slow_down_range": [
+    1.0,
+    3.0
+   ],
+   "status": "planned",
+   "takes_motion": false
+  },
+  "play_motion": {
+   "accepts_classes": [],
+   "agent_enabled": true,
+   "aliases": [
+    "play motion",
+    "dance",
+    "do a dance",
+    "macarena",
+    "squat",
+    "do a squat",
+    "lunge",
+    "do a lunge",
+    "do a kick",
+    "jump",
+    "do a jump",
+    "walk in a circle"
+   ],
+   "arguments": null,
+   "arguments_required": null,
+   "deployment_only": false,
+   "description": "Play one of the shipped whole-body example clips (dance, macarena, squat, lunge, kick, one-leg jump, walk in a circle) from a standing start; no object, chosen by clip name.",
+   "effects": [],
+   "in_registry": true,
+   "requires": [
+    "standing"
+   ],
+   "skill_id": "play_motion",
+   "slow_down_range": [
+    1.0,
+    1.0
+   ],
+   "status": "experimental",
+   "takes_motion": true
+  },
+  "press_button": {
+   "accepts_classes": [
+    "button"
+   ],
+   "agent_enabled": true,
+   "aliases": [
+    "press the button",
+    "press elevator button",
+    "push button",
+    "walk up and press the button"
+   ],
+   "arguments": null,
+   "arguments_required": null,
+   "deployment_only": false,
+   "description": "Walk up to a wall button (about 1.4 to 1.8 m ahead) and press it with the right hand.",
+   "effects": [
+    "pressed($obj)"
+   ],
+   "in_registry": true,
+   "requires": [
+    "standing",
+    "hand_free",
+    "visible($obj)",
+    "reachable($obj)"
+   ],
+   "skill_id": "press_button",
+   "slow_down_range": [
+    1.0,
+    3.0
+   ],
+   "status": "supported",
+   "takes_motion": false
+  },
+  "press_button_stand": {
+   "accepts_classes": [
+    "button"
+   ],
+   "agent_enabled": true,
+   "aliases": [
+    "press the button without walking",
+    "press button standing",
+    "stand and press the button"
+   ],
+   "arguments": null,
+   "arguments_required": null,
+   "deployment_only": false,
+   "description": "Stand in place and press a nearby wall button (about 0.35 to 0.45 m in front) with the right hand.",
+   "effects": [
+    "pressed($obj)"
+   ],
+   "in_registry": true,
+   "requires": [
+    "standing",
+    "hand_free",
+    "visible($obj)",
+    "reachable($obj)"
+   ],
+   "skill_id": "press_button_stand",
+   "slow_down_range": [
+    1.0,
+    3.0
+   ],
+   "status": "supported",
+   "takes_motion": false
+  },
+  "reach": {
+   "accepts_classes": [
+    "*"
+   ],
+   "agent_enabled": false,
+   "aliases": [
+    "reach to the point",
+    "touch the point"
+   ],
+   "arguments": null,
+   "arguments_required": null,
+   "deployment_only": false,
+   "description": "Reach the right hand to a point and hold.",
+   "effects": [
+    "reached($obj)"
+   ],
+   "in_registry": true,
+   "requires": [
+    "standing",
+    "hand_free",
+    "visible($obj)",
+    "reachable($obj)"
+   ],
+   "skill_id": "reach",
+   "slow_down_range": [
+    1.0,
+    3.0
+   ],
+   "status": "experimental",
+   "takes_motion": false
+  },
+  "return_to_ready": {
+   "accepts_classes": [],
+   "agent_enabled": false,
+   "aliases": [],
+   "arguments": {},
+   "arguments_required": null,
+   "deployment_only": false,
+   "description": "Bring the arms back to the ready posture. An arm that holds an object stays where it is (only the free arm moves; the object stays held), so this does not give the holding arm a fresh pose. Use it between a place and the next pick.",
+   "effects": [],
+   "in_registry": false,
+   "requires": [
+    "standing"
+   ],
+   "skill_id": "return_to_ready",
+   "slow_down_range": [
+    1.0,
+    3.0
+   ],
+   "status": "planned",
+   "takes_motion": false
+  },
+  "rotate_wrist": {
+   "accepts_classes": [],
+   "agent_enabled": false,
+   "aliases": [
+    "rotate wrist",
+    "rotate the wrist",
+    "turn the wrist",
+    "twist the wrist",
+    "turn the hand",
+    "rotate the hand"
+   ],
+   "arguments": {
+    "angle_deg": {
+     "description": "Rotation relative to the current angle, degrees. Give exactly one of angle_deg / target_deg; the skill clamps the target to the joint limits and reports clamped.",
+     "maximum": 180,
+     "minimum": -180,
+     "type": "number"
+    },
+    "axis": {
+     "description": "Wrist joint: roll turns the hand about the forearm, pitch bends it up/down, yaw swings it sideways.",
+     "enum": [
+      "roll",
+      "pitch",
+      "yaw"
+     ],
+     "type": "string"
+    },
+    "side": {
+     "description": "Which hand (robot's left = +y).",
+     "enum": [
+      "left",
+      "right"
+     ],
+     "type": "string"
+    },
+    "target_deg": {
+     "description": "Absolute joint angle to turn to, degrees (0 = the joint's zero pose; get_state shows the current wrist angles, every rotate_wrist result the joint's limits). Give exactly one of angle_deg / target_deg; use target_deg to stay clear of a limit.",
+     "maximum": 180,
+     "minimum": -180,
+     "type": "number"
+    }
+   },
+   "arguments_required": [
+    "side",
+    "axis"
+   ],
+   "deployment_only": false,
+   "description": "Rotate one wrist joint (left or right hand; roll, pitch or yaw) by an angle or to an absolute angle in degrees, holding the rest of the body still. Works while holding an object: the object turns with the hand.",
+   "effects": [],
+   "in_registry": true,
+   "requires": [
+    "standing"
+   ],
+   "skill_id": "rotate_wrist",
+   "slow_down_range": [
+    1.0,
+    1.0
+   ],
+   "status": "experimental",
+   "takes_motion": false
+  },
+  "shift_stance": {
+   "accepts_classes": [],
+   "agent_enabled": false,
+   "aliases": [],
+   "arguments": {
+    "dx_m": {
+     "description": "Forward move, metres (0 for a sideways / turning step).",
+     "maximum": 0.25,
+     "minimum": 0.0,
+     "type": "number"
+    },
+    "dy_m": {
+     "description": "Left (+) / right (-) move, metres.",
+     "maximum": 0.2,
+     "minimum": -0.2,
+     "type": "number"
+    },
+    "dyaw_deg": {
+     "description": "Turn left (+) / right (-), degrees.",
+     "maximum": 30,
+     "minimum": -30,
+     "type": "number"
+    }
+   },
+   "arguments_required": null,
+   "deployment_only": false,
+   "description": "Take one small step to move the robot's standing position (robot frame: x forward, y left). The step is a recorded FORWARD walking clip chosen to match the whole request (dx, dy and dyaw together); a request no clip matches is refused and nothing moves. Measured on the clip bank (reference moves; SONIC moves less, see below). WITHOUT a forward part (dx 0): a left step of about 4 cm (dy +0.05..+0.10 requested); a left turn of up to 20 deg requested (the same as error_detail.available: turn_left up to 20 deg; the clip turns ~12 deg while stepping ~4 cm forward); a 30 deg left turn together with dy +0.05..+0.10 (the clip moves +0.09 m forward, +0.07 m left, +30 deg). With dx 0 there is no right step, no right turn and no 30 deg turn on the spot. WITH a forward part, combined requests are served: forward 0.05-0.25 m; right moves from dx 0.05 (dx 0.10, dy -0.05 -> the clip moves +0.11 m, -0.05 m); right turns from dx 0.10 (dx 0.15, dy -0.10, dyaw -30 -> +0.15 m, -0.11 m, -28 deg; dx 0.20, dy -0.05, dyaw -15 -> -15 deg); left turns up to 30 deg; sideways at most ~0.09 m left / ~0.11 m right. NOT possible: backward steps; a sideways move of 0.15 m or more (such requests are refused or matched by a smaller move); requests moving under 4 cm and turning under 5 deg. Even a matched short step may move the robot only a few cm (earlier short clips moved it at most 4.3 cm). On a refusal, error_detail.reason says why and error_detail.available lists pure steps only (one direction at a time: forward, backward, left, right, turn_left, turn_right); a combined forward + side / turn request can still match where it says none. The result reports the MEASURED move; perceive again after it.",
+   "effects": [],
+   "in_registry": false,
+   "requires": [
+    "standing"
+   ],
+   "skill_id": "shift_stance",
+   "slow_down_range": [
+    1.0,
+    3.0
+   ],
+   "status": "planned",
+   "takes_motion": false
+  },
+  "sit": {
+   "accepts_classes": [
+    "chair"
+   ],
+   "agent_enabled": false,
+   "aliases": [
+    "sit down",
+    "sit on the chair"
+   ],
+   "arguments": null,
+   "arguments_required": null,
+   "deployment_only": false,
+   "description": "Walk to a chair and sit.",
+   "effects": [
+    "seated",
+    "!standing"
+   ],
+   "in_registry": true,
+   "requires": [
+    "standing",
+    "visible($obj)",
+    "reachable($obj)"
+   ],
+   "skill_id": "sit",
+   "slow_down_range": [
+    1.0,
+    3.0
+   ],
+   "status": "unsupported",
+   "takes_motion": false
+  },
+  "walk_to": {
+   "accepts_classes": [
+    "*"
+   ],
+   "agent_enabled": false,
+   "aliases": [
+    "walk to",
+    "walk up to",
+    "walk over to",
+    "go to",
+    "approach",
+    "step closer to",
+    "move closer to"
+   ],
+   "arguments": null,
+   "arguments_required": null,
+   "deployment_only": true,
+   "description": "Walk (forward/back/sideways, same heading) until the object is in reach of the next skill. Put it before a skill whose object is out of reach (scene graph reachable=false).",
+   "effects": [
+    "reachable($obj)"
+   ],
+   "in_registry": true,
+   "requires": [
+    "standing",
+    "visible($obj)"
+   ],
+   "skill_id": "walk_to",
+   "slow_down_range": [
+    1.0,
+    3.0
+   ],
+   "status": "experimental",
+   "takes_motion": false
+  }
+ }
+}

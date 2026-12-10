@@ -42,9 +42,10 @@ AXES: tuple[str, str, str] = ("fwd", "left", "up")
 HML_JOINT_IDS: dict[str, int] = {"pelvis": 0, "left_foot": 10, "right_foot": 11, "left_elbow": 18, "right_elbow": 19,
                                  "left_wrist": 20, "right_wrist": 21}
 
-#: Executor kinds that generate nothing (no motion section allowed): a shipped clip, SONIC's planner walk, and a
-#: reference the orchestrator builds from the current pose (``rotate_wrist``).
-NOT_GENERATED_EXECUTORS = ("named_clip", "walk", "mechanical")
+#: Executor kinds that generate nothing (no motion section allowed): a shipped clip, SONIC's planner walk, a reference
+#: the orchestrator builds from the current pose (``rotate_wrist``), the engineered place, the return to the ready
+#: posture and one step from the measured walk-clip bank (``shift_stance``).
+NOT_GENERATED_EXECUTORS = ("named_clip", "walk", "mechanical", "engineered_place", "ready", "walk_bank_step")
 
 
 class Constraint(AHModel):
@@ -314,7 +315,9 @@ class SkillTarget(AHModel):
 
 
 class ExecutorRef(AHModel):
-    """Which executor kind runs the skill (orchestrator; registry of kinds arrives in M4) and its timing limits.
+    """Which executor kind runs the skill and its timing limits. API-2 dispatch reads ``kind`` and ``params`` from
+    here (``orchestrator.executors.kind_for_skill``, ticket G1); the kind must be registered in
+    ``orchestrator.executors``.
 
     Example:
         >>> ExecutorRef(kind="generated_reach").slow_down_range
@@ -340,19 +343,49 @@ class DetectorRef(AHModel):
 
 
 class AgentSemantics(AHModel):
-    """Planning predicates (filled when ``configs/skill_semantics.yaml`` merges in, ticket G1).
+    """What the agent may assume about a skill (ticket G1: the former ``configs/skill_semantics.yaml`` entry).
+
+    ``accepts_classes``: scene-graph ``class_name`` values the skill can target (``"*"`` = any; ``[]`` = the step takes
+    no object). ``requires`` / ``effects``: predicates of the closed vocabulary (the catalogue's top-level
+    ``predicates``); the LLM never authors them, the agent's validator executes them. ``arguments``: JSON-schema
+    properties of the skill's loop tool: the tool's only arguments for an object-less skill (``rotate_wrist``), optional
+    "how" choices next to ``object_id`` for an object skill (``place`` ``release_point``); ``{}`` = an object-less tool
+    with no arguments (``return_to_ready``), ``None`` = no argument block. ``arguments_required``: the tool schema's
+    ``required`` (``None`` = every argument; object-less skills only). ``deployment_only``: visible only when a
+    deployment enables the skill (``walk_to``), never through the ``all_skills`` profile.
 
     Example:
-        >>> AgentSemantics(requires=["hand_free"]).effects
-        []
+        >>> AgentSemantics(requires=["hand_free"]).effects, AgentSemantics().accepts_classes
+        ([], ['*'])
+        >>> AgentSemantics(accepts_classes=[], arguments={"side": {"type": "string"}}, arguments_required=["side"]).arguments_required
+        ['side']
+        >>> try:
+        ...     AgentSemantics(accepts_classes=["box"], arguments={"h": {"type": "number"}}, arguments_required=["h"])
+        ... except ValueError as e:
+        ...     "optional" in str(e)
+        True
     """
 
+    accepts_classes: list[str] = Field(default_factory=lambda: ["*"])
     requires: list[str] = Field(default_factory=list)
     effects: list[str] = Field(default_factory=list)
+    arguments: dict[str, dict[str, Any]] | None = None
+    arguments_required: list[str] | None = None
+    deployment_only: bool = False
+
+    @model_validator(mode="after")
+    def _arguments_consistent(self) -> AgentSemantics:
+        req = self.arguments_required
+        if req is not None and (self.arguments is None or not set(req) <= set(self.arguments)):
+            raise ValueError(f"'arguments_required' must name entries of 'arguments' (got {req})")
+        if req and self.accepts_classes:
+            raise ValueError("an object skill's 'arguments' are optional (no 'arguments_required')")
+        return self
 
 
 class AgentExposure(AHModel):
-    """How the agent sees the skill.
+    """How the agent sees the skill: ``enabled`` is the one switch for profile ``p0`` (planned / unsupported skills
+    cannot be enabled), ``description`` the tool text, ``required_arguments`` the request inputs (version-1 field).
 
     Example:
         >>> AgentExposure(enabled=True, description="press", required_arguments=["target_xyz"]).enabled

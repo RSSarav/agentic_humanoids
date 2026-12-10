@@ -1,7 +1,8 @@
 """API-3 for picks (082 NL tabletop pick, 083 ball-to-basket): perceivers + an ``InstructionRuntime`` over the pick runtime.
 
-``orchestrator.execute_instruction.execute_instruction`` runs unchanged: perceive -> replayed agent (pre-built outputs,
-no live LLM) -> ground (object id -> numeric target from the scene graph) -> API-2 per step. The executor calls
+``orchestrator.execute_instruction.execute_instruction`` runs unchanged: perceive -> agent (the provider named by the
+call's ``AgentCallConfig``, default ``replay``: pre-built outputs) -> ground (object id -> numeric target from the scene
+graph) -> API-2 per step. The executor calls
 ``orchestrator.execute_skill.execute_skill``, which dispatches ``PICK_SKILLS`` to :mod:`.execute` (registration), on an
 ``OrchestratorRuntime`` whose ``extra["pick"]`` is the :class:`~.execute.PickRuntime`; steps run without a simulator
 reset in between (the held object carries over from ``pick_side_table`` to ``place``).
@@ -13,9 +14,13 @@ Perceivers (``perceive() -> SceneGraph`` + ``tier``):
   the configured backend (``oracle`` by default; 082). Object metadata of the pick scene is added to the perception
   config in-process (perception's yaml lists the 065 objects only).
 
-Both set ``reachable`` with :func:`pick_reachable` (the pick skill walks up first, so reachability includes the approach).
-The agent registry is the ``all_skills`` profile; for the executed ball-to-basket the orchestrator's engineering
-``place`` is marked executable in-process (:func:`agent_registry`; ``place`` is not in ``skills.yaml``).
+Both set ``reachable`` with :func:`pick_reachable` (the pick skill walks up first, so reachability includes the approach);
+in the sort scene the buckets are reachable too (:func:`sort_bucket_ids`: they stand at M0a reach-map sites, chosen so
+``place`` reaches them from the sort stance, also beside or behind the pelvis where the pick band ends).
+The agent registry is the ``all_skills`` profile. ``place`` is a catalogue entry with status ``planned`` (plan-only for
+the plan-mode validator); the executed ball-to-basket and the sort run it with the orchestrator's engineered executor
+through the agent config ``executable_skills=[place]`` (``place_executable=True`` here; ``configs/pipeline_sort.yaml``
+for the sort), which leaves its status and every text the agent sees unchanged (ticket G1).
 
 Example (CPU fake runtime, replayed case ``multi_006`` = pick the red ball, place it in the basket). The kinematic fake
 walks exactly the reference distance, so the example selects walks by their reference displacement at gain 1.0; the
@@ -43,7 +48,6 @@ shipped ``approach.walk_select: calibrated`` and ``first_walk_gain`` model SONIC
 
 from __future__ import annotations
 
-import dataclasses
 from pathlib import Path
 from typing import Any
 
@@ -51,8 +55,9 @@ import numpy as np
 
 from agentic_humanoids.orchestrator.pick.execute import PickRuntime
 
-__all__ = ["GTPickPerceiver", "LiveTabletopPerceiver", "SortCameraPerceiver", "pick_reachable", "agent_registry",
-           "make_pick_instruction_runtime", "pick_perception_config", "sort_perception_config"]  # fmt: skip
+__all__ = ["GTPickPerceiver", "LiveTabletopPerceiver", "SortCameraPerceiver", "pick_reachable", "sort_bucket_ids",
+           "agent_overrides", "agent_registry", "make_pick_instruction_runtime", "pick_perception_config",
+           "sort_perception_config"]  # fmt: skip
 
 #: approach-inclusive pick reachability (robot_base): the pick skills walk up to the object first
 REACH_BAND = {"x": (0.0, 2.0), "y": (-0.60, 0.60), "z": (0.0, 1.20)}
@@ -69,8 +74,38 @@ def pick_reachable(centroid_rb) -> bool:
     return bool(all(REACH_BAND[k][0] <= c[i] <= REACH_BAND[k][1] for i, k in enumerate("xyz")))
 
 
-def _with_reach(graph: Any) -> Any:
-    objs = [o.model_copy(update={"reachable": pick_reachable(o.centroid)}) for o in graph.objects]
+def sort_bucket_ids(spec: Any) -> set[str]:
+    """Container ids of a sort scene (``spec.extras["sort"]`` set): buckets at M0a reach-map sites, placed so that
+    ``place`` reaches them from the sort stance. Empty for every other scene.
+
+    Example:
+        >>> from agentic_humanoids.orchestrator.pick.config import load_pick_config
+        >>> from agentic_humanoids.orchestrator.pick.scenes import task_scene
+        >>> sorted(sort_bucket_ids(task_scene(load_pick_config(), "t200_sort", layout=0)))
+        ['bucket_blue', 'bucket_green', 'bucket_red']
+        >>> sort_bucket_ids(task_scene(load_pick_config(), "t083", layout=0))
+        set()
+    """
+    ex = getattr(spec, "extras", None) or {}
+    return set(ex.get("containers") or {}) if ex.get("sort") else set()
+
+
+def _with_reach(graph: Any, spec: Any = None) -> Any:
+    """Every object's ``reachable`` = :func:`pick_reachable`, or True for a sort bucket (:func:`sort_bucket_ids` of
+    ``spec``; placed at reach-map sites) (approach-inclusive: the pick skills walk up first). This
+    deliberately replaces perception's 037 flag (``localize_tabletop``: the side-grasp point checked from one stance,
+    no walk), which would mark objects the pick reaches after its approach walk as unreachable; that flag stays in
+    ``LiveTabletopPerceiver.last_result.targets[<id>].reachable``.
+
+    Example:
+        >>> from agentic_humanoids.schemas.scene import SceneGraph, SceneObject
+        >>> o = SceneObject(object_id="c", class_name="cube", centroid=[1.1, 0, 0.9], extents=[0, 0, 0], distance_m=1.1,
+        ...                 bearing_deg=0, reachable=False)
+        >>> _with_reach(SceneGraph(stamp_s=0.0, objects=[o])).objects[0].reachable
+        True
+    """
+    placed = sort_bucket_ids(spec)
+    objs = [o.model_copy(update={"reachable": pick_reachable(o.centroid) or o.object_id in placed}) for o in graph.objects]
     return graph.model_copy(update={"objects": objs})
 
 
@@ -99,7 +134,7 @@ class GTPickPerceiver:
             >>> GTPickPerceiver.tier
             'gt (privileged simulator state)'
         """
-        return _with_reach(self.sim.ground_truth_scene_graph())
+        return _with_reach(self.sim.ground_truth_scene_graph(), getattr(self.sim, "spec", None))
 
 
 def pick_perception_config(spec: Any, backend: str = "oracle", overrides: list[str] | None = None) -> Any:
@@ -177,7 +212,7 @@ class LiveTabletopPerceiver:
         frame = self.grab_frame()
         r = localize_tabletop(frame, self.pcfg, self.backend)
         self.last_frame, self.last_result = frame, r
-        return _with_reach(r.scene_graph)
+        return _with_reach(r.scene_graph, self.sim.spec)
 
     def grab_frame(self) -> Any:
         """A fresh camera frame (render hold, grab; simulator truth kept in ``extra["sim_gt"]`` for evaluation only),
@@ -218,9 +253,12 @@ class SortCameraPerceiver:
 
     ``world_target(object_id)`` gives the skills the *perceived* world position (and box yaw) of a camera object from the
     last perception (``SkillToolEnv`` uses it instead of the simulator pose), or None for a fixture / unknown id.
-    :meth:`add_located` registers an object found by the agent's ``locate`` tool.
+    :meth:`add_located` registers an object found by the agent's ``locate`` tool: only its world position (+ class,
+    colour, yaw) is stored; every :meth:`perceive` rebuilds its scene object (robot_base centroid, distance, bearing,
+    ``reachable``) from that perception's pelvis. :meth:`forget_located` drops it once it is picked / placed
+    (``SkillToolEnv`` calls it), and :meth:`perceive` drops a located object the robot holds.
 
-    Example (no GPU: a stand-in camera perceiver)::
+    Example (GPU camera; ``tests/unit/test_perception_p1.py`` runs it with a stand-in camera)::
 
         p = SortCameraPerceiver(sim, sort_perception_config(spec, pcfg, "hsv_ransac"), ["basket"])
         g = p.perceive(); g.ids()               # ['bucket_blue', 'bucket_green', 'bucket_red', 'cube_blue', ...]
@@ -261,17 +299,45 @@ class SortCameraPerceiver:
         return self.camera.last_frame
 
     def perceive(self) -> Any:
-        """Camera objects + layout fixtures (+ located objects) as one SceneGraph (robot_base of the current pelvis).
+        """Camera objects + layout fixtures + located objects as one SceneGraph, all in the robot_base of this
+        perception's pelvis (the camera frame's; the simulator's when the camera has no frame). A located object the
+        robot holds is dropped; one the camera now reports under the same id is the camera's.
 
         Example: see the class docstring.
         """
         g = self.camera.perceive()
-        gt = _with_reach(self.sim.ground_truth_scene_graph())
+        gt = _with_reach(self.sim.ground_truth_scene_graph(), getattr(self.sim, "spec", None))
         fixtures = [o for o in gt.objects if o.class_name in self.fixture_classes]
         cam = [o for o in g.objects if o.class_name not in self.fixture_classes]
+        held = self.sim.attached() if callable(getattr(self.sim, "attached", None)) else None
+        if held in self.located:
+            self.forget_located(held)
         ids = {o.object_id for o in cam} | {o.object_id for o in fixtures}
-        loc = [d["scene_object"] for k, d in self.located.items() if k not in ids and d.get("scene_object") is not None]
-        return g.model_copy(update={"objects": [*cam, *fixtures, *loc]})
+        return g.model_copy(update={"objects": [*cam, *fixtures, *self._located_objects(ids, g.stamp_s)]})
+
+    def _located_objects(self, skip: set[str], stamp_s: float) -> list[Any]:
+        """Scene objects of the located entries (ids not in ``skip``), rebuilt from their world positions in the
+        robot_base of the current pelvis; ``reachable`` = :func:`pick_reachable`.
+
+        Example:
+            >>> from types import SimpleNamespace as NS
+            >>> from agentic_humanoids.frames import Pose
+            >>> p = SortCameraPerceiver(None, None, backend="oracle", camera=NS(last_frame=NS(robot=NS(pelvis_w=Pose([0.5, 0.0, 0.78])))))
+            >>> p.add_located("located_1", [1.1, 0.2, 0.9], class_name="object", color_name="blue")
+            >>> o = p._located_objects(set(), 0.0)[0]; o.centroid, o.distance_m, o.reachable
+            ([0.6, 0.2, 0.9], 0.6325, True)
+        """
+        todo = {k: d for k, d in self.located.items() if k not in skip}
+        if not todo:
+            return []
+        from agentic_humanoids.perception.localize import TargetEstimate
+        from agentic_humanoids.perception.scene_graph import build_scene_graph
+
+        frame = getattr(self.camera, "last_frame", None)
+        pelvis = frame.robot.pelvis_w if frame is not None else self.sim.pelvis_pose()
+        ests = [TargetEstimate(k, d["class_name"], np.asarray(d["pos_w"], float), None, d.get("color_name"), extents=np.zeros(3))
+                for k, d in todo.items()]  # fmt: skip
+        return list(_with_reach(build_scene_graph(ests, pelvis, stamp_s, reachability=False), getattr(self.sim, "spec", None)).objects)
 
     def world_target(self, object_id: str) -> dict[str, Any] | None:
         """Perceived world target of a camera / located object: ``{"pos", "yaw_rad", "source"}`` (None: not perceived).
@@ -290,17 +356,30 @@ class SortCameraPerceiver:
             return {"pos": [round(float(v), 5) for v in t.center_w], "yaw_rad": None if yaw is None else float(yaw),
                     "source": self.backend}  # fmt: skip
         d = self.located.get(object_id)
-        return None if d is None else {"pos": list(d["pos_w"]), "yaw_rad": None, "source": d.get("source", "locate")}
+        return None if d is None else {"pos": list(d["pos_w"]), "yaw_rad": d.get("yaw_rad"), "source": d.get("source", "locate")}
 
-    def add_located(self, object_id: str, pos_w, scene_object: Any = None, source: str = "locate") -> None:
-        """Register an object found by ``locate`` (world position; optional SceneObject for the next scene graphs).
+    def add_located(self, object_id: str, pos_w, *, class_name: str = "object", color_name: str | None = None,
+                    yaw_rad: float | None = None, source: str = "locate") -> None:  # fmt: skip
+        """Register an object found by ``locate``: its world position (+ class, colour, box yaw); the scene object is
+        rebuilt from the current pelvis at every :meth:`perceive`.
 
         Example:
             >>> p = SortCameraPerceiver(None, None, backend="oracle", camera=object())
-            >>> p.add_located("located_1", [0.6, 0.0, 0.9]); p.world_target("located_1")["pos"]
-            [0.6, 0.0, 0.9]
+            >>> p.add_located("located_1", [0.6, 0.0, 0.9]); p.world_target("located_1")
+            {'pos': [0.6, 0.0, 0.9], 'yaw_rad': None, 'source': 'locate'}
         """
-        self.located[object_id] = {"pos_w": [float(v) for v in pos_w], "scene_object": scene_object, "source": source}
+        self.located[object_id] = {"pos_w": [float(v) for v in pos_w], "class_name": class_name, "color_name": color_name,
+                                   "yaw_rad": None if yaw_rad is None else float(yaw_rad), "source": source}  # fmt: skip
+
+    def forget_located(self, object_id: str) -> None:
+        """Drop a located object (picked, placed or held: its stored position is stale); unknown ids are ignored.
+
+        Example:
+            >>> p = SortCameraPerceiver(None, None, backend="oracle", camera=object())
+            >>> p.add_located("located_1", [0.6, 0.0, 0.9]); p.forget_located("located_1"); p.world_target("located_1") is None
+            True
+        """
+        self.located.pop(object_id, None)
 
     def errors_mm(self) -> dict[str, float]:
         """Perceived vs simulator centre (mm) of the camera objects of the last frame (``LiveTabletopPerceiver``).
@@ -310,47 +389,61 @@ class SortCameraPerceiver:
         return self.camera.errors_mm()
 
 
-def agent_registry(place_executable: bool = False) -> Any:
-    """Agent registry ``all_skills``; with ``place_executable`` the orchestrator's engineering ``place`` (not in
-    ``skills.yaml``) is marked executable in-process so a pick -> place plan runs instead of stopping as plan-only.
+def agent_overrides(place_executable: bool = False) -> list[str]:
+    """Agent config overrides of a pick runtime: the ``all_skills`` profile, plus ``executable_skills=[place]`` when the
+    orchestrator's engineered ``place`` runs (a catalogue entry with status ``planned``; status and text unchanged).
 
     Example:
-        >>> agent_registry().get("place").executable, agent_registry(True).get("place").executable
-        (False, True)
+        >>> agent_overrides(), agent_overrides(True)
+        (['registry_profile=all_skills'], ['registry_profile=all_skills', 'executable_skills=[place]'])
+    """
+    return ["registry_profile=all_skills", *(["executable_skills=[place]"] if place_executable else [])]
+
+
+def agent_registry(place_executable: bool = False) -> Any:
+    """Agent registry of a pick runtime (:func:`agent_overrides` applied): ``all_skills``; ``place`` executable when
+    ``place_executable``, with its catalogue status and description (no in-process patch).
+
+    Example:
+        >>> r0, r1 = agent_registry(), agent_registry(True)
+        >>> r0.get("place").executable, r1.get("place").executable, r1.get("place").status
+        (False, True, 'planned')
     """
     from agentic_humanoids.agent import load_agent_registry
+    from agentic_humanoids.agent.config import load_agent_config
 
-    reg = load_agent_registry("all_skills")
-    if place_executable:
-        s = reg.skills["place"]
-        reg.skills["place"] = dataclasses.replace(s, in_registry=True, status="experimental",
-                                                  description=s.description + " (orchestrator.pick engineering place)")  # fmt: skip
-    return reg
+    cfg = load_agent_config(agent_overrides(place_executable))
+    return load_agent_registry(cfg.registry_profile).for_deployment(cfg.executable_skills, cfg.extra_accepts)
 
 
 def make_pick_instruction_runtime(prt: PickRuntime, perceiver: Any, *, runs_dir: str | Path | None = None, retry: Any = None,
                                   place_executable: bool = False, golden_dir: str | None = None) -> Any:  # fmt: skip
     """``InstructionRuntime`` whose executor is API-2 (``execute_skill`` -> pick dispatch) on the pick runtime.
 
+    The agent is the provider of each call's ``AgentCallConfig`` (default ``replay`` over the golden store, ``golden_dir``
+    when the call names none), with :func:`agent_overrides` (``all_skills``; ``place`` executable when
+    ``place_executable``) applied before the call's own ``overrides``.
+
     Example:
         >>> make_pick_instruction_runtime.__name__
         'make_pick_instruction_runtime'
     """
-    from agentic_humanoids.agent import AgentDriver, GoldenSet
-    from agentic_humanoids.agent.llm.replay import ReplayProvider
-    from agentic_humanoids.orchestrator.execute_instruction import InstructionRuntime
+    from agentic_humanoids.orchestrator.execute_instruction import InstructionRuntime, _default_driver
     from agentic_humanoids.orchestrator.execute_skill import OrchestratorRuntime, execute_skill
     from agentic_humanoids.orchestrator.retry import load_retry_policy
 
     orch = OrchestratorRuntime(sim=prt.sim, cfg=prt.ocfg, press_source=None, extra={"pick": prt})  # type: ignore[arg-type]
     rd = Path(runs_dir) if runs_dir is not None else None
-    reg = agent_registry(place_executable)
+    deploy = agent_overrides(place_executable)
 
     def ex(req, k: int):
         return execute_skill(req, orch, run_dir=None if rd is None else rd / f"step{k}_{req.skill_id}")
 
-    def driver(cfg: Any) -> Any:
-        return AgentDriver(ReplayProvider(store=GoldenSet.load(cfg.golden_dir or golden_dir)), registry=reg)
+    def driver(call: Any) -> Any:
+        upd: dict[str, Any] = {"overrides": [*deploy, *call.overrides]}
+        if call.provider == "replay" and golden_dir and not (call.golden_dir or call.cassette):
+            upd["golden_dir"] = golden_dir
+        return _default_driver(call.model_copy(update=upd))
 
     return InstructionRuntime(perceiver=perceiver, executor=ex, sim=prt.sim, retry=retry or load_retry_policy(["benchmark_mode=true"]),
                               runs_dir=rd, driver_factory=driver, timeouts_s=dict(prt.ocfg.state_timeouts_s), config=prt.ocfg)  # fmt: skip

@@ -40,7 +40,10 @@ def req(**options) -> SkillRequest:
 
 
 def test_registered_as_api2_skill_and_validated():
-    assert "rotate_wrist" in registered_skills()
+    from agentic_humanoids.orchestrator.executors import kind_for_skill
+
+    # G1: dispatched by its catalogue executor kind (configs/skills.yaml), no longer by the import-time override layer
+    assert kind_for_skill("rotate_wrist")[0].name == "mechanical"
     assert validate_request(req(side="right", axis="roll", angle_deg=90)) == ("rotate_wrist", None)
     for bad, reason in [({"side": "middle", "axis": "roll", "angle_deg": 1}, "bad_side"),
                         ({"side": "left", "axis": "spin", "angle_deg": 1}, "bad_axis"),
@@ -143,8 +146,8 @@ def test_angle_bound_has_one_source_the_agent_schema():
     from agentic_humanoids.agent.config import repo_root
     from agentic_humanoids.orchestrator.wrist import agent_angle_bound_deg
 
-    sem = yaml.safe_load((repo_root() / "configs" / "skill_semantics.yaml").read_text())
-    ang = sem["skills"]["rotate_wrist"]["arguments"]["angle_deg"]
+    cat = yaml.safe_load((repo_root() / "configs" / "skills.yaml").read_text())
+    ang = cat["skills"]["rotate_wrist"]["semantics"]["arguments"]["angle_deg"]
     assert (ang["minimum"], ang["maximum"]) == (-agent_angle_bound_deg(), agent_angle_bound_deg())
 
 

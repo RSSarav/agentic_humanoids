@@ -61,7 +61,7 @@ Agent source: **replay (pre-built outputs)**; no live LLM, no API key, no GPU. T
         + f"""
 
 Whole golden set: {n} cases, {bad} pipeline_expect mismatches.
-Rows 8 (`multi_001`) is the plan-only ball-to-basket case: ball on a table, `place` is not in skills.yaml, so it is validated and grounded but not executed (ABORTED, plan_only).
+Rows 8 (`multi_001`) is the plan-only ball-to-basket case: ball on a table, `place` is a planned catalogue entry, so it is validated and grounded but not executed (ABORTED, plan_only).
 
 Re-run: `.envs/sonic/bin/python scripts/agent/run_demo.py`
 Tests: `.envs/trajgen/bin/python -m pytest tests/unit/test_agent_*.py --doctest-modules src/agentic_humanoids/agent -q` (same with `.envs/sonic`)

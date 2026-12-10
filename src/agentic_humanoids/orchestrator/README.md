@@ -288,7 +288,11 @@ rt = pipe.runtime(); execute_instruction("Press the button and then dance", None
 `"package.module:factory"`), `perception.backend` (`gt` | `oracle` | `hybrid` | `learned` | `hsv_ransac`; anything but
 `gt` installs the live Isaac RTX torso camera, run under `AH_ISOLATE=bwrap`) and `motion.source` (`auto` | `bank` | `ik` |
 `api1`, live generation over HTTP). `scripts/orchestrator/run_full_pipeline.sh <gpu>` starts the API-1 service and runs
-`run_nl_demo.py` with `configs/pipeline_full.yaml`.
+`run_nl_demo.py` with `configs/pipeline_full.yaml`. `task` picks the runtime: `button` (default) or `pick` / `sort`
+(the pick runtime on a `configs/orchestrator_pick.yaml` task scene, `pick.task_id` default `t083` / `t200_sort`,
+`pick.layout`, `pick.overrides`; API-3 through `pick.instruction.make_pick_instruction_runtime`). `configs/pipeline_sort.yaml`
+is the sort in plan mode: the replayed (or live) agent returns one 6-step plan, with the sort's agent overrides
+(`executable_skills=[place]`, cube / bucket classes, `max_steps=10`).
 `ExecutionResult.metrics`: `success, mpjpe_l_mm, mpjpe_g_mm, ee_err_world_mm_at_contact, ee_err_pelvis_mm,
 min_ee_target_dist_mm, fell, duration_s` (+ `tracking_err_mm, depth_err_mm, lateral_err_mm, drift_mm, predicted_error_mm,
 pre_ik_error_mm, max_travel_mm, approach_iterations, warp_swaps, ee_err_true_mm_at_contact, depth_err_true_mm,
@@ -375,9 +379,9 @@ execute_skill(SkillRequest(skill_id="rotate_wrist", options={"side": "right", "a
 * **Attachment grasp (sim weld)**: while an object is held, the pick runtime's attach driver re-poses it on the palm every
   step. `still_attached` and `object_rel_rot_deg = 0` therefore hold **by construction**; they say the weld followed the
   palm, not that a hand held the object. Such results carry `provenance.extra.grasp_mode` = `attach (sim weld): ...`.
-* **Registration**: `register_rotate_wrist()` runs when `agentic_humanoids.orchestrator` is imported
-  (`skill_executors.register_skill_executor`, with `validate_rotate_wrist`); registry entry `pipeline: mechanical` in
-  `configs/skills.yaml`; agent loop tool `rotate_wrist(side, axis, angle_deg | target_deg)` (`agent/README.md`): the
+* **Registration**: since G1 API-2 runs it through its catalogue executor kind `mechanical` (`executors/builtin.py`:
+  `validate_rotate_wrist`, then `execute_rotate_wrist`); `register_rotate_wrist()` (the override layer) is no longer
+  called at import; legacy registry entry `pipeline: mechanical` in `configs/skills.yaml`; agent loop tool `rotate_wrist(side, axis, angle_deg | target_deg)` (`agent/README.md`): the
   absolute `target_deg` lets the agent pick an angle inside the reported `limits_deg` instead of a relative turn that
   the limit would cut short.
 * **Agent path** (`agent_env.py`, `SkillToolEnv`): the agent loop's `ToolEnv` backed by API-2. Each tool call becomes one
@@ -466,33 +470,38 @@ pick `cube_red` again from the basket: `grasp_window` once, then the robot fell 
 deg after 2 corrections), the return reached -1.4 deg (error 1.05 deg, no correction, `open_loop: true`).
 
 ## Executor kinds, `return_to_ready`, WorldState (plan M4; `executors/`, `world.py`)
-API-2 dispatch is data-driven: `configs/orchestrator_executors.yaml` maps a skill id to an executor KIND (with params),
-and `execute_skill` / `validate_request` look up, in order:
-1. the override layer: `skill_executors.register_skill_executor(skill_id, run, validate)` (unchanged; wins over a kind);
-2. the kind of the skill id (`executors.kind_for_skill`);
-3. the press path (`execute_skill._validate_press` / `_execute_press`) for every id not in the map: registry aliases,
-   `UNKNOWN_SKILL` for ids the 030 registry does not know and `INVALID_REQUEST` `skill_not_executable` for known ids API-2
-   cannot run are unchanged.
+API-2 dispatch is data-driven: the `executor` section (`kind`, `params`) of each `configs/skills.yaml` entry names the
+executor KIND that runs the skill (ticket G1; before it a second file, `configs/orchestrator_executors.yaml`, did), and
+`execute_skill` / `validate_request` look up, in order:
+1. the override layer: `skill_executors.register_skill_executor(skill_id, run, validate)` (unchanged; wins over a kind;
+   nothing registers there at import since G1);
+2. the catalogue kind of the skill id (`executors.kind_for_skill`, exact id);
+3. the press path (`execute_skill._validate_press` / `_execute_press`) for every id without an executor (`kick_ball`,
+   `sit`, aliases, unknown ids): registry aliases, `UNKNOWN_SKILL` for ids the registry does not know and
+   `INVALID_REQUEST` `skill_not_executable` for known ids API-2 cannot run are unchanged.
 
-**Which file decides the executor.** API-2 dispatch reads only `configs/orchestrator_executors.yaml` (and the override
-layer); the `executor.kind` of the M1 catalogue (`configs/skills.yaml`) is not read by the dispatch. The two are not
-reconciled yet; they differ for `reach` and `pick_top_table` (catalogue `generated_reach`, not mapped here: the press
-path, `reach` is `INVALID_REQUEST` `skill_not_executable`), `rotate_wrist` (catalogue `mechanical`, runs through the
-override layer), and `place` / `return_to_ready` (mapped here, not in the catalogue). `shift_stance` is in neither (override
-layer, `orchestrator/__init__.py`). `free_motion` (M3) agrees in both (`executor.kind: free_motion`). `test_orchestrator_executor_kinds.py::test_catalogue_vs_dispatch_kinds_known_differences`
-pins this list, so a new difference fails until it is written down here.
+**Which file decides the executor.** Only `configs/skills.yaml` (plus the override layer). Compared with main before
+G1 (pinned by `tests/unit/test_skill_catalogue_single_source.py` against a frozen snapshot): `rotate_wrist` and
+`shift_stance` run through their kinds `mechanical` / `walk_bank_step` instead of import-time override registrations
+(same validator and executor, so the same results; `why.executor` reads `mechanical` / `walk_bank_step` instead of
+`skill_executors:<id>`); `reach` and `pick_top_table` now carry their catalogue kind `generated_reach` without
+`params.grasp`, which is the same press path and the same `skill_not_executable` error; `return_to_ready`'s kind params
+are the ready numbers. Every other id dispatches and validates exactly as before. `free_motion` (M3) has its catalogue kind `free_motion`.
 
-| kind | runs | skills (yaml) |
+| kind | runs | skills (`configs/skills.yaml`) |
 |---|---|---|
 | `generated_reach` | the press path; with `params.grasp: true` the attachment-grasp pick (`pick.execute_pick_skill`) | `press_button`, `press_button_stand`, `pick_side_table`, `pick_ground` |
 | `engineered_place` | the closed-loop place (`pick.place_exec`) | `place` |
 | `walk` | `walk.execute_walk_skill` (finite target required, `missing_target`) | `walk_to` |
 | `named_clip` | `play_motion.execute_play_motion` | `play_motion` |
 | `ready` | `executors.ready.execute_return_to_ready` | `return_to_ready` |
+| `mechanical` | `wrist.execute_rotate_wrist` (validated first) | `rotate_wrist` |
+| `walk_bank_step` | `pick.shift_stance.execute_shift_stance` (validated first) | `shift_stance` |
 | `free_motion` | `executors.free_motion.execute_free_motion` (M3, text-only API-1 motion, `fall_guard`) | `free_motion` |
+| (`generated_reach`, no grasp) | the press path, which refuses them (`skill_not_executable`) | `reach`, `pick_top_table` |
 
 A new kind: `executors.register_executor_kind(ExecutorKind(name, needs_target, run, validate))` (an existing name needs
-`override=True`), then name it in the yaml. For a mapped skill whose kind is not registered `kind_for_skill` raises
+`override=True`), then name it in a catalogue entry. For a mapped skill whose kind is not registered `kind_for_skill` raises
 `KeyError` (config error); `execute_skill` returns it as an `ERROR` result (`INTERNAL`), with or without a UI event
 emitter. A kind that raises also becomes an `ERROR` result (never raises across the API).
 
@@ -505,8 +514,9 @@ reference (nothing executed yet) the pick runtime's pre-pick posture stands in f
 `execution.settle_pose` of `configs/orchestrator_pick.yaml`: frame 0 of a pick-bank clip, legs, waist, root height and
 the `reference_start` arms; see `pick/README.md` "Pre-pick posture and sort standoff"). While an object is held
 (`keep_held_arm`) the holding arm stays where it is. Metric `ready_arm_err_rad` (max
-|measured - ready| over the returned arm joints after the hold). It is not in `configs/skills.yaml` (nothing is
-generated). The agent can choose it: `configs/skill_semantics.yaml` defines it as a tool and the agent sort enables it
+|measured - ready| over the returned arm joints after the hold). Since G1 it is a `configs/skills.yaml` entry (executor
+kind `ready`, whose params are the numbers above; nothing is generated, `status: planned` kept for the agent's tool
+text). The agent can choose it: its `agent` + `semantics` define the tool and the agent sort enables it
 (`sort.agent.loop_set` in `configs/orchestrator_pick.yaml`); the scripted sort calls it after every cube.
 
 `schemas.WorldState` (golden `schemas/json/WorldState.json`): objects (pose, colour, `in_container`, `held_by`),
@@ -530,10 +540,10 @@ execute_skill(SkillRequest(skill_id="free_motion", options={"text": "a person wa
 * **Metrics**: `success`, `fell`, `duration_s`, `steps`, `mpjpe_l_mm` (root-relative MPJPE of this segment, SONIC's
   `mpjpe_l`), `mpjpe_g_mm`. `provenance.extra` holds the text, the API-1 request id / candidate and
   `prompt_fidelity: "not measured"`.
-* **Agent**: loop tool `free_motion(text)` (`configs/skill_semantics.yaml`, maxLength the single text bound), reached
+* **Agent**: loop tool `free_motion(text)` (`configs/skills.yaml` `free_motion.semantics`, maxLength the single text bound), reached
   through `SkillToolEnv.run_skill("free_motion", None, {"text": ...})`. Off in the plan profiles.
-* **Registration**: executor kind `free_motion` (`executors/builtin.py`), mapped in `configs/orchestrator_executors.yaml`
-  (`free_motion: {kind: free_motion}`), the same kind as the catalogue's `executor.kind`.
+* **Registration**: executor kind `free_motion` (`executors/builtin.py`), named by the catalogue entry's
+  `executor.kind` (`configs/skills.yaml`, the one source since G1).
 * **Isaac validation**: `scripts/orchestrator/run_free_motion.sh <gpu> <port>` (API-1 server + warm-up + Isaac job on
   the same GPU via `AH_GPU_SHARE`) runs `free_motion_run.py`: `validation.prompts` x `validation.seeds` through API-2 on
   the `t_sort_probe` scene (spawn 0.7 m further back than the pick runs, so whole-body motions clear the table), an
@@ -558,7 +568,16 @@ motion show the text) was not measured; look at the videos.
   request carries `options.target_yaw_rad` (the perceived box yaw). Each call records `target_source` and the pick's
   `target_error_mm` (perceived vs true centre; evaluation only, never shown to the model). `locate` / `inspect` serve
   the agent's perception tools (`perception.tools`), and `perception_calls` logs them with the error of each located
-  point vs the nearest true object (evaluation only).
+  point vs the nearest true object (evaluation only). `locate` takes ids in use and merge candidates from both the last
+  scene graph and the objects located before (two `locate` calls on different things give `located_1`, `located_2`).
+  `inspect` falls back to the whole frame for an object off the image (`data["crop"] = "frame_fallback"`, `crop_note`)
+  and returns any failure as a structured error (`INTERNAL` for a non-`AHError`). A successful pick of a located object,
+  or the place of a held one, calls the perceiver's `forget_located` (its stored position is stale).
+- `SortCameraPerceiver` stores only the world position (+ class, colour, yaw) of a located object (`add_located`) and
+  rebuilds its scene object (robot_base centroid, distance, bearing, `reachable`) from the pelvis of every new
+  perception; a located object the robot holds is dropped. `reachable` of every object is `pick_reachable`
+  (approach-inclusive: the pick walks up first); perception's 037 tabletop flag (side-grasp point from the current
+  stance, no walk) stays in `LiveTabletopPerceiver.last_result` and is not shown to the agent.
 - `pick.execute`: `options.target_yaw_rad` replaces the simulator yaw in the grasp plan (`extra.planned_yaw_source =
   "request"`); without it nothing changes.
 - `pick.instruction`: `sort_perception_config(spec, pcfg, backend)` (`sort.perception.set` of
@@ -585,8 +604,8 @@ orchestrator's emit points, all no-ops without an emitter:
 * `execute_skill` (API-2): `skill_start`, one `detector_status` per detector result in the `ExecutionResult`
   (`pick_detector` -> `pick`, `container_detector` -> `container` (the place success authority), `basket_detector` -> `basket` (the older inside-the-basket check), press `detector` -> `button`) and `skill_result`
   (status, typed error, failure mode, scalar metrics, `grasp_mode`, `why`: `executor` = the dispatch path that
-  ran (`executor_path(skill_id)`: `pick` / `walk` / `play_motion` / `ready` / `press` / `skill_executors:<id>`, read
-  from the same override layer and executor-kind map, `configs/orchestrator_executors.yaml`, that the dispatch uses),
+  ran (`executor_path(skill_id)`: `pick` / `walk` / `play_motion` / `ready` / `mechanical` / `walk_bank_step` / `press` / `skill_executors:<id>`, read
+  from the same override layer and catalogue executor kinds (`configs/skills.yaml`) that the dispatch uses),
   `motion_source` from API-1's provenance, `profiles` (API-1 profile / variant, pick profile),
   `files` (motion clip, telemetry, run folder), condition). Every `skill_start` gets its `skill_result`: an executor
   that raises gives an ERROR result, and a payload that cannot be built gives a minimal one (the failure is counted
@@ -703,11 +722,11 @@ and every retry is a `{"event": "retry", "attempt": k}` row in the state log. Pe
 | `sensor_calls.py` | `sensor_call` events (sensor reads inline in the chat): `sensor_call_fields` (any sensor), `camera_sensor_call` (image + masks + overlays), `scene_graph_sensor_call`, `perceiver_sensor_call`, `tabletop_objects`, `emit_sensor_call`, `run_folder_of`; config `configs/ui.yaml` `sensor_calls` |
 | `video.py` | run videos of the Isaac runtimes: `make_video_session`, `runtime_video` (opt-in, perception-safe), `RunVideoMixin` (`start_video` / `set_video_label` / `add_video_overlay` / `stop_video`; `video_frame_index()` and `video` start / stop UI events) |
 | `skill_executors.py` | registry of skill executors: a new skill plugs into API-2 / API-3 with `register_skill_executor` |
-| `pipeline.py` | `configs/pipeline.yaml` -> wired API-3 runtime: agent provider, perceiver (gt or live camera), motion source |
+| `pipeline.py` | `configs/pipeline.yaml` (`configs/pipeline_sort.yaml`) -> wired API-3 runtime: task (button / pick / sort), agent provider, perceiver (gt or live camera), motion source |
 | `live_perception.py` | API-3 perceiver on live Isaac RTX torso-camera frames (perception backends; bwrap); `make_c3p_runtime` (C3p: fiducial in view, capture retries, `orch.extra["c3p"]` handles) |
 | `fakes.py` | kinematic test double + synthetic press clip (CPU) |
 | `metrics.py` | press metrics, error decomposition, Wilson CI |
-| `execute_skill.py` | API-2 (dispatch: registered executors, then the executor kind of `configs/orchestrator_executors.yaml`, then the press path) |
+| `execute_skill.py` | API-2 (dispatch: registered executors, then the catalogue `executor.kind` of `configs/skills.yaml`, then the press path) |
 | `executors/` | executor-kind registry (`__init__.py`), built-in kinds (`builtin.py`), `return_to_ready` (`ready.py`), container lookup of `place` (`place.py`, `container_inner_aabb`) |
 | `world.py` | `world_state(sim, prev)`: `schemas.WorldState` from a pick runtime (gt); `containers_of(spec)` |
 | `pick/` | pick / place skills (`execute_pick_skill`, attachment grasp, `configs/orchestrator_pick.yaml`); own `pick/README.md` |
@@ -765,9 +784,9 @@ in the dwell / bound / switch off / deeper on the fake with backward drift; foot
 foot displacement; the real walk bank excludes bp_12's half step; eval requests: ambiguous motion-source words,
 API-1 candidate index).
 
-Executor kinds (M4): `tests/unit/test_orchestrator_executor_kinds.py` (yaml -> registered kinds, override layer wins,
+Executor kinds (M4, G1): `tests/unit/test_orchestrator_executor_kinds.py` (catalogue -> registered kinds, override layer wins,
 UNKNOWN_SKILL vs not-executable unchanged, kind exceptions -> ERROR, `return_to_ready` on the fake and without a
-simulator); WorldState / sort scene / scripted sort: `tests/unit/test_pick_sort_scene.py`.
+simulator), `tests/unit/test_skill_catalogue_single_source.py` (every kind from the catalogue; dispatch outcomes vs a frozen main snapshot); WorldState / sort scene / scripted sort: `tests/unit/test_pick_sort_scene.py`.
 
 `rotate_wrist`: `tests/unit/test_rotate_wrist.py` (reference holds the other joints, minimum jerk within the speed
 limit, MJCF clamp, no reset, relative / absolute targets, fall, ground fix once, `hold_from`, closed-loop correction,
@@ -778,12 +797,12 @@ loop calls reach API-2 verbatim, limit / unknown-object failures, grasp disclosu
 (Isaac: standing right roll +90 and back, and one agent-loop call, bounds from `standing_v2`).
 
 ## Extending this module
-- **New executor kind / remap a skill:** see "Executor kinds" above (`register_executor_kind` + `configs/orchestrator_executors.yaml`).
+- **New executor kind / remap a skill:** see "Executor kinds" above (`register_executor_kind` + the skill's `executor` in `configs/skills.yaml`).
 - **New skill:** write `run(req, runtime) -> ExecutionResult` (never raise; return structured `ErrorInfo`) and an optional
-  `validate(req) -> ErrorInfo | None`, then `skill_executors.register_skill_executor(skill_id, run, validate)`.
-  `validate_request` and `execute_skill` consult the registry before the built-in skills, so API-2, API-3 and the CLI
-  pick it up unchanged. For the agent to choose it, add it to `configs/skills.yaml` (and `configs/skill_semantics.yaml`
-  if it needs grounding rules; owned by agent/motiongen, request it there). Put tunables in a new
+  `validate(req) -> ErrorInfo | None`; register an executor kind for it (`executors.register_executor_kind`) and name the
+  kind in its `configs/skills.yaml` entry (`executor.kind`), which also carries what the agent sees (`agent`,
+  `semantics`). `skill_executors.register_skill_executor(skill_id, run, validate)` still works as an override layer
+  (plug-ins, tests): `validate_request` and `execute_skill` consult it before the kind. Put tunables in a new
   `configs/orchestrator_<skill>.yaml` with a pydantic model (pattern: `play_motion.py`).
 - **New condition:** add a preset to `conditions:` in `configs/orchestrator.yaml` (`closed_loop` + dotted `set:` overrides);
   no code change unless it needs a new switch.

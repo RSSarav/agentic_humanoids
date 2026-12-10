@@ -281,6 +281,8 @@ class SkillToolEnv:
         ok = res.status == ExecutionStatus.SUCCEEDED
         if ok and skill_id == "place" and held_before is not None:
             self.placed[held_before] = object_id or ""
+        if ok:  # a picked / placed located object is no longer where locate() saw it: drop its stored position
+            self._forget_located(object_id if skill_id.startswith("pick") else (held_before if skill_id == "place" else None))
         out = self._tool_result(res, ok)
         self.calls.append({**info, "status": res.status.value, "error": None if res.error is None else res.error.code.value,
                            "error_reason": None if res.error is None else (res.error.detail or {}).get("reason"),
@@ -314,9 +316,12 @@ class SkillToolEnv:
     def locate(self, phrase: str) -> ToolResult:
         """``locate(phrase)``: a fresh camera frame -> configured grounder -> mask + sensor depth -> 3D point
         (:func:`agentic_humanoids.perception.tools.locate`); a found object joins the perceiver's targets
-        (``add_located``) and the scene graph (``data["scene_object"]``).
+        (``add_located``: world position, class, colour, yaw; the perceiver rebuilds its scene object from the current
+        pelvis at every perception) and the returned scene graph entry (``data["scene_object"]``, this frame's pelvis).
+        Ids in use and the merge rule cover both the last scene graph and the objects located before.
 
-        Example: GPU only (camera); see ``tests/unit/test_perception_tools.py`` for the CPU path with a fake perceiver.
+        Example: GPU only (camera); see ``tests/unit/test_perception_p1.py`` for the CPU path with a fake perceiver
+        (two ``locate`` calls give ``located_1`` and ``located_2``).
         """
         import time
 
@@ -326,12 +331,16 @@ class SkillToolEnv:
             return ToolResult(ok=False, error_code="INVALID_REQUEST", message="locate needs a camera perceiver")
         t0 = time.time()
         frame = self.perceiver.fresh_frame()
-        known = {}
-        for o in (self.last_scene.objects if self.last_scene is not None else []):
+        known: dict[str, dict[str, Any]] = {}
+        scene_objs = self.last_scene.objects if self.last_scene is not None else []
+        for o in scene_objs:
             wt = self.perceiver.world_target(o.object_id)
             if wt is not None:
                 known[o.object_id] = {"class_name": o.class_name, "position_w": wt["pos"]}
-        taken = {o.object_id for o in (self.last_scene.objects if self.last_scene is not None else [])}
+        located = dict(getattr(self.perceiver, "located", None) or {})
+        for oid, d in located.items():  # located since the last perceive(): not in last_scene yet
+            known[oid] = {"class_name": d.get("class_name", "object"), "position_w": d["pos_w"]}
+        taken = {o.object_id for o in scene_objs} | set(located)
         r = locate(frame, phrase, self.perceiver.pcfg, known=known, taken=taken)
         rec = {"tool": "locate", "phrase": phrase, **{k: v for k, v in r.items() if not k.startswith("_")},
                "wall_s": round(time.time() - t0, 2)}  # fmt: skip
@@ -358,25 +367,29 @@ class SkillToolEnv:
 
         so = g.objects[0].model_copy(update={"reachable": pick_reachable(g.objects[0].centroid)})
         if not r.get("merged") and callable(getattr(self.perceiver, "add_located", None)):
-            self.perceiver.add_located(r["object_id"], r["position_w"], so, source=f"locate:{r['grounder']}")
+            self.perceiver.add_located(r["object_id"], r["position_w"], class_name=r["class_name"], color_name=r["color_name"],
+                                       yaw_rad=r.get("yaw_rad"), source=f"locate:{r['grounder']}")  # fmt: skip
         view = {"object_id": so.object_id, "class": so.class_name, "color": so.color_name, "centroid": list(so.centroid),
-                "reachable": so.reachable, "confidence": r["confidence"], "already_known": bool(r.get("merged"))}  # fmt: skip
+                "reachable": so.reachable, "confidence": r["confidence"], "already_known": bool(r.get("merged")),
+                "point": r.get("point")}  # fmt: skip
         found = {"object_id": so.object_id, "class_name": so.class_name, "color_name": so.color_name, "position_w": r["position_w"],
                  "xyz": [round(float(v), 4) for v in so.centroid], "score": r["confidence"], "box": r.get("bbox"),
-                 "box_source": "detector box"}  # fmt: skip
+                 "box_source": "detector box", "yaw_rad": r.get("yaw_rad")}  # fmt: skip
         self._sensor_call(lambda rd: camera_sensor_call(
             frame, "locate", [found], rd, backend=backend, request={"phrase": phrase},
             summary=f"{phrase!r} -> {so.object_id} (confidence {r['confidence']}, {r.get('mask_px')} mask px)",
             values={"grounder": r.get("grounder"), "mask_px": r.get("mask_px"), "n_points": r.get("n_points"),
-                    "already_known": bool(r.get("merged"))}, duration_s=time.time() - t0))  # fmt: skip
+                    "point": r.get("point"), "already_known": bool(r.get("merged"))}, duration_s=time.time() - t0))  # fmt: skip
         return ToolResult(ok=True, message=f"located {so.object_id}", data={"object": view,
                                                                               "scene_object": so.model_dump(mode="json", by_alias=True)})
 
     def inspect(self, object_id: str, question: str) -> ToolResult:
         """``inspect(object_id, question)``: the VLM answers yes / no / unsure about a crop of a fresh camera frame around
-        the object (perceived position; a layout fixture's position) - no coordinates come back.
+        the object (perceived position; a layout fixture's position) - no coordinates come back. An object without a
+        position, behind the camera or off the image is inspected on the whole frame (``data["crop"]`` =
+        ``frame_fallback``, ``data["crop_note"]`` says why). Any failure (camera, VLM) is a structured error.
 
-        Example: GPU + VLM only; see ``tests/unit/test_perception_tools.py`` for the CPU path with fakes.
+        Example: GPU + VLM only; see ``tests/unit/test_perception_p1.py`` for the CPU path with fakes.
         """
         import time
 
@@ -385,12 +398,16 @@ class SkillToolEnv:
         if "inspect" not in self.perception_tool_names():
             return ToolResult(ok=False, error_code="INVALID_REQUEST", message="inspect needs a camera perceiver and a VLM")
         t0 = time.time()
-        pos, _, _ = self._target(object_id)
-        frame = self.perceiver.fresh_frame()
         try:
+            pos, _, _ = self._target(object_id)
+            frame = self.perceiver.fresh_frame()
             r = inspect(frame, question, pos, self.perceiver.pcfg, vlm=self.vlm)
         except AHError as e:
             return ToolResult(ok=False, error_code=e.info.code.value, message=e.info.message[:300])
+        except Exception as e:  # noqa: BLE001  (a tool call never raises into the agent loop)
+            self.perception_calls.append({"tool": "inspect", "object_id": object_id, "question": question,
+                                          "error": f"{type(e).__name__}: {e}"[:300], "wall_s": round(time.time() - t0, 2)})  # fmt: skip
+            return ToolResult(ok=False, error_code="INTERNAL", message=f"inspect failed: {type(e).__name__}: {e}"[:300])
         png = r.pop("_png", None)
         if png is not None and self.run_dir is not None:
             d = self.run_dir / "inspect"
@@ -398,15 +415,33 @@ class SkillToolEnv:
             (d / f"inspect{len(self.perception_calls)}.png").write_bytes(png)
         self.perception_calls.append({"tool": "inspect", "object_id": object_id, "question": question, **r,
                                       "wall_s": round(time.time() - t0, 2)})  # fmt: skip
-        crop = {"object_id": object_id, "position_w": pos, "box": r.get("crop_px"), "box_source": "crop sent to the VLM"}
+        note = f" ({r['crop_note']})" if r.get("crop_note") else ""
+        crop = {"object_id": object_id, "position_w": pos, "box": r.get("crop_px"),
+                "box_source": f"crop sent to the VLM ({r.get('crop') or 'object'})"}  # fmt: skip
         self._sensor_call(lambda rd: camera_sensor_call(
             frame, "inspect", [crop], rd, backend=f"vlm:{r.get('model')}", request={"object_id": object_id, "question": question},
-            summary=f"{r['answer']}: {r['reason']}"[:200], values={"answer": r["answer"], "reason": r["reason"], "model": r.get("model")},
-            duration_s=time.time() - t0))  # fmt: skip
-        return ToolResult(ok=True, message=f"{r['answer']}: {r['reason']}"[:300],
-                          data={"answer": r["answer"], "reason": r["reason"], "model": r["model"]})
+            summary=f"{r['answer']}: {r['reason']}{note}"[:200],
+            values={"answer": r["answer"], "reason": r["reason"], "model": r.get("model"), "crop": r.get("crop"),
+                    **({"crop_note": r["crop_note"]} if r.get("crop_note") else {})}, duration_s=time.time() - t0))  # fmt: skip
+        return ToolResult(ok=True, message=f"{r['answer']}: {r['reason']}{note}"[:300],
+                          data={"answer": r["answer"], "reason": r["reason"], "model": r["model"], "crop": r.get("crop"),
+                                **({"crop_note": r["crop_note"]} if r.get("crop_note") else {})})  # fmt: skip
 
     # --- internals -----------------------------------------------------------------------------------------------
+    def _forget_located(self, object_id: str | None) -> None:
+        """Drop a located object's stored position from the perceiver (``forget_located``), if it has one.
+
+        Example:
+            >>> class P:
+            ...     located = {"located_1": {}}
+            ...     def forget_located(self, oid): self.located.pop(oid, None)
+            >>> e = SkillToolEnv.__new__(SkillToolEnv); e.perceiver = P(); e._forget_located("located_1"); e.perceiver.located
+            {}
+        """
+        f = getattr(self.perceiver, "forget_located", None)
+        if object_id and callable(f):
+            f(object_id)
+
     def _target(self, object_id: str) -> tuple[list[float] | None, float | None, str | None]:
         """``(world position, yaw or None, source)`` of an object skill's target: a camera perceiver's perceived target,
         a layout fixture, or (gt perceiver) the simulator; ``(None, None, "not_perceived")`` for a camera object the

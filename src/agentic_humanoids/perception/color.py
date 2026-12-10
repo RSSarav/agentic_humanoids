@@ -13,6 +13,7 @@ Example:
 from __future__ import annotations
 
 import colorsys
+from typing import Any
 
 import numpy as np
 
@@ -44,10 +45,11 @@ def color_name(pixels) -> str | None:
     return "red"
 
 
-def dominant_color_name(pixels, min_sat: float = 0.15, min_val: float = 0.15, min_frac: float = 0.2) -> str | None:
+def dominant_color_name(pixels, cc: Any = None) -> str | None:
     """Colour name of an object instance (P1 multi-instance ids): the median hue of its *saturated* pixels
-    (s >= ``min_sat``, v >= ``min_val``) when they are at least ``min_frac`` of the mask, else :func:`color_name` of all
-    pixels. A lit top face of a blue cube is pale (s < 0.25) and reads ``white`` in the plain median.
+    (s >= ``cc.min_sat``, v >= ``cc.min_val``) when they are at least ``cc.min_frac`` of the mask, else :func:`color_name`
+    of all pixels. A lit top face of a blue cube is pale (s < 0.25) and reads ``white`` in the plain median. ``cc`` =
+    ``perception.config.InstanceColorConfig`` (``configs/perception.yaml: learned.instance_color``; None: its defaults).
 
     Example:
         >>> px = np.array([[180, 205, 235]] * 6 + [[40, 70, 200]] * 4, np.uint8)   # pale top face + saturated side
@@ -56,14 +58,18 @@ def dominant_color_name(pixels, min_sat: float = 0.15, min_val: float = 0.15, mi
         >>> dominant_color_name(np.array([[128, 128, 130]], np.uint8))
         'grey'
     """
+    if cc is None:
+        from agentic_humanoids.perception.config import InstanceColorConfig
+
+        cc = InstanceColorConfig()
     p = np.asarray(pixels).reshape(-1, 3)
     if len(p) == 0:
         return None
     f = p.astype(np.float64) / 255.0
     mx, mn = f.max(axis=1), f.min(axis=1)
     sat = np.where(mx > 0, (mx - mn) / np.maximum(mx, 1e-9), 0.0)
-    keep = (sat >= min_sat) & (mx >= min_val)
-    if keep.sum() < max(1, min_frac * len(p)):
+    keep = (sat >= cc.min_sat) & (mx >= cc.min_val)
+    if keep.sum() < max(1, cc.min_frac * len(p)):
         return color_name(p)
     q = p[keep]
     r, g, b = (np.median(q, axis=0) / 255.0).tolist()
