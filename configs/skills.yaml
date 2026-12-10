@@ -191,7 +191,7 @@ skills:
 
   pick_side_table:
     status: experimental
-    status_reason: "038 side grasp: variant stand (stand-in-place + arm IK, main table mode) or approach (walk-up, Pick_sim; drift ablation); auto = stand when reachable standing; needs physics evidence (061); grasp is an attachment abstraction by default (grasp.mode: physics = articulated Dex3 finger grasp, opt-in, wave6; disclosed per result)"
+    status_reason: "038 side grasp: variant stand (stand-in-place + arm IK, main table mode) or approach (walk-up, Pick_sim; drift ablation); auto = stand when reachable standing; needs physics evidence (061); grasp is an attachment abstraction"
     upstream_source: "wrist_text_hold (text_control_example.py:1173); TrajGen/sample/Pick_sim"
     aliases: [pick up the cup, grab the cup]
     target:
