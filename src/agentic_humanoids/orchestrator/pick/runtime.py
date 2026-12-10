@@ -149,6 +149,23 @@ class PickRuntimeBase:
         self._step, self._seg = 0, -1
         self._prev_palm: np.ndarray | None = None
 
+    def settle_motion(self) -> CanonicalMotion:
+        """The pose held before any motion has executed (``execution.settle_pose`` of ``self.pcfg``, :mod:`.posture`;
+        computed once per runtime; no ``pcfg`` -> standing). ``return_to_ready`` without a reference uses it too.
+
+        Example:
+            >>> from agentic_humanoids.orchestrator.pick.config import load_pick_config
+            >>> b = PickRuntimeBase(); b.pcfg = load_pick_config(["execution.settle_pose=standing"])
+            >>> b.settle_motion().provenance["source"], float(abs(b.settle_motion().q).max())
+            ('CanonicalMotion.standing', 0.0)
+        """
+        m = getattr(self, "_settle", None)
+        if m is None:
+            from agentic_humanoids.orchestrator.pick.posture import settle_reference
+
+            m = self._settle = settle_reference(getattr(self, "pcfg", None))
+        return m
+
     def _window_reset(self) -> None:
         self.window_open, self._win_open_step, self._win_release_step = False, None, None
         if not hasattr(self, "events"):
@@ -507,13 +524,14 @@ class IsaacPickRuntime(RunVideoMixin, PickRuntimeBase):
         return s
 
     def _static(self, seconds: float) -> CanonicalMotion:
-        src = self._last_motion or CanonicalMotion.standing(2)
+        src = self._last_motion or self.settle_motion()  # nothing executed yet: the pre-pick posture (execution.settle_pose)
         n = max(2, int(round(seconds * src.fps)) + 1)
         return CanonicalMotion(q=np.repeat(src.q[-1:], n, 0), root_pos=np.repeat(src.root_pos[-1:], n, 0),
                                root_quat=np.repeat(src.root_quat[-1:], n, 0), fps=src.fps)  # fmt: skip
 
     def hold(self, seconds: float, name: str = "hold") -> SegmentResult:
-        """Track a static pose (last executed frame, else standing) for ``seconds``; the window state is kept.
+        """Track a static pose (last executed frame, else :meth:`settle_motion` = the pre-pick posture of
+        ``execution.settle_pose``) for ``seconds``; the window state is kept.
 
         Example (GPU)::
 
