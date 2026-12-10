@@ -115,7 +115,7 @@ def test_identical_retry_is_rejected_and_a_changed_one_runs():
     r = chain_execution_result(SkillRequest(skill_id="pick_side_table", object_id="cube"), out2, 0.0)
     assert r.status.value == "ERROR" and r.error.detail["reason"] == "identical_retry"
     out3, _ = _run(w, guard=g, aim_dy_cm=-5.0)  # aim offset changes the target: admitted
-    assert out3["failed"] is None or out3["failed"]["reason"] != "identical_retry"
+    assert out3["failed"] is None or out3["failed"].get("reason") != "identical_retry"
 
 
 def test_replan_budget_and_escalation():
