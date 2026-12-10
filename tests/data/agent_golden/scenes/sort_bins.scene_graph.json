@@ -8,7 +8,7 @@
    "class": "basket",
    "color_name": "red",
    "centroid": [
-    0.11650000000000005,
+    0.3965000000000001,
     -0.4347,
     0.581
    ],
@@ -18,8 +18,8 @@
     0.16199999999999998
    ],
    "normal": null,
-   "distance_m": 0.4500403759664237,
-   "bearing_deg": -74.99723479007137,
+   "distance_m": 0.588367521197423,
+   "bearing_deg": -47.63132796694929,
    "reachable": true,
    "visible_fraction": 1.0
   },
@@ -28,7 +28,7 @@
    "class": "basket",
    "color_name": "green",
    "centroid": [
-    -0.2,
+    0.08000000000000002,
     0.3464,
     0.381
    ],
@@ -38,8 +38,8 @@
     0.16199999999999998
    ],
    "normal": null,
-   "distance_m": 0.39999119990319787,
-   "bearing_deg": 120.00072778082736,
+   "distance_m": 0.3555178757812327,
+   "bearing_deg": 76.99571955840061,
    "reachable": true,
    "visible_fraction": 1.0
   },
@@ -48,7 +48,7 @@
    "class": "basket",
    "color_name": "blue",
    "centroid": [
-    0.11650000000000005,
+    0.3965000000000001,
     0.4347,
     0.581
    ],
@@ -58,8 +58,8 @@
     0.16199999999999998
    ],
    "normal": null,
-   "distance_m": 0.4500403759664237,
-   "bearing_deg": 74.99723479007137,
+   "distance_m": 0.588367521197423,
+   "bearing_deg": 47.63132796694929,
    "reachable": true,
    "visible_fraction": 1.0
   },
@@ -68,7 +68,7 @@
    "class": "cube",
    "color_name": "red",
    "centroid": [
-    0.33319907327301546,
+    0.6131990732730155,
     -0.12376979365903992,
     0.911
    ],
@@ -78,8 +78,8 @@
     0.1
    ],
    "normal": null,
-   "distance_m": 0.35544420694730366,
-   "bearing_deg": -20.37796712876914,
+   "distance_m": 0.6255653964896767,
+   "bearing_deg": -11.411417939152427,
    "reachable": true,
    "visible_fraction": 1.0
   },
@@ -88,7 +88,7 @@
    "class": "cube",
    "color_name": "green",
    "centroid": [
-    0.3341088506196437,
+    0.6141088506196437,
     0.1976978671376387,
     0.911
    ],
@@ -98,8 +98,8 @@
     0.1
    ],
    "normal": null,
-   "distance_m": 0.38821794231224144,
-   "bearing_deg": 30.613521970253835,
+   "distance_m": 0.6451465934810098,
+   "bearing_deg": 17.84473897844738,
    "reachable": true,
    "visible_fraction": 1.0
   },
@@ -108,7 +108,7 @@
    "class": "cube",
    "color_name": "blue",
    "centroid": [
-    0.31549582906585594,
+    0.595495829065856,
     0.05533175598000681,
     0.911
    ],
@@ -118,8 +118,8 @@
     0.1
    ],
    "normal": null,
-   "distance_m": 0.32031113214776474,
-   "bearing_deg": 9.947386746978024,
+   "distance_m": 0.5980609380779371,
+   "bearing_deg": 5.308516511049995,
    "reachable": true,
    "visible_fraction": 1.0
   }
