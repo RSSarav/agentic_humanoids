@@ -131,7 +131,7 @@ def resolve_params(entry: Any, args: dict[str, Any] | None = None, overrides: di
         >>> from agentic_humanoids.library.schema import default_library
         >>> e = default_library().entries["detect"]
         >>> resolve_params(e, {"phrase": "cup", "colour": "red"})
-        ({'max_n': 3, 'min_score': 0.1, 'phrase': 'cup'}, [], ['colour'])
+        ({'max_n': 3, 'min_score': 0.1, 'model': 'owlv2', 'nms_iou': 0.5, 'max_instances': 6, 'phrase': 'cup'}, [], ['colour'])
         >>> resolve_params(e, {"phrase": "cup"}, {"min_score": 0.3})[0]["min_score"]
         0.3
         >>> resolve_params(e, {"phrase": "cup"}, {"min_score": 1.5})[1], resolve_params(e, {"phrase": "cup"}, {"phrase": "x"})[1]
