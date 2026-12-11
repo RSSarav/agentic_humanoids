@@ -19,6 +19,8 @@ from pathlib import Path
 
 import numpy as np
 
+REPO = Path(__file__).resolve().parents[2]
+
 
 def table(path: Path) -> tuple[list[str], np.ndarray]:
     """Header and float rows of a log CSV (rows of another width are dropped)."""
@@ -35,12 +37,42 @@ def table(path: Path) -> tuple[list[str], np.ndarray]:
     return head, np.asarray(rows, float).reshape(-1, len(head))
 
 
+def inspire_hands(m, pose: str | None = None):
+    """Hide the upstream model's Dex3 hand geoms and return a function that draws the Inspire hand instead: its
+    bounding box in the wrist-yaw frame for finger pose ``pose`` (default: ``sim.pose``) from
+    ``configs/real/inspire_hand_model.yaml`` (the right hand is the left one mirrored in y). A box, not the hand's
+    mesh: the repository has the hand's dimensions, not its geometry files."""
+    import mujoco
+    import yaml
+
+    hm = yaml.safe_load((REPO / "configs/real/inspire_hand_model.yaml").read_text())
+    p = hm["hands"]["left"]["poses"][pose or hm["sim"]["pose"]]
+    lo, hi = np.asarray(p["box_min_m"], float), np.asarray(p["box_max_m"], float)
+    for g in range(m.ngeom):
+        if "_hand_" in (mujoco.mj_id2name(m, mujoco.mjtObj.mjOBJ_BODY, m.geom_bodyid[g]) or ""):
+            m.geom_rgba[g, 3] = 0.0
+    wrists = {s: mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_BODY, f"{s}_wrist_yaw_link") for s in ("left", "right")}
+
+    def draw(scn, d) -> None:
+        for side, b in wrists.items():
+            c = 0.5 * (lo + hi) * np.array([1.0, 1.0 if side == "left" else -1.0, 1.0])
+            R = d.xmat[b].reshape(3, 3)
+            g = scn.geoms[scn.ngeom]
+            mujoco.mjv_initGeom(g, mujoco.mjtGeom.mjGEOM_BOX, 0.5 * (hi - lo), d.xpos[b] + R @ c, R.reshape(9),
+                                np.array([0.15, 0.15, 0.17, 1.0], np.float32))  # fmt: skip
+            scn.ngeom += 1
+
+    return draw
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("run_dir")
     ap.add_argument("--speed", type=float, default=2.0)
     ap.add_argument("--fps", type=int, default=25)
     ap.add_argument("--size", default="640x480")
+    ap.add_argument("--hand-pose", default="dex3", help="dex3: the hands the sim collided with (default); or a pose of "
+                    "configs/real/inspire_hand_model.yaml (open, closed): the Inspire hand's box drawn instead")
     a = ap.parse_args()
     import mujoco
 
@@ -50,6 +82,7 @@ def main() -> int:
     W, H = (int(v) for v in a.size.split("x"))
     m.vis.global_.offwidth, m.vis.global_.offheight = max(W, m.vis.global_.offwidth), max(H, m.vis.global_.offheight)
     ren = mujoco.Renderer(m, H, W)
+    hands = inspire_hands(m, a.hand_pose) if a.hand_pose != "dex3" else (lambda scn, d: None)
     names = json.loads((run / "sim" / "state.csv.joints.json").read_text())
     qadr = [int(m.jnt_qposadr[mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_JOINT, n)]) for n in names]
     _, st = table(run / "sim" / "state.csv")
@@ -74,6 +107,7 @@ def main() -> int:
             d.qpos[adr:adr + 7] = o[c:c + 7]
         mujoco.mj_forward(m, d)
         ren.update_scene(d, cam)
+        hands(ren.scene, d)
         g = ren.scene.geoms[ren.scene.ngeom]
         mujoco.mjv_initGeom(g, mujoco.mjtGeom.mjGEOM_CYLINDER, np.array([0.12, 0.004, 0.0]), np.array([marker[0], marker[1], 0.004]),
                             np.eye(3).reshape(9), np.array([1.0, 0.85, 0.1, 1.0], np.float32))  # fmt: skip
