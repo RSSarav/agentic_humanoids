@@ -4,8 +4,10 @@
 tools) and a short per-turn prompt (:class:`BrainPrompt`: task, plan-graph status, current node, scene as text, the
 bounded history of step feedback (R3 Inner Monologue / R10), the last structured failure (R6 REFLECT), budgets) to an
 ``agent.llm.backends`` backend's ``ask_text`` (the same protocol as ``real.claude_agent``), and parses the reply
-``{"tool": ..., "args": {...}, "reasoning": ...}`` into a :class:`ToolCall`. Claude never gets images here: the
-perception track turns views into text (``Perceiver.hypotheses`` / ``visual_diff``).
+``{"tool": ..., "args": {...}, "reasoning": ...}`` into a :class:`ToolCall`. The decision turns are text only. The
+FIRST LOOK at the head-camera view happens in ``Perceiver.hypotheses`` (perceive track: Claude through ``ask_image``
+ranks likely locations with the image once per object, then text; R10 CaP-X), and its ranked hypotheses reach this
+turn as text ("camera suggests: ..."); later views come as ``visual_diff`` text.
 
 :class:`ScriptedBrain` replays scripted calls for tests and records every prompt it was shown.
 

@@ -249,6 +249,89 @@ def test_auto_advance_runs_complete_nodes_without_claude(tmp_path):
 
 
 # ------------------------------------------------------------------------------------------------ Claude protocol
+# ------------------------------------------------------------------------------------------------ review fixes
+def test_recovery_edges_cannot_turn_a_failed_gate_into_done():
+    from agentic_humanoids.taskloop.interfaces import TaskGraph, static_check
+
+    to_end = {**REACH_NODE, "recovery": [{"on": "any", "goto": "end", "max_times": 1}]}
+    grip = {"id": "grip", "tool": "hand", "inputs": {"hand": "right", "action": "grasp"}, "gate": "C4_closure"}
+    skip = {**FIND, "recovery": [{"on": "any", "goto": "grip", "max_times": 1}]}
+    codes = lambda *n: [i.code for i in static_check(TaskGraph.model_validate({"task": "t", "nodes": list(n)}))]  # noqa: E731
+    assert "BAD_RECOVERY" in codes(FIND, to_end, END)
+    assert "RECOVERY_SKIPS_GATE" in codes(skip, REACH_NODE, grip, END)
+    assert codes(FIND, REACH_NODE, END) == []
+
+
+def test_dc_motion_refuses_walk_explore_kinds_and_bare_targets(tmp_path):
+    from agentic_humanoids.taskloop.interfaces import SubtaskNode, validate_tool_call
+    from agentic_humanoids.taskloop.steps import Steps
+
+    assert validate_tool_call("dc_motion", {"text": "walk 3 meters forward", "kind": "walk"})          # not in the enum
+    st = Steps(fakes.FakePerceiver(), fakes.FakeStateReader(), fakes.FakeMotionGenerator(), fakes.FakeExecutor(), None)
+    n = SubtaskNode(id="m", tool="dc_motion", gate="motion_done")
+    r = asyncio.run(st.dc_motion(None, n, {"text": "walk 3 meters forward", "kind": "walk"}))
+    assert r.failure.failure_code == "USE_WALK_OR_EXPLORE_TOOL" and st.d.generator.calls == []
+    r = asyncio.run(st.dc_motion(None, n, {"text": "reach there", "kind": "reach", "hand": "right", "target_rb": [0.4, -0.1, 0.8]}))
+    assert r.failure.failure_code == "NEEDS_PERCEIVED_OBJECT" and st.d.generator.calls == []
+
+
+def test_c2_gate_of_another_object_does_not_reuse_the_last_reach(tmp_path):
+    out, loop, brain, ex, gen, _ = run_loop(tmp_path, [plan(FIND, REACH_NODE, END), CALL("locate"), CALL("dc_motion"), CALL("done")],
+                                            xs=[PRE_X])  # fmt: skip
+    assert out.status == "done"
+    from agentic_humanoids.taskloop.interfaces import SubtaskNode
+
+    n = SubtaskNode(id="c", tool="dc_motion", inputs={"object": "mug", "hand": "right"}, gate="C2_pregrasp")
+    r = asyncio.run(loop.steps.eval_gate(None, "dc_motion", n, "C2_pregrasp", "mug", None, "x"))
+    assert not r.ok and r.failure.failure_code == "NO_REACH"
+
+
+def test_not_reperceived_after_a_reach_never_corrects_from_the_stale_target(tmp_path):
+    per = fakes.FakePerceiver({"bottle": [BOTTLE, None]})              # the hand hides the bottle after the reach
+    out, loop, brain, ex, gen, _ = run_loop(tmp_path, [plan(FIND, REACH_NODE, END), CALL("locate"), CALL("dc_motion"),
+                                                       CALL("report_infeasible", reason="x")], perceiver=per, xs=[0.3, PRE_X - 0.05])  # fmt: skip
+    assert gen_tools(gen) == ["feasibility", "generate"] and len(ex.calls) == 1        # no ik_correct, no regenerate
+    assert "TARGET_NOT_REPERCEIVED" in brain.prompts[-1].user
+    ok, *_r = run_loop(tmp_path / "b", [plan(FIND, REACH_NODE, END), CALL("locate"), CALL("dc_motion"), CALL("done")],
+                       perceiver=fakes.FakePerceiver({"bottle": [BOTTLE, None]}), xs=[PRE_X])  # fmt: skip
+    assert ok.status == "done"                                                          # a stale target may confirm a pass
+    two = BOTTLE.model_copy(update={"confidence": 0.62, "second_score": 0.58, "n_candidates": 2})
+    out, loop, brain, ex, gen, _ = run_loop(tmp_path / "c", [plan(FIND, REACH_NODE, END), CALL("locate"), CALL("dc_motion"),
+                                                             CALL("report_infeasible", reason="x")],
+                                            perceiver=fakes.FakePerceiver({"bottle": [BOTTLE, two]}), xs=[0.3, PRE_X - 0.05])  # fmt: skip
+    assert gen_tools(gen) == ["feasibility", "generate"] and brain.prompts[-1].allowed == ["ask_user", "report_infeasible"]
+
+
+def test_failed_explore_moves_count_and_identical_ones_are_refused(tmp_path):
+    ex = fakes.FakeExecutor(breach=MonitorBreach(monitor="tilt", value=15.0, threshold=12.0, t_s=0.5))
+    search = {"id": "search", "tool": "explore", "inputs": {"object": "bottle"}, "gate": "explore_found"}
+    mv = CALL("explore", hypotheses=[{"where": "behind me", "reason": "x", "likelihood": 0.5}], move={"kind": "back", "magnitude": 0.3})
+    out, loop, brain, ex, gen, _ = run_loop(tmp_path, [plan(search, REACH_NODE, END), mv, mv, CALL("report_infeasible", reason="x")],
+                                            perceiver=fakes.FakePerceiver({"bottle": [None]}), ex=ex)  # fmt: skip
+    assert loop.steps.explore_disp["bottle"] == pytest.approx(0.3) and len(loop.steps.explore_steps["bottle"]) == 1
+    assert len([c for c in gen.calls if c["tool"] == "generate"]) == 1 and "IDENTICAL_RETRY" in brain.prompts[3].user
+
+
+def test_identical_hand_retry_is_refused(tmp_path):
+    grip = {"id": "grip", "tool": "hand", "inputs": {"hand": "right", "action": "grasp"}, "gate": "C4_closure"}
+    out, loop, brain, *_ = run_loop(tmp_path, [plan(grip, END), CALL("hand"), CALL("hand"), CALL("report_infeasible", reason="x")])
+    assert "NO_TACTILE" in brain.prompts[2].user and "IDENTICAL_RETRY" in brain.prompts[3].user
+    assert len(loop.steps.d.hands.calls) == 1
+
+
+def test_targets_go_stale_after_any_approved_motion(tmp_path):
+    from agentic_humanoids.taskloop.interfaces import ExecutionResult
+
+    class Errs(fakes.FakeExecutor):
+        async def approve_and_stream(self, motion, summary, details=None, monitor=None):
+            self.calls.append({"motion_id": motion.motion_id, "card": True, "moves_robot": True})
+            return ExecutionResult(motion_id=motion.motion_id, approved=True, streamed=False, stop="error", note="ssh dropped")
+
+    out, loop, *_ = run_loop(tmp_path, [plan(FIND, REACH_NODE, END), CALL("locate"), CALL("dc_motion"), CALL("report_infeasible", reason="x")],
+                             ex=Errs())  # fmt: skip
+    assert loop.steps.fresh == set() and loop.steps.n_motions == 1
+
+
 def test_claude_brain_json_protocol_with_a_stub_backend():
     seen = {}
 

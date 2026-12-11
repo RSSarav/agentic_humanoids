@@ -43,6 +43,8 @@ Example (scripted fakes: a reach 5 cm short is corrected once by IK and then pas
 
 from __future__ import annotations
 
+import hashlib
+import json
 import math
 import tempfile
 import time
@@ -119,15 +121,31 @@ class _Flow:
     attempts: dict[tuple[str, str], int] = field(default_factory=dict)
 
 
-def pregrasp_point(target_rb: Vec3, standoff: float | None) -> Vec3:
-    """The point the palm should reach: the target minus the standoff along the approach (robot_base +x).
+def pregrasp_point(target_rb: Vec3, standoff: float | None, approach: Vec3 = (1.0, 0.0, 0.0)) -> Vec3:
+    """The point the palm should reach: the target minus the standoff along the approach (unit vector; default
+    robot_base +x; a reach's own approach is in its ``meta.json`` ``approach``, e.g. downward for a top grasp).
 
     Example:
-        >>> pregrasp_point((0.42, -0.1, 0.8), 0.065)
-        (0.355, -0.1, 0.8)
+        >>> pregrasp_point((0.42, -0.1, 0.8), 0.065), pregrasp_point((0.42, -0.1, 0.8), 0.05, (0.0, 0.0, -1.0))
+        ((0.355, -0.1, 0.8), (0.42, -0.1, 0.85))
     """
     s = standoff or 0.0
-    return (round(target_rb[0] - s, 6), target_rb[1], target_rb[2])
+    n = math.sqrt(sum(a * a for a in approach)) or 1.0
+    return tuple(round(t - s * a / n, 6) + 0.0 for t, a in zip(target_rb, approach))  # type: ignore[return-value]
+
+
+def _approach_of(motion: Any) -> Vec3:
+    """The approach direction a generated reach used (``meta.json`` ``approach``), else robot_base +x.
+
+    Example:
+        >>> _approach_of(None)
+        (1.0, 0.0, 0.0)
+    """
+    try:
+        a = json.loads(Path(motion.meta_path).read_text()).get("approach")
+        return (float(a[0]), float(a[1]), float(a[2])) if a else (1.0, 0.0, 0.0)
+    except (AttributeError, TypeError, OSError, ValueError, IndexError):
+        return (1.0, 0.0, 0.0)
 
 
 def suggest_walk(target_rb: Vec3, cfg: TaskloopConfig, margin_m: float) -> tuple[float, float]:
@@ -366,7 +384,7 @@ class Steps:
         self.ev.stage(cid, tool, "execute", "running", f"approval card: {summary}", "approve + SONIC")
         res = await self.d.executor.approve_and_stream(motion, summary, {k: v for k, v in details.items() if v is not None},
                                                        monitor=self.d.monitor)  # fmt: skip
-        if res.streamed:
+        if res.approved:  # approved = it may have moved (even if it stopped early / errored): targets are stale
             self._moved()
             self.last_motion_text = s.text
         if not res.approved:
@@ -428,6 +446,12 @@ class Steps:
         gate_id = node.gate or "motion_done"
         kind, text, phrase, hand = args["kind"], args["text"], args.get("object"), args.get("hand")
         grasp = args.get("grasp_type") or "power"
+        if kind in ("walk", "explore"):  # their caps live in the walk / explore tools: never bypassed through free text
+            return self._refused(cid, node.id, gate_id, "USE_WALK_OR_EXPLORE_TOOL", f"dc_motion kind {kind!r} is not allowed: use the "
+                                 f"{kind} tool (its distance / turn / explore caps are enforced there)", suggestion=f"call {kind}")  # fmt: skip
+        if kind in ("reach", "place") and not phrase:  # perception is the only source of manipulation targets
+            return self._refused(cid, node.id, gate_id, "NEEDS_PERCEIVED_OBJECT", f"dc_motion kind {kind!r} needs 'object' (a located "
+                                 "object); a bare target_rb is refused", suggestion="locate the object, then dc_motion with object")  # fmt: skip
         target, standoff = None, None
         t = None
         if phrase:
@@ -444,8 +468,12 @@ class Steps:
                                                  "band_z_m": self.cfg.stance.band_z_m}, code="OUT_OF_STANCE_BAND", note="; ".join(issues))  # fmt: skip
                     return self._fail(g, f"'{phrase}' outside the stance band: {'; '.join(issues)}", "standing too far / off to the side",
                                       f"walk dx_m={dx:g} dy_m={dy:g} first (R5), then re-locate")  # fmt: skip
-        elif args.get("target_rb") is not None:
+        elif args.get("target_rb") is not None:  # only for non-manipulation kinds (posture / retract / free): stance-checked
             target = tuple(float(x) for x in args["target_rb"])  # type: ignore[assignment]
+            issues = stance_check(target, self.cfg)  # type: ignore[arg-type]
+            if issues:
+                return self._refused(cid, node.id, gate_id, "OUT_OF_STANCE_BAND", f"target_rb {_p(target)} outside the stance band: "
+                                     + "; ".join(issues), suggestion="a target inside the band, or walk first")  # fmt: skip
         if kind in ("reach", "place") and target is not None:
             depth = t.extents_m[0] if t is not None and t.extents_m else None
             standoff = standoff_m(depth, grasp, self.cfg, float(args.get("standoff_adjust_m") or 0.0)) if kind == "reach" else None
@@ -478,24 +506,39 @@ class Steps:
         return r
 
     async def _verify(self, cid: str | None, tool: str, node_id: str, hand: str, ctx: _Reach) -> tuple[VerifyResult | None, GateResult, Vec3]:
+        """C2 (R4 HERO): palm by FK vs the pre-grasp point of the RE-PERCEIVED object. An ambiguous / low-confidence
+        re-locate fails with ``AMBIGUOUS_REPERCEIVE`` (R9: ask the user); a NotFound one (the hand may hide the object)
+        scores the palm against the pre-motion point but may only PASS: otherwise ``TARGET_NOT_REPERCEIVED`` and
+        ``v`` is None, so no correction is ever commanded from a stale target."""
         state = await self.d.state.read()
         r = await self._locate_once(cid, ctx.phrase)
         p = self.cfg.perception
-        if isinstance(r, TargetObs) and not r.is_ambiguous(p.min_confidence, p.ambiguity_margin):
+        h = self.cfg.hero
+        thr = {"tol_m": self.cfg.tolerances.position_m, "pass_m": h.pass_m, "ik_max_m": h.ik_max_m, "abort_m": h.abort_m}
+        stale = False
+        if isinstance(r, TargetObs) and not r.is_ambiguous(p.min_confidence, p.ambiguity_margin) and r.confidence >= p.min_confidence:
             obj, src = r.point_rb, "re-perceived"
             self.targets[_k(ctx.phrase)] = r
             self.fresh.add(_k(ctx.phrase))
+        elif isinstance(r, TargetObs):
+            g = self._verdict(cid, "C2_pregrasp", node_id, None, threshold=thr, code="AMBIGUOUS_REPERCEIVE",
+                              measured={"score": r.confidence, "second_score": r.second_score, "n_candidates": r.n_candidates},
+                              note=f"re-perceived '{ctx.phrase}' is ambiguous / low confidence: never guessed")  # fmt: skip
+            return None, g, ctx.spec.target_rb or (0.0, 0.0, 0.0)
         else:
-            obj, src = ctx.spec.target_rb or (0.0, 0.0, 0.0), "pre-motion point (re-locate failed)"
-        pre = pregrasp_point(obj, ctx.standoff)
+            obj, src, stale = ctx.spec.target_rb or (0.0, 0.0, 0.0), "pre-motion point (re-locate failed; may only confirm a pass)", True
+        pre = pregrasp_point(obj, ctx.standoff, _approach_of(ctx.motion))
         palm = state.palm_rb.get(hand)  # type: ignore[call-overload]
-        h = self.cfg.hero
-        thr = {"tol_m": self.cfg.tolerances.position_m, "pass_m": h.pass_m, "ik_max_m": h.ik_max_m, "abort_m": h.abort_m}
         if palm is None:
             g = self._verdict(cid, "C2_pregrasp", node_id, None, threshold=thr, code="NO_PALM_FK", note=f"no FK palm point for the {hand} hand")
             return None, g, obj
         v = verify_palm(palm, pre, hand, self.cfg)  # type: ignore[arg-type]
         self.ev.verify(cid, tool, v)
+        if stale and not v.within_tol:
+            g = self._verdict(cid, "C2_pregrasp", node_id, False, value=round(v.norm_m, 4), threshold=thr, code="TARGET_NOT_REPERCEIVED",
+                              measured={"error_m_vs_pre_motion_point": round(v.norm_m, 4), "palm_rb": [round(x, 3) for x in v.palm_rb],
+                                        "target": src}, note=f"'{ctx.phrase}' not re-perceived: no correction from a stale target")  # fmt: skip
+            return None, g, obj
         code = None if v.within_tol else {"pass": "ERROR_IK_WINDOW", "ik_correct": "ERROR_IK_WINDOW", "regenerate": "ERROR_REGENERATE_WINDOW",
                                           "reapproach": "ERROR_ABOVE_WINDOW"}[v.decision]  # fmt: skip
         g = self._verdict(cid, "C2_pregrasp", node_id, v.within_tol, value=round(v.norm_m, 4),
@@ -518,6 +561,14 @@ class Steps:
                 return StepResult(ok=True, text=f"palm {v.norm_m * 100:.1f} cm from the pre-grasp point of '{ctx.phrase}' "
                                   f"(tol {v.tol_m * 100:.1f} cm) after {n} correction(s)", gate=g, motions=motions)  # fmt: skip
             if v is None:
+                if g.failure_code == "AMBIGUOUS_REPERCEIVE":
+                    return self._fail(g, f"'{ctx.phrase}' re-perceived ambiguously after the reach: asking instead of guessing",
+                                      "several candidates / low score", "ask_user which one (KnowNo)", motions=motions, escalate_user=True)  # fmt: skip
+                if g.failure_code == "TARGET_NOT_REPERCEIVED":
+                    return self._fail(g, f"'{ctx.phrase}' not re-perceived after the reach (palm {g.measured.get('error_m_vs_pre_motion_point', 0) * 100:.1f} "
+                                      "cm from the pre-motion pre-grasp point): no correction from a stale target",
+                                      "the hand hides the object, or it moved", "retract / step back, locate again, then verify",
+                                      motions=motions)  # fmt: skip
                 return self._fail(g, f"no palm point for the {hand} hand", "state reader without FK", "report_infeasible", motions=motions)
             if v.decision == "reapproach":
                 return self._fail(g, f"palm {v.norm_m * 100:.1f} cm off (error {_cm(v.error_rb)}): above the correction window",
@@ -642,10 +693,23 @@ class Steps:
         spec = DCMotionSpec(text=self.lcfg.texts.render(move.kind, move.magnitude), kind="walk" if walk else "explore", explore=move,
                             walk=WalkSpec(dx_m=move.magnitude) if walk else None)  # fmt: skip
         before = self.frames.get(k)
+        # R12 on explore: failed MOTIONS (breach, stream error, refusal) count per node; an identical move from the same
+        # view after a failure is refused and repeated identical failure codes escalate (a NOT_FOUND after a completed
+        # move is progress, not a failure of the move)
+        fp = f"{spec.fingerprint()}@{before or '-'}"
+        dec = self.guard.check(node.id, "explore_motion", fp)
+        if not dec.allowed:
+            return self._guard_refusal(cid, node.id, gate_id, dec.reason)
         self.tried.setdefault(node.id, []).append(f"{move.kind} {move.magnitude:g}")
         self.ev.stage(cid, "explore", "approach", "running", f"best guess: {hyps[0].where} ({hyps[0].reason}); move: {spec.text}")
-        fail, _, _ = await self._run_motion(cid, "explore", node.id, gate_id, spec, f"explore for '{phrase}': {spec.text} (toward: {hyps[0].where})")
+        fail, _, res = await self._run_motion(cid, "explore", node.id, gate_id, spec, f"explore for '{phrase}': {spec.text} (toward: {hyps[0].where})")
         if fail is not None:
+            if res is not None and res.approved:  # it may have moved: the move counts against the explore caps
+                self.explore_disp[k] = disp + move.displacement_m()
+                steps.append(ExploreStep(index=len(steps), level=3 if walk else 2, hypotheses=hyps, move=move, result=None,
+                                         visual_diff=f"motion not completed: {fail.text}"[:300]))  # fmt: skip
+            if fail.stop != "rejected":
+                self.guard.record(node.id, "explore_motion", fp, False, fail.gate.failure_code if fail.gate else "EXPLORE_MOTION_FAILED")
             return fail
         self.explore_disp[k] = disp + move.displacement_m()
         r, tried = await self._locate_retries(cid, "explore", phrase)
@@ -674,6 +738,11 @@ class Steps:
         cmd = HandCommand(hand=args["hand"], action=args["action"], grasp_type=args.get("grasp_type"), closing=float(args.get("closing", 1.0)))
         stage = "release" if cmd.action in ("open", "release") else "grasp"
         gate_id = node.gate or "motion_done"
+        last = self.reach.get(cmd.hand)
+        fp = hashlib.sha1(json.dumps([cmd.model_dump(mode="json"), last.spec.fingerprint() if last else None], sort_keys=True).encode()).hexdigest()[:12]
+        dec = self.guard.check(node.id, gate_id, fp)  # R12: an identical grasp after a failed one is refused
+        if not dec.allowed:
+            return self._guard_refusal(cid, node.id, gate_id, dec.reason)
         self.tried.setdefault(node.id, []).append(f"{cmd.action} {cmd.hand}")
         self.ev.stage(cid, "hand", stage, "running", f"approval card: {cmd.action} the {cmd.hand} hand")
         res = await self.d.hands.approve_and_act(cmd, f"{cmd.action} the {cmd.hand} Inspire hand" + (f" ({cmd.grasp_type})" if cmd.grasp_type else ""))
@@ -682,8 +751,10 @@ class Steps:
                 return StepResult(ok=False, text=f"the user rejected '{cmd.action} {cmd.hand}'", stop="rejected")
         if not res.completed:
             g = self._verdict(cid, "motion_done", node.id, False, code="HAND_FAILED", source="inspire_hand", note=res.note or res.stop)
+            self.guard.record(node.id, gate_id, fp, False, "HAND_FAILED")
             return self._fail(g, f"hand action did not complete ({res.stop})", res.note or res.stop)
         r = await self.eval_gate(cid, "hand", node, gate_id, args.get("object"), res, f"{cmd.action} {cmd.hand} done", hand=cmd.hand)
+        self.guard.record(node.id, gate_id, fp, r.ok, r.gate.failure_code if r.gate else None)
         if r.ok:
             self.holding[cmd.hand] = cmd.action in ("grasp", "close")
         self.ev.stage(cid, "hand", stage, "ok" if r.ok else "failed", r.text)
@@ -767,7 +838,8 @@ class Steps:
                 return StepResult(ok=True, text=txt, gate=g)
             return self._fail(g, txt, "no load on the fingers: missed or slipped", "open, re-perceive, re-approach (changed standoff / grasp)")
         if gate_id == "C2_pregrasp":
-            if hand and hand in self.reach:
+            obj = phrase or node.obj
+            if hand and hand in self.reach and obj and _k(self.reach[hand].phrase) == _k(obj):
                 return await self._correct_loop(cid, tool, node.id, hand, 0)
             g = self._verdict(cid, gate_id, node.id, None, code="NO_REACH", note="C2 needs a reach toward an object with a hand")
             return self._fail(g, "C2 needs a reach toward an object with a hand", "", "dc_motion kind reach with object and hand")

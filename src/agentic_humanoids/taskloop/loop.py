@@ -63,6 +63,8 @@ from pydantic import Field, ValidationError
 from agentic_humanoids.schemas.base import AHModel
 from agentic_humanoids.taskloop.brain import Brain, BrainError, BrainPrompt, ToolCall, system_prompt
 from agentic_humanoids.taskloop.config import TaskloopConfig, load_taskloop_config
+from agentic_humanoids.taskloop.graph import same_check
+from agentic_humanoids.taskloop.catalogue import MOTION_TOOLS
 from agentic_humanoids.taskloop.interfaces import (TOOLS, GateLog, RetryGuard, StepFeedback, SubtaskNode, TaskGraph, stance_check,
                                                    static_check, summarize_history, validate_tool_call)  # fmt: skip
 from agentic_humanoids.taskloop.loop_config import LoopConfig, load_loop_config
@@ -368,6 +370,12 @@ class TaskLoop:
         open_ = [n.id for n in self.graph.nodes if not TOOLS[n.tool].terminal and self.status.get(n.id) not in _FINISHED]
         if open_:
             return self._invalid(f"done refused: node(s) {', '.join(open_)} have not passed their gates")
+        order = self._order()
+        by_id = {n.id: n for n in self.graph.nodes}
+        unproven = [i for k, i in enumerate(order) if self.status.get(i) == "recovered" and (by_id[i].tool in MOTION_TOOLS or by_id[i].gate)
+                    and not any(self.status.get(j) == "passed" and same_check(by_id[i], by_id[j]) for j in order[k + 1:])]  # fmt: skip
+        if unproven:
+            return self._invalid(f"done refused: recovered node(s) {', '.join(unproven)} have no later node that passed the same gate")
         cid = self.ev.tool_start(self.turn, "done", args)
         if node is not None:
             self.status[node.id] = "passed"
@@ -429,9 +437,13 @@ class TaskLoop:
                 continue
             self.recovery_used[k] = self.recovery_used.get(k, 0) + 1
             gi, ni = order.index(e.goto), order.index(node.id)
-            if gi > ni:  # forward: the failed node and those skipped over count as handled by the plan
-                for i in order[ni:gi]:
-                    self.status[i] = "recovered"
+            if gi > ni:  # forward: the failed node counts as handled only if the goto node checks the same fact on the
+                # same object (find -> search); the nodes between (ungated, no motion: static_check) are skipped
+                by_id = {n.id: n for n in self.graph.nodes}
+                if same_check(node, by_id[e.goto]):
+                    self.status[node.id] = "recovered"
+                for i in order[ni + 1: gi]:
+                    self.status[i] = "skipped"
                 self.replay_until = None
             else:  # backward: replay goto .. failed node without Claude where the inputs are complete
                 for i in order[gi:]:

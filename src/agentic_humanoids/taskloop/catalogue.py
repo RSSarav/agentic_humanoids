@@ -23,7 +23,10 @@ from typing import Any
 
 from agentic_humanoids.taskloop.vocab import EXPLORE_KINDS, GATES, GRASP_TYPES, HAND_ACTIONS, HANDS, MOTION_KINDS, PRECONDITIONS
 
-__all__ = ["ToolSpec", "TOOLS", "claude_tools", "validate_tool_call", "MOTION_TOOLS"]
+__all__ = ["ToolSpec", "TOOLS", "claude_tools", "validate_tool_call", "MOTION_TOOLS", "DC_EXCLUDED_KINDS"]
+
+#: motion kinds ``dc_motion`` does not accept: they have their own bounded tools (``walk`` caps, explore caps)
+DC_EXCLUDED_KINDS: tuple[str, ...] = ("walk", "explore")
 
 
 @dataclass(frozen=True)
@@ -96,10 +99,11 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
                    "move": _MOVE, "reason": _STR}, ["object", "hypotheses", "move"]), moves_robot=True),
     ToolSpec("dc_motion",
              "Generate a whole-body motion with DreamControl from text (live), optionally toward a located object with "
-             "one hand; the stop distance comes from the object's measured size and the grasp type (you may adjust it "
+             "one hand (reach / place need 'object': a located object; walks and explore moves have their own tools); "
+             "the stop distance comes from the object's measured size and the grasp type (you may adjust it "
              "within bounds). Feasibility is checked first; the export joint-limit / speed checks refuse unsafe motions; "
              "then an approval card; then SONIC plays it.",
-             _obj({"text": _STR, "kind": {"type": "string", "enum": list(MOTION_KINDS)}, "object": _STR,
+             _obj({"text": _STR, "kind": {"type": "string", "enum": [k for k in MOTION_KINDS if k not in DC_EXCLUDED_KINDS]}, "object": _STR,
                    "target_rb": _VEC3, "hand": {"type": "string", "enum": list(HANDS)},
                    "grasp_type": {"type": "string", "enum": list(GRASP_TYPES)},
                    "standoff_adjust_m": {"type": "number", "minimum": -0.25, "maximum": 0.25}, "reason": _STR},

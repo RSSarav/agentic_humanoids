@@ -9,7 +9,8 @@ local recovery with ``max_times``; Claude is consulted when they are spent).
 preconditions, dependencies on unknown nodes, dependency cycles, unbounded or over-cap recovery edges, recovery to
 unknown nodes, robot motions without a postcondition gate, objects used before any ``locate`` / ``explore`` of them
 (unperceived), a place / release without an earlier grasp of the same hand, preconditions no earlier node can make
-true, nodes after a terminal ``done``.
+true, nodes after a terminal ``done``, a recovery edge to a terminal node (a failed gate must never become ``done``)
+and a forward recovery edge that skips a robot motion or another gated node (``RECOVERY_SKIPS_GATE``).
 
 Example:
     >>> g = TaskGraph.model_validate({"task": "pick up the red cup", "nodes": [
@@ -37,7 +38,25 @@ from agentic_humanoids.taskloop.catalogue import MOTION_TOOLS, TOOLS, ToolSpec, 
 from agentic_humanoids.taskloop.config import TaskloopConfig
 from agentic_humanoids.taskloop.vocab import GATES, PRECONDITIONS
 
-__all__ = ["RecoveryEdge", "SubtaskNode", "TaskGraph", "GraphIssue", "static_check", "OBJECT_PRODUCERS"]
+__all__ = ["RecoveryEdge", "SubtaskNode", "TaskGraph", "GraphIssue", "static_check", "OBJECT_PRODUCERS", "same_check"]
+
+#: gates that establish the same fact: a forward recovery edge between them (e.g. locate C0 NOT_FOUND -> explore
+#: explore_found) lets the later node stand in for the failed one
+_GATE_FACT = {"C0_target_fresh": "located", "explore_found": "located"}
+
+
+def same_check(a: SubtaskNode, b: SubtaskNode) -> bool:
+    """Whether node ``b`` checks the same fact on the same object as ``a`` (so it may stand in for a failed ``a``).
+
+    Example:
+        >>> f = SubtaskNode(id="f", tool="locate", inputs={"object": "cup"}, gate="C0_target_fresh")
+        >>> s = SubtaskNode(id="s", tool="explore", inputs={"object": "cup"}, gate="explore_found")
+        >>> same_check(f, s), same_check(f, s.model_copy(update={"inputs": {"object": "mug"}}))
+        (True, False)
+    """
+    if a.gate is None or b.gate is None or (a.obj or "").lower() != (b.obj or "").lower():
+        return False
+    return _GATE_FACT.get(a.gate, a.gate) == _GATE_FACT.get(b.gate, b.gate)
 
 #: tools whose node makes its ``object`` perceived for the nodes after it
 OBJECT_PRODUCERS = frozenset({"locate", "explore"})
@@ -256,6 +275,19 @@ def static_check(graph: TaskGraph, catalogue: dict[str, ToolSpec] | None = None,
         add("CYCLE" if str(ex).startswith("cycle") else "UNKNOWN_NODE", None, str(ex))
         return issues
     by_id = {n.id: n for n in graph.nodes}
+    order = graph.order()
+    pos = {i: k for k, i in enumerate(order)}
+    for n in graph.nodes:
+        for e in n.recovery:
+            g = by_id.get(e.goto)
+            if g is None:
+                continue
+            if g.tool in cat and cat[g.tool].terminal:
+                add("BAD_RECOVERY", n.id, f"recovery to the terminal node {e.goto!r}: a failed gate cannot end the task")
+            elif pos[e.goto] > pos[n.id]:
+                bad = [i for i in order[pos[n.id] + 1: pos[e.goto]] if by_id[i].tool in MOTION_TOOLS or by_id[i].gate is not None]
+                if bad:
+                    add("RECOVERY_SKIPS_GATE", n.id, f"forward recovery to {e.goto} skips gated / motion node(s) {', '.join(bad)}")
     for n in graph.nodes:
         anc = [by_id[a] for a in graph.ancestors(n.id)]
         o = n.obj
