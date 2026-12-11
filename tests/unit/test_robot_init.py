@@ -110,6 +110,8 @@ class FakeRobotLink:
                                 "AH_CONTROLLER_EXITED\n")
             else:
                 self._feed("yes\n")
+        elif "@@AH_TOOL" in cmd:  # Init's robot_tools check: every tool answers --help with all the required words
+            out = "".join(f"@@AH_TOOL {n} 0\nusage: {n} {' '.join(w)}\n@@AH_SHA {n} 0f\n" for n, w in CFG.tool_requirements.items())
         elif "sonic_planner.py start" in cmd:
             out = "planner start sent\n"
         elif cmd.startswith("tail -n "):

@@ -328,8 +328,16 @@ real:                       # --real (live real-G1 page; python -m agentic_human
     hand_connect_timeout_s: 1.5  # Modbus TCP connect / read timeout per hand
     cancel_cleanup_s: 5.0   #   Stop: clean-up budget (soft stop of a controller this run started, log copy); < real.stop_grace_s
     check_timeout_s: 30.0   #   read-only checks run concurrently; default timeout per check, overrides below (network includes one LiDAR read)
-    check_timeouts: {network: 20.0, head_camera: 30.0, lowstate: 90.0, hands: 30.0, perception: 200.0, generation: 300.0, controller: 20.0, locomotion: 25.0}
+    check_timeouts: {network: 20.0, head_camera: 30.0, lowstate: 90.0, hands: 30.0, perception: 200.0, generation: 300.0, controller: 20.0, locomotion: 25.0, robot_tools: 60.0}
     ping_timeout_s: 1.0
+    tool_requirements:      #   Init's robot_tools check: each ah_tools script's --help on the robot must name these (what this code sends it)
+      sonic_planner.py: [start, walk, idle, stop, release, hold, --port, --odom-iface, --log]
+      stream_motion.py: [--port, --manager, --hands]
+      lowstate_stream.py: [--hz, --max-s]
+      gripper.py: [status, open, close, width, --hand]
+      hand_skill.py: [grasp, --type, --hand, --grasps]
+      inspire_hand.py: [track, calibrate]
+      hand_run.py: []
     rs_wait_s: 10.0         #   rs_stream_server.py start on PC2 -> port open
     models_wait_s: 180.0    #   perception models still loading in the UI server
     models_poll_s: 2.0

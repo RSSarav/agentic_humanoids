@@ -16,6 +16,9 @@ closing checklist message lists the checks in the fixed order below, whatever or
 5. ``perception``: the UI server's preloaded detector + SAM (``/api/perception/status``, ``real.ask``).
 6. ``controller``: is the SONIC deploy controller (``g1_deploy_onnx_``) running on the robot? Reported, never started.
 7. ``locomotion``: Unitree's built-in locomotion mode (``MotionSwitcherClient.CheckMode``; read only, never released here).
+8. ``robot_tools``: every script in ``$AH_ROBOT_DIR/ah_tools`` accepts the commands this code sends it (its ``--help``
+   names each word of ``real.bringup.tool_requirements``; :mod:`~agentic_humanoids.real.robot_tools`). A copy pushed
+   from another branch without ``sonic_planner.py release`` made every streamed motion soft-stop SONIC (2026-12-11).
 
 Robot commands go over the run's :class:`~agentic_humanoids.real.robot_link.RobotLink` (one ssh connection) and are
 logged with their full output (``commands.jsonl``); blocking reads that have no async API (Modbus, the rs_stream
@@ -33,7 +36,8 @@ Example (dry run; the perception check has no server: skipped):
     >>> res = asyncio.run(run_init(ctx, None, CheckSources(lowstate_cards=no_cards)))
     >>> [(r["step"], r["status"]) for r in res["steps"]]  # doctest: +NORMALIZE_WHITESPACE
     [('network', 'skipped'), ('head_camera', 'skipped'), ('lowstate', 'skipped'), ('hands', 'skipped'),
-     ('perception', 'skipped'), ('generation', 'skipped'), ('controller', 'skipped'), ('locomotion', 'skipped')]
+     ('perception', 'skipped'), ('generation', 'skipped'), ('controller', 'skipped'), ('locomotion', 'skipped'),
+     ('robot_tools', 'skipped')]
 """
 
 from __future__ import annotations
@@ -63,7 +67,8 @@ CHECKS = (("network", "robot network (ping)"), ("head_camera", "head camera (rs_
           ("lowstate", "joints + IMU (rt/lowstate)"), ("hands", "Inspire hands (read-only)"),
           ("perception", "perception models (GPU)"), ("generation", "live DreamControl (API-1 on the GPU, warm-up)"),
           ("controller", "SONIC controller status"),
-          ("locomotion", "Unitree built-in locomotion mode (read-only)"))  # fmt: skip
+          ("locomotion", "Unitree built-in locomotion mode (read-only)"),
+          ("robot_tools", "robot tools accept this code's commands (read-only)"))  # fmt: skip
 
 
 def _host(v: str | None) -> str | None:
@@ -334,8 +339,21 @@ async def run_init(ctx: BringupContext, link: RobotLink | None, src: CheckSource
         return "ok", (f"built-in locomotion ACTIVE (mode '{name}'): Init releases it after approval" if name else
                       "built-in locomotion released (low-level control free)"), {"builtin_active": 1.0 if name else 0.0}  # fmt: skip
 
+    async def robot_tools(cid: str) -> tuple[str, str, dict[str, Any]]:
+        from agentic_humanoids.real import robot_tools as rt
+
+        if dry:
+            return "skipped", "dry run", {}
+        if link is None:
+            return "failed", "AH_ROBOT is not set in configs/real/hosts.env", {}
+        if not hosts.get("AH_ROBOT_DIR"):
+            return "failed", "configs/real/hosts.env lacks AH_ROBOT_DIR", {}
+        tools_dir = hosts["AH_ROBOT_DIR"].rstrip("/") + "/ah_tools"
+        rep = await rt.check(link, tools_dir, cfg.tool_requirements, timeout=cfg.check_timeout("robot_tools"))
+        return ("ok" if rep.ok else "failed"), rep.summary(tools_dir), {"tools_bad": len(rep.bad), "tools_differ": len(rep.differ)}
+
     fns = {"network": network, "head_camera": head_camera, "lowstate": lowstate, "hands": hands, "perception": perception,
-           "generation": generation, "controller": controller, "locomotion": locomotion}  # fmt: skip
+           "generation": generation, "controller": controller, "locomotion": locomotion, "robot_tools": robot_tools}  # fmt: skip
 
     async def one(i: int, name: str) -> dict[str, Any]:
         cid, t0, budget = f"i{i}_{name}", time.time(), cfg.check_timeout(name)

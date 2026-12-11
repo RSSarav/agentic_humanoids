@@ -67,6 +67,10 @@ class BringupConfig(AHModel):
     Approvals: ``approval_long_poll_s`` (one ``GET /api/approval/<id>/wait`` request), ``approval_connect_timeout_s``,
     ``approval_file_poll_s`` (file fallback when the UI server is not reachable).
 
+    Robot tools (Init's ``robot_tools`` check, :mod:`~agentic_humanoids.real.robot_tools`): ``tool_requirements`` = tool
+    in ``$AH_ROBOT_DIR/ah_tools`` -> the sub-commands / options this code sends it; its ``--help`` on the robot must name
+    every one, or Init stops before anything moves (and offers to install this checkout's copy).
+
     Logging: ``max_field_bytes`` (one stdout / stderr field of ``commands.jsonl``), ``output_tail_lines`` (shown in a
     failure card).
 
@@ -110,7 +114,8 @@ class BringupConfig(AHModel):
     check_timeout_s: float = Field(default=30.0, gt=0.0, allow_inf_nan=False)
     check_timeouts: dict[str, float] = Field(default_factory=lambda: {"network": 10.0, "head_camera": 30.0, "lowstate": 90.0,
                                                                       "hands": 30.0, "perception": 200.0, "generation": 300.0,
-                                                                      "controller": 20.0, "locomotion": 25.0})  # fmt: skip
+                                                                      "controller": 20.0, "locomotion": 25.0,
+                                                                      "robot_tools": 60.0})  # fmt: skip
     ping_timeout_s: float = Field(default=1.0, gt=0.0, allow_inf_nan=False)
     rs_wait_s: float = Field(default=10.0, ge=0.0, allow_inf_nan=False)
     models_wait_s: float = Field(default=180.0, ge=0.0, allow_inf_nan=False)
@@ -119,6 +124,15 @@ class BringupConfig(AHModel):
     approval_long_poll_s: float = Field(default=20.0, gt=0.0, le=120.0, allow_inf_nan=False)
     approval_connect_timeout_s: float = Field(default=2.0, gt=0.0, allow_inf_nan=False)
     approval_file_poll_s: float = Field(default=0.2, gt=0.0, allow_inf_nan=False)
+
+    tool_requirements: dict[str, list[str]] = Field(default_factory=lambda: {
+        "sonic_planner.py": ["start", "walk", "idle", "stop", "release", "hold", "--port", "--odom-iface", "--log"],
+        "stream_motion.py": ["--port", "--manager", "--hands"],
+        "lowstate_stream.py": ["--hz", "--max-s"],
+        "gripper.py": ["status", "open", "close", "width", "--hand"],
+        "hand_skill.py": ["grasp", "--type", "--hand", "--grasps"],
+        "inspire_hand.py": ["track", "calibrate"],
+        "hand_run.py": []})  # fmt: skip
 
     max_field_bytes: int = Field(default=1_000_000, ge=1024)
     output_tail_lines: int = Field(default=12, ge=1)
@@ -135,6 +149,16 @@ class BringupConfig(AHModel):
     def _angles(cls, v: list[int]) -> list[int]:
         if any(not 0 <= a <= 1000 for a in v):
             raise ValueError(f"hand_open_angles must be in 0..1000, got {v}")
+        return v
+
+    @field_validator("tool_requirements")
+    @classmethod
+    def _known_tools(cls, v: dict[str, list[str]]) -> dict[str, list[str]]:
+        from agentic_humanoids.real.robot_tools import TOOL_SOURCES
+
+        unknown = sorted(set(v) - set(TOOL_SOURCES))
+        if unknown:
+            raise ValueError(f"tool_requirements: no source in this checkout for {unknown} (robot_tools.TOOL_SOURCES)")
         return v
 
     @field_validator("check_timeouts")

@@ -41,6 +41,7 @@ import asyncio
 import contextlib
 import json
 import logging
+import re
 import time
 from collections.abc import Awaitable, Callable
 from pathlib import Path
@@ -56,7 +57,33 @@ from agentic_humanoids.taskloop.motion.export import PoseTracker, folder_digest
 from agentic_humanoids.taskloop.motion.monitor import SonicMonitor, reference_q_path
 from agentic_humanoids.taskloop.motion.transport import RobotTransport
 
-__all__ = ["SonicExecutor", "card_details"]
+__all__ = ["SonicExecutor", "card_details", "never_started"]
+
+#: a robot command that failed this way never ran its body: argparse usage errors (exit 2), python cannot open the
+#: script (exit 2), command not found / not executable (127 / 126)
+_NEVER_STARTED = re.compile(r"(^usage: |: error: (argument |unrecognized arguments|the following arguments)|can't open file|"
+                            r"command not found|No such file or directory|Permission denied)", re.M)  # fmt: skip
+
+
+def never_started(r: Any) -> bool:
+    """True when a failed robot command provably sent nothing: an argument-usage error, a missing script or a missing
+    command (exit 2 / 126 / 127 with the matching message). The executor then leaves SONIC running instead of
+    soft-stopping it: the robot is still standing, untouched (2026-12-11: ``sonic_planner.py release`` was not a
+    command of the robot's copy, and every motion soft-stopped the robot before a frame was sent).
+
+    Example:
+        >>> from types import SimpleNamespace as R
+        >>> err = "usage: sonic_planner.py [-h]\nsonic_planner.py: error: argument cmd: invalid choice: 'release'"
+        >>> never_started(R(rc=2, ok=False, timed_out=False, stderr=err, stdout=""))
+        True
+        >>> never_started(R(rc=1, ok=False, timed_out=False, stderr="Traceback ...", stdout=""))  # crashed while running
+        False
+        >>> never_started(R(rc=2, ok=False, timed_out=True, stderr=err, stdout=""))
+        False
+    """
+    if r.ok or getattr(r, "timed_out", False) or r.rc not in (2, 126, 127):
+        return False
+    return bool(_NEVER_STARTED.search(f"{r.stderr or ''}\n{r.stdout or ''}"))
 
 log = logging.getLogger("ah.taskloop.motion")
 
@@ -183,6 +210,12 @@ class SonicExecutor:
             else:
                 r = await self.transport.stream(rdir)
                 logs["stream"] = f"{r.cmd_id}: rc {r.rc}"
+                if never_started(r):  # usage error / missing script: nothing was sent, the robot stands untouched
+                    log.error("stream command never started (no soft stop, SONIC still running): %s", r.cause())
+                    return ExecutionResult(motion_id=mid, approved=True, streamed=False, stop="error", logs=logs,
+                                           note=f"robot tool rejected the command, NOTHING was sent (robot untouched, SONIC still "
+                                                f"running, not soft-stopped): {r.cause()}; Init's robot_tools check names the stale "
+                                                f"tool")  # fmt: skip
                 if not r.ok:  # the controller may already play what it got: stop it, and treat the robot as moved
                     await self.soft_stop(f"stream_motion.py failed: {r.cause()}")
                     return ExecutionResult(motion_id=mid, approved=True, streamed=True, stop="error", logs=logs,
@@ -208,6 +241,11 @@ class SonicExecutor:
             if task is not None:
                 r = task.result()
                 logs["walk"] = f"{r.cmd_id}: rc {r.rc}"
+                if never_started(r):  # usage error / missing script: the walk was never sent
+                    log.error("walk command never started (no soft stop, SONIC still running): %s", r.cause())
+                    return ExecutionResult(motion_id=mid, approved=True, streamed=False, stop="error", logs=logs,
+                                           note=f"sonic_planner.py rejected the walk command, NOTHING was sent (robot untouched, "
+                                                f"SONIC still running, not soft-stopped): {r.cause()}")  # fmt: skip
                 if not r.ok:
                     await self.soft_stop(f"sonic_planner.py walk failed: {r.cause()}")
                     return ExecutionResult(motion_id=mid, approved=True, streamed=True, stop="error",

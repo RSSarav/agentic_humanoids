@@ -386,8 +386,43 @@ def dry_ready(summary: dict) -> bool:
     return summary.get("status") == "SUCCEEDED" and bool(s and s.get("passed")) and not summary.get("robot_problems")
 
 
-#: checklist steps the bring-up cannot go on without (a camera / hands / models failure does not stop standing)
-BRINGUP_NEEDS = ("lowstate",)
+#: checklist steps the bring-up cannot go on without (a camera / hands / models failure does not stop standing);
+#: robot_tools: a robot script that lacks a command this code sends makes every motion fail and soft-stop SONIC
+BRINGUP_NEEDS = ("lowstate", "robot_tools")
+
+
+async def fix_robot_tools(c, link) -> dict:
+    """Init after a failed ``robot_tools`` check: one approval card (nothing moves) to install this checkout's copy of
+    the tools that lack a command (``real.robot_tools.install``; the robot's copies kept as ``<tool>.bak-<time>``), then
+    the check again. One chat card; returns its step row (``ok`` only when the check passes after the copy)."""
+    from agentic_humanoids.real import robot_tools as rt
+    from agentic_humanoids.real.robot_init import StepFailed, run_step
+
+    ctx = c.bringup_ctx()
+    cfg, rows = ctx.cfg, []
+    tools_dir = ctx.hosts["AH_ROBOT_DIR"].rstrip("/") + "/ah_tools"
+
+    async def fn() -> tuple[str, str]:
+        rep = await rt.check(link, tools_dir, cfg.tool_requirements, timeout=cfg.check_timeout("robot_tools"))
+        if rep.ok:
+            return "ok", rep.summary(tools_dir)
+        names = sorted(rep.bad)
+        ok, note = await c.approval.ask_async(
+            "install_robot_tools", {"tools": names}, f"Install this checkout's {', '.join(names)} on the robot (nothing moves)",
+            {"moves_robot": False, "problem": rep.summary(tools_dir),
+             "command": f"copy {', '.join(rt.TOOL_SOURCES[n] for n in names)} -> {tools_dir}/ (old copies kept as <tool>.bak-<time>)",
+             "why": "the robot's copy lacks a command this code sends: every motion would fail and soft-stop SONIC",
+             "note": "another branch's features in the robot's copy are dropped until that branch is merged"}, always=True)  # fmt: skip
+        if not ok:
+            return "rejected", f"install rejected{': ' + note if note else ''}; Init stops (motions would fail)"
+        done = await rt.install(link, tools_dir, names, timeout=cfg.check_timeout("robot_tools"))
+        rep = await rt.check(link, tools_dir, cfg.tool_requirements, timeout=cfg.check_timeout("robot_tools"))
+        if not rep.ok:
+            raise StepFailed("after the copy: " + rep.summary(tools_dir))
+        return "ok", "; ".join(done) + f"; {rep.summary(tools_dir)}"
+
+    await run_step(ctx, rows, "bt_robot_tools", "init_robot_tools_fix", "robot_tools", "install this checkout's robot tools", fn)
+    return rows[-1]
 
 
 async def run_bringup(c, link=None, logs=None) -> int:
@@ -398,6 +433,9 @@ async def run_bringup(c, link=None, logs=None) -> int:
     await run_init_checks(c, link, logs, close=False)
     em = c.em
     blocking = [s for s in c.init_steps if s["step"] in BRINGUP_NEEDS and s["status"] == "failed"]
+    if [s["step"] for s in blocking] == ["robot_tools"] and link is not None and not c.a.dry_run:
+        if (await fix_robot_tools(c, link))["status"] == "ok":
+            blocking = []
     if blocking:
         steps: list = []
         headline = f"init stopped: {', '.join(s['step'] for s in blocking)} failed (the robot state is needed before any motion)"

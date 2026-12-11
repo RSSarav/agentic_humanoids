@@ -246,6 +246,20 @@ def test_stream_failure_soft_stops_and_counts_as_moved(robot, tmp_path):
     assert "tmux send-keys -t ah_sonic C-c" in robot["log"].read_text() and tracker.held.source == "controller_default"
 
 
+def test_stale_planner_without_release_does_not_soft_stop(robot, tmp_path):
+    """2026-12-11: the robot's sonic_planner.py (another branch's copy) had no 'release'; argparse refused it, nothing
+    was sent, yet every motion soft-stopped SONIC. Now: error result, robot untouched, no Ctrl-C, held pose kept."""
+    (robot["rdir"] / "ah_tools" / "sonic_planner.py").write_text(
+        "import argparse\nap = argparse.ArgumentParser()\nap.add_argument('cmd', choices=['start', 'walk', 'idle', 'stop'])\n"
+        "ap.add_argument('--port')\nap.parse_args()\n")
+    tracker = PoseTracker.controller_default()
+    m, ex, r = _run_exec(robot, tmp_path, DCMotionSpec(text="a person stands still", kind="posture"), Gate(True), tracker=tracker)
+    assert r.stop == "error" and not r.streamed and not r.completed, r
+    assert "NOTHING was sent" in r.note and "invalid choice: 'release'" in r.note
+    assert ex.soft_stops == [] and "C-c" not in robot["log"].read_text()
+    assert not any("soft stop" in h for h in tracker.history), tracker.history
+
+
 def test_no_monitor_is_refused_and_a_hung_reader_soft_stops(robot, tmp_path):
     """Review fixes: no monitor and no reader -> refused before the card; the executor's own SonicMonitor on a reader
     that hangs counts 'stale_state' samples and soft-stops."""
