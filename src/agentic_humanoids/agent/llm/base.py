@@ -57,15 +57,39 @@ class ToolCall(AHModel):
 
 
 class Usage(AHModel):
-    """Token usage (replay serves zeros).
+    """Token usage and provider-reported cost (replay serves zeros).
+
+    ``input_tokens`` is the total input, cache reads and cache writes included; ``cache_read_input_tokens`` and
+    ``cache_creation_input_tokens`` are its breakdown (0 when the provider does not report one). ``cost_usd`` is the
+    cost the provider itself reports (``claude -p``'s ``total_cost_usd``); None when it reports none (never estimated).
 
     Example:
-        >>> Usage().input_tokens
-        0
+        >>> Usage().input_tokens, Usage().cost_usd
+        (0, None)
+        >>> Usage(input_tokens=10, output_tokens=2, cost_usd=0.01).plus(Usage(input_tokens=5, cost_usd=0.02)).model_dump()
+        {'input_tokens': 15, 'output_tokens': 2, 'cache_read_input_tokens': 0, 'cache_creation_input_tokens': 0, 'cost_usd': 0.03}
+        >>> Usage(input_tokens=1).plus(Usage(input_tokens=1)).cost_usd is None    # no cost reported by either
+        True
     """
 
     input_tokens: int = 0
     output_tokens: int = 0
+    cache_read_input_tokens: int = 0
+    cache_creation_input_tokens: int = 0
+    cost_usd: float | None = None
+
+    def plus(self, other: Usage) -> Usage:
+        """Sum of two usages; ``cost_usd`` sums the reported costs (None only when neither reports one).
+
+        Example: see the class docstring.
+        """
+        cost = None
+        if self.cost_usd is not None or other.cost_usd is not None:
+            cost = round((self.cost_usd or 0.0) + (other.cost_usd or 0.0), 8)
+        return Usage(input_tokens=self.input_tokens + other.input_tokens, output_tokens=self.output_tokens + other.output_tokens,
+                     cache_read_input_tokens=self.cache_read_input_tokens + other.cache_read_input_tokens,
+                     cache_creation_input_tokens=self.cache_creation_input_tokens + other.cache_creation_input_tokens,
+                     cost_usd=cost)  # fmt: skip
 
 
 class LLMResponse(AHModel):

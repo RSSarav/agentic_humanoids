@@ -62,8 +62,8 @@ from agentic_humanoids.common.events import EventEmitter, emitter_of
 from agentic_humanoids.schemas import SceneGraph
 from agentic_humanoids.schemas.base import AHModel
 
-__all__ = ["ToolResult", "ToolEnv", "LoopStep", "LoopResult", "AgentLoop", "scene_view", "tool_kind", "BUILTIN_TOOLS",
-           "prompt_event_fields"]
+__all__ = ["ToolResult", "ToolEnv", "LoopStep", "TurnUsage", "LoopResult", "AgentLoop", "scene_view", "tool_kind",
+           "BUILTIN_TOOLS", "prompt_event_fields"]
 
 Observer = Callable[[str, dict[str, Any]], None]
 
@@ -187,11 +187,30 @@ class LoopStep(AHModel):
     result: ToolResult
 
 
+class TurnUsage(AHModel):
+    """What one provider reply cost: its turn, the model that answered, latency, tool calls in the reply and the
+    provider's :class:`~agentic_humanoids.agent.llm.base.Usage` (tokens; ``cost_usd`` as the provider reported it,
+    e.g. ``claude -p``'s ``total_cost_usd``, None when it reports none).
+
+    Example:
+        >>> TurnUsage(turn=1, model="m", latency_s=2.5, n_tool_calls=1, usage=Usage(input_tokens=900, cost_usd=0.01)).usage.cost_usd
+        0.01
+    """
+
+    turn: int
+    model: str = ""
+    latency_s: float = 0.0
+    n_tool_calls: int = 0
+    usage: Usage = Field(default_factory=Usage)
+
+
 class LoopResult(AHModel):
     """Outcome of :meth:`AgentLoop.run`.
 
     ``status``: ``done`` (model called done), ``infeasible`` (report_infeasible), ``budget_exhausted``
     (``stop_reason`` names the limit), ``provider_error`` (``error`` holds the typed provider failure).
+    ``usage`` is the sum over the replies; ``turn_usage`` has one :class:`TurnUsage` per reply (a turn whose provider
+    call raised has none).
 
     Example:
         >>> LoopResult(status="done", stop_reason="done").n_tool_calls
@@ -206,6 +225,7 @@ class LoopResult(AHModel):
     n_tool_calls: int = 0
     n_failures: int = 0
     usage: Usage = Field(default_factory=Usage)
+    turn_usage: list[TurnUsage] = Field(default_factory=list)
     wall_s: float = 0.0
     error: ErrorInfo | None = None
     messages: list[dict[str, Any]] = Field(default_factory=list)
@@ -308,6 +328,7 @@ class AgentLoop:
         ]  # fmt: skip
         steps: list[LoopStep] = []
         usage = Usage()
+        turn_usage: list[TurnUsage] = []
         n_calls = n_fail = consecutive = turn = 0
 
         history: dict[str, list[tuple[str, bool]]] = {}  # (tool, args) -> [(call id, ok)]: attempt / retry_of
@@ -315,7 +336,7 @@ class AgentLoop:
 
         def finish(status: str, reason: str, summary: str | None = None, error: ErrorInfo | None = None) -> LoopResult:
             res = LoopResult(status=status, stop_reason=reason, summary=summary, steps=steps, turns=turn,
-                             n_tool_calls=n_calls, n_failures=n_fail, usage=usage,
+                             n_tool_calls=n_calls, n_failures=n_fail, usage=usage, turn_usage=turn_usage,
                              wall_s=round(self.clock() - t0, 3), error=error, messages=messages)  # fmt: skip
             if self._em is not None:
                 self._task_complete(res, env)
@@ -344,8 +365,9 @@ class AgentLoop:
             except AHError as e:
                 self._ui("error", code=e.info.code.value, message=e.info.message, recoverable=False)
                 return finish("provider_error", "provider_error", error=e.info)
-            usage = Usage(input_tokens=usage.input_tokens + resp.usage.input_tokens,
-                          output_tokens=usage.output_tokens + resp.usage.output_tokens)  # fmt: skip
+            usage = usage.plus(resp.usage)
+            turn_usage.append(TurnUsage(turn=turn, model=resp.model, latency_s=round(resp.latency_s, 3),
+                                        n_tool_calls=len(resp.tool_calls), usage=resp.usage))  # fmt: skip
             decided_by = resp.model if resp.model and resp.model != self.cfg.request_model else None
             calls = [{"id": f"c{turn}_{i}", "name": c.name, "arguments": dict(c.arguments)}
                      for i, c in enumerate(resp.tool_calls)]  # fmt: skip
@@ -432,6 +454,8 @@ class AgentLoop:
         metrics: dict[str, Any] = {"n_tool_calls": res.n_tool_calls, "n_failures": res.n_failures, "turns": res.turns,
                                    "wall_s": res.wall_s, "input_tokens": res.usage.input_tokens,
                                    "output_tokens": res.usage.output_tokens}  # fmt: skip
+        if res.usage.cost_usd is not None:
+            metrics["cost_usd"] = res.usage.cost_usd
         if verdict is not None:
             metrics |= {k: v for k, v in verdict.items() if isinstance(v, (int, float, bool, str)) and k != "success"}
         state = "finished" if res.status in ("done", "infeasible") else "failed"

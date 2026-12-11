@@ -313,6 +313,28 @@ argument enums come from the registry (`accepts_classes`) and the current scene,
 perception reported. Read first: `agent/loop.py`, then `agent/tools.py::derive_tools`, then
 `tests/unit/test_agent_loop_fake.py`.
 
+### How it works: the sort benchmark (M11)
+
+The protocol is data: `configs/experiments/sort_mvp.yaml` fixes the task, the cells (6 layouts × 3 seeds), the
+conditions with their launch command per layout, and the output directories. The aggregation reads only what the runs
+wrote; it never re-simulates:
+
+```
+sort_run.py (one Isaac process per layout)  ->  <runs_root>/<out_prefix>_L<layout>/
+    rows.jsonl (one row per episode; TIMEOUT rows from the stall guard), config_snapshot.json, <run_id>/loop.json (agent)
+eval.sort_benchmark.benchmark(cfg)          ->  per condition: merge dirs, dedup by run id (last row wins),
+    protocol check per episode (eval.sort_benchmark_checks: snapshot + the row itself; deviating episodes are
+    excluded from the headline and listed; snapshot coverage flagged), Wilson CI, cubes correct, failure taxonomy,
+    tool calls, recoveries, model per turn, usage per turn (LoopResult.turn_usage: tokens + the provider-reported
+    cost, mean (n/N) in the headline), missing cells
+eval.sort_benchmark_report                  ->  <runs_root>/sort_mvp_benchmark.{json,md}
+```
+
+The per-turn cost and model come from the agent side: `claude_cli` reads the CLI's `usage` and `total_cost_usd` into
+`Usage.cost_usd` and the model it ran (`modelUsage`) into `LLMResponse.model`, and `AgentLoop` keeps one `TurnUsage` per
+reply in `LoopResult` (written as `loop.json`). Read first: `eval/sort_benchmark.py::condition_summary`, then
+`tests/unit/test_sort_benchmark.py`.
+
 ## 10. Planned / in progress
 
 * The pick-specific runtime executes pick and place through simulated attachment. Physical grasp and release remain open.
@@ -655,7 +677,7 @@ agent and `gt` perception, then runs one instruction through API-3:
 | 15 | Detectors | `src/agentic_humanoids/sim/detector.py`: `ButtonDetector.update`; `src/agentic_humanoids/sim/detectors/pick.py`: `PickDetector.update`; `src/agentic_humanoids/sim/grasp.py`: `AttachGrasp.update` | Success is computed from simulator state each step (cap travel plus hand contact force, lift height). The attachment grasp welds the object to the palm, and every pick result discloses this. |
 | 15v2 | Detectors (v2) | `src/agentic_humanoids/sim/detectors/container.py`, `src/agentic_humanoids/sim/detectors/sort.py` (planned) by M5 | Per-container placement and a per-cube sort verdict. |
 | 16 | Eval | `src/agentic_humanoids/eval/metrics.py`: `evaluate_run`; `src/agentic_humanoids/eval/stats.py`: `wilson_interval`; `src/agentic_humanoids/eval/sweep.py`: `run_sweep` | Metrics are computed from saved telemetry (no re-simulation). Success rates are reported with Wilson intervals, and the sweep launches one GPU worker per process through the job runner. |
-| 16v2 | Eval (v2) | `scripts/eval/sort_benchmark.py`, `configs/experiments/sort_mvp.yaml` (planned) by M11 | The pre-registered sort benchmark (6 layouts × 3 seeds per condition). |
+| 16v2 | Eval (v2) | `src/agentic_humanoids/eval/sort_benchmark.py`: `benchmark`, `condition_summary`; `configs/experiments/sort_mvp.yaml`; CLI `scripts/eval/sort_benchmark.py` | The pre-registered sort benchmark (6 layouts × 3 seeds per condition): merges the per-layout run dirs, dedups by run id, Wilson CIs, failure taxonomy, agent tool calls / recoveries / per-turn Claude cost. |
 
 Tests to read next to each stage: `tests/unit/test_agent_grounding_driver.py` (3, 4), `tests/unit/test_orchestrator_execute_skill.py`
 and `tests/unit/test_orchestrator_regrounding.py` (5), `tests/unit/test_motiongen_hints.py` (8),

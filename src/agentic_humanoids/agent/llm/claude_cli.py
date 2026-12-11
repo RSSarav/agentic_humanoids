@@ -16,6 +16,13 @@ The arguments are *not* trusted: the loop validates them against the tool's sche
 wrapped in ``RecordingProvider`` becomes a by-hash cassette (``scripts/agent/run_loop_fake.py --record``).
 Failures are typed: no binary / non-zero exit / ``is_error`` -> ``SERVICE_UNAVAILABLE``, timeout -> ``TIMEOUT``; a
 reply without a parseable tool call comes back as text with no tool call (the loop counts it as a failed turn).
+Usage per call (:func:`usage_from_cli`): tokens with the cache breakdown and the CLI's own ``total_cost_usd`` in
+``LLMResponse.usage.cost_usd``; the loop keeps it per turn (``LoopResult.turn_usage``, in ``loop.json``).
+Model per call (:func:`models_from_cli`): the model the CLI actually ran, read from its ``modelUsage`` (the largest
+reported cost first), goes to ``LLMResponse.model`` and so to ``TurnUsage.model`` in ``loop.json``; every model of the
+call is in ``calls[i]["models"]``. ``provider.model`` stays the *configured* ``--model`` (None = the CLI default), and
+it is never reported as the model that answered: a reply without ``modelUsage`` gives ``LLMResponse.model`` = the
+configured model, or "" when none was configured.
 Settings: ``configs/agent/loop.yaml`` ``claude_cli``.
 
 Example (a stub runner stands in for the ``claude`` binary):
@@ -27,8 +34,8 @@ Example (a stub runner stands in for the ``claude`` binary):
     >>> p = ClaudeCliProvider(runner=lambda cmd, **kw: NS(returncode=0, stdout=json.dumps(out), stderr=""))
     >>> r = p.complete([{"role": "system", "content": "s"}, {"role": "user", "content": "sort"}],
     ...                [{"name": "perceive", "description": "look", "parameters": {"type": "object"}}])
-    >>> (r.tool_calls[0].name, r.text, r.usage.output_tokens, r.model)
-    ('perceive', 'look first', 7, 'claude-x')
+    >>> (r.tool_calls[0].name, r.text, r.usage.output_tokens, r.usage.cost_usd, r.model)
+    ('perceive', 'look first', 7, 0.001, 'claude-x')
     >>> r.raw
     {'tool_calls': [{'tool_name': 'perceive'}], 'text': 'look first'}
 """
@@ -47,7 +54,8 @@ from typing import Any
 from agentic_humanoids.agent.llm.base import LLMResponse, ToolCall, Usage
 from agentic_humanoids.common.errors import AHError, service_unavailable, timeout_error
 
-__all__ = ["ClaudeCliProvider", "render_transcript", "first_json_object", "reply_schema", "INSPECT_SCHEMA"]
+__all__ = ["ClaudeCliProvider", "render_transcript", "first_json_object", "reply_schema", "INSPECT_SCHEMA", "usage_from_cli",
+           "models_from_cli"]
 
 #: structured answer of :meth:`ClaudeCliProvider.ask_image` (P1 ``inspect``)
 INSPECT_SCHEMA = {"type": "object", "properties": {"answer": {"type": "string", "enum": ["yes", "no", "unsure"]},
@@ -84,6 +92,52 @@ def reply_schema(tools: list[dict[str, Any]]) -> dict[str, Any]:
         "tool": {"type": "string", "enum": [t["name"] for t in tools]},
         "arguments": {"type": "object"}, "reasoning": {"type": "string"}},
         "required": ["tool", "arguments"]}  # fmt: skip
+
+
+def usage_from_cli(meta: dict[str, Any]) -> Usage:
+    """:class:`Usage` of one ``claude -p --output-format json`` reply: ``usage`` (input = uncached + cache reads + cache
+    writes, with the breakdown kept) and the CLI's own ``total_cost_usd`` (the cost of that one headless session; None
+    when the CLI printed none: the cost is never estimated here).
+
+    Example:
+        >>> u = usage_from_cli({"usage": {"input_tokens": 3, "cache_read_input_tokens": 1000, "cache_creation_input_tokens": 200,
+        ...                     "output_tokens": 40}, "total_cost_usd": 0.0123})
+        >>> u.model_dump()
+        {'input_tokens': 1203, 'output_tokens': 40, 'cache_read_input_tokens': 1000, 'cache_creation_input_tokens': 200, 'cost_usd': 0.0123}
+        >>> usage_from_cli({}).cost_usd is None
+        True
+    """
+    u = meta.get("usage") or {}
+    cr, cc = int(u.get("cache_read_input_tokens") or 0), int(u.get("cache_creation_input_tokens") or 0)
+    cost = meta.get("total_cost_usd")
+    return Usage(input_tokens=int(u.get("input_tokens") or 0) + cr + cc, output_tokens=int(u.get("output_tokens") or 0),
+                 cache_read_input_tokens=cr, cache_creation_input_tokens=cc,
+                 cost_usd=None if cost is None else float(cost))  # fmt: skip
+
+
+def models_from_cli(meta: dict[str, Any]) -> list[str]:
+    """Models one ``claude -p --output-format json`` reply ran, from its ``modelUsage`` (model -> ``costUSD``,
+    ``outputTokens``, ...): the largest reported cost first (then most output tokens, then name), so ``[0]`` is the
+    model that answered when the CLI also called a helper model. ``[]`` when the CLI printed no ``modelUsage``.
+
+    Example (``modelUsage`` as Claude Code 2.1 prints it, abridged):
+        >>> models_from_cli({"modelUsage": {"claude-haiku-5-5": {"outputTokens": 330, "costUSD": 0.00057}}})
+        ['claude-haiku-5-5']
+        >>> models_from_cli({"modelUsage": {"helper": {"outputTokens": 9, "costUSD": 0.0001},
+        ...                                 "main": {"outputTokens": 300, "costUSD": 0.02}}})
+        ['main', 'helper']
+        >>> models_from_cli({})
+        []
+    """
+    mu = meta.get("modelUsage")
+    if not isinstance(mu, dict):
+        return []
+
+    def key(m: str) -> tuple[float, float, str]:
+        v = mu[m] if isinstance(mu[m], dict) else {}
+        return (-float(v.get("costUSD") or 0.0), -float(v.get("outputTokens") or 0), m)
+
+    return sorted((str(m) for m in mu), key=key)
 
 
 def render_transcript(messages: list[dict[str, Any]]) -> str:
@@ -181,10 +235,9 @@ class ClaudeCliProvider:
             raise AHError(service_unavailable(f"claude printed no JSON: {out.stdout[:200]!r}", stage="agent.llm")) from e
         if meta.get("is_error"):
             raise AHError(service_unavailable(f"claude error: {str(meta.get('result'))[:300]}", stage="agent.llm"))
-        u = meta.get("usage") or {}
-        usage = Usage(input_tokens=int(u.get("input_tokens", 0)) + int(u.get("cache_read_input_tokens", 0))
-                      + int(u.get("cache_creation_input_tokens", 0)), output_tokens=int(u.get("output_tokens", 0)))
-        used_model = next(iter(meta.get("modelUsage") or {}), None) or self.model or "claude_cli"
+        usage = usage_from_cli(meta)
+        models = models_from_cli(meta)
+        used_model = models[0] if models else (self.model or "")  # never the provider name: "" = not reported
         try:
             reply = meta.get("structured_output") or first_json_object(str(meta.get("result", "")))
             name, args = str(reply["tool"]), dict(reply.get("arguments") or {})
@@ -194,8 +247,8 @@ class ClaudeCliProvider:
         except (ValueError, KeyError, TypeError) as e:
             text, calls = f"[unparseable reply: {type(e).__name__}] {str(meta.get('result', ''))[:300]}", []
             raw = text
-        self.calls.append({"provider": self.name, "model": used_model, "latency_s": round(latency, 2),
-                           "cost_usd": meta.get("total_cost_usd"), "input_tokens": usage.input_tokens,
+        self.calls.append({"provider": self.name, "model": used_model, "models": models, "latency_s": round(latency, 2),
+                           "cost_usd": usage.cost_usd, "input_tokens": usage.input_tokens,
                            "output_tokens": usage.output_tokens, "tool_calls": [c.model_dump() for c in calls],
                            "text": text, **(metadata or {})})  # fmt: skip
         return LLMResponse(tool_calls=calls, text=text, usage=usage, latency_s=latency, model=used_model, raw=raw)

@@ -427,8 +427,59 @@ tracked, so the snapshot is what makes the doc reproducible from the repository.
 | `post_hoc.py` | post hoc experiment registry (`load_post_hoc`, `post_hoc_entry`, `post_hoc_arm_dirs`, `post_hoc_files_hash`, `post_hoc_record`); `configs/experiments/post_hoc/registry.yaml` |
 | `surface_press.py` | `score_surface_press`, `SurfacePressResult` (fixed-hand surface press, section below) |
 | `results_doc.py` | results write-up: `snapshot` (analysis outputs -> `docs/results_data/` + manifest), `render` / `resolve` / `parse_placeholder` (placeholders), `bare_table_numbers`, `splice` / `section_text` (generated doc sections), `check`; CLI `scripts/eval/results_doc.py`, check `scripts/dev/trace_numbers.py` |
+| `sort_benchmark.py` | Sort MVP benchmark (M11): `SortBenchmarkCfg` / `load_sort_benchmark_config` (`configs/experiments/sort_mvp.yaml`), `expected_run_ids`, `launch_commands`, `condition_dirs`, `dedup_rows`, `load_condition`, `recoveries`, `usage_summary`, `condition_summary`, `benchmark`, `num_stats` (re-exports `snapshot_deviations`, `row_deviations`); CLI `scripts/eval/sort_benchmark.py` |
+| `sort_benchmark_checks.py` | protocol checks of the sort benchmark: `snapshot_deviations` (config_snapshot.json vs protocol), `row_deviations` (what one row shows: video, agent provider, perception), `snapshot_covers` (did the latest snapshot's launch run this episode), `episode_models` (per-turn model from loop.json) |
+| `sort_benchmark_report.py` | markdown of the sort benchmark: `benchmark_markdown`, `headline_row`, `protocol_check`, `deviating_row`, `condition_section`, `HEADER`, `DEVIATING_HEADER` |
 | `../../../scripts/eval/run_m4_benchmarks.sh` | the M4 benchmark driver: CAND (alias E2C) -> E1 -> E3 -> E2 -> E4 -> ABL, plus the opt-in post hoc stage E1W (sweep + analysis + figures), packed, background, `logs/eval_m4_driver.log` |
 | `../../../scripts/eval/regression_sim.py` | sim part of 100 (Isaac, run through run_job.sh): 14 DC clips with / without the 0.035 m ground fix |
+
+## Sort MVP benchmark (M11)
+
+Pre-registered protocol `configs/experiments/sort_mvp.yaml` (validated by `SortBenchmarkCfg`): task `t200_sort`, 6 layouts x
+3 seeds per condition, `gt` perception and the attachment grasp disclosed, video on, stall guard 900 s. Conditions:
+`scripted` (no LLM) and `loop_live` (`sort_run.py --agent claude_cli`) are ready, each with its exact launch command per
+layout (one Isaac process per layout, output `runs/orchestrator/sort/mvp_<condition>_L<layout>/`); `plan_replay` and
+`plan_live` are listed as blocked until G1 (agent semantics merge).
+
+`benchmark(cfg, root, patterns)` reads the run directories of every condition and, per condition:
+* merges the per-layout directories and dedups by run id (the last row wins: a TIMEOUT row followed by a resumed row keeps
+  the resumed one; TIMEOUT rows read, superseded and final are counted). A final TIMEOUT is a failed, unscored episode;
+* checks every episode against the protocol (`sort_benchmark_checks`): its directory's `config_snapshot.json` (CPU fake,
+  video off, another agent or task, config overrides; applies to every episode of the directory) and its own row
+  (`video: null` = no video recorded, another `agent.provider`, another `perception`). **An episode with any deviation is
+  not in the headline metrics**: it is listed separately with its deviations (`deviating`, `deviating_summary`; the
+  "Deviating episodes" table of the markdown), and its cell counts as a failure in the missing-or-deviating column;
+* **snapshot coverage**: `sort_run.py` rewrites `config_snapshot.json` on every launch, `--resume` relaunches included,
+  so it describes only the latest launch. An episode whose run directory `<dir>/<run_id>/` was last written before the
+  snapshot ran in an earlier launch (flags not on record); one without a run directory cannot be dated. Both are kept in
+  the headline (nothing contradicts the protocol) but flagged: `snapshot_coverage` per directory, "snapshot may not
+  cover k of N" in the headline's protocol-check cell. File modification times, preserved by `rsync -a`;
+* full-sort success with the Wilson 95 % CI (`orchestrator.metrics.wilson_ci`, as `sort_run.sort_summary`), also with the
+  missing and deviating cells counted as failures; mean cubes correct and its histogram (`unscored` = timeouts); success
+  per layout; per-skill success; failure taxonomy (episode labels, their stage, ErrorCodes and failure modes of the failed
+  skill calls); falls; wall time;
+* agent conditions: tool calls and failed calls per episode, ErrorCodes of the failed calls, recoveries (a failed skill call
+  later followed by a success of the same skill on the same object), loop status / stop reason, the model that answered
+  (`loop.json` `turn_usage[].model`, which `claude_cli` reads from the CLI's `modelUsage`; the row's `agent.model` is the
+  *configured* model, None = CLI default, used only when no per-turn model exists; otherwise "not recorded"), and the
+  provider usage from `<run_id>/loop.json`: tokens and the provider-reported cost per episode and per turn
+  (`LoopResult.turn_usage`, recorded since M11; older loop.json files give "not recorded", never an estimate). The headline
+  token and cost cells read `mean (n/N)`: n episodes recorded it, N episodes are in the headline;
+* the missing cells and the rows outside the protocol, listed by run id.
+
+Requested from the orchestrator (`scripts/orchestrator/sort_run.py`, not edited here): see "Requests from other modules"
+in `src/agentic_humanoids/orchestrator/README.md` (one snapshot per launch, a launch id per row, the CLI-reported model
+in the row).
+
+```bash
+.envs/sonic/bin/python scripts/eval/sort_benchmark.py --print-commands     # pre-registered launch commands, one per layout
+.envs/sonic/bin/python scripts/eval/sort_benchmark.py                      # -> runs/orchestrator/sort/sort_mvp_benchmark.{json,md}
+.envs/sonic/bin/python scripts/eval/sort_benchmark.py --glob 'scripted=runs/orchestrator/sort/base_v2_L*'   # other run dirs
+```
+`--glob` patterns are relative to `--root` or absolute. `--print-commands` prints a shell script (blocked conditions as
+`#` lines; an unknown condition name exits with the list); every command gets the same `--gpu`, and each needs its own
+idle GPU, so substitute one per line.
+Tests: `tests/unit/test_sort_benchmark.py`.
 
 ## Definitions (SONIC code lines read in this repo)
 * `mpjpe_g`: per-body world distance, mean over the 14 bodies (`smpl_eval.py:71`). `mpjpe_l`: after subtracting the pelvis (body 0) from both sets, translation only (`:77-81`).
@@ -586,6 +637,7 @@ Run: `scripts/eval/per_cell_table.py --stage track-press | gaps | table` (module
 | `analysis` | `analyze(exp_dir, exp_id=None, *, out_dir=None, ...)`, `success_definitions` (CLI: `python -m agentic_humanoids.eval.analysis <exp_dir> [--exp E] [--out DIR]`) |
 | `backends` | `ArmBackend`, `RunOutcome`, `REGISTRY` (`stub`, `execute_skill`, `track_motion`), `get_backend`, `error_info` |
 | `per_cell` | `load_per_cell_config`, `track_press_reference`, `press_face_robot_base`, `motion_to_world`, `press_records`, `pick_tracked_records`, `pick_bench_records`, `gap_record`, `cell_summary`, `timing_split`, `markdown_report` (ticket P2; CLI `scripts/eval/per_cell_table.py`) |
+| `sort_benchmark` | `load_sort_benchmark_config`, `benchmark(cfg, root, patterns)`, `condition_summary`, `launch_commands` (CLI `scripts/eval/sort_benchmark.py`; markdown in `sort_benchmark_report.benchmark_markdown`; protocol checks in `sort_benchmark_checks`) |
 | `protocol` | `Protocol`, `HypothesisCfg`, `ExperimentCfg`, `Cell`, `CellsFile`, `load_protocol`, `load_cells`, `load_experiment_cfg`, `bundle_hash` (pre-registration, `configs/experiments/protocol_v1.yaml`) |
 
 ## Tests

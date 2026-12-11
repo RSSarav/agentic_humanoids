@@ -1,0 +1,53 @@
+# M11 Sort MVP benchmark (docs/plan_generalist_mvp.md): the pre-registered protocol, machine-readable. Validated by
+# agentic_humanoids.eval.sort_benchmark.SortBenchmarkCfg; aggregated by scripts/eval/sort_benchmark.py (CPU, read-only).
+# Fixed BEFORE any benchmark episode is run: the task, the cells (6 layouts x 3 seeds per condition), the launch
+# command of every condition, the output directories and the metrics. A change after the first run is an amendment
+# (state it in docs/results.md); runs that do not match (config_snapshot.json of the run dir) are reported as
+# protocol deviations, never silently mixed in.
+config_version: 1
+name: sort_mvp
+task: t200_sort                 # configs/orchestrator_pick.yaml tasks.t200_sort: 3 cubes -> the bucket of their colour
+layouts: [0, 1, 2, 3, 4, 5]     # = tasks.t200_sort.layouts (sort_bins.yaml reach-map layouts); one process per layout
+seeds: [0, 1, 2]                # = tasks.t200_sort.seeds (spawn perturbation per seed; seed 0 nominal)
+n_objects: 3                    # cubes per episode (mean cubes correct is out of this)
+perception: gt                  # simulator ground-truth object poses (privileged): disclosed in every row and table
+grasp_mode: attachment          # SONIC's G1 has fixed fingers: the grasp is an attachment abstraction (disclosed)
+video: true                     # every episode records video (configs/ui.yaml preset sort; RTX needs AH_ISOLATE=bwrap)
+run_timeout_s: 900              # stall guard: no progress for this long -> TIMEOUT row (counted as a failed episode)
+runs_root: runs/orchestrator/sort   # every condition writes <runs_root>/<out_prefix>_L<layout>/ (rows.jsonl, summary.json)
+headline: full_sort             # primary metric: all 3 cubes correct after the final settle (SortDetector), Wilson 95 % CI
+conditions:
+  scripted:
+    label: "scripted (no LLM)"
+    kind: scripted
+    status: ready
+    agent: null
+    out_prefix: mvp_scripted
+    launch: >-
+      AH_ISOLATE=bwrap scripts/remote/clifford/run_job.sh {gpu} logs/sort_mvp_scripted_L{layout}.log
+      env PYTHONPATH=src .envs/sonic/bin/python scripts/orchestrator/sort_run.py
+      --out {out_dir} --layouts {layout} --hard-exit --run-timeout-s {run_timeout_s} --resume
+  plan_replay:
+    label: "plan + replay"
+    kind: agent_plan
+    status: blocked
+    blocked_by: "G1 (agent semantics merge): plan mode cannot express the sort yet"
+    agent: replay
+    out_prefix: mvp_plan_replay
+  plan_live:
+    label: "plan + live Claude"
+    kind: agent_plan
+    status: blocked
+    blocked_by: "G1 (agent semantics merge): plan mode cannot express the sort yet"
+    agent: claude_cli
+    out_prefix: mvp_plan_live
+  loop_live:
+    label: "loop + live Claude"
+    kind: agent_loop
+    status: ready
+    agent: claude_cli           # the local Claude Code CLI (claude -p); model = the CLI default, recorded per turn
+    out_prefix: mvp_loop_live
+    launch: >-
+      AH_ISOLATE=bwrap scripts/remote/clifford/run_job.sh {gpu} logs/sort_mvp_loop_live_L{layout}.log
+      env PYTHONPATH=src .envs/sonic/bin/python scripts/orchestrator/sort_run.py --agent claude_cli
+      --out {out_dir} --layouts {layout} --hard-exit --run-timeout-s {run_timeout_s} --resume
