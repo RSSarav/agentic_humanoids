@@ -221,21 +221,20 @@ def lidar_points_rb(pts_sensor: Any, real_cfg: dict[str, Any], state: dict[str, 
     ``{"q", "imu_quat" | "imu_rpy"}`` measured (lowstate); None = the DreamControl stance, level IMU (said in the
     returned pose source).
 
-    Example (zero joints, level; a point 1 m below the upside-down sensor, 2 m ahead, lands near the floor):
+    Example (zero joints, level; sensor-frame +z points down on the upside-down, 2.3 deg pitched mount):
         >>> c = {"mount_xyz_m": [0.0003, 0.0, 0.4162], "mount_rpy_rad": [3.141593, 0.0401, 0.0]}
         >>> p, how = lidar_points_rb([[2.0, 0.0, 1.25]], c, {"q": np.zeros(29), "imu_rpy": [0, 0, 0]})
-        >>> [round(float(v), 2) for v in p[0]], how
-        ([2.0, -0.0, 0.0], 'rt/lowstate')
+        >>> [round(float(v), 2) + 0.0 for v in p[0]], how
+        ([1.94, 0.0, -0.08], 'rt/lowstate')
     """
     from agentic_humanoids.perception.sensors.lidar import drop_self, sensor_to_base, torso_pose_rb
 
     if state:
         if state.get("imu_rpy") is not None:
             roll, pitch = float(state["imu_rpy"][0]), float(state["imu_rpy"][1])
-        else:
-            from agentic_humanoids.perception.sensors.sim import rpy_deg
-
-            roll, pitch, _ = np.radians(rpy_deg(_quat_mat(state.get("imu_quat", state.get("imu_quat_wxyz")))))
+        else:  # ZYX roll / pitch of the pelvis IMU quaternion (wxyz)
+            m = _quat_mat(state.get("imu_quat", state.get("imu_quat_wxyz")))
+            roll, pitch = float(np.arctan2(m[2, 1], m[2, 2])), float(-np.arcsin(np.clip(m[2, 0], -1.0, 1.0)))
         q, how = np.asarray(state["q"], np.float64), "rt/lowstate"
     else:
         from agentic_humanoids.real.capture import dc_stance_q29

@@ -265,3 +265,23 @@ def test_loop_lidar_tool_is_read_only_and_offered_only_with_a_lidar(tmp_path):
                      fakes.FakeUserAsker(), brain2)  # fmt: skip
     asyncio.run(TaskLoop(deps2, tmp_path / "b").run("x"))
     assert "lidar" not in brain2.prompts[0].allowed and "no LiDAR in this run" in brain2.prompts[1].user
+
+
+# ---------------------------------------------------------------- init check
+def test_init_network_check_reports_the_lidar_point_count(tmp_path):
+    """The LiDAR answers ping (loopback here) -> one receive-only read; its point count joins the network check."""
+    from agentic_humanoids.common.events import EventEmitter
+    from agentic_humanoids.real.bringup_config import BringupConfig
+    from agentic_humanoids.real.init_check import CheckSources, run_init
+    from agentic_humanoids.real.robot_init import BringupContext
+
+    async def no_cards():
+        return []
+
+    card = {"tool": "read_lidar", "sensor": "livox_mid360", "status": "ok", "summary": "x",
+            "values": {"points": 1100, "points_per_s": 2200.0, "route": "pc2", "floor_z_m": 0.004}}  # fmt: skip
+    c = BringupContext(EventEmitter.for_run(str(tmp_path), "init"), {}, tmp_path, False, BringupConfig(check_timeouts={"network": 10.0}))
+    src = CheckSources(lowstate_cards=no_cards, lidar_host="127.0.0.1", lidar_card=lambda: card)
+    r = asyncio.run(run_init(c, None, src, close=False))
+    net = next(s for s in r["steps"] if s["step"] == "network")
+    assert net["status"] == "ok" and "lidar 1100 points (2200.0 /s via pc2), floor z 0.004 m" in net["summary"], net

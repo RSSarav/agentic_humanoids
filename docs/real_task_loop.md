@@ -29,6 +29,9 @@ typed task
          4 ask the user
          every move is a generated motion with an approval card; code enforces the move and displacement caps
   → stance / reachability check (R5); if out of reach → walk
+      walk: the head LiDAR measures the distance to the table edge (else nearest surface) ahead before and after;
+      the difference is the walk's measured displacement, reported next to the commanded one
+  lidar (any time, read-only): head LiDAR corridor ahead - nearest surface, table edge + top height, obstacles
   → feasibility before generating (R7)
   → live DreamControl generation (text + target) through API-1; standoff from the object's size and grasp type
   → export: hold-at-end, hard joint-limit and joint-speed refusal
@@ -62,6 +65,7 @@ AutoTAMP, DoReMi / Code-as-Monitor, KnowNo, CaP-X, verifier rule, retry guard, g
 | Own IK | small corrections at the Inspire palm point (< 10 cm) | `taskloop/motion/ik.py` |
 | SONIC | tracks the streamed reference on the robot; its planner walks | `taskloop/motion/executor.py`, `motion/transport.py` |
 | Monitors | tilt, force, tracking during playback | `taskloop/motion/monitor.py` |
+| Head LiDAR (Livox MID-360) | the `lidar` tool and a walk's measured displacement; receive-only UDP, no SDK build | `taskloop/lidar.py`, `perception/sensors/livox.py`, `perception/sensors/lidar.py` |
 | The user | approves every motion (the only gate); answers ask_user questions | approval cards in the live UI |
 
 Approval policy: only an executed motion needs approval (`details["moves_robot"] = True`, never auto-approved).
@@ -74,7 +78,8 @@ Perception, sensors and planning have no gates. There is no sim gate in the task
 | `configs/taskloop.yaml` | shared numbers: HERO window, standoff rule, explore caps, retries, monitors, generation host |
 | `configs/taskloop_perceive.yaml` | camera mount, frame / state freshness, locate thresholds, explore texts (not calibrated) |
 | `configs/taskloop_motion.yaml` | API-1 server, prompts per motion kind, export, IK pacing, feasibility, stream, monitors (not calibrated) |
-| `configs/taskloop_loop.yaml` | Claude turn budgets, tactile gate thresholds, walk bounds |
+| `configs/taskloop_loop.yaml` | Claude turn budgets, tactile gate thresholds, walk bounds, `robot_io.lidar` |
+| `library/sensors.yaml` `lidar.real` | LiDAR address and port, receive route (`auto`: this computer, else PC2 over ssh), read window, mount (not measured), own-body box, walk corridor |
 | `configs/llm.yaml` (+ git-ignored `configs/llm.secrets.env`) | which LLM: `claude_cli` (default), `anthropic_api`, `openai_api` |
 | `configs/ui.yaml` | live UI, bring-up (`real.bringup`), Plan panel (`plan`) |
 
@@ -160,6 +165,14 @@ sideways; the walk's usual overshoot); squat to 0.60 m held the pelvis at 0.622 
 release stood it back to 0.787 m. An earlier controller that ramped the facing continuously (a replan every message)
 made the robot fall in 4 of 5 turns: keep the discrete steps. Not yet checked on the robot.
    - Before the robot test: `g1_task.sh setup` (copies the new `sonic_planner.py`).
-5. **Optionally emit `plan_graph` / `plan_stage`** from `taskloop/loop_events.py` for exact Plan panel nodes.
-6. **Deploy to the Legion live UI and test on the robot:** Init → "reach the bottle" with the E-stop in hand, then land
+5. **Head LiDAR (code done, robot read pending):** `perception/sensors/livox.py` parses the MID-360's UDP point
+   packets (Livox SDK2 format) in Python; Init's network check adds the point count; the task loop has the `lidar`
+   tool and the walk's LiDAR-measured displacement. Not yet read on the robot (the Legion's wired link was down on
+   2026-12-10). First live read, read-only, from a machine on the robot network:
+   `.envs/sonic/bin/python scripts/real/lidar_probe.py --reads 5 --lowstate`. Expect about 200 000 points/s and floor
+   z about 0 for the configured mount (roll pi); if roll 0 gives about 0 instead, set `mount_rpy_rad[0]` to 0. If no
+   packets arrive on either route, the LiDAR sends to another host or its port is owned by a driver on PC2 (check
+   `ss -ulpn` there); then set `receive_on` / `reuse_port` accordingly.
+6. **Optionally emit `plan_graph` / `plan_stage`** from `taskloop/loop_events.py` for exact Plan panel nodes.
+7. **Deploy to the Legion live UI and test on the robot:** Init → "reach the bottle" with the E-stop in hand, then land
    on `main`.

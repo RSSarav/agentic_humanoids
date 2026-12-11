@@ -430,7 +430,7 @@ while `agent_real.connect_hands` is false). Every sensor is also callable as a l
 | sensor | REAL (first-class) | SIM twin |
 |---|---|---|
 | `camera` | live D435i from PC2's `rs_stream_server.py` (TCP, `rs_stream_source`; pose from lowstate when connected, else the stance, stated) or a robot capture (`real.capture.frame_from_capture`) | camera perceiver `fresh_frame` (none with gt) |
-| `lidar` | Livox MID-360 (host in config): **no SDK bridge yet**, `SENSOR_NOT_CONNECTED` until `real["lidar"]` is injected | Isaac `lidar_points()` if the runtime has it, else rays cast from the URDF head mount (not measured) on the scene boxes; nearest obstacle per 45 deg sector + top-down plot |
+| `lidar` | Livox MID-360 (`lidar.real` of `library/sensors.yaml`): its UDP point packets (Livox SDK2 format, port 56301) parsed in pure Python by `sensors/livox.py`, receive-only (nothing is sent to the LiDAR). Route `auto`: bind on this computer, else `livox_dump.py` (stdlib only) streamed over ssh to `AH_ROBOT_PC2`. Points go to `robot_base` by torso FK on the measured joints + pelvis IMU and the mount (URDF xyz / pitch + roll pi, **not measured**); own body box dropped. Reading: per-sector nearest obstacle, walk corridor ahead (`nearest_surface_ahead_m`, `table_edge_ahead_m` / `table_top_z_m`, obstacles), `floor_z_m` (about 0 when the transform is right; noted otherwise), points/s, top-down plot. **Not yet read on the robot** (backend still `new` for the real planner) | Isaac `lidar_points()` if the runtime has it, else rays cast from the URDF head mount (not measured) on the scene boxes; nearest obstacle per 45 deg sector + top-down plot |
 | `imu` | `rt/lowstate` pelvis IMU + `rt/secondary_imu` torso (else waist FK) | root pose + FK; gyro from `root_angvel` when tracked |
 | `joint_encoders` | `rt/lowstate` q / dq / tau_est / temperature; palms by `adapter.fk` (pelvis z from config) | `robot_state()`; torques only if exposed; temperature nominal (simulated) |
 | `odometry` | `real.leg_odometry.LegOdometry` on `rt/lowstate` joints + pelvis IMU (stance-foot anchoring; drifts), kept in the context so successive reads integrate | root pose (exact) relative to the first read |
@@ -442,7 +442,10 @@ while `agent_real.connect_hands` is false). Every sensor is also callable as a l
 Real sources (`sensors/real.py`): `real_sensor_context(capture, iface=..., hands=...)` builds them from a capture
 (the planner's existing transport), live DDS read like `scripts/real/robot/capture_lowstate.py`
 (`unitree_lowstate_source`, `unitree_secondary_imu_source`; robot-side python only, not run in tests) and
-`real.gripper.InspireHand` (reused, not duplicated). Users: the sim agent loop (`read_<name>` tools,
+`real.gripper.InspireHand` (reused, not duplicated); `real_sensor_context(lidar=True)` adds the head LiDAR
+(`livox_lidar_source`; helpers `lidar.torso_pose_rb`, `sensor_to_base`, `drop_self`, `floor_height`, `corridor_ahead`).
+Live check of the LiDAR (read-only): `.envs/sonic/bin/python scripts/real/lidar_probe.py --reads 5 [--lowstate]`
+prints points/s, the floor height for the configured mount and for roll 0, and the corridor. Users: the sim agent loop (`read_<name>` tools,
 `agent.loop` + `orchestrator.agent_env.SkillToolEnv.read_sensor`), the real planner (`real.claude_agent`), the UI
 (`orchestrator.sensor_calls.reading_sensor_call`: force bars, IMU level, LiDAR plot).
 

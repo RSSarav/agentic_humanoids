@@ -195,7 +195,7 @@ def sensor_to_base(pts_sensor: Any, torso_pos: Any, torso_rot: Any, mount_xyz: A
     """LiDAR-frame points (N, 3) -> ``robot_base``: ``torso x mount x p`` (mount = xyz + rpy in ``torso_link``).
 
     Example (sensor 1 m up, upside down: a point 1 m along the sensor's +z is on the floor):
-        >>> sensor_to_base([[0, 0, 1.0]], [0, 0, 0.5], np.eye(3), [0, 0, 0.5], [np.pi, 0, 0]).round(6).tolist()
+        >>> (sensor_to_base([[0, 0, 1.0]], [0, 0, 0.5], np.eye(3), [0, 0, 0.5], [np.pi, 0, 0]).round(6) + 0.0).tolist()
         [[0.0, 0.0, 0.0]]
     """
     p = np.asarray(pts_sensor, np.float64).reshape(-1, 3)
@@ -258,7 +258,7 @@ def corridor_ahead(pts_rb: Any, cfg: dict[str, Any]) -> dict[str, Any]:
         >>> floor = np.c_[rng.uniform(0.3, 3, 400), rng.uniform(-1, 1, 400), np.zeros(400)]
         >>> c = corridor_ahead(np.r_[top, floor], {"half_width_m": 0.3, "table_z_m": [0.5, 1.1], "min_points": 5})
         >>> c["nearest_surface_ahead_m"], c["table_edge_ahead_m"], c["table_top_z_m"], len(c["obstacles"])
-        (0.6, 0.6, 0.75, 1)
+        (0.607, 0.607, 0.75, 1)
     """
     p = np.asarray(pts_rb, np.float64).reshape(-1, 3)
     hw, x0, x1 = float(cfg.get("half_width_m", 0.3)), float(cfg.get("x_min_m", 0.1)), float(cfg.get("x_max_m", 4.0))

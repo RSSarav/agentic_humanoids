@@ -279,7 +279,7 @@ def build_deps(w: WiringContext, backend: Any = None) -> LoopDeps:
         why = "dry run" if w.dry_run else "not streaming (--execute is not stream)"
         executor, hands = NoStreamExecutor(w.approval, why), NoStreamHandActuator(w.approval, why)
     return LoopDeps(perceiver=c["perceiver"], state=c["state"], generator=c["generator"], executor=executor, hands=hands,
-                    asker=UiUserAsker(w.approval), brain=make_brain(), monitor=c["monitor"], lidar=c["lidar"])  # fmt: skip
+                    asker=UiUserAsker(w.approval), brain=make_brain(), monitor=c["monitor"], lidar=c.get("lidar"))  # fmt: skip
 
 
 async def aclose(w: WiringContext) -> None:
