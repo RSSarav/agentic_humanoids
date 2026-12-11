@@ -173,7 +173,7 @@ class LoopEvents:
             >>> s = MemorySink(); ev = LoopEvents(EventEmitter(s, "r"))
             >>> ev.not_found("c", "locate", NotFound(phrase="cup", reason="best candidate score 0.20 < 0.35", evidence={
             ...     "image": "perception/f1.jpg", "detections": [{"box": [1, 2, 30, 40], "score": 0.2, "kept": True, "why": ""}]}))
-            >>> e = s.events[0]; e.kind, e.status, len(e.media[0]["overlays"]), e.values["best_score"]
+            >>> e = s.events[0]; e.kind, e.status, len(e.media[0].overlays), e.values.get("best_score")
             ('sensor_call', 'failed', 1, None)
         """
         if self.em is None:
