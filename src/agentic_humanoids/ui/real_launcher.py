@@ -118,6 +118,29 @@ class RealLauncher:
         self.sim_gate_on = cfg.sim_gate  # the page's "Sim check" toggle (POST /api/sim_gate_mode): advisory, next runs
         self.ui_url: str | None = None  # this server's URL, given to each run as AH_UI_URL (perception service)
         self.camera: Any = None  # real.head_camera.SwitchableHeadCamera: follows the Dry run / Real robot switch
+        from agentic_humanoids.agent.llm import choice as llm_choice
+
+        self.llm_choice_file = self.root / cfg.runs_subdir / "llm_choice.json"  # the header's LLM selector (POST /api/llm)
+        saved = llm_choice.load(self.llm_choice_file)
+        if saved is not None:  # kept across UI restarts; the runs inherit it (AH_LLM_PROVIDER / AH_LLM_MODEL)
+            llm_choice.apply_env(saved)
+
+    def set_llm(self, provider: Any, model: Any) -> dict[str, str]:
+        """The header's LLM selector: validate, keep (``<runs>/llm_choice.json``), apply to this server and the next
+        runs (``AH_LLM_PROVIDER`` / ``AH_LLM_MODEL``). Raises ``ValueError`` for a bad choice.
+
+        Example:
+            >>> import tempfile, os
+            >>> L = RealLauncher(RealUIConfig(), root=Path(tempfile.mkdtemp()), dry_run=True)
+            >>> L.set_llm("claude_cli", "claude-opus-5-5"), os.environ["AH_LLM_MODEL"], L.llm_choice_file.is_file()
+            ({'provider': 'claude_cli', 'model': 'claude-opus-5-5'}, 'claude-opus-5-5', True)
+            >>> _ = os.environ.pop("AH_LLM_MODEL"), os.environ.pop("AH_LLM_PROVIDER")
+        """
+        from agentic_humanoids.agent.llm import choice as llm_choice
+
+        c = llm_choice.validate(provider, model)
+        llm_choice.save(self.llm_choice_file, c)
+        return llm_choice.apply_env(c) or c
 
     def set_dry_run(self, dry_run: bool) -> None:
         """The header switch (``POST /api/mode``): the next runs (and the head-camera panel) use the robot or not.

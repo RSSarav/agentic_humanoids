@@ -289,3 +289,8 @@ table.nums td { padding: 1px 0; word-break: break-word; }
 #plan-panel .pv-det td:first-child { color: var(--pv-mute); white-space: nowrap; }
 #plan-panel .pv-det pre { margin: 0; white-space: pre-wrap; font: 12px/1.4 ui-monospace, Menlo, monospace; }
 .approval.flash { box-shadow: 0 0 0 3px #7c3aed; transition: box-shadow .3s; }
+
+/* header LLM selector (app.js showLlmPicker) */
+.llm-picker { display: inline-flex; gap: 4px; align-items: center; margin-left: 6px; }
+.llm-picker select, .llm-picker input { font: inherit; font-size: 12px; padding: 1px 3px; }
+.llm-picker button { font-size: 12px; }

@@ -753,3 +753,9 @@ and control characters are a 400; a live server follows a rerun into the same fo
   extend `errorDetails` (pure, node-tested).
 - A new live data stream: tail its file in `LiveRun.refresh()` and send it from the live loop in `create_app` as a new
   message `type` (the page ignores types it does not know).
+
+**LLM selector (real page header).** Provider + model dropdowns ("Other..." takes any model id) and **Verify**
+(which model actually answered). `POST /api/llm` / `POST /api/llm/verify` (`server.py`), `RealLauncher.set_llm`
+(`<runs>/llm_choice.json`, applied as `AH_LLM_PROVIDER` / `AH_LLM_MODEL`; see `agent/llm/README.md`). Disabled
+during a run.
+

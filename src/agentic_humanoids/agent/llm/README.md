@@ -41,3 +41,15 @@ Secret values are never logged or shown (`describe()` reports `set` / `missing`)
 optional: `describe()` reports it as `set` / `not set (optional)` and adds `login` (`cli_login()`: whether the CLI's
 login file `~/.claude/.credentials.json`, or `providers.claude_cli.credentials_file`, exists and its mtime; the file
 is never opened); the UI header shows "CLI signed in (login <time>)" or, in red, "CLI NOT signed in".
+
+## Choosing the model from the UI
+
+The real page's header has an LLM selector (provider + model; presets in `configs/llm.yaml` `model_choices`, any
+other id via "Other..."). `POST /api/llm` validates the choice (`agent.llm.choice.validate`), keeps it in
+`<runs>/llm_choice.json` (re-applied when the UI restarts) and applies it as `AH_LLM_PROVIDER` / `AH_LLM_MODEL`:
+`load_llm_settings` reads both, so every `make_backend()` caller (task-loop brain, image questions, perception
+hypotheses) follows it, in the UI server and in every run it starts. Refused (409) while a run is going.
+**Verify** (`POST /api/llm/verify`, `choice.verify`) makes one tiny call and shows the model that actually answered
+(`claude_cli`: the CLI's `modelUsage`), in red when it is not the configured one. The repo default is pinned to
+`claude-opus-5-5`: `model: null` meant "the CLI default", and a machine's `~/.claude/settings.json` made that Haiku.
+

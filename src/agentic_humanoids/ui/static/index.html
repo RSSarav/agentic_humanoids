@@ -28,6 +28,13 @@
     <div class="controls">
       <span id="job-info" class="small muted mono"></span>
       <span id="llm-info" class="small mono hidden" title="the agent's LLM (configs/llm.yaml; tokens in configs/llm.secrets.env)"></span>
+      <span id="llm-picker" class="llm-picker hidden" title="LLM for this UI and the next runs (configs/llm.yaml model_choices; any model id via Other...)">
+        <select id="llm-provider"></select>
+        <select id="llm-model"></select>
+        <input id="llm-other" class="hidden" size="18" placeholder="model id" spellcheck="false">
+        <button id="llm-verify" title="one tiny call: which model actually answered">Verify</button>
+        <span id="llm-verify-out" class="small mono"></span>
+      </span>
       <button id="btn-mode" class="mode-toggle hidden" title="switch between the dry run (no robot) and the real robot; switching to the robot runs the read-only init checks">Mode: DRY RUN</button>
       <button id="btn-bringup" class="bringup hidden" title="bring the robot up: read-only checks, release Unitree built-in locomotion, start the SONIC controller, stand (each motion step asks for Approve in the chat), then open both hands">Init</button>
       <button id="btn-home" class="bringup hidden" title="the robot's default position: stand straight at the SONIC planner's default height (0.789 m, IDLE) and open both Inspire hands; one Approve card in the chat; needs the controller up (Init)">Home</button>

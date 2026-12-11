@@ -1046,6 +1046,56 @@ if (typeof document !== "undefined") (function page() {
       if (r.ok) { h.real.sim_gate = (await r.json()).sim_gate; showSimGateToggle(h); }
     };
   }
+  function showLlmPicker(h) {  // header LLM selector (POST /api/llm; Verify: POST /api/llm/verify)
+    const box = $("llm-picker");
+    if (!box || !h.llm || !h.real) { if (box) box.classList.add("hidden"); return; }
+    box.classList.remove("hidden");
+    const ps = $("llm-provider"), ms = $("llm-model"), other = $("llm-other"), out = $("llm-verify-out");
+    const OTHER = "__other__";
+    const cur = { provider: h.llm.provider, model: h.llm.model };
+    if (document.activeElement === ps || document.activeElement === ms || document.activeElement === other) return;  // user is choosing
+    ps.innerHTML = "";
+    (h.llm.providers || [cur.provider]).forEach(p => { const o = document.createElement("option"); o.value = o.textContent = p; ps.appendChild(o); });
+    ps.value = cur.provider;
+    const fillModels = (prov, sel) => {
+      ms.innerHTML = "";
+      const list = ((h.llm.choices || {})[prov] || []).slice();
+      if (sel && sel !== "(provider default)" && !list.includes(sel)) list.unshift(sel);
+      list.forEach(m => { const o = document.createElement("option"); o.value = o.textContent = m; ms.appendChild(o); });
+      const o = document.createElement("option"); o.value = OTHER; o.textContent = "Other..."; ms.appendChild(o);
+      ms.value = list.includes(sel) ? sel : (list[0] || OTHER);
+      other.classList.toggle("hidden", ms.value !== OTHER);
+    };
+    fillModels(cur.provider, cur.model);
+    const busy = !!h.busy;
+    [ps, ms, other].forEach(x => { x.disabled = busy; });
+    box.title = busy ? "a run is going: change the model when it has finished" : box.title;
+    const send = async () => {
+      const model = ms.value === OTHER ? other.value.trim() : ms.value;
+      if (!model) return;
+      out.textContent = "saving...";
+      const r = await fetch("/api/llm", { method: "POST", headers: { "Content-Type": "application/json", "X-AH-UI": "1" },
+        body: JSON.stringify({ provider: ps.value, model }) });
+      const body = await r.json();
+      if (!r.ok) { out.textContent = body.error || ("failed (" + r.status + ")"); out.style.color = "#e03131"; return; }
+      out.style.color = ""; out.textContent = "set: " + body.choice.model + " (next runs)";
+      h.llm = body.llm; showModeSwitch(h);
+    };
+    ps.onchange = () => { fillModels(ps.value, null); if (ms.value !== OTHER) send(); };
+    ms.onchange = () => { other.classList.toggle("hidden", ms.value !== OTHER); if (ms.value === OTHER) other.focus(); else send(); };
+    other.onkeydown = e => { if (e.key === "Enter") { e.preventDefault(); send(); other.blur(); } };
+    $("llm-verify").onclick = async () => {
+      out.style.color = ""; out.textContent = "asking the model...";
+      const r = await fetch("/api/llm/verify", { method: "POST", headers: { "X-AH-UI": "1" } });
+      const v = await r.json();
+      if (!v.ok) { out.style.color = "#e03131"; out.textContent = "verify failed: " + (v.error || r.status); return; }
+      const used = (v.answered_by || []).join(", ") || ("reply: " + v.reply);
+      const want = v.configured || "(default)";
+      const match = !v.configured || (v.answered_by || []).includes(v.configured);
+      out.style.color = match ? "#2f9e44" : "#e03131";
+      out.textContent = "answered by " + used + (match ? "" : " (configured " + want + ")");
+    };
+  }
   function showModeSwitch(h) {  // Dry run <-> Real robot (POST /api/mode); to the robot: the init checklist runs
     const li = $("llm-info");
     if (h.llm) {  // which LLM / account drives the agent; not signed in / a missing credential is shown in red
@@ -1378,6 +1428,7 @@ if (typeof document !== "undefined") (function page() {
     showApprovalToggle(h);
     showSimGateToggle(h);
     showModeSwitch(h);
+    showLlmPicker(h);
   }
   async function refreshHarness() {
     try {

@@ -91,6 +91,7 @@ class LLMSettings(BaseModel):
     active: Provider = "claude_cli"
     secrets_file: str | None = "configs/llm.secrets.env"
     providers: Providers = Providers()
+    model_choices: dict[str, list[str]] = {}  # the UI's LLM selector presets per provider (any other id can be typed)
 
 
 class LLMError(RuntimeError):
@@ -104,11 +105,16 @@ def _root() -> Path:
 
 
 def load_llm_settings(path: str | Path | None = None) -> LLMSettings:
-    """``configs/llm.yaml`` (defaults when the file is absent). ``AH_LLM_PROVIDER`` overrides ``active``.
+    """``configs/llm.yaml`` (defaults when the file is absent). ``AH_LLM_PROVIDER`` overrides ``active`` and
+    ``AH_LLM_MODEL`` the active provider's ``model`` (the UI's LLM selector sets both: ``agent.llm.choice``).
 
     Example:
         >>> load_llm_settings("/no/such.yaml").active in ("claude_cli", "anthropic_api", "openai_api")
         True
+        >>> os.environ["AH_LLM_MODEL"] = "claude-sonnet-5-5"
+        >>> s = load_llm_settings("/no/such.yaml"); getattr(s.providers, s.active).model
+        'claude-sonnet-5-5'
+        >>> del os.environ["AH_LLM_MODEL"]
     """
     import yaml
 
@@ -118,6 +124,9 @@ def load_llm_settings(path: str | Path | None = None) -> LLMSettings:
     if os.environ.get("AH_LLM_PROVIDER"):
         s = s.model_copy(update={"active": os.environ["AH_LLM_PROVIDER"]})
         LLMSettings.model_validate(s.model_dump())  # an unknown provider name fails here
+    if os.environ.get("AH_LLM_MODEL"):
+        cfg = getattr(s.providers, s.active).model_copy(update={"model": os.environ["AH_LLM_MODEL"]})
+        s = s.model_copy(update={"providers": s.providers.model_copy(update={s.active: cfg})})
     return s
 
 
@@ -190,7 +199,8 @@ def describe(settings: LLMSettings | None = None, secrets: dict[str, str] | None
     sec = load_secrets(s) if secrets is None else secrets
     cfg = getattr(s.providers, s.active)
     out: dict[str, Any] = {"provider": s.active, "model": getattr(cfg, "model", None) or "(provider default)",
-                           "account": cfg.account or ""}  # fmt: skip
+                           "account": cfg.account or "", "providers": ["claude_cli", "anthropic_api", "openai_api"],
+                           "choices": s.model_choices}  # fmt: skip
     if s.active == "claude_cli":
         tok = bool(sec.get(cfg.token_env))
         out["credentials"] = {cfg.token_env: "set" if tok else "not set (optional)"}

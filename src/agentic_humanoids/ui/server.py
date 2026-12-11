@@ -37,6 +37,8 @@ messages, and the cameras stream as MJPEG from the frames the run video writes. 
 ``POST /api/action``      real: ``{"action": "raise_right_arm"}`` starts a quick-action run (``configs/real/quick_actions.yaml``)
 ``POST /api/approval_mode`` real: ``{"on": true|false}`` approval mode for the next runs and the running one
 ``POST /api/sim_gate_mode`` real: ``{"on": true|false}`` advisory MuJoCo sim check for the next runs (never blocks)
+``POST /api/llm`` real: ``{"provider", "model"}`` the header's LLM selector (this server + next runs; 409 during a run)
+``POST /api/llm/verify`` real: one tiny call through the selected LLM -> ``{ok, configured, answered_by, reply, error}``
 ``POST /api/approval/<id>`` real: ``{"decision": "approved"|"rejected", "note": "..."}`` answers a waiting run (and
                           wakes its long poll)
 ``GET /api/approval/<id>/wait?timeout=S&run=<run>`` real: long poll of the waiting run process: ``{"state":
@@ -720,6 +722,30 @@ def create_app(run_dir: str | Path | None = None, cfg: UIConfig | None = None, *
                     return JSONResponse({"error": "on must be true or false"}, status_code=400)
                 harness.launcher.sim_gate_on = on
                 return JSONResponse({"ok": True, "sim_gate": on})
+
+            @app.post("/api/llm")
+            def api_llm(body: dict = Body(...), x_ah_ui: str | None = Header(None)) -> JSONResponse:  # noqa: B008
+                """The header's LLM selector: ``{"provider", "model"}`` for this server and the next runs (not during one)."""
+                if x_ah_ui != "1":
+                    return JSONResponse({"error": "missing X-AH-UI header"}, status_code=403)
+                if harness.busy:
+                    return JSONResponse({"error": "a run is going: change the model when it has finished"}, status_code=409)
+                try:
+                    c = harness.launcher.set_llm(body.get("provider"), body.get("model"))
+                except ValueError as e:
+                    return JSONResponse({"error": str(e)}, status_code=400)
+                from agentic_humanoids.agent.llm.backends import describe
+
+                return JSONResponse({"ok": True, "choice": c, "llm": describe()})
+
+            @app.post("/api/llm/verify")
+            async def api_llm_verify(x_ah_ui: str | None = Header(None)) -> JSONResponse:  # noqa: B008
+                """One tiny call through the selected LLM: which model actually answered (a silent fallback shows)."""
+                if x_ah_ui != "1":
+                    return JSONResponse({"error": "missing X-AH-UI header"}, status_code=403)
+                from agentic_humanoids.agent.llm.choice import verify
+
+                return JSONResponse(await asyncio.to_thread(verify))
 
             @app.post("/api/action")
             async def api_action(body: dict = Body(...)) -> JSONResponse:  # noqa: B008

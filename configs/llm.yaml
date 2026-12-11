@@ -4,6 +4,13 @@
 active: claude_cli            # claude_cli | anthropic_api | openai_api
 secrets_file: configs/llm.secrets.env   # KEY=VALUE lines; relative to the repo root; missing file = environment only
 
+# The UI header's LLM selector (POST /api/llm): presets per provider; "Other..." takes any model id. The choice is kept
+# in <runs>/llm_choice.json and applied as AH_LLM_PROVIDER / AH_LLM_MODEL to the UI server and every run it starts.
+model_choices:
+  claude_cli: [claude-opus-5-5, claude-sonnet-5-5, claude-haiku-5-5, claude-fable-5-2]
+  anthropic_api: [claude-opus-5-5, claude-sonnet-5-5, claude-haiku-5-5, claude-fable-5-2]
+  openai_api: []
+
 providers:
   claude_cli:                 # the local Claude Code CLI (`claude -p`): a Claude subscription, no API key
     account: ""               # free label shown in the UI (e.g. which Claude account this machine is signed in to)
