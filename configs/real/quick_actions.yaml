@@ -4,6 +4,8 @@
 #
 # kind controller_start: the existing "scripts/real/g1_task.sh start" (WALK=1 controller: start control, the robot goes to
 #   the policy's standing pose). No reference motion exists, so the sim gate has nothing to check (the card says so).
+#   Its approval card is shown WHATEVER the approval mode (always=True, like the Init button's stand step): no "yes"
+#   is piped into g1_task.sh any more, so the card is the only confirmation before the robot moves.
 # kind joint_motion: a short joint-space reference from the bank stance (real.capture.dc_stance_q29) to the listed
 #   joint targets (radians, MuJoCo/SDK joint names; every other joint stays at the stance), min-jerk ramp, then held;
 #   exported and checked like a press (real.executor.export_checked: joint limits / speed / gantry checks), sim-gated,

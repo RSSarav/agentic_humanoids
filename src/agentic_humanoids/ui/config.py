@@ -195,6 +195,23 @@ class RealUIConfig(AHModel):
     ask: RealAskConfig = Field(default_factory=RealAskConfig)
     bringup: BringupConfig = Field(default_factory=BringupConfig)
 
+    @model_validator(mode="after")
+    def _cleanup_before_kill(self) -> "RealUIConfig":
+        """A stopped run must finish its clean-up (``bringup.cancel_cleanup_s``) before Stop's SIGKILL (``stop_grace_s``).
+
+        Example:
+            >>> RealUIConfig(stop_grace_s=4.0)
+            Traceback (most recent call last):
+            ...
+            pydantic_core._pydantic_core.ValidationError: 1 validation error for RealUIConfig
+              Value error, real.bringup.cancel_cleanup_s (5 s) must be below real.stop_grace_s (4 s) ...
+            ...
+        """
+        if self.stop_grace_s > 0 and self.bringup.cancel_cleanup_s >= self.stop_grace_s:
+            raise ValueError(f"real.bringup.cancel_cleanup_s ({self.bringup.cancel_cleanup_s:g} s) must be below real.stop_grace_s "
+                             f"({self.stop_grace_s:g} s): a stopped run is SIGKILLed after stop_grace_s")  # fmt: skip
+        return self
+
 
 class SkillKind(AHModel):
     """One kind of skill as the page names it (``label``) and what does the work (``how``).

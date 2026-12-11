@@ -668,15 +668,28 @@ def create_app(run_dir: str | Path | None = None, cfg: UIConfig | None = None, *
             async def api_soft_stop(x_ah_ui: str | None = Header(None)) -> JSONResponse:  # noqa: B008
                 """The header's Soft stop: Ctrl-C into the controller's tmux session on the robot (hold, ramp to damping,
                 exit). Works while a run is active (its own ssh, async: the event loop keeps serving the run); never
-                stops a run itself. Bounded by ``real.bringup.soft_stop_timeout_s``."""
+                stops a run itself. Bounded by ``real.bringup.soft_stop_timeout_s``. Logged like every robot command:
+                its record (``by: ui_server``) goes to the active run's ``commands.jsonl``, else to
+                ``<real.runs_subdir>/soft_stop.jsonl``, and the result is logged on ``ah.bringup.soft_stop``."""
                 if x_ah_ui != "1":
                     return JSONResponse({"error": "missing X-AH-UI header"}, status_code=403)
                 if harness.launcher.dry_run:
                     return JSONResponse({"ok": True, "sent": False, "message": "dry run: no robot, nothing sent"})
+                import logging
+
                 from agentic_humanoids.real.config import load_hosts
                 from agentic_humanoids.real.robot_init import soft_stop
+                from agentic_humanoids.real.run_log import CommandLog
 
-                sent, msg = await soft_stop(await asyncio.to_thread(load_hosts), cfg.real.bringup)
+                run = harness.run if harness.busy else None
+                where = (Path(run.run_dir) / "commands.jsonl" if run is not None
+                         else harness.launcher.root / harness.launcher.cfg.runs_subdir / "soft_stop.jsonl")  # fmt: skip
+                await asyncio.to_thread(where.parent.mkdir, parents=True, exist_ok=True)
+                sent, msg = await soft_stop(await asyncio.to_thread(load_hosts), cfg.real.bringup,
+                                            commands=CommandLog(where, extra={"by": "ui_server"}))  # fmt: skip
+                logging.getLogger("ah.bringup.soft_stop").log(logging.WARNING if sent else logging.ERROR, "Soft stop button: %s "
+                                                              "(run %s; record in %s)", msg, run.run_dir.name if run is not None else "-",
+                                                              where)  # fmt: skip
                 return JSONResponse({"ok": sent, "sent": sent, "message": msg}, status_code=200 if sent else 502)
 
         if hasattr(harness.launcher, "cfg") and hasattr(harness.launcher.cfg, "runs_subdir"):  # real runs: their logs

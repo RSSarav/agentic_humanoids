@@ -88,19 +88,33 @@ never saw in training, and the legs jolt; the patch repeats the oldest real entr
   (`ssh -O exit`); `ControlPersist` (`real.bringup.control_persist_s`) bounds how long a crashed run's master lives.
   The control socket is `<short tmp>/ah-ssh-*/%C` (unix sockets are limited to 104 bytes).
 * **Timeouts and cancellation.** Every command has a timeout (`real.bringup.*_timeout_s`); on timeout or cancellation
-  its process group is killed and reaped before the exception moves on (`asyncio.shield`). SIGTERM / SIGINT (the
-  page's Stop) cancel the run's main task: open commands and streams are killed, nothing further is sent, the open
-  card is closed, `session_state stopped` + `task_complete` status `cancelled` close the chat, the master is ended.
-  The controller is **not** stopped by a cancelled run (use Soft stop): a cancelled bring-up never moves the robot.
+  the remote command is killed (`remote_wrapper`'s watchdog sees its ssh stdin close), then the local process group,
+  reaped before the exception moves on (`asyncio.shield`). Output is collected with stdout, stderr and the exit
+  gathered, never `Process.communicate()` (on Python 3.12+ it closes stdin, which would fire the watchdog at once).
+  Streams drain stderr in the background, so a noisy reader cannot stall stdout. `ui_run.amain` supervises the run's
+  work as a child task: SIGTERM / SIGINT (the page's Stop) cancel it, the clean-up gets `real.bringup.cancel_cleanup_s`
+  (validated to be below `real.stop_grace_s`, Stop's SIGKILL deadline) and is abandoned after it; then
+  `session_state stopped` + `task_complete` status `cancelled` close the chat and the link is closed (master ended,
+  any command still running killed). Signals during that closing are ignored.
+* **A started controller is never left unwatched.** If the controller step fails or is stopped after the tmux session
+  may have started (prompt timeout, a fail pattern after `yes`, `Init Done` timeout, stream lost, Stop), a soft stop
+  (Ctrl-C into the session) is sent at once, first in the clean-up budget, and the card says whether it was sent. A
+  controller that was already running before Init is never stopped by it. The start command itself re-checks
+  `pgrep -x g1_deploy_onnx_` on the robot right before `tmux kill-session` and refuses (exit 3, nothing touched) if a
+  controller appeared while the approval card waited.
 * **No polling.** The controller's output is streamed (`tmux pipe-pane` -> robot log file -> `tail -F` over the link)
   and matched as it arrives: `Type 'yes'` (answered with `tmux send-keys` only after the approval card), `Init Done`,
-  or a fail pattern (the step fails at once, with that line as the cause). Approvals long-poll the UI server.
+  or a fail pattern (the step fails at once, with that line as the cause). `real.bringup.fail_patterns` are run_real.sh's
+  exact fatal messages and its exit lines, never bare words (`Error`, `lacks`) that non-fatal lines also hold;
+  `ignore_patterns` (`WARNING:`) are never failures. Approvals long-poll the UI server and fail closed: only the exact
+  decision `approved` approves, any other value is a rejection.
   Checks with no async API (Modbus hand reads, the rs_stream frame, the perception status) run on daemon threads.
 * **Logs** (`runs/real/<run>/`, also `GET /api/run/<run>/log/<file>` in the UI): `bringup.log` (DEBUG,
   `<ISO time> <LEVEL> [run= step= cmd=] <logger>: <message>`; command output lines are in it too), `commands.jsonl`
   (one object per command: `id`, `step`, `target`, `remote`, `argv`, `start`, `end`, `duration_s`, `rc`,
   `timed_out`, `cancelled`, `stdout`, `stderr`, full output up to `real.bringup.max_field_bytes` per field, then an
-  explicit `[... truncated N bytes ...]` marker), `controller.log` (tail of the robot-side controller log, on success
+  explicit `[... truncated N bytes ...]` marker; the Soft stop button's record is added by the UI server with
+  `by: ui_server`), `controller.log` (tail of the robot-side controller log, on success
   and failure), `steps.log` (local scripts), `job.log` (the run's stdout / stderr). A failure card's summary is
   `FAIL: <step>: <cause> | command <id> `<remote command>` | logs: ...`; to see why, open `commands.jsonl` at that id.
 

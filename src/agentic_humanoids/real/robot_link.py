@@ -19,13 +19,20 @@
   ``sonic_planner.py start`` must not go through later. So on timeout *or* cancellation we close that pipe (the remote
   command is killed), give it ``stream_close_grace_s``, then SIGTERM / SIGKILL the local process group and reap it
   (under :func:`asyncio.shield`) before the exception propagates. If the whole run is SIGKILLed, the pipe closes with
-  it and the remote side still cleans up.
+  it and the remote side still cleans up. The pipe must stay open for as long as the command runs, so output is
+  collected with :func:`_collect` (stdout, stderr and the exit gathered), **never** ``Process.communicate()``: since
+  Python 3.12 ``communicate()`` closes stdin even when it has no input, which would make the watchdog kill every
+  command the moment it starts (measured: rc 143, no output, on 3.12 / 3.13). Works on Python 3.10 and later.
 * **Streams.** :meth:`RobotLink.stream_lines` runs a remote reader (e.g. ``tail -F <log>``) in the same wrapper:
   leaving the ``async with`` block closes our end of the pipe, the remote shell kills the reader, ssh exits; after
   ``stream_close_grace_s`` the local ssh is killed anyway. Output is read in chunks, so a
   prompt without a newline (run_real.sh's ``Type 'yes' to start:``) is still seen. Terminal escape codes are removed.
+  stderr is drained by a background task for the life of the stream (its last ``max_field_bytes`` kept): a stream
+  that only read stdout would let ssh block on a full stderr pipe (about 64 KB of ``tail: file truncated`` notices or
+  ssh warnings) and stop forwarding stdout, ending in a spurious :class:`LineTimeout`.
 * **Waiting for a line.** :meth:`LineStream.wait_for` returns the first line holding an ``ok`` pattern, or raises
-  :class:`FailPatternSeen` (a ``fail`` pattern came first), :class:`LineTimeout` or :class:`StreamClosed`; each
+  :class:`FailPatternSeen` (a ``fail`` pattern came first; lines holding an ``ignore`` pattern, e.g. run_real.sh's
+  non-fatal ``WARNING:`` lines, are never taken as failures), :class:`LineTimeout` or :class:`StreamClosed`; each
   carries the last ``output_tail_lines`` lines for the failure card.
 * **Logging.** Every command gets an id (``c0001``...), is logged to ``bringup.log`` at start and end (the
   ``CMD_ID`` contextvar is set while it runs), and its full record goes to ``commands.jsonl``
@@ -300,6 +307,38 @@ async def _reap(proc: asyncio.subprocess.Process, grace_s: float = 0.5) -> None:
     await proc.wait()
 
 
+async def _collect(proc: asyncio.subprocess.Process) -> tuple[bytes, bytes]:
+    """Read stdout and stderr to EOF (each only when it is a pipe) while waiting for the exit, all concurrently, and
+    **leave stdin alone**: unlike ``Process.communicate()`` (which closes stdin on Python 3.12+ even without input)
+    the watchdog pipe of :func:`remote_wrapper` stays open until the caller closes it.
+
+    Example:
+        >>> import asyncio
+        >>> async def demo():
+        ...     p = await asyncio.create_subprocess_exec("sh", "-c", "read x || echo eof; echo out; echo err >&2",
+        ...         stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+        ...     p.stdin.write(b"keep\\n"); out, err = await _collect(p); p.stdin.close()
+        ...     return p.returncode, out, err
+        >>> asyncio.run(demo())
+        (0, b'out\\n', b'err\\n')
+    """
+
+    async def read(stream: asyncio.StreamReader | None) -> bytes:
+        return await stream.read() if stream is not None else b""
+
+    out, err, _ = await asyncio.gather(read(proc.stdout), read(proc.stderr), proc.wait())
+    return out, err
+
+
+async def _drain(stream: asyncio.StreamReader, buf: bytearray, cap: int) -> None:
+    """Read ``stream`` to EOF into ``buf``, keeping only its last ``cap`` bytes (a stream's stderr: never let the
+    writer block on a full pipe)."""
+    while chunk := await stream.read(_READ_CHUNK):
+        buf += chunk
+        if len(buf) > cap:
+            del buf[: len(buf) - cap]
+
+
 class LineStream:
     """Lines of one running stream command (made by :meth:`RobotLink.stream_lines`). ``async for line in stream`` or
     :meth:`wait_for`. ``tail``: the last ``output_tail_lines`` lines seen.
@@ -360,10 +399,12 @@ class LineStream:
         """
         return strip_ansi(self._partial)
 
-    async def wait_for(self, ok: Sequence[str], fail: Sequence[str] = (), timeout: float = 30.0) -> str:
+    async def wait_for(self, ok: Sequence[str], fail: Sequence[str] = (), timeout: float = 30.0,
+                       ignore: Sequence[str] = ()) -> str:  # fmt: skip
         """The first line (complete, or the unterminated one) holding an ``ok`` substring; raises
-        :class:`FailPatternSeen`, :class:`LineTimeout` or :class:`StreamClosed`. Lines already consumed by an earlier
-        wait are not looked at again.
+        :class:`FailPatternSeen`, :class:`LineTimeout` or :class:`StreamClosed`. A line holding an ``ignore`` substring
+        is never a failure (it may still be the ``ok`` line). Lines already consumed by an earlier wait are not looked
+        at again.
 
         Example: see :class:`RobotLink`.
         """
@@ -371,17 +412,20 @@ class LineStream:
         def hit(line: str, pats: Sequence[str]) -> bool:
             return any(p in line for p in pats)
 
+        def failed(line: str) -> bool:
+            return hit(line, fail) and not hit(line, ignore)
+
         async def scan() -> str:
             while True:
                 while self._pending:
                     line = self._pending.pop(0)
-                    if hit(line, fail):
+                    if failed(line):
                         raise FailPatternSeen(f"fail pattern in output: {line.strip()[:200]}", lines=list(self.tail),
                                               cmd_id=self.cmd_id, remote=self.remote, matched=line.strip())  # fmt: skip
                     if hit(line, ok):
                         return line
                 p = self.partial
-                if p and hit(p, fail):
+                if p and failed(p):
                     raise FailPatternSeen(f"fail pattern in output: {p.strip()[:200]}", lines=[*self.tail, p], cmd_id=self.cmd_id,
                                           remote=self.remote, matched=p.strip())  # fmt: skip
                 if p and hit(p, ok):
@@ -455,7 +499,7 @@ class RobotLink:
                 self._ctl_dir = control_dir(self._control_base)
             argv = [self.ssh, *self._opts(), "-o", "ControlMaster=yes", "-o", f"ControlPersist={self.cfg.control_persist_s}",
                     "-N", "-f", self.target]  # fmt: skip
-            # the backgrounded master must not hold our pipes (communicate() would wait for its EOF forever): stdout
+            # the backgrounded master must not hold our pipes (_collect() would wait for its EOF forever): stdout
             # /dev/null, stderr to a file read back once the foreground ssh has exited
             errf = self._ctl_dir / "master.err"
             r = await self._exec(argv, "ssh master (ControlMaster=yes -N -f)", step=STEP.get(),
@@ -511,7 +555,8 @@ class RobotLink:
             proc = await self._spawn(argv, stdin, errfh if errfh is not None else asyncio.subprocess.PIPE,
                                      asyncio.subprocess.DEVNULL if errfh is not None else asyncio.subprocess.PIPE)  # fmt: skip
             try:
-                out, err = await asyncio.wait_for(proc.communicate(), timeout)
+                # not communicate(): on Python 3.12+ it closes stdin, and the watchdog would kill the command at once
+                out, err = await asyncio.wait_for(_collect(proc), timeout)
                 rc = proc.returncode
             except asyncio.TimeoutError:
                 timed_out = True
@@ -578,6 +623,10 @@ class RobotLink:
         t0 = time.time()
         proc = await self._spawn(argv, asyncio.subprocess.PIPE, asyncio.subprocess.PIPE)
         s = LineStream(proc, cid, cmd, self.cfg.output_tail_lines)
+        err = bytearray()
+        assert proc.stderr is not None
+        drain = asyncio.create_task(_drain(proc.stderr, err, self.cfg.max_field_bytes), name=f"{cid}-stderr")
+        drain.add_done_callback(lambda t: t.cancelled() or t.exception())  # an error is retrieved, never warned about
         cancelled = False
         try:
             yield s
@@ -585,19 +634,21 @@ class RobotLink:
             cancelled = True
             raise
         finally:
-            await asyncio.shield(self._end_stream(proc))
-            self._live.discard(proc)
-            err = b""
-            if proc.stderr is not None:
+            try:
+                await asyncio.shield(self._end_stream(proc))
+                # ssh is reaped, so its stderr is at EOF: give the drain a moment to read the rest
                 with contextlib.suppress(Exception):
-                    err = await asyncio.shield(asyncio.wait_for(proc.stderr.read(), 1.0))
-            res = CommandResult(cid, st, self.target, cmd, tuple(argv), proc.returncode, "\n".join(s.all_lines),
-                                err.decode("utf-8", "replace"), t0, time.time(), cancelled=cancelled)  # fmt: skip
-            log.info("%s stream closed (exit %s, %d lines)", cid, proc.returncode, len(s.all_lines))
-            if self.commands is not None:
-                self.commands.write(res.record(self.cfg.max_field_bytes) | {"stream": True})
-            CMD_ID.reset(tok)
-            STEP.reset(stok)
+                    await asyncio.wait_for(asyncio.shield(drain), 1.0)
+            finally:  # also when a second cancellation interrupts the waits above: stop the drain, record the stream
+                drain.cancel()
+                self._live.discard(proc)
+                res = CommandResult(cid, st, self.target, cmd, tuple(argv), proc.returncode, "\n".join(s.all_lines),
+                                    bytes(err).decode("utf-8", "replace"), t0, time.time(), cancelled=cancelled)  # fmt: skip
+                log.info("%s stream closed (exit %s, %d lines)", cid, proc.returncode, len(s.all_lines))
+                if self.commands is not None:
+                    self.commands.write(res.record(self.cfg.max_field_bytes) | {"stream": True})
+                CMD_ID.reset(tok)
+                STEP.reset(stok)
 
     async def _end_stream(self, proc: asyncio.subprocess.Process) -> None:
         if proc.returncode is None and proc.stdin is not None:
@@ -608,14 +659,14 @@ class RobotLink:
         await _reap(proc)
 
     async def wait_for_line(self, stream_cmd: str, ok_patterns: Sequence[str], fail_patterns: Sequence[str] = (),
-                            timeout: float = 30.0, *, step: str | None = None) -> str:  # fmt: skip
+                            timeout: float = 30.0, *, step: str | None = None, ignore_patterns: Sequence[str] = ()) -> str:  # fmt: skip
         """Stream ``stream_cmd`` until a line holds one of ``ok_patterns`` (returned); raises :class:`FailPatternSeen`,
         :class:`LineTimeout` or :class:`StreamClosed` (each with the last lines). The stream is closed either way.
 
         Example: see the module docstring.
         """
         async with self.stream_lines(stream_cmd, step=step) as s:
-            return await s.wait_for(ok_patterns, fail_patterns, timeout)
+            return await s.wait_for(ok_patterns, fail_patterns, timeout, ignore_patterns)
 
 
 async def run_local(argv: Sequence[str], *, step: str | None = None, timeout: float = 30.0, commands: CommandLog | None = None,

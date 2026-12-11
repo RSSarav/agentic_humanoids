@@ -12,7 +12,9 @@ connection refused, an older server) the run falls back to watching the answer f
 ``by: approval off``).
 
 A rejection is returned to the caller (``(False, note)``); the run turns it into a structured "user rejected" tool
-result and lets Claude re-plan with the note (``ui_run.py``).
+result and lets Claude re-plan with the note (``ui_run.py``). The gate fails closed: only the exact decision
+``approved`` approves; any other value in an answer file or a server reply (``null``, ``"Rejected"``, ``"pending"``)
+is a rejection, logged with the bad value.
 
 Example (the answer is written by a thread standing in for the page):
     >>> import tempfile, threading
@@ -42,12 +44,14 @@ import time
 from pathlib import Path
 from typing import Any
 
-__all__ = ["ApprovalGate", "write_answer", "set_mode", "read_mode", "APPROVAL_ID_RE", "approval_dir"]
+__all__ = ["ApprovalGate", "write_answer", "set_mode", "read_mode", "APPROVAL_ID_RE", "approval_dir", "DECISIONS"]
 
 log = logging.getLogger("ah.bringup.approval")
 
 #: what an approval id may look like (the server refuses anything else before touching the file system)
 APPROVAL_ID_RE = re.compile(r"^a[0-9]{1,6}$")
+#: the only answers there are; anything else read back is treated as a rejection (fail closed)
+DECISIONS = ("approved", "rejected")
 
 
 def approval_dir(run_dir: str | Path) -> Path:
@@ -75,7 +79,7 @@ def write_answer(run_dir: str | Path, approval_id: str, decision: str, note: str
     """
     if not APPROVAL_ID_RE.match(approval_id):
         raise ValueError(f"bad approval id {approval_id!r}")
-    if decision not in ("approved", "rejected"):
+    if decision not in DECISIONS:
         raise ValueError(f"decision must be approved or rejected, not {decision!r}")
     d = approval_dir(run_dir)
     d.mkdir(parents=True, exist_ok=True)
@@ -194,18 +198,35 @@ class ApprovalGate:
         log.info("approval %s: %s by %s via %s after %.1f s%s", aid, decision, by, self.via, wait, f" ({note})" if note else "")
         self.em.emit("approval_result", approval_id=aid, decision=decision, by=by, note=note, wait_s=round(wait, 2))
         self.em.emit("session_state", state="running", detail=f"{decision} {tool}")
-        if decision == "rejected":
+        if decision != "approved":  # fail closed: "rejected", or an unrecognised value (already turned into "rejected")
             self.rejections.append({"approval_id": aid, "tool": tool, "args": args, "note": note})
             return False, note
         return True, note
+
+    @staticmethod
+    def _checked(aid: str, decision: Any, note: Any, via: str) -> tuple[str, str | None]:
+        """``(decision, note)`` with any decision but the exact strings of :data:`DECISIONS` turned into a rejection.
+
+        Example:
+            >>> ApprovalGate._checked("a0", None, None, "file")
+            ('rejected', 'unrecognised decision None in the file answer: treated as rejected')
+            >>> ApprovalGate._checked("a1", "approved", "ok", "server")
+            ('approved', 'ok')
+        """
+        if isinstance(decision, str) and decision in DECISIONS:
+            return decision, None if note is None else str(note)
+        log.error("approval %s: unrecognised decision %r via %s: treated as rejected", aid, decision, via)
+        return "rejected", f"unrecognised decision {decision!r} in the {via} answer: treated as rejected"
 
     def _read_file(self, aid: str) -> tuple[str, str | None] | None:
         p = approval_dir(self.run_dir) / f"{aid}.json"
         try:
             a = json.loads(p.read_text())
-            return a["decision"], a.get("note")
-        except (OSError, ValueError, KeyError):
-            return None
+        except (OSError, ValueError):
+            return None  # not there yet (or being replaced): keep waiting
+        if not isinstance(a, dict):
+            return self._checked(aid, a, None, "file")
+        return self._checked(aid, a.get("decision"), a.get("note"), "file")
 
     async def _answer(self, aid: str, always: bool, t0: float) -> tuple[str, str | None, str]:
         server = bool(self.ui_url)
@@ -235,7 +256,8 @@ class ApprovalGate:
                         continue
                     if r.get("state") == "answered":
                         self.via = "server"
-                        return str(r["decision"]), r.get("note"), "user"
+                        decision, note = self._checked(aid, r.get("decision"), r.get("note"), "server")
+                        return decision, note, "user"
                     continue  # pending: the long poll timed out (or the mode changed): look again
                 await asyncio.sleep(self.poll_s if left is None else min(self.poll_s, left))
         finally:

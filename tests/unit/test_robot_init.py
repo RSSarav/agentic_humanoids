@@ -1,6 +1,8 @@
 """Init button bring-up (real.robot_init, real.init_check, ui_run.amain) against a fake robot link: step order, approvals,
-rejection stops everything after it, fail patterns fail fast with the cause in the card, Init Done timeout,
-cancellation (in-process SIGTERM) cleans up, read-only checks run concurrently, soft stop over a stand-in ssh."""
+rejection stops everything after it, fail patterns fail fast with the cause in the card (WARNING lines do not), Init
+Done timeout, a failed or cancelled controller start is soft-stopped, a controller started during the approval is not
+touched, cancellation (in-process SIGTERM) cleans up within its budget, read-only checks run concurrently, the Stand
+quick action always asks, soft stop over a stand-in ssh."""
 
 from __future__ import annotations
 
@@ -21,7 +23,7 @@ import pytest
 from agentic_humanoids.common.events import EventEmitter
 from agentic_humanoids.real.bringup_config import BringupConfig
 from agentic_humanoids.real.init_check import CHECKS, CheckSources, run_init
-from agentic_humanoids.real.robot_init import BringupContext, run_bringup_steps, soft_stop, stand
+from agentic_humanoids.real.robot_init import START_REFUSED_MSG, BringupContext, run_bringup_steps, soft_stop, stand
 from agentic_humanoids.real.robot_link import CommandResult, LineStream
 from agentic_humanoids.ui.config import RealUIConfig
 from agentic_humanoids.ui.launcher import RunRequest
@@ -54,14 +56,17 @@ class _Proc:
 
 class FakeRobotLink:
     """Answers robot_init's commands like the G1 would; ``controller``: what run_real.sh prints after the start:
-    ``ok`` (prompt, then Init Done after yes), ``fail`` (an Error line after yes), ``refuse`` (refuses before the
-    prompt), ``hang`` (never reaches Init Done). ``hold``: a command substring that blocks forever (cancellation)."""
+    ``ok`` (prompt, then Init Done after yes), ``warn`` (its non-fatal WARNING lines, then as ``ok``), ``fail`` (an
+    Error line and the controller's exit after yes), ``refuse`` (refuses before the prompt), ``hang`` (never reaches
+    Init Done). ``hold``: command substrings that block forever, ignoring any timeout (cancellation, a dead link).
+    The start command is refused (exit 3) while a controller runs, as on the robot."""
 
     target = "u@robot"
 
     def __init__(self, loco: str = "ai", running: bool = False, walk: bool = True, controller: str = "ok", hold: str | None = None,
                  gate: Any = None) -> None:  # fmt: skip
-        self.loco, self.running, self.walk, self.controller, self.hold, self.gate = loco, running, walk, controller, hold, gate
+        self.loco, self.running, self.walk, self.controller, self.gate = loco, running, walk, controller, gate
+        self.hold = (hold,) if isinstance(hold, str) else tuple(hold or ())
         self.sent: list[str] = []
         self.closed = False
         self.streams_open = 0
@@ -75,7 +80,7 @@ class FakeRobotLink:
         assert not self.closed, "command after close"
         self.sent.append(cmd)
         t = time.time()
-        if self.hold and self.hold in cmd:
+        if any(h in cmd for h in self.hold):
             await asyncio.sleep(3600)
         if self.gate is not None and ("pgrep -a" in cmd or "AH_LOCO" in cmd):
             await self.gate(cmd)
@@ -91,16 +96,18 @@ class FakeRobotLink:
         elif cmd.startswith("ps -C"):
             out = "g1_deploy_onnx_ref --input-type zmq_manager\n" if self.walk else "g1_deploy_onnx_ref --input-type keyboard\n"
         elif "tmux new-session" in cmd:
-            pass
+            if self.running:  # the start command's own check on the robot
+                rc, out = 3, START_REFUSED_MSG + "\n"
         elif "send-keys" in cmd and " yes " in cmd:
             loop = asyncio.get_running_loop()
-            if self.controller == "ok":
+            if self.controller in ("ok", "warn"):
                 self._feed("yes\n")
                 self.running = True
                 loop.call_later(0.05, self._feed, "[Init] ramp to default pose\nInit Done\n")
             elif self.controller == "fail":
                 self._feed("yes\n")
-                loop.call_later(0.05, self._feed, "Error: IMU topic rt/lowstate has no data\n")
+                loop.call_later(0.05, self._feed, "Error: IMU topic rt/lowstate has no data\nController exited with code 1. Logs: /r/logs/x\n"
+                                "AH_CONTROLLER_EXITED\n")
             else:
                 self._feed("yes\n")
         elif "sonic_planner.py start" in cmd:
@@ -117,6 +124,10 @@ class FakeRobotLink:
         self.streams_open += 1
         if self.controller == "refuse":
             self._feed("run_real.sh: refusing to start: built-in locomotion still active\n")
+        elif self.controller == "warn":  # run_real.sh's non-fatal warning (binary without the history-pad patch)
+            self._feed("WARNING: binary lacks the history-pad patch: the policy sees zero-padded history for 0.2 s after ']' and the legs\n"
+                       "         jolt (sim: up to 18 rad/s). Patch: python3 /r/ah_tools/apply_history_pad_patch.py \\\n"
+                       "REAL ROBOT on eth0\nType 'yes' to start: ")
         else:
             self._feed("REAL ROBOT on eth0\nType 'yes' to start: ")
         try:
@@ -207,9 +218,10 @@ def test_fail_pattern_in_controller_output_fails_fast_with_the_cause(tmp_path: P
     assert time.monotonic() - t0 < 2.0  # the 60 s Init Done timeout was not waited for
     assert statuses(r) == [("locomotion", "ok"), ("controller", "failed")] and "stand" not in [t for t, _, _ in asked]
     card = [e for e in events(tmp_path) if e["kind"] == "tool_call_result"][-1]
-    assert "Error: IMU topic rt/lowstate has no data" in card["summary"] and "command fstream `tail -n +1 -F" in card["summary"]
-    assert card["data"]["cause"] == "controller: Error: IMU topic rt/lowstate has no data"
-    assert card["data"]["output_tail"][-1] == "Error: IMU topic rt/lowstate has no data"
+    assert "Controller exited with code 1" in card["summary"] and "command fstream `tail -n +1 -F" in card["summary"]
+    assert card["data"]["cause"].startswith("controller: Controller exited with code 1. Logs: /r/logs/x; soft stop sent (")
+    assert card["data"]["output_tail"][-2:] == ["Error: IMU topic rt/lowstate has no data", "Controller exited with code 1. Logs: /r/logs/x"]
+    assert link.sent.count("tmux send-keys -t ah_sonic C-c") == 1  # run_real.sh was past 'yes': soft-stopped
     assert set(card["data"]["logs"]) >= {"bringup.log", "commands.jsonl", "controller.log"}
     assert (tmp_path / "controller.log").exists() and link.streams_open == 0
 
@@ -219,7 +231,7 @@ def test_controller_refusing_before_the_prompt_never_types_yes(tmp_path: Path) -
     ask, _ = asker({}, link)
     r = asyncio.run(run_bringup_steps(ctx(tmp_path), link, ask))  # type: ignore[arg-type]
     assert r["steps"][-1]["status"] == "failed" and "refusing to start" in r["steps"][-1]["cause"]
-    assert not any("send-keys" in c for c in link.sent)
+    assert not any("send-keys" in c and " yes " in c for c in link.sent)
 
 
 def test_init_done_timeout_fails_and_does_not_stand(tmp_path: Path) -> None:
@@ -229,6 +241,9 @@ def test_init_done_timeout_fails_and_does_not_stand(tmp_path: Path) -> None:
     last = r["steps"][-1]
     assert (last["step"], last["status"]) == ("controller", "failed") and "no 'Init Done' within 0.3 s" in last["cause"]
     assert "stand" not in [t for t, _, _ in asked] and not any("sonic_planner" in c for c in link.sent)
+    # 'yes' was typed: run_real.sh would ramp the robot up unwatched; it is soft-stopped and the card says so
+    yes = next(i for i, c in enumerate(link.sent) if "send-keys" in c and " yes " in c)
+    assert link.sent[yes + 1:].count("tmux send-keys -t ah_sonic C-c") == 1 and "soft stop sent (" in last["cause"]
 
 
 def test_cancel_mid_wait_closes_the_stream_and_the_card(tmp_path: Path) -> None:
@@ -246,8 +261,36 @@ def test_cancel_mid_wait_closes_the_stream_and_the_card(tmp_path: Path) -> None:
 
     assert asyncio.run(go()) == [] and link.streams_open == 0
     card = [e for e in events(tmp_path) if e["kind"] == "tool_call_result"][-1]
-    assert card["skill"] == "init_controller" and "cancelled" in card["summary"]
+    assert card["skill"] == "init_controller" and "cancelled" in card["summary"] and "soft stop sent (" in card["summary"]
+    assert "tmux send-keys -t ah_sonic C-c" in link.sent  # cancelled after 'yes': soft-stopped
     assert (tmp_path / "controller.log").exists()  # copied on the way out too
+
+
+def test_a_warning_line_before_the_prompt_is_not_a_failure(tmp_path: Path) -> None:
+    """run_real.sh warns (binary without the history-pad patch) and goes on: the old bare "lacks" pattern failed here."""
+    link = FakeRobotLink(loco="", controller="warn")
+    ask, _ = asker({}, link)
+    r = asyncio.run(run_bringup_steps(ctx(tmp_path), link, ask))  # type: ignore[arg-type]
+    assert statuses(r) == [("locomotion", "ok"), ("controller", "ok"), ("stand", "ok")], r
+    assert "tmux send-keys -t ah_sonic C-c" not in link.sent
+
+
+def test_a_controller_started_during_the_approval_is_not_touched(tmp_path: Path) -> None:
+    """TOCTOU: no controller at the check, one started (by hand, another Init) while the card waited: the start command
+    refuses on the robot before its kill-session, the step fails, and no soft stop goes to someone else's controller."""
+    link = FakeRobotLink(loco="", running=False)
+
+    async def ask(tool, args, summary, details=None, always=False):
+        if tool == "start_sonic_controller":
+            link.running = True
+        return True, None
+
+    r = asyncio.run(run_bringup_steps(ctx(tmp_path), link, ask))  # type: ignore[arg-type]
+    last = r["steps"][-1]
+    assert (last["step"], last["status"]) == ("controller", "failed") and "started on the robot while the approval card waited" in last["cause"]
+    tmux = next(c for c in link.sent if "tmux new-session" in c)
+    assert tmux.index("pgrep -x g1_deploy_onnx_") < tmux.index("tmux kill-session")  # checked before anything is killed
+    assert not any("send-keys" in c for c in link.sent) and not any(c.startswith("(stream)") for c in link.sent)
 
 
 def test_stand_checks_controller_and_walk_mode_first(tmp_path: Path) -> None:
@@ -374,6 +417,110 @@ def test_sigterm_mid_command_cancels_closes_the_link_and_reports(tmp_path: Path,
     assert evs[-2]["kind"] == "session_state" and evs[-2]["state"] == "stopped"
     assert evs[-1]["kind"] == "task_complete" and evs[-1]["status"] == "cancelled" and evs[-1]["success"] is False
     assert "SIGTERM" in (run / "bringup.log").read_text()
+
+
+def _ui_ctx(ui_run, run: Path, action: str, default_on: bool, bcfg: BringupConfig | None = None):
+    from agentic_humanoids.real.approval import ApprovalGate
+    from agentic_humanoids.real.config import load_real_config
+    from agentic_humanoids.real.live_events import RealRunEvents
+
+    run.mkdir()
+    em = EventEmitter.for_run(run, run.name)
+    a = Namespace(action=action, dry_run=False, instruction=action)
+    gate = ApprovalGate(em, run, default_on=default_on, poll_s=0.01, ui_url="")
+    cfg = load_real_config()
+    return ui_run.Ctx(a, em, RealRunEvents(em, run, cfg, approval=gate), gate, cfg, dict(HOSTS), dict(os.environ), run / "steps.log",
+                      run, bringup=bcfg)  # fmt: skip
+
+
+def test_stand_quick_action_asks_even_with_approval_mode_off(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The Stand button moves the robot (sonic_planner.py start) and no 'yes' is piped any more: its card is the only
+    confirmation, so approval mode off must not skip it; a rejection sends nothing."""
+    from agentic_humanoids.real import robot_link
+    from agentic_humanoids.real.approval import set_mode, write_answer
+
+    ui_run = _ui_run()
+    made: list[FakeRobotLink] = []
+    monkeypatch.setattr(robot_link, "RobotLink", lambda target, cfg=None, **kw: made.append(FakeRobotLink(running=True)) or made[-1])
+    run = tmp_path / "ui_stand_off"
+    c = _ui_ctx(ui_run, run, "stand", default_on=False)
+    set_mode(run, False)
+
+    async def go():
+        main = asyncio.create_task(ui_run.amain(c, "stand"))
+        while not (run / "events.jsonl").exists() or "approval_request" not in (run / "events.jsonl").read_text():
+            if main.done():
+                return await main
+            await asyncio.sleep(0.01)
+        write_answer(run, "a0", "rejected", "not now")
+        return await asyncio.wait_for(main, 5)
+
+    assert asyncio.run(go()) == 1
+    assert made and made[0].sent == []  # rejected: not one robot command
+    kinds = [e["kind"] for e in events(run)]
+    assert "approval_request" in kinds and [e for e in events(run) if e["kind"] == "approval_result"][-1]["decision"] == "rejected"
+
+
+def test_stop_during_a_hanging_cleanup_still_exits_within_the_budget(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Stop while waiting for Init Done over a link that has died: the soft stop and the log copy hang (the fake
+    ignores their timeouts), yet the run writes its stopped / cancelled events and returns within cancel_cleanup_s plus
+    the link's close, well before Stop's SIGKILL (real.stop_grace_s)."""
+    from agentic_humanoids.real import robot_link
+    from agentic_humanoids.real.approval import write_answer
+    from agentic_humanoids.ui.config import load_ui_config
+
+    ui_run = _ui_run()
+    made: list[FakeRobotLink] = []
+
+    def fake_link(target, cfg=None, **kw):
+        made.append(FakeRobotLink(loco="", controller="hang", hold=("C-c", "tail -n 400")))
+        return made[-1]
+
+    async def no_checklist(c, link=None, logs=None, close=True):  # the read-only checklist is tested above
+        c.init_steps = []
+        return 0
+
+    monkeypatch.setattr(robot_link, "RobotLink", fake_link)
+    monkeypatch.setattr(ui_run, "run_init_checks", no_checklist)
+    bcfg = BringupConfig(init_done_timeout_s=60, cancel_cleanup_s=1.0, stream_close_grace_s=0.2)
+    run = tmp_path / "ui_bringup"
+    c = _ui_ctx(ui_run, run, "bringup", default_on=True, bcfg=bcfg)
+
+    async def go():
+        main = asyncio.create_task(ui_run.amain(c, "bringup"))
+        answered = 0
+        while not made or not any("send-keys" in x and " yes " in x for x in made[0].sent):
+            txt = (run / "events.jsonl").read_text() if (run / "events.jsonl").exists() else ""
+            n = txt.count('"approval_request"')
+            if n > answered:
+                write_answer(run, f"a{answered}", "approved")
+                answered += 1
+            if main.done():
+                raise AssertionError(f"ended early: {main.result()}")
+            await asyncio.sleep(0.01)
+        t0 = time.monotonic()
+        os.kill(os.getpid(), signal.SIGTERM)
+        rc = await asyncio.wait_for(main, 10)
+        dt = time.monotonic() - t0
+        for t in [x for x in asyncio.all_tasks() if x is not asyncio.current_task()]:
+            t.cancel()
+        return rc, dt
+
+    rc, dt = asyncio.run(go())
+    stop_grace = load_ui_config().real.stop_grace_s
+    assert rc == 128 + signal.SIGTERM and dt < bcfg.cancel_cleanup_s + 1.0 < stop_grace, dt
+    assert "tmux send-keys -t ah_sonic C-c" in made[0].sent and made[0].closed  # soft stop tried first, link closed
+    evs = events(run)
+    assert [e["kind"] for e in evs[-2:]] == ["session_state", "task_complete"] and evs[-1]["status"] == "cancelled"
+    assert "clean-up still running after 1 s: abandoned" in (run / "bringup.log").read_text()
+
+
+def test_cleanup_budget_must_fit_in_stop_grace() -> None:
+    from agentic_humanoids.ui.config import RealUIConfig
+
+    with pytest.raises(ValueError, match="cancel_cleanup_s"):
+        RealUIConfig(stop_grace_s=5.0, bringup=BringupConfig(cancel_cleanup_s=5.0))
+    assert RealUIConfig().bringup.cancel_cleanup_s < RealUIConfig().stop_grace_s
 
 
 # --------------------------------------------------------------------------------------------- soft stop, launcher

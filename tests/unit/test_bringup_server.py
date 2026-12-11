@@ -194,3 +194,45 @@ def test_sigterm_exits_the_server_with_a_camera_stream_open(tmp_path: Path) -> N
         if p.poll() is None:
             os.killpg(p.pid, signal.SIGKILL)
             p.wait()
+
+
+@pytest.mark.parametrize("answer", [{"decision": None}, {"decision": "Rejected"}, {"decision": "pending"}, ["approved"], {"note": "x"}])
+def test_approval_fails_closed_on_an_unrecognised_answer(tmp_path: Path, answer) -> None:
+    """Only the exact decision "approved" approves: a malformed or foreign answer file is a rejection, never approval."""
+    import json
+
+    from agentic_humanoids.common.events import EventEmitter, MemorySink
+    from agentic_humanoids.real.approval import ApprovalGate, approval_dir
+
+    approval_dir(tmp_path).mkdir(parents=True)
+    (approval_dir(tmp_path) / "a0.json").write_text(json.dumps(answer))
+    g = ApprovalGate(EventEmitter(MemorySink(), "r"), tmp_path, poll_s=0.01, ui_url="")
+    ok, note = asyncio.run(asyncio.wait_for(g.ask_async("stand", {}, "stand", always=True), 5))
+    assert ok is False and "unrecognised decision" in note and g.rejections[-1]["tool"] == "stand"
+
+
+def test_soft_stop_button_is_logged_in_the_active_runs_commands(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The Soft stop button is a robot command: its record goes to the running run's commands.jsonl (by ui_server)."""
+    import json
+    import stat
+
+    from fastapi.testclient import TestClient
+
+    from agentic_humanoids.real import config as real_config
+
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    ssh = bindir / "ssh"
+    ssh.write_text("#!/usr/bin/env bash\nexit 0\n")  # a stand-in: never reaches any robot
+    ssh.chmod(ssh.stat().st_mode | stat.S_IXUSR)
+    monkeypatch.setenv("PATH", f"{bindir}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setattr(real_config, "load_hosts", lambda *a, **k: {"AH_ROBOT": "u@127.0.0.1"})
+    app, cfg = _app(tmp_path)
+    with TestClient(app) as c:
+        job = c.post("/api/action", json={"action": "stand"}).json()["job"]  # a run is active (the stub never exits)
+        app.state.harness.launcher.dry_run = False  # the Real robot side of the header switch (camera untouched)
+        r = c.post("/api/soft_stop", headers=H)
+    run_dir = Path(job["run_dir"])
+    recs = [json.loads(x) for x in (run_dir / "commands.jsonl").read_text().splitlines()]
+    assert r.json()["sent"] is True and recs[-1]["step"] == "soft_stop" and recs[-1]["by"] == "ui_server"
+    assert "tmux send-keys -t ah_sonic C-c" == recs[-1]["remote"] and recs[-1]["rc"] == 0

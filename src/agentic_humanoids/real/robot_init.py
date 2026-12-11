@@ -11,17 +11,24 @@
    ``$AH_ROBOT_DIR/<controller_log_dir>/controller_<run>.log`` and that file is streamed back (``tail -F`` over the
    run's ssh link, :class:`~agentic_humanoids.real.robot_link.RobotLink`): the step waits for run_real.sh's
    ``Type 'yes'`` prompt, answers it (``tmux send-keys yes Enter``; the approval was given before the start), then
-   waits for ``Init Done``. Any ``real.bringup.fail_patterns`` line (``refusing``, ``Not started``, ``Error``,
-   ``AH_CONTROLLER_EXITED``...) fails the step at once with that line as the cause; the pane is started only after the
-   mirror is attached (``tmux wait-for``), so no line is lost. The controller log's tail is copied into the run folder
-   (``controller.log``) on success and failure;
+   waits for ``Init Done``. Any ``real.bringup.fail_patterns`` line (run_real.sh's fatal messages: ``refusing to
+   start``, ``Not started.``, ``Controller exited``, ``AH_CONTROLLER_EXITED``...; ``ignore_patterns`` lines such as
+   ``WARNING:`` never fail) fails the step at once with that line as the cause; the pane is started only after the
+   mirror is attached (``tmux wait-for``), so no line is lost. The start command re-checks on the robot, in the same
+   shell, that no ``g1_deploy_onnx_`` runs (one may have been started while the approval card waited) and refuses
+   (exit 3, nothing killed) if one does. If the step fails or is stopped after the session may have started, a **soft
+   stop** (Ctrl-C into the session) is sent at once, so a half-started run_real.sh holds and ramps to damping instead
+   of going on unwatched; the failure card says whether it was sent. The controller log's tail is copied into the run
+   folder (``controller.log``) on success and failure;
 4. ``stand``: an **approval card**, then :func:`stand` over the same link: the preconditions of ``g1_task.sh start``
    (a controller runs: ``pgrep -x g1_deploy_onnx_``; walk mode: ``--input-type zmq_manager`` in its arguments), then
    ``python3 $AH_ROBOT_DIR/ah_tools/sonic_planner.py start --port <AH_ROBOT_ZMQ_PORT>`` (the robot stands under the
    policy, walking planner IDLE). No ``yes`` is piped into anything: the approval card is the confirmation.
 
 The three motion steps ask with ``always=True``: they show a card even when approval mode is off. A rejection or a
-failure stops the bring-up there and nothing further is sent. A failure card names the step, the failing command (its
+failure stops the bring-up there and nothing further is sent (except the controller step's soft stop above). When the
+run is stopped (cancelled), the clean-up is bounded by ``real.bringup.cancel_cleanup_s``: the soft stop goes first,
+the log copy only gets what is left of it. A failure card names the step, the failing command (its
 id in ``commands.jsonl``), the cause line, and links the run's logs; its ``data`` holds the last output lines.
 :func:`soft_stop` sends Ctrl-C to the controller's tmux session (run_real.sh soft stop: hold, ramp to damping, exit);
 the page's **Soft stop** button calls it directly. Robot paths come from ``configs/real/hosts.env`` (``AH_ROBOT``,
@@ -51,11 +58,12 @@ from typing import Any
 
 from agentic_humanoids.real.bringup_config import BringupConfig
 from agentic_humanoids.real.robot_link import CommandResult, LineWaitError, RobotLink
-from agentic_humanoids.real.run_log import LOGGER_NAME, log_url, step_scope
+from agentic_humanoids.real.run_log import LOGGER_NAME, CommandLog, log_url, step_scope
 
 __all__ = ["BringupConfig", "BringupContext", "StepFailed", "loco_mode_command", "parse_loco_mode", "controller_start_command",
            "controller_running_command", "controller_log_path", "controller_stream_command", "walk_mode_command",
-           "planner_start_command", "soft_stop_command", "stand", "soft_stop", "run_bringup_steps", "step_card", "LOG_FILES"]  # fmt: skip
+           "planner_start_command", "soft_stop_command", "stand", "soft_stop", "run_bringup_steps", "step_card", "LOG_FILES",
+           "START_REFUSED_RC", "START_REFUSED_MSG"]  # fmt: skip
 
 log = logging.getLogger(LOGGER_NAME + ".init")
 
@@ -64,10 +72,15 @@ LOG_FILES = ("bringup.log", "commands.jsonl", "controller.log", "steps.log", "jo
 
 Ask = Callable[..., Awaitable[tuple[bool, str | None]]]
 
+#: exit code and line of :func:`controller_start_command` when a controller already runs (nothing was touched)
+START_REFUSED_RC = 3
+START_REFUSED_MSG = "AH refusing: g1_deploy_onnx_ already running"
+
 
 @dataclass
 class BringupContext:
-    """What the bring-up steps share: the run's event emitter, hosts.env values, run folder, dry-run flag.
+    """What the bring-up steps share: the run's event emitter, hosts.env values, run folder, dry-run flag;
+    ``cleanup_notes``: what a stopped or crashed step still sent (its soft stop), named on its card.
 
     Example:
         >>> BringupContext(None, {}, Path("runs/real/ui_1"), True).run_name
@@ -79,6 +92,7 @@ class BringupContext:
     run_dir: Path
     dry_run: bool = False
     cfg: BringupConfig = field(default_factory=BringupConfig)
+    cleanup_notes: list[str] = field(default_factory=list)
 
     @property
     def run_name(self) -> str:
@@ -203,14 +217,19 @@ def controller_log_path(hosts: dict[str, str], cfg: BringupConfig, run_name: str
 
 
 def controller_start_command(hosts: dict[str, str], session: str, log_file: str) -> str:
-    """Remote command: a fresh (truncated) ``log_file``, then a new detached tmux session whose pane is mirrored to it
-    (``pipe-pane -o``) **before** ``WALK=1 bash run_real.sh`` starts: the pane's shell blocks on ``tmux wait-for
-    <session>_ready`` until the same tmux command list has attached the mirror and signalled the channel. An old
-    session of that name is removed first; the pane stays after the controller exits (``AH_CONTROLLER_EXITED``).
+    """Remote command: refuse (print :data:`START_REFUSED_MSG`, exit :data:`START_REFUSED_RC`, touch nothing) if a
+    ``g1_deploy_onnx_`` runs, checked in the same shell right before anything is killed (a controller may have been
+    started while the approval card waited); else a fresh (truncated) ``log_file``, then a new detached tmux session
+    whose pane is mirrored to it (``pipe-pane -o``) **before** ``WALK=1 bash run_real.sh`` starts: the pane's shell
+    blocks on ``tmux wait-for <session>_ready`` until the same tmux command list has attached the mirror and signalled
+    the channel. An old session of that name is removed first; the pane stays after the controller exits
+    (``AH_CONTROLLER_EXITED``).
 
     Example:
         >>> c = controller_start_command({"AH_ROBOT_DIR": "/r"}, "ah_sonic", "/r/logs/ah_sonic/c.log")
-        >>> c.split(" || exit 1; ")[0]
+        >>> c.split("; fi; ")[0]
+        "if pgrep -x g1_deploy_onnx_ >/dev/null; then echo 'AH refusing: g1_deploy_onnx_ already running'; exit 3"
+        >>> c.split("; fi; ")[1].split(" || exit 1; ")[0]
         'mkdir -p /r/logs/ah_sonic && : > /r/logs/ah_sonic/c.log'
         >>> "pipe-pane -o -t ah_sonic 'cat >> /r/logs/ah_sonic/c.log'" in c, c.endswith("';' wait-for -S ah_sonic_ready")
         (True, True)
@@ -219,7 +238,8 @@ def controller_start_command(hosts: dict[str, str], session: str, log_file: str)
     chan = shlex.quote(f"{session}_ready")
     inner = (f"tmux wait-for {chan}; cd {shlex.quote(hosts['AH_ROBOT_DIR'])} && WALK=1 bash run_real.sh; "
              "echo AH_CONTROLLER_EXITED; sleep 86400")  # fmt: skip
-    return (f"mkdir -p {shlex.quote(str(Path(log_file).parent))} && : > {lf} || exit 1; "
+    return (f"if pgrep -x g1_deploy_onnx_ >/dev/null; then echo {shlex.quote(START_REFUSED_MSG)}; exit {START_REFUSED_RC}; fi; "
+            f"mkdir -p {shlex.quote(str(Path(log_file).parent))} && : > {lf} || exit 1; "
             f"tmux kill-session -t {s} 2>/dev/null; "
             f"tmux new-session -d -s {s} -x 200 -y 50 {shlex.quote(inner)} ';' pipe-pane -o -t {s} {shlex.quote('cat >> ' + lf)} "
             f"';' wait-for -S {chan}")  # fmt: skip
@@ -303,9 +323,11 @@ async def stand(link: RobotLink, hosts: dict[str, str], cfg: BringupConfig | Non
     return f"standing under the policy (planner IDLE): {cmd}" + (f": {tail}" if tail else "")
 
 
-async def soft_stop(hosts: dict[str, str], cfg: BringupConfig | None = None, *, ssh: str = "ssh") -> tuple[bool, str]:
+async def soft_stop(hosts: dict[str, str], cfg: BringupConfig | None = None, *, ssh: str = "ssh",
+                    commands: CommandLog | None = None) -> tuple[bool, str]:  # fmt: skip
     """Send the soft stop (Ctrl-C) to the controller's tmux session over a one-shot ssh (no master); ``(sent, message)``.
-    Async and bounded by ``soft_stop_timeout_s``, so the UI server's event loop never blocks on it.
+    Async and bounded by ``soft_stop_timeout_s``, so the UI server's event loop never blocks on it. ``commands``: where
+    the command's record goes (the UI server passes the active run's ``commands.jsonl``).
 
     Example:
         >>> import asyncio
@@ -316,7 +338,7 @@ async def soft_stop(hosts: dict[str, str], cfg: BringupConfig | None = None, *, 
     robot = hosts.get("AH_ROBOT")
     if not robot:
         return False, "AH_ROBOT is not set in configs/real/hosts.env"
-    async with RobotLink(robot, cfg, multiplex=False, ssh=ssh) as link:
+    async with RobotLink(robot, cfg, multiplex=False, ssh=ssh, commands=commands) as link:
         r = await link.run(soft_stop_command(cfg.tmux_session), step="soft_stop", timeout=cfg.soft_stop_timeout_s)
     if not r.ok:
         return False, f"soft stop not sent ({r.cause()})"
@@ -383,7 +405,7 @@ async def run_bringup_steps(ctx: BringupContext, link: RobotLink | None, ask: As
                 log.error("step %s FAILED: %s (command %s); last lines:\n  %s", name, e.cause, e.command, "\n  ".join(e.lines))
             except BaseException as e:  # noqa: BLE001 - cancellation / a crash still closes the card, then propagates
                 cancelled = isinstance(e, asyncio.CancelledError)
-                cause = "cancelled (run stopped)" if cancelled else f"{type(e).__name__}: {e}"
+                cause = ("cancelled (run stopped)" if cancelled else f"{type(e).__name__}: {e}") + "".join(f"; {n}" for n in ctx.cleanup_notes)
                 log.error("step %s ended: %s", name, cause, exc_info=not cancelled)
                 step_card(em, cid, f"init_{name}", "failed", cause, t0, run_name=ctx.run_name)
                 steps.append({"step": name, "status": "failed", "summary": cause})
@@ -439,26 +461,52 @@ async def run_bringup_steps(ctx: BringupContext, link: RobotLink | None, ask: As
         if not ok:
             return "rejected", f"controller start rejected{': ' + note if note else ''}"
         lf = controller_log_path(hosts, cfg, ctx.run_name)
+        # may our tmux session exist (run_real.sh at its prompt, or ramping after 'yes')? True from the moment the
+        # start is sent: a start that times out or is cancelled may still have created the session
+        maybe_started = True
+        cleanup_until: float | None = None  # set when the run is stopped: loop time the clean-up must end by
         try:
             r = await link.run(controller_start_command(hosts, cfg.tmux_session, lf))
+            if r.rc == START_REFUSED_RC and START_REFUSED_MSG in r.stdout:
+                maybe_started = False  # refused on the robot: someone else's controller, not touched, not soft-stopped
+                raise StepFailed("a SONIC controller was started on the robot while the approval card waited: it was not "
+                                 "touched; Init again to use it", result=r)  # fmt: skip
             if not r.ok:
+                maybe_started = r.timed_out  # a failed start (mkdir / tmux error) created no session
                 raise StepFailed.of("tmux start failed", r)
             try:
                 async with link.stream_lines(controller_stream_command(lf)) as s:
-                    await s.wait_for(cfg.prompt_patterns, cfg.fail_patterns, cfg.prompt_timeout_s)
+                    await s.wait_for(cfg.prompt_patterns, cfg.fail_patterns, cfg.prompt_timeout_s, cfg.ignore_patterns)
                     log.info("run_real.sh asks for 'yes': answering (approved)")
                     r = await link.run(f"tmux send-keys -t {shlex.quote(cfg.tmux_session)} yes Enter")
                     if not r.ok:
                         raise StepFailed.of("could not type 'yes' into the controller", r)
-                    done = await s.wait_for(cfg.init_done_patterns, cfg.fail_patterns, cfg.init_done_timeout_s)
+                    done = await s.wait_for(cfg.init_done_patterns, cfg.fail_patterns, cfg.init_done_timeout_s, cfg.ignore_patterns)
             except LineWaitError as e:
                 raise StepFailed.of_wait("controller", e) from None
             r = await link.run(controller_running_command())
             if not r.stdout.strip():
                 raise StepFailed("'Init Done' printed but no g1_deploy_onnx_ process is running", result=r)
+            maybe_started = False  # success: the controller stays up
             return "ok", f"SONIC controller running (tmux {cfg.tmux_session}; {done.strip()[:60]}): {r.stdout.splitlines()[0][:100]}"
+        except StepFailed as e:
+            if not maybe_started:
+                raise
+            note = await _soft_stop_on_failure(link, cfg, timeout=cfg.soft_stop_timeout_s)
+            raise StepFailed(f"{e.cause}; {note}", result=e.result, lines=e.lines, cmd_id=e.cmd_id, remote=e.remote) from None
+        except BaseException as e:  # cancellation (the run is stopped) or a crash: soft stop, then propagate
+            if isinstance(e, asyncio.CancelledError):
+                cleanup_until = asyncio.get_running_loop().time() + cfg.cancel_cleanup_s
+            if maybe_started:
+                budget = cfg.soft_stop_timeout_s if cleanup_until is None else min(cfg.soft_stop_timeout_s, cfg.cancel_cleanup_s)
+                ctx.cleanup_notes.append(await asyncio.shield(_soft_stop_on_failure(link, cfg, timeout=budget)))
+            raise
         finally:
-            await _copy_controller_log(link, lf, ctx)
+            left = None if cleanup_until is None else cleanup_until - asyncio.get_running_loop().time()
+            if left is None or left > 0:  # a stopped run copies the log only with what is left of its clean-up budget
+                await _copy_controller_log(link, lf, ctx, timeout=left)
+            else:
+                log.warning("controller log not copied: the clean-up budget (%g s) went to the soft stop", cfg.cancel_cleanup_s)
 
     async def stand_step() -> tuple[str, str]:
         if dry:
@@ -484,12 +532,29 @@ async def run_bringup_steps(ctx: BringupContext, link: RobotLink | None, ask: As
     return {"ok": all(s["status"] in ("ok", "skipped") for s in steps) and len(steps) == 3, "steps": steps}
 
 
-async def _copy_controller_log(link: RobotLink, log_file: str, ctx: BringupContext) -> None:
-    """The robot-side controller log's tail -> ``<run>/controller.log`` (best effort: a failure is logged, not raised)."""
+async def _soft_stop_on_failure(link: RobotLink, cfg: BringupConfig, *, timeout: float) -> str:
+    """Ctrl-C into the controller's tmux session after a failed or stopped start (run_real.sh holds and ramps to
+    damping; at its prompt it just exits); the phrase for the failure card. Never raises (except cancellation)."""
+    cmd = soft_stop_command(cfg.tmux_session)
+    try:
+        r = await link.run(cmd, step="soft_stop", timeout=timeout)
+    except Exception as e:  # noqa: BLE001 - e.g. the link is already closed: say so on the card
+        log.error("soft stop after the failed controller start NOT sent: %s: %s", type(e).__name__, e)
+        return f"soft stop NOT sent ({type(e).__name__}: {e})"
+    if r.ok:
+        log.warning("soft stop sent after the failed controller start (%s)", r.cmd_id)
+        return f"soft stop sent ({r.cmd_id} `{cmd}`: hold, ramp to damping)"
+    log.error("soft stop after the failed controller start NOT sent: %s", r.cause())
+    return f"soft stop NOT sent ({r.cmd_id}: {r.cause()})"
+
+
+async def _copy_controller_log(link: RobotLink, log_file: str, ctx: BringupContext, *, timeout: float | None = None) -> None:
+    """The robot-side controller log's tail -> ``<run>/controller.log`` (best effort: a failure is logged, not raised).
+    ``timeout``: a stopped run's shorter budget (default: ``min(command_timeout_s, connect_timeout_s + 2)``)."""
     try:
         # bounded tighter than a normal command: this also runs while a stopped run is being torn down
         r = await link.run(f"tail -n {int(ctx.cfg.controller_log_tail_lines)} {shlex.quote(log_file)}",
-                           timeout=min(ctx.cfg.command_timeout_s, ctx.cfg.connect_timeout_s + 2.0))  # fmt: skip
+                           timeout=timeout or min(ctx.cfg.command_timeout_s, ctx.cfg.connect_timeout_s + 2.0))  # fmt: skip
         text = r.stdout if r.ok else f"(could not read {log_file}: {r.cause()})\n"
         (Path(ctx.run_dir) / "controller.log").write_text(f"# robot: {log_file} (last {ctx.cfg.controller_log_tail_lines} lines)\n" + text)
     except Exception as e:  # noqa: BLE001 - the copy must not hide the step's own result

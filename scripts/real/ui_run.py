@@ -376,8 +376,9 @@ async def run_bringup(c, link=None, logs=None) -> int:
 
 
 async def run_stand_action(c, link=None, logs=None) -> int:
-    """The Stand quick action (``kind: controller_start``): approval card, then ``real.robot_init.stand`` over the run's
-    link (the checks and the robot command of ``g1_task.sh start``; no ``yes`` piped into anything)."""
+    """The Stand quick action (``kind: controller_start``): approval card (``always=True``: shown whatever the approval
+    mode, like the bring-up's own stand step; it is the only confirmation), then ``real.robot_init.stand`` over the
+    run's link (the checks and the robot command of ``g1_task.sh start``; no ``yes`` piped into anything)."""
     from agentic_humanoids.real.quick_actions import load_quick_actions
     from agentic_humanoids.real.robot_init import StepFailed, planner_start_command, stand, step_card
     from agentic_humanoids.real.run_log import step_scope
@@ -391,7 +392,7 @@ async def run_stand_action(c, link=None, logs=None) -> int:
     ok, note = await c.approval.ask_async(a.action, {}, f"{label}: start control over ZMQ ({cmd})", {
         "command": cmd + " (after: controller running, in walk mode)", "moves_robot": not a.dry_run,
         "sim_gate": "nothing to gate: no reference motion, the controller's own standing pose",
-        "needs": "a running WALK=1 controller on the robot (the Init button starts one)"})  # fmt: skip
+        "needs": "a running WALK=1 controller on the robot (the Init button starts one)"}, always=True)  # fmt: skip
     if not ok:
         ev.execute_card("skipped", f"rejected by the user{': ' + note if note else ''}")
         ev.finish({"headline": f"{label} rejected"}, "rejected", False)
@@ -418,10 +419,14 @@ async def run_stand_action(c, link=None, logs=None) -> int:
 
 async def amain(c, kind: str) -> int:
     """The async runs (``bringup`` / ``init`` / ``stand``): per-run logs (``bringup.log``, ``commands.jsonl``), one
-    ssh link to the robot, SIGTERM / SIGINT (the page's Stop) cancel the run: every open command is killed, nothing
-    further is sent, a ``stopped`` session state + ``task_complete`` (status ``cancelled``) close the chat, the ssh
-    master is ended."""
+    ssh link to the robot. The run's work is a child task this function supervises: SIGTERM / SIGINT (the page's Stop)
+    cancel that task (every open command is killed, nothing further is sent except the clean-up of a controller start
+    the run had begun, see ``real.robot_init``) and the clean-up gets ``real.bringup.cancel_cleanup_s``; then a
+    ``stopped`` session state + ``task_complete`` (status ``cancelled``) close the chat and the link is closed (ssh
+    master ended, any command still running killed), all before Stop's SIGKILL (``real.stop_grace_s``, which the
+    config requires to be longer). Signals during the closing are ignored: the closing always completes."""
     import asyncio
+    import contextlib
     import logging
     import signal
 
@@ -429,17 +434,6 @@ async def amain(c, kind: str) -> int:
     from agentic_humanoids.real.run_log import LOGGER_NAME, RunLogs
 
     loop = asyncio.get_running_loop()
-    main_task = asyncio.current_task()
-    got: list[int] = []
-
-    def on_signal(sig: int) -> None:
-        if not got and main_task is not None:
-            got.append(sig)
-            logging.getLogger(LOGGER_NAME).warning("%s received: cancelling the %s run", signal.Signals(sig).name, kind)
-            main_task.cancel()
-
-    for sig in (signal.SIGTERM, signal.SIGINT):
-        loop.add_signal_handler(sig, on_signal, sig)
     logs = RunLogs(c.run_dir, c.name)
     log = logging.getLogger(LOGGER_NAME)
     log.info("%s run %s (%s); approvals via %s", kind, c.name, "dry run" if c.a.dry_run else c.hosts.get("AH_ROBOT", "no AH_ROBOT"),
@@ -447,24 +441,58 @@ async def amain(c, kind: str) -> int:
     link = None
     if not c.a.dry_run and c.hosts.get("AH_ROBOT"):
         link = RobotLink(c.hosts["AH_ROBOT"], c.bringup, commands=logs.commands, control_base=c.run_dir)
+    fn = {"bringup": run_bringup, "init": run_init_checks, "stand": run_stand_action}[kind]
+    work = asyncio.create_task(fn(c, link, logs), name=f"ui_run.{kind}")
+    stopped = asyncio.Event()
+    got: list[int] = []
+    closing = False
+
+    def on_signal(sig: int) -> None:
+        if closing or got:  # once: a second Stop, or one during the closing, changes nothing
+            return
+        got.append(sig)
+        log.warning("%s received: cancelling the %s run (clean-up budget %g s)", signal.Signals(sig).name, kind, c.bringup.cancel_cleanup_s)
+        work.cancel()
+        stopped.set()
+
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        loop.add_signal_handler(sig, on_signal, sig)
     try:
-        fn = {"bringup": run_bringup, "init": run_init_checks, "stand": run_stand_action}[kind]
-        return await fn(c, link, logs)
-    except asyncio.CancelledError:
-        why = signal.Signals(got[0]).name if got else "cancelled"
-        headline = f"{kind} stopped ({why}): open robot commands killed, nothing further sent"
-        log.warning(headline)
-        if not c.em.finished:
-            c.em.emit("session_state", state="stopped", detail=headline)
-            c.em.emit("task_complete", status="cancelled", stop_reason="cancelled", success=False, summary=headline)
-        print(f"ui_run: {kind} {c.name}: {headline}")
-        return 128 + (got[0] if got else signal.SIGTERM)
+        try:
+            waiter = asyncio.create_task(stopped.wait())
+            try:
+                await asyncio.wait({work, waiter}, return_when=asyncio.FIRST_COMPLETED)
+            finally:
+                waiter.cancel()
+                await asyncio.wait({waiter})  # reaped here (wait() does not raise the waiter's cancellation)
+            if not work.done():  # stopped: the work runs its clean-up, within the budget
+                await asyncio.wait({work}, timeout=c.bringup.cancel_cleanup_s)
+                if not work.done():
+                    log.error("%s clean-up still running after %g s: abandoned (the link is closed now)", kind, c.bringup.cancel_cleanup_s)
+            if work.done() and not work.cancelled():
+                return work.result()  # finished (a signal that came too late to cancel it changes nothing); or its error
+            why = signal.Signals(got[0]).name if got else "cancelled"
+            headline = f"{kind} stopped ({why}): open robot commands killed, nothing further sent except clean-up (see bringup.log)"
+            log.warning(headline)
+            if not c.em.finished:
+                c.em.emit("session_state", state="stopped", detail=headline)
+                c.em.emit("task_complete", status="cancelled", stop_reason="cancelled", success=False, summary=headline)
+            print(f"ui_run: {kind} {c.name}: {headline}")
+            return 128 + (got[0] if got else signal.SIGTERM)
+        finally:
+            closing = True
+            for sig in (signal.SIGTERM, signal.SIGINT):
+                loop.remove_signal_handler(sig)
+            if link is not None:  # also kills any command an abandoned clean-up still runs
+                with contextlib.suppress(asyncio.CancelledError):
+                    await asyncio.shield(link.close())
+            if not work.done():  # abandoned: its commands are dead and the link refuses new ones, so it ends at once
+                work.cancel()
+                await asyncio.wait({work}, timeout=c.bringup.stream_close_grace_s)  # the grace a closed stream gets
+            if work.done() and not work.cancelled() and work.exception() is not None and got:
+                log.warning("%s clean-up ended with %s: %s", kind, type(work.exception()).__name__, work.exception())
+            log.info("%s run %s ended", kind, c.name)
     finally:
-        if link is not None:
-            await asyncio.shield(link.close())
-        for sig in (signal.SIGTERM, signal.SIGINT):
-            loop.remove_signal_handler(sig)
-        log.info("%s run %s ended", kind, c.name)
         logs.close()
 
 

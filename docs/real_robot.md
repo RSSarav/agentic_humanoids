@@ -228,9 +228,14 @@ Then open http://localhost:8200 (another machine: `ssh -N -L 8200:localhost:8200
      mirrored (`tmux pipe-pane`) to `$AH_ROBOT_DIR/logs/ah_sonic/controller_<run>.log` before the controller starts,
      and that file is streamed back over ssh (`tail -F`). run_real.sh's `Type 'yes'` prompt is answered
      (`tmux send-keys yes Enter`) only because you approved the card; then the step waits for `Init Done` (the 3 s ramp
-     to the standing pose). A line matching `real.bringup.fail_patterns` (`refusing`, `Not started`, `has no`, `lacks`,
-     `not found`, `Error`, or the controller exiting) fails the step **at once** with that line as the cause; no
-     prompt within `prompt_timeout_s` (30 s) or no `Init Done` within `init_done_timeout_s` (90 s) fails it too;
+     to the standing pose). A line matching `real.bringup.fail_patterns` (run_real.sh's fatal messages: `refusing to
+     start`, `Binary lacks the Ctrl-C soft-stop patch`, `Motion folder ... not found`, `is the robot network up?`,
+     `Not started.`, or the controller exiting) fails the step **at once** with that line as the cause; `WARNING:` lines
+     (`ignore_patterns`, e.g. no history-pad patch) never do. No prompt within `prompt_timeout_s` (30 s) or no
+     `Init Done` within `init_done_timeout_s` (90 s) fails it too. If the step fails or is stopped after the session
+     may have started, Init sends a **soft stop** (Ctrl-C into `ah_sonic`) at once so run_real.sh holds and ramps to
+     damping instead of going on unwatched; the card says whether it was sent. If a controller appeared while the
+     card waited, the start refuses on the robot (nothing killed) and the step fails;
   3. stand: the checks of `g1_task.sh start` (a `g1_deploy_onnx_` process runs, in walk mode: `--input-type
      zmq_manager`), then `sonic_planner.py start` on the robot (control over ZMQ; the robot stands under the policy,
      planner IDLE). Nothing is typed into a prompt: the approval card is the confirmation.
@@ -239,9 +244,11 @@ Then open http://localhost:8200 (another machine: `ssh -N -L 8200:localhost:8200
   **How it runs.** The run is asyncio code (`scripts/real/ui_run.py --bringup`, `real.robot_init`,
   `real.robot_link`): one multiplexed ssh connection to the robot for the whole run (OpenSSH `ControlMaster`, ended when
   the run ends), a timeout on every robot command, approvals answered by a long poll to the UI server (no file
-  polling). **Stop** during Init (SIGTERM) cancels it: the robot command or stream in flight is killed, nothing
-  further is sent, the chat shows the run as stopped (`task_complete` status `cancelled`). A cancelled Init never
-  stops a controller that is already running: use **Soft stop** for that.
+  polling). **Stop** during Init (SIGTERM) cancels it: the robot command or stream in flight is killed; if Init had
+  started the controller, it is soft-stopped first; nothing else is sent; the chat shows the run as stopped
+  (`task_complete` status `cancelled`), all within `real.bringup.cancel_cleanup_s` (5 s, below the 10 s SIGKILL of
+  `real.stop_grace_s`). A cancelled Init never stops a controller that was already running before it: use **Soft
+  stop** for that.
 
   **Why did Init fail?** The failed card's summary names the step, the cause line and the failing command (`c0012
   `tail -n +1 -F ...``), shows the last ~12 output lines, and has **Logs** links (served by
@@ -253,7 +260,10 @@ Then open http://localhost:8200 (another machine: `ssh -N -L 8200:localhost:8200
   `grep '"id": "c0012"' runs/real/<run>/commands.jsonl`.
 * **Soft stop (header button)**: Ctrl-C into the controller's tmux session (run_real.sh soft stop: hold, ramp to
   damping over `SOFT_STOP_S`, exit). It works while a run is active, uses its own short ssh (bounded by
-  `real.bringup.soft_stop_timeout_s`) and never waits on the run.
+  `real.bringup.soft_stop_timeout_s`) and never waits on the run. It is logged like every robot command: in the
+  active run's `commands.jsonl` (`step: soft_stop`, `by: ui_server`), else in `runs/real/soft_stop.jsonl`.
+* **Stand (quick-action button)**: its approval card is shown even when approval mode is off (no `yes` is piped
+  into `g1_task.sh start` any more, so the card is the only confirmation before the robot stands).
 * **Questions about the scene** ("can you see the bottle?", "where is the cup?", "what is on the table?"): Claude
   looks at the current head-camera frame and calls perception **primitives** on it, one per turn, until it answers
   (`real.ask`; texts and arguments in `configs/real/perception_tools.yaml`): `detect(phrase)` (OWLv2 or Grounding

@@ -78,9 +78,12 @@ verify (sim gate), the `execute` card, the verdict. Config: `real` block of `con
   then `real.robot_init` releases the built-in locomotion, starts the WALK=1 SONIC controller in tmux on the robot and
   stands; each of those three steps waits for Approve in the chat even when approval mode is off. The run is async
   (`real.robot_link`, `docs/real_robot.md` "Init"): checks concurrent, one ssh connection, the controller's output
-  streamed and matched as it comes, Stop (SIGTERM) cancels it cleanly. **Soft stop** (`POST /api/soft_stop`, also
-  while a run is active) sends Ctrl-C to the controller's tmux session: an `async` route with its own bounded ssh
-  (`real.bringup.soft_stop_timeout_s`), so it never blocks the server.
+  streamed and matched as it comes, Stop (SIGTERM) cancels it cleanly within `real.bringup.cancel_cleanup_s` (a
+  controller Init had started is soft-stopped first). **Soft stop** (`POST /api/soft_stop`, also while a run is
+  active) sends Ctrl-C to the controller's tmux session: an `async` route with its own bounded ssh
+  (`real.bringup.soft_stop_timeout_s`), so it never blocks the server; its command record (`by: ui_server`) goes to
+  the active run's `commands.jsonl` (else `<real.runs_subdir>/soft_stop.jsonl`) and its result to the
+  `ah.bringup.soft_stop` logger.
 - **Why a step failed**: a failed bring-up card names the step, the failing command (its id in `commands.jsonl`) and the
   cause line (the matched fail pattern or the last stderr line), shows the last output lines, and links the run's logs:
   `GET /api/run/<run>/log/<file>` serves `bringup.log`, `commands.jsonl`, `controller.log`, `steps.log` or `job.log`

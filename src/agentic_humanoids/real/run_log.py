@@ -134,10 +134,13 @@ class CommandLog:
         >>> p = __import__("pathlib").Path(tempfile.mkdtemp()) / "commands.jsonl"
         >>> CommandLog(p).write({"id": "c1", "rc": 0}); p.read_text()
         '{"id": "c1", "rc": 0}\\n'
+        >>> CommandLog(p, extra={"by": "ui_server"}).write({"id": "c1"}); p.read_text().splitlines()[-1]
+        '{"id": "c1", "by": "ui_server"}'
     """
 
-    def __init__(self, path: str | Path) -> None:
+    def __init__(self, path: str | Path, extra: dict[str, Any] | None = None) -> None:
         self.path = Path(path)
+        self.extra = dict(extra or {})  # added to every record (e.g. {"by": "ui_server"}: written by another process)
         self._lock = threading.Lock()
 
     def write(self, record: dict[str, Any]) -> None:
@@ -145,7 +148,7 @@ class CommandLog:
 
         Example: see the class docstring.
         """
-        line = json.dumps(record, default=str) + "\n"
+        line = json.dumps(record | self.extra, default=str) + "\n"
         with self._lock, self.path.open("a", encoding="utf-8") as fh:
             fh.write(line)
 

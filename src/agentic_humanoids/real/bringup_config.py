@@ -40,8 +40,16 @@ class BringupConfig(AHModel):
 
     Controller start: ``tmux_session``; ``controller_log_dir`` (relative to ``AH_ROBOT_DIR`` on the robot; the tmux
     pane is mirrored there with ``pipe-pane``); ``prompt_patterns`` (run_real.sh asks for ``yes``), ``init_done_patterns``,
-    ``fail_patterns`` (any of them in the controller output fails the step at once); ``prompt_timeout_s``,
-    ``init_done_timeout_s``; ``controller_log_tail_lines`` copied into the run folder (``controller.log``).
+    ``fail_patterns`` (any of them in the controller output fails the step at once: the exact fatal messages of
+    ``scripts/real/robot/run_real.sh`` and its exit marker, never bare words such as ``Error`` or ``lacks`` that also
+    appear in non-fatal lines; a controller that dies for any other reason ends in ``Controller exited`` /
+    ``AH_CONTROLLER_EXITED``), ``ignore_patterns`` (a line holding one is never a failure, e.g. run_real.sh's
+    ``WARNING: binary lacks the history-pad patch``); ``prompt_timeout_s``, ``init_done_timeout_s``;
+    ``controller_log_tail_lines`` copied into the run folder (``controller.log``).
+
+    Stop: ``cancel_cleanup_s`` bounds the clean-up of a stopped run (soft stop of a controller it started, log copy);
+    after it the run abandons the rest, closes its link and exits. It must be below ``real.stop_grace_s`` (checked in
+    :class:`~agentic_humanoids.ui.config.RealUIConfig`), so the run writes its own close events before any SIGKILL.
 
     Steps: ``release_tries`` / ``release_timeout_s`` (built-in locomotion release), ``stand_timeout_s``,
     ``zmq_port_default`` (``AH_ROBOT_ZMQ_PORT`` when hosts.env has none), ``soft_stop_timeout_s``.
@@ -69,8 +77,11 @@ class BringupConfig(AHModel):
     controller_log_dir: str = "logs/ah_sonic"
     prompt_patterns: list[str] = Field(default_factory=lambda: ["Type 'yes'"], min_length=1)
     init_done_patterns: list[str] = Field(default_factory=lambda: ["Init Done"], min_length=1)
-    fail_patterns: list[str] = Field(default_factory=lambda: ["refusing", "Not started", "not started", "has no", "lacks",
-                                                              "not found", "AH_CONTROLLER_EXITED", "Error"])  # fmt: skip
+    fail_patterns: list[str] = Field(default_factory=lambda: ["Binary lacks the Ctrl-C soft-stop patch", "refusing to start",
+                                                              "Motion folder", "needs the init-pose patch build",
+                                                              "is the robot network up?", "Not started.", "Controller exited",
+                                                              "AH_CONTROLLER_EXITED"])  # fmt: skip
+    ignore_patterns: list[str] = Field(default_factory=lambda: ["WARNING:"])
     prompt_timeout_s: float = Field(default=30.0, gt=0.0, allow_inf_nan=False)
     init_done_timeout_s: float = Field(default=90.0, gt=0.0, allow_inf_nan=False)
     controller_log_tail_lines: int = Field(default=400, ge=1)
@@ -80,6 +91,7 @@ class BringupConfig(AHModel):
     stand_timeout_s: float = Field(default=30.0, gt=0.0, allow_inf_nan=False)
     zmq_port_default: int = Field(default=5556, ge=1, le=65535)
     soft_stop_timeout_s: float = Field(default=10.0, gt=0.0, allow_inf_nan=False)
+    cancel_cleanup_s: float = Field(default=5.0, gt=0.0, allow_inf_nan=False)
 
     check_timeout_s: float = Field(default=30.0, gt=0.0, allow_inf_nan=False)
     check_timeouts: dict[str, float] = Field(default_factory=lambda: {"network": 10.0, "head_camera": 30.0, "lowstate": 90.0,

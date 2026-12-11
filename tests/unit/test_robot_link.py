@@ -183,3 +183,50 @@ def test_run_local_logs_to_steps_log(tmp_path: Path) -> None:
 
     r = asyncio.run(go())
     assert r.ok and r.target == "local" and "local-out" in (tmp_path / "steps.log").read_text()
+
+
+def test_run_keeps_the_watchdog_pipe_open_while_the_command_runs(fake_ssh: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Regression (Python 3.12+): ``Process.communicate()`` closes stdin even without input, and remote_wrapper's
+    watchdog then killed every command at once (rc 143, no output). Emulate that communicate() on any interpreter: the
+    link must not depend on it."""
+    orig = asyncio.subprocess.Process.communicate
+
+    async def closing_communicate(self, input=None):  # what CPython 3.12+ does
+        if self.stdin is not None:
+            self.stdin.close()
+        return await orig(self, input)
+
+    monkeypatch.setattr(asyncio.subprocess.Process, "communicate", closing_communicate)
+
+    async def go():
+        async with RobotLink("u@robot", CFG) as link:
+            return await link.run("sleep 0.5; echo ok", step="t")
+
+    r = asyncio.run(go())
+    assert (r.rc, r.stdout, r.timed_out) == (0, "ok\n", False), r
+    assert r.duration_s >= 0.5
+
+
+def test_stream_drains_stderr_so_a_noisy_reader_cannot_stall_stdout(fake_ssh: Path, tmp_path: Path) -> None:
+    """A reader that writes far more than a pipe buffer (64 KB) to stderr before its stdout line: without a stderr
+    drain the writer blocks and the wait ends in a spurious LineTimeout."""
+    noisy = "head -c 400000 /dev/zero | tr '\\0' 'w' >&2; echo READY; sleep 5"
+
+    async def go():
+        with RunLogs(tmp_path / "run", "ui_t") as logs:
+            async with RobotLink("u@robot", BringupConfig(connect_timeout_s=2, stream_close_grace_s=1.0, max_field_bytes=4096),
+                                 commands=logs.commands) as link:  # fmt: skip
+                return await link.wait_for_line(noisy, ["READY"], timeout=5)
+
+    assert asyncio.run(go()) == "READY"
+    rec = next(json.loads(x) for x in (tmp_path / "run/commands.jsonl").read_text().splitlines() if '"stream": true' in x)
+    assert len(rec["stderr"]) <= 4096 + 100 and rec["stderr"].startswith("w")  # kept: the last max_field_bytes
+
+
+def test_ignore_patterns_are_never_failures(fake_ssh: Path) -> None:
+    async def go():
+        async with RobotLink("u@robot", CFG) as link:
+            return await link.wait_for_line("echo 'WARNING: binary lacks the history-pad patch'; echo 'Init Done'; sleep 5",
+                                            ["Init Done"], ["lacks"], timeout=3, ignore_patterns=["WARNING:"])  # fmt: skip
+
+    assert asyncio.run(go()) == "Init Done"
