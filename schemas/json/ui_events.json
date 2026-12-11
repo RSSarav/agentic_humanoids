@@ -1153,6 +1153,296 @@
       "title": "PerceptionResult",
       "type": "object"
     },
+    "PlanGraph": {
+      "additionalProperties": false,
+      "description": "Task loop (``taskloop``): the subtask graph Claude declared (R1 GaP ``plan_graph`` tool) or a revision of it,\nfor the UI's Plan panel. ``graph`` = ``TaskGraph.model_dump()`` (``task``, ``nodes`` with ``id`` / ``tool`` /\n``inputs`` / ``gate`` / ``after`` / ``recovery``, ``version``, ``revisions``); ``version`` repeats\n``graph[\"version\"]``; ``reason`` why this revision was made (empty for version 1); ``accepted`` False when the static\ncheck refused it (``issues`` = the findings as text). Emit with :func:`agentic_humanoids.taskloop.trace.emit_plan`.\n\nExample:\n    >>> e = PlanGraph(run_id=\"r\", seq=0, t_wall=0.0, version=1, graph={\"task\": \"pick the cup\", \"nodes\": []})\n    >>> e.kind, e.accepted, e.issues\n    ('plan_graph', True, [])",
+      "properties": {
+        "accepted": {
+          "default": true,
+          "title": "Accepted",
+          "type": "boolean"
+        },
+        "call_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Call Id"
+        },
+        "graph": {
+          "additionalProperties": true,
+          "title": "Graph",
+          "type": "object"
+        },
+        "issues": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Issues",
+          "type": "array"
+        },
+        "kind": {
+          "const": "plan_graph",
+          "default": "plan_graph",
+          "title": "Kind",
+          "type": "string"
+        },
+        "reason": {
+          "default": "",
+          "title": "Reason",
+          "type": "string"
+        },
+        "run_id": {
+          "title": "Run Id",
+          "type": "string"
+        },
+        "seq": {
+          "minimum": 0,
+          "title": "Seq",
+          "type": "integer"
+        },
+        "t_sim": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "T Sim"
+        },
+        "t_wall": {
+          "title": "T Wall",
+          "type": "number"
+        },
+        "version": {
+          "default": 1,
+          "minimum": 1,
+          "title": "Version",
+          "type": "integer"
+        },
+        "video_frame": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Video Frame"
+        }
+      },
+      "required": [
+        "run_id",
+        "seq",
+        "t_wall",
+        "graph"
+      ],
+      "title": "PlanGraph",
+      "type": "object"
+    },
+    "PlanStage": {
+      "additionalProperties": false,
+      "description": "Task loop: one stage of one attempt of one plan-graph node (``node_id``), for the UI's Plan panel. ``stage``\nnames it (``locate``, ``explore``, ``feasibility``, ``generate``, ``ik``, ``export``, ``approval``, ``stream``,\n``hand``, ``monitor``, ``verify``, ``ask``, ...; :data:`agentic_humanoids.ui.plan_view.PLAN_STAGES`; another name is\nshown as given); emit it ``running`` when it starts and again with its end status (``ok`` / ``warn`` / ``fail`` /\n``skip``; ``pending`` = waiting on the user). ``numbers`` are the measured values (the panel shows them on click and\nwords a few: ``norm_m`` + ``decision`` of a verify, ``source`` + ``candidates`` + ``gen_s`` of a generate, ...);\n``uses`` what did the work; ``why`` / ``changed`` on the first stage of a retry: the failure that caused it and\nwhat this attempt changes (R12); ``approval_id`` ties an ``approval`` stage to its approval card. Emit with\n:func:`agentic_humanoids.taskloop.trace.emit_stage`.\n\nExample:\n    >>> e = PlanStage(run_id=\"r\", seq=3, t_wall=0.0, node_id=\"reach\", attempt=2, stage=\"ik\", status=\"ok\",\n    ...               numbers={\"shift_m\": 0.061}, uses=[{\"k\": \"ours\", \"t\": \"PyRoki IK at the Inspire palm point\"}],\n    ...               why=\"C2_pregrasp ik_correct\", changed=\"IK correction 6.1 cm\")\n    >>> e.kind, e.uses[0].k, e.approval_id\n    ('plan_stage', 'ours', None)",
+      "properties": {
+        "approval_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Approval Id"
+        },
+        "attempt": {
+          "default": 1,
+          "minimum": 1,
+          "title": "Attempt",
+          "type": "integer"
+        },
+        "call_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Call Id"
+        },
+        "changed": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Changed"
+        },
+        "kind": {
+          "const": "plan_stage",
+          "default": "plan_stage",
+          "title": "Kind",
+          "type": "string"
+        },
+        "label": {
+          "default": "",
+          "title": "Label",
+          "type": "string"
+        },
+        "node_id": {
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Node Id",
+          "type": "string"
+        },
+        "numbers": {
+          "additionalProperties": true,
+          "title": "Numbers",
+          "type": "object"
+        },
+        "run_id": {
+          "title": "Run Id",
+          "type": "string"
+        },
+        "seq": {
+          "minimum": 0,
+          "title": "Seq",
+          "type": "integer"
+        },
+        "stage": {
+          "pattern": "^[a-z][a-z0-9_]{0,31}$",
+          "title": "Stage",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "running",
+            "pending",
+            "ok",
+            "warn",
+            "fail",
+            "skip"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "sub": {
+          "default": "",
+          "title": "Sub",
+          "type": "string"
+        },
+        "t_sim": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "T Sim"
+        },
+        "t_wall": {
+          "title": "T Wall",
+          "type": "number"
+        },
+        "tool": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Tool"
+        },
+        "uses": {
+          "items": {
+            "$ref": "#/$defs/PlanUse"
+          },
+          "title": "Uses",
+          "type": "array"
+        },
+        "video_frame": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Video Frame"
+        },
+        "why": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Why"
+        }
+      },
+      "required": [
+        "run_id",
+        "seq",
+        "t_wall",
+        "node_id",
+        "stage",
+        "status"
+      ],
+      "title": "PlanStage",
+      "type": "object"
+    },
+    "PlanUse": {
+      "additionalProperties": false,
+      "description": "What did the work in a plan stage (a \"uses\" chip in the Plan panel): ``k`` the component (``agent`` Claude,\n``perc`` perception, ``dc`` DreamControl, ``sonic`` SONIC policy / planner, ``ours`` our code, ``user`` the\nperson at the approval card, ``hand`` the Inspire hand, ``sim`` a simulator), ``t`` how exactly (one sentence).\n\nExample:\n    >>> PlanUse(k=\"dc\", t=\"NEW: DreamControl diffusion, 4 candidates\").k\n    'dc'",
+      "properties": {
+        "k": {
+          "pattern": "^[a-z_]{1,16}$",
+          "title": "K",
+          "type": "string"
+        },
+        "t": {
+          "default": "",
+          "title": "T",
+          "type": "string"
+        }
+      },
+      "required": [
+        "k"
+      ],
+      "title": "PlanUse",
+      "type": "object"
+    },
     "PromptMessage": {
       "additionalProperties": false,
       "description": "One transcript message of an :class:`AgentPrompt` (``content`` cut to ``events.max_prompt_chars``).\n\n``role``: ``system`` / ``user`` / ``assistant`` (the model's own earlier reply, echoed back) / ``tool`` (a tool\nresult; ``name`` = the tool, ``tool_call_id`` = the call it answers). ``chars`` is the full length before the cut.\n\nExample:\n    >>> m = PromptMessage(role=\"tool\", content='{\"ok\": true}', name=\"place\", tool_call_id=\"c3_0\", chars=12)\n    >>> m.truncated, m.tool_calls\n    (False, None)",
@@ -2869,6 +3159,8 @@
       "generation_status": "#/$defs/GenerationStatus",
       "motion_progress": "#/$defs/MotionProgress",
       "perception_result": "#/$defs/PerceptionResult",
+      "plan_graph": "#/$defs/PlanGraph",
+      "plan_stage": "#/$defs/PlanStage",
       "sensor_call": "#/$defs/SensorCall",
       "session_state": "#/$defs/SessionState",
       "skill_result": "#/$defs/SkillResult",
@@ -2939,6 +3231,12 @@
     },
     {
       "$ref": "#/$defs/ErrorEvent"
+    },
+    {
+      "$ref": "#/$defs/PlanGraph"
+    },
+    {
+      "$ref": "#/$defs/PlanStage"
     }
   ]
 }
