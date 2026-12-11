@@ -50,6 +50,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from collections import deque
 from pathlib import Path
 from typing import Any
@@ -93,7 +94,7 @@ _NOT_NODES = frozenset({"plan_graph"})
 
 #: the event kinds the reducer reads (the server drops the others before reducing)
 PLAN_EVENT_KINDS = frozenset({"plan_graph", "plan_stage", "tool_call_start", "tool_call_result", "skill_stage", "approval_request",
-                              "approval_result", "task_complete", "session_state", "user_message"})  # fmt: skip
+                              "approval_result", "detector_status", "task_complete", "session_state", "user_message"})  # fmt: skip
 #: kinds kept whole when a run's events are bounded (few per run; the graph and the task text)
 PLAN_KEEP_ALL = frozenset({"plan_graph", "user_message"})
 STATUSES = ("running", "pending", "ok", "warn", "fail", "skip")
@@ -102,6 +103,7 @@ _NORM = {"ok": "ok", "passed": "ok", "done": "ok", "succeeded": "ok", "approved"
          "running": "running", "pending": "pending"}  # fmt: skip
 _OPEN = ("running", "pending")
 _MAX_STR = 300
+_DECISION_RE = re.compile(r"->\s*(pass|ik_correct|regenerate|reapproach)\b")
 _EXPLORE_WORDS = {"back": "step back {m:g} m", "forward": "step forward {m:g} m", "sidestep": "sidestep {m:g} m",
                   "turn": "turn {m:g} deg", "look_lower": "look lower {m:g} m", "stand_tall": "stand tall", "walk": "walk {m:g} m"}  # fmt: skip
 
@@ -198,11 +200,37 @@ def _gen_kind(n: dict[str, Any]) -> str | None:
             "saved": "saved"}.get(s)  # fmt: skip
 
 
+def _err_m(n: dict[str, Any]) -> float | None:
+    """The palm-to-target error of a verify stage, metres (``norm_m``, ``error_rb``, or the loop's ``error_cm``)."""
+    for v in (_num(n.get("norm_m")), _norm3(n.get("error_rb")), _num(n.get("error_m"))):
+        if v is not None:
+            return v
+    c = _num(n.get("error_cm"))
+    return None if c is None else c / 100
+
+
+def _shift_m(n: dict[str, Any]) -> float | None:
+    """The goal shift a verify asked for, metres (``shift_rb`` or the loop's ``shift_{x,y,z}_cm``)."""
+    v = _norm3(n.get("shift_rb"))
+    if v is None and all(_num(n.get(f"shift_{a}_cm")) is not None for a in "xyz"):
+        v = _norm3([n[f"shift_{a}_cm"] / 100 for a in "xyz"])
+    return v
+
+
+def _decision(n: dict[str, Any], sub: str = "") -> str | None:
+    """The HERO decision of a verify stage (``numbers.decision``, else ``-> <decision>`` in its summary)."""
+    d = n.get("decision")
+    if isinstance(d, str) and d:
+        return d
+    m = _DECISION_RE.search(sub or "")
+    return m.group(1) if m else None
+
+
 def _auto_sub(key: str, n: dict[str, Any]) -> str:
     """The one-line summary a known stage gets from its numbers (when the event gave no ``sub``)."""
     p: list[str] = []
     if key == "verify":
-        e = _num(n.get("norm_m")) if _num(n.get("norm_m")) is not None else _norm3(n.get("error_rb"))
+        e = _err_m(n)
         if e is not None:
             p.append(f"palm error {_mm(e)}")
         if n.get("decision"):
@@ -263,7 +291,8 @@ class _Build:
     def __init__(self) -> None:
         self.steps: dict[str, dict[str, Any]] = {}
         self.order: list[str] = []
-        self.versions: dict[int, dict[str, Any]] = {}
+        self.versions: list[dict[str, Any]] = []
+        self.seen_gates: set[tuple[Any, ...]] = set()
         self.graph_version: int | None = None
         self.current_ids: list[str] | None = None
         self.explicit_graph = False
@@ -331,11 +360,14 @@ class _Build:
         if not isinstance(g, dict):
             self.ignored += 1
             return
-        v = int(version or g.get("version") or (max(self.versions) + 1 if self.versions else 1))
+        v = int(version or g.get("version") or max((x["version"] for x in self.versions if x["accepted"]), default=0) + 1)
         nodes = [n for n in g.get("nodes") or [] if isinstance(n, dict) and isinstance(n.get("id"), str)]
-        self.versions[v] = {"version": v, "reason": reason or (g.get("revisions") or [""])[-1] if v > 1 else reason,
-                            "n_steps": len(nodes), "accepted": bool(accepted), "issues": [str(i) for i in issues or []][:20],
-                            "source": source, "stamp": stamp}  # fmt: skip
+        revs = g.get("revisions") if isinstance(g.get("revisions"), list) and g.get("revisions") else [""]
+        entry = {"version": v, "reason": reason or (str(revs[-1]) if v > 1 else ""), "n_steps": len(nodes), "accepted": bool(accepted),
+                 "issues": [str(i) for i in issues or []][:20], "source": source, "stamp": stamp}  # fmt: skip
+        if accepted:  # a version is accepted once (the loop's own event replaces one guessed from its tool call)
+            self.versions = [x for x in self.versions if not (x["accepted"] and x["version"] == v)]
+        self.versions.append(entry)
         if not accepted:
             return
         if isinstance(g.get("task"), str) and g["task"]:
@@ -386,7 +418,8 @@ class _Build:
         if c is None:
             return None
         s = self.steps[c["node"]]
-        if c.get("n") is None:
+        n = c.get("n")
+        if n is None or (n in s["attempts"] and s["attempts"][n]["call_id"] not in (None, cid)):  # taken by another call
             n = len(s["attempts"]) + 1
             while n in s["attempts"]:
                 n += 1
@@ -410,7 +443,7 @@ class _Build:
         t, seq = ev.get("t_wall"), ev.get("seq")
         if k == "plan_graph":
             if not self.explicit_graph:  # the loop's own events replace versions guessed from plan_graph tool calls
-                self.versions = {v: x for v, x in self.versions.items() if x["source"] != "tool_call"}
+                self.versions = [x for x in self.versions if x["source"] != "tool_call"]
             self.explicit_graph = True
             self.graph(ev.get("graph"), ev.get("version"), str(ev.get("reason") or ""), ev.get("accepted", True) is not False,
                        ev.get("issues"), stamp=t)  # fmt: skip
@@ -422,7 +455,7 @@ class _Build:
             n = ev.get("attempt") if isinstance(ev.get("attempt"), int) and ev["attempt"] >= 1 else 1
             cid = ev.get("call_id")
             c = self.calls.get(cid) if isinstance(cid, str) else None
-            if c is not None and c["node"] == nid and c.get("n") is None:
+            if c is not None and c["node"] == nid:  # the stage names the attempt: the call's result belongs to it
                 c["n"] = n
             a = self.attempt(self.step(nid, ev.get("tool")), n, t)
             if c is not None and c["node"] == nid:
@@ -446,7 +479,7 @@ class _Build:
             if nid is None:  # not a plan node (or no graph yet): not part of the plan view
                 return
             s = self.step(nid, tool)
-            n = args.get("attempt") if isinstance(args.get("attempt"), int) and args.get("attempt", 0) >= 1 else None
+            n = next((x for x in (args.get("attempt"), ev.get("attempt")) if isinstance(x, int) and not isinstance(x, bool) and x >= 1), None)
             self.calls[cid] = {"node": nid, "n": n, "tool": tool, "stamp": t, "args": args}
             self.current = (s["id"], n or len(s["attempts"]) + 1)
         elif k == "tool_call_result":
@@ -454,14 +487,21 @@ class _Build:
             if c is None:
                 return
             ok = ev.get("status") == "ok"
-            if c["node"] is None:  # a plan_graph call: its graph when the loop emitted no plan_graph event
-                if ok and not self.explicit_graph:
-                    self.graph(c.get("plan_args"), None, source="tool_call", stamp=t)
+            data = ev.get("data") if isinstance(ev.get("data"), dict) else {}
+            if c["node"] is None:  # a plan_graph call: its graph (result data, else its arguments) when no plan_graph event came
+                if not self.explicit_graph:
+                    pa = c.get("plan_args") or {}
+                    g = data.get("graph") if isinstance(data.get("graph"), dict) else (pa if isinstance(pa.get("nodes"), list) else None)
+                    if ok and g is not None:
+                        self.graph(g, g.get("version"), source="tool_call", stamp=t)
+                    elif not ok:
+                        self.versions.append({"version": (self.graph_version or 0) + 1, "reason": str(ev.get("error_code") or ""),
+                                              "n_steps": pa.get("nodes") if isinstance(pa.get("nodes"), int) else None, "accepted": False,
+                                              "issues": [str(ev.get("summary") or "")][:1], "source": "tool_call", "stamp": t})  # fmt: skip
                 return
             a = self.call_attempt(ev["call_id"], t)
             if a is None:
                 return
-            data = ev.get("data") if isinstance(ev.get("data"), dict) else {}
             fb = data.get("feedback") if isinstance(data.get("feedback"), dict) else (data if "node_id" in data and "ok" in data else None)
             a["result"] = {"status": ev.get("status"), "error_code": ev.get("error_code"), "summary": str(ev.get("summary") or ""),
                            "duration_s": ev.get("duration_s")}  # fmt: skip
@@ -484,7 +524,18 @@ class _Build:
             if not isinstance(cid, str) or cid not in self.calls or self.calls[cid]["node"] is None:
                 return
             a = self.call_attempt(cid, t)
-            key = _SKILL_STAGE.get(str(ev.get("stage")), str(ev.get("stage") or "result"))
+            if a is None:
+                return
+            stage, title, c = str(ev.get("stage") or ""), str(ev.get("title") or ""), self.calls[cid]
+            if stage == "approach":
+                key = "explore" if c["tool"] == "explore" else "stream"
+            elif stage == "generate" and title.startswith("IK"):
+                key = "ik"
+            else:
+                key = _SKILL_STAGE.get(stage, stage or "result")
+            if key != "verify" and any(x["key"] == "verify" and x["status"] in ("fail", "warn") for x in a["stages"]):
+                c["n"] = None  # the loop's local recovery inside one call (IK correction / regenerate): a new attempt
+                a = self.call_attempt(cid, t)
             self.put_stage(a, key, _status(ev.get("status")), label=str(ev.get("title") or ""), sub=str(ev.get("summary") or ""),
                            numbers=ev.get("numbers"), stamp=t, seq=seq)  # fmt: skip
         elif k == "approval_request":
@@ -523,6 +574,21 @@ class _Build:
                 for x in a["stages"]:
                     if x["status"] == "running":
                         x["status"] = "skip"
+        elif k == "detector_status":
+            val = ev.get("value") if isinstance(ev.get("value"), dict) else {}
+            name, subj = ev.get("name"), ev.get("subject")
+            if not (isinstance(name, str) and isinstance(subj, str) and (name in GATE_STAGE or "deciding" in val)):
+                self.ignored += 1  # a skill's success detector (sort runs), not a plan gate
+                return
+            row = {"gate_id": name, "node_id": subj, "attempt": val.get("attempt"), "passed": ev.get("passed") is True,
+                   "failure_code": val.get("failure_code"), "overridden": bool(val.get("overridden")),
+                   "deciding": {"source": val.get("deciding"), "sensor_kind": val.get("sensor_kind")},
+                   "measured": {k2: v for k2, v in val.items() if k2 not in ("deciding", "failure_code", "attempt", "overridden", "sensor_kind")},
+                   "threshold": ev.get("thresholds") or {}, "stamp": t}  # fmt: skip
+            cid = ev.get("call_id")
+            c = self.calls.get(cid) if isinstance(cid, str) else None
+            self.gate(row, self.call_attempt(cid, t) if c is not None and c["node"] == subj else None)
+            self.seen_gates.add(_gate_key(row))
         elif k == "task_complete":
             self.final = ev
         elif k == "session_state":
@@ -535,7 +601,7 @@ class _Build:
 
     def _approval_target(self, ev: dict[str, Any]) -> dict[str, Any] | None:
         det = ev.get("details") if isinstance(ev.get("details"), dict) else {}
-        nid = det.get("node_id")
+        nid = det.get("node_id") or det.get("node")
         if isinstance(nid, str) and nid:
             n = det.get("attempt") if isinstance(det.get("attempt"), int) and det["attempt"] >= 1 else None
             s = self.step(nid)
@@ -554,7 +620,7 @@ class _Build:
         return None
 
     # -------------------------------------------------------------------------------------------- gates
-    def gate(self, row: Any) -> None:
+    def gate(self, row: Any, att: dict[str, Any] | None = None) -> None:
         if not isinstance(row, dict) or not isinstance(row.get("node_id"), str) or not isinstance(row.get("gate_id"), str):
             self.ignored += 1
             return
@@ -565,7 +631,7 @@ class _Build:
             s["gate"] = gid
         if self.task is None and isinstance(row.get("task"), str):
             self.task = row["task"]
-        a = s["attempts"].get(n) or self.attempt(s, n, row.get("stamp"))
+        a = att or s["attempts"].get(n) or self.attempt(s, n, row.get("stamp"))
         dec = row.get("deciding") if isinstance(row.get("deciding"), dict) else {}
         g = {"gate_id": gid, "passed": passed, "failure_code": row.get("failure_code"), "overridden": bool(row.get("overridden")),
              "deciding": dec.get("source"), "sensor_kind": dec.get("sensor_kind"), "measured": row.get("measured") or {},
@@ -586,6 +652,11 @@ class _Build:
         elif not passed and st["status"] in ("ok", "running", "warn"):
             st["status"] = "fail"
         st["gate"] = g
+
+
+def _gate_key(row: dict[str, Any]) -> tuple[Any, ...]:
+    """One verdict's identity (the gate log and its ``detector_status`` event carry the same verdict)."""
+    return (row.get("gate_id"), row.get("node_id"), row.get("attempt"), bool(row.get("passed")), row.get("failure_code"))
 
 
 def _attempt_status(a: dict[str, Any]) -> str:
@@ -621,7 +692,7 @@ def _failure(a: dict[str, Any]) -> tuple[str | None, str | None]:
     for x in a["stages"]:
         if x["status"] in ("fail", "warn"):
             nm = x["numbers"]
-            code = (nm.get("failure_code") or (nm.get("decision") if x["key"] == "verify" else None)
+            code = (nm.get("failure_code") or (_decision(nm, x["sub"]) if x["key"] == "verify" else None)
                     or (f"MONITOR_{str(nm['monitor']).upper()}" if x["key"] == "monitor" and nm.get("monitor") else None)
                     or (nm.get("error_code")) or f"{x['key'].upper()}_FAILED")  # fmt: skip
             label = x["label"] or PLAN_STAGES.get(x["key"], (x["key"],))[0]
@@ -636,21 +707,21 @@ def _failure(a: dict[str, Any]) -> tuple[str | None, str | None]:
 def _changed(a: dict[str, Any], prev: dict[str, Any] | None) -> str | None:
     """What this attempt changed compared with the previous one, from its own stages (R12)."""
     keys = {x["key"]: x for x in a["stages"]}
+    pv = next((x for x in reversed((prev or {}).get("stages", [])) if x["key"] == "verify"), None)
     if "explore" in keys:
-        w = _explore_words(keys["explore"]["numbers"])
+        w = _explore_words(keys["explore"]["numbers"]) or keys["explore"]["sub"][:80]
         if w:
             return f"explore: {w}"
     if "ik" in keys:
         n = keys["ik"]["numbers"]
-        x = next((y for y in (_num(n.get("shift_m")), _num(n.get("correction_m")), _norm3(n.get("shift_rb")), _norm3(n.get("error_rb")))
-                  if y is not None), None)  # fmt: skip
+        x = next((y for y in (_num(n.get("shift_m")), _num(n.get("correction_m")), _norm3(n.get("shift_rb")), _norm3(n.get("error_rb")),
+                              _shift_m(pv["numbers"]) if pv is not None else None) if y is not None), None)  # fmt: skip
         return f"IK correction {x * 100:.1f} cm" if x is not None else "IK correction"
-    pv = next((x for x in (prev or {}).get("stages", []) if x["key"] == "verify"), None)
-    if "generate" in keys and (pv is not None and pv["numbers"].get("decision") in ("regenerate", "reapproach")
+    if "generate" in keys and (pv is not None and _decision(pv["numbers"], pv["sub"]) in ("regenerate", "reapproach")
                                or keys["generate"]["numbers"].get("goal_shift_rb") is not None):  # fmt: skip
         n = keys["generate"]["numbers"]
         gain = _num(n.get("shift_gain")) or (_num(pv["numbers"].get("shift_gain")) if pv is not None else None)
-        sh = _norm3(n.get("goal_shift_rb"))
+        sh = _norm3(n.get("goal_shift_rb")) or (_shift_m(pv["numbers"]) if pv is not None else None)
         return ("regenerate DreamControl, goal shifted" + (f" {gain:g}x" if gain is not None else "")
                 + (f" ({sh * 100:.1f} cm)" if sh is not None else ""))  # fmt: skip
     return None
@@ -671,16 +742,17 @@ def _stage_out(x: dict[str, Any]) -> dict[str, Any]:
         out["gen"] = _gen_kind(x["numbers"])
     if x["key"] == "verify":
         n = x["numbers"]
-        e = _num(n.get("norm_m")) if _num(n.get("norm_m")) is not None else _norm3(n.get("error_rb"))
-        out["hero"] = {"error_mm": None if e is None else round(e * 1000, 1), "decision": n.get("decision"),
-                       "tol_mm": None if _num(n.get("tol_m")) is None else round(n["tol_m"] * 1000, 1)}  # fmt: skip
+        e = _err_m(n)
+        tol = _num(n.get("tol_m")) if _num(n.get("tol_m")) is not None else (None if _num(n.get("tol_cm")) is None else n["tol_cm"] / 100)
+        out["hero"] = {"error_mm": None if e is None else round(e * 1000, 1), "decision": _decision(n, x["sub"]),
+                       "tol_mm": None if tol is None else round(tol * 1000, 1)}  # fmt: skip
     if x.get("approval_id"):
         out["approval_id"] = x["approval_id"]
     if x.get("gate"):
         g = x["gate"]
         out["gate"] = g
         out["detail"] += [["gate", f"{g['gate_id']} {'pass' if g['passed'] else 'FAIL'}" + (f" [{g['failure_code']}]" if g["failure_code"] else "")],
-                          ["deciding sensor", f"{g['deciding']} ({g['sensor_kind']})"], ["measured", _short(g["measured"])],
+                          ["deciding sensor", f"{g['deciding']}" + (f" ({g['sensor_kind']})" if g["sensor_kind"] else "")], ["measured", _short(g["measured"])],
                           ["threshold", _short(g["threshold"])]] + ([["overridden", "yes: a primary sensor failed (R11)"]] if g["overridden"] else []) \
             + ([["secondary votes", g["secondary"]]] if g["secondary"] else []) + ([["explanation", g["explanation"]]] if g["explanation"] else [])  # fmt: skip
     return out
@@ -719,6 +791,8 @@ def reduce(events: list[dict[str, Any]], gate_verdicts: list[dict[str, Any]] | N
             b.ignored += 1
     gates = [g for g in gate_verdicts or []]
     for row in gates:
+        if isinstance(row, dict) and _gate_key(row) in b.seen_gates:  # already attached from its detector_status event
+            continue
         try:
             b.gate(row)
         except Exception:  # noqa: BLE001
@@ -768,7 +842,7 @@ def reduce(events: list[dict[str, Any]], gate_verdicts: list[dict[str, Any]] | N
                       "planned": s["planned"], "status": status, "uses": _union([a["uses"] for a in atts]) or default_uses,
                       "detail": [r for r in detail if r is not None], "attempts": atts})  # fmt: skip
     return {"version": PLAN_VIEW_VERSION, "task": b.task, "status": _view_status(b, steps), "graph_version": b.graph_version,
-            "versions": [b.versions[v] for v in sorted(b.versions)], "steps": steps, "last_seq": b.last_seq,
+            "versions": sorted(b.versions, key=lambda x: x["version"]), "steps": steps, "last_seq": b.last_seq,
             "n_gate_verdicts": len(gates), "ignored": b.ignored, "unattached": b.unattached,
             "final": None if b.final is None else {"status": b.final.get("status"), "success": b.final.get("success"),
                                                     "summary": b.final.get("summary"), "stop_reason": b.final.get("stop_reason")}}  # fmt: skip

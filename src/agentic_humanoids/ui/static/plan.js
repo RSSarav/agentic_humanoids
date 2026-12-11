@@ -7,7 +7,7 @@
 "use strict";
 
 const PLAN_KINDS = ["plan_graph", "plan_stage", "tool_call_start", "tool_call_result", "skill_stage", "approval_request",
-  "approval_result", "task_complete", "session_state", "user_message"];
+  "approval_result", "detector_status", "task_complete", "session_state", "user_message"];
 const PLAN_NAMES = { agent: "Claude agent", perc: "Perception", dc: "DreamControl", sonic: "SONIC", hand: "Inspire hand",
   user: "you (approval)", ours: "our code", sim: "MuJoCo sim" };
 const PLAN_ORDER = ["agent", "perc", "dc", "sonic", "hand", "user", "ours", "sim"];
@@ -71,7 +71,7 @@ if (typeof document !== "undefined") (function planPanel() {
     if (t.hero && (t.hero.error_mm !== null && t.hero.error_mm !== undefined || t.hero.decision))
       h += `<span class="pv-hero h-${esc(t.hero.decision || "none")}" title="palm-to-target error and the HERO window decision">` +
         `${t.hero.error_mm !== null && t.hero.error_mm !== undefined ? esc(Math.round(t.hero.error_mm)) + " mm" : ""}${t.hero.decision ? " → " + esc(t.hero.decision) : ""}</span>`;
-    if (t.gate) h += `<span class="pv-gate ${t.gate.passed ? "ok" : "fail"}" title="${esc(t.gate.deciding + " (" + t.gate.sensor_kind + ")")}">${esc(t.gate.gate_id)} ${t.gate.passed ? "pass" : "FAIL"}${t.gate.overridden ? " (overridden)" : ""}</span>`;
+    if (t.gate) h += `<span class="pv-gate ${t.gate.passed ? "ok" : "fail"}" title="${esc((t.gate.deciding || "") + (t.gate.sensor_kind ? " (" + t.gate.sensor_kind + ")" : ""))}">${esc(t.gate.gate_id)} ${t.gate.passed ? "pass" : "FAIL"}${t.gate.overridden ? " (overridden)" : ""}</span>`;
     if (t.key === "approval" && t.approval_id && t.status === "pending") h += `<a class="pv-goto" href="#" data-a="${esc(t.approval_id)}">open the approval card ↓</a>`;
     return h ? `<div class="pv-x">${h}</div>` : "";
   }
@@ -92,7 +92,7 @@ if (typeof document !== "undefined") (function planPanel() {
     if (P.collapsed) return;
     let h = "";
     if ((v.versions || []).length > 1 || (v.versions || []).some(x => !x.accepted)) {
-      h += `<div class="pv-versions">plan versions:` + v.versions.map(x => `<span class="pv-ver${x.version === v.graph_version ? " on" : ""}${x.accepted ? "" : " refused"}" title="${esc((x.accepted ? "" : "refused by the static check: " + (x.issues || []).join("; ") + " ") + (x.reason || ""))}">v${esc(x.version)}${x.reason ? " · " + esc(x.reason) : ""}${x.accepted ? "" : " (refused)"} · ${esc(x.n_steps)} steps</span>`).join("<span class=pv-varr>→</span>") + `</div>`;
+      h += `<div class="pv-versions">plan versions:` + v.versions.map(x => `<span class="pv-ver${x.accepted && x.version === v.graph_version ? " on" : ""}${x.accepted ? "" : " refused"}" title="${esc((x.accepted ? "" : "refused by the static check: " + (x.issues || []).join("; ") + " ") + (x.reason || ""))}">v${esc(x.version)}${x.reason ? " · " + esc(x.reason) : ""}${x.accepted ? "" : " (refused)"} · ${esc(x.n_steps)} steps</span>`).join("<span class=pv-varr>→</span>") + `</div>`;
     }
     h += `<div class="pv-legend">` + ["ok", "warn", "fail", "skip", "running", "pending"].map(s => `<span><i class="pv-dot d-${s}"></i>${PLAN_STATUS_WORD[s]}</span>`).join("") + `</div>`;
     const ks = planComponents(v);

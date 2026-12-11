@@ -265,6 +265,103 @@ def test_tool_calls_and_step_feedback_without_stage_events():
     assert v["status"] == "running"
 
 
+def _tl_loop_run() -> tuple[list[dict], list[dict]]:
+    """The exact event shapes ``taskloop.loop_events.LoopEvents`` (wave7/tl-loop) and ``real.approval.ApprovalGate`` emit:
+    no plan_graph / plan_stage events; the graph in the plan_graph result's data, stages as ``skill_stage`` of each call
+    (the loop's own IK correction inside the same dc_motion call), approval cards outside the call scope with
+    ``details.node``, gate verdicts as ``detector_status`` and in the gate log."""
+    em = EventEmitter(MemorySink(), "tl", clock=Clock(), strict=True)
+    g = TaskGraph(task="touch the cup", nodes=[SubtaskNode(id="find", tool="locate", inputs={"object": "cup"}, gate="C0_target_fresh"),
+                                               SubtaskNode(id="reach", tool="dc_motion", inputs={"text": "reach the cup", "kind": "reach",
+                                                           "object": "cup", "hand": "right"}, gate="C2_pregrasp")])  # fmt: skip
+    gates: list[dict] = []
+
+    def gate(cid, gid, node, att, passed, measured, code=None):
+        row = {**decide(gid, node, att, Vote(source="src_" + gid, sensor_kind="geometric", passed=passed), measured=measured,
+                        failure_code=code).model_dump(mode="json"), "task": "touch the cup", "graph_version": 1}  # fmt: skip
+        gates.append(row)
+        with em.call_scope(cid):
+            em.emit("detector_status", name=gid, subject=node, passed=passed, value={**measured, "deciding": "src_" + gid,
+                    "failure_code": row["failure_code"], "attempt": att}, thresholds=None)  # fmt: skip
+
+    def stage(cid, tool, st, status, summary, title="", numbers=None):
+        with em.call_scope(cid):
+            em.emit("skill_stage", skill=tool, stage=st, status=status, title=title or st, summary=summary, numbers=numbers or {})
+
+    em.emit("session_state", state="running", detail="task loop")
+    em.emit("tool_call_start", call_id="t0_plan_graph", turn=1, skill="plan_graph", args={"task": "touch the cup", "nodes": 2},
+            tool_kind="state", catalogue_ref="taskloop:plan_graph")  # fmt: skip
+    stage("t0_plan_graph", "plan_graph", "plan", "ok", "plan v1 accepted", "static check (R1)", {"nodes": 2, "version": 1})
+    em.emit("tool_call_result", call_id="t0_plan_graph", turn=1, skill="plan_graph", status="ok", summary="plan v1 accepted",
+            duration_s=0.0, data={"graph": g.model_dump(mode="json")})  # fmt: skip
+    em.emit("tool_call_start", call_id="t1_locate", turn=2, skill="locate", args={"object": "cup"}, tool_kind="perception", attempt=1)
+    stage("t1_locate", "locate", "perceive", "running", "head camera: locate 'cup'")
+    stage("t1_locate", "locate", "localize", "ok", "'cup' at (0.42, -0.10, 0.80) m (robot_base), conf 0.91", numbers={"confidence": 0.91})
+    gate("t1_locate", "C0_target_fresh", "find", 1, True, {"score": 0.91})
+    em.emit("tool_call_result", call_id="t1_locate", turn=2, skill="locate", status="ok", summary="found", duration_s=1.0,
+            data={"gate": "C0_target_fresh", "skipped": False})  # fmt: skip
+    c = "t2_dc_motion"
+    em.emit("tool_call_start", call_id=c, turn=3, skill="dc_motion", args={"text": "reach the cup", "kind": "reach", "object": "cup",
+            "hand": "right"}, tool_kind="skill", attempt=1)  # fmt: skip
+    stage(c, "dc_motion", "plan", "ok", "feasible: reachable, IK solvable, joint limits ok", "feasibility (before generating)")
+    stage(c, "dc_motion", "generate", "running", "DreamControl: 'reach the cup'")
+    stage(c, "dc_motion", "generate", "ok", "dreamcontrol 'reach the cup', 150 frames; export checks PASS", "DreamControl",
+          {"frames": 150, "gen_s": 41.0, "joint_limit_violations": 0})  # fmt: skip
+    for k, (aid, summ) in enumerate((("a1", "reach the cup"), ("a2", "IK correction of the right hand"))):
+        if k:
+            stage(c, "dc_motion", "refine", "running", "own IK at the Inspire palm point, goal shift (9.8, 0.0, 0.0) cm")
+            stage(c, "dc_motion", "generate", "ok", "ik_correction 'reach the cup', 60 frames; export checks PASS", "IK correction", {"frames": 60})
+        stage(c, "dc_motion", "execute", "running", f"approval card: {summ}", "approve + SONIC")
+        em.emit("approval_request", approval_id=aid, tool="dc_motion", args={}, summary=summ, details={"moves_robot": True, "node": "reach"})
+        em.emit("approval_result", approval_id=aid, decision="approved", by="user", wait_s=2.0)
+        stage(c, "dc_motion", "execute", "ok", "played on the robot (3.0 s)")
+        stage(c, "dc_motion", "perceive", "running", "head camera: locate 'cup'")
+        stage(c, "dc_motion", "localize", "ok", "'cup' at (0.42, -0.10, 0.80) m (robot_base), conf 0.90")
+        if k == 0:
+            stage(c, "dc_motion", "verify", "failed", "palm ... vs target ...: error 6.1 cm (tol 2.0 cm) -> ik_correct",
+                  "HERO error (FK palm vs re-perceived target)", {"error_cm": 6.1, "tol_cm": 2.0, "shift_x_cm": 9.76, "shift_y_cm": 0.0,
+                                                                   "shift_z_cm": 0.0})  # fmt: skip
+            gate(c, "C2_pregrasp", "reach", 1, False, {"error_m": 0.061, "decision": "ik_correct"}, "ERROR_IK_WINDOW")
+        else:
+            stage(c, "dc_motion", "verify", "ok", "palm ... vs target ...: error 1.2 cm (tol 2.0 cm) -> pass", "HERO error",
+                  {"error_cm": 1.2, "tol_cm": 2.0})  # fmt: skip
+            gate(c, "C2_pregrasp", "reach", 2, True, {"error_m": 0.012, "decision": "pass"})
+    em.emit("tool_call_result", call_id=c, turn=3, skill="dc_motion", status="ok", summary="palm 1.2 cm from the pre-grasp point",
+            duration_s=80.0, data={"gate": "C2_pregrasp", "skipped": False})  # fmt: skip
+    em.emit("session_state", state="finished", detail="done: touched")
+    em.emit("task_complete", status="done", stop_reason="done", success=True, summary="touched")
+    return [e.model_dump(mode="json", by_alias=True) for e in em.sink.events], gates
+
+
+def test_tl_loop_event_shapes_without_plan_events():
+    ev, gates = _tl_loop_run()
+    for v in (reduce(ev, gates), reduce(ev, [])):  # the gate log and its detector_status events: each verdict once
+        assert v["task"] == "touch the cup" and v["graph_version"] == 1 and v["versions"][0]["source"] == "tool_call"
+        assert v["status"] == "ok" and [s["id"] for s in v["steps"]] == ["find", "reach"]
+        find, reach = v["steps"]
+        assert find["status"] == "ok" and [t["key"] for t in find["attempts"][0]["stages"]] == ["locate"]
+        assert find["attempts"][0]["stages"][0]["gate"]["gate_id"] == "C0_target_fresh"
+        a1, a2 = reach["attempts"]
+        assert [t["key"] for t in a1["stages"]] == ["feasibility", "generate", "stream", "approval", "locate", "verify"]
+        assert a1["status"] == "fail" and a1["failure_code"] == "ERROR_IK_WINDOW" and len(a1["gates"]) == 1
+        assert a1["stages"][-1]["hero"] == {"error_mm": 61.0, "decision": "ik_correct", "tol_mm": 20.0}
+        assert [t["key"] for t in a2["stages"]] == ["ik", "stream", "approval", "locate", "verify"] and len(a2["gates"]) == 1
+        assert a2["status"] == "ok" and a2["why"] == "ERROR_IK_WINDOW -> IK correction 9.8 cm"
+        assert a2["stages"][2]["approval_id"] == "a2" and a1["stages"][3]["approval_id"] == "a1"
+        assert sum(len(a["gates"]) for s in v["steps"] for a in s["attempts"]) == 3
+
+
+def test_refused_plan_graph_call_shows_in_the_version_strip():
+    ev = [{"kind": "tool_call_start", "seq": 0, "t_wall": 0.0, "call_id": "t0", "turn": 1, "skill": "plan_graph", "args": {"task": "t", "nodes": 3},
+           "tool_kind": "state"},
+          {"kind": "tool_call_result", "seq": 1, "t_wall": 0.1, "call_id": "t0", "turn": 1, "skill": "plan_graph", "status": "failed",
+           "error_code": "PLAN_REFUSED", "summary": "plan REFUSED by the static check (1 issue(s)): UNKNOWN_TOOL n1", "duration_s": 0.0}]  # fmt: skip
+    v = reduce(ev)
+    assert v["versions"] == [{"version": 1, "reason": "PLAN_REFUSED", "n_steps": 3, "accepted": False, "source": "tool_call", "stamp": 0.1,
+                              "issues": ["plan REFUSED by the static check (1 issue(s)): UNKNOWN_TOOL n1"]}]  # fmt: skip
+    assert v["graph_version"] is None and v["steps"] == []
+
+
 def test_fixture_regenerates(tmp_path):
     ev, gates = build_demo(tmp_path)
 
