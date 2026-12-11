@@ -78,7 +78,8 @@ def test_generate_reach_live_through_api1_and_export(tmp_path):
 
 
 def test_whole_body_clip_that_does_not_move_as_asked_is_resampled_then_refused(tmp_path):
-    g = _gen(tmp_path)
+    dc = load_motion_config().walk.model_copy(update={"backend": "dreamcontrol"})  # the DreamControl walk path itself
+    g = _gen(tmp_path, mc=load_motion_config().model_copy(update={"walk": dc}))
     m = asyncio.run(g.generate(DCMotionSpec(text="a person walks forward", kind="walk", walk=WalkSpec(dx_m=0.5))))
     assert not m.ok
     assert sum(s.startswith("seed ") for s in m.checks.messages) == 3 and "no clip within" in m.checks.messages[-1]   # R12: 3 seeds

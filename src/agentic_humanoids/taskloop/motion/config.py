@@ -4,7 +4,7 @@ numbers stay in ``configs/taskloop.yaml`` / :class:`~agentic_humanoids.taskloop.
 Example:
     >>> c = load_motion_config()
     >>> c.api1.port, c.skills.reach["touch"], c.walk.backend, c.export.slow_down_factor, c.stream.stop_on_breach
-    (8765, 'press_button_stand', 'dreamcontrol', 2.0, 'ctrl_c')
+    (8765, 'press_button_stand', 'planner', 2.0, 'ctrl_c')
 """
 
 from __future__ import annotations
