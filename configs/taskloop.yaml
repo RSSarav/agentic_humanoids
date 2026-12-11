@@ -17,7 +17,8 @@ retries:                      # R12 retry guard (src/agentic_humanoids/taskloop/
 
 hero:                         # R4 HERO error window (combined with the user's IK-vs-regenerate rule)
   pass_m: 0.02                # |error| < pass_m: pass
-  shift_gain: 1.6             # goal shift = -gain x measured error (error = palm - target)
+  shift_gain: 1.6             # goal shift = -gain x measured error (error = palm - palm goal, the palm goal being
+                              # target - approach x standoff; never palm - object centre)
   ik_max_m: 0.10              # pass_m <= |error| < ik_max_m: own IK correction (motiongen/ik PyRoki, Inspire palm point)
   abort_m: 0.15               # ik_max_m <= |error| <= abort_m: regenerate DreamControl with the shifted target;
                               # |error| > abort_m: abort -> re-perceive and re-approach (regenerate from a new stance)

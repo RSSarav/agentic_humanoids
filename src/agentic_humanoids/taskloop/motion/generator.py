@@ -1,0 +1,297 @@
+"""``DreamControlGenerator``: the task loop's :class:`~agentic_humanoids.taskloop.interfaces.MotionGenerator`.
+
+* :meth:`~DreamControlGenerator.feasibility` (R7) -- :func:`~.feasibility.check_feasibility` before anything is generated.
+* :meth:`~DreamControlGenerator.generate` -- every motion is generated LIVE by DreamControl through API-1
+  (:mod:`.backends`: local trajgen server on this computer's GPU by default, or a remote GPU host over ssh): reaches
+  (target + standoff + Inspire palm point, :mod:`.request`), explore postures and steps, walks, retracts, any text.
+  Whole-body clips (walks, explore moves) must do what was asked: their root displacement / turn / pelvis drop is
+  measured and a clip off by more than ``whole_body.*_tol`` is re-sampled with the next seed (R12: never the same
+  request twice; at most ``whole_body.max_seed_tries``). The clip is then exported from the pose the controller holds
+  (:mod:`.export`, hard checks). With ``walk.backend: planner`` a walk is instead a ``sonic_planner.py walk`` plan
+  (``orchestrator.walk.plan_walk``; ``source="sonic_planner"``).
+* :meth:`~DreamControlGenerator.ik_correct` (R4 HERO) -- inside the window ``hero.pass_m <= |error| < hero.ik_max_m``:
+  the arm-only IK motion of :mod:`.ik` (Inspire palm point moved by ``-shift_gain * error``), exported like the rest.
+  ``error`` = measured palm - intended palm GOAL (target + shift - approach x standoff), not palm - object.
+  Outside it the result is a refused motion naming what to do instead (``regenerate`` / nothing to correct).
+
+Failures never raise: a motion that could not be generated or exported comes back with ``checks.ok = False`` and the
+reason in ``checks.messages`` (the executor refuses it without a card).
+
+Example (CPU: API-1 in-process with the FakeGenerator standing in for DreamControl):
+    >>> import asyncio, tempfile
+    >>> from agentic_humanoids.motiongen.api import LoadedModels
+    >>> from agentic_humanoids.motiongen.generators.fake import FakeGenerator
+    >>> from agentic_humanoids.taskloop.motion.backends import InprocBackend
+    >>> d = tempfile.mkdtemp()
+    >>> be = InprocBackend(LoadedModels(engine=None, generators={"dreamcontrol": FakeGenerator()}), cfg={"generation": {"out_dir": d}})
+    >>> g = DreamControlGenerator(backend=be, out_dir=d, run_tag="t")
+    >>> m = asyncio.run(g.generate(DCMotionSpec(text="a person stands up straight and still", kind="posture")))
+    >>> m.motion_id, m.source, m.host, m.fps, m.ok
+    ('t000_posture', 'dreamcontrol', 'inproc', 50.0, True)
+    >>> c = asyncio.run(g.ik_correct((0.12, 0.0, 0.0), "right")); c.ok, c.checks.messages[0][:46]
+    (False, 'error 0.120 m >= hero.ik_max_m 0.1: regenerate')
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import math
+import time
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+from agentic_humanoids.common.runs import repo_root
+from agentic_humanoids.taskloop.config import TaskloopConfig, load_taskloop_config
+from agentic_humanoids.taskloop.interfaces import (DCMotionSpec, ExportChecks, FeasibilityReport, GeneratedMotion, Hand,
+                                                   RobotStateObs, Vec3, WalkSpec)  # fmt: skip
+from agentic_humanoids.taskloop.motion.config import MotionTrackConfig, load_motion_config
+from agentic_humanoids.taskloop.motion.export import PoseTracker, export_motion
+from agentic_humanoids.taskloop.motion.feasibility import check_feasibility
+from agentic_humanoids.taskloop.motion.request import expected_displacement, plan_request
+
+__all__ = ["DreamControlGenerator", "clip_displacement"]
+
+
+def clip_displacement(q: Any, root_pos: Any, root_quat: Any) -> tuple[float, float, float, float]:
+    """``(dx_m, dy_m, dyaw_deg, pelvis_drop_m)`` of a clip in its first frame's yaw frame (drop = first z - lowest z).
+
+    Example:
+        >>> import numpy as np
+        >>> rp = np.array([[0.0, 0.0, 0.78], [0.3, 0.1, 0.70]]); rq = np.array([[1.0, 0, 0, 0], [np.cos(0.2), 0, 0, np.sin(0.2)]])
+        >>> [round(x, 2) for x in clip_displacement(None, rp, rq)]
+        [0.3, 0.1, 22.92, 0.08]
+    """
+    rp, rq = np.asarray(root_pos, float), np.asarray(root_quat, float)
+
+    def yaw(qq: np.ndarray) -> float:
+        w, x, y, z = qq
+        return math.atan2(2.0 * (w * z + x * y), 1.0 - 2.0 * (y * y + z * z))
+
+    y0 = yaw(rq[0])
+    d = rp[-1, :2] - rp[0, :2]
+    c, s = math.cos(-y0), math.sin(-y0)
+    dyaw = (yaw(rq[-1]) - y0 + math.pi) % (2 * math.pi) - math.pi
+    return (c * d[0] - s * d[1], s * d[0] + c * d[1], math.degrees(dyaw), float(rp[0, 2] - rp[:, 2].min()))
+
+
+def _refused(mid: str, spec: DCMotionSpec, msgs: list[str], host: str, source: str = "dreamcontrol") -> GeneratedMotion:
+    return GeneratedMotion(motion_id=mid, spec=spec, source=source, npz_path="", fps=50.0, n_frames=1, host=host,  # type: ignore[arg-type]
+                           checks=ExportChecks(ok=False, messages=msgs))  # fmt: skip
+
+
+class DreamControlGenerator:
+    """Live DreamControl + own IK + export checks (module docstring).
+
+    Args:
+        cfg / mc: ``configs/taskloop.yaml`` / ``configs/taskloop_motion.yaml`` (loaded when None).
+        backend: an :class:`~.backends.Api1Backend` (default :func:`~.backends.make_backend` of ``generation.host``).
+        tracker: the :class:`~.export.PoseTracker` shared with the executor (default: the controller's standing pose).
+        hosts: ``configs/real/hosts.env`` values (ssh generation keys, ``AH_SONIC_DEPLOY_DIR``); default ``load_hosts()``.
+        out_dir: where motions are written (default ``export.out_dir``); run_tag: motion id prefix (default the time).
+
+    Example: see the module docstring.
+    """
+
+    def __init__(self, cfg: TaskloopConfig | None = None, mc: MotionTrackConfig | None = None, *, backend: Any = None,
+                 tracker: PoseTracker | None = None, hosts: dict[str, str] | None = None, out_dir: str | Path | None = None,
+                 run_tag: str | None = None) -> None:  # fmt: skip
+        from agentic_humanoids.real.config import load_hosts, load_real_config
+
+        self.cfg = cfg or load_taskloop_config()
+        self.mc = mc or load_motion_config()
+        self.hosts = load_hosts() if hosts is None else hosts
+        if backend is None:
+            from agentic_humanoids.taskloop.motion.backends import make_backend
+
+            backend = make_backend(self.cfg, self.mc, self.hosts)
+        self.backend = backend
+        self.tracker = tracker or PoseTracker.controller_default()
+        self.out_dir = Path(out_dir) if out_dir is not None else repo_root() / self.mc.export.out_dir
+        self.run_tag = run_tag or time.strftime("tl%H%M%S")
+        self.wrist_mass_kg = float(load_real_config().safety.whole_body.wrist_extra_mass_kg)
+        self.n = 0
+        self.calls: list[dict[str, Any]] = []
+
+    def _next_id(self, kind: str) -> str:
+        mid = f"{self.run_tag}{self.n:03d}_{kind}"
+        self.n += 1
+        return mid
+
+    # ------------------------------------------------------------------------------------------------ R7
+    async def feasibility(self, spec: DCMotionSpec, state: RobotStateObs | None = None) -> FeasibilityReport:
+        """R7 checks from the held pose (``state``: the measured joints and IMU as well).
+
+        Example:
+            >>> import asyncio
+            >>> from agentic_humanoids.taskloop.motion.backends import InprocBackend
+            >>> g = DreamControlGenerator(backend=InprocBackend())
+            >>> asyncio.run(g.feasibility(DCMotionSpec(text="reach", kind="reach"))).reasons
+            ['reach needs target_rb']
+        """
+        self.calls.append({"tool": "feasibility", "spec": spec.model_dump()})
+        return await asyncio.to_thread(check_feasibility, spec, self.tracker.held, self.cfg, self.mc, state)
+
+    # ------------------------------------------------------------------------------------------------ generate
+    async def generate(self, spec: DCMotionSpec) -> GeneratedMotion:
+        """Generate ``spec`` live (module docstring); never raises.
+
+        Example: see the module docstring.
+        """
+        mid = self._next_id(spec.kind)
+        self.calls.append({"tool": "generate", "motion_id": mid, "spec": spec.model_dump()})
+        if spec.kind == "walk" and self.mc.walk.backend == "planner":
+            return self._planner_walk(mid, spec)
+        want = expected_displacement(spec)
+        tries = self.mc.whole_body.max_seed_tries if want is not None else 1
+        msgs: list[str] = []
+        base_seed = spec.seed if spec.seed is not None else 0
+        for k in range(tries):
+            seed = base_seed + k
+            try:
+                plan = plan_request(spec, self.mc, seed=seed, request_id=f"{mid}_s{seed}", hand_model=self.cfg.generation.ik.hand_model,
+                                    timeout_s=self.cfg.generation.timeout_s)  # fmt: skip
+            except Exception as e:  # noqa: BLE001
+                return _refused(mid, spec, [f"request: {type(e).__name__}: {e}"[:300]], self.backend.host)
+            t0 = time.monotonic()
+            res = await self.backend.generate(plan.request, timeout_s=self.cfg.generation.timeout_s)
+            gen_s = time.monotonic() - t0
+            if res.state.value != "SUCCEEDED":
+                e = res.error
+                msgs.append(f"API-1 {res.state.value}: {e.code.value if e else '?'}: {(e.message if e else '')[:200]}")
+                retry = e is not None and e.code.value in ("NO_FEASIBLE_CANDIDATE", "GENERATION_FAILED") and k + 1 < tries
+                if retry:
+                    continue
+                return _refused(mid, spec, msgs, self.backend.host)
+            from agentic_humanoids.motiongen.service.client import local_motion_path
+            from agentic_humanoids.schemas import load_npz
+
+            p = local_motion_path(res) if res.motion_path else None
+            if p is None or not Path(p).exists():
+                return _refused(mid, spec, msgs + [f"API-1 motion file missing: {res.motion_path}"], self.backend.host)
+            m = load_npz(p)
+            if want is not None:
+                got = clip_displacement(m.q, m.root_pos, m.root_quat)
+                off = math.hypot(got[0] - want[0], got[1] - want[1])
+                dyaw = abs(got[2] - want[2])
+                drop_off = abs(got[3] - want[3]) if want[3] > 0 else 0.0
+                wb = self.mc.whole_body
+                if off > wb.displacement_tol_m or dyaw > wb.yaw_tol_deg or drop_off > wb.displacement_tol_m:
+                    msgs.append(f"seed {seed}: clip moves ({got[0]:+.2f}, {got[1]:+.2f}) m, {got[2]:+.0f} deg, drop "
+                                f"{got[3]:.2f} m; asked ({want[0]:+.2f}, {want[1]:+.2f}) m, {want[2]:+.0f} deg, drop {want[3]:.2f} m")  # fmt: skip
+                    continue
+            meta = {"request": plan.request.model_dump(mode="json"), "skill_id": plan.skill_id, "hand": plan.hand,
+                    "palm_goal_rb": plan.palm_goal_rb, "aim_rb": plan.aim_rb, "approach": plan.approach, "seed": seed,
+                    "notes": plan.notes + msgs, "api1": {"request_id": res.request_id, "motion_path": res.motion_path,
+                    "selected_index": res.selected_index, "timings": res.timings.model_dump(mode="json")},
+                    "host": self.backend.host, "gen_s": round(gen_s, 2), "spec": spec.model_dump(mode="json"),
+                    "source": "dreamcontrol"}  # fmt: skip
+            ex = await asyncio.to_thread(export_motion, m, self.tracker.held, spec.kind, self.out_dir, mid, self.mc,
+                                         hosts=self.hosts, extra_meta=meta)  # fmt: skip
+            return GeneratedMotion(motion_id=mid, spec=spec, source="dreamcontrol", npz_path=str(ex.npz_path), meta_path=str(ex.meta_path),
+                                   fps=50.0, n_frames=int(ex.info["num_frames"]), checks=ex.checks, host=self.backend.host,
+                                   gen_s=round(gen_s, 2))  # fmt: skip
+        return _refused(mid, spec, msgs + [f"no clip within whole_body tolerances after {tries} seed(s)"], self.backend.host)
+
+    def _planner_walk(self, mid: str, spec: DCMotionSpec) -> GeneratedMotion:
+        from agentic_humanoids.orchestrator.walk import load_walk_config, plan_walk
+
+        w = spec.walk or WalkSpec()
+        if abs(w.dyaw_deg) > 0:
+            return _refused(mid, spec, ["walk.backend planner cannot turn"], "sonic_planner", "sonic_planner")
+        wc = load_walk_config()
+        gx, gy = wc.goal_xy_m
+        plan = plan_walk([gx + w.dx_m, gy + w.dy_m, 0.0], wc)
+        if plan.get("error") or not plan.get("needed"):
+            return _refused(mid, spec, [f"walk plan: {plan.get('error') or 'not needed (below min_distance_m)'}"], "sonic_planner",
+                            "sonic_planner")  # fmt: skip
+        d = self.out_dir / mid
+        d.mkdir(parents=True, exist_ok=True)
+        wp = d / "walk.json"
+        wp.write_text(json.dumps(plan, indent=1))
+        meta = {"motion_id": mid, "kind": "walk", "transport": "planner", "walk_json": str(wp), "duration_s": plan["duration_s"],
+                "odometry": self.mc.walk.odometry, "spec": spec.model_dump(mode="json"), "source": "sonic_planner"}  # fmt: skip
+        mp = d / "meta.json"
+        mp.write_text(json.dumps(meta, indent=1))
+        n = max(1, int(round(plan["duration_s"] * 50.0)))
+        return GeneratedMotion(motion_id=mid, spec=spec, source="sonic_planner", npz_path=str(wp), meta_path=str(mp), fps=50.0,
+                               n_frames=n, checks=ExportChecks(ok=True), host="sonic_planner")  # fmt: skip
+
+    # ------------------------------------------------------------------------------------------------ R4 HERO
+    async def ik_correct(self, error_rb: Vec3, hand: Hand, base: GeneratedMotion | None = None,
+                         state: RobotStateObs | None = None, palm_rb: Vec3 | None = None) -> GeneratedMotion:  # fmt: skip
+        """IK goal-shifted correction inside the HERO window (module docstring); never raises.
+
+        ``error_rb`` is the HERO error against the intended PALM GOAL (``palm - (target + shift - approach x standoff)``,
+        what C2 measures), never against the object point: a palm parked correctly at the standoff has zero error.
+        With ``palm_rb`` (measured palm by FK) and a ``base`` reach whose ``meta.json`` has ``palm_goal_rb``, the error
+        is recomputed as ``palm_rb - palm_goal_rb`` (review fix: one reference point for the error and the standoff).
+
+        Example: see the module docstring, and (a measured palm exactly at the reach's palm goal):
+            >>> import asyncio, json, tempfile
+            >>> from pathlib import Path
+            >>> from agentic_humanoids.motiongen.api import LoadedModels
+            >>> from agentic_humanoids.motiongen.generators.fake import FakeGenerator
+            >>> from agentic_humanoids.taskloop.motion.backends import InprocBackend
+            >>> d = tempfile.mkdtemp()
+            >>> g = DreamControlGenerator(backend=InprocBackend(LoadedModels(engine=None, generators={"dreamcontrol": FakeGenerator()}),
+            ...                           cfg={"generation": {"out_dir": d}}), out_dir=d, run_tag="t")
+            >>> r = asyncio.run(g.generate(DCMotionSpec(text="reach the cup", kind="reach", target_rb=(0.45, -0.15, 0.85),
+            ...                                         hand="right", standoff_m=0.06)))
+            >>> goal = json.loads(Path(r.meta_path).read_text())["palm_goal_rb"]
+            >>> c = asyncio.run(g.ik_correct((0.0, 0.0, 0.06), "right", base=r, palm_rb=tuple(goal))); c.checks.messages[0][:40]
+            'error 0.000 m < hero.pass_m 0.02: nothin'
+        """
+        from agentic_humanoids.taskloop.motion.ik import ik_correction_motion
+
+        if palm_rb is not None and base is not None and base.meta_path:
+            try:
+                goal = json.loads(Path(base.meta_path).read_text()).get("palm_goal_rb")
+            except (OSError, ValueError):
+                goal = None
+            if goal is not None:
+                error_rb = tuple(float(p) - float(q) for p, q in zip(palm_rb, goal))  # type: ignore[assignment]
+        mid = self._next_id("ik")
+        self.calls.append({"tool": "ik_correct", "motion_id": mid, "error_rb": tuple(error_rb), "hand": hand})
+        norm = math.sqrt(sum(float(x) ** 2 for x in error_rb))
+        h = self.cfg.hero
+        shift = tuple(-h.shift_gain * float(e) + 0.0 for e in error_rb)
+        if base is not None:
+            s0 = base.spec.goal_shift_rb
+            spec = base.spec.model_copy(update={"goal_shift_rb": (s0[0] + shift[0], s0[1] + shift[1], s0[2] + shift[2]),
+                                                "attempt_of": base.spec.fingerprint(), "kind": "reach", "hand": hand})  # fmt: skip
+        else:
+            spec = DCMotionSpec(text=f"IK correction of the {hand} palm", kind="reach", hand=hand, goal_shift_rb=shift)
+        if norm < h.pass_m:
+            return _refused(mid, spec, [f"error {norm:.3f} m < hero.pass_m {h.pass_m:g}: nothing to correct"], "local", "ik_correction")
+        if norm >= h.ik_max_m:
+            return _refused(mid, spec, [f"error {norm:.3f} m >= hero.ik_max_m {h.ik_max_m:g}: regenerate DreamControl with the "
+                                        f"shifted target instead"], "local", "ik_correction")  # fmt: skip
+        held = self.tracker.held
+        try:
+            m, rep = await asyncio.to_thread(ik_correction_motion, held, error_rb, hand, self.cfg, self.mc,
+                                             wrist_extra_mass_kg=self.wrist_mass_kg, hand_model=self.cfg.generation.ik.hand_model)  # fmt: skip
+        except Exception as e:  # noqa: BLE001
+            return _refused(mid, spec, [f"IK: {type(e).__name__}: {e}"[:300]], "local", "ik_correction")
+        meta = {"ik": rep, "error_rb": list(error_rb), "spec": spec.model_dump(mode="json"), "source": "ik_correction",
+                "base_motion": base.motion_id if base else None,
+                "measured_q_mj": None if state is None else list(state.q)}  # fmt: skip
+        ex = await asyncio.to_thread(export_motion, m, held, "reach", self.out_dir, mid, self.mc, hosts=self.hosts,
+                                     extra_meta=meta, lead_in=False)  # fmt: skip
+        checks = ex.checks
+        if not rep["ok"]:
+            checks = checks.model_copy(update={"ok": False, "messages": [rep["reason"], *checks.messages]})
+        return GeneratedMotion(motion_id=mid, spec=spec, source="ik_correction", npz_path=str(ex.npz_path), meta_path=str(ex.meta_path),
+                               fps=50.0, n_frames=int(ex.info["num_frames"]), checks=checks, host="local", gen_s=None)  # fmt: skip
+
+    async def close(self) -> None:
+        """Close the API-1 backend (tunnel; a local server it started).
+
+        Example:
+            >>> import asyncio
+            >>> from agentic_humanoids.taskloop.motion.backends import InprocBackend
+            >>> asyncio.run(DreamControlGenerator(backend=InprocBackend()).close())
+        """
+        await self.backend.close()

@@ -297,6 +297,9 @@ class DCMotionSpec(AHModel):
     explore: ExploreMove | None = None
     seed: int | None = None
     attempt_of: str | None = None
+    # [track M addition, backward compatible] the grasp type of a reach (``dc_motion`` tool argument): picks the API-1
+    # skill and the approach direction of the standoff (configs/taskloop_motion.yaml skills.reach / reach.approach)
+    grasp_type: GraspType | None = None
 
     def goal_rb(self) -> Vec3 | None:
         """``target_rb + goal_shift_rb`` (None without a target).
@@ -385,7 +388,9 @@ class GeneratedMotion(AHModel):
 
     motion_id: str
     spec: DCMotionSpec
-    source: Literal["dreamcontrol", "ik_correction"] = "dreamcontrol"
+    # [track M addition, backward compatible] "sonic_planner": a walk sent to the controller's planner (walk.backend
+    # planner); its ``npz_path`` is then the walk plan JSON (orchestrator.walk.plan_walk), not a CanonicalMotion
+    source: Literal["dreamcontrol", "ik_correction", "sonic_planner"] = "dreamcontrol"
     npz_path: str
     meta_path: str | None = None
     fps: float = Field(gt=0.0)
@@ -420,7 +425,8 @@ class MonitorBreach(AHModel):
         'tilt'
     """
 
-    monitor: Literal["tilt", "force", "tracking"]
+    # [track M addition] "stale_state": the monitor's state read hung or returned an old snapshot (blind monitor = stop)
+    monitor: Literal["tilt", "force", "tracking", "stale_state"]
     value: float
     threshold: float
     t_s: float
@@ -502,7 +508,9 @@ def hero_decision(norm_m: float, cfg: TaskloopConfig) -> Decision:
 
 
 def verify_palm(palm_rb: Vec3, target_rb: Vec3, hand: Hand, cfg: TaskloopConfig) -> VerifyResult:
-    """The C2 measurement: error vector, norm, tolerance, HERO decision and goal shift.
+    """The C2 measurement: error vector, norm, tolerance, HERO decision and goal shift. ``target_rb`` must be the
+    intended PALM GOAL (object point - approach x standoff), not the object centre: the error then is zero for a palm
+    parked correctly at the standoff.
 
     Example: see the module docstring.
     """

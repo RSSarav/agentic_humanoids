@@ -1,0 +1,217 @@
+"""Settings of the task-loop motion track: ``configs/taskloop_motion.yaml``, validated here (the shared task-loop
+numbers stay in ``configs/taskloop.yaml`` / :class:`~agentic_humanoids.taskloop.config.TaskloopConfig`).
+
+Example:
+    >>> c = load_motion_config()
+    >>> c.api1.port, c.skills.reach["touch"], c.walk.backend, c.export.slow_down_factor, c.stream.stop_on_breach
+    (8765, 'press_button_stand', 'dreamcontrol', 2.0, 'ctrl_c')
+"""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+from typing import Literal
+
+import yaml
+from pydantic import Field
+
+from agentic_humanoids.common.runs import repo_root
+from agentic_humanoids.schemas.base import AHModel
+
+__all__ = ["MotionTrackConfig", "Api1Cfg", "SkillsCfg", "ReachCfg", "WholeBodyCfg", "WalkCfg", "ExportCfg", "IkCfg",
+           "FeasibilityCfg", "StreamCfg", "MonitorExtraCfg", "load_motion_config", "DEFAULT_PATH"]  # fmt: skip
+
+#: repository-relative path of the config file
+DEFAULT_PATH = "configs/taskloop_motion.yaml"
+
+
+class Api1Cfg(AHModel):
+    """``api1``: the API-1 server the generator talks to (port, autostart, GPU choice, K).
+
+    Example:
+        >>> Api1Cfg().tunnel_port
+        18765
+    """
+
+    port: int = Field(default=8765, ge=1, le=65535)
+    tunnel_port: int = Field(default=18765, ge=1, le=65535)
+    autostart: bool = True
+    gpu: int = Field(default=0, ge=0)
+    ready_timeout_s: float = Field(default=240.0, gt=0.0)
+    health_timeout_s: float = Field(default=3.0, gt=0.0)
+    ssh_gpu_max_used_mb: float = Field(default=2000.0, ge=0.0)
+    ssh_gpu_max_util_pct: float = Field(default=10.0, ge=0.0)
+    download_dir: str = "runs/taskloop/motions/api1"
+    num_candidates: int = Field(default=4, ge=1, le=32)
+    respacing: str | None = None
+
+
+class SkillsCfg(AHModel):
+    """``skills``: which API-1 skill a :class:`~agentic_humanoids.taskloop.interfaces.DCMotionSpec` becomes.
+
+    Example:
+        >>> SkillsCfg().no_target
+        'free_motion'
+    """
+
+    reach: dict[str, str] = Field(default_factory=lambda: {"default": "pick_side_table", "power": "pick_side_table",
+                                                           "pinch": "pick_side_table", "touch": "press_button_stand",
+                                                           "top": "pick_top_table"})  # fmt: skip
+    place: str = "place_generated"
+    no_target: str = "free_motion"
+    variant: dict[str, str] = Field(default_factory=lambda: {"pick_side_table": "stand"})
+
+
+class ReachCfg(AHModel):
+    """``reach``: approach directions per grasp type, the DreamControl aim tip, the default grasp.
+
+    Example:
+        >>> ReachCfg().approach["top"]
+        (0.0, 0.0, -1.0)
+    """
+
+    approach: dict[str, tuple[float, float, float]] = Field(default_factory=lambda: {
+        "power": (1.0, 0.0, 0.0), "pinch": (1.0, 0.0, 0.0), "touch": (1.0, 0.0, 0.0), "top": (0.0, 0.0, -1.0),
+        "default": (1.0, 0.0, 0.0)})  # fmt: skip
+    dc_tip_m: float = 0.0415
+    default_grasp: Literal["power", "pinch", "top", "touch"] = "power"
+
+
+class WholeBodyCfg(AHModel):
+    """``whole_body``: displacement tolerance of generated walks / explore clips, seeds tried, whole-body kinds.
+
+    Example:
+        >>> WholeBodyCfg().max_seed_tries
+        3
+    """
+
+    displacement_tol_m: float = Field(default=0.15, gt=0.0)
+    yaw_tol_deg: float = Field(default=20.0, gt=0.0)
+    max_seed_tries: int = Field(default=3, ge=1)
+    kinds: list[str] = Field(default_factory=lambda: ["walk", "explore", "posture"])
+
+
+class WalkCfg(AHModel):
+    """``walk``: ``dreamcontrol`` (live generated) or ``planner`` (``sonic_planner.py walk``).
+
+    Example:
+        >>> WalkCfg(backend="planner").odometry
+        True
+    """
+
+    backend: Literal["dreamcontrol", "planner"] = "dreamcontrol"
+    odometry: bool = True
+
+
+class ExportCfg(AHModel):
+    """``export``: slow-down, lead-in from the held pose, holds, writer, output folder, start-pose tolerance.
+
+    Example:
+        >>> ExportCfg().writer
+        'auto'
+    """
+
+    slow_down_factor: float = Field(default=2.0, ge=1.0, le=3.0)
+    lead_in_s: float = Field(default=1.5, gt=0.0)
+    start_hold_s: float = Field(default=0.2, ge=0.0)
+    end_hold_s: float = Field(default=1.0, ge=0.0)
+    writer: Literal["auto", "deploy", "builtin"] = "auto"
+    out_dir: str = "runs/taskloop/motions"
+    start_match_rad: float = Field(default=0.02, gt=0.0)
+
+
+class IkCfg(AHModel):
+    """``ik``: the own IK correction (pacing, residual, joint margin, iterations, hand-mass sag compensation).
+
+    Example:
+        >>> IkCfg().residual_tol_m
+        0.005
+    """
+
+    max_joint_speed_rad_s: float = Field(default=0.6, gt=0.0)
+    min_duration_s: float = Field(default=1.5, gt=0.0)
+    residual_tol_m: float = Field(default=0.005, gt=0.0)
+    joint_margin_rad: float = Field(default=0.05, ge=0.0)
+    iters: int = Field(default=80, ge=1)
+    gravity_sag_m_per_kg: float = Field(default=0.0, ge=0.0)
+
+
+class FeasibilityCfg(AHModel):
+    """``feasibility`` (R7).
+
+    Example:
+        >>> FeasibilityCfg().ik_tol_m
+        0.02
+    """
+
+    ik_tol_m: float = Field(default=0.02, gt=0.0)
+    check_workspace: bool = True
+
+
+class StreamCfg(AHModel):
+    """``stream``: the robot-side copy / stream / walk commands and the breach stop.
+
+    Example:
+        >>> StreamCfg().remote_subdir
+        'ah_taskloop'
+    """
+
+    remote_subdir: str = Field(default="ah_taskloop", pattern=r"^[A-Za-z0-9_.-]+$")
+    chunk_bytes: int = Field(default=60000, ge=1000, le=100000)
+    copy_timeout_s: float = Field(default=20.0, gt=0.0)
+    stream_timeout_s: float = Field(default=20.0, gt=0.0)
+    play_offset_s: float = Field(default=1.0, ge=0.0)
+    end_margin_s: float = Field(default=0.5, ge=0.0)
+    walk_timeout_margin_s: float = Field(default=15.0, ge=0.0)
+    stop_on_breach: Literal["ctrl_c", "planner_idle"] = "ctrl_c"
+
+
+class MonitorExtraCfg(AHModel):
+    """``monitors`` (R8 details; the thresholds are in ``configs/taskloop.yaml``).
+
+    Example:
+        >>> MonitorExtraCfg().tracking_joints
+        'arms_waist'
+    """
+
+    confirm_samples: int = Field(default=2, ge=1)
+    read_timeout_s: float = Field(default=0.5, gt=0.0)
+    max_state_age_s: float = Field(default=0.5, gt=0.0)
+    tracking_window_s: float = Field(default=0.3, ge=0.0)
+    tracking_joints: Literal["all", "arms_waist", "legs"] = "arms_waist"
+
+
+class MotionTrackConfig(AHModel):
+    """The whole ``configs/taskloop_motion.yaml`` (defaults match the file).
+
+    Example:
+        >>> MotionTrackConfig().ik.min_duration_s
+        1.5
+    """
+
+    config_version: int = 1
+    api1: Api1Cfg = Field(default_factory=Api1Cfg)
+    skills: SkillsCfg = Field(default_factory=SkillsCfg)
+    reach: ReachCfg = Field(default_factory=ReachCfg)
+    texts: dict[str, str] = Field(default_factory=dict)
+    whole_body: WholeBodyCfg = Field(default_factory=WholeBodyCfg)
+    walk: WalkCfg = Field(default_factory=WalkCfg)
+    export: ExportCfg = Field(default_factory=ExportCfg)
+    ik: IkCfg = Field(default_factory=IkCfg)
+    feasibility: FeasibilityCfg = Field(default_factory=FeasibilityCfg)
+    stream: StreamCfg = Field(default_factory=StreamCfg)
+    monitors: MonitorExtraCfg = Field(default_factory=MonitorExtraCfg)
+
+
+def load_motion_config(path: str | Path | None = None) -> MotionTrackConfig:
+    """Load ``configs/taskloop_motion.yaml`` (``path`` or ``$AH_TASKLOOP_MOTION_CONFIG``; relative = repo root).
+
+    Example:
+        >>> load_motion_config().texts["stand_tall"]
+        'a person stands up straight and still'
+    """
+    p = Path(path or os.environ.get("AH_TASKLOOP_MOTION_CONFIG") or DEFAULT_PATH)
+    if not p.is_absolute():
+        p = repo_root() / p
+    return MotionTrackConfig.model_validate(yaml.safe_load(p.read_text()) or {})

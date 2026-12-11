@@ -24,6 +24,7 @@ Robot I/O is `async` and goes over the run's one `real.robot_link.RobotLink` ssh
 | `fakes.py` | scripted fakes of every Protocol (record calls; no robot, camera, GPU or LLM) |
 | `stubs.py` | live implementations to be written by the tracks; each raises `NotImplementedError` naming what to reuse |
 | `perceive/` | track P (own README): `LivePerceiver` (Perceiver), `LowstateReader` (StateReader), C0 / C1 / C2 gates (`check_target`, `check_stance`, `PalmVerifier`), explore executor (`ExploreSession`, `handle_explore_tool`); settings `configs/taskloop_perceive.yaml` |
+| `motion/` | track M (live implementations): `DreamControlGenerator` (MotionGenerator: live DreamControl via API-1, own IK at the Inspire palm, export checks), `SonicExecutor` (Executor: always-asked approval, verified copy, `stream_motion.py --manager`, soft stop on a breach), `SonicMonitor` (Monitor, R8); see `motion/README.md`; the matching classes of `stubs.py` are superseded by these |
 
 ## Research patterns built in
 

@@ -12,6 +12,13 @@ SONIC.
 - Track P (perception in `robot_base`, state with FK palms, C0 / C1 / C2 gates, explore executor):
   [`src/agentic_humanoids/taskloop/perceive/README.md`](../../src/agentic_humanoids/taskloop/perceive/README.md),
   settings [`configs/taskloop_perceive.yaml`](../../configs/taskloop_perceive.yaml).
+- Motion track (live DreamControl through API-1, own IK at the Inspire palm, export checks, approval-then-SONIC
+  streaming, runtime monitors): [`src/agentic_humanoids/taskloop/motion/README.md`](../../src/agentic_humanoids/taskloop/motion/README.md),
+  settings [`configs/taskloop_motion.yaml`](../../configs/taskloop_motion.yaml), one-motion check
+  `scripts/taskloop/gen_motion.py` (generates + exports, no robot).
+- Interface additions by the motion track (backward compatible): `DCMotionSpec.grasp_type` (optional; picks the
+  API-1 skill and the approach direction of the standoff) and `GeneratedMotion.source = "sonic_planner"` (a planner
+  walk; `npz_path` is then its walk plan JSON).
 
 Example:
 ```python
