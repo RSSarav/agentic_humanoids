@@ -380,8 +380,9 @@ def walk_closed_loop(sock, plan, hz, odom, log):
         print("odometry: no rt/lowstate (interface? CYCLONEDDS_HOME?): timed walk instead", flush=True)
         return send_walk(sock, plan, hz)
     mark("settling: wait until the legs are still")
-    ok, waited, dq = odom.wait_settled(float(cl.get("settle_dq_rad_s", 2.0)), float(cl.get("settle_window_s", 0.5)),
-                                       float(cl.get("settle_max_s", 4.0)))
+    ok, waited, dq = (odom.wait_settled(float(cl.get("settle_dq_rad_s", 2.0)), float(cl.get("settle_window_s", 0.5)),
+                                        float(cl.get("settle_max_s", 4.0)))
+                      if hasattr(odom, "wait_settled") else (True, 0.0, 0.0))  # no joint speeds: no wait
     print(f"settle before walking: {'settled' if ok else 'NOT settled'} after {waited} s (leg dq max {dq} rad/s)", flush=True)
     mark(f"{'settled' if ok else 'NOT settled'} after {waited} s (leg joints max {dq} rad/s)")
     odom.reset(float(cl.get("switch_margin_m", 0.01)))  # odometry origin = the settled pose
