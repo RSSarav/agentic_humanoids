@@ -237,6 +237,56 @@ class StateRows:
         return None if not self.rows else self.bytes_read / len(self.rows)
 
 
+def _rotate_wxyz(q: Any, v: Any) -> np.ndarray:
+    """``v`` rotated by the unit quaternion ``q`` (wxyz).
+
+    Example:
+        >>> (np.round(_rotate_wxyz([0.7071068, 0, 0, 0.7071068], [1, 0, 0]), 6) + 0.0).tolist()   # +90 deg about z: x -> y
+        [0.0, 1.0, 0.0]
+    """
+    w, x, y, z = (float(a) for a in q)
+    u, vv = np.array([x, y, z]), np.asarray(v, float)
+    return vv + 2.0 * np.cross(u, np.cross(u, vv) + w * vv)
+
+
+def standing_view(robot: RobotModel | None, sv: Any) -> dict[str, Any]:
+    """The robot the 3D view draws when the run has no state rows (real runs): the G1 standing at the ``robot_base``
+    origin (pelvis at ``sv.standing_pelvis_height_m``, ``q = 0``), and the arrow anchors of the event scene
+    (``sv`` = ``configs/ui.yaml`` ``sim3d.scene_view``). Returns ``{"b": body poses or None, "anchors": {"pelvis",
+    "left", "right": [x, y, z] robot_base}, "idx": {"pelvis" / "left" / "right": body index}, "source"}``; without the
+    robot model the anchors are ``sv.fallback_palm_rb`` and the pelvis point.
+
+    Example:
+        >>> from agentic_humanoids.ui.config import SceneViewConfig
+        >>> v = standing_view(None, SceneViewConfig()); v["b"], v["anchors"]["right"], v["source"]
+        (None, [0.36, -0.15, 0.89], 'fallback')
+        >>> standing_view(RobotModel(), SceneViewConfig())["anchors"]["right"]       # doctest: +SKIP
+        [0.3598, -0.1487, 0.8882]
+    """
+    h = float(sv.standing_pelvis_height_m)
+    out: dict[str, Any] = {"b": None, "anchors": {"pelvis": [0.0, 0.0, h], **{k: list(v) for k, v in sv.fallback_palm_rb.items()}},
+                           "idx": {}, "source": "fallback"}  # fmt: skip
+    if robot is None:
+        return out
+    try:
+        names = robot.summary()["bodies"]
+        poses = robot.body_poses({"root_pos": [0.0, 0.0, h], "root_quat_wxyz": [1.0, 0.0, 0.0, 0.0], "q": [0.0] * 29}, decimals=5)
+    except Exception:  # noqa: BLE001 - no mujoco / MJCF: the fallback anchors
+        return out
+    if poses is None:
+        return out
+    out.update(b=poses, source="standing G1 (q = 0)")
+    if sv.pelvis_body in names:
+        i = names.index(sv.pelvis_body)
+        out["idx"]["pelvis"], out["anchors"]["pelvis"] = i, [round(float(x), 4) for x in poses[i][:3]]
+    for hand, body in sv.palm_bodies.items():
+        if body in names:
+            i = names.index(body)
+            p = np.asarray(poses[i][:3]) + _rotate_wxyz(poses[i][3:7], sv.palm_offset_m)
+            out["idx"][hand], out["anchors"][hand] = i, [round(float(x), 4) for x in p]
+    return out
+
+
 def scene_spec_for_run(run_dir: str | Path) -> tuple[Any, str | None]:
     """``(SceneSpec, source)`` of a run: ``<run>/scene.json``, else the configured task's layout rebuilt from the
     folder name ``<task>_L<layout>_s<seed>``; ``(None, None)`` when neither works.

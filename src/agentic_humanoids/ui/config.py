@@ -22,7 +22,7 @@ from agentic_humanoids.real.bringup_config import BringupConfig
 from agentic_humanoids.schemas.base import AHModel
 
 __all__ = ["ServerConfig", "ReplayConfig", "LiveConfig", "CanvasConfig", "HarnessConfig", "RealUIConfig", "RealAskConfig", "SkillKind", "ToolLabel",
-           "SkillsConfig", "PlanConfig", "UIConfig", "load_ui_config"]
+           "SkillsConfig", "PlanConfig", "SceneViewConfig", "UIConfig", "load_ui_config"]
 
 
 class ServerConfig(AHModel):
@@ -99,12 +99,43 @@ class CanvasConfig(AHModel):
     footprint_m: dict[str, float] = Field(default_factory=lambda: {"default": 0.08})
 
 
+class SceneViewConfig(AHModel):
+    """``sim3d.scene_view`` block: the scene the 3D view rebuilds from the event stream (``static/scene_view.js``):
+    perceived objects (box / cylinder of their extents), a table slab under each, and the target marker + arrow of
+    every movement, with the measured palm and its error vector after a verify. Everything in ``robot_base``.
+
+    Example:
+        >>> c = SceneViewConfig(); c.table_size_m, c.palm_bodies["right"], c.colors["error"]
+        ([0.6, 1.0, 0.03], 'right_wrist_yaw_link', '#dc2626')
+    """
+
+    enabled: bool = True
+    table_size_m: list[float] = Field(default_factory=lambda: [0.6, 1.0, 0.03], min_length=3, max_length=3)  # depth x, width y, thickness
+    table_front_from_object_m: float = Field(default=0.15, ge=0.0)   # near edge of the slab this far in front of the object
+    default_extents_m: list[float] = Field(default_factory=lambda: [0.06, 0.06, 0.12], min_length=3, max_length=3)
+    cylinder_words: list[str] = Field(default_factory=lambda: ["bottle", "cup", "can", "mug", "glass", "jar"])
+    standing_pelvis_height_m: float = Field(default=0.793, gt=0.0)    # the standing G1 drawn when the run has no state rows
+    pelvis_body: str = "pelvis"
+    palm_bodies: dict[str, str] = Field(default_factory=lambda: {"left": "left_wrist_yaw_link", "right": "right_wrist_yaw_link"})
+    palm_offset_m: list[float] = Field(default_factory=lambda: [0.16, 0.0, 0.0], min_length=3, max_length=3)  # wrist-yaw frame
+    fallback_palm_rb: dict[str, list[float]] = Field(default_factory=lambda: {"left": [0.36, 0.15, 0.89], "right": [0.36, -0.15, 0.89]})
+    camera_eye_m: list[float] = Field(default_factory=lambda: [0.9, -1.7, 1.55], min_length=3, max_length=3)  # no state rows:
+    camera_target_m: list[float] = Field(default_factory=lambda: [0.3, 0.0, 0.85], min_length=3, max_length=3)  # closer view
+    history_max: int = Field(default=40, ge=1)                        # movements kept in the view (older ones dropped)
+    history_opacity: float = Field(default=0.4, ge=0.0, le=1.0)       # earlier targets are drawn this faded
+    marker_radius_m: float = Field(default=0.025, gt=0.0)
+    label_height_m: float = Field(default=0.05, gt=0.0)               # text height of the 3D labels
+    colors: dict[str, str] = Field(default_factory=lambda: {
+        "object": "#2563eb", "table": "#a8a29e", "reach": "#16a34a", "place": "#9333ea", "retract": "#0891b2",
+        "walk": "#ea580c", "ik": "#ca8a04", "palm": "#111827", "error": "#dc2626", "failed": "#9ca3af"})
+
+
 class Sim3DConfig(AHModel):
     """``sim3d`` block: the page's 3D simulation view (three.js; robot + scene from ``ui.sim3d``).
 
     Example:
-        >>> c = Sim3DConfig(); c.enabled, c.poll_s, c.three_url.endswith("three.module.js")
-        (True, 0.2, True)
+        >>> c = Sim3DConfig(); c.enabled, c.poll_s, c.three_url.endswith("three.module.js"), c.scene_view.enabled
+        (True, 0.2, True, True)
     """
 
     enabled: bool = True
@@ -116,6 +147,7 @@ class Sim3DConfig(AHModel):
     follow_live: bool = True
     camera_eye_m: list[float] = Field(default_factory=lambda: [-1.3, -2.4, 1.8], min_length=3, max_length=3)
     camera_target_m: list[float] = Field(default_factory=lambda: [0.5, 0.0, 0.7], min_length=3, max_length=3)
+    scene_view: SceneViewConfig = Field(default_factory=SceneViewConfig)
 
 
 class HarnessConfig(AHModel):

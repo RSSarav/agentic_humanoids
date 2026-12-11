@@ -343,7 +343,43 @@ run, moving with the run (`ui/sim3d.py`, `static/sim3d.js`):
 - **replay**: the view follows the chat (the newest event's `t_sim`); play / scrub with the slider, untick `follow` to
   move freely. Clicking a chat event seeks the view too. **Live**: it polls for new rows and shows the newest.
 
-Routes: `GET /api/sim3d` (config, robot summary or error, scene, `n_rows`, `row_bytes`), `GET /api/sim3d/mesh/<id>`
+### Event scene: what perception saw and where every movement went
+
+On top of that, the view rebuilds a rough scene from the **event stream alone** (no robot I/O; `static/scene_view.js`
+turns events into data, `static/sim3d.js` draws it; settings in `configs/ui.yaml` `sim3d.scene_view`). Everything is in
+`robot_base` (x forward, y left, z up from the soles, yaw-only, captured at request time) and approximate on purpose:
+
+| Event | Drawn |
+|---|---|
+| `perception_result` + `sensor_call` (`point_rb`, `extents_m` w/d/h, `confidence`) | the object as a box (a cylinder when its name has one of `cylinder_words`: bottle, cup, ...) of its extents at its point; a fixed-size table slab (`table_size_m`) under it, top at object z - half its height, near edge `table_front_from_object_m` in front of it; label `name confidence` |
+| dc_motion reach / place / retract, ik_correct, regenerated reaches (`plan` / `generate` stage numbers `kind`, `hand`, `goal_rb`, `target_rb`; else the `generate` summary `goal (x, y, z)`; else the located object) | a target marker at the goal and an arrow from that hand's palm to it (colour per kind); a retract / posture without a target point gets no arrow (the caption says so) |
+| walk / explore step / turn (`approach` stage + tool args `dx_m`, `dy_m`, `dyaw_deg` or the explore `move`; `walk_rb` numbers) | an arrow from the pelvis to the destination (dx, dy), a disc on the floor there and a short arrow for the heading after the turn |
+| `verify` stage (numbers `palm_rb`, `target_rb`, `hand`, `error_cm`; older runs: the summary `palm (x, y, z) vs target (x, y, z)`) | the **measured** palm (dark dot) and the error vector palm -> palm goal (red arrow, wireframe goal, `error .. cm` label) |
+| generate / plan failed, execute rejected, call failed before moving | that movement greyed (`refused` / `rejected`) |
+
+All movements of the run stay (up to `history_max`); the newest is highlighted with labels, earlier ones are drawn at
+`history_opacity`. A legend sits in the view's corner, and a caption under it lists the perceived objects and the
+last three movements (`describeMove`: e.g. `reach (right hand) -> water bottle (0.45, -0.08, 0.85) · done · verify:
+palm (0.25, 0.10, 1.13), 41.7 cm off`). A replay restart (event `seq` going backwards) clears the scene.
+
+The robot: with state rows it moves as above and the scene is placed at the shown row's pelvis (x, y, yaw). Real
+task-loop runs write no `state.jsonl`, so the page has no measured pose: it draws the **standing G1 at the
+`robot_base` origin** (`q = 0`, pelvis at `standing_pelvis_height_m`; `sim3d.standing_view`), arrows start at its palm
+points (`palm_bodies` + `palm_offset_m`, ~ the Inspire palm centre), and the camera starts at `scene_view.camera_eye_m`.
+After a walk, earlier points are still in their own (older) `robot_base`: the view does not chain frames.
+
+Where the numbers come from: `taskloop.loop_events.LoopEvents.goal_numbers(spec)` (on the `plan` and `generate`
+stages) and `LoopEvents.verify` (`palm_rb`, `target_rb`, `hand`); `skill_stage.numbers` is a free dict, so the event
+schema and its golden are unchanged. Replay of the recorded real runs `ui_20261210_195204` / `ui_20261210_200209`
+(before these numbers) uses the summary fallbacks: the first reach shows the palm 51.5 / 41.7 cm off, up at head height
+(the DreamControl clip that continued after contact).
+
+```bash
+python -m agentic_humanoids.ui --replay runs/real/<ui_run> --speed 0     # the event scene of a recorded real run
+```
+
+Routes: `GET /api/sim3d` (config, robot summary or error, scene, `n_rows`, `row_bytes`, `standing`: the standing G1's
+body poses, the `pelvis` / `left` / `right` anchors in robot_base and their body indices), `GET /api/sim3d/mesh/<id>`
 (404 unless drawn; cached for `sim3d.mesh_max_age_s`), `GET /api/sim3d/frames?start=K&n=N` (`{frames: [{k, t, tw, vf,
 b, o, a}], next, n_rows, t_send}`).
 
@@ -438,6 +474,8 @@ no WebSocket implementation, so the page loads but `/ws` answers 404.
 | `sim3d.RobotModel(render_overrides)`: `.summary()`, `.mesh_bytes(mesh_id) -> bytes \| None`, `.body_poses(row) -> [[x, y, z, qw, qx, qy, qz]]` | the 3D view's robot: drawn geoms, quantized meshes, forward kinematics of a state row |
 | `sim3d.StateRows(run_dir)`: `.refresh()`, `.frames(robot, start, n_max)`, `.row_bytes()`; `sim3d.encode_mesh` / `decode_mesh` | state rows read incrementally (restart on rewrite) and turned into 3D frames |
 | `sim3d.scene_for_run(run_dir)`, `sim3d.scene_spec_for_run(run_dir) -> (SceneSpec \| None, source)`, `sim3d.write_scene(run_dir, spec)` | the run's scene (`scene.json`, else from the run name) |
+| `sim3d.standing_view(robot, scene_view_cfg) -> {b, anchors, idx, source}` | the standing G1 + palm / pelvis anchors of the event scene (runs without state rows) |
+| `static/scene_view.js` (`AHSceneView.newScene`, `.reduceEvent(scene, ev, history_max)`, `.describeMove`, `.parseTriple`) | the 3D view's event scene as data (node-testable) |
 | sim3d routes: `GET /api/sim3d`, `/api/sim3d/mesh/<id>`, `/api/sim3d/frames?start&n` | 3D view data (section above) |
 | `sensor_call` events (`orchestrator.sensor_calls`; page: `renderSensorCall`, pure helpers `overlayOps`, `sensorValueRows`, `sensorHeader`) | sensor reads inline in the chat (section above) |
 | `backfill.check_new_run_folder(src, dst)`, `backfill.write_run_copy(src, dst, events, report_file, report)` | the derived-run writing both backfill scripts share |
@@ -670,7 +708,9 @@ needs the header, starts `--home` and answers 409 while a run is active.
 - `live` (poll_s, frame_poll_s, max_frame_hz, frame_recent, wait_for_run_s, end_idle_s, camera_order);
 - `canvas` (x/y range, hand_offset_m, footprint_m per class);
 - `sim3d` (enabled, three_url, addons_url, poll_s, max_frames_per_fetch, mesh_max_age_s, follow_live, camera_eye_m,
-  camera_target_m);
+  camera_target_m; `scene_view`: enabled, table_size_m, table_front_from_object_m, default_extents_m, cylinder_words,
+  standing_pelvis_height_m, pelvis_body, palm_bodies, palm_offset_m, fallback_palm_rb, camera_eye_m / camera_target_m
+  (no state rows), history_max, history_opacity, marker_radius_m, label_height_m, colors);
 - `sensor_calls` (read by `orchestrator.sensor_calls`: enabled, subdir `sensors`, camera_sensor `head_rgbd`,
   jpeg_quality, max_image_px 960, max_objects, box_half_m, colors per object colour);
 - `harness` (gpus `[8, 9]`, task `t200_sort`, layouts, default_layout, agent `claude_cli`, python, script, run_job,

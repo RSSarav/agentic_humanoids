@@ -146,9 +146,14 @@ table.nums td { padding: 1px 0; word-break: break-word; }
 .card.stage-only { border-left-color: #0ea5e9; }
 
 /* 3D simulation view (sim3d.js) */
-#sim3d-view { width: 100%; height: 380px; border: 1px solid #e5e7eb; border-radius: 6px; overflow: hidden; background: #f3f4f6; }
+#sim3d-view { position: relative; width: 100%; height: 380px; border: 1px solid #e5e7eb; border-radius: 6px; overflow: hidden; background: #f3f4f6; }
 .sim3d-bar { display: flex; gap: 8px; align-items: center; margin: 6px 0 2px; }
 .sim3d-bar input[type=range] { flex: 1; }
+/* event scene legend + caption (scene_view.js) */
+#sim3d-legend { position: absolute; bottom: 6px; right: 6px; max-width: 52%; display: flex; flex-wrap: wrap; gap: 2px 8px; padding: 4px 6px;
+  background: rgba(255, 255, 255, 0.88); border: 1px solid #e5e7eb; border-radius: 4px; font-size: 11px; color: #374151; pointer-events: none; }
+#sim3d-legend i { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 3px; vertical-align: -1px; }
+#sim3d-scene { white-space: pre-wrap; color: #374151; margin-top: 2px; }
 
 /* sensor calls inline in the chat (sensor_call events): image + client-drawn overlays, readings table */
 .sensors:empty { display: none; }

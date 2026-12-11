@@ -420,14 +420,15 @@ class Steps:
         state = await self.d.state.read()
         feas = await self.d.generator.feasibility(spec, state)
         if not feas.ok:
-            self.ev.stage(cid, tool, "plan", "failed", "not feasible: " + "; ".join(feas.reasons), "feasibility (before generating)")
+            self.ev.stage(cid, tool, "plan", "failed", "not feasible: " + "; ".join(feas.reasons), "feasibility (before generating)",
+                          self.ev.goal_numbers(spec))  # fmt: skip
             g = self._verdict(cid, gate_id, node_id, False, measured={"reachable": feas.reachable, "ik_solvable": feas.ik_solvable,
                               "joint_limits_ok": feas.joint_limits_ok, "stance_ok": feas.stance_ok}, code="INFEASIBLE",
                               source="feasibility_check", note="; ".join(feas.reasons))  # fmt: skip
             sug = "walk closer / change stance" if not (feas.reachable and feas.stance_ok) else "change the motion or report_infeasible"
             return self._fail(g, "infeasible before generating: " + "; ".join(feas.reasons)[:250], "; ".join(feas.reasons), sug), None, None
         self.ev.stage(cid, tool, "plan", "ok", "feasible: reachable, IK solvable, joint limits ok", "feasibility (before generating)",
-                      {"standoff_m": spec.standoff_m})  # fmt: skip
+                      {"standoff_m": spec.standoff_m, **self.ev.goal_numbers(spec)})  # fmt: skip
         self.ev.stage(cid, tool, "generate", "running", f"DreamControl: '{spec.text}'")
         t0 = time.monotonic()
         try:

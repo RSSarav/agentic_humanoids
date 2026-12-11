@@ -9,6 +9,8 @@ The robot tests need ``mujoco`` and the SONIC submodule's MJCF (skipped otherwis
 from __future__ import annotations
 
 import json
+import shutil
+import subprocess
 from pathlib import Path
 
 import numpy as np
@@ -29,6 +31,7 @@ def _robot_available() -> bool:
         return False
 
 
+ROOT = Path(__file__).resolve().parents[2]
 ROBOT = pytest.mark.skipif(not _robot_available(), reason="needs mujoco and the SONIC submodule MJCF")
 
 
@@ -130,3 +133,101 @@ def test_server_fk_matches_the_render_module_and_meshes_decode(tmp_path):
     r = c.get(f"/api/sim3d/mesh/{mid}")
     v, f = decode_mesh(r.content)
     assert len(v) == s["meshes"][0]["nvert"] and len(f) == s["meshes"][0]["nface"] and f.max() < len(v)
+
+
+# ------------------------------------------------------------------ event scene (static/scene_view.js, sim3d.scene_view)
+def test_api_sim3d_serves_the_standing_robot_and_scene_view_config(tmp_path):
+    from fastapi.testclient import TestClient
+
+    from agentic_humanoids.ui.server import create_app
+
+    d = tmp_path / "real_run"
+    d.mkdir()
+    (d / "events.jsonl").write_text(json.dumps({"kind": "user_message", "run_id": "r", "seq": 0, "t_wall": 0.0, "text": "hi"}) + "\n")
+    c = TestClient(create_app(d, load_ui_config(["sim3d.scene_view.table_size_m=[0.5,0.9,0.02]"])))
+    info = c.get("/api/sim3d").json()
+    assert info["n_rows"] == 0 and info["config"]["scene_view"]["table_size_m"] == [0.5, 0.9, 0.02]
+    st = info["standing"]
+    assert set(st["anchors"]) >= {"pelvis", "left", "right"} and st["anchors"]["pelvis"][2] == pytest.approx(0.793, abs=1e-3)
+    assert st["anchors"]["right"][1] < 0 < st["anchors"]["left"][1]           # right hand on -y (robot_base y left)
+    html = c.get("/").text
+    assert html.index("/static/scene_view.js") < html.index("/static/sim3d.js") and 'id="sim3d-scene"' in html
+    assert c.get("/static/scene_view.js").status_code == 200
+
+
+@ROBOT
+def test_standing_view_anchors_are_the_wrists_plus_the_palm_offset():
+    from agentic_humanoids.ui.config import SceneViewConfig
+    from agentic_humanoids.ui.sim3d import standing_view
+
+    rm, sv = RobotModel(), SceneViewConfig()
+    v = standing_view(rm, sv)
+    names = rm.summary()["bodies"]
+    assert v["source"].startswith("standing") and len(v["b"]) == len(names)
+    w = np.asarray(v["b"][names.index("right_wrist_yaw_link")][:3])
+    assert np.linalg.norm(np.asarray(v["anchors"]["right"]) - w) == pytest.approx(sv.palm_offset_m[0], abs=1e-3)
+    assert v["idx"]["pelvis"] == names.index("pelvis") and v["anchors"]["pelvis"] == pytest.approx([0, 0, 0.793], abs=1e-3)
+
+
+def _events_of_a_reach_and_a_walk() -> list[dict]:
+    """The events a task-loop run sends for: locate, a refused walk, a reach with verify (new numbers), built with the
+    real LoopEvents, plus an older run's verify that only has the summary (the replay fallback)."""
+    from agentic_humanoids.common.events import EventEmitter, MemorySink
+    from agentic_humanoids.taskloop.interfaces import DCMotionSpec, ExportChecks, GeneratedMotion, TargetObs, VerifyResult, WalkSpec
+    from agentic_humanoids.taskloop.loop_events import LoopEvents
+
+    s = MemorySink()
+    ev = LoopEvents(EventEmitter(s, "r"))
+    cid = ev.tool_start(0, "locate", {"object": "bottle"})
+    ev.perception(cid, "locate", TargetObs(phrase="bottle", point_rb=(0.45, -0.08, 0.85), extents_m=(0.04, 0.06, 0.18), confidence=0.55,
+                                           frame_id="f1", stamp=0), True)  # fmt: skip
+    ev.tool_result(cid, 0, "locate", True, "found")
+    w = DCMotionSpec(text="walk", kind="walk", walk=WalkSpec(dx_m=0.2, dyaw_deg=15))
+    cid = ev.tool_start(1, "walk", {"dx_m": 0.2, "dy_m": 0, "dyaw_deg": 15})
+    ev.stage(cid, "walk", "approach", "running", "walk dx 0.2 m")
+    ev.stage(cid, "walk", "plan", "ok", "feasible", numbers=ev.goal_numbers(w))
+    ev.motion(cid, "walk", GeneratedMotion(motion_id="w", spec=w, npz_path="w.npz", fps=50, n_frames=1, checks=ExportChecks(ok=False)))
+    ev.tool_result(cid, 1, "walk", False, "refused by the export checks")
+    r = DCMotionSpec(text="reach", kind="reach", target_rb=(0.45, -0.08, 0.85), hand="right", standoff_m=0.05)
+    cid = ev.tool_start(2, "dc_motion", {"kind": "reach", "object": "bottle", "hand": "right"})
+    ev.stage(cid, "dc_motion", "plan", "ok", "feasible", numbers=ev.goal_numbers(r))
+    ev.motion(cid, "dc_motion", GeneratedMotion(motion_id="r", spec=r, npz_path="r.npz", fps=50, n_frames=100, checks=ExportChecks(ok=True)))
+    ev.stage(cid, "dc_motion", "execute", "ok", "played")
+    ev.verify(cid, "dc_motion", VerifyResult(hand="right", palm_rb=(0.25, 0.10, 1.13), target_rb=(0.40, -0.08, 0.85),
+                                             error_rb=(-0.15, 0.18, 0.28), norm_m=0.365, tol_m=0.02, within_tol=False,
+                                             decision="reapproach", shift_rb=(0, 0, 0)))  # fmt: skip
+    ev.tool_result(cid, 2, "dc_motion", False, "palm off")
+    out = [json.loads(json.dumps(e.model_dump(mode="json"))) for e in s.events]
+    old = {"kind": "skill_stage", "run_id": "r", "seq": out[-1]["seq"] + 1, "t_wall": 0.0, "call_id": "old", "skill": "dc_motion",
+           "stage": "verify", "status": "failed", "summary": "palm (0.10, 0.06, 1.26) vs target (0.38, -0.07, 0.85): error 51.5 cm",
+           "numbers": {"error_cm": 51.5}}  # fmt: skip
+    return out + [old]
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_scene_view_reduces_the_event_stream_in_node():
+    """static/scene_view.js (the data of the 3D view's event scene) on the events LoopEvents really emits: the object with
+    its extents + confidence, the walk (refused: greyed) with its destination, the reach target with the hand, the
+    measured palm and its error vector; an older run's verify parsed from its summary; a replay restart resets."""
+    from agentic_humanoids.schemas.ui_events import parse_event
+
+    evs = _events_of_a_reach_and_a_walk()
+    for e in evs:
+        parse_event(json.dumps(e))                                   # the schema accepts every event (no schema change)
+    js = ROOT / "src" / "agentic_humanoids" / "ui" / "static" / "scene_view.js"
+    code = (f"const SV = require({json.dumps(str(js))}); const evs = {json.dumps(evs)}; const S = SV.newScene();"
+            "for (const e of evs) SV.reduceEvent(S, e, 40);"
+            "const out = {objects: S.objects, moves: S.moves.map(m => ({cat: m.cat, status: m.status, hand: m.hand, target: m.target,"
+            " walk: m.walk, palm: m.palm, vt: m.verify_target, err: m.error_cm, text: SV.describeMove(m)}))};"
+            "SV.reduceEvent(S, Object.assign({}, evs[0], {seq: 0}), 40); out.after_restart = S.moves.length;"
+            "console.log(JSON.stringify(out));")  # fmt: skip
+    out = json.loads(subprocess.run(["node", "-e", code], capture_output=True, text=True, check=True).stdout)
+    b = out["objects"]["bottle"]
+    assert b["xyz"] == [0.45, -0.08, 0.85] and b["extents"] == [0.04, 0.06, 0.18] and b["confidence"] == 0.55
+    walk, reach, old = out["moves"]
+    assert walk["cat"] == "walk" and walk["status"] == "refused" and walk["walk"] == [0.2, 0, 15]
+    assert reach["cat"] == "reach" and reach["status"] == "done" and reach["hand"] == "right" and reach["target"] == [0.45, -0.08, 0.85]
+    assert reach["palm"] == [0.25, 0.1, 1.13] and reach["vt"] == [0.4, -0.08, 0.85] and reach["err"] == pytest.approx(36.5)
+    assert "36.5 cm off" in reach["text"] and "right hand" in reach["text"]
+    assert old["palm"] == [0.1, 0.06, 1.26] and old["vt"] == [0.38, -0.07, 0.85]       # summary fallback (older runs)
+    assert out["after_restart"] == 0
