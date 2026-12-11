@@ -34,6 +34,8 @@ def main() -> int:
     ap.add_argument("--synthetic", action="store_true", help="use a rendered test scene instead of a capture")
     ap.add_argument("--synthetic-face", default="0.32,-0.15,0.95",
                     help="with --synthetic: centre of the box face toward the robot, x,y,z in metres (robot_base)")
+    ap.add_argument("--synthetic-size", default="0.10",
+                    help="with --synthetic: box size in metres, one value (cube) or depth,width,height")
     ap.add_argument("--out", required=True)
     ap.add_argument("--config", default=None, help="default configs/real/g1_real.yaml")
     ap.add_argument("--slow-down", type=float, default=None, help="override export.slow_down_factor (1-3)")
@@ -55,7 +57,9 @@ def main() -> int:
         over["walk"] = {"enabled": True}
     cfg = load_real_config(a.config, over or None)
     if a.synthetic:
-        cap = synthetic_capture(tuple(float(v) for v in a.synthetic_face.split(",")), cfg=cfg)
+        size = [float(v) for v in a.synthetic_size.split(",")]
+        cap = synthetic_capture(tuple(float(v) for v in a.synthetic_face.split(",")), size_m=size[0] if len(size) == 1 else size,
+                                cfg=cfg)
     elif a.rgbd and a.lowstate:
         cap = load_capture(a.rgbd, a.lowstate)
     else:

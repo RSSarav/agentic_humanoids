@@ -9,7 +9,8 @@
 #   scripts/real/g1_task.sh plan <run> "<instruction>"  # server: API-3 -> API-1 bank_only -> export -> [sim check: off by default, advisory]
 #   scripts/real/g1_task.sh push <run>                  # copy the checked folder to the robot, print the run command
 #   scripts/real/g1_task.sh go "<instruction>"          # capture + plan + push in one go
-#   scripts/real/g1_task.sh synthetic "<instruction>"   # plan + gate on a rendered test scene (no robot needed)
+#   scripts/real/g1_task.sh synthetic "<instruction>" [plan_task.py scene args]   # plan + gate on a rendered test scene
+#       (no robot needed; e.g. --synthetic-face 0.34,-0.15,0.95 --synthetic-size 0.10,0.10,0.12 with the hands mounted)
 #   AH_SKIP_GATE=1 scripts/real/g1_task.sh go "..."     # any command without the sim check (off by default; advisory when on)
 #   scripts/real/g1_task.sh review <run> [robot_log_dir] # after a run on the robot: fetch its logs, check the press
 #   scripts/real/g1_task.sh view <run>                  # (re)build runs/real/<run>/viewer.html here (plan/review do it too)
@@ -162,7 +163,7 @@ cmd_view() {  # build the run viewer on the planning machine and copy it here (n
 
 cmd_plan() {
   local run="${1:?run}" instr="${2:?instruction}" rc=0 extra=""
-  [ "$run" = "synthetic" ] && extra="--synthetic" || extra="--rgbd runs/real/$run/rgbd.npz --lowstate runs/real/$run/lowstate.npz"
+  [ "$run" = "synthetic" ] && extra="--synthetic ${SYNTH_ARGS:-}" || extra="--rgbd runs/real/$run/rgbd.npz --lowstate runs/real/$run/lowstate.npz"
   [ "${AH_WALK:-0}" = 1 ] && extra="$extra --walk"
   echo "== plan on the planning machine: \"$instr\""
   server "$SPY scripts/real/plan_task.py --instruction $(printf %q "$instr") $extra --out runs/real/$run" || rc=$?
@@ -442,6 +443,6 @@ case "${1:-}" in
   hand) shift; _hand_cmd "$@" ;;
   run) shift; cmd_run "$@" ;;
   go) shift; run="$(date +%Y%m%d_%H%M%S)"; cmd_capture "$run" && cmd_plan "$run" "${1:?instruction}" && cmd_push "$run" ;;
-  synthetic) shift; cmd_plan synthetic "${1:?instruction}" ;;
+  synthetic) shift; i="${1:?instruction}"; shift; SYNTH_ARGS="$(printf '%q ' "$@")"; cmd_plan synthetic "$i" ;;
   *) sed -n '2,34p' "$0"; exit 2 ;;
 esac
