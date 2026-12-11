@@ -1,0 +1,355 @@
+"""Plan panel (ui.plan_view reducer, GET /api/run/<run>/plan, static/plan.js helpers, taskloop.trace emitters). CPU only.
+
+Run: .envs/sonic/bin/python -m pytest -q tests/unit/test_plan_view.py   (route tests need fastapi + httpx)
+
+The fixture ``tests/fixtures/ui/taskloop_plan`` (events.jsonl + gate_verdicts.jsonl) is written by :func:`build_demo`
+through the strict ``EventEmitter`` and ``GateLog``; ``test_fixture_regenerates`` keeps it in step. Replay it with
+``python -m agentic_humanoids.ui --replay tests/fixtures/ui/taskloop_plan`` to see the panel.
+"""
+
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from agentic_humanoids.common.events import EventEmitter, JsonlSink, MemorySink
+from agentic_humanoids.taskloop.gates import GateLog, Vote, decide
+from agentic_humanoids.taskloop.graph import RecoveryEdge, SubtaskNode, TaskGraph
+from agentic_humanoids.taskloop.trace import emit_plan, emit_stage
+from agentic_humanoids.ui.plan_view import reduce
+
+ROOT = Path(__file__).resolve().parents[2]
+FIX = ROOT / "tests" / "fixtures" / "ui" / "taskloop_plan"
+JS = ROOT / "src" / "agentic_humanoids" / "ui" / "static" / "plan.js"
+
+
+class Clock:
+    def __init__(self, t0: float = 1_765_400_000.0) -> None:
+        self.t = t0
+
+    def __call__(self) -> float:
+        self.t += 1.0
+        return self.t
+
+
+def _graph_v1() -> TaskGraph:
+    return TaskGraph(task="pick up the red cup", nodes=[
+        SubtaskNode(id="find", tool="locate", inputs={"object": "red cup"}, gate="C0_target_fresh"),
+        SubtaskNode(id="reach", tool="dc_motion", inputs={"text": "reach the red cup with the right hand", "kind": "reach",
+                                                          "object": "red cup", "hand": "right"},
+                    preconditions=["target_fresh"], gate="C2_pregrasp", recovery=[RecoveryEdge(on="C2_pregrasp", goto="find", max_times=2)]),
+        SubtaskNode(id="grip", tool="hand", inputs={"hand": "right", "action": "grasp", "object": "red cup"}, gate="C4_closure"),
+        SubtaskNode(id="end", tool="done", inputs={"summary": "holding the cup"}),
+    ])  # fmt: skip
+
+
+def _gate(log: GateLog | None, rows: list, clock: Clock, gate_id: str, node: str, attempt: int, passed: bool, source: str, kind: str,
+          measured: dict, threshold: dict, code: str | None = None) -> None:  # fmt: skip
+    g = decide(gate_id, node, attempt, Vote(source=source, sensor_kind=kind, passed=passed), measured=measured, threshold=threshold,
+               failure_code=code).model_copy(update={"stamp": clock.t + 0.5})  # fmt: skip
+    if log is not None:
+        log.write(g, task="pick up the red cup")
+    rows.append({**g.model_dump(mode="json"), "task": "pick up the red cup"})
+
+
+def build_demo(run_dir: Path | None = None) -> tuple[list[dict], list[dict]]:
+    """A typed-task run with every case the panel shows: explore after a not-found, a reach needing an IK correction,
+    a replan to version 2 and an approval the user rejected. Writes ``run_dir`` when given; returns (events, gates)."""
+    clock = Clock()
+    sink = MemorySink() if run_dir is None else JsonlSink(run_dir)
+    em = EventEmitter(sink, "taskloop_plan", clock=clock, strict=True)
+    log = None if run_dir is None else GateLog(run_dir / "gate_verdicts.jsonl")
+    if log is not None and log.path.exists():
+        log.path.unlink()
+    gates: list[dict] = []
+    em.emit("session_state", state="running")
+    em.emit("user_message", text="pick up the red cup")
+    g1 = _graph_v1()
+    with em.call_scope("c1_0"):
+        em.emit("tool_call_start", call_id="c1_0", turn=1, skill="plan_graph", args=g1.model_dump(mode="json"), tool_kind="skill")
+        emit_plan(em, g1)
+        em.emit("tool_call_result", call_id="c1_0", turn=1, skill="plan_graph", status="ok", summary="graph v1 accepted", duration_s=0.01)
+    # find: not found, then found after a step back
+    with em.call_scope("c2_0"):
+        em.emit("tool_call_start", call_id="c2_0", turn=2, skill="locate", args={"object": "red cup", "node_id": "find"}, tool_kind="perception")
+        emit_stage(em, "find", 1, "locate", "running")
+        emit_stage(em, "find", 1, "locate", "fail", numbers={"phrase": "red cup", "confidence": 0.2, "reason": "no detection above 0.35"})
+        _gate(log, gates, clock, "C0_target_fresh", "find", 1, False, "head_rgbd_locate", "geometric", {"score": 0.2},
+              {"min_confidence": 0.35}, "LOW_CONFIDENCE")  # fmt: skip
+        em.emit("tool_call_result", call_id="c2_0", turn=2, skill="locate", status="failed", error_code="NOT_FOUND", summary="no red cup", duration_s=1.2)
+    with em.call_scope("c3_0"):
+        em.emit("tool_call_start", call_id="c3_0", turn=3, skill="explore", args={"object": "red cup", "node_id": "find"}, tool_kind="skill")
+        emit_stage(em, "find", 2, "explore", "running", numbers={"kind": "back", "magnitude": 0.15})
+        em.emit("approval_request", approval_id="a1", tool="explore", args={"move": "back 0.15 m"}, summary="step back 0.15 m to see the table",
+                details={"moves_robot": True, "node_id": "find", "attempt": 2})  # fmt: skip
+        em.emit("approval_result", approval_id="a1", decision="approved", by="user", wait_s=3.0)
+        emit_stage(em, "find", 2, "explore", "ok", numbers={"kind": "back", "magnitude": 0.15, "found": True})
+        emit_stage(em, "find", 2, "locate", "ok", numbers={"phrase": "red cup", "confidence": 0.91, "point_rb": [0.42, -0.1, 0.8]})
+        _gate(log, gates, clock, "C0_target_fresh", "find", 2, True, "head_rgbd_locate", "geometric", {"score": 0.91}, {"min_confidence": 0.35})
+        em.emit("tool_call_result", call_id="c3_0", turn=3, skill="explore", status="ok", summary="found after step back", duration_s=9.0)
+    # reach: attempt 1 lands 61 mm off (HERO ik_correct), attempt 2 is the IK correction and passes
+    with em.call_scope("c4_0"):
+        em.emit("tool_call_start", call_id="c4_0", turn=4, skill="dc_motion", args={"text": "reach the red cup", "kind": "reach", "node_id": "reach"},
+                tool_kind="skill")  # fmt: skip
+        emit_stage(em, "reach", 1, "feasibility", "ok", numbers={"reachable": True, "stance": "inside band"})
+        emit_stage(em, "reach", 1, "generate", "running", numbers={"source": "live"})
+        emit_stage(em, "reach", 1, "generate", "ok", numbers={"source": "live", "candidates": 4, "gen_s": 41.0})
+        emit_stage(em, "reach", 1, "export", "ok", numbers={"joint_limit_violations": 0, "peak_joint_speed_rad_s": 1.9, "max_joint_speed_rad_s": 4.0})
+        em.emit("approval_request", approval_id="a2", tool="dc_motion", args={"kind": "reach"}, summary="reach the red cup",
+                details={"moves_robot": True})  # fmt: skip
+        em.emit("approval_result", approval_id="a2", decision="approved", by="user", wait_s=5.0)
+        emit_stage(em, "reach", 1, "stream", "ok", numbers={"duration_s": 3.2})
+        emit_stage(em, "reach", 1, "monitor", "ok", numbers={"monitor": "tilt", "value": 3.1, "threshold": 12.0})
+        emit_stage(em, "reach", 1, "verify", "warn", numbers={"norm_m": 0.061, "decision": "ik_correct", "tol_m": 0.02, "shift_gain": 1.6})
+        _gate(log, gates, clock, "C2_pregrasp", "reach", 1, False, "fk_palm_vs_reperceived_target", "geometric", {"error_m": 0.061},
+              {"pass_m": 0.02}, "ERROR_IN_IK_WINDOW")  # fmt: skip
+        em.emit("tool_call_result", call_id="c4_0", turn=4, skill="dc_motion", status="failed", error_code="ERROR_IN_IK_WINDOW",
+                summary="palm 61 mm from the cup", duration_s=60.0)  # fmt: skip
+    with em.call_scope("c5_0"):
+        em.emit("tool_call_start", call_id="c5_0", turn=5, skill="ik_correct", args={"hand": "right", "object": "red cup", "node_id": "reach"},
+                tool_kind="skill")  # fmt: skip
+        emit_stage(em, "reach", 2, "ik", "ok", numbers={"shift_m": 0.061, "residual_m": 0.0004})
+        emit_stage(em, "reach", 2, "export", "ok", numbers={"joint_limit_violations": 0})
+        em.emit("approval_request", approval_id="a3", tool="ik_correct", args={"hand": "right"}, summary="IK correction 6.1 cm",
+                details={"moves_robot": True})  # fmt: skip
+        em.emit("approval_result", approval_id="a3", decision="approved", by="user", wait_s=2.0)
+        emit_stage(em, "reach", 2, "stream", "ok", numbers={"duration_s": 1.5})
+        emit_stage(em, "reach", 2, "verify", "ok", numbers={"norm_m": 0.012, "decision": "pass", "tol_m": 0.02})
+        _gate(log, gates, clock, "C2_pregrasp", "reach", 2, True, "fk_palm_vs_reperceived_target", "geometric", {"error_m": 0.012}, {"pass_m": 0.02})
+        em.emit("tool_call_result", call_id="c5_0", turn=5, skill="ik_correct", status="ok", summary="palm 12 mm from the cup", duration_s=20.0)
+    # replan: pinch the handle instead (version 2)
+    g2 = g1.revised([g1.nodes[0], g1.nodes[1], SubtaskNode(id="pinch", tool="hand", inputs={"hand": "right", "action": "grasp",
+                     "grasp_type": "pinch", "object": "red cup"}, gate="C4_closure"), g1.nodes[3]], "pinch the handle: the cup is too wide")  # fmt: skip
+    emit_plan(em, g2, reason="pinch the handle: the cup is too wide")
+    with em.call_scope("c6_0"):
+        em.emit("tool_call_start", call_id="c6_0", turn=6, skill="hand", args={"hand": "right", "action": "grasp", "node_id": "pinch"}, tool_kind="skill")
+        emit_stage(em, "pinch", 1, "approval", "pending", approval_id="a4")
+        em.emit("approval_request", approval_id="a4", tool="hand", args={"hand": "right", "action": "grasp"}, summary="pinch the handle",
+                details={"moves_robot": True})  # fmt: skip
+        em.emit("approval_result", approval_id="a4", decision="rejected", by="user", note="the hand is too close to the rim")
+        em.emit("tool_call_result", call_id="c6_0", turn=6, skill="hand", status="rejected", error_code="REJECTED", summary="rejected by the user",
+                duration_s=8.0)  # fmt: skip
+    em.emit("task_complete", status="stopped", success=False, summary="the user rejected the grasp")
+    return [e.model_dump(mode="json", by_alias=True) for e in getattr(sink, "events", [])] or \
+        [json.loads(x) for x in (run_dir / "events.jsonl").read_text().splitlines()], gates  # fmt: skip
+
+
+@pytest.fixture(scope="module")
+def demo() -> dict:
+    ev, gates = build_demo()
+    return reduce(ev, gates)
+
+
+def _step(v: dict, sid: str) -> dict:
+    return next(s for s in v["steps"] if s["id"] == sid)
+
+
+# ------------------------------------------------------------------------------------------------------ the reducer
+def test_two_attempt_reach_with_ik_correction(demo):
+    s = _step(demo, "reach")
+    assert s["status"] == "ok" and [a["n"] for a in s["attempts"]] == [1, 2] and s["depends_on"] == ["find"]
+    a1, a2 = s["attempts"]
+    assert [t["key"] for t in a1["stages"]] == ["feasibility", "generate", "export", "approval", "stream", "monitor", "verify"]
+    assert a1["status"] == "fail" and a1["failure_code"] == "ERROR_IN_IK_WINDOW"  # the C2 gate verdict decides the failure line
+    assert a1["failure"].startswith("C2_pregrasp [ERROR_IN_IK_WINDOW]: error_m=0.061 vs pass_m=0.02")
+    gen = a1["stages"][1]
+    assert gen["gen"] == "new" and gen["sub"] == "new · 4 candidates · 41 s" and gen["uses"][0]["t"].startswith("NEW")
+    ver = a1["stages"][-1]
+    assert ver["hero"] == {"error_mm": 61.0, "decision": "ik_correct", "tol_mm": 20.0} and ver["gate"]["deciding"] == "fk_palm_vs_reperceived_target"
+    assert ver["status"] == "fail"  # warn from the loop, failed by its gate
+    assert a2["retry"] == {"after": "ERROR_IN_IK_WINDOW", "why": "ERROR_IN_IK_WINDOW", "changed": "IK correction 6.1 cm"}
+    assert a2["status"] == "ok" and a2["stages"][-1]["sub"] == "palm error 12 mm · HERO pass" and a2["stages"][-1]["gate"]["passed"]
+    assert {u["k"] for u in s["uses"]} >= {"dc", "sonic", "ours", "user", "perc"}
+
+
+def test_explore_found_after_a_step_back(demo):
+    s = _step(demo, "find")
+    a1, a2 = s["attempts"]
+    assert a1["status"] == "fail" and a1["failure_code"] == "LOW_CONFIDENCE"
+    assert a2["why"] == "LOW_CONFIDENCE -> explore: step back 0.15 m"
+    assert [t["key"] for t in a2["stages"]] == ["explore", "approval", "locate"]
+    assert a2["stages"][0]["sub"] == "step back 0.15 m · found" and a2["stages"][1]["status"] == "ok"  # approval linked via details.node_id
+    assert s["status"] == "ok" and a2["stages"][2]["gate"]["passed"]
+
+
+def test_approval_rejected_stops_the_step(demo):
+    s = _step(demo, "pinch")
+    (a,) = s["attempts"]
+    ap = a["stages"][0]
+    assert ap["key"] == "approval" and ap["approval_id"] == "a4" and ap["status"] == "fail"
+    assert ap["sub"] == "rejected by user: the hand is too close to the rim"
+    assert a["status"] == "fail" and a["failure_code"] == "REJECTED" and s["status"] == "fail"
+    assert demo["status"] == "fail" and demo["final"]["status"] == "stopped"
+
+
+def test_replan_version_2(demo):
+    assert demo["graph_version"] == 2 and [v["version"] for v in demo["versions"]] == [1, 2]
+    assert demo["versions"][1]["reason"] == "pinch the handle: the cup is too wide"
+    ids = [s["id"] for s in demo["steps"]]
+    assert ids == ["find", "reach", "grip", "pinch", "end"]  # the new node goes after its predecessor in v2
+    grip, pinch = _step(demo, "grip"), _step(demo, "pinch")
+    assert grip["dropped"] and grip["status"] == "skip" and grip["in_versions"] == [1]
+    assert not pinch["dropped"] and pinch["in_versions"] == [2] and _step(demo, "end")["depends_on"] == ["pinch"]
+
+
+def test_pending_approval_and_running_stage_stay_open():
+    ev, gates = build_demo()
+    cut = next(i for i, e in enumerate(ev) if e["kind"] == "approval_result" and e["approval_id"] == "a2")
+    v = reduce(ev[:cut], [g for g in gates if g["node_id"] != "reach"])
+    a = _step(v, "reach")["attempts"][0]
+    assert a["status"] == "pending" and a["stages"][-1]["status"] == "pending" and a["stages"][-1]["approval_id"] == "a2"
+    assert v["status"] == "running" and _step(v, "grip")["status"] == "pending"
+    cut2 = next(i for i, e in enumerate(ev) if e["kind"] == "plan_stage" and e["stage"] == "generate" and e["status"] == "ok")
+    a = _step(reduce(ev[:cut2]), "reach")["attempts"][0]
+    assert a["status"] == "running" and a["stages"][-1]["key"] == "generate" and a["stages"][-1]["status"] == "running"
+
+
+def test_monitor_breach_soft_stop():
+    ev = [{"kind": "plan_stage", "seq": 0, "t_wall": 1.0, "node_id": "reach", "attempt": 1, "stage": "stream", "status": "running"},
+          {"kind": "plan_stage", "seq": 1, "t_wall": 2.0, "node_id": "reach", "attempt": 1, "stage": "monitor", "status": "fail",
+           "numbers": {"monitor": "tilt", "value": 15.2, "threshold": 12.0, "t_s": 1.4}},
+          {"kind": "plan_stage", "seq": 2, "t_wall": 2.1, "node_id": "reach", "attempt": 1, "stage": "stream", "status": "skip",
+           "sub": "soft stop"}]  # fmt: skip
+    a = reduce(ev)["steps"][0]["attempts"][0]
+    assert a["status"] == "fail" and a["failure_code"] == "MONITOR_TILT"
+    assert a["failure"] == "monitors: tilt 15.2 > 12 · soft stop" and a["stages"][0]["status"] == "skip"
+
+
+def test_unknown_and_malformed_events_are_ignored():
+    ev, gates = build_demo()
+    junk = [{"kind": "something_new", "seq": 999, "t_wall": 0.0}, {"kind": "plan_stage", "seq": 1000}, "not a dict", None,
+            {"kind": "approval_result", "approval_id": "nobody"}, {"kind": "plan_graph", "graph": "not a graph"}]  # fmt: skip
+    v = reduce(ev + junk, gates + [{"gate_id": "C1_stance"}, 7])
+    assert v["ignored"] >= 7 and v["unattached"] == 1
+    base = reduce(ev, gates)
+    assert [s["id"] for s in v["steps"]] == [s["id"] for s in base["steps"]] and v["graph_version"] == 2
+    assert reduce([], None)["steps"] == [] and reduce([], None)["status"] == "pending"
+
+
+def test_gate_verdicts_only_view():
+    _, gates = build_demo()
+    v = reduce([], gates)
+    assert v["task"] == "pick up the red cup" and [s["id"] for s in v["steps"]] == ["find", "reach"]
+    find, reach = v["steps"]
+    assert [a["status"] for a in find["attempts"]] == ["fail", "ok"] and find["attempts"][1]["why"] == "LOW_CONFIDENCE"
+    assert [t["key"] for t in reach["attempts"][0]["stages"]] == ["verify"] and reach["status"] == "ok"
+    assert reach["attempts"][0]["stages"][0]["sub"] == "C2_pregrasp FAIL · error_m 0.061" and reach["gate"] == "C2_pregrasp"
+
+
+def test_tool_calls_and_step_feedback_without_stage_events():
+    g = _graph_v1().model_dump(mode="json")
+    ev = [{"kind": "tool_call_start", "seq": 0, "t_wall": 0.0, "call_id": "c1", "turn": 1, "skill": "plan_graph", "args": g, "tool_kind": "skill"},
+          {"kind": "tool_call_result", "seq": 1, "t_wall": 0.1, "call_id": "c1", "turn": 1, "skill": "plan_graph", "status": "ok", "duration_s": 0.0},
+          {"kind": "tool_call_start", "seq": 2, "t_wall": 1.0, "call_id": "c2", "turn": 2, "skill": "locate", "args": {"object": "red cup"},
+           "tool_kind": "perception"},
+          {"kind": "tool_call_result", "seq": 3, "t_wall": 2.0, "call_id": "c2", "turn": 2, "skill": "locate", "status": "failed",
+           "error_code": "NOT_FOUND", "duration_s": 1.0, "data": {"feedback": {"node_id": "find", "tool": "locate", "ok": False,
+                                                                                "text": "no red cup in view"}}},
+          {"kind": "tool_call_start", "seq": 4, "t_wall": 3.0, "call_id": "c3", "turn": 3, "skill": "locate", "args": {"object": "red cup"},
+           "tool_kind": "perception"},
+          {"kind": "tool_call_result", "seq": 5, "t_wall": 4.0, "call_id": "c3", "turn": 3, "skill": "locate", "status": "ok", "duration_s": 1.0,
+           "summary": "red cup at (0.42, -0.10, 0.80)"},
+          {"kind": "tool_call_start", "seq": 6, "t_wall": 5.0, "call_id": "c4", "turn": 4, "skill": "dc_motion", "args": {"text": "reach", "kind": "reach"},
+           "tool_kind": "skill"}]  # fmt: skip
+    v = reduce(ev)
+    assert v["graph_version"] == 1 and v["versions"][0]["source"] == "tool_call"
+    find, reach = _step(v, "find"), _step(v, "reach")
+    a1, a2 = find["attempts"]
+    assert a1["stages"][0]["key"] == "locate" and a1["stages"][0]["sub"] == "no red cup in view" and a1["feedback"] == "no red cup in view"
+    assert a1["failure_code"] == "NOT_FOUND" and a2["status"] == "ok" and a2["why"] == "NOT_FOUND"
+    assert reach["attempts"][0]["status"] == "running" and reach["attempts"][0]["stages"][0]["key"] == "generate"
+    assert v["status"] == "running"
+
+
+def test_fixture_regenerates(tmp_path):
+    ev, gates = build_demo(tmp_path)
+
+    def strip(rows):
+        return [json.dumps(r, sort_keys=True) for r in rows]
+
+    assert strip(json.loads(x) for x in (tmp_path / "events.jsonl").read_text().splitlines()) == \
+        strip(json.loads(x) for x in (FIX / "events.jsonl").read_text().splitlines())  # fmt: skip
+    assert strip(json.loads(x) for x in (tmp_path / "gate_verdicts.jsonl").read_text().splitlines()) == \
+        strip(json.loads(x) for x in (FIX / "gate_verdicts.jsonl").read_text().splitlines())  # fmt: skip
+
+
+def test_events_are_schema_valid_against_the_golden():
+    import jsonschema
+
+    gold = json.loads((ROOT / "schemas" / "json" / "ui_events.json").read_text())
+    v = jsonschema.Draft202012Validator(gold)
+    for r in (json.loads(x) for x in (FIX / "events.jsonl").read_text().splitlines()):
+        assert not list(v.iter_errors(r)), r["seq"]
+
+
+# ------------------------------------------------------------------------------------------------------ the route
+fastapi = pytest.importorskip("fastapi")
+
+
+def _client(run: Path):
+    from fastapi.testclient import TestClient
+
+    from agentic_humanoids.ui.config import load_ui_config
+    from agentic_humanoids.ui.server import create_app
+
+    return TestClient(create_app(run, load_ui_config(["replay.speed=0"])))
+
+
+def test_plan_route_serves_the_fixture_and_replays_until_a_seq():
+    c = _client(FIX)
+    r = c.get("/api/run/taskloop_plan/plan")
+    assert r.status_code == 200 and r.headers["cache-control"] == "no-store"
+    v = r.json()
+    ev, gates = build_demo()
+    assert {k: x for k, x in v.items() if k not in ("run", "refresh_ms", "until_seq")} == json.loads(json.dumps(reduce(ev, gates)))
+    assert v["run"] == "taskloop_plan" and v["refresh_ms"] == 400 and v["graph_version"] == 2
+    seq = next(e["seq"] for e in ev if e["kind"] == "plan_graph" and e["version"] == 2) - 1
+    early = c.get(f"/api/run/taskloop_plan/plan?until_seq={seq}").json()
+    assert early["graph_version"] == 1 and _step(early, "reach")["status"] == "ok" and early["last_seq"] == seq
+    assert c.get("/api/run/taskloop_plan/plan?until_seq=-1").status_code == 400
+    other = c.get("/api/run/sort3_out_of_reach/plan").json()  # a sort run: no plan (the panel stays hidden)
+    assert other["steps"] == [] and other["versions"] == []
+
+
+def test_plan_route_refuses_path_traversal_and_unknown_runs(tmp_path):
+    runs = tmp_path / "runs"
+    shutil.copytree(FIX, runs / "taskloop_plan")
+    (tmp_path / "secret").mkdir()
+    (runs / "link_out").symlink_to(tmp_path / "secret")
+    c = _client(runs / "taskloop_plan")
+    for bad in ("..", "%2e%2e", ".hidden", "a%2Fb", "link_out", "x..y"):
+        r = c.get(f"/api/run/{bad}/plan")
+        assert r.status_code in (400, 404), (bad, r.status_code)
+        assert "steps" not in r.json()
+    assert c.get("/api/run/link_out/plan").status_code == 400  # symlink out of the runs folder
+    assert c.get("/api/run/no_such_run/plan").status_code == 404
+
+
+# ------------------------------------------------------------------------------------------------------ the page
+def test_page_has_the_plan_panel():
+    c = _client(FIX)
+    html = c.get("/").text
+    assert 'id="plan-panel"' in html and "/static/plan.js" in html
+    assert c.get("/static/plan.js").status_code == 200
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_plan_js_helpers_in_node():
+    v = reduce(*build_demo())
+    code = (f"const H = require({json.dumps(str(JS))}); const v = {json.dumps(v)};"
+            "const r = v.steps.find(s => s.id === 'reach');"
+            "console.log(JSON.stringify({comp: H.planComponents(v), dc: H.planChipLabel(r.attempts[0].stages[1].uses[0]),"
+            " line: H.planAttemptLine(r.attempts[1], false), folded: H.planAttemptLine(r.attempts[0], true),"
+            " esc: H.planEsc('<b a=\"1\">'), kinds: H.PLAN_KINDS}))")  # fmt: skip
+    out = json.loads(subprocess.run(["node", "-e", code], capture_output=True, text=True, check=True).stdout)
+    assert out["comp"][:4] == ["agent", "perc", "dc", "sonic"] and out["dc"] == "DreamControl new"
+    assert out["line"] == "attempt 2 · why: ERROR_IN_IK_WINDOW -> IK correction 6.1 cm"
+    assert out["folded"].startswith("attempt 1 · C2_pregrasp [ERROR_IN_IK_WINDOW]")
+    assert out["esc"] == "&lt;b a=&quot;1&quot;&gt;"
+    from agentic_humanoids.ui.plan_view import PLAN_EVENT_KINDS
+
+    assert set(out["kinds"]) == set(PLAN_EVENT_KINDS)  # the page refetches on exactly the kinds the reducer reads

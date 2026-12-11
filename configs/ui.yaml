@@ -205,6 +205,12 @@ sim3d:                      # 3D simulation view next to the chat (ui/sim3d.py, 
   follow_live: true         # live: show the newest row (unticking the box in the panel scrubs freely)
   camera_eye_m: [-1.3, -2.4, 1.8]    # initial orbit camera = the world camera of the run video (video.world_camera)
   camera_target_m: [0.5, 0.0, 0.7]
+plan:                       # Plan panel of a typed-task run (ui/plan_view.py, static/plan.js, GET /api/run/<run>/plan): steps of
+                            #   the plan graph, every attempt of each step, the stages of each attempt, gate verdicts attached
+  max_events: 20000         # plan-relevant events of a run folder kept (the newest; plan_graph / user_message always)
+  max_gate_rows: 5000       # newest <run>/gate_verdicts.jsonl rows read (taskloop logging.gate_log)
+  cache_runs: 8             # run folders whose parsed files the server keeps (re-read when their size / mtime changes)
+  refresh_ms: 400           # the page refetches the plan at most this often while a run's events arrive
 harness:                    # --harness (chat page that starts a sort run; python -m agentic_humanoids.ui --harness)
   gpus: [8, 9]              # GPUs a run may use, tried in this order; run_job.sh refuses a busy GPU and the next one is tried
   task: t200_sort           # pick task of configs/orchestrator_pick.yaml the run uses (run_episode.py --task)

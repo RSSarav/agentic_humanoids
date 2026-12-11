@@ -1,0 +1,232 @@
+// Plan panel of a typed-task run: the plan graph's steps left to right, under each step every attempt (newest open,
+// earlier ones folded to one line with their failure), each attempt a stack of stages with status colours, "uses"
+// chips (click one to highlight every box that used it) and the numbers of a box on click. The view itself is
+// computed by the server (ui/plan_view.py, GET /api/run/<run>/plan); the page refetches it, at most every
+// refresh_ms, while the run's plan events arrive over the WebSocket (app.js calls window.ahPlan.onEvent).
+// Design adapted from plan_graph_html.py on feat/touch-harness-encoder-offsets (Shamak Gowda). No external files.
+"use strict";
+
+const PLAN_KINDS = ["plan_graph", "plan_stage", "tool_call_start", "tool_call_result", "skill_stage", "approval_request",
+  "approval_result", "task_complete", "session_state", "user_message"];
+const PLAN_NAMES = { agent: "Claude agent", perc: "Perception", dc: "DreamControl", sonic: "SONIC", hand: "Inspire hand",
+  user: "you (approval)", ours: "our code", sim: "MuJoCo sim" };
+const PLAN_ORDER = ["agent", "perc", "dc", "sonic", "hand", "user", "ours", "sim"];
+const PLAN_STATUS_WORD = { ok: "ok", warn: "warning", fail: "failed / refused", skip: "skipped", running: "running", pending: "waiting for you" };
+
+function planEsc(s) { return String(s === null || s === undefined ? "" : s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])); }
+
+// the chip text of one "uses" entry ({k, t}): DreamControl says how the motion was made, SONIC which part ran
+function planChipLabel(u) {
+  const t = String(u.t || "");
+  if (u.k === "dc") return /^NEW/.test(t) ? "DreamControl new" : /^(CACHED|REUSED)/.test(t) ? "DreamControl cached" : /^SAVED/.test(t) ? "DreamControl saved" : "DreamControl";
+  if (u.k === "sonic") return /planner/i.test(t) ? "SONIC planner" : "SONIC policy";
+  return PLAN_NAMES[u.k] || u.k;
+}
+
+// one-line header of an attempt: number, why it was tried again, and (folded) why it failed
+function planAttemptLine(a, folded) {
+  let s = "attempt " + a.n;
+  if (a.why) s += " · why: " + a.why;
+  if (folded && a.failure) s += " · " + a.failure;
+  return s;
+}
+
+// the components used anywhere in a view, in legend order
+function planComponents(view) {
+  const ks = new Set();
+  for (const s of view.steps || []) {
+    for (const u of s.uses || []) ks.add(u.k);
+    for (const a of s.attempts || []) for (const t of a.stages || []) for (const u of t.uses || []) ks.add(u.k);
+  }
+  return PLAN_ORDER.filter(k => ks.has(k)).concat([...ks].filter(k => !PLAN_ORDER.includes(k)).sort());
+}
+
+const PlanHelpers = { PLAN_KINDS, planChipLabel, planAttemptLine, planComponents, planEsc };
+if (typeof module !== "undefined" && module.exports) module.exports = PlanHelpers;
+
+if (typeof document !== "undefined") (function planPanel() {
+  const P = { run: null, live: false, seq: -1, view: null, text: "", timer: null, busy: false, again: false, last: 0, refreshMs: 400,
+    hl: null, sel: null, open: {}, collapsed: false, D: {} };
+  try { P.collapsed = localStorage.getItem("ahPlanCollapsed") === "1"; } catch (e) { /* no storage */ }
+  const root = () => document.getElementById("plan-panel");
+  const esc = planEsc;
+
+  function chips(us) {
+    const seen = new Set();
+    return (us || []).filter(u => { const l = planChipLabel(u); if (seen.has(l)) return false; seen.add(l); return true; })
+      .sort((a, b) => PLAN_ORDER.indexOf(a.k) - PLAN_ORDER.indexOf(b.k))
+      .map(u => `<span class="pv-chip u-${esc(u.k)}${["dc", "sonic", "perc"].includes(u.k) ? " f" : ""}" data-u="${esc(u.k)}" title="${esc(u.t)}">${esc(planChipLabel(u))}</span>`).join("");
+  }
+  function usesAttr(us) { return [...new Set((us || []).map(u => u.k))].join(" "); }
+  function card(o, cls, key, head, extra) {
+    P.D[key] = o;
+    const us = o.uses || [];
+    return `<div class="pv-card ${cls} c-${esc(o.status)}" data-d="${esc(key)}" data-uses="${esc(usesAttr(us))}">${head || ""}` +
+      `<div class="pv-l">${esc(o.label)}</div>${o.sub ? `<div class="pv-s">${esc(o.sub)}</div>` : ""}${extra || ""}` +
+      (us.length ? `<div class="pv-chips">${chips(us)}</div>` : "") + `</div>`;
+  }
+  function stageExtra(t) {
+    let h = "";
+    if (t.gen) h += `<span class="pv-gen g-${esc(t.gen)}">${esc({ new: "new diffusion", cached: "cached", saved: "saved clip" }[t.gen] || t.gen)}</span>`;
+    if (t.hero && (t.hero.error_mm !== null && t.hero.error_mm !== undefined || t.hero.decision))
+      h += `<span class="pv-hero h-${esc(t.hero.decision || "none")}" title="palm-to-target error and the HERO window decision">` +
+        `${t.hero.error_mm !== null && t.hero.error_mm !== undefined ? esc(Math.round(t.hero.error_mm)) + " mm" : ""}${t.hero.decision ? " → " + esc(t.hero.decision) : ""}</span>`;
+    if (t.gate) h += `<span class="pv-gate ${t.gate.passed ? "ok" : "fail"}" title="${esc(t.gate.deciding + " (" + t.gate.sensor_kind + ")")}">${esc(t.gate.gate_id)} ${t.gate.passed ? "pass" : "FAIL"}${t.gate.overridden ? " (overridden)" : ""}</span>`;
+    if (t.key === "approval" && t.approval_id && t.status === "pending") h += `<a class="pv-goto" href="#" data-a="${esc(t.approval_id)}">open the approval card ↓</a>`;
+    return h ? `<div class="pv-x">${h}</div>` : "";
+  }
+
+  function render() {
+    const r = root(), v = P.view;
+    if (!r) return;
+    if (!v || (!(v.steps || []).length && !(v.versions || []).length)) { r.classList.add("hidden"); return; }
+    r.classList.remove("hidden");
+    const body = r.querySelector(".pv-body"), oldRow = r.querySelector(".pv-row");
+    const rs = oldRow ? oldRow.scrollLeft : 0, atEnd = !oldRow || oldRow.scrollLeft + oldRow.clientWidth >= oldRow.scrollWidth - 4;
+    P.D = {};
+    const n = (v.steps || []).length, nAtt = (v.steps || []).reduce((k, s) => k + (s.attempts || []).length, 0);
+    r.querySelector(".pv-head").innerHTML = `<span class="pv-dot d-${esc(v.status)}" title="${esc(PLAN_STATUS_WORD[v.status] || v.status)}"></span>` +
+      `<b>Plan</b><span class="pv-task">${esc(v.task || "")}</span><span class="pv-meta">${v.graph_version ? "graph v" + esc(v.graph_version) + " · " : ""}${n} steps · ${nAtt} attempts · ${esc(v.n_gate_verdicts)} gate verdicts` +
+      `${v.final ? " · task " + esc(v.final.status) : ""}</span><button type="button" class="pv-fold">${P.collapsed ? "show" : "hide"}</button>`;
+    body.classList.toggle("hidden", P.collapsed);
+    if (P.collapsed) return;
+    let h = "";
+    if ((v.versions || []).length > 1 || (v.versions || []).some(x => !x.accepted)) {
+      h += `<div class="pv-versions">plan versions:` + v.versions.map(x => `<span class="pv-ver${x.version === v.graph_version ? " on" : ""}${x.accepted ? "" : " refused"}" title="${esc((x.accepted ? "" : "refused by the static check: " + (x.issues || []).join("; ") + " ") + (x.reason || ""))}">v${esc(x.version)}${x.reason ? " · " + esc(x.reason) : ""}${x.accepted ? "" : " (refused)"} · ${esc(x.n_steps)} steps</span>`).join("<span class=pv-varr>→</span>") + `</div>`;
+    }
+    h += `<div class="pv-legend">` + ["ok", "warn", "fail", "skip", "running", "pending"].map(s => `<span><i class="pv-dot d-${s}"></i>${PLAN_STATUS_WORD[s]}</span>`).join("") + `</div>`;
+    const ks = planComponents(v);
+    if (ks.length) h += `<div class="pv-comp">Uses (click to highlight): ${ks.map(k => `<span class="pv-chip u-${esc(k)}${P.hl === k ? " on" : ""}" data-u="${esc(k)}">${esc(PLAN_NAMES[k] || k)}</span>`).join("")}</div>`;
+    h += `<div class="pv-row">`;
+    (v.steps || []).forEach((s, si) => {
+      if (si) h += `<div class="pv-arrow">→</div>`;
+      const prev = si ? v.steps[si - 1].id : null, dep = (s.depends_on || []).filter(d => d !== prev);
+      const head = `<div class="pv-n">${esc(s.id)}${dep.length ? " · after " + esc(dep.join(", ")) : ""}${s.dropped ? " · not in the current plan" : ""}${(s.attempts || []).length > 1 ? " · " + s.attempts.length + " attempts" : ""}</div>`;
+      const gate = s.gate ? `<div class="pv-x"><span class="pv-gate">${esc(s.gate)}</span></div>` : "";
+      h += `<div class="pv-col${s.dropped ? " dropped" : ""}">` + card(s, "pv-step", "s:" + s.id, head, gate);
+      const atts = s.attempts || [];
+      atts.forEach((a, ai) => {
+        const tk = s.id + ":" + a.n, newest = ai === atts.length - 1;
+        const open = P.open[tk] === undefined ? newest : P.open[tk];
+        h += `<div class="pv-vl"></div><div class="pv-att a-${esc(a.status)}${open ? " open" : ""}">` +
+          `<div class="pv-ath" data-t="${esc(tk)}" title="${esc(open ? "fold" : "unfold")} this attempt"><span class="pv-dot d-${esc(a.status)}"></span>${open ? "▾" : "▸"} ${esc(planAttemptLine(a, !open))}</div>`;
+        if (open) {
+          if (a.feedback) h += `<div class="pv-fb">${esc(a.feedback)}</div>`;
+          (a.stages || []).forEach((t, ti) => { h += (ti ? `<div class="pv-vl"></div>` : "") + card(t, "", "g:" + tk + ":" + ti, "", stageExtra(t)); });
+          if (!(a.stages || []).length) h += `<div class="pv-s">no stages recorded</div>`;
+        }
+        h += `</div>`;
+      });
+      h += `</div>`;
+    });
+    h += `</div><div class="pv-det"><div class="pv-s">Click a box for its numbers.</div></div>`;
+    body.innerHTML = h;
+    const row = body.querySelector(".pv-row");
+    row.scrollLeft = P.live && atEnd ? row.scrollWidth : rs;
+    paint();
+    if (P.sel && P.D[P.sel]) select(P.sel); else P.sel = null;
+  }
+
+  function paint() {
+    const r = root();
+    r.querySelectorAll(".pv-comp .pv-chip").forEach(c => c.classList.toggle("on", c.dataset.u === P.hl));
+    r.querySelectorAll(".pv-card").forEach(c => {
+      const on = !!P.hl && (c.dataset.uses || "").split(" ").includes(P.hl);
+      c.classList.toggle("dim", !!P.hl && !on); c.classList.toggle("hit", on);
+      if (on) c.dataset.hl = P.hl; else delete c.dataset.hl;
+    });
+  }
+  function fmt(b) {
+    if (typeof b !== "object" || b === null) return String(b);
+    return Array.isArray(b) && b.every(x => typeof x !== "object" || x === null) ? JSON.stringify(b) : JSON.stringify(b, null, 1);
+  }
+  function select(key) {
+    const r = root(), o = P.D[key];
+    if (!o) return;
+    P.sel = key;
+    r.querySelectorAll(".pv-card.on").forEach(e => e.classList.remove("on"));
+    const c = r.querySelector(`.pv-card[data-d="${CSS.escape(key)}"]`);
+    if (c) c.classList.add("on");
+    const rows = (o.detail || []).filter(x => x[1] !== null && x[1] !== undefined);
+    const uses = (o.uses || []).length ? `<table class="pv-uses">${o.uses.map(u => `<tr><td><span class="pv-chip u-${esc(u.k)} f">${esc(planChipLabel(u))}</span></td><td>${esc(u.t)}</td></tr>`).join("")}</table>` : "";
+    const when = o.stamp ? new Date(o.stamp * 1000).toLocaleTimeString() + (o.t_end && o.t_end !== o.stamp ? " → " + new Date(o.t_end * 1000).toLocaleTimeString() + " (" + (o.t_end - o.stamp).toFixed(1) + " s)" : "") : "";
+    r.querySelector(".pv-det").innerHTML = `<h3>${esc(o.label)}${o.sub ? ` <span class="pv-s">${esc(o.sub)}</span>` : ""}</h3>` +
+      `<div class="pv-s">${esc(PLAN_STATUS_WORD[o.status] || o.status)}${when ? " · " + esc(when) : ""}</div>` + uses +
+      (rows.length ? `<table class="pv-rows">${rows.map(([a, b]) => `<tr><td>${esc(a)}</td><td><pre>${esc(fmt(b))}</pre></td></tr>`).join("")}</table>` : `<div class="pv-s">No numbers recorded.</div>`);
+  }
+
+  function onClick(e) {
+    const r = root();
+    const u = e.target.closest("[data-u]");
+    if (u && r.contains(u)) { e.stopPropagation(); P.hl = P.hl === u.dataset.u ? null : u.dataset.u; paint(); return; }
+    const a = e.target.closest("[data-a]");
+    if (a) {
+      e.preventDefault();
+      const c = document.querySelector(`.approval[data-approval-id="${CSS.escape(a.dataset.a)}"]`);
+      if (c) { c.scrollIntoView({ block: "center", behavior: "smooth" }); c.classList.add("flash"); setTimeout(() => c.classList.remove("flash"), 1600); }
+      return;
+    }
+    const t = e.target.closest("[data-t]");
+    if (t) {
+      const k = t.dataset.t, s = (P.view.steps || []).find(x => k.startsWith(x.id + ":"));
+      const newest = s && s.attempts.length && (s.id + ":" + s.attempts[s.attempts.length - 1].n) === k;
+      const open = P.open[k] === undefined ? newest : P.open[k];
+      P.open[k] = !open; render(); return;
+    }
+    if (e.target.closest(".pv-fold")) {
+      P.collapsed = !P.collapsed;
+      try { localStorage.setItem("ahPlanCollapsed", P.collapsed ? "1" : "0"); } catch (err) { /* no storage */ }
+      render(); return;
+    }
+    const c = e.target.closest(".pv-card");
+    if (c) select(c.dataset.d);
+  }
+
+  async function fetchPlan() {
+    P.timer = null;
+    if (!P.run) return;
+    if (P.busy) { P.again = true; return; }
+    P.busy = true; P.last = Date.now();
+    const run = P.run;
+    try {
+      const q = !P.live && P.seq >= 0 ? "?until_seq=" + P.seq : "";  // a replay: the plan as it stood at the event on screen
+      const resp = await fetch("/api/run/" + encodeURIComponent(run) + "/plan" + q, { cache: "no-store" });
+      if (resp.ok && run === P.run) {
+        const text = await resp.text();
+        if (text !== P.text) {
+          P.text = text; P.view = JSON.parse(text);
+          if (P.view.refresh_ms) P.refreshMs = P.view.refresh_ms;
+          render();
+        }
+      }
+    } catch (e) { /* server busy / restarting: the next event refetches */ }
+    P.busy = false;
+    if (P.again) { P.again = false; schedule(); }
+  }
+  function schedule() {
+    if (P.timer || !P.run) return;
+    P.timer = setTimeout(fetchPlan, Math.max(0, P.refreshMs - (Date.now() - P.last)));
+  }
+
+  window.ahPlan = {
+    // the page switched to run folder `runDir` (live or replay): start over and fetch its plan
+    setRun(runDir, live) {
+      P.live = !!live;
+      if (runDir === P.run) { schedule(); return; }
+      P.run = runDir || null; P.view = null; P.text = ""; P.sel = null; P.open = {}; P.hl = null; P.seq = -1;
+      if (P.timer) { clearTimeout(P.timer); P.timer = null; }
+      render();
+      if (P.run) schedule();
+    },
+    // one event of the run's stream: refetch (debounced) when it can change the plan
+    onEvent(ev) {
+      if (!ev) return;
+      if (typeof ev.seq === "number") { if (ev.seq < P.seq) P.text = ""; P.seq = ev.seq; }  // a smaller seq: the replay restarted
+      if (PLAN_KINDS.includes(ev.kind)) schedule();
+    },
+    refresh() { schedule(); },
+    view() { return P.view; },
+  };
+  document.addEventListener("DOMContentLoaded", () => { const r = root(); if (r) r.addEventListener("click", onClick); });
+  if (document.readyState !== "loading") { const r = root(); if (r) r.addEventListener("click", onClick); }
+})();
