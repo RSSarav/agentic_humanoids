@@ -41,6 +41,69 @@ Three modes, one page and one protocol:
   served on the planning laptop (the Legion). See "Real robot" below and
   [docs/real_robot.md](../../../docs/real_robot.md#live-ui-chat-with-the-robot-from-the-legion-one-command).
 
+## Plan panel: steps, retries and stages of a typed-task run
+
+A typed-task run (`taskloop`: Claude declares a plan graph, then runs it node by node) gets a **Plan** panel above
+the chat: the graph's **steps** left to right with arrows (`depends_on`), and under each step every **attempt** of it.
+The newest attempt is open, earlier ones are folded to one line with their failure (click to unfold). An attempt says
+**why it was tried again**: the failure code of the attempt before it, then what this attempt changed (`IK correction
+6.1 cm`, `regenerate DreamControl, goal shifted 1.6x`, `explore: step back 0.15 m`). Under that is a stack of
+**stages**: perceive / locate, explore move, reachable / stance, DreamControl generate (`new` / `cached` / `saved`,
+candidates, seconds), IK correct, export checks, approval, SONIC stream, monitors, verify (palm error in mm and the
+HERO decision), Inspire hand.
+
+How each box shows its state:
+- **Status colour** on its left border: ok, warning, failed / refused, skipped, running and waiting for you. Running
+  and waiting boxes pulse.
+- **"Uses" chips** name what did the work: Claude agent, Perception, DreamControl new / cached / saved, SONIC policy /
+  planner, Inspire hand, you (approval), our code. Click a chip to highlight every box that used it.
+- **Gate verdicts** (`gate_verdicts.jsonl`, R13) are attached to the stage they judged: first by failure code
+  (`plan_view.CODE_STAGE`: `INFEASIBLE` -> reachable / stance, `GENERATION_FAILED` / `EXPORT_REFUSED` -> generate,
+  `HAND_FAILED` -> hand, the loop's own refusals such as `IDENTICAL_RETRY` / `PRECONDITION_UNMET` -> a `gate` box), then
+  by gate (`C2_pregrasp` -> verify, `C0` -> locate, `motion_done` -> monitors, ...). A failed verdict with no such
+  stage goes to the attempt's newest failed / running box; only then does it get a box of its own. Each shows which
+  sensor decided, the measured value against the threshold, whether it was overridden, and (from the gate log) the
+  sensor kind, explanation and secondary votes.
+- **Approval stage**: while it waits, a link scrolls to its approval card in the chat. It shows who approved or
+  rejected it and the note. A rejection ends the attempt. A card that names no node goes to the tool call still open
+  (the hand card); an `ask_user` question between nodes is not put into any step (counted in `unattached`).
+- **Replans** appear as a version strip (`v1 -> v2 · reason`). A step that is not in the current graph is greyed out.
+  A refused graph is struck through, with the static-check issues in its tooltip.
+
+Click a box (or focus it with Tab and press Enter / Space) to see its numbers; the chips and attempt headers are
+buttons. The selection (its attempt stays open when a newer one arrives), the folding, the focus and both scroll
+positions survive live updates. A highlighted component also marks folded attempts that used it. The panel and its
+wrapper stay hidden for runs without a plan (sort runs), so the other panels do not move. It follows the page's
+light theme and stops pulsing under `prefers-reduced-motion`.
+
+How it works:
+- `plan_view.reduce(events, gate_verdicts)` is pure and reads only events that already exist:
+  - `plan_graph` and `plan_stage`, the two kinds added for the panel. The loop emits them with
+    `taskloop.trace.emit_plan` / `emit_stage`.
+  - `tool_call_start` / `tool_call_result` of the catalogue tools: without stage events, each call is one attempt and
+    its result is one stage. `StepFeedback` in `data["feedback"]` becomes the stage text.
+  - `skill_stage` inside such a call, `approval_request` / `approval_result`, `detector_status` gate verdicts
+    (deduplicated against the gate log), `task_complete` / `session_state` and `user_message`. These are the exact
+    shapes `taskloop.loop_events.LoopEvents` (wave7/tl-loop) emits: the graph comes from the `plan_graph` result's
+    `data["graph"]`, and the loop's own IK correction inside one `dc_motion` call becomes a new attempt.
+- Unknown kinds and malformed rows are ignored and counted, never raised; non-finite numbers become `null` (the route
+  also answers 200 with `error` if the reducer ever raised). A stage with no end stays `running` until a newer attempt
+  of its step starts (then `skip`). A stage a verdict or a rejection closed is reopened by its own end event, so it is
+  never drawn twice. `gate_verdicts.jsonl` alone still gives steps, attempts and gate stages.
+- `GET /api/run/<run>/plan` returns the view as JSON. The current run is read from memory; any other run folder is
+  read from its files (strict name check, inside the runs folder) in a worker thread. The parsed files are cached by
+  size + mtime, and the number of events kept is capped by `plan`. `?until_seq=N` returns the plan as it stood at
+  event N, so a replay shows the plan at the event on screen.
+- `static/plan.js` refetches it, at most every `plan.refresh_ms`, whenever an event of a kind the reducer reads arrives
+  over the WebSocket (`window.ahPlan.onEvent`, called by `app.js`). There is one reducer, on the server: no
+  JavaScript copy to keep in parity.
+- Replay the demo fixture to see every case:
+  `python -m agentic_humanoids.ui --replay tests/fixtures/ui/taskloop_plan`.
+
+Design adapted from `plan_graph_html.py` on `feat/touch-harness-encoder-offsets` (Shamak Gowda: steps as columns,
+stage cards stacked under each step, status borders, uses chips with a highlight filter, legend, click for numbers,
+live refresh keeping the selection). Only the UI design was copied; that branch was not merged.
+
 ## Real robot: chat, approval mode, head camera, quick actions
 
 `ui.real_launcher.RealLauncher` (same `Launcher` protocol as the GPU harness, so `Harness`, the routes and the page are
@@ -355,7 +418,9 @@ no WebSocket implementation, so the page loads but `/ws` answers 404.
 | `frames.LiveFrames(run_dir, recent).latest(cam) -> (name, jpeg, mtime) \| None`, `frames.live_cameras(run_dir, order)`, `frames.is_complete_jpeg(b)`, `frames.mjpeg_part(jpeg, headers)`, `frames.valid_camera_name(n)` | live camera frames |
 | `frames.frame_jpeg(run_dir, camera, k, every_n) -> bytes \| None`, `frames.run_file(run_dir, rel) -> Path \| None` | a stage's camera frame / image |
 | `backfill.add_stages(events, run_dir, n_max) -> (events, report)`, `backfill.write_backfilled_run(src, dst)`, `backfill.read_run_events(run_dir)` | stages for a run recorded without them (`scripts/ui/add_stages.py`) |
-| `config.load_ui_config(overrides) -> UIConfig` (`ServerConfig`, `ReplayConfig`, `LiveConfig`, `CanvasConfig`, `Sim3DConfig`, `HarnessConfig`, `SkillsConfig`) | the `server` / `replay` / `live` / `canvas` / `sim3d` / `harness` / `skills` blocks of `configs/ui.yaml`; `SkillsConfig.label_of(tool)` |
+| `config.load_ui_config(overrides) -> UIConfig` (`ServerConfig`, `ReplayConfig`, `LiveConfig`, `CanvasConfig`, `Sim3DConfig`, `HarnessConfig`, `SkillsConfig`, `PlanConfig`) | the `server` / `replay` / `live` / `canvas` / `sim3d` / `harness` / `skills` / `plan` blocks of `configs/ui.yaml`; `SkillsConfig.label_of(tool)` |
+| `plan_view.reduce(events, gate_verdicts) -> dict`, `plan_view.read_jsonl_rows(path, max_rows, kinds, keep_all)`, `plan_view.load_plan_inputs(run_dir, ...)`, `PLAN_STAGES`, `GATE_STAGE`, `PLAN_EVENT_KINDS` | the Plan panel's view of a typed-task run (section "Plan panel") |
+| `GET /api/run/<run>/plan[?until_seq=N]` (`server.run_folder_path`, `server.PlanCache`); page: `static/plan.js` (`window.ahPlan`; pure helpers `planChipLabel`, `planAttemptLine`, `planComponents`, node-tested) | the Plan panel's JSON (400 bad name, 404 no such run folder) and its rendering |
 | `sim3d.RobotModel(render_overrides)`: `.summary()`, `.mesh_bytes(mesh_id) -> bytes \| None`, `.body_poses(row) -> [[x, y, z, qw, qx, qy, qz]]` | the 3D view's robot: drawn geoms, quantized meshes, forward kinematics of a state row |
 | `sim3d.StateRows(run_dir)`: `.refresh()`, `.frames(robot, start, n_max)`, `.row_bytes()`; `sim3d.encode_mesh` / `decode_mesh` | state rows read incrementally (restart on rewrite) and turned into 3D frames |
 | `sim3d.scene_for_run(run_dir)`, `sim3d.scene_spec_for_run(run_dir) -> (SceneSpec \| None, source)`, `sim3d.write_scene(run_dir, spec)` | the run's scene (`scene.json`, else from the run name) |
@@ -437,6 +502,13 @@ what the code writes (wall-clock fields aside).
   there is no `err_xy_mm` here. The policy calls `perceive`, then retries (`attempt 2`, `retry_of c4_0`), and the
   retry succeeds. 9 tool calls, 1 failure, 3/3 sorted. Provider: `NarratedSortPolicy`, the deterministic
   `SortPolicyProvider` test double with one templated sentence per decision. It is **not a model**.
+- `taskloop_plan` (42 events + 4 gate verdicts): a typed-task run for the Plan panel, written by
+  `tests/unit/test_plan_view.py::build_demo` through the strict emitter and `GateLog`, with hand-set numbers. No robot
+  and no model are involved. It contains:
+  - `find`: not found, then found after a step back;
+  - `reach`: 61 mm off (HERO `ik_correct`), then an IK correction that passes;
+  - a replan to v2 (pinch instead of grasp);
+  - a pinch whose approval the user rejects.
 - `sort3_claude_replay` (61 events, 9 of them `agent_prompt`): the recorded live Claude run `tests/fixtures/agent/loop_sort_claude_cli.jsonl`
   (`claude-haiku-5-5`), replayed by hash. Its "why?" texts are the model's own. The injected `TRACKING_FAULT` on
   `bucket_green` leads the model to call `get_state` and retry. 9 tool calls, 1 failure, 3/3 sorted.
@@ -501,6 +573,30 @@ frames per second while it steps, none while Claude is deciding. The emit-to-bro
 - `/api/file` and `/api/frame` are served;
 - the JS stage helpers run in node.
 
+`tests/unit/test_plan_view.py` (CPU, Plan panel):
+- the reducer covers:
+  - a 2-attempt reach whose second attempt is an IK correction, with the C2 gate verdict on its verify;
+  - explore found after a step back;
+  - an approval rejection that stops the step;
+  - a monitor breach that soft-stops;
+  - a replan to version 2;
+  - a pending approval and a running stage that stay open;
+  - unknown and malformed events, which are ignored;
+  - a view from gate verdicts only;
+  - a view from tool calls + `StepFeedback` only;
+  - the wave7/tl-loop `LoopEvents` shapes: graph in the result data, `skill_stage` per call, the IK correction split
+    into an attempt, approval `details.node`, `detector_status` deduplicated against the gate log;
+  - tl-loop scenarios with exact stage keys and counts: a rejected reach, a hand C4 failure, `ask_user` between
+    nodes and as a node, `INFEASIBLE`, `EXPORT_REFUSED`, `IDENTICAL_RETRY`, the gate log's detail merged into a
+    `detector_status` verdict, an explore retry worded from its move, a superseded running attempt;
+  - NaN / malformed gate rows and 300 fuzzed runs, which always give strict JSON;
+  - a refused `plan_graph` call in the version strip.
+- the `taskloop_plan` fixture regenerates through the strict emitter and is valid against the golden.
+- the route serves the fixture (`until_seq` included) and refuses `..`, hidden names, encoded slashes and a symlink
+  out of the runs folder.
+- the page carries the panel.
+- the `plan.js` helpers run in node.
+
 `tests/unit/test_ui_harness.py` (CPU, harness): one `agent_prompt` per turn, before that turn's answer; turn 1 carries
 the typed instruction verbatim and the tool list, turn 2 only the echoed reply + tool result (tool list unchanged);
 contents cut to `events.max_prompt_chars`; schema-valid against the golden; every sort tool has a label in the project
@@ -560,6 +656,8 @@ with `/real/camera.mjpg` open (0.2 s measured on the Legion; the code before thi
 - `harness` (gpus `[8, 9]`, task `t200_sort`, layouts, default_layout, agent `claude_cli`, python, script, run_job,
   runs_subdir `runs/ui/harness`, isolate `bwrap`, run_timeout_s, extra_args, max_instruction_chars, start_timeout_s,
   stop_grace_s, job_poll_s, example);
+- `plan` (max_events 20000 plan events kept per run, max_gate_rows 5000, cache_runs 8 run folders whose parsed files
+  are kept, refresh_ms 400: the page refetches the plan at most this often while events arrive);
 - `skills` (`kinds`: label + what does the work; `tools`: kinds per tool and one detail line). `return_to_ready` is a
   joint blend to the ready posture, which is neither a DC-SONIC nor an IK motion; it is labelled `ready-pose motion`.
 
@@ -587,6 +685,10 @@ and control characters are a 400; a live server follows a rerun into the same fo
 ## Extending this module
 
 - A new event kind: add a `case` in `handle()` in `static/app.js`; the server forwards any valid event unchanged.
+- A new Plan stage: emit it with `taskloop.trace.emit_stage(em, node, attempt, "<name>", status, numbers=...)` (any
+  name works; add it to `plan_view.PLAN_STAGES` for a label and default uses chips, and to `_auto_sub` to word its
+  numbers). A new kind the plan should read: handle it in `plan_view._Build.event`, then add it to `PLAN_EVENT_KINDS`
+  and to `PLAN_KINDS` in `static/plan.js` (a node test keeps the two lists equal).
 - A new detail on cards: return a numeric `skill_result.metrics` key matching the `DETAIL_KEY` pattern in `app.js`, or
   extend `errorDetails` (pure, node-tested).
 - A new live data stream: tail its file in `LiveRun.refresh()` and send it from the live loop in `create_app` as a new

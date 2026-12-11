@@ -1,4 +1,4 @@
-"""UI server settings: the ``server``, ``replay``, ``live``, ``canvas``, ``harness`` and ``skills`` blocks of
+"""UI server settings: the ``server``, ``replay``, ``live``, ``canvas``, ``harness``, ``skills``, ``sim3d`` and ``plan`` blocks of
 ``configs/ui.yaml`` (M8 replay, M9 live, harness: the chat page that starts a sort run).
 
 The ``video`` block of the same file belongs to ``sim.cameras`` and the ``events`` block to ``common.events``; this
@@ -22,7 +22,7 @@ from agentic_humanoids.real.bringup_config import BringupConfig
 from agentic_humanoids.schemas.base import AHModel
 
 __all__ = ["ServerConfig", "ReplayConfig", "LiveConfig", "CanvasConfig", "HarnessConfig", "RealUIConfig", "RealAskConfig", "SkillKind", "ToolLabel",
-           "SkillsConfig", "UIConfig", "load_ui_config"]
+           "SkillsConfig", "PlanConfig", "UIConfig", "load_ui_config"]
 
 
 class ServerConfig(AHModel):
@@ -264,6 +264,20 @@ class SkillsConfig(AHModel):
         return None if t is None else " + ".join(self.kinds[k].label for k in t.kinds)
 
 
+class PlanConfig(AHModel):
+    """``plan`` block: the Plan panel of a typed-task run (``ui.plan_view``, ``GET /api/run/<run>/plan``).
+
+    Example:
+        >>> PlanConfig().max_events, PlanConfig().refresh_ms
+        (20000, 400)
+    """
+
+    max_events: int = Field(default=20000, ge=1)  # plan-relevant events kept per run (newest; graphs always)
+    max_gate_rows: int = Field(default=5000, ge=1)  # gate_verdicts.jsonl rows kept (newest)
+    cache_runs: int = Field(default=8, ge=1)  # run folders whose parsed files the server keeps (by size + mtime)
+    refresh_ms: int = Field(default=400, ge=50)  # the page refetches the plan at most this often while events arrive
+
+
 class UIConfig(AHModel):
     """The UI server's part of ``configs/ui.yaml``.
 
@@ -280,10 +294,11 @@ class UIConfig(AHModel):
     real: RealUIConfig = Field(default_factory=RealUIConfig)
     skills: SkillsConfig = Field(default_factory=SkillsConfig)
     sim3d: Sim3DConfig = Field(default_factory=Sim3DConfig)
+    plan: PlanConfig = Field(default_factory=PlanConfig)
 
 
 def load_ui_config(overrides: list[str] | None = None) -> UIConfig:
-    """Validated ``server`` / ``replay`` / ``live`` / ``canvas`` / ``harness`` / ``skills`` / ``sim3d`` blocks of ``configs/ui.yaml``
+    """Validated ``server`` / ``replay`` / ``live`` / ``canvas`` / ``harness`` / ``skills`` / ``sim3d`` / ``plan`` blocks of ``configs/ui.yaml``
     (overrides like ``replay.speed=0``).
 
     Example:
@@ -293,4 +308,4 @@ def load_ui_config(overrides: list[str] | None = None) -> UIConfig:
     from agentic_humanoids.common.config import load_config_dict
 
     raw = load_config_dict("ui", overrides)
-    return UIConfig(**{k: raw.get(k) or {} for k in ("server", "replay", "live", "canvas", "harness", "real", "skills", "sim3d")})
+    return UIConfig(**{k: raw.get(k) or {} for k in ("server", "replay", "live", "canvas", "harness", "real", "skills", "sim3d", "plan")})

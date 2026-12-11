@@ -42,6 +42,14 @@
     </div>
   </header>
 
+  <div id="plan-wrap" class="hidden">
+    <!-- Plan panel of a typed-task run (static/plan.js; hidden while the run has no plan graph / plan stages) -->
+    <section class="panel hidden" id="plan-panel" aria-label="plan">
+      <div class="pv-head"></div>
+      <div class="pv-body"></div>
+    </section>
+  </div>
+
   <main>
     <section id="chat-col">
       <h2><span id="chat-title">Agent decisions</span> <span id="chat-sub" class="muted small">what Claude is sent each turn, what it answers, each skill it calls and the measured result</span></h2>
@@ -99,6 +107,7 @@
     </section>
   </main>
 
+  <script src="/static/plan.js"></script>
   <script src="/static/app.js"></script>
   <!--SIM3D-->
   <script>

@@ -960,6 +960,7 @@ if (typeof document !== "undefined") (function page() {
   function renderApproval(ev) {
     S.approvals = S.approvals || {};
     const c = el("div", "approval");
+    c.dataset.approvalId = ev.approval_id;  // the Plan panel's approval stage scrolls to this card
     c.appendChild(el("div", "approval-head", "Approval needed: " + ev.tool + "(" + Object.entries(ev.args || {}).map(([k, v]) => k + "=" + fmtValue(v)).join(", ") + ")"));
     if (ev.summary) c.appendChild(el("div", "small", ev.summary));
     const tbl = el("table", "approval-details");
@@ -1198,6 +1199,7 @@ if (typeof document !== "undefined") (function page() {
       }
       default: break;
     }
+    if (window.ahPlan) window.ahPlan.onEvent(ev);  // static/plan.js: refetch the plan when it can have changed
     if (ev.video_frame !== null && ev.video_frame !== undefined) seekTo(ev, true);
     counters();
     renderVerdicts();
@@ -1223,6 +1225,7 @@ if (typeof document !== "undefined") (function page() {
         S.stateRows.push(...msg.rows); S.stateNext = msg.next; drawScene();
       } else if (msg.type === "end") {
         S.ended = true; setConn("done");
+        if (window.ahPlan) window.ahPlan.refresh();
         if (S.live) setTimeout(afterLive, 500);
         if (S.harness) refreshHarness();
       }
@@ -1312,6 +1315,7 @@ if (typeof document !== "undefined") (function page() {
     $("mode-badge").textContent = run.mode;
     S.live = run.mode === "live";
     $("mode-badge").classList.toggle("live", S.live);
+    if (window.ahPlan) window.ahPlan.setRun(run.run_dir, S.live);
     setupHeadCamera(run.head_camera);
   }
 

@@ -42,6 +42,11 @@ messages, and the cameras stream as MJPEG from the frames the run video writes. 
                           "answered", "decision", "note"}`` the moment the answer arrives, else ``{"state": "pending"}``
 ``GET /api/run/<run>/log/<file>`` real: ``bringup.log``, ``commands.jsonl``, ``controller.log``, ``steps.log`` or
                           ``job.log`` of a run folder as text/plain (strict name check; the failure cards' Logs links)
+``GET /api/run/<run>/plan`` the Plan panel of a typed-task run folder: :func:`~agentic_humanoids.ui.plan_view.reduce`
+                          of its plan events and ``gate_verdicts.jsonl`` as JSON (steps, attempts, stages); the current
+                          run from memory, another run folder (strict name check, inside the runs folder) from its files
+                          (bounded by ``plan``); ``?until_seq=N``: as it stood at event N (replay); 400 bad name,
+                          404 no such run folder. Any mode
 ``POST /api/bringup``     real: the Init button (checks, release built-in locomotion, SONIC controller, stand)
 ``POST /api/soft_stop``   real: Ctrl-C into the controller's tmux session (async ssh, bounded; works during a run)
 ``GET /real/camera.mjpg`` with a head camera (``--real``): the robot head camera as MJPEG at ``real.camera_fps``,
@@ -119,13 +124,15 @@ from typing import Any
 
 from agentic_humanoids.ui.approval_board import ApprovalBoard
 from agentic_humanoids.ui.config import UIConfig, load_ui_config
+from agentic_humanoids.ui.plan_view import PLAN_EVENT_KINDS, PLAN_KEEP_ALL, PLAN_VIEW_VERSION, read_jsonl_rows
+from agentic_humanoids.ui.plan_view import reduce as reduce_plan
 from agentic_humanoids.ui.frames import (MJPEG_BOUNDARY, LiveFrames, is_newer_frame, list_videos, live_cameras,
                                          mjpeg_part, valid_camera_name, video_file, video_fps, frame_jpeg, run_file, IMAGE_TYPES)  # fmt: skip
 from agentic_humanoids.ui.replay import ReplayControl, events_from, finite_nonneg, replay_delays, valid_speed
 from agentic_humanoids.ui.tail import EventTail, events_path, load_run_events
 
 __all__ = ["STATIC_DIR", "ReplayRun", "LiveRun", "load_state_rows", "state_row", "idle_summary", "create_app", "serve",
-           "request_shutdown", "run_log_path", "RUN_LOG_FILES"]  # fmt: skip
+           "request_shutdown", "run_log_path", "run_folder_path", "RUN_LOG_FILES", "PlanCache"]  # fmt: skip
 
 #: the page's files (index.html, app.js, style.css)
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -331,6 +338,82 @@ def run_log_path(runs_dir: str | Path, name: str, file: str) -> Path | None:
     return p
 
 
+def run_folder_path(runs_dir: str | Path, name: str) -> Path | None:
+    """``<runs_dir>/<name>`` when ``name`` is a plain run-folder name and the resolved path (symlinks followed) stays
+    inside ``runs_dir``; else None (the same name rule as :func:`run_log_path`).
+
+    Example:
+        >>> run_folder_path("runs/real", "ui_20261210_120000").name
+        'ui_20261210_120000'
+        >>> [run_folder_path("runs/real", n) for n in ("..", "a/b", ".hidden", "x/../..", "")]
+        [None, None, None, None, None]
+    """
+    if not _RUN_NAME_RE.match(name) or ".." in name:
+        return None
+    root = Path(runs_dir).resolve()
+    p = (root / name).resolve()
+    try:
+        p.relative_to(root)
+    except ValueError:
+        return None
+    return p if p != root else None
+
+
+class PlanCache:
+    """Parsed plan inputs of run folders, re-read only when a file's size or mtime changed (at most ``n`` folders).
+    Thread-safe; call it from a worker thread (it reads files).
+
+    Example:
+        >>> import tempfile
+        >>> d = Path(tempfile.mkdtemp()); c = PlanCache(load_ui_config().plan)
+        >>> _ = (d / "gate_verdicts.jsonl").write_text('{"gate_id": "C1_stance", "node_id": "n", "passed": true}\\n')
+        >>> ev, g = c.inputs(d, "gate_verdicts.jsonl"); len(ev), len(g), c.gates(d, "gate_verdicts.jsonl") is g
+        (0, 1, True)
+    """
+
+    def __init__(self, cfg: Any) -> None:
+        self.cfg = cfg
+        self._lock = threading.Lock()
+        self._files: dict[Path, tuple[tuple[int, int], list[dict[str, Any]]]] = {}
+
+    @staticmethod
+    def _stat(p: Path) -> tuple[int, int]:
+        try:
+            st = p.stat()
+            return st.st_size, st.st_mtime_ns
+        except OSError:
+            return -1, 0
+
+    def _read(self, p: Path, read: Any) -> list[dict[str, Any]]:
+        key = self._stat(p)
+        with self._lock:
+            hit = self._files.get(p)
+            if hit is not None and hit[0] == key:
+                return hit[1]
+        rows = read(p) if key[0] >= 0 else []
+        with self._lock:
+            self._files[p] = (key, rows)
+            while len(self._files) > 2 * self.cfg.cache_runs:  # two files per run folder
+                self._files.pop(next(iter(self._files)))
+        return rows
+
+    def gates(self, run_dir: Path, gate_file: str) -> list[dict[str, Any]]:
+        """The newest ``plan.max_gate_rows`` gate verdicts of a run folder.
+
+        Example: see the class docstring.
+        """
+        return self._read(Path(run_dir) / gate_file, lambda p: read_jsonl_rows(p, self.cfg.max_gate_rows))
+
+    def inputs(self, run_dir: Path, gate_file: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        """(plan events from ``events.jsonl``, gate verdicts) of a run folder that is not the current run.
+
+        Example: see the class docstring.
+        """
+        ef = events_path(run_dir)
+        ev = self._read(ef, lambda p: read_jsonl_rows(p, self.cfg.max_events, PLAN_EVENT_KINDS, PLAN_KEEP_ALL))
+        return ev, self.gates(run_dir, gate_file)
+
+
 def request_shutdown(app: Any) -> None:
     """Tell the app's long-lived responses to end (MJPEG streams, live WebSockets, approval long polls). Safe from a
     signal handler or another thread.
@@ -455,6 +538,59 @@ def create_app(run_dir: str | Path | None = None, cfg: UIConfig | None = None, *
     @app.get("/api/time")
     def api_time() -> JSONResponse:
         return JSONResponse({"t": time.time()})
+
+    plans = PlanCache(cfg.plan)
+    gate_file: list[str] = []  # taskloop logging.gate_log, read once
+
+    def runs_dir() -> Path | None:
+        """The folder whose run folders ``/api/run/<run>/plan`` may read: the real runs folder, else the current run's parent."""
+        if harness is not None and hasattr(harness.launcher, "cfg") and hasattr(harness.launcher.cfg, "runs_subdir"):
+            return Path(harness.launcher.root) / harness.launcher.cfg.runs_subdir
+        run = cur()
+        return None if run is None else Path(run.run_dir).resolve().parent
+
+    def plan_of(name: str, until_seq: int | None = None) -> tuple[int, dict[str, Any]]:
+        if not gate_file:
+            from agentic_humanoids.taskloop.config import load_taskloop_config
+
+            gate_file.append(load_taskloop_config().logging.gate_log)
+        run = cur()
+        if run is not None and Path(run.run_dir).name == name:  # the run on screen: its events are already in memory
+            if live:  # an HTTP-only caller (no WebSocket) must see the newest events too; the lock covers one poll
+                run.refresh()
+            evs = [e for e in list(run.events) if e.get("kind") in PLAN_EVENT_KINDS]
+            keep = [e for e in evs if e.get("kind") in PLAN_KEEP_ALL]
+            rest = [e for e in evs if e.get("kind") not in PLAN_KEEP_ALL][-cfg.plan.max_events :]
+            # the newest max_events of each, like read_jsonl_rows for a run folder read from disk
+            events = sorted(keep[-cfg.plan.max_events :] + rest, key=lambda e: e.get("seq", 0))
+            gates = plans.gates(Path(run.run_dir), gate_file[0])
+        else:
+            root = runs_dir()
+            d = None if root is None else run_folder_path(root, name)
+            if d is None:
+                return 400, {"error": "bad run name"}
+            if not d.is_dir():
+                return 404, {"error": f"no run folder {name}"}
+            events, gates = plans.inputs(d, gate_file[0])
+        if until_seq is not None:  # a replay shows the plan as it stood at the event on screen
+            events = [e for e in events if isinstance(e.get("seq"), int) and e["seq"] <= until_seq]
+            t_until = max((e["t_wall"] for e in events if isinstance(e.get("t_wall"), (int, float))), default=None)
+            gates = [g for g in gates if t_until is not None and isinstance(g.get("stamp"), (int, float)) and g["stamp"] <= t_until]
+        try:
+            view = reduce_plan(events, gates)
+        except Exception as e:  # noqa: BLE001 - reduce never raises by design; an odd row must not 500 the panel either
+            view = {"version": PLAN_VIEW_VERSION, "steps": [], "versions": [], "status": "pending", "error": f"{type(e).__name__}: {e}"[:300]}
+        view.update({"run": name, "refresh_ms": cfg.plan.refresh_ms, "until_seq": until_seq})
+        return 200, view
+
+    @app.get("/api/run/{name}/plan")
+    async def api_run_plan(name: str, until_seq: int | None = None) -> JSONResponse:
+        """The Plan panel of run folder ``name`` (see the module docstring); ``until_seq``: only the events up to that
+        seq (and the gate verdicts up to its time), for a replay. File reads run in a worker thread."""
+        if until_seq is not None and until_seq < 0:
+            return JSONResponse({"error": "until_seq must be >= 0"}, status_code=400)
+        code, out = await asyncio.to_thread(plan_of, name, until_seq)
+        return JSONResponse(out, status_code=code, headers={"Cache-Control": "no-store"})
 
     @app.get("/api/frame/{camera}/{k}")
     def api_frame(camera: str, k: int) -> Response:

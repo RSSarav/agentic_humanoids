@@ -23,6 +23,7 @@ Robot I/O is `async` and goes over the run's one `real.robot_link.RobotLink` ssh
 | `graph.py` | `TaskGraph` / `SubtaskNode` / `RecoveryEdge`, `static_check` |
 | `gates.py` | `Vote`, `GateResult`, `decide`, `FailureExplanation`, `RetryGuard`, `GateLog`, `StepFeedback`, `summarize_history` |
 | `config.py` | `TaskloopConfig` = `configs/taskloop.yaml` (`load_taskloop_config`) |
+| `trace.py` | `emit_plan(em, graph, reason=, accepted=, issues=)` / `emit_stage(em, node_id, attempt, stage, status, numbers=, why=, changed=, approval_id=)`: the `plan_graph` / `plan_stage` events of the UI's Plan panel (`ui/plan_view.py`); no-ops without an emitter, never raise |
 | `fakes.py` | scripted fakes of every Protocol (record calls; no robot, camera, GPU or LLM) |
 | `stubs.py` | live implementations to be written by the tracks; each raises `NotImplementedError` naming what to reuse |
 | `perceive/` | track P (own README): `LivePerceiver` (Perceiver), `LowstateReader` (StateReader), C0 / C1 / C2 gates (`check_target`, `check_stance`, `PalmVerifier`), explore executor (`ExploreSession`, `handle_explore_tool`); settings `configs/taskloop_perceive.yaml` |
@@ -107,6 +108,33 @@ tools = claude_tools()                       # give these to the LLM backend (ag
 g = TaskGraph.model_validate(plan_args)      # the plan_graph tool's arguments
 issues = static_check(g, known_objects=set(), cfg=cfg)   # [] -> accepted; else return the issues to Claude
 ```
+
+## What the loop tells the UI (Plan panel)
+
+The live UI's Plan panel (`ui/plan_view.py`) draws each step of the graph, every attempt of it and the stages of each
+attempt. It already reads the events the loop emits through `loop_events.LoopEvents` (wave7/tl-loop), with no extra
+calls:
+- the `plan_graph` call's `tool_call_result`: `data["graph"]` is the accepted graph; a failed result is a refused
+  version in the version strip.
+- each node's `tool_call_start` (`attempt`) / `tool_call_result`. The call is matched to the first unfinished node
+  with that tool and object, or to `args["node_id"]` when given.
+- the `skill_stage` events of the call:
+  - `perceive` / `localize` -> locate;
+  - `plan` -> reachable / stance;
+  - `generate` (title `IK ...` -> IK correct);
+  - `refine` -> IK correct;
+  - `execute` -> SONIC stream;
+  - `approach` -> explore or walk;
+  - `verify`, with `error_cm`, `tol_cm`, `shift_*_cm` and `-> <decision>` in its summary;
+  - `grasp` / `release` -> hand.
+  A stage after a failed verify in the same call (the loop's own IK correction or regeneration) starts a new attempt.
+- `approval_request` (`details["node"]`) / `approval_result`.
+- `detector_status`: the gate verdicts. These are deduplicated against `<run>/gate_verdicts.jsonl`, which is also read.
+
+Optional, for more detail: `trace.emit_plan` after each accepted (or refused) graph, and `trace.emit_stage` around
+each stage. Stage names: `locate`, `explore`, `feasibility`, `generate`, `ik`, `export`, `approval`, `stream`, `hand`,
+`monitor`, `verify`, `ask`. The numbers the panel words are listed in `trace.py`. `tests/fixtures/ui/taskloop_plan`
+shows these event shapes, and `tests/unit/test_plan_view.py::_tl_loop_run` shows the LoopEvents shapes.
 
 ## Extending this module
 
