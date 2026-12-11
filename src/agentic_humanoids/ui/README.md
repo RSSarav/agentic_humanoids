@@ -74,8 +74,10 @@ How it works:
     `taskloop.trace.emit_plan` / `emit_stage`.
   - `tool_call_start` / `tool_call_result` of the catalogue tools: without stage events, each call is one attempt and
     its result is one stage. `StepFeedback` in `data["feedback"]` becomes the stage text.
-  - `skill_stage` inside such a call, `approval_request` / `approval_result`, `task_complete` / `session_state` and
-    `user_message`.
+  - `skill_stage` inside such a call, `approval_request` / `approval_result`, `detector_status` gate verdicts
+    (deduplicated against the gate log), `task_complete` / `session_state` and `user_message`. These are the exact
+    shapes `taskloop.loop_events.LoopEvents` (wave7/tl-loop) emits: the graph comes from the `plan_graph` result's
+    `data["graph"]`, and the loop's own IK correction inside one `dc_motion` call becomes a new attempt.
 - Unknown kinds and malformed rows are ignored and counted, never raised. A stage with no end stays `running`.
   `gate_verdicts.jsonl` alone still gives steps, attempts and gate stages.
 - `GET /api/run/<run>/plan` returns the view as JSON. The current run is read from memory; any other run folder is
@@ -563,7 +565,10 @@ frames per second while it steps, none while Claude is deciding. The emit-to-bro
   - a pending approval and a running stage that stay open;
   - unknown and malformed events, which are ignored;
   - a view from gate verdicts only;
-  - a view from tool calls + `StepFeedback` only.
+  - a view from tool calls + `StepFeedback` only;
+  - the wave7/tl-loop `LoopEvents` shapes: graph in the result data, `skill_stage` per call, the IK correction split
+    into an attempt, approval `details.node`, `detector_status` deduplicated against the gate log;
+  - a refused `plan_graph` call in the version strip.
 - the `taskloop_plan` fixture regenerates through the strict emitter and is valid against the golden.
 - the route serves the fixture (`until_seq` included) and refuses `..`, hidden names, encoded slashes and a symlink
   out of the runs folder.
