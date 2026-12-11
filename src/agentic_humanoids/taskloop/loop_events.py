@@ -188,12 +188,18 @@ class LoopEvents:
                        values={k: v for k, v in vals.items() if v is not None})  # fmt: skip
 
     def motion(self, cid: str | None, tool: str, m: GeneratedMotion) -> None:
-        """``generate`` stage: the motion summary (source, text, frames, duration, host, export checks).
+        """``generate`` stage: the motion summary (source, text, frames, duration, host, export checks; a trimmed
+        walk says so: frames kept / generated, displacement before -> after).
 
         Example:
+            >>> from agentic_humanoids.common.events import EventEmitter, MemorySink
             >>> from agentic_humanoids.taskloop.interfaces import DCMotionSpec, ExportChecks
-            >>> LoopEvents().motion(None, "dc_motion", GeneratedMotion(motion_id="m", spec=DCMotionSpec(text="x"),
-            ...     npz_path="a.npz", fps=50, n_frames=50, checks=ExportChecks(ok=True)))
+            >>> s = MemorySink()
+            >>> LoopEvents(EventEmitter(s, "r")).motion(None, "walk", GeneratedMotion(motion_id="m", spec=DCMotionSpec(text="x"),
+            ...     npz_path="a.npz", fps=50, n_frames=50, checks=ExportChecks(ok=True), trim={"ok": True, "n_kept": 18,
+            ...     "n_original": 195, "cut_frame": 17, "before": [3.7, -0.2, -5, 0], "after": [0.27, 0.0, 19, 0]}))
+            >>> s.events[-1].summary.split("; ")[1]
+            'TRIMMED: kept 18/195 generated frames (cut at double support, frame 17, then blend to standing + hold), displacement (+3.70, -0.20) m -5 deg -> (+0.27, +0.00) m +19 deg'
         """
         s = m.spec
         nums = {"frames": m.n_frames, "duration_s": m.duration_s, "gen_s": m.gen_s, "joint_limit_violations": m.checks.joint_limit_violations,
@@ -202,6 +208,14 @@ class LoopEvents:
         goal = s.goal_rb()
         what = f"{m.source} '{s.text}'" + (f" goal {_fmt(goal)}" if goal else "") + f", {m.n_frames} frames ({m.duration_s:.1f} s) on {m.host}"
         checks = "export checks PASS" if m.ok else "export checks FAIL (refused): " + "; ".join(m.checks.messages)
+        t = m.trim
+        if t and t.get("ok"):  # an overshooting DreamControl walk cut to the asked displacement (taskloop.motion.trim)
+            b, a = t["before"], t["after"]
+            what += (f"; TRIMMED: kept {t['n_kept']}/{t['n_original']} generated frames (cut at double support, frame "
+                     f"{t['cut_frame']}, then blend to standing + hold), displacement ({b[0]:+.2f}, {b[1]:+.2f}) m "
+                     f"{b[2]:+.0f} deg -> ({a[0]:+.2f}, {a[1]:+.2f}) m {a[2]:+.0f} deg")  # fmt: skip
+            nums.update({"trim_kept_frames": t["n_kept"], "trim_original_frames": t["n_original"], "trim_dx_m": a[0],
+                         "trim_dy_m": a[1], "trim_dyaw_deg": a[2]})  # fmt: skip
         self.stage(cid, tool, "generate", "ok" if m.ok else "failed", f"{what}; {checks}", {"dreamcontrol": "DreamControl", "sonic_planner": "SONIC planner", "ik_correction": "IK correction"}.get(m.source, m.source),
                    nums)  # fmt: skip
 

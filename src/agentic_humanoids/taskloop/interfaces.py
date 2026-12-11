@@ -401,6 +401,9 @@ class GeneratedMotion(AHModel):
     checks: ExportChecks
     host: str = "local"
     gen_s: float | None = None
+    # [track M addition, backward compatible] a DreamControl walk that overshot and was cut to the asked displacement
+    # (taskloop.motion.trim.TrimResult.summary(): cut_frame, n_kept / n_original frames, before / after displacement)
+    trim: dict[str, Any] | None = None
 
     @property
     def ok(self) -> bool:
