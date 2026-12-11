@@ -4,7 +4,7 @@
 # and gear_sonic[training], then downloads the pretrained SONIC checkpoint and
 # the sample reference motions from Hugging Face.
 #
-# Usage: scripts/env/install_sonic_env.sh
+# Usage: [AH_TORCH_CUDA=cu128] scripts/env/install_sonic_env.sh   (cu128: Blackwell GPUs; see common.sh)
 #
 # This environment is deliberately separate from `dreamcontrol` (Python 3.10,
 # Isaac Sim 4.5, forked Isaac Lab 2.1): the Isaac Sim wheels are tied to
@@ -42,6 +42,17 @@ main() {
     --constraint "${CONSTRAINTS_DIR}/sonic.txt" \
     "numpy==1.26.4" "pyarrow==21.0.0" "warp-lang==1.8.1" \
     "torch==2.7.0" "torchvision==0.22.0" "vector_quantize_pytorch==1.31.6"
+
+  # Optional: swap in another CUDA build of the same torch 2.7.0 / torchvision 0.22.0 (AH_TORCH_CUDA, see
+  # common.sh), e.g. cu128 for Blackwell GPUs. The PyPI default build is kept when it is unset. The
+  # constraint file still applies (torch==2.7.0 matches 2.7.0+cu128).
+  if [[ -n "${AH_TORCH_CUDA}" ]]; then
+    log "Installing torch 2.7.0 / torchvision 0.22.0 (${AH_TORCH_CUDA})"
+    "${UV}" pip install --python "${PYTHON}" \
+      --constraint "${CONSTRAINTS_DIR}/sonic.txt" \
+      --index-url "https://download.pytorch.org/whl/${AH_TORCH_CUDA}" \
+      "torch==2.7.0+${AH_TORCH_CUDA}" "torchvision==0.22.0+${AH_TORCH_CUDA}"
+  fi
 
   # Agent UI server (src/agentic_humanoids/ui, ticket M8). Isaac Sim already brings these in; pinned to the versions
   # found in the existing env so a rebuild keeps them and nothing else moves.
