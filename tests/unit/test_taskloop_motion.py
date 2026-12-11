@@ -395,3 +395,25 @@ def test_explore_steps_turns_and_postures_go_to_the_sonic_planner(tmp_path):
     assert json.loads(open(tall.npz_path).read())["posture"] == "stand" and Counting.n == 0
     deep = asyncio.run(g.generate(DCMotionSpec(text="x", kind="explore", explore=ExploreMove(kind="look_lower", magnitude=0.25))))
     assert json.loads(open(deep.npz_path).read())["height_m"] == 0.539  # standing 0.789 - 0.25, above min_height_m 0.5
+
+
+def test_generate_stage_names_the_motion_source():
+    """The UI's generate stage says which engine made the motion: DreamControl, SONIC planner or IK correction."""
+    import asyncio
+
+    from agentic_humanoids.common.events import EventEmitter, MemorySink
+    from agentic_humanoids.taskloop.interfaces import DCMotionSpec, ExploreMove
+    from agentic_humanoids.taskloop.loop_events import LoopEvents
+    from agentic_humanoids.taskloop.motion.backends import InprocBackend
+    from agentic_humanoids.taskloop.motion.generator import DreamControlGenerator
+
+    import tempfile
+
+    g = DreamControlGenerator(backend=InprocBackend(), out_dir=tempfile.mkdtemp(), hosts={})
+    turn = asyncio.run(g.generate(DCMotionSpec(text="turn", kind="explore", explore=ExploreMove(kind="turn", magnitude=30))))
+    s = MemorySink()
+    ev = LoopEvents(EventEmitter(s, "r"))
+    cid = ev.tool_start(1, "explore", {"object": "bottle"})
+    ev.motion(cid, "explore", turn)
+    st = [e for e in s.events if e.kind == "skill_stage"][-1]
+    assert st.title == "SONIC planner" and "sonic_planner" in st.summary

@@ -188,7 +188,7 @@ class LoopEvents:
         goal = s.goal_rb()
         what = f"{m.source} '{s.text}'" + (f" goal {_fmt(goal)}" if goal else "") + f", {m.n_frames} frames ({m.duration_s:.1f} s) on {m.host}"
         checks = "export checks PASS" if m.ok else "export checks FAIL (refused): " + "; ".join(m.checks.messages)
-        self.stage(cid, tool, "generate", "ok" if m.ok else "failed", f"{what}; {checks}", "DreamControl" if m.source == "dreamcontrol" else "IK correction",
+        self.stage(cid, tool, "generate", "ok" if m.ok else "failed", f"{what}; {checks}", {"dreamcontrol": "DreamControl", "sonic_planner": "SONIC planner", "ik_correction": "IK correction"}.get(m.source, m.source),
                    nums)  # fmt: skip
 
     def verify(self, cid: str | None, tool: str, v: VerifyResult) -> None:
