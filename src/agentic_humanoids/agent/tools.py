@@ -50,7 +50,7 @@ from agentic_humanoids.schemas import SceneGraph
 from agentic_humanoids.schemas.base import AHModel
 
 __all__ = ["ToolSpec", "build_tools", "derive_tools", "accepted_ids", "validate_tool_schemas", "catalogue_text",
-           "LOOP_META_TOOLS", "MOTION_PROMPT_ARG"]
+           "LOOP_META_TOOLS", "MOTION_PROMPT_ARG", "sensor_tool_specs", "sensor_of_tool"]
 
 SCHEMA_URI = "https://json-schema.org/draft/2020-12/schema"
 #: catalogue ``semantics.arguments`` name of the agent's text for DreamControl (wave6): a loop tool offers it only with
@@ -333,6 +333,42 @@ def perception_tool_specs(names: list[str] | tuple[str, ...], scene_graph: Scene
     return out
 
 
+def sensor_tool_specs(names: list[str] | tuple[str, ...]) -> list[ToolSpec]:
+    """Tool specs of robot sensors (``library/sensors.yaml``: description and arguments verbatim; tool name
+    ``read_<name>``, or ``<name>`` for an output-only device such as the speaker).
+
+    Example:
+        >>> t = sensor_tool_specs(["imu", "hand_force"])
+        >>> [x.name for x in t], t[1].parameters["properties"]["hand"]["enum"], t[1].parameters["required"]
+        (['read_imu', 'read_hand_force'], ['left', 'right', 'both'], [])
+    """
+    from agentic_humanoids.perception.sensors.config import default_sensors_config
+
+    cfg = default_sensors_config()
+    out: list[ToolSpec] = []
+    for n in names:
+        if n not in cfg.sensors:
+            raise ValueError(f"unknown sensor {n!r}; known: {list(cfg.sensors)} (library/sensors.yaml)")
+        sp = cfg.sensors[n]
+        req = list(sp.arguments) if sp.arguments_required is None else list(sp.arguments_required)
+        out.append(ToolSpec(name=sp.tool_name(n), description=sp.description, parameters={
+            "$schema": SCHEMA_URI, "type": "object", "properties": dict(sp.arguments), "required": req,
+            "additionalProperties": False}))  # fmt: skip
+    return out
+
+
+def sensor_of_tool(name: str) -> str | None:
+    """Sensor name of a sensor tool name (None for any other tool).
+
+    Example:
+        >>> sensor_of_tool("read_lidar"), sensor_of_tool("speaker"), sensor_of_tool("place")
+        ('lidar', 'speaker', None)
+    """
+    from agentic_humanoids.perception.sensors.config import default_sensors_config
+
+    return default_sensors_config().by_tool().get(name)
+
+
 def accepted_ids(skill: AgentSkill, scene_graph: SceneGraph, extra_classes: list[str] | None = None) -> list[str]:
     """Scene object ids (scene order) whose class the skill accepts (``*`` accepts every object).
 
@@ -415,6 +451,7 @@ def derive_tools(
                  "container.", parameters=empty),
     ]  # fmt: skip
     tools += perception_tool_specs(cfg.perception_tools, scene_graph)
+    tools += sensor_tool_specs(cfg.sensor_tools)
     for sid in cfg.skills:
         if not registry.exists(sid):
             raise ValueError(f"loop tool skill {sid!r} is not in the skill catalogue (configs/skills.yaml)")

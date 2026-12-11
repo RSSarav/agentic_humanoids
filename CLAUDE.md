@@ -30,7 +30,7 @@ All APIs return structured errors (`ErrorCode` in `src/agentic_humanoids/common/
 
 | Path | Contents |
 |---|---|
-| `src/agentic_humanoids/<module>/` | one package per module, each with a `README.md`: `common`, `schemas`, `skills`, `frames`, `adapter`, `motiongen` (+ `ik/`, `service/`), `tracking`, `sim`, `render`, `perception`, `agent`, `orchestrator`, `eval`, `deploy`, `real` |
+| `src/agentic_humanoids/<module>/` | one package per module, each with a `README.md`: `common`, `schemas`, `skills`, `frames`, `adapter`, `motiongen` (+ `ik/`, `service/`), `tracking`, `sim`, `render`, `perception`, `agent`, `orchestrator`, `eval`, `deploy`, `real`, `library` (skill-library code; catalogue in `library/`), `taskloop` (generic task loop for any typed task) |
 | `services/motiongen_server/` | API-1 HTTP service |
 | `configs/` | all tunable numbers (YAML, validated by pydantic models); never inline constants |
 | `schemas/json/` | JSON-schema goldens (regenerate with `scripts/tools/export_json_schemas.py`) |

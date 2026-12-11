@@ -6,7 +6,8 @@ which arguments (and whether it is a retry), which skill API-2 ran, which percep
 what the detectors decided, the pipeline stages of each skill call (``skill_stage``: perception, segmentation, 3D
 localization, DreamControl generation, IK refinement, SONIC tracking, grasp, verification; numbers and optional pictures),
 every sensor the agent's tools read (``sensor_call``: the camera image with the boxes / masks / points the perception
-produced, drawn by the UI; non-image sensors as values) and how the task ended. Low-level robot state is *not* in this stream; it goes to
+produced, drawn by the UI; non-image sensors as values), the typed-task loop's plan graph and the stages of every
+attempt of each of its nodes (``plan_graph`` / ``plan_stage``, the UI's Plan panel) and how the task ended. Low-level robot state is *not* in this stream; it goes to
 ``state.jsonl`` (:class:`agentic_humanoids.common.events.StateSampler`).
 
 Every event is one JSON line and carries the envelope ``{kind, run_id, seq, t_wall, t_sim, video_frame, call_id}``:
@@ -26,7 +27,7 @@ Example:
     >>> type(ev).__name__, ev.t_sim, ev.thinking
     ('AgentText', None, None)
     >>> sorted(EVENT_KINDS)[:4]
-    ['agent_prompt', 'agent_text', 'detector_status', 'error']
+    ['agent_prompt', 'agent_text', 'approval_request', 'approval_result']
 """
 
 from __future__ import annotations
@@ -40,8 +41,8 @@ from agentic_humanoids.schemas.base import AHModel
 __all__ = ["UI_EVENTS_VERSION", "EventBase", "SessionState", "UserMessage", "AgentPrompt", "PromptMessage", "AgentText",
            "ToolCallStart",
            "ToolCallResult", "SkillStart", "SkillResult", "PerceptionResult", "PerceivedObject", "GenerationStatus",
-           "MotionProgress", "SkillStage", "StageImage", "STAGES", "SensorCall", "SensorMedia", "SensorOverlay", "OVERLAY_TYPES", "DetectorStatus", "VideoEvent", "TaskComplete",
-           "ErrorEvent", "UIEvent", "EVENT_KINDS",
+           "MotionProgress", "SkillStage", "StageImage", "STAGES", "SensorCall", "SensorMedia", "SensorOverlay", "OVERLAY_TYPES", "DetectorStatus", "VideoEvent", "ApprovalRequest", "ApprovalResult", "TaskComplete",
+           "ErrorEvent", "PlanGraph", "PlanUse", "PlanStage", "PLAN_STAGE_STATUSES", "UIEvent", "EVENT_KINDS",
            "parse_event", "ui_event_adapter", "ui_events_json_schema"]  # fmt: skip
 
 #: version of the event schema (bump on a breaking field change)
@@ -539,6 +540,44 @@ class TaskComplete(EventBase):
     grasp_mode: str | None = None
 
 
+class ApprovalRequest(EventBase):
+    """Approval mode: the run is paused before an execution step until the user approves or rejects it in the page.
+
+    ``approval_id`` names the request (the page answers ``POST /api/approval/<id>``); ``tool`` / ``args`` = the call
+    about to run, ``summary`` one line, ``details`` what the user should see (plan text, target, DreamControl prompt,
+    sim-gate result, ...).
+
+    Example:
+        >>> ApprovalRequest(run_id="r", seq=0, t_wall=0.0, approval_id="a1", tool="press_button_stand",
+        ...                 args={"object_id": "box_1"}, summary="press box_1").kind
+        'approval_request'
+    """
+
+    kind: Literal["approval_request"] = "approval_request"
+    approval_id: str
+    tool: str
+    args: dict[str, Any] = Field(default_factory=dict)
+    summary: str = ""
+    details: dict[str, Any] = Field(default_factory=dict)
+
+
+class ApprovalResult(EventBase):
+    """The answer to an :class:`ApprovalRequest`: ``decision`` ``approved`` / ``rejected``, ``by`` ``user`` or
+    ``approval off`` (the mode was switched off while it waited), the user's ``note``.
+
+    Example:
+        >>> ApprovalResult(run_id="r", seq=1, t_wall=0.0, approval_id="a1", decision="rejected", by="user", note="wrong box").decision
+        'rejected'
+    """
+
+    kind: Literal["approval_result"] = "approval_result"
+    approval_id: str
+    decision: Literal["approved", "rejected"]
+    by: str = "user"
+    note: str | None = None
+    wait_s: float | None = Field(default=None, ge=0.0)
+
+
 class ErrorEvent(EventBase):
     """An error outside a tool result (provider failure, a reply without a tool call, an episode crash).
 
@@ -553,9 +592,83 @@ class ErrorEvent(EventBase):
     recoverable: bool
 
 
+class PlanGraph(EventBase):
+    """Task loop (``taskloop``): the subtask graph Claude declared (R1 GaP ``plan_graph`` tool) or a revision of it,
+    for the UI's Plan panel. ``graph`` = ``TaskGraph.model_dump()`` (``task``, ``nodes`` with ``id`` / ``tool`` /
+    ``inputs`` / ``gate`` / ``after`` / ``recovery``, ``version``, ``revisions``); ``version`` repeats
+    ``graph["version"]``; ``reason`` why this revision was made (empty for version 1); ``accepted`` False when the static
+    check refused it (``issues`` = the findings as text). Emit with :func:`agentic_humanoids.taskloop.trace.emit_plan`.
+
+    Example:
+        >>> e = PlanGraph(run_id="r", seq=0, t_wall=0.0, version=1, graph={"task": "pick the cup", "nodes": []})
+        >>> e.kind, e.accepted, e.issues
+        ('plan_graph', True, [])
+    """
+
+    kind: Literal["plan_graph"] = "plan_graph"
+    graph: dict[str, Any]
+    version: int = Field(default=1, ge=1)
+    reason: str = ""
+    accepted: bool = True
+    issues: list[str] = Field(default_factory=list)
+
+
+class PlanUse(AHModel):
+    """What did the work in a plan stage (a "uses" chip in the Plan panel): ``k`` the component (``agent`` Claude,
+    ``perc`` perception, ``dc`` DreamControl, ``sonic`` SONIC policy / planner, ``ours`` our code, ``user`` the
+    person at the approval card, ``hand`` the Inspire hand, ``sim`` a simulator), ``t`` how exactly (one sentence).
+
+    Example:
+        >>> PlanUse(k="dc", t="NEW: DreamControl diffusion, 4 candidates").k
+        'dc'
+    """
+
+    k: str = Field(pattern=r"^[a-z_]{1,16}$")
+    t: str = ""
+
+
+#: the statuses of a plan stage (``PlanStage.status``): the Plan panel's colours
+PLAN_STAGE_STATUSES = ("running", "pending", "ok", "warn", "fail", "skip")
+
+
+class PlanStage(EventBase):
+    """Task loop: one stage of one attempt of one plan-graph node (``node_id``), for the UI's Plan panel. ``stage``
+    names it (``locate``, ``explore``, ``feasibility``, ``generate``, ``ik``, ``export``, ``approval``, ``stream``,
+    ``hand``, ``monitor``, ``verify``, ``ask``, ...; :data:`agentic_humanoids.ui.plan_view.PLAN_STAGES`; another name is
+    shown as given); emit it ``running`` when it starts and again with its end status (``ok`` / ``warn`` / ``fail`` /
+    ``skip``; ``pending`` = waiting on the user). ``numbers`` are the measured values (the panel shows them on click and
+    words a few: ``norm_m`` + ``decision`` of a verify, ``source`` + ``candidates`` + ``gen_s`` of a generate, ...);
+    ``uses`` what did the work; ``why`` / ``changed`` on the first stage of a retry: the failure that caused it and
+    what this attempt changes (R12); ``approval_id`` ties an ``approval`` stage to its approval card. Emit with
+    :func:`agentic_humanoids.taskloop.trace.emit_stage`.
+
+    Example:
+        >>> e = PlanStage(run_id="r", seq=3, t_wall=0.0, node_id="reach", attempt=2, stage="ik", status="ok",
+        ...               numbers={"shift_m": 0.061}, uses=[{"k": "ours", "t": "PyRoki IK at the Inspire palm point"}],
+        ...               why="C2_pregrasp ik_correct", changed="IK correction 6.1 cm")
+        >>> e.kind, e.uses[0].k, e.approval_id
+        ('plan_stage', 'ours', None)
+    """
+
+    kind: Literal["plan_stage"] = "plan_stage"
+    node_id: str = Field(min_length=1, max_length=64)
+    attempt: int = Field(default=1, ge=1)
+    stage: str = Field(pattern=r"^[a-z][a-z0-9_]{0,31}$")
+    status: Literal[PLAN_STAGE_STATUSES]  # type: ignore[valid-type]
+    tool: str | None = None
+    label: str = ""
+    sub: str = ""
+    uses: list[PlanUse] = Field(default_factory=list)
+    numbers: dict[str, Any] = Field(default_factory=dict)
+    why: str | None = None
+    changed: str | None = None
+    approval_id: str | None = None
+
+
 UIEvent = Annotated[
     Union[SessionState, UserMessage, AgentPrompt, AgentText, ToolCallStart, ToolCallResult, SkillStart, SkillResult, PerceptionResult,
-          SkillStage, SensorCall, GenerationStatus, MotionProgress, DetectorStatus, VideoEvent, TaskComplete, ErrorEvent],
+          SkillStage, SensorCall, GenerationStatus, MotionProgress, DetectorStatus, VideoEvent, ApprovalRequest, ApprovalResult,
+          TaskComplete, ErrorEvent, PlanGraph, PlanStage],
     Field(discriminator="kind"),
 ]  # fmt: skip
 
@@ -563,7 +676,8 @@ UIEvent = Annotated[
 EVENT_KINDS: dict[str, type[EventBase]] = {
     c.model_fields["kind"].default: c
     for c in (SessionState, UserMessage, AgentPrompt, AgentText, ToolCallStart, ToolCallResult, SkillStart, SkillResult, PerceptionResult,
-              SkillStage, SensorCall, GenerationStatus, MotionProgress, DetectorStatus, VideoEvent, TaskComplete, ErrorEvent)
+              SkillStage, SensorCall, GenerationStatus, MotionProgress, DetectorStatus, VideoEvent, ApprovalRequest, ApprovalResult,
+              TaskComplete, ErrorEvent, PlanGraph, PlanStage)
 }  # fmt: skip
 
 _ADAPTER: TypeAdapter | None = None

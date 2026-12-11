@@ -1,0 +1,38 @@
+# Quick-action buttons of the live real-G1 page (python -m agentic_humanoids.ui --real; src/agentic_humanoids/real/quick_actions.py).
+# Each button posts into the chat like a typed command and runs scripts/real/ui_run.py --action <name>:
+# the action (a joint motion: built + export checks, refused if they fail) -> approval card (approval mode) -> robot,
+# exactly like a planned step. No sim gate: the optional MuJoCo sim check is off by default and advisory.
+#
+# kind controller_start: the existing "scripts/real/g1_task.sh start" (WALK=1 controller: start control, the robot goes to
+#   the policy's standing pose; Init's stand step over the run's ssh link): no reference motion exists, so the sim
+#   gate has nothing to check (the card says so). Its approval card is shown WHATEVER the approval mode (moves_robot:
+#   an explicit Approve even with approval mode off); started only with ui_run.py --execute stream (configs/ui.yaml
+#   real.execute), never with push / none. No "yes" is piped into g1_task.sh: the card is the only confirmation.
+# kind joint_motion: a short joint-space reference from the bank stance (real.capture.dc_stance_q29) to the listed
+#   joint targets (radians, MuJoCo/SDK joint names; every other joint stays at the stance), min-jerk ramp, then held;
+#   exported and checked like a press (real.executor.export_checked: joint limits / speed / gantry checks), approved,
+#   pushed and streamed by g1_task.sh push / stream. The targets below are a first guess (opt in to the sim check to see it).
+config_version: 1
+actions:
+  stand:
+    label: "Stand"
+    kind: controller_start
+    text: "stand (start the WALK=1 controller: the robot goes to the policy's standing pose)"
+  raise_right_arm:
+    label: "Raise right arm"
+    kind: joint_motion
+    text: "raise the right arm forward and up to a fixed safe pose, then hold it"
+    fps: 50.0
+    pelvis_height_m: 0.78         # stance pelvis height of the reference (soles at z = 0)
+    settle_s: 0.5                 # stance held first (the deploy blends into the reference)
+    ramp_s: 2.5                   # min-jerk ramp stance -> targets
+    hold_s: 3.0                   # targets held at the end
+    return_s: 0.0                 # > 0: ramp back to the stance after the hold
+    joints:                       # radians; G1: shoulder pitch < 0 = forward/up, roll < 0 = right arm away from the body
+      right_shoulder_pitch_joint: -1.40
+      right_shoulder_roll_joint: -0.20
+      right_shoulder_yaw_joint: 0.0
+      right_elbow_joint: 0.30
+      right_wrist_roll_joint: 0.0
+      right_wrist_pitch_joint: 0.0
+      right_wrist_yaw_joint: 0.0

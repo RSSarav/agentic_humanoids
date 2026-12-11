@@ -1023,4 +1023,5 @@ def test_plan_of_a_hand_only_plan_skips_the_sim_gate(box):
     assert res.returncode == 0 and "sim gate" not in res.stdout, res.stdout + res.stderr
     box.plan("r2", "press_stand", None)
     res = box.run("plan", "r2", "touch the box")
-    assert "== sim gate" in res.stdout and res.returncode == 1            # a motion plan still goes to the gate (absent here)
+    # a motion plan still runs the (opted-in) sim check, absent here: advisory, reported, never refuses the plan
+    assert "== sim gate" in res.stdout and "SIM CHECK did not pass (advisory" in res.stdout and res.returncode == 0

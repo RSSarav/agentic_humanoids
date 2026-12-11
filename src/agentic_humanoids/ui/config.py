@@ -1,4 +1,4 @@
-"""UI server settings: the ``server``, ``replay``, ``live``, ``canvas``, ``harness`` and ``skills`` blocks of
+"""UI server settings: the ``server``, ``replay``, ``live``, ``canvas``, ``harness``, ``skills``, ``sim3d`` and ``plan`` blocks of
 ``configs/ui.yaml`` (M8 replay, M9 live, harness: the chat page that starts a sort run).
 
 The ``video`` block of the same file belongs to ``sim.cameras`` and the ``events`` block to ``common.events``; this
@@ -14,12 +14,15 @@ Example:
 
 from __future__ import annotations
 
+from typing import Literal
+
 from pydantic import Field, model_validator
 
+from agentic_humanoids.real.bringup_config import BringupConfig
 from agentic_humanoids.schemas.base import AHModel
 
-__all__ = ["ServerConfig", "ReplayConfig", "LiveConfig", "CanvasConfig", "HarnessConfig", "SkillKind", "ToolLabel",
-           "SkillsConfig", "UIConfig", "load_ui_config"]
+__all__ = ["ServerConfig", "ReplayConfig", "LiveConfig", "CanvasConfig", "HarnessConfig", "RealUIConfig", "RealAskConfig", "SkillKind", "ToolLabel",
+           "SkillsConfig", "PlanConfig", "UIConfig", "load_ui_config"]
 
 
 class ServerConfig(AHModel):
@@ -36,6 +39,7 @@ class ServerConfig(AHModel):
     video_order: list[str] = Field(default_factory=lambda: ["composite", "world_camera"])
     frame_jpeg_quality: int = Field(default=85, ge=1, le=100)
     frame_max_age_s: int = Field(default=3600, ge=0)
+    shutdown_grace_s: float = Field(default=3.0, gt=0.0, le=60.0, allow_inf_nan=False)
 
 
 class ReplayConfig(AHModel):
@@ -147,6 +151,67 @@ class HarnessConfig(AHModel):
         return self
 
 
+class RealAskConfig(AHModel):
+    """``real.ask``: perception questions on the head camera (``real.ask``; primitives in
+    ``library/perception.yaml``).
+
+    Example:
+        >>> a = RealAskConfig(); a.grounder, a.preload, a.sensor_cards
+        ('owlv2', True, ['imu', 'joint_encoders'])
+    """
+
+    enabled: bool = True
+    grounder: Literal["owlv2", "grounding_dino", "hsv"] = "owlv2"
+    preload: bool = True
+    hf_offline: bool = False
+    device: str = "cuda"
+    sensor_cards: list[str] = Field(default_factory=lambda: ["imu", "joint_encoders"])
+
+
+class RealUIConfig(AHModel):
+    """``real`` block: the live real-G1 page (``--real``; :mod:`agentic_humanoids.ui.real_launcher`).
+
+    Example:
+        >>> r = RealUIConfig(); r.script, r.execute, r.camera_fps, r.runs_subdir, r.ask.grounder, r.bringup.tmux_session
+        ('scripts/real/ui_run.py', 'push', 5.0, 'runs/real', 'owlv2', 'ah_sonic')
+    """
+
+    python: str = ""
+    script: str = "scripts/real/ui_run.py"
+    runs_subdir: str = "runs/real"
+    run_prefix: str = "ui_"
+    execute: Literal["none", "push", "stream"] = "push"
+    sim_gate: bool = False  # advisory sim check per run (header toggle); never blocks
+    approval_default: bool = True
+    extra_args: list[str] = Field(default_factory=list)
+    camera_fps: float = Field(default=5.0, gt=0.0, le=30.0, allow_inf_nan=False)
+    camera_jpeg_quality: int = Field(default=80, ge=1, le=100)
+    camera_stale_s: float = Field(default=5.0, gt=0.0, allow_inf_nan=False)
+    dry_run_frames: str = ""
+    stop_grace_s: float = Field(default=10.0, ge=0.0, allow_inf_nan=False)
+    max_instruction_chars: int = Field(default=500, ge=1)
+    example: str = "touch the orange box"
+    init_on_switch: bool = True
+    ask: RealAskConfig = Field(default_factory=RealAskConfig)
+    bringup: BringupConfig = Field(default_factory=BringupConfig)
+
+    @model_validator(mode="after")
+    def _cleanup_before_kill(self) -> "RealUIConfig":
+        """A stopped run must finish its clean-up (``bringup.cancel_cleanup_s``) before Stop's SIGKILL (``stop_grace_s``).
+
+        Example:
+            >>> try:
+            ...     RealUIConfig(stop_grace_s=4.0)
+            ... except ValueError as e:
+            ...     print("cancel_cleanup_s (5 s) must be below real.stop_grace_s (4 s)" in str(e))
+            True
+        """
+        if self.stop_grace_s > 0 and self.bringup.cancel_cleanup_s >= self.stop_grace_s:
+            raise ValueError(f"real.bringup.cancel_cleanup_s ({self.bringup.cancel_cleanup_s:g} s) must be below real.stop_grace_s "
+                             f"({self.stop_grace_s:g} s): a stopped run is SIGKILLed after stop_grace_s")  # fmt: skip
+        return self
+
+
 class SkillKind(AHModel):
     """One kind of skill as the page names it (``label``) and what does the work (``how``).
 
@@ -199,6 +264,20 @@ class SkillsConfig(AHModel):
         return None if t is None else " + ".join(self.kinds[k].label for k in t.kinds)
 
 
+class PlanConfig(AHModel):
+    """``plan`` block: the Plan panel of a typed-task run (``ui.plan_view``, ``GET /api/run/<run>/plan``).
+
+    Example:
+        >>> PlanConfig().max_events, PlanConfig().refresh_ms
+        (20000, 400)
+    """
+
+    max_events: int = Field(default=20000, ge=1)  # plan-relevant events kept per run (newest; graphs always)
+    max_gate_rows: int = Field(default=5000, ge=1)  # gate_verdicts.jsonl rows kept (newest)
+    cache_runs: int = Field(default=8, ge=1)  # run folders whose parsed files the server keeps (by size + mtime)
+    refresh_ms: int = Field(default=400, ge=50)  # the page refetches the plan at most this often while events arrive
+
+
 class UIConfig(AHModel):
     """The UI server's part of ``configs/ui.yaml``.
 
@@ -212,12 +291,14 @@ class UIConfig(AHModel):
     live: LiveConfig = Field(default_factory=LiveConfig)
     canvas: CanvasConfig = Field(default_factory=CanvasConfig)
     harness: HarnessConfig = Field(default_factory=HarnessConfig)
+    real: RealUIConfig = Field(default_factory=RealUIConfig)
     skills: SkillsConfig = Field(default_factory=SkillsConfig)
     sim3d: Sim3DConfig = Field(default_factory=Sim3DConfig)
+    plan: PlanConfig = Field(default_factory=PlanConfig)
 
 
 def load_ui_config(overrides: list[str] | None = None) -> UIConfig:
-    """Validated ``server`` / ``replay`` / ``live`` / ``canvas`` / ``harness`` / ``skills`` / ``sim3d`` blocks of ``configs/ui.yaml``
+    """Validated ``server`` / ``replay`` / ``live`` / ``canvas`` / ``harness`` / ``skills`` / ``sim3d`` / ``plan`` blocks of ``configs/ui.yaml``
     (overrides like ``replay.speed=0``).
 
     Example:
@@ -227,4 +308,4 @@ def load_ui_config(overrides: list[str] | None = None) -> UIConfig:
     from agentic_humanoids.common.config import load_config_dict
 
     raw = load_config_dict("ui", overrides)
-    return UIConfig(**{k: raw.get(k) or {} for k in ("server", "replay", "live", "canvas", "harness", "skills", "sim3d")})
+    return UIConfig(**{k: raw.get(k) or {} for k in ("server", "replay", "live", "canvas", "harness", "real", "skills", "sim3d", "plan")})

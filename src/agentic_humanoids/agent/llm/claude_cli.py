@@ -200,10 +200,12 @@ class ClaudeCliProvider:
                            "text": text, **(metadata or {})})  # fmt: skip
         return LLMResponse(tool_calls=calls, text=text, usage=usage, latency_s=latency, model=used_model, raw=raw)
 
-    def ask_image(self, png: bytes, question: str, system: str | None = None) -> dict[str, Any]:
+    def ask_image(self, png: bytes, question: str, system: str | None = None, schema: dict[str, Any] | None = None) -> dict[str, Any]:
         """P1 ``inspect``: one ``claude -p`` call with the PNG as a base64 image content block (``--input-format
         stream-json``) and a yes / no / unsure answer (``INSPECT_SCHEMA``). Returns ``{"answer", "reason", "model",
-        "cost_usd", "latency_s"}``; failures are typed like :meth:`complete`.
+        "cost_usd", "latency_s"}``; failures are typed like :meth:`complete`. With ``schema`` (any JSON schema; the live
+        UI's perception questions, ``real.ask``) the reply follows it and is returned as is, plus ``model``,
+        ``cost_usd`` and ``latency_s``.
 
         Example (a stub runner stands in for the ``claude`` binary):
             >>> import json
@@ -213,6 +215,9 @@ class ClaudeCliProvider:
             >>> p = ClaudeCliProvider(runner=lambda cmd, **kw: NS(returncode=0, stdout=json.dumps(line), stderr=""))
             >>> r = p.ask_image(b"\\x89PNG", "is it inside?"); r["answer"], r["model"]
             ('yes', 'claude-x')
+            >>> line["structured_output"] = {"intent": "question", "phrases": ["cup"]}
+            >>> p.ask_image(b"\\x89PNG", "a cup?", schema={"type": "object"})["phrases"]
+            ['cup']
         """
         import base64
 
@@ -223,7 +228,7 @@ class ClaudeCliProvider:
                             "visible with yes, no or unsure and one short reason. Never give coordinates.")
         cmd = [exe, *rest, "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--tools", "",
                "--strict-mcp-config", "--setting-sources", "", "--no-session-persistence", "--system-prompt", sysmsg,
-               "--json-schema", json.dumps(INSPECT_SCHEMA)]  # fmt: skip
+               "--json-schema", json.dumps(schema or INSPECT_SCHEMA)]  # fmt: skip
         if self.model:
             cmd += ["--model", self.model]
         msg = {"type": "user", "message": {"role": "user", "content": [
@@ -256,5 +261,7 @@ class ClaudeCliProvider:
         model = next(iter(res.get("modelUsage") or {}), None) or self.model or "claude_cli"
         self.calls.append({"provider": self.name, "model": model, "kind": "inspect", "latency_s": round(time.time() - t0, 2),
                            "cost_usd": res.get("total_cost_usd"), "question": question[:200], "answer": ans})  # fmt: skip
+        if schema is not None:
+            return dict(ans) | {"model": model, "cost_usd": res.get("total_cost_usd"), "latency_s": round(time.time() - t0, 2)}
         return {"answer": str(ans.get("answer", "unsure")), "reason": str(ans.get("reason", "")), "model": model,
                 "cost_usd": res.get("total_cost_usd"), "latency_s": round(time.time() - t0, 2)}

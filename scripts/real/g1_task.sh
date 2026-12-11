@@ -1,19 +1,19 @@
 #!/usr/bin/env bash
-# Workstation orchestrator for the real G1: language instruction -> capture (robot) -> plan + sim gate (planning
+# Workstation orchestrator for the real G1: language instruction -> capture (robot) -> plan [+ advisory sim check, off by default] (planning
 # machine with an NVIDIA GPU) -> reference folder on the robot. It NEVER starts the controller: the last step prints the command you run yourself
 # on the robot (gantry, E-stop in hand). Full walkthrough: docs/real_robot.md.
 #
 #   scripts/real/g1_task.sh check                       # reachability + everything each machine needs
 #   scripts/real/g1_task.sh setup                       # sync repo to the server, build the bank, install robot tools
 #   scripts/real/g1_task.sh capture [run]               # robot: RGB-D + lowstate -> server + runs/real/<run>/ here
-#   scripts/real/g1_task.sh plan <run> "<instruction>"  # server: API-3 -> API-1 bank_only -> export -> sim gate
+#   scripts/real/g1_task.sh plan <run> "<instruction>"  # server: API-3 -> API-1 bank_only -> export -> [sim check: off by default, advisory]
 #   scripts/real/g1_task.sh push <run>                  # copy the checked folder to the robot, print the run command
 #   scripts/real/g1_task.sh go "<instruction>"          # capture + plan + push in one go
 #   scripts/real/g1_task.sh synthetic "<instruction>"   # plan + gate on a rendered test scene (no robot needed)
-#   AH_SKIP_GATE=1 scripts/real/g1_task.sh go "..."     # any command without the sim gate (plan skips it, push allows it)
+#   AH_SKIP_GATE=1 scripts/real/g1_task.sh go "..."     # any command without the sim check (off by default; advisory when on)
 #   scripts/real/g1_task.sh review <run> [robot_log_dir] # after a run on the robot: fetch its logs, check the press
 #   scripts/real/g1_task.sh view <run>                  # (re)build runs/real/<run>/viewer.html here (plan/review do it too)
-#   scripts/real/g1_task.sh stream <run>                # play a pushed plan in a running STREAM=1 controller (from the stand)
+#   scripts/real/g1_task.sh stream <run>                # play a pushed plan in a running STREAM=1 (or WALK=1: --manager) controller
 # Walking (controller started with WALK=1 bash run_real.sh; docs/real_robot.md "Walking"):
 #   scripts/real/g1_task.sh start                       # start the WALK=1 controller over ZMQ (it stands; replaces "]")
 #   AH_WALK=1 scripts/real/g1_task.sh go "<instruction>" # plan with walk_to allowed (out-of-reach object: walk first)
@@ -107,7 +107,7 @@ cmd_setup() {
   fi
   echo "== robot tools -> $AH_ROBOT:$TOOLS"
   robot "mkdir -p $TOOLS $AH_ROBOT_DIR/logs/ah_capture"
-  "${SCP[@]}" "$HERE"/robot/capture.sh "$HERE"/robot/capture_lowstate.py "$HERE"/robot/capture_rgbd.py \
+  "${SCP[@]}" "$HERE"/robot/capture.sh "$HERE"/robot/capture_lowstate.py "$HERE"/robot/lowstate_stream.py "$HERE"/robot/capture_rgbd.py \
               "$HERE"/robot/cam_stream.py "$HERE"/robot/stream_motion.py "$HERE"/robot/sonic_planner.py "$REPO"/src/agentic_humanoids/real/leg_odometry.py "$REPO"/src/agentic_humanoids/real/gripper.py "$HERE"/deploy_patches/*.py "$HERE"/deploy_patches/apply_all.sh "$AH_ROBOT:$TOOLS/"
   "${SCP[@]}" "$HERE"/robot/inspire_hand.py "$HERE"/robot/hand_run.py "$HERE"/robot/hand_skill.py "$AH_ROBOT:$TOOLS/"  # hands (g1_hands.sh)
   if robot "test -f $AH_ROBOT_DIR/run_real.sh"; then
@@ -127,6 +127,19 @@ cmd_capture() {
   "${SCP[@]}" -3 "$AH_ROBOT:$rdir/rgbd.npz" "$AH_ROBOT:$rdir/lowstate.npz" "$(sv "$AH_SERVER_REPO/runs/real/$run/")"
   mkdir -p "$REPO/runs/real/$run"
   fetch "$AH_SERVER_REPO/runs/real/$run/rgbd.npz" "$AH_SERVER_REPO/runs/real/$run/lowstate.npz" "$REPO/runs/real/$run/"
+  echo "RUN $run"
+}
+
+cmd_capture_lowstate() {  # rt/lowstate only (the RGB-D frame comes from rs_stream_server.py; scripts/real/ui_run.py)
+  local run="${1:?run}" rdir="$AH_ROBOT_DIR/logs/ah_capture/${1}"
+  echo "== lowstate on the robot -> $rdir/lowstate.npz (read-only)"
+  robot "mkdir -p $rdir && CYCLONEDDS_HOME=$AH_ROBOT_CYCLONEDDS_HOME $AH_ROBOT_SIM_PY $TOOLS/capture_lowstate.py $AH_ROBOT_IFACE $rdir/lowstate.npz"
+  mkdir -p "$REPO/runs/real/$run"
+  "${SCP[@]}" "$AH_ROBOT:$rdir/lowstate.npz" "$REPO/runs/real/$run/"
+  if [ $SAME != 1 ]; then
+    server "mkdir -p $AH_SERVER_REPO/runs/real/$run"
+    "${SCP[@]}" "$REPO/runs/real/$run/lowstate.npz" "$REPO/runs/real/$run/rgbd.npz" "$(sv "$AH_SERVER_REPO/runs/real/$run/")" 2>/dev/null || true
+  fi
   echo "RUN $run"
 }
 
@@ -165,7 +178,8 @@ cmd_plan() {
     server "cd $AH_SERVER_REPO && AH_SIM_STREAM=${AH_SIM_STREAM:-1} bash scripts/real/sim_gate.sh runs/real/$run/$ps" | grep -vE "^\s*$" | tail -5 || rc=$?
     fetch "$AH_SERVER_REPO/runs/real/$run/$ps/sim_gate/gate.json" "$REPO/runs/real/$run/" 2>/dev/null || true
     cmd_view "$run"
-    [ $rc = 0 ] || { echo "GATE did not pass (runs/real/$run/gate.json): run the same plan command once more; twice: move the box"; return 1; }
+    # advisory (configs/real/g1_real.yaml sim_gate): reported, never refuses the plan; the operator decides
+    [ $rc = 0 ] || echo "SIM CHECK did not pass (advisory, runs/real/$run/gate.json): look at the viewer before you push / stream"
   else
     cmd_view "$run"
   fi
@@ -185,7 +199,7 @@ if not s.get('ready'):
     sys.exit('plan not ready: ' + '; '.join(s.get('errors') or s.get('robot_problems') or ['see summary.json']))
 g = Path('$src/sim_gate/gate.json')
 if load_real_config().sim_gate.enabled and '${AH_SKIP_GATE:-0}' != '1' and not (g.exists() and json.loads(g.read_text())['passed']):
-    sys.exit('sim gate did not pass: ' + (str(json.loads(g.read_text())['failures']) if g.exists() else 'not run'))
+    print('WARNING sim check (advisory) did not pass: ' + (str(json.loads(g.read_text())['failures']) if g.exists() else 'not run'))
 EOF"
   _push_hands "$run" "$src" || return 1  # a pick: its hand schedule goes to the robot first (g1_hands.sh)
   local name; name="$(server "ls $src/reference | head -1")"
@@ -218,7 +232,7 @@ EOF
 }
 
 _walk_mode() {  # the running controller takes ZMQ manager input (WALK=1 bash run_real.sh), else explain and fail
-  robot "ps -C g1_deploy_onnx_ -o args= | grep -q -- '--input-type zmq_manager'" && return 0
+  robot "ps -C g1_deploy_onnx_ -o args= | grep -q -- '--input-type zmq_manager'" </dev/null && return 0  # </dev/null: keep stdin for a later yes prompt
   echo "the controller on the robot is not in walk mode (it was not started with WALK=1): walk commands would be ignored."
   echo "On the robot: Ctrl-C the controller (gantry holding), then: cd $AH_ROBOT_DIR && WALK=1 bash run_real.sh"
   return 1
@@ -242,7 +256,7 @@ cmd_gripper() {  # Inspire hands as parallel jaws (real.gripper); open/close/wid
 }
 
 cmd_start() {  # WALK=1 controller (--input-type zmq_manager): start control over ZMQ; the robot stands (planner IDLE)
-  robot "pgrep -x g1_deploy_onnx_ >/dev/null" || { echo "no controller running on the robot (WALK=1 bash run_real.sh)"; return 1; }
+  robot "pgrep -x g1_deploy_onnx_ >/dev/null" </dev/null || { echo "no controller running on the robot (WALK=1 bash run_real.sh)"; return 1; }
   _walk_mode || return 1
   read -r -p "Start the WALK=1 controller (the robot goes to standing under the policy, like ]). E-stop in hand? Type 'yes': " ok
   [ "$ok" = "yes" ] || { echo "not started"; return 1; }
@@ -254,8 +268,8 @@ cmd_run() {  # WALK=1 controller: walk (if planned) -> capture + plan again from
   local dst="$AH_ROBOT_DEPLOY_DIR/reference/ah_$run" wdir="$AH_ROBOT_DIR/logs/ah_walk/$run" name walks
   if _hand_only_run "$run"; then _run_hand_steps "$run"; return; fi  # hand steps and no motion (g1_hands.sh)
   robot "pgrep -x g1_deploy_onnx_ >/dev/null" || { echo "no controller running (WALK=1 bash run_real.sh, then g1_task.sh start)"; return 1; }
-  name="$(robot "ls $dst 2>/dev/null | head -1")"
-  walks="$(robot "ls $wdir/step*.json 2>/dev/null" || true)"  # walk plans only (odom.json is the last walk's log)
+  name="$(robot "ls $dst 2>/dev/null | head -1" </dev/null)"
+  walks="$(robot "ls $wdir/step*.json 2>/dev/null" </dev/null || true)"  # walk plans only (odom.json is the last walk's log)
   if [ -z "$walks" ]; then
     [ -n "$name" ] || { echo "no $dst on the robot (run: scripts/real/g1_task.sh push $run)"; return 1; }
     echo "== no walk in plan $run: streaming the press from where the robot stands"
@@ -287,15 +301,18 @@ cmd_run() {  # WALK=1 controller: walk (if planned) -> capture + plan again from
   cmd_capture "$new" && AH_WALK=1 cmd_plan "$new" "$instr" && cmd_push "$new" && AH_RUN_DEPTH=$((depth + 1)) cmd_run "$new"
 }
 
-cmd_stream() {  # play a pushed plan in the running STREAM=1 controller: it starts from the stand at once
-  local run="${1:?run}" dst="$AH_ROBOT_DEPLOY_DIR/reference/ah_${1}" name
+cmd_stream() {  # play a pushed plan in the running controller from where it stands: STREAM=1, or WALK=1 (the UI's Init) via --manager
+  local run="${1:?run}" dst="$AH_ROBOT_DEPLOY_DIR/reference/ah_${1}" name mgr=""
   if _hand_only_run "$run"; then _run_hand_steps "$run"; return; fi  # hand steps and no motion (g1_hands.sh)
-  name="$(robot "ls $dst 2>/dev/null | head -1")"
+  name="$(robot "ls $dst 2>/dev/null | head -1" </dev/null)"
   [ -n "$name" ] || { echo "no $dst on the robot (run: scripts/real/g1_task.sh push $run)"; return 1; }
-  robot "pgrep -x g1_deploy_onnx_ >/dev/null" || { echo "no controller running on the robot (STREAM=1 bash run_real.sh)"; return 1; }
-  echo "== streaming $dst/$name into the running controller (Enter must have been pressed there: ZMQ STREAMING MODE: ENABLED)"
-  if _has_hands "$run"; then _pick_stream "$run" "$dst/$name --port ${AH_ROBOT_ZMQ_PORT:-5556}"; return; fi
-  _press_hand && robot "python3 $TOOLS/stream_motion.py $dst/$name --port ${AH_ROBOT_ZMQ_PORT:-5556}"
+  robot "pgrep -x g1_deploy_onnx_ >/dev/null" </dev/null || { echo "no controller running on the robot (STREAM=1 bash run_real.sh, or the UI's Init)"; return 1; }
+  # a WALK=1 controller (--input-type zmq_manager; the UI's Init starts one) takes the motion through the planner manager
+  robot "ps -C g1_deploy_onnx_ -o args= | grep -q -- '--input-type zmq_manager'" </dev/null && mgr=" --manager"
+  if [ -n "$mgr" ]; then echo "== streaming $dst/$name into the running WALK=1 controller (--manager; it must be standing: g1_task.sh start / Init)"
+  else echo "== streaming $dst/$name into the running controller (Enter must have been pressed there: ZMQ STREAMING MODE: ENABLED)"; fi
+  if _has_hands "$run"; then _pick_stream "$run" "$dst/$name --port ${AH_ROBOT_ZMQ_PORT:-5556}$mgr"; return; fi
+  _press_hand && robot "python3 $TOOLS/stream_motion.py $dst/$name --port ${AH_ROBOT_ZMQ_PORT:-5556}$mgr"
 }
 
 cmd_review() {
@@ -342,7 +359,7 @@ _ground_plan() {  # [--grasp X Y Z | --in-place] [--hold S] [--no-walk]  -> prin
   server "cd $AH_SERVER_REPO && $AH_PY -c 'import json, sys; sys.exit(0 if json.load(open(\"runs/real/$run/step1/plan.json\"))[\"ok\"] else 1)'" \
     || { echo "PLAN NOT READY: runs/real/$run/step1/plan.json (ik / safety)" >&2; return 1; }
   if [ "${AH_GROUND_GATE:-0}" = 1 ]; then  # opt-in: the full MuJoCo sim gate (needs an idle GPU on the planning machine)
-    server "cd $AH_SERVER_REPO && bash scripts/real/sim_gate.sh runs/real/$run/step1" >&2 || { echo "SIM GATE FAILED (runs/real/$run/step1/sim_gate)" >&2; return 1; }
+    server "cd $AH_SERVER_REPO && bash scripts/real/sim_gate.sh runs/real/$run/step1" >&2 || echo "SIM CHECK FAILED (advisory; runs/real/$run/step1/sim_gate)" >&2
   fi
   _ground_push "$run" >&2 || return 1
   echo "$run"
@@ -369,12 +386,12 @@ EOT
       local run="${1:?run}" wdir="$AH_ROBOT_DIR/logs/ah_ground/$1" dst="$AH_ROBOT_DEPLOY_DIR/reference/ah_$1" ok
       robot "pgrep -x g1_deploy_onnx_ >/dev/null" || { echo "no controller running (WALK=1 bash run_real.sh, then g1_task.sh start)"; return 1; }
       _walk_mode || return 1
-      robot "test -f $dst/ground_pick/joint_pos.csv" || { echo "no $dst/ground_pick on the robot (plan it: g1_task.sh ground plan ...)"; return 1; }
+      robot "test -f $dst/ground_pick/joint_pos.csv" </dev/null || { echo "no $dst/ground_pick on the robot (plan it: g1_task.sh ground plan ...)"; return 1; }
       local gt hold dur pz inplace gx gy gz wm; read -r gt hold dur pz inplace gx gy gz wm <<< "$(_ground_info "$run")"
       [ -n "$gt" ] || { echo "could not read runs/real/$run/step1/plan.json on the planning machine"; return 1; }
       server "cd $AH_SERVER_REPO && $AH_PY -c 'import json, sys; p = json.load(open(\"runs/real/$run/step1/plan.json\")); sys.exit(0 if p[\"ok\"] and (p[\"planted\"] or {}).get(\"balance\") else 1)'" \
         || { echo "plan $run was made before the balance fix (or did not pass): re-plan it (g1_task.sh ground plan ...)"; return 1; }
-      if robot "test -f $wdir/step0.json"; then
+      if robot "test -f $wdir/step0.json" </dev/null; then
         read -r -p "The robot is about to WALK $wm m. Gantry follows it / spotter on the harness, path clear, E-stop in hand? Type 'yes': " ok
         [ "$ok" = "yes" ] || { echo "not walking"; return 1; }
         robot "CYCLONEDDS_HOME=$AH_ROBOT_CYCLONEDDS_HOME $AH_ROBOT_SIM_PY $TOOLS/sonic_planner.py walk $wdir/step0.json --port $port --odom-iface $AH_ROBOT_IFACE --log $wdir/odom.json" \
@@ -413,6 +430,7 @@ case "${1:-}" in
   check) cmd_check ;;
   setup) cmd_setup ;;
   capture) shift; cmd_capture "$@" ;;
+  capture-lowstate) shift; cmd_capture_lowstate "$@" ;;
   plan) shift; cmd_plan "$@" ;;
   push) shift; cmd_push "$@" ;;
   review) shift; cmd_review "$@" ;;

@@ -14,6 +14,14 @@ Example:
     'runs/ui/live_sort/t200_sort_L0_s0'
     >>> parse_args(["--harness", "--set", "harness.gpus=[9]"]).harness
     True
+    >>> a = parse_args(["--real", "--dry-run"]); a.real, a.dry_run
+    (True, True)
+
+``--real`` serves the same chat page for the real G1 (one command on the Legion, docs/real_robot.md "Live UI"): each
+typed instruction runs ``scripts/real/ui_run.py`` here (capture -> perceive -> Claude -> API-1 -> sim gate -> push /
+stream, every step streamed to the chat), and a side panel shows the robot head camera continuously (MJPEG of
+``cam_stream.py`` on the robot, ``AH_ROBOT_CAM_URL`` in ``configs/real/hosts.env``). ``--real --dry-run``: no robot
+(recorded or synthetic frames; nothing sent).
 """
 
 from __future__ import annotations
@@ -34,6 +42,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     mode.add_argument("--replay", default=None, help="finished run folder holding events.jsonl (e.g. runs/ui/<run>)")
     mode.add_argument("--live", default=None, help="run folder an episode is writing now (may not exist yet)")
     mode.add_argument("--harness", action="store_true", help="chat page that starts a sort run (harness block of configs/ui.yaml)")
+    mode.add_argument("--real", action="store_true", help="chat page that runs the real G1 agent + live head camera (real block)")
+    ap.add_argument("--dry-run", action="store_true", help="with --real: no robot (recorded / synthetic frames, nothing sent)")
     ap.add_argument("--host", default=None, help="bind address (default server.host)")
     ap.add_argument("--port", type=int, default=None, help="port (default server.port)")
     ap.add_argument("--speed", type=float, default=None, help="replay speed (default replay.speed; 0 = instant)")
@@ -42,19 +52,54 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Load the run, print the URL, serve until interrupted; returns 2 when a replay's run folder is missing.
+    """Load the run, print the URL, serve until SIGINT / SIGTERM (exits within ``server.shutdown_grace_s`` even with a
+    page open: ``ui.server.serve``); returns 2 when a replay's run folder is missing.
 
     Example: ``main(["--replay", "runs/ui/sort_001"])`` serves http://127.0.0.1:8200 (blocks).
     """
     a = parse_args(argv)
     from agentic_humanoids.ui.config import load_ui_config
-    from agentic_humanoids.ui.server import create_app
+    from agentic_humanoids.ui.server import create_app, serve
 
     sets = list(a.set) + ([f"replay.speed={a.speed}"] if a.speed is not None else [])
     cfg = load_ui_config(sets)
     host, port = a.host or cfg.server.host, a.port or cfg.server.port
-    import uvicorn
 
+    if a.real:
+        from agentic_humanoids.real.ask import PerceptionService, grounder_for
+        from agentic_humanoids.real.config import load_hosts
+        from agentic_humanoids.real.head_camera import SwitchableHeadCamera, head_camera
+        from agentic_humanoids.ui.harness import Harness
+        from agentic_humanoids.ui.real_launcher import RealLauncher
+
+        rc = cfg.real
+        hosts = load_hosts()
+        url = hosts.get("AH_ROBOT_CAM_URL") or None
+        rs = (hosts.get("AH_ROBOT_RS_HOST", ""), int(hosts.get("AH_ROBOT_RS_PORT") or 5005))
+        frames = rc.dry_run_frames or None
+
+        def real_cam():
+            c = head_camera(False, url, frames, rc.camera_fps, rc.camera_jpeg_quality, rs=rs)
+            c.stale_s = rc.camera_stale_s
+            return c
+
+        cam = SwitchableHeadCamera(lambda: head_camera(True, url, frames, rc.camera_fps, rc.camera_jpeg_quality), real_cam, a.dry_run)
+        if not a.dry_run and cam.cur is None:
+            print(f"ui: {cam.error} (or start with --dry-run)", file=sys.stderr)
+            return 2
+        launcher = RealLauncher(rc, dry_run=a.dry_run)
+        launcher.camera, launcher.ui_url = cam, f"http://127.0.0.1:{port}"
+        perception = None
+        if rc.ask.enabled:  # the models load once here (rc.ask.preload: at start, in the background)
+            perception = PerceptionService(cam, grounder_for(rc.ask.grounder, offline=rc.ask.hf_offline, device=rc.ask.device))
+            if rc.ask.preload:
+                perception.preload()
+        app = create_app(cfg=cfg, harness=Harness(cfg, launcher), head_camera=cam, perception=perception)
+        print(f"ui: real G1 page ({'DRY RUN: no robot, ' + cam.describe()['source'] + ' frames' if a.dry_run else 'head camera ' + cam.describe()['source']}; "
+              f"after a ready plan: {'nothing sent' if a.dry_run else rc.execute}; perception {rc.ask.grounder if rc.ask.enabled else 'off'}"
+              f"{' (loading in the background)' if perception is not None and rc.ask.preload else ''}) at http://{host}:{port}", flush=True)  # fmt: skip
+        serve(app, host, port, cfg)
+        return 0
     if a.harness:
         from agentic_humanoids.ui.harness import Harness
         from agentic_humanoids.ui.launcher import JobLauncher
@@ -62,7 +107,7 @@ def main(argv: list[str] | None = None) -> int:
         app = create_app(cfg=cfg, harness=Harness(cfg, JobLauncher(cfg.harness)))
         hc = cfg.harness
         print(f"ui: harness ({hc.agent} sort runs on GPUs {hc.gpus}, task {hc.task}) at http://{host}:{port}", flush=True)
-        uvicorn.run(app, host=host, port=port, log_level="warning")
+        serve(app, host, port, cfg)
         return 0
     try:
         app = create_app(a.live or a.replay, cfg, live=a.live is not None)
@@ -78,7 +123,7 @@ def main(argv: list[str] | None = None) -> int:
     else:
         print(f"ui: replaying {run.run_id} ({len(run.events)} events, {len(run.videos)} videos"
               f"{', problems: ' + '; '.join(run.problems) if run.problems else ''}) at http://{host}:{port}", flush=True)
-    uvicorn.run(app, host=host, port=port, log_level="warning")
+    serve(app, host, port, cfg)
     return 0
 
 

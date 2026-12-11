@@ -1,0 +1,83 @@
+# Generic task loop for ANY typed task on the real G1 (src/agentic_humanoids/taskloop/, validated by
+# taskloop.config.TaskloopConfig). Claude orchestrates a fixed tool catalogue (locate / explore / dc_motion /
+# ik_correct / hand / walk / ask_user / done / report_infeasible) through a statically checked plan graph; code
+# enforces every limit below, the retries and the approvals. Every robot motion shows an approval card that is always
+# asked (moves_robot=True, never auto-approved). All numbers are starting proposals, NOT calibrated: calibrate them
+# from the gate log (gate_verdicts.jsonl, R13) before trusting them.
+config_version: 1
+
+tolerances:
+  position_m: 0.02            # palm-to-target error that counts as "there" (C2 pre-grasp pass)
+
+retries:                      # R12 retry guard (src/agentic_humanoids/taskloop/gates.py RetryGuard)
+  max_tries_per_gate: 3       # attempts of one gate on one node (the first try included)
+  identical_failures_escalate: 3   # this many identical failure codes on one gate in a row -> escalate to the user
+  max_replans: 3              # Claude-level plan-graph edits per task
+  wall_clock_s: 900.0         # whole task budget; past it the loop stops and reports
+
+hero:                         # R4 HERO error window (combined with the user's IK-vs-regenerate rule)
+  pass_m: 0.02                # |error| < pass_m: pass
+  shift_gain: 1.6             # goal shift = -gain x measured error (error = palm - palm goal, the palm goal being
+                              # target - approach x standoff; never palm - object centre)
+  ik_max_m: 0.10              # pass_m <= |error| < ik_max_m: own IK correction (motiongen/ik PyRoki, Inspire palm point)
+  abort_m: 0.15               # ik_max_m <= |error| <= abort_m: regenerate DreamControl with the shifted target;
+                              # |error| > abort_m: abort -> re-perceive and re-approach (regenerate from a new stance)
+
+standoff:                     # stop distance before the object (DCMotionSpec.standoff_m), from its measured extents
+  palm_clearance_m: 0.03      # standoff = half the object's depth along the approach + clearance + grasp extra
+  grasp_extra_m: {power: 0.0, pinch: 0.01, top: 0.0, touch: -0.02}
+  default_depth_m: 0.06       # used when the object's depth along the approach was not measured
+  min_m: 0.02
+  max_m: 0.25
+  claude_adjust_max_m: 0.05   # Claude may move the derived standoff by at most this much (either way), then clamped
+
+explore:                      # when the object is not found (0 retry -> 1 hypotheses -> 2 small moves -> 3 walk -> 4 ask)
+  retry_score_scale: 0.6      # step 0: detector threshold x this on the current frame
+  retry_methods: [colour]     # step 0: extra locate methods on the current frame
+  max_hypotheses: 4           # step 1: ranked likely locations Claude may give
+  max_moves: 8                # total explore moves per object
+  max_displacement_m: 2.0     # total base displacement of all explore moves per object
+  max_step_m: 0.5             # one step back / forward
+  max_sidestep_m: 0.3         # one sidestep (sign = direction, + left)
+  max_turn_deg: 90.0          # one turn (any angle within +-this, + left)
+  max_walk_m: 1.5             # one walk to a farther viewpoint (step 3)
+  max_look_lower_m: 0.25      # pelvis drop of the squat-and-lean posture (knees / hips; no waist roll / pitch)
+
+stance:                       # R5 Being-0 stance gate before manipulation (target in robot_base, metres)
+  band_x_m: [0.25, 0.55]      # forward distance of the target from the base
+  band_y_m: [-0.35, 0.35]     # lateral offset
+  band_z_m: [0.55, 1.20]      # height above the foot soles
+
+perception:                   # C0 target fresh + R9 KnowNo escalation
+  min_confidence: 0.35        # below: not found (step 0 retries with retry_score_scale)
+  ambiguity_margin: 0.10      # a second candidate within this score of the best -> ask_user, never guess
+  max_age_s: 2.0              # a target older than this (or seen before a motion) is re-located
+
+monitors:                     # R8 runtime monitors while SONIC plays a motion (breach -> soft stop + structured failure)
+  poll_hz: 50.0
+  grace_s: 0.3                # ignore breaches this long after the motion starts
+  tilt_deg: 12.0              # IMU roll / pitch magnitude
+  unexpected_force_n: 8.0     # hand force when no contact is expected
+  tracking_error_rad: 0.35    # max |q_measured - q_reference| over the body joints
+
+generation:                   # DreamControl live generation (every motion) and the IK correction
+  host: local                 # local (default: this computer, .envs/trajgen) | ssh (remote GPU host)
+  local_python: .envs/trajgen/bin/python   # relative to the repository root
+  min_free_gpu_gb: 4.0        # local: generate only with this much free GPU memory (shared with the UI's perception)
+  timeout_s: 300.0
+  ssh:                        # names of configs/real/hosts.env keys (never host names here)
+    host_env: AH_TASKLOOP_GEN_HOST     # user@host of the GPU host
+    repo_env: AH_TASKLOOP_GEN_REPO     # repository checkout on that host
+    python_env: AH_TASKLOOP_GEN_PY     # its trajgen python
+  ik:
+    end_effector: inspire_palm          # palm_centre_m of configs/real/inspire_hand_model.yaml
+    hand_model: configs/real/inspire_hand_model.yaml
+    # hand mass in tracking: configs/real/g1_real.yaml safety.whole_body.wrist_extra_mass_kg (one source; not repeated here)
+
+context:                      # R3 Inner Monologue + R10 CaP-X context hygiene
+  step_text_max_chars: 400    # one step's feedback text to Claude
+  max_history_chars: 6000     # older steps are summarised past this
+  images_after_first_look: false   # after the first look Claude gets text visual diffs, not images
+
+logging:
+  gate_log: gate_verdicts.jsonl   # R13: one line per gate verdict, in the run folder

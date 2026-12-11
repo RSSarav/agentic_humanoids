@@ -59,6 +59,8 @@ Errors never cross a module boundary as bare exceptions: they come back as an `E
 | [eval](modules/eval.md) | metrics, statistics, gates, experiment protocol and sweep runner, figures, regression | any |
 | [deploy](modules/deploy.md) | ZMQ reference publisher and read-only controller telemetry recorder | any (CPU) |
 | [ui](modules/ui.md) | agent UI: replay a run's events in the browser (chat cards per tool call, "why?", detector chips, 2D scene, video) | sonic (fastapi, uvicorn) |
+| [library](modules/library.md) | skill library: `library/*.yaml` catalogue (sensors, perception), `@register(entry_id, backend)` registry, Claude tools derived from it, provenance | any (CPU) |
+| [taskloop](modules/taskloop.md) | generic task loop for any typed task on the real G1: plan graph + static check, fixed Claude tool catalogue, gates (verifier rule), retry guard, HERO correction window, track interfaces + fakes | any (CPU) |
 | [real](modules/real.md) | camera and low-state capture, bank-based standing press, SONIC folder export and sim-to-sim checks ; Inspire hand bring-up tools (`scripts/real/hand_task.sh`, [inspire_hands.md](inspire_hands.md)) | planning on CPU, simulator on GPU; hand tools: Python 3.8+ stdlib |
 
 Other top-level folders: `configs/` (every tunable number), `services/motiongen_server/` (API-1 launcher),
@@ -78,6 +80,8 @@ Other top-level folders: `configs/` (every tunable number), `services/motiongen_
 4. The module page of whatever you want to change.
 5. [results.md](results.md): what has been measured so far and how to re-run it.
 6. [real_robot.md](real_robot.md): planning one task for the real G1 and running it yourself on the robot.
+   For typed tasks on the real robot (Claude + live DreamControl + SONIC + IK, with explore, verify and correction), read
+   [real_task_loop.md](real_task_loop.md).
 7. [inspire_hands.md](inspire_hands.md): finding, reading, moving and grasping with the G1's Inspire hands.
 8. [building_on_the_code.md](building_on_the_code.md): where new code goes and how to extend a module.
 9. [safety_feasibility.md](safety_feasibility.md): safety and feasibility notes; [proposal_audit.md](proposal_audit.md): proposal versus measured outcomes.

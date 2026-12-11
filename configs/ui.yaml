@@ -163,6 +163,7 @@ server:                     # UI server (ui.server, ticket M8): one port carries
   video_order: [composite, world_camera, closeup_camera, hand_camera]   # <run>/video/<name>.mp4 shown first (others listed after)
   frame_jpeg_quality: 85    # /api/frame: JPEG quality of a frame cut from a run mp4 (cv2 fallback of ui.frames.frame_jpeg)
   frame_max_age_s: 3600     # /api/frame: Cache-Control max-age (a frame of a recorded camera never changes)
+  shutdown_grace_s: 3.0     # SIGTERM / Ctrl-C: open streams (MJPEG, /ws, approval long polls) are ended, then cancelled after this
 replay:                     # --replay <run dir>: events go out in seq order, spaced by their recorded t_wall
   speed: 1.0                # x recorded time; 0 = no waiting (everything at once: tests, "skip to end")
   min_speed: 0.05           # smallest non-zero speed a browser or ?speed= may set (a speed of 1e-300 stalled the replay)
@@ -204,6 +205,12 @@ sim3d:                      # 3D simulation view next to the chat (ui/sim3d.py, 
   follow_live: true         # live: show the newest row (unticking the box in the panel scrubs freely)
   camera_eye_m: [-1.3, -2.4, 1.8]    # initial orbit camera = the world camera of the run video (video.world_camera)
   camera_target_m: [0.5, 0.0, 0.7]
+plan:                       # Plan panel of a typed-task run (ui/plan_view.py, static/plan.js, GET /api/run/<run>/plan): steps of
+                            #   the plan graph, every attempt of each step, the stages of each attempt, gate verdicts attached
+  max_events: 20000         # plan-relevant events of a run folder kept (the newest; plan_graph / user_message always)
+  max_gate_rows: 5000       # newest <run>/gate_verdicts.jsonl rows read (taskloop logging.gate_log)
+  cache_runs: 8             # run folders whose parsed files the server keeps (re-read when their size / mtime changes)
+  refresh_ms: 400           # the page refetches the plan at most this often while a run's events arrive
 harness:                    # --harness (chat page that starts a sort run; python -m agentic_humanoids.ui --harness)
   gpus: [8, 9]              # GPUs a run may use, tried in this order; run_job.sh refuses a busy GPU and the next one is tried
   task: t200_sort           # pick task of configs/orchestrator_pick.yaml the run uses (run_episode.py --task)
@@ -222,7 +229,75 @@ harness:                    # --harness (chat page that starts a sort run; pytho
   stop_grace_s: 10.0        # Stop: SIGTERM to the job's process group, SIGKILL after this
   job_poll_s: 1.0           # how often the server checks that the job is still alive (an exit without task_complete is shown)
   example: "sort the cubes into the buckets by colour"   # placeholder of the chat box
-skills:                     # how the page labels each tool call (the project's wording): Claude orchestrates by calling skills
+real:                       # --real (live real-G1 page; python -m agentic_humanoids.ui --real [--dry-run]; ui.real_launcher)
+  python: ""                # interpreter of each run ("" = the UI server's own python; else repo-relative or absolute)
+  script: scripts/real/ui_run.py        # launched as: <script> --instruction=<typed text> --out <runs_subdir>/<run> ...
+  runs_subdir: runs/real    # each run: runs/real/<run_prefix><YYYYmmdd_HHMMSS>/ (a normal plan folder: g1_task.sh push/review work)
+  run_prefix: ui_
+  execute: stream           # after a ready, approved plan: none | push (copy to the robot) | stream (push + play: the robot MOVES;
+                            #   always behind an explicit Approve, even with approval mode off; Stand runs only with stream)
+  approval_default: true    # approval mode at server start (header toggle): a motion waits for Approve / Reject before it goes to
+                            #   the robot (the ONLY blocking step; sensors / perception / planning never wait)
+  sim_gate: false           # advisory MuJoCo sim check (scripts/real/sim_gate.sh) per planned step at server start (header toggle
+                            #   "Sim check", per run): its result goes on the approval card, it never blocks
+  extra_args: []            # appended to the ui_run.py command (e.g. ["--set", "agent.provider=mock"])
+  camera_fps: 5.0           # head-camera panel rate (the UI polls cam_stream.py /color.jpg on the robot; AH_ROBOT_CAM_URL)
+  camera_jpeg_quality: 80   # dry-run frames re-encoded at this quality
+  camera_stale_s: 5.0       # a robot frame older than this is not shown (the panel says the stream stopped)
+  dry_run_frames: ""        # dry run: folder of recorded rgbd.npz (+ lowstate.npz) or .jpg frames; "" = the synthetic scene
+  stop_grace_s: 10.0        # Stop: SIGTERM to the run's process group, SIGKILL after this
+  max_instruction_chars: 500
+  example: "can you see the bottle?"    # placeholder of the chat box
+  init_on_switch: true      # header switch Dry run -> Real robot runs the read-only init checklist (real.init_check); also "Re-init"
+  ask:                      # perception questions (real.ask): Claude calls detect / segment / deproject / colour_of / locate
+    enabled: true           #   (library/perception.yaml) on the live head-camera frame; an action goes to the planner
+    grounder: owlv2         # owlv2 | grounding_dino (+ SAM 2.1, configs/perception.yaml learned) | hsv (colour only, no model)
+    preload: true           # load the detector + SAM on the GPU when the server starts (first question is not slow)
+    hf_offline: false       # false: download the weights into the Hugging Face cache on first start
+    device: cuda
+    sensor_cards: [imu, joint_encoders]   # registry sensors (library/sensors.yaml) shown after each answer (one rt/lowstate read)
+  bringup:                  # Init button / Stand / Soft stop (real.robot_init, real.init_check, real.robot_link; real.bringup_config)
+    tmux_session: ah_sonic  #   controller tmux session on the robot
+    connect_timeout_s: 5.0  #   ssh ConnectTimeout (one multiplexed ssh connection per run: ControlMaster + ControlPersist)
+    server_alive_interval_s: 5   # a dead link is noticed after interval x count_max seconds
+    server_alive_count_max: 3
+    control_persist_s: 60   #   the ssh master exits this long after its last command (nothing left behind by a crashed run)
+    command_timeout_s: 30.0 #   default timeout of one robot command
+    stream_close_grace_s: 2.0    # a closed log stream's remote tail gets this long to exit before the local ssh is killed
+    controller_log_dir: logs/ah_sonic   # under AH_ROBOT_DIR: the controller pane is mirrored to controller_<run>.log there
+    prompt_patterns: ["Type 'yes'"]     # run_real.sh asks for yes (answered only after the approval card)
+    init_done_patterns: ["Init Done"]   # the controller is up (robot in the default standing pose)
+    fail_patterns:          #   any of these in the controller output fails the step at once: run_real.sh's fatal messages only
+      - "Binary lacks the Ctrl-C soft-stop patch"
+      - "refusing to start"           # another g1_deploy process runs
+      - "Motion folder"               # ... not found
+      - "needs the init-pose patch build"
+      - "is the robot network up?"    # interface has no robot-network address
+      - "Not started."                # the yes prompt got another answer
+      - "Controller exited"           # run_real.sh's line after the controller ends, for any reason
+      - "AH_CONTROLLER_EXITED"        # the tmux pane's marker after run_real.sh returns
+    ignore_patterns: ["WARNING:"]     # never a failure (run_real.sh warns, e.g. no history-pad patch, and goes on)
+    prompt_timeout_s: 30.0  #   start -> yes prompt
+    init_done_timeout_s: 90.0    # yes -> Init Done
+    controller_log_tail_lines: 400   # copied into the run folder as controller.log (success and failure)
+    release_tries: 5        #   built-in locomotion ReleaseMode attempts
+    release_timeout_s: 45.0
+    stand_timeout_s: 30.0   #   sonic_planner.py start
+    zmq_port_default: 5556  #   when hosts.env has no AH_ROBOT_ZMQ_PORT
+    soft_stop_timeout_s: 10.0
+    cancel_cleanup_s: 5.0   #   Stop: clean-up budget (soft stop of a controller this run started, log copy); < real.stop_grace_s
+    check_timeout_s: 30.0   #   read-only checks run concurrently; default timeout per check, overrides below
+    check_timeouts: {network: 10.0, head_camera: 30.0, lowstate: 90.0, hands: 30.0, perception: 200.0, generation: 300.0, controller: 20.0, locomotion: 25.0}
+    ping_timeout_s: 1.0
+    rs_wait_s: 10.0         #   rs_stream_server.py start on PC2 -> port open
+    models_wait_s: 180.0    #   perception models still loading in the UI server
+    models_poll_s: 2.0
+    approval_long_poll_s: 20.0   # one GET /api/approval/<id>/wait (the server answers at once when Approve / Reject arrives)
+    approval_connect_timeout_s: 2.0
+    approval_file_poll_s: 0.2    # fallback when the UI server is not reachable: watch <run>/approval/<id>.json
+    max_field_bytes: 1000000     # commands.jsonl: stdout / stderr kept per command (longer: head + tail + truncation marker)
+    output_tail_lines: 12   #   last output lines shown in a failure card
+skills:                    # how the page labels each tool call (the project's wording): Claude orchestrates by calling skills
   kinds:                    # kind -> label and what does the work
     perception: {label: "perception skill", how: "the perception backend reports the scene graph"}
     dc_sonic: {label: "DC-SONIC motion", how: "DreamControl generates, SONIC tracks"}
@@ -235,9 +310,26 @@ skills:                     # how the page labels each tool call (the project's 
     get_state: {kinds: [state], detail: "what is held and what was placed where"}
     locate: {kinds: [perception], detail: "camera: find the object a text describes (mask -> 3D point), returns a located id"}
     inspect: {kinds: [perception], detail: "camera: crop around an object and ask a vision model a yes/no question"}
+    look: {kinds: [perception], detail: "real robot: grab the head-camera frame a question is answered on"}
+    detect: {kinds: [perception], detail: "camera: open-vocabulary boxes + scores for a phrase (OWLv2 / Grounding DINO)"}
+    segment: {kinds: [perception], detail: "camera: SAM 2.1 mask of one detection box"}
+    deproject: {kinds: [perception], detail: "depth: 3D point of a mask in the camera frame (aligned D435i depth)"}
+    colour_of: {kinds: [perception], detail: "camera: dominant colour of a mask"}
+    read_camera: {kinds: [perception], detail: "head RGB-D camera: size, depth range, valid depth (library/sensors.yaml)"}
+    read_lidar: {kinds: [perception], detail: "head LiDAR: nearest obstacle per direction + top-down plot"}
+    read_imu: {kinds: [perception], detail: "pelvis + torso IMU: roll / pitch / tilt, angular rate, stable flag"}
+    read_joint_encoders: {kinds: [perception], detail: "29 joint encoders / motors + palm positions by FK"}
+    read_hand_force: {kinds: [perception], detail: "Inspire hand force per finger and palm"}
+    read_hand_angles: {kinds: [perception], detail: "Inspire finger angles and jaw width"}
+    read_battery: {kinds: [perception], detail: "battery and the hottest motor"}
+    speaker: {kinds: [state], detail: "say a sentence on the robot speaker (output only)"}
     pick_side_table: {kinds: [dc_sonic, ik], detail: "DreamControl pick clip (bank) for the reach; IK transit over the table edge, fine grasp and lift"}
     place: {kinds: [ik], detail: "IK release over the bucket opening, measured and corrected before release"}
     shift_stance: {kinds: [dc_sonic], detail: "one stance step from the DreamControl walk bank"}
     return_to_ready: {kinds: [ready], detail: "arms back to the ready posture between place and the next pick"}
     done: {kinds: [terminal], detail: "Claude says the task is finished"}
     report_infeasible: {kinds: [terminal], detail: "Claude says the task cannot be done"}
+    capture: {kinds: [perception], detail: "real G1: one head D435i RGB-D frame + averaged rt/lowstate (read-only)"}
+    press_button_stand: {kinds: [dc_sonic], detail: "real G1: DreamControl press (API-1) exported for the deploy, gantry checks, sim gate"}
+    walk_to: {kinds: [dc_sonic], detail: "real G1: SONIC planner walk until the object is in reach"}
+    execute_on_robot: {kinds: [dc_sonic], detail: "real G1: copy the checked plan to the robot (push) and, if configured, play it (stream)"}

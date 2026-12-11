@@ -1,0 +1,110 @@
+# Task-loop MOTION track (src/agentic_humanoids/taskloop/motion/, validated by taskloop.motion.config.MotionTrackConfig).
+# Live DreamControl generation (API-1) for every motion, the own IK correction, the export to a SONIC reference folder
+# with the hard joint-limit / speed / balance checks, the approval-then-stream executor and the R8 runtime monitors.
+# The shared task-loop numbers (HERO window, standoff, explore caps, monitor thresholds, generation host) stay in
+# configs/taskloop.yaml; this file holds only what the motion track adds. Starting proposals, NOT calibrated on the robot.
+config_version: 1
+
+api1:                               # how the motion track talks to API-1 (services/motiongen_server, warm models)
+  port: 8765                        # API-1 server port on the generation host (local: 127.0.0.1:<port>; never the UI's 8200)
+  tunnel_port: 18765                # generation.host ssh: local end of the ssh -L tunnel to the remote server's port
+  autostart: true                   # start the server when it is not running (local: trajgen env on this computer's GPU)
+  gpu: 0                            # local: CUDA device of the server
+  ready_timeout_s: 240.0            # model load (~40 s on a server GPU; longer on a laptop GPU) + JAX start
+  health_timeout_s: 3.0
+  ssh_gpu_max_used_mb: 2000         # generation.host ssh: a remote GPU counts as idle below this memory use ...
+  ssh_gpu_max_util_pct: 10          # ... and this utilisation (nvidia-smi); never a busy GPU
+  download_dir: runs/taskloop/motions/api1   # where the client stores the downloaded CanonicalMotion .npz files
+  num_candidates: 4                 # K of one live request (best-of-K ranking inside API-1)
+  respacing: null                   # null = the skill's own sampling schedule; e.g. ddim50 for lower latency
+
+skills:                             # DCMotionSpec -> API-1 skill (catalogue configs/skills.yaml); the spec's text is the prompt
+  reach:                            # reach with a target, by grasp type (default when the spec has none: default)
+    default: pick_side_table
+    power: pick_side_table
+    pinch: pick_side_table
+    touch: press_button_stand
+    top: pick_top_table
+  place: place_generated            # place with a target
+  no_target: free_motion            # explore postures, walks, retracts, any target-free text (MotionRequest.text)
+  variant: {pick_side_table: stand} # options.variant per skill: stand-in-place reaches (no walk-up inside a reach)
+
+reach:                              # where DreamControl is told to put its end-effector for a reach
+  approach:                         # approach direction (robot_base unit vector) by grasp type; standoff is along it
+    power: [1.0, 0.0, 0.0]
+    pinch: [1.0, 0.0, 0.0]
+    touch: [1.0, 0.0, 0.0]
+    top: [0.0, 0.0, -1.0]
+    default: [1.0, 0.0, 0.0]
+  dc_tip_m: 0.0415                  # x of the point DreamControl aims (rubber_hand origin, wrist_yaw frame; pick + press skills)
+  default_grasp: power              # standoff / skill when the spec names no grasp type
+
+texts:                              # prompts of motions Claude does not word itself (explore moves), {m} = magnitude
+  back: "a person takes small steps backward about {m:.2f} meters and stands still"
+  forward: "a person takes small steps forward about {m:.2f} meters and stands still"
+  sidestep_left: "a person side steps to the left about {m:.2f} meters and stands still"
+  sidestep_right: "a person side steps to the right about {m:.2f} meters and stands still"
+  turn_left: "a person turns in place to the left by {m:.0f} degrees and stands still"
+  turn_right: "a person turns in place to the right by {m:.0f} degrees and stands still"
+  look_lower: "a person bends the knees and squats down a little, keeping the back straight, and holds still"
+  stand_tall: "a person stands up straight and still"
+  walk: "a person walks forward about {m:.2f} meters and stops"
+
+whole_body:                         # displacement of a generated walk / explore clip vs the request (R12: a far-off clip is
+  displacement_tol_m: 0.15          # re-sampled with the next seed, never streamed)
+  yaw_tol_deg: 20.0
+  max_seed_tries: 3                 # seeds tried per request before the motion is reported as not generatable
+  kinds: [walk, explore, posture]   # kinds exported with the whole-body checks (steps / crouch allowed, balance checked);
+                                    # reach / retract / place use the standing checks (legs and pelvis still)
+
+walk:
+  backend: dreamcontrol             # dreamcontrol (user decision: regenerated live) | planner (sonic_planner.py walk)
+  odometry: true                    # planner backend: closed loop on leg odometry (sonic_planner.py --odom-iface)
+  explore_translate: planner        # explore STEPS (back / forward / sidestep): planner (closed loop, used on the robot) |
+                                    # dreamcontrol. Turns and look-lower stay DreamControl (planner turns never checked)
+
+export:                             # CanonicalMotion -> SONIC reference folder (50 Hz CSVs), streamed hold-at-end
+  slow_down_factor: 2.0             # DreamControl arm speeds are 5-6 rad/s at 1x; safety.max_joint_speed_rad_s is 3
+  lead_in_s: 1.5                    # min-jerk blend from the pose the controller holds to the clip's first frame (feet planted)
+  start_hold_s: 0.2
+  end_hold_s: 1.0                   # the controller holds the last frame after a streamed motion (no wrap to frame 0)
+  writer: auto                      # auto: the deploy's convert_motions.py when AH_SONIC_DEPLOY_DIR has it here, else builtin
+  out_dir: runs/taskloop/motions    # <out_dir>/<motion_id>/{reference/<motion_id>/*.csv, motion.npz, reference_q.npz, meta.json}
+  start_match_rad: 0.02             # executor: a motion whose first frame is not the held pose is refused (regenerate)
+
+ik:                                 # own IK correction (motiongen/ik numpy DLS arm IK, end-effector = Inspire palm point)
+  max_joint_speed_rad_s: 0.6        # slowest-joint pacing of the correction motion
+  min_duration_s: 1.5
+  residual_tol_m: 0.005             # IK must reach the shifted palm goal within this
+  joint_margin_rad: 0.05            # solution this far inside the hard limits
+  iters: 80
+  gravity_sag_m_per_kg: 0.0         # + z goal per kg of wrist_extra_mass (hand sag under SONIC); 0 until measured
+
+feasibility:                        # R7 before generating
+  ik_tol_m: 0.02                    # static palm IK from the held pose must reach the palm goal within this
+  check_workspace: true             # motiongen.api.request_reachability (037 workspace map) on the DreamControl aim point
+
+stream:                             # robot side (RobotLink; how scripts/real/g1_task.sh push / stream do it)
+  remote_subdir: ah_taskloop        # <AH_ROBOT_DEPLOY_DIR>/reference/<remote_subdir>/<motion_id>/
+  chunk_bytes: 60000                # base64 chunk per ssh command (one argument stays far below 128 KB)
+  copy_timeout_s: 20.0
+  stream_timeout_s: 20.0            # stream_motion.py sends every frame at once, then exits (~3 s)
+  play_offset_s: 1.0                # the motion starts this long before stream_motion.py returns (it sleeps 1 s after send)
+  end_margin_s: 0.5                 # monitors keep watching this long after the planned end
+  walk_timeout_margin_s: 15.0       # planner walk: command timeout = plan duration + this
+  stop_on_breach: ctrl_c            # ctrl_c (controller soft stop: hold, ramp to damping, exit) | planner_idle
+
+monitors:                           # R8 details (thresholds in configs/taskloop.yaml monitors)
+  confirm_samples: 2                # consecutive breaching samples before a stop (one glitch is not a breach)
+  read_timeout_s: 0.5               # one state read longer than this counts as a 'stale_state' breach sample (a blind
+                                    # monitor stops the motion; needs a live lowstate reader, not an ssh capture)
+  max_state_age_s: 0.5              # a snapshot whose stamp is older than this (wall clock) is a 'stale_state' sample
+  tracking_window_s: 0.3            # reference time tolerance (stream latency) of the tracking monitor
+  tracking_joints: arms_waist       # all | arms_waist | legs: joints the tracking monitor compares
+
+warmup:                             # Init's generation step (taskloop.motion.warm): API-1 up, then one throwaway reach so
+  enabled: true                     # the one-time JAX compile (~86 s measured on the Legion) is done before the first task
+  text: "reach forward to the bottle with the right hand"
+  target_rb: [0.35, -0.15, 0.85]
+  hand: right
+  standoff_m: 0.06

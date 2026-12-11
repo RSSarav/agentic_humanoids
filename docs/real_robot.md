@@ -198,6 +198,140 @@ scp scripts/real/robot/run_real.sh <AH_ROBOT>:<AH_ROBOT_DIR>/run_real.sh
 On the robot, SONIC (policy, encoder and planner) runs on the Orin's GPU through TensorRT; the CPU runs the 50 Hz
 control loop around it.
 
+## Live UI: chat with the robot from the Legion (one command)
+
+Typed actions in the live UI run the generic task loop, not the press pipeline below: see
+[real_task_loop.md](real_task_loop.md) for the flow, the Plan panel and the open integration work.
+
+The same pipeline as stages 3-5, driven from a browser chat on the planning laptop (the Legion, `AH_SERVER=local`,
+cabled to the robot network). Start it with one command from the repository root:
+
+```bash
+.envs/sonic/bin/python -m agentic_humanoids.ui --real            # the real robot
+.envs/sonic/bin/python -m agentic_humanoids.ui --real --dry-run  # no robot: synthetic (or recorded) frames, nothing sent
+```
+Then open http://localhost:8200 (another machine: `ssh -N -L 8200:localhost:8200 <legion>`). What the page does:
+
+* **Mode switch + init (header)**: **Mode: DRY RUN / REAL ROBOT** switches the next runs and the camera panel
+  between the dry run and the robot. Switching to the robot (and **Re-init**) runs a read-only checklist in the chat
+  (`real.init_check`), one PASS / FAIL / SKIPPED card per step: (1) ping the motion PC, PC2, the hands
+  (`configs/real/hosts.env`) and the LiDAR (`library/sensors.yaml`); (2) head camera: if `rs_stream_server.py` is
+  not listening on `AH_ROBOT_RS_HOST:AH_ROBOT_RS_PORT`, start it on PC2 over ssh (`AH_ROBOT_PC2`, key auth;
+  `setsid nohup python3 rs_stream_server.py ... &` in `AH_ROBOT_RS_DIR`), then show one frame; (3) one
+  `g1_task.sh capture-lowstate` -> IMU + joint cards; (4) Inspire hand angles + forces (Modbus reads only);
+  (5) the perception models the server preloaded (detector + SAM 2.1 on the GPU); (6) whether the SONIC deploy
+  controller is running (reported, never started); (7) Unitree's built-in locomotion mode (`CheckMode`, read only).
+  The checks run **concurrently** (each with its own timeout, `configs/ui.yaml` `real.bringup.check_timeouts`); each
+  card fills in as its check finishes and the closing summary lists them in the order above. Nothing in init moves
+  the robot or writes a hand register.
+* **Init (header button, real mode only): bring the robot up.** Robot on the gantry, E-stop in hand. Init runs the
+  checklist above, then three steps, each behind an **approval card that is asked even when approval mode is off**:
+  1. release Unitree's built-in locomotion if it is active (`MotionSwitcherClient.ReleaseMode`: the robot goes limp);
+  2. start the SONIC controller: `WALK=1 bash run_real.sh` in the tmux session `ah_sonic` on the robot. The pane is
+     mirrored (`tmux pipe-pane`) to `$AH_ROBOT_DIR/logs/ah_sonic/controller_<run>.log` before the controller starts,
+     and that file is streamed back over ssh (`tail -F`). run_real.sh's `Type 'yes'` prompt is answered
+     (`tmux send-keys yes Enter`) only because you approved the card; then the step waits for `Init Done` (the 3 s ramp
+     to the standing pose). A line matching `real.bringup.fail_patterns` (run_real.sh's fatal messages: `refusing to
+     start`, `Binary lacks the Ctrl-C soft-stop patch`, `Motion folder ... not found`, `is the robot network up?`,
+     `Not started.`, or the controller exiting) fails the step **at once** with that line as the cause; `WARNING:` lines
+     (`ignore_patterns`, e.g. no history-pad patch) never do. No prompt within `prompt_timeout_s` (30 s) or no
+     `Init Done` within `init_done_timeout_s` (90 s) fails it too. If the step fails or is stopped after the session
+     may have started, Init sends a **soft stop** (Ctrl-C into `ah_sonic`) at once so run_real.sh holds and ramps to
+     damping instead of going on unwatched; the card says whether it was sent. If a controller appeared while the
+     card waited, the start refuses on the robot (nothing killed) and the step fails;
+  3. stand: the checks of `g1_task.sh start` (a `g1_deploy_onnx_` process runs, in walk mode: `--input-type
+     zmq_manager`), then `sonic_planner.py start` on the robot (control over ZMQ; the robot stands under the policy,
+     planner IDLE). Nothing is typed into a prompt: the approval card is the confirmation.
+  A rejection or failure stops Init there; nothing after it is sent to the robot.
+
+  **How it runs.** The run is asyncio code (`scripts/real/ui_run.py --bringup`, `real.robot_init`,
+  `real.robot_link`): one multiplexed ssh connection to the robot for the whole run (OpenSSH `ControlMaster`, ended when
+  the run ends), a timeout on every robot command, approvals answered by a long poll to the UI server (no file
+  polling). **Stop** during Init (SIGTERM) cancels it: the robot command or stream in flight is killed; if Init had
+  started the controller, it is soft-stopped first; nothing else is sent; the chat shows the run as stopped
+  (`task_complete` status `cancelled`), all within `real.bringup.cancel_cleanup_s` (5 s, below the 10 s SIGKILL of
+  `real.stop_grace_s`). A cancelled Init never stops a controller that was already running before it: use **Soft
+  stop** for that.
+
+  **Why did Init fail?** The failed card's summary names the step, the cause line and the failing command (`c0012
+  `tail -n +1 -F ...``), shows the last ~12 output lines, and has **Logs** links (served by
+  `GET /api/run/<run>/log/<file>`). In `runs/real/<run>/`: `bringup.log` (every step and command with ISO times and
+  `[run= step= cmd=]` ids, plus every controller output line), `commands.jsonl` (one JSON object per robot command:
+  id, step, remote command, start / end, duration, exit code, complete stdout and stderr), `controller.log` (the tail
+  of the controller's own output, copied on success and failure), `steps.log` (local scripts such as
+  `capture-lowstate`), `job.log` (the run process). Look up the card's command id in `commands.jsonl`:
+  `grep '"id": "c0012"' runs/real/<run>/commands.jsonl`.
+* **Soft stop (header button)**: Ctrl-C into the controller's tmux session (run_real.sh soft stop: hold, ramp to
+  damping over `SOFT_STOP_S`, exit). It works while a run is active, uses its own short ssh (bounded by
+  `real.bringup.soft_stop_timeout_s`) and never waits on the run. It is logged like every robot command: in the
+  active run's `commands.jsonl` (`step: soft_stop`, `by: ui_server`), else in `runs/real/soft_stop.jsonl`.
+* **Stand (quick-action button)**: its approval card is shown even when approval mode is off (no `yes` is piped
+  into `g1_task.sh start` any more, so the card is the only confirmation before the robot stands).
+* **Questions about the scene** ("can you see the bottle?", "where is the cup?", "what is on the table?"): Claude
+  looks at the current head-camera frame and calls perception **primitives** on it, one per turn, until it answers
+  (`real.ask`; the tools are skill-library entries, texts / arguments / defaults in `library/perception.yaml`, see
+  `library/README.md`): `detect(phrase)` (OWLv2 or Grounding DINO boxes + scores), `segment(det_id)` (SAM 2.1 mask
+  from the box), `deproject(mask_id)` (3D point from the D435i's aligned depth, camera frame: x right, y down, z
+  forward), `colour_of(mask_id)`, and `locate(phrase, method, depth_source)` (the four composed; after a failed call
+  Claude may retry with `method` `colour` or `detect_segment` and `depth_source` `mono`). Each call is a card with the frame, its boxes / masks / 3D labels and scores; then Claude's answer,
+  then IMU + joint cards (`real.ask.sensor_cards`). A question moves nothing: no approval, no plan, no sim gate.
+  When the line is an action, Claude says so and the run continues as below. The models are loaded once, when the
+  server starts (`real.ask.preload`; `hf_offline: false` downloads them into the Hugging Face cache the first time),
+  in the server process; runs call them over `/api/perception/*`.
+* **Chat (left)**: type a command ("touch the orange box") and press Send (Enter). Each command is one run in
+  `runs/real/ui_<YYYYmmdd_HHMMSS>/` (a normal plan folder: `g1_task.sh push|stream|review` work on it), and the chat
+  keeps every earlier command above it. In order, the chat shows: the capture; the **perceive** card with the
+  **sensor cards** (head camera frame with the HSV masks, mask boxes, projected centres and the 3D position each
+  object got; the `rt/lowstate` reading: pelvis height, tilt, feet, IMU quaternion, 29 joint angles); the prompt sent
+  to Claude and Claude's plan and reasoning; one card per plan step with its stages (plan geometry -> DreamControl
+  API-1 with the text it sampled -> export + gantry checks -> the optional advisory **sim check**) and its result; the
+  **execute** card
+  (push / stream, or why nothing was sent); the verdict. Sensor reads Claude makes itself (`read_sensor`, the
+  `perception.sensors` registry) appear as the same `sensor_call` cards.
+* **Approval mode** (header button, ON by default: `configs/ui.yaml` `real.approval_default`) is the **only blocking
+  step**: the run stops before a motion is sent to the robot, and the chat shows an approval card (Claude's plan
+  text, the DreamControl text, the export checks, the advisory sim-check result and numbers when it ran, the command
+  that will run). Sensors, perception and planning never wait: they move nothing. **Approve** continues; **Reject**
+  (with an optional note) is returned to Claude as a structured "user rejected" result and it re-plans with the note
+  (at most 2 times). The wait is in the run process (`real.approval`), not in the browser: a run waits even with no
+  page open; it long-polls the UI server (`GET /api/approval/<id>/wait`) and falls back to the answer file. Switching the mode OFF lets a waiting step through, EXCEPT a step that moves the robot
+  (`real.execute: stream`, Stand on the real robot): that card always waits for an explicit Approve.
+* **Sim check** (header button, OFF by default: `configs/ui.yaml` `real.sim_gate`, `configs/real/g1_real.yaml`
+  `sim_gate.enabled`): opts the next runs in to the MuJoCo sim2sim check of each planned motion (`--sim-gate`,
+  ~1-2 min per step on a GPU). It is **advisory**: its PASS / FAIL and numbers go on the step card and the approval
+  card, it never refuses a plan (`g1_task.sh push` gets `AH_SKIP_GATE=1`); a crashed check or an unreadable
+  `gate.json` is a note on the card, never a failed run. The page toggle is passed explicitly (`--sim-gate` /
+  `--no-gate`), so it wins over `sim_gate.enabled`. The instant joint-limit / speed / gantry
+  export checks (`real.executor.export_checked`) are not a sim gate and still refuse a motion that fails them.
+* **Quick actions** (above the chat box; `configs/real/quick_actions.yaml`): **Stand** runs Init's stand step (the
+  checks and robot command of `g1_task.sh start`, over the run's one ssh connection, nothing piped into a prompt;
+  WALK=1 controller: the robot goes to the policy's standing pose): approval only, an explicit
+  Approve even with approval mode off, and only with `real.execute: stream` (with `push` / `none` it is not started). **Raise right
+  arm** builds a short joint-space reference from the bank stance to the configured right-arm targets (min-jerk ramp,
+  hold), exported and checked like a press (joint limits, speed, gantry), then approved and pushed / streamed like any
+  plan. The arm targets are a first guess. In a dry run there is no deploy writer, so no reference folder is written;
+  the verdict says so and reports the export checks (dry run 2026-12-10: checks PASS, 0 joint-limit violations, peak
+  joint speed 1.66 rad/s against the 3.0 rad/s limit).
+* **Robot head camera (right)**: the D435i colour image, continuously (MJPEG at `real.camera_fps`, default 5 fps).
+* **Stop run** kills the run process (its process group only).
+
+After a ready plan the run does `real.execute` (`configs/ui.yaml` ships `stream`: push and play it in the running
+controller, the robot MOVES; a WALK=1 controller started by Init gets the motion through `stream_motion.py --manager`,
+a STREAM=1 one directly; `push`: copy to the robot and print the stream command). The execute card always waits for
+an explicit Approve with `stream`, even with approval mode off; hold the E-stop.
+
+**One RealSense user.** The head camera comes from `rs_stream_server.py` on the robot PC2 (D435i colour JPEG + aligned
+16-bit depth PNG over TCP; many clients): set `AH_ROBOT_RS_HOST` / `AH_ROBOT_RS_PORT` in `configs/real/hosts.env`.
+The page's panel and each run's perception frame are two clients of that stream (`real.head_camera`), so nothing
+else opens the camera; the joint state comes from `g1_task.sh capture-lowstate` (ssh, read-only). Without
+`AH_ROBOT_RS_HOST`, the panel polls `cam_stream.py` (`AH_ROBOT_CAM_URL`, new `/color.jpg` route) and the capture is
+`g1_task.sh capture` (which uses cam_stream's snapshot when it runs).
+
+**Dry run first.** `--real --dry-run` needs nothing but this checkout: the frame is the synthetic scene, or
+`--set real.dry_run_frames=runs/real/<an earlier capture>` for a recorded `rgbd.npz` (+ `lowstate.npz`); no deploy
+writer, no sim check, nothing is sent. Approval cards (shown when the export checks pass), sensor cards and the event
+stream are the same as for real.
+
 ## 4. Step by step, with a check after each stage
 
 Do the stages in order. Each one says what to run, what it should print, and what must be true before you go on. If
@@ -290,7 +424,10 @@ Pass:
 
 Note the `RUN` id; the next stages use it as `<run>`.
 
-### Stage 4. Plan (perception -> agent -> grounding -> API-1 -> export -> sim gate)
+### Stage 4. Plan (perception -> agent -> grounding -> API-1 -> export -> [sim gate])
+
+The sim gate below runs only when `sim_gate.enabled` is true in `configs/real/g1_real.yaml` (default **false**), and
+it is advisory: `GATE FAIL` is printed with the numbers, it no longer refuses the plan or the push.
 
 ```bash
 scripts/real/g1_task.sh plan <run> "touch the orange box"

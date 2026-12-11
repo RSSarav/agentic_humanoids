@@ -379,6 +379,40 @@ interop: `scripts/perception/{eval_hse_interop.py, run_external_grounder.py}` (C
 - Monocular depth (`learned`) misses 071 (grasp p95 131 mm) and C3p (pelvis error 0.5-1.8 m).
 - The twin's RGB matches RTX in mean colour but not in shading detail (no RTX global illumination / tone mapping).
 
+## Robot sensors (`sensors/`): one registry, REAL first, SIM twin
+
+`library/sensors.yaml` is the single source of every G1 sensor (all but the microphone): tool text, arguments, rate,
+thresholds, the real transport, the automatic checks and the real planner's sensor list (`agent_real`). It is the
+skill library's `sensor` category (`library/README.md`): each sensor also carries `version`, `status`,
+`calibration_status` and `backend_status`, and `@register(name, mode)` also registers the reader in
+`library.registry` (so `library.derive_tools` offers `read_<name>` where a backend is built).
+Interface: `SensorSuite(SensorContext(mode="real"|"sim", ...)).get(name).read(**args) -> SensorReading`
+(`summary` for the LLM, small `data` for tools and checks, `values` / `images` for the UI card, `simulated` and `notes`
+saying what is a stand-in, `error_code` on failure; never raises). Checks: `run_check(name, suite)` (`passed` None
+when a sensor is missing: never a silent pass). `SensorSuite.names()` leaves out sensors whose backend for the mode is
+declared `new`; the real planner offers `SensorsConfig.real_agent_sensors()` (also without the Inspire hand sensors
+while `agent_real.connect_hands` is false). Every sensor is also callable as a library entry by its tool name through
+`library.call_entry` (`call_entry("read_imu", "real", ctx)`).
+
+| sensor | REAL (first-class) | SIM twin |
+|---|---|---|
+| `camera` | live D435i from PC2's `rs_stream_server.py` (TCP, `rs_stream_source`; pose from lowstate when connected, else the stance, stated) or a robot capture (`real.capture.frame_from_capture`) | camera perceiver `fresh_frame` (none with gt) |
+| `lidar` | Livox MID-360 (host in config): **no SDK bridge yet**, `SENSOR_NOT_CONNECTED` until `real["lidar"]` is injected | Isaac `lidar_points()` if the runtime has it, else rays cast from the URDF head mount (not measured) on the scene boxes; nearest obstacle per 45 deg sector + top-down plot |
+| `imu` | `rt/lowstate` pelvis IMU + `rt/secondary_imu` torso (else waist FK) | root pose + FK; gyro from `root_angvel` when tracked |
+| `joint_encoders` | `rt/lowstate` q / dq / tau_est / temperature; palms by `adapter.fk` (pelvis z from config) | `robot_state()`; torques only if exposed; temperature nominal (simulated) |
+| `odometry` | `real.leg_odometry.LegOdometry` on `rt/lowstate` joints + pelvis IMU (stance-foot anchoring; drifts), kept in the context so successive reads integrate | root pose (exact) relative to the first read |
+| `hand_force` | Inspire `FORCE_ACT` via `real.gripper.InspireHand.forces` (no palm channel; counts/N not measured; read-only probe 2026-12-10: open idle hands read -24..236 counts, hence `contact_n` 3 N) | Inspire fingertip links from `configs/real/inspire_hand_model.yaml` when the runtime has `hand_contact_forces()`; until the Inspire asset lands, the current hand's wrist contact as palm, fingers None (said in `notes`) |
+| `hand_angles` | Inspire `ANGLE_ACT` + `real.gripper.width_of` | `hand_joint_closing()` if present, else fixed fingers (None) |
+| `battery` | the lowstate source's `battery` block (not subscribed yet: `SENSOR_NOT_CONNECTED`) | nominal values, all simulated |
+| `speaker` | output only, injected `real["speaker"](text)` | text recorded |
+
+Real sources (`sensors/real.py`): `real_sensor_context(capture, iface=..., hands=...)` builds them from a capture
+(the planner's existing transport), live DDS read like `scripts/real/robot/capture_lowstate.py`
+(`unitree_lowstate_source`, `unitree_secondary_imu_source`; robot-side python only, not run in tests) and
+`real.gripper.InspireHand` (reused, not duplicated). Users: the sim agent loop (`read_<name>` tools,
+`agent.loop` + `orchestrator.agent_env.SkillToolEnv.read_sensor`), the real planner (`real.claude_agent`), the UI
+(`orchestrator.sensor_calls.reading_sensor_call`: force bars, IMU level, LiDAR plot).
+
 ## Requests from other modules
 
 - **UI sensor cards** (`orchestrator/sensor_calls.py`, `sensor_call` events; wave6/ui-pipeline-design): the chat draws

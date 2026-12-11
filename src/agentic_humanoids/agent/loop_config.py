@@ -59,6 +59,7 @@ class LoopToolsConfig(_Block):
     #                              `arguments` of pick_side_table / place: hand, release_height_m, release_point)
     motion_prompt: bool = False  # True: ... and their `motion_prompt` argument (text DreamControl generates the motion from)
     perception_tools: list[str] = []  # P1: "locate" / "inspect" (offered only when the environment supports them)
+    sensor_tools: list[str] = []  # robot sensors (library/sensors.yaml names) offered as read_<name> tools (only those the env serves)
 
 
 class ClaudeCliConfig(_Block):

@@ -37,6 +37,146 @@ Three modes, one page and one protocol:
   accepts (it refuses busy GPUs), in a new folder `runs/ui/harness/<YYYYmmdd_HHMMSS>_L<layout>/`, and the page switches to
   live mode for it. **Stop** kills only that job (its process group). See "Harness" below.
 
+- **Real robot** (wave7): `python -m agentic_humanoids.ui --real [--dry-run]` is the harness page for the real G1,
+  served on the planning laptop (the Legion). See "Real robot" below and
+  [docs/real_robot.md](../../../docs/real_robot.md#live-ui-chat-with-the-robot-from-the-legion-one-command).
+
+## Plan panel: steps, retries and stages of a typed-task run
+
+A typed-task run (`taskloop`: Claude declares a plan graph, then runs it node by node) gets a **Plan** panel above
+the chat: the graph's **steps** left to right with arrows (`depends_on`), and under each step every **attempt** of it.
+The newest attempt is open, earlier ones are folded to one line with their failure (click to unfold). An attempt says
+**why it was tried again**: the failure code of the attempt before it, then what this attempt changed (`IK correction
+6.1 cm`, `regenerate DreamControl, goal shifted 1.6x`, `explore: step back 0.15 m`). Under that is a stack of
+**stages**: perceive / locate, explore move, reachable / stance, DreamControl generate (`new` / `cached` / `saved`,
+candidates, seconds), IK correct, export checks, approval, SONIC stream, monitors, verify (palm error in mm and the
+HERO decision), Inspire hand.
+
+How each box shows its state:
+- **Status colour** on its left border: ok, warning, failed / refused, skipped, running and waiting for you. Running
+  and waiting boxes pulse.
+- **"Uses" chips** name what did the work: Claude agent, Perception, DreamControl new / cached / saved, SONIC policy /
+  planner, Inspire hand, you (approval), our code. Click a chip to highlight every box that used it.
+- **Gate verdicts** (`gate_verdicts.jsonl`, R13) are attached to the stage they judged: first by failure code
+  (`plan_view.CODE_STAGE`: `INFEASIBLE` -> reachable / stance, `GENERATION_FAILED` / `EXPORT_REFUSED` -> generate,
+  `HAND_FAILED` -> hand, the loop's own refusals such as `IDENTICAL_RETRY` / `PRECONDITION_UNMET` -> a `gate` box), then
+  by gate (`C2_pregrasp` -> verify, `C0` -> locate, `motion_done` -> monitors, ...). A failed verdict with no such
+  stage goes to the attempt's newest failed / running box; only then does it get a box of its own. Each shows which
+  sensor decided, the measured value against the threshold, whether it was overridden, and (from the gate log) the
+  sensor kind, explanation and secondary votes.
+- **Approval stage**: while it waits, a link scrolls to its approval card in the chat. It shows who approved or
+  rejected it and the note. A rejection ends the attempt. A card that names no node goes to the tool call still open
+  (the hand card); an `ask_user` question between nodes is not put into any step (counted in `unattached`).
+- **Replans** appear as a version strip (`v1 -> v2 · reason`). A step that is not in the current graph is greyed out.
+  A refused graph is struck through, with the static-check issues in its tooltip.
+
+Click a box (or focus it with Tab and press Enter / Space) to see its numbers; the chips and attempt headers are
+buttons. The selection (its attempt stays open when a newer one arrives), the folding, the focus and both scroll
+positions survive live updates. A highlighted component also marks folded attempts that used it. The panel and its
+wrapper stay hidden for runs without a plan (sort runs), so the other panels do not move. It follows the page's
+light theme and stops pulsing under `prefers-reduced-motion`.
+
+How it works:
+- `plan_view.reduce(events, gate_verdicts)` is pure and reads only events that already exist:
+  - `plan_graph` and `plan_stage`, the two kinds added for the panel. The loop emits them with
+    `taskloop.trace.emit_plan` / `emit_stage`.
+  - `tool_call_start` / `tool_call_result` of the catalogue tools: without stage events, each call is one attempt and
+    its result is one stage. `StepFeedback` in `data["feedback"]` becomes the stage text.
+  - `skill_stage` inside such a call, `approval_request` / `approval_result`, `detector_status` gate verdicts
+    (deduplicated against the gate log), `task_complete` / `session_state` and `user_message`. These are the exact
+    shapes `taskloop.loop_events.LoopEvents` (wave7/tl-loop) emits: the graph comes from the `plan_graph` result's
+    `data["graph"]`, and the loop's own IK correction inside one `dc_motion` call becomes a new attempt.
+- Unknown kinds and malformed rows are ignored and counted, never raised; non-finite numbers become `null` (the route
+  also answers 200 with `error` if the reducer ever raised). A stage with no end stays `running` until a newer attempt
+  of its step starts (then `skip`). A stage a verdict or a rejection closed is reopened by its own end event, so it is
+  never drawn twice. `gate_verdicts.jsonl` alone still gives steps, attempts and gate stages.
+- `GET /api/run/<run>/plan` returns the view as JSON. The current run is read from memory; any other run folder is
+  read from its files (strict name check, inside the runs folder) in a worker thread. The parsed files are cached by
+  size + mtime, and the number of events kept is capped by `plan`. `?until_seq=N` returns the plan as it stood at
+  event N, so a replay shows the plan at the event on screen.
+- `static/plan.js` refetches it, at most every `plan.refresh_ms`, whenever an event of a kind the reducer reads arrives
+  over the WebSocket (`window.ahPlan.onEvent`, called by `app.js`). There is one reducer, on the server: no
+  JavaScript copy to keep in parity.
+- Replay the demo fixture to see every case:
+  `python -m agentic_humanoids.ui --replay tests/fixtures/ui/taskloop_plan`.
+
+Design adapted from `plan_graph_html.py` on `feat/touch-harness-encoder-offsets` (Shamak Gowda: steps as columns,
+stage cards stacked under each step, status borders, uses chips with a highlight filter, legend, click for numbers,
+live refresh keeping the selection). Only the UI design was copied; that branch was not merged.
+
+## Real robot: chat, approval mode, head camera, quick actions
+
+`ui.real_launcher.RealLauncher` (same `Launcher` protocol as the GPU harness, so `Harness`, the routes and the page are
+shared) runs `scripts/real/ui_run.py --instruction=<typed text> --out runs/real/ui_<time>/ --approval on|off
+--execute <real.execute> [--dry-run] [--action <name>]` locally, in its own process group. The run writes the same
+`events.jsonl` (`real.live_events`); every existing card type appears: capture and perceive tool cards with
+`sensor_call` cards (head camera frame + HSV masks / boxes / projected points; `rt/lowstate`), Claude's prompt and
+plan, one card per plan step with stages plan / generate (DreamControl text) / refine (export + gantry checks) /
+verify (sim gate), the `execute` card, the verdict. Config: `real` block of `configs/ui.yaml` (`RealUIConfig`).
+
+**Typed actions run the generic task loop** (`taskloop`, `ui_run.run_taskloop`; questions still go to `real.ask`;
+the old press pipeline is no longer used for typed text): cards are `plan_graph` (static check verdict), `locate`
+(perception overlay, localize), `explore`, `dc_motion` / `ik_correct` (feasibility, DreamControl / IK motion summary,
+approval card, SONIC execute, HERO verify numbers), `hand`, `walk`, `ask_user` (a question on the approval card: type
+the answer in the note box, Approve), `done`; every gate verdict as a detector status. Every motion's card is always
+asked (`moves_robot=True`); a rejection ends the task (no re-plan with `--max-replans`). Robot streaming only with
+`--execute stream` on a real run. See `src/agentic_humanoids/taskloop/README.md`.
+
+- **Chat**: the left column is titled "Chat with the robot"; Send starts a run; the chat keeps earlier commands
+  (a "new command" line separates them; a page reload shows the current run only).
+- **Approval mode**: header button (`POST /api/approval_mode {"on"}`; default `real.approval_default: true`). The ONLY
+  blocking step: the run blocks once, before a motion goes to the robot (`real.approval.ApprovalGate`; sensors,
+  perception and planning never wait) and writes `approval_request` (tool, args, summary, details: plan text,
+  DreamControl text, export checks, advisory sim-check result + numbers, command); the
+  page's Approve / Reject (+ note) posts `POST /api/approval/<id>`, the server writes `<run>/approval/<id>.json` and
+  wakes the run at once: the run waits on `GET /api/approval/<id>/wait?timeout=S&run=<run>` (a long poll the server
+  parks on an in-memory `asyncio.Event` per approval, `approval_board.ApprovalBoard`; an approval-mode switch or a
+  shutdown wakes it too), and falls back to watching the answer file when the server cannot be reached. The run
+  writes `approval_result`. A rejection is a `tool_call_result` with status `rejected`, `error_code
+  USER_REJECTED`, and Claude re-plans with the note (`ui_run.py --max-replans`, default 2). Mode off skips the card
+  only for steps that do not move the robot: `--execute stream`, Stand and the Init bring-up steps always wait for an
+  explicit Approve (one rule: `ApprovalGate` with `details["moves_robot"]` / `always=True`). `configs/ui.yaml` ships
+  `real.execute: stream`, so an approved motion plays on the robot.
+- **Quick actions** (`configs/real/quick_actions.yaml`, `POST /api/action {"action"}`): Stand (`real.robot_init.stand`:
+  the checks and robot command of `g1_task.sh start` over the run's ssh link, after the approval card; nothing is
+  piped into a prompt; explicit Approve even with approval mode off, started only with `real.execute: stream`),
+  Raise right arm (joint-space reference, export checks, approval, push / stream).
+- **Sim check**: header button (`POST /api/sim_gate_mode {"on"}`; default `real.sim_gate: false`): the next runs get
+  `ui_run.py --sim-gate` (off: `--no-gate`, so the toggle wins over `g1_real.yaml` `sim_gate.enabled`), the MuJoCo
+  sim2sim check per planned motion. Advisory: shown on the step and approval cards, never blocks.
+- **Questions** (`real.ask`, `configs/ui.yaml` `real.ask`): each typed line starts with a `look` (one head-camera
+  frame); Claude calls the perception primitives `detect` / `segment` / `deproject` / `colour_of` / `locate`
+  (skill-library entries: `library/perception.yaml`) one per turn and answers, or says it is an action (then the plan path
+  above). The models live in this server (`real.ask.PerceptionService`, preloaded at start); the run calls
+  `GET /api/perception/frame` and `POST /api/perception/call` (`AH_UI_URL` in its environment).
+- **Mode switch + init**: header **Mode: DRY RUN / REAL ROBOT** (`POST /api/mode {"dry_run"}`, refused while a run
+  is active; the camera panel follows: `real.head_camera.SwitchableHeadCamera`) and **Re-init** (`POST /api/init`):
+  a `ui_run.py --init` run with the read-only checklist (`real.init_check`).
+- **Init + Soft stop** (real mode only): **Init** (`POST /api/bringup`) runs `ui_run.py --bringup`: the checklist,
+  then `real.robot_init` releases the built-in locomotion, starts the WALK=1 SONIC controller in tmux on the robot and
+  stands; each of those three steps waits for Approve in the chat even when approval mode is off. The run is async
+  (`real.robot_link`, `docs/real_robot.md` "Init"): checks concurrent, one ssh connection, the controller's output
+  streamed and matched as it comes, Stop (SIGTERM) cancels it cleanly within `real.bringup.cancel_cleanup_s` (a
+  controller Init had started is soft-stopped first). **Soft stop** (`POST /api/soft_stop`, also while a run is
+  active) sends Ctrl-C to the controller's tmux session: an `async` route with its own bounded ssh
+  (`real.bringup.soft_stop_timeout_s`), so it never blocks the server; its command record (`by: ui_server`) goes to
+  the active run's `commands.jsonl` (else `<real.runs_subdir>/soft_stop.jsonl`) and its result to the
+  `ah.bringup.soft_stop` logger.
+- **Why a step failed**: a failed bring-up card names the step, the failing command (its id in `commands.jsonl`) and the
+  cause line (the matched fail pattern or the last stderr line), shows the last output lines, and links the run's logs:
+  `GET /api/run/<run>/log/<file>` serves `bringup.log`, `commands.jsonl`, `controller.log`, `steps.log` or `job.log`
+  of `<real.runs_subdir>/<run>/` as text/plain (anything else, or a name that is not a plain folder name, or a path
+  that resolves outside the runs folder: 400 / 404).
+- **Head camera**: `GET /real/camera.mjpg` / `/real/camera.jpg` from `real.head_camera`: `RsStreamHeadCamera`
+  (`AH_ROBOT_RS_HOST` / `AH_ROBOT_RS_PORT`: `rs_stream_server.py` on PC2), else `StreamHeadCamera`
+  (`AH_ROBOT_CAM_URL`: `cam_stream.py`), `ReplayHeadCamera` in a dry run (`real.dry_run_frames` or synthetic).
+  `/api/run` carries `head_camera` (source, measured rate, last error).
+
+Verified (dry run, CPU, no robot): `tests/unit/test_real_live_ui.py` (event sequence of a dry-run instruction,
+approval gate, reject -> re-plan, quick action, rs_stream client against a local stand-in server, server routes) and a
+`curl` session against `--real --dry-run` (docs/real_robot.md). Needs the robot: the rs_stream panel and capture
+against PC2, lowstate over ssh, the sim gate of a real plan on the Legion, push / stream, Stand.
+
 ## Harness: what the page shows
 
 Claude orchestrates every movement by calling skills: **perception skills**, **DC-SONIC motions** (DreamControl
@@ -265,7 +405,9 @@ no WebSocket implementation, so the page loads but `/ws` answers 404.
 
 | Item | Purpose |
 |---|---|
-| `python -m agentic_humanoids.ui (--replay <run> \| --live <run> \| --harness) [--port N] [--host H] [--speed S] [--set k=v ...]` | serve the page for one run, or the harness chat page (also `scripts/ui/serve.py`) |
+| `python -m agentic_humanoids.ui (--replay <run> \| --live <run> \| --harness \| --real [--dry-run]) [--port N] [--host H] [--speed S] [--set k=v ...]` | serve the page for one run, or the harness / real-robot chat page (also `scripts/ui/serve.py`); exits within `server.shutdown_grace_s` of SIGTERM / Ctrl-C even with a page open |
+| `server.serve(app, host, port, cfg)`, `server.request_shutdown(app)` | uvicorn with a shutdown that ends the never-ending responses (MJPEG, `/ws`, approval long polls) first, then cancels what is left after `server.shutdown_grace_s` |
+| real routes: `POST /api/approval/<id>`, `GET /api/approval/<id>/wait`, `POST /api/bringup`, `POST /api/soft_stop`, `GET /api/run/<run>/log/<file>` (`server.run_log_path`, `server.RUN_LOG_FILES`); `approval_board.ApprovalBoard` | approvals without polling, Init, Soft stop, the logs behind a failure card (section "Real robot") |
 | `server.create_app(run_dir=None, cfg=None, *, live=False, harness=None) -> FastAPI` | the app. Routes: `GET /`, `/static/*`, `/api/run`, `/api/events?resume_from=N`, `/api/state`, `/api/time`, `/video/<name>`, `/api/frame/<cam>/<k>` (run video frame k as JPEG: the live frame file, else decoded from `<cam>_camera.mp4`), `/api/file/<rel>` (an image inside the run folder; relative paths only), `WS /ws?resume_from=N&speed=S` (live: `&state_from=K`); live only: `/live/mjpeg/<cam>`, `/live/frame/<cam>` |
 | `server.ReplayRun(run_dir, cfg)`, `.summary()` | loaded run: events, problems, videos, `has_state` |
 | `server.LiveRun(run_dir, cfg)`, `.refresh()`, `.summary()`, `.finished` | a run being written: events and state rows read incrementally |
@@ -276,7 +418,9 @@ no WebSocket implementation, so the page loads but `/ws` answers 404.
 | `frames.LiveFrames(run_dir, recent).latest(cam) -> (name, jpeg, mtime) \| None`, `frames.live_cameras(run_dir, order)`, `frames.is_complete_jpeg(b)`, `frames.mjpeg_part(jpeg, headers)`, `frames.valid_camera_name(n)` | live camera frames |
 | `frames.frame_jpeg(run_dir, camera, k, every_n) -> bytes \| None`, `frames.run_file(run_dir, rel) -> Path \| None` | a stage's camera frame / image |
 | `backfill.add_stages(events, run_dir, n_max) -> (events, report)`, `backfill.write_backfilled_run(src, dst)`, `backfill.read_run_events(run_dir)` | stages for a run recorded without them (`scripts/ui/add_stages.py`) |
-| `config.load_ui_config(overrides) -> UIConfig` (`ServerConfig`, `ReplayConfig`, `LiveConfig`, `CanvasConfig`, `Sim3DConfig`, `HarnessConfig`, `SkillsConfig`) | the `server` / `replay` / `live` / `canvas` / `sim3d` / `harness` / `skills` blocks of `configs/ui.yaml`; `SkillsConfig.label_of(tool)` |
+| `config.load_ui_config(overrides) -> UIConfig` (`ServerConfig`, `ReplayConfig`, `LiveConfig`, `CanvasConfig`, `Sim3DConfig`, `HarnessConfig`, `SkillsConfig`, `PlanConfig`) | the `server` / `replay` / `live` / `canvas` / `sim3d` / `harness` / `skills` / `plan` blocks of `configs/ui.yaml`; `SkillsConfig.label_of(tool)` |
+| `plan_view.reduce(events, gate_verdicts) -> dict`, `plan_view.read_jsonl_rows(path, max_rows, kinds, keep_all)`, `plan_view.load_plan_inputs(run_dir, ...)`, `PLAN_STAGES`, `GATE_STAGE`, `PLAN_EVENT_KINDS` | the Plan panel's view of a typed-task run (section "Plan panel") |
+| `GET /api/run/<run>/plan[?until_seq=N]` (`server.run_folder_path`, `server.PlanCache`); page: `static/plan.js` (`window.ahPlan`; pure helpers `planChipLabel`, `planAttemptLine`, `planComponents`, node-tested) | the Plan panel's JSON (400 bad name, 404 no such run folder) and its rendering |
 | `sim3d.RobotModel(render_overrides)`: `.summary()`, `.mesh_bytes(mesh_id) -> bytes \| None`, `.body_poses(row) -> [[x, y, z, qw, qx, qy, qz]]` | the 3D view's robot: drawn geoms, quantized meshes, forward kinematics of a state row |
 | `sim3d.StateRows(run_dir)`: `.refresh()`, `.frames(robot, start, n_max)`, `.row_bytes()`; `sim3d.encode_mesh` / `decode_mesh` | state rows read incrementally (restart on rewrite) and turned into 3D frames |
 | `sim3d.scene_for_run(run_dir)`, `sim3d.scene_spec_for_run(run_dir) -> (SceneSpec \| None, source)`, `sim3d.write_scene(run_dir, spec)` | the run's scene (`scene.json`, else from the run name) |
@@ -358,6 +502,13 @@ what the code writes (wall-clock fields aside).
   there is no `err_xy_mm` here. The policy calls `perceive`, then retries (`attempt 2`, `retry_of c4_0`), and the
   retry succeeds. 9 tool calls, 1 failure, 3/3 sorted. Provider: `NarratedSortPolicy`, the deterministic
   `SortPolicyProvider` test double with one templated sentence per decision. It is **not a model**.
+- `taskloop_plan` (42 events + 4 gate verdicts): a typed-task run for the Plan panel, written by
+  `tests/unit/test_plan_view.py::build_demo` through the strict emitter and `GateLog`, with hand-set numbers. No robot
+  and no model are involved. It contains:
+  - `find`: not found, then found after a step back;
+  - `reach`: 61 mm off (HERO `ik_correct`), then an IK correction that passes;
+  - a replan to v2 (pinch instead of grasp);
+  - a pinch whose approval the user rejects.
 - `sort3_claude_replay` (61 events, 9 of them `agent_prompt`): the recorded live Claude run `tests/fixtures/agent/loop_sort_claude_cli.jsonl`
   (`claude-haiku-5-5`), replayed by hash. Its "why?" texts are the model's own. The injected `TRACKING_FAULT` on
   `bucket_green` leads the model to call `get_state` and retry. 9 tool calls, 1 failure, 3/3 sorted.
@@ -422,6 +573,30 @@ frames per second while it steps, none while Claude is deciding. The emit-to-bro
 - `/api/file` and `/api/frame` are served;
 - the JS stage helpers run in node.
 
+`tests/unit/test_plan_view.py` (CPU, Plan panel):
+- the reducer covers:
+  - a 2-attempt reach whose second attempt is an IK correction, with the C2 gate verdict on its verify;
+  - explore found after a step back;
+  - an approval rejection that stops the step;
+  - a monitor breach that soft-stops;
+  - a replan to version 2;
+  - a pending approval and a running stage that stay open;
+  - unknown and malformed events, which are ignored;
+  - a view from gate verdicts only;
+  - a view from tool calls + `StepFeedback` only;
+  - the wave7/tl-loop `LoopEvents` shapes: graph in the result data, `skill_stage` per call, the IK correction split
+    into an attempt, approval `details.node`, `detector_status` deduplicated against the gate log;
+  - tl-loop scenarios with exact stage keys and counts: a rejected reach, a hand C4 failure, `ask_user` between
+    nodes and as a node, `INFEASIBLE`, `EXPORT_REFUSED`, `IDENTICAL_RETRY`, the gate log's detail merged into a
+    `detector_status` verdict, an explore retry worded from its move, a superseded running attempt;
+  - NaN / malformed gate rows and 300 fuzzed runs, which always give strict JSON;
+  - a refused `plan_graph` call in the version strip.
+- the `taskloop_plan` fixture regenerates through the strict emitter and is valid against the golden.
+- the route serves the fixture (`until_seq` included) and refuses `..`, hidden names, encoded slashes and a symlink
+  out of the runs folder.
+- the page carries the panel.
+- the `plan.js` helpers run in node.
+
 `tests/unit/test_ui_harness.py` (CPU, harness): one `agent_prompt` per turn, before that turn's answer; turn 1 carries
 the typed instruction verbatim and the tool list, turn 2 only the echoed reply + tool result (tool list unchanged);
 contents cut to `events.max_prompt_chars`; schema-valid against the golden; every sort tool has a label in the project
@@ -438,6 +613,13 @@ pause holds and play releases; no events → `end` with `finished: false`; `/api
 complete frame is chosen (a half-written JPEG is skipped; a lagging `index.jsonl` is ignored); `/live/frame` (204 / 200 /
 404 for a bad name) and the MJPEG stream's parts and end; an out-of-order seq is skipped; a replay of the finished
 run sends exactly what the live socket sent.
+
+`tests/unit/test_bringup_server.py` (CPU): the approval long poll is woken by the POST (not its timeout), answers at
+once when already answered, refuses a bad id / another run / no header; `ApprovalGate.ask_async` against a real
+uvicorn server answers via the server, and via the file when nothing listens; the log route serves the five log
+names only and refuses `..`, encoded slashes, hidden names and a symlink out of the runs folder; Soft stop is an async
+route and sends nothing in a dry run; `python -m agentic_humanoids.ui --real --dry-run` exits within 6 s of SIGTERM
+with `/real/camera.mjpg` open (0.2 s measured on the Legion; the code before this fix was still running 15 s later).
 
 `tests/unit/test_ui_server.py` (CPU, `.envs/sonic`):
 - both fixtures are valid against `schemas/json/ui_events.json` and the stream invariants, and regenerate from the
@@ -460,7 +642,9 @@ run sends exactly what the live socket sent.
 
 `configs/ui.yaml`:
 - `server` (host 127.0.0.1, port 8200, poll_s, video_order, frame_jpeg_quality 85 and frame_max_age_s 3600 for
-  `/api/frame`);
+  `/api/frame`, shutdown_grace_s 3: SIGTERM ends open streams, then cancels what is left after it);
+- `real` (the real-robot page; `real.bringup`: every timeout, pattern and ssh setting of the Init / Stand / Soft stop
+  path, validated by `real.bringup_config.BringupConfig`);
 - `replay` (speed, min_gap_s, max_gap_s, speeds menu, frame_grab_timeout_ms 8000: a stage picture cut from the video in
   the browser);
 - `live` (poll_s, frame_poll_s, max_frame_hz, frame_recent, wait_for_run_s, end_idle_s, camera_order);
@@ -472,6 +656,8 @@ run sends exactly what the live socket sent.
 - `harness` (gpus `[8, 9]`, task `t200_sort`, layouts, default_layout, agent `claude_cli`, python, script, run_job,
   runs_subdir `runs/ui/harness`, isolate `bwrap`, run_timeout_s, extra_args, max_instruction_chars, start_timeout_s,
   stop_grace_s, job_poll_s, example);
+- `plan` (max_events 20000 plan events kept per run, max_gate_rows 5000, cache_runs 8 run folders whose parsed files
+  are kept, refresh_ms 400: the page refetches the plan at most this often while events arrive);
 - `skills` (`kinds`: label + what does the work; `tools`: kinds per tool and one detail line). `return_to_ready` is a
   joint blend to the ready posture, which is neither a DC-SONIC nor an IK motion; it is labelled `ready-pose motion`.
 
@@ -499,6 +685,10 @@ and control characters are a 400; a live server follows a rerun into the same fo
 ## Extending this module
 
 - A new event kind: add a `case` in `handle()` in `static/app.js`; the server forwards any valid event unchanged.
+- A new Plan stage: emit it with `taskloop.trace.emit_stage(em, node, attempt, "<name>", status, numbers=...)` (any
+  name works; add it to `plan_view.PLAN_STAGES` for a label and default uses chips, and to `_auto_sub` to word its
+  numbers). A new kind the plan should read: handle it in `plan_view._Build.event`, then add it to `PLAN_EVENT_KINDS`
+  and to `PLAN_KINDS` in `static/plan.js` (a node test keeps the two lists equal).
 - A new detail on cards: return a numeric `skill_result.metrics` key matching the `DETAIL_KEY` pattern in `app.js`, or
   extend `errorDetails` (pure, node-tested).
 - A new live data stream: tail its file in `LiveRun.refresh()` and send it from the live loop in `create_app` as a new

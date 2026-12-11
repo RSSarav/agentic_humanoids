@@ -6,7 +6,7 @@
 # Usage: scripts/eval/derive_snapshot.sh BASE_SNAPSHOT PATH...   -> prints ".snapshots/m4_<hash>" (messages on stderr)
 #   BASE_SNAPSHOT  a complete, unmodified snapshot made by snapshot_code.sh or by this script (e.g. .snapshots/m4_908ee7322708):
 #                  its SNAPSHOT.json records an id and a hash, and its files still hash to it; anything else is refused.
-#   PATH           a file or directory below src/, configs/, scripts/, tests/ or schemas/ (not a whole tree), copied from the
+#   PATH           a file or directory below src/, configs/, library/, scripts/, tests/ or schemas/ (not a whole tree), copied from the
 #                  repository over the base copy; a directory replaces the base's directory at that path entirely.
 #   Relative BASE_SNAPSHOT and PATH arguments are relative to the repository root.
 # Built like scripts/eval/snapshot_code.sh: <hash> = first 12 hex of the sha256 of the sorted "sha256  path" list of every copied
@@ -16,17 +16,19 @@
 # (parent_git_sha / parent_git_dirty = this repository's HEAD and dirty flag, where the overlay came from) plus
 #   "base": {"id": "m4_<base hash>", "hash": "<base hash>"}, "overlay": ["<path>", ...]
 # Check before launching from it (must list exactly the overlay paths):
-#   for t in src configs scripts tests schemas; do diff -rq -x __pycache__ -x '*.pyc' BASE_SNAPSHOT/$t "$SNAP/$t"; done
+#   for t in src configs library scripts tests schemas; do diff -rq -x __pycache__ -x '*.pyc' BASE_SNAPSHOT/$t "$SNAP/$t"; done
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "${ROOT}"
-TREES=(src configs scripts tests schemas pyproject.toml)
-OVERLAY_TREES=(src configs scripts tests schemas)
+TREES=(src configs library scripts tests schemas pyproject.toml)
+OVERLAY_TREES=(src configs library scripts tests schemas)
 LINKS=(assets submodules .envs runs logs .tmp internal docs services)
 
 die() { echo "derive_snapshot.sh: $*" >&2; exit 1; }
 tree_hash() {  # tree_hash DIR -> 12 hex over every file of TREES under DIR (the snapshot_code.sh rule)
-  (cd "$1" && find "${TREES[@]}" -type f ! -path "*/__pycache__/*" ! -name "*.pyc" -print0 | LC_ALL=C sort -z \
+  local t have=()
+  for t in "${TREES[@]}"; do if [[ -e "$1/${t}" ]]; then have+=("${t}"); fi; done  # a tree absent from DIR adds no file
+  (cd "$1" && find "${have[@]}" -type f ! -path "*/__pycache__/*" ! -name "*.pyc" -print0 | LC_ALL=C sort -z \
     | xargs -0 sha256sum | sha256sum | cut -c1-12)
 }
 recorded() {  # recorded DIR KEY -> the first string value of KEY in DIR/SNAPSHOT.json (the top-level one; empty when none)
@@ -59,7 +61,11 @@ BID="$(recorded "${BASE}" id)"
 BH="$(recorded "${BASE}" hash)"
 [[ "${BH}" =~ ^[0-9a-f]{12}$ && "${BID}" =~ ^m4_[0-9a-f]{12}$ ]] \
   || die "base ${BASE}/SNAPSHOT.json records no snapshot id and hash (incomplete, or not a snapshot)"
-for t in "${TREES[@]}"; do [[ -e "${BASE}/${t}" ]] || die "base ${BASE}/${t} is missing"; done
+# library/ joined the trees later: a base made before it has none (its hash never covered one), every other tree is required.
+BASE_TREES=()
+for t in "${TREES[@]}"; do
+  if [[ -e "${BASE}/${t}" ]]; then BASE_TREES+=("${t}"); elif [[ "${t}" != library ]]; then die "base ${BASE}/${t} is missing"; fi
+done
 BNOW="$(tree_hash "${BASE}")" || die "could not hash the files of base ${BASE}"
 [[ "${BNOW}" == "${BH}" ]] || die "the files of base ${BASE} hash to ${BNOW}, not ${BH} (modified after it was made); not deriving from it"
 
@@ -95,7 +101,7 @@ trap cleanup EXIT
 trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
-(cd "${BASE}" && rsync -a --exclude __pycache__ --exclude "*.pyc" "${TREES[@]}" "${ROOT}/${T}/") || die "copying base ${BASE} into ${T} failed"
+(cd "${BASE}" && rsync -a --exclude __pycache__ --exclude "*.pyc" "${BASE_TREES[@]}" "${ROOT}/${T}/") || die "copying base ${BASE} into ${T} failed"
 H0="$(tree_hash "${T}")" || die "could not hash the base copy in ${T}"
 [[ "${H0}" == "${BH}" ]] || die "base ${BASE} changed while it was copied (hash ${BH} -> ${H0}); re-run"
 # --ignore-times: always transfer. The base copy keeps the base's mtimes, so rsync's size + mtime quick check could otherwise
@@ -129,7 +135,9 @@ if top="$(git -C "${ROOT}" rev-parse --show-toplevel 2>/dev/null)" && [[ "$(cd "
 fi
 
 for d in "${LINKS[@]}"; do ln -sfn "../../${d}" "${T}/${d}"; done
-TREES_JSON="$(printf '"%s", ' "${TREES[@]}")"
+HAVE_TREES=()
+for t in "${TREES[@]}"; do if [[ -e "${T}/${t}" ]]; then HAVE_TREES+=("${t}"); fi; done
+TREES_JSON="$(printf '"%s", ' "${HAVE_TREES[@]}")"
 OVERLAY_JSON="$(printf '"%s", ' "${OVERLAY[@]}")"
 # The top-level "id" / "hash" lines come first: line-based readers (snapshot_code.sh, run_m4_benchmarks.sh) take the first match.
 cat >"${T}/SNAPSHOT.json" <<EOF

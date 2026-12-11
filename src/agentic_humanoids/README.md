@@ -25,6 +25,7 @@ Module READMEs are linked from the top-level `README.md` and `docs/index.md`. Th
 | `perception/` | Perception: torso RGB-D camera -> 3D targets -> scene graph in ``robot_base`` (issues 018.1/018.2/068-071/143/154), |
 | `real/` | Real G1: language instruction -> checked SONIC reference folder, planned offline (no `__init__.py`; see its `README.md`). |
 | `render/` | MuJoCo EGL offscreen replay of humanoid motions (module ``render``, runs in the sonic env). |
+| `taskloop/` | Generic task loop (any typed task, real G1): plan graph, tool catalogue, gates, retry guard, track interfaces. |
 | `schemas/` | Shared data contracts (pydantic v2 / numpy only): CanonicalMotion, API request/result models, scene and |
 | `sim/` | (sub-package) |
 | `tracking/` | SONIC closed-loop tracking runtime (milestone M2D).  See ``README.md`` in this directory. |

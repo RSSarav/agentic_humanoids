@@ -210,8 +210,10 @@ function sensorValueRows(values) {
     if (v && typeof v === "object" && !Array.isArray(v) && Object.values(v).every(x => x && typeof x === "object" && !Array.isArray(x))) {
       for (const [id, o] of Object.entries(v)) {
         const xyz = o.xyz ? "(" + o.xyz.map(x => Number(x).toFixed(3)).join(", ") + ")" : null;
-        rows.push([id, [o.class_name || o.class, o.color_name || o.color, xyz, o.score !== undefined && o.score !== null ? "score " + fmtValue(o.score) : null,
-          o.source].filter(x => x !== undefined && x !== null && x !== "").join(" · ")]);
+        const txt = [o.class_name || o.class, o.color_name || o.color, xyz, o.score !== undefined && o.score !== null ? "score " + fmtValue(o.score) : null,
+          o.source].filter(x => x !== undefined && x !== null && x !== "").join(" · ");
+        // not a perceived object (e.g. per-finger forces of one hand): "key value" pairs
+        rows.push([id, txt || Object.entries(o).map(([a, b]) => a + " " + fmtValue(b)).join(" · ")]);
       }
     } else rows.push([k, fmtValue(v)]);
   }
@@ -262,7 +264,25 @@ function seriesPlots(series) {
   return out;
 }
 
-const Helpers = { fmtValue, callParts, callSignature, errorDetails, verdictOf, toCanvas, stateRowAt, yawOfWxyz, deciderLabel,
+// Robot-sensor cards (perception.sensors via orchestrator.sensor_calls.reading_sensor_call): per-finger force bars.
+// values.forces_n = {hand: {finger|palm: N or null}} -> [{hand, part, n, frac}] (frac of the largest force, min scale 5 N).
+function forceBars(values) {
+  const f = (values && values.forces_n) || {}, out = [];
+  let mx = 5;
+  for (const h of Object.keys(f)) for (const v of Object.values(f[h] || {})) if (typeof v === "number") mx = Math.max(mx, v);
+  for (const h of Object.keys(f)) for (const [p, v] of Object.entries(f[h] || {}))
+    out.push({ hand: h, part: p, n: typeof v === "number" ? v : null, frac: typeof v === "number" ? Math.max(0, v) / mx : 0 });
+  return out;
+}
+
+// IMU card: pelvis tilt / roll / pitch and the stable flag from the values table ("pelvis rpy (deg)" = [r, p, y]).
+function imuTilt(values) {
+  const v = values || {}, rpy = v["pelvis rpy (deg)"] || [0, 0, 0];
+  return { tilt: Number(v["pelvis tilt (deg)"] || 0), roll: Number(rpy[0] || 0), pitch: Number(rpy[1] || 0),
+    torso_tilt: Number(v["torso tilt (deg)"] || 0), stable: !!v.stable };
+}
+
+const Helpers = { forceBars, imuTilt, fmtValue, callParts, callSignature, errorDetails, verdictOf, toCanvas, stateRowAt, yawOfWxyz, deciderLabel,
   perceivedToWorld, skillLabel, instructionOf, toolResultLine, fmtChars, STAGE_ORDER, mergeStage, closeRunningStages, sourceBadge, stageImageUrl,
   sparkPoints, seriesPlots, overlayOps, sensorValueRows, sensorHeader, OVERLAY_KINDS, generationLine };
 if (typeof module !== "undefined" && module.exports) module.exports = Helpers;
@@ -512,6 +532,41 @@ if (typeof document !== "undefined") (function page() {
     const m = /^#?([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(String(c || ""));
     return m ? [parseInt(m[1], 16), parseInt(m[2], 16), parseInt(m[3], 16)] : [245, 158, 11];
   }
+  function svgEl(tag, attrs, text) {
+    const n = document.createElementNS("http://www.w3.org/2000/svg", tag);
+    for (const [k, v] of Object.entries(attrs || {})) n.setAttribute(k, v);
+    if (text !== undefined) n.textContent = text;
+    return n;
+  }
+
+  // Per-finger force bars (one row per hand part; grey "n/a" when the sensor has no value).
+  function forceBarsSvg(values) {
+    const bars = forceBars(values), W = 300, row = 13;
+    const svg = svgEl("svg", { width: W, height: bars.length * row + 4, class: "sensor-force" });
+    bars.forEach((b, i) => {
+      const y = i * row + 2;
+      svg.appendChild(svgEl("text", { x: 0, y: y + 10, "font-size": 10, fill: "#64748b" }, b.hand + " " + b.part));
+      svg.appendChild(svgEl("rect", { x: 92, y: y, width: 150, height: 10, fill: "#f1f5f9" }));
+      if (b.n !== null) svg.appendChild(svgEl("rect", { x: 92, y: y, width: Math.max(1, 150 * b.frac), height: 10, fill: "#0891b2" }));
+      svg.appendChild(svgEl("text", { x: 248, y: y + 10, "font-size": 10, fill: "#334155" }, b.n === null ? "n/a" : fmtValue(b.n) + " N"));
+    });
+    return svg;
+  }
+
+  // IMU tilt: a bubble level (roll right, pitch forward = up; ring = 10 deg) and the stable flag.
+  function imuTiltSvg(values) {
+    const t = imuTilt(values), R = 40, c = R + 4, s = R / 20;   // 20 deg at the rim
+    const svg = svgEl("svg", { width: 2 * c + 150, height: 2 * c, class: "sensor-imu" });
+    svg.appendChild(svgEl("circle", { cx: c, cy: c, r: R, fill: "#f8fafc", stroke: "#94a3b8" }));
+    svg.appendChild(svgEl("circle", { cx: c, cy: c, r: 10 * s, fill: "none", stroke: "#cbd5e1", "stroke-dasharray": "3 2" }));
+    const x = c + Math.max(-R, Math.min(R, t.roll * s)), y = c - Math.max(-R, Math.min(R, t.pitch * s));
+    svg.appendChild(svgEl("circle", { cx: x, cy: y, r: 5, fill: t.stable ? "#16a34a" : "#dc2626" }));
+    svg.appendChild(svgEl("text", { x: 2 * c + 6, y: 18, "font-size": 11, fill: "#334155" }, "tilt " + fmtValue(t.tilt) + " deg"));
+    svg.appendChild(svgEl("text", { x: 2 * c + 6, y: 34, "font-size": 11, fill: "#334155" }, "torso " + fmtValue(t.torso_tilt) + " deg"));
+    svg.appendChild(svgEl("text", { x: 2 * c + 6, y: 50, "font-size": 11, fill: t.stable ? "#16a34a" : "#dc2626" }, t.stable ? "stable" : "NOT stable"));
+    return svg;
+  }
+
   function renderSensorCall(ev) {
     const box = el("div", "sensor-call" + (ev.status === "failed" ? " failed" : "") + (ev.privileged ? " privileged" : ""));
     box.appendChild(el("div", "sensor-head small", sensorHeader(ev)));
@@ -550,6 +605,8 @@ if (typeof document !== "undefined") (function page() {
       if (m.caption) fig.appendChild(el("div", "small muted", m.caption));
       box.appendChild(fig);
     }
+    if (ev.sensor_kind === "force") box.appendChild(forceBarsSvg(ev.values));
+    if (ev.sensor_kind === "imu") box.appendChild(imuTiltSvg(ev.values));
     const rows = sensorValueRows(ev.values);
     if (rows.length) {
       const t = el("table", "sensor-values small");
@@ -745,6 +802,22 @@ if (typeof document !== "undefined") (function page() {
     r.appendChild(el("span", "muted small", (ev.duration_s || 0).toFixed(2) + " s"));
     if (card.sr && card.sr.why && card.sr.why.motion_source) r.appendChild(el("span", "muted small", "· motion: " + card.sr.why.motion_source));
     if (ev.summary) { card.summary.textContent = ev.summary; card.summary.classList.remove("hidden"); }
+    const data = ev.data || {};
+    if (data.logs && typeof data.logs === "object") {  // real bring-up failure: why it failed, down to the command output
+      const links = el("span", "small log-links", "Logs: ");
+      for (const [name, url] of Object.entries(data.logs)) {
+        if (typeof url !== "string" || !url.startsWith("/api/run/")) continue;
+        const a = el("a", null, name); a.href = url; a.target = "_blank"; a.rel = "noopener";
+        links.appendChild(a); links.appendChild(document.createTextNode(" "));
+      }
+      r.appendChild(links);
+    }
+    if (Array.isArray(data.output_tail) && data.output_tail.length) {
+      const pre = el("pre", "output-tail", data.output_tail.join("\n"));
+      const d = details("last output" + (data.command ? " of " + data.command : ""), pre, ev.status !== "ok");
+      d.classList.add("details");
+      card.node.appendChild(d);
+    }
     card.progress.classList.add("hidden");
   }
 
@@ -881,6 +954,142 @@ if (typeof document !== "undefined") (function page() {
   }
 
   // ------------------------------------------------------------------------------------------- event handling
+  // ------------------------------------------------------------------------------------------- approval mode
+  // approval_request: the run (scripts/real/ui_run.py) waits before an execution step; the buttons answer through
+  // POST /api/approval/<id>, the run then writes approval_result (which closes the card here).
+  function renderApproval(ev) {
+    S.approvals = S.approvals || {};
+    const c = el("div", "approval");
+    c.dataset.approvalId = ev.approval_id;  // the Plan panel's approval stage scrolls to this card
+    c.appendChild(el("div", "approval-head", "Approval needed: " + ev.tool + "(" + Object.entries(ev.args || {}).map(([k, v]) => k + "=" + fmtValue(v)).join(", ") + ")"));
+    if (ev.summary) c.appendChild(el("div", "small", ev.summary));
+    const tbl = el("table", "approval-details");
+    for (const [k, v] of Object.entries(ev.details || {})) {
+      const tr = el("tr");
+      tr.appendChild(el("th", null, k.replace(/_/g, " ")));
+      tr.appendChild(el("td", null, typeof v === "string" ? v : JSON.stringify(v, null, 1)));
+      tbl.appendChild(tr);
+    }
+    c.appendChild(tbl);
+    const row = el("div", "approval-row");
+    const note = el("input"); note.type = "text"; note.placeholder = "note for Claude (why, what instead)";
+    const ok = el("button", "primary", "Approve"), no = el("button", "danger", "Reject");
+    const status = el("span", "small muted", S.live ? "the robot waits for you" : "(recorded run)");
+    async function answer(decision) {
+      ok.disabled = no.disabled = true;
+      status.textContent = "sending...";
+      try {
+        const r = await fetch("/api/approval/" + encodeURIComponent(ev.approval_id), { method: "POST",
+          headers: { "Content-Type": "application/json", "X-AH-UI": "1" }, body: JSON.stringify({ decision, note: note.value || null }) });
+        const b = await r.json();
+        status.textContent = r.ok ? decision + " (waiting for the run)" : (b.error || "failed");
+        if (!r.ok) ok.disabled = no.disabled = false;
+      } catch (e) { status.textContent = "failed: " + e; ok.disabled = no.disabled = false; }
+    }
+    ok.onclick = () => answer("approved");
+    no.onclick = () => answer("rejected");
+    if (!S.live) ok.disabled = no.disabled = note.disabled = true;
+    row.append(note, ok, no, status);
+    c.appendChild(row);
+    S.approvals[ev.approval_id] = { card: c, ok, no, note, status };
+    addChat(c);
+  }
+  function decideApproval(ev) {
+    const a = (S.approvals || {})[ev.approval_id];
+    if (!a) { addChat(el("div", "bubble note", "approval " + ev.approval_id + ": " + ev.decision)); return; }
+    a.ok.disabled = a.no.disabled = a.note.disabled = true;
+    a.card.classList.add(ev.decision === "approved" ? "approved" : "rejected");
+    a.status.textContent = ev.decision + " by " + ev.by + (ev.note ? ": " + ev.note : "") + (ev.wait_s !== null && ev.wait_s !== undefined ? " · waited " + Math.round(ev.wait_s) + " s" : "");
+  }
+  function showApprovalToggle(h) {
+    const b = $("btn-approval");
+    if (!h.real) { b.classList.add("hidden"); return; }
+    b.classList.remove("hidden");
+    b.textContent = "Approval: " + (h.real.approval ? "ON" : "OFF");
+    b.classList.toggle("on", !!h.real.approval);
+    b.onclick = async () => {
+      const r = await fetch("/api/approval_mode", { method: "POST", headers: { "Content-Type": "application/json", "X-AH-UI": "1" },
+        body: JSON.stringify({ on: !h.real.approval }) });
+      if (r.ok) { h.real.approval = (await r.json()).approval; showApprovalToggle(h); }
+    };
+  }
+  function showSimGateToggle(h) {  // opt-in advisory sim check for the next runs (POST /api/sim_gate_mode); never blocks
+    const b = $("btn-simgate");
+    if (!b) return;
+    if (!h.real || h.real.dry_run) { b.classList.add("hidden"); return; }
+    b.classList.remove("hidden");
+    b.textContent = "Sim check: " + (h.real.sim_gate ? "ON" : "OFF");
+    b.classList.toggle("on", !!h.real.sim_gate);
+    b.onclick = async () => {
+      const r = await fetch("/api/sim_gate_mode", { method: "POST", headers: { "Content-Type": "application/json", "X-AH-UI": "1" },
+        body: JSON.stringify({ on: !h.real.sim_gate }) });
+      if (r.ok) { h.real.sim_gate = (await r.json()).sim_gate; showSimGateToggle(h); }
+    };
+  }
+  function showModeSwitch(h) {  // Dry run <-> Real robot (POST /api/mode); to the robot: the init checklist runs
+    const li = $("llm-info");
+    if (h.llm) {  // which LLM / account drives the agent; not signed in / a missing credential is shown in red
+      const lg = h.llm.login;  // claude_cli: the CLI's login file (exists + mtime; never its contents)
+      const login = lg ? (lg.signed_in ? " · CLI signed in (login " + (lg.mtime || "?") + ")" : " · CLI NOT signed in") : "";
+      li.textContent = "LLM: " + h.llm.provider + " · " + (h.llm.model || "") + (h.llm.account ? " · " + h.llm.account : "")
+        + login + (h.llm.error ? " · " + h.llm.error : "");
+      li.title = "configs/llm.yaml; credentials: " + JSON.stringify(h.llm.credentials || {})
+        + (lg ? "; login file: " + lg.credentials_file : "");
+      li.style.color = h.llm.error || h.llm.ok === false ? "#e03131" : "";
+      li.classList.remove("hidden");
+    }
+    const b = $("btn-mode"), ri = $("btn-reinit"), bu = $("btn-bringup"), ss = $("btn-softstop");
+    if (!h.real) { [b, ri, bu, ss].forEach(x => x.classList.add("hidden")); return; }
+    [b, ri, bu, ss].forEach(x => x.classList.remove("hidden"));
+    bu.disabled = !!h.busy || !!h.real.dry_run;  // Init moves the robot: real mode only
+    bu.title = h.real.dry_run ? "switch Mode to REAL ROBOT first" : bu.title;
+    bu.onclick = async () => {
+      if (!confirm("Init the robot?\n\nChecks first, then each of these asks for Approve in the chat:\n1. release Unitree built-in locomotion (the robot goes LIMP: it must hang on the gantry)\n2. start the SONIC controller (robot ramps to standing over 3 s)\n3. stand under the policy\n\nE-stop in hand?")) return;
+      const r = await fetch("/api/bringup", { method: "POST", headers: { "X-AH-UI": "1" } });
+      const body = await r.json();
+      if (!r.ok) { $("composer-error").textContent = body.error || ("init failed (" + r.status + ")"); return; }
+      stats.runs.push(body.job); await beginRun();
+    };
+    ss.onclick = async () => {  // no confirm: a stop must be one click
+      const r = await fetch("/api/soft_stop", { method: "POST", headers: { "X-AH-UI": "1" } });
+      const body = await r.json();
+      $("composer-error").textContent = body.message || body.error || ("soft stop failed (" + r.status + ")");
+    };
+    b.textContent = "Mode: " + (h.real.dry_run ? "DRY RUN" : "REAL ROBOT");
+    b.classList.toggle("real", !h.real.dry_run);
+    b.disabled = ri.disabled = !!h.busy;
+    b.onclick = async () => {
+      const to = !h.real.dry_run;
+      if (!to && !confirm("Switch to the REAL ROBOT? The read-only init checks run now (no motion; motion still needs approval).")) return;
+      const r = await fetch("/api/mode", { method: "POST", headers: { "Content-Type": "application/json", "X-AH-UI": "1" }, body: JSON.stringify({ dry_run: to }) });
+      const body = await r.json();
+      if (!r.ok) { $("composer-error").textContent = body.error || ("switch failed (" + r.status + ")"); return; }
+      h.real.dry_run = body.dry_run;
+      const img = $("headcam-img"); img.src = "/real/camera.mjpg?t=" + Date.now();
+      if (body.init && body.init.job) { stats.runs.push(body.init.job); await beginRun(); } else { refreshHarness(); }
+    };
+    ri.onclick = async () => {
+      const r = await fetch("/api/init", { method: "POST", headers: { "X-AH-UI": "1" } });
+      const body = await r.json();
+      if (!r.ok) { $("composer-error").textContent = body.error || ("init failed (" + r.status + ")"); return; }
+      stats.runs.push(body.job); await beginRun();
+    };
+  }
+  function setupHeadCamera(cam) {  // the robot head camera, all the time (not only at perception steps)
+    const p = $("headcam-panel");
+    if (!cam) { p.classList.add("hidden"); return; }
+    p.classList.remove("hidden");
+    const img = $("headcam-img");
+    if (!img.src) img.src = "/real/camera.mjpg";
+    img.onerror = () => { setTimeout(() => { img.src = "/real/camera.mjpg?t=" + Date.now(); }, 2000); };
+    const info = c => (c.stale ? "NO LIVE FRAME (" + (c.age_s == null ? "none yet" : "last " + Math.round(c.age_s) + " s ago") + ") · " : "")
+      + (c.source || "") + (c.measured_fps ? " · " + c.measured_fps + " fps" : c.fps ? " · " + c.fps + " fps" : "") + (c.error ? " · " + c.error : "");
+    $("headcam-info").textContent = info(cam);
+    if (!S.camTimer) S.camTimer = setInterval(async () => {
+      try { const r = await (await fetch("/api/run")).json(); if (r.head_camera) $("headcam-info").textContent = info(r.head_camera); } catch (e) { /* retry */ }
+    }, 3000);
+  }
+
   function handle(ev) {
     if (ev.seq <= S.lastSeq) return;
     S.lastSeq = ev.seq;
@@ -893,9 +1102,11 @@ if (typeof document !== "undefined") (function page() {
         setPill(ev.state);
         const m = /provider=([^\s,]+)/.exec(ev.detail || "");
         if (m) { S.provider = m[1]; showAgent(); }
-        if (ev.state !== "running") addChat(el("div", "bubble note", "session " + ev.state + (ev.detail ? " (" + ev.detail + ")" : "")));
+        if (ev.state !== "running" && ev.state !== "paused") addChat(el("div", "bubble note", "session " + ev.state + (ev.detail ? " (" + ev.detail + ")" : "")));
         break;
       }
+      case "approval_request": renderApproval(ev); break;
+      case "approval_result": decideApproval(ev); break;
       case "user_message": addChat(el("div", "bubble user", ev.text)); break;
       case "agent_prompt": renderPrompt(ev); startThinking(ev); break;
       case "agent_text": {
@@ -988,6 +1199,7 @@ if (typeof document !== "undefined") (function page() {
       }
       default: break;
     }
+    if (window.ahPlan) window.ahPlan.onEvent(ev);  // static/plan.js: refetch the plan when it can have changed
     if (ev.video_frame !== null && ev.video_frame !== undefined) seekTo(ev, true);
     counters();
     renderVerdicts();
@@ -1013,6 +1225,7 @@ if (typeof document !== "undefined") (function page() {
         S.stateRows.push(...msg.rows); S.stateNext = msg.next; drawScene();
       } else if (msg.type === "end") {
         S.ended = true; setConn("done");
+        if (window.ahPlan) window.ahPlan.refresh();
         if (S.live) setTimeout(afterLive, 500);
         if (S.harness) refreshHarness();
       }
@@ -1083,7 +1296,10 @@ if (typeof document !== "undefined") (function page() {
       worldState: { holding: null, placed: {} }, perObject: null, nCalls: 0, nFail: 0, turn: 0, tWall: 0, nDetectors: 0,
       stateRows: [], stateNext: 0, prompts: {}, connectT: null, lagMs: null, provider: null, model: null, lastPerceiveSeq: -1 });
     stopThinking();
-    $("chat").textContent = "";
+    S.approvals = {};
+    if (S.harness && S.harness.real && $("chat").childNodes.length) {  // real robot: one chat across commands
+      $("chat").appendChild(el("div", "chat-sep", "new command"));
+    } else $("chat").textContent = "";
     $("detector-chips").textContent = "";
     $("detector-chips").appendChild(el("span", "muted small", "none yet"));
     $("lag-box").classList.add("hidden");
@@ -1099,6 +1315,8 @@ if (typeof document !== "undefined") (function page() {
     $("mode-badge").textContent = run.mode;
     S.live = run.mode === "live";
     $("mode-badge").classList.toggle("live", S.live);
+    if (window.ahPlan) window.ahPlan.setRun(run.run_dir, S.live);
+    setupHeadCamera(run.head_camera);
   }
 
   async function startLive(run) {
@@ -1118,7 +1336,7 @@ if (typeof document !== "undefined") (function page() {
     const j = h.job;
     if (!j) return "";
     const t = (j.t_end || nowServer()) - j.t_start;
-    return "GPU " + j.gpu + " · " + j.run_dir + " · " + j.state + (j.exit_code !== null && j.exit_code !== undefined ? " (exit " + j.exit_code + ")" : "") + " · " + Math.round(t) + " s";
+    return (j.gpu === null || j.gpu === undefined ? (h.real ? (h.real.dry_run ? "dry run" : "real G1") : "local") : "GPU " + j.gpu) + " · " + j.run_dir + " · " + j.state + (j.exit_code !== null && j.exit_code !== undefined ? " (exit " + j.exit_code + ")" : "") + " · " + Math.round(t) + " s";
   }
   function showHarness(h) {
     S.harness = h;
@@ -1128,6 +1346,10 @@ if (typeof document !== "undefined") (function page() {
     $("layout").disabled = h.busy;
     $("btn-stop").classList.toggle("hidden", !h.busy);
     $("job-info").textContent = jobLine(h);
+    for (const b of $("quick-actions").querySelectorAll("button")) b.disabled = h.busy;
+    showApprovalToggle(h);
+    showSimGateToggle(h);
+    showModeSwitch(h);
   }
   async function refreshHarness() {
     try {
@@ -1143,6 +1365,22 @@ if (typeof document !== "undefined") (function page() {
     $("instruction").maxLength = h.max_instruction_chars;
     $("composer-note").textContent = "Claude (" + h.agent + ") gets this text as its task, then calls skills on " + h.task +
       " in Isaac on one of GPUs " + h.gpus.join(", ") + ".";
+    if (h.real) {  // the real G1: a chat with the robot (one command per run; the history stays)
+      lay.classList.add("hidden");
+      $("chat-title").textContent = "Chat with the robot";
+      $("chat-sub").textContent = "your commands, Claude's plan and reasoning, every sensor it reads and every step, in order";
+      $("btn-start").textContent = "Send";
+      $("composer-note").textContent = (h.real.dry_run ? "DRY RUN (no robot): " : "Real G1: ") + "Claude plans from the head camera and the joint state; " +
+        "each motion: perceive -> DreamControl -> checks" + (h.real.sim_gate ? " -> sim check (advisory)" : "") + " -> approval -> robot (" + h.real.execute + "). Approval mode pauses only before a motion goes to the robot.";
+      const qa = $("quick-actions");
+      qa.textContent = "";
+      for (const a of h.real.actions || []) {  // fixed commands: same checks -> approval -> robot path
+        const b = el("button", "quick", a.label); b.type = "button"; b.title = a.text;
+        b.onclick = () => startAction(a);
+        qa.appendChild(b);
+      }
+      qa.classList.toggle("hidden", !(h.real.actions || []).length);
+    }
     $("composer").onsubmit = e => { e.preventDefault(); startRun(); };
     $("instruction").onkeydown = e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); startRun(); } };
     $("btn-stop").onclick = stopRun;
@@ -1163,6 +1401,14 @@ if (typeof document !== "undefined") (function page() {
       $("composer-error").textContent = msg;
       return;
     }
+    stats.runs.push(body.job);
+    await beginRun();
+  }
+  async function startAction(a) {
+    $("composer-error").textContent = "";
+    const r = await fetch("/api/action", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: a.name }) });
+    const body = await r.json();
+    if (!r.ok) { $("composer-error").textContent = body.error || ("start failed (" + r.status + ")"); return; }
     stats.runs.push(body.job);
     await beginRun();
   }
@@ -1208,7 +1454,7 @@ if (typeof document !== "undefined") (function page() {
         for (const id of ["speed", "btn-restart"]) $(id).closest("label, button").classList.add("hidden");
         $("btn-play").classList.add("hidden");
         setConn("idle"); counters(); renderVerdicts(); drawScene();
-        addChat(el("div", "bubble note", "Type a task below and press Start: a sort run starts in Isaac with Claude as the agent."));
+        addChat(el("div", "bubble note", run.harness.real ? "Type a command for the robot below (or press a quick action): Claude plans it from the head camera; with approval on, every step waits for you." : "Type a task below and press Start: a sort run starts in Isaac with Claude as the agent."));
         return;
       }
       await startLive(run);  // a page opened (or reloaded) during or after a run shows that run

@@ -322,7 +322,12 @@ sim_gate:
   # MuJoCo sim2sim of the exported folder with the x86 build of the same deploy binary (scripts/real/sim_gate.sh).
   # Hand checks are in the gravity-levelled pelvis frame (IMU) within +-window_s of the planned press: SONIC leans the
   # waist/knees to balance a forward reach, so the exact press frame in the pelvis frame is not the right test.
-  enabled: true
+  # OFF by default and ADVISORY when on (decision 2026-12-10): perception, sensors and planning have no gate; the only
+  # blocking step is the operator's approval of the motion (live UI approval mode). When on (here, ui_run.py --sim-gate
+  # or the live page's "Sim check" toggle) its result and numbers go on the approval card and g1_task.sh plan / push
+  # report it, but never refuse a plan. The instant joint-limit / speed / gantry export checks (real.executor.export_checked)
+  # stay a hard refusal: they are not a sim gate.
+  enabled: false
   timeout_s: 300
   window_s: 1.0
   max_reach_shortfall_m: 0.01     # fist must get within 1 cm of the planned hand x (the plan aims 2 cm into the face)

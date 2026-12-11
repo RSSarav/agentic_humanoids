@@ -1,0 +1,296 @@
+# Skill library, category `perception` (library/README.md; schema: agentic_humanoids.library.schema.PerceptionFile).
+# Primitives that turn images and depth into facts. One entry per primitive; the common entry schema:
+#   id (the key), category, version, description (the tool text Claude sees, verbatim), parameters (JSON-schema per
+#   parameter plus unit / frame / default / minimum / maximum), agent_parameters (the subset Claude may set; the rest is
+#   fixed here or by the caller's config), required (agent parameters Claude must give), returns, sensors,
+#   backends {sim, real} (impl = the registered function, agentic_humanoids.library.registry; status new = declared,
+#   not built), ui_card, status (exists | hard-wired | new | guess), calibration_status ({constant: measured | guess}).
+# One source per number: default_from "<config>:<dotted key>" (perception = configs/perception.yaml, perception/interop
+#   = configs/perception/interop.yaml) and enum_from "<module>:<ATTR>" take the value from there at load time
+#   (library.schema.resolve_ref); a copied default that differs from its source is refused.
+# Overrides (decision b): Claude may set a parameter that declares minimum AND maximum, within them, per call
+#   (`overrides` in the question tool step; library.registry.resolve_params). Parameters without both bounds are fixed.
+# An entry is a tool for backend B only when its status is not `new`, backends.B.status is not `new` and a function is
+# registered for (id, B). Frames: camera = OpenCV optical (x right, y down, z forward, metres).
+category: perception
+library_version: 1
+
+# The live real-G1 UI's perception questions (src/agentic_humanoids/real/ask.py; formerly
+# configs/real/perception_tools.yaml): Claude calls these tools one at a time on the head-camera frame it is looking
+# at (one frame per question, so det / mask ids stay valid); each call is one card in the chat.
+ask:
+  max_steps: 8                                      # tool calls per question before Claude must answer
+  tools: [detect, segment, deproject, colour_of, locate]
+
+entries:
+  capture_frame:
+    category: perception
+    version: 1
+    description: "Grab one head-camera RGB-D frame (colour, aligned depth in metres, intrinsics K)."
+    parameters:
+      camera: {type: string, enum: [head_d435], default: head_d435}
+    agent_parameters: []
+    returns: {rgb: "HxWx3 uint8", depth_m: "HxW float metres (0 = invalid)", K: "3x3 pixels", stamp: str, source: str}
+    sensors: [camera]
+    backends:
+      sim: {status: new, reason: "sim fresh_frame is reached through the camera perceiver, not registered here yet"}
+      real: {impl: "agentic_humanoids.real.library_backends.capture_frame"}
+    ui_card: sensor_call
+    status: exists
+    calibration_status: {}
+
+  camera_extrinsics:
+    category: perception
+    version: 1
+    description: "The head camera's pose in the world frame (T_world_cam) and how it was calibrated."
+    parameters:
+      pitch_correction_deg: {type: number, unit: deg, default: 0.0, minimum: -10.0, maximum: 10.0}
+    agent_parameters: []
+    returns: {T_world_cam: "pose (world)", calibration_status: str}
+    sensors: [camera, joint_encoders, imu]
+    backends:
+      sim: {status: new}
+      real: {status: new, reason: "interop/extrinsics.hse_mount_override and perception/calibration.py not wrapped yet"}
+    ui_card: none
+    status: new                 # no registered backend yet (today the code is hard-wired inside other modules)
+    calibration_status: {mount_pitch: guess}
+
+  detect:
+    category: perception
+    version: 1
+    description: "Open-vocabulary 2D detection on the current head-camera frame: boxes [x0, y0, x1, y1] (pixels) and scores 0-1 for a short noun phrase (e.g. 'bottle', 'red cup'). Returns det ids for segment."
+    parameters:
+      phrase: {type: string, minLength: 1, description: "short noun phrase"}
+      max_n: {type: integer, default: 3, minimum: 1, maximum: 10, description: "detections returned"}
+      min_score: {type: number, default_from: "perception:learned.score_threshold", minimum: 0.0, maximum: 1.0, description: "detector score threshold: detections below it are dropped"}
+      model: {type: string, enum: [owlv2, grounding_dino], default_from: "perception:learned.detector", description: "open-vocabulary detector (fixed by the service's grounder)"}
+      nms_iou: {type: number, default_from: "perception:learned.nms_iou", description: "box IoU above which two detections are one object (sim multi-instance path; not applied by the real primitive yet)"}
+      max_instances: {type: integer, default_from: "perception:learned.max_instances", description: "detections kept per multi-instance class (sim path; the real primitive uses max_n)"}
+    agent_parameters: [phrase, max_n]
+    required: [phrase]
+    returns: {phrase: str, n: int, detections: "[{det_id, label, box (pixels), score}]", detector: str}
+    sensors: [camera]
+    backends:
+      sim: {status: new, reason: "inside the sim grounder (perception/tools.locate), not a separate primitive yet"}
+      real: {impl: "agentic_humanoids.real.library_backends.detect"}
+    ui_card: sensor_call
+    status: exists
+    calibration_status: {}
+
+  segment:
+    category: perception
+    version: 1
+    description: "Pixel mask of one detection (SAM 2.1 prompted with its box; the inner box when SAM fails). Returns a mask id for deproject / colour_of and the mask area in pixels."
+    parameters:
+      det_id: {type: string, description: "a det id from detect / locate on this frame"}
+      min_mask_box_frac: {type: number, default_from: "perception:learned.min_mask_box_frac", minimum: 0.0, maximum: 1.0, description: "SAM mask smaller than this fraction of its box -> inner box"}
+      multimask: {type: boolean, default_from: "perception:learned.sam_multimask", description: "SAM multimask output (fixed by the service's grounder)"}
+    agent_parameters: [det_id]
+    required: [det_id]
+    returns: {mask_id: str, det_id: str, area_px: int, method: str}
+    sensors: [camera]
+    backends:
+      sim: {status: new}
+      real: {impl: "agentic_humanoids.real.library_backends.segment"}
+    ui_card: sensor_call
+    status: exists
+    calibration_status: {}
+
+  colour_mask:
+    category: perception
+    version: 1
+    description: "Masks of the image regions of one colour (HSV thresholds, connected components)."
+    parameters:
+      colour: {type: string, enum_from: "agentic_humanoids.perception.color:HUE_BINS"}
+      min_sat: {type: number, default_from: "perception/interop:hsv.min_sat", minimum: 0.0, maximum: 1.0}
+      min_val: {type: number, default_from: "perception/interop:hsv.min_val", minimum: 0.0, maximum: 1.0}
+      min_area_px: {type: integer, unit: px, default_from: "perception/interop:hsv.min_area_px", minimum: 1}
+    agent_parameters: [colour]
+    required: [colour]
+    returns: {masks: "[bool HxW]"}
+    sensors: [camera]
+    backends:
+      sim: {status: new, reason: "interop/grounders.HsvGrounder, union_grounder and container_check HSV: three copies to fold"}
+      real: {status: new, reason: "used inside locate(method=colour); not a separate tool yet"}
+    ui_card: sensor_call
+    status: new                 # no registered backend yet (today the code is hard-wired inside other modules)
+    calibration_status: {}
+
+  colour_of:
+    category: perception
+    version: 1
+    description: "Dominant colour name of a mask's pixels (red, orange, yellow, green, blue, purple, white, grey, black, brown, ...)."
+    parameters:
+      mask_id: {type: string, description: "a mask id from segment / locate on this frame"}
+    agent_parameters: [mask_id]
+    required: [mask_id]
+    returns: {mask_id: str, colour: "str | null"}
+    sensors: [camera]
+    backends:
+      sim: {status: new}
+      real: {impl: "agentic_humanoids.real.library_backends.colour_of"}
+    ui_card: sensor_call
+    status: exists
+    calibration_status: {}
+
+  depth:
+    category: perception
+    version: 1
+    description: "Depth map of the frame in metres and its validity, from the depth sensor or a monocular depth model."
+    parameters:
+      source: {type: string, enum: [sensor, mono], default: sensor}
+    agent_parameters: [source]
+    returns: {depth_m: "HxW float metres", valid_frac: float}
+    sensors: [camera]
+    backends:
+      sim: {status: new}
+      real: {status: new, reason: "used inside locate(depth_source=...); not a separate tool yet"}
+    ui_card: none
+    status: new                 # no registered backend yet (today the code is hard-wired inside other modules)
+    calibration_status: {}
+
+  deproject:
+    category: perception
+    version: 1
+    description: "3D point of a mask from the aligned depth: median of its valid depth pixels in the camera frame (x right, y down, z forward, metres), its distance from the camera and the valid-depth fraction."
+    parameters:
+      mask_id: {type: string, description: "a mask id from segment / locate on this frame"}
+      mad_k: {type: number, default: 3.0, minimum: 1.0, maximum: 10.0, description: "depth outliers beyond mad_k robust sigmas of the mask median are dropped"}
+      min_points: {type: integer, default: 5, minimum: 1, description: "fewer valid depth pixels than this -> no 3D point"}
+    agent_parameters: [mask_id]
+    required: [mask_id]
+    returns: {mask_id: str, xyz_cam_m: "[x, y, z] | null", frame: camera, distance_m: "float | null", depth_valid_frac: float, n_points: int}
+    sensors: [camera]
+    backends:
+      sim: {status: new, reason: "localize_tabletop.mask_points_w, container_check._points, steps.plane_points, MaskPlaneLifter: four copies to fold"}
+      real: {impl: "agentic_humanoids.real.library_backends.deproject"}
+    ui_card: sensor_call
+    status: exists
+    calibration_status: {}
+
+  fit_plane:
+    category: perception
+    version: 1
+    description: "Fit the support plane (table top) to 3D points."
+    parameters:
+      method: {type: string, enum: [band, ransac], default: ransac}
+      threshold_m: {type: number, unit: m, default: 0.004, minimum: 0.0005, maximum: 0.05}
+      iters: {type: integer, default: 300, minimum: 10, maximum: 5000}
+    agent_parameters: []
+    returns: {normal: "[3]", d: float, inlier_frac: float}
+    sensors: [camera]
+    backends:
+      sim: {status: new, reason: "fit_table_plane, plane_ransac.ransac_plane, localize.fit_plane: three copies to fold"}
+      real: {status: new}
+    ui_card: none
+    status: new                 # no registered backend yet (today the code is hard-wired inside other modules)
+    calibration_status: {}
+
+  estimate_pose:
+    category: perception
+    version: 1
+    description: "Object centre, yaw and extents from its 3D points and a shape prior."
+    parameters:
+      shape_prior: {type: string, enum: [box, cylinder, sphere, auto], default: auto}
+      known_extents_m: {type: array, items: {type: number}, unit: m, frame: object, default: null}
+    agent_parameters: []
+    returns: {centre: "[x, y, z] (world)", yaw_deg: float, extents_m: "[3]"}
+    sensors: [camera]
+    backends:
+      sim: {status: new, reason: "localize_tabletop.estimate_grasp_target / localize.estimate_from_mask not wrapped yet"}
+      real: {status: new}
+    ui_card: none
+    status: new                 # no registered backend yet (today the code is hard-wired inside other modules)
+    calibration_status: {}
+
+  reach_check:
+    category: perception
+    version: 1
+    description: "Whether a hand can reach a target point, with the margin."
+    parameters:
+      target_w: {type: array, items: {type: number}, unit: m, frame: world, description: "the point to reach (localize_tabletop.reach_check takes a world point and the stance)"}
+      hand: {type: string, enum: [left, right], default: right}
+    agent_parameters: []
+    returns: {reachable: bool, margin_m: float}
+    sensors: []
+    backends:
+      sim: {status: new, reason: "localize_tabletop.reach_check, runtime.press_reachability, ik/reachable_set: three places to fold"}
+      real: {status: new}
+    ui_card: none
+    status: new                 # no registered backend yet (today the code is hard-wired inside other modules)
+    calibration_status: {}
+
+  locate:
+    category: perception
+    version: 1
+    description: "detect + segment + deproject + colour_of in one call for a phrase: per detection its box, score, mask id, 3D point, distance and colour. Use it for 'can you see / where is' questions. If a call finds nothing or has no depth, you may retry with method 'colour' (colour masks: the phrase must name a colour) or 'detect_segment' (open-vocabulary detector + SAM), and depth_source 'mono' (a monocular depth model instead of the depth sensor)."
+    parameters:
+      phrase: {type: string, minLength: 1, description: "short noun phrase"}
+      classes: {type: array, items: {type: string}, description: "object classes to locate instead of one phrase (a full scene = every objects.yaml class); not offered to Claude until the backend takes it (migration step 3)"}
+      max_n: {type: integer, default: 3, minimum: 1, maximum: 10, description: "detections returned"}
+      method: {type: string, enum: [auto, detect_segment, colour], default: auto, description: "auto = the service's configured grounder"}
+      depth_source: {type: string, enum: [sensor, mono], default: sensor, description: "sensor = the D435i aligned depth; mono = Depth Anything V2 (configs/perception.yaml learned.depth_model)"}
+    agent_parameters: [phrase, max_n, method, depth_source]
+    required: [phrase]
+    returns: {phrase: str, n: int, detections: "[{det_id, box, score, mask_id, xyz_cam_m, distance_m, depth_valid_frac, colour}]", detector: str, method: str, depth_source: str}
+    sensors: [camera]
+    backends:
+      sim: {status: new, reason: "perception/tools.locate (sim, scene-graph ids) has another signature; folded in migration step 3"}
+      real: {impl: "agentic_humanoids.real.library_backends.locate"}
+    ui_card: sensor_call
+    status: exists
+    calibration_status: {}
+
+  inspect:
+    category: perception
+    version: 1
+    description: "Ask a yes/no question about what the camera sees around one object; a vision-language model answers yes / no / unsure with a reason."
+    parameters:
+      object_id: {type: string}
+      question: {type: string, minLength: 1}
+    agent_parameters: [object_id, question]
+    required: [object_id, question]
+    returns: {answer: "yes | no | unsure", reason: str}
+    sensors: [camera]
+    backends:
+      sim: {status: new, reason: "perception/tools.inspect is offered by the sim loop directly (agent/tools.perception_tool_specs)"}
+      real: {status: new, reason: "migration step 2c"}
+    ui_card: sensor_call
+    status: new                 # no registered backend yet (sim: perception/tools.inspect)
+    calibration_status: {}
+
+  inside:
+    category: perception
+    version: 1
+    description: "Whether one object is inside a container, with the margin to the container's rim."
+    parameters:
+      object: {type: string, description: "object id"}
+      container: {type: string, description: "container id"}
+      rim_pct: {type: number, description: "percentile of the container's points taken as its rim (default: from container_check when the entry is built)"}
+      wall_thickness_m: {type: number, unit: m, description: "container wall thickness (default: from the container's config when the entry is built)"}
+    agent_parameters: [object, container]
+    required: [object, container]
+    returns: {inside: bool, margin_m: float}
+    sensors: [camera]
+    backends:
+      sim: {status: new, reason: "the geometry is inside container_check; not separated yet (migration step 6)"}
+      real: {status: new, reason: "migration step 6"}
+    ui_card: sensor_call
+    status: new                 # no registered backend yet (geometry today: container_check)
+    calibration_status: {}
+
+  query_scene:
+    category: perception
+    version: 1
+    description: "A subset of the scene graph: the objects matching a class, colour and / or region filter."
+    parameters:
+      filter: {type: object, description: "{class, colour, region}; every given key must match"}
+    agent_parameters: [filter]
+    returns: {objects: "[scene-graph objects]"}
+    sensors: []
+    backends:
+      sim: {status: new, reason: "no code yet"}
+      real: {status: new, reason: "no code yet"}
+    ui_card: none
+    status: new
+    calibration_status: {}

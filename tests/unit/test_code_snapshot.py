@@ -1,7 +1,7 @@
 """Tests for the benchmark code snapshot (``scripts/eval/snapshot_code.sh``) and the provenance read from it.
 
 The script runs on a scratch fake repo under pytest's tmp dir: copies of ``snapshot_code.sh`` and ``run_m4_benchmarks.sh``
-plus tiny ``src/ configs/ scripts/ tests/ schemas/ pyproject.toml`` trees, committed to a local git repo with the user's git
+plus tiny ``src/ configs/ library/ scripts/ tests/ schemas/ pyproject.toml`` trees, committed to a local git repo with the user's git
 config switched off. Nothing is written into this checkout. Pinned here:
   * the name hashes EVERY copied tree: a scripts/-, tests/-, schemas/- or pyproject.toml-only change gives a new snapshot;
   * ``SNAPSHOT.json`` (id, hash, trees, parent git HEAD + dirty flag, created_utc) and the ``../../<dir>`` data links;
@@ -38,7 +38,7 @@ from agentic_humanoids.eval import rundir
 REPO = Path(__file__).resolve().parents[2]
 SNAPSHOT_SH = REPO / "scripts" / "eval" / "snapshot_code.sh"
 M4_SH = REPO / "scripts" / "eval" / "run_m4_benchmarks.sh"
-TREES = ["src", "configs", "scripts", "tests", "schemas", "pyproject.toml"]
+TREES = ["src", "configs", "library", "scripts", "tests", "schemas", "pyproject.toml"]
 LINKS = ["assets", "submodules", ".envs", "runs", "logs", ".tmp", "internal", "docs", "services"]
 REAL_RSYNC = shutil.which("rsync")
 
@@ -52,6 +52,7 @@ FILES = {
     "src/pkg/__pycache__/mod.cpython-311.pyc": "cache",  # neither hashed nor copied
     "src/pkg/stale.pyc": "cache",
     "configs/a.yaml": "config_version: 1\n",
+    "library/sensors.yaml": "category: sensor\n",
     "scripts/lib.sh": "echo v1\n",
     "tests/test_x.py": "def test_x():\n    pass\n",
     "schemas/s.json": "{}\n",
@@ -178,7 +179,7 @@ def test_unchanged_tree_reuses_the_snapshot_without_rewriting_it(repo):
     assert [p.name for p in (repo / ".snapshots").iterdir()] == [snap.name]
 
 
-@pytest.mark.parametrize("rel", ["scripts/lib.sh", "tests/test_x.py", "schemas/s.json", "pyproject.toml"])
+@pytest.mark.parametrize("rel", ["library/sensors.yaml", "scripts/lib.sh", "tests/test_x.py", "schemas/s.json", "pyproject.toml"])
 def test_change_outside_src_and_configs_gives_a_new_snapshot(repo, rel):
     """The bug this guards: the name hashed src/ + configs/ only, so a scripts/-only fix silently reused the old copy."""
     old, _ = _ok(repo)
