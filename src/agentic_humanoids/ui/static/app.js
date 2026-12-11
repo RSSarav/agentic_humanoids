@@ -802,6 +802,22 @@ if (typeof document !== "undefined") (function page() {
     r.appendChild(el("span", "muted small", (ev.duration_s || 0).toFixed(2) + " s"));
     if (card.sr && card.sr.why && card.sr.why.motion_source) r.appendChild(el("span", "muted small", "· motion: " + card.sr.why.motion_source));
     if (ev.summary) { card.summary.textContent = ev.summary; card.summary.classList.remove("hidden"); }
+    const data = ev.data || {};
+    if (data.logs && typeof data.logs === "object") {  // real bring-up failure: why it failed, down to the command output
+      const links = el("span", "small log-links", "Logs: ");
+      for (const [name, url] of Object.entries(data.logs)) {
+        if (typeof url !== "string" || !url.startsWith("/api/run/")) continue;
+        const a = el("a", null, name); a.href = url; a.target = "_blank"; a.rel = "noopener";
+        links.appendChild(a); links.appendChild(document.createTextNode(" "));
+      }
+      r.appendChild(links);
+    }
+    if (Array.isArray(data.output_tail) && data.output_tail.length) {
+      const pre = el("pre", "output-tail", data.output_tail.join("\n"));
+      const d = details("last output" + (data.command ? " of " + data.command : ""), pre, ev.status !== "ok");
+      d.classList.add("details");
+      card.node.appendChild(d);
+    }
     card.progress.classList.add("hidden");
   }
 

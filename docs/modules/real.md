@@ -40,6 +40,10 @@ D435i RGB-D + lowstate --> real.capture: pelvis pose from feet + IMU, camera pos
 | `sim_gate.py` | `evaluate_gate` (deploy CSV logs vs plan; used for the sim gate and for `g1_task.sh review` of a real run) |
 | `check_image.py` | `check_image` / `save_check_image`: box outline, press point and hand target on the head-camera picture (`perception_check.png` of every plan) |
 | `viewer.py`, `viewer_data.py`, `viewer_media.py` | `build_viewer`: one self-contained `viewer.html` per run (agent, perception + segmentation, DreamControl motion videos, sim gate and real run vs reference); `scripts/real/make_viewer.py`, `g1_task.sh view` |
+| `robot_link.py` | `RobotLink`: async ssh with one multiplexed OpenSSH connection per run (`run`, `stream_lines`, `wait_for_line`, `close`); timeouts and cancellation kill the command's process group; every command logged |
+| `run_log.py` | per-run `bringup.log` + `commands.jsonl` (`RunLogs`), run / step / command ids in contextvars |
+| `bringup_config.py` | `BringupConfig` (`configs/ui.yaml` `real.bringup`) |
+| `init_check.py`, `robot_init.py` | the live UI's read-only checklist (concurrent) and Init bring-up (release built-in locomotion, controller start streamed from its log, stand), `soft_stop`; see [real_robot.md](../real_robot.md) "Live UI" |
 
 Scripts: `scripts/real/g1_task.sh` (workstation orchestrator: check, setup, capture, plan, push, go, synthetic, review), `plan_task.py` (server entry), `sim_gate.sh` +
 `sim_gate_eval.py`, `build_dc_stand_bank.py` (bank), `sim/headless_sim.py`, `robot/` (read-only capture, camera

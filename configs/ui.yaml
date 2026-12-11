@@ -163,6 +163,7 @@ server:                     # UI server (ui.server, ticket M8): one port carries
   video_order: [composite, world_camera, closeup_camera, hand_camera]   # <run>/video/<name>.mp4 shown first (others listed after)
   frame_jpeg_quality: 85    # /api/frame: JPEG quality of a frame cut from a run mp4 (cv2 fallback of ui.frames.frame_jpeg)
   frame_max_age_s: 3600     # /api/frame: Cache-Control max-age (a frame of a recorded camera never changes)
+  shutdown_grace_s: 3.0     # SIGTERM / Ctrl-C: open streams (MJPEG, /ws, approval long polls) are ended, then cancelled after this
 replay:                     # --replay <run dir>: events go out in seq order, spaced by their recorded t_wall
   speed: 1.0                # x recorded time; 0 = no waiting (everything at once: tests, "skip to end")
   min_speed: 0.05           # smallest non-zero speed a browser or ?speed= may set (a speed of 1e-300 stalled the replay)
@@ -249,6 +250,47 @@ real:                       # --real (live real-G1 page; python -m agentic_human
     hf_offline: false       # false: download the weights into the Hugging Face cache on first start
     device: cuda
     sensor_cards: [imu, joint_encoders]   # registry sensors (library/sensors.yaml) shown after each answer (one rt/lowstate read)
+  bringup:                  # Init button / Stand / Soft stop (real.robot_init, real.init_check, real.robot_link; real.bringup_config)
+    tmux_session: ah_sonic  #   controller tmux session on the robot
+    connect_timeout_s: 5.0  #   ssh ConnectTimeout (one multiplexed ssh connection per run: ControlMaster + ControlPersist)
+    server_alive_interval_s: 5   # a dead link is noticed after interval x count_max seconds
+    server_alive_count_max: 3
+    control_persist_s: 60   #   the ssh master exits this long after its last command (nothing left behind by a crashed run)
+    command_timeout_s: 30.0 #   default timeout of one robot command
+    stream_close_grace_s: 2.0    # a closed log stream's remote tail gets this long to exit before the local ssh is killed
+    controller_log_dir: logs/ah_sonic   # under AH_ROBOT_DIR: the controller pane is mirrored to controller_<run>.log there
+    prompt_patterns: ["Type 'yes'"]     # run_real.sh asks for yes (answered only after the approval card)
+    init_done_patterns: ["Init Done"]   # the controller is up (robot in the default standing pose)
+    fail_patterns:          #   any of these in the controller output fails the step at once: run_real.sh's fatal messages only
+      - "Binary lacks the Ctrl-C soft-stop patch"
+      - "refusing to start"           # another g1_deploy process runs
+      - "Motion folder"               # ... not found
+      - "needs the init-pose patch build"
+      - "is the robot network up?"    # interface has no robot-network address
+      - "Not started."                # the yes prompt got another answer
+      - "Controller exited"           # run_real.sh's line after the controller ends, for any reason
+      - "AH_CONTROLLER_EXITED"        # the tmux pane's marker after run_real.sh returns
+    ignore_patterns: ["WARNING:"]     # never a failure (run_real.sh warns, e.g. no history-pad patch, and goes on)
+    prompt_timeout_s: 30.0  #   start -> yes prompt
+    init_done_timeout_s: 90.0    # yes -> Init Done
+    controller_log_tail_lines: 400   # copied into the run folder as controller.log (success and failure)
+    release_tries: 5        #   built-in locomotion ReleaseMode attempts
+    release_timeout_s: 45.0
+    stand_timeout_s: 30.0   #   sonic_planner.py start
+    zmq_port_default: 5556  #   when hosts.env has no AH_ROBOT_ZMQ_PORT
+    soft_stop_timeout_s: 10.0
+    cancel_cleanup_s: 5.0   #   Stop: clean-up budget (soft stop of a controller this run started, log copy); < real.stop_grace_s
+    check_timeout_s: 30.0   #   read-only checks run concurrently; default timeout per check, overrides below
+    check_timeouts: {network: 10.0, head_camera: 30.0, lowstate: 90.0, hands: 30.0, perception: 200.0, controller: 20.0, locomotion: 25.0}
+    ping_timeout_s: 1.0
+    rs_wait_s: 10.0         #   rs_stream_server.py start on PC2 -> port open
+    models_wait_s: 180.0    #   perception models still loading in the UI server
+    models_poll_s: 2.0
+    approval_long_poll_s: 20.0   # one GET /api/approval/<id>/wait (the server answers at once when Approve / Reject arrives)
+    approval_connect_timeout_s: 2.0
+    approval_file_poll_s: 0.2    # fallback when the UI server is not reachable: watch <run>/approval/<id>.json
+    max_field_bytes: 1000000     # commands.jsonl: stdout / stderr kept per command (longer: head + tail + truncation marker)
+    output_tail_lines: 12   #   last output lines shown in a failure card
 skills:                    # how the page labels each tool call (the project's wording): Claude orchestrates by calling skills
   kinds:                    # kind -> label and what does the work
     perception: {label: "perception skill", how: "the perception backend reports the scene graph"}

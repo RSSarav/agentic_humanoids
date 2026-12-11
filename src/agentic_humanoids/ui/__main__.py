@@ -52,18 +52,18 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Load the run, print the URL, serve until interrupted; returns 2 when a replay's run folder is missing.
+    """Load the run, print the URL, serve until SIGINT / SIGTERM (exits within ``server.shutdown_grace_s`` even with a
+    page open: ``ui.server.serve``); returns 2 when a replay's run folder is missing.
 
     Example: ``main(["--replay", "runs/ui/sort_001"])`` serves http://127.0.0.1:8200 (blocks).
     """
     a = parse_args(argv)
     from agentic_humanoids.ui.config import load_ui_config
-    from agentic_humanoids.ui.server import create_app
+    from agentic_humanoids.ui.server import create_app, serve
 
     sets = list(a.set) + ([f"replay.speed={a.speed}"] if a.speed is not None else [])
     cfg = load_ui_config(sets)
     host, port = a.host or cfg.server.host, a.port or cfg.server.port
-    import uvicorn
 
     if a.real:
         from agentic_humanoids.real.ask import PerceptionService, grounder_for
@@ -98,7 +98,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"ui: real G1 page ({'DRY RUN: no robot, ' + cam.describe()['source'] + ' frames' if a.dry_run else 'head camera ' + cam.describe()['source']}; "
               f"after a ready plan: {'nothing sent' if a.dry_run else rc.execute}; perception {rc.ask.grounder if rc.ask.enabled else 'off'}"
               f"{' (loading in the background)' if perception is not None and rc.ask.preload else ''}) at http://{host}:{port}", flush=True)  # fmt: skip
-        uvicorn.run(app, host=host, port=port, log_level="warning")
+        serve(app, host, port, cfg)
         return 0
     if a.harness:
         from agentic_humanoids.ui.harness import Harness
@@ -107,7 +107,7 @@ def main(argv: list[str] | None = None) -> int:
         app = create_app(cfg=cfg, harness=Harness(cfg, JobLauncher(cfg.harness)))
         hc = cfg.harness
         print(f"ui: harness ({hc.agent} sort runs on GPUs {hc.gpus}, task {hc.task}) at http://{host}:{port}", flush=True)
-        uvicorn.run(app, host=host, port=port, log_level="warning")
+        serve(app, host, port, cfg)
         return 0
     try:
         app = create_app(a.live or a.replay, cfg, live=a.live is not None)
@@ -123,7 +123,7 @@ def main(argv: list[str] | None = None) -> int:
     else:
         print(f"ui: replaying {run.run_id} ({len(run.events)} events, {len(run.videos)} videos"
               f"{', problems: ' + '; '.join(run.problems) if run.problems else ''}) at http://{host}:{port}", flush=True)
-    uvicorn.run(app, host=host, port=port, log_level="warning")
+    serve(app, host, port, cfg)
     return 0
 
 

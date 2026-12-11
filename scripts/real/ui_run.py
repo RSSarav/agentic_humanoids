@@ -26,6 +26,11 @@ with ``--execute stream``).
 Dry run (``--dry-run``, no robot): the capture is a recorded frame (``--frames`` folder of rgbd.npz, or
 ``--rgbd``/``--lowstate``) or the synthetic scene; no deploy writer (so no reference folder), no sim check, nothing
 sent to the robot; the approval card is still shown when the checks pass.
+Robot bring-up (``--init``: read-only checklist; ``--bringup``: the Init button; ``--action stand``) runs under
+``asyncio.run`` (:func:`amain`): checks concurrent, one multiplexed ssh link to the robot (``real.robot_link``), the
+approval waits long-poll the UI server, and SIGTERM / SIGINT (the page's Stop) cancel the run cleanly (open commands
+killed, ``task_complete`` status ``cancelled``, ssh master closed). Logs in the run folder: ``bringup.log``,
+``commands.jsonl`` (every robot command with its full output), ``controller.log``, ``steps.log``, ``job.log``.
 
 Usage:
   <python> scripts/real/ui_run.py --instruction="touch the orange box" --out runs/real/ui_20261210_120000 [--dry-run]
@@ -92,14 +97,15 @@ def _overrides(sets: list[str]) -> dict:
     return out
 
 
-def _sh(argv: list[str], log: Path, env: dict | None = None, timeout: float | None = None, stdin: str | None = None) -> tuple[int, str]:
-    """Run a command (``stdin`` text fed to it), its output appended to ``log``; returns (exit code, last lines)."""
+def _sh(argv: list[str], log: Path, env: dict | None = None, timeout: float | None = None) -> tuple[int, str]:
+    """Run a command (stdin ``/dev/null``: nothing is ever typed into a prompt), its output appended to ``log``; returns
+    (exit code, last lines)."""
     with log.open("a") as fh:
         fh.write(f"\n$ {' '.join(argv)}\n")
         fh.flush()
         try:
             p = subprocess.run(argv, cwd=REPO, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=timeout,
-                               input=stdin if stdin is not None else "")  # fmt: skip
+                               stdin=subprocess.DEVNULL)  # fmt: skip
         except subprocess.TimeoutExpired:
             fh.write("TIMEOUT\n")
             return 124, "timeout"
@@ -162,41 +168,82 @@ def real_capture(name: str, hosts: dict, log: Path, env: dict):
     return load_capture(str(d / "rgbd.npz"), str(d / "lowstate.npz")), src, 0, tail
 
 
-def _lowstate_capture(c, rgbd: dict | None):
-    """A ``real.capture.Capture`` for the registry sensors: the dry run's synthetic stance, else one read-only
-    ``g1_task.sh capture-lowstate`` (rt/lowstate over ssh). Returns (capture | None, note)."""
+LOWSTATE_ARGV = ["bash", "scripts/real/g1_task.sh", "capture-lowstate"]
+
+
+def _lowstate_load(c, rgbd: dict | None):
+    """The capture-lowstate result in the run folder as a ``real.capture.Capture`` (the RGB-D part: ``rgbd`` or the
+    synthetic scene); None when there is no ``lowstate.npz``."""
     import numpy as np
 
     from agentic_humanoids.real.capture import load_capture, synthetic_capture
 
-    if c.a.dry_run:
-        return synthetic_capture(cfg=c.cfg), "dry run: synthetic stance"
     d = REPO / "runs/real" / c.name
-    d.mkdir(parents=True, exist_ok=True)
-    rc, tail = _sh(["bash", "scripts/real/g1_task.sh", "capture-lowstate", c.name], c.log, c.env, timeout=60)
-    if rc != 0 or not (d / "lowstate.npz").exists():
-        return None, f"capture-lowstate exit {rc}: {tail}"[:300]
+    if not (d / "lowstate.npz").exists():
+        return None
     if rgbd is None:
         rgbd = {k: getattr(synthetic_capture(cfg=c.cfg), k) for k in ("rgb", "depth_m", "K")}
     np.savez_compressed(d / "rgbd.npz", rgb=rgbd["rgb"], depth_m=rgbd["depth_m"], K=rgbd["K"])
-    return load_capture(str(d / "rgbd.npz"), str(d / "lowstate.npz")), "rt/lowstate (ssh)"
+    return load_capture(str(d / "rgbd.npz"), str(d / "lowstate.npz"))
 
 
-def sensor_cards(c, rgbd: dict | None) -> list:
-    """``sensor_call`` fields of the registry sensors in ``--sensor-cards`` (IMU, joints) over one lowstate read."""
-    names = [n.strip() for n in c.a.sensor_cards.split(",") if n.strip()]
-    if not names:
-        return []
+def _lowstate_capture(c, rgbd: dict | None):
+    """A ``real.capture.Capture`` for the registry sensors: the dry run's synthetic stance, else one read-only
+    ``g1_task.sh capture-lowstate`` (rt/lowstate over ssh). Returns (capture | None, note)."""
+    from agentic_humanoids.real.capture import synthetic_capture
+
+    if c.a.dry_run:
+        return synthetic_capture(cfg=c.cfg), "dry run: synthetic stance"
+    (REPO / "runs/real" / c.name).mkdir(parents=True, exist_ok=True)
+    rc, tail = _sh([*LOWSTATE_ARGV, c.name], c.log, c.env, timeout=60)
+    cap = _lowstate_load(c, rgbd) if rc == 0 else None
+    return (cap, "rt/lowstate (ssh)") if cap is not None else (None, f"capture-lowstate exit {rc}: {tail}"[:300])
+
+
+def _sensor_names(c) -> list[str]:
+    return [n.strip() for n in c.a.sensor_cards.split(",") if n.strip()]
+
+
+def _reading_cards(c, cap, note: str, names: list[str]) -> list:
     from agentic_humanoids.orchestrator.sensor_calls import reading_sensor_call, sensor_call_fields
     from agentic_humanoids.perception.sensors import SensorSuite
     from agentic_humanoids.perception.sensors.real import real_sensor_context
 
-    cap, note = _lowstate_capture(c, rgbd)
     if cap is None:
         return [sensor_call_fields("read_sensor", "lowstate", "joint_states", backend="rt/lowstate", status="failed",
                                    summary=f"no joint / IMU reading: {note}")]  # fmt: skip
     suite = SensorSuite(real_sensor_context(cap, cfg=c.cfg, camera_stream=False))
     return [reading_sensor_call(suite.read(n), f"read_{n}", c.run_dir) for n in names]
+
+
+def sensor_cards(c, rgbd: dict | None) -> list:
+    """``sensor_call`` fields of the registry sensors in ``--sensor-cards`` (IMU, joints) over one lowstate read."""
+    names = _sensor_names(c)
+    if not names:
+        return []
+    cap, note = _lowstate_capture(c, rgbd)
+    return _reading_cards(c, cap, note, names)
+
+
+async def sensor_cards_async(c, commands=None) -> list:
+    """:func:`sensor_cards` for the concurrent checklist: ``capture-lowstate`` as an async subprocess (killed with its
+    process group on timeout / cancellation, logged to ``commands.jsonl`` and ``steps.log``); the numpy / FK work on
+    a daemon thread."""
+    from agentic_humanoids.real.capture import synthetic_capture
+    from agentic_humanoids.real.robot_link import in_daemon_thread, run_local
+
+    names = _sensor_names(c)
+    if not names:
+        return []
+    if c.a.dry_run:
+        cap, note = synthetic_capture(cfg=c.cfg), "dry run: synthetic stance"
+    else:
+        (REPO / "runs/real" / c.name).mkdir(parents=True, exist_ok=True)
+        r = await run_local([*LOWSTATE_ARGV, c.name], step="lowstate", timeout=c.bringup.check_timeout("lowstate"), commands=commands,
+                            cwd=REPO, env=c.env, log_file=c.log, max_field_bytes=c.bringup.max_field_bytes)  # fmt: skip
+        cap = await in_daemon_thread(_lowstate_load, c, None) if r.ok else None
+        note = "rt/lowstate (ssh)" if cap is not None else f"capture-lowstate {r.short()}: {r.cause()}"[:300]
+    return await in_daemon_thread(_reading_cards, c, cap, note, names)
 
 
 def ask_perception(c):
@@ -272,13 +319,13 @@ def run_question(c) -> int | None:
     return 0 if ok else 1
 
 
-def run_init_checks(c, close: bool = True) -> int:
-    """The read-only init checklist (``real.init_check``): network, head camera (starts rs_stream_server on PC2 if
-    needed), joints + IMU, hands (reads), perception models (the UI server's), controller status. ``close=False``:
-    the bring-up continues in the same run."""
+async def run_init_checks(c, link=None, logs=None, close: bool = True) -> int:
+    """The read-only init checklist (``real.init_check``, checks concurrent): network, head camera (starts
+    rs_stream_server on PC2 if needed), joints + IMU, hands (reads), perception models (the UI server's), controller
+    status, built-in locomotion mode. ``close=False``: the bring-up continues in the same run."""
     from agentic_humanoids.perception.sensors.config import default_sensors_config
     from agentic_humanoids.real.ask import HttpPerception
-    from agentic_humanoids.real.init_check import run_init
+    from agentic_humanoids.real.init_check import CheckSources, run_init
 
     scfg = default_sensors_config()
     url = os.environ.get("AH_UI_URL")
@@ -299,10 +346,13 @@ def run_init_checks(c, close: bool = True) -> int:
         suite = SensorSuite(real_sensor_context(None, hands=True, cfg=c.cfg, camera_stream=False))
         return [reading_sensor_call(suite.read(n), f"read_{n}", c.run_dir) for n in ("hand_angles", "hand_force")]
 
+    async def lowstate_cards():
+        return await sensor_cards_async(c, logs.commands if logs is not None else None)
+
     lidar = (scfg.sensors.get("lidar").real or {}).get("host") if scfg.sensors.get("lidar") else None
-    status = HttpPerception(url).describe if url else None
-    r = run_init(c, lowstate_cards=lambda: sensor_cards(c, None), frame=frame, perception_status=status,
-                 hand_cards=hand_cards, lidar_host=lidar, close=close)  # fmt: skip
+    src = CheckSources(lowstate_cards=lowstate_cards, frame=frame, perception_status=HttpPerception(url).describe if url else None,
+                       hand_cards=hand_cards, lidar_host=lidar)  # fmt: skip
+    r = await run_init(c.bringup_ctx(), link, src, close=close, commands=logs.commands if logs is not None else None)
     print(f"ui_run: init {c.name}: " + ", ".join(f"{s['step']} {s['status']}" for s in r["steps"]))
     c.init_steps = r["steps"]
     return 0 if r["ok"] else 1
@@ -351,26 +401,29 @@ def dry_ready(summary: dict) -> bool:
 BRINGUP_NEEDS = ("lowstate",)
 
 
-def run_bringup(c) -> int:
+async def run_bringup(c, link=None, logs=None) -> int:
     """The Init button: the read-only checklist, then (``real.robot_init``) release the built-in locomotion, start the
     WALK=1 SONIC controller in tmux on the robot, stand; each motion step waits for Approve whatever the approval mode."""
     from agentic_humanoids.real.robot_init import run_bringup_steps
 
-    run_init_checks(c, close=False)
+    await run_init_checks(c, link, logs, close=False)
     em = c.em
     blocking = [s for s in c.init_steps if s["step"] in BRINGUP_NEEDS and s["status"] == "failed"]
     if blocking:
         steps: list = []
         headline = f"init stopped: {', '.join(s['step'] for s in blocking)} failed (the robot state is needed before any motion)"
     else:
-        r = run_bringup_steps(c, ask=c.approval.ask,
-                              stand=lambda: _sh(["bash", "scripts/real/g1_task.sh", "start"], c.log, c.env, timeout=120, stdin="yes\n"))
+        r = await run_bringup_steps(c.bringup_ctx(), link, c.approval.ask_async)
         steps = r["steps"]
         bad = [s for s in steps if s["status"] in ("failed", "rejected")]
         headline = ("init: robot standing under SONIC" if r["ok"] else f"init stopped at {bad[0]['step']}: {bad[0]['status']}" if bad
                     else "init: incomplete") + (" (dry run)" if c.a.dry_run else "")  # fmt: skip
     mark = {"ok": "PASS", "failed": "FAIL", "skipped": "skipped", "rejected": "REJECTED"}
-    em.emit("agent_text", turn=0, text=headline + ":\n" + "\n".join(f"- {s['step']}: {mark[s['status']]} - {s['summary']}" for s in steps))
+    lines = [f"- {s['step']}: {mark[s['status']]} - {s['summary']}" + (f" (command {s['command']})" if s.get("command") else "")
+             for s in steps]  # fmt: skip
+    if any(s["status"] == "failed" for s in steps):
+        lines.append(f"logs: /api/run/{c.name}/log/bringup.log, /api/run/{c.name}/log/commands.jsonl")
+    em.emit("agent_text", turn=0, text=headline + ":\n" + "\n".join(lines))
     ok = not blocking and bool(steps) and all(s["status"] in ("ok", "skipped") for s in steps)
     em.emit("session_state", state="finished" if ok else "failed", detail=headline)
     em.emit("task_complete", status="done" if ok else "init_failed", stop_reason="init", success=ok, summary=headline,
@@ -379,12 +432,142 @@ def run_bringup(c) -> int:
     return 0 if ok else 1
 
 
-class Ctx:
-    """What the steps of one run share."""
+async def run_stand_action(c, link=None, logs=None) -> int:
+    """The Stand quick action (``kind: controller_start``): approval card (``always=True``: shown whatever the approval
+    mode, like the bring-up's own stand step; it is the only confirmation), then ``real.robot_init.stand`` over the
+    run's link (the checks and the robot command of ``g1_task.sh start``; no ``yes`` piped into anything)."""
+    from agentic_humanoids.real.quick_actions import load_quick_actions
+    from agentic_humanoids.real.robot_init import StepFailed, planner_start_command, stand, step_card
+    from agentic_humanoids.real.run_log import step_scope
 
-    def __init__(self, a, em, ev, approval, cfg, hosts, env, log, run_dir):
+    a, ev, em = c.a, c.ev, c.em
+    act = load_quick_actions()[a.action]
+    label = act.get("label", a.action)
+    ev.plan_text = f"quick action {label}: {act.get('text', '')}"
+    em.emit("agent_text", turn=0, text=ev.plan_text, thinking="a fixed command from the page's button (no Claude decision)")
+    cmd = planner_start_command(c.hosts, c.bringup) if c.hosts.get("AH_ROBOT_DIR") else "sonic_planner.py start (robot)"
+    ok, note = await c.approval.ask_async(a.action, {}, f"{label}: start control over ZMQ ({cmd})", {
+        "command": cmd + " (after: controller running, in walk mode)", "moves_robot": not a.dry_run,
+        "sim_gate": "nothing to gate: no reference motion, the controller's own standing pose",
+        "needs": "a running WALK=1 controller on the robot (the Init button starts one)"}, always=not a.dry_run)  # fmt: skip
+    if not ok:
+        ev.execute_card("skipped", f"rejected by the user{': ' + note if note else ''}")
+        ev.finish({"headline": f"{label} rejected"}, "rejected", False)
+        return 1
+    if a.dry_run:
+        ev.execute_card("skipped", f"dry run: robot not connected; a real run would now: {cmd}")
+        ev.finish({"headline": f"{label}: dry run", "ready": True}, "done", True)
+        return 0
+    cid, t0 = "s0_stand", time.time()
+    em.emit("tool_call_start", call_id=cid, turn=0, skill="execute_on_robot", tool_kind="skill", args={"command": cmd})
+    with step_scope("stand"):
+        try:
+            if link is None:
+                raise StepFailed("AH_ROBOT is not set in configs/real/hosts.env")
+            summary = await stand(link, c.hosts, c.bringup)
+        except StepFailed as e:
+            step_card(em, cid, "execute_on_robot", "failed", e.cause, t0, run_name=c.name, fail=e, tail_lines=c.bringup.output_tail_lines)
+            ev.finish({"headline": f"{label}: {e.cause}"[:300]}, "failed", False)
+            return 1
+    step_card(em, cid, "execute_on_robot", "ok", summary, t0, run_name=c.name)
+    ev.finish({"headline": f"{label}: standing"}, "done", True)
+    return 0
+
+
+async def amain(c, kind: str) -> int:
+    """The async runs (``bringup`` / ``init`` / ``stand``): per-run logs (``bringup.log``, ``commands.jsonl``), one
+    ssh link to the robot. The run's work is a child task this function supervises: SIGTERM / SIGINT (the page's Stop)
+    cancel that task (every open command is killed, nothing further is sent except the clean-up of a controller start
+    the run had begun, see ``real.robot_init``) and the clean-up gets ``real.bringup.cancel_cleanup_s``; then a
+    ``stopped`` session state + ``task_complete`` (status ``cancelled``) close the chat and the link is closed (ssh
+    master ended, any command still running killed), all before Stop's SIGKILL (``real.stop_grace_s``, which the
+    config requires to be longer). Signals during the closing are ignored: the closing always completes."""
+    import asyncio
+    import contextlib
+    import logging
+    import signal
+
+    from agentic_humanoids.real.robot_link import RobotLink
+    from agentic_humanoids.real.run_log import LOGGER_NAME, RunLogs
+
+    loop = asyncio.get_running_loop()
+    logs = RunLogs(c.run_dir, c.name)
+    log = logging.getLogger(LOGGER_NAME)
+    log.info("%s run %s (%s); approvals via %s", kind, c.name, "dry run" if c.a.dry_run else c.hosts.get("AH_ROBOT", "no AH_ROBOT"),
+             c.approval.ui_url or "answer files")  # fmt: skip
+    link = None
+    if not c.a.dry_run and c.hosts.get("AH_ROBOT"):
+        link = RobotLink(c.hosts["AH_ROBOT"], c.bringup, commands=logs.commands, control_base=c.run_dir)
+    fn = {"bringup": run_bringup, "init": run_init_checks, "stand": run_stand_action}[kind]
+    work = asyncio.create_task(fn(c, link, logs), name=f"ui_run.{kind}")
+    stopped = asyncio.Event()
+    got: list[int] = []
+    closing = False
+
+    def on_signal(sig: int) -> None:
+        if closing or got:  # once: a second Stop, or one during the closing, changes nothing
+            return
+        got.append(sig)
+        log.warning("%s received: cancelling the %s run (clean-up budget %g s)", signal.Signals(sig).name, kind, c.bringup.cancel_cleanup_s)
+        work.cancel()
+        stopped.set()
+
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        loop.add_signal_handler(sig, on_signal, sig)
+    try:
+        try:
+            waiter = asyncio.create_task(stopped.wait())
+            try:
+                await asyncio.wait({work, waiter}, return_when=asyncio.FIRST_COMPLETED)
+            finally:
+                waiter.cancel()
+                await asyncio.wait({waiter})  # reaped here (wait() does not raise the waiter's cancellation)
+            if not work.done():  # stopped: the work runs its clean-up, within the budget
+                await asyncio.wait({work}, timeout=c.bringup.cancel_cleanup_s)
+                if not work.done():
+                    log.error("%s clean-up still running after %g s: abandoned (the link is closed now)", kind, c.bringup.cancel_cleanup_s)
+            if work.done() and not work.cancelled():
+                return work.result()  # finished (a signal that came too late to cancel it changes nothing); or its error
+            why = signal.Signals(got[0]).name if got else "cancelled"
+            headline = f"{kind} stopped ({why}): open robot commands killed, nothing further sent except clean-up (see bringup.log)"
+            log.warning(headline)
+            if not c.em.finished:
+                c.em.emit("session_state", state="stopped", detail=headline)
+                c.em.emit("task_complete", status="cancelled", stop_reason="cancelled", success=False, summary=headline)
+            print(f"ui_run: {kind} {c.name}: {headline}")
+            return 128 + (got[0] if got else signal.SIGTERM)
+        finally:
+            closing = True
+            for sig in (signal.SIGTERM, signal.SIGINT):
+                loop.remove_signal_handler(sig)
+            if link is not None:  # also kills any command an abandoned clean-up still runs
+                with contextlib.suppress(asyncio.CancelledError):
+                    await asyncio.shield(link.close())
+            if not work.done():  # abandoned: its commands are dead and the link refuses new ones, so it ends at once
+                work.cancel()
+                await asyncio.wait({work}, timeout=c.bringup.stream_close_grace_s)  # the grace a closed stream gets
+            if work.done() and not work.cancelled() and work.exception() is not None and got:
+                log.warning("%s clean-up ended with %s: %s", kind, type(work.exception()).__name__, work.exception())
+            log.info("%s run %s ended", kind, c.name)
+    finally:
+        logs.close()
+
+
+class Ctx:
+    """What the steps of one run share (``bringup``: the ``real.bringup`` block of ``configs/ui.yaml``)."""
+
+    def __init__(self, a, em, ev, approval, cfg, hosts, env, log, run_dir, bringup=None):
+        from agentic_humanoids.real.bringup_config import BringupConfig
+
         self.a, self.em, self.ev, self.approval, self.cfg = a, em, ev, approval, cfg
         self.hosts, self.env, self.log, self.run_dir, self.name = hosts, env, log, run_dir, run_dir.name
+        self.bringup = bringup or BringupConfig()
+
+    def bringup_ctx(self):
+        """``real.robot_init.BringupContext`` of this run."""
+        from agentic_humanoids.real.robot_init import BringupContext
+
+        return BringupContext(self.em, self.hosts, self.run_dir, bool(self.a.dry_run), self.bringup)
 
     def sim_gate(self):
         """The advisory sim-check function for ``RealRunEvents.gate``: None (not run) unless opted in (``--sim-gate`` or
@@ -473,30 +656,15 @@ def run_action(c: Ctx) -> int:
     act = acts[a.action]
     ev.plan_text = f"quick action {act.get('label', a.action)}: {act.get('text', '')}"
     em.emit("agent_text", turn=0, text=ev.plan_text, thinking="a fixed command from the page's button (no Claude decision)")
-    if act["kind"] == "controller_start":
-        cmd = "scripts/real/g1_task.sh start"
+    if act["kind"] == "controller_start":  # Stand: async, over the run's ssh link (main() routes it to amain)
+        import asyncio
+
         if not a.dry_run and a.execute != "stream":  # push / none never move the robot, Stand included
+            cmd = "Init's stand step (sonic_planner.py start over the run's ssh link)"
             ev.execute_card("skipped", f"--execute {a.execute}: not started; run it yourself: {cmd}")
             ev.finish({"headline": f"{act.get('label')}: not started (--execute {a.execute})"}, "not_ready", False)
             return 1
-        # moves_robot (a real run): the approval card always waits for the user's Approve, even with approval mode off,
-        # so only an explicit Approve answers g1_task.sh's E-stop 'yes' prompt below
-        ok, note = c.approval.ask(a.action, {}, f"{act.get('label')}: {cmd}", {
-            "command": cmd + " (its 'yes' prompt is answered by this approval)", "moves_robot": not a.dry_run,
-            "motion": "the controller's own standing pose (no reference motion)",
-            "needs": "a running WALK=1 controller on the robot (WALK=1 bash run_real.sh)"})  # fmt: skip
-        if not ok:
-            ev.execute_card("skipped", f"rejected by the user{': ' + note if note else ''}")
-            ev.finish({"headline": f"{act.get('label')} rejected"}, "rejected", False)
-            return 1
-        if a.dry_run:
-            ev.execute_card("skipped", f"dry run: robot not connected; a real run would now: {cmd}")
-            ev.finish({"headline": f"{act.get('label')}: dry run", "ready": True}, "done", True)
-            return 0
-        rc, tail = _sh(["bash", "scripts/real/g1_task.sh", "start"], c.log, c.env, timeout=120, stdin="yes\n")  # after an explicit Approve
-        ev.execute_card("ok" if rc == 0 else "failed", f"{cmd} exit {rc}: {tail}")
-        ev.finish({"headline": f"{act.get('label')}: exit {rc}"}, "done" if rc == 0 else "failed", rc == 0)
-        return 0 if rc == 0 else 1
+        return asyncio.run(amain(c, "stand"))
     ev.gate = c.sim_gate()
     ex = QuickMotionExecutor(a.action, act, c.cfg, c.run_dir, c.writer())
     res = ev.instrument_executor(ex)(SkillRequest(skill_id=a.action, options={}), 0)
@@ -583,6 +751,7 @@ def main(argv: list[str] | None = None) -> int:
     from agentic_humanoids.real.approval import ApprovalGate
     from agentic_humanoids.real.config import load_hosts, load_real_config
     from agentic_humanoids.real.live_events import RealRunEvents
+    from agentic_humanoids.ui.config import load_ui_config
 
     run_dir = Path(a.out).resolve()
     run_dir.mkdir(parents=True, exist_ok=True)
@@ -593,14 +762,16 @@ def main(argv: list[str] | None = None) -> int:
     cfg = load_real_config(a.config, _overrides(a.set) or None)
     hosts = load_hosts()
     env = dict(os.environ, AH_SERVER=os.environ.get("AH_SERVER", hosts.get("AH_SERVER", "local")))
-    approval = ApprovalGate(em, run_dir, default_on=a.approval == "on")
+    bcfg = load_ui_config().real.bringup
+    approval = ApprovalGate(em, run_dir, default_on=a.approval == "on", poll_s=bcfg.approval_file_poll_s,
+                            long_poll_s=bcfg.approval_long_poll_s, connect_timeout_s=bcfg.approval_connect_timeout_s)  # fmt: skip
     ev = RealRunEvents(em, run_dir, cfg)  # no per-step approval: only the motion's execution waits (Ctx.ask_execute)
-    c = Ctx(a, em, ev, approval, cfg, hosts, env, run_dir / "steps.log", run_dir)
+    c = Ctx(a, em, ev, approval, cfg, hosts, env, run_dir / "steps.log", run_dir, bringup=bcfg)
     try:
-        if a.bringup:
-            return run_bringup(c)
-        if a.init:
-            return run_init_checks(c)
+        if a.bringup or a.init:  # asyncio: concurrent checks, one ssh link, SIGTERM cancels cleanly
+            import asyncio
+
+            return asyncio.run(amain(c, "bringup" if a.bringup else "init"))
         return run_action(c) if a.action else run_instruction(c)
     except Exception as e:  # noqa: BLE001 - close the run for the page, then fail
         import traceback

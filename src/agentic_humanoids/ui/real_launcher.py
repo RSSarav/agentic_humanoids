@@ -20,10 +20,11 @@ Example (a stub stands in for ``subprocess.Popen``)::
     ...     pid = 4242
     ...     def __init__(self, argv, **kw): P.argv = argv
     ...     def poll(self): return None
-    >>> L = RealLauncher(RealUIConfig(), root=Path(tempfile.mkdtemp()), dry_run=True, popen=P, clock=lambda: 0.0)
+    >>> t_local = time.mktime(time.strptime("20261210_120000", "%Y%m%d_%H%M%S"))  # run names use local time
+    >>> L = RealLauncher(RealUIConfig(), root=Path(tempfile.mkdtemp()), dry_run=True, popen=P, clock=lambda: t_local)
     >>> job = L.start(RunRequest(instruction="touch the orange box"))
     >>> job.name, job.pid, job.gpu, [x for x in P.argv if x.startswith("--instruction")], "--dry-run" in P.argv
-    ('ui_19700101_000000', 4242, None, ['--instruction=touch the orange box'], True)
+    ('ui_20261210_120000', 4242, None, ['--instruction=touch the orange box'], True)
     >>> L.status_extra()["real"]["dry_run"]
     True
 """
@@ -184,9 +185,11 @@ class RealLauncher:
 
         Example (a real child in its own session stands in for a run)::
 
+            >>> from agentic_humanoids.real.bringup_config import BringupConfig
             >>> from agentic_humanoids.ui.config import RealUIConfig
             >>> p = subprocess.Popen(["sleep", "30"], start_new_session=True)
-            >>> L = RealLauncher(RealUIConfig(stop_grace_s=0.5)); L.procs["r"] = p
+            >>> cfg = RealUIConfig(stop_grace_s=0.5, bringup=BringupConfig(cancel_cleanup_s=0.2))  # run clean-up < grace
+            >>> L = RealLauncher(cfg); L.procs["r"] = p
             >>> j = Job(name="r", run_dir=Path("r"), gpu=None, pid=p.pid, log=Path("r/job.log"), instruction="x", layout=0, t_start=0.0)
             >>> L.stop(j).state, p.returncode
             ('stopped', -15)

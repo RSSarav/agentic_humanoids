@@ -4,8 +4,10 @@
 # exactly like a planned step. No sim gate: the optional MuJoCo sim check is off by default and advisory.
 #
 # kind controller_start: the existing "scripts/real/g1_task.sh start" (WALK=1 controller: start control, the robot goes to
-#   the policy's standing pose): approval only, an explicit Approve even with approval mode off; started only with
-#   ui_run.py --execute stream (configs/ui.yaml real.execute), never with push / none.
+#   the policy's standing pose; Init's stand step over the run's ssh link): no reference motion exists, so the sim
+#   gate has nothing to check (the card says so). Its approval card is shown WHATEVER the approval mode (moves_robot:
+#   an explicit Approve even with approval mode off); started only with ui_run.py --execute stream (configs/ui.yaml
+#   real.execute), never with push / none. No "yes" is piped into g1_task.sh: the card is the only confirmation.
 # kind joint_motion: a short joint-space reference from the bank stance (real.capture.dc_stance_q29) to the listed
 #   joint targets (radians, MuJoCo/SDK joint names; every other joint stays at the stance), min-jerk ramp, then held;
 #   exported and checked like a press (real.executor.export_checked: joint limits / speed / gantry checks), approved,

@@ -18,6 +18,7 @@ from typing import Literal
 
 from pydantic import Field, model_validator
 
+from agentic_humanoids.real.bringup_config import BringupConfig
 from agentic_humanoids.schemas.base import AHModel
 
 __all__ = ["ServerConfig", "ReplayConfig", "LiveConfig", "CanvasConfig", "HarnessConfig", "RealUIConfig", "RealAskConfig", "SkillKind", "ToolLabel",
@@ -38,6 +39,7 @@ class ServerConfig(AHModel):
     video_order: list[str] = Field(default_factory=lambda: ["composite", "world_camera"])
     frame_jpeg_quality: int = Field(default=85, ge=1, le=100)
     frame_max_age_s: int = Field(default=3600, ge=0)
+    shutdown_grace_s: float = Field(default=3.0, gt=0.0, le=60.0, allow_inf_nan=False)
 
 
 class ReplayConfig(AHModel):
@@ -170,8 +172,8 @@ class RealUIConfig(AHModel):
     """``real`` block: the live real-G1 page (``--real``; :mod:`agentic_humanoids.ui.real_launcher`).
 
     Example:
-        >>> r = RealUIConfig(); r.script, r.execute, r.camera_fps, r.runs_subdir, r.ask.grounder
-        ('scripts/real/ui_run.py', 'push', 5.0, 'runs/real', 'owlv2')
+        >>> r = RealUIConfig(); r.script, r.execute, r.camera_fps, r.runs_subdir, r.ask.grounder, r.bringup.tmux_session
+        ('scripts/real/ui_run.py', 'push', 5.0, 'runs/real', 'owlv2', 'ah_sonic')
     """
 
     python: str = ""
@@ -191,6 +193,23 @@ class RealUIConfig(AHModel):
     example: str = "touch the orange box"
     init_on_switch: bool = True
     ask: RealAskConfig = Field(default_factory=RealAskConfig)
+    bringup: BringupConfig = Field(default_factory=BringupConfig)
+
+    @model_validator(mode="after")
+    def _cleanup_before_kill(self) -> "RealUIConfig":
+        """A stopped run must finish its clean-up (``bringup.cancel_cleanup_s``) before Stop's SIGKILL (``stop_grace_s``).
+
+        Example:
+            >>> try:
+            ...     RealUIConfig(stop_grace_s=4.0)
+            ... except ValueError as e:
+            ...     print("cancel_cleanup_s (5 s) must be below real.stop_grace_s (4 s)" in str(e))
+            True
+        """
+        if self.stop_grace_s > 0 and self.bringup.cancel_cleanup_s >= self.stop_grace_s:
+            raise ValueError(f"real.bringup.cancel_cleanup_s ({self.bringup.cancel_cleanup_s:g} s) must be below real.stop_grace_s "
+                             f"({self.stop_grace_s:g} s): a stopped run is SIGKILLed after stop_grace_s")  # fmt: skip
+        return self
 
 
 class SkillKind(AHModel):

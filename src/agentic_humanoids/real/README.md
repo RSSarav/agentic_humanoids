@@ -54,11 +54,14 @@ D435i RGB-D + lowstate --> real.capture: pelvis pose from feet + IMU, camera pos
 | `hand_review.py` | `review_hands`: the hand tool's result against a pick's `hand_schedule.json` (fired, on time, held, grasp type; pre-shapes, two-hand grasps and a tool error are reported); `describe_schedule` |
 | `plan.py` | `check_robot_state`, `plan_instruction` (API-3 on the real runtime + `summary.json`; `events=` a `RealRunEvents` streams every step to the live UI) |
 | `live_events.py` | live real-robot UI (`python -m agentic_humanoids.ui --real`): `RealRunEvents` wraps the perceiver (capture card, `sensor_call` for the head camera with HSV masks / boxes / projected points via `camera_card` + `grounder_masks`, and for `rt/lowstate` via `lowstate_card`; perceive / segment / localize stages), the provider (`agent_prompt`, `agent_text` with the plan, `read_sensor` readings as `sensor_call`) and the executor (per step: optional approval (the live UI does not use it: only the motion's execution waits), `skill_start`, `generation_status`, `step_stages` plan / generate / refine, the advisory sim check `gate_stage` (never fails the step), `skill_result`); `execute_card`, `finish` |
-| `approval.py` | approval mode (the ONLY blocking step of the live UI: `scripts/real/ui_run.py` asks once, before a motion goes to the robot): `ApprovalGate.ask` writes `approval_request`, blocks until `<run>/approval/<id>.json` (written by the UI server's Approve / Reject) or the mode is switched off (`<run>/approval/mode.json`; never for a step whose `details["moves_robot"]` is true: stream / Stand wait for an explicit Approve), writes `approval_result`; `write_answer`, `set_mode`, `read_mode` |
+| `approval.py` | approval mode, ONE rule: a step whose `details["moves_robot"]` is true (or `always=True`, which sets it: an executed motion with `--execute stream`, Stand, the Init bring-up steps, every task-loop motion) always shows its card and waits for an explicit Approve, even with approval mode off; other steps are skipped when the mode is off. In the live UI the ONLY blocking step is before a motion goes to the robot. `ApprovalGate.ask_async` writes `approval_request`, then waits without polling: it long-polls the UI server (`GET /api/approval/<id>/wait`, `AH_UI_URL`), which answers the moment Approve / Reject is posted; without a reachable server it watches `<run>/approval/<id>.json`; writes `approval_result` (cancellation: `by: run stopped`). `ApprovalGate.ask` is the synchronous wrapper; `write_answer`, `set_mode`, `read_mode` |
 | `head_camera.py` | the head camera for the live UI: `RsStreamHeadCamera` (client of `rs_stream_server.py` on PC2: header + `>II` JPEG / 16-bit depth PNG frames), `grab_rs_rgbd` (one RGB-D frame for perception from the same stream), `StreamHeadCamera` (`cam_stream.py` `/color.jpg`), `ReplayHeadCamera` (dry run: recorded or synthetic frames), `SwitchableHeadCamera` (follows the page's Dry run / Real robot switch), `head_camera` |
 | `ask.py` | perception questions in the live UI: `Primitives` (`detect`, `segment`, `deproject`, `colour_of`, `locate` on one head-camera frame; the tools Claude sees come from the skill library, `library/perception.yaml` via `library.tools.ask_tool_specs`; `Primitives.call` goes through `library.registry.call_entry`, results carry `_provenance`; Claude may send bounded threshold `overrides` per step: `detect.min_score`, `segment.min_mask_box_frac`, `deproject.mad_k`), `real_colour_grounder` (the g1_real.yaml colour grounder for colour retries), `models_of`, `PerceptionService` (models loaded once in the UI server; `/api/perception/*`), `HttpPerception` / `LocalPerception`, `ClaudeAsker` (`claude -p` with the image, one tool per turn) / `KeywordAsker` (dry run), `answer_question` (events: one card per call, the answer) |
-| `init_check.py` | read-only bring-up checklist of the UI's Real robot mode: `robot_hosts` + `ping`, `port_open` + `rs_start_command` (start `rs_stream_server.py` on PC2), lowstate / hand cards, models, controller status; `run_init` |
-| `robot_init.py` | the UI's **Init** button after the checklist: release Unitree built-in locomotion (SDK `MotionSwitcherClient`, approval card: the robot goes limp), start `WALK=1 bash run_real.sh` in tmux `ah_sonic` on the robot (approval card; its `yes` prompt answered after Approve; waits for `Init Done`), stand (`g1_task.sh start`, approval card); every card carries `moves_robot: True`, so `ApprovalGate.ask` always shows it (the same rule as an executed motion); `soft_stop` (Ctrl-C into the tmux session) for the **Soft stop** button; `run_bringup_steps` |
+| `init_check.py` | read-only bring-up checklist of the UI's Real robot mode, **async and concurrent** (`asyncio.gather`, per-check timeout `real.bringup.check_timeouts`, each card as its check finishes, summary in fixed order): network (`ping_async` per host, concurrent), head camera (`port_open_async`, `rs_start_command` on PC2), lowstate / hand cards, models, controller status, built-in locomotion mode (read only); `CheckSources`, `run_init` |
+| `robot_init.py` | the UI's **Init** button after the checklist (async, over the run's `RobotLink`): release Unitree built-in locomotion (SDK `MotionSwitcherClient`, approval card: the robot goes limp); start `WALK=1 bash run_real.sh` in tmux `ah_sonic` with the pane mirrored to `$AH_ROBOT_DIR/logs/ah_sonic/controller_<run>.log` (`pipe-pane`, attached before the controller starts), streamed back with `tail -F`: wait for the `Type 'yes'` prompt, `send-keys yes` (after the approval card), wait for `Init Done`, fail at once on `real.bringup.fail_patterns`; copy the log tail to `<run>/controller.log`; `stand` (the checks and robot command of `g1_task.sh start`: `pgrep -x g1_deploy_onnx_`, walk mode, `sonic_planner.py start`; no `yes` piped anywhere; also the Stand quick action); every card asked with `always=True` + `details["moves_robot"]` (the one approval rule); failure cards name the step, the failing command and the cause line, link the logs and carry the last output lines (`step_card`, `StepFailed`); `soft_stop` (async one-shot ssh, Ctrl-C into the tmux session) for the **Soft stop** button; `run_bringup_steps`, `BringupContext` |
+| `robot_link.py` | `RobotLink`: async ssh to one robot computer, **one multiplexed OpenSSH connection per run** (master `ControlMaster=yes -N -f` on `<short tmp>/%C`, started once under an `asyncio.Lock`, commands as mux clients, short `ControlPersist`, `close()` = `ssh -O exit`); `run` (stdin `/dev/null`, own process group, timeout; the group is killed on timeout or cancellation), `stream_lines` (remote reader killed when the block is left, unterminated prompt lines seen, escape codes stripped), `wait_for_line` / `LineStream.wait_for` (`FailPatternSeen`, `LineTimeout`, `StreamClosed` with the last lines); `CommandResult`; `run_local` (the same for local commands); `in_daemon_thread` (blocking reads that cannot be cancelled); `FAKE_SSH_SCRIPT` for tests |
+| `run_log.py` | per-run logging: `RunLogs` opens `bringup.log` (DEBUG, ISO-8601 times, `[run= step= cmd=]` from contextvars that follow asyncio tasks) and `commands.jsonl` (`CommandLog`: every command with full stdout / stderr, capped per field with an explicit truncation marker); `step_scope`, `next_cmd_id`, `cap_text`, `log_url` |
+| `bringup_config.py` | `BringupConfig`: the `real.bringup` block of `configs/ui.yaml` (timeouts, prompt / Init Done / fail patterns, tmux session, ssh connect / keep-alive / persist, check timeouts, approval long poll, log caps) |
 | `quick_actions.py` | page buttons (`configs/real/quick_actions.yaml`): `load_quick_actions`, `joint_motion` (stance -> joint targets, min-jerk, hold), `QuickMotionExecutor` (export + checks like a press), `write_summary` (for `g1_task.sh push` / `stream`) |
 | `library_backends.py` | real backends of the skill library's perception entries (`@register(entry_id, backend="real")`): `capture_frame` (rs_stream), `detect`, `segment`, `deproject`, `colour_of` (wrap `ask.Primitives`), `locate` with the retry knobs `method` {auto, detect_segment, colour (the real robot's thresholds)} and `depth_source` {sensor, mono}; reports the models that ran (`_models`) |
 | `sim_gate.py` | `evaluate_gate` (deploy CSV logs vs plan; used for the sim gate and for `g1_task.sh review` of a real run), `evaluate_walk` (commanded vs measured walk in the sim gate) |
@@ -76,6 +79,48 @@ Scripts: `scripts/real/g1_task.sh` (workstation orchestrator: check, setup, capt
 server, `run_real.sh` (`WALK=1`: zmq_manager input), `stream_motion.py` (`--hands`: with `hand_run.py`, the hand tool starts at the send), `hand_run.py`, `hand_skill.py`, `sonic_planner.py` (walk commands)), `deploy_patches/` (gear_sonic_deploy patches, applied to deploy copies only with `apply_all.sh`: soft stop on
 Ctrl-C, optional init pose, and the history-pad patch: the stock deploy zero-pads the policy's 10-frame history for 0.2 s after "]", a zero gravity vector the policy
 never saw in training, and the legs jolt; the patch repeats the oldest real entry, as Isaac Lab does).
+
+## Robot bring-up (Init, Stand, Soft stop): async, one ssh link, logged
+
+`scripts/real/ui_run.py --init | --bringup | --action stand` run under `asyncio.run` (`ui_run.amain`):
+
+* **One ssh connection per run.** `RobotLink` starts an OpenSSH master once (an `asyncio.Lock` serialises the start,
+  so concurrent checks share it), runs every robot command as a mux client and ends the master in `close()`
+  (`ssh -O exit`); `ControlPersist` (`real.bringup.control_persist_s`) bounds how long a crashed run's master lives.
+  The control socket is `<short tmp>/ah-ssh-*/%C` (unix sockets are limited to 104 bytes).
+* **Timeouts and cancellation.** Every command has a timeout (`real.bringup.*_timeout_s`); on timeout or cancellation
+  the remote command is killed (`remote_wrapper`'s watchdog sees its ssh stdin close), then the local process group,
+  reaped before the exception moves on (`asyncio.shield`). Output is collected with stdout, stderr and the exit
+  gathered, never `Process.communicate()` (on Python 3.12+ it closes stdin, which would fire the watchdog at once).
+  Streams drain stderr in the background, so a noisy reader cannot stall stdout. `ui_run.amain` supervises the run's
+  work as a child task: SIGTERM / SIGINT (the page's Stop) cancel it, the clean-up gets `real.bringup.cancel_cleanup_s`
+  (validated to be below `real.stop_grace_s`, Stop's SIGKILL deadline) and is abandoned after it; then
+  `session_state stopped` + `task_complete` status `cancelled` close the chat and the link is closed (master ended,
+  any command still running killed). Signals during that closing are ignored.
+* **A started controller is never left unwatched.** If the controller step fails or is stopped after the tmux session
+  may have started (prompt timeout, a fail pattern after `yes`, `Init Done` timeout, stream lost, Stop), a soft stop
+  (Ctrl-C into the session) is sent at once, first in the clean-up budget, and the card says whether it was sent. A
+  controller that was already running before Init is never stopped by it. The start command itself re-checks
+  `pgrep -x g1_deploy_onnx_` on the robot right before `tmux kill-session` and refuses (exit 3, nothing touched) if a
+  controller appeared while the approval card waited.
+* **No polling.** The controller's output is streamed (`tmux pipe-pane` -> robot log file -> `tail -F` over the link)
+  and matched as it arrives: `Type 'yes'` (answered with `tmux send-keys` only after the approval card), `Init Done`,
+  or a fail pattern (the step fails at once, with that line as the cause). `real.bringup.fail_patterns` are run_real.sh's
+  exact fatal messages and its exit lines, never bare words (`Error`, `lacks`) that non-fatal lines also hold;
+  `ignore_patterns` (`WARNING:`) are never failures. Approvals long-poll the UI server and fail closed: only the exact
+  decision `approved` approves, any other value is a rejection.
+  Checks with no async API (Modbus hand reads, the rs_stream frame, the perception status) run on daemon threads.
+* **Logs** (`runs/real/<run>/`, also `GET /api/run/<run>/log/<file>` in the UI): `bringup.log` (DEBUG,
+  `<ISO time> <LEVEL> [run= step= cmd=] <logger>: <message>`; command output lines are in it too), `commands.jsonl`
+  (one object per command: `id`, `step`, `target`, `remote`, `argv`, `start`, `end`, `duration_s`, `rc`,
+  `timed_out`, `cancelled`, `stdout`, `stderr`, full output up to `real.bringup.max_field_bytes` per field, then an
+  explicit `[... truncated N bytes ...]` marker; the Soft stop button's record is added by the UI server with
+  `by: ui_server`), `controller.log` (tail of the robot-side controller log, on success
+  and failure), `steps.log` (local scripts), `job.log` (the run's stdout / stderr). A failure card's summary is
+  `FAIL: <step>: <cause> | command <id> `<remote command>` | logs: ...`; to see why, open `commands.jsonl` at that id.
+
+Request to the UI module (done in this branch): the server serves those logs, the approval long poll and an async
+Soft stop (`ui/README.md`).
 
 ## Walking (`walk.enabled`, off by default)
 An out-of-reach object gets a `walk_to` step (SONIC planner) before the press, then the robot re-captures and re-plans.
@@ -266,5 +311,6 @@ scripts/real/hand_task.sh status                 # read-only Inspire hand state 
 .envs/sonic/bin/python -m pytest tests/unit/test_hand_run.py     # the hands in g1_task.sh (fake ssh / scp, stub tools)
 .envs/sonic/bin/python -m pytest tests/unit/test_hand_chain.py   # planner -> g1_task.sh -> robot tools on fake hands (241 s on a laptop)
 .envs/sonic/bin/python -m pytest tests/unit/test_real_pick_bimanual.py    # the two-hand variant; needs no bank
+.envs/sonic/bin/python -m pytest tests/unit/test_robot_link.py tests/unit/test_robot_init.py tests/unit/test_bringup_server.py  # bring-up: fake ssh / fake robot link, ~5 s
 ```
 The two end-to-end tests need the bank (`runs/motiongen/bank/dc_real_v1`, built by `g1_task.sh setup`).

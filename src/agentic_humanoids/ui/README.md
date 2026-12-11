@@ -57,15 +57,19 @@ verify (sim gate), the `execute` card, the verdict. Config: `real` block of `con
   blocking step: the run blocks once, before a motion goes to the robot (`real.approval.ApprovalGate`; sensors,
   perception and planning never wait) and writes `approval_request` (tool, args, summary, details: plan text,
   DreamControl text, export checks, advisory sim-check result + numbers, command); the
-  page's Approve / Reject (+ note) posts `POST /api/approval/<id>`, the server writes `<run>/approval/<id>.json`, the
-  run writes `approval_result`. A rejection is a `tool_call_result` with status `rejected`, `error_code
+  page's Approve / Reject (+ note) posts `POST /api/approval/<id>`, the server writes `<run>/approval/<id>.json` and
+  wakes the run at once: the run waits on `GET /api/approval/<id>/wait?timeout=S&run=<run>` (a long poll the server
+  parks on an in-memory `asyncio.Event` per approval, `approval_board.ApprovalBoard`; an approval-mode switch or a
+  shutdown wakes it too), and falls back to watching the answer file when the server cannot be reached. The run
+  writes `approval_result`. A rejection is a `tool_call_result` with status `rejected`, `error_code
   USER_REJECTED`, and Claude re-plans with the note (`ui_run.py --max-replans`, default 2). Mode off skips the card
   only for steps that do not move the robot: `--execute stream`, Stand and the Init bring-up steps always wait for an
-  explicit Approve (one rule: `ApprovalGate.ask` with `details["moves_robot"]`). `configs/ui.yaml` ships
+  explicit Approve (one rule: `ApprovalGate` with `details["moves_robot"]` / `always=True`). `configs/ui.yaml` ships
   `real.execute: stream`, so an approved motion plays on the robot.
-- **Quick actions** (`configs/real/quick_actions.yaml`, `POST /api/action {"action"}`): Stand (`g1_task.sh start`),
-  Raise right arm (joint-space reference, export checks, approval, push / stream). Stand: approval only (explicit,
-  even with approval mode off), started only with `real.execute: stream`.
+- **Quick actions** (`configs/real/quick_actions.yaml`, `POST /api/action {"action"}`): Stand (`real.robot_init.stand`:
+  the checks and robot command of `g1_task.sh start` over the run's ssh link, after the approval card; nothing is
+  piped into a prompt; explicit Approve even with approval mode off, started only with `real.execute: stream`),
+  Raise right arm (joint-space reference, export checks, approval, push / stream).
 - **Sim check**: header button (`POST /api/sim_gate_mode {"on"}`; default `real.sim_gate: false`): the next runs get
   `ui_run.py --sim-gate` (off: `--no-gate`, so the toggle wins over `g1_real.yaml` `sim_gate.enabled`), the MuJoCo
   sim2sim check per planned motion. Advisory: shown on the step and approval cards, never blocks.
@@ -79,8 +83,19 @@ verify (sim gate), the `execute` card, the verdict. Config: `real` block of `con
   a `ui_run.py --init` run with the read-only checklist (`real.init_check`).
 - **Init + Soft stop** (real mode only): **Init** (`POST /api/bringup`) runs `ui_run.py --bringup`: the checklist,
   then `real.robot_init` releases the built-in locomotion, starts the WALK=1 SONIC controller in tmux on the robot and
-  stands; each of those three steps waits for Approve in the chat even when approval mode is off. **Soft stop**
-  (`POST /api/soft_stop`, also while a run is active) sends Ctrl-C to the controller's tmux session.
+  stands; each of those three steps waits for Approve in the chat even when approval mode is off. The run is async
+  (`real.robot_link`, `docs/real_robot.md` "Init"): checks concurrent, one ssh connection, the controller's output
+  streamed and matched as it comes, Stop (SIGTERM) cancels it cleanly within `real.bringup.cancel_cleanup_s` (a
+  controller Init had started is soft-stopped first). **Soft stop** (`POST /api/soft_stop`, also while a run is
+  active) sends Ctrl-C to the controller's tmux session: an `async` route with its own bounded ssh
+  (`real.bringup.soft_stop_timeout_s`), so it never blocks the server; its command record (`by: ui_server`) goes to
+  the active run's `commands.jsonl` (else `<real.runs_subdir>/soft_stop.jsonl`) and its result to the
+  `ah.bringup.soft_stop` logger.
+- **Why a step failed**: a failed bring-up card names the step, the failing command (its id in `commands.jsonl`) and the
+  cause line (the matched fail pattern or the last stderr line), shows the last output lines, and links the run's logs:
+  `GET /api/run/<run>/log/<file>` serves `bringup.log`, `commands.jsonl`, `controller.log`, `steps.log` or `job.log`
+  of `<real.runs_subdir>/<run>/` as text/plain (anything else, or a name that is not a plain folder name, or a path
+  that resolves outside the runs folder: 400 / 404).
 - **Head camera**: `GET /real/camera.mjpg` / `/real/camera.jpg` from `real.head_camera`: `RsStreamHeadCamera`
   (`AH_ROBOT_RS_HOST` / `AH_ROBOT_RS_PORT`: `rs_stream_server.py` on PC2), else `StreamHeadCamera`
   (`AH_ROBOT_CAM_URL`: `cam_stream.py`), `ReplayHeadCamera` in a dry run (`real.dry_run_frames` or synthetic).
@@ -319,7 +334,9 @@ no WebSocket implementation, so the page loads but `/ws` answers 404.
 
 | Item | Purpose |
 |---|---|
-| `python -m agentic_humanoids.ui (--replay <run> \| --live <run> \| --harness) [--port N] [--host H] [--speed S] [--set k=v ...]` | serve the page for one run, or the harness chat page (also `scripts/ui/serve.py`) |
+| `python -m agentic_humanoids.ui (--replay <run> \| --live <run> \| --harness \| --real [--dry-run]) [--port N] [--host H] [--speed S] [--set k=v ...]` | serve the page for one run, or the harness / real-robot chat page (also `scripts/ui/serve.py`); exits within `server.shutdown_grace_s` of SIGTERM / Ctrl-C even with a page open |
+| `server.serve(app, host, port, cfg)`, `server.request_shutdown(app)` | uvicorn with a shutdown that ends the never-ending responses (MJPEG, `/ws`, approval long polls) first, then cancels what is left after `server.shutdown_grace_s` |
+| real routes: `POST /api/approval/<id>`, `GET /api/approval/<id>/wait`, `POST /api/bringup`, `POST /api/soft_stop`, `GET /api/run/<run>/log/<file>` (`server.run_log_path`, `server.RUN_LOG_FILES`); `approval_board.ApprovalBoard` | approvals without polling, Init, Soft stop, the logs behind a failure card (section "Real robot") |
 | `server.create_app(run_dir=None, cfg=None, *, live=False, harness=None) -> FastAPI` | the app. Routes: `GET /`, `/static/*`, `/api/run`, `/api/events?resume_from=N`, `/api/state`, `/api/time`, `/video/<name>`, `/api/frame/<cam>/<k>` (run video frame k as JPEG: the live frame file, else decoded from `<cam>_camera.mp4`), `/api/file/<rel>` (an image inside the run folder; relative paths only), `WS /ws?resume_from=N&speed=S` (live: `&state_from=K`); live only: `/live/mjpeg/<cam>`, `/live/frame/<cam>` |
 | `server.ReplayRun(run_dir, cfg)`, `.summary()` | loaded run: events, problems, videos, `has_state` |
 | `server.LiveRun(run_dir, cfg)`, `.refresh()`, `.summary()`, `.finished` | a run being written: events and state rows read incrementally |
@@ -493,6 +510,13 @@ complete frame is chosen (a half-written JPEG is skipped; a lagging `index.jsonl
 404 for a bad name) and the MJPEG stream's parts and end; an out-of-order seq is skipped; a replay of the finished
 run sends exactly what the live socket sent.
 
+`tests/unit/test_bringup_server.py` (CPU): the approval long poll is woken by the POST (not its timeout), answers at
+once when already answered, refuses a bad id / another run / no header; `ApprovalGate.ask_async` against a real
+uvicorn server answers via the server, and via the file when nothing listens; the log route serves the five log
+names only and refuses `..`, encoded slashes, hidden names and a symlink out of the runs folder; Soft stop is an async
+route and sends nothing in a dry run; `python -m agentic_humanoids.ui --real --dry-run` exits within 6 s of SIGTERM
+with `/real/camera.mjpg` open (0.2 s measured on the Legion; the code before this fix was still running 15 s later).
+
 `tests/unit/test_ui_server.py` (CPU, `.envs/sonic`):
 - both fixtures are valid against `schemas/json/ui_events.json` and the stream invariants, and regenerate from the
   emit path;
@@ -514,7 +538,9 @@ run sends exactly what the live socket sent.
 
 `configs/ui.yaml`:
 - `server` (host 127.0.0.1, port 8200, poll_s, video_order, frame_jpeg_quality 85 and frame_max_age_s 3600 for
-  `/api/frame`);
+  `/api/frame`, shutdown_grace_s 3: SIGTERM ends open streams, then cancels what is left after it);
+- `real` (the real-robot page; `real.bringup`: every timeout, pattern and ssh setting of the Init / Stand / Soft stop
+  path, validated by `real.bringup_config.BringupConfig`);
 - `replay` (speed, min_gap_s, max_gap_s, speeds menu, frame_grab_timeout_ms 8000: a stage picture cut from the video in
   the browser);
 - `live` (poll_s, frame_poll_s, max_frame_hz, frame_recent, wait_for_run_s, end_idle_s, camera_order);
