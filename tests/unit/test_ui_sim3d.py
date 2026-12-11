@@ -331,6 +331,36 @@ def test_measured_rows_are_drawn_with_the_feet_on_the_floor(tmp_path):
 
 
 @ROBOT
+def test_the_real_page_draws_the_inspire_hands_by_default(tmp_path):
+    """``sim3d.hand_model: auto`` on the ``--real`` page (RealLauncher): Inspire (or Dex3 + the fetch note)."""
+    from fastapi.testclient import TestClient
+
+    from agentic_humanoids.ui.harness import Harness
+    from agentic_humanoids.ui.real_launcher import RealLauncher
+    from agentic_humanoids.ui.server import LiveRun, create_app
+
+    class P:
+        pid = 999999
+
+        def __init__(self, argv, **kw):
+            pass
+
+        def poll(self):
+            return None
+
+    cfg = load_ui_config()
+    assert cfg.sim3d.hand_model == "auto"
+    h = Harness(cfg, RealLauncher(cfg.real, root=tmp_path, dry_run=True, popen=P))
+    c = TestClient(create_app(cfg=cfg, harness=h))
+    h.run = LiveRun(_run(tmp_path), cfg)                        # as after a start (no process here)
+    rob = c.get("/api/sim3d").json()["robot"]
+    if _inspire_available():
+        assert rob["hand_model"] == "inspire" and rob["note"] == ""
+    else:
+        assert rob["hand_model"] == "dex3" and "fetch_inspire_hand.sh" in rob["note"]
+
+
+@ROBOT
 def test_hand_model_config_reaches_the_view(tmp_path):
     from fastapi.testclient import TestClient
 
