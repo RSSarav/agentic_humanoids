@@ -44,7 +44,7 @@ cleanup() { tmux kill-session -t "$S" 2>/dev/null; }
 trap cleanup EXIT
 echo "sim_stream_probe: ${#REFS[@]} motion(s), GPU $AH_SIM_GPU, port $ZP, hand mass ${AH_SIM_HAND_MASS:-0}, out $L"
 tmux new-session -d -s "$S" -n sim -x 200 -y 50
-tmux send-keys -t "$S:sim" "cd $AH_GR00T_WBC_DIR && $T1 MUJOCO_GL=egl taskset -c $SIM_CORE $AH_SIM_PY $HERE/sim/headless_sim.py --band-trigger $L/release_band --interface lo --print-every 1 --stand-z 0.70 --slack-m 0.03 $HAND_FLAG > $L/sim.log 2>&1" Enter
+tmux send-keys -t "$S:sim" "cd $AH_GR00T_WBC_DIR && $T1 MUJOCO_GL=egl taskset -c $SIM_CORE $AH_SIM_PY $HERE/sim/headless_sim.py --band-trigger $L/release_band --interface lo --record $L/qpos.npz --print-every 1 --stand-z 0.70 --slack-m 0.03 $HAND_FLAG > $L/sim.log 2>&1" Enter
 for i in $(seq 60); do grep -q "\[sim\] t=" "$L/sim.log" 2>/dev/null && break; sleep 1; done
 touch "$L/release_band.lower"
 for i in $(seq 60); do grep -q "band lowered" "$L/sim.log" 2>/dev/null && break; sleep 1; done

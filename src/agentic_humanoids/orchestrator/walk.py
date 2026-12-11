@@ -66,6 +66,13 @@ class WalkCfg(ConfigModel):
     odom_correct_tol_m: float = Field(default=0.04, gt=0.0)  # closed loop: after stopping, correct if farther than this
     odom_max_corrections: int = Field(default=2, ge=0)  # closed loop: short slow walks (backwards if overshot)
     odom_correct_settle_s: float = Field(default=1.0, ge=0.0)  # closed loop: IDLE before measuring each stop
+    odom_commit_below_m: float = Field(default=0.35, ge=0.0)  # committed fixed-direction timed walk below this (0 = off)
+    odom_commit_min_s: float = Field(default=0.8, ge=0.0)  # shortest committed walk command (about one gait cycle)
+    odom_commit_gain: float = Field(default=1.0, gt=0.0)  # committed duration = gain x distance / speed_min
+    odom_settle_dq_rad_s: float = Field(default=2.0, gt=0.0)  # settled: all leg joints slower than this ...
+    odom_settle_window_s: float = Field(default=0.5, ge=0.0)  # ... for this long
+    odom_settle_max_s: float = Field(default=4.0, ge=0.0)  # wait at most this long for settling
+    odom_unstable_dq_rad_s: float = Field(default=15.0, gt=0.0)  # leg joint faster than this while walking = stumble
 
 
 def load_walk_config(overrides: list[str] | None = None) -> WalkCfg:
@@ -120,7 +127,10 @@ def plan_walk(point_rb, cfg: WalkCfg) -> dict[str, Any]:
         "stop_lead_m": cfg.odom_stop_lead_m, "slow_radius_m": cfg.odom_slow_radius_m, "speed_min_m_s": cfg.odom_speed_min_m_s,
         "max_s": cfg.startup_s + cfg.odom_max_time_factor * dist / cfg.speed_m_s, "switch_margin_m": cfg.odom_switch_margin_m,
         "brake_s": cfg.odom_brake_s, "correct_tol_m": cfg.odom_correct_tol_m, "max_corrections": cfg.odom_max_corrections,
-        "correct_settle_s": cfg.odom_correct_settle_s,
+        "correct_settle_s": cfg.odom_correct_settle_s, "commit_below_m": cfg.odom_commit_below_m,
+        "commit_min_s": cfg.odom_commit_min_s, "commit_gain": cfg.odom_commit_gain, "settle_dq_rad_s": cfg.odom_settle_dq_rad_s,
+        "settle_window_s": cfg.odom_settle_window_s, "settle_max_s": cfg.odom_settle_max_s,
+        "unstable_dq_rad_s": cfg.odom_unstable_dq_rad_s,
     }  # fmt: skip
     return out
 

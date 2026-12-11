@@ -11,9 +11,14 @@
 #          reference_dir: any exported reference folder for the deploy to load (not played); default
 #          $AH_SONIC_DEPLOY_DIR/reference/example/
 # Turns:   AH_PROBE_TOL (deg, default 6), AH_PROBE_MAXCORR (re-aims, default 1)
-# Steps:   AH_PROBE_STEPS (default "turn:30 turn:-60 walk:0.3 squat:0.60 hold:6 release turn:45 idle")
+# Steps:   AH_PROBE_STEPS (default "turn:30 turn:-60 walk:0.3 squat:0.60 hold:6 release turn:45 idle");
+#          walk:<dx> forward, walkxy:<dx>,<dy> any direction (robot frame, + left)
+#          Stops at the first fall (the sim resets a fallen robot; later steps would be meaningless):
+#          AH_PROBE_STOP_ON_FALL=0 runs them anyway. Inspire hand mass on the wrists: AH_SIM_HAND_MASS (default 1).
+#          Band release fades over AH_SIM_RELEASE_RAMP_S seconds (default 3; 0 = the instant release).
 # Needs:   AH_SONIC_DEPLOY_DIR AH_DEPLOY_ENV_SH AH_GR00T_WBC_DIR AH_SIM_PY AH_SIM_CORES AH_PY (env or configs/real/hosts.env)
-# Output:  <out_dir>/{sim.log,deploy.log,planner.log,steps.tsv,step_*.json,probe.json}; last line "PROBE DONE".
+# Output:  <out_dir>/{sim.log,deploy.log,planner.log,steps.tsv,step_*.json,probe.json,qpos.npz(+.marks)}; last line
+#          "PROBE DONE". Watch it: scripts/real/sim/replay_viewer.py <out_dir> (MuJoCo viewer, on a machine with a display).
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$HERE/../.." && pwd)"
@@ -24,7 +29,7 @@ for v in AH_SONIC_DEPLOY_DIR AH_DEPLOY_ENV_SH AH_GR00T_WBC_DIR AH_SIM_PY AH_SIM_
 done
 REF="${2:-$AH_SONIC_DEPLOY_DIR/reference/example}"
 STEPS="${AH_PROBE_STEPS:-turn:30 turn:-60 walk:0.3 squat:0.60 hold:6 release turn:45 idle}"
-mkdir -p "$OUT"; OUT="$(cd "$OUT" && pwd)"; L="$OUT"; rm -rf "$L"/{sim.log,deploy.log,planner.log,steps.tsv,step_*,deploy}; mkdir -p "$L/deploy"
+mkdir -p "$OUT"; OUT="$(cd "$OUT" && pwd)"; L="$OUT"; rm -rf "$L"/{sim.log,deploy.log,planner.log,steps.tsv,step_*,deploy,qpos.npz,qpos.npz.marks}; mkdir -p "$L/deploy"
 ZP="${AH_SIM_ZMQ_PORT:-$((20000 + $$ % 10000))}"
 export AH_PLANNER_STATE="$L/planner_state.json"   # the probe's own facing / holder state (never the robot's)
 if [ -z "${AH_SIM_GPU:-}" ]; then
@@ -40,9 +45,16 @@ cleanup() {
   tmux kill-session -t "$S" 2>/dev/null
 }
 trap cleanup EXIT
-echo "sim_planner_probe: steps [$STEPS], GPU $AH_SIM_GPU, port $ZP, out $L"
+# The real G1 carries the Inspire hands (0.88 kg each): their mass on the wrists of the sim's Dex3 model
+# (sim/inspire_hand_mass.py; the fingers drawn stay Dex3). AH_SIM_HAND_MASS=0: the upstream Dex3 mass.
+HAND_FLAG=""
+if [ "${AH_SIM_HAND_MASS:-1}" = 1 ]; then
+  PYTHONPATH="$REPO/src" "$AH_PY" -m agentic_humanoids.real.hand_model --sim-payload "$L/hand_mass.json" || exit 2
+  [ -f "$L/hand_mass.json" ] && HAND_FLAG="--hand-mass $L/hand_mass.json"
+fi
+echo "sim_planner_probe: steps [$STEPS], GPU $AH_SIM_GPU, port $ZP, hand mass ${AH_SIM_HAND_MASS:-1}, out $L"
 tmux new-session -d -s "$S" -n sim -x 200 -y 50
-tmux send-keys -t "$S:sim" "cd $AH_GR00T_WBC_DIR && $T1 MUJOCO_GL=egl taskset -c $SIM_CORE $AH_SIM_PY $HERE/sim/headless_sim.py --band-trigger $L/release_band --interface lo --print-every 1 --stand-z 0.70 --slack-m 0.03 > $L/sim.log 2>&1" Enter
+tmux send-keys -t "$S:sim" "cd $AH_GR00T_WBC_DIR && $T1 MUJOCO_GL=egl taskset -c $SIM_CORE $AH_SIM_PY $HERE/sim/headless_sim.py --band-trigger $L/release_band --interface lo --record $L/qpos.npz $HAND_FLAG --print-every 1 --stand-z 0.70 --slack-m 0.03 --release-ramp-s ${AH_SIM_RELEASE_RAMP_S:-3} > $L/sim.log 2>&1" Enter
 for i in $(seq 60); do grep -q "\[sim\] t=" "$L/sim.log" 2>/dev/null && break; sleep 1; done
 touch "$L/release_band.lower"
 for i in $(seq 60); do grep -q "band lowered" "$L/sim.log" 2>/dev/null && break; sleep 1; done
@@ -52,19 +64,30 @@ tmux send-keys -t "$S:deploy" "cd $AH_SONIC_DEPLOY_DIR && source $AH_DEPLOY_ENV_
 for i in $(seq 120); do grep -q "Init Done" "$L/deploy.log" 2>/dev/null && break; sleep 1; done
 grep -q "Init Done" "$L/deploy.log" || { echo "PROBE FAIL deploy did not initialise (see $L/deploy.log)"; exit 1; }
 sleep 2; "${PL[@]}" start --port "$ZP" > "$L/planner.log" 2>&1; sleep 4
+echo "phase in band: SONIC took control" >> "$L/qpos.npz.marks"
 touch "$L/release_band"
+echo "phase band fading out (${AH_SIM_RELEASE_RAMP_S:-3} s)" >> "$L/qpos.npz.marks"
 for i in $(seq 20); do grep -q "band released" "$L/sim.log" 2>/dev/null && break; sleep 1; done
+echo "phase band released: standing" >> "$L/qpos.npz.marks"
 sleep "${AH_SIM_STAND_S:-8}"
+export AH_PROBE_MARKS="$L/qpos.npz.marks"   # sonic_planner.py marks each command (replay_viewer.py)
+if [ "${AH_PROBE_STOP_ON_FALL:-1}" = 1 ] && grep -q "Robot has fallen" "$L/sim.log"; then
+  echo "fell standing" >> "$L/qpos.npz.marks"
+  echo "PROBE STOP: the robot fell while standing (band release / IDLE), before any step"
+  cleanup; trap - EXIT; exit 4
+fi
 ODOM=(--odom-iface lo)
 k=0
 for st in $STEPS; do
   name="${st%%:*}"; arg="${st#*:}"; [ "$arg" = "$st" ] && arg=""
   j="$L/step_${k}_${name}.json"; A=$(wc -l < "$L/sim.log")
-  echo "== step $k $st" >> "$L/planner.log"
+  echo "== step $k $st" >> "$L/planner.log"; echo "start $k $st" >> "$L/qpos.npz.marks"
   case "$name" in
     turn)    printf '{"kind":"turn","turn_deg":%s,"mode":0,"heartbeat_hz":20,"step_deg":30,"closed_loop":{"tol_deg":%s,"settle_s":1.0,"still_deg_s":3,"step_max_s":5,"min_correction_deg":6,"max_corrections":%s}}\n' "$arg" "${AH_PROBE_TOL:-6}" "${AH_PROBE_MAXCORR:-1}" > "$j"
              "${PL[@]}" walk "$j" --port "$ZP" "${ODOM[@]}" --log "$L/step_${k}_log.json" >> "$L/planner.log" 2>&1 ;;
     walk)    PYTHONPATH="$REPO/src" "$AH_PY" -c "import json,sys; from agentic_humanoids.orchestrator.walk import load_walk_config, plan_walk; c=load_walk_config(); g=c.goal_xy_m; json.dump(plan_walk([g[0]+float(sys.argv[1]), g[1], 0.0], c), open(sys.argv[2],'w'))" "$arg" "$j"
+             "${PL[@]}" walk "$j" --port "$ZP" "${ODOM[@]}" --log "$L/step_${k}_log.json" >> "$L/planner.log" 2>&1 ;;
+    walkxy)  PYTHONPATH="$REPO/src" "$AH_PY" -c "import json,sys; from agentic_humanoids.orchestrator.walk import load_walk_config, plan_walk; c=load_walk_config(); g=c.goal_xy_m; dx,dy=map(float,sys.argv[1].split(',')); json.dump(plan_walk([g[0]+dx, g[1]+dy, 0.0], c), open(sys.argv[2],'w'))" "$arg" "$j"
              "${PL[@]}" walk "$j" --port "$ZP" "${ODOM[@]}" --log "$L/step_${k}_log.json" >> "$L/planner.log" 2>&1 ;;
     squat)   printf '{"kind":"posture","posture":"squat","height_m":%s,"mode":4,"transition_s":3.0,"hold_max_s":120,"heartbeat_hz":20}\n' "$arg" > "$j"
              "${PL[@]}" walk "$j" --port "$ZP" "${ODOM[@]}" --log "$L/step_${k}_log.json" >> "$L/planner.log" 2>&1 ;;
@@ -76,8 +99,16 @@ for st in $STEPS; do
     *)       echo "unknown step $st" >> "$L/planner.log" ;;
   esac
   sleep 2
+  echo "end $k $st" >> "$L/qpos.npz.marks"
   B=$(wc -l < "$L/sim.log"); printf '%s\t%s\t%s\t%s\t%s\n' "$k" "$name" "$arg" "$A" "$B" >> "$L/steps.tsv"
   k=$((k + 1))
+  # The sim resets a fallen robot (pelvis below 0.2 m) to its start pose; later steps would run on that, not on the
+  # walk being tested. AH_PROBE_STOP_ON_FALL=0 keeps going anyway.
+  if [ "${AH_PROBE_STOP_ON_FALL:-1}" = 1 ] && sed -n "${A},${B}p" "$L/sim.log" | grep -q "Robot has fallen"; then
+    echo "fell $((k - 1)) $st" >> "$L/qpos.npz.marks"
+    echo "PROBE STOP: the robot fell in step $((k - 1)) ($st); later steps skipped (AH_PROBE_STOP_ON_FALL=0 runs them)"
+    break
+  fi
 done
 cleanup; trap - EXIT
 "$AH_PY" "$HERE/sim_planner_probe_eval.py" "$L"

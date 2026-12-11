@@ -27,3 +27,13 @@ odom_brake_s: 0.6          # stop when progress + measured speed x brake_s reach
 odom_correct_tol_m: 0.04   # after stopping, correct when the odometry says the robot is farther than this from the target
 odom_max_corrections: 2    # correction walks at odom_speed_min_m_s (backwards if it overshot)
 odom_correct_settle_s: 1.0 # IDLE before measuring each stop
+# Short walks (sim probe s2: burst-and-correct chatter on a 0.05 m walk tripped the gait): below commit_below_m the walk
+# is ONE committed step: fixed direction straight at the target, speed odom_speed_min_m_s, for
+# max(commit_min_s, commit_gain x distance / speed), then IDLE. No mid-gait steering; corrections only once settled.
+odom_commit_below_m: 0.35  # committed (timed, fixed-direction) walk below this distance; 0 = off
+odom_commit_min_s: 0.8     # shortest committed walk command (about one gait cycle)
+odom_commit_gain: 1.0      # committed duration = gain x distance / speed (calibrate in the sim probe)
+odom_settle_dq_rad_s: 2.0  # before walking / measuring: wait until every leg joint is slower than this ...
+odom_settle_window_s: 0.5  # ... for this long ...
+odom_settle_max_s: 4.0     # ... or at most this long (then walk anyway, logged as not settled)
+odom_unstable_dq_rad_s: 15.0 # a leg joint faster than this while walking = stumble: IDLE, no corrections, why "unstable"
