@@ -128,6 +128,7 @@ class NotFound(AHModel):
     tried: list[str] = Field(default_factory=list)
     best_score: float | None = None
     frame_id: str | None = None
+    evidence: dict[str, Any] = Field(default_factory=dict)  # frame picture + every detection box (chat), as TargetObs
 
 
 class RobotStateObs(AHModel):

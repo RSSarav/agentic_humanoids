@@ -229,7 +229,7 @@ def live_components(w: WiringContext, backend: Any = None) -> dict[str, Any]:
     ranker = None
     with contextlib.suppress(Exception):  # no LLM configured: no hypotheses (the loop then asks the user)
         ranker = ClaudeHypothesisRanker.from_settings()
-    perceiver = LivePerceiver(w.perception, state, w.cfg, ranker=ranker)
+    perceiver = LivePerceiver(w.perception, state, w.cfg, ranker=ranker, run_dir=w.run_dir)
     tracker = PoseTracker.controller_default()
     generator = DreamControlGenerator(w.cfg, tracker=tracker, hosts=dict(w.hosts) or None, out_dir=w.run_dir / "motions",
                                       run_tag=None, **({"backend": backend} if backend is not None else {}))  # fmt: skip

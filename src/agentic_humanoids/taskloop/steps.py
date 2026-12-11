@@ -287,6 +287,7 @@ class Steps:
                 tried.append(f"{m}@{low:g}")
                 r = await self._locate_once(cid, phrase, m, depth_source, low)
         if isinstance(r, NotFound):
+            self.ev.not_found(cid, tool, r)
             self.ev.stage(cid, tool, "localize", "failed", f"'{phrase}' not found ({r.reason}); tried {', '.join(tried)}",
                           numbers={"best_score": r.best_score})  # fmt: skip
         else:
@@ -314,6 +315,10 @@ class Steps:
                               threshold=thr, code=code)  # fmt: skip
             why = (f"best score {r.confidence:.2f} below {p.min_confidence:g}" if low else
                    f"{r.n_candidates} candidates, scores {r.confidence:.2f} vs {r.second_score:.2f} (margin {p.ambiguity_margin:g})")
+            self.ev.stage(cid, "locate", "localize", "failed", f"seen at {_p(r.point_rb)} m but gate {gate_id} {code}: {why}; "
+                          "Claude asks you instead of guessing", f"gate {gate_id}",
+                          numbers={"confidence": r.confidence, "min_confidence": p.min_confidence, "second_score": r.second_score,
+                                   "n_candidates": r.n_candidates})  # fmt: skip
             return self._fail(g, f"'{phrase}' {code.lower().replace('_', ' ')}: {why}", why,
                               "ask_user which one / whether it is the right object (never guess)", escalate_user=True)  # fmt: skip
         k = _k(phrase)

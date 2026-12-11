@@ -48,6 +48,7 @@ import time
 from collections import OrderedDict
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -172,8 +173,9 @@ class LivePerceiver:
     """
 
     def __init__(self, service: Any, state: Any, cfg: TaskloopConfig | None = None, pcfg: PerceiveConfig | None = None,
-                 ranker: Any = None, clock: Callable[[], float] = time.time) -> None:  # fmt: skip
+                 ranker: Any = None, clock: Callable[[], float] = time.time, run_dir: str | Path | None = None) -> None:  # fmt: skip
         self.service, self.state, self.ranker, self.clock = service, state, ranker, clock
+        self.run_dir = Path(run_dir) if run_dir else None  # the located frame is saved under it (chat picture)
         self.cfg, self.pcfg = cfg or TaskloopConfig(), pcfg or PerceiveConfig()
         c = self.pcfg.camera
         self.cam_cfg = camera_config(c.mount, c.pitch_correction_deg, c.mount_offset_m)
@@ -196,6 +198,30 @@ class LivePerceiver:
         while len(self.frames) > self.pcfg.visual_diff.keep_frames:
             self.frames.popitem(last=False)
         self.last_frame_id = fid
+
+    def _save_frame(self, fid: str, rgbd: dict[str, Any]) -> str | None:
+        """The frame as ``perception/<fid>.jpg`` under ``run_dir`` (the chat's picture of this locate); its path relative
+        to ``run_dir``, or None (no ``run_dir`` / no rgb / write error: the locate goes on without a picture).
+
+        Example:
+            >>> import tempfile
+            >>> p = LivePerceiver(None, None, run_dir=tempfile.mkdtemp())
+            >>> p._save_frame("f/1", {"rgb": np.zeros((4, 6, 3), np.uint8)}), LivePerceiver(None, None)._save_frame("f", {})
+            ('perception/f_1.jpg', None)
+        """
+        if self.run_dir is None or rgbd.get("rgb") is None:
+            return None
+        rel = "perception/" + "".join(ch if ch.isalnum() or ch in "-_." else "_" for ch in str(fid)) + ".jpg"
+        try:
+            from PIL import Image
+
+            (self.run_dir / "perception").mkdir(parents=True, exist_ok=True)
+            out = self.run_dir / rel
+            if not out.exists():
+                Image.fromarray(np.asarray(rgbd["rgb"], np.uint8)).save(out, format="JPEG", quality=85)
+        except Exception:  # noqa: BLE001 - a picture for the UI only; never fails the locate
+            return None
+        return rel
 
     async def _call(self, fid: str, tool: str, args: dict[str, Any], overrides: dict[str, Any] | None = None) -> dict[str, Any]:
         from agentic_humanoids.real.robot_link import in_daemon_thread
@@ -299,10 +325,17 @@ class LivePerceiver:
         if err:
             self.frames[fid].located[phrase] = "error"
             return NotFound(phrase=phrase, reason=f"perception error: {err}"[:200], tried=tried, frame_id=fid)
-        cands, rejected = [], []
+        cands, rejected, dets = [], [], []
         for row in sorted(rows, key=lambda r: -float(r.get("score", 0))):
             c, why = await in_daemon_thread(self._candidate, row, rgbd, kin)
             (cands.append(c) if c else rejected.append(why))
+            if isinstance(row.get("box"), (list, tuple)) and len(row["box"]) == 4:  # every box, kept or why not (chat)
+                dets.append({"box": [float(v) for v in row["box"]], "score": round(float(row.get("score", 0)), 3),
+                             "kept": c is not None, "why": "" if c else why})  # fmt: skip
+        shown: dict[str, Any] = {"detections": dets[:8], "threshold": accept}
+        img = await in_daemon_thread(self._save_frame, fid, rgbd)
+        if img:
+            shown["image"] = img
         kept: list[dict[str, Any]] = []
         for c in cands:
             if all(math.dist(c["point_rb"], k["point_rb"]) > self.pcfg.locate.merge_radius_m for k in kept):
@@ -313,7 +346,7 @@ class LivePerceiver:
                    f"no usable detection ({len(rows)} detections, {len(rejected)} rejected)")  # fmt: skip
             self.frames[fid].located[phrase] = "not found"
             return NotFound(phrase=phrase, reason=(why + ("; " + "; ".join(rejected[:2]) if rejected else ""))[:300], tried=tried,
-                            best_score=None if best_any is None else round(best_any, 3), frame_id=fid)  # fmt: skip
+                            best_score=None if best_any is None else round(best_any, 3), frame_id=fid, evidence=shown)  # fmt: skip
         b = kept[0]
         second = kept[1]["score"] if len(kept) > 1 else None
         obs = TargetObs(phrase=phrase, point_rb=b["point_rb"], extents_m=None if b["extents_m"] is None else tuple(b["extents_m"]),
@@ -325,7 +358,7 @@ class LivePerceiver:
                                   "candidates": [{"score": round(k["score"], 3), "point_rb": k["point_rb"]} for k in kept[:5]],
                                   "rejected": rejected[:5], "frame_age_s": round(age, 2), "state_skew_s": round(skew, 2),
                                   "pelvis_height_m": round(kin.pelvis_height_m, 3), "camera_rb": _r3(kin.camera_pose().pos),
-                                  "threshold": accept, "point": self.pcfg.locate.point})  # fmt: skip
+                                  "point": self.pcfg.locate.point, **shown})  # fmt: skip
         amb = obs.is_ambiguous(self.cfg.perception.min_confidence, self.cfg.perception.ambiguity_margin)
         obs.evidence["ambiguous"] = amb
         p = obs.point_rb

@@ -309,7 +309,22 @@ if (typeof document !== "undefined") (function page() {
     return e;
   }
   function chip(text, cls) { return el("span", "chip " + (cls || ""), text); }
-  function addChat(node) { const c = $("chat"); c.appendChild(node); node.scrollIntoView({ block: "nearest" }); return node; }
+  function addChat(node) { $("chat").appendChild(node); followChat(); return node; }
+  // Auto-scroll: while the page is at (or near) the bottom, the chat follows everything that grows it (new cards, stages
+  // filling in, pictures loading); scrolling up pauses it and shows "Jump to latest"; scrolling back down resumes it.
+  const chatFollow = { on: true };
+  function atBottom() { return window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 150; }
+  function followChat() {
+    if (!chatFollow.on) return;
+    requestAnimationFrame(() => window.scrollTo({ top: document.documentElement.scrollHeight }));
+  }
+  window.addEventListener("scroll", () => {
+    chatFollow.on = atBottom();
+    const b = $("jump-latest");
+    if (b) b.classList.toggle("hidden", chatFollow.on);
+  }, { passive: true });
+  if (window.ResizeObserver && $("chat")) new ResizeObserver(followChat).observe($("chat"));
+  if ($("jump-latest")) $("jump-latest").onclick = () => { chatFollow.on = true; $("jump-latest").classList.add("hidden"); followChat(); };
   function nowServer() { return Date.now() / 1000 + S.clockOffset; }
   function details(summary, body, open) {
     const d = el("details");

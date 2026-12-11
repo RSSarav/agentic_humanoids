@@ -30,7 +30,7 @@ from pathlib import Path
 from typing import Any
 
 from agentic_humanoids.taskloop.gates import GateResult
-from agentic_humanoids.taskloop.interfaces import GeneratedMotion, TargetObs, VerifyResult
+from agentic_humanoids.taskloop.interfaces import GeneratedMotion, NotFound, TargetObs, VerifyResult
 
 __all__ = ["LoopEvents", "TOOL_KINDS"]
 
@@ -152,16 +152,7 @@ class LoopEvents:
         if self.em is None:
             return
         ev = t.evidence or {}
-        media = []
-        img = ev.get("image")
-        if isinstance(img, str) and img:
-            ov: list[dict[str, Any]] = []
-            if isinstance(ev.get("box"), (list, tuple)) and len(ev["box"]) == 4:
-                ov.append({"type": "box", "box": [float(x) for x in ev["box"]], "label": t.phrase, "score": t.confidence})
-            if isinstance(ev.get("uv"), (list, tuple)) and len(ev["uv"]) == 2:
-                ov.append({"type": "point", "uv": [float(x) for x in ev["uv"]], "xyz": [float(x) for x in t.point_rb],
-                           "label": t.phrase})  # fmt: skip
-            media.append({"kind": "image", "path": img, "camera": "head", "caption": f"{t.phrase} ({t.method})", "overlays": ov})
+        media = _media(t.phrase, ev, f"{t.phrase} ({t.method}); chosen box: score {t.confidence:.2f}", t.point_rb)
         with self.em.call_scope(cid) if cid else _null():
             self._emit("perception_result", backend=t.method, perceiver="taskloop", source=t.depth_source, frame=t.frame_id,
                        objects=[{"id": t.phrase, "class": t.phrase, "xyz": [float(x) for x in t.point_rb], "reachable": stance_ok}],
@@ -172,6 +163,28 @@ class LoopEvents:
             self._emit("sensor_call", tool=tool, sensor=t.depth_source, sensor_kind="rgbd", backend=t.method,
                        request={"phrase": t.phrase}, summary=f"{t.phrase} at {_fmt(t.point_rb)} conf {t.confidence:.2f}",
                        media=media, values={k: v for k, v in vals.items() if v is not None})  # fmt: skip
+
+    def not_found(self, cid: str | None, tool: str, nf: NotFound) -> None:
+        """A failed ``sensor_call``: the frame with every detection box (score, why it was dropped) and the reason.
+
+        Example:
+            >>> from agentic_humanoids.common.events import EventEmitter, MemorySink
+            >>> s = MemorySink(); ev = LoopEvents(EventEmitter(s, "r"))
+            >>> ev.not_found("c", "locate", NotFound(phrase="cup", reason="best candidate score 0.20 < 0.35", evidence={
+            ...     "image": "perception/f1.jpg", "detections": [{"box": [1, 2, 30, 40], "score": 0.2, "kept": True, "why": ""}]}))
+            >>> e = s.events[0]; e.kind, e.status, len(e.media[0]["overlays"]), e.values["best_score"]
+            ('sensor_call', 'failed', 1, None)
+        """
+        if self.em is None:
+            return
+        ev = nf.evidence or {}
+        dets = ev.get("detections") or []
+        vals = {"reason": nf.reason, "best_score": nf.best_score, "threshold": ev.get("threshold"), "n_detections": len(dets),
+                "frame_id": nf.frame_id}  # fmt: skip
+        with self.em.call_scope(cid) if cid else _null():
+            self._emit("sensor_call", tool=tool, sensor="head_rgbd", sensor_kind="rgbd", status="failed", request={"phrase": nf.phrase},
+                       summary=f"{nf.phrase}: not found: {nf.reason}"[:300], media=_media(nf.phrase, ev, f"{nf.phrase}: {len(dets)} detection(s)"),
+                       values={k: v for k, v in vals.items() if v is not None})  # fmt: skip
 
     def motion(self, cid: str | None, tool: str, m: GeneratedMotion) -> None:
         """``generate`` stage: the motion summary (source, text, frames, duration, host, export checks).
@@ -235,6 +248,38 @@ class LoopEvents:
             return
         self._emit("session_state", state="finished" if success else "failed", detail=f"{status}: {summary}"[:300])
         self._emit("task_complete", status=status, stop_reason=status, success=success, summary=summary[:500], metrics=metrics)
+
+
+def _media(phrase: str, ev: dict[str, Any], caption: str, point_rb: Any = None) -> list[dict[str, Any]]:
+    """The chat picture of a locate: the saved frame (``evidence.image``) with EVERY detection box labelled with its score
+    (and, if dropped, why), the chosen box first; [] without a saved frame.
+
+    Example:
+        >>> m = _media("cup", {"image": "perception/f.jpg", "box": [0, 0, 9, 9], "detections": [
+        ...     {"box": [0, 0, 9, 9], "score": 0.4, "kept": True, "why": ""},
+        ...     {"box": [5, 5, 20, 20], "score": 0.2, "kept": False, "why": "d1 score 0.20: no depth point"}]}, "c")
+        >>> [o["label"] for o in m[0]["overlays"]]
+        ['cup 0.40 (chosen)', 'cup 0.20 (dropped: no depth point)']
+    """
+    img = ev.get("image")
+    if not (isinstance(img, str) and img):
+        return []
+    chosen = [float(x) for x in ev["box"]] if isinstance(ev.get("box"), (list, tuple)) and len(ev["box"]) == 4 else None
+    ov: list[dict[str, Any]] = []
+    for d in ev.get("detections") or []:
+        box = [float(x) for x in d["box"]]
+        if d.get("kept"):
+            tag = "chosen" if chosen is not None and box == chosen else "candidate"
+        else:
+            tag = "dropped: " + str(d.get("why", "")).split(": ", 1)[-1][:60]
+        ov.append({"type": "box", "box": box, "label": f"{phrase} {float(d['score']):.2f} ({tag})", "score": d["score"],
+                   **({"color": "#16a34a"} if tag == "chosen" else {} if tag == "candidate" else {"color": "#9ca3af"})})
+    if chosen is not None and not any(o["box"] == chosen for o in ov):
+        ov.insert(0, {"type": "box", "box": chosen, "label": f"{phrase} (chosen)", "color": "#16a34a"})
+    if isinstance(ev.get("uv"), (list, tuple)) and len(ev["uv"]) == 2 and point_rb is not None:
+        ov.append({"type": "point", "uv": [float(x) for x in ev["uv"]], "xyz": [float(x) for x in point_rb], "label": phrase})
+    ov.sort(key=lambda o: 0 if "(chosen)" in o.get("label", "") else 1)
+    return [{"kind": "image", "path": img, "camera": "head", "caption": caption, "overlays": ov}]
 
 
 def _fmt(p: Any) -> str:
