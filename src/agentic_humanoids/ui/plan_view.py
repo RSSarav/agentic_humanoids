@@ -507,6 +507,8 @@ class _Build:
                            "duration_s": ev.get("duration_s")}  # fmt: skip
             if fb is not None:
                 a["feedback"] = fb
+            if ev.get("status") == "rejected" and not a.get("stopped"):
+                a["stopped"] = str(ev.get("summary") or "rejected")
             st = "ok" if ok else "fail"
             if not a["stages"]:  # the loop emitted no stages for this call: its result is the stage
                 key = _TOOL_STAGE.get(c["tool"], "result")
@@ -661,7 +663,7 @@ def _gate_key(row: dict[str, Any]) -> tuple[Any, ...]:
 
 def _attempt_status(a: dict[str, Any]) -> str:
     ss = [x["status"] for x in a["stages"]]
-    if a.get("stopped"):
+    if a.get("stopped") or (a.get("result") or {}).get("status") in ("failed", "rejected"):
         return "fail"
     for s in ("running", "pending", "fail", "warn"):
         if s in ss:
@@ -680,7 +682,12 @@ def _attempts_status(s: dict[str, Any]) -> str:
 
 
 def _failure(a: dict[str, Any]) -> tuple[str | None, str | None]:
-    """(failure code, one line) of an attempt that did not pass; (None, None) when it passed."""
+    """(failure code, one line of at most 240 characters) of an attempt that did not pass; (None, None) when it passed."""
+    code, line = _failure_full(a)
+    return code, None if line is None else (line if len(line) <= 240 else line[:237] + "...")
+
+
+def _failure_full(a: dict[str, Any]) -> tuple[str | None, str | None]:
     if a.get("stopped"):
         return "REJECTED", a["stopped"]
     for g in a["gates"]:

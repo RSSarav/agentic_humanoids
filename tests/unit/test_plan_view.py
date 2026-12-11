@@ -263,6 +263,10 @@ def test_tool_calls_and_step_feedback_without_stage_events():
     assert a1["failure_code"] == "NOT_FOUND" and a2["status"] == "ok" and a2["why"] == "NOT_FOUND"
     assert reach["attempts"][0]["status"] == "running" and reach["attempts"][0]["stages"][0]["key"] == "generate"
     assert v["status"] == "running"
+    rej = {"kind": "tool_call_result", "seq": 7, "t_wall": 6.0, "call_id": "c4", "turn": 4, "skill": "dc_motion", "status": "rejected",
+           "error_code": "FAILED", "summary": "the user rejected 'reach'", "duration_s": 1.0}  # fmt: skip
+    a = _step(reduce(ev + [rej]), "reach")["attempts"][0]  # rejected at the card, with no approval events (a fake executor)
+    assert a["status"] == "fail" and a["failure_code"] == "REJECTED" and a["failure"] == "the user rejected 'reach'"
 
 
 def _tl_loop_run() -> tuple[list[dict], list[dict]]:
