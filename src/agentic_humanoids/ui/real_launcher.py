@@ -221,7 +221,13 @@ class RealLauncher:
 
         Example: see the module docstring.
         """
-        return {"real": {"dry_run": self.dry_run, "execute": "none (dry run)" if self.dry_run else self.cfg.execute,
+        try:
+            from agentic_humanoids.agent.llm.backends import describe
+
+            llm = describe()
+        except Exception as e:  # noqa: BLE001 - a bad configs/llm.yaml is shown, not fatal
+            llm = {"provider": "invalid configs/llm.yaml", "error": str(e)[:200]}
+        return {"llm": llm, "real": {"dry_run": self.dry_run, "execute": "none (dry run)" if self.dry_run else self.cfg.execute,
                          "sim_gate": self.cfg.sim_gate and not self.dry_run, "runs_subdir": self.cfg.runs_subdir,
                          "approval": self.approval_on, "actions": self.actions(), "ask": self.cfg.ask.enabled},
                 "example": self.cfg.example, "max_instruction_chars": self.cfg.max_instruction_chars}  # fmt: skip

@@ -217,15 +217,24 @@ def ask_perception(c):
 
 
 def ask_asker(c):
-    """Claude (``agent.provider: claude_code``) with the image, else the keyword stand-in."""
+    """The LLM of ``configs/llm.yaml`` (``agent.llm.backends``) with the image (``agent.provider: claude_code``), else
+    the keyword stand-in. A backend that cannot be built (no key / login) answers every turn with its error, so the
+    chat says why it fell back to the stand-in."""
+    from agentic_humanoids.agent.llm.backends import LLMError, make_backend
     from agentic_humanoids.real.ask import ClaudeAsker, KeywordAsker
 
-    ag = c.cfg.agent
-    if ag.provider != "claude_code":
+    if c.cfg.agent.provider != "claude_code":
         return KeywordAsker()
-    from agentic_humanoids.agent.llm.claude_cli import ClaudeCliProvider
+    try:
+        return ClaudeAsker(make_backend())
+    except LLMError as e:
+        class Unavailable:
+            name, model = "unavailable", None
 
-    return ClaudeAsker(ClaudeCliProvider(command=ag.claude_command, model=ag.claude_model))
+            def ask_image(self, *a, **k):
+                raise e
+
+        return ClaudeAsker(Unavailable())
 
 
 def run_question(c) -> int | None:

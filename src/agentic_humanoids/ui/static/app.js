@@ -997,6 +997,15 @@ if (typeof document !== "undefined") (function page() {
     };
   }
   function showModeSwitch(h) {  // Dry run <-> Real robot (POST /api/mode); to the robot: the init checklist runs
+    const li = $("llm-info");
+    if (h.llm) {  // which LLM / account drives the agent; a missing credential is shown in red
+      const miss = Object.entries(h.llm.credentials || {}).filter(([, v]) => v !== "set").map(([k]) => k);
+      li.textContent = "LLM: " + h.llm.provider + " · " + (h.llm.model || "") + (h.llm.account ? " · " + h.llm.account : "")
+        + (h.llm.error ? " · " + h.llm.error : "");
+      li.title = "configs/llm.yaml; credentials: " + JSON.stringify(h.llm.credentials || {});
+      li.style.color = h.llm.error || (h.llm.provider !== "claude_cli" && miss.length) ? "#e03131" : "";
+      li.classList.remove("hidden");
+    }
     const b = $("btn-mode"), ri = $("btn-reinit"), bu = $("btn-bringup"), ss = $("btn-softstop");
     if (!h.real) { [b, ri, bu, ss].forEach(x => x.classList.add("hidden")); return; }
     [b, ri, bu, ss].forEach(x => x.classList.remove("hidden"));

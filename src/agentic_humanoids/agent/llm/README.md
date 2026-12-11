@@ -27,3 +27,14 @@ See the parent module README.
 ```bash
 .envs/sonic/bin/python -m pytest -q -m "not sim and not gpu" tests/unit/test_agent_grounding_driver.py tests/unit/test_agent_llm_planner.py
 ```
+
+## Choosing the LLM and its account (`configs/llm.yaml`, `backends.py`)
+
+The real-robot agent (head-camera questions, planning, pick / hand steps) takes its LLM from `configs/llm.yaml`:
+`active: claude_cli | anthropic_api | openai_api`, one block per provider (model, timeout, an `account` label shown
+in the UI header). Credentials go in the git-ignored `configs/llm.secrets.env` (copy `configs/llm.secrets.example.env`):
+`CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token`, for the CLI), `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`
+(+ `OPENAI_ORG_ID`, `OPENAI_BASE_URL`). The environment works too; a key in the file wins. `AH_LLM_PROVIDER`
+overrides `active` for one process. `backends.make_backend()` returns an object with `ask_text(system, prompt)` and
+`ask_image(png, question, system, schema)`; a failure raises `LLMError` naming the provider, account and the fix.
+Secret values are never logged or shown (`describe()` reports `set` / `missing`).

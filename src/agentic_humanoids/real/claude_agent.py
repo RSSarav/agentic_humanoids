@@ -15,10 +15,6 @@ Example:
 from __future__ import annotations
 
 import json
-import os
-import shlex
-import shutil
-import subprocess
 import time
 from typing import Any
 
@@ -116,8 +112,12 @@ class ClaudeCodeProvider:
 
     def __init__(self, command: str = "claude", model: str | None = None, timeout_s: float = 120.0,
                  enabled_skills: list[str] | None = None, fallback: Any = None, *, sensors: Any = None,
-                 sensor_tools: list[str] | None = None, max_sensor_reads: int = 4, on_sensor: Any = None) -> None:  # fmt: skip
+                 sensor_tools: list[str] | None = None, max_sensor_reads: int = 4, on_sensor: Any = None,
+                 backend: Any = None) -> None:  # fmt: skip
         self.command, self.model, self.timeout_s = command, model, timeout_s
+        # the LLM: ``agent.llm.backends`` (``configs/llm.yaml`` active provider; built on the first call, so a missing
+        # key / login becomes a recorded fallback reason, not a crash)
+        self.backend = backend
         self.enabled_skills = list(enabled_skills or [])
         self.fallback = fallback
         self.sensors = sensors  # perception.sensors.SensorSuite (real G1: perception.sensors.real.real_sensor_context)
@@ -132,21 +132,13 @@ class ClaudeCodeProvider:
         return sysp
 
     def _ask(self, prompt: str) -> tuple[dict[str, Any], dict[str, Any]]:
-        sysp = self._system_prompt()
-        exe, *rest = shlex.split(self.command)
-        local = os.path.expanduser("~/.local/bin/" + exe)  # Claude Code's default install, often not on a non-login PATH
-        exe = shutil.which(exe) or (local if os.path.isfile(local) else exe)
-        cmd = [exe, *rest, "-p", prompt, "--output-format", "json", "--tools", "", "--strict-mcp-config",
-               "--setting-sources", "", "--no-session-persistence", "--system-prompt", sysp]  # fmt: skip
-        if self.model:
-            cmd += ["--model", self.model]
-        out = subprocess.run(cmd, capture_output=True, text=True, timeout=self.timeout_s, stdin=subprocess.DEVNULL)
-        if out.returncode != 0:
-            raise RuntimeError(f"claude exited {out.returncode}: {(out.stderr or out.stdout)[-300:]}")
-        meta = json.loads(out.stdout)
-        if meta.get("is_error"):
-            raise RuntimeError(f"claude error: {str(meta.get('result'))[:300]}")
-        return extract_json(str(meta.get("result", ""))), meta
+        if self.backend is None:
+            from agentic_humanoids.agent.llm.backends import make_backend
+
+            self.backend = make_backend()
+            self.model = self.model or getattr(self.backend, "model", None)
+        text, meta = self.backend.ask_text(self._system_prompt(), prompt)
+        return extract_json(text), meta
 
     def complete(self, messages, tools, images=None, temperature=0.0, seed=None, *, model=None, metadata=None):
         """One agent decision (``LLMResponse`` with one tool call); see the class doc for the fallback.
@@ -177,8 +169,8 @@ class ClaudeCodeProvider:
             reasoning = str(raw.pop("reasoning", "") or "")
             for st in raw.get("steps") or []:
                 st.setdefault("rationale", reasoning)
-            self.last_info = {"provider": "claude_code", "reasoning": reasoning, "fallback_reason": None,
-                              "duration_s": round(time.time() - t0, 2), "cost_usd": meta.get("total_cost_usd"),
+            self.last_info = {"provider": getattr(self.backend, "name", "claude_code"), "reasoning": reasoning, "fallback_reason": None,
+                              "duration_s": round(time.time() - t0, 2), "cost_usd": meta.get("total_cost_usd", meta.get("cost_usd")),
                               "model": self.model or "claude default", "raw": raw, "sensor_reads": reads}  # fmt: skip
             return response_from_raw(raw, self.model or "claude_code")
         except Exception as e:  # noqa: BLE001 - any failure: keyword fallback, recorded
