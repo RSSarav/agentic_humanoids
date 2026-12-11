@@ -152,6 +152,7 @@ class LoopEvents:
         if self.em is None:
             return
         ev = t.evidence or {}
+        img = ev.get("image")
         media = _media(t.phrase, ev, f"{t.phrase} ({t.method}); chosen box: score {t.confidence:.2f}", t.point_rb)
         with self.em.call_scope(cid) if cid else _null():
             self._emit("perception_result", backend=t.method, perceiver="taskloop", source=t.depth_source, frame=t.frame_id,
