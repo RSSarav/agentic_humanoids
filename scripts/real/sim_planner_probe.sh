@@ -13,6 +13,8 @@
 # Turns:   AH_PROBE_TOL (deg, default 6), AH_PROBE_MAXCORR (re-aims, default 1)
 # Steps:   AH_PROBE_STEPS (default "turn:30 turn:-60 walk:0.3 squat:0.60 hold:6 release turn:45 idle");
 #          walk:<dx> forward, walkxy:<dx>,<dy> any direction (robot frame, + left)
+#          Stops at the first fall (the sim resets a fallen robot; later steps would be meaningless):
+#          AH_PROBE_STOP_ON_FALL=0 runs them anyway. Inspire hand mass on the wrists: AH_SIM_HAND_MASS (default 1).
 # Needs:   AH_SONIC_DEPLOY_DIR AH_DEPLOY_ENV_SH AH_GR00T_WBC_DIR AH_SIM_PY AH_SIM_CORES AH_PY (env or configs/real/hosts.env)
 # Output:  <out_dir>/{sim.log,deploy.log,planner.log,steps.tsv,step_*.json,probe.json,qpos.npz(+.marks)}; last line
 #          "PROBE DONE". Watch it: scripts/real/sim/replay_viewer.py <out_dir> (MuJoCo viewer, on a machine with a display).
@@ -42,9 +44,16 @@ cleanup() {
   tmux kill-session -t "$S" 2>/dev/null
 }
 trap cleanup EXIT
-echo "sim_planner_probe: steps [$STEPS], GPU $AH_SIM_GPU, port $ZP, out $L"
+# The real G1 carries the Inspire hands (0.88 kg each): their mass on the wrists of the sim's Dex3 model
+# (sim/inspire_hand_mass.py; the fingers drawn stay Dex3). AH_SIM_HAND_MASS=0: the upstream Dex3 mass.
+HAND_FLAG=""
+if [ "${AH_SIM_HAND_MASS:-1}" = 1 ]; then
+  PYTHONPATH="$REPO/src" "$AH_PY" -m agentic_humanoids.real.hand_model --sim-payload "$L/hand_mass.json" || exit 2
+  [ -f "$L/hand_mass.json" ] && HAND_FLAG="--hand-mass $L/hand_mass.json"
+fi
+echo "sim_planner_probe: steps [$STEPS], GPU $AH_SIM_GPU, port $ZP, hand mass ${AH_SIM_HAND_MASS:-1}, out $L"
 tmux new-session -d -s "$S" -n sim -x 200 -y 50
-tmux send-keys -t "$S:sim" "cd $AH_GR00T_WBC_DIR && $T1 MUJOCO_GL=egl taskset -c $SIM_CORE $AH_SIM_PY $HERE/sim/headless_sim.py --band-trigger $L/release_band --interface lo --record $L/qpos.npz --print-every 1 --stand-z 0.70 --slack-m 0.03 > $L/sim.log 2>&1" Enter
+tmux send-keys -t "$S:sim" "cd $AH_GR00T_WBC_DIR && $T1 MUJOCO_GL=egl taskset -c $SIM_CORE $AH_SIM_PY $HERE/sim/headless_sim.py --band-trigger $L/release_band --interface lo --record $L/qpos.npz $HAND_FLAG --print-every 1 --stand-z 0.70 --slack-m 0.03 > $L/sim.log 2>&1" Enter
 for i in $(seq 60); do grep -q "\[sim\] t=" "$L/sim.log" 2>/dev/null && break; sleep 1; done
 touch "$L/release_band.lower"
 for i in $(seq 60); do grep -q "band lowered" "$L/sim.log" 2>/dev/null && break; sleep 1; done
@@ -54,9 +63,12 @@ tmux send-keys -t "$S:deploy" "cd $AH_SONIC_DEPLOY_DIR && source $AH_DEPLOY_ENV_
 for i in $(seq 120); do grep -q "Init Done" "$L/deploy.log" 2>/dev/null && break; sleep 1; done
 grep -q "Init Done" "$L/deploy.log" || { echo "PROBE FAIL deploy did not initialise (see $L/deploy.log)"; exit 1; }
 sleep 2; "${PL[@]}" start --port "$ZP" > "$L/planner.log" 2>&1; sleep 4
+echo "phase in band: SONIC took control" >> "$L/qpos.npz.marks"
 touch "$L/release_band"
 for i in $(seq 20); do grep -q "band released" "$L/sim.log" 2>/dev/null && break; sleep 1; done
+echo "phase band released: standing" >> "$L/qpos.npz.marks"
 sleep "${AH_SIM_STAND_S:-8}"
+export AH_PROBE_MARKS="$L/qpos.npz.marks"   # sonic_planner.py marks each command (replay_viewer.py)
 ODOM=(--odom-iface lo)
 k=0
 for st in $STEPS; do
@@ -83,6 +95,13 @@ for st in $STEPS; do
   echo "end $k $st" >> "$L/qpos.npz.marks"
   B=$(wc -l < "$L/sim.log"); printf '%s\t%s\t%s\t%s\t%s\n' "$k" "$name" "$arg" "$A" "$B" >> "$L/steps.tsv"
   k=$((k + 1))
+  # The sim resets a fallen robot (pelvis below 0.2 m) to its start pose; later steps would run on that, not on the
+  # walk being tested. AH_PROBE_STOP_ON_FALL=0 keeps going anyway.
+  if [ "${AH_PROBE_STOP_ON_FALL:-1}" = 1 ] && sed -n "${A},${B}p" "$L/sim.log" | grep -q "Robot has fallen"; then
+    echo "fell $((k - 1)) $st" >> "$L/qpos.npz.marks"
+    echo "PROBE STOP: the robot fell in step $((k - 1)) ($st); later steps skipped (AH_PROBE_STOP_ON_FALL=0 runs them)"
+    break
+  fi
 done
 cleanup; trap - EXIT
 "$AH_PY" "$HERE/sim_planner_probe_eval.py" "$L"

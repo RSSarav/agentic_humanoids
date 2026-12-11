@@ -8,8 +8,12 @@ The window shows:
   * per walk step, a disc where the step was ASKED to end (green: the current step, grey: earlier ones) and an arrow
     from where the step started;
   * the pelvis trail (orange);
-  * top-left text: the step, commanded vs measured displacement and the error; top-right: time and replay speed.
+  * top-left text: the phase (in band / standing / step), the planner's current command (``cmd`` marks that
+    sonic_planner.py writes), commanded vs measured displacement and the error; top-right: time and replay speed.
 Measured = the sim's own pelvis (ground truth), 1.5 s after the step's end mark (settled).
+Only the meaningful part plays: from the band release (or 10 s before the first step) to the first fall + 2 s, then it
+pauses on a red "FELL" caption. The sim resets a fallen robot to its start pose (pelvis below 0.2 m) again and again;
+those resets are not motion the planner made. --all plays the whole recording, resets included (marked).
 
 Usage (on the Legion: DISPLAY=:0):
     python scripts/real/sim/replay_viewer.py <out_dir> [--scene <scene_43dof.xml>] [--speed 1.0] [--loop]
@@ -75,7 +79,7 @@ def step_table(t: np.ndarray, qpos: np.ndarray, marks: list[tuple[float, str]],
     steps = []
     for mt, text in marks:
         parts = text.split()
-        if len(parts) < 3:
+        if len(parts) < 3 or parts[0] not in ("start", "end") or not parts[1].isdigit():
             continue
         kind, k, name = parts[0], int(parts[1]), parts[2]
         if kind == "start":
@@ -107,9 +111,59 @@ def load_run(out_dir: Path) -> tuple[np.ndarray, np.ndarray, list[tuple[float, s
     return np.asarray(z["t"], float), np.asarray(z["qpos"], float), marks
 
 
+def first_fall(t: np.ndarray, qpos: np.ndarray, t_from: float, z_fall: float = 0.35, jump_m: float = 0.3) -> float | None:
+    """Time of the first fall after ``t_from``: pelvis below ``z_fall`` or a sim reset (pelvis jumps > ``jump_m``).
+
+    Example:
+        >>> t = np.arange(0, 5, 1.0); q = np.zeros((5, 7)); q[:, 2] = [0.8, 0.8, 0.78, 0.3, 0.8]
+        >>> first_fall(t, q, 0.0)
+        3.0
+    """
+    i0 = int(np.searchsorted(t, t_from))
+    for i in range(max(i0, 1), len(t)):
+        if qpos[i, 2] < z_fall or math.dist(qpos[i, :2], qpos[i - 1, :2]) > jump_m:
+            return float(t[i])
+    return None
+
+
+def play_window(t: np.ndarray, qpos: np.ndarray, marks: list[tuple[float, str]]) -> tuple[float, float, float | None]:
+    """(start, end, fall time or None): band release (else 10 s before the first step) to the first fall + 2 s.
+
+    Example:
+        >>> t = np.arange(0, 30, 1.0); q = np.zeros((30, 7)); q[:, 2] = 0.8; q[20:, 2] = 0.25
+        >>> play_window(t, q, [(5.0, "phase band released: standing"), (12.0, "start 0 walk:0.05")])
+        (5.0, 22.0, 20.0)
+    """
+    rel = [mt for mt, x in marks if x.startswith("phase band released")]
+    steps = [mt for mt, x in marks if x.startswith("start ")]
+    t0 = rel[0] if rel else max(float(t[0]), (steps[0] - 10.0) if steps else float(t[0]))
+    fall = first_fall(t, qpos, t0 + 1.0)
+    return t0, (min(fall + 2.0, float(t[-1])) if fall is not None else float(t[-1])), fall
+
+
+def phase_at(marks: list[tuple[float, str]], tt: float) -> tuple[str, str]:
+    """(latest ``phase`` text, latest ``cmd`` text) at time ``tt``.
+
+    Example:
+        >>> phase_at([(1.0, "phase in band: SONIC took control"), (2.0, "cmd idle 1.0 s")], 2.5)
+        ('in band: SONIC took control', 'idle 1.0 s')
+    """
+    ph, cmd = "", ""
+    for mt, x in marks:
+        if mt > tt:
+            break
+        if x.startswith("phase "):
+            ph, cmd = x[6:], ""
+        elif x.startswith("cmd "):
+            cmd = x[4:]
+        elif x.startswith("start "):
+            cmd = ""
+    return ph, cmd
+
+
 def _text(s: dict[str, Any] | None) -> str:
     if s is None:
-        return "standing"
+        return ""
     m = s["measured"]
     line = f"step {s['k']}: {s['name']}\nmeasured ({m[0]:+.3f}, {m[1]:+.3f}) m, turn {s['turn_deg']:+.1f} deg"
     if "asked" in s:
@@ -169,6 +223,7 @@ def main() -> None:
     ap.add_argument("--speed", type=float, default=1.0)
     ap.add_argument("--loop", action="store_true")
     ap.add_argument("--summary", action="store_true", help="print the step table and exit (no window)")
+    ap.add_argument("--all", action="store_true", help="play the whole recording (in band, sim resets after falls)")
     a = ap.parse_args()
     out = Path(a.out_dir)
     t, qpos, marks = load_run(out)
@@ -187,27 +242,51 @@ def main() -> None:
     d = mujoco.MjData(m)
     nq = min(m.nq, qpos.shape[1])
     pelvis = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_BODY, "pelvis")
+    t_a, t_b, fall = (float(t[0]), float(t[-1]), None) if a.all else play_window(t, qpos, marks)
+    resets = {float(t[i]) for i in range(1, len(t)) if math.dist(qpos[i, :2], qpos[i - 1, :2]) > 0.3}
+    print(f"playing {t_a - t[0]:.1f}..{t_b - t[0]:.1f} s of {t[-1] - t[0]:.1f} s"
+          + (f"; first fall at {fall - t[0]:.1f} s" if fall is not None else "; no fall") + f"; {len(resets)} sim reset(s)",
+          flush=True)
+    idx = [i for i in range(len(t)) if t_a <= t[i] <= t_b]
+    big, top_r = mujoco.mjtFontScale.mjFONTSCALE_150, mujoco.mjtGridPos.mjGRID_TOPRIGHT
+
+    def caption(i: int) -> str:
+        tt = float(t[i])
+        cur = next((s for s in steps if s["t0"] <= tt <= s["t1"] + SETTLE_S), None)
+        ph, cmd = phase_at(marks, tt)
+        lines = [_text(cur) if cur is not None else (ph or "recording")]
+        if cmd:
+            lines.append("planner: " + cmd)
+        if fall is not None and tt >= fall:
+            lines.append("FELL: pelvis down / sim reset. Run invalid after this.")
+        elif any(abs(tt - r) < 0.5 for r in resets):
+            lines.append("SIM RESET after a fall (teleport, not motion)")
+        return "\n".join(x for x in lines if x)
+
     with mujoco.viewer.launch_passive(m, d, show_left_ui=False, show_right_ui=False) as v:
         v.cam.type = mujoco.mjtCamera.mjCAMERA_TRACKING
         v.cam.trackbodyid = max(pelvis, 1)
         v.cam.distance, v.cam.azimuth, v.cam.elevation = 2.6, 135.0, -18.0
         while v.is_running():
             w0 = time.monotonic()
-            for i in range(len(t)):
+            for i in idx:
                 if not v.is_running():
                     break
-                while (time.monotonic() - w0) * a.speed < t[i] - t[0]:
+                while (time.monotonic() - w0) * a.speed < t[i] - t_a:
                     time.sleep(0.002)
                 d.qpos[:nq] = qpos[i, :nq]
                 mujoco.mj_forward(m, d)
                 cur = next((s for s in steps if s["t0"] <= t[i] <= s["t1"] + SETTLE_S), None)
                 with v.lock():
-                    draw(v.user_scn, mujoco, steps, cur, qpos[max(0, i - 900):i + 1, :2])
+                    draw(v.user_scn, mujoco, steps, cur, qpos[max(int(np.searchsorted(t, t_a)), i - 900):i + 1, :2])
                     if hasattr(v, "set_texts"):
-                        v.set_texts([(mujoco.mjtFontScale.mjFONTSCALE_150, mujoco.mjtGridPos.mjGRID_TOPLEFT,
-                                      _text(cur), ""),
-                                     (None, mujoco.mjtGridPos.mjGRID_TOPRIGHT, f"t {t[i] - t[0]:5.1f} s", f"x{a.speed:g}")])
+                        v.set_texts([(big, mujoco.mjtGridPos.mjGRID_TOPLEFT, caption(i), ""),
+                                     (None, top_r, f"t {t[i] - t[0]:5.1f} s", f"x{a.speed:g}")])
                 v.sync()
+            if fall is not None and v.is_running():  # hold on the fall before looping
+                t_hold = time.monotonic()
+                while v.is_running() and time.monotonic() - t_hold < 3.0:
+                    time.sleep(0.05)
             if not a.loop:
                 while v.is_running():
                     time.sleep(0.05)
