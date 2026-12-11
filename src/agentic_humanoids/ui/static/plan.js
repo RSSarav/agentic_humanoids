@@ -55,13 +55,13 @@ if (typeof document !== "undefined") (function planPanel() {
     const seen = new Set();
     return (us || []).filter(u => { const l = planChipLabel(u); if (seen.has(l)) return false; seen.add(l); return true; })
       .sort((a, b) => PLAN_ORDER.indexOf(a.k) - PLAN_ORDER.indexOf(b.k))
-      .map(u => `<span class="pv-chip u-${esc(u.k)}${["dc", "sonic", "perc"].includes(u.k) ? " f" : ""}" data-u="${esc(u.k)}" title="${esc(u.t)}">${esc(planChipLabel(u))}</span>`).join("");
+      .map(u => `<button type="button" class="pv-chip u-${esc(u.k)}${["dc", "sonic", "perc"].includes(u.k) ? " f" : ""}" data-u="${esc(u.k)}" aria-pressed="${P.hl === u.k}" title="${esc(u.t)} (highlight every box that used it)">${esc(planChipLabel(u))}</button>`).join("");
   }
   function usesAttr(us) { return [...new Set((us || []).map(u => u.k))].join(" "); }
   function card(o, cls, key, head, extra) {
     P.D[key] = o;
     const us = o.uses || [];
-    return `<div class="pv-card ${cls} c-${esc(o.status)}" data-d="${esc(key)}" data-uses="${esc(usesAttr(us))}">${head || ""}` +
+    return `<div class="pv-card ${cls} c-${esc(o.status)}" data-d="${esc(key)}" data-uses="${esc(usesAttr(us))}" role="button" tabindex="0" aria-pressed="${P.sel === key}" aria-label="${esc((o.label || "") + ": " + (PLAN_STATUS_WORD[o.status] || o.status) + (o.sub ? ", " + o.sub : ""))}">${head || ""}` +
       `<div class="pv-l">${esc(o.label)}</div>${o.sub ? `<div class="pv-s">${esc(o.sub)}</div>` : ""}${extra || ""}` +
       (us.length ? `<div class="pv-chips">${chips(us)}</div>` : "") + `</div>`;
   }
@@ -76,27 +76,42 @@ if (typeof document !== "undefined") (function planPanel() {
     return h ? `<div class="pv-x">${h}</div>` : "";
   }
 
+  // the data-* attribute that names a focusable element of the panel (to give the focus back after a re-render)
+  function focusKey(el) {
+    if (!el || !root() || !root().contains(el)) return null;
+    for (const a of ["d", "t", "u", "a"]) if (el.dataset && el.dataset[a] !== undefined) return [a, el.dataset[a], el.closest(".pv-comp") ? ".pv-comp " : ""];
+    return el.classList && el.classList.contains("pv-fold") ? ["fold"] : null;
+  }
   function render() {
     const r = root(), v = P.view;
     if (!r) return;
-    if (!v || (!(v.steps || []).length && !(v.versions || []).length)) { r.classList.add("hidden"); return; }
-    r.classList.remove("hidden");
-    const body = r.querySelector(".pv-body"), oldRow = r.querySelector(".pv-row");
-    const rs = oldRow ? oldRow.scrollLeft : 0, atEnd = !oldRow || oldRow.scrollLeft + oldRow.clientWidth >= oldRow.scrollWidth - 4;
+    const wrap = document.getElementById("plan-wrap");
+    const empty = !v || (!(v.steps || []).length && !(v.versions || []).length);
+    r.classList.toggle("hidden", empty);
+    if (wrap) wrap.classList.toggle("hidden", empty);  // no plan: no gap above the chat either
+    if (empty) return;
+    if (P.sel && P.sel.startsWith("g:")) {  // keep the attempt of the selected stage open when a newer attempt arrives
+      const tk = P.sel.slice(2, P.sel.lastIndexOf(":"));
+      if (P.open[tk] === undefined) P.open[tk] = true;
+    }
+    const fk = focusKey(document.activeElement);
+    const body = r.querySelector(".pv-body"), oldRow = r.querySelector(".pv-row"), oldDet = r.querySelector(".pv-det");
+    const rs = oldRow ? oldRow.scrollLeft : 0, rt = oldRow ? oldRow.scrollTop : 0, dt = oldDet ? oldDet.scrollTop : 0;
+    const atEnd = !oldRow || oldRow.scrollLeft + oldRow.clientWidth >= oldRow.scrollWidth - 4;
     P.D = {};
     const n = (v.steps || []).length, nAtt = (v.steps || []).reduce((k, s) => k + (s.attempts || []).length, 0);
-    r.querySelector(".pv-head").innerHTML = `<span class="pv-dot d-${esc(v.status)}" title="${esc(PLAN_STATUS_WORD[v.status] || v.status)}"></span>` +
+    r.querySelector(".pv-head").innerHTML = `<span class="pv-dot d-${esc(v.status)}" role="img" aria-label="${esc(PLAN_STATUS_WORD[v.status] || v.status)}" title="${esc(PLAN_STATUS_WORD[v.status] || v.status)}"></span>` +
       `<b>Plan</b><span class="pv-task">${esc(v.task || "")}</span><span class="pv-meta">${v.graph_version ? "graph v" + esc(v.graph_version) + " · " : ""}${n} steps · ${nAtt} attempts · ${esc(v.n_gate_verdicts)} gate verdicts` +
-      `${v.final ? " · task " + esc(v.final.status) : ""}</span><button type="button" class="pv-fold">${P.collapsed ? "show" : "hide"}</button>`;
+      `${v.final ? " · task " + esc(v.final.status) : ""}</span><button type="button" class="pv-fold" aria-expanded="${!P.collapsed}">${P.collapsed ? "show" : "hide"}</button>`;
     body.classList.toggle("hidden", P.collapsed);
-    if (P.collapsed) return;
+    if (P.collapsed) { refocus(fk); return; }
     let h = "";
     if ((v.versions || []).length > 1 || (v.versions || []).some(x => !x.accepted)) {
       h += `<div class="pv-versions">plan versions:` + v.versions.map(x => `<span class="pv-ver${x.accepted && x.version === v.graph_version ? " on" : ""}${x.accepted ? "" : " refused"}" title="${esc((x.accepted ? "" : "refused by the static check: " + (x.issues || []).join("; ") + " ") + (x.reason || ""))}">v${esc(x.version)}${x.reason ? " · " + esc(x.reason) : ""}${x.accepted ? "" : " (refused)"} · ${esc(x.n_steps)} steps</span>`).join("<span class=pv-varr>→</span>") + `</div>`;
     }
     h += `<div class="pv-legend">` + ["ok", "warn", "fail", "skip", "running", "pending"].map(s => `<span><i class="pv-dot d-${s}"></i>${PLAN_STATUS_WORD[s]}</span>`).join("") + `</div>`;
     const ks = planComponents(v);
-    if (ks.length) h += `<div class="pv-comp">Uses (click to highlight): ${ks.map(k => `<span class="pv-chip u-${esc(k)}${P.hl === k ? " on" : ""}" data-u="${esc(k)}">${esc(PLAN_NAMES[k] || k)}</span>`).join("")}</div>`;
+    if (ks.length) h += `<div class="pv-comp">Uses (click to highlight): ${ks.map(k => `<button type="button" class="pv-chip u-${esc(k)}${P.hl === k ? " on" : ""}" data-u="${esc(k)}" aria-pressed="${P.hl === k}">${esc(PLAN_NAMES[k] || k)}</button>`).join("")}</div>`;
     h += `<div class="pv-row">`;
     (v.steps || []).forEach((s, si) => {
       if (si) h += `<div class="pv-arrow">→</div>`;
@@ -108,8 +123,9 @@ if (typeof document !== "undefined") (function planPanel() {
       atts.forEach((a, ai) => {
         const tk = s.id + ":" + a.n, newest = ai === atts.length - 1;
         const open = P.open[tk] === undefined ? newest : P.open[tk];
-        h += `<div class="pv-vl"></div><div class="pv-att a-${esc(a.status)}${open ? " open" : ""}">` +
-          `<div class="pv-ath" data-t="${esc(tk)}" title="${esc(open ? "fold" : "unfold")} this attempt"><span class="pv-dot d-${esc(a.status)}"></span>${open ? "▾" : "▸"} ${esc(planAttemptLine(a, !open))}</div>`;
+        const au = usesAttr((a.stages || []).flatMap(t => t.uses || []));
+        h += `<div class="pv-vl"></div><div class="pv-att a-${esc(a.status)}${open ? " open" : ""}" data-uses="${esc(au)}">` +
+          `<button type="button" class="pv-ath" data-t="${esc(tk)}" aria-expanded="${open}" title="${esc(open ? "fold" : "unfold")} this attempt"><span class="pv-dot d-${esc(a.status)}" role="img" aria-label="${esc(PLAN_STATUS_WORD[a.status] || a.status)}"></span>${open ? "▾" : "▸"} ${esc(planAttemptLine(a, !open))}</button>`;
         if (open) {
           if (a.feedback) h += `<div class="pv-fb">${esc(a.feedback)}</div>`;
           (a.stages || []).forEach((t, ti) => { h += (ti ? `<div class="pv-vl"></div>` : "") + card(t, "", "g:" + tk + ":" + ti, "", stageExtra(t)); });
@@ -124,14 +140,24 @@ if (typeof document !== "undefined") (function planPanel() {
     body.innerHTML = h;
     const row = body.querySelector(".pv-row");
     row.scrollLeft = P.live && atEnd ? row.scrollWidth : rs;
+    row.scrollTop = rt;
     paint();
     if (P.sel && P.D[P.sel]) select(P.sel); else P.sel = null;
+    body.querySelector(".pv-det").scrollTop = dt;
+    refocus(fk);
+  }
+  function refocus(fk) {
+    if (!fk) return;
+    const r = root();
+    const el = fk[0] === "fold" ? r.querySelector(".pv-fold") : r.querySelector(`${fk[2]}[data-${fk[0]}="${CSS.escape(fk[1])}"]`);
+    if (el) el.focus({ preventScroll: true });
   }
 
   function paint() {
     const r = root();
+    r.querySelectorAll(".pv-chip").forEach(c => c.setAttribute("aria-pressed", String(c.dataset.u === P.hl)));
     r.querySelectorAll(".pv-comp .pv-chip").forEach(c => c.classList.toggle("on", c.dataset.u === P.hl));
-    r.querySelectorAll(".pv-card").forEach(c => {
+    r.querySelectorAll(".pv-card, .pv-att:not(.open)").forEach(c => {  // a folded attempt shows what its stages used
       const on = !!P.hl && (c.dataset.uses || "").split(" ").includes(P.hl);
       c.classList.toggle("dim", !!P.hl && !on); c.classList.toggle("hit", on);
       if (on) c.dataset.hl = P.hl; else delete c.dataset.hl;
@@ -145,9 +171,9 @@ if (typeof document !== "undefined") (function planPanel() {
     const r = root(), o = P.D[key];
     if (!o) return;
     P.sel = key;
-    r.querySelectorAll(".pv-card.on").forEach(e => e.classList.remove("on"));
+    r.querySelectorAll(".pv-card.on").forEach(e => { e.classList.remove("on"); e.setAttribute("aria-pressed", "false"); });
     const c = r.querySelector(`.pv-card[data-d="${CSS.escape(key)}"]`);
-    if (c) c.classList.add("on");
+    if (c) { c.classList.add("on"); c.setAttribute("aria-pressed", "true"); }
     const rows = (o.detail || []).filter(x => x[1] !== null && x[1] !== undefined);
     const uses = (o.uses || []).length ? `<table class="pv-uses">${o.uses.map(u => `<tr><td><span class="pv-chip u-${esc(u.k)} f">${esc(planChipLabel(u))}</span></td><td>${esc(u.t)}</td></tr>`).join("")}</table>` : "";
     const when = o.stamp ? new Date(o.stamp * 1000).toLocaleTimeString() + (o.t_end && o.t_end !== o.stamp ? " → " + new Date(o.t_end * 1000).toLocaleTimeString() + " (" + (o.t_end - o.stamp).toFixed(1) + " s)" : "") : "";
@@ -228,6 +254,15 @@ if (typeof document !== "undefined") (function planPanel() {
     refresh() { schedule(); },
     view() { return P.view; },
   };
-  document.addEventListener("DOMContentLoaded", () => { const r = root(); if (r) r.addEventListener("click", onClick); });
-  if (document.readyState !== "loading") { const r = root(); if (r) r.addEventListener("click", onClick); }
+  // Enter / Space on a focused box selects it (the chips, attempt headers and links are buttons / links already)
+  function onKey(e) {
+    if (e.key !== "Enter" && e.key !== " ") return;
+    const c = e.target.closest && e.target.closest('.pv-card[role="button"]');
+    if (!c || e.target !== c) return;
+    e.preventDefault();
+    select(c.dataset.d);
+  }
+  function attach() { const r = root(); if (r && !r.dataset.pvOn) { r.dataset.pvOn = "1"; r.addEventListener("click", onClick); r.addEventListener("keydown", onKey); } }
+  document.addEventListener("DOMContentLoaded", attach);
+  if (document.readyState !== "loading") attach();
 })();

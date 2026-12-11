@@ -124,7 +124,7 @@ from typing import Any
 
 from agentic_humanoids.ui.approval_board import ApprovalBoard
 from agentic_humanoids.ui.config import UIConfig, load_ui_config
-from agentic_humanoids.ui.plan_view import PLAN_EVENT_KINDS, PLAN_KEEP_ALL, read_jsonl_rows
+from agentic_humanoids.ui.plan_view import PLAN_EVENT_KINDS, PLAN_KEEP_ALL, PLAN_VIEW_VERSION, read_jsonl_rows
 from agentic_humanoids.ui.plan_view import reduce as reduce_plan
 from agentic_humanoids.ui.frames import (MJPEG_BOUNDARY, LiveFrames, is_newer_frame, list_videos, live_cameras,
                                          mjpeg_part, valid_camera_name, video_file, video_fps, frame_jpeg, run_file, IMAGE_TYPES)  # fmt: skip
@@ -556,12 +556,13 @@ def create_app(run_dir: str | Path | None = None, cfg: UIConfig | None = None, *
             gate_file.append(load_taskloop_config().logging.gate_log)
         run = cur()
         if run is not None and Path(run.run_dir).name == name:  # the run on screen: its events are already in memory
-            if live:
-                run.refresh()
+            # no run.refresh() here: the WebSocket loop keeps the live run current (and the page refetches after each
+            # event); refreshing from this worker thread would hold the run's lock against the event loop
             evs = [e for e in list(run.events) if e.get("kind") in PLAN_EVENT_KINDS]
             keep = [e for e in evs if e.get("kind") in PLAN_KEEP_ALL]
             rest = [e for e in evs if e.get("kind") not in PLAN_KEEP_ALL][-cfg.plan.max_events :]
-            events = sorted(keep[: cfg.plan.max_events] + rest, key=lambda e: e.get("seq", 0))
+            # the newest max_events of each, like read_jsonl_rows for a run folder read from disk
+            events = sorted(keep[-cfg.plan.max_events :] + rest, key=lambda e: e.get("seq", 0))
             gates = plans.gates(Path(run.run_dir), gate_file[0])
         else:
             root = runs_dir()
@@ -575,7 +576,10 @@ def create_app(run_dir: str | Path | None = None, cfg: UIConfig | None = None, *
             events = [e for e in events if isinstance(e.get("seq"), int) and e["seq"] <= until_seq]
             t_until = max((e["t_wall"] for e in events if isinstance(e.get("t_wall"), (int, float))), default=None)
             gates = [g for g in gates if t_until is not None and isinstance(g.get("stamp"), (int, float)) and g["stamp"] <= t_until]
-        view = reduce_plan(events, gates)
+        try:
+            view = reduce_plan(events, gates)
+        except Exception as e:  # noqa: BLE001 - reduce never raises by design; an odd row must not 500 the panel either
+            view = {"version": PLAN_VIEW_VERSION, "steps": [], "versions": [], "status": "pending", "error": f"{type(e).__name__}: {e}"[:300]}
         view.update({"run": name, "refresh_ms": cfg.plan.refresh_ms, "until_seq": until_seq})
         return 200, view
 

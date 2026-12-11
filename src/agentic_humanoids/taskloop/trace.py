@@ -54,10 +54,24 @@ def emit_plan(em: EventEmitter | None, graph: TaskGraph | dict[str, Any], reason
     """One ``plan_graph`` event: the graph (version 1, or a revision with its ``reason``); ``accepted=False`` with the
     static-check ``issues`` when it was refused. Returns the event (None without an emitter or when invalid).
 
-    Example: see the module docstring.
+    Example (see also the module docstring): a graph that is not a mapping, or a version that is not a number, is
+    counted in ``em.errors`` and gives None:
+        >>> from agentic_humanoids.common.events import EventEmitter, MemorySink
+        >>> em = EventEmitter(MemorySink(), "r1", clock=lambda: 5.0)
+        >>> emit_plan(em, "not a graph"), emit_plan(em, {"task": "t", "nodes": [], "version": "x"}), len(em.errors)
+        (None, None, 2)
     """
-    g = graph.model_dump(mode="json") if isinstance(graph, TaskGraph) else dict(graph)
-    return emit(em, "plan_graph", graph=g, version=int(g.get("version") or 1), reason=reason, accepted=accepted,
+    try:
+        g = graph.model_dump(mode="json") if isinstance(graph, TaskGraph) else dict(graph)
+        version = int(g.get("version") or 1)
+    except Exception as e:  # noqa: BLE001 - never raise into the task loop (a strict emitter, in tests, does)
+        if em is not None and getattr(em, "strict", False):
+            raise
+        errs = getattr(em, "errors", None)
+        if isinstance(errs, list) and len(errs) < em.cfg.max_errors_kept:  # type: ignore[union-attr]
+            errs.append(f"plan_graph: {type(e).__name__}: {str(e)[:300]}")
+        return None
+    return emit(em, "plan_graph", graph=g, version=version, reason=reason, accepted=accepted,
                 issues=[str(i) for i in issues or []])  # fmt: skip
 
 

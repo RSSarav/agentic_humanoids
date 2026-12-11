@@ -18,8 +18,8 @@ monitors, verify, ...) with a status colour, "uses" chips naming what did the wo
   locate, ``motion_done`` -> monitors, ...): deciding sensor, measured vs threshold, overridden. Gate verdicts alone
   (no stage events) still give a view: one step per node, one attempt per attempt number, one stage per gate.
 
-Unknown kinds and malformed rows are ignored (counted in ``ignored``), never raised; a stage that never got an end
-status stays ``running``. Statuses: ``ok`` / ``warn`` / ``fail`` / ``skip`` / ``running`` / ``pending``.
+Unknown kinds and malformed rows are ignored (counted in ``ignored``), never raised; non-finite numbers become null; a
+stage that never got an end status stays ``running`` (``skip`` once a newer attempt of its step started). Statuses: ``ok`` / ``warn`` / ``fail`` / ``skip`` / ``running`` / ``pending``.
 
 The design follows ``real/plan_graph.py`` + ``plan_graph_html.py`` on ``feat/touch-harness-encoder-offsets``
 (Shamak Gowda): steps left to right, stages stacked under each step, status colours, uses chips, click for numbers.
@@ -55,7 +55,9 @@ from collections import deque
 from pathlib import Path
 from typing import Any
 
-__all__ = ["PLAN_VIEW_VERSION", "PLAN_STAGES", "GATE_STAGE", "PLAN_EVENT_KINDS", "PLAN_KEEP_ALL", "STATUSES", "reduce", "read_jsonl_rows",
+from agentic_humanoids.common.events import jsonable
+
+__all__ = ["PLAN_VIEW_VERSION", "PLAN_STAGES", "GATE_STAGE", "CODE_STAGE", "PLAN_EVENT_KINDS", "PLAN_KEEP_ALL", "STATUSES", "reduce", "read_jsonl_rows",
            "load_plan_inputs"]  # fmt: skip
 
 #: bump on a breaking change of the view's shape (plan.js checks it)
@@ -84,6 +86,13 @@ PLAN_STAGES: dict[str, tuple[str, list[tuple[str, str]]]] = {
 GATE_STAGE = {"C0_target_fresh": "locate", "C1_stance": "feasibility", "C2_pregrasp": "verify", "C3_contact": "hand",
               "C4_closure": "hand", "C5_lift": "hand", "C7_place": "verify", "C8_release": "hand", "motion_done": "monitor",
               "explore_found": "explore"}  # fmt: skip
+#: failure code -> the stage it judged, before :data:`GATE_STAGE` (the loop files these under the node's gate, but they
+#: come from feasibility / generation / export / the hand / its own limits, not from the gate's usual check)
+CODE_STAGE = {"INFEASIBLE": "feasibility", "OUT_OF_STANCE_BAND": "feasibility", "GENERATION_FAILED": "generate",
+              "EXPORT_REFUSED": "generate", "HAND_FAILED": "hand", "PRECONDITION_UNMET": "gate", "IDENTICAL_RETRY": "gate",
+              "GATE_BUDGET_SPENT": "gate", "ESCALATE": "gate"}  # fmt: skip
+#: deciding source -> stage (a refusal by the loop's own limits: walk / explore bounds, no earlier reach, ...)
+_SOURCE_STAGE = {"task_loop_limits": "gate", "task_loop_state": "gate"}
 #: catalogue tool -> the stage a bare tool result stands for
 _TOOL_STAGE = {"locate": "locate", "explore": "explore", "dc_motion": "generate", "ik_correct": "ik", "hand": "hand",
                "walk": "stream", "ask_user": "ask"}  # fmt: skip
@@ -188,7 +197,7 @@ def _inputs_line(inputs: dict[str, Any]) -> str:
 
 def _explore_words(n: dict[str, Any]) -> str | None:
     k = n.get("kind") or n.get("move_kind")
-    if k not in _EXPLORE_WORDS:
+    if not isinstance(k, str) or k not in _EXPLORE_WORDS:
         return None
     m = _num(n.get("magnitude"))
     return _EXPLORE_WORDS[k].format(m=abs(m) if m is not None else 0.0) if "{m" in _EXPLORE_WORDS[k] else _EXPLORE_WORDS[k]
@@ -292,12 +301,13 @@ class _Build:
         self.steps: dict[str, dict[str, Any]] = {}
         self.order: list[str] = []
         self.versions: list[dict[str, Any]] = []
-        self.seen_gates: set[tuple[Any, ...]] = set()
         self.graph_version: int | None = None
         self.current_ids: list[str] | None = None
         self.explicit_graph = False
         self.task: str | None = None
         self.calls: dict[str, dict[str, Any]] = {}
+        self.open_calls: dict[str, str] = {}  # call id -> tool, every call started and not returned yet (in start order)
+        self.gate_by_key: dict[tuple[Any, ...], dict[str, Any]] = {}
         self.approvals: dict[str, tuple[str, int]] = {}
         self.current: tuple[str, int] | None = None
         self.final: dict[str, Any] | None = None
@@ -334,9 +344,15 @@ class _Build:
         numbers = numbers if isinstance(numbers, dict) else {}
         st = next((x for x in reversed(a["stages"]) if x["key"] == key and x["status"] in _OPEN
                    and (approval_id is None or x.get("approval_id") in (None, approval_id))), None)  # fmt: skip
+        if st is None:  # a stage closed by a gate verdict / a rejection before its own end event: that end event closes it
+            st = next((x for x in reversed(a["stages"]) if x["key"] == key and x.get("auto_closed")), None)
+            if st is not None:
+                del st["auto_closed"]
         if st is None:
             st = {"key": key, "status": status, "label": "", "sub": "", "uses": [], "numbers": {}, "stamp": stamp, "seq": seq}
             a["stages"].append(st)
+        if status == "skip" and st["status"] == "fail":  # a soft-stopped / refused stage stays failed
+            status = "fail"
         st["status"] = status
         st["numbers"].update(numbers)
         if label:
@@ -426,6 +442,8 @@ class _Build:
             c["n"] = n
         a = self.attempt(s, c["n"], stamp or c.get("stamp"))
         a["call_id"] = cid
+        if isinstance(c.get("args"), dict):
+            a["args"] = c["args"]
         c["mat"] = True
         return a
 
@@ -460,6 +478,8 @@ class _Build:
             a = self.attempt(self.step(nid, ev.get("tool")), n, t)
             if c is not None and c["node"] == nid:
                 a["call_id"] = cid
+                if isinstance(c.get("args"), dict):
+                    a["args"] = c["args"]
                 c["mat"] = True
             self.why_of(a, ev.get("why"), ev.get("changed"))
             self.put_stage(a, stage, _status(ev.get("status")), label=str(ev.get("label") or ""), sub=str(ev.get("sub") or ""),
@@ -472,6 +492,8 @@ class _Build:
             if not isinstance(tool, str) or not isinstance(cid, str):
                 self.ignored += 1
                 return
+            self.open_calls.pop(cid, None)
+            self.open_calls[cid] = tool
             if tool in _NOT_NODES:
                 self.calls[cid] = {"node": None, "plan_args": args, "stamp": t}
                 return
@@ -483,6 +505,8 @@ class _Build:
             self.calls[cid] = {"node": nid, "n": n, "tool": tool, "stamp": t, "args": args}
             self.current = (s["id"], n or len(s["attempts"]) + 1)
         elif k == "tool_call_result":
+            if isinstance(ev.get("call_id"), str):
+                self.open_calls.pop(ev["call_id"], None)
             c = self.calls.get(ev.get("call_id")) if isinstance(ev.get("call_id"), str) else None
             if c is None:
                 return
@@ -551,7 +575,7 @@ class _Build:
                 return
             det = ev.get("details") if isinstance(ev.get("details"), dict) else {}
             nums = {"tool": ev.get("tool"), **{k2: v for k2, v in det.items() if k2 not in ("node_id", "attempt")}}
-            self.put_stage(a, "approval", "pending", sub=str(ev.get("summary") or "waiting for Approve / Reject"), numbers=nums,
+            self.put_stage(a, "ask" if ev.get("tool") == "ask_user" else "approval", "pending", sub=str(ev.get("summary") or "waiting for Approve / Reject"), numbers=nums,
                            stamp=t, seq=seq, approval_id=aid)  # fmt: skip
         elif k == "approval_result":
             aid = ev.get("approval_id")
@@ -575,7 +599,7 @@ class _Build:
                 a["stopped"] = "approval rejected" + (f": {note}" if note else "")
                 for x in a["stages"]:
                     if x["status"] == "running":
-                        x["status"] = "skip"
+                        x["status"], x["auto_closed"] = "skip", True
         elif k == "detector_status":
             val = ev.get("value") if isinstance(ev.get("value"), dict) else {}
             name, subj = ev.get("name"), ev.get("subject")
@@ -584,13 +608,15 @@ class _Build:
                 return
             row = {"gate_id": name, "node_id": subj, "attempt": val.get("attempt"), "passed": ev.get("passed") is True,
                    "failure_code": val.get("failure_code"), "overridden": bool(val.get("overridden")),
+                   "deciding_source": val.get("deciding"),
                    "deciding": {"source": val.get("deciding"), "sensor_kind": val.get("sensor_kind")},
                    "measured": {k2: v for k2, v in val.items() if k2 not in ("deciding", "failure_code", "attempt", "overridden", "sensor_kind")},
                    "threshold": ev.get("thresholds") or {}, "stamp": t}  # fmt: skip
             cid = ev.get("call_id")
             c = self.calls.get(cid) if isinstance(cid, str) else None
-            self.gate(row, self.call_attempt(cid, t) if c is not None and c["node"] == subj else None)
-            self.seen_gates.add(_gate_key(row))
+            g = self.gate(row, self.call_attempt(cid, t) if c is not None and c["node"] == subj else None)
+            if g is not None:
+                self.gate_by_key.setdefault(_gate_key(row), g)
         elif k == "task_complete":
             self.final = ev
         elif k == "session_state":
@@ -602,30 +628,41 @@ class _Build:
             self.ignored += 1
 
     def _approval_target(self, ev: dict[str, Any]) -> dict[str, Any] | None:
+        """The attempt an approval card belongs to: the node its details name, else the call it was asked in (its
+        ``call_id``, else the newest call still open), else the stage that announced it; None (unattached) when the card
+        belongs to no plan node: an ``ask_user`` question between nodes, a card after its call returned."""
+        aid = ev["approval_id"]
         det = ev.get("details") if isinstance(ev.get("details"), dict) else {}
         nid = det.get("node_id") or det.get("node")
         if isinstance(nid, str) and nid:
             n = det.get("attempt") if isinstance(det.get("attempt"), int) and det["attempt"] >= 1 else None
             s = self.step(nid)
             n = n or (max(s["attempts"]) if s["attempts"] else 1)
-            self.approvals[ev["approval_id"]] = (nid, n)
+            self.approvals[aid] = (nid, n)
             return self.attempt(s, n, ev.get("t_wall"))
+        if aid in self.approvals:  # a plan_stage already named it
+            nid, n = self.approvals[aid]
+            if n in self.steps[nid]["attempts"]:
+                return self.steps[nid]["attempts"][n]
         cid = ev.get("call_id")
-        if isinstance(cid, str) and cid in self.calls and self.calls[cid]["node"] is not None:
-            a = self.call_attempt(cid, ev.get("t_wall"))
-            self.approvals[ev["approval_id"]] = (self.calls[cid]["node"], a["n"])
-            return a
-        if self.current is not None and self.current[1] in self.steps[self.current[0]]["attempts"]:
-            nid, n = self.current
-            self.approvals[ev["approval_id"]] = (nid, n)
-            return self.steps[nid]["attempts"][n]
-        return None
+        if not (isinstance(cid, str) and cid in self.calls):
+            cid = next(reversed(self.open_calls), None)  # the card was asked outside the call scope: the call still open
+        c = self.calls.get(cid) if isinstance(cid, str) else None
+        if c is None or c["node"] is None or (ev.get("tool") == "ask_user" and c["tool"] != "ask_user"):
+            return None
+        a = self.call_attempt(cid, ev.get("t_wall"))
+        if a is not None:
+            self.approvals[aid] = (c["node"], a["n"])
+        return a
 
     # -------------------------------------------------------------------------------------------- gates
-    def gate(self, row: Any, att: dict[str, Any] | None = None) -> None:
+    def gate(self, row: Any, att: dict[str, Any] | None = None) -> dict[str, Any] | None:
+        """Attach one verdict to the stage it judged: the stage of its failure code (:data:`CODE_STAGE`), else of a
+        refusal by the loop's limits, else of its gate (:data:`GATE_STAGE`); a failed verdict with no such stage goes
+        to the attempt's newest failed / running stage not judged yet; only then is a stage made for it."""
         if not isinstance(row, dict) or not isinstance(row.get("node_id"), str) or not isinstance(row.get("gate_id"), str):
             self.ignored += 1
-            return
+            return None
         gid, passed = row["gate_id"], bool(row.get("passed"))
         n = row.get("attempt") if isinstance(row.get("attempt"), int) and row["attempt"] >= 1 else 1
         s = self.step(row["node_id"], row.get("tool") if isinstance(row.get("tool"), str) else None)
@@ -634,31 +671,70 @@ class _Build:
         if self.task is None and isinstance(row.get("task"), str):
             self.task = row["task"]
         a = att or s["attempts"].get(n) or self.attempt(s, n, row.get("stamp"))
-        dec = row.get("deciding") if isinstance(row.get("deciding"), dict) else {}
-        g = {"gate_id": gid, "passed": passed, "failure_code": row.get("failure_code"), "overridden": bool(row.get("overridden")),
-             "deciding": dec.get("source"), "sensor_kind": dec.get("sensor_kind"), "measured": row.get("measured") or {},
-             "threshold": row.get("threshold") or {}, "explanation": str(row.get("explanation") or ""), "stamp": row.get("stamp"),
-             "secondary": [f"{v.get('source')} ({v.get('sensor_kind')}): {'pass' if v.get('passed') else 'fail' if v.get('passed') is False else 'abstain'}"
-                           for v in row.get("secondary") or [] if isinstance(v, dict)]}  # fmt: skip
+        g = _gate_dict(row)
         a["gates"].append(g)
-        key = row.get("stage") if isinstance(row.get("stage"), str) else GATE_STAGE.get(gid, "gate")
+        src = row.get("deciding_source") or (row["deciding"].get("source") if isinstance(row.get("deciding"), dict) else None)
+        code = g["failure_code"]
+        if isinstance(row.get("stage"), str):
+            key = row["stage"]
+        elif not passed and code in CODE_STAGE:
+            key = CODE_STAGE[code]
+        elif not passed and isinstance(code, str) and code.startswith("STREAM_"):
+            key = "stream"
+        elif not passed and isinstance(src, str) and src in _SOURCE_STAGE:
+            key = _SOURCE_STAGE[src]
+        else:
+            key = GATE_STAGE.get(gid, "gate")
         st = next((x for x in reversed(a["stages"]) if x["key"] == key), None)
+        if st is None and not passed and key != "gate":
+            st = next((x for x in reversed(a["stages"]) if x["status"] in ("fail", "running") and not x.get("gate")), None)
         if st is None:
             ms = ", ".join(f"{k2} {_short(v)}" for k2, v in list(g["measured"].items())[:3])
             st = {"key": key, "status": "ok" if passed else "fail", "label": "", "sub": f"{gid} {'pass' if passed else 'FAIL'}"
-                  + (f" · {ms}" if ms else ""), "uses": [], "numbers": {}, "stamp": row.get("stamp"), "seq": None}  # fmt: skip
+                  + (f" [{code}]" if code and key == "gate" else "") + (f" · {ms}" if ms else ""), "uses": [], "numbers": {},
+                  "stamp": row.get("stamp"), "seq": None}  # fmt: skip
             ts = _num(row.get("stamp"))
             i = next((j for j, x in enumerate(a["stages"]) if ts is not None and _num(x.get("stamp")) is not None and x["stamp"] > ts),
                      len(a["stages"]))  # fmt: skip
             a["stages"].insert(i, st)
-        elif not passed and st["status"] in ("ok", "running", "warn"):
+        elif not passed and st["status"] in ("ok", "running", "pending", "warn"):
+            if st["status"] in _OPEN:  # its own end event (if it comes) closes it again
+                st["auto_closed"] = True
             st["status"] = "fail"
         st["gate"] = g
+        return g
+
+    def merge_gate(self, g: dict[str, Any], row: dict[str, Any]) -> None:
+        """Fill what a verdict's ``detector_status`` event lacks from its gate-log row (sensor kind, explanation,
+        secondary votes, threshold, stamp)."""
+        full = _gate_dict(row)
+        for k2 in ("sensor_kind", "explanation", "secondary", "threshold", "stamp", "deciding", "measured"):
+            if g.get(k2) in (None, "", [], {}) and full.get(k2) not in (None, "", [], {}):
+                g[k2] = full[k2]
+
+
+def _as_dict(v: Any) -> dict[str, Any]:
+    return {str(k): x for k, x in v.items()} if isinstance(v, dict) else ({} if v is None else {"value": v})
+
+
+def _gate_dict(row: dict[str, Any]) -> dict[str, Any]:
+    """The view of one verdict (a gate-log row or one built from its ``detector_status`` event)."""
+    dec = row.get("deciding") if isinstance(row.get("deciding"), dict) else {}
+    sec = row.get("secondary") if isinstance(row.get("secondary"), list) else []
+    fc = row.get("failure_code")
+    return {"gate_id": str(row.get("gate_id")), "passed": bool(row.get("passed")), "failure_code": None if fc is None else str(fc),
+            "overridden": bool(row.get("overridden")), "deciding": dec.get("source") or row.get("deciding_source"),
+            "sensor_kind": dec.get("sensor_kind"), "measured": _as_dict(row.get("measured")), "threshold": _as_dict(row.get("threshold")),
+            "explanation": str(row.get("explanation") or dec.get("note") or ""), "stamp": row.get("stamp"),
+            "secondary": [f"{v.get('source')} ({v.get('sensor_kind')}): {'pass' if v.get('passed') else 'fail' if v.get('passed') is False else 'abstain'}"
+                          for v in sec if isinstance(v, dict)]}  # fmt: skip
 
 
 def _gate_key(row: dict[str, Any]) -> tuple[Any, ...]:
-    """One verdict's identity (the gate log and its ``detector_status`` event carry the same verdict)."""
-    return (row.get("gate_id"), row.get("node_id"), row.get("attempt"), bool(row.get("passed")), row.get("failure_code"))
+    """One verdict's identity (the gate log and its ``detector_status`` event carry the same verdict); hashable
+    whatever the row holds."""
+    return tuple(json.dumps(row.get(k), sort_keys=True, default=str) for k in ("gate_id", "node_id", "attempt", "failure_code")) + (
+        bool(row.get("passed")),)
 
 
 def _attempt_status(a: dict[str, Any]) -> str:
@@ -692,8 +768,8 @@ def _failure_full(a: dict[str, Any]) -> tuple[str | None, str | None]:
         return "REJECTED", a["stopped"]
     for g in a["gates"]:
         if not g["passed"]:
-            m = ", ".join(f"{k}={_short(v)}" for k, v in g["measured"].items())
-            th = ", ".join(f"{k}={_short(v)}" for k, v in g["threshold"].items())
+            m = ", ".join(f"{k}={_short(v)}" for k, v in _as_dict(g.get("measured")).items())
+            th = ", ".join(f"{k}={_short(v)}" for k, v in _as_dict(g.get("threshold")).items())
             code = g["failure_code"] or "GATE_FAILED"
             return code, f"{g['gate_id']} [{code}]" + (f": {m}" if m else "") + (f" vs {th}" if th else "") + (" (overridden)" if g["overridden"] else "")
     for x in a["stages"]:
@@ -716,7 +792,8 @@ def _changed(a: dict[str, Any], prev: dict[str, Any] | None) -> str | None:
     keys = {x["key"]: x for x in a["stages"]}
     pv = next((x for x in reversed((prev or {}).get("stages", [])) if x["key"] == "verify"), None)
     if "explore" in keys:
-        w = _explore_words(keys["explore"]["numbers"]) or keys["explore"]["sub"][:80]
+        mv = (a.get("args") or {}).get("move")
+        w = _explore_words(keys["explore"]["numbers"]) or _explore_words(mv if isinstance(mv, dict) else {}) or keys["explore"]["sub"][:80]
         if w:
             return f"explore: {w}"
     if "ik" in keys:
@@ -798,10 +875,12 @@ def reduce(events: list[dict[str, Any]], gate_verdicts: list[dict[str, Any]] | N
             b.ignored += 1
     gates = [g for g in gate_verdicts or []]
     for row in gates:
-        if isinstance(row, dict) and _gate_key(row) in b.seen_gates:  # already attached from its detector_status event
-            continue
         try:
-            b.gate(row)
+            g = b.gate_by_key.get(_gate_key(row)) if isinstance(row, dict) else None
+            if g is not None:  # already attached from its detector_status event: add what only the gate log has
+                b.merge_gate(g, row)
+            else:
+                b.gate(row)
         except Exception:  # noqa: BLE001
             b.ignored += 1
     for cid, c in b.calls.items():  # a call still running with no stage yet: show it running
@@ -810,6 +889,11 @@ def reduce(events: list[dict[str, Any]], gate_verdicts: list[dict[str, Any]] | N
             if a is not None and not a["stages"]:
                 b.put_stage(a, _TOOL_STAGE.get(c["tool"], "result"), "running", label="" if c["tool"] in _TOOL_STAGE else c["tool"],
                             stamp=c.get("stamp"))  # fmt: skip
+    for s in b.steps.values():  # an attempt a newer one superseded never ends: what it left running was skipped
+        for n in sorted(s["attempts"])[:-1]:
+            for x in s["attempts"][n]["stages"]:
+                if x["status"] in _OPEN:
+                    x["status"] = "skip"
     steps = []
     cur = set(b.current_ids or [])
     for sid in b.order:
@@ -830,7 +914,7 @@ def reduce(events: list[dict[str, Any]], gate_verdicts: list[dict[str, Any]] | N
                 why = a["why_explicit"] or after
                 ch = a["changed"] or _changed(a, s["attempts"][prev["n"]] if prev is not None else None)
                 out["retry"] = {"after": after, "why": why, "changed": ch}
-                out["why"] = " -> ".join(x for x in (why, ch) if x) or None
+                out["why"] = " -> ".join(str(x) for x in (why, ch) if x) or None
             out["uses"] = _union([x["uses"] for x in out["stages"]])
             atts.append(out)
             prev = out
@@ -848,11 +932,11 @@ def reduce(events: list[dict[str, Any]], gate_verdicts: list[dict[str, Any]] | N
                       "preconditions": s.get("preconditions", []), "in_versions": s["in_versions"], "dropped": dropped,
                       "planned": s["planned"], "status": status, "uses": _union([a["uses"] for a in atts]) or default_uses,
                       "detail": [r for r in detail if r is not None], "attempts": atts})  # fmt: skip
-    return {"version": PLAN_VIEW_VERSION, "task": b.task, "status": _view_status(b, steps), "graph_version": b.graph_version,
+    return jsonable({"version": PLAN_VIEW_VERSION, "task": b.task, "status": _view_status(b, steps), "graph_version": b.graph_version,
             "versions": sorted(b.versions, key=lambda x: x["version"]), "steps": steps, "last_seq": b.last_seq,
             "n_gate_verdicts": len(gates), "ignored": b.ignored, "unattached": b.unattached,
             "final": None if b.final is None else {"status": b.final.get("status"), "success": b.final.get("success"),
-                                                    "summary": b.final.get("summary"), "stop_reason": b.final.get("stop_reason")}}  # fmt: skip
+                                                    "summary": b.final.get("summary"), "stop_reason": b.final.get("stop_reason")}})  # fmt: skip
 
 
 def _view_status(b: _Build, steps: list[dict[str, Any]]) -> str:

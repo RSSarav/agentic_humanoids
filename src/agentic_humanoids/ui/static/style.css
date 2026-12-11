@@ -187,7 +187,8 @@ table.nums td { padding: 1px 0; word-break: break-word; }
 
 /* Plan panel (static/plan.js): steps left to right, attempts and their stages stacked under each step. Visual language
    adapted from plan_graph_html.py on feat/touch-harness-encoder-offsets (Shamak Gowda). Everything is scoped to
-   #plan-panel and prefixed pv- so the chat cards and chips keep their own styles. */
+   #plan-panel and prefixed pv- so the chat cards and chips keep their own styles. Light only, like the rest of the page;
+   #plan-wrap is hidden with the panel (plan.js), so runs without a plan keep their layout. */
 #plan-wrap { padding: 16px 16px 0; }
 #plan-wrap .panel { margin-bottom: 0; }
 #plan-panel {
@@ -195,13 +196,6 @@ table.nums td { padding: 1px 0; word-break: break-word; }
   --pv-ok: #1f7a4d; --pv-okbg: #e8f4ed; --pv-warn: #9a6200; --pv-warnbg: #fbf1dc; --pv-fail: #b3261e; --pv-failbg: #fbe9e7;
   --pv-skip: #8a8984; --pv-skipbg: #f1f0ed; --pv-run: #1d4ed8; --pv-runbg: #e7eefe; --pv-pend: #7c3aed; --pv-pendbg: #f3edff;
   background: var(--pv-panel); color: var(--pv-ink);
-}
-@media (prefers-color-scheme: dark) {
-  #plan-panel {
-    --pv-bg: #161615; --pv-panel: #1f1f1d; --pv-ink: #ecebe7; --pv-mute: #a09f9a; --pv-line: #33322f; --pv-sel: #22303f;
-    --pv-ok: #5fc48f; --pv-okbg: #17291f; --pv-warn: #e0a84a; --pv-warnbg: #2c2414; --pv-fail: #f08a80; --pv-failbg: #33191a;
-    --pv-skip: #8f8e89; --pv-skipbg: #262624; --pv-run: #79a6ff; --pv-runbg: #1a2440; --pv-pend: #b6a2f0; --pv-pendbg: #261f3a;
-  }
 }
 #plan-panel .pv-head { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
 #plan-panel .pv-head b { font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: var(--pv-mute); }
@@ -222,7 +216,7 @@ table.nums td { padding: 1px 0; word-break: break-word; }
 #plan-panel .d-running { background: var(--pv-run); animation: pv-pulse 1.2s ease-in-out infinite; }
 #plan-panel .d-pending { background: var(--pv-pend); animation: pv-pulse 1.2s ease-in-out infinite; }
 #plan-panel .pv-comp { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-bottom: 10px; font-size: 12px; color: var(--pv-mute); }
-#plan-panel .pv-row { display: flex; align-items: flex-start; overflow: auto; max-height: 62vh; padding-bottom: 10px; }
+#plan-panel .pv-row { display: flex; align-items: flex-start; overflow: auto; max-height: 45vh; padding-bottom: 10px; }
 #plan-panel .pv-col { display: flex; flex-direction: column; align-items: stretch; width: 240px; flex: none; }
 #plan-panel .pv-col.dropped { opacity: .6; }
 #plan-panel .pv-arrow { flex: none; width: 30px; margin-top: 22px; text-align: center; color: var(--pv-mute); font-size: 18px; }
@@ -239,14 +233,22 @@ table.nums td { padding: 1px 0; word-break: break-word; }
 #plan-panel .c-ok { border-left-color: var(--pv-ok); }
 #plan-panel .c-warn { border-left-color: var(--pv-warn); background: var(--pv-warnbg); }
 #plan-panel .c-fail { border-left-color: var(--pv-fail); background: var(--pv-failbg); }
-#plan-panel .c-skip { border-left-color: var(--pv-skip); background: var(--pv-skipbg); opacity: .8; }
+#plan-panel .c-skip { border-left-color: var(--pv-skip); background: var(--pv-skipbg); }
 #plan-panel .c-running { border-left-color: var(--pv-run); background: var(--pv-runbg); animation: pv-glow 1.4s ease-in-out infinite; }
 #plan-panel .c-pending { border-left-color: var(--pv-pend); background: var(--pv-pendbg); animation: pv-glow 1.4s ease-in-out infinite; }
 @keyframes pv-pulse { 50% { opacity: .35; } }
 @keyframes pv-glow { 50% { box-shadow: 0 0 0 3px var(--pv-runbg); } }
+@media (prefers-reduced-motion: reduce) {
+  #plan-panel .d-running, #plan-panel .d-pending, #plan-panel .c-running, #plan-panel .c-pending { animation: none; }
+}
 #plan-panel .pv-att { border: 1px dashed var(--pv-line); border-radius: 8px; padding: 5px; }
 #plan-panel .pv-att.a-fail:not(.open) { border-color: var(--pv-fail); }
-#plan-panel .pv-ath { display: flex; gap: 6px; align-items: baseline; font-size: 12px; color: var(--pv-mute); cursor: pointer; padding: 1px 2px 4px; }
+#plan-panel .pv-ath { display: flex; gap: 6px; align-items: baseline; width: 100%; text-align: left; font: inherit; font-size: 12px; color: var(--pv-mute);
+  background: none; border: 0; border-radius: 4px; cursor: pointer; padding: 1px 2px 4px; }
+#plan-panel .pv-att.hit:not(.open) { box-shadow: 0 0 0 2px var(--pv-ink); }
+#plan-panel .pv-att.dim:not(.open) { opacity: .28; }
+#plan-panel .pv-card:focus-visible, #plan-panel .pv-chip:focus-visible, #plan-panel .pv-ath:focus-visible, #plan-panel .pv-fold:focus-visible,
+#plan-panel .pv-goto:focus-visible { outline: 2px solid var(--pv-run); outline-offset: 2px; }
 #plan-panel .pv-att:not(.open) .pv-ath { padding-bottom: 1px; }
 #plan-panel .pv-fb { font-size: 12px; color: var(--pv-ink); background: var(--pv-bg); border-radius: 5px; padding: 3px 6px; margin-bottom: 5px; }
 #plan-panel .pv-why { font-size: 12px; color: var(--pv-fail); margin-top: 5px; padding: 0 2px; word-break: break-word; }
@@ -265,20 +267,15 @@ table.nums td { padding: 1px 0; word-break: break-word; }
 #plan-panel .g-cached { border: 1.5px dashed #c25a00; color: var(--pv-ink); }
 #plan-panel .pv-goto { font-size: 12px; font-weight: 600; color: var(--pv-pend); }
 #plan-panel .u-agent { --u: #6b4fbb; } #plan-panel .u-perc { --u: #1f6fb5; } #plan-panel .u-dc { --u: #c25a00; }
-#plan-panel .u-sonic { --u: #0f7b7b; } #plan-panel .u-sim { --u: #5b6573; } #plan-panel .u-ours { --u: #8a8984; }
+#plan-panel .u-sonic { --u: #0f7b7b; } #plan-panel .u-sim { --u: #5b6573; } #plan-panel .u-ours { --u: #6b6a66; }
 #plan-panel .u-user { --u: #b0306b; } #plan-panel .u-hand { --u: #4d7c0f; }
-@media (prefers-color-scheme: dark) {
-  #plan-panel .u-agent { --u: #b6a2f0; } #plan-panel .u-perc { --u: #79b4ec; } #plan-panel .u-dc { --u: #f0a25a; }
-  #plan-panel .u-sonic { --u: #5cc8c8; } #plan-panel .u-sim { --u: #a8b1bd; } #plan-panel .u-ours { --u: #a09f9a; }
-  #plan-panel .u-user { --u: #f08ab8; } #plan-panel .u-hand { --u: #a3d36a; }
-}
 #plan-panel .pv-chips { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
-#plan-panel .pv-chip { font-size: 11px; line-height: 1; padding: 3px 6px; border-radius: 9px; border: 1px solid var(--u, var(--pv-mute)); color: var(--u, var(--pv-mute)); background: transparent; cursor: pointer; white-space: nowrap; }
+#plan-panel .pv-chip { font-family: inherit; font-size: 11px; line-height: 1; padding: 3px 6px; border-radius: 9px; border: 1px solid var(--u, var(--pv-mute)); color: var(--u, var(--pv-mute)); background: transparent; cursor: pointer; white-space: nowrap; }
 #plan-panel .pv-chip.f { background: var(--u); color: var(--pv-panel); }
 #plan-panel .pv-chip.u-ours { border-style: dashed; }
 #plan-panel .pv-comp .pv-chip { font-size: 12px; padding: 4px 9px; }
 #plan-panel .pv-comp .pv-chip.on { background: var(--u); color: var(--pv-panel); }
-#plan-panel .pv-det { margin-top: 10px; border-top: 1px solid var(--pv-line); padding-top: 10px; }
+#plan-panel .pv-det { margin-top: 10px; border-top: 1px solid var(--pv-line); padding-top: 10px; max-height: 30vh; overflow: auto; }
 #plan-panel .pv-det h3 { margin: 0 0 4px; font-size: 14px; }
 #plan-panel .pv-det table { border-collapse: collapse; font-size: 13px; margin-top: 6px; }
 #plan-panel .pv-det td { padding: 2px 12px 2px 0; vertical-align: top; }

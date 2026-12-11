@@ -319,9 +319,7 @@ def _tl_loop_run() -> tuple[list[dict], list[dict]]:
         em.emit("approval_request", approval_id=aid, tool="dc_motion", args={}, summary=summ, details={"moves_robot": True, "node": "reach"})
         em.emit("approval_result", approval_id=aid, decision="approved", by="user", wait_s=2.0)
         stage(c, "dc_motion", "execute", "ok", "played on the robot (3.0 s)")
-        stage(c, "dc_motion", "perceive", "running", "head camera: locate 'cup'")
-        stage(c, "dc_motion", "localize", "ok", "'cup' at (0.42, -0.10, 0.80) m (robot_base), conf 0.90")
-        if k == 0:
+        if k == 0:  # the verify round re-locates with _locate_once: no perceive / localize stages
             stage(c, "dc_motion", "verify", "failed", "palm ... vs target ...: error 6.1 cm (tol 2.0 cm) -> ik_correct",
                   "HERO error (FK palm vs re-perceived target)", {"error_cm": 6.1, "tol_cm": 2.0, "shift_x_cm": 9.76, "shift_y_cm": 0.0,
                                                                    "shift_z_cm": 0.0})  # fmt: skip
@@ -346,13 +344,193 @@ def test_tl_loop_event_shapes_without_plan_events():
         assert find["status"] == "ok" and [t["key"] for t in find["attempts"][0]["stages"]] == ["locate"]
         assert find["attempts"][0]["stages"][0]["gate"]["gate_id"] == "C0_target_fresh"
         a1, a2 = reach["attempts"]
-        assert [t["key"] for t in a1["stages"]] == ["feasibility", "generate", "stream", "approval", "locate", "verify"]
+        assert [t["key"] for t in a1["stages"]] == ["feasibility", "generate", "stream", "approval", "verify"]
         assert a1["status"] == "fail" and a1["failure_code"] == "ERROR_IK_WINDOW" and len(a1["gates"]) == 1
         assert a1["stages"][-1]["hero"] == {"error_mm": 61.0, "decision": "ik_correct", "tol_mm": 20.0}
-        assert [t["key"] for t in a2["stages"]] == ["ik", "stream", "approval", "locate", "verify"] and len(a2["gates"]) == 1
+        assert [t["key"] for t in a2["stages"]] == ["ik", "stream", "approval", "verify"] and len(a2["gates"]) == 1
         assert a2["status"] == "ok" and a2["why"] == "ERROR_IK_WINDOW -> IK correction 9.8 cm"
         assert a2["stages"][2]["approval_id"] == "a2" and a1["stages"][3]["approval_id"] == "a1"
         assert sum(len(a["gates"]) for s in v["steps"] for a in s["attempts"]) == 3
+
+
+class _TL:
+    """tl-loop shaped events, one scenario at a time: ``LoopEvents`` (tool cards, ``skill_stage`` inside the call scope,
+    ``detector_status`` + the gate-log row of each verdict through ``Steps._verdict``) and ``ApprovalGate`` cards outside
+    the call scope (``details.node`` only for motions)."""
+
+    def __init__(self, nodes: list[SubtaskNode]) -> None:
+        self.em = EventEmitter(MemorySink(), "tl", clock=Clock(), strict=True)
+        self.gates: list[dict] = []
+        self.n = 0
+        g = TaskGraph(task="t", nodes=nodes)
+        self.em.emit("tool_call_start", call_id="t0_plan_graph", turn=1, skill="plan_graph", args={"task": "t", "nodes": len(nodes)},
+                     tool_kind="state")  # fmt: skip
+        self.em.emit("tool_call_result", call_id="t0_plan_graph", turn=1, skill="plan_graph", status="ok", summary="plan v1",
+                     duration_s=0.0, data={"graph": g.model_dump(mode="json")})  # fmt: skip
+
+    def start(self, tool: str, args: dict, attempt: int = 1) -> str:
+        self.n += 1
+        cid = f"t{self.n}_{tool}"
+        self.em.emit("tool_call_start", call_id=cid, turn=self.n + 1, skill=tool, args=args, tool_kind="skill", attempt=attempt)
+        return cid
+
+    def stage(self, cid: str, tool: str, st: str, status: str, summary: str = "", title: str = "", numbers: dict | None = None) -> None:
+        with self.em.call_scope(cid):
+            self.em.emit("skill_stage", skill=tool, stage=st, status=status, title=title or st, summary=summary, numbers=numbers or {})
+
+    def verdict(self, cid: str, gid: str, node: str, att: int, passed: bool, measured: dict | None = None, code: str | None = None,
+                source: str = "task_loop", secondary: list | None = None, explanation: str = "") -> None:  # fmt: skip
+        g = decide(gid, node, att, Vote(source=source, sensor_kind="geometric", passed=passed, note=explanation), secondary,
+                   measured, {"tol_m": 0.02}, None if passed else code, explanation)  # fmt: skip
+        self.gates.append({**g.model_dump(mode="json"), "task": "t", "graph_version": 1})
+        with self.em.call_scope(cid):
+            self.em.emit("detector_status", name=gid, subject=node, passed=g.passed, value={**(measured or {}), "deciding": source,
+                         "failure_code": g.failure_code, "attempt": att}, thresholds={"tol_m": 0.02})  # fmt: skip
+
+    def card(self, aid: str, tool: str, decision: str, details: dict | None = None, note: str | None = None) -> None:
+        self.em.emit("approval_request", approval_id=aid, tool=tool, args={}, summary=tool, details=details or {})
+        self.em.emit("approval_result", approval_id=aid, decision=decision, by="user", note=note, wait_s=1.0)
+
+    def result(self, cid: str, tool: str, status: str, code: str | None = None) -> None:
+        self.em.emit("tool_call_result", call_id=cid, turn=self.n + 1, skill=tool, status=status, error_code=code, summary=status,
+                     duration_s=1.0)  # fmt: skip
+
+    def events(self) -> list[dict]:
+        return [e.model_dump(mode="json", by_alias=True) for e in self.em.sink.events]
+
+
+_REACH = SubtaskNode(id="reach", tool="dc_motion", inputs={"text": "reach the cup", "kind": "reach", "object": "cup", "hand": "right"},
+                     gate="C2_pregrasp")  # fmt: skip
+_GRIP = SubtaskNode(id="grip", tool="hand", inputs={"hand": "right", "action": "grasp", "object": "cup"}, gate="C4_closure")
+_REACH_ARGS = {"text": "reach the cup", "kind": "reach", "object": "cup", "hand": "right"}
+
+
+def _keys(a: dict) -> list[str]:
+    return [t["key"] for t in a["stages"]]
+
+
+def test_tl_loop_rejected_reach_keeps_one_stream_stage():
+    tl = _TL([_REACH])
+    c = tl.start("dc_motion", _REACH_ARGS)
+    tl.stage(c, "dc_motion", "plan", "ok", "feasible")
+    tl.stage(c, "dc_motion", "generate", "running")
+    tl.stage(c, "dc_motion", "generate", "ok", title="DreamControl", numbers={"frames": 150})
+    tl.stage(c, "dc_motion", "execute", "running", "approval card: reach")
+    tl.card("a1", "reach", "rejected", {"moves_robot": True, "node": "reach"}, note="too close")
+    tl.stage(c, "dc_motion", "execute", "skipped", "rejected by the user: too close")
+    tl.result(c, "dc_motion", "rejected", "FAILED")
+    a = reduce(tl.events(), tl.gates)["steps"][0]["attempts"][0]
+    assert _keys(a) == ["feasibility", "generate", "stream", "approval"]
+    assert a["stages"][2]["status"] == "skip" and a["stages"][3]["status"] == "fail" and a["failure_code"] == "REJECTED"
+
+
+def test_tl_loop_hand_gate_failure_keeps_one_hand_stage():
+    tl = _TL([_GRIP])
+    c = tl.start("hand", {"hand": "right", "action": "grasp"})
+    tl.stage(c, "hand", "grasp", "running", "approval card: grasp the right hand")
+    tl.card("a1", "hand", "approved", {"hand": "right", "action": "grasp"})  # NoStreamHandActuator: no node in the details
+    tl.verdict(c, "C4_closure", "grip", 1, False, {"force_n": 0.4}, "NO_CLOSURE_FORCE", "hand_force")
+    tl.stage(c, "hand", "grasp", "failed", "C4_closure failed")
+    tl.result(c, "hand", "failed", "NO_CLOSURE_FORCE")
+    a = reduce(tl.events(), tl.gates)["steps"][0]["attempts"][0]
+    assert _keys(a) == ["hand", "approval"] and a["stages"][0]["status"] == "fail"
+    assert a["stages"][0]["gate"]["gate_id"] == "C4_closure" and a["stages"][1]["approval_id"] == "a1" and len(a["gates"]) == 1
+
+
+def test_tl_loop_ask_user_between_nodes_is_not_put_in_the_last_attempt():
+    tl = _TL([_REACH])
+    c = tl.start("dc_motion", _REACH_ARGS)
+    tl.stage(c, "dc_motion", "plan", "failed", "not feasible")
+    tl.verdict(c, "C2_pregrasp", "reach", 1, False, {"reachable": False}, "INFEASIBLE", "feasibility_check")
+    tl.result(c, "dc_motion", "failed", "INFEASIBLE")
+    q = tl.start("ask_user", {"question": "which cup?"})
+    tl.card("q1", "ask_user", "approved", {"question": "which cup?"}, note="the red one")  # UiUserAsker: no node, no call scope
+    tl.result(q, "ask_user", "ok")
+    v = reduce(tl.events(), tl.gates)
+    a = v["steps"][0]["attempts"][0]
+    assert _keys(a) == ["feasibility"] and v["unattached"] == 2  # the question and its answer
+    ask = SubtaskNode(id="ask", tool="ask_user", inputs={"question": "which cup?"})
+    tl2 = _TL([ask])
+    q = tl2.start("ask_user", {"question": "which cup?"})
+    tl2.card("q1", "ask_user", "approved", {"question": "which cup?"}, note="the red one")
+    tl2.result(q, "ask_user", "ok")
+    a = reduce(tl2.events())["steps"][0]["attempts"][0]
+    assert _keys(a) == ["ask"] and a["stages"][0]["status"] == "ok" and a["stages"][0]["approval_id"] == "q1"
+
+
+def test_tl_loop_infeasible_and_export_refused_judge_their_own_stage():
+    tl = _TL([_REACH])
+    c = tl.start("dc_motion", _REACH_ARGS)
+    tl.stage(c, "dc_motion", "plan", "failed", "not feasible: out of reach")
+    tl.verdict(c, "C2_pregrasp", "reach", 1, False, {"reachable": False}, "INFEASIBLE", "feasibility_check")
+    tl.result(c, "dc_motion", "failed", "INFEASIBLE")
+    c = tl.start("dc_motion", _REACH_ARGS, attempt=2)
+    tl.stage(c, "dc_motion", "plan", "ok", "feasible")
+    tl.stage(c, "dc_motion", "generate", "running")
+    tl.stage(c, "dc_motion", "generate", "failed", "export checks FAIL (refused)", "DreamControl", {"joint_limit_violations": 3})
+    tl.verdict(c, "motion_done", "reach", 2, False, {"joint_limit_violations": 3}, "EXPORT_REFUSED", "adapter_export_checks")
+    tl.result(c, "dc_motion", "failed", "EXPORT_REFUSED")
+    c = tl.start("dc_motion", _REACH_ARGS, attempt=3)
+    tl.verdict(c, "C2_pregrasp", "reach", 3, False, {}, "IDENTICAL_RETRY", "task_loop_limits")
+    tl.result(c, "dc_motion", "failed", "IDENTICAL_RETRY")
+    for v in (reduce(tl.events(), tl.gates), reduce(tl.events())):
+        a1, a2, a3 = v["steps"][0]["attempts"]
+        assert _keys(a1) == ["feasibility"] and a1["stages"][0]["gate"]["failure_code"] == "INFEASIBLE"
+        assert _keys(a2) == ["feasibility", "generate"] and a2["stages"][1]["gate"]["failure_code"] == "EXPORT_REFUSED"
+        assert _keys(a3) == ["gate"] and a3["stages"][0]["status"] == "fail" and a3["failure_code"] == "IDENTICAL_RETRY"
+        assert [a["why"] for a in (a2, a3)] == ["INFEASIBLE", "EXPORT_REFUSED"]
+
+
+def test_gate_log_detail_is_merged_into_the_detector_status_verdict():
+    tl = _TL([_REACH])
+    c = tl.start("dc_motion", _REACH_ARGS)
+    tl.stage(c, "dc_motion", "verify", "ok", "error 1.2 cm -> pass", numbers={"error_cm": 1.2, "tol_cm": 2.0})
+    tl.verdict(c, "C2_pregrasp", "reach", 1, True, {"error_m": 0.012}, source="fk_palm",
+               secondary=[Vote(source="vlm_check", sensor_kind="vlm", passed=True)], explanation="palm inside the window")  # fmt: skip
+    tl.result(c, "dc_motion", "ok")
+    a = reduce(tl.events(), tl.gates)["steps"][0]["attempts"][0]
+    g = a["stages"][0]["gate"]
+    assert len(a["gates"]) == 1 and g["deciding"] == "fk_palm" and g["sensor_kind"] == "geometric"
+    assert g["explanation"] == "palm inside the window" and g["secondary"] == ["vlm_check (vlm): pass"]
+
+
+def test_superseded_attempt_stops_running_and_explore_retry_names_its_move():
+    ev = [{"kind": "plan_stage", "seq": 0, "t_wall": 1.0, "node_id": "reach", "attempt": 1, "stage": "stream", "status": "running"},
+          {"kind": "plan_stage", "seq": 1, "t_wall": 2.0, "node_id": "reach", "attempt": 2, "stage": "verify", "status": "ok"}]
+    assert [a["status"] for a in reduce(ev)["steps"][0]["attempts"]] == ["skip", "ok"]
+    tl = _TL([SubtaskNode(id="find", tool="explore", inputs={"object": "cup"}, gate="explore_found")])
+    for n, found in ((1, False), (2, True)):
+        c = tl.start("explore", {"object": "cup", "hypotheses": [{"where": "behind me", "reason": "x", "likelihood": 0.5}],
+                                 "move": {"kind": "back", "magnitude": 0.15}}, attempt=n)  # fmt: skip
+        tl.stage(c, "explore", "approach", "running", "best guess: behind me (x); move: back 0.15")
+        tl.stage(c, "explore", "approach", "ok", "moved")
+        tl.verdict(c, "explore_found", "find", n, found, {"score": 0.9 if found else 0.1}, None if found else "NOT_FOUND")
+        tl.result(c, "explore", "ok" if found else "failed", None if found else "NOT_FOUND")
+    a2 = reduce(tl.events(), tl.gates)["steps"][0]["attempts"][1]
+    assert a2["why"] == "NOT_FOUND -> explore: step back 0.15 m"
+
+
+def test_non_finite_and_malformed_gate_rows_never_break_the_view():
+    import random
+
+    ev, gates = build_demo()
+    bad = dict(gates[0], measured={"score": float("nan")}, threshold={"min": float("inf")})
+    v = reduce(ev, [bad, *gates[1:]])
+    json.dumps(v, allow_nan=False)  # what the route's JSONResponse does
+    rng = random.Random(7)
+    junk = [None, 7, "x", [1, 2], {"a": [1]}, float("nan"), -1, True, {}]
+    for _ in range(300):
+        e2 = [dict(e) for e in ev]
+        g2 = [dict(g) for g in gates]
+        for rows in (e2, g2):
+            r = rng.choice(rows)
+            r[rng.choice(list(r))] = rng.choice(junk)
+        json.dumps(reduce(e2, g2), allow_nan=False)
+
+
+def test_emit_plan_never_raises_without_strict():
+    em = EventEmitter(MemorySink(), "r", clock=Clock())
+    assert emit_plan(em, {"task": "t", "nodes": [], "version": "x"}) is None and emit_plan(em, 3) is None and len(em.errors) == 2
 
 
 def test_refused_plan_graph_call_shows_in_the_version_strip():

@@ -57,16 +57,24 @@ How each box shows its state:
   and waiting boxes pulse.
 - **"Uses" chips** name what did the work: Claude agent, Perception, DreamControl new / cached / saved, SONIC policy /
   planner, Inspire hand, you (approval), our code. Click a chip to highlight every box that used it.
-- **Gate verdicts** (`gate_verdicts.jsonl`, R13) are attached to the stage they judged (`C2_pregrasp` -> verify, `C0`
-  -> locate, `motion_done` -> monitors, ...): which sensor decided, the measured value against the threshold, and
-  whether it was overridden.
+- **Gate verdicts** (`gate_verdicts.jsonl`, R13) are attached to the stage they judged: first by failure code
+  (`plan_view.CODE_STAGE`: `INFEASIBLE` -> reachable / stance, `GENERATION_FAILED` / `EXPORT_REFUSED` -> generate,
+  `HAND_FAILED` -> hand, the loop's own refusals such as `IDENTICAL_RETRY` / `PRECONDITION_UNMET` -> a `gate` box), then
+  by gate (`C2_pregrasp` -> verify, `C0` -> locate, `motion_done` -> monitors, ...). A failed verdict with no such
+  stage goes to the attempt's newest failed / running box; only then does it get a box of its own. Each shows which
+  sensor decided, the measured value against the threshold, whether it was overridden, and (from the gate log) the
+  sensor kind, explanation and secondary votes.
 - **Approval stage**: while it waits, a link scrolls to its approval card in the chat. It shows who approved or
-  rejected it and the note. A rejection ends the attempt.
+  rejected it and the note. A rejection ends the attempt. A card that names no node goes to the tool call still open
+  (the hand card); an `ask_user` question between nodes is not put into any step (counted in `unattached`).
 - **Replans** appear as a version strip (`v1 -> v2 · reason`). A step that is not in the current graph is greyed out.
   A refused graph is struck through, with the static-check issues in its tooltip.
 
-Click a box to see its numbers. The selection, the folding and the scroll position survive live updates. The panel
-stays hidden for runs without a plan (sort runs), so the other panels do not change.
+Click a box (or focus it with Tab and press Enter / Space) to see its numbers; the chips and attempt headers are
+buttons. The selection (its attempt stays open when a newer one arrives), the folding, the focus and both scroll
+positions survive live updates. A highlighted component also marks folded attempts that used it. The panel and its
+wrapper stay hidden for runs without a plan (sort runs), so the other panels do not move. It follows the page's
+light theme and stops pulsing under `prefers-reduced-motion`.
 
 How it works:
 - `plan_view.reduce(events, gate_verdicts)` is pure and reads only events that already exist:
@@ -78,8 +86,10 @@ How it works:
     (deduplicated against the gate log), `task_complete` / `session_state` and `user_message`. These are the exact
     shapes `taskloop.loop_events.LoopEvents` (wave7/tl-loop) emits: the graph comes from the `plan_graph` result's
     `data["graph"]`, and the loop's own IK correction inside one `dc_motion` call becomes a new attempt.
-- Unknown kinds and malformed rows are ignored and counted, never raised. A stage with no end stays `running`.
-  `gate_verdicts.jsonl` alone still gives steps, attempts and gate stages.
+- Unknown kinds and malformed rows are ignored and counted, never raised; non-finite numbers become `null` (the route
+  also answers 200 with `error` if the reducer ever raised). A stage with no end stays `running` until a newer attempt
+  of its step starts (then `skip`). A stage a verdict or a rejection closed is reopened by its own end event, so it is
+  never drawn twice. `gate_verdicts.jsonl` alone still gives steps, attempts and gate stages.
 - `GET /api/run/<run>/plan` returns the view as JSON. The current run is read from memory; any other run folder is
   read from its files (strict name check, inside the runs folder) in a worker thread. The parsed files are cached by
   size + mtime, and the number of events kept is capped by `plan`. `?until_seq=N` returns the plan as it stood at
@@ -568,6 +578,10 @@ frames per second while it steps, none while Claude is deciding. The emit-to-bro
   - a view from tool calls + `StepFeedback` only;
   - the wave7/tl-loop `LoopEvents` shapes: graph in the result data, `skill_stage` per call, the IK correction split
     into an attempt, approval `details.node`, `detector_status` deduplicated against the gate log;
+  - tl-loop scenarios with exact stage keys and counts: a rejected reach, a hand C4 failure, `ask_user` between
+    nodes and as a node, `INFEASIBLE`, `EXPORT_REFUSED`, `IDENTICAL_RETRY`, the gate log's detail merged into a
+    `detector_status` verdict, an explore retry worded from its move, a superseded running attempt;
+  - NaN / malformed gate rows and 300 fuzzed runs, which always give strict JSON;
   - a refused `plan_graph` call in the version strip.
 - the `taskloop_plan` fixture regenerates through the strict emitter and is valid against the golden.
 - the route serves the fixture (`until_seq` included) and refuses `..`, hidden names, encoded slashes and a symlink
