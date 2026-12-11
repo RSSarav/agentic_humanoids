@@ -72,6 +72,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--grounder", default="owlv2", help="perception questions without the UI server: hsv | owlv2 | grounding_dino")
     ap.add_argument("--sensor-cards", default="imu,joint_encoders", help="registry sensors shown after an answer ('' = none)")
     ap.add_argument("--init", action="store_true", help="the read-only init checklist (real.init_check) instead of a command")
+    ap.add_argument("--bringup", action="store_true",
+                    help="the Init button: read-only checklist, then release built-in locomotion, start the SONIC controller, "
+                         "stand (real.robot_init; each motion step asks for approval even with approval mode off)")
     return ap.parse_args(argv)
 
 
@@ -223,15 +226,24 @@ def ask_perception(c):
 
 
 def ask_asker(c):
-    """Claude (``agent.provider: claude_code``) with the image, else the keyword stand-in."""
+    """The LLM of ``configs/llm.yaml`` (``agent.llm.backends``) with the image (``agent.provider: claude_code``), else
+    the keyword stand-in. A backend that cannot be built (no key / login) answers every turn with its error, so the
+    chat says why it fell back to the stand-in."""
+    from agentic_humanoids.agent.llm.backends import LLMError, make_backend
     from agentic_humanoids.real.ask import ClaudeAsker, KeywordAsker
 
-    ag = c.cfg.agent
-    if ag.provider != "claude_code":
+    if c.cfg.agent.provider != "claude_code":
         return KeywordAsker()
-    from agentic_humanoids.agent.llm.claude_cli import ClaudeCliProvider
+    try:
+        return ClaudeAsker(make_backend())
+    except LLMError as e:
+        class Unavailable:
+            name, model = "unavailable", None
 
-    return ClaudeAsker(ClaudeCliProvider(command=ag.claude_command, model=ag.claude_model))
+            def ask_image(self, *a, **k):
+                raise e
+
+        return ClaudeAsker(Unavailable())
 
 
 def run_question(c) -> int | None:
@@ -260,9 +272,10 @@ def run_question(c) -> int | None:
     return 0 if ok else 1
 
 
-def run_init_checks(c) -> int:
+def run_init_checks(c, close: bool = True) -> int:
     """The read-only init checklist (``real.init_check``): network, head camera (starts rs_stream_server on PC2 if
-    needed), joints + IMU, hands (reads), perception models (the UI server's), controller status."""
+    needed), joints + IMU, hands (reads), perception models (the UI server's), controller status. ``close=False``:
+    the bring-up continues in the same run."""
     from agentic_humanoids.perception.sensors.config import default_sensors_config
     from agentic_humanoids.real.ask import HttpPerception
     from agentic_humanoids.real.init_check import run_init
@@ -289,8 +302,9 @@ def run_init_checks(c) -> int:
     lidar = (scfg.sensors.get("lidar").real or {}).get("host") if scfg.sensors.get("lidar") else None
     status = HttpPerception(url).describe if url else None
     r = run_init(c, lowstate_cards=lambda: sensor_cards(c, None), frame=frame, perception_status=status,
-                 hand_cards=hand_cards, lidar_host=lidar)  # fmt: skip
+                 hand_cards=hand_cards, lidar_host=lidar, close=close)  # fmt: skip
     print(f"ui_run: init {c.name}: " + ", ".join(f"{s['step']} {s['status']}" for s in r["steps"]))
+    c.init_steps = r["steps"]
     return 0 if r["ok"] else 1
 
 
@@ -331,6 +345,38 @@ def dry_ready(summary: dict) -> bool:
     """
     s = (summary.get("plan") or {}).get("safety") if isinstance(summary.get("plan"), dict) else None
     return summary.get("status") == "SUCCEEDED" and bool(s and s.get("passed")) and not summary.get("robot_problems")
+
+
+#: checklist steps the bring-up cannot go on without (a camera / hands / models failure does not stop standing)
+BRINGUP_NEEDS = ("lowstate",)
+
+
+def run_bringup(c) -> int:
+    """The Init button: the read-only checklist, then (``real.robot_init``) release the built-in locomotion, start the
+    WALK=1 SONIC controller in tmux on the robot, stand; each motion step waits for Approve whatever the approval mode."""
+    from agentic_humanoids.real.robot_init import run_bringup_steps
+
+    run_init_checks(c, close=False)
+    em = c.em
+    blocking = [s for s in c.init_steps if s["step"] in BRINGUP_NEEDS and s["status"] == "failed"]
+    if blocking:
+        steps: list = []
+        headline = f"init stopped: {', '.join(s['step'] for s in blocking)} failed (the robot state is needed before any motion)"
+    else:
+        r = run_bringup_steps(c, ask=c.approval.ask,
+                              stand=lambda: _sh(["bash", "scripts/real/g1_task.sh", "start"], c.log, c.env, timeout=120, stdin="yes\n"))
+        steps = r["steps"]
+        bad = [s for s in steps if s["status"] in ("failed", "rejected")]
+        headline = ("init: robot standing under SONIC" if r["ok"] else f"init stopped at {bad[0]['step']}: {bad[0]['status']}" if bad
+                    else "init: incomplete") + (" (dry run)" if c.a.dry_run else "")  # fmt: skip
+    mark = {"ok": "PASS", "failed": "FAIL", "skipped": "skipped", "rejected": "REJECTED"}
+    em.emit("agent_text", turn=0, text=headline + ":\n" + "\n".join(f"- {s['step']}: {mark[s['status']]} - {s['summary']}" for s in steps))
+    ok = not blocking and bool(steps) and all(s["status"] in ("ok", "skipped") for s in steps)
+    em.emit("session_state", state="finished" if ok else "failed", detail=headline)
+    em.emit("task_complete", status="done" if ok else "init_failed", stop_reason="init", success=ok, summary=headline,
+            metrics={"steps": len(steps)})  # fmt: skip
+    print(f"ui_run: bringup {c.name}: " + ", ".join(f"{s['step']} {s['status']}" for s in steps))
+    return 0 if ok else 1
 
 
 class Ctx:
@@ -551,6 +597,8 @@ def main(argv: list[str] | None = None) -> int:
     ev = RealRunEvents(em, run_dir, cfg)  # no per-step approval: only the motion's execution waits (Ctx.ask_execute)
     c = Ctx(a, em, ev, approval, cfg, hosts, env, run_dir / "steps.log", run_dir)
     try:
+        if a.bringup:
+            return run_bringup(c)
         if a.init:
             return run_init_checks(c)
         return run_action(c) if a.action else run_instruction(c)

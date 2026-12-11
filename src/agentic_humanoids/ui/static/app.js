@@ -1010,9 +1010,34 @@ if (typeof document !== "undefined") (function page() {
     };
   }
   function showModeSwitch(h) {  // Dry run <-> Real robot (POST /api/mode); to the robot: the init checklist runs
-    const b = $("btn-mode"), ri = $("btn-reinit");
-    if (!h.real) { b.classList.add("hidden"); ri.classList.add("hidden"); return; }
-    b.classList.remove("hidden"); ri.classList.remove("hidden");
+    const li = $("llm-info");
+    if (h.llm) {  // which LLM / account drives the agent; not signed in / a missing credential is shown in red
+      const lg = h.llm.login;  // claude_cli: the CLI's login file (exists + mtime; never its contents)
+      const login = lg ? (lg.signed_in ? " · CLI signed in (login " + (lg.mtime || "?") + ")" : " · CLI NOT signed in") : "";
+      li.textContent = "LLM: " + h.llm.provider + " · " + (h.llm.model || "") + (h.llm.account ? " · " + h.llm.account : "")
+        + login + (h.llm.error ? " · " + h.llm.error : "");
+      li.title = "configs/llm.yaml; credentials: " + JSON.stringify(h.llm.credentials || {})
+        + (lg ? "; login file: " + lg.credentials_file : "");
+      li.style.color = h.llm.error || h.llm.ok === false ? "#e03131" : "";
+      li.classList.remove("hidden");
+    }
+    const b = $("btn-mode"), ri = $("btn-reinit"), bu = $("btn-bringup"), ss = $("btn-softstop");
+    if (!h.real) { [b, ri, bu, ss].forEach(x => x.classList.add("hidden")); return; }
+    [b, ri, bu, ss].forEach(x => x.classList.remove("hidden"));
+    bu.disabled = !!h.busy || !!h.real.dry_run;  // Init moves the robot: real mode only
+    bu.title = h.real.dry_run ? "switch Mode to REAL ROBOT first" : bu.title;
+    bu.onclick = async () => {
+      if (!confirm("Init the robot?\n\nChecks first, then each of these asks for Approve in the chat:\n1. release Unitree built-in locomotion (the robot goes LIMP: it must hang on the gantry)\n2. start the SONIC controller (robot ramps to standing over 3 s)\n3. stand under the policy\n\nE-stop in hand?")) return;
+      const r = await fetch("/api/bringup", { method: "POST", headers: { "X-AH-UI": "1" } });
+      const body = await r.json();
+      if (!r.ok) { $("composer-error").textContent = body.error || ("init failed (" + r.status + ")"); return; }
+      stats.runs.push(body.job); await beginRun();
+    };
+    ss.onclick = async () => {  // no confirm: a stop must be one click
+      const r = await fetch("/api/soft_stop", { method: "POST", headers: { "X-AH-UI": "1" } });
+      const body = await r.json();
+      $("composer-error").textContent = body.message || body.error || ("soft stop failed (" + r.status + ")");
+    };
     b.textContent = "Mode: " + (h.real.dry_run ? "DRY RUN" : "REAL ROBOT");
     b.classList.toggle("real", !h.real.dry_run);
     b.disabled = ri.disabled = !!h.busy;
@@ -1040,7 +1065,8 @@ if (typeof document !== "undefined") (function page() {
     const img = $("headcam-img");
     if (!img.src) img.src = "/real/camera.mjpg";
     img.onerror = () => { setTimeout(() => { img.src = "/real/camera.mjpg?t=" + Date.now(); }, 2000); };
-    const info = c => (c.source || "") + (c.measured_fps ? " · " + c.measured_fps + " fps" : c.fps ? " · " + c.fps + " fps" : "") + (c.error ? " · " + c.error : "");
+    const info = c => (c.stale ? "NO LIVE FRAME (" + (c.age_s == null ? "none yet" : "last " + Math.round(c.age_s) + " s ago") + ") · " : "")
+      + (c.source || "") + (c.measured_fps ? " · " + c.measured_fps + " fps" : c.fps ? " · " + c.fps + " fps" : "") + (c.error ? " · " + c.error : "");
     $("headcam-info").textContent = info(cam);
     if (!S.camTimer) S.camTimer = setInterval(async () => {
       try { const r = await (await fetch("/api/run")).json(); if (r.head_camera) $("headcam-info").textContent = info(r.head_camera); } catch (e) { /* retry */ }

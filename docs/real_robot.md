@@ -265,9 +265,10 @@ Then open http://localhost:8200 (another machine: `ssh -N -L 8200:localhost:8200
 * **Robot head camera (right)**: the D435i colour image, continuously (MJPEG at `real.camera_fps`, default 5 fps).
 * **Stop run** kills the run process (its process group only).
 
-After a ready plan the run does `real.execute` (default `push`: copy to the robot and print the stream command;
-`stream`: push and play it in a running STREAM=1 controller, the robot MOVES). Set `--set real.execute=stream` only
-when the controller is running and you hold the E-stop.
+After a ready plan the run does `real.execute` (`configs/ui.yaml` ships `stream`: push and play it in the running
+controller, the robot MOVES; a WALK=1 controller started by Init gets the motion through `stream_motion.py --manager`,
+a STREAM=1 one directly; `push`: copy to the robot and print the stream command). The execute card always waits for
+an explicit Approve with `stream`, even with approval mode off; hold the E-stop.
 
 **One RealSense user.** The head camera comes from `rs_stream_server.py` on the robot PC2 (D435i colour JPEG + aligned
 16-bit depth PNG over TCP; many clients): set `AH_ROBOT_RS_HOST` / `AH_ROBOT_RS_PORT` in `configs/real/hosts.env`.

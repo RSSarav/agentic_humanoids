@@ -227,7 +227,8 @@ real:                       # --real (live real-G1 page; python -m agentic_human
   script: scripts/real/ui_run.py        # launched as: <script> --instruction=<typed text> --out <runs_subdir>/<run> ...
   runs_subdir: runs/real    # each run: runs/real/<run_prefix><YYYYmmdd_HHMMSS>/ (a normal plan folder: g1_task.sh push/review work)
   run_prefix: ui_
-  execute: push             # after a ready, approved plan: none | push (copy to the robot) | stream (push + play: the robot MOVES)
+  execute: stream           # after a ready, approved plan: none | push (copy to the robot) | stream (push + play: the robot MOVES;
+                            #   always behind an explicit Approve, even with approval mode off; Stand runs only with stream)
   approval_default: true    # approval mode at server start (header toggle): a motion waits for Approve / Reject before it goes to
                             #   the robot (the ONLY blocking step; sensors / perception / planning never wait)
   sim_gate: false           # advisory MuJoCo sim check (scripts/real/sim_gate.sh) per planned step at server start (header toggle

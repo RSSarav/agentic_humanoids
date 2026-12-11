@@ -62,6 +62,8 @@ def real_argv(cfg: RealUIConfig, root: Path, req: RunRequest, run_dir: Path, *, 
         ['--no-gate']
         >>> "--init" in real_argv(RealUIConfig(), Path("/r"), RunRequest(instruction="Init", action="init"), Path("/x"), dry_run=False)
         True
+        >>> "--bringup" in real_argv(RealUIConfig(), Path("/r"), RunRequest(instruction="Init", action="bringup"), Path("/x"), dry_run=False)
+        True
     """
     py = cfg.python or sys.executable
     if cfg.python and not Path(py).is_absolute():
@@ -71,6 +73,8 @@ def real_argv(cfg: RealUIConfig, root: Path, req: RunRequest, run_dir: Path, *, 
             "--approval", "on" if on else "off"]
     if req.action == "init":  # the read-only init checklist (header switch to Real robot / Re-init)
         argv.append("--init")
+    elif req.action == "bringup":  # the header's Init button: checklist + release locomotion + controller + stand
+        argv.append("--bringup")
     elif req.action:  # a quick-action button: --action <name> (the label is the chat text)
         argv += ["--action", req.action]
     ask = cfg.ask
@@ -224,7 +228,13 @@ class RealLauncher:
 
         Example: see the module docstring.
         """
-        return {"real": {"dry_run": self.dry_run, "execute": "none (dry run)" if self.dry_run else self.cfg.execute,
+        try:
+            from agentic_humanoids.agent.llm.backends import describe
+
+            llm = describe()
+        except Exception as e:  # noqa: BLE001 - a bad configs/llm.yaml is shown, not fatal
+            llm = {"provider": "invalid configs/llm.yaml", "error": str(e)[:200]}
+        return {"llm": llm, "real": {"dry_run": self.dry_run, "execute": "none (dry run)" if self.dry_run else self.cfg.execute,
                          "sim_gate": self.sim_gate_on and not self.dry_run, "runs_subdir": self.cfg.runs_subdir,
                          "approval": self.approval_on, "actions": self.actions(), "ask": self.cfg.ask.enabled},
                 "example": self.cfg.example, "max_instruction_chars": self.cfg.max_instruction_chars}  # fmt: skip

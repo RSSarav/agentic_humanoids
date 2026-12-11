@@ -103,3 +103,5 @@ venv/
 # --- cluster workflow (scripts/cluster/ah_remote.sh) ---
 /outputs/
 /configs/cluster.env
+# --- LLM credentials (template: configs/llm.secrets.example.env) ---
+/configs/llm.secrets.env

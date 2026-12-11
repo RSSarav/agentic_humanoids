@@ -8,7 +8,8 @@ result) and waits for the answer file the UI server writes when the user presses
 ``<run>/approval/mode.json`` (``{"on": false}`` lets every pending and later step through, recorded as
 ``by: approval off``).
 
-A step whose ``details["moves_robot"]`` is true (``--execute stream`` on a real run, the Stand quick action) ALWAYS waits
+A step whose ``details["moves_robot"]`` is true (``--execute stream`` on a real run, the Stand quick action, the Init
+bring-up steps of ``real.robot_init``) ALWAYS waits
 for an explicit Approve: approval mode off does not skip its card and switching the mode off does not answer it. Mode off
 only skips steps that do not move the robot (push / none / dry runs).
 
@@ -30,6 +31,9 @@ Example (the answer is written by a thread standing in for the page):
     >>> t = threading.Timer(0.05, lambda: write_answer(run, "a1", "approved")); t.start()
     >>> g.ask("execute_on_robot", {}, "stream", {"moves_robot": True}), sink.events[-2].by   # moves the robot: waits anyway
     ((True, None), 'user')
+    >>> t = threading.Timer(0.05, lambda: write_answer(run, "a2", "approved")); t.start()
+    >>> g.ask("start_sonic_controller", {}, "start", always=True), sink.events[-4].details["moves_robot"]  # same rule
+    ((True, None), True)
 """
 
 from __future__ import annotations
@@ -133,12 +137,17 @@ class ApprovalGate:
         """
         return read_mode(self.run_dir, self.default_on)
 
-    def ask(self, tool: str, args: dict[str, Any], summary: str, details: dict[str, Any] | None = None) -> tuple[bool, str | None]:
-        """``(approved, note)``; returns at once (approved) when approval mode is off, unless ``details["moves_robot"]``
-        is true: then the card is always shown and only the user's answer (or the timeout, a rejection) ends the wait.
+    def ask(self, tool: str, args: dict[str, Any], summary: str, details: dict[str, Any] | None = None,
+            always: bool = False) -> tuple[bool, str | None]:
+        """``(approved, note)``; returns at once (approved) when approval mode is off, unless the step moves the robot
+        (``details["moves_robot"]`` true; ``always=True`` is the same rule and sets it): then the card is always shown
+        and only the user's answer (or the timeout, a rejection) ends the wait. Init / Stand / executed motions all
+        go through this one rule.
 
         Example: see the module docstring.
         """
+        if always:
+            details = {**(details or {}), "moves_robot": True}
         must = bool((details or {}).get("moves_robot"))
         if not self.on and not must:
             return True, None

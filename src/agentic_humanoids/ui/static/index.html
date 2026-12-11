@@ -27,7 +27,10 @@
     </div>
     <div class="controls">
       <span id="job-info" class="small muted mono"></span>
+      <span id="llm-info" class="small mono hidden" title="the agent's LLM (configs/llm.yaml; tokens in configs/llm.secrets.env)"></span>
       <button id="btn-mode" class="mode-toggle hidden" title="switch between the dry run (no robot) and the real robot; switching to the robot runs the read-only init checks">Mode: DRY RUN</button>
+      <button id="btn-bringup" class="bringup hidden" title="bring the robot up: read-only checks, release Unitree built-in locomotion, start the SONIC controller, stand (each motion step asks for Approve in the chat)">Init</button>
+      <button id="btn-softstop" class="danger hidden" title="soft stop the SONIC controller now (Ctrl-C: hold, ramp to damping over 3 s, exit; the robot sags into the gantry)">Soft stop</button>
       <button id="btn-reinit" class="hidden" title="run the read-only robot checks again (network, head camera, joints + IMU, hands, perception models, controller status)">Re-init</button>
       <button id="btn-approval" class="approval-toggle hidden" title="approval mode: a motion waits for Approve / Reject before it goes to the robot (the only blocking step)">Approval: ON</button>
       <button id="btn-simgate" class="approval-toggle hidden" title="advisory MuJoCo sim check of each planned motion (next runs; ~1-2 min per step): its result is shown on the approval card, it never blocks">Sim check: OFF</button>

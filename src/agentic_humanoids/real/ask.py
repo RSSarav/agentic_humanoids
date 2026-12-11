@@ -534,8 +534,8 @@ class KeywordAsker:
 
 
 class ClaudeAsker:
-    """``claude -p`` with the head-camera image each turn (``agent.llm.claude_cli.ClaudeCliProvider.ask_image`` with
-    ``STEP_SCHEMA``): the library's question tools (:func:`load_tool_specs`) and the calls so far in the text.
+    """The configured LLM with the head-camera image each turn (``agent.llm.backends.make_backend()`` ``ask_image`` with
+    ``STEP_SCHEMA``; ``configs/llm.yaml``): the library's question tools (:func:`load_tool_specs`) and the calls so far in the text.
 
     Example (a stub stands in for the CLI):
         >>> class P:
