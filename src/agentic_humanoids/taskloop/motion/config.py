@@ -76,6 +76,8 @@ class ReachCfg(AHModel):
         "default": (1.0, 0.0, 0.0)})  # fmt: skip
     dc_tip_m: float = 0.0415
     default_grasp: Literal["power", "pinch", "top", "touch"] = "power"
+    cut_at_contact: tuple[str, ...] = ("reach", "place")  # kinds whose clip ends at its contact frame (generator.cut_at_contact)
+    contact_hold_s: float = Field(default=1.0, ge=0.0, le=5.0)  # the contact frame held this long after the cut
 
 
 class WholeBodyCfg(AHModel):
@@ -143,7 +145,8 @@ class WalkCfg(AHModel):
         ('planner', 'planner', 'planner')
     """
 
-    backend: Literal["dreamcontrol", "planner"] = "dreamcontrol"
+    backend: Literal["dreamcontrol", "planner"] = "planner"
+    fallback_dreamcontrol: bool = True  # planner refuses (e.g. a turn and a translation at once): generate it with DreamControl
     odometry: bool = True
     explore_translate: Literal["dreamcontrol", "planner"] = "planner"
     explore_turn: Literal["dreamcontrol", "planner"] = "planner"

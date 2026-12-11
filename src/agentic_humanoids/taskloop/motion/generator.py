@@ -47,14 +47,14 @@ import numpy as np
 
 from agentic_humanoids.common.runs import repo_root
 from agentic_humanoids.taskloop.config import TaskloopConfig, load_taskloop_config
-from agentic_humanoids.taskloop.interfaces import (DCMotionSpec, ExportChecks, FeasibilityReport, GeneratedMotion, Hand,
-                                                   RobotStateObs, Vec3, WalkSpec)  # fmt: skip
+from agentic_humanoids.taskloop.interfaces import (DCMotionSpec, ExploreMove, ExportChecks, FeasibilityReport, GeneratedMotion,
+                                                   Hand, RobotStateObs, Vec3, WalkSpec)  # fmt: skip
 from agentic_humanoids.taskloop.motion.config import MotionTrackConfig, load_motion_config
 from agentic_humanoids.taskloop.motion.export import PoseTracker, export_motion
 from agentic_humanoids.taskloop.motion.feasibility import check_feasibility
 from agentic_humanoids.taskloop.motion.request import expected_displacement, plan_request
 
-__all__ = ["DreamControlGenerator", "clip_displacement", "explore_step_walk", "explore_planner_plan"]
+__all__ = ["DreamControlGenerator", "clip_displacement", "cut_at_contact", "explore_step_walk", "explore_planner_plan"]
 
 
 def clip_displacement(q: Any, root_pos: Any, root_quat: Any) -> tuple[float, float, float, float]:
@@ -77,6 +77,36 @@ def clip_displacement(q: Any, root_pos: Any, root_quat: Any) -> tuple[float, flo
     c, s = math.cos(-y0), math.sin(-y0)
     dyaw = (yaw(rq[-1]) - y0 + math.pi) % (2 * math.pi) - math.pi
     return (c * d[0] - s * d[1], s * d[0] + c * d[1], math.degrees(dyaw), float(rp[0, 2] - rp[:, 2].min()))
+
+
+def cut_at_contact(m: Any, hold_s: float) -> tuple[Any, str]:
+    """``m`` ended at its ``contact_frame`` (then that frame held ``hold_s``), and a note; ``m`` unchanged without one.
+
+    A DreamControl pick clip reaches the object at its contact frame and then goes on (lift to the chest / face); the
+    task loop's reach must stop at the object (the hand tool grasps, retract lifts).
+
+    Example:
+        >>> from agentic_humanoids.schemas import CanonicalMotion
+        >>> m = CanonicalMotion.standing(100, fps=50.0); m.contact_frame = 40
+        >>> c, note = cut_at_contact(m, 0.5); c.q.shape[0], c.contact_frame, note
+        (66, 40, 'cut at contact frame 40 of 100 (+0.5 s hold)')
+        >>> cut_at_contact(CanonicalMotion.standing(10, fps=50.0), 0.5)[1]
+        'no contact frame: clip kept whole'
+    """
+    from dataclasses import replace
+
+    from agentic_humanoids.schemas.motion import Phase
+
+    k = m.contact_frame
+    if k is None or not 0 <= k < m.q.shape[0]:
+        return m, "no contact frame: clip kept whole"
+    n_hold = int(round(hold_s * m.fps))
+    idx = np.concatenate([np.arange(k + 1), np.full(n_hold, k)]).astype(int)
+    phases = [Phase(p.name, p.start, min(p.end, k + 1)) for p in m.phases if p.start <= k]
+    if n_hold:
+        phases.append(Phase("hold", k + 1, k + 1 + n_hold))
+    c = replace(m, q=m.q[idx], root_pos=m.root_pos[idx], root_quat=m.root_quat[idx], phases=phases, contact_frame=k)
+    return c, f"cut at contact frame {k} of {m.q.shape[0]} (+{hold_s:g} s hold)"
 
 
 def _refused(mid: str, spec: DCMotionSpec, msgs: list[str], host: str, source: str = "dreamcontrol") -> GeneratedMotion:
@@ -202,8 +232,18 @@ class DreamControlGenerator:
         """
         mid = self._next_id(spec.kind)
         self.calls.append({"tool": "generate", "motion_id": mid, "spec": spec.model_dump()})
+        fallback = ""
         if spec.kind == "walk" and self.mc.walk.backend == "planner":
-            return self._planner_walk(mid, spec)
+            w = spec.walk or WalkSpec()
+            if abs(w.dyaw_deg) > 0 and abs(w.dx_m) == 0 and abs(w.dy_m) == 0:  # a turn only: planner turn in place
+                turn = spec.model_copy(update={"kind": "explore", "explore": ExploreMove(kind="turn", magnitude=w.dyaw_deg)})
+                plan = explore_planner_plan(turn, self.mc.model_copy(update={"walk": self.mc.walk.model_copy(update={"explore_turn": "planner"})}))
+                if plan is not None:
+                    return self._planner_move(mid, spec, plan)
+            r = self._planner_walk(mid, spec)
+            if r.ok or not self.mc.walk.fallback_dreamcontrol:
+                return r
+            fallback = f"SONIC planner refused ({'; '.join(r.checks.messages)[:160]}): DreamControl fallback"
         step = explore_step_walk(spec)
         if step is not None and self.mc.walk.explore_translate == "planner":
             return self._planner_walk(mid, spec.model_copy(update={"walk": step}))
@@ -212,7 +252,7 @@ class DreamControlGenerator:
             return self._planner_move(mid, spec, move)
         want = expected_displacement(spec)
         tries = self.mc.whole_body.max_seed_tries if want is not None else 1
-        msgs: list[str] = []
+        msgs: list[str] = [fallback] if fallback else []
         base_seed = spec.seed if spec.seed is not None else 0
         for k in range(tries):
             seed = base_seed + k
@@ -238,6 +278,9 @@ class DreamControlGenerator:
             if p is None or not Path(p).exists():
                 return _refused(mid, spec, msgs + [f"API-1 motion file missing: {res.motion_path}"], self.backend.host)
             m = load_npz(p)
+            if spec.kind in self.mc.reach.cut_at_contact:
+                m, cut = cut_at_contact(m, self.mc.reach.contact_hold_s)
+                msgs.append(cut)
             if want is not None:
                 got = clip_displacement(m.q, m.root_pos, m.root_quat)
                 off = math.hypot(got[0] - want[0], got[1] - want[1])

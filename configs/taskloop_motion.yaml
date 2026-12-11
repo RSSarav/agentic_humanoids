@@ -38,6 +38,10 @@ reach:                              # where DreamControl is told to put its end-
     default: [1.0, 0.0, 0.0]
   dc_tip_m: 0.0415                  # x of the point DreamControl aims (rubber_hand origin, wrist_yaw frame; pick + press skills)
   default_grasp: power              # standoff / skill when the spec names no grasp type
+  cut_at_contact: [reach, place]    # these clips END at their contact frame: DreamControl's pick clip goes on to lift the
+                                    # hand to the face (real robot 2026-12-10: palm 0.81 m at contact frame 360, then 1.27 m
+                                    # held 13 s); the grasp / lift are separate steps (hand tool, retract)
+  contact_hold_s: 1.0               # the contact pose held this long after the cut
 
 texts:                              # prompts of motions Claude does not word itself (explore moves), {m} = magnitude
   back: "a person takes small steps backward about {m:.2f} meters and stands still"
@@ -58,7 +62,10 @@ whole_body:                         # displacement of a generated walk / explore
                                     # reach / retract / place use the standing checks (legs and pelvis still)
 
 walk:
-  backend: dreamcontrol             # dreamcontrol (user decision: regenerated live) | planner (sonic_planner.py walk)
+  backend: planner                  # planner FIRST (user decision 2026-12-10: SONIC's own walking, closed loop, exact
+                                    # short steps; a turn-only walk is a planner turn in place) | dreamcontrol
+  fallback_dreamcontrol: true       # what the planner cannot do (turn + translate in one walk, below its min distance)
+                                    # is generated with DreamControl instead; the UI's generate stage names the source
   odometry: true                    # planner backend: closed loop on leg odometry (sonic_planner.py --odom-iface)
   explore_translate: planner        # explore STEPS (back / forward / sidestep): planner (closed loop, used on the robot) |
                                     # dreamcontrol

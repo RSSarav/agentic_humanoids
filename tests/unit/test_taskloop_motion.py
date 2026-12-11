@@ -106,7 +106,14 @@ def test_planner_walk_backend(tmp_path):
     m = asyncio.run(g.generate(DCMotionSpec(text="walk", kind="walk", walk=WalkSpec(dx_m=0.4))))
     assert m.ok and m.source == "sonic_planner" and json.loads(Path(m.npz_path).read_text())["displacement_m"] == [0.4, 0.0]
     t = asyncio.run(g.generate(DCMotionSpec(text="turn", kind="walk", walk=WalkSpec(dyaw_deg=30))))
-    assert not t.ok and "cannot turn" in t.checks.messages[0]
+    assert t.ok and t.source == "sonic_planner" and json.loads(Path(t.npz_path).read_text())["kind"] == "turn"  # turn in place
+    assert load_motion_config().walk.backend == "planner" and load_motion_config().walk.fallback_dreamcontrol  # planner first
+    both = asyncio.run(g.generate(DCMotionSpec(text="walk and turn", kind="walk", walk=WalkSpec(dx_m=0.4, dyaw_deg=30))))
+    assert both.source == "dreamcontrol" and "DreamControl fallback" in " ".join(json.loads(Path(both.meta_path).read_text())["notes"]
+                                                                                if both.ok else both.checks.messages)
+    g2 = _gen(tmp_path / "nf", mc=mc.model_copy(update={"walk": mc.walk.model_copy(update={"fallback_dreamcontrol": False})}))
+    nf = asyncio.run(g2.generate(DCMotionSpec(text="walk and turn", kind="walk", walk=WalkSpec(dx_m=0.4, dyaw_deg=30))))
+    assert not nf.ok and "cannot turn" in nf.checks.messages[0]
 
 
 # ---------------------------------------------------------------------------------------------------- fake robot
