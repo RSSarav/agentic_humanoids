@@ -69,6 +69,11 @@ for i in $(seq 20); do grep -q "band released" "$L/sim.log" 2>/dev/null && break
 echo "phase band released: standing" >> "$L/qpos.npz.marks"
 sleep "${AH_SIM_STAND_S:-8}"
 export AH_PROBE_MARKS="$L/qpos.npz.marks"   # sonic_planner.py marks each command (replay_viewer.py)
+if [ "${AH_PROBE_STOP_ON_FALL:-1}" = 1 ] && grep -q "Robot has fallen" "$L/sim.log"; then
+  echo "fell standing" >> "$L/qpos.npz.marks"
+  echo "PROBE STOP: the robot fell while standing (band release / IDLE), before any step"
+  cleanup; trap - EXIT; exit 4
+fi
 ODOM=(--odom-iface lo)
 k=0
 for st in $STEPS; do
