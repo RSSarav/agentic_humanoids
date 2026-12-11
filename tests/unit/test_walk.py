@@ -166,6 +166,7 @@ def test_leg_odometry_tracks_a_two_step_walk():
 def test_closed_loop_corrects_an_overshoot_and_logs_each_stop(tmp_path, monkeypatch):
     sp = _load("sonic_planner", "scripts/real/robot/sonic_planner.py")
     plan = plan_walk([0.58, -0.15, 0.9], load_walk_config())  # 0.28 m forward
+    plan["closed_loop"]["commit_below_m"] = 0.0  # the steered (long-walk) path; short committed steps: test_sonic_planner_commit
     pos = {"xy": np.zeros(2)}
 
     class FakeOdom:
