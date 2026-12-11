@@ -297,6 +297,9 @@ class DCMotionSpec(AHModel):
     explore: ExploreMove | None = None
     seed: int | None = None
     attempt_of: str | None = None
+    # [track M addition, backward compatible] the grasp type of a reach (``dc_motion`` tool argument): picks the API-1
+    # skill and the approach direction of the standoff (configs/taskloop_motion.yaml skills.reach / reach.approach)
+    grasp_type: GraspType | None = None
 
     def goal_rb(self) -> Vec3 | None:
         """``target_rb + goal_shift_rb`` (None without a target).
@@ -385,7 +388,9 @@ class GeneratedMotion(AHModel):
 
     motion_id: str
     spec: DCMotionSpec
-    source: Literal["dreamcontrol", "ik_correction"] = "dreamcontrol"
+    # [track M addition, backward compatible] "sonic_planner": a walk sent to the controller's planner (walk.backend
+    # planner); its ``npz_path`` is then the walk plan JSON (orchestrator.walk.plan_walk), not a CanonicalMotion
+    source: Literal["dreamcontrol", "ik_correction", "sonic_planner"] = "dreamcontrol"
     npz_path: str
     meta_path: str | None = None
     fps: float = Field(gt=0.0)

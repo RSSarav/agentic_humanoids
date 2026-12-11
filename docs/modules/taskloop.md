@@ -9,6 +9,13 @@ SONIC.
 - Code, interfaces, research patterns (R1-R13) and decision rules:
   [`src/agentic_humanoids/taskloop/README.md`](../../src/agentic_humanoids/taskloop/README.md).
 - Settings: [`configs/taskloop.yaml`](../../configs/taskloop.yaml).
+- Motion track (live DreamControl through API-1, own IK at the Inspire palm, export checks, approval-then-SONIC
+  streaming, runtime monitors): [`src/agentic_humanoids/taskloop/motion/README.md`](../../src/agentic_humanoids/taskloop/motion/README.md),
+  settings [`configs/taskloop_motion.yaml`](../../configs/taskloop_motion.yaml), one-motion check
+  `scripts/taskloop/gen_motion.py` (generates + exports, no robot).
+- Interface additions by the motion track (backward compatible): `DCMotionSpec.grasp_type` (optional; picks the
+  API-1 skill and the approach direction of the standoff) and `GeneratedMotion.source = "sonic_planner"` (a planner
+  walk; `npz_path` is then its walk plan JSON).
 
 Example:
 ```python

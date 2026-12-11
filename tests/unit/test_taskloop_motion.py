@@ -1,0 +1,289 @@
+"""Task-loop motion track (src/agentic_humanoids/taskloop/motion): generation through API-1 (in-process, FakeGenerator
+standing in for DreamControl), IK correction, export checks, and the executor against a FAKE robot (a stand-in ssh that
+runs commands locally, fake pgrep / ps / tmux / stream_motion.py). No robot, no GPU, no network.
+
+    PYTHONPATH=src .envs/sonic/bin/python -m pytest -q tests/unit/test_taskloop_motion.py
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import stat
+import threading
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from agentic_humanoids.motiongen.api import LoadedModels
+from agentic_humanoids.motiongen.generators.fake import FakeGenerator
+from agentic_humanoids.real.bringup_config import BringupConfig
+from agentic_humanoids.real.robot_link import FAKE_SSH_SCRIPT, RobotLink
+from agentic_humanoids.taskloop.config import TaskloopConfig
+from agentic_humanoids.taskloop.fakes import FakeMonitor, FakeStateReader
+from agentic_humanoids.taskloop.interfaces import (DCMotionSpec, ExploreMove, Executor, MonitorBreach, Monitor, MotionGenerator,
+                                                   RobotStateObs, WalkSpec)  # fmt: skip
+from agentic_humanoids.taskloop.motion import DreamControlGenerator, PoseTracker, SonicExecutor, SonicMonitor
+from agentic_humanoids.taskloop.motion.backends import GenerationUnavailable, InprocBackend, ServiceBackend
+from agentic_humanoids.taskloop.motion.config import load_motion_config
+from agentic_humanoids.taskloop.motion.monitor import evaluate_sample
+from agentic_humanoids.taskloop.motion.request import plan_request
+
+REACH = DCMotionSpec(text="a person stands in place and grasps the bottle with the right hand", kind="reach",
+                     target_rb=(0.45, -0.15, 0.85), hand="right", standoff_m=0.06, grasp_type="power")
+
+
+def _gen(tmp_path, mc=None, tracker=None) -> DreamControlGenerator:
+    be = InprocBackend(LoadedModels(engine=None, generators={"dreamcontrol": FakeGenerator()}),
+                       cfg={"generation": {"out_dir": str(tmp_path / "api1")}})
+    return DreamControlGenerator(TaskloopConfig(), mc or load_motion_config(), backend=be, out_dir=tmp_path / "motions",
+                                 run_tag="t", hosts={}, tracker=tracker or PoseTracker.controller_default())
+
+
+def test_protocols_are_implemented():
+    assert isinstance(DreamControlGenerator(backend=InprocBackend(), hosts={}), MotionGenerator)
+    assert isinstance(SonicExecutor(None, None, hosts={}), Executor)
+    assert isinstance(SonicMonitor(FakeStateReader()), Monitor)
+
+
+def test_request_puts_the_inspire_palm_at_the_standoff_point():
+    mc = load_motion_config()
+    left_top = DCMotionSpec(text="grasp the cup from above", kind="reach", target_rb=(0.4, 0.2, 0.8), standoff_m=0.05,
+                            grasp_type="top", goal_shift_rb=(0.01, 0.0, 0.0))
+    p = plan_request(left_top, mc)
+    assert p.hand == "left" and p.skill_id == "pick_top_table" and p.request.end_effector == "left_rubber_hand"
+    assert np.allclose(p.palm_goal_rb, (0.41, 0.2, 0.85))                   # 5 cm above along -approach (down)
+    assert np.allclose(p.aim_rb, (0.41, 0.2, 0.85 + 0.1611 - 0.0415))     # rubber tip one palm offset further up
+    assert "prompt" not in p.request.options and p.notes                  # pick_top_table takes no request prompt
+    free = plan_request(DCMotionSpec(text="a person stands up straight", kind="posture"), mc)
+    assert free.skill_id == "free_motion" and free.request.text == "a person stands up straight" and free.request.target is None
+
+
+def test_generate_reach_live_through_api1_and_export(tmp_path):
+    g = _gen(tmp_path)
+    feas = asyncio.run(g.feasibility(REACH))
+    assert feas.ok, feas.reasons
+    m = asyncio.run(g.generate(REACH))
+    meta = json.loads(Path(m.meta_path).read_text())
+    assert m.source == "dreamcontrol" and m.host == "inproc" and m.fps == 50.0
+    assert m.ok, m.checks.messages
+    assert meta["skill_id"] == "pick_side_table" and meta["request"]["options"]["mode"] == "live"
+    assert meta["start_q_mj"] == [round(x, 6) for x in g.tracker.held.q]          # starts at the held pose
+    ref = Path(meta["reference_dir"])
+    jp = np.loadtxt(ref / "joint_pos.csv", delimiter=",", skiprows=1)
+    assert jp.shape == (m.n_frames, 29) and (ref / "body_quat.csv").exists()
+    assert m.checks.peak_joint_speed_rad_s <= m.checks.max_joint_speed_rad_s
+
+
+def test_whole_body_clip_that_does_not_move_as_asked_is_resampled_then_refused(tmp_path):
+    g = _gen(tmp_path)
+    m = asyncio.run(g.generate(DCMotionSpec(text="a person walks forward", kind="walk", walk=WalkSpec(dx_m=0.5))))
+    assert not m.ok
+    assert sum(s.startswith("seed ") for s in m.checks.messages) == 3 and "no clip within" in m.checks.messages[-1]   # R12: 3 seeds
+    seeds = [c["spec"]["seed"] for c in g.calls if c["tool"] == "generate"]
+    assert seeds == [None]
+
+
+def test_ik_correct_inside_the_hero_window(tmp_path):
+    g = _gen(tmp_path)
+    base = asyncio.run(g.generate(DCMotionSpec(text="a person stands still", kind="posture")))
+    c = asyncio.run(g.ik_correct((0.0, 0.03, -0.02), "right", base=base))
+    assert c.source == "ik_correction" and c.ok, c.checks.messages
+    assert c.spec.attempt_of == base.spec.fingerprint() and c.spec.fingerprint() != base.spec.fingerprint()
+    assert np.allclose(c.spec.goal_shift_rb, (0.0, -0.048, 0.032))
+    meta = json.loads(Path(c.meta_path).read_text())
+    assert meta["ik"]["residual_m"] < 0.005 and meta["start_q_mj"] == [round(x, 6) for x in g.tracker.held.q]
+    q = np.loadtxt(Path(meta["reference_dir"]) / "joint_pos.csv", delimiter=",", skiprows=1)
+    assert np.ptp(q[:, :12], axis=0).max() == 0.0                                  # IsaacLab order, but legs still anyway
+    assert not asyncio.run(g.ik_correct((0.005, 0.0, 0.0), "right")).ok           # < pass_m: nothing to correct
+
+
+def test_planner_walk_backend(tmp_path):
+    mc = load_motion_config().model_copy(update={"walk": load_motion_config().walk.model_copy(update={"backend": "planner"})})
+    g = _gen(tmp_path, mc=mc)
+    m = asyncio.run(g.generate(DCMotionSpec(text="walk", kind="walk", walk=WalkSpec(dx_m=0.4))))
+    assert m.ok and m.source == "sonic_planner" and json.loads(Path(m.npz_path).read_text())["displacement_m"] == [0.4, 0.0]
+    t = asyncio.run(g.generate(DCMotionSpec(text="turn", kind="walk", walk=WalkSpec(dyaw_deg=30))))
+    assert not t.ok and "cannot turn" in t.checks.messages[0]
+
+
+# ---------------------------------------------------------------------------------------------------- fake robot
+class Gate:
+    def __init__(self, answer=True):
+        self.answer, self.asked = answer, []
+
+    async def ask_async(self, tool, args, summary, details=None, always=False):
+        self.asked.append({"tool": tool, "details": details, "always": always})
+        return self.answer, None if self.answer else "no"
+
+
+class Clock:
+    def __init__(self):
+        self.t = 0.0
+
+    def __call__(self):
+        return self.t
+
+    async def sleep(self, dt):
+        self.t += dt
+
+
+@pytest.fixture
+def robot(tmp_path, monkeypatch):
+    bin_ = tmp_path / "bin"
+    bin_.mkdir()
+    log = tmp_path / "robot.log"
+
+    def script(name, body):
+        p = bin_ / name
+        p.write_text("#!/usr/bin/env bash\n" + body + "\n")
+        p.chmod(stat.S_IRWXU)
+
+    script("ssh", FAKE_SSH_SCRIPT.split("\n", 1)[1])
+    script("pgrep", "exit 0")
+    script("ps", "echo 'g1_deploy_onnx_ --input-type zmq_manager'")
+    script("tmux", f'echo "tmux $*" >> {log}')
+    rdir = tmp_path / "robot"
+    (rdir / "ah_tools").mkdir(parents=True)
+    (rdir / "ah_tools" / "stream_motion.py").write_text(
+        f"import sys, os\nopen({str(log)!r}, 'a').write('stream ' + ' '.join(sys.argv[1:]) + ' ' + str(len(os.listdir(sys.argv[1]))) + '\\n')\n")
+    monkeypatch.setenv("PATH", f"{bin_}:{os.environ['PATH']}")
+    hosts = {"AH_ROBOT_DIR": str(rdir), "AH_ROBOT_DEPLOY_DIR": str(rdir / "deploy")}
+    return {"ssh": str(bin_ / "ssh"), "hosts": hosts, "log": log, "rdir": rdir}
+
+
+class RefReader:
+    """Proprioception that tracks the streamed reference perfectly (reads it at the monitor's clock)."""
+
+    def __init__(self, clk):
+        self.clk, self.mon, self.ref = clk, None, None
+
+    async def read(self):
+        if self.ref is None:
+            self.ref = self.mon.ref
+        i = min(len(self.ref) - 1, max(0, int((self.clk() - self.mon.t0) * 50.0)))
+        return RobotStateObs(stamp=self.clk(), q=[float(x) for x in self.ref[i]])
+
+
+def _run_exec(robot, tmp_path, motion_spec, gate, monitor=None, tracker=None, clk=None):
+    tracker = tracker or PoseTracker.controller_default()
+    g = _gen(tmp_path, tracker=tracker)
+    clk = clk or Clock()
+
+    async def go():
+        m = await g.generate(motion_spec)
+        async with RobotLink("u@robot", BringupConfig(), ssh=robot["ssh"]) as link:
+            ex = SonicExecutor(link, gate, tracker=tracker, hosts=robot["hosts"], sleep=clk.sleep, clock=clk)
+            return m, ex, await ex.approve_and_stream(m, "test motion", {"expect_contact": False}, monitor=monitor)
+
+    return asyncio.run(go())
+
+
+def test_executor_asks_always_copies_verified_streams_with_manager_and_moves_the_held_pose(robot, tmp_path):
+    gate = Gate(True)
+    tracker = PoseTracker.controller_default()
+    clk = Clock()
+    reader = RefReader(clk)
+    mon = SonicMonitor(reader, TaskloopConfig(), load_motion_config(), clock=clk)
+    reader.mon = mon
+    m, ex, r = _run_exec(robot, tmp_path, DCMotionSpec(text="a person stands still", kind="posture"), gate, mon, tracker, clk)
+    assert r.approved and r.streamed and r.completed and r.stop == "none", r
+    assert gate.asked[0]["always"] is True and gate.asked[0]["details"]["moves_robot"] is True
+    remote = Path(robot["hosts"]["AH_ROBOT_DEPLOY_DIR"]) / "reference" / "ah_taskloop" / m.motion_id
+    assert sorted(p.name for p in remote.iterdir()) == sorted(p.name for p in Path(json.loads(Path(m.meta_path).read_text())["reference_dir"]).iterdir())
+    line = robot["log"].read_text().strip().splitlines()[-1]
+    assert line == f"stream {remote} --port 5556 --manager 6"
+    assert "sha256 verified" in r.logs["copy"] and tracker.held.source == m.motion_id
+    assert mon.samples > 0.9 * m.duration_s * 50 and mon.ref is not None   # watched the whole motion at poll_hz
+
+
+def test_executor_rejection_sends_nothing(robot, tmp_path):
+    m, ex, r = _run_exec(robot, tmp_path, DCMotionSpec(text="a person stands still", kind="posture"), Gate(False))
+    assert not r.approved and r.stop == "rejected" and not robot["log"].exists()
+    assert not (Path(robot["hosts"]["AH_ROBOT_DEPLOY_DIR"])).exists()
+
+
+def test_executor_refuses_a_motion_that_does_not_start_at_the_held_pose(robot, tmp_path):
+    tracker = PoseTracker.controller_default()
+    g = _gen(tmp_path, tracker=tracker)
+    m = asyncio.run(g.generate(DCMotionSpec(text="a person stands still", kind="posture")))
+    tracker.hold([0.3] * 29, (1.0, 0.0, 0.0, 0.0), "other")                 # the robot moved on since
+    gate = Gate(True)
+    r = asyncio.run(SonicExecutor(None, gate, tracker=tracker, hosts=robot["hosts"]).approve_and_stream(m, "x"))
+    assert r.stop == "error" and "regenerate" in r.note and gate.asked == []
+
+
+def test_monitor_breach_soft_stops_and_resets_the_held_pose(robot, tmp_path):
+    tracker = PoseTracker.controller_default()
+    br = MonitorBreach(monitor="tilt", value=15.0, threshold=12.0, t_s=0.9, detail="IMU tilt 15.0 deg")
+    m, ex, r = _run_exec(robot, tmp_path, DCMotionSpec(text="a person stands still", kind="posture"), Gate(True),
+                         FakeMonitor([None, None, br]), tracker)
+    assert r.stop == "monitor" and r.breach.monitor == "tilt" and not r.completed
+    assert "tmux send-keys -t ah_sonic C-c" in robot["log"].read_text()
+    assert ex.soft_stops[0]["sent"] and tracker.held.source == "controller_default"
+
+
+def test_real_approval_gate_shows_the_card_with_approval_mode_off(robot, tmp_path):
+    from agentic_humanoids.common.events import EventEmitter, MemorySink
+    from agentic_humanoids.real.approval import ApprovalGate, set_mode, write_answer
+
+    run = tmp_path / "run"
+    sink = MemorySink()
+    gate = ApprovalGate(EventEmitter(sink, "r"), run, default_on=False, poll_s=0.01, ui_url="")
+    set_mode(run, False)
+    threading.Timer(0.3, lambda: write_answer(run, "a0", "approved")).start()
+    m, ex, r = _run_exec(robot, tmp_path, DCMotionSpec(text="a person stands still", kind="posture"), gate)
+    req = [e for e in sink.events if e.kind == "approval_request"][0]
+    assert r.completed and req.details["moves_robot"] is True and "approval" in req.details
+
+
+def test_tracking_monitor_tolerates_stream_latency_within_the_window():
+    cfg, mc = TaskloopConfig(), load_motion_config()
+    ref = np.zeros((200, 29))
+    ref[100:, 25] = 1.0                                          # right elbow steps at t = 2.0 s
+    s = RobotStateObs(stamp=0, q=[0.0] * 25 + [1.0] + [0.0] * 3)
+    assert evaluate_sample(s, 1.8, ref, cfg, mc) is None          # 0.2 s early: inside tracking_window_s 0.3
+    assert evaluate_sample(s, 1.5, ref, cfg, mc).monitor == "tracking"
+
+
+def test_service_backend_starts_the_server_only_when_none_answers():
+    class Client:
+        def __init__(self, up):
+            self.up, self.n = up, 0
+
+        def health(self):
+            self.n += 1
+            return {"ready": True} if self.up or self.n > 1 else __import__("agentic_humanoids.common.errors", fromlist=["x"]).service_unavailable("down")
+
+        def close(self):
+            pass
+
+    class Starter:
+        def __init__(self):
+            self.started = 0
+
+        async def start(self):
+            self.started += 1
+            return "started"
+
+        async def stop(self):
+            pass
+
+    cfg, mc = TaskloopConfig(), load_motion_config()
+    s = Starter()
+    asyncio.run(ServiceBackend("http://x", cfg, mc, server=s, host="local", client=Client(True)).ensure())
+    assert s.started == 0
+    b = ServiceBackend("http://x", cfg, mc, server=s, host="local", client=Client(False))
+    asyncio.run(b.ensure())
+    assert s.started == 1 and b.notes == ["started"]
+    off = mc.model_copy(update={"api1": mc.api1.model_copy(update={"autostart": False})})
+    with pytest.raises(GenerationUnavailable):
+        asyncio.run(ServiceBackend("http://x", cfg, off, server=s, host="local", client=Client(False)).ensure())
+
+
+def test_explore_look_lower_spec_is_bounded_before_generation(tmp_path):
+    g = _gen(tmp_path)
+    f = asyncio.run(g.feasibility(DCMotionSpec(text="x", kind="posture", explore=ExploreMove(kind="look_lower", magnitude=0.4))))
+    assert not f.ok and "max_look_lower_m" in f.reasons[0]
