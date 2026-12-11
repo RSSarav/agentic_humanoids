@@ -15,6 +15,7 @@
 #          walk:<dx> forward, walkxy:<dx>,<dy> any direction (robot frame, + left)
 #          Stops at the first fall (the sim resets a fallen robot; later steps would be meaningless):
 #          AH_PROBE_STOP_ON_FALL=0 runs them anyway. Inspire hand mass on the wrists: AH_SIM_HAND_MASS (default 1).
+#          Band release fades over AH_SIM_RELEASE_RAMP_S seconds (default 3; 0 = the instant release).
 # Needs:   AH_SONIC_DEPLOY_DIR AH_DEPLOY_ENV_SH AH_GR00T_WBC_DIR AH_SIM_PY AH_SIM_CORES AH_PY (env or configs/real/hosts.env)
 # Output:  <out_dir>/{sim.log,deploy.log,planner.log,steps.tsv,step_*.json,probe.json,qpos.npz(+.marks)}; last line
 #          "PROBE DONE". Watch it: scripts/real/sim/replay_viewer.py <out_dir> (MuJoCo viewer, on a machine with a display).
@@ -53,7 +54,7 @@ if [ "${AH_SIM_HAND_MASS:-1}" = 1 ]; then
 fi
 echo "sim_planner_probe: steps [$STEPS], GPU $AH_SIM_GPU, port $ZP, hand mass ${AH_SIM_HAND_MASS:-1}, out $L"
 tmux new-session -d -s "$S" -n sim -x 200 -y 50
-tmux send-keys -t "$S:sim" "cd $AH_GR00T_WBC_DIR && $T1 MUJOCO_GL=egl taskset -c $SIM_CORE $AH_SIM_PY $HERE/sim/headless_sim.py --band-trigger $L/release_band --interface lo --record $L/qpos.npz $HAND_FLAG --print-every 1 --stand-z 0.70 --slack-m 0.03 > $L/sim.log 2>&1" Enter
+tmux send-keys -t "$S:sim" "cd $AH_GR00T_WBC_DIR && $T1 MUJOCO_GL=egl taskset -c $SIM_CORE $AH_SIM_PY $HERE/sim/headless_sim.py --band-trigger $L/release_band --interface lo --record $L/qpos.npz $HAND_FLAG --print-every 1 --stand-z 0.70 --slack-m 0.03 --release-ramp-s ${AH_SIM_RELEASE_RAMP_S:-3} > $L/sim.log 2>&1" Enter
 for i in $(seq 60); do grep -q "\[sim\] t=" "$L/sim.log" 2>/dev/null && break; sleep 1; done
 touch "$L/release_band.lower"
 for i in $(seq 60); do grep -q "band lowered" "$L/sim.log" 2>/dev/null && break; sleep 1; done
@@ -65,6 +66,7 @@ grep -q "Init Done" "$L/deploy.log" || { echo "PROBE FAIL deploy did not initial
 sleep 2; "${PL[@]}" start --port "$ZP" > "$L/planner.log" 2>&1; sleep 4
 echo "phase in band: SONIC took control" >> "$L/qpos.npz.marks"
 touch "$L/release_band"
+echo "phase band fading out (${AH_SIM_RELEASE_RAMP_S:-3} s)" >> "$L/qpos.npz.marks"
 for i in $(seq 20); do grep -q "band released" "$L/sim.log" 2>/dev/null && break; sleep 1; done
 echo "phase band released: standing" >> "$L/qpos.npz.marks"
 sleep "${AH_SIM_STAND_S:-8}"

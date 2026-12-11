@@ -134,7 +134,7 @@ def play_window(t: np.ndarray, qpos: np.ndarray, marks: list[tuple[float, str]])
         >>> play_window(t, q, [(5.0, "phase band released: standing"), (12.0, "start 0 walk:0.05")])
         (5.0, 22.0, 20.0)
     """
-    rel = [mt for mt, x in marks if x.startswith("phase band released")]
+    rel = [mt for mt, x in marks if x.startswith(("phase band fading", "phase band released"))]
     steps = [mt for mt, x in marks if x.startswith("start ")]
     t0 = rel[0] if rel else max(float(t[0]), (steps[0] - 10.0) if steps else float(t[0]))
     fall = first_fall(t, qpos, t0 + 1.0)

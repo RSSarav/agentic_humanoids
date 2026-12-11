@@ -5,7 +5,9 @@ Adds what the viewer normally provides (its 7/8/9 keys do nothing headless):
     1 cm per 0.1 s until the pelvis is at or below --stand-z, or stops sinking (the feet carry the robot),
     then --slack-m further (a real gantry rope with slack; 0 = stop right there), band still on;
     with --slack-on-trigger the slack is added only when ``<band-trigger>.slack`` appears (after the policy runs);
-  * when ``<band-trigger>`` appears, the band is released.
+  * when ``<band-trigger>`` appears, the band is released: at once, or with --release-ramp-s its position and
+    orientation gains fade linearly to zero over that many seconds first (a gantry eased off, not cut: the instant
+    release dropped the robot in 4 of 5 planner probes, s1-s5).
 Prints once per second, flushed: real-time factor, pelvis height, band state and length.
 With ``--record <path.npz>`` it also records the full qpos at ``--record-hz`` (default 30) for replay in a viewer
 (scripts/real/sim/replay_viewer.py), plus timestamped step marks: every line appended to ``<path>.marks`` (by the
@@ -53,6 +55,7 @@ def main() -> None:
     ap.add_argument("--band-trigger", required=True)
     ap.add_argument("--interface", default="lo")
     ap.add_argument("--stand-z", type=float, default=0.80, help="pelvis height (m) at which lowering stops")
+    ap.add_argument("--release-ramp-s", type=float, default=0.0, help="fade the band's gains to zero over this long")
     ap.add_argument("--slack-m", type=float, default=0.0, help="extra band lowering once the feet carry the robot")
     ap.add_argument("--slack-on-trigger", action="store_true", help="add --slack-m only when <band-trigger>.slack exists")
     ap.add_argument("--print-every", type=int, default=10, help="status line every N x 0.1 s (10 = 1 Hz)")
@@ -84,13 +87,25 @@ def main() -> None:
         last_c, tick, lowered = 0, 0, False
         hist, extra = [], None  # pelvis heights while lowering; remaining slack ticks once the feet carry the robot
         slack_left = None  # --slack-on-trigger: remaining slack ticks after <band-trigger>.slack
+        ramp = None  # (start time, original gains) while --release-ramp-s fades the band out
         while True:
             time.sleep(0.1)
             tick += 1
             band = getattr(env, "elastic_band", None)
             pelvis_z = float(env.mj_data.qpos[2])
             if band is not None and band.enable:
-                if os.path.exists(a.band_trigger):
+                if os.path.exists(a.band_trigger) and a.release_ramp_s > 0:
+                    if ramp is None:
+                        ramp = (time.monotonic(), {k: getattr(band, k) for k in ("kp_pos", "kd_pos", "kp_ang", "kd_ang")})
+                        print(f"[sim] band release: fading over {a.release_ramp_s:.1f} s from pelvis_z={pelvis_z:.3f}",
+                              flush=True)
+                    f = max(0.0, 1.0 - (time.monotonic() - ramp[0]) / a.release_ramp_s)
+                    for k, v in ramp[1].items():
+                        setattr(band, k, v * f)
+                    if f <= 0.0:
+                        band.enable = False
+                        print(f"[sim] elastic band released at pelvis_z={pelvis_z:.3f} (faded)", flush=True)
+                elif os.path.exists(a.band_trigger):
                     band.enable = False
                     print(f"[sim] elastic band released at pelvis_z={pelvis_z:.3f}", flush=True)
                 elif not lowered and os.path.exists(a.band_trigger + ".lower"):
