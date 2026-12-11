@@ -13,9 +13,13 @@ camera:                       # head D435i extrinsics: torso_link FK on the meas
 
 frame:
   unknown_time: refuse        # a frame without an arrival time: refuse (real robot) | accept (dry runs, recorded frames)
+  max_future_s: 1.0           # a frame stamped more than this in the future (clock skew between hosts) is refused
 
 state:
-  max_skew_s: 5.0             # |joint-state stamp - frame time| above this: the frame is not placed in robot_base
+  max_skew_s: 2.0             # |joint-state stamp - frame time| above this: the frame is not placed in robot_base
+  still_max_dq_rad_s: 0.2     # with a skew above 0.25 s the robot must be still: any |dq| above this (rad/s) refuses
+  read_timeout_s: 75.0        # one lowstate read (capture-lowstate over ssh has its own 60 s timeout inside)
+  hands_timeout_s: 5.0        # one Inspire force / angle read through the sensors registry
   palm_from: inspire          # palm point = wrist_yaw_link + palm_centre_m of configs/real/inspire_hand_model.yaml
                               # (inspire) | the rubber-hand point of the adapter FK (rubber)
 
@@ -27,20 +31,27 @@ locate:
   workspace_x_m: [0.05, 4.0]  # robot_base bounds a located point must be in (else: depth error, rejected)
   workspace_y_m: [-3.0, 3.0]
   workspace_z_m: [-0.10, 2.20]
-  point: centre               # centre: the visible-surface median pushed back by half the depth along the view
-                              # direction (the standoff rule measures from the centre) | surface: the median itself
+  point: centre               # centre: x = front-face x percentile (extents.lo_pct) + half the depth along robot_base
+                              # +x, y / z = mid-span of the lo_pct / hi_pct percentiles (the standoff rule measures
+                              # from the centre) | surface: the deproject median of the visible surface itself
 
 extents:                      # object size from the mask's depth points in robot_base (for the standoff rule)
   min_points: 30              # fewer valid points: no extents (the standoff falls back to standoff.default_depth_m)
   mad_k: 3.0                  # depth outliers beyond mad_k robust sigmas dropped
   lo_pct: 5.0                 # extent = hi_pct - lo_pct percentile span per robot_base axis
   hi_pct: 95.0
-  depth_policy: max_visible_width   # the camera sees the front only: depth along the approach = max(visible x span,
-                                    # width); visible: the visible x span alone
+  depth_policy: auto          # auto: the measured x span when the top face is visible (camera above the object's
+                              # hi_pct top) or the x span >= min_visible_depth_m; front-only view: max(x span, width)
+                              # capped at max_assumed_depth_m | visible: the measured x span alone
+  min_visible_depth_m: 0.03   # an x span at least this deep is trusted as the object's real depth
+  max_assumed_depth_m: 0.15   # cap of the width-as-depth guess for a front-only view
 
 verify:                       # C2 pre-grasp (R4 HERO): palm by FK vs the re-perceived target
   relocate: true              # re-perceive the target after the motion (HERO: the hand may hide it)
-  fallback_target_max_age_s: 60.0   # not re-perceived: use the pre-motion target if it is at most this old (flagged)
+  fallback_target_max_age_s: 5.0    # not re-perceived: the pre-motion target may be used (to confirm a PASS only, never
+                                    # to drive a correction) if it is at most this old ...
+  fallback_max_base_move_m: 0.02    # ... and the base moved at most this far (pre-motion vs current base_pos_w) ...
+  fallback_max_base_yaw_deg: 2.0    # ... and turned at most this much since the target's frame
 
 hypotheses:                   # explore step 1: Claude ranks likely locations
   max_history_steps: 6        # last steps given to Claude as text

@@ -51,9 +51,10 @@ the fakes.
    the `look_lower` squat). The IMU gives roll and pitch; yaw is dropped. The torso follows from waist FK on the
    measured joints, and the camera is the torso pose times the D435 mount.
 3. **Candidates**: each detection's mask depth points are moved to `robot_base`, with MAD outliers dropped. Point =
-   the centre (front-face x percentile + half the depth, y / z mid-span). Extents = 5-95 % spans. The camera sees
-   only the front, so the depth along the approach is max(visible x span, width) under `depth_policy:
-   max_visible_width`. A candidate is rejected (and listed in `evidence.rejected`) when it has no depth, too little
+   the centre (front-face x percentile + half the depth, y / z mid-span). Extents = 5-95 % spans. Depth along the approach
+   (`depth_policy: auto`): the measured x span when the camera sees the top face (camera above the object's top) or
+   the span is at least `min_visible_depth_m`; only for a front-only view is it guessed as the width, capped at
+   `max_assumed_depth_m` (a wide, thin object is not pushed behind itself). A candidate is rejected (and listed in `evidence.rejected`) when it has no depth, too little
    valid depth, or lies outside the workspace. Points within `merge_radius_m` are merged.
 4. **KnowNo**: the result carries the best score, the second score, the number of distinct candidates and the
    candidate list. `TargetObs.is_ambiguous`, i.e. the C0 gate, sends the case to `ask_user`.

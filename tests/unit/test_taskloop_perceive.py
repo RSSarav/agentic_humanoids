@@ -157,6 +157,15 @@ def test_surface_point_option_and_standoff_from_extents() -> None:
     assert 0.06 <= s <= 0.08  # 8 cm deep cup: 4 cm half-depth + 3 cm clearance
 
 
+def test_wide_thin_object_centre_is_not_pushed_behind_it() -> None:
+    """Review fix: a 30 cm wide, 5 cm deep box seen from above keeps its measured depth (centre within 2 cm)."""
+    box = Box(lo=(0.43, -0.25, 0.75), hi=(0.48, 0.05, 0.85), rgb=RED)
+    f = render_rgbd(BaseKinematics(np.zeros(29), (0, 0, 0)), table_scene([box]), w=320, h=240, stamp=NOW)
+    t = run(perceiver_for([f], np.zeros(29)).locate_rb("red box"))
+    assert isinstance(t, TargetObs)
+    assert math.dist(t.point_rb, (0.455, -0.10, 0.80)) < 0.02 and t.extents_m[0] < 0.08
+
+
 def test_stale_unknown_time_and_skewed_state_are_refused() -> None:
     k = BaseKinematics(np.zeros(29), (0, 0, 0))
     f = render_rgbd(k, table_scene([CUP]), stamp=NOW - 3.0)
@@ -173,6 +182,36 @@ def test_stale_unknown_time_and_skewed_state_are_refused() -> None:
     p = LivePerceiver(LocalPerception(lambda: f3, grounder_for("hsv")), LowstateReader(boom), clock=lambda: NOW)
     assert "joint state unavailable: RuntimeError: ssh down" in run(p.locate_rb("red box")).reason
     assert "unknown method" in run(p.locate_rb("red box", method="lidar")).reason
+
+
+def test_future_frame_moving_robot_and_read_timeouts_are_refused() -> None:
+    """Review fixes: a frame stamped in the future, a skewed state while moving, and hung state reads."""
+    from agentic_humanoids.taskloop.perceive.config import PerceiveConfig
+
+    k = BaseKinematics(np.zeros(29), (0, 0, 0))
+    fut = render_rgbd(k, table_scene([CUP]), stamp=NOW + 3.0)
+    r = run(perceiver_for([fut], np.zeros(29), state_stamp=NOW + 3.0).locate_rb("red box"))
+    assert isinstance(r, NotFound) and "in the future" in r.reason
+    f = render_rgbd(k, table_scene([CUP]), stamp=NOW)
+    moving = LowstateReader(lambda: {"q": np.zeros(29), "dq": np.full(29, 0.5), "imu_rpy": [0, 0, 0], "stamp": NOW - 1.0})
+    r2 = run(LivePerceiver(LocalPerception(lambda: f, grounder_for("hsv")), moving, clock=lambda: NOW).locate_rb("red box"))
+    assert isinstance(r2, NotFound) and "robot moving" in r2.reason
+    still = LowstateReader(lambda: {"q": np.zeros(29), "dq": np.zeros(29), "imu_rpy": [0, 0, 0], "stamp": NOW - 1.0})
+    assert isinstance(run(LivePerceiver(LocalPerception(lambda: f, grounder_for("hsv")), still, clock=lambda: NOW).locate_rb("red box")), TargetObs)
+
+    async def hang():
+        await asyncio.sleep(10)
+
+    pc = PerceiveConfig()
+    pc = pc.model_copy(update={"state": pc.state.model_copy(update={"read_timeout_s": 0.05, "hands_timeout_s": 0.05})})
+    with pytest.raises(RuntimeError, match="lowstate read timed out"):
+        run(LowstateReader(hang, pcfg=pc).read())
+    with pytest.raises(RuntimeError, match="hand sensor read timed out"):
+        run(LowstateReader(lambda: {"q": np.zeros(29), "imu_rpy": [0, 0, 0]}, hands=hang, pcfg=pc).read())
+    p = LivePerceiver(LocalPerception(lambda: f, grounder_for("hsv")), LowstateReader(hang, pcfg=pc), clock=lambda: NOW)
+    assert "timed out" in run(p.locate_rb("red box")).reason
+    g, res = run(PalmVerifier(LowstateReader(hang, pcfg=pc), FakePerceiver()).verify("right", phrase="cup"))
+    assert res is None and g.failure_code == "STATE_UNAVAILABLE"
 
 
 def test_knowno_two_similar_candidates_are_ambiguous() -> None:
@@ -281,12 +320,39 @@ def test_c2_verify_with_fk_palm_and_gate_log(tmp_path) -> None:
 
 
 def test_c2_fallback_target_and_refusal() -> None:
-    old = TargetObs(phrase="cup", point_rb=(0.4, -0.2, 0.9), confidence=0.9, frame_id="f", stamp=NOW - 10)
+    pre = RobotStateObs(stamp=NOW - 3, q=[0.0] * 29)
+    near = TargetObs(phrase="cup", point_rb=(0.37, -0.2, 0.9), confidence=0.9, frame_id="f", stamp=NOW - 3)  # palm 0.30 + standoff 0.07
     v = PalmVerifier(FakeStateReader(), FakePerceiver(), clock=lambda: NOW)  # re-locate fails (hand hides the cup)
-    g, r = run(v.verify("right", phrase="cup", target=old))
-    assert r is not None and g.measured["target_source"].startswith("pre-motion target (10 s old")
-    g2, r2 = run(PalmVerifier(FakeStateReader(), FakePerceiver(), clock=lambda: NOW + 100).verify("right", phrase="cup", target=old))
+    g, r = run(v.verify("right", phrase="cup", target=near, standoff_m=0.07, pre_state=pre))
+    assert g.passed and r is not None and g.measured["target_source"].startswith("pre-motion target (3 s old")
+    # a fallback target never drives a correction
+    off = near.model_copy(update={"point_rb": (0.42, -0.2, 0.9)})
+    g1, r1 = run(v.verify("right", phrase="cup", target=off, standoff_m=0.07, pre_state=pre))
+    assert r1 is None and g1.failure_code == "FALLBACK_TARGET_ONLY" and not g1.passed
+    # too old, no pre-motion state, or the base moved: not used at all
+    g2, r2 = run(PalmVerifier(FakeStateReader(), FakePerceiver(), clock=lambda: NOW + 100).verify("right", phrase="cup", target=near, pre_state=pre))
     assert r2 is None and g2.failure_code == "TARGET_NOT_REPERCEIVED" and not g2.passed
+    g3, r3 = run(v.verify("right", phrase="cup", target=near, standoff_m=0.07))
+    assert r3 is None and "no pre-motion state" in g3.explanation
+    turned = pre.model_copy(update={"base_yaw_rad": 0.3})
+    g4, r4 = run(v.verify("right", phrase="cup", target=near, standoff_m=0.07, pre_state=turned))
+    assert r4 is None and "base moved" in g4.explanation
+
+
+def test_c2_palm_at_the_standoff_passes() -> None:
+    """Review fix: C2 compares the palm with centre - standoff x approach, not with the object centre."""
+    from agentic_humanoids.taskloop.interfaces import standoff_m
+
+    cfg = TaskloopConfig()
+    so = standoff_m(0.08, "power", cfg)
+    centre = (0.30 + so, -0.2, 0.9)  # the fake right palm is at (0.30, -0.2, 0.9)
+    t = TargetObs(phrase="cup", point_rb=centre, confidence=0.9, frame_id="f", stamp=NOW)
+    g, r = run(PalmVerifier(FakeStateReader(), FakePerceiver(script={"cup": [t]}), clock=lambda: NOW).verify("right", phrase="cup", standoff_m=so))
+    assert g.passed and r.decision == "pass" and r.norm_m < 1e-9
+    assert g.measured["centre_rb"][0] == pytest.approx(centre[0], abs=1e-3) and g.measured["goal_rb"][0] == pytest.approx(0.30, abs=1e-3)
+    # without the standoff the same palm would wrongly be pushed into the object
+    g0, r0 = run(PalmVerifier(FakeStateReader(), FakePerceiver(script={"cup": [t]}), clock=lambda: NOW).verify("right", phrase="cup"))
+    assert not g0.passed and r0.shift_rb[0] > 0
 
 
 def test_r11_vlm_pass_cannot_override_geometric_fail_and_c1() -> None:
@@ -329,6 +395,33 @@ def test_explore_rejection_export_failure_and_infeasible_stop() -> None:
     g = FakeMotionGenerator(feasible=False)
     inf = run(ExploreSession("cup", FakePerceiver(hypotheses=h), g, FakeExecutor()).run())
     assert "INFEASIBLE" in inf.steps[-2].visual_diff and [c["tool"] for c in g.calls] == ["feasibility"]
+
+
+def test_explore_rejection_or_breach_ends_the_session() -> None:
+    """Review fix: after a rejected card or a monitor breach no later explore call generates or streams anything."""
+    from agentic_humanoids.taskloop.interfaces import MonitorBreach
+
+    a = {"object": "cup", "hypotheses": [{"where": "behind me", "reason": "came from there", "likelihood": 0.6}],
+         "move": {"kind": "turn", "magnitude": 30}}
+    # reject, then another tool call
+    ex = FakeExecutor(answers=[False]); g = FakeMotionGenerator()
+    s = ExploreSession("cup", FakePerceiver(), g, ex)
+    assert run(handle_explore_tool(s, a)).stop == "rejected" and len(ex.calls) == 1
+    n_gen = len(g.calls)
+    o = run(handle_explore_tool(s, a))
+    assert o.stop == "rejected" and len(ex.calls) == 1 and o.moves_used == 0 and len(g.calls) == n_gen
+    assert o.steps[-1].visual_diff.startswith("REFUSED: explore session is rejected")
+    # tilt breach, then another tool call
+    ex = FakeExecutor(breach=MonitorBreach(monitor="tilt", value=15.0, threshold=12.0, t_s=1.0))
+    s = ExploreSession("cup", FakePerceiver(), FakeMotionGenerator(), ex)
+    assert run(handle_explore_tool(s, a)).stop == "stopped" and len(ex.calls) == 1
+    assert run(handle_explore_tool(s, a)).stop == "stopped" and len(ex.calls) == 1
+    # reject, then an invalid call, then a valid call
+    ex = FakeExecutor(answers=[False])
+    s = ExploreSession("cup", FakePerceiver(), FakeMotionGenerator(), ex)
+    run(handle_explore_tool(s, a))
+    assert run(handle_explore_tool(s, {"object": "cup"})).steps[-1].visual_diff.startswith("invalid call") and s.stop == "rejected"
+    assert run(handle_explore_tool(s, a)).stop == "rejected" and len(ex.calls) == 1
 
 
 def test_explore_specs_walk_level_and_look_lower() -> None:

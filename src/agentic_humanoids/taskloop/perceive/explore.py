@@ -15,6 +15,10 @@ recovery, R10 visual diffs, R12 caps, R13 gate log). Levels (``ExploreStep.level
 4. **Escalate** to the user (``UserAsker``): caps spent, no hypothesis, no move within bounds, or a motion that did not
    complete.
 
+A user rejection (``stop='rejected'``) or a motion that did not complete (``stop='stopped'``: monitor breach / soft stop,
+export or stream error) ends the session: every later :meth:`ExploreSession.move` returns a REFUSED step without
+generating or streaming anything, so Claude's next ``explore`` call cannot silently re-arm the robot.
+
 Code enforces every cap, never Claude: per-move sizes (``ExploreMove.check``), ``max_moves`` and
 ``max_displacement_m`` per object (a move that would pass a cap is refused before anything is generated). A move that
 streamed counts against the caps even if it stopped early.
@@ -48,7 +52,11 @@ from agentic_humanoids.taskloop.perceive.config import PerceiveConfig
 
 __all__ = ["ExploreSession", "ExploreOutcome", "handle_explore_tool", "walk_of"]
 
-Stop = Literal["found", "escalated", "rejected", "refused", "running"]
+Stop = Literal["found", "escalated", "rejected", "stopped", "refused", "running"]
+# Terminal states: once reached, :meth:`ExploreSession.move` generates and streams nothing more. ``rejected`` = the user
+# rejected an approval card; ``stopped`` = an approved motion did not complete (monitor breach soft stop, export / stream
+# error). ``refused`` (a move broke a cap / was infeasible, nothing spent) is NOT terminal: the next request may run.
+TERMINAL: frozenset[str] = frozenset({"found", "escalated", "rejected", "stopped"})
 
 
 def walk_of(move: ExploreMove) -> WalkSpec | None:
@@ -216,6 +224,8 @@ class ExploreSession:
         """
         hs = list(hypotheses or [])
         level = 3 if move.kind == "walk" else 2
+        if self.stop in TERMINAL:  # rejected / stopped / escalated / found: nothing more runs in this session
+            return self._step(level, hypotheses=hs, move=move, visual_diff=f"REFUSED: explore session is {self.stop}; no further moves"[:300])
         if self.stop == "refused":  # a refused / infeasible move spent nothing: the next request may run
             self.stop = "running"
         bad = self.check_move(move)
@@ -224,7 +234,11 @@ class ExploreSession:
             return self._step(level, hypotheses=hs, move=move, visual_diff=("REFUSED: " + "; ".join(bad))[:300])
         toward = hs[0].where if hs else ""
         spec = self.spec_for(move, toward)
-        st = await self.state.read() if self.state is not None else None
+        try:
+            st = await self.state.read() if self.state is not None else None
+        except Exception as ex:  # noqa: BLE001 - a failed / timed-out state read refuses the move, nothing generated
+            self.stop = "refused"
+            return self._step(level, hypotheses=hs, move=move, visual_diff=f"REFUSED: state unavailable: {type(ex).__name__}: {ex}"[:300])
         feas = await self.generator.feasibility(spec, st)
         if not feas.ok:
             self.stop = "refused"
@@ -241,7 +255,7 @@ class ExploreSession:
             self.moves_used += 1
             self.displacement_m += move.displacement_m()
         if not res.completed:
-            self.stop = "rejected" if res.stop == "rejected" else "refused"
+            self.stop = "rejected" if res.stop == "rejected" else "stopped"
             return self._step(level, hypotheses=hs, move=move,
                               visual_diff=f"motion not completed: {res.stop}{': ' + res.note if res.note else ''}"[:300])  # fmt: skip
         before = self.last_frame_id
@@ -309,7 +323,7 @@ class ExploreSession:
                 await self.escalate("no suggested move within the caps")
                 break
             await self.move(mv, hs)
-            if self.stop == "refused":
+            if self.stop in ("refused", "stopped"):
                 await self.escalate(self.steps[-1].visual_diff)
             elif self.stop == "running" and self.moves_used >= self.cfg.explore.max_moves:
                 await self.escalate(f"max_moves {self.cfg.explore.max_moves} spent")
@@ -337,10 +351,11 @@ async def handle_explore_tool(session: ExploreSession, args: dict[str, Any]) -> 
     if not issues and args["object"] != session.phrase:
         issues = [f"object {args['object']!r} is not this session's {session.phrase!r}"]
     if issues:
+        prev = session.stop
         session.stop = "refused"
         session._step(2, visual_diff=("invalid call: " + "; ".join(issues))[:300])
         o = session.outcome()
-        session.stop = "running"  # an invalid call spends nothing; Claude may call again
+        session.stop = prev  # an invalid call spends nothing and never clears a rejected / stopped session
         return o
     hs = [LocationHypothesis(where=h["where"], reason=h["reason"], likelihood=h["likelihood"],
                              suggested=None if h.get("suggested") is None else ExploreMove(**h["suggested"])) for h in args["hypotheses"]]  # fmt: skip

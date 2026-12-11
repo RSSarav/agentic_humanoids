@@ -26,6 +26,7 @@ Example (a fake lowstate, zero pose):
 
 from __future__ import annotations
 
+import asyncio
 import inspect
 import time
 from collections.abc import Callable
@@ -99,11 +100,16 @@ class LowstateReader:
         return BaseKinematics(s.q, s.imu_rpy_rad, self.cam_cfg, self.pcfg.state.palm_from)
 
     async def read(self) -> RobotStateObs:
-        """One snapshot: joints + IMU (+ hands), palms by FK.
+        """One snapshot: joints + IMU (+ hands), palms by FK. Each source read is bounded by ``state.read_timeout_s`` /
+        ``state.hands_timeout_s``; a timeout raises ``RuntimeError`` (callers report it as not found / refused).
 
         Example: see the module docstring.
         """
-        d = dict(await call_source(self.lowstate))
+        sc = self.pcfg.state
+        try:
+            d = dict(await asyncio.wait_for(call_source(self.lowstate), timeout=sc.read_timeout_s))
+        except asyncio.TimeoutError:
+            raise RuntimeError(f"lowstate read timed out after {sc.read_timeout_s:g} s (state.read_timeout_s)") from None
         stamp = self.clock()
         q = [float(v) for v in np.asarray(d["q"], float).reshape(-1)]
         rpy = _imu_rpy(d)
@@ -112,7 +118,10 @@ class LowstateReader:
         hf: dict[str, list[float]] = {}
         ha: dict[str, list[float]] = {}
         if self.hands is not None:
-            h = await call_source(self.hands)
+            try:
+                h = await asyncio.wait_for(call_source(self.hands), timeout=sc.hands_timeout_s)
+            except asyncio.TimeoutError:
+                raise RuntimeError(f"hand sensor read timed out after {sc.hands_timeout_s:g} s (state.hands_timeout_s)") from None
             hf = {k: [float(x) for x in v] for k, v in (h.get("force_n") or {}).items()}
             ha = {k: [float(x) for x in v] for k, v in (h.get("angles") or {}).items()}
         s = RobotStateObs(stamp=stamp, q=q, dq=None if d.get("dq") is None else [float(v) for v in np.asarray(d["dq"]).reshape(-1)],

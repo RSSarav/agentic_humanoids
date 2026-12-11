@@ -11,8 +11,8 @@ no HSV box detector of the old press pipeline) on ONE fresh frame, then:
    (:mod:`.kinematics`), pelvis attitude from the IMU, soles at z = 0.
 3. **Per candidate**: the mask's depth points -> ``robot_base`` (MAD outliers dropped); point = the object centre
    (``locate.point: centre``, the standoff rule's reference: front-face x percentile + half the depth, y / z mid-span;
-   ``surface``: the ``deproject`` median); ``extents_m`` = percentile spans (depth along the approach per ``extents.depth_policy``: the camera
-   sees only the front). Rejected (and listed in ``evidence``): no depth, too little valid depth, outside the workspace.
+   ``surface``: the ``deproject`` median); ``extents_m`` = percentile spans (depth along the approach per ``extents.depth_policy``: measured when
+   the top face is seen, a capped width guess for a front-only view). Rejected (and listed in ``evidence``): no depth, too little valid depth, outside the workspace.
 4. **KnowNo (R9)**: duplicates within ``merge_radius_m`` merged; the best and the second score, the number of distinct
    candidates and the candidate list go into :class:`TargetObs` (``second_score``, ``n_candidates``, ``evidence``) so
    :meth:`TargetObs.is_ambiguous` / the C0 gate (:mod:`.verify`) asks the user instead of guessing.
@@ -33,7 +33,7 @@ no robot; the 5-95 % spans lose ~1 cm at this resolution):
     >>> p = LivePerceiver(LocalPerception(lambda: frame, grounder_for("hsv")),
     ...                   LowstateReader(lambda: {"q": np.zeros(29), "imu_rpy": [0, 0, 0], "stamp": now}), clock=lambda: now)
     >>> t = asyncio.run(p.locate_rb("red box")); t.kind, [round(v, 2) for v in t.point_rb], [round(v, 2) for v in t.extents_m]
-    ('target', [0.45, -0.1, 0.82], [0.08, 0.08, 0.11])
+    ('target', [0.45, -0.1, 0.82], [0.07, 0.08, 0.11])
     >>> t.n_candidates, t.is_ambiguous(0.35, 0.1)
     (1, False)
     >>> p.clock = lambda: now + 5.0; asyncio.run(p.locate_rb("red box")).reason
@@ -88,7 +88,9 @@ def frame_time(rgbd: dict[str, Any]) -> float | None:
 def measure_object(rgbd: dict[str, Any], mask: np.ndarray, T_rb_cam: Any, pcfg: PerceiveConfig) -> dict[str, Any]:
     """The mask's depth points in ``robot_base``: ``n_points``, ``extents_m`` (depth along x per ``depth_policy``,
     width y, height z; None below ``min_points``), the visible x span and ``centre_rb`` = (front x percentile + half
-    the depth, y / z mid-span): right whether the camera sees the top face too (looking down) or the front only.
+    the depth, y / z mid-span). ``auto`` depth: the measured x span when the top face is seen (camera above the
+    object's top) or the span is at least ``min_visible_depth_m``; only a front-only view guesses the depth as the
+    width, capped at ``max_assumed_depth_m``.
 
     Example:
         >>> from agentic_humanoids.frames import Pose
@@ -114,7 +116,11 @@ def measure_object(rgbd: dict[str, Any], mask: np.ndarray, T_rb_cam: Any, pcfg: 
     pts = cam_points_to_rb(np.stack([(u - K[0, 2]) * z / K[0, 0], (v - K[1, 2]) * z / K[1, 1], z], 1), T_rb_cam)
     lo, hi = np.percentile(pts, e.lo_pct, 0), np.percentile(pts, e.hi_pct, 0)
     sx, sy, sz = (float(s) for s in hi - lo)
-    dx = max(sx, sy) if e.depth_policy == "max_visible_width" else sx
+    top_seen = float(np.asarray(T_rb_cam.pos)[2]) > float(hi[2])  # camera above the object's top: top face measured
+    if e.depth_policy == "visible" or top_seen or sx >= e.min_visible_depth_m:
+        dx = sx
+    else:  # front-only view: the depth is unseen; assume it is as deep as wide, capped
+        dx = min(max(sx, sy), e.max_assumed_depth_m)
     centre = [float(lo[0]) + dx / 2, float(lo[1] + hi[1]) / 2, float(lo[2] + hi[2]) / 2]  # front face + half the depth
     out |= {"n_points": int(len(pts)), "extents_m": [round(dx, 3), round(sy, 3), round(sz, 3)], "visible_x_span_m": round(sx, 3),
             "centre_rb": [round(c, 3) + 0.0 for c in centre]}  # fmt: skip
@@ -268,6 +274,9 @@ class LivePerceiver:
                 return NotFound(phrase=phrase, reason="frame has no arrival time (frame.unknown_time refuse)", tried=tried, frame_id=fid)
             t = now
         age = now - t
+        if age < -self.pcfg.frame.max_future_s:
+            return NotFound(phrase=phrase, reason=f"head-camera frame is stamped {-age:.1f} s in the future (max_future_s "
+                            f"{self.pcfg.frame.max_future_s:g}; clock skew): refused", tried=tried, frame_id=fid)  # fmt: skip
         if age > self.cfg.perception.max_age_s:
             return NotFound(phrase=phrase, reason=f"head-camera frame is {age:.1f} s old (max_age_s {self.cfg.perception.max_age_s:g}): refused",
                             tried=tried, frame_id=fid)  # fmt: skip
@@ -279,6 +288,10 @@ class LivePerceiver:
         if skew > self.pcfg.state.max_skew_s:
             return NotFound(phrase=phrase, reason=f"joint state {skew:.1f} s away from the frame (max_skew_s {self.pcfg.state.max_skew_s:g})",
                             tried=tried, frame_id=fid)  # fmt: skip
+        if skew > 0.25 and s.dq is not None and max((abs(v) for v in s.dq), default=0.0) > self.pcfg.state.still_max_dq_rad_s:
+            mx = max(abs(v) for v in s.dq)
+            return NotFound(phrase=phrase, reason=f"robot moving (|dq| {mx:.2f} > still_max_dq_rad_s {self.pcfg.state.still_max_dq_rad_s:g}) "
+                            f"and the joint state is {skew:.2f} s away from the frame", tried=tried, frame_id=fid)  # fmt: skip
         kin = await in_daemon_thread(self._kin, s)
         self._remember(fid, rgbd, t, s, kin)
         accept = float(min_score if min_score is not None else self.cfg.perception.min_confidence)

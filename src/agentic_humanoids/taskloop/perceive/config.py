@@ -6,7 +6,7 @@ The numbers shared with the other tracks (``perception.*``, ``hero.*``, ``explor
 Example:
     >>> c = load_perceive_config()
     >>> c.camera.mount, c.locate.merge_radius_m, c.extents.depth_policy, c.frame.unknown_time
-    ('hse', 0.05, 'max_visible_width', 'refuse')
+    ('hse', 0.05, 'auto', 'refuse')
     >>> c.explore.text("turn", -30.0)
     'turn in place to the right by 30 degrees'
 """
@@ -49,7 +49,8 @@ class CameraCfg(AHModel):
 
 
 class FrameCfg(AHModel):
-    """``frame``: what to do with a frame whose arrival time is unknown.
+    """``frame``: what to do with a frame whose arrival time is unknown, and how far in the future (clock skew) a
+    frame stamp may be before it is refused.
 
     Example:
         >>> FrameCfg().unknown_time
@@ -57,17 +58,21 @@ class FrameCfg(AHModel):
     """
 
     unknown_time: Literal["refuse", "accept"] = "refuse"
+    max_future_s: float = Field(default=1.0, ge=0.0)
 
 
 class StateCfg(AHModel):
-    """``state``: joint-state / frame skew bound and the palm point definition.
+    """``state``: joint-state / frame skew bound, the stillness bound, robot I/O timeouts and the palm point definition.
 
     Example:
         >>> StateCfg().palm_from
         'inspire'
     """
 
-    max_skew_s: float = Field(default=5.0, gt=0.0)
+    max_skew_s: float = Field(default=2.0, gt=0.0)
+    still_max_dq_rad_s: float = Field(default=0.2, gt=0.0)
+    read_timeout_s: float = Field(default=75.0, gt=0.0)
+    hands_timeout_s: float = Field(default=5.0, gt=0.0)
     palm_from: Literal["inspire", "rubber"] = "inspire"
 
 
@@ -107,11 +112,13 @@ class ExtentsCfg(AHModel):
     mad_k: float = Field(default=3.0, gt=0.0)
     lo_pct: float = Field(default=5.0, ge=0.0, le=50.0)
     hi_pct: float = Field(default=95.0, ge=50.0, le=100.0)
-    depth_policy: Literal["max_visible_width", "visible"] = "max_visible_width"
+    depth_policy: Literal["auto", "visible"] = "auto"
+    min_visible_depth_m: float = Field(default=0.03, ge=0.0)
+    max_assumed_depth_m: float = Field(default=0.15, gt=0.0)
 
 
 class VerifyCfg(AHModel):
-    """``verify``: C2 re-perception and the pre-motion fallback target's age bound.
+    """``verify``: C2 re-perception and the pre-motion fallback target's bounds (age, base displacement / yaw since).
 
     Example:
         >>> VerifyCfg().relocate
@@ -119,7 +126,9 @@ class VerifyCfg(AHModel):
     """
 
     relocate: bool = True
-    fallback_target_max_age_s: float = Field(default=60.0, ge=0.0)
+    fallback_target_max_age_s: float = Field(default=5.0, ge=0.0)
+    fallback_max_base_move_m: float = Field(default=0.02, ge=0.0)
+    fallback_max_base_yaw_deg: float = Field(default=2.0, ge=0.0)
 
 
 class HypothesesCfg(AHModel):
@@ -188,7 +197,7 @@ class PerceiveConfig(AHModel):
 
     Example:
         >>> PerceiveConfig().verify.fallback_target_max_age_s
-        60.0
+        5.0
     """
 
     config_version: int = 1
