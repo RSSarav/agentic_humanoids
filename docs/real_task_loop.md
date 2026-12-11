@@ -85,7 +85,15 @@ Top bar:
   `commands.jsonl`.
   - Checks: hosts, lowstate, head camera, hands, perception models, live DreamControl (server up + warm-up), locomotion
     mode, controller.
-  - Stand needs an approval card.
+  - Stand needs an approval card; the last step opens both Inspire hands (its own approval card; the card shows the
+    measured angles, 1000 = open), so the hands are never left closed from an earlier session.
+- **Home** puts the robot in its default position: standing straight at the SONIC planner's default height (IDLE,
+  0.789 m) with both hands fully open. One approval card ("Home: stand straight + open both hands"), then
+  `sonic_planner.py release && sonic_planner.py idle` on the robot (the same stand-straight commands the loop uses
+  after a DreamControl stream) and `[1000] * 6` to each hand over Modbus TCP. The chat shows the measured pelvis height
+  (one `rt/lowstate` read, foot-sole FK) and each hand's measured angles. It needs a running controller (it does not
+  re-run Init: with none it says "press Init first" and sends nothing) and is disabled / refused (409) during a run.
+  Code: `real/robot_home.py`, `real/hand_open.py`, `POST /api/home`.
 - **Soft stop.**
 - The LLM in use, and the head camera with its frame age ("NO LIVE FRAME" when stale).
 

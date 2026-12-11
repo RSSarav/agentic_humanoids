@@ -25,7 +25,8 @@ with ``--execute stream``).
 Dry run (``--dry-run``, no robot): questions use a recorded frame (``--frames`` folder of rgbd.npz, or
 ``--rgbd``/``--lowstate``) or the synthetic scene; quick actions get no deploy writer and no sim check; the task loop
 shows every card and streams nothing; nothing is sent to the robot.
-Robot bring-up (``--init``: read-only checklist; ``--bringup``: the Init button; ``--action stand``) runs under
+Robot bring-up (``--init``: read-only checklist; ``--bringup``: the Init button, ending with both hands open;
+``--home``: the Home button, stand straight + open both hands, ``real.robot_home``; ``--action stand``) runs under
 ``asyncio.run`` (:func:`amain`): checks concurrent, one multiplexed ssh link to the robot (``real.robot_link``), the
 approval waits long-poll the UI server, and SIGTERM / SIGINT (the page's Stop) cancel the run cleanly (open commands
 killed, ``task_complete`` status ``cancelled``, ssh master closed). Logs in the run folder: ``bringup.log``,
@@ -78,7 +79,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--init", action="store_true", help="the read-only init checklist (real.init_check) instead of a command")
     ap.add_argument("--bringup", action="store_true",
                     help="the Init button: read-only checklist, then release built-in locomotion, start the SONIC controller, "
-                         "stand (real.robot_init; each motion step asks for approval even with approval mode off)")
+                         "stand, open both hands (real.robot_init; each motion step asks for approval even with approval mode off)")
+    ap.add_argument("--home", action="store_true",
+                    help="the Home button: controller check, ONE approval card, then stand straight (sonic_planner.py release && "
+                         "idle) and open both Inspire hands (real.robot_home)")
     return ap.parse_args(argv)
 
 
@@ -390,7 +394,7 @@ async def run_bringup(c, link=None, logs=None) -> int:
         r = await run_bringup_steps(c.bringup_ctx(), link, c.approval.ask_async)
         steps = r["steps"]
         bad = [s for s in steps if s["status"] in ("failed", "rejected")]
-        headline = ("init: robot standing under SONIC" if r["ok"] else f"init stopped at {bad[0]['step']}: {bad[0]['status']}" if bad
+        headline = ("init: robot standing under SONIC, hands open" if r["ok"] else f"init stopped at {bad[0]['step']}: {bad[0]['status']}" if bad
                     else "init: incomplete") + (" (dry run)" if c.a.dry_run else "")  # fmt: skip
     mark = {"ok": "PASS", "failed": "FAIL", "skipped": "skipped", "rejected": "REJECTED"}
     lines = [f"- {s['step']}: {mark[s['status']]} - {s['summary']}" + (f" (command {s['command']})" if s.get("command") else "")
@@ -404,6 +408,52 @@ async def run_bringup(c, link=None, logs=None) -> int:
             metrics={"steps": len(steps)})  # fmt: skip
     print(f"ui_run: bringup {c.name}: " + ", ".join(f"{s['step']} {s['status']}" for s in steps))
     return 0 if ok else 1
+
+
+async def pelvis_height_now(c, logs=None) -> tuple[float | None, str]:
+    """One read-only ``g1_task.sh capture-lowstate`` (rt/lowstate) into the run folder, then the pelvis height from
+    foot-sole FK (``real.robot_home.pelvis_height_from_lowstate``); ``(height m or None, note)``."""
+    from agentic_humanoids.real.robot_home import pelvis_height_from_lowstate
+    from agentic_humanoids.real.robot_link import in_daemon_thread, run_local
+
+    d = REPO / "runs/real" / c.name
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "lowstate.npz").unlink(missing_ok=True)  # never report an older capture
+    r = await run_local([*LOWSTATE_ARGV, c.name], step="lowstate", timeout=c.bringup.check_timeout("lowstate"),
+                        commands=logs.commands if logs is not None else None, cwd=REPO, env=c.env, log_file=c.log,
+                        max_field_bytes=c.bringup.max_field_bytes)  # fmt: skip
+    if not r.ok or not (d / "lowstate.npz").exists():
+        return None, f"capture-lowstate {r.short()}: {r.cause()}"[:200]
+    try:
+        return await in_daemon_thread(pelvis_height_from_lowstate, d / "lowstate.npz"), "rt/lowstate FK"
+    except Exception as e:  # noqa: BLE001 - the height is informational: the card says why it is missing
+        return None, f"{type(e).__name__}: {e}"[:200]
+
+
+async def run_home(c, link=None, logs=None) -> int:
+    """The Home button (``real.robot_home``): controller check (read-only), ONE approval card, then stand straight
+    (``sonic_planner.py release && idle``, measured pelvis height on the card) and open both hands (measured angles)."""
+    from agentic_humanoids.real.robot_home import run_home_steps
+
+    em = c.em
+    em.emit("agent_text", turn=0, text="Home: the robot's default position (stand straight at the planner's default height, "
+            "both hands open)", thinking="a fixed command from the page's Home button (no Claude decision)")  # fmt: skip
+    r = await run_home_steps(c.bringup_ctx(), link, c.approval.ask_async, lambda: pelvis_height_now(c, logs))
+    steps = r["steps"]
+    bad = [s for s in steps if s["status"] in ("failed", "rejected")]
+    headline = ("home: standing straight, hands open" if r["ok"] else f"home stopped at {bad[0]['step']}: {bad[0]['status']}" if bad
+                else "home: incomplete") + (" (dry run)" if c.a.dry_run else "")  # fmt: skip
+    mark = {"ok": "PASS", "failed": "FAIL", "skipped": "skipped", "rejected": "REJECTED"}
+    lines = [f"- {s['step']}: {mark[s['status']]} - {s['summary']}" + (f" (command {s['command']})" if s.get("command") else "")
+             for s in steps]  # fmt: skip
+    if any(s["status"] == "failed" for s in steps):
+        lines.append(f"logs: /api/run/{c.name}/log/bringup.log, /api/run/{c.name}/log/commands.jsonl")
+    em.emit("agent_text", turn=0, text=headline + ":\n" + "\n".join(lines))
+    em.emit("session_state", state="finished" if r["ok"] else "failed", detail=headline)
+    em.emit("task_complete", status="done" if r["ok"] else "home_failed", stop_reason="home", success=r["ok"], summary=headline,
+            metrics={"steps": len(steps)})  # fmt: skip
+    print(f"ui_run: home {c.name}: " + ", ".join(f"{s['step']} {s['status']}" for s in steps))
+    return 0 if r["ok"] else 1
 
 
 async def run_stand_action(c, link=None, logs=None) -> int:
@@ -449,7 +499,7 @@ async def run_stand_action(c, link=None, logs=None) -> int:
 
 
 async def amain(c, kind: str) -> int:
-    """The async runs (``bringup`` / ``init`` / ``stand`` / ``taskloop``): per-run logs (``bringup.log``, ``commands.jsonl``), one
+    """The async runs (``bringup`` / ``init`` / ``stand`` / ``taskloop`` / ``home``): per-run logs (``bringup.log``, ``commands.jsonl``), one
     ssh link to the robot. The run's work is a child task this function supervises: SIGTERM / SIGINT (the page's Stop)
     cancel that task (every open command is killed, nothing further is sent except the clean-up of a controller start
     the run had begun, see ``real.robot_init``) and the clean-up gets ``real.bringup.cancel_cleanup_s``; then a
@@ -472,7 +522,7 @@ async def amain(c, kind: str) -> int:
     link = None
     if not c.a.dry_run and c.hosts.get("AH_ROBOT"):
         link = RobotLink(c.hosts["AH_ROBOT"], c.bringup, commands=logs.commands, control_base=c.run_dir)
-    fn = {"bringup": run_bringup, "init": run_init_checks, "stand": run_stand_action, "taskloop": run_taskloop}[kind]
+    fn = {"bringup": run_bringup, "init": run_init_checks, "stand": run_stand_action, "taskloop": run_taskloop, "home": run_home}[kind]
     work = asyncio.create_task(fn(c, link, logs), name=f"ui_run.{kind}")
     stopped = asyncio.Event()
     got: list[int] = []
@@ -538,10 +588,19 @@ class Ctx:
         self.bringup = bringup or BringupConfig()
 
     def bringup_ctx(self):
-        """``real.robot_init.BringupContext`` of this run."""
+        """``real.robot_init.BringupContext`` of this run; a real run gets the hand opener (``real.hand_open``: the
+        hands of ``configs/real/hosts.env`` over Modbus TCP, the way the task loop's hand actuator reaches them)."""
         from agentic_humanoids.real.robot_init import BringupContext
 
-        return BringupContext(self.em, self.hosts, self.run_dir, bool(self.a.dry_run), self.bringup)
+        return BringupContext(self.em, self.hosts, self.run_dir, bool(self.a.dry_run), self.bringup,
+                              open_hands=None if self.a.dry_run else self.open_hands)  # fmt: skip
+
+    async def open_hands(self):
+        """Open both Inspire hands (``real.hand_open.open_hands``); ``{side: result}``."""
+        from agentic_humanoids.real.hand_open import hand_sides, open_hands
+        from agentic_humanoids.taskloop.hands import gripper_cfg
+
+        return await open_hands(gripper_cfg(dict(self.hosts)), self.bringup, hand_sides(dict(self.hosts)))
 
     def sim_gate(self):
         """The advisory sim-check function for ``RealRunEvents.gate``: None (not run) unless opted in (``--sim-gate`` or
@@ -725,10 +784,10 @@ def main(argv: list[str] | None = None) -> int:
     ev = RealRunEvents(em, run_dir, cfg)  # no per-step approval: only the motion's execution waits (Ctx.ask_execute)
     c = Ctx(a, em, ev, approval, cfg, hosts, env, run_dir / "steps.log", run_dir, bringup=bcfg)
     try:
-        if a.bringup or a.init:  # asyncio: concurrent checks, one ssh link, SIGTERM cancels cleanly
+        if a.bringup or a.init or a.home:  # asyncio: concurrent checks, one ssh link, SIGTERM cancels cleanly
             import asyncio
 
-            return asyncio.run(amain(c, "bringup" if a.bringup else "init"))
+            return asyncio.run(amain(c, "bringup" if a.bringup else "home" if a.home else "init"))
         return run_action(c) if a.action else run_instruction(c)
     except Exception as e:  # noqa: BLE001 - close the run for the page, then fail
         import traceback

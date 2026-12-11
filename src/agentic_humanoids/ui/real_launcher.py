@@ -65,6 +65,8 @@ def real_argv(cfg: RealUIConfig, root: Path, req: RunRequest, run_dir: Path, *, 
         True
         >>> "--bringup" in real_argv(RealUIConfig(), Path("/r"), RunRequest(instruction="Init", action="bringup"), Path("/x"), dry_run=False)
         True
+        >>> "--home" in real_argv(RealUIConfig(), Path("/r"), RunRequest(instruction="Home", action="home"), Path("/x"), dry_run=False)
+        True
     """
     py = cfg.python or sys.executable
     if cfg.python and not Path(py).is_absolute():
@@ -76,6 +78,8 @@ def real_argv(cfg: RealUIConfig, root: Path, req: RunRequest, run_dir: Path, *, 
         argv.append("--init")
     elif req.action == "bringup":  # the header's Init button: checklist + release locomotion + controller + stand
         argv.append("--bringup")
+    elif req.action == "home":  # the header's Home button: stand straight + open both hands (one approval card)
+        argv.append("--home")
     elif req.action:  # a quick-action button: --action <name> (the label is the chat text)
         argv += ["--action", req.action]
     ask = cfg.ask
