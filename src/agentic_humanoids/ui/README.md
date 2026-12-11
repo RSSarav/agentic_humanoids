@@ -153,8 +153,10 @@ asked (`moves_robot=True`); a rejection ends the task (no re-plan with `--max-re
   is active; the camera panel follows: `real.head_camera.SwitchableHeadCamera`) and **Re-init** (`POST /api/init`):
   a `ui_run.py --init` run with the read-only checklist (`real.init_check`).
 - **Init + Soft stop** (real mode only): **Init** (`POST /api/bringup`) runs `ui_run.py --bringup`: the checklist,
-  then `real.robot_init` releases the built-in locomotion, starts the WALK=1 SONIC controller in tmux on the robot and
-  stands; each of those three steps waits for Approve in the chat even when approval mode is off. The run is async
+  then `real.robot_init` releases the built-in locomotion, starts the WALK=1 SONIC controller in tmux on the robot,
+  stands, and opens both Inspire hands (`real.hand_open`, so the hands are never left closed from an earlier session;
+  the card shows each hand's measured angles, 1000 = open); each of those four steps waits for Approve in the chat even
+  when approval mode is off. The run is async
   (`real.robot_link`, `docs/real_robot.md` "Init"): checks concurrent, one ssh connection, the controller's output
   streamed and matched as it comes, Stop (SIGTERM) cancels it cleanly within `real.bringup.cancel_cleanup_s` (a
   controller Init had started is soft-stopped first). **Soft stop** (`POST /api/soft_stop`, also while a run is
@@ -162,6 +164,18 @@ asked (`moves_robot=True`); a rejection ends the task (no re-plan with `--max-re
   (`real.bringup.soft_stop_timeout_s`), so it never blocks the server; its command record (`by: ui_server`) goes to
   the active run's `commands.jsonl` (else `<real.runs_subdir>/soft_stop.jsonl`) and its result to the
   `ah.bringup.soft_stop` logger.
+- **Home** (real mode only; `POST /api/home`, disabled and refused with 409 while a run is active) puts the robot in
+  its default position: standing straight at the SONIC planner's default height (IDLE, mode 0,
+  `real.bringup.standing_height_m` = 0.789 m) with both Inspire hands fully open. It runs `ui_run.py --home`
+  (`real.robot_home`): (1) read-only controller check (a `g1_deploy_onnx_` in walk mode; Init is not re-run, and if
+  no controller runs the chat says "press Init first" and nothing is sent); (2) ONE approval card "Home: stand straight
+  + open both hands" (always shown, nothing moves before Approve); (3) on the robot
+  `sonic_planner.py release --port P && sonic_planner.py idle --port P` (stops a squat holder, then 1 s of IDLE at the
+  default height with the current facing), followed by one read-only `rt/lowstate` capture whose foot-sole FK gives
+  the measured pelvis height shown on the card; (4) both hands to `real.bringup.hand_open_angles` (`[1000] * 6`, the
+  pose of `hand_task.sh move --pose open`) over Modbus TCP from this computer (`AH_HAND_LEFT` / `AH_HAND_RIGHT`),
+  the card listing each hand's measured angles. Settings: `real.bringup.home_stand_timeout_s`, `hand_open_*`,
+  `hand_connect_timeout_s`.
 - **Why a step failed**: a failed bring-up card names the step, the failing command (its id in `commands.jsonl`) and the
   cause line (the matched fail pattern or the last stderr line), shows the last output lines, and links the run's logs:
   `GET /api/run/<run>/log/<file>` serves `bringup.log`, `commands.jsonl`, `controller.log`, `steps.log` or `job.log`
@@ -407,7 +421,7 @@ no WebSocket implementation, so the page loads but `/ws` answers 404.
 |---|---|
 | `python -m agentic_humanoids.ui (--replay <run> \| --live <run> \| --harness \| --real [--dry-run]) [--port N] [--host H] [--speed S] [--set k=v ...]` | serve the page for one run, or the harness / real-robot chat page (also `scripts/ui/serve.py`); exits within `server.shutdown_grace_s` of SIGTERM / Ctrl-C even with a page open |
 | `server.serve(app, host, port, cfg)`, `server.request_shutdown(app)` | uvicorn with a shutdown that ends the never-ending responses (MJPEG, `/ws`, approval long polls) first, then cancels what is left after `server.shutdown_grace_s` |
-| real routes: `POST /api/approval/<id>`, `GET /api/approval/<id>/wait`, `POST /api/bringup`, `POST /api/soft_stop`, `GET /api/run/<run>/log/<file>` (`server.run_log_path`, `server.RUN_LOG_FILES`); `approval_board.ApprovalBoard` | approvals without polling, Init, Soft stop, the logs behind a failure card (section "Real robot") |
+| real routes: `POST /api/approval/<id>`, `GET /api/approval/<id>/wait`, `POST /api/bringup`, `POST /api/home`, `POST /api/soft_stop`, `GET /api/run/<run>/log/<file>` (`server.run_log_path`, `server.RUN_LOG_FILES`); `approval_board.ApprovalBoard` | approvals without polling, Init, Home, Soft stop, the logs behind a failure card (section "Real robot") |
 | `server.create_app(run_dir=None, cfg=None, *, live=False, harness=None) -> FastAPI` | the app. Routes: `GET /`, `/static/*`, `/api/run`, `/api/events?resume_from=N`, `/api/state`, `/api/time`, `/video/<name>`, `/api/frame/<cam>/<k>` (run video frame k as JPEG: the live frame file, else decoded from `<cam>_camera.mp4`), `/api/file/<rel>` (an image inside the run folder; relative paths only), `WS /ws?resume_from=N&speed=S` (live: `&state_from=K`); live only: `/live/mjpeg/<cam>`, `/live/frame/<cam>` |
 | `server.ReplayRun(run_dir, cfg)`, `.summary()` | loaded run: events, problems, videos, `has_state` |
 | `server.LiveRun(run_dir, cfg)`, `.refresh()`, `.summary()`, `.finished` | a run being written: events and state rows read incrementally |
@@ -620,6 +634,12 @@ uvicorn server answers via the server, and via the file when nothing listens; th
 names only and refuses `..`, encoded slashes, hidden names and a symlink out of the runs folder; Soft stop is an async
 route and sends nothing in a dry run; `python -m agentic_humanoids.ui --real --dry-run` exits within 6 s of SIGTERM
 with `/real/camera.mjpg` open (0.2 s measured on the Legion; the code before this fix was still running 15 s later).
+
+`tests/unit/test_robot_home.py` (CPU): Home's command sequence is read-only checks -> ONE always-asked card ->
+`sonic_planner.py release && idle` -> hands open; a rejection or a stopped controller sends nothing (the chat says
+"press Init first"); a hand that does not open fails its card with the angles; Init ends with an approved hands-open
+step; `open_hands` fails only the silent hand; `ui_run --home` asks even with approval mode off; `POST /api/home`
+needs the header, starts `--home` and answers 409 while a run is active.
 
 `tests/unit/test_ui_server.py` (CPU, `.envs/sonic`):
 - both fixtures are valid against `schemas/json/ui_events.json` and the stream invariants, and regenerate from the

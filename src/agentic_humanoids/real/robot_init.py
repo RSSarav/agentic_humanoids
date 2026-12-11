@@ -23,9 +23,12 @@
 4. ``stand``: an **approval card**, then :func:`stand` over the same link: the preconditions of ``g1_task.sh start``
    (a controller runs: ``pgrep -x g1_deploy_onnx_``; walk mode: ``--input-type zmq_manager`` in its arguments), then
    ``python3 $AH_ROBOT_DIR/ah_tools/sonic_planner.py start --port <AH_ROBOT_ZMQ_PORT>`` (the robot stands under the
-   policy, walking planner IDLE). No ``yes`` is piped into anything: the approval card is the confirmation.
+   policy, walking planner IDLE). No ``yes`` is piped into anything: the approval card is the confirmation;
+5. ``hands``: an **approval card**, then both Inspire hands fully open (:mod:`agentic_humanoids.real.hand_open`, Modbus
+   TCP from this computer; ``ctx.open_hands`` is wired by ``ui_run.py``), so the hands are never left closed from an
+   earlier session; the card shows each hand's measured angles (1000 = open). No hand configured: skipped.
 
-The three motion steps ask with ``details["moves_robot"] = True`` and ``always=True`` (the one ``ApprovalGate`` rule
+The four motion steps ask with ``details["moves_robot"] = True`` and ``always=True`` (the one ``ApprovalGate`` rule
 for any step that moves the robot): they show a card even when approval mode is off. A rejection or a
 failure stops the bring-up there and nothing further is sent (except the controller step's soft stop above). When the
 run is stopped (cancelled), the clean-up is bounded by ``real.bringup.cancel_cleanup_s``: the soft stop goes first,
@@ -42,7 +45,7 @@ Example (dry run: every robot step is skipped, no approval is asked, no link is 
     >>> async def never(*a, **k): raise AssertionError("no approval in a dry run")
     >>> r = asyncio.run(run_bringup_steps(ctx, None, never))
     >>> [(s["step"], s["status"]) for s in r["steps"]], r["ok"]
-    ([('locomotion', 'skipped'), ('controller', 'skipped'), ('stand', 'skipped')], True)
+    ([('locomotion', 'skipped'), ('controller', 'skipped'), ('stand', 'skipped'), ('hands', 'skipped')], True)
 """
 
 from __future__ import annotations
@@ -58,13 +61,14 @@ from pathlib import Path
 from typing import Any
 
 from agentic_humanoids.real.bringup_config import BringupConfig
+from agentic_humanoids.real.hand_open import HandOpener, hands_summary
 from agentic_humanoids.real.robot_link import CommandResult, LineWaitError, RobotLink
 from agentic_humanoids.real.run_log import LOGGER_NAME, CommandLog, log_url, step_scope
 
 __all__ = ["BringupConfig", "BringupContext", "StepFailed", "loco_mode_command", "parse_loco_mode", "controller_start_command",
            "controller_running_command", "controller_log_path", "controller_stream_command", "walk_mode_command",
            "planner_start_command", "soft_stop_command", "stand", "soft_stop", "run_bringup_steps", "step_card", "LOG_FILES",
-           "START_REFUSED_RC", "START_REFUSED_MSG"]  # fmt: skip
+           "START_REFUSED_RC", "START_REFUSED_MSG", "check_controller", "run_step", "hands_open_step"]  # fmt: skip
 
 log = logging.getLogger(LOGGER_NAME + ".init")
 
@@ -81,7 +85,9 @@ START_REFUSED_MSG = "AH refusing: g1_deploy_onnx_ already running"
 @dataclass
 class BringupContext:
     """What the bring-up steps share: the run's event emitter, hosts.env values, run folder, dry-run flag;
-    ``cleanup_notes``: what a stopped or crashed step still sent (its soft stop), named on its card.
+    ``cleanup_notes``: what a stopped or crashed step still sent (its soft stop), named on its card; ``open_hands``:
+    opens both Inspire hands (:data:`~agentic_humanoids.real.hand_open.HandOpener`; None: the hands step is skipped and
+    says so; ``ui_run.py`` wires it for a real run).
 
     Example:
         >>> BringupContext(None, {}, Path("runs/real/ui_1"), True).run_name
@@ -94,6 +100,7 @@ class BringupContext:
     dry_run: bool = False
     cfg: BringupConfig = field(default_factory=BringupConfig)
     cleanup_notes: list[str] = field(default_factory=list)
+    open_hands: HandOpener | None = None
 
     @property
     def run_name(self) -> str:
@@ -306,6 +313,22 @@ async def stand(link: RobotLink, hosts: dict[str, str], cfg: BringupConfig | Non
     Example: ``tests/unit/test_robot_init.py`` drives it against a fake robot.
     """
     cfg = cfg or BringupConfig()
+    await check_controller(link, step=step)
+    cmd = planner_start_command(hosts, cfg)
+    r = await link.run(cmd, step=step, timeout=cfg.stand_timeout_s)
+    if not r.ok:
+        raise StepFailed.of("sonic_planner.py start failed", r)
+    tail = " | ".join(r.lines(2))
+    return f"standing under the policy (planner IDLE): {cmd}" + (f": {tail}" if tail else "")
+
+
+async def check_controller(link: RobotLink, *, step: str = "controller") -> str:
+    """Read-only: a SONIC controller (``g1_deploy_onnx_``) runs on the robot, in walk mode (``--input-type
+    zmq_manager``, i.e. started with WALK=1 / Init). Returns a one-line summary; raises :class:`StepFailed` with a plain
+    cause otherwise.
+
+    Example: ``tests/unit/test_robot_init.py`` and ``tests/unit/test_robot_home.py`` drive it against a fake robot.
+    """
     r = await link.run("pgrep -x g1_deploy_onnx_", step=step)
     if r.rc == 1:
         raise StepFailed("no controller running on the robot (start it with Init, or WALK=1 bash run_real.sh)", result=r)
@@ -316,12 +339,32 @@ async def stand(link: RobotLink, hosts: dict[str, str], cfg: BringupConfig | Non
         raise StepFailed.of("cannot read the controller's arguments", r)
     if "--input-type zmq_manager" not in r.stdout:
         raise StepFailed("the controller is not in walk mode (not started with WALK=1): Ctrl-C it (Soft stop) and Init again", result=r)
-    cmd = planner_start_command(hosts, cfg)
-    r = await link.run(cmd, step=step, timeout=cfg.stand_timeout_s)
-    if not r.ok:
-        raise StepFailed.of("sonic_planner.py start failed", r)
-    tail = " | ".join(r.lines(2))
-    return f"standing under the policy (planner IDLE): {cmd}" + (f": {tail}" if tail else "")
+    return "SONIC controller running in walk mode"
+
+
+async def hands_open_step(ctx: BringupContext) -> tuple[str, str, dict[str, Any]]:
+    """Open both hands with ``ctx.open_hands`` (call it after the approval): ``(status, summary, data)``; status
+    ``ok`` (every hand measured open) or ``skipped`` (no opener wired, or no hand configured); a hand that is not open
+    or does not answer raises :class:`StepFailed` naming each hand's angles / error. ``data["hands"]``: the raw results.
+
+    Example:
+        >>> import asyncio
+        >>> async def fake(): return {"left": {"ok": True, "angles": [1000] * 6}, "right": {"ok": True, "angles": [990] * 6}}
+        >>> ctx = BringupContext(None, {}, Path("r"), open_hands=fake)
+        >>> asyncio.run(hands_open_step(ctx))[:2]
+        ('ok', 'hands open (1000 = open): left [1000, 1000, 1000, 1000, 1000, 1000] open; right [990, 990, 990, 990, 990, 990] open')
+        >>> asyncio.run(hands_open_step(BringupContext(None, {}, Path("r"))))[:2]
+        ('skipped', 'hands not opened: no hand opener wired in this run')
+    """
+    if ctx.open_hands is None:
+        return "skipped", "hands not opened: no hand opener wired in this run", {}
+    res = await ctx.open_hands()
+    if not res:
+        return "skipped", "no hand configured (AH_HAND_LEFT / AH_HAND_RIGHT empty in configs/real/hosts.env)", {}
+    ok, line = hands_summary(res)
+    if not ok:
+        raise StepFailed(f"hands not open (1000 = open): {line}", lines=[line])
+    return "ok", f"hands open (1000 = open): {line}", {"hands": res}
 
 
 async def soft_stop(hosts: dict[str, str], cfg: BringupConfig | None = None, *, ssh: str = "ssh",
@@ -375,6 +418,50 @@ def step_card(em: Any, cid: str, skill: str, status: str, summary: str, t0: floa
             duration_s=time.time() - t0, data=d)  # fmt: skip
 
 
+async def run_step(ctx: BringupContext, steps: list[dict[str, Any]], cid: str, skill: str, name: str, title: str,
+                   fn: Callable[[], Awaitable[tuple[Any, ...]]], *, tool_kind: str = "skill") -> bool:  # fmt: skip
+    """One chat card around one step: ``tool_call_start``, then ``fn()`` -> ``(status, summary[, data])`` (status ``ok`` /
+    ``skipped`` / ``rejected``; a :class:`StepFailed` = ``failed``), then the result card (:func:`step_card`) and a row
+    ``{step, status, summary[, cause, command, output_tail]}`` appended to ``steps``. Returns True for ok / skipped.
+    Cancellation or a crash closes the card as failed (with ``ctx.cleanup_notes``) and propagates.
+
+    Example:
+        >>> import asyncio
+        >>> from agentic_humanoids.common.events import EventEmitter, MemorySink
+        >>> ctx, steps = BringupContext(EventEmitter(MemorySink(), "r"), {}, Path("r")), []
+        >>> async def fn(): return "ok", "fine"
+        >>> asyncio.run(run_step(ctx, steps, "h0_x", "home_x", "x", "a step", fn)), steps, ctx.em.sink.events[-1].summary
+        (True, [{'step': 'x', 'status': 'ok', 'summary': 'fine'}], 'PASS: fine')
+    """
+    em, cfg = ctx.em, ctx.cfg
+    em.emit("tool_call_start", call_id=cid, turn=0, skill=skill, tool_kind=tool_kind, args={"step": title})
+    t0, fail, data = time.time(), None, None
+    with step_scope(name):
+        log.info("step %s: %s", name, title)
+        try:
+            out = await fn()
+            status, summary = out[0], out[1]
+            data = out[2] if len(out) > 2 else None
+        except StepFailed as e:
+            status, summary, fail = "failed", e.cause, e
+            log.error("step %s FAILED: %s (command %s); last lines:\n  %s", name, e.cause, e.command, "\n  ".join(e.lines))
+        except BaseException as e:  # noqa: BLE001 - cancellation / a crash still closes the card, then propagates
+            cancelled = isinstance(e, asyncio.CancelledError)
+            cause = ("cancelled (run stopped)" if cancelled else f"{type(e).__name__}: {e}") + "".join(f"; {n}" for n in ctx.cleanup_notes)
+            log.error("step %s ended: %s", name, cause, exc_info=not cancelled)
+            step_card(em, cid, skill, "failed", cause, t0, run_name=ctx.run_name, tool_kind=tool_kind)
+            steps.append({"step": name, "status": "failed", "summary": cause})
+            raise
+        log.info("step %s: %s: %s", name, status, summary)
+    step_card(em, cid, skill, status, summary, t0, run_name=ctx.run_name, fail=fail, data=data, tail_lines=cfg.output_tail_lines,
+              tool_kind=tool_kind)  # fmt: skip
+    row = {"step": name, "status": status, "summary": summary}
+    if fail is not None:
+        row |= {"cause": fail.cause, "command": fail.command, "output_tail": fail.lines}
+    steps.append(row)
+    return status in ("ok", "skipped")
+
+
 async def run_bringup_steps(ctx: BringupContext, link: RobotLink | None, ask: Ask) -> dict[str, Any]:
     """Steps 2-4 of the module docstring (the read-only checklist runs before, in ``ui_run.py``).
 
@@ -392,32 +479,9 @@ async def run_bringup_steps(ctx: BringupContext, link: RobotLink | None, ask: As
     cfg, em, hosts, dry = ctx.cfg, ctx.em, ctx.hosts, ctx.dry_run
     steps: list[dict[str, Any]] = []
 
-    async def card(i: int, name: str, title: str, fn: Callable[[], Awaitable[tuple[str, str]]]) -> bool:
-        cid = f"b{i}_{name}"
-        em.emit("tool_call_start", call_id=cid, turn=0, skill=f"init_{name}", tool_kind="perception" if name == "locomotion" else "skill",
-                args={"step": title})  # fmt: skip
-        t0, fail = time.time(), None
-        with step_scope(name):
-            log.info("step %s: %s", name, title)
-            try:
-                status, summary = await fn()
-            except StepFailed as e:
-                status, summary, fail = "failed", e.cause, e
-                log.error("step %s FAILED: %s (command %s); last lines:\n  %s", name, e.cause, e.command, "\n  ".join(e.lines))
-            except BaseException as e:  # noqa: BLE001 - cancellation / a crash still closes the card, then propagates
-                cancelled = isinstance(e, asyncio.CancelledError)
-                cause = ("cancelled (run stopped)" if cancelled else f"{type(e).__name__}: {e}") + "".join(f"; {n}" for n in ctx.cleanup_notes)
-                log.error("step %s ended: %s", name, cause, exc_info=not cancelled)
-                step_card(em, cid, f"init_{name}", "failed", cause, t0, run_name=ctx.run_name)
-                steps.append({"step": name, "status": "failed", "summary": cause})
-                raise
-            log.info("step %s: %s: %s", name, status, summary)
-        step_card(em, cid, f"init_{name}", status, summary, t0, run_name=ctx.run_name, fail=fail, tail_lines=cfg.output_tail_lines)
-        row = {"step": name, "status": status, "summary": summary}
-        if fail is not None:
-            row |= {"cause": fail.cause, "command": fail.command, "output_tail": fail.lines}
-        steps.append(row)
-        return status in ("ok", "skipped")
+    async def card(i: int, name: str, title: str, fn: Callable[[], Awaitable[tuple[Any, ...]]]) -> bool:
+        return await run_step(ctx, steps, f"b{i}_{name}", f"init_{name}", name, title, fn,
+                              tool_kind="perception" if name == "locomotion" else "skill")  # fmt: skip
 
     async def locomotion() -> tuple[str, str]:
         if dry:
@@ -519,6 +583,18 @@ async def run_bringup_steps(ctx: BringupContext, link: RobotLink | None, ask: As
             return "rejected", f"stand rejected{': ' + note if note else ''}"
         return "ok", await stand(link, hosts, cfg)
 
+    async def hands_step() -> tuple[str, str, dict[str, Any]]:
+        if dry:
+            return "skipped", "dry run: a real run would now open both Inspire hands (all joints 1000)", {}
+        if ctx.open_hands is None:
+            return await hands_open_step(ctx)
+        ok, note = await ask("open_hands", {}, "Open both Inspire hands (all six joints to 1000 = fully open)", {
+            "moves_robot": True, "command": f"Modbus TCP angle_set {list(cfg.hand_open_angles)} on each configured hand",
+            "why": "the hands are never left closed from an earlier session"}, always=True)  # fmt: skip
+        if not ok:
+            return "rejected", f"open hands rejected{': ' + note if note else ''}", {}
+        return await hands_open_step(ctx)
+
     if not dry and not hosts.get("AH_ROBOT"):
         async def no_robot() -> tuple[str, str]:
             raise StepFailed("AH_ROBOT is not set in configs/real/hosts.env")
@@ -527,10 +603,11 @@ async def run_bringup_steps(ctx: BringupContext, link: RobotLink | None, ask: As
         return {"ok": False, "steps": steps}
     for i, (n, t, fn) in enumerate((("locomotion", "Unitree built-in locomotion released", locomotion),
                                     ("controller", "SONIC controller (WALK=1) running", controller),
-                                    ("stand", "stand under the policy", stand_step))):  # fmt: skip
+                                    ("stand", "stand under the policy", stand_step),
+                                    ("hands", "both Inspire hands open", hands_step))):  # fmt: skip
         if not await card(i, n, t, fn):
             break
-    return {"ok": all(s["status"] in ("ok", "skipped") for s in steps) and len(steps) == 3, "steps": steps}
+    return {"ok": all(s["status"] in ("ok", "skipped") for s in steps) and len(steps) == 4, "steps": steps}
 
 
 async def _soft_stop_on_failure(link: RobotLink, cfg: BringupConfig, *, timeout: float) -> str:

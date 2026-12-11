@@ -1058,13 +1058,20 @@ if (typeof document !== "undefined") (function page() {
       li.style.color = h.llm.error || h.llm.ok === false ? "#e03131" : "";
       li.classList.remove("hidden");
     }
-    const b = $("btn-mode"), ri = $("btn-reinit"), bu = $("btn-bringup"), ss = $("btn-softstop");
-    if (!h.real) { [b, ri, bu, ss].forEach(x => x.classList.add("hidden")); return; }
-    [b, ri, bu, ss].forEach(x => x.classList.remove("hidden"));
+    const b = $("btn-mode"), ri = $("btn-reinit"), bu = $("btn-bringup"), ss = $("btn-softstop"), hm = $("btn-home");
+    if (!h.real) { [b, ri, bu, ss, hm].forEach(x => x.classList.add("hidden")); return; }
+    [b, ri, bu, ss, hm].forEach(x => x.classList.remove("hidden"));
+    hm.disabled = !!h.busy || !!h.real.dry_run;  // Home moves the robot: real mode only, never during a run
+    hm.onclick = async () => {  // no browser confirm: the run's one approval card in the chat is the confirmation
+      const r = await fetch("/api/home", { method: "POST", headers: { "X-AH-UI": "1" } });
+      const body = await r.json();
+      if (!r.ok) { $("composer-error").textContent = body.error || ("home failed (" + r.status + ")"); return; }
+      stats.runs.push(body.job); await beginRun();
+    };
     bu.disabled = !!h.busy || !!h.real.dry_run;  // Init moves the robot: real mode only
     bu.title = h.real.dry_run ? "switch Mode to REAL ROBOT first" : bu.title;
     bu.onclick = async () => {
-      if (!confirm("Init the robot?\n\nChecks first, then each of these asks for Approve in the chat:\n1. release Unitree built-in locomotion (the robot goes LIMP: it must hang on the gantry)\n2. start the SONIC controller (robot ramps to standing over 3 s)\n3. stand under the policy\n\nE-stop in hand?")) return;
+      if (!confirm("Init the robot?\n\nChecks first, then each of these asks for Approve in the chat:\n1. release Unitree built-in locomotion (the robot goes LIMP: it must hang on the gantry)\n2. start the SONIC controller (robot ramps to standing over 3 s)\n3. stand under the policy\n4. open both hands\n\nE-stop in hand?")) return;
       const r = await fetch("/api/bringup", { method: "POST", headers: { "X-AH-UI": "1" } });
       const body = await r.json();
       if (!r.ok) { $("composer-error").textContent = body.error || ("init failed (" + r.status + ")"); return; }

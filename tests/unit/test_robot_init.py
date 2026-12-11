@@ -170,7 +170,7 @@ def test_full_bringup_order_releases_starts_and_stands(tmp_path: Path) -> None:
     link = FakeRobotLink()
     ask, asked = asker({}, link)
     r = asyncio.run(run_bringup_steps(ctx(tmp_path), link, ask))  # type: ignore[arg-type]
-    assert statuses(r) == [("locomotion", "ok"), ("controller", "ok"), ("stand", "ok")] and r["ok"], r
+    assert statuses(r) == [("locomotion", "ok"), ("controller", "ok"), ("stand", "ok"), ("hands", "skipped")] and r["ok"], r
     assert [(t, a) for t, a, _ in asked] == [("release_builtin_locomotion", True), ("start_sonic_controller", True), ("stand", True)]
     order = []
     for c in link.sent:
@@ -186,7 +186,7 @@ def test_full_bringup_order_releases_starts_and_stands(tmp_path: Path) -> None:
     assert (tmp_path / "controller.log").read_text().endswith("controller log tail\n")
     evs = events(tmp_path)
     assert all(e["tool_kind"] in ("skill", "perception") for e in evs if e["kind"] == "tool_call_start")
-    assert [e["summary"].split(":")[0] for e in evs if e["kind"] == "tool_call_result"] == ["PASS", "PASS", "PASS"]
+    assert [e["summary"].split(":")[0] for e in evs if e["kind"] == "tool_call_result"] == ["PASS", "PASS", "PASS", "SKIPPED"]
 
 
 def test_already_released_and_running_only_asks_to_stand(tmp_path: Path) -> None:
@@ -273,7 +273,7 @@ def test_a_warning_line_before_the_prompt_is_not_a_failure(tmp_path: Path) -> No
     link = FakeRobotLink(loco="", controller="warn")
     ask, _ = asker({}, link)
     r = asyncio.run(run_bringup_steps(ctx(tmp_path), link, ask))  # type: ignore[arg-type]
-    assert statuses(r) == [("locomotion", "ok"), ("controller", "ok"), ("stand", "ok")], r
+    assert statuses(r) == [("locomotion", "ok"), ("controller", "ok"), ("stand", "ok"), ("hands", "skipped")], r
     assert "tmux send-keys -t ah_sonic C-c" not in link.sent
 
 

@@ -285,6 +285,13 @@ real:                       # --real (live real-G1 page; python -m agentic_human
     stand_timeout_s: 30.0   #   sonic_planner.py start
     zmq_port_default: 5556  #   when hosts.env has no AH_ROBOT_ZMQ_PORT
     soft_stop_timeout_s: 10.0
+    home_stand_timeout_s: 30.0   # Home / Init: sonic_planner.py release && sonic_planner.py idle (stand straight, IDLE mode 0)
+    standing_height_m: 0.789     #   SONIC planner default body height (shown next to the measured pelvis height)
+    hand_open_angles: [1000, 1000, 1000, 1000, 1000, 1000]   # both Inspire hands open (= hand_task.sh move --pose open)
+    hand_open_tol: 50       #   a joint within this of its target counts as open
+    hand_open_timeout_s: 3.0     # settle wait per hand
+    hand_open_poll_s: 0.05
+    hand_connect_timeout_s: 1.5  # Modbus TCP connect / read timeout per hand
     cancel_cleanup_s: 5.0   #   Stop: clean-up budget (soft stop of a controller this run started, log copy); < real.stop_grace_s
     check_timeout_s: 30.0   #   read-only checks run concurrently; default timeout per check, overrides below
     check_timeouts: {network: 10.0, head_camera: 30.0, lowstate: 90.0, hands: 30.0, perception: 200.0, generation: 300.0, controller: 20.0, locomotion: 25.0}

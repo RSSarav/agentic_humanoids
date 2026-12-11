@@ -47,7 +47,9 @@ messages, and the cameras stream as MJPEG from the frames the run video writes. 
                           run from memory, another run folder (strict name check, inside the runs folder) from its files
                           (bounded by ``plan``); ``?until_seq=N``: as it stood at event N (replay); 400 bad name,
                           404 no such run folder. Any mode
-``POST /api/bringup``     real: the Init button (checks, release built-in locomotion, SONIC controller, stand)
+``POST /api/bringup``     real: the Init button (checks, release built-in locomotion, SONIC controller, stand, hands open)
+``POST /api/home``        real: the Home button: ONE approval card, then stand straight (``sonic_planner.py release &&
+                          idle``) and open both Inspire hands (``real.robot_home``); 409 while a run is active
 ``POST /api/soft_stop``   real: Ctrl-C into the controller's tmux session (async ssh, bounded; works during a run)
 ``GET /real/camera.mjpg`` with a head camera (``--real``): the robot head camera as MJPEG at ``real.camera_fps``,
                           continuously, independent of the run (``real.head_camera``)
@@ -811,6 +813,17 @@ def create_app(run_dir: str | Path | None = None, cfg: UIConfig | None = None, *
                     return JSONResponse({"error": "missing X-AH-UI header"}, status_code=403)
                 return await harness_call(harness.start, "Init: bring the robot up (checks, release locomotion, controller, stand)",
                                           None, action="bringup")  # fmt: skip
+
+            @app.post("/api/home")
+            async def api_home(x_ah_ui: str | None = Header(None)) -> JSONResponse:  # noqa: B008
+                """The header's Home button: the robot's default position (``real.robot_home``: controller check, ONE
+                approval card in the chat, then stand straight at the planner's default height and open both hands).
+                Refused (409) while a run is active; Init need not be re-run (the run checks the controller is up)."""
+                if x_ah_ui != "1":
+                    return JSONResponse({"error": "missing X-AH-UI header"}, status_code=403)
+                if harness.busy:
+                    return JSONResponse({"error": "a run is active: Home waits until it ends (stop it or wait)"}, status_code=409)
+                return await harness_call(harness.start, "Home: stand straight + open both hands", None, action="home")
 
             @app.post("/api/soft_stop")
             async def api_soft_stop(x_ah_ui: str | None = Header(None)) -> JSONResponse:  # noqa: B008

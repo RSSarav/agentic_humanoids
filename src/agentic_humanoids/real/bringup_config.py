@@ -54,6 +54,13 @@ class BringupConfig(AHModel):
     Steps: ``release_tries`` / ``release_timeout_s`` (built-in locomotion release), ``stand_timeout_s``,
     ``zmq_port_default`` (``AH_ROBOT_ZMQ_PORT`` when hosts.env has none), ``soft_stop_timeout_s``.
 
+    Home button and Init's last step (``real.robot_home``, ``real.hand_open``): ``home_stand_timeout_s`` (``sonic_planner.py
+    release && sonic_planner.py idle``), ``standing_height_m`` (the SONIC planner's default body height IDLE stands at;
+    shown on the card next to the measured pelvis height; same value as ``configs/taskloop_motion.yaml``
+    ``walk.squat.standing_height_m``), ``hand_open_angles`` (the six Inspire joints, 1000 = open: ``hand_task.sh move
+    --pose open``), ``hand_open_tol`` (a joint within this of its target counts as open), ``hand_open_timeout_s`` and
+    ``hand_open_poll_s`` (settle wait per hand), ``hand_connect_timeout_s`` (Modbus TCP connect / read timeout).
+
     Read-only checks: ``check_timeout_s`` (default) and ``check_timeouts`` (per check), ``ping_timeout_s``,
     ``rs_wait_s`` (rs_stream_server start), ``models_wait_s`` / ``models_poll_s`` (perception models loading).
 
@@ -91,6 +98,13 @@ class BringupConfig(AHModel):
     stand_timeout_s: float = Field(default=30.0, gt=0.0, allow_inf_nan=False)
     zmq_port_default: int = Field(default=5556, ge=1, le=65535)
     soft_stop_timeout_s: float = Field(default=10.0, gt=0.0, allow_inf_nan=False)
+    home_stand_timeout_s: float = Field(default=30.0, gt=0.0, allow_inf_nan=False)
+    standing_height_m: float = Field(default=0.789, gt=0.0, allow_inf_nan=False)
+    hand_open_angles: list[int] = Field(default_factory=lambda: [1000] * 6, min_length=6, max_length=6)
+    hand_open_tol: int = Field(default=50, ge=0, le=1000)
+    hand_open_timeout_s: float = Field(default=3.0, gt=0.0, allow_inf_nan=False)
+    hand_open_poll_s: float = Field(default=0.05, gt=0.0, allow_inf_nan=False)
+    hand_connect_timeout_s: float = Field(default=1.5, gt=0.0, allow_inf_nan=False)
     cancel_cleanup_s: float = Field(default=5.0, gt=0.0, allow_inf_nan=False)
 
     check_timeout_s: float = Field(default=30.0, gt=0.0, allow_inf_nan=False)
@@ -114,6 +128,13 @@ class BringupConfig(AHModel):
     def _session_name(cls, v: str) -> str:
         if not _SESSION_RE.match(v):
             raise ValueError(f"tmux_session must match {_SESSION_RE.pattern}, got {v!r}")
+        return v
+
+    @field_validator("hand_open_angles")
+    @classmethod
+    def _angles(cls, v: list[int]) -> list[int]:
+        if any(not 0 <= a <= 1000 for a in v):
+            raise ValueError(f"hand_open_angles must be in 0..1000, got {v}")
         return v
 
     @field_validator("check_timeouts")
