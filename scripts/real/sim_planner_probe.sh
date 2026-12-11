@@ -11,7 +11,8 @@
 #          reference_dir: any exported reference folder for the deploy to load (not played); default
 #          $AH_SONIC_DEPLOY_DIR/reference/example/
 # Turns:   AH_PROBE_TOL (deg, default 6), AH_PROBE_MAXCORR (re-aims, default 1)
-# Steps:   AH_PROBE_STEPS (default "turn:30 turn:-60 walk:0.3 squat:0.60 hold:6 release turn:45 idle")
+# Steps:   AH_PROBE_STEPS (default "turn:30 turn:-60 walk:0.3 squat:0.60 hold:6 release turn:45 idle");
+#          walk:<dx> forward, walkxy:<dx>,<dy> any direction (robot frame, + left)
 # Needs:   AH_SONIC_DEPLOY_DIR AH_DEPLOY_ENV_SH AH_GR00T_WBC_DIR AH_SIM_PY AH_SIM_CORES AH_PY (env or configs/real/hosts.env)
 # Output:  <out_dir>/{sim.log,deploy.log,planner.log,steps.tsv,step_*.json,probe.json}; last line "PROBE DONE".
 set -uo pipefail
@@ -65,6 +66,8 @@ for st in $STEPS; do
     turn)    printf '{"kind":"turn","turn_deg":%s,"mode":0,"heartbeat_hz":20,"step_deg":30,"closed_loop":{"tol_deg":%s,"settle_s":1.0,"still_deg_s":3,"step_max_s":5,"min_correction_deg":6,"max_corrections":%s}}\n' "$arg" "${AH_PROBE_TOL:-6}" "${AH_PROBE_MAXCORR:-1}" > "$j"
              "${PL[@]}" walk "$j" --port "$ZP" "${ODOM[@]}" --log "$L/step_${k}_log.json" >> "$L/planner.log" 2>&1 ;;
     walk)    PYTHONPATH="$REPO/src" "$AH_PY" -c "import json,sys; from agentic_humanoids.orchestrator.walk import load_walk_config, plan_walk; c=load_walk_config(); g=c.goal_xy_m; json.dump(plan_walk([g[0]+float(sys.argv[1]), g[1], 0.0], c), open(sys.argv[2],'w'))" "$arg" "$j"
+             "${PL[@]}" walk "$j" --port "$ZP" "${ODOM[@]}" --log "$L/step_${k}_log.json" >> "$L/planner.log" 2>&1 ;;
+    walkxy)  PYTHONPATH="$REPO/src" "$AH_PY" -c "import json,sys; from agentic_humanoids.orchestrator.walk import load_walk_config, plan_walk; c=load_walk_config(); g=c.goal_xy_m; dx,dy=map(float,sys.argv[1].split(',')); json.dump(plan_walk([g[0]+dx, g[1]+dy, 0.0], c), open(sys.argv[2],'w'))" "$arg" "$j"
              "${PL[@]}" walk "$j" --port "$ZP" "${ODOM[@]}" --log "$L/step_${k}_log.json" >> "$L/planner.log" 2>&1 ;;
     squat)   printf '{"kind":"posture","posture":"squat","height_m":%s,"mode":4,"transition_s":3.0,"hold_max_s":120,"heartbeat_hz":20}\n' "$arg" > "$j"
              "${PL[@]}" walk "$j" --port "$ZP" "${ODOM[@]}" --log "$L/step_${k}_log.json" >> "$L/planner.log" 2>&1 ;;
