@@ -206,8 +206,18 @@ def test_future_frame_moving_robot_and_read_timeouts_are_refused() -> None:
     pc = pc.model_copy(update={"state": pc.state.model_copy(update={"read_timeout_s": 0.05, "hands_timeout_s": 0.05})})
     with pytest.raises(RuntimeError, match="lowstate read timed out"):
         run(LowstateReader(hang, pcfg=pc).read())
-    with pytest.raises(RuntimeError, match="hand sensor read timed out"):
-        run(LowstateReader(lambda: {"q": np.zeros(29), "imu_rpy": [0, 0, 0]}, hands=hang, pcfg=pc).read())
+    # a hung or faulted hand read degrades the state (hands unknown), never the joints / IMU the camera pose needs
+    hr = LowstateReader(lambda: {"q": np.zeros(29), "imu_rpy": [0, 0, 0]}, hands=hang, pcfg=pc)
+    s = run(hr.read())
+    assert s.hand_force_n == {} and s.hand_angles == {} and len(s.q) == 29
+    assert "hand sensor read timed out" in hr.last_hands_error and "hands unknown" in s.source
+
+    def fault():
+        raise RuntimeError("hand sensors SENSOR_FAULT")
+
+    fr = LowstateReader(lambda: {"q": np.zeros(29), "imu_rpy": [0, 0, 0]}, hands=fault, pcfg=pc)
+    s = run(fr.read())
+    assert s.hand_force_n == {} and "SENSOR_FAULT" in fr.last_hands_error and s.palm_rb["right"] is not None
     p = LivePerceiver(LocalPerception(lambda: f, grounder_for("hsv")), LowstateReader(hang, pcfg=pc), clock=lambda: NOW)
     assert "timed out" in run(p.locate_rb("red box")).reason
     g, res = run(PalmVerifier(LowstateReader(hang, pcfg=pc), FakePerceiver()).verify("right", phrase="cup"))

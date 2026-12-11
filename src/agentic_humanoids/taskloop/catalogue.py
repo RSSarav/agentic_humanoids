@@ -129,8 +129,9 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
              "Read the head LiDAR (read-only, any time): the walk corridor straight ahead in robot_base - distance to the "
              "nearest surface and to a table edge (and its top height), obstacles in the corridor, the floor height "
              "check. Use it before and after walking toward a table: the walk step also reports its LiDAR-measured "
-             "displacement.",
-             _obj({"reason": _STR}, []), plan_node=False),
+             "displacement. Also a read-only plan node (no motion): it never blocks the plan (no LiDAR in the run, or "
+             "a failed read, skips the node with the reason).",
+             _obj({"reason": _STR}, [])),
     ToolSpec("ask_user",
              "Ask the user (ambiguous or low-confidence perception, not found after exploring, repeated failures). "
              "Prefer asking to guessing.",

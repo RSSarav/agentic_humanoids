@@ -251,7 +251,7 @@ def test_loop_lidar_tool_is_read_only_and_offered_only_with_a_lidar(tmp_path):
     from agentic_humanoids.taskloop.catalogue import TOOLS
     from agentic_humanoids.taskloop.loop import LoopDeps, TaskLoop
 
-    assert not TOOLS["lidar"].moves_robot and not TOOLS["lidar"].plan_node
+    assert not TOOLS["lidar"].moves_robot and TOOLS["lidar"].plan_node  # a read-only plan node (sensor, no motion)
     ex = fakes.FakeExecutor()
     brain = ScriptedBrain([{"tool": "lidar", "args": {"reason": "how far is the table"}}, {"tool": "report_infeasible", "args": {"reason": "test"}}])
     deps = LoopDeps(fakes.FakePerceiver(), fakes.FakeStateReader(), fakes.FakeMotionGenerator(), ex, fakes.FakeHandActuator(),

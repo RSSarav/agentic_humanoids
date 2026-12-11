@@ -20,7 +20,7 @@ the fakes.
 |---|---|
 | `config.py` | `PerceiveConfig` = `configs/taskloop_perceive.yaml` (shared numbers stay in `configs/taskloop.yaml`) |
 | `kinematics.py` | `BaseKinematics`: pelvis from the IMU roll / pitch + leg FK (soles at z = 0), head camera = torso FK x D435 mount (`hse_mount_override`, 47.6 deg), palm = wrist yaw link x Inspire `palm_centre_m` |
-| `state.py` | `LowstateReader` (StateReader); sources `capture_lowstate_source` (read-only `g1_task.sh capture-lowstate`), `npz_lowstate_source`, `hands_from_suite` (sensors registry) |
+| `state.py` | `LowstateReader` (StateReader); sources `capture_lowstate_source` (read-only `g1_task.sh capture-lowstate`), `npz_lowstate_source`, `hands_from_suite` (sensors registry). A hand-sensor timeout or fault never fails the read: joints + IMU (all the camera pose needs) are returned, hands are left unknown (empty, never stale), the reason is in `last_hands_error` and the state's `source`, and a warning is logged |
 | `locate.py` | `LivePerceiver` (Perceiver): `locate_rb`, `hypotheses`, `visual_diff`; `measure_object` (extents + centre), `frame_time` |
 | `vlm_locate.py` | `ClaudeBoxLocator` (locate method `claude`: Claude's own box on the frame, strict JSON `VLM_BOX_SCHEMA`, labelled pixel grid), `parse_box_reply` (code checks / scales the box, label -> score), `box_iou` |
 | `hypotheses.py` | `ClaudeHypothesisRanker` (LLM backend: image on the first look, text after), `parse_hypotheses` (code enforces the move bounds) |

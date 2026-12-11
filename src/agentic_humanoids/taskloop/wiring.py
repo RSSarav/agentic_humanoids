@@ -191,10 +191,13 @@ def state_sources(w: WiringContext) -> tuple[Any, Any, str]:
     hands = None
     if io.hand_sensors:
         from agentic_humanoids.perception.sensors import SensorSuite
-        from agentic_humanoids.perception.sensors.real import real_sensor_context
+        from agentic_humanoids.perception.sensors.real import inspire_hands, real_sensor_context
+        from agentic_humanoids.taskloop.hands import gripper_cfg
         from agentic_humanoids.taskloop.perceive.state import hands_from_suite
 
-        hands = hands_from_suite(SensorSuite(real_sensor_context(None, hands=True, camera_stream=False)))
+        # the profile's AH_HAND_LEFT / AH_HAND_RIGHT, as the hand actuator (a sim profile's hands are on 127.0.0.1)
+        hand_io = inspire_hands(gripper_cfg(dict(w.hosts) or None))
+        hands = hands_from_suite(SensorSuite(real_sensor_context(None, hands=hand_io, camera_stream=False)))
     if io.lowstate == "stream":
         from agentic_humanoids.real.lowstate_stream import LowstateStream, stream_command
 

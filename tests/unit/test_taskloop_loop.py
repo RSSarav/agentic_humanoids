@@ -53,13 +53,14 @@ class PalmByCards:
         return RobotStateObs(stamp=0.0, q=[0.0] * 29, palm_rb={"right": (x, -0.10, 0.80), "left": (0.3, 0.2, 0.9)})
 
 
-def run_loop(tmp_path: Path, script: list, *, perceiver=None, xs=(0.3, PRE_X), ex=None, gen=None, asker=None, lcfg=None, sink=None):
+def run_loop(tmp_path: Path, script: list, *, perceiver=None, xs=(0.3, PRE_X), ex=None, gen=None, asker=None, lcfg=None, sink=None,
+             lidar=None):
     ex = ex or fakes.FakeExecutor()
     gen = gen or fakes.FakeMotionGenerator()
     per = perceiver or fakes.FakePerceiver({"bottle": [BOTTLE]})
     asker = asker or fakes.FakeUserAsker()
     brain = ScriptedBrain(script)
-    deps = LoopDeps(per, PalmByCards(ex, list(xs)), gen, ex, fakes.FakeHandActuator(), asker, brain)
+    deps = LoopDeps(per, PalmByCards(ex, list(xs)), gen, ex, fakes.FakeHandActuator(), asker, brain, lidar=lidar)
     ev = LoopEvents(EventEmitter(sink, "r", strict=True), tmp_path) if sink is not None else None
     loop = TaskLoop(deps, tmp_path, lcfg=lcfg, events=ev, wall=lambda: 0.5)
     out = asyncio.run(loop.run("reach the bottle"))
@@ -253,6 +254,37 @@ def test_auto_advance_runs_complete_nodes_without_claude(tmp_path):
     lc = LoopConfig.model_validate({"turns": {"auto_advance": True}})
     out, loop, brain, ex, gen, _ = run_loop(tmp_path, [plan(FIND, REACH_NODE, END), CALL("done")], xs=[PRE_X], lcfg=lc)
     assert out.status == "done" and len(brain.prompts) == 2 and out.motions == 1
+
+
+class FakeLidar:
+    def __init__(self) -> None:
+        self.reads = 0
+
+    async def read(self) -> dict:
+        self.reads += 1
+        return {"ok": True, "text": "corridor clear for 2.0 m"}
+
+
+SCAN = {"id": "scan", "tool": "lidar", "inputs": {"reason": "check the corridor"}}
+
+
+def test_lidar_is_a_read_only_plan_node(tmp_path):
+    # the static check (R1) accepts it: the robot hit NOT_A_NODE_TOOL for a lidar node
+    from agentic_humanoids.taskloop.graph import TaskGraph, static_check
+    from agentic_humanoids.taskloop.interfaces import SubtaskNode
+
+    g = TaskGraph(task="t", nodes=[SubtaskNode.model_validate(n) for n in (SCAN, FIND, REACH_NODE, END)])
+    assert static_check(g) == []
+    lc = LoopConfig.model_validate({"turns": {"auto_advance": True}})
+    lid = FakeLidar()
+    out, loop, brain, ex, gen, _ = run_loop(tmp_path, [plan(SCAN, FIND, REACH_NODE, END), CALL("done")], xs=[PRE_X], lcfg=lc, lidar=lid)
+    assert out.status == "done" and loop.status["scan"] == "passed" and lid.reads == 1 and out.motions == 1
+
+
+def test_lidar_node_without_a_lidar_is_skipped_not_blocking(tmp_path):
+    lc = LoopConfig.model_validate({"turns": {"auto_advance": True}})
+    out, loop, *_ = run_loop(tmp_path, [plan(SCAN, FIND, REACH_NODE, END), CALL("done")], xs=[PRE_X], lcfg=lc)
+    assert out.status == "done" and loop.status["scan"] == "skipped"
 
 
 # ------------------------------------------------------------------------------------------------ Claude protocol

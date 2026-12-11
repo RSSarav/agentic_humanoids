@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import logging
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -37,6 +38,8 @@ import numpy as np
 
 from agentic_humanoids.taskloop.interfaces import RobotStateObs
 from agentic_humanoids.taskloop.perceive.config import PerceiveConfig
+
+log = logging.getLogger(__name__)
 from agentic_humanoids.taskloop.perceive.kinematics import BaseKinematics, camera_config, quat_to_rpy
 
 __all__ = ["LowstateReader", "capture_lowstate_source", "npz_lowstate_source", "hands_from_suite", "call_source",
@@ -89,6 +92,7 @@ class LowstateReader:
         self.cam_cfg = camera_config(c.mount, c.pitch_correction_deg, c.mount_offset_m)
         self.last_kinematics: BaseKinematics | None = None
         self.last_pelvis_height_m: float | None = None
+        self.last_hands_error: str | None = None
 
     def kinematics(self, s: RobotStateObs) -> BaseKinematics:
         """FK of a state (``robot_base``), with this reader's camera mount and palm definition.
@@ -101,7 +105,10 @@ class LowstateReader:
 
     async def read(self) -> RobotStateObs:
         """One snapshot: joints + IMU (+ hands), palms by FK. Each source read is bounded by ``state.read_timeout_s`` /
-        ``state.hands_timeout_s``; a timeout raises ``RuntimeError`` (callers report it as not found / refused).
+        ``state.hands_timeout_s``; a lowstate timeout raises ``RuntimeError`` (callers report it as not found /
+        refused). A hand sensor fault or timeout does NOT: the camera pose and palms need only joints + IMU, so the
+        hands are left unknown (empty ``hand_force_n`` / ``hand_angles``, never stale values), the reason is kept in
+        ``last_hands_error`` and appended to ``source``, and a warning is logged.
 
         Example: see the module docstring.
         """
@@ -117,17 +124,24 @@ class LowstateReader:
         stamp = float(st) if isinstance(st, (int, float)) else stamp
         hf: dict[str, list[float]] = {}
         ha: dict[str, list[float]] = {}
+        source = str(d.get("source", self.source))
         if self.hands is not None:
             try:
                 h = await asyncio.wait_for(call_source(self.hands), timeout=sc.hands_timeout_s)
+                hf = {k: [float(x) for x in v] for k, v in (h.get("force_n") or {}).items()}
+                ha = {k: [float(x) for x in v] for k, v in (h.get("angles") or {}).items()}
+                self.last_hands_error = None
             except asyncio.TimeoutError:
-                raise RuntimeError(f"hand sensor read timed out after {sc.hands_timeout_s:g} s (state.hands_timeout_s)") from None
-            hf = {k: [float(x) for x in v] for k, v in (h.get("force_n") or {}).items()}
-            ha = {k: [float(x) for x in v] for k, v in (h.get("angles") or {}).items()}
+                self.last_hands_error = f"hand sensor read timed out after {sc.hands_timeout_s:g} s (state.hands_timeout_s)"
+            except Exception as e:  # noqa: BLE001 - a hand fault degrades the state, never the joints / camera pose
+                self.last_hands_error = f"hand sensors unavailable: {type(e).__name__}: {e}"[:200]
+            if self.last_hands_error:
+                log.warning("state: hands unknown (%s); joints + IMU read", self.last_hands_error)
+                source += f"; hands unknown ({self.last_hands_error})"
         s = RobotStateObs(stamp=stamp, q=q, dq=None if d.get("dq") is None else [float(v) for v in np.asarray(d["dq"]).reshape(-1)],
                           base_pos_w=tuple(float(v) for v in d.get("base_pos_w", (0.0, 0.0, 0.0))),  # type: ignore[arg-type]
                           base_yaw_rad=float(d.get("base_yaw_rad", rpy[2])), imu_rpy_rad=rpy,
-                          hand_force_n=hf, hand_angles=ha, source=str(d.get("source", self.source)))  # fmt: skip
+                          hand_force_n=hf, hand_angles=ha, source=source)  # fmt: skip
         k = self.kinematics(s)
         self.last_kinematics, self.last_pelvis_height_m = k, round(k.pelvis_height_m, 3)
         return s.model_copy(update={"palm_rb": {"left": k.palm("left"), "right": k.palm("right")}})

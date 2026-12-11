@@ -206,7 +206,8 @@ class TaskLoop:
         sense = ["lidar"] if self.d.lidar is not None else []  # read-only sensing, any time (not during an escalation)
         if self.graph is None:
             return list(_ALWAYS) + sense
-        return ([node.tool] if node is not None else ["done"]) + [t for t in _ALWAYS if node is None or t != node.tool] + sense
+        out = ([node.tool] if node is not None else ["done"]) + [t for t in _ALWAYS if node is None or t != node.tool] + sense
+        return list(dict.fromkeys(out))  # a lidar node: offered once
 
     # ------------------------------------------------------------------ Claude
     def _graph_text(self) -> str:
@@ -280,8 +281,8 @@ class TaskLoop:
             return self._invalid(f"{name} refused: {self.forced[1]}; allowed now: {', '.join(self.forced[0])}")
         if name == "plan_graph":
             return await self._plan(call)
-        if name == "lidar":
-            return await self._lidar(call)
+        if name == "lidar":  # read-only, any time; also completes the current node when that node is a lidar read
+            return await self._lidar(call, node if node is not None and node.tool == "lidar" else None)
         if name in ("ask_user", "report_infeasible"):
             issues = validate_tool_call(name, call.args)
             if issues:
@@ -354,17 +355,27 @@ class TaskLoop:
         self.invalid = 0
         return None
 
-    async def _lidar(self, call: ToolCall) -> LoopOutcome | None:
+    async def _lidar(self, call: ToolCall, node: SubtaskNode | None = None) -> LoopOutcome | None:
+        """The read-only ``lidar`` tool. As a plan node (``node``) it never blocks the plan: a read passes the node,
+        no LiDAR in the run or a failed read skips it with the reason (the robot did not move either way)."""
         issues = validate_tool_call("lidar", call.args)
         if issues:
             return self._invalid("; ".join(issues))
-        if self.d.lidar is None:
+        if self.d.lidar is None and node is None:
             return self._invalid("lidar refused: no LiDAR in this run (dry run, or robot_io.lidar false)")
         self.invalid = 0
         cid = self.ev.tool_start(self.turn, "lidar", call.args)
-        r = await self.d.lidar.read()
-        self.ev.tool_result(cid, self.turn, "lidar", bool(r["ok"]), r["text"], r.get("error_code"))
-        self._feedback("lidar", "lidar", bool(r["ok"]), "LiDAR: " + r["text"])
+        if self.d.lidar is None:
+            r = {"ok": False, "text": "no LiDAR in this run (dry run, sim, or robot_io.lidar false)", "error_code": "SENSOR_UNAVAILABLE"}
+        else:
+            r = await self.d.lidar.read()
+        ok = bool(r["ok"])
+        self.ev.tool_result(cid, self.turn, "lidar", ok, r["text"], r.get("error_code"))
+        if node is not None:
+            self.status[node.id] = "passed" if ok else "skipped"
+            self._feedback(node.id, "lidar", True, ("LiDAR: " if ok else "LiDAR node skipped (read-only, the plan goes on): ") + r["text"])
+        else:
+            self._feedback("lidar", "lidar", ok, "LiDAR: " + r["text"])
         return None
 
     async def _ask_user(self, call: ToolCall) -> LoopOutcome | None:

@@ -314,9 +314,11 @@ async def run_init_checks(c, link=None, logs=None, close: bool = True) -> int:
     def hand_cards():
         from agentic_humanoids.orchestrator.sensor_calls import reading_sensor_call
         from agentic_humanoids.perception.sensors import SensorSuite
-        from agentic_humanoids.perception.sensors.real import real_sensor_context
+        from agentic_humanoids.perception.sensors.real import inspire_hands, real_sensor_context
+        from agentic_humanoids.taskloop.hands import gripper_cfg
 
-        suite = SensorSuite(real_sensor_context(None, hands=True, cfg=c.cfg, camera_stream=False))
+        hand_io = inspire_hands(gripper_cfg(dict(c.hosts)))  # the profile's AH_HAND_LEFT / AH_HAND_RIGHT
+        suite = SensorSuite(real_sensor_context(None, hands=hand_io, cfg=c.cfg, camera_stream=False))
         return [reading_sensor_call(suite.read(n), f"read_{n}", c.run_dir) for n in ("hand_angles", "hand_force")]
 
     async def lowstate_cards():
