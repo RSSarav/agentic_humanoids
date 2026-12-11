@@ -9,7 +9,7 @@ zmq_manager has no "]" key: control starts with the 'command' topic, the walking
                      With --odom-iface: closed loop. Leg odometry from rt/lowstate (leg_odometry.py) measures the
                      walked distance; the planner is steered toward the target and stopped there (timed fallback if
                      no lowstate arrives). Needs unitree_sdk2py (+ CYCLONEDDS_HOME), as capture_lowstate.py.
-                     A plan with "kind": "turn" turns in place (IDLE, facing rotated; closed loop on the IMU yaw from
+                     A plan with "kind": "turn" turns in place (IDLE, facing in <= 30 deg steps; closed loop on the IMU yaw from
                      rt/lowstate with --odom-iface); "kind": "posture" squats to a body height (SONIC's IDEL_SQUAT mode,
                      height 0.2-0.8 m) and leaves a detached `hold` process sending it (zmq_manager returns to IDLE 1 s
                      after the last planner message), or stands back up ("posture": "stand").
@@ -307,53 +307,69 @@ def _send_for(sock, msg_fn, seconds, hz):
 
 
 def turn_in_place(sock, plan, hz, odom, st, log=None):
-    """Turn ``plan["turn_deg"]`` (+ left) in place: IDLE with the facing ramped at ``rate_deg_s`` toward the target;
-    with lowstate, closed loop on the IMU yaw (stop when within ``tol_deg`` and still, else up to ``max_corrections``
-    re-aims by the measured error). Saves the new facing; returns the number of messages sent."""
+    """Turn ``plan["turn_deg"]`` (+ left) in place the way SONIC's own keyboard does: the facing jumps in discrete
+    steps of at most ``step_deg`` (30, one replan each; a continuously ramped facing replans every message and made
+    the robot fall in the sim), each held until the IMU yaw is still (``still_deg_s`` for ``settle_s``) or
+    ``step_max_s``. With lowstate, then at most ``max_corrections`` extra steps by the measured error when it exceeds
+    ``tol_deg`` (and ``min_correction_deg``). Saves the facing; returns the number of messages sent."""
     th = float(plan["turn_deg"])
     cl = plan.get("closed_loop") or {}
     mode = int(plan.get("mode", 0))
-    rate = max(1.0, float(plan.get("rate_deg_s", 30.0)))
-    tol, settle_s = float(cl.get("tol_deg", 3.0)), float(cl.get("settle_s", 1.0))
+    step_deg = max(1.0, float(plan.get("step_deg", 30.0)))
+    tol, settle_s = float(cl.get("tol_deg", 6.0)), float(cl.get("settle_s", 1.0))
+    still = float(cl.get("still_deg_s", 3.0))
+    step_max_s = float(cl.get("step_max_s", 5.0))
+    min_corr = float(cl.get("min_correction_deg", 6.0))
     f0 = float(st.get("facing_deg") or 0.0)
     live = odom is not None and odom.wait()
     yaw0 = odom.yaw()[0] if live else None
-    n, f_from, f_cmd, trace, stops = 0, f0, f0 + th, [], []
-    t00 = time.monotonic()
-    for c in range(int(cl.get("max_corrections", 2)) + 1):
-        ramp_s = abs(f_cmd - f_from) / rate
-        max_s = ramp_s + settle_s + float(cl.get("extra_s", 4.0))
-        t0, still_since, last = time.monotonic(), None, None
+    n, trace, stops, t00 = 0, [], [], time.monotonic()
+
+    def hold_facing(a):
+        nonlocal n
+        msg = planner_message(mode, [0.0, 0.0, 0.0], facing_vec(a), -1.0, rotate=False)
+        t0, still_since, prev = time.monotonic(), None, None
         while True:
-            t = time.monotonic() - t0
-            a = f_from + (f_cmd - f_from) * min(1.0, t / ramp_s if ramp_s > 0 else 1.0)
-            sock.send(planner_message(mode, [0.0, 0.0, 0.0], facing_vec(a), -1.0, rotate=False))
+            sock.send(msg)
             n += 1
             time.sleep(1.0 / hz)
+            t = time.monotonic() - t0
             if not live:
-                if t >= ramp_s + settle_s:
-                    break
+                if t >= step_max_s:
+                    return
                 continue
             turned = wrap_deg(odom.yaw()[0] - yaw0)
             trace.append([round(time.monotonic() - t00, 3), round(a, 2), round(turned, 2)])
-            moving = last is not None and abs(turned - last) * hz > 2.0
-            last = turned
-            if t >= ramp_s and abs(th - turned) <= tol and not moving:
+            rate = abs(wrap_deg(turned - prev)) * hz if prev is not None else 1e9
+            prev = turned
+            if t > 0.5 and rate < still:
                 still_since = still_since or time.monotonic()
                 if time.monotonic() - still_since >= settle_s:
-                    break
+                    return
             else:
                 still_since = None
-            if t >= max_s:
-                break
-        if not live:
-            break
+            if t >= step_max_s:
+                return
+
+    def go(start, delta):
+        k = max(1, int(math.ceil(abs(delta) / step_deg - 1e-9)))
+        for i in range(1, k + 1):
+            hold_facing(start + delta * i / k)
+        return start + delta
+
+    f_cmd = go(f0, th)
+    if live:
         turned = wrap_deg(odom.yaw()[0] - yaw0)
-        stops.append({"after": "turn" if c == 0 else f"correction {c}", "turned_deg": round(turned, 2), "facing_cmd_deg": round(f_cmd, 2)})
-        print(f"turn: {stops[-1]['after']} -> turned {turned:+.1f} deg of {th:+.1f} (facing command {f_cmd:+.1f})", flush=True)
-        if abs(th - turned) <= tol or c == int(cl.get("max_corrections", 2)):
-            break
-        f_from, f_cmd = f_cmd, f_cmd + (th - turned)
+        stops.append({"after": "turn", "turned_deg": round(turned, 2), "facing_cmd_deg": round(f_cmd, 2)})
+        print(f"turn: turn -> turned {turned:+.1f} deg of {th:+.1f} (facing command {f_cmd:+.1f})", flush=True)
+        for c in range(int(cl.get("max_corrections", 1))):
+            err = th - turned
+            if abs(err) <= tol or abs(err) < min_corr:
+                break
+            f_cmd = go(f_cmd, err)
+            turned = wrap_deg(odom.yaw()[0] - yaw0)
+            stops.append({"after": f"correction {c + 1}", "turned_deg": round(turned, 2), "facing_cmd_deg": round(f_cmd, 2)})
+            print(f"turn: correction {c + 1} -> turned {turned:+.1f} deg of {th:+.1f} (facing command {f_cmd:+.1f})", flush=True)
     st["facing_deg"] = wrap_deg(f_cmd)
     save_state(st)
     if live:
