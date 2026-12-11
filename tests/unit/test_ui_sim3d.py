@@ -231,3 +231,113 @@ def test_scene_view_reduces_the_event_stream_in_node():
     assert "36.5 cm off" in reach["text"] and "right hand" in reach["text"]
     assert old["palm"] == [0.1, 0.06, 1.26] and old["vt"] == [0.38, -0.07, 0.85]       # summary fallback (older runs)
     assert out["after_restart"] == 0
+
+
+# ------------------------------------------------------------------ Inspire hands + measured real-robot rows
+def _inspire_available() -> bool:
+    try:
+        from agentic_humanoids.sim.inspire_hand import InspireHandConfig
+
+        c = InspireHandConfig.from_yaml()
+        return _robot_available() and (c.fetched_dir() / c.source_urdf).is_file()
+    except Exception:  # noqa: BLE001
+        return False
+
+
+INSPIRE = pytest.mark.skipif(not _inspire_available(), reason="needs scripts/setup/fetch_inspire_hand.sh + the SONIC checkout")
+
+
+def test_cluster_mesh_keeps_the_shape_within_a_cell():
+    from agentic_humanoids.ui.sim3d import cluster_mesh
+
+    n = 60                                                     # a 60 x 60 grid of a 6 cm curved patch: 2 x 59^2 triangles
+    x, y = np.meshgrid(np.linspace(0, 0.06, n), np.linspace(0, 0.06, n))
+    v = np.stack([x.ravel(), y.ravel(), 0.2 * (x.ravel() - 0.03) ** 2], axis=1)
+    i = np.arange(n * n).reshape(n, n)
+    f = np.concatenate([np.stack([i[:-1, :-1].ravel(), i[1:, :-1].ravel(), i[:-1, 1:].ravel()], 1),
+                        np.stack([i[1:, :-1].ravel(), i[1:, 1:].ravel(), i[:-1, 1:].ravel()], 1)])  # fmt: skip
+    v2, f2 = cluster_mesh(v, f, 0.003)
+    assert len(f2) < len(f) / 5 and f2.max() < len(v2)
+    d = np.abs(v2[:, None, :] - v[None, :, :]).max(axis=2).min(axis=1)  # every new vertex is within a cell of an old one
+    assert d.max() < 0.003
+    assert cluster_mesh(v, f, 0.0)[1].shape == f.shape
+
+
+@INSPIRE
+def test_inspire_model_keeps_the_29_body_joints_and_moves_the_fingers():
+    ins, dex = RobotModel(hand_model="inspire"), RobotModel()
+    si, sd = ins.summary(), dex.summary()
+    assert si["hand_model"] == "inspire" and si["note"] == "" and si["nq"] == 60 and si["fingers"]
+    assert {"right_index_1", "left_thumb_4", "right_wrist_yaw_link"} <= set(si["bodies"])
+    rng = np.random.default_rng(3)
+    row = {"root_pos": [0.1, -0.2, 0.78], "root_quat_wxyz": [0.9659, 0, 0, 0.2588], "q": rng.uniform(-0.6, 0.6, 29).tolist()}
+    pi, pd = np.asarray(ins.body_poses(row, 6)), np.asarray(dex.body_poses(row, 6))
+    common = [b for b in sd["bodies"] if b in si["bodies"]]
+    assert {"pelvis", "torso_link", "left_wrist_yaw_link", "right_wrist_yaw_link", "left_ankle_roll_link"} <= set(common)
+    for b in common:                                         # the same q[29] puts every body joint at the same place
+        assert np.abs(pi[si["bodies"].index(b)][:3] - pd[sd["bodies"].index(b)][:3]).max() < 2e-3, b
+    k = si["bodies"].index("right_index_2")
+    closed = {**row, "hand_q": {"right": [1.2, 1.2, 1.2, 1.2, 0.4, 1.0]}}
+    moved = np.asarray(ins.body_poses(closed, 6))
+    assert np.linalg.norm(moved[k][:3] - pi[k][:3]) > 0.02                  # the right index finger curls
+    kl = si["bodies"].index("left_index_2")
+    assert np.allclose(moved[kl], pi[kl])                                    # the left hand stays open
+
+
+@ROBOT
+def test_inspire_falls_back_to_dex3_with_a_note(monkeypatch):
+    import agentic_humanoids.sim.inspire_mujoco as im
+
+    def missing(*a, **k):
+        raise FileNotFoundError("assets/inspire_hand/x.urdf missing: run scripts/setup/fetch_inspire_hand.sh")
+
+    monkeypatch.setattr(im, "inspire_robot_spec", missing)
+    s = RobotModel(hand_model="inspire").summary()
+    assert s["hand_model"] == "dex3" and s["nq"] == 36 and "fetch_inspire_hand.sh" in s["note"] and not s["fingers"]
+
+
+@ROBOT
+def test_measured_rows_are_drawn_with_the_feet_on_the_floor(tmp_path):
+    """A real run's measured rows (real.measured_state) through the view: source labelled, pelvis from the feet, the
+    robot's joints as measured (here DreamControl's stance with the right arm raised), yaw from the run start."""
+    from fastapi.testclient import TestClient
+
+    from agentic_humanoids.real.capture import dc_stance_q29
+    from agentic_humanoids.real.measured_state import MeasuredStateWriter
+    from agentic_humanoids.ui.server import create_app
+
+    d = tmp_path / "ui_20261211_000000"
+    d.mkdir()
+    (d / "events.jsonl").write_text(json.dumps({"kind": "user_message", "run_id": "r", "seq": 0, "t_wall": 0.0, "text": "hi"}) + "\n")
+    q = dc_stance_q29()
+    q[22], q[25] = -1.6, 0.0                                    # right shoulder pitch: arm forward and up, elbow straight
+    sample = {"q": q.tolist(), "imu_quat_wxyz": [0.7071068, 0, 0, 0.7071068], "tick": 1}   # facing +y in the IMU world
+    w = MeasuredStateWriter(d, lambda: sample, hz=10.0)
+    assert w.step()
+    c = TestClient(create_app(d, load_ui_config()))
+    info = c.get("/api/sim3d").json()
+    fr = c.get("/api/sim3d/frames").json()["frames"]
+    assert info["n_rows"] == 1 and fr[0]["src"] == "rt/lowstate" and "drawn open" in fr[0]["hs"]
+    names = info["robot"]["bodies"]
+    b = np.asarray(fr[0]["b"])
+    feet = [b[names.index(n)][2] for n in ("left_ankle_roll_link", "right_ankle_roll_link")]
+    assert 0.02 < min(feet) < 0.07                              # ankle link just above the sole on the floor
+    assert b[names.index("pelvis")][2] == pytest.approx(0.778, abs=0.002)
+    assert b[names.index("pelvis")][3] == pytest.approx(1.0, abs=1e-4)           # yaw relative to the run start: 0
+    rw, lw = b[names.index("right_wrist_yaw_link")], b[names.index("left_wrist_yaw_link")]
+    assert rw[1] < 0 < lw[1] and rw[2] > lw[2] + 0.2             # the measured right arm is up, on the right (-y)
+
+
+@ROBOT
+def test_hand_model_config_reaches_the_view(tmp_path):
+    from fastapi.testclient import TestClient
+
+    from agentic_humanoids.ui.server import create_app
+
+    rob = TestClient(create_app(_run(tmp_path), load_ui_config(["sim3d.hand_model=dex3"]))).get("/api/sim3d").json()["robot"]
+    assert rob["hand_model"] == "dex3" and rob["nq"] == 36
+    if _inspire_available():
+        d2 = tmp_path / "b"
+        d2.mkdir()
+        rob = TestClient(create_app(_run(d2), load_ui_config(["sim3d.hand_model=inspire"]))).get("/api/sim3d").json()["robot"]
+        assert rob["hand_model"] == "inspire" and rob["nq"] == 60

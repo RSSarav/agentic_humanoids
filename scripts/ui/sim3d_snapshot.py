@@ -58,9 +58,12 @@ def main(argv: list[str] | None = None) -> int:
     closed = closing_to_radians([a.closing] * 4 + [a.closing, 1.0])
 
     def hand_cam(model, row, side="right"):
+        from agentic_humanoids.ui.sim3d import _rotate_wxyz
+
         names = model.summary()["bodies"]
-        p = np.asarray(model.body_poses(row)[names.index(f"{side}_wrist_yaw_link")][:3])
-        return {"lookat": p + [0.06, 0.0, 0.0], "distance": 0.45, "azimuth": 200.0, "elevation": -25.0}
+        w = model.body_poses(row)[names.index(f"{side}_wrist_yaw_link")]
+        p = np.asarray(w[:3]) + _rotate_wxyz(w[3:7], [0.08, 0.0, 0.0])  # the palm: 8 cm along the hand
+        return {"lookat": p, "distance": 0.5, "azimuth": 200.0, "elevation": -25.0}
 
     panels = [label(snapshot(ins, stand, width=S, height=S, azimuth=180.0), "Inspire G1 (3D view model), front"),
               label(snapshot(ins, stand, width=S, height=S, azimuth=120.0), "Inspire G1, three-quarter"),
