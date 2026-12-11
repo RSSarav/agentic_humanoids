@@ -200,6 +200,9 @@ control loop around it.
 
 ## Live UI: chat with the robot from the Legion (one command)
 
+Typed actions in the live UI run the generic task loop, not the press pipeline below: see
+[real_task_loop.md](real_task_loop.md) for the flow, the Plan panel and the open integration work.
+
 The same pipeline as stages 3-5, driven from a browser chat on the planning laptop (the Legion, `AH_SERVER=local`,
 cabled to the robot network). Start it with one command from the repository root:
 
