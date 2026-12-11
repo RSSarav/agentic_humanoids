@@ -255,11 +255,11 @@ def test_duplicates_merge_low_score_and_workspace_rejection() -> None:
     dup = _FakeService([{"score": 0.8, "mask": mask, "xyz": xyz}, {"score": 0.75, "mask": mask, "xyz": xyz}], frame)
     t = run(LivePerceiver(dup, st, clock=lambda: NOW).locate_rb("cup"))
     assert isinstance(t, TargetObs) and t.n_candidates == 1 and t.second_score is None  # one object, two boxes
-    weak = _FakeService([{"score": 0.2, "mask": mask, "xyz": xyz}], frame)
+    weak = _FakeService([{"score": 0.1, "mask": mask, "xyz": xyz}], frame)
     p = LivePerceiver(weak, st, clock=lambda: NOW)
     r = run(p.locate_rb("cup"))
-    assert isinstance(r, NotFound) and r.best_score == 0.2 and "0.2" in r.reason
-    assert isinstance(run(p.locate_rb("cup", min_score=0.15)), TargetObs)  # explore step 0 lowers the threshold
+    assert isinstance(r, NotFound) and r.best_score == 0.1 and "0.1" in r.reason
+    assert isinstance(run(p.locate_rb("cup", min_score=0.09)), TargetObs)  # explore step 0 lowers the threshold
     far = _FakeService([{"score": 0.9, "mask": np.zeros_like(mask), "xyz": [0.0, 0.0, 9.0]}], frame)
     r2 = run(LivePerceiver(far, st, clock=lambda: NOW).locate_rb("cup"))
     assert isinstance(r2, NotFound) and "workspace" in r2.reason

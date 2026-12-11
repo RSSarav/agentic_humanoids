@@ -353,7 +353,7 @@ class Steps:
             >>> r = asyncio.run(st.locate(None, SubtaskNode(id="f", tool="locate"), {"object": "cup"})); r.ok, r.failure.failure_code
             (False, 'NOT_FOUND')
             >>> [(c["method"], c["min_score"]) for c in st.d.perceiver.calls if c["tool"] == "locate_rb"]
-            [(None, None), (None, 0.21), ('colour', 0.21)]
+            [(None, None), (None, 0.09), ('colour', 0.09)]
         """
         phrase = args["object"]
         r, tried = await self._locate_retries(cid, "locate", phrase, args.get("method"), args.get("depth_source"), args.get("min_score"))

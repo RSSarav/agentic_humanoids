@@ -128,7 +128,7 @@ def test_explore_when_not_in_view_then_found(tmp_path):
                                                          CALL("done")], perceiver=per, xs=[PRE_X])  # fmt: skip
     assert out.status == "done", out.steps
     locs = [c for c in per.calls if c["tool"] == "locate_rb"]
-    assert [(c["method"], c["min_score"]) for c in locs[:3]] == [(None, None), (None, 0.21), ("colour", 0.21)]   # step 0, no motion
+    assert [(c["method"], c["min_score"]) for c in locs[:3]] == [(None, None), (None, 0.09), ("colour", 0.09)]   # step 0, no motion
     assert "NOT_FOUND" in brain.prompts[2].user and "camera suggests: on the table behind the robot" in brain.prompts[2].user
     assert loop.status["find"] == "recovered" and loop.status["search"] == "passed"
     specs = [c["spec"] for c in gen.calls if c["tool"] == "generate"]

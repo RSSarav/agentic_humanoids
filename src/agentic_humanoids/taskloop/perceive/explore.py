@@ -166,7 +166,7 @@ class ExploreSession:
             >>> p = FakePerceiver(); s = ExploreSession("cup", p, None, None); asyncio.run(s.retry_frame()).kind
             'not_found'
             >>> [(c["method"], c["min_score"]) for c in p.calls]
-            [(None, None), (None, 0.21), ('colour', None)]
+            [(None, None), (None, 0.09), ('colour', None)]
         """
         r, tried = await self._locate_with_retries()
         self._step(0, result=r, visual_diff=f"tried {', '.join(tried)} on the current view")
