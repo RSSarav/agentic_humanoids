@@ -128,8 +128,9 @@ def main() -> int:
         mid = 0.5 * (rows[:, 2:5].mean(0) + box["press"])
         yaw = float(sc["frame"]["yaw"])
         cam.lookat[:] = [mid[0], mid[1], 0.85]
-        cam.distance, cam.elevation = 2.3 + 0.8 * float(np.linalg.norm(rows[0, 2:4] - box["press"][:2])), -12.0
-        cam.azimuth = float(np.degrees(yaw)) + (125.0 if sc.get("arm") != "left" else -125.0)  # from the pressing hand's side
+        cam.distance, cam.elevation = 1.7 + 0.9 * float(np.linalg.norm(rows[0, 2:4] - box["press"][:2])), -15.0
+        # from behind the pressing hand's shoulder, so the button's near face (the green dot) is in view
+        cam.azimuth = float(np.degrees(yaw)) + (60.0 if sc.get("arm") != "left" else -60.0)
         step = max(1, int(round(50.0 * a.speed / a.fps)))
         frames = [frame(r, box) for r in rows[::step]]
         ffmpeg(["-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{W}x{H}", "-r", str(a.fps), "-i", "-", "-pix_fmt", "yuv420p",

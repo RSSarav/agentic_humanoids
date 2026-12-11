@@ -157,6 +157,7 @@ def main() -> int:
     ap.add_argument("--out", required=True)
     ap.add_argument("--seed", type=int, default=0, help="camera-noise seed")
     ap.add_argument("--set", action="append", default=[], help="config override key.sub=value (repeatable)")
+    ap.add_argument("--only", default=None, help="comma-separated trial indices to run of each suite (e.g. 3,4)")
     a = ap.parse_args()
     hosts = parse_env_file((REPO / "configs/real/hosts.env").read_text())
     hosts.update({k: v for k, v in os.environ.items() if k.startswith("AH_")})
@@ -176,7 +177,9 @@ def main() -> int:
 
     writer = load_writer(hosts["AH_SONIC_DEPLOY_DIR"])
     register_press_point(cfg, writer, out_root=out)
-    trials = [(s, k, spec) for s in a.suites.split(",") for k, spec in enumerate(bench["suites"][s]["trials"])]
+    only = None if a.only is None else {int(v) for v in a.only.split(",")}
+    trials = [(s, k, spec) for s in a.suites.split(",") for k, spec in enumerate(bench["suites"][s]["trials"])
+              if only is None or k in only]  # fmt: skip
     (out / "config.json").write_text(json.dumps({"suites": a.suites, "set": a.set, "trials": trials}, indent=1))
     hm = logs / "hand_mass.json"
     subprocess.run([hosts["AH_PY"], "-m", "agentic_humanoids.real.hand_model", "--sim-payload", str(hm)], check=True,

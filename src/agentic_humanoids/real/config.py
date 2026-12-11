@@ -543,6 +543,8 @@ class PressPointCfg(_M):
     button_extents_m: list[float] = Field(default=[0.10, 0.10, 0.10], min_length=3, max_length=3)
     approach: bool = True  # executor.approach on for this skill
     servo: bool = True  # executor.servo on for this skill
+    standoff_m: float | None = Field(default=0.10, gt=0.0)  # executor.approach.standoff_m for this skill (None: unchanged)
+    near_m: float | None = Field(default=0.06, gt=0.0)  # executor.servo.near_m for this skill (None: unchanged)
     require_approach: bool = True  # a plan whose straight approach could not be shaped is refused (walk closer instead)
     max_walks: int = Field(default=2, ge=0, le=4)  # walk, look again, walk again
     walk_overrides: list[str] = []  # configs/walk.yaml key=value, after walk.overrides

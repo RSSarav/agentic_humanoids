@@ -545,6 +545,11 @@ press_point:
   button_extents_m: [0.10, 0.10, 0.10]   # volume assumed behind the point [depth, width, height] (plan check, score)
   approach: true
   servo: true
+  # The servo's holds for this skill: further from the face than the touch harness's 0.06 / 0.03 m. Sim, 2026-12-10:
+  # with those, the tool arrived up to 2.5 cm ahead of its reference at 1.00 m height and touched during the hold,
+  # 4.1 cm off centre, before the last correction; with 0.10 / 0.06 m the same button was pressed 1.9 cm off.
+  standoff_m: 0.10
+  near_m: 0.06
   require_approach: true     # no straight approach = no press (the unshaped clip misses by up to 6 cm at the edges)
   max_walks: 2
   walk_overrides: []

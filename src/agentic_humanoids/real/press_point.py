@@ -198,17 +198,20 @@ def button_geometry(point: Any, cfg: RealConfig, yaw_rad: float = 0.0, table_z: 
 
 
 def skill_config(cfg: RealConfig) -> RealConfig:
-    """``cfg`` with the straight approach and the reach servo switched as ``press_point.approach`` / ``.servo`` say.
+    """``cfg`` as this skill plans with it: the straight approach and the reach servo switched as
+    ``press_point.approach`` / ``.servo`` say, and the servo's hold distances ``press_point.standoff_m`` / ``.near_m``.
 
     Example:
         >>> from agentic_humanoids.real.config import load_real_config
-        >>> c = skill_config(load_real_config()); c.executor.approach.enabled, c.executor.servo.enabled
-        (True, True)
+        >>> c = skill_config(load_real_config()).executor
+        >>> c.approach.enabled, c.servo.enabled, c.approach.standoff_m, c.servo.near_m
+        (True, True, 0.1, 0.06)
     """
     ex, pc = cfg.executor, cfg.press_point
+    ap = {"enabled": bool(pc.approach)} | ({} if pc.standoff_m is None else {"standoff_m": float(pc.standoff_m)})
+    sv = {"enabled": bool(pc.servo and pc.approach)} | ({} if pc.near_m is None else {"near_m": float(pc.near_m)})
     return cfg.model_copy(update={"executor": ex.model_copy(update={
-        "approach": ex.approach.model_copy(update={"enabled": bool(pc.approach)}),
-        "servo": ex.servo.model_copy(update={"enabled": bool(pc.servo and pc.approach)})})})  # fmt: skip
+        "approach": ex.approach.model_copy(update=ap), "servo": ex.servo.model_copy(update=sv)})})  # fmt: skip
 
 
 def plan_point(obs: PointObservation, cfg: RealConfig, step_dir: str | Path, writer: Any = None, yaw_rad: float = 0.0,

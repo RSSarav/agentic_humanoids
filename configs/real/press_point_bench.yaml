@@ -15,7 +15,7 @@ suites:
       - {point: [0.33, -0.15, 0.88]}
       - {point: [0.33, -0.15, 0.94]}
       - {point: [0.36, -0.15, 1.00]}
-      - {point: [0.38, -0.15, 1.04]}
+      - {point: [0.38, -0.15, 1.02]}
   lateral:          # standing: across the body, the left hand takes y > 0. At arm's length the camera sees about
                     # +-0.19 m sideways at 0.95 m (more lower down); wider buttons are in `distance` (seen from further back)
     trials:
