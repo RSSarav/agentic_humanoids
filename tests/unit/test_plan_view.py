@@ -303,7 +303,7 @@ def test_plan_route_follows_a_live_run_as_it_grows(tmp_path):
     d = tmp_path / "taskloop_plan"
     d.mkdir()
     lines = (FIX / "events.jsonl").read_text().splitlines(keepends=True)
-    cut = next(i for i, x in enumerate(lines) if '"approval_id": "a2"' in x)
+    cut = next(i for i, x in enumerate(lines) if json.loads(x).get("approval_id") == "a2")
     (d / "events.jsonl").write_text("".join(lines[:cut]))
     c = _client(d, live=True)
     v = c.get("/api/run/taskloop_plan/plan").json()
