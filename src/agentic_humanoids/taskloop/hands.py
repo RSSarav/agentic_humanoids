@@ -1,8 +1,8 @@
 """The task loop's ``HandActuator`` for the real Inspire hands: an always-shown approval card, then a jaw command over
 Modbus TCP (``real.gripper.InspireHand``, the hands' own network addresses), with the driver's contact stop.
 
-**Commanding is off by default** (``configs/taskloop_loop.yaml`` ``robot_io.hands_command: false``): until the
-hand-address → wrist mapping is confirmed on the robot (``g1_task.sh gripper right close`` must close the RIGHT hand),
+**Commanding is on** (``configs/taskloop_loop.yaml`` ``robot_io.hands_command: true``): the hand-address → wrist
+mapping (left ``.210``, right ``.211``) was confirmed on the robot 2026-12-07 (docs/inspire_hands.md section 8: a handle across the left palm -> .210 HELD, across the right palm -> .211 HELD). With ``false``
 the wiring uses ``wiring.NoStreamHandActuator`` and every hand card says why nothing is sent.
 
 Action → jaw opening (``InspireHand.set_width``, 0 = closed, 1 = open): ``open`` / ``release`` → 1.0; ``close`` /

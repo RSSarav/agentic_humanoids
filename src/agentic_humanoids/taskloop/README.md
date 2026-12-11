@@ -33,7 +33,7 @@ Robot I/O is `async` and goes over the run's one `real.robot_link.RobotLink` ssh
 | `brain.py` | `ClaudeBrain` (`agent.llm.backends` `ask_text`, JSON protocol `{"tool", "args", "reasoning"}`), `ScriptedBrain` (tests), `system_prompt`, `parse_reply` |
 | `loop_events.py` | `LoopEvents`: the live-UI cards (prompt, Claude text, tool start / result, stages, perception overlay, motion summary, HERO numbers, gate statuses, task_complete) |
 | `wiring.py` | `build_deps` for `ui_run.py`: the live classes (`LivePerceiver` on the run's perception service + `ClaudeHypothesisRanker`; `LowstateReader` on `real.lowstate_stream` or one ssh capture per read (`robot_io.lowstate`) + Inspire hand sensors; `DreamControlGenerator` and `SonicExecutor` sharing one `PoseTracker`, the executor monitoring every streamed motion on the state reader; `hands.InspireHandActuator` only with `robot_io.hands_command`); dry runs read a labelled standing state; `aclose` ends the lowstate stream with the run; `UiUserAsker` (question on the approval card), `NoStreamExecutor` / `NoStreamHandActuator` (cards, nothing streamed) |
-| `hands.py` | `InspireHandActuator` (HandActuator): always-asked card, then a Modbus jaw command with the driver's contact stop; off by default until the hand-address -> wrist mapping is confirmed |
+| `hands.py` | `InspireHandActuator` (HandActuator): always-asked card, then a Modbus jaw command with the driver's contact stop; on by default (`robot_io.hands_command`; left .210 / right .211 confirmed 2026-12-07) |
 | `loop_config.py` | `LoopConfig` = `configs/taskloop_loop.yaml` (turn budgets, tactile / place gate thresholds, walk bounds, texts of code-built motions) |
 
 ## Research patterns built in
