@@ -8,7 +8,6 @@ SONIC.
 
 - Code, interfaces, research patterns (R1-R13) and decision rules:
   [`src/agentic_humanoids/taskloop/README.md`](../../src/agentic_humanoids/taskloop/README.md).
-- Settings: [`configs/taskloop.yaml`](../../configs/taskloop.yaml).
 - Track P (perception in `robot_base`, state with FK palms, C0 / C1 / C2 gates, explore executor):
   [`src/agentic_humanoids/taskloop/perceive/README.md`](../../src/agentic_humanoids/taskloop/perceive/README.md),
   settings [`configs/taskloop_perceive.yaml`](../../configs/taskloop_perceive.yaml).
@@ -19,6 +18,12 @@ SONIC.
 - Interface additions by the motion track (backward compatible): `DCMotionSpec.grasp_type` (optional; picks the
   API-1 skill and the approach direction of the standoff) and `GeneratedMotion.source = "sonic_planner"` (a planner
   walk; `npz_path` is then its walk plan JSON).
+- The loop (`loop.py`, `steps.py`, `brain.py`): Claude declares the plan graph, advances it node by node; code runs
+  each tool with authored local recovery, HERO verify + IK / regenerate correction, gate log. Typed actions from the
+  live UI (`scripts/real/ui_run.py`) run it; `ask_user` is a question on the approval card.
+- Settings: [`configs/taskloop.yaml`](../../configs/taskloop.yaml) (shared numbers) and
+  [`configs/taskloop_loop.yaml`](../../configs/taskloop_loop.yaml) (the loop's turn budgets, tactile gate thresholds,
+  walk bounds, texts of code-built motions).
 
 Example:
 ```python
