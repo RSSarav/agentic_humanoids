@@ -260,6 +260,9 @@ def test_recovery_edges_cannot_turn_a_failed_gate_into_done():
     assert "BAD_RECOVERY" in codes(FIND, to_end, END)
     assert "RECOVERY_SKIPS_GATE" in codes(skip, REACH_NODE, grip, END)
     assert codes(FIND, REACH_NODE, END) == []
+    ask = {"id": "ask", "tool": "ask_user", "inputs": {"question": "where is the bottle?"}}
+    find_or_ask = {**FIND, "recovery": [{"on": "any", "goto": "ask", "max_times": 1}]}
+    assert codes(find_or_ask, REACH_NODE, ask, END) == []  # an ask_user edge skips nothing: allowed
 
 
 def test_dc_motion_refuses_walk_explore_kinds_and_bare_targets(tmp_path):

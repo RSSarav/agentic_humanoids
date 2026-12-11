@@ -49,7 +49,9 @@ stance:                       # R5 Being-0 stance gate before manipulation (targ
   band_z_m: [0.55, 1.20]      # height above the foot soles
 
 perception:                   # C0 target fresh + R9 KnowNo escalation
-  min_confidence: 0.35        # below: not found (step 0 retries with retry_score_scale)
+  min_confidence: 0.15        # below: not found (step 0 retries with retry_score_scale). OWLv2 open-vocabulary scores,
+                              # not probabilities: the real Gatorade bottle (alone on the desk, 1 candidate) scored 0.29 on
+                              # 2026-12-10 and failed the old 0.35. ambiguity_margin still asks when 2 candidates are close
   ambiguity_margin: 0.10      # a second candidate within this score of the best -> ask_user, never guess
   max_age_s: 2.0              # a target older than this (or seen before a motion) is re-located
 

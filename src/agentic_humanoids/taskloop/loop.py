@@ -181,8 +181,13 @@ class TaskLoop:
     def _current(self) -> SubtaskNode | None:
         if self.graph is None:
             return None
+        tool = {n.id: n.tool for n in self.graph.nodes}
+        on_demand = {e.goto for n in self.graph.nodes for e in n.recovery if tool.get(e.goto) == "ask_user"}
         for i in self._order():
             if self.status.get(i) not in _FINISHED:
+                if i in on_demand:  # an ask_user recovery target runs only through its edge (escalation), never in order
+                    self.status[i] = "skipped"
+                    continue
                 return self.graph.node(i)
         return None
 
@@ -437,9 +442,13 @@ class TaskLoop:
                 continue
             self.recovery_used[k] = self.recovery_used.get(k, 0) + 1
             gi, ni = order.index(e.goto), order.index(node.id)
-            if gi > ni:  # forward: the failed node counts as handled only if the goto node checks the same fact on the
+            by_id = {n.id: n for n in self.graph.nodes}
+            if by_id[e.goto].tool == "ask_user":  # escalation edge: ask, then the failed node again; nothing is skipped
+                fail = res.failure.to_text(200) if res.failure else res.text
+                self.forced = (_ESCALATE, f"{node.id}: {fail} -> ask the user (recovery edge to {e.goto}), then retry {node.id}")
+                self.replay_until = None
+            elif gi > ni:  # forward: the failed node counts as handled only if the goto node checks the same fact on the
                 # same object (find -> search); the nodes between (ungated, no motion: static_check) are skipped
-                by_id = {n.id: n for n in self.graph.nodes}
                 if same_check(node, by_id[e.goto]):
                     self.status[node.id] = "recovered"
                 for i in order[ni + 1: gi]:

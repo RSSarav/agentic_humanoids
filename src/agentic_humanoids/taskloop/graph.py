@@ -10,7 +10,8 @@ preconditions, dependencies on unknown nodes, dependency cycles, unbounded or ov
 unknown nodes, robot motions without a postcondition gate, objects used before any ``locate`` / ``explore`` of them
 (unperceived), a place / release without an earlier grasp of the same hand, preconditions no earlier node can make
 true, nodes after a terminal ``done``, a recovery edge to a terminal node (a failed gate must never become ``done``)
-and a forward recovery edge that skips a robot motion or another gated node (``RECOVERY_SKIPS_GATE``).
+and a forward recovery edge that skips a robot motion or another gated node (``RECOVERY_SKIPS_GATE``; an edge to an
+``ask_user`` node is exempt: the loop asks, then returns to the failed node, skipping nothing).
 
 Example:
     >>> g = TaskGraph.model_validate({"task": "pick up the red cup", "nodes": [
@@ -284,7 +285,7 @@ def static_check(graph: TaskGraph, catalogue: dict[str, ToolSpec] | None = None,
                 continue
             if g.tool in cat and cat[g.tool].terminal:
                 add("BAD_RECOVERY", n.id, f"recovery to the terminal node {e.goto!r}: a failed gate cannot end the task")
-            elif pos[e.goto] > pos[n.id]:
+            elif pos[e.goto] > pos[n.id] and g.tool != "ask_user":  # ask_user: ask, then back to the failed node (loop)
                 bad = [i for i in order[pos[n.id] + 1: pos[e.goto]] if by_id[i].tool in MOTION_TOOLS or by_id[i].gate is not None]
                 if bad:
                     add("RECOVERY_SKIPS_GATE", n.id, f"forward recovery to {e.goto} skips gated / motion node(s) {', '.join(bad)}")

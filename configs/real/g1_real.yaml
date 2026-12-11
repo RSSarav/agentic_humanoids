@@ -303,10 +303,12 @@ export:
   controller_default_q_mj: [-0.312, 0.0, 0.0, 0.669, -0.363, 0.0, -0.312, 0.0, 0.0, 0.669, -0.363, 0.0, 0.0, 0.0, 0.0,
                             0.2, 0.2, 0.0, 0.6, 0.0, 0.0, 0.0, 0.2, -0.2, 0.0, 0.6, 0.0, 0.0, 0.0]
   pose_blend_s: 2.0
-  # Inspire hand weight (real.hand_weight): 0.708 kg per wrist more than the model's rubber hand. Both compensations OFF
-  # until a run on the robot shows wrist sag (> 1 cm) or a worse arm tracking error; turn on here, nothing else changes.
+  # Inspire hand weight (real.hand_weight): 0.708 kg per wrist more than the model's rubber hand. gravity_bias ON since
+  # 2026-12-10 (the G1 always carries the Inspire hands; user decision). gain 1.0 is not yet tuned on the robot: the
+  # task loop's HERO verify measures the palm error after every reach (FK on measured joints), compare it with / without.
+  # reach_offset stays off (it would double-count the same sag); taskloop ik.gravity_sag_m_per_kg stays 0 for the same reason.
   hand_weight:
-    gravity_bias: false     # raise the arm joints' reference by gain * tau / kp (tau holds the extra mass at the pose)
+    gravity_bias: true      # raise the arm joints' reference by gain * tau / kp (tau holds the extra mass at the pose)
     gain: 1.0               # SONIC is a policy, not a PD on the reference: the effective gain is unknown, tune on the robot
     reach_offset: false     # add reach_offset_m to every hand aim point (executor.aim_point)
     reach_offset_m: [0.0, 0.0, 0.0]   # e.g. [0, 0, 0.01] = aim 1 cm higher for a measured 1 cm sag
