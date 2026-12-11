@@ -130,7 +130,7 @@ class BringupConfig(AHModel):
         "stream_motion.py": ["--port", "--manager", "--hands"],
         "lowstate_stream.py": ["--hz", "--max-s"],
         "gripper.py": ["status", "open", "close", "width", "--hand"],
-        "hand_skill.py": ["grasp", "--type", "--hand", "--grasps"],
+        "hand_skill.py": ["grasp"],  # its options belong to the sub-commands
         "inspire_hand.py": ["track", "calibrate"],
         "hand_run.py": []})  # fmt: skip
 

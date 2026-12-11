@@ -72,9 +72,9 @@ class ToolsReport:
 
         Example:
             >>> ToolsReport(bad={"sonic_planner.py": "lacks release"}, checked=["sonic_planner.py"]).summary("/r/ah_tools")
-            '/r/ah_tools/sonic_planner.py lacks release: the task loop would fail and soft-stop SONIC; Init offers to install this checkout\\'s copy'
+            "/r/ah_tools/sonic_planner.py lacks release: the task loop would fail and soft-stop SONIC; Init offers to install this checkout's copy"
             >>> ToolsReport(differ=["gripper.py"], checked=["gripper.py", "hand_run.py"]).summary("/r")
-            'all 2 robot tools accept this code\\'s commands (differ from this checkout, still compatible: gripper.py)'
+            "all 2 robot tools accept this code's commands (differ from this checkout, still compatible: gripper.py)"
         """
         if self.bad:
             return ("; ".join(f"{tools_dir}/{t} {why}" for t, why in self.bad.items())

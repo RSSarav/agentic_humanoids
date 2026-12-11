@@ -335,7 +335,7 @@ real:                       # --real (live real-G1 page; python -m agentic_human
       stream_motion.py: [--port, --manager, --hands]
       lowstate_stream.py: [--hz, --max-s]
       gripper.py: [status, open, close, width, --hand]
-      hand_skill.py: [grasp, --type, --hand, --grasps]
+      hand_skill.py: [grasp]
       inspire_hand.py: [track, calibrate]
       hand_run.py: []
     rs_wait_s: 10.0         #   rs_stream_server.py start on PC2 -> port open

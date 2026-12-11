@@ -47,6 +47,7 @@ def test_stale_planner_fails_then_install_fixes_it_and_keeps_a_backup(tmp_path: 
     tools = tmp_path / "ah_tools"
     tools.mkdir()
     (tools / "sonic_planner.py").write_text(STALE_PLANNER)
+    shutil.copy(rt.REPO / rt.TOOL_SOURCES["stream_motion.py"], tools / "stream_motion.py")  # this planner imports it (as on the robot)
     link = LocalLink()
     rep = asyncio.run(rt.check(link, str(tools), REQ))
     assert not rep.ok and rep.bad["sonic_planner.py"].startswith("lacks release, hold"), rep.bad
@@ -64,6 +65,7 @@ def test_compatible_copy_from_another_branch_passes_and_is_reported(tmp_path: Pa
     tools.mkdir()
     src = (rt.REPO / rt.TOOL_SOURCES["sonic_planner.py"]).read_text()
     (tools / "sonic_planner.py").write_text(src + "\n# another branch's extra feature\n")
+    shutil.copy(rt.REPO / rt.TOOL_SOURCES["stream_motion.py"], tools / "stream_motion.py")
     rep = asyncio.run(rt.check(LocalLink(), str(tools), REQ))
     assert rep.ok and rep.differ == ["sonic_planner.py"]
     assert "still compatible: sonic_planner.py" in rep.summary(str(tools))
