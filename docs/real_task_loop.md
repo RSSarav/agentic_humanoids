@@ -83,7 +83,8 @@ Perception, sensors and planning have no gates. There is no sim gate in the task
 Top bar:
 - **Init** runs every start procedure concurrently over one ssh master, with logs: `bringup.log` and
   `commands.jsonl`.
-  - Checks: hosts, lowstate, head camera, locomotion mode, controller.
+  - Checks: hosts, lowstate, head camera, hands, perception models, live DreamControl (server up + warm-up), locomotion
+    mode, controller.
   - Stand needs an approval card.
 - **Soft stop.**
 - The LLM in use, and the head camera with its frame age ("NO LIVE FRAME" when stale).
@@ -134,8 +135,9 @@ should apply the same offsets (`encoder_offsets.corrected`).
    - Hands: `taskloop/hands.py`. Enable with `robot_io.hands_command: true` only after `g1_task.sh gripper right close`
      closes the RIGHT hand.
 2. **Done:** the executor monitors every streamed motion on the state reader. Still open: the GateLog writer must never write NaN.
-3. **Warm the API-1 server during Init** (start it and run one throwaway generation), so the first task waits about
-   40 s instead of about 140 s.
+3. **Done:** Init's `generation` check (`taskloop/motion/warm.py`) starts the API-1 server if needed, waits for its
+   models, and submits one warm-up reach without waiting for it. It runs once per server process, so the JAX compile
+   happens while you get ready.
 4. **Explore without the broken DreamControl clips:**
    - turns and small steps through the SONIC planner (`GeneratedMotion.source = "sonic_planner"`);
    - look lower / stand tall as an IK posture with the feet fixed;

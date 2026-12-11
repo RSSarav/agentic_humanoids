@@ -99,3 +99,10 @@ monitors:                           # R8 details (thresholds in configs/taskloop
   max_state_age_s: 0.5              # a snapshot whose stamp is older than this (wall clock) is a 'stale_state' sample
   tracking_window_s: 0.3            # reference time tolerance (stream latency) of the tracking monitor
   tracking_joints: arms_waist       # all | arms_waist | legs: joints the tracking monitor compares
+
+warmup:                             # Init's generation step (taskloop.motion.warm): API-1 up, then one throwaway reach so
+  enabled: true                     # the one-time JAX compile (~86 s measured on the Legion) is done before the first task
+  text: "reach forward to the bottle with the right hand"
+  target_rb: [0.35, -0.15, 0.85]
+  hand: right
+  standoff_m: 0.06

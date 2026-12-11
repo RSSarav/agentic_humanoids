@@ -95,8 +95,8 @@ class BringupConfig(AHModel):
 
     check_timeout_s: float = Field(default=30.0, gt=0.0, allow_inf_nan=False)
     check_timeouts: dict[str, float] = Field(default_factory=lambda: {"network": 10.0, "head_camera": 30.0, "lowstate": 90.0,
-                                                                      "hands": 30.0, "perception": 200.0, "controller": 20.0,
-                                                                      "locomotion": 25.0})  # fmt: skip
+                                                                      "hands": 30.0, "perception": 200.0, "generation": 300.0,
+                                                                      "controller": 20.0, "locomotion": 25.0})  # fmt: skip
     ping_timeout_s: float = Field(default=1.0, gt=0.0, allow_inf_nan=False)
     rs_wait_s: float = Field(default=10.0, ge=0.0, allow_inf_nan=False)
     models_wait_s: float = Field(default=180.0, ge=0.0, allow_inf_nan=False)

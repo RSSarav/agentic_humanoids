@@ -319,8 +319,13 @@ async def run_init_checks(c, link=None, logs=None, close: bool = True) -> int:
         return await sensor_cards_async(c, logs.commands if logs is not None else None)
 
     lidar = (scfg.sensors.get("lidar").real or {}).get("host") if scfg.sensors.get("lidar") else None
+    async def generation():  # live DreamControl up + warm-up submitted (taskloop.motion.warm); never moves the robot
+        from agentic_humanoids.taskloop.motion.warm import warm_generation
+
+        return await warm_generation(hosts=dict(c.hosts))
+
     src = CheckSources(lowstate_cards=lowstate_cards, frame=frame, perception_status=HttpPerception(url).describe if url else None,
-                       hand_cards=hand_cards, lidar_host=lidar)  # fmt: skip
+                       hand_cards=hand_cards, lidar_host=lidar, generation=None if c.a.dry_run else generation)  # fmt: skip
     r = await run_init(c.bringup_ctx(), link, src, close=close, commands=logs.commands if logs is not None else None)
     print(f"ui_run: init {c.name}: " + ", ".join(f"{s['step']} {s['status']}" for s in r["steps"]))
     c.init_steps = r["steps"]

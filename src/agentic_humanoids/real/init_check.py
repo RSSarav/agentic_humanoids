@@ -33,7 +33,7 @@ Example (dry run; the perception check has no server: skipped):
     >>> res = asyncio.run(run_init(ctx, None, CheckSources(lowstate_cards=no_cards)))
     >>> [(r["step"], r["status"]) for r in res["steps"]]  # doctest: +NORMALIZE_WHITESPACE
     [('network', 'skipped'), ('head_camera', 'skipped'), ('lowstate', 'skipped'), ('hands', 'skipped'),
-     ('perception', 'skipped'), ('controller', 'skipped'), ('locomotion', 'skipped')]
+     ('perception', 'skipped'), ('generation', 'skipped'), ('controller', 'skipped'), ('locomotion', 'skipped')]
 """
 
 from __future__ import annotations
@@ -61,7 +61,8 @@ log = logging.getLogger(LOGGER_NAME + ".checks")
 #: the checks, in the order of the closing summary: (name, title)
 CHECKS = (("network", "robot network (ping)"), ("head_camera", "head camera (rs_stream on PC2)"),
           ("lowstate", "joints + IMU (rt/lowstate)"), ("hands", "Inspire hands (read-only)"),
-          ("perception", "perception models (GPU)"), ("controller", "SONIC controller status"),
+          ("perception", "perception models (GPU)"), ("generation", "live DreamControl (API-1 on the GPU, warm-up)"),
+          ("controller", "SONIC controller status"),
           ("locomotion", "Unitree built-in locomotion mode (read-only)"))  # fmt: skip
 
 
@@ -173,6 +174,8 @@ class CheckSources:
     one rs_stream RGB-D frame dict or None. ``perception_status``: blocking, the UI server's perception status (None:
     no server). ``hand_cards``: blocking, hand ``sensor_call`` fields (None: no hands). ``lidar_host``: LiDAR address.
 
+    ``generation``: async, live DreamControl up + warm-up submitted (``taskloop.motion.warm``); None: skipped.
+
     Example: see the module docstring.
     """
 
@@ -181,6 +184,7 @@ class CheckSources:
     perception_status: Callable[[], dict[str, Any]] | None = None
     hand_cards: Callable[[], list[dict[str, Any]]] | None = None
     lidar_host: str | None = None
+    generation: Callable[[], Awaitable[tuple[str, str, dict[str, Any]]]] | None = None
 
 
 async def run_init(ctx: BringupContext, link: RobotLink | None, src: CheckSources, *, close: bool = True,
@@ -283,6 +287,11 @@ async def run_init(ctx: BringupContext, link: RobotLink | None, src: CheckSource
                                             f"depth: {st.get('depth')}" if ok else f"models {st.get('state')}: {st.get('error')}"), \
             {"load_s": st.get("load_s") or 0.0}  # fmt: skip
 
+    async def generation(cid: str) -> tuple[str, str, dict[str, Any]]:
+        if dry or src.generation is None:
+            return "skipped", "dry run" if dry else "no generation step configured", {}
+        return await src.generation()
+
     async def controller(cid: str) -> tuple[str, str, dict[str, Any]]:
         if dry:
             return "skipped", "dry run", {}
@@ -313,7 +322,7 @@ async def run_init(ctx: BringupContext, link: RobotLink | None, src: CheckSource
                       "built-in locomotion released (low-level control free)"), {"builtin_active": 1.0 if name else 0.0}  # fmt: skip
 
     fns = {"network": network, "head_camera": head_camera, "lowstate": lowstate, "hands": hands, "perception": perception,
-           "controller": controller, "locomotion": locomotion}  # fmt: skip
+           "generation": generation, "controller": controller, "locomotion": locomotion}  # fmt: skip
 
     async def one(i: int, name: str) -> dict[str, Any]:
         cid, t0, budget = f"i{i}_{name}", time.time(), cfg.check_timeout(name)

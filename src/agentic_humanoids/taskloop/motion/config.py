@@ -182,6 +182,22 @@ class MonitorExtraCfg(AHModel):
     tracking_joints: Literal["all", "arms_waist", "legs"] = "arms_waist"
 
 
+class WarmupCfg(AHModel):
+    """``warmup``: Init's generation step (``taskloop.motion.warm``): make sure API-1 is up, then submit one throwaway
+    reach so the one-time JAX compile (measured ~86 s on the Legion laptop GPU) runs before the first typed task.
+
+    Example:
+        >>> WarmupCfg().enabled, WarmupCfg().target_rb
+        (True, [0.35, -0.15, 0.85])
+    """
+
+    enabled: bool = True
+    text: str = "reach forward to the bottle with the right hand"
+    target_rb: list[float] = Field(default=[0.35, -0.15, 0.85], min_length=3, max_length=3)
+    hand: Literal["left", "right"] = "right"
+    standoff_m: float = Field(default=0.06, ge=0.0)
+
+
 class MotionTrackConfig(AHModel):
     """The whole ``configs/taskloop_motion.yaml`` (defaults match the file).
 
@@ -202,6 +218,7 @@ class MotionTrackConfig(AHModel):
     feasibility: FeasibilityCfg = Field(default_factory=FeasibilityCfg)
     stream: StreamCfg = Field(default_factory=StreamCfg)
     monitors: MonitorExtraCfg = Field(default_factory=MonitorExtraCfg)
+    warmup: WarmupCfg = Field(default_factory=WarmupCfg)
 
 
 def load_motion_config(path: str | Path | None = None) -> MotionTrackConfig:

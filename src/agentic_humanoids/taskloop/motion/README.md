@@ -68,7 +68,7 @@ SonicExecutor.approve_and_stream ─► [refuse: checks / digest / start pose] �
 
 | file | purpose |
 |---|---|
-| `config.py` + `configs/taskloop_motion.yaml` | `MotionTrackConfig` (api1, skills, reach, texts, whole_body, walk, export, ik, feasibility, stream, monitors) |
+| `config.py` + `configs/taskloop_motion.yaml` | `MotionTrackConfig` (api1, skills, reach, texts, whole_body, walk, export, ik, feasibility, stream, monitors, warmup) |
 | `request.py` | `plan_request` (spec -> MotionRequest, palm goal, aim), `explore_spec`, `walk_spec`, `expected_displacement` |
 | `backends.py` | `ServiceBackend` (+ `LocalServer`, `SshServer`), `InprocBackend`, `make_backend`, nvidia-smi parsing |
 | `export.py` | `PoseTracker`, `with_lead_in`, `export_motion` (arrays, hard checks, reference folder, meta), `write_builtin` |
@@ -78,6 +78,7 @@ SonicExecutor.approve_and_stream ─► [refuse: checks / digest / start pose] �
 | `transport.py` | `RobotTransport`: copy / controller check / stream / planner walk / soft stop over `RobotLink` |
 | `monitor.py` | `SonicMonitor`, `evaluate_sample` |
 | `executor.py` | `SonicExecutor`, `card_details` |
+| `warm.py` | `warm_generation`: Init's `generation` check (`real.init_check`): API-1 up (started on the local GPU if needed) and one throwaway reach submitted, not awaited, once per server process, so the one-time JAX compile is done before the first task (`warmup` in `configs/taskloop_motion.yaml`) |
 
 Entry point: `scripts/taskloop/gen_motion.py` generates and exports one motion (no robot).
 
