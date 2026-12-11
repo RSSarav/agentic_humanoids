@@ -553,10 +553,13 @@ face to the point at first contact):
 | Suite | Trials | Hand met the cap | Pressed | Error | Rest |
 |---|---|---|---|---|---|
 | `heights`: z 0.82-1.02 m, standing | 5 | 5 | 3 | 0.5-1.8 cm | two pushed the cap 7-8 mm only |
-| `lateral`: y -0.19...+0.18 m, standing (first 5 of 7) | 5 | 5 | 4 | 0.4-3.7 cm | one pushed 8 mm only |
+| `lateral`: y -0.22...+0.24 m, standing | 7 | 7 | 5 | 0.4-3.7 cm | two pushed 8 mm only |
 | `distance`: 0.58-0.90 m ahead, walk first | 6 | 2 | 2 | 1.3, 3.6 cm | two ended too close after the walk, two 1-3 cm out of reach after three walks |
 | `table`: button on a table | 3 | 2 | 1 | 1.4, 4.2 cm | one pushed 6 mm only; one lost from view after the walk |
+| `noise`: 2 px, 5 mm depth noise | 3 | 2 | 2 | 1.7, 2.0 cm | one ended too close after the walk |
+| `refuse`: z 0.68, z 1.20, y -0.35 | 3 | 0 (correct) | 0 | | one out of reach, two not in view |
 
+Standing: the hand met the cap in 16 of 16 presses and pushed it through in 11. After a walk: 2 of 8 pressed.
 Nothing but the pressing hand touched the cap, the housing or the table in any of these. Peak force on the cap
 3-16 N. An earlier version of this bench scored the planned tool point against a button that was only drawn; its
 numbers (all standing presses "valid") did not show any of the above and are withdrawn.
