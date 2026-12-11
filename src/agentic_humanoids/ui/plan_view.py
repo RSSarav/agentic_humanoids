@@ -738,6 +738,8 @@ def reduce(events: list[dict[str, Any]], gate_verdicts: list[dict[str, Any]] | N
             a = s["attempts"][n]
             code, line = _failure(a)
             st = _attempt_status(a)
+            if st == "ok" and a["call_id"] and a["result"] is None and b.final is None:
+                st = "running"  # every stage so far passed, but its tool call has not returned yet
             out = {"n": n, "status": st, "failure_code": code if st in ("fail", "warn") else None,
                    "failure": line if st in ("fail", "warn") else None, "call_id": a["call_id"], "stamp": a["stamp"],
                    "feedback": _short(a["feedback"].get("text")) if isinstance(a["feedback"], dict) else None,
