@@ -670,7 +670,7 @@ def answer_question(question: str, perception: Any, asker: Any, em: Any, run_dir
         step = asker.next(question, png, specs, history) if turn < int(specs.get("max_steps", 8)) else {"tool": "answer", "answer": ""}
         tool, args, ovr = step.get("tool", "answer"), dict(step.get("arguments") or {}), dict(step.get("overrides") or {})
         if tool == "plan_action":
-            em.emit("agent_text", turn=turn, text=f"That is an action, not a question about the scene: planning it. {step.get('reasoning', '')}".strip(),
+            em.emit("agent_text", turn=turn, text=f"On it: planning the task. {step.get('reasoning', '')}".strip(),
                     thinking=f"provider {getattr(asker, 'name', '?')}; {time.time() - t1:.1f} s")  # fmt: skip
             return {"intent": "action", "calls": history, "answer": "", "frame_id": fid}
         if tool == "answer":

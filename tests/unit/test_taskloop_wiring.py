@@ -221,3 +221,12 @@ def test_approved_grasp_reports_contact_and_a_dead_hand_is_an_error(tmp_path):
 def test_hand_address_override_from_hosts(tmp_path):
     act = InspireHandActuator(_gate(tmp_path), {"AH_HAND_LEFT": "10.1.1.1"}, transport_factory=lambda s, a: FakeModbus())
     assert act.cfg["hands"]["left"]["ip"] == "10.1.1.1" and act.cfg["hands"]["left"]["port"] == 6000
+
+
+def test_hands_build_from_the_hosts_env_tcp_specs():
+    """Regression (robot, 2026-12-10): hosts.env writes AH_HAND_LEFT=tcp:192.168.123.210; the port parse crashed the run."""
+    from agentic_humanoids.taskloop.hands import InspireHandActuator
+
+    h = InspireHandActuator(None, {"AH_HAND_LEFT": "tcp:192.168.123.210", "AH_HAND_RIGHT": "tcp:192.168.123.211"})
+    assert (h.cfg["hands"]["left"]["ip"], h.cfg["hands"]["right"]["ip"]) == ("192.168.123.210", "192.168.123.211")
+    assert h.cfg["hands"]["left"]["port"] == 6000

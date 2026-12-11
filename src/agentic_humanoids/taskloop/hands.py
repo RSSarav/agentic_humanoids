@@ -33,7 +33,7 @@ from typing import Any, Callable
 
 from agentic_humanoids.taskloop.interfaces import ExecutionResult, HandCommand
 
-__all__ = ["InspireHandActuator", "jaw_target", "gripper_cfg"]
+__all__ = ["InspireHandActuator", "jaw_target", "gripper_cfg", "hand_tcp_address"]
 
 log = logging.getLogger(__name__)
 
@@ -52,11 +52,17 @@ def jaw_target(cmd: HandCommand) -> float:
 
 def gripper_cfg(hosts: dict[str, str] | None = None) -> dict[str, Any]:
     """The driver's settings: ``real.gripper.DEFAULTS`` updated by ``configs/real/g1_real.yaml`` ``gripper:``, hand
-    addresses overridden by ``hosts`` ``AH_HAND_LEFT`` / ``AH_HAND_RIGHT`` (``ip`` or ``ip:port``) when set.
+    addresses overridden by ``hosts`` ``AH_HAND_LEFT`` / ``AH_HAND_RIGHT`` when set: ``tcp:ip[:port]`` (the
+    ``hosts.env`` form), ``ip`` or ``ip:port``. A ``serial:`` / ``rtu:`` spec is not Modbus TCP, so the configured
+    address is kept for that hand.
 
     Example:
         >>> gripper_cfg({"AH_HAND_RIGHT": "10.0.0.5:6001"})["hands"]["right"]
         {'ip': '10.0.0.5', 'port': 6001, 'unit': 1}
+        >>> gripper_cfg({"AH_HAND_LEFT": "tcp:192.168.123.210"})["hands"]["left"]["ip"], hand_tcp_address("tcp:10.0.0.2:6001")
+        ('192.168.123.210', ('10.0.0.2', 6001))
+        >>> hand_tcp_address("serial:/dev/ttyUSB1") is None
+        True
     """
     from agentic_humanoids.real.config import load_real_config
     from agentic_humanoids.real.gripper import DEFAULTS
@@ -65,11 +71,28 @@ def gripper_cfg(hosts: dict[str, str] | None = None) -> dict[str, Any]:
     cfg = {**DEFAULTS, **{k: v for k, v in g.model_dump().items() if k in DEFAULTS}}
     cfg["hands"] = {s: dict(a) for s, a in cfg["hands"].items()}
     for side, key in (("left", "AH_HAND_LEFT"), ("right", "AH_HAND_RIGHT")):
-        v = (hosts or {}).get(key)
-        if v:
-            ip, _, port = v.partition(":")
-            cfg["hands"][side] = {**cfg["hands"].get(side, {"unit": 1}), "ip": ip, "port": int(port or cfg["hands"].get(side, {}).get("port", 6000))}
+        a = hand_tcp_address((hosts or {}).get(key) or "")
+        if a is not None:
+            ip, port = a
+            cfg["hands"][side] = {**cfg["hands"].get(side, {"unit": 1}), "ip": ip, "port": port or int(cfg["hands"].get(side, {}).get("port", 6000))}
     return cfg
+
+
+def hand_tcp_address(spec: str) -> tuple[str, int | None] | None:
+    """``(ip, port or None)`` of a hand spec (``tcp:ip[:port]``, ``ip``, ``ip:port``); None for an empty, ``serial:``
+    or ``rtu:`` spec.
+
+    Example:
+        >>> hand_tcp_address("tcp:192.168.123.211"), hand_tcp_address("10.0.0.5:6001"), hand_tcp_address("")
+        (('192.168.123.211', None), ('10.0.0.5', 6001), None)
+    """
+    v = spec.strip()
+    if not v or v.split(":", 1)[0] in ("serial", "rtu"):
+        return None
+    if v.startswith("tcp:"):
+        v = v[4:]
+    ip, _, port = v.partition(":")
+    return (ip, int(port) if port else None) if ip else None
 
 
 class InspireHandActuator:
