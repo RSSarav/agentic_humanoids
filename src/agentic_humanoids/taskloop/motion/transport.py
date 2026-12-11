@@ -21,7 +21,7 @@ Example (commands only; ``tests/unit/test_taskloop_motion.py`` runs them against
     >>> from agentic_humanoids.taskloop.motion.config import MotionTrackConfig
     >>> t = RobotTransport(None, {"AH_ROBOT_DIR": "/r", "AH_ROBOT_DEPLOY_DIR": "/r/deploy"}, MotionTrackConfig())
     >>> t.remote_dir("tl1_reach"), t.stream_command("/r/deploy/reference/ah_taskloop/tl1_reach")
-    ('/r/deploy/reference/ah_taskloop/tl1_reach', 'python3 /r/ah_tools/stream_motion.py /r/deploy/reference/ah_taskloop/tl1_reach --port 5556 --manager')
+    ('/r/deploy/reference/ah_taskloop/tl1_reach', 'python3 /r/ah_tools/sonic_planner.py release --port 5556 && python3 /r/ah_tools/stream_motion.py /r/deploy/reference/ah_taskloop/tl1_reach --port 5556 --manager')
     >>> t.soft_stop_command()
     'tmux send-keys -t ah_sonic C-c'
 """
@@ -104,11 +104,15 @@ class RobotTransport:
         return f"{self._need('AH_ROBOT_DEPLOY_DIR')}/reference/{self.mc.stream.remote_subdir}/{motion_id}"
 
     def stream_command(self, remote_dir: str) -> str:
-        """``stream_motion.py <dir> --port <port> --manager``.
+        """``sonic_planner.py release`` (stops a look-lower squat holder and stands; a no-op without one), then
+        ``stream_motion.py <dir> --port <port> --manager``.
 
-        Example: see the module docstring.
+        Example:
+            >>> RobotTransport(None, {"AH_ROBOT_DIR": "/r"}, MotionTrackConfig()).stream_command("/r/m")
+            'python3 /r/ah_tools/sonic_planner.py release --port 5556 && python3 /r/ah_tools/stream_motion.py /r/m --port 5556 --manager'
         """
-        return f"python3 {self.tools}/stream_motion.py {remote_dir} --port {self.port} --manager"
+        rel = f"python3 {self.tools}/sonic_planner.py release --port {self.port}"
+        return f"{rel} && python3 {self.tools}/stream_motion.py {remote_dir} --port {self.port} --manager"
 
     def walk_command(self, remote_json: str, log_path: str | None = None) -> str:
         """``sonic_planner.py walk`` (closed loop on odometry when ``walk.odometry`` and the hosts keys are set).

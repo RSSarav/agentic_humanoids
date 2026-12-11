@@ -49,9 +49,25 @@ SonicExecutor.approve_and_stream ─► [refuse: checks / digest / start pose] �
   Note: it is not PyRoki (PyRoki/JAX is DreamControl's retargeter inside API-1).
 - **Walks**: `walk.backend: dreamcontrol` (default, user decision: generated live) or `planner`
   (`orchestrator.walk.plan_walk` -> `sonic_planner.py walk`, closed loop on leg odometry; cannot turn).
-- **Explore steps** (back / forward / sidestep): `walk.explore_translate: planner` (default) sends them to the planner
-  walk (`explore_step_walk`), whatever `walk.backend` says; `dreamcontrol` generates them as clips. Turns and
-  look-lower always stay DreamControl clips (see below).
+- **Explore moves on the SONIC planner** (defaults `walk.explore_translate / explore_turn / explore_posture: planner`;
+  `dreamcontrol` generates them as clips instead):
+  - steps (back / forward / sidestep): the planner walk (`explore_step_walk`), whatever `walk.backend` says;
+  - turns: `sonic_planner.py` plan `kind: turn` (`explore_planner_plan`): IDLE, the facing jumps in steps of at most
+    30 deg (as SONIC's keyboard does), each held until the IMU yaw is still; one correction above 6 deg (`walk.turn`);
+  - look lower: plan `kind: posture` = SONIC's squat mode (`IDEL_SQUAT`) at 0.789 m minus the drop (never below
+    0.5 m), kept by a detached `sonic_planner.py hold` process on the robot (the zmq manager returns to IDLE 1 s after
+    the last planner message; the holder stops itself after `walk.squat.hold_max_s`); stand tall = IDLE again;
+  - the robot keeps its facing in `ah_tools/planner_state.json` (reset by `start`): every later walk / idle rotates its
+    directions by it; every command (soft stop `idle` included) stops a holder before taking the port, and a streamed
+    motion first runs `sonic_planner.py release` (stand up; no-op without a squat).
+
+Measured in the MuJoCo sim2sim probe (`scripts/real/sim_planner_probe.sh`, same deploy binary and planner model as
+the robot, closed loop on the sim's rt/lowstate; 2026-12-11, one run): turns asked +30 / -60 / +90 / -90 / +45 deg
+came out +34.1 / -65.6 / +90.9 / -92.7 / +45.4 deg (sim ground truth), each with one correction (the first facing step
+stops 10-16 deg short) and no fall; a 0.3 m walk after them went along the new heading (0.42 m forward, 0.008 m
+sideways; the walk's usual overshoot); squat to 0.60 m held the pelvis at 0.622 m (leg FK said 0.588 m) for 8 s and
+release stood it back to 0.787 m. An earlier controller that ramped the facing continuously (a replan every message)
+made the robot fall in 4 of 5 turns: keep the discrete steps. Not yet checked on the robot.
 - **Soft stop on a breach**: `stream.stop_on_breach: ctrl_c` (spec: the controller's Ctrl-C path: hold, ramp to
   damping, exit; Init again) or `planner_idle` (back to planner standing, the robot stays powered).
 - **Copy over the run's RobotLink** (no scp, no second ssh connection): gzip tar, base64 chunks below the 128 KB
@@ -111,7 +127,7 @@ r = await ex.approve_and_stream(m, "reach the bottle", {"expect_contact": False}
   3 + 1 seeds x K = 4): every candidate rejected by API-1 validation `PENETRATION`, so no look-lower posture can be
   generated yet; (2) `turn 30 deg` through `free_motion`: clips SUCCEED but turn only 2-4 deg (3 seeds), so the
   whole-body check refuses them (as designed: never streamed). Both need prompt / generator work in motiongen
-  before explore turns and look-lower work; until then the loop gets a refused motion with the measured numbers.
+  before DreamControl explore turns and look-lower work; that is why `walk.explore_turn / explore_posture` default to `planner`.
 
 ## How to test
 

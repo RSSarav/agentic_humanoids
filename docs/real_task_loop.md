@@ -140,13 +140,18 @@ should apply the same offsets (`encoder_offsets.corrected`).
 3. **Done:** Init's `generation` check (`taskloop/motion/warm.py`) starts the API-1 server if needed, waits for its
    models, and submits one warm-up reach without waiting for it. It runs once per server process, so the JAX compile
    happens while you get ready.
-4. **Explore moves (partly done):**
-   - **Done:** explore steps (back / forward / sidestep) go through the SONIC planner walk
-     (`walk.explore_translate: planner`, `motion/generator.explore_step_walk`;
-     `GeneratedMotion.source = "sonic_planner"`). This walk has been verified on the robot.
-   - **Open, needs a sim check and then a robot check:** turns (planner facing turns have never been verified) and
-     look lower / stand tall (IK posture with the feet fixed). Until then these stay as DreamControl clips, and the
-     whole-body check refuses them with the measured numbers.
+4. **Explore moves on the SONIC planner (done in sim; robot check next):**
+   - steps (back / forward / sidestep): the planner walk, already used on the robot;
+   - turns: planner turn in place in discrete <= 30 deg facing steps, closed loop on the IMU yaw;
+   - look lower / stand tall: SONIC's squat mode, held on the robot by a small holder process; stand = IDLE.
+   - Details and settings: `taskloop/motion/README.md`. Measured in the MuJoCo sim2sim probe (`scripts/real/sim_planner_probe.sh`, same deploy binary and planner model as
+the robot, closed loop on the sim's rt/lowstate; 2026-12-11, one run): turns asked +30 / -60 / +90 / -90 / +45 deg
+came out +34.1 / -65.6 / +90.9 / -92.7 / +45.4 deg (sim ground truth), each with one correction (the first facing step
+stops 10-16 deg short) and no fall; a 0.3 m walk after them went along the new heading (0.42 m forward, 0.008 m
+sideways; the walk's usual overshoot); squat to 0.60 m held the pelvis at 0.622 m (leg FK said 0.588 m) for 8 s and
+release stood it back to 0.787 m. An earlier controller that ramped the facing continuously (a replan every message)
+made the robot fall in 4 of 5 turns: keep the discrete steps. Not yet checked on the robot.
+   - Before the robot test: `g1_task.sh setup` (copies the new `sonic_planner.py`).
 5. **Optionally emit `plan_graph` / `plan_stage`** from `taskloop/loop_events.py` for exact Plan panel nodes.
 6. **Deploy to the Legion live UI and test on the robot:** Init → "reach the bottle" with the E-stop in hand, then land
    on `main`.

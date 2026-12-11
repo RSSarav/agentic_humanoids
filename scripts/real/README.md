@@ -12,6 +12,7 @@ Entry points for the physical G1 (module `real`, see `src/agentic_humanoids/real
 | `plan_ground_pick.py` | Ground pick plan (SONIC walk + DreamControl top-grasp crouch, feet planted) for a given grasp point or `--in-place`; used by `g1_task.sh ground plan` |
 | `build_ground_pick.py` | Dumps DreamControl's ground-pick pickles to `.npz` (`runs/real/dc_ground_npz`); used by `g1_task.sh ground setup` |
 | `sim_gate.sh`, `sim_gate_eval.py` | Sim-to-sim gate of an exported SONIC folder before it goes to the robot |
+| `sim_planner_probe.sh`, `sim_planner_probe_eval.py` | Sim-to-sim probe of the SONIC planner explore moves (turn in place, squat + hold, release, walk after a turn) with the robot's `sonic_planner.py`; reports the sim's ground-truth yaw / position / pelvis height per step |
 | `hand_task.sh` | Inspire hands: `net`, `probe`, `status`, `wiggle`, `move`, `clear`, `calibrate`, `grasp` |
 | `robot/` | Scripts that run on or next to the robot: capture (`capture.sh`, `capture_rgbd.py`, `capture_lowstate.py`, `cam_stream.py`: live view + `/color.jpg`, `/color.mjpg`, `/rgbd.npz`), `run_real.sh`, and the Inspire hand tool `inspire_hand.py` plus its fake hand `inspire_hand_sim.py` |
 | `sim/` | `headless_sim.py`: headless gear_sonic MuJoCo loop for sim-to-sim tests (upstream untouched) |

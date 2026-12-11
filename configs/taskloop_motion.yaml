@@ -61,7 +61,25 @@ walk:
   backend: dreamcontrol             # dreamcontrol (user decision: regenerated live) | planner (sonic_planner.py walk)
   odometry: true                    # planner backend: closed loop on leg odometry (sonic_planner.py --odom-iface)
   explore_translate: planner        # explore STEPS (back / forward / sidestep): planner (closed loop, used on the robot) |
-                                    # dreamcontrol. Turns and look-lower stay DreamControl (planner turns never checked)
+                                    # dreamcontrol
+  explore_turn: planner             # explore TURNS: planner (turn in place, closed loop on the IMU yaw) | dreamcontrol
+  explore_posture: planner          # LOOK LOWER / STAND TALL: planner (SONIC squat mode, held on the robot) | dreamcontrol
+  turn:                             # sonic_planner.py plan kind "turn"
+    mode: 0                         # LocomotionMode while turning (0 IDLE: turn in place)
+    step_deg: 30.0                  # facing jumps by at most this per step (SONIC's keyboard: 30 deg per key press;
+                                    # a continuously ramped facing replans every message and fell in the sim)
+    tol_deg: 6.0                    # no correction when the IMU yaw is within this of the asked turn
+    settle_s: 1.0                   # a step is done once the yaw rate stays below still_deg_s this long
+    still_deg_s: 3.0
+    step_max_s: 5.0                 # or after this long
+    min_correction_deg: 6.0         # never correct by less (each facing change is a replan)
+    max_corrections: 1
+  squat:                            # sonic_planner.py plan kind "posture"
+    mode: 4                         # IDEL_SQUAT
+    standing_height_m: 0.789        # SONIC planner default body height (localmotion_kplanner.hpp default_height)
+    min_height_m: 0.5               # never squat lower than this (SONIC accepts 0.2-0.8)
+    transition_s: 3.0               # time to reach the height before the holder takes over
+    hold_max_s: 300.0               # the holder stops (robot stands up) after this long
 
 export:                             # CanonicalMotion -> SONIC reference folder (50 Hz CSVs), streamed hold-at-end
   slow_down_factor: 2.0             # DreamControl arm speeds are 5-6 rad/s at 1x; safety.max_joint_speed_rad_s is 3

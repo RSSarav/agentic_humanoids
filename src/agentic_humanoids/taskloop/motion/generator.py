@@ -8,7 +8,9 @@
   measured and a clip off by more than ``whole_body.*_tol`` is re-sampled with the next seed (R12: never the same
   request twice; at most ``whole_body.max_seed_tries``). The clip is then exported from the pose the controller holds
   (:mod:`.export`, hard checks). With ``walk.backend: planner`` a walk is instead a ``sonic_planner.py walk`` plan
-  (``orchestrator.walk.plan_walk``; ``source="sonic_planner"``).
+  (``orchestrator.walk.plan_walk``; ``source="sonic_planner"``); with ``walk.explore_*: planner`` (default) explore
+  steps are planner walks (:func:`explore_step_walk`), turns planner turns in place and look lower / stand tall a
+  SONIC squat / stand (:func:`explore_planner_plan`: a ``sonic_planner.py`` plan with ``kind`` turn / posture).
 * :meth:`~DreamControlGenerator.ik_correct` (R4 HERO) -- inside the window ``hero.pass_m <= |error| < hero.ik_max_m``:
   the arm-only IK motion of :mod:`.ik` (Inspire palm point moved by ``-shift_gain * error``), exported like the rest.
   ``error`` = measured palm - intended palm GOAL (target + shift - approach x standoff), not palm - object.
@@ -52,7 +54,7 @@ from agentic_humanoids.taskloop.motion.export import PoseTracker, export_motion
 from agentic_humanoids.taskloop.motion.feasibility import check_feasibility
 from agentic_humanoids.taskloop.motion.request import expected_displacement, plan_request
 
-__all__ = ["DreamControlGenerator", "clip_displacement", "explore_step_walk"]
+__all__ = ["DreamControlGenerator", "clip_displacement", "explore_step_walk", "explore_planner_plan"]
 
 
 def clip_displacement(q: Any, root_pos: Any, root_quat: Any) -> tuple[float, float, float, float]:
@@ -80,6 +82,47 @@ def clip_displacement(q: Any, root_pos: Any, root_quat: Any) -> tuple[float, flo
 def _refused(mid: str, spec: DCMotionSpec, msgs: list[str], host: str, source: str = "dreamcontrol") -> GeneratedMotion:
     return GeneratedMotion(motion_id=mid, spec=spec, source=source, npz_path="", fps=50.0, n_frames=1, host=host,  # type: ignore[arg-type]
                            checks=ExportChecks(ok=False, messages=msgs))  # fmt: skip
+
+
+def explore_planner_plan(spec: DCMotionSpec, mc: MotionTrackConfig) -> dict[str, Any] | None:
+    """The ``sonic_planner.py`` plan of an explore TURN (``kind: turn``) or LOOK LOWER / STAND TALL
+    (``kind: posture``) when ``walk.explore_turn`` / ``walk.explore_posture`` is ``planner``; else None.
+    ``duration_s`` is the longest the robot-side closed loop may take (the executor's timeout base).
+
+    Example:
+        >>> from agentic_humanoids.taskloop.interfaces import ExploreMove
+        >>> mc = MotionTrackConfig()
+        >>> t = explore_planner_plan(DCMotionSpec(text="x", kind="explore", explore=ExploreMove(kind="turn", magnitude=-30)), mc)
+        >>> t["kind"], t["turn_deg"], t["closed_loop"]["tol_deg"], t["duration_s"]
+        ('turn', -30.0, 6.0, 12.0)
+        >>> q = explore_planner_plan(DCMotionSpec(text="x", kind="explore", explore=ExploreMove(kind="look_lower", magnitude=0.15)), mc)
+        >>> q["kind"], q["posture"], q["height_m"], q["mode"]
+        ('posture', 'squat', 0.639, 4)
+        >>> explore_planner_plan(DCMotionSpec(text="x", kind="explore", explore=ExploreMove(kind="stand_tall", magnitude=0)), mc)["posture"]
+        'stand'
+        >>> explore_planner_plan(DCMotionSpec(text="x", kind="explore", explore=ExploreMove(kind="back", magnitude=0.3)), mc) is None
+        True
+    """
+    e = spec.explore
+    if spec.kind != "explore" or e is None:
+        return None
+    w = mc.walk
+    if e.kind == "turn" and w.explore_turn == "planner":
+        t = w.turn
+        steps = math.ceil(abs(float(e.magnitude)) / t.step_deg - 1e-9) + t.max_corrections
+        return {"kind": "turn", "turn_deg": float(e.magnitude), "mode": t.mode, "heartbeat_hz": 20.0, "step_deg": t.step_deg,
+                "closed_loop": {"tol_deg": t.tol_deg, "settle_s": t.settle_s, "still_deg_s": t.still_deg_s, "step_max_s": t.step_max_s,
+                                "min_correction_deg": t.min_correction_deg, "max_corrections": t.max_corrections},
+                "duration_s": round(steps * t.step_max_s + 2.0, 2)}  # fmt: skip
+    if e.kind in ("look_lower", "stand_tall") and w.explore_posture == "planner":
+        q = w.squat
+        if e.kind == "stand_tall":
+            return {"kind": "posture", "posture": "stand", "transition_s": q.transition_s, "heartbeat_hz": 20.0,
+                    "duration_s": q.transition_s}  # fmt: skip
+        h = round(max(q.min_height_m, q.standing_height_m - abs(float(e.magnitude))), 3)
+        return {"kind": "posture", "posture": "squat", "mode": q.mode, "height_m": h, "transition_s": q.transition_s,
+                "hold_max_s": q.hold_max_s, "heartbeat_hz": 20.0, "duration_s": q.transition_s}  # fmt: skip
+    return None
 
 
 def explore_step_walk(spec: DCMotionSpec) -> WalkSpec | None:
@@ -164,6 +207,9 @@ class DreamControlGenerator:
         step = explore_step_walk(spec)
         if step is not None and self.mc.walk.explore_translate == "planner":
             return self._planner_walk(mid, spec.model_copy(update={"walk": step}))
+        move = explore_planner_plan(spec, self.mc)
+        if move is not None:
+            return self._planner_move(mid, spec, move)
         want = expected_displacement(spec)
         tries = self.mc.whole_body.max_seed_tries if want is not None else 1
         msgs: list[str] = []
@@ -236,6 +282,22 @@ class DreamControlGenerator:
         mp = d / "meta.json"
         mp.write_text(json.dumps(meta, indent=1))
         n = max(1, int(round(plan["duration_s"] * 50.0)))
+        return GeneratedMotion(motion_id=mid, spec=spec, source="sonic_planner", npz_path=str(wp), meta_path=str(mp), fps=50.0,
+                               n_frames=n, checks=ExportChecks(ok=True), host="sonic_planner")  # fmt: skip
+
+    def _planner_move(self, mid: str, spec: DCMotionSpec, plan: dict[str, Any]) -> GeneratedMotion:
+        """A planner turn / posture as a ``sonic_planner.py walk`` plan file (``walk.json`` with ``kind``), run by the
+        executor exactly like a planner walk."""
+        d = self.out_dir / mid
+        d.mkdir(parents=True, exist_ok=True)
+        wp = d / "walk.json"
+        wp.write_text(json.dumps(plan, indent=1))
+        meta = {"motion_id": mid, "kind": plan["kind"], "transport": "planner", "walk_json": str(wp), "duration_s": plan["duration_s"],
+                "odometry": self.mc.walk.odometry, "spec": spec.model_dump(mode="json"), "source": "sonic_planner",
+                "planner_plan": plan}  # fmt: skip
+        mp = d / "meta.json"
+        mp.write_text(json.dumps(meta, indent=1))
+        n = max(1, int(round(float(plan["duration_s"]) * 50.0)))
         return GeneratedMotion(motion_id=mid, spec=spec, source="sonic_planner", npz_path=str(wp), meta_path=str(mp), fps=50.0,
                                n_frames=n, checks=ExportChecks(ok=True), host="sonic_planner")  # fmt: skip
 

@@ -149,6 +149,7 @@ def robot(tmp_path, monkeypatch):
     (rdir / "ah_tools").mkdir(parents=True)
     (rdir / "ah_tools" / "stream_motion.py").write_text(
         f"import sys, os\nopen({str(log)!r}, 'a').write('stream ' + ' '.join(sys.argv[1:]) + ' ' + str(len(os.listdir(sys.argv[1]))) + '\\n')\n")
+    (rdir / "ah_tools" / "sonic_planner.py").write_text(f"import sys\nopen({str(log)!r}, 'a').write('planner ' + ' '.join(sys.argv[1:]) + '\\n')\n")
     monkeypatch.setenv("PATH", f"{bin_}:{os.environ['PATH']}")
     hosts = {"AH_ROBOT_DIR": str(rdir), "AH_ROBOT_DEPLOY_DIR": str(rdir / "deploy")}
     return {"ssh": str(bin_ / "ssh"), "hosts": hosts, "log": log, "rdir": rdir}
@@ -356,9 +357,10 @@ def test_explore_look_lower_spec_is_bounded_before_generation(tmp_path):
     assert not f.ok and "max_look_lower_m" in f.reasons[0]
 
 
-def test_explore_steps_go_to_the_planner_walk_and_turns_do_not(tmp_path):
-    """walk.explore_translate: planner: an explore step back / sidestep is a closed-loop planner walk (no DreamControl
-    request); a turn stays a DreamControl clip (planner turns never checked)."""
+def test_explore_steps_turns_and_postures_go_to_the_sonic_planner(tmp_path):
+    """walk.explore_translate / explore_turn / explore_posture: planner: an explore step back / sidestep is a
+    closed-loop planner walk, a turn a planner turn in place, look lower a squat (stand tall: stand); no DreamControl
+    request for any of them."""
     import asyncio
     import json
 
@@ -382,3 +384,14 @@ def test_explore_steps_go_to_the_planner_walk_and_turns_do_not(tmp_path):
     assert (side.dx_m, side.dy_m) == (0.0, 0.15)  # + = left
     assert explore_step_walk(DCMotionSpec(text="x", kind="explore", explore=ExploreMove(kind="turn", magnitude=25))) is None
     assert explore_step_walk(DCMotionSpec(text="x", kind="posture", explore=ExploreMove(kind="look_lower", magnitude=0.1))) is None
+    turn = asyncio.run(g.generate(DCMotionSpec(text="turn left", kind="explore", explore=ExploreMove(kind="turn", magnitude=25))))
+    tp = json.loads(open(turn.npz_path).read())
+    assert turn.source == "sonic_planner" and turn.ok and Counting.n == 0
+    assert tp["kind"] == "turn" and tp["turn_deg"] == 25.0 and tp["closed_loop"]["tol_deg"] == 6.0 and tp["step_deg"] == 30.0
+    low = asyncio.run(g.generate(DCMotionSpec(text="look lower", kind="explore", explore=ExploreMove(kind="look_lower", magnitude=0.2))))
+    lp = json.loads(open(low.npz_path).read())
+    assert low.ok and lp["kind"] == "posture" and lp["posture"] == "squat" and lp["mode"] == 4 and lp["height_m"] == 0.589
+    tall = asyncio.run(g.generate(DCMotionSpec(text="stand tall", kind="explore", explore=ExploreMove(kind="stand_tall", magnitude=0))))
+    assert json.loads(open(tall.npz_path).read())["posture"] == "stand" and Counting.n == 0
+    deep = asyncio.run(g.generate(DCMotionSpec(text="x", kind="explore", explore=ExploreMove(kind="look_lower", magnitude=0.25))))
+    assert json.loads(open(deep.npz_path).read())["height_m"] == 0.539  # standing 0.789 - 0.25, above min_height_m 0.5

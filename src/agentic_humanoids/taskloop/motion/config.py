@@ -92,21 +92,64 @@ class WholeBodyCfg(AHModel):
     kinds: list[str] = Field(default_factory=lambda: ["walk", "explore", "posture"])
 
 
-class WalkCfg(AHModel):
-    """``walk``: ``dreamcontrol`` (live generated) or ``planner`` (``sonic_planner.py walk``) for the ``walk`` tool;
-    ``explore_translate``: the same choice for explore STEPS (back / forward / sidestep). Default ``planner``: the
-    closed-loop leg-odometry walk already used on the robot; explore turns and look-lower are not routed to the
-    planner (never checked in the sim or on the robot) and stay DreamControl clips, which the whole-body check refuses
-    when they miss (measured: 30 deg turns came out 2-4 deg).
+class PlannerTurnCfg(AHModel):
+    """``walk.turn``: SONIC planner turn in place (``sonic_planner.py``, plan ``kind: turn``), the way SONIC's keyboard
+    turns: the facing jumps in steps of at most ``step_deg``, each held until the IMU yaw is still (below
+    ``still_deg_s`` for ``settle_s``) or ``step_max_s``; then at most ``max_corrections`` extra steps when the measured
+    error exceeds ``tol_deg`` and ``min_correction_deg``. (A continuously ramped facing replans every message; the
+    robot fell in the sim.)
 
     Example:
-        >>> WalkCfg(backend="planner").odometry, WalkCfg().explore_translate
-        (True, 'planner')
+        >>> PlannerTurnCfg().step_deg, PlannerTurnCfg().tol_deg, PlannerTurnCfg().max_corrections
+        (30.0, 6.0, 1)
+    """
+
+    mode: int = Field(default=0, ge=0)
+    step_deg: float = Field(default=30.0, gt=0.0, le=45.0)
+    tol_deg: float = Field(default=6.0, gt=0.0)
+    settle_s: float = Field(default=1.0, ge=0.0)
+    still_deg_s: float = Field(default=3.0, gt=0.0)
+    step_max_s: float = Field(default=5.0, gt=0.0)
+    min_correction_deg: float = Field(default=6.0, ge=0.0)
+    max_corrections: int = Field(default=1, ge=0)
+
+
+class PlannerSquatCfg(AHModel):
+    """``walk.squat``: look lower = SONIC's squat mode (``IDEL_SQUAT`` = 4) at body height ``standing_height_m - drop``
+    (SONIC accepts 0.2-0.8 m; never below ``min_height_m``), held by a detached holder on the robot for at most
+    ``hold_max_s`` (then it stands up by itself); stand tall = IDLE at the default height.
+
+    Example:
+        >>> PlannerSquatCfg().standing_height_m, PlannerSquatCfg().min_height_m
+        (0.789, 0.5)
+    """
+
+    mode: int = Field(default=4, ge=0)
+    standing_height_m: float = Field(default=0.789, gt=0.0)
+    min_height_m: float = Field(default=0.5, ge=0.2, le=0.8)
+    transition_s: float = Field(default=3.0, gt=0.0)
+    hold_max_s: float = Field(default=300.0, gt=0.0)
+
+
+class WalkCfg(AHModel):
+    """``walk``: ``dreamcontrol`` (live generated) or ``planner`` (``sonic_planner.py walk``) for the ``walk`` tool;
+    ``explore_translate``: the same choice for explore STEPS (back / forward / sidestep); ``explore_turn`` for explore
+    TURNS (planner: turn in place on SONIC's planner, closed loop on the IMU yaw; ``turn``); ``explore_posture`` for
+    LOOK LOWER / STAND TALL (planner: SONIC's squat mode held on the robot; ``squat``). DreamControl turn / look-lower
+    clips were measured to fail (30 deg turns came out 2-4 deg; look-lower PENETRATION), so all default to planner.
+
+    Example:
+        >>> w = WalkCfg(); w.explore_translate, w.explore_turn, w.explore_posture
+        ('planner', 'planner', 'planner')
     """
 
     backend: Literal["dreamcontrol", "planner"] = "dreamcontrol"
     odometry: bool = True
     explore_translate: Literal["dreamcontrol", "planner"] = "planner"
+    explore_turn: Literal["dreamcontrol", "planner"] = "planner"
+    explore_posture: Literal["dreamcontrol", "planner"] = "planner"
+    turn: PlannerTurnCfg = Field(default_factory=PlannerTurnCfg)
+    squat: PlannerSquatCfg = Field(default_factory=PlannerSquatCfg)
 
 
 class ExportCfg(AHModel):

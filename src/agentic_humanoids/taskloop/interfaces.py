@@ -172,7 +172,9 @@ class RobotStateObs(AHModel):
 
 # ------------------------------------------------------------------------------------------------ explore
 class ExploreMove(AHModel):
-    """One small bounded explore move (every one is a DreamControl motion with an approval card).
+    """One small bounded explore move, each behind an approval card. With the default ``walk.explore_*: planner``
+    (``configs/taskloop_motion.yaml``) steps are SONIC planner walks, turns planner turns in place, look lower a held
+    SONIC squat and stand tall a stand; with ``dreamcontrol`` each is a live DreamControl clip.
 
     ``magnitude``: metres for ``back`` / ``forward`` / ``walk`` (> 0), signed metres for ``sidestep`` (+ left), signed
     degrees for ``turn`` (+ left, any angle), pelvis drop in metres for ``look_lower`` (squat-and-lean with knees / hips;
