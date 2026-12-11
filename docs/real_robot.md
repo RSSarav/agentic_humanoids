@@ -551,9 +551,21 @@ casters modelled as low-friction sliders (`push_chair.sim.chair`). The sim robot
 0.217 m along the wrist against the planner's 0.10 m hand point, so `push_sim.py` plans with
 `push_chair.sim.hand_point_offset_m` and stands the chair 0.57 m ahead (about the same arm pose as 0.45 m on the robot).
 
-Status: the planner, the sim chair and the score are CPU-tested; `headless_sim.py` with a chair in the scene was run
-only without the deploy binary (robot hanging in the band); `push_sim.py` has not been run, and no chair has been
-pushed in the sim or on the robot, so whether SONIC's walk stays up against the load is not known.
+Sim result (2026-12-10, suite `base`, one run of 4 trials, 12 kg chair unless noted; `runs/real/push_sim/base`):
+
+| Trial | Planned push | Chair moved | Chair to marker at the end | Robot walked (true; leg odometry) | Walk stopped by |
+|---|---|---|---|---|---|
+| 0: straight 1.0 m | (+1.00, 0.00) m | (+0.83, +0.14) m | 0.22 m | 1.00 of 1.03 m; 0.82 | timeout |
+| 1: straight 1.5 m | (+1.50, 0.00) m | (+0.85, -0.03) m | 0.65 m | 1.04 of 1.53 m; 1.12 | timeout |
+| 2: 1.5 m, marker 0.25 m left | (+1.50, +0.25) m | (+1.39, +0.21) m | 0.12 m (pass) | 1.52 of 1.53 m; 1.50 | reached |
+| 3: straight 1.0 m, 18 kg | (+1.00, 0.00) m | (+0.80, +0.05) m | 0.21 m | 1.01 of 1.03 m; 0.98 | reached |
+
+The robot stayed up in all four (pelvis never under 0.76 m) and the chair never tilted more than 0.1 deg. One of four
+ended within `pass_tolerance_m`. Two things keep the chair short: the walk's time limit is sized for an unloaded walk and
+ran out in two trials (in trial 1 the robot was 0.49 m short; in trial 0 it had arrived, but the leg odometry read
+0.82 m), and the hands touch the backrest only 5-22 % of the walk (the chair slides ahead and stops), so
+it ends 0.1-0.2 m short even when the robot arrives. A single earlier trial of case 0 turned the chair 15 deg.
+`scripts/real/push_render.py <run>` renders the trials (`<run>/video/`). Nothing was pushed on the robot.
 
 ### Inspire hands as parallel-jaw grippers (`gripper:`, off by default)
 
