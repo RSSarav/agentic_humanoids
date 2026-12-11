@@ -35,7 +35,14 @@ messages, and the cameras stream as MJPEG from the frames the run video writes. 
 ``POST /api/stop``        harness only: kill the running job (its process group only); 200 ``{"ok", "job"}``, 409 none
 ``POST /api/action``      real: ``{"action": "raise_right_arm"}`` starts a quick-action run (``configs/real/quick_actions.yaml``)
 ``POST /api/approval_mode`` real: ``{"on": true|false}`` approval mode for the next runs and the running one
-``POST /api/approval/<id>`` real: ``{"decision": "approved"|"rejected", "note": "..."}`` answers a waiting run
+``POST /api/approval/<id>`` real: ``{"decision": "approved"|"rejected", "note": "..."}`` answers a waiting run (and
+                          wakes its long poll)
+``GET /api/approval/<id>/wait?timeout=S&run=<run>`` real: long poll of the waiting run process: ``{"state":
+                          "answered", "decision", "note"}`` the moment the answer arrives, else ``{"state": "pending"}``
+``GET /api/run/<run>/log/<file>`` real: ``bringup.log``, ``commands.jsonl``, ``controller.log``, ``steps.log`` or
+                          ``job.log`` of a run folder as text/plain (strict name check; the failure cards' Logs links)
+``POST /api/bringup``     real: the Init button (checks, release built-in locomotion, SONIC controller, stand)
+``POST /api/soft_stop``   real: Ctrl-C into the controller's tmux session (async ssh, bounded; works during a run)
 ``GET /real/camera.mjpg`` with a head camera (``--real``): the robot head camera as MJPEG at ``real.camera_fps``,
                           continuously, independent of the run (``real.head_camera``)
 ``GET /real/camera.jpg``  with a head camera: the newest frame as one JPEG (204 when the robot sends none)
@@ -103,18 +110,21 @@ import asyncio
 import contextlib
 import io
 import json
+import re
 import threading
 import time
 from pathlib import Path
 from typing import Any
 
+from agentic_humanoids.ui.approval_board import ApprovalBoard
 from agentic_humanoids.ui.config import UIConfig, load_ui_config
 from agentic_humanoids.ui.frames import (MJPEG_BOUNDARY, LiveFrames, is_newer_frame, list_videos, live_cameras,
                                          mjpeg_part, valid_camera_name, video_file, video_fps, frame_jpeg, run_file, IMAGE_TYPES)  # fmt: skip
 from agentic_humanoids.ui.replay import ReplayControl, events_from, finite_nonneg, replay_delays, valid_speed
 from agentic_humanoids.ui.tail import EventTail, events_path, load_run_events
 
-__all__ = ["STATIC_DIR", "ReplayRun", "LiveRun", "load_state_rows", "state_row", "idle_summary", "create_app"]
+__all__ = ["STATIC_DIR", "ReplayRun", "LiveRun", "load_state_rows", "state_row", "idle_summary", "create_app", "serve",
+           "request_shutdown", "run_log_path", "RUN_LOG_FILES"]  # fmt: skip
 
 #: the page's files (index.html, app.js, style.css)
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -294,6 +304,67 @@ def idle_summary(cfg: UIConfig) -> dict[str, Any]:
                        "skills": cfg.skills.model_dump()}}  # fmt: skip
 
 
+#: the files ``GET /api/run/<run>/log/<file>`` serves (nothing else of the run folder)
+RUN_LOG_FILES = ("bringup.log", "commands.jsonl", "controller.log", "steps.log", "job.log")
+_RUN_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$")
+
+
+def run_log_path(runs_dir: str | Path, name: str, file: str) -> Path | None:
+    """``<runs_dir>/<name>/<file>`` when ``name`` is a plain run-folder name and ``file`` one of :data:`RUN_LOG_FILES`
+    and the resolved path (symlinks followed) stays inside ``runs_dir``; else None.
+
+    Example:
+        >>> run_log_path("runs/real", "ui_20261210_120000", "bringup.log").as_posix().endswith("runs/real/ui_20261210_120000/bringup.log")
+        True
+        >>> [run_log_path("runs/real", n, f) for n, f in (("..", "job.log"), ("ui_1", "../x"), ("ui_1", "events.jsonl"), ("a/b", "job.log"))]
+        [None, None, None, None]
+    """
+    if file not in RUN_LOG_FILES or not _RUN_NAME_RE.match(name) or ".." in name:
+        return None
+    root = Path(runs_dir).resolve()
+    p = (root / name / file).resolve()
+    try:
+        p.relative_to(root)
+    except ValueError:
+        return None
+    return p
+
+
+def request_shutdown(app: Any) -> None:
+    """Tell the app's long-lived responses to end (MJPEG streams, live WebSockets, approval long polls). Safe from a
+    signal handler or another thread.
+
+    Example:
+        >>> from types import SimpleNamespace as NS
+        >>> app = NS(state=NS(shutdown=threading.Event(), approvals=ApprovalBoard())); request_shutdown(app); app.state.shutdown.is_set()
+        True
+    """
+    app.state.shutdown.set()
+    app.state.approvals.wake_all_threadsafe()
+
+
+def serve(app: Any, host: str, port: int, cfg: UIConfig) -> None:
+    """Run ``app`` under uvicorn until SIGINT / SIGTERM, and exit within ``server.shutdown_grace_s``.
+
+    uvicorn's graceful shutdown waits for every open HTTP response to finish, and the page keeps responses open
+    forever (``/real/camera.mjpg``, ``/live/mjpeg/<cam>``, the ``/ws`` stream): a plain ``uvicorn.run`` therefore
+    ignored SIGTERM for as long as a browser tab was open. Here the signal first calls :func:`request_shutdown` (the
+    streaming loops see ``app.state.shutdown`` and return, long polls answer ``pending``), then uvicorn's own
+    handler; ``timeout_graceful_shutdown`` cancels whatever is still open after the grace period.
+
+    Example: ``serve(create_app(cfg=cfg, harness=...), "127.0.0.1", 8200, cfg)`` (blocks).
+    """
+    import uvicorn
+
+    class _Server(uvicorn.Server):
+        def handle_exit(self, sig: int, frame: Any) -> None:
+            request_shutdown(app)
+            super().handle_exit(sig, frame)
+
+    _Server(uvicorn.Config(app, host=host, port=port, log_level="warning",
+                           timeout_graceful_shutdown=max(1, int(round(cfg.server.shutdown_grace_s))))).run()  # fmt: skip
+
+
 def _nonneg(v: str | None, default: float) -> float | None:
     return default if v is None else finite_nonneg(v)
 
@@ -320,6 +391,9 @@ def create_app(run_dir: str | Path | None = None, cfg: UIConfig | None = None, *
     app = FastAPI(title="agentic_humanoids UI", docs_url=None, redoc_url=None)
     app.state.run = fixed
     app.state.harness = harness
+    app.state.shutdown = threading.Event()  # set by serve()'s signal handler: streaming routes end, long polls return
+    app.state.approvals = ApprovalBoard()
+    stopping = app.state.shutdown.is_set
     app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
     def cur() -> Any:
@@ -459,28 +533,29 @@ def create_app(run_dir: str | Path | None = None, cfg: UIConfig | None = None, *
     if harness is not None:
         from agentic_humanoids.ui.harness import HarnessError
 
-        @app.post("/api/start")
-        def api_start(body: dict = Body(...)) -> JSONResponse:  # noqa: B008 - FastAPI's way to read a JSON body
+        async def harness_call(fn: Any, *args: Any, **kw: Any) -> JSONResponse:
+            """A harness start / stop off the event loop (they fork a process or wait for one to exit)."""
             try:
-                return JSONResponse(harness.start(body.get("instruction"), body.get("layout")))
+                return JSONResponse(await asyncio.to_thread(fn, *args, **kw))
             except HarnessError as e:
                 return JSONResponse(e.detail, status_code=e.status)
 
+        @app.post("/api/start")
+        async def api_start(body: dict = Body(...)) -> JSONResponse:  # noqa: B008 - FastAPI's way to read a JSON body
+            return await harness_call(harness.start, body.get("instruction"), body.get("layout"))
+
         @app.post("/api/stop")
-        def api_stop(x_ah_ui: str | None = Header(None)) -> JSONResponse:  # noqa: B008 - FastAPI's way to read a header
+        async def api_stop(x_ah_ui: str | None = Header(None)) -> JSONResponse:  # noqa: B008 - FastAPI's way to read a header
             # a custom header forces a CORS preflight (never approved), so another site open in the browser cannot stop
             # the run through the ssh tunnel; the page's own fetch sends it
             if x_ah_ui != "1":
                 return JSONResponse({"error": "missing X-AH-UI header"}, status_code=403)
-            try:
-                return JSONResponse(harness.stop())
-            except HarnessError as e:
-                return JSONResponse(e.detail, status_code=e.status)
+            return await harness_call(harness.stop)
 
         if hasattr(harness.launcher, "approval_on"):  # approval mode (real robot; real.approval)
 
             @app.post("/api/approval_mode")
-            def api_approval_mode(body: dict = Body(...), x_ah_ui: str | None = Header(None)) -> JSONResponse:  # noqa: B008
+            async def api_approval_mode(body: dict = Body(...), x_ah_ui: str | None = Header(None)) -> JSONResponse:  # noqa: B008
                 from agentic_humanoids.real.approval import set_mode
 
                 if x_ah_ui != "1":
@@ -491,22 +566,21 @@ def create_app(run_dir: str | Path | None = None, cfg: UIConfig | None = None, *
                 harness.launcher.approval_on = on  # the next runs start with it
                 if harness.run is not None and harness.busy:  # ... and the running one switches now
                     set_mode(harness.run.run_dir, on)
+                    app.state.approvals.wake_all()  # a waiting run re-reads the mode now
                 return JSONResponse({"ok": True, "approval": on})
 
             @app.post("/api/action")
-            def api_action(body: dict = Body(...)) -> JSONResponse:  # noqa: B008
+            async def api_action(body: dict = Body(...)) -> JSONResponse:  # noqa: B008
                 """A quick-action button: starts a run with ``--action <name>`` (its label is the chat text)."""
-                acts = {x["name"]: x for x in harness.launcher.actions()}
+                acts = {x["name"]: x for x in await asyncio.to_thread(harness.launcher.actions)}
                 name = body.get("action")
                 if name not in acts:
                     return JSONResponse({"error": f"unknown action {name!r}; known: {sorted(acts)}"}, status_code=400)
-                try:
-                    return JSONResponse(harness.start(acts[name]["label"], None, action=name))
-                except HarnessError as e:
-                    return JSONResponse(e.detail, status_code=e.status)
+                return await harness_call(harness.start, acts[name]["label"], None, action=name)
 
             @app.post("/api/approval/{approval_id}")
-            def api_approval(approval_id: str, body: dict = Body(...), x_ah_ui: str | None = Header(None)) -> JSONResponse:  # noqa: B008
+            async def api_approval(approval_id: str, body: dict = Body(...), x_ah_ui: str | None = Header(None)) -> JSONResponse:  # noqa: B008
+                """Record the answer (``<run>/approval/<id>.json``), then wake the run's long poll at once."""
                 from agentic_humanoids.real.approval import write_answer
 
                 if x_ah_ui != "1":
@@ -517,18 +591,50 @@ def create_app(run_dir: str | Path | None = None, cfg: UIConfig | None = None, *
                     write_answer(harness.run.run_dir, approval_id, body.get("decision"), body.get("note"))
                 except ValueError as e:
                     return JSONResponse({"error": str(e)}, status_code=400)
+                app.state.approvals.notify(harness.run.run_dir.name, approval_id)
                 return JSONResponse({"ok": True, "approval_id": approval_id, "decision": body.get("decision")})
+
+            @app.get("/api/approval/{approval_id}/wait")
+            async def api_approval_wait(approval_id: str, timeout: float = 20.0, run: str | None = None,
+                                        x_ah_ui: str | None = Header(None)) -> JSONResponse:  # noqa: B008
+                """Long poll of the run process (``real.approval.ApprovalGate.ask_async``): answers ``{"state":
+                "answered", "decision", "note"}`` as soon as the page's answer arrives, else ``{"state": "pending"}``
+                after ``timeout`` s (at most ``real.bringup.approval_long_poll_s``), or at once when the approval
+                mode changes or the server shuts down. ``run``: the waiting run's folder name (409 when it is not the
+                current run)."""
+                from agentic_humanoids.real.approval import APPROVAL_ID_RE, approval_dir
+
+                if x_ah_ui != "1":
+                    return JSONResponse({"error": "missing X-AH-UI header"}, status_code=403)
+                if not APPROVAL_ID_RE.match(approval_id):
+                    return JSONResponse({"error": f"bad approval id {approval_id!r}"}, status_code=400)
+                if not (timeout == timeout and timeout >= 0):  # NaN / negative
+                    return JSONResponse({"error": "timeout must be a number >= 0"}, status_code=400)
+                cur_run = harness.run
+                if cur_run is None or (run is not None and run != cur_run.run_dir.name):
+                    return JSONResponse({"error": "not the current run"}, status_code=409)
+                ans = approval_dir(cur_run.run_dir) / f"{approval_id}.json"
+
+                def answered() -> dict[str, Any] | None:
+                    try:
+                        a = json.loads(ans.read_text())
+                        return {"state": "answered", "approval_id": approval_id, "decision": a["decision"], "note": a.get("note")}
+                    except (OSError, ValueError, KeyError):
+                        return None
+
+                got = answered()
+                if got is None and not stopping():  # no await between the check and parking: no lost wake-up
+                    await app.state.approvals.wait(cur_run.run_dir.name, approval_id, min(timeout, cfg.real.bringup.approval_long_poll_s))
+                    got = answered()
+                return JSONResponse(got or {"state": "pending", "approval_id": approval_id})
 
         if hasattr(harness.launcher, "set_dry_run"):  # header switch Dry run <-> Real robot + init checklist
 
-            def start_init() -> JSONResponse:
-                try:
-                    return JSONResponse(harness.start("Init: read-only robot checks", None, action="init"))
-                except HarnessError as e:
-                    return JSONResponse(e.detail, status_code=e.status)
+            async def start_init() -> JSONResponse:
+                return await harness_call(harness.start, "Init: read-only robot checks", None, action="init")
 
             @app.post("/api/mode")
-            def api_mode(body: dict = Body(...), x_ah_ui: str | None = Header(None)) -> JSONResponse:  # noqa: B008
+            async def api_mode(body: dict = Body(...), x_ah_ui: str | None = Header(None)) -> JSONResponse:  # noqa: B008
                 if x_ah_ui != "1":
                     return JSONResponse({"error": "missing X-AH-UI header"}, status_code=403)
                 dry = body.get("dry_run")
@@ -536,35 +642,33 @@ def create_app(run_dir: str | Path | None = None, cfg: UIConfig | None = None, *
                     return JSONResponse({"error": "dry_run must be true or false"}, status_code=400)
                 if harness.busy:
                     return JSONResponse({"error": "a run is active: stop it or wait before switching"}, status_code=409)
-                harness.launcher.set_dry_run(dry)
+                await asyncio.to_thread(harness.launcher.set_dry_run, dry)  # switches the head camera source
                 out: dict[str, Any] = {"ok": True, "dry_run": dry}
                 if not dry and harness.launcher.cfg.init_on_switch:
-                    r = start_init()
+                    r = await start_init()
                     out["init"] = json.loads(r.body)
                 return JSONResponse(out)
 
             @app.post("/api/init")
-            def api_init(x_ah_ui: str | None = Header(None)) -> JSONResponse:  # noqa: B008
+            async def api_init(x_ah_ui: str | None = Header(None)) -> JSONResponse:  # noqa: B008
                 if x_ah_ui != "1":
                     return JSONResponse({"error": "missing X-AH-UI header"}, status_code=403)
-                return start_init()
+                return await start_init()
 
             @app.post("/api/bringup")
-            def api_bringup(x_ah_ui: str | None = Header(None)) -> JSONResponse:  # noqa: B008
+            async def api_bringup(x_ah_ui: str | None = Header(None)) -> JSONResponse:  # noqa: B008
                 """The header's Init button: checklist, release built-in locomotion, start the SONIC controller, stand
                 (``real.robot_init``; every motion step waits for Approve in the chat)."""
                 if x_ah_ui != "1":
                     return JSONResponse({"error": "missing X-AH-UI header"}, status_code=403)
-                try:
-                    return JSONResponse(harness.start("Init: bring the robot up (checks, release locomotion, controller, stand)", None,
-                                                      action="bringup"))  # fmt: skip
-                except HarnessError as e:
-                    return JSONResponse(e.detail, status_code=e.status)
+                return await harness_call(harness.start, "Init: bring the robot up (checks, release locomotion, controller, stand)",
+                                          None, action="bringup")  # fmt: skip
 
             @app.post("/api/soft_stop")
-            def api_soft_stop(x_ah_ui: str | None = Header(None)) -> JSONResponse:  # noqa: B008
+            async def api_soft_stop(x_ah_ui: str | None = Header(None)) -> JSONResponse:  # noqa: B008
                 """The header's Soft stop: Ctrl-C into the controller's tmux session on the robot (hold, ramp to damping,
-                exit). Works while a run is active; never stops a run itself."""
+                exit). Works while a run is active (its own ssh, async: the event loop keeps serving the run); never
+                stops a run itself. Bounded by ``real.bringup.soft_stop_timeout_s``."""
                 if x_ah_ui != "1":
                     return JSONResponse({"error": "missing X-AH-UI header"}, status_code=403)
                 if harness.launcher.dry_run:
@@ -572,8 +676,23 @@ def create_app(run_dir: str | Path | None = None, cfg: UIConfig | None = None, *
                 from agentic_humanoids.real.config import load_hosts
                 from agentic_humanoids.real.robot_init import soft_stop
 
-                sent, msg = soft_stop(load_hosts())
+                sent, msg = await soft_stop(await asyncio.to_thread(load_hosts), cfg.real.bringup)
                 return JSONResponse({"ok": sent, "sent": sent, "message": msg}, status_code=200 if sent else 502)
+
+        if hasattr(harness.launcher, "cfg") and hasattr(harness.launcher.cfg, "runs_subdir"):  # real runs: their logs
+
+            @app.get("/api/run/{name}/log/{file}")
+            async def api_run_log(name: str, file: str) -> Response:
+                """One log file of a real run (``bringup.log``, ``commands.jsonl``, ``controller.log``, ``steps.log``,
+                ``job.log``) as text/plain: the failure cards' Logs links. The run name and file are validated
+                strictly and the resolved path must stay inside the runs folder."""
+                p = run_log_path(harness.launcher.root / harness.launcher.cfg.runs_subdir, name, file)
+                if p is None:
+                    return JSONResponse({"error": "bad run name or log file"}, status_code=400)
+                if not p.is_file():
+                    return JSONResponse({"error": f"{name}/{file} does not exist (yet)"}, status_code=404)
+                return FileResponse(p, media_type="text/plain; charset=utf-8", headers={"Cache-Control": "no-store",
+                                                                                       "X-Content-Type-Options": "nosniff"})  # fmt: skip
 
     if perception is not None:  # perception primitives for the runs (real.ask; models loaded once in this process)
 
@@ -612,7 +731,7 @@ def create_app(run_dir: str | Path | None = None, cfg: UIConfig | None = None, *
         t0 = time.monotonic()
         while True:
             run = await asyncio.to_thread(cur)
-            if run is not None or time.monotonic() - t0 > cfg.live.wait_for_run_s:
+            if run is not None or stopping() or time.monotonic() - t0 > cfg.live.wait_for_run_s:
                 return run
             await asyncio.sleep(cfg.live.poll_s * 5)
 
@@ -675,7 +794,7 @@ def create_app(run_dir: str | Path | None = None, cfg: UIConfig | None = None, *
                         "resume_from": int(start), "speed": speed})  # fmt: skip
             for ev, gap in zip(evs, gaps):
                 await ctl.wait(gap)
-                if reader.done():  # the browser went away
+                if reader.done() or stopping():  # the browser went away / shutdown
                     return
                 await send({"type": "event", "event": ev})
             await send({"type": "end", "last_seq": run.events[-1]["seq"] if run.events else None,
@@ -699,7 +818,7 @@ def create_app(run_dir: str | Path | None = None, cfg: UIConfig | None = None, *
         i = next((k for k, e in enumerate(run.events) if e["seq"] >= start), len(run.events))
         t_wait = time.monotonic()
         while True:
-            if reader.done():  # the browser went away
+            if reader.done() or stopping():  # the browser went away / the server is shutting down
                 return
             if harness is not None:
                 await asyncio.to_thread(harness.check)  # a job that died / was stopped gets its closing events
@@ -756,7 +875,7 @@ def create_app(run_dir: str | Path | None = None, cfg: UIConfig | None = None, *
             async def gen() -> Any:
                 last, last_mtime, t_last_sent, t_last_new, t0 = None, 0.0, 0.0, time.monotonic(), time.monotonic()
                 while True:
-                    if await request.is_disconnected():
+                    if stopping() or await request.is_disconnected():
                         return
                     got = await asyncio.to_thread(frames.latest, camera)
                     now = time.monotonic()
@@ -790,7 +909,7 @@ def create_app(run_dir: str | Path | None = None, cfg: UIConfig | None = None, *
 
         async def real_camera_mjpeg(request: Request) -> Any:
             async def gen() -> Any:
-                while not await request.is_disconnected():  # every period, even an unchanged frame (browsers draw a
+                while not stopping() and not await request.is_disconnected():  # every period, even an unchanged frame (browsers draw a
                     jpg = await asyncio.to_thread(head_camera.latest_jpeg)  # part when the next one arrives)
                     if jpg is not None:
                         yield mjpeg_part(jpg, {"X-Send-Time": f"{time.time():.6f}"})

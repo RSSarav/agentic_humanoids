@@ -182,3 +182,5 @@ table.nums td { padding: 1px 0; word-break: break-word; }
 .quick-actions button.quick { font-size: 12px; }
 .chat-sep { align-self: stretch; text-align: center; font-size: 11px; color: var(--muted); border-top: 1px dashed var(--line); padding-top: 4px; }
 #headcam-img { width: 100%; border-radius: 6px; background: #111; min-height: 120px; }
+.log-links a { margin-right: 6px; }
+.output-tail { background: #fff; border: 1px solid var(--line); border-radius: 6px; padding: 6px; }
