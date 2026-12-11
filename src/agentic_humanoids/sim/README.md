@@ -95,6 +95,10 @@ Hand mass in this sim vs SONIC's asset: SONIC's G1 carries the merged **Dex3** h
 0.17 kg rubber hand of the MuJoCo model, so the Inspire hand (0.878 kg at x 0.138-0.145 m) adds only 0.18 kg per wrist here
 (+0.71 kg is vs the rubber hand of the real-robot model, `real.hand_weight`). Sanity run:
 `scripts/sim/dex3_hand_probe.py --hand-model inspire` vs `--hand-model fixed`.
+`inspire_mujoco.py`: the same grafted URDF as a MuJoCo model (`inspire_robot_spec()`: URDF importer with visual meshes
+kept + a free joint on the pelvis; nq 60) for drawing and FK (the UI's 3D view, `ui.sim3d.RobotModel(hand_model="inspire")`).
+MuJoCo numbers joints depth-first, so the finger joints sit between the arms' joints: address joints by name
+(`joint_qpos_index`).
 
 ## Public interface (sample I/O in each docstring)
 | call | what |

@@ -1,11 +1,14 @@
 """Data of the page's 3D simulation view (the "UI version of the simulation", next to the chat, in the role of
 CaP-X's Viser panel): the G1 robot, its meshes, its body poses over the run, and the scene's table / buckets / cubes.
 
-* **Robot**: the MuJoCo model the ``render`` module builds (``configs/render.yaml``: SONIC's G1 MJCF with the Dex3 hand
-  STLs as fixed visual geoms). Its visual mesh geoms are drawn; the meshes are sent from the *compiled* model (the
-  vertices MuJoCo uses, in each mesh's own frame), so no file path is ever served.
+* **Robot** (``sim3d.hand_model``): ``inspire`` = the real robot's G1 with the Inspire RH56DFTP hands
+  (``sim.inspire_mujoco``: SONIC's URDF with Unitree's Inspire subtree, 24 finger joints), ``dex3`` = the MuJoCo model
+  the ``render`` module builds (``configs/render.yaml``: SONIC's G1 MJCF with the Dex3 hand STLs as fixed visual
+  geoms). Visual mesh geoms are drawn; the meshes are sent from the *compiled* model (the vertices MuJoCo uses, in
+  each mesh's own frame; large ones simplified by :func:`cluster_mesh`), so no file path is ever served.
 * **Poses**: forward kinematics runs on the server (``mujoco.mj_kinematics``, about 6 us a row) for each
-  ``state.jsonl`` row (``root_pos``, ``root_quat_wxyz``, ``q[29]`` in MuJoCo order, written at ``events.state_hz``).
+  ``state.jsonl`` row (``root_pos``, ``root_quat_wxyz``, ``q[29]`` in MuJoCo order set by joint name, optional
+  ``hand_q``; sim runs write them at ``events.state_hz``, real runs the MEASURED robot via ``real.measured_state``).
   The browser only places each body; it has no kinematics of its own.
 * **Scene**: ``<run>/scene.json`` (the ``SceneSpec`` the episode ran, written by ``scripts/ui/run_episode.py``); for a
   run recorded without it, the task layout is rebuilt from the run folder name ``<task>_L<layout>_s<seed>``

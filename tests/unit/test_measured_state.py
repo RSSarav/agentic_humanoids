@@ -109,3 +109,53 @@ def test_a_reader_without_a_stream_is_reported(tmp_path):
 
     w = MeasuredStateWriter(tmp_path, lambda: None)
     assert attach_reader(w, Reader()) == "no lowstate stream (nothing measured to draw)" and w.stream is None
+
+
+def test_ui_run_view_opens_its_own_read_only_stream_and_writes_rows(tmp_path):
+    """``scripts/real/ui_run.py start_measured_view`` for a home / stand run: its own lowstate stream over the run's
+    link (a fake one here: the robot-side reader's AH_LS lines), rows in state.jsonl, stream closed with the view."""
+    import contextlib
+    import importlib.util
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    from agentic_humanoids.ui.config import MeasuredStateConfig
+
+    root = Path(__file__).resolve().parents[2]
+    spec = importlib.util.spec_from_file_location("ui_run_measured", root / "scripts/real/ui_run.py")
+    ui_run = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ui_run)
+    line = "AH_LS " + json.dumps({"q": dc_stance_q29().tolist(), "imu_quat_wxyz": [1, 0, 0, 0], "tick": 3})
+    sent: list[str] = []
+
+    class Lines:
+        def __aiter__(self):
+            return self._it()
+
+        async def _it(self):
+            yield "AH_LS_READY"
+            yield line
+            await asyncio.sleep(10)
+
+    class Link:
+        @contextlib.asynccontextmanager
+        async def stream_lines(self, cmd, step=None, keep_all=True):
+            sent.append(cmd)
+            yield Lines()
+
+    hosts = {"AH_ROBOT_DIR": "/r", "AH_ROBOT_SIM_PY": "/py", "AH_ROBOT_IFACE": "eth0"}
+    c = SimpleNamespace(measured=MeasuredStateConfig(hz=50.0), run_dir=tmp_path, hosts=hosts)
+
+    async def go():
+        v = await ui_run.start_measured_view(c, link=Link())
+        await asyncio.sleep(0.1)
+        await v.aclose()
+        none = await ui_run.start_measured_view(SimpleNamespace(measured=MeasuredStateConfig(), run_dir=tmp_path, hosts={}), link=Link())
+        off = await ui_run.start_measured_view(SimpleNamespace(measured=MeasuredStateConfig(enabled=False), run_dir=tmp_path, hosts=hosts),
+                                               link=Link())  # fmt: skip
+        return v, none, off
+
+    v, none, off = asyncio.run(go())
+    assert none is None and off is None and len(sent) == 1 and "lowstate_stream.py eth0" in sent[0]
+    rows = [json.loads(x) for x in (tmp_path / "state.jsonl").read_text().splitlines()]
+    assert len(rows) == 1 and rows[0]["tick"] == 3 and v.stream.ended == "closed"

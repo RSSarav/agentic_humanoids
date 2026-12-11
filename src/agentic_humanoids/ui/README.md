@@ -332,9 +332,16 @@ cards). The backend took 52.4 s on that frame on a CPU shared with other jobs (t
 
 A three.js panel next to the chat (like CaP-X's Viser panel) shows the G1, the table, the buckets and the cubes of the
 run, moving with the run (`ui/sim3d.py`, `static/sim3d.js`):
-- **robot**: the render module's MuJoCo model (`configs/render.yaml`: G1 MJCF + Dex3 meshes). The server runs forward
-  kinematics (`mj_kinematics`) on each `state.jsonl` row (`root_pos`, `root_quat_wxyz`, `q`) and sends 30 body poses per
-  row; the browser never sees joint angles or file paths. Meshes go out once each, quantized (`AHM1`: uint16 vertices in
+- **robot**: `sim3d.hand_model` picks the hands. `inspire` (default on the `--real` page: `auto`) is the real robot's
+  G1 with the **Inspire RH56DFTP** hands: the grafted URDF of `sim.inspire_hand.build_inspire_urdf` compiled by MuJoCo
+  (`sim.inspire_mujoco`, 93 drawn bodies, 24 finger joints; needs `scripts/setup/fetch_inspire_hand.sh`, otherwise the
+  view falls back to Dex3 and its status line says so). `dex3` (sim pages) is the render module's model
+  (`configs/render.yaml`: SONIC's G1 MJCF + Dex3 meshes). The 29 body joints are set by name, so `q[29]` means the same
+  in both (same body positions to < 2 mm, `test_inspire_model_keeps_the_29_body_joints_and_moves_the_fingers`). The
+  server runs forward kinematics (`mj_kinematics`) on each `state.jsonl` row (`root_pos`, `root_quat_wxyz`, `q`, and for
+  Inspire `hand_q`: 6 actuated finger radians per hand, register order; a hand without it is drawn open) and sends one
+  pose per drawn body per row; the browser never sees joint angles or file paths. Large meshes are simplified by vertex
+  clustering (`sim3d.mesh_cell_m` 1.5 mm above `mesh_simplify_min_faces`: the Inspire G1 goes from 932k to 300k faces). Meshes go out once each, quantized (`AHM1`: uint16 vertices in
   the bounding box, uint16 / uint32 indices; `sim3d.encode_mesh`), by mesh id: only the meshes the model draws are
   served (the allow-list), so no path from the URL ever reaches the file system;
 - **scene**: `<run>/scene.json` (the `SceneSpec` written by `scripts/ui/run_episode.py` and by the backfill), else
@@ -362,10 +369,19 @@ All movements of the run stay (up to `history_max`); the newest is highlighted w
 last three movements (`describeMove`: e.g. `reach (right hand) -> water bottle (0.45, -0.08, 0.85) · done · verify:
 palm (0.25, 0.10, 1.13), 41.7 cm off`). A replay restart (event `seq` going backwards) clears the scene.
 
-The robot: with state rows it moves as above and the scene is placed at the shown row's pelvis (x, y, yaw). Real
-task-loop runs write no `state.jsonl`, so the page has no measured pose: it draws the **standing G1 at the
-`robot_base` origin** (`q = 0`, pelvis at `standing_pelvis_height_m`; `sim3d.standing_view`), arrows start at its palm
-points (`palm_bodies` + `palm_offset_m`, ~ the Inspire palm centre), and the camera starts at `scene_view.camera_eye_m`.
+The robot: with state rows it moves as above and the scene is placed at the shown row's pelvis (x, y, yaw). **Real
+runs write the MEASURED robot** (`real.measured_state`, started by `scripts/real/ui_run.py`; `sim3d.measured`): at
+`measured.hz` (10) the newest `rt/lowstate` sample of the run's read-only stream becomes a row: `q[29]` as measured,
+the IMU attitude (yaw relative to the run start), pelvis height from the feet on the floor, xy from leg odometry,
+`source: "rt/lowstate"`, and the Inspire finger angles of the last `hand_angles` read the task loop made (teed, no
+extra Modbus reads; `hand_src` says which hands were read). The task loop shares its own stream; `home` / `stand` runs
+open one (`measured.own_stream_kinds`); `init` / `bringup` do not. The view labels these rows "measured N s ago" and
+uses the close camera (`scene_view.camera_eye_m`). Before the first measured row (dry runs, a run without a stream,
+and before this change: every real run) it draws the **standing G1 at the `robot_base` origin** (`q = 0`, pelvis at
+`standing_pelvis_height_m`; `sim3d.standing_view`) and says that this is NOT the robot's pose. When idle (no run) the
+page keeps the last run's last measured row: the UI server holds no robot link of its own, so nothing is streamed
+between runs. Arrows start at the palm points (`palm_bodies` + `palm_offset_m`, ~ the Inspire palm centre) of the
+shown row.
 After a walk, earlier points are still in their own (older) `robot_base`: the view does not chain frames.
 
 Where the numbers come from: `taskloop.loop_events.LoopEvents.goal_numbers(spec)` (on the `plan` and `generate`
@@ -381,7 +397,14 @@ python -m agentic_humanoids.ui --replay runs/real/<ui_run> --speed 0     # the e
 Routes: `GET /api/sim3d` (config, robot summary or error, scene, `n_rows`, `row_bytes`, `standing`: the standing G1's
 body poses, the `pelvis` / `left` / `right` anchors in robot_base and their body indices), `GET /api/sim3d/mesh/<id>`
 (404 unless drawn; cached for `sim3d.mesh_max_age_s`), `GET /api/sim3d/frames?start=K&n=N` (`{frames: [{k, t, tw, vf,
-b, o, a}], next, n_rows, t_send}`).
+b, o, a, src, hs}], next, n_rows, t_send}`; `src` = the row's `source`, `hs` = where the finger angles came from).
+
+Offscreen proof of what the view draws (same model, drawn geoms and FK, rendered by MuJoCo EGL; no browser, no robot):
+
+```bash
+PYTHONPATH=src MUJOCO_GL=egl .envs/sonic/bin/python scripts/ui/sim3d_snapshot.py --out runs/sim3d_snapshots \
+    --lowstate runs/real/<run>/lowstate.npz     # inspire_model.png + lowstate_compare.png (before Dex3 q=0 | after measured)
+```
 
 **three.js** is an ES module loaded by the browser from `sim3d.three_url` / `sim3d.addons_url` (default the jsdelivr CDN,
 three 0.160.0); the server writes them into the page's importmap. Without internet the page says so in the panel (the
@@ -471,7 +494,9 @@ no WebSocket implementation, so the page loads but `/ws` answers 404.
 | `config.load_ui_config(overrides) -> UIConfig` (`ServerConfig`, `ReplayConfig`, `LiveConfig`, `CanvasConfig`, `Sim3DConfig`, `HarnessConfig`, `SkillsConfig`, `PlanConfig`) | the `server` / `replay` / `live` / `canvas` / `sim3d` / `harness` / `skills` / `plan` blocks of `configs/ui.yaml`; `SkillsConfig.label_of(tool)` |
 | `plan_view.reduce(events, gate_verdicts) -> dict`, `plan_view.read_jsonl_rows(path, max_rows, kinds, keep_all)`, `plan_view.load_plan_inputs(run_dir, ...)`, `PLAN_STAGES`, `GATE_STAGE`, `PLAN_EVENT_KINDS` | the Plan panel's view of a typed-task run (section "Plan panel") |
 | `GET /api/run/<run>/plan[?until_seq=N]` (`server.run_folder_path`, `server.PlanCache`); page: `static/plan.js` (`window.ahPlan`; pure helpers `planChipLabel`, `planAttemptLine`, `planComponents`, node-tested) | the Plan panel's JSON (400 bad name, 404 no such run folder) and its rendering |
-| `sim3d.RobotModel(render_overrides)`: `.summary()`, `.mesh_bytes(mesh_id) -> bytes \| None`, `.body_poses(row) -> [[x, y, z, qw, qx, qy, qz]]` | the 3D view's robot: drawn geoms, quantized meshes, forward kinematics of a state row |
+| `sim3d.RobotModel(render_overrides, hand_model="dex3"\|"inspire", mesh_cell_m, simplify_min_faces)`: `.summary()` (+ `hand_model`, `fingers`, `note`), `.mesh_bytes(mesh_id) -> bytes \| None`, `.body_poses(row) -> [[x, y, z, qw, qx, qy, qz]]`, `.qpos(row)`, `.hand_qpos(side, q6)` | the 3D view's robot: drawn geoms, quantized (simplified) meshes, forward kinematics of a state row (body joints by name, Inspire fingers from `hand_q`) |
+| `sim3d.cluster_mesh(vert, face, cell_m) -> (vert, face)` | vertex-clustering mesh simplification of the served meshes |
+| `sim3d_snapshot.snapshot(robot, row, width, height, lookat, distance, azimuth, elevation) -> rgb`, `.label(img, text)` | offscreen MuJoCo render of the view's robot (`scripts/ui/sim3d_snapshot.py`) |
 | `sim3d.StateRows(run_dir)`: `.refresh()`, `.frames(robot, start, n_max)`, `.row_bytes()`; `sim3d.encode_mesh` / `decode_mesh` | state rows read incrementally (restart on rewrite) and turned into 3D frames |
 | `sim3d.scene_for_run(run_dir)`, `sim3d.scene_spec_for_run(run_dir) -> (SceneSpec \| None, source)`, `sim3d.write_scene(run_dir, spec)` | the run's scene (`scene.json`, else from the run name) |
 | `sim3d.standing_view(robot, scene_view_cfg) -> {b, anchors, idx, source}` | the standing G1 + palm / pelvis anchors of the event scene (runs without state rows) |
@@ -708,7 +733,8 @@ needs the header, starts `--home` and answers 409 while a run is active.
 - `live` (poll_s, frame_poll_s, max_frame_hz, frame_recent, wait_for_run_s, end_idle_s, camera_order);
 - `canvas` (x/y range, hand_offset_m, footprint_m per class);
 - `sim3d` (enabled, three_url, addons_url, poll_s, max_frames_per_fetch, mesh_max_age_s, follow_live, camera_eye_m,
-  camera_target_m; `scene_view`: enabled, table_size_m, table_front_from_object_m, default_extents_m, cylinder_words,
+  camera_target_m, hand_model `auto` | `inspire` | `dex3`, mesh_cell_m, mesh_simplify_min_faces; `measured` (real runs'
+  measured rows, `real.measured_state`): enabled, hz 10, own_stream_kinds `[home, stand]`, stream_hz 25, hands; `scene_view`: enabled, table_size_m, table_front_from_object_m, default_extents_m, cylinder_words,
   standing_pelvis_height_m, pelvis_body, palm_bodies, palm_offset_m, fallback_palm_rb, camera_eye_m / camera_target_m
   (no state rows), history_max, history_opacity, marker_radius_m, label_height_m, colors);
 - `sensor_calls` (read by `orchestrator.sensor_calls`: enabled, subdir `sensors`, camera_sensor `head_rgbd`,
