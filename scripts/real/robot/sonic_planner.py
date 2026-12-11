@@ -9,8 +9,18 @@ zmq_manager has no "]" key: control starts with the 'command' topic, the walking
                      With --odom-iface: closed loop. Leg odometry from rt/lowstate (leg_odometry.py) measures the
                      walked distance; the planner is steered toward the target and stopped there (timed fallback if
                      no lowstate arrives). Needs unitree_sdk2py (+ CYCLONEDDS_HOME), as capture_lowstate.py.
+                     A plan with "kind": "turn" turns in place (IDLE, facing rotated; closed loop on the IMU yaw from
+                     rt/lowstate with --odom-iface); "kind": "posture" squats to a body height (SONIC's IDEL_SQUAT mode,
+                     height 0.2-0.8 m) and leaves a detached `hold` process sending it (zmq_manager returns to IDLE 1 s
+                     after the last planner message), or stands back up ("posture": "stand").
   idle               back to planner mode (standing IDLE) after a streamed motion
   stop               stop control (the controller's soft stop / damping, as its O key)
+  release            stop a squat holder and stand (IDLE, default height) before a streamed motion; no-op without one
+  hold               (internal) keep sending one posture until terminated, or for at most --hold-max-s
+Facing: the planner's facing / movement directions are in the planner frame (fixed when control starts). After a turn
+the robot faces facing_deg in that frame, so every later command rotates its directions by it. facing_deg, the held
+posture and the holder pid live in planner_state.json next to this file (AH_PLANNER_STATE overrides); `start` resets it.
+Every command stops a running holder before it binds the port (a soft stop `idle` included).
 Wire format: gear_sonic/utils/teleop/zmq/zmq_planner_sender.py ([topic][1280-byte JSON header][fields]).
 Needs numpy + pyzmq (the Orin's system python3 has both). Usage:
   python3 sonic_planner.py start [--port 5556]
@@ -23,7 +33,10 @@ Sample output (closed loop):
 """
 import argparse
 import json
+import math
 import os
+import signal
+import subprocess
 import sys
 import time
 
@@ -33,8 +46,88 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from stream_motion import command_message, pack  # noqa: E402  (same folder on the robot: ah_tools/)
 
 
-def planner_message(mode, movement, facing, speed=-1.0, height=-1.0):
-    """zmq_manager 'planner' topic: LocomotionMode, movement / facing direction (planner frame), speed, height."""
+#: the robot's facing in the planner frame (degrees, + left); set from planner_state.json by main()
+FRAME = {"facing_deg": 0.0}
+
+
+def rotz(v, deg):
+    """``v`` (3,) rotated about z by ``deg``: robot-frame direction -> planner frame.
+
+    >>> [round(float(x), 3) for x in rotz([1.0, 0.0, 0.0], 90.0)]
+    [0.0, 1.0, 0.0]
+    """
+    c, s = math.cos(math.radians(deg)), math.sin(math.radians(deg))
+    return [c * v[0] - s * v[1], s * v[0] + c * v[1], float(v[2]) if len(v) > 2 else 0.0]
+
+
+def facing_vec(deg):
+    """Unit facing direction at ``deg`` in the planner frame."""
+    return [math.cos(math.radians(deg)), math.sin(math.radians(deg)), 0.0]
+
+
+def wrap_deg(a):
+    """Angle wrapped to (-180, 180].
+
+    >>> wrap_deg(190.0), wrap_deg(-190.0)
+    (-170.0, 170.0)
+    """
+    a = (a + 180.0) % 360.0 - 180.0
+    return 180.0 if a == -180.0 else a
+
+
+def state_path():
+    return os.environ.get("AH_PLANNER_STATE") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "planner_state.json")
+
+
+def load_state():
+    """``{"facing_deg", "posture", "holder_pid"}`` (defaults when the file is missing or unreadable)."""
+    st = {"facing_deg": 0.0, "posture": None, "holder_pid": None}
+    try:
+        with open(state_path()) as fh:
+            st.update(json.load(fh))
+    except (OSError, ValueError):
+        pass
+    return st
+
+
+def save_state(st):
+    tmp = state_path() + ".tmp"
+    with open(tmp, "w") as fh:
+        json.dump(st, fh)
+    os.replace(tmp, state_path())
+
+
+def _is_holder(pid):
+    """True if ``pid`` is a running ``sonic_planner.py hold`` (never signal anything else)."""
+    try:
+        with open(f"/proc/{int(pid)}/cmdline", "rb") as fh:
+            argv = fh.read().split(b"\0")
+    except (OSError, ValueError, TypeError):
+        return False
+    return any(a.endswith(b"sonic_planner.py") for a in argv) and b"hold" in argv
+
+
+def stop_holder(st):
+    """Terminate the posture holder recorded in ``st`` (if it is one); returns True if one was running."""
+    pid = st.get("holder_pid")
+    st["holder_pid"] = None
+    if not pid or not _is_holder(pid):
+        return False
+    os.kill(int(pid), signal.SIGTERM)
+    t0 = time.monotonic()
+    while _is_holder(pid) and time.monotonic() - t0 < 2.0:
+        time.sleep(0.05)
+    if _is_holder(pid):
+        os.kill(int(pid), signal.SIGKILL)
+        time.sleep(0.2)
+    return True
+
+
+def planner_message(mode, movement, facing, speed=-1.0, height=-1.0, rotate=True):
+    """zmq_manager 'planner' topic: LocomotionMode, movement / facing direction, speed, height. With ``rotate`` the
+    directions are robot-frame and turned into the planner frame by ``FRAME["facing_deg"]``."""
+    if rotate and FRAME["facing_deg"]:
+        movement, facing = rotz(movement, FRAME["facing_deg"]), rotz(facing, FRAME["facing_deg"])
     f = lambda v, n: np.asarray(v, np.float32).reshape(n)
     return pack({"mode": np.array([int(mode)], np.int32), "movement": f(movement, 3), "facing": f(facing, 3),
                  "speed": f([speed], 1), "height": f([height], 1)}, "planner")
@@ -68,6 +161,7 @@ class LowStateOdometry:
         from unitree_sdk2py.idl.unitree_hg.msg.dds_ import LowState_
 
         self.lock, self.n, self._xy = threading.Lock(), 0, np.zeros(2)
+        self._yaw, self._q, self._quat = 0.0, np.zeros(29), [1.0, 0.0, 0.0, 0.0]
         self.odo = LegOdometry(switch_margin_m)
         ChannelFactoryInitialize(domain, iface)
         self.sub = ChannelSubscriber("rt/lowstate", LowState_)
@@ -76,8 +170,11 @@ class LowStateOdometry:
     def _on_state(self, msg):
         q = [msg.motor_state[i].q for i in range(12)] + [0.0] * 17
         quat = list(msg.imu_state.quaternion)
+        w, x, y, z = quat
         with self.lock:
             self._xy = self.odo.update(q, quat)
+            self._yaw = math.degrees(math.atan2(2.0 * (w * z + x * y), 1.0 - 2.0 * (y * y + z * z)))
+            self._q, self._quat = np.asarray(q, float), quat
             self.n += 1
 
     def reset(self, switch_margin_m):
@@ -88,6 +185,28 @@ class LowStateOdometry:
     def xy(self):
         with self.lock:
             return np.array(self._xy, float), self.n, self.odo.switches
+
+    def yaw(self):
+        """(IMU yaw in degrees, number of lowstate messages so far)."""
+        with self.lock:
+            return self._yaw, self.n
+
+    def pelvis_height(self):
+        """Pelvis height above the lower foot (leg FK rotated by the IMU attitude), metres."""
+        try:
+            from leg_odometry import foot_positions, quat_to_rot
+        except ImportError:
+            from agentic_humanoids.real.leg_odometry import foot_positions, quat_to_rot
+        with self.lock:
+            q, quat = self._q.copy(), list(self._quat)
+        R = quat_to_rot(quat)
+        return float(max(-(R @ p)[2] for p in foot_positions(q)))
+
+    def wait(self, n_min=3, max_s=2.0):
+        t0 = time.monotonic()
+        while self.n < n_min and time.monotonic() - t0 < max_s:
+            time.sleep(0.01)
+        return self.n >= n_min
 
 
 def steer(target, est, speed, cl):
@@ -178,9 +297,136 @@ def walk_closed_loop(sock, plan, hz, odom, log):
     return n
 
 
+def _send_for(sock, msg_fn, seconds, hz):
+    n, t0 = 0, time.monotonic()
+    while time.monotonic() - t0 < seconds:
+        sock.send(msg_fn(time.monotonic() - t0))
+        n += 1
+        time.sleep(1.0 / hz)
+    return n
+
+
+def turn_in_place(sock, plan, hz, odom, st, log=None):
+    """Turn ``plan["turn_deg"]`` (+ left) in place: IDLE with the facing ramped at ``rate_deg_s`` toward the target;
+    with lowstate, closed loop on the IMU yaw (stop when within ``tol_deg`` and still, else up to ``max_corrections``
+    re-aims by the measured error). Saves the new facing; returns the number of messages sent."""
+    th = float(plan["turn_deg"])
+    cl = plan.get("closed_loop") or {}
+    mode = int(plan.get("mode", 0))
+    rate = max(1.0, float(plan.get("rate_deg_s", 30.0)))
+    tol, settle_s = float(cl.get("tol_deg", 3.0)), float(cl.get("settle_s", 1.0))
+    f0 = float(st.get("facing_deg") or 0.0)
+    live = odom is not None and odom.wait()
+    yaw0 = odom.yaw()[0] if live else None
+    n, f_from, f_cmd, trace, stops = 0, f0, f0 + th, [], []
+    t00 = time.monotonic()
+    for c in range(int(cl.get("max_corrections", 2)) + 1):
+        ramp_s = abs(f_cmd - f_from) / rate
+        max_s = ramp_s + settle_s + float(cl.get("extra_s", 4.0))
+        t0, still_since, last = time.monotonic(), None, None
+        while True:
+            t = time.monotonic() - t0
+            a = f_from + (f_cmd - f_from) * min(1.0, t / ramp_s if ramp_s > 0 else 1.0)
+            sock.send(planner_message(mode, [0.0, 0.0, 0.0], facing_vec(a), -1.0, rotate=False))
+            n += 1
+            time.sleep(1.0 / hz)
+            if not live:
+                if t >= ramp_s + settle_s:
+                    break
+                continue
+            turned = wrap_deg(odom.yaw()[0] - yaw0)
+            trace.append([round(time.monotonic() - t00, 3), round(a, 2), round(turned, 2)])
+            moving = last is not None and abs(turned - last) * hz > 2.0
+            last = turned
+            if t >= ramp_s and abs(th - turned) <= tol and not moving:
+                still_since = still_since or time.monotonic()
+                if time.monotonic() - still_since >= settle_s:
+                    break
+            else:
+                still_since = None
+            if t >= max_s:
+                break
+        if not live:
+            break
+        turned = wrap_deg(odom.yaw()[0] - yaw0)
+        stops.append({"after": "turn" if c == 0 else f"correction {c}", "turned_deg": round(turned, 2), "facing_cmd_deg": round(f_cmd, 2)})
+        print(f"turn: {stops[-1]['after']} -> turned {turned:+.1f} deg of {th:+.1f} (facing command {f_cmd:+.1f})", flush=True)
+        if abs(th - turned) <= tol or c == int(cl.get("max_corrections", 2)):
+            break
+        f_from, f_cmd = f_cmd, f_cmd + (th - turned)
+    st["facing_deg"] = wrap_deg(f_cmd)
+    save_state(st)
+    if live:
+        turned = wrap_deg(odom.yaw()[0] - yaw0)
+        print(f"turn: final {turned:+.1f} deg for target {th:+.1f}, error {th - turned:+.1f} deg, facing now {st['facing_deg']:+.1f}", flush=True)
+    else:
+        print(f"turn: open loop (no rt/lowstate): facing now {st['facing_deg']:+.1f} deg", flush=True)
+    if log:
+        with open(log, "w") as fh:
+            json.dump({"target_deg": th, "stops": stops, "facing_deg": st["facing_deg"], "closed_loop": live,
+                       "trace": {"columns": ["t_s", "facing_cmd_deg", "turned_deg"], "rows": trace}}, fh)
+    return n
+
+
+def posture(sock, plan, hz, odom, st, port, host, log=None):
+    """``posture: squat``: IDEL_SQUAT at ``height_m`` for ``transition_s``, then a detached holder keeps it.
+    ``posture: stand``: IDLE at the default height for ``transition_s``. Prints the measured pelvis height."""
+    face = facing_vec(float(st.get("facing_deg") or 0.0))
+    p = plan.get("posture", "stand")
+    tr = float(plan.get("transition_s", 3.0))
+    if p == "squat":
+        h = min(0.8, max(0.2, float(plan["height_m"])))
+        mode = int(plan.get("mode", 4))
+        n = _send_for(sock, lambda t: planner_message(mode, [0.0, 0.0, 0.0], face, -1.0, h, rotate=False), tr, hz)
+        st["posture"] = {"mode": mode, "height_m": h}
+    else:
+        h = -1.0
+        n = _send_for(sock, lambda t: planner_message(0, [0.0, 0.0, 0.0], face, -1.0, -1.0, rotate=False), tr, hz)
+        st["posture"] = None
+    meas = odom.pelvis_height() if odom is not None and odom.wait() else None
+    save_state(st)
+    if p == "squat":
+        sock.close(linger=0)
+        cmd = [sys.executable, os.path.abspath(__file__), "hold", "--port", str(port), "--host", host,
+               "--hold-max-s", str(float(plan.get("hold_max_s", 300.0))), "--connect-wait-s", "0"]
+        logf = open(os.path.join(os.path.dirname(state_path()), "planner_hold.log"), "a")
+        proc = subprocess.Popen(cmd, stdout=logf, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True)
+        st["holder_pid"] = proc.pid
+        save_state(st)
+    hs = f"{meas:.3f} m" if meas is not None else "not measured (no rt/lowstate)"
+    print(f"posture: {p}{'' if h < 0 else f' to {h:.2f} m'}; pelvis height {hs}"
+          f"{'; holder pid ' + str(st['holder_pid']) if st.get('holder_pid') else ''}", flush=True)
+    if log:
+        with open(log, "w") as fh:
+            json.dump({"posture": p, "height_cmd_m": None if h < 0 else h, "pelvis_height_m": meas, "holder_pid": st.get("holder_pid")}, fh)
+    return n
+
+
+def hold(sock, st, hz, max_s):
+    """Send the recorded posture until SIGTERM or ``max_s`` (then the planner returns to standing IDLE by itself)."""
+    ps = st.get("posture") or {}
+    if not ps:
+        return 0
+    stop = {"now": False}
+    signal.signal(signal.SIGTERM, lambda *_: stop.update(now=True))
+    face = facing_vec(float(st.get("facing_deg") or 0.0))
+    msg = planner_message(int(ps.get("mode", 4)), [0.0, 0.0, 0.0], face, -1.0, float(ps["height_m"]), rotate=False)
+    n, t0 = 0, time.monotonic()
+    while not stop["now"] and time.monotonic() - t0 < max_s:
+        sock.send(msg)
+        n += 1
+        time.sleep(1.0 / hz)
+    if not stop["now"]:  # timed out on its own: the robot stands up; record that
+        cur = load_state()
+        if cur.get("holder_pid") == os.getpid():
+            cur.update(holder_pid=None, posture=None)
+            save_state(cur)
+    return n
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("cmd", choices=["start", "walk", "idle", "stop"])
+    ap.add_argument("cmd", choices=["start", "walk", "idle", "stop", "release", "hold"])
     ap.add_argument("walk_json", nargs="*", help="walk: walk.json file(s) written by the planner, run in order")
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=5556)
@@ -188,8 +434,34 @@ def main():
     ap.add_argument("--odom-iface", default=None, help="walk: closed loop on leg odometry from rt/lowstate on this interface")
     ap.add_argument("--odom-domain", type=int, default=0)
     ap.add_argument("--log", default=None, help="walk --odom-iface: write the odometry trace (JSON; one file per plan: _k suffix)")
+    ap.add_argument("--hold-max-s", type=float, default=300.0, help="hold: stop sending (stand up) after this long")
+    ap.add_argument("--stand-s", type=float, default=2.5, help="release: IDLE at the default height this long")
     a = ap.parse_args()
     import zmq
+
+    st = load_state()
+    if a.cmd == "hold":
+        sock = zmq.Context.instance().socket(zmq.PUB)
+        for i in range(40):  # the squat's own socket is still closing: retry for up to 2 s
+            try:
+                sock.bind(f"tcp://{a.host}:{a.port}")
+                break
+            except zmq.ZMQError:
+                if i == 39:
+                    raise
+                time.sleep(0.05)
+        print(f"hold: {st.get('posture')} for at most {a.hold_max_s:.0f} s (pid {os.getpid()})", flush=True)
+        print(f"hold: sent {hold(sock, st, 20.0, a.hold_max_s)} planner messages", flush=True)
+        sock.close(linger=0)
+        return
+    had_holder = stop_holder(st)
+    if a.cmd == "start":
+        st = {"facing_deg": 0.0, "posture": None, "holder_pid": None}
+    save_state(st)
+    FRAME["facing_deg"] = float(st.get("facing_deg") or 0.0)
+    if a.cmd == "release" and not had_holder and not st.get("posture"):
+        print("sonic_planner release: no posture held", flush=True)
+        return
 
     plans = [json.load(open(p)) for p in a.walk_json]
     if a.cmd == "walk" and not plans:
@@ -199,28 +471,55 @@ def main():
     sock.bind(f"tcp://{a.host}:{a.port}")
     time.sleep(a.connect_wait_s)
     url = f"tcp://{a.host}:{a.port}"
-    if a.cmd in ("start", "idle", "stop"):
+    if a.cmd == "release":
+        for _ in range(3):
+            sock.send(command_message(planner=True))
+            time.sleep(0.1)
+        face = facing_vec(FRAME["facing_deg"])
+        n = _send_for(sock, lambda t: planner_message(0, [0.0, 0.0, 0.0], face, -1.0, -1.0, rotate=False), a.stand_s, 20.0)
+        st["posture"] = None
+        save_state(st)
+        print(f"sonic_planner release: holder stopped, standing ({n} messages)", flush=True)
+    elif a.cmd in ("start", "idle", "stop"):
         msg = command_message(start=a.cmd == "start", stop=a.cmd == "stop", planner=True)
         for _ in range(3):
             sock.send(msg)
             time.sleep(0.1)
-        print(f"sonic_planner {a.cmd} -> {url}", flush=True)
+        if a.cmd == "idle":  # keep the robot's facing (the planner frame does not reset on a streamed motion)
+            face = facing_vec(FRAME["facing_deg"])
+            _send_for(sock, lambda t: planner_message(0, [0.0, 0.0, 0.0], face, -1.0, -1.0, rotate=False), 1.0, 20.0)
+        print(f"sonic_planner {a.cmd} -> {url} (facing {FRAME['facing_deg']:+.1f} deg)", flush=True)
     else:
         for _ in range(3):  # planner mode (no-op if already in it)
             sock.send(command_message(planner=True))
             time.sleep(0.1)
         odom = LowStateOdometry(a.odom_iface, a.odom_domain) if a.odom_iface else None
         for k, p in enumerate(plans):
+            kind = p.get("kind", "walk")
+            hz = float(p.get("heartbeat_hz") or 20.0)
+            log = None if not a.log else (a.log if len(plans) == 1 else a.log.replace(".json", f"_{k}.json"))
+            if kind == "turn":
+                print(f"sonic_planner turn: {float(p['turn_deg']):+.1f} deg from facing {FRAME['facing_deg']:+.1f} -> {url}", flush=True)
+                print(f"sent {turn_in_place(sock, p, hz, odom, st, log)} planner messages", flush=True)
+                FRAME["facing_deg"] = float(st["facing_deg"])
+                continue
+            if kind == "posture":
+                print(f"sonic_planner posture: {p.get('posture')} -> {url}", flush=True)
+                print(f"sent {posture(sock, p, hz, odom, st, a.port, a.host, log)} planner messages", flush=True)
+                if st.get("holder_pid"):
+                    return  # the socket now belongs to the holder; nothing may follow a squat in this call
+                continue
+            if st.get("posture"):
+                st["posture"] = None
+                save_state(st)
             if p.get("error") or not p.get("needed", True):
                 print(f"sonic_planner walk: skipped ({p.get('error') or 'not needed'})", flush=True)
                 continue
             d = p["displacement_m"]
             segs = p["segments"]
-            hz = float(p.get("heartbeat_hz") or 20.0)
             if odom is not None and p.get("closed_loop"):
                 print(f"sonic_planner walk: {p['distance_m']:.2f} m ({d[0]:+.2f}, {d[1]:+.2f}), closed loop (leg odometry on "
                       f"{a.odom_iface}, max {p['closed_loop']['max_s']:.1f} s) -> {url}", flush=True)
-                log = None if not a.log else (a.log if len(plans) == 1 else a.log.replace(".json", f"_{k}.json"))
                 print(f"sent {walk_closed_loop(sock, p, hz, odom, log)} planner messages; IDLE", flush=True)
                 continue
             print(f"sonic_planner walk: {p['distance_m']:.2f} m ({d[0]:+.2f}, {d[1]:+.2f}) in {segs[0]['duration_s']:.1f} s"
