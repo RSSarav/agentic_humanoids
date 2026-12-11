@@ -32,7 +32,7 @@ def _events(run: Path) -> list[dict]:
 
 
 def _taskloop_fakes(monkeypatch, script):
-    """ui_run's task loop on the taskloop fakes + a scripted Claude (the live tracks are stubs on this branch)."""
+    """ui_run's task loop on the taskloop fakes + a scripted Claude (the live classes need a camera, GPU and robot)."""
     from agentic_humanoids.taskloop import fakes, wiring
     from agentic_humanoids.taskloop.brain import ScriptedBrain
     from agentic_humanoids.taskloop.interfaces import RobotStateObs, TargetObs
@@ -40,7 +40,7 @@ def _taskloop_fakes(monkeypatch, script):
     bottle = TargetObs(phrase="bottle", point_rb=(0.42, -0.10, 0.80), extents_m=(0.07, 0.07, 0.20), confidence=0.9, frame_id="f1", stamp=0.0)
     state = fakes.FakeStateReader([RobotStateObs(stamp=0.0, q=[0.0] * 29, palm_rb={"right": (0.355, -0.10, 0.80)})])
     brain = ScriptedBrain(script)
-    monkeypatch.setattr(wiring, "live_components", lambda w: {"perceiver": fakes.FakePerceiver({"bottle": [bottle]}), "state": state,
+    monkeypatch.setattr(wiring, "live_components", lambda w, backend=None: {"perceiver": fakes.FakePerceiver({"bottle": [bottle]}), "state": state,
                                                              "generator": fakes.FakeMotionGenerator(), "monitor": None})  # fmt: skip
     monkeypatch.setattr(wiring, "make_brain", lambda: brain)
     return brain

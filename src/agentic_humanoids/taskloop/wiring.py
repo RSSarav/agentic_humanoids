@@ -6,10 +6,20 @@ run gets, the user-question card, and the no-stream executor of dry runs.
   always shown (``always=True``), whatever the approval mode.
 * :class:`NoStreamExecutor` / :class:`NoStreamHandActuator`: every motion / hand action still gets its always-asked
   approval card, but nothing is sent to the robot (dry runs, and real runs without ``--execute stream``).
-* :func:`build_deps`: perception / state / generation / monitor from the tracks' live classes (``taskloop.stubs``
-  until each track replaces its class), executor + hands = the live SONIC / Inspire classes only when streaming,
-  Claude = :class:`~agentic_humanoids.taskloop.brain.ClaudeBrain` (``configs/llm.yaml``). Each live class gets the
-  keyword arguments of :meth:`WiringContext.kwargs`.
+* :func:`build_deps`: the live classes of the tracks:
+  - perception ``perceive.LivePerceiver`` on the run's perception service (the UI server's models on the live head
+    camera; a dry run's recorded / synthetic frame), with ``perceive.ClaudeHypothesisRanker`` for the first look;
+  - state ``perceive.LowstateReader`` on ``real.lowstate_stream`` (``robot_io.lowstate: stream``, read-only, about
+    25 Hz) or one ssh capture per read (``capture``), plus the Inspire hand sensors; a dry run reads a fixed standing
+    state (labelled so);
+  - generation ``motion.DreamControlGenerator`` (live DreamControl, own IK, export checks) with one
+    ``motion.export.PoseTracker`` shared with the executor;
+  - executor ``motion.SonicExecutor`` (always-asked card, then SONIC) with the state reader, so every streamed motion
+    is monitored (``motion.SonicMonitor``), only when streaming; else :class:`NoStreamExecutor`;
+  - hands ``taskloop.hands.InspireHandActuator`` only when streaming AND ``robot_io.hands_command`` (off until the
+    hand-address -> wrist mapping is confirmed); else :class:`NoStreamHandActuator` with the reason on its card;
+  - Claude = :class:`~agentic_humanoids.taskloop.brain.ClaudeBrain` (``configs/llm.yaml``).
+  Long-lived parts (the lowstate stream) are closed by :func:`aclose` at the run's end.
 
 Example:
     >>> import asyncio, tempfile, threading, time
@@ -27,6 +37,7 @@ Example:
 
 from __future__ import annotations
 
+import contextlib
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -36,7 +47,8 @@ from agentic_humanoids.taskloop.config import TaskloopConfig
 from agentic_humanoids.taskloop.interfaces import ExecutionResult, GeneratedMotion, HandCommand
 from agentic_humanoids.taskloop.loop import LoopDeps
 
-__all__ = ["UiUserAsker", "NoStreamExecutor", "NoStreamHandActuator", "WiringContext", "live_components", "make_brain", "build_deps"]
+__all__ = ["UiUserAsker", "NoStreamExecutor", "NoStreamHandActuator", "WiringContext", "state_sources", "live_components", "make_brain",
+           "build_deps", "aclose"]
 
 
 class UiUserAsker:
@@ -134,6 +146,9 @@ class WiringContext:
     hosts: dict[str, str] = field(default_factory=dict)
     link: Any = None
     cfg: TaskloopConfig = field(default_factory=TaskloopConfig)
+    perception: Any = None  # the run's perception service (real.ask HttpPerception / LocalPerception)
+    loop_cfg: Any = None  # taskloop.loop_config.LoopConfig (loaded when None)
+    closers: list[Any] = field(default_factory=list)  # async callables run by aclose()
 
     def kwargs(self) -> dict[str, Any]:
         """Keyword arguments every live class gets (the stubs accept ``**deps``).
@@ -144,18 +159,82 @@ class WiringContext:
                 "link": self.link, "dry_run": self.dry_run}  # fmt: skip
 
 
-def live_components(w: WiringContext) -> dict[str, Any]:
-    """Perceiver, StateReader, MotionGenerator, Monitor: the tracks' live classes (``taskloop.stubs`` names).
+def _loop_cfg(w: WiringContext) -> Any:
+    if w.loop_cfg is None:
+        from agentic_humanoids.taskloop.loop_config import load_loop_config
+
+        w.loop_cfg = load_loop_config()
+    return w.loop_cfg
+
+
+#: the dry-run state: the controller's standing pose, upright (no robot is read)
+def _standing_state() -> dict[str, Any]:
+    from agentic_humanoids.taskloop.motion.export import PoseTracker
+
+    q = list(PoseTracker.controller_default().held.q)
+    return {"q": q, "dq": [0.0] * len(q), "imu_rpy": [0.0, 0.0, 0.0], "source": "dry run: standing pose, nothing read"}
+
+
+def state_sources(w: WiringContext) -> tuple[Any, Any, str]:
+    """``(lowstate source, hands source | None, description)`` for a run (module docstring).
 
     Example:
-        >>> sorted(live_components(WiringContext(em=None, approval=None, run_dir=Path("."), stream=False)))
-        ['generator', 'monitor', 'perceiver', 'state']
+        >>> src, hands, how = state_sources(WiringContext(em=None, approval=None, run_dir=Path("."), stream=False))
+        >>> len(src()["q"]), hands, how
+        (29, None, 'dry run: standing pose, nothing read')
     """
-    from agentic_humanoids.taskloop import stubs
+    io = _loop_cfg(w).robot_io
+    if w.dry_run or w.link is None:
+        return _standing_state, None, "dry run: standing pose, nothing read"
+    hands = None
+    if io.hand_sensors:
+        from agentic_humanoids.perception.sensors import SensorSuite
+        from agentic_humanoids.perception.sensors.real import real_sensor_context
+        from agentic_humanoids.taskloop.perceive.state import hands_from_suite
 
-    kw = w.kwargs()
-    return {"perceiver": stubs.LivePerceiver(**kw), "state": stubs.LowstateReader(**kw),
-            "generator": stubs.DreamControlGenerator(**kw), "monitor": stubs.SonicMonitor(**kw) if w.stream else None}  # fmt: skip
+        hands = hands_from_suite(SensorSuite(real_sensor_context(None, hands=True, camera_stream=False)))
+    if io.lowstate == "stream":
+        from agentic_humanoids.real.lowstate_stream import LowstateStream, stream_command
+
+        cmd = stream_command(w.hosts, io.stream_hz)
+        if cmd is None:
+            raise RuntimeError("robot_io.lowstate=stream needs AH_ROBOT_DIR, AH_ROBOT_SIM_PY and AH_ROBOT_IFACE in configs/real/hosts.env")
+        st = LowstateStream(w.link, cmd, max_age_s=io.stream_max_age_s, first_sample_timeout_s=io.first_sample_timeout_s)
+        w.closers.append(st.aclose)
+        return st.read, hands, f"rt/lowstate stream ({io.stream_hz:g} Hz, read-only)"
+    from agentic_humanoids.common.runs import repo_root
+    from agentic_humanoids.taskloop.perceive.state import capture_lowstate_source
+
+    return capture_lowstate_source(repo_root() / "runs/real", env=dict(w.hosts) or None), hands, "rt/lowstate ssh capture per read"
+
+
+def live_components(w: WiringContext, backend: Any = None) -> dict[str, Any]:
+    """Perceiver, StateReader, MotionGenerator, Monitor and the shared pose tracker of a run (module docstring).
+
+    Example:
+        >>> from agentic_humanoids.taskloop.motion.backends import InprocBackend
+        >>> c = live_components(WiringContext(em=None, approval=None, run_dir=Path("."), stream=False), backend=InprocBackend())
+        >>> sorted(c), type(c["perceiver"]).__name__, c["monitor"]
+        (['generator', 'monitor', 'perceiver', 'state', 'state_how', 'tracker'], 'LivePerceiver', None)
+    """
+    from agentic_humanoids.taskloop.motion.export import PoseTracker
+    from agentic_humanoids.taskloop.motion.generator import DreamControlGenerator
+    from agentic_humanoids.taskloop.motion.monitor import SonicMonitor
+    from agentic_humanoids.taskloop.perceive.hypotheses import ClaudeHypothesisRanker
+    from agentic_humanoids.taskloop.perceive.locate import LivePerceiver
+    from agentic_humanoids.taskloop.perceive.state import LowstateReader
+
+    lowstate, hands, how = state_sources(w)
+    state = LowstateReader(lowstate, hands, source=how)
+    ranker = None
+    with contextlib.suppress(Exception):  # no LLM configured: no hypotheses (the loop then asks the user)
+        ranker = ClaudeHypothesisRanker.from_settings()
+    perceiver = LivePerceiver(w.perception, state, w.cfg, ranker=ranker)
+    tracker = PoseTracker.controller_default()
+    generator = DreamControlGenerator(w.cfg, tracker=tracker, hosts=dict(w.hosts) or None, out_dir=w.run_dir / "motions",
+                                      run_tag=None, **({"backend": backend} if backend is not None else {}))  # fmt: skip
+    monitor = SonicMonitor(state, w.cfg) if w.stream else None
+    return {"perceiver": perceiver, "state": state, "state_how": how, "generator": generator, "monitor": monitor, "tracker": tracker}
 
 
 def make_brain() -> ClaudeBrain:
@@ -168,22 +247,41 @@ def make_brain() -> ClaudeBrain:
     return ClaudeBrain()
 
 
-def build_deps(w: WiringContext) -> LoopDeps:
-    """All of a run's components (see the module docstring).
+def build_deps(w: WiringContext, backend: Any = None) -> LoopDeps:
+    """All of a run's components (see the module docstring). ``backend``: an API-1 backend override (tests).
 
     Example:
-        >>> d = build_deps(WiringContext(em=None, approval=None, run_dir=Path("."), stream=False))
-        >>> type(d.executor).__name__, type(d.asker).__name__
-        ('NoStreamExecutor', 'UiUserAsker')
+        >>> from agentic_humanoids.taskloop.motion.backends import InprocBackend
+        >>> d = build_deps(WiringContext(em=None, approval=None, run_dir=Path("."), stream=False), backend=InprocBackend())
+        >>> type(d.executor).__name__, type(d.hands).__name__, type(d.asker).__name__, type(d.perceiver).__name__
+        ('NoStreamExecutor', 'NoStreamHandActuator', 'UiUserAsker', 'LivePerceiver')
     """
-    from agentic_humanoids.taskloop import stubs
-
-    c = live_components(w)
+    c = live_components(w, backend)
     if w.stream:
-        kw = w.kwargs()
-        executor, hands = stubs.SonicExecutor(**kw), stubs.InspireHandActuator(**kw)
+        from agentic_humanoids.taskloop.motion.executor import SonicExecutor
+
+        executor = SonicExecutor(w.link, w.approval, tracker=c["tracker"], hosts=dict(w.hosts) or None, cfg=w.cfg, reader=c["state"])
+        if _loop_cfg(w).robot_io.hands_command:
+            from agentic_humanoids.taskloop.hands import InspireHandActuator
+
+            hands: Any = InspireHandActuator(w.approval, dict(w.hosts) or None)
+        else:
+            hands = NoStreamHandActuator(w.approval, "hand commands off (robot_io.hands_command: confirm the hand address -> wrist mapping first)")
     else:
         why = "dry run" if w.dry_run else "not streaming (--execute is not stream)"
         executor, hands = NoStreamExecutor(w.approval, why), NoStreamHandActuator(w.approval, why)
     return LoopDeps(perceiver=c["perceiver"], state=c["state"], generator=c["generator"], executor=executor, hands=hands,
                     asker=UiUserAsker(w.approval), brain=make_brain(), monitor=c["monitor"])  # fmt: skip
+
+
+async def aclose(w: WiringContext) -> None:
+    """Close the run's long-lived parts (the lowstate stream); never raises.
+
+    Example:
+        >>> import asyncio
+        >>> asyncio.run(aclose(WiringContext(em=None, approval=None, run_dir=Path("."), stream=False)))
+    """
+    while w.closers:
+        fn = w.closers.pop()
+        with contextlib.suppress(Exception):
+            await fn()

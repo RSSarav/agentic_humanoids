@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+from typing import Literal
 
 import yaml
 from pydantic import Field
@@ -128,6 +129,27 @@ class MotionTextsCfg(AHModel):
         return self.walk.format(dx=dx_m, dy=dy_m, dyaw=dyaw_deg)
 
 
+class RobotIoCfg(AHModel):
+    """``robot_io``: how a real run reads the robot and drives the hands (``taskloop.wiring``).
+
+    ``lowstate``: ``stream`` (``real.lowstate_stream``, about ``stream_hz``; what the runtime monitors need) or
+    ``capture`` (one ssh ``capture-lowstate`` per read, seconds each: perception only, monitors then report stale
+    state). ``hands_command``: False = hand cards send nothing (until the hand-address -> wrist mapping is confirmed);
+    True = ``taskloop.hands.InspireHandActuator``. ``hand_sensors``: read Inspire force / angles for the tactile gates.
+
+    Example:
+        >>> RobotIoCfg().lowstate, RobotIoCfg().hands_command
+        ('stream', False)
+    """
+
+    lowstate: Literal["stream", "capture"] = "stream"
+    stream_hz: float = Field(default=25.0, gt=0.0, le=200.0)
+    stream_max_age_s: float = Field(default=0.5, gt=0.0)
+    first_sample_timeout_s: float = Field(default=15.0, gt=0.0)
+    hands_command: bool = False
+    hand_sensors: bool = True
+
+
 class LoopConfig(AHModel):
     """The whole ``configs/taskloop_loop.yaml`` (defaults match the file).
 
@@ -142,6 +164,7 @@ class LoopConfig(AHModel):
     walk: WalkCfg = Field(default_factory=WalkCfg)
     stance: LoopStanceCfg = Field(default_factory=LoopStanceCfg)
     texts: MotionTextsCfg = Field(default_factory=MotionTextsCfg)
+    robot_io: RobotIoCfg = Field(default_factory=RobotIoCfg)
 
 
 def load_loop_config(path: str | Path | None = None) -> LoopConfig:

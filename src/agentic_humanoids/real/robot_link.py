@@ -346,10 +346,11 @@ class LineStream:
     Example: see :class:`RobotLink`.
     """
 
-    def __init__(self, proc: asyncio.subprocess.Process, cmd_id: str, remote: str, tail_n: int) -> None:
-        self.proc, self.cmd_id, self.remote = proc, cmd_id, remote
+    def __init__(self, proc: asyncio.subprocess.Process, cmd_id: str, remote: str, tail_n: int, keep_all: bool = True) -> None:
+        self.proc, self.cmd_id, self.remote, self.keep_all = proc, cmd_id, remote, keep_all
         self.tail: collections.deque[str] = collections.deque(maxlen=tail_n)
-        self.all_lines: list[str] = []
+        self.all_lines: list[str] = []  # every line (keep_all), else empty: a long-lived stream keeps only ``tail``
+        self.n_lines = 0
         self._pending: list[str] = []  # complete lines not yet handed out
         self._partial = ""  # text after the last newline (a prompt)
         self._eof = False
@@ -375,7 +376,9 @@ class LineStream:
     def _push(self, raw: str) -> None:
         line = strip_ansi(raw.rstrip("\r"))
         self.tail.append(line)
-        self.all_lines.append(line)
+        self.n_lines += 1
+        if self.keep_all:
+            self.all_lines.append(line)
         self._pending.append(line)
         log.debug("%s| %s", self.cmd_id, line)
 
@@ -605,10 +608,12 @@ class RobotLink:
                                 timeout=timeout or self.cfg.command_timeout_s, watchdog=True)  # fmt: skip
 
     @contextlib.asynccontextmanager
-    async def stream_lines(self, cmd: str, *, step: str | None = None) -> AsyncIterator[LineStream]:
+    async def stream_lines(self, cmd: str, *, step: str | None = None, keep_all: bool = True) -> AsyncIterator[LineStream]:
         """``async with link.stream_lines("tail -n +1 -F x.log") as s: async for line in s: ...`` (or
         ``await s.wait_for(...)``). On leaving the block (normally, by an exception or by cancellation) the remote
-        reader is stopped and the local ssh reaped; the stream is recorded in ``commands.jsonl`` with every line read.
+        reader is stopped and the local ssh reaped; the stream is recorded in ``commands.jsonl`` with every line read
+        (``keep_all=False``, for a long-lived high-rate stream such as ``real.lowstate_stream``: only the last
+        ``output_tail_lines`` lines are kept in memory and recorded, plus the line count).
 
         Example: see :meth:`wait_for_line`.
         """
@@ -622,7 +627,7 @@ class RobotLink:
         log.info("$ (stream) %s  [%s]", cmd, self.target)
         t0 = time.time()
         proc = await self._spawn(argv, asyncio.subprocess.PIPE, asyncio.subprocess.PIPE)
-        s = LineStream(proc, cid, cmd, self.cfg.output_tail_lines)
+        s = LineStream(proc, cid, cmd, self.cfg.output_tail_lines, keep_all)
         err = bytearray()
         assert proc.stderr is not None
         drain = asyncio.create_task(_drain(proc.stderr, err, self.cfg.max_field_bytes), name=f"{cid}-stderr")
@@ -642,11 +647,11 @@ class RobotLink:
             finally:  # also when a second cancellation interrupts the waits above: stop the drain, record the stream
                 drain.cancel()
                 self._live.discard(proc)
-                res = CommandResult(cid, st, self.target, cmd, tuple(argv), proc.returncode, "\n".join(s.all_lines),
+                res = CommandResult(cid, st, self.target, cmd, tuple(argv), proc.returncode, "\n".join(s.all_lines if keep_all else s.tail),
                                     bytes(err).decode("utf-8", "replace"), t0, time.time(), cancelled=cancelled)  # fmt: skip
-                log.info("%s stream closed (exit %s, %d lines)", cid, proc.returncode, len(s.all_lines))
+                log.info("%s stream closed (exit %s, %d lines)", cid, proc.returncode, s.n_lines)
                 if self.commands is not None:
-                    self.commands.write(res.record(self.cfg.max_field_bytes) | {"stream": True})
+                    self.commands.write(res.record(self.cfg.max_field_bytes) | {"stream": True, "n_lines": s.n_lines})
                 CMD_ID.reset(tok)
                 STEP.reset(stok)
 

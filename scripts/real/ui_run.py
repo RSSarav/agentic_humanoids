@@ -679,13 +679,17 @@ async def run_taskloop(c, link=None, logs=None) -> int:
     a = c.a
     tcfg = load_taskloop_config()
     stream = not a.dry_run and a.execute == "stream"
+    lcfg = load_loop_config()
     w = wiring.WiringContext(em=c.em, approval=c.approval, run_dir=c.run_dir, stream=stream, dry_run=bool(a.dry_run),
-                             hosts=dict(c.hosts), link=link, cfg=tcfg)  # fmt: skip
+                             hosts=dict(c.hosts), link=link, cfg=tcfg, perception=ask_perception(c), loop_cfg=lcfg)  # fmt: skip
     deps = wiring.build_deps(w)
     mode = "streams to SONIC after each approval" if stream else ("dry run" if a.dry_run else f"--execute {a.execute}") + ": cards only, nothing streamed"
     c.em.emit("agent_text", turn=0, text=f"task loop for: {a.instruction} ({mode})", thinking="the generic task loop (taskloop), not the press pipeline")
-    loop = TaskLoop(deps, c.run_dir, tcfg, load_loop_config(), LoopEvents(c.em, c.run_dir))
-    out = await loop.run(a.instruction)
+    loop = TaskLoop(deps, c.run_dir, tcfg, lcfg, LoopEvents(c.em, c.run_dir))
+    try:
+        out = await loop.run(a.instruction)
+    finally:
+        await wiring.aclose(w)  # the lowstate stream ends with the run (also on Stop / cancellation)
     (c.run_dir / "taskloop_outcome.json").write_text(out.model_dump_json(indent=1))
     print(f"ui_run: task loop {c.name}: {out.status} ({out.summary[:160]}); {out.turns} Claude turns, {out.motions} motions "
           f"-> {c.run_dir / 'events.jsonl'}")  # fmt: skip

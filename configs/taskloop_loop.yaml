@@ -41,3 +41,13 @@ texts:                        # DreamControl texts of the motions the code build
   look_lower: "bend the knees and hips to lower the pelvis by {m:.2f} meters and lean forward slightly, back straight"
   stand_tall: "stand up straight with arms relaxed"
   walk: "walk {dx:.2f} meters forward, {dy:.2f} meters left and turn {dyaw:.0f} degrees, then stand still"
+
+robot_io:                     # a real run's robot I/O (taskloop.wiring); dry runs use none of it
+  lowstate: stream            # stream: scripts/real/robot/lowstate_stream.py over the run's ssh link (read-only, ~25 Hz;
+                              # the runtime monitors need it) | capture: one ssh capture-lowstate per read (seconds)
+  stream_hz: 25.0
+  stream_max_age_s: 0.5       # a newer sample than this is required by every state read
+  first_sample_timeout_s: 15.0
+  hands_command: false        # false: hand cards send nothing (confirm the hand address -> wrist mapping first:
+                              # "g1_task.sh gripper right close" must close the RIGHT hand); true: Modbus jaw commands
+  hand_sensors: true          # Inspire force / angles for the tactile gates (C3 / C4 / C5 / C8), read-only

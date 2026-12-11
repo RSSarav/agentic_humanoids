@@ -3,7 +3,7 @@
 Status as of 2026-12-10, branch `wave7/task-loop`.
 - **Built and tested on fakes and synthetic camera frames:** 488 targeted tests pass on the Legion laptop.
 - **Not yet run on the robot.**
-- **One integration step is still open:** `taskloop/wiring.py` builds its components from `taskloop.stubs`. These must be replaced by the live classes in `taskloop/perceive/` and `taskloop/motion/` (section 7).
+- **Wiring:** `taskloop/wiring.py` builds the live classes: perception, a streaming read-only lowstate, live DreamControl, the SONIC executor with monitors, and Inspire hands. The hand commands are off until the hand mapping is confirmed.
 
 Package reference: [modules/taskloop.md](modules/taskloop.md) and `src/agentic_humanoids/taskloop/README.md`.
 Live UI: [modules/ui.md](modules/ui.md). Robot set-up and safety: [real_robot.md](real_robot.md).
@@ -128,15 +128,12 @@ should apply the same offsets (`encoder_offsets.corrected`).
 
 ## 7. Open work (in order)
 
-1. **Wire the live classes into `taskloop/wiring.py`** in place of `taskloop.stubs`:
-   - `perceive.LivePerceiver` with the UI's head-camera service;
-   - `perceive.LowstateReader` with the run's lowstate source;
-   - `motion.DreamControlGenerator` with a `motion.backends` backend;
-   - `motion.SonicExecutor(link, gate, hosts=...)`;
-   - `motion.SonicMonitor(reader)`.
-   - No `HandActuator` exists yet: implement one over the Inspire hand tools, or keep `NoStreamHandActuator` (card
-     only) and say so.
-2. **Monitors on every streamed motion** (mandatory, not optional). The GateLog writer must never write NaN.
+1. **Done:** the live classes are wired (`taskloop/wiring.py`).
+   - State: `real/lowstate_stream.py` with robot side `scripts/real/robot/lowstate_stream.py`. It is read-only and
+     installed by `g1_task.sh setup`; rerun setup once.
+   - Hands: `taskloop/hands.py`. Enable with `robot_io.hands_command: true` only after `g1_task.sh gripper right close`
+     closes the RIGHT hand.
+2. **Done:** the executor monitors every streamed motion on the state reader. Still open: the GateLog writer must never write NaN.
 3. **Warm the API-1 server during Init** (start it and run one throwaway generation), so the first task waits about
    40 s instead of about 140 s.
 4. **Explore without the broken DreamControl clips:**

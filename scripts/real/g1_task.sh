@@ -107,7 +107,7 @@ cmd_setup() {
   fi
   echo "== robot tools -> $AH_ROBOT:$TOOLS"
   robot "mkdir -p $TOOLS $AH_ROBOT_DIR/logs/ah_capture"
-  "${SCP[@]}" "$HERE"/robot/capture.sh "$HERE"/robot/capture_lowstate.py "$HERE"/robot/capture_rgbd.py \
+  "${SCP[@]}" "$HERE"/robot/capture.sh "$HERE"/robot/capture_lowstate.py "$HERE"/robot/lowstate_stream.py "$HERE"/robot/capture_rgbd.py \
               "$HERE"/robot/cam_stream.py "$HERE"/robot/stream_motion.py "$HERE"/robot/sonic_planner.py "$REPO"/src/agentic_humanoids/real/leg_odometry.py "$REPO"/src/agentic_humanoids/real/gripper.py "$HERE"/deploy_patches/*.py "$HERE"/deploy_patches/apply_all.sh "$AH_ROBOT:$TOOLS/"
   "${SCP[@]}" "$HERE"/robot/inspire_hand.py "$HERE"/robot/hand_run.py "$HERE"/robot/hand_skill.py "$AH_ROBOT:$TOOLS/"  # hands (g1_hands.sh)
   if robot "test -f $AH_ROBOT_DIR/run_real.sh"; then

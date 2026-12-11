@@ -264,13 +264,22 @@ class GateLog:
         self.path = Path(path)
 
     def write(self, result: GateResult, **extra: Any) -> None:
-        """Append one verdict (``extra``: task, graph version, motion id, ...).
+        """Append one verdict (``extra``: task, graph version, motion id, ...). Non-finite numbers (NaN / Inf, e.g. a
+        missing Inspire force channel) are written as ``null`` so every line is strict JSON.
 
-        Example: see the class docstring.
+        Example:
+            >>> import tempfile
+            >>> log = GateLog(Path(tempfile.mkdtemp()) / "g.jsonl")
+            >>> log.write(decide("C3_contact", "grip", 1, Vote(source="f", sensor_kind="tactile", passed=False),
+            ...                  measured={"force_n": float("nan"), "max": float("inf")}))
+            >>> json.loads(log.path.read_text(), parse_constant=lambda c: 1 / 0)["measured"]
+            {'force_n': None, 'max': None}
         """
+        from agentic_humanoids.common.events import jsonable
+
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self.path.open("a") as f:
-            f.write(json.dumps({**result.model_dump(mode="json"), **extra}, default=str) + "\n")
+            f.write(json.dumps(jsonable({**result.model_dump(mode="json"), **extra}), default=str, allow_nan=False) + "\n")
 
     def read(self) -> list[dict[str, Any]]:
         """All verdicts so far.
