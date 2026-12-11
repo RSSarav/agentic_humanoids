@@ -8,7 +8,7 @@ providers:
   claude_cli:                 # the local Claude Code CLI (`claude -p`): a Claude subscription, no API key
     account: ""               # free label shown in the UI (e.g. which Claude account this machine is signed in to)
     command: claude           # ~/.local/bin/claude is tried when it is not on PATH
-    model: null               # null = the CLI default
+    model: claude-opus-5-5    # pinned: null = the CLI default, which a machine setting can make Haiku
     timeout_s: 120
     token_env: CLAUDE_CODE_OAUTH_TOKEN   # optional: from `claude setup-token`; else the CLI's own `/login` is used
     credentials_file: ""      # the CLI login file the UI checks (exists + mtime only); "" = ~/.claude/.credentials.json
