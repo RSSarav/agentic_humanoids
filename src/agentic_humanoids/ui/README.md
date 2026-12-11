@@ -51,6 +51,14 @@ shared) runs `scripts/real/ui_run.py --instruction=<typed text> --out runs/real/
 plan, one card per plan step with stages plan / generate (DreamControl text) / refine (export + gantry checks) /
 verify (sim gate), the `execute` card, the verdict. Config: `real` block of `configs/ui.yaml` (`RealUIConfig`).
 
+**Typed actions run the generic task loop** (`taskloop`, `ui_run.run_taskloop`; questions still go to `real.ask`;
+the old press pipeline is no longer used for typed text): cards are `plan_graph` (static check verdict), `locate`
+(perception overlay, localize), `explore`, `dc_motion` / `ik_correct` (feasibility, DreamControl / IK motion summary,
+approval card, SONIC execute, HERO verify numbers), `hand`, `walk`, `ask_user` (a question on the approval card: type
+the answer in the note box, Approve), `done`; every gate verdict as a detector status. Every motion's card is always
+asked (`moves_robot=True`); a rejection ends the task (no re-plan with `--max-replans`). Robot streaming only with
+`--execute stream` on a real run. See `src/agentic_humanoids/taskloop/README.md`.
+
 - **Chat**: the left column is titled "Chat with the robot"; Send starts a run; the chat keeps earlier commands
   (a "new command" line separates them; a page reload shows the current run only).
 - **Approval mode**: header button (`POST /api/approval_mode {"on"}`; default `real.approval_default: true`). The ONLY

@@ -1,31 +1,30 @@
 #!/usr/bin/env python3
-"""One real-G1 agent run for the live UI: instruction -> capture -> perceive -> Claude -> API-1 -> checks -> approval -> robot.
+"""One real-G1 agent run for the live UI: a typed question is answered from the head camera; a typed ACTION runs the
+generic task loop (``agentic_humanoids.taskloop``); quick-action buttons run their fixed command.
 
 Started by the UI server (``python -m agentic_humanoids.ui --real``, ``ui.real_launcher.RealLauncher``) with the typed
-text (or a quick-action button: ``--action``); writes ``<out>/events.jsonl`` as each step happens
-(``real.live_events``), so the chat page shows the run live. The run folder is a normal ``runs/real/<run>`` plan
-folder: ``scripts/real/g1_task.sh push|stream|review <run>`` work on it as on any plan.
+text (or a quick-action button: ``--action``); writes ``<out>/events.jsonl`` as each step happens, so the chat page
+shows the run live.
 
-Steps (real mode; hosts from ``configs/real/hosts.env``, planning on this machine: ``AH_SERVER=local``):
-  1. capture: RGB-D from ``rs_stream_server.py`` on PC2 (``AH_ROBOT_RS_HOST``; the stream the page shows: one
-     RealSense user) + ``g1_task.sh capture-lowstate``; without it ``g1_task.sh capture`` (cam_stream.py / capture_rgbd.py)
-  2. plan: ``real.plan.plan_instruction`` with events (perceive, Claude, each step's API-1 + export + checks)
-  3. optional, advisory MuJoCo sim check per step with a reference folder (``--sim-gate`` or ``sim_gate.enabled``;
-     OFF by default): ``scripts/real/sim_gate.sh <step>``; its result and numbers go on the approval card, it never
-     blocks (the instant joint-limit / speed / gantry export checks of step 2 do: a motion that fails them is refused)
-  4. execute (``--execute``): ``none`` (print the command), ``push`` (copy to the robot; default), ``stream`` (push,
-     then ``g1_task.sh stream <run>``: the robot MOVES; needs a STREAM=1 controller with streaming on)
-Approval mode (``--approval on``, the page's toggle) is the ONLY blocking step: before a motion goes to the robot the
-run waits for Approve / Reject (``real.approval``); a rejection goes back to Claude as feedback and it re-plans
-(``--max-replans``). Sensors, perception and planning never wait for approval (they move nothing). A step that moves
-the robot (``--execute stream``, Stand on a real run) always waits for an explicit Approve: approval mode off only
-skips the card for push / none / dry runs.
+Typed text (``--ask on``, default): Claude first looks at the head camera and decides question vs action
+(``real.ask``). A question is answered there (no motion, no approval). An action runs the task loop
+(:func:`run_taskloop`, ``taskloop.loop.TaskLoop``): Claude declares a plan graph (statically checked), then advances it
+through the fixed tool catalogue (locate / explore / dc_motion / ik_correct / hand / walk / ask_user / done /
+report_infeasible); code runs perception, DreamControl generation (live), the export checks (a hard refusal), the
+always-asked approval card of EVERY motion (``moves_robot=True``, approval mode off does not skip it), SONIC streaming
+with runtime monitors, HERO verification and IK / regenerate corrections; a rejection ends the task. Robot streaming
+only with ``--execute stream`` on a real run; otherwise (``push`` / ``none`` / ``--dry-run``) each motion still shows
+its card and nothing is sent (``taskloop.wiring.NoStreamExecutor``). No sim gate in the task loop. The old press
+pipeline (``real.plan`` / ``g1_task.sh plan|go``) is not used for typed actions any more.
+Approval mode (``--approval on``, the page's toggle) only matters for quick actions that do not move the robot: a step
+that moves the robot (every task-loop motion, ``--execute stream``, Stand on a real run) always waits for an explicit
+Approve.
 Quick actions (``--action stand|raise_right_arm``, ``configs/real/quick_actions.yaml``): no capture / Claude; the
 fixed command goes through the same checks, approval and execution (Stand: approval only; it starts the controller only
 with ``--execute stream``).
-Dry run (``--dry-run``, no robot): the capture is a recorded frame (``--frames`` folder of rgbd.npz, or
-``--rgbd``/``--lowstate``) or the synthetic scene; no deploy writer (so no reference folder), no sim check, nothing
-sent to the robot; the approval card is still shown when the checks pass.
+Dry run (``--dry-run``, no robot): questions use a recorded frame (``--frames`` folder of rgbd.npz, or
+``--rgbd``/``--lowstate``) or the synthetic scene; quick actions get no deploy writer and no sim check; the task loop
+shows every card and streams nothing; nothing is sent to the robot.
 Robot bring-up (``--init``: read-only checklist; ``--bringup``: the Init button; ``--action stand``) runs under
 ``asyncio.run`` (:func:`amain`): checks concurrent, one multiplexed ssh link to the robot (``real.robot_link``), the
 approval waits long-poll the UI server, and SIGTERM / SIGINT (the page's Stop) cancel the run cleanly (open commands
@@ -35,8 +34,8 @@ killed, ``task_complete`` status ``cancelled``, ssh master closed). Logs in the 
 Usage:
   <python> scripts/real/ui_run.py --instruction="touch the orange box" --out runs/real/ui_20261210_120000 [--dry-run]
   <python> scripts/real/ui_run.py --instruction="Raise right arm" --action raise_right_arm --out runs/real/ui_x
-Sample output (dry run, keyword agent, approval off):
-  ui_run: dry run ui_x: 27 events, plan status SUCCEEDED, ready False -> runs/real/ui_x/events.jsonl
+Sample output (typed action, dry run; with the stub tracks the loop says which component is still missing):
+  ui_run: task loop ui_x: done (palm at the bottle); 5 Claude turns, 2 motions -> runs/real/ui_x/events.jsonl
 """
 from __future__ import annotations
 
@@ -69,7 +68,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--approval", choices=("on", "off"), default="on",
                     help="approval mode at the start: wait for Approve / Reject in the page before each execution step "
                          "(off never skips a step that moves the robot: --execute stream, Stand)")
-    ap.add_argument("--max-replans", type=int, default=2, help="after a rejected step: re-plan with the user's note at most N times")
+    ap.add_argument("--max-replans", type=int, default=2, help="unused by typed actions (the task loop's replans: configs/taskloop.yaml retries.max_replans); kept for old callers")
     ap.add_argument("--config", default=None, help="default configs/real/g1_real.yaml")
     ap.add_argument("--set", nargs="*", default=[], help="real-config overrides a.b=value (yaml values)")
     ap.add_argument("--ask", choices=("on", "off"), default="on",
@@ -136,36 +135,6 @@ def dry_capture(a: argparse.Namespace, cfg):
                               q29=syn.q29, imu_quat_wxyz=syn.imu_quat_wxyz, stamp=p.name, meta={"lowstate": "synthetic stance"})  # fmt: skip
             return cap, f"recorded {p.name} (lowstate: synthetic stance)"
     return synthetic_capture(cfg=cfg), "synthetic scene"
-
-
-def real_capture(name: str, hosts: dict, log: Path, env: dict):
-    """The real capture into ``runs/real/<name>/``: RGB-D from ``rs_stream_server.py`` on PC2 when
-    ``AH_ROBOT_RS_HOST`` is set (the same stream the live panel shows: one RealSense user) + ``rt/lowstate`` over ssh
-    (``g1_task.sh capture-lowstate``); else both through ``g1_task.sh capture`` (cam_stream.py / capture_rgbd.py).
-    Returns ``(capture | None, source text, exit code, last lines)``."""
-    import numpy as np
-
-    from agentic_humanoids.real.capture import load_capture
-
-    d = REPO / "runs/real" / name
-    d.mkdir(parents=True, exist_ok=True)
-    if hosts.get("AH_ROBOT_RS_HOST"):
-        from agentic_humanoids.real.head_camera import grab_rs_rgbd
-
-        host, port = hosts["AH_ROBOT_RS_HOST"], int(hosts.get("AH_ROBOT_RS_PORT") or 5005)
-        try:
-            f = grab_rs_rgbd(host, port)
-        except Exception as e:  # noqa: BLE001
-            return None, f"rs_stream {host}:{port}", 1, f"{type(e).__name__}: {e}"
-        np.savez_compressed(d / "rgbd.npz", rgb=f["rgb"], depth_m=f["depth_m"], K=f["K"], width=f["width"], height=f["height"], stamp=f["stamp"])
-        rc, tail = _sh(["bash", "scripts/real/g1_task.sh", "capture-lowstate", name], log, env, timeout=120)
-        src = f"head D435i via rs_stream {host}:{port} ({f['width']}x{f['height']}, depth valid {100 * float((f['depth_m'] > 0).mean()):.0f} %) + rt/lowstate"
-    else:
-        rc, tail = _sh(["bash", "scripts/real/g1_task.sh", "capture", name], log, env, timeout=180)
-        src = "head D435i (cam_stream /snapshot or capture_rgbd.py) + rt/lowstate"
-    if rc != 0 or not (d / "lowstate.npz").exists():
-        return None, src, rc or 1, tail
-    return load_capture(str(d / "rgbd.npz"), str(d / "lowstate.npz")), src, 0, tail
 
 
 LOWSTATE_ARGV = ["bash", "scripts/real/g1_task.sh", "capture-lowstate"]
@@ -475,7 +444,7 @@ async def run_stand_action(c, link=None, logs=None) -> int:
 
 
 async def amain(c, kind: str) -> int:
-    """The async runs (``bringup`` / ``init`` / ``stand``): per-run logs (``bringup.log``, ``commands.jsonl``), one
+    """The async runs (``bringup`` / ``init`` / ``stand`` / ``taskloop``): per-run logs (``bringup.log``, ``commands.jsonl``), one
     ssh link to the robot. The run's work is a child task this function supervises: SIGTERM / SIGINT (the page's Stop)
     cancel that task (every open command is killed, nothing further is sent except the clean-up of a controller start
     the run had begun, see ``real.robot_init``) and the clean-up gets ``real.bringup.cancel_cleanup_s``; then a
@@ -498,7 +467,7 @@ async def amain(c, kind: str) -> int:
     link = None
     if not c.a.dry_run and c.hosts.get("AH_ROBOT"):
         link = RobotLink(c.hosts["AH_ROBOT"], c.bringup, commands=logs.commands, control_base=c.run_dir)
-    fn = {"bringup": run_bringup, "init": run_init_checks, "stand": run_stand_action}[kind]
+    fn = {"bringup": run_bringup, "init": run_init_checks, "stand": run_stand_action, "taskloop": run_taskloop}[kind]
     work = asyncio.create_task(fn(c, link, logs), name=f"ui_run.{kind}")
     stopped = asyncio.Event()
     got: list[int] = []
@@ -686,62 +655,41 @@ def run_action(c: Ctx) -> int:
 
 
 def run_instruction(c: Ctx) -> int:
-    """Question -> answered from the head camera (``run_question``); action: capture -> plan (Claude, API-1, export
-    checks, [advisory sim check]) -> approval -> execute; a rejection re-plans with the user's note."""
-    a, ev, em, name, approval = c.a, c.ev, c.em, c.name, c.approval
-    if a.ask == "on":
+    """Question -> answered from the head camera (``run_question``); action -> the task loop (:func:`run_taskloop`,
+    async under :func:`amain`: one ssh link, SIGTERM / the page's Stop cancels cleanly)."""
+    import asyncio
+
+    if c.a.ask == "on":
         rq = run_question(c)
         if rq is not None:
             return rq
-    src_txt = "dry run (recorded / synthetic frame)" if a.dry_run else "head D435i frame (rs_stream / cam_stream) + rt/lowstate"
-    cid = "c0_capture"
-    with em.call_scope(cid):
-        em.emit("tool_call_start", call_id=cid, turn=0, skill="capture", tool_kind="perception", args={"source": src_txt})
-        t0 = time.time()
-        if a.dry_run:
-            cap, src = dry_capture(a, c.cfg)
-            rc, tail = 0, src
-        else:
-            cap, src, rc, tail = real_capture(name, c.hosts, c.log, c.env)
-        em.emit("tool_call_result", call_id=cid, turn=0, skill="capture", status="ok" if rc == 0 else "failed",
-                error_code=None if rc == 0 else "CAPTURE_FAILED", summary=f"{src}: {tail}"[:300], duration_s=time.time() - t0)  # fmt: skip
-    if cap is None:
-        ev.finish({"headline": f"capture failed: {tail}"}, "capture_failed", False)
-        return 1
-    em.emit("session_state", state="running", detail="planning")
-    ev.gate = c.sim_gate()
-    writer = c.writer()
-    from agentic_humanoids.real.plan import plan_instruction
+    return asyncio.run(amain(c, "taskloop"))
 
-    instr, summary, ready, gates = a.instruction, {}, False, {}
-    for attempt in range(a.max_replans + 1):
-        n_rej = len(approval.rejections)
-        ev.gates = {}
-        _, summary = plan_instruction(instr, cap, c.cfg, c.run_dir, writer, events=ev)
-        gates = {k: v for k, v in ev.gates.items() if v is not None}
-        ready = bool(summary.get("ready")) or (a.dry_run and dry_ready(summary))
-        if len(approval.rejections) == n_rej and ready and (a.dry_run or a.execute != "none"):
-            c.ask_execute(summary, gates)
-        new = approval.rejections[n_rej:]
-        if not new:
-            break
-        fb = "; ".join(f"{r['tool']}({r['args'].get('object_id') or r['args'].get('mode') or ''})" + (f": {r['note']}" if r["note"] else "")
-                       for r in new)  # fmt: skip
-        if attempt == a.max_replans:
-            ev.execute_card("skipped", f"rejected by the user ({fb}); no re-plans left")
-            ev.finish({**summary, "headline": f"rejected by the user: {fb}"}, "rejected", False)
-            return 1
-        em.emit("user_message", text=f"(re-plan {attempt + 1}/{a.max_replans}) rejected: {fb}")
-        instr = (f"{a.instruction}\nUser feedback: the user rejected {fb}. Make a different plan that respects this, "
-                 "or report_infeasible / ask_clarification.")  # fmt: skip
-    executed = c.execute(summary, ready)
-    gate_ok = all(bool(g.get("passed")) for g in gates.values())
-    summary["headline"] = (f"plan {summary.get('status')}, ready {ready}" + (", sim check (advisory) " + ("PASS" if gate_ok else "FAIL") if gates else "")
-                           + (", streamed on the robot" if executed else "") + ("; dry run" if a.dry_run else ""))  # fmt: skip
-    ev.finish(summary, "done" if ready else "not_ready", ready)
-    print(f"ui_run: {'dry run ' if a.dry_run else ''}{name}: {em.seq} events, plan status {summary.get('status')}, ready {ready} "
+
+async def run_taskloop(c, link=None, logs=None) -> int:
+    """A typed action through the generic task loop (``taskloop``): components from ``taskloop.wiring.build_deps``
+    (robot streaming only for a real run with ``--execute stream``), UI cards from ``taskloop.loop_events``, gate log
+    ``<run>/gate_verdicts.jsonl``; the run ends with the loop's ``task_complete``."""
+    from agentic_humanoids.taskloop import wiring
+    from agentic_humanoids.taskloop.config import load_taskloop_config
+    from agentic_humanoids.taskloop.loop import TaskLoop
+    from agentic_humanoids.taskloop.loop_config import load_loop_config
+    from agentic_humanoids.taskloop.loop_events import LoopEvents
+
+    a = c.a
+    tcfg = load_taskloop_config()
+    stream = not a.dry_run and a.execute == "stream"
+    w = wiring.WiringContext(em=c.em, approval=c.approval, run_dir=c.run_dir, stream=stream, dry_run=bool(a.dry_run),
+                             hosts=dict(c.hosts), link=link, cfg=tcfg)  # fmt: skip
+    deps = wiring.build_deps(w)
+    mode = "streams to SONIC after each approval" if stream else ("dry run" if a.dry_run else f"--execute {a.execute}") + ": cards only, nothing streamed"
+    c.em.emit("agent_text", turn=0, text=f"task loop for: {a.instruction} ({mode})", thinking="the generic task loop (taskloop), not the press pipeline")
+    loop = TaskLoop(deps, c.run_dir, tcfg, load_loop_config(), LoopEvents(c.em, c.run_dir))
+    out = await loop.run(a.instruction)
+    (c.run_dir / "taskloop_outcome.json").write_text(out.model_dump_json(indent=1))
+    print(f"ui_run: task loop {c.name}: {out.status} ({out.summary[:160]}); {out.turns} Claude turns, {out.motions} motions "
           f"-> {c.run_dir / 'events.jsonl'}")  # fmt: skip
-    return 0 if ready else 1
+    return 0 if out.success else 1
 
 
 def main(argv: list[str] | None = None) -> int:

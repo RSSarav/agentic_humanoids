@@ -7,7 +7,9 @@ Every robot motion shows an approval card that is always asked (`details["moves_
 auto-approved) and then streams to SONIC; the export joint-limit / speed check is a hard refusal; no sim gate.
 
 This package holds the **interfaces** the parallel tracks implement (perception, motion, robot I/O / loop), the pure
-logic they share (plan-graph check, gates, retry guard, HERO window, standoff, explore bounds) and fakes for tests.
+logic they share (plan-graph check, gates, retry guard, HERO window, standoff, explore bounds), fakes for tests, and
+**the loop itself** (`loop.py`, `steps.py`, `brain.py`, `loop_events.py`, `wiring.py`): typed actions from the live UI
+(`scripts/real/ui_run.py`) run here; questions keep the `real.ask` path.
 Robot I/O is `async` and goes over the run's one `real.robot_link.RobotLink` ssh master, logged by `real.run_log`
 (never a subprocess per call).
 
@@ -23,6 +25,12 @@ Robot I/O is `async` and goes over the run's one `real.robot_link.RobotLink` ssh
 | `config.py` | `TaskloopConfig` = `configs/taskloop.yaml` (`load_taskloop_config`) |
 | `fakes.py` | scripted fakes of every Protocol (record calls; no robot, camera, GPU or LLM) |
 | `stubs.py` | live implementations to be written by the tracks; each raises `NotImplementedError` naming what to reuse |
+| `loop.py` | `TaskLoop` / `LoopDeps` / `LoopOutcome` / `run_task`: plan graph first (R1), node-by-node advance, recovery edges + replay without Claude (R2), feedback text (R3), forced `ask_user` on ambiguity / identical failures (R9 / R12), refusals capped, turn / wall-clock budgets, `done` only when every gate passed |
+| `steps.py` | `Steps`: what each tool does (locate + step-0 retries, explore, dc_motion, ik_correct, hand, walk), the C2 verify -> correct loop (R4), R5 stance, R7 feasibility, R8 breach -> failure, R11 gate evaluation, R13 logging; `pregrasp_point`, `suggest_walk` |
+| `brain.py` | `ClaudeBrain` (`agent.llm.backends` `ask_text`, JSON protocol `{"tool", "args", "reasoning"}`), `ScriptedBrain` (tests), `system_prompt`, `parse_reply` |
+| `loop_events.py` | `LoopEvents`: the live-UI cards (prompt, Claude text, tool start / result, stages, perception overlay, motion summary, HERO numbers, gate statuses, task_complete) |
+| `wiring.py` | `build_deps` for `ui_run.py`; `UiUserAsker` (question on the approval card), `NoStreamExecutor` / `NoStreamHandActuator` (cards, nothing streamed) |
+| `loop_config.py` | `LoopConfig` = `configs/taskloop_loop.yaml` (turn budgets, tactile / place gate thresholds, walk bounds, texts of code-built motions) |
 
 ## Research patterns built in
 
@@ -58,6 +66,35 @@ From the harness report (`internal/reports/Reliable humanoid agent harness.md`, 
 - **Retries**: `max_tries_per_gate`, identical request refused, `identical_failures_escalate` identical failure codes
   -> escalate, `max_replans`, `wall_clock_s`.
 
+## The loop (`loop.py`)
+
+1. **Plan** (R1): Claude must send `plan_graph` first; any other tool (a motion above all) is refused. `static_check`
+   issues go back as text; `turns.max_plan_attempts` refused plans end the task. A later `plan_graph` is a replan:
+   checked again, counted against `retries.max_replans`; finished nodes with the same id / tool / inputs stay finished.
+2. **Advance**: each turn Claude sees the current node (first node in topological order not passed / skipped /
+   recovered) and calls its tool; its arguments are merged over the node's inputs (the object may only change by a
+   replan). `ask_user`, `plan_graph`, `report_infeasible` are always allowed; `done` only when every node passed.
+   `turns.auto_advance: true` runs nodes with complete inputs without a Claude turn (GaP runtime mode; default off).
+3. **Steps** (`steps.py`): perception + explore, R7 feasibility before every generation, export checks (hard refusal),
+   the always-asked card + SONIC (`Executor`), R8 breach -> `MONITOR_<KIND>`, the reach's verify -> correct loop (R4:
+   own IK below `hero.ik_max_m`, regenerate up to `hero.abort_m`, else fail `ERROR_ABOVE_WINDOW`), tactile gates.
+4. **Failure** (R2 / R6): the node's recovery edges (`on` = gate id, failure code or `any`) run first without Claude;
+   a backward edge replays the nodes from `goto` to the failed one by code; a forward edge marks the skipped nodes
+   `recovered`. Otherwise Claude gets `FAIL <gate> [code]: measured vs threshold; tried; likely; next` and decides.
+5. **Escalation** (R9 / R12): ambiguous / low-confidence detection, explore budget spent, `identical_failures_escalate`
+   identical codes, or the wall clock -> only `ask_user` / `report_infeasible` are allowed; no answer ends the task
+   (`escalated`). A rejection at any approval card ends the task (`rejected`).
+6. **End**: `done` / `infeasible` / `rejected` / `escalated` / `budget` / `failed` (refused replies) / `error` (LLM
+   unavailable, a stub track) -> `LoopOutcome` + `task_complete`; gate verdicts in `<run>/gate_verdicts.jsonl`.
+
+Frame / standoff convention of the loop: the reach's pre-grasp point is the target minus `standoff_m` along robot_base
++x (`steps.pregrasp_point`); the generator must apply `DCMotionSpec.standoff_m` the same way. `extents_m[0]` (depth
+along x) sets the standoff.
+
+Live UI (`scripts/real/ui_run.py`): a typed action runs `run_taskloop` under `amain` (one ssh link, the page's Stop
+cancels). Robot streaming only for a real run with `--execute stream`; dry runs and `push` / `none` show every card and
+stream nothing. `ask_user` is an approval card: the answer is typed in the note box, Approve sends it.
+
 ## Usage
 
 ```python
@@ -74,10 +111,23 @@ issues = static_check(g, known_objects=set(), cfg=cfg)   # [] -> accepted; else 
 - A new tool: add it to `catalogue.TOOLS` (and, if it can be a node, to the graph rules in `graph._gives` /
   `static_check`); never let Claude run free code.
 - A new gate: add a `GateDef` to `vocab.GATES` with its deciding sensor (R11); log its verdicts with `GateLog`.
+- A new tool's behaviour goes in `steps.Steps.<tool>(cid, node, args) -> StepResult`; the loop dispatches by name.
+- A new gate the loop evaluates: `steps.Steps.eval_gate`, thresholds in `configs/taskloop_loop.yaml` `gates`.
 - A track implements a Protocol of `interfaces.py` (replace the matching class of `stubs.py`) and tests it against
   the fakes' behaviour; Protocols are `runtime_checkable`.
 
+Running a task (fakes + a scripted Claude here; `wiring.build_deps` gives the live components):
+
+```python
+import asyncio
+from agentic_humanoids.taskloop.loop import LoopDeps, run_task
+from agentic_humanoids.taskloop.brain import ClaudeBrain
+out = asyncio.run(run_task("reach the bottle", LoopDeps(perceiver, state, generator, executor, hands, asker, ClaudeBrain()), "runs/real/x"))
+out.status, out.summary, out.motions
+```
+
 ## Tests
 
-`tests/unit/test_taskloop_interfaces.py`; doctests: `--doctest-modules src/agentic_humanoids/taskloop` (any env with
+`tests/unit/test_taskloop_interfaces.py`, `tests/unit/test_taskloop_loop.py` (dry-run scenarios on the fakes),
+`tests/unit/test_real_live_ui.py` (ui_run routes typed actions to the loop); doctests: `--doctest-modules src/agentic_humanoids/taskloop` (any env with
 pydantic + pyyaml).

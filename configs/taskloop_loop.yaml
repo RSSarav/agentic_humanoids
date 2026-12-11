@@ -1,0 +1,43 @@
+# The task loop's own settings (src/agentic_humanoids/taskloop/loop.py, validated by
+# taskloop.loop_config.LoopConfig). Kept apart from configs/taskloop.yaml (the shared interface numbers: tolerances,
+# HERO window, retries, explore caps, ...), which the loop reads as well. All numbers are starting proposals, NOT
+# calibrated: calibrate the gate thresholds from the gate log (<run>/gate_verdicts.jsonl, R13) before trusting them.
+config_version: 1
+
+turns:                        # Claude's decisions (one catalogue tool call per reply, JSON protocol)
+  max_turns: 60               # Claude decisions per task (the wall clock of configs/taskloop.yaml also applies)
+  max_invalid_replies: 3      # replies in a row that are not an allowed catalogue call -> the task fails
+  max_plan_attempts: 4        # plan_graph replies before the first accepted graph (static check failures count)
+  max_user_questions: 4       # ask_user cards per task; past it the task ends as escalated
+  auto_advance: false         # true: a node whose inputs are complete runs without asking Claude (GaP runtime mode);
+                              # false: Claude advances every node (it sees each step's feedback first, R3).
+                              # Authored recovery (R2) always runs complete nodes without Claude.
+
+gates:                        # thresholds of the gates the loop evaluates itself (C2 is the HERO window of taskloop.yaml)
+  thumb_index: 4              # Inspire finger order: little, ring, middle, index, thumb bend, thumb rotation
+  contact_force_n: 1.0        # C3: a finger counts as in contact at this force
+  contact_min_fingers: 2      # C3: thumb + at least one finger
+  closure_force_n: 1.5        # C4: fingers loaded at closure
+  closure_min_fingers: 2      # C4
+  lift_force_n: 1.0           # C5: force still held after the lift
+  lift_min_fingers: 2         # C5
+  release_max_force_n: 0.5    # C8: every finger below this = hand empty
+  place_tol_m: 0.05           # C7: object re-located within this of the place goal
+
+walk:                         # the walk tool (explore walks use explore.max_walk_m of taskloop.yaml)
+  max_distance_m: 1.5
+  max_turn_deg: 90.0
+
+stance:
+  walk_margin_m: 0.05         # a suggested corrective walk aims this far inside the stance band
+
+texts:                        # DreamControl texts of the motions the code builds (explore moves, walks)
+  back: "step back {m:.2f} meters and stand still, arms relaxed"
+  forward: "step forward {m:.2f} meters and stand still, arms relaxed"
+  sidestep_left: "side step to the left {m:.2f} meters and stand still"
+  sidestep_right: "side step to the right {m:.2f} meters and stand still"
+  turn_left: "turn left in place by {deg:.0f} degrees and stand still"
+  turn_right: "turn right in place by {deg:.0f} degrees and stand still"
+  look_lower: "bend the knees and hips to lower the pelvis by {m:.2f} meters and lean forward slightly, back straight"
+  stand_tall: "stand up straight with arms relaxed"
+  walk: "walk {dx:.2f} meters forward, {dy:.2f} meters left and turn {dyaw:.0f} degrees, then stand still"

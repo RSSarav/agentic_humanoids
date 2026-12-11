@@ -8,7 +8,12 @@ SONIC.
 
 - Code, interfaces, research patterns (R1-R13) and decision rules:
   [`src/agentic_humanoids/taskloop/README.md`](../../src/agentic_humanoids/taskloop/README.md).
-- Settings: [`configs/taskloop.yaml`](../../configs/taskloop.yaml).
+- The loop (`loop.py`, `steps.py`, `brain.py`): Claude declares the plan graph, advances it node by node; code runs
+  each tool with authored local recovery, HERO verify + IK / regenerate correction, gate log. Typed actions from the
+  live UI (`scripts/real/ui_run.py`) run it; `ask_user` is a question on the approval card.
+- Settings: [`configs/taskloop.yaml`](../../configs/taskloop.yaml) (shared numbers) and
+  [`configs/taskloop_loop.yaml`](../../configs/taskloop_loop.yaml) (the loop's turn budgets, tactile gate thresholds,
+  walk bounds, texts of code-built motions).
 
 Example:
 ```python

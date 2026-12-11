@@ -31,39 +31,57 @@ def _events(run: Path) -> list[dict]:
     return [json.loads(x) for x in (run / "events.jsonl").read_text().splitlines() if x.strip()]
 
 
-def _ui_run(run: Path, *extra: str, timeout: float = 600) -> subprocess.CompletedProcess:
-    return subprocess.run([sys.executable, str(UI_RUN), "--instruction=touch the orange box", "--out", str(run), "--dry-run",
-                           "--set", "agent.provider=mock", *extra], capture_output=True, text=True, timeout=timeout)  # fmt: skip
+def _taskloop_fakes(monkeypatch, script):
+    """ui_run's task loop on the taskloop fakes + a scripted Claude (the live tracks are stubs on this branch)."""
+    from agentic_humanoids.taskloop import fakes, wiring
+    from agentic_humanoids.taskloop.brain import ScriptedBrain
+    from agentic_humanoids.taskloop.interfaces import RobotStateObs, TargetObs
+
+    bottle = TargetObs(phrase="bottle", point_rb=(0.42, -0.10, 0.80), extents_m=(0.07, 0.07, 0.20), confidence=0.9, frame_id="f1", stamp=0.0)
+    state = fakes.FakeStateReader([RobotStateObs(stamp=0.0, q=[0.0] * 29, palm_rb={"right": (0.355, -0.10, 0.80)})])
+    brain = ScriptedBrain(script)
+    monkeypatch.setattr(wiring, "live_components", lambda w: {"perceiver": fakes.FakePerceiver({"bottle": [bottle]}), "state": state,
+                                                             "generator": fakes.FakeMotionGenerator(), "monitor": None})  # fmt: skip
+    monkeypatch.setattr(wiring, "make_brain", lambda: brain)
+    return brain
 
 
-def test_dry_run_instruction_produces_the_event_sequence(tmp_path):
-    run = tmp_path / "ui_dry"
-    p = _ui_run(run, "--approval", "off")
-    assert p.returncode in (0, 1), p.stderr[-2000:]
+TL_PLAN = {"tool": "plan_graph", "args": {"task": "reach the bottle", "nodes": [
+    {"id": "find", "tool": "locate", "inputs": {"object": "bottle"}, "gate": "C0_target_fresh"},
+    {"id": "reach", "tool": "dc_motion", "inputs": {"text": "reach the bottle with the right hand", "kind": "reach", "object": "bottle",
+     "hand": "right"}, "gate": "C2_pregrasp"},
+    {"id": "end", "tool": "done", "inputs": {"summary": "palm at the bottle"}}]}}
+TL_SCRIPT = [TL_PLAN, {"tool": "locate", "args": {}}, {"tool": "dc_motion", "args": {}}, {"tool": "done", "args": {}}]
+
+
+def test_dry_run_typed_action_runs_the_task_loop_with_cards(tmp_path, monkeypatch):
+    """A typed action goes to the task loop (not the press pipeline): plan graph, locate, reach with an always-asked
+    approval card (approval mode off does not skip it), verify, done; nothing streamed in a dry run."""
+    ui_run = _load_ui_run()
+    _taskloop_fakes(monkeypatch, list(TL_SCRIPT))
+    monkeypatch.chdir(tmp_path)
+    run = tmp_path / "ui_tl"
+    stop = threading.Event()
+    th = threading.Thread(target=_answer_when_asked, args=(run, [("approved", None)], stop), daemon=True)
+    th.start()
+    try:
+        rc = ui_run.main(["--instruction=reach the bottle", "--out", str(run), "--dry-run", "--ask", "off", "--approval", "off"])
+    finally:
+        stop.set()
     evs = _events(run)
     for e in evs:
-        parse_event(json.dumps(e))  # every line is a valid UI event
-    kinds = [e["kind"] for e in evs]
-    assert kinds[0] == "session_state" and kinds[1] == "user_message" and kinds[-1] == "task_complete"
+        parse_event(json.dumps(e))
     assert [e["seq"] for e in evs] == list(range(len(evs)))
     calls = [e["skill"] for e in evs if e["kind"] == "tool_call_start"]
-    assert calls[0] == "look"  # Claude (here the keyword stand-in) looks first and calls it an action: the planner runs
-    assert any(e["kind"] == "agent_text" and "action" in e["text"] for e in evs)
-    calls = calls[1:]
-    assert calls[:2] == ["capture", "perceive"] and calls[-1] == "execute_on_robot"
-    assert "press_button_stand" in calls, calls
-    sensors = {e["sensor"]: e for e in evs if e["kind"] == "sensor_call"}
-    cam = sensors["head_rgbd"]
-    assert cam["call_id"] and (run / cam["media"][0]["path"]).is_file()
-    assert {o["type"] for o in cam["media"][0]["overlays"]} >= {"box", "point"}
-    assert sensors["lowstate"]["values"]["pelvis_height_m"] == pytest.approx(0.778, abs=0.01)
-    assert "agent_prompt" in kinds and "agent_text" in kinds and "perception_result" in kinds
-    stages = [(e["skill"], e["stage"], e["status"]) for e in evs if e["kind"] == "skill_stage"]
-    assert ("perceive", "localize", "ok") in stages
-    assert any(s[0] == "press_button_stand" and s[1] == "generate" and s[2] != "running" for s in stages)
-    assert any(s[1] == "verify" and s[2] == "skipped" for s in stages)  # dry run: no sim gate
-    assert ("execute_on_robot", "execute", "skipped") in stages
-    assert "approval_request" not in kinds  # approval off
+    assert rc == 0 and calls == ["plan_graph", "locate", "dc_motion", "done"], calls
+    assert "press_button_stand" not in calls and "capture" not in calls
+    asks = [e for e in evs if e["kind"] == "approval_request"]
+    assert len(asks) == 1 and asks[0]["details"]["moves_robot"] is True and "nothing to the robot" in asks[0]["details"]["execution"]
+    assert "approval mode off does not skip it" in asks[0]["details"]["approval"]
+    stages = {(e["skill"], e["stage"], e["status"]) for e in evs if e["kind"] == "skill_stage"}
+    assert ("dc_motion", "verify", "ok") in stages and ("dc_motion", "generate", "ok") in stages and ("locate", "localize", "ok") in stages
+    assert evs[-1]["kind"] == "task_complete" and evs[-1]["status"] == "done" and evs[-1]["success"]
+    assert json.loads((run / "taskloop_outcome.json").read_text())["status"] == "done" and (run / "gate_verdicts.jsonl").is_file()
 
 
 def test_approval_gate_blocks_until_the_page_answers(tmp_path):
@@ -134,37 +152,23 @@ def _answer_when_asked(run: Path, answers: list[tuple[str, str | None]], stop: t
             time.sleep(0.05)
 
 
-def test_only_the_motion_waits_for_approval_and_a_rejection_replans(tmp_path, monkeypatch):
-    """Gate policy: capture, perception and plan steps never wait; the motion's execution does; a rejection re-plans."""
-    import agentic_humanoids.real.plan as plan_mod
-
+def test_a_rejected_task_loop_motion_ends_the_run(tmp_path, monkeypatch):
+    """Only motions wait (plan / perception never ask); a rejection at the approval card stops the task."""
     ui_run = _load_ui_run()
-    seen: list[str] = []
-
-    def fake_plan(instr, cap, cfg, run_dir, writer, events=None):  # a plan whose export checks pass (no API-1 needed)
-        seen.append(instr)
-        return None, {"status": "SUCCEEDED", "ready": False, "skill_id": "press_button_stand", "errors": [], "robot_problems": [],
-                      "plan": {"safety": {"passed": True, "failures": []}, "api1": {"prompt": "press the box"}}}  # fmt: skip
-
-    monkeypatch.setattr(plan_mod, "plan_instruction", fake_plan)
+    brain = _taskloop_fakes(monkeypatch, list(TL_SCRIPT))
     monkeypatch.chdir(tmp_path)
     run = tmp_path / "ui_rej"
     stop = threading.Event()
-    th = threading.Thread(target=_answer_when_asked, args=(run, [("rejected", "not that one"), ("rejected", None)], stop), daemon=True)
+    th = threading.Thread(target=_answer_when_asked, args=(run, [("rejected", "not that one")], stop), daemon=True)
     th.start()
     try:
-        rc = ui_run.main(["--instruction=touch the orange box", "--out", str(run), "--dry-run", "--ask", "off",
-                          "--max-replans", "1", "--set", "agent.provider=mock"])  # fmt: skip
+        rc = ui_run.main(["--instruction=reach the bottle", "--out", str(run), "--dry-run", "--ask", "off"])
     finally:
         stop.set()
     evs = _events(run)
     asks = [e for e in evs if e["kind"] == "approval_request"]
-    assert rc == 1 and [a["tool"] for a in asks] == ["execute_on_robot", "execute_on_robot"]  # no capture / plan-step approval
-    assert asks[0]["details"]["checks"] == "PASS" and asks[0]["details"]["sim_check (advisory)"].startswith("not run")
-    assert len(seen) == 2 and "not that one" in seen[1]
-    msgs = [e["text"] for e in evs if e["kind"] == "user_message"]
-    assert len(msgs) == 2 and "not that one" in msgs[1]
-    assert evs[-1]["kind"] == "task_complete" and evs[-1]["status"] == "rejected"
+    assert rc == 1 and [a["tool"] for a in asks] == ["reach"] and len(brain.prompts) == 3
+    assert evs[-1]["kind"] == "task_complete" and evs[-1]["status"] == "rejected" and "not that one" in evs[-1]["summary"]
 
 
 def test_advisory_sim_check_never_fails_a_step():
