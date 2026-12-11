@@ -1,0 +1,64 @@
+# Track P of the generic task loop (src/agentic_humanoids/taskloop/perceive/, validated by
+# taskloop.perceive.config.PerceiveConfig): head-camera perception in robot_base, the robot state with palm points by
+# FK, the C0 / C1 / C2 gates (HERO verify) and the explore executor. The shared numbers (perception.min_confidence,
+# ambiguity_margin, max_age_s, the HERO window, the explore caps) stay in configs/taskloop.yaml; only this track's own
+# numbers are here. All are starting proposals, NOT calibrated: calibrate them from gate_verdicts.jsonl (R13).
+config_version: 1
+
+camera:                       # head D435i extrinsics: torso_link FK on the measured waist joints, then this mount
+  mount: hse                  # hse: the real G1 D435 mount (perception/interop/extrinsics.py hse_mount_override: 47.6 deg
+                              # nose-down, Unitree g1_29dof.urdf) | perception: configs/perception.yaml camera (the sim torso_cam)
+  pitch_correction_deg: 0.0   # added to the mount pitch (+ = more nose-down); NOT calibrated on our robot
+  mount_offset_m: [0.0, 0.0, 0.0]   # added to the mount position in torso_link; NOT calibrated
+
+frame:
+  unknown_time: refuse        # a frame without an arrival time: refuse (real robot) | accept (dry runs, recorded frames)
+
+state:
+  max_skew_s: 5.0             # |joint-state stamp - frame time| above this: the frame is not placed in robot_base
+  palm_from: inspire          # palm point = wrist_yaw_link + palm_centre_m of configs/real/inspire_hand_model.yaml
+                              # (inspire) | the rubber-hand point of the adapter FK (rubber)
+
+locate:
+  max_n: 5                    # detections per call (library detect max_n bound: 10)
+  candidate_min_score: 0.10   # detector threshold for candidates: weaker ones still count for KnowNo ambiguity (R9)
+  min_depth_valid_frac: 0.20  # a candidate whose mask has less valid depth than this is rejected (no 3D point)
+  merge_radius_m: 0.05        # candidates whose points are closer than this are one object (duplicate boxes)
+  workspace_x_m: [0.05, 4.0]  # robot_base bounds a located point must be in (else: depth error, rejected)
+  workspace_y_m: [-3.0, 3.0]
+  workspace_z_m: [-0.10, 2.20]
+  point: centre               # centre: the visible-surface median pushed back by half the depth along the view
+                              # direction (the standoff rule measures from the centre) | surface: the median itself
+
+extents:                      # object size from the mask's depth points in robot_base (for the standoff rule)
+  min_points: 30              # fewer valid points: no extents (the standoff falls back to standoff.default_depth_m)
+  mad_k: 3.0                  # depth outliers beyond mad_k robust sigmas dropped
+  lo_pct: 5.0                 # extent = hi_pct - lo_pct percentile span per robot_base axis
+  hi_pct: 95.0
+  depth_policy: max_visible_width   # the camera sees the front only: depth along the approach = max(visible x span,
+                                    # width); visible: the visible x span alone
+
+verify:                       # C2 pre-grasp (R4 HERO): palm by FK vs the re-perceived target
+  relocate: true              # re-perceive the target after the motion (HERO: the hand may hide it)
+  fallback_target_max_age_s: 60.0   # not re-perceived: use the pre-motion target if it is at most this old (flagged)
+
+hypotheses:                   # explore step 1: Claude ranks likely locations
+  max_history_steps: 6        # last steps given to Claude as text
+  image_max_side_px: 640      # the first look's image is downscaled to this
+
+visual_diff:                  # R10: text diff of two frames instead of a second image in Claude's context
+  downsample: 4               # pixel stride of the change measure
+  pixel_change: 25            # grey-level change (0-255) that counts a pixel as changed
+  keep_frames: 16             # frames remembered for diffs
+
+explore:                      # motion texts for DreamControl ({cm}, {deg}, {m} filled in; caps in configs/taskloop.yaml)
+  texts:
+    back: "take small steps backward {cm} cm, facing forward"
+    forward: "take small steps forward {cm} cm"
+    sidestep_left: "side-step to the left {cm} cm"
+    sidestep_right: "side-step to the right {cm} cm"
+    turn_left: "turn in place to the left by {deg} degrees"
+    turn_right: "turn in place to the right by {deg} degrees"
+    look_lower: "bend the knees and hips to lower the body by {cm} cm and lean forward slightly, torso upright, to look lower"
+    stand_tall: "stand up straight and tall, arms relaxed"
+    walk: "walk forward {m} m"

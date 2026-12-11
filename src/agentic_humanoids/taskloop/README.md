@@ -23,6 +23,7 @@ Robot I/O is `async` and goes over the run's one `real.robot_link.RobotLink` ssh
 | `config.py` | `TaskloopConfig` = `configs/taskloop.yaml` (`load_taskloop_config`) |
 | `fakes.py` | scripted fakes of every Protocol (record calls; no robot, camera, GPU or LLM) |
 | `stubs.py` | live implementations to be written by the tracks; each raises `NotImplementedError` naming what to reuse |
+| `perceive/` | track P (own README): `LivePerceiver` (Perceiver), `LowstateReader` (StateReader), C0 / C1 / C2 gates (`check_target`, `check_stance`, `PalmVerifier`), explore executor (`ExploreSession`, `handle_explore_tool`); settings `configs/taskloop_perceive.yaml` |
 
 ## Research patterns built in
 
