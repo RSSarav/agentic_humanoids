@@ -256,7 +256,7 @@ def test_stale_planner_without_release_does_not_soft_stop(robot, tmp_path):
     m, ex, r = _run_exec(robot, tmp_path, DCMotionSpec(text="a person stands still", kind="posture"), Gate(True), tracker=tracker)
     assert r.stop == "error" and not r.streamed and not r.completed, r
     assert "NOTHING was sent" in r.note and "invalid choice: 'release'" in r.note
-    assert ex.soft_stops == [] and "C-c" not in robot["log"].read_text()
+    assert ex.soft_stops == [] and (not robot["log"].exists() or "C-c" not in robot["log"].read_text())
     assert not any("soft stop" in h for h in tracker.history), tracker.history
 
 

@@ -4,8 +4,10 @@ install copies this checkout's version (backup kept). Commands run for real in a
 from __future__ import annotations
 
 import asyncio
+import os
 import shutil
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -32,7 +34,8 @@ class LocalLink:
     async def run(self, cmd: str, *, step: str | None = None, timeout: float | None = None) -> CommandResult:
         self.sent.append(cmd)
         t = time.time()
-        p = subprocess.run(["bash", "-c", cmd], capture_output=True, text=True, timeout=timeout or 60)
+        env = {**os.environ, "PATH": os.path.dirname(sys.executable) + os.pathsep + os.environ.get("PATH", "")}  # python3 = this one (numpy)
+        p = subprocess.run(["bash", "-c", cmd], capture_output=True, text=True, timeout=timeout or 60, env=env)
         return CommandResult(f"l{len(self.sent):03d}", step or "-", self.target, cmd, ("bash",), p.returncode, p.stdout, p.stderr,
                              t, time.time())  # fmt: skip
 

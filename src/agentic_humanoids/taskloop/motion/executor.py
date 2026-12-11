@@ -73,7 +73,7 @@ def never_started(r: Any) -> bool:
 
     Example:
         >>> from types import SimpleNamespace as R
-        >>> err = "usage: sonic_planner.py [-h]\nsonic_planner.py: error: argument cmd: invalid choice: 'release'"
+        >>> err = "usage: sonic_planner.py [-h]\\nsonic_planner.py: error: argument cmd: invalid choice: 'release'"
         >>> never_started(R(rc=2, ok=False, timed_out=False, stderr=err, stdout=""))
         True
         >>> never_started(R(rc=1, ok=False, timed_out=False, stderr="Traceback ...", stdout=""))  # crashed while running
