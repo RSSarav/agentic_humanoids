@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Freeze the code for a benchmark: copy src/, configs/, scripts/, tests/, schemas/ and pyproject.toml into
+# Freeze the code for a benchmark: copy src/, configs/, library/, scripts/, tests/, schemas/ and pyproject.toml into
 # .snapshots/m4_<hash>/ and link the data dirs (runs, logs, assets, submodules, .envs, .tmp, internal, docs, services) back to
 # the repo. <hash> = first 12 hex of the sha256 of the sorted "sha256  path" list of EVERY copied file (__pycache__/ and *.pyc
 # excluded), so a change in any copied tree gives a new snapshot name. The repo can keep changing; runs started from the
@@ -21,12 +21,14 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "${ROOT}"
-TREES=(src configs scripts tests schemas pyproject.toml)
+TREES=(src configs library scripts tests schemas pyproject.toml)
 LINKS=(assets submodules .envs runs logs .tmp internal docs services)
 
 die() { echo "snapshot_code.sh: $*" >&2; exit 1; }
 tree_hash() {  # tree_hash DIR -> 12 hex over every file of TREES under DIR
-  (cd "$1" && find "${TREES[@]}" -type f ! -path "*/__pycache__/*" ! -name "*.pyc" -print0 | LC_ALL=C sort -z \
+  local t have=()
+  for t in "${TREES[@]}"; do if [[ -e "$1/${t}" ]]; then have+=("${t}"); fi; done  # a tree absent from DIR adds no file
+  (cd "$1" && find "${have[@]}" -type f ! -path "*/__pycache__/*" ! -name "*.pyc" -print0 | LC_ALL=C sort -z \
     | xargs -0 sha256sum | sha256sum | cut -c1-12)
 }
 recorded_hash() {  # recorded_hash DIR -> the "hash" in DIR/SNAPSHOT.json (empty when there is none)

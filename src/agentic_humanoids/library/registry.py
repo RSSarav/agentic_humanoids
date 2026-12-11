@@ -8,8 +8,8 @@ YAML declares what exists, this registry holds what is built.
 * :data:`REGISTRY` - ``entry_id -> {backend: fn}``; :func:`register`, :func:`get_backend`, :func:`ensure_loaded`;
 * :func:`resolve_params` - the entry's defaults + Claude's arguments + bounded overrides, validated against the
   declared ``enum`` / ``minimum`` / ``maximum`` (an override outside the bounds is refused, never clamped);
-* :func:`call_entry` - resolve, call the backend, stamp the provenance (``_provenance`` in the result). Never raises:
-  errors are ``{"error": ...}``.
+* :func:`call_entry` - resolve, call the backend (sensor entries through ``SensorSuite``), stamp the provenance
+  (``_provenance`` in the result). Never raises: errors (bad arguments, model failures) are ``{"error": ...}``.
 
 Example:
     >>> @register("_doc_echo", backend="real")
@@ -162,20 +162,49 @@ def resolve_params(entry: Any, args: dict[str, Any] | None = None, overrides: di
     return out, errs, ignored
 
 
+def _call_sensor(entry_id: str, backend: str, ctx: Any, kw: dict[str, Any]) -> dict[str, Any]:
+    """A sensor entry: read through ``perception.sensors.SensorSuite`` (the reader takes the sensor's spec) and return
+    what the agent sees (``SensorReading.tool_data``); a failed reading is ``{"error": "<code>: <summary>"}``."""
+    from agentic_humanoids.perception.sensors.registry import SensorContext, SensorSuite
+
+    if ctx is None:
+        ctx = SensorContext(mode=backend)
+    if getattr(ctx, "mode", backend) != backend:
+        return {"error": f"sensor context is mode {ctx.mode!r}, not {backend!r}"}
+    r = SensorSuite(ctx).read(entry_id, **kw)
+    out = r.tool_data() | {"status": r.status}
+    return out | ({"error": f"{r.error_code}: {r.summary}"[:300]} if r.status != "ok" else {})
+
+
 def call_entry(entry_id: str, backend: str, ctx: Any, args: dict[str, Any] | None = None, *, library: Any = None,
                overrides: dict[str, Any] | None = None, model: Any = None) -> dict[str, Any]:  # fmt: skip
-    """Run entry ``entry_id`` on ``backend`` with context ``ctx`` (never raises). The backend gets the resolved
-    parameters its signature accepts. The result carries ``_provenance`` (:func:`~agentic_humanoids.library.provenance.stamp`).
+    """Run entry ``entry_id`` (or its tool name, e.g. ``read_imu``) on ``backend`` with context ``ctx`` (never raises:
+    a bad argument, a model failure or a missing weight file is ``{"error": ...}``, which the caller reports as
+    PERCEPTION_FAILED and Claude may retry on). The backend gets the resolved parameters its signature accepts; an
+    override of a parameter the backend does not take is refused (it would be silently dropped). Sensor entries
+    (``ctx``: a ``perception.sensors.SensorContext``) are read through ``SensorSuite``. The result carries
+    ``_provenance`` (:func:`~agentic_humanoids.library.provenance.stamp`); ``model`` is what the caller ran, unless the
+    backend reports what actually ran under ``_models``.
 
-    Example: see the module docstring.
+    Example: see the module docstring, and
+        >>> r = call_entry("read_imu", "real", None); r["status"], r["error"][:20], r["_provenance"]["entry_id"]
+        ('failed', 'SENSOR_NOT_CONNECTED', 'imu')
+        >>> from agentic_humanoids.library.schema import LibraryEntry, Library, BackendDecl
+        >>> @register("_doc_boom", backend="real")
+        ... def _boom(ctx): raise RuntimeError("CUDA out of memory")
+        >>> e = LibraryEntry(id="_doc_boom", category="perception", description="d", backends={"real": BackendDecl(impl="x._boom")})
+        >>> call_entry("_doc_boom", "real", None, library=Library(entries={"_doc_boom": e}))["error"]
+        '_doc_boom failed: RuntimeError: CUDA out of memory'
     """
     from agentic_humanoids.library.provenance import stamp
     from agentic_humanoids.library.schema import default_library
 
     lib = library or default_library()
+    if entry_id not in lib.entries:  # a tool name (sensors are read_<id>)
+        entry_id = {x.tool_name: k for k, x in lib.entries.items()}.get(entry_id, entry_id)
     e = lib.entries.get(entry_id)
     if e is None or e.status == "new" or not e.backend(backend).available:
-        known = [k for k, x in lib.entries.items() if x.status != "new" and x.backend(backend).available and get_backend(k, backend)]
+        known = [x.tool_name for k, x in lib.entries.items() if x.status != "new" and x.backend(backend).available and get_backend(k, backend)]
         return {"error": f"unknown tool {entry_id!r}; tools: {', '.join(known)}"}
     fn = REGISTRY.get(entry_id, {}).get(backend) or get_backend(entry_id, backend)
     if fn is None:
@@ -183,11 +212,22 @@ def call_entry(entry_id: str, backend: str, ctx: Any, args: dict[str, Any] | Non
     resolved, errs, ignored = resolve_params(e, args, overrides)
     if errs:
         return {"error": "; ".join(errs)}
-    sig = inspect.signature(fn).parameters
-    kw = {k: v for k, v in resolved.items() if k in sig}
     try:
-        out = dict(fn(ctx, **kw))
-    except TypeError as ex:
-        return {"error": f"bad arguments for {entry_id}: {ex}"[:300]}
-    out["_provenance"] = stamp(lib, e, resolved, backend, model=model) | ({"ignored_arguments": ignored} if ignored else {})
+        if e.category == "sensor":
+            out = _call_sensor(entry_id, backend, ctx, {k: v for k, v in resolved.items() if k in (args or {})})
+        else:
+            sig = inspect.signature(fn).parameters
+            takes_any = any(p.kind is inspect.Parameter.VAR_KEYWORD for p in sig.values())
+            unused = [k for k in (overrides or {}) if k not in sig and not takes_any]
+            if unused:
+                return {"error": f"{entry_id}'s {backend} backend does not take {', '.join(unused)}: it cannot be overridden there"}
+            kw = {k: v for k, v in resolved.items() if k in sig or takes_any}
+            try:
+                out = dict(fn(ctx, **kw))
+            except TypeError as ex:
+                return {"error": f"bad arguments for {entry_id}: {ex}"[:300]}
+    except Exception as ex:  # noqa: BLE001 - a model / device failure is a tool error Claude can retry on, never a crash
+        return {"error": f"{entry_id} failed: {type(ex).__name__}: {ex}"[:300]}
+    ran = out.pop("_models", None)
+    out["_provenance"] = stamp(lib, e, resolved, backend, model=ran or model) | ({"ignored_arguments": ignored} if ignored else {})
     return out

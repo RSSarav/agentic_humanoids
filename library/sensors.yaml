@@ -65,6 +65,15 @@ sensors:
     thresholds: {near_limit_deg: 5.0, hot_motor_c: 70.0}
     sim: {nominal_temp_c: 35.0}   # the simulator has no motor temperature: this value, flagged simulated
     real: {driver: unitree_sdk2, topic: rt/lowstate, pelvis_z_m: 0.793}   # pelvis height for the palms' robot_base z (no root height on the robot)
+  odometry:
+    kind: odometry
+    status: exists
+    device: leg_odometry
+    description: "Read how far the robot has moved and turned since the first odometry read: pelvis displacement x (forward), y (left) in metres in the heading it had then, distance, and heading change in degrees."
+    arguments: {}
+    rate_hz: 50.0
+    thresholds: {}
+    real: {driver: unitree_sdk2, topic: rt/lowstate, switch_margin_m: 0.01}   # real.leg_odometry.LegOdometry (joints + pelvis IMU)
   hand_force:
     kind: force
     status: exists
@@ -127,7 +136,9 @@ checks:
 # rt/secondary_imu instead of the capture (null = capture only). Each read is a sensor_call card (summary.json sensor_calls).
 agent_real:
   enabled: true
-  sensors: [camera, imu, joint_encoders, hand_force, hand_angles, lidar, battery]
+  # Offered = this list minus sensors whose real backend is new (lidar, battery) and, while connect_hands is false, the
+  # Inspire hand sensors (SensorsConfig.real_agent_sensors). Today: camera, imu, joint_encoders, odometry.
+  sensors: [camera, imu, joint_encoders, odometry, hand_force, hand_angles, lidar, battery]
   connect_hands: false
   iface: null
   max_reads: 4

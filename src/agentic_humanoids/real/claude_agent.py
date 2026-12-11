@@ -71,11 +71,13 @@ def attach_sensors(provider: Any, capture: Any, cfg: Any, run_dir: Any = None) -
     from agentic_humanoids.perception.sensors.real import real_sensor_context
 
     calls: list[dict[str, Any]] = []
-    ar = default_sensors_config().agent_real
+    sc = default_sensors_config()
+    ar = sc.agent_real
     if not isinstance(provider, ClaudeCodeProvider) or not ar.enabled:
         return calls
     provider.sensors = SensorSuite(real_sensor_context(capture, iface=ar.iface, hands=ar.connect_hands or None, cfg=cfg))
-    provider.sensor_tools, provider.max_sensor_reads = list(ar.sensors), ar.max_reads
+    # only sensors with a real bridge (lidar / battery: backend_status real new) and hands only with connect_hands
+    provider.sensor_tools, provider.max_sensor_reads = sc.real_agent_sensors(), ar.max_reads
     provider.on_sensor = lambda rd: calls.append(reading_sensor_call(rd, f"read_{rd.sensor}", run_dir))
     return calls
 

@@ -245,14 +245,18 @@ Then open http://localhost:8200 (another machine: `ssh -N -L 8200:localhost:8200
   that will run). Sensors, perception and planning never wait: they move nothing. **Approve** continues; **Reject**
   (with an optional note) is returned to Claude as a structured "user rejected" result and it re-plans with the note
   (at most 2 times). The wait is in the run process (`real.approval`), not in the browser: a run waits even with no
-  page open. Switching the mode OFF lets a waiting step through.
+  page open. Switching the mode OFF lets a waiting step through, EXCEPT a step that moves the robot
+  (`real.execute: stream`, Stand on the real robot): that card always waits for an explicit Approve.
 * **Sim check** (header button, OFF by default: `configs/ui.yaml` `real.sim_gate`, `configs/real/g1_real.yaml`
   `sim_gate.enabled`): opts the next runs in to the MuJoCo sim2sim check of each planned motion (`--sim-gate`,
   ~1-2 min per step on a GPU). It is **advisory**: its PASS / FAIL and numbers go on the step card and the approval
-  card, it never refuses a plan (`g1_task.sh push` gets `AH_SKIP_GATE=1`). The instant joint-limit / speed / gantry
+  card, it never refuses a plan (`g1_task.sh push` gets `AH_SKIP_GATE=1`); a crashed check or an unreadable
+  `gate.json` is a note on the card, never a failed run. The page toggle is passed explicitly (`--sim-gate` /
+  `--no-gate`), so it wins over `sim_gate.enabled`. The instant joint-limit / speed / gantry
   export checks (`real.executor.export_checked`) are not a sim gate and still refuse a motion that fails them.
 * **Quick actions** (above the chat box; `configs/real/quick_actions.yaml`): **Stand** runs the existing
-  `g1_task.sh start` (WALK=1 controller: the robot goes to the policy's standing pose): approval only. **Raise right
+  `g1_task.sh start` (WALK=1 controller: the robot goes to the policy's standing pose): approval only, an explicit
+  Approve even with approval mode off, and only with `real.execute: stream` (with `push` / `none` it is not started). **Raise right
   arm** builds a short joint-space reference from the bank stance to the configured right-arm targets (min-jerk ramp,
   hold), exported and checked like a press (joint limits, speed, gantry), then approved and pushed / streamed like any
   plan. The arm targets are a first guess. In a dry run there is no deploy writer, so no reference folder is written;

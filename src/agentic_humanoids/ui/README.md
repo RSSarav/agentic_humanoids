@@ -59,12 +59,14 @@ verify (sim gate), the `execute` card, the verdict. Config: `real` block of `con
   DreamControl text, export checks, advisory sim-check result + numbers, command); the
   page's Approve / Reject (+ note) posts `POST /api/approval/<id>`, the server writes `<run>/approval/<id>.json`, the
   run writes `approval_result`. A rejection is a `tool_call_result` with status `rejected`, `error_code
-  USER_REJECTED`, and Claude re-plans with the note (`ui_run.py --max-replans`, default 2).
+  USER_REJECTED`, and Claude re-plans with the note (`ui_run.py --max-replans`, default 2). Mode off skips the card
+  only for steps that do not move the robot: `--execute stream` and Stand always wait for an explicit Approve.
 - **Quick actions** (`configs/real/quick_actions.yaml`, `POST /api/action {"action"}`): Stand (`g1_task.sh start`),
-  Raise right arm (joint-space reference, export checks, approval, push / stream). Stand: approval only.
+  Raise right arm (joint-space reference, export checks, approval, push / stream). Stand: approval only (explicit,
+  even with approval mode off), started only with `real.execute: stream`.
 - **Sim check**: header button (`POST /api/sim_gate_mode {"on"}`; default `real.sim_gate: false`): the next runs get
-  `ui_run.py --sim-gate`, the MuJoCo sim2sim check per planned motion. Advisory: shown on the step and approval cards,
-  never blocks.
+  `ui_run.py --sim-gate` (off: `--no-gate`, so the toggle wins over `g1_real.yaml` `sim_gate.enabled`), the MuJoCo
+  sim2sim check per planned motion. Advisory: shown on the step and approval cards, never blocks.
 - **Questions** (`real.ask`, `configs/ui.yaml` `real.ask`): each typed line starts with a `look` (one head-camera
   frame); Claude calls the perception primitives `detect` / `segment` / `deproject` / `colour_of` / `locate`
   (skill-library entries: `library/perception.yaml`) one per turn and answers, or says it is an action (then the plan path

@@ -460,7 +460,7 @@ class SkillToolEnv:
         Example:
             >>> e = SkillToolEnv.__new__(SkillToolEnv); e.sim, e.perceiver = object(), object()
             >>> e.sensor_tool_names()
-            ['lidar', 'imu', 'joint_encoders', 'hand_force', 'hand_angles', 'battery', 'speaker']
+            ['lidar', 'imu', 'joint_encoders', 'odometry', 'hand_force', 'hand_angles', 'battery', 'speaker']
         """
         s = self.sensors
         if s.ctx.mode != "sim":

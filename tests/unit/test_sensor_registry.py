@@ -15,7 +15,7 @@ from agentic_humanoids.perception.sensors.real import real_sensor_context
 from agentic_humanoids.real.gripper import DEFAULTS, FakeModbus, InspireHand
 
 ROOT = Path(__file__).resolve().parents[2]
-ALL = ["camera", "lidar", "imu", "joint_encoders", "hand_force", "hand_angles", "battery", "speaker"]
+ALL = ["camera", "lidar", "imu", "joint_encoders", "odometry", "hand_force", "hand_angles", "battery", "speaker"]
 
 
 def _sim():

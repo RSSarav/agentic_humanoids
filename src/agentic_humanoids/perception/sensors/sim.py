@@ -369,6 +369,43 @@ def default_temp(ctx: SensorContext) -> float:
     return float(default_sensors_config().sensors["joint_encoders"].sim.get("nominal_temp_c", 35.0))
 
 
+def odometry_data(xy: Any, yaw_rad: float) -> dict[str, Any]:
+    """Odometry ``data``: pelvis xy displacement (m) and heading change (deg) since the first read in this context, in
+    the start heading frame (x forward, y left at the first read).
+
+    Example:
+        >>> odometry_data([0.3, -0.4], math.radians(10))
+        {'xy_m': [0.3, -0.4], 'distance_m': 0.5, 'yaw_deg': 10.0, 'frame': 'start (x forward, y left at the first read)'}
+    """
+    x, y = (round(float(v), 3) + 0.0 for v in xy)
+    return {"xy_m": [x, y], "distance_m": round(math.hypot(x, y), 3), "yaw_deg": round(math.degrees(yaw_rad), 1) + 0.0,
+            "frame": "start (x forward, y left at the first read)"}  # fmt: skip
+
+
+def _odometry_reading(d: dict[str, Any], spec: SensorSpec, mode: str, notes: list[str], values: dict[str, Any] | None = None) -> SensorReading:
+    return SensorReading(sensor="odometry", kind=spec.kind, device=spec.device, mode=mode, data=d, notes=notes,
+                         values={"xy (m)": d["xy_m"], "distance (m)": d["distance_m"], "heading change (deg)": d["yaw_deg"], **(values or {})},
+                         summary=f"moved {d['distance_m']} m (x {d['xy_m'][0]}, y {d['xy_m'][1]}), turned {d['yaw_deg']} deg since the first read")  # fmt: skip
+
+
+@register("odometry", "sim")
+def odometry(ctx: SensorContext, spec: SensorSpec) -> SensorReading:
+    """The simulator's root pose relative to the first read in this context (ground truth of the twin)."""
+    from agentic_humanoids.frames import quat_to_mat
+
+    st = _state(ctx)
+    r = quat_to_mat(st["root_quat"])
+    yaw, xy = math.atan2(r[1, 0], r[0, 0]), np.asarray(st["root_pos"][:2], np.float64)
+    if "odometry_start" not in ctx.cache:
+        ctx.cache["odometry_start"] = (xy.copy(), yaw)
+    xy0, yaw0 = ctx.cache["odometry_start"]
+    c, s = math.cos(-yaw0), math.sin(-yaw0)
+    d = xy - xy0
+    rel = [c * d[0] - s * d[1], s * d[0] + c * d[1]]
+    dyaw = math.atan2(math.sin(yaw - yaw0), math.cos(yaw - yaw0))
+    return _odometry_reading(odometry_data(rel, dyaw), spec, "sim", ["simulator root pose (exact; the real robot integrates leg odometry)"])
+
+
 @register("speaker", "sim")
 def speaker(ctx: SensorContext, spec: SensorSpec, text: str = "") -> SensorReading:
     """Output only: the simulator has no speaker; the sentence is recorded in the reading (and the UI card)."""

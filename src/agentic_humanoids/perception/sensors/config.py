@@ -96,6 +96,21 @@ class SensorsConfig(BaseModel):
     checks: dict[str, CheckSpec] = Field(default_factory=dict)
     agent_real: RealAgentSensors = Field(default_factory=RealAgentSensors)
 
+    def real_agent_sensors(self) -> list[str]:
+        """``agent_real.sensors`` the real planner may offer now: not ``backend_status: {real: new}`` (no bridge yet:
+        lidar, battery, speaker) and, while ``agent_real.connect_hands`` is false, no Inspire hand sensor (driver
+        ``inspire_modbus``).
+
+        Example:
+            >>> c = load_sensors_config(); c.real_agent_sensors()
+            ['camera', 'imu', 'joint_encoders', 'odometry']
+            >>> load_sensors_config(["agent_real.connect_hands=true"]).real_agent_sensors()[4:]
+            ['hand_force', 'hand_angles']
+        """
+        ar = self.agent_real
+        return [n for n in ar.sensors if n in self.sensors and self.sensors[n].backend_status.get("real") != "new"
+                and (ar.connect_hands or self.sensors[n].real.get("driver") != "inspire_modbus")]  # fmt: skip
+
     def by_tool(self) -> dict[str, str]:
         """``{tool name: sensor name}``.
 

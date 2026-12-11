@@ -9,10 +9,15 @@
 ``locate`` takes two retry knobs Claude may set after a failed call (decision (d)):
 
 * ``method``: ``auto`` (the service's grounder), ``detect_segment`` (open-vocabulary detector + SAM; refused when the
-  service only has the colour grounder), ``colour`` (colour components, ``interop.grounders.HsvGrounder``; the phrase
-  must name a colour);
+  service only has the colour grounder), ``colour`` (colour components with the REAL robot's thresholds and object
+  colours: ``real.ask.real_colour_grounder``, i.e. ``configs/real/g1_real.yaml`` ``interop_overrides`` / ``objects``;
+  the phrase must name a colour or a configured class);
 * ``depth_source``: ``sensor`` (D435i aligned depth) or ``mono`` (Depth Anything V2, ``configs/perception.yaml``
   ``learned.depth_model``, loaded on first use on the grounder's device).
+
+The bounded thresholds (``detect.min_score``, ``segment.min_mask_box_frac``, ``deproject.mad_k`` / ``min_points``)
+are parameters of these wrappers, so an override Claude makes reaches :class:`~agentic_humanoids.real.ask.Primitives`.
+``locate`` reports the models that actually ran under ``_models`` (``call_entry`` stamps them into ``_provenance``).
 
 Example (synthetic frame, colour grounder; no model):
     >>> from agentic_humanoids.real.ask import Primitives, grounder_for, synthetic_rgbd
@@ -53,19 +58,20 @@ def capture_frame(ctx: Any, camera: str = "head_d435") -> dict[str, Any]:
 
 
 @register("detect", backend="real")
-def detect(ctx: Any, phrase: str, max_n: int | None = None) -> dict[str, Any]:
-    """``Primitives.detect`` (boxes + scores for ``phrase``).
+def detect(ctx: Any, phrase: str, max_n: int | None = None, min_score: float | None = None) -> dict[str, Any]:
+    """``Primitives.detect`` (boxes + scores for ``phrase``; ``min_score`` = the score threshold).
 
     Example:
         >>> from agentic_humanoids.real.ask import Primitives, grounder_for, synthetic_rgbd
-        >>> detect(Primitives(synthetic_rgbd(), grounder_for("hsv"), {}), "red box")["n"]
-        1
+        >>> p = Primitives(synthetic_rgbd(), grounder_for("hsv"), {})
+        >>> detect(p, "red box")["n"], detect(p, "red box", min_score=1.01)["n"]
+        (1, 0)
     """
-    return ctx.detect(phrase, max_n)
+    return ctx.detect(phrase, max_n, min_score)
 
 
 @register("segment", backend="real")
-def segment(ctx: Any, det_id: str) -> dict[str, Any]:
+def segment(ctx: Any, det_id: str, min_mask_box_frac: float | None = None) -> dict[str, Any]:
     """``Primitives.segment`` (mask of one detection).
 
     Example:
@@ -73,11 +79,11 @@ def segment(ctx: Any, det_id: str) -> dict[str, Any]:
         >>> p = Primitives(synthetic_rgbd(), grounder_for("hsv"), {}); _ = p.detect("red box"); segment(p, "d1")["area_px"]
         768
     """
-    return ctx.segment(det_id)
+    return ctx.segment(det_id, min_mask_box_frac)
 
 
 @register("deproject", backend="real")
-def deproject(ctx: Any, mask_id: str) -> dict[str, Any]:
+def deproject(ctx: Any, mask_id: str, mad_k: float | None = None, min_points: int | None = None) -> dict[str, Any]:
     """``Primitives.deproject`` (3D point of a mask, camera frame).
 
     Example:
@@ -85,7 +91,7 @@ def deproject(ctx: Any, mask_id: str) -> dict[str, Any]:
         >>> p = Primitives(synthetic_rgbd(), grounder_for("hsv"), {}); _ = p.locate("red box"); deproject(p, "m1")["distance_m"]
         0.7
     """
-    return ctx.deproject(mask_id)
+    return ctx.deproject(mask_id, mad_k, min_points)
 
 
 @register("colour_of", backend="real")
@@ -102,6 +108,12 @@ def colour_of(ctx: Any, mask_id: str) -> dict[str, Any]:
 
 def _is_colour_grounder(g: Any) -> bool:
     return not hasattr(g, "_detector")
+
+
+def _mono_depth_model() -> str:
+    from agentic_humanoids.perception.config import load_perception_config
+
+    return str(load_perception_config().learned.depth_model)
 
 
 def _mono_depth(ctx: Any) -> np.ndarray:
@@ -123,7 +135,7 @@ def locate(ctx: Any, phrase: str, max_n: int | None = None, method: str = "auto"
 
     Example: see the module docstring.
     """
-    from agentic_humanoids.real.ask import grounder_for
+    from agentic_humanoids.real.ask import models_of, real_colour_grounder
 
     g0, rgbd0 = ctx.g, ctx.rgbd
     if method == "detect_segment" and _is_colour_grounder(g0):
@@ -131,13 +143,18 @@ def locate(ctx: Any, phrase: str, max_n: int | None = None, method: str = "auto"
                          f"({getattr(g0, 'name', type(g0).__name__)}): use method auto or colour"}  # fmt: skip
     try:
         if method == "colour" and not _is_colour_grounder(g0):
-            ctx.g = grounder_for("hsv")
+            if getattr(ctx, "colour_g", None) is None:
+                ctx.colour_g = real_colour_grounder()
+            ctx.g = ctx.colour_g
         if depth_source == "mono":
             try:
                 ctx.rgbd = dict(rgbd0) | {"depth_m": _mono_depth(ctx)}
             except Exception as e:  # noqa: BLE001 - a missing model is a tool error, not a crash
                 return {"error": f"depth_source mono unavailable: {type(e).__name__}: {e}"[:300]}
         out = ctx.locate(phrase, max_n)
+        ran = models_of(ctx.g)
     finally:
         ctx.g, ctx.rgbd = g0, rgbd0
-    return out | {"method": method if method != "auto" else f"auto ({getattr(g0, 'name', type(g0).__name__)})", "depth_source": depth_source}
+    models = (ran if isinstance(ran, list) else [ran]) + ([_mono_depth_model()] if depth_source == "mono" else [])
+    return out | {"method": method if method != "auto" else f"auto ({getattr(g0, 'name', type(g0).__name__)})", "depth_source": depth_source,
+                  "_models": models}  # fmt: skip

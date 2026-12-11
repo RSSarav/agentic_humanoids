@@ -1,7 +1,7 @@
 """Tests for ``scripts/eval/derive_snapshot.sh``: a code snapshot derived from an earlier one plus only the listed paths.
 
 The script runs on a scratch fake repo under pytest's tmp dir: copies of ``snapshot_code.sh``, ``derive_snapshot.sh`` and
-``run_m4_benchmarks.sh`` plus tiny ``src/ configs/ scripts/ tests/ schemas/ pyproject.toml`` trees, committed to a local git
+``run_m4_benchmarks.sh`` plus tiny ``src/ configs/ library/ scripts/ tests/ schemas/ pyproject.toml`` trees, committed to a local git
 repo with the user's git config switched off. Nothing is written into this checkout. Pinned here:
   * the derived snapshot equals the base except the overlay paths, which equal the repository's; repository changes that are
     not listed stay out, and an overlaid directory replaces the base's directory entirely;
@@ -30,7 +30,7 @@ import pytest
 
 REPO = Path(__file__).resolve().parents[2]
 SCRIPTS = {n: REPO / "scripts" / "eval" / n for n in ("snapshot_code.sh", "derive_snapshot.sh", "run_m4_benchmarks.sh")}
-TREES = ["src", "configs", "scripts", "tests", "schemas", "pyproject.toml"]
+TREES = ["src", "configs", "library", "scripts", "tests", "schemas", "pyproject.toml"]
 LINKS = ["assets", "submodules", ".envs", "runs", "logs", ".tmp", "internal", "docs", "services"]
 
 pytestmark = pytest.mark.skipif(
@@ -42,6 +42,7 @@ FILES = {
     "src/pkg/__init__.py": "X = 1\n",
     "src/pkg/api.py": "def f():\n    return 1\n",
     "configs/a.yaml": "config_version: 1\n",
+    "library/sensors.yaml": "category: sensor\n",
     "configs/sub/keep.yaml": "keep: 1\n",
     "configs/sub/gone.yaml": "gone: 1\n",
     "scripts/lib.sh": "echo v1\n",
@@ -120,6 +121,24 @@ def _snapshots(repo: Path) -> list[str]:
 
 
 # ------------------------------------------------------------------------------------- the derived copy
+def test_base_made_before_library_existed_still_derives(repo):
+    """A base snapshot from before library/ joined the trees (no library/, hash over the other trees) is still a valid base;
+    an overlay below library/ brings the catalogue in."""
+    base, brec = _base(repo)
+    shutil.rmtree(base / "library")
+    h_old = _expected_hash(base)
+    (base / "SNAPSHOT.json").write_text((base / "SNAPSHOT.json").read_text().replace(brec["hash"], h_old))
+    r = _derive(repo, base.relative_to(repo).as_posix(), "src/pkg/__init__.py")
+    assert r.returncode == 0, r.stderr
+    snap = repo / r.stdout.strip()
+    assert not (snap / "library").exists() and json.loads((snap / "SNAPSHOT.json").read_text())["trees"] == [t for t in TREES if t != "library"]
+    r = _derive(repo, base.relative_to(repo).as_posix(), "library/sensors.yaml")
+    assert r.returncode == 0, r.stderr
+    snap = repo / r.stdout.strip()
+    assert (snap / "library" / "sensors.yaml").read_text() == FILES["library/sensors.yaml"]
+    assert json.loads((snap / "SNAPSHOT.json").read_text())["trees"] == TREES
+
+
 def test_derived_snapshot_is_the_base_plus_only_the_overlay(repo):
     base, brec = _base(repo)
     (repo / "src" / "pkg" / "__init__.py").write_text("X = 2\n")             # listed: comes in

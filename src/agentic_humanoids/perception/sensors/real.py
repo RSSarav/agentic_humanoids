@@ -40,7 +40,8 @@ import numpy as np
 from agentic_humanoids.perception.sensors.config import SensorSpec
 from agentic_humanoids.perception.sensors.registry import SensorContext, SensorReading, SensorUnavailable, register
 from agentic_humanoids.perception.sensors.sim import (FINGERS, _force_reading, _hands, _imu_reading, _joints_reading,
-                                                      force_data, imu_data, joints_data, palms_base)  # fmt: skip
+                                                      _odometry_reading, force_data, imu_data, joints_data, odometry_data,
+                                                      palms_base)  # fmt: skip
 
 __all__ = ["unitree_lowstate_source", "unitree_secondary_imu_source", "capture_sources", "real_sensor_context", "rs_stream_source", "read_rs_stream",
            "inspire_hands", "INSPIRE_FINGER_ORDER", "SensorNotConnected"]
@@ -369,6 +370,19 @@ def camera(ctx: SensorContext, spec: SensorSpec) -> SensorReading:
     frame = _src(ctx, "camera")()
     holder = SensorContext(mode="real", perceiver=type("P", (), {"fresh_frame": staticmethod(lambda: frame)})())
     return sim.camera(holder, spec).model_copy(update={"mode": "real"})
+
+
+@register("odometry", "real")
+def odometry(ctx: SensorContext, spec: SensorSpec) -> SensorReading:
+    """Leg odometry (``real.leg_odometry.LegOdometry``: lowstate joints + pelvis IMU, stance-foot anchoring), kept in the
+    context so successive reads integrate; displacement since the first read."""
+    from agentic_humanoids.real.leg_odometry import LegOdometry
+
+    ls = _src(ctx, "lowstate")()
+    odo = ctx.cache.setdefault("odometry", LegOdometry(float(spec.real.get("switch_margin_m", 0.01))))
+    xy = odo.update(np.asarray(ls["q"], np.float64), np.asarray(ls["imu_quat"], np.float64))
+    notes = ["leg odometry from joint angles + IMU: drifts with every step; reset when the context is new"]
+    return _odometry_reading(odometry_data(xy, odo.yaw), spec, "real", notes, {"stance foot": odo.stance, "foot switches": odo.switches})
 
 
 @register("speaker", "real")

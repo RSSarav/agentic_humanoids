@@ -1,7 +1,8 @@
 """The skill library's common entry schema and loader (``library/*.yaml``; ``library/README.md``).
 
 * :class:`ParamSpec` - one parameter: JSON-schema ``type`` / ``enum`` / ``items`` plus ``unit``, ``frame``, ``default``
-  and the bounds ``minimum`` / ``maximum`` (what an override must stay within);
+  and the bounds ``minimum`` / ``maximum`` (what an override must stay within). ``default_from`` /
+  ``enum_from`` take the default / enum from their one source instead of a copy (:func:`resolve_ref`);
 * :class:`BackendDecl` - one declared backend: ``impl`` (the registered function, for readers) or ``status: new``;
 * :class:`LibraryEntry` - one entry (id, category, version, description, parameters, agent_parameters, required,
   returns, sensors, backends, ui_card, status, calibration_status);
@@ -24,12 +25,50 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-__all__ = ["ParamSpec", "BackendDecl", "LibraryEntry", "AskBlock", "PerceptionFile", "Library", "load_library",
+__all__ = ["resolve_ref", "ParamSpec", "BackendDecl", "LibraryEntry", "AskBlock", "PerceptionFile", "Library", "load_library",
            "default_library", "STATUSES", "BACKENDS"]  # fmt: skip
 
 STATUSES = ("exists", "hard-wired", "new", "guess")
 BACKENDS = ("sim", "real")
 _JSON_KEYS = ("type", "enum", "items", "minimum", "maximum", "minLength", "maxLength", "description", "default")
+
+
+#: config files a ``default_from`` may name (``<source>:<dotted key>``) -> the loader of its validated model
+CONFIG_SOURCES = {"perception": "agentic_humanoids.perception.config:load_perception_config",
+                  "perception/interop": "agentic_humanoids.perception.interop.config:load_interop_config"}  # fmt: skip
+
+
+@functools.lru_cache(maxsize=64)
+def _ref_value(ref: str) -> Any:
+    import importlib
+
+    src, _, key = ref.partition(":")
+    if src in CONFIG_SOURCES:
+        mod, fn = CONFIG_SOURCES[src].split(":")
+        obj: Any = getattr(importlib.import_module(mod), fn)()
+    else:
+        obj = importlib.import_module(src)
+    for part in key.split("."):
+        obj = obj[part] if isinstance(obj, dict) else getattr(obj, part)
+    return obj
+
+
+def resolve_ref(ref: str, as_enum: bool = False) -> Any:
+    """The value ``ref`` names: ``<config>:<dotted key>`` of a validated config (``perception`` =
+    ``configs/perception.yaml``, ``perception/interop`` = ``configs/perception/interop.yaml``) or ``<module>:<ATTR>``.
+    ``as_enum``: a list of unique names (pairs such as ``perception.color.HUE_BINS`` give their second item).
+
+    Example:
+        >>> resolve_ref("perception:learned.score_threshold"), resolve_ref("perception/interop:hsv.min_area_px")
+        (0.1, 30)
+        >>> resolve_ref("agentic_humanoids.perception.color:HUE_BINS", as_enum=True)
+        ['red', 'orange', 'yellow', 'green', 'cyan', 'blue', 'purple', 'pink']
+    """
+    v = _ref_value(ref)
+    if not as_enum:
+        return v
+    names = [x[1] if isinstance(x, (tuple, list)) else x for x in v]
+    return list(dict.fromkeys(names))
 
 
 class ParamSpec(BaseModel):
@@ -39,6 +78,8 @@ class ParamSpec(BaseModel):
     Example:
         >>> ParamSpec(type="number", unit="m", frame="robot_base", minimum=0.0).to_json_schema()
         {'type': 'number', 'minimum': 0.0, 'description': 'unit m; frame robot_base'}
+        >>> ParamSpec(type="number", default_from="perception:learned.min_mask_box_frac").default
+        0.2
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -54,6 +95,22 @@ class ParamSpec(BaseModel):
     maximum: float | None = None
     minLength: int | None = None  # noqa: N815 - JSON-schema spelling
     maxLength: int | None = None  # noqa: N815
+    default_from: str | None = None  # the default's one source (resolve_ref); a differing ``default`` is refused
+    enum_from: str | None = None  # the enum's one source (resolve_ref as_enum); a differing ``enum`` is refused
+
+    @model_validator(mode="before")
+    @classmethod
+    def _refs(cls, data: Any) -> Any:
+        if not isinstance(data, dict):
+            return data
+        data = dict(data)
+        for key, ref, as_enum in (("default", "default_from", False), ("enum", "enum_from", True)):
+            if data.get(ref):
+                v = resolve_ref(data[ref], as_enum=as_enum)
+                if data.get(key) is not None and data[key] != v:  # a second copy that drifted from the source
+                    raise ValueError(f"{key} {data[key]!r} differs from {ref} {data[ref]} = {v!r}; give only {ref}")
+                data[key] = v
+        return data
 
     @model_validator(mode="after")
     def _bounds(self) -> ParamSpec:

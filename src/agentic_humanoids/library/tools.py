@@ -2,7 +2,8 @@
 ``agent_parameters`` (nothing else reaches Claude), for one backend.
 
 An entry is a tool on backend B when (:func:`is_tool`): its ``status`` is not ``new``, its declared backend B is not
-``new``, and a function is registered for (id, B) (``library.registry``). Entries that fail are left out.
+``new``, and a function is registered for (id, B) (``library.registry``). Entries that fail are left out. Every derived
+tool, sensors included, runs through ``library.registry.call_entry`` by its tool name.
 
 Example:
     >>> t = derive_tools(backend="real", enabled=["detect", "locate", "inspect", "read_imu"])
@@ -57,13 +58,15 @@ def derive_tools(library: Any = None, backend: str = "real", enabled: list[str] 
 
 def ask_tool_specs(library: Any = None, backend: str = "real") -> dict[str, Any]:
     """The live real UI's question tools (``library/perception.yaml`` ``ask``) in the shape ``real.ask`` uses:
-    ``{"max_steps", "defaults" (the entries' parameter defaults), "tools" {name: {description, arguments, required}}}``.
+    ``{"max_steps", "defaults" (the entries' parameter defaults), "tools" {name: {description, arguments, required,
+    overrides}}}``; ``overrides``: the thresholds Claude may override per call (not an agent parameter, declares
+    ``minimum`` and ``maximum``) -> ``{minimum, maximum, default}``.
 
     Example:
         >>> s = ask_tool_specs(); sorted(s["tools"]), s["defaults"]["max_n"], s["defaults"]["mad_k"], s["max_steps"]
         (['colour_of', 'deproject', 'detect', 'locate', 'segment'], 3, 3.0, 8)
-        >>> list(s["tools"]["locate"]["arguments"])
-        ['phrase', 'max_n', 'method', 'depth_source']
+        >>> list(s["tools"]["locate"]["arguments"]), s["tools"]["detect"]["overrides"]
+        (['phrase', 'max_n', 'method', 'depth_source'], {'min_score': {'minimum': 0.0, 'maximum': 1.0, 'default': 0.1}})
     """
     from agentic_humanoids.library.schema import default_library
 
@@ -72,5 +75,8 @@ def ask_tool_specs(library: Any = None, backend: str = "real") -> dict[str, Any]
     for t in derive_tools(lib, backend, lib.ask.tools):
         e = lib.entries[t.name]
         defaults.update(e.defaults())
-        tools[t.name] = {"description": t.description, "arguments": t.parameters["properties"], "required": t.parameters["required"]}
+        ovr = {k: {"minimum": p.minimum, "maximum": p.maximum, "default": p.default} for k, p in e.parameters.items()
+               if k not in e.agent_parameters and p.minimum is not None and p.maximum is not None}  # fmt: skip
+        tools[t.name] = {"description": t.description, "arguments": t.parameters["properties"], "required": t.parameters["required"],
+                         "overrides": ovr}  # fmt: skip
     return {"max_steps": lib.ask.max_steps, "defaults": defaults, "tools": tools}

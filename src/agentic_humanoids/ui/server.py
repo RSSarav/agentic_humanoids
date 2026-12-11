@@ -45,7 +45,7 @@ messages, and the cameras stream as MJPEG from the frames the run video writes. 
 ``POST /api/init``        real: run the init checklist again ("Re-init")
 ``GET /api/perception/status``  with ``perception`` (``real.ask.PerceptionService``): models, device, load state
 ``GET /api/perception/frame``   newest head-camera frame as ``.npz`` (rgb, depth_m, K, meta) + its frame id (X-AH-UI)
-``POST /api/perception/call``   ``{"frame_id", "tool", "arguments"}``: one perception primitive (detect, segment,
+``POST /api/perception/call``   ``{"frame_id", "tool", "arguments", "overrides"?}``: one perception primitive (detect, segment,
                           deproject, colour_of, locate) on that frame; masks as base64 PNG (X-AH-UI)
 ========================  ===============================================================================================
 
@@ -588,7 +588,8 @@ def create_app(run_dir: str | Path | None = None, cfg: UIConfig | None = None, *
 
             if x_ah_ui != "1":
                 return JSONResponse({"error": "missing X-AH-UI header"}, status_code=403)
-            r = perception.call(str(body.get("frame_id")), str(body.get("tool")), dict(body.get("arguments") or {}))
+            r = perception.call(str(body.get("frame_id")), str(body.get("tool")), dict(body.get("arguments") or {}),
+                                dict(body.get("overrides") or {}) or None)  # Claude's bounded threshold overrides
             if "_masks" in r:
                 r["_masks"] = {k: encode_mask(v) for k, v in r["_masks"].items()}
             return JSONResponse(json.loads(json.dumps(r, default=lambda o: o.tolist() if hasattr(o, "tolist") else str(o))))

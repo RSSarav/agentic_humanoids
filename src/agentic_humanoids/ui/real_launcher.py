@@ -56,8 +56,10 @@ def real_argv(cfg: RealUIConfig, root: Path, req: RunRequest, run_dir: Path, *, 
         >>> a[1:9], a[9:], a[0] == sys.executable  # doctest: +NORMALIZE_WHITESPACE
         (['/r/scripts/real/ui_run.py', '--instruction=--help; rm -rf x', '--out', '/r/runs/real/ui_1', '--execute', 'push', '--approval', 'on'],
          ['--ask', 'on', '--grounder', 'owlv2', '--sensor-cards', 'imu,joint_encoders', '--dry-run'], True)
-        >>> "--sim-gate" in real_argv(RealUIConfig(), Path("/r"), RunRequest(instruction="x"), Path("/x"), dry_run=False, sim_gate=True)
-        True
+        >>> [x for x in real_argv(RealUIConfig(), Path("/r"), RunRequest(instruction="x"), Path("/x"), dry_run=False, sim_gate=True) if "gate" in x]
+        ['--sim-gate']
+        >>> [x for x in real_argv(RealUIConfig(), Path("/r"), RunRequest(instruction="x"), Path("/x"), dry_run=False, sim_gate=False) if "gate" in x]
+        ['--no-gate']
         >>> "--init" in real_argv(RealUIConfig(), Path("/r"), RunRequest(instruction="Init", action="init"), Path("/x"), dry_run=False)
         True
     """
@@ -77,8 +79,8 @@ def real_argv(cfg: RealUIConfig, root: Path, req: RunRequest, run_dir: Path, *, 
         argv.append("--dry-run")
         if frames:
             argv += ["--frames", frames]
-    if (cfg.sim_gate if sim_gate is None else sim_gate) and not dry_run:
-        argv.append("--sim-gate")
+    if not dry_run:  # the page's toggle always wins over configs/real/g1_real.yaml sim_gate.enabled (both ways)
+        argv.append("--sim-gate" if (cfg.sim_gate if sim_gate is None else sim_gate) else "--no-gate")
     return argv + list(cfg.extra_args)
 
 

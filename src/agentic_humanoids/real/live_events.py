@@ -506,7 +506,10 @@ class RealRunEvents:
                 else:
                     self._emit("skill_stage", request_id=req.request_id, skill=str(req.skill_id), stage="verify", status="running",
                                title="sim check (advisory; MuJoCo + deploy)", summary="MuJoCo sim2sim with the deploy binary (~1-2 min)")  # fmt: skip
-                    gate, why = self.gate(step_dir)
+                    try:
+                        gate, why = self.gate(step_dir)
+                    except Exception as e:  # noqa: BLE001 - advisory: a broken sim check is a note, never an aborted run
+                        gate, why = None, f"sim check error (advisory): {type(e).__name__}: {e}"[:300]
                 if step_dir is not None:
                     self.gates[step_dir.name] = gate
                 self._emit("skill_stage", request_id=req.request_id, skill=str(req.skill_id), **gate_stage(gate, why))

@@ -8,6 +8,10 @@ result) and waits for the answer file the UI server writes when the user presses
 ``<run>/approval/mode.json`` (``{"on": false}`` lets every pending and later step through, recorded as
 ``by: approval off``).
 
+A step whose ``details["moves_robot"]`` is true (``--execute stream`` on a real run, the Stand quick action) ALWAYS waits
+for an explicit Approve: approval mode off does not skip its card and switching the mode off does not answer it. Mode off
+only skips steps that do not move the robot (push / none / dry runs).
+
 A rejection is returned to the caller (``(False, note)``); the run turns it into a structured "user rejected" tool
 result and lets Claude re-plan with the note (``ui_run.py``).
 
@@ -23,6 +27,9 @@ Example (the answer is written by a thread standing in for the page):
     (['approval_request', 'session_state', 'approval_result', 'session_state'], 'rejected')
     >>> set_mode(run, False); g.ask("capture", {}, "capture")          # mode off: runs through, no card
     (True, None)
+    >>> t = threading.Timer(0.05, lambda: write_answer(run, "a1", "approved")); t.start()
+    >>> g.ask("execute_on_robot", {}, "stream", {"moves_robot": True}), sink.events[-2].by   # moves the robot: waits anyway
+    ((True, None), 'user')
 """
 
 from __future__ import annotations
@@ -127,15 +134,19 @@ class ApprovalGate:
         return read_mode(self.run_dir, self.default_on)
 
     def ask(self, tool: str, args: dict[str, Any], summary: str, details: dict[str, Any] | None = None) -> tuple[bool, str | None]:
-        """``(approved, note)``; returns at once (approved) when approval mode is off.
+        """``(approved, note)``; returns at once (approved) when approval mode is off, unless ``details["moves_robot"]``
+        is true: then the card is always shown and only the user's answer (or the timeout, a rejection) ends the wait.
 
         Example: see the module docstring.
         """
-        if not self.on:
+        must = bool((details or {}).get("moves_robot"))
+        if not self.on and not must:
             return True, None
         aid = f"a{self.n}"
         self.n += 1
         clean = {k: v for k, v in (details or {}).items() if v is not None}
+        if must and not self.on:
+            clean["approval"] = "required: this step moves the robot (approval mode off does not skip it)"
         self.em.emit("approval_request", approval_id=aid, tool=tool, args=args, summary=summary[:500], details=clean)
         self.em.emit("session_state", state="paused", detail=f"waiting for approval {aid}: {summary}"[:300])
         t0 = time.monotonic()
@@ -149,7 +160,7 @@ class ApprovalGate:
                     break
                 except (OSError, ValueError, KeyError):
                     pass
-            if not self.on:
+            if not must and not self.on:
                 decision, by = "approved", "approval off"
                 break
             if self.timeout_s is not None and time.monotonic() - t0 > self.timeout_s:

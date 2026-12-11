@@ -163,13 +163,15 @@ class SensorSuite:
         self.ctx, self.cfg = ctx, cfg or default_sensors_config()
 
     def names(self) -> list[str]:
-        """Configured sensors with an implementation for this context's mode.
+        """Configured sensors with an implementation for this context's mode, except those whose backend for the mode is
+        declared ``new`` (``backend_status``: not built yet, so no tool there).
 
         Example:
-            >>> SensorSuite(SensorContext()).names()[:4]
-            ['camera', 'lidar', 'imu', 'joint_encoders']
+            >>> SensorSuite(SensorContext()).names()[:4], "lidar" in SensorSuite(SensorContext(mode="real")).names()
+            (['camera', 'lidar', 'imu', 'joint_encoders'], False)
         """
-        return [n for n in self.cfg.sensors if self.ctx.mode in REGISTRY.get(n, {})]
+        mode = self.ctx.mode
+        return [n for n, sp in self.cfg.sensors.items() if mode in REGISTRY.get(n, {}) and sp.backend_status.get(mode) != "new"]
 
     def get(self, name: str) -> BoundSensor:
         """The sensor ``name`` bound to this suite (KeyError when not configured).

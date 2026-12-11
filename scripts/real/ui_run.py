@@ -17,9 +17,12 @@ Steps (real mode; hosts from ``configs/real/hosts.env``, planning on this machin
      then ``g1_task.sh stream <run>``: the robot MOVES; needs a STREAM=1 controller with streaming on)
 Approval mode (``--approval on``, the page's toggle) is the ONLY blocking step: before a motion goes to the robot the
 run waits for Approve / Reject (``real.approval``); a rejection goes back to Claude as feedback and it re-plans
-(``--max-replans``). Sensors, perception and planning never wait for approval (they move nothing).
+(``--max-replans``). Sensors, perception and planning never wait for approval (they move nothing). A step that moves
+the robot (``--execute stream``, Stand on a real run) always waits for an explicit Approve: approval mode off only
+skips the card for push / none / dry runs.
 Quick actions (``--action stand|raise_right_arm``, ``configs/real/quick_actions.yaml``): no capture / Claude; the
-fixed command goes through the same checks, approval and execution (Stand: approval only).
+fixed command goes through the same checks, approval and execution (Stand: approval only; it starts the controller only
+with ``--execute stream``).
 Dry run (``--dry-run``, no robot): the capture is a recorded frame (``--frames`` folder of rgbd.npz, or
 ``--rgbd``/``--lowstate``) or the synthetic scene; no deploy writer (so no reference folder), no sim check, nothing
 sent to the robot; the approval card is still shown when the checks pass.
@@ -59,7 +62,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                     help="opt in: run the advisory MuJoCo sim check on each step (never blocks; shown on the approval card)")
     ap.add_argument("--no-gate", action="store_true", help="no sim check even when configs/real/g1_real.yaml sim_gate.enabled")
     ap.add_argument("--approval", choices=("on", "off"), default="on",
-                    help="approval mode at the start: wait for Approve / Reject in the page before each execution step")
+                    help="approval mode at the start: wait for Approve / Reject in the page before each execution step "
+                         "(off never skips a step that moves the robot: --execute stream, Stand)")
     ap.add_argument("--max-replans", type=int, default=2, help="after a rejected step: re-plan with the user's note at most N times")
     ap.add_argument("--config", default=None, help="default configs/real/g1_real.yaml")
     ap.add_argument("--set", nargs="*", default=[], help="real-config overrides a.b=value (yaml values)")
@@ -348,7 +352,10 @@ class Ctx:
             rc_g, tail_g = _sh(["bash", "scripts/real/sim_gate.sh", str(step_dir)], self.log, genv, timeout=900)
             gp = step_dir / "sim_gate" / "gate.json"
             if gp.exists():
-                return json.loads(gp.read_text()), None
+                try:
+                    return json.loads(gp.read_text()), None
+                except (OSError, ValueError) as e:  # advisory: an unreadable gate.json is a note on the card, not a failed run
+                    return None, f"sim_gate.sh exited {rc_g}; gate.json unreadable ({type(e).__name__}: {e})"[:300]
             return None, f"sim_gate.sh exited {rc_g} without gate.json: {tail_g}"[:300]
 
         return gate
@@ -405,7 +412,8 @@ class Ctx:
 
 
 def run_action(c: Ctx) -> int:
-    """A quick-action button (``configs/real/quick_actions.yaml``). Stand: approval -> the command. A joint motion:
+    """A quick-action button (``configs/real/quick_actions.yaml``). Stand: only with ``--execute stream`` (push / none:
+    not started) -> the user's explicit Approve (approval mode off does not skip it) -> the command. A joint motion:
     build + export checks (a failure refuses it) -> [advisory sim check] -> approval -> robot."""
     from agentic_humanoids.real.quick_actions import QuickMotionExecutor, load_quick_actions, write_summary
     from agentic_humanoids.schemas import SkillRequest
@@ -421,6 +429,12 @@ def run_action(c: Ctx) -> int:
     em.emit("agent_text", turn=0, text=ev.plan_text, thinking="a fixed command from the page's button (no Claude decision)")
     if act["kind"] == "controller_start":
         cmd = "scripts/real/g1_task.sh start"
+        if not a.dry_run and a.execute != "stream":  # push / none never move the robot, Stand included
+            ev.execute_card("skipped", f"--execute {a.execute}: not started; run it yourself: {cmd}")
+            ev.finish({"headline": f"{act.get('label')}: not started (--execute {a.execute})"}, "not_ready", False)
+            return 1
+        # moves_robot (a real run): the approval card always waits for the user's Approve, even with approval mode off,
+        # so only an explicit Approve answers g1_task.sh's E-stop 'yes' prompt below
         ok, note = c.approval.ask(a.action, {}, f"{act.get('label')}: {cmd}", {
             "command": cmd + " (its 'yes' prompt is answered by this approval)", "moves_robot": not a.dry_run,
             "motion": "the controller's own standing pose (no reference motion)",
@@ -433,7 +447,7 @@ def run_action(c: Ctx) -> int:
             ev.execute_card("skipped", f"dry run: robot not connected; a real run would now: {cmd}")
             ev.finish({"headline": f"{act.get('label')}: dry run", "ready": True}, "done", True)
             return 0
-        rc, tail = _sh(["bash", "scripts/real/g1_task.sh", "start"], c.log, c.env, timeout=120, stdin="yes\n")
+        rc, tail = _sh(["bash", "scripts/real/g1_task.sh", "start"], c.log, c.env, timeout=120, stdin="yes\n")  # after an explicit Approve
         ev.execute_card("ok" if rc == 0 else "failed", f"{cmd} exit {rc}: {tail}")
         ev.finish({"headline": f"{act.get('label')}: exit {rc}"}, "done" if rc == 0 else "failed", rc == 0)
         return 0 if rc == 0 else 1

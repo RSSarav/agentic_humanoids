@@ -13,7 +13,12 @@ real backends of ``real.library_backends``, which wrap :class:`Primitives`; noth
 * ``deproject(mask_id)`` - 3D point from the D435i's aligned depth (camera frame), distance, valid-depth fraction;
 * ``colour_of(mask_id)`` - dominant colour name of the mask;
 * ``locate(phrase, max_n, method, depth_source)`` - the composition of the four; on a retry Claude may switch
-  ``method`` (auto / detect_segment / colour) and ``depth_source`` (sensor / mono).
+  ``method`` (auto / detect_segment / colour: the real robot's colour grounder, :func:`real_colour_grounder`) and
+  ``depth_source`` (sensor / mono).
+
+Claude may also override a tool's bounded thresholds for one call (decision (b)): ``"overrides": {"min_score": 0.05}``
+in its step (``detect.min_score``, ``segment.min_mask_box_frac``, ``deproject.mad_k``; the bounds are the entries'
+``minimum`` / ``maximum``, refused outside them).
 
 Every result carries ``_provenance`` (library + entry version, resolved-parameter hash, git sha, model ids); the
 question loop moves it out of what Claude sees into the call record and the ``tool_call_result`` data.
@@ -50,20 +55,22 @@ from typing import Any, Callable
 
 import numpy as np
 
-__all__ = ["STEP_SCHEMA", "load_tool_specs", "synthetic_rgbd", "frame_from_rgbd", "grounder_for", "Primitives", "measure",
+__all__ = ["STEP_SCHEMA", "load_tool_specs", "synthetic_rgbd", "frame_from_rgbd", "grounder_for", "real_colour_grounder",
+           "models_of", "Primitives", "measure",
            "PerceptionService", "LocalPerception", "HttpPerception", "KeywordAsker", "ClaudeAsker", "answer_question",
            "encode_mask", "decode_mask"]  # fmt: skip
 
 STEP_SCHEMA = {"type": "object", "properties": {
-    "tool": {"type": "string"}, "arguments": {"type": "object"}, "answer": {"type": "string"}, "reasoning": {"type": "string"}},
-    "required": ["tool"]}  # fmt: skip
+    "tool": {"type": "string"}, "arguments": {"type": "object"}, "overrides": {"type": "object"}, "answer": {"type": "string"},
+    "reasoning": {"type": "string"}}, "required": ["tool"]}  # fmt: skip
 SYSTEM = (
     "You are a Unitree G1 humanoid robot. The image is your head camera right now (the user sees it too). Answer the "
     "user's question about what you see by calling perception tools on this frame, one per reply, then answer. Reply "
     "with ONE JSON object: {\"tool\": \"<tool>\", \"arguments\": {...}, \"reasoning\": \"<one sentence>\"}; to answer: "
     "{\"tool\": \"answer\", \"answer\": \"<1-3 plain sentences>\"}. If the message asks you to DO something (move, touch, "
     "press, pick, wave, walk...) and is not a question about the scene, reply {\"tool\": \"plan_action\", \"reasoning\": "
-    "\"...\"}. Report distances in metres from the camera; say when a detection is weak (score < 0.3) or has no depth; "
+    "\"...\"}. A tool's listed thresholds may be changed for one call with \"overrides\": {name: value} inside their "
+    "bounds (e.g. a lower detect min_score after a call found nothing). Report distances in metres from the camera; say when a detection is weak (score < 0.3) or has no depth; "
     "never invent coordinates, they come only from the tools.")  # fmt: skip
 
 
@@ -140,6 +147,32 @@ def grounder_for(kind: str, *, offline: bool = True, device: str | None = None) 
     return OpenVocabGrounder.from_config(cfg, **kw)
 
 
+def real_colour_grounder(cfg: Any = None) -> Any:
+    """The colour grounder of the real robot (``locate(method=colour)`` retries): ``real.runtime.union_grounder`` of
+    ``configs/real/g1_real.yaml`` (its ``interop_overrides``, e.g. ``hsv.min_sat=0.40`` that keeps the wooden table out,
+    and its ``objects`` colours such as ``box: red+orange``), not the sim thresholds of :func:`grounder_for` ``hsv``.
+
+    Example:
+        >>> g = real_colour_grounder(); g.name, g.min_sat, g.min_area_px, g.class_colors["box"]
+        ('hsv', 0.4, 200, 'red')
+    """
+    from agentic_humanoids.real.config import load_real_config
+    from agentic_humanoids.real.runtime import union_grounder
+
+    return union_grounder(cfg or load_real_config())
+
+
+def models_of(g: Any) -> Any:
+    """What a grounder runs, for provenance: its model ids (detector, SAM when used), else its name.
+
+    Example:
+        >>> models_of(grounder_for("hsv")), models_of(grounder_for("owlv2", offline=False))
+        ('hsv', ['google/owlv2-base-patch16-ensemble', 'facebook/sam2.1-hiera-small'])
+    """
+    m = [x for x in (getattr(g, "model_id", None), getattr(g, "sam_model", None) if getattr(g, "use_sam", False) else None) if x]
+    return m or getattr(g, "name", type(g).__name__)
+
+
 def measure(rgbd: dict[str, Any], mask: np.ndarray, mad_k: float = 3.0, min_points: int = 5) -> dict[str, Any]:
     """``deproject``: median 3D point of a mask's valid depth pixels in the camera frame (MAD outliers dropped).
 
@@ -188,33 +221,39 @@ class Primitives:
         ('unknown det_id d9 (known: d1)', 'unknown tool ')
     """
 
-    def __init__(self, rgbd: dict[str, Any], grounder: Any, defaults: dict[str, Any]) -> None:
+    def __init__(self, rgbd: dict[str, Any], grounder: Any, defaults: dict[str, Any], colour_grounder: Any = None) -> None:
         self.rgbd, self.g, self.dflt = rgbd, grounder, dict(defaults)
+        self.colour_g = colour_grounder  # locate(method=colour) retries (None: real_colour_grounder() on first use)
         self.rgb = np.asarray(rgbd["rgb"], np.uint8)
         self.dets: dict[str, dict[str, Any]] = {}
         self.masks: dict[str, np.ndarray] = {}
 
-    def call(self, tool: str, args: dict[str, Any]) -> dict[str, Any]:
+    def call(self, tool: str, args: dict[str, Any], overrides: dict[str, Any] | None = None) -> dict[str, Any]:
         """Run one library entry on this frame (``library.registry.call_entry``, real backend); errors are returned
-        (``{"error": ...}``), never raised. Masks made by the call come back under ``_masks`` (``{mask_id: bool
-        array}``) for the card; ``_provenance`` says what produced the result."""
+        (``{"error": ...}``), never raised. ``overrides``: Claude's bounded threshold overrides (decision (b)). Masks
+        made by the call come back under ``_masks`` (``{mask_id: bool array}``) for the card; ``_provenance`` says what
+        produced the result (the models that actually ran: :func:`models_of`, or what the backend reports)."""
         from agentic_humanoids.library.registry import call_entry
 
-        g = self.g
-        model = [m for m in (getattr(g, "model_id", None), getattr(g, "sam_model", None) if getattr(g, "use_sam", False) else None) if m]
-        return call_entry(tool, "real", self, args or {}, model=model or getattr(g, "name", type(g).__name__))
+        return call_entry(tool, "real", self, args or {}, overrides=overrides, model=models_of(self.g))
 
-    def detect(self, phrase: str, max_n: int | None = None) -> dict[str, Any]:
-        """Boxes + scores for ``phrase``."""
+    def _param(self, name: str, given: Any, fallback: Any) -> Any:
+        """A threshold: the call's value, else the library default (``self.dflt``), else ``fallback``."""
+        return given if given is not None else self.dflt.get(name, fallback)
+
+    def detect(self, phrase: str, max_n: int | None = None, min_score: float | None = None) -> dict[str, Any]:
+        """Boxes + scores for ``phrase``; ``min_score`` is THE score threshold (the detector's own threshold is set to
+        it, nothing is stacked on top)."""
         n = int(max_n or self.dflt.get("max_n", 3))
         g = self.g
+        thr = float(self._param("min_score", min_score, getattr(g, "threshold", 0.0)))
         if hasattr(g, "_detector"):  # open vocabulary: the detector alone (SAM is segment's job)
             raw = [(list(map(float, d.box)), float(d.score), d.prompt, None) for d in
-                   g._detector().detect(self.rgb, list(g.prompts.get(phrase) or [phrase]), g.threshold)]  # fmt: skip
+                   g._detector().detect(self.rgb, list(g.prompts.get(phrase) or [phrase]), thr)]  # fmt: skip
         else:  # colour components (their mask is the segmentation)
             raw = [(list(map(float, np.asarray(d.box) + 0.5)), float(d.score), d.label, np.asarray(d.mask, bool))
                    for d in g.ground(self.rgb, phrase)]  # fmt: skip
-        raw = sorted([r for r in raw if r[1] >= float(self.dflt.get("min_score", 0.0))], key=lambda r: -r[1])[:n]
+        raw = sorted([r for r in raw if r[1] >= thr], key=lambda r: -r[1])[:n]
         out = []
         for box, score, label, m in raw:
             did = f"d{len(self.dets) + 1}"
@@ -223,8 +262,8 @@ class Primitives:
             out.append({k: v for k, v in self.dets[did].items() if k != "_mask"})
         return {"phrase": phrase, "n": len(out), "detections": out, "detector": getattr(g, "name", type(g).__name__)}
 
-    def segment(self, det_id: str) -> dict[str, Any]:
-        """Mask of one detection."""
+    def segment(self, det_id: str, min_mask_box_frac: float | None = None) -> dict[str, Any]:
+        """Mask of one detection (a SAM mask under ``min_mask_box_frac`` of its box -> the inner box)."""
         d = self.dets.get(det_id)
         if d is None:
             return {"error": f"unknown det_id {det_id} (known: {', '.join(self.dets) or 'none: call detect first'})"}
@@ -235,7 +274,8 @@ class Primitives:
             sam, _ = self.g._segmenter().segment(self.rgb, box, getattr(self.g, "sam_multimask", False))
             full = _inner(shape, box, 1.0)
             sam = np.asarray(sam, bool) & full
-            ok = sam.sum() >= getattr(self.g, "min_mask_box_frac", 0.2) * max(1, full.sum())
+            frac = float(self._param("min_mask_box_frac", min_mask_box_frac, getattr(self.g, "min_mask_box_frac", 0.2)))
+            ok = sam.sum() >= frac * max(1, full.sum())
             m, how = (sam, "SAM 2.1") if ok else (_inner(shape, box, getattr(self.g, "inner_crop", 0.5)), "inner box (SAM fragment)")
         else:
             m, how = _inner(shape, box, getattr(self.g, "inner_crop", 0.5)), "inner box (no SAM)"
@@ -243,12 +283,14 @@ class Primitives:
         self.masks[mid] = m
         return {"mask_id": mid, "det_id": det_id, "area_px": int(m.sum()), "method": how, "_masks": {mid: m}}
 
-    def deproject(self, mask_id: str) -> dict[str, Any]:
-        """3D point of a mask."""
+    def deproject(self, mask_id: str, mad_k: float | None = None, min_points: int | None = None) -> dict[str, Any]:
+        """3D point of a mask (depth outliers beyond ``mad_k`` robust sigmas dropped; fewer than ``min_points`` valid
+        pixels -> no point)."""
         m = self.masks.get(mask_id)
         if m is None:
             return {"error": f"unknown mask_id {mask_id} (known: {', '.join(self.masks) or 'none: call segment first'})"}
-        return {"mask_id": mask_id, **measure(self.rgbd, m, float(self.dflt.get("mad_k", 3.0)), int(self.dflt.get("min_points", 5)))}
+        return {"mask_id": mask_id, **measure(self.rgbd, m, float(self._param("mad_k", mad_k, 3.0)),
+                                              int(self._param("min_points", min_points, 5)))}  # fmt: skip
 
     def colour_of(self, mask_id: str) -> dict[str, Any]:
         """Colour name of a mask."""
@@ -310,8 +352,10 @@ class PerceptionService:
         (0.7, 'unknown or expired frame f9')
     """
 
-    def __init__(self, camera: Any, grounder: Any, keep: int = 8, defaults: dict[str, Any] | None = None) -> None:
+    def __init__(self, camera: Any, grounder: Any, keep: int = 8, defaults: dict[str, Any] | None = None,
+                 colour_grounder: Any = None) -> None:  # fmt: skip
         self.camera, self.grounder, self.keep = camera, grounder, keep
+        self.colour_grounder = colour_grounder  # locate(method=colour) retries; None: real_colour_grounder() when needed
         self.defaults = dict(defaults if defaults is not None else load_tool_specs()["defaults"])
         self._frames: OrderedDict[str, Primitives] = OrderedDict()
         self._n = 0
@@ -361,13 +405,13 @@ class PerceptionService:
             return None, None
         self._n += 1
         fid = f"f{self._n}"
-        self._frames[fid] = Primitives(f, self.grounder, self.defaults)
+        self._frames[fid] = Primitives(f, self.grounder, self.defaults, self.colour_grounder)
         while len(self._frames) > self.keep:
             self._frames.popitem(last=False)
         return fid, f
 
-    def call(self, frame_id: str, tool: str, args: dict[str, Any]) -> dict[str, Any]:
-        """One primitive on a kept frame.
+    def call(self, frame_id: str, tool: str, args: dict[str, Any], overrides: dict[str, Any] | None = None) -> dict[str, Any]:
+        """One primitive on a kept frame (``overrides``: bounded threshold overrides, :meth:`Primitives.call`).
 
         Example: see the class docstring.
         """
@@ -376,7 +420,7 @@ class PerceptionService:
             return {"error": f"unknown or expired frame {frame_id}"}
         t0 = time.time()
         with self._lock:
-            out = p.call(tool, args)
+            out = p.call(tool, args, overrides)
         self.last_call_s = round(time.time() - t0, 3)
         return out
 
@@ -437,10 +481,11 @@ class HttpPerception:
             self.error = f"{type(e).__name__}: {e}"[:300]
             return None, None
 
-    def call(self, frame_id: str, tool: str, args: dict[str, Any]) -> dict[str, Any]:
+    def call(self, frame_id: str, tool: str, args: dict[str, Any], overrides: dict[str, Any] | None = None) -> dict[str, Any]:
         """One primitive (masks decoded)."""
+        body = {"frame_id": frame_id, "tool": tool, "arguments": args} | ({"overrides": overrides} if overrides else {})
         try:
-            r = json.loads(self._req("/api/perception/call", {"frame_id": frame_id, "tool": tool, "arguments": args}))
+            r = json.loads(self._req("/api/perception/call", body))
         except Exception as e:  # noqa: BLE001
             return {"error": f"perception service: {type(e).__name__}: {e}"[:300]}
         if "_masks" in r:
@@ -513,8 +558,14 @@ class ClaudeAsker:
             >>> "locate(phrase" in ClaudeAsker.prompt("q", load_tool_specs(), [])
             True
         """
-        tools = "\n".join(f"- {n}({', '.join(t.get('arguments') or {})}): {t['description']}" for n, t in specs["tools"].items())
-        calls = "\n".join(f"{i + 1}. {h['tool']}({json.dumps(h['arguments'])}) -> {json.dumps(h['result'])[:1500]}" for i, h in enumerate(history))
+        def ovr(t: dict[str, Any]) -> str:
+            o = t.get("overrides") or {}
+            return (" [overrides: " + ", ".join(f"{k} {v['minimum']:g}..{v['maximum']:g}" + (f" (default {v['default']:g})" if v.get("default") is not None else "")
+                                                for k, v in o.items()) + "]") if o else ""  # fmt: skip
+
+        tools = "\n".join(f"- {n}({', '.join(t.get('arguments') or {})}): {t['description']}{ovr(t)}" for n, t in specs["tools"].items())
+        calls = "\n".join(f"{i + 1}. {h['tool']}({json.dumps(h['arguments'])}" + (f", overrides {json.dumps(h['overrides'])}" if h.get("overrides") else "")
+                          + f") -> {json.dumps(h['result'])[:1500]}" for i, h in enumerate(history))  # fmt: skip
         return (f"Tools:\n{tools}\n\nUser message: {question}\n\nYour calls so far on this frame:\n{calls or '(none)'}\n\n"
                 "Reply with the next JSON object.")  # fmt: skip
 
@@ -537,7 +588,8 @@ class ClaudeAsker:
                         "answer": s.get("answer", "") + (f" [{note}]" if s.get("tool") == "answer" else "")}  # fmt: skip
         self.model = r.get("model") or self.model
         return {"tool": str(r.get("tool") or "answer"), "arguments": dict(r.get("arguments") or {}),
-                "answer": str(r.get("answer") or ""), "reasoning": str(r.get("reasoning") or "")}  # fmt: skip
+                "overrides": dict(r.get("overrides") or {}), "answer": str(r.get("answer") or ""),
+                "reasoning": str(r.get("reasoning") or "")}  # fmt: skip
 
 
 def _png(rgb: np.ndarray, max_side: int = 640) -> bytes:
@@ -616,7 +668,7 @@ def answer_question(question: str, perception: Any, asker: Any, em: Any, run_dir
     for turn in range(int(specs.get("max_steps", 8)) + 1):
         t1 = time.time()
         step = asker.next(question, png, specs, history) if turn < int(specs.get("max_steps", 8)) else {"tool": "answer", "answer": ""}
-        tool, args = step.get("tool", "answer"), dict(step.get("arguments") or {})
+        tool, args, ovr = step.get("tool", "answer"), dict(step.get("arguments") or {}), dict(step.get("overrides") or {})
         if tool == "plan_action":
             em.emit("agent_text", turn=turn, text=f"That is an action, not a question about the scene: planning it. {step.get('reasoning', '')}".strip(),
                     thinking=f"provider {getattr(asker, 'name', '?')}; {time.time() - t1:.1f} s")  # fmt: skip
@@ -629,9 +681,12 @@ def answer_question(question: str, perception: Any, asker: Any, em: Any, run_dir
             em.emit("agent_text", turn=turn, text=step["reasoning"], thinking=f"provider {getattr(asker, 'name', '?')}; {time.time() - t1:.1f} s")
         cid = f"q{turn + 1}_{tool}"
         with em.call_scope(cid):
-            em.emit("tool_call_start", call_id=cid, turn=turn, skill=tool, tool_kind="perception", args=args)
+            em.emit("tool_call_start", call_id=cid, turn=turn, skill=tool, tool_kind="perception", args=args | ({"overrides": ovr} if ovr else {}))
             t2 = time.time()
-            res = perception.call(fid, tool, args) if tool in specs["tools"] else {"error": f"unknown tool {tool!r}"}
+            if tool not in specs["tools"]:
+                res = {"error": f"unknown tool {tool!r}"}
+            else:
+                res = perception.call(fid, tool, args, ovr) if ovr else perception.call(fid, tool, args)
             dt = time.time() - t2
             masks = res.pop("_masks", None) or {}
             prov = res.pop("_provenance", None)
@@ -642,7 +697,7 @@ def answer_question(question: str, perception: Any, asker: Any, em: Any, run_dir
                     summary=str(err or json.dumps({k: v for k, v in res.items() if k != "detections"} | (
                         {"detections": [{k: d.get(k) for k in ("det_id", "score", "distance_m", "colour")} for d in res["detections"]]}
                         if res.get("detections") is not None else {})))[:300], data={"provenance": prov} if prov else {})  # fmt: skip
-        history.append({"tool": tool, "arguments": args, "result": res, "provenance": prov})
+        history.append({"tool": tool, "arguments": args, "result": res, "provenance": prov} | ({"overrides": ovr} if ovr else {}))
     for card in (sensor_cards() if sensor_cards else []):
         em.emit("sensor_call", **card)
     return {"intent": "question", "calls": history, "answer": answer, "frame_id": fid}

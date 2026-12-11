@@ -7,7 +7,7 @@ See ``registry`` (interface), ``sim`` / ``real`` (implementations), ``lidar`` (r
 Example:
     >>> from agentic_humanoids.perception.sensors import SensorContext, SensorSuite
     >>> SensorSuite(SensorContext()).names()
-    ['camera', 'lidar', 'imu', 'joint_encoders', 'hand_force', 'hand_angles', 'battery', 'speaker']
+    ['camera', 'lidar', 'imu', 'joint_encoders', 'odometry', 'hand_force', 'hand_angles', 'battery', 'speaker']
 """
 
 from agentic_humanoids.perception.sensors.config import SensorsConfig, SensorSpec, load_sensors_config

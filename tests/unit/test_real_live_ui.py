@@ -83,6 +83,37 @@ def test_approval_gate_blocks_until_the_page_answers(tmp_path):
         write_answer(tmp_path, "../../etc", "approved")
 
 
+def test_a_step_that_moves_the_robot_always_waits_for_an_explicit_approve(tmp_path):
+    """Approval mode off (at the start, or switched off while the card waits) never approves a robot motion."""
+    from agentic_humanoids.common.events import EventEmitter, MemorySink
+
+    sink = MemorySink()
+    g = ApprovalGate(EventEmitter(sink, "r"), tmp_path, default_on=False, poll_s=0.01, timeout_s=0.3)
+    assert g.ask("push", {}, "push", {"moves_robot": False}) == (True, None)          # mode off: no card
+    assert g.ask("execute_on_robot", {}, "stream", {"moves_robot": True}) == (False, "no answer within 0.3 s")
+    req = [e for e in sink.events if e.kind == "approval_request"]
+    assert len(req) == 1 and "approval mode off does not skip it" in req[0].details["approval"]
+    set_mode(tmp_path, True)
+    g.timeout_s = None
+    threading.Timer(0.05, lambda: set_mode(tmp_path, False)).start()                 # switched off while waiting
+    threading.Timer(0.3, lambda: write_answer(tmp_path, "a1", "approved")).start()
+    t0 = time.monotonic()
+    assert g.ask("stand", {}, "start", {"moves_robot": True}) == (True, None) and time.monotonic() - t0 >= 0.25
+    assert [r.by for r in sink.events if r.kind == "approval_result"] == ["timeout", "user"]
+
+
+def test_stand_never_starts_the_controller_without_execute_stream(tmp_path, monkeypatch):
+    ui_run = _load_ui_run()
+    ran: list = []
+    monkeypatch.setattr(ui_run, "_sh", lambda *a, **k: ran.append(a) or (0, ""))
+    monkeypatch.chdir(tmp_path)
+    run = tmp_path / "ui_stand"
+    rc = ui_run.main(["--instruction=Stand", "--action", "stand", "--out", str(run), "--execute", "push", "--approval", "off"])
+    evs = _events(run)
+    assert rc == 1 and not ran and "approval_request" not in [e["kind"] for e in evs]
+    assert evs[-1]["kind"] == "task_complete" and "not started (--execute push)" in evs[-1]["summary"]
+
+
 def _load_ui_run():
     import importlib.util
 
@@ -154,6 +185,29 @@ def test_advisory_sim_check_never_fails_a_step():
     res = [e for e in sink.events if e.kind == "tool_call_result"][-1]
     ver = [e for e in sink.events if e.kind == "skill_stage" and e.stage == "verify"][-1]
     assert res.status == "ok" and "FAIL (advisory)" in res.summary and "does not block" in ver.summary and ev.n_failed == 0
+
+
+def test_a_broken_sim_check_is_a_note_not_an_aborted_run():
+    from agentic_humanoids.common.events import EventEmitter, MemorySink
+    from agentic_humanoids.real.live_events import RealRunEvents
+    from agentic_humanoids.schemas import ExecutionResult, SkillRequest
+
+    class Ex:
+        last: dict = {}
+
+        def __call__(self, req, k):
+            self.last = {"export": {"reference_dir": "x/reference"}, "safety": {"passed": True}}
+            return ExecutionResult(request_id=req.request_id, skill_id=req.skill_id, status="SUCCEEDED", run_dir="x/step0")
+
+    def broken(d):
+        raise ValueError("truncated gate.json")
+
+    sink = MemorySink()
+    ev = RealRunEvents(EventEmitter(sink, "r"), ".", None, gate=broken)
+    res = ev.instrument_executor(Ex())(SkillRequest(skill_id="raise_right_arm"), 0)
+    out = [e for e in sink.events if e.kind == "tool_call_result"][-1]
+    assert str(getattr(res.status, "value", res.status)) == "SUCCEEDED" and out.status == "ok" and ev.n_failed == 0
+    assert ev.gates["step0"] is None
 
 
 def test_sim_check_is_off_by_default_everywhere():
