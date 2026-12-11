@@ -32,11 +32,11 @@ def test_heavier_hands_move_the_com_forward_of_the_old_estimate():
     assert new[0] > old[0] + 0.003
 
 
-def test_compensation_is_off_by_default_and_only_touches_the_arms():
+def test_compensation_is_on_for_the_inspire_g1_and_only_touches_the_arms():
     hw = CFG.export.hand_weight
-    assert not hw.gravity_bias and not hw.reach_offset
+    assert hw.gravity_bias and not hw.reach_offset  # gravity bias on (2026-12-10); reach_offset would double-count the sag
     q = np.asarray(CFG.export.controller_default_q_mj)[None]
-    assert np.all(gravity_bias(q, *STAND, hw) == 0.0)
+    assert np.all(gravity_bias(q, *STAND, HandWeightCfg(gravity_bias=False)) == 0.0)
     d = gravity_bias(q, *STAND, HandWeightCfg(gravity_bias=True))
     arms = ARM_JOINTS["left"] + ARM_JOINTS["right"]
     assert np.all(np.delete(d[0], arms) == 0.0) and np.abs(d[0, arms]).max() > 1e-3

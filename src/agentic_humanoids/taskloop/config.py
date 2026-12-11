@@ -144,7 +144,7 @@ class PerceptionCfg(AHModel):
         0.1
     """
 
-    min_confidence: float = Field(default=0.35, ge=0.0, le=1.0)
+    min_confidence: float = Field(default=0.15, ge=0.0, le=1.0)  # OWLv2 scale (configs/taskloop.yaml)
     ambiguity_margin: float = Field(default=0.10, ge=0.0, le=1.0)
     max_age_s: float = Field(default=2.0, gt=0.0)
 
