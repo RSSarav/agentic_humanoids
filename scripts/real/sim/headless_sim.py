@@ -10,6 +10,8 @@ Prints once per second, flushed: real-time factor, pelvis height, band state and
 With --state-log FILE: one CSV row per --state-every sim steps (default 4 = 50 Hz at the 200 Hz sim) with the TRUE
 state: wall clock (time.time(), to line up with what a driver sent), sim time, pelvis position + quaternion (wxyz) and
 the 29 joint angles in MuJoCo order (real.touch_eval scores touches from it).
+With --press-scene SPEC.json: a solid button, a table and box-shaped hands are added to the scene, placed when
+SPEC.place appears, and their contacts logged to SPEC.csv (press_scene.py, next to this file).
 
 Run from the GR00T-WholeBodyControl root with the sonic_sim interpreter:
     python headless_sim.py --band-trigger /path/release_band --interface lo
@@ -60,7 +62,7 @@ def _apply_sensor_offsets(env, path: str) -> None:
     cfg = json.load(open(path))
     m = env.mj_model
     jn = [(mujoco.mj_id2name(m, mujoco.mjtObj.mjOBJ_JOINT, j), int(m.jnt_qposadr[j])) for j in range(m.njnt)]
-    body = [n for n, adr in jn if adr >= 7 and "_hand_" not in n]  # the 29 motors, SDK order
+    body = [n for n, adr in jn if adr >= 7 and "_hand_" not in n and not n.startswith("press_")]  # the 29 motors, SDK order
     off = np.zeros(len(body))
     for name, deg in (cfg.get("joint_offsets_deg") or {}).items():
         off[body.index(name)] = math.radians(float(deg))
@@ -113,10 +115,24 @@ def main() -> None:
                     help='optional JSON: {"imu_pitch_deg": d, "imu_roll_deg": d, "joint_offsets_deg": {"<joint>": d}}: '
                          "what the robot reads = truth + offset (a mis-zeroed encoder or a tilted IMU). Encoder "
                          "offsets also act in the motor PD, as on the robot")
+    ap.add_argument("--press-scene", default=None, help="optional: JSON of a solid button, table and hand boxes (press_scene.py)")
     a = ap.parse_args()
     cfg = ArgsConfig(interface=a.interface, enable_onscreen=False, enable_offscreen=False)
     wbc = cfg.load_wbc_yaml()
     wbc["ENV_NAME"] = cfg.env_name
+    press = None
+    if a.press_scene:  # opt-in: the scene is rebuilt with the press target in it (upstream's files are not touched)
+        import json as _json
+
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import press_scene
+        from gear_sonic.utils.mujoco_sim.base_sim import GEAR_SONIC_ROOT
+
+        with open(a.press_scene) as pf:
+            press = _json.load(pf)
+        stem = os.path.splitext(os.path.abspath(a.press_scene))[0]
+        wbc["ROBOT_SCENE"] = press_scene.build(os.path.join(str(GEAR_SONIC_ROOT), wbc["ROBOT_SCENE"]), press, stem + ".xml")
+        print(f"[sim] press scene: {wbc['ROBOT_SCENE']}", flush=True)
     sim = SimWrapper(robot_model=instantiate_g1_robot_model(), env_name=cfg.env_name, config=wbc,
                      onscreen=False, offscreen=False, enable_image_publish=False).sim
     env = sim.sim_env
@@ -126,6 +142,8 @@ def main() -> None:
         print(apply_file(env.mj_model, env.mj_data, a.hand_mass), flush=True)
     if a.sensor_offsets:
         _apply_sensor_offsets(env, a.sensor_offsets)
+    if press is not None:
+        press = press_scene.Plugin(env, press, os.path.abspath(a.press_scene) + ".place", stem + ".csv")
     steps = [0]
     orig = env.sim_step
 
@@ -140,7 +158,7 @@ def main() -> None:
         # right arm in qpos): model order of the rest = the SDK / MuJoCo order the readers expect
         m = env.mj_model
         jn = [(mujoco.mj_id2name(m, mujoco.mjtObj.mjOBJ_JOINT, j), int(m.jnt_qposadr[j])) for j in range(m.njnt)]
-        body = [(n, adr) for n, adr in jn if adr >= 7 and "_hand_" not in n]
+        body = [(n, adr) for n, adr in jn if adr >= 7 and "_hand_" not in n and not n.startswith("press_")]
         if len(body) != 29:
             sys.exit(f"[sim] expected 29 body joints, got {len(body)}: {[n for n, _ in body]}")
         qcols = [0, 1, 2, 3, 4, 5, 6] + [adr for _, adr in body]
@@ -151,6 +169,8 @@ def main() -> None:
     def counted():
         steps[0] += 1
         r = orig()
+        if press is not None:
+            press.step(steps[0], a.state_every)
         if log is not None and steps[0] % a.state_every == 0:
             d = env.mj_data
             log.write(f"{time.time():.4f},{float(d.time):.4f}," + ",".join(f"{float(d.qpos[c]):.5f}" for c in qcols) + "\n")

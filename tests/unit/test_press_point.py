@@ -79,12 +79,12 @@ def test_wall_button_has_no_table_in_front():
 @bank
 def test_plan_point_in_reach_and_out_of_reach(tmp_path):
     cfg = load_real_config()
-    p = plan_point(synthetic_observation([0.33, -0.15, 0.95], cfg), cfg, tmp_path / "a")
+    p = plan_point(synthetic_observation([0.405, -0.15, 0.95], cfg), cfg, tmp_path / "a")
     assert p["status"] == "SUCCEEDED" and p["plan"]["approach"]["ok"] and p["plan"]["touch_check"]["valid"]
-    assert np.allclose(p["point"], [0.33, -0.15, 0.95], atol=1e-3)
+    assert np.allclose(p["point"], [0.405, -0.15, 0.95], atol=1e-3)
     far = plan_point(synthetic_observation([0.75, -0.15, 0.85], cfg), cfg, tmp_path / "b")
     assert far["status"] == "UNREACHABLE" and "plan" not in far
-    left = plan_point(synthetic_observation([0.33, 0.18, 0.95], cfg), cfg, tmp_path / "c")
+    left = plan_point(synthetic_observation([0.405, 0.18, 0.95], cfg), cfg, tmp_path / "c")
     assert left["status"] == "SUCCEEDED" and left["arm"] == "left"
 
 
@@ -115,7 +115,7 @@ def test_the_skill_walks_looks_again_and_presses(tmp_path):
 @bank
 def test_a_point_too_low_is_refused_not_pressed(tmp_path):
     cfg = load_real_config()
-    rt = FakeRuntime([0.33, -0.15, 0.70], cfg)
+    rt = FakeRuntime([0.405, -0.15, 0.70], cfg)
     rec = press_point(rt, cfg, tmp_path, None)
     assert rec["status"] == "ERROR" and rec["error"]["code"] == "TARGET_UNREACHABLE" and not rt.played
 
@@ -134,10 +134,10 @@ def test_api2_runs_the_registered_skill(tmp_path):
     register_press_point(cfg, load_writer(dep), out_root=tmp_path)
     try:
         assert executor_path("press_point") == "skill_executors:press_point"
-        rt = FakeRuntime([0.33, -0.15, 0.95], cfg)
+        rt = FakeRuntime([0.405, -0.15, 0.95], cfg)
         res = execute_skill(SkillRequest(skill_id="press_point", request_id="t1"), rt)
         assert res.status.value == "SUCCEEDED" and res.metrics["n_walks"] == 0 and res.metrics["touched"] is True
-        assert res.provenance.extra["press_point"]["looks"][0]["point"] == [0.33, -0.15, 0.95]
+        assert res.provenance.extra["press_point"]["looks"][0]["point"] == [0.405, -0.15, 0.95]
         bad = execute_skill(SkillRequest(skill_id="press_point", options={"yaw_rad": "left"}), rt)
         assert bad.status.value == "ERROR" and bad.error.code.value == "INVALID_REQUEST"
     finally:
@@ -152,12 +152,12 @@ def test_plan_only_step_from_a_capture_pixel(tmp_path):
     from agentic_humanoids.real.runtime import RealTabletopPerceiver
 
     cfg = load_real_config()
-    per = RealTabletopPerceiver(synthetic_capture((0.33, -0.15, 0.95)), cfg)
-    obs = synthetic_observation([0.33, -0.15, 0.97], cfg)
+    per = RealTabletopPerceiver(synthetic_capture((0.405, -0.15, 0.95)), cfg)
+    obs = synthetic_observation([0.405, -0.15, 0.97], cfg)
     ex = RealPressExecutor(per, cfg, tmp_path, None)
     res = ex(SkillRequest(skill_id="press_point", options={"pixel": list(obs.pixel), "table_z": 0.90, "table_edge_dx_m": 0.05}), 0)
     assert res.status.value == "SUCCEEDED", res.error
     pp = res.provenance.extra["press_point"]
-    assert np.allclose(pp["point"], [0.33, -0.15, 0.97], atol=0.01) and res.provenance.extra["executed_on_robot"] is False
+    assert np.allclose(pp["point"], [0.405, -0.15, 0.97], atol=0.01) and res.provenance.extra["executed_on_robot"] is False
     miss = ex(SkillRequest(skill_id="press_point"), 1)
     assert miss.status.value == "ERROR" and miss.error.code.value == "INVALID_REQUEST"

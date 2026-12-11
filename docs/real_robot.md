@@ -533,33 +533,42 @@ res = execute_skill(SkillRequest(skill_id="press_point", request_id="b1", option
 Options: `yaw_rad` (face direction), `table_z`, `table_edge_dx_m`. `RealPressExecutor` also plans it from a capture
 (`options.pixel`). Numbers: `press_point:` in `configs/real/g1_real.yaml`.
 
-Sim bench (MuJoCo + the deploy binary, the skill called through `execute_skill`, the camera synthesised from the true
-state with the D435's intrinsics and field of view; trials in `configs/real/press_point_bench.yaml`):
+The skill's own settings (`press_point:`): the tool is the front face of the closed Inspire hand's box
+(`tool_hand_pose`, 0.206 m from the wrist; `gripper.press_contact_offset_m` is 7 cm shorter), the clip starts and ends
+at the pose the robot stands in (`start_from_measured_pose`), the press goes `press_depth_m` past the face and holds
+`dwell_s`, and a hand target closer than `min_hand_x_m` to the stance is refused.
+
+Sim bench (MuJoCo + the deploy binary, the skill called through `execute_skill`; the camera synthesised from the true
+state with the D435's intrinsics and field of view; trials in `configs/real/press_point_bench.yaml`). The button is
+solid: a cap plate on a spring (15 mm stroke, 1 N to 5.5 N) in front of a housing, optionally on a table, and the hands
+are boxes of the closed Inspire hand's size (`real.press_sim`, `scripts/real/sim/press_scene.py`). A press is scored
+from the sim's contacts: PRESSED = the cap travelled 60 % of its stroke.
 ```bash
 $AH_PY scripts/real/press_point_sim.py --suites heights,lateral,distance,table,noise,refuse --out runs/real/press_point/<run>
 MUJOCO_GL=egl $AH_SIM_PY scripts/real/press_point_render.py runs/real/press_point/<run>     # videos, <run>/video/
 ```
-Result (2026-12-10, one run per trial; "valid" = the tool's first contact is the button's near face, nothing hit before;
-error = tool centre to the point at first contact):
+Result (2026-12-10, one run per trial, the settings above; error = centre of the hand's front face to the point at
+first contact). 13 of the 27 trials had finished when this was written:
 
-| Suite | Trials | Pressed, valid | Error mean / max | Not pressed |
+| Suite | Finished | Pressed | Touched, cap under 60 % | Not played |
 |---|---|---|---|---|
-| `heights`: z 0.82-1.02 m, standing | 5 | 5 | 1.2 / 2.9 cm | |
-| `lateral`: y -0.22...+0.24 m, standing | 7 | 5 | 1.6 / 2.2 cm | y -0.19 and -0.22: not in the camera's view |
-| `distance`: 0.50-0.90 m ahead, walk first | 6 | 6 | 1.6 / 2.2 cm (1-2 walks) | |
-| `table`: button on a table | 3 | 1 | 2.8 cm | one lost from view after the walk; one pressed with the tool grazing the table first (button 7 cm above it) |
-| `noise`: 2 px, 5 mm depth noise | 3 | 2 | 0.9, 2.5 cm | one lost from view after the walk |
-| `refuse`: z 0.68, z 1.20, y -0.35 | 3 | 0 (correct) | | none is in view |
+| `heights`: z 0.82-1.02 m, standing | 5 | 3 (14-17 mm, 4-12 N, 0.5-1.4 cm off) | 2 (7-8 mm, 1.1 and 1.8 cm off) | |
+| `lateral`: standing | 2 of 7 | 2 (14-18 mm, 2.2-2.4 cm off) | | |
+| `distance`: 0.58-0.90 m ahead, walk first | 6 | 2 (16-18 mm, 1.3 and 3.6 cm off) | | 2 too close after the walk, 2 still out of reach after 3 walks |
+
+No press had a contact other than the pressing hand on the cap. An earlier full run with `press_depth_m` 0.02 and no
+dwell: the hand met the cap in 15 of the 16 presses played and pushed it 3-12 mm (7 over 60 %).
 
 Limits measured here:
-* The camera looks 48 deg down: a point is seen only within about (1.25 - z) / 0.49 m ahead, and at arm's length only
-  about 0.19 m to the right of centre. What is not seen is not pressed.
-* SONIC's planner walks whole steps: commanded 0.19-0.29 m went 0.30-0.40 m. Twice (a point 0.65 m ahead) that left the
-  point 0.25 m from the robot, under the camera's view, and the skill stopped with `PERCEPTION_FAILED`; it cannot step back.
-* A button less than about 10 cm above a table: the tool touched the table first in the one such trial.
-* The bench camera is perfect apart from the `noise` suite: no detector, no encoder offsets. Not run on the robot.
-* The sim robot has the upstream model's Dex3 hand geometry carrying the Inspire hand's mass; the press tool is the
-  planner's fist point, and the videos draw the Inspire hand's bounding box (`configs/real/inspire_hand_model.yaml`).
+* The camera looks 48 deg down: a point is seen only within about (1.25 - z) / 0.49 m ahead. What is not seen is not
+  pressed.
+* The walk is the weak part. SONIC's planner walks whole steps: commanded 0.26 m went 0.43 m (the point ends too close,
+  and the robot cannot step back), and commanded 0.07 m did not move at all (still out of reach).
+* The press depth varies by about 1 cm between runs of the same trial: with a 15 mm stroke that is the difference
+  between pressed and not.
+* The bench camera is perfect apart from the `noise` suite: no detector, no encoder offsets. The button's spring and
+  stroke are assumed. Not run on the robot.
+* The hands are boxes of the Inspire hand's size from `configs/real/inspire_hand_model.yaml`, not its meshes.
 
 ### Inspire hands as parallel-jaw grippers (`gripper:`, off by default)
 

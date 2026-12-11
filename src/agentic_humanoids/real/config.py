@@ -532,6 +532,23 @@ class EncoderCfg(_M):
         return self
 
 
+class PressSimCfg(_M):
+    """The solid button of the ``press_point`` sim bench (``real.press_sim``, ``scripts/real/sim/press_scene.py``): a
+    cap plate ``cap_m`` thick on a spring (``preload_n`` at rest, ``stiffness_n_m``, stroke ``travel_m``) in front of a
+    fixed housing; ``pressed_fraction`` of the stroke counts as pressed. All assumed: no real button was measured."""
+
+    cap_m: float = Field(default=0.02, gt=0.0)
+    travel_m: float = Field(default=0.015, gt=0.0)
+    stiffness_n_m: float = Field(default=300.0, gt=0.0)
+    preload_n: float = Field(default=1.0, ge=0.0)
+    damping_ns_m: float = Field(default=3.0, ge=0.0)
+    cap_mass_kg: float = Field(default=0.05, gt=0.0)
+    pressed_fraction: float = Field(default=0.6, gt=0.0, le=1.0)
+    table_thickness_m: float = Field(default=0.03, gt=0.0)
+    hand_pose: str = "closed"  # pose of configs/real/inspire_hand_model.yaml whose box stands in for the hand
+    contact_min_n: float = Field(default=0.5, ge=0.0)  # a contact force under this is not logged as a contact
+
+
 class PressPointCfg(_M):
     """``press_point`` (``real.press_point``): the scripted press of a point the head camera sees. No agent: observe
     the point, walk if it is out of reach and look again, plan the press with the straight approach and the reach
@@ -553,6 +570,13 @@ class PressPointCfg(_M):
     min_depth_m: float = Field(default=0.15, gt=0.0)  # camera depth of the point: closer / farther is not a measurement
     max_depth_m: float = Field(default=3.0, gt=0.0)
     image_margin_px: float = Field(default=8.0, ge=0.0)  # the point must be this far inside the image
+    press_depth_m: float | None = Field(default=0.03, ge=0.0)  # executor.press_depth_m for this skill (None: unchanged)
+    dwell_s: float | None = Field(default=0.6, ge=0.0)  # executor.approach.dwell_s for this skill: hold at the deepest point
+    min_hand_x_m: float = 0.20  # a hand target closer than this to the stance is not pressed (and the walker cannot step back)
+    walk_stall_m: float = Field(default=0.02, ge=0.0)  # a walk that moved less than this did nothing: the next one aims a closer stance
+    tool_hand_pose: str | None = "closed"  # aim the front face of the hand model's box in this pose (None: gripper.press_contact_*)
+    start_from_measured_pose: bool = True  # the clip starts and ends at the pose the robot stands in (None of export.controller_default_q_mj)
+    sim: PressSimCfg = PressSimCfg()
 
 
 class RealConfig(_M):

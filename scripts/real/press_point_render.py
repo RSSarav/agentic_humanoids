@@ -1,88 +1,40 @@
 #!/usr/bin/env python3
-"""Video and still sheet of a press_point bench run (scripts/real/press_point_sim.py): the robot replayed from the
-sim's TRUE state log, with the button (red box, green dot = the point to press) and its table drawn in. The hands
-are drawn as the Inspire hand's bounding box (configs/real/inspire_hand_model.yaml) in place of the upstream model's
-Dex3 hands; the sim itself has the Dex3 geometry with the Inspire hand's mass.
+"""Video and still sheet of a press_point bench run (scripts/real/press_point_sim.py): the sim's own scene
+(<run>/sim/press_scene.xml: the robot with the Inspire-sized hand boxes, the solid button and the table) replayed from
+the sim's TRUE logs: robot state (state*.csv), where the button stood (result.json ``placement``) and how far its cap
+was pushed in (sim/press_scene.csv). Nothing is drawn on top: what is seen is what collided.
 
-Needs mujoco + EGL (the sim interpreter, AH_SIM_PY) and ffmpeg; the robot MJCF comes from AH_GR00T_WBC_DIR.
-Usage (planning machine, repo root):
+Each frame is two views side by side: the whole robot, and a close-up of the button from the side.
+
+Needs mujoco + EGL (the sim interpreter, AH_SIM_PY) and ffmpeg. Usage (planning machine, repo root):
   MUJOCO_GL=egl $AH_SIM_PY scripts/real/press_point_render.py runs/real/press_point/bench
-Output: <run>/video/<suite>_<k>.mp4 (--speed x real time), <run>/video/<suite>.png (per trial: start, half way to the
-touch, the touch, the end; trials that were not pressed are skipped).
+Output: <run>/video/<suite>_<k>.mp4 (--speed x real time, default 1), <run>/video/<suite>.png (per trial: start, half
+way to the touch, the touch, the deepest press; trials in which no press was played are skipped).
 Sample output:
-  heights_2: 412 frames -> runs/real/press_point/bench/video/heights_2.mp4
+  heights_2: 1094 frames -> runs/real/press_point/bench/video/heights_2.mp4
   sheet runs/real/press_point/bench/video/heights.png (5 trials)
 """
 from __future__ import annotations
 
 import argparse
 import json
-import os
 import subprocess
 import sys
 from pathlib import Path
 
 import numpy as np
 
-REPO = Path(__file__).resolve().parents[2]
-SCENE = "gear_sonic/data/robot_model/model_data/g1/scene_43dof.xml"
 
-
-def load_rows(path: Path, t0: float, t1: float) -> np.ndarray:
-    """Rows of a ``headless_sim.py --state-log`` CSV with ``t0 <= wall_s <= t1`` (38 columns; other rows dropped)."""
+def load_rows(path: Path, t0: float, t1: float, ncol: int) -> np.ndarray:
+    """Numeric rows of a sim CSV with ``t0 <= wall_s <= t1`` and ``ncol`` columns (text cells become nan)."""
     rows = []
     with open(path) as f:
-        next(f)
         for ln in f:
-            v = ln.split(",")
-            if len(v) == 38:
-                try:
-                    r = [float(x) for x in v]
-                except ValueError:
-                    continue
-                if t0 <= r[0] <= t1:
-                    rows.append(r)
-    return np.asarray(rows, float).reshape(-1, 38)
-
-
-def world_box(score: dict) -> dict:
-    """The scored scene (motion frame at the press) -> world: box centre / yaw, press point, table."""
-    o, yaw = np.asarray(score["frame"]["origin"], float), float(score["frame"]["yaw"])
-    c, s = np.cos(yaw), np.sin(yaw)
-    R = np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]])
-    sc = score["scene"]
-    return {"center": o + R @ np.asarray(sc["box_center"], float), "yaw": yaw + float(sc["box_yaw"]),
-            "extents": sc["box_extents"], "press": o + R @ np.asarray(sc["press_point"], float),
-            "table_z": o[2] + float(sc["table_z"]), "has_table": float(sc["table_z"]) > 0.05,
-            "table_edge": o + R @ np.array([float(sc["table_near_x"]), float(sc["box_center"][1]), float(sc["table_z"])])}  # fmt: skip
-
-
-def inspire_hands(m, pose: str | None = None):
-    """Hide the upstream model's Dex3 hand geoms and return a function that draws the Inspire hand instead: its
-    bounding box in the wrist-yaw frame for finger pose ``pose`` (default: ``sim.pose``) from
-    ``configs/real/inspire_hand_model.yaml`` (the right hand is the left one mirrored in y). A box, not the hand's
-    mesh: the repository has the hand's dimensions, not its geometry files."""
-    import mujoco
-    import yaml
-
-    hm = yaml.safe_load((REPO / "configs/real/inspire_hand_model.yaml").read_text())
-    p = hm["hands"]["left"]["poses"][pose or hm["sim"]["pose"]]
-    lo, hi = np.asarray(p["box_min_m"], float), np.asarray(p["box_max_m"], float)
-    for g in range(m.ngeom):
-        if "_hand_" in (mujoco.mj_id2name(m, mujoco.mjtObj.mjOBJ_BODY, m.geom_bodyid[g]) or ""):
-            m.geom_rgba[g, 3] = 0.0
-    wrists = {s: mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_BODY, f"{s}_wrist_yaw_link") for s in ("left", "right")}
-
-    def draw(scn, d) -> None:
-        for side, b in wrists.items():
-            c = 0.5 * (lo + hi) * np.array([1.0, 1.0 if side == "left" else -1.0, 1.0])
-            R = d.xmat[b].reshape(3, 3)
-            g = scn.geoms[scn.ngeom]
-            mujoco.mjv_initGeom(g, mujoco.mjtGeom.mjGEOM_BOX, 0.5 * (hi - lo), d.xpos[b] + R @ c, R.reshape(9),
-                                np.array([0.15, 0.15, 0.17, 1.0], np.float32))  # fmt: skip
-            scn.ngeom += 1
-
-    return draw
+            v = ln.rstrip("\n").split(",")
+            if len(v) != ncol or not v[0][:1].isdigit() or not t0 <= float(v[0]) <= t1:
+                continue
+            rows.append([float(x) if x.replace(".", "", 1).replace("-", "", 1).replace("e", "", 1).isdigit() else np.nan for x in v])
+    return np.asarray(rows, float).reshape(-1, ncol)
 
 
 def ffmpeg(args: list[str], data: bytes) -> None:
@@ -92,86 +44,79 @@ def ffmpeg(args: list[str], data: bytes) -> None:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("run_dir")
-    ap.add_argument("--speed", type=float, default=3.0)
+    ap.add_argument("--speed", type=float, default=1.0)
     ap.add_argument("--fps", type=int, default=25)
-    ap.add_argument("--size", default="640x480")
-    ap.add_argument("--scene", default=None, help=f"robot scene MJCF (default: $AH_GR00T_WBC_DIR/{SCENE})")
+    ap.add_argument("--size", default="640x480", help="size of each of the two views")
+    ap.add_argument("--only", default=None, help="comma-separated trial names, e.g. heights_2,table_0")
     a = ap.parse_args()
     import mujoco
 
-    sys.path.insert(0, str(REPO / "src"))
     run = Path(a.run_dir)
-    hosts = {}
-    he = REPO / "configs/real/hosts.env"
-    if he.exists():
-        hosts = dict(ln.split("=", 1) for ln in he.read_text().splitlines() if "=" in ln and not ln.lstrip().startswith("#"))
-    hosts.update({k: v for k, v in os.environ.items() if k.startswith("AH_")})
-    scene = a.scene or str(Path(hosts["AH_GR00T_WBC_DIR"].strip().strip('"')) / SCENE)
-    m = mujoco.MjModel.from_xml_path(scene)
+    m = mujoco.MjModel.from_xml_path(str(run / "sim" / "press_scene.xml"))
     d = mujoco.MjData(m)
     W, H = (int(v) for v in a.size.split("x"))
     m.vis.global_.offwidth, m.vis.global_.offheight = max(W, m.vis.global_.offwidth), max(H, m.vis.global_.offheight)
     ren = mujoco.Renderer(m, H, W)
-    hands = inspire_hands(m)
-    jn = [(mujoco.mj_id2name(m, mujoco.mjtObj.mjOBJ_JOINT, j), int(m.jnt_qposadr[j])) for j in range(m.njnt)]
-    qadr = [adr for n, adr in jn if adr >= 7 and "_hand_" not in n]  # the 29 body joints, as headless_sim.py logs them
-    cam = mujoco.MjvCamera()
-    cam.type = mujoco.mjtCamera.mjCAMERA_FREE
+    name_of = lambda j: mujoco.mj_id2name(m, mujoco.mjtObj.mjOBJ_JOINT, j)  # noqa: E731
+    qadr = [int(m.jnt_qposadr[j]) for j in range(m.njnt)
+            if m.jnt_qposadr[j] >= 7 and "_hand_" not in name_of(j) and not name_of(j).startswith("press_")]  # as headless_sim.py logs
+    cap = int(m.jnt_qposadr[mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_JOINT, "press_cap_slide")])
+    mocap = {n: int(m.body_mocapid[mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_BODY, f"press_{n}")]) for n in ("button", "table")}
+    wide, close = mujoco.MjvCamera(), mujoco.MjvCamera()
+    wide.type = close.type = mujoco.mjtCamera.mjCAMERA_FREE
     out = run / "video"
     out.mkdir(exist_ok=True)
 
-    def add(scn, typ, size, pos, mat, rgba) -> None:
-        g = scn.geoms[scn.ngeom]
-        mujoco.mjv_initGeom(g, typ, np.asarray(size, float), np.asarray(pos, float), np.asarray(mat, float).reshape(9),
-                            np.asarray(rgba, np.float32))  # fmt: skip
-        scn.ngeom += 1
-
-    def frame(row: np.ndarray, box: dict) -> np.ndarray:
+    def frame(row: np.ndarray, travel: float, place: dict) -> np.ndarray:
         d.qpos[:] = 0.0
         d.qpos[:7] = row[2:9]
         d.qpos[qadr] = row[9:38]
+        d.qpos[cap] = travel
+        for n, k in mocap.items():
+            p = place.get(n)
+            d.mocap_pos[k] = [1000.0, 0.0, 0.0] if not p else p["pos"]
+            y = 0.0 if not p else float(p.get("yaw", 0.0))
+            d.mocap_quat[k] = [np.cos(0.5 * y), 0.0, 0.0, np.sin(0.5 * y)]
         mujoco.mj_forward(m, d)
-        ren.update_scene(d, cam)
-        hands(ren.scene, d)
-        c, s = np.cos(box["yaw"]), np.sin(box["yaw"])
-        R = np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]])
-        add(ren.scene, mujoco.mjtGeom.mjGEOM_BOX, 0.5 * np.asarray(box["extents"]), box["center"], R, [0.85, 0.15, 0.15, 1.0])
-        add(ren.scene, mujoco.mjtGeom.mjGEOM_SPHERE, [0.012] * 3, box["press"], np.eye(3), [0.1, 0.9, 0.2, 1.0])
-        if box["has_table"]:
-            tc = box["table_edge"] + R @ np.array([0.30, 0.0, -0.02])
-            add(ren.scene, mujoco.mjtGeom.mjGEOM_BOX, [0.30, 0.40, 0.02], tc, R, [0.55, 0.42, 0.30, 1.0])
-        else:  # a post under a free-standing button, so its height reads in the picture
-            pc = np.array([box["center"][0], box["center"][1], 0.5 * (box["center"][2] - 0.5 * box["extents"][2])])
-            add(ren.scene, mujoco.mjtGeom.mjGEOM_BOX, [0.015, 0.015, pc[2]], pc, R, [0.6, 0.6, 0.6, 1.0])
-        return ren.render().copy()
+        views = []
+        for c in (wide, close):
+            ren.update_scene(d, c)
+            views.append(ren.render().copy())
+        return np.concatenate(views, 1)
 
+    only = None if a.only is None else set(a.only.split(","))
     sheets: dict[str, list[np.ndarray]] = {}
     for rj in sorted(run.glob("*/result.json")):
         rec = json.loads(rj.read_text())
-        sc = rec.get("score")
-        if not sc:
-            continue
+        sc, place = rec.get("score"), rec.get("placement")
         name = f"{rec['suite']}_{rec['k']}"
-        rows = load_rows(Path(rec["state_csv"]), rec["t_start_wall"], rec["t_end_wall"])
-        if len(rows) < 10:
-            print(f"{name}: no state rows, skipped")
+        if not sc or not place or (only is not None and name not in only):
             continue
-        box = world_box(sc)
-        mid = 0.5 * (rows[:, 2:5].mean(0) + box["press"])
-        yaw = float(sc["frame"]["yaw"])
-        cam.lookat[:] = [mid[0], mid[1], 0.85]
-        cam.distance, cam.elevation = 1.7 + 0.9 * float(np.linalg.norm(rows[0, 2:4] - box["press"][:2])), -15.0
-        # from behind the pressing hand's shoulder, so the button's near face (the green dot) is in view
-        cam.azimuth = float(np.degrees(yaw)) + (60.0 if sc.get("arm") != "left" else -60.0)
+        rows = load_rows(Path(rec["state_csv"]), rec["t_start_wall"], rec["t_end_wall"], 38)
+        press = load_rows(run / "sim" / "press_scene.csv", rec["t_start_wall"], rec["t_end_wall"], 15)
+        if len(rows) < 10 or len(press) < 10:
+            print(f"{name}: no log rows, skipped")
+            continue
+        travel = np.interp(rows[:, 0], press[:, 0], press[:, 2])
+        point, yaw = np.asarray(place["button"]["pos"], float), float(place["button"]["yaw"])
+        side = 1.0 if sc.get("arm") != "left" else -1.0
+        mid = 0.5 * (rows[:, 2:5].mean(0) + point)
+        wide.lookat[:] = [mid[0], mid[1], 0.85]
+        wide.distance, wide.elevation = 1.7 + 0.9 * float(np.linalg.norm(rows[0, 2:4] - point[:2])), -15.0
+        wide.azimuth = float(np.degrees(yaw)) + 60.0 * side  # from behind the pressing hand's shoulder
+        close.lookat[:] = point - 0.05 * np.array([np.cos(yaw), np.sin(yaw), 0.0])
+        close.distance, close.elevation, close.azimuth = 0.75, -8.0, float(np.degrees(yaw)) + 90.0 * side  # side on
         step = max(1, int(round(50.0 * a.speed / a.fps)))
-        frames = [frame(r, box) for r in rows[::step]]
-        ffmpeg(["-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{W}x{H}", "-r", str(a.fps), "-i", "-", "-pix_fmt", "yuv420p",
+        idx = range(0, len(rows), step)
+        frames = [frame(rows[i], travel[i], place) for i in idx]
+        ffmpeg(["-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{2 * W}x{H}", "-r", str(a.fps), "-i", "-", "-pix_fmt", "yuv420p",
                 "-vcodec", "libx264", "-crf", "26", str(out / f"{name}.mp4")], b"".join(f.tobytes() for f in frames))  # fmt: skip
         print(f"{name}: {len(frames)} frames -> {out / (name + '.mp4')}", flush=True)
-        t = rows[:, 0]
-        tt = rec["score"]["t_send_wall"] + float(sc["t_touch_s"]) if sc.get("t_touch_s") is not None else t[-1]
-        picks = [t[0], 0.5 * (rec["score"]["t_send_wall"] + tt), tt, t[-1]]
-        sheets.setdefault(rec["suite"], []).append(np.concatenate([frame(rows[int(np.argmin(abs(t - x)))], box) for x in picks], 1))
+        t, con = rows[:, 0], sc.get("contact") or {}
+        tt = sc["t_send_wall"] + float(con["t_touch_s"]) if con.get("t_touch_s") is not None else t[-1]
+        deep = t[int(np.argmax(travel))] if travel.max() > 1e-4 else t[-1]
+        picks = [int(np.argmin(abs(t - x))) for x in (t[0], 0.5 * (sc["t_send_wall"] + tt), tt, deep)]
+        sheets.setdefault(rec["suite"], []).append(np.concatenate([frame(rows[i], travel[i], place) for i in picks], 1))
     for suite, strips in sheets.items():
         img = np.concatenate(strips, 0)
         ffmpeg(["-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{img.shape[1]}x{img.shape[0]}", "-i", "-", "-frames:v", "1",

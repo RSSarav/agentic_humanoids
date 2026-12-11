@@ -1,25 +1,29 @@
 #!/usr/bin/env python3
 """press_point bench: the scripted press-what-the-camera-sees skill (real.press_point) in MuJoCo with the real deploy
-binary, called through API-2 (``execute_skill(SkillRequest(skill_id="press_point"), runtime)``) and scored from the
-simulator's TRUE state against the button (real.touch_eval).
+binary, called through API-2 (``execute_skill(SkillRequest(skill_id="press_point"), runtime)``) against a SOLID button:
+a spring-loaded cap on a housing, optionally on a table, and hands that are boxes of the Inspire hand's size
+(real.press_sim, scripts/real/sim/press_scene.py). A press is scored from the sim's contacts.
 
 One sim session for all trials (the robot stands free, deploy in --input-type zmq_manager: scripts/real/touch_sim.py).
-Per trial a button is placed relative to the robot's stance and then stays fixed in the world. The skill's runtime here:
+Per trial the button is placed relative to the robot's stance and then stays fixed in the world. The skill's runtime here:
   observe   the head camera's view of the button from the true pose: pixel + depth (real.press_point.observe_point; a
             point outside the image is not seen), with the trial's pixel / depth noise; joints and IMU as the robot reads them
   walk      scripts/real/robot/sonic_planner.py walk (closed-loop leg odometry, as on the robot)
-  play      scripts/real/robot/stream_motion.py --manager with the reach servo, then the score of the true trajectory
+  play      scripts/real/robot/stream_motion.py --manager with the reach servo, then the contact score
 The skill is not told where the robot is or how far it walked: every look is a new camera observation.
+
+Per trial: PRESSED = the cap travelled press_point.sim.pressed_fraction of its stroke; hand-centre err = the centre of
+the pressing hand's front face to the point when it first met the cap; other contacts = anything else that met the cap,
+the housing or the table. result.json keeps the old geometric score of the planned tool path as ``planned_path``.
 
 Usage (planning machine, repo root; GPU + sim stack as scripts/real/touch_sim.py, configs/real/hosts.env):
   $AH_PY scripts/real/press_point_sim.py --suites heights,lateral,distance --out runs/real/press_point/bench
 Suites: configs/real/press_point_bench.yaml. --set key.sub=value overrides configs/real/g1_real.yaml.
 Output: <out>/<suite>_<k>/{press_point.json, result.json, look<i>/, walk<i>/}, <out>/summary.json, <out>/sim/.
 Sample output:
-  heights 2 (0.33, -0.15, 0.94): PRESSED valid  tool err 0.011 m  depth 0.021 m  walks 0  right hand
-  distance 3 (0.80, 0.00, 0.82): PRESSED valid  tool err 0.014 m  depth 0.019 m  walks 1  right hand
-  refuse 1 (0.33, -0.15, 1.20): not pressed (PERCEPTION_FAILED: look 0: the point is not in the camera's view)
-  summary heights: 5 trials, 5 pressed, 5 valid; tool-centre error mean 0.012 max 0.018 m
+  heights 2 (0.41, -0.15, 0.94): PRESSED  hand-centre err 0.011 m  travel 15.2 mm  peak 9.8 N  walks 0  right hand
+  refuse 1 (0.41, -0.15, 1.20): not pressed (PERCEPTION_FAILED: look 0: the point is not in the camera's view)
+  summary heights: 5 trials, 5 played, 5 pressed (cap travelled), 5 with no other contact; hand-centre error mean 0.012 max 0.018 m
 """
 from __future__ import annotations
 
@@ -43,7 +47,8 @@ from touch_sim import Session, boot_reference, overrides, trace  # noqa: E402
 
 from agentic_humanoids.frames import Pose  # noqa: E402
 from agentic_humanoids.real.config import load_real_config, parse_env_file  # noqa: E402
-from agentic_humanoids.real.press_point import button_geometry, observe_point, register_press_point  # noqa: E402
+from agentic_humanoids.real.press_point import button_geometry, observe_point, register_press_point, skill_config  # noqa: E402
+from agentic_humanoids.real.press_sim import load_press_log, placement, scene_spec, score_press  # noqa: E402
 from agentic_humanoids.real.touch_bench import load_state, rebase_scene  # noqa: E402
 from agentic_humanoids.real.touch_eval import TouchScene, evaluate_trajectory, motion_frame, to_motion_frame  # noqa: E402
 from agentic_humanoids.schemas import SkillRequest  # noqa: E402
@@ -66,6 +71,16 @@ class SimRuntime:
         self.point_world = o + np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]]) @ np.asarray(spec["point"], float)
         self.looks: list[dict] = []
         self.score: dict | None = None
+        # the solid button (and table) of this trial: placed in the sim's world, fixed from here on
+        self.place = placement(self.frame0, spec["point"], cfg, 0.0, spec.get("table_z"), spec.get("table_edge_dx_m"))
+        pf = Path(str(ses.press_spec) + ".place")
+        Path(str(pf) + ".done").unlink(missing_ok=True)
+        pf.write_text(json.dumps(self.place))
+        t_end = time.time() + 10.0
+        while pf.exists():
+            if time.time() > t_end:
+                raise RuntimeError("the sim did not place the button (headless_sim.py --press-scene not running?)")
+            time.sleep(0.05)
 
     def _frame(self) -> tuple[dict, tuple]:
         st = self.ses.now_state()
@@ -101,19 +116,20 @@ class SimRuntime:
         t_send = time.time()
         ses.tool("stream_motion.py", str(reference_dir / cfg.export.motion_name), "--manager", *sv, timeout=60.0 + dur)
         time.sleep(max(0.0, dur + 2.0 - (time.time() - t_send)))
-        s = load_state(ses.state, t_send - 0.5, time.time())
-        res = evaluate_trajectory(s["wall"] - t_send, s["q"], s["root_pos"], s["root_quat"], frame, scene, cfg, side=side)
+        t_done = time.time()
+        s = load_state(ses.state, t_send - 0.5, t_done)
+        res = evaluate_trajectory(s["wall"] - t_send, s["q"], s["root_pos"], s["root_quat"], frame, scene, skill_config(cfg), side=side)
+        phys = score_press(load_press_log(ses.press_log, t_send - 0.5, t_done), side, self.place["button"], cfg, t_send)
         pel = to_motion_frame(s["root_pos"], *frame)
-        c = res.get("tool_center_err_face_m")
-        self.score = {**res, "scene": scene.to_dict(), "arm": side, "t_send_wall": round(t_send, 3), "duration_s": dur,
+        self.score = {"contact": phys, "planned_path": res, "scene": scene.to_dict(), "arm": side, "t_send_wall": round(t_send, 3), "duration_s": dur,
                       "frame": {"origin": np.round(frame[0], 4).tolist(), "yaw": round(float(frame[1]), 5)},
                       "pelvis_max_shift_m": round(float(np.linalg.norm(pel[:, :2] - pelvis_xy, axis=1).max()), 4),
                       "min_pelvis_z_m": round(float(s["root_pos"][:, 2].min()), 4), "fell": bool(s["root_pos"][:, 2].min() < 0.5),
                       "trace": trace(s, t_send, frame, cfg, side)}  # fmt: skip
         ses.tool("sonic_planner.py", "idle")
-        return {"metrics": {"touched": bool(res["touched"]), "valid": bool(res["valid"]), "fell": self.score["fell"],
-                            "n_collisions": float(len(res["collisions"])), "press_depth_m": res.get("press_depth_m"),
-                            "tool_center_err_m": None if c is None else round(float(np.linalg.norm(c)), 4)}}  # fmt: skip
+        return {"metrics": {"touched": phys["touched"], "valid": phys["valid"], "pressed": phys["pressed"], "fell": self.score["fell"],
+                            "n_collisions": float(len(phys["collisions"])), "travel_max_m": phys["travel_max_m"],
+                            "peak_force_n": phys["peak_force_n"], "tool_center_err_m": phys["err_m"]}}  # fmt: skip
 
 
 def _duration(mdir: Path) -> float:
@@ -128,11 +144,12 @@ def line(rec: dict) -> str:
         e = rec.get("error") or {}
         return f"{head} not pressed ({e.get('code')}: {str(e.get('message'))[:150]})"
     m = rec["metrics"]
-    what = "valid" if m.get("valid") else ("INVALID" if m.get("touched") else "NO TOUCH")
+    what = ("PRESSED" if m.get("pressed") else "TOUCHED, NOT PRESSED" if m.get("touched") else "NO TOUCH") + (
+        "" if m.get("valid") or not m.get("touched") else " (something else touched first)")
     err = "-" if m.get("tool_center_err_m") is None else f"{m['tool_center_err_m']:.3f} m"
-    dep = "-" if m.get("press_depth_m") is None else f"{m['press_depth_m']:.3f} m"
-    return (f"{head} PRESSED {what}  tool err {err}  depth {dep}  walks {int(m['n_walks'])}  {rec.get('arm')} hand"
-            + ("  FELL" if m.get("fell") else "") + (f"  collisions {int(m['n_collisions'])}" if m.get("n_collisions") else ""))
+    return (f"{head} {what}  hand-centre err {err}  travel {1000 * m.get('travel_max_m', 0.0):.1f} mm  peak {m.get('peak_force_n', 0.0):.1f} N"
+            f"  walks {int(m['n_walks'])}  {rec.get('arm')} hand" + ("  FELL" if m.get("fell") else "")
+            + (f"  other contacts {int(m['n_collisions'])}" if m.get("n_collisions") else ""))
 
 
 def summarize(results: list[dict]) -> dict:
@@ -141,9 +158,11 @@ def summarize(results: list[dict]) -> dict:
     out: dict = {}
     for name in dict.fromkeys(r["suite"] for r in results):
         rs = [r for r in results if r["suite"] == name]
-        pressed = [r for r in rs if r["status"] == "SUCCEEDED"]
+        pressed = [r for r in rs if r["status"] == "SUCCEEDED"]  # the skill played a press
         errs = [r["metrics"]["tool_center_err_m"] for r in pressed if r["metrics"].get("tool_center_err_m") is not None]
-        out[name] = {"n": len(rs), "pressed": len(pressed), "touched": sum(bool(r["metrics"].get("touched")) for r in pressed),
+        out[name] = {"n": len(rs), "played": len(pressed), "pressed": sum(bool(r["metrics"].get("pressed")) for r in pressed),
+                     "clean": sum(bool(r["metrics"].get("pressed")) and bool(r["metrics"].get("valid")) and not r["metrics"].get("n_collisions") for r in pressed),
+                     "touched": sum(bool(r["metrics"].get("touched")) for r in pressed),
                      "valid": sum(bool(r["metrics"].get("valid")) for r in pressed), "fell": sum(bool(r["metrics"].get("fell")) for r in pressed),
                      "walks": sum(int(r["metrics"]["n_walks"]) for r in pressed),
                      "tool_center_err_m": None if not errs else {"mean": round(float(np.mean(errs)), 4), "max": round(float(np.max(errs)), 4)},
@@ -184,7 +203,10 @@ def main() -> int:
     hm = logs / "hand_mass.json"
     subprocess.run([hosts["AH_PY"], "-m", "agentic_humanoids.real.hand_model", "--sim-payload", str(hm)], check=True,
                    env={**os.environ, "PYTHONPATH": str(REPO / "src")})  # fmt: skip
-    ses = Session(hosts, logs, boot_reference(cfg, writer, out / "boot"), f"--hand-mass {hm}" if hm.exists() else "")
+    ps = logs / "press_scene.json"  # the solid button, table and hand boxes (real.press_sim, sim/press_scene.py)
+    ps.write_text(json.dumps(scene_spec(cfg), indent=1))
+    Session.press_spec, Session.press_log = ps, logs / "press_scene.csv"
+    ses = Session(hosts, logs, boot_reference(cfg, writer, out / "boot"), (f"--hand-mass {hm} " if hm.exists() else "") + f"--press-scene {ps}")
     print(f"press_point_sim: {len(trials)} trials, GPU {ses.gpu}, port {ses.port}, logs {logs}", flush=True)
     rng, results = np.random.default_rng(a.seed), []
 
@@ -207,7 +229,7 @@ def main() -> int:
                 pp = (res.provenance.extra or {}).get("press_point", {}) if res.provenance else {}
                 rec.update(status=res.status.value, error=None if res.error is None else {"code": res.error.code.value, "message": res.error.message},
                            metrics=res.metrics, arm=pp.get("arm"), looks=pp.get("looks"), walks=pp.get("walks"),
-                           true_looks=rt.looks, score=rt.score, point_world=np.round(rt.point_world, 4).tolist())  # fmt: skip
+                           true_looks=rt.looks, score=rt.score, point_world=np.round(rt.point_world, 4).tolist(), placement=rt.place)  # fmt: skip
             except (RuntimeError, subprocess.TimeoutExpired) as e:  # sim stalled / tool hung / robot down
                 rec.update(status="ERROR", error={"code": "BENCH_ERROR", "message": str(e)}, metrics={})
                 print(f"press_point_sim: {suite} {k}: {e}; restarting the sim session", flush=True)
@@ -228,8 +250,9 @@ def main() -> int:
     (out / "summary.json").write_text(json.dumps(summ, indent=1))
     for name, s in summ.items():
         e = s["tool_center_err_m"] or {}
-        print(f"summary {name}: {s['n']} trials, {s['pressed']} pressed, {s['valid']} valid; tool-centre error mean "
-              f"{e.get('mean')} max {e.get('max')} m" + (f"; not pressed {s['not_pressed']}" if s["not_pressed"] else ""), flush=True)
+        print(f"summary {name}: {s['n']} trials, {s['played']} played, {s['pressed']} pressed (cap travelled), {s['clean']} with no "
+              f"other contact; hand-centre error mean {e.get('mean')} max {e.get('max')} m"
+              + (f"; not played {s['not_pressed']}" if s["not_pressed"] else ""), flush=True)
     return 0
 
 

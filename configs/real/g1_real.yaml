@@ -562,3 +562,32 @@ press_point:
   min_depth_m: 0.15
   max_depth_m: 3.0
   image_margin_px: 8.0
+  # How the press ends: press_depth_m past the face (executor.press_depth_m is 0.02) and held there for dwell_s
+  # (executor.approach.dwell_s is 0: the clip turns back the moment it arrives). Sim with a solid sprung button,
+  # 2026-12-10, 0.02 m and no dwell: the hand met the cap in 15 of 16 presses but pushed it only 3-12 mm of 15.
+  press_depth_m: 0.03
+  dwell_s: 0.6
+  min_hand_x_m: 0.20         # a hand target closer to the stance than this is refused: the arm has no room, and the
+                             # walker cannot step back (sim: a point 0.27 m ahead was "planned" and missed by 15 cm)
+  walk_stall_m: 0.02         # a walk that moved less than this did nothing (SONIC ignores some short walks): the next
+                             # walk aims the next closer stance of walk_goal_x_m
+  # The tool the planner aims and the bench scores: the front face of the Inspire hand's box in this finger pose
+  # (configs/real/inspire_hand_model.yaml, from Unitree's URDF: 0.206 m from the wrist-yaw link when closed).
+  # gripper.press_contact_offset_m (0.09 m ahead of the rubber-hand origin = 0.13 m from the wrist, "approximate") is
+  # 7 cm shorter. null: use gripper.press_contact_offset_m / press_contact_side_m as they are.
+  tool_hand_pose: closed
+  # The clip starts and ends at the pose the robot stands in when it is planned, not at export.controller_default_q_mj.
+  # Under the walking planner (WALK=1) the robot idles with its elbows at 1.14 rad, the default pose has 0.6: in the sim
+  # (2026-12-10) the tracker crossed that in 0.1 s when the clip started (elbows 9 rad/s, knees 3 rad/s).
+  start_from_measured_pose: true
+  sim:   # the solid button of the sim bench (real.press_sim); all assumed, no real button was measured
+    cap_m: 0.02              # cap plate thickness
+    travel_m: 0.015          # stroke
+    stiffness_n_m: 300.0     # 1 N at rest (preload), 5.5 N at the end of the stroke
+    preload_n: 1.0
+    damping_ns_m: 3.0
+    cap_mass_kg: 0.05
+    pressed_fraction: 0.6    # of the stroke = pressed
+    table_thickness_m: 0.03
+    hand_pose: closed        # the hand box that collides in the sim
+    contact_min_n: 0.5

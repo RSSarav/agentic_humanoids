@@ -42,7 +42,7 @@ from agentic_humanoids.real.config import RealConfig
 from agentic_humanoids.schemas import ExecutionResult, Provenance, SkillRequest, Timings
 
 __all__ = ["PointObservation", "PressPointRuntime", "camera_xyz", "observe_point", "synthetic_observation", "locate",
-           "button_geometry", "skill_config", "plan_point", "walk_goal", "press_point", "to_result", "register_press_point",
+           "button_geometry", "hand_tool", "skill_config", "plan_point", "walk_goal", "press_point", "to_result", "register_press_point",
            "plan_press_point_step"]  # fmt: skip
 
 _D435_K = ((607.1, 0.0, 323.7), (0.0, 607.6, 241.0), (0.0, 0.0, 1.0))  # the lab head camera's colour intrinsics
@@ -197,21 +197,61 @@ def button_geometry(point: Any, cfg: RealConfig, yaw_rad: float = 0.0, table_z: 
             "yaw_rad": y, "top_z": float(p[2] + 0.5 * ext[2]), "table_z": tz, "object_id": "point", "table_edge_x": edge}  # fmt: skip
 
 
-def skill_config(cfg: RealConfig) -> RealConfig:
-    """``cfg`` as this skill plans with it: the straight approach and the reach servo switched as
-    ``press_point.approach`` / ``.servo`` say, and the servo's hold distances ``press_point.standoff_m`` / ``.near_m``.
+def hand_tool(cfg: RealConfig) -> dict[str, Any] | None:
+    """The press tool taken from the hand model (``press_point.tool_hand_pose``; None when that is null): the front
+    face of the right hand's box in that pose, as ``press_contact_offset_m`` (ahead of the rubber-hand origin),
+    ``press_contact_side_m`` ([left, up] of the hand's axis) and ``fist_half_size_m`` ([y, z] half size of the face).
 
     Example:
         >>> from agentic_humanoids.real.config import load_real_config
-        >>> c = skill_config(load_real_config()).executor
-        >>> c.approach.enabled, c.servo.enabled, c.approach.standoff_m, c.servo.near_m
+        >>> hand_tool(load_real_config())
+        {'press_contact_offset_m': 0.1645, 'press_contact_side_m': [0.0249, 0.0031], 'fist_half_size_m': [0.025, 0.0356]}
+    """
+    from agentic_humanoids.adapter.fk import RUBBER_HAND_OFFSET
+    from agentic_humanoids.real.hand_model import load_hand_model
+
+    pose = cfg.press_point.tool_hand_pose
+    if pose is None:
+        return None
+    h = load_hand_model().hands["right"].poses[pose]
+    lo, hi, o = np.asarray(h.box_min_m, float), np.asarray(h.box_max_m, float), RUBBER_HAND_OFFSET["right"]
+    c = 0.5 * (lo + hi) - o
+    return {"press_contact_offset_m": round(float(hi[0] - o[0]), 4), "press_contact_side_m": [round(float(c[1]), 4), round(float(c[2]), 4)],
+            "fist_half_size_m": [round(float(0.5 * (hi[1] - lo[1])), 4), round(float(0.5 * (hi[2] - lo[2])), 4)]}  # fmt: skip
+
+
+def skill_config(cfg: RealConfig, q_start: Any = None) -> RealConfig:
+    """``cfg`` as this skill plans with it: the straight approach and the reach servo switched as
+    ``press_point.approach`` / ``.servo`` say, the servo's hold distances ``press_point.standoff_m`` / ``.near_m``, the
+    tool of :func:`hand_tool`, and (``q_start``: the robot's 29 joint angles now, ``press_point.start_from_measured_pose``)
+    the clip's first and last pose.
+
+    Example:
+        >>> from agentic_humanoids.real.config import load_real_config
+        >>> c = skill_config(load_real_config(), q_start=np.full(29, 0.1))
+        >>> c.executor.approach.enabled, c.executor.servo.enabled, c.executor.approach.standoff_m, c.executor.servo.near_m
         (True, True, 0.1, 0.06)
+        >>> c.gripper.press_contact_offset_m, c.export.controller_default_q_mj[:2], c.executor.press_depth_m, c.executor.approach.dwell_s
+        (0.1645, [0.1, 0.1], 0.03, 0.6)
     """
     ex, pc = cfg.executor, cfg.press_point
     ap = {"enabled": bool(pc.approach)} | ({} if pc.standoff_m is None else {"standoff_m": float(pc.standoff_m)})
     sv = {"enabled": bool(pc.servo and pc.approach)} | ({} if pc.near_m is None else {"near_m": float(pc.near_m)})
-    return cfg.model_copy(update={"executor": ex.model_copy(update={
-        "approach": ex.approach.model_copy(update=ap), "servo": ex.servo.model_copy(update=sv)})})  # fmt: skip
+    if pc.dwell_s is not None:
+        ap["dwell_s"] = float(pc.dwell_s)
+    exu = {"approach": ex.approach.model_copy(update=ap), "servo": ex.servo.model_copy(update=sv)}
+    if pc.press_depth_m is not None:
+        exu["press_depth_m"] = float(pc.press_depth_m)
+    up: dict[str, Any] = {"executor": ex.model_copy(update=exu)}
+    tool = hand_tool(cfg)
+    if tool is not None:
+        up["gripper"] = cfg.gripper.model_copy(update={k: tool[k] for k in ("press_contact_offset_m", "press_contact_side_m")})
+        up["touch"] = cfg.touch.model_copy(update={"fist_half_size_m": tool["fist_half_size_m"]})
+    if q_start is not None and pc.start_from_measured_pose:
+        q0 = np.asarray(q_start, float).copy()
+        q0[13:15] = 0.0  # waist roll / pitch: the adapter's contract wants exactly zero (the robot reads < 0.01 rad there)
+        up["export"] = cfg.export.model_copy(update={"controller_default_q_mj": [round(float(v), 5) for v in q0]})
+    return cfg.model_copy(update=up)
 
 
 def plan_point(obs: PointObservation, cfg: RealConfig, step_dir: str | Path, writer: Any = None, yaw_rad: float = 0.0,
@@ -230,7 +270,9 @@ def plan_point(obs: PointObservation, cfg: RealConfig, step_dir: str | Path, wri
     from agentic_humanoids.real.executor import plan_press
     from agentic_humanoids.real.runtime import press_reachability
 
-    cfg = skill_config(cfg)
+    from agentic_humanoids.real.encoder_offsets import corrected
+
+    cfg = skill_config(cfg, q_start=corrected(np.asarray(obs.q29, float), cfg))
     loc = locate(obs, cfg)
     geo = button_geometry(loc["point"], cfg, yaw_rad, table_z, table_edge_dx)
     reach = press_reachability(geo["hand_target"], cfg)
@@ -239,6 +281,9 @@ def plan_point(obs: PointObservation, cfg: RealConfig, step_dir: str | Path, wri
                            "hand_target": np.round(geo["hand_target"], 4).tolist(), "geo": geo,
                            "pelvis_xy_from_feet_m": loc["pelvis_xy_from_feet_m"],
                            "reach": {k: reach.get(k) for k in ("reachable", "reason", "margin_m")}}  # fmt: skip
+    if geo["hand_target"][0] * np.cos(yaw_rad) + geo["hand_target"][1] * np.sin(yaw_rad) < cfg.press_point.min_hand_x_m:
+        return out | {"status": "REFUSED", "too_close": True, "reason": f"the point is too close: the hand would be "
+                      f"{geo['hand_target'][0]:.2f} m from the stance (< {cfg.press_point.min_hand_x_m:.2f} m)"}  # fmt: skip
     m = reach.get("margin_m")
     need = cfg.press_point.min_reach_margin_m if min_margin_m is None else float(min_margin_m)
     if isinstance(m, (int, float)):
@@ -294,6 +339,7 @@ def press_point(runtime: PressPointRuntime, cfg: RealConfig, out_dir: str | Path
         (out_dir / "press_point.json").write_text(json.dumps(rec, indent=1, default=_json))
         return rec
 
+    stalled = 0
     for k in range(pc.max_walks + 1):
         obs = runtime.observe()
         if obs is None:
@@ -301,8 +347,8 @@ def press_point(runtime: PressPointRuntime, cfg: RealConfig, out_dir: str | Path
         p = plan_point(obs, cfg, out_dir / f"look{k}", writer, yaw_rad, table_z, table_edge_dx, f"{request_id}-{k}", seed)
         wcfg = load_walk_config(list(cfg.walk.overrides) + list(pc.walk_overrides))
         goal = wp = None
-        if p["status"] in ("UNREACHABLE", "REFUSED") and k < pc.max_walks:
-            goal = walk_goal(p, cfg, wcfg, out_dir / f"walk{k}" / "goal", yaw_rad, table_z, table_edge_dx)
+        if p["status"] in ("UNREACHABLE", "REFUSED") and k < pc.max_walks and not p.get("too_close"):
+            goal = walk_goal(p, cfg, wcfg, out_dir / f"walk{k}" / "goal", yaw_rad, table_z, table_edge_dx, skip=stalled)
             wp = None if goal is None else plan_walk(p["hand_target"], wcfg.model_copy(update={"goal_xy_m": goal}))
         rec["looks"].append({key: p.get(key) for key in ("status", "reason", "point", "pixel", "depth_m", "hand_target",
                                                          "reach", "arm", "duration_s", "pelvis_xy_from_feet_m")})  # fmt: skip
@@ -316,6 +362,8 @@ def press_point(runtime: PressPointRuntime, cfg: RealConfig, out_dir: str | Path
             return done()
         if p["status"] == "FAILED":
             return done("GENERATION_FAILED", p["reason"])
+        if p.get("too_close"):
+            return done("TARGET_UNREACHABLE", f"{p['reason']} after {len(rec['walks'])} walk(s); the robot cannot step back")
         if k == pc.max_walks:
             return done("TARGET_UNREACHABLE", f"{p['reason']} after {len(rec['walks'])} walk(s)")
         step = out_dir / f"walk{k}"
@@ -328,18 +376,21 @@ def press_point(runtime: PressPointRuntime, cfg: RealConfig, out_dir: str | Path
         step.mkdir(parents=True, exist_ok=True)
         (step / "walk.json").write_text(json.dumps(wp, indent=1, default=float))
         rec["walks"].append({"commanded_m": wp["displacement_m"], "why": p["reason"], **(runtime.walk(wp, step) or {})})
+        moved = rec["walks"][-1].get("measured_m")
+        if moved is not None and float(np.linalg.norm(moved)) < pc.walk_stall_m:
+            stalled += 1  # the walker ignored it: ask for more next time
     return done("INTERNAL", "unreachable code")
 
 
 def walk_goal(look: dict[str, Any], cfg: RealConfig, walk_cfg: Any, scratch: str | Path, yaw_rad: float = 0.0,
-              table_z: float | None = None, table_edge_dx: float | None = None) -> list[float] | None:  # fmt: skip
+              table_z: float | None = None, table_edge_dx: float | None = None, skip: int = 0) -> list[float] | None:  # fmt: skip
     """Where a walk should bring the hand target of ``look`` (a :func:`plan_point` result) so that the point can be
     pressed from there: the first ``press_point.walk_goal_x_m`` (with the walk config's goal y) at which a dry plan of
     the point, as it will be seen after the walk, succeeds. The list starts with the farthest stance: SONIC's planner
     walks in whole steps and ends a short walk up to one step (0.12-0.15 m in the sim) past its target, which from the
     far edge of the reach is still in reach. Stances closer than the walk's ``min_distance_m`` are skipped (the robot
-    is there, and cannot press). None = it cannot be pressed from any of them (too high, too low), so there is no
-    reason to walk.
+    is there, and cannot press), and so are the first ``skip`` stances (walks toward them did not move the robot).
+    None = it cannot be pressed from any of them (too high, too low), so there is no reason to walk.
 
     Example (needs the bank ``runs/motiongen/bank/dc_real_v1``)::
 
@@ -349,7 +400,7 @@ def walk_goal(look: dict[str, Any], cfg: RealConfig, walk_cfg: Any, scratch: str
 
     c = skill_config(cfg)
     ht, pt = np.asarray(look["hand_target"], float), np.asarray(look["point"], float)
-    for i, gx in enumerate(cfg.press_point.walk_goal_x_m):
+    for i, gx in enumerate(cfg.press_point.walk_goal_x_m[skip:]):
         d = np.array([ht[0] - float(gx), ht[1] - float(walk_cfg.goal_xy_m[1]) if walk_cfg.lateral else 0.0, 0.0])
         if float(np.linalg.norm(d)) < walk_cfg.min_distance_m:
             continue  # the robot stands there already, and the point is not pressable from here
