@@ -176,6 +176,8 @@ class MonitorExtraCfg(AHModel):
     """
 
     confirm_samples: int = Field(default=2, ge=1)
+    read_timeout_s: float = Field(default=0.5, gt=0.0)
+    max_state_age_s: float = Field(default=0.5, gt=0.0)
     tracking_window_s: float = Field(default=0.3, ge=0.0)
     tracking_joints: Literal["all", "arms_waist", "legs"] = "arms_waist"
 

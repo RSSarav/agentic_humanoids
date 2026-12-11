@@ -11,6 +11,7 @@
   (``orchestrator.walk.plan_walk``; ``source="sonic_planner"``).
 * :meth:`~DreamControlGenerator.ik_correct` (R4 HERO) -- inside the window ``hero.pass_m <= |error| < hero.ik_max_m``:
   the arm-only IK motion of :mod:`.ik` (Inspire palm point moved by ``-shift_gain * error``), exported like the rest.
+  ``error`` = measured palm - intended palm GOAL (target + shift - approach x standoff), not palm - object.
   Outside it the result is a refused motion naming what to do instead (``regenerate`` / nothing to correct).
 
 Failures never raise: a motion that could not be generated or exported comes back with ``checks.ok = False`` and the
@@ -220,13 +221,38 @@ class DreamControlGenerator:
 
     # ------------------------------------------------------------------------------------------------ R4 HERO
     async def ik_correct(self, error_rb: Vec3, hand: Hand, base: GeneratedMotion | None = None,
-                         state: RobotStateObs | None = None) -> GeneratedMotion:  # fmt: skip
+                         state: RobotStateObs | None = None, palm_rb: Vec3 | None = None) -> GeneratedMotion:  # fmt: skip
         """IK goal-shifted correction inside the HERO window (module docstring); never raises.
 
-        Example: see the module docstring.
+        ``error_rb`` is the HERO error against the intended PALM GOAL (``palm - (target + shift - approach x standoff)``,
+        what C2 measures), never against the object point: a palm parked correctly at the standoff has zero error.
+        With ``palm_rb`` (measured palm by FK) and a ``base`` reach whose ``meta.json`` has ``palm_goal_rb``, the error
+        is recomputed as ``palm_rb - palm_goal_rb`` (review fix: one reference point for the error and the standoff).
+
+        Example: see the module docstring, and (a measured palm exactly at the reach's palm goal):
+            >>> import asyncio, json, tempfile
+            >>> from pathlib import Path
+            >>> from agentic_humanoids.motiongen.api import LoadedModels
+            >>> from agentic_humanoids.motiongen.generators.fake import FakeGenerator
+            >>> from agentic_humanoids.taskloop.motion.backends import InprocBackend
+            >>> d = tempfile.mkdtemp()
+            >>> g = DreamControlGenerator(backend=InprocBackend(LoadedModels(engine=None, generators={"dreamcontrol": FakeGenerator()}),
+            ...                           cfg={"generation": {"out_dir": d}}), out_dir=d, run_tag="t")
+            >>> r = asyncio.run(g.generate(DCMotionSpec(text="reach the cup", kind="reach", target_rb=(0.45, -0.15, 0.85),
+            ...                                         hand="right", standoff_m=0.06)))
+            >>> goal = json.loads(Path(r.meta_path).read_text())["palm_goal_rb"]
+            >>> c = asyncio.run(g.ik_correct((0.0, 0.0, 0.06), "right", base=r, palm_rb=tuple(goal))); c.checks.messages[0][:40]
+            'error 0.000 m < hero.pass_m 0.02: nothin'
         """
         from agentic_humanoids.taskloop.motion.ik import ik_correction_motion
 
+        if palm_rb is not None and base is not None and base.meta_path:
+            try:
+                goal = json.loads(Path(base.meta_path).read_text()).get("palm_goal_rb")
+            except (OSError, ValueError):
+                goal = None
+            if goal is not None:
+                error_rb = tuple(float(p) - float(q) for p, q in zip(palm_rb, goal))  # type: ignore[assignment]
         mid = self._next_id("ik")
         self.calls.append({"tool": "ik_correct", "motion_id": mid, "error_rb": tuple(error_rb), "hand": hand})
         norm = math.sqrt(sum(float(x) ** 2 for x in error_rb))

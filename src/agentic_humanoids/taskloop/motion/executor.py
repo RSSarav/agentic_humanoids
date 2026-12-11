@@ -6,13 +6,16 @@ SONIC streaming over the run's RobotLink, with the R8 monitors and a soft stop o
 1. **Refusals without a card**: export checks failed (``motion.ok`` false: joint limits / speed / balance are a hard
    refusal); the reference folder changed since it was checked (sha256 digest in ``meta.json``); the motion does not
    start at the pose the controller holds (:class:`~.export.PoseTracker`, ``export.start_match_rad``: a jump would be
-   commanded -- regenerate).
+   commanded -- regenerate); no R8 runtime monitor (none passed and no ``reader`` to build a :class:`~.monitor.SonicMonitor`
+   from), or no ``reference_q.npz`` for the tracking monitor (never streamed unwatched).
 2. **Approval card, always asked**: ``ApprovalGate.ask_async(..., details={"moves_robot": True, ...}, always=True)``:
    shown even with approval mode off and never auto-approved (``real.approval``'s one rule). The card carries the
    text, target / palm goal / standoff, duration, checks, the generation host and the monitor thresholds. A rejection
    returns ``stop="rejected"`` with the user's note.
 3. The controller runs in walk mode (``--input-type zmq_manager``), else ``stop="error"``, nothing sent.
-4. Copy the folder to the robot (verified), then ``stream_motion.py --manager`` (or ``sonic_planner.py walk``).
+4. Copy the folder to the robot (verified), then ``stream_motion.py --manager`` (or ``sonic_planner.py walk``). If
+   ``stream_motion.py`` fails (non-zero rc, timeout, dropped ssh) the controller may already be playing the frames it
+   got: soft stop, ``streamed=True`` (state unknown, treated as moved), ``stop="error"``.
 5. Monitors (R8) at ``monitors.poll_hz`` until the motion's end + ``stream.end_margin_s``; a breach -> :meth:`soft_stop`
    -> ``stop="monitor"`` with the :class:`MonitorBreach`. Cancelling the call while the robot moves also soft-stops.
 6. Completed: the tracker now holds the motion's last frame (a planner walk: the planner's standing pose).
@@ -50,6 +53,7 @@ from agentic_humanoids.taskloop.config import TaskloopConfig, load_taskloop_conf
 from agentic_humanoids.taskloop.interfaces import ExecutionResult, GeneratedMotion
 from agentic_humanoids.taskloop.motion.config import MotionTrackConfig, load_motion_config
 from agentic_humanoids.taskloop.motion.export import PoseTracker, folder_digest
+from agentic_humanoids.taskloop.motion.monitor import SonicMonitor, reference_q_path
 from agentic_humanoids.taskloop.motion.transport import RobotTransport
 
 __all__ = ["SonicExecutor", "card_details"]
@@ -92,20 +96,23 @@ class SonicExecutor:
         link: the run's ``RobotLink``. gate: ``real.approval.ApprovalGate`` (anything with ``ask_async``).
         tracker: the :class:`~.export.PoseTracker` shared with the generator. hosts: ``configs/real/hosts.env`` values
         (default ``load_hosts()``). cfg / mc / bringup: configs (loaded when None). sleep / clock: injectable for tests.
+        reader: the run's ``StateReader``; when a call passes no monitor, a :class:`~.monitor.SonicMonitor` on it is
+        used (R8 never depends on the caller remembering one; without both the motion is refused).
 
     Example: see the module docstring.
     """
 
     def __init__(self, link: Any, gate: Any, *, tracker: PoseTracker | None = None, hosts: dict[str, str] | None = None,
                  cfg: TaskloopConfig | None = None, mc: MotionTrackConfig | None = None, bringup: BringupConfig | None = None,
-                 sleep: Callable[[float], Awaitable[Any]] = asyncio.sleep, clock: Callable[[], float] = time.monotonic) -> None:  # fmt: skip
+                 sleep: Callable[[float], Awaitable[Any]] = asyncio.sleep, clock: Callable[[], float] = time.monotonic,
+                 reader: Any = None) -> None:  # fmt: skip
         from agentic_humanoids.real.config import load_hosts
 
         self.gate, self.cfg, self.mc = gate, cfg or load_taskloop_config(), mc or load_motion_config()
         self.hosts = load_hosts() if hosts is None else hosts
         self.tracker = tracker or PoseTracker.controller_default()
         self.transport = RobotTransport(link, self.hosts, self.mc, bringup)
-        self.sleep, self.clock = sleep, clock
+        self.sleep, self.clock, self.reader = sleep, clock, reader
         self.soft_stops: list[dict[str, Any]] = []
 
     def _refuse(self, motion: GeneratedMotion, stop: str, note: str) -> ExecutionResult:
@@ -133,6 +140,13 @@ class SonicExecutor:
             if dev > self.mc.export.start_match_rad:
                 return self._refuse(motion, "error", f"motion starts {dev:.3f} rad from the pose the controller holds "
                                                      f"({self.tracker.held.source}): regenerate from the held pose")  # fmt: skip
+            rq = reference_q_path(motion)
+            if rq is None or not rq.exists():
+                return self._refuse(motion, "error", f"no reference_q.npz ({rq}): the tracking monitor would be off; regenerate")
+        if monitor is None and self.reader is not None:
+            monitor = SonicMonitor(self.reader, self.cfg, self.mc, clock=self.clock)
+        if monitor is None:
+            return self._refuse(motion, "error", "no runtime monitor (R8): the executor has no state reader and none was passed")
         extra = dict(details or {})
         expect_contact = bool(extra.pop("expect_contact", False))
         card = card_details(motion, meta, self.cfg, extra)
@@ -159,22 +173,30 @@ class SonicExecutor:
         task: asyncio.Task | None = None
         try:
             if planner:
-                if monitor is not None:
+                try:
                     await monitor.start(motion, expect_contact)
+                except Exception as e:  # noqa: BLE001 - nothing sent yet: refuse
+                    return ExecutionResult(motion_id=mid, approved=True, stop="error", note=f"monitor start failed: {e}"[:300], logs=logs)
                 task = asyncio.create_task(self.transport.planner_walk(f"{rdir}/walk.json", float(meta["duration_s"]),
                                                                        log_path=f"{rdir}/odom.json"))  # fmt: skip
                 end = None
             else:
                 r = await self.transport.stream(rdir)
                 logs["stream"] = f"{r.cmd_id}: rc {r.rc}"
-                if not r.ok:
-                    return ExecutionResult(motion_id=mid, approved=True, stop="error", note=f"stream_motion.py failed: {r.cause()}", logs=logs)
-                if monitor is not None:
+                if not r.ok:  # the controller may already play what it got: stop it, and treat the robot as moved
+                    await self.soft_stop(f"stream_motion.py failed: {r.cause()}")
+                    return ExecutionResult(motion_id=mid, approved=True, streamed=True, stop="error", logs=logs,
+                                           note=f"stream_motion.py failed (robot state unknown, soft-stopped): {r.cause()}")  # fmt: skip
+                try:
                     await monitor.start(motion, expect_contact)
+                except Exception as e:  # noqa: BLE001 - playing unwatched is not allowed
+                    await self.soft_stop(f"monitor start failed: {e}")
+                    return ExecutionResult(motion_id=mid, approved=True, streamed=True, stop="error", logs=logs,
+                                           note=f"monitor start failed, soft-stopped: {e}"[:300])  # fmt: skip
                 end = self.clock() - self.mc.stream.play_offset_s + motion.duration_s + self.mc.stream.end_margin_s
             dt = 1.0 / self.cfg.monitors.poll_hz
             while (task is not None and not task.done()) or (end is not None and self.clock() < end):
-                br = await monitor.poll() if monitor is not None else None
+                br = await monitor.poll()
                 if br is not None:
                     if task is not None:
                         task.cancel()
@@ -201,9 +223,8 @@ class SonicExecutor:
             await asyncio.shield(self.soft_stop(f"run cancelled while {mid} played"))
             raise
         finally:
-            if monitor is not None:
-                with contextlib.suppress(Exception):
-                    await monitor.stop()
+            with contextlib.suppress(Exception):
+                await monitor.stop()
 
     async def soft_stop(self, reason: str) -> None:
         """Send the breach stop (``stream.stop_on_breach``) over the link; the held pose goes back to the controller's

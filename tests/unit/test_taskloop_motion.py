@@ -167,15 +167,17 @@ class RefReader:
         return RobotStateObs(stamp=self.clk(), q=[float(x) for x in self.ref[i]])
 
 
-def _run_exec(robot, tmp_path, motion_spec, gate, monitor=None, tracker=None, clk=None):
+def _run_exec(robot, tmp_path, motion_spec, gate, monitor=None, tracker=None, clk=None, reader=None, no_monitor=False):
     tracker = tracker or PoseTracker.controller_default()
+    if monitor is None and reader is None and not no_monitor:
+        monitor = FakeMonitor()
     g = _gen(tmp_path, tracker=tracker)
     clk = clk or Clock()
 
     async def go():
         m = await g.generate(motion_spec)
         async with RobotLink("u@robot", BringupConfig(), ssh=robot["ssh"]) as link:
-            ex = SonicExecutor(link, gate, tracker=tracker, hosts=robot["hosts"], sleep=clk.sleep, clock=clk)
+            ex = SonicExecutor(link, gate, tracker=tracker, hosts=robot["hosts"], sleep=clk.sleep, clock=clk, reader=reader)
             return m, ex, await ex.approve_and_stream(m, "test motion", {"expect_contact": False}, monitor=monitor)
 
     return asyncio.run(go())
@@ -186,7 +188,7 @@ def test_executor_asks_always_copies_verified_streams_with_manager_and_moves_the
     tracker = PoseTracker.controller_default()
     clk = Clock()
     reader = RefReader(clk)
-    mon = SonicMonitor(reader, TaskloopConfig(), load_motion_config(), clock=clk)
+    mon = SonicMonitor(reader, TaskloopConfig(), load_motion_config(), clock=clk, stamp_clock=clk)
     reader.mon = mon
     m, ex, r = _run_exec(robot, tmp_path, DCMotionSpec(text="a person stands still", kind="posture"), gate, mon, tracker, clk)
     assert r.approved and r.streamed and r.completed and r.stop == "none", r
@@ -211,7 +213,7 @@ def test_executor_refuses_a_motion_that_does_not_start_at_the_held_pose(robot, t
     m = asyncio.run(g.generate(DCMotionSpec(text="a person stands still", kind="posture")))
     tracker.hold([0.3] * 29, (1.0, 0.0, 0.0, 0.0), "other")                 # the robot moved on since
     gate = Gate(True)
-    r = asyncio.run(SonicExecutor(None, gate, tracker=tracker, hosts=robot["hosts"]).approve_and_stream(m, "x"))
+    r = asyncio.run(SonicExecutor(None, gate, tracker=tracker, hosts=robot["hosts"]).approve_and_stream(m, "x", monitor=FakeMonitor()))
     assert r.stop == "error" and "regenerate" in r.note and gate.asked == []
 
 
@@ -223,6 +225,71 @@ def test_monitor_breach_soft_stops_and_resets_the_held_pose(robot, tmp_path):
     assert r.stop == "monitor" and r.breach.monitor == "tilt" and not r.completed
     assert "tmux send-keys -t ah_sonic C-c" in robot["log"].read_text()
     assert ex.soft_stops[0]["sent"] and tracker.held.source == "controller_default"
+
+
+def test_stream_failure_soft_stops_and_counts_as_moved(robot, tmp_path):
+    """Review fix: stream_motion.py failing after it may have sent frames -> soft stop, streamed=True, held pose reset."""
+    (robot["rdir"] / "ah_tools" / "stream_motion.py").write_text("import sys\nsys.exit(3)\n")
+    tracker = PoseTracker.controller_default()
+    m, ex, r = _run_exec(robot, tmp_path, DCMotionSpec(text="a person stands still", kind="posture"), Gate(True), tracker=tracker)
+    assert r.stop == "error" and r.streamed and not r.completed and "soft-stopped" in r.note
+    assert ex.soft_stops and "stream_motion.py failed" in ex.soft_stops[0]["reason"]
+    assert "tmux send-keys -t ah_sonic C-c" in robot["log"].read_text() and tracker.held.source == "controller_default"
+
+
+def test_no_monitor_is_refused_and_a_hung_reader_soft_stops(robot, tmp_path):
+    """Review fixes: no monitor and no reader -> refused before the card; the executor's own SonicMonitor on a reader
+    that hangs counts 'stale_state' samples and soft-stops."""
+    gate = Gate(True)
+    m, ex, r = _run_exec(robot, tmp_path, DCMotionSpec(text="a person stands still", kind="posture"), gate, no_monitor=True)
+    assert r.stop == "error" and "no runtime monitor" in r.note and gate.asked == [] and not robot["log"].exists()
+
+    class Hang:
+        async def read(self):
+            await asyncio.sleep(30)
+
+    mc = load_motion_config()
+    m, ex, r = _run_exec(robot, tmp_path / "b", DCMotionSpec(text="a person stands still", kind="posture"), Gate(True), reader=Hang())
+    assert r.stop == "monitor" and r.breach.monitor == "stale_state" and r.breach.threshold == mc.monitors.read_timeout_s
+    assert ex.soft_stops and ex.soft_stops[0]["sent"]
+
+
+def test_monitor_flags_an_old_snapshot_and_a_missing_reference(tmp_path):
+    t = [0.0]
+    old = FakeStateReader([RobotStateObs(stamp=100.0, q=[0.0] * 29)])
+    mon = SonicMonitor(old, TaskloopConfig(), load_motion_config(), clock=lambda: t[0], stamp_clock=lambda: 105.0)
+    g = _gen(tmp_path)
+    m = asyncio.run(g.generate(DCMotionSpec(text="a person stands still", kind="posture")))
+    asyncio.run(mon.start(m))
+    t[0] = 1.0
+    assert asyncio.run(mon.poll()) is None and asyncio.run(mon.poll()).monitor == "stale_state"
+    meta = json.loads(Path(m.meta_path).read_text())
+    (Path(meta["reference_dir"]).parents[1] / "reference_q.npz").unlink()
+    with pytest.raises(FileNotFoundError):
+        asyncio.run(mon.start(m))
+
+
+def test_held_pose_drops_the_turn_yaw_so_feasibility_matches_the_default(tmp_path):
+    """Review fix: after a whole-body clip that turned, the held root_quat keeps no yaw (robot_base re-anchors)."""
+    import math
+
+    tracker = PoseTracker.controller_default()
+    g = _gen(tmp_path, tracker=tracker)
+    before = asyncio.run(g.feasibility(REACH))
+    tracker.hold(tracker.held.q, (math.cos(math.radians(15)), 0.0, 0.0, math.sin(math.radians(15))), "turn 30")
+    after = asyncio.run(g.feasibility(REACH))
+    assert tracker.held.root_quat == (1.0, 0.0, 0.0, 0.0)
+    assert after.ok == before.ok and after.reasons == before.reasons
+
+
+def test_ik_correct_error_is_against_the_palm_goal_not_the_object(tmp_path):
+    """Review fix: a reach whose measured palm equals its palm goal (at the standoff) has nothing to correct."""
+    g = _gen(tmp_path)
+    r = asyncio.run(g.generate(REACH))
+    goal = json.loads(Path(r.meta_path).read_text())["palm_goal_rb"]
+    obj_err = tuple(p - t for p, t in zip(goal, REACH.target_rb))                 # palm - object: the 6 cm standoff
+    c = asyncio.run(g.ik_correct(obj_err, "right", base=r, palm_rb=tuple(goal)))
+    assert not c.ok and "nothing to correct" in c.checks.messages[0]
 
 
 def test_real_approval_gate_shows_the_card_with_approval_mode_off(robot, tmp_path):

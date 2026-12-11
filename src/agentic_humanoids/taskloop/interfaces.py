@@ -425,7 +425,8 @@ class MonitorBreach(AHModel):
         'tilt'
     """
 
-    monitor: Literal["tilt", "force", "tracking"]
+    # [track M addition] "stale_state": the monitor's state read hung or returned an old snapshot (blind monitor = stop)
+    monitor: Literal["tilt", "force", "tracking", "stale_state"]
     value: float
     threshold: float
     t_s: float
@@ -507,7 +508,9 @@ def hero_decision(norm_m: float, cfg: TaskloopConfig) -> Decision:
 
 
 def verify_palm(palm_rb: Vec3, target_rb: Vec3, hand: Hand, cfg: TaskloopConfig) -> VerifyResult:
-    """The C2 measurement: error vector, norm, tolerance, HERO decision and goal shift.
+    """The C2 measurement: error vector, norm, tolerance, HERO decision and goal shift. ``target_rb`` must be the
+    intended PALM GOAL (object point - approach x standoff), not the object centre: the error then is zero for a palm
+    parked correctly at the standoff.
 
     Example: see the module docstring.
     """

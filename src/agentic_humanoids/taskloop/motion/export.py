@@ -49,7 +49,7 @@ from agentic_humanoids.schemas import CanonicalMotion, save_npz
 from agentic_humanoids.taskloop.interfaces import ExportChecks
 from agentic_humanoids.taskloop.motion.config import MotionTrackConfig
 
-__all__ = ["HeldPose", "PoseTracker", "Exported", "with_lead_in", "export_motion", "write_builtin", "folder_digest",
+__all__ = ["HeldPose", "PoseTracker", "strip_yaw", "Exported", "with_lead_in", "export_motion", "write_builtin", "folder_digest",
            "CSV_FILES"]  # fmt: skip
 
 #: the CSVs of a reference folder (the deploy's ``convert_single_motion`` names; streaming reads the first three)
@@ -70,6 +70,23 @@ class HeldPose:
     source: str = "controller_default"
 
 
+def strip_yaw(root_quat: Any) -> tuple[float, float, float, float]:
+    """``wxyz`` quaternion with its yaw (about world z) removed: ``yaw_quat(q)^-1 * q`` (roll / pitch kept).
+
+    Example:
+        >>> import math; [round(x, 6) + 0.0 for x in strip_yaw((math.cos(0.5), 0.0, 0.0, math.sin(0.5)))]
+        [1.0, 0.0, 0.0, 0.0]
+    """
+    import math
+
+    w, x, y, z = (float(v) for v in root_quat)
+    yaw = math.atan2(2.0 * (w * z + x * y), 1.0 - 2.0 * (y * y + z * z))
+    c, s = math.cos(yaw / 2.0), math.sin(yaw / 2.0)  # yaw_quat^-1 = (c, 0, 0, -s); product (c,0,0,-s) * (w,x,y,z)
+    out = (c * w + s * z, c * x + s * y, c * y - s * x, c * z - s * w)
+    n = math.sqrt(sum(v * v for v in out)) or 1.0
+    return tuple(round(v / n, 9) + 0.0 for v in out)  # type: ignore[return-value]
+
+
 class PoseTracker:
     """Which pose the controller holds now (shared by the generator, which starts every motion there, and the
     executor, which refuses a motion that does not start there).
@@ -81,6 +98,8 @@ class PoseTracker:
         'm3'
         >>> t.reset("soft stop"); t.held.source, t.history[-1]
         ('controller_default', 'reset: soft stop')
+        >>> import math; t.hold([0.1] * 29, (math.cos(0.26), 0.0, 0.0, math.sin(0.26)), "turn"); t.held.root_quat  # 30 deg yaw dropped
+        (1.0, 0.0, 0.0, 0.0)
     """
 
     def __init__(self, default_q: list[float]) -> None:
@@ -99,11 +118,13 @@ class PoseTracker:
         return cls(load_real_config().export.controller_default_q_mj)
 
     def hold(self, q: list[float], root_quat: Any, source: str) -> None:
-        """The controller now holds ``q`` (after a completed stream).
+        """The controller now holds ``q`` (after a completed stream). The clip's final yaw is dropped from
+        ``root_quat`` (only roll / pitch kept): ``robot_base`` re-anchors at the robot after every move, so a turn's
+        yaw must not rotate the next feasibility check / IK correction (review fix).
 
         Example: see the class docstring.
         """
-        self.held = HeldPose([float(x) for x in q], tuple(float(x) for x in root_quat), source)  # type: ignore[arg-type]
+        self.held = HeldPose([float(x) for x in q], strip_yaw(root_quat), source)  # type: ignore[arg-type]
         self.history.append(f"hold: {source}")
 
     def reset(self, why: str) -> None:

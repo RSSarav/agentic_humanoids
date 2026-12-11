@@ -1,8 +1,10 @@
 """Own IK correction (R4 HERO error estimation -> goal shift): a short arm-only motion that moves the **Inspire palm
 point** of one hand by the HERO goal shift, from the pose the controller holds, standing posture kept.
 
-HERO (``internal`` harness report, pattern R4): the measured error is ``error_rb = palm - target`` (FK on measured joints
-+ the Inspire palm offset vs the re-perceived target, :func:`~agentic_humanoids.taskloop.interfaces.verify_palm`); the
+HERO (``internal`` harness report, pattern R4): the measured error is ``error_rb = palm - palm goal`` (FK on measured
+joints + the Inspire palm offset vs the intended palm goal = re-perceived target - approach x standoff, what C2 passes
+to :func:`~agentic_humanoids.taskloop.interfaces.verify_palm`; never palm - object centre, which would push a palm
+correctly parked at the standoff into the object); the
 next goal is shifted opposite to it with a gain, ``shift_rb = -hero.shift_gain * error_rb`` (gain 1.6: SONIC tracks a
 reach short, so the reference is moved further than the error). Inside the window ``hero.pass_m <= |error| <
 hero.ik_max_m`` the shift is applied by IK on the reference the controller holds (no new DreamControl sample); at and

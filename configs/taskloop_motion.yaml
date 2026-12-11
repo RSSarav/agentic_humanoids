@@ -94,5 +94,8 @@ stream:                             # robot side (RobotLink; how scripts/real/g1
 
 monitors:                           # R8 details (thresholds in configs/taskloop.yaml monitors)
   confirm_samples: 2                # consecutive breaching samples before a stop (one glitch is not a breach)
+  read_timeout_s: 0.5               # one state read longer than this counts as a 'stale_state' breach sample (a blind
+                                    # monitor stops the motion; needs a live lowstate reader, not an ssh capture)
+  max_state_age_s: 0.5              # a snapshot whose stamp is older than this (wall clock) is a 'stale_state' sample
   tracking_window_s: 0.3            # reference time tolerance (stream latency) of the tracking monitor
   tracking_joints: arms_waist       # all | arms_waist | legs: joints the tracking monitor compares
