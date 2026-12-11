@@ -22,7 +22,7 @@ from agentic_humanoids.real.bringup_config import BringupConfig
 from agentic_humanoids.schemas.base import AHModel
 
 __all__ = ["ServerConfig", "ReplayConfig", "LiveConfig", "CanvasConfig", "HarnessConfig", "RealUIConfig", "RealAskConfig", "SkillKind", "ToolLabel",
-           "SkillsConfig", "PlanConfig", "SceneViewConfig", "UIConfig", "load_ui_config"]
+           "SkillsConfig", "PlanConfig", "SceneViewConfig", "MeasuredStateConfig", "Sim3DConfig", "UIConfig", "load_ui_config"]
 
 
 class ServerConfig(AHModel):
@@ -130,12 +130,36 @@ class SceneViewConfig(AHModel):
         "walk": "#ea580c", "ik": "#ca8a04", "palm": "#111827", "error": "#dc2626", "failed": "#9ca3af"})
 
 
+class MeasuredStateConfig(AHModel):
+    """``sim3d.measured`` block: what a real run writes to ``<run>/state.jsonl`` so the 3D view shows the MEASURED robot
+    (``real.measured_state``): joint angles + IMU from the run's read-only ``rt/lowstate`` stream, at ``hz``.
+
+    Example:
+        >>> c = MeasuredStateConfig(); c.enabled, c.hz, c.own_stream_kinds, c.hands
+        (True, 10.0, ['home', 'stand'], True)
+    """
+
+    enabled: bool = True
+    hz: float = Field(default=10.0, gt=0.0, le=50.0)   # rows per second (the stream itself runs at robot_io.stream_hz)
+    #: run kinds of scripts/real/ui_run.py that open their OWN read-only lowstate stream for the view (the task loop
+    #: shares its stream; init / bringup are left out: they restart the robot's processes)
+    own_stream_kinds: list[str] = Field(default_factory=lambda: ["home", "stand"])
+    stream_hz: float = Field(default=25.0, gt=0.0)    # robot-side reader rate of such an own stream
+    hands: bool = True                                # finger angles from the task loop's own Inspire reads (no extra reads)
+
+
 class Sim3DConfig(AHModel):
     """``sim3d`` block: the page's 3D simulation view (three.js; robot + scene from ``ui.sim3d``).
+
+    ``hand_model``: ``inspire`` (the real robot's Inspire RH56DFTP hands, ``sim.inspire_mujoco``; falls back to Dex3 with
+    a note in the view when ``scripts/setup/fetch_inspire_hand.sh`` has not been run), ``dex3`` (SONIC's stock G1, what
+    the Isaac sim runs use) or ``auto`` (inspire on the real page, dex3 otherwise).
 
     Example:
         >>> c = Sim3DConfig(); c.enabled, c.poll_s, c.three_url.endswith("three.module.js"), c.scene_view.enabled
         (True, 0.2, True, True)
+        >>> c.hand_model, c.resolved_hand_model(real=True), c.resolved_hand_model(real=False)
+        ('auto', 'inspire', 'dex3')
     """
 
     enabled: bool = True
@@ -148,6 +172,19 @@ class Sim3DConfig(AHModel):
     camera_eye_m: list[float] = Field(default_factory=lambda: [-1.3, -2.4, 1.8], min_length=3, max_length=3)
     camera_target_m: list[float] = Field(default_factory=lambda: [0.5, 0.0, 0.7], min_length=3, max_length=3)
     scene_view: SceneViewConfig = Field(default_factory=SceneViewConfig)
+    hand_model: Literal["auto", "inspire", "dex3"] = "auto"
+    mesh_cell_m: float = Field(default=0.0015, ge=0.0)        # vertex-clustering grid of the served meshes (0 = full meshes)
+    mesh_simplify_min_faces: int = Field(default=4000, ge=0)  # only meshes with more faces than this are simplified
+    measured: MeasuredStateConfig = Field(default_factory=MeasuredStateConfig)
+
+    def resolved_hand_model(self, real: bool) -> str:
+        """``inspire`` / ``dex3`` for this page (``auto``: inspire on the real page).
+
+        Example: see the class docstring.
+        """
+        if self.hand_model == "auto":
+            return "inspire" if real else "dex3"
+        return self.hand_model
 
 
 class HarnessConfig(AHModel):

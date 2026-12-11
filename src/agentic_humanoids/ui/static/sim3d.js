@@ -7,7 +7,10 @@
 // cylinder of their extents, a table slab under each, name + confidence label), per movement a target marker and an
 // arrow from the hand (walk / explore: from the pelvis to the destination + heading), after verify the measured palm
 // and the error vector palm -> target. The newest movement is highlighted, earlier ones faded; a legend explains it.
-// Without state rows (real runs) the robot is the standing G1 at the robot_base origin (/api/sim3d `standing`).
+// Real runs: the rows are the MEASURED robot (real.measured_state: rt/lowstate q[29] + IMU, pelvis height from the feet,
+// Inspire finger angles when the run read them; row `source` = "rt/lowstate"), labelled "measured" with their age.
+// Before the first measured row the robot is the standing G1 at the robot_base origin (/api/sim3d `standing`), labelled
+// as NOT the robot's pose. The hand model (Inspire on the real page, sim3d.hand_model) and any fallback note are shown.
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 
@@ -18,6 +21,7 @@ const V = {
   lastT: 0, pendingT: null, clockOffset: 0, lags: [], meshesLoaded: 0, meshesTotal: 0, fetching: false,
   dirty: true,   // redraw only when a pose, the camera, a mesh or the size changed (a slow GPU / software GL stays responsive)
   sv: SV ? SV.newScene() : null, svDirty: false, overlay: null, standing: null, labels: new Map(),
+  notes: [], measuredCam: false, cam: null, ctl: null,
 };
 window.ahStats = window.ahStats || {};
 window.ahStats.sim3d = { lags: [], rows: 0, row_bytes: null, frames_bytes: 0, mesh_bytes: 0, first_frame_ms: null };
@@ -247,6 +251,27 @@ async function serverClock() {
 
 function setStatus(t) { $("sim3d-status").textContent = t; }
 
+const isMeasured = f => !!(f && f.src && String(f.src).startsWith("rt/lowstate"));
+
+// the status line: fixed notes (scene, hand model) + what the robot pose is (measured rows / sim rows / standing)
+function refreshStatus() {
+  const n = V.frames.length, last = n ? V.frames[n - 1] : null;
+  let robot;
+  if (isMeasured(last)) robot = "robot: MEASURED pose (rt/lowstate joints + IMU), " + n + " rows";
+  else if (n) robot = n + " state rows" + (window.ahStats.sim3d.row_bytes ? ", " + Math.round(window.ahStats.sim3d.row_bytes) + " B each" : "");
+  else if (V.standing && V.standing.b) robot = "robot: standing G1 at the robot_base origin (no measured rows yet; NOT the robot's pose)";
+  else robot = "no state rows (state.jsonl) yet";
+  setStatus([...V.notes, robot].join(" · "));
+}
+
+// the closer camera of the event scene, once, for a real run's measured rows (sim rows keep the run-video camera)
+function measuredCamera() {
+  const c = svc();
+  if (V.measuredCam || !V.cam || !c || !c.camera_eye_m) return;
+  V.measuredCam = true;
+  V.cam.position.set(...c.camera_eye_m); V.ctl.target.set(...c.camera_target_m); V.ctl.update();
+}
+
 function show(k) {
   if (!V.frames.length) return;
   k = Math.max(0, Math.min(V.frames.length - 1, k));
@@ -257,7 +282,18 @@ function show(k) {
   placeOverlay(f);
   $("sim3d-slider").max = V.frames.length - 1;
   $("sim3d-slider").value = k;
-  $("sim3d-time").textContent = "t = " + (f.t === null ? "-" : f.t.toFixed(2)) + " s · row " + (k + 1) + "/" + V.frames.length
+  timeText();
+}
+
+// the line under the view: sim time of the shown row, or for a measured row how old it is and where the fingers came from
+function timeText() {
+  const k = V.k, f = V.frames[k];
+  if (!f) return;
+  if (isMeasured(f)) {
+    const age = f.tw ? Date.now() / 1000 + V.clockOffset - f.tw : null;
+    $("sim3d-time").textContent = "measured " + (age === null ? "" : Math.max(0, age).toFixed(1) + " s ago") + " · row " + (k + 1) + "/" + V.frames.length
+      + (f.hs ? " · fingers: " + f.hs : "");
+  } else $("sim3d-time").textContent = "t = " + (f.t === null ? "-" : f.t.toFixed(2)) + " s · row " + (k + 1) + "/" + V.frames.length
     + (f.a ? " · holding " + f.a : "");
 }
 
@@ -327,6 +363,7 @@ async function init() {
   cam.position.set(...V.cfg.camera_eye_m);
   const ctl = new OrbitControls(cam, renderer.domElement);
   ctl.target.set(...V.cfg.camera_target_m); ctl.update();
+  V.cam = cam; V.ctl = ctl;
   ctl.addEventListener("change", () => { V.dirty = true; });
   scene.add(new THREE.HemisphereLight(0xffffff, 0x888899, 1.6));
   const sun = new THREE.DirectionalLight(0xffffff, 1.4); sun.position.set(2, -3, 5); scene.add(sun);
@@ -343,6 +380,8 @@ async function init() {
     notes.push("scene: " + info.scene.source);
   } else notes.push("no scene for this run");
   if (info.robot && info.robot.bodies) {
+    notes.push("hands: " + (info.robot.hand_model === "inspire" ? "Inspire RH56DFTP" : "Dex3 (SONIC stock G1)"));
+    if (info.robot.note) notes.push(info.robot.note);
     V.bodies = info.robot.bodies.map(() => { const g = new THREE.Group(); scene.add(g); return g; });
     const byMesh = {};
     for (const g of info.robot.geoms) (byMesh[g.mesh] = byMesh[g.mesh] || []).push(g);
@@ -364,14 +403,12 @@ async function init() {
 
   while ((await fetchFrames()) > 0 && V.next < info.n_rows) { /* history */ }
   V.historyDone = true;
-  if (!V.frames.length && V.standing && V.standing.b) {   // real runs: no measured pose in the page, the standing G1
+  if (!V.frames.length && V.standing && V.standing.b) {   // real run before its first measured row: the standing G1
     for (let i = 0; i < V.bodies.length && i < V.standing.b.length; i++) setPose(V.bodies[i], V.standing.b[i]);
-    const c = svc();
-    if (c && c.camera_eye_m) { cam.position.set(...c.camera_eye_m); ctl.target.set(...c.camera_target_m); ctl.update(); }
-    notes.push("robot: standing G1 at the robot_base origin (no state rows; not the measured pose)");
-  } else if (!V.frames.length) notes.push("no state rows (state.jsonl) yet");
-  else notes.push(V.frames.length + " state rows" + (info.row_bytes ? ", " + Math.round(info.row_bytes) + " B each" : ""));
-  setStatus(notes.join(" · "));
+    measuredCamera();
+  } else if (isMeasured(V.frames[V.frames.length - 1])) measuredCamera();
+  V.notes = notes;
+  refreshStatus();
   // live: the newest row; replay: where the chat is (its events may have arrived before the rows did)
   show(V.live ? V.frames.length - 1 : V.pendingT !== null ? indexAt("t", V.pendingT) : 0);
 
@@ -383,8 +420,11 @@ async function init() {
     if (V.playing) { V.followChat = false; $("sim3d-follow").checked = false; if (V.k >= V.frames.length - 1) show(0); V.lastT = performance.now(); }
   };
   if (V.live) setInterval(async () => {
-    const n = await fetchFrames().catch(() => 0);
+    const before = V.frames.length, n = await fetchFrames().catch(() => 0);
+    if (n && isMeasured(V.frames[V.frames.length - 1])) measuredCamera();
     if (n && V.followChat) show(V.frames.length - 1);
+    else if (V.k >= 0 && isMeasured(V.frames[V.k])) timeText();   // keeps "measured N s ago" current (no redraw)
+    if (V.frames.length !== before) refreshStatus();
     if (V.lags.length) $("sim3d-lag").textContent = "lag " + V.lags[V.lags.length - 1] + " ms";
   }, 1000 * V.cfg.poll_s);
 
