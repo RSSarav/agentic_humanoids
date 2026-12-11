@@ -19,7 +19,8 @@ messages, and the cameras stream as MJPEG from the frames the run video writes. 
 ``GET /api/frame/<cam>/<k>`` frame ``k`` of a run camera as JPEG (stage pictures: the live frame file, else an OpenCV
                           decode of the mp4); 404 when the server cannot produce it (the page then grabs it from the mp4)
 ``GET /api/file/<path>``  a picture inside the run folder (``skill_stage`` images; png / jpg / webp only)
-``GET /api/sim3d``         3D view: ``sim3d`` config, robot (bodies, visual geoms, meshes), scene prims, row count and size
+``GET /api/sim3d``         3D view: ``sim3d`` config, robot (bodies, visual geoms, meshes), scene prims, row count and size,
+                          ``standing`` (the standing G1 + hand / pelvis anchors of the event scene: ``sim3d.standing_view``)
 ``GET /api/sim3d/mesh/<i>`` one robot mesh of the compiled model (``ui.sim3d.encode_mesh``; only the drawn meshes)
 ``GET /api/sim3d/frames?start=K&n=N`` 3D frames of state rows K.. (body poses by server FK, object poses, t_sim, frame)
 ``WS /ws``                the event stream (below)
@@ -615,7 +616,7 @@ def create_app(run_dir: str | Path | None = None, cfg: UIConfig | None = None, *
         return FileResponse(p, media_type=IMAGE_TYPES[p.suffix.lower()])
 
     # ------------------------------------------------------------------ 3D simulation view (ui/sim3d.py)
-    from agentic_humanoids.ui.sim3d import RobotModel, StateRows, scene_for_run
+    from agentic_humanoids.ui.sim3d import RobotModel, StateRows, scene_for_run, standing_view
 
     robot = RobotModel()
     states: dict[str, StateRows] = {}
@@ -642,7 +643,8 @@ def create_app(run_dir: str | Path | None = None, cfg: UIConfig | None = None, *
         except Exception as e:  # noqa: BLE001
             rob = {"error": f"{type(e).__name__}: {e}"}
         return JSONResponse({"config": cfg.sim3d.model_dump(), "robot": rob, "scene": scene_for_run(run.run_dir),
-                             "n_rows": (st.refresh(), len(st.rows))[1], "row_bytes": st.row_bytes()})  # fmt: skip
+                             "n_rows": (st.refresh(), len(st.rows))[1], "row_bytes": st.row_bytes(),
+                             "standing": standing_view(robot if "bodies" in rob else None, cfg.sim3d.scene_view)})  # fmt: skip
 
     @app.get("/api/sim3d/mesh/{mesh_id}")
     def api_sim3d_mesh(mesh_id: int) -> Response:

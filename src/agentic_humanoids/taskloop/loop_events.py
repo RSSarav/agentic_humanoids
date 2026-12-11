@@ -30,7 +30,7 @@ from pathlib import Path
 from typing import Any
 
 from agentic_humanoids.taskloop.gates import GateResult
-from agentic_humanoids.taskloop.interfaces import GeneratedMotion, NotFound, TargetObs, VerifyResult
+from agentic_humanoids.taskloop.interfaces import DCMotionSpec, GeneratedMotion, NotFound, TargetObs, VerifyResult
 
 __all__ = ["LoopEvents", "TOOL_KINDS", "CLAUDE_BOX_COLOR"]
 
@@ -209,6 +209,7 @@ class LoopEvents:
         nums = {"frames": m.n_frames, "duration_s": m.duration_s, "gen_s": m.gen_s, "joint_limit_violations": m.checks.joint_limit_violations,
                 "peak_joint_speed_rad_s": m.checks.peak_joint_speed_rad_s, "max_joint_speed_rad_s": m.checks.max_joint_speed_rad_s,
                 "standoff_m": s.standoff_m}  # fmt: skip
+        nums.update(self.goal_numbers(s))
         goal = s.goal_rb()
         what = f"{m.source} '{s.text}'" + (f" goal {_fmt(goal)}" if goal else "") + f", {m.n_frames} frames ({m.duration_s:.1f} s) on {m.host}"
         checks = "export checks PASS" if m.ok else "export checks FAIL (refused): " + "; ".join(m.checks.messages)
@@ -237,7 +238,42 @@ class LoopEvents:
                    "HERO error (FK palm vs re-perceived target)",
                    {"error_cm": v.norm_m * 100, "error_x_cm": v.error_rb[0] * 100, "error_y_cm": v.error_rb[1] * 100,
                     "error_z_cm": v.error_rb[2] * 100, "tol_cm": v.tol_m * 100, "shift_x_cm": v.shift_rb[0] * 100,
-                    "shift_y_cm": v.shift_rb[1] * 100, "shift_z_cm": v.shift_rb[2] * 100})  # fmt: skip
+                    "shift_y_cm": v.shift_rb[1] * 100, "shift_z_cm": v.shift_rb[2] * 100, "hand": v.hand,
+                    "palm_rb": list(v.palm_rb), "target_rb": list(v.target_rb)})  # fmt: skip
+
+    @staticmethod
+    def goal_numbers(spec: DCMotionSpec) -> dict[str, Any]:
+        """Where a motion is going, for the page's 3D view (``plan`` / ``generate`` stage numbers): ``kind``, ``hand``,
+        ``target_rb`` (perceived object point), ``goal_rb`` (target + HERO goal shift) and, for a walk or a planar
+        explore move, ``walk_rb = [dx_m, dy_m, dyaw_deg]``; ``explore`` names the explore move. All ``robot_base`` at
+        request time; an absent key is unknown (a retract without a target has no ``goal_rb``).
+
+        Example:
+            >>> from agentic_humanoids.taskloop.interfaces import ExploreMove, WalkSpec
+            >>> LoopEvents.goal_numbers(DCMotionSpec(text="r", kind="reach", target_rb=(0.4, -0.1, 0.8), hand="right",
+            ...                                      goal_shift_rb=(0.02, 0.0, 0.0)))
+            {'kind': 'reach', 'hand': 'right', 'target_rb': [0.4, -0.1, 0.8], 'goal_rb': [0.42, -0.1, 0.8]}
+            >>> LoopEvents.goal_numbers(DCMotionSpec(text="w", kind="walk", walk=WalkSpec(dx_m=0.2, dyaw_deg=10)))
+            {'kind': 'walk', 'walk_rb': [0.2, 0.0, 10.0]}
+            >>> LoopEvents.goal_numbers(DCMotionSpec(text="t", kind="explore", explore=ExploreMove(kind="sidestep", magnitude=-0.2)))
+            {'kind': 'explore', 'walk_rb': [0.0, -0.2, 0.0], 'explore': 'sidestep'}
+        """
+        d: dict[str, Any] = {"kind": spec.kind}
+        if spec.hand:
+            d["hand"] = spec.hand
+        goal = spec.goal_rb()
+        if spec.target_rb is not None and goal is not None:
+            d["target_rb"] = [round(float(x), 4) for x in spec.target_rb]
+            d["goal_rb"] = [round(float(x), 4) for x in goal]
+        w, e = spec.walk, spec.explore
+        if w is not None:
+            d["walk_rb"] = [w.dx_m, w.dy_m, w.dyaw_deg]
+        elif e is not None and e.kind in ("back", "forward", "sidestep", "turn"):
+            m = float(e.magnitude)
+            d["walk_rb"] = {"back": [-m, 0.0, 0.0], "forward": [m, 0.0, 0.0], "sidestep": [0.0, m, 0.0], "turn": [0.0, 0.0, m]}[e.kind]
+        if e is not None:
+            d["explore"] = e.kind
+        return d
 
     def gate(self, cid: str | None, g: GateResult) -> None:
         """``detector_status`` for one gate verdict.

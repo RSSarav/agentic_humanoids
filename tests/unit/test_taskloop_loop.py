@@ -112,6 +112,13 @@ def test_reach_succeeds_in_two_iterations_with_one_ik_correction(tmp_path):
     assert {o.type for o in cam.media[0].overlays} == {"box", "point"}
     ver = [e for e in evs if e.kind == "skill_stage" and e.stage == "verify"]
     assert [v.status for v in ver] == ["failed", "ok"] and ver[0].numbers["error_cm"] == pytest.approx(5.0, abs=0.01)
+    # the 3D view's event scene: verify carries the measured palm + the palm goal, plan / generate the motion's goal
+    assert ver[0].numbers["hand"] == "right" and ver[0].numbers["target_rb"][0] == pytest.approx(PRE_X, abs=1e-3)
+    assert ver[0].numbers["palm_rb"][0] == pytest.approx(PRE_X - 0.05, abs=1e-3)
+    pl = [e for e in evs if e.kind == "skill_stage" and e.stage == "plan" and e.skill == "dc_motion"][0]
+    gen_ev = [e for e in evs if e.kind == "skill_stage" and e.stage == "generate" and e.status == "ok"]
+    for n in (pl.numbers, gen_ev[0].numbers):
+        assert n["kind"] == "reach" and n["hand"] == "right" and n["goal_rb"] == pytest.approx(list(BOTTLE.point_rb))
     assert {e.stage for e in evs if e.kind == "skill_stage"} >= {"perceive", "localize", "plan", "generate", "execute", "verify", "refine"}
     assert [e.name for e in evs if e.kind == "detector_status"] == ["C0_target_fresh", "C2_pregrasp", "C2_pregrasp"]
 

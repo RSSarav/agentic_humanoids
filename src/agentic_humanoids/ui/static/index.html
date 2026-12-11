@@ -75,7 +75,7 @@
         <div id="headcam-info" class="small muted mono"></div>
       </div>
       <div class="panel" id="sim3d-panel">
-        <h2>3D simulation <span class="muted small">robot, table, buckets and cubes from the run's state rows; drag to orbit</span></h2>
+        <h2>3D simulation <span class="muted small">robot, scene, perceived objects and every movement's target (robot_base); drag to orbit</span></h2>
         <div id="sim3d-view"></div>
         <div class="sim3d-bar">
           <button id="sim3d-play" type="button">play</button>
@@ -83,6 +83,7 @@
           <label class="small muted"><input type="checkbox" id="sim3d-follow" checked> follow</label>
         </div>
         <div class="small muted"><span id="sim3d-time"></span> <span id="sim3d-lag"></span></div>
+        <div id="sim3d-scene" class="small mono"></div>
         <div id="sim3d-status" class="small muted">loading the 3D view...</div>
       </div>
       <div class="panel" id="video-panel">
@@ -122,6 +123,7 @@
         "or set sim3d.enabled: false.";
     }
   </script>
+  <script src="/static/scene_view.js"></script>
   <script type="module" src="/static/sim3d.js" onerror="ahSim3dFailed()"></script>
   <!--/SIM3D-->
 </body>

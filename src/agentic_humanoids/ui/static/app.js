@@ -1123,6 +1123,7 @@ if (typeof document !== "undefined") (function page() {
     S.tWall = ev.t_wall;
     stats.events++;
     if (window.ahSim3d) window.ahSim3d.follow(ev);
+    else if (window.ahSim3dQueue !== null && (window.ahSim3dQueue = window.ahSim3dQueue || []).length < 50000) window.ahSim3dQueue.push(ev);  // sim3d.js may load later
     const card = ev.call_id ? S.cards[ev.call_id] : null;
     switch (ev.kind) {
       case "session_state": {
