@@ -400,16 +400,108 @@ class InspectToolConfig(_Strict):
     object_size_m: float = Field(0.1, gt=0.0)  # object size projected for the crop when its metadata is unknown
 
 
+class WorkspaceCameraConfig(_Strict):
+    """World-fixed RGB-D camera looking down on the workspace (wave6 completion check; ``configs/perception.yaml:
+    workspace_camera``). The robot's head camera cannot see the sort buckets from the sort stance (they stand beside and
+    behind the robot), so ``verify_placed`` looks through this fixed camera: an eye-to-hand camera above the robot,
+    pose by look-at (``eye_m`` -> ``target_m``, image "up" toward ``up``), square pixels, principal point at the image
+    centre (``fx = width / 2 / tan(hfov / 2)``). Positions are env-local world metres. Off unless ``enabled``.
+
+    Example:
+        >>> c = WorkspaceCameraConfig(); c.enabled, c.width, round(c.fx, 1)
+        (False, 848, 615.2)
+    """
+
+    enabled: bool = False
+    name: str = "workspace_cam"
+    eye_m: tuple[float, float, float] = (0.25, 0.0, 2.4)
+    target_m: tuple[float, float, float] = (0.25, 0.0, 0.0)
+    up: tuple[float, float, float] = (1.0, 0.0, 0.0)
+    width: int = Field(848, gt=0)
+    height: int = Field(480, gt=0)
+    hfov_deg: float = Field(69.15, gt=1.0, lt=179.0)
+    clip_near_m: float = Field(0.05, gt=0.0)
+    clip_far_m: float = Field(20.0, gt=0.0)
+
+    @property
+    def fx(self) -> float:
+        """Focal length (px) from the horizontal field of view.
+
+        Example: ``WorkspaceCameraConfig(width=640, hfov_deg=90.0).fx`` -> ``320.0``.
+        """
+        return float((self.width / 2.0) / np.tan(np.radians(self.hfov_deg) / 2.0))
+
+    def K(self) -> np.ndarray:
+        """3x3 intrinsics (square pixels, principal point at the image centre).
+
+        Example:
+            >>> WorkspaceCameraConfig(width=640, height=480, hfov_deg=90.0).K().round(3).tolist()
+            [[320.0, 0.0, 320.0], [0.0, 320.0, 240.0], [0.0, 0.0, 1.0]]
+        """
+        f = self.fx
+        return np.array([[f, 0.0, self.width / 2.0], [0.0, f, self.height / 2.0], [0.0, 0.0, 1.0]])
+
+
+class VerifyPlacedToolConfig(_Strict):
+    """Camera completion check ``verify_placed(object_id, container_id)`` (wave6; ``perception.container_check``).
+
+    One workspace-camera RGB-D frame: colour masks (HSV, ``interop.yaml: hsv`` thresholds) of the container's and the
+    object's colour -> 3D points (sensor depth) -> the container opening (rim = ``rim_pct`` percentile of the container
+    points' height; outer rectangle of the points within ``rim_band_m`` below it, shrunk by ``wall_thickness_m``) and
+    its floor (``floor_pct`` percentile of the points inside it) -> object points inside the opening between the floor
+    and ``above_rim_tol_m`` over the rim (``interior_margin_m`` keeps the inner wall faces out; when object and
+    container share a colour only points at least ``min_height_above_floor_m`` above the floor count as the object).
+    Verdict ``inside`` (>= ``min_object_points`` such points), ``not_inside`` (the object is seen elsewhere), else
+    ``unsure`` (container or object not seen: out of view or occluded). ``after_place``: run it after every place that
+    released the object (``hold_s`` of simulated time first, so the object settles).
+
+    Example:
+        >>> c = VerifyPlacedToolConfig(); c.camera, c.segmenter, c.min_object_points, c.after_place
+        ('workspace', 'hsv', 15, True)
+    """
+
+    camera: Literal["workspace"] = "workspace"
+    segmenter: Literal["hsv"] = "hsv"
+    wall_thickness_m: float = Field(0.012, ge=0.0)
+    inner_height_m: float = Field(0.15, gt=0.0)  # floor fallback (rim - this) when no floor pixel is visible
+    rim_pct: float = Field(99.0, gt=50.0, le=100.0)
+    rim_band_m: float = Field(0.02, gt=0.0)
+    floor_pct: float = Field(5.0, ge=0.0, lt=50.0)
+    interior_margin_m: float = Field(0.015, ge=0.0)
+    min_height_above_floor_m: float = Field(0.025, ge=0.0)
+    above_rim_tol_m: float = Field(0.02, ge=0.0)
+    min_object_points: int = Field(15, ge=1)
+    min_container_points: int = Field(200, ge=10)
+    after_place: bool = True
+    hold_s: float = Field(0.3, ge=0.0)
+
+
+class ArtifactsConfig(_Strict):
+    """Per-call perception artifacts (wave6): every ``perceive`` / ``verify_placed`` writes its camera frame, mask
+    overlays and numbers under the run folder (``perception.trace``, ``perception.container_check``).
+
+    Example:
+        >>> ArtifactsConfig().enabled, ArtifactsConfig().jpeg_quality
+        (True, 90)
+    """
+
+    enabled: bool = True
+    jpeg_quality: int = Field(90, ge=1, le=100)
+    mask_alpha: float = Field(0.55, ge=0.0, le=1.0)
+
+
 class PerceptionToolsConfig(_Strict):
     """Perception tools the agent can call besides ``perceive()`` (``configs/perception.yaml: tools``).
 
     Example:
-        >>> PerceptionToolsConfig().locate.grounder
-        'owlv2'
+        >>> PerceptionToolsConfig().locate.grounder, PerceptionToolsConfig().verify_placed.camera
+        ('owlv2', 'workspace')
     """
 
     locate: LocateToolConfig = Field(default_factory=LocateToolConfig)
     inspect: InspectToolConfig = Field(default_factory=InspectToolConfig)
+    verify_placed: VerifyPlacedToolConfig = Field(default_factory=VerifyPlacedToolConfig)
+    artifacts: ArtifactsConfig = Field(default_factory=ArtifactsConfig)
 
 
 class PerceptionConfig(ConfigModel):
@@ -434,6 +526,7 @@ class PerceptionConfig(ConfigModel):
     camera: CameraConfig = Field(default_factory=CameraConfig)
     camera_presets: dict[str, dict[str, Any]] = Field(default_factory=dict)
     camera_preset: str | None = None
+    workspace_camera: WorkspaceCameraConfig = Field(default_factory=WorkspaceCameraConfig)
     tools: PerceptionToolsConfig = Field(default_factory=PerceptionToolsConfig)
     capture: CaptureConfig = Field(default_factory=CaptureConfig)
     objects: dict[str, ObjectMeta] = Field(

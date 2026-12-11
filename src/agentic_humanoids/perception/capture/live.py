@@ -21,7 +21,7 @@ import numpy as np
 from agentic_humanoids.frames import Pose, make_robot_base
 from agentic_humanoids.perception.calibration import extrinsics_check
 from agentic_humanoids.perception.camera import CameraModel, camera_pose_world
-from agentic_humanoids.perception.capture.isaac_scene import CAMERA_KEY
+from agentic_humanoids.perception.capture.isaac_scene import CAMERA_KEY, WORKSPACE_KEY
 from agentic_humanoids.perception.capture.labels import map_segmentation
 from agentic_humanoids.perception.config import PerceptionConfig
 from agentic_humanoids.perception.types import GTObject, PerceptionFrame, RobotState
@@ -145,3 +145,47 @@ class LiveTorsoCamera:
             dev["ok"] = bool(dev["pos_mm"] <= cc.max_extrinsic_dev_mm and dev["rot_deg"] <= cc.max_extrinsic_dev_deg)
             frame.extra["extrinsics_dev"] = dev
         return frame
+
+
+class LiveWorkspaceCamera:
+    """Reads the world-fixed workspace RGB-D camera (wave6 completion check) of a live ``SonicTracker`` built after
+    ``install_capture_patches(..., workspace=ws)``. Places the camera at construction (``place_workspace_camera``).
+
+    Extrinsics are the configured look-at pose (env-local world); every grab also reports the pose Isaac rendered
+    (``extra["sim_camera_w"]``) and the deviation (``extra["extrinsics_dev"]``: ``pos_mm``, ``rot_deg``).
+
+    Example (GPU)::
+
+        wcam = LiveWorkspaceCamera(tracker, cfg.workspace_camera)
+        f = wcam.grab("ws000"); f["rgb"].shape, f["T_world_cam"].pos.tolist()   # ((480, 848, 3), [0.25, 0.0, 2.4])
+    """
+
+    def __init__(self, tracker, ws) -> None:
+        from agentic_humanoids.perception.capture.isaac_scene import place_workspace_camera
+        from agentic_humanoids.sim.cameras.world_camera import look_at_quat
+
+        self.tr, self.ws = tracker, ws
+        self.scene = tracker.mc._env.scene
+        self.cam = self.scene[WORKSPACE_KEY]
+        self.origin = self.scene.env_origins[0].detach().cpu().numpy().astype(np.float64)
+        self.placed = place_workspace_camera(self.cam, ws, self.origin)
+        self.K = ws.K()
+        self.T_world_cam = Pose(np.asarray(ws.eye_m, np.float64), look_at_quat(ws.eye_m, ws.target_m, ws.up))
+
+    def grab(self, frame_id: str) -> dict:
+        """``{frame_id, rgb, depth, K, T_world_cam, extra}`` of the last render (call after a short hold).
+
+        Example (GPU): see the class docstring.
+        """
+        from agentic_humanoids.frames import quat_to_mat
+
+        d = self.cam.data
+        rgb = d.output["rgb"][0].detach().cpu().numpy()[..., :3].astype(np.uint8)
+        depth = d.output["distance_to_image_plane"][0, ..., 0].detach().cpu().numpy().astype(np.float32)
+        sim = Pose(d.pos_w[0].detach().cpu().numpy() - self.origin, d.quat_w_ros[0].detach().cpu().numpy())
+        dp = 1000.0 * float(np.linalg.norm(sim.pos - self.T_world_cam.pos))
+        R = quat_to_mat(sim.quat).T @ quat_to_mat(self.T_world_cam.quat)
+        rot = float(np.degrees(np.arccos(np.clip((np.trace(R) - 1.0) / 2.0, -1.0, 1.0))))
+        extra = {"sim_camera_w": sim.to_dict(), "extrinsics_dev": {"pos_mm": round(dp, 3), "rot_deg": round(rot, 4)},
+                 "renderer": "isaac_rtx", "camera": self.ws.name}  # fmt: skip
+        return {"frame_id": frame_id, "rgb": rgb, "depth": depth, "K": self.K, "T_world_cam": self.T_world_cam, "extra": extra}

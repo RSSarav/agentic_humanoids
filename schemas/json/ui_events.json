@@ -440,6 +440,182 @@
       "title": "ApprovalResult",
       "type": "object"
     },
+    "CompletionCheck": {
+      "additionalProperties": false,
+      "description": "wave6: a camera completion check \"is ``object_id`` inside ``container_id``?\" (``perception.container_check``).\n``trigger``: ``after_place`` (automatic, after a place that released the object), ``verify_placed`` (the agent's\ntool) or ``episode_end``. ``verdict``: ``inside`` / ``not_inside`` / ``unsure``; ``camera`` the camera used;\n``files`` (``image`` = evidence overlay, ``frame`` = raw RGB, ``record`` = JSON; relative to the run folder);\n``container`` / ``object`` the measured numbers (opening, rim, floor, point counts). ``evaluation`` (evaluation\nonly, never shown to the agent): the simulator SortDetector's status of the object (``gt_status``,\n``gt_container``), ``gt_inside`` and ``agree`` (None when the camera was unsure).\n\nExample:\n    >>> e = CompletionCheck(run_id=\"r\", seq=9, t_wall=0.0, object_id=\"cube_red\", container_id=\"bucket_red\",\n    ...                     trigger=\"after_place\", verdict=\"inside\", camera=\"workspace_cam\",\n    ...                     evaluation={\"gt_status\": \"correct\", \"gt_inside\": True, \"agree\": True, \"evaluation_only\": True})\n    >>> e.kind, e.verdict, e.evaluation[\"agree\"]\n    ('completion_check', 'inside', True)",
+      "properties": {
+        "call_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Call Id"
+        },
+        "camera": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Camera"
+        },
+        "container": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Container"
+        },
+        "container_id": {
+          "title": "Container Id",
+          "type": "string"
+        },
+        "evaluation": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Evaluation"
+        },
+        "files": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "title": "Files",
+          "type": "object"
+        },
+        "kind": {
+          "const": "completion_check",
+          "default": "completion_check",
+          "title": "Kind",
+          "type": "string"
+        },
+        "method": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Method"
+        },
+        "object": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Object"
+        },
+        "object_id": {
+          "title": "Object Id",
+          "type": "string"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reason"
+        },
+        "run_id": {
+          "title": "Run Id",
+          "type": "string"
+        },
+        "seq": {
+          "minimum": 0,
+          "title": "Seq",
+          "type": "integer"
+        },
+        "t_sim": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "T Sim"
+        },
+        "t_wall": {
+          "title": "T Wall",
+          "type": "number"
+        },
+        "trigger": {
+          "title": "Trigger",
+          "type": "string"
+        },
+        "verdict": {
+          "enum": [
+            "inside",
+            "not_inside",
+            "unsure"
+          ],
+          "title": "Verdict",
+          "type": "string"
+        },
+        "video_frame": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Video Frame"
+        }
+      },
+      "required": [
+        "run_id",
+        "seq",
+        "t_wall",
+        "object_id",
+        "container_id",
+        "trigger",
+        "verdict"
+      ],
+      "title": "CompletionCheck",
+      "type": "object"
+    },
     "DetectorStatus": {
       "additionalProperties": false,
       "description": "A success detector's verdict for one skill (``passed``: None = undecided; ``value``: its scalar readings).\n\nExample:\n    >>> DetectorStatus(run_id=\"r\", seq=10, t_wall=0.0, name=\"pick\", subject=\"cube_red\", passed=True,\n    ...                value={\"max_lift_m\": 0.12}).request_id is None\n    True",
@@ -1187,6 +1363,161 @@
         "source"
       ],
       "title": "PerceptionResult",
+      "type": "object"
+    },
+    "PerceptionTrace": {
+      "additionalProperties": false,
+      "description": "wave6: the files and numbers of one camera perception call (``source``: ``perceive`` / ``locate``), written by\n``perception.trace.write_perception_trace`` under the run folder. Paths are relative to the run folder: ``files``\n(``frame`` RGB JPEG, ``depth`` JPEG, ``overlay`` all masks, ``trace`` the JSON record) and per object\n``mask_image``. Per object (``objects``, dicts as in ``trace.json``): ``pixel_centroid_uv``,\n``depth_at_centroid_m``, ``median_depth_m``, ``centroid_ray_point`` / ``estimate`` in ``camera`` / ``world`` /\n``robot_base``, ``grasp`` (point, approach, yaw) and ``evaluation`` (simulator truth and error in mm,\n``evaluation_only: true``: never shown to the agent). ``camera``: intrinsics ``K``, ``T_world_cam``,\n``T_robot_base_cam``.\n\nExample:\n    >>> e = PerceptionTrace(run_id=\"r\", seq=3, t_wall=0.0, source=\"perceive\", backend=\"hsv_ransac\", call=0,\n    ...                     files={\"frame\": \"perception/perceive00/frame.jpg\"}, objects=[{\"object_id\": \"cube_red\"}])\n    >>> e.kind, e.files[\"frame\"], e.n_objects\n    ('perception_trace', 'perception/perceive00/frame.jpg', 0)",
+      "properties": {
+        "algorithm": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Algorithm"
+        },
+        "backend": {
+          "title": "Backend",
+          "type": "string"
+        },
+        "call": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Call",
+          "type": "integer"
+        },
+        "call_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Call Id"
+        },
+        "camera": {
+          "additionalProperties": true,
+          "title": "Camera",
+          "type": "object"
+        },
+        "errors": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Errors",
+          "type": "array"
+        },
+        "files": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "title": "Files",
+          "type": "object"
+        },
+        "frame_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Frame Id"
+        },
+        "kind": {
+          "const": "perception_trace",
+          "default": "perception_trace",
+          "title": "Kind",
+          "type": "string"
+        },
+        "n_objects": {
+          "default": 0,
+          "minimum": 0,
+          "title": "N Objects",
+          "type": "integer"
+        },
+        "objects": {
+          "items": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "title": "Objects",
+          "type": "array"
+        },
+        "robot_base_world": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Robot Base World"
+        },
+        "run_id": {
+          "title": "Run Id",
+          "type": "string"
+        },
+        "seq": {
+          "minimum": 0,
+          "title": "Seq",
+          "type": "integer"
+        },
+        "source": {
+          "title": "Source",
+          "type": "string"
+        },
+        "t_sim": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "T Sim"
+        },
+        "t_wall": {
+          "title": "T Wall",
+          "type": "number"
+        },
+        "video_frame": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Video Frame"
+        }
+      },
+      "required": [
+        "run_id",
+        "seq",
+        "t_wall",
+        "source",
+        "backend"
+      ],
+      "title": "PerceptionTrace",
       "type": "object"
     },
     "PlanGraph": {
@@ -3202,11 +3533,13 @@
       "agent_text": "#/$defs/AgentText",
       "approval_request": "#/$defs/ApprovalRequest",
       "approval_result": "#/$defs/ApprovalResult",
+      "completion_check": "#/$defs/CompletionCheck",
       "detector_status": "#/$defs/DetectorStatus",
       "error": "#/$defs/ErrorEvent",
       "generation_status": "#/$defs/GenerationStatus",
       "motion_progress": "#/$defs/MotionProgress",
       "perception_result": "#/$defs/PerceptionResult",
+      "perception_trace": "#/$defs/PerceptionTrace",
       "plan_graph": "#/$defs/PlanGraph",
       "plan_stage": "#/$defs/PlanStage",
       "sensor_call": "#/$defs/SensorCall",
@@ -3249,6 +3582,12 @@
     },
     {
       "$ref": "#/$defs/PerceptionResult"
+    },
+    {
+      "$ref": "#/$defs/PerceptionTrace"
+    },
+    {
+      "$ref": "#/$defs/CompletionCheck"
     },
     {
       "$ref": "#/$defs/SkillStage"

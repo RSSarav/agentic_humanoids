@@ -19,6 +19,10 @@ Usage:
     .envs/sonic/bin/python scripts/orchestrator/summarize_sort.py runs/orchestrator/sort/v1     # merge per-layout processes
 Agent-driven sort (plan M6; Claude chooses every skill call, ``sort.agent`` in ``configs/orchestrator_pick.yaml``):
     AH_ISOLATE=bwrap scripts/remote/clifford/run_job.sh 0 logs/sort_agent_L0.log env PYTHONPATH=src .envs/sonic/bin/python scripts/orchestrator/sort_run.py --agent claude_cli --out runs/orchestrator/sort/agent_v1 --layouts 0 --hard-exit --run-timeout-s 900 --resume
+Camera perception loop (wave6): an agent sort in Isaac perceives with ``sort.perception.backend`` (hsv_ransac) unless
+``--perception`` says otherwise, writes a trace per perceive and a camera completion check after every place / per
+``verify_placed`` / at episode end under ``<out>/<run_id>/perception/`` (with ``--events`` also the UI events to ``<out>/<run_id>/events.jsonl``):
+    AH_ISOLATE=bwrap scripts/remote/clifford/run_job.sh 5 logs/w6_sort_L0.log env PYTHONPATH=src .envs/sonic/bin/python scripts/orchestrator/sort_run.py --agent claude_cli --vset video.record.with_perception=true --events --out runs/orchestrator/sort/w6_cam --layouts 0 --limit 1 --hard-exit --run-timeout-s 900 --resume
 ``--instruction "<text>"`` gives the agent another task text (default ``sort.agent.instruction``).
 Camera grounding (P1; agent sort only): ``--perception oracle|learned|hybrid|hsv_ransac`` puts the sort's live camera on
 the robot (``sort.perception.set``: the G1 head D435 preset) and the agent's ``perceive`` / skill targets come from it
@@ -206,11 +210,14 @@ def main() -> None:
                     "generation_status with the motion source and the text DreamControl got)")  # fmt: skip
     ap.add_argument("--instruction", default=None, help="--agent: the task given to the agent (default: sort.agent.instruction "
                     "of configs/orchestrator_pick.yaml)")  # fmt: skip
-    ap.add_argument("--perception", default="gt", help="gt (privileged) | oracle | learned | hybrid | hsv_ransac (camera; agent sort only)")
+    ap.add_argument("--perception", default=None, help="gt (privileged) | oracle | learned | hybrid | hsv_ransac (camera; agent sort "
+                    "in Isaac only). Default: sort.perception.backend (hsv_ransac) for an agent sort in Isaac, else gt")
     ap.add_argument("--pset", nargs="*", default=[], help="perception config overrides after sort.perception.set")
     ap.add_argument("--no-vlm", action="store_true", help="camera sort without the inspect tool's VLM")
     a = ap.parse_args()
     pcfg = load_pick_config(a.set)
+    if a.perception is None:  # wave6: the agent sort in Isaac perceives with the configured camera backend
+        a.perception = pcfg.sort.perception.backend if (a.agent is not None and not a.fake) else "gt"
     if a.perception != "gt" and (a.agent is None or a.fake):
         raise SystemExit("--perception other than gt is wired into the agent sort in Isaac only (--agent, no --fake)")
     a.perception_set = [*pcfg.sort.perception.set, *a.pset]
@@ -281,7 +288,9 @@ def main() -> None:
                    **{k: v for k, v in ep.items() if k != "world_state"}, "final_world_state": ep["world_state"]}  # fmt: skip
             rec.write(row)
             log(event="episode", run_id=cell["run_id"], success=ep["success"], n_correct=ep["n_correct"], failure=ep["failure"],
-                statuses={o: v["status"] for o, v in ep["sort"]["per_object"].items()}, wall_s=ep["wall_s"])  # fmt: skip
+                statuses={o: v["status"] for o, v in ep["sort"]["per_object"].items()}, wall_s=ep["wall_s"],
+                perceive_error_mm={k: v for k, v in (ep.get("perceive_error_mm") or {}).items() if k != "per_call"} or None,
+                completion_checks=ep.get("completion_check_summary"))  # fmt: skip
     finally:
         summ = {"task": a.task, "grasp_mode": grasp_mode_text(rt.sim), "perception": perception_label or a.perception,
                 "agent": "scripted (no LLM)" if prov is None else f"{prov.name} ({getattr(prov, 'model', None)})",

@@ -645,6 +645,10 @@ class TabletopResult:
     errors: list[ErrorInfo] = field(default_factory=list)
     latency_ms: float = 0.0
     timings_ms: dict[str, float] = field(default_factory=dict)
+    #: wave6: the mask (H, W bool) behind each kept target and the depth image the backend used (None for ``gt``);
+    #: kept for the per-call artifacts (``perception.trace``), never serialised by :meth:`to_dict`
+    masks: dict[str, np.ndarray] = field(default_factory=dict)
+    depth: np.ndarray | None = None
 
     def to_dict(self) -> dict:
         """JSON-friendly dict (``scene_graph`` as its JSON dict).
@@ -714,6 +718,8 @@ def localize_tabletop(frame: PerceptionFrame, cfg: PerceptionConfig, backend=Non
     name = backend if isinstance(backend, str) else (getattr(backend, "name", None) or cfg.backend)
     errors: list[ErrorInfo] = []
     timings: dict[str, float] = {}
+    masks: dict[str, np.ndarray] = {}
+    depth = None
     if name == "gt":
         table_z, targets = gt_grasp_targets(frame, cfg)
         tab = next(o for o in frame.extra["sim_gt"]["objects"] if o["object_id"] == tc.table_id) \
@@ -767,6 +773,7 @@ def localize_tabletop(frame: PerceptionFrame, cfg: PerceptionConfig, backend=Non
                                                 detail={"object_id": c.object_id, "kind": "implausible_size", "reason": why}))  # fmt: skip
                 continue
             targets[c.object_id] = t
+            masks[c.object_id] = c.mask
         if table is None and targets:
             errors.append(perception_failed("table plane not found: table height from each object's lowest points",
                                             stage="perception", detail={"kind": "no_table", "severity": "warning"}))
@@ -775,7 +782,8 @@ def localize_tabletop(frame: PerceptionFrame, cfg: PerceptionConfig, backend=Non
              for t in targets.values()], 0.0))
     graph = _scene_graph(targets, cfg, frame)
     return TabletopResult(backend=name, frame_id=frame.frame_id, table=table, targets=targets, scene_graph=graph,
-                          errors=errors, latency_ms=1000.0 * (time.perf_counter() - t0), timings_ms=timings)
+                          errors=errors, latency_ms=1000.0 * (time.perf_counter() - t0), timings_ms=timings, masks=masks,
+                          depth=None if depth is None else np.asarray(depth, np.float32))
 
 
 # ----------------------------------------------------------------------------- evaluation vs the GT rule
