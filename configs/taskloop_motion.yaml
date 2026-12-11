@@ -60,6 +60,8 @@ whole_body:                         # displacement of a generated walk / explore
 walk:
   backend: dreamcontrol             # dreamcontrol (user decision: regenerated live) | planner (sonic_planner.py walk)
   odometry: true                    # planner backend: closed loop on leg odometry (sonic_planner.py --odom-iface)
+  explore_translate: planner        # explore STEPS (back / forward / sidestep): planner (closed loop, used on the robot) |
+                                    # dreamcontrol. Turns and look-lower stay DreamControl (planner turns never checked)
 
 export:                             # CanonicalMotion -> SONIC reference folder (50 Hz CSVs), streamed hold-at-end
   slow_down_factor: 2.0             # DreamControl arm speeds are 5-6 rad/s at 1x; safety.max_joint_speed_rad_s is 3

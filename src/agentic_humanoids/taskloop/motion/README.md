@@ -49,6 +49,9 @@ SonicExecutor.approve_and_stream ─► [refuse: checks / digest / start pose] �
   Note: it is not PyRoki (PyRoki/JAX is DreamControl's retargeter inside API-1).
 - **Walks**: `walk.backend: dreamcontrol` (default, user decision: generated live) or `planner`
   (`orchestrator.walk.plan_walk` -> `sonic_planner.py walk`, closed loop on leg odometry; cannot turn).
+- **Explore steps** (back / forward / sidestep): `walk.explore_translate: planner` (default) sends them to the planner
+  walk (`explore_step_walk`), whatever `walk.backend` says; `dreamcontrol` generates them as clips. Turns and
+  look-lower always stay DreamControl clips (see below).
 - **Soft stop on a breach**: `stream.stop_on_breach: ctrl_c` (spec: the controller's Ctrl-C path: hold, ramp to
   damping, exit; Init again) or `planner_idle` (back to planner standing, the robot stays powered).
 - **Copy over the run's RobotLink** (no scp, no second ssh connection): gzip tar, base64 chunks below the 128 KB

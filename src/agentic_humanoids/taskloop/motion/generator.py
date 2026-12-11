@@ -52,7 +52,7 @@ from agentic_humanoids.taskloop.motion.export import PoseTracker, export_motion
 from agentic_humanoids.taskloop.motion.feasibility import check_feasibility
 from agentic_humanoids.taskloop.motion.request import expected_displacement, plan_request
 
-__all__ = ["DreamControlGenerator", "clip_displacement"]
+__all__ = ["DreamControlGenerator", "clip_displacement", "explore_step_walk"]
 
 
 def clip_displacement(q: Any, root_pos: Any, root_quat: Any) -> tuple[float, float, float, float]:
@@ -80,6 +80,23 @@ def clip_displacement(q: Any, root_pos: Any, root_quat: Any) -> tuple[float, flo
 def _refused(mid: str, spec: DCMotionSpec, msgs: list[str], host: str, source: str = "dreamcontrol") -> GeneratedMotion:
     return GeneratedMotion(motion_id=mid, spec=spec, source=source, npz_path="", fps=50.0, n_frames=1, host=host,  # type: ignore[arg-type]
                            checks=ExportChecks(ok=False, messages=msgs))  # fmt: skip
+
+
+def explore_step_walk(spec: DCMotionSpec) -> WalkSpec | None:
+    """The planner walk of an explore STEP (back / forward / sidestep), else None (turns, postures, other motions).
+
+    Example:
+        >>> from agentic_humanoids.taskloop.interfaces import ExploreMove
+        >>> explore_step_walk(DCMotionSpec(text="x", kind="explore", explore=ExploreMove(kind="back", magnitude=0.2)))
+        WalkSpec(dx_m=-0.2, dy_m=0.0, dyaw_deg=0.0)
+        >>> explore_step_walk(DCMotionSpec(text="x", kind="explore", explore=ExploreMove(kind="turn", magnitude=20))) is None
+        True
+    """
+    e = spec.explore
+    if spec.kind != "explore" or e is None:
+        return None
+    m = float(e.magnitude)
+    return {"back": WalkSpec(dx_m=-abs(m)), "forward": WalkSpec(dx_m=abs(m)), "sidestep": WalkSpec(dy_m=m)}.get(e.kind)
 
 
 class DreamControlGenerator:
@@ -144,6 +161,9 @@ class DreamControlGenerator:
         self.calls.append({"tool": "generate", "motion_id": mid, "spec": spec.model_dump()})
         if spec.kind == "walk" and self.mc.walk.backend == "planner":
             return self._planner_walk(mid, spec)
+        step = explore_step_walk(spec)
+        if step is not None and self.mc.walk.explore_translate == "planner":
+            return self._planner_walk(mid, spec.model_copy(update={"walk": step}))
         want = expected_displacement(spec)
         tries = self.mc.whole_body.max_seed_tries if want is not None else 1
         msgs: list[str] = []

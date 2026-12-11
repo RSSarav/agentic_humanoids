@@ -93,15 +93,20 @@ class WholeBodyCfg(AHModel):
 
 
 class WalkCfg(AHModel):
-    """``walk``: ``dreamcontrol`` (live generated) or ``planner`` (``sonic_planner.py walk``).
+    """``walk``: ``dreamcontrol`` (live generated) or ``planner`` (``sonic_planner.py walk``) for the ``walk`` tool;
+    ``explore_translate``: the same choice for explore STEPS (back / forward / sidestep). Default ``planner``: the
+    closed-loop leg-odometry walk already used on the robot; explore turns and look-lower are not routed to the
+    planner (never checked in the sim or on the robot) and stay DreamControl clips, which the whole-body check refuses
+    when they miss (measured: 30 deg turns came out 2-4 deg).
 
     Example:
-        >>> WalkCfg(backend="planner").odometry
-        True
+        >>> WalkCfg(backend="planner").odometry, WalkCfg().explore_translate
+        (True, 'planner')
     """
 
     backend: Literal["dreamcontrol", "planner"] = "dreamcontrol"
     odometry: bool = True
+    explore_translate: Literal["dreamcontrol", "planner"] = "planner"
 
 
 class ExportCfg(AHModel):

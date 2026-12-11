@@ -354,3 +354,31 @@ def test_explore_look_lower_spec_is_bounded_before_generation(tmp_path):
     g = _gen(tmp_path)
     f = asyncio.run(g.feasibility(DCMotionSpec(text="x", kind="posture", explore=ExploreMove(kind="look_lower", magnitude=0.4))))
     assert not f.ok and "max_look_lower_m" in f.reasons[0]
+
+
+def test_explore_steps_go_to_the_planner_walk_and_turns_do_not(tmp_path):
+    """walk.explore_translate: planner: an explore step back / sidestep is a closed-loop planner walk (no DreamControl
+    request); a turn stays a DreamControl clip (planner turns never checked)."""
+    import asyncio
+    import json
+
+    from agentic_humanoids.taskloop.interfaces import DCMotionSpec, ExploreMove
+    from agentic_humanoids.taskloop.motion.backends import InprocBackend
+    from agentic_humanoids.taskloop.motion.generator import DreamControlGenerator, explore_step_walk
+
+    class Counting(InprocBackend):
+        n = 0
+
+        async def generate(self, req, timeout_s=None):
+            Counting.n += 1
+            return await super().generate(req, timeout_s)
+
+    g = DreamControlGenerator(backend=Counting(), out_dir=tmp_path, hosts={})
+    back = asyncio.run(g.generate(DCMotionSpec(text="step back", kind="explore", explore=ExploreMove(kind="back", magnitude=0.2))))
+    assert back.source == "sonic_planner" and back.ok and Counting.n == 0
+    plan = json.loads(open(back.npz_path).read())
+    assert plan["displacement_m"] == [-0.2, 0.0] and plan["segments"][0]["movement"][:2] == [-1.0, 0.0]
+    side = explore_step_walk(DCMotionSpec(text="x", kind="explore", explore=ExploreMove(kind="sidestep", magnitude=0.15)))
+    assert (side.dx_m, side.dy_m) == (0.0, 0.15)  # + = left
+    assert explore_step_walk(DCMotionSpec(text="x", kind="explore", explore=ExploreMove(kind="turn", magnitude=25))) is None
+    assert explore_step_walk(DCMotionSpec(text="x", kind="posture", explore=ExploreMove(kind="look_lower", magnitude=0.1))) is None

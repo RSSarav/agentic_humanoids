@@ -134,14 +134,17 @@ should apply the same offsets (`encoder_offsets.corrected`).
      installed by `g1_task.sh setup`; rerun setup once.
    - Hands: `taskloop/hands.py`. Enable with `robot_io.hands_command: true` only after `g1_task.sh gripper right close`
      closes the RIGHT hand.
-2. **Done:** the executor monitors every streamed motion on the state reader. Still open: the GateLog writer must never write NaN.
+2. **Done:** the executor monitors every streamed motion on the state reader. The GateLog writer writes NaN as null.
 3. **Done:** Init's `generation` check (`taskloop/motion/warm.py`) starts the API-1 server if needed, waits for its
    models, and submits one warm-up reach without waiting for it. It runs once per server process, so the JAX compile
    happens while you get ready.
-4. **Explore without the broken DreamControl clips:**
-   - turns and small steps through the SONIC planner (`GeneratedMotion.source = "sonic_planner"`);
-   - look lower / stand tall as an IK posture with the feet fixed;
-   - DreamControl prompt work for these later.
+4. **Explore moves (partly done):**
+   - **Done:** explore steps (back / forward / sidestep) go through the SONIC planner walk
+     (`walk.explore_translate: planner`, `motion/generator.explore_step_walk`;
+     `GeneratedMotion.source = "sonic_planner"`). This walk has been verified on the robot.
+   - **Open, needs a sim check and then a robot check:** turns (planner facing turns have never been verified) and
+     look lower / stand tall (IK posture with the feet fixed). Until then these stay as DreamControl clips, and the
+     whole-body check refuses them with the measured numbers.
 5. **Optionally emit `plan_graph` / `plan_stage`** from `taskloop/loop_events.py` for exact Plan panel nodes.
 6. **Deploy to the Legion live UI and test on the robot:** Init → "reach the bottle" with the E-stop in hand, then land
    on `main`.
