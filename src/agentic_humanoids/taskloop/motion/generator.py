@@ -6,7 +6,9 @@
   (target + standoff + Inspire palm point, :mod:`.request`), explore postures and steps, walks, retracts, any text.
   Whole-body clips (walks, explore moves) must do what was asked: their root displacement / turn / pelvis drop is
   measured and a clip off by more than ``whole_body.*_tol`` is re-sampled with the next seed (R12: never the same
-  request twice; at most ``whole_body.max_seed_tries``). The clip is then exported from the pose the controller holds
+  request twice; at most ``whole_body.max_seed_tries``). A DreamControl walk / explore step that overshoots is first
+  TRIMMED (:mod:`.trim`, ``walk.trim``: cut at a double-support frame matching the request, blend to standing, hold)
+  and the trimmed clip goes through the same check; ``GeneratedMotion.trim`` / ``meta.json`` ``walk_trim`` say so. The clip is then exported from the pose the controller holds
   (:mod:`.export`, hard checks). With ``walk.backend: planner`` a walk is instead a ``sonic_planner.py walk`` plan
   (``orchestrator.walk.plan_walk``; ``source="sonic_planner"``); with ``walk.explore_*: planner`` (default) explore
   steps are planner walks (:func:`explore_step_walk`), turns planner turns in place and look lower / stand tall a
@@ -53,6 +55,7 @@ from agentic_humanoids.taskloop.motion.config import MotionTrackConfig, load_mot
 from agentic_humanoids.taskloop.motion.export import PoseTracker, export_motion
 from agentic_humanoids.taskloop.motion.feasibility import check_feasibility
 from agentic_humanoids.taskloop.motion.request import expected_displacement, plan_request
+from agentic_humanoids.taskloop.motion.trim import trim_walk
 
 __all__ = ["DreamControlGenerator", "clip_displacement", "explore_step_walk", "explore_planner_plan"]
 
@@ -77,6 +80,20 @@ def clip_displacement(q: Any, root_pos: Any, root_quat: Any) -> tuple[float, flo
     c, s = math.cos(-y0), math.sin(-y0)
     dyaw = (yaw(rq[-1]) - y0 + math.pi) % (2 * math.pi) - math.pi
     return (c * d[0] - s * d[1], s * d[0] + c * d[1], math.degrees(dyaw), float(rp[0, 2] - rp[:, 2].min()))
+
+
+def _off_request(got: tuple[float, float, float, float], want: tuple[float, float, float, float], mc: MotionTrackConfig) -> bool:
+    """The what-was-asked check: ``got`` (:func:`clip_displacement`) is off ``want`` by more than ``whole_body.*_tol``.
+
+    Example:
+        >>> mc = MotionTrackConfig()
+        >>> _off_request((3.5, 1.6, 8.0, 0.0), (0.1, 0.0, 0.0, 0.0), mc), _off_request((0.2, 0.0, 5.0, 0.0), (0.15, 0.0, 0.0, 0.0), mc)
+        (True, False)
+    """
+    wb = mc.whole_body
+    off = math.hypot(got[0] - want[0], got[1] - want[1])
+    drop_off = abs(got[3] - want[3]) if want[3] > 0 else 0.0
+    return off > wb.displacement_tol_m or abs(got[2] - want[2]) > wb.yaw_tol_deg or drop_off > wb.displacement_tol_m
 
 
 def _refused(mid: str, spec: DCMotionSpec, msgs: list[str], host: str, source: str = "dreamcontrol") -> GeneratedMotion:
@@ -238,28 +255,44 @@ class DreamControlGenerator:
             if p is None or not Path(p).exists():
                 return _refused(mid, spec, msgs + [f"API-1 motion file missing: {res.motion_path}"], self.backend.host)
             m = load_npz(p)
+            trim: dict[str, Any] | None = None
             if want is not None:
                 got = clip_displacement(m.q, m.root_pos, m.root_quat)
-                off = math.hypot(got[0] - want[0], got[1] - want[1])
-                dyaw = abs(got[2] - want[2])
-                drop_off = abs(got[3] - want[3]) if want[3] > 0 else 0.0
-                wb = self.mc.whole_body
-                if off > wb.displacement_tol_m or dyaw > wb.yaw_tol_deg or drop_off > wb.displacement_tol_m:
-                    msgs.append(f"seed {seed}: clip moves ({got[0]:+.2f}, {got[1]:+.2f}) m, {got[2]:+.0f} deg, drop "
-                                f"{got[3]:.2f} m; asked ({want[0]:+.2f}, {want[1]:+.2f}) m, {want[2]:+.0f} deg, drop {want[3]:.2f} m")  # fmt: skip
+                miss = _off_request(got, want, self.mc)
+                trim_note = ""
+                if miss and self._trimmable(spec):  # overshooting walk: cut at double support, end standing (.trim)
+                    tr = await asyncio.to_thread(trim_walk, m, want, self.mc.walk.trim, self.tracker.default_q,
+                                                 self.mc.export.slow_down_factor)  # fmt: skip
+                    if tr.ok and tr.motion is not None:
+                        got2 = clip_displacement(tr.motion.q, tr.motion.root_pos, tr.motion.root_quat)
+                        if not _off_request(got2, want, self.mc):  # the SAME what-was-asked check on the trimmed clip
+                            m, miss, trim = tr.motion, False, tr.summary()
+                        else:
+                            trim_note = f"; trimmed clip still off: ({got2[0]:+.2f}, {got2[1]:+.2f}) m, {got2[2]:+.0f} deg"
+                    else:
+                        trim_note = f"; not trimmed: {tr.reason}"
+                if miss:
+                    msgs.append((f"seed {seed}: clip moves ({got[0]:+.2f}, {got[1]:+.2f}) m, {got[2]:+.0f} deg, drop "
+                                 f"{got[3]:.2f} m; asked ({want[0]:+.2f}, {want[1]:+.2f}) m, {want[2]:+.0f} deg, drop "
+                                 f"{want[3]:.2f} m" + trim_note)[:400])  # fmt: skip
                     continue
             meta = {"request": plan.request.model_dump(mode="json"), "skill_id": plan.skill_id, "hand": plan.hand,
                     "palm_goal_rb": plan.palm_goal_rb, "aim_rb": plan.aim_rb, "approach": plan.approach, "seed": seed,
                     "notes": plan.notes + msgs, "api1": {"request_id": res.request_id, "motion_path": res.motion_path,
                     "selected_index": res.selected_index, "timings": res.timings.model_dump(mode="json")},
                     "host": self.backend.host, "gen_s": round(gen_s, 2), "spec": spec.model_dump(mode="json"),
-                    "source": "dreamcontrol"}  # fmt: skip
+                    "source": "dreamcontrol", "walk_trim": trim}  # fmt: skip
             ex = await asyncio.to_thread(export_motion, m, self.tracker.held, spec.kind, self.out_dir, mid, self.mc,
                                          hosts=self.hosts, extra_meta=meta)  # fmt: skip
             return GeneratedMotion(motion_id=mid, spec=spec, source="dreamcontrol", npz_path=str(ex.npz_path), meta_path=str(ex.meta_path),
                                    fps=50.0, n_frames=int(ex.info["num_frames"]), checks=ex.checks, host=self.backend.host,
-                                   gen_s=round(gen_s, 2))  # fmt: skip
+                                   gen_s=round(gen_s, 2), trim=trim)  # fmt: skip
         return _refused(mid, spec, msgs + [f"no clip within whole_body tolerances after {tries} seed(s)"], self.backend.host)
+
+    def _trimmable(self, spec: DCMotionSpec) -> bool:
+        """A DreamControl walk (``walk`` tool) or explore step (back / forward / sidestep) that may be trimmed
+        (``walk.trim.enabled``)."""
+        return self.mc.walk.trim.enabled and (spec.kind == "walk" or explore_step_walk(spec) is not None)
 
     def _planner_walk(self, mid: str, spec: DCMotionSpec) -> GeneratedMotion:
         from agentic_humanoids.orchestrator.walk import load_walk_config, plan_walk

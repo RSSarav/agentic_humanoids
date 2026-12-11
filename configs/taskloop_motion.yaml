@@ -80,6 +80,26 @@ walk:
     min_height_m: 0.5               # never squat lower than this (SONIC accepts 0.2-0.8)
     transition_s: 3.0               # time to reach the height before the holder takes over
     hold_max_s: 300.0               # the holder stops (robot stands up) after this long
+  trim:                             # DreamControl walk clips (walk tool; explore steps with explore_translate: dreamcontrol)
+                                    # that overshoot (API-1 walks for its fixed 9.8 s: 1.8-4.4 m for 0.10-0.20 m asked on the
+                                    # robot, 2026-12-10) are cut at a double-support frame and end standing (taskloop.motion.trim)
+    enabled: true
+    start_jump_m_s: 0.8             # leading frames whose pelvis moves faster than this to the next frame are dropped
+    max_start_drop: 2               # (API-1 walks jump ~5 cm from frame 0 to 1: ~1 m/s, 0.8 m/s after slow-down > 0.6 limit)
+    contact_height_m: 0.03          # a foot is down when its lowest sole point is below this ...
+    contact_speed_m_s: 0.4          # ... and its sole centre is slower than this (generated clip's time, before slow-down)
+    max_stagger_m: 0.40             # usable end stance: fore/aft offset of the feet at most this ...
+    min_width_m: 0.10               # ... and side-by-side width in this range
+    max_width_m: 0.40
+    yaw_weight_m_per_deg: 0.005     # candidate ranking: |xy error| + this x |yaw error|
+    match_tol_m: 0.10               # the trimmed clip must end this close to the asked (dx, dy) ...
+    match_tol_deg: 20.0             # ... and turn, and cover at least min_progress_frac of the asked distance
+    min_progress_frac: 0.5          # (else a cut before the first step would "pass" a short request by not moving)
+    blend_s: 1.2                    # on the robot (after export.slow_down_factor): cut frame -> standing, feet planted
+    hold_s: 0.5                     # standing hold at the end of the clip (export.end_hold_s comes on top)
+    max_candidates: 6               # best-ranked cuts tried
+    leg_ik_tol_m: 0.01              # the blend's leg solve must keep both feet within this of the planted pose
+    ik_iters: 40
 
 export:                             # CanonicalMotion -> SONIC reference folder (50 Hz CSVs), streamed hold-at-end
   slow_down_factor: 2.0             # DreamControl arm speeds are 5-6 rad/s at 1x; safety.max_joint_speed_rad_s is 3

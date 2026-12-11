@@ -417,3 +417,86 @@ def test_generate_stage_names_the_motion_source():
     ev.motion(cid, "explore", turn)
     st = [e for e in s.events if e.kind == "skill_stage"][-1]
     assert st.title == "SONIC planner" and "sonic_planner" in st.summary
+
+
+# ---------------------------------------------------------------------------------------------- walk trimming
+def test_trimmed_walk_matches_the_request_ends_standing_in_double_support_and_passes_export(tmp_path):
+    """An overshooting walk (synthetic, 0.15 m steps, 0.83 m in all) asked 0.24 m: cut at the double-support frame whose
+    standing end matches, blended to standing and held; same what-was-asked tolerance, export checks pass."""
+    from agentic_humanoids.real.config import load_real_config
+    from agentic_humanoids.taskloop.motion.export import HeldPose, export_motion
+    from agentic_humanoids.taskloop.motion.generator import _off_request, clip_displacement
+    from agentic_humanoids.taskloop.motion.trim import demo_walk, double_support, trim_walk
+
+    mc = load_motion_config()
+    qd = load_real_config().export.controller_default_q_mj
+    m = demo_walk()
+    want = (0.24, 0.0, 0.0, 0.0)
+    assert _off_request(clip_displacement(m.q, m.root_pos, m.root_quat), want, mc)          # the full clip is refused
+    r = trim_walk(m, want, mc.walk.trim, qd, mc.export.slow_down_factor)
+    assert r.ok, r.reason
+    t = r.motion
+    got = clip_displacement(t.q, t.root_pos, t.root_quat)
+    assert abs(got[0] - 0.24) <= mc.walk.trim.match_tol_m and abs(got[1]) < 0.02 and abs(got[2]) < 2.0
+    assert not _off_request(got, want, mc)
+    assert r.n_kept == r.cut_frame + 1 - r.dropped_start < r.n_original and t.num_frames == r.n_total
+    assert double_support(t.q, t.root_pos, t.root_quat, t.fps, mc.walk.trim)[r.n_kept - 1:].all()   # feet down from the cut
+    hold = int(round(mc.walk.trim.hold_s / mc.export.slow_down_factor * t.fps))
+    assert np.ptp(t.q[-hold:], axis=0).max() == 0.0 and np.ptp(t.root_pos[-hold:], axis=0).max() == 0.0  # at rest
+    assert np.abs(t.q[-1, 12:] - np.asarray(qd)[12:]).max() < 1e-5                  # controller default upper body
+    assert abs(float(t.root_quat[-1, 0]) - 1.0) < 1e-6                              # upright, facing forward
+    ex = export_motion(t, HeldPose(list(qd)), "walk", tmp_path, "w0", mc, writer="builtin")
+    assert ex.checks.ok, ex.checks.messages
+
+
+def test_trim_refuses_when_no_double_support_cut_is_close_enough():
+    """A request between two stances (0.15 m: stances end at 0.08 / 0.23 m) with a tight tolerance is not trimmed, and
+    a cut short of the request never 'passes' it when min_progress_frac asks for all of it."""
+    from agentic_humanoids.real.config import load_real_config
+    from agentic_humanoids.taskloop.motion.trim import demo_walk, trim_walk
+
+    mc = load_motion_config()
+    qd = load_real_config().export.controller_default_q_mj
+    m = demo_walk()
+    r = trim_walk(m, (0.15, 0.0, 0.0, 0.0), mc.walk.trim.model_copy(update={"match_tol_m": 0.05}), qd)
+    assert not r.ok and r.motion is None and "no double-support cut within 0.05 m" in r.reason
+    r2 = trim_walk(m, (0.30, 0.0, 0.0, 0.0), mc.walk.trim.model_copy(update={"min_progress_frac": 1.0}), qd)
+    assert not r2.ok
+
+
+def test_generator_trims_an_overshooting_dreamcontrol_walk_and_says_so(tmp_path):
+    """End to end through the generator: API-1 returns a 0.83 m walk for a 0.24 m request; the clip is trimmed, passes the
+    same check and the export, and the UI's generate stage says TRIMMED with frames kept / generated."""
+    from agentic_humanoids.common.events import EventEmitter, MemorySink
+    from agentic_humanoids.schemas import save_npz
+    from agentic_humanoids.schemas.api import MotionResult
+    from agentic_humanoids.taskloop.loop_events import LoopEvents
+    from agentic_humanoids.taskloop.motion.trim import demo_walk
+
+    p = save_npz(demo_walk(), tmp_path / "walk.npz")
+
+    class WalkBackend:
+        host = "fake"
+
+        async def generate(self, req, timeout_s=None):
+            return MotionResult(request_id=req.request_id, state="SUCCEEDED", motion_path=str(p))
+
+        async def close(self):
+            return None
+
+    spec = DCMotionSpec(text="walk 0.24 meters forward", kind="walk", walk=WalkSpec(dx_m=0.24))
+    g = DreamControlGenerator(TaskloopConfig(), load_motion_config(), backend=WalkBackend(), out_dir=tmp_path / "motions",
+                              run_tag="t", hosts={}, tracker=PoseTracker.controller_default())
+    m = asyncio.run(g.generate(spec))
+    assert m.ok, m.checks.messages
+    assert m.trim and m.trim["ok"] and m.trim["n_kept"] < m.trim["n_original"] == 161
+    assert json.loads(Path(m.meta_path).read_text())["walk_trim"]["cut_frame"] == m.trim["cut_frame"]
+    s = MemorySink()
+    LoopEvents(EventEmitter(s, "r")).motion(None, "walk", m)
+    st = [e for e in s.events if e.kind == "skill_stage"][-1]
+    assert "TRIMMED: kept" in st.summary and st.numbers["trim_original_frames"] == 161
+    off = load_motion_config()
+    off = off.model_copy(update={"walk": off.walk.model_copy(update={"trim": off.walk.trim.model_copy(update={"enabled": False})})})
+    g2 = DreamControlGenerator(TaskloopConfig(), off, backend=WalkBackend(), out_dir=tmp_path / "m2", run_tag="u", hosts={})
+    r = asyncio.run(g2.generate(spec))
+    assert not r.ok and r.trim is None and "no clip within" in r.checks.messages[-1]      # trimming off: refused as before
