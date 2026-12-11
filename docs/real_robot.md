@@ -516,6 +516,51 @@ Safety: the robot leaves the spot. The gantry must follow it (or a spotter on th
 E-stop in hand. Walks are limited to `max_distance_m` (1.5 m) and `max_lateral_m` (0.5 m); the walk is open loop, so
 the distance actually walked differs from the command (calibrate `distance_gain` from the sim gate's `walk` numbers).
 
+### Scripted press of a point the camera sees (`press_point`, `real.press_point`)
+
+A skill with no agent in it: the caller gives a point in the head camera's image, and the robot presses it. Registered
+with API-2, so the orchestrator calls it like any other skill:
+```python
+from agentic_humanoids.real.press_point import register_press_point
+from agentic_humanoids.orchestrator.execute_skill import execute_skill
+register_press_point(cfg)                                  # once; cfg = load_real_config()
+res = execute_skill(SkillRequest(skill_id="press_point", request_id="b1", options={"table_z": 0.88}), runtime)
+```
+`runtime` (or `runtime.press_point`) supplies three calls: `observe()` (pixel, depth, intrinsics, joint angles, IMU),
+`walk(plan, dir)` and `play(reference_dir, servo_json, dir)`. Per look the skill places the point in the motion frame
+(`locate`), asks API-1 whether the hand target is in reach, and either plans the press (straight approach + reach servo,
+`plan_press`) or walks to the farthest stance from which a dry plan succeeds and looks again (`press_point.max_walks`).
+Options: `yaw_rad` (face direction), `table_z`, `table_edge_dx_m`. `RealPressExecutor` also plans it from a capture
+(`options.pixel`). Numbers: `press_point:` in `configs/real/g1_real.yaml`.
+
+Sim bench (MuJoCo + the deploy binary, the skill called through `execute_skill`, the camera synthesised from the true
+state with the D435's intrinsics and field of view; trials in `configs/real/press_point_bench.yaml`):
+```bash
+$AH_PY scripts/real/press_point_sim.py --suites heights,lateral,distance,table,noise,refuse --out runs/real/press_point/<run>
+MUJOCO_GL=egl $AH_SIM_PY scripts/real/press_point_render.py runs/real/press_point/<run>     # videos, <run>/video/
+```
+Result (2026-12-10, one run per trial; "valid" = the tool's first contact is the button's near face, nothing hit before;
+error = tool centre to the point at first contact):
+
+| Suite | Trials | Pressed, valid | Error mean / max | Not pressed |
+|---|---|---|---|---|
+| `heights`: z 0.82-1.02 m, standing | 5 | 5 | 1.2 / 2.9 cm | |
+| `lateral`: y -0.22...+0.24 m, standing | 7 | 5 | 1.6 / 2.2 cm | y -0.19 and -0.22: not in the camera's view |
+| `distance`: 0.50-0.90 m ahead, walk first | 6 | 6 | 1.6 / 2.2 cm (1-2 walks) | |
+| `table`: button on a table | 3 | 1 | 2.8 cm | one lost from view after the walk; one pressed with the tool grazing the table first (button 7 cm above it) |
+| `noise`: 2 px, 5 mm depth noise | 3 | 2 | 0.9, 2.5 cm | one lost from view after the walk |
+| `refuse`: z 0.68, z 1.20, y -0.35 | 3 | 0 (correct) | | none is in view |
+
+Limits measured here:
+* The camera looks 48 deg down: a point is seen only within about (1.25 - z) / 0.49 m ahead, and at arm's length only
+  about 0.19 m to the right of centre. What is not seen is not pressed.
+* SONIC's planner walks whole steps: commanded 0.19-0.29 m went 0.30-0.40 m. Twice (a point 0.65 m ahead) that left the
+  point 0.25 m from the robot, under the camera's view, and the skill stopped with `PERCEPTION_FAILED`; it cannot step back.
+* A button less than about 10 cm above a table: the tool touched the table first in the one such trial.
+* The bench camera is perfect apart from the `noise` suite: no detector, no encoder offsets. Not run on the robot.
+* The sim robot has the upstream model's Dex3 hand geometry carrying the Inspire hand's mass; the press tool is the
+  planner's fist point, and the videos draw the Inspire hand's bounding box (`configs/real/inspire_hand_model.yaml`).
+
 ### Inspire hands as parallel-jaw grippers (`gripper:`, off by default)
 
 Two Inspire hands sit on the robot network (measured read-only on 2026-12-08): 192.168.123.210 and .211, Modbus TCP

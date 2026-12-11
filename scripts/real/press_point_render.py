@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Video and still sheet of a press_point bench run (scripts/real/press_point_sim.py): the robot replayed from the
-sim's TRUE state log, with the button (red box, green dot = the point to press) and its table drawn in.
+sim's TRUE state log, with the button (red box, green dot = the point to press) and its table drawn in. The hands
+are drawn as the Inspire hand's bounding box (configs/real/inspire_hand_model.yaml) in place of the upstream model's
+Dex3 hands; the sim itself has the Dex3 geometry with the Inspire hand's mass.
 
 Needs mujoco + EGL (the sim interpreter, AH_SIM_PY) and ffmpeg; the robot MJCF comes from AH_GR00T_WBC_DIR.
 Usage (planning machine, repo root):
@@ -55,6 +57,34 @@ def world_box(score: dict) -> dict:
             "table_edge": o + R @ np.array([float(sc["table_near_x"]), float(sc["box_center"][1]), float(sc["table_z"])])}  # fmt: skip
 
 
+def inspire_hands(m, pose: str | None = None):
+    """Hide the upstream model's Dex3 hand geoms and return a function that draws the Inspire hand instead: its
+    bounding box in the wrist-yaw frame for finger pose ``pose`` (default: ``sim.pose``) from
+    ``configs/real/inspire_hand_model.yaml`` (the right hand is the left one mirrored in y). A box, not the hand's
+    mesh: the repository has the hand's dimensions, not its geometry files."""
+    import mujoco
+    import yaml
+
+    hm = yaml.safe_load((REPO / "configs/real/inspire_hand_model.yaml").read_text())
+    p = hm["hands"]["left"]["poses"][pose or hm["sim"]["pose"]]
+    lo, hi = np.asarray(p["box_min_m"], float), np.asarray(p["box_max_m"], float)
+    for g in range(m.ngeom):
+        if "_hand_" in (mujoco.mj_id2name(m, mujoco.mjtObj.mjOBJ_BODY, m.geom_bodyid[g]) or ""):
+            m.geom_rgba[g, 3] = 0.0
+    wrists = {s: mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_BODY, f"{s}_wrist_yaw_link") for s in ("left", "right")}
+
+    def draw(scn, d) -> None:
+        for side, b in wrists.items():
+            c = 0.5 * (lo + hi) * np.array([1.0, 1.0 if side == "left" else -1.0, 1.0])
+            R = d.xmat[b].reshape(3, 3)
+            g = scn.geoms[scn.ngeom]
+            mujoco.mjv_initGeom(g, mujoco.mjtGeom.mjGEOM_BOX, 0.5 * (hi - lo), d.xpos[b] + R @ c, R.reshape(9),
+                                np.array([0.15, 0.15, 0.17, 1.0], np.float32))  # fmt: skip
+            scn.ngeom += 1
+
+    return draw
+
+
 def ffmpeg(args: list[str], data: bytes) -> None:
     subprocess.run(["ffmpeg", "-y", "-loglevel", "error", *args], input=data, check=True)
 
@@ -82,6 +112,7 @@ def main() -> int:
     W, H = (int(v) for v in a.size.split("x"))
     m.vis.global_.offwidth, m.vis.global_.offheight = max(W, m.vis.global_.offwidth), max(H, m.vis.global_.offheight)
     ren = mujoco.Renderer(m, H, W)
+    hands = inspire_hands(m)
     jn = [(mujoco.mj_id2name(m, mujoco.mjtObj.mjOBJ_JOINT, j), int(m.jnt_qposadr[j])) for j in range(m.njnt)]
     qadr = [adr for n, adr in jn if adr >= 7 and "_hand_" not in n]  # the 29 body joints, as headless_sim.py logs them
     cam = mujoco.MjvCamera()
@@ -101,6 +132,7 @@ def main() -> int:
         d.qpos[qadr] = row[9:38]
         mujoco.mj_forward(m, d)
         ren.update_scene(d, cam)
+        hands(ren.scene, d)
         c, s = np.cos(box["yaw"]), np.sin(box["yaw"])
         R = np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]])
         add(ren.scene, mujoco.mjtGeom.mjGEOM_BOX, 0.5 * np.asarray(box["extents"]), box["center"], R, [0.85, 0.15, 0.15, 1.0])
