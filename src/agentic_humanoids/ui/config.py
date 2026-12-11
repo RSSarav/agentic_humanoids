@@ -200,12 +200,11 @@ class RealUIConfig(AHModel):
         """A stopped run must finish its clean-up (``bringup.cancel_cleanup_s``) before Stop's SIGKILL (``stop_grace_s``).
 
         Example:
-            >>> RealUIConfig(stop_grace_s=4.0)
-            Traceback (most recent call last):
-            ...
-            pydantic_core._pydantic_core.ValidationError: 1 validation error for RealUIConfig
-              Value error, real.bringup.cancel_cleanup_s (5 s) must be below real.stop_grace_s (4 s) ...
-            ...
+            >>> try:
+            ...     RealUIConfig(stop_grace_s=4.0)
+            ... except ValueError as e:
+            ...     print(str(e).splitlines()[1].strip()[:84])
+            Value error, real.bringup.cancel_cleanup_s (5 s) must be below real.stop_grace_s (4 s)
         """
         if self.stop_grace_s > 0 and self.bringup.cancel_cleanup_s >= self.stop_grace_s:
             raise ValueError(f"real.bringup.cancel_cleanup_s ({self.bringup.cancel_cleanup_s:g} s) must be below real.stop_grace_s "

@@ -232,7 +232,7 @@ def test_soft_stop_button_is_logged_in_the_active_runs_commands(tmp_path: Path, 
         job = c.post("/api/action", json={"action": "stand"}).json()["job"]  # a run is active (the stub never exits)
         app.state.harness.launcher.dry_run = False  # the Real robot side of the header switch (camera untouched)
         r = c.post("/api/soft_stop", headers=H)
-    run_dir = Path(job["run_dir"])
+    run_dir = tmp_path / cfg.real.runs_subdir / Path(job["run_dir"]).name
     recs = [json.loads(x) for x in (run_dir / "commands.jsonl").read_text().splitlines()]
     assert r.json()["sent"] is True and recs[-1]["step"] == "soft_stop" and recs[-1]["by"] == "ui_server"
     assert "tmux send-keys -t ah_sonic C-c" == recs[-1]["remote"] and recs[-1]["rc"] == 0

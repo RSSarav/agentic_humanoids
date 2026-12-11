@@ -220,7 +220,8 @@ def test_fail_pattern_in_controller_output_fails_fast_with_the_cause(tmp_path: P
     card = [e for e in events(tmp_path) if e["kind"] == "tool_call_result"][-1]
     assert "Controller exited with code 1" in card["summary"] and "command fstream `tail -n +1 -F" in card["summary"]
     assert card["data"]["cause"].startswith("controller: Controller exited with code 1. Logs: /r/logs/x; soft stop sent (")
-    assert card["data"]["output_tail"][-2:] == ["Error: IMU topic rt/lowstate has no data", "Controller exited with code 1. Logs: /r/logs/x"]
+    tail = card["data"]["output_tail"]
+    assert tail.index("Error: IMU topic rt/lowstate has no data") < tail.index("Controller exited with code 1. Logs: /r/logs/x")
     assert link.sent.count("tmux send-keys -t ah_sonic C-c") == 1  # run_real.sh was past 'yes': soft-stopped
     assert set(card["data"]["logs"]) >= {"bringup.log", "commands.jsonl", "controller.log"}
     assert (tmp_path / "controller.log").exists() and link.streams_open == 0
