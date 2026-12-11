@@ -283,6 +283,96 @@ def test_place_uses_the_cube_half_extent_on_the_fake(pcfg_both, tmp_path):
         assert min(abs(dz - h) for h in pcfg.place.release_heights_m) < 2e-4  # rounded to 0.1 mm
 
 
+@pytest.mark.parametrize("margin", [None, 0.01])
+def test_place_carry_is_checked_against_the_table(pcfg, tmp_path, margin):
+    """wave6: a release whose planned carry sweeps the held cube into the table top is retried as a two-stage carry
+    (retreat behind the edge, then place) or skipped (path_table) for the next candidate; the chosen carry is clear, or
+    the violation is disclosed. ``null`` = the earlier behaviour (no check)."""
+    from agentic_humanoids.frames import Pose
+    from agentic_humanoids.orchestrator.pick.place_exec import table_path_violation, table_slab
+
+    cfg = pcfg.model_copy(update={"place": pcfg.place.model_copy(update={"path_table_margin_m": margin,
+                                                                         "retreat_margin_m": None if margin is None else 0.04})})
+    rt = _rt(cfg, "t_sort_probe", tmp_path)
+    tgt = target_of(cfg, "t_sort_probe", 0)[0]
+    o = rt.sim.objects()[tgt]
+    rt.sim.reset(0, (float(o["pos"][0]) - cfg.approach.standoff_x_m, _stance_y(cfg, o["pos"][1]), 0.0))
+    assert execute_pick_skill(_req(rt, tgt), rt).status.value == "SUCCEEDED"
+    place = execute_pick_skill(SkillRequest(skill_id="place", object_id="basket", target={"position": [0.36, -0.42, 0.1]}), rt)
+    ex = place.provenance.extra
+    flagged = [t for t in ex.get("place_tried", []) if t["error"] == "path_table"]
+    if margin is None:
+        assert not flagged and "path_table_violation_mm" not in ex
+        return
+    assert all(t["path_table_mm"] > 0 and t["frame"] >= 0 for t in flagged)
+    slab = table_slab(rt.sim.spec.extras, cfg.scenes.table)
+    assert slab is not None and slab[2] == rt.sim.spec.extras["table_top_z"]
+    if ex.get("place_release_mode") == "ordered" and "path_table_violation_mm" not in ex:  # the chosen carry is clear
+        if "place_carry" in ex:  # two-stage: the via point is behind the table's front edge
+            assert ex["place_carry"]["mode"].startswith("retreat") and ex["place_carry"]["via_w"][0] < slab[0][0]
+        else:
+            assert np.round(ex["object_target_w"], 3).tolist() not in [t["object_target_w"] for t in flagged]
+    del Pose, table_path_violation
+
+
+def test_two_stage_carry_clears_a_table_the_direct_move_crosses():
+    """retreat_point + concat_carry on a synthetic arm: the direct min-jerk move to a point below and beside a table top
+    dips into it; going via the retreat point does not (FK of the right arm, pelvis at 0.78 m)."""
+    from agentic_humanoids.frames import Pose
+    from agentic_humanoids.orchestrator.pick.grasp import palm_offset
+    from agentic_humanoids.orchestrator.pick.place_correct import arm_move_reference
+    from agentic_humanoids.orchestrator.pick.place_exec import _predict, concat_carry, retreat_point, table_path_violation
+    from agentic_humanoids.orchestrator.pick.grasp import solve_hand_pose
+
+    body, relp, half = Pose([0.0, 0.0, 0.78]), np.array([0.08, 0.05, 0.0]), np.array([0.03, 0.03, 0.05])
+    tip = palm_offset("right") + relp
+    q0, _ = solve_hand_pose("right", np.zeros(29), np.array([0.40, -0.20, 0.25]), None, tip=tip)  # held object high over the table
+    q1, _ = solve_hand_pose("right", q0, np.array([0.15, -0.30, -0.15]), None, tip=tip)  # low, behind / beside the table
+    c0, c1 = _predict(q0, body, "right", relp)[1], _predict(q1, body, "right", relp)[1]
+    slab = ((0.30, 0.90), (-0.5, 0.5), float(c0[2]) - 0.12)  # top 12 cm below the start, front edge between the two points
+    assert c0[0] > 0.30 > c1[0] and c1[2] < slab[2]
+    direct = arm_move_reference(q0, q1, body, "right", 20.0, 2.0, 0.5, "direct")
+    via = retreat_point(c0, slab, half, 0.04)
+    assert via is not None and via[0] == pytest.approx(0.30 - 0.03 - 0.04)
+    qv, inf = solve_hand_pose("right", q0, body.inverse().apply(via), None, tip=tip)
+    assert inf["pos_err_m"] < 0.01
+    a = arm_move_reference(q0, qv, body, "right", 20.0, 1.0, 0.5, "a")
+    b = arm_move_reference(qv, q1, body, "right", 20.0, 1.0, 0.5, "b")
+    two = concat_carry(a, 20, b)
+    d_direct, _ = table_path_violation(direct.q, body, "right", relp, half, slab, 0.01)
+    d_two, _ = table_path_violation(two.q, body, "right", relp, half, slab, 0.01)
+    assert d_two < d_direct, (d_two, d_direct)
+
+
+def test_carry_rim_check_covers_every_sort_bucket(pcfg):
+    """The carry clearance check sees every container's walls (not only the table): a held cube swept across a
+    non-target bucket below its rim is flagged; the lift-first via point clears every rim by the configured margin;
+    inside the target's opening is allowed."""
+    from agentic_humanoids.orchestrator.pick.place_exec import container_walls, lift_point, walls_violation
+    from agentic_humanoids.orchestrator.pick.scenes import sort_scene
+
+    m = float(pcfg.place.path_container_margin_m)
+    assert m > 0
+    ex = sort_scene(pcfg, 0).extras
+    walls = container_walls(ex, "bucket_red")
+    assert len(walls) == 3 and sum(w[3] is not None for w in walls) == 1
+    blue = ex["containers"]["bucket_blue"]
+    (lx, ly, _), (hx, hy, rim) = blue["inner_aabb"]
+    assert blue["wall_m"] > 0
+    half = [0.03, 0.03, 0.05]
+    # straight line at rim height across the blue bucket's wall: flagged by about half height + margin
+    path = [[lx - 0.2, 0.5 * (ly + hy), rim], [lx, 0.5 * (ly + hy), rim], [0.5 * (lx + hx), 0.5 * (ly + hy), rim]]
+    d, k = walls_violation(path, half, walls, m)
+    assert d == pytest.approx(half[2] + m, abs=1e-3) and k >= 1
+    via = lift_point(path[0], walls, half, m)
+    assert via is not None and via[2] - half[2] >= max(w[2] for w in walls) + m - 1e-6
+    lifted = [[p[0], p[1], via[2]] for p in path]
+    assert walls_violation(lifted, half, walls, m) == (0.0, -1)
+    # the same low point inside the target's (blue) opening is the place itself, not a hit
+    own = container_walls(ex, "bucket_blue")
+    assert walls_violation([path[2]], half, own, m) == (0.0, -1)
+
+
 def test_pick_place_summary_counts_final_rest_separately_from_the_detector():
     """M0b review: a cube released outside the BasketDetector's shrunk box that lands inside the basket is a detector
     failure but a final-rest success; the summary reports both."""

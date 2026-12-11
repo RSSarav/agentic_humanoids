@@ -19,6 +19,9 @@ settle_s: 0.0                  # reset(): seconds to step on the standing refere
                                #   the call sequence the orchestrator/eval rely on)
 contact_force_threshold_n: 1.0 # telemetry foot_contact / hand_contact flag: net contact force on the body above this (N)
 enable_cameras: false          # Isaac camera sensors (perception RTX capture); sets SONIC's manager_env.config.enable_cameras
+hand_model: fixed              # fixed = SONIC's G1 asset (Dex3 fingers fixed, merged into the wrist) | dex3 = the same URDF with
+                               #   the 14 finger joints articulated and PD-driven (sim.dex3_hand, configs/sim/dex3_hand.yaml);
+                               #   SONIC still commands only the 29 body joints. Needed by the physics grasp (configs/sim/grasp.yaml)
 dr:                            # only used when domain_randomization: true
   friction_static: [0.3, 1.6]
   friction_dynamic: [0.3, 1.2]

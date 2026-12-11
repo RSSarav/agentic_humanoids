@@ -89,8 +89,18 @@ def _pick(rt, tgt, o):
     return execute_pick_skill(SkillRequest(skill_id="pick_side_table", object_id=tgt, target={"position": list(o["pos"]), "frame": "world"}), rt)
 
 
+def _earlier_carry(pc):
+    """The correction-loop scenarios below are calibrated (joint biases, error sizes) on the release the planner chose
+    before the wave6 carry table / rim checks (``place.path_table_margin_m`` / ``path_container_margin_m`` /
+    ``retreat_margin_m``, tested in test_orchestrator_pick.py): keep that choice here so they keep testing the correction
+    loop only."""
+    return pc.model_copy(update={"place": pc.place.model_copy(update={"path_table_margin_m": None, "path_container_margin_m": None,
+                                                                      "retreat_margin_m": None})})
+
+
 def _biased_place(pcfg, bias: float = 0.06, rt_out: list | None = None):
     """Pick on the exact fake, then give the arm a joint bias (SONIC's arm error) and place."""
+    pcfg = _earlier_carry(pcfg)
     rt, tgt, o = _stance_rt(pcfg, "t_sort_probe", 0)
     pick = _pick(rt, tgt, o)
     assert pick.status.value == "SUCCEEDED", (pick.provenance.extra.get("failure_mode"), pick.error)
@@ -239,6 +249,7 @@ def _sort_place(pc, layout: int, cube: str, cap=None, bias=None, spawn=None, lea
     from agentic_humanoids.orchestrator.pick.scenes import sort_scene, sort_spawn_xy_yaw
 
     _need_bank()
+    pc = _earlier_carry(pc)
     sim = KinematicPickRuntime(pc, sort_scene(pc, layout), q_cap=cap, settle_lean_m=lean)
     rt = PickRuntime.from_config(sim, pcfg=pc, walk=False)
     sim.reset(0, sort_spawn_xy_yaw(pc) if spawn is None else tuple(spawn))

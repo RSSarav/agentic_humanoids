@@ -1,6 +1,20 @@
 # orchestrator.pick — picking and placing through SONIC (issues 061, 062, 082, 083)
 
-**GRASP = ATTACHMENT ABSTRACTION.** SONIC's G1 asset has fixed Dex3 fingers. The simulator (sim 141) welds the object to
+**Grasp mode** (wave 6): `grasp.mode` (`configs/orchestrator_pick.yaml`, null = `configs/sim/grasp.yaml` `grasp_mode`,
+default `attach`) or `IsaacPickRuntime(..., grasp_mode=)`, fixed at launch. `physics` = real finger grasp: the runtime
+launches SONIC with articulated Dex3 fingers (tracking `hand_model: dex3`, `sim.dex3_hand`); when the grasp window
+opens (stroke end, `reference.window_open: contact`) the grasping hand's fingers close (0.5 s PD ramp to
+`configs/sim/dex3_hand.yaml` `close`, each joint stops at contact), when the window closes (`place` release,
+`release()`) they open; nothing is welded, gravity stays on, no weight force, the object is held by contact + friction
+only. `attached()` then means HELD (finger contact >= 0.5 N and the object centre in the hand box), `attach_rel()` is
+the held object's measured palm-frame pose (the place plan uses it), the recorder adds `finger_closure`, `finger_q`,
+`finger_contact_n`, `hand_body_pos/quat`, and the video shows no weld banner. Every result discloses the mode in
+`provenance.extra.grasp_mode`: `physics (articulated Dex3 fingers closed by PD at the grasp; friction-only hold, no
+attachment)` or `attach (attachment abstraction: fixed Dex3 fingers)`. `pick_run.py --set grasp.mode=physics` runs
+a grid in physics mode; `scripts/orchestrator/grasp_eval_report.py` measures lift-and-hold, slip and table
+penetration from the recorded cells (results below, "Physics grasp").
+
+**`grasp.mode: attach` = ATTACHMENT ABSTRACTION** (the fallback). SONIC's G1 asset has fixed Dex3 fingers. The simulator (sim 141) welds the object to
 the palm point (`*_wrist_yaw_link` + `palm_offset_m`, DreamControl's `rubber_hand`) once that point is within 4 cm of the
 object's surface with a relative speed < 0.25 m/s while the motion's grasp window is open. Fingers never close. Every
 result says so (`provenance.extra.grasp_mode`). Since place-fix the table pick uses the stricter rule (`grasp.attach_rule:
@@ -906,3 +920,73 @@ edge and underside). That trial never brought the hand over the table top (palm 
 table -0.4 mm, at most 0.4 mm into the slab: **the top surface stops the hand** (verdict `verdict_top_down`). The v4
 edge trial repeated the v3 numbers (0.8 mm, 173 mm vs control 49 mm). The kinematic clearance gate (`clearance.gate: true`) therefore re-plans (up to 3 times, +1 cm) or
 fails with `plan_collision` before execution; in `t_sort_fix_v3` no plan needed a re-plan (`clearance_replans` 0 in 9/9).
+
+## Physics grasp: articulated Dex3 fingers, friction-only hold (wave 6, `grasp.mode: physics`)
+
+Setup: `t_sort_probe` 3 layouts x 3 seeds on clifford (Isaac physics + SONIC, Isaac RTX video), the cubes set to the sort
+cube (`--set scenes.objects.cube_{red,green,blue}.size=[0.06,0.06,0.10]`, 0.15 kg), privileged gt poses, pick bank.
+Both modes ran the same code (`09c7d5b`), measured by `scripts/orchestrator/grasp_eval_report.py`
+(`runs/orchestrator/pick/real_grasp_report_v5.json`). "Held" = cube >= 0.10 m above rest for >= 2 s with no weld (physics:
+fingers closed by PD, gravity on, nothing written to the cube). Penetration = deepest hand-hull vertex / cube corner inside
+the table-top slab over the whole cell. Joint error = mean |q - q_ref| over the 29 body joints and all pick steps.
+
+| v5 (place fix on) | held >= 0.10 m, 2 s | pick | place | slip max | finger contact at lift | hand / cube into table (max) | joint error (mean) | falls |
+|---|---|---|---|---|---|---|---|---|
+| physics | 9/9 | 9/9 | 6/9 | 2.3 mm | 32-43 N | 0.5 / **0.0** mm | 4.82 deg | 0 |
+| attach | 9/9 | 9/9 | 6/9 | 0 (weld) | - | 0.1 / **20.0** mm | 4.67 deg | 0 |
+
+Physics per cell: lift 0.26-0.33 m, held 5.2-10.8 s, slip 0.1-2.3 mm. The 3 place failures in both modes are L1
+(`ik_place`, below). Attach drives the welded cube up to 20 mm into the table (kinematic writes); the physics cube never
+enters it.
+
+**Place carry fix (before / after).** Before (v3, same grids, place without the table check): physics place 4/9, attach
+6/9. Physics L0 s0 / s2 lost the cube on the table corner: the place carry (joint-space min-jerk from the lift pose to the
+floor basket beside the table) swept the held cube 218 / 48.5 mm into the table (FK of the recorded plan; L0 s1, placed,
+was clear). The attach cube went through the table unnoticed. `place.path_table_margin_m` (0.01) now checks every carry;
+`place.retreat_margin_m` (0.04) re-plans a hitting carry in two stages (pull the held object straight back behind the
+table edge at carry height, then the release move; `extra.place_carry`). Offline on the failing L0 s0 state the lowest
+release went from 233 mm into the table to clear. v5: the retreat carry was used in 6 of 6 physics places that reached a
+release (L0, L2) and 5 of 6 attach places (L2 s1's direct carry was clear); physics place 4/9 -> 6/9.
+
+**Rim check (containers).** In the 3-bucket sort the physics cube was knocked off by the blue bucket's rim during the
+place carry: the check above only knew the table. `place.path_container_margin_m` (0.03) extends it to every container
+in `extras.containers` (`place_exec.container_walls`: inner footprint grown by the scene's `wall_m`, rim = inner top;
+the target's opening is allowed): a carry frame whose held box overlaps a wall footprint below rim + margin is a
+`path_rim` hit (`walls_violation`). A hitting carry gets a lift-first via point (`lift_point`: straight up until the
+box bottom is margin above the highest rim; after the table retreat when that applies, `place_carry.mode`
+`lift` / `retreat+lift`), and the combined carry is re-checked against table and rims. None clear -> the first
+IK-feasible release, disclosed as `extra.path_rim_violation_mm` (or `path_table_violation_mm`). Not yet re-measured
+in sim (physics vs attach sort run pending).
+
+**Sort (t200_sort, layout 0, seeds 0-2, same code, mode read from each run's `config_snapshot.json`):**
+
+| episode | physics (`grasp.mode=physics`) | attach (`grasp.mode=attach`) |
+|---|---|---|
+| L0 s0 | 0/3: green held, place `out_of_reach` (not released), sort stopped | 2/3: green, red correct; blue pick `grasp_window` |
+| L0 s1 | 1/3: red correct; green pick `ik_transit`, blue `bank_miss` | 1/3: same steps and failures |
+| L0 s2 | 0/3: green held, place `out_of_reach` (not released), sort stopped | 2/3: green, blue correct; red pick `grasp_window` |
+
+Physics loses the green place (bucket behind-left, 0.3 m stand) every time: the held cube lands on the BLUE bucket's rim
+(0.5 m stand at (0.40, 0.43)) on the way (cube at z 0.68 m stops descending, finger force 44 -> 57 N), the arm fights it
+(tracking error 88-188 mm in x vs 0.5-15.5 mm in attach) and the release gate refuses. The attach cube passes through the
+blue bucket. The carry check covers the table only; neighbouring containers are not checked yet (open).
+Before the place fix (v2) the physics sort lost cubes on the table (0/3, 0/3 sorted, cubes dropped or swapped).
+
+**Limits found.**
+- **6 cm cube**: `grasp.palm_height: support_clearance` puts the palm point 0.069 m above the table (max 0.9 x object
+  height), so on the 6 cm probe cube the hand's centre plane (thumb) is 2.4 cm above the cube's centre and the thumb closes
+  over its top (v2 L0 s0 / s1: fingers closed to their targets at 0.9 N, lift 1-2 mm). It cannot go lower: the middle
+  finger + clearance needs 0.044 m above the table. A level side-palm Dex3 grasp needs the 10 cm sort cube.
+- **L1 `ik_place` (both modes)**: L1's cube lies > 0.05 m across the body, so `pick_hand: container` falls back to the
+  cube's side (left hand) while the basket is on the right (inner box y -0.57..-0.27); the left arm inside
+  `ik_joint_limits_deg` reaches only the near-inner corner at the top release height (10.2 mm vs `max_err_m` 10 mm), other
+  candidates miss by 34-464 mm. Layout geometry, not the grasp.
+- **Approach needs the walk calibration**: a fresh worktree lacks the git-ignored `walk_sonic_calibration.json`; the
+  approach then fell back to short steps SONIC does not execute and stopped 0.24 m short (`out_of_workspace` at L0 in both
+  modes). Now disclosed in `extra.walk_calibration` with a warning; `ah_remote.sh` links it into new worktrees.
+
+Videos (clifford, Isaac RTX world / close-up / hand / composite, `<cell>/video/`): picks
+`runs/orchestrator/pick/real_grasp_{physics,attach}_v5/t_sort_probe_L*_s*/`; sorts
+`runs/orchestrator/sort/real_grasp_{physics,attach}_v4_L0/t200_sort_L0_s*/` (in the `wave6_real-grasp-test` checkout);
+6 cm misses `runs/orchestrator/pick/real_grasp_physics_v2/t_sort_probe_L0_s{0,1}/`; sort before the fix
+`runs/orchestrator/sort/real_grasp_physics_v2_L0/` (in `wave6_real-grasp`).

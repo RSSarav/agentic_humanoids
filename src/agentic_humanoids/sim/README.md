@@ -36,6 +36,23 @@ Paths: the repo root is `$AH_ROOT` or derived from `__file__` (`paths.py`); no h
    point to the object's SURFACE (not its centre). `grasp_isaac.IsaacAttachDriver` turns gravity off for the attached object, writes its
    pose (`palm @ rel`) every control step and (robot hands) applies its weight to the hand body. Events carry
    `grasp_mode="attach"`; every result using it must say "attachment grasp".
+4b. **Physics finger grasp** (wave 6; `configs/sim/grasp.yaml` `grasp_mode: physics`; the attachment above stays the
+   selectable, disclosed fallback `grasp_mode: attach`). `dex3_hand.py` builds a variant of SONIC's own G1 URDF in which
+   ONLY the 14 Dex3 finger joints are revolute (`build_dex3_urdf`, written to the git-ignored `assets/g1_dex3/<hash>/`;
+   body masses, inertias and collision shapes unchanged; SONIC's `g1_29dof_with_hand.urdf` was not used because its body
+   differs from the trained asset: torso 8.562 vs 6.78 kg, other foot / body collisions). `install_dex3_patch` (an app
+   hook; tracking `hand_model: dex3`) wraps SONIC's `override_settings`: the robot spawns that URDF with a
+   `dex3_fingers` implicit PD actuator (`configs/sim/dex3_hand.yaml`: stiffness 3 N m/rad, damping 0.1, effort limits
+   2.45 / 1.4 N m from the URDF), the action term and every joint observation term are restricted to the 29 body joints
+   by name (SONIC's policy input/output unchanged), `commands.motion.motion_lib_num_dof = 29` (SONIC's own motion-lib /
+   robot DOF-mismatch path), and the self-collision pair palm-thumb_1 is filtered (the palm hull overlaps thumb_1 by
+   7 mm at the open pose and jammed the thumb). `FingerDriver` ramps the finger PD targets between the `open` pose (= the
+   fixed asset's pose) and the `close` pose; `finger_grasp.FingerGrasp` closes the grasping hand when the grasp window
+   opens and opens it when the window closes; `grasp_isaac.IsaacFingerGraspDriver` runs it on the live hand. The object
+   is never written, gravity stays on, no weight force: it is held only by finger contact + friction. "held" (detectors,
+   `attached()`) = fingers closed, finger-link contact force >= `physics_contact_min_n` and the object centre in
+   `physics_region_palm_m`. Events: `close`, `held`, `lost`, `open` with `grasp_mode="physics"`.
+   `penetration.py` measures recorded hand-hull / cube-corner depth inside the table slab.
 5. **Detectors** (pure, `update`/`result`, thresholds echoed): button (`detector.py`), pick / basket / kick / seated
    (`detectors/`). **Button = contact rule (085 amended, default `detector.require_contact: true`):** pressed iff the cap
    travel is >= the threshold for >= 3 consecutive 50 Hz steps AND on those steps a hand body pushes the cap with
@@ -80,6 +97,9 @@ Paths: the repo root is `$AH_ROOT` or derived from `__file__` (`paths.py`); no h
 | `plan_env(scene, env_rc)`, `run_props(plans, scene)` | per-env plan of a scene smoke run (`scene_plan.py`) |
 | `build_button_urdf(cfg)`, `write_button_urdf(cfg, out_dir)` | button-wall URDF (`button_urdf.py`) |
 | `load_hand_vertices(side)`, `build_hand_vertices(side)` | merged-hand collision vertices (`hand_geometry.py`) |
+| `Dex3HandConfig.from_yaml()`, `build_dex3_urdf()`, `unfix_finger_joints(text)`, `hand_pose(cfg, side, closure)`, `install_dex3_patch()`, `patch_env_cfg(env_cfg, cfg, urdf)`, `FingerDriver(robot, cfg).set(side, closure)` / `.step()` / `.q(side)` | articulated Dex3 hands (`dex3_hand.py`) |
+| `FingerGrasp(cfg, objects, side).update(step, active, palm_pose, obj_poses, finger_contact_n) -> (events, command)`; `IsaacFingerGraspDriver(handle, objects, cfg, fingers, contact_sensor, side).step(step, active, palm_pose)` | physics finger grasp (`finger_grasp.py`, `grasp_isaac.py`) |
+| `slab_depth(points, lo, hi)`, `box_corners(c, q, size)`, `table_slab(...)`, `hand_hulls(body_names)`, `hand_penetration(...)` | measured interpenetration (`penetration.py`) |
 | `ButtonDetector(cfg, env_id=0).update(SimState(..., contact=CapContact or None))`; `.result()` adds `rule, contact_data, success_contact, success_legacy, activating_link, peak_hand_force_n, peak_total_force_n, peak_non_hand_push_n, hand_contact_steps, uncontacted_travel_steps`; `.contact_trace()` | contact-verified button rule |
 | `ButtonSceneHandle(scene).cap_contact(env_id) -> CapContact`, `.cap_contact_arrays(env_ids)`, `.has_contact_sensor` | live cap contact (PhysX) |
 | `CapContact(hand_push_n, total_push_n, total_force_n, non_hand_push_n, non_hand_force_n, hand_body_push_n, link_force_n)`, `contact_from_forces`, `attribute_links`, `contact_arrays` | contact record (pure) |
@@ -115,7 +135,8 @@ GT output (`gt_step0000.json`, one object):
 ## Configs
 `configs/scenes/button.yaml` (button base = main tier), `configs/sim/button_tiers.yaml` (main r 40 mm / travel 10 mm /
 threshold 5 mm; stress r 15 mm (10-19) / travel 2.5 mm (2-3) / threshold 1.5 mm; command 15-20 mm, 0.3-0.5 s; stiffness
-grids), `configs/sim/scenes/*.yaml`, `configs/sim/grasp.yaml`, `configs/sim/detectors.yaml` (`dt_s`, `pick`, `basket`, `container`, `kick`, `sit`, `squat`, `punch`), `configs/sim/m3a_smoke.yaml`
+grids), `configs/sim/scenes/*.yaml`, `configs/sim/grasp.yaml` (`grasp_mode`, attach and physics keys), `configs/sim/dex3_hand.yaml`
+(finger actuators, open / close poses, filtered pairs), `configs/sim/detectors.yaml` (`dt_s`, `pick`, `basket`, `container`, `kick`, `sit`, `squat`, `punch`), `configs/sim/m3a_smoke.yaml`
 (smoke runs + clip), `configs/sim/hand_collision_vertices.npz`, `configs/sim/dex3_link_hulls.npz` (per-link 64-vertex
 Dex3 hulls, built by `scripts/sim/build_dex3_link_hulls.py`). Contact rule + sensor keys: `configs/scenes/button.yaml`
 `detector.{require_contact, contact_force_min_n, non_hand_force_max_n, missing_contact, live_contact, offline_depth_tol_m}`
@@ -127,7 +148,8 @@ follow-error thresholds, basket stay time) read by `smoke_config.py`.
 `analysis.py` (open-loop clip metrics), `button_tiers.py`, `button_urdf.py` (button-wall URDF), `cameras/` (world-fixed
 UI camera: Isaac RTX + MuJoCo EGL replica, ticket M0c; [README](cameras/README.md)), `cap_contact.py`,
 `config.py` (button scene + detector config), `contact_offline.py`, `detector.py` (button), `detectors/` (pick, basket,
-kick/seated, squat, punch; [README](detectors/README.md)), `dex3_hulls.py`, `grasp.py`, `grasp_isaac.py`,
+kick/seated, squat, punch; [README](detectors/README.md)), `dex3_hand.py` (articulated Dex3 hands), `dex3_hulls.py`,
+`finger_grasp.py` (physics grasp state machine), `grasp.py`, `grasp_isaac.py`, `penetration.py`,
 `ground_truth.py`, `hand_geometry.py`, `kinematics.py`, `motion_prep.py`, `paths.py`, `placement.py`,
 `probe_check.py` (button probe verdicts), `scene_analysis.py`, `scene_builder.py`, `scene_handle.py`, `scene_plan.py`
 (per-env smoke plan), `scene_runner.py`, `scenes/` (tabletop, ball_basket, kick, sit, punch; [README](scenes/README.md)),
@@ -190,8 +212,9 @@ for dynamic props, `prop_probe_*`, `grasp_active`, `attached` (object index + 1,
   say "attachment grasp".
 
 ## Known limits
-- **Attachment grasp, not a finger grasp**: the object is driven kinematically while attached (gravity off, pose written
-  every 20 ms); disclose in every result. Scripted smoke tests use a kinematic palm probe, not the robot hand.
+- **Attachment grasp is the default, not a finger grasp**: in `grasp_mode: attach` the object is driven kinematically
+  while attached (gravity off, pose written every 20 ms); disclose in every result. `grasp_mode: physics` (section 4b)
+  holds by finger contact and friction only; it stays opt-in until its pick numbers match attach. Scripted smoke tests use a kinematic palm probe, not the robot hand.
 - Kick: at the kick frame of the 68 shipped Kick_sim2 imports the right_ankle_roll_link origin is 0.29-0.87 m above the
   ground (lowest foot point 0.24-0.82 m; `scripts/sim/measure_kick_placements.py`), an aerial target, so the
   motion-placed ball floats (gravity off until first touch); the foot velocity points steeply down in 39/68 clips.

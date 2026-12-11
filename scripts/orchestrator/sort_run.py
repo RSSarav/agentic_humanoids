@@ -8,7 +8,8 @@ ground truth (privileged, stated in every row). Scene: ``tasks.t200_sort`` of ``
 One Isaac process for the listed layouts (props fixed per process; layouts move them). Every episode writes
 ``<out>/<run_id>/`` (one sub-directory per skill) and one JSON row in ``<out>/rows.jsonl``; ``<out>/summary.json`` has
 the full-sort success with its Wilson 95% CI, the mean cubes correct, the per-skill success, the failure histogram,
-stance shifts, pelvis drift and wall times. **Grasp = attachment abstraction** (SONIC's G1 has fixed Dex3 fingers).
+stance shifts, pelvis drift and wall times. **Grasp mode** is disclosed in every row: attachment abstraction by default;
+``--set grasp.mode=physics`` = articulated Dex3 fingers, friction-only hold (``sim/README.md`` section 4b).
 **Video**: as ``pick_run.py`` (``configs/ui.yaml`` preset ``sort``: world + overhead close-up + composite, RTX needs
 ``AH_ISOLATE=bwrap`` on clifford); ``--no-video`` turns it off. Stall guard and ``--resume`` as ``pick_run.py``.
 
@@ -59,7 +60,7 @@ from pick_run import Recorder, cells, log, make_runtime, video_start, video_stop
 
 from agentic_humanoids.orchestrator.metrics import wilson_ci  # noqa: E402
 from agentic_humanoids.orchestrator.pick.config import load_pick_config  # noqa: E402
-from agentic_humanoids.orchestrator.pick.execute import GRASP_MODE  # noqa: E402
+from agentic_humanoids.orchestrator.pick.execute import grasp_mode_text  # noqa: E402
 from agentic_humanoids.orchestrator.pick.scenes import spawn_for_seed, task_scene, task_spawn_xy_yaw  # noqa: E402
 from agentic_humanoids.orchestrator.pick.sort import AGENT_SORT_SKILLS, PERCEPTION, SORT_SKILLS, run_agent_sort, run_scripted_sort  # noqa: E402
 
@@ -282,7 +283,7 @@ def main() -> None:
             log(event="episode", run_id=cell["run_id"], success=ep["success"], n_correct=ep["n_correct"], failure=ep["failure"],
                 statuses={o: v["status"] for o, v in ep["sort"]["per_object"].items()}, wall_s=ep["wall_s"])  # fmt: skip
     finally:
-        summ = {"task": a.task, "grasp_mode": GRASP_MODE, "perception": perception_label or a.perception,
+        summ = {"task": a.task, "grasp_mode": grasp_mode_text(rt.sim), "perception": perception_label or a.perception,
                 "agent": "scripted (no LLM)" if prov is None else f"{prov.name} ({getattr(prov, 'model', None)})",
                 "skills": list(SORT_SKILLS if prov is None else AGENT_SORT_SKILLS),
                 "fake_sim": a.fake, "layouts": a.layouts, "summary": sort_summary(rec.rows), "wall_s_total": round(time.time() - t0, 1)}  # fmt: skip

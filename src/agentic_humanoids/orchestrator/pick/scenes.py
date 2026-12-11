@@ -214,7 +214,7 @@ def sort_scene(cfg: PickConfig, layout: int, bins: Any = None) -> SceneSpec:
             aabb = [[aabb[0][0], aabb[0][1], aabb[0][2] + hs], [aabb[1][0], aabb[1][1], aabb[1][2] + hs]]
         objs.append(b)
         containers[b.object_id] = {"inner_aabb": [[round(float(v), 6) for v in p] for p in aabb], "color": col, "hand": site["hand"],
-                                   "site": i, "xy_rb": [float(v) for v in site["xy_rb"]], "stand_m": hs}  # fmt: skip
+                                   "site": i, "xy_rb": [float(v) for v in site["xy_rb"]], "stand_m": hs, "wall_m": wt}  # fmt: skip
     # cubes: on the side of their bucket's hand; the side with two buckets gets an outer (picked first) and an inner cube
     rng = np.random.default_rng(int(layout))
     by_side: dict[str, list[str]] = {"right": [], "left": []}

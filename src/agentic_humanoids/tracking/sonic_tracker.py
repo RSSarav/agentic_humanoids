@@ -191,8 +191,13 @@ class SonicTracker:
                 raise _Captured()
 
             imc.ImEvalCallback.on_step_end = hook
-            install_app_hooks(c.deterministic_physics, c.path(c.scene) if c.scene else None, c.props,
-                              self._app_hooks)
+            hooks = list(self._app_hooks)
+            self.hand_patch: dict = {}
+            if c.hand_model == "dex3":  # articulated Dex3 fingers (sim.dex3_hand): SONIC keeps its 29 body joints
+                from agentic_humanoids.sim.dex3_hand import install_dex3_patch
+
+                hooks.insert(0, lambda: install_dex3_patch(report=self.hand_patch))
+            install_app_hooks(c.deterministic_physics, c.path(c.scene) if c.scene else None, c.props, hooks)
             old_argv = sys.argv
             sys.argv = ["eval_agent_trl.py", *hydra_overrides(c, placeholder, str(self._work), smpl_ph)]
             try:
@@ -225,6 +230,15 @@ class SonicTracker:
         self._il2mj = np.argsort(mj2il)  # q_mj = q_il[il2mj]
         self.body_names = [str(b) for b in self.mc.cmd_body_names]
         self.joint_names_il = [str(j) for j in self.robot.data.joint_names]
+        self.hands = None  # sim.dex3_hand.FingerDriver with hand_model dex3
+        if c.hand_model == "dex3":
+            from agentic_humanoids.sim.dex3_hand import BODY_JOINTS_IL, Dex3HandConfig, FingerDriver
+
+            if self.joint_names_il[:29] != BODY_JOINTS_IL:  # readout / DR / il2mj index the first 29 joints
+                os.chdir(orig_cwd)
+                raise AHError(sim_error(f"articulated-hand robot: the first 29 Isaac Lab joints are not SONIC's body "
+                                        f"joints ({self.joint_names_il[:31]})", stage="tracking"))
+            self.hands = FingerDriver(self.robot, Dex3HandConfig.from_yaml())
         self._isaac_scene = self.mc._env.scene
         self._origin = self._isaac_scene.env_origins[0].detach().cpu().numpy().astype(np.float64)
         if c.scene:
@@ -601,6 +615,8 @@ class SonicTracker:
             obs = self.env.reset_all()
         self.policy.init_rollout()
         self._reset_props()
+        if getattr(self, "hands", None) is not None:  # absent on trackers built without __init__ (tests)
+            self.hands.reset()  # both hands open
         self._obs = obs
         self._dones = torch.zeros(self.env.num_envs, dtype=torch.long, device=self.device)
         self._need_reset = False
@@ -762,6 +778,8 @@ class SonicTracker:
         done_steps = 0
         self.last_event = None
         for _ in range(int(n)):
+            if getattr(self, "hands", None) is not None:
+                self.hands.step()  # finger PD targets (SONIC's action covers the 29 body joints only)
             with torch.no_grad():
                 a = self.policy.act_inference(obs_dict=self._obs, cur_dones=self._dones, skip_episode_attnmask=True)
                 obs, _rew, dones, extras = self.env.step({"actions": a})
@@ -920,7 +938,8 @@ class SonicTracker:
                     contact_force_threshold_n=self.cfg.contact_force_threshold_n,
                     rubber_hand_offset={k: v.tolist() for k, v in RUBBER_HAND_OFFSET.items()},
                     prop_names=self._reader.prop_names, button=None if self._button is None else
-                    {"face_xyz": self._button[0].tolist(), "yaw": self._button[1]}, dr=self.dr_draw())
+                    {"face_xyz": self._button[0].tolist(), "yaw": self._button[1]}, dr=self.dr_draw(),
+                    hand_model=self.cfg.hand_model, hand_patch=dict(getattr(self, "hand_patch", {}) or {}))
 
     def save_telemetry(self, path: str, meta: dict | None = None) -> str:
         """Write telemetry to a compressed ``.npz`` + ``.meta.json`` (see :mod:`agentic_humanoids.tracking.telemetry`).

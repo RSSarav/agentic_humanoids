@@ -48,6 +48,9 @@ motion_source:                  # API-1 (step 1 pick generation) as the referenc
 
 grasp:
   style: side_palm              # side_palm (palm toward the object, hand outboard) | side_back (back of the hand, earlier default)
+  mode: null                    # grasp mode of the Isaac runtime (fixed at launch): null = configs/sim/grasp.yaml grasp_mode |
+                                # attach (attachment abstraction, fixed fingers) | physics (articulated Dex3 fingers close at the
+                                # grasp window and open at release; friction-only hold; tracking hand_model dex3)
   hand: auto                    # auto = by the object's side (side_split_y_m) | right | left; a request may set options.hand
   attach_rule: region           # sim attach rule for this pick: region = object centre in the palm-side grasp region (honest)
                                 # | surface = palm point within 4 cm of the surface on any side (earlier rule)
@@ -260,6 +263,18 @@ place:
   release_clearances_m: [0.06, 0.10, 0.15, 0.20, 0.30, 0.40, 0.50, 0.60, 0.70]   # held object's LOWEST point above the rim, lowest first
                                 # (floor basket, right hand, side_palm hold: IK residual 389 mm at 0.06, 19.8 mm at 0.50 in
                                 # t_sort_fix_v2 L2 s0 -> 0.60 / 0.70 added; on a 0.5 m stand (scenes.basket_stand_m) the low ones)
+  path_table_margin_m: 0.01     # a release whose planned carry (FK of every frame, held object box) passes below the table top
+                                # + this inside the table footprint is skipped for the next candidate; none clear -> the first
+                                # IK-feasible one, disclosed (extra.path_table_violation_mm). null = off (before wave6). Measured
+                                # (wave6, physics grasp): the carry swept the held cube 3-5 cm into the table corner and stripped it
+                                # (t_sort_probe L0 s0/s2, sort L0); attach mode hid this (the welded cube is written through the table)
+  path_container_margin_m: 0.03 # the same check for every container in extras.containers: the held object box must stay above
+                                # rim + this wherever it overlaps a container's walls (outer footprint minus, for the target, the
+                                # opening); a hitting carry is retried with a lift-first via point (place_exec.lift_point).
+                                # wave6 physics sort: the carried cube hit the blue bucket's rim (table-only check). null = off
+  retreat_margin_m: 0.04        # such a release is first retried as a two-stage carry: held object pulled straight back to this
+                                # behind the table's front edge at carry height, then the release move (place_exec.retreat_point);
+                                # wave6 physics t_sort_probe L0 s0: every direct carry to the floor basket swept 98-277 mm into the table
   release_gate_max_err_m: 0.03  # release only when the measured object xy is within this of the planned point ...
   release_gate_margin_m: 0.0    # ... and its footprint inside the opening by this; else re-solve in the measured pelvis frame
   max_release_corrections: 2    # ... at most this many correction moves, then release (recorded) ...

@@ -50,14 +50,17 @@ DEFAULT_YAML = repo_root() / "configs" / "sim" / "grasp.yaml"
 
 
 class GraspConfig(BaseModel):
-    """Attachment-grasp parameters (``configs/sim/grasp.yaml``).
+    """Grasp parameters (``configs/sim/grasp.yaml``): ``grasp_mode`` (``attach`` = the attachment abstraction below,
+    ``physics`` = articulated Dex3 finger grasp, :mod:`.finger_grasp`) and the numbers of each mode.
 
     Example:
-        >>> GraspConfig.from_yaml().epsilon_m
-        0.04
+        >>> GraspConfig.from_yaml().epsilon_m, GraspConfig.from_yaml().physics_contact_min_n
+        (0.04, 0.5)
     """
 
-    grasp_mode: str = "attach"
+    grasp_mode: Literal["attach", "physics"] = "attach"
+    physics_region_palm_m: tuple[tuple[float, float, float], tuple[float, float, float]] = ((0.0, -0.01, -0.08), (0.20, 0.15, 0.08))
+    physics_contact_min_n: float = 0.5
     epsilon_m: float = 0.04
     max_rel_speed_mps: float = 0.25
     apply_weight: bool = True

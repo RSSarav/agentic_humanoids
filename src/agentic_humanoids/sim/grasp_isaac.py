@@ -1,4 +1,10 @@
-"""Attachment grasp in Isaac Lab (issue 141): kinematic follow + optional weight on the robot hand (sonic env).
+"""Grasp drivers in Isaac Lab (sonic env): attachment grasp (issue 141) and physics finger grasp (wave 6).
+
+``grasp_mode: attach`` -> :class:`IsaacAttachDriver`; ``grasp_mode: physics`` -> :class:`IsaacFingerGraspDriver`, which
+only commands the articulated Dex3 fingers (``dex3_hand.FingerDriver``) and never moves the object: the object is held by
+finger/palm contact and friction alone, with gravity on.
+
+Attachment grasp: kinematic follow + optional weight on the robot hand.
 
 ``IsaacAttachDriver.step`` runs one :class:`~agentic_humanoids.sim.grasp.AttachGrasp` per env. While an object is
 attached, its gravity is switched off and every control step its pose is written to ``palm @ rel`` (attach-time
@@ -126,3 +132,77 @@ class IsaacAttachDriver:
         dev = self.h.device
         self.robot.set_external_force_and_torque(torch.as_tensor(f, device=dev), torch.zeros_like(torch.as_tensor(f, device=dev)),
                                                  body_ids=[self.weight_body], is_global=True)
+
+
+class IsaacFingerGraspDriver:
+    """Physics finger grasp in Isaac (``grasp_mode: physics``): closes / opens the articulated Dex3 fingers of one
+    hand and reports the held object. It never writes an object pose, never changes gravity and applies no force.
+
+    Args:
+        handle: prop handle (graspable objects are props named by their object id).
+        objects: graspable ``object_id -> (shape, size)`` (env 0).
+        cfg: grasp config (physics keys).
+        fingers: :class:`~agentic_humanoids.sim.dex3_hand.FingerDriver` (``SonicTracker.hands``).
+        contact_sensor: the robot's ``ContactSensor`` (SONIC's ``contact_forces``: every robot body) or None.
+        side: grasping hand.
+
+    Example (GPU, tracking hand_model dex3)::
+
+        drv = IsaacFingerGraspDriver(handle, {"cube_red": ("box", (0.06, 0.06, 0.06))}, cfg, tr.hands, contact, "right")
+        drv.step(150, True, palm_pose)        # [GraspEvent(step=150, kind='close', ..., grasp_mode='physics')]
+    """
+
+    def __init__(self, handle: PropSceneHandle, objects: dict, cfg: GraspConfig, fingers, contact_sensor=None,
+                 side: str = "right") -> None:
+        from .finger_grasp import FingerGrasp
+
+        self.h, self.cfg, self.fingers, self.side = handle, cfg, fingers, side
+        self.fsm = FingerGrasp(cfg, objects, side)
+        self.contact = contact_sensor
+        self._cidx = None
+        if contact_sensor is not None:
+            names = [str(n) for n in contact_sensor.body_names]
+            links = [f"{side}_hand_{n}_link" for n in fingers.cfg.finger_joints]
+            self._cidx = [names.index(n) for n in links if n in names]
+        self.last_contact_n = 0.0
+
+    def attached(self) -> str | None:
+        """Held object (friction grasp report, not an attachment) or None.
+
+        Example (GPU)::
+
+            drv.attached()        # 'cube_red'
+        """
+        return self.fsm.held
+
+    def finger_contact_n(self) -> float:
+        """Summed contact force (N) on the grasping hand's finger links (env 0); 0 without a sensor.
+
+        Example (GPU)::
+
+            drv.finger_contact_n()     # 6.3
+        """
+        if not self._cidx:
+            return 0.0
+        f = self.contact.data.net_forces_w[0, self._cidx]
+        return float(f.norm(dim=-1).sum().item())
+
+    def step(self, step: int, active: bool, palm_pose: Pose, obj_poses: dict | None = None) -> list[GraspEvent]:
+        """Advance the state machine; a ``close`` / ``open`` command starts the finger ramp of ``side``.
+
+        Example (GPU)::
+
+            drv.step(200, False, palm_pose)   # [GraspEvent(kind='open', ...), GraspEvent(kind='lost', ...)]
+        """
+        if obj_poses is None:
+            obj_poses = {}
+            for oid in self.fsm.objects:
+                p, q, _ = self.h.poses(oid)
+                obj_poses[oid] = Pose(p[0], q[0])
+        self.last_contact_n = self.finger_contact_n()
+        ev, cmd = self.fsm.update(step, bool(active), palm_pose, obj_poses, self.last_contact_n)
+        if cmd == "close":
+            self.fingers.set(self.side, 1.0)
+        elif cmd == "open":
+            self.fingers.set(self.side, 0.0)
+        return ev

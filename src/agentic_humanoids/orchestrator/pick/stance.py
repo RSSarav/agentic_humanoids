@@ -39,7 +39,7 @@ from agentic_humanoids.orchestrator.geometry import robot_base_pose
 from agentic_humanoids.schemas import CanonicalMotion
 
 __all__ = ["stance_check", "lateral_band", "reverse_walk", "corrective_step", "step_directions", "directions_summary", "approach_corrective",
-           "face_yaw_of", "load_walk_calibration", "calibrated_walk"]
+           "face_yaw_of", "load_walk_calibration", "walk_calibration_status", "calibrated_walk"]
 
 
 def _wrap(a: float) -> float:
@@ -322,6 +322,25 @@ def load_walk_calibration(path: str | None, cfg: Any) -> list[dict[str, Any]]:
             and f"{r['clip']}@{int(r['stop_frame'])}" not in skip]
 
 
+def walk_calibration_status(path: str | None, cfg: Any, rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """What the approach used for walk selection, recorded in ``extra["walk_calibration"]`` of every table pick.
+
+    ``fallback`` is True when ``walk_select: calibrated`` found no usable rows (file missing, e.g. a fresh worktree whose
+    git-ignored ``runs/`` lacks it): the approach then falls back to the reference walk + corrective steps, whose short
+    steps SONIC does not execute (wave6: L0 stalled 0.24 m short in both grasp modes, 0.0007-0.026 m per step).
+
+    Example:
+        >>> from agentic_humanoids.orchestrator.pick.config import load_pick_config
+        >>> walk_calibration_status("runs/does/not/exist.json", load_pick_config(), [])
+        {'select': 'calibrated', 'path': 'runs/does/not/exist.json', 'found': False, 'rows': 0, 'fallback': True}
+    """
+    from agentic_humanoids.orchestrator.config import repo_root
+
+    sel = cfg.approach.walk_select
+    found = bool(path) and (Path(path) if Path(path).is_absolute() else repo_root() / path).exists()
+    return {"select": sel, "path": path, "found": found, "rows": len(rows), "fallback": sel == "calibrated" and not rows}
+
+
 def calibrated_walk(rows: list[dict[str, Any]], object_rb, side: str, cfg: Any) -> tuple[dict[str, Any] | None, dict[str, Any]]:
     """The measured prefix that brings the object (robot_base ``object_rb``) nearest ``calib_target_x_m`` ahead (and
     ``|y|`` into ``band_y_abs``, weight ``calib_w_lateral``), skipping prefixes whose landing minus half their spread minus
@@ -377,6 +396,11 @@ def approach_corrective(rt: Any, center, extra: dict, writer: Any, face_yaw: flo
     ac = pc.approach
     c = np.asarray(center, dtype=np.float64)
     calib = load_walk_calibration(ac.walk_calibration, pc) if ac.walk_select == "calibrated" else []
+    extra["walk_calibration"] = cal = walk_calibration_status(ac.walk_calibration, pc, calib)
+    if cal["fallback"]:  # never silent: without the table the short corrective steps barely move SONIC
+        from agentic_humanoids.common.logging import get_logger, log_event
+
+        log_event(get_logger("orchestrator.pick.stance"), "warning", "walk_calibration_missing", **cal)
     log: list[dict[str, Any]] = []
     prev, seg_fail, walks = None, None, 0
     for it in range(ac.max_iterations + 1):
