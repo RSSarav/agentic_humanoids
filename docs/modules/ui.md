@@ -139,6 +139,11 @@ server's poll (`live.poll_s`, 20 ms) sees it, with `t_send`; new `state.jsonl` r
 JPEG of `<run>/video/frames/<cam>/` as `multipart/x-mixed-replace`; `GET /live/frame/<cam>` returns one frame;
 `GET /api/time` gives the server clock for latency measurements from another host.
 
+Real-robot page (`--real`): also `POST /api/approval/<id>` + the run's long poll `GET /api/approval/<id>/wait`,
+`POST /api/bringup` (Init), `POST /api/soft_stop` (async, bounded) and `GET /api/run/<run>/log/<file>` (the run's
+`bringup.log`, `commands.jsonl`, `controller.log`, `steps.log`, `job.log`; the failure cards' Logs links). The server
+exits within `server.shutdown_grace_s` of SIGTERM / Ctrl-C even with a page open (`server.serve`).
+
 Pacing (replay): each event waits for its recorded `t_wall` gap, clamped to `[replay.min_gap_s, replay.max_gap_s]` and divided
 by the speed (`configs/ui.yaml`). Full table in the [module README](../../src/agentic_humanoids/ui/README.md).
 

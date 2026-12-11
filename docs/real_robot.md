@@ -217,7 +217,43 @@ Then open http://localhost:8200 (another machine: `ssh -N -L 8200:localhost:8200
   `setsid nohup python3 rs_stream_server.py ... &` in `AH_ROBOT_RS_DIR`), then show one frame; (3) one
   `g1_task.sh capture-lowstate` -> IMU + joint cards; (4) Inspire hand angles + forces (Modbus reads only);
   (5) the perception models the server preloaded (detector + SAM 2.1 on the GPU); (6) whether the SONIC deploy
-  controller is running (reported, never started). Nothing in init moves the robot or writes a hand register.
+  controller is running (reported, never started); (7) Unitree's built-in locomotion mode (`CheckMode`, read only).
+  The checks run **concurrently** (each with its own timeout, `configs/ui.yaml` `real.bringup.check_timeouts`); each
+  card fills in as its check finishes and the closing summary lists them in the order above. Nothing in init moves
+  the robot or writes a hand register.
+* **Init (header button, real mode only): bring the robot up.** Robot on the gantry, E-stop in hand. Init runs the
+  checklist above, then three steps, each behind an **approval card that is asked even when approval mode is off**:
+  1. release Unitree's built-in locomotion if it is active (`MotionSwitcherClient.ReleaseMode`: the robot goes limp);
+  2. start the SONIC controller: `WALK=1 bash run_real.sh` in the tmux session `ah_sonic` on the robot. The pane is
+     mirrored (`tmux pipe-pane`) to `$AH_ROBOT_DIR/logs/ah_sonic/controller_<run>.log` before the controller starts,
+     and that file is streamed back over ssh (`tail -F`). run_real.sh's `Type 'yes'` prompt is answered
+     (`tmux send-keys yes Enter`) only because you approved the card; then the step waits for `Init Done` (the 3 s ramp
+     to the standing pose). A line matching `real.bringup.fail_patterns` (`refusing`, `Not started`, `has no`, `lacks`,
+     `not found`, `Error`, or the controller exiting) fails the step **at once** with that line as the cause; no
+     prompt within `prompt_timeout_s` (30 s) or no `Init Done` within `init_done_timeout_s` (90 s) fails it too;
+  3. stand: the checks of `g1_task.sh start` (a `g1_deploy_onnx_` process runs, in walk mode: `--input-type
+     zmq_manager`), then `sonic_planner.py start` on the robot (control over ZMQ; the robot stands under the policy,
+     planner IDLE). Nothing is typed into a prompt: the approval card is the confirmation.
+  A rejection or failure stops Init there; nothing after it is sent to the robot.
+
+  **How it runs.** The run is asyncio code (`scripts/real/ui_run.py --bringup`, `real.robot_init`,
+  `real.robot_link`): one multiplexed ssh connection to the robot for the whole run (OpenSSH `ControlMaster`, ended when
+  the run ends), a timeout on every robot command, approvals answered by a long poll to the UI server (no file
+  polling). **Stop** during Init (SIGTERM) cancels it: the robot command or stream in flight is killed, nothing
+  further is sent, the chat shows the run as stopped (`task_complete` status `cancelled`). A cancelled Init never
+  stops a controller that is already running: use **Soft stop** for that.
+
+  **Why did Init fail?** The failed card's summary names the step, the cause line and the failing command (`c0012
+  `tail -n +1 -F ...``), shows the last ~12 output lines, and has **Logs** links (served by
+  `GET /api/run/<run>/log/<file>`). In `runs/real/<run>/`: `bringup.log` (every step and command with ISO times and
+  `[run= step= cmd=]` ids, plus every controller output line), `commands.jsonl` (one JSON object per robot command:
+  id, step, remote command, start / end, duration, exit code, complete stdout and stderr), `controller.log` (the tail
+  of the controller's own output, copied on success and failure), `steps.log` (local scripts such as
+  `capture-lowstate`), `job.log` (the run process). Look up the card's command id in `commands.jsonl`:
+  `grep '"id": "c0012"' runs/real/<run>/commands.jsonl`.
+* **Soft stop (header button)**: Ctrl-C into the controller's tmux session (run_real.sh soft stop: hold, ramp to
+  damping over `SOFT_STOP_S`, exit). It works while a run is active, uses its own short ssh (bounded by
+  `real.bringup.soft_stop_timeout_s`) and never waits on the run.
 * **Questions about the scene** ("can you see the bottle?", "where is the cup?", "what is on the table?"): Claude
   looks at the current head-camera frame and calls perception **primitives** on it, one per turn, until it answers
   (`real.ask`; texts and arguments in `configs/real/perception_tools.yaml`): `detect(phrase)` (OWLv2 or Grounding
@@ -244,9 +280,10 @@ Then open http://localhost:8200 (another machine: `ssh -N -L 8200:localhost:8200
   structured "user rejected" result and it re-plans with the note (at most 2 times). The gate is in the run process
   (`real.approval`), not in the browser: a run waits even with no page open. Switching the mode OFF lets a waiting
   step through.
-* **Quick actions** (above the chat box; `configs/real/quick_actions.yaml`): **Stand** runs the existing
-  `g1_task.sh start` (WALK=1 controller: the robot goes to the policy's standing pose; no reference motion, so the
-  sim gate has nothing to check, which the card says). **Raise right arm** builds a short joint-space reference from
+* **Quick actions** (above the chat box; `configs/real/quick_actions.yaml`): **Stand** runs Init's stand step (the
+  checks and robot command of `g1_task.sh start`, over one ssh connection, after the approval card; WALK=1
+  controller: the robot goes to the policy's standing pose; no reference motion, so the sim gate has nothing to
+  check, which the card says). **Raise right arm** builds a short joint-space reference from
   the bank stance to the configured right-arm targets (min-jerk ramp, hold), exported and checked like a press, then
   sim-gated, approved and pushed / streamed like any plan. Both go through approval mode. The arm targets are a first
   guess: check the sim gate's video before approving the execution.
