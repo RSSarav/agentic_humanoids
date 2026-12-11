@@ -556,8 +556,8 @@ def create_app(run_dir: str | Path | None = None, cfg: UIConfig | None = None, *
             gate_file.append(load_taskloop_config().logging.gate_log)
         run = cur()
         if run is not None and Path(run.run_dir).name == name:  # the run on screen: its events are already in memory
-            # no run.refresh() here: the WebSocket loop keeps the live run current (and the page refetches after each
-            # event); refreshing from this worker thread would hold the run's lock against the event loop
+            if live:  # an HTTP-only caller (no WebSocket) must see the newest events too; the lock covers one poll
+                run.refresh()
             evs = [e for e in list(run.events) if e.get("kind") in PLAN_EVENT_KINDS]
             keep = [e for e in evs if e.get("kind") in PLAN_KEEP_ALL]
             rest = [e for e in evs if e.get("kind") not in PLAN_KEEP_ALL][-cfg.plan.max_events :]
