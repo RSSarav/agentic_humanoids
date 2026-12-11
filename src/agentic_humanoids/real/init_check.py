@@ -328,6 +328,8 @@ async def run_init(ctx: BringupContext, link: RobotLink | None, src: CheckSource
             return "skipped", "dry run", {}
         if link is None:
             return "failed", "AH_ROBOT is not set in configs/real/hosts.env", {}
+        if hosts.get("AH_ROBOT_KIND") == "sim":  # scripts/real/sim/sim_robot.py has no MotionSwitcher service
+            return "ok", "sim robot: no Unitree built-in locomotion (low-level control free)", {"builtin_active": 0.0}
         missing = [k for k in ("AH_ROBOT_DIR", "AH_ROBOT_SIM_PY", "AH_ROBOT_CYCLONEDDS_HOME") if not hosts.get(k)]
         if missing:
             return "failed", f"configs/real/hosts.env lacks {', '.join(missing)}", {}

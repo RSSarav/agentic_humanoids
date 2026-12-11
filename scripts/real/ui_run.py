@@ -323,6 +323,8 @@ async def run_init_checks(c, link=None, logs=None, close: bool = True) -> int:
         return await sensor_cards_async(c, logs.commands if logs is not None else None)
 
     lidar = (scfg.sensors.get("lidar").real or {}).get("host") if scfg.sensors.get("lidar") else None
+    if c.hosts.get("AH_ROBOT_KIND") == "sim":  # the sim robot has no LiDAR (scripts/real/sim/sim_robot.py)
+        lidar = None
 
     def lidar_card():  # one receive-only Livox read (perception.sensors.livox), posed on the DreamControl stance (noted)
         from agentic_humanoids.orchestrator.sensor_calls import reading_sensor_call
@@ -608,7 +610,8 @@ async def amain(c, kind: str) -> int:
              c.approval.ui_url or "answer files")  # fmt: skip
     link = None
     if not c.a.dry_run and c.hosts.get("AH_ROBOT"):
-        link = RobotLink(c.hosts["AH_ROBOT"], c.bringup, commands=logs.commands, control_base=c.run_dir)
+        link = RobotLink(c.hosts["AH_ROBOT"], c.bringup, commands=logs.commands, control_base=c.run_dir,
+                         ssh=c.hosts.get("AH_ROBOT_SSH") or "ssh")  # AH_ROBOT_SSH: the sim robot's local stand-in
     fn = {"bringup": run_bringup, "init": run_init_checks, "stand": run_stand_action, "taskloop": run_taskloop, "home": run_home}[kind]
     view = None
     if link is not None and c.measured is not None and kind in c.measured.own_stream_kinds:
@@ -861,7 +864,7 @@ def main(argv: list[str] | None = None) -> int:
     a = parse_args(argv)
     os.chdir(REPO)  # API-1 paths (bank, out_dir) are repo-relative
     from agentic_humanoids.common.events import EventEmitter
-    from agentic_humanoids.real.approval import ApprovalGate
+    from agentic_humanoids.real.approval import ApprovalGate, sim_auto_approve
     from agentic_humanoids.real.config import load_hosts, load_real_config
     from agentic_humanoids.real.live_events import RealRunEvents
     from agentic_humanoids.ui.config import load_ui_config
@@ -878,7 +881,8 @@ def main(argv: list[str] | None = None) -> int:
     ucfg = load_ui_config()
     bcfg = ucfg.real.bringup
     approval = ApprovalGate(em, run_dir, default_on=a.approval == "on", poll_s=bcfg.approval_file_poll_s,
-                            long_poll_s=bcfg.approval_long_poll_s, connect_timeout_s=bcfg.approval_connect_timeout_s)  # fmt: skip
+                            long_poll_s=bcfg.approval_long_poll_s, connect_timeout_s=bcfg.approval_connect_timeout_s,
+                            auto_approve=sim_auto_approve(hosts))  # fmt: skip  (sim robot profile only)
     ev = RealRunEvents(em, run_dir, cfg)  # no per-step approval: only the motion's execution waits (Ctx.ask_execute)
     c = Ctx(a, em, ev, approval, cfg, hosts, env, run_dir / "steps.log", run_dir, bringup=bcfg)
     c.measured = ucfg.sim3d.measured  # the 3D view's measured-robot rows (real.measured_state)

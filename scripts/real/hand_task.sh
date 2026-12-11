@@ -21,7 +21,7 @@
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$HERE/../.." && pwd)"
-HOSTS="$REPO/configs/real/hosts.env"
+HOSTS="${AH_HOSTS_FILE:-$REPO/configs/real/hosts.env}"   # AH_HOSTS_FILE: another profile (the sim robot)
 if [ -f "$HOSTS" ]; then
   while IFS='=' read -r k v; do [ -n "${!k+set}" ] || export "$k=$v"; done < <(grep -E '^AH_[A-Z0-9_]+=' "$HOSTS" | sed 's/ *#.*//')
 else

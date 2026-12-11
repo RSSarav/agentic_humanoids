@@ -125,6 +125,38 @@ def read_mode(run_dir: str | Path, default: bool) -> bool:
         return default
 
 
+_LOOPBACK = ("127.0.0.1", "localhost", "::1")
+
+
+def sim_auto_approve(hosts: dict[str, str], env: dict[str, str] | None = None) -> str | None:
+    """The note of a run that approves its own cards (``None``: a person must answer). **Sim robot only**: every
+    condition must hold, so no real-robot profile can ever pass: ``AH_SIM_AUTO_APPROVE=1`` in the environment (set by
+    ``scripts/real/sim/sim_ui.sh``), ``AH_ROBOT_KIND=sim``, the robot login on this computer (``127.0.0.1`` /
+    ``localhost``) with DDS on ``lo``, and every configured hand at a loopback ``tcp:`` address. The cards are still
+    shown (request, then the result ``by: sim auto-approve``).
+
+    Example:
+        >>> sim = {"AH_ROBOT_KIND": "sim", "AH_ROBOT": "sim@127.0.0.1", "AH_ROBOT_IFACE": "lo",
+        ...        "AH_HAND_LEFT": "tcp:127.0.0.1:46010", "AH_HAND_RIGHT": "tcp:127.0.0.1:46011"}
+        >>> sim_auto_approve(sim, {"AH_SIM_AUTO_APPROVE": "1"})
+        'sim robot (127.0.0.1, DDS on lo): auto-approved'
+        >>> [sim_auto_approve({**sim, **bad}, {"AH_SIM_AUTO_APPROVE": "1"}) for bad in
+        ...  ({"AH_ROBOT_KIND": ""}, {"AH_ROBOT": "unitree@192.168.123.164"}, {"AH_ROBOT_IFACE": "eth0"},
+        ...   {"AH_HAND_RIGHT": "tcp:192.168.123.211"})]
+        [None, None, None, None]
+        >>> sim_auto_approve(sim, {}) is None
+        True
+    """
+    env = os.environ if env is None else env
+    host = (hosts.get("AH_ROBOT") or "").rsplit("@", 1)[-1]
+    hands = [v for k, v in hosts.items() if k in ("AH_HAND_LEFT", "AH_HAND_RIGHT") and v]
+    hand_hosts = [h.split(":", 2)[1] if h.startswith("tcp:") else h for h in hands]
+    if (env.get("AH_SIM_AUTO_APPROVE") == "1" and hosts.get("AH_ROBOT_KIND") == "sim" and host in _LOOPBACK
+            and hosts.get("AH_ROBOT_IFACE") == "lo" and all(h in _LOOPBACK for h in hand_hosts)):  # fmt: skip
+        return f"sim robot ({host}, DDS on lo): auto-approved"
+    return None
+
+
 class ApprovalGate:
     """Blocks before execution steps while approval mode is on (see module docstring).
 
@@ -133,6 +165,8 @@ class ApprovalGate:
         poll_s: file fallback: how often the answer file is checked. timeout_s: None = wait forever; else a rejection
         after it. ui_url: the UI server (default ``$AH_UI_URL``; ``""``: none, file protocol only). long_poll_s /
         connect_timeout_s: one long-poll request (``real.bringup.approval_long_poll_s`` / ``approval_connect_timeout_s``).
+        auto_approve: :func:`sim_auto_approve`'s note: every card is approved by the run after ``auto_delay_s`` (the
+        card stays visible that long), ``by: sim auto-approve``. None (always, for a real robot): a person answers.
 
     :meth:`ask_async` waits without polling: it long-polls ``GET <ui_url>/api/approval/<id>/wait`` (the server answers
     the moment ``POST /api/approval/<id>`` arrives, from an in-memory :class:`asyncio.Event`); without a server, or
@@ -144,7 +178,8 @@ class ApprovalGate:
 
     def __init__(self, em: Any, run_dir: str | Path, default_on: bool = True, poll_s: float = 0.2,
                  timeout_s: float | None = None, ui_url: str | None = None, long_poll_s: float = 20.0,
-                 connect_timeout_s: float = 2.0) -> None:  # fmt: skip
+                 connect_timeout_s: float = 2.0, auto_approve: str | None = None, auto_delay_s: float = 1.5) -> None:  # fmt: skip
+        self.auto_approve, self.auto_delay_s = auto_approve, auto_delay_s
         self.em, self.run_dir, self.default_on, self.poll_s, self.timeout_s = em, Path(run_dir), default_on, poll_s, timeout_s
         self.ui_url = (os.environ.get("AH_UI_URL") if ui_url is None else ui_url) or None
         self.long_poll_s, self.connect_timeout_s = long_poll_s, connect_timeout_s
@@ -244,6 +279,10 @@ class ApprovalGate:
         return self._checked(aid, a.get("decision"), a.get("note"), "file")
 
     async def _answer(self, aid: str, must: bool, t0: float) -> tuple[str, str | None, str]:
+        if self.auto_approve:  # sim robot only (sim_auto_approve)
+            await asyncio.sleep(self.auto_delay_s)
+            self.via = "sim"
+            return "approved", self.auto_approve, "sim auto-approve"
         server = bool(self.ui_url)
         client = None
         try:

@@ -359,12 +359,14 @@ def parse_env_file(text: str) -> dict[str, str]:
 
 def load_hosts(path: str | Path | None = None) -> dict[str, str]:
     """Host settings: ``configs/real/hosts.env`` (if present) overlaid by ``AH_*`` environment variables.
+    ``AH_HOSTS_FILE`` names another profile file to read instead (the sim robot's ``configs/real/hosts.sim.env``, made
+    by ``scripts/real/sim/sim_ui.sh``): no key of the real ``hosts.env`` then leaks in.
 
     Example:
         >>> isinstance(load_hosts("/nonexistent.env"), dict)
         True
     """
-    p = Path(path or DEFAULT_HOSTS)
+    p = Path(path or os.environ.get("AH_HOSTS_FILE") or DEFAULT_HOSTS)
     vals = parse_env_file(p.read_text()) if p.exists() else {}
     vals.update({k: v for k, v in os.environ.items() if k.startswith("AH_")})
     return vals

@@ -382,6 +382,7 @@ async def soft_stop(hosts: dict[str, str], cfg: BringupConfig | None = None, *, 
     robot = hosts.get("AH_ROBOT")
     if not robot:
         return False, "AH_ROBOT is not set in configs/real/hosts.env"
+    ssh = hosts.get("AH_ROBOT_SSH") or ssh  # the sim robot profile runs robot commands on this computer
     async with RobotLink(robot, cfg, multiplex=False, ssh=ssh, commands=commands) as link:
         r = await link.run(soft_stop_command(cfg.tmux_session), step="soft_stop", timeout=cfg.soft_stop_timeout_s)
     if not r.ok:
@@ -487,6 +488,8 @@ async def run_bringup_steps(ctx: BringupContext, link: RobotLink | None, ask: As
         if dry:
             return "skipped", "dry run: built-in locomotion not read"
         assert link is not None
+        if hosts.get("AH_ROBOT_KIND") == "sim":  # the sim robot (scripts/real/sim/sim_robot.py) has none to release
+            return "ok", "sim robot: no Unitree built-in locomotion to release"
         r = await link.run(loco_mode_command(hosts), timeout=cfg.check_timeout("locomotion"))
         m = parse_loco_mode(r.stdout)
         if m is None:

@@ -243,7 +243,8 @@ def live_components(w: WiringContext, backend: Any = None) -> dict[str, Any]:
                                       run_tag=None, **({"backend": backend} if backend is not None else {}))  # fmt: skip
     monitor = SonicMonitor(state, w.cfg) if w.stream else None
     lidar = None
-    if not w.dry_run and w.link is not None and _loop_cfg(w).robot_io.lidar:  # receive-only; a read failure is a failed tool result
+    sim = (w.hosts or {}).get("AH_ROBOT_KIND") == "sim"  # the sim robot has no LiDAR: no lidar tool
+    if not w.dry_run and not sim and w.link is not None and _loop_cfg(w).robot_io.lidar:  # receive-only; a read failure is a failed tool result
         from agentic_humanoids.taskloop.lidar import LidarCorridor
 
         lidar = LidarCorridor(hosts=dict(w.hosts) or None, state=state)

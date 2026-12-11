@@ -14,8 +14,7 @@ step by the driver) moves the commanded angles toward ``angle_set`` at ``speed_s
 ``full_stroke_s``, as the real hand) and refreshes ``angle_act`` / ``force_act``.
 
 Example (kinematic plant, an object stops the index at register 300):
-    >>> from agentic_humanoids.sim.inspire_hand import InspireHandConfig
-    >>> cfg = InspireHandConfig.from_yaml()
+    >>> cfg = _cfg()
     >>> h = SimInspireHand(KinematicInspirePlant(cfg, block={"right": {3: 300}}), "right", cfg)
     >>> h.write("angle_set", [0, 0, 0, 0, 200, 0]); h.step(2.0); h.read("angle_act")
     [0, 0, 0, 300, 200, 0]
@@ -25,11 +24,14 @@ Example (kinematic plant, an object stops the index at register 300):
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
-from .inspire_hand import REGISTERS, InspireHandConfig
+from .inspire_registers import REGISTERS
+
+if TYPE_CHECKING:  # pydantic-free at run time: scripts/real/sim/sim_robot.py imports this module
+    from .inspire_hand import InspireHandConfig
 
 #: register addresses of the RH56DFTP (``scripts/real/robot/inspire_hand.py`` WORD_FIELDS / BYTE_FIELDS)
 WORD_FIELDS = {"pos_set": 1474, "angle_set": 1486, "force_set": 1498, "speed_set": 1522, "pos_act": 1534,
@@ -38,13 +40,20 @@ BYTE_FIELDS = {"err": 1606, "status": 1612, "temp": 1618}
 REG_HAND_ID, REG_CLEAR_ERROR, REG_FORCE_CALIBRATE = 1000, 1004, 1009
 
 
+def _cfg() -> InspireHandConfig:
+    """The repository's hand config (doctests; needs pydantic, unlike the rest of this module)."""
+    from .inspire_hand import InspireHandConfig
+
+    return InspireHandConfig.from_yaml()
+
+
 class KinematicInspirePlant:
     """Test plant: fingers sit at their held register at once; ``block={side: {register_index: angle}}`` puts an
     object there (the finger stops at ``angle`` and reads a force that grows by ``force_step`` per read while held past
     it, as on the real hand).
 
     Example:
-        >>> p = KinematicInspirePlant(InspireHandConfig.from_yaml(), block={"left": {0: 500}})
+        >>> p = KinematicInspirePlant(_cfg(), block={"left": {0: 500}})
         >>> p.hold_registers("left", [0] * 6); p.measured_registers("left")[:2], p.force_registers("left")[0]
         ([500, 0], 60)
     """
@@ -83,7 +92,7 @@ class SimInspireHand:
         hand_id: value of register 1000.
 
     Example:
-        >>> cfg = InspireHandConfig.from_yaml()
+        >>> cfg = _cfg()
         >>> h = SimInspireHand(KinematicInspirePlant(cfg), "left", cfg); h.name, h.spec, h.read("angle_act")
         ('left', 'sim:left', [1000, 1000, 1000, 1000, 1000, 0])
     """
@@ -114,7 +123,7 @@ class SimInspireHand:
         """``read(field)`` (6 values, as ``Hand.read``) or ``read(addr, n)`` (registers, as ``ModbusTCP.read``).
 
         Example:
-            >>> cfg = InspireHandConfig.from_yaml(); h = SimInspireHand(KinematicInspirePlant(cfg), "right", cfg)
+            >>> cfg = _cfg(); h = SimInspireHand(KinematicInspirePlant(cfg), "right", cfg)
             >>> h.read("force_act"), h.read(1000, 1)
             ([0, 0, 0, 0, 0, 0], [1])
         """
@@ -129,7 +138,7 @@ class SimInspireHand:
         """``write(field, 6 values)`` or ``write(addr, values)``; an ``angle_set`` write starts a move.
 
         Example:
-            >>> cfg = InspireHandConfig.from_yaml(); h = SimInspireHand(KinematicInspirePlant(cfg), "right", cfg)
+            >>> cfg = _cfg(); h = SimInspireHand(KinematicInspirePlant(cfg), "right", cfg)
             >>> h.write(1486, [500] * 6); h.step(1.0); h.read("angle_act")
             [500, 500, 500, 500, 500, 500]
         """
@@ -157,7 +166,7 @@ class SimInspireHand:
         """Clear latched faults (none are simulated).
 
         Example:
-            >>> cfg = InspireHandConfig.from_yaml(); h = SimInspireHand(KinematicInspirePlant(cfg), "right", cfg)
+            >>> cfg = _cfg(); h = SimInspireHand(KinematicInspirePlant(cfg), "right", cfg)
             >>> h.clear_errors(); h.clears
             1
         """
@@ -167,7 +176,7 @@ class SimInspireHand:
         """Same keys as ``Hand.snapshot``.
 
         Example:
-            >>> cfg = InspireHandConfig.from_yaml(); sorted(SimInspireHand(KinematicInspirePlant(cfg), "right", cfg).snapshot())[:2]
+            >>> cfg = _cfg(); sorted(SimInspireHand(KinematicInspirePlant(cfg), "right", cfg).snapshot())[:2]
             ['angle_act', 'current']
         """
         return {f: self.read(f) for f in ("angle_act", "force_act", "current", "err", "status", "temp")}
@@ -181,7 +190,7 @@ class SimInspireHand:
         plant, read back ``angle_act`` (= ``pos_act``), ``force_act`` and the status bytes.
 
         Example:
-            >>> cfg = InspireHandConfig.from_yaml(); h = SimInspireHand(KinematicInspirePlant(cfg), "right", cfg)
+            >>> cfg = _cfg(); h = SimInspireHand(KinematicInspirePlant(cfg), "right", cfg)
             >>> h.write("angle_set", [0] * 6); h.step(0.2); h.read("angle_act")[0]   # speed 1000: 250 per 0.2 s
             750
         """

@@ -36,12 +36,16 @@
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$HERE/../.." && pwd)"
-HOSTS="$REPO/configs/real/hosts.env"
+HOSTS="${AH_HOSTS_FILE:-$REPO/configs/real/hosts.env}"   # AH_HOSTS_FILE: another profile (the sim robot)
 [ -f "$HOSTS" ] || { echo "missing $HOSTS (copy configs/real/hosts.example.env and fill it in)"; exit 2; }
 while IFS='=' read -r k v; do [ -n "${!k:-}" ] || export "$k=$v"; done < <(grep -E '^AH_[A-Z0-9_]+=' "$HOSTS" | sed 's/ *#.*//')  # env vars win
 SSH=(ssh -o ConnectTimeout=10 -o BatchMode=yes)
 SCP=(scp -q -o ConnectTimeout=10 -o BatchMode=yes)
-robot() { "${SSH[@]}" "$AH_ROBOT" "$@"; }
+RSSH=("${AH_ROBOT_SSH:-ssh}" "${SSH[@]:1}")   # AH_ROBOT_SSH: the sim robot profile's local stand-in for ssh
+robot() { "${RSSH[@]}" "$AH_ROBOT" "$@"; }
+robot_fetch() {  # robot_fetch <robot file> <local dir>: AH_ROBOT_KIND=sim (the sim robot) keeps its files on this computer
+  if [ "${AH_ROBOT_KIND:-}" = sim ]; then cp "$1" "$2"; else "${SCP[@]}" "$AH_ROBOT:$1" "$2"; fi
+}
 LOCAL=0; [ "${AH_SERVER:-}" = local ] && LOCAL=1
 if [ $LOCAL = 1 ]; then
   AH_SERVER_REPO="$(cd "${AH_SERVER_REPO:-$REPO}" 2>/dev/null && pwd || echo "${AH_SERVER_REPO:-$REPO}")"
@@ -136,7 +140,7 @@ cmd_capture_lowstate() {  # rt/lowstate only (the RGB-D frame comes from rs_stre
   echo "== lowstate on the robot -> $rdir/lowstate.npz (read-only)"
   robot "mkdir -p $rdir && CYCLONEDDS_HOME=$AH_ROBOT_CYCLONEDDS_HOME $AH_ROBOT_SIM_PY $TOOLS/capture_lowstate.py $AH_ROBOT_IFACE $rdir/lowstate.npz"
   mkdir -p "$REPO/runs/real/$run"
-  "${SCP[@]}" "$AH_ROBOT:$rdir/lowstate.npz" "$REPO/runs/real/$run/"
+  robot_fetch "$rdir/lowstate.npz" "$REPO/runs/real/$run/"
   if [ $SAME != 1 ]; then
     server "mkdir -p $AH_SERVER_REPO/runs/real/$run"
     "${SCP[@]}" "$REPO/runs/real/$run/lowstate.npz" "$REPO/runs/real/$run/rgbd.npz" "$(sv "$AH_SERVER_REPO/runs/real/$run/")" 2>/dev/null || true
