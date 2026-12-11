@@ -257,23 +257,38 @@ class RobotModel:
         Example: see the class docstring.
         """
         m = self._model()
+        qpos = self.qpos(row)
+        if qpos is None:
+            return None
+        with self._lock:
+            d = self._d
+            d.qpos[:] = qpos
+            self._mj.mj_kinematics(m, d)
+            out = np.concatenate([d.xpos[self._bodies], d.xquat[self._bodies]], axis=1)
+        return np.round(out, decimals).tolist()
+
+    def qpos(self, row: dict[str, Any]) -> np.ndarray | None:
+        """The model's full ``qpos`` for one state row (free joint, the 29 body joints by name, Inspire fingers); None
+        if the row has no joint vector.
+
+        Example (needs ``mujoco`` and the SONIC MJCF)::
+
+            >>> RobotModel().qpos({"root_pos": [0, 0, 0.79], "root_quat_wxyz": [1, 0, 0, 0], "q": [0.1] * 29})[[2, 7, 35]]  # doctest: +SKIP
+            array([0.79, 0.1 , 0.1 ])
+        """
+        m = self._model()
         q = row.get("q")
         if q is None or row.get("root_pos") is None or row.get("root_quat_wxyz") is None:
             return None
         hq = row.get("hand_q") or {}
-        fingers = {s: self.hand_qpos(s, hq.get(s)) for s in self._hands}
-        with self._lock:
-            d = self._d
-            d.qpos[:] = 0.0
-            d.qpos[0:3] = row["root_pos"]
-            d.qpos[3:7] = row["root_quat_wxyz"]
-            n = min(len(q), len(self._qadr))
-            d.qpos[self._qadr[:n]] = np.asarray(q[:n], float)
-            for s, (adr, _) in self._hands.items():
-                d.qpos[adr] = fingers[s]
-            self._mj.mj_kinematics(m, d)
-            out = np.concatenate([d.xpos[self._bodies], d.xquat[self._bodies]], axis=1)
-        return np.round(out, decimals).tolist()
+        out = np.zeros(m.nq)
+        out[0:3] = row["root_pos"]
+        out[3:7] = row["root_quat_wxyz"]
+        n = min(len(q), len(self._qadr))
+        out[self._qadr[:n]] = np.asarray(q[:n], float)
+        for s, (adr, _) in self._hands.items():
+            out[adr] = self.hand_qpos(s, hq.get(s))
+        return out
 
 
 class StateRows:

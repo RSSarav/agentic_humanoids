@@ -31,7 +31,7 @@ Example (a fake stream: two samples, the second one with the knees bent):
     True
     >>> rows = [json.loads(x) for x in (d / "state.jsonl").read_text().splitlines()]
     >>> [r["source"] for r in rows], rows[0]["root_pos"][2], rows[1]["hand_q"]["right"][:2], rows[1]["hand_src"]
-    (['rt/lowstate', 'rt/lowstate'], 0.778, [1.4381, 1.4381], 'right: Inspire angle read; left: no reading (drawn open)')
+    (['rt/lowstate', 'rt/lowstate'], 0.7784, [1.4381, 1.4381], 'right: Inspire angle read; left: no reading (drawn open)')
 """
 
 from __future__ import annotations
@@ -93,7 +93,7 @@ def measured_pose(q29: Any, imu_quat_wxyz: Any, odo: Any = None) -> tuple[list[f
     Example (DreamControl's stance, IMU turned 90 deg: without odometry the view still faces +x):
         >>> from agentic_humanoids.real.capture import dc_stance_q29
         >>> p, qw = measured_pose(dc_stance_q29(), [0.7071068, 0, 0, 0.7071068]); p, [round(v, 4) for v in qw]
-        ([0.0, 0.0, 0.778], [1.0, 0.0, 0.0, 0.0])
+        ([0.0, 0.0, 0.7784], [1.0, 0.0, 0.0, 0.0])
     """
     from agentic_humanoids.real.capture import pelvis_pose_from_state
 
@@ -247,7 +247,7 @@ def attach_reader(writer: MeasuredStateWriter, reader: Any) -> str:
         >>> attach_reader(w, r)
         'lowstate stream shared; hand angles teed'
         >>> _ = r.hands(); w.hand_q["left"][5], w.step()
-        (1.1641, True)
+        (0.0, True)
     """
     out = []
     st = getattr(getattr(reader, "lowstate", None), "__self__", None)

@@ -53,7 +53,7 @@ def joint_qpos_index(model: Any, names: list[str]) -> list[int]:
     Example (any MuJoCo model)::
 
         >>> import mujoco
-        >>> m = mujoco.MjModel.from_xml_string('<mujoco><worldbody><body><freejoint/><body><joint name="a"/>'
+        >>> m = mujoco.MjModel.from_xml_string('<mujoco><worldbody><body><freejoint/><geom size="0.1"/><body><joint name="a"/>'
         ...                                    '<geom size="0.1"/></body></body></worldbody></mujoco>')
         >>> joint_qpos_index(m, ["a"])
         [7]
