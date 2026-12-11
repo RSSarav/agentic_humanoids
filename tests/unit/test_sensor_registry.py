@@ -165,7 +165,8 @@ def test_real_claude_agent_reads_sensors_before_planning(monkeypatch):
                {"tool_name": "report_infeasible", "reason": "x", "reason_code": "no_matching_object", "reasoning": "r"}]  # fmt: skip
     prompts, cards = [], []
     p = ClaudeCodeProvider(command="none", sensors=_real_suite(), on_sensor=cards.append)
-    assert "read_sensor" in p._system_prompt() and "- lidar:" in p._system_prompt()
+    sysp = p._system_prompt()
+    assert "read_sensor" in sysp and "- imu:" in sysp and "- lidar:" not in sysp  # lidar: no real bridge yet (backend new)
     monkeypatch.setattr(p, "_ask", lambda prompt: (prompts.append(prompt), (replies[len(prompts) - 1], {}))[1])
     p.complete([{"role": "user", "content": "touch the box"}], [])
     assert [r["sensor"] for r in p.last_info["sensor_reads"]] == ["imu", "hand_force"]
