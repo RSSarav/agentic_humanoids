@@ -20,7 +20,7 @@ from agentic_humanoids.common.runs import repo_root
 from agentic_humanoids.schemas.base import AHModel
 
 __all__ = ["MotionTrackConfig", "Api1Cfg", "SkillsCfg", "ReachCfg", "WholeBodyCfg", "WalkCfg", "ExportCfg", "IkCfg",
-           "FeasibilityCfg", "StreamCfg", "MonitorExtraCfg", "load_motion_config", "DEFAULT_PATH"]  # fmt: skip
+           "FeasibilityCfg", "StreamCfg", "MonitorExtraCfg", "WalkTrimCfg", "load_motion_config", "DEFAULT_PATH"]  # fmt: skip
 
 #: repository-relative path of the config file
 DEFAULT_PATH = "configs/taskloop_motion.yaml"
@@ -133,12 +133,42 @@ class PlannerSquatCfg(AHModel):
     hold_max_s: float = Field(default=300.0, gt=0.0)
 
 
+class WalkTrimCfg(AHModel):
+    """``walk.trim``: cut an overshooting DreamControl walk clip at a double-support frame and end it standing
+    (:mod:`agentic_humanoids.taskloop.motion.trim`). Speeds are in the generated clip's time (before the export's
+    slow-down); ``blend_s`` / ``hold_s`` are seconds on the robot (after it).
+
+    Example:
+        >>> t = WalkTrimCfg(); t.enabled, t.contact_height_m, t.match_tol_m, t.blend_s
+        (False, 0.03, 0.1, 1.2)
+    """
+
+    enabled: bool = False
+    start_jump_m_s: float = Field(default=0.8, gt=0.0)
+    max_start_drop: int = Field(default=2, ge=0)
+    contact_height_m: float = Field(default=0.03, gt=0.0)
+    contact_speed_m_s: float = Field(default=0.4, gt=0.0)
+    max_stagger_m: float = Field(default=0.40, gt=0.0)
+    min_width_m: float = Field(default=0.10, ge=0.0)
+    max_width_m: float = Field(default=0.40, gt=0.0)
+    yaw_weight_m_per_deg: float = Field(default=0.005, ge=0.0)
+    match_tol_m: float = Field(default=0.10, gt=0.0)
+    match_tol_deg: float = Field(default=20.0, gt=0.0)
+    min_progress_frac: float = Field(default=0.5, ge=0.0, le=1.0)
+    blend_s: float = Field(default=1.2, gt=0.0)
+    hold_s: float = Field(default=0.5, ge=0.0)
+    max_candidates: int = Field(default=6, ge=1)
+    leg_ik_tol_m: float = Field(default=0.01, gt=0.0)
+    ik_iters: int = Field(default=40, ge=1)
+
+
 class WalkCfg(AHModel):
     """``walk``: ``dreamcontrol`` (live generated) or ``planner`` (``sonic_planner.py walk``) for the ``walk`` tool;
     ``explore_translate``: the same choice for explore STEPS (back / forward / sidestep); ``explore_turn`` for explore
     TURNS (planner: turn in place on SONIC's planner, closed loop on the IMU yaw; ``turn``); ``explore_posture`` for
     LOOK LOWER / STAND TALL (planner: SONIC's squat mode held on the robot; ``squat``). DreamControl turn / look-lower
     clips were measured to fail (30 deg turns came out 2-4 deg; look-lower PENETRATION), so all default to planner.
+    ``trim``: DreamControl walk clips that overshoot are cut to the asked displacement (:class:`WalkTrimCfg`).
 
     Example:
         >>> w = WalkCfg(); w.explore_translate, w.explore_turn, w.explore_posture
@@ -153,6 +183,7 @@ class WalkCfg(AHModel):
     explore_posture: Literal["dreamcontrol", "planner"] = "planner"
     turn: PlannerTurnCfg = Field(default_factory=PlannerTurnCfg)
     squat: PlannerSquatCfg = Field(default_factory=PlannerSquatCfg)
+    trim: WalkTrimCfg = Field(default_factory=WalkTrimCfg)
 
 
 class ExportCfg(AHModel):
