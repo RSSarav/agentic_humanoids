@@ -38,6 +38,7 @@ D435i RGB-D + lowstate --> real.capture: pelvis pose from feet + IMU, camera pos
 | `claude_agent.py` | `ClaudeCodeProvider`: the agent's LLM through headless `claude -p` (the planning machine's Claude Code login, no API key; no tools/MCP/settings), keyword `MockProvider` fallback; optional `read_sensor` rounds over `perception.sensors` (`attach_sensors`); `agent.provider` in `configs/real/g1_real.yaml` |
 | `executor.py` | `press_point`, `hand_target`, `press_geometry` (an object on a stand, `GraspTarget.support_z`: its measured height replaces `box_extents_m[2]`), `table_check_args`, `export_checked`, `RealPressExecutor` (API-3's executor slot; never drives the robot; a `walk_to` step writes `walk.json`) |
 | `motion_prompt.py` | `with_motion_prompt`: lets the real agent write `motion_prompt` (`agent.motion_prompt: true`); the press forwards it to API-1 `options.prompt` in `live` mode |
+| `subtask_runner.py` | live subtask chain on the robot: `RealSensorSource` (lowstate + FK, IMU, Inspire FORCE_ACT, head camera; logged with evidence), `RealSubtaskBackend`, `attach_subtask_chain` / `execute_real_chain` (orchestrator README "Subtask chain") |
 | `export.py` | `sonic_arrays`, `safety_check`, `load_writer`, `write_reference_folder` |
 | `pick.py` | pick with an Inspire hand, pure functions: `grasp_geometry`, `with_retreat`, `with_dwell`, `export_pick`, `hand_schedule` |
 | `pick_step.py` | `plan_pick_step` (called by `RealPressExecutor` for `pick.skill_id`), `bank_pick_motion`, `agent_registry` / `driver_factory` with the pick skill |

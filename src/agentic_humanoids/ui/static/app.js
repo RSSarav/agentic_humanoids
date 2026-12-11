@@ -859,9 +859,14 @@ if (typeof document !== "undefined") (function page() {
     const verdict = ev.passed === true ? "✓" : ev.passed === false ? "✗" : "…";
     const cls = ev.passed === true ? "ok" : ev.passed === false ? "failed" : "pending";
     const c = chip(ev.name + (ev.subject ? " · " + ev.subject : "") + " " + verdict, cls);
-    c.title = JSON.stringify(ev.value || {});
+    // subtask-chain checks carry a one-line verdict with the measured numbers (and the sim's ground-truth verdict)
+    const why = (ev.subtask ? ev.subtask + ": " : "") + (ev.message || "") +
+      (ev.gt_passed === true || ev.gt_passed === false ? " (ground truth " + (ev.gt_passed ? "pass" : "fail") + ")" : "");
+    c.title = (why ? why + "\n" : "") + JSON.stringify(ev.value || {});
     box.appendChild(c);
-    return chip(ev.name + " " + verdict, cls);
+    const card = chip(ev.name + " " + verdict + (ev.message ? " · " + ev.message : ""), cls);
+    card.title = c.title;
+    return card;
   }
 
   function drawScene() {

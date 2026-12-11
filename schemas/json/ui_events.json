@@ -456,10 +456,27 @@
           "default": null,
           "title": "Call Id"
         },
+        "gt_passed": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Gt Passed"
+        },
         "kind": {
           "const": "detector_status",
           "default": "detector_status",
           "title": "Kind",
+          "type": "string"
+        },
+        "message": {
+          "default": "",
+          "title": "Message",
           "type": "string"
         },
         "name": {
@@ -494,6 +511,13 @@
           "title": "Run Id",
           "type": "string"
         },
+        "sensors": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Sensors",
+          "type": "array"
+        },
         "seq": {
           "minimum": 0,
           "title": "Seq",
@@ -510,6 +534,18 @@
           ],
           "default": null,
           "title": "Subject"
+        },
+        "subtask": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Subtask"
         },
         "t_sim": {
           "anyOf": [
@@ -2326,6 +2362,18 @@
           ],
           "title": "Status",
           "type": "string"
+        },
+        "subtask": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Subtask"
         },
         "summary": {
           "default": "",

@@ -385,6 +385,7 @@ class SkillStage(EventBase):
     frame_end: int | None = Field(default=None, ge=0)
     source: str | None = None
     duration_s: float | None = Field(default=None, ge=0.0)
+    subtask: str | None = None  # subtask chain (orchestrator.subtasks): which subtask this stage event belongs to
 
 
 #: overlay shapes a ``sensor_call`` image can carry (drawn by the UI over the image, never baked into the file)
@@ -502,6 +503,12 @@ class DetectorStatus(EventBase):
     value: dict[str, Any] = Field(default_factory=dict)
     thresholds: dict[str, Any] | None = None
     request_id: str | None = None
+    # subtask-chain checks (name "check:<id>", orchestrator.subtasks): subtask, one-line verdict, sensors read, and
+    # the simulator's ground-truth verdict (None on the real robot)
+    subtask: str | None = None
+    message: str = ""
+    sensors: list[str] = Field(default_factory=list)
+    gt_passed: bool | None = None
 
 
 class VideoEvent(EventBase):
