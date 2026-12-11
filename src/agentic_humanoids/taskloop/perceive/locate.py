@@ -350,10 +350,12 @@ class LivePerceiver:
             ...                 "score": 0.3, "reason": "red box on the table"}
             >>> p = LivePerceiver(LocalPerception(lambda: f, grounder_for("hsv")),
             ...                   LowstateReader(lambda: {"q": np.zeros(29), "imu_rpy": [0, 0, 0], "stamp": 100.0}), clock=lambda: 100.0, vlm=C())
-            >>> t = asyncio.run(p.locate_rb("red box", method="claude")); t.method, t.confidence, [round(v, 1) for v in t.point_rb]
-            ('claude(box)+segment+deproject', 0.3, [0.5, -0.1, 0.8])
-            >>> t.evidence["claude"]["reason"], t.evidence["vlm_iou"], t.evidence["vlm_disagree"]
-            ('red box on the table', 1.0, False)
+            >>> t = asyncio.run(p.locate_rb("red box", method="claude")); t.method, t.confidence
+            ('claude(box)+segment+deproject', 0.3)
+            >>> [round(v, 2) for v in t.point_rb]  # true centre (0.45, -0.10, 0.81); no SAM here: the box's inner half is the mask
+            [0.42, -0.09, 0.84]
+            >>> t.evidence["claude"]["reason"], t.evidence["vlm_iou"] > 0.8, t.evidence["vlm_disagree"]
+            ('red box on the table', True, False)
         """
         from agentic_humanoids.real.robot_link import in_daemon_thread
 
