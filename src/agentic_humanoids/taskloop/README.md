@@ -84,7 +84,10 @@ From the harness report (`internal/reports/Reliable humanoid agent harness.md`, 
    own IK below `hero.ik_max_m`, regenerate up to `hero.abort_m`, else fail `ERROR_ABOVE_WINDOW`), tactile gates.
 4. **Failure** (R2 / R6): the node's recovery edges (`on` = gate id, failure code or `any`) run first without Claude;
    a backward edge replays the nodes from `goto` to the failed one by code; a forward edge marks the skipped nodes
-   `recovered`. Otherwise Claude gets `FAIL <gate> [code]: measured vs threshold; tried; likely; next` and decides.
+   `recovered`. An edge to an `ask_user` node is an escalation: Claude must ask, then the failed node runs again
+   (nothing skipped; R1 allows it anywhere in the graph), and such a node never runs in normal order. Otherwise Claude
+   gets `FAIL <gate> [code]: measured vs threshold; tried; likely; next` and decides. C0 accepts a detection at
+   `perception.min_confidence` 0.15 (OWLv2 open-vocabulary scale; the real Gatorade bottle scored 0.29).
 5. **Escalation** (R9 / R12): ambiguous / low-confidence detection, explore budget spent, `identical_failures_escalate`
    identical codes, or the wall clock -> only `ask_user` / `report_infeasible` are allowed; no answer ends the task
    (`escalated`). A rejection at any approval card ends the task (`rejected`).
