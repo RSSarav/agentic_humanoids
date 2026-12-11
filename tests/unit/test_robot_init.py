@@ -1,120 +1,400 @@
-"""Init button bring-up (real.robot_init) against a fake robot: step order, approvals, rejection stops, soft stop."""
+"""Init button bring-up (real.robot_init, real.init_check, ui_run.amain) against a fake robot link: step order, approvals,
+rejection stops everything after it, fail patterns fail fast with the cause in the card, Init Done timeout,
+cancellation (in-process SIGTERM) cleans up, read-only checks run concurrently, soft stop over a stand-in ssh."""
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
+import importlib.util
 import json
+import os
+import signal
+import stat
+import time
+from argparse import Namespace
 from pathlib import Path
-from types import SimpleNamespace as NS
+from typing import Any
+
+import pytest
 
 from agentic_humanoids.common.events import EventEmitter
-from agentic_humanoids.real.robot_init import BringupConfig, run_bringup_steps, soft_stop
+from agentic_humanoids.real.bringup_config import BringupConfig
+from agentic_humanoids.real.init_check import CHECKS, CheckSources, run_init
+from agentic_humanoids.real.robot_init import BringupContext, run_bringup_steps, soft_stop, stand
+from agentic_humanoids.real.robot_link import CommandResult, LineStream
 from agentic_humanoids.ui.config import RealUIConfig
 from agentic_humanoids.ui.launcher import RunRequest
 from agentic_humanoids.ui.real_launcher import real_argv
 
-HOSTS = {"AH_ROBOT": "u@robot", "AH_ROBOT_DIR": "/r", "AH_ROBOT_SIM_PY": "/r/py", "AH_ROBOT_CYCLONEDDS_HOME": "/r/dds",
+REPO = Path(__file__).resolve().parents[2]
+HOSTS = {"AH_ROBOT": "u@127.0.0.1", "AH_ROBOT_DIR": "/r", "AH_ROBOT_SIM_PY": "/r/py", "AH_ROBOT_CYCLONEDDS_HOME": "/r/dds",
          "AH_ROBOT_IFACE": "eth0"}  # fmt: skip
-CFG = BringupConfig(prompt_timeout_s=2, init_done_timeout_s=2, poll_s=0.0)
+CFG = BringupConfig(prompt_timeout_s=2, init_done_timeout_s=2)
 
 
-class FakeRobot:
-    """Answers the ssh commands of robot_init like the G1 would; records what was sent."""
+class _Proc:
+    """The part of an asyncio subprocess LineStream uses, fed by the fake robot."""
 
-    def __init__(self, loco: str = "ai", running: bool = False, reaches_init: bool = True) -> None:
-        self.loco, self.running, self.reaches_init = loco, running, reaches_init
+    def __init__(self) -> None:
+        self.stdout = asyncio.StreamReader()
+        self.returncode: int | None = None
+        self._done = asyncio.Event()
+
+    async def wait(self) -> int:
+        await self._done.wait()
+        return self.returncode or 0
+
+    def end(self, rc: int = 0) -> None:
+        if self.returncode is None:
+            self.stdout.feed_eof()
+            self.returncode = rc
+            self._done.set()
+
+
+class FakeRobotLink:
+    """Answers robot_init's commands like the G1 would; ``controller``: what run_real.sh prints after the start:
+    ``ok`` (prompt, then Init Done after yes), ``fail`` (an Error line after yes), ``refuse`` (refuses before the
+    prompt), ``hang`` (never reaches Init Done). ``hold``: a command substring that blocks forever (cancellation)."""
+
+    target = "u@robot"
+
+    def __init__(self, loco: str = "ai", running: bool = False, walk: bool = True, controller: str = "ok", hold: str | None = None,
+                 gate: Any = None) -> None:  # fmt: skip
+        self.loco, self.running, self.walk, self.controller, self.hold, self.gate = loco, running, walk, controller, hold, gate
         self.sent: list[str] = []
-        self.tmux = False
-        self.yes = False
+        self.closed = False
+        self.streams_open = 0
+        self._proc: _Proc | None = None
 
-    def __call__(self, argv: list[str], timeout: float) -> tuple[int, str]:
-        cmd = argv[-1]
+    def _feed(self, text: str) -> None:
+        if self._proc is not None and self._proc.returncode is None:
+            self._proc.stdout.feed_data(text.encode())
+
+    async def run(self, cmd: str, *, step: str | None = None, timeout: float | None = None) -> CommandResult:
+        assert not self.closed, "command after close"
         self.sent.append(cmd)
+        t = time.time()
+        if self.hold and self.hold in cmd:
+            await asyncio.sleep(3600)
+        if self.gate is not None and ("pgrep -a" in cmd or "AH_LOCO" in cmd):
+            await self.gate(cmd)
+        rc, out = 0, ""
         if "AH_LOCO" in cmd:
             if " release " in cmd:
                 self.loco = ""
-            return 0, "AH_LOCO " + json.dumps({"code": 0, "mode": {"form": "0", "name": self.loco}})
-        if cmd.startswith("pgrep"):
-            return 0, "4242 g1_deploy_onnx_" if self.running else ""
-        if "tmux new-session" in cmd:
-            self.tmux = True
-            return 0, ""
-        if "capture-pane" in cmd:
-            pane = "REAL ROBOT on eth0\nType 'yes' to start: "
-            if self.yes and self.reaches_init:
-                pane += "yes\nInit Done"
-            return 0, pane
-        if "send-keys" in cmd and "yes" in cmd:
-            self.yes = True
-            self.running = self.reaches_init
-            return 0, ""
-        return 0, ""
+            out = "AH_LOCO " + json.dumps({"code": 0, "mode": {"form": "0", "name": self.loco}})
+        elif cmd.startswith("pgrep -a"):
+            out = "4242 g1_deploy_onnx_\n" if self.running else ""
+        elif cmd.startswith("pgrep -x"):
+            rc = 0 if self.running else 1
+        elif cmd.startswith("ps -C"):
+            out = "g1_deploy_onnx_ref --input-type zmq_manager\n" if self.walk else "g1_deploy_onnx_ref --input-type keyboard\n"
+        elif "tmux new-session" in cmd:
+            pass
+        elif "send-keys" in cmd and " yes " in cmd:
+            loop = asyncio.get_running_loop()
+            if self.controller == "ok":
+                self._feed("yes\n")
+                self.running = True
+                loop.call_later(0.05, self._feed, "[Init] ramp to default pose\nInit Done\n")
+            elif self.controller == "fail":
+                self._feed("yes\n")
+                loop.call_later(0.05, self._feed, "Error: IMU topic rt/lowstate has no data\n")
+            else:
+                self._feed("yes\n")
+        elif "sonic_planner.py start" in cmd:
+            out = "planner start sent\n"
+        elif cmd.startswith("tail -n "):
+            out = "controller log tail\n"
+        return CommandResult(f"f{len(self.sent):03d}", step or "-", self.target, cmd, ("ssh",), rc, out, "", t, time.time())
+
+    @contextlib.asynccontextmanager
+    async def stream_lines(self, cmd: str, *, step: str | None = None):
+        assert not self.closed
+        self.sent.append("(stream) " + cmd)
+        self._proc = p = _Proc()
+        self.streams_open += 1
+        if self.controller == "refuse":
+            self._feed("run_real.sh: refusing to start: built-in locomotion still active\n")
+        else:
+            self._feed("REAL ROBOT on eth0\nType 'yes' to start: ")
+        try:
+            yield LineStream(p, "fstream", cmd, 12)  # type: ignore[arg-type]
+        finally:
+            p.end()
+            self.streams_open -= 1
+
+    async def close(self) -> None:
+        self.closed = True
 
 
-def ctx(tmp_path: Path, dry: bool = False) -> NS:
-    return NS(a=NS(dry_run=dry), em=EventEmitter.for_run(str(tmp_path), "init"), hosts=dict(HOSTS), run_dir=tmp_path)
+def ctx(tmp_path: Path, dry: bool = False, cfg: BringupConfig = CFG) -> BringupContext:
+    return BringupContext(EventEmitter.for_run(str(tmp_path), "init"), dict(HOSTS), tmp_path, dry, cfg)
 
 
-def asker(answers: dict[str, bool]):
-    asked: list[tuple[str, bool]] = []
+def asker(answers: dict[str, bool], link: FakeRobotLink | None = None):
+    asked: list[tuple[str, bool, int]] = []
 
-    def ask(tool, args, summary, details=None, always=False):
-        asked.append((tool, always))
-        return answers.get(tool, True), None if answers.get(tool, True) else "no"
+    async def ask(tool, args, summary, details=None, always=False):
+        asked.append((tool, always, len(link.sent) if link else 0))
+        await asyncio.sleep(0)
+        ok = answers.get(tool, True)
+        return ok, None if ok else "no"
 
     return ask, asked
 
 
-def test_full_bringup_releases_starts_and_stands(tmp_path: Path) -> None:
-    robot, (ask, asked) = FakeRobot(), asker({})
-    stood = []
-    r = run_bringup_steps(ctx(tmp_path), ask, stand=lambda: (stood.append(1), (0, "ok"))[1], cfg=CFG, run=robot, sleep=lambda s: None)
-    assert [(s["step"], s["status"]) for s in r["steps"]] == [("locomotion", "ok"), ("controller", "ok"), ("stand", "ok")], r
-    assert r["ok"] and stood == [1]
-    assert asked == [("release_builtin_locomotion", True), ("start_sonic_controller", True), ("stand", True)]
-    # the 'yes' prompt is answered only after the tmux session exists
-    i_tmux = next(i for i, c in enumerate(robot.sent) if "tmux new-session" in c)
-    i_yes = next(i for i, c in enumerate(robot.sent) if "send-keys" in c and "yes" in c)
-    assert i_tmux < i_yes
+def events(run: Path) -> list[dict[str, Any]]:
+    return [json.loads(x) for x in (run / "events.jsonl").read_text().splitlines()]
 
 
-def test_released_and_running_controller_only_asks_to_stand(tmp_path: Path) -> None:
-    robot, (ask, asked) = FakeRobot(loco="", running=True), asker({})
-    r = run_bringup_steps(ctx(tmp_path), ask, stand=lambda: (0, ""), cfg=CFG, run=robot, sleep=lambda s: None)
-    assert r["ok"] and [t for t, _ in asked] == ["stand"]
-    assert not any("tmux new-session" in c for c in robot.sent)
+def statuses(r: dict[str, Any]) -> list[tuple[str, str]]:
+    return [(s["step"], s["status"]) for s in r["steps"]]
 
 
-def test_rejecting_the_release_stops_before_the_controller(tmp_path: Path) -> None:
-    robot, (ask, _) = FakeRobot(), asker({"release_builtin_locomotion": False})
-    r = run_bringup_steps(ctx(tmp_path), ask, stand=lambda: (0, ""), cfg=CFG, run=robot, sleep=lambda s: None)
-    assert not r["ok"] and [(s["step"], s["status"]) for s in r["steps"]] == [("locomotion", "rejected")]
-    assert not any("tmux" in c for c in robot.sent) and not any(" release " in c for c in robot.sent)
+# --------------------------------------------------------------------------------------------- bring-up steps
+def test_full_bringup_order_releases_starts_and_stands(tmp_path: Path) -> None:
+    link = FakeRobotLink()
+    ask, asked = asker({}, link)
+    r = asyncio.run(run_bringup_steps(ctx(tmp_path), link, ask))  # type: ignore[arg-type]
+    assert statuses(r) == [("locomotion", "ok"), ("controller", "ok"), ("stand", "ok")] and r["ok"], r
+    assert [(t, a) for t, a, _ in asked] == [("release_builtin_locomotion", True), ("start_sonic_controller", True), ("stand", True)]
+    order = []
+    for c in link.sent:
+        order.append(next((n for n, k in (("loco release", " release " in c), ("loco", "AH_LOCO" in c), ("tmux", "tmux new-session" in c),
+                                         ("stream", c.startswith("(stream) tail -n +1 -F")), ("yes", "send-keys" in c),
+                                         ("pgrep -a", c.startswith("pgrep -a")), ("copy log", c.startswith("tail -n 400")),
+                                         ("pgrep -x", c.startswith("pgrep -x")), ("walk mode", c.startswith("ps -C")),
+                                         ("planner", "sonic_planner.py start --port 5556" in c)) if k), c))  # fmt: skip
+    assert order == ["loco", "loco release", "pgrep -a", "tmux", "stream", "yes", "pgrep -a", "copy log", "pgrep -x", "walk mode",
+                     "planner"], order  # fmt: skip
+    tmux = next(c for c in link.sent if "tmux new-session" in c)
+    assert "pipe-pane -o -t ah_sonic" in tmux and "logs/ah_sonic/controller_" in tmux and "wait-for -S ah_sonic_ready" in tmux
+    assert (tmp_path / "controller.log").read_text().endswith("controller log tail\n")
+    evs = events(tmp_path)
+    assert all(e["tool_kind"] in ("skill", "perception") for e in evs if e["kind"] == "tool_call_start")
+    assert [e["summary"].split(":")[0] for e in evs if e["kind"] == "tool_call_result"] == ["PASS", "PASS", "PASS"]
 
 
-def test_rejecting_the_controller_never_types_yes(tmp_path: Path) -> None:
-    robot, (ask, _) = FakeRobot(loco=""), asker({"start_sonic_controller": False})
-    r = run_bringup_steps(ctx(tmp_path), ask, stand=lambda: (0, ""), cfg=CFG, run=robot, sleep=lambda s: None)
-    assert [(s["step"], s["status"]) for s in r["steps"]] == [("locomotion", "ok"), ("controller", "rejected")]
-    assert not any("send-keys" in c for c in robot.sent)
+def test_already_released_and_running_only_asks_to_stand(tmp_path: Path) -> None:
+    link = FakeRobotLink(loco="", running=True)
+    ask, asked = asker({}, link)
+    r = asyncio.run(run_bringup_steps(ctx(tmp_path), link, ask))  # type: ignore[arg-type]
+    assert r["ok"] and [t for t, _, _ in asked] == ["stand"]
+    assert not any("tmux new-session" in c for c in link.sent)
 
 
-def test_controller_that_never_reaches_init_done_fails_and_does_not_stand(tmp_path: Path) -> None:
-    robot, (ask, _) = FakeRobot(loco="", reaches_init=False), asker({})
-    stood = []
-    r = run_bringup_steps(ctx(tmp_path), ask, stand=lambda: (stood.append(1), (0, ""))[1], cfg=CFG, run=robot, sleep=lambda s: None)
-    assert r["steps"][-1]["step"] == "controller" and r["steps"][-1]["status"] == "failed" and not stood
+@pytest.mark.parametrize("tool,stopped_at", [("release_builtin_locomotion", "locomotion"), ("start_sonic_controller", "controller"),
+                                             ("stand", "stand")])  # fmt: skip
+def test_rejection_at_each_approval_stops_and_sends_nothing_further(tmp_path: Path, tool: str, stopped_at: str) -> None:
+    link = FakeRobotLink()
+    ask, asked = asker({tool: False}, link)
+    r = asyncio.run(run_bringup_steps(ctx(tmp_path), link, ask))  # type: ignore[arg-type]
+    assert not r["ok"] and r["steps"][-1] == {"step": stopped_at, "status": "rejected", "summary": r["steps"][-1]["summary"]}
+    n_at_ask = next(n for t, _, n in asked if t == tool)
+    assert len(link.sent) == n_at_ask, link.sent[n_at_ask:]  # not one command after the rejected card
+    assert asked[-1][0] == tool  # no later approval asked
+    card = [e for e in events(tmp_path) if e["kind"] == "tool_call_result"][-1]
+    assert card["error_code"] == "USER_REJECTED" and card["data"]["logs"]["bringup.log"].endswith("/log/bringup.log")
+
+
+def test_fail_pattern_in_controller_output_fails_fast_with_the_cause(tmp_path: Path) -> None:
+    link = FakeRobotLink(loco="", controller="fail")
+    ask, asked = asker({}, link)
+    t0 = time.monotonic()
+    r = asyncio.run(run_bringup_steps(ctx(tmp_path, cfg=BringupConfig(init_done_timeout_s=60)), link, ask))  # type: ignore[arg-type]
+    assert time.monotonic() - t0 < 2.0  # the 60 s Init Done timeout was not waited for
+    assert statuses(r) == [("locomotion", "ok"), ("controller", "failed")] and "stand" not in [t for t, _, _ in asked]
+    card = [e for e in events(tmp_path) if e["kind"] == "tool_call_result"][-1]
+    assert "Error: IMU topic rt/lowstate has no data" in card["summary"] and "command fstream `tail -n +1 -F" in card["summary"]
+    assert card["data"]["cause"] == "controller: Error: IMU topic rt/lowstate has no data"
+    assert card["data"]["output_tail"][-1] == "Error: IMU topic rt/lowstate has no data"
+    assert set(card["data"]["logs"]) >= {"bringup.log", "commands.jsonl", "controller.log"}
+    assert (tmp_path / "controller.log").exists() and link.streams_open == 0
+
+
+def test_controller_refusing_before_the_prompt_never_types_yes(tmp_path: Path) -> None:
+    link = FakeRobotLink(loco="", controller="refuse")
+    ask, _ = asker({}, link)
+    r = asyncio.run(run_bringup_steps(ctx(tmp_path), link, ask))  # type: ignore[arg-type]
+    assert r["steps"][-1]["status"] == "failed" and "refusing to start" in r["steps"][-1]["cause"]
+    assert not any("send-keys" in c for c in link.sent)
+
+
+def test_init_done_timeout_fails_and_does_not_stand(tmp_path: Path) -> None:
+    link = FakeRobotLink(loco="", controller="hang")
+    ask, asked = asker({}, link)
+    r = asyncio.run(run_bringup_steps(ctx(tmp_path, cfg=BringupConfig(init_done_timeout_s=0.3)), link, ask))  # type: ignore[arg-type]
+    last = r["steps"][-1]
+    assert (last["step"], last["status"]) == ("controller", "failed") and "no 'Init Done' within 0.3 s" in last["cause"]
+    assert "stand" not in [t for t, _, _ in asked] and not any("sonic_planner" in c for c in link.sent)
+
+
+def test_cancel_mid_wait_closes_the_stream_and_the_card(tmp_path: Path) -> None:
+    link = FakeRobotLink(loco="", controller="hang")
+    ask, _ = asker({}, link)
+
+    async def go():
+        t = asyncio.create_task(run_bringup_steps(ctx(tmp_path, cfg=BringupConfig(init_done_timeout_s=60)), link, ask))  # type: ignore[arg-type]
+        while not any("send-keys" in c for c in link.sent):
+            await asyncio.sleep(0.01)
+        t.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await t
+        return [x for x in asyncio.all_tasks() if x is not asyncio.current_task()]
+
+    assert asyncio.run(go()) == [] and link.streams_open == 0
+    card = [e for e in events(tmp_path) if e["kind"] == "tool_call_result"][-1]
+    assert card["skill"] == "init_controller" and "cancelled" in card["summary"]
+    assert (tmp_path / "controller.log").exists()  # copied on the way out too
+
+
+def test_stand_checks_controller_and_walk_mode_first(tmp_path: Path) -> None:
+    async def go(link):
+        try:
+            return await stand(link, HOSTS, CFG)  # type: ignore[arg-type]
+        except Exception as e:  # noqa: BLE001
+            return e
+
+    none = FakeRobotLink(running=False)
+    assert "no controller running" in str(asyncio.run(go(none))) and not any("sonic_planner" in c for c in none.sent)
+    kb = FakeRobotLink(running=True, walk=False)
+    assert "not in walk mode" in str(asyncio.run(go(kb))) and not any("sonic_planner" in c for c in kb.sent)
+    ok = FakeRobotLink(running=True)
+    assert asyncio.run(go(ok)).startswith("standing under the policy") and ok.sent[-1] == "python3 /r/ah_tools/sonic_planner.py start --port 5556"
 
 
 def test_dry_run_sends_nothing(tmp_path: Path) -> None:
-    robot, (ask, asked) = FakeRobot(), asker({})
-    r = run_bringup_steps(ctx(tmp_path, dry=True), ask, stand=lambda: (0, ""), cfg=CFG, run=robot)
-    assert {s["status"] for s in r["steps"]} == {"skipped"} and robot.sent == [] and asked == []
+    async def never(*a, **k):
+        raise AssertionError("asked in a dry run")
+
+    r = asyncio.run(run_bringup_steps(ctx(tmp_path, dry=True), None, never))
+    assert {s["status"] for s in r["steps"]} == {"skipped"}
 
 
-def test_soft_stop_sends_ctrl_c_to_the_controller_session() -> None:
-    sent = []
-    ok, _ = soft_stop(HOSTS, CFG, run=lambda argv, t: (sent.append(argv), (0, ""))[1])
-    assert ok and sent[0][-2:] == ["u@robot", "tmux send-keys -t ah_sonic C-c"]
+# --------------------------------------------------------------------------------------------- concurrent checks
+def test_read_only_checks_run_concurrently_and_report_in_fixed_order(tmp_path: Path) -> None:
+    """lowstate, controller and locomotion each wait at one 3-party barrier: sequential checks would deadlock until
+    their 2 s timeout and fail."""
+
+    async def go():
+        barrier = asyncio.Barrier(3)
+        finished: list[str] = []
+
+        async def gate(cmd: str) -> None:
+            await barrier.wait()
+
+        async def lowstate_cards():
+            await barrier.wait()
+            await asyncio.sleep(0.2)  # finishes last: the summary order must not follow completion order
+            finished.append("lowstate")
+            return [{"tool": "read_imu", "sensor": "imu", "modality": "imu", "status": "ok", "summary": "IMU ok"}]
+
+        link = FakeRobotLink(loco="ai", running=True, gate=gate)
+        c = ctx(tmp_path, cfg=BringupConfig(check_timeouts={"lowstate": 2.0, "controller": 2.0, "locomotion": 2.0, "network": 5.0}))
+        c.hosts = {"AH_ROBOT": "u@127.0.0.1", **{k: v for k, v in HOSTS.items() if k != "AH_ROBOT"}}
+        t0 = time.monotonic()
+        r = await run_init(c, link, CheckSources(lowstate_cards=lowstate_cards), close=True)  # type: ignore[arg-type]
+        return r, time.monotonic() - t0
+
+    r, dt = asyncio.run(go())
+    st = dict(statuses(r))
+    assert [s["step"] for s in r["steps"]] == [n for n, _ in CHECKS]
+    assert st["controller"] == "ok" and st["locomotion"] == "ok" and st["lowstate"] in ("ok", "failed"), r
+    assert "no answer within" not in " ".join(s["summary"] for s in r["steps"] if s["step"] in ("controller", "locomotion"))
+    assert dt < 2.0
+    evs = events(tmp_path)
+    starts = [i for i, e in enumerate(evs) if e["kind"] == "tool_call_start"]
+    results = [i for i, e in enumerate(evs) if e["kind"] == "tool_call_result"]
+    assert len(starts) == len(CHECKS) and max(starts) < min(results)  # all cards open at once, results as they finish
+    loco = next(e for e in evs if e["kind"] == "tool_call_result" and e["skill"] == "init_locomotion")
+    assert "ACTIVE (mode 'ai')" in loco["summary"]
+
+
+def test_a_check_over_its_timeout_fails_alone(tmp_path: Path) -> None:
+    async def slow_cards():
+        await asyncio.sleep(30)
+        return []
+
+    async def go():
+        c = ctx(tmp_path, dry=True, cfg=BringupConfig(check_timeouts={"lowstate": 0.2}))
+        return await run_init(c, None, CheckSources(lowstate_cards=slow_cards), close=False)
+
+    r = asyncio.run(go())
+    st = dict(statuses(r))
+    assert st["lowstate"] == "failed" and "no answer within 0.2 s" in r["steps"][2]["summary"]
+    assert all(v == "skipped" for k, v in st.items() if k != "lowstate")
+
+
+# --------------------------------------------------------------------------------------------- ui_run.amain (SIGTERM)
+def _ui_run():
+    spec = importlib.util.spec_from_file_location("ui_run_under_test", REPO / "scripts/real/ui_run.py")
+    mod = importlib.util.module_from_spec(spec)  # type: ignore[arg-type]
+    spec.loader.exec_module(mod)  # type: ignore[union-attr]
+    return mod
+
+
+def test_sigterm_mid_command_cancels_closes_the_link_and_reports(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from agentic_humanoids.real import robot_link
+    from agentic_humanoids.real.approval import ApprovalGate, write_answer
+    from agentic_humanoids.real.config import load_real_config
+    from agentic_humanoids.real.live_events import RealRunEvents
+
+    ui_run = _ui_run()
+    made: list[FakeRobotLink] = []
+
+    def fake_link(target, cfg=None, **kw):
+        made.append(FakeRobotLink(running=True, hold="sonic_planner.py start"))
+        return made[-1]
+
+    monkeypatch.setattr(robot_link, "RobotLink", fake_link)
+    run = tmp_path / "ui_stand"
+    run.mkdir()
+    em = EventEmitter.for_run(run, run.name)
+    a = Namespace(action="stand", dry_run=False, instruction="Stand")
+    gate = ApprovalGate(em, run, default_on=True, poll_s=0.01, ui_url="")
+    cfg = load_real_config()
+    c = ui_run.Ctx(a, em, RealRunEvents(em, run, cfg, approval=gate), gate, cfg, dict(HOSTS), dict(os.environ), run / "steps.log", run)
+
+    async def go():
+        main = asyncio.create_task(ui_run.amain(c, "stand"))
+        while not (run / "events.jsonl").exists() or "approval_request" not in (run / "events.jsonl").read_text():
+            await asyncio.sleep(0.01)
+        write_answer(run, "a0", "approved")
+        while not made or not any("sonic_planner" in x for x in made[0].sent):
+            await asyncio.sleep(0.01)
+        os.kill(os.getpid(), signal.SIGTERM)  # the page's Stop: SIGTERM to the run process
+        rc = await asyncio.wait_for(main, 5)
+        return rc, [x for x in asyncio.all_tasks() if x is not asyncio.current_task()]
+
+    rc, left = asyncio.run(go())
+    assert rc == 128 + signal.SIGTERM and left == [] and made[0].closed
+    evs = events(run)
+    assert evs[-2]["kind"] == "session_state" and evs[-2]["state"] == "stopped"
+    assert evs[-1]["kind"] == "task_complete" and evs[-1]["status"] == "cancelled" and evs[-1]["success"] is False
+    assert "SIGTERM" in (run / "bringup.log").read_text()
+
+
+# --------------------------------------------------------------------------------------------- soft stop, launcher
+def test_soft_stop_sends_ctrl_c_over_one_shot_ssh(tmp_path: Path) -> None:
+    calls = tmp_path / "calls"
+    ssh = tmp_path / "ssh"
+    ssh.write_text(f'#!/usr/bin/env bash\necho "$*" >> {calls}\n')
+    ssh.chmod(ssh.stat().st_mode | stat.S_IXUSR)
+    ok, msg = asyncio.run(soft_stop(HOSTS, CFG, ssh=str(ssh)))
+    sent = calls.read_text().splitlines()
+    assert ok and len(sent) == 1 and "ControlMaster" not in sent[0]  # one-shot: no master
+    assert "u@127.0.0.1 bash -c " in sent[0] and "(tmux send-keys -t ah_sonic C-c) </dev/null" in sent[0]  # inside the watchdog
+
+
+def test_soft_stop_times_out_instead_of_hanging(tmp_path: Path) -> None:
+    ssh = tmp_path / "ssh"
+    ssh.write_text("#!/usr/bin/env bash\nexec sleep 30\n")
+    ssh.chmod(ssh.stat().st_mode | stat.S_IXUSR)
+    t0 = time.monotonic()
+    ok, msg = asyncio.run(soft_stop(HOSTS, BringupConfig(soft_stop_timeout_s=0.3), ssh=str(ssh)))
+    assert not ok and "timed out" in msg and time.monotonic() - t0 < 3
 
 
 def test_init_button_launches_bringup(tmp_path: Path) -> None:

@@ -1,10 +1,13 @@
 """Approval mode for the live real-robot UI: the run blocks before each execution step until the user answers.
 
-The gate lives in the run process (``scripts/real/ui_run.py``), not in the browser: :meth:`ApprovalGate.ask` writes an
-``approval_request`` event (what is about to run: tool, arguments, plan text, target, DreamControl prompt, sim-gate
-result) and waits for the answer file the UI server writes when the user presses Approve / Reject
-(``POST /api/approval/<id>`` -> ``<run>/approval/<id>.json``). The run process then writes ``approval_result``, so
-``events.jsonl`` keeps one writer. The mode can be switched while a run waits: the server writes
+The gate lives in the run process (``scripts/real/ui_run.py``), not in the browser: :meth:`ApprovalGate.ask_async`
+(or its synchronous wrapper :meth:`ApprovalGate.ask`) writes an ``approval_request`` event (what is about to run: tool,
+arguments, plan text, target, DreamControl prompt, sim-gate result) and waits for the user's Approve / Reject. The UI
+server records the answer (``POST /api/approval/<id>`` -> ``<run>/approval/<id>.json``) and wakes the waiting run at
+once: the run long-polls ``GET /api/approval/<id>/wait`` (``AH_UI_URL``), which the server holds open on an in-memory
+:class:`asyncio.Event` until the answer arrives or the poll times out. Without a reachable server (no ``AH_UI_URL``,
+connection refused, an older server) the run falls back to watching the answer file. The run process then writes
+``approval_result``, so ``events.jsonl`` keeps one writer. The mode can be switched while a run waits: the server writes
 ``<run>/approval/mode.json`` (``{"on": false}`` lets every pending and later step through, recorded as
 ``by: approval off``).
 
@@ -15,7 +18,7 @@ Example (the answer is written by a thread standing in for the page):
     >>> import tempfile, threading
     >>> from agentic_humanoids.common.events import EventEmitter, MemorySink
     >>> run = Path(tempfile.mkdtemp()); sink = MemorySink()
-    >>> g = ApprovalGate(EventEmitter(sink, "r"), run, default_on=True, poll_s=0.01)
+    >>> g = ApprovalGate(EventEmitter(sink, "r"), run, default_on=True, poll_s=0.01, ui_url="")
     >>> t = threading.Timer(0.05, lambda: write_answer(run, "a0", "rejected", "wrong box")); t.start()
     >>> g.ask("press_button_stand", {"object_id": "box_1"}, "press box_1")
     (False, 'wrong box')
@@ -30,13 +33,18 @@ Example (the answer is written by a thread standing in for the page):
 
 from __future__ import annotations
 
+import asyncio
 import json
+import logging
+import os
 import re
 import time
 from pathlib import Path
 from typing import Any
 
 __all__ = ["ApprovalGate", "write_answer", "set_mode", "read_mode", "APPROVAL_ID_RE", "approval_dir"]
+
+log = logging.getLogger("ah.bringup.approval")
 
 #: what an approval id may look like (the server refuses anything else before touching the file system)
 APPROVAL_ID_RE = re.compile(r"^a[0-9]{1,6}$")
@@ -110,16 +118,27 @@ class ApprovalGate:
 
     Args:
         em: the run's event emitter. run_dir: the run folder. default_on: mode at the start (``--approval``).
-        poll_s: how often the answer file is checked. timeout_s: None = wait forever; else a rejection after it.
+        poll_s: file fallback: how often the answer file is checked. timeout_s: None = wait forever; else a rejection
+        after it. ui_url: the UI server (default ``$AH_UI_URL``; ``""``: none, file protocol only). long_poll_s /
+        connect_timeout_s: one long-poll request (``real.bringup.approval_long_poll_s`` / ``approval_connect_timeout_s``).
+
+    :meth:`ask_async` waits without polling: it long-polls ``GET <ui_url>/api/approval/<id>/wait`` (the server answers
+    the moment ``POST /api/approval/<id>`` arrives, from an in-memory :class:`asyncio.Event`); without a server, or
+    when it cannot be reached, it falls back to watching ``<run>/approval/<id>.json`` every ``poll_s``. :meth:`ask` is
+    the same wait for synchronous callers (it runs :meth:`ask_async` in its own event loop).
 
     Example: see the module docstring.
     """
 
     def __init__(self, em: Any, run_dir: str | Path, default_on: bool = True, poll_s: float = 0.2,
-                 timeout_s: float | None = None) -> None:  # fmt: skip
+                 timeout_s: float | None = None, ui_url: str | None = None, long_poll_s: float = 20.0,
+                 connect_timeout_s: float = 2.0) -> None:  # fmt: skip
         self.em, self.run_dir, self.default_on, self.poll_s, self.timeout_s = em, Path(run_dir), default_on, poll_s, timeout_s
+        self.ui_url = (os.environ.get("AH_UI_URL") if ui_url is None else ui_url) or None
+        self.long_poll_s, self.connect_timeout_s = long_poll_s, connect_timeout_s
         self.n = 0
         self.rejections: list[dict[str, Any]] = []
+        self.via: str | None = None  # how the last answer arrived: "server" (long poll) or "file"
 
     @property
     def on(self) -> bool:
@@ -132,9 +151,29 @@ class ApprovalGate:
     def ask(self, tool: str, args: dict[str, Any], summary: str, details: dict[str, Any] | None = None,
             always: bool = False) -> tuple[bool, str | None]:
         """``(approved, note)``; returns at once (approved) when approval mode is off, unless ``always`` (robot bring-up
-        steps: the card is shown and answered whatever the mode).
+        steps: the card is shown and answered whatever the mode). Synchronous wrapper of :meth:`ask_async`; inside a
+        running event loop, await :meth:`ask_async` instead (calling this there raises ``RuntimeError``).
 
         Example: see the module docstring.
+        """
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            return asyncio.run(self.ask_async(tool, args, summary, details, always))
+        raise RuntimeError("ApprovalGate.ask() called inside a running event loop: await ask_async() instead")
+
+    async def ask_async(self, tool: str, args: dict[str, Any], summary: str, details: dict[str, Any] | None = None,
+                        always: bool = False) -> tuple[bool, str | None]:  # fmt: skip
+        """See :meth:`ask`. Cancelling the awaiting task closes the card (``approval_result`` rejected, ``by: run
+        stopped``) and re-raises.
+
+        Example:
+            >>> import tempfile, threading
+            >>> from agentic_humanoids.common.events import EventEmitter, MemorySink
+            >>> run = Path(tempfile.mkdtemp()); g = ApprovalGate(EventEmitter(MemorySink(), "r"), run, poll_s=0.01, ui_url="")
+            >>> t = threading.Timer(0.05, lambda: write_answer(run, "a0", "approved", "go")); t.start()
+            >>> asyncio.run(g.ask_async("stand", {}, "stand", always=True)), g.via
+            ((True, 'go'), 'file')
         """
         if not always and not self.on:
             return True, None
@@ -143,28 +182,91 @@ class ApprovalGate:
         clean = {k: v for k, v in (details or {}).items() if v is not None}
         self.em.emit("approval_request", approval_id=aid, tool=tool, args=args, summary=summary[:500], details=clean)
         self.em.emit("session_state", state="paused", detail=f"waiting for approval {aid}: {summary}"[:300])
+        log.info("approval %s asked: %s (%s)", aid, summary[:200], tool)
         t0 = time.monotonic()
-        p = approval_dir(self.run_dir) / f"{aid}.json"
-        decision, note, by = "approved", None, "user"
-        while True:
-            if p.exists():
-                try:
-                    a = json.loads(p.read_text())
-                    decision, note = a["decision"], a.get("note")
-                    break
-                except (OSError, ValueError, KeyError):
-                    pass
-            if not always and not self.on:
-                decision, by = "approved", "approval off"
-                break
-            if self.timeout_s is not None and time.monotonic() - t0 > self.timeout_s:
-                decision, by, note = "rejected", "timeout", f"no answer within {self.timeout_s:g} s"
-                break
-            time.sleep(self.poll_s)
+        try:
+            decision, note, by = await self._answer(aid, always, t0)
+        except asyncio.CancelledError:
+            self.em.emit("approval_result", approval_id=aid, decision="rejected", by="run stopped", note="the run was stopped",
+                         wait_s=round(time.monotonic() - t0, 2))  # fmt: skip
+            raise
         wait = time.monotonic() - t0
+        log.info("approval %s: %s by %s via %s after %.1f s%s", aid, decision, by, self.via, wait, f" ({note})" if note else "")
         self.em.emit("approval_result", approval_id=aid, decision=decision, by=by, note=note, wait_s=round(wait, 2))
         self.em.emit("session_state", state="running", detail=f"{decision} {tool}")
         if decision == "rejected":
             self.rejections.append({"approval_id": aid, "tool": tool, "args": args, "note": note})
             return False, note
         return True, note
+
+    def _read_file(self, aid: str) -> tuple[str, str | None] | None:
+        p = approval_dir(self.run_dir) / f"{aid}.json"
+        try:
+            a = json.loads(p.read_text())
+            return a["decision"], a.get("note")
+        except (OSError, ValueError, KeyError):
+            return None
+
+    async def _answer(self, aid: str, always: bool, t0: float) -> tuple[str, str | None, str]:
+        server = bool(self.ui_url)
+        client = None
+        try:
+            while True:
+                got = self._read_file(aid)
+                if got is not None:
+                    self.via = "file"
+                    return got[0], got[1], "user"
+                if not always and not self.on:
+                    self.via = "mode"
+                    return "approved", None, "approval off"
+                left = None if self.timeout_s is None else self.timeout_s - (time.monotonic() - t0)
+                if left is not None and left <= 0:
+                    return "rejected", f"no answer within {self.timeout_s:g} s", "timeout"
+                if server:
+                    if client is None:
+                        client = _http_client(self.connect_timeout_s, self.long_poll_s)
+                    wait = self.long_poll_s if left is None else max(0.1, min(self.long_poll_s, left))
+                    try:
+                        r = await _long_poll(client, self.ui_url, aid, self.run_dir.name, wait)
+                    except _Unreachable as e:
+                        log.warning("approval %s: UI server %s not usable (%s): watching %s instead", aid, self.ui_url, e,
+                                    approval_dir(self.run_dir) / f"{aid}.json")  # fmt: skip
+                        server = False
+                        continue
+                    if r.get("state") == "answered":
+                        self.via = "server"
+                        return str(r["decision"]), r.get("note"), "user"
+                    continue  # pending: the long poll timed out (or the mode changed): look again
+                await asyncio.sleep(self.poll_s if left is None else min(self.poll_s, left))
+        finally:
+            if client is not None:
+                await client.aclose()
+
+
+class _Unreachable(Exception):
+    """The UI server cannot serve the long poll (connection refused, wrong run, no such route)."""
+
+
+def _http_client(connect_s: float, long_poll_s: float) -> Any:
+    try:
+        import httpx
+    except ImportError as e:  # pragma: no cover - httpx ships with the sonic env (FastAPI's TestClient needs it)
+        raise _Unreachable("httpx not installed") from e
+    return httpx.AsyncClient(timeout=httpx.Timeout(long_poll_s + 10.0, connect=connect_s), trust_env=False)
+
+
+async def _long_poll(client: Any, url: str, aid: str, run: str, wait_s: float) -> dict[str, Any]:
+    """One ``GET /api/approval/<id>/wait``: ``{"state": "answered", "decision", "note"}`` or ``{"state": "pending"}``."""
+    import httpx
+
+    try:
+        r = await client.get(f"{url.rstrip('/')}/api/approval/{aid}/wait", params={"timeout": f"{wait_s:g}", "run": run},
+                             headers={"X-AH-UI": "1"})  # fmt: skip
+    except httpx.HTTPError as e:
+        raise _Unreachable(f"{type(e).__name__}: {e}") from e
+    if r.status_code != 200:
+        raise _Unreachable(f"HTTP {r.status_code}: {r.text[:200]}")
+    try:
+        return dict(r.json())
+    except ValueError as e:
+        raise _Unreachable(f"bad answer: {r.text[:200]}") from e

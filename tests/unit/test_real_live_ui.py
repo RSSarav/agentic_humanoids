@@ -263,7 +263,7 @@ def test_init_checklist_dry_run(tmp_path):
         parse_event(json.dumps(e))
     res = {e["skill"]: e["summary"].split(":")[0] for e in evs if e["kind"] == "tool_call_result"}
     assert res == {"init_network": "SKIPPED", "init_head_camera": "SKIPPED", "init_lowstate": "PASS", "init_hands": "SKIPPED",
-                   "init_perception": "SKIPPED", "init_controller": "SKIPPED"}  # fmt: skip
+                   "init_perception": "SKIPPED", "init_controller": "SKIPPED", "init_locomotion": "SKIPPED"}  # fmt: skip
     assert evs[-1]["kind"] == "task_complete" and evs[-1]["success"] is True
 
 

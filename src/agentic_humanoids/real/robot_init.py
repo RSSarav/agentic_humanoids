@@ -1,75 +1,150 @@
 """Robot bring-up of the live UI's **Init** button: everything between "robot powered on" and "robot standing under SONIC".
 
-``scripts/real/ui_run.py --bringup`` runs, in order (one chat card per step):
+``scripts/real/ui_run.py --bringup`` runs (``asyncio``), in order, one chat card per step:
 
-1. the read-only checklist of :mod:`agentic_humanoids.real.init_check` (network, head camera, joints + IMU, hands,
-   perception models, controller status);
+1. the read-only checklist of :mod:`agentic_humanoids.real.init_check` (checks run concurrently);
 2. ``locomotion``: read Unitree's built-in locomotion mode (SDK ``MotionSwitcherClient.CheckMode`` on the robot). While
    it is active (mode name not empty) the SONIC controller must not run, so an **approval card** asks to release it
    (``ReleaseMode``): the robot goes limp, so it must hang on the gantry;
 3. ``controller``: if no ``g1_deploy_onnx_`` runs, an **approval card** asks to start ``WALK=1 bash run_real.sh`` in the
-   tmux session ``real.bringup.tmux_session`` on the robot; its ``yes`` prompt is answered only after Approve, then the
-   step waits for ``Init Done`` (the robot ramps to the default standing pose over 3 s);
-4. ``stand``: an **approval card**, then ``scripts/real/g1_task.sh start`` (the page's Stand button: the robot stands
-   under the policy, walking planner IDLE).
+   tmux session ``real.bringup.tmux_session``. The pane is mirrored (``tmux pipe-pane``) to
+   ``$AH_ROBOT_DIR/<controller_log_dir>/controller_<run>.log`` and that file is streamed back (``tail -F`` over the
+   run's ssh link, :class:`~agentic_humanoids.real.robot_link.RobotLink`): the step waits for run_real.sh's
+   ``Type 'yes'`` prompt, answers it (``tmux send-keys yes Enter``; the approval was given before the start), then
+   waits for ``Init Done``. Any ``real.bringup.fail_patterns`` line (``refusing``, ``Not started``, ``Error``,
+   ``AH_CONTROLLER_EXITED``...) fails the step at once with that line as the cause; the pane is started only after the
+   mirror is attached (``tmux wait-for``), so no line is lost. The controller log's tail is copied into the run folder
+   (``controller.log``) on success and failure;
+4. ``stand``: an **approval card**, then :func:`stand` over the same link: the preconditions of ``g1_task.sh start``
+   (a controller runs: ``pgrep -x g1_deploy_onnx_``; walk mode: ``--input-type zmq_manager`` in its arguments), then
+   ``python3 $AH_ROBOT_DIR/ah_tools/sonic_planner.py start --port <AH_ROBOT_ZMQ_PORT>`` (the robot stands under the
+   policy, walking planner IDLE). No ``yes`` is piped into anything: the approval card is the confirmation.
 
 The three motion steps ask with ``always=True``: they show a card even when approval mode is off. A rejection or a
-failure stops the bring-up there. :func:`soft_stop` sends Ctrl-C to the controller's tmux session (the run_real.sh soft
-stop: hold, ramp to damping over ``SOFT_STOP_S`` s, exit); the page's **Soft stop** button calls it directly.
+failure stops the bring-up there and nothing further is sent. A failure card names the step, the failing command (its
+id in ``commands.jsonl``), the cause line, and links the run's logs; its ``data`` holds the last output lines.
+:func:`soft_stop` sends Ctrl-C to the controller's tmux session (run_real.sh soft stop: hold, ramp to damping, exit);
+the page's **Soft stop** button calls it directly. Robot paths come from ``configs/real/hosts.env`` (``AH_ROBOT``,
+``AH_ROBOT_DIR``, ``AH_ROBOT_SIM_PY``, ``AH_ROBOT_CYCLONEDDS_HOME``, ``AH_ROBOT_IFACE``, ``AH_ROBOT_ZMQ_PORT``).
 
-Every robot command runs over ``ssh <AH_ROBOT>`` with the paths of ``configs/real/hosts.env`` (``AH_ROBOT_DIR``,
-``AH_ROBOT_SIM_PY``, ``AH_ROBOT_CYCLONEDDS_HOME``, ``AH_ROBOT_IFACE``); nothing host-specific is in this file.
-
-Example (dry run: every robot step is skipped, the approvals are not asked):
-    >>> import tempfile
-    >>> from types import SimpleNamespace as NS
+Example (dry run: every robot step is skipped, no approval is asked, no link is needed):
+    >>> import asyncio, tempfile
     >>> from agentic_humanoids.common.events import EventEmitter
-    >>> d = tempfile.mkdtemp(); em = EventEmitter.for_run(d, "init")
-    >>> c = NS(a=NS(dry_run=True), em=em, hosts={}, run_dir=__import__("pathlib").Path(d))
-    >>> r = run_bringup_steps(c, ask=lambda *a, **k: (True, None), stand=lambda: (0, ""))
-    >>> [(s["step"], s["status"]) for s in r["steps"]]
-    [('locomotion', 'skipped'), ('controller', 'skipped'), ('stand', 'skipped')]
+    >>> d = Path(tempfile.mkdtemp()); ctx = BringupContext(EventEmitter.for_run(d, "init"), {}, d, dry_run=True)
+    >>> async def never(*a, **k): raise AssertionError("no approval in a dry run")
+    >>> r = asyncio.run(run_bringup_steps(ctx, None, never))
+    >>> [(s["step"], s["status"]) for s in r["steps"]], r["ok"]
+    ([('locomotion', 'skipped'), ('controller', 'skipped'), ('stand', 'skipped')], True)
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
+import logging
 import shlex
-import subprocess
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable, Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
-__all__ = ["BringupConfig", "robot_ssh", "loco_mode_command", "parse_loco_mode", "controller_start_command",
-           "controller_running_command", "pane_command", "soft_stop_command", "soft_stop", "run_bringup_steps"]  # fmt: skip
+from agentic_humanoids.real.bringup_config import BringupConfig
+from agentic_humanoids.real.robot_link import CommandResult, LineWaitError, RobotLink
+from agentic_humanoids.real.run_log import LOGGER_NAME, log_url, step_scope
 
-SSH = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5"]
+__all__ = ["BringupConfig", "BringupContext", "StepFailed", "loco_mode_command", "parse_loco_mode", "controller_start_command",
+           "controller_running_command", "controller_log_path", "controller_stream_command", "walk_mode_command",
+           "planner_start_command", "soft_stop_command", "stand", "soft_stop", "run_bringup_steps", "step_card", "LOG_FILES"]  # fmt: skip
 
+log = logging.getLogger(LOGGER_NAME + ".init")
 
-class BringupConfig:
-    """Timings and names of the bring-up (``configs/ui.yaml`` ``real.bringup``; these are the defaults).
+#: the run-folder logs a failure card links (served by ``GET /api/run/<run>/log/<file>``)
+LOG_FILES = ("bringup.log", "commands.jsonl", "controller.log", "steps.log", "job.log")
 
-    Example:
-        >>> BringupConfig().tmux_session, BringupConfig(init_done_timeout_s=5).init_done_timeout_s
-        ('ah_sonic', 5)
-    """
-
-    def __init__(self, tmux_session: str = "ah_sonic", prompt_timeout_s: float = 30.0, init_done_timeout_s: float = 90.0,
-                 release_tries: int = 5, poll_s: float = 1.0, ssh_timeout_s: float = 30.0) -> None:  # fmt: skip
-        self.tmux_session, self.prompt_timeout_s, self.init_done_timeout_s = tmux_session, prompt_timeout_s, init_done_timeout_s
-        self.release_tries, self.poll_s, self.ssh_timeout_s = release_tries, poll_s, ssh_timeout_s
+Ask = Callable[..., Awaitable[tuple[bool, str | None]]]
 
 
-def robot_ssh(hosts: dict[str, str], remote: str) -> list[str]:
-    """``ssh <AH_ROBOT> <remote>`` argv; raises ``KeyError`` when ``AH_ROBOT`` is not set.
+@dataclass
+class BringupContext:
+    """What the bring-up steps share: the run's event emitter, hosts.env values, run folder, dry-run flag.
 
     Example:
-        >>> robot_ssh({"AH_ROBOT": "u@10.0.0.2"}, "true")[-2:]
-        ['u@10.0.0.2', 'true']
+        >>> BringupContext(None, {}, Path("runs/real/ui_1"), True).run_name
+        'ui_1'
     """
-    return [*SSH, hosts["AH_ROBOT"], remote]
+
+    em: Any
+    hosts: dict[str, str]
+    run_dir: Path
+    dry_run: bool = False
+    cfg: BringupConfig = field(default_factory=BringupConfig)
+
+    @property
+    def run_name(self) -> str:
+        """The run folder's name (used in log URLs and the robot-side controller log name).
+
+        Example: see the class docstring.
+        """
+        return Path(self.run_dir).name
 
 
+class StepFailed(Exception):
+    """A bring-up step failed: ``cause`` (one line), the failing command (``result`` or ``cmd_id`` + ``remote``) and
+    its last output ``lines``.
+
+    Example:
+        >>> e = StepFailed("no controller", cmd_id="c0004", remote="pgrep -x g1_deploy_onnx_", lines=["x"])
+        >>> e.cause, e.command
+        ('no controller', 'c0004 `pgrep -x g1_deploy_onnx_`')
+    """
+
+    def __init__(self, cause: str, *, result: CommandResult | None = None, lines: Sequence[str] = (), cmd_id: str | None = None,
+                 remote: str | None = None) -> None:  # fmt: skip
+        super().__init__(cause)
+        self.cause, self.result = cause, result
+        self.lines = list(lines) or (result.lines() if result is not None else [])
+        self.cmd_id = cmd_id or (result.cmd_id if result is not None else None)
+        self.remote = remote or (result.remote if result is not None else None)
+
+    @property
+    def command(self) -> str | None:
+        """``<id> `<remote command>``` or None.
+
+        Example: see the class docstring.
+        """
+        if self.result is not None:
+            return self.result.short()
+        if self.cmd_id:
+            rem = (self.remote or "")[:120]
+            return f"{self.cmd_id} `{rem}`"
+        return None
+
+    @classmethod
+    def of(cls, what: str, r: CommandResult) -> StepFailed:
+        """``<what>: <cause of r>`` with ``r`` attached.
+
+        Example:
+            >>> r = CommandResult("c1", "s", "t", "true", (), 255, "", "ssh: connect to host h port 22: No route to host\\n", 0, 1)
+            >>> StepFailed.of("cannot reach the robot", r).cause
+            'cannot reach the robot: ssh: connect to host h port 22: No route to host'
+        """
+        return cls(f"{what}: {r.cause()}", result=r)
+
+    @classmethod
+    def of_wait(cls, what: str, e: LineWaitError) -> StepFailed:
+        """From a stream wait error (fail pattern / timeout / stream closed).
+
+        Example:
+            >>> from agentic_humanoids.real.robot_link import FailPatternSeen
+            >>> f = StepFailed.of_wait("controller", FailPatternSeen("x", lines=["a"], cmd_id="c9", remote="tail", matched="Error: no imu"))
+            >>> f.cause, f.lines
+            ('controller: Error: no imu', ['a'])
+        """
+        return cls(f"{what}: {e.cause}", lines=e.lines, cmd_id=e.cmd_id, remote=e.remote)
+
+
+# ---------------------------------------------------------------------------------------------------- remote commands
 _LOCO_PY = (
     "import json,sys,time\n"
     "from unitree_sdk2py.core.channel import ChannelFactoryInitialize\n"
@@ -117,22 +192,51 @@ def parse_loco_mode(out: str) -> dict[str, Any] | None:
     return None
 
 
-def controller_start_command(hosts: dict[str, str], session: str) -> str:
-    """Remote command: a new detached tmux session running ``WALK=1 bash run_real.sh`` (an old session of that name is
-    removed first; the pane stays after the controller exits so its last lines can be read).
+def controller_log_path(hosts: dict[str, str], cfg: BringupConfig, run_name: str) -> str:
+    """Robot-side file the controller's tmux pane is mirrored to.
 
     Example:
-        >>> controller_start_command({"AH_ROBOT_DIR": "/r"}, "ah_sonic")  # doctest: +NORMALIZE_WHITESPACE
-        "tmux kill-session -t ah_sonic 2>/dev/null; tmux new-session -d -s ah_sonic -x 200 -y 50
-         'cd /r && WALK=1 bash run_real.sh; echo AH_CONTROLLER_EXITED; sleep 86400'"
+        >>> controller_log_path({"AH_ROBOT_DIR": "/r"}, BringupConfig(), "ui_1")
+        '/r/logs/ah_sonic/controller_ui_1.log'
     """
-    s = shlex.quote(session)
-    inner = f"cd {shlex.quote(hosts['AH_ROBOT_DIR'])} && WALK=1 bash run_real.sh; echo AH_CONTROLLER_EXITED; sleep 86400"
-    return f"tmux kill-session -t {s} 2>/dev/null; tmux new-session -d -s {s} -x 200 -y 50 {shlex.quote(inner)}"
+    return f"{hosts['AH_ROBOT_DIR'].rstrip('/')}/{cfg.controller_log_dir.strip('/')}/controller_{run_name}.log"
+
+
+def controller_start_command(hosts: dict[str, str], session: str, log_file: str) -> str:
+    """Remote command: a fresh (truncated) ``log_file``, then a new detached tmux session whose pane is mirrored to it
+    (``pipe-pane -o``) **before** ``WALK=1 bash run_real.sh`` starts: the pane's shell blocks on ``tmux wait-for
+    <session>_ready`` until the same tmux command list has attached the mirror and signalled the channel. An old
+    session of that name is removed first; the pane stays after the controller exits (``AH_CONTROLLER_EXITED``).
+
+    Example:
+        >>> c = controller_start_command({"AH_ROBOT_DIR": "/r"}, "ah_sonic", "/r/logs/ah_sonic/c.log")
+        >>> c.split(" || exit 1; ")[0]
+        'mkdir -p /r/logs/ah_sonic && : > /r/logs/ah_sonic/c.log'
+        >>> "pipe-pane -o -t ah_sonic 'cat >> /r/logs/ah_sonic/c.log'" in c, c.endswith("';' wait-for -S ah_sonic_ready")
+        (True, True)
+    """
+    s, lf = shlex.quote(session), shlex.quote(log_file)
+    chan = shlex.quote(f"{session}_ready")
+    inner = (f"tmux wait-for {chan}; cd {shlex.quote(hosts['AH_ROBOT_DIR'])} && WALK=1 bash run_real.sh; "
+             "echo AH_CONTROLLER_EXITED; sleep 86400")  # fmt: skip
+    return (f"mkdir -p {shlex.quote(str(Path(log_file).parent))} && : > {lf} || exit 1; "
+            f"tmux kill-session -t {s} 2>/dev/null; "
+            f"tmux new-session -d -s {s} -x 200 -y 50 {shlex.quote(inner)} ';' pipe-pane -o -t {s} {shlex.quote('cat >> ' + lf)} "
+            f"';' wait-for -S {chan}")  # fmt: skip
+
+
+def controller_stream_command(log_file: str) -> str:
+    """Remote reader of the controller log from its first line (``tail -F`` follows truncation and re-creation).
+
+    Example:
+        >>> controller_stream_command("/r/logs/ah_sonic/c.log")
+        'tail -n +1 -F /r/logs/ah_sonic/c.log'
+    """
+    return f"tail -n +1 -F {shlex.quote(log_file)}"
 
 
 def controller_running_command() -> str:
-    """Remote command printing the controller's ``pid name`` line, or nothing.
+    """Remote command printing the controller's ``pid name`` line, or nothing (exit 0 either way).
 
     Example:
         >>> controller_running_command()
@@ -141,14 +245,26 @@ def controller_running_command() -> str:
     return "pgrep -a -x g1_deploy_onnx_ || true"
 
 
-def pane_command(session: str, lines: int = 60) -> str:
-    """Remote command printing the last ``lines`` lines of the controller's tmux pane.
+def walk_mode_command() -> str:
+    """Remote command printing the controller's arguments (walk mode: they hold ``--input-type zmq_manager``).
 
     Example:
-        >>> pane_command("ah_sonic", 20)
-        'tmux capture-pane -p -t ah_sonic -S -20'
+        >>> walk_mode_command()
+        'ps -C g1_deploy_onnx_ -o args='
     """
-    return f"tmux capture-pane -p -t {shlex.quote(session)} -S -{int(lines)}"
+    return "ps -C g1_deploy_onnx_ -o args="
+
+
+def planner_start_command(hosts: dict[str, str], cfg: BringupConfig | None = None) -> str:
+    """``g1_task.sh start``'s robot command: start control over ZMQ (``$AH_ROBOT_DIR/ah_tools/sonic_planner.py``, port
+    ``AH_ROBOT_ZMQ_PORT`` or ``real.bringup.zmq_port_default``).
+
+    Example:
+        >>> planner_start_command({"AH_ROBOT_DIR": "/r"}), planner_start_command({"AH_ROBOT_DIR": "/r", "AH_ROBOT_ZMQ_PORT": "6000"})
+        ('python3 /r/ah_tools/sonic_planner.py start --port 5556', 'python3 /r/ah_tools/sonic_planner.py start --port 6000')
+    """
+    port = int(hosts.get("AH_ROBOT_ZMQ_PORT") or (cfg or BringupConfig()).zmq_port_default)
+    return f"python3 {shlex.quote(hosts['AH_ROBOT_DIR'].rstrip('/') + '/ah_tools/sonic_planner.py')} start --port {port}"
 
 
 def soft_stop_command(session: str) -> str:
@@ -161,150 +277,220 @@ def soft_stop_command(session: str) -> str:
     return f"tmux send-keys -t {shlex.quote(session)} C-c"
 
 
-def _run(argv: list[str], timeout: float) -> tuple[int, str]:
-    try:
-        r = subprocess.run(argv, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
-        return r.returncode, ((r.stdout or "") + (r.stderr or "")).strip()
-    except (OSError, subprocess.TimeoutExpired) as e:
-        return 1, f"{type(e).__name__}: {e}"
+# ---------------------------------------------------------------------------------------------------- steps
+async def stand(link: RobotLink, hosts: dict[str, str], cfg: BringupConfig | None = None, *, step: str = "stand") -> str:
+    """The stand command of ``g1_task.sh start`` over ``link`` (call it after the approval): checks that a controller
+    runs and is in walk mode, then starts control over ZMQ. Returns the summary; raises :class:`StepFailed`.
 
-
-def soft_stop(hosts: dict[str, str], cfg: BringupConfig | None = None,
-              run: Callable[[list[str], float], tuple[int, str]] = _run) -> tuple[bool, str]:  # fmt: skip
-    """Send the soft stop (Ctrl-C) to the controller's tmux session; ``(sent, message)``.
-
-    Example (a stub stands in for ssh):
-        >>> soft_stop({"AH_ROBOT": "u@h"}, run=lambda argv, t: (0, ""))
-        (True, 'soft stop sent to tmux session ah_sonic on u@h (hold, ramp to damping, exit)')
-        >>> soft_stop({}, run=lambda argv, t: (0, ""))[0]
-        False
+    Example: ``tests/unit/test_robot_init.py`` drives it against a fake robot.
     """
     cfg = cfg or BringupConfig()
-    if not hosts.get("AH_ROBOT"):
+    r = await link.run("pgrep -x g1_deploy_onnx_", step=step)
+    if r.rc == 1:
+        raise StepFailed("no controller running on the robot (start it with Init, or WALK=1 bash run_real.sh)", result=r)
+    if not r.ok:
+        raise StepFailed.of("cannot check the controller", r)
+    r = await link.run(walk_mode_command(), step=step)
+    if not r.ok:
+        raise StepFailed.of("cannot read the controller's arguments", r)
+    if "--input-type zmq_manager" not in r.stdout:
+        raise StepFailed("the controller is not in walk mode (not started with WALK=1): Ctrl-C it (Soft stop) and Init again", result=r)
+    cmd = planner_start_command(hosts, cfg)
+    r = await link.run(cmd, step=step, timeout=cfg.stand_timeout_s)
+    if not r.ok:
+        raise StepFailed.of("sonic_planner.py start failed", r)
+    tail = " | ".join(r.lines(2))
+    return f"standing under the policy (planner IDLE): {cmd}" + (f": {tail}" if tail else "")
+
+
+async def soft_stop(hosts: dict[str, str], cfg: BringupConfig | None = None, *, ssh: str = "ssh") -> tuple[bool, str]:
+    """Send the soft stop (Ctrl-C) to the controller's tmux session over a one-shot ssh (no master); ``(sent, message)``.
+    Async and bounded by ``soft_stop_timeout_s``, so the UI server's event loop never blocks on it.
+
+    Example:
+        >>> import asyncio
+        >>> asyncio.run(soft_stop({}))
+        (False, 'AH_ROBOT is not set in configs/real/hosts.env')
+    """
+    cfg = cfg or BringupConfig()
+    robot = hosts.get("AH_ROBOT")
+    if not robot:
         return False, "AH_ROBOT is not set in configs/real/hosts.env"
-    rc, out = run(robot_ssh(hosts, soft_stop_command(cfg.tmux_session)), cfg.ssh_timeout_s)
-    if rc != 0:
-        return False, f"soft stop not sent (ssh exit {rc}): {out[-200:]}"
-    return True, f"soft stop sent to tmux session {cfg.tmux_session} on {hosts['AH_ROBOT']} (hold, ramp to damping, exit)"
+    async with RobotLink(robot, cfg, multiplex=False, ssh=ssh) as link:
+        r = await link.run(soft_stop_command(cfg.tmux_session), step="soft_stop", timeout=cfg.soft_stop_timeout_s)
+    if not r.ok:
+        return False, f"soft stop not sent ({r.cause()})"
+    return True, f"soft stop sent to tmux session {cfg.tmux_session} on {robot} (hold, ramp to damping, exit)"
 
 
-def run_bringup_steps(c: Any, ask: Callable[..., tuple[bool, str | None]], stand: Callable[[], tuple[int, str]],
-                      cfg: BringupConfig | None = None, run: Callable[[list[str], float], tuple[int, str]] = _run,
-                      sleep: Callable[[float], None] = time.sleep) -> dict[str, Any]:  # fmt: skip
+def step_card(em: Any, cid: str, skill: str, status: str, summary: str, t0: float, *, run_name: str, tool_kind: str = "perception",
+              fail: StepFailed | None = None, data: dict[str, Any] | None = None, logs: Sequence[str] = LOG_FILES,
+              tail_lines: int = 12) -> None:  # fmt: skip
+    """Emit one step's ``tool_call_result`` (``status`` ok / failed / skipped / rejected). A failure's summary names
+    the cause and the failing command; its ``data`` carries ``cause``, ``command``, ``output_tail`` and ``logs`` (URLs
+    of the run's log files for the card's Logs links).
+
+    Example:
+        >>> from agentic_humanoids.common.events import EventEmitter, MemorySink
+        >>> em = EventEmitter(MemorySink(), "r")
+        >>> f = StepFailed("controller: Error: no imu", cmd_id="c0009", remote="tail -n +1 -F c.log", lines=["a", "Error: no imu"])
+        >>> step_card(em, "b1_controller", "init_controller", "failed", "", 0.0, run_name="ui_1", fail=f)
+        >>> ev = em.sink.events[-1]; ev.summary
+        'FAIL: controller: Error: no imu | command c0009 `tail -n +1 -F c.log` | logs: bringup.log, commands.jsonl'
+        >>> ev.data["output_tail"], ev.data["logs"]["bringup.log"]
+        (['a', 'Error: no imu'], '/api/run/ui_1/log/bringup.log')
+    """
+    mark = {"ok": "PASS", "failed": "FAIL", "skipped": "SKIPPED", "rejected": "REJECTED"}[status]
+    d: dict[str, Any] = {"check": status, **(data or {})}
+    if fail is not None:
+        summary = fail.cause + (f" | command {fail.command}" if fail.command else "") + " | logs: bringup.log, commands.jsonl"
+        d |= {"cause": fail.cause, "command": fail.command, "output_tail": fail.lines[-tail_lines:]}
+    if status in ("failed", "rejected"):
+        d["logs"] = {f: log_url(run_name, f) for f in logs}
+    em.emit("tool_call_result", call_id=cid, turn=0, skill=skill, status="failed" if status in ("failed", "rejected") else "ok",
+            error_code={"failed": "INIT_CHECK_FAILED", "rejected": "USER_REJECTED"}.get(status), summary=f"{mark}: {summary}",
+            duration_s=time.time() - t0, data=d)  # fmt: skip
+
+
+async def run_bringup_steps(ctx: BringupContext, link: RobotLink | None, ask: Ask) -> dict[str, Any]:
     """Steps 2-4 of the module docstring (the read-only checklist runs before, in ``ui_run.py``).
 
     Args:
-        c: run context (``a.dry_run``, ``em``, ``hosts``). ask: ``ApprovalGate.ask`` (called with ``always=True``).
-        stand: runs ``g1_task.sh start``; returns ``(exit code, output tail)``. run: ``(argv, timeout) -> (rc, out)``.
+        ctx: the run (emitter, hosts, run folder, dry run, ``real.bringup`` config).
+        link: the run's :class:`RobotLink` to ``AH_ROBOT`` (None in a dry run).
+        ask: ``ApprovalGate.ask_async`` (called with ``always=True``).
 
-    Returns ``{"ok", "steps": [{step, status, summary}]}``; ``status`` is ``ok`` / ``failed`` / ``skipped`` /
-    ``rejected``; the first ``failed`` / ``rejected`` step stops the rest (they are not listed).
+    Returns ``{"ok", "steps": [{step, status, summary, cause?, command?}]}``; ``status`` is ``ok`` / ``failed`` /
+    ``skipped`` / ``rejected``; the first ``failed`` / ``rejected`` step stops the rest (they are not listed).
+    Cancellation (``asyncio.CancelledError``) propagates after the open card is closed as failed.
 
-    Example: see the module docstring; a stubbed robot is in ``tests/unit/test_robot_init.py``.
+    Example: see the module docstring; a fake robot is in ``tests/unit/test_robot_init.py``.
     """
-    cfg = cfg or BringupConfig()
-    em, hosts, dry = c.em, c.hosts, bool(c.a.dry_run)
+    cfg, em, hosts, dry = ctx.cfg, ctx.em, ctx.hosts, ctx.dry_run
     steps: list[dict[str, Any]] = []
 
-    def card(i: int, name: str, title: str, fn: Callable[[], tuple[str, str]]) -> bool:
+    async def card(i: int, name: str, title: str, fn: Callable[[], Awaitable[tuple[str, str]]]) -> bool:
         cid = f"b{i}_{name}"
-        with em.call_scope(cid):
-            em.emit("tool_call_start", call_id=cid, turn=0, skill=f"init_{name}", tool_kind="motion" if name != "locomotion" else "perception",
-                    args={"step": title})  # fmt: skip
-            t0 = time.time()
+        em.emit("tool_call_start", call_id=cid, turn=0, skill=f"init_{name}", tool_kind="perception" if name == "locomotion" else "skill",
+                args={"step": title})  # fmt: skip
+        t0, fail = time.time(), None
+        with step_scope(name):
+            log.info("step %s: %s", name, title)
             try:
-                status, summary = fn()
-            except Exception as e:  # noqa: BLE001 - a failed step is a card, not a crash
-                status, summary = "failed", f"{type(e).__name__}: {e}"[:300]
-            mark = {"ok": "PASS", "failed": "FAIL", "skipped": "SKIPPED", "rejected": "REJECTED"}[status]
-            em.emit("tool_call_result", call_id=cid, turn=0, skill=f"init_{name}", status="failed" if status in ("failed", "rejected") else "ok",
-                    error_code={"failed": "INIT_CHECK_FAILED", "rejected": "USER_REJECTED"}.get(status), summary=f"{mark}: {summary}"[:300],
-                    duration_s=time.time() - t0, data={"check": status})  # fmt: skip
-        steps.append({"step": name, "status": status, "summary": summary})
+                status, summary = await fn()
+            except StepFailed as e:
+                status, summary, fail = "failed", e.cause, e
+                log.error("step %s FAILED: %s (command %s); last lines:\n  %s", name, e.cause, e.command, "\n  ".join(e.lines))
+            except BaseException as e:  # noqa: BLE001 - cancellation / a crash still closes the card, then propagates
+                cancelled = isinstance(e, asyncio.CancelledError)
+                cause = "cancelled (run stopped)" if cancelled else f"{type(e).__name__}: {e}"
+                log.error("step %s ended: %s", name, cause, exc_info=not cancelled)
+                step_card(em, cid, f"init_{name}", "failed", cause, t0, run_name=ctx.run_name)
+                steps.append({"step": name, "status": "failed", "summary": cause})
+                raise
+            log.info("step %s: %s: %s", name, status, summary)
+        step_card(em, cid, f"init_{name}", status, summary, t0, run_name=ctx.run_name, fail=fail, tail_lines=cfg.output_tail_lines)
+        row = {"step": name, "status": status, "summary": summary}
+        if fail is not None:
+            row |= {"cause": fail.cause, "command": fail.command, "output_tail": fail.lines}
+        steps.append(row)
         return status in ("ok", "skipped")
 
-    def ssh(remote: str, timeout: float | None = None) -> tuple[int, str]:
-        return run(robot_ssh(hosts, remote), timeout or cfg.ssh_timeout_s)
-
-    def locomotion() -> tuple[str, str]:
+    async def locomotion() -> tuple[str, str]:
         if dry:
             return "skipped", "dry run: built-in locomotion not read"
-        rc, out = ssh(loco_mode_command(hosts))
-        m = parse_loco_mode(out)
+        assert link is not None
+        r = await link.run(loco_mode_command(hosts), timeout=cfg.check_timeout("locomotion"))
+        m = parse_loco_mode(r.stdout)
         if m is None:
-            return "failed", f"cannot read the locomotion mode (ssh exit {rc}): {out[-200:]}"
+            raise StepFailed.of("cannot read the locomotion mode", r)
         name = (m.get("mode") or {}).get("name") or ""
         if not name:
             return "ok", "built-in locomotion already released (low-level control free)"
-        ok, note = ask("release_builtin_locomotion", {"mode": name},
-                       f"Release Unitree built-in locomotion (mode '{name}'): the robot goes LIMP", {
-                           "moves_robot": True, "warning": "the robot goes limp: it must hang on the gantry, E-stop in hand",
-                           "command": "MotionSwitcherClient.ReleaseMode() on the robot"}, always=True)  # fmt: skip
+        ok, note = await ask("release_builtin_locomotion", {"mode": name},
+                             f"Release Unitree built-in locomotion (mode '{name}'): the robot goes LIMP", {
+                                 "moves_robot": True, "warning": "the robot goes limp: it must hang on the gantry, E-stop in hand",
+                                 "command": "MotionSwitcherClient.ReleaseMode() on the robot"}, always=True)  # fmt: skip
         if not ok:
             return "rejected", f"release rejected{': ' + note if note else ''}; the SONIC controller cannot start"
-        rc, out = ssh(loco_mode_command(hosts, release=True, tries=cfg.release_tries), cfg.ssh_timeout_s + 2 * cfg.release_tries)
-        m = parse_loco_mode(out)
+        r = await link.run(loco_mode_command(hosts, release=True, tries=cfg.release_tries), timeout=cfg.release_timeout_s)
+        m = parse_loco_mode(r.stdout)
         left = ((m or {}).get("mode") or {}).get("name")
-        if m is None or left:
-            return "failed", f"built-in locomotion still active ({left!r}) after {cfg.release_tries} release tries: {out[-200:]}"
+        if m is None:
+            raise StepFailed.of("release did not report the locomotion mode", r)
+        if left:
+            raise StepFailed(f"built-in locomotion still active ({left!r}) after {cfg.release_tries} release tries", result=r)
         return "ok", f"released built-in locomotion (was '{name}')"
 
-    def controller() -> tuple[str, str]:
+    async def controller() -> tuple[str, str]:
         if dry:
             return "skipped", "dry run: controller not started (a real run: WALK=1 bash run_real.sh in tmux on the robot)"
-        rc, out = ssh(controller_running_command())
-        if rc != 0:
-            return "failed", f"cannot reach {hosts.get('AH_ROBOT')} over ssh: {out[-200:]}"
-        if out.strip():
-            return "ok", f"SONIC controller already running: {out.splitlines()[0][:120]}"
-        ok, note = ask("start_sonic_controller", {"session": cfg.tmux_session},
-                       "Start the SONIC controller (WALK=1 bash run_real.sh): the robot ramps to standing over 3 s", {
-                           "moves_robot": True, "command": f"WALK=1 bash run_real.sh in tmux session {cfg.tmux_session} on {hosts.get('AH_ROBOT')}",
-                           "warning": "robot on the gantry, E-stop in hand, built-in locomotion released; its 'yes' prompt is answered by this approval"},
-                       always=True)  # fmt: skip
+        assert link is not None
+        r = await link.run(controller_running_command())
+        if not r.ok:
+            raise StepFailed.of(f"cannot reach {hosts.get('AH_ROBOT')} over ssh", r)
+        if r.stdout.strip():
+            return "ok", f"SONIC controller already running: {r.stdout.splitlines()[0][:120]}"
+        ok, note = await ask("start_sonic_controller", {"session": cfg.tmux_session},
+                             "Start the SONIC controller (WALK=1 bash run_real.sh): the robot ramps to standing over 3 s", {
+                                 "moves_robot": True, "command": f"WALK=1 bash run_real.sh in tmux session {cfg.tmux_session} on {hosts.get('AH_ROBOT')}",
+                                 "warning": "robot on the gantry, E-stop in hand, built-in locomotion released; its 'yes' prompt is answered by this approval"},
+                             always=True)  # fmt: skip
         if not ok:
             return "rejected", f"controller start rejected{': ' + note if note else ''}"
-        rc, out = ssh(controller_start_command(hosts, cfg.tmux_session))
-        if rc != 0:
-            return "failed", f"tmux start failed (ssh exit {rc}): {out[-200:]}"
-        t0, pane = time.monotonic(), ""
-        while time.monotonic() - t0 < cfg.prompt_timeout_s:  # run_real.sh checks, then asks "Type 'yes' to start"
-            _, pane = ssh(pane_command(cfg.tmux_session))
-            if "Type 'yes'" in pane or "AH_CONTROLLER_EXITED" in pane:
-                break
-            sleep(cfg.poll_s)
-        if "Type 'yes'" not in pane:
-            return "failed", "run_real.sh did not reach its 'yes' prompt: " + " | ".join(pane.strip().splitlines()[-4:])[-300:]
-        ssh(f"tmux send-keys -t {shlex.quote(cfg.tmux_session)} yes Enter")
-        t0 = time.monotonic()
-        while time.monotonic() - t0 < cfg.init_done_timeout_s:
-            _, pane = ssh(pane_command(cfg.tmux_session, 200))
-            if "Init Done" in pane or "AH_CONTROLLER_EXITED" in pane:
-                break
-            sleep(cfg.poll_s)
-        if "Init Done" not in pane:
-            return "failed", "controller did not reach 'Init Done': " + " | ".join(pane.strip().splitlines()[-4:])[-300:]
-        _, out = ssh(controller_running_command())
-        if not out.strip():
-            return "failed", "'Init Done' printed but no g1_deploy_onnx_ process is running"
-        return "ok", f"SONIC controller running (tmux {cfg.tmux_session}): {out.splitlines()[0][:100]}"
+        lf = controller_log_path(hosts, cfg, ctx.run_name)
+        try:
+            r = await link.run(controller_start_command(hosts, cfg.tmux_session, lf))
+            if not r.ok:
+                raise StepFailed.of("tmux start failed", r)
+            try:
+                async with link.stream_lines(controller_stream_command(lf)) as s:
+                    await s.wait_for(cfg.prompt_patterns, cfg.fail_patterns, cfg.prompt_timeout_s)
+                    log.info("run_real.sh asks for 'yes': answering (approved)")
+                    r = await link.run(f"tmux send-keys -t {shlex.quote(cfg.tmux_session)} yes Enter")
+                    if not r.ok:
+                        raise StepFailed.of("could not type 'yes' into the controller", r)
+                    done = await s.wait_for(cfg.init_done_patterns, cfg.fail_patterns, cfg.init_done_timeout_s)
+            except LineWaitError as e:
+                raise StepFailed.of_wait("controller", e) from None
+            r = await link.run(controller_running_command())
+            if not r.stdout.strip():
+                raise StepFailed("'Init Done' printed but no g1_deploy_onnx_ process is running", result=r)
+            return "ok", f"SONIC controller running (tmux {cfg.tmux_session}; {done.strip()[:60]}): {r.stdout.splitlines()[0][:100]}"
+        finally:
+            await _copy_controller_log(link, lf, ctx)
 
-    def stand_step() -> tuple[str, str]:
+    async def stand_step() -> tuple[str, str]:
         if dry:
-            return "skipped", "dry run: a real run would now: scripts/real/g1_task.sh start"
-        ok, note = ask("stand", {}, "Stand: scripts/real/g1_task.sh start (the robot stands under the policy)", {
-            "moves_robot": True, "command": "scripts/real/g1_task.sh start"}, always=True)  # fmt: skip
+            return "skipped", "dry run: a real run would now start control over ZMQ (sonic_planner.py start)"
+        assert link is not None
+        ok, note = await ask("stand", {}, "Stand: start control over ZMQ (sonic_planner.py start; the robot stands under the policy)", {
+            "moves_robot": True, "command": planner_start_command(hosts, cfg)}, always=True)  # fmt: skip
         if not ok:
             return "rejected", f"stand rejected{': ' + note if note else ''}"
-        rc, tail = stand()
-        return ("ok" if rc == 0 else "failed"), f"g1_task.sh start exit {rc}: {tail[-200:]}"
+        return "ok", await stand(link, hosts, cfg)
 
     if not dry and not hosts.get("AH_ROBOT"):
-        card(0, "locomotion", "built-in locomotion", lambda: ("failed", "AH_ROBOT is not set in configs/real/hosts.env"))
+        async def no_robot() -> tuple[str, str]:
+            raise StepFailed("AH_ROBOT is not set in configs/real/hosts.env")
+
+        await card(0, "locomotion", "built-in locomotion", no_robot)
         return {"ok": False, "steps": steps}
     for i, (n, t, fn) in enumerate((("locomotion", "Unitree built-in locomotion released", locomotion),
                                     ("controller", "SONIC controller (WALK=1) running", controller),
                                     ("stand", "stand under the policy", stand_step))):  # fmt: skip
-        if not card(i, n, t, fn):
+        if not await card(i, n, t, fn):
             break
     return {"ok": all(s["status"] in ("ok", "skipped") for s in steps) and len(steps) == 3, "steps": steps}
+
+
+async def _copy_controller_log(link: RobotLink, log_file: str, ctx: BringupContext) -> None:
+    """The robot-side controller log's tail -> ``<run>/controller.log`` (best effort: a failure is logged, not raised)."""
+    try:
+        # bounded tighter than a normal command: this also runs while a stopped run is being torn down
+        r = await link.run(f"tail -n {int(ctx.cfg.controller_log_tail_lines)} {shlex.quote(log_file)}",
+                           timeout=min(ctx.cfg.command_timeout_s, ctx.cfg.connect_timeout_s + 2.0))  # fmt: skip
+        text = r.stdout if r.ok else f"(could not read {log_file}: {r.cause()})\n"
+        (Path(ctx.run_dir) / "controller.log").write_text(f"# robot: {log_file} (last {ctx.cfg.controller_log_tail_lines} lines)\n" + text)
+    except Exception as e:  # noqa: BLE001 - the copy must not hide the step's own result
+        log.warning("controller log not copied: %s: %s", type(e).__name__, e)
