@@ -1,11 +1,14 @@
 """Data of the page's 3D simulation view (the "UI version of the simulation", next to the chat, in the role of
 CaP-X's Viser panel): the G1 robot, its meshes, its body poses over the run, and the scene's table / buckets / cubes.
 
-* **Robot**: the MuJoCo model the ``render`` module builds (``configs/render.yaml``: SONIC's G1 MJCF with the Dex3 hand
-  STLs as fixed visual geoms). Its visual mesh geoms are drawn; the meshes are sent from the *compiled* model (the
-  vertices MuJoCo uses, in each mesh's own frame), so no file path is ever served.
+* **Robot** (``sim3d.hand_model``): ``inspire`` = the real robot's G1 with the Inspire RH56DFTP hands
+  (``sim.inspire_mujoco``: SONIC's URDF with Unitree's Inspire subtree, 24 finger joints), ``dex3`` = the MuJoCo model
+  the ``render`` module builds (``configs/render.yaml``: SONIC's G1 MJCF with the Dex3 hand STLs as fixed visual
+  geoms). Visual mesh geoms are drawn; the meshes are sent from the *compiled* model (the vertices MuJoCo uses, in
+  each mesh's own frame; large ones simplified by :func:`cluster_mesh`), so no file path is ever served.
 * **Poses**: forward kinematics runs on the server (``mujoco.mj_kinematics``, about 6 us a row) for each
-  ``state.jsonl`` row (``root_pos``, ``root_quat_wxyz``, ``q[29]`` in MuJoCo order, written at ``events.state_hz``).
+  ``state.jsonl`` row (``root_pos``, ``root_quat_wxyz``, ``q[29]`` in MuJoCo order set by joint name, optional
+  ``hand_q``; sim runs write them at ``events.state_hz``, real runs the MEASURED robot via ``real.measured_state``).
   The browser only places each body; it has no kinematics of its own.
 * **Scene**: ``<run>/scene.json`` (the ``SceneSpec`` the episode ran, written by ``scripts/ui/run_episode.py``); for a
   run recorded without it, the task layout is rebuilt from the run folder name ``<task>_L<layout>_s<seed>``
@@ -72,31 +75,96 @@ def decode_mesh(data: bytes) -> tuple[np.ndarray, np.ndarray]:
     return lo_ext[:3] + qv / 65535.0 * lo_ext[3:], f.astype(np.int64)
 
 
+def cluster_mesh(vert: np.ndarray, face: np.ndarray, cell_m: float) -> tuple[np.ndarray, np.ndarray]:
+    """Simplify a triangle mesh by vertex clustering: vertices in the same ``cell_m`` grid cell merge (at their mean),
+    triangles that collapse are dropped. Shape error is below one cell; ``cell_m <= 0`` returns the mesh unchanged.
+
+    Example (two points 0.4 mm apart merge on a 1 cm grid: one triangle remains, the duplicate and the sliver go):
+        >>> v = np.array([[0, 0, 0], [0.0004, 0, 0], [1, 0, 0], [0, 1, 0]], float); f = np.array([[0, 2, 3], [1, 2, 3], [0, 1, 2]])
+        >>> v2, f2 = cluster_mesh(v, f, 0.01); len(v2), f2.tolist()
+        (3, [[0, 2, 1]])
+    """
+    v, f = np.asarray(vert, np.float64).reshape(-1, 3), np.asarray(face, np.int64).reshape(-1, 3)
+    if cell_m <= 0 or not len(v):
+        return v, f
+    key = np.floor((v - v.min(axis=0)) / cell_m).astype(np.int64)
+    _, inv = np.unique(key, axis=0, return_inverse=True)
+    inv = inv.reshape(-1)
+    n = int(inv.max()) + 1
+    cnt = np.bincount(inv, minlength=n).astype(np.float64)
+    nv = np.stack([np.bincount(inv, weights=v[:, k], minlength=n) for k in range(3)], axis=1) / cnt[:, None]
+    nf = inv[f]
+    keep = (nf[:, 0] != nf[:, 1]) & (nf[:, 1] != nf[:, 2]) & (nf[:, 0] != nf[:, 2])
+    nf = nf[keep]
+    if len(nf):  # the same triangle from several source triangles: keep one
+        _, first = np.unique(np.sort(nf, axis=1), axis=0, return_index=True)
+        nf = nf[np.sort(first)]
+    used = np.unique(nf)
+    remap = np.full(n, -1, np.int64)
+    remap[used] = np.arange(len(used))
+    return nv[used], remap[nf]
+
+
 class RobotModel:
     """The G1 drawn in the 3D view: compiled once (about 2 s), then shared by every request.
 
+    ``hand_model``: ``dex3`` (SONIC's G1 MJCF + Dex3 STLs, ``configs/render.yaml``) or ``inspire`` (the real robot's
+    Inspire hands, :func:`agentic_humanoids.sim.inspire_mujoco.inspire_robot_spec`; 24 finger joints). Without the
+    fetched Inspire files the model falls back to ``dex3`` and :meth:`summary` says why (``note``). The 29 body joints
+    are set BY NAME (``MJCF_JOINT_NAMES``, SDK order), so a state row's ``q[29]`` means the same in both models. Inspire
+    fingers: a row's ``hand_q`` ``{"left" | "right": 6 actuated radians, register order}`` (mimic joints follow); a
+    side without it is drawn open (``open_registers`` of ``configs/sim/inspire_hand.yaml``). ``mesh_cell_m`` /
+    ``simplify_min_faces``: served meshes are simplified (:func:`cluster_mesh`).
+
     Example (needs ``mujoco`` and the SONIC submodule's MJCF):
         >>> m = RobotModel()                                            # doctest: +SKIP
-        >>> s = m.summary(); len(s["bodies"]), s["nq"]                   # doctest: +SKIP
-        (30, 36)
+        >>> s = m.summary(); len(s["bodies"]), s["nq"], s["hand_model"]  # doctest: +SKIP
+        (30, 36, 'dex3')
         >>> len(m.body_poses({"root_pos": [0, 0, 0.79], "root_quat_wxyz": [1, 0, 0, 0], "q": [0.0] * 29}))  # doctest: +SKIP
         30
+        >>> RobotModel(hand_model="inspire").summary()["nq"]            # doctest: +SKIP
+        60
     """
 
-    def __init__(self, render_overrides: dict | None = None) -> None:
+    def __init__(self, render_overrides: dict | None = None, hand_model: str = "dex3", mesh_cell_m: float = 0.0,
+                 simplify_min_faces: int = 0) -> None:  # fmt: skip
+        if hand_model not in ("dex3", "inspire"):
+            raise ValueError(f"hand_model={hand_model!r} not in ('dex3', 'inspire')")
         self.render_overrides = render_overrides
+        self.hand_model_requested = hand_model
+        self.hand_model = hand_model
+        self.note = ""
+        self.mesh_cell_m, self.simplify_min_faces = float(mesh_cell_m), int(simplify_min_faces)
         self._lock = threading.Lock()
         self._m: Any = None
+        self._mesh_cache: dict[int, tuple[np.ndarray, np.ndarray]] = {}
+
+    def _spec(self) -> Any:
+        if self.hand_model_requested == "inspire":
+            from agentic_humanoids.sim.inspire_mujoco import inspire_robot_spec
+
+            try:
+                spec = inspire_robot_spec()
+                self.hand_model = "inspire"
+                return spec
+            except FileNotFoundError as e:
+                self.note = (f"Inspire hand files not fetched ({e}); drawing SONIC's Dex3 hands instead. "
+                             "Run scripts/setup/fetch_inspire_hand.sh and restart the UI.")[:400]  # fmt: skip
+                self.hand_model = "dex3"
+        from agentic_humanoids.render.config import load_config
+        from agentic_humanoids.render.scene import build_robot_spec
+
+        return build_robot_spec(load_config(self.render_overrides))
 
     def _model(self) -> Any:
         with self._lock:
             if self._m is None:
                 import mujoco
 
-                from agentic_humanoids.render.config import load_config
-                from agentic_humanoids.render.scene import build_robot_spec
+                from agentic_humanoids.schemas.g1_limits import MJCF_JOINT_NAMES
+                from agentic_humanoids.sim.inspire_mujoco import joint_qpos_index
 
-                m = build_robot_spec(load_config(self.render_overrides)).compile()
+                m = self._spec().compile()
                 mesh = mujoco.mjtGeom.mjGEOM_MESH
                 geoms = [g for g in range(m.ngeom) if m.geom_type[g] == mesh and m.geom_contype[g] == 0 and m.geom_conaffinity[g] == 0]
                 if not geoms:  # a model without visual-only geoms: draw its mesh geoms
@@ -104,14 +172,39 @@ class RobotModel:
                 self._geoms = geoms
                 self._bodies = sorted({int(m.geom_bodyid[g]) for g in geoms})
                 self._meshes = sorted({int(m.geom_dataid[g]) for g in geoms})
+                self._qadr = np.asarray(joint_qpos_index(m, list(MJCF_JOINT_NAMES)), np.int64)
+                self._hands: dict[str, tuple[np.ndarray, Any]] = {}
+                if self.hand_model == "inspire":
+                    from agentic_humanoids.sim.inspire_hand import InspireHandConfig, all_joint_names
+
+                    hc = InspireHandConfig.from_yaml()
+                    self._hcfg = hc
+                    for side in ("left", "right"):
+                        self._hands[side] = (np.asarray(joint_qpos_index(m, all_joint_names(side, hc)), np.int64), None)
                 self._d = mujoco.MjData(m)
                 self._mj = mujoco
                 self._m = m
             return self._m
 
+    def _mesh(self, j: int) -> tuple[np.ndarray, np.ndarray]:
+        """Vertices / faces of drawn mesh ``j`` as served (simplified when it has more than ``simplify_min_faces``)."""
+        got = self._mesh_cache.get(j)
+        if got is None:
+            m = self._m
+            v0, nv = int(m.mesh_vertadr[j]), int(m.mesh_vertnum[j])
+            f0, nf = int(m.mesh_faceadr[j]), int(m.mesh_facenum[j])
+            v, f = m.mesh_vert[v0:v0 + nv].astype(np.float64), m.mesh_face[f0:f0 + nf].astype(np.int64)
+            if self.mesh_cell_m > 0 and nf > self.simplify_min_faces:
+                v2, f2 = cluster_mesh(v, f, self.mesh_cell_m)
+                if len(f2):  # never simplify a small part away
+                    v, f = v2, f2
+            got = self._mesh_cache[j] = (v, f)
+        return got
+
     def summary(self) -> dict[str, Any]:
         """Bodies (in the order :meth:`body_poses` returns them), visual geoms (body index into ``bodies``, mesh id,
-        pose in the body frame, rgba) and the meshes (id, vertex / face counts).
+        pose in the body frame, rgba), the meshes (id, vertex / face counts as served), ``hand_model`` (the one drawn),
+        ``fingers`` (Inspire: True) and ``note`` (why the requested hands are not drawn; "" when they are).
 
         Example: see the class docstring.
         """
@@ -120,45 +213,85 @@ class RobotModel:
 
         bi = {b: i for i, b in enumerate(self._bodies)}
         name = lambda t, i: mujoco.mj_id2name(m, t, i) or f"{i}"  # noqa: E731
-        return {"nq": int(m.nq), "bodies": [name(mujoco.mjtObj.mjOBJ_BODY, b) for b in self._bodies],
+        with self._lock:
+            sizes = {j: (len(self._mesh(j)[0]), len(self._mesh(j)[1])) for j in self._meshes}
+        return {"nq": int(m.nq), "hand_model": self.hand_model, "fingers": bool(self._hands), "note": self.note,
+                "bodies": [name(mujoco.mjtObj.mjOBJ_BODY, b) for b in self._bodies],
                 "geoms": [{"body": bi[int(m.geom_bodyid[g])], "mesh": int(m.geom_dataid[g]),
                            "pos": np.round(m.geom_pos[g], 6).tolist(), "quat": np.round(m.geom_quat[g], 6).tolist(),
                            "rgba": np.round(m.geom_rgba[g], 3).tolist()} for g in self._geoms],
-                "meshes": [{"id": j, "name": name(mujoco.mjtObj.mjOBJ_MESH, j), "nvert": int(m.mesh_vertnum[j]),
-                            "nface": int(m.mesh_facenum[j])} for j in self._meshes]}  # fmt: skip
+                "meshes": [{"id": j, "name": name(mujoco.mjtObj.mjOBJ_MESH, j), "nvert": sizes[j][0],
+                            "nface": sizes[j][1]} for j in self._meshes]}  # fmt: skip
 
     def mesh_bytes(self, mesh_id: int) -> bytes | None:
         """:func:`encode_mesh` of one drawn mesh (None for any other id: the allow-list is the drawn meshes).
 
         Example: see the class docstring.
         """
-        m = self._model()
+        self._model()
         if mesh_id not in self._meshes:
             return None
-        v0, nv = int(m.mesh_vertadr[mesh_id]), int(m.mesh_vertnum[mesh_id])
-        f0, nf = int(m.mesh_faceadr[mesh_id]), int(m.mesh_facenum[mesh_id])
-        return encode_mesh(m.mesh_vert[v0:v0 + nv], m.mesh_face[f0:f0 + nf])
+        with self._lock:
+            v, f = self._mesh(mesh_id)
+        return encode_mesh(v, f)
+
+    def hand_qpos(self, side: str, q6: Any = None) -> np.ndarray:
+        """The 12 finger joint angles of ``side`` (actuated + mimic, ``sim.inspire_hand.all_joint_names`` order) for 6
+        actuated radians in register order (None = the open hand). Empty for a model without Inspire fingers.
+
+        Example (needs the fetched Inspire files)::
+
+            >>> RobotModel(hand_model="inspire").hand_qpos("right").round(4).tolist()[4:6]   # doctest: +SKIP
+            [0.0, 1.1641]
+        """
+        self._model()
+        if side not in self._hands:
+            return np.zeros(0)
+        from agentic_humanoids.sim.inspire_hand import full_targets, registers_to_radians
+
+        if q6 is None or len(q6) != 6:
+            q6 = registers_to_radians(self._hcfg.open_registers, self._hcfg)
+        return full_targets(np.asarray(q6, float), self._hcfg)
 
     def body_poses(self, row: dict[str, Any], decimals: int = 4) -> list[list[float]] | None:
         """World pose ``[x, y, z, qw, qx, qy, qz]`` of each drawn body for one state row (None if the row has no
-        joint vector).
+        joint vector). Inspire fingers from ``row["hand_q"]`` (see the class docstring).
 
         Example: see the class docstring.
+        """
+        m = self._model()
+        qpos = self.qpos(row)
+        if qpos is None:
+            return None
+        with self._lock:
+            d = self._d
+            d.qpos[:] = qpos
+            self._mj.mj_kinematics(m, d)
+            out = np.concatenate([d.xpos[self._bodies], d.xquat[self._bodies]], axis=1)
+        return np.round(out, decimals).tolist()
+
+    def qpos(self, row: dict[str, Any]) -> np.ndarray | None:
+        """The model's full ``qpos`` for one state row (free joint, the 29 body joints by name, Inspire fingers); None
+        if the row has no joint vector.
+
+        Example (needs ``mujoco`` and the SONIC MJCF)::
+
+            >>> RobotModel().qpos({"root_pos": [0, 0, 0.79], "root_quat_wxyz": [1, 0, 0, 0], "q": [0.1] * 29})[[2, 7, 35]]  # doctest: +SKIP
+            array([0.79, 0.1 , 0.1 ])
         """
         m = self._model()
         q = row.get("q")
         if q is None or row.get("root_pos") is None or row.get("root_quat_wxyz") is None:
             return None
-        with self._lock:
-            d = self._d
-            d.qpos[:] = 0.0
-            d.qpos[0:3] = row["root_pos"]
-            d.qpos[3:7] = row["root_quat_wxyz"]
-            n = min(len(q), m.nq - 7)
-            d.qpos[7:7 + n] = q[:n]
-            self._mj.mj_kinematics(m, d)
-            out = np.concatenate([d.xpos[self._bodies], d.xquat[self._bodies]], axis=1)
-        return np.round(out, decimals).tolist()
+        hq = row.get("hand_q") or {}
+        out = np.zeros(m.nq)
+        out[0:3] = row["root_pos"]
+        out[3:7] = row["root_quat_wxyz"]
+        n = min(len(q), len(self._qadr))
+        out[self._qadr[:n]] = np.asarray(q[:n], float)
+        for s, (adr, _) in self._hands.items():
+            out[adr] = self.hand_qpos(s, hq.get(s))
+        return out
 
 
 class StateRows:
@@ -212,7 +345,8 @@ class StateRows:
 
     def frames(self, robot: RobotModel | None, start: int, n_max: int = 100000) -> list[dict[str, Any]]:
         """3D frames of rows ``start ..`` (at most ``n_max``): ``{"k", "t" (sim s), "tw" (wall s), "vf" (video frame),
-        "b" (body poses or None), "o" (object poses), "a" (attached)}``.
+        "b" (body poses or None), "o" (object poses), "a" (attached), "src" (the row's ``source``: e.g. ``rt/lowstate``
+        for a measured real-robot row, None for a simulator row), "hs" (where the finger angles came from)}``.
 
         Example: see the class docstring.
         """
@@ -223,7 +357,7 @@ class StateRows:
                 r = self.rows[k]
                 self._frames.append({"k": k, "t": r.get("t_sim"), "tw": r.get("t_wall"), "vf": r.get("video_frame"),
                                      "b": None if robot is None else robot.body_poses(r), "o": r.get("objects") or {},
-                                     "a": r.get("attached")})  # fmt: skip
+                                     "a": r.get("attached"), "src": r.get("source"), "hs": r.get("hand_src")})  # fmt: skip
             return self._frames[max(0, start):max(0, start) + n_max]
 
     def row_bytes(self) -> float | None:

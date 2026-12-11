@@ -509,6 +509,44 @@ async def run_stand_action(c, link=None, logs=None) -> int:
     return 0
 
 
+async def start_measured_view(c, *, reader=None, link=None):
+    """The 3D view's MEASURED robot (``real.measured_state``): rows of ``rt/lowstate`` (+ the loop's finger-angle reads)
+    in ``<run>/state.jsonl`` at ``sim3d.measured.hz``. ``reader``: the task loop's state reader (its stream is shared);
+    ``link``: open a read-only stream of its own. Returns the started writer, or None (off, no stream configured)."""
+    import logging
+
+    from agentic_humanoids.real.measured_state import MeasuredStateWriter, attach_reader
+    from agentic_humanoids.real.run_log import LOGGER_NAME
+
+    log = logging.getLogger(LOGGER_NAME)
+    m = c.measured
+    if m is None or not m.enabled:
+        return None
+    try:  # the view must never break a run
+        w = MeasuredStateWriter(c.run_dir, lambda: None, hz=m.hz, hands=m.hands)
+        if reader is not None:
+            how = attach_reader(w, reader)
+        else:
+            from agentic_humanoids.real.lowstate_stream import LowstateStream, stream_command
+
+            cmd = stream_command(c.hosts, m.stream_hz)
+            if cmd is None:
+                log.info("3D view: no measured rows (AH_ROBOT_DIR / AH_ROBOT_SIM_PY / AH_ROBOT_IFACE not set in hosts.env)")
+                return None
+            st = LowstateStream(link, cmd)
+            w.sample, w.stream, w.owns_stream = (lambda: st.latest), st, True
+            how = "own read-only lowstate stream"
+        if w.stream is None:
+            log.info("3D view: no measured rows (%s)", how)
+            return None
+        w.start()
+    except Exception as e:  # noqa: BLE001
+        log.warning("3D view: measured rows not started: %s: %s", type(e).__name__, e)
+        return None
+    log.info("3D view: measured robot rows at %g Hz -> %s (%s)", m.hz, c.run_dir / "state.jsonl", how)
+    return w
+
+
 async def amain(c, kind: str) -> int:
     """The async runs (``bringup`` / ``init`` / ``stand`` / ``taskloop`` / ``home``): per-run logs (``bringup.log``, ``commands.jsonl``), one
     ssh link to the robot. The run's work is a child task this function supervises: SIGTERM / SIGINT (the page's Stop)
@@ -534,6 +572,9 @@ async def amain(c, kind: str) -> int:
     if not c.a.dry_run and c.hosts.get("AH_ROBOT"):
         link = RobotLink(c.hosts["AH_ROBOT"], c.bringup, commands=logs.commands, control_base=c.run_dir)
     fn = {"bringup": run_bringup, "init": run_init_checks, "stand": run_stand_action, "taskloop": run_taskloop, "home": run_home}[kind]
+    view = None
+    if link is not None and c.measured is not None and kind in c.measured.own_stream_kinds:
+        view = await start_measured_view(c, link=link)  # read-only rt/lowstate -> state.jsonl for the 3D view
     work = asyncio.create_task(fn(c, link, logs), name=f"ui_run.{kind}")
     stopped = asyncio.Event()
     got: list[int] = []
@@ -575,6 +616,9 @@ async def amain(c, kind: str) -> int:
             closing = True
             for sig in (signal.SIGTERM, signal.SIGINT):
                 loop.remove_signal_handler(sig)
+            if view is not None:  # the 3D view's own lowstate stream (never raises)
+                with contextlib.suppress(asyncio.CancelledError):
+                    await asyncio.shield(view.aclose())
             if link is not None:  # also kills any command an abandoned clean-up still runs
                 with contextlib.suppress(asyncio.CancelledError):
                     await asyncio.shield(link.close())
@@ -597,6 +641,7 @@ class Ctx:
         self.a, self.em, self.ev, self.approval, self.cfg = a, em, ev, approval, cfg
         self.hosts, self.env, self.log, self.run_dir, self.name = hosts, env, log, run_dir, run_dir.name
         self.bringup = bringup or BringupConfig()
+        self.measured = None  # ui.config.MeasuredStateConfig (main sets it); None = no measured rows
 
     def bringup_ctx(self):
         """``real.robot_init.BringupContext`` of this run; a real run gets the hand opener (``real.hand_open``: the
@@ -758,12 +803,15 @@ async def run_taskloop(c, link=None, logs=None) -> int:
     w = wiring.WiringContext(em=c.em, approval=c.approval, run_dir=c.run_dir, stream=stream, dry_run=bool(a.dry_run),
                              hosts=dict(c.hosts), link=link, cfg=tcfg, perception=ask_perception(c), loop_cfg=lcfg)  # fmt: skip
     deps = wiring.build_deps(w)
+    view = await start_measured_view(c, reader=deps.state) if not a.dry_run else None
     mode = "streams to SONIC after each approval" if stream else ("dry run" if a.dry_run else f"--execute {a.execute}") + ": cards only, nothing streamed"
     c.em.emit("agent_text", turn=0, text=f"task loop for: {a.instruction} ({mode})", thinking="the generic task loop (taskloop), not the press pipeline")
     loop = TaskLoop(deps, c.run_dir, tcfg, lcfg, LoopEvents(c.em, c.run_dir))
     try:
         out = await loop.run(a.instruction)
     finally:
+        if view is not None:
+            await view.aclose()
         await wiring.aclose(w)  # the lowstate stream ends with the run (also on Stop / cancellation)
     (c.run_dir / "taskloop_outcome.json").write_text(out.model_dump_json(indent=1))
     print(f"ui_run: task loop {c.name}: {out.status} ({out.summary[:160]}); {out.turns} Claude turns, {out.motions} motions "
@@ -789,11 +837,13 @@ def main(argv: list[str] | None = None) -> int:
     cfg = load_real_config(a.config, _overrides(a.set) or None)
     hosts = load_hosts()
     env = dict(os.environ, AH_SERVER=os.environ.get("AH_SERVER", hosts.get("AH_SERVER", "local")))
-    bcfg = load_ui_config().real.bringup
+    ucfg = load_ui_config()
+    bcfg = ucfg.real.bringup
     approval = ApprovalGate(em, run_dir, default_on=a.approval == "on", poll_s=bcfg.approval_file_poll_s,
                             long_poll_s=bcfg.approval_long_poll_s, connect_timeout_s=bcfg.approval_connect_timeout_s)  # fmt: skip
     ev = RealRunEvents(em, run_dir, cfg)  # no per-step approval: only the motion's execution waits (Ctx.ask_execute)
     c = Ctx(a, em, ev, approval, cfg, hosts, env, run_dir / "steps.log", run_dir, bringup=bcfg)
+    c.measured = ucfg.sim3d.measured  # the 3D view's measured-robot rows (real.measured_state)
     try:
         if a.bringup or a.init or a.home:  # asyncio: concurrent checks, one ssh link, SIGTERM cancels cleanly
             import asyncio
