@@ -1041,7 +1041,8 @@ if (typeof document !== "undefined") (function page() {
     const img = $("headcam-img");
     if (!img.src) img.src = "/real/camera.mjpg";
     img.onerror = () => { setTimeout(() => { img.src = "/real/camera.mjpg?t=" + Date.now(); }, 2000); };
-    const info = c => (c.source || "") + (c.measured_fps ? " · " + c.measured_fps + " fps" : c.fps ? " · " + c.fps + " fps" : "") + (c.error ? " · " + c.error : "");
+    const info = c => (c.stale ? "NO LIVE FRAME (" + (c.age_s == null ? "none yet" : "last " + Math.round(c.age_s) + " s ago") + ") · " : "")
+      + (c.source || "") + (c.measured_fps ? " · " + c.measured_fps + " fps" : c.fps ? " · " + c.fps + " fps" : "") + (c.error ? " · " + c.error : "");
     $("headcam-info").textContent = info(cam);
     if (!S.camTimer) S.camTimer = setInterval(async () => {
       try { const r = await (await fetch("/api/run")).json(); if (r.head_camera) $("headcam-info").textContent = info(r.head_camera); } catch (e) { /* retry */ }

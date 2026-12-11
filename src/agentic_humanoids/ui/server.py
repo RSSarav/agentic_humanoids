@@ -589,7 +589,11 @@ def create_app(run_dir: str | Path | None = None, cfg: UIConfig | None = None, *
 
             fid, f = perception.snapshot()
             if f is None:
-                return JSONResponse({"error": "no head-camera frame"}, status_code=503)
+                d = head_camera.describe() if head_camera is not None and hasattr(head_camera, "describe") else {}
+                age = d.get("age_s")
+                why = "no frame received yet" if age is None else f"newest frame is {age:.1f} s old (stale)"
+                return JSONResponse({"error": f"no live head-camera frame: {why}" + (f"; {d['error']}" if d.get("error") else ""),
+                                     "camera": d}, status_code=503)  # fmt: skip
             buf = io.BytesIO()
             meta = json.dumps({"frame_id": fid, "stamp": str(f.get("stamp", "")), "source": str(f.get("source", "rs_stream"))})
             np.savez(buf, rgb=np.asarray(f["rgb"], np.uint8), depth_m=np.asarray(f["depth_m"], np.float32), K=np.asarray(f["K"], float),
@@ -789,11 +793,21 @@ def create_app(run_dir: str | Path | None = None, cfg: UIConfig | None = None, *
             return Response(jpg, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
 
         async def real_camera_mjpeg(request: Request) -> Any:
+            from agentic_humanoids.real.head_camera import no_signal_jpeg
+
             async def gen() -> Any:
-                while not await request.is_disconnected():  # every period, even an unchanged frame (browsers draw a
-                    jpg = await asyncio.to_thread(head_camera.latest_jpeg)  # part when the next one arrives)
-                    if jpg is not None:
-                        yield mjpeg_part(jpg, {"X-Send-Time": f"{time.time():.6f}"})
+                # every period a part: the newest frame, or (stale / none) a NO LIVE FRAME picture saying why, so the
+                # panel never freezes on an old frame and recovers by itself when frames return
+                while not await request.is_disconnected():
+                    jpg = await asyncio.to_thread(head_camera.latest_jpeg)
+                    if jpg is None:
+                        d = head_camera.describe() if hasattr(head_camera, "describe") else {}
+                        age = d.get("age_s")
+                        jpg = await asyncio.to_thread(no_signal_jpeg, [
+                            "NO LIVE FRAME", str(d.get("source") or "head camera"),
+                            "no frame yet" if age is None else f"last frame {age:.0f} s ago",
+                            str(d.get("error") or "")])  # fmt: skip
+                    yield mjpeg_part(jpg, {"X-Send-Time": f"{time.time():.6f}"})
                     await asyncio.sleep(period)
 
             return StreamingResponse(gen(), media_type=f"multipart/x-mixed-replace; boundary={MJPEG_BOUNDARY}",

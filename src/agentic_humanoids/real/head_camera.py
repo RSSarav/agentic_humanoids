@@ -258,8 +258,10 @@ def read_rs_frame(sock: Any) -> tuple[bytes, bytes]:
     return _read_exact(sock, nj), _read_exact(sock, nd)
 
 
-def decode_rs_frame(jpg: bytes, depth_png: bytes, header: dict[str, Any]) -> dict[str, Any]:
-    """``{rgb, depth_m, K, width, height, stamp}`` of one rs_stream frame (depth = PNG value x ``depth_scale``).
+def decode_rs_frame(jpg: bytes, depth_png: bytes, header: dict[str, Any], received: float | None = None) -> dict[str, Any]:
+    """``{rgb, depth_m, K, width, height, stamp, received}`` of one rs_stream frame (depth = PNG value x
+    ``depth_scale``). ``received``: wall-clock time the frame arrived (default now); ``stamp`` is that time, so a kept
+    frame never looks newer than it is.
 
     Example:
         >>> from PIL import Image
@@ -274,8 +276,33 @@ def decode_rs_frame(jpg: bytes, depth_png: bytes, header: dict[str, Any]) -> dic
     rgb = np.asarray(Image.open(io.BytesIO(jpg)).convert("RGB"), np.uint8)
     d = np.asarray(Image.open(io.BytesIO(depth_png)), dtype=np.float64) * float(header.get("depth_scale", 0.001))
     K = np.array([[float(header["fx"]), 0.0, float(header["cx"])], [0.0, float(header["fy"]), float(header["cy"])], [0.0, 0.0, 1.0]])
+    t = time.time() if received is None else float(received)
     return {"rgb": rgb, "depth_m": d.astype(np.float32), "K": K, "width": rgb.shape[1], "height": rgb.shape[0],
-            "stamp": time.strftime("%Y%m%d_%H%M%S")}  # fmt: skip
+            "stamp": time.strftime("%Y%m%d_%H%M%S", time.localtime(t)), "received": t}  # fmt: skip
+
+
+def no_signal_jpeg(lines: list[str], width: int = 640, height: int = 480) -> bytes:
+    """A dark JPEG with ``lines`` of text: what the live panel shows while the head camera has no fresh frame (so a
+    frozen picture is never mistaken for live video).
+
+    Example:
+        >>> j = no_signal_jpeg(["NO LIVE FRAME", "last frame 12.0 s ago"]); j[:2] == b"\\xff\\xd8"
+        True
+    """
+    from PIL import Image, ImageDraw, ImageFont
+
+    img = Image.new("RGB", (width, height), (30, 30, 30))
+    draw = ImageDraw.Draw(img)
+    try:
+        font = ImageFont.load_default(size=26)
+    except TypeError:  # Pillow < 10.1: fixed-size default font
+        font = ImageFont.load_default()
+    y = height // 2 - 20 * len(lines)
+    for i, line in enumerate(lines):
+        draw.text((24, y + 40 * i), line[:60], fill=(255, 90, 90) if i == 0 else (230, 230, 230), font=font)
+    b = io.BytesIO()
+    img.save(b, format="JPEG", quality=80)
+    return b.getvalue()
 
 
 def grab_rs_rgbd(host: str, port: int, timeout_s: float = 10.0, skip: int = 2) -> dict[str, Any]:
@@ -312,7 +339,8 @@ class RsStreamHeadCamera:
         self.host, self.port, self.stale_s, self.timeout_s, self.retry_s = host, int(port), float(stale_s), float(timeout_s), retry_s
         self.header: dict[str, Any] | None = None
         self._frame: tuple[bytes, bytes] | None = None
-        self._t = 0.0
+        self._t = 0.0  # monotonic arrival time of _frame (staleness)
+        self._wall = 0.0  # wall-clock arrival time of _frame (stamps)
         self._n, self._t_rate, self._rate = 0, time.monotonic(), 0.0
         self.error: str | None = None
         self._stop = threading.Event()
@@ -327,7 +355,8 @@ class RsStreamHeadCamera:
                 with socket.create_connection((self.host, self.port), timeout=self.timeout_s) as s:
                     self.header = read_rs_header(s)
                     while not self._stop.is_set():
-                        self._frame, self._t, self.error = read_rs_frame(s), time.monotonic(), None
+                        fr = read_rs_frame(s)
+                        self._frame, self._t, self._wall, self.error = fr, time.monotonic(), time.time(), None
                         self._n += 1
                         if time.monotonic() - self._t_rate >= 2.0:
                             self._rate, self._n, self._t_rate = self._n / (time.monotonic() - self._t_rate), 0, time.monotonic()
@@ -344,21 +373,33 @@ class RsStreamHeadCamera:
             return None
         return self._frame[0]
 
-    def latest_rgbd(self) -> dict[str, Any] | None:
-        """Newest frame decoded: ``{rgb, depth_m, K, ...}`` (None when none).
+    def age_s(self) -> float | None:
+        """Seconds since the newest frame arrived (None before the first one).
 
         Example: see the class docstring.
         """
-        fr, hdr = self._frame, self.header
-        return None if fr is None or hdr is None else decode_rs_frame(fr[0], fr[1], hdr)
+        return None if self._frame is None else round(time.monotonic() - self._t, 2)
+
+    def latest_rgbd(self) -> dict[str, Any] | None:
+        """Newest frame decoded: ``{rgb, depth_m, K, ..., stamp, received}``; None when there is none or it is older
+        than ``stale_s`` (perception must never answer from an old frame; :meth:`describe` says why).
+
+        Example: see the class docstring.
+        """
+        fr, hdr, t, wall = self._frame, self.header, self._t, self._wall
+        if fr is None or hdr is None or time.monotonic() - t > self.stale_s:
+            return None
+        return decode_rs_frame(fr[0], fr[1], hdr, received=wall)
 
     def describe(self) -> dict[str, Any]:
         """Source, measured rate, last error.
 
         Example: see the class docstring.
         """
-        return {"source": f"robot rs_stream ({self.host}:{self.port})", "measured_fps": round(self._rate, 1),
-                "error": self.error, "dry_run": False}  # fmt: skip
+        age = self.age_s()
+        stale = age is None or age > self.stale_s
+        return {"source": f"robot rs_stream ({self.host}:{self.port})", "measured_fps": 0.0 if stale else round(self._rate, 1),
+                "error": self.error, "dry_run": False, "age_s": age, "stale": stale}  # fmt: skip
 
     def close(self) -> None:
         """Stop the reader thread.
