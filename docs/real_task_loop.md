@@ -3,7 +3,7 @@
 Status as of 2026-12-10, branch `wave7/task-loop`.
 - **Built and tested on fakes and synthetic camera frames:** 488 targeted tests pass on the Legion laptop.
 - **Not yet run on the robot.**
-- **Wiring:** `taskloop/wiring.py` builds the live classes: perception, a streaming read-only lowstate, live DreamControl, the SONIC executor with monitors, and Inspire hands. The hand commands are off until the hand mapping is confirmed.
+- **Wiring:** `taskloop/wiring.py` builds the live classes: perception, a streaming read-only lowstate, live DreamControl, the SONIC executor with monitors, and Inspire hands. Hand commands are on (each behind its card); the left .210 / right .211 mapping was confirmed on 2026-12-07.
 
 Package reference: [modules/taskloop.md](modules/taskloop.md) and `src/agentic_humanoids/taskloop/README.md`.
 Live UI: [modules/ui.md](modules/ui.md). Robot set-up and safety: [real_robot.md](real_robot.md).
@@ -132,8 +132,10 @@ should apply the same offsets (`encoder_offsets.corrected`).
 1. **Done:** the live classes are wired (`taskloop/wiring.py`).
    - State: `real/lowstate_stream.py` with robot side `scripts/real/robot/lowstate_stream.py`. It is read-only and
      installed by `g1_task.sh setup`; rerun setup once.
-   - Hands: `taskloop/hands.py`. Enable with `robot_io.hands_command: true` only after `g1_task.sh gripper right close`
-     closes the RIGHT hand.
+   - Hands: `taskloop/hands.py`, on by default (`robot_io.hands_command: true`, every command behind its card). The
+     address → wrist mapping (left `.210`, right `.211`) was confirmed on 2026-12-07: a handle across the left palm made
+     `.210` report HELD, across the right palm `.211` (`docs/inspire_hands.md` section 8). Seen once in that test: the
+     right middle finger reported status 7 (actuator fault) while holding; watch for it.
 2. **Done:** the executor monitors every streamed motion on the state reader. The GateLog writer writes NaN as null.
 3. **Done:** Init's `generation` check (`taskloop/motion/warm.py`) starts the API-1 server if needed, waits for its
    models, and submits one warm-up reach without waiting for it. It runs once per server process, so the JAX compile

@@ -16,8 +16,8 @@ run gets, the user-question card, and the no-stream executor of dry runs.
     ``motion.export.PoseTracker`` shared with the executor;
   - executor ``motion.SonicExecutor`` (always-asked card, then SONIC) with the state reader, so every streamed motion
     is monitored (``motion.SonicMonitor``), only when streaming; else :class:`NoStreamExecutor`;
-  - hands ``taskloop.hands.InspireHandActuator`` only when streaming AND ``robot_io.hands_command`` (off until the
-    hand-address -> wrist mapping is confirmed); else :class:`NoStreamHandActuator` with the reason on its card;
+  - hands ``taskloop.hands.InspireHandActuator`` only when streaming AND ``robot_io.hands_command`` (on by default;
+    mapping confirmed 2026-12-07); else :class:`NoStreamHandActuator` with the reason on its card;
   - Claude = :class:`~agentic_humanoids.taskloop.brain.ClaudeBrain` (``configs/llm.yaml``).
   Long-lived parts (the lowstate stream) are closed by :func:`aclose` at the run's end.
 
@@ -266,7 +266,7 @@ def build_deps(w: WiringContext, backend: Any = None) -> LoopDeps:
 
             hands: Any = InspireHandActuator(w.approval, dict(w.hosts) or None)
         else:
-            hands = NoStreamHandActuator(w.approval, "hand commands off (robot_io.hands_command: confirm the hand address -> wrist mapping first)")
+            hands = NoStreamHandActuator(w.approval, "hand commands off (robot_io.hands_command: false in configs/taskloop_loop.yaml)")
     else:
         why = "dry run" if w.dry_run else "not streaming (--execute is not stream)"
         executor, hands = NoStreamExecutor(w.approval, why), NoStreamHandActuator(w.approval, why)

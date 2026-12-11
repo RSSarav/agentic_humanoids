@@ -134,19 +134,19 @@ class RobotIoCfg(AHModel):
 
     ``lowstate``: ``stream`` (``real.lowstate_stream``, about ``stream_hz``; what the runtime monitors need) or
     ``capture`` (one ssh ``capture-lowstate`` per read, seconds each: perception only, monitors then report stale
-    state). ``hands_command``: False = hand cards send nothing (until the hand-address -> wrist mapping is confirmed);
-    True = ``taskloop.hands.InspireHandActuator``. ``hand_sensors``: read Inspire force / angles for the tactile gates.
+    state). ``hands_command``: True = ``taskloop.hands.InspireHandActuator`` (address -> wrist mapping confirmed on the robot
+    2026-12-07); False = hand cards send nothing. ``hand_sensors``: read Inspire force / angles for the tactile gates.
 
     Example:
         >>> RobotIoCfg().lowstate, RobotIoCfg().hands_command
-        ('stream', False)
+        ('stream', True)
     """
 
     lowstate: Literal["stream", "capture"] = "stream"
     stream_hz: float = Field(default=25.0, gt=0.0, le=200.0)
     stream_max_age_s: float = Field(default=0.5, gt=0.0)
     first_sample_timeout_s: float = Field(default=15.0, gt=0.0)
-    hands_command: bool = False
+    hands_command: bool = True
     hand_sensors: bool = True
 
 

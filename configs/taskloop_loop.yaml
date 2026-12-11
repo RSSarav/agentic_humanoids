@@ -48,6 +48,6 @@ robot_io:                     # a real run's robot I/O (taskloop.wiring); dry ru
   stream_hz: 25.0
   stream_max_age_s: 0.5       # a newer sample than this is required by every state read
   first_sample_timeout_s: 15.0
-  hands_command: false        # false: hand cards send nothing (confirm the hand address -> wrist mapping first:
-                              # "g1_task.sh gripper right close" must close the RIGHT hand); true: Modbus jaw commands
+  hands_command: true         # true: Modbus jaw commands after an always-shown card; false: hand cards send nothing.
+                              # Address -> wrist (left .210, right .211) confirmed 2026-12-07, docs/inspire_hands.md section 8
   hand_sensors: true          # Inspire force / angles for the tactile gates (C3 / C4 / C5 / C8), read-only
