@@ -14,7 +14,8 @@
 # Steps:   AH_PROBE_STEPS (default "turn:30 turn:-60 walk:0.3 squat:0.60 hold:6 release turn:45 idle");
 #          walk:<dx> forward, walkxy:<dx>,<dy> any direction (robot frame, + left)
 # Needs:   AH_SONIC_DEPLOY_DIR AH_DEPLOY_ENV_SH AH_GR00T_WBC_DIR AH_SIM_PY AH_SIM_CORES AH_PY (env or configs/real/hosts.env)
-# Output:  <out_dir>/{sim.log,deploy.log,planner.log,steps.tsv,step_*.json,probe.json}; last line "PROBE DONE".
+# Output:  <out_dir>/{sim.log,deploy.log,planner.log,steps.tsv,step_*.json,probe.json,qpos.npz(+.marks)}; last line
+#          "PROBE DONE". Watch it: scripts/real/sim/replay_viewer.py <out_dir> (MuJoCo viewer, on a machine with a display).
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$HERE/../.." && pwd)"
@@ -25,7 +26,7 @@ for v in AH_SONIC_DEPLOY_DIR AH_DEPLOY_ENV_SH AH_GR00T_WBC_DIR AH_SIM_PY AH_SIM_
 done
 REF="${2:-$AH_SONIC_DEPLOY_DIR/reference/example}"
 STEPS="${AH_PROBE_STEPS:-turn:30 turn:-60 walk:0.3 squat:0.60 hold:6 release turn:45 idle}"
-mkdir -p "$OUT"; OUT="$(cd "$OUT" && pwd)"; L="$OUT"; rm -rf "$L"/{sim.log,deploy.log,planner.log,steps.tsv,step_*,deploy}; mkdir -p "$L/deploy"
+mkdir -p "$OUT"; OUT="$(cd "$OUT" && pwd)"; L="$OUT"; rm -rf "$L"/{sim.log,deploy.log,planner.log,steps.tsv,step_*,deploy,qpos.npz,qpos.npz.marks}; mkdir -p "$L/deploy"
 ZP="${AH_SIM_ZMQ_PORT:-$((20000 + $$ % 10000))}"
 export AH_PLANNER_STATE="$L/planner_state.json"   # the probe's own facing / holder state (never the robot's)
 if [ -z "${AH_SIM_GPU:-}" ]; then
@@ -43,7 +44,7 @@ cleanup() {
 trap cleanup EXIT
 echo "sim_planner_probe: steps [$STEPS], GPU $AH_SIM_GPU, port $ZP, out $L"
 tmux new-session -d -s "$S" -n sim -x 200 -y 50
-tmux send-keys -t "$S:sim" "cd $AH_GR00T_WBC_DIR && $T1 MUJOCO_GL=egl taskset -c $SIM_CORE $AH_SIM_PY $HERE/sim/headless_sim.py --band-trigger $L/release_band --interface lo --print-every 1 --stand-z 0.70 --slack-m 0.03 > $L/sim.log 2>&1" Enter
+tmux send-keys -t "$S:sim" "cd $AH_GR00T_WBC_DIR && $T1 MUJOCO_GL=egl taskset -c $SIM_CORE $AH_SIM_PY $HERE/sim/headless_sim.py --band-trigger $L/release_band --interface lo --record $L/qpos.npz --print-every 1 --stand-z 0.70 --slack-m 0.03 > $L/sim.log 2>&1" Enter
 for i in $(seq 60); do grep -q "\[sim\] t=" "$L/sim.log" 2>/dev/null && break; sleep 1; done
 touch "$L/release_band.lower"
 for i in $(seq 60); do grep -q "band lowered" "$L/sim.log" 2>/dev/null && break; sleep 1; done
@@ -61,7 +62,7 @@ k=0
 for st in $STEPS; do
   name="${st%%:*}"; arg="${st#*:}"; [ "$arg" = "$st" ] && arg=""
   j="$L/step_${k}_${name}.json"; A=$(wc -l < "$L/sim.log")
-  echo "== step $k $st" >> "$L/planner.log"
+  echo "== step $k $st" >> "$L/planner.log"; echo "start $k $st" >> "$L/qpos.npz.marks"
   case "$name" in
     turn)    printf '{"kind":"turn","turn_deg":%s,"mode":0,"heartbeat_hz":20,"step_deg":30,"closed_loop":{"tol_deg":%s,"settle_s":1.0,"still_deg_s":3,"step_max_s":5,"min_correction_deg":6,"max_corrections":%s}}\n' "$arg" "${AH_PROBE_TOL:-6}" "${AH_PROBE_MAXCORR:-1}" > "$j"
              "${PL[@]}" walk "$j" --port "$ZP" "${ODOM[@]}" --log "$L/step_${k}_log.json" >> "$L/planner.log" 2>&1 ;;
@@ -79,6 +80,7 @@ for st in $STEPS; do
     *)       echo "unknown step $st" >> "$L/planner.log" ;;
   esac
   sleep 2
+  echo "end $k $st" >> "$L/qpos.npz.marks"
   B=$(wc -l < "$L/sim.log"); printf '%s\t%s\t%s\t%s\t%s\n' "$k" "$name" "$arg" "$A" "$B" >> "$L/steps.tsv"
   k=$((k + 1))
 done

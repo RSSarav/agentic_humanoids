@@ -7,6 +7,9 @@ Adds what the viewer normally provides (its 7/8/9 keys do nothing headless):
     with --slack-on-trigger the slack is added only when ``<band-trigger>.slack`` appears (after the policy runs);
   * when ``<band-trigger>`` appears, the band is released.
 Prints once per second, flushed: real-time factor, pelvis height, band state and length.
+With ``--record <path.npz>`` it also records the full qpos at ``--record-hz`` (default 30) for replay in a viewer
+(scripts/real/sim/replay_viewer.py), plus timestamped step marks: every line appended to ``<path>.marks`` (by the
+probe) is stored with the sim time it appeared. Saved every 2 s and at exit (``t``, ``qpos``, ``mark_t``, ``mark_text``).
 
 Run from the GR00T-WholeBodyControl root with the sonic_sim interpreter:
     python headless_sim.py --band-trigger /path/release_band --interface lo
@@ -54,6 +57,8 @@ def main() -> None:
     ap.add_argument("--slack-on-trigger", action="store_true", help="add --slack-m only when <band-trigger>.slack exists")
     ap.add_argument("--print-every", type=int, default=10, help="status line every N x 0.1 s (10 = 1 Hz)")
     ap.add_argument("--hand-mass", default=None, help="optional: wrist-mass JSON (inspire_hand_mass.py); absent = upstream model")
+    ap.add_argument("--record", default=None, help="optional: save qpos at --record-hz to this .npz (replay_viewer.py)")
+    ap.add_argument("--record-hz", type=float, default=30.0)
     a = ap.parse_args()
     cfg = ArgsConfig(interface=a.interface, enable_onscreen=False, enable_offscreen=False)
     wbc = cfg.load_wbc_yaml()
@@ -126,10 +131,45 @@ def main() -> None:
             last_t, last_c = now, c
 
     threading.Thread(target=monitor, daemon=True).start()
+    rec = None
+    if a.record:
+        import numpy as np
+
+        rec = {"t": [], "qpos": [], "mark_t": [], "mark_text": [], "t0": time.monotonic()}
+
+        def save():
+            tmp = a.record + ".tmp.npz"
+            np.savez_compressed(tmp, t=np.asarray(rec["t"]), qpos=np.asarray(rec["qpos"], np.float32),
+                                mark_t=np.asarray(rec["mark_t"]), mark_text=np.asarray(rec["mark_text"], dtype=str))
+            os.replace(tmp, a.record)
+
+        def recorder():
+            last_save, seen = time.monotonic(), 0
+            while True:
+                time.sleep(1.0 / a.record_hz)
+                now = time.monotonic() - rec["t0"]
+                rec["t"].append(now)
+                rec["qpos"].append(env.mj_data.qpos.copy())
+                try:
+                    with open(a.record + ".marks") as f:
+                        lines = f.read().splitlines()
+                except OSError:
+                    lines = []
+                for ln in lines[seen:]:
+                    rec["mark_t"].append(now)
+                    rec["mark_text"].append(ln)
+                seen = len(lines)
+                if time.monotonic() - last_save > 2.0:
+                    save()
+                    last_save = time.monotonic()
+
+        threading.Thread(target=recorder, daemon=True).start()
 
     try:
         sim.start()
     finally:
+        if rec is not None and rec["t"]:
+            save()
         sim.close()
 
 
