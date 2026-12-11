@@ -132,10 +132,11 @@ def test_base_made_before_library_existed_still_derives(repo):
     assert r.returncode == 0, r.stderr
     snap = repo / r.stdout.strip()
     assert not (snap / "library").exists() and json.loads((snap / "SNAPSHOT.json").read_text())["trees"] == [t for t in TREES if t != "library"]
+    (repo / "library" / "sensors.yaml").write_text("category: sensor\nlibrary_version: 2\n")  # (unchanged = the base's own copy)
     r = _derive(repo, base.relative_to(repo).as_posix(), "library/sensors.yaml")
     assert r.returncode == 0, r.stderr
     snap = repo / r.stdout.strip()
-    assert (snap / "library" / "sensors.yaml").read_text() == FILES["library/sensors.yaml"]
+    assert (snap / "library" / "sensors.yaml").read_text() == "category: sensor\nlibrary_version: 2\n"
     assert json.loads((snap / "SNAPSHOT.json").read_text())["trees"] == TREES
 
 
