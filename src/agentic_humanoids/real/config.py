@@ -546,9 +546,10 @@ class PressPointCfg(_M):
     standoff_m: float | None = Field(default=0.10, gt=0.0)  # executor.approach.standoff_m for this skill (None: unchanged)
     near_m: float | None = Field(default=0.06, gt=0.0)  # executor.servo.near_m for this skill (None: unchanged)
     require_approach: bool = True  # a plan whose straight approach could not be shaped is refused (walk closer instead)
-    max_walks: int = Field(default=2, ge=0, le=4)  # walk, look again, walk again
-    walk_overrides: list[str] = []  # configs/walk.yaml key=value, after walk.overrides
-    walk_goal_x_m: list[float] = [0.30, 0.26, 0.22, 0.34]  # hand-target x after a walk: the first from which the point can be pressed
+    max_walks: int = Field(default=3, ge=0, le=4)  # walk, look again, walk again
+    min_reach_margin_m: float = 0.0  # API-1's reach margin under which nothing is planned from this stance (walk instead)
+    walk_overrides: list[str] = ["goal_xy_m=[0.30, -0.10]"]  # configs/walk.yaml key=value, after walk.overrides
+    walk_goal_x_m: list[float] = [0.34, 0.30, 0.26, 0.22]  # hand-target x after a walk, farthest first: the first from which the point can be pressed
     min_depth_m: float = Field(default=0.15, gt=0.0)  # camera depth of the point: closer / farther is not a measurement
     max_depth_m: float = Field(default=3.0, gt=0.0)
     image_margin_px: float = Field(default=8.0, ge=0.0)  # the point must be this far inside the image

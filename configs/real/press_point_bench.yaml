@@ -37,6 +37,7 @@ suites:
   table:            # a button on a box on a table (the hand has to come in over the table edge)
     trials:
       - {point: [0.33, -0.15, 0.97], table_z: 0.90, table_edge_dx_m: 0.05}
+      - {point: [0.34, -0.12, 1.00], table_z: 0.88, table_edge_dx_m: 0.05}
       - {point: [0.65, -0.10, 0.88], table_z: 0.80, table_edge_dx_m: 0.05}
   noise:            # the camera is off by a few pixels and millimetres
     trials:

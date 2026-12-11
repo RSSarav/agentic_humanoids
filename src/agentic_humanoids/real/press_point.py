@@ -4,8 +4,8 @@
               angles and IMU of the same moment
     locate    pixel + depth -> camera frame -> motion frame (pelvis pose from the feet and the IMU, camera pose from the
               waist joints and the head mount: ``real.capture``), the frame every press is planned in
-    reach?    API-1's reach check of the hand target; out of reach -> walk (SONIC planner, ``orchestrator.walk``) and
-              look again, at most ``press_point.max_walks`` times
+    reach?    API-1's reach check of the hand target; out of reach (or the plan below is refused) -> walk (SONIC
+              planner, ``orchestrator.walk``) and look again, at most ``press_point.max_walks`` times
     plan      ``real.executor.plan_press`` with the straight approach and the reach servo; a plan without a straight
               approach is refused (``press_point.require_approach``)
     play      runtime.play(reference folder, servo.json)
@@ -218,8 +218,8 @@ def plan_point(obs: PointObservation, cfg: RealConfig, step_dir: str | Path, wri
                table_z: float | None = None, table_edge_dx: float | None = None, request_id: str = "press_point",
                seed: int = 0, min_margin_m: float | None = None) -> dict[str, Any]:  # fmt: skip
     """Locate the observed point and plan its press. ``status``: ``SUCCEEDED`` (a checked reference is in
-    ``reference_dir``), ``UNREACHABLE`` (API-1's reach check, or reachable by less than ``walk.min_reach_margin_m``:
-    nothing was planned; ``min_margin_m`` replaces that margin), ``REFUSED`` (planned but not accepted: ``reason``) or ``FAILED`` (API-1 error). Also
+    ``reference_dir``), ``UNREACHABLE`` (API-1's reach margin is under ``press_point.min_reach_margin_m``, or
+    under ``min_margin_m`` when given: nothing was planned), ``REFUSED`` (planned but not accepted: ``reason``) or ``FAILED`` (API-1 error). Also
     ``point``, ``hand_target``, ``geo``, ``reach``, and after planning ``plan``, ``arm``, ``duration_s``, ``servo_json``.
 
     Example (needs the bank ``runs/motiongen/bank/dc_real_v1``)::
@@ -240,11 +240,12 @@ def plan_point(obs: PointObservation, cfg: RealConfig, step_dir: str | Path, wri
                            "pelvis_xy_from_feet_m": loc["pelvis_xy_from_feet_m"],
                            "reach": {k: reach.get(k) for k in ("reachable", "reason", "margin_m")}}  # fmt: skip
     m = reach.get("margin_m")
-    if reach.get("reachable") is False:
+    need = cfg.press_point.min_reach_margin_m if min_margin_m is None else float(min_margin_m)
+    if isinstance(m, (int, float)):
+        if m < need:
+            return out | {"reason": f"out of reach by {-m:.3f} m" if m < 0 else f"in reach by {m:.3f} m only (< {need:.3f} m)"}
+    elif reach.get("reachable") is False:
         return out | {"reason": f"out of reach ({reach.get('reason')})"}
-    need = cfg.walk.min_reach_margin_m if min_margin_m is None else float(min_margin_m)
-    if isinstance(m, (int, float)) and m < need:
-        return out | {"thin_margin": True, "reason": f"in reach by {m:.3f} m only (< {need:.3f} m: walk.min_reach_margin_m)"}
     r = plan_press(geo, cfg, step_dir, writer, pelvis_xy=loc["pelvis_xy_from_feet_m"],
                    aim_from_pelvis=cfg.executor.aim_from_measured_pelvis, request_id=request_id, seed=seed)  # fmt: skip
     plan = r["plan"]
@@ -297,15 +298,12 @@ def press_point(runtime: PressPointRuntime, cfg: RealConfig, out_dir: str | Path
         obs = runtime.observe()
         if obs is None:
             return done("PERCEPTION_FAILED", f"look {k}: the point is not in the camera's view")
-        args = (obs, cfg, out_dir / f"look{k}", writer, yaw_rad, table_z, table_edge_dx, f"{request_id}-{k}", seed)
-        p = plan_point(*args, min_margin_m=None if k < pc.max_walks else 0.0)  # no walk left: the plan's checks decide
+        p = plan_point(obs, cfg, out_dir / f"look{k}", writer, yaw_rad, table_z, table_edge_dx, f"{request_id}-{k}", seed)
         wcfg = load_walk_config(list(cfg.walk.overrides) + list(pc.walk_overrides))
         goal = wp = None
-        if p["status"] == "UNREACHABLE" and k < pc.max_walks:
+        if p["status"] in ("UNREACHABLE", "REFUSED") and k < pc.max_walks:
             goal = walk_goal(p, cfg, wcfg, out_dir / f"walk{k}" / "goal", yaw_rad, table_z, table_edge_dx)
             wp = None if goal is None else plan_walk(p["hand_target"], wcfg.model_copy(update={"goal_xy_m": goal}))
-            if p.get("thin_margin") and (wp is None or wp.get("error") or not wp.get("needed")):
-                p = plan_point(*args, min_margin_m=0.0)  # no better stance to walk to: press from here if the plan passes
         rec["looks"].append({key: p.get(key) for key in ("status", "reason", "point", "pixel", "depth_m", "hand_target",
                                                          "reach", "arm", "duration_s", "pelvis_xy_from_feet_m")})  # fmt: skip
         if p["status"] == "SUCCEEDED":
@@ -336,25 +334,26 @@ def press_point(runtime: PressPointRuntime, cfg: RealConfig, out_dir: str | Path
 def walk_goal(look: dict[str, Any], cfg: RealConfig, walk_cfg: Any, scratch: str | Path, yaw_rad: float = 0.0,
               table_z: float | None = None, table_edge_dx: float | None = None) -> list[float] | None:  # fmt: skip
     """Where a walk should bring the hand target of ``look`` (a :func:`plan_point` result) so that the point can be
-    pressed from there: the first ``press_point.walk_goal_x_m`` (with the walk config's goal y) at which the point, as it
-    will be seen after the walk, is in reach by ``walk.min_reach_margin_m`` and a dry plan of it succeeds. None = it cannot be pressed from any of them (too high,
-    too low), so there is no reason to walk. The reach depends on the height: at 0.80 m the usual goal is too far.
+    pressed from there: the first ``press_point.walk_goal_x_m`` (with the walk config's goal y) at which a dry plan of
+    the point, as it will be seen after the walk, succeeds. The list starts with the farthest stance: SONIC's planner
+    walks in whole steps and ends a short walk up to one step (0.12-0.15 m in the sim) past its target, which from the
+    far edge of the reach is still in reach. Stances closer than the walk's ``min_distance_m`` are skipped (the robot
+    is there, and cannot press). None = it cannot be pressed from any of them (too high, too low), so there is no
+    reason to walk.
 
     Example (needs the bank ``runs/motiongen/bank/dc_real_v1``)::
 
-        walk_goal(plan_point(synthetic_observation([0.75, -0.1, 0.80], cfg), cfg, d), cfg, load_walk_config(), d)  # [0.26, -0.15]
+        walk_goal(plan_point(synthetic_observation([0.75, -0.1, 0.85], cfg), cfg, d), cfg, load_walk_config(), d)  # [0.34, -0.1]
     """
     from agentic_humanoids.real.executor import plan_press
-    from agentic_humanoids.real.runtime import press_reachability
 
     c = skill_config(cfg)
     ht, pt = np.asarray(look["hand_target"], float), np.asarray(look["point"], float)
     for i, gx in enumerate(cfg.press_point.walk_goal_x_m):
         d = np.array([ht[0] - float(gx), ht[1] - float(walk_cfg.goal_xy_m[1]) if walk_cfg.lateral else 0.0, 0.0])
+        if float(np.linalg.norm(d)) < walk_cfg.min_distance_m:
+            continue  # the robot stands there already, and the point is not pressable from here
         geo = button_geometry(pt - d, c, yaw_rad, table_z, table_edge_dx)
-        m = press_reachability(geo["hand_target"], c).get("margin_m")
-        if isinstance(m, (int, float)) and m < c.walk.min_reach_margin_m:
-            continue
         r = plan_press(geo, c, Path(scratch) / f"dry{i}", None, request_id=f"dry{i}")
         if r["status"] == "SUCCEEDED" and (r["plan"].get("approach") or {}).get("ok"):
             return [float(gx), float(ht[1] - d[1])]

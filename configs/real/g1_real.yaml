@@ -551,9 +551,14 @@ press_point:
   standoff_m: 0.10
   near_m: 0.06
   require_approach: true     # no straight approach = no press (the unshaped clip misses by up to 6 cm at the edges)
-  max_walks: 2
-  walk_overrides: []
-  walk_goal_x_m: [0.30, 0.26, 0.22, 0.34]   # hand-target x a walk aims for: the first from which a dry plan succeeds
+  max_walks: 3               # walk, look again, walk again
+  min_reach_margin_m: 0.0    # API-1's reach margin under which nothing is planned from this stance. Not walk.min_reach_margin_m
+                             # (0.03): the walker cannot make the small walk that rule would ask for
+  # The walk: the point should end up at y -0.10 (in the middle of what the camera sees at arm's length and of the
+  # right hand's reach) and at the farthest walk_goal_x_m from which a dry plan succeeds. Farthest, because SONIC's
+  # planner walks whole steps: in the sim (2026-12-10) walks commanded 0.13-0.28 m went 0.24-0.43 m.
+  walk_overrides: ["goal_xy_m=[0.30, -0.10]"]
+  walk_goal_x_m: [0.34, 0.30, 0.26, 0.22]
   min_depth_m: 0.15
   max_depth_m: 3.0
   image_margin_px: 8.0
