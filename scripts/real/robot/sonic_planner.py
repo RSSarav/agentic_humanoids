@@ -385,6 +385,15 @@ def walk_closed_loop(sock, plan, hz, odom, log):
                       if hasattr(odom, "wait_settled") else (True, 0.0, 0.0))  # no joint speeds: no wait
     print(f"settle before walking: {'settled' if ok else 'NOT settled'} after {waited} s (leg dq max {dq} rad/s)", flush=True)
     mark(f"{'settled' if ok else 'NOT settled'} after {waited} s (leg joints max {dq} rad/s)")
+    if not ok and dq > float(cl.get("unstable_dq_rad_s", 1e9)):  # stumbling or down: walking now would make it worse
+        mark("REFUSED: not standing still (stumbling or fallen); no walk")
+        print(f"odometry: refused: legs at {dq} rad/s after {waited} s (above unstable_dq_rad_s); no walk", flush=True)
+        n = _idle(sock, plan["segments"][-1]["facing"], 0.5, hz)
+        if log:
+            with open(log, "w") as f:
+                json.dump({"mode": "refused", "target_m": target.tolist(), "stop_reason": "unstable_before_walk",
+                           "settled_before": {"settled": ok, "wait_s": waited, "leg_dq_max": dq}, "stops": [], "corrections": 0}, f)
+        return n
     odom.reset(float(cl.get("switch_margin_m", 0.01)))  # odometry origin = the settled pose
     while odom.xy()[1] < 3 and time.monotonic() - t0 < 2.0 + waited:
         time.sleep(0.01)

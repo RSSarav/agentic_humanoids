@@ -92,3 +92,21 @@ def test_mark_writes_only_when_env_set(tmp_path, monkeypatch):
     monkeypatch.setenv("AH_PROBE_MARKS", str(f))
     sp.mark("idle 1.0 s")
     assert f.read_text() == "cmd idle 1.0 s\n"
+
+
+def test_refuses_to_walk_when_not_standing_still(tmp_path, monkeypatch):
+    monkeypatch.setattr(sp.time, "sleep", lambda s: None)
+    t = iter(np.arange(0, 1000, 0.05))
+    monkeypatch.setattr(sp.time, "monotonic", lambda: float(next(t)))
+
+    class Down(Odom):
+        def reset(self, m):
+            pass
+
+    sock, log = Sock(), tmp_path / "log.json"
+    p = plan(0.05)
+    sp.walk_closed_loop(sock, p, 20, Down([(0, 0)], dq=60.0), str(log))
+    import json
+
+    d = json.loads(log.read_text())
+    assert d["mode"] == "refused" and d["stop_reason"] == "unstable_before_walk"
