@@ -129,10 +129,12 @@ def test_server_fk_matches_the_render_module_and_meshes_decode(tmp_path):
     c = TestClient(create_app(_run(tmp_path), load_ui_config()))
     fr = c.get("/api/sim3d/frames").json()["frames"]
     assert len(fr[0]["b"]) == len(s["bodies"]) and fr[3]["b"][s["bodies"].index("pelvis")][0] == pytest.approx(0.3)
-    mid = s["meshes"][0]["id"]
-    r = c.get(f"/api/sim3d/mesh/{mid}")
-    v, f = decode_mesh(r.content)
-    assert len(v) == s["meshes"][0]["nvert"] and len(f) == s["meshes"][0]["nface"] and f.max() < len(v)
+    served = c.get("/api/sim3d").json()["robot"]["meshes"]     # as served: simplified (sim3d.mesh_cell_m) above a size
+    for mesh in (served[0], max(served, key=lambda x: x["nface"])):
+        v, f = decode_mesh(c.get(f"/api/sim3d/mesh/{mesh['id']}").content)
+        assert len(v) == mesh["nvert"] and len(f) == mesh["nface"] and f.max() < len(v)
+    raw = {x["id"]: x["nface"] for x in s["meshes"]}               # RobotModel() alone: full meshes
+    assert sum(x["nface"] for x in served) < sum(raw.values())
 
 
 # ------------------------------------------------------------------ event scene (static/scene_view.js, sim3d.scene_view)
