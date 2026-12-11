@@ -1,0 +1,25 @@
+# Licence census of an installed Python environment (scripts/tools/licence_census.py, docs/release_review.md §8).
+# Each distribution's licence text is built from its metadata (License-Expression, License, "License ::" classifiers)
+# and, when those are empty, from the first `license_file_chars` characters of its LICENSE/COPYING file.
+# The first group whose regex matches (case-insensitive) wins, so stricter licences come first: a dual
+# "BSD or GPL" package lands in the GPL group and is listed by name.
+
+license_file_chars: 400
+# a License field longer than this is a pasted licence text; only its start is used
+license_field_chars: 400
+
+# group -> Python regex (searched, case-insensitive). Order matters.
+groups:
+  nvidia_proprietary: 'NVIDIA Proprietary|NVIDIA Software License|Omniverse License|Other/Proprietary'
+  agpl: '\bAGPL|Affero'
+  gpl: '(?<![LA])GPL|(?<!Lesser )(?<!Library )General Public License'
+  lgpl: 'LGPL|Lesser General Public|Library General Public'
+  mpl: '\bMPL|Mozilla Public'
+  non_commercial: 'non[- ]?commercial|CC[- ]BY[- ]NC'
+  apache: 'Apache'
+  mit: '\bMIT\b|Expat'
+  bsd_isc_psf: '\bBSD|\bISC\b|PSF|Python Software Foundation|\bZPL|Zope Public|Unlicense|\b0BSD|Historical Permission|HPND|CNRI|Public Domain|BSL-1\.0|Boost Software'
+  other: '.'
+
+# groups whose members are listed by name in the report (the rest are only counted)
+list_groups: [nvidia_proprietary, agpl, gpl, lgpl, mpl, non_commercial, other, unknown]

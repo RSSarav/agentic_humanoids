@@ -11,5 +11,6 @@ This README is drafted from each file's own docstring or header comment (`script
 | `gen_g1_kinematics.py` | Generate ``src/agentic_humanoids/adapter/g1_kinematics.py`` (issue 041). |
 | `gen_g1_mass.py` | Generate ``src/agentic_humanoids/real/g1_mass.py`` (body masses for `real.balance`; same MJCF). |
 | `rekey_bank.py` | M2: re-key a motion bank index to ``<skill>:<bundle>`` keys (``motiongen.cache.bank_rekey``; any env, no GPU). |
-| `release_scan.py` | Pre-release scan of the git history: secrets, host names, absolute paths, `internal/` references, large blobs (P4-licence; rules in `configs/release_scan.yaml`, findings in `docs/release_review.md`). |
+| `licence_census.py` | Licence census of the running Python environment (installed distribution metadata), grouped for triage (P4-licence; groups in `configs/licence_census.yaml`, results in `docs/release_review.md` §8). Run once per env with that env's interpreter. |
+| `release_scan.py` | Pre-release scan of the git history: secrets, host names, absolute paths, `internal/` references, large blobs, commit/tag identities; prints the scanned refs with SHAs and the loaded/missing local term files, `--json` writes a log (P4-licence; rules in `configs/release_scan.yaml`, findings in `docs/release_review.md`). |
 | `versions_manifest.py` | Write or check ``configs/versions.yaml``: env versions, upstream pins, checkpoint hashes (issue 002). |

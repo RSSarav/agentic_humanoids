@@ -14,6 +14,7 @@ This README is drafted from each file's own docstring or header comment (`script
 | `demo_v1.yaml` | Storyboard of the first simulation demo video (issue 120, draft v1). Built by: |
 | `eval_gates.yaml` | Eval configuration: metric parameters, statistics settings and the three-tier gates (R3 section 3.4/5.4). |
 | `eval_regression.yaml` | Benchmark regression suite (issue 100). Loaded by agentic_humanoids.eval.regression.load_regression_config(). |
+| `licence_census.yaml` | Licence groups (ordered regexes) and text limits for `scripts/tools/licence_census.py`, the per-environment dependency licence census (`docs/release_review.md` §8). |
 | `motiongen_service.yaml` | API-1 generation service (issues 047.1 library, 047.2 HTTP job service, 047.3 client, 048 errors/timeouts). |
 | `orchestrator.yaml` | Orchestrator (APIs 2/3, closed-loop re-grounding). Loaded by agentic_humanoids.orchestrator.config.load_orchestrator_config(). |
 | `orchestrator_play_motion.yaml` | play_motion execution (issue 155): lead-in, final hold and time margin for one SONIC example clip. |

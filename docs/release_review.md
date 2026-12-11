@@ -1,6 +1,6 @@
 # Release review: licences, weights, datasets, and the pre-release checklist (P4-licence)
 
-Reviewed on December 9, 2026, against `origin/main` at `88faf12`. This is a review, not a decision. Nothing has been
+Reviewed on December 9, 2026, against `origin/main` at `88faf12`; the scan and census numbers were re-measured with logs after the review fixes (sections 7 and 8 name the logs and SHAs). This is a review, not a decision. Nothing has been
 published, the repository's visibility is unchanged, and **no `LICENSE` file has been added**: choosing the licence is
 the owner's call (section 5 gives a recommendation). This is not legal advice. Before a public release, someone with
 authority (the PI, or the university's technology-transfer office) should confirm the licence choice and the two open
@@ -8,9 +8,11 @@ permission questions in section 6.
 
 How the facts below were gathered:
 
-* **Python dependencies:** `importlib.metadata` (`License-Expression`, `License`, the classifiers, and the
-  `LICENSE`/`NOTICE` files in each `.dist-info`) was read from the installed environments on the GPU cluster. There
-  were 281 distributions in `sonic`, 156 in `trajgen` and 237 in `dreamcontrol`. The installers are
+* **Python dependencies:** `scripts/tools/licence_census.py` (groups in `configs/licence_census.yaml`) reads
+  `importlib.metadata` (`License-Expression`, `License`, the `License ::` classifiers, else the start of the
+  `LICENSE`/`COPYING` file) in each installed environment on the GPU cluster. There were 281 distributions in `sonic`,
+  156 in `trajgen` and 237 in `dreamcontrol` (cluster logs `logs/p4fix_census_{sonic,trajgen,dreamcontrol}.log`, one
+  JSON row per package in the matching `.json`, branch worktree of `wave3/p4-licence-r1` at `924b206`). The installers are
   `scripts/env/install_{sonic,trajgen,dreamcontrol}_env.sh`, with pins in `scripts/env/constraints/*.txt`; the exact
   freeze is in `configs/versions.yaml` (`env_freeze`).
 * **Upstream clones:** the `LICENSE` and `legal/` files in `submodules/` (at the pins in
@@ -26,7 +28,7 @@ How the facts below were gathered:
 | Can the code in this repo be published? | Yes, with one constraint: 7 files (1,570 lines) adapted from DreamControl must keep DreamControl's **non-commercial** licence (section 3.1). |
 | Can the weights we use be committed to the repo? | **No.** None are committed today, and none should be. Users download each one from its upstream source (section 4). |
 | Must the README tell users anything? | Yes. List the licence of every model and dataset, especially: the motion generator (DreamControl code plus an OmniControl checkpoint trained on HumanML3D/AMASS) is **research / non-commercial only**, while SONIC is under the NVIDIA Open Model License. |
-| Secrets in git history? | **None found** on any branch that is on GitHub (0 hits for 9 credential rules over 2,026 blobs and 193 commits). |
+| Secrets in git history? | **None found** on any branch that is on GitHub (0 hits for 9 credential rules over 2,160 blobs and 225 commits of the 32 GitHub branches; section 7, `logs/p4fix_scan_github_history.log`). |
 | Large files? | One blob ≥ 1 MiB: `configs/sim/hand_collision_vertices.npz` (1,597,332 B). It is a geometry cache derived from the G1 meshes. The total pack size is 12.16 MiB. |
 | Host names / paths / `internal/`? | At `origin/main` (tree): **no user names and no user home paths**. One GPU cluster's short name appears in **157 files** (mostly the `scripts/remote/clifford/` path) and the other's in **7 files**. `internal/` is referenced 201 times in 92 files. Details are in section 7. |
 | Recommended licence | **Apache-2.0** for the project's own code, with the DreamControl-derived files carved out under DreamControl's licence (section 5). |
@@ -176,14 +178,18 @@ listed there; a "Licences of models and data" section in `README.md` (copy the t
 ## 7. Pre-release checklist and scan results
 
 Re-run the scan with `scripts/tools/release_scan.py` (rules: `configs/release_scan.yaml`). It is read-only and never
-rewrites history. It reads every blob reachable from the given revisions once and matches text blobs line by line.
-It also searches for the literal values in the git-ignored `configs/cluster.env` / `configs/real/hosts.env` (ssh
-aliases, user names, checkout paths), and reports those by variable name only. From a worktree, pass the main
-checkout's file with `--local-files`.
+rewrites history. It reads every blob reachable from the given revisions once and matches text blobs line by line,
+then the commit messages, the author and committer names and e-mails, and annotated tag messages. It also searches
+for the literal values in the git-ignored `configs/cluster.env` / `configs/real/hosts.env` (ssh aliases, user names,
+checkout paths) and reports those by variable and kind only (`cluster.env:AH_CLUSTER_HOST[user]`, `[host-part1]`,
+`[path-user]`, ...). The report starts with every scanned ref and its commit SHA and says which term files were
+loaded and which were missing (with a warning, so a missing file cannot pass for a clean host-name scan). From a
+worktree, pass the main checkout's files with `--local-files`.
 
 ```bash
-python3 scripts/tools/release_scan.py --revs $(git branch -r --format='%(refname:short)' | grep '^origin/' | grep -v 'origin/HEAD')
-python3 scripts/tools/release_scan.py --tree --revs origin/main     # what a fresh clone of main contains
+git for-each-ref refs/remotes/origin --format='%(refname:short)' --exclude=refs/remotes/origin/HEAD > logs/refs.txt
+python3 scripts/tools/release_scan.py --revs $(cat logs/refs.txt) --json logs/scan_history.json > logs/scan_history.log
+python3 scripts/tools/release_scan.py --tree --revs origin/main --json logs/scan_tree.json > logs/scan_tree.log
 ```
 
 No dedicated secret scanner (gitleaks, trufflehog, detect-secrets) was installed on the review machine. The scan uses
@@ -191,13 +197,22 @@ the regex rules in `configs/release_scan.yaml` instead: private keys, AWS, Anthr
 Google and Slack tokens, and quoted `api_key`/`secret`/`token`/`password` assignments. Running gitleaks once more
 before publication is cheap insurance.
 
-Measured on December 9, 2026 (`origin/main` = `88faf12`):
+Measured on December 9, 2026, on the laptop checkout (the term files exist only there), after the review fixes
+(logs in the main checkout's git-ignored `logs/`: `p4fix_scan_{github_history,main_history,main_tree,head_tree}.log`
+plus a `.json` each with every redacted hit; `p4fix_refs.txt` is the ref list, and each log's first lines give every
+ref with its SHA). `configs/cluster.env` was loaded (8 terms); **`configs/real/hosts.env` does not exist on that
+machine**, so robot host names were not searched for as literal terms (the robot IPs are still covered by the IPv4 rule).
 
 | Scope | Blobs | Commits | Secret hits | Home paths | Private IPv4 | E-mails | `internal/` refs | Cluster-env terms | Blobs ≥ 1 MiB |
 |---|---|---|---|---|---|---|---|---|---|
-| All 30 GitHub branches, full history | 2,026 | 193 | **0** | 4 in 2 files | 110 in 13 files | 9 in 7 files | 511 in 110 files | 1,309 in 163 files | 1 |
-| `origin/main` tree only | 1,232 | – | **0** | 2 in 2 files | 36 in 12 files | 4 in 2 files | 201 in 92 files | 337 in 157 files | 1 |
-| Every ref in the review clone (adds the cluster's own snapshot branch, which is **not** on GitHub) | 2,577 | 200 | **0** | 114 in 71 files | 126 in 18 files | 20 in 15 files | 909 in 191 files | 2,013 in 236 files | 1 |
+| All 32 GitHub branches, full history (`origin/main` = `b2a333e`) | 2,160 | 225 | **0** | 9 in 4 files | 121 in 14 files | 17 in 9 files | 538 in 112 files | 1,433 in 165 files | 1 |
+| `origin/main` history only (`b2a333e`) | 1,983 | 178 | **0** | 9 in 4 files | 83 in 13 files | 11 in 9 files | 525 in 111 files | 1,274 in 163 files | 1 |
+| `origin/main` tree only (`b2a333e`) | 1,244 | – | **0** | 7 in 4 files | 41 in 13 files | 6 in 4 files | 202 in 93 files | 347 in 160 files | 1 |
+| Tree of this branch after merging main (`c8c30cc`) | 1,247 | – | **0** | 2 in 2 files | 41 in 13 files | 10 in 4 files | 201 in 92 files | 347 in 160 files | 1 |
+
+`main` moved twice while this was measured (other tickets merging), so the numbers differ from the first version of
+this review (`88faf12`: 1,232 blobs in the tree); the logs pin the exact SHAs. E-mail hits count file contents and
+commit messages only; commit identities are counted separately as distinct sets (below). No annotated tags exist.
 
 What the hits are, and what to do before release:
 
@@ -205,35 +220,46 @@ What the hits are, and what to do before release:
   `configs/real/hosts.env`, and the Claude provider reads its key only from the environment or a key file.
 - [x] **Large files:** one blob ≥ 1 MiB, `configs/sim/hand_collision_vertices.npz` (1,597,332 B, derived geometry,
   section 3.3). The largest media file is 0.55 MB. No checkpoint, `.pt` or `runs/` output is in any GitHub branch.
-- [x] **Absolute home paths:** the 2 hits at `origin/main` are harmless: a one-letter fake home directory in a test
-  fixture (`tests/unit/test_run_job_share.py`) and an elided example path in `scripts/remote/clifford/README.md`. No user name from `configs/cluster.env` appears in the tree or in any GitHub
-  branch's history.
-- [ ] **Cluster host names:** the short name of the cluster behind the `scripts/remote/clifford/` path appears in 157
-  files at `origin/main`, most of them that path itself. The other cluster's short name appears in 7 files:
-  `docs/status.md`, `docs/results.md`, `configs/ui.yaml`, `scripts/cluster/README.md`,
-  `src/agentic_humanoids/motiongen/README.md`, `src/agentic_humanoids/sim/cameras/README.md` and
-  `src/agentic_humanoids/orchestrator/pick/README.md`. These are
+- [x] **Absolute home paths:** after this change the tree has 2 hits, both harmless: a one-letter fake home directory
+  in a test fixture (`tests/unit/test_run_job_share.py`) and an elided example path in
+  `scripts/remote/clifford/README.md`. The extra hits at `b2a333e` (7 in 4 files) and in history come from the first
+  version of `scripts/tools/release_scan.py` and its test, whose fixtures are now assembled from parts so the tool no
+  longer flags itself. Every cluster-env term hit is of kind `[host-part1]` (the two clusters' short names): the
+  `[user]`, `[path-user]` and whole-value terms have **0 hits** in the tree and in the history of every GitHub branch.
+- [ ] **Cluster host names:** the short name of the cluster behind the `scripts/remote/clifford/` path
+  (`AH_CLUSTER_CLIFFORD_HOST[host-part1]`) appears in 159 files of this branch's tree, most of them that path itself.
+  The other cluster's short name (`AH_CLUSTER_HOST[host-part1]`) appears in 9 files: `docs/status.md`,
+  `docs/results.md`, `configs/ui.yaml`, `scripts/cluster/README.md`, `src/agentic_humanoids/common/README.md`,
+  `src/agentic_humanoids/motiongen/README.md`, `src/agentic_humanoids/orchestrator/README.md`,
+  `src/agentic_humanoids/orchestrator/pick/README.md` and `src/agentic_humanoids/sim/cameras/README.md`. These are
   short nicknames, not resolvable host names, and no full ssh alias appears. Before a public release, decide whether
-  to rename `scripts/remote/clifford/` to a neutral name (for example `scripts/remote/gpu/`, planned) and replace the 7
+  to rename `scripts/remote/clifford/` to a neutral name (for example `scripts/remote/gpu/`, planned) and replace the 9
   mentions with "the GPU cluster".
-- [x] **Private IPv4:** all 110 are on the G1's own robot LAN (`192.168.123.x`: Unitree's documented defaults for the
-  robot PCs and the Inspire hands) plus the Inspire hand's factory address on `192.168.11.x` (in
-  `scripts/real/robot/inspire_hand.py`). These are not site-specific; keep them.
-- [x] **E-mails in files:** 4 are `example.org` test fixtures. The other 5 are Anthropic `noreply` co-author trailers,
-  in 4 commit messages and in an older version of `docs/New task/GAPS_OVERNIGHT.md`.
-- [ ] **Author e-mails:** the history has 5 distinct author e-mails: one GitHub `noreply`, two university addresses,
-  one personal address and **one auto-generated from a laptop's hostname**. That last one embeds a campus Wi-Fi host
-  name with an IP address, because git was not configured with `user.email` on that machine. Publishing the history
-  publishes all five. Either accept that, or publish a squashed release branch. Do not rewrite `main`. Set
-  `user.email` on every machine that commits.
-- [ ] **`internal/` references:** 201 in 92 files at `origin/main`, for example `README.md` (90), `configs/demo_v1.yaml`
+- [x] **Private IPv4:** every private address added anywhere in the 32 branches' history is on the G1's own robot LAN
+  (`192.168.123.x`: Unitree's documented defaults for the robot PCs and the Inspire hands) or the Inspire hand's
+  factory address on `192.168.11.x` (in `scripts/real/robot/inspire_hand.py`); checked with a `git log -p` grep over
+  the same refs. These are not site-specific; keep them. The rule now also matches `KEY=IP` assignments (the first
+  version skipped them, which hid `host=192.168.123.x` in `scripts/deploy/record_state.py` and
+  `src/agentic_humanoids/deploy/config.py`); only `==` version pins such as `tensorrt==10.3.x.y` are skipped.
+- [x] **E-mails in files:** the tree hits are `example.org` test fixtures (`tests/unit/test_code_snapshot.py`,
+  `tests/unit/test_derive_snapshot.py`, the scanner and its test). History adds Anthropic `noreply` co-author
+  trailers in 4 commit messages and in an older version of `docs/New task/GAPS_OVERNIGHT.md`.
+- [ ] **Author and committer identities:** the history of the 32 branches has 5 distinct author e-mails (one GitHub
+  `noreply`, two university addresses, one personal address and **one auto-generated from a laptop's hostname**),
+  5 distinct committer e-mails (GitHub's web-flow `noreply` instead of the hostname one) and 6 distinct names. The
+  hostname e-mail embeds a campus Wi-Fi host name with an IP address, because git was not configured with
+  `user.email` on that machine. Publishing the history publishes all of them. Either accept that, or publish a squashed
+  release branch. Do not rewrite `main`. Set `user.email` on every machine that commits.
+- [ ] **`internal/` references:** 201 in 92 files in this branch's tree, for example `README.md` (90), `configs/demo_v1.yaml`
   (27), `configs/demo_e2e.yaml` (24), `configs/versions.yaml` (`remote_revisions` source), and the provenance lines in
   `sim/sonic_runner.py`, `sim/motion_prep.py` and `upstream_adapted/guided_diffusion.py`. `internal/` is git-ignored
   and **no `internal/` file is in any GitHub branch**. These are dangling links for outside readers, so replace them
   with public docs or remove them.
 - [x] **History outside GitHub:** the review clone also has a remote-tracking branch from the cluster checkout
   (`246f985`, a snapshot of November 27 that **does** contain 109 `internal/` files, research scratch scripts with
-  host paths, and personal host-transfer notes). It is not on GitHub (`git branch -r --contains 246f985` lists only
+  host paths, and personal host-transfer notes; re-checked with `git ls-tree -r --name-only 246f985`, 109 paths
+  under `internal/`). Its full-history scan numbers from the first version of this review had no log and are dropped.
+  It is not on GitHub (`git branch -r --contains 246f985` lists only
   that remote). **Never push that remote's branches to GitHub.**
 - [ ] **`docs/New task/`:** agent run notes (`PROGRESS.md`, `GAPS_OVERNIGHT.md`, ...) with a space in the directory
   name. Review them, move them, or drop them from the public tree.
@@ -244,19 +270,25 @@ What the hits are, and what to do before release:
 
 ## 8. Python dependency licences (installed metadata, cluster environments)
 
-The packages were grouped by their declared licence. The groups are only a triage. Every non-permissive or unknown
-entry is listed by name.
+The packages were grouped by their declared licence with `scripts/tools/licence_census.py` (first matching group of
+`configs/licence_census.yaml`, stricter licences first, so a dual "BSD or GPL" package counts as GPL). The groups are
+only a triage. Every non-permissive or unknown entry is listed by name. Source: cluster logs
+`logs/p4fix_census_{sonic,trajgen,dreamcontrol}.log` and `.json` (December 9, 2026). Counts in the first version of
+this review were tallied by hand without a log; the script's counts differ by at most 2 per group, and it corrected
+two entries (`vhacdx` has an MIT `LICENSE` file; `smplx` is not installed in `dreamcontrol`).
 
 | Group | `sonic` (281) | `trajgen` (156) | `dreamcontrol` (237) |
 |---|---|---|---|
 | Apache-2.0 | 65 | 16 | 34 |
-| MIT | 82 | 70 | 72 |
-| BSD / ISC / PSF-style | 85 | 44 | 78 |
+| MIT | 82 | 72 (incl. `clip-anytorch`, `vhacdx` from their LICENSE files) | 73 (incl. `vhacdx`) |
+| BSD / ISC / PSF / BSL-style | 85 | 44 | 76 (incl. `cmeel-boost`, BSL-1.0) |
 | MPL-2.0 (in part) | 3: `certifi`, `orjson`, `tqdm` | 2: `certifi`, `tqdm` | 2: `certifi`, `tqdm` |
 | LGPL | 2: `easydict`, `frozendict` | 1: `easydict` | 2: `easydict`, `qpsolvers` |
 | GPL | 1: `hidapi` (dual BSD / GPLv3) | 0 | 2: `hidapi` (dual), `quadprog` (GPLv2+) |
-| NVIDIA proprietary | 41: `isaacsim*` 5.1, the `isaaclab` wheel, `nvidia-*` CUDA libs (`aiohappyeyeballs` was flagged only by a stray classifier: PSF-2.0) | 17: `nvidia-*` CUDA libs | 38: `isaacsim*` 4.5, `omniverse-kit`, `nvidia-*` |
-| Missing or unclear metadata | `smplx` (MPI non-commercial, from its LICENSE file), `agentic_humanoids` (no licence field yet) | `smplx` (same), `clip-anytorch` (MIT, from its LICENSE file), `embreex` (BSD-style text), `vhacdx` (none), `isaac_utils` (part of DreamControl, so DreamControl licence) | `smplx`, `embreex`, `vhacdx`, `isaac_utils`, `isaaclab_assets`/`_rl`/`_tasks` (Isaac Lab, BSD-3), `cmeel-boost` (BSL-1.0), `cmeel-qhull` (Qhull licence, not verified) |
+| Non-commercial | 1: `smplx` (MPI licence, from its LICENSE file) | 1: `smplx` | 0 |
+| NVIDIA proprietary | 41: 25 `isaacsim*` 5.1, the `isaaclab` wheel, 14 `nvidia-*` CUDA libs, and `aiohappyeyeballs` (flagged only by a stray "Other/Proprietary" classifier next to PSF-2.0) | 16: `nvidia-*` CUDA libs | 38: 25 `isaacsim*` 4.5, `omniverse-kit`, 12 `nvidia-*` |
+| Other (listed) | 0 | 2: `embreex` (BSD-style copyright text) | 5: `embreex`, `cmeel-qhull` (Qhull licence, not verified), `cmeel-console-bridge`, `cmeel-tinyxml`, `cmeel-zlib` (zlib) |
+| No licence metadata | 1: `agentic_humanoids` (no licence field yet) | 2: `agentic_humanoids`, `isaac_utils` (part of DreamControl, so DreamControl licence) | 5: `agentic_humanoids`, `isaac_utils`, `isaaclab_assets`/`_rl`/`_tasks` (Isaac Lab, BSD-3) |
 
 Packages this repo declares itself (`pyproject.toml`): `pydantic` (MIT), `numpy` (BSD-3), `pyyaml` (MIT). Optional:
 `anthropic` (MIT), `pytest` (MIT), `ruff` (MIT), and `pyzmq`/`scipy`/`msgpack` (deploy extra). `pyzmq` and `msgpack`

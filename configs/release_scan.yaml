@@ -2,7 +2,7 @@
 # Every blob reachable from the scanned revisions is read once; text blobs are matched line by line.
 # Matched values are printed redacted (first `redact_keep` characters, then "...").
 
-# blobs at or above this size are listed as "large" and not text-scanned
+# blobs at or above this size are listed as "large" (they are still text-scanned up to max_text_blob_bytes)
 large_blob_bytes: 1048576
 # blobs above this size are never read for text matching (binaries, bundles)
 max_text_blob_bytes: 2097152
@@ -23,7 +23,7 @@ rules:
   secret_slack_token: '\bxox[abprs]-[A-Za-z0-9\-]{10,}'
   secret_assignment: '(?i)\b(?:api[_-]?key|secret|token|passw(?:or)?d)\b\s*[:=]\s*["''][A-Za-z0-9_\-/+=]{12,}["'']'
   abs_home_path: '(?:/Users/|/home/|C:\\Users\\)[A-Za-z0-9._\-]+'
-  private_ipv4: '(?<![=.\d])\b(?:10\.\d{1,3}|192\.168|172\.(?:1[6-9]|2\d|3[01]))\.\d{1,3}\.\d{1,3}\b'
+  private_ipv4: '(?<![\d.])(?<!==)\b(?:10\.\d{1,3}|192\.168|172\.(?:1[6-9]|2\d|3[01]))\.\d{1,3}\.\d{1,3}\b'
   email_address: '\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\b'
   internal_reference: '(?<![A-Za-z0-9_\-])internal/[A-Za-z]'
 
