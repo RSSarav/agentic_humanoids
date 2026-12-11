@@ -94,6 +94,21 @@ m = await gen.generate(spec)
 r = await ex.approve_and_stream(m, "reach the bottle", {"expect_contact": False}, monitor=mon)
 ```
 
+## Measured (Legion laptop, RTX 5060 8 GB, local API-1 server, 2026-12-10; no robot)
+
+- Server start: models loaded in 25.8 s (first run also downloaded CLIP, 354 MB, to `~/.cache/clip`); GPU use while
+  generating about 0.8 GB on top of the UI's.
+- Reach "the bottle at (0.35, -0.15, 0.85) robot_base, right hand, power grasp, standoff 0.06 m"
+  (`pick_side_table` stand, K = 4): first request 137.5 s end to end including the server start (API-1 run 109.8 s:
+  sample 15.5, retarget 86.4 = JAX compile, IK 7.5); with the server warm 41.0 s. Export checks passed: peak joint
+  speed 1.48 / 3.0 rad/s, 0 joint-limit violations, legs and pelvis still, CoM support margin 0.064 m with the hand
+  mass; 1204 frames (24.1 s at 50 Hz, slowed 2x). Palm goal (0.29, -0.15, 0.85), DreamControl aim (0.17, -0.15, 0.85).
+- Known problems found live: (1) `look_lower` through `free_motion` ("bends the knees ... holds still", two prompts,
+  3 + 1 seeds x K = 4): every candidate rejected by API-1 validation `PENETRATION`, so no look-lower posture can be
+  generated yet; (2) `turn 30 deg` through `free_motion`: clips SUCCEED but turn only 2-4 deg (3 seeds), so the
+  whole-body check refuses them (as designed: never streamed). Both need prompt / generator work in motiongen
+  before explore turns and look-lower work; until then the loop gets a refused motion with the measured numbers.
+
 ## How to test
 
 ```bash
