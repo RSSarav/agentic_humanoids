@@ -18,6 +18,8 @@ Example:
     True
     >>> TrackerConfig.load().hand_model, TrackerConfig.load(overrides={"hand_model": "dex3"}).hand_model
     ('fixed', 'dex3')
+    >>> TrackerConfig.load(overrides={"hand_model": "rubber"}).hand_model, TrackerConfig.load(overrides={"hand_model": "inspire"}).hand_model
+    ('fixed', 'inspire')
 """
 
 from __future__ import annotations
@@ -85,8 +87,10 @@ class TrackerConfig:
             raise ValueError("velocity_source must be 'loader' or 'analytic'")
         if self.use_encoder not in ("g1", "smpl", "teleop"):
             raise ValueError("use_encoder must be g1|smpl|teleop")
-        if self.hand_model not in ("fixed", "dex3"):
-            raise ValueError("hand_model must be fixed|dex3")
+        if self.hand_model == "rubber":  # alias: SONIC's own asset (fixed hand merged into the wrist)
+            self.hand_model = "fixed"
+        if self.hand_model not in ("fixed", "dex3", "inspire"):
+            raise ValueError("hand_model must be fixed|rubber|dex3|inspire")
         if self.lead_in_s < 0 or self.end_hold_s < 0 or self.settle_s < 0:
             raise ValueError("lead_in_s, end_hold_s and settle_s must be >= 0")
         if int(self.num_envs) < 1:

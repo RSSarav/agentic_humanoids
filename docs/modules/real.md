@@ -55,6 +55,21 @@ Inspire hands (separate from the press pipeline): `scripts/real/hand_task.sh` + 
 find, read, move, calibrate and grasp with the G1's Inspire RH56 hands over their registers (Ethernet or RS-485);
 `scripts/real/robot/inspire_hand_sim.py` is a fake hand for dry runs. Guide: [inspire_hands.md](../inspire_hands.md).
 
+## Inspire hand weight (`real.hand_weight`)
+
+The model `real.balance` sums (SONIC's MuJoCo G1, `real.g1_mass`) has 0.17 kg rubber hands; the Inspire RH56DFTP is
+0.878 kg (Unitree's URDF via `configs/real/inspire_hand_model.yaml`, not weighed). `safety.whole_body.wrist_extra_mass_kg`
+is 0.708 (was a 0.5 estimate) at `wrist_extra_offset_m` 0.145 m along the hand (was 0.08 implicitly):
+`added_load(side)` derives both (0.140 right / 0.150 left, closed fingers). The CoM support check (export), the planted
+ground pick's balance offset and its cache key use them. Optional compensation, OFF until a run shows sag
+(`export.hand_weight`): `gravity_bias` raises the arm joints' references by `gain x tau / kp` (`tau` = the torque holding
+the extra mass at that pose, finite-difference FK; `kp` = SONIC's G1 arm stiffness 14.25 / 16.78 N m/rad), applied in
+`export.sonic_arrays`; `reach_offset` adds `reach_offset_m` to every aim point (`executor.aim_point`). SONIC is a policy,
+not a PD on the reference, so the bias's effective gain is unknown until measured on the robot.
+Hand geometry from the same model: `gripper.press_contact_offset_m` 0.169 m ahead of the rubber-hand origin with
+`press_contact_side_m` [0.033, 0] (closed fist front; was 0.09, which aimed the hand ~8 cm too deep), and the table-check
+envelopes `points_open` / `points_closed` now reach 0.30 / 0.22 m (were 0.20 / 0.13, shorter than the hand).
+
 ## The start ("]") and the gantry
 The reference starts and ends in the controller's standing pose (`export.start_pose: controller_default`), so "]" asks
 for no pose change. The sim gate follows the operator procedure: rope carrying the robot through INIT and "]", 3 cm of

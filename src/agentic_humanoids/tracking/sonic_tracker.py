@@ -197,6 +197,10 @@ class SonicTracker:
                 from agentic_humanoids.sim.dex3_hand import install_dex3_patch
 
                 hooks.insert(0, lambda: install_dex3_patch(report=self.hand_patch))
+            elif c.hand_model == "inspire":  # Inspire RH56DFTP hands grafted on (sim.inspire_isaac); 29 body joints kept
+                from agentic_humanoids.sim.inspire_isaac import install_inspire_patch
+
+                hooks.insert(0, lambda: install_inspire_patch(report=self.hand_patch))
             install_app_hooks(c.deterministic_physics, c.path(c.scene) if c.scene else None, c.props, hooks)
             old_argv = sys.argv
             sys.argv = ["eval_agent_trl.py", *hydra_overrides(c, placeholder, str(self._work), smpl_ph)]
@@ -231,14 +235,22 @@ class SonicTracker:
         self.body_names = [str(b) for b in self.mc.cmd_body_names]
         self.joint_names_il = [str(j) for j in self.robot.data.joint_names]
         self.hands = None  # sim.dex3_hand.FingerDriver with hand_model dex3
-        if c.hand_model == "dex3":
+        if c.hand_model in ("dex3", "inspire"):
             from agentic_humanoids.sim.dex3_hand import BODY_JOINTS_IL, Dex3HandConfig, FingerDriver
 
             if self.joint_names_il[:29] != BODY_JOINTS_IL:  # readout / DR / il2mj index the first 29 joints
                 os.chdir(orig_cwd)
                 raise AHError(sim_error(f"articulated-hand robot: the first 29 Isaac Lab joints are not SONIC's body "
                                         f"joints ({self.joint_names_il[:31]})", stage="tracking"))
-            self.hands = FingerDriver(self.robot, Dex3HandConfig.from_yaml())
+            if c.hand_model == "dex3":
+                self.hands = FingerDriver(self.robot, Dex3HandConfig.from_yaml())
+            else:
+                from agentic_humanoids.sim.inspire_hand import InspireHandConfig
+                from agentic_humanoids.sim.inspire_isaac import InspireFingerDriver
+
+                sc = self.mc._env.scene
+                self.hands = InspireFingerDriver(self.robot, InspireHandConfig.from_yaml(),
+                                                 sc["contact_forces"] if "contact_forces" in sc.keys() else None)
         self._isaac_scene = self.mc._env.scene
         self._origin = self._isaac_scene.env_origins[0].detach().cpu().numpy().astype(np.float64)
         if c.scene:

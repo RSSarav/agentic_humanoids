@@ -122,19 +122,23 @@ gripper:
   jaw_fingers: [2, 3, 4]          # middle, index, thumb bend: the jaws; the measured width is their mean
   timeout_s: 2.0
   settle_tol: 0.05
-  # APPROXIMATE geometry, please measure: closed-hand front surface ahead of the right_rubber_hand origin
-  # (= wrist yaw link + 0.0415 m). 0.09 -> about 0.13 m from the wrist.
-  press_contact_offset_m: 0.09
-  # [left, up] of that front point from the hand's axis (right hand; mirrored for the left). The Inspire meshes put the
-  # knuckles of a fist 0.169 m ahead, 0.033 m to the palm side (runs/real/_cfg/g1_real_gold.yaml).
-  press_contact_side_m: [0.0, 0.0]
+  # Closed-hand front surface ahead of the right_rubber_hand origin (= wrist yaw link + 0.0415 m). From the URDF, not
+  # measured: closed finger fronts at 0.196-0.199 m from the wrist (configs/real/inspire_hand_model.yaml poses.closed
+  # front_x_m, frame origins) + finger skin; the meshes put the knuckles of a fist 0.169 m ahead of the rubber-hand
+  # origin (= 0.21 m from the wrist), 0.033 m to the palm side. Was 0.09 (0.13 m from the wrist: the press would have
+  # driven the hand ~8 cm deeper than planned).
+  press_contact_offset_m: 0.169
+  # [left, up] of that front point from the hand's axis (right hand; mirrored for the left)
+  press_contact_side_m: [0.033, 0.0]
   # Table check (every export, cheap): hand points in the *_wrist_yaw_link frame (x along the hand), open and closed
-  # envelopes (approximate boxes: fingertips 0.20 m open, 0.13 m closed). Every point of either envelope must stay
+  # envelopes: boxes around configs/real/inspire_hand_model.yaml poses open_opposed (thumb rotation 0, how the hand
+  # opens) and closed (box_min_m/box_max_m, right hand) + 0.013 m of finger skin: fingertips 0.30 m open, 0.22 m closed
+  # (were 0.20 / 0.13, shorter than the URDF hand: the fingers could reach the table). Every point of either envelope must stay
   # table_clearance_m above the measured table plane in every frame where it is over the table (x > table_check_min_x_m).
-  points_open: [[0.04, -0.045, -0.04], [0.04, -0.045, 0.04], [0.04, 0.045, -0.04], [0.04, 0.045, 0.04],
-                [0.20, -0.045, -0.04], [0.20, -0.045, 0.04], [0.20, 0.045, -0.04], [0.20, 0.045, 0.04]]
-  points_closed: [[0.04, -0.045, -0.04], [0.04, -0.045, 0.04], [0.04, 0.045, -0.04], [0.04, 0.045, 0.04],
-                  [0.13, -0.045, -0.04], [0.13, -0.045, 0.04], [0.13, 0.045, -0.04], [0.13, 0.045, 0.04]]
+  points_open: [[0.04, -0.016, -0.054], [0.04, -0.016, 0.054], [0.04, 0.125, -0.054], [0.04, 0.125, 0.054],
+                [0.30, -0.016, -0.054], [0.30, -0.016, 0.054], [0.30, 0.125, -0.054], [0.30, 0.125, 0.054]]
+  points_closed: [[0.04, -0.016, -0.046], [0.04, -0.016, 0.052], [0.04, 0.060, -0.046], [0.04, 0.060, 0.052],
+                  [0.22, -0.016, -0.046], [0.22, -0.016, 0.052], [0.22, 0.060, -0.046], [0.22, 0.060, 0.052]]
   table_clearance_m: 0.02
   # "Over the table" = x beyond the box's near face minus table_edge_margin_m (the box sits on the table; perception
   # gives the table height, not its footprint); table_check_min_x_m only when no box face is known.
@@ -299,6 +303,15 @@ export:
   controller_default_q_mj: [-0.312, 0.0, 0.0, 0.669, -0.363, 0.0, -0.312, 0.0, 0.0, 0.669, -0.363, 0.0, 0.0, 0.0, 0.0,
                             0.2, 0.2, 0.0, 0.6, 0.0, 0.0, 0.0, 0.2, -0.2, 0.0, 0.6, 0.0, 0.0, 0.0]
   pose_blend_s: 2.0
+  # Inspire hand weight (real.hand_weight): 0.708 kg per wrist more than the model's rubber hand. Both compensations OFF
+  # until a run on the robot shows wrist sag (> 1 cm) or a worse arm tracking error; turn on here, nothing else changes.
+  hand_weight:
+    gravity_bias: false     # raise the arm joints' reference by gain * tau / kp (tau holds the extra mass at the pose)
+    gain: 1.0               # SONIC is a policy, not a PD on the reference: the effective gain is unknown, tune on the robot
+    reach_offset: false     # add reach_offset_m to every hand aim point (executor.aim_point)
+    reach_offset_m: [0.0, 0.0, 0.0]   # e.g. [0, 0, 0.01] = aim 1 cm higher for a measured 1 cm sag
+    extra_mass_kg: 0.708    # = safety.whole_body.wrist_extra_mass_kg
+    extra_com_m: [0.145, 0.0, 0.003]  # right wrist yaw frame (y mirrored left); real.hand_weight.added_load: 0.140 R / 0.150 L
   start_hold_s: 1.0
   end_blend_s: 2.0
   end_hold_s: 1.0
@@ -316,7 +329,10 @@ safety:
     min_pelvis_height_m: 0.45     # crouch depth limit (DC ground picks: 0.41 side grasp, 0.52 top grasp)
     min_body_floor_clearance_m: 0.05  # knees, hips, wrists, torso stay this far above the floor (ankles excluded)
     min_com_support_margin_m: 0.02    # static balance: CoM inside the feet's support polygon by this much (real.balance)
-    wrist_extra_mass_kg: 0.5          # Inspire hand vs the model's rubber hand, per wrist (estimate, not weighed)
+    wrist_extra_mass_kg: 0.708        # Inspire hand (0.878 kg) minus the model's rubber hand (0.17 kg), per wrist: Unitree's
+                                      # URDF via configs/real/inspire_hand_model.yaml, not weighed (was a 0.5 estimate)
+    wrist_extra_offset_m: 0.145       # that added mass's centre along the hand from the wrist yaw joint (closed fingers:
+                                      # 0.140 right / 0.150 left; real.hand_weight.added_load); was 0.08 implicitly
 
 sim_gate:
   # MuJoCo sim2sim of the exported folder with the x86 build of the same deploy binary (scripts/real/sim_gate.sh).

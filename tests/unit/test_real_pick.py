@@ -60,7 +60,8 @@ def test_grasp_point_is_the_centre_raised_clear_of_the_table():
     assert np.allclose(g["grasp_point"][:2], [0.45, -0.10])
     # lowest safe height: table + clearance + margin + (grasp centre above the lowest hand point)
     low = CFG.gripper.table_clearance_m + CFG.pick.table_margin_m
-    assert np.isclose(g["grasp_point"][2], 0.90 + low + 0.029 + 0.05) and np.isclose(g["raised_m"], g["grasp_point"][2] - 0.97)
+    half = -f["points"][:, 2].min()  # lowest hand point below the wrist axis (0.054: URDF hand box + skin)
+    assert np.isclose(g["grasp_point"][2], 0.90 + low + 0.029 + half) and np.isclose(g["raised_m"], g["grasp_point"][2] - 0.97)
     wrist = g["hand_target"] - f["origin"]  # R = identity
     assert np.allclose(wrist + f["offset"], g["grasp_point"])  # the grasp centre is on the grasp point
     assert np.isclose((wrist + f["points"])[:, 2].min(), 0.90 + low)  # and no hand point is lower than allowed

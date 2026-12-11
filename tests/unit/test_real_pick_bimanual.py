@@ -140,7 +140,8 @@ def test_refusals(ext, yaw_deg, top, reason):
 
 
 def test_the_lowest_box_taken_is_the_table_clearance_plus_the_hand_plus_the_top_margin():
-    lowest = CFG.gripper.table_clearance_m + CFG.pick.table_margin_m + 0.05 + PB.top_margin_m  # hand 0.05 below the wrist axis
+    half = -np.asarray(CFG.pick.hand_points_open + CFG.gripper.points_open + CFG.gripper.points_closed)[:, 2].min()
+    lowest = CFG.gripper.table_clearance_m + CFG.pick.table_margin_m + half + PB.top_margin_m  # hand `half` below the wrist axis
     assert _geo(ext=[0.15, 0.28, lowest + 0.001], top=TABLE + lowest + 0.001)["error"] is None
     assert _geo(ext=[0.15, 0.28, lowest - 0.001], top=TABLE + lowest - 0.001)["error"]["reason"] == "object_too_low"
 

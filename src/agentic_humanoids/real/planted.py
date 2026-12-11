@@ -132,7 +132,8 @@ def _pitch_about(S: np.ndarray, th: float) -> np.ndarray:
 
 
 def balance_offset(q: np.ndarray, rp: np.ndarray, R: np.ndarray, o_s: np.ndarray, S_s: np.ndarray, fp: np.ndarray,
-                   fr: np.ndarray, ee: str, cfg: PlantCfg, extra_mass: float = 0.0) -> dict[str, Any]:  # fmt: skip
+                   fr: np.ndarray, ee: str, cfg: PlantCfg, extra_mass: float = 0.0,
+                   extra_offset_m: float = 0.08) -> dict[str, Any]:  # fmt: skip
     """Pelvis offset ``(dx, dz, pitch)`` (stance frame; m, m, rad) for one pose so its CoM is ``cfg.com_target_x_m``
     ahead of the stance origin with both feet at ``fp``/``fr``; legs re-solved. Returns the offset and before/after.
 
@@ -161,7 +162,7 @@ def balance_offset(q: np.ndarray, rp: np.ndarray, R: np.ndarray, o_s: np.ndarray
 
     def measure(x: np.ndarray) -> tuple[float, np.ndarray, float, np.ndarray]:
         qn, p, rq, err = pose(x)
-        com = S_s.T @ (com_positions(qn, p[None], rq[None], extra_mass)[0] - o_s)
+        com = S_s.T @ (com_positions(qn, p[None], rq[None], extra_mass, extra_offset_m)[0] - o_s)
         hand = S_s.T @ (fk_positions(qn, p[None], rq[None], [ee])[0, 0] - o_s)
         return float(com[0]), hand, err, qn
 
@@ -187,7 +188,7 @@ def balance_offset(q: np.ndarray, rp: np.ndarray, R: np.ndarray, o_s: np.ndarray
 
 
 def plant_feet(m: CanonicalMotion, cfg: PlantCfg, standing_q: Any, time_scale: float = 1.0,
-               wrist_extra_mass_kg: float = 0.0) -> CanonicalMotion:  # fmt: skip
+               wrist_extra_mass_kg: float = 0.0, wrist_extra_offset_m: float = 0.08) -> CanonicalMotion:  # fmt: skip
     """Stand -> crouch -> grasp (held) -> stand with both feet fixed at ``standing_q``'s stance (see the module doc).
 
     The result starts and ends exactly at ``standing_q`` with the pelvis at xy 0, yaw 0 above the stance (robot_base);
@@ -244,7 +245,7 @@ def plant_feet(m: CanonicalMotion, cfg: PlantCfg, standing_q: Any, time_scale: f
     bal = None
     if cfg.balance:
         bal = balance_offset(q[c_new], rp[c_new], quat_to_mat(rq[c_new]), o_s, S_s, fp, fr, m.end_effector or "right_rubber_hand",
-                             cfg, wrist_extra_mass_kg)  # fmt: skip
+                             cfg, wrist_extra_mass_kg, wrist_extra_offset_m)  # fmt: skip
         for i, wi in enumerate(w):
             rp[i] = rp[i] + wi * (S_s @ np.array([bal["dx_m"], 0.0, bal["dz_m"]]))
             rq[i] = mat_to_quat(_pitch_about(S_s, wi * bal["pitch_rad"]) @ quat_to_mat(rq[i]))

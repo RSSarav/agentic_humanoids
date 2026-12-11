@@ -1,0 +1,74 @@
+# Inspire RH56DFTP hands on SONIC's G1 in Isaac (sim.inspire_hand, sim.inspire_isaac; tracking hand_model: inspire).
+# The robot is SONIC's own G1 URDF (body identical: masses, inertias, collision shapes of the 29-DoF body) with the
+# merged Dex3 hand under each *_wrist_yaw_link REPLACED by the Inspire hand subtree of Unitree's
+# g1_29dof_rev_1_0_with_inspire_hand_FTP.urdf (fetched by scripts/setup/fetch_inspire_hand.sh at the pinned commit; its
+# sha256 is configs/real/inspire_hand_model.yaml source.urdf_sha256). Both URDFs share the same bare wrist_yaw_link.
+# SONIC still commands exactly the 29 body joints; the 24 finger joints have their own implicit PD actuator.
+source_repo: unitreerobotics/unitree_ros
+source_commit: 7c40519e02d7dd16c06b25fe3fa3b67fdeb7cd74
+source_subdir: robots/g1_description
+source_urdf: g1_29dof_rev_1_0_with_inspire_hand_FTP.urdf
+sonic_urdf: gear_sonic/data/assets/robot_description/urdf/g1/main.urdf   # relative to the SONIC checkout
+asset_dir: assets/inspire_hand          # fetched files: <asset_dir>/<source_commit>/ (git-ignored)
+out_dir: assets/inspire_hand/g1_inspire # generated grafted URDF, rebuilt when either source changes
+# Register order of the real hand (scripts/real/robot/inspire_hand.py FINGERS) -> the actuated URDF joint
+# (<side>_<name>_joint). Register 0..1000 -> radians: q = upper - r / 1000 * (upper - lower); 1000 = open (lower limit),
+# thumb_rot 0 = opposed (upper limit). Limits are the URDF's (both sides identical).
+actuated:
+  pinky: {joint: little_1, lower: 0.0, upper: 1.4381}
+  ring: {joint: ring_1, lower: 0.0, upper: 1.4381}
+  middle: {joint: middle_1, lower: 0.0, upper: 1.4381}
+  index: {joint: index_1, lower: 0.0, upper: 1.4381}
+  thumb_bend: {joint: thumb_2, lower: 0.0, upper: 0.5864}
+  thumb_rot: {joint: thumb_1, lower: 0.0, upper: 1.1641}
+# Mimic joints of the URDF (<mimic joint=parent multiplier=m>). The graft strips <mimic> (the importer's mimic support is
+# not relied on) and every mimic joint is PD-driven to target = multiplier * parent TARGET (user decision: no mimic
+# fidelity work). build_inspire_urdf checks these numbers against the fetched URDF.
+mimic:
+  thumb_3: {parent: thumb_2, multiplier: 0.8024}
+  thumb_4: {parent: thumb_3, multiplier: 0.9487}
+  index_2: {parent: index_1, multiplier: 1.0843}
+  middle_2: {parent: middle_1, multiplier: 1.0843}
+  ring_2: {parent: ring_1, multiplier: 1.0843}
+  little_2: {parent: little_1, multiplier: 1.0843}
+# Implicit PD of every finger joint (actuated and mimic). The URDF's effort 10 N m / velocity 1 rad/s are placeholders;
+# these are sim choices (not measured): ~1 N m on a ~5 cm finger is ~20 N at the tip, the order of the real hand's grip.
+stiffness: 2.0                  # N m / rad
+damping: 0.1                    # N m s / rad
+armature: 0.001                 # kg m^2 (light 7-43 g finger links at the 200 Hz physics step)
+effort_limit: 1.0               # N m
+velocity_limit: 6.0             # rad / s (the register speed limit below is what paces the fingers)
+full_stroke_s: 0.8              # register speed 1000 = full stroke in this time (as scripts/real/robot/inspire_hand_sim.py)
+control_dt_s: 0.02              # SimInspireHand / driver step (SONIC's 50 Hz control step)
+# Physics-grasp poses (sim.grasp_isaac with the FingerDriver API: closure 0 = open, 1 = close), registers in the order
+# above. open / close = configs/real/g1_real.yaml gripper open / closed presets (thumb opposed in both).
+open_registers: [1000, 1000, 1000, 1000, 1000, 0]
+close_registers: [0, 0, 0, 0, 200, 0]
+close_s: 0.6
+open_s: 0.4
+# Fingertip force registers from Isaac contact forces: register = |net contact force on the finger's links| (N) * this.
+# ASSUMED (not measured): the RH56DFTP FORCE_ACT unit taken as gram-force (1 N = 101.97). contact_force 150 in
+# configs/real/g1_real.yaml is then 1.5 N.
+force_register_per_n: 101.97
+# Isaac bodies per register after the URDF importer merges fixed joints (each *_force_sensor_* link merges into its
+# parent finger link, <side>_base_link and the palm sensor into <side>_wrist_yaw_link).
+force_links:
+  pinky: [little_1, little_2]
+  ring: [ring_1, ring_2]
+  middle: [middle_1, middle_2]
+  index: [index_1, index_2]
+  thumb_bend: [thumb_2, thumb_3, thumb_4]
+  thumb_rot: [thumb_1]
+palm_link: wrist_yaw_link
+# Self-collision pairs filtered (PhysX FilteredPairsAPI), per side: the palm (merged into wrist_yaw_link) against every
+# finger link; finger-palm self-contact carries no grasp information and an overlap at the open pose would jam a finger
+# (as measured for Dex3 thumb_1 on wave6). Parent-child pairs are filtered by PhysX already.
+filter_pairs: [[wrist_yaw_link, thumb_1], [wrist_yaw_link, thumb_2], [wrist_yaw_link, thumb_3], [wrist_yaw_link, thumb_4],
+               [wrist_yaw_link, index_2], [wrist_yaw_link, middle_2], [wrist_yaw_link, ring_2], [wrist_yaw_link, little_2]]
+# Hand frames for the pick / place / press planners with the Inspire hand (sim.inspire_hand.inspire_frames derives
+# them from configs/real/inspire_hand_model.yaml: palm sensor 0.161 m from the wrist, closed reach 0.206, open 0.287).
+# Palm point (configs/sim/grasp.yaml palm_offset_m) stays the hand mount (0.0415, -0.003, 0) so every frame chain is
+# unchanged; the object pocket moves out to the Inspire palm centre.
+frames:
+  pocket_margin_m: 0.0          # extra x past the palm sensor for the object centre
+  palm_surface_margin_m: 0.004  # palm skin outside the palm sensor frame (URDF has meshes only)

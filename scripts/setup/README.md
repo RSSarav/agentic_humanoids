@@ -8,3 +8,4 @@ This README is drafted from each file's own docstring or header comment (`script
 |---|---|
 | `check_doc_paths.py` | Check that every repo path a Markdown guide mentions exists (issues 013/116; launches nothing). |
 | `check_setup.sh` | Clean-setup check (issue 013): verifies an existing setup end to end WITHOUT installing, downloading or |
+| `fetch_inspire_hand.sh` | Download Unitree's G1 + Inspire RH56DFTP URDF and the 60 Inspire hand meshes at a pinned unitree_ros commit into assets/inspire_hand/<commit>/ (sha256-checked; tracking `hand_model: inspire`). |

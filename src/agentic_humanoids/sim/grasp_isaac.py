@@ -162,7 +162,8 @@ class IsaacFingerGraspDriver:
         self._cidx = None
         if contact_sensor is not None:
             names = [str(n) for n in contact_sensor.body_names]
-            links = [f"{side}_hand_{n}_link" for n in fingers.cfg.finger_joints]
+            links = (fingers.contact_links(side) if hasattr(fingers, "contact_links")  # Inspire (sim.inspire_isaac)
+                     else [f"{side}_hand_{n}_link" for n in fingers.cfg.finger_joints])
             self._cidx = [names.index(n) for n in links if n in names]
         self.last_contact_n = 0.0
 

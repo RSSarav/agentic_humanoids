@@ -22,6 +22,9 @@ enable_cameras: false          # Isaac camera sensors (perception RTX capture); 
 hand_model: fixed              # fixed = SONIC's G1 asset (Dex3 fingers fixed, merged into the wrist) | dex3 = the same URDF with
                                #   the 14 finger joints articulated and PD-driven (sim.dex3_hand, configs/sim/dex3_hand.yaml);
                                #   SONIC still commands only the 29 body joints. Needed by the physics grasp (configs/sim/grasp.yaml)
+                               #   | inspire = Inspire RH56DFTP hands grafted on (sim.inspire_hand / inspire_isaac,
+                               #   configs/sim/inspire_hand.yaml; run scripts/setup/fetch_inspire_hand.sh first; NOT yet
+                               #   validated on GPU) | rubber = alias of fixed
 dr:                            # only used when domain_randomization: true
   friction_static: [0.3, 1.6]
   friction_dynamic: [0.3, 1.2]

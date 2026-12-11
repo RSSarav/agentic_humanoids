@@ -18,7 +18,7 @@ Example:
     >>> np.round(press_point([0.37, -0.15, 0.95], 0.0, [0.1, 0.1, 0.1], 1.0, cfg), 3).tolist()
     [0.32, -0.15, 0.97]
     >>> np.round(hand_target([0.32, -0.15, 0.97], cfg), 3).tolist()
-    [0.305, -0.15, 0.97]
+    [0.171, -0.183, 0.97]
 """
 
 from __future__ import annotations
@@ -64,7 +64,7 @@ def hand_target(press_p, cfg: RealConfig) -> np.ndarray:
     Example:
         >>> from agentic_humanoids.real.config import load_real_config
         >>> hand_target([0.3, 0.0, 1.0], load_real_config()).round(3).tolist()
-        [0.285, 0.0, 1.0]
+        [0.151, -0.033, 1.0]
     """
     e = cfg.executor
     off = cfg.gripper.press_contact_offset_m if cfg.gripper.enabled else e.hand_contact_offset_m  # Inspire hand closed
@@ -91,6 +91,8 @@ def aim_point(hand, pelvis_xy, cfg: RealConfig) -> np.ndarray:
     """
     e = cfg.executor
     aim = np.asarray(hand, float) + np.asarray(e.target_bias_m, float)
+    if cfg.export.hand_weight.reach_offset:  # Inspire hand weight: aim off the sag (real.hand_weight; off by default)
+        aim = aim + np.asarray(cfg.export.hand_weight.reach_offset_m, float)
     if e.aim_from_measured_pelvis and pelvis_xy is not None:
         aim[:2] -= np.asarray(pelvis_xy, float)[:2]
     return aim
