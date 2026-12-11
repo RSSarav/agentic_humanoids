@@ -323,13 +323,24 @@ async def run_init_checks(c, link=None, logs=None, close: bool = True) -> int:
         return await sensor_cards_async(c, logs.commands if logs is not None else None)
 
     lidar = (scfg.sensors.get("lidar").real or {}).get("host") if scfg.sensors.get("lidar") else None
+
+    def lidar_card():  # one receive-only Livox read (perception.sensors.livox), posed on the DreamControl stance (noted)
+        from agentic_humanoids.orchestrator.sensor_calls import reading_sensor_call
+        from agentic_humanoids.perception.sensors import SensorSuite
+        from agentic_humanoids.perception.sensors.real import livox_lidar_source
+        from agentic_humanoids.perception.sensors.registry import SensorContext
+
+        suite = SensorSuite(SensorContext(mode="real", real={"lidar": livox_lidar_source(hosts=dict(c.hosts))}))
+        return reading_sensor_call(suite.read("lidar"), "read_lidar", c.run_dir)
+
     async def generation():  # live DreamControl up + warm-up submitted (taskloop.motion.warm); never moves the robot
         from agentic_humanoids.taskloop.motion.warm import warm_generation
 
         return await warm_generation(hosts=dict(c.hosts))
 
     src = CheckSources(lowstate_cards=lowstate_cards, frame=frame, perception_status=HttpPerception(url).describe if url else None,
-                       hand_cards=hand_cards, lidar_host=lidar, generation=None if c.a.dry_run else generation)  # fmt: skip
+                       hand_cards=hand_cards, lidar_host=lidar, generation=None if c.a.dry_run else generation,
+                       lidar_card=None if c.a.dry_run or not lidar else lidar_card)  # fmt: skip
     r = await run_init(c.bringup_ctx(), link, src, close=close, commands=logs.commands if logs is not None else None)
     print(f"ui_run: init {c.name}: " + ", ".join(f"{s['step']} {s['status']}" for s in r["steps"]))
     c.init_steps = r["steps"]

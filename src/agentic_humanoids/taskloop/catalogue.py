@@ -2,8 +2,8 @@
 invented skills). Claude orchestrates; code enforces limits, retries and approvals behind every tool.
 
 Tools: ``plan_graph`` (R1 GaP: the declared subtask graph, statically checked before any motion), ``locate``,
-``explore``, ``dc_motion``, ``ik_correct``, ``hand``, ``walk``, ``ask_user`` (R9 KnowNo), ``done``,
-``report_infeasible``. ``moves_robot`` tools always get an approval card (never auto-approved).
+``explore``, ``dc_motion``, ``ik_correct``, ``hand``, ``walk``, ``lidar`` (read-only walk-corridor summary of the head
+LiDAR, callable any time, not a plan node), ``ask_user`` (R9 KnowNo), ``done``, ``report_infeasible``. ``moves_robot`` tools always get an approval card (never auto-approved).
 
 Example:
     >>> [t["name"] for t in claude_tools()][:4]
@@ -13,7 +13,7 @@ Example:
     >>> validate_tool_call("hand", {"hand": "middle", "action": "grasp"})
     ["hand.hand: 'middle' not in ['left', 'right']"]
     >>> validate_tool_call("run_python", {"code": "..."})
-    ["unknown tool 'run_python' (catalogue: plan_graph, locate, explore, dc_motion, ik_correct, hand, walk, ask_user, done, report_infeasible)"]
+    ["unknown tool 'run_python' (catalogue: plan_graph, locate, explore, dc_motion, ik_correct, hand, walk, lidar, ask_user, done, report_infeasible)"]
 """
 
 from __future__ import annotations
@@ -123,6 +123,12 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
              "Walk in the current robot_base: forward dx_m, left dy_m, turn dyaw_deg (+ left). Generated, approved, streamed.",
              _obj({"dx_m": {"type": "number"}, "dy_m": {"type": "number"}, "dyaw_deg": {"type": "number"}, "reason": _STR},
                   ["dx_m", "dy_m", "dyaw_deg"]), moves_robot=True),
+    ToolSpec("lidar",
+             "Read the head LiDAR (read-only, any time): the walk corridor straight ahead in robot_base - distance to the "
+             "nearest surface and to a table edge (and its top height), obstacles in the corridor, the floor height "
+             "check. Use it before and after walking toward a table: the walk step also reports its LiDAR-measured "
+             "displacement.",
+             _obj({"reason": _STR}, []), plan_node=False),
     ToolSpec("ask_user",
              "Ask the user (ambiguous or low-confidence perception, not found after exploring, repeated failures). "
              "Prefer asking to guessing.",

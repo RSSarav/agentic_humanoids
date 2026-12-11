@@ -29,10 +29,12 @@ sensors:
   lidar:
     kind: lidar
     status: exists
-    calibration_status: {mount_xyz_m: guess, mount_rpy_rad: guess}
-    backend_status: {real: new}   # no Livox SDK2 bridge on the robot network yet
+    calibration_status: {mount_xyz_m: guess, mount_rpy_rad: guess, self_box_m: guess}
+    # real reader exists (sensors.livox, pure-Python UDP) but is NOT yet verified on the robot: the real planner keeps it
+    # off until a live read shows floor_z_m about 0 (then drop this line; the task loop's lidar tool does not use it)
+    backend_status: {real: new}
     device: livox_mid360
-    description: "Read the head LiDAR (Livox MID-360): the nearest obstacle in each direction around the robot (distance in metres, direction in degrees, 0 = straight ahead, + = left, and the obstacle's top height), and the nearest obstacle overall."
+    description: "Read the head LiDAR (Livox MID-360): the nearest obstacle in each direction around the robot (distance in metres, direction in degrees, 0 = straight ahead, + = left, and the obstacle's top height), the nearest obstacle overall, and the walk corridor straight ahead (nearest surface / table edge distance, obstacles)."
     arguments: {}
     rate_hz: 10.0
     thresholds: {ground_z_m: 0.03, max_range_m: 5.0, near_m: 0.35}   # points below ground_z are floor; near_m: "too close" flag
@@ -45,7 +47,33 @@ sensors:
       mount_rpy_rad: [3.141593, 0.0401, 0.0]
       n_azimuth: 180
       elevation_deg: [-7, -2, 3, 8, 13, 18, 23, 28, 33, 38, 43, 48, 52]   # sensor frame, the MID-360's -7..52 deg field
-    real: {driver: livox_sdk2, host: 192.168.123.120}
+    real:
+      driver: livox_udp           # perception.sensors.livox: the Livox SDK2 point-packet format parsed in Python, receive-only
+      host: 192.168.123.120       # the MID-360's address (packets from any other source are ignored)
+      point_port: 56301           # host-side point-data port (Livox SDK2 mid360_config.json; IMU 56401, push 56201)
+      receive_on: auto            # local: bind on this computer | pc2: livox_dump.py over ssh on AH_ROBOT_PC2 | auto: local, then pc2
+      window_s: 0.5               # seconds of packets per read (non-repetitive scan: coverage grows with the window)
+      max_packets: 20000
+      multicast: ""               # a multicast group to join, only if the LiDAR was configured for multicast
+      reuse_port: false           # true shares a port another program bound, but Linux then SPLITS the packets with it
+      drop_noise: true            # drop points tagged high-confidence noise (tag bits 0-1 == 01)
+      # MID-360 pose in torso_link. xyz and pitch: Unitree g1_29dof_with_hand_rev_1_0.urdf mid360_joint (xyz 0.0002835
+      # 0.00003 0.41618, rpy 0 0.0401 0). The URDF has NO roll; the G1 head mounts the sensor upside down, so its raw
+      # points need roll pi (as the sim twin). NOT MEASURED: a live read must show floor_z_m about 0.
+      mount_xyz_m: [0.0003, 0.0, 0.4162]
+      mount_rpy_rad: [3.141593, 0.0401, 0.0]
+      self_box_m: {x: [-0.25, 0.25], y: [-0.30, 0.30], z: [-0.05, 1.75]}   # robot_base box of the robot's own body (dropped)
+      floor_band_m: 0.15          # floor_z_m = median z of points within this band of z = 0 (0.3..3 m away)
+      floor_tol_m: 0.05           # |floor_z_m| above this: the reading notes the transform is suspect
+      corridor:                   # the walk corridor straight ahead (lidar.corridor_ahead), robot_base metres
+        half_width_m: 0.30        # |y| <= this (the G1 is about 0.45 m wide at the shoulders)
+        x_min_m: 0.25             # starts past the self box
+        x_max_m: 4.0
+        ground_z_m: 0.05          # points above this are obstacles
+        z_max_m: 1.8              # points above this are ignored (overhangs above the robot)
+        table_z_m: [0.5, 1.1]     # a table top's height band
+        min_points: 5             # a surface needs this many points (the 5th nearest is reported)
+        bin_m: 0.1                # obstacle clustering along x
   imu:
     kind: imu
     device: body_imu

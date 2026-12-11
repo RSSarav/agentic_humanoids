@@ -51,3 +51,5 @@ robot_io:                     # a real run's robot I/O (taskloop.wiring); dry ru
   hands_command: true         # true: Modbus jaw commands after an always-shown card; false: hand cards send nothing.
                               # Address -> wrist (left .210, right .211) confirmed 2026-12-07, docs/inspire_hands.md section 8
   hand_sensors: true          # Inspire force / angles for the tactile gates (C3 / C4 / C5 / C8), read-only
+  lidar: true                 # head Livox MID-360 (receive-only, library/sensors.yaml lidar.real): the `lidar` tool and
+                              # a walk's LiDAR-measured displacement (distance to the surface ahead, before vs after)

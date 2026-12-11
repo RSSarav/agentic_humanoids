@@ -4,7 +4,12 @@
 * :func:`cast_boxes` - first hit of each ray on a ground plane (z = 0) and yaw-rotated boxes (the scene's objects);
 * :func:`summarise_points` - nearest obstacle per direction sector (robot_base: x forward, y left), the nearest overall
   and a ``front_clear`` flag;
-* :func:`topdown_plot` - an RGB image of the points seen from above (robot at the centre, forward = up).
+* :func:`topdown_plot` - an RGB image of the points seen from above (robot at the centre, forward = up);
+* :func:`torso_pose_rb` / :func:`sensor_to_base` - the real LiDAR's points into ``robot_base`` (torso_link by FK on the
+  measured joints + pelvis IMU roll / pitch, lower sole at z = 0; then the configured mount);
+* :func:`drop_self` / :func:`floor_height` / :func:`corridor_ahead` - the walking summary: the robot's own body removed,
+  the floor height (about 0 when the transform is right), the nearest surface / table edge ahead and the obstacles in
+  the walk corridor in front of the robot.
 
 Example (a 1 m wall straight ahead of a sensor 1 m up):
     >>> import numpy as np
@@ -21,7 +26,8 @@ from typing import Any
 
 import numpy as np
 
-__all__ = ["ray_directions", "cast_boxes", "summarise_points", "topdown_plot", "scene_boxes"]
+__all__ = ["ray_directions", "cast_boxes", "summarise_points", "topdown_plot", "scene_boxes", "rpy_matrix", "torso_pose_rb",
+           "sensor_to_base", "drop_self", "floor_height", "corridor_ahead", "corridor_text"]
 
 
 def ray_directions(n_azimuth: int, elevation_deg: list[float]) -> np.ndarray:
@@ -151,3 +157,159 @@ def topdown_plot(pts_base: np.ndarray, *, px: int = 320, range_m: float = 3.0, g
     for i in range(6):   # robot marker
         img[int(c) - 6 + i, int(c) - i // 2: int(c) + i // 2 + 1] = 0
     return img
+
+
+def rpy_matrix(roll: float, pitch: float, yaw: float) -> np.ndarray:
+    """``Rz(yaw) Ry(pitch) Rx(roll)`` (URDF / the sim twin's mount convention).
+
+    Example:
+        >>> np.round(rpy_matrix(np.pi, 0.0, 0.0) @ [0, 0, 1.0], 6).tolist()      # upside down: sensor z points down
+        [0.0, -0.0, -1.0]
+    """
+    cr, sr, cp, sp, cy, sy = np.cos(roll), np.sin(roll), np.cos(pitch), np.sin(pitch), np.cos(yaw), np.sin(yaw)
+    return (np.array([[cy, -sy, 0], [sy, cy, 0], [0, 0, 1.0]]) @ np.array([[cp, 0, sp], [0, 1.0, 0], [-sp, 0, cp]])
+            @ np.array([[1.0, 0, 0], [0, cr, -sr], [0, sr, cr]]))  # fmt: skip
+
+
+def torso_pose_rb(q29: Any, roll: float = 0.0, pitch: float = 0.0) -> tuple[np.ndarray, np.ndarray]:
+    """``(position (3,), rotation (3, 3))`` of ``torso_link`` in ``robot_base`` from the MEASURED joints and the pelvis
+    IMU roll / pitch (yaw dropped; the lower foot sole at z = 0), by the adapter's G1-29 FK.
+
+    Example (zero pose, level):
+        >>> p, r = torso_pose_rb(np.zeros(29)); [round(float(v), 3) for v in p]
+        [-0.004, 0.0, 0.836]
+    """
+    from agentic_humanoids.adapter import fk
+    from agentic_humanoids.frames import mat_to_quat
+
+    q = np.asarray(q29, np.float64).reshape(1, 29)
+    quat = mat_to_quat(rpy_matrix(float(roll), float(pitch), 0.0))[None]
+    sole = fk.foot_sole_height(q, np.zeros((1, 3)), quat)
+    h = float(-min(sole["left"][0], sole["right"][0]))
+    pos, rot = fk.fk_bodies(q, np.array([[0.0, 0.0, h]]), quat)
+    t = fk.BODY_NAMES.index("torso_link")
+    return pos[0, t], rot[0, t]
+
+
+def sensor_to_base(pts_sensor: Any, torso_pos: Any, torso_rot: Any, mount_xyz: Any, mount_rpy: Any) -> np.ndarray:
+    """LiDAR-frame points (N, 3) -> ``robot_base``: ``torso x mount x p`` (mount = xyz + rpy in ``torso_link``).
+
+    Example (sensor 1 m up, upside down: a point 1 m along the sensor's +z is on the floor):
+        >>> sensor_to_base([[0, 0, 1.0]], [0, 0, 0.5], np.eye(3), [0, 0, 0.5], [np.pi, 0, 0]).round(6).tolist()
+        [[0.0, 0.0, 0.0]]
+    """
+    p = np.asarray(pts_sensor, np.float64).reshape(-1, 3)
+    r = np.asarray(torso_rot, np.float64)
+    rm = rpy_matrix(*(float(v) for v in mount_rpy))
+    origin = np.asarray(torso_pos, np.float64) + r @ np.asarray(mount_xyz, np.float64)
+    return origin + p @ (r @ rm).T
+
+
+def drop_self(pts_rb: Any, box: dict[str, Any]) -> np.ndarray:
+    """Points outside the robot's own body box (``{"x": [lo, hi], "y": [...], "z": [...]}`` in ``robot_base``).
+
+    Example:
+        >>> drop_self(np.array([[0.1, 0, 1.0], [1.0, 0, 0.5]]), {"x": [-0.2, 0.3], "y": [-0.3, 0.3], "z": [0, 1.7]}).tolist()
+        [[1.0, 0.0, 0.5]]
+    """
+    p = np.asarray(pts_rb, np.float64).reshape(-1, 3)
+    inside = np.ones(len(p), bool)
+    for i, k in enumerate("xyz"):
+        lo, hi = box.get(k, (-np.inf, np.inf))
+        inside &= (p[:, i] >= float(lo)) & (p[:, i] <= float(hi))
+    return p[~inside]
+
+
+def floor_height(pts_rb: Any, band_m: float = 0.15, r_min_m: float = 0.3, r_max_m: float = 3.0) -> float | None:
+    """Median z of the points within ``band_m`` of z = 0 at ``r_min_m``..``r_max_m`` horizontal range: about 0 when the
+    transform (mount, joints, IMU) is right; None when no point is near the floor (e.g. a wrong mount roll).
+
+    Example:
+        >>> floor_height(np.array([[1.0, 0, 0.01], [1.5, 0, -0.01], [2.0, 0, 0.02], [1.0, 0, 0.8]]))
+        0.01
+    """
+    p = np.asarray(pts_rb, np.float64).reshape(-1, 3)
+    r = np.hypot(p[:, 0], p[:, 1])
+    sel = (np.abs(p[:, 2]) <= band_m) & (r >= r_min_m) & (r <= r_max_m)
+    return round(float(np.median(p[sel, 2])), 3) if sel.any() else None
+
+
+def _kth(v: np.ndarray, k: int) -> float:
+    k = max(1, min(int(k), len(v)))
+    return float(np.partition(v, k - 1)[k - 1])
+
+
+def corridor_ahead(pts_rb: Any, cfg: dict[str, Any]) -> dict[str, Any]:
+    """Walking summary of the corridor in front of the robot (``robot_base``: x forward, y left, z up from the floor).
+
+    ``cfg`` (``library/sensors.yaml`` ``lidar.real.corridor``): ``half_width_m`` (corridor |y|), ``x_min_m`` /
+    ``x_max_m``, ``ground_z_m`` (points above it are obstacles), ``z_max_m`` (points above are ignored: ceiling /
+    overhangs higher than the robot), ``table_z_m`` ``[lo, hi]`` (a table top's height band), ``min_points`` (a surface
+    needs this many points: the k-th nearest is reported, so single noise points do not count), ``bin_m`` (obstacle
+    clustering along x).
+
+    Returns ``nearest_surface_ahead_m`` (x of the nearest obstacle surface in the corridor, None = clear),
+    ``table_edge_ahead_m`` / ``table_top_z_m`` (nearest points in the table band), ``obstacles`` (up to 3 clusters:
+    ``x_m`` near edge, ``y_m`` [min, max], ``top_z_m``, ``points``), ``n_corridor_points``.
+
+    Example (a 0.75 m table whose edge is 0.6 m ahead, plus floor points):
+        >>> rng = np.random.default_rng(0)
+        >>> top = np.c_[rng.uniform(0.6, 1.2, 400), rng.uniform(-0.4, 0.4, 400), np.full(400, 0.75)]
+        >>> floor = np.c_[rng.uniform(0.3, 3, 400), rng.uniform(-1, 1, 400), np.zeros(400)]
+        >>> c = corridor_ahead(np.r_[top, floor], {"half_width_m": 0.3, "table_z_m": [0.5, 1.1], "min_points": 5})
+        >>> c["nearest_surface_ahead_m"], c["table_edge_ahead_m"], c["table_top_z_m"], len(c["obstacles"])
+        (0.6, 0.6, 0.75, 1)
+    """
+    p = np.asarray(pts_rb, np.float64).reshape(-1, 3)
+    hw, x0, x1 = float(cfg.get("half_width_m", 0.3)), float(cfg.get("x_min_m", 0.1)), float(cfg.get("x_max_m", 4.0))
+    gz, zmax, k = float(cfg.get("ground_z_m", 0.05)), float(cfg.get("z_max_m", 1.8)), int(cfg.get("min_points", 5))
+    tlo, thi = (float(v) for v in cfg.get("table_z_m", (0.5, 1.1)))
+    c = p[(np.abs(p[:, 1]) <= hw) & (p[:, 0] >= x0) & (p[:, 0] <= x1)]
+    ob = c[(c[:, 2] > gz) & (c[:, 2] <= zmax)]
+    out: dict[str, Any] = {"nearest_surface_ahead_m": None, "nearest_surface_top_z_m": None, "table_edge_ahead_m": None,
+                           "table_top_z_m": None, "obstacles": [], "n_corridor_points": int(len(c)),
+                           "corridor": {"half_width_m": hw, "x_m": [x0, x1], "z_m": [gz, zmax]}}  # fmt: skip
+    if len(ob) >= k:
+        xn = _kth(ob[:, 0], k)
+        near = ob[ob[:, 0] <= xn + 0.15]
+        out.update(nearest_surface_ahead_m=round(xn, 3), nearest_surface_top_z_m=round(float(np.percentile(near[:, 2], 95)), 3))
+    tb = ob[(ob[:, 2] >= tlo) & (ob[:, 2] <= thi)]
+    if len(tb) >= k:
+        xe = _kth(tb[:, 0], k)
+        out.update(table_edge_ahead_m=round(xe, 3),
+                   table_top_z_m=round(float(np.percentile(tb[tb[:, 0] <= xe + 0.3, 2], 90)), 3))  # fmt: skip
+    bin_m = float(cfg.get("bin_m", 0.1))
+    if len(ob):
+        b = np.floor((ob[:, 0] - x0) / bin_m).astype(int)
+        occ = np.flatnonzero(np.bincount(b) >= k)
+        groups = np.split(occ, np.flatnonzero(np.diff(occ) > 1) + 1) if len(occ) else []
+        for g in groups[:3]:
+            q = ob[(b >= g[0]) & (b <= g[-1])]
+            out["obstacles"].append({"x_m": round(_kth(q[:, 0], k), 2), "y_m": [round(float(q[:, 1].min()), 2), round(float(q[:, 1].max()), 2)],
+                                     "top_z_m": round(float(np.percentile(q[:, 2], 95)), 2), "points": int(len(q))})  # fmt: skip
+    return out
+
+
+def corridor_text(c: dict[str, Any], floor_z: float | None = None, rate: float | None = None) -> str:
+    """One line for Claude / a step result from :func:`corridor_ahead` (+ floor height, points per second).
+
+    Example:
+        >>> corridor_text({"nearest_surface_ahead_m": 0.6, "nearest_surface_top_z_m": 0.75, "table_edge_ahead_m": 0.6,
+        ...                "table_top_z_m": 0.75, "obstacles": [{}], "corridor": {"half_width_m": 0.3, "x_m": [0.1, 4.0]}}, 0.01)
+        'corridor 0.6 m wide ahead: nearest surface 0.6 m (top 0.75 m); table edge 0.6 m, top 0.75 m; 1 obstacle(s); floor z 0.01 m'
+    """
+    cw = c.get("corridor", {})
+    head = f"corridor {2 * float(cw.get('half_width_m', 0)):g} m wide ahead: "
+    if c.get("nearest_surface_ahead_m") is not None:
+        head += f"nearest surface {c['nearest_surface_ahead_m']} m (top {c['nearest_surface_top_z_m']} m)"
+    else:
+        head += f"clear to {(cw.get('x_m') or [0, '?'])[1]} m"
+    parts = [head]
+    if c.get("table_edge_ahead_m") is not None:
+        parts.append(f"table edge {c['table_edge_ahead_m']} m, top {c['table_top_z_m']} m")
+    parts.append(f"{len(c.get('obstacles') or [])} obstacle(s)")
+    if floor_z is not None:
+        parts.append(f"floor z {floor_z} m")
+    if rate is not None:
+        parts.append(f"{rate:.0f} points/s")
+    return "; ".join(parts)

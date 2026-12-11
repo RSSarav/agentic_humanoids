@@ -183,8 +183,9 @@ class Steps:
     def __init__(self, perceiver: Any, state: Any, generator: Any, executor: Any, hands: Any, monitor: Any = None, *,
                  cfg: TaskloopConfig | None = None, lcfg: LoopConfig | None = None, events: LoopEvents | None = None,
                  gate_log: GateLog | None = None, guard: RetryGuard | None = None, wall: Callable[[], float] = time.time,
-                 task: str = "") -> None:  # fmt: skip
+                 task: str = "", lidar: Any = None) -> None:  # fmt: skip
         self.d = Deps(perceiver, state, generator, executor, hands, monitor)
+        self.lidar = lidar  # taskloop.lidar.LidarCorridor (real runs): a walk's measured displacement; None = not read
         self.cfg, self.lcfg = cfg or TaskloopConfig(), lcfg or LoopConfig()
         self.ev = events or LoopEvents()
         self.gate_log = gate_log or GateLog(Path(tempfile.mkdtemp()) / self.cfg.logging.gate_log)
@@ -649,12 +650,20 @@ class Steps:
             return self._guard_refusal(cid, node.id, gate_id, dec.reason)
         self.tried.setdefault(node.id, []).append(f"walk ({w.dx_m:g}, {w.dy_m:g}, {w.dyaw_deg:g})")
         self.ev.stage(cid, "walk", "approach", "running", f"walk dx {w.dx_m:g} m, dy {w.dy_m:g} m, turn {w.dyaw_deg:g} deg")
+        before = await self.lidar.read() if self.lidar is not None else None
         fail, _, res = await self._run_motion(cid, "walk", node.id, gate_id, spec, f"walk: {spec.text}")
         if fail is not None:
             if fail.gate is not None:
                 self.guard.record(node.id, gate_id, spec.fingerprint(), False, fail.gate.failure_code)
             return fail
-        r = await self.eval_gate(cid, "walk", node, gate_id, args.get("object"), res, f"walked ({w.dx_m:g}, {w.dy_m:g}) m, {w.dyaw_deg:g} deg")
+        done, extra = f"walked ({w.dx_m:g}, {w.dy_m:g}) m, {w.dyaw_deg:g} deg", None
+        if self.lidar is not None:  # LiDAR: distance to the surface ahead before / after = the measured forward displacement
+            from agentic_humanoids.taskloop.lidar import walk_displacement
+
+            extra = walk_displacement(before, await self.lidar.read()) | {"commanded_dx_m": w.dx_m}
+            if extra["measured_dx_m"] is not None:
+                done += f"; LiDAR: {extra['lidar_ref'][:-2].replace('_', ' ')} {extra['before_m']} -> {extra['after_m']} m = moved {extra['measured_dx_m']:g} m"
+        r = await self.eval_gate(cid, "walk", node, gate_id, args.get("object"), res, done, measured_extra=extra)
         self.guard.record(node.id, gate_id, spec.fingerprint(), r.ok, r.gate.failure_code if r.gate else None)
         r.motions += 1
         return r
@@ -773,8 +782,10 @@ class Steps:
         return [float(x) for x in f] if f else None
 
     async def eval_gate(self, cid: str | None, tool: str, node: SubtaskNode, gate_id: str, phrase: str | None,
-                        res: ExecutionResult | None, done_text: str, hand: str | None = None) -> StepResult:  # fmt: skip
-        """Evaluate a postcondition gate after a step (C2 is the reach's own loop).
+                        res: ExecutionResult | None, done_text: str, hand: str | None = None,
+                        measured_extra: dict[str, Any] | None = None) -> StepResult:  # fmt: skip
+        """Evaluate a postcondition gate after a step (C2 is the reach's own loop). ``measured_extra``: more measured
+        numbers for a ``motion_done`` verdict (a walk's LiDAR displacement).
 
         Example:
             >>> import asyncio
@@ -785,7 +796,7 @@ class Steps:
         gt = self.lcfg.gates
         hand = hand or node.inputs.get("hand")
         if gate_id in ("motion_done",):
-            g = self._verdict(cid, gate_id, node.id, True, measured={"completed": True})
+            g = self._verdict(cid, gate_id, node.id, True, measured={"completed": True, **(measured_extra or {})})
             return StepResult(ok=True, text=done_text, gate=g)
         if gate_id in ("C0_target_fresh", "explore_found", "C1_stance", "C7_place"):
             ph = phrase or next(iter(self.targets), None)
