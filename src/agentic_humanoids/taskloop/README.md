@@ -21,6 +21,7 @@ Robot I/O is `async` and goes over the run's one `real.robot_link.RobotLink` ssh
 | `graph.py` | `TaskGraph` / `SubtaskNode` / `RecoveryEdge`, `static_check` |
 | `gates.py` | `Vote`, `GateResult`, `decide`, `FailureExplanation`, `RetryGuard`, `GateLog`, `StepFeedback`, `summarize_history` |
 | `config.py` | `TaskloopConfig` = `configs/taskloop.yaml` (`load_taskloop_config`) |
+| `trace.py` | `emit_plan(em, graph, reason=, accepted=, issues=)` / `emit_stage(em, node_id, attempt, stage, status, numbers=, why=, changed=, approval_id=)`: the `plan_graph` / `plan_stage` events of the UI's Plan panel (`ui/plan_view.py`); no-ops without an emitter, never raise |
 | `fakes.py` | scripted fakes of every Protocol (record calls; no robot, camera, GPU or LLM) |
 | `stubs.py` | live implementations to be written by the tracks; each raises `NotImplementedError` naming what to reuse |
 
@@ -68,6 +69,21 @@ tools = claude_tools()                       # give these to the LLM backend (ag
 g = TaskGraph.model_validate(plan_args)      # the plan_graph tool's arguments
 issues = static_check(g, known_objects=set(), cfg=cfg)   # [] -> accepted; else return the issues to Claude
 ```
+
+## What the loop tells the UI (Plan panel)
+
+The live UI's Plan panel (`ui/plan_view.py`) draws each step of the graph, every attempt of it and the stages of each
+attempt. It reads:
+- `tool_call_start` / `tool_call_result`. Put `node_id` (and, when known, `attempt`) in the tool arguments the loop
+  emits; without it the call is matched to the first unfinished node with that tool and object.
+- `approval_request` / `approval_result`. Put `node_id` / `attempt` in `details`; otherwise the request is attached to
+  the call it belongs to (`call_id`).
+- `<run>/gate_verdicts.jsonl` (`GateLog`).
+- for full detail, the loop calls `trace.emit_plan` after each accepted (or refused) graph and `trace.emit_stage`
+  around each stage. Stage names: `locate`, `explore`, `feasibility`, `generate`, `ik`, `export`, `approval`,
+  `stream`, `hand`, `monitor`, `verify`, `ask`. The numbers the panel words are listed in `trace.py`.
+
+`tests/fixtures/ui/taskloop_plan` shows the exact event shapes.
 
 ## Extending this module
 

@@ -67,6 +67,18 @@ Configuration: `harness` and `skills` blocks of `configs/ui.yaml`. Open it from 
     arrives turns `failed`.
   - Older runs get stages through `scripts/ui/add_stages.py`.
   - Design and the CaP-X comparison: [docs/ui_pipeline_design.md](../ui_pipeline_design.md).
+- **Plan panel** (typed-task runs, `taskloop`; hidden for other runs), above the chat:
+  - the plan graph's steps left to right, and under each step every attempt of it. The newest attempt is open;
+    earlier ones are folded to their failure line.
+  - each attempt says why it was retried (the previous failure code and what changed: `IK correction 6.1 cm`,
+    `regenerate DreamControl, goal shifted 1.6x`, `explore: step back 0.15 m`).
+  - each attempt holds its stages: locate, explore, reachable / stance, DreamControl generate (new / cached / saved),
+    IK correct, export checks, approval, SONIC stream, monitors, verify (palm error in mm + HERO decision).
+  - each stage has a status colour, "uses" chips (click one to highlight) and its gate verdict (deciding sensor,
+    measured vs threshold).
+  - a waiting approval links to its card in the chat; replans appear as a version strip; click a box for its numbers.
+  - the data comes from `ui/plan_view.py`, served by `GET /api/run/<run>/plan` and drawn by `static/plan.js`. The
+    design is adapted from `plan_graph_html.py` on `feat/touch-harness-encoder-offsets` (Shamak Gowda).
 - **"why?"** on each card: the model's text for that turn, its reasoning summary when the provider gives one, and the
   path that handled the call (catalogue entry → executor → motion source → handler → grasp mode). "details" shows the
   raw arguments, result data and metrics.
@@ -127,7 +139,9 @@ The routes are `GET /`, `/static/*`, `/api/run`, `/api/events?resume_from=N`, `/
 `/api/frame/<cam>/<k>` (one run-video frame as JPEG, for a stage), `/api/file/<rel>` (a stage image inside the run
 folder: png / jpg / webp) and the 3D view's `/api/sim3d` (config, robot summary, scene, row count),
 `/api/sim3d/mesh/<id>` (a quantized mesh of the robot model; only drawn meshes, by id) and
-`/api/sim3d/frames?start=K&n=N` (body poses by server-side forward kinematics, object poses, per state row).
+`/api/sim3d/frames?start=K&n=N` (body poses by server-side forward kinematics, object poses, per state row) and
+`/api/run/<run>/plan[?until_seq=N]` (the Plan panel's steps / attempts / stages of a typed-task run folder: name
+checked strictly, folder inside the runs folder, files read in a worker thread and cached by size + mtime).
 The event stream is the WebSocket `/ws?resume_from=N&speed=S`:
 - the server sends `hello`, then one `event` message per event (the `events.jsonl` line, in seq order), then `end`;
 - `resume_from` is the next seq wanted, so a reconnect continues with no gap and no repeat;
@@ -163,3 +177,7 @@ injected:
 - `sort3_out_of_reach`: one `out_of_reach` place, then re-perceive and a retry that succeeds. Text from a templated
   test-double policy, not a model.
 - `sort3_claude_replay`: the recorded live Claude run, with the model's own text.
+
+`tests/fixtures/ui/taskloop_plan` (Plan panel) is written by `tests/unit/test_plan_view.py::build_demo` through the
+strict emitter and `GateLog`. Its numbers are hand-set: no robot, no model. It contains an explore after a not-found,
+an IK-corrected reach, a replan to v2 and a rejected approval.

@@ -114,6 +114,7 @@ if (typeof document !== "undefined") (function planPanel() {
           if (a.feedback) h += `<div class="pv-fb">${esc(a.feedback)}</div>`;
           (a.stages || []).forEach((t, ti) => { h += (ti ? `<div class="pv-vl"></div>` : "") + card(t, "", "g:" + tk + ":" + ti, "", stageExtra(t)); });
           if (!(a.stages || []).length) h += `<div class="pv-s">no stages recorded</div>`;
+          if (a.failure) h += `<div class="pv-why ${a.status === "warn" ? "w" : ""}">✗ ${esc(a.failure)}</div>`;
         }
         h += `</div>`;
       });

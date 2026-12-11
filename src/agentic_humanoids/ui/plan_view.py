@@ -163,7 +163,7 @@ def _union(lists: list[list[dict[str, str]]]) -> list[dict[str, str]]:
 
 
 def _mm(m: float) -> str:
-    return f"{m * 1000:.0f} mm"
+    return f"{m * 1000:.1f} mm" if abs(m) < 0.01 else f"{m * 1000:.0f} mm"
 
 
 def _inputs_line(inputs: dict[str, Any]) -> str:
@@ -231,7 +231,10 @@ def _auto_sub(key: str, n: dict[str, Any]) -> str:
     elif key == "monitor":
         if n.get("monitor") and _num(n.get("value")) is not None:
             th = _num(n.get("threshold"))
-            p.append(f"{n['monitor']} {n['value']:g}" + (f" > {th:g}" if th is not None else "") + " · soft stop")
+            if th is not None and n["value"] > th:
+                p.append(f"{n['monitor']} {n['value']:g} > {th:g} · soft stop")
+            else:
+                p.append(f"{n['monitor']} {n['value']:g}" + (f" (limit {th:g})" if th is not None else ""))
     elif key == "locate":
         if n.get("phrase"):
             p.append(str(n["phrase"]))

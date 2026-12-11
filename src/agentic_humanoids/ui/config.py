@@ -269,7 +269,7 @@ class PlanConfig(AHModel):
 
     Example:
         >>> PlanConfig().max_events, PlanConfig().refresh_ms
-        20000 400
+        (20000, 400)
     """
 
     max_events: int = Field(default=20000, ge=1)  # plan-relevant events kept per run (newest; graphs always)

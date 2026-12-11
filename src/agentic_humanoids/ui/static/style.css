@@ -222,7 +222,7 @@ table.nums td { padding: 1px 0; word-break: break-word; }
 #plan-panel .d-running { background: var(--pv-run); animation: pv-pulse 1.2s ease-in-out infinite; }
 #plan-panel .d-pending { background: var(--pv-pend); animation: pv-pulse 1.2s ease-in-out infinite; }
 #plan-panel .pv-comp { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-bottom: 10px; font-size: 12px; color: var(--pv-mute); }
-#plan-panel .pv-row { display: flex; align-items: flex-start; overflow-x: auto; padding-bottom: 10px; }
+#plan-panel .pv-row { display: flex; align-items: flex-start; overflow: auto; max-height: 62vh; padding-bottom: 10px; }
 #plan-panel .pv-col { display: flex; flex-direction: column; align-items: stretch; width: 240px; flex: none; }
 #plan-panel .pv-col.dropped { opacity: .6; }
 #plan-panel .pv-arrow { flex: none; width: 30px; margin-top: 22px; text-align: center; color: var(--pv-mute); font-size: 18px; }
@@ -249,6 +249,8 @@ table.nums td { padding: 1px 0; word-break: break-word; }
 #plan-panel .pv-ath { display: flex; gap: 6px; align-items: baseline; font-size: 12px; color: var(--pv-mute); cursor: pointer; padding: 1px 2px 4px; }
 #plan-panel .pv-att:not(.open) .pv-ath { padding-bottom: 1px; }
 #plan-panel .pv-fb { font-size: 12px; color: var(--pv-ink); background: var(--pv-bg); border-radius: 5px; padding: 3px 6px; margin-bottom: 5px; }
+#plan-panel .pv-why { font-size: 12px; color: var(--pv-fail); margin-top: 5px; padding: 0 2px; word-break: break-word; }
+#plan-panel .pv-why.w { color: var(--pv-warn); }
 #plan-panel .pv-x { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 5px; align-items: center; }
 #plan-panel .pv-gate { font-size: 11px; font-family: ui-monospace, Menlo, monospace; padding: 1px 6px; border-radius: 4px; border: 1px solid var(--pv-line); color: var(--pv-mute); }
 #plan-panel .pv-gate.ok { color: var(--pv-ok); border-color: var(--pv-ok); }

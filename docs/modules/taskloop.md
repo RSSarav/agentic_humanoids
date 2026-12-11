@@ -9,6 +9,9 @@ SONIC.
 - Code, interfaces, research patterns (R1-R13) and decision rules:
   [`src/agentic_humanoids/taskloop/README.md`](../../src/agentic_humanoids/taskloop/README.md).
 - Settings: [`configs/taskloop.yaml`](../../configs/taskloop.yaml).
+- The live UI's Plan panel draws every step, retry and stage of a run. The loop feeds it with
+  `taskloop.trace.emit_plan` / `emit_stage` (`plan_graph` / `plan_stage` events) and `gate_verdicts.jsonl`; see
+  "What the loop tells the UI" in the module README.
 
 Example:
 ```python
