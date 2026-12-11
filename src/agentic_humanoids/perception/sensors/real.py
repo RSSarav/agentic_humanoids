@@ -7,8 +7,9 @@ Sources live in ``SensorContext.real`` (injected, so every reader is unit-tested
   from unitree_sdk2 ``rt/lowstate`` with :func:`unitree_lowstate_source` (needs ``unitree_sdk2py``; not run here);
 * ``secondary_imu`` - ``() -> dict`` ``quat`` (wxyz), ``gyro`` (the torso IMU, ``rt/secondary_imu``); without it the
   torso orientation comes from the pelvis IMU + waist joint FK (noted);
-* ``lidar`` - ``() -> (N, 3)`` points in robot_base (the Livox MID-360 at ``sensors.lidar.real.host``; no SDK bridge
-  in this repo yet: inject one);
+* ``lidar`` - ``() -> (N, 3)`` points in robot_base, or ``() -> dict`` (``points_rb`` + ``points_per_s``, ``route``,
+  ``pose_source``, ``notes``) from :func:`livox_lidar_source` (the head Livox MID-360's UDP point packets, parsed in
+  pure Python by ``sensors.livox``; ``real_sensor_context(lidar=True)`` builds it);
 * ``camera`` - ``() -> PerceptionFrame``: the live D435i stream of PC2 (:func:`rs_stream_source`, host in config) or a capture;
 * ``hands`` - ``{"left": InspireHand, "right": InspireHand}`` (``real.gripper``; :func:`inspire_hands` builds them
   from ``configs/real/g1_real.yaml`` ``gripper:``). ``FORCE_ACT`` has the 6 finger actuators, no palm: palm is None.
@@ -44,7 +45,7 @@ from agentic_humanoids.perception.sensors.sim import (FINGERS, _force_reading, _
                                                       palms_base)  # fmt: skip
 
 __all__ = ["unitree_lowstate_source", "unitree_secondary_imu_source", "capture_sources", "real_sensor_context", "rs_stream_source", "read_rs_stream",
-           "inspire_hands", "INSPIRE_FINGER_ORDER", "SensorNotConnected"]
+           "inspire_hands", "INSPIRE_FINGER_ORDER", "SensorNotConnected", "livox_lidar_source", "lidar_points_rb"]
 
 #: ``FORCE_ACT`` / ``ANGLE_ACT`` register order of real.gripper (little, ring, middle, index, thumb bend, thumb rotation)
 INSPIRE_FINGER_ORDER = ("little", "ring", "middle", "index", "thumb", "thumb_rotation")
@@ -215,12 +216,84 @@ def capture_sources(cap: Any, cfg: Any = None) -> dict[str, Any]:
     return {"lowstate": lowstate, "camera": lambda: frame_from_capture(cap, rc)}
 
 
+def lidar_points_rb(pts_sensor: Any, real_cfg: dict[str, Any], state: dict[str, Any] | None) -> tuple[np.ndarray, str]:
+    """LiDAR-frame points -> ``robot_base`` with the ``lidar.real`` mount, the robot's own body removed. ``state``:
+    ``{"q", "imu_quat" | "imu_rpy"}`` measured (lowstate); None = the DreamControl stance, level IMU (said in the
+    returned pose source).
+
+    Example (zero joints, level; sensor-frame +z points down on the upside-down, 2.3 deg pitched mount):
+        >>> c = {"mount_xyz_m": [0.0003, 0.0, 0.4162], "mount_rpy_rad": [3.141593, 0.0401, 0.0]}
+        >>> p, how = lidar_points_rb([[2.0, 0.0, 1.25]], c, {"q": np.zeros(29), "imu_rpy": [0, 0, 0]})
+        >>> [round(float(v), 2) + 0.0 for v in p[0]], how
+        ([1.94, 0.0, -0.08], 'rt/lowstate')
+    """
+    from agentic_humanoids.perception.sensors.lidar import drop_self, sensor_to_base, torso_pose_rb
+
+    if state:
+        if state.get("imu_rpy") is not None:
+            roll, pitch = float(state["imu_rpy"][0]), float(state["imu_rpy"][1])
+        else:  # ZYX roll / pitch of the pelvis IMU quaternion (wxyz)
+            m = _quat_mat(state.get("imu_quat", state.get("imu_quat_wxyz")))
+            roll, pitch = float(np.arctan2(m[2, 1], m[2, 2])), float(-np.arcsin(np.clip(m[2, 0], -1.0, 1.0)))
+        q, how = np.asarray(state["q"], np.float64), "rt/lowstate"
+    else:
+        from agentic_humanoids.real.capture import dc_stance_q29
+
+        q, roll, pitch, how = dc_stance_q29(), 0.0, 0.0, "assumed DreamControl stance, level IMU (lowstate not connected)"
+    pos, rot = torso_pose_rb(q, roll, pitch)
+    pts = sensor_to_base(pts_sensor, pos, rot, real_cfg.get("mount_xyz_m", [0.0, 0.0, 0.4]), real_cfg.get("mount_rpy_rad", [0.0, 0.0, 0.0]))
+    box = real_cfg.get("self_box_m")
+    return (drop_self(pts, box) if box else pts), how
+
+
+def livox_lidar_source(real_cfg: dict[str, Any] | None = None, hosts: dict[str, str] | None = None, lowstate: Any = None,
+                       capture: Any = None) -> Any:  # fmt: skip
+    """``() -> dict`` for ``SensorContext.real["lidar"]``: one :class:`~agentic_humanoids.perception.sensors.livox.LivoxSource`
+    capture (``library/sensors.yaml`` ``lidar.real``; hosts from ``configs/real/hosts.env``), into ``robot_base`` by
+    :func:`lidar_points_rb` with the ``lowstate`` source's joints + IMU at that moment. ``capture``: an injected
+    ``() -> LidarCapture`` (tests). Receive-only toward the LiDAR.
+
+    Example (injected capture: a wall 1.5 m ahead):
+        >>> from agentic_humanoids.perception.sensors.livox import LidarCapture
+        >>> wall = np.c_[np.full(50, 1.5), np.linspace(-0.2, 0.2, 50), np.full(50, 0.6)]
+        >>> cap = lambda: LidarCapture(wall, 1, 0.5, "local")
+        >>> d = livox_lidar_source({"mount_xyz_m": [0, 0, 0], "mount_rpy_rad": [0, 0, 0]}, capture=cap)()
+        >>> d["points_rb"].shape, d["points_per_s"], d["route"]
+        ((50, 3), 100.0, 'local')
+    """
+    from agentic_humanoids.perception.sensors.livox import LivoxSource, LivoxUnavailable
+
+    if real_cfg is None:
+        from agentic_humanoids.perception.sensors.config import default_sensors_config
+
+        real_cfg = dict(default_sensors_config().sensors["lidar"].real)
+    if capture is None:
+        if hosts is None:
+            from agentic_humanoids.real.config import load_hosts
+
+            hosts = load_hosts()
+        capture = LivoxSource(real_cfg, hosts)
+
+    def read() -> dict[str, Any]:
+        try:
+            cap = capture()
+        except LivoxUnavailable as e:
+            raise SensorNotConnected(str(e)) from e
+        state = lowstate() if lowstate is not None else None
+        pts, how = lidar_points_rb(cap.points, real_cfg, state)
+        return {"points_rb": pts, "points_per_s": cap.points_per_s, "packets": cap.packets, "route": cap.route,
+                "window_s": cap.window_s, "pose_source": how, "notes": list(cap.notes)}  # fmt: skip
+
+    return read
+
+
 def real_sensor_context(capture: Any = None, *, iface: str | None = None, hands: Any = None, cfg: Any = None,
-                        extra: dict[str, Any] | None = None, camera_stream: bool = True) -> SensorContext:  # fmt: skip
+                        extra: dict[str, Any] | None = None, camera_stream: bool = True, lidar: bool = False) -> SensorContext:  # fmt: skip
     """A ``mode="real"`` context: a capture's lowstate + camera (no capture: the live D435i stream,
     :func:`rs_stream_source`, unless ``camera_stream=False``), live DDS (``iface``: rt/lowstate + rt/secondary_imu,
     replacing the capture's lowstate), the Inspire hands (``hands=True``: :func:`inspire_hands`, or a dict of
-    ``InspireHand``), plus ``extra`` sources (e.g. ``lidar``). Modbus sockets open only on a read.
+    ``InspireHand``), the head LiDAR (``lidar=True``: :func:`livox_lidar_source`), plus ``extra`` sources. Modbus
+    sockets open, and LiDAR packets are received, only on a read.
 
     Example:
         >>> from agentic_humanoids.real.capture import synthetic_capture
@@ -242,6 +315,8 @@ def real_sensor_context(capture: Any = None, *, iface: str | None = None, hands:
         real["hands"] = inspire_hands()
     elif hands:
         real["hands"] = hands
+    if lidar:  # the head Livox MID-360 (receive-only UDP, sensors.livox), posed with the lowstate source when there is one
+        real["lidar"] = livox_lidar_source(lowstate=real.get("lowstate"))
     return SensorContext(mode="real", real=real | dict(extra or {}))
 
 
@@ -345,21 +420,38 @@ def hand_angles(ctx: SensorContext, spec: SensorSpec, hand: str | None = None) -
 
 @register("lidar", "real")
 def lidar(ctx: SensorContext, spec: SensorSpec) -> SensorReading:
-    """Livox MID-360 points (robot_base) from the injected source, summarised like the twin."""
-    from agentic_humanoids.perception.sensors.lidar import summarise_points, topdown_plot
+    """Livox MID-360 points (robot_base) from the source (:func:`livox_lidar_source` or injected): the twin's sector
+    summary + the walk corridor ahead (``lidar.corridor_ahead``), floor height and points per second."""
+    from agentic_humanoids.perception.sensors.lidar import corridor_ahead, corridor_text, floor_height, summarise_points, topdown_plot
 
     if ctx.real.get("lidar") is None:
-        raise SensorNotConnected(f"Livox MID-360 ({spec.real.get('host')}) not connected: no Livox SDK2 bridge in this "
-                                 "repo yet; inject SensorContext.real['lidar'] = () -> (N, 3) robot_base points")
-    pts = np.asarray(ctx.real["lidar"](), np.float64).reshape(-1, 3)
+        raise SensorNotConnected(f"Livox MID-360 ({spec.real.get('host')}) not connected: build the context with "
+                                 "real_sensor_context(lidar=True) or inject SensorContext.real['lidar']")
+    raw = ctx.real["lidar"]()
+    meta: dict[str, Any] = raw if isinstance(raw, dict) else {}
+    pts = np.asarray(meta.get("points_rb", raw), np.float64).reshape(-1, 3)
     th = spec.thresholds
-    s = summarise_points(pts, sectors=spec.sectors, ground_z=th.get("ground_z_m", 0.03), near_m=th.get("near_m", 0.35),
-                         max_range=float(th.get("max_range_m", 5.0)))  # fmt: skip
+    gz = th.get("ground_z_m", 0.03)
+    s = summarise_points(pts, sectors=spec.sectors, ground_z=gz, near_m=th.get("near_m", 0.35), max_range=float(th.get("max_range_m", 5.0)))
+    corr = corridor_ahead(pts, dict(spec.real.get("corridor") or {}))
+    fz = floor_height(pts, float(spec.real.get("floor_band_m", 0.15)))
+    rate = meta.get("points_per_s")
+    notes = list(meta.get("notes") or [])
+    if meta.get("pose_source", "rt/lowstate") != "rt/lowstate":
+        notes.append(f"pose: {meta['pose_source']}")
+    tol = float(spec.real.get("floor_tol_m", 0.05))
+    if fz is None or abs(fz) > tol:
+        notes.append(f"floor z {fz} m (expected about 0 within {tol:g} m): check the mount in library/sensors.yaml lidar.real")
+    s |= {"corridor": corr, "floor_z_m": fz, "points_per_s": rate, "route": meta.get("route"), "pose_source": meta.get("pose_source")}
     n = s["nearest"]
-    img = topdown_plot(pts, px=int(spec.plot.get("px", 320)), range_m=float(spec.plot.get("range_m", 3.0)))
+    img = topdown_plot(pts, px=int(spec.plot.get("px", 320)), range_m=float(spec.plot.get("range_m", 3.0)), ground_z=gz)
+    near = "no obstacle in range" if n is None else f"nearest obstacle {n['distance_m']} m at {n['direction_deg']} deg"
     return SensorReading(sensor="lidar", kind=spec.kind, device=spec.device, mode="real", data=s, images={"topdown": img},
-                         summary="no obstacle in range" if n is None else f"nearest obstacle {n['distance_m']} m at {n['direction_deg']} deg",
-                         values={"nearest": n, "front_clear": s["front_clear"]})  # fmt: skip
+                         summary=f"{near}; {corridor_text(corr, fz, rate)}", notes=notes,
+                         values={"nearest": n, "front_clear": s["front_clear"], "points": s["n_points"], "points_per_s": rate,
+                                 "floor_z_m": fz, "nearest_surface_ahead_m": corr["nearest_surface_ahead_m"],
+                                 "table_edge_ahead_m": corr["table_edge_ahead_m"], "table_top_z_m": corr["table_top_z_m"],
+                                 "corridor_obstacles": corr["obstacles"], "route": meta.get("route")})  # fmt: skip
 
 
 @register("camera", "real")

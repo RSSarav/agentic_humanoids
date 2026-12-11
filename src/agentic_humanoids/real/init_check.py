@@ -173,6 +173,8 @@ class CheckSources:
     ``lowstate_cards``: async, the IMU + joint ``sensor_call`` fields (one ``capture-lowstate``). ``frame``: blocking,
     one rs_stream RGB-D frame dict or None. ``perception_status``: blocking, the UI server's perception status (None:
     no server). ``hand_cards``: blocking, hand ``sensor_call`` fields (None: no hands). ``lidar_host``: LiDAR address.
+    ``lidar_card``: blocking, one LiDAR reading's ``sensor_call`` fields (receive-only; its point count joins the
+    network check when the LiDAR answers ping; a failed read is reported there, never fails the check).
 
     ``generation``: async, live DreamControl up + warm-up submitted (``taskloop.motion.warm``); None: skipped.
 
@@ -185,6 +187,7 @@ class CheckSources:
     hand_cards: Callable[[], list[dict[str, Any]]] | None = None
     lidar_host: str | None = None
     generation: Callable[[], Awaitable[tuple[str, str, dict[str, Any]]]] | None = None
+    lidar_card: Callable[[], dict[str, Any]] | None = None
 
 
 async def run_init(ctx: BringupContext, link: RobotLink | None, src: CheckSources, *, close: bool = True,
@@ -215,8 +218,18 @@ async def run_init(ctx: BringupContext, link: RobotLink | None, src: CheckSource
         card(cid, sensor_call_fields("init_network", "robot_network", "network", backend="ping", values=rows,
                                      summary=", ".join(f"{n} {'ok' if r['reachable'] else 'NO REPLY'}" for n, r in rows.items())))  # fmt: skip
         bad = [n for n, r in rows.items() if not r["reachable"]]
-        return ("failed" if bad else "ok"), (f"no reply from {', '.join(bad)}" if bad else f"all {len(rows)} hosts reply"), \
-            {"hosts_ok": len(rows) - len(bad), "hosts": len(rows)}
+        nums: dict[str, Any] = {"hosts_ok": len(rows) - len(bad), "hosts": len(rows)}
+        lid = ""
+        if src.lidar_card is not None and rows.get("lidar", {}).get("reachable"):
+            lc = await in_daemon_thread(src.lidar_card)
+            card(cid, lc)
+            v = lc.get("values") or {}
+            if lc.get("status") == "failed":
+                lid = f"; lidar points NOT received: {str(lc.get('summary', ''))[:160]}"
+            else:
+                nums |= {"lidar_points": v.get("points"), "lidar_points_per_s": v.get("points_per_s")}
+                lid = f"; lidar {v.get('points')} points ({v.get('points_per_s')} /s via {v.get('route')}), floor z {v.get('floor_z_m')} m"
+        return ("failed" if bad else "ok"), (f"no reply from {', '.join(bad)}" if bad else f"all {len(rows)} hosts reply") + lid, nums
 
     async def head_camera(cid: str) -> tuple[str, str, dict[str, Any]]:
         if dry:

@@ -18,6 +18,8 @@ run gets, the user-question card, and the no-stream executor of dry runs.
     is monitored (``motion.SonicMonitor``), only when streaming; else :class:`NoStreamExecutor`;
   - hands ``taskloop.hands.InspireHandActuator`` only when streaming AND ``robot_io.hands_command`` (on by default;
     mapping confirmed 2026-12-07); else :class:`NoStreamHandActuator` with the reason on its card;
+  - LiDAR ``taskloop.lidar.LidarCorridor`` (head MID-360, receive-only, posed with the state reader) on real runs
+    with ``robot_io.lidar``: the ``lidar`` tool + a walk's measured displacement; None in a dry run;
   - Claude = :class:`~agentic_humanoids.taskloop.brain.ClaudeBrain` (``configs/llm.yaml``).
   Long-lived parts (the lowstate stream) are closed by :func:`aclose` at the run's end.
 
@@ -214,8 +216,8 @@ def live_components(w: WiringContext, backend: Any = None) -> dict[str, Any]:
     Example:
         >>> from agentic_humanoids.taskloop.motion.backends import InprocBackend
         >>> c = live_components(WiringContext(em=None, approval=None, run_dir=Path("."), stream=False), backend=InprocBackend())
-        >>> sorted(c), type(c["perceiver"]).__name__, c["monitor"]
-        (['generator', 'monitor', 'perceiver', 'state', 'state_how', 'tracker'], 'LivePerceiver', None)
+        >>> sorted(c), type(c["perceiver"]).__name__, c["monitor"], c["lidar"]
+        (['generator', 'lidar', 'monitor', 'perceiver', 'state', 'state_how', 'tracker'], 'LivePerceiver', None, None)
     """
     from agentic_humanoids.taskloop.motion.export import PoseTracker
     from agentic_humanoids.taskloop.motion.generator import DreamControlGenerator
@@ -240,7 +242,13 @@ def live_components(w: WiringContext, backend: Any = None) -> dict[str, Any]:
     generator = DreamControlGenerator(w.cfg, tracker=tracker, hosts=dict(w.hosts) or None, out_dir=w.run_dir / "motions",
                                       run_tag=None, **({"backend": backend} if backend is not None else {}))  # fmt: skip
     monitor = SonicMonitor(state, w.cfg) if w.stream else None
-    return {"perceiver": perceiver, "state": state, "state_how": how, "generator": generator, "monitor": monitor, "tracker": tracker}
+    lidar = None
+    if not w.dry_run and w.link is not None and _loop_cfg(w).robot_io.lidar:  # receive-only; a read failure is a failed tool result
+        from agentic_humanoids.taskloop.lidar import LidarCorridor
+
+        lidar = LidarCorridor(hosts=dict(w.hosts) or None, state=state)
+    return {"perceiver": perceiver, "state": state, "state_how": how, "generator": generator, "monitor": monitor, "tracker": tracker,
+            "lidar": lidar}  # fmt: skip
 
 
 def make_brain() -> ClaudeBrain:
@@ -277,7 +285,7 @@ def build_deps(w: WiringContext, backend: Any = None) -> LoopDeps:
         why = "dry run" if w.dry_run else "not streaming (--execute is not stream)"
         executor, hands = NoStreamExecutor(w.approval, why), NoStreamHandActuator(w.approval, why)
     return LoopDeps(perceiver=c["perceiver"], state=c["state"], generator=c["generator"], executor=executor, hands=hands,
-                    asker=UiUserAsker(w.approval), brain=make_brain(), monitor=c["monitor"])  # fmt: skip
+                    asker=UiUserAsker(w.approval), brain=make_brain(), monitor=c["monitor"], lidar=c.get("lidar"))  # fmt: skip
 
 
 async def aclose(w: WiringContext) -> None:

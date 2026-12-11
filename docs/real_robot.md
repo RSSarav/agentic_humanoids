@@ -226,7 +226,8 @@ Then open http://localhost:8200 (another machine: `ssh -N -L 8200:localhost:8200
 * **Mode switch + init (header)**: **Mode: DRY RUN / REAL ROBOT** switches the next runs and the camera panel
   between the dry run and the robot. Switching to the robot (and **Re-init**) runs a read-only checklist in the chat
   (`real.init_check`), one PASS / FAIL / SKIPPED card per step: (1) ping the motion PC, PC2, the hands
-  (`configs/real/hosts.env`) and the LiDAR (`library/sensors.yaml`); (2) head camera: if `rs_stream_server.py` is
+  (`configs/real/hosts.env`) and the LiDAR (`library/sensors.yaml`; when it answers, one receive-only read adds its
+  point count, points/s and floor height, `perception.sensors.livox`); (2) head camera: if `rs_stream_server.py` is
   not listening on `AH_ROBOT_RS_HOST:AH_ROBOT_RS_PORT`, start it on PC2 over ssh (`AH_ROBOT_PC2`, key auth;
   `setsid nohup python3 rs_stream_server.py ... &` in `AH_ROBOT_RS_DIR`), then show one frame; (3) one
   `g1_task.sh capture-lowstate` -> IMU + joint cards; (4) Inspire hand angles + forces (Modbus reads only);

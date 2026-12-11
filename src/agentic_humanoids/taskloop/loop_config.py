@@ -136,6 +136,7 @@ class RobotIoCfg(AHModel):
     ``capture`` (one ssh ``capture-lowstate`` per read, seconds each: perception only, monitors then report stale
     state). ``hands_command``: True = ``taskloop.hands.InspireHandActuator`` (address -> wrist mapping confirmed on the robot
     2026-12-07); False = hand cards send nothing. ``hand_sensors``: read Inspire force / angles for the tactile gates.
+    ``lidar``: the head LiDAR (``taskloop.lidar``): the read-only ``lidar`` tool + a walk's measured displacement.
 
     Example:
         >>> RobotIoCfg().lowstate, RobotIoCfg().hands_command
@@ -148,6 +149,7 @@ class RobotIoCfg(AHModel):
     first_sample_timeout_s: float = Field(default=15.0, gt=0.0)
     hands_command: bool = True
     hand_sensors: bool = True
+    lidar: bool = True
 
 
 class LoopConfig(AHModel):

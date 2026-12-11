@@ -96,6 +96,7 @@ class LoopDeps:
     asker: Any
     brain: Brain
     monitor: Any = None
+    lidar: Any = None  # taskloop.lidar.LidarCorridor: the read-only ``lidar`` tool + walk displacement (None: not offered)
 
 
 class LoopOutcome(AHModel):
@@ -136,7 +137,7 @@ class TaskLoop:
         self.gate_log = GateLog(self.run_dir / self.cfg.logging.gate_log)
         self.guard = RetryGuard(self.cfg, clock=clock)
         self.steps = Steps(deps.perceiver, deps.state, deps.generator, deps.executor, deps.hands, deps.monitor, cfg=self.cfg,
-                           lcfg=self.lcfg, events=self.ev, gate_log=self.gate_log, guard=self.guard, wall=wall)  # fmt: skip
+                           lcfg=self.lcfg, events=self.ev, gate_log=self.gate_log, guard=self.guard, wall=wall, lidar=deps.lidar)  # fmt: skip
         self.graph: TaskGraph | None = None
         self.status: dict[str, str] = {}
         self.history: list[StepFeedback] = []
@@ -202,9 +203,10 @@ class TaskLoop:
     def _allowed(self, node: SubtaskNode | None) -> list[str]:
         if self.forced is not None:
             return list(self.forced[0])
+        sense = ["lidar"] if self.d.lidar is not None else []  # read-only sensing, any time (not during an escalation)
         if self.graph is None:
-            return list(_ALWAYS)
-        return ([node.tool] if node is not None else ["done"]) + [t for t in _ALWAYS if node is None or t != node.tool]
+            return list(_ALWAYS) + sense
+        return ([node.tool] if node is not None else ["done"]) + [t for t in _ALWAYS if node is None or t != node.tool] + sense
 
     # ------------------------------------------------------------------ Claude
     def _graph_text(self) -> str:
@@ -278,6 +280,8 @@ class TaskLoop:
             return self._invalid(f"{name} refused: {self.forced[1]}; allowed now: {', '.join(self.forced[0])}")
         if name == "plan_graph":
             return await self._plan(call)
+        if name == "lidar":
+            return await self._lidar(call)
         if name in ("ask_user", "report_infeasible"):
             issues = validate_tool_call(name, call.args)
             if issues:
@@ -348,6 +352,19 @@ class TaskLoop:
         self.ev.tool_result(cid, self.turn, "plan_graph", True, txt, data={"graph": graph.model_dump(mode="json")})
         self._feedback("plan", "plan_graph", True, txt)
         self.invalid = 0
+        return None
+
+    async def _lidar(self, call: ToolCall) -> LoopOutcome | None:
+        issues = validate_tool_call("lidar", call.args)
+        if issues:
+            return self._invalid("; ".join(issues))
+        if self.d.lidar is None:
+            return self._invalid("lidar refused: no LiDAR in this run (dry run, or robot_io.lidar false)")
+        self.invalid = 0
+        cid = self.ev.tool_start(self.turn, "lidar", call.args)
+        r = await self.d.lidar.read()
+        self.ev.tool_result(cid, self.turn, "lidar", bool(r["ok"]), r["text"], r.get("error_code"))
+        self._feedback("lidar", "lidar", bool(r["ok"]), "LiDAR: " + r["text"])
         return None
 
     async def _ask_user(self, call: ToolCall) -> LoopOutcome | None:
