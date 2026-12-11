@@ -58,24 +58,43 @@ SOURCE = "rt/lowstate"
 def closing_to_radians(closing6: Any, cfg: Any = None) -> list[float] | None:
     """Inspire finger closing (6 values 0..1 in register order little, ring, middle, index, thumb bend, thumb rotation;
     ``perception.sensors`` ``hand_angles``: closing = 1 - register / 1000) -> 6 actuated joint radians
-    (``sim.inspire_hand.registers_to_radians``). None when a value is missing / not finite.
+    (``sim.inspire_hand.registers_to_radians``). A missing / non-finite value takes the open preset's register
+    (``open_registers``; the real ``hand_angles`` sensor never reports the thumb ROTATION, so that one always does);
+    None when the input is not 6 values or none of them is finite.
 
     Example:
         >>> closing_to_radians([0, 0, 0, 0, 0, 1])                 # open fingers, thumb rotation register 0 (opposed)
         [0.0, 0.0, 0.0, 0.0, 0.0, 1.1641]
-        >>> closing_to_radians([1, 1, 1, 1, 0.5, 1])[:5], closing_to_radians([0, 0, None, 0, 0, 0])
-        ([1.4381, 1.4381, 1.4381, 1.4381, 0.2932], None)
+        >>> closing_to_radians([1, 1, 1, 1, 0.5, None])            # thumb rotation not read: the open preset (opposed)
+        [1.4381, 1.4381, 1.4381, 1.4381, 0.2932, 1.1641]
+        >>> closing_to_radians([None] * 6), closing_to_radians([0.1] * 5)
+        (None, None)
     """
     from agentic_humanoids.sim.inspire_hand import InspireHandConfig, registers_to_radians
 
+    c = _closing_array(closing6)
+    if c is None or not np.any(np.isfinite(c)):
+        return None
+    hc = cfg or InspireHandConfig.from_yaml()
+    regs = np.where(np.isfinite(c), 1000.0 * (1.0 - np.clip(np.nan_to_num(c), 0.0, 1.0)), np.asarray(hc.open_registers, float))
+    return [round(float(v), 4) for v in registers_to_radians(regs, hc)]
+
+
+def _closing_array(closing6: Any) -> np.ndarray | None:
+    """6 floats (None / non-numbers -> nan), or None when the input is not 6 values."""
     try:
-        c = np.asarray([float(v) for v in closing6], float)
-    except (TypeError, ValueError):
+        vals = list(closing6)
+    except TypeError:
         return None
-    if c.shape != (6,) or not np.all(np.isfinite(c)):
+    if len(vals) != 6:
         return None
-    regs = 1000.0 * (1.0 - np.clip(c, 0.0, 1.0))
-    return [round(float(v), 4) for v in registers_to_radians(regs, cfg or InspireHandConfig.from_yaml())]
+    out = []
+    for v in vals:
+        try:
+            out.append(float(v))
+        except (TypeError, ValueError):
+            out.append(float("nan"))
+    return np.asarray(out, float)
 
 
 def _qmul(a: np.ndarray, b: np.ndarray) -> np.ndarray:
@@ -137,6 +156,7 @@ class MeasuredStateWriter:
         self.sampler = StateSampler(run_dir, hz=self.hz)
         self.odo = LegOdometry()
         self.hand_q: dict[str, list[float]] = {}
+        self._unread: dict[str, list[str]] = {}
         self.n_rows = 0
         self.n_errors = 0
         self._t0: float | None = None
@@ -145,20 +165,30 @@ class MeasuredStateWriter:
 
     def set_hands(self, reading: dict[str, Any] | None) -> None:
         """Remember a finger-angle reading (``{"angles": {hand: [6 closing 0..1]}}``, the task loop's
-        ``hands_from_suite`` format); a hand whose values are incomplete keeps its previous angles.
+        ``hands_from_suite`` format); a hand with no usable value keeps its previous angles, a missing value (the
+        thumb rotation, never reported by the real sensor) takes the open preset and is named in ``hand_src``.
 
         Example: see the module docstring.
         """
         if not self.keep_hands or not isinstance(reading, dict):
             return
+        from agentic_humanoids.sim.inspire_hand import REGISTERS
+
         for side, vals in (reading.get("angles") or {}).items():
             rad = closing_to_radians(vals)
             if side in ("left", "right") and rad is not None:
                 self.hand_q[side] = rad
+                c = _closing_array(vals)
+                self._unread[side] = [r for r, v in zip(REGISTERS, c) if not np.isfinite(v)]
 
     def _hand_src(self) -> str:
-        parts = [f"{s}: " + ("Inspire angle read" if s in self.hand_q else "no reading (drawn open)") for s in ("right", "left")]
-        return "; ".join(parts)
+        def one(s: str) -> str:
+            if s not in self.hand_q:
+                return f"{s}: no reading (drawn open)"
+            miss = self._unread.get(s) or []
+            return f"{s}: Inspire angle read" + (f" ({', '.join(miss)} not read: open preset)" if miss else "")
+
+        return "; ".join(one(s) for s in ("right", "left"))
 
     def step(self) -> bool:
         """Write one row if the stream has a sample newer than the last one written; returns True when it did.

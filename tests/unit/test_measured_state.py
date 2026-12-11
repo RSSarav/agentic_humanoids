@@ -48,12 +48,18 @@ def test_writer_skips_repeats_and_keeps_the_last_finger_reading(tmp_path):
     s = {"q": dc_stance_q29().tolist(), "imu_quat_wxyz": [1.0, 0, 0, 0], "tick": 10}
     w = MeasuredStateWriter(tmp_path, lambda: s, hz=10.0, monotonic=iter([5.0, 5.1, 5.2, 5.3]).__next__)
     assert w.step() and not w.step()
-    w.set_hands({"angles": {"left": [1, 1, 1, 1, 0.5, 1], "right": [0.2, None, 0, 0, 0, 1]}})   # right incomplete: ignored
+    # the real sensor's shape: thumb rotation never read (nan); right ring missing too
+    w.set_hands({"angles": {"left": [1, 1, 1, 1, 0.5, float("nan")], "right": [0.5, None, 0, 0, 0, 1]}})
+    w.set_hands({"angles": {"right": [None] * 6}})               # nothing usable: the right hand keeps its angles
     s = {**s, "tick": 11}
     assert w.step()
     rows = [json.loads(x) for x in (tmp_path / "state.jsonl").read_text().splitlines()]
     assert [r["t_sim"] for r in rows] == [0.0, pytest.approx(0.1)] and rows[0]["hand_q"] is None
-    assert rows[1]["hand_q"] == {"left": pytest.approx([1.4381, 1.4381, 1.4381, 1.4381, 0.2932, 1.1641], abs=1e-4)}
+    assert rows[0]["hand_src"] == "right: no reading (drawn open); left: no reading (drawn open)"
+    assert rows[1]["hand_q"]["left"] == pytest.approx([1.4381, 1.4381, 1.4381, 1.4381, 0.2932, 1.1641], abs=1e-4)
+    assert rows[1]["hand_q"]["right"] == pytest.approx([0.719, 0.0, 0.0, 0.0, 0.0, 1.1641], abs=1e-3)
+    assert rows[1]["hand_src"] == ("right: Inspire angle read (ring not read: open preset); "
+                                   "left: Inspire angle read (thumb_rot not read: open preset)")
     assert rows[1]["tick"] == 11 and rows[1]["source"] == "rt/lowstate" and len(rows[1]["q"]) == 29
     w2 = MeasuredStateWriter(tmp_path / "x", lambda: s, hands=False)
     w2.set_hands({"angles": {"left": [1] * 6}})
