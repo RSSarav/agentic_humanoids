@@ -290,13 +290,28 @@ def test_events_are_schema_valid_against_the_golden():
 fastapi = pytest.importorskip("fastapi")
 
 
-def _client(run: Path):
+def _client(run: Path, live: bool = False):
     from fastapi.testclient import TestClient
 
     from agentic_humanoids.ui.config import load_ui_config
     from agentic_humanoids.ui.server import create_app
 
-    return TestClient(create_app(run, load_ui_config(["replay.speed=0"])))
+    return TestClient(create_app(run, load_ui_config(["replay.speed=0"]), live=live))
+
+
+def test_plan_route_follows_a_live_run_as_it_grows(tmp_path):
+    d = tmp_path / "taskloop_plan"
+    d.mkdir()
+    lines = (FIX / "events.jsonl").read_text().splitlines(keepends=True)
+    cut = next(i for i, x in enumerate(lines) if '"approval_id": "a2"' in x)
+    (d / "events.jsonl").write_text("".join(lines[:cut]))
+    c = _client(d, live=True)
+    v = c.get("/api/run/taskloop_plan/plan").json()
+    assert v["steps"][1]["id"] == "reach" and v["steps"][1]["status"] == "running" and v["n_gate_verdicts"] == 0
+    (d / "events.jsonl").write_text("".join(lines))
+    shutil.copy(FIX / "gate_verdicts.jsonl", d / "gate_verdicts.jsonl")
+    v = c.get("/api/run/taskloop_plan/plan").json()
+    assert v["graph_version"] == 2 and v["n_gate_verdicts"] == 4 and v["final"]["status"] == "stopped"
 
 
 def test_plan_route_serves_the_fixture_and_replays_until_a_seq():
