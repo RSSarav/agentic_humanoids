@@ -281,8 +281,8 @@ Then open http://localhost:8200 (another machine: `ssh -N -L 8200:localhost:8200
 * **Questions about the scene** ("can you see the bottle?", "where is the cup?", "what is on the table?"): Claude
   looks at the current head-camera frame and calls perception **primitives** on it, one per turn, until it answers
   (`real.ask`; the tools are skill-library entries, texts / arguments / defaults in `library/perception.yaml`, see
-  `library/README.md`): `detect(phrase)` (OWLv2 or Grounding DINO boxes + scores), `segment(det_id)` (SAM 2.1 mask
-  from the box), `deproject(mask_id)` (3D point from the D435i's aligned depth, camera frame: x right, y down, z
+  `library/README.md`): `detect(phrase)` (OWLv2 or Grounding DINO boxes + scores), `segment(det_id | box)` (SAM 2.1 mask
+  from the detection's box, or from a given `[x0, y0, x1, y1]` box), `deproject(mask_id)` (3D point from the D435i's aligned depth, camera frame: x right, y down, z
   forward), `colour_of(mask_id)`, and `locate(phrase, method, depth_source)` (the four composed; after a failed call
   Claude may retry with `method` `colour` or `detect_segment` and `depth_source` `mono`). Each call is a card with the frame, its boxes / masks / 3D labels and scores; then Claude's answer,
   then IMU + joint cards (`real.ask.sensor_cards`). A question moves nothing: no approval, no plan, no sim gate.

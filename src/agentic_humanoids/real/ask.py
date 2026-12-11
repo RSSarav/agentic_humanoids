@@ -9,7 +9,8 @@ real backends of ``real.library_backends``, which wrap :class:`Primitives`; noth
 
 * ``detect(phrase, max_n)`` - open-vocabulary boxes + scores (OWLv2 / Grounding DINO; ``configs/perception.yaml``
   ``learned``) -> det ids;
-* ``segment(det_id)`` - SAM 2.1 mask prompted with the box (inner box when SAM returns a fragment) -> mask id;
+* ``segment(det_id | box)`` - SAM 2.1 mask prompted with the detection's box, or with a given ``[x0, y0, x1, y1]``
+  box (e.g. Claude's own box: ``taskloop.perceive.vlm_locate``) (inner box when SAM returns a fragment) -> mask id;
 * ``deproject(mask_id)`` - 3D point from the D435i's aligned depth (camera frame), distance, valid-depth fraction;
 * ``colour_of(mask_id)`` - dominant colour name of the mask;
 * ``locate(phrase, max_n, method, depth_source)`` - the composition of the four; on a retry Claude may switch
@@ -262,8 +263,35 @@ class Primitives:
             out.append({k: v for k, v in self.dets[did].items() if k != "_mask"})
         return {"phrase": phrase, "n": len(out), "detections": out, "detector": getattr(g, "name", type(g).__name__)}
 
-    def segment(self, det_id: str, min_mask_box_frac: float | None = None) -> dict[str, Any]:
-        """Mask of one detection (a SAM mask under ``min_mask_box_frac`` of its box -> the inner box)."""
+    def segment(self, det_id: str | None = None, min_mask_box_frac: float | None = None, box: Any = None) -> dict[str, Any]:
+        """Mask of one detection (a SAM mask under ``min_mask_box_frac`` of its box -> the inner box). ``box``
+        ``[x0, y0, x1, y1]`` (pixels) instead of ``det_id``: a box prompt from elsewhere (e.g. Claude's box,
+        ``taskloop.perceive.vlm_locate``), clipped to the image and kept as detection ``b<k>`` (score None).
+
+        Example:
+            >>> p = Primitives(synthetic_rgbd(), grounder_for("hsv"), {})
+            >>> s = p.segment(box=[60, 44, 100, 76]); s["det_id"], s["area_px"], s["method"]
+            ('b1', 320, 'inner box (no SAM)')
+            >>> p.segment(box=[5, 5, 5, 9])["error"], p.segment()["error"]
+            ('box [5, 5, 5, 9] is empty or not [x0, y0, x1, y1] pixels', 'give det_id or box')
+        """
+        if det_id is None and box is None:
+            return {"error": "give det_id or box"}
+        if det_id is None:
+            h, w = self.rgb.shape[:2]
+            try:
+                b = [float(v) for v in box]
+                ok = len(b) == 4
+                if ok:
+                    b = [min(max(b[0], 0.0), w), min(max(b[1], 0.0), h), min(max(b[2], 0.0), w), min(max(b[3], 0.0), h)]
+                    ok = b[2] - b[0] >= 1 and b[3] - b[1] >= 1
+            except (TypeError, ValueError):
+                ok = False
+            if not ok:
+                return {"error": f"box {box} is empty or not [x0, y0, x1, y1] pixels"}
+            det_id = f"b{sum(k.startswith('b') for k in self.dets) + 1}"
+            self.dets[det_id] = {"det_id": det_id, "phrase": "(box prompt)", "label": "box prompt", "box": [round(v, 1) for v in b],
+                                 "score": None, "_mask": None}  # fmt: skip
         d = self.dets.get(det_id)
         if d is None:
             return {"error": f"unknown det_id {det_id} (known: {', '.join(self.dets) or 'none: call detect first'})"}

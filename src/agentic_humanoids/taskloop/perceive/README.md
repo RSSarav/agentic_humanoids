@@ -22,6 +22,7 @@ the fakes.
 | `kinematics.py` | `BaseKinematics`: pelvis from the IMU roll / pitch + leg FK (soles at z = 0), head camera = torso FK x D435 mount (`hse_mount_override`, 47.6 deg), palm = wrist yaw link x Inspire `palm_centre_m` |
 | `state.py` | `LowstateReader` (StateReader); sources `capture_lowstate_source` (read-only `g1_task.sh capture-lowstate`), `npz_lowstate_source`, `hands_from_suite` (sensors registry) |
 | `locate.py` | `LivePerceiver` (Perceiver): `locate_rb`, `hypotheses`, `visual_diff`; `measure_object` (extents + centre), `frame_time` |
+| `vlm_locate.py` | `ClaudeBoxLocator` (locate method `claude`: Claude's own box on the frame, strict JSON `VLM_BOX_SCHEMA`, labelled pixel grid), `parse_box_reply` (code checks / scales the box, label -> score), `box_iou` |
 | `hypotheses.py` | `ClaudeHypothesisRanker` (LLM backend: image on the first look, text after), `parse_hypotheses` (code enforces the move bounds) |
 | `verify.py` | `check_target` (C0 + KnowNo), `check_stance` (C1), `PalmVerifier` (C2 HERO), `explain` (R6), `ambiguity_question` (R9) |
 | `explore.py` | `ExploreSession` (levels 0-4, caps, approval cards via the Executor), `handle_explore_tool` (Claude's `explore` call), `ExploreOutcome` |
@@ -70,7 +71,13 @@ the 5-95 % spans (height ~1.5 cm short), not noise. A state 0.3 rad off in waist
 ## Explore (object not found)
 
 0. Retry the current view: lower threshold (`retry_score_scale`), then `retry_methods` (colour). This needs no
-   motion and no Claude.
+   motion. Last, the VLM fallback (`claude` in `retry_methods`, `perception.vlm_fallback`; run by `taskloop.steps`
+   with the C0 check, skipped inside `ExploreSession`): ONE Claude call for a box (`vlm_locate.py`) -> SAM with that
+   box -> the same robot_base path. Its score is Claude's label (`vlm_locate.scores`: certain 0.6 / likely 0.3 /
+   unsure 0.1), so `unsure` asks the user; IoU with the detector's best box on the same frame below
+   `perception.vlm_disagree_iou` also asks (`evidence.vlm_disagree`). A perception server without the box prompt
+   (`segment(box=...)`, added with this method) gets the inner `vlm_locate.local_inner_crop` of the box as the mask,
+   deprojected here.
 1. Claude ranks likely locations from the view: the image on the first look, then text history plus visual diffs.
    Moves outside the bounds are dropped by code.
 2. One small move toward the best hypothesis, of any size within the caps: back / forward, sidestep, turn by any

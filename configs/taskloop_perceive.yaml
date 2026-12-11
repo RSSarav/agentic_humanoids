@@ -57,6 +57,21 @@ hypotheses:                   # explore step 1: Claude ranks likely locations
   max_history_steps: 6        # last steps given to Claude as text
   image_max_side_px: 640      # the first look's image is downscaled to this
 
+vlm_locate:                   # locate method=claude (taskloop/perceive/vlm_locate.py): Claude draws a box on the head-camera
+                              # frame when the detector cannot find the object; the box prompts SAM (segment box=...), then
+                              # the same depth / workspace / extents path as a detection. When to use it:
+                              # configs/taskloop.yaml perception.vlm_fallback / vlm_disagree_iou, explore.retry_methods
+  scores:                     # Claude's own confidence label -> the candidate score C0 compares with perception.min_confidence
+    certain: 0.6              # (0.15): certain / likely pass; unsure stays below it, so C0 asks the user (KnowNo)
+    likely: 0.3
+    unsure: 0.1
+  timeout_s: 60.0             # one Claude call; past it the locate is NotFound (never an exception)
+  image_max_side_px: 1024     # the frame sent is downscaled to this (the box is scaled back to camera pixels)
+  grid_px: 80                 # labelled pixel grid drawn on the sent image every this many pixels (box accuracy); 0 = off
+  min_box_px: 4.0             # a box narrower or shorter than this (camera pixels) is refused
+  local_inner_crop: 0.6       # the perception service cannot segment a box (older server): the inner fraction of
+                              # Claude's box is the mask, deprojected here from the same frame's depth
+
 visual_diff:                  # R10: text diff of two frames instead of a second image in Claude's context
   downsample: 4               # pixel stride of the change measure
   pixel_change: 25            # grey-level change (0-255) that counts a pixel as changed

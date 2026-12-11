@@ -24,7 +24,7 @@ from agentic_humanoids.common.runs import repo_root
 from agentic_humanoids.schemas.base import AHModel
 
 __all__ = ["PerceiveConfig", "CameraCfg", "FrameCfg", "StateCfg", "LocateCfg", "ExtentsCfg", "VerifyCfg", "HypothesesCfg",
-           "VisualDiffCfg", "ExploreTextsCfg", "load_perceive_config", "DEFAULT_PATH"]  # fmt: skip
+           "VlmLocateCfg", "VisualDiffCfg", "ExploreTextsCfg", "load_perceive_config", "DEFAULT_PATH"]  # fmt: skip
 
 DEFAULT_PATH = "configs/taskloop_perceive.yaml"
 
@@ -143,6 +143,30 @@ class HypothesesCfg(AHModel):
     image_max_side_px: int = Field(default=640, ge=64)
 
 
+class VlmLocateCfg(AHModel):
+    """``vlm_locate``: Claude's own box on the head-camera frame (``locate`` method ``claude``,
+    :mod:`.vlm_locate`): the confidence score per self-rated label (C0 / KnowNo compares it with
+    ``perception.min_confidence``), the call's timeout, the image sent and its coordinate grid.
+
+    Example:
+        >>> c = VlmLocateCfg(); c.scores["unsure"], c.timeout_s, c.grid_px
+        (0.1, 60.0, 80)
+    """
+
+    scores: dict[str, float] = Field(default_factory=lambda: {"certain": 0.6, "likely": 0.3, "unsure": 0.1})
+    timeout_s: float = Field(default=60.0, gt=0.0)
+    image_max_side_px: int = Field(default=1024, ge=64)
+    grid_px: int = Field(default=80, ge=0)
+    min_box_px: float = Field(default=4.0, ge=1.0)
+    local_inner_crop: float = Field(default=0.6, gt=0.0, le=1.0)
+
+    @model_validator(mode="after")
+    def _labels(self) -> VlmLocateCfg:
+        if set(self.scores) != {"certain", "likely", "unsure"} or any(not 0.0 <= v <= 1.0 for v in self.scores.values()):
+            raise ValueError(f"vlm_locate.scores needs certain / likely / unsure in [0, 1], got {self.scores}")
+        return self
+
+
 class VisualDiffCfg(AHModel):
     """``visual_diff`` (R10): change measure and frame memory.
 
@@ -208,6 +232,7 @@ class PerceiveConfig(AHModel):
     extents: ExtentsCfg = Field(default_factory=ExtentsCfg)
     verify: VerifyCfg = Field(default_factory=VerifyCfg)
     hypotheses: HypothesesCfg = Field(default_factory=HypothesesCfg)
+    vlm_locate: VlmLocateCfg = Field(default_factory=VlmLocateCfg)
     visual_diff: VisualDiffCfg = Field(default_factory=VisualDiffCfg)
     explore: ExploreTextsCfg = Field(default_factory=ExploreTextsCfg)
 

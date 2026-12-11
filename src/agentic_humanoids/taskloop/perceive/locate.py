@@ -1,8 +1,9 @@
 """The task loop's :class:`~agentic_humanoids.taskloop.interfaces.Perceiver` on the live head camera, in ``robot_base``.
 
 :meth:`LivePerceiver.locate_rb` = the skill library's perception primitives (``real.ask`` service:
-``detect`` -> ``segment`` -> ``deproject``, or ``locate(method=colour)`` for the colour retry; nothing object-specific,
-no HSV box detector of the old press pipeline) on ONE fresh frame, then:
+``detect`` -> ``segment`` -> ``deproject``, or ``locate(method=colour)`` for the colour retry, or Claude's own box
+(``method=claude``, :mod:`.vlm_locate`) -> ``segment(box=...)`` -> ``deproject``; nothing object-specific, no HSV box
+detector of the old press pipeline) on ONE fresh frame, then:
 
 1. **Freshness**: the frame's arrival time (``received``, else its ``stamp`` string, else ``frame.unknown_time``) must be
    within ``perception.max_age_s`` of now; a stale frame is refused (:class:`NotFound`, never an answer from an old frame).
@@ -168,13 +169,16 @@ class LivePerceiver:
     ``service``: ``real.ask`` ``PerceptionService`` / ``LocalPerception`` / ``HttpPerception`` (the UI server's loaded
     models): ``snapshot() -> (frame_id, rgbd)``, ``call(frame_id, tool, args, overrides)``. ``state``: a StateReader.
     ``ranker``: :class:`.hypotheses.ClaudeHypothesisRanker` (or any object with ``rank``); None -> no hypotheses.
+    ``vlm``: :class:`.vlm_locate.ClaudeBoxLocator` for ``method="claude"``; None -> that method is a NotFound.
 
     Example: see the module docstring.
     """
 
     def __init__(self, service: Any, state: Any, cfg: TaskloopConfig | None = None, pcfg: PerceiveConfig | None = None,
-                 ranker: Any = None, clock: Callable[[], float] = time.time, run_dir: str | Path | None = None) -> None:  # fmt: skip
+                 ranker: Any = None, clock: Callable[[], float] = time.time, run_dir: str | Path | None = None,
+                 vlm: Any = None) -> None:  # fmt: skip
         self.service, self.state, self.ranker, self.clock = service, state, ranker, clock
+        self.vlm = vlm  # .vlm_locate.ClaudeBoxLocator (or any object with locate(rgb, phrase)); None: no method claude
         self.run_dir = Path(run_dir) if run_dir else None  # the located frame is saved under it (chat picture)
         self.cfg, self.pcfg = cfg or TaskloopConfig(), pcfg or PerceiveConfig()
         c = self.pcfg.camera
@@ -252,6 +256,55 @@ class LivePerceiver:
                              **{k: p.get(k) for k in ("xyz_cam_m", "distance_m", "depth_valid_frac")}})  # fmt: skip
         return rows, ""
 
+    async def _claude_rows(self, fid: str, rgbd: dict[str, Any], phrase: str) -> tuple[list[dict[str, Any]], str, dict[str, Any]]:
+        """``method="claude"``: ONE Claude call for a box (:mod:`.vlm_locate`, within ``vlm_locate.timeout_s``), the
+        detector's boxes on the same frame for comparison (``detect`` at ``perception.vlm_compare_min_score``; no
+        segment), then ``segment(box=...)`` -> ``deproject`` on Claude's box. A service that refuses the box prompt
+        (an older perception server) -> the inner ``vlm_locate.local_inner_crop`` of the box is the mask, deprojected
+        here from the frame's own depth. Returns (rows, error, info for the evidence: Claude's reply + ``owl`` boxes)."""
+        import asyncio
+
+        from agentic_humanoids.real.robot_link import in_daemon_thread
+
+        vc = self.pcfg.vlm_locate
+        try:
+            res = await asyncio.wait_for(in_daemon_thread(self.vlm.locate, rgbd["rgb"], phrase), timeout=vc.timeout_s)
+        except asyncio.TimeoutError:
+            return [], f"Claude box: no reply within {vc.timeout_s:g} s (vlm_locate.timeout_s)", {"error": "timeout"}
+        except Exception as e:  # noqa: BLE001 - a NotFound with the reason, never an exception
+            return [], f"Claude box failed: {type(e).__name__}: {e}"[:200], {"error": f"{type(e).__name__}: {e}"[:200]}
+        info: dict[str, Any] = {k: res.get(k) for k in ("visible", "box", "point", "confidence", "score", "reason", "latency_s",
+                                                         "model", "error")}  # fmt: skip
+        det = await self._call(fid, "detect", {"phrase": phrase, "max_n": self.pcfg.locate.max_n},
+                               {"min_score": round(self.cfg.perception.vlm_compare_min_score, 4)})  # fmt: skip
+        info["owl"] = [{"box": [float(v) for v in d["box"]], "score": round(float(d.get("score") or 0.0), 3)}
+                       for d in det.get("detections", []) if isinstance(d.get("box"), (list, tuple))]  # fmt: skip
+        if res.get("error"):
+            return [], f"Claude box: {res['error']}"[:200], info
+        if not res.get("visible") or res.get("box") is None:
+            return [], f"Claude: not visible ({res.get('reason') or 'no reason given'})"[:300], info
+        box = info["box"] = [float(v) for v in res["box"]]
+        if info.get("point") is not None:
+            info["point"] = [float(v) for v in info["point"]]
+        s = await self._call(fid, "segment", {"box": box})
+        mask = None if "error" in s else (s.get("_masks") or {}).get(s.get("mask_id"))
+        if mask is not None:
+            p = await self._call(fid, "deproject", {"mask_id": s["mask_id"]})
+            how = str(s.get("method", "SAM"))
+        else:
+            from agentic_humanoids.perception.backends.sensing import box_inner_mask
+            from agentic_humanoids.real.ask import measure
+
+            mask = np.asarray(box_inner_mask(np.asarray(rgbd["depth_m"]).shape[:2], box, vc.local_inner_crop), bool)
+            p = await in_daemon_thread(measure, rgbd, mask, self.pcfg.extents.mad_k)
+            how = f"inner box, local ({str(s.get('error', 'no mask'))[:80]})"
+        info["mask_method"] = how
+        row = {"det_id": "claude", "box": box, "score": float(res.get("score") or 0.0), "_mask": mask, "source": "claude",
+               **{k: p.get(k) for k in ("xyz_cam_m", "distance_m", "depth_valid_frac")}}  # fmt: skip
+        if "error" in p:
+            row["_error"] = f"deproject: {p['error']}"
+        return [row], "", info
+
     def _candidate(self, row: dict[str, Any], rgbd: dict[str, Any], kin: BaseKinematics) -> tuple[dict[str, Any] | None, str]:
         lc = self.pcfg.locate
         sc = float(row.get("score", 0.0))
@@ -276,18 +329,40 @@ class LivePerceiver:
     # ------------------------------------------------------------------------------------------- Perceiver
     async def locate_rb(self, phrase: str, method: str | None = None, depth_source: str | None = None,
                         min_score: float | None = None) -> TargetObs | NotFound:  # fmt: skip
-        """Locate ``phrase`` on one fresh frame, in ``robot_base`` (module docstring). ``method``: ``detect`` (default)
-        or ``colour``; ``min_score``: the acceptance threshold (default ``perception.min_confidence``; explore step 0
-        lowers it).
+        """Locate ``phrase`` on one fresh frame, in ``robot_base`` (module docstring). ``method``: ``detect`` (default),
+        ``colour``, or ``claude`` (Claude's own box -> SAM -> the same 3D path; :meth:`_claude_rows`; its score is the
+        ``vlm_locate.scores`` value of Claude's label and is returned even below the threshold, so the C0 gate asks the
+        user on ``unsure``; the detector's boxes on the same frame and their IoU with Claude's box go into
+        ``evidence``: ``vlm_iou``, ``vlm_disagree`` when below ``perception.vlm_disagree_iou``); ``min_score``: the
+        acceptance threshold (default ``perception.min_confidence``; explore step 0 lowers it).
 
-        Example: see the module docstring.
+        Example (Claude's box on the synthetic frame of the module docstring; a scripted Claude):
+            >>> import asyncio
+            >>> from agentic_humanoids.real.ask import LocalPerception, grounder_for
+            >>> from agentic_humanoids.taskloop.perceive.state import LowstateReader
+            >>> from agentic_humanoids.taskloop.perceive.synthetic import Box, render_rgbd, table_scene
+            >>> scene = table_scene([Box(lo=(0.41, -0.14, 0.75), hi=(0.49, -0.06, 0.87))])
+            >>> f = render_rgbd(BaseKinematics(np.zeros(29), (0, 0, 0)), scene, stamp=99.8)
+            >>> ys, xs = np.nonzero((f["rgb"][..., 0] == 200) & (f["rgb"][..., 1] == 30))
+            >>> class C:
+            ...     def locate(self, rgb, phrase):
+            ...         return {"visible": True, "box": [xs.min(), ys.min(), xs.max() + 1, ys.max() + 1], "confidence": "likely",
+            ...                 "score": 0.3, "reason": "red box on the table"}
+            >>> p = LivePerceiver(LocalPerception(lambda: f, grounder_for("hsv")),
+            ...                   LowstateReader(lambda: {"q": np.zeros(29), "imu_rpy": [0, 0, 0], "stamp": 100.0}), clock=lambda: 100.0, vlm=C())
+            >>> t = asyncio.run(p.locate_rb("red box", method="claude")); t.method, t.confidence, [round(v, 1) for v in t.point_rb]
+            ('claude(box)+segment+deproject', 0.3, [0.5, -0.1, 0.8])
+            >>> t.evidence["claude"]["reason"], t.evidence["vlm_iou"], t.evidence["vlm_disagree"]
+            ('red box on the table', 1.0, False)
         """
         from agentic_humanoids.real.robot_link import in_daemon_thread
 
         m = method or "detect"
         tried = [f"{m}{'' if min_score is None else f'@{min_score:g}'}"]
-        if m not in ("detect", "auto", "colour"):
-            return NotFound(phrase=phrase, reason=f"unknown method {m!r} (detect | colour)", tried=tried)
+        if m not in ("detect", "auto", "colour", "claude"):
+            return NotFound(phrase=phrase, reason=f"unknown method {m!r} (detect | colour | claude)", tried=tried)
+        if m == "claude" and self.vlm is None:
+            return NotFound(phrase=phrase, reason="method claude: no Claude box locator configured (no LLM backend)", tried=tried)
         if depth_source not in _DEPTH_SOURCES:
             return NotFound(phrase=phrase, reason=f"unknown depth_source {depth_source!r} (head_rgbd)", tried=tried)
         fid, rgbd = await in_daemon_thread(self.service.snapshot)
@@ -321,8 +396,12 @@ class LivePerceiver:
         kin = await in_daemon_thread(self._kin, s)
         self._remember(fid, rgbd, t, s, kin)
         accept = float(min_score if min_score is not None else self.cfg.perception.min_confidence)
-        rows, err = await self._rows(fid, phrase, "colour" if m == "colour" else "detect", min(accept, self.pcfg.locate.candidate_min_score))
-        if err:
+        info: dict[str, Any] = {}
+        if m == "claude":
+            rows, err, info = await self._claude_rows(fid, rgbd, phrase)
+        else:
+            rows, err = await self._rows(fid, phrase, "colour" if m == "colour" else "detect", min(accept, self.pcfg.locate.candidate_min_score))
+        if err and m != "claude":
             self.frames[fid].located[phrase] = "error"
             return NotFound(phrase=phrase, reason=f"perception error: {err}"[:200], tried=tried, frame_id=fid)
         cands, rejected, dets = [], [], []
@@ -331,16 +410,39 @@ class LivePerceiver:
             (cands.append(c) if c else rejected.append(why))
             if isinstance(row.get("box"), (list, tuple)) and len(row["box"]) == 4:  # every box, kept or why not (chat)
                 dets.append({"box": [float(v) for v in row["box"]], "score": round(float(row.get("score", 0)), 3),
-                             "kept": c is not None, "why": "" if c else why})  # fmt: skip
+                             "kept": c is not None, "why": "" if c else why, **({"source": row["source"]} if row.get("source") else {})})  # fmt: skip
         shown: dict[str, Any] = {"detections": dets[:8], "threshold": accept}
+        if m == "claude":  # Claude's box first, then the detector's boxes on the same frame (compared, not used)
+            owl = info.pop("owl", [])
+            shown["detections"] = dets[:1] + [{"box": o["box"], "score": o["score"], "kept": False, "why": "detector box (compared, not used)",
+                                               "source": "detector"} for o in owl[:7]]  # fmt: skip
+            shown["claude"] = {k: v for k, v in info.items() if v is not None}
+            if info.get("box") is not None:
+                rival = max((o for o in owl if o["score"] >= self.cfg.perception.vlm_compare_min_score), key=lambda o: o["score"], default=None)
+                if rival is not None:
+                    from agentic_humanoids.taskloop.perceive.vlm_locate import box_iou
+
+                    iou = box_iou(info["box"], rival["box"])
+                    shown |= {"vlm_iou": iou, "detector_box": rival["box"], "detector_score": rival["score"],
+                              "vlm_disagree": iou < self.cfg.perception.vlm_disagree_iou}  # fmt: skip
+                else:
+                    shown |= {"vlm_iou": None, "vlm_disagree": False}
+            if info.get("point") is not None:
+                shown["uv"] = info["point"]
         img = await in_daemon_thread(self._save_frame, fid, rgbd)
         if img:
             shown["image"] = img
+        if err:  # method claude: not visible / no reply / bad box
+            self.frames[fid].located[phrase] = "not found (claude)"
+            return NotFound(phrase=phrase, reason=err[:300], tried=tried, frame_id=fid, evidence=shown,
+                            best_score=max((o["score"] for o in shown["detections"]), default=None))  # fmt: skip
         kept: list[dict[str, Any]] = []
         for c in cands:
             if all(math.dist(c["point_rb"], k["point_rb"]) > self.pcfg.locate.merge_radius_m for k in kept):
                 kept.append(c)
         best_any = max((float(r.get("score", 0)) for r in rows), default=None)
+        if m == "claude":
+            accept = 0.0  # Claude's label score is returned as is: C0 (min_confidence) decides, and asks on unsure
         if not kept or kept[0]["score"] < accept:
             why = (f"best candidate score {kept[0]['score']:.2f} < {accept:g}" if kept else
                    f"no usable detection ({len(rows)} detections, {len(rejected)} rejected)")  # fmt: skip
@@ -351,7 +453,8 @@ class LivePerceiver:
         second = kept[1]["score"] if len(kept) > 1 else None
         obs = TargetObs(phrase=phrase, point_rb=b["point_rb"], extents_m=None if b["extents_m"] is None else tuple(b["extents_m"]),
                         confidence=round(b["score"], 3), second_score=None if second is None else round(second, 3), n_candidates=len(kept),
-                        frame_id=fid, stamp=t, method="detect+segment+deproject" if m != "colour" else "locate(colour)+deproject",
+                        frame_id=fid, stamp=t, method={"colour": "locate(colour)+deproject",
+                                                       "claude": "claude(box)+segment+deproject"}.get(m, "detect+segment+deproject"),
                         depth_source=depth_source or "head_rgbd",
                         evidence={"box": b["box"], "mask_px": b["mask_px"], "depth_valid_frac": b["depth_valid_frac"],
                                   "distance_m": b["distance_m"], "surface_rb": b["surface_rb"], "n_points": b["n_points"],

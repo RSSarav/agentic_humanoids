@@ -64,6 +64,21 @@ From the harness report (`internal/reports/Reliable humanoid agent harness.md`, 
   re-perceive and re-approach.
 - **Standoff**: half the object's depth along the approach + `palm_clearance_m` + the grasp type's extra, Claude's
   adjustment clipped to `+-claude_adjust_max_m`, clamped to `[min_m, max_m]`.
+- **VLM fallback** (`perception.vlm_fallback`, `claude` in `explore.retry_methods`): when the detector (OWLv2 at
+  `min_confidence`, then x `retry_score_scale`, then colour) finds nothing, or only a candidate below
+  `min_confidence`, step 0 makes ONE Claude call on a fresh frame (`locate` method `claude`,
+  `perceive/vlm_locate.py`): Claude returns strict JSON `{"visible", "box": [x0, y0, x1, y1], "point": [x, y],
+  "confidence": "certain" | "likely" | "unsure", "reason"}` in the sent image's pixels (labelled grid every
+  `vlm_locate.grid_px`); code scales and checks the box, prompts SAM with it (`segment(box=...)`) and runs the same
+  depth / workspace / extents path, so downstream is unchanged. The label becomes the score (`vlm_locate.scores` in
+  `configs/taskloop_perceive.yaml`: 0.6 / 0.3 / 0.1), so `unsure` fails C0 `LOW_CONFIDENCE` -> ask the user. The
+  detector's boxes on the same frame are compared: Claude's box vs the best detector box scoring at least
+  `vlm_compare_min_score`, IoU below `vlm_disagree_iou` (0.3) -> C0 `AMBIGUOUS` -> ask the user. Claude seeing nothing
+  while the detector had a weak candidate keeps the detector's (C0 then asks on its low score). Not visible / no reply
+  within `vlm_locate.timeout_s` / a bad box: a `NotFound` with Claude's reason (never an exception). Claude (the
+  planner) can also call `locate` with `method: claude` (one call, no retries). The chat's `sensor_call` picture draws
+  Claude's box (source `claude`, magenta) next to the detector's boxes with Claude's reason in the caption; the
+  `localize` stage says which method found the object.
 - **Explore** (object not found): 0 retry the current frame (threshold x `retry_score_scale`, `retry_methods`);
   1 Claude ranks likely locations; 2 one small bounded move toward the best (`ExploreMove.check`), re-locate, update;
   3 walk to a farther viewpoint; 4 ask the user. Caps: `max_moves`, `max_displacement_m`, per-move sizes.

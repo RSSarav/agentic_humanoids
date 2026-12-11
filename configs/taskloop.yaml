@@ -33,7 +33,9 @@ standoff:                     # stop distance before the object (DCMotionSpec.st
 
 explore:                      # when the object is not found (0 retry -> 1 hypotheses -> 2 small moves -> 3 walk -> 4 ask)
   retry_score_scale: 0.6      # step 0: detector threshold x this on the current frame
-  retry_methods: [colour]     # step 0: extra locate methods on the current frame
+  retry_methods: [colour, claude]   # step 0: extra locate methods on the current frame. claude = Claude's own box on
+                              # the frame -> SAM -> depth (taskloop/perceive/vlm_locate.py); runs last, once, only while
+                              # perception.vlm_fallback is true (rule: perception below)
   max_hypotheses: 4           # step 1: ranked likely locations Claude may give
   max_moves: 8                # total explore moves per object
   max_displacement_m: 2.0     # total base displacement of all explore moves per object
@@ -54,6 +56,11 @@ perception:                   # C0 target fresh + R9 KnowNo escalation
                               # 2026-12-10 and failed the old 0.35. ambiguity_margin still asks when 2 candidates are close
   ambiguity_margin: 0.10      # a second candidate within this score of the best -> ask_user, never guess
   max_age_s: 2.0              # a target older than this (or seen before a motion) is re-located
+  vlm_fallback: true          # step 0: when the detector (OWLv2, then colour) finds nothing, or only a candidate below
+                              # min_confidence, ask Claude for a box on a fresh frame (locate method=claude; ONE Claude
+                              # call; its scores per certain / likely / unsure: configs/taskloop_perceive.yaml vlm_locate)
+  vlm_disagree_iou: 0.30      # Claude's box vs OWLv2's best box on the same frame: IoU below this -> ask_user (AMBIGUOUS)
+  vlm_compare_min_score: 0.10 # an OWLv2 box counts as a competing answer only at this score or above
 
 monitors:                     # R8 runtime monitors while SONIC plays a motion (breach -> soft stop + structured failure)
   poll_hz: 50.0

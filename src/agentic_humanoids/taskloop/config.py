@@ -112,7 +112,7 @@ class ExploreCfg(AHModel):
     """
 
     retry_score_scale: float = Field(default=0.6, gt=0.0, le=1.0)
-    retry_methods: list[str] = Field(default_factory=lambda: ["colour"])
+    retry_methods: list[str] = Field(default_factory=lambda: ["colour", "claude"])
     max_hypotheses: int = Field(default=4, ge=1)
     max_moves: int = Field(default=8, ge=0)
     max_displacement_m: float = Field(default=2.0, ge=0.0)
@@ -137,16 +137,19 @@ class StanceCfg(AHModel):
 
 
 class PerceptionCfg(AHModel):
-    """``perception``: C0 freshness and R9 KnowNo ambiguity.
+    """``perception``: C0 freshness, R9 KnowNo ambiguity and the Claude-vision (VLM) locate fallback.
 
     Example:
-        >>> PerceptionCfg().ambiguity_margin
-        0.1
+        >>> PerceptionCfg().ambiguity_margin, PerceptionCfg().vlm_fallback
+        (0.1, True)
     """
 
     min_confidence: float = Field(default=0.15, ge=0.0, le=1.0)  # OWLv2 scale (configs/taskloop.yaml)
     ambiguity_margin: float = Field(default=0.10, ge=0.0, le=1.0)
     max_age_s: float = Field(default=2.0, gt=0.0)
+    vlm_fallback: bool = True
+    vlm_disagree_iou: float = Field(default=0.30, ge=0.0, le=1.0)
+    vlm_compare_min_score: float = Field(default=0.10, ge=0.0, le=1.0)
 
 
 class MonitorsCfg(AHModel):

@@ -272,20 +272,36 @@ class Steps:
 
     async def _locate_retries(self, cid: str | None, tool: str, phrase: str, method: str | None = None,
                               depth_source: str | None = None, min_score: float | None = None) -> tuple[TargetObs | NotFound, list[str]]:  # fmt: skip
-        """Explore step 0 (R2, no motion): the frame as asked, then a lower threshold, then the retry methods."""
+        """Explore step 0 (R2, no motion): the frame as asked, then a lower threshold, then the retry methods; last, the
+        VLM fallback (``perception.vlm_fallback`` and ``claude`` in ``explore.retry_methods``): when the detector found
+        nothing, or only a candidate below ``min_confidence``, ONE Claude box call (``method="claude"``) on a fresh
+        frame. Claude's result replaces the detector's unless Claude saw nothing while the detector had a (weak)
+        candidate. An explicit ``method="claude"`` is one call, no retries."""
         p, e = self.cfg.perception, self.cfg.explore
         tried = [f"{method or 'detect'}@{min_score if min_score is not None else p.min_confidence:g}"]
-        self.ev.stage(cid, tool, "perceive", "running", f"head camera: locate '{phrase}'")
+        self.ev.stage(cid, tool, "perceive", "running", f"head camera: locate '{phrase}'" + (" (Claude's box)" if method == "claude" else ""))
         r = await self._locate_once(cid, phrase, method, depth_source, min_score)
-        if isinstance(r, NotFound):
+        if isinstance(r, NotFound) and method != "claude":
             low = round((min_score if min_score is not None else p.min_confidence) * e.retry_score_scale, 4)
             tried.append(f"{method or 'detect'}@{low:g}")
             r = await self._locate_once(cid, phrase, method, depth_source, low)
             for m in e.retry_methods:
-                if not isinstance(r, NotFound) or m == method:
+                if not isinstance(r, NotFound) or m == method or m == "claude":  # claude: the VLM fallback below
                     continue
                 tried.append(f"{m}@{low:g}")
                 r = await self._locate_once(cid, phrase, m, depth_source, low)
+        if (p.vlm_fallback and "claude" in e.retry_methods and method != "claude"
+                and (isinstance(r, NotFound) or r.confidence < p.min_confidence)):  # fmt: skip
+            tried.append("claude")
+            weak = "found nothing" if isinstance(r, NotFound) else f"best candidate {r.confidence:.2f} < {p.min_confidence:g}"
+            self.ev.stage(cid, tool, "perceive", "running", f"detector {weak}: asking Claude for a box of '{phrase}' on the frame")
+            c = await self._locate_once(cid, phrase, "claude", depth_source)
+            if isinstance(c, TargetObs):
+                r = c
+            elif isinstance(r, NotFound):
+                r = c.model_copy(update={"reason": f"{c.reason}; detector: {r.reason}"[:400], "tried": tried})
+            else:  # Claude saw nothing, the detector had a weak candidate: keep it (C0 asks the user on its low score)
+                r.evidence["claude_not_found"] = c.reason[:200]
         if isinstance(r, NotFound):
             self.ev.not_found(cid, tool, r)
             self.ev.stage(cid, tool, "localize", "failed", f"'{phrase}' not found ({r.reason}); tried {', '.join(tried)}",
@@ -293,7 +309,7 @@ class Steps:
         else:
             stance = not stance_check(r.point_rb, self.cfg)
             self.ev.perception(cid, tool, r, stance)
-            self.ev.stage(cid, tool, "localize", "ok", f"'{phrase}' at {_p(r.point_rb)} m (robot_base), conf {r.confidence:.2f}"
+            self.ev.stage(cid, tool, "localize", "ok", f"'{phrase}' at {_p(r.point_rb)} m (robot_base) by {r.method}, conf {r.confidence:.2f}"
                           + (f", second {r.second_score:.2f}" if r.second_score is not None else "") + f", {r.n_candidates} candidate(s)",
                           numbers={"confidence": r.confidence, "second_score": r.second_score, "n_candidates": r.n_candidates})  # fmt: skip
         return r, tried
@@ -307,14 +323,24 @@ class Steps:
                               threshold=thr, code="NOT_FOUND", note=r.reason)  # fmt: skip
             return self._fail(g, f"'{phrase}' not found ({r.reason})", "not in the head camera's view",
                               "explore: rank where it most likely is and make one small bounded move")  # fmt: skip
-        if r.is_ambiguous(p.min_confidence, p.ambiguity_margin):
+        ev = r.evidence or {}
+        if r.is_ambiguous(p.min_confidence, p.ambiguity_margin) or ev.get("vlm_disagree"):
             low = r.confidence < p.min_confidence
             code = "LOW_CONFIDENCE" if low else "AMBIGUOUS"
-            g = self._verdict(cid, gate_id, node_id, False, value=r.confidence,
-                              measured={"confidence": round(r.confidence, 3), "second_score": r.second_score, "n_candidates": r.n_candidates},
-                              threshold=thr, code=code)  # fmt: skip
-            why = (f"best score {r.confidence:.2f} below {p.min_confidence:g}" if low else
-                   f"{r.n_candidates} candidates, scores {r.confidence:.2f} vs {r.second_score:.2f} (margin {p.ambiguity_margin:g})")
+            measured = {"confidence": round(r.confidence, 3), "second_score": r.second_score, "n_candidates": r.n_candidates}
+            if ev.get("vlm_iou") is not None:
+                measured["vlm_iou"] = ev["vlm_iou"]
+            g = self._verdict(cid, gate_id, node_id, False, value=r.confidence, measured=measured,
+                              threshold=thr | ({"vlm_disagree_iou": p.vlm_disagree_iou} if ev.get("vlm_disagree") else {}), code=code)  # fmt: skip
+            claude = ev.get("claude") or {}
+            if low:
+                why = f"best score {r.confidence:.2f} below {p.min_confidence:g}" + (
+                    f" (Claude: {claude.get('confidence')}: {claude.get('reason', '')})"[:200] if claude else "")
+            elif ev.get("vlm_disagree"):
+                why = (f"Claude's box and the detector's best box (score {ev.get('detector_score')}) disagree: IoU "
+                       f"{ev.get('vlm_iou')} < {p.vlm_disagree_iou:g}")  # fmt: skip
+            else:
+                why = f"{r.n_candidates} candidates, scores {r.confidence:.2f} vs {r.second_score:.2f} (margin {p.ambiguity_margin:g})"
             self.ev.stage(cid, "locate", "localize", "failed", f"seen at {_p(r.point_rb)} m but gate {gate_id} {code}: {why}; "
                           "Claude asks you instead of guessing", f"gate {gate_id}",
                           numbers={"confidence": r.confidence, "min_confidence": p.min_confidence, "second_score": r.second_score,
@@ -353,7 +379,7 @@ class Steps:
             >>> r = asyncio.run(st.locate(None, SubtaskNode(id="f", tool="locate"), {"object": "cup"})); r.ok, r.failure.failure_code
             (False, 'NOT_FOUND')
             >>> [(c["method"], c["min_score"]) for c in st.d.perceiver.calls if c["tool"] == "locate_rb"]
-            [(None, None), (None, 0.09), ('colour', 0.09)]
+            [(None, None), (None, 0.09), ('colour', 0.09), ('claude', None)]
         """
         phrase = args["object"]
         r, tried = await self._locate_retries(cid, "locate", phrase, args.get("method"), args.get("depth_source"), args.get("min_score"))

@@ -143,6 +143,8 @@ class ExploreSession:
         for m in e.retry_methods:
             if not isinstance(r, NotFound):
                 break
+            if m == "claude":  # the VLM fallback runs in taskloop.steps (with its C0 KnowNo check), not in this executor
+                continue
             r = await self.perceiver.locate_rb(self.phrase, method=m)
             tried.append(m)
         return r, tried

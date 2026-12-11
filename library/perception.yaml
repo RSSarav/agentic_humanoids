@@ -80,13 +80,14 @@ entries:
   segment:
     category: perception
     version: 1
-    description: "Pixel mask of one detection (SAM 2.1 prompted with its box; the inner box when SAM fails). Returns a mask id for deproject / colour_of and the mask area in pixels."
+    description: "Pixel mask of one detection (SAM 2.1 prompted with its box; the inner box when SAM fails), or of a given box [x0, y0, x1, y1] in pixels instead of a det id. Returns a mask id for deproject / colour_of and the mask area in pixels."
     parameters:
-      det_id: {type: string, description: "a det id from detect / locate on this frame"}
+      det_id: {type: string, description: "a det id from detect / locate on this frame (or give box)"}
+      box: {type: array, items: {type: number}, description: "box prompt [x0, y0, x1, y1] in image pixels instead of det_id (e.g. Claude's own box when the detector misses)"}
       min_mask_box_frac: {type: number, default_from: "perception:learned.min_mask_box_frac", minimum: 0.0, maximum: 1.0, description: "SAM mask smaller than this fraction of its box -> inner box"}
       multimask: {type: boolean, default_from: "perception:learned.sam_multimask", description: "SAM multimask output (fixed by the service's grounder)"}
-    agent_parameters: [det_id]
-    required: [det_id]
+    agent_parameters: [det_id, box]
+    required: []                # det_id or box (the backend refuses neither)
     returns: {mask_id: str, det_id: str, area_px: int, method: str}
     sensors: [camera]
     backends:

@@ -32,7 +32,10 @@ from typing import Any
 from agentic_humanoids.taskloop.gates import GateResult
 from agentic_humanoids.taskloop.interfaces import GeneratedMotion, NotFound, TargetObs, VerifyResult
 
-__all__ = ["LoopEvents", "TOOL_KINDS"]
+__all__ = ["LoopEvents", "TOOL_KINDS", "CLAUDE_BOX_COLOR"]
+
+#: overlay colour of Claude's own box (locate method ``claude``); detector boxes keep theirs (chosen green, dropped grey)
+CLAUDE_BOX_COLOR = "#d946ef"
 
 #: ``tool_call_start.tool_kind`` per catalogue tool
 TOOL_KINDS = {"locate": "perception", "explore": "skill", "dc_motion": "skill", "ik_correct": "skill", "hand": "skill",
@@ -153,14 +156,14 @@ class LoopEvents:
             return
         ev = t.evidence or {}
         img = ev.get("image")
-        media = _media(t.phrase, ev, f"{t.phrase} ({t.method}); chosen box: score {t.confidence:.2f}", t.point_rb)
+        media = _media(t.phrase, ev, f"{t.phrase} ({t.method}); chosen box: score {t.confidence:.2f}" + _claude_note(ev), t.point_rb)
         with self.em.call_scope(cid) if cid else _null():
             self._emit("perception_result", backend=t.method, perceiver="taskloop", source=t.depth_source, frame=t.frame_id,
                        objects=[{"id": t.phrase, "class": t.phrase, "xyz": [float(x) for x in t.point_rb], "reachable": stance_ok}],
                        n_objects=1, image=img if isinstance(img, str) else None)  # fmt: skip
             vals = {"point_rb": _r(list(t.point_rb)), "extents_m": _r(list(t.extents_m)) if t.extents_m else None,
                     "confidence": _r(t.confidence), "second_score": _r(t.second_score), "n_candidates": t.n_candidates,
-                    "frame_id": t.frame_id}  # fmt: skip
+                    "frame_id": t.frame_id, **_claude_values(ev)}  # fmt: skip
             self._emit("sensor_call", tool=tool, sensor=t.depth_source, sensor_kind="rgbd", backend=t.method,
                        request={"phrase": t.phrase}, summary=f"{t.phrase} at {_fmt(t.point_rb)} conf {t.confidence:.2f}",
                        media=media, values={k: v for k, v in vals.items() if v is not None})  # fmt: skip
@@ -181,10 +184,11 @@ class LoopEvents:
         ev = nf.evidence or {}
         dets = ev.get("detections") or []
         vals = {"reason": nf.reason, "best_score": nf.best_score, "threshold": ev.get("threshold"), "n_detections": len(dets),
-                "frame_id": nf.frame_id}  # fmt: skip
+                "frame_id": nf.frame_id, **_claude_values(ev)}  # fmt: skip
         with self.em.call_scope(cid) if cid else _null():
             self._emit("sensor_call", tool=tool, sensor="head_rgbd", sensor_kind="rgbd", status="failed", request={"phrase": nf.phrase},
-                       summary=f"{nf.phrase}: not found: {nf.reason}"[:300], media=_media(nf.phrase, ev, f"{nf.phrase}: {len(dets)} detection(s)"),
+                       summary=f"{nf.phrase}: not found: {nf.reason}"[:300],
+                       media=_media(nf.phrase, ev, f"{nf.phrase}: {len(dets)} detection(s)" + _claude_note(ev)),
                        values={k: v for k, v in vals.items() if v is not None})  # fmt: skip
 
     def motion(self, cid: str | None, tool: str, m: GeneratedMotion) -> None:
@@ -253,7 +257,9 @@ class LoopEvents:
 
 def _media(phrase: str, ev: dict[str, Any], caption: str, point_rb: Any = None) -> list[dict[str, Any]]:
     """The chat picture of a locate: the saved frame (``evidence.image``) with EVERY detection box labelled with its score
-    (and, if dropped, why), the chosen box first; [] without a saved frame.
+    (and, if dropped, why), the chosen box first; [] without a saved frame. A box with ``source`` ``claude`` (locate
+    method ``claude``) is drawn in :data:`CLAUDE_BOX_COLOR` with Claude's label; the detector's boxes on that frame
+    (``source`` ``detector``) are marked "detector, not used".
 
     Example:
         >>> m = _media("cup", {"image": "perception/f.jpg", "box": [0, 0, 9, 9], "detections": [
@@ -261,26 +267,73 @@ def _media(phrase: str, ev: dict[str, Any], caption: str, point_rb: Any = None) 
         ...     {"box": [5, 5, 20, 20], "score": 0.2, "kept": False, "why": "d1 score 0.20: no depth point"}]}, "c")
         >>> [o["label"] for o in m[0]["overlays"]]
         ['cup 0.40 (chosen)', 'cup 0.20 (dropped: no depth point)']
+        >>> m = _media("cup", {"image": "perception/f.jpg", "box": [0, 0, 9, 9], "claude": {"confidence": "likely"}, "detections": [
+        ...     {"box": [0, 0, 9, 9], "score": 0.3, "kept": True, "why": "", "source": "claude"},
+        ...     {"box": [30, 5, 40, 20], "score": 0.12, "kept": False, "why": "compared", "source": "detector"}]}, "c")
+        >>> [(o["label"], o["source"]) for o in m[0]["overlays"]]
+        [('cup claude likely 0.30 (chosen)', 'claude'), ('cup 0.12 (detector, not used)', 'detector')]
     """
     img = ev.get("image")
     if not (isinstance(img, str) and img):
         return []
     chosen = [float(x) for x in ev["box"]] if isinstance(ev.get("box"), (list, tuple)) and len(ev["box"]) == 4 else None
     ov: list[dict[str, Any]] = []
+    claude = ev.get("claude") or {}
     for d in ev.get("detections") or []:
         box = [float(x) for x in d["box"]]
         if d.get("kept"):
             tag = "chosen" if chosen is not None and box == chosen else "candidate"
+        elif d.get("source") == "detector":
+            tag = "detector, not used"
         else:
             tag = "dropped: " + str(d.get("why", "")).split(": ", 1)[-1][:60]
+        if d.get("source") == "claude":  # Claude's own box: its colour, its label (certain / likely / unsure)
+            ov.append({"type": "box", "box": box, "label": f"{phrase} claude {claude.get('confidence', '')} {float(d['score']):.2f} ({tag})",
+                       "score": d["score"], "source": "claude", "color": CLAUDE_BOX_COLOR})  # fmt: skip
+            continue
         ov.append({"type": "box", "box": box, "label": f"{phrase} {float(d['score']):.2f} ({tag})", "score": d["score"],
+                   **({"source": "detector"} if d.get("source") == "detector" else {}),
                    **({"color": "#16a34a"} if tag == "chosen" else {} if tag == "candidate" else {"color": "#9ca3af"})})
+    if isinstance(claude.get("box"), (list, tuple)) and not any(o.get("source") == "claude" for o in ov):  # not visible / dropped
+        ov.insert(0, {"type": "box", "box": [float(x) for x in claude["box"]], "label": f"{phrase} claude {claude.get('confidence', '')}",
+                      "source": "claude", "color": CLAUDE_BOX_COLOR})  # fmt: skip
     if chosen is not None and not any(o["box"] == chosen for o in ov):
         ov.insert(0, {"type": "box", "box": chosen, "label": f"{phrase} (chosen)", "color": "#16a34a"})
     if isinstance(ev.get("uv"), (list, tuple)) and len(ev["uv"]) == 2 and point_rb is not None:
         ov.append({"type": "point", "uv": [float(x) for x in ev["uv"]], "xyz": [float(x) for x in point_rb], "label": phrase})
     ov.sort(key=lambda o: 0 if "(chosen)" in o.get("label", "") else 1)
     return [{"kind": "image", "path": img, "camera": "head", "caption": caption, "overlays": ov}]
+
+
+def _claude_note(ev: dict[str, Any]) -> str:
+    """Caption suffix of a locate Claude answered (method ``claude``): its label, reason and the detector agreement.
+
+    Example:
+        >>> _claude_note({"claude": {"confidence": "likely", "reason": "orange cap on the desk"}, "vlm_iou": 0.12, "vlm_disagree": True})
+        '; Claude (likely): orange cap on the desk; IoU with the detector 0.12 (disagree)'
+        >>> _claude_note({})
+        ''
+    """
+    c = ev.get("claude") or {}
+    if not c:
+        return ""
+    out = f"; Claude ({c.get('confidence') or '?'}): {c.get('reason') or c.get('error') or 'no reason'}"
+    if ev.get("vlm_iou") is not None:
+        out += f"; IoU with the detector {ev['vlm_iou']:.2f}" + (" (disagree)" if ev.get("vlm_disagree") else "")
+    return out
+
+
+def _claude_values(ev: dict[str, Any]) -> dict[str, Any]:
+    """``sensor_call.values`` of Claude's box (empty when Claude was not asked).
+
+    Example:
+        >>> _claude_values({"claude": {"confidence": "unsure", "reason": "r", "latency_s": 9.1}, "vlm_iou": None})
+        {'claude_confidence': 'unsure', 'claude_reason': 'r', 'claude_latency_s': 9.1}
+    """
+    c = ev.get("claude") or {}
+    out = {"claude_confidence": c.get("confidence"), "claude_reason": c.get("reason") or c.get("error"),
+           "claude_box": c.get("box"), "claude_latency_s": c.get("latency_s"), "vlm_iou": ev.get("vlm_iou")}  # fmt: skip
+    return {k: v for k, v in out.items() if v is not None} if c else {}
 
 
 def _fmt(p: Any) -> str:

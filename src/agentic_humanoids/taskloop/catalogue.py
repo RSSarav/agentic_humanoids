@@ -83,8 +83,10 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
                    "reason": _STR}, ["task", "nodes"]), plan_node=False),
     ToolSpec("locate",
              "Locate an object in the head camera: 3D point in robot_base (m), extents, confidence. Low-confidence or "
-             "ambiguous results come back as such: ask the user instead of guessing.",
-             _obj({"object": _STR, "method": {"type": "string", "enum": ["detect", "colour"]},
+             "ambiguous results come back as such: ask the user instead of guessing. method: detect (open-vocabulary "
+             "detector, default; when it misses, code already falls back to claude once), colour, or claude (you draw "
+             "the box on the camera frame yourself, then SAM + depth; one Claude call).",
+             _obj({"object": _STR, "method": {"type": "string", "enum": ["detect", "colour", "claude"]},
                    "depth_source": {"type": "string", "enum": ["head_rgbd"]},
                    "min_score": {"type": "number", "minimum": 0.05, "maximum": 1.0}}, ["object"])),
     ToolSpec("explore",

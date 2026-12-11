@@ -15,8 +15,9 @@ from agentic_humanoids.taskloop.perceive.kinematics import BaseKinematics
 from agentic_humanoids.taskloop.perceive.locate import LivePerceiver
 from agentic_humanoids.taskloop.perceive.state import LowstateReader, capture_lowstate_source, hands_from_suite, npz_lowstate_source
 from agentic_humanoids.taskloop.perceive.verify import PalmVerifier, ambiguity_question, check_stance, check_target, explain
+from agentic_humanoids.taskloop.perceive.vlm_locate import ClaudeBoxLocator
 
 __all__ = ["PerceiveConfig", "load_perceive_config", "ExploreOutcome", "ExploreSession", "handle_explore_tool",
-           "ClaudeHypothesisRanker", "BaseKinematics", "LivePerceiver", "LowstateReader", "capture_lowstate_source",
+           "ClaudeHypothesisRanker", "ClaudeBoxLocator", "BaseKinematics", "LivePerceiver", "LowstateReader", "capture_lowstate_source",
            "hands_from_suite", "npz_lowstate_source", "PalmVerifier", "ambiguity_question", "check_stance", "check_target",
            "explain"]  # fmt: skip

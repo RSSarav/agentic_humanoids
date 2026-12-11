@@ -226,10 +226,16 @@ def live_components(w: WiringContext, backend: Any = None) -> dict[str, Any]:
 
     lowstate, hands, how = state_sources(w)
     state = LowstateReader(lowstate, hands, source=how)
-    ranker = None
-    with contextlib.suppress(Exception):  # no LLM configured: no hypotheses (the loop then asks the user)
+    from agentic_humanoids.taskloop.perceive.config import load_perceive_config
+    from agentic_humanoids.taskloop.perceive.vlm_locate import ClaudeBoxLocator
+
+    pcfg = load_perceive_config()  # configs/taskloop_perceive.yaml (incl. vlm_locate: scores, timeout, grid)
+    ranker = vlm = None
+    with contextlib.suppress(Exception):  # no LLM configured: no hypotheses, no Claude box (the loop then asks the user)
         ranker = ClaudeHypothesisRanker.from_settings()
-    perceiver = LivePerceiver(w.perception, state, w.cfg, ranker=ranker, run_dir=w.run_dir)
+    if ranker is not None:  # the same LLM backend draws the VLM-fallback box (locate method=claude)
+        vlm = ClaudeBoxLocator(ranker.backend, pcfg.vlm_locate)
+    perceiver = LivePerceiver(w.perception, state, w.cfg, pcfg=pcfg, ranker=ranker, run_dir=w.run_dir, vlm=vlm)
     tracker = PoseTracker.controller_default()
     generator = DreamControlGenerator(w.cfg, tracker=tracker, hosts=dict(w.hosts) or None, out_dir=w.run_dir / "motions",
                                       run_tag=None, **({"backend": backend} if backend is not None else {}))  # fmt: skip

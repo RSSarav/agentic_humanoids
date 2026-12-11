@@ -71,15 +71,17 @@ def detect(ctx: Any, phrase: str, max_n: int | None = None, min_score: float | N
 
 
 @register("segment", backend="real")
-def segment(ctx: Any, det_id: str, min_mask_box_frac: float | None = None) -> dict[str, Any]:
-    """``Primitives.segment`` (mask of one detection).
+def segment(ctx: Any, det_id: str | None = None, min_mask_box_frac: float | None = None, box: Any = None) -> dict[str, Any]:
+    """``Primitives.segment`` (mask of one detection, or of a given ``box`` prompt in pixels).
 
     Example:
         >>> from agentic_humanoids.real.ask import Primitives, grounder_for, synthetic_rgbd
         >>> p = Primitives(synthetic_rgbd(), grounder_for("hsv"), {}); _ = p.detect("red box"); segment(p, "d1")["area_px"]
         768
+        >>> segment(p, box=[60, 44, 100, 76])["det_id"]
+        'b1'
     """
-    return ctx.segment(det_id, min_mask_box_frac)
+    return ctx.segment(det_id, min_mask_box_frac, box)
 
 
 @register("deproject", backend="real")
