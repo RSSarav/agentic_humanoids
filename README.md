@@ -2,13 +2,13 @@
 
 You type "press the elevator button", and a Unitree G1 humanoid presses it.
 
-This is our final project for EECS C106A at UC Berkeley (Fall 2026, Team 18). Our goal was to not have
-to train any new robot policy. Instead, an LLM picks from a set of perception skills we wrote, a pretrained
-generative motion model (DreamControl) makes the reaching motion, and a pretrained whole-body controller
-(GEAR-SONIC) keeps the robot balanced while it plays that motion. Most of this work is about building the
-architecture to fuse these together: perception, inverse kinematics, re-planning from where the robot
-actually is, and a small visual servo at the end. This allows us to deploy safe, real-world trajectories in
-the real-world for one-shot tasks.
+This is our final project for EECS C106A at UC Berkeley (Fall 2026, Team 18). Our goal was to not have to
+train any new robot policy. Instead, an LLM picks from a set of perception and action skills we wrote, a
+pretrained generative motion model (DreamControl) makes the reaching motion, and a pretrained whole-body
+controller (GEAR-SONIC) keeps the robot balanced while it plays that motion. Most of this work is about
+building the architecture to fuse these together: perception, inverse kinematics, re-planning from where
+the robot actually is, and a small visual servo at the end. This allows us to deploy safe trajectories on
+the real robot for one-shot tasks.
 
 **Project page and video:** https://shamakg.github.io/agentic-humanoids/
 
