@@ -17,13 +17,14 @@ is 2.7 cm.
 
 ## How it works
 
-1. **See.** The head camera (RealSense D435i) takes one RGB-D frame. Our perception skills find the
-   button: circle detection, then depth to get its real size and 3D position, then a plane fit to the
-   wall. The first time, Claude chose how to combine these skills. After that we froze the pipeline,
-   so finding the button is the same geometry every time.
-2. **Decide.** Claude gets a short text description of the scene and the list of skills, and answers
-   with one plan our code can read (for example `press_button_stand` on `elevator_button`). The code
-   checks the plan before anything moves.
+1. **See.** The Unitree's head camera (RealSense D435i) takes one RGB-D frame. Our perception skills find
+   the button: circle detection, then depth to get its real size and 3D position, then a plane fit to the
+   wall. The first time, Claude chose how to combine these skills. After that we froze the pipeline, so
+   finding the button is the same geometry every time.
+2. **Decide.** After perception is finalized, Claude is called once with the typed command, the objects
+   perception found, and the list of skills. It answers with one plan our code can read (for example
+   `press_button_stand` on `elevator_button`). It never outputs coordinates, and it isn't used again during
+   the motion.
 3. **Make the motion.** DreamControl generates a reach toward the button. We retarget it to the G1's
    29 joints and correct the hand position with our own IK.
 4. **Track it.** SONIC tracks the motion on the robot. It doesn't track the root position, so we plan
