@@ -25,12 +25,12 @@ is 2.7 cm.
    perception found, and the list of skills. It answers with one plan our code can read (for example
    `press_button_stand` on `elevator_button`). It never outputs coordinates, and it isn't used again during
    the motion.
-3. **Make the motion.** DreamControl generates a reach toward the button. We retarget it to the G1's
+3. **Make the motion.** Next, DreamControl generates a reach toward the button. We retarget it to the G1's
    29 joints and correct the hand position with our own IK.
-4. **Track it.** SONIC tracks the motion on the robot. It doesn't track the root position, so we plan
-   the reach in the pelvis frame the robot actually measured, not the one we hoped for.
-5. **Correct at the end.** The hand stops 5 cm short, the camera looks again, and a visual servo moves
-   it the rest of the way.
+4. **Track it.** SONIC tracks the motion on the robot. It doesn't track the root position, so we plan the
+   reach in the pelvis frame the robot actually measured, not the one we hoped for.
+5. **Correct at the end.** But SONIC tracking isn't perfect. The hand stops 5 cm short, the camera looks
+   again, and a visual servo moves it the rest of the way.
 
 We test motions in Isaac Lab with the same controller before running them on the robot.
 
