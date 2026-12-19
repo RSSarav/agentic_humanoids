@@ -50,9 +50,9 @@ def test_ssh_generation_host_comes_from_hosts_env_keys() -> None:
 # ------------------------------------------------------------------------------------------------ catalogue (R10)
 def test_catalogue_is_fixed_and_motion_tools_move_the_robot() -> None:
     names = [t["name"] for t in claude_tools()]
-    assert names == ["plan_graph", "locate", "explore", "dc_motion", "ik_correct", "hand", "walk", "lidar", "ask_user", "done",
-                     "report_infeasible"]  # fmt: skip
-    assert {n for n, t in TOOLS.items() if t.moves_robot} == {"explore", "dc_motion", "ik_correct", "hand", "walk"}
+    assert names == ["plan_graph", "locate", "explore", "grasp_plan", "ground_reach", "rise", "dc_motion", "ik_correct", "hand",
+                     "walk", "lidar", "ask_user", "done", "report_infeasible"]  # fmt: skip
+    assert {n for n, t in TOOLS.items() if t.moves_robot} == {"explore", "ground_reach", "rise", "dc_motion", "ik_correct", "hand", "walk"}
     for t in claude_tools():
         assert t["input_schema"]["type"] == "object" and t["input_schema"]["additionalProperties"] is False
 

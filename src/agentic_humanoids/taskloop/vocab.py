@@ -51,6 +51,7 @@ PRECONDITIONS: dict[str, str] = {
     "reachable": "pre-execution feasibility passed: reachable, IK solvable, joint limits (R7)",
     "hand_empty": "the node's hand holds nothing (finger angles / force)",
     "holding": "the node's hand holds the object (force / finger angles, C4-C5)",
+    "grasp_planned": "a grasp of the node's object was planned from its perceived size / pose and passed (grasp_plan)",
 }
 
 
@@ -75,9 +76,11 @@ GATES: dict[str, GateDef] = {g.gate_id: g for g in (
     GateDef("C2_pregrasp", "palm point at the target within tolerance (HERO window)", "fk_palm_vs_reperceived_target", "geometric"),
     GateDef("C3_contact", "contact on thumb + one finger", "inspire_finger_force", "tactile"),
     GateDef("C4_closure", "fingers stalled short of full closure under load", "inspire_finger_angles_force", "tactile"),
-    GateDef("C5_lift", "object rises with the hand, force sustained", "inspire_finger_force", "tactile"),
+    GateDef("C5_lift", "object rises with the hand: finger force sustained AND the head camera re-locates it above its "
+            "pre-grasp height", "inspire_finger_force", "tactile"),
     GateDef("C7_place", "object at the place target", "head_rgbd_locate", "geometric"),
     GateDef("C8_release", "hand empty, fingers open", "inspire_finger_angles_force", "tactile"),
     GateDef("motion_done", "SONIC played the motion with no monitor breach", "lowstate_monitors", "proprioceptive"),
+    GateDef("grasp_planned", "a grasp fits the perceived object: hand aperture, approach, grasp point", "grasp_plan_on_perceived_object", "geometric"),
     GateDef("explore_found", "the object was found after an explore move", "head_rgbd_locate", "geometric"),
 )}  # fmt: skip

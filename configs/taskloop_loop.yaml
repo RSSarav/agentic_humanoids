@@ -42,6 +42,28 @@ texts:                        # DreamControl texts of the motions the code build
   stand_tall: "stand up straight with arms relaxed"
   walk: "walk {dx:.2f} meters forward, {dy:.2f} meters left and turn {dyaw:.0f} degrees, then stand still"
 
+pick:                         # pick with a planned grasp (tools grasp_plan / ground_reach / rise, taskloop/steps.py)
+  stance_rb:                  # where the grasp point should sit (robot_base x, y) after the walk to the object, per hand.
+                              # Starting proposal: the planted ground-pick clip's hand lands ~0.20 m ahead of the knees
+                              # (docs/real_robot.md); replace with the reach track's measured clip grasp point
+    ground_reach: {right: [0.40, -0.15], left: [0.40, 0.15]}
+    reach: {right: [0.40, -0.15], left: [0.40, 0.15]}
+  stance_tol_m: 0.10          # C1 for a pick: grasp point within this planar distance of stance_rb
+  face_turn_deg: 15.0         # walk to an object: turn in place to face it first when its bearing is larger
+  finger_names: [little, ring, middle, index, thumb, thumb_rotation]   # Inspire order of hand_force_n / hand_angles
+  require_expected_contacts: true   # C3: every finger the grasp plan expects in contact must be loaded (else thumb + 1)
+  lift_min_rise_m: 0.05       # C5 visual: the re-located object centre rose at least this above its pre-grasp height
+  lift_max_palm_dist_m: 0.15  # C5 visual: and it is at most this far from the FK palm point (it rose with the hand)
+  lift_sustain_reads: 3       # C5 force: this many reads ...
+  lift_sustain_interval_s: 0.3   # ... this far apart must all keep gates.lift_force_n on gates.lift_min_fingers
+  retry_lower_m: 0.01         # R12 change of a pick retry after a C3 / C4 miss: grasp point this much lower per retry
+                              # (+ a new DreamControl seed); never a looser threshold
+  back_off_on_miss: true      # C3 / C4 / C5 fail: open the hand (card) and stand up empty (DreamControl rise) before
+                              # the recovery edge re-locates
+  ground_reach_text: "crouch down and reach the {obj} on the floor with the {hand} hand, {grasp} grasp"
+  rise_text: "stand up holding the {obj} in the {hand} hand"
+  rise_empty_text: "stand up with the {hand} hand open"
+
 robot_io:                     # a real run's robot I/O (taskloop.wiring); dry runs use none of it
   lowstate: stream            # stream: scripts/real/robot/lowstate_stream.py over the run's ssh link (read-only, ~25 Hz;
                               # the runtime monitors need it) | capture: one ssh capture-lowstate per read (seconds)

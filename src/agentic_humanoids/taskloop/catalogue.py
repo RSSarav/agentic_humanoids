@@ -2,18 +2,22 @@
 invented skills). Claude orchestrates; code enforces limits, retries and approvals behind every tool.
 
 Tools: ``plan_graph`` (R1 GaP: the declared subtask graph, statically checked before any motion), ``locate``,
-``explore``, ``dc_motion``, ``ik_correct``, ``hand``, ``walk``, ``lidar`` (read-only walk-corridor summary of the head
+``explore``, ``grasp_plan`` (no motion: a grasp planned from the perceived size / pose, or infeasible),
+``ground_reach`` / ``rise`` (the pick's DreamControl crouch-reach to the planned grasp point and the stand-up holding
+it), ``dc_motion``, ``ik_correct``, ``hand``, ``walk``, ``lidar`` (read-only walk-corridor summary of the head
 LiDAR, callable any time, not a plan node), ``ask_user`` (R9 KnowNo), ``done``, ``report_infeasible``. ``moves_robot`` tools always get an approval card (never auto-approved).
 
 Example:
     >>> [t["name"] for t in claude_tools()][:4]
-    ['plan_graph', 'locate', 'explore', 'dc_motion']
+    ['plan_graph', 'locate', 'explore', 'grasp_plan']
     >>> validate_tool_call("walk", {"dx_m": 0.3, "dy_m": 0, "dyaw_deg": 0, "reason": "closer"})
     []
     >>> validate_tool_call("hand", {"hand": "middle", "action": "grasp"})
     ["hand.hand: 'middle' not in ['left', 'right']"]
     >>> validate_tool_call("run_python", {"code": "..."})
-    ["unknown tool 'run_python' (catalogue: plan_graph, locate, explore, dc_motion, ik_correct, hand, walk, lidar, ask_user, done, report_infeasible)"]
+    ["unknown tool 'run_python' (catalogue: plan_graph, locate, explore, grasp_plan, ground_reach, rise, dc_motion, ik_correct, hand, walk, lidar, ask_user, done, report_infeasible)"]
+    >>> validate_tool_call("walk", {"object": "box", "stance_for": "ground_reach"})
+    []
 """
 
 from __future__ import annotations
@@ -25,8 +29,9 @@ from agentic_humanoids.taskloop.vocab import EXPLORE_KINDS, GATES, GRASP_TYPES, 
 
 __all__ = ["ToolSpec", "TOOLS", "claude_tools", "validate_tool_call", "MOTION_TOOLS", "DC_EXCLUDED_KINDS"]
 
-#: motion kinds ``dc_motion`` does not accept: they have their own bounded tools (``walk`` caps, explore caps)
-DC_EXCLUDED_KINDS: tuple[str, ...] = ("walk", "explore")
+#: motion kinds ``dc_motion`` does not accept: they have their own bounded tools (``walk`` caps, explore caps, the pick's
+#: ``ground_reach`` / ``rise`` that need a planned grasp)
+DC_EXCLUDED_KINDS: tuple[str, ...] = ("walk", "explore", "ground_reach", "rise")
 
 
 @dataclass(frozen=True)
@@ -99,6 +104,25 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
                        "where": _STR, "reason": _STR, "likelihood": {"type": "number", "minimum": 0, "maximum": 1},
                        "suggested": _MOVE}, ["where", "reason", "likelihood"])},
                    "move": _MOVE, "reason": _STR}, ["object", "hypotheses", "move"]), moves_robot=True),
+    ToolSpec("grasp_plan",
+             "Plan HOW to grasp a located object, from its perceived size and pose (no motion): which hand, grasp type "
+             "(top / side ...), grasp point and palm yaw, the hand aperture it needs vs the Inspire hand's maximum, the "
+             "finger close targets and which fingers must touch it. Infeasible (too big, too low, ...) comes back with the "
+             "reason: then ask_user or report_infeasible, never force a grasp. Code re-plans it on every fresh view "
+             "before a reach (the robot moved). Gate grasp_planned.",
+             _obj({"object": _STR, "hand": {"type": "string", "enum": list(HANDS)}, "reason": _STR}, ["object"])),
+    ToolSpec("ground_reach",
+             "Crouch with both feet planted and reach the PLANNED grasp point of a low object (on the floor or a low "
+             "table) with the planned hand, open: DreamControl generates it live for this grasp point (balance and "
+             "export checks refuse unsafe motions), it ends holding at the grasp. Needs grasp_plan of the object first "
+             "and a stance from walk (stance_for ground_reach). Gate C2_pregrasp: palm by FK vs the re-planned grasp "
+             "point; code corrects (own IK / regenerate) inside the HERO window.",
+             _obj({"object": _STR, "hand": {"type": "string", "enum": list(HANDS)}, "reason": _STR}, ["object"]), moves_robot=True),
+    ToolSpec("rise",
+             "Stand up from the measured crouched pose holding the grasped object (DreamControl, live). Needs a grasp "
+             "with C4 passed. Gate C5_lift: finger force sustained over the lift AND the head camera re-locates the "
+             "object above its pre-grasp height, near the palm.",
+             _obj({"object": _STR, "hand": {"type": "string", "enum": list(HANDS)}, "reason": _STR}, ["object"]), moves_robot=True),
     ToolSpec("dc_motion",
              "Generate a whole-body motion with DreamControl from text (live), optionally toward a located object with "
              "one hand (reach / place need 'object': a located object; walks and explore moves have their own tools); "
@@ -116,15 +140,21 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
              "DreamControl regenerates. Approval card before it plays.",
              _obj({"hand": {"type": "string", "enum": list(HANDS)}, "object": _STR}, ["hand", "object"]), moves_robot=True),
     ToolSpec("hand",
-             "Open / close / grasp / release an Inspire hand. Contact and grasp are decided by finger force and angles.",
+             "Open / close / grasp / release an Inspire hand. Contact and grasp are decided by finger force and angles. "
+             "A grasp after grasp_plan + a reach closes to the plan's per-finger targets; gate C4_closure also checks C3 "
+             "contact on the fingers the plan expects. A failed grasp opens the hand and stands up before recovery.",
              _obj({"hand": {"type": "string", "enum": list(HANDS)}, "action": {"type": "string", "enum": list(HAND_ACTIONS)},
                    "grasp_type": {"type": "string", "enum": list(GRASP_TYPES)},
                    "closing": {"type": "number", "minimum": 0, "maximum": 1}, "object": _STR}, ["hand", "action"]),
              moves_robot=True),
     ToolSpec("walk",
-             "Walk in the current robot_base: forward dx_m, left dy_m, turn dyaw_deg (+ left). Generated, approved, streamed.",
-             _obj({"dx_m": {"type": "number"}, "dy_m": {"type": "number"}, "dyaw_deg": {"type": "number"}, "reason": _STR},
-                  ["dx_m", "dy_m", "dyaw_deg"]), moves_robot=True),
+             "Walk in the current robot_base: forward dx_m, left dy_m, turn dyaw_deg (+ left). Or give 'object' (a "
+             "located object) and stance_for (reach / ground_reach): code computes the walk from the perceived point "
+             "(turn to face it first when needed) so the grasp point ends where that reach needs it; gate C1_stance "
+             "re-locates and checks it. Generated (SONIC planner), approved, streamed.",
+             _obj({"dx_m": {"type": "number"}, "dy_m": {"type": "number"}, "dyaw_deg": {"type": "number"}, "object": _STR,
+                   "stance_for": {"type": "string", "enum": ["reach", "ground_reach"]},
+                   "hand": {"type": "string", "enum": list(HANDS)}, "reason": _STR}, []), moves_robot=True),
     ToolSpec("lidar",
              "Read the head LiDAR (read-only, any time): the walk corridor straight ahead in robot_base - distance to the "
              "nearest surface and to a table edge (and its top height), obstacles in the corridor, the floor height "

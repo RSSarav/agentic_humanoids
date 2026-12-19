@@ -38,12 +38,13 @@ from collections.abc import Callable
 import math
 from typing import Any
 
+from agentic_humanoids.schemas.base import AHModel
 from agentic_humanoids.taskloop.config import TaskloopConfig
 from agentic_humanoids.taskloop.interfaces import (GATES, FailureExplanation, GateLog, GateResult, Hand, NotFound, TargetObs,
                                                    RobotStateObs, VerifyResult, Vote, decide, stance_check, verify_palm)  # fmt: skip
 from agentic_humanoids.taskloop.perceive.config import PerceiveConfig
 
-__all__ = ["check_target", "check_stance", "PalmVerifier", "explain", "ambiguity_question", "LIKELY_CAUSE"]
+__all__ = ["check_target", "check_stance", "PalmVerifier", "explain", "ambiguity_question", "LIKELY_CAUSE", "LiftCheck", "check_lift"]
 
 #: R6 likely causes per failure code (the suggestion Claude gets with the measured values)
 LIKELY_CAUSE: dict[str, tuple[str, str]] = {
@@ -244,3 +245,69 @@ class PalmVerifier:
         g = decide(gd.gate_id, node_id, attempt, v, secondary, measured=m, threshold=thr, failure_code=code,
                    explanation="" if code is None else LIKELY_CAUSE.get(code, ("", ""))[0])  # fmt: skip
         return _log(self.log, g, hand=hand, phrase=phrase), r
+
+
+class LiftCheck(AHModel):
+    """C5's visual half (the head camera's re-located object after the lift, R11 geometric vote).
+
+    ``passed``: the object was re-located after the lift, its centre rose at least ``min_rise_m`` above where it was
+    seen before the grasp (``rise_m``; works on the floor and on a table: the reference is the object's own pre-grasp
+    height in robot_base, z up from the foot soles), and - when the palm point is known - it is at most
+    ``max_palm_dist_m`` from the palm (it rose WITH the hand, not something else). ``bottom_m`` is the object's lowest
+    point (centre z - half its height), its clearance above the floor. ``code``: None / ``LIFT_NOT_SEEN`` /
+    ``NOT_LIFTED`` / ``NOT_IN_HAND``.
+
+    Example: see :func:`check_lift`.
+    """
+
+    passed: bool
+    code: str | None = None
+    rise_m: float | None = None
+    bottom_m: float | None = None
+    palm_dist_m: float | None = None
+    note: str = ""
+
+    def measured(self) -> dict[str, Any]:
+        """The numbers for the gate log (rounded to 1 mm).
+
+        Example:
+            >>> LiftCheck(passed=True, rise_m=0.0812, bottom_m=0.054).measured()
+            {'rise_m': 0.081, 'bottom_m': 0.054}
+        """
+        return {k: round(v, 3) for k, v in (("rise_m", self.rise_m), ("bottom_m", self.bottom_m), ("palm_dist_m", self.palm_dist_m))
+                if v is not None}
+
+
+def check_lift(before: TargetObs, after: TargetObs | NotFound | None, min_rise_m: float, max_palm_dist_m: float | None = None,
+               palm_rb: tuple[float, float, float] | None = None) -> LiftCheck:  # fmt: skip
+    """Did the head camera see the object leave its support with the hand? (C5 secondary geometric vote; the finger
+    force sustained over the lift is the deciding tactile vote, ``steps.Steps``.) Never guesses: an object not
+    re-located is ``LIFT_NOT_SEEN`` (a fail).
+
+    Example:
+        >>> b = TargetObs(phrase="box", point_rb=(0.40, -0.15, 0.028), extents_m=(0.055, 0.055, 0.055), confidence=0.8, frame_id="a", stamp=0)
+        >>> a = b.model_copy(update={"point_rb": (0.30, -0.17, 0.62), "frame_id": "b"})
+        >>> r = check_lift(b, a, 0.05, 0.15, palm_rb=(0.30, -0.17, 0.66)); r.passed, r.measured()
+        (True, {'rise_m': 0.592, 'bottom_m': 0.592, 'palm_dist_m': 0.04})
+        >>> check_lift(b, b.model_copy(update={"point_rb": (0.40, -0.15, 0.04)}), 0.05).code
+        'NOT_LIFTED'
+        >>> check_lift(b, NotFound(phrase="box", reason="hand hides it"), 0.05).code
+        'LIFT_NOT_SEEN'
+        >>> check_lift(b, a, 0.05, 0.15, palm_rb=(0.30, 0.20, 0.62)).code
+        'NOT_IN_HAND'
+    """
+    if not isinstance(after, TargetObs):
+        why = after.reason if isinstance(after, NotFound) else "no re-locate"
+        return LiftCheck(passed=False, code="LIFT_NOT_SEEN", note=f"'{before.phrase}' not re-located after the lift ({why}): not confirmed")
+    rise = after.point_rb[2] - before.point_rb[2]
+    h = (after.extents_m or before.extents_m or (0.0, 0.0, 0.0))[2]
+    bottom = after.point_rb[2] - h / 2.0
+    pd = math.dist(after.point_rb, palm_rb) if palm_rb is not None else None
+    if rise < min_rise_m:
+        return LiftCheck(passed=False, code="NOT_LIFTED", rise_m=rise, bottom_m=bottom, palm_dist_m=pd,
+                         note=f"rose {rise * 100:.1f} cm < {min_rise_m * 100:.1f} cm: still on its support (slipped or not held)")
+    if pd is not None and max_palm_dist_m is not None and pd > max_palm_dist_m:
+        return LiftCheck(passed=False, code="NOT_IN_HAND", rise_m=rise, bottom_m=bottom, palm_dist_m=pd,
+                         note=f"re-located {pd * 100:.1f} cm from the palm > {max_palm_dist_m * 100:.1f} cm: not the held object")
+    return LiftCheck(passed=True, rise_m=rise, bottom_m=bottom, palm_dist_m=pd,
+                     note=f"rose {rise * 100:.1f} cm, bottom {bottom * 100:.1f} cm above the floor")

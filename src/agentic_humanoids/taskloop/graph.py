@@ -6,7 +6,8 @@ it, the nodes it comes ``after`` (default: the previous node) and bounded recove
 local recovery with ``max_times``; Claude is consulted when they are spent).
 
 :func:`static_check` rejects: an empty graph, duplicate ids, unknown or non-node tools, bad inputs, unknown gates /
-preconditions, dependencies on unknown nodes, dependency cycles, unbounded or over-cap recovery edges, recovery to
+preconditions, dependencies on unknown nodes, dependency cycles, a ``ground_reach`` / ``rise`` without an earlier
+``grasp_plan`` of its object (``GRASP_NOT_PLANNED``), a ``rise`` without an earlier hand grasp (``RISE_WITHOUT_GRASP``), unbounded or over-cap recovery edges, recovery to
 unknown nodes, robot motions without a postcondition gate, objects used before any ``locate`` / ``explore`` of them
 (unperceived), a place / release without an earlier grasp of the same hand, preconditions no earlier node can make
 true, nodes after a terminal ``done``, a recovery edge to a terminal node (a failed gate must never become ``done``)
@@ -211,6 +212,8 @@ def _gives(n: SubtaskNode) -> set[str]:
     """Preconditions a node makes true for the nodes after it."""
     if n.tool in OBJECT_PRODUCERS:
         return {"target_fresh"}
+    if n.tool == "grasp_plan":
+        return {"grasp_planned"}
     if n.tool == "hand" and n.inputs.get("action") in ("grasp", "close"):
         return {"holding"}
     if n.tool == "hand" and n.inputs.get("action") in ("open", "release"):
@@ -300,6 +303,12 @@ def static_check(graph: TaskGraph, catalogue: dict[str, ToolSpec] | None = None,
         if placing and not any(a.tool == "hand" and a.inputs.get("action") in ("grasp", "close") and (hand is None or a.inputs.get("hand") == hand)
                                for a in anc):  # fmt: skip
             add("PLACE_WITHOUT_PICK", n.id, f"place / release with the {hand or 'any'} hand and no earlier grasp")
+        if n.tool in ("ground_reach", "rise") and o and not any(a.tool == "grasp_plan" and (a.obj or "").lower() == o.lower() for a in anc):
+            add("GRASP_NOT_PLANNED", n.id, f"{n.tool} of {o!r} needs an earlier grasp_plan of it (the grasp is planned from "
+                "the perceived object, never assumed)")
+        if n.tool == "rise" and not any(a.tool == "hand" and a.inputs.get("action") in ("grasp", "close")
+                                        and (hand is None or a.inputs.get("hand") in (None, hand)) for a in anc):  # fmt: skip
+            add("RISE_WITHOUT_GRASP", n.id, "rise (stand up holding the object) needs an earlier hand grasp")
         given = set().union(*(_gives(a) for a in anc)) if anc else set()
         given |= {"hand_empty", "stance_ok", "reachable"}  # true at the start, re-checked at run time
         for p in n.preconditions:

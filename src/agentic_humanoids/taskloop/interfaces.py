@@ -346,6 +346,10 @@ class HandCommand(AHModel):
     action: HandAction
     grasp_type: GraspType | None = None
     closing: float = Field(default=1.0, ge=0.0, le=1.0)  # fraction of the joint ranges (configs/real/hand_grasps.yaml)
+    # [loop track addition, backward compatible] per-finger close targets of a planned grasp (``GraspPlan.close_targets``:
+    # finger name of ``perceive.state.INSPIRE_ORDER`` -> Inspire angle register, 0 = closed, 1000 = open); None = jaw
+    # command from ``closing``
+    close_targets: dict[str, int] | None = None
 
 
 class ExportChecks(AHModel):
