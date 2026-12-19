@@ -1,0 +1,23 @@
+# Grasp planner of the box pick (src/agentic_humanoids/taskloop/grasp_plan.py, GraspPlanConfig). The hand model it
+# plans with is MEASURED on the sim robot's Inspire meshes: configs/sim/inspire_grasp_geometry.yaml (sim.grasp_rig).
+# Physics proof of these numbers: python -m agentic_humanoids.sim.grasp_rig sweep (README of taskloop, grasp section).
+config_version: 1
+approach_order: [top, side]   # first feasible wins: top = fingers down, side = fingers horizontal, index side down
+approach_margin_m: 0.002      # the pre-shaped hand must pass this far from the box on the way in (along the hand's x)
+squeeze_closure: 0.12         # close target = contact closure + this (120 registers past contact): the finger PD presses
+                              # with the overshoot. Measured in the rig: ~4-5 N thumb / index on a 5.5 cm box; with
+                              # 0.015 m of opening past contact (~0.06 closure) a 0.15 kg box crept out (slip 1.2 cm / 3 s)
+min_width_m: 0.045            # MEASURED limit: in the grasp rig 4.0 cm boxes were pushed 1.0-1.4 cm and not pinched
+                              # (7 of 8 trials, both contact solvers) although the geometry checks pass; 4.5-6.0 cm held
+support_clearance_m: 0.008    # lowest hand point stays this far above the floor / table under the box
+min_pad_overlap_m: 0.02       # pads must cover at least this much of the box face height
+min_contacts: 2               # thumb + >= 1 finger (the C3 gate's rule)
+pad_margin_m: 0.004           # pad half-size along the spread axis / below the pinch centre
+friction_assumed: 0.5         # planning friction (below the sim's 0.6 cardboard-on-rubber; real pads unmeasured)
+safety_factor: 2.0
+grip_force_n: 10.0            # squeeze one hand may apply. ASSUMED (vendor order of magnitude), not measured on our hands
+assumed_mass_kg: 0.3          # perception cannot weigh: plan for the heaviest box the task allows
+standoff_m: {top: 0.08, side: 0.08}   # pre-grasp distance back along the approach
+max_approach_yaw_deg: 60.0    # side approach: face normal within this of the robot's bearing to the box
+hand_by_side_y_m: 0.0         # box y_rb > this -> left hand
+grasp_types: {top: pinch, side: pinch}

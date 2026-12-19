@@ -15,7 +15,10 @@ MJCF that the sim process (gear_sonic's ``sonic_sim`` interpreter) loads:
   torso, are excluded: only the hand against the world (box, floor) counts.
 * **Head camera** ``head_d435``: on ``torso_link`` at the real G1 D435 mount the task loop's perception assumes
   (``perception.interop.extrinsics.hse_mount_override``: 47.6 deg nose-down), vertical FOV from ``fy`` and the height.
-* **Box** ``box`` (free body) on the floor ``box_xy`` in front of the robot, ``box_size`` (full extents, m), ``box_mass_kg``.
+* **Box** ``box`` (free body, :func:`add_box`) resting on the floor ``box_xy`` / ``box_yaw_deg`` away from the robot
+  (default: a 5.5 cm, 0.15 kg cardboard cube ~2 m away outside the head camera's view), ``box_size`` (full extents, m),
+  ``box_mass_kg``, friction ``box_friction`` with ``box_condim`` / ``box_priority``; optionally on a collidable table
+  (``table``, :func:`add_table`).
 
 Example (pure helpers; the build itself needs the SONIC checkout and ``scripts/setup/fetch_inspire_hand.sh``)::
 
@@ -36,7 +39,8 @@ from typing import Any
 
 import numpy as np
 
-__all__ = ["SceneConfig", "camera_xyaxes", "fovy_deg", "build_scene_spec", "build_scene", "SONIC_SCENE"]
+__all__ = ["SceneConfig", "camera_xyaxes", "fovy_deg", "box_rest_z", "hand_body_names", "add_hand_physics", "add_box",
+           "add_table", "apply_solver_options", "build_scene_spec", "build_scene", "SONIC_SCENE"]
 
 #: SONIC's MuJoCo sim2sim scene, relative to the SONIC checkout
 SONIC_SCENE = "gear_sonic/data/robot_model/model_data/g1/scene_43dof.xml"
@@ -44,18 +48,38 @@ SONIC_SCENE = "gear_sonic/data/robot_model/model_data/g1/scene_43dof.xml"
 
 @dataclass
 class SceneConfig:
-    """What :func:`build_scene` builds (defaults: the box pick of the sim demo).
+    """What :func:`build_scene` builds (defaults: the small-box floor pick of the sim demo).
+
+    The robot starts at the world origin facing +x; the box rests ``box_xy`` away (default ~2.0 m at ~70 deg to the
+    left, outside the head camera's +-27.5 deg horizontal field of view: the agent has to search for it). Friction is
+    one coefficient for every contact of the box (``box_priority`` > 0: MuJoCo then takes the box's friction / condim
+    for the pair instead of the max of both geoms), chosen as cardboard on the Inspire pads' rubber
+    (:mod:`agentic_humanoids.sim.grasp_rig` measures which coefficients hold). ``table`` puts a real table (a
+    free body standing on four collidable legs) under the box for the fallback; the box then rests on its top.
 
     Example:
-        >>> SceneConfig().box_size
-        [0.24, 0.3, 0.2]
+        >>> c = SceneConfig(); c.box_size, c.box_mass_kg, round(float(np.hypot(*c.box_xy)), 2)
+        ([0.055, 0.055, 0.055], 0.15, 2.02)
+        >>> box_rest_z(c), box_rest_z(SceneConfig(table=True))
+        (0.0285, 0.4285)
     """
 
-    box_xy: list[float] = field(default_factory=lambda: [0.65, 0.0])
-    box_size: list[float] = field(default_factory=lambda: [0.24, 0.30, 0.20])  # x (depth), y (width), z (height), m
-    box_mass_kg: float = 0.8
+    box_xy: list[float] = field(default_factory=lambda: [0.70, 1.895])
+    box_yaw_deg: float = 15.0
+    box_size: list[float] = field(default_factory=lambda: [0.055, 0.055, 0.055])  # x (depth), y (width), z (height), m
+    box_mass_kg: float = 0.15
     box_rgba: list[float] = field(default_factory=lambda: [0.72, 0.52, 0.30, 1.0])  # cardboard brown
-    box_friction: float = 1.2
+    box_friction: float = 0.6       # cardboard on rubber pads / floor (sliding); see the grasp rig sweep
+    box_torsional: float = 0.003    # m: ~5 mm pad contact radius x 0.6 (only with box_condim >= 4)
+    box_rolling: float = 0.0
+    box_condim: int = 4             # 4 = sliding + torsional friction (a soft pad resists twisting)
+    box_priority: int = 1           # the box's friction / condim decide its contacts (not max with the floor / pads)
+    table: bool = False             # fallback: the box on a table instead of the floor
+    table_height_m: float = 0.40    # top surface above the floor
+    table_top_m: list[float] = field(default_factory=lambda: [0.40, 0.50, 0.03])  # x, y, thickness
+    table_leg_m: float = 0.04       # square leg side
+    table_mass_kg: float = 8.0
+    table_rgba: list[float] = field(default_factory=lambda: [0.45, 0.33, 0.22, 1.0])
     cam_mount_pos: list[float] = field(default_factory=lambda: [0.0576235, 0.01753, 0.42987])
     cam_pitch_deg: float = 47.6
     cam_width: int = 640
@@ -64,10 +88,133 @@ class SceneConfig:
     hand_kp: float = 4.0            # N m / rad per finger joint
     hand_kd: float = 0.1
     hand_force_nm: float = 1.2       # actuator force clamp per finger joint (~20-25 N at a 5 cm fingertip)
-    finger_friction: float = 1.5
+    finger_friction: float = 0.6     # pads (contacts with the box use the box's coefficient, box_priority)
     # mass (kg) of each Inspire hand below the wrist (masses and inertias scaled together); None = the URDF's (0.878 kg,
     # real RH56 ~0.54 kg; SONIC's Dex3 fingers 0.324 kg). The policy's waist gains hold the torso with little margin.
     hand_mass_kg: float | None = None
+    # contact solver: None keeps SONIC's scene options (pyramidal cone, impratio 1); see the grasp rig numbers in
+    # src/agentic_humanoids/sim/README.md for what each does to a held box (MuJoCo's soft contacts creep under load)
+    cone: str | None = None          # "pyramidal" | "elliptic"
+    impratio: float | None = None
+
+
+def apply_solver_options(spec: Any, c: SceneConfig) -> None:
+    """Set ``spec.option`` cone / impratio from the config (no-op for None)."""
+    import mujoco
+
+    if c.cone is not None:
+        spec.option.cone = {"pyramidal": mujoco.mjtCone.mjCONE_PYRAMIDAL, "elliptic": mujoco.mjtCone.mjCONE_ELLIPTIC}[c.cone]
+    if c.impratio is not None:
+        spec.option.impratio = c.impratio
+
+
+def box_rest_z(cfg: SceneConfig) -> float:
+    """Height of the box centre resting on the floor (or on the table top), + 1 mm drop (example: :class:`SceneConfig`)."""
+    base = cfg.table_height_m if cfg.table else 0.0
+    return round(base + cfg.box_size[2] / 2 + 0.001, 6)
+
+
+def hand_body_names(spec: Any, side: str) -> list[str]:
+    """Bodies of one hand in ``spec``: ``<side>_wrist_yaw_link`` first, then everything below it (depth first)."""
+    names, todo = [], [spec.body(f"{side}_wrist_yaw_link")]
+    while todo:
+        b = todo.pop()
+        names.append(b.name)
+        todo.extend(b.bodies)
+    return names
+
+
+def add_hand_physics(spec: Any, side: str, c: SceneConfig, icfg: Any) -> list[str]:
+    """Finger physics of one attached Inspire hand, shared by the sim robot scene and the grasp test rig
+    (:mod:`agentic_humanoids.sim.grasp_rig`): a position actuator ``<joint>_pos`` per finger joint (``hand_kp``,
+    clamped at ``hand_force_nm``; damping ``hand_kd``, the hand config's armature), no contacts inside the hand (the
+    thumb base rests on the palm: phantom forces), pad friction ``finger_friction``. Returns :func:`hand_body_names`.
+
+    Example (needs the fetched Inspire URDF)::
+
+        >>> add_hand_physics(spec, "right", SceneConfig(), InspireHandConfig.from_yaml())[0]   # doctest: +SKIP
+        'right_wrist_yaw_link'
+    """
+    import mujoco
+
+    from agentic_humanoids.sim.inspire_hand import all_joint_names
+
+    for j in all_joint_names(side, icfg):
+        jt = spec.joint(j)
+        jt.damping = [c.hand_kd, 0.0, 0.0]  # MuJoCo >= 4: polynomial damping coefficients
+        jt.armature = icfg.armature
+        act = spec.add_actuator()
+        act.name = f"{j}_pos"
+        act.target = j
+        act.trntype = mujoco.mjtTrn.mjTRN_JOINT
+        act.set_to_position(kp=c.hand_kp)
+        act.forcelimited = True
+        act.forcerange = [-c.hand_force_nm, c.hand_force_nm]
+        act.ctrllimited = False
+    names = hand_body_names(spec, side)
+    for i, a in enumerate(names):
+        for b in names[i + 1:]:
+            ex = spec.add_exclude()
+            ex.bodyname1, ex.bodyname2 = a, b
+    for n in names[1:]:  # the hands' meshes keep the URDF importer's collision flags; give the pads their grip
+        for g in spec.body(n).geoms:
+            g.friction = [c.finger_friction, 0.01, 0.001]
+    return names
+
+
+def add_box(spec: Any, c: SceneConfig, xy: list[float] | None = None, yaw_deg: float | None = None) -> Any:
+    """Free box body ``box`` (geom ``box_geom``) resting on the floor or the table top (example: test rig / scene)."""
+    import mujoco
+
+    xy = c.box_xy if xy is None else xy
+    yaw = np.radians(c.box_yaw_deg if yaw_deg is None else yaw_deg)
+    box = spec.worldbody.add_body()
+    box.name = "box"
+    box.pos = [xy[0], xy[1], box_rest_z(c)]
+    box.quat = [float(np.cos(yaw / 2)), 0.0, 0.0, float(np.sin(yaw / 2))]
+    box.add_freejoint()
+    g = box.add_geom()
+    g.name = "box_geom"
+    g.type = mujoco.mjtGeom.mjGEOM_BOX
+    g.size = [s / 2 for s in c.box_size]
+    g.mass = c.box_mass_kg
+    g.rgba = list(c.box_rgba)
+    g.friction = [c.box_friction, c.box_torsional, c.box_rolling]
+    g.condim = c.box_condim
+    g.priority = c.box_priority
+    if c.table:
+        add_table(spec, c, xy)
+    return box
+
+
+def add_table(spec: Any, c: SceneConfig, xy: list[float]) -> Any:
+    """Table ``table`` under ``xy``: a free body (``table_mass_kg``) whose four collidable legs stand on the floor."""
+    import mujoco
+
+    t = spec.worldbody.add_body()
+    t.name = "table"
+    t.pos = [xy[0], xy[1], 0.0005]
+    t.add_freejoint()
+    tx, ty, tt = c.table_top_m
+    h, leg = c.table_height_m, c.table_leg_m
+    top = t.add_geom()
+    top.name = "table_top"
+    top.type = mujoco.mjtGeom.mjGEOM_BOX
+    top.size = [tx / 2, ty / 2, tt / 2]
+    top.pos = [0.0, 0.0, h - tt / 2]
+    top.rgba = list(c.table_rgba)
+    leg_h = h - tt
+    for i, (sx, sy) in enumerate(((1, 1), (1, -1), (-1, 1), (-1, -1))):
+        g = t.add_geom()
+        g.name = f"table_leg{i}"
+        g.type = mujoco.mjtGeom.mjGEOM_BOX
+        g.size = [leg / 2, leg / 2, leg_h / 2]
+        g.pos = [sx * (tx / 2 - leg / 2), sy * (ty / 2 - leg / 2), leg_h / 2]
+        g.rgba = list(c.table_rgba)
+    vol = [tx * ty * tt] + [leg * leg * leg_h] * 4
+    for g, v in zip(t.geoms, vol):
+        g.mass = c.table_mass_kg * v / sum(vol)
+    return t
 
 
 def camera_xyaxes(pitch_deg: float) -> np.ndarray:
@@ -90,7 +237,7 @@ def build_scene_spec(sonic_root: Path, cfg: SceneConfig | None = None) -> Any:
     """``mujoco.MjSpec`` of the sim robot scene (see the module docstring)."""
     import mujoco
 
-    from agentic_humanoids.sim.inspire_hand import InspireHandConfig, all_joint_names
+    from agentic_humanoids.sim.inspire_hand import InspireHandConfig
     from agentic_humanoids.sim.inspire_mujoco import inspire_robot_spec
 
     c = cfg or SceneConfig()
@@ -117,31 +264,7 @@ def build_scene_spec(sonic_root: Path, cfg: SceneConfig | None = None) -> Any:
         frame = wrist.add_frame()
         for child in list(ins.body(f"{side}_wrist_yaw_link").bodies):
             frame.attach_body(child, "", "")
-    for side in ("left", "right"):
-        for j in all_joint_names(side, icfg):
-            jt = spec.joint(j)
-            jt.damping = [c.hand_kd, 0.0, 0.0]  # MuJoCo >= 4: polynomial damping coefficients
-            jt.armature = icfg.armature
-            act = spec.add_actuator()
-            act.name = f"{j}_pos"
-            act.target = j
-            act.trntype = mujoco.mjtTrn.mjTRN_JOINT
-            act.set_to_position(kp=c.hand_kp)
-            act.forcelimited = True
-            act.forcerange = [-c.hand_force_nm, c.hand_force_nm]
-            act.ctrllimited = False
-    hands = {}
-    for side in ("left", "right"):  # no contacts inside a hand (the thumb base rests on the palm: phantom forces)
-        names, todo = [], [spec.body(f"{side}_wrist_yaw_link")]
-        while todo:
-            b = todo.pop()
-            names.append(b.name)
-            todo.extend(b.bodies)
-        hands[side] = names
-        for i, a in enumerate(names):
-            for b in names[i + 1:]:
-                ex = spec.add_exclude()
-                ex.bodyname1, ex.bodyname2 = a, b
+    hands = {side: add_hand_physics(spec, side, c, icfg) for side in ("left", "right")}
     if c.hand_mass_kg is not None:
         for names in hands.values():
             bodies = [spec.body(n) for n in names[1:]]  # below wrist_yaw_link (its own mass is SONIC's)
@@ -160,9 +283,6 @@ def build_scene_spec(sonic_root: Path, cfg: SceneConfig | None = None) -> Any:
             for b in own:
                 ex = spec.add_exclude()
                 ex.bodyname1, ex.bodyname2 = a, b
-    for g in spec.geoms:  # the hands' meshes keep the URDF importer's collision flags; give the fingers grip
-        if g.parent is not None and any(k in g.parent.name for k in ("thumb", "index", "middle", "ring", "little", "base_link")):
-            g.friction = [c.finger_friction, 0.01, 0.001]
     torso = spec.body("torso_link")
     cam = torso.add_camera()
     cam.name = "head_d435"
@@ -170,17 +290,8 @@ def build_scene_spec(sonic_root: Path, cfg: SceneConfig | None = None) -> Any:
     cam.alt.type = mujoco.mjtOrientation.mjORIENTATION_XYAXES
     cam.alt.xyaxes = camera_xyaxes(c.cam_pitch_deg).tolist()
     cam.fovy = fovy_deg(c.cam_height, c.cam_fy)
-    box = spec.worldbody.add_body()
-    box.name = "box"
-    box.pos = [c.box_xy[0], c.box_xy[1], c.box_size[2] / 2 + 0.001]
-    box.add_freejoint()
-    g = box.add_geom()
-    g.name = "box_geom"
-    g.type = mujoco.mjtGeom.mjGEOM_BOX
-    g.size = [s / 2 for s in c.box_size]
-    g.mass = c.box_mass_kg
-    g.rgba = list(c.box_rgba)
-    g.friction = [c.box_friction, 0.01, 0.001]
+    add_box(spec, c)
+    apply_solver_options(spec, c)
     spec.visual.global_.offwidth = max(1280, c.cam_width)
     spec.visual.global_.offheight = max(960, c.cam_height)
     return spec
@@ -231,10 +342,14 @@ def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(description=main.__doc__)
     ap.add_argument("--out", default=str(repo_root() / "assets" / "sim_robot"))
     ap.add_argument("--hand-mass-kg", type=float, default=None, help="each Inspire hand's mass below the wrist (URDF: 0.878)")
+    ap.add_argument("--table", action="store_true", help="fallback: the box on a collidable table (SceneConfig.table_*)")
+    ap.add_argument("--cone", default=None, help="contact cone: pyramidal | elliptic (default: SONIC's scene)")
+    ap.add_argument("--impratio", type=float, default=None, help="friction-to-normal impedance ratio (default: SONIC's)")
     a = ap.parse_args(argv)
     with warnings.catch_warnings():  # MjSpec warns that an empty attach prefix may not save: the written file is reloaded
         warnings.simplefilter("ignore", UserWarning)
-        print(build_scene(sonic_dir(), Path(a.out), SceneConfig(hand_mass_kg=a.hand_mass_kg)))
+        print(build_scene(sonic_dir(), Path(a.out), SceneConfig(hand_mass_kg=a.hand_mass_kg, table=a.table, cone=a.cone,
+                                                               impratio=a.impratio)))
 
 
 if __name__ == "__main__":

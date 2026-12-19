@@ -1,0 +1,25 @@
+# Grasp physics test rig (src/agentic_humanoids/sim/grasp_rig.py). A TEST RIG, NOT THE ROBOT: the sim robot's Inspire hand
+# on a mocap wrist, the sim robot's box / floor, gravity on, no weld. Timing mirrors scripts/real/sim/sim_robot.py.
+config_version: 1
+side: right
+control_dt: 0.005        # sim_robot.py --control-dt
+substeps: 2              # sim_robot.py --substeps (physics dt 0.0025 s)
+hand_dt: 0.02            # sim_robot.py --hand-dt (SimInspireHand register model step)
+settle_s: 0.5
+descend_s: 1.0
+close_s: 1.2             # full register stroke is 0.8 s (configs/sim/inspire_hand.yaml full_stroke_s)
+lift_m: 0.15             # task spec: lift the wrist 15 cm ...
+lift_s: 1.5
+hold_s: 3.0              # ... and hold 3 s
+held_rise_frac: 0.9      # held = box rose >= 90 % of the lift ...
+held_slip_m: 0.01        # ... and slid < 1 cm relative to the wrist during the hold
+closures: 41             # geometry table resolution (closure 0..1)
+footprints_m: [0.03, 0.04, 0.05, 0.06, 0.07, 0.08, 0.09, 0.1]   # box extents across the closing axis tabulated
+touch_tol_m: 0.003       # a finger within this of the finger-side plane counts as touching
+sweep_sizes_m: [0.04, 0.045, 0.05, 0.055, 0.06, 0.065, 0.07, 0.09]
+sweep_frictions: [0.3, 0.45, 0.6, 0.8]
+sweep_masses_kg: [0.15, 0.3]
+sweep_approaches: [side, top]
+video_width: 960
+video_height: 720
+video_fps: 30
