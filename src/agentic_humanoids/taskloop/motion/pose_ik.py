@@ -7,8 +7,9 @@ joints (waist / legs / pelvis untouched) for a point rigidly attached to ``*_wri
 batched damped least squares on the 6-vector ``[position error, w_rot x rotation vector error]`` with the analytic
 Jacobians of ``ArmChain.tip_pose_jac``, from several starts (the given poses + seeded random ones). Among the starts
 that converge (position <= ``pos_tol_m``, rotation <= ``rot_tol_deg``) the solution closest to ``prefer`` (joint
-space) is returned, so the choice is repeatable; when none converges the best miss is returned with ``ok=False``
-(the numbers say by how much the grasp is out of reach).
+space) is returned, so the choice is repeatable (``candidates``: every distinct converged solution in that order);
+when none converges the best miss is returned with ``ok=False`` (the numbers say by how much the grasp is out of
+reach).
 
 :func:`line_ik` then follows a straight hand path from a solved pose (the final approach onto the grasp along the
 fingers' axis), each step warm-started at the previous one, so the arm never changes branch on the way.
@@ -19,8 +20,8 @@ Example (the hand 5 cm forward and 5 cm down from the standing pose, same orient
     >>> tip = (0.16, 0.0, 0.0); ch = ArmChain("right", tip); q0 = np.zeros(29); q0[25] = 0.6
     >>> p0, R0 = (x[0] for x in ch.tip_pos_rot(q0[None]))
     >>> s = arm_pose_ik(q0, "right", tip, p0 + [0.05, 0.0, -0.05], R0, starts=[q0], n_random=4)
-    >>> s.ok, s.pos_res_m < 1e-3, s.rot_res_deg < 0.5
-    (True, True, True)
+    >>> s.ok, s.pos_res_m < 1e-3, s.rot_res_deg < 0.5, bool(np.allclose(s.candidates[0], s.q))
+    (True, True, True, True)
     >>> far = arm_pose_ik(q0, "right", tip, p0 + [0.9, 0.0, 0.0], R0, starts=[q0], n_random=4)
     >>> far.ok, far.pos_res_m > 0.3
     (False, True)
@@ -31,7 +32,7 @@ Example (the hand 5 cm forward and 5 cm down from the standing pose, same orient
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 import numpy as np
@@ -51,6 +52,8 @@ class PoseIK:
     n_ok: int = 0
     n_starts: int = 0
     at_limit: bool = False
+    #: every distinct converged solution (K, 29), the preferred one first (``q`` is its first row); empty when none
+    candidates: np.ndarray = field(default_factory=lambda: np.zeros((0, 29)))
 
 
 def _eval(ch: Any, Q: np.ndarray, p: np.ndarray, R: np.ndarray, w_rot: float) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
@@ -125,14 +128,19 @@ def arm_pose_ik(q0: Any, hand: str, tip: Any, p_tgt: Any, R_tgt: Any, *, starts:
     erd = np.degrees(er)
     good = (ep <= pos_tol_m) & (erd <= rot_tol_deg)
     ref = (q0 if prefer is None else np.asarray(prefer, float).reshape(29))[idx]
+    cands = np.zeros((0, 29))
     if good.any():
-        cand = np.flatnonzero(good)
-        k = int(cand[np.argmin(np.linalg.norm(Q[cand][:, idx] - ref, axis=1))])
+        order = sorted(np.flatnonzero(good), key=lambda i: float(np.linalg.norm(Q[i, idx] - ref)))
+        keep: list[int] = []
+        for i in order:  # distinct arm configurations only (starts that fell into the same solution count once)
+            if all(np.abs(Q[i, idx] - Q[j, idx]).max() > 0.05 for j in keep):
+                keep.append(int(i))
+        k, cands = keep[0], Q[keep]
     else:
         k = int(np.argmin(ep + w_rot * er))
     x = Q[k, idx]
     at_limit = bool(np.any(x <= lo + 1e-6) or np.any(x >= hi - 1e-6))
-    return PoseIK(Q[k], float(ep[k]), float(erd[k]), bool(good[k]), int(good.sum()), len(S), at_limit)
+    return PoseIK(Q[k], float(ep[k]), float(erd[k]), bool(good[k]), int(good.sum()), len(S), at_limit, cands)
 
 
 def line_ik(q_start: Any, hand: str, tip: Any, p_from: Any, p_to: Any, R_tgt: Any, n: int, *, joint_margin_rad: float = 0.05,

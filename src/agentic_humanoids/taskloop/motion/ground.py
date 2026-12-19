@@ -273,15 +273,25 @@ def _arm_trajectory(P: CanonicalMotion, c: int, hold: int, n_app: int, hand: str
     q_pre = q_g
     if n_app > 0 and approach_m > 0:
         pre = goal - approach_m * R_palm[:, 0]
-        line, ep, er = line_ik(sol.q, hand, tip, Rc.T @ (goal - pc), Rc.T @ (pre - pc), Rc.T @ R_palm, n_app + 1,
-                               waist_yaw_max_rad=g.waist_yaw_max_rad, waist_yaw_ref=float(q[c, wy]), **kw)  # fmt: skip
-        rep.update({"approach_m": round(float(approach_m), 4), "approach_frames": int(n_app),
-                    "approach_residual_m": round(float(ep.max()), 4), "approach_rot_deg": round(float(er.max()), 2)})
+        best: tuple[float, float, int] | None = None
+        for k, cand in enumerate(sol.candidates[: g.ik_approach_candidates]):  # the preferred grasp pose whose approach works
+            line, ep, er = line_ik(cand, hand, tip, Rc.T @ (goal - pc), Rc.T @ (pre - pc), Rc.T @ R_palm, n_app + 1,
+                                   waist_yaw_max_rad=g.waist_yaw_max_rad, waist_yaw_ref=float(q[c, wy]), **kw)  # fmt: skip
+            if best is None or ep.max() < best[0]:
+                best = (float(ep.max()), float(er.max()), k)
+            if ep.max() <= g.ik_tol_m and er.max() <= g.rot_tol_deg:
+                break
+        rep.update({"approach_m": round(float(approach_m), 4), "approach_frames": int(n_app), "approach_candidate": int(best[2]),
+                    "approach_residual_m": round(best[0], 4), "approach_rot_deg": round(best[1], 2)})
         if ep.max() > g.ik_tol_m or er.max() > g.rot_tol_deg:
-            return None, rep, [f"IK: the straight approach ({approach_m * 100:.0f} cm back along the fingers) leaves the arm's reach: "
-                               f"miss {ep.max() * 1000:.0f} mm, {er.max():.0f} deg"]  # fmt: skip
+            return None, rep, [f"IK: the straight approach ({approach_m * 100:.0f} cm back along the fingers) leaves the arm's reach from "
+                               f"each of the {min(len(sol.candidates), g.ik_approach_candidates)} grasp poses found: best miss "
+                               f"{best[0] * 1000:.0f} mm, {best[1]:.0f} deg"]  # fmt: skip
+        q_g = cand[idx]
+        hold_arm = np.tile(q_g, (hold + 1, 1))
         hold_arm[: n_app + 1] = line[::-1][:, idx]  # pre-grasp at c, the grasp at c + n_app
         q_pre = line[-1][idx]
+        rep["waist_yaw_rad"] = round(float(cand[wy]), 4)
     start = next((int(ph.start) for ph in P.phases if ph.name == "reach"), 1)
     w = envelope(T, c, min(start, c - 1), 0, hold, max(1, T - (c + hold + 1)))[:, None]
     arm0 = q[:, idx]
