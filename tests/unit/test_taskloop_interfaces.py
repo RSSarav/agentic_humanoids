@@ -50,9 +50,11 @@ def test_ssh_generation_host_comes_from_hosts_env_keys() -> None:
 # ------------------------------------------------------------------------------------------------ catalogue (R10)
 def test_catalogue_is_fixed_and_motion_tools_move_the_robot() -> None:
     names = [t["name"] for t in claude_tools()]
-    assert names == ["plan_graph", "locate", "explore", "dc_motion", "ik_correct", "hand", "walk", "lidar", "ask_user", "done",
-                     "report_infeasible"]  # fmt: skip
-    assert {n for n, t in TOOLS.items() if t.moves_robot} == {"explore", "dc_motion", "ik_correct", "hand", "walk"}
+    assert names == ["plan_graph", "locate", "explore", "grasp_plan", "ground_reach", "rise", "dc_motion", "ik_correct", "hand",
+                     "walk", "lidar", "reflect", "done"]  # fmt: skip
+    assert "ask_user" not in names and "report_infeasible" not in TOOLS       # nobody to ask; no tool ends a task on a failure
+    assert [t["name"] for t in claude_tools(ask_user=True)].count("ask_user") == 1   # the opt-in (autonomy.ask_user)
+    assert {n for n, t in TOOLS.items() if t.moves_robot} == {"explore", "ground_reach", "rise", "dc_motion", "ik_correct", "hand", "walk"}
     for t in claude_tools():
         assert t["input_schema"]["type"] == "object" and t["input_schema"]["additionalProperties"] is False
 
@@ -104,7 +106,7 @@ def test_graph_rejects_unknown_tool_and_non_node_tools() -> None:
     g.nodes[0].tool = "teleport"
     assert "UNKNOWN_TOOL" in _codes(g)
     g2 = _pick_graph()
-    g2.nodes[-1].tool = "report_infeasible"
+    g2.nodes[-1].tool = "reflect"
     assert "NOT_A_NODE_TOOL" in _codes(g2)
 
 

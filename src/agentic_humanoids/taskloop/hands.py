@@ -33,7 +33,7 @@ from typing import Any, Callable
 
 from agentic_humanoids.taskloop.interfaces import ExecutionResult, HandCommand
 
-__all__ = ["InspireHandActuator", "jaw_target", "gripper_cfg", "hand_tcp_address"]
+__all__ = ["InspireHandActuator", "jaw_target", "finger_targets", "gripper_cfg", "hand_tcp_address"]
 
 log = logging.getLogger(__name__)
 
@@ -48,6 +48,30 @@ def jaw_target(cmd: HandCommand) -> float:
     if cmd.action in ("open", "release"):
         return 1.0
     return round(max(0.0, min(1.0, 1.0 - float(cmd.closing))), 4)
+
+
+def finger_targets(cmd: HandCommand, cfg: dict[str, Any]) -> list[int] | None:
+    """Per-finger Inspire angle registers of a planned grasp (``cmd.close_targets``, finger names of
+    ``perceive.state.INSPIRE_ORDER``; a finger the plan does not name keeps the jaw preset of ``cmd.closing``), or None
+    for an open / release or a command without targets. Values are clipped to [0, 1000] (0 = closed).
+
+    Example:
+        >>> from agentic_humanoids.real.gripper import DEFAULTS
+        >>> finger_targets(HandCommand(hand="right", action="grasp", close_targets={"thumb": 350, "index": 400, "middle": 1200}), DEFAULTS)
+        [0, 0, 1000, 400, 350, 0]
+        >>> finger_targets(HandCommand(hand="right", action="open", close_targets={"thumb": 350}), DEFAULTS) is None
+        True
+    """
+    if cmd.action in ("open", "release") or not cmd.close_targets:
+        return None
+    from agentic_humanoids.real.gripper import jaw_angles
+    from agentic_humanoids.taskloop.perceive.state import INSPIRE_ORDER
+
+    a = list(jaw_angles(jaw_target(cmd), cfg))
+    for name, v in cmd.close_targets.items():
+        if name in INSPIRE_ORDER:
+            a[INSPIRE_ORDER.index(name)] = int(max(0, min(1000, int(v))))
+    return a
 
 
 def gripper_cfg(hosts: dict[str, str] | None = None) -> dict[str, Any]:
@@ -128,7 +152,15 @@ class InspireHandActuator:
         hand = InspireHand(self.transport_factory(cmd.hand, addr), self.cfg)
         t0 = time.monotonic()
         hand.configure()
-        sent = hand.set_width(width)
+        per_finger = finger_targets(cmd, self.cfg)
+        if per_finger is None:
+            sent = hand.set_width(width)
+        else:  # a planned grasp: per-finger targets, same contact stop as set_width (InspireHand watches ``_target``)
+            from agentic_humanoids.real.gripper import width_of
+
+            hand.transport.write(hand.r["angle_set"], per_finger)
+            hand._target, hand._closing, hand.contact, hand.peak_force = list(per_finger), False, {}, [0] * 6
+            sent, width = per_finger, width_of(per_finger, self.cfg)
         measured, secs = hand.wait(width, self.timeout_s)
         return {"hand": cmd.hand, "ip": addr.get("ip"), "target": width, "sent": sent, "measured": round(float(measured), 3),
                 "seconds": secs, "contact": sorted(hand.contact), "peak_force": list(hand.peak_force),
@@ -146,6 +178,7 @@ class InspireHandActuator:
         addr = self.cfg["hands"].get(cmd.hand, {})
         details = {"moves_robot": True, "hand": cmd.hand, "address": f"{addr.get('ip')}:{addr.get('port')}",
                    "action": cmd.action, "grasp_type": cmd.grasp_type, "jaw opening": f"{width:.2f} (0 closed, 1 open)",
+                   "planned finger targets": cmd.close_targets,
                    "execution": "Modbus command to the Inspire hand after Approve"}  # fmt: skip
         ok, note = await self.approval.ask_async("hand", cmd.model_dump(mode="json"), summary, details, always=True)
         if not ok:

@@ -39,8 +39,8 @@ CLAUDE_BOX_COLOR = "#d946ef"
 
 #: ``tool_call_start.tool_kind`` per catalogue tool
 TOOL_KINDS = {"locate": "perception", "explore": "skill", "dc_motion": "skill", "ik_correct": "skill", "hand": "skill",
-              "walk": "skill", "ask_user": "state", "plan_graph": "state", "done": "terminal",
-              "report_infeasible": "terminal"}  # fmt: skip
+              "walk": "skill", "ground_reach": "skill", "rise": "skill", "ask_user": "state", "plan_graph": "state",
+              "reflect": "state", "done": "terminal"}  # fmt: skip
 
 
 def _r(v: Any, n: int = 3) -> Any:

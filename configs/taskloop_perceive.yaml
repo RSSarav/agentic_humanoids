@@ -62,7 +62,7 @@ vlm_locate:                   # locate method=claude (taskloop/perceive/vlm_loca
                               # the same depth / workspace / extents path as a detection. When to use it:
                               # configs/taskloop.yaml perception.vlm_fallback / vlm_disagree_iou, explore.retry_methods
   scores:                     # Claude's own confidence label -> the candidate score C0 compares with perception.min_confidence
-    certain: 0.6              # (0.15): certain / likely pass; unsure stays below it, so C0 asks the user (KnowNo)
+    certain: 0.6              # (0.15): certain / likely pass; unsure stays below it: one more detector look, else C0 fails (never a question)
     likely: 0.3
     unsure: 0.1
   timeout_s: 60.0             # one Claude call; past it the locate is NotFound (never an exception)

@@ -1,9 +1,13 @@
 """Perception gates of the task loop, each a :class:`GateResult` logged with its measured values and thresholds (R13):
 
 * **C0 target fresh** (:func:`check_target`): located, fresh (``perception.max_age_s``), confident
-  (``min_confidence``) and unique; **R9 KnowNo**: a second candidate within ``ambiguity_margin`` or a low score fails
-  with ``AMBIGUOUS`` / ``LOW_CONFIDENCE`` and :func:`ambiguity_question` gives the ``ask_user`` question + options
-  (ask, never guess).
+  (``min_confidence``) and unique. **R9 self-verification** (KnowNo's "know when you do not know", resolved by
+  sensing instead of asking): detections of the SAME physical object (their ``robot_base`` boxes overlap,
+  :func:`same_object`) are merged first (:func:`distinct_candidates`), so a box and one of its faces are one
+  candidate; only a second DISTINCT object within ``ambiguity_margin``, or a low score, fails with ``AMBIGUOUS`` /
+  ``LOW_CONFIDENCE``, and the task loop then disambiguates by itself (a fresh frame, the Claude-vision locate, a
+  bounded explore move). :func:`ambiguity_question` (the ``ask_user`` wording) is used only when
+  ``autonomy.ask_user`` is switched on.
 * **C1 stance** (:func:`check_stance`, R5 Being-0): the target inside the stance band from the measured stance.
 * **C2 pre-grasp** (:class:`PalmVerifier`, R4 HERO): palm by FK on the MEASURED joints + the Inspire palm offset vs
   the intended PALM GOAL = RE-PERCEIVED object centre - ``standoff_m`` x approach direction (the palm is meant to stop
@@ -38,19 +42,21 @@ from collections.abc import Callable
 import math
 from typing import Any
 
+from agentic_humanoids.schemas.base import AHModel
 from agentic_humanoids.taskloop.config import TaskloopConfig
 from agentic_humanoids.taskloop.interfaces import (GATES, FailureExplanation, GateLog, GateResult, Hand, NotFound, TargetObs,
                                                    RobotStateObs, VerifyResult, Vote, decide, stance_check, verify_palm)  # fmt: skip
 from agentic_humanoids.taskloop.perceive.config import PerceiveConfig
 
-__all__ = ["check_target", "check_stance", "PalmVerifier", "explain", "ambiguity_question", "LIKELY_CAUSE"]
+__all__ = ["check_target", "check_stance", "PalmVerifier", "explain", "ambiguity_question", "LIKELY_CAUSE", "LiftCheck", "check_lift",
+           "same_object", "distinct_candidates"]  # fmt: skip
 
 #: R6 likely causes per failure code (the suggestion Claude gets with the measured values)
 LIKELY_CAUSE: dict[str, tuple[str, str]] = {
     "NOT_FOUND": ("object not in view or not detected", "explore: retry the frame, then ranked hypotheses + small moves"),
     "STALE_TARGET": ("the target was seen before the last motion / too long ago", "locate again"),
-    "LOW_CONFIDENCE": ("weak detection", "retry with colour / lower threshold, or ask the user"),
-    "AMBIGUOUS": ("several candidates score alike", "ask_user which one (KnowNo); never guess"),
+    "LOW_CONFIDENCE": ("weak detection", "retry with colour / lower threshold / Claude vision, then a closer viewpoint (explore)"),
+    "AMBIGUOUS": ("two DISTINCT objects score alike", "a fresh frame, the Claude-vision locate, then another viewpoint (explore)"),
     "OUTSIDE_STANCE_BAND": ("the object is not within reach from this stance", "walk / step to bring it into the band"),
     "HERO_IK_CORRECT": ("tracking / FK error inside the IK window", "ik_correct (goal shifted by -gain x error)"),
     "HERO_REGENERATE": ("the motion ended 10-15 cm off", "regenerate DreamControl with the shifted target"),
@@ -62,6 +68,75 @@ LIKELY_CAUSE: dict[str, tuple[str, str]] = {
 }
 
 
+def _box(c: dict[str, Any], margin: float) -> tuple[list[float], list[float]] | None:
+    pt, ext = c.get("point_rb"), c.get("extents_m")
+    if pt is None or ext is None or len(pt) != 3 or len(ext) != 3:
+        return None
+    return [float(p) - float(e) / 2 - margin for p, e in zip(pt, ext)], [float(p) + float(e) / 2 + margin for p, e in zip(pt, ext)]
+
+
+def same_object(a: dict[str, Any], b: dict[str, Any], overlap: float, margin_m: float) -> bool:
+    """Are two located candidates (``{"point_rb": centre, "extents_m": size}`` in ``robot_base``) the SAME physical
+    object? Yes when their boxes (each grown by ``margin_m``) intersect by at least ``overlap`` of the smaller box's
+    volume, or when one centre lies inside the other's box. A candidate without measured extents is never merged
+    (not provable, so it stays a distinct candidate).
+
+    Example (a 5.5 cm box and a detection of its front face; then a second box 30 cm away):
+        >>> box = {"point_rb": [0.90, 0.00, 0.03], "extents_m": [0.055, 0.055, 0.055]}
+        >>> face = {"point_rb": [0.885, 0.005, 0.03], "extents_m": [0.02, 0.05, 0.05]}
+        >>> other = {"point_rb": [0.90, 0.30, 0.03], "extents_m": [0.055, 0.055, 0.055]}
+        >>> same_object(box, face, 0.25, 0.02), same_object(box, other, 0.25, 0.02), same_object(box, {"point_rb": [0.9, 0, 0.03]}, 0.25, 0.02)
+        (True, False, False)
+    """
+    ba, bb = _box(a, margin_m), _box(b, margin_m)
+    if ba is None or bb is None:
+        return False
+    for (lo, hi), c in ((ba, b["point_rb"]), (bb, a["point_rb"])):
+        if all(l <= float(x) <= h for l, x, h in zip(lo, c, hi)):
+            return True
+    inter, va, vb = 1.0, 1.0, 1.0
+    for k in range(3):
+        inter *= max(0.0, min(ba[1][k], bb[1][k]) - max(ba[0][k], bb[0][k]))
+        va *= ba[1][k] - ba[0][k]
+        vb *= bb[1][k] - bb[0][k]
+    small = min(va, vb)
+    return small > 0 and inter / small >= overlap
+
+
+def distinct_candidates(obs: TargetObs, overlap: float, margin_m: float) -> tuple[float | None, int, int]:
+    """The best candidate's DISTINCT rivals after merging detections of the same physical object
+    (:func:`same_object` against the chosen candidate and against each other): ``(runner-up score or None, number of
+    distinct candidates, detections merged away)``. Without a candidate list in ``evidence`` (or without extents)
+    nothing can be merged: the observation's own ``second_score`` / ``n_candidates`` are returned.
+
+    Example (the failed sim run's situation made worse: the box at 0.58 and a 0.56 detection of the same box):
+        >>> t = TargetObs(phrase="box", point_rb=(0.9, 0.0, 0.03), extents_m=(0.055, 0.055, 0.055), confidence=0.58, second_score=0.56,
+        ...               n_candidates=2, frame_id="f", stamp=0.0, evidence={"candidates": [
+        ...                   {"score": 0.58, "point_rb": [0.9, 0.0, 0.03], "extents_m": [0.055, 0.055, 0.055]},
+        ...                   {"score": 0.56, "point_rb": [0.885, 0.005, 0.03], "extents_m": [0.02, 0.05, 0.05]}]})
+        >>> t.is_ambiguous(0.15, 0.1), distinct_candidates(t, 0.25, 0.02)
+        (True, (None, 1, 1))
+        >>> distinct_candidates(t.model_copy(update={"evidence": {}}), 0.25, 0.02)
+        (0.56, 2, 0)
+    """
+    cands = [c for c in (obs.evidence or {}).get("candidates") or [] if isinstance(c, dict) and c.get("point_rb") is not None]
+    if len(cands) < 2:
+        return obs.second_score, obs.n_candidates, 0
+    kept: list[dict[str, Any]] = [{"point_rb": list(obs.point_rb), "extents_m": list(obs.extents_m) if obs.extents_m else cands[0].get("extents_m"),
+                                   "score": obs.confidence}]  # fmt: skip
+    merged = 0
+    for c in sorted(cands[1:], key=lambda c: -float(c.get("score", 0))):
+        if any(same_object(k, c, overlap, margin_m) for k in kept):
+            merged += 1
+        else:
+            kept.append(c)
+    unseen = max(0, obs.n_candidates - len(cands))  # candidates beyond the evidence list: not provably the same -> distinct
+    second = max((float(c.get("score", 0)) for c in kept[1:]), default=None)
+    if unseen and obs.second_score is not None and second is None:
+        second = obs.second_score
+    return (None if second is None else round(second, 3)), len(kept) + unseen, merged
+
+
 def _log(log: GateLog | None, g: GateResult, **extra: Any) -> GateResult:
     if log is not None:
         log.write(g, **extra)
@@ -70,7 +145,8 @@ def _log(log: GateLog | None, g: GateResult, **extra: Any) -> GateResult:
 
 def check_target(obs: TargetObs | NotFound, cfg: TaskloopConfig, node_id: str = "locate", attempt: int = 1, now: float | None = None,
                  log: GateLog | None = None) -> GateResult:  # fmt: skip
-    """C0: located, fresh, confident, unambiguous (R9). Codes NOT_FOUND / STALE_TARGET / LOW_CONFIDENCE / AMBIGUOUS.
+    """C0: located, fresh, confident, unambiguous (R9; detections of the same physical object are merged first:
+    :func:`distinct_candidates`). Codes NOT_FOUND / STALE_TARGET / LOW_CONFIDENCE / AMBIGUOUS.
 
     Example:
         >>> c = TaskloopConfig()
@@ -91,14 +167,17 @@ def check_target(obs: TargetObs | NotFound, cfg: TaskloopConfig, node_id: str = 
                    threshold=thr, failure_code="NOT_FOUND", explanation=obs.reason)  # fmt: skip
         return _log(log, g, phrase=obs.phrase)
     age = obs.age_s(now)
-    m = {"score": obs.confidence, "second_score": obs.second_score, "n_candidates": obs.n_candidates, "age_s": round(age, 2),
+    second, n, merged = distinct_candidates(obs, p.same_object_overlap, p.same_object_margin_m)
+    m = {"score": obs.confidence, "second_score": second, "n_candidates": n, "age_s": round(age, 2),
          "point_rb": [round(x, 3) for x in obs.point_rb]}  # fmt: skip
+    if merged:
+        m["merged_same_object"] = merged
     code = None
     if age > p.max_age_s:
         code = "STALE_TARGET"
     elif obs.confidence < p.min_confidence:
         code = "LOW_CONFIDENCE"
-    elif obs.is_ambiguous(p.min_confidence, p.ambiguity_margin):
+    elif second is not None and obs.confidence - second < p.ambiguity_margin:
         code = "AMBIGUOUS"
     v = Vote(source=gd.deciding_sensor, sensor_kind=gd.sensor_kind, passed=code is None, value=obs.confidence)
     g = decide(gd.gate_id, node_id, attempt, v, measured=m, threshold=thr, failure_code=code,
@@ -124,7 +203,8 @@ def check_stance(obs: TargetObs, cfg: TaskloopConfig, node_id: str = "approach",
 
 
 def ambiguity_question(obs: TargetObs) -> tuple[str, list[str]]:
-    """R9 KnowNo: the ``ask_user`` question and options for an ambiguous target (candidates from ``evidence``).
+    """The ``ask_user`` question and options for an ambiguous target (candidates from ``evidence``). Only used when
+    ``autonomy.ask_user`` is switched on: by default the loop disambiguates by sensing and never asks.
 
     Example:
         >>> t = TargetObs(phrase="cup", point_rb=(0.4, 0.1, 0.8), confidence=0.6, second_score=0.55, n_candidates=2, frame_id="f", stamp=0.0,
@@ -244,3 +324,69 @@ class PalmVerifier:
         g = decide(gd.gate_id, node_id, attempt, v, secondary, measured=m, threshold=thr, failure_code=code,
                    explanation="" if code is None else LIKELY_CAUSE.get(code, ("", ""))[0])  # fmt: skip
         return _log(self.log, g, hand=hand, phrase=phrase), r
+
+
+class LiftCheck(AHModel):
+    """C5's visual half (the head camera's re-located object after the lift, R11 geometric vote).
+
+    ``passed``: the object was re-located after the lift, its centre rose at least ``min_rise_m`` above where it was
+    seen before the grasp (``rise_m``; works on the floor and on a table: the reference is the object's own pre-grasp
+    height in robot_base, z up from the foot soles), and - when the palm point is known - it is at most
+    ``max_palm_dist_m`` from the palm (it rose WITH the hand, not something else). ``bottom_m`` is the object's lowest
+    point (centre z - half its height), its clearance above the floor. ``code``: None / ``LIFT_NOT_SEEN`` /
+    ``NOT_LIFTED`` / ``NOT_IN_HAND``.
+
+    Example: see :func:`check_lift`.
+    """
+
+    passed: bool
+    code: str | None = None
+    rise_m: float | None = None
+    bottom_m: float | None = None
+    palm_dist_m: float | None = None
+    note: str = ""
+
+    def measured(self) -> dict[str, Any]:
+        """The numbers for the gate log (rounded to 1 mm).
+
+        Example:
+            >>> LiftCheck(passed=True, rise_m=0.0812, bottom_m=0.054).measured()
+            {'rise_m': 0.081, 'bottom_m': 0.054}
+        """
+        return {k: round(v, 3) for k, v in (("rise_m", self.rise_m), ("bottom_m", self.bottom_m), ("palm_dist_m", self.palm_dist_m))
+                if v is not None}
+
+
+def check_lift(before: TargetObs, after: TargetObs | NotFound | None, min_rise_m: float, max_palm_dist_m: float | None = None,
+               palm_rb: tuple[float, float, float] | None = None) -> LiftCheck:  # fmt: skip
+    """Did the head camera see the object leave its support with the hand? (C5 secondary geometric vote; the finger
+    force sustained over the lift is the deciding tactile vote, ``steps.Steps``.) Never guesses: an object not
+    re-located is ``LIFT_NOT_SEEN`` (a fail).
+
+    Example:
+        >>> b = TargetObs(phrase="box", point_rb=(0.40, -0.15, 0.028), extents_m=(0.055, 0.055, 0.055), confidence=0.8, frame_id="a", stamp=0)
+        >>> a = b.model_copy(update={"point_rb": (0.30, -0.17, 0.62), "frame_id": "b"})
+        >>> r = check_lift(b, a, 0.05, 0.15, palm_rb=(0.30, -0.17, 0.66)); r.passed, r.measured()
+        (True, {'rise_m': 0.592, 'bottom_m': 0.593, 'palm_dist_m': 0.04})
+        >>> check_lift(b, b.model_copy(update={"point_rb": (0.40, -0.15, 0.04)}), 0.05).code
+        'NOT_LIFTED'
+        >>> check_lift(b, NotFound(phrase="box", reason="hand hides it"), 0.05).code
+        'LIFT_NOT_SEEN'
+        >>> check_lift(b, a, 0.05, 0.15, palm_rb=(0.30, 0.20, 0.62)).code
+        'NOT_IN_HAND'
+    """
+    if not isinstance(after, TargetObs):
+        why = after.reason if isinstance(after, NotFound) else "no re-locate"
+        return LiftCheck(passed=False, code="LIFT_NOT_SEEN", note=f"'{before.phrase}' not re-located after the lift ({why}): not confirmed")
+    rise = after.point_rb[2] - before.point_rb[2]
+    h = (after.extents_m or before.extents_m or (0.0, 0.0, 0.0))[2]
+    bottom = after.point_rb[2] - h / 2.0
+    pd = math.dist(after.point_rb, palm_rb) if palm_rb is not None else None
+    if rise < min_rise_m:
+        return LiftCheck(passed=False, code="NOT_LIFTED", rise_m=rise, bottom_m=bottom, palm_dist_m=pd,
+                         note=f"rose {rise * 100:.1f} cm < {min_rise_m * 100:.1f} cm: still on its support (slipped or not held)")
+    if pd is not None and max_palm_dist_m is not None and pd > max_palm_dist_m:
+        return LiftCheck(passed=False, code="NOT_IN_HAND", rise_m=rise, bottom_m=bottom, palm_dist_m=pd,
+                         note=f"re-located {pd * 100:.1f} cm from the palm > {max_palm_dist_m * 100:.1f} cm: not the held object")
+    return LiftCheck(passed=True, rise_m=rise, bottom_m=bottom, palm_dist_m=pd,
+                     note=f"rose {rise * 100:.1f} cm, bottom {bottom * 100:.1f} cm above the floor")

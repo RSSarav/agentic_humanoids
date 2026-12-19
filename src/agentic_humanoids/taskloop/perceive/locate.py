@@ -14,9 +14,11 @@ detector of the old press pipeline) on ONE fresh frame, then:
    (``locate.point: centre``, the standoff rule's reference: front-face x percentile + half the depth, y / z mid-span;
    ``surface``: the ``deproject`` median); ``extents_m`` = percentile spans (depth along the approach per ``extents.depth_policy``: measured when
    the top face is seen, a capped width guess for a front-only view). Rejected (and listed in ``evidence``): no depth, too little valid depth, outside the workspace.
-4. **KnowNo (R9)**: duplicates within ``merge_radius_m`` merged; the best and the second score, the number of distinct
-   candidates and the candidate list go into :class:`TargetObs` (``second_score``, ``n_candidates``, ``evidence``) so
-   :meth:`TargetObs.is_ambiguous` / the C0 gate (:mod:`.verify`) asks the user instead of guessing.
+4. **R9 self-verification**: duplicates within ``merge_radius_m`` merged; the best and the second score, the number of
+   candidates and the candidate list (score, point, measured extents, image box: C0 merges the ones whose 3D boxes
+   overlap, ``perceive.verify.distinct_candidates``) go into :class:`TargetObs` (``second_score``, ``n_candidates``, ``evidence``) so
+   the C0 gate (:mod:`.verify`) can tell a second DISTINCT object from a second detection of the same one; real doubt is
+   resolved by the task loop itself (a fresh frame, the Claude-vision locate, another viewpoint), never by guessing.
 
 :meth:`hypotheses` (explore step 1) hands Claude the current view (first look only, R10) + the explore history as text;
 :meth:`visual_diff` (R10 CaP-X) is a short text diff of two remembered frames instead of a second image.
@@ -460,7 +462,8 @@ class LivePerceiver:
                         depth_source=depth_source or "head_rgbd",
                         evidence={"box": b["box"], "mask_px": b["mask_px"], "depth_valid_frac": b["depth_valid_frac"],
                                   "distance_m": b["distance_m"], "surface_rb": b["surface_rb"], "n_points": b["n_points"],
-                                  "candidates": [{"score": round(k["score"], 3), "point_rb": k["point_rb"]} for k in kept[:5]],
+                                  "candidates": [{"score": round(k["score"], 3), "point_rb": k["point_rb"], "extents_m": k["extents_m"],
+                                                  "box": k["box"]} for k in kept[:5]],
                                   "rejected": rejected[:5], "frame_age_s": round(age, 2), "state_skew_s": round(skew, 2),
                                   "pelvis_height_m": round(kin.pelvis_height_m, 3), "camera_rb": _r3(kin.camera_pose().pos),
                                   "point": self.pcfg.locate.point, **shown})  # fmt: skip

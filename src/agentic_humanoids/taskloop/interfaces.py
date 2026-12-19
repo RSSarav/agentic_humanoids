@@ -10,7 +10,7 @@ R1 GaP typed plan graph -> :mod:`.graph`; R2 BT/GaP authored local recovery -> :
 R3 Inner Monologue -> :class:`StepFeedback`; R4 HERO error estimation -> :func:`hero_decision` / :class:`VerifyResult`;
 R5 Being-0 stance -> :func:`stance_check`, explore moves; R6 REFLECT -> :class:`FailureExplanation`; R7 Text2Motion /
 AutoTAMP feasibility -> :class:`FeasibilityReport` / :meth:`MotionGenerator.feasibility`; R8 DoReMi / Code-as-Monitor ->
-:class:`Monitor` / :class:`MonitorBreach`; R9 KnowNo -> :meth:`TargetObs.is_ambiguous`, ``ask_user``; R10 CaP-X ->
+:class:`Monitor` / :class:`MonitorBreach`; R9 self-verification (KnowNo's doubt test, settled by sensing) -> :meth:`TargetObs.is_ambiguous`; R10 CaP-X ->
 :mod:`.catalogue`, :meth:`Perceiver.visual_diff`; R11 verifier rule -> :func:`decide`; R12 retry must change something ->
 :class:`RetryGuard`, :meth:`DCMotionSpec.fingerprint`; R13 gate log -> :class:`GateLog`.
 
@@ -100,7 +100,9 @@ class TargetObs(AHModel):
     evidence: dict[str, Any] = Field(default_factory=dict)
 
     def is_ambiguous(self, min_confidence: float, margin: float) -> bool:
-        """R9 KnowNo: low confidence, or a second candidate within ``margin`` of the best -> ask, never guess.
+        """R9: low confidence, or a second candidate within ``margin`` of the best (raw detector candidates; the C0
+        gate first merges detections of the same physical object, ``perceive.verify.distinct_candidates``, and the
+        task loop resolves real doubt by sensing: never by guessing, never by asking).
 
         Example: see the class docstring.
         """
@@ -346,6 +348,10 @@ class HandCommand(AHModel):
     action: HandAction
     grasp_type: GraspType | None = None
     closing: float = Field(default=1.0, ge=0.0, le=1.0)  # fraction of the joint ranges (configs/real/hand_grasps.yaml)
+    # [loop track addition, backward compatible] per-finger close targets of a planned grasp (``GraspPlan.close_targets``:
+    # finger name of ``perceive.state.INSPIRE_ORDER`` -> Inspire angle register, 0 = closed, 1000 = open); None = jaw
+    # command from ``closing``
+    close_targets: dict[str, int] | None = None
 
 
 class ExportChecks(AHModel):

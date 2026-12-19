@@ -26,7 +26,7 @@ from agentic_humanoids.schemas.base import AHModel
 
 __all__ = [
     "TaskloopConfig", "TolerancesCfg", "RetriesCfg", "HeroCfg", "StandoffCfg", "ExploreCfg", "StanceCfg",
-    "PerceptionCfg", "MonitorsCfg", "GenerationCfg", "SshGenCfg", "IkCfg", "ContextCfg", "LoggingCfg",
+    "PerceptionCfg", "MonitorsCfg", "GenerationCfg", "SshGenCfg", "IkCfg", "ContextCfg", "LoggingCfg", "AutonomyCfg",
     "load_taskloop_config", "DEFAULT_PATH",
 ]  # fmt: skip
 
@@ -48,7 +48,8 @@ class TolerancesCfg(AHModel):
 
 
 class RetriesCfg(AHModel):
-    """``retries`` (R12): per-gate cap, identical-failure escalation, replans, wall clock.
+    """``retries`` (R12), all PER STRATEGY (a spent budget starts a new strategy, it never ends the task): per-gate
+    cap, identical failure codes in a row before Claude must change the plan, replans, wall clock.
 
     Example:
         >>> RetriesCfg().identical_failures_escalate
@@ -137,11 +138,19 @@ class StanceCfg(AHModel):
 
 
 class PerceptionCfg(AHModel):
-    """``perception``: C0 freshness, R9 KnowNo ambiguity and the Claude-vision (VLM) locate fallback.
+    """``perception``: C0 freshness, R9 self-verification of an ambiguous detection (resolved by sensing, never by
+    asking) and the Claude-vision (VLM) locate fallback.
+
+    ``same_object_overlap`` / ``same_object_margin_m``: two detections whose robot_base boxes (centre +- extents / 2,
+    grown by the margin) overlap by at least that fraction of the smaller box, or whose centre lies inside the other
+    box, are ONE physical object: merged before the ambiguity test. ``disambiguate``: what code tries, in order, when
+    two DISTINCT objects still score within ``ambiguity_margin``: ``fresh_frame`` (locate again on a new frame),
+    ``claude`` (the Claude-vision locate: its box picks the candidate). ``track_radius_m``: after a motion toward a
+    located object, the candidate within this distance of where it was is that object.
 
     Example:
-        >>> PerceptionCfg().ambiguity_margin, PerceptionCfg().vlm_fallback
-        (0.1, True)
+        >>> PerceptionCfg().ambiguity_margin, PerceptionCfg().vlm_fallback, PerceptionCfg().disambiguate
+        (0.1, True, ['fresh_frame', 'claude'])
     """
 
     min_confidence: float = Field(default=0.15, ge=0.0, le=1.0)  # OWLv2 scale (configs/taskloop.yaml)
@@ -150,6 +159,32 @@ class PerceptionCfg(AHModel):
     vlm_fallback: bool = True
     vlm_disagree_iou: float = Field(default=0.30, ge=0.0, le=1.0)
     vlm_compare_min_score: float = Field(default=0.10, ge=0.0, le=1.0)
+    same_object_overlap: float = Field(default=0.25, gt=0.0, le=1.0)
+    same_object_margin_m: float = Field(default=0.02, ge=0.0, le=0.2)
+    disambiguate: list[Literal["fresh_frame", "claude"]] = Field(default_factory=lambda: ["fresh_frame", "claude"])
+    track_radius_m: float = Field(default=0.15, gt=0.0, le=1.0)
+
+
+class AutonomyCfg(AHModel):
+    """``autonomy``: the agent plans and recovers on its own (user directive 2026-12-18).
+
+    ``ask_user`` false (default): the ``ask_user`` tool is not offered, the prompt never mentions it and the static
+    check refuses ``ask_user`` plan nodes; doubt is resolved by sensing. ``max_strategies`` 0 (default): no cap, the run
+    ends only on success, the user's Stop / a rejected card, or a safety stop; > 0 is an opt-in cap (tests,
+    unattended runs). ``brain_retries`` / ``brain_retry_wait_s``: LLM call errors in a row before the run ends as
+    ``error`` (the planner itself is unreachable). ``max_reflections_chars``: the REFLECT summaries of earlier
+    strategies kept in Claude's prompt.
+
+    Example:
+        >>> AutonomyCfg().ask_user, AutonomyCfg().max_strategies
+        (False, 0)
+    """
+
+    ask_user: bool = False
+    max_strategies: int = Field(default=0, ge=0)
+    brain_retries: int = Field(default=3, ge=0)
+    brain_retry_wait_s: float = Field(default=5.0, ge=0.0)
+    max_reflections_chars: int = Field(default=2400, ge=200)
 
 
 class MonitorsCfg(AHModel):
@@ -226,11 +261,11 @@ class ContextCfg(AHModel):
 
     Example:
         >>> ContextCfg().step_text_max_chars
-        400
+        600
     """
 
-    step_text_max_chars: int = Field(default=400, ge=40)
-    max_history_chars: int = Field(default=6000, ge=200)
+    step_text_max_chars: int = Field(default=600, ge=40)
+    max_history_chars: int = Field(default=8000, ge=200)
     images_after_first_look: bool = False
 
 
@@ -265,6 +300,7 @@ class TaskloopConfig(AHModel):
     generation: GenerationCfg = Field(default_factory=GenerationCfg)
     context: ContextCfg = Field(default_factory=ContextCfg)
     logging: LoggingCfg = Field(default_factory=LoggingCfg)
+    autonomy: AutonomyCfg = Field(default_factory=AutonomyCfg)
 
 
 def load_taskloop_config(path: str | Path | None = None) -> TaskloopConfig:

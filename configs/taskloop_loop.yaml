@@ -4,11 +4,13 @@
 # calibrated: calibrate the gate thresholds from the gate log (<run>/gate_verdicts.jsonl, R13) before trusting them.
 config_version: 1
 
-turns:                        # Claude's decisions (one catalogue tool call per reply, JSON protocol)
-  max_turns: 60               # Claude decisions per task (the wall clock of configs/taskloop.yaml also applies)
-  max_invalid_replies: 3      # replies in a row that are not an allowed catalogue call -> the task fails
-  max_plan_attempts: 4        # plan_graph replies before the first accepted graph (static check failures count)
-  max_user_questions: 4       # ask_user cards per task; past it the task ends as escalated
+turns:                        # Claude's decisions (one catalogue tool call per reply, JSON protocol). Every budget here is
+                              # PER STRATEGY: when one is spent a new strategy starts (taskloop README "Strategy
+                              # reset": fresh look, counters restart, a different plan); none of them ends the task
+  max_turns: 60               # Claude decisions per strategy (the per-strategy wall clock of configs/taskloop.yaml also applies)
+  max_invalid_replies: 3      # replies in a row that are not an allowed catalogue call -> a new strategy
+  max_plan_attempts: 4        # plan_graph replies refused by the static check in a row -> a new strategy
+  max_user_questions: 4       # only with autonomy.ask_user true (configs/taskloop.yaml): ask_user cards per strategy
   auto_advance: false         # true: a node whose inputs are complete runs without asking Claude (GaP runtime mode);
                               # false: Claude advances every node (it sees each step's feedback first, R3).
                               # Authored recovery (R2) always runs complete nodes without Claude.
@@ -22,6 +24,8 @@ gates:                        # thresholds of the gates the loop evaluates itsel
   lift_force_n: 1.0           # C5: force still held after the lift
   lift_min_fingers: 2         # C5
   release_max_force_n: 0.5    # C8: every finger below this = hand empty
+  closure_stall_margin: 0.05  # C4 with a grasp plan: a finger "stalled short" when its measured closing (0..1) is this
+                              # far below its planned target (register 0 closed .. 1000 open -> closing 1 - reg/1000)
   place_tol_m: 0.05           # C7: object re-located within this of the place goal
 
 walk:                         # the walk tool (explore walks use explore.max_walk_m of taskloop.yaml)
@@ -41,6 +45,41 @@ texts:                        # DreamControl texts of the motions the code build
   look_lower: "bend the knees and hips to lower the pelvis by {m:.2f} meters and lean forward slightly, back straight"
   stand_tall: "stand up straight with arms relaxed"
   walk: "walk {dx:.2f} meters forward, {dy:.2f} meters left and turn {dyaw:.0f} degrees, then stand still"
+
+pick:                         # pick with a planned grasp (tools grasp_plan / ground_reach / rise, taskloop/steps.py)
+  stance_rb:                  # where the grasp point should sit (robot_base x, y) after the walk to the object, per hand.
+                              # ground_reach: the centre of the reach track's measured ground-reach box
+                              # (configs/taskloop_motion.yaml ground_reach: forward 0.25-0.45 m, |lateral| <= 0.30 m);
+                              # with stance_tol_m 0.10 every C1 pass lies inside that box. reach: a starting proposal
+    ground_reach: {right: [0.35, -0.15], left: [0.35, 0.15]}
+    reach: {right: [0.40, -0.15], left: [0.40, 0.15]}
+  stance_tol_m: 0.10          # C1 for a pick: grasp point within this planar distance of stance_rb
+  probe_reach: true           # grasp_plan: the motion generator's R7 feasibility of a ground_reach to the grasp HEIGHT from
+                              # the stance above, before any walk (a grasp below the measured reach = ask / report early)
+  face_turn_deg: 15.0         # walk to an object: turn in place to face it first when its bearing is larger
+  max_walk_legs: 4            # walk to an object: at most this many motions in one call (one turn + legs of
+                              # walk.max_distance_m), each after a fresh locate
+  finger_names: [little, ring, middle, index, thumb, thumb_rotation]   # Inspire order of hand_force_n / hand_angles
+  require_expected_contacts: true   # C3: every finger the grasp plan expects in contact must be loaded (else thumb + 1)
+  lift_min_rise_m: 0.05       # C5 visual: the re-located object centre rose at least this above its pre-grasp height
+  lift_max_palm_dist_m: 0.15  # C5 visual: and it is at most this far from the FK palm point (it rose with the hand)
+  lift_sustain_reads: 3       # C5 force: this many reads ...
+  lift_sustain_interval_s: 0.3   # ... this far apart must all keep gates.lift_force_n on gates.lift_min_fingers
+  retry_lower_m: 0.01         # R12 change of a pick retry after a C3 / C4 miss: grasp point this much lower per retry
+                              # (+ a new DreamControl seed); never a looser threshold
+  back_off_on_miss: true      # C3 / C4 / C5 fail: open the hand (card) and stand up empty (DreamControl rise) before
+                              # the recovery edge re-locates
+  ground_reach_text: "crouch down and reach the {obj} on the floor with the {hand} hand, {grasp} grasp"
+  rise_text: "stand up holding the {obj} in the {hand} hand"
+  rise_empty_text: "stand up with the {hand} hand open"
+
+safety:                       # what ends a run besides success and the user's Stop: a state the robot cannot continue from
+  fall_tilt_deg: 45.0         # IMU roll / pitch beyond this after a motion = the robot fell -> safety stop
+  soft_stop_ends_run: auto    # a monitor breach soft-stops the motion (R8). auto: the run ends when that stop is the
+                              # controller's exit (configs/taskloop_motion.yaml stream.stop_on_breach: ctrl_c, Init is
+                              # needed again) and goes on when it is planner_idle (the robot stands); always | never
+  max_executor_errors: 3      # motions in a row that could not be sent at all (controller not in walk mode, copy
+                              # failed, robot tool missing) = a controller fault -> the run ends
 
 robot_io:                     # a real run's robot I/O (taskloop.wiring); dry runs use none of it
   lowstate: stream            # stream: scripts/real/robot/lowstate_stream.py over the run's ssh link (read-only, ~25 Hz;

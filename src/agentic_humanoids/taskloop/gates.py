@@ -6,9 +6,13 @@
 * R6 REFLECT (:class:`FailureExplanation`): a failure goes to Claude as gate, measured value, threshold, what was
   already tried and the likely cause, not as a bare flag.
 * R12 retry must change something (:class:`RetryGuard`): an identical retry is refused (fingerprint diff), per-gate
-  caps, N identical failure codes on one gate -> escalate, a wall-clock budget per task. R2 BT / GaP split: the guard
-  lets authored local recovery run without Claude until a gate budget is spent.
+  caps, N identical failure codes on one gate -> Claude must change the plan (``escalate``; never the user), a
+  wall-clock budget per STRATEGY (spent = the loop resets the strategy, it never ends the task). R2 BT / GaP split:
+  the guard lets authored local recovery run without Claude until a gate budget is spent.
 * R13 (:class:`GateLog`): every verdict with its measured values and thresholds, one JSON line each, for calibration.
+* Gate visibility (:func:`gate_line`): every step line Claude reads carries the verdict of its gate with the measured
+  value, the threshold and the score scale (``C0_target_fresh PASS: score 0.58 >= min 0.15 (OWLv2 detector score,
+  not a probability), runner-up 0.125``), so a passed gate is never mistaken for a doubtful one.
 
 Example:
     >>> g = decide("C4_closure", "grip", 1, Vote(source="inspire_finger_force", sensor_kind="tactile", passed=False, value=0.4),
@@ -37,7 +41,7 @@ from agentic_humanoids.taskloop.config import TaskloopConfig
 from agentic_humanoids.taskloop.vocab import PRIMARY_SENSOR_KINDS, SensorKind
 
 __all__ = ["Vote", "GateResult", "decide", "FailureExplanation", "RetryDecision", "RetryGuard", "GateLog", "StepFeedback",
-           "summarize_history"]  # fmt: skip
+           "summarize_history", "gate_line", "SCORE_SCALES"]  # fmt: skip
 
 
 class Vote(AHModel):
@@ -103,6 +107,58 @@ def decide(gate_id: str, node_id: str, attempt: int, deciding: Vote, secondary: 
                       overridden=overridden, failure_code=code, explanation=explanation)  # fmt: skip
 
 
+#: what a locate score means, by the method that produced it (gate lines + the system prompt)
+SCORE_SCALES = {"detect": "OWLv2 detector score, not a probability", "claude": "Claude label score: certain / likely / unsure",
+                "locate(colour)": "colour-mask score"}  # fmt: skip
+
+
+def _short(v: Any) -> str:
+    if isinstance(v, float):
+        return f"{v:.3g}"
+    if isinstance(v, (list, tuple)):
+        return "[" + ", ".join(_short(x) for x in v[:6]) + ("" if len(v) <= 6 else ", ..") + "]"
+    return str(v)[:60]
+
+
+def gate_line(g: GateResult, max_chars: int = 240) -> str:
+    """One short line with a gate's verdict, the measured value against its threshold and (C0) the score scale: what
+    Claude reads after every step, so it never has to guess whether a number passed.
+
+    Example:
+        >>> v = Vote(source="head_rgbd_locate", sensor_kind="geometric", passed=True, value=0.581)
+        >>> g = decide("C0_target_fresh", "find", 1, v, measured={"confidence": 0.581, "second_score": 0.125, "n_candidates": 2,
+        ...            "method": "detect+segment+deproject"}, threshold={"min_confidence": 0.15, "ambiguity_margin": 0.1})
+        >>> gate_line(g)
+        'C0_target_fresh PASS: score 0.581 >= min 0.15 (OWLv2 detector score, not a probability), runner-up 0.125 (clear of the 0.1 margin)'
+        >>> f = decide("C4_closure", "grip", 2, Vote(source="inspire_finger_force", sensor_kind="tactile", passed=False),
+        ...            measured={"fingers_loaded": 0, "forces_n": [0.1, 0.0]}, threshold={"force_n": 1.5, "min_fingers": 2},
+        ...            failure_code="NO_CLOSURE_FORCE")
+        >>> gate_line(f)
+        'C4_closure FAIL [NO_CLOSURE_FORCE]: fingers_loaded=0, forces_n=[0.1, 0] vs force_n=1.5, min_fingers=2'
+    """
+    head = f"{g.gate_id} PASS" if g.passed else f"{g.gate_id} FAIL [{g.failure_code or 'GATE_FAILED'}]"
+    m, t = g.measured, g.threshold
+    c, lo = m.get("confidence"), t.get("min_confidence")
+    if isinstance(c, (int, float)) and isinstance(lo, (int, float)):
+        method = str(m.get("method") or "detect")
+        scale = next((v for k, v in SCORE_SCALES.items() if method.startswith(k)), SCORE_SCALES["detect"])
+        body = f"score {c:g} {'>=' if c >= lo else '<'} min {lo:g} ({scale})"
+        sec, mg = m.get("second_score"), t.get("ambiguity_margin")
+        if isinstance(sec, (int, float)):
+            clear = not isinstance(mg, (int, float)) or c - sec >= mg
+            body += f", runner-up {sec:g} ({'clear of' if clear else 'within'} the {mg:g} margin)"
+        if m.get("merged_same_object"):
+            body += f", {m['merged_same_object']} duplicate detection(s) of the same object merged"
+        if m.get("resolved_by"):
+            body += f", settled by {m['resolved_by']}"
+    else:
+        skip = ("point_rb", "target_rb", "palm_rb", "pregrasp_rb", "tried", "method")
+        ms = ", ".join(f"{k}={_short(v)}" for k, v in m.items() if k not in skip and v is not None)
+        ts = ", ".join(f"{k}={_short(v)}" for k, v in t.items() if v is not None)
+        body = ms + (" vs " + ts if ts else "")
+    return (head + (": " + body if body else ""))[:max_chars]
+
+
 class FailureExplanation(AHModel):
     """R6 REFLECT: the structured failure Claude receives (short text via :meth:`to_text`).
 
@@ -135,24 +191,36 @@ class FailureExplanation(AHModel):
                    tried=tried, likely_cause=likely_cause or g.explanation, suggestion=suggestion)  # fmt: skip
 
     def to_text(self, max_chars: int = 400) -> str:
-        """One line for Claude, at most ``max_chars``.
+        """One line for Claude, at most ``max_chars``. Every part has its own share of the line (measured values a
+        fifth, the likely cause a quarter, the next step a third), so a long list of numbers never cuts off the code
+        or the next step.
 
         Example: see the class docstring.
+            >>> f = FailureExplanation(gate_id="grasp_planned", failure_code="GRASP_UNREACHABLE", measured={"numbers": "9" * 900},
+            ...                        likely_cause="below the reach", suggestion="another reach kind")
+            >>> t = f.to_text(300); len(t) <= 300, t.endswith("; likely: below the reach; next: another reach kind")
+            (True, True)
         """
-        m = ", ".join(f"{k}={v}" for k, v in self.measured.items())
-        t = ", ".join(f"{k}={v}" for k, v in self.threshold.items())
-        s = f"FAIL {self.gate_id} [{self.failure_code}]: {m}{' vs ' + t if t else ''}"
+        def cut(x: str, n: int) -> str:
+            return x if len(x) <= n else x[: max(0, n - 2)] + ".."
+
+        head = f"FAIL {self.gate_id} [{self.failure_code}]: "
+        b = max(60, max_chars - len(head) - 32)  # the room the five parts share (32 = their separators)
+        m = cut(", ".join(f"{k}={v}" for k, v in self.measured.items()), int(b * 0.22))
+        t = cut(", ".join(f"{k}={v}" for k, v in self.threshold.items()), int(b * 0.12))
+        s = f"{head}{m}{' vs ' + t if t else ''}"
         if self.tried:
-            s += f"; tried: {', '.join(self.tried)}"
+            s += f"; tried: {cut(', '.join(self.tried[-4:]), int(b * 0.10))}"
         if self.likely_cause:
-            s += f"; likely: {self.likely_cause}"
+            s += f"; likely: {cut(self.likely_cause, int(b * 0.24))}"
         if self.suggestion:
-            s += f"; next: {self.suggestion}"
+            s += f"; next: {cut(self.suggestion, int(b * 0.32))}"
         return s[:max_chars]
 
 
 class RetryDecision(AHModel):
-    """:meth:`RetryGuard.check`'s answer: may this attempt run; if not, why; consult Claude / the user?
+    """:meth:`RetryGuard.check`'s answer: may this attempt run; if not, why; ``escalate``: local retries are over and
+    Claude must change the plan (the loop demands a replan; the user is never asked).
 
     Example:
         >>> RetryDecision(allowed=False, reason="identical retry", escalate=False, attempt=2).allowed
@@ -161,17 +229,19 @@ class RetryDecision(AHModel):
 
     allowed: bool
     reason: str = ""
-    escalate: bool = False  # True: hand to Claude (gate budget spent) or the user (identical failures / budget)
+    escalate: bool = False  # True: the gate budget / identical failures / strategy clock: Claude must replan
     attempt: int = 1
 
 
 class RetryGuard:
-    """R12 retry rules for one task (thresholds from ``retries``).
+    """R12 retry rules for one STRATEGY of a task (thresholds from ``retries``; the loop makes a new guard at every
+    strategy reset).
 
     ``check(node, gate, fingerprint)`` before an attempt; ``record(...)`` after its gate verdict. Refused: a request
     whose fingerprint equals a failed one on the same node + gate (identical retry), more than ``max_tries_per_gate``
-    attempts, past the wall clock. Escalate: ``identical_failures_escalate`` failure codes in a row on one gate, the
-    budget spent, the wall clock. ``replan()`` counts Claude-level plan revisions against ``max_replans``.
+    attempts, past the wall clock. Escalate (= Claude must change the plan): ``identical_failures_escalate`` failure
+    codes in a row on one gate, the budget spent, the wall clock. ``replan()`` counts accepted plan revisions against
+    ``max_replans``; ``new_plan()`` restarts the per-gate counts for a changed plan (failed requests stay refused).
 
     Example:
         >>> t = [0.0]; g = RetryGuard(TaskloopConfig(), clock=lambda: t[0])
@@ -185,7 +255,7 @@ class RetryGuard:
         >>> d = g.check("reach", "C2_pregrasp", "ddd"); d.allowed, d.escalate
         (False, True)
         >>> t[0] = 1e4; g.check("other", "C0_target_fresh", "x").reason
-        'wall-clock budget 900 s spent (10000 s)'
+        'strategy wall clock 900 s spent (10000 s)'
     """
 
     def __init__(self, cfg: TaskloopConfig, clock: Callable[[], float] = time.monotonic) -> None:
@@ -197,7 +267,7 @@ class RetryGuard:
         self.replans = 0
 
     def elapsed_s(self) -> float:
-        """Seconds since the task started.
+        """Seconds since this guard (= the strategy) started.
 
         Example: see the class docstring.
         """
@@ -212,7 +282,7 @@ class RetryGuard:
         n = self.attempts.get(k, 0) + 1
         if self.elapsed_s() > self.cfg.wall_clock_s:
             return RetryDecision(allowed=False, escalate=True, attempt=n,
-                                 reason=f"wall-clock budget {self.cfg.wall_clock_s:g} s spent ({self.elapsed_s():.0f} s)")
+                                 reason=f"strategy wall clock {self.cfg.wall_clock_s:g} s spent ({self.elapsed_s():.0f} s)")
         codes = self.codes.get(k, [])
         m = self.cfg.identical_failures_escalate
         if len(codes) >= m and len(set(codes[-m:])) == 1:
@@ -246,6 +316,21 @@ class RetryGuard:
         """
         self.replans += 1
         return self.replans <= self.cfg.max_replans
+
+    def new_plan(self) -> None:
+        """A changed plan was accepted: the per-gate attempt counts and failure-code runs restart (the new plan gets
+        its own tries), the failed request fingerprints stay (an identical request is still refused, R12).
+
+        Example:
+            >>> g = RetryGuard(TaskloopConfig())
+            >>> for fp in "abc": g.record("grip", "C4_closure", fp, passed=False, failure_code="NO_CLOSURE_FORCE")
+            >>> g.check("grip", "C4_closure", "d").allowed
+            False
+            >>> g.new_plan(); g.check("grip", "C4_closure", "d").allowed, g.check("grip", "C4_closure", "a").allowed
+            (True, False)
+        """
+        self.attempts.clear()
+        self.codes.clear()
 
 
 class GateLog:
@@ -306,15 +391,26 @@ class StepFeedback(AHModel):
     text: str
     scene: dict[str, str] = Field(default_factory=dict)
     failure: FailureExplanation | None = None
+    gate: str | None = None  # :func:`gate_line` of the step's deciding gate (shown on a pass; a failure carries its own)
 
     def to_text(self, max_chars: int = 400) -> str:
         """One line, at most ``max_chars`` (``context.step_text_max_chars``).
 
         Example: see the class docstring.
+            >>> StepFeedback(node_id="find", tool="locate", ok=True, text="'box' at (0.90, 0.00, 0.03) m",
+            ...              gate="C0_target_fresh PASS: score 0.58 >= min 0.15").to_text()
+            "find locate OK: 'box' at (0.90, 0.00, 0.03) m | gate C0_target_fresh PASS: score 0.58 >= min 0.15"
         """
-        s = f"{self.node_id} {self.tool} {'OK' if self.ok else 'FAIL'}: {self.text}"
-        if self.failure is not None:
-            s += f" | {self.failure.to_text(max_chars)}"
+        head = f"{self.node_id} {self.tool} {'OK' if self.ok else 'FAIL'}: "
+        if self.failure is not None:  # the structured failure (code, measured vs threshold, next) is never cut by a long text
+            f = self.failure.to_text(max(120, max_chars * 4 // 5))
+            room = max(60, max_chars - len(head) - len(f) - 3)
+            s = head + (self.text if len(self.text) <= room else self.text[: room - 2] + "..") + " | " + f
+        elif self.gate:
+            room = max(60, max_chars - len(head) - len(self.gate) - 8)
+            s = head + (self.text if len(self.text) <= room else self.text[: room - 2] + "..") + f" | gate {self.gate}"
+        else:
+            s = head + self.text
         if self.scene:
             s += " | " + "; ".join(f"{k}: {v}" for k, v in self.scene.items())
         return s[:max_chars]
