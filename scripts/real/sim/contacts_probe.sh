@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+# One run of the contact-settings check (scripts/real/sim/README.md "Contact settings"): brings the sim robot + UI up
+# with the given contact cone / impratio, presses Init in the UI (headless Chromium, scripts/real/sim/sim_shots.py:
+# controller in tmux, 'yes', Init Done, planner start = stand, gantry released 3 s later), then sends the same planner
+# commands every run, each marked in the sim record:
+#   stand 60 s  ->  walk 1.0 m forward (open loop, configs/walk.yaml speed)  ->  turn +90 deg (open loop, 30 deg steps)
+#   ->  squat (IDEL_SQUAT, 0.40 m) 6 s  ->  stand up 6 s
+# then the report (contacts_report.py) and sim_ui.sh down. Open loop on purpose: the same commands for every setting,
+# so the measured (ground-truth) motion shows what the contact solver changes.
+#
+#   scripts/real/sim/contacts_probe.sh stock_a                    # SONIC's scene (pyramidal, impratio 1)
+#   scripts/real/sim/contacts_probe.sh elliptic_a elliptic 10
+#
+# Needs: the setup of README "Setting up a new machine", Playwright for sim_shots.py (PW_PY [.tmp/pw_venv/bin/python],
+# PLAYWRIGHT_BROWSERS_PATH [.tmp/pw_browsers]). Output: logs/sim_robot/contacts/<label>/ (record, sim log, report.json,
+# Init screenshots).
+set -euo pipefail
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO="$(cd "$HERE/../../.." && pwd)"
+LABEL="${1:?usage: contacts_probe.sh <label> [cone impratio]}"; CONE="${2:-}"; IMP="${3:-}"
+OUT="$REPO/logs/sim_robot/contacts/$LABEL"; LOGS="$REPO/logs/sim_robot"
+PW_PY="${PW_PY:-$REPO/.tmp/pw_venv/bin/python}"
+export PLAYWRIGHT_BROWSERS_PATH="${PLAYWRIGHT_BROWSERS_PATH:-$REPO/.tmp/pw_browsers}"
+mkdir -p "$OUT"
+
+AH_SIM_CONE="$CONE" AH_SIM_IMPRATIO="$IMP" "$HERE/sim_ui.sh" up | tee "$OUT/up.log"
+SIMLOG="$(ls -t "$LOGS"/*.sim.log | head -1)"; REC="${SIMLOG%.sim.log}.npz"; MARKS="$REC.marks"
+PROFILE="$REPO/configs/real/hosts.sim.env"
+key() { grep -E "^$1=" "$PROFILE" | tail -1 | cut -d= -f2-; }
+SIM_PY="$(key AH_ROBOT_SIM_PY)"; RDIR="$(key AH_ROBOT_DIR)"; PORT="$(key AH_ROBOT_ZMQ_PORT)"
+PLAN=("$SIM_PY" "$RDIR/ah_tools/sonic_planner.py")
+mark() { echo "$*" >> "$MARKS"; echo "[probe] $(date +%T) $*"; }
+trap '"$HERE/sim_ui.sh" down >/dev/null 2>&1 || true' EXIT
+
+# the same command files every run
+PYTHONPATH="$REPO/src" "$REPO/.envs/sonic/bin/python" - "$OUT" <<'EOF'
+import json, sys
+from pathlib import Path
+from agentic_humanoids.orchestrator.walk import load_walk_config, plan_walk
+out = Path(sys.argv[1]); cfg = load_walk_config(); gx, gy = cfg.goal_xy_m
+w = plan_walk([gx + 1.0, gy, 1.0], cfg); w.pop("closed_loop", None)   # 1.0 m forward, open loop
+(out / "walk.json").write_text(json.dumps(w))
+(out / "turn.json").write_text(json.dumps({"kind": "turn", "turn_deg": 90.0, "heartbeat_hz": cfg.heartbeat_hz}))
+(out / "squat.json").write_text(json.dumps({"kind": "posture", "posture": "squat", "height_m": 0.40, "transition_s": 3.0}))
+print("walk:", w["displacement_m"], [(s["name"], round(s["duration_s"], 2), s["speed"]) for s in w["segments"]])
+EOF
+[ -s "$OUT/walk.json" ] || { echo "contacts_probe: plan files failed"; exit 1; }
+
+mark "init (UI)"
+"$PW_PY" "$HERE/sim_shots.py" --url "http://127.0.0.1:${AH_SIM_UI_PORT:-8202}" --out "$OUT/ui" --shot-dir "$LOGS/shots" \
+  --name init --click '#btn-bringup' --every 10 --duration 240 --until "init: robot standing" --tail 2 > "$OUT/init.log" 2>&1
+grep -q "page shows" "$OUT/init.log" || { echo "contacts_probe: Init did not reach 'robot standing' (see $OUT/init.log)"; exit 1; }
+for _ in $(seq 30); do grep -q "gantry released" "$SIMLOG" && break; sleep 1; done
+grep -q "gantry released" "$SIMLOG" || { echo "contacts_probe: gantry never released"; exit 1; }
+mark "stand 60 s"; sleep 60
+mark "walk 1.0 m"; "${PLAN[@]}" walk "$OUT/walk.json" --port "$PORT" > "$OUT/walk.log" 2>&1; sleep 2
+mark "turn +90 deg"; "${PLAN[@]}" walk "$OUT/turn.json" --port "$PORT" > "$OUT/turn.log" 2>&1; sleep 2
+mark "squat 0.40 m"; "${PLAN[@]}" walk "$OUT/squat.json" --port "$PORT" > "$OUT/squat.log" 2>&1; sleep 6
+mark "stand up"; "${PLAN[@]}" release --port "$PORT" > "$OUT/release.log" 2>&1; sleep 6
+mark "end"; sleep 3
+cp "$SIMLOG" "$OUT/sim.log"; sleep 2; cp "$REC" "$OUT/record.npz"
+"$SIM_PY" "$HERE/contacts_report.py" "$OUT/record.npz" --sim-log "$OUT/sim.log" --walk "$OUT/walk.json" \
+  --label "$LABEL" --out "$OUT/report.json"

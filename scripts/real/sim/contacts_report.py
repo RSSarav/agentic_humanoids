@@ -1,0 +1,116 @@
+#!/usr/bin/env python
+"""Numbers of one contact-settings run (``scripts/real/sim/contacts_probe.sh``) from the sim record and sim log.
+
+Phases are cut at the probe's marks (``stand 60 s``, ``walk 1.0 m``, ``turn +90 deg``, ``squat 0.40 m``,
+``stand up``, ``end``); every number is ground truth from the recorded ``qpos`` (pelvis = free joint):
+
+* stand: pelvis z mean / min, xy drift and yaw drift over the phase;
+* walk: displacement in the robot's heading at the walk's start (forward, lateral) against the command, yaw change;
+* turn: yaw change against +90 deg, xy drift;
+* squat: min pelvis z; stand up: pelvis z at the end;
+* rtf mean / min per phase (``[sim]`` status lines, by sim time); gantry catches after the release (a fall or a lost
+  controller).
+
+Run with the sim interpreter::
+
+    $AH_SIM_PY scripts/real/sim/contacts_report.py logs/sim_robot/contacts/stock_a/record.npz \\
+        --sim-log logs/sim_robot/contacts/stock_a/sim.log --walk logs/sim_robot/contacts/stock_a/walk.json --label stock_a
+
+Example (the pure helpers)::
+
+    >>> round(yaw_deg([0.7071068, 0.0, 0.0, 0.7071068]), 1)
+    90.0
+    >>> parse_status("[sim] t=42.0 rtf=1.00 pelvis_z=0.792 xy=(+0.004,-0.002) yaw=+0.3 band=off cmd=policy box_z=0.1")
+    (42.0, 1.0)
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import re
+
+import numpy as np
+
+PHASES = ["stand 60 s", "walk 1.0 m", "turn +90 deg", "squat 0.40 m", "stand up", "end"]
+
+
+def yaw_deg(q) -> float:
+    """Yaw (deg) of a wxyz quaternion (example: module docstring)."""
+    w, x, y, z = (float(v) for v in q)
+    return math.degrees(math.atan2(2 * (w * z + x * y), 1 - 2 * (y * y + z * z)))
+
+
+def parse_status(line: str) -> tuple[float, float] | None:
+    """``(sim t, rtf)`` of a ``[sim]`` status line, else None (example: module docstring)."""
+    m = re.search(r"\[sim\] t=([\d.]+) rtf=([\d.]+)", line)
+    return (float(m.group(1)), float(m.group(2))) if m else None
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("record")
+    ap.add_argument("--sim-log", required=True)
+    ap.add_argument("--walk", required=True, help="the walk.json the probe sent (commanded displacement)")
+    ap.add_argument("--label", default="")
+    ap.add_argument("--out", default=None)
+    a = ap.parse_args()
+    r = np.load(a.record, allow_pickle=True)
+    t, Q = r["t"], r["qpos"].astype(float)
+    mt = {str(x): float(tm) for tm, x in zip(r["mark_t"], r["mark_text"])}
+    missing = [p for p in PHASES if p not in mt]
+    if missing:
+        raise SystemExit(f"marks missing in {a.record}: {missing}")
+    log = open(a.sim_log).read().splitlines()
+    st = [s for s in (parse_status(ln) for ln in log) if s]
+    caught = [ln for ln in log if "gantry caught" in ln]
+    after = False  # catches logged after the first "gantry released"
+    n_caught = 0
+    for ln in log:
+        after = after or "gantry released" in ln
+        n_caught += after and "gantry caught" in ln
+
+    def sl(p0: str, p1: str) -> np.ndarray:
+        return np.nonzero((t >= mt[p0]) & (t < mt[p1]))[0]
+
+    def rtf(p0: str, p1: str) -> dict:
+        v = [x for tt, x in st if mt[p0] <= tt < mt[p1]]
+        return {"mean": round(float(np.mean(v)), 3), "min": round(float(np.min(v)), 3)} if v else {}
+
+    rep: dict = {"label": a.label, "gantry_catches_after_release": n_caught, "catch_lines": caught[-3:],
+                 "release_logged": any("gantry released" in ln for ln in log)}
+    k = sl("stand 60 s", "walk 1.0 m")
+    z = Q[k, 2]
+    rep["stand"] = {"s": round(float(t[k[-1]] - t[k[0]]), 1), "pelvis_z_mean": round(float(z.mean()), 4),
+                    "pelvis_z_min": round(float(z.min()), 4),
+                    "xy_drift_m": round(float(np.linalg.norm(Q[k[-1], :2] - Q[k[0], :2])), 4),
+                    "yaw_drift_deg": round(yaw_deg(Q[k[-1], 3:7]) - yaw_deg(Q[k[0], 3:7]), 2),
+                    "rtf": rtf("stand 60 s", "walk 1.0 m")}
+    k = sl("walk 1.0 m", "turn +90 deg")
+    y0 = math.radians(yaw_deg(Q[k[0], 3:7]))
+    dxy = Q[k[-1], :2] - Q[k[0], :2]
+    fwd = math.cos(y0) * dxy[0] + math.sin(y0) * dxy[1]
+    lat = -math.sin(y0) * dxy[0] + math.cos(y0) * dxy[1]
+    cmd = json.load(open(a.walk))["displacement_m"]
+    rep["walk"] = {"cmd_m": cmd, "forward_m": round(fwd, 4), "lateral_m": round(lat, 4),
+                   "yaw_change_deg": round(yaw_deg(Q[k[-1], 3:7]) - yaw_deg(Q[k[0], 3:7]), 2),
+                   "pelvis_z_min": round(float(Q[k, 2].min()), 4), "rtf": rtf("walk 1.0 m", "turn +90 deg")}
+    k = sl("turn +90 deg", "squat 0.40 m")
+    dyaw = (yaw_deg(Q[k[-1], 3:7]) - yaw_deg(Q[k[0], 3:7]) + 180.0) % 360.0 - 180.0
+    rep["turn"] = {"cmd_deg": 90.0, "yaw_change_deg": round(dyaw, 2),
+                   "xy_drift_m": round(float(np.linalg.norm(Q[k[-1], :2] - Q[k[0], :2])), 4),
+                   "pelvis_z_min": round(float(Q[k, 2].min()), 4), "rtf": rtf("turn +90 deg", "squat 0.40 m")}
+    k = sl("squat 0.40 m", "stand up")
+    k2 = sl("stand up", "end")
+    rep["squat"] = {"cmd_height_m": 0.40, "pelvis_z_min": round(float(Q[k, 2].min()), 4),
+                    "pelvis_z_after_stand_up": round(float(Q[k2[-1], 2]), 4), "rtf": rtf("squat 0.40 m", "end")}
+    rep["pelvis_z_min_overall"] = round(float(Q[sl("stand 60 s", "end"), 2].min()), 4)
+    print(json.dumps(rep, indent=1))
+    if a.out:
+        with open(a.out, "w") as fh:
+            json.dump(rep, fh, indent=1)
+
+
+if __name__ == "__main__":
+    main()
