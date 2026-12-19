@@ -52,6 +52,8 @@ pick:                         # pick with a planned grasp (tools grasp_plan / gr
     reach: {right: [0.40, -0.15], left: [0.40, 0.15]}
   stance_tol_m: 0.10          # C1 for a pick: grasp point within this planar distance of stance_rb
   face_turn_deg: 15.0         # walk to an object: turn in place to face it first when its bearing is larger
+  max_walk_legs: 4            # walk to an object: at most this many motions in one call (one turn + legs of
+                              # walk.max_distance_m), each after a fresh locate
   finger_names: [little, ring, middle, index, thumb, thumb_rotation]   # Inspire order of hand_force_n / hand_angles
   require_expected_contacts: true   # C3: every finger the grasp plan expects in contact must be loaded (else thumb + 1)
   lift_min_rise_m: 0.05       # C5 visual: the re-located object centre rose at least this above its pre-grasp height

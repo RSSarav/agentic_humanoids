@@ -151,6 +151,7 @@ class PickCfg(AHModel):
         "reach": {"right": (0.40, -0.15), "left": (0.40, 0.15)}})  # fmt: skip
     stance_tol_m: float = Field(default=0.10, gt=0.0)
     face_turn_deg: float = Field(default=15.0, ge=0.0, le=90.0)
+    max_walk_legs: int = Field(default=4, ge=1, le=8)
     finger_names: tuple[str, ...] = ("little", "ring", "middle", "index", "thumb", "thumb_rotation")
     require_expected_contacts: bool = True
     lift_min_rise_m: float = Field(default=0.05, gt=0.0)

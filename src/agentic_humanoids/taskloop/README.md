@@ -19,7 +19,7 @@ Robot I/O is `async` and goes over the run's one `real.robot_link.RobotLink` ssh
 |---|---|
 | `interfaces.py` | the one import point: data types (`TargetObs`, `NotFound`, `RobotStateObs`, `ExploreMove`, `LocationHypothesis`, `ExploreStep`, `WalkSpec`, `DCMotionSpec`, `HandCommand`, `ExportChecks`, `FeasibilityReport`, `GeneratedMotion`, `MonitorBreach`, `ExecutionResult`, `VerifyResult`), pure helpers (`standoff_m`, `hero_decision`, `verify_palm`, `stance_check`), Protocols (`Perceiver`, `StateReader`, `MotionGenerator`, `Executor`, `HandActuator`, `Monitor`, `UserAsker`); re-exports everything below |
 | `vocab.py` | closed sets: hands, explore kinds, hand actions, grasp types, motion kinds, sensor kinds, preconditions, gates (`GATES`: C0-C8 + `motion_done` / `explore_found`, each with its deciding sensor) |
-| `catalogue.py` | Claude's tool catalogue (`TOOLS`, `claude_tools()`, `validate_tool_call`) |
+| `catalogue.py` | Claude's tool catalogue (`TOOLS`, `claude_tools()`, `validate_tool_call`); the pick tools `grasp_plan`, `ground_reach`, `rise` and `walk` to an object (section "Pick with a planned grasp") |
 | `graph.py` | `TaskGraph` / `SubtaskNode` / `RecoveryEdge`, `static_check` |
 | `gates.py` | `Vote`, `GateResult`, `decide`, `FailureExplanation`, `RetryGuard`, `GateLog`, `StepFeedback`, `summarize_history` |
 | `config.py` | `TaskloopConfig` = `configs/taskloop.yaml` (`load_taskloop_config`) |
@@ -85,6 +85,33 @@ From the harness report (`internal/reports/Reliable humanoid agent harness.md`, 
   3 walk to a farther viewpoint; 4 ask the user. Caps: `max_moves`, `max_displacement_m`, per-move sizes.
 - **Retries**: `max_tries_per_gate`, identical request refused, `identical_failures_escalate` identical failure codes
   -> escalate, `max_replans`, `wall_clock_s`.
+
+## Pick with a planned grasp (box on the floor / a low table)
+
+Claude plans the graph itself from the tool descriptions and the system prompt's rules (no hard-coded plan). For
+"pick up the box" with the box out of view the plan the tools lead to is: `locate` (C0; `NOT_FOUND` -> recovery edge
+to) `explore` (turn in place via the SONIC planner, re-locate, until `explore_found`) -> `grasp_plan` (gate
+`grasp_planned`) -> `walk` with `object` + `stance_for: ground_reach` (C1) -> `ground_reach` (C2) -> `hand` grasp (C3 +
+C4) -> `rise` (C5_lift) -> `done`. What code does at each step (`steps.py`):
+
+| step | code | verdicts / events |
+|---|---|---|
+| `grasp_plan` | fresh target -> the grasp track's `plan_grasp(target, hand_model, cfg)` (`taskloop/grasp_plan.py`, injected as `LoopDeps.grasp_planner` in tests; default `steps.default_grasp_planner`). Infeasible -> `GRASP_INFEASIBLE` + escalation (only `ask_user` / `report_infeasible`): a grasp is never forced or assumed | `grasp_planned` verdict with hand, grasp type, approach, grasp point, palm yaw, aperture needed vs max, expected contacts; `plan` stage (numbers `target_rb` / `goal_rb` for the 3D view) |
+| `walk` (object) | re-locate; the grasp re-planned on that view; turn in place to face it when its bearing > `pick.face_turn_deg`; then legs of at most `walk.max_distance_m` so the grasp point lands at `pick.stance_rb[stance_for][hand]` (at most `pick.max_walk_legs` motions) | each walk an `approach` + `execute` stage; C1 = planar distance of the re-planned grasp point to the stance <= `pick.stance_tol_m` (`plan` stage "stance (C1)") |
+| `ground_reach` | needs `grasp_plan`; re-plans on the fresh view (the robot moved); C1 again; `DCMotionSpec(kind="ground_reach", target_rb=grasp point, hand, grasp_type, standoff_m, palm_yaw_rad if the spec has it)` -> R7 feasibility -> DreamControl -> card -> SONIC; then C2 = palm by FK vs the grasp RE-PLANNED on the re-perceived box (hidden by the hand: the pre-motion grasp point may only confirm a pass), own IK / regenerate inside the HERO window | `plan`, `generate`, `execute`, `verify` (with `-> <decision>`), `refine` stages |
+| `hand` grasp | with a plan for this hand: per-finger close targets (`HandCommand.close_targets` -> `hands.finger_targets`), then C3 (thumb + one AND every `expected_contacts` finger loaded, `MISSING_CONTACTS`) and C4 (force on `closure_min_fingers`; with measured angles a secondary tactile vote: the planned fingers stalled short of their targets by `gates.closure_stall_margin`, else `CLOSED_PAST_OBJECT`) | `grasp` stage; C3 / C4 verdicts |
+| miss (C3 / C4) | authored back-off (`pick.back_off_on_miss`): open the hand (card) and stand up empty (DreamControl `rise`), `pick_retries += 1`; the next `ground_reach` changes the request (grasp point lowered `pick.retry_lower_m` per miss, never below the box bottom, new DreamControl seed: R12); the plan's recovery edge (e.g. `any -> grasp`) replays grasp_plan -> walk -> ground_reach -> hand without Claude | `release` stage, recovery note |
+| `rise` | needs a passed grasp (`holding`); `DCMotionSpec(kind="rise", hand)` from the measured crouch, `expect_contact`; C5 | `execute`; `verify` "lift (C5)" stage with `rise_m`, `bottom_m`, `palm_dist_m`, the box picture in the chat |
+| C5 | deciding: finger force on `gates.lift_min_fingers` at `gates.lift_force_n` in each of `pick.lift_sustain_reads` reads; geometric vote (R11, its FAIL overrides): `perceive.verify.check_lift` - the re-located box rose >= `pick.lift_min_rise_m` above where it was before the reach and is within `pick.lift_max_palm_dist_m` of the palm (`LIFT_NOT_SEEN` / `NOT_LIFTED` / `NOT_IN_HAND`). Force lost (slip) -> open + count a miss; held but not seen risen -> the hand is NOT opened (never dropped from height) | C5 verdict |
+
+Static check additions: `GRASP_NOT_PLANNED` (a `ground_reach` / `rise` without an earlier `grasp_plan` of its object),
+`RISE_WITHOUT_GRASP`; new precondition `grasp_planned`. Settings: `configs/taskloop_loop.yaml` `pick` (stance per hand,
+lift thresholds, retry change) and `gates.closure_stall_margin`; all starting proposals, not calibrated.
+Other tracks' interfaces used: `MotionKind` `ground_reach` / `rise` (reach track; `vocab.py`) and `plan_grasp`
+(grasp track). Until they merge, a spec with those kinds is refused as `MOTION_KIND_MISSING` and the planner import
+error is `GRASP_PLAN_ERROR` (plain failures); `tests/unit/test_taskloop_pick.py` widens the kinds and fakes the planner.
+UI note (owned by `ui/`): `ui/plan_view.py` `_TOOL_STAGE` has no entry for `grasp_plan` / `ground_reach` / `rise`
+yet; their `skill_stage` events carry the stages.
 
 ## The loop (`loop.py`)
 
@@ -179,5 +206,7 @@ out.status, out.summary, out.motions
 ## Tests
 
 `tests/unit/test_taskloop_interfaces.py`, `tests/unit/test_taskloop_loop.py` (dry-run scenarios on the fakes),
+`tests/unit/test_taskloop_pick.py` (the box pick on a small fake world: search, plan, walk, reach, grasp, lift; a missed
+grasp backing off and retrying with a change; an infeasible grasp escalating; C5 needing the camera),
 `tests/unit/test_real_live_ui.py` (ui_run routes typed actions to the loop); doctests: `--doctest-modules src/agentic_humanoids/taskloop` (any env with
 pydantic + pyyaml).

@@ -712,7 +712,7 @@ class Steps:
                 return fail
             motions += 1
             n += 1
-            ctx = _Reach(new, motion, ctx.phrase, ctx.standoff)  # type: ignore[arg-type]
+            ctx = _Reach(new, motion, ctx.phrase, ctx.standoff, ctx.goal_of)  # type: ignore[arg-type]
             self.reach[hand] = ctx
 
     async def ik_correct(self, cid: str | None, node: SubtaskNode, args: dict[str, Any]) -> StepResult:
@@ -953,7 +953,7 @@ class Steps:
         gate_id = node.gate or "C1_stance"
         stance_for = args.get("stance_for") or ("ground_reach" if k in self.grasp else "reach")
         motions, res, extra, done, fp = 0, None, None, [], ""
-        for _ in range(2):  # at most: one turn to face it, one translation
+        for _ in range(pc.max_walk_legs):  # a turn to face it (once), then translations of at most walk.max_distance_m
             t = await self.fresh_target(cid, "walk", node.id, phrase)
             if isinstance(t, StepResult):
                 t.motions += motions
@@ -974,7 +974,8 @@ class Steps:
                 w = WalkSpec(dyaw_deg=round(max(-self.lcfg.walk.max_turn_deg, min(self.lcfg.walk.max_turn_deg, bearing)), 1))
                 self.ev.note(0, f"{node.id}: '{phrase}' at bearing {bearing:.0f} deg: turn to face it first")
             else:
-                w = WalkSpec(dx_m=dx, dy_m=dy)
+                scale = min(1.0, (self.lcfg.walk.max_distance_m - 0.005) / max(math.hypot(dx, dy), 1e-9))  # long way: legs under the cap
+                w = WalkSpec(dx_m=round(dx * scale, 3), dy_m=round(dy * scale, 3))
             turn = w.dyaw_deg != 0
             fail, res, extra, fpw = await self._walk_motion(cid, node, gate_id, w, "walk_turn" if turn else None)
             if fail is not None:
@@ -986,8 +987,6 @@ class Steps:
                 fp = fpw
             motions += 1
             done.append(f"walked ({w.dx_m:g}, {w.dy_m:g}) m, {w.dyaw_deg:g} deg")
-            if w.dyaw_deg == 0:
-                break
         txt = "; ".join(done) or f"'{phrase}' already at the {stance_for} stance: no walk"
         r = await self.eval_gate(cid, "walk", node, gate_id, phrase, res, txt, measured_extra=extra,
                                  stance=(stance_for, args.get("hand")))  # fmt: skip

@@ -24,7 +24,7 @@ the fakes.
 | `locate.py` | `LivePerceiver` (Perceiver): `locate_rb`, `hypotheses`, `visual_diff`; `measure_object` (extents + centre), `frame_time` |
 | `vlm_locate.py` | `ClaudeBoxLocator` (locate method `claude`: Claude's own box on the frame, strict JSON `VLM_BOX_SCHEMA`, labelled pixel grid), `parse_box_reply` (code checks / scales the box, label -> score), `box_iou` |
 | `hypotheses.py` | `ClaudeHypothesisRanker` (LLM backend: image on the first look, text after), `parse_hypotheses` (code enforces the move bounds) |
-| `verify.py` | `check_target` (C0 + KnowNo), `check_stance` (C1), `PalmVerifier` (C2 HERO), `explain` (R6), `ambiguity_question` (R9) |
+| `verify.py` | `check_target` (C0 + KnowNo), `check_stance` (C1), `PalmVerifier` (C2 HERO), `explain` (R6), `ambiguity_question` (R9), `check_lift` / `LiftCheck` (C5 visual vote: the re-located object rose >= `pick.lift_min_rise_m` above its pre-grasp height, near the palm; used by `steps.Steps` with the sustained finger force) |
 | `explore.py` | `ExploreSession` (levels 0-4, caps, approval cards via the Executor), `handle_explore_tool` (Claude's `explore` call), `ExploreOutcome` |
 | `synthetic.py` | ray-cast synthetic RGB-D frames of boxes in `robot_base` through the same extrinsics (tests, dry runs) |
 
