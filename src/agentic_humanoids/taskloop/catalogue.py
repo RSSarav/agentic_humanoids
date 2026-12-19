@@ -107,10 +107,14 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
     ToolSpec("grasp_plan",
              "Plan HOW to grasp a located object, from its perceived size and pose (no motion): which hand, grasp type "
              "(top / side ...), grasp point and palm yaw, the hand aperture it needs vs the Inspire hand's maximum, the "
-             "finger close targets and which fingers must touch it. Infeasible (too big, too low, ...) comes back with the "
-             "reason: then ask_user or report_infeasible, never force a grasp. Code re-plans it on every fresh view "
-             "before a reach (the robot moved). Gate grasp_planned.",
-             _obj({"object": _STR, "hand": {"type": "string", "enum": list(HANDS)}, "reason": _STR}, ["object"])),
+             "finger close targets and which fingers must touch it. With reach_with ground_reach (default) code also "
+             "asks the motion generator whether the ground reach can get the hand to that grasp height from the pick "
+             "stance (measured limits; the other hand is tried when no hand is given). Infeasible (too big, too narrow, "
+             "too low for the hand or the reach, ...) comes back with the reason: then ask_user or report_infeasible, "
+             "never force a grasp. Code re-plans it, same hand, on every fresh view before a reach (the robot moved). "
+             "Gate grasp_planned.",
+             _obj({"object": _STR, "hand": {"type": "string", "enum": list(HANDS)},
+                   "reach_with": {"type": "string", "enum": ["ground_reach", "dc_motion"]}, "reason": _STR}, ["object"])),
     ToolSpec("ground_reach",
              "Crouch with both feet planted and reach the PLANNED grasp point of a low object (on the floor or a low "
              "table) with the planned hand, open: DreamControl generates it live for this grasp point (balance and "
