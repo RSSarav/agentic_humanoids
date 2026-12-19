@@ -155,6 +155,8 @@ ground_reach:                       # ground_reach / rise (taskloop.motion.groun
   arm: right                        # DreamControl's ground pick is right-handed: a left-hand grasp plan is refused
   dc_min_aim_z_m: 0.25              # API-1's pick_ground gate refuses aims below 0.25 m (measured 2026-12-18: margin
                                     # -0.045 m at 0.20, +0.001 m at 0.25, any x 0.25-1.0); lower grasps rely on the arm IK
+  dc_min_aim_x_m: 0.20              # the same gate refuses aim x 0.13 (z 0.25; 0.16 passes, measured 2026-12-18). The planting
+                                    # drops DreamControl's walk-in, so a further aim only lengthens the walk it generates
   dc_aim_forward_m: 0.0             # DreamControl target this much further forward than the grasp point
   max_ik_correction_m: 0.10         # the arm IK moves the palm at most this far from the balanced clip's palm
                                     # (= real ground_pick.max_ik_correction_m)

@@ -84,8 +84,10 @@ def palm_rotation_rb(hand: str, approach: str, palm_yaw_rad: float) -> np.ndarra
 def dc_aim_rb(grasp_rb: Any, hand: str, R_palm: np.ndarray, g: GroundReachCfg, dc_tip_m: float = 0.0415,
               hand_model: str = HAND_MODEL) -> tuple[np.ndarray, list[str]]:  # fmt: skip
     """The point DreamControl is asked to put its hand at (its rubber-hand origin, ``dc_tip_m`` along the wrist x),
-    for the palm centre at ``grasp_rb`` with orientation ``R_palm``; raised to ``dc_min_aim_z_m`` (API-1's
-    pick_ground gate) when lower, with a note: the arm IK then has to cover the difference (``max_ik_correction_m``).
+    for the palm centre at ``grasp_rb`` with orientation ``R_palm``; raised to ``dc_min_aim_z_m`` and moved out to
+    ``dc_min_aim_x_m`` (API-1's pick_ground gate) when inside them, with a note. The aim only conditions DreamControl:
+    the planting drops the clip's walk-in, and the palm IK + balance decide where the palm ends up (``plan_ground_clip``
+    reports how far that is from the clip's own palm, ``ik_delta_m``, capped by ``max_ik_correction_m``).
 
     Example:
         >>> from agentic_humanoids.taskloop.motion.config import GroundReachCfg
@@ -93,8 +95,11 @@ def dc_aim_rb(grasp_rb: Any, hand: str, R_palm: np.ndarray, g: GroundReachCfg, d
         >>> np.round(a, 3).tolist(), notes
         ([0.23, -0.15, 0.312], [])
         >>> a, notes = dc_aim_rb((0.35, -0.15, 0.10), "right", palm_rotation_rb("right", "top", 0.0), GroundReachCfg())
-        >>> round(float(a[2]), 3), notes[0][:40]
-        (0.25, 'aim z 0.100 m raised to 0.25 m (API-1 pi')
+        >>> round(float(a[2]), 3), notes[0][:30]
+        (0.25, 'aim z 0.112 m raised to 0.25 m')
+        >>> a, notes = dc_aim_rb((0.25, -0.15, 0.30), "right", palm_rotation_rb("right", "top", 0.0), GroundReachCfg())
+        >>> round(float(a[0]), 3), notes[0][:31]
+        (0.2, 'aim x 0.130 m moved out to 0.2 m')
     """
     tip = np.asarray(_palm_tip(hand, hand_model), float) - np.array([dc_tip_m, 0.0, 0.0])
     aim = np.asarray(grasp_rb, float) - R_palm @ tip
@@ -104,6 +109,10 @@ def dc_aim_rb(grasp_rb: Any, hand: str, R_palm: np.ndarray, g: GroundReachCfg, d
         notes.append(f"aim z {aim[2]:.3f} m raised to {g.dc_min_aim_z_m:g} m (API-1 pick_ground gate); the arm IK "
                      f"covers the {g.dc_min_aim_z_m - aim[2]:.3f} m")  # fmt: skip
         aim[2] = g.dc_min_aim_z_m
+    if aim[0] < g.dc_min_aim_x_m:
+        notes.append(f"aim x {aim[0]:.3f} m moved out to {g.dc_min_aim_x_m:g} m (API-1 pick_ground gate; the planting "
+                     f"drops DreamControl's walk-in, so this only lengthens the walk it generates)")  # fmt: skip
+        aim[0] = g.dc_min_aim_x_m
     return aim, notes
 
 
