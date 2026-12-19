@@ -46,6 +46,9 @@ print("walk:", w["displacement_m"], [(s["name"], round(s["duration_s"], 2), s["s
 EOF
 [ -s "$OUT/walk.json" ] || { echo "contacts_probe: plan files failed"; exit 1; }
 
+URL="http://127.0.0.1:${AH_SIM_UI_PORT:-8202}"
+for _ in $(seq 120); do curl -s -o /dev/null "$URL" && break; sleep 1; done   # the UI needs ~10-30 s to serve
+curl -s -o /dev/null "$URL" || { echo "contacts_probe: UI not up at $URL"; exit 1; }
 mark "init (UI)"
 "$PW_PY" "$HERE/sim_shots.py" --url "http://127.0.0.1:${AH_SIM_UI_PORT:-8202}" --out "$OUT/ui" --shot-dir "$LOGS/shots" \
   --name init --click '#btn-bringup' --every 10 --duration 240 --until "init: robot standing" --tail 2 > "$OUT/init.log" 2>&1
