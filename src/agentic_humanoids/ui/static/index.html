@@ -81,6 +81,7 @@
         <!-- the sim's third-person camera (sim hosts profile only: ui/scene_camera.py); a real robot page never shows it -->
         <h2>Scene camera (sim) <span class="muted small">third-person view of the simulated robot and the box, live</span></h2>
         <img id="scenecam-img" alt="sim scene camera">
+        <div class="scenecam-note small" title="the scene's com_marker site: hidden from the robot's head camera render, so perception never sees it">red ball: the sim scene's centre-of-mass marker site (a fixed debug marker on the floor, not seen by the robot's head camera)</div>
         <div id="scenecam-info" class="small muted mono"></div>
       </div>
       <div class="panel hidden" id="headcam-panel">

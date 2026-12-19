@@ -231,6 +231,9 @@ class CameraServer:
 
 # ------------------------------------------------------------------------------------------------------ render process
 BAND_CODES = ("on", "releasing", "off", "rope")
+#: scene sites the head camera never renders: gear_sonic's ``com_marker`` (a red 5 cm debug sphere fixed on the floor;
+#: perception and Claude took it for an object). The scene camera keeps it (captioned in the UI).
+HIDDEN_FROM_HEAD = ("com_marker",)
 
 
 def render_process(scene: str, cam_name: str, W: int, H: int, f: float, cam_port: int, cam_hz: float, jpeg_q: int,
@@ -241,6 +244,9 @@ def render_process(scene: str, cam_name: str, W: int, H: int, f: float, cam_port
     import mujoco
 
     m = mujoco.MjModel.from_xml_path(scene)
+    for site in HIDDEN_FROM_HEAD:  # debug markers are not in the world the robot sees (this process's model copy only)
+        if mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_SITE, site) >= 0:
+            m.site_rgba[m.site(site).id, 3] = 0.0
     local = mujoco.MjData(m)
     cam_id = m.cam(cam_name).id
     cam = CameraServer(cam_port, {"width": W, "height": H, "fx": f, "fy": f, "cx": W / 2, "cy": H / 2,

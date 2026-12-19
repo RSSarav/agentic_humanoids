@@ -202,10 +202,12 @@ asked (`moves_robot=True`); a rejection ends the task (no re-plan with `--max-re
   robot profile never has the panel (a physical scene camera could feed the same panel through the same rs_stream
   protocol, behind its own switch). `/api/run` carries `scene_camera` (source, measured rate, age, error).
 - **One-screen layout** (`real.dashboard`: `auto` = on when the scene camera is there; header button "Layout"; the
-  URL's `?layout=dash|page` wins): one 16:9 screen holds the chat (left, scrolling inside its column, composer at its
-  bottom), the scene camera and the head camera side by side, and the Plan panel under them; the other panels (3D
-  view, Isaac camera, verdict, top-down scene) follow below. Nothing is removed: "Layout: page" is the old page. Made
-  for real-time recordings (`scripts/real/sim/sim_shots.py --layout dash --video`, 1920x1080).
+  URL's `?layout=dash|page` wins): one 16:9 screen holds, on the left, the chat (top 60 %, scrolling inside its
+  column, composer at its bottom) over the Plan / harness graph (40 %), and on the right the scene camera (sim) over
+  the head camera with its detections. The 3D model panel is not part of this layout; the other panels (Isaac camera,
+  verdict, top-down scene) follow below. "Layout: page" is the old page with every panel. Made for real-time
+  recordings (`scripts/real/sim/sim_shots.py --layout dash --video`, 1920x1080). The scene camera's caption names the
+  red ball (the scene's `com_marker` debug site: shown in the scene camera, never rendered in the head camera).
 
 Verified (dry run, CPU, no robot): `tests/unit/test_real_live_ui.py` (event sequence of a dry-run instruction,
 approval gate, reject -> re-plan, quick action, rs_stream client against a local stand-in server, server routes) and a
