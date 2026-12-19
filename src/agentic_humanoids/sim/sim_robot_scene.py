@@ -74,6 +74,7 @@ class SceneConfig:
     box_rolling: float = 0.0
     box_condim: int = 4             # 4 = sliding + torsional friction (a soft pad resists twisting)
     box_priority: int = 1           # the box's friction / condim decide its contacts (not max with the floor / pads)
+    box_solref: list[float] | None = None  # box contact (timeconst, dampratio); None = MuJoCo's default (0.02, 1)
     table: bool = False             # fallback: the box on a table instead of the floor
     table_height_m: float = 0.40    # top surface above the floor
     table_top_m: list[float] = field(default_factory=lambda: [0.40, 0.50, 0.03])  # x, y, thickness
@@ -92,10 +93,12 @@ class SceneConfig:
     # mass (kg) of each Inspire hand below the wrist (masses and inertias scaled together); None = the URDF's (0.878 kg,
     # real RH56 ~0.54 kg; SONIC's Dex3 fingers 0.324 kg). The policy's waist gains hold the torso with little margin.
     hand_mass_kg: float | None = None
-    # contact solver: None keeps SONIC's scene options (pyramidal cone, impratio 1); see the grasp rig numbers in
-    # src/agentic_humanoids/sim/README.md for what each does to a held box (MuJoCo's soft contacts creep under load)
-    cone: str | None = None          # "pyramidal" | "elliptic"
-    impratio: float | None = None
+    # contact solver (user decision 2026-12-18): MuJoCo's grasping setting, elliptic cone + impratio 10. Measured on the
+    # Legion: planned grasps held 29/32 (stock pyramidal / impratio 1: 3/32, boxes creep 4-20 mm); walking, turning and
+    # squatting unchanged within run-to-run noise; free standing creeps ~1 cm and ~-1.6 deg per minute (stock: < 1 mm)
+    # (scripts/real/sim/README.md contact settings table). None keeps SONIC's scene options (pyramidal, impratio 1).
+    cone: str | None = "elliptic"    # "pyramidal" | "elliptic" | None
+    impratio: float | None = 10.0
 
 
 def apply_solver_options(spec: Any, c: SceneConfig) -> None:
@@ -182,6 +185,8 @@ def add_box(spec: Any, c: SceneConfig, xy: list[float] | None = None, yaw_deg: f
     g.friction = [c.box_friction, c.box_torsional, c.box_rolling]
     g.condim = c.box_condim
     g.priority = c.box_priority
+    if c.box_solref is not None:
+        g.solref = list(c.box_solref)
     if c.table:
         add_table(spec, c, xy)
     return box
@@ -343,13 +348,14 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--out", default=str(repo_root() / "assets" / "sim_robot"))
     ap.add_argument("--hand-mass-kg", type=float, default=None, help="each Inspire hand's mass below the wrist (URDF: 0.878)")
     ap.add_argument("--table", action="store_true", help="fallback: the box on a collidable table (SceneConfig.table_*)")
-    ap.add_argument("--cone", default=None, help="contact cone: pyramidal | elliptic (default: SONIC's scene)")
-    ap.add_argument("--impratio", type=float, default=None, help="friction-to-normal impedance ratio (default: SONIC's)")
+    ap.add_argument("--cone", default=None, help="contact cone: pyramidal | elliptic (default: SceneConfig, elliptic)")
+    ap.add_argument("--impratio", type=float, default=None, help="friction-to-normal impedance ratio (default: SceneConfig, 10)")
     a = ap.parse_args(argv)
     with warnings.catch_warnings():  # MjSpec warns that an empty attach prefix may not save: the written file is reloaded
         warnings.simplefilter("ignore", UserWarning)
-        print(build_scene(sonic_dir(), Path(a.out), SceneConfig(hand_mass_kg=a.hand_mass_kg, table=a.table, cone=a.cone,
-                                                               impratio=a.impratio)))
+        print(build_scene(sonic_dir(), Path(a.out), SceneConfig(hand_mass_kg=a.hand_mass_kg, table=a.table,
+                                                               **{k: v for k, v in (("cone", a.cone), ("impratio", a.impratio))
+                                                                  if v is not None})))
 
 
 if __name__ == "__main__":

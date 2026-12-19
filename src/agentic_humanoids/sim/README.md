@@ -123,7 +123,7 @@ MuJoCo numbers joints depth-first, so the finger joints sit between the arms' jo
 | `Dex3HandConfig.from_yaml()`, `build_dex3_urdf()`, `unfix_finger_joints(text)`, `hand_pose(cfg, side, closure)`, `install_dex3_patch()`, `patch_env_cfg(env_cfg, cfg, urdf)`, `FingerDriver(robot, cfg).set(side, closure)` / `.step()` / `.q(side)` | articulated Dex3 hands (`dex3_hand.py`) |
 | `InspireHandConfig.from_yaml()`, `registers_to_radians` / `radians_to_registers`, `full_targets`, `graft_inspire`, `build_inspire_urdf()`, `inspire_frames()`; `install_inspire_patch()`, `InspireFingerDriver`; `SimInspireHand(plant, side, cfg)` | Inspire hands (`inspire_hand.py`, `inspire_isaac.py`, `inspire_sim_hand.py`) |
 | `FingerGrasp(cfg, objects, side).update(step, active, palm_pose, obj_poses, finger_contact_n) -> (events, command)`; `IsaacFingerGraspDriver(handle, objects, cfg, fingers, contact_sensor, side).step(step, active, palm_pose)` | physics finger grasp (`finger_grasp.py`, `grasp_isaac.py`) |
-| `SceneConfig` (box ~2 m away outside the head camera's view, `box_*` size / mass / friction / condim / priority, `table*`, `cone` / `impratio`), `build_scene_spec(sonic_root, cfg)`, `build_scene(...)`, `add_hand_physics`, `add_box`, `add_table`, `box_rest_z` | the sim robot's MuJoCo scene (`sim_robot_scene.py`; CLI `--table`, `--cone`, `--impratio`) |
+| `SceneConfig` (box ~2 m away outside the head camera's view, `box_*` size / mass / friction / condim / priority, `table*`, `cone` / `impratio`: default elliptic / 10, the user's choice 2026-12-18 from the contact-settings table in `scripts/real/sim/README.md`), `build_scene_spec(sonic_root, cfg)`, `build_scene(...)`, `add_hand_physics`, `add_box`, `add_table`, `box_rest_z` | the sim robot's MuJoCo scene (`sim_robot_scene.py`; CLI `--table`, `--cone`, `--impratio`) |
 | `measure_hand_geometry()`, `write_geometry_yaml(g)`, `build_rig_spec(scene, side, ...)`, `run_trial(scene, plan, cfg, video=)`, `RigConfig.from_yaml()` | grasp physics TEST RIG (`grasp_rig.py`, `configs/sim/grasp_rig.yaml`): measured Inspire opening -> `configs/sim/inspire_grasp_geometry.yaml`; a GraspPlan executed with the sim robot's hand / box / register path |
 | `slab_depth(points, lo, hi)`, `box_corners(c, q, size)`, `table_slab(...)`, `hand_hulls(body_names)`, `hand_penetration(...)` | measured interpenetration (`penetration.py`) |
 | `ButtonDetector(cfg, env_id=0).update(SimState(..., contact=CapContact or None))`; `.result()` adds `rule, contact_data, success_contact, success_legacy, activating_link, peak_hand_force_n, peak_total_force_n, peak_non_hand_push_n, hand_contact_steps, uncontacted_travel_steps`; `.contact_trace()` | contact-verified button rule |
@@ -152,34 +152,48 @@ A TEST RIG, NOT THE ROBOT: the sim robot's own Inspire hand (meshes, finger actu
 `sim_robot_scene.add_hand_physics`) on a free wrist welded (soft equality) to a mocap target, the sim robot's box and
 floor, gravity on, no weld on the box. Fingers are driven through `SimInspireHand` over `sim_robot.py`'s
 `MujocoInspirePlant` (same `force_act` the loop's C3-C5 gates read). A trial: pre-shape in the air, approach
-`standoff_m` along the hand's x, close to the plan's registers, lift the wrist 0.15 m, hold 3 s.
+`standoff_m` along the hand's x, close, lift the wrist 0.15 m, hold 3 s. The close is the loop's own path
+(`close_mode: driver_squeeze`): the unchanged `real.gripper.InspireHand` driver (jaw close, contact stop at
+`contact_force` 150) on the rig's clock, then the plan's `force_set_registers` and `grasp_plan.squeeze_targets`
+(contact angle - `squeeze_registers`). `SimInspireHand` now models the RH56 force stop: a closing finger whose
+`force_act` reached `force_set` stops at its angle then (latched) and backs off above it; opening clears it.
 
 ```
 MUJOCO_GL=egl python -m agentic_humanoids.sim.grasp_rig geometry            # measure the hand -> configs/sim/inspire_grasp_geometry.yaml
-MUJOCO_GL=egl python -m agentic_humanoids.sim.grasp_rig sweep [--cone elliptic --impratio 10] --out x.json
-MUJOCO_GL=egl python -m agentic_humanoids.sim.grasp_rig montage --cone elliptic --impratio 10 --out grasp_rig.mp4
+MUJOCO_GL=egl python -m agentic_humanoids.sim.grasp_rig squeeze --cone elliptic --impratio 10 --out sq.jsonl   # closure -> grip
+MUJOCO_GL=egl python -m agentic_humanoids.sim.grasp_rig sweep --approach side [--cone elliptic --impratio 10] --workers 6 --out sw.jsonl
+MUJOCO_GL=egl python -m agentic_humanoids.sim.grasp_rig montage --out grasp_rig.mp4    # cases: grasp_rig.yaml montage
 ```
 
-Measured (2026-12-18, Legion, side pinch planned by `taskloop.grasp_plan`, yaw 15 deg, held = rise >= 0.135 m and
-slip < 1 cm in the 3 s hold):
+Measured 2026-12-18 on the Legion (driver + squeeze close, side pinch, box yaw 15 deg; the planner gets NO mass, as in
+the loop, and plans for `assumed_mass_kg` 0.3 -> needs 5.89 N -> FORCE_SET 601; held = rise >= 0.135 m and slip
+< 1 cm relative to the wrist in the 3 s hold; grip = min over the hold of min(thumb, sum of the fingers)):
 
-* the mocap-parented hand first used had zero velocity (teleported): squeezed at 2-3 N, the fingers slid up the box
-  with no friction force at all -> the rig wrist is a welded free body;
-* **contact solver**: with SONIC's scene options (pyramidal cone, impratio 1) every held box creeps: 5.5 cm 0.15 kg
-  at mu 0.6 slid 9.4 mm in 3 s while squeezed at 4.3 / 5.3 N (index / thumb; capacity 2 x 0.6 x 4.3 = 5.2 N vs 1.47 N
-  weight); 0.3 kg slid 1.8-2.8 cm (mu 0.45-0.8) or dropped (mu 0.3). With `cone=elliptic, impratio=10` (MuJoCo's recommendation for
-  grasping) the held 5.5 cm grasps slid 0.4-5.8 mm; the one 5.5 cm failure (0.3 kg, mu 0.3) is the friction law itself:
-  2 x 0.3 x 4.4 N = 2.6 N < 2.9 N weight;
-* elliptic / 10, box 4.5-6.0 cm: held 30 of 32 (mu 0.3-0.8, 0.15 / 0.3 kg); 4.0 cm: pushed 1.0-1.4 cm and not pinched in
-  7 of 8 (the geometry checks pass: `min_width_m` refuses it); 6.5 / 7.0 cm (planner refused: the open hand passes
-  < 2 mm from the box on the way in) held 11 of 16 anyway (the refusal is conservative);
-* top grasp of a floor box (fingers down): the hand reaches 0.093 m below its pinch centre, so the pinch cannot get
-  below 0.101 m - above a 5.5 cm box (planner refusal; forced, the fingers stop on the box top, rise -1 mm);
-* squeeze: 0.015 m of opening past contact gave 2.1-2.7 N and the box crept out (slip 1.2 cm); contact + 0.12 closure
-  (`squeeze_closure`) gives 4-5 N thumb / index (min over the hold at 5.5 cm, mu 0.6: index 4.16, thumb 4.19 N);
-* worst box-hand penetration 2.5 mm, hand-floor 0 mm; box pushed 1-7 mm while the fingers close (4.5-6.0 cm).
+* **squeeze closure -> grip** (5.5 cm, 0.15 kg, FORCE_SET 1000, min over mu 0.3 / 0.45 / 0.6 / 0.8 and both solvers):
+  0.06 -> 0 N (a mu 0.3 box fell out; pyramidal slid 1.2-2.2 cm at mu 0.45-0.8), 0.12 -> 4.99 N, 0.18 -> 8.45 N,
+  0.24 -> 9.54 N, 0.30 -> 12.98 N. The driver's contact stop alone leaves the thumb at 0-0.84 N (32 of 32 trials), so
+  the squeeze is needed. `squeeze_closure` 0.18 (8.45 N >= 5.89 N needed) is the plan's; FORCE_SET 601 caps it: thumb
+  min over the hold 5.28-5.89 N at 5.0-6.0 cm (max 7.3 N);
+* **contact solver** (the 32 planned grasps 4.5-6.0 cm x mu 0.3-0.8 x 0.15 / 0.3 kg): `cone=elliptic, impratio=10`
+  held **29 of 32** (all 24 at 5.0-6.0 cm, slip <= 4.1 mm; 5.5 cm: slip 0.3-1.6 mm, rise 0.143-0.146 m); the 3 misses are
+  4.5 cm / 0.3 kg at mu 0.45-0.8 (rise 0.1339-0.1342 m, 1 mm under the criterion; grip 9-12 N). SONIC's stock options
+  (pyramidal, impratio 1) held **3 of 32**: at the same 5.9 N squeeze the box creeps 4-20 mm (0.15 kg) or drops (0.3 kg
+  at 5.0-6.0 cm, mu 0.3-0.6: slid 12-15 cm) although friction capacity 2 x mu x 5.9 N is 1.2-3.2 x the weight. With
+  FORCE_SET at 1000 and squeeze 0.18-0.24, pyramidal holds the 0.15 kg box with 3-7 mm creep. Elliptic / 10 is
+  MuJoCo's recommended setting for grasping; it is a whole-scene option (`SceneConfig.cone` / `impratio`, scene CLI
+  `--cone elliptic --impratio 10`), default still SONIC's until the standing check of the sim robot with it passes;
+* **planner refusals, run anyway** (forced side pinch): 4.0 cm (`min_width_m`): elliptic held 8 of 8 but pushed the box
+  0.8-1.9 cm while closing; pyramidal 1 of 8 (with the plan's registers written directly, 7 of 8 were pushed and not
+  pinched) - kept as a refusal. 6.5 / 7.0 cm (open hand passes < 2 mm from the box): elliptic held 7 / 5 of 8,
+  pyramidal 0 of 16. 9.0 cm: wider than the measured opening, not run;
+* **top grasp** of a floor box (fingers down): the hand reaches 0.093 m below its pinch centre, so the pinch cannot get
+  below 0.101 m - above a 5.5 cm box (refused; forced, the fingers stop on the box top, rise -1 mm);
+* worst box-hand penetration 2.4 mm, hand-floor 0 mm; box pushed 2.7-8.6 mm while the fingers close (elliptic, planned);
+* earlier finding: a mocap-parented hand has zero velocity (teleported) and the fingers slid up the box with no friction
+  force -> the rig wrist is a welded free body.
 
-Video: `grasp_rig.py montage` (planned side grasp, the refused top grasp, a 0.3 kg / mu 0.3 slip).
+Video `grasp_rig.py montage` (`sim_shots/grasp_rig.mp4`): the planned grasp of the demo box with elliptic / 10, the same
+with SONIC's stock solver, the refused top grasp, a 0.3 kg box with the stock solver and with elliptic / 10.
 
 ## Scene YAML (`configs/sim/scenes/tabletop.yaml`, excerpt)
 ```yaml

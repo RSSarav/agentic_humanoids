@@ -25,7 +25,18 @@ pair of box faces the planner computes (all in metres, measured geometry, no gue
 5. **contacts**: thumb + every finger whose pad lies within the box along the spread axis -> ``expected_contacts``
    (>= ``min_contacts``);
 6. **force**: holding ``mass_kg`` by friction on two opposed faces needs a squeeze ``N >= m g x safety / (2 mu)``
-   (``friction_assumed``, ``safety_factor``) <= ``grip_force_n``.
+   (``friction_assumed``, ``safety_factor``) <= the grip the hand really applies: the squeeze force MEASURED in the
+   grasp rig at ``squeeze_closure`` (``squeeze_force_n``: min over a 3 s hold of min(thumb, sum of the fingers), the
+   lowest over the frictions and contact solvers measured), capped by the most
+   the hand's ``force_set`` register allows (``force_max_registers`` / ``force_register_per_n``). The plan's
+   ``force_set_registers`` = the needed squeeze in registers, at least the driver's ``force_limit_registers``: the
+   hand stops pressing there (the real RH56's force stop; the sim hand does the same).
+
+How the hand closes (the loop's path, ``real.gripper.InspireHand`` over Modbus): the jaw closes from the pre-shape
+and the driver's contact stop holds each finger where its force first reaches ``contact_force`` (C3); that alone
+leaves the fingers at ~1-3 N (measured in the rig), so the plan carries ``squeeze_registers`` and :func:`squeeze_targets` turns the
+MEASURED contact angles into the squeeze command (contact angle - squeeze, C4) - anchored on where the fingers really
+met the box, not on the perceived width.
 
 The first approach in ``approach_order`` that passes every check is the plan; otherwise ``feasible=False`` with every
 reason. The plan carries the wrist pose that puts the measured pinch centre on the grasp point (``wrist_pos_rb``,
@@ -54,7 +65,7 @@ from pydantic import BaseModel, Field
 from .vocab import GraspType, Hand
 
 __all__ = ["BoxTarget", "HandModel", "GraspPlanConfig", "GraspPlan", "hand_model", "plan_grasp", "plan_grasp_forced",
-           "box_target_from_obs", "GRASP_YAML", "GEOMETRY_YAML"]  # fmt: skip
+           "squeeze_targets", "box_target_from_obs", "GRASP_YAML", "GEOMETRY_YAML"]  # fmt: skip
 
 _ROOT = Path(__file__).resolve().parents[3]
 GRASP_YAML = _ROOT / "configs" / "taskloop_grasp.yaml"
@@ -110,7 +121,7 @@ class GraspPlanConfig(BaseModel):
     """``configs/taskloop_grasp.yaml`` (example: module docstring)."""
 
     approach_order: list[Approach] = ["top", "side"]
-    squeeze_closure: float = Field(default=0.12, gt=0.0, le=1.0)
+    squeeze_closure: float = Field(default=0.18, gt=0.0, le=1.0)
     approach_margin_m: float = Field(default=0.002, ge=0.0)
     min_width_m: float = Field(default=0.045, ge=0.0)
     support_clearance_m: float = Field(default=0.008, ge=0.0)
@@ -119,7 +130,10 @@ class GraspPlanConfig(BaseModel):
     pad_margin_m: float = Field(default=0.004, ge=0.0)
     friction_assumed: float = Field(default=0.5, gt=0.0)
     safety_factor: float = Field(default=2.0, ge=1.0)
-    grip_force_n: float = Field(default=10.0, gt=0.0)
+    squeeze_force_n: dict[float, float] = {0.06: 0.0, 0.12: 4.99, 0.18: 8.45, 0.24: 9.54, 0.3: 12.98}  # closure -> grip (N), rig
+    force_limit_registers: int = Field(default=500, ge=1, le=1000)
+    force_max_registers: int = Field(default=1000, ge=1, le=1000)
+    force_register_per_n: float = Field(default=101.97, gt=0.0)
     assumed_mass_kg: float = Field(default=0.3, gt=0.0)
     standoff_m: dict[str, float] = {"top": 0.08, "side": 0.08}
     max_approach_yaw_deg: float = Field(default=60.0, gt=0.0)
@@ -131,6 +145,32 @@ class GraspPlanConfig(BaseModel):
         """Load the YAML (``config_version`` ignored)."""
         raw = yaml.safe_load(Path(path).read_text()) or {}
         return cls(**{k: v for k, v in raw.items() if k != "config_version"})
+
+    def grip_n(self, force_set: int | None = None) -> float:
+        """Grip the hand applies at ``squeeze_closure``: the measured squeeze force (linear between measured
+        closures, clamped at the ends), capped by ``force_set`` (default ``force_max_registers``).
+
+        Example:
+            >>> GraspPlanConfig(squeeze_force_n={0.1: 3.0, 0.2: 5.0}, squeeze_closure=0.15).grip_n()
+            4.0
+            >>> GraspPlanConfig(squeeze_force_n={0.1: 3.0, 0.2: 9.0}, squeeze_closure=0.2).grip_n(500)   # force_set 500
+            4.903
+        """
+        ks = sorted(self.squeeze_force_n)
+        f = float(np.interp(self.squeeze_closure, ks, [self.squeeze_force_n[k] for k in ks]))
+        fs = self.force_max_registers if force_set is None else force_set
+        return round(min(f, fs / self.force_register_per_n), 3)
+
+    def force_set_for(self, need_n: float) -> int:
+        """``force_set`` register for a needed squeeze: ``ceil(need_n x force_register_per_n)``, at least the
+        driver's ``force_limit_registers``, at most ``force_max_registers``.
+
+        Example:
+            >>> c = GraspPlanConfig(); c.force_set_for(2.94), c.force_set_for(5.89), c.force_set_for(20.0)
+            (500, 601, 1000)
+        """
+        need = int(math.ceil(need_n * self.force_register_per_n))
+        return int(min(self.force_max_registers, max(self.force_limit_registers, need)))
 
 
 class HandModel(BaseModel):
@@ -238,6 +278,9 @@ class GraspPlan(BaseModel):
     of the wrist y axis (closing axis, palm normal); ``wrist_pos_rb`` / ``wrist_rot_rb`` / ``wrist_quat_wxyz`` = the
     ``*_wrist_yaw_link`` pose that puts it there; ``standoff_m`` = pre-grasp distance back along the approach;
     ``close_targets`` = register targets per finger name (``preshape_registers`` before, ``close_registers`` to close).
+    The loop's close: the driver's contact stop, then write ``force_set_registers`` to FORCE_SET and
+    :func:`squeeze_targets` (contact angles - ``squeeze_registers``) to ANGLE_SET; ``grip_force_n`` = the squeeze that
+    gives (measured in the grasp rig, capped by the force set).
 
     Example: see the module docstring.
     """
@@ -258,6 +301,9 @@ class GraspPlan(BaseModel):
     preshape_registers: list[int] = Field(default_factory=list)
     contact_registers: list[int] = Field(default_factory=list)
     close_registers: list[int] = Field(default_factory=list)
+    squeeze_registers: list[int] = Field(default_factory=list)
+    grip_force_n: float = 0.0
+    force_set_registers: list[int] = Field(default_factory=list)
     expected_contacts: list[str] = Field(default_factory=list)
     wrist_pos_rb: Vec3 = (0.0, 0.0, 0.0)
     wrist_rot_rb: list[list[float]] = Field(default_factory=lambda: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]])
@@ -383,15 +429,19 @@ def _face(box: BoxTarget, hm: HandModel, cfg: GraspPlanConfig, approach: str, ha
         reasons.append(f"only {contacts} would touch (need {cfg.min_contacts})")
     mass = box.mass_kg if box.mass_kg is not None else cfg.assumed_mass_kg
     need_n = mass * G * cfg.safety_factor / (2 * cfg.friction_assumed)
-    if need_n > cfg.grip_force_n:
+    grip = cfg.grip_n()
+    force_set = cfg.force_set_for(need_n)
+    if need_n > grip:
         reasons.append(f"holding {mass:.2f} kg needs {need_n:.1f} N squeeze at mu {cfg.friction_assumed} "
-                       f"(x{cfg.safety_factor}) > grip {cfg.grip_force_n:.1f} N")
+                       f"(x{cfg.safety_factor}) > grip {grip:.1f} N (measured at squeeze {cfg.squeeze_closure:g}, "
+                       f"force_set <= {cfg.force_max_registers})")
     gp = np.array([c[0], c[1], z_grasp])
     wrist = gp - R @ pinch
     pre, con, cls = hm.registers(c_pre), hm.registers(c_con), hm.registers(c_cls)
     checks = {"footprint_m": fp, "approach_margin_m": round(margin, 4), "closure_preshape": round(c_pre, 3), "closure_contact": round(c_con, 3), "closure_target": round(c_cls, 3),
               "hand_below_pinch_m": round(below_pinch, 4), "grasp_z_min_m": round(z_min, 4), "pad_overlap_m": round(overlap, 4),
-              "squeeze_needed_n": round(need_n, 2), "mass_kg": mass, "box_face_yaw_rad": round(n_yaw, 4),
+              "squeeze_needed_n": round(need_n, 2), "grip_n": grip, "force_set": force_set,
+              "max_mass_kg": round(2 * cfg.friction_assumed * grip / (G * cfg.safety_factor), 3), "mass_kg": mass, "box_face_yaw_rad": round(n_yaw, 4),
               "score": round(score, 4)}  # fmt: skip
     return GraspPlan(feasible=not reasons, reason="; ".join(reasons) or f"{approach} pinch across {width:.3f} m",
                      hand=hand, grasp_type=cfg.grasp_types.get(approach, "pinch"), approach=approach,
@@ -399,7 +449,10 @@ def _face(box: BoxTarget, hm: HandModel, cfg: GraspPlanConfig, approach: str, ha
                      approach_yaw_rad=round(approach_yaw, 5), box_yaw_rad=box.yaw_rad,
                      standoff_m=cfg.standoff_m.get(approach, 0.08), aperture_needed_m=round(width, 5),
                      aperture_max_m=round(a_max, 5), close_targets=dict(zip(REGISTER_NAMES, cls)),
-                     preshape_registers=pre, contact_registers=con, close_registers=cls, expected_contacts=contacts,
+                     preshape_registers=pre, contact_registers=con, close_registers=cls,
+                     squeeze_registers=[a - b for a, b in zip(hm.registers(0.0), hm.registers(cfg.squeeze_closure))],
+                     grip_force_n=round(min(grip, force_set / cfg.force_register_per_n), 3),
+                     force_set_registers=[force_set] * 6, expected_contacts=contacts,
                      wrist_pos_rb=tuple(round(float(v), 5) for v in wrist),
                      wrist_rot_rb=[[round(float(v), 6) for v in row] for row in R], wrist_quat_wxyz=_quat_wxyz(R),
                      checks=checks)  # fmt: skip
@@ -423,6 +476,22 @@ def plan_grasp(target: BoxTarget, hm: HandModel, cfg: GraspPlanConfig, hand: Han
         tried.append(p)
     out = tried[0].model_copy()
     out.reason = " | ".join(t.reason for t in tried)
+    return out
+
+
+def squeeze_targets(plan: GraspPlan, contact: dict[int, int], sent: list[int]) -> list[int]:
+    """Squeeze command after the driver's contact stop: every finger that stopped on the box (``contact``: register
+    index -> angle it was held at, ``real.gripper.InspireHand.contact``) goes ``plan.squeeze_registers`` further closed
+    than where it met the box; every other finger keeps its command ``sent``. Registers clamp to 0..1000.
+
+    Example:
+        >>> p = GraspPlan(feasible=True, reason="", squeeze_registers=[120, 120, 120, 120, 96, 0])
+        >>> squeeze_targets(p, {2: 610, 3: 620, 4: 820}, [0, 0, 0, 0, 200, 0])
+        [0, 0, 490, 500, 724, 0]
+    """
+    out = [int(v) for v in sent]
+    for i, a in contact.items():
+        out[int(i)] = int(min(1000, max(0, int(a) - int(plan.squeeze_registers[int(i)]))))
     return out
 
 

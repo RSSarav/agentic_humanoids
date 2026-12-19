@@ -33,7 +33,7 @@ Robot I/O is `async` and goes over the run's one `real.robot_link.RobotLink` ssh
 | `brain.py` | `ClaudeBrain` (`agent.llm.backends` `ask_text`, JSON protocol `{"tool", "args", "reasoning"}`), `ScriptedBrain` (tests), `system_prompt`, `parse_reply` |
 | `loop_events.py` | `LoopEvents`: the live-UI cards (prompt, Claude text, tool start / result, stages, perception overlay, motion summary, HERO numbers, gate statuses, task_complete); `goal_numbers(spec)` puts `kind` / `hand` / `target_rb` / `goal_rb` / `walk_rb` on the `plan` + `generate` stages and `verify` adds `palm_rb` / `target_rb` / `hand`, for the UI's 3D event scene (`ui/README.md`) |
 | `wiring.py` | `build_deps` for `ui_run.py`: the live classes (`LivePerceiver` on the run's perception service + `ClaudeHypothesisRanker`; `LowstateReader` on `real.lowstate_stream` or one ssh capture per read (`robot_io.lowstate`) + Inspire hand sensors; `DreamControlGenerator` and `SonicExecutor` sharing one `PoseTracker`, the executor monitoring every streamed motion on the state reader; `hands.InspireHandActuator` only with `robot_io.hands_command`); dry runs read a labelled standing state; `aclose` ends the lowstate stream with the run; `UiUserAsker` (question on the approval card), `NoStreamExecutor` / `NoStreamHandActuator` (cards, nothing streamed) |
-| `grasp_plan.py` | interface (1) of the box pick: `plan_grasp(BoxTarget, hand_model(), GraspPlanConfig.from_yaml(), hand=None) -> GraspPlan` (`feasible`, `reason`, `hand`, `grasp_type`, `approach` top / side, `grasp_point_rb`, `palm_yaw_rad`, `standoff_m`, `aperture_needed_m` / `aperture_max_m`, `close_targets` + `preshape_registers` / `contact_registers` / `close_registers`, `expected_contacts`, `wrist_pos_rb` / `wrist_rot_rb` / `wrist_quat_wxyz`, `checks`); `box_target_from_obs(TargetObs)`; the hand model is MEASURED on the sim robot's Inspire meshes (`configs/sim/inspire_grasp_geometry.yaml`, `sim.grasp_rig`), settings `configs/taskloop_grasp.yaml`; refuses with every reason (box wider than the measured opening, too narrow, hand below the pinch would hit the floor / table, open hand would push the box on the way in, < 2 contacts, squeeze needed > grip) |
+| `grasp_plan.py` | interface (1) of the box pick: `plan_grasp(BoxTarget, hand_model(), GraspPlanConfig.from_yaml(), hand=None) -> GraspPlan` (`feasible`, `reason`, `hand`, `grasp_type`, `approach` top / side, `grasp_point_rb`, `palm_yaw_rad`, `standoff_m`, `aperture_needed_m` / `aperture_max_m`, `close_targets` + `preshape_registers` / `contact_registers` / `close_registers`, `squeeze_registers` / `force_set_registers` / `grip_force_n`, `expected_contacts`, `wrist_pos_rb` / `wrist_rot_rb` / `wrist_quat_wxyz`, `checks`); `box_target_from_obs(TargetObs)`; `squeeze_targets(plan, driver.contact, sent)` (the squeeze after the driver's contact stop); the hand model is MEASURED on the sim robot's Inspire meshes (`configs/sim/inspire_grasp_geometry.yaml`, `sim.grasp_rig`), settings `configs/taskloop_grasp.yaml`; refuses with every reason (box wider than the measured opening, too narrow, hand below the pinch would hit the floor / table, open hand would push the box on the way in, < 2 contacts, squeeze needed > grip) |
 | `lidar.py` | `LidarCorridor` (the head LiDAR's `lidar` real sensor, posed with the run's StateReader): the read-only `lidar` tool (any time, offered only when a LiDAR is wired: real runs with `robot_io.lidar`; also a read-only plan node with no motion - it never blocks the plan: with no LiDAR in the run, or a failed read, the node is `skipped` with the reason) and `walk_displacement` - the walk step reads it before and after and adds `before_m` / `after_m` / `measured_dx_m` / `commanded_dx_m` to the `motion_done` verdict and the step text (distance to the table edge ahead, else the nearest surface ahead) |
 | `hands.py` | `InspireHandActuator` (HandActuator): always-asked card, then a Modbus jaw command with the driver's contact stop; on by default (`robot_io.hands_command`; left .210 / right .211 confirmed 2026-12-07) |
 | `loop_config.py` | `LoopConfig` = `configs/taskloop_loop.yaml` (turn budgets, tactile / place gate thresholds, walk bounds, texts of code-built motions) |
@@ -47,12 +47,22 @@ horizontal along a box face normal, index side down, thumb + index + middle) is 
 mid-height (0.029 m) and the lowest hand point 8 mm above the floor. The same box on a table (`SceneConfig(table=True)`)
 plans the same way with the table top as the support.
 
+How the loop closes the hand (measured in the rig with the loop's own driver): `hands` / `real.gripper.InspireHand`
+jaw close with its contact stop, then write the plan's `force_set_registers` to FORCE_SET and
+`squeeze_targets(plan, driver.contact, sent)` to ANGLE_SET. The plan needs no mass (perception cannot weigh): it holds
+`assumed_mass_kg` 0.3 at `friction_assumed` 0.5 x2 -> 5.89 N -> FORCE_SET 601; the measured grip at `squeeze_closure`
+0.18 is 8.45 N (min over frictions and solvers), so the force stop sets the squeeze.
+
 Gate thresholds vs the rig's measured forces (`configs/taskloop_loop.yaml` `gates`; rig `force_act` / 101.97, the
-loop's reader divides by `counts_per_n` 100: +2 %): 5.5 cm, 0.15 kg, mu 0.6, min over the 3 s hold: index 4.16 N,
-thumb 4.19 N, middle 0.57 N -> C3 (1.0 N, thumb + 1 finger), C4 (1.5 N, 2 fingers), C5 (1.0 N, 2 fingers) pass with
->= 2.6 N margin; a dropped box reads 0 N on every finger (C5 fails). With SONIC's pyramidal contact solver the box
-creeps (9 mm / 3 s) while the forces stay at 4-5 N: force alone cannot see that slip, so C5 needs the camera / depth
-check too.
+loop's reader divides by `counts_per_n` 100: +2 %), the 32 planned grasps (4.5-6.0 cm, mu 0.3-0.8, 0.15 / 0.3 kg):
+
+* **C3 right after the driver's contact stop fails in 32 of 32** (thumb 0-0.84 N: the stop latches at 1.47 N and the
+  finger relaxes); after the squeeze C3 passes 32 of 32 -> evaluate C3 after the squeeze (or read the driver's
+  `contact` dict / `peak_force`), not between the contact stop and the squeeze. Not a threshold change;
+* C4 (1.5 N, 2 fingers) after the squeeze: 32 of 32 (elliptic); C5 (1.0 N, 2 fingers, min over the hold): 32 of 32 -
+  thumb 5.28-13.4 N, index 2.2-9.8 N (5.5 cm: thumb 5.28-5.89, index 3.4-6.8, margin >= 2.4 N);
+* **force alone cannot see slip**: with SONIC's pyramidal solver C5 passed in 24 trials where the box slid > 1 cm or
+  did not rise 0.135 m (3 of 32 held); a box that fell out reads 0 N. C5 needs the head-camera / depth rise check too.
 
 ## Research patterns built in
 
