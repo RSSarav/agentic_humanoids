@@ -67,6 +67,10 @@ def track(t: np.ndarray, Q: np.ndarray, marks: list[tuple[float, str]], record: 
         gt = [math.cos(y0) * d[0] + math.sin(y0) * d[1], -math.sin(y0) * d[0] + math.cos(y0) * d[1]]
         row = {"cmd_m": json.loads(txt.split(" ", 2)[2]), "truth_m": [round(v, 3) for v in gt], "time_s": round(t1 - t0, 1),
                "pelvis_z_min": round(float(Q[k, 2].min()), 3)}
+        pf = os.path.join(os.path.dirname(record), f"track_{n}.json")
+        if os.path.exists(pf):
+            s0 = json.load(open(pf))["segments"][0]
+            row.update({"speed_m_s": s0["speed"], "cmd_s": round(float(s0["duration_s"]), 2)})
         f = os.path.join(os.path.dirname(record), f"track_{n}_odom.json")
         if os.path.exists(f):
             o = json.load(open(f))
@@ -81,13 +85,21 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("record")
     ap.add_argument("--sim-log", required=True)
-    ap.add_argument("--walk", required=True, help="the walk.json the probe sent (commanded displacement)")
+    ap.add_argument("--walk", default=None, help="the walk.json the probe sent (commanded displacement)")
+    ap.add_argument("--track-only", action="store_true", help="only the walk rows (AH_PROBE_SWEEP=1 runs)")
     ap.add_argument("--label", default="")
     ap.add_argument("--out", default=None)
     a = ap.parse_args()
     r = np.load(a.record, allow_pickle=True)
     t, Q = r["t"], r["qpos"].astype(float)
     mt = {str(x): float(tm) for tm, x in zip(r["mark_t"], r["mark_text"])}
+    if a.track_only:
+        rows = track(t, Q, list(zip((float(x) for x in r["mark_t"]), (str(x) for x in r["mark_text"]))), a.record)
+        print(json.dumps(rows, indent=1))
+        if a.out:
+            with open(a.out, "w") as fh:
+                json.dump({"label": a.label, "track": rows}, fh, indent=1)
+        return
     missing = [p for p in PHASES if p not in mt]
     if missing:
         raise SystemExit(f"marks missing in {a.record}: {missing}")

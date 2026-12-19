@@ -11,6 +11,7 @@
 #
 #   scripts/real/sim/contacts_probe.sh stock_a                    # SONIC's scene (pyramidal, impratio 1)
 #   scripts/real/sim/contacts_probe.sh elliptic_a elliptic 10
+#   AH_PROBE_SWEEP=1 scripts/real/sim/contacts_probe.sh sweep_stock   # only: open-loop speed x duration walks
 #
 # Needs: the setup of README "Setting up a new machine", Playwright for sim_shots.py (PW_PY [.tmp/pw_venv/bin/python],
 # PLAYWRIGHT_BROWSERS_PATH [.tmp/pw_browsers]). Output: logs/sim_robot/contacts/<label>/ (record, sim log, report.json,
@@ -35,7 +36,7 @@ trap '"$HERE/sim_ui.sh" down >/dev/null 2>&1 || true' EXIT
 
 # the same command files every run
 PYTHONPATH="$REPO/src" "$REPO/.envs/sonic/bin/python" - "$OUT" <<'EOF'
-import json, sys
+import json, math, sys
 from pathlib import Path
 from agentic_humanoids.orchestrator.walk import load_walk_config, plan_walk
 out = Path(sys.argv[1]); cfg = load_walk_config(); gx, gy = cfg.goal_xy_m
@@ -46,6 +47,15 @@ w = plan_walk([gx + 1.0, gy, 1.0], cfg); w.pop("closed_loop", None)   # 1.0 m fo
 tracks = [(0.15, 0.0), (0.30, 0.0), (0.50, 0.0), (1.0, 0.0), (0.0, 0.20)]   # forward / left (m), closed loop
 for k, (dx, dy) in enumerate(tracks):
     (out / f"track_{k}.json").write_text(json.dumps(plan_walk([gx + dx, gy + dy, 1.0], cfg)))
+import os
+if os.environ.get("AH_PROBE_SWEEP") == "1":   # open-loop planner commands from standstill: speed x duration (SLOW_WALK)
+    sweep = [(0.12, 2.5, 0), (0.15, 2.0, 0), (0.20, 1.5, 0), (0.20, 0.8, 0), (0.30, 1.0, 0), (0.30, 0.5, 0), (0.20, 1.0, 90)]
+    for k, (v, T, ang) in enumerate(sweep):
+        u = [round(math.cos(math.radians(ang)), 6), round(math.sin(math.radians(ang)), 6), 0.0]
+        segs = [{"name": "walk", "mode": cfg.planner_mode, "movement": u, "facing": list(cfg.facing), "speed": v, "duration_s": T},
+                {"name": "settle", "mode": 0, "movement": [0.0, 0.0, 0.0], "facing": list(cfg.facing), "speed": -1.0, "duration_s": 2.0}]
+        (out / f"track_{k}.json").write_text(json.dumps({"displacement_m": [round(v * T * u[0], 3), round(v * T * u[1], 3)],
+            "distance_m": v * T, "segments": segs, "heartbeat_hz": cfg.heartbeat_hz, "needed": True, "error": None}))
 print("walk:", w["displacement_m"], [(s["name"], round(s["duration_s"], 2), s["speed"]) for s in w["segments"]])
 EOF
 [ -s "$OUT/walk.json" ] || { echo "contacts_probe: plan files failed"; exit 1; }
@@ -59,6 +69,18 @@ mark "init (UI)"
 grep -q "page shows" "$OUT/init.log" || { echo "contacts_probe: Init did not reach 'robot standing' (see $OUT/init.log)"; exit 1; }
 for _ in $(seq 30); do grep -q "gantry released" "$SIMLOG" && break; sleep 1; done
 grep -q "gantry released" "$SIMLOG" || { echo "contacts_probe: gantry never released"; exit 1; }
+if [ "${AH_PROBE_SWEEP:-0}" = 1 ]; then   # speed x duration sweep only (open loop; truth from the record)
+  sleep 5
+  for f in "$OUT"/track_*.json; do
+    k="$(basename "$f" .json)"; k="${k#track_}"
+    d="$("$SIM_PY" -c 'import json,sys; print(json.load(open(sys.argv[1]))["displacement_m"])' "$f")"
+    mark "track $k $d"; "${PLAN[@]}" walk "$f" --port "$PORT" > "$OUT/track_$k.log" 2>&1 || true; sleep 2
+  done
+  mark "end"; sleep 3; cp "$SIMLOG" "$OUT/sim.log"; sleep 2; cp "$REC" "$OUT/record.npz"
+  "$SIM_PY" "$HERE/contacts_report.py" "$OUT/record.npz" --sim-log "$OUT/sim.log" --track-only --label "$LABEL" \
+    --out "$OUT/report.json"
+  exit 0
+fi
 mark "stand 60 s"; sleep 56
 # the UI after ~60 s of free standing (head-camera panel, status) + a MuJoCo render of the same moment (shot dir)
 "$PW_PY" "$HERE/sim_shots.py" --url "http://127.0.0.1:${AH_SIM_UI_PORT:-8202}" --out "$OUT/ui" --shot-dir "$LOGS/shots" \

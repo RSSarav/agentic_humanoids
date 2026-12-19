@@ -40,6 +40,8 @@ def main() -> None:
     ap.add_argument("--t0", type=float, default=None)
     ap.add_argument("--t1", type=float, default=None)
     ap.add_argument("--height", type=int, default=720)
+    ap.add_argument("--to-mark", default=None, help="end at the first mark after the start containing this text")
+    ap.add_argument("--title", default="", help="text drawn under the time line (e.g. the run's contact setting)")
     a = ap.parse_args()
     import cv2
     import mujoco
@@ -55,6 +57,10 @@ def main() -> None:
             raise SystemExit(f"no mark containing {a.from_mark!r} in {a.record}.marks")
         t0 = float(hits[0])
     t1 = a.t1 if a.t1 is not None else float(t[-1])
+    if a.to_mark:
+        ends = [tm for tm, tx in zip(mt, mx) if a.to_mark in tx and tm > t0]
+        if ends:
+            t1 = float(ends[0])
     sel = np.nonzero((t >= t0) & (t <= t1))[0]
     fps = float(round(1.0 / np.median(np.diff(t))))
     m = mujoco.MjModel.from_xml_path(a.scene)
@@ -80,6 +86,8 @@ def main() -> None:
         img = np.concatenate([side.render(), cv2.resize(head.render(), (hw, H))], axis=1).copy()
         txt = f"sim t={t[k] - t0:6.1f}s  pelvis z={d.qpos[2]:.3f} m  box z={d.xpos[box][2]:.3f} m"
         cv2.putText(img, txt, (14, 32), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (255, 255, 255), 2)
+        if a.title:
+            cv2.putText(img, a.title, (14, 66), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (120, 255, 120), 2)
         mk = mark_at(mt, mx, float(t[k]))
         if mk:
             cv2.putText(img, mk[:110], (14, H - 20), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 255, 120), 2)
