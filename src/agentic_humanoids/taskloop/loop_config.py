@@ -143,7 +143,9 @@ class PickCfg(AHModel):
     must all pass C5's force threshold. ``probe_reach``: ``grasp_plan`` also asks the motion generator's R7
     feasibility whether a ``ground_reach`` of the grasp height is possible from the stance (before any walk).
     ``retry_lower_m``: the change a pick retry makes after a C3 / C4 miss (grasp
-    point lowered by this per retry, plus a new DreamControl seed), R12.
+    point lowered by this per retry, never below the plan's own minimum grasp height, plus a new DreamControl seed), R12.
+    ``finger_aliases``: the grasp planner's finger names -> ``finger_names``. ``squeeze_settle_s``: wait after the
+    squeeze command of a planned grasp before C3 / C4 read the forces.
 
     Example:
         >>> c = PickCfg(); c.stance_rb["ground_reach"]["right"], c.lift_min_rise_m
@@ -158,6 +160,8 @@ class PickCfg(AHModel):
     face_turn_deg: float = Field(default=15.0, ge=0.0, le=90.0)
     max_walk_legs: int = Field(default=4, ge=1, le=8)
     finger_names: tuple[str, ...] = ("little", "ring", "middle", "index", "thumb", "thumb_rotation")
+    finger_aliases: dict[str, str] = Field(default_factory=lambda: {"pinky": "little", "thumb_bend": "thumb", "thumb_rot": "thumb_rotation"})
+    squeeze_settle_s: float = Field(default=0.5, ge=0.0, le=5.0)
     require_expected_contacts: bool = True
     lift_min_rise_m: float = Field(default=0.05, gt=0.0)
     lift_max_palm_dist_m: float = Field(default=0.15, gt=0.0)
@@ -178,16 +182,19 @@ class SafetyCfg(AHModel):
     (``configs/taskloop_motion.yaml`` ``stream.stop_on_breach: ctrl_c``: Init is needed again) and lets the loop go on
     when it is ``planner_idle`` (the robot stands in the planner); ``always`` / ``never`` force it.
     ``max_executor_errors``: motions in a row the executor could not send at all (controller not in walk mode, copy
-    failed, robot tool missing) = a controller fault. Starting proposals, not calibrated.
+    failed, robot tool missing) = a controller fault. ``max_step_errors``: steps in a row that RAISED an exception
+    (one is a failed step for Claude, ``STEP_ERROR``; this many in a row = a broken component, the run ends as
+    ``error``). Starting proposals, not calibrated.
 
     Example:
-        >>> SafetyCfg().fall_tilt_deg, SafetyCfg().soft_stop_ends_run
-        (45.0, 'auto')
+        >>> SafetyCfg().fall_tilt_deg, SafetyCfg().soft_stop_ends_run, SafetyCfg().max_step_errors
+        (45.0, 'auto', 3)
     """
 
     fall_tilt_deg: float = Field(default=45.0, gt=0.0, le=180.0)
     soft_stop_ends_run: Literal["auto", "always", "never"] = "auto"
     max_executor_errors: int = Field(default=3, ge=1)
+    max_step_errors: int = Field(default=3, ge=1)
 
 
 class RobotIoCfg(AHModel):

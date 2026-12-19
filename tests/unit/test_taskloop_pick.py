@@ -399,7 +399,10 @@ def test_grasp_plan_switches_to_the_hand_the_ground_reach_can_use() -> None:
     st = Steps(WorldPerceiver(w), WorldState(w), ReachLimitsGenerator(), WorldExecutor(w), WorldHands(w), grasp_planner=planner)
     r = asyncio.run(st.grasp_plan(None, I.SubtaskNode(id="g", tool="grasp_plan", gate="grasp_planned"), {"object": "box"}))
     assert r.ok and st.grasp["box"].hand == "right" and "left hand's ground reach is not feasible" in r.text
-    assert [h for _, h in planner.calls] == [None, "right"]
+    # each hand: the plan on the view, then the plan of the box AT the pick stance (what the reach is probed with)
+    assert [h for _, h in planner.calls] == [None, "left", "right", "right"]
+    at_stance = planner.calls[1][0].point_rb
+    assert at_stance[:2] == pytest.approx(LoopConfig().pick.stance_rb["ground_reach"]["left"], abs=1e-6)
     verdicts = [(g["passed"], g["failure_code"]) for g in st.gate_log.read() if g["gate_id"] == "grasp_planned"]
     assert verdicts == [(False, "GRASP_UNREACHABLE"), (True, None)]
     # a re-plan on a fresh view keeps the pinned hand even where the box would be on the left
@@ -432,3 +435,202 @@ def test_turn_in_place_is_an_explore_turn_and_rise_starts_from_the_measured_join
     rise = [s for s in gens if s.kind == "rise"][-1]
     if "start_q_mj" in I.DCMotionSpec.model_fields:  # the reach track's field: the stand-up starts where the robot is
         assert rise.start_q_mj is not None and len(rise.start_q_mj) == 29
+
+
+# ---------------------------------------------------------------- the grasp / reach tracks' real interfaces
+TIP = (0.1953, 0.0486, 0.028)  # the plan's pinch centre in the wrist frame (the reach track's side-pinch example)
+SIDE_R = [[1.0, 0.0, 0.0], [0.0, -1.0, 0.0], [0.0, 0.0, -1.0]]  # fingers forward, palm y to the right
+PRESHAPE, SQUEEZE, FORCE_SET = [700, 700, 700, 700, 800, 0], [180, 180, 180, 180, 144, 0], [601] * 6
+PINCH_DZ = 0.0015  # pinch height above the box centre (the plan's floor-clearance minimum)
+
+
+def side_pinch_planner(expected=("thumb", "index", "middle")):
+    """A plan shaped like the grasp track's ``GraspPlan`` for the floor box: a side pinch at the plan's minimum grasp
+    height, register names ``pinky`` / ``thumb_bend`` / ``thumb_rot``, the wrist pose that puts the pinch centre on the
+    grasp point, pre-shape / squeeze / force-set registers."""
+
+    def plan(t: TargetObs, hand: str | None = None) -> Any:
+        gp = (t.point_rb[0], t.point_rb[1], round(t.point_rb[2] + PINCH_DZ, 6))
+        wrist = tuple(gp[i] - sum(SIDE_R[i][j] * TIP[j] for j in range(3)) for i in range(3))
+        return N(feasible=True, reason="side pinch across 0.055 m", hand=hand or "right", grasp_type="pinch", approach="side",
+                 grasp_point_rb=gp, palm_yaw_rad=-math.pi / 2, approach_yaw_rad=0.0, standoff_m=0.08, aperture_needed_m=0.055,
+                 aperture_max_m=0.09, expected_contacts=list(expected), wrist_pos_rb=wrist, wrist_rot_rb=SIDE_R,
+                 close_targets=dict(zip(("pinky", "ring", "middle", "index", "thumb_bend", "thumb_rot"), [400, 400, 400, 400, 520, 0])),
+                 preshape_registers=PRESHAPE, squeeze_registers=SQUEEZE, force_set_registers=FORCE_SET,
+                 checks={"grasp_z_min_m": gp[2]})  # fmt: skip
+
+    return plan
+
+
+class PinchWorld(World):
+    """The world of a side pinch: ``palm`` is the palm CENTRE (what FK measures); the pinch centre is ``pinch_off``
+    away from it (the planned wrist orientation x (tip - palm offset))."""
+
+    pinch_off = (0.0, 0.0, 0.0)
+
+    def grasp_point_w(self) -> list[float]:
+        return [self.box[0], self.box[1], self.box[2] + PINCH_DZ]
+
+    def pinch_w(self) -> list[float] | None:
+        return None if self.palm is None else [a + b for a, b in zip(self.palm, self.to_w_vec(self.pinch_off))]
+
+    def to_w_vec(self, v) -> list[float]:
+        c, s = math.cos(self.ryaw), math.sin(self.ryaw)
+        return [c * v[0] - s * v[1], s * v[0] + c * v[1], v[2]]
+
+
+class PinchExecutor(WorldExecutor):
+    """A ground reach puts the spec's HAND POINT (``grasp_tip_m``) on the goal, like the reach track's generator: the
+    palm centre then sits ``R (palm_offset - tip)`` away from it."""
+
+    def __init__(self, w: PinchWorld, palm_off) -> None:
+        super().__init__(w)
+        self.palm_off = palm_off
+
+    async def approve_and_stream(self, motion, summary, details=None, monitor=None) -> ExecutionResult:
+        s, w = motion.spec, self.w
+        tip, R = getattr(s, "grasp_tip_m", None), getattr(s, "wrist_rot_rb", None)
+        if s.kind != "ground_reach" or tip is None or R is None:
+            return await super().approve_and_stream(motion, summary, details, monitor)
+        self.calls.append((s.kind, motion.source, summary))
+        off = tuple(sum(R[i][j] * (self.palm_off[j] - tip[j]) for j in range(3)) for i in range(3))  # palm centre - pinch centre
+        w.pinch_off = tuple(-x for x in off)
+        if motion.source == "ik_correction":
+            pinch = w.to_rb(w.grasp_point_w())
+        else:
+            e = w.reach_errors.pop(0) if w.reach_errors else (0.0, 0.0, 0.0)
+            pinch = tuple(a + b for a, b in zip(s.goal_rb(), e))
+        w.palm, w.crouched = w.to_w(tuple(a + b for a, b in zip(pinch, off))), True
+        return ExecutionResult(motion_id=motion.motion_id, approved=True, streamed=True, completed=True, duration_s=1.0)
+
+
+class PinchHands(WorldHands):
+    async def approve_and_act(self, cmd, summary) -> ExecutionResult:
+        w = self.w
+        self.calls.append(cmd)
+        w.weak_now = False
+        if cmd.action in ("grasp", "close"):  # the fingers hold only when the PINCH centre is at the box's grasp point
+            w.held = w.palm is not None and math.dist(w.pinch_w(), w.grasp_point_w()) <= w.grasp_tol_m
+        else:
+            w.held = False
+        return ExecutionResult(motion_id=f"hand{len(self.calls)}", approved=True, streamed=True, completed=True)
+
+
+@pytest.fixture
+def reach_track_spec(monkeypatch):
+    """``DCMotionSpec`` with the reach track's planned-grasp fields (``interfaces.py`` on wave9/fp-reach), until it merges."""
+    from agentic_humanoids.taskloop import steps
+
+    if "grasp_tip_m" in I.DCMotionSpec.model_fields:
+        return I.DCMotionSpec
+
+    class Spec(I.DCMotionSpec):
+        palm_yaw_rad: float | None = None
+        approach_yaw_rad: float | None = None
+        approach: Literal["top", "side"] | None = None
+        wrist_rot_rb: tuple[tuple[float, float, float], tuple[float, float, float], tuple[float, float, float]] | None = None
+        grasp_tip_m: tuple[float, float, float] | None = None
+        start_q_mj: tuple[float, ...] | None = None
+
+    monkeypatch.setattr(steps, "DCMotionSpec", Spec)
+    return Spec
+
+
+def _pinch_loop(w: PinchWorld, calls, planner=None):
+    from agentic_humanoids.taskloop.perceive.kinematics import palm_offsets
+
+    lcfg = LoopConfig()
+    lcfg.pick.lift_sustain_interval_s = 0.0
+    deps = LoopDeps(WorldPerceiver(w), WorldState(w), FakeMotionGenerator(), PinchExecutor(w, palm_offsets()["right"]), PinchHands(w),
+                    FakeUserAsker(), ScriptedBrain(calls), grasp_planner=planner or side_pinch_planner())  # fmt: skip
+    return TaskLoop(deps, tempfile.mkdtemp(), lcfg=lcfg), deps
+
+
+def test_planned_side_pinch_preshape_pinch_point_palm_goal_and_squeeze(reach_track_spec) -> None:
+    """The grasp / reach tracks' interfaces end to end: the hand pre-shapes before the reach, the reach is asked to put
+    the plan's PINCH CENTRE (not the palm centre) on the grasp point with the planned wrist orientation, C2 compares the
+    FK palm centre with where the palm must then be (5.7 cm from the grasp point), and the close is the measured one
+    (contact stop, then the squeeze under the plan's force set)."""
+    w = PinchWorld()
+    loop, deps = _pinch_loop(w, list(FULL))
+    out = asyncio.run(loop.run("pick up the box"))
+    assert out.status == "done" and out.success, out.summary
+    acts = [(c.action, c.registers, c.squeeze_registers) for c in deps.hands.calls]
+    assert acts == [("open", PRESHAPE, None), ("grasp", None, SQUEEZE)]  # pre-shape before the reach, then the squeeze close
+    grasp = deps.hands.calls[-1]
+    assert grasp.force_set_registers == FORCE_SET and grasp.grasp_type == "pinch"
+    assert set(grasp.close_targets) == {"little", "ring", "middle", "index", "thumb", "thumb_rotation"}  # planner names mapped
+    kinds = [k for k, _, _ in deps.executor.calls]
+    assert kinds.index("ground_reach") > 0 and deps.hands.calls[0].action == "open"
+    reach = [c["spec"] for c in deps.generator.calls if c["tool"] == "generate" and c["spec"].kind == "ground_reach"][0]
+    assert reach.grasp_tip_m == pytest.approx(TIP, abs=1e-5) and reach.wrist_rot_rb[1] == (0.0, -1.0, 0.0)
+    assert reach.approach == "side" and reach.approach_yaw_rad == 0.0 and reach.standoff_m == 0.08
+    c2 = [g for g in loop.gate_log.read() if g["gate_id"] == "C2_pregrasp"]
+    assert [g["passed"] for g in c2] == [False, True]  # the scripted 4 cm error, then the IK correction
+    assert c2[0]["measured"]["error_m"] == pytest.approx(0.04, abs=2e-3)  # the reach error, NOT 4 cm + the 5.7 cm pinch offset
+    now = w.to_rb(w.grasp_point_w())
+    gp = (now[0], now[1], BOX / 2 + PINCH_DZ)  # the grasp point at C2 time (the box was still on the floor)
+    assert math.dist(c2[1]["measured"]["pregrasp_rb"], gp) == pytest.approx(0.057, abs=2e-3)  # the palm goal, not the grasp point
+    assert w.held and w.box[2] > 0.5
+
+
+def test_a_planned_grasp_without_the_pinch_point_fields_would_miss(reach_track_spec) -> None:
+    """Why the hand point matters (replay of the defect): a reach that puts the palm centre on the grasp point leaves
+    the pinch centre 5.7 cm away, and the fingers close on nothing: C3 fails honestly, the grasp is never assumed."""
+    w = PinchWorld(reach_errors=[(0.0, 0.0, 0.0)] * 6)
+
+    class PalmOnPoint(PinchExecutor):  # a generator that ignored grasp_tip_m: palm centre on the goal
+        async def approve_and_stream(self, motion, summary, details=None, monitor=None) -> ExecutionResult:
+            r = await super().approve_and_stream(motion, summary, details, monitor)
+            if motion.spec.kind == "ground_reach":
+                w.palm = w.to_w(motion.spec.goal_rb())
+            return r
+
+    loop, deps = _pinch_loop(w, [{"tool": "plan_graph", "args": PLAN}, *_rest("locate"), EXPLORE, *_rest("grasp_plan", "walk", "ground_reach")])
+    deps.executor.__class__ = PalmOnPoint
+    out = asyncio.run(loop.run("pick up the box"))
+    assert out.status == "error" and "script exhausted" in out.summary  # the scripted Claude ends; the loop itself never gives up
+    c2 = [g for g in loop.gate_log.read() if g["gate_id"] == "C2_pregrasp"]
+    assert c2 and not c2[0]["passed"] and c2[0]["measured"]["error_m"] == pytest.approx(0.057, abs=3e-3)  # C2 sees the offset
+    assert not w.held
+
+
+def test_retry_after_a_miss_never_lowers_the_pinch_below_the_plans_minimum_height(reach_track_spec) -> None:
+    w = PinchWorld(reach_errors=[(0.0, 0.0, 0.015), (0.0, 0.0, 0.004)])  # 1.5 cm high: passes C2, the fingers miss
+    loop, deps = _pinch_loop(w, list(FULL))
+    out = asyncio.run(loop.run("pick up the box"))
+    assert out.status == "done", out.summary
+    reaches = [c["spec"] for c in deps.generator.calls if c["tool"] == "generate" and c["spec"].kind == "ground_reach"]
+    assert len(reaches) == 2 and reaches[1].seed == 1  # R12: the retry is a new seed on a fresh view ...
+    assert reaches[1].target_rb[2] == pytest.approx(reaches[0].target_rb[2], abs=1e-6)  # ... not a hand pushed into the floor
+    assert any("minimum grasp height" in t for t in loop.steps.tried.get("reach", []))
+    assert [c.action for c in deps.hands.calls] == ["open", "grasp", "open", "open", "grasp"]  # pre-shape, miss, back off, pre-shape, hold
+
+
+def test_c3_requires_every_planned_contact_under_the_planners_own_finger_names(reach_track_spec) -> None:
+    w = PinchWorld()
+    loop, deps = _pinch_loop(w, [{"tool": "plan_graph", "args": PLAN}, *_rest("locate"), EXPLORE, *_rest("grasp_plan", "walk", "ground_reach", "hand")],
+                             planner=side_pinch_planner(expected=("thumb", "index", "middle", "pinky")))  # fmt: skip
+    asyncio.run(loop.run("pick up the box"))
+    c3 = [g for g in loop.gate_log.read() if g["gate_id"] == "C3_contact"][0]
+    # the world loads middle / index / thumb only: the planner's "pinky" is the loop's "little" and is missing
+    assert not c3["passed"] and c3["failure_code"] == "MISSING_CONTACTS" and c3["measured"]["missing_contacts"] == ["little"]
+
+
+def test_inspire_actuator_preshape_and_measured_squeeze_close_on_the_fake_hand() -> None:
+    from agentic_humanoids.real.gripper import FakeModbus
+    from agentic_humanoids.taskloop.hands import InspireHandActuator, jaw_target, squeeze_after_contact
+
+    fake = FakeModbus(block={2: 300, 3: 300, 4: 440})  # a rigid box under the middle finger, index and thumb
+    act = InspireHandActuator(None, transport_factory=lambda side, addr: fake, squeeze_settle_s=0.0)
+    pre = I.HandCommand(hand="right", action="open", registers=PRESHAPE)
+    r = act._act(pre, jaw_target(pre))
+    assert r["sent"] == PRESHAPE and fake.read(1486, 6) == PRESHAPE and "squeeze_sent" not in r
+    close = I.HandCommand(hand="right", action="grasp", squeeze_registers=SQUEEZE, force_set_registers=FORCE_SET)
+    r = act._act(close, jaw_target(close))
+    assert r["contact_angles"] == {2: 300, 3: 300, 4: 440}  # the driver's contact stop: where the fingers met the box
+    assert r["squeeze_sent"] == [0, 0, 120, 120, 296, 0] == squeeze_after_contact([0, 0, 300, 300, 440, 0], {2: 300, 3: 300, 4: 440}, SQUEEZE)
+    assert fake.writes[-2:] == [(1498, FORCE_SET), (1486, [0, 0, 120, 120, 296, 0])]  # force set first, then the squeeze
+    assert fake.read(1546, 6)[2:5] == [300, 300, 440]  # the box did not give way: the fingers stalled on it
+    with pytest.raises(Exception):
+        I.HandCommand(hand="right", action="grasp", squeeze_registers=[1, 2, 3])  # six registers or none

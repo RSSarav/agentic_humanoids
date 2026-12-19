@@ -342,6 +342,8 @@ class HandCommand(AHModel):
     Example:
         >>> HandCommand(hand="right", action="grasp", grasp_type="power").closing
         1.0
+        >>> HandCommand(hand="right", action="grasp", squeeze_registers=[180, 180, 180, 180, 144, 0]).squeeze_registers[4]
+        144
     """
 
     hand: Hand
@@ -352,6 +354,16 @@ class HandCommand(AHModel):
     # finger name of ``perceive.state.INSPIRE_ORDER`` -> Inspire angle register, 0 = closed, 1000 = open); None = jaw
     # command from ``closing``
     close_targets: dict[str, int] | None = None
+    # [loop track addition, backward compatible] the MEASURED close of a planned grasp (``taskloop.grasp_plan``; the
+    # sequence the grasp rig ran, ``sim.grasp_rig`` close mode ``driver_squeeze``). All in Inspire register order
+    # (little, ring, middle, index, thumb bend, thumb rotation), angle registers 0 = closed .. 1000 = open:
+    # ``registers`` with ``open``: the hand goes to this PRE-SHAPE (``GraspPlan.preshape_registers``) instead of fully
+    # open; ``squeeze_registers`` with ``grasp`` / ``close``: after the jaw close and its contact stop, every finger that
+    # stopped on the object is commanded this much further closed than where it met it (``GraspPlan.squeeze_registers``);
+    # ``force_set_registers``: FORCE_SET written before that squeeze (the hand stops pressing there)
+    registers: list[int] | None = Field(default=None, min_length=6, max_length=6)
+    squeeze_registers: list[int] | None = Field(default=None, min_length=6, max_length=6)
+    force_set_registers: list[int] | None = Field(default=None, min_length=6, max_length=6)
 
 
 class ExportChecks(AHModel):

@@ -286,7 +286,7 @@ def build_deps(w: WiringContext, backend: Any = None) -> LoopDeps:
         if _loop_cfg(w).robot_io.hands_command:
             from agentic_humanoids.taskloop.hands import InspireHandActuator
 
-            hands: Any = InspireHandActuator(w.approval, dict(w.hosts) or None)
+            hands: Any = InspireHandActuator(w.approval, dict(w.hosts) or None, squeeze_settle_s=_loop_cfg(w).pick.squeeze_settle_s)
         else:
             hands = NoStreamHandActuator(w.approval, "hand commands off (robot_io.hands_command: false in configs/taskloop_loop.yaml)")
     else:

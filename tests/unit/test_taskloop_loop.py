@@ -680,3 +680,29 @@ def test_fakes_satisfy_the_protocols_the_loop_uses():
     for obj, proto in ((fakes.FakePerceiver(), Perceiver), (fakes.FakeStateReader(), StateReader), (fakes.FakeMotionGenerator(), MotionGenerator),
                        (fakes.FakeExecutor(), Executor), (fakes.FakeHandActuator(), HandActuator), (fakes.FakeUserAsker(), UserAsker)):
         assert isinstance(obj, proto)
+
+
+def test_a_step_that_raises_is_a_failed_step_and_only_a_broken_component_ends_the_run(tmp_path):
+    class Flaky(fakes.FakePerceiver):
+        def __init__(self, fails: int) -> None:
+            super().__init__({"bottle": [BOTTLE]})
+            self.fails = fails
+
+        async def locate_rb(self, phrase, method=None, depth_source=None, min_score=None):
+            if self.fails > 0:
+                self.fails -= 1
+                raise RuntimeError("perception server closed the connection")
+            return await super().locate_rb(phrase, method=method, depth_source=depth_source, min_score=min_score)
+
+    # one crash: Claude reads STEP_ERROR like any failure, calls the node again, the task goes on to success
+    script = [plan(FIND, REACH_NODE, END), CALL("locate"), CALL("locate"), CALL("dc_motion"), CALL("done")]
+    out, loop, brain, *_ = run_loop(tmp_path / "a", script, perceiver=Flaky(1), xs=(PRE_X,))
+    assert out.status == "done", out.summary
+    first = [g for g in loop.gate_log.read() if g["node_id"] == "find"][0]
+    assert first["failure_code"] == "STEP_ERROR" and "RuntimeError: perception server closed" in first["deciding"]["note"]
+    assert "STEP_ERROR" in brain.prompts[2].user and loop.step_errors == 0
+    # the same crash every time is a broken component, not a task failure: the run ends as `error` after
+    # safety.max_step_errors in a row (3), never silently and never as "infeasible"
+    script = [plan(FIND, REACH_NODE, END)] + [CALL("locate")] * 6
+    out, loop, *_ = run_loop(tmp_path / "b", script, perceiver=Flaky(99))
+    assert out.status == "error" and "3 steps in a row raised" in out.summary and "perception server" in out.summary
