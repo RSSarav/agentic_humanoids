@@ -305,7 +305,7 @@ table.nums td { padding: 1px 0; word-break: break-word; }
 
 /* Plan panel: what the harness is doing now (step, attempt, stage, elapsed) and its counters (explore moves, retries,
    replans, gate verdicts); the current step's column is outlined and kept in view while the run is live */
-#plan-panel .pv-now { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 6px; padding: 5px 9px; border-radius: 7px;
+#plan-panel .pv-now { flex: 1 1 100%; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 6px; padding: 5px 9px; border-radius: 7px;
   background: var(--pv-runbg); color: var(--pv-ink); font-size: 13px; }
 #plan-panel .pv-now.s-pending { background: var(--pv-pendbg); }
 #plan-panel .pv-now.s-ok { background: var(--pv-okbg); } #plan-panel .pv-now.s-fail { background: var(--pv-failbg); }
