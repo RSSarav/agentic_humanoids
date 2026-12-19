@@ -97,6 +97,7 @@ class LoopDeps:
     brain: Brain
     monitor: Any = None
     lidar: Any = None  # taskloop.lidar.LidarCorridor: the read-only ``lidar`` tool + walk displacement (None: not offered)
+    grasp_planner: Any = None  # target -> GraspPlan (tests: a fake); None = steps.default_grasp_planner() (taskloop.grasp_plan)
 
 
 class LoopOutcome(AHModel):
@@ -137,7 +138,8 @@ class TaskLoop:
         self.gate_log = GateLog(self.run_dir / self.cfg.logging.gate_log)
         self.guard = RetryGuard(self.cfg, clock=clock)
         self.steps = Steps(deps.perceiver, deps.state, deps.generator, deps.executor, deps.hands, deps.monitor, cfg=self.cfg,
-                           lcfg=self.lcfg, events=self.ev, gate_log=self.gate_log, guard=self.guard, wall=wall, lidar=deps.lidar)  # fmt: skip
+                           lcfg=self.lcfg, events=self.ev, gate_log=self.gate_log, guard=self.guard, wall=wall, lidar=deps.lidar,
+                           grasp_planner=deps.grasp_planner)  # fmt: skip
         self.graph: TaskGraph | None = None
         self.status: dict[str, str] = {}
         self.history: list[StepFeedback] = []
@@ -423,6 +425,8 @@ class TaskLoop:
                 return f"precondition holding: the {hand} hand holds nothing"
             if p == "hand_empty" and hand and self.steps.holding.get(hand):
                 return f"precondition hand_empty: the {hand} hand is holding"
+            if p == "grasp_planned" and node.obj and node.obj.lower() not in self.steps.grasp:
+                return f"precondition grasp_planned: no feasible grasp plan of {node.obj!r}"
             if p == "stance_ok" and node.obj and node.obj.lower() in self.steps.targets:
                 issues = stance_check(self.steps.targets[node.obj.lower()].point_rb, self.cfg)
                 if issues:

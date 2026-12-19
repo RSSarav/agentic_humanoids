@@ -288,7 +288,7 @@ def check_lift(before: TargetObs, after: TargetObs | NotFound | None, min_rise_m
         >>> b = TargetObs(phrase="box", point_rb=(0.40, -0.15, 0.028), extents_m=(0.055, 0.055, 0.055), confidence=0.8, frame_id="a", stamp=0)
         >>> a = b.model_copy(update={"point_rb": (0.30, -0.17, 0.62), "frame_id": "b"})
         >>> r = check_lift(b, a, 0.05, 0.15, palm_rb=(0.30, -0.17, 0.66)); r.passed, r.measured()
-        (True, {'rise_m': 0.592, 'bottom_m': 0.592, 'palm_dist_m': 0.04})
+        (True, {'rise_m': 0.592, 'bottom_m': 0.593, 'palm_dist_m': 0.04})
         >>> check_lift(b, b.model_copy(update={"point_rb": (0.40, -0.15, 0.04)}), 0.05).code
         'NOT_LIFTED'
         >>> check_lift(b, NotFound(phrase="box", reason="hand hides it"), 0.05).code

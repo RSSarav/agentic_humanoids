@@ -60,6 +60,7 @@ class GateThresholdsCfg(AHModel):
     lift_force_n: float = Field(default=1.0, gt=0.0)
     lift_min_fingers: int = Field(default=2, ge=1, le=6)
     release_max_force_n: float = Field(default=0.5, gt=0.0)
+    closure_stall_margin: float = Field(default=0.05, ge=0.0, le=0.5)
     place_tol_m: float = Field(default=0.05, gt=0.0)
 
 

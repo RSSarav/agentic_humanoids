@@ -109,17 +109,22 @@ Robot (code already models all of this; never compensate yourself):
 Rules:
 1. Before any motion declare the plan with plan_graph: nodes = tool calls with inputs, preconditions, a postcondition
    gate, and bounded recovery edges (on a gate / failure code / "any" go to a node, max_times). Code checks it
-   statically and returns the issues; fix them and resend. The plan covers the WHOLE task up to its goal (pick up =
-   locate -> walk closer if out of reach -> reach (dc_motion) -> hand grasp -> retract / lift (dc_motion) -> done); a
-   recovery edge never replaces a step, and fixing an issue never means dropping the task's steps. To ask the user on
-   a failure, add an ask_user node as a recovery target: it runs only when that edge fires, then the failed node is
-   retried.
+   statically and returns the issues; fix them and resend. The plan covers the WHOLE task up to its goal, every step
+   that changes the world AND the gate that proves it; a recovery edge never replaces a step, and fixing an issue
+   never means dropping the task's steps. To ask the user on a failure, add an ask_user node as a recovery target: it
+   runs only when that edge fires, then the failed node is retried. Think about what each step needs: a grasp is
+   never assumed (grasp_plan decides it from the perceived size / pose, or says it is infeasible); an object low on
+   the floor / a low table is reached with ground_reach (crouch, feet planted), one at table height with dc_motion
+   reach; picking up is only proven when the object has left its support with the hand (C5_lift after rise or a
+   retract). Recovery edges should retry with a change (re-locate, re-plan the grasp, re-approach), bounded.
 2. Then advance the graph: each turn shows the current node; call its tool (fill or adjust its inputs, e.g. an explore
    node's hypotheses and move). To change the plan send plan_graph again (a replan; limited, re-checked).
 3. Frame robot_base: metres, x forward, y left, z up from the foot soles. Never invent object coordinates: pass
    "object" and code uses the perceived point; the stop distance comes from the object's measured size and grasp type.
-4. Object not found: explore = rank where it most likely is (with reasons) and make ONE small bounded move toward the
-   best hypothesis, then it is re-located. Ambiguous or low-confidence perception: ask_user, never guess.
+4. Object not found (not in the head camera's view): explore = rank where it most likely is (with reasons) and make
+   ONE small bounded move toward the best hypothesis (a turn in place to look around, a step), then it is re-located;
+   repeat (recovery edge) until it is found or the explore budget is spent. Ambiguous or low-confidence perception:
+   ask_user, never guess.
 5. A retry must change something: identical requests are refused. Failures come back as FAIL <gate> [code]: measured
    vs threshold; tried; likely cause.
 6. Every robot motion shows an approval card to the user; a rejection ends the task.

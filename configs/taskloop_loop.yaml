@@ -22,6 +22,8 @@ gates:                        # thresholds of the gates the loop evaluates itsel
   lift_force_n: 1.0           # C5: force still held after the lift
   lift_min_fingers: 2         # C5
   release_max_force_n: 0.5    # C8: every finger below this = hand empty
+  closure_stall_margin: 0.05  # C4 with a grasp plan: a finger "stalled short" when its measured closing (0..1) is this
+                              # far below its planned target (register 0 closed .. 1000 open -> closing 1 - reg/1000)
   place_tol_m: 0.05           # C7: object re-located within this of the place goal
 
 walk:                         # the walk tool (explore walks use explore.max_walk_m of taskloop.yaml)
