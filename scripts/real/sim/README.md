@@ -58,3 +58,37 @@ The UI's `claude_cli` backend needs a Claude CLI that knows `--output-format`: `
 (default `~/.local/claude-code/node_modules/.bin`) first on the UI's PATH when it holds one.
 
 Ports (127.0.0.1): UI 8202, deploy ZMQ 45756, head camera 45105, hands 46010 (left) / 46011 (right).
+
+### Setting up a new machine
+
+x86_64 Linux with one NVIDIA GPU (measured on an RTX 5060 Laptop GPU, Blackwell sm_120, driver 580, Ubuntu 22.04,
+24 cores), no sudo. Needs `uv`, `curl`, `rsync`, `tmux`, `cmake` and `g++` on the system, and internet for PyPI,
+conda-forge, `developer.download.nvidia.com`, GitHub releases and Hugging Face. The UI's `.envs/sonic` must exist
+already (`scripts/env/install_sonic_env.sh`; `AH_TORCH_CUDA=cu128` on Blackwell).
+
+1. The GR00T-WholeBodyControl checkout at its pin (`scripts/remote/clifford/submodules.pins`), contents untouched:
+   ```bash
+   git -C submodules/GR00T-WholeBodyControl log --oneline -1     # 1e1ec4f
+   ```
+2. The sim interpreter, the deploy toolchain and the patched x86 deploy, all under `.envs/` (about 15 minutes; 11 GB of
+   it is TensorRT):
+   ```bash
+   scripts/env/install_sim_robot_env.sh > logs/install_sim_robot_env.log 2>&1   # or one step: sim_py | toolchain | deploy
+   ```
+   | Step | Builds | Check |
+   |---|---|---|
+   | `sim_py` | `.envs/sonic_sim`: Python 3.10, MuJoCo 3.16.0 (the version the free standing above was measured with), cyclonedds 0.10.2, `unitree_sdk2py` (a path entry to the checkout), pyzmq, OpenCV, CPU torch | prints `sonic_sim ok` |
+   | `toolchain` | `.envs/deploy_toolchain`: TensorRT 10.13.3.9 (CUDA 12.9 build: has sm_120 kernels), ONNX Runtime 1.16.3, conda-forge CUDA 12.9 runtime + build deps (micromamba), `deploy_env.sh` | `toolchain ok` |
+   | `deploy` | `.envs/gear_sonic_deploy`: a copy of the checkout's `gear_sonic_deploy`, the SONIC models from Hugging Face (`download_from_hf.py --output-dir`), the three patches (`scripts/real/deploy_patches/apply_all.sh`), `target/release/g1_deploy_onnx_ref` | `deploy ok: ... (SoftStop 2, HistoryPad 2)` |
+
+   Measured: TensorRT 10.13 builds and runs SONIC's decoder on sm_120 (`trtexec`: 0.15 ms median).
+3. No `configs/real/hosts.env` is needed: `sim_ui.sh` falls back to these paths (`default_key`; cores `2-13`, not core 0,
+   which the deploy pins its control loop to; the only GPU when there is one, even when it drives the display). A
+   `hosts.env` key (`AH_SIM_PY`, `AH_SONIC_DEPLOY_DIR`, `AH_DEPLOY_ENV_SH`, `AH_GR00T_WBC_DIR`, `AH_SIM_CORES`, `AH_PY`,
+   `AH_DC_*`) overrides one.
+4. `scripts/real/sim/sim_ui.sh up`, then Init in the UI (or headless: `scripts/real/sim/sim_shots.py`); the sim status
+   line (`sim_ui.sh status`) shows `band=off cmd=policy rtf=1.00 pelvis_z=0.79` once the robot stands free.
+
+A second checkout of the repository on the same machine (a worktree) can share one build by linking `.envs`,
+`assets` and `submodules` to the first checkout's. One sim at a time per machine: every sim uses the same ports and
+DDS on `lo`.
