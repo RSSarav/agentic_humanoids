@@ -63,15 +63,11 @@ class WalkCfg(ConfigModel):
     odom_max_time_factor: float = Field(default=3.0, ge=1.0)  # closed loop: give up after startup + factor x dist / speed
     odom_switch_margin_m: float = Field(default=0.01, ge=0.0)  # leg odometry stance-switch hysteresis
     odom_brake_s: float = Field(default=0.6, ge=0.0)  # closed loop: stop when progress + speed x brake_s reaches the target
-    odom_correct_tol_m: float = Field(default=0.04, gt=0.0)  # closed loop: after stopping, correct if farther than this
-    odom_max_corrections: int = Field(default=2, ge=0)  # closed loop: short slow walks (backwards if overshot)
+    odom_correct_tol_m: float = Field(default=0.03, gt=0.0)  # closed loop: after stopping, correct if farther than this
+    odom_max_corrections: int = Field(default=3, ge=0)  # closed loop: kick-started correction drives (backwards if overshot)
     odom_correct_settle_s: float = Field(default=1.0, ge=0.0)  # closed loop: IDLE before measuring each stop
-    odom_pulse_below_m: float = Field(default=0.6, ge=0.0)  # shorter walks: pulses only (0 = never); longer: drive + pulses
-    odom_pulse_library: list[dict[str, Any]] = Field(default_factory=list)  # measured pulses (empty: sonic_planner.PULSES)
-    odom_pulse_drive_above_m: float = Field(default=0.2, gt=0.0)  # a remainder this large is driven (closed loop), not pulsed
+    odom_kick_s: float = Field(default=0.5, ge=0.0)  # every drive starts this long at the walk speed (no step below ~0.2 m/s)
     odom_drive_speed_side_m_s: float = Field(default=0.35, ge=0.2, le=0.8)  # sideways drive speed (SONIC's ROS input: 0.35)
-    odom_pulse_tol_m: float = Field(default=0.03, gt=0.0)  # done within this of the target (odometry)
-    odom_pulse_max: int = Field(default=5, ge=1)  # most pulses of a short walk
     odom_settle_dq_rad_s: float = Field(default=2.0, gt=0.0)  # settled: all leg joints slower than this ...
     odom_settle_window_s: float = Field(default=0.5, ge=0.0)  # ... for this long
     odom_settle_max_s: float = Field(default=4.0, ge=0.0)  # wait at most this long for settling
@@ -130,9 +126,8 @@ def plan_walk(point_rb, cfg: WalkCfg) -> dict[str, Any]:
         "stop_lead_m": cfg.odom_stop_lead_m, "slow_radius_m": cfg.odom_slow_radius_m, "speed_min_m_s": cfg.odom_speed_min_m_s,
         "max_s": cfg.startup_s + cfg.odom_max_time_factor * dist / cfg.speed_m_s, "switch_margin_m": cfg.odom_switch_margin_m,
         "brake_s": cfg.odom_brake_s, "correct_tol_m": cfg.odom_correct_tol_m, "max_corrections": cfg.odom_max_corrections,
-        "correct_settle_s": cfg.odom_correct_settle_s, "pulse_below_m": cfg.odom_pulse_below_m,
-        "pulse_library": cfg.odom_pulse_library, "pulse_drive_above_m": cfg.odom_pulse_drive_above_m,
-        "drive_speed_side_m_s": cfg.odom_drive_speed_side_m_s, "pulse_tol_m": cfg.odom_pulse_tol_m, "pulse_max": cfg.odom_pulse_max, "settle_dq_rad_s": cfg.odom_settle_dq_rad_s,
+        "correct_settle_s": cfg.odom_correct_settle_s, "kick_s": cfg.odom_kick_s,
+        "drive_speed_side_m_s": cfg.odom_drive_speed_side_m_s, "settle_dq_rad_s": cfg.odom_settle_dq_rad_s,
         "settle_window_s": cfg.odom_settle_window_s, "settle_max_s": cfg.odom_settle_max_s,
         "unstable_dq_rad_s": cfg.odom_unstable_dq_rad_s,
     }  # fmt: skip
