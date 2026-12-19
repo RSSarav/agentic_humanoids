@@ -119,3 +119,26 @@ stands 1.4 mm lower, where stock stays within 0.7 mm and 0.03 deg. Video (stock 
 29 of 32 in the grasp rig with the demo box slipping 0.3-1.6 mm, against 3 of 32 with stock). Disclosed cost: the
 standing robot creeps about 1 cm and turns about -1.6 deg per minute (table above). `AH_SIM_CONE=pyramidal
 AH_SIM_IMPRATIO=1 scripts/real/sim/sim_ui.sh up` gives SONIC's own setting back.
+
+### Short walks (why the task loop's short planner walks did not move the robot, and the fix)
+
+Measured on the Legion sim (MuJoCo ground truth = pelvis xy in the heading at the walk's start; `contacts_probe.sh`,
+`AH_PROBE_SWEEP=1` / `AH_PROBE_TRACK=1`; `odometry_replay.py` replays the robot's leg odometry on a record):
+
+1. **No step below ~0.2 m/s from standstill.** Walks under `odom_commit_below_m` (0.35 m) were one committed command
+   at `odom_speed_min_m_s` 0.12 m/s: 0.15 / 0.30 / 0.20-left walks moved 0.000-0.003 m (both contact settings, and
+   the 0.12 / 0.14 / 0.25 m walks of the thirdcam pick run). Open-loop sweep from standstill: 0.12 m/s 2.5 s and
+   0.15 m/s 2.0 s: 0.000 m; 0.2 m/s 0.8 s: 0.000 m; 0.3 m/s 0.4 s: 0.001 m. SONIC's own keyboard and gamepad clamp
+   SLOW_WALK to >= 0.2 m/s (`keyboard_handler.hpp`, `gamepad.hpp`); `zmq_manager.hpp` passes our speed through
+   unclamped. Once walking, it does keep stepping at 0.12 m/s (0.3 m/s 0.5 s then 0.12 m/s 1.5 s: 0.142 m).
+2. **Short commands move in step-sized, unrepeatable quanta.** 0.3 m/s for 0.5 / 0.6 / 0.8 / 1.0 s: 0.05-0.07 /
+   0.05-0.07 / 0.29 / 0.29 m; 0.2 m/s 1.2 s: 0.256 m forward, and backward once -0.111 m, once +0.013 m. A timed
+   "pulse library" fed back on odometry was tried and failed (sideways pulses first move the wrong way).
+3. **Leg odometry missed stance changes** of short and backward steps (1 cm switch hysteresis): replayed on the record,
+   0.203 m read for 0.070 m walked, -0.112 m for -0.331 m; with no hysteresis 0.066 / -0.324 m (within 2 cm), forward
+   drives stay exact (0.498 for 0.500 m). **Sideways it is wrong at any margin** (0.08 m read for 0.485 m walked).
+
+Fix (`scripts/real/robot/sonic_planner.py`, `configs/walk.yaml`, `orchestrator/walk.py`): no committed step; every
+walk and every correction is a closed-loop drive whose first `odom_kick_s` (0.5 s) go at the walk speed (sideways
+`odom_drive_speed_side_m_s` 0.35 m/s), then the slow-down radius as before; corrections while farther than
+`odom_correct_tol_m` (0.03 m), at most `odom_max_corrections` (3); stance switch margin 0.
