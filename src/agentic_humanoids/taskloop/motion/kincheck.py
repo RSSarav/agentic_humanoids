@@ -42,12 +42,12 @@ def _root_body(m: Any, b: int) -> int:
 
 def kinematic_contacts(model: Any, q: np.ndarray, root_pos: np.ndarray, root_quat: np.ndarray, *, joint_names: list[str],
                        free_joint: str = "floating_base_joint", robot_root: str = "pelvis", all_pairs: bool = False,
-                       park: dict[str, list[float]] | None = None, foot_suffix: str = "ankle_roll_link",
+                       park: dict[str | int, list[float]] | None = None, foot_suffix: str = "ankle_roll_link",
                        tol_m: float = 1e-4, extra_qpos: dict[str, float] | None = None) -> dict[str, Any]:  # fmt: skip
     """Replay ``q`` (T, J joints named ``joint_names``), ``root_pos`` (T, 3), ``root_quat`` (T, 4 wxyz) kinematically in
     ``model`` (a ``mujoco.MjModel``; changed in place when ``all_pairs``: use a fresh copy) and report the penetrating
     contacts per class (``floor`` / ``self`` / ``objects``): ``frames`` (count), ``first_frame``, ``max_penetration_m``
-    (rounded to 1e-4), ``bodies`` / ``pairs``. ``park``: free-joint name -> qpos (7) for world objects to move away;
+    (rounded to 1e-4), ``bodies`` / ``pairs``. ``park``: free-joint name or id -> qpos (7) for world objects to move away;
     ``extra_qpos``: joint name -> value (e.g. Inspire fingers open). Example: see the module docstring.
     """
     import mujoco
@@ -146,7 +146,8 @@ def check_motion_in_scene(scene_xml: str, motion: Any, *, park_box: bool = True)
     res = {}
     for mode in ("as_simulated", "all_pairs"):
         model = mujoco.MjModel.from_xml_path(scene_xml)
-        free = [model.joint(i).name for i in range(model.njnt) if model.jnt_type[i] == mujoco.mjtJoint.mjJNT_FREE]
-        park = {n: [5.0 + 2.0 * k, 5.0, 0.5, 1.0, 0.0, 0.0, 0.0] for k, n in enumerate(free) if n != "floating_base_joint"} if park_box else None
+        base = int(model.joint("floating_base_joint").id)  # the scene's objects have unnamed free joints: park by id
+        free = [i for i in range(model.njnt) if model.jnt_type[i] == mujoco.mjtJoint.mjJNT_FREE and i != base]
+        park = {i: [5.0 + 2.0 * k, 5.0, 0.5, 1.0, 0.0, 0.0, 0.0] for k, i in enumerate(free)} if park_box else None
         res[mode] = kinematic_contacts(model, q, rp, rq, joint_names=joints, all_pairs=mode == "all_pairs", park=park)
     return res
