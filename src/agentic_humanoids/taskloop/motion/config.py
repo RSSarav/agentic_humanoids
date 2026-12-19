@@ -296,7 +296,7 @@ class GroundReachCfg(AHModel):
     dc_min_aim_z_m: float = Field(default=0.25, ge=0.0)  # API-1's pick_ground reachability gate refuses lower aims
     dc_min_aim_x_m: float = Field(default=0.20, ge=0.0)  # ... and aims closer than ~0.13-0.16 m (z 0.25; measured)
     dc_aim_forward_m: float = Field(default=0.0)  # DreamControl target this much further forward than the grasp point
-    max_ik_correction_m: float = Field(default=0.60, gt=0.0)  # arm IK moves the hand point at most this far from the clip's
+    max_ik_correction_m: float = Field(default=0.80, gt=0.0)  # arm IK moves the hand point at most this far from the clip's
     ik_tol_m: float = Field(default=0.005, gt=0.0)  # hand point at the grasp point within this after the IK
     rot_tol_deg: float = Field(default=10.0, gt=0.0)  # wrist orientation within this of the planned one
     ik_w_rot: float = Field(default=0.3, gt=0.0)  # pose IK: 1 rad of orientation error weighs as this many metres

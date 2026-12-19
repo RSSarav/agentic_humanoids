@@ -158,7 +158,7 @@ ground_reach:                       # ground_reach / rise (taskloop.motion.groun
   dc_min_aim_x_m: 0.20              # the same gate refuses aim x 0.13 (z 0.25; 0.16 passes, measured 2026-12-18). The planting
                                     # drops DreamControl's walk-in, so a further aim only lengthens the walk it generates
   dc_aim_forward_m: 0.0             # DreamControl target this much further forward than the grasp point
-  max_ik_correction_m: 0.60         # the arm IK moves the hand point at most this far from where the balanced clip has it
+  max_ik_correction_m: 0.80         # the arm IK moves the hand point at most this far from where the balanced clip has it
                                     # (README "Ground reach": measured numbers and why this is not real ground_pick's 0.10)
   ik_tol_m: 0.005                   # hand point at the grasp point within this after the IK
   rot_tol_deg: 10.0                 # wrist orientation within this of the planned one

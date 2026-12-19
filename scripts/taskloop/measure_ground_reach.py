@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Measure the planted ground reach over grasp heights and forward distances (taskloop/motion README "Ground reach").
 
-For each forward distance x and grasp height z (the grasp planner's pinch point, robot_base, y = --y; wrist orientation
+For each forward distance x and grasp height z (the grasp planner's pinch point, robot_base, each lateral --y; wrist orientation
 of its side pinch by default), a LIVE DreamControl ``pick_ground`` clip is generated through API-1 (local server on
 this computer's GPU, trajgen env) for the aim of that grasp (raised to ``ground_reach.dc_min_aim_z_m`` / moved out to
 ``dc_min_aim_x_m`` when inside them, so such points share one clip per seed), then planted + balanced, the arm solved
@@ -31,7 +31,7 @@ async def main() -> None:
     ap.add_argument("--port", type=int, default=8775, help="API-1 port (not the UI's / another agent's)")
     ap.add_argument("--heights", type=float, nargs="+", default=[0.03, 0.06, 0.10, 0.15, 0.20, 0.25, 0.30])
     ap.add_argument("--forward", type=float, nargs="+", default=[0.25, 0.35, 0.45])
-    ap.add_argument("--y", type=float, default=-0.12, help="lateral grasp position (right hand side)")
+    ap.add_argument("--y", type=float, nargs="+", default=[-0.15], help="lateral grasp position(s) (right hand side: negative)")
     ap.add_argument("--seeds", type=int, nargs="+", default=[0])
     ap.add_argument("--approach", default="side", choices=["top", "side"], help="grasp planner convention (taskloop.grasp_plan)")
     ap.add_argument("--palm-yaw", type=float, default=-1.5708, help="wrist y yaw (rad); the planner's side pinch of a box ahead: -pi/2")
@@ -78,13 +78,13 @@ async def main() -> None:
     clips: dict[tuple, object] = {}
     rows = []
     try:
-        for x in a.forward:
+        for x, y in [(x, y) for x in a.forward for y in a.y]:
             for z in a.heights:
                 for seed in seeds:
-                    grasp = np.array([x, a.y, z])
+                    grasp = np.array([x, y, z])
                     aim, notes = dc_aim_rb(grasp, g.arm, R, g, mc.reach.dc_tip_m, tip=tip)
                     key = (round(float(aim[0]), 3), round(float(aim[1]), 3), round(float(aim[2]), 3), seed)
-                    row = {"x": x, "z": z, "seed": seed, "aim_rb": [round(float(v), 3) for v in aim], "notes": notes}
+                    row = {"x": x, "y": y, "z": z, "seed": seed, "aim_rb": [round(float(v), 3) for v in aim], "notes": notes}
                     name = f"dc_aim{aim[0]:.2f}_{aim[1]:.2f}_{aim[2]:.2f}_s{seed}.npz"
                     saved = out / name
                     have = next((Path(d) / name for d in [out, *a.clips] if (Path(d) / name).exists()), None)
@@ -134,7 +134,7 @@ async def main() -> None:
                                                                 "arm_limit_clip_rad", "waist_yaw_rad", "waist_yaw_clip_rad", "arm_collision",
                                                                 "off_arm_collision", "grasp_poses_tried")})  # fmt: skip
                     row["balance_passes"] = len(plan.report.get("balance", []))
-                    mid = f"x{x:.2f}_z{z:.2f}_s{seed}"
+                    mid = f"x{x:.2f}_y{y:.2f}_z{z:.2f}_s{seed}"
                     ex, f, sn = await asyncio.to_thread(export_slowed, reach_part(plan), held, "ground_reach", out / "motions", mid, mc,
                                                         writer="builtin")  # fmt: skip
                     met = ex.meta["metrics"]
@@ -160,17 +160,17 @@ async def main() -> None:
         if be is not None:
             await be.close()
         (out / "results.json").write_text(json.dumps(rows, indent=1, default=float))
-    print(f"\n{'x':>5} {'z':>5} {'seed':>4} {'ok':>3} {'delta':>5} {'res_mm':>6} {'rot':>4} {'com_mm':>6} {'pelv_z':>6} {'speed':>5} {'slow':>4} "
+    print(f"\n{'x':>5} {'y':>5} {'z':>5} {'seed':>4} {'ok':>3} {'delta':>5} {'res_mm':>6} {'rot':>4} {'com_mm':>6} {'pelv_z':>6} {'speed':>5} {'slow':>4} "
           f"{'rise':>4} {'floor':>5} {'self':>5}  reasons")
     for r in rows:
         if r.get("stage") == "generate":
-            print(f"{r['x']:5.2f} {r['z']:5.2f} {r['seed']:4d}  -- {r['error'][:80]}")
+            print(f"{r['x']:5.2f} {r['y']:5.2f} {r['z']:5.2f} {r['seed']:4d}  -- {r['error'][:80]}")
             continue
         why = "; ".join(r["plan_reasons"] + r["export_messages"] + ([] if r["rise_export_ok"] else ["rise: " + "; ".join(r["rise_messages"])]))[:170]
         kc = (r.get("kincheck") or {}).get("all_pairs") or {}
         fl = f"{kc['floor']['max_penetration_m'] * 1000:5.0f}" if kc else "    -"
         sc = f"{kc['self']['max_penetration_m'] * 1000:5.0f}" if kc else "    -"
-        print(f"{r['x']:5.2f} {r['z']:5.2f} {r['seed']:4d} {'Y' if r['ok'] else 'n':>3} {r['ik_delta_m']:5.2f} {r['ik_residual_m'] * 1000:6.0f} "
+        print(f"{r['x']:5.2f} {r['y']:5.2f} {r['z']:5.2f} {r['seed']:4d} {'Y' if r['ok'] else 'n':>3} {r['ik_delta_m']:5.2f} {r['ik_residual_m'] * 1000:6.0f} "
               f"{r['rot_err_deg']:4.0f} {r['min_com_margin_m'] * 1000:6.0f} {r['min_pelvis_z_m']:6.3f} {r['peak_joint_speed_rad_s']:5.2f} "
               f"{r['slow_down']:4.1f} {r['rise_slow_down']:4.1f} {fl} {sc}  {why}")  # fmt: skip
     print(f"\nresults: {out / 'results.json'}")
