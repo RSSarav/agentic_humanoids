@@ -182,10 +182,10 @@ def test_closed_loop_corrects_an_overshoot_with_a_pulse_and_logs_each_stop(tmp_p
         pos["xy"] = np.array([0.90, 0.0])  # braking overshoot
         return "reached", 5
 
-    def fake_pulse(sock, seg, hz, odom, rel, cl, trace, t00):
-        assert rel[0] < 0  # back toward the target
+    def fake_pulse(sock, seg, hz, odom, pulse, cl, trace, t00):
+        assert pulse["name"] == "back"  # 0.10 m past the target: the backward library pulse
         pos["xy"] = np.array([0.81, 0.0])
-        return "timed", 3, 0.6, 0.3
+        return "timed", 3, 0.8
 
     monkeypatch.setattr(sp, "_drive", fake_drive)
     monkeypatch.setattr(sp, "_pulse", fake_pulse)
