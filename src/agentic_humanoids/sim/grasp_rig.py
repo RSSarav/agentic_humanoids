@@ -550,6 +550,7 @@ def run_trial(scene: SceneConfig, plan: Any, cfg: RigConfig | None = None, *, vi
            "held": bool(rise >= rc.held_rise_frac * rc.lift_m and slip < rc.held_slip_m),
            "forces_closed_n": f_closed, "angles_closed": act_closed, "forces_end_n": forces_n(),
            "min_force_hold_n": [round(float(v), 3) for v in hold_f.min(axis=0)], "grip_hold_min_n": round(grip_hold, 3),
+           "max_force_hold_n": [round(float(v), 3) for v in hold_f.max(axis=0)],
            "box_pushed_m": round(pushed, 4), "penetration_box_hand_m": round(rec["pen_box_hand_m"], 4),
            "penetration_hand_floor_m": round(rec["pen_hand_floor_m"], 4), "floor_worst": rec.get("floor_worst"),
            "trace": {k2: rec[k2] for k2 in ("t", "box_z", "wrist_z", "force_n")}, **extra}  # fmt: skip

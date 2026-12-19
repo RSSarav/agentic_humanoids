@@ -26,14 +26,15 @@ pair of box faces the planner computes (all in metres, measured geometry, no gue
    (>= ``min_contacts``);
 6. **force**: holding ``mass_kg`` by friction on two opposed faces needs a squeeze ``N >= m g x safety / (2 mu)``
    (``friction_assumed``, ``safety_factor``) <= the grip the hand really applies: the squeeze force MEASURED in the
-   grasp rig at ``squeeze_closure`` (``squeeze_force_n``, weaker jaw side, min over a 3 s hold), capped by the most
+   grasp rig at ``squeeze_closure`` (``squeeze_force_n``: min over a 3 s hold of min(thumb, sum of the fingers), the
+   lowest over the frictions and contact solvers measured), capped by the most
    the hand's ``force_set`` register allows (``force_max_registers`` / ``force_register_per_n``). The plan's
    ``force_set_registers`` = the needed squeeze in registers, at least the driver's ``force_limit_registers``: the
    hand stops pressing there (the real RH56's force stop; the sim hand does the same).
 
 How the hand closes (the loop's path, ``real.gripper.InspireHand`` over Modbus): the jaw closes from the pre-shape
 and the driver's contact stop holds each finger where its force first reaches ``contact_force`` (C3); that alone
-leaves the fingers at ~1-2 N, so the plan carries ``squeeze_registers`` and :func:`squeeze_targets` turns the
+leaves the fingers at ~1-3 N (measured in the rig), so the plan carries ``squeeze_registers`` and :func:`squeeze_targets` turns the
 MEASURED contact angles into the squeeze command (contact angle - squeeze, C4) - anchored on where the fingers really
 met the box, not on the perceived width.
 
@@ -120,7 +121,7 @@ class GraspPlanConfig(BaseModel):
     """``configs/taskloop_grasp.yaml`` (example: module docstring)."""
 
     approach_order: list[Approach] = ["top", "side"]
-    squeeze_closure: float = Field(default=0.12, gt=0.0, le=1.0)
+    squeeze_closure: float = Field(default=0.18, gt=0.0, le=1.0)
     approach_margin_m: float = Field(default=0.002, ge=0.0)
     min_width_m: float = Field(default=0.045, ge=0.0)
     support_clearance_m: float = Field(default=0.008, ge=0.0)
@@ -129,7 +130,7 @@ class GraspPlanConfig(BaseModel):
     pad_margin_m: float = Field(default=0.004, ge=0.0)
     friction_assumed: float = Field(default=0.5, gt=0.0)
     safety_factor: float = Field(default=2.0, ge=1.0)
-    squeeze_force_n: dict[float, float] = {0.12: 4.0}  # squeeze closure -> measured grip (N), grasp rig
+    squeeze_force_n: dict[float, float] = {0.06: 0.0, 0.12: 4.99, 0.18: 8.45, 0.24: 9.54, 0.3: 12.98}  # closure -> grip (N), rig
     force_limit_registers: int = Field(default=500, ge=1, le=1000)
     force_max_registers: int = Field(default=1000, ge=1, le=1000)
     force_register_per_n: float = Field(default=101.97, gt=0.0)
