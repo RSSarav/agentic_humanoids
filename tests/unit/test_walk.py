@@ -127,14 +127,14 @@ def test_real_registry_enables_walk_only_when_configured(enabled):
     assert load_real_config().walk.enabled is False  # stationary gantry profile stays the default
 
 
-def test_closed_loop_steer_slows_and_stops_short_of_the_target():
+def test_closed_loop_steer_keeps_a_stepping_speed_and_stops_short_of_the_target():
     sp = _load("sonic_planner", "scripts/real/robot/sonic_planner.py")
     cl = load_walk_config().model_dump()
     cl = {"stop_lead_m": cl["odom_stop_lead_m"], "slow_radius_m": cl["odom_slow_radius_m"], "speed_min_m_s": cl["odom_speed_min_m_s"]}
     move, v, prog, done = sp.steer([0.30, 0.0], [0.0, 0.0], 0.3, cl)
     assert not done and v == 0.3 and np.allclose(move, [1, 0])
-    _, v_near, _, _ = sp.steer([0.30, 0.0], [0.24, 0.0], 0.3, cl)  # 6 cm left: inside the slow radius
-    assert cl["speed_min_m_s"] <= v_near < 0.3
+    _, v_near, _, _ = sp.steer([0.30, 0.0], [0.24, 0.0], 0.3, cl)  # 6 cm left: no slow-down (SONIC takes no step < 0.2 m/s)
+    assert v_near >= 0.2
     move, _, _, _ = sp.steer([0.30, 0.0], [0.10, 0.05], 0.3, cl)  # drifted left: steer back right
     assert move[1] < 0
     assert sp.steer([0.30, 0.0], [0.28, 0.0], 0.3, cl)[3]  # within stop_lead_m: stop
@@ -163,10 +163,9 @@ def test_leg_odometry_tracks_a_two_step_walk():
     assert odo.switches == 1 and np.allclose(xy, [0.20 - 0.10 / 40, 0.0], atol=1e-6)  # measured from the first sample
 
 
-def test_closed_loop_corrects_an_overshoot_and_logs_each_stop(tmp_path, monkeypatch):
+def test_closed_loop_corrects_an_overshoot_with_a_pulse_and_logs_each_stop(tmp_path, monkeypatch):
     sp = _load("sonic_planner", "scripts/real/robot/sonic_planner.py")
-    plan = plan_walk([0.58, -0.15, 0.9], load_walk_config())  # 0.28 m forward
-    plan["closed_loop"]["commit_below_m"] = 0.0  # the steered (long-walk) path; short committed steps: test_sonic_planner_commit
+    plan = plan_walk([1.10, -0.15, 0.9], load_walk_config())  # 0.80 m forward: a drive (>= pulse_below_m), then pulses
     pos = {"xy": np.zeros(2)}
 
     class FakeOdom:
@@ -176,19 +175,26 @@ def test_closed_loop_corrects_an_overshoot_and_logs_each_stop(tmp_path, monkeypa
         def xy(self):
             return pos["xy"].copy(), 100, 2
 
-    landings = iter([np.array([0.45, 0.0]), np.array([0.29, 0.0])])  # braking overshoot, then the slow correction
+        def wait_settled(self, dq_max, window_s, max_s):
+            return True, 0.5, 0.1
 
     def fake_drive(sock, seg, hz, odom, origin, target, cl, speed, max_s, trace, t00):
-        pos["xy"] = next(landings)
+        pos["xy"] = np.array([0.90, 0.0])  # braking overshoot
         return "reached", 5
 
+    def fake_pulse(sock, seg, hz, odom, rel, cl, trace, t00):
+        assert rel[0] < 0  # back toward the target
+        pos["xy"] = np.array([0.81, 0.0])
+        return "timed", 3, 0.6, 0.3
+
     monkeypatch.setattr(sp, "_drive", fake_drive)
+    monkeypatch.setattr(sp, "_pulse", fake_pulse)
     monkeypatch.setattr(sp, "_idle", lambda sock, facing, s, hz: 1)
     log = tmp_path / "odom.json"
     sp.walk_closed_loop(None, plan, 20.0, FakeOdom(), str(log))
     out = json.loads(log.read_text())
-    assert [s["after"] for s in out["stops"]] == ["walk", "correction 1"] and out["corrections"] == 1
-    assert np.allclose(out["after_settle_m"], [0.29, 0.0])
+    assert [s["after"] for s in out["stops"]] == ["walk", "pulse 1"] and out["corrections"] == 1
+    assert np.allclose(out["after_settle_m"], [0.81, 0.0]) and out["stop_reason"] == "reached"
 
 
 def test_drive_stops_early_when_braking_would_reach_the_target(monkeypatch):

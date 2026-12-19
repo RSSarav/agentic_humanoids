@@ -19,20 +19,27 @@ facing: [1.0, 0.0, 0.0]    # keep the heading the robot had when the controller 
 # (real.leg_odometry) measures the walked distance and stops the planner at the target; the timed segments above are
 # the fallback when no lowstate arrives.
 odom_stop_lead_m: 0.03     # stop this short of the target: the planner takes braking steps after IDLE
-odom_slow_radius_m: 0.10   # inside this remaining distance the commanded speed ramps down
-odom_speed_min_m_s: 0.12   # slowest commanded speed (SLOW_WALK accepts 0.1-0.8 m/s)
+odom_slow_radius_m: 0.0    # no slow-down near the target: SONIC's planner takes no step below ~0.2 m/s (sim sweep: 0.12 /
+                           # 0.15 m/s for 2-2.5 s moved 0.000 m); braking is predicted (odom_brake_s), the rest is pulses
+odom_speed_min_m_s: 0.3    # slowest commanded speed of a drive (only with a slow radius)
 odom_max_time_factor: 3.0  # give up after startup_s + factor x distance / speed (the robot stops, IDLE)
 odom_switch_margin_m: 0.01 # stance switch: the swing foot must be this much lower than the stance foot
 odom_brake_s: 0.6          # stop when progress + measured speed x brake_s reaches the target (sim: 0.18 m of braking at 0.3 m/s)
-odom_correct_tol_m: 0.04   # after stopping, correct when the odometry says the robot is farther than this from the target
-odom_max_corrections: 2    # correction walks at odom_speed_min_m_s (backwards if it overshot)
+odom_correct_tol_m: 0.04   # (unused since pulses: odom_pulse_tol_m)
+odom_max_corrections: 3    # correction pulses after a drive (walks of odom_pulse_below_m and longer)
 odom_correct_settle_s: 1.0 # IDLE before measuring each stop
-# Short walks (sim probe s2: burst-and-correct chatter on a 0.05 m walk tripped the gait): below commit_below_m the walk
-# is ONE committed step: fixed direction straight at the target, speed odom_speed_min_m_s, for
-# max(commit_min_s, commit_gain x distance / speed), then IDLE. No mid-gait steering; corrections only once settled.
-odom_commit_below_m: 0.35  # committed (timed, fixed-direction) walk below this distance; 0 = off
-odom_commit_min_s: 0.8     # shortest committed walk command (about one gait cycle)
-odom_commit_gain: 1.0      # committed duration = gain x distance / speed (calibrate in the sim probe)
+# Short walks are PULSES (sonic_planner.py walk_pulses): SLOW_WALK toward the remaining displacement at a speed SONIC
+# steps at, for dead + distance / gain seconds (calibrated per direction in the sim: scripts/real/sim/README.md
+# "Short walks"), IDLE, wait until the legs are still, measure (leg odometry), repeat on the remainder until within
+# odom_pulse_tol_m. Triples are [forward, sideways, backward]; directions in between are interpolated.
+odom_pulse_below_m: 0.6
+odom_pulse_speed_m_s: [0.3, 0.35, 0.3]
+odom_pulse_dead_s: [0.38, 0.38, 0.38]
+odom_pulse_gain_m_s: [0.47, 0.47, 0.47]
+odom_pulse_min_s: 0.4
+odom_pulse_max_s: 2.0
+odom_pulse_tol_m: 0.02
+odom_pulse_max: 5
 odom_settle_dq_rad_s: 2.0  # before walking / measuring: wait until every leg joint is slower than this ...
 odom_settle_window_s: 0.5  # ... for this long ...
 odom_settle_max_s: 4.0     # ... or at most this long (then walk anyway, logged as not settled)

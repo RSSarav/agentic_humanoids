@@ -10,9 +10,9 @@ zmq_manager has no "]" key: control starts with the 'command' topic, the walking
                      walked distance; the planner is steered toward the target and stopped there (timed fallback if
                      no lowstate arrives). Needs unitree_sdk2py (+ CYCLONEDDS_HOME), as capture_lowstate.py.
                      Every closed-loop walk first waits until the legs are still (settle_dq_rad_s); a walk shorter
-                     than commit_below_m is a committed step instead (fixed direction, slowest speed, timed, then one
-                     correction at most, once settled); a leg joint faster than unstable_dq_rad_s (stumble) stops
-                     the walk: IDLE, no corrections.
+                     than pulse_below_m is a series of pulses instead (walk_pulses: a step speed SONIC walks at, a
+                     calibrated time, measured once settled, repeated on the remainder); longer walks are corrected
+                     by pulses; a leg joint faster than unstable_dq_rad_s (stumble) stops the walk: IDLE, no more.
                      A plan with "kind": "turn" turns in place (IDLE, facing in <= 30 deg steps; closed loop on the IMU yaw from
                      rt/lowstate with --odom-iface); "kind": "posture" squats to a body height (SONIC's IDEL_SQUAT mode,
                      height 0.2-0.8 m) and leaves a detached `hold` process sending it (zmq_manager returns to IDLE 1 s
@@ -305,63 +305,116 @@ def _idle(sock, facing, seconds, hz):
     return n
 
 
-def _committed(sock, seg, hz, odom, rel, cl, trace, t00):
-    """One committed short walk: fixed direction ``rel`` (start frame), speed ``speed_min_m_s``, for
-    max(commit_min_s, commit_gain x |rel| / speed); stops early only on a stumble (leg joint > unstable_dq_rad_s)."""
+def pulse_params(u, cl):
+    """(step speed m/s, dead time s, gain m/s) of a pulse toward robot-frame direction ``u``, interpolated linearly in
+    the direction angle between the [forward, lateral, backward] triples of ``cl`` (``pulse_speed_m_s``,
+    ``pulse_dead_s``, ``pulse_gain_m_s``). SONIC's planner takes no step from standstill below ~0.2 m/s (measured in
+    the sim; its own keyboard / gamepad clamp SLOW_WALK to >= 0.2 m/s), so a pulse never goes slower.
+
+    >>> cl = {"pulse_speed_m_s": [0.3, 0.4, 0.2], "pulse_dead_s": [0.4, 0.5, 0.6], "pulse_gain_m_s": [0.5, 0.3, 0.2]}
+    >>> [round(x, 3) for x in pulse_params([1.0, 0.0], cl)], [round(x, 3) for x in pulse_params([0.0, -1.0], cl)]
+    ([0.3, 0.4, 0.5], [0.4, 0.5, 0.3])
+    >>> [round(x, 3) for x in pulse_params([-1.0, 0.0], cl)], [round(x, 3) for x in pulse_params([1.0, 1.0], cl)]
+    ([0.2, 0.6, 0.2], [0.35, 0.45, 0.4])
+    """
+    ang = abs(math.degrees(math.atan2(float(u[1]), float(u[0]))))  # 0 forward, 90 sideways, 180 backward
+
+    def lerp(key, default):
+        f, lat, b = (float(x) for x in cl.get(key, default))
+        return f + (lat - f) * ang / 90.0 if ang <= 90.0 else lat + (b - lat) * (ang - 90.0) / 90.0
+
+    return (max(0.2, lerp("pulse_speed_m_s", [0.3, 0.35, 0.3])), lerp("pulse_dead_s", [0.38, 0.38, 0.38]),
+            lerp("pulse_gain_m_s", [0.47, 0.47, 0.47]))
+
+
+def pulse_seconds(dist, dead, gain, cl):
+    """Command time of one pulse for ``dist`` metres: dead + dist / gain, within [pulse_min_s, pulse_max_s].
+
+    >>> pulse_seconds(0.10, 0.38, 0.47, {"pulse_min_s": 0.4, "pulse_max_s": 2.0}), pulse_seconds(0.0, 0.38, 0.47, {})
+    (0.593, 0.4)
+    """
+    t = dead + max(0.0, float(dist)) / max(gain, 1e-3)
+    return round(min(max(t, float(cl.get("pulse_min_s", 0.4))), float(cl.get("pulse_max_s", 2.0))), 3)
+
+
+def _pulse(sock, seg, hz, odom, rel, cl, trace, t00):
+    """One pulse: SLOW_WALK toward ``rel`` (robot start frame) at the direction's step speed for the calibrated time,
+    then IDLE; stops early only on a stumble (leg joint > unstable_dq_rad_s). Returns (why, messages, seconds, speed)."""
     dist = float(np.linalg.norm(rel))
     u = rel / (dist or 1.0)
-    v = float(cl.get("speed_min_m_s", 0.12))
-    dur = max(float(cl.get("commit_min_s", 0.8)), float(cl.get("commit_gain", 1.0)) * dist / v)
-    msg = planner_message(seg["mode"], [u[0], u[1], 0.0], seg["facing"], v)
-    mark(f"committed step {v:.2f} m/s toward {math.degrees(math.atan2(u[1], u[0])):+.0f} deg for {dur:.2f} s ({dist:.2f} m)")
+    v, dead, gain = pulse_params(u, cl)
+    dur = pulse_seconds(dist, dead, gain, cl)
+    msg = planner_message(int(cl.get("pulse_mode", seg["mode"])), [u[0], u[1], 0.0], seg["facing"], v)
+    mark(f"pulse {v:.2f} m/s toward {math.degrees(math.atan2(u[1], u[0])):+.0f} deg for {dur:.2f} s ({dist:.3f} m left)")
     t0, n, unstable = time.monotonic(), 0, float(cl.get("unstable_dq_rad_s", 15.0))
     while time.monotonic() - t0 < dur:
         est, _, _ = odom.xy()
         dq = odom.leg_dq_max(0.1)
         trace.append([round(time.monotonic() - t00, 3), *[round(float(x), 4) for x in est], round(v, 3), round(dq, 2)])
         if dq > unstable and time.monotonic() - t0 > 0.2:
-            mark(f"STUMBLE (leg joint {dq:.0f} rad/s): stop, no corrections")
-            return "unstable", n, dur
+            mark(f"STUMBLE (leg joint {dq:.0f} rad/s): stop, no more pulses")
+            return "unstable", n, dur, v
         sock.send(msg)
         n += 1
         time.sleep(1.0 / hz)
-    return "timed", n, dur
+    return "timed", n, dur, v
 
 
-def walk_committed(sock, plan, hz, odom, log, settled0):
-    """Short walk (below ``commit_below_m``): committed steps instead of odometry steering. Walk once straight at the
-    target, IDLE until the legs are still, measure; at most one committed correction, only if settled and farther than
-    ``correct_tol_m``. A stumble ends the walk (IDLE, no correction)."""
+def pulse_to_target(sock, plan, hz, odom, trace, stops, t00, max_pulses):
+    """Pulses toward the target until the odometry (measured once the legs are still after each pulse) is within
+    ``pulse_tol_m`` of it, at most ``max_pulses``; an overshoot is corrected by a pulse backwards. Returns
+    (why, messages): "reached", "max_pulses", "unstable" or "not settled"."""
     cl = plan.get("closed_loop") or {}
     seg, settle = plan["segments"][0], plan["segments"][-1]
     target = np.asarray(plan["displacement_m"], float)
     sargs = (float(cl.get("settle_dq_rad_s", 2.0)), float(cl.get("settle_window_s", 0.5)), float(cl.get("settle_max_s", 4.0)))
-    trace, stops, n, t00, origin = [], [], 0, time.monotonic(), np.zeros(2)
-    for c in range(min(int(cl.get("max_corrections", 0)), 1) + 1):
-        why, k, dur = _committed(sock, seg, hz, odom, target - origin, cl, trace, t00)
-        n += k
+    tol, n = float(cl.get("pulse_tol_m", 0.02)), 0
+    for k in range(max_pulses + 1):
+        est = odom.xy()[0]
+        rem = target - est
+        if float(np.linalg.norm(rem)) <= tol:
+            return "reached", n
+        if k == max_pulses:
+            return "max_pulses", n
+        why, m, dur, v = _pulse(sock, seg, hz, odom, rem, cl, trace, t00)
+        n += m
         n += _idle(sock, settle["facing"], 0.3, hz)
         ok, waited, dq = odom.wait_settled(*sargs)
         est = odom.xy()[0]
-        stops.append({"after": "step" if c == 0 else f"correction {c}", "xy_m": [round(float(x), 4) for x in est], "why": why,
-                      "cmd_s": round(dur, 2), "settled": ok, "settle_wait_s": waited, "leg_dq_max": dq})
-        print(f"committed: {stops[-1]['after']} {dur:.2f} s at {cl.get('speed_min_m_s', 0.12)} m/s -> at ({est[0]:+.2f}, "
-              f"{est[1]:+.2f}) of ({target[0]:+.2f}, {target[1]:+.2f}) ({why}; settled {ok} after {waited} s, leg dq {dq})",
-              flush=True)
-        off = float(np.linalg.norm(target - est))
-        if why == "unstable" or not ok or off <= float(cl.get("correct_tol_m", 0.04)):
-            break
-        origin = est
+        stops.append({"after": f"pulse {len([s for s in stops if s['after'].startswith('pulse')]) + 1}",
+                      "xy_m": [round(float(x), 4) for x in est], "why": why, "cmd_s": dur, "speed_m_s": round(v, 3),
+                      "settled": ok, "settle_wait_s": waited, "leg_dq_max": dq})
+        print(f"pulse: {dur:.2f} s at {v:.2f} m/s toward ({rem[0]:+.3f}, {rem[1]:+.3f}) -> at ({est[0]:+.3f}, {est[1]:+.3f}) of "
+              f"({target[0]:+.2f}, {target[1]:+.2f}) ({why}; settled {ok} after {waited} s, leg dq {dq})", flush=True)
+        if why == "unstable":
+            return "unstable", n
+        if not ok:
+            return "not settled", n
+    return "max_pulses", n
+
+
+def walk_pulses(sock, plan, hz, odom, log, settled0):
+    """Short walk (below ``pulse_below_m``): pulses only (:func:`pulse_to_target`), then IDLE for the settle time.
+
+    Why pulses: SONIC's planner takes no step from standstill at a slow command (sim sweep: 0.12 / 0.15 m/s for 2-2.5 s
+    and 0.2 m/s sideways for 1 s moved 0.000-0.003 m), and a step it takes runs on after IDLE (0.3 m/s for 1.0 s
+    moved 0.29 m). A pulse at a speed it walks at, timed from that calibration, measured once the legs are still, and
+    repeated on the remainder, lands within ``pulse_tol_m``."""
+    cl = plan.get("closed_loop") or {}
+    settle = plan["segments"][-1]
+    target = np.asarray(plan["displacement_m"], float)
+    trace, stops, t00 = [], [], time.monotonic()
+    why, n = pulse_to_target(sock, plan, hz, odom, trace, stops, t00, int(cl.get("pulse_max", 5)))
     n += _idle(sock, settle["facing"], float(settle["duration_s"]), hz)
     end_xy, _, steps = odom.xy()
-    why = "unstable" if any(s["why"] == "unstable" for s in stops) else "done"
+    err = float(np.linalg.norm(target - end_xy))
     print(f"odometry: final ({end_xy[0]:+.2f}, {end_xy[1]:+.2f}) for target ({target[0]:+.2f}, {target[1]:+.2f}), "
-          f"error {np.linalg.norm(target - end_xy):.3f} m, {len(stops) - 1} correction(s), {steps} steps, committed ({why})",
-          flush=True)
+          f"error {err:.3f} m, {len(stops)} pulse(s), {steps} steps, pulses ({why})", flush=True)
     if log:
         with open(log, "w") as f:
-            json.dump({"mode": "committed", "target_m": target.tolist(), "settled_before": settled0, "stops": stops,
-                       "after_settle_m": end_xy.tolist(), "stop_reason": why, "corrections": len(stops) - 1, "steps": steps,
+            json.dump({"mode": "pulses", "target_m": target.tolist(), "settled_before": settled0, "stops": stops,
+                       "after_settle_m": end_xy.tolist(), "error_m": round(err, 4), "stop_reason": why,
+                       "corrections": max(0, len(stops) - 1), "steps": steps,
                        "trace": {"columns": ["t_s", "x_m", "y_m", "speed_cmd", "leg_dq_max"], "rows": trace}}, f)
     return n
 
@@ -397,24 +450,20 @@ def walk_closed_loop(sock, plan, hz, odom, log):
     odom.reset(float(cl.get("switch_margin_m", 0.01)))  # odometry origin = the settled pose
     while odom.xy()[1] < 3 and time.monotonic() - t0 < 2.0 + waited:
         time.sleep(0.01)
-    if float(np.linalg.norm(target)) < float(cl.get("commit_below_m", 0.0)):
-        return walk_committed(sock, plan, hz, odom, log, {"settled": ok, "wait_s": waited, "leg_dq_max": dq})
+    if float(np.linalg.norm(target)) < float(cl.get("pulse_below_m", 0.0)):
+        return walk_pulses(sock, plan, hz, odom, log, {"settled": ok, "wait_s": waited, "leg_dq_max": dq})
     trace, stops, n, t00 = [], [], 0, time.monotonic()
     why, k = _drive(sock, seg, hz, odom, np.zeros(2), target, cl, float(seg["speed"]), float(cl.get("max_s", 6.0)), trace, t00)
     n += k
-    for c in range(int(cl.get("max_corrections", 0)) + 1):
-        n += _idle(sock, settle["facing"], float(cl.get("correct_settle_s", 1.0)), hz)
-        est = odom.xy()[0]
-        stops.append({"after": "walk" if c == 0 else f"correction {c}", "xy_m": [round(float(x), 4) for x in est], "why": why})
-        print(f"odometry: {stops[-1]['after']} -> at ({est[0]:+.2f}, {est[1]:+.2f}) of ({target[0]:+.2f}, {target[1]:+.2f}) ({why})",
-              flush=True)
-        off = float(np.linalg.norm(target - est))
-        if why == "unstable" or off <= float(cl.get("correct_tol_m", 0.04)) or c == int(cl.get("max_corrections", 0)):
-            break
-        slow = float(cl.get("speed_min_m_s", 0.12))
-        why, k = _drive(sock, seg, hz, odom, est, target, {**cl, "brake_s": cl.get("brake_s", 0.0) * 0.5}, slow,
-                        max(2.0, 3.0 * off / slow), trace, t00)  # fmt: skip
+    n += _idle(sock, settle["facing"], 0.3, hz)
+    odom.wait_settled(float(cl.get("settle_dq_rad_s", 2.0)), float(cl.get("settle_window_s", 0.5)), float(cl.get("settle_max_s", 4.0)))
+    est = odom.xy()[0]
+    stops.append({"after": "walk", "xy_m": [round(float(x), 4) for x in est], "why": why})
+    print(f"odometry: walk -> at ({est[0]:+.2f}, {est[1]:+.2f}) of ({target[0]:+.2f}, {target[1]:+.2f}) ({why})", flush=True)
+    if why != "unstable":  # corrections: pulses at a speed SONIC steps at (a slow drive takes no step: walk_pulses)
+        why2, k = pulse_to_target(sock, plan, hz, odom, trace, stops, t00, int(cl.get("max_corrections", 0)))
         n += k
+        why = why if why2 == "reached" else why2
     n += _idle(sock, settle["facing"], float(settle["duration_s"]), hz)
     end_xy, _, steps = odom.xy()
     print(f"odometry: final ({end_xy[0]:+.2f}, {end_xy[1]:+.2f}) for target ({target[0]:+.2f}, {target[1]:+.2f}), "
@@ -422,7 +471,7 @@ def walk_closed_loop(sock, plan, hz, odom, log):
     if log:
         with open(log, "w") as f:
             json.dump({"target_m": target.tolist(), "stops": stops, "after_settle_m": end_xy.tolist(),
-                       "stop_reason": stops[0]["why"] if stops else why, "corrections": len(stops) - 1, "steps": steps,
+                       "error_m": round(float(np.linalg.norm(target - end_xy)), 4), "stop_reason": why, "corrections": len(stops) - 1, "steps": steps,
                        "trace": {"columns": ["t_s", "x_m", "y_m", "speed_cmd", "speed_meas"], "rows": trace}}, f)
     return n
 
