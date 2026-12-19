@@ -4,7 +4,8 @@
 # controller in tmux, 'yes', Init Done, planner start = stand, gantry released 3 s later), then sends the same planner
 # commands every run, each marked in the sim record:
 #   stand 60 s  ->  walk 1.0 m forward (open loop, configs/walk.yaml speed)  ->  turn +90 deg (open loop, 30 deg steps)
-#   ->  squat (IDEL_SQUAT, 0.40 m) 6 s  ->  stand up 6 s
+#   ->  squat (IDEL_SQUAT, 0.40 m) 6 s  ->  stand up 6 s  ->  walk tracking: 0.15 / 0.30 / 0.50 / 1.0 m forward and
+#   0.20 m left, each as the task loop sends it (closed loop on leg odometry)
 # then the report (contacts_report.py) and sim_ui.sh down. Open loop on purpose: the same commands for every setting,
 # so the measured (ground-truth) motion shows what the contact solver changes.
 #
@@ -42,6 +43,9 @@ w = plan_walk([gx + 1.0, gy, 1.0], cfg); w.pop("closed_loop", None)   # 1.0 m fo
 (out / "walk.json").write_text(json.dumps(w))
 (out / "turn.json").write_text(json.dumps({"kind": "turn", "turn_deg": 90.0, "heartbeat_hz": cfg.heartbeat_hz}))
 (out / "squat.json").write_text(json.dumps({"kind": "posture", "posture": "squat", "height_m": 0.40, "transition_s": 3.0}))
+tracks = [(0.15, 0.0), (0.30, 0.0), (0.50, 0.0), (1.0, 0.0), (0.0, 0.20)]   # forward / left (m), closed loop
+for k, (dx, dy) in enumerate(tracks):
+    (out / f"track_{k}.json").write_text(json.dumps(plan_walk([gx + dx, gy + dy, 1.0], cfg)))
 print("walk:", w["displacement_m"], [(s["name"], round(s["duration_s"], 2), s["speed"]) for s in w["segments"]])
 EOF
 [ -s "$OUT/walk.json" ] || { echo "contacts_probe: plan files failed"; exit 1; }
@@ -64,6 +68,15 @@ mark "walk 1.0 m"; "${PLAN[@]}" walk "$OUT/walk.json" --port "$PORT" > "$OUT/wal
 mark "turn +90 deg"; "${PLAN[@]}" walk "$OUT/turn.json" --port "$PORT" > "$OUT/turn.log" 2>&1; sleep 2
 mark "squat 0.40 m"; "${PLAN[@]}" walk "$OUT/squat.json" --port "$PORT" > "$OUT/squat.log" 2>&1; sleep 6
 mark "stand up"; "${PLAN[@]}" release --port "$PORT" > "$OUT/release.log" 2>&1; sleep 6
+# walk tracking: the task loop's own walk command (closed loop on leg odometry from rt/lowstate, committed steps below
+# odom_commit_below_m), ground truth from the record against the odometry's own estimate (track_<k>_odom.json)
+for k in 0 1 2 3 4; do
+  d="$("$SIM_PY" -c 'import json,sys; print(json.load(open(sys.argv[1]))["displacement_m"])' "$OUT/track_$k.json")"
+  mark "track $k $d"
+  CYCLONEDDS_HOME="$(key AH_ROBOT_CYCLONEDDS_HOME)" "${PLAN[@]}" walk "$OUT/track_$k.json" --port "$PORT" \
+    --odom-iface "$(key AH_ROBOT_IFACE)" --log "$OUT/track_${k}_odom.json" > "$OUT/track_$k.log" 2>&1 || true
+  sleep 2
+done
 mark "end"; sleep 3
 cp "$SIMLOG" "$OUT/sim.log"; sleep 2; cp "$REC" "$OUT/record.npz"
 "$SIM_PY" "$HERE/contacts_report.py" "$OUT/record.npz" --sim-log "$OUT/sim.log" --walk "$OUT/walk.json" \

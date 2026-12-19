@@ -48,6 +48,35 @@ def parse_status(line: str) -> tuple[float, float] | None:
     return (float(m.group(1)), float(m.group(2))) if m else None
 
 
+def track(t: np.ndarray, Q: np.ndarray, marks: list[tuple[float, str]], record: str) -> list[dict]:
+    """Walk-tracking rows: each ``track <k> [dx, dy]`` mark to the next mark; ground truth (pelvis xy in the heading at
+    the walk's start) against the command and the odometry log ``track_<k>_odom.json`` next to the record."""
+    import os
+
+    rows = []
+    for i, (t0, txt) in enumerate(marks):
+        if not txt.startswith("track "):
+            continue
+        t1 = marks[i + 1][0] if i + 1 < len(marks) else float(t[-1])
+        k = np.nonzero((t >= t0) & (t < t1))[0]
+        if len(k) < 2:
+            continue
+        n = txt.split()[1]
+        y0 = math.radians(yaw_deg(Q[k[0], 3:7]))
+        d = Q[k[-1], :2] - Q[k[0], :2]
+        gt = [math.cos(y0) * d[0] + math.sin(y0) * d[1], -math.sin(y0) * d[0] + math.cos(y0) * d[1]]
+        row = {"cmd_m": json.loads(txt.split(" ", 2)[2]), "truth_m": [round(v, 3) for v in gt], "time_s": round(t1 - t0, 1),
+               "pelvis_z_min": round(float(Q[k, 2].min()), 3)}
+        f = os.path.join(os.path.dirname(record), f"track_{n}_odom.json")
+        if os.path.exists(f):
+            o = json.load(open(f))
+            row.update({"odom_m": [round(v, 3) for v in o.get("after_settle_m", [])], "steps": o.get("steps"),
+                        "mode": o.get("mode", "closed loop"), "stop_reason": o.get("stop_reason"),
+                        "corrections": o.get("corrections")})
+        rows.append(row)
+    return rows
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("record")
@@ -71,8 +100,13 @@ def main() -> None:
         after = after or "gantry released" in ln
         n_caught += after and "gantry caught" in ln
 
+    tm = sorted(float(x) for x in r["mark_t"])
+
+    def nxt(p0: str) -> float:  # the next mark after p0 (the walk-tracking marks follow "stand up")
+        return next((x for x in tm if x > mt[p0]), float(t[-1]))
+
     def sl(p0: str, p1: str) -> np.ndarray:
-        return np.nonzero((t >= mt[p0]) & (t < mt[p1]))[0]
+        return np.nonzero((t >= mt[p0]) & (t < (nxt(p0) if p1 == "next" else mt[p1])))[0]
 
     def rtf(p0: str, p1: str) -> dict:
         v = [x for tt, x in st if mt[p0] <= tt < mt[p1]]
@@ -102,10 +136,11 @@ def main() -> None:
                    "xy_drift_m": round(float(np.linalg.norm(Q[k[-1], :2] - Q[k[0], :2])), 4),
                    "pelvis_z_min": round(float(Q[k, 2].min()), 4), "rtf": rtf("turn +90 deg", "squat 0.40 m")}
     k = sl("squat 0.40 m", "stand up")
-    k2 = sl("stand up", "end")
+    k2 = sl("stand up", "next")
     rep["squat"] = {"cmd_height_m": 0.40, "pelvis_z_min": round(float(Q[k, 2].min()), 4),
-                    "pelvis_z_after_stand_up": round(float(Q[k2[-1], 2]), 4), "rtf": rtf("squat 0.40 m", "end")}
+                    "pelvis_z_after_stand_up": round(float(Q[k2[-1], 2]), 4), "rtf": rtf("squat 0.40 m", "stand up")}
     rep["pelvis_z_min_overall"] = round(float(Q[sl("stand 60 s", "end"), 2].min()), 4)
+    rep["track"] = track(t, Q, list(zip((float(x) for x in r["mark_t"]), (str(x) for x in r["mark_text"]))), a.record)
     print(json.dumps(rep, indent=1))
     if a.out:
         with open(a.out, "w") as fh:
