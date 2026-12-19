@@ -10,9 +10,11 @@
 # Settings (environment; defaults in brackets):
 #   AH_REAL_HOSTS   the real hosts.env whose planning-machine keys (AH_PY, AH_DC_*, AH_TASKLOOP_GEN_*,
 #                   AH_SONIC_DEPLOY_DIR, AH_DEPLOY_ENV_SH, AH_GR00T_WBC_DIR, AH_SIM_PY, AH_SIM_CORES) are copied
-#                   [configs/real/hosts.env]; every robot key (AH_ROBOT*, AH_HAND_*) is replaced by the sim robot's,
-#                   and AH_SERVER=local (one computer: this one plans, generates and simulates)
-#   AH_SIM_UI_PORT [8202]  AH_SIM_GPU [first idle GPU]  AH_SIM_CORES [from AH_REAL_HOSTS; sim on the first 4, deploy next 4]
+#                   [configs/real/hosts.env; optional: a key it lacks, or the whole file, falls back to the repo-local
+#                   build of scripts/env/install_sim_robot_env.sh, see default_key]; every robot key (AH_ROBOT*,
+#                   AH_HAND_*) is replaced by the sim robot's, and AH_SERVER=local (one computer: this one plans,
+#                   generates and simulates)
+#   AH_SIM_UI_PORT [8202]  AH_SIM_GPU [first idle GPU; the only GPU if there is one]  AH_SIM_CORES [from AH_REAL_HOSTS; sim on the first 4, deploy next 4]
 #   AH_SIM_RELEASE_DELAY [3] / AH_SIM_RELEASE_RAMP [0.05] s: gantry let go after 'start' (gear_sonic's sim: key 9, instant)
 #   AH_SIM_HAND_MASS [URDF 0.878] kg per Inspire hand below the wrist
 #   AH_SIM_CLAUDE_DIR [~/.local/claude-code/node_modules/.bin] a Claude CLI that knows --output-format, first on the UI's PATH
@@ -30,12 +32,32 @@ STATE="$REPO/.tmp/sim_robot"; RDIR="$STATE/robot"; LOGS="$REPO/logs/sim_robot"
 S=ah_simui; UI_PORT="${AH_SIM_UI_PORT:-8202}"
 ZMQ_PORT=45756; CAM_PORT=45105; HAND_PORTS=46010,46011
 
-base() { grep -E "^$1=" "$BASE" 2>/dev/null | tail -1 | cut -d= -f2- | sed 's/ *#.*//'; }
+# A key of the real profile, else the repo-local default that scripts/env/install_sim_robot_env.sh builds (a machine
+# set up with that script needs no hosts.env at all).
+base() {
+  local v; v="$(grep -E "^$1=" "$BASE" 2>/dev/null | tail -1 | cut -d= -f2- | sed 's/ *#.*//')"
+  [ -n "$v" ] || v="$(default_key "$1")"
+  printf '%s\n' "$v"
+}
+default_key() {
+  case "$1" in
+    AH_PY) echo "$REPO/.envs/sonic/bin/python" ;;
+    AH_SIM_PY) echo "$REPO/.envs/sonic_sim/bin/python" ;;
+    AH_SONIC_DEPLOY_DIR) echo "$REPO/.envs/gear_sonic_deploy" ;;
+    AH_DEPLOY_ENV_SH) echo "$REPO/.envs/deploy_toolchain/deploy_env.sh" ;;
+    AH_GR00T_WBC_DIR) echo "$REPO/submodules/GR00T-WholeBodyControl" ;;
+    AH_DC_DIR) echo "$REPO/submodules/DreamControl" ;;
+    AH_DC_PYTHON) echo "$REPO/.envs/trajgen/bin/python" ;;
+    AH_SIM_CORES) echo "2-13" ;;   # not core 0: the deploy pins its control loop there itself
+  esac
+}
+DEFAULT_KEYS="AH_PY AH_SIM_PY AH_SONIC_DEPLOY_DIR AH_DEPLOY_ENV_SH AH_GR00T_WBC_DIR AH_DC_DIR AH_DC_PYTHON AH_SIM_CORES"
 
 profile() {  # configs/real/hosts.sim.env: planning keys of the real profile + the sim robot
-  [ -f "$BASE" ] || { echo "sim_ui: $BASE not found (set AH_REAL_HOSTS)"; exit 2; }
+  [ -f "$BASE" ] || echo "sim_ui: no $BASE: repo-local defaults (scripts/env/install_sim_robot_env.sh)"
   { echo "# Sim robot profile, written by scripts/real/sim/sim_ui.sh from $BASE: do not edit (rerun sim_ui.sh up)."
-    grep -E '^AH_[A-Z0-9_]+=' "$BASE" | grep -vE '^AH_(ROBOT|HAND_|SERVER=|SERVER_REPO=)' | sed 's/ *#.*//'
+    [ -f "$BASE" ] && grep -E '^AH_[A-Z0-9_]+=' "$BASE" | grep -vE '^AH_(ROBOT|HAND_|SERVER=|SERVER_REPO=)' | sed 's/ *#.*//'
+    for k in $DEFAULT_KEYS; do grep -qE "^$k=." "$BASE" 2>/dev/null || echo "$k=$(base "$k")"; done
     cat <<EOF
 AH_SERVER=local
 AH_ROBOT_KIND=sim
@@ -79,6 +101,8 @@ EOF
 pick() {
   GPU="${AH_SIM_GPU:-$(nvidia-smi --query-gpu=index,utilization.gpu,memory.used --format=csv,noheader,nounits \
          | awk -F', ' '$2 < 5 && $3 < 2000 && g == "" {g = $1} END {print g}')}"   # no early exit: SIGPIPE + pipefail
+  # a laptop's only GPU also drives its display (never idle by that test): use it
+  [ -n "$GPU" ] || { [ "$(nvidia-smi -L | wc -l)" = 1 ] && GPU=0 && echo "sim_ui: the only GPU (0), though not idle"; }
   [ -n "$GPU" ] || { echo "sim_ui: no idle GPU (set AH_SIM_GPU)"; exit 3; }
   local cores="${AH_SIM_CORES:-$(base AH_SIM_CORES)}"; local f="${cores%%-*}"
   SIM_CORES="$f-$((f + 3))"; DEP_CORES="$((f + 4))-$((f + 7))"; UI_CORES="$((f + 8))-$((f + 11))"
