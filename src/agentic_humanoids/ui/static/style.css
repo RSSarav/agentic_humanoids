@@ -359,3 +359,4 @@ body.dash #plan-panel .pv-ver { overflow: hidden; text-overflow: ellipsis; max-w
 body.dash #plan-panel .pv-now { flex-wrap: nowrap; overflow: hidden; }
 body.dash #plan-panel .pv-now > span:nth-of-type(2) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 body.dash #plan-panel .pv-cnt { flex: none; }
+body.dash #side-col > #scenecam-panel, body.dash #side-col > #headcam-panel { align-self: stretch; }
