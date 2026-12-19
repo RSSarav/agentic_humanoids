@@ -99,7 +99,7 @@ Deliver two videos:
 | **Sim stands free on the Legion** | **Works.** rtf 1.00 with both cameras; pelvis 0.787 m. |
 | **UI layout + scene camera + Fable planner** | **Works** (C's final recording). |
 | **Perception** | **Works.** `locate` found the box at conf 0.53–0.58 (OWLv2 score; the gate needs ≥ 0.15). |
-| **Walk** (fixed by A in d0d17fa, merged) | SONIC takes no step below ~0.2 m/s, so the old 0.12 m/s "committed" short walks moved 0 m. Leg odometry hysteresis was also wrong. Now every walk is a closed-loop drive with a 0.5 s kick, tolerance 3 cm. **Sideways walking is still bad:** turn toward the box and walk forward instead. A's proof video `legion_walk_fixed.mp4` is waiting for the sim lock. |
+| **Walk** (fixed by A, merged up to c138cc6). Proof under elliptic, asked → truth: 0.15→0.201, 0.30→0.297, 0.50→0.470, -0.20→-0.186, 0.10→0.129 m; +15→14.2°, -30→-31.6°. Error 0.3-5.1 cm. Sideways is broken (0.2 m left gave 0.32 m left, 0.10 m back) | SONIC takes no step below ~0.2 m/s, so the old 0.12 m/s "committed" short walks moved 0 m. Leg odometry hysteresis was also wrong. Now every walk is a closed-loop drive with a 0.5 s kick, tolerance 3 cm. **Sideways walking is still bad:** turn toward the box and walk forward instead. A's proof video `legion_walk_fixed.mp4` is waiting for the sim lock. |
 | **Grasp** (`wave9/fp-grasp`; loop wiring 4ec7379 merged in b49b74b: pinch point, pre-shape, measured squeeze, C3/C4 read after the squeeze) | Side pinch, squeeze_closure 0.18, grip about 8.45 N against 5.89 N needed. Elliptic contacts held 29/32. **Open items for the loop:** evaluate C3 (contact) *after* the squeeze, not right after the contact stop (it fails 32/32 there); call `squeeze_targets` / write `force_set_registers`; C5 (lift) needs the camera/depth check as well as force. |
 | **Agent loop autonomy** (merged) | ask_user off, strategy reset instead of "infeasible", recovery nodes run only on failure, gate verdicts in the prompt. Replay of the failed run: 0 questions. **Not yet tested live.** |
 | **Stance band** | Standing reach needs the grasp z within 0.55–1.20 m above the feet (`configs/taskloop.yaml` stance). A floor box (z 0.03) can never pass, which is why the table is at 0.70 m. |
@@ -120,7 +120,11 @@ On the Legion, in `~/Desktop/AH/ah_tablepick`:
   This uses tmux session `ah_simui` and serves the UI on 127.0.0.1:8202. The status line should show box_z 0.727 and rtf 1.00; I checked both.
 - `runs/real/llm_choice.json` is already set to Fable.
 
-**2. Blocker hit:** `scripts/real/sim/sim_shots.py` (headless Init click, typed command, `--video` recording) needs `playwright`, which no `.envs/*` interpreter on the Legion has. Agent C recorded with it earlier, so find C's interpreter in its logs or tmux history, or install playwright with chromium into a separate venv (e.g. `uv venv ~/.venvs/shots && uv pip install playwright && playwright install chromium`).
+**2. Recorder Python, solved by agent A.** Use the Playwright install in `~/Desktop/AH/ah_simpick`:
+```bash
+PY="env PLAYWRIGHT_BROWSERS_PATH=../ah_simpick/.tmp/pw_browsers ../ah_simpick/.tmp/pw_venv/bin/python"
+```
+Wait 10-30 s after `sim_ui.sh up` for the UI to answer.
 
 **3. Init, then the task, recorded** (pin the recorder to cores 14–23, away from the sim):
 ```bash
