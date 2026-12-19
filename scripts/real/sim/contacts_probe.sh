@@ -12,6 +12,7 @@
 #   scripts/real/sim/contacts_probe.sh stock_a                    # SONIC's scene (pyramidal, impratio 1)
 #   scripts/real/sim/contacts_probe.sh elliptic_a elliptic 10
 #   AH_PROBE_SWEEP=1 scripts/real/sim/contacts_probe.sh sweep_stock   # only: open-loop speed x duration walks
+#     (AH_PROBE_SWEEP_LIST="0.3:0.5:0,0.35:0.9:90" = speed m/s : seconds : direction deg, + left, 180 back)
 #
 # Needs: the setup of README "Setting up a new machine", Playwright for sim_shots.py (PW_PY [.tmp/pw_venv/bin/python],
 # PLAYWRIGHT_BROWSERS_PATH [.tmp/pw_browsers]). Output: logs/sim_robot/contacts/<label>/ (record, sim log, report.json,
@@ -50,6 +51,8 @@ for k, (dx, dy) in enumerate(tracks):
 import os
 if os.environ.get("AH_PROBE_SWEEP") == "1":   # open-loop planner commands from standstill: speed x duration (SLOW_WALK)
     sweep = [(0.12, 2.5, 0), (0.15, 2.0, 0), (0.20, 1.5, 0), (0.20, 0.8, 0), (0.30, 1.0, 0), (0.30, 0.5, 0), (0.20, 1.0, 90)]
+    if os.environ.get("AH_PROBE_SWEEP_LIST"):   # "speed:seconds:direction_deg,..." (direction + left, 180 = back)
+        sweep = [tuple(float(x) for x in it.split(":")) for it in os.environ["AH_PROBE_SWEEP_LIST"].split(",")]
     for k, (v, T, ang) in enumerate(sweep):
         u = [round(math.cos(math.radians(ang)), 6), round(math.sin(math.radians(ang)), 6), 0.0]
         segs = [{"name": "walk", "mode": cfg.planner_mode, "movement": u, "facing": list(cfg.facing), "speed": v, "duration_s": T},
