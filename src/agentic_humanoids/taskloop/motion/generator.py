@@ -344,25 +344,31 @@ class DreamControlGenerator:
         from agentic_humanoids.motiongen.service.client import local_motion_path
         from agentic_humanoids.schemas import load_npz, save_npz
         from agentic_humanoids.schemas.api import MotionRequest
-        from agentic_humanoids.taskloop.motion.ground import dc_aim_rb, export_slowed, palm_rotation_rb, plan_ground_clip, reach_part
+        from agentic_humanoids.taskloop.motion.ground import dc_aim_rb, export_slowed, mirror_clip, plan_ground_clip, reach_part, wrist_rotation_rb
 
         g = self.mc.ground_reach
         hand = spec.hand or g.arm
         goal = spec.goal_rb()
         if goal is None:
             return _refused(mid, spec, ["ground_reach needs target_rb (the planned grasp point)"], self.backend.host)
-        if hand != g.arm:
-            return _refused(mid, spec, [f"ground_reach: DreamControl's {g.skill} reaches with the {g.arm} hand only; plan the "
-                                        f"grasp for the {g.arm} hand"], self.backend.host)  # fmt: skip
-        R = palm_rotation_rb(hand, spec.approach or "top", float(spec.palm_yaw_rad or 0.0))
-        aim, msgs = dc_aim_rb(goal, hand, R, g, self.mc.reach.dc_tip_m, self.cfg.generation.ik.hand_model)
+        if spec.wrist_rot_rb is not None:
+            R = np.asarray(spec.wrist_rot_rb, float)
+        else:
+            R = wrist_rotation_rb(spec.approach or "side", float(spec.palm_yaw_rad or 0.0), float(spec.approach_yaw_rad or 0.0))
+        tip = spec.grasp_tip_m
+        aim, msgs = dc_aim_rb(goal, hand, R, g, self.mc.reach.dc_tip_m, self.cfg.generation.ik.hand_model, tip=tip)
+        mirrored = hand != g.arm  # DreamControl's ground pick is right-handed: a left grasp plays the mirrored clip
+        if mirrored:
+            msgs.append(f"{hand} hand: DreamControl generates the {g.arm}-hand mirror (aim y {aim[1]:+.3f} -> {-aim[1]:+.3f}); "
+                        "the clip is mirrored back")  # fmt: skip
+        dc_aim = aim * np.array([1.0, -1.0, 1.0]) if mirrored else aim
         base_seed = spec.seed if spec.seed is not None else 0
         for k in range(self.mc.whole_body.max_seed_tries):
             seed = base_seed + k
-            req = MotionRequest(skill_id=g.skill, end_effector=f"{hand}_rubber_hand", seed=seed, request_id=f"{mid}_s{seed}",
+            req = MotionRequest(skill_id=g.skill, end_effector=f"{g.arm}_rubber_hand", seed=seed, request_id=f"{mid}_s{seed}",
                                 num_candidates=self.mc.api1.num_candidates, timeout_s=self.cfg.generation.timeout_s,
                                 options={"mode": "live", "variant": g.variant},
-                                target={"position": [float(v) for v in aim], "frame": "robot_base",
+                                target={"position": [float(v) for v in dc_aim], "frame": "robot_base",
                                         "frame_pose_world": {"pos": [0.0, 0.0, 0.0]}})  # fmt: skip
             t0 = time.monotonic()
             res = await self.backend.generate(req, timeout_s=self.cfg.generation.timeout_s)
@@ -377,14 +383,17 @@ class DreamControlGenerator:
             if p is None or not Path(p).exists():
                 return _refused(mid, spec, msgs + [f"API-1 motion file missing: {res.motion_path}"], self.backend.host)
             m = load_npz(p)
+            if mirrored:
+                m = mirror_clip(m)
             f0 = g.slow_down_factors[0]
             plan = await asyncio.to_thread(plan_ground_clip, m, goal, hand, R, g, time_scale=f0,
-                                           hand_model=self.cfg.generation.ik.hand_model)  # fmt: skip
+                                           hand_model=self.cfg.generation.ik.hand_model, tip=tip)  # fmt: skip
             if not plan.ok:
                 msgs.append(f"seed {seed}: " + "; ".join(plan.reasons))
                 continue
             meta = {"request": req.model_dump(mode="json"), "skill_id": g.skill, "hand": hand, "palm_goal_rb": list(goal),
-                    "aim_rb": [float(v) for v in aim], "approach": spec.approach or "top", "palm_yaw_rad": spec.palm_yaw_rad,
+                    "aim_rb": [float(v) for v in aim], "dc_aim_rb": [float(v) for v in dc_aim], "mirrored": mirrored,
+                    "wrist_rot_rb": np.round(R, 6).tolist(), "grasp_tip_m": list(tip) if tip is not None else None,
                     "seed": seed, "notes": list(msgs), "ground_plan": plan.report, "host": self.backend.host,
                     "gen_s": round(gen_s, 2), "spec": spec.model_dump(mode="json"), "source": "dreamcontrol",
                     "api1": {"request_id": res.request_id, "motion_path": res.motion_path}}  # fmt: skip

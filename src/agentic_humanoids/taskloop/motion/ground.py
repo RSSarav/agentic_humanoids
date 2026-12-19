@@ -24,8 +24,7 @@ Example (synthetic crouch clip, CPU, no DreamControl; the grasp point is a littl
     >>> import numpy as np
     >>> from agentic_humanoids.taskloop.motion.config import GroundReachCfg
     >>> m = demo_dc_clip()
-    >>> R = palm_rotation_rb("right", "top", 0.0)
-    >>> p0 = planted_palm(m, "right")          # where the planted clip's palm is at its grasp frame
+    >>> p0, R = planted_pose(m, "right")        # where the planted clip's palm is at its grasp frame, and its wrist
     >>> plan = plan_ground_clip(m, p0 + [0.02, 0.0, -0.03], "right", R, GroundReachCfg())
     >>> plan.report["ik_residual_m"] < 0.01, plan.report["min_com_margin_m"] > 0.02, plan.ok
     (True, True, True)
@@ -43,7 +42,7 @@ from agentic_humanoids.schemas import CanonicalMotion
 from agentic_humanoids.schemas.motion import Phase
 from agentic_humanoids.taskloop.motion.config import GroundReachCfg
 
-__all__ = ["palm_rotation_rb", "dc_aim_rb", "plan_ground_clip", "GroundPlan", "reach_part", "rise_part", "planted_palm",
+__all__ = ["wrist_rotation_rb", "mirror_clip", "planted_pose", "dc_aim_rb", "plan_ground_clip", "GroundPlan", "reach_part", "rise_part", "planted_palm",
            "palm_pose_rb", "com_margin", "demo_dc_clip", "export_slowed", "HAND_MODEL"]  # fmt: skip
 
 HAND_MODEL = "configs/real/inspire_hand_model.yaml"
@@ -55,54 +54,52 @@ def _palm_tip(hand: str, hand_model: str = HAND_MODEL) -> tuple[float, float, fl
     return palm_offset_m(hand, hand_model)  # type: ignore[arg-type]
 
 
-def palm_rotation_rb(hand: str, approach: str, palm_yaw_rad: float) -> np.ndarray:
-    """Planned orientation (3x3, columns = ``*_wrist_yaw_link`` x / y / z in ``robot_base``) of the hand at the grasp.
+def wrist_rotation_rb(approach: str, palm_yaw_rad: float, approach_yaw_rad: float = 0.0) -> np.ndarray:
+    """Planned ``*_wrist_yaw_link`` orientation (3x3, columns = wrist x / y / z in ``robot_base``) at the grasp, in the
+    grasp planner's convention (``taskloop.grasp_plan``, ``sim.grasp_rig.wrist_rotation``): wrist y (closing axis /
+    palm normal) horizontal at ``palm_yaw_rad``; wrist x (fingers) straight down for ``top``, horizontal at
+    ``approach_yaw_rad`` for ``side``; z = x cross y. The grasp plan's ``wrist_rot_rb`` is used as is when given.
 
-    Hand x = the fingers' direction, horizontal at ``palm_yaw_rad`` about z. ``top``: palm normal straight down;
-    ``side``: palm normal horizontal, to the left of the fingers for the right hand (thumb up), right for the left hand.
-    The palm normal is the wrist frame's +y for the right Inspire hand and -y for the left
-    (``motiongen.pick.ik_carry.palm_down_rotation``).
-
-    Example:
-        >>> R = palm_rotation_rb("right", "top", 0.0); R[:, 0].tolist(), R[:, 1].tolist(), round(float(np.linalg.det(R)), 6)
-        ([1.0, 0.0, 0.0], [0.0, 0.0, -1.0], 1.0)
-        >>> np.round(palm_rotation_rb("left", "side", np.pi / 2)[:, 1], 3).tolist()   # left palm faces +x: wrist y = -x
-        [-1.0, 0.0, 0.0]
+    Example (the side pinch the planner returns for a box straight ahead: fingers forward, palm y to the right):
+        >>> R = wrist_rotation_rb("side", -np.pi / 2, 0.0); np.round(R, 3).tolist()
+        [[1.0, 0.0, 0.0], [0.0, -1.0, 0.0], [0.0, 0.0, -1.0]]
+        >>> np.round(wrist_rotation_rb("top", np.pi / 2)[:, 0], 3).tolist()      # fingers down
+        [0.0, 0.0, -1.0]
     """
-    c, s = float(np.cos(palm_yaw_rad)), float(np.sin(palm_yaw_rad))
-    x = np.array([c, s, 0.0])
+    y = np.array([np.cos(palm_yaw_rad), np.sin(palm_yaw_rad), 0.0])
     if approach == "top":
-        n = np.array([0.0, 0.0, -1.0])
+        x = np.array([0.0, 0.0, -1.0])
     elif approach == "side":
-        n = np.array([-s, c, 0.0]) if hand == "right" else np.array([s, -c, 0.0])
+        x = np.array([np.cos(approach_yaw_rad), np.sin(approach_yaw_rad), 0.0])
     else:
         raise ValueError(f"approach must be 'top' or 'side', got {approach!r}")
-    y = n if hand == "right" else -n
     return np.stack([x, y, np.cross(x, y)], axis=1) + 0.0
 
 
 def dc_aim_rb(grasp_rb: Any, hand: str, R_palm: np.ndarray, g: GroundReachCfg, dc_tip_m: float = 0.0415,
-              hand_model: str = HAND_MODEL) -> tuple[np.ndarray, list[str]]:  # fmt: skip
+              hand_model: str = HAND_MODEL, tip: Any | None = None) -> tuple[np.ndarray, list[str]]:  # fmt: skip
     """The point DreamControl is asked to put its hand at (its rubber-hand origin, ``dc_tip_m`` along the wrist x),
-    for the palm centre at ``grasp_rb`` with orientation ``R_palm``; raised to ``dc_min_aim_z_m`` and moved out to
+    for the hand point ``tip`` (wrist frame; default the Inspire palm centre) at ``grasp_rb`` with wrist orientation
+    ``R_palm``; raised to ``dc_min_aim_z_m`` and moved out to
     ``dc_min_aim_x_m`` (API-1's pick_ground gate) when inside them, with a note. The aim only conditions DreamControl:
     the planting drops the clip's walk-in, and the palm IK + balance decide where the palm ends up (``plan_ground_clip``
     reports how far that is from the clip's own palm, ``ik_delta_m``, capped by ``max_ik_correction_m``).
 
     Example:
         >>> from agentic_humanoids.taskloop.motion.config import GroundReachCfg
-        >>> a, notes = dc_aim_rb((0.35, -0.15, 0.30), "right", palm_rotation_rb("right", "top", 0.0), GroundReachCfg())
+        >>> R, tip = wrist_rotation_rb("side", -np.pi / 2), (0.1953, 0.0486, 0.028)   # the planner's side pinch
+        >>> a, notes = dc_aim_rb((0.45, -0.12, 0.30), "right", R, GroundReachCfg(), tip=tip)
         >>> np.round(a, 3).tolist(), notes
-        ([0.23, -0.15, 0.312], [])
-        >>> a, notes = dc_aim_rb((0.35, -0.15, 0.10), "right", palm_rotation_rb("right", "top", 0.0), GroundReachCfg())
+        [[0.296, -0.071, 0.328], []]
+        >>> a, notes = dc_aim_rb((0.45, -0.12, 0.03), "right", R, GroundReachCfg(), tip=tip)
         >>> round(float(a[2]), 3), notes[0][:30]
-        (0.25, 'aim z 0.112 m raised to 0.25 m')
-        >>> a, notes = dc_aim_rb((0.25, -0.15, 0.30), "right", palm_rotation_rb("right", "top", 0.0), GroundReachCfg())
+        (0.25, 'aim z 0.058 m raised to 0.25 m')
+        >>> a, notes = dc_aim_rb((0.30, -0.12, 0.30), "right", R, GroundReachCfg(), tip=tip)
         >>> round(float(a[0]), 3), notes[0][:31]
-        (0.2, 'aim x 0.130 m moved out to 0.2 m')
+        (0.2, 'aim x 0.146 m moved out to 0.2 m')
     """
-    tip = np.asarray(_palm_tip(hand, hand_model), float) - np.array([dc_tip_m, 0.0, 0.0])
-    aim = np.asarray(grasp_rb, float) - R_palm @ tip
+    t = np.asarray(tip if tip is not None else _palm_tip(hand, hand_model), float) - np.array([dc_tip_m, 0.0, 0.0])
+    aim = np.asarray(grasp_rb, float) - R_palm @ t
     aim[0] += g.dc_aim_forward_m
     notes = []
     if aim[2] < g.dc_min_aim_z_m:
@@ -116,8 +113,10 @@ def dc_aim_rb(grasp_rb: Any, hand: str, R_palm: np.ndarray, g: GroundReachCfg, d
     return aim, notes
 
 
-def palm_pose_rb(m: CanonicalMotion, k: int, hand: str, hand_model: str = HAND_MODEL) -> tuple[np.ndarray, np.ndarray]:
-    """Palm centre (3,) and wrist rotation (3, 3) of ``hand`` at frame ``k`` of ``m`` (robot_base / world of the clip).
+def palm_pose_rb(m: CanonicalMotion, k: int, hand: str, hand_model: str = HAND_MODEL,
+                 tip: Any | None = None) -> tuple[np.ndarray, np.ndarray]:  # fmt: skip
+    """Hand point ``tip`` (wrist frame; default the Inspire palm centre) (3,) and wrist rotation (3, 3) of ``hand`` at
+    frame ``k`` of ``m`` (robot_base / world of the clip).
 
     Example:
         >>> m = demo_dc_clip(); p, R = palm_pose_rb(m, 0, "right"); p.shape, round(float(np.linalg.det(R)), 6)
@@ -125,7 +124,7 @@ def palm_pose_rb(m: CanonicalMotion, k: int, hand: str, hand_model: str = HAND_M
     """
     from agentic_humanoids.motiongen.ik.arm_chain import ArmChain
 
-    ch = ArmChain(hand, np.asarray(_palm_tip(hand, hand_model), float))
+    ch = ArmChain(hand, np.asarray(tip if tip is not None else _palm_tip(hand, hand_model), float))
     tp, tr = ch.tip_pos_rot(np.asarray(m.q[k : k + 1], float))
     Rp = quat_to_mat(np.asarray(m.root_quat[k], float))
     return np.asarray(m.root_pos[k], float) + Rp @ tp[0], Rp @ tr[0]
@@ -198,8 +197,11 @@ def _rebalance(m: CanonicalMotion, hand: str, plant_cfg: Any, wm: float, wo: flo
 
 
 def plan_ground_clip(m_dc: CanonicalMotion, grasp_rb: Any, hand: str, R_palm: np.ndarray, g: GroundReachCfg, *,
-                     time_scale: float = 2.0, hand_model: str = HAND_MODEL, plant_cfg: Any = None) -> GroundPlan:  # fmt: skip
-    """Plant + balance + palm IK (position and orientation) of a DreamControl ground-pick clip for ``grasp_rb``.
+                     time_scale: float = 2.0, hand_model: str = HAND_MODEL, plant_cfg: Any = None,
+                     tip: Any | None = None) -> GroundPlan:  # fmt: skip
+    """Plant + balance + arm IK (position and orientation) of a DreamControl ground-pick clip so the hand point ``tip``
+    (``*_wrist_yaw_link`` frame; default the Inspire palm centre; the grasp plan's pinch point) is at ``grasp_rb``
+    with the wrist orientation ``R_palm``. A left-hand plan needs a left-hand clip (``mirror_clip``).
 
     ``report``: ``ik_delta_m`` (how far the IK moved the palm from where the balanced clip had it), ``ik_residual_m``
     (palm centre vs grasp point at the grasp frame), ``rot_err_deg`` (wrist vs planned orientation),
@@ -227,9 +229,9 @@ def plan_ground_clip(m_dc: CanonicalMotion, grasp_rb: Any, hand: str, R_palm: np
     n_after = P.num_frames - (c + hold + 1)
     ikc = load_ik_config([f"ik.max_correction_m={g.max_ik_correction_m}", f"ik.hold_after_frames={hold + 1}",
                           f"ik.ramp_out_frames={max(1, n_after)}"])  # fmt: skip
-    tip = _palm_tip(hand, hand_model)
+    tip = tuple(float(v) for v in (tip if tip is not None else _palm_tip(hand, hand_model)))
     goal = np.asarray(grasp_rb, float)
-    p_before, _ = palm_pose_rb(P, c, hand, hand_model)
+    p_before, _ = palm_pose_rb(P, c, hand, hand_model, tip)
     rep: dict[str, Any] = {"grasp_rb": goal.round(4).tolist(), "palm_before_ik_rb": p_before.round(4).tolist(),
                            "ik_delta_m": round(float(np.linalg.norm(goal - p_before)), 4), "balance": [P.provenance["planted"]["balance"]],
                            "planted": {k: v for k, v in P.provenance["planted"].items() if k != "balance"}}  # fmt: skip
@@ -249,7 +251,7 @@ def plan_ground_clip(m_dc: CanonicalMotion, grasp_rb: Any, hand: str, R_palm: np
             break
         P, bal = _rebalance(P, hand, pc, w.wrist_extra_mass_kg, w.wrist_extra_offset_m)
         rep["balance"].append(bal)
-    p, Rw = palm_pose_rb(P, c, hand, hand_model)
+    p, Rw = palm_pose_rb(P, c, hand, hand_model, tip)
     resid = float(np.linalg.norm(p - goal))
     cosang = np.clip((np.trace(R_palm.T @ Rw) - 1.0) / 2.0, -1.0, 1.0)
     rot = float(np.degrees(np.arccos(cosang)))
@@ -261,7 +263,7 @@ def plan_ground_clip(m_dc: CanonicalMotion, grasp_rb: Any, hand: str, R_palm: np
     rep.update({"ik_residual_m": round(resid, 4), "palm_rb": p.round(4).tolist(), "rot_err_deg": round(rot, 2),
                 "min_com_margin_m": round(float(marg.min()), 4), "com_margin_at_grasp_m": round(float(marg[c]), 4),
                 "min_pelvis_z_m": round(float(np.asarray(P.root_pos)[:, 2].min()), 4), "max_foot_error_m": round(foot_err, 5),
-                "contact_frame": c, "hold_frames": hold, "fps": float(P.fps)})  # fmt: skip
+                "contact_frame": c, "hold_frames": hold, "fps": float(P.fps), "tip_in_wrist_m": list(tip)})  # fmt: skip
     if resid > g.ik_tol_m:
         reasons.append(f"IK: palm misses the grasp point by {resid * 1000:.0f} mm (> {g.ik_tol_m * 1000:.0f} mm)")
     if rot > g.rot_tol_deg:
@@ -281,7 +283,7 @@ def reach_part(plan: GroundPlan) -> CanonicalMotion:
     """``ground_reach``: stand -> crouch -> palm at the grasp, held to the end of the grasp hold (contact frame kept).
 
     Example:
-        >>> m = demo_dc_clip(); plan = plan_ground_clip(m, planted_palm(m, "right"), "right", palm_rotation_rb("right", "top", 0.0), GroundReachCfg())
+        >>> m = demo_dc_clip(); plan = plan_ground_clip(m, planted_palm(m, "right"), "right", planted_pose(m, "right")[1], GroundReachCfg())
         >>> r = reach_part(plan); r.num_frames == plan.hold_end + 1, r.contact_frame == plan.contact_frame
         (True, True)
     """
@@ -295,7 +297,7 @@ def rise_part(plan: GroundPlan, start_q: Any | None = None, blend_s: float = 0.5
     every frame. Returns the motion and a report (``start_dev_rad``: measured vs planned joints, ``start_palm_dev_m``).
 
     Example:
-        >>> m = demo_dc_clip(); plan = plan_ground_clip(m, planted_palm(m, "right"), "right", palm_rotation_rb("right", "top", 0.0), GroundReachCfg())
+        >>> m = demo_dc_clip(); plan = plan_ground_clip(m, planted_palm(m, "right"), "right", planted_pose(m, "right")[1], GroundReachCfg())
         >>> r, rep = rise_part(plan, start_q=plan.motion.q[plan.hold_end] + 0.01)
         >>> bool(np.allclose(r.q[0], plan.motion.q[plan.hold_end] + 0.01, atol=1e-5)), rep["start_dev_rad"]
         (True, 0.01)
@@ -351,7 +353,7 @@ def export_slowed(m: CanonicalMotion, held: Any, kind: str, out_dir: Any, motion
         >>> from agentic_humanoids.taskloop.motion.config import load_motion_config
         >>> from agentic_humanoids.taskloop.motion.export import PoseTracker
         >>> mc = load_motion_config(); m = demo_dc_clip()
-        >>> plan = plan_ground_clip(m, planted_palm(m, "right"), "right", palm_rotation_rb("right", "top", 0.0), mc.ground_reach)
+        >>> plan = plan_ground_clip(m, planted_palm(m, "right"), "right", planted_pose(m, "right")[1], mc.ground_reach)
         >>> ex, f, notes = export_slowed(reach_part(plan), PoseTracker.controller_default().held, "ground_reach",
         ...                              tempfile.mkdtemp(), "g0", mc, writer="builtin")
         >>> ex.meta["whole_body"], f in mc.ground_reach.slow_down_factors
@@ -381,6 +383,17 @@ def planted_palm(m_dc: CanonicalMotion, hand: str, time_scale: float = 2.0) -> n
         >>> planted_palm(demo_dc_clip(), "right").shape
         (3,)
     """
+    return planted_pose(m_dc, hand, time_scale)[0]
+
+
+def planted_pose(m_dc: CanonicalMotion, hand: str, time_scale: float = 2.0, tip: Any | None = None) -> tuple[np.ndarray, np.ndarray]:
+    """Hand point ``tip`` (default palm centre) and wrist rotation of ``hand`` at the grasp frame of the planted,
+    balanced clip (before any arm IK): where DreamControl's crouch puts the hand once its steps are removed.
+
+    Example:
+        >>> p, R = planted_pose(demo_dc_clip(), "right"); p.shape, R.shape
+        ((3,), (3, 3))
+    """
     from agentic_humanoids.real.config import load_real_config
     from agentic_humanoids.real.planted import plant_feet
 
@@ -388,7 +401,21 @@ def planted_palm(m_dc: CanonicalMotion, hand: str, time_scale: float = 2.0) -> n
     w = rc.safety.whole_body
     P = plant_feet(m_dc, rc.ground_pick.plant, rc.export.controller_default_q_mj, time_scale=time_scale,
                    wrist_extra_mass_kg=w.wrist_extra_mass_kg, wrist_extra_offset_m=w.wrist_extra_offset_m)  # fmt: skip
-    return palm_pose_rb(P, int(P.contact_frame), hand)[0]
+    return palm_pose_rb(P, int(P.contact_frame), hand, tip=tip)
+
+
+def mirror_clip(m: CanonicalMotion) -> CanonicalMotion:
+    """DreamControl's ground pick is right-handed: a left-hand grasp plays its mirror image about the robot's x-z plane
+    (``motiongen.ik.mirror.mirror_motion``: left/right joints swapped, roll/yaw negated; G1-29 is symmetric). The
+    request's aim is mirrored the same way (y negated) before generation.
+
+    Example:
+        >>> mirror_clip(demo_dc_clip()).end_effector
+        'left_rubber_hand'
+    """
+    from agentic_humanoids.motiongen.ik.mirror import mirror_motion
+
+    return mirror_motion(m)
 
 
 def demo_dc_clip() -> CanonicalMotion:

@@ -303,11 +303,18 @@ class DCMotionSpec(AHModel):
     # [track M addition, backward compatible] the grasp type of a reach (``dc_motion`` tool argument): picks the API-1
     # skill and the approach direction of the standoff (configs/taskloop_motion.yaml skills.reach / reach.approach)
     grasp_type: GraspType | None = None
-    # [track REACH addition, backward compatible] ground_reach / rise (taskloop.motion.ground): the planned grasp's palm
-    # yaw (rad, robot_base, the fingers' direction about z), its approach (top: palm down; side: palm horizontal), and for
-    # ``rise`` the MEASURED joints (29, MuJoCo order) the stand-up starts from (the crouched pose the robot holds)
+    # [track REACH addition, backward compatible] ground_reach / rise (taskloop.motion.ground), from the GraspPlan
+    # (taskloop.grasp_plan): ``target_rb`` = its grasp_point_rb; ``wrist_rot_rb`` = its wrist_rot_rb (3x3 rows, the
+    # *_wrist_yaw_link orientation at the grasp); ``grasp_tip_m`` = the hand point that goes to target_rb, in the wrist
+    # frame (= wrist_rot_rb^T (grasp_point_rb - wrist_pos_rb), the measured pinch centre; None: the Inspire palm
+    # centre). Without wrist_rot_rb the orientation comes from approach / palm_yaw_rad / approach_yaw_rad in the grasp
+    # planner's convention (wrist y at palm_yaw; top: fingers down; side: fingers horizontal at approach_yaw). For
+    # ``rise``: the MEASURED joints (29, MuJoCo order) the stand-up starts from (the crouched pose the robot holds)
     palm_yaw_rad: float | None = None
+    approach_yaw_rad: float | None = None
     approach: Literal["top", "side"] | None = None
+    wrist_rot_rb: tuple[tuple[float, float, float], tuple[float, float, float], tuple[float, float, float]] | None = None
+    grasp_tip_m: Vec3 | None = None
     start_q_mj: tuple[float, ...] | None = None
 
     def goal_rb(self) -> Vec3 | None:

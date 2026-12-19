@@ -55,14 +55,15 @@ def palm_goal_pelvis(palm_goal_rb, held: HeldPose) -> np.ndarray:
 
 def ground_reach_limits(spec: DCMotionSpec, mc: MotionTrackConfig) -> list[str]:
     """Why a ``ground_reach`` grasp point cannot be reached (empty: within the MEASURED limits of
-    ``ground_reach.min/max_grasp_z_m``, ``min/max_forward_m``, ``max_lateral_m``; the skill's arm only).
+    ``ground_reach.min/max_grasp_z_m``, ``min/max_forward_m``, ``max_lateral_m``; a left-hand grasp is the mirror of
+    the right-handed clip, so its limits are the same with y mirrored).
 
     Example:
         >>> mc = MotionTrackConfig()
         >>> ground_reach_limits(DCMotionSpec(text="x", kind="ground_reach", target_rb=(0.35, -0.15, 0.30), hand="right"), mc)
         []
-        >>> ground_reach_limits(DCMotionSpec(text="x", kind="ground_reach", target_rb=(0.35, -0.15, 0.05), hand="left"), mc)
-        ['ground_reach: grasp z 0.05 m below min_grasp_z_m 0.2 (a lower object needs a table)', 'ground_reach: the right hand only (pick_ground)']
+        >>> ground_reach_limits(DCMotionSpec(text="x", kind="ground_reach", target_rb=(0.35, 0.15, 0.05), hand="left"), mc)[0][:44]
+        'ground_reach: grasp z 0.05 m below min_grasp'
     """
     g = mc.ground_reach
     goal = spec.goal_rb()
@@ -78,8 +79,6 @@ def ground_reach_limits(spec: DCMotionSpec, mc: MotionTrackConfig) -> list[str]:
         out.append(f"ground_reach: grasp x {x:.2f} m outside [{g.min_forward_m:g}, {g.max_forward_m:g}] (walk first)")
     if abs(y) > g.max_lateral_m:
         out.append(f"ground_reach: grasp y {y:.2f} m beyond max_lateral_m {g.max_lateral_m:g}")
-    if (spec.hand or g.arm) != g.arm:
-        out.append(f"ground_reach: the {g.arm} hand only ({g.skill})")
     return out
 
 

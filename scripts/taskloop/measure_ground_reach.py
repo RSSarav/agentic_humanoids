@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Measure the planted ground reach over grasp heights and forward distances (taskloop README "Ground reach").
 
-For each forward distance x and grasp height z (palm centre, robot_base, y = --y), a LIVE DreamControl ``pick_ground``
+For each forward distance x and grasp height z (the grasp planner's pinch point, robot_base, y = --y; wrist orientation
+of its side pinch by default), a LIVE DreamControl ``pick_ground``
 clip is generated through API-1 (local server on this computer's GPU, trajgen env) for the aim of that grasp (raised
 to ``ground_reach.dc_min_aim_z_m`` when lower, so heights below it share one clip per x and seed), then planted +
 balanced + palm-IK'd (``taskloop.motion.ground.plan_ground_clip``) and exported with the hard whole-body checks
@@ -28,10 +29,14 @@ async def main() -> None:
     ap.add_argument("--port", type=int, default=8775, help="API-1 port (not the UI's / another agent's)")
     ap.add_argument("--heights", type=float, nargs="+", default=[0.03, 0.06, 0.10, 0.15, 0.20, 0.25, 0.30])
     ap.add_argument("--forward", type=float, nargs="+", default=[0.25, 0.35, 0.45])
-    ap.add_argument("--y", type=float, default=-0.15, help="lateral grasp position (right hand side)")
+    ap.add_argument("--y", type=float, default=-0.12, help="lateral grasp position (right hand side)")
     ap.add_argument("--seeds", type=int, nargs="+", default=[0])
-    ap.add_argument("--approach", default="top", choices=["top", "side"])
-    ap.add_argument("--yaw", type=float, default=0.0, help="palm yaw (rad)")
+    ap.add_argument("--approach", default="side", choices=["top", "side"], help="grasp planner convention (taskloop.grasp_plan)")
+    ap.add_argument("--palm-yaw", type=float, default=-1.5708, help="wrist y yaw (rad); the planner's side pinch of a box ahead: -pi/2")
+    ap.add_argument("--approach-yaw", type=float, default=0.0, help="side: fingers' yaw (rad)")
+    ap.add_argument("--tip", type=float, nargs=3, default=[0.1953, 0.0486, 0.028],
+                    help="hand point at the grasp, wrist frame (default: the planner's measured right-hand pinch centre, "
+                         "configs/sim/inspire_grasp_geometry.yaml on wave9/fp-grasp)")
     ap.add_argument("--uncapped-ik", type=float, default=0.35,
                     help="MEASUREMENT ONLY: also plan + export with this IK correction cap, to show what the 0.10 m cap refuses")
     ap.add_argument("--out", default=None, help="output dir (default runs/taskloop/ground_reach_measure/<time>)")
@@ -44,7 +49,7 @@ async def main() -> None:
     from agentic_humanoids.taskloop.motion.backends import make_backend
     from agentic_humanoids.taskloop.motion.config import load_motion_config
     from agentic_humanoids.taskloop.motion.export import PoseTracker
-    from agentic_humanoids.taskloop.motion.ground import dc_aim_rb, export_slowed, palm_rotation_rb, plan_ground_clip, reach_part, rise_part
+    from agentic_humanoids.taskloop.motion.ground import dc_aim_rb, export_slowed, plan_ground_clip, reach_part, rise_part, wrist_rotation_rb
 
     cfg = load_taskloop_config()
     mc = load_motion_config()
@@ -55,7 +60,8 @@ async def main() -> None:
     held = PoseTracker.controller_default().held
     be = make_backend(cfg, mc, {})
     await be.ensure()
-    R = palm_rotation_rb(g.arm, a.approach, a.yaw)
+    R = wrist_rotation_rb(a.approach, a.palm_yaw, a.approach_yaw)
+    tip = tuple(a.tip)
     clips: dict[tuple, object] = {}
     rows = []
     try:
@@ -63,10 +69,10 @@ async def main() -> None:
             for z in a.heights:
                 for seed in a.seeds:
                     grasp = np.array([x, a.y, z])
-                    aim, notes = dc_aim_rb(grasp, g.arm, R, g, mc.reach.dc_tip_m)
+                    aim, notes = dc_aim_rb(grasp, g.arm, R, g, mc.reach.dc_tip_m, tip=tip)
                     key = (round(float(aim[0]), 3), round(float(aim[1]), 3), round(float(aim[2]), 3), seed)
                     row = {"x": x, "z": z, "seed": seed, "aim_rb": [round(float(v), 3) for v in aim], "notes": notes}
-                    saved = out / f"dc_x{x:.2f}_aimz{aim[2]:.2f}_s{seed}.npz"
+                    saved = out / f"dc_aim{aim[0]:.2f}_{aim[1]:.2f}_{aim[2]:.2f}_s{seed}.npz"
                     if key not in clips and saved.exists():  # a re-run reuses the clips already generated
                         clips[key] = (load_npz(saved), None)
                     if key not in clips:
@@ -97,14 +103,14 @@ async def main() -> None:
                     row["gen_s"] = gen_s
                     row["dc_contact_frame"] = int(m.contact_frame) if m.contact_frame is not None else None
                     row["dc_min_pelvis_z_m"] = round(float(np.asarray(m.root_pos)[:, 2].min()), 3)
-                    plan = await asyncio.to_thread(plan_ground_clip, m, grasp, g.arm, R, g)
+                    plan = await asyncio.to_thread(plan_ground_clip, m, grasp, g.arm, R, g, tip=tip)
                     row["plan_ok"], row["plan_reasons"] = plan.ok, plan.reasons
                     row.update({k: plan.report.get(k) for k in ("ik_delta_m", "ik_residual_m", "rot_err_deg", "min_com_margin_m",
                                                                 "com_margin_at_grasp_m", "min_pelvis_z_m", "max_foot_error_m",
                                                                 "palm_before_ik_rb")})  # fmt: skip
                     if a.uncapped_ik > g.max_ik_correction_m:  # MEASUREMENT ONLY: how close the arm gets without the cap
                         gu = g.model_copy(update={"max_ik_correction_m": a.uncapped_ik})
-                        pu = await asyncio.to_thread(plan_ground_clip, m, grasp, g.arm, R, gu)
+                        pu = await asyncio.to_thread(plan_ground_clip, m, grasp, g.arm, R, gu, tip=tip)
                         row["uncapped"] = {k: pu.report.get(k) for k in ("ik_residual_m", "rot_err_deg", "min_com_margin_m", "min_pelvis_z_m",
                                                                          "palm_rb")}  # fmt: skip
                         row["uncapped"]["reasons"] = pu.reasons
