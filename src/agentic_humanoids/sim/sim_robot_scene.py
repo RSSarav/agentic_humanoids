@@ -348,13 +348,15 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--out", default=str(repo_root() / "assets" / "sim_robot"))
     ap.add_argument("--hand-mass-kg", type=float, default=None, help="each Inspire hand's mass below the wrist (URDF: 0.878)")
     ap.add_argument("--table", action="store_true", help="fallback: the box on a collidable table (SceneConfig.table_*)")
+    ap.add_argument("--table-height-m", type=float, default=None, help="table top above the floor (default SceneConfig, 0.40)")
     ap.add_argument("--cone", default=None, help="contact cone: pyramidal | elliptic (default: SceneConfig, elliptic)")
     ap.add_argument("--impratio", type=float, default=None, help="friction-to-normal impedance ratio (default: SceneConfig, 10)")
     a = ap.parse_args(argv)
     with warnings.catch_warnings():  # MjSpec warns that an empty attach prefix may not save: the written file is reloaded
         warnings.simplefilter("ignore", UserWarning)
         print(build_scene(sonic_dir(), Path(a.out), SceneConfig(hand_mass_kg=a.hand_mass_kg, table=a.table,
-                                                               **{k: v for k, v in (("cone", a.cone), ("impratio", a.impratio))
+                                                               **{k: v for k, v in (("cone", a.cone), ("impratio", a.impratio),
+                                                                                    ("table_height_m", a.table_height_m))
                                                                   if v is not None})))
 
 

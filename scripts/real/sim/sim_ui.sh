@@ -22,6 +22,8 @@
 #                   README.md 'Contact settings')
 #   AH_SIM_CLAUDE_DIR [~/.local/claude-code/node_modules/.bin] a Claude CLI that knows --output-format, first on the UI's PATH
 #   AH_SIM_GANTRY_SLACK [0] > 0: keep the virtual gantry on as a slack rope (m below standing height), never released
+#   AH_SIM_TABLE_HEIGHT [unset: box on the floor] m: the box on a collidable table this high (fallback; 0.70 = a normal
+#                    table, inside the standing reach band configs/taskloop.yaml stance.band_z_m 0.55-1.20)
 #   AH_SIM_SUBSTEPS [1] physics steps per 5 ms control step (gear_sonic's sim: 1)   AH_SIM_CAM_HZ [15]
 #   AH_SIM_AUTO_APPROVE [1]  sim only: the UI approves every card itself (never possible with a real robot profile)
 #   AH_SIM_UI_CAM_FPS [15]   the UI's head-camera panel rate with the sim (real.camera_fps; the sim renders at AH_SIM_CAM_HZ)
@@ -119,7 +121,8 @@ up() {
   mkdir -p "$LOGS"
   local scene
   scene="$(PYTHONPATH="$REPO/src" "$REPO/.envs/sonic/bin/python" -W ignore -m agentic_humanoids.sim.sim_robot_scene ${AH_SIM_HAND_MASS:+--hand-mass-kg $AH_SIM_HAND_MASS} \
-    ${AH_SIM_CONE:+--cone $AH_SIM_CONE} ${AH_SIM_IMPRATIO:+--impratio $AH_SIM_IMPRATIO} 2>/dev/null | tail -1)"
+    ${AH_SIM_CONE:+--cone $AH_SIM_CONE} ${AH_SIM_IMPRATIO:+--impratio $AH_SIM_IMPRATIO} \
+    ${AH_SIM_TABLE_HEIGHT:+--table --table-height-m $AH_SIM_TABLE_HEIGHT} 2>/dev/null | tail -1)"
   [ -f "$scene" ] || { echo "sim_ui: scene build failed (python -m agentic_humanoids.sim.sim_robot_scene)"; exit 1; }
   local tag; tag="$(date +%Y%m%d_%H%M%S)"
   tmux has-session -t "$S" 2>/dev/null && { echo "sim_ui: session $S already up (sim_ui.sh down first)"; exit 1; }
