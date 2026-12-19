@@ -58,7 +58,7 @@ from typing import Any
 from agentic_humanoids.common.events import jsonable
 
 __all__ = ["PLAN_VIEW_VERSION", "PLAN_STAGES", "GATE_STAGE", "CODE_STAGE", "PLAN_EVENT_KINDS", "PLAN_KEEP_ALL", "STATUSES", "reduce", "read_jsonl_rows",
-           "load_plan_inputs"]  # fmt: skip
+           "load_plan_inputs", "gate_brief", "harness_summary"]  # fmt: skip
 
 #: bump on a breaking change of the view's shape (plan.js checks it)
 PLAN_VIEW_VERSION = 1
@@ -811,6 +811,78 @@ def _changed(a: dict[str, Any], prev: dict[str, Any] | None) -> str | None:
     return None
 
 
+def _brief_val(v: Any) -> str | None:
+    if isinstance(v, bool):
+        return "yes" if v else "no"
+    n = _num(v)
+    if n is not None:
+        return f"{n:.3g}"
+    if isinstance(v, (list, tuple)) and 0 < len(v) <= 3 and all(_num(x) is not None for x in v):
+        return "[" + ", ".join(f"{float(x):.3g}" for x in v) + "]"
+    return None
+
+
+def gate_brief(measured: Any, threshold: Any) -> str:
+    """One line of a gate verdict for its chip: the first scalar measured value vs the first threshold.
+
+    Example:
+        >>> gate_brief({"error_m": 0.0123, "error_rb": [0.01, 0.0, 0.007]}, {"pass_m": 0.02})
+        'error_m 0.0123 vs pass_m 0.02'
+        >>> gate_brief({"score": 0.2, "tried": "owlv2"}, {}), gate_brief({}, {"min_confidence": 0.35}), gate_brief({}, {})
+        ('score 0.2', 'limit min_confidence 0.35', '')
+    """
+    m = next(((k, t) for k, v in _as_dict(measured).items() if (t := _brief_val(v)) is not None), None)
+    th = next(((k, t) for k, v in _as_dict(threshold).items() if (t := _brief_val(v)) is not None), None)
+    if m and th:
+        return f"{m[0]} {m[1]} vs {th[0]} {th[1]}"
+    if m:
+        return f"{m[0]} {m[1]}"
+    return f"limit {th[0]} {th[1]}" if th else ""
+
+
+def harness_summary(steps: list[dict[str, Any]], versions: list[dict[str, Any]]) -> dict[str, Any]:
+    """What the agent harness is doing now and how it got here, for the Plan panel's top line: ``now`` (the newest
+    running / waiting stage, else the newest stage: step, tool, attempt, stage label, status, ``since`` stamp) and
+    ``counts`` (explore moves, retries = attempts after the first, replans = accepted graph versions after the first,
+    refused graph versions, gate verdicts passed / failed).
+
+    Example:
+        >>> st = [{"id": "find", "tool": "locate", "label": "locate box", "attempts": [
+        ...         {"n": 1, "gates": [{"passed": False}], "stages": [{"key": "locate", "label": "perceive / locate", "status": "fail", "seq": 3}]},
+        ...         {"n": 2, "gates": [], "stages": [{"key": "explore", "label": "explore move", "status": "running", "seq": 5,
+        ...                                           "sub": "turn 30 deg", "stamp": 12.0}]}]}]
+        >>> h = harness_summary(st, [{"accepted": True}, {"accepted": False}])
+        >>> h["now"]["step"], h["now"]["attempt"], h["now"]["stage"], h["now"]["status"], h["now"]["sub"]
+        ('find', 2, 'explore move', 'running', 'turn 30 deg')
+        >>> h["counts"]
+        {'explore': 1, 'retries': 1, 'replans': 0, 'refused': 1, 'gates_pass': 0, 'gates_fail': 1}
+    """
+    best: tuple[Any, ...] | None = None
+    counts = {"explore": 0, "retries": 0, "replans": max(0, sum(1 for v in versions if v.get("accepted")) - 1),
+              "refused": sum(1 for v in versions if not v.get("accepted")), "gates_pass": 0, "gates_fail": 0}  # fmt: skip
+    k = 0
+    for s in steps:
+        atts = s.get("attempts") or []
+        counts["retries"] += max(0, len(atts) - 1)
+        for a in atts:
+            for g in a.get("gates") or []:
+                counts["gates_pass" if g.get("passed") else "gates_fail"] += 1
+            for t in a.get("stages") or []:
+                k += 1
+                counts["explore"] += t.get("key") == "explore"
+                seq = _num(t.get("seq"))
+                rank = (t.get("status") in _OPEN, seq if seq is not None else -1.0, k)
+                if best is None or rank > best[0]:
+                    best = (rank, s, a, t)
+    if best is None:
+        return {"now": None, "counts": counts}
+    _, s, a, t = best
+    return {"now": {"step": s.get("id"), "tool": s.get("tool"), "step_label": s.get("label"), "attempt": a.get("n"),
+                    "n_attempts": len(s.get("attempts") or []), "stage": t.get("label"), "key": t.get("key"),
+                    "status": t.get("status"), "sub": t.get("sub") or "", "since": t.get("stamp")},
+            "counts": counts}  # fmt: skip
+
+
 def _stage_out(x: dict[str, Any]) -> dict[str, Any]:
     label, uses = PLAN_STAGES.get(x["key"], (x["key"].replace("_", " "), []))
     u = x["uses"] or [{"k": k, "t": t} for k, t in uses]
@@ -834,6 +906,7 @@ def _stage_out(x: dict[str, Any]) -> dict[str, Any]:
         out["approval_id"] = x["approval_id"]
     if x.get("gate"):
         g = x["gate"]
+        g["brief"] = gate_brief(g.get("measured"), g.get("threshold"))
         out["gate"] = g
         out["detail"] += [["gate", f"{g['gate_id']} {'pass' if g['passed'] else 'FAIL'}" + (f" [{g['failure_code']}]" if g["failure_code"] else "")],
                           ["deciding sensor", f"{g['deciding']}" + (f" ({g['sensor_kind']})" if g["sensor_kind"] else "")], ["measured", _short(g["measured"])],
@@ -846,7 +919,8 @@ def reduce(events: list[dict[str, Any]], gate_verdicts: list[dict[str, Any]] | N
     """The Plan panel's view of one run (see the module docstring for what is read and the example).
 
     Returns ``{"version", "task", "status", "graph_version", "versions": [{version, reason, n_steps, accepted, issues,
-    source, stamp}], "steps": [step], "last_seq", "n_gate_verdicts", "ignored", "unattached", "final"}``; a step is
+    source, stamp}], "steps": [step], "last_seq", "now", "counts", "n_gate_verdicts", "ignored", "unattached", "final"}``
+    (``now`` / ``counts``: :func:`harness_summary`; a stage's ``gate`` carries ``brief``: :func:`gate_brief`); a step is
     ``{id, tool, label, sub, inputs, depends_on, gate, recovery, preconditions, in_versions, dropped, planned, status,
     uses, detail, attempts: [attempt]}``; an attempt ``{n, status, why, retry: {after, why, changed}, failure,
     failure_code, feedback, call_id, stamp, uses, gates, stages: [stage]}``; a stage ``{key, status, label, sub, uses:
@@ -932,8 +1006,9 @@ def reduce(events: list[dict[str, Any]], gate_verdicts: list[dict[str, Any]] | N
                       "preconditions": s.get("preconditions", []), "in_versions": s["in_versions"], "dropped": dropped,
                       "planned": s["planned"], "status": status, "uses": _union([a["uses"] for a in atts]) or default_uses,
                       "detail": [r for r in detail if r is not None], "attempts": atts})  # fmt: skip
+    versions = sorted(b.versions, key=lambda x: x["version"])
     return jsonable({"version": PLAN_VIEW_VERSION, "task": b.task, "status": _view_status(b, steps), "graph_version": b.graph_version,
-            "versions": sorted(b.versions, key=lambda x: x["version"]), "steps": steps, "last_seq": b.last_seq,
+            "versions": versions, "steps": steps, "last_seq": b.last_seq, **harness_summary(steps, versions),
             "n_gate_verdicts": len(gates), "ignored": b.ignored, "unattached": b.unattached,
             "final": None if b.final is None else {"status": b.final.get("status"), "success": b.final.get("success"),
                                                     "summary": b.final.get("summary"), "stop_reason": b.final.get("stop_reason")}})  # fmt: skip

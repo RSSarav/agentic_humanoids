@@ -42,6 +42,7 @@
       <button id="btn-reinit" class="hidden" title="run the read-only robot checks again (network, head camera, joints + IMU, hands, perception models, controller status)">Re-init</button>
       <button id="btn-approval" class="approval-toggle hidden" title="approval mode: a motion waits for Approve / Reject before it goes to the robot (the only blocking step)">Approval: ON</button>
       <button id="btn-simgate" class="approval-toggle hidden" title="advisory MuJoCo sim check of each planned motion (next runs; ~1-2 min per step): its result is shown on the approval card, it never blocks">Sim check: OFF</button>
+      <button id="btn-layout" class="hidden" title="one-screen layout (chat | scene + head cameras over the Plan view; the other panels below) or the page layout; ?layout=dash|page in the URL">Layout: one screen</button>
       <button id="btn-stop" class="danger hidden" title="kill this run's job (only that job)">Stop run</button>
       <button id="btn-play" title="pause / play the replay">pause</button>
       <label>speed <select id="speed"></select></label>
@@ -76,9 +77,19 @@
     </section>
 
     <section id="side-col">
+      <div class="panel hidden" id="scenecam-panel">
+        <!-- the sim's third-person camera (sim hosts profile only: ui/scene_camera.py); a real robot page never shows it -->
+        <h2>Scene camera (sim) <span class="muted small">third-person view of the simulated robot and the box, live</span></h2>
+        <img id="scenecam-img" alt="sim scene camera">
+        <div id="scenecam-info" class="small muted mono"></div>
+      </div>
       <div class="panel hidden" id="headcam-panel">
-        <h2>Robot head camera <span class="muted small">live, all the time (D435i colour)</span></h2>
-        <img id="headcam-img" alt="robot head camera">
+        <h2>Robot head camera <span class="muted small">live, all the time (D435i colour); the newest detections drawn on it</span></h2>
+        <div class="headcam-wrap">
+          <img id="headcam-img" alt="robot head camera">
+          <canvas id="headcam-overlay" class="headcam-overlay" aria-hidden="true"></canvas>
+        </div>
+        <div id="headcam-det" class="small mono headcam-det hidden" title="the newest perception call of the run (its picture is in the chat)"></div>
         <div id="headcam-info" class="small muted mono"></div>
       </div>
       <div class="panel" id="sim3d-panel">

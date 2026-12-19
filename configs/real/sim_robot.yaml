@@ -7,12 +7,12 @@ scene_camera:
   hz: 12.0                 # render rate (its own process; the physics loop only shares qpos)
   jpeg_quality: 80
   fovy_deg: 45.0           # vertical field of view
-  height_m: 1.75           # camera height above the floor (fixed)
-  lookat_z_m: 0.55         # height of the point looked at
-  side_deg: -60.0          # camera this far off the robot-to-box line (negative: the robot's right side)
-  distance_base_m: 2.3     # horizontal camera distance = base + per_sep * robot-box separation, clipped to [min, max]
-  distance_per_sep: 0.8
-  distance_min_m: 2.0
+  height_m: 1.45           # camera height above the floor (fixed)
+  lookat_z_m: 0.5         # height of the point looked at
+  side_deg: -55.0          # camera this far off the robot-to-box line (negative: the robot's right side)
+  distance_base_m: 1.9     # horizontal camera distance = base + per_sep * robot-box separation, clipped to [min, max]
+  distance_per_sep: 0.6
+  distance_min_m: 1.8
   distance_max_m: 5.5
   box_weight: 0.4          # focus = pelvis + box_weight * (box - pelvis)
   max_sep_m: 6.0           # a focus body farther than this from the pelvis is not framed (pelvis only)

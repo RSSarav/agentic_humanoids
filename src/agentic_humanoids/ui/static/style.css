@@ -189,6 +189,14 @@ table.nums td { padding: 1px 0; word-break: break-word; }
 .quick-actions button.quick { font-size: 12px; }
 .chat-sep { align-self: stretch; text-align: center; font-size: 11px; color: var(--muted); border-top: 1px dashed var(--line); padding-top: 4px; }
 #headcam-img { width: 100%; border-radius: 6px; background: #111; min-height: 120px; }
+#scenecam-img { width: 100%; border-radius: 6px; background: #111; min-height: 120px; display: block; }
+/* the newest perception call's boxes drawn over the live head camera (they fade: the robot moves, the frame changes) */
+.headcam-wrap { position: relative; }
+.headcam-wrap #headcam-img { display: block; }
+.headcam-overlay { position: absolute; left: 0; top: 0; width: 100%; height: 100%; pointer-events: none; transition: opacity .8s; }
+.headcam-overlay.faded { opacity: 0; }
+.headcam-det { margin-top: 4px; padding: 3px 8px; border-radius: 6px; background: #e0f2fe; color: #075985; }
+.headcam-det.failed { background: var(--fail-bg); color: var(--fail); }
 .log-links a { margin-right: 6px; }
 .output-tail { background: #fff; border: 1px solid var(--line); border-radius: 6px; padding: 6px; }
 
@@ -294,3 +302,51 @@ table.nums td { padding: 1px 0; word-break: break-word; }
 .llm-picker { display: inline-flex; gap: 4px; align-items: center; margin-left: 6px; }
 .llm-picker select, .llm-picker input { font: inherit; font-size: 12px; padding: 1px 3px; }
 .llm-picker button { font-size: 12px; }
+
+/* Plan panel: what the harness is doing now (step, attempt, stage, elapsed) and its counters (explore moves, retries,
+   replans, gate verdicts); the current step's column is outlined and kept in view while the run is live */
+#plan-panel .pv-now { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 6px; padding: 5px 9px; border-radius: 7px;
+  background: var(--pv-runbg); color: var(--pv-ink); font-size: 13px; }
+#plan-panel .pv-now.s-pending { background: var(--pv-pendbg); }
+#plan-panel .pv-now.s-ok { background: var(--pv-okbg); } #plan-panel .pv-now.s-fail { background: var(--pv-failbg); }
+#plan-panel .pv-now.s-warn { background: var(--pv-warnbg); }
+#plan-panel .pv-now b { font-size: 11px; letter-spacing: .06em; color: var(--pv-run); }
+#plan-panel .pv-now .pv-nstep { font-weight: 700; }
+#plan-panel .pv-now .pv-since { font-variant-numeric: tabular-nums; color: var(--pv-mute); }
+#plan-panel .pv-cnt { display: flex; gap: 5px; flex-wrap: wrap; margin-left: auto; }
+#plan-panel .pv-cnt span { font-size: 11.5px; padding: 1px 7px; border-radius: 9px; background: var(--pv-panel); border: 1px solid var(--pv-line); }
+#plan-panel .pv-cnt .bad { color: var(--pv-fail); border-color: var(--pv-fail); }
+#plan-panel .pv-col.cur > .pv-card.pv-step { box-shadow: 0 0 0 3px var(--pv-run); }
+
+/* One-screen layout (body.dash; app.js applyLayout): chat on the left, the scene and head cameras side by side over
+   the Plan view, everything inside one 16:9 screen (the chat scrolls inside its column); the other panels follow below */
+body.dash main { grid-template-columns: minmax(0, 30fr) minmax(0, 40fr) minmax(0, 30fr); gap: 10px; padding: 10px;
+  grid-template-rows: calc((100vh - var(--hdr, 64px) - 30px) * 0.53) calc((100vh - var(--hdr, 64px) - 30px) * 0.47) auto;
+  grid-template-areas: "chat scene head" "chat plan plan"; }
+body.dash #chat-col { grid-area: chat; display: flex; flex-direction: column; min-height: 0; }
+body.dash #chat { flex: 1 1 auto; overflow-y: auto; min-height: 0; padding-right: 4px; }
+body.dash #chat-col .composer { position: static; margin-top: 8px; padding: 6px 8px; }
+body.dash #chat-col .composer textarea { min-height: 0; }
+body.dash #scenecam-panel { grid-area: scene; } body.dash #headcam-panel { grid-area: head; }
+body.dash #scenecam-panel, body.dash #headcam-panel { margin: 0; padding: 8px; display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
+body.dash #scenecam-panel h2, body.dash #headcam-panel h2 { margin-bottom: 4px; }
+body.dash #scenecam-img { flex: 1 1 auto; min-height: 0; height: 100%; object-fit: contain; background: #0b1220; }
+body.dash .headcam-wrap { flex: 1 1 auto; min-height: 0; display: flex; justify-content: center; background: #0b1220; border-radius: 6px; }
+body.dash .headcam-wrap #headcam-img { max-height: 100%; width: auto; max-width: 100%; object-fit: contain; min-height: 0; }
+body.dash .headcam-overlay { left: 50%; transform: translateX(-50%); }
+body.dash #plan-wrap { grid-area: plan; padding: 0; min-height: 0; display: flex; }
+body.dash #plan-wrap.hidden { display: flex !important; }
+body.dash #plan-panel { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; padding: 8px 10px; }
+body.dash #plan-panel.hidden { display: flex !important; }
+body.dash #plan-panel .pv-body { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; margin-top: 4px; }
+body.dash #plan-panel .pv-row { flex: 1 1 auto; max-height: none; min-height: 0; }
+body.dash #plan-panel .pv-col { width: 215px; }
+body.dash #plan-panel .pv-arrow { width: 22px; }
+body.dash #plan-panel .pv-legend, body.dash #plan-panel .pv-comp { margin-bottom: 4px; }
+body.dash #plan-panel .pv-det { max-height: 90px; margin-top: 4px; padding-top: 4px; }
+body.dash #plan-panel .pv-det.none { display: none; }
+body.dash #plan-panel .pv-empty { color: var(--pv-mute); font-size: 13px; padding: 10px 2px; }
+/* the side column's other panels (3D view, Isaac camera, verdict, top-down scene) fill the rows below the screen */
+body.dash #side-col { display: contents; }
+body.dash #side-col > .panel { margin-bottom: 0; align-self: start; }
+body.dash .jump-latest { right: auto; left: 15%; }

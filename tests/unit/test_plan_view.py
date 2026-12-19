@@ -196,6 +196,26 @@ def test_replan_version_2(demo):
     assert not pinch["dropped"] and pinch["in_versions"] == [2] and _step(demo, "end")["depends_on"] == ["pinch"]
 
 
+def test_harness_now_line_counters_and_gate_brief(demo):
+    # the finished demo: the newest stage is the rejected approval of pinch; one explore move, one retry each for find /
+    # reach, one replan (v2), every gate verdict counted; each gate on a stage carries its measured-vs-threshold line
+    assert demo["now"]["step"] == "pinch" and demo["now"]["stage"] == "approval" and demo["now"]["status"] == "fail"
+    c = demo["counts"]
+    assert (c["explore"], c["retries"], c["replans"], c["refused"]) == (1, 2, 1, 0)
+    assert c["gates_pass"] + c["gates_fail"] == sum(len(a["gates"]) for s in demo["steps"] for a in s["attempts"]) and c["gates_fail"] >= 2
+    ver = _step(demo, "reach")["attempts"][0]["stages"][-1]
+    assert ver["gate"]["brief"] == "error_m 0.061 vs pass_m 0.02"
+    assert _step(demo, "find")["attempts"][0]["stages"][0]["gate"]["brief"] == "score 0.2 vs min_confidence 0.35"
+
+
+def test_harness_now_follows_the_running_stage():
+    ev, gates = build_demo()
+    cut = next(i for i, e in enumerate(ev) if e["kind"] == "plan_stage" and e["stage"] == "explore" and e["status"] == "running")
+    v = reduce(ev[: cut + 1], [g for g in gates if g["stamp"] < ev[cut]["t_wall"]])
+    assert v["now"]["step"] == "find" and v["now"]["stage"] == "explore move" and v["now"]["status"] == "running"
+    assert v["now"]["attempt"] == 2 and v["now"]["since"] == ev[cut]["t_wall"] and v["counts"]["explore"] == 1
+
+
 def test_pending_approval_and_running_stage_stay_open():
     ev, gates = build_demo()
     cut = next(i for i, e in enumerate(ev) if e["kind"] == "approval_result" and e["approval_id"] == "a2")
