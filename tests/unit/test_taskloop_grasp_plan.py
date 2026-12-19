@@ -120,3 +120,19 @@ def test_squeeze_targets_from_measured_contact(hm, cfg):
     p = plan_grasp(_box(), hm, cfg)
     out = squeeze_targets(p, {3: 600, 4: 50}, [0, 0, 0, 0, 200, 0])
     assert out[3] == 600 - p.squeeze_registers[3] and out[4] == 0 and out[0] == 0  # clamped at 0, others kept
+
+
+def test_demo_box_feasible_for_assumed_mass_at_measured_grip(hm, cfg):
+    """Perception cannot weigh: the demo box is planned for assumed_mass_kg, and the measured squeeze table at
+    squeeze_closure must cover it; FORCE_SET then caps the squeeze at what that mass needs."""
+    p = plan_grasp(_box(), hm, cfg)
+    need = cfg.assumed_mass_kg * 9.81 * cfg.safety_factor / (2 * cfg.friction_assumed)
+    assert p.feasible and abs(p.checks["squeeze_needed_n"] - round(need, 2)) < 0.01
+    assert cfg.grip_n() >= need and p.grip_force_n == pytest.approx(p.force_set_registers[0] / cfg.force_register_per_n, abs=1e-3)
+
+
+def test_lower_squeeze_closure_refuses_on_force(hm):
+    """At squeeze 0.12 the rig measured 4.99 N (min over frictions / solvers) < 5.89 N needed for 0.3 kg."""
+    c = GraspPlanConfig.from_yaml().model_copy(update={"squeeze_closure": 0.12})
+    p = plan_grasp(_box(), hm, c)
+    assert not p.feasible and "squeeze" in p.reason
