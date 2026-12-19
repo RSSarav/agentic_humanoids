@@ -97,20 +97,24 @@ def _solve(ch: Any, Q: np.ndarray, p: np.ndarray, R: np.ndarray, lo: np.ndarray,
 
 def arm_pose_ik(q0: Any, hand: str, tip: Any, p_tgt: Any, R_tgt: Any, *, starts: list[Any] | None = None,
                 prefer: Any | None = None, joint_margin_rad: float = 0.05, w_rot: float = 0.3, iters: int = 150,
-                n_random: int = 32, pos_tol_m: float = 0.005, rot_tol_deg: float = 10.0, seed: int = 0) -> PoseIK:  # fmt: skip
+                n_random: int = 32, pos_tol_m: float = 0.005, rot_tol_deg: float = 10.0, seed: int = 0,
+                waist_yaw_max_rad: float = 0.0) -> PoseIK:  # fmt: skip
     """Arm joints of ``hand`` that put the wrist-frame point ``tip`` at ``p_tgt`` with the wrist rotation ``R_tgt``
     (pelvis frame); the other joints are those of ``q0`` (29). ``starts``: arm poses to start from (29-vectors; default
     ``q0``), plus ``n_random`` seeded random arm poses inside the limits. ``prefer`` (29; default ``q0``): among the
     converged solutions the closest to it in joint space is returned. ``w_rot`` weighs 1 rad against 1 m.
+    ``waist_yaw_max_rad`` > 0 also frees the waist yaw, within that much of ``q0``'s (the torso turns toward the grasp).
 
     Example: see the module docstring.
     """
     from agentic_humanoids.motiongen.ik.arm_chain import ArmChain
 
-    ch = ArmChain(hand, np.asarray(tip, float))
+    q0 = np.asarray(q0, float).reshape(29)
+    ch = ArmChain(hand, np.asarray(tip, float), free_waist_yaw=waist_yaw_max_rad > 0)
     idx = ch.free_idx
     lo, hi = ch.lower + joint_margin_rad, ch.upper - joint_margin_rad
-    q0 = np.asarray(q0, float).reshape(29)
+    if waist_yaw_max_rad > 0:  # the waist is the last free variable
+        lo[-1], hi[-1] = max(lo[-1], q0[idx[-1]] - waist_yaw_max_rad), min(hi[-1], q0[idx[-1]] + waist_yaw_max_rad)
     p, R = np.asarray(p_tgt, float).reshape(3), np.asarray(R_tgt, float).reshape(3, 3)
     S = [np.asarray(s, float).reshape(29)[idx] for s in (starts if starts else [q0])]
     if n_random > 0:
