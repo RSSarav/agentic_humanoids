@@ -325,20 +325,19 @@ table.nums td { padding: 1px 0; word-break: break-word; }
 body.dash main { grid-template-columns: minmax(0, 57fr) minmax(0, 43fr); gap: 8px; padding: 8px;
   grid-template-rows: repeat(10, calc((100vh - var(--hdr, 64px) - 16px - 72px) / 10)); grid-auto-rows: auto; }
 body.dash #sim3d-panel { display: none !important; }
-body.dash #chat-col { grid-column: 1; grid-row: 1 / 7; display: flex; flex-direction: column; min-height: 0; }
+body.dash #chat-col { grid-column: 1; grid-row: 1 / 7; min-width: 0; display: flex; flex-direction: column; min-height: 0; }
 body.dash #chat { flex: 1 1 auto; overflow-y: auto; min-height: 0; padding-right: 4px; }
 body.dash #chat-col .composer { position: static; margin-top: 8px; padding: 6px 8px; }
 body.dash #chat-col .composer textarea { min-height: 0; }
 body.dash #scenecam-panel { grid-column: 2; grid-row: 1 / 6; } body.dash #headcam-panel { grid-column: 2; grid-row: 6 / 11; }
-body.dash #scenecam-panel, body.dash #headcam-panel { margin: 0; padding: 8px; display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
+body.dash #scenecam-panel, body.dash #headcam-panel { min-width: 0; margin: 0; padding: 8px; display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
 body.dash #scenecam-panel h2, body.dash #headcam-panel h2 { margin-bottom: 4px; }
-body.dash #scenecam-img { flex: 1 1 auto; min-height: 0; height: 100%; object-fit: contain; background: #0b1220; }
-body.dash .headcam-wrap { flex: 1 1 auto; min-height: 0; display: flex; justify-content: center; background: #0b1220; border-radius: 6px; }
-body.dash .headcam-wrap #headcam-img { max-height: 100%; width: auto; max-width: 100%; object-fit: contain; min-height: 0; }
-body.dash .headcam-overlay { left: 50%; transform: translateX(-50%); }
-body.dash #plan-wrap { grid-column: 1; grid-row: 7 / 11; padding: 0; min-height: 0; display: flex; }
+body.dash #scenecam-img { flex: 1 1 0; min-height: 0; width: 100%; object-fit: contain; background: #0b1220; }
+body.dash .headcam-wrap { flex: 1 1 0; min-height: 0; overflow: hidden; background: #0b1220; border-radius: 6px; }
+body.dash .headcam-wrap #headcam-img { position: absolute; inset: 0; width: 100%; height: 100%; min-height: 0; object-fit: contain; }
+body.dash #plan-wrap { grid-column: 1; grid-row: 7 / 11; padding: 0; min-height: 0; min-width: 0; display: flex; overflow: hidden; }
 body.dash #plan-wrap.hidden { display: flex !important; }
-body.dash #plan-panel { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; padding: 8px 10px; }
+body.dash #plan-panel { flex: 1 1 auto; min-height: 0; min-width: 0; overflow: hidden; display: flex; flex-direction: column; padding: 8px 10px; }
 body.dash #plan-panel.hidden { display: flex !important; }
 body.dash #plan-panel .pv-body { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; margin-top: 4px; }
 body.dash #plan-panel .pv-row { flex: 1 1 auto; max-height: none; min-height: 0; }
@@ -355,3 +354,8 @@ body.dash .jump-latest { right: auto; left: 15%; }
 .scenecam-note { margin-top: 3px; color: #b42318; font-size: 12px; }
 body.dash #chat-col h2 { margin-bottom: 4px; }
 body.dash #chat-sub { display: none; }
+body.dash #plan-panel .pv-versions { flex-wrap: nowrap; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+body.dash #plan-panel .pv-ver { overflow: hidden; text-overflow: ellipsis; max-width: 32%; }
+body.dash #plan-panel .pv-now { flex-wrap: nowrap; overflow: hidden; }
+body.dash #plan-panel .pv-now > span:nth-of-type(2) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+body.dash #plan-panel .pv-cnt { flex: none; }

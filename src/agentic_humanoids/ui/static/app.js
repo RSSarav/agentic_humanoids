@@ -1246,10 +1246,13 @@ if (typeof document !== "undefined") (function page() {
     const cv = $("headcam-overlay"), cam = $("headcam-img");
     if (!m || !cv || !cam) return;
     const draw = (iw, ih) => {
-      cv.width = cam.clientWidth; cv.height = cam.clientHeight;
-      cv.style.width = cam.clientWidth + "px"; cv.style.height = cam.clientHeight + "px";
-      const g = cv.getContext("2d"), s = cv.width / iw;
-      g.clearRect(0, 0, cv.width, cv.height);
+      // the overlay covers the image element; the picture inside it is letterboxed (object-fit: contain)
+      const W = cam.clientWidth, H = cam.clientHeight, s = Math.min(W / iw, H / ih), ox = (W - iw * s) / 2, oy = (H - ih * s) / 2;
+      cv.width = W; cv.height = H; cv.style.width = W + "px"; cv.style.height = H + "px";
+      cv.style.left = cam.offsetLeft + "px"; cv.style.top = cam.offsetTop + "px";
+      const g = cv.getContext("2d");
+      g.clearRect(0, 0, W, H);
+      g.save(); g.translate(ox, oy);
       g.lineWidth = 3; g.font = "bold 14px sans-serif"; g.textBaseline = "bottom";
       for (const op of overlayOps(m, { mask: false }, s)) {
         g.strokeStyle = op.color; g.fillStyle = op.color;
@@ -1260,6 +1263,7 @@ if (typeof document !== "undefined") (function page() {
           g.fillStyle = op.color; g.fillText(op.label, op.x + 4, Math.max(18, op.y) - 2);
         } else if (op.op === "dot") { g.beginPath(); g.arc(op.x, op.y, 5, 0, 2 * Math.PI); g.fill(); }
       }
+      g.restore();
       cv.classList.remove("faded");
       clearTimeout(S.detFade); S.detFade = setTimeout(() => cv.classList.add("faded"), 8000);
     };
