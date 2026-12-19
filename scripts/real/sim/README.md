@@ -24,6 +24,7 @@ scripts/real/sim/sim_ui.sh down
 | `run_real_sim.sh` | installed as the sim robot's `run_real.sh`: the same prompt and Ctrl-C soft stop as `scripts/real/robot/run_real.sh`, running the x86 `g1_deploy_onnx_ref` on `lo` (WALK=1: zmq_manager) |
 | `local_ssh.sh` | `AH_ROBOT_SSH` of the profile: the robot link's commands run on this computer (`bash -c`), with the sim interpreter as the robot's `python3` |
 | `sim_shots.py` | headless-Chromium screenshots of the UI (click Init, type a command), each paired with a MuJoCo render of the same moment; `--video x.mp4` records the page at real time |
+| `scene_camera.py` | the UI's "Scene camera (sim)": a tracking three-quarter view of the robot and the box (focus between pelvis and box, camera `side_deg` off the robot-to-box line at a fixed height, first-order lag in sim time; turning in place does not swing it). `sim_robot.py --scene-cam-port 45106` renders it in its OWN process (960x540 @ 12 Hz, `configs/real/sim_robot.yaml` `scene_camera`) and serves it with the rs_stream protocol (JPEG, empty depth); `python scripts/real/sim/scene_camera.py --scene <scene.xml> --out x.png [--set side_deg=45]` previews the framing offline |
 | `record_video.py` | the MuJoCo side of a run as an mp4 (third-person view beside the head camera, marks overlaid) from `sim_robot.py --record` |
 
 The scene (`python -m agentic_humanoids.sim.sim_robot_scene`, cached under `assets/sim_robot/<hash>/`) is SONIC's
@@ -57,4 +58,8 @@ deploy was the reference that stood):
 The UI's `claude_cli` backend needs a Claude CLI that knows `--output-format`: `sim_ui.sh` puts `AH_SIM_CLAUDE_DIR`
 (default `~/.local/claude-code/node_modules/.bin`) first on the UI's PATH when it holds one.
 
-Ports (127.0.0.1): UI 8202, deploy ZMQ 45756, head camera 45105, hands 46010 (left) / 46011 (right).
+Ports (127.0.0.1): UI 8202, deploy ZMQ 45756, head camera 45105, scene camera 45106, hands 46010 (left) / 46011 (right).
+
+Measured on the Legion (RTX 5060 laptop, sim on 4 pinned cores): with the scene camera (960x540 @ 12 Hz) and the
+head camera (640x480 @ 15 Hz) each in its own render process, the sim runs at rtf 1.00 (standing on the gantry and
+under the policy, see below); the UI measures 12.0 fps scene / 15.0 fps head.

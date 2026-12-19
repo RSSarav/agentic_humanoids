@@ -18,6 +18,9 @@ against this process; only the hosts profile differs (``configs/real/hosts.sim.e
   copy of the physics state in a separate RENDER PROCESS (measured: as a thread, MuJoCo rendering + JPEG / PNG
   encoding under the GIL stalled the 200 Hz physics loop enough that the robot fell ~1 s after the gantry let go; with
   the camera at 1 Hz, or in its own process, it stands).
+* **Scene camera** (``--scene-cam-port``, the UI's "Scene camera (sim)" panel): a tracking three-quarter view of the
+  robot and the box (``scene_camera.py``, ``configs/real/sim_robot.yaml``), rendered in a second render process and
+  served with the same protocol (JPEG, empty depth); measured rtf 1.00 with it (``README.md``).
 * **Standing hold**: until the deploy's first ``rt/lowcmd`` (and whenever it stops for ``--cmd-timeout-s``) the joints
   hold the standing pose with gear_sonic's ``MOTOR_KP`` / ``MOTOR_KD`` (the robot is never left limp, its torso would
   fold over the waist limits and the deploy's INIT ramp cannot lift it back).
