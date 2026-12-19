@@ -55,18 +55,25 @@ pick:                         # pick with a planned grasp (tools grasp_plan / gr
     reach: {right: [0.40, -0.15], left: [0.40, 0.15]}
   stance_tol_m: 0.10          # C1 for a pick: grasp point within this planar distance of stance_rb
   probe_reach: true           # grasp_plan: the motion generator's R7 feasibility of a ground_reach to the grasp HEIGHT from
-                              # the stance above, before any walk (a grasp below the measured reach = ask / report early)
+                              # the stance above, with the wrist pose of the grasp planned for the object AT that stance,
+                              # before any walk (a grasp outside the measured reach = a plain failure early, Claude
+                              # changes the plan)
   face_turn_deg: 15.0         # walk to an object: turn in place to face it first when its bearing is larger
   max_walk_legs: 4            # walk to an object: at most this many motions in one call (one turn + legs of
                               # walk.max_distance_m), each after a fresh locate
   finger_names: [little, ring, middle, index, thumb, thumb_rotation]   # Inspire order of hand_force_n / hand_angles
+  finger_aliases: {pinky: little, thumb_bend: thumb, thumb_rot: thumb_rotation}   # the grasp planner's finger names
+                              # (taskloop/grasp_plan.py REGISTER_NAMES) -> finger_names
+  squeeze_settle_s: 0.5       # planned grasp: wait after the squeeze command (sent after the driver's contact stop)
+                              # before C3 / C4 read the forces; the grasp rig ran >= 0.3 s (sim/grasp_rig.py)
   require_expected_contacts: true   # C3: every finger the grasp plan expects in contact must be loaded (else thumb + 1)
   lift_min_rise_m: 0.05       # C5 visual: the re-located object centre rose at least this above its pre-grasp height
   lift_max_palm_dist_m: 0.15  # C5 visual: and it is at most this far from the FK palm point (it rose with the hand)
   lift_sustain_reads: 3       # C5 force: this many reads ...
   lift_sustain_interval_s: 0.3   # ... this far apart must all keep gates.lift_force_n on gates.lift_min_fingers
-  retry_lower_m: 0.01         # R12 change of a pick retry after a C3 / C4 miss: grasp point this much lower per retry
-                              # (+ a new DreamControl seed); never a looser threshold
+  retry_lower_m: 0.01         # R12 change of a pick retry after a C3 / C4 miss: grasp point this much lower per retry,
+                              # never below the plan's own minimum grasp height (its hand would touch the support),
+                              # + a new DreamControl seed; never a looser threshold
   back_off_on_miss: true      # C3 / C4 / C5 fail: open the hand (card) and stand up empty (DreamControl rise) before
                               # the recovery edge re-locates
   ground_reach_text: "crouch down and reach the {obj} on the floor with the {hand} hand, {grasp} grasp"
@@ -80,6 +87,8 @@ safety:                       # what ends a run besides success and the user's S
                               # needed again) and goes on when it is planner_idle (the robot stands); always | never
   max_executor_errors: 3      # motions in a row that could not be sent at all (controller not in walk mode, copy
                               # failed, robot tool missing) = a controller fault -> the run ends
+  max_step_errors: 3          # steps in a row that raised an exception (one = a failed step for Claude, STEP_ERROR) =
+                              # a broken component -> the run ends as `error`
 
 robot_io:                     # a real run's robot I/O (taskloop.wiring); dry runs use none of it
   lowstate: stream            # stream: scripts/real/robot/lowstate_stream.py over the run's ssh link (read-only, ~25 Hz;

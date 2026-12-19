@@ -10,6 +10,16 @@ Action → jaw opening (``InspireHand.set_width``, 0 = closed, 1 = open): ``open
 through the contact stop). The result notes the measured opening, the fingers that stopped on contact and the peak
 forces; C3 / C4 / C8 are then decided by the loop from the force readings (tactile gates), not from this note.
 
+A PLANNED grasp (``taskloop.grasp_plan``) is closed the way the grasp rig measured it (``sim.grasp_rig`` close mode
+``driver_squeeze``; the contact stop alone leaves the fingers at about 1-3 N and the thumb below the C3 threshold):
+
+1. before the reach, ``open`` with ``HandCommand.registers`` = the plan's pre-shape (the opening whose hand clears the
+   box and the floor on the way in), instead of fully open;
+2. ``grasp`` with ``squeeze_registers``: the jaw close with the driver's contact stop, then FORCE_SET =
+   ``force_set_registers`` and ANGLE_SET = :func:`squeeze_after_contact` (every finger that stopped on the object goes
+   ``squeeze_registers`` further closed than where it MET it: anchored on the measured contact, not on the perceived
+   width), then ``squeeze_settle_s`` before the result is read. C3 / C4 are read by the loop after this squeeze.
+
 Example (fake Modbus hands, approval answered by a file; no robot):
     >>> import asyncio, tempfile, threading
     >>> from pathlib import Path
@@ -22,6 +32,17 @@ Example (fake Modbus hands, approval answered by a file; no robot):
     >>> r = asyncio.run(act.approve_and_act(HandCommand(hand="right", action="grasp"), "grasp the bottle"))
     >>> r.approved, r.completed, r.stop, "contact on fingers [2, 3, 4]" in r.note
     (True, True, 'none', True)
+
+The planned close on the same fake hand: contact stop at 300 / 300 / 440, then the squeeze (120 further on the fingers,
+96 on the thumb) under the plan's force set:
+    >>> fake = FakeModbus(block={2: 300, 3: 300, 4: 440})
+    >>> act = InspireHandActuator(g, transport_factory=lambda side, addr: fake, squeeze_settle_s=0.0)
+    >>> threading.Timer(0.05, lambda: write_answer(run, "a1", "approved")).start()
+    >>> cmd = HandCommand(hand="right", action="grasp", squeeze_registers=[120, 120, 120, 120, 96, 0], force_set_registers=[601] * 6)
+    >>> r = asyncio.run(act.approve_and_act(cmd, "grasp the box")); "squeezed to [0, 0, 180, 180, 344, 0]" in r.note
+    True
+    >>> fake.writes[-2:]
+    [(1498, [601, 601, 601, 601, 601, 601]), (1486, [0, 0, 180, 180, 344, 0])]
 """
 
 from __future__ import annotations
@@ -33,7 +54,7 @@ from typing import Any, Callable
 
 from agentic_humanoids.taskloop.interfaces import ExecutionResult, HandCommand
 
-__all__ = ["InspireHandActuator", "jaw_target", "finger_targets", "gripper_cfg", "hand_tcp_address"]
+__all__ = ["InspireHandActuator", "jaw_target", "finger_targets", "squeeze_after_contact", "gripper_cfg", "hand_tcp_address"]
 
 log = logging.getLogger(__name__)
 
@@ -72,6 +93,24 @@ def finger_targets(cmd: HandCommand, cfg: dict[str, Any]) -> list[int] | None:
         if name in INSPIRE_ORDER:
             a[INSPIRE_ORDER.index(name)] = int(max(0, min(1000, int(v))))
     return a
+
+
+def squeeze_after_contact(sent: list[int], contact: dict[int, int], squeeze: list[int]) -> list[int]:
+    """The squeeze command after the driver's contact stop: every finger that stopped on the object (``contact``:
+    register index -> the angle it was held at, ``InspireHand.contact``) goes ``squeeze[i]`` registers further closed
+    than where it met the object; every other finger keeps its command ``sent``. Clipped to [0, 1000]. The same rule
+    as the grasp track's ``grasp_plan.squeeze_targets`` (one formula, measured in ``sim.grasp_rig``).
+
+    Example:
+        >>> squeeze_after_contact([0, 0, 0, 0, 200, 0], {2: 610, 3: 620, 4: 820}, [120, 120, 120, 120, 96, 0])
+        [0, 0, 490, 500, 724, 0]
+        >>> squeeze_after_contact([0, 0, 0, 0, 200, 0], {}, [120] * 6)       # nothing was met: nothing to squeeze
+        [0, 0, 0, 0, 200, 0]
+    """
+    out = [int(v) for v in sent]
+    for i, a in contact.items():
+        out[int(i)] = int(min(1000, max(0, int(a) - int(squeeze[int(i)]))))
+    return out
 
 
 def gripper_cfg(hosts: dict[str, str] | None = None) -> dict[str, Any]:
@@ -128,13 +167,16 @@ class InspireHandActuator:
         transport_factory: ``(side, addr) -> transport`` (default ``real.gripper.ModbusTCP(ip, port, unit)``); tests pass
             ``FakeModbus``.
         timeout_s: the jaw's settle timeout (default the driver's ``timeout_s``).
+        squeeze_settle_s: wait after the squeeze command of a planned grasp before the result is read
+            (``configs/taskloop_loop.yaml`` ``pick.squeeze_settle_s``).
 
     Example: see the module docstring.
     """
 
     def __init__(self, approval: Any, hosts: dict[str, str] | None = None, *,
-                 transport_factory: Callable[[str, dict[str, Any]], Any] | None = None, timeout_s: float | None = None) -> None:  # fmt: skip
-        self.approval, self.cfg, self.timeout_s = approval, gripper_cfg(hosts), timeout_s
+                 transport_factory: Callable[[str, dict[str, Any]], Any] | None = None, timeout_s: float | None = None,
+                 squeeze_settle_s: float = 0.5) -> None:  # fmt: skip
+        self.approval, self.cfg, self.timeout_s, self.squeeze_settle_s = approval, gripper_cfg(hosts), timeout_s, float(squeeze_settle_s)
         if transport_factory is None:
             from agentic_humanoids.real.gripper import ModbusTCP
 
@@ -152,19 +194,32 @@ class InspireHandActuator:
         hand = InspireHand(self.transport_factory(cmd.hand, addr), self.cfg)
         t0 = time.monotonic()
         hand.configure()
-        per_finger = finger_targets(cmd, self.cfg)
-        if per_finger is None:
-            sent = hand.set_width(width)
-        else:  # a planned grasp: per-finger targets, same contact stop as set_width (InspireHand watches ``_target``)
-            from agentic_humanoids.real.gripper import width_of
+        from agentic_humanoids.real.gripper import width_of
 
-            hand.transport.write(hand.r["angle_set"], per_finger)
-            hand._target, hand._closing, hand.contact, hand.peak_force = list(per_finger), False, {}, [0] * 6
-            sent, width = per_finger, width_of(per_finger, self.cfg)
+        closing = cmd.action in ("grasp", "close")
+        squeeze = cmd.squeeze_registers if closing else None
+        preshape = [int(max(0, min(1000, int(v)))) for v in cmd.registers] if cmd.registers and not closing else None
+        per_finger = None if squeeze else finger_targets(cmd, self.cfg)
+        if preshape is not None or per_finger is not None:  # explicit registers: a pre-shape, or per-finger close targets
+            a = preshape if preshape is not None else per_finger
+            hand.transport.write(hand.r["angle_set"], a)  # same contact stop as set_width (InspireHand watches ``_target``)
+            hand._target, hand._closing, hand.contact, hand.peak_force = list(a), False, {}, [0] * 6
+            sent, width = list(a), width_of(a, self.cfg)
+        else:
+            sent = hand.set_width(width)
         measured, secs = hand.wait(width, self.timeout_s)
+        out: dict[str, Any] = {"contact_angles": {int(k): int(v) for k, v in hand.contact.items()}}
+        if squeeze:  # the measured close of a planned grasp (module docstring, 2): squeeze from where the fingers met it
+            sq = squeeze_after_contact(list(hand._target or sent), hand.contact, squeeze)
+            if cmd.force_set_registers:
+                hand.transport.write(hand.r["force_set"], [int(v) for v in cmd.force_set_registers])
+            hand.transport.write(hand.r["angle_set"], sq)
+            time.sleep(self.squeeze_settle_s)
+            out.update(squeeze_sent=sq, force_set=cmd.force_set_registers, forces_after_contact_stop=list(hand.peak_force))
+            measured = hand.width()
         return {"hand": cmd.hand, "ip": addr.get("ip"), "target": width, "sent": sent, "measured": round(float(measured), 3),
                 "seconds": secs, "contact": sorted(hand.contact), "peak_force": list(hand.peak_force),
-                "forces": hand.forces(), "angles": hand.angles(), "total_s": round(time.monotonic() - t0, 2)}  # fmt: skip
+                "forces": hand.forces(), "angles": hand.angles(), "total_s": round(time.monotonic() - t0, 2), **out}  # fmt: skip
 
     async def approve_and_act(self, cmd: HandCommand, summary: str) -> ExecutionResult:
         """Card (always shown), then the jaw command; never raises (a hand that does not answer = ``stop="error"``).
@@ -180,6 +235,11 @@ class InspireHandActuator:
                    "action": cmd.action, "grasp_type": cmd.grasp_type, "jaw opening": f"{width:.2f} (0 closed, 1 open)",
                    "planned finger targets": cmd.close_targets,
                    "execution": "Modbus command to the Inspire hand after Approve"}  # fmt: skip
+        if cmd.registers and cmd.action in ("open", "release"):
+            details["pre-shape registers"] = list(cmd.registers)
+        if cmd.squeeze_registers and cmd.action in ("grasp", "close"):
+            details["close"] = (f"jaw close with the contact stop, then squeeze {list(cmd.squeeze_registers)} registers past each "
+                                f"contact at force set {list(cmd.force_set_registers) if cmd.force_set_registers else 'unchanged'}")  # fmt: skip
         ok, note = await self.approval.ask_async("hand", cmd.model_dump(mode="json"), summary, details, always=True)
         if not ok:
             return ExecutionResult(motion_id=mid, approved=False, stop="rejected", note=note)
@@ -192,6 +252,8 @@ class InspireHandActuator:
                                    note=f"hand {cmd.hand} ({addr.get('ip')}) did not answer: {e}"[:500])  # fmt: skip
         self.log.append({"cmd": cmd.model_dump(mode="json"), **r})
         contact = f"; contact on fingers {r['contact']}" if r["contact"] else ""
+        if "squeeze_sent" in r:
+            contact += f"; squeezed to {r['squeeze_sent']}" + (f" at force set {r['force_set'][0]}" if r.get("force_set") else "")
         return ExecutionResult(motion_id=mid, approved=True, streamed=True, completed=True, duration_s=r["total_s"],
-                               note=(f"{cmd.hand} hand {cmd.action}: opening {r['measured']:.2f} (target {width:.2f}) after "
+                               note=(f"{cmd.hand} hand {cmd.action}: opening {r['measured']:.2f} (target {r['target']:.2f}) after "
                                      f"{r['seconds']} s{contact}; peak forces {r['peak_force']}")[:500])  # fmt: skip

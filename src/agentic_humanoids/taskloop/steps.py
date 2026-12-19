@@ -54,6 +54,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import math
 import tempfile
 import time
@@ -72,6 +73,8 @@ from agentic_humanoids.taskloop.interfaces import (GATES, DCMotionSpec, Executio
                                                    verify_palm)  # fmt: skip
 from agentic_humanoids.taskloop.loop_config import LoopConfig
 from agentic_humanoids.taskloop.loop_events import LoopEvents
+
+log = logging.getLogger(__name__)
 
 __all__ = ["Steps", "StepResult", "Deps", "pregrasp_point", "suggest_walk", "default_grasp_planner", "pick_stance", "plan_numbers"]
 
@@ -219,6 +222,30 @@ def plan_numbers(plan: Any) -> dict[str, Any]:
             "expected_contacts": list(g("expected_contacts") or [])}  # fmt: skip
 
 
+def palm_goal_rb(plan: Any, grasp_point: Vec3, palm_offset: Vec3 | None) -> Vec3:
+    """Where the Inspire PALM CENTRE is when the plan's hand point (its measured pinch centre) sits on ``grasp_point``:
+    ``grasp_point + R palm_offset - (plan.grasp_point_rb - plan.wrist_pos_rb)`` with ``R`` = the planned wrist
+    orientation (``wrist_rot_rb``, columns = wrist axes in robot_base) and ``palm_offset`` = the palm centre in the
+    wrist frame. C2 measures the palm centre by FK, and a planned grasp puts the PINCH CENTRE (several cm from the palm
+    centre) on the grasp point, so the palm is compared with this point, never with the grasp point itself. A plan
+    without a wrist pose (or no palm offset): the grasp point (the palm centre is the hand point).
+
+    Example (the reach track's side pinch: fingers forward, palm y to the right; pinch centre 5.7 cm from the palm centre):
+        >>> from types import SimpleNamespace as N
+        >>> plan = N(grasp_point_rb=(0.45, -0.12, 0.33), wrist_pos_rb=(0.2547, -0.0714, 0.358),
+        ...          wrist_rot_rb=[[1.0, 0.0, 0.0], [0.0, -1.0, 0.0], [0.0, 0.0, -1.0]])
+        >>> g = palm_goal_rb(plan, (0.45, -0.12, 0.33), (0.1611, 0.012296, 0.000368)); [round(x, 4) for x in g]
+        [0.4158, -0.0837, 0.3576]
+        >>> round(math.dist(g, (0.45, -0.12, 0.33)), 3), palm_goal_rb(N(), (0.4, 0.0, 0.3), None)
+        (0.057, (0.4, 0.0, 0.3))
+    """
+    R, wp, gp = getattr(plan, "wrist_rot_rb", None), getattr(plan, "wrist_pos_rb", None), getattr(plan, "grasp_point_rb", None)
+    if R is None or wp is None or gp is None or palm_offset is None:
+        return grasp_point
+    rp = [sum(float(R[i][j]) * float(palm_offset[j]) for j in range(3)) for i in range(3)]
+    return tuple(float(grasp_point[i]) + rp[i] - (float(gp[i]) - float(wp[i])) for i in range(3))  # type: ignore[return-value]
+
+
 def pick_stance(aim_rb: Vec3, stance_for: str, hand: str, lcfg: LoopConfig) -> tuple[bool, tuple[float, float], float, tuple[float, float]]:
     """C1 for a pick: is the grasp point ``aim_rb`` within ``pick.stance_tol_m`` (planar) of where the reach kind
     ``stance_for`` needs it for ``hand`` (``pick.stance_rb``)? Returns ``(ok, (x, y) wanted, distance, walk (dx, dy))``.
@@ -288,6 +315,7 @@ class Steps:
         self.last_motion_text = ""
         self.strategy = 1  # the strategy the verdicts belong to (gate log); the loop bumps it at a strategy reset
         self.exec_errors = 0  # motions in a row the executor could not send (safety.max_executor_errors)
+        self._palm_offsets: dict[str, Vec3] | None = None  # hand -> palm centre in its wrist frame (lazy)
         self._f = _Flow()
 
     def new_strategy(self, guard: RetryGuard, strategy: int) -> None:
@@ -1039,6 +1067,19 @@ class Steps:
         return res
 
     # ------------------------------------------------------------------ pick: grasp plan, ground reach, rise
+    def _palm_offset(self, hand: str) -> Vec3 | None:
+        """The Inspire palm centre in the hand's wrist frame (the offset the state reader's FK palm uses), or None when
+        the hand model cannot be read (C2 then compares with the grasp point itself)."""
+        if self._palm_offsets is None:
+            try:
+                from agentic_humanoids.taskloop.perceive.kinematics import palm_offsets
+
+                self._palm_offsets = dict(palm_offsets())
+            except Exception as e:  # noqa: BLE001
+                log.warning("no palm offsets (%s): C2 of a planned grasp compares the palm with the grasp point", e)
+                self._palm_offsets = {}
+        return self._palm_offsets.get(hand)
+
     def _planner(self) -> Callable[..., Any]:
         if self._grasp_planner is None:
             self._grasp_planner = default_grasp_planner()
@@ -1046,34 +1087,68 @@ class Steps:
 
     @staticmethod
     def _plan_spec_fields(plan: Any, state: Any = None) -> dict[str, Any]:
-        """The ``DCMotionSpec`` fields the reach track added for a planned grasp (``palm_yaw_rad``, ``approach``) and
-        for a rise (``start_q_mj`` = the MEASURED joints), only those this build's spec has (backward compatible)."""
+        """The ``DCMotionSpec`` fields the reach track added for a planned grasp (``palm_yaw_rad``, ``approach_yaw_rad``,
+        ``approach``, ``wrist_rot_rb`` = the planned wrist orientation, ``grasp_tip_m`` = the hand point that goes to
+        the grasp point, in the wrist frame: ``wrist_rot_rb^T (grasp_point_rb - wrist_pos_rb)``, the plan's measured
+        pinch centre; without it the generator would put the PALM CENTRE on the grasp point) and for a rise
+        (``start_q_mj`` = the MEASURED joints); only those this build's spec has (backward compatible). The same
+        fields as the reach track's ``motion.ground.ground_spec_fields``.
+
+        Example (no plan, no state: nothing to add):
+            >>> Steps._plan_spec_fields(None)
+            {}
+        """
         f = DCMotionSpec.model_fields
         out: dict[str, Any] = {}
         if plan is not None and "palm_yaw_rad" in f and getattr(plan, "palm_yaw_rad", None) is not None:
             out["palm_yaw_rad"] = float(plan.palm_yaw_rad)
+        if plan is not None and "approach_yaw_rad" in f and getattr(plan, "approach_yaw_rad", None) is not None:
+            out["approach_yaw_rad"] = float(plan.approach_yaw_rad)
         if plan is not None and "approach" in f and getattr(plan, "approach", None) in ("top", "side"):
             out["approach"] = str(plan.approach)
+        R, wp, gp = (getattr(plan, k2, None) for k2 in ("wrist_rot_rb", "wrist_pos_rb", "grasp_point_rb"))
+        if R is not None and "wrist_rot_rb" in f:
+            out["wrist_rot_rb"] = tuple(tuple(float(v) for v in row) for row in R)
+        if R is not None and wp is not None and gp is not None and "grasp_tip_m" in f:
+            d = [float(gp[i]) - float(wp[i]) for i in range(3)]
+            out["grasp_tip_m"] = tuple(round(sum(float(R[i][j]) * d[i] for i in range(3)), 5) for j in range(3))  # R^T d
         if state is not None and "start_q_mj" in f and getattr(state, "q", None) is not None:
             out["start_q_mj"] = tuple(float(x) for x in state.q)
         return out
 
-    async def _reach_probe(self, cid: str | None, tool: str, phrase: str, plan: Any) -> tuple[list[str] | None, Vec3 | None]:
+    def _plan_at_stance(self, plan: Any, t: TargetObs, st: tuple[float, float], hand: str) -> Any | None:
+        """The grasp plan of the same object as it will be seen from the pick stance: the object moved (in
+        robot_base) so that its grasp point sits on ``st``, planned again for ``hand``. Its wrist orientation and
+        hand point are what the ground reach will be asked for there (the plan from the far view has the yaw of the far
+        view). None when that plan is infeasible or the planner fails (the caller then probes with the far plan)."""
+        gp = tuple(plan.grasp_point_rb)
+        moved = t.model_copy(update={"point_rb": (t.point_rb[0] + st[0] - gp[0], t.point_rb[1] + st[1] - gp[1], t.point_rb[2])})
+        try:
+            p2 = self._planner()(moved, hand=hand)
+        except Exception:  # noqa: BLE001 - a probe only: the far plan is used instead
+            return None
+        return p2 if getattr(p2, "feasible", False) and str(getattr(p2, "hand", "")) == hand else None
+
+    async def _reach_probe(self, cid: str | None, tool: str, phrase: str, plan: Any,
+                           t: TargetObs | None = None) -> tuple[list[str] | None, Vec3 | None]:  # fmt: skip
         """R7 before walking: would a ``ground_reach`` of the planned grasp HEIGHT with the planned hand be feasible
         once the robot stands at the pick stance (``pick.stance_rb.ground_reach[hand]``)? The motion generator's own
-        feasibility check (the reach track's MEASURED limits) on a probe spec at the stance; nothing is generated or
-        moved. Returns ``(reasons, probe point)``: ``[]`` feasible, None not checked (no generator / no such motion
-        kind in this build / no stance for the hand)."""
+        feasibility check (the reach track's MEASURED limits) on a probe spec at the stance, with the wrist
+        orientation / hand point of the grasp planned for the object AT that stance (:meth:`_plan_at_stance`, when
+        ``t`` is given); nothing is generated or moved. Returns ``(reasons, probe point)``: ``[]`` feasible, None not
+        checked (no generator / no such motion kind in this build / no stance for the hand)."""
         hand = str(getattr(plan, "hand", "") or "")
         st = self.lcfg.pick.stance_rb.get("ground_reach", {}).get(hand)
         if self.d.generator is None or st is None:
             return None, None
         gz = float(tuple(plan.grasp_point_rb)[2])
         probe: Vec3 = (float(st[0]), float(st[1]), gz)
+        at = self._plan_at_stance(plan, t, st, hand) if t is not None else None  # the grasp as it will be planned there
+        src = at if at is not None else plan
         try:
             spec = DCMotionSpec(text=self.lcfg.pick.ground_reach_text.format(obj=phrase, hand=hand, grasp=plan.grasp_type),
                                 kind="ground_reach", target_rb=probe, hand=hand, grasp_type=plan.grasp_type,  # type: ignore[arg-type]
-                                standoff_m=getattr(plan, "standoff_m", None), **self._plan_spec_fields(plan))  # fmt: skip
+                                standoff_m=getattr(src, "standoff_m", None), **self._plan_spec_fields(src))  # fmt: skip
         except ValidationError:
             self.ev.stage(cid, tool, "plan", "skipped", "ground_reach is not a motion kind of this build: reach not checked",
                           "reach check (R7)")  # fmt: skip
@@ -1123,7 +1198,7 @@ class Steps:
                 f"{nums['palm_yaw_deg']} deg, aperture {nums['aperture_needed_m']} of {nums['aperture_max_m']} m, contacts "
                 f"{', '.join(nums['expected_contacts']) or '-'}")  # fmt: skip
         if probe:
-            reasons, at = await self._reach_probe(cid, tool, phrase, plan)
+            reasons, at = await self._reach_probe(cid, tool, phrase, plan, t)
             if reasons:
                 meas["probe_rb"] = [round(x, 3) for x in at] if at else None
                 note = "; ".join(reasons)
@@ -1325,10 +1400,18 @@ class Steps:
         h = (t.extents_m or (0.0, 0.0, 0.0))[2]
         floor_z = t.point_rb[2] - h / 2.0
 
-        def lowered(p: Vec3) -> Vec3:
-            return (p[0], p[1], max(p[2] - lower, floor_z)) if lower else p
+        def lowered(p: Vec3, pl: Any = plan) -> Vec3:
+            """R12 change of a retry: lower, but never below the plan's own minimum grasp height (its hand would be in
+            the floor / table: ``checks.grasp_z_min_m`` = support + clearance + how far the hand reaches below its
+            pinch centre), nor below the box bottom."""
+            if not lower:
+                return p
+            zmin = (getattr(pl, "checks", None) or {}).get("grasp_z_min_m")
+            lo = max(floor_z, float(zmin)) if zmin is not None else floor_z
+            return (p[0], p[1], max(p[2] - lower, min(lo, p[2])))
 
         target = lowered(tuple(plan.grasp_point_rb))  # type: ignore[arg-type]
+        lowered_m = float(tuple(plan.grasp_point_rb)[2]) - target[2]
         upd = self._plan_spec_fields(plan)
         text = self.lcfg.pick.ground_reach_text.format(obj=phrase, hand=hand, grasp=plan.grasp_type)
         try:
@@ -1343,8 +1426,26 @@ class Steps:
         dec = self.guard.check(node.id, gate_id, spec.fingerprint())
         if not dec.allowed:
             return self._guard_refusal(cid, node.id, gate_id, dec.reason)
-        self.tried.setdefault(node.id, []).append(f"ground_reach {hand} -> {_p(target)}" + (f" (lowered {lower * 100:.0f} cm, seed {n})" if n else ""))
+        at_min = ", the plan's minimum grasp height" if lowered_m < lower - 1e-6 else ""
+        self.tried.setdefault(node.id, []).append(f"ground_reach {hand} -> {_p(target)}" + (f" (lowered {lowered_m * 100:.1f} cm{at_min}, seed {n})" if n else ""))
         self.pick_ref[k] = t
+        pre = getattr(plan, "preshape_registers", None)
+        if pre and len(pre) == 6 and self.d.hands is not None:  # the opening the plan checked against the box and its support
+            reg = [int(v) for v in pre]
+            self.ev.stage(cid, "ground_reach", "grasp", "running", f"pre-shape the {hand} hand for the planned {plan.grasp_type} grasp before "
+                          f"the reach: finger registers {reg} (0 closed .. 1000 open)", "hand pre-shape")  # fmt: skip
+            hres = await self.d.hands.approve_and_act(HandCommand(hand=hand, action="open", grasp_type=plan.grasp_type, registers=reg),  # type: ignore[arg-type]
+                                                      f"pre-shape the {hand} Inspire hand for the {plan.grasp_type} grasp of '{phrase}'")  # fmt: skip
+            if hres.stop == "rejected":
+                return StepResult(ok=False, text=f"the user rejected the {hand} hand's pre-shape", stop="rejected", motions=n_up)
+            if not hres.completed:
+                g = self._verdict(cid, "motion_done", node.id, False, code="HAND_FAILED", source="inspire_hand", note=hres.note or hres.stop)
+                self.ev.stage(cid, "ground_reach", "grasp", "failed", f"pre-shape failed: {hres.note or hres.stop}", "hand pre-shape")
+                return self._fail(g, f"the {hand} hand did not pre-shape ({hres.stop}): no reach with a hand in an unknown shape",
+                                  hres.note or hres.stop, "retry, or the other hand", motions=n_up)  # fmt: skip
+            self.holding[hand] = False
+            n_up += 1
+            self.ev.stage(cid, "ground_reach", "grasp", "ok", f"{hand} hand pre-shaped: {hres.note or reg}"[:300], "hand pre-shape")
         summary = f"ground reach: crouch, {hand} hand open to the {plan.grasp_type} grasp of '{phrase}' at {_p(target)}"
         fail, motion, res = await self._run_motion(cid, "ground_reach", node.id, gate_id, spec, summary)
         self.last_spec[node.id] = spec
@@ -1356,18 +1457,22 @@ class Steps:
             return fail
         planner = self._planner()
 
+        palm_off = self._palm_offset(hand)
+
         def goal_of(r: TargetObs) -> tuple[Vec3, Vec3]:
-            """The grasp re-planned on the re-perceived object (same hand), else the old grasp point moved with it."""
+            """``(grasp point, palm goal)`` of the grasp re-planned on the re-perceived object (same hand), else the
+            old grasp point moved with it. The palm goal is where the FK palm centre must be when the plan's hand
+            point (its pinch centre) is on the grasp point (:func:`palm_goal_rb`)."""
             try:
-                p2 = planner(r)
+                p2 = planner(r, hand=hand)
             except Exception:  # noqa: BLE001
                 p2 = None
             if p2 is not None and getattr(p2, "feasible", False) and str(p2.hand) == hand:
-                gp = lowered(tuple(p2.grasp_point_rb))  # type: ignore[arg-type]
+                gp, src = lowered(tuple(p2.grasp_point_rb), p2), p2  # type: ignore[arg-type]
             else:
                 d = tuple(a - b for a, b in zip(r.point_rb, t.point_rb))
-                gp = tuple(a + b for a, b in zip(target, d))  # type: ignore[assignment]
-            return gp, gp
+                gp, src = tuple(a + b for a, b in zip(target, d)), plan  # type: ignore[assignment]
+            return gp, palm_goal_rb(src, gp, palm_off)
 
         self.reach[hand] = _Reach(spec, motion, phrase, 0.0, goal_of)  # type: ignore[arg-type]
         r = await self._correct_loop(cid, "ground_reach", node.id, hand, None)
@@ -1522,9 +1627,16 @@ class Steps:
         plan = self.grasp.get(_k(phrase)) if phrase and cmd.action in ("grasp", "close") else None
         if plan is not None and str(getattr(plan, "hand", "")) != cmd.hand:
             plan = None  # the plan is for the other hand: a plain jaw command, and the plan's contacts are not expected
+        al = self.lcfg.pick.finger_aliases
         if plan is not None:
-            ct = {str(k2): int(v) for k2, v in (getattr(plan, "close_targets", None) or {}).items()}
-            cmd = cmd.model_copy(update={"close_targets": ct or None, "grasp_type": cmd.grasp_type or plan.grasp_type})
+            ct = {al.get(str(k2), str(k2)): int(v) for k2, v in (getattr(plan, "close_targets", None) or {}).items()}
+            upd: dict[str, Any] = {"close_targets": ct or None, "grasp_type": cmd.grasp_type or plan.grasp_type}
+            sq, fs = getattr(plan, "squeeze_registers", None), getattr(plan, "force_set_registers", None)
+            if sq and len(sq) == 6:  # the measured close: contact stop, then the squeeze from where the fingers met the box
+                upd["squeeze_registers"] = [int(v) for v in sq]
+                if fs and len(fs) == 6:
+                    upd["force_set_registers"] = [int(v) for v in fs]
+            cmd = cmd.model_copy(update=upd)
         fp = hashlib.sha1(json.dumps([cmd.model_dump(mode="json"), last.spec.fingerprint() if last else None], sort_keys=True).encode()).hexdigest()[:12]
         dec = self.guard.check(node.id, gate_id, fp)  # R12: an identical grasp after a failed one is refused
         if not dec.allowed:
@@ -1539,9 +1651,10 @@ class Steps:
             g = self._verdict(cid, "motion_done", node.id, False, code="HAND_FAILED", source="inspire_hand", note=res.note or res.stop)
             self.guard.record(node.id, gate_id, fp, False, "HAND_FAILED")
             return self._fail(g, f"hand action did not complete ({res.stop})", res.note or res.stop)
-        done = f"{cmd.action} {cmd.hand} done" + (f" (planned {cmd.grasp_type} grasp, finger targets {cmd.close_targets})" if plan is not None else "")
+        how = ("contact stop, then a squeeze from the measured contact" if cmd.squeeze_registers else f"finger targets {cmd.close_targets}")
+        done = f"{cmd.action} {cmd.hand} done" + (f" (planned {cmd.grasp_type} grasp: {how})" if plan is not None else "")
         if plan is not None and gate_id in ("C3_contact", "C4_closure"):
-            expected = [str(x) for x in (getattr(plan, "expected_contacts", None) or [])]
+            expected = [al.get(str(x), str(x)) for x in (getattr(plan, "expected_contacts", None) or [])]
             r = await self.eval_gate(cid, "hand", node, "C3_contact", phrase, res, done, hand=cmd.hand, expected=expected)
             if r.ok and gate_id == "C4_closure":
                 r = await self.eval_gate(cid, "hand", node, "C4_closure", phrase, res, r.text, hand=cmd.hand, close_targets=cmd.close_targets)

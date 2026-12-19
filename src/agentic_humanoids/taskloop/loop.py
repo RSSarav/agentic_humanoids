@@ -78,6 +78,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -99,6 +100,8 @@ from agentic_humanoids.taskloop.loop_events import LoopEvents
 from agentic_humanoids.taskloop.steps import Steps, StepResult
 
 __all__ = ["TaskLoop", "LoopDeps", "LoopOutcome", "run_task"]
+
+log = logging.getLogger(__name__)
 
 Status = Literal["done", "rejected", "safety_stop", "strategy_cap", "error"]
 #: node states counted as finished for ``done``
@@ -178,6 +181,7 @@ class TaskLoop:
         self.branch: list[tuple[str, str]] = []  # recovery branches being run: (branch node, the node whose failure led to it)
         self.recovery_used: dict[tuple[str, str], int] = {}
         self.invalid = self.plan_rejections = self.questions = self.turn = self.s_turns = self.replans = 0
+        self.step_errors = 0  # steps in a row that RAISED (safety.max_step_errors: a broken component, not a task failure)
         self.strategy = 1
         self.reflections: list[str] = []
         self.prints: set[str] = set()  # execution fingerprints of this strategy's accepted plans
@@ -686,7 +690,22 @@ class TaskLoop:
             g = self.steps._verdict(cid, node.gate or "motion_done", node.id, False, code="PRECONDITION_UNMET", note=bad, source="task_loop_state")
             res = self.steps._fail(g, bad, bad, "run (or re-run, through a recovery edge) the node that makes it true, then this one")
         else:
-            res = await getattr(self.steps, node.tool)(cid, node, args)
+            try:
+                res = await getattr(self.steps, node.tool)(cid, node, args)
+                self.step_errors = 0
+            except NotImplementedError:
+                raise
+            except Exception as e:  # noqa: BLE001 - a step that crashed is a failed step for Claude, not the end of the task
+                log.exception("step %s (%s) raised", node.id, node.tool)
+                self.step_errors += 1
+                why = f"{type(e).__name__}: {e}"[:300]
+                g = self.steps._verdict(cid, node.gate or "motion_done", node.id, False, code="STEP_ERROR", note=why, source="task_loop")
+                res = self.steps._fail(g, f"{node.tool} raised {why}", "an internal error in this step (traceback in the run log)",
+                                       "call it again (a fresh look / new numbers), or reach the same goal another way")  # fmt: skip
+                if self.step_errors >= self.lcfg.safety.max_step_errors:
+                    self.ev.tool_result(cid, self.turn, node.tool, False, res.text, "STEP_ERROR")
+                    return self._finish("error", f"{self.step_errors} steps in a row raised (safety.max_step_errors): a component is "
+                                        f"broken; last: {node.tool} {why}")  # fmt: skip
         code = res.failure.failure_code if res.failure else None
         self.ev.tool_result(cid, self.turn, node.tool, res.ok, res.text, code, rejected=res.stop == "rejected",
                             data={"gate": res.gate.gate_id if res.gate else None, "skipped": res.skipped} if res.gate else None)  # fmt: skip
