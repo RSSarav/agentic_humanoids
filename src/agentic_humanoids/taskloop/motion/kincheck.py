@@ -47,7 +47,8 @@ def kinematic_contacts(model: Any, q: np.ndarray, root_pos: np.ndarray, root_qua
     """Replay ``q`` (T, J joints named ``joint_names``), ``root_pos`` (T, 3), ``root_quat`` (T, 4 wxyz) kinematically in
     ``model`` (a ``mujoco.MjModel``; changed in place when ``all_pairs``: use a fresh copy) and report the penetrating
     contacts per class (``floor`` / ``self`` / ``objects``): ``frames`` (count), ``first_frame``, ``max_penetration_m``
-    (rounded to 1e-4), ``bodies`` / ``pairs``. ``park``: free-joint name or id -> qpos (7) for world objects to move away;
+    (rounded to 1e-4), ``bodies`` / ``pairs`` and ``detail`` (per body or pair, deepest first: ``max_penetration_m``,
+    ``first_frame``, ``last_frame``, ``frames``). ``park``: free-joint name or id -> qpos (7) for world objects to move away;
     ``extra_qpos``: joint name -> value (e.g. Inspire fingers open). Example: see the module docstring.
     """
     import mujoco
@@ -65,6 +66,7 @@ def kinematic_contacts(model: Any, q: np.ndarray, root_pos: np.ndarray, root_qua
         model.exclude_signature[:] = 0  # world-world: never a candidate pair
     out: dict[str, Any] = {k: {"frames": 0, "first_frame": None, "max_penetration_m": 0.0, "bodies": set(), "pairs": set()}
                            for k in ("floor", "self", "objects")}  # fmt: skip
+    detail: dict[tuple[str, Any], list[Any]] = {}  # (class, key) -> [max depth, first frame, last frame, frames]
     baseline: set[tuple[str, str]] = set()
     for t in range(len(q)):
         mujoco.mj_resetData(model, d)
@@ -107,6 +109,10 @@ def kinematic_contacts(model: Any, q: np.ndarray, root_pos: np.ndarray, root_qua
             o["bodies" if cls == "floor" else "pairs"].add(key)
             o["max_penetration_m"] = max(o["max_penetration_m"], float(-c.dist))
             hit[cls] = 1.0
+            e = detail.setdefault((cls, key), [0.0, t, t, 0])
+            e[0] = max(e[0], float(-c.dist))
+            e[3] += int(e[2] != t or e[3] == 0)
+            e[2] = t
         for cls in hit:
             out[cls]["frames"] += 1
             if out[cls]["first_frame"] is None:
@@ -115,6 +121,11 @@ def kinematic_contacts(model: Any, q: np.ndarray, root_pos: np.ndarray, root_qua
         o["max_penetration_m"] = round(o["max_penetration_m"], 4)
         o["bodies"] = sorted(o["bodies"])
         o["pairs"] = sorted(list(p) for p in o["pairs"])
+    for cls in ("floor", "self", "objects"):
+        rows = [(k, e) for (c, k), e in detail.items() if c == cls]
+        out[cls]["detail"] = [{"key": list(k) if isinstance(k, tuple) else k, "max_penetration_m": round(e[0], 4),
+                               "first_frame": e[1], "last_frame": e[2], "frames": e[3]}
+                              for k, e in sorted(rows, key=lambda r: -r[1][0])]  # fmt: skip
     out["frames"] = len(q)
     out["baseline_self_pairs"] = sorted(list(p) for p in baseline)
     return out
