@@ -7,7 +7,8 @@ approach_margin_m: 0.002      # the pre-shaped hand must pass this far from the 
 squeeze_closure: 0.18         # squeeze command = the angle each finger MET the box (driver contact stop) - this closure
                               # (180 registers on the fingers, 144 on the thumb bend): grip_n() from squeeze_force_n
 min_width_m: 0.045            # MEASURED limit: in the grasp rig 4.0 cm boxes were pushed 1.0-1.4 cm and not pinched
-                              # (7 of 8 trials, both contact solvers) although the geometry checks pass; 4.5-6.0 cm held
+                              # (7 of 8, plan registers written directly); with the driver + squeeze close elliptic held
+                              # 8 of 8 but pushed the box 0.8-1.9 cm, pyramidal 1 of 8 (sim/README.md): kept
 support_clearance_m: 0.008    # lowest hand point stays this far above the floor / table under the box
 min_pad_overlap_m: 0.02       # pads must cover at least this much of the box face height
 min_contacts: 2               # thumb + >= 1 finger (the C3 gate's rule)

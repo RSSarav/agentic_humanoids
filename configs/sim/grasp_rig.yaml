@@ -30,4 +30,5 @@ montage:
   - {size: 0.055, mu: 0.6, mass: 0.15, cone: elliptic, impratio: 10.0}    # the demo box, planned side pinch
   - {size: 0.055, mu: 0.6, mass: 0.15}                                    # same, SONIC's stock solver (pyramidal, 1)
   - {size: 0.055, mu: 0.6, mass: 0.15, cone: elliptic, impratio: 10.0, approach: top}   # the top grasp (refused)
-  - {size: 0.055, mu: 0.3, mass: 0.3, cone: elliptic, impratio: 10.0}     # heavy + slippery: below the planning friction
+  - {size: 0.055, mu: 0.6, mass: 0.3}                                     # 0.3 kg, SONIC's stock solver: slides out
+  - {size: 0.055, mu: 0.6, mass: 0.3, cone: elliptic, impratio: 10.0}     # 0.3 kg, elliptic / 10: held
