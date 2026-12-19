@@ -32,7 +32,8 @@ async def main() -> None:
     ap.add_argument("--seeds", type=int, nargs="+", default=[0])
     ap.add_argument("--approach", default="top", choices=["top", "side"])
     ap.add_argument("--yaw", type=float, default=0.0, help="palm yaw (rad)")
-    ap.add_argument("--uncapped-ik", type=float, default=0.35, help="also plan with this IK correction cap (measurement only)")
+    ap.add_argument("--uncapped-ik", type=float, default=0.35,
+                    help="MEASUREMENT ONLY: also plan + export with this IK correction cap, to show what the 0.10 m cap refuses")
     ap.add_argument("--out", default=None, help="output dir (default runs/taskloop/ground_reach_measure/<time>)")
     a = ap.parse_args()
 
@@ -107,6 +108,14 @@ async def main() -> None:
                         row["uncapped"] = {k: pu.report.get(k) for k in ("ik_residual_m", "rot_err_deg", "min_com_margin_m", "min_pelvis_z_m",
                                                                          "palm_rb")}  # fmt: skip
                         row["uncapped"]["reasons"] = pu.reasons
+                        exu, fu, _ = await asyncio.to_thread(export_slowed, reach_part(pu), held, "ground_reach", out / "motions_uncapped",
+                                                             f"x{x:.2f}_z{z:.2f}_s{seed}_uncapped", mc, writer="builtin")  # fmt: skip
+                        mu = exu.meta["metrics"]
+                        row["uncapped"].update({"export_ok": exu.checks.ok, "export_messages": exu.checks.messages, "slow_down": fu,
+                                                "peak_joint_speed_rad_s": exu.checks.peak_joint_speed_rad_s,
+                                                "min_body_floor_clearance_m": mu.get("min_body_floor_clearance_m"),
+                                                "min_com_support_margin_m": mu.get("min_com_support_margin_m")})  # fmt: skip
+                        save_npz(pu.motion, out / f"planted_uncapped_x{x:.2f}_z{z:.2f}_s{seed}.npz")
                     mid = f"x{x:.2f}_z{z:.2f}_s{seed}"
                     ex, f, sn = await asyncio.to_thread(export_slowed, reach_part(plan), held, "ground_reach", out / "motions", mid, mc,
                                                         writer="builtin")  # fmt: skip
@@ -125,15 +134,18 @@ async def main() -> None:
     finally:
         await be.close()
         (out / "results.json").write_text(json.dumps(rows, indent=1, default=float))
-    print(f"\n{'x':>5} {'z':>5} {'seed':>4} {'ok':>3} {'ik_res_mm':>9} {'rot':>5} {'com_mm':>6} {'pelv_z':>6} {'speed':>5} {'slow':>4}  reasons")
+    print(f"\n{'x':>5} {'z':>5} {'seed':>4} {'ok':>3} {'ik_res_mm':>9} {'rot':>5} {'com_mm':>6} {'pelv_z':>6} {'speed':>5} {'slow':>4}"
+          f" | uncapped: {'res_mm':>6} {'rot':>4} {'exp':>3}  reasons")
     for r in rows:
         if r.get("stage") == "generate":
             print(f"{r['x']:5.2f} {r['z']:5.2f} {r['seed']:4d}  -- {r['error'][:80]}")
             continue
         why = "; ".join(r["plan_reasons"] + r["export_messages"])[:150]
+        u = r.get("uncapped") or {}
         print(f"{r['x']:5.2f} {r['z']:5.2f} {r['seed']:4d} {'Y' if r['ok'] else 'n':>3} {r['ik_residual_m'] * 1000:9.0f} "
               f"{r['rot_err_deg']:5.0f} {r['min_com_margin_m'] * 1000:6.0f} {r['min_pelvis_z_m']:6.3f} "
-              f"{r['peak_joint_speed_rad_s']:5.2f} {r['slow_down']:4.1f}  {why}")  # fmt: skip
+              f"{r['peak_joint_speed_rad_s']:5.2f} {r['slow_down']:4.1f} | {u.get('ik_residual_m', 0) * 1000:6.0f} "
+              f"{u.get('rot_err_deg', 0):4.0f} {'Y' if u.get('export_ok') else 'n':>3}  {why}")  # fmt: skip
     print(f"\nresults: {out / 'results.json'}")
 
 
