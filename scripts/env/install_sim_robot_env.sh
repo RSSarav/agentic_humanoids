@@ -41,11 +41,11 @@ step_sim_py() {
   "${UV}" pip install --python "${SIM_PY}" "numpy==1.26.4" "scipy==1.15.3" joblib tqdm easydict loguru \
     "mujoco==3.16.0" tyro pin pyyaml pyzmq msgpack msgpack-numpy opencv-python huggingface_hub "imageio[ffmpeg]" \
     "cyclonedds==0.10.2"
-  # unitree_sdk2py from a copy (a non-editable install would write build/ and *.egg-info into the submodule)
-  local tmp; tmp="$(mktemp -d)"
-  cp -r "${SONIC_DIR}/external_dependencies/unitree_sdk2_python" "${tmp}/"
-  "${UV}" pip install --python "${SIM_PY}" "${tmp}/unitree_sdk2_python"
-  rm -rf "${tmp}"
+  # unitree_sdk2py as a path entry (what an editable install does, without writing *.egg-info into the submodule; a
+  # wheel of it misses subpackages: measured "cannot import name 'b2'"); its dependencies are installed above
+  "${UV}" pip uninstall --python "${SIM_PY}" unitree_sdk2py 2>/dev/null || true
+  local site; site="$("${SIM_PY}" -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')"
+  realpath "${SONIC_DIR}/external_dependencies/unitree_sdk2_python" > "${site}/unitree_sdk2py.pth"
   "${SIM_PY}" -c "import mujoco, cyclonedds, unitree_sdk2py, zmq, cv2, yaml; print('sonic_sim ok: mujoco', mujoco.__version__)"
 }
 
@@ -70,12 +70,12 @@ step_toolchain() {
     tar -xzf "${tgz}" -C "${opt}"
     rm -f "${tgz}"
   fi
-  if [[ ! -x "${TOOLCHAIN}/conda/bin/cmake" ]]; then
-    log "conda-forge build dependencies (CUDA ${TENSORRT_CUDA} runtime + headers)"
-    MAMBA_ROOT_PREFIX="${TOOLCHAIN}/mamba" "${mm}" create -y -p "${TOOLCHAIN}/conda" -c conda-forge eigen \
-      msgpack-cxx zeromq cppzmq gtest zlib nlohmann_json "cuda-version=${TENSORRT_CUDA}" cuda-cudart-dev \
-      "cuda-nvcc-dev_linux-64=${TENSORRT_CUDA}" cmake pkg-config
-  fi
+  # msgpack-cxx includes boost/predef (measured: the build fails without libboost-headers)
+  local pkgs=(eigen msgpack-cxx libboost-headers zeromq cppzmq gtest zlib nlohmann_json "cuda-version=${TENSORRT_CUDA}"
+              cuda-cudart-dev "cuda-nvcc-dev_linux-64=${TENSORRT_CUDA}" cmake pkg-config)
+  local verb=create; [[ -d "${TOOLCHAIN}/conda/conda-meta" ]] && verb=install
+  log "conda-forge build dependencies (CUDA ${TENSORRT_CUDA} runtime + headers): micromamba ${verb}"
+  MAMBA_ROOT_PREFIX="${TOOLCHAIN}/mamba" "${mm}" "${verb}" -y -p "${TOOLCHAIN}/conda" -c conda-forge "${pkgs[@]}"
   # the deploy's CMake expects the standard CUDA toolkit layout
   mkdir -p "${TOOLCHAIN}/cuda"
   ln -sfn ../conda/targets/x86_64-linux/include "${TOOLCHAIN}/cuda/include"
@@ -103,7 +103,8 @@ step_deploy() {
   [[ -f "${TOOLCHAIN}/deploy_env.sh" ]] || { log "run the toolchain step first"; exit 1; }
   log "deploy copy ${DEPLOY} (from ${SONIC_DIR}/gear_sonic_deploy)"
   mkdir -p "${DEPLOY}"
-  rsync -a --exclude build --exclude target "${SONIC_DIR}/gear_sonic_deploy/" "${DEPLOY}/"
+  # --ignore-existing: a rerun keeps the copy's patched sources and downloaded models (no full rebuild)
+  rsync -a --ignore-existing --exclude build --exclude target "${SONIC_DIR}/gear_sonic_deploy/" "${DEPLOY}/"
   if [[ ! -s "${DEPLOY}/policy/release/model_decoder.onnx" || ! -s "${DEPLOY}/planner/target_vel/V2/planner_sonic.onnx" ]]; then
     log "SONIC models from Hugging Face (nvidia/GEAR-SONIC: policy/release + planner/target_vel/V2)"
     "${SIM_PY}" "${SONIC_DIR}/download_from_hf.py" --output-dir "${DEPLOY}"
