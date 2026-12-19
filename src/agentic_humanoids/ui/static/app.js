@@ -182,6 +182,33 @@ function stageImageUrl(img) {
   return null;
 }
 
+// The one-screen layout (chat over the Plan view | scene camera over the head camera) on or off: the page's ?layout=dash|page wins,
+// then configs/ui.yaml real.dashboard (on / off / auto = on when the sim's scene camera is there). Only a real page.
+function dashboardOn(param, configured, hasScene, realPage) {
+  if (!realPage) return false;
+  if (param === "dash") return true;
+  if (param === "page") return false;
+  if (configured === "on") return true;
+  if (configured === "off") return false;
+  return !!hasScene;
+}
+
+// What the page calls the robot of a hosts profile (AH_ROBOT_KIND): the sim profile's MuJoCo G1 is the "sim robot",
+// anything else the real one ("real robot"; short: "real G1" / "sim G1").
+function robotWord(kind, short) {
+  const sim = kind === "sim";
+  return short ? (sim ? "sim G1" : "real G1") : (sim ? "sim robot" : "real robot");
+}
+
+// The head-camera line of a perception call: what was located where, or why it was not (sensor_call event).
+function detectionLine(ev) {
+  const v = ev.values || {}, ph = (ev.request && ev.request.phrase) || "";
+  if (ev.status === "failed") return "perception: " + (ev.summary || (ph + " not found"));
+  const p = v.point_rb ? " at (" + v.point_rb.map(x => Number(x).toFixed(2)).join(", ") + ") m robot_base" : "";
+  const c = v.confidence !== undefined && v.confidence !== null ? " · conf " + Number(v.confidence).toFixed(2) : "";
+  return "perception: " + (ph || ev.summary || ev.sensor) + p + c + (ev.backend ? " · " + ev.backend : "");
+}
+
 // ---- sensor calls (sensor_call events; schema ui_events.SensorCall): one renderer for every sensor
 const OVERLAY_KINDS = ["mask", "box", "point", "text"];
 const OVERLAY_PALETTE = ["#f59e0b", "#0891b2", "#be185d", "#4d7c0f", "#7c3aed", "#b45309"];
@@ -284,7 +311,7 @@ function imuTilt(values) {
 
 const Helpers = { forceBars, imuTilt, fmtValue, callParts, callSignature, errorDetails, verdictOf, toCanvas, stateRowAt, yawOfWxyz, deciderLabel,
   perceivedToWorld, skillLabel, instructionOf, toolResultLine, fmtChars, STAGE_ORDER, mergeStage, closeRunningStages, sourceBadge, stageImageUrl,
-  sparkPoints, seriesPlots, overlayOps, sensorValueRows, sensorHeader, OVERLAY_KINDS, generationLine };
+  sparkPoints, seriesPlots, overlayOps, sensorValueRows, sensorHeader, OVERLAY_KINDS, generationLine, dashboardOn, detectionLine, robotWord };
 if (typeof module !== "undefined" && module.exports) module.exports = Helpers;
 
 // ------------------------------------------------------------------------------------------------------- page
@@ -313,16 +340,23 @@ if (typeof document !== "undefined") (function page() {
   // Auto-scroll: while the page is at (or near) the bottom, the chat follows everything that grows it (new cards, stages
   // filling in, pictures loading); scrolling up pauses it and shows "Jump to latest"; scrolling back down resumes it.
   const chatFollow = { on: true };
-  function atBottom() { return window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 150; }
+  // (the one-screen layout scrolls the chat inside its column, the page layout scrolls the window)
+  const dash = () => document.body.classList.contains("dash");
+  function atBottom() {
+    if (dash()) { const c = $("chat"); return c.scrollTop + c.clientHeight >= c.scrollHeight - 150; }
+    return window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 150;
+  }
   function followChat() {
     if (!chatFollow.on) return;
-    requestAnimationFrame(() => window.scrollTo({ top: document.documentElement.scrollHeight }));
+    requestAnimationFrame(() => { if (dash()) $("chat").scrollTop = $("chat").scrollHeight; else window.scrollTo({ top: document.documentElement.scrollHeight }); });
   }
-  window.addEventListener("scroll", () => {
+  function onChatScroll() {
     chatFollow.on = atBottom();
     const b = $("jump-latest");
     if (b) b.classList.toggle("hidden", chatFollow.on);
-  }, { passive: true });
+  }
+  window.addEventListener("scroll", () => { if (!dash()) onChatScroll(); }, { passive: true });
+  if ($("chat")) $("chat").addEventListener("scroll", () => { if (dash()) onChatScroll(); }, { passive: true });
   if (window.ResizeObserver && $("chat")) new ResizeObserver(followChat).observe($("chat"));
   if ($("jump-latest")) $("jump-latest").onclick = () => { chatFollow.on = true; $("jump-latest").classList.add("hidden"); followChat(); };
   function nowServer() { return Date.now() / 1000 + S.clockOffset; }
@@ -1132,12 +1166,12 @@ if (typeof document !== "undefined") (function page() {
       const body = await r.json();
       $("composer-error").textContent = body.message || body.error || ("soft stop failed (" + r.status + ")");
     };
-    b.textContent = "Mode: " + (h.real.dry_run ? "DRY RUN" : "REAL ROBOT");
+    b.textContent = "Mode: " + (h.real.dry_run ? "DRY RUN" : robotWord(S.run && S.run.robot_kind).toUpperCase());
     b.classList.toggle("real", !h.real.dry_run);
     b.disabled = ri.disabled = !!h.busy;
     b.onclick = async () => {
       const to = !h.real.dry_run;
-      if (!to && !confirm("Switch to the REAL ROBOT? The read-only init checks run now (no motion; motion still needs approval).")) return;
+      if (!to && !confirm("Switch to the " + robotWord(S.run && S.run.robot_kind).toUpperCase() + "? The read-only init checks run now (no motion; motion still needs approval).")) return;
       const r = await fetch("/api/mode", { method: "POST", headers: { "Content-Type": "application/json", "X-AH-UI": "1" }, body: JSON.stringify({ dry_run: to }) });
       const body = await r.json();
       if (!r.ok) { $("composer-error").textContent = body.error || ("switch failed (" + r.status + ")"); return; }
@@ -1165,6 +1199,83 @@ if (typeof document !== "undefined") (function page() {
     if (!S.camTimer) S.camTimer = setInterval(async () => {
       try { const r = await (await fetch("/api/run")).json(); if (r.head_camera) $("headcam-info").textContent = info(r.head_camera); } catch (e) { /* retry */ }
     }, 3000);
+  }
+
+  function setupSceneCamera(cam) {  // the sim's third-person camera (sim hosts profile only; ui/scene_camera.py)
+    const p = $("scenecam-panel");
+    if (!cam) { p.classList.add("hidden"); return; }
+    p.classList.remove("hidden");
+    const img = $("scenecam-img");
+    if (!img.src) img.src = "/real/scene.mjpg";
+    img.onerror = () => { setTimeout(() => { img.src = "/real/scene.mjpg?t=" + Date.now(); }, 2000); };
+    const info = c => (c.stale ? "NO LIVE FRAME (" + (c.age_s == null ? "none yet" : "last " + Math.round(c.age_s) + " s ago") + ") · " : "")
+      + (c.source || "") + (c.measured_fps ? " · " + c.measured_fps + " fps" : "") + (c.error ? " · " + c.error : "");
+    $("scenecam-info").textContent = info(cam);
+    if (!S.sceneTimer) S.sceneTimer = setInterval(async () => {
+      try { const r = await (await fetch("/api/run")).json(); if (r.scene_camera) $("scenecam-info").textContent = info(r.scene_camera); } catch (e) { /* retry */ }
+    }, 3000);
+  }
+
+  // the one-screen layout: body.dash (style.css), the Plan view moved into the grid, the header height as --hdr
+  function applyLayout(on) {
+    document.body.classList.toggle("dash", on);
+    const wrap = $("plan-wrap"), main = document.querySelector("main");
+    if (on && wrap.parentNode !== main) main.appendChild(wrap);
+    if (!on && wrap.parentNode === main) main.parentNode.insertBefore(wrap, main);
+    const b = $("btn-layout");
+    if (b) b.textContent = "Layout: " + (on ? "one screen" : "page");
+    const hdr = () => document.documentElement.style.setProperty("--hdr", $("top").offsetHeight + "px");
+    hdr();
+    if (!S.hdrObs && window.ResizeObserver) { S.hdrObs = new ResizeObserver(hdr); S.hdrObs.observe($("top")); }
+    if (window.ahPlan) window.ahPlan.refresh();
+    chatFollow.on = true; followChat();
+  }
+  function setupLayout(run) {
+    const real = !!run.head_camera, b = $("btn-layout");
+    if (!real) return;
+    b.classList.remove("hidden");
+    if (S.layoutSet) return;
+    S.layoutSet = true;
+    const param = new URLSearchParams(location.search).get("layout");
+    applyLayout(dashboardOn(param, run.dashboard, !!run.scene_camera, real));
+    b.onclick = () => applyLayout(!document.body.classList.contains("dash"));
+  }
+
+  // the newest perception call drawn on the live head camera: its boxes / points over the image for a few seconds
+  // (the robot moves: they fade), and one line under it (what was located where, or why not)
+  function showDetection(ev) {
+    const line = $("headcam-det");
+    if (!line || $("headcam-panel").classList.contains("hidden")) return;
+    line.textContent = detectionLine(ev);
+    line.classList.toggle("failed", ev.status === "failed");
+    line.classList.remove("hidden");
+    const m = (ev.media || []).find(x => (x.overlays || []).length);
+    const cv = $("headcam-overlay"), cam = $("headcam-img");
+    if (!m || !cv || !cam) return;
+    const draw = (iw, ih) => {
+      // the overlay covers the image element; the picture inside it is letterboxed (object-fit: contain)
+      const W = cam.clientWidth, H = cam.clientHeight, s = Math.min(W / iw, H / ih), ox = (W - iw * s) / 2, oy = (H - ih * s) / 2;
+      cv.width = W; cv.height = H; cv.style.width = W + "px"; cv.style.height = H + "px";
+      cv.style.left = cam.offsetLeft + "px"; cv.style.top = cam.offsetTop + "px";
+      const g = cv.getContext("2d");
+      g.clearRect(0, 0, W, H);
+      g.save(); g.translate(ox, oy);
+      g.lineWidth = 3; g.font = "bold 14px sans-serif"; g.textBaseline = "bottom";
+      for (const op of overlayOps(m, { mask: false }, s)) {
+        g.strokeStyle = op.color; g.fillStyle = op.color;
+        if (op.op === "rect") {
+          g.strokeRect(op.x, op.y, op.w, op.h);
+          const w = g.measureText(op.label).width + 8;
+          g.fillStyle = "rgba(0,0,0,0.6)"; g.fillRect(op.x, Math.max(0, op.y - 18), w, 18);
+          g.fillStyle = op.color; g.fillText(op.label, op.x + 4, Math.max(18, op.y) - 2);
+        } else if (op.op === "dot") { g.beginPath(); g.arc(op.x, op.y, 5, 0, 2 * Math.PI); g.fill(); }
+      }
+      g.restore();
+      cv.classList.remove("faded");
+      clearTimeout(S.detFade); S.detFade = setTimeout(() => cv.classList.add("faded"), 8000);
+    };
+    if (m.width && m.height) draw(m.width, m.height);
+    else { const im = new Image(); im.onload = () => draw(im.naturalWidth, im.naturalHeight); im.src = stageImageUrl(m); }
   }
 
   function handle(ev) {
@@ -1229,6 +1340,7 @@ if (typeof document !== "undefined") (function page() {
         break;
       case "skill_stage": { const c = stageCardFor(ev); addStage(c, ev); if (c.extra) c.extra.push(ev); break; }
       case "sensor_call": {
+        if (ev.sensor_kind === "rgbd" || (ev.media || []).length) showDetection(ev);
         const n = renderSensorCall(ev);
         if (card && card.sensors) { card.sensors.appendChild(n); card.extra.push(ev); }
         else { const b = el("div", "bubble note sensor-bubble"); b.appendChild(n); addChat(b); }
@@ -1395,6 +1507,8 @@ if (typeof document !== "undefined") (function page() {
     $("mode-badge").classList.toggle("live", S.live);
     if (window.ahPlan) window.ahPlan.setRun(run.run_dir, S.live);
     setupHeadCamera(run.head_camera);
+    setupSceneCamera(run.scene_camera);
+    setupLayout(run);
   }
 
   async function startLive(run) {
@@ -1414,7 +1528,7 @@ if (typeof document !== "undefined") (function page() {
     const j = h.job;
     if (!j) return "";
     const t = (j.t_end || nowServer()) - j.t_start;
-    return (j.gpu === null || j.gpu === undefined ? (h.real ? (h.real.dry_run ? "dry run" : "real G1") : "local") : "GPU " + j.gpu) + " · " + j.run_dir + " · " + j.state + (j.exit_code !== null && j.exit_code !== undefined ? " (exit " + j.exit_code + ")" : "") + " · " + Math.round(t) + " s";
+    return (j.gpu === null || j.gpu === undefined ? (h.real ? (h.real.dry_run ? "dry run" : robotWord(S.run && S.run.robot_kind, true)) : "local") : "GPU " + j.gpu) + " · " + j.run_dir + " · " + j.state + (j.exit_code !== null && j.exit_code !== undefined ? " (exit " + j.exit_code + ")" : "") + " · " + Math.round(t) + " s";
   }
   function showHarness(h) {
     S.harness = h;
@@ -1449,7 +1563,7 @@ if (typeof document !== "undefined") (function page() {
       $("chat-title").textContent = "Chat with the robot";
       $("chat-sub").textContent = "your commands, Claude's plan and reasoning, every sensor it reads and every step, in order";
       $("btn-start").textContent = "Send";
-      $("composer-note").textContent = (h.real.dry_run ? "DRY RUN (no robot): " : "Real G1: ") + "Claude plans from the head camera and the joint state; " +
+      $("composer-note").textContent = (h.real.dry_run ? "DRY RUN (no robot): " : robotWord(S.run && S.run.robot_kind, true).replace(/^./, c => c.toUpperCase()) + ": ") + "Claude plans from the head camera and the joint state; " +
         "each motion: perceive -> DreamControl -> checks" + (h.real.sim_gate ? " -> sim check (advisory)" : "") + " -> approval -> robot (" + h.real.execute + "). Approval mode pauses only before a motion goes to the robot.";
       const qa = $("quick-actions");
       qa.textContent = "";

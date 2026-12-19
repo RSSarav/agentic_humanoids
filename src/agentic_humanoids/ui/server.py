@@ -58,6 +58,8 @@ messages, and the cameras stream as MJPEG from the frames the run video writes. 
 ``GET /real/camera.mjpg`` with a head camera (``--real``): the robot head camera as MJPEG at ``real.camera_fps``,
                           continuously, independent of the run (``real.head_camera``)
 ``GET /real/camera.jpg``  with a head camera: the newest frame as one JPEG (204 when the robot sends none)
+``GET /real/scene.mjpg`` / ``/real/scene.jpg`` with a scene camera (``ui.scene_camera``: the sim hosts profile only): the
+                          sim's third-person view (robot + box) at ``real.scene_camera_fps``, same behaviour as the head camera
 ``POST /api/mode``        real: ``{"dry_run": true|false}`` the header switch (no run may be active); to the robot it
                           starts the read-only init checklist (``real.init_on_switch``; ``real.init_check``)
 ``POST /api/init``        real: run the init checklist again ("Re-init")
@@ -460,12 +462,16 @@ def _nonneg(v: str | None, default: float) -> float | None:
 
 
 def create_app(run_dir: str | Path | None = None, cfg: UIConfig | None = None, *, live: bool = False,
-               harness: Any = None, head_camera: Any = None, perception: Any = None) -> Any:  # fmt: skip
+               harness: Any = None, head_camera: Any = None, perception: Any = None, scene_camera: Any = None,
+               robot_kind: str | None = None) -> Any:  # fmt: skip
     """FastAPI app replaying ``run_dir``, or watching it while an episode writes it (``live=True``), or the chat page
     that starts runs itself (``harness``: a :class:`~agentic_humanoids.ui.harness.Harness`; ``run_dir`` unused). See
     the module docstring for the routes and the WebSocket protocol. ``head_camera`` (``real.head_camera``: any object
     with ``latest_jpeg()`` / ``describe()``) adds the continuous robot camera routes ``/real/camera.*``;
-    ``perception`` (``real.ask.PerceptionService``) the ``/api/perception/*`` routes the runs call.
+    ``perception`` (``real.ask.PerceptionService``) the ``/api/perception/*`` routes the runs call;
+    ``scene_camera`` (:class:`~agentic_humanoids.ui.scene_camera.SceneCamera`, the sim profile only) the third-person
+    ``/real/scene.*`` routes; ``robot_kind`` (the hosts profile's ``AH_ROBOT_KIND``, ``sim`` for the sim robot) goes to
+    ``/api/run`` so the page names the robot it drives.
 
     Example: see the module docstring.
     """
@@ -518,6 +524,12 @@ def create_app(run_dir: str | Path | None = None, cfg: UIConfig | None = None, *
             out["harness"] = harness.status()
         if head_camera is not None:
             out["head_camera"] = head_camera.describe()
+        if scene_camera is not None:
+            out["scene_camera"] = scene_camera.describe()
+        if robot_kind:
+            out["robot_kind"] = robot_kind
+        if harness is not None and getattr(cfg, "real", None) is not None and head_camera is not None:
+            out["dashboard"] = cfg.real.dashboard
         return JSONResponse(out)
 
     @app.get("/api/events")
@@ -1107,29 +1119,29 @@ def create_app(run_dir: str | Path | None = None, cfg: UIConfig | None = None, *
         live_mjpeg.__annotations__.update(request=Request, camera=str)
         app.add_api_route("/live/mjpeg/{camera}", live_mjpeg, methods=["GET"])
 
-    if head_camera is not None:  # the robot head camera, shown all the time (not only per perception step)
-        period = 1.0 / max(cfg.real.camera_fps, 0.1)
+    def camera_routes(cam: Any, fps: float, name: str, what: str) -> None:
+        """``/real/<name>.jpg`` (newest frame, 204 without one) and ``/real/<name>.mjpg`` (MJPEG at ``fps``) of ``cam``."""
+        period = 1.0 / max(fps, 0.1)
 
-        @app.get("/real/camera.jpg")
-        def real_camera_jpg() -> Response:
-            jpg = head_camera.latest_jpeg()
+        def jpg_route() -> Response:
+            jpg = cam.latest_jpeg()
             if jpg is None:
                 return Response(status_code=204, headers={"Cache-Control": "no-store"})
             return Response(jpg, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
 
-        async def real_camera_mjpeg(request: Request) -> Any:
+        async def mjpeg_route(request: Request) -> Any:
             from agentic_humanoids.real.head_camera import no_signal_jpeg
 
             async def gen() -> Any:
                 # every period a part: the newest frame, or (stale / none) a NO LIVE FRAME picture saying why, so the
                 # panel never freezes on an old frame and recovers by itself when frames return
                 while not stopping() and not await request.is_disconnected():
-                    jpg = await asyncio.to_thread(head_camera.latest_jpeg)
+                    jpg = await asyncio.to_thread(cam.latest_jpeg)
                     if jpg is None:
-                        d = head_camera.describe() if hasattr(head_camera, "describe") else {}
+                        d = cam.describe() if hasattr(cam, "describe") else {}
                         age = d.get("age_s")
                         jpg = await asyncio.to_thread(no_signal_jpeg, [
-                            "NO LIVE FRAME", str(d.get("source") or "head camera"),
+                            "NO LIVE FRAME", str(d.get("source") or what),
                             "no frame yet" if age is None else f"last frame {age:.0f} s ago",
                             str(d.get("error") or "")])  # fmt: skip
                     yield mjpeg_part(jpg, {"X-Send-Time": f"{time.time():.6f}"})
@@ -1138,8 +1150,14 @@ def create_app(run_dir: str | Path | None = None, cfg: UIConfig | None = None, *
             return StreamingResponse(gen(), media_type=f"multipart/x-mixed-replace; boundary={MJPEG_BOUNDARY}",
                                      headers={"Cache-Control": "no-store"})  # fmt: skip
 
-        real_camera_mjpeg.__annotations__.update(request=Request)
-        app.add_api_route("/real/camera.mjpg", real_camera_mjpeg, methods=["GET"])
+        mjpeg_route.__annotations__.update(request=Request)
+        app.add_api_route(f"/real/{name}.jpg", jpg_route, methods=["GET"])
+        app.add_api_route(f"/real/{name}.mjpg", mjpeg_route, methods=["GET"])
+
+    if head_camera is not None:  # the robot head camera, shown all the time (not only per perception step)
+        camera_routes(head_camera, cfg.real.camera_fps, "camera", "head camera")
+    if scene_camera is not None:  # the sim's third-person camera (sim hosts profile only: ui.scene_camera)
+        camera_routes(scene_camera, cfg.real.scene_camera_fps, "scene", "scene camera")
     return app
 
 

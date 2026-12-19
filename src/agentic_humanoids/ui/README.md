@@ -52,6 +52,13 @@ The newest attempt is open, earlier ones are folded to one line with their failu
 candidates, seconds), IK correct, export checks, approval, SONIC stream, monitors, verify (palm error in mm and the
 HERO decision), Inspire hand.
 
+**What the harness is doing now** (top of the panel, `plan_view.harness_summary`): `NOW` / `WAITING` / `LAST` / `TASK
+DONE` with the step, its tool, attempt k of n, the stage and its one-line numbers, the seconds it has been running, and
+counters: explore moves, retries (attempts after the first), replans (accepted graph versions after the first), refused
+plans, gate verdicts passed / failed. While the run is live the current step's column is outlined and scrolled into view
+(not while you scroll the row yourself: 8 s). Each gate chip says its measured value against its threshold
+(`C2_pregrasp FAIL · error_m 0.061 vs pass_m 0.02`, `plan_view.gate_brief`).
+
 How each box shows its state:
 - **Status colour** on its left border: ok, warning, failed / refused, skipped, running and waiting for you. Running
   and waiting boxes pulse.
@@ -185,6 +192,22 @@ asked (`moves_robot=True`); a rejection ends the task (no re-plan with `--max-re
   (`AH_ROBOT_RS_HOST` / `AH_ROBOT_RS_PORT`: `rs_stream_server.py` on PC2), else `StreamHeadCamera`
   (`AH_ROBOT_CAM_URL`: `cam_stream.py`), `ReplayHeadCamera` in a dry run (`real.dry_run_frames` or synthetic).
   `/api/run` carries `head_camera` (source, measured rate, last error).
+  The newest perception call (`sensor_call` with a picture) is drawn on the live image: its boxes / points for 8 s
+  (they fade: the robot moves and the frame changes), and one line under it stays (`perception: box at (x, y, z) m
+  robot_base · conf 0.58 · owlv2`, or why it was not found).
+- **Scene camera (sim)**: `GET /real/scene.mjpg` / `/real/scene.jpg` (`ui/scene_camera.py`), a third-person view of
+  the simulated robot and the box rendered by `scripts/real/sim/sim_robot.py --scene-cam-port` (a tracking three-quarter
+  view, `configs/real/sim_robot.yaml` `scene_camera`) at `real.scene_camera_fps`. Shown **only** when the hosts profile
+  is the sim (`AH_ROBOT_KIND=sim` and `AH_ROBOT_SCENE_CAM=host:port`, written by `scripts/real/sim/sim_ui.sh`): a real
+  robot profile never has the panel (a physical scene camera could feed the same panel through the same rs_stream
+  protocol, behind its own switch). `/api/run` carries `scene_camera` (source, measured rate, age, error).
+- **One-screen layout** (`real.dashboard`: `auto` = on when the scene camera is there; header button "Layout"; the
+  URL's `?layout=dash|page` wins): one 16:9 screen holds, on the left, the chat (top 60 %, scrolling inside its
+  column, composer at its bottom) over the Plan / harness graph (40 %), and on the right the scene camera (sim) over
+  the head camera with its detections. The 3D model panel is not part of this layout; the other panels (Isaac camera,
+  verdict, top-down scene) follow below. "Layout: page" is the old page with every panel. Made for real-time
+  recordings (`scripts/real/sim/sim_shots.py --layout dash --video`, 1920x1080). The scene camera's caption names the
+  red ball (the scene's `com_marker` debug site: shown in the scene camera, never rendered in the head camera).
 
 Verified (dry run, CPU, no robot): `tests/unit/test_real_live_ui.py` (event sequence of a dry-run instruction,
 approval gate, reject -> re-plan, quick action, rs_stream client against a local stand-in server, server routes) and a
@@ -636,6 +659,14 @@ frames per second while it steps, none while Claude is deciding. The emit-to-bro
 20 ms poll (`live.poll_s`).
 
 ## Tests
+
+`tests/unit/test_ui_scene_camera.py` (CPU): the scene camera's framing (`scripts/real/sim/scene_camera.py`: follows the
+robot towards the box with a lag, snaps on a reset, does not swing while the robot turns in place, frames the robot
+alone when the box is far), its config file = its defaults, the panel only with the sim profile, the rs_stream reader on
+JPEG + empty-depth frames, `/real/scene.*` and `/api/run` keys (absent without a scene camera), every panel still in the
+page, and the page helpers in node (layout choice, detection line, Plan now line / counters / gate text).
+`tests/unit/test_plan_view.py::test_harness_*`: the now line, counters and gate briefs of the demo run.
+
 
 `tests/unit/test_ui_stages.py` (CPU, pipeline stages):
 - the stage vocabulary is the schema literal;

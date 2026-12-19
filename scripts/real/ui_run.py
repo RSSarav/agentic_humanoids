@@ -875,11 +875,12 @@ def main(argv: list[str] | None = None) -> int:
     run_dir = Path(a.out).resolve()
     run_dir.mkdir(parents=True, exist_ok=True)
     em = EventEmitter.for_run(run_dir, run_dir.name)
-    em.emit("session_state", state="starting", detail=("dry run (no robot)" if a.dry_run else "real robot")
+    hosts = load_hosts()
+    robot = "sim robot" if hosts.get("AH_ROBOT_KIND") == "sim" else "real robot"  # the sim hosts profile names the sim
+    em.emit("session_state", state="starting", detail=("dry run (no robot)" if a.dry_run else robot)
             + f"; approval {'on' if a.approval == 'on' else 'off'}")  # fmt: skip
     em.emit("user_message", text=a.instruction)
     cfg = load_real_config(a.config, _overrides(a.set) or None)
-    hosts = load_hosts()
     env = dict(os.environ, AH_SERVER=os.environ.get("AH_SERVER", hosts.get("AH_SERVER", "local")))
     ucfg = load_ui_config()
     bcfg = ucfg.real.bringup

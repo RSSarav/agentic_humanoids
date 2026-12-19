@@ -278,6 +278,10 @@ real:                       # --real (live real-G1 page; python -m agentic_human
   camera_fps: 5.0           # head-camera panel rate (the UI polls cam_stream.py /color.jpg on the robot; AH_ROBOT_CAM_URL)
   camera_jpeg_quality: 80   # dry-run frames re-encoded at this quality
   camera_stale_s: 5.0       # a robot frame older than this is not shown (the panel says the stream stopped)
+  scene_camera_fps: 12.0    # "Scene camera (sim)" panel rate: only with the sim hosts profile (AH_ROBOT_KIND=sim and
+                            #   AH_ROBOT_SCENE_CAM=host:port, written by scripts/real/sim/sim_ui.sh); a real profile never has it
+  dashboard: auto           # one-screen layout (chat | cameras over the Plan view, the chat scrolls inside its column; the other
+                            #   panels below): auto = on when the scene camera is there; on / off; the page's ?layout=dash|page wins
   dry_run_frames: ""        # dry run: folder of recorded rgbd.npz (+ lowstate.npz) or .jpg frames; "" = the synthetic scene
   stop_grace_s: 10.0        # Stop: SIGTERM to the run's process group, SIGKILL after this
   max_instruction_chars: 500

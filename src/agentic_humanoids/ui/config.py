@@ -256,6 +256,8 @@ class RealUIConfig(AHModel):
     camera_fps: float = Field(default=5.0, gt=0.0, le=30.0, allow_inf_nan=False)
     camera_jpeg_quality: int = Field(default=80, ge=1, le=100)
     camera_stale_s: float = Field(default=5.0, gt=0.0, allow_inf_nan=False)
+    scene_camera_fps: float = Field(default=12.0, gt=0.0, le=30.0, allow_inf_nan=False)
+    dashboard: Literal["auto", "on", "off"] = "auto"
     dry_run_frames: str = ""
     stop_grace_s: float = Field(default=10.0, ge=0.0, allow_inf_nan=False)
     max_instruction_chars: int = Field(default=500, ge=1)

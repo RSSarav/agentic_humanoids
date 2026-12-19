@@ -41,11 +41,40 @@ function planComponents(view) {
   return PLAN_ORDER.filter(k => ks.has(k)).concat([...ks].filter(k => !PLAN_ORDER.includes(k)).sort());
 }
 
-const PlanHelpers = { PLAN_KINDS, planChipLabel, planAttemptLine, planComponents, planEsc };
+// the "now" line of the harness: step (tool) · attempt k of n · stage · its one-line summary
+function planNowLine(now) {
+  if (!now) return "";
+  return [now.step + (now.tool ? " (" + now.tool + ")" : ""), now.n_attempts > 1 ? "attempt " + now.attempt + " of " + now.n_attempts : null,
+    now.stage, now.sub || null].filter(Boolean).join(" · ");
+}
+
+// the harness counters as [text, bad] chips: explore moves, retries, replans, refused plans, gate verdicts
+function planCounts(c) {
+  if (!c) return [];
+  const out = [["explore moves " + (c.explore || 0), false], ["retries " + (c.retries || 0), false], ["replans " + (c.replans || 0), false]];
+  if (c.refused) out.push(["refused plans " + c.refused, true]);
+  out.push(["gates " + (c.gates_pass || 0) + " pass", false]);
+  if (c.gates_fail) out.push([c.gates_fail + " fail", true]);
+  return out;
+}
+
+// a gate chip: id, verdict and (when known) the measured value vs its threshold
+function planGateText(g) {
+  return g.gate_id + " " + (g.passed ? "pass" : "FAIL") + (g.overridden ? " (overridden)" : "") + (g.brief ? " · " + g.brief : "");
+}
+
+// seconds since a stamp (epoch s), as "12 s" / "2 min 5 s"
+function planSince(stamp, nowS) {
+  if (typeof stamp !== "number") return "";
+  const d = Math.max(0, Math.round(nowS - stamp));
+  return d < 60 ? d + " s" : Math.floor(d / 60) + " min " + (d % 60) + " s";
+}
+
+const PlanHelpers = { PLAN_KINDS, planChipLabel, planAttemptLine, planComponents, planEsc, planNowLine, planCounts, planGateText, planSince };
 if (typeof module !== "undefined" && module.exports) module.exports = PlanHelpers;
 
 if (typeof document !== "undefined") (function planPanel() {
-  const P = { run: null, live: false, seq: -1, view: null, text: "", timer: null, busy: false, again: false, last: 0, refreshMs: 400,
+  const P = { userScroll: 0, run: null, live: false, seq: -1, view: null, text: "", timer: null, busy: false, again: false, last: 0, refreshMs: 400,
     hl: null, sel: null, open: {}, collapsed: false, D: {} };
   try { P.collapsed = localStorage.getItem("ahPlanCollapsed") === "1"; } catch (e) { /* no storage */ }
   const root = () => document.getElementById("plan-panel");
@@ -71,7 +100,7 @@ if (typeof document !== "undefined") (function planPanel() {
     if (t.hero && (t.hero.error_mm !== null && t.hero.error_mm !== undefined || t.hero.decision))
       h += `<span class="pv-hero h-${esc(t.hero.decision || "none")}" title="palm-to-target error and the HERO window decision">` +
         `${t.hero.error_mm !== null && t.hero.error_mm !== undefined ? esc(Math.round(t.hero.error_mm)) + " mm" : ""}${t.hero.decision ? " → " + esc(t.hero.decision) : ""}</span>`;
-    if (t.gate) h += `<span class="pv-gate ${t.gate.passed ? "ok" : "fail"}" title="${esc((t.gate.deciding || "") + (t.gate.sensor_kind ? " (" + t.gate.sensor_kind + ")" : ""))}">${esc(t.gate.gate_id)} ${t.gate.passed ? "pass" : "FAIL"}${t.gate.overridden ? " (overridden)" : ""}</span>`;
+    if (t.gate) h += `<span class="pv-gate ${t.gate.passed ? "ok" : "fail"}" title="${esc((t.gate.deciding || "") + (t.gate.sensor_kind ? " (" + t.gate.sensor_kind + ")" : ""))}">${esc(planGateText(t.gate))}</span>`;
     if (t.key === "approval" && t.approval_id && t.status === "pending") h += `<a class="pv-goto" href="#" data-a="${esc(t.approval_id)}">open the approval card ↓</a>`;
     return h ? `<div class="pv-x">${h}</div>` : "";
   }
@@ -82,6 +111,16 @@ if (typeof document !== "undefined") (function planPanel() {
     for (const a of ["d", "t", "u", "a"]) if (el.dataset && el.dataset[a] !== undefined) return [a, el.dataset[a], el.closest(".pv-comp") ? ".pv-comp " : ""];
     return el.classList && el.classList.contains("pv-fold") ? ["fold"] : null;
   }
+  // the harness's current step / stage and its counters (server: plan_view.harness_summary)
+  function nowBar(v) {
+    const n = v.now, cs = planCounts(v.counts);
+    if (!n && !cs.length) return "";
+    const st = v.final ? (v.status === "ok" ? "ok" : "fail") : n ? n.status : "running";
+    const tag = v.final ? "TASK " + esc(String(v.final.status || "").toUpperCase()) : n && n.status === "pending" ? "WAITING" : n && ["running"].includes(n.status) ? "NOW" : "LAST";
+    return `<div class="pv-now s-${esc(st)}"><b>${tag}</b>` + (n ? `<span class="pv-nstep">${esc(n.step)}</span><span>${esc(planNowLine(Object.assign({}, n, { step: "" })).trim())}</span>` +
+      (n.status === "running" || n.status === "pending" ? `<span class="pv-since" data-since="${esc(n.since)}">${esc(planSince(n.since, Date.now() / 1000))}</span>` : "") : "") +
+      `<span class="pv-cnt">${cs.map(([t, bad]) => `<span class="${bad ? "bad" : ""}">${esc(t)}</span>`).join("")}</span></div>`;
+  }
   function render() {
     const r = root(), v = P.view;
     if (!r) return;
@@ -89,7 +128,11 @@ if (typeof document !== "undefined") (function planPanel() {
     const empty = !v || (!(v.steps || []).length && !(v.versions || []).length);
     r.classList.toggle("hidden", empty);
     if (wrap) wrap.classList.toggle("hidden", empty);  // no plan: no gap above the chat either
-    if (empty) return;
+    if (empty) {  // the one-screen layout keeps the panel's place: say what will appear there
+      r.querySelector(".pv-head").innerHTML = `<b>Plan</b><span class="pv-meta">${v && v.task ? esc(v.task) : ""}</span>`;
+      r.querySelector(".pv-body").innerHTML = `<div class="pv-empty">The agent's plan appears here: Claude declares a plan graph first (plan_graph), then each step runs with its attempts, stages and gate verdicts.</div>`;
+      return;
+    }
     if (P.sel && P.sel.startsWith("g:")) {  // keep the attempt of the selected stage open when a newer attempt arrives
       const tk = P.sel.slice(2, P.sel.lastIndexOf(":"));
       if (P.open[tk] === undefined) P.open[tk] = true;
@@ -102,7 +145,8 @@ if (typeof document !== "undefined") (function planPanel() {
     const n = (v.steps || []).length, nAtt = (v.steps || []).reduce((k, s) => k + (s.attempts || []).length, 0);
     r.querySelector(".pv-head").innerHTML = `<span class="pv-dot d-${esc(v.status)}" role="img" aria-label="${esc(PLAN_STATUS_WORD[v.status] || v.status)}" title="${esc(PLAN_STATUS_WORD[v.status] || v.status)}"></span>` +
       `<b>Plan</b><span class="pv-task">${esc(v.task || "")}</span><span class="pv-meta">${v.graph_version ? "graph v" + esc(v.graph_version) + " · " : ""}${n} steps · ${nAtt} attempts · ${esc(v.n_gate_verdicts)} gate verdicts` +
-      `${v.final ? " · task " + esc(v.final.status) : ""}</span><button type="button" class="pv-fold" aria-expanded="${!P.collapsed}">${P.collapsed ? "show" : "hide"}</button>`;
+      `${v.final ? " · task " + esc(v.final.status) : ""}</span><button type="button" class="pv-fold" aria-expanded="${!P.collapsed}">${P.collapsed ? "show" : "hide"}</button>` +
+      nowBar(v);
     body.classList.toggle("hidden", P.collapsed);
     if (P.collapsed) { refocus(fk); return; }
     let h = "";
@@ -118,7 +162,7 @@ if (typeof document !== "undefined") (function planPanel() {
       const prev = si ? v.steps[si - 1].id : null, dep = (s.depends_on || []).filter(d => d !== prev);
       const head = `<div class="pv-n">${esc(s.id)}${dep.length ? " · after " + esc(dep.join(", ")) : ""}${s.dropped ? " · not in the current plan" : ""}${(s.attempts || []).length > 1 ? " · " + s.attempts.length + " attempts" : ""}</div>`;
       const gate = s.gate ? `<div class="pv-x"><span class="pv-gate">${esc(s.gate)}</span></div>` : "";
-      h += `<div class="pv-col${s.dropped ? " dropped" : ""}">` + card(s, "pv-step", "s:" + s.id, head, gate);
+      h += `<div class="pv-col${s.dropped ? " dropped" : ""}${v.now && v.now.step === s.id && !v.final ? " cur" : ""}" data-step="${esc(s.id)}">` + card(s, "pv-step", "s:" + s.id, head, gate);
       const atts = s.attempts || [];
       atts.forEach((a, ai) => {
         const tk = s.id + ":" + a.n, newest = ai === atts.length - 1;
@@ -136,11 +180,15 @@ if (typeof document !== "undefined") (function planPanel() {
       });
       h += `</div>`;
     });
-    h += `</div><div class="pv-det"><div class="pv-s">Click a box for its numbers.</div></div>`;
+    h += `</div><div class="pv-det none"><div class="pv-s">Click a box for its numbers.</div></div>`;
     body.innerHTML = h;
     const row = body.querySelector(".pv-row");
-    row.scrollLeft = P.live && atEnd ? row.scrollWidth : rs;
+    const cur = P.live && v.now && Date.now() - P.userScroll > 8000 ? row.querySelector(`.pv-col[data-step="${CSS.escape(String(v.now.step))}"]`) : null;
+    if (cur) row.scrollLeft = Math.max(0, cur.offsetLeft - row.offsetLeft - (row.clientWidth - cur.offsetWidth) / 2);  // keep the current step in view
+    else row.scrollLeft = P.live && atEnd ? row.scrollWidth : rs;
     row.scrollTop = rt;
+    row.addEventListener("wheel", () => { P.userScroll = Date.now(); }, { passive: true });
+    row.addEventListener("pointerdown", () => { P.userScroll = Date.now(); }, { passive: true });
     paint();
     if (P.sel && P.D[P.sel]) select(P.sel); else P.sel = null;
     body.querySelector(".pv-det").scrollTop = dt;
@@ -171,6 +219,8 @@ if (typeof document !== "undefined") (function planPanel() {
     const r = root(), o = P.D[key];
     if (!o) return;
     P.sel = key;
+    const det = r.querySelector(".pv-det");
+    if (det) det.classList.remove("none");
     r.querySelectorAll(".pv-card.on").forEach(e => { e.classList.remove("on"); e.setAttribute("aria-pressed", "false"); });
     const c = r.querySelector(`.pv-card[data-d="${CSS.escape(key)}"]`);
     if (c) { c.classList.add("on"); c.setAttribute("aria-pressed", "true"); }
@@ -263,6 +313,10 @@ if (typeof document !== "undefined") (function planPanel() {
     select(c.dataset.d);
   }
   function attach() { const r = root(); if (r && !r.dataset.pvOn) { r.dataset.pvOn = "1"; r.addEventListener("click", onClick); r.addEventListener("keydown", onKey); } }
+  setInterval(() => {  // the "now" line's elapsed time
+    const e = root() && root().querySelector(".pv-since[data-since]");
+    if (e) e.textContent = planSince(Number(e.dataset.since), Date.now() / 1000);
+  }, 1000);
   document.addEventListener("DOMContentLoaded", attach);
   if (document.readyState !== "loading") attach();
 })();

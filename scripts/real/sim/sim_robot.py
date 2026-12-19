@@ -18,6 +18,9 @@ against this process; only the hosts profile differs (``configs/real/hosts.sim.e
   copy of the physics state in a separate RENDER PROCESS (measured: as a thread, MuJoCo rendering + JPEG / PNG
   encoding under the GIL stalled the 200 Hz physics loop enough that the robot fell ~1 s after the gantry let go; with
   the camera at 1 Hz, or in its own process, it stands).
+* **Scene camera** (``--scene-cam-port``, the UI's "Scene camera (sim)" panel): a tracking three-quarter view of the
+  robot and the box (``scene_camera.py``, ``configs/real/sim_robot.yaml``), rendered in a second render process and
+  served with the same protocol (JPEG, empty depth); measured rtf 1.00 with it (``README.md``).
 * **Standing hold**: until the deploy's first ``rt/lowcmd`` (and whenever it stops for ``--cmd-timeout-s``) the joints
   hold the standing pose with gear_sonic's ``MOTOR_KP`` / ``MOTOR_KD`` (the robot is never left limp, its torso would
   fold over the waist limits and the deploy's INIT ramp cannot lift it back).
@@ -228,6 +231,9 @@ class CameraServer:
 
 # ------------------------------------------------------------------------------------------------------ render process
 BAND_CODES = ("on", "releasing", "off", "rope")
+#: scene sites the head camera never renders: gear_sonic's ``com_marker`` (a red 5 cm debug sphere fixed on the floor;
+#: perception and Claude took it for an object). The scene camera keeps it (captioned in the UI).
+HIDDEN_FROM_HEAD = ("com_marker",)
 
 
 def render_process(scene: str, cam_name: str, W: int, H: int, f: float, cam_port: int, cam_hz: float, jpeg_q: int,
@@ -238,6 +244,9 @@ def render_process(scene: str, cam_name: str, W: int, H: int, f: float, cam_port
     import mujoco
 
     m = mujoco.MjModel.from_xml_path(scene)
+    for site in HIDDEN_FROM_HEAD:  # debug markers are not in the world the robot sees (this process's model copy only)
+        if mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_SITE, site) >= 0:
+            m.site_rgba[m.site(site).id, 3] = 0.0
     local = mujoco.MjData(m)
     cam_id = m.cam(cam_name).id
     cam = CameraServer(cam_port, {"width": W, "height": H, "fx": f, "fy": f, "cx": W / 2, "cy": H / 2,
@@ -289,6 +298,54 @@ def render_process(scene: str, cam_name: str, W: int, H: int, f: float, cam_port
         nxt = max(nxt, time.monotonic() - period)
 
 
+def scene_cam_process(scene: str, cfg_path: str | None, port: int, shared) -> None:
+    """Scene camera (``scene_camera.py``: a tracking three-quarter view of the robot and the box) on ``port``, rs_stream
+    protocol with an empty depth part, from the newest ``shared`` state. Its own process (own GIL, own EGL context), as
+    the head camera: the physics loop is never touched (measured rtf with it: ``scripts/real/sim/README.md``)."""
+    import cv2
+    import mujoco
+
+    from scene_camera import TrackingCamera, load_scene_cam_config
+
+    c = load_scene_cam_config(cfg_path)
+    m = mujoco.MjModel.from_xml_path(scene)
+    m.vis.global_.fovy = c.fovy_deg  # the free camera's field of view
+    m.vis.global_.offwidth, m.vis.global_.offheight = max(m.vis.global_.offwidth, c.width), max(m.vis.global_.offheight, c.height)
+    local = mujoco.MjData(m)
+    f = 0.5 * c.height / math.tan(math.radians(c.fovy_deg) / 2)
+    srv = CameraServer(port, {"width": c.width, "height": c.height, "fx": f, "fy": f, "cx": c.width / 2, "cy": c.height / 2,
+                              "dist": [0.0] * 5, "depth_scale": 0.001, "source": "sim_robot scene camera"})  # fmt: skip
+    r = mujoco.Renderer(m, c.height, c.width)
+    cam = mujoco.MjvCamera()
+    cam.type = mujoco.mjtCamera.mjCAMERA_FREE
+    track = TrackingCamera(c)
+    bodies = [m.body(b).id for b in c.focus_bodies if mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_BODY, b) >= 0]
+    print(f"[sim] scene camera: rs_stream on 127.0.0.1:{port} ({c.width}x{c.height} @ {c.hz:g} Hz, framing pelvis + "
+          f"{[m.body(b).name for b in bodies]})", flush=True)  # fmt: skip
+    period, nxt, seen = 1.0 / c.hz, time.monotonic(), -1.0
+    while True:
+        with shared.get_lock():
+            row = np.frombuffer(shared.get_obj(), dtype=np.float64).copy()
+        if row[0] != seen and row[0] > 0:
+            seen = row[0]
+            local.time, local.qpos[:] = row[1], row[2:2 + m.nq]
+            mujoco.mj_forward(m, local)
+            v = track.update(float(local.time), local.qpos[:2], math.radians(yaw_deg(local.qpos[3:7])),
+                             [local.xpos[b] for b in bodies])  # fmt: skip
+            cam.lookat[:], cam.distance, cam.azimuth, cam.elevation = v.lookat, v.distance, v.azimuth, v.elevation
+            r.update_scene(local, camera=cam)
+            bgr = cv2.cvtColor(r.render(), cv2.COLOR_RGB2BGR)
+            if c.label:
+                cv2.putText(bgr, f"scene camera (sim)  t={local.time:.1f} s", (10, c.height - 12), cv2.FONT_HERSHEY_SIMPLEX,
+                            0.55, (255, 255, 255), 1, cv2.LINE_AA)  # fmt: skip
+            ok, jpg = cv2.imencode(".jpg", bgr, [cv2.IMWRITE_JPEG_QUALITY, c.jpeg_quality])
+            if ok:
+                srv.publish(jpg.tobytes(), b"")
+        nxt += period
+        time.sleep(max(0.0, nxt - time.monotonic()))
+        nxt = max(nxt, time.monotonic() - period)
+
+
 # ------------------------------------------------------------------------------------------------------ main
 def main() -> None:  # noqa: C901 (one loop that owns the physics state)
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
@@ -312,6 +369,9 @@ def main() -> None:  # noqa: C901 (one loop that owns the physics state)
     ap.add_argument("--record", default=None)
     ap.add_argument("--record-hz", type=float, default=30.0)
     ap.add_argument("--shot-dir", default=None)
+    ap.add_argument("--scene-cam-port", type=int, default=0, help="> 0: serve the scene camera (third-person) on this port")
+    ap.add_argument("--scene-cam-config", default=str(REPO / "configs/real/sim_robot.yaml"),
+                    help="YAML with the scene_camera block (scripts/real/sim/scene_camera.py)")
     a = ap.parse_args()
 
     import mujoco
@@ -429,6 +489,9 @@ def main() -> None:  # noqa: C901 (one loop that owns the physics state)
                 args=(str(scene), meta["camera"], W, H, f, a.cam_port, a.cam_hz, a.jpeg_quality, a.shot_dir, shared,
                       band_code)).start()
     print(f"[sim] head camera: rs_stream on 127.0.0.1:{a.cam_port} ({W}x{H}, f={f:.1f} px, render process)", flush=True)
+    if a.scene_cam_port > 0:
+        ctx.Process(target=scene_cam_process, daemon=True, name="scene-cam",
+                    args=(str(scene), a.scene_cam_config, a.scene_cam_port, shared)).start()
     shared_np = np.frombuffer(shared.get_obj(), dtype=np.float64)
     status = {"band": "on", "cmd": "none"}
 
