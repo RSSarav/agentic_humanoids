@@ -90,7 +90,7 @@ def dc_aim_rb(grasp_rb: Any, hand: str, R_palm: np.ndarray, g: GroundReachCfg, d
         >>> R, tip = wrist_rotation_rb("side", -np.pi / 2), (0.1953, 0.0486, 0.028)   # the planner's side pinch
         >>> a, notes = dc_aim_rb((0.45, -0.12, 0.30), "right", R, GroundReachCfg(), tip=tip)
         >>> np.round(a, 3).tolist(), notes
-        [[0.296, -0.071, 0.328], []]
+        ([0.296, -0.071, 0.328], [])
         >>> a, notes = dc_aim_rb((0.45, -0.12, 0.03), "right", R, GroundReachCfg(), tip=tip)
         >>> round(float(a[2]), 3), notes[0][:30]
         (0.25, 'aim z 0.058 m raised to 0.25 m')
