@@ -14,15 +14,22 @@ Two jobs:
   thumb and the rest of the hand inside the box's footprint, pinch centre, hand extents along each wrist axis) at closures 0..1; written to
   ``configs/sim/inspire_grasp_geometry.yaml``, which :mod:`agentic_humanoids.taskloop.grasp_plan` reads (no MuJoCo
   needed at planning time).
-* :func:`run_trial`: one GraspPlan executed on the rig: pre-grasp ``standoff_m`` along the approach, descend, close to
-  the plan's register targets, lift the wrist ``lift_m``, hold ``hold_s``; returns the measured box rise, slip
-  relative to the wrist, finger forces and worst penetration (and an mp4 when asked).
+* :func:`run_trial`: one GraspPlan executed on the rig: pre-grasp ``standoff_m`` along the approach, descend, close,
+  lift the wrist ``lift_m``, hold ``hold_s``; returns the measured box rise, slip relative to the wrist, finger
+  forces and worst penetration (and an mp4 when asked). ``close_mode``: ``registers`` writes the plan's
+  ``close_registers`` straight into ``angle_set``; ``driver`` runs the task loop's own hand driver
+  (``real.gripper.InspireHand``: jaw close with the contact stop at ``contact_force``, settings of
+  ``taskloop.hands.gripper_cfg``) unchanged on the rig's clock (its ``time.sleep`` steps the physics);
+  ``driver_squeeze`` = ``driver``, then the plan's ``force_set_registers`` and
+  :func:`agentic_humanoids.taskloop.grasp_plan.squeeze_targets` on the contact angles the driver measured (the
+  plan's squeeze; the hand stops pressing at the force set, as the real RH56).
 
 CLI (``configs/sim/grasp_rig.yaml``)::
 
     MUJOCO_GL=egl python -m agentic_humanoids.sim.grasp_rig geometry          # rewrite the geometry yaml
     MUJOCO_GL=egl python -m agentic_humanoids.sim.grasp_rig sweep --out runs/grasp_rig   # sizes x frictions x approaches
     MUJOCO_GL=egl python -m agentic_humanoids.sim.grasp_rig video --out grasp_rig.mp4
+    MUJOCO_GL=egl python -m agentic_humanoids.sim.grasp_rig squeeze --close-mode driver_squeeze   # grip vs squeeze
 
 Example (pure helper)::
 
@@ -83,6 +90,8 @@ class RigConfig:
     sweep_frictions: list[float] = field(default_factory=lambda: [0.3, 0.45, 0.6, 0.8])
     sweep_masses_kg: list[float] = field(default_factory=lambda: [0.15, 0.3])
     sweep_approaches: list[str] = field(default_factory=lambda: ["side", "top"])
+    sweep_squeezes: list[float] = field(default_factory=lambda: [0.0, 0.06, 0.12, 0.18, 0.24, 0.3])
+    close_mode: str = "driver_squeeze"  # registers | driver | driver_squeeze (run_trial)
     video_width: int = 960
     video_height: int = 720
     video_fps: int = 30
@@ -368,15 +377,31 @@ def _plant_cfg(m: Any, side: str) -> tuple[Any, Any]:
     return plant_cls, ns, meta
 
 
+class _RigClock:
+    """``time`` stand-in for the hand driver: ``monotonic()`` = sim time, ``sleep(s)`` = advance the rig ``s``."""
+
+    def __init__(self, now: Any, advance: Any) -> None:
+        self.now, self.advance = now, advance
+
+    def monotonic(self) -> float:
+        return float(self.now())
+
+    def sleep(self, seconds: float) -> None:
+        if seconds > 0:
+            self.advance(seconds)
+
+
 def run_trial(scene: SceneConfig, plan: Any, cfg: RigConfig | None = None, *, video: str | Path | list | None = None,
-              label: str = "") -> dict[str, Any]:
+              label: str = "", close_mode: str | None = None) -> dict[str, Any]:
     """Execute ``plan`` (:class:`agentic_humanoids.taskloop.grasp_plan.GraspPlan`, in the rig's frame = world, box at
     the origin) on the rig and measure. Returns ``held`` (rise >= ``held_rise_frac * lift_m`` and slip <
     ``held_slip_m``), ``rise_m`` (box centre rise, end of hold), ``slip_m`` (box motion relative to the wrist from lift
     end to hold end), ``forces_n`` (force_act / force_register_per_n per register at contact, after closing, end of
     hold), ``min_force_hold_n`` per finger over the hold, ``penetration_m`` (deepest box-hand and hand-floor contact),
-    ``box_pushed_m`` (box displacement while closing, before the lift). ``video``: an mp4 path, or a list the frames
-    are appended to (several trials in one video).
+    ``box_pushed_m`` (box displacement while closing, before the lift); with the driver: ``contact`` (register index
+    -> angle the contact stop held), ``forces_contact_n`` (after the contact stop), ``squeeze_sent``. ``close_mode``
+    (default ``cfg.close_mode``): module docstring. ``video``: an mp4 path, or a list the frames are appended to
+    (several trials in one video).
 
     Example::
 
@@ -472,8 +497,39 @@ def run_trial(scene: SceneConfig, plan: Any, cfg: RigConfig | None = None, *, vi
     run(rc.settle_s, "settle (pre-shape)")
     box0 = d.xpos[box].copy()
     run(rc.descend_s, "descend", lambda s: p_pre + (p_grasp - p_pre) * (0.5 - 0.5 * math.cos(math.pi * s)))
-    hand.write("angle_set", plan.close_registers)
-    run(rc.close_s, "close")
+    mode = close_mode or rc.close_mode
+    extra: dict[str, Any] = {"close_mode": mode}
+    if mode == "registers":
+        hand.write("angle_set", plan.close_registers)
+        run(rc.close_s, "close")
+    elif mode in ("driver", "driver_squeeze"):
+        from agentic_humanoids.real import gripper as grip_mod
+        from agentic_humanoids.taskloop.grasp_plan import squeeze_targets
+        from agentic_humanoids.taskloop.hands import gripper_cfg
+
+        t_close = d.time
+        clock = _RigClock(lambda: d.time, lambda s: run(s, "close (driver contact stop)"))
+        real_time, grip_mod.time = grip_mod.time, clock  # the driver's own code, on the rig's clock
+        try:
+            drv = grip_mod.InspireHand(hand, gripper_cfg({}))
+            drv.configure()
+            sent = drv.set_width(0.0)
+            drv.wait(0.0)
+        finally:
+            grip_mod.time = real_time
+        extra.update(contact={int(k): int(v) for k, v in drv.contact.items()}, forces_contact_n=forces_n(),
+                     driver_peak_force_n=[round(f / k, 3) for f in drv.peak_force])
+        if mode == "driver_squeeze":
+            sq = squeeze_targets(plan, drv.contact, drv._target or sent)
+            if plan.force_set_registers:
+                hand.write("force_set", plan.force_set_registers)  # the hand stops pressing there (force stop)
+            hand.write("angle_set", sq)
+            extra["squeeze_sent"] = sq
+            run(max(0.3, rc.close_s - (d.time - t_close)), "squeeze")
+        else:
+            run(max(0.0, rc.close_s - (d.time - t_close)), "close (held at contact)")
+    else:
+        raise ValueError(f"close_mode {mode!r}: registers | driver | driver_squeeze")
     f_closed = forces_n()
     act_closed = hand.read("angle_act")
     pushed = float(np.linalg.norm(d.xpos[box][:2] - box0[:2]))
@@ -492,7 +548,7 @@ def run_trial(scene: SceneConfig, plan: Any, cfg: RigConfig | None = None, *, vi
            "min_force_hold_n": [round(float(v), 3) for v in hold_f.min(axis=0)],
            "box_pushed_m": round(pushed, 4), "penetration_box_hand_m": round(rec["pen_box_hand_m"], 4),
            "penetration_hand_floor_m": round(rec["pen_hand_floor_m"], 4), "floor_worst": rec.get("floor_worst"),
-           "trace": {k2: rec[k2] for k2 in ("t", "box_z", "wrist_z", "force_n")}}  # fmt: skip
+           "trace": {k2: rec[k2] for k2 in ("t", "box_z", "wrist_z", "force_n")}, **extra}  # fmt: skip
     if isinstance(video, list):
         video.extend(frames)
     elif video and frames:
@@ -547,7 +603,7 @@ def main(argv: list[str] | None = None) -> None:
                                                        plan_grasp_forced)
 
     ap = argparse.ArgumentParser(description=main.__doc__)
-    ap.add_argument("what", choices=["geometry", "trial", "sweep", "video", "montage"])
+    ap.add_argument("what", choices=["geometry", "trial", "sweep", "video", "montage", "squeeze"])
     ap.add_argument("--out", default="")
     ap.add_argument("--size", type=float, default=None)
     ap.add_argument("--friction", type=float, default=None)
@@ -556,23 +612,32 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--yaw-deg", type=float, default=15.0)
     ap.add_argument("--cone", default=None, help="pyramidal | elliptic (default: SONIC's scene options)")
     ap.add_argument("--impratio", type=float, default=None)
+    ap.add_argument("--close-mode", default=None, help="registers | driver | driver_squeeze (default: grasp_rig.yaml)")
+    ap.add_argument("--squeeze", type=float, default=None, help="override configs/taskloop_grasp.yaml squeeze_closure")
+    ap.add_argument("--box-solref", type=float, nargs=2, default=None, help="box contact solref (timeconst dampratio)")
     a = ap.parse_args(argv)
     rc = RigConfig.from_yaml()
     if a.what == "geometry":
         print(write_geometry_yaml(measure_hand_geometry(SceneConfig(), rc)))
         return
     gcfg = GraspPlanConfig.from_yaml()
+    if a.squeeze is not None:
+        gcfg = gcfg.model_copy(update={"squeeze_closure": a.squeeze})
     hm = hand_model()
 
     def one(size: float, mu: float, mass: float, approach: str | None, video: str | None = None) -> dict[str, Any]:
-        sc = SceneConfig(box_size=[size] * 3, box_friction=mu, box_mass_kg=mass, cone=a.cone, impratio=a.impratio)
-        tgt = BoxTarget(center_rb=(0.0, 0.0, box_rest_z(sc) - 0.001), extents_m=(size, size, size), yaw_rad=math.radians(a.yaw_deg))
+        sc = SceneConfig(box_size=[size] * 3, box_friction=mu, box_mass_kg=mass, cone=a.cone, impratio=a.impratio,
+                         box_solref=a.box_solref)
+        # the rig knows the box's mass (perception does not): the planner's force check is judged against the physics
+        tgt = BoxTarget(center_rb=(0.0, 0.0, box_rest_z(sc) - 0.001), extents_m=(size, size, size),
+                        yaw_rad=math.radians(a.yaw_deg), mass_kg=mass)
         plan = plan_grasp(tgt, hm, gcfg) if approach is None else plan_grasp_forced(tgt, hm, gcfg, approach)
         lab = f"{plan.approach} {size * 100:.1f} cm {mass:.2f} kg mu={mu}"
         if not plan.feasible and (approach is None or not plan.wrist_pos_rb or plan.aperture_needed_m > plan.aperture_max_m):
             return {"label": lab, "feasible": False, "reason": plan.reason, "approach": plan.approach}
         # a forced approach the planner refused still runs (labelled): it shows what the refused grasp does
-        r = run_trial(sc, plan, rc, video=video, label=lab + ("" if plan.feasible else " (PLANNER REFUSED)"))
+        r = run_trial(sc, plan, rc, video=video, label=lab + ("" if plan.feasible else " (PLANNER REFUSED)"),
+                      close_mode=a.close_mode)
         r.update(feasible=plan.feasible, reason=None if plan.feasible else plan.reason, plan_reason=plan.reason, size_m=size, friction=mu, mass_kg=mass,
                  expected_contacts=plan.expected_contacts, grasp_z=plan.grasp_point_rb[2])
         return r
@@ -587,6 +652,22 @@ def main(argv: list[str] | None = None) -> None:
             print(json.dumps(rows[-1]), flush=True)
         _write_mp4(frames, Path(a.out or "grasp_rig.mp4"), rc.video_fps)
         print(a.out)
+        return
+    if a.what == "squeeze":  # grip vs squeeze closure (the planner's squeeze_force_n table)
+        rows = []
+        for sq in rc.sweep_squeezes:
+            gcfg = gcfg.model_copy(update={"squeeze_closure": max(sq, 1e-6)})
+            for mu in (a.friction,) if a.friction else rc.sweep_frictions:
+                r = one(a.size or 0.055, mu, a.mass or 0.3, a.approach)
+                f = r.get("min_force_hold_n") or [0.0] * 6
+                rows.append({"squeeze": sq, "friction": mu, "held": r.get("held"), "rise_m": r.get("rise_m"),
+                             "slip_m": r.get("slip_m"), "grip_n": round(min(f[4], max(f[:4])), 3), "min_force_hold_n": f,
+                             "forces_contact_n": r.get("forces_contact_n"), "contact": r.get("contact"),
+                             "pen_box_hand_m": r.get("penetration_box_hand_m"), "box_pushed_m": r.get("box_pushed_m")})
+                print(json.dumps(rows[-1]), flush=True)
+        if a.out:
+            Path(a.out).parent.mkdir(parents=True, exist_ok=True)
+            Path(a.out).write_text(json.dumps(rows, indent=1))
         return
     if a.what in ("trial", "video"):
         r = one(a.size or 0.055, a.friction or 0.6, a.mass or 0.15, a.approach, a.out or None if a.what == "video" else None)

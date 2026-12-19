@@ -74,6 +74,7 @@ class SceneConfig:
     box_rolling: float = 0.0
     box_condim: int = 4             # 4 = sliding + torsional friction (a soft pad resists twisting)
     box_priority: int = 1           # the box's friction / condim decide its contacts (not max with the floor / pads)
+    box_solref: list[float] | None = None  # box contact (timeconst, dampratio); None = MuJoCo's default (0.02, 1)
     table: bool = False             # fallback: the box on a table instead of the floor
     table_height_m: float = 0.40    # top surface above the floor
     table_top_m: list[float] = field(default_factory=lambda: [0.40, 0.50, 0.03])  # x, y, thickness
@@ -182,6 +183,8 @@ def add_box(spec: Any, c: SceneConfig, xy: list[float] | None = None, yaw_deg: f
     g.friction = [c.box_friction, c.box_torsional, c.box_rolling]
     g.condim = c.box_condim
     g.priority = c.box_priority
+    if c.box_solref is not None:
+        g.solref = list(c.box_solref)
     if c.table:
         add_table(spec, c, xy)
     return box

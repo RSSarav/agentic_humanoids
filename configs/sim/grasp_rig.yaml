@@ -23,3 +23,6 @@ sweep_approaches: [side, top]
 video_width: 960
 video_height: 720
 video_fps: 30
+sweep_squeezes: [0.0, 0.06, 0.12, 0.18, 0.24, 0.3]   # `squeeze` sweep: closure past the measured contact
+close_mode: driver_squeeze  # registers (plan's registers straight to angle_set) | driver (the loop's real.gripper
+                            # contact stop, unchanged, on the rig clock) | driver_squeeze (driver + grasp_plan.squeeze_targets)

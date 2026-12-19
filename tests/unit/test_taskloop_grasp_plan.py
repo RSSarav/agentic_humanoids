@@ -97,3 +97,26 @@ def test_scene_config_box_out_of_head_view():
     bearing = math.degrees(math.atan2(c.box_xy[1], c.box_xy[0]))
     assert 1.8 <= math.hypot(*c.box_xy) <= 2.2 and abs(bearing) > half_hfov + 10
     assert 0.05 <= c.box_size[0] <= 0.06 and 0.1 <= c.box_mass_kg <= 0.3 and c.box_friction <= 0.8
+
+
+def test_force_set_from_needed_squeeze(hm, cfg):
+    """The plan sets FORCE_SET to the squeeze the (assumed) mass needs; the hand stops pressing there."""
+    p = plan_grasp(_box(), hm, cfg)  # perception cannot weigh: assumed_mass_kg
+    need = p.checks["squeeze_needed_n"]
+    fs = p.force_set_registers[0]
+    assert len(p.force_set_registers) == 6 and cfg.force_limit_registers <= fs <= cfg.force_max_registers
+    assert fs >= need * cfg.force_register_per_n - 1
+    assert p.grip_force_n >= need - 1e-6
+
+
+def test_grip_capped_by_force_register_range():
+    c = GraspPlanConfig(squeeze_force_n={0.1: 30.0}, squeeze_closure=0.1)
+    assert c.grip_n() == round(c.force_max_registers / c.force_register_per_n, 3)
+
+
+def test_squeeze_targets_from_measured_contact(hm, cfg):
+    from agentic_humanoids.taskloop.grasp_plan import squeeze_targets
+
+    p = plan_grasp(_box(), hm, cfg)
+    out = squeeze_targets(p, {3: 600, 4: 50}, [0, 0, 0, 0, 200, 0])
+    assert out[3] == 600 - p.squeeze_registers[3] and out[4] == 0 and out[0] == 0  # clamped at 0, others kept

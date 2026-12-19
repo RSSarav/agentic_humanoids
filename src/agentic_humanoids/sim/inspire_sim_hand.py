@@ -109,6 +109,7 @@ class SimInspireHand:
         self._set_words("force_set", [500] * 6)
         self._cmd = np.asarray(act, float)  # angle the plant is commanded to now (paced toward angle_set)
         self.clears = 0
+        self._stop = np.full(6, np.nan)  # force stop: angle latched when force_act reached force_set
 
     # ---------------------------------------------------------------- registers
     def _words(self, field: str) -> list[int]:
@@ -187,17 +188,44 @@ class SimInspireHand:
     # ---------------------------------------------------------------- dynamics
     def step(self, dt: float) -> None:
         """Advance ``dt`` seconds: pace the command toward ``angle_set`` (``-1`` = hold) at ``speed_set``, hold it on the
-        plant, read back ``angle_act`` (= ``pos_act``), ``force_act`` and the status bytes.
+        plant, read back ``angle_act`` (= ``pos_act``), ``force_act`` and the status bytes. A finger whose last
+        ``force_act`` reached its ``force_set`` does not close further, and backs off above it (the real hand's force stop;
+        status 3).
 
         Example:
             >>> cfg = _cfg(); h = SimInspireHand(KinematicInspirePlant(cfg), "right", cfg)
             >>> h.write("angle_set", [0] * 6); h.step(0.2); h.read("angle_act")[0]   # speed 1000: 250 per 0.2 s
             750
+            >>> h = SimInspireHand(KinematicInspirePlant(cfg, block={"right": {3: 600}}), "right", cfg)
+            >>> h.write("force_set", [120] * 6); h.write("angle_set", [0] * 6)
+            >>> for _ in range(40): h.step(0.01)
+            >>> held = h.plant._held["right"][3]; h.step(0.2)
+            >>> h.plant._held["right"][3] == held, h.read("status")[3]   # force_set reached: the command stops closing
+            (True, 3)
+            >>> h.write("angle_set", [1000] * 6); h.step(0.2); h.plant._held["right"][3] > held   # opening still moves
+            True
         """
         goal = np.asarray(self._words("angle_set"), float)
         goal = np.where(goal < 0, self._cmd, goal)
         rate = np.asarray(self._words("speed_set"), float) / 1000.0 * 1000.0 / self.cfg.full_stroke_s
-        self._cmd = self._cmd + np.clip(goal - self._cmd, -rate * dt, rate * dt)
+        move = np.clip(goal - self._cmd, -rate * dt, rate * dt)
+        # FORCE_SET, as the real hand ("the finger stops moving when its force exceeds force_set"): a closing finger
+        # whose force_act has reached force_set stops where it is - the angle it had then (latched) - and does not
+        # press further. The sim finger is a position servo whose command runs ahead of a blocked finger, so freezing
+        # the command alone is not a stop (measured: the thumb then climbed to 2x force_set): above force_set the
+        # command backs off (proportional to the excess, at most the stroke rate) but never past the latched stop
+        # angle, so the finger holds there like the real non-backdrivable drive. Opening is never blocked and
+        # clears the latch.
+        force = np.asarray(self._words("force_act"), float)
+        fset = np.maximum(np.asarray(self._words("force_set"), float), 1.0)
+        act = np.asarray(self._words("angle_act"), float)
+        closing = goal < self._cmd
+        over = closing & (force >= fset)
+        self._stop = np.where(~closing, np.nan, np.where(over & np.isnan(self._stop), act, self._stop))
+        room = np.maximum(np.nan_to_num(self._stop, nan=-1e9) - self._cmd, 0.0)
+        back = np.minimum(rate * dt * np.clip(force / fset - 1.0, 0.0, 1.0), room)
+        move = np.where(over, back, move)
+        self._cmd = self._cmd + move
         self.plant.hold_registers(self.side, self._cmd)
         act = self.plant.measured_registers(self.side)
         force = self.plant.force_registers(self.side)
