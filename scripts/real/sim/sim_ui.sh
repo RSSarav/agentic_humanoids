@@ -19,8 +19,10 @@
 #   AH_SIM_GANTRY_SLACK [0] > 0: keep the virtual gantry on as a slack rope (m below standing height), never released
 #   AH_SIM_SUBSTEPS [1] physics steps per 5 ms control step (gear_sonic's sim: 1)   AH_SIM_CAM_HZ [15]
 #   AH_SIM_AUTO_APPROVE [1]  sim only: the UI approves every card itself (never possible with a real robot profile)
+#   AH_SIM_UI_CAM_FPS [15]   the UI's head-camera panel rate with the sim (real.camera_fps; the sim renders at AH_SIM_CAM_HZ)
 #
-# Sim-robot endpoints (127.0.0.1): DDS on lo, ZMQ 45756 (deploy), Modbus hands 46010 / 46011, head camera 45105.
+# Sim-robot endpoints (127.0.0.1): DDS on lo, ZMQ 45756 (deploy), Modbus hands 46010 / 46011, head camera 45105, scene
+# camera 45106 (third-person view for the UI's "Scene camera (sim)" panel; framing in configs/real/sim_robot.yaml).
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$HERE/../../.." && pwd)"
@@ -28,7 +30,7 @@ BASE="${AH_REAL_HOSTS:-$REPO/configs/real/hosts.env}"
 PROFILE="$REPO/configs/real/hosts.sim.env"
 STATE="$REPO/.tmp/sim_robot"; RDIR="$STATE/robot"; LOGS="$REPO/logs/sim_robot"
 S=ah_simui; UI_PORT="${AH_SIM_UI_PORT:-8202}"
-ZMQ_PORT=45756; CAM_PORT=45105; HAND_PORTS=46010,46011
+ZMQ_PORT=45756; CAM_PORT=45105; SCENE_CAM_PORT=45106; HAND_PORTS=46010,46011
 
 base() { grep -E "^$1=" "$BASE" 2>/dev/null | tail -1 | cut -d= -f2- | sed 's/ *#.*//'; }
 
@@ -49,6 +51,7 @@ AH_ROBOT_CYCLONEDDS_HOME=$STATE/no_cyclonedds_home
 AH_ROBOT_ZMQ_PORT=$ZMQ_PORT
 AH_ROBOT_RS_HOST=127.0.0.1
 AH_ROBOT_RS_PORT=$CAM_PORT
+AH_ROBOT_SCENE_CAM=127.0.0.1:$SCENE_CAM_PORT
 AH_HAND_RUN_ON=local
 AH_HAND_LEFT=tcp:127.0.0.1:${HAND_PORTS%,*}
 AH_HAND_RIGHT=tcp:127.0.0.1:${HAND_PORTS#*,}
@@ -95,7 +98,7 @@ up() {
   tmux new-session -d -s "$S" -n sim -x 220 -y 50
   tmux send-keys -t "$S:sim" "cd $REPO && MUJOCO_GL=egl MUJOCO_EGL_DEVICE_ID=$GPU taskset -c $SIM_CORES $(base AH_SIM_PY) \
 scripts/real/sim/sim_robot.py --scene $scene --wbc-dir $(base AH_GR00T_WBC_DIR) --zmq-port $ZMQ_PORT --cam-port $CAM_PORT \
---hand-ports $HAND_PORTS --substeps ${AH_SIM_SUBSTEPS:-1} --gantry-slack-m ${AH_SIM_GANTRY_SLACK:-0} --release-delay-s ${AH_SIM_RELEASE_DELAY:-3} --release-ramp-s ${AH_SIM_RELEASE_RAMP:-0.05} --cam-hz ${AH_SIM_CAM_HZ:-15} --record $LOGS/$tag.npz --shot-dir $LOGS/shots 2>&1 | tee $LOGS/$tag.sim.log" Enter
+--hand-ports $HAND_PORTS --substeps ${AH_SIM_SUBSTEPS:-1} --gantry-slack-m ${AH_SIM_GANTRY_SLACK:-0} --release-delay-s ${AH_SIM_RELEASE_DELAY:-3} --release-ramp-s ${AH_SIM_RELEASE_RAMP:-0.05} --cam-hz ${AH_SIM_CAM_HZ:-15} --scene-cam-port $SCENE_CAM_PORT --record $LOGS/$tag.npz --shot-dir $LOGS/shots 2>&1 | tee $LOGS/$tag.sim.log" Enter
   for _ in $(seq 60); do grep -q "\[sim\] running" "$LOGS/$tag.sim.log" 2>/dev/null && break; sleep 1; done
   grep -q "\[sim\] running" "$LOGS/$tag.sim.log" || { echo "sim_ui: sim robot did not start (see $LOGS/$tag.sim.log)"; exit 1; }
   tmux new-window -t "$S" -n ui
@@ -105,7 +108,7 @@ scripts/real/sim/sim_robot.py --scene $scene --wbc-dir $(base AH_GR00T_WBC_DIR) 
   [ -x "$cdir/claude" ] && cpath="PATH=$cdir:\$PATH "
   tmux send-keys -t "$S:ui" "cd $REPO && ${cpath}AH_HOSTS_FILE=$PROFILE AH_SIM_ROBOT_BIN=$STATE/bin AH_SIM_AUTO_APPROVE=${AH_SIM_AUTO_APPROVE:-1} \
 CUDA_VISIBLE_DEVICES=$GPU PYTHONPATH=$REPO/src taskset -c $UI_CORES .envs/sonic/bin/python -m agentic_humanoids.ui --real \
---host 127.0.0.1 --port $UI_PORT 2>&1 | tee $LOGS/$tag.ui.log" Enter
+--host 127.0.0.1 --port $UI_PORT --set real.camera_fps=${AH_SIM_UI_CAM_FPS:-15} 2>&1 | tee $LOGS/$tag.ui.log" Enter
   echo "sim_ui: sim robot (cores $SIM_CORES, GPU $GPU) + UI http://127.0.0.1:$UI_PORT (tmux $S; logs $LOGS/$tag.*)"
 }
 
