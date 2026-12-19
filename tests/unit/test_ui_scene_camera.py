@@ -16,6 +16,7 @@ import shutil
 import socket
 import struct
 import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -33,6 +34,7 @@ STATIC = ROOT / "src" / "agentic_humanoids" / "ui" / "static"
 def _scene_camera_module():
     spec = importlib.util.spec_from_file_location("scene_camera", ROOT / "scripts/real/sim/scene_camera.py")
     mod = importlib.util.module_from_spec(spec)
+    sys.modules["scene_camera"] = mod  # dataclasses resolve string annotations through sys.modules
     spec.loader.exec_module(mod)
     return mod
 
