@@ -164,7 +164,7 @@ ground_reach:                       # ground_reach / rise (taskloop.motion.groun
   rot_tol_deg: 10.0                 # wrist orientation within this of the planned one
   ik_w_rot: 0.3                     # pose IK: 1 rad of orientation error weighs as this many metres
   ik_iters: 150
-  ik_random_starts: 32              # seeded random arm poses tried besides the clip's / the standing / a forward reach
+  ik_random_starts: 96              # seeded random arm poses tried besides the clip's / the standing / a forward reach
   joint_margin_rad: 0.05            # the IK keeps the arm this far inside its hard joint limits
   waist_yaw_max_rad: 0.6            # the IK may turn the torso (waist yaw) this far from the clip's toward the grasp; with the
                                     # arm alone the planner's side pinch is reachable only in a ~5 cm wide lateral band

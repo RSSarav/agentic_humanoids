@@ -237,7 +237,7 @@ def _arm_trajectory(P: CanonicalMotion, c: int, hold: int, n_app: int, hand: str
                     R_palm: np.ndarray, approach_m: float, g: GroundReachCfg, standing_q: Any) -> tuple[np.ndarray | None, dict[str, Any], list[str]]:  # fmt: skip
     """Arm joints (T, 7; + the waist yaw as an 8th column when ``waist_yaw_max_rad`` > 0) of ``hand`` over the
     planted clip ``P`` so the hand point ``tip`` is ``approach_m`` short of ``goal`` (back along the wrist x) at frame
-    ``c``, moves straight onto it over ``n_app`` frames (arm only) and stays there to ``c + hold``: static pose IK at
+    ``c``, moves straight onto it over ``n_app`` frames and stays there to ``c + hold``: static pose IK at
     the grasp (``pose_ik.arm_pose_ik``; the torso may turn up to ``waist_yaw_max_rad`` from the clip's waist yaw), the
     straight approach (``pose_ik.line_ik``), and DreamControl's own arm / waist motion blended onto those poses with
     the correction envelope (``motiongen.ik.correct.envelope``: 0 at the start of the reach, 1 at ``c``, back to 0
@@ -273,7 +273,8 @@ def _arm_trajectory(P: CanonicalMotion, c: int, hold: int, n_app: int, hand: str
     q_pre = q_g
     if n_app > 0 and approach_m > 0:
         pre = goal - approach_m * R_palm[:, 0]
-        line, ep, er = line_ik(sol.q, hand, tip, Rc.T @ (goal - pc), Rc.T @ (pre - pc), Rc.T @ R_palm, n_app + 1, **kw)
+        line, ep, er = line_ik(sol.q, hand, tip, Rc.T @ (goal - pc), Rc.T @ (pre - pc), Rc.T @ R_palm, n_app + 1,
+                               waist_yaw_max_rad=g.waist_yaw_max_rad, waist_yaw_ref=float(q[c, wy]), **kw)  # fmt: skip
         rep.update({"approach_m": round(float(approach_m), 4), "approach_frames": int(n_app),
                     "approach_residual_m": round(float(ep.max()), 4), "approach_rot_deg": round(float(er.max()), 2)})
         if ep.max() > g.ik_tol_m or er.max() > g.rot_tol_deg:

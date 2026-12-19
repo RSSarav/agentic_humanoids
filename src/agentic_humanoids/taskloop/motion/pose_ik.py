@@ -136,23 +136,28 @@ def arm_pose_ik(q0: Any, hand: str, tip: Any, p_tgt: Any, R_tgt: Any, *, starts:
 
 
 def line_ik(q_start: Any, hand: str, tip: Any, p_from: Any, p_to: Any, R_tgt: Any, n: int, *, joint_margin_rad: float = 0.05,
-            w_rot: float = 0.3, iters: int = 40) -> tuple[np.ndarray, np.ndarray, np.ndarray]:  # fmt: skip
+            w_rot: float = 0.3, iters: int = 40, waist_yaw_max_rad: float = 0.0,
+            waist_yaw_ref: float | None = None) -> tuple[np.ndarray, np.ndarray, np.ndarray]:  # fmt: skip
     """``n`` arm poses along the straight hand path ``p_from`` -> ``p_to`` (pelvis frame, wrist rotation ``R_tgt``
     throughout, min-jerk spacing), the first one ``q_start`` (which must already be at ``p_from``), each warm-started
-    at the previous. Returns ``(q (n, 29), position residual (n,) m, rotation residual (n,) deg)``.
+    at the previous. ``waist_yaw_max_rad`` > 0: the waist yaw may move too, within that much of ``waist_yaw_ref``
+    (default ``q_start``'s). Returns ``(q (n, 29), position residual (n,) m, rotation residual (n,) deg)``.
 
     Example: see the module docstring.
     """
     from agentic_humanoids.motiongen.ik.arm_chain import ArmChain
 
-    ch = ArmChain(hand, np.asarray(tip, float))
+    q = np.asarray(q_start, float).reshape(29)
+    ch = ArmChain(hand, np.asarray(tip, float), free_waist_yaw=waist_yaw_max_rad > 0)
     lo, hi = ch.lower + joint_margin_rad, ch.upper - joint_margin_rad
+    if waist_yaw_max_rad > 0:
+        ref = float(q[ch.free_idx[-1]] if waist_yaw_ref is None else waist_yaw_ref)
+        lo[-1], hi[-1] = max(lo[-1], ref - waist_yaw_max_rad), min(hi[-1], ref + waist_yaw_max_rad)
     a, b, R = np.asarray(p_from, float), np.asarray(p_to, float), np.asarray(R_tgt, float).reshape(3, 3)
     s = np.linspace(0.0, 1.0, max(int(n), 1))
     s = s**3 * (10 - 15 * s + 6 * s**2)
     out = np.zeros((len(s), 29))
     res_p, res_r = np.zeros(len(s)), np.zeros(len(s))
-    q = np.asarray(q_start, float).reshape(29)
     out[0] = q
     for k in range(1, len(s)):
         Q, ep, er = _solve(ch, q[None], a + s[k] * (b - a), R, lo, hi, w_rot, iters)

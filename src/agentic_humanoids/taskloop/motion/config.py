@@ -301,7 +301,7 @@ class GroundReachCfg(AHModel):
     rot_tol_deg: float = Field(default=10.0, gt=0.0)  # wrist orientation within this of the planned one
     ik_w_rot: float = Field(default=0.3, gt=0.0)  # pose IK: 1 rad of orientation error weighs as this many metres
     ik_iters: int = Field(default=150, ge=10)  # pose IK iterations per start
-    ik_random_starts: int = Field(default=32, ge=0)  # seeded random arm poses tried besides the clip's / standing / forward
+    ik_random_starts: int = Field(default=96, ge=0)  # seeded random arm poses tried besides the clip's / standing / forward
     joint_margin_rad: float = Field(default=0.05, ge=0.0)  # the IK keeps the arm this far inside its hard joint limits
     waist_yaw_max_rad: float = Field(default=0.6, ge=0.0, le=1.2)  # the IK may turn the torso this far from the clip's waist yaw (0: arm only)
     approach_m: float = Field(default=0.08, ge=0.0)  # final straight approach along the fingers (wrist x) onto the grasp
