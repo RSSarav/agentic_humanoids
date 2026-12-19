@@ -142,3 +142,24 @@ Fix (`scripts/real/robot/sonic_planner.py`, `configs/walk.yaml`, `orchestrator/w
 walk and every correction is a closed-loop drive whose first `odom_kick_s` (0.5 s) go at the walk speed (sideways
 `odom_drive_speed_side_m_s` 0.35 m/s), then the slow-down radius as before; corrections while farther than
 `odom_correct_tol_m` (0.03 m), at most `odom_max_corrections` (3); stance switch margin 0.
+
+Proof after the fix (`AH_PROBE_TRACK=1 contacts_probe.sh walk_fixed_c`, elliptic / 10, the task loop's own walk
+command; ground truth vs the robot's odometry; no fall, no gantry catch; video
+`logs/sim_robot/contacts/video/walk_fixed_c.mp4`). Before the fix, the same 0.15 / 0.30 m walks moved 0.000 m:
+
+| asked | truth (fwd, left m / yaw deg) | odometry (m) | corrections | time (s) |
+|---|---|---|---|---|
+| 0.15 m forward | +0.201, +0.019 | +0.199, +0.018 | 2 | 11.2 |
+| 0.30 m forward | +0.297, -0.012 | +0.247, -0.046 | 3 | 13.5 |
+| 0.50 m forward | +0.470, +0.056 | +0.469, +0.057 | 2 | 11.6 |
+| 0.20 m back | -0.186, +0.048 | -0.179, +0.051 | 2 | 11.4 |
+| 0.10 m forward | +0.129, +0.003 | +0.130, +0.003 | 3 | 11.9 |
+| 0.20 m left | -0.102, +0.324 | +0.014, -0.017 | 3 | 13.4 |
+| 0.20 m right | -0.075, -0.187 | -0.032, -0.098 | 3 | 13.2 |
+| turn +15 deg | 14.2 deg | (IMU) | | 8.4 |
+| turn -30 deg | -31.6 deg | (IMU) | | 9.1 |
+
+Forward / backward: odometry now agrees with truth within 1 cm, except the 0.30 m walk (5 cm). Final error from the
+target is 0.3-5.1 cm: the 3 cm tolerance is not always met, because a correction moves in step quanta. **Sideways is
+not solved**: leg odometry does not see side steps, so the loop cannot correct them. Use turns, forward walks or a
+sideways reach instead, and close the final approach on perception.
