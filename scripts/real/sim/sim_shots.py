@@ -8,7 +8,7 @@ sim robot's ``--shot-dir`` (``scripts/real/sim/sim_robot.py`` answers with ``<na
 view beside the head camera). It stops after ``--duration`` seconds or once the page text contains ``--until`` (one
 of its ``|``-separated alternatives) more often than when the action was taken. ``--video out.mp4`` also records the whole page at real time (Playwright's
 ``record_video`` at ``--width`` x ``--height``, default 1920x1080, converted with ffmpeg to a constant ``--video-fps``);
-a recording of a whole task (minutes) is kept when it is stopped (SIGTERM / Ctrl-C) or the page errors: the browser
+a recording of a whole task (minutes) is kept when it is stopped (SIGTERM / Ctrl-C / its tmux session closed: SIGHUP) or the page errors: the browser
 context is always closed (Playwright writes the video only then) and converted. ``--layout dash`` opens the
 one-screen layout (chat | scene + head cameras over the Plan view), ``--every 0`` takes no periodic screenshots.
 
@@ -107,7 +107,7 @@ def main() -> None:  # noqa: C901 (one browser session)
     stop: dict[str, str | None] = {"why": None}
     # SIGTERM / SIGINT end the recording cleanly: the context is closed (Playwright writes the webm only then) and the
     # mp4 converted, so a stopped long recording is never lost
-    for sig in (signal.SIGTERM, signal.SIGINT):
+    for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):  # SIGHUP: its tmux session closed
         signal.signal(sig, lambda n, f: stop.update(why=f"signal {n}"))
     webm = None
     with sync_playwright() as p:
