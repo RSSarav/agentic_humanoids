@@ -195,7 +195,8 @@ class ArmCollision:
         >>> import mujoco, numpy as np
         >>> xml = '''<mujoco><worldbody><body name="pelvis" pos="0 0 1"><freejoint name="floating_base_joint"/>
         ...   <geom type="box" size=".1 .1 .2"/>
-        ...   <body name="left_knee_link" pos=".3 0 -.1"><geom type="capsule" size=".04" fromto="0 -.3 0 0 .3 0"/></body>
+        ...   <body name="left_knee_link" pos=".3 0 -.1"><joint name="left_knee_joint" axis="0 1 0"/>
+        ...   <geom type="capsule" size=".04" fromto="0 -.3 0 0 .3 0"/></body>
         ...   <body name="right_shoulder_pitch_link" pos="0 -.2 .15"><joint name="right_shoulder_pitch_joint" axis="0 1 0"/>
         ...   <geom type="capsule" size=".03" fromto="0 0 0 0 0 -.4"/></body></body></worldbody></mujoco>'''
         >>> col = ArmCollision(mujoco.MjModel.from_xml_string(xml), ["right_shoulder_pitch_joint"])
