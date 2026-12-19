@@ -305,70 +305,74 @@ def _idle(sock, facing, seconds, hz):
     return n
 
 
-def pulse_params(u, cl):
-    """(step speed m/s, dead time s, gain m/s) of a pulse toward robot-frame direction ``u``, interpolated linearly in
-    the direction angle between the [forward, lateral, backward] triples of ``cl`` (``pulse_speed_m_s``,
-    ``pulse_dead_s``, ``pulse_gain_m_s``). SONIC's planner takes no step from standstill below ~0.2 m/s (measured in
-    the sim; its own keyboard / gamepad clamp SLOW_WALK to >= 0.2 m/s), so a pulse never goes slower.
+#: measured pulse library (MuJoCo sim sweeps, scripts/real/sim/README.md "Short walks"): direction in the robot frame
+#: (deg, + left), the planner commands sent ([speed m/s, seconds] each, SLOW_WALK, then IDLE) and the displacement they
+#: produced once the legs were still. configs/walk.yaml odom_pulse_library overrides it (plan["closed_loop"]).
+PULSES = [{"name": "forward", "dir_deg": 0.0, "segments": [[0.5, 0.4]], "expect_m": 0.06},
+          {"name": "back", "dir_deg": 180.0, "segments": [[0.3, 0.8]], "expect_m": 0.06},
+          {"name": "left", "dir_deg": 90.0, "segments": [[0.6, 0.5]], "expect_m": 0.12},
+          {"name": "right", "dir_deg": -90.0, "segments": [[0.6, 0.5]], "expect_m": 0.12}]
 
-    >>> cl = {"pulse_speed_m_s": [0.3, 0.4, 0.2], "pulse_dead_s": [0.4, 0.5, 0.6], "pulse_gain_m_s": [0.5, 0.3, 0.2]}
-    >>> [round(x, 3) for x in pulse_params([1.0, 0.0], cl)], [round(x, 3) for x in pulse_params([0.0, -1.0], cl)]
-    ([0.3, 0.4, 0.5], [0.4, 0.5, 0.3])
-    >>> [round(x, 3) for x in pulse_params([-1.0, 0.0], cl)], [round(x, 3) for x in pulse_params([1.0, 1.0], cl)]
-    ([0.2, 0.6, 0.2], [0.35, 0.45, 0.4])
+
+def choose_pulse(rem, library, drive_above_m=0.2):
+    """What to send for the remaining displacement ``rem`` (robot start frame, m): ``("drive", unit vector)`` when it is
+    at least ``drive_above_m`` (a closed-loop drive gets there faster), else the library pulse whose expected landing
+    leaves the least error, or None when no pulse would reduce the error by 5 mm or more (done: within half a pulse).
+
+    >>> lib = PULSES
+    >>> choose_pulse([0.40, 0.0], lib)[0], choose_pulse([0.07, 0.0], lib)["name"], choose_pulse([-0.05, 0.01], lib)["name"]
+    ('drive', 'forward', 'back')
+    >>> choose_pulse([0.02, 0.0], lib) is None, choose_pulse([0.0, -0.11], lib)["name"], choose_pulse([0.0, 0.04], lib) is None
+    (True, 'right', True)
     """
-    ang = abs(math.degrees(math.atan2(float(u[1]), float(u[0]))))  # 0 forward, 90 sideways, 180 backward
-
-    def lerp(key, default):
-        f, lat, b = (float(x) for x in cl.get(key, default))
-        return f + (lat - f) * ang / 90.0 if ang <= 90.0 else lat + (b - lat) * (ang - 90.0) / 90.0
-
-    return (max(0.2, lerp("pulse_speed_m_s", [0.3, 0.35, 0.3])), lerp("pulse_dead_s", [0.38, 0.38, 0.38]),
-            lerp("pulse_gain_m_s", [0.47, 0.47, 0.47]))
-
-
-def pulse_seconds(dist, dead, gain, cl):
-    """Command time of one pulse for ``dist`` metres: dead + dist / gain, within [pulse_min_s, pulse_max_s].
-
-    >>> pulse_seconds(0.10, 0.38, 0.47, {"pulse_min_s": 0.4, "pulse_max_s": 2.0}), pulse_seconds(0.0, 0.38, 0.47, {})
-    (0.593, 0.4)
-    """
-    t = dead + max(0.0, float(dist)) / max(gain, 1e-3)
-    return round(min(max(t, float(cl.get("pulse_min_s", 0.4))), float(cl.get("pulse_max_s", 2.0))), 3)
+    rem = np.asarray(rem, float)
+    d = float(np.linalg.norm(rem))
+    if d >= drive_above_m:
+        return ("drive", rem / d)
+    best, best_err = None, d - 0.005
+    for p in library:
+        a = math.radians(float(p["dir_deg"]))
+        err = float(np.linalg.norm(rem - float(p["expect_m"]) * np.array([math.cos(a), math.sin(a)])))
+        if err < best_err:
+            best, best_err = p, err
+    return best
 
 
-def _pulse(sock, seg, hz, odom, rel, cl, trace, t00):
-    """One pulse: SLOW_WALK toward ``rel`` (robot start frame) at the direction's step speed for the calibrated time,
-    then IDLE; stops early only on a stumble (leg joint > unstable_dq_rad_s). Returns (why, messages, seconds, speed)."""
-    dist = float(np.linalg.norm(rel))
-    u = rel / (dist or 1.0)
-    v, dead, gain = pulse_params(u, cl)
-    dur = pulse_seconds(dist, dead, gain, cl)
-    msg = planner_message(int(cl.get("pulse_mode", seg["mode"])), [u[0], u[1], 0.0], seg["facing"], v)
-    mark(f"pulse {v:.2f} m/s toward {math.degrees(math.atan2(u[1], u[0])):+.0f} deg for {dur:.2f} s ({dist:.3f} m left)")
+def _pulse(sock, seg, hz, odom, pulse, cl, trace, t00):
+    """Send one library pulse (its SLOW_WALK segments, open loop) and return (why, messages, seconds); stops early
+    only on a stumble (leg joint > unstable_dq_rad_s)."""
+    a = math.radians(float(pulse["dir_deg"]))
+    u = [math.cos(a), math.sin(a), 0.0]
+    dur = sum(float(T) for _, T in pulse["segments"])
+    mark(f"pulse {pulse['name']} {pulse['segments']} (expect {pulse['expect_m']:.2f} m)")
     t0, n, unstable = time.monotonic(), 0, float(cl.get("unstable_dq_rad_s", 15.0))
-    while time.monotonic() - t0 < dur:
-        est, _, _ = odom.xy()
-        dq = odom.leg_dq_max(0.1)
-        trace.append([round(time.monotonic() - t00, 3), *[round(float(x), 4) for x in est], round(v, 3), round(dq, 2)])
-        if dq > unstable and time.monotonic() - t0 > 0.2:
-            mark(f"STUMBLE (leg joint {dq:.0f} rad/s): stop, no more pulses")
-            return "unstable", n, dur, v
-        sock.send(msg)
-        n += 1
-        time.sleep(1.0 / hz)
-    return "timed", n, dur, v
+    for v, T in pulse["segments"]:
+        msg = planner_message(int(seg["mode"]), u, seg["facing"], float(v))
+        t1 = time.monotonic()
+        while time.monotonic() - t1 < float(T):
+            est, _, _ = odom.xy()
+            dq = odom.leg_dq_max(0.1)
+            trace.append([round(time.monotonic() - t00, 3), *[round(float(x), 4) for x in est], float(v), round(dq, 2)])
+            if dq > unstable and time.monotonic() - t0 > 0.2:
+                mark(f"STUMBLE (leg joint {dq:.0f} rad/s): stop, no more pulses")
+                return "unstable", n, dur
+            sock.send(msg)
+            n += 1
+            time.sleep(1.0 / hz)
+    return "timed", n, dur
 
 
 def pulse_to_target(sock, plan, hz, odom, trace, stops, t00, max_pulses):
-    """Pulses toward the target until the odometry (measured once the legs are still after each pulse) is within
-    ``pulse_tol_m`` of it, at most ``max_pulses``; an overshoot is corrected by a pulse backwards. Returns
-    (why, messages): "reached", "max_pulses", "unstable" or "not settled"."""
+    """Feedback to the target: each round measures the odometry once the legs are still and sends what
+    :func:`choose_pulse` picks (a closed-loop drive for a large remainder, else the best library pulse), until it is
+    within ``pulse_tol_m``, no pulse improves it, or ``max_pulses`` rounds. Returns (why, messages): "reached",
+    "best reachable" (within half a pulse), "max_pulses", "unstable" or "not settled"."""
     cl = plan.get("closed_loop") or {}
     seg, settle = plan["segments"][0], plan["segments"][-1]
     target = np.asarray(plan["displacement_m"], float)
     sargs = (float(cl.get("settle_dq_rad_s", 2.0)), float(cl.get("settle_window_s", 0.5)), float(cl.get("settle_max_s", 4.0)))
-    tol, n = float(cl.get("pulse_tol_m", 0.02)), 0
+    tol, lib, n = float(cl.get("pulse_tol_m", 0.03)), cl.get("pulse_library") or PULSES, 0
+    drive_above = float(cl.get("pulse_drive_above_m", 0.2))
     for k in range(max_pulses + 1):
         est = odom.xy()[0]
         rem = target - est
@@ -376,16 +380,27 @@ def pulse_to_target(sock, plan, hz, odom, trace, stops, t00, max_pulses):
             return "reached", n
         if k == max_pulses:
             return "max_pulses", n
-        why, m, dur, v = _pulse(sock, seg, hz, odom, rem, cl, trace, t00)
+        pick = choose_pulse(rem, lib, drive_above)
+        if pick is None:
+            return "best reachable", n
+        if isinstance(pick, tuple):  # large remainder: closed-loop drive at a speed SONIC steps at
+            u = pick[1]
+            ang = abs(math.degrees(math.atan2(u[1], u[0])))
+            v = float(cl.get("drive_speed_side_m_s", 0.35)) if 45.0 < ang < 135.0 else float(seg["speed"])
+            why, m = _drive(sock, seg, hz, odom, est, target, cl, v, float(cl.get("max_s", 6.0)), trace, t00)
+            name, dur = "drive", None
+        else:
+            why, m, dur = _pulse(sock, seg, hz, odom, pick, cl, trace, t00)
+            name = pick["name"]
         n += m
         n += _idle(sock, settle["facing"], 0.3, hz)
         ok, waited, dq = odom.wait_settled(*sargs)
-        est = odom.xy()[0]
-        stops.append({"after": f"pulse {len([s for s in stops if s['after'].startswith('pulse')]) + 1}",
-                      "xy_m": [round(float(x), 4) for x in est], "why": why, "cmd_s": dur, "speed_m_s": round(v, 3),
-                      "settled": ok, "settle_wait_s": waited, "leg_dq_max": dq})
-        print(f"pulse: {dur:.2f} s at {v:.2f} m/s toward ({rem[0]:+.3f}, {rem[1]:+.3f}) -> at ({est[0]:+.3f}, {est[1]:+.3f}) of "
-              f"({target[0]:+.2f}, {target[1]:+.2f}) ({why}; settled {ok} after {waited} s, leg dq {dq})", flush=True)
+        est2 = odom.xy()[0]
+        stops.append({"after": f"pulse {sum(1 for s in stops if s['after'].startswith('pulse')) + 1}", "kind": name,
+                      "xy_m": [round(float(x), 4) for x in est2], "moved_m": [round(float(x), 4) for x in est2 - est],
+                      "why": why, "cmd_s": dur, "settled": ok, "settle_wait_s": waited, "leg_dq_max": dq})
+        print(f"pulse {name}: ({est[0]:+.3f}, {est[1]:+.3f}) -> ({est2[0]:+.3f}, {est2[1]:+.3f}) of ({target[0]:+.2f}, "
+              f"{target[1]:+.2f}) ({why}; settled {ok} after {waited} s, leg dq {dq})", flush=True)
         if why == "unstable":
             return "unstable", n
         if not ok:
@@ -397,9 +412,9 @@ def walk_pulses(sock, plan, hz, odom, log, settled0):
     """Short walk (below ``pulse_below_m``): pulses only (:func:`pulse_to_target`), then IDLE for the settle time.
 
     Why pulses: SONIC's planner takes no step from standstill at a slow command (sim sweep: 0.12 / 0.15 m/s for 2-2.5 s
-    and 0.2 m/s sideways for 1 s moved 0.000-0.003 m), and a step it takes runs on after IDLE (0.3 m/s for 1.0 s
-    moved 0.29 m). A pulse at a speed it walks at, timed from that calibration, measured once the legs are still, and
-    repeated on the remainder, lands within ``pulse_tol_m``."""
+    and 0.2 m/s sideways for 1 s moved 0.000-0.003 m), and what a short command moves is quantised by its steps and
+    finishes after IDLE (0.3 m/s for 0.4 / 0.6 / 0.8 / 1.0 s moved 0.001 / 0.05-0.07 / 0.29 / 0.29 m). So the walk is
+    fed back: measure once the legs are still, then a drive or the library pulse that best reduces the remainder."""
     cl = plan.get("closed_loop") or {}
     settle = plan["segments"][-1]
     target = np.asarray(plan["displacement_m"], float)

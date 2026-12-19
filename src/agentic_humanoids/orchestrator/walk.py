@@ -67,12 +67,10 @@ class WalkCfg(ConfigModel):
     odom_max_corrections: int = Field(default=2, ge=0)  # closed loop: short slow walks (backwards if overshot)
     odom_correct_settle_s: float = Field(default=1.0, ge=0.0)  # closed loop: IDLE before measuring each stop
     odom_pulse_below_m: float = Field(default=0.6, ge=0.0)  # shorter walks: pulses only (0 = never); longer: drive + pulses
-    odom_pulse_speed_m_s: list[float] = Field(default=[0.3, 0.35, 0.3], min_length=3, max_length=3)  # fwd / side / back
-    odom_pulse_dead_s: list[float] = Field(default=[0.38, 0.38, 0.38], min_length=3, max_length=3)  # pulse time with no travel
-    odom_pulse_gain_m_s: list[float] = Field(default=[0.47, 0.47, 0.47], min_length=3, max_length=3)  # travel per extra second
-    odom_pulse_min_s: float = Field(default=0.4, ge=0.0)  # shortest pulse
-    odom_pulse_max_s: float = Field(default=2.0, gt=0.0)  # longest pulse
-    odom_pulse_tol_m: float = Field(default=0.02, gt=0.0)  # pulses stop within this of the target (odometry)
+    odom_pulse_library: list[dict[str, Any]] = Field(default_factory=list)  # measured pulses (empty: sonic_planner.PULSES)
+    odom_pulse_drive_above_m: float = Field(default=0.2, gt=0.0)  # a remainder this large is driven (closed loop), not pulsed
+    odom_drive_speed_side_m_s: float = Field(default=0.35, ge=0.2, le=0.8)  # sideways drive speed (SONIC's ROS input: 0.35)
+    odom_pulse_tol_m: float = Field(default=0.03, gt=0.0)  # done within this of the target (odometry)
     odom_pulse_max: int = Field(default=5, ge=1)  # most pulses of a short walk
     odom_settle_dq_rad_s: float = Field(default=2.0, gt=0.0)  # settled: all leg joints slower than this ...
     odom_settle_window_s: float = Field(default=0.5, ge=0.0)  # ... for this long
@@ -133,9 +131,8 @@ def plan_walk(point_rb, cfg: WalkCfg) -> dict[str, Any]:
         "max_s": cfg.startup_s + cfg.odom_max_time_factor * dist / cfg.speed_m_s, "switch_margin_m": cfg.odom_switch_margin_m,
         "brake_s": cfg.odom_brake_s, "correct_tol_m": cfg.odom_correct_tol_m, "max_corrections": cfg.odom_max_corrections,
         "correct_settle_s": cfg.odom_correct_settle_s, "pulse_below_m": cfg.odom_pulse_below_m,
-        "pulse_speed_m_s": cfg.odom_pulse_speed_m_s, "pulse_dead_s": cfg.odom_pulse_dead_s, "pulse_gain_m_s": cfg.odom_pulse_gain_m_s,
-        "pulse_min_s": cfg.odom_pulse_min_s, "pulse_max_s": cfg.odom_pulse_max_s, "pulse_tol_m": cfg.odom_pulse_tol_m,
-        "pulse_max": cfg.odom_pulse_max, "settle_dq_rad_s": cfg.odom_settle_dq_rad_s,
+        "pulse_library": cfg.odom_pulse_library, "pulse_drive_above_m": cfg.odom_pulse_drive_above_m,
+        "drive_speed_side_m_s": cfg.odom_drive_speed_side_m_s, "pulse_tol_m": cfg.odom_pulse_tol_m, "pulse_max": cfg.odom_pulse_max, "settle_dq_rad_s": cfg.odom_settle_dq_rad_s,
         "settle_window_s": cfg.odom_settle_window_s, "settle_max_s": cfg.odom_settle_max_s,
         "unstable_dq_rad_s": cfg.odom_unstable_dq_rad_s,
     }  # fmt: skip

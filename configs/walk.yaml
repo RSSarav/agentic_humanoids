@@ -26,20 +26,23 @@ odom_max_time_factor: 3.0  # give up after startup_s + factor x distance / speed
 odom_switch_margin_m: 0.01 # stance switch: the swing foot must be this much lower than the stance foot
 odom_brake_s: 0.6          # stop when progress + measured speed x brake_s reaches the target (sim: 0.18 m of braking at 0.3 m/s)
 odom_correct_tol_m: 0.04   # (unused since pulses: odom_pulse_tol_m)
-odom_max_corrections: 3    # correction pulses after a drive (walks of odom_pulse_below_m and longer)
+odom_max_corrections: 3    # feedback rounds after the drive of a walk of odom_pulse_below_m or longer
 odom_correct_settle_s: 1.0 # IDLE before measuring each stop
-# Short walks are PULSES (sonic_planner.py walk_pulses): SLOW_WALK toward the remaining displacement at a speed SONIC
-# steps at, for dead + distance / gain seconds (calibrated per direction in the sim: scripts/real/sim/README.md
-# "Short walks"), IDLE, wait until the legs are still, measure (leg odometry), repeat on the remainder until within
-# odom_pulse_tol_m. Triples are [forward, sideways, backward]; directions in between are interpolated.
-odom_pulse_below_m: 0.6
-odom_pulse_speed_m_s: [0.3, 0.35, 0.3]
-odom_pulse_dead_s: [0.38, 0.38, 0.38]
-odom_pulse_gain_m_s: [0.47, 0.47, 0.47]
-odom_pulse_min_s: 0.4
-odom_pulse_max_s: 2.0
-odom_pulse_tol_m: 0.02
-odom_pulse_max: 5
+# Short walks and the end of every walk are FED BACK (sonic_planner.py pulse_to_target): wait until the legs are still,
+# measure (leg odometry), then send a closed-loop drive (remainder >= odom_pulse_drive_above_m) or the measured library
+# pulse that best reduces the remainder; repeat until within odom_pulse_tol_m or no pulse improves it. Why: SONIC's
+# planner takes no step below ~0.2 m/s and a short command moves in step-sized quanta (scripts/real/sim/README.md
+# "Short walks").
+odom_pulse_below_m: 0.6           # walks shorter than this start with feedback rounds (a drive first if >= drive_above)
+odom_pulse_drive_above_m: 0.2
+odom_drive_speed_side_m_s: 0.35   # sideways drives (SONIC's own ROS input uses 0.35 m/s sideways, 0.3 forward)
+odom_pulse_tol_m: 0.03
+odom_pulse_max: 5                 # feedback rounds of a short walk
+odom_pulse_library:               # measured in the MuJoCo sim sweeps (stock + elliptic), robot frame, + left; SLOW_WALK, IDLE
+  - {name: forward, dir_deg: 0.0, segments: [[0.5, 0.4]], expect_m: 0.06}
+  - {name: back, dir_deg: 180.0, segments: [[0.3, 0.8]], expect_m: 0.06}
+  - {name: left, dir_deg: 90.0, segments: [[0.6, 0.5]], expect_m: 0.12}
+  - {name: right, dir_deg: -90.0, segments: [[0.6, 0.5]], expect_m: 0.12}
 odom_settle_dq_rad_s: 2.0  # before walking / measuring: wait until every leg joint is slower than this ...
 odom_settle_window_s: 0.5  # ... for this long ...
 odom_settle_max_s: 4.0     # ... or at most this long (then walk anyway, logged as not settled)
