@@ -92,3 +92,25 @@ already (`scripts/env/install_sonic_env.sh`; `AH_TORCH_CUDA=cu128` on Blackwell)
 A second checkout of the repository on the same machine (a worktree) can share one build by linking `.envs`,
 `assets` and `submodules` to the first checkout's. One sim at a time per machine: every sim uses the same ports and
 DDS on `lo`.
+
+### Contact settings (SONIC's pyramidal / impratio 1 vs MuJoCo's grasping elliptic / impratio 10)
+
+`scripts/real/sim/contacts_probe.sh <label> [cone impratio]` (Legion, 2026-12-18): Init in the UI (controller,
+`yes`, stand, gantry released 3 s after `start`), then the same open-loop planner commands every run: stand 60 s,
+walk 1.0 m forward (SLOW_WALK 0.3 m/s, 3.33 s), turn +90 deg (three 30 deg facing steps), squat (IDEL_SQUAT 0.40 m)
+6 s, stand up. Ground truth from the MuJoCo record (`contacts_report.py`); no gantry catch in any run; rtf min
+0.95-0.98, mean 1.00 in every phase.
+
+| run | stand z mean / min (m) | stand xy drift (mm) | stand yaw drift (deg) | walk fwd / lat (m) | walk yaw (deg) | turn (deg) | turn xy drift (m) | squat z min (m) | z after stand-up (m) |
+|---|---|---|---|---|---|---|---|---|---|
+| stock a | 0.7874 / 0.7873 | 0.7 | 0.00 | 0.848 / +0.029 | +1.8 | 80.8 | 0.080 | 0.477 | 0.786 |
+| stock b | 0.7874 / 0.7873 | 0.3 | +0.03 | 0.844 / -0.047 | +0.0 | 81.8 | 0.094 | 0.470 | 0.785 |
+| stock c | 0.7873 / 0.7873 | 0.3 | -0.02 | 0.814 / -0.028 | -0.8 | 82.9 | 0.077 | 0.470 | 0.785 |
+| elliptic/10 a | 0.7860 / 0.7851 | 10.4 | -1.59 | 0.826 / -0.024 | -0.4 | 81.7 | 0.129 | 0.468 | 0.786 |
+| elliptic/10 b | 0.7860 / 0.7851 | 9.7 | -1.66 | 0.767 / +0.022 | +0.2 | 79.9 | 0.097 | 0.479 | 0.782 |
+
+Verdict: walking, turning and squatting are within run-to-run noise (stock spread: walk 0.814-0.848 m, turn
+80.8-82.9 deg, squat 0.470-0.477 m; elliptic 0.767-0.826 m, 79.9-81.7 deg, 0.468-0.479 m). **Free standing is
+not**: under elliptic / 10 the standing robot creeps about 1 cm and turns about -1.6 deg per minute (both runs), and
+stands 1.4 mm lower, where stock stays within 0.7 mm and 0.03 deg. Video (stock above, elliptic below, from the walk):
+`logs/sim_robot/contacts/video/cmp_side.mp4`.
