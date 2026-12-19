@@ -22,7 +22,7 @@ odom_stop_lead_m: 0.03     # stop this short of the target: the planner takes br
 odom_slow_radius_m: 0.10   # inside this remaining distance the commanded speed ramps down (once walking SONIC still steps at 0.12)
 odom_speed_min_m_s: 0.12   # slowest commanded speed (SLOW_WALK accepts 0.1-0.8 m/s once the gait runs)
 odom_max_time_factor: 3.0  # give up after startup_s + factor x distance / speed (the robot stops, IDLE)
-odom_switch_margin_m: 0.01 # stance switch: the swing foot must be this much lower than the stance foot
+odom_switch_margin_m: 0.0  # stance switch: the lower foot is the stance foot (0.01 m of hysteresis missed the stance changes of short and backward steps: replayed on the sim record, 0.203 m read for 0.070 m walked; 0.0: 0.066 m)
 odom_brake_s: 0.6          # stop when progress + measured speed x brake_s reaches the target (sim: 0.18 m of braking at 0.3 m/s)
 odom_correct_tol_m: 0.03   # after stopping, correct when the odometry says the robot is farther than this from the target
 odom_max_corrections: 3    # correction drives (kick-started, backwards if it overshot)
