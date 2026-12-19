@@ -1,0 +1,23 @@
+# The sim robot behind the real UI (scripts/real/sim/sim_robot.py, started by scripts/real/sim/sim_ui.sh).
+# scene_camera: the "Scene camera (sim)" panel of the UI: a tracking three-quarter view rendered in its own process
+# (scripts/real/sim/scene_camera.py explains the framing), served on sim_robot.py --scene-cam-port (rs_stream protocol).
+scene_camera:
+  width: 960               # px (16:9)
+  height: 540
+  hz: 12.0                 # render rate (its own process; the physics loop only shares qpos)
+  jpeg_quality: 80
+  fovy_deg: 45.0           # vertical field of view
+  height_m: 1.75           # camera height above the floor (fixed)
+  lookat_z_m: 0.55         # height of the point looked at
+  side_deg: -60.0          # camera this far off the robot-to-box line (negative: the robot's right side)
+  distance_base_m: 2.3     # horizontal camera distance = base + per_sep * robot-box separation, clipped to [min, max]
+  distance_per_sep: 0.8
+  distance_min_m: 2.0
+  distance_max_m: 5.5
+  box_weight: 0.4          # focus = pelvis + box_weight * (box - pelvis)
+  max_sep_m: 6.0           # a focus body farther than this from the pelvis is not framed (pelvis only)
+  min_sep_for_bearing_m: 0.35  # closer than this the robot-box line is not updated (noisy at the box)
+  smooth_s: 1.2            # first-order lag (s of sim time) of focus, distance and azimuth
+  snap_m: 1.5              # a focus jump larger than this (reset) re-frames at once
+  focus_bodies: [box]      # MuJoCo bodies framed with the robot (missing ones are ignored)
+  label: true              # "scene camera (sim) t=..." in the image corner
