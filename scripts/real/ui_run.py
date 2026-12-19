@@ -9,8 +9,9 @@ shows the run live.
 Typed text (``--ask on``, default): Claude first looks at the head camera and decides question vs action
 (``real.ask``). A question is answered there (no motion, no approval). An action runs the task loop
 (:func:`run_taskloop`, ``taskloop.loop.TaskLoop``): Claude declares a plan graph (statically checked), then advances it
-through the fixed tool catalogue (locate / explore / dc_motion / ik_correct / hand / walk / ask_user / done /
-report_infeasible); code runs perception, DreamControl generation (live), the export checks (a hard refusal), the
+through the fixed tool catalogue (locate / explore / grasp_plan / walk / ground_reach / rise / dc_motion / ik_correct /
+hand / lidar / reflect / done; it never asks the user and never stops on a failure: a spent budget starts a new
+strategy); code runs perception, DreamControl generation (live), the export checks (a hard refusal), the
 always-asked approval card of EVERY motion (``moves_robot=True``, approval mode off does not skip it), SONIC streaming
 with runtime monitors, HERO verification and IK / regenerate corrections; a rejection ends the task. Robot streaming
 only with ``--execute stream`` on a real run; otherwise (``push`` / ``none`` / ``--dry-run``) each motion still shows

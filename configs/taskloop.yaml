@@ -36,7 +36,8 @@ standoff:                     # stop distance before the object (DCMotionSpec.st
   max_m: 0.25
   claude_adjust_max_m: 0.05   # Claude may move the derived standoff by at most this much (either way), then clamped
 
-explore:                      # when the object is not found (0 retry -> 1 hypotheses -> 2 small moves -> 3 walk -> 4 ask)
+explore:                      # when the object is not found (0 retry -> 1 hypotheses -> 2 small moves -> 3 walk -> 4 caps
+                              # spent: Claude must change the plan)
   retry_score_scale: 0.6      # step 0: detector threshold x this on the current frame
   retry_methods: [colour, claude]   # step 0: extra locate methods on the current frame. claude = Claude's own box on
                               # the frame -> SAM -> depth (taskloop/perceive/vlm_locate.py); runs last, once, only while

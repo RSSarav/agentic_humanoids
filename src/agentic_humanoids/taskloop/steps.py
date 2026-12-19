@@ -443,20 +443,23 @@ class Steps:
 
     async def _settle(self, cid: str | None, tool: str, phrase: str, r: TargetObs, tried: list[str]) -> tuple[TargetObs, str | None]:
         """R9 self-verification: settle a doubtful detection by SENSING (``perception.disambiguate``), never by asking
-        and never by guessing. ``fresh_frame``: locate once more on a new frame; a result without doubt is taken.
-        ``claude``: the Claude-vision locate on a new frame; its object is taken only when it coincides in 3D with one
-        candidate of the doubtful detection (two sensors agree on that candidate) or, with no candidate geometry to
-        compare, when its box agrees with the detector's best box (``vlm_disagree`` false). Returns ``(target, how it
-        was settled or None)``; None = still doubtful (C0 fails, the plan's recovery changes the viewpoint)."""
+        and never by guessing. ``fresh_frame``: locate once more on a new frame (the detector); a result without doubt
+        is taken. ``claude``: the Claude-vision locate on a new frame; its object is taken only when it coincides in 3D
+        with one candidate of the doubtful detection (two sensors agree on that candidate) or, with no candidate
+        geometry to compare, when its box agrees with the detector's best box (``vlm_disagree`` false). A detector /
+        Claude-vision DISAGREEMENT is settled only by a second Claude look that agrees with the detector (the
+        detector alone would just repeat its side). Returns ``(target, how it was settled or None)``; None = still
+        doubtful (C0 fails, the plan's recovery changes the viewpoint)."""
         from agentic_humanoids.taskloop.perceive.verify import same_object
 
         p = self.cfg.perception
-        code = self._doubt(r)[0]
+        code, second, _, _ = self._doubt(r)
         if code is None:
             return r, None
+        disagree = code == "AMBIGUOUS" and not (second is not None and r.confidence - second < p.ambiguity_margin)
         cands = [c for c in (r.evidence or {}).get("candidates") or [] if isinstance(c, dict)]
         for how in p.disambiguate:
-            if how == "fresh_frame":
+            if how == "fresh_frame" and not disagree:
                 tried.append("second look")
                 self.ev.stage(cid, tool, "perceive", "running", f"'{phrase}' {code.lower().replace('_', ' ')}: looking again on a fresh frame")
                 r2 = await self._locate_once(cid, phrase)
@@ -464,12 +467,16 @@ class Steps:
                     if self._doubt(r2)[0] is None:
                         return r2, "a second look on a fresh frame"
                     r, cands = r2, [c for c in (r2.evidence or {}).get("candidates") or [] if isinstance(c, dict)]
-            elif how == "claude" and "claude" not in tried:
-                tried.append("claude")
+            elif how == "claude" and (disagree or "claude" not in tried):
+                tried.append("claude (second look)" if disagree else "claude")
                 self.ev.stage(cid, tool, "perceive", "running", f"'{phrase}' still {code.lower().replace('_', ' ')}: Claude vision picks "
                               "the object on a fresh frame; its box must coincide with a detector candidate")  # fmt: skip
                 c = await self._locate_once(cid, phrase, "claude")
                 if not isinstance(c, TargetObs) or c.confidence < p.min_confidence:
+                    continue
+                if disagree:
+                    if (c.evidence or {}).get("vlm_disagree") is False:
+                        return c, "a second Claude-vision look that agrees with the detector"
                     continue
                 me = {"point_rb": list(c.point_rb), "extents_m": list(c.extents_m) if c.extents_m else None}
                 hit = next((k for k in cands if same_object(k, me, p.same_object_overlap, p.same_object_margin_m)), None)

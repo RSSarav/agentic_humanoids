@@ -1,8 +1,10 @@
 # taskloop
 
 Generic task loop for any typed task on the real G1: Claude declares a plan graph (statically checked), then calls a
-fixed tool catalogue (`locate`, `explore`, `dc_motion`, `ik_correct`, `hand`, `walk`, `ask_user`, `done`,
-`report_infeasible`); code enforces limits, retries and approvals. Every robot motion is generated live by
+fixed tool catalogue (`plan_graph`, `locate`, `explore`, `grasp_plan`, `ground_reach`, `rise`, `dc_motion`,
+`ik_correct`, `hand`, `walk`, `lidar`, `reflect`, `done`); code enforces limits, retries and approvals. The agent is
+autonomous: it never asks the user (`ask_user` exists only behind `autonomy.ask_user: true`) and never stops on a
+failure (a spent budget starts a new strategy); a run ends as `done`, `rejected`, `safety_stop` or `error`. Every robot motion is generated live by
 DreamControl (small errors: own IK at the Inspire palm point), shows an always-asked approval card, then streams to
 SONIC.
 
@@ -20,7 +22,8 @@ SONIC.
   walk; `npz_path` is then its walk plan JSON).
 - The loop (`loop.py`, `steps.py`, `brain.py`): Claude declares the plan graph, advances it node by node; code runs
   each tool with authored local recovery, HERO verify + IK / regenerate correction, gate log. Typed actions from the
-  live UI (`scripts/real/ui_run.py`) run it; `ask_user` is a question on the approval card.
+  live UI (`scripts/real/ui_run.py`) run it. A plan has a main path and recovery branches (run only through their
+  recovery edge); doubt about a detection is settled by sensing; module README sections "The loop" and "Autonomy".
 - Settings: [`configs/taskloop.yaml`](../../configs/taskloop.yaml) (shared numbers) and
   [`configs/taskloop_loop.yaml`](../../configs/taskloop_loop.yaml) (the loop's turn budgets, tactile gate thresholds,
   walk bounds, texts of code-built motions).

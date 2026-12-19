@@ -10,7 +10,7 @@ R1 GaP typed plan graph -> :mod:`.graph`; R2 BT/GaP authored local recovery -> :
 R3 Inner Monologue -> :class:`StepFeedback`; R4 HERO error estimation -> :func:`hero_decision` / :class:`VerifyResult`;
 R5 Being-0 stance -> :func:`stance_check`, explore moves; R6 REFLECT -> :class:`FailureExplanation`; R7 Text2Motion /
 AutoTAMP feasibility -> :class:`FeasibilityReport` / :meth:`MotionGenerator.feasibility`; R8 DoReMi / Code-as-Monitor ->
-:class:`Monitor` / :class:`MonitorBreach`; R9 KnowNo -> :meth:`TargetObs.is_ambiguous`, ``ask_user``; R10 CaP-X ->
+:class:`Monitor` / :class:`MonitorBreach`; R9 self-verification (KnowNo's doubt test, settled by sensing) -> :meth:`TargetObs.is_ambiguous`; R10 CaP-X ->
 :mod:`.catalogue`, :meth:`Perceiver.visual_diff`; R11 verifier rule -> :func:`decide`; R12 retry must change something ->
 :class:`RetryGuard`, :meth:`DCMotionSpec.fingerprint`; R13 gate log -> :class:`GateLog`.
 

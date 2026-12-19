@@ -187,19 +187,25 @@ def test_not_visible_timeout_and_failure_are_not_found() -> None:
 
 
 # ------------------------------------------------------------------------------------------------ C0 / fallback rule
-def test_unsure_makes_c0_ask_the_user() -> None:
+def test_unsure_claude_is_settled_by_the_detectors_own_look_never_by_asking() -> None:
     st = Steps(perceiver(frame(), SeeingClaude("unsure")), None, None, None, None)
     r = run(st.locate(None, SubtaskNode(id="f", tool="locate"), {"object": "red box", "method": "claude"}))
-    assert not r.ok and r.failure.failure_code == "LOW_CONFIDENCE" and r.escalate_user
-    assert "Claude: unsure" in r.text and "red box" not in st.targets
+    # Claude vision was unsure (below min_confidence): code looks again with the detector, which passes C0 by its own rule
+    assert r.ok and r.gate.measured["resolved_by"] == "a second look on a fresh frame" and r.gate.measured["method"].startswith("detect")
+    assert st.targets["red box"].method == "detect+segment+deproject" and not r.replan
+    # the detector sees nothing either: still LOW_CONFIDENCE, with "another viewpoint" as the next step (no question)
+    st2 = Steps(perceiver(frame(boxes=()), SeeingClaude("unsure")), None, None, None, None)
+    r2 = run(st2.locate(None, SubtaskNode(id="f", tool="locate"), {"object": "red box", "method": "claude"}))
+    assert not r2.ok and "red box" not in st2.targets and "ask" not in r2.failure.suggestion
 
 
-def test_disagreeing_boxes_ask_the_user() -> None:
+def test_disagreeing_boxes_fail_c0_and_ask_nobody() -> None:
     # Claude boxes a patch of table 60 px left of the red box; the detector's best box is the red box: IoU 0
     st = Steps(perceiver(frame(), SeeingClaude("certain", offset=(-60, 0))), None, None, None, None)
     r = run(st.locate(None, SubtaskNode(id="f", tool="locate"), {"object": "red box", "method": "claude"}))
-    assert not r.ok and r.failure.failure_code == "AMBIGUOUS" and r.escalate_user
-    assert "disagree: IoU 0.0 < 0.3" in r.text
+    assert not r.ok and r.failure.failure_code == "AMBIGUOUS" and not r.replan
+    assert "disagree: IoU 0.0 < 0.3" in r.text and "red box" not in st.targets          # the detector alone does not settle it
+    assert "explore" in r.failure.suggestion and "claude (second look)" in r.gate.measured["tried"]
 
 
 def test_fallback_runs_once_after_the_detector_misses() -> None:
@@ -232,8 +238,9 @@ def test_weak_detector_candidate_kept_when_claude_sees_nothing() -> None:
     per = fakes.FakePerceiver({"bottle": [weak, None]})
     st = Steps(per, None, None, None, None)
     r = run(st.locate(None, SubtaskNode(id="f", tool="locate"), {"object": "bottle"}))
-    assert [c["method"] for c in per.calls if c["tool"] == "locate_rb"] == [None, "claude"]
-    assert not r.ok and r.failure.failure_code == "LOW_CONFIDENCE"   # still asks the user
+    assert [c["method"] for c in per.calls if c["tool"] == "locate_rb"] == [None, "claude", None]   # + one second look
+    assert not r.ok and r.failure.failure_code == "LOW_CONFIDENCE" and not r.replan   # not guessed, nobody asked
+    assert "explore" in r.failure.suggestion
 
 
 # ------------------------------------------------------------------------------------------------ chat card
