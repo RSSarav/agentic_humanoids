@@ -52,7 +52,11 @@ mark "init (UI)"
 grep -q "page shows" "$OUT/init.log" || { echo "contacts_probe: Init did not reach 'robot standing' (see $OUT/init.log)"; exit 1; }
 for _ in $(seq 30); do grep -q "gantry released" "$SIMLOG" && break; sleep 1; done
 grep -q "gantry released" "$SIMLOG" || { echo "contacts_probe: gantry never released"; exit 1; }
-mark "stand 60 s"; sleep 60
+mark "stand 60 s"; sleep 56
+# the UI after ~60 s of free standing (head-camera panel, status) + a MuJoCo render of the same moment (shot dir)
+"$PW_PY" "$HERE/sim_shots.py" --url "http://127.0.0.1:${AH_SIM_UI_PORT:-8202}" --out "$OUT/ui" --shot-dir "$LOGS/shots" \
+  --name stood60 --every 1 --duration 0 --settle 3 --tail 0 > "$OUT/stood60.log" 2>&1 || true
+sleep 1; cp "$LOGS/shots/stood60_00_mujoco.png" "$OUT/ui/" 2>/dev/null || true
 mark "walk 1.0 m"; "${PLAN[@]}" walk "$OUT/walk.json" --port "$PORT" > "$OUT/walk.log" 2>&1; sleep 2
 mark "turn +90 deg"; "${PLAN[@]}" walk "$OUT/turn.json" --port "$PORT" > "$OUT/turn.log" 2>&1; sleep 2
 mark "squat 0.40 m"; "${PLAN[@]}" walk "$OUT/squat.json" --port "$PORT" > "$OUT/squat.log" 2>&1; sleep 6
