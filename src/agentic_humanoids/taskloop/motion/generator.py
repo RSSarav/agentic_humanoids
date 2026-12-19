@@ -249,6 +249,10 @@ class DreamControlGenerator:
         """
         mid = self._next_id(spec.kind)
         self.calls.append({"tool": "generate", "motion_id": mid, "spec": spec.model_dump()})
+        if spec.kind == "ground_reach":
+            return await self._ground_reach(mid, spec)
+        if spec.kind == "rise":
+            return await self._rise(mid, spec)
         fallback = ""
         if spec.kind == "walk" and self.mc.walk.backend == "planner":
             w = spec.walk or WalkSpec()
@@ -331,6 +335,111 @@ class DreamControlGenerator:
                                    fps=50.0, n_frames=int(ex.info["num_frames"]), checks=ex.checks, host=self.backend.host,
                                    gen_s=round(gen_s, 2), trim=trim)  # fmt: skip
         return _refused(mid, spec, msgs + [f"no clip within whole_body tolerances after {tries} seed(s)"], self.backend.host)
+
+    # ------------------------------------------------------------------------------------------------ ground reach / rise
+    async def _ground_reach(self, mid: str, spec: DCMotionSpec) -> GeneratedMotion:
+        """Live DreamControl ``pick_ground`` for the planned grasp, planted + balanced + palm IK (position and
+        orientation), cut at the grasp hold, exported with the whole-body checks (:mod:`.ground`). Seeds are tried
+        (``whole_body.max_seed_tries``) until one clip passes everything; never raises."""
+        from agentic_humanoids.motiongen.service.client import local_motion_path
+        from agentic_humanoids.schemas import load_npz, save_npz
+        from agentic_humanoids.schemas.api import MotionRequest
+        from agentic_humanoids.taskloop.motion.ground import dc_aim_rb, export_slowed, palm_rotation_rb, plan_ground_clip, reach_part
+
+        g = self.mc.ground_reach
+        hand = spec.hand or g.arm
+        goal = spec.goal_rb()
+        if goal is None:
+            return _refused(mid, spec, ["ground_reach needs target_rb (the planned grasp point)"], self.backend.host)
+        if hand != g.arm:
+            return _refused(mid, spec, [f"ground_reach: DreamControl's {g.skill} reaches with the {g.arm} hand only; plan the "
+                                        f"grasp for the {g.arm} hand"], self.backend.host)  # fmt: skip
+        R = palm_rotation_rb(hand, spec.approach or "top", float(spec.palm_yaw_rad or 0.0))
+        aim, msgs = dc_aim_rb(goal, hand, R, g, self.mc.reach.dc_tip_m, self.cfg.generation.ik.hand_model)
+        base_seed = spec.seed if spec.seed is not None else 0
+        for k in range(self.mc.whole_body.max_seed_tries):
+            seed = base_seed + k
+            req = MotionRequest(skill_id=g.skill, end_effector=f"{hand}_rubber_hand", seed=seed, request_id=f"{mid}_s{seed}",
+                                num_candidates=self.mc.api1.num_candidates, timeout_s=self.cfg.generation.timeout_s,
+                                options={"mode": "live", "variant": g.variant},
+                                target={"position": [float(v) for v in aim], "frame": "robot_base",
+                                        "frame_pose_world": {"pos": [0.0, 0.0, 0.0]}})  # fmt: skip
+            t0 = time.monotonic()
+            res = await self.backend.generate(req, timeout_s=self.cfg.generation.timeout_s)
+            gen_s = time.monotonic() - t0
+            if res.state.value != "SUCCEEDED":
+                e = res.error
+                msgs.append(f"seed {seed}: API-1 {res.state.value}: {e.code.value if e else '?'}: {(e.message if e else '')[:200]}")
+                if e is not None and e.code.value in ("NO_FEASIBLE_CANDIDATE", "GENERATION_FAILED"):
+                    continue
+                return _refused(mid, spec, msgs, self.backend.host)
+            p = local_motion_path(res) if res.motion_path else None
+            if p is None or not Path(p).exists():
+                return _refused(mid, spec, msgs + [f"API-1 motion file missing: {res.motion_path}"], self.backend.host)
+            m = load_npz(p)
+            f0 = g.slow_down_factors[0]
+            plan = await asyncio.to_thread(plan_ground_clip, m, goal, hand, R, g, time_scale=f0,
+                                           hand_model=self.cfg.generation.ik.hand_model)  # fmt: skip
+            if not plan.ok:
+                msgs.append(f"seed {seed}: " + "; ".join(plan.reasons))
+                continue
+            meta = {"request": req.model_dump(mode="json"), "skill_id": g.skill, "hand": hand, "palm_goal_rb": list(goal),
+                    "aim_rb": [float(v) for v in aim], "approach": spec.approach or "top", "palm_yaw_rad": spec.palm_yaw_rad,
+                    "seed": seed, "notes": list(msgs), "ground_plan": plan.report, "host": self.backend.host,
+                    "gen_s": round(gen_s, 2), "spec": spec.model_dump(mode="json"), "source": "dreamcontrol",
+                    "api1": {"request_id": res.request_id, "motion_path": res.motion_path}}  # fmt: skip
+            ex, f, notes = await asyncio.to_thread(export_slowed, reach_part(plan), self.tracker.held, "ground_reach",
+                                                   self.out_dir, mid, self.mc, hosts=self.hosts, extra_meta=meta)  # fmt: skip
+            if not ex.checks.ok:
+                msgs.append(f"seed {seed}: export refused: " + " | ".join(notes)[:400])
+                continue
+            save_npz(plan.motion, ex.motion_dir / "ground_full.npz")  # the rise continues this clip
+            self._ground_last = {"plan": plan, "hand": hand, "motion_id": mid, "goal": list(goal)}
+            return GeneratedMotion(motion_id=mid, spec=spec, source="dreamcontrol", npz_path=str(ex.npz_path), meta_path=str(ex.meta_path),
+                                   fps=50.0, n_frames=int(ex.info["num_frames"]), checks=ex.checks, host=self.backend.host,
+                                   gen_s=round(gen_s, 2))  # fmt: skip
+        return _refused(mid, spec, msgs + [f"no ground_reach clip passed after {self.mc.whole_body.max_seed_tries} seed(s)"],
+                        self.backend.host)  # fmt: skip
+
+    async def _rise(self, mid: str, spec: DCMotionSpec) -> GeneratedMotion:
+        """Stand up holding the object: the rest of the last ``ground_reach`` clip (DreamControl's own stand-up, arm
+        correction carried through), started from the MEASURED crouched joints ``spec.start_q_mj`` (the pose tracker
+        then holds them, so the executor's start check compares against the measured pose). Balance checked with
+        ``ground_reach.payload_kg`` at the palm. Never raises."""
+        from agentic_humanoids.taskloop.motion.ground import com_margin, export_slowed, palm_pose_rb, rise_part
+
+        g = self.mc.ground_reach
+        last = getattr(self, "_ground_last", None)
+        if last is None:
+            return _refused(mid, spec, ["rise: no ground_reach clip to stand up from (generate ground_reach first)"], "local")
+        plan, hand = last["plan"], last["hand"]
+        start = spec.start_q_mj
+        if start is not None and len(start) != 29:
+            return _refused(mid, spec, [f"rise: start_q_mj has {len(start)} joints, need 29"], "local")
+        if start is not None:  # waist roll / pitch are 0 in every reference (adapter contract; locked on the robot)
+            start = tuple(0.0 if i in (13, 14) else float(v) for i, v in enumerate(start))
+        m, rep = await asyncio.to_thread(rise_part, plan, start)
+        if start is not None and rep["start_palm_dev_m"] > g.rise_reuse_tol_m:
+            return _refused(mid, spec, [f"rise: measured palm {rep['start_palm_dev_m']:.3f} m from the planned grasp "
+                                        f"(> rise_reuse_tol_m {g.rise_reuse_tol_m:g}): re-plan the grasp"], "local")  # fmt: skip
+        marg = com_margin(m, g.payload_kg, hand)
+        rep["min_com_margin_with_payload_m"] = round(float(marg.min()), 4)
+        if start is not None:  # the reference starts where the robot measurably is (no jump in what SONIC tracks)
+            self.tracker.hold(list(map(float, start)), self.tracker.held.root_quat, f"measured crouch for {mid}")
+        held = self.tracker.held
+        meta = {"rise": rep, "base_motion": last["motion_id"], "hand": hand, "spec": spec.model_dump(mode="json"),
+                "source": "dreamcontrol", "palm_start_rb": palm_pose_rb(m, 0, hand)[0].round(4).tolist()}  # fmt: skip
+        ex, f, notes = await asyncio.to_thread(export_slowed, m, held, "rise", self.out_dir, mid, self.mc, hosts=self.hosts,
+                                               extra_meta=meta)  # fmt: skip
+        from agentic_humanoids.real.config import load_real_config
+
+        checks = ex.checks
+        w_min = load_real_config().safety.whole_body.min_com_support_margin_m
+        if marg.min() < w_min:
+            checks = checks.model_copy(update={"ok": False, "messages": [*checks.messages, f"balance with a {g.payload_kg:g} kg "
+                                       f"object at the palm: CoM {marg.min():.3f} m inside the feet (< {w_min})"]})  # fmt: skip
+        return GeneratedMotion(motion_id=mid, spec=spec, source="dreamcontrol", npz_path=str(ex.npz_path), meta_path=str(ex.meta_path),
+                               fps=50.0, n_frames=int(ex.info["num_frames"]), checks=checks, host="local", gen_s=0.0)  # fmt: skip
 
     def _trimmable(self, spec: DCMotionSpec) -> bool:
         """A DreamControl walk (``walk`` tool) or explore step (back / forward / sidestep) that may be trimmed

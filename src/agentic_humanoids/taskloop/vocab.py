@@ -27,8 +27,10 @@ Hand = Literal["left", "right"]
 ExploreKind = Literal["back", "forward", "sidestep", "turn", "look_lower", "stand_tall", "walk"]
 HandAction = Literal["open", "close", "grasp", "release"]
 GraspType = Literal["power", "pinch", "top", "touch"]
-#: what a generated motion is for (the generator picks its DreamControl conditioning from it)
-MotionKind = Literal["reach", "explore", "walk", "posture", "retract", "place"]
+#: what a generated motion is for (the generator picks its DreamControl conditioning from it). ``ground_reach``: crouch
+#: with the feet planted and reach a low grasp point (DreamControl ``pick_ground``, planted + balanced, cut at the grasp);
+#: ``rise``: stand up from the measured crouched state holding the object (taskloop.motion.ground)
+MotionKind = Literal["reach", "explore", "walk", "posture", "retract", "place", "ground_reach", "rise"]
 #: R11: proprioceptive / tactile / geometric sensors decide; visual / vlm / user votes are secondary
 SensorKind = Literal["proprioceptive", "tactile", "geometric", "visual", "vlm", "user"]
 #: R4 HERO decision on a measured palm-to-target error

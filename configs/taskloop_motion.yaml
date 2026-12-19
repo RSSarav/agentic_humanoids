@@ -58,7 +58,8 @@ whole_body:                         # displacement of a generated walk / explore
   displacement_tol_m: 0.15          # re-sampled with the next seed, never streamed)
   yaw_tol_deg: 20.0
   max_seed_tries: 3                 # seeds tried per request before the motion is reported as not generatable
-  kinds: [walk, explore, posture]   # kinds exported with the whole-body checks (steps / crouch allowed, balance checked);
+  kinds: [walk, explore, posture, ground_reach, rise]   # kinds exported with the whole-body checks (steps / crouch allowed,
+                                    # balance checked);
                                     # reach / retract / place use the standing checks (legs and pelvis still)
 
 walk:
@@ -146,6 +147,31 @@ monitors:                           # R8 details (thresholds in configs/taskloop
   max_state_age_s: 0.5              # a snapshot whose stamp is older than this (wall clock) is a 'stale_state' sample
   tracking_window_s: 0.3            # reference time tolerance (stream latency) of the tracking monitor
   tracking_joints: arms_waist       # all | arms_waist | legs: joints the tracking monitor compares
+
+ground_reach:                       # ground_reach / rise (taskloop.motion.ground): DreamControl pick_ground clip, feet planted +
+                                    # balanced (real.planted / real.balance), palm IK onto the PLANNED grasp, whole-body checks
+  skill: pick_ground                # API-1 skill (hint template wrist_ground_pick)
+  variant: approach
+  arm: right                        # DreamControl's ground pick is right-handed: a left-hand grasp plan is refused
+  dc_min_aim_z_m: 0.25              # API-1's pick_ground gate refuses aims below 0.25 m (measured 2026-12-18: margin
+                                    # -0.045 m at 0.20, +0.001 m at 0.25, any x 0.25-1.0); lower grasps rely on the arm IK
+  dc_aim_forward_m: 0.0             # DreamControl target this much further forward than the grasp point
+  max_ik_correction_m: 0.10         # the arm IK moves the palm at most this far from the balanced clip's palm
+                                    # (= real ground_pick.max_ik_correction_m)
+  ik_tol_m: 0.01                    # palm centre at the grasp point within this after the IK
+  rot_tol_deg: 20.0                 # palm orientation within this of the planned one (top: palm down)
+  w_rot_target: 30.0                # IK weight of the planned palm orientation at the grasp frame
+  balance_passes: 2                 # plant+balance -> IK -> (CoM outside? re-balance -> IK)
+  slow_down_factors: [2.0, 2.5, 3.0]   # tried in order until the joint / pelvis speed checks pass (adapter.timescale
+                                    # accepts 1.0-3.0)
+  contact_hold_s: 1.5
+  rise_reuse_tol_m: 0.10            # rise reuses the last ground_reach clip when the measured palm is this close to it
+  payload_kg: 0.3                   # rise: object mass at the palm in the balance report (upper bound of the box)
+  min_grasp_z_m: 0.20               # feasibility limits of the grasp point (robot_base, palm centre); see the
+  max_grasp_z_m: 0.45               # taskloop README "Ground reach" for the measurement they come from
+  min_forward_m: 0.25
+  max_forward_m: 0.45
+  max_lateral_m: 0.30
 
 warmup:                             # Init's generation step (taskloop.motion.warm): API-1 up, then one throwaway reach so
   enabled: true                     # the one-time JAX compile (~86 s measured on the Legion) is done before the first task

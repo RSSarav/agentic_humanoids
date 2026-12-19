@@ -303,6 +303,12 @@ class DCMotionSpec(AHModel):
     # [track M addition, backward compatible] the grasp type of a reach (``dc_motion`` tool argument): picks the API-1
     # skill and the approach direction of the standoff (configs/taskloop_motion.yaml skills.reach / reach.approach)
     grasp_type: GraspType | None = None
+    # [track REACH addition, backward compatible] ground_reach / rise (taskloop.motion.ground): the planned grasp's palm
+    # yaw (rad, robot_base, the fingers' direction about z), its approach (top: palm down; side: palm horizontal), and for
+    # ``rise`` the MEASURED joints (29, MuJoCo order) the stand-up starts from (the crouched pose the robot holds)
+    palm_yaw_rad: float | None = None
+    approach: Literal["top", "side"] | None = None
+    start_q_mj: tuple[float, ...] | None = None
 
     def goal_rb(self) -> Vec3 | None:
         """``target_rb + goal_shift_rb`` (None without a target).

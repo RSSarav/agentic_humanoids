@@ -34,7 +34,7 @@ from agentic_humanoids.taskloop.motion.config import MotionTrackConfig
 from agentic_humanoids.taskloop.motion.export import HeldPose
 from agentic_humanoids.taskloop.motion.request import plan_request
 
-__all__ = ["check_feasibility", "palm_goal_pelvis"]
+__all__ = ["check_feasibility", "palm_goal_pelvis", "ground_reach_limits"]
 
 
 def palm_goal_pelvis(palm_goal_rb, held: HeldPose) -> np.ndarray:
@@ -51,6 +51,36 @@ def palm_goal_pelvis(palm_goal_rb, held: HeldPose) -> np.ndarray:
     pel = pelvis_pose_from_state(np.asarray(held.q, float), [1.0, 0.0, 0.0, 0.0])[0].pos
     R = quat_to_mat(np.asarray(held.root_quat, float))
     return R.T @ (np.asarray(palm_goal_rb, float) - np.asarray(pel, float))
+
+
+def ground_reach_limits(spec: DCMotionSpec, mc: MotionTrackConfig) -> list[str]:
+    """Why a ``ground_reach`` grasp point cannot be reached (empty: within the MEASURED limits of
+    ``ground_reach.min/max_grasp_z_m``, ``min/max_forward_m``, ``max_lateral_m``; the skill's arm only).
+
+    Example:
+        >>> mc = MotionTrackConfig()
+        >>> ground_reach_limits(DCMotionSpec(text="x", kind="ground_reach", target_rb=(0.35, -0.15, 0.30), hand="right"), mc)
+        []
+        >>> ground_reach_limits(DCMotionSpec(text="x", kind="ground_reach", target_rb=(0.35, -0.15, 0.05), hand="left"), mc)
+        ['ground_reach: grasp z 0.05 m below min_grasp_z_m 0.2 (a lower object needs a table)', 'ground_reach: the right hand only (pick_ground)']
+    """
+    g = mc.ground_reach
+    goal = spec.goal_rb()
+    if goal is None:
+        return ["ground_reach needs target_rb (the planned grasp point)"]
+    x, y, z = goal
+    out = []
+    if z < g.min_grasp_z_m:
+        out.append(f"ground_reach: grasp z {z:.2f} m below min_grasp_z_m {g.min_grasp_z_m:g} (a lower object needs a table)")
+    if z > g.max_grasp_z_m:
+        out.append(f"ground_reach: grasp z {z:.2f} m above max_grasp_z_m {g.max_grasp_z_m:g} (a standing reach)")
+    if not g.min_forward_m <= x <= g.max_forward_m:
+        out.append(f"ground_reach: grasp x {x:.2f} m outside [{g.min_forward_m:g}, {g.max_forward_m:g}] (walk first)")
+    if abs(y) > g.max_lateral_m:
+        out.append(f"ground_reach: grasp y {y:.2f} m beyond max_lateral_m {g.max_lateral_m:g}")
+    if (spec.hand or g.arm) != g.arm:
+        out.append(f"ground_reach: the {g.arm} hand only ({g.skill})")
+    return out
 
 
 def check_feasibility(spec: DCMotionSpec, held: HeldPose, cfg: TaskloopConfig, mc: MotionTrackConfig,
@@ -84,6 +114,9 @@ def check_feasibility(spec: DCMotionSpec, held: HeldPose, cfg: TaskloopConfig, m
         if mc.walk.backend == "planner" and abs(spec.walk.dyaw_deg) > 0:
             reachable = False
             reasons.append("walk.backend planner cannot turn: use a DreamControl turn (walk.backend dreamcontrol)")
+    if spec.kind == "ground_reach":
+        reasons += ground_reach_limits(spec, mc)
+        reachable = reachable and not reasons
     if spec.kind in ("reach", "place"):
         goal = spec.goal_rb()
         if goal is None:

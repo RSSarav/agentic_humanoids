@@ -20,7 +20,8 @@ from agentic_humanoids.common.runs import repo_root
 from agentic_humanoids.schemas.base import AHModel
 
 __all__ = ["MotionTrackConfig", "Api1Cfg", "SkillsCfg", "ReachCfg", "WholeBodyCfg", "WalkCfg", "ExportCfg", "IkCfg",
-           "FeasibilityCfg", "StreamCfg", "MonitorExtraCfg", "WalkTrimCfg", "load_motion_config", "DEFAULT_PATH"]  # fmt: skip
+           "FeasibilityCfg", "StreamCfg", "MonitorExtraCfg", "WalkTrimCfg", "GroundReachCfg", "load_motion_config",
+           "DEFAULT_PATH"]  # fmt: skip
 
 #: repository-relative path of the config file
 DEFAULT_PATH = "configs/taskloop_motion.yaml"
@@ -280,6 +281,38 @@ class WarmupCfg(AHModel):
     standoff_m: float = Field(default=0.06, ge=0.0)
 
 
+class GroundReachCfg(AHModel):
+    """``ground_reach``: the planted, balanced DreamControl crouch-and-reach (``ground_reach``) and the stand-up holding
+    the object (``rise``), :mod:`agentic_humanoids.taskloop.motion.ground`.
+
+    Example:
+        >>> g = GroundReachCfg(); g.skill, g.arm, g.max_ik_correction_m, g.slow_down_factors[0]
+        ('pick_ground', 'right', 0.1, 2.0)
+    """
+
+    skill: str = "pick_ground"            # API-1 skill (template wrist_ground_pick)
+    variant: str = "approach"             # its only variant (DreamControl walks in, crouches, picks, stands up)
+    arm: Literal["left", "right"] = "right"  # the skill's arm (DreamControl's ground pick is right-handed)
+    dc_min_aim_z_m: float = Field(default=0.25, ge=0.0)  # API-1's pick_ground reachability gate refuses lower aims
+    dc_aim_forward_m: float = Field(default=0.0)  # DreamControl target this much further forward than the grasp point
+    max_ik_correction_m: float = Field(default=0.10, gt=0.0)  # arm IK moves the palm at most this far from the clip's
+    ik_tol_m: float = Field(default=0.01, gt=0.0)  # palm point at the grasp point within this after the IK
+    rot_tol_deg: float = Field(default=20.0, gt=0.0)  # palm orientation within this of the planned one
+    w_rot_target: float = Field(default=30.0, gt=0.0)  # IK weight of the planned palm orientation at the grasp
+    balance_passes: int = Field(default=2, ge=1, le=4)  # re-balance after the arm IK (the arm moves the CoM)
+    slow_down_factors: list[float] = Field(default_factory=lambda: [2.0, 2.5, 3.0])  # tried in order until the
+    #                                                                  joint-speed check passes (a slower clip, never a looser check)
+    contact_hold_s: float = Field(default=1.5, ge=0.0, le=5.0)  # ground_reach ends holding the grasp this long
+    rise_reuse_tol_m: float = Field(default=0.10, gt=0.0)  # rise reuses the last ground_reach clip when the palm is this close
+    payload_kg: float = Field(default=0.3, ge=0.0)  # rise: object mass added at the palm in the balance check (upper bound)
+    # feasibility (measured, scripts/taskloop/measure_ground_reach.py; README "Ground reach"): grasp point limits
+    min_grasp_z_m: float = 0.20
+    max_grasp_z_m: float = 0.45
+    min_forward_m: float = 0.25
+    max_forward_m: float = 0.45
+    max_lateral_m: float = 0.30
+
+
 class MotionTrackConfig(AHModel):
     """The whole ``configs/taskloop_motion.yaml`` (defaults match the file).
 
@@ -301,6 +334,7 @@ class MotionTrackConfig(AHModel):
     stream: StreamCfg = Field(default_factory=StreamCfg)
     monitors: MonitorExtraCfg = Field(default_factory=MonitorExtraCfg)
     warmup: WarmupCfg = Field(default_factory=WarmupCfg)
+    ground_reach: GroundReachCfg = Field(default_factory=GroundReachCfg)
 
 
 def load_motion_config(path: str | Path | None = None) -> MotionTrackConfig:
