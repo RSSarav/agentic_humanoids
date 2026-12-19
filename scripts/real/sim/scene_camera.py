@@ -21,9 +21,9 @@ Example:
     >>> cam = TrackingCamera(cfg)
     >>> v = cam.update(t=0.0, pelvis_xy=(0.0, 0.0), yaw=0.0, targets=[(1.0, 0.0, 0.1)])
     >>> [round(x, 2) for x in v.lookat], round(v.distance, 2), round(v.azimuth, 1), round(v.elevation, 1)
-    ([0.4, 0.0, 0.55], 3.32, 120.0, -21.2)
+    ([0.4, 0.0, 0.5], 2.67, 125.0, -20.8)
     >>> [round(x, 2) for x in v.position]
-    [1.95, -2.68, 1.75]
+    [1.83, -2.05, 1.45]
 """
 
 from __future__ import annotations
@@ -44,7 +44,7 @@ class SceneCamConfig:
 
     Example:
         >>> c = SceneCamConfig(); (c.width, c.height, c.hz), c.side_deg
-        ((960, 540, 12.0), -60.0)
+        ((960, 540, 12.0), -55.0)
     """
 
     width: int = 960
@@ -137,7 +137,7 @@ class TrackingCamera:
         >>> cam = TrackingCamera(SceneCamConfig(smooth_s=0.0))
         >>> a = cam.update(0.0, (0.0, 0.0), 0.0, [(3.0, 0.0, 0.1)]); b = cam.update(1.0, (1.0, 0.0), 0.0, [(3.0, 0.0, 0.1)])
         >>> round(b.lookat[0] - a.lookat[0], 2), round(b.azimuth - a.azimuth, 1), round(a.distance - b.distance, 2)
-        (0.6, 0.0, 0.77)
+        (0.6, 0.0, 0.58)
     """
 
     def __init__(self, cfg: SceneCamConfig) -> None:
@@ -154,7 +154,7 @@ class TrackingCamera:
         Example:
             >>> f, r, az = TrackingCamera(SceneCamConfig()).targets((0, 0), 0.0, [])
             >>> f.tolist(), r, round(math.degrees(az), 1)
-            ([0.0, 0.0], 2.3, -60.0)
+            ([0.0, 0.0], 1.9, -55.0)
         """
         c = self.cfg
         p = np.asarray(pelvis_xy[:2], float)
