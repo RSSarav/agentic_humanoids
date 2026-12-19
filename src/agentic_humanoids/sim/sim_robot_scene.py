@@ -40,7 +40,7 @@ from typing import Any
 import numpy as np
 
 __all__ = ["SceneConfig", "camera_xyaxes", "fovy_deg", "box_rest_z", "hand_body_names", "add_hand_physics", "add_box",
-           "add_table", "build_scene_spec", "build_scene", "SONIC_SCENE"]
+           "add_table", "apply_solver_options", "build_scene_spec", "build_scene", "SONIC_SCENE"]
 
 #: SONIC's MuJoCo sim2sim scene, relative to the SONIC checkout
 SONIC_SCENE = "gear_sonic/data/robot_model/model_data/g1/scene_43dof.xml"
@@ -92,6 +92,20 @@ class SceneConfig:
     # mass (kg) of each Inspire hand below the wrist (masses and inertias scaled together); None = the URDF's (0.878 kg,
     # real RH56 ~0.54 kg; SONIC's Dex3 fingers 0.324 kg). The policy's waist gains hold the torso with little margin.
     hand_mass_kg: float | None = None
+    # contact solver: None keeps SONIC's scene options (pyramidal cone, impratio 1); see the grasp rig numbers in
+    # src/agentic_humanoids/sim/README.md for what each does to a held box (MuJoCo's soft contacts creep under load)
+    cone: str | None = None          # "pyramidal" | "elliptic"
+    impratio: float | None = None
+
+
+def apply_solver_options(spec: Any, c: SceneConfig) -> None:
+    """Set ``spec.option`` cone / impratio from the config (no-op for None)."""
+    import mujoco
+
+    if c.cone is not None:
+        spec.option.cone = {"pyramidal": mujoco.mjtCone.mjCONE_PYRAMIDAL, "elliptic": mujoco.mjtCone.mjCONE_ELLIPTIC}[c.cone]
+    if c.impratio is not None:
+        spec.option.impratio = c.impratio
 
 
 def box_rest_z(cfg: SceneConfig) -> float:
@@ -277,6 +291,7 @@ def build_scene_spec(sonic_root: Path, cfg: SceneConfig | None = None) -> Any:
     cam.alt.xyaxes = camera_xyaxes(c.cam_pitch_deg).tolist()
     cam.fovy = fovy_deg(c.cam_height, c.cam_fy)
     add_box(spec, c)
+    apply_solver_options(spec, c)
     spec.visual.global_.offwidth = max(1280, c.cam_width)
     spec.visual.global_.offheight = max(960, c.cam_height)
     return spec

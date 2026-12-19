@@ -1,7 +1,7 @@
 """Grasp physics proof: one Inspire hand on a test-rig wrist closes on the sim robot's box and lifts it (MuJoCo, headless).
 
-THIS IS A TEST RIG, NOT THE ROBOT. The hand hangs from a mocap body (``rig_mount``: a kinematic wrist driven along a
-straight line); everything below the wrist is the sim robot's own hand (:func:`.sim_robot_scene.add_hand_physics`:
+THIS IS A TEST RIG, NOT THE ROBOT. The hand hangs from a free body ``rig_wrist`` welded (soft equality) to a mocap
+target ``rig_mount`` that moves along straight lines (a stiff arm); everything below the wrist is the sim robot's own hand (:func:`.sim_robot_scene.add_hand_physics`:
 same meshes, finger actuators, gains, force clamp, friction) and the box / floor / table are the sim robot's
 (:func:`.sim_robot_scene.add_box`). Gravity on, every contact on, no weld, no attachment, no scripted box motion. The
 fingers are driven through the same register path the sim robot serves over Modbus
@@ -10,8 +10,8 @@ fingers are driven through the same register path the sim robot serves over Modb
 
 Two jobs:
 
-* :func:`measure_hand_geometry`: the hand's real opening, measured on the meshes (``mj_geomDistance`` between the thumb
-  pads and each finger's distal pads, pinch centre, hand extents along each wrist axis) at closures 0..1; written to
+* :func:`measure_hand_geometry`: the hand's real opening, measured on the meshes (gap along the closing axis between the
+  thumb and the rest of the hand inside the box's footprint, pinch centre, hand extents along each wrist axis) at closures 0..1; written to
   ``configs/sim/inspire_grasp_geometry.yaml``, which :mod:`agentic_humanoids.taskloop.grasp_plan` reads (no MuJoCo
   needed at planning time).
 * :func:`run_trial`: one GraspPlan executed on the rig: pre-grasp ``standoff_m`` along the approach, descend, close to
@@ -44,7 +44,7 @@ import numpy as np
 import yaml
 
 from .paths import repo_root, sonic_dir
-from .sim_robot_scene import SONIC_SCENE, SceneConfig, add_box, add_hand_physics, box_rest_z
+from .sim_robot_scene import SONIC_SCENE, SceneConfig, add_box, add_hand_physics, apply_solver_options, box_rest_z
 
 __all__ = ["RigConfig", "wrist_rotation", "build_rig_spec", "measure_hand_geometry", "run_trial", "load_plant_class",
            "GEOMETRY_YAML", "RIG_YAML"]  # fmt: skip
@@ -77,6 +77,8 @@ class RigConfig:
     held_rise_frac: float = 0.9      # "held": the box rose >= this fraction of lift_m ...
     held_slip_m: float = 0.01        # ... and moved less than this relative to the wrist during the hold
     closures: int = 41               # geometry table samples, closure 0..1
+    footprints_m: list[float] = field(default_factory=lambda: [0.03, 0.04, 0.05, 0.06, 0.07, 0.08, 0.09, 0.1])
+    touch_tol_m: float = 0.003       # a finger within this of the finger-side plane touches the box
     sweep_sizes_m: list[float] = field(default_factory=lambda: [0.04, 0.055, 0.07, 0.09])
     sweep_frictions: list[float] = field(default_factory=lambda: [0.3, 0.45, 0.6, 0.8])
     sweep_masses_kg: list[float] = field(default_factory=lambda: [0.15, 0.3])
@@ -163,18 +165,32 @@ def build_rig_spec(scene: SceneConfig, side: str = "right", box_xy: tuple[float,
     floor.friction = [1.0, 0.005, 0.0001]  # SONIC scene default class: geom friction 1.0
     light = spec.worldbody.add_light()
     light.pos, light.dir, light.type = [0, 0, 1.5], [0, 0, -1], mujoco.mjtLightType.mjLIGHT_DIRECTIONAL
+    # the rig wrist: a free body welded (soft equality, like a stiff arm) to the mocap target. A hand parented to the
+    # mocap body directly is teleported (zero velocity): measured, the fingers then slid up a box squeezed at 2-3 N
+    # with no friction force at all - the weld gives the hand real velocities, so friction acts.
     mount = spec.worldbody.add_body()
     mount.name, mount.mocap = "rig_mount", True
     mount.pos = list(mount_pos)
     mount.quat = _quat(np.eye(3) if mount_rot is None else mount_rot)
+    rig = spec.worldbody.add_body()
+    rig.name = "rig_wrist"
+    rig.pos, rig.quat = list(mount.pos), list(mount.quat)
+    rig.add_freejoint()
+    eq = spec.add_equality()
+    eq.name, eq.type, eq.objtype = "rig_weld", mujoco.mjtEq.mjEQ_WELD, mujoco.mjtObj.mjOBJ_BODY
+    eq.name1, eq.name2 = "rig_wrist", "rig_mount"
+    eq.data = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0] + [0.0] * (len(eq.data) - 11)
+    eq.solref = [0.01, 1.0]
     ins = inspire_robot_spec(icfg)
     wrist = ins.body(f"{side}_wrist_yaw_link")
     for j in list(wrist.joints):
         ins.delete(j)
-    frame = mount.add_frame()
+    wrist.pos, wrist.quat = [0.0, 0.0, 0.0], [1.0, 0.0, 0.0, 0.0]  # the rig wrist IS the wrist frame
+    frame = rig.add_frame()
     frame.attach_body(wrist, "", "")
     add_hand_physics(spec, side, scene, icfg)
     add_box(spec, scene, list(box_xy), box_yaw_deg)
+    apply_solver_options(spec, scene)
     cam = spec.worldbody.add_camera()
     cam.name = "rig_view"
     cam.mode = mujoco.mjtCamLight.mjCAMLIGHT_TARGETBODY
@@ -205,8 +221,13 @@ def _distal(m: Any, side: str, finger: str) -> list[int]:
 
 def _hand_vertices_w(m: Any, d: Any, side: str) -> np.ndarray:
     """World vertices of every collision mesh of the hand (wrist link included)."""
+    return _geom_vertices_w(m, d, _hand_geoms(m, side, ""))
+
+
+def _geom_vertices_w(m: Any, d: Any, geoms: list[int]) -> np.ndarray:
+    """World vertices of the given mesh geoms."""
     pts = []
-    for g in _hand_geoms(m, side, ""):
+    for g in geoms:
         mid = int(m.geom_dataid[g])
         if mid < 0:
             continue
@@ -225,22 +246,28 @@ def _set_closure(m: Any, d: Any, side: str, closure: float, icfg: Any) -> None:
     for j, v in zip(all_joint_names(side, icfg), q):
         d.qpos[m.jnt_qposadr[m.joint(j).id]] = v
     mujoco.mj_kinematics(m, d)
-    mujoco.mj_collision(m, d)  # geom_xpos / xmat for mj_geomDistance
 
 
 def measure_hand_geometry(scene: SceneConfig | None = None, cfg: RigConfig | None = None) -> dict[str, Any]:
     """Measured opening of the sim robot's Inspire hand (right side; the left is its mirror in wrist y), in the wrist
     frame, at ``cfg.closures`` closures (0 = open registers, 1 = close registers, thumb opposed):
 
-    ``aperture_m[finger]`` surface distance thumb pads <-> that finger's distal pads (``mj_geomDistance``, 0 = touching
-    or crossed); ``pinch_m`` midpoint of the thumb <-> index / middle nearest points (where a held object's centre sits
-    on the closing axis); ``pad_z_m[finger]`` the finger's nearest point along the spread axis z; ``extent_min_m`` /
-    ``extent_max_m`` the hand's mesh extents along wrist x, y, z (floor clearance for each approach).
+    ``aperture_m[finger]`` surface distance thumb distal pads <-> that finger's distal pads (``mj_geomDistance``);
+    ``pinch_m`` midpoint of the thumb <-> index / middle nearest points; ``footprint_centre_m`` = ``pinch_m`` at the
+    first closure where the thumb meets the index / middle (where a pinched box's centre sits). A box face is a plane,
+    so the opening that matters is footprint-aware: for each ``footprints_m`` s (box extent across the closing axis,
+    square s x s around that centre's x / z) ``gap_m[s]`` =
+    the gap along the closing axis (wrist y) between the innermost thumb vertex and the innermost vertex of the rest of
+    the hand inside that footprint (-1 = the thumb does not reach into it); ``pinch_fp_m[s]`` the point midway between
+    those two planes; ``fingers_fp[s]`` the fingers with a vertex within ``touch_tol`` of the finger-side plane (they
+    touch a box of that width); ``sweep_planes_m[s]`` = [finger-side, thumb-side] innermost y of everything the box
+    passes on the way in along wrist x (x >= centre - s/2; -1 / 1 = nothing there). ``extent_min_m`` / ``extent_max_m`` the hand's mesh extents along wrist x, y, z (floor
+    clearance for each approach).
 
     Example::
 
-        >>> g = measure_hand_geometry(); g["closure"][0], round(g["aperture_m"]["index"][0], 3)   # doctest: +SKIP
-        (0.0, 0.121)
+        >>> g = measure_hand_geometry(); g["closure"][0], g["footprints_m"][:2]   # doctest: +SKIP
+        (0.0, [0.03, 0.04])
     """
     import mujoco
 
@@ -253,14 +280,20 @@ def measure_hand_geometry(scene: SceneConfig | None = None, cfg: RigConfig | Non
     d = mujoco.MjData(m)
     thumb = _distal(m, side, "thumb")
     fingers = {f: _distal(m, side, f) for f in FINGERS}
+    thumb_all = _hand_geoms(m, side, "thumb")
+    rest = [g for g in _hand_geoms(m, side, "") if g not in thumb_all]
+    per_finger = {f: _hand_geoms(m, side, f) for f in FINGERS}
+    fps = [round(float(x), 3) for x in rc.footprints_m]
     wid = m.body(f"{side}_wrist_yaw_link").id
-    out: dict[str, Any] = {"closure": [], "aperture_m": {f: [] for f in FINGERS}, "pinch_m": [], "pad_z_m": {f: [] for f in FINGERS},
+    out: dict[str, Any] = {"closure": [], "aperture_m": {f: [] for f in FINGERS}, "pinch_m": [], "footprints_m": fps,
+                           "touch_tol_m": rc.touch_tol_m, "gap_m": {s: [] for s in fps}, "pinch_fp_m": {s: [] for s in fps},
+                           "fingers_fp": {s: [] for s in fps}, "sweep_planes_m": {s: [] for s in fps},
                            "extent_min_m": [], "extent_max_m": []}  # fmt: skip
     ft = np.zeros(6)
-    for c in np.linspace(0.0, 1.0, rc.closures):
+    closures = np.linspace(0.0, 1.0, rc.closures)
+    for c in closures:  # pass 1: thumb <-> finger nearest points
         _set_closure(m, d, side, float(c), icfg)
         R, p = d.xmat[wid].reshape(3, 3), d.xpos[wid]
-        to_w = lambda x: (np.asarray(x) - p) @ R  # noqa: E731 (world -> wrist frame)
         near = {}
         for f, gs in fingers.items():
             best = (1e9, None, None)
@@ -271,13 +304,41 @@ def measure_hand_geometry(scene: SceneConfig | None = None, cfg: RigConfig | Non
                         best = (dist, ft[:3].copy(), ft[3:].copy())
             out["aperture_m"][f].append(round(max(0.0, float(best[0])), 5))
             near[f] = best
-            out["pad_z_m"][f].append(round(float(to_w(best[2])[2]), 5))
-        mids = [0.5 * (near[f][1] + near[f][2]) for f in ("index", "middle")]
-        out["pinch_m"].append([round(float(v), 5) for v in to_w(np.mean(mids, axis=0))])
+        pinch = (np.mean([0.5 * (near[f][1] + near[f][2]) for f in ("index", "middle")], axis=0) - p) @ R
+        out["pinch_m"].append([round(float(v), 5) for v in pinch])
+        out["closure"].append(round(float(c), 4))
+    # the box sits where the thumb meets the index / middle tips: the first closure at which they touch
+    meet = next((i for i, (a, b) in enumerate(zip(out["aperture_m"]["index"], out["aperture_m"]["middle"])) if min(a, b) <= 0.0),
+                len(closures) - 1)
+    centre = np.asarray(out["pinch_m"][meet])
+    out["footprint_centre_m"] = [round(float(v), 5) for v in centre]
+    for c in closures:  # pass 2: gaps inside each footprint around that fixed centre
+        _set_closure(m, d, side, float(c), icfg)
+        R, p = d.xmat[wid].reshape(3, 3), d.xpos[wid]
+        to_w = lambda x: (np.asarray(x) - p) @ R  # noqa: E731 (world -> wrist frame)
+        tv, rv = to_w(_geom_vertices_w(m, d, thumb_all)), to_w(_geom_vertices_w(m, d, rest))
+        fv = {f: to_w(_geom_vertices_w(m, d, gs)) for f, gs in per_finger.items()}
+        for s in fps:
+            inside = lambda v: (np.abs(v[:, 0] - centre[0]) <= s / 2) & (np.abs(v[:, 2] - centre[2]) <= s / 2)  # noqa: E731
+            # the approach comes along wrist x: the box sweeps from beyond the fingertips to the centre, so everything of
+            # the hand in that band (x >= centre - s/2) must stay outside the box's y-band on the way in
+            swept = lambda v: (v[:, 0] >= centre[0] - s / 2) & (np.abs(v[:, 2] - centre[2]) <= s / 2)  # noqa: E731
+            ts, rs = tv[swept(tv)], rv[swept(rv)]
+            out["sweep_planes_m"][s].append([round(float(rs[:, 1].max()), 5) if len(rs) else -1.0,
+                                             round(float(ts[:, 1].min()), 5) if len(ts) else 1.0])
+            t_in, r_in = tv[inside(tv)], rv[inside(rv)]
+            if not len(t_in) or not len(r_in):
+                out["gap_m"][s].append(-1.0)
+                out["pinch_fp_m"][s].append([round(float(v), 5) for v in centre])
+                out["fingers_fp"][s].append([])
+                continue
+            y_t, y_f = float(t_in[:, 1].min()), float(r_in[:, 1].max())  # the thumb sits at +y, the fingers at lower y
+            out["gap_m"][s].append(round(y_t - y_f, 5))
+            out["pinch_fp_m"][s].append([round(float(centre[0]), 5), round(0.5 * (y_t + y_f), 5), round(float(centre[2]), 5)])
+            out["fingers_fp"][s].append([f for f, v in fv.items() if inside(v).any() and v[inside(v), 1].max() >= y_f - rc.touch_tol_m])
         v = to_w(_hand_vertices_w(m, d, side))
         out["extent_min_m"].append([round(float(x), 5) for x in v.min(axis=0)])
         out["extent_max_m"].append([round(float(x), 5) for x in v.max(axis=0)])
-        out["closure"].append(round(float(c), 4))
     out["side"] = side
     out["registers_open"] = list(icfg.open_registers)
     out["registers_close"] = list(icfg.close_registers)
@@ -339,6 +400,13 @@ def run_trial(scene: SceneConfig, plan: Any, cfg: RigConfig | None = None, *, vi
     d = mujoco.MjData(m)
     plant_cls, ns, meta = _plant_cfg(m, side)
     plant = plant_cls(m, d, meta, ns)
+    # the hand pre-shapes in the air before the approach (the loop opens it before the reach): start the rig there
+    from .inspire_registers import full_targets, registers_to_radians
+
+    q_pre = full_targets(registers_to_radians(plan.preshape_registers, ns), ns)
+    for j, v in zip(meta["hands"][side]["joints"], q_pre):
+        d.qpos[m.jnt_qposadr[m.joint(j).id]] = v
+    plant.hold_registers(side, plan.preshape_registers)
     hand = SimInspireHand(plant, side, ns)
     hand.write("angle_set", plan.preshape_registers)
     hand.write("speed_set", [1000] * 6)
@@ -373,6 +441,8 @@ def run_trial(scene: SceneConfig, plan: Any, cfg: RigConfig | None = None, *, vi
             if box_geom in (g1, g2) and (b1 in hand_bodies or b2 in hand_bodies):
                 rec["pen_box_hand_m"] = max(rec["pen_box_hand_m"], pen)
             if floor in (g1, g2) and (b1 in hand_bodies or b2 in hand_bodies):
+                if pen > rec["pen_hand_floor_m"]:
+                    rec["floor_worst"] = (m.body(b1 if b1 in hand_bodies else b2).name, round(d.time, 3), phase)
                 rec["pen_hand_floor_m"] = max(rec["pen_hand_floor_m"], pen)
         if tick % 10 == 0:
             rec["t"].append(round(d.time, 3))
@@ -420,7 +490,7 @@ def run_trial(scene: SceneConfig, plan: Any, cfg: RigConfig | None = None, *, vi
            "forces_closed_n": f_closed, "angles_closed": act_closed, "forces_end_n": forces_n(),
            "min_force_hold_n": [round(float(v), 3) for v in hold_f.min(axis=0)],
            "box_pushed_m": round(pushed, 4), "penetration_box_hand_m": round(rec["pen_box_hand_m"], 4),
-           "penetration_hand_floor_m": round(rec["pen_hand_floor_m"], 4),
+           "penetration_hand_floor_m": round(rec["pen_hand_floor_m"], 4), "floor_worst": rec.get("floor_worst"),
            "trace": {k2: rec[k2] for k2 in ("t", "box_z", "wrist_z", "force_n")}}  # fmt: skip
     if video and frames:
         _write_mp4(frames, Path(video), rc.video_fps)
@@ -439,7 +509,7 @@ def _caption(img: np.ndarray, text: str) -> np.ndarray:
     dr.rectangle([0, 0, im.width, 26], fill=(0, 0, 0))
     dr.text((8, 7), text[:150], fill=(255, 255, 255))
     dr.rectangle([0, im.height - 22, im.width, im.height], fill=(0, 0, 0))
-    dr.text((8, im.height - 17), "TEST RIG: Inspire hand on a mocap wrist (not the robot). Gravity on, no weld.", fill=(255, 210, 0))
+    dr.text((8, im.height - 17), "TEST RIG: Inspire hand on a welded mocap wrist (not the robot). Gravity on, no weld.", fill=(255, 210, 0))
     return np.asarray(im)
 
 
@@ -455,7 +525,7 @@ def _write_mp4(frames: list[np.ndarray], path: Path, fps: int) -> None:
 
 def write_geometry_yaml(geom: dict[str, Any], path: str | Path = GEOMETRY_YAML) -> Path:
     """Write :func:`measure_hand_geometry` with its provenance header (the planner's hand model)."""
-    head = ("# Inspire RH56 hand opening MEASURED on the sim robot's hand meshes (MuJoCo mj_geomDistance) by\n"
+    head = ("# Inspire RH56 hand opening MEASURED on the sim robot's hand meshes (mesh vertices: closing-axis gap inside each box footprint) by\n"
             "# `python -m agentic_humanoids.sim.grasp_rig geometry` (sim.grasp_rig.measure_hand_geometry). Do not edit by\n"
             "# hand: rerun the tool. Right hand, wrist frame (x to the fingertips, y closing axis / palm normal, z spread);\n"
             "# the left hand is the mirror (y negated). closure 0 = open registers, 1 = close registers (thumb opposed);\n"
@@ -481,6 +551,8 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--mass", type=float, default=None)
     ap.add_argument("--approach", default=None, help="force top | side (the planner may refuse)")
     ap.add_argument("--yaw-deg", type=float, default=15.0)
+    ap.add_argument("--cone", default=None, help="pyramidal | elliptic (default: SONIC's scene options)")
+    ap.add_argument("--impratio", type=float, default=None)
     a = ap.parse_args(argv)
     rc = RigConfig.from_yaml()
     if a.what == "geometry":
@@ -490,14 +562,15 @@ def main(argv: list[str] | None = None) -> None:
     hm = hand_model()
 
     def one(size: float, mu: float, mass: float, approach: str | None, video: str | None = None) -> dict[str, Any]:
-        sc = SceneConfig(box_size=[size] * 3, box_friction=mu, box_mass_kg=mass)
+        sc = SceneConfig(box_size=[size] * 3, box_friction=mu, box_mass_kg=mass, cone=a.cone, impratio=a.impratio)
         tgt = BoxTarget(center_rb=(0.0, 0.0, box_rest_z(sc) - 0.001), extents_m=(size, size, size), yaw_rad=math.radians(a.yaw_deg))
         plan = plan_grasp(tgt, hm, gcfg) if approach is None else plan_grasp_forced(tgt, hm, gcfg, approach)
         lab = f"{plan.approach} {size * 100:.1f} cm {mass:.2f} kg mu={mu}"
-        if not plan.feasible:
+        if not plan.feasible and (approach is None or not plan.wrist_pos_rb or plan.aperture_needed_m > plan.aperture_max_m):
             return {"label": lab, "feasible": False, "reason": plan.reason, "approach": plan.approach}
-        r = run_trial(sc, plan, rc, video=video, label=lab)
-        r.update(feasible=True, plan_reason=plan.reason, size_m=size, friction=mu, mass_kg=mass,
+        # a forced approach the planner refused still runs (labelled): it shows what the refused grasp does
+        r = run_trial(sc, plan, rc, video=video, label=lab + ("" if plan.feasible else " (PLANNER REFUSED)"))
+        r.update(feasible=plan.feasible, reason=None if plan.feasible else plan.reason, plan_reason=plan.reason, size_m=size, friction=mu, mass_kg=mass,
                  expected_contacts=plan.expected_contacts, grasp_z=plan.grasp_point_rb[2])
         return r
 
@@ -515,7 +588,8 @@ def main(argv: list[str] | None = None) -> None:
                     r.pop("trace", None)
                     rows.append(r)
                     print(json.dumps({k: r.get(k) for k in ("label", "feasible", "held", "rise_m", "slip_m", "min_force_hold_n",
-                                                             "box_pushed_m", "penetration_hand_floor_m", "reason")}), flush=True)  # fmt: skip
+                                                             "box_pushed_m", "penetration_box_hand_m", "penetration_hand_floor_m",
+                                                             "reason")}), flush=True)  # fmt: skip
     if a.out:
         Path(a.out).parent.mkdir(parents=True, exist_ok=True)
         Path(a.out).write_text(json.dumps(rows, indent=1))
