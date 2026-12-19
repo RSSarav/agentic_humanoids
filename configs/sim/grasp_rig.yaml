@@ -19,10 +19,15 @@ touch_tol_m: 0.003       # a finger within this of the finger-side plane counts 
 sweep_sizes_m: [0.04, 0.045, 0.05, 0.055, 0.06, 0.065, 0.07, 0.09]
 sweep_frictions: [0.3, 0.45, 0.6, 0.8]
 sweep_masses_kg: [0.15, 0.3]
-sweep_approaches: [side, top]
 video_width: 960
 video_height: 720
 video_fps: 30
-sweep_squeezes: [0.0, 0.06, 0.12, 0.18, 0.24, 0.3]   # `squeeze` sweep: closure past the measured contact
+sweep_squeezes: [0.06, 0.12, 0.18, 0.24, 0.3]   # `squeeze`: closure past the measured contact (FORCE_SET at max)
 close_mode: driver_squeeze  # registers (plan's registers straight to angle_set) | driver (the loop's real.gripper
                             # contact stop, unchanged, on the rig clock) | driver_squeeze (driver + grasp_plan.squeeze_targets)
+# `montage` video cases (grasp_rig.rig_job dicts; the planner gets no mass, as in the loop)
+montage:
+  - {size: 0.055, mu: 0.6, mass: 0.15, cone: elliptic, impratio: 10.0}    # the demo box, planned side pinch
+  - {size: 0.055, mu: 0.6, mass: 0.15}                                    # same, SONIC's stock solver (pyramidal, 1)
+  - {size: 0.055, mu: 0.6, mass: 0.15, cone: elliptic, impratio: 10.0, approach: top}   # the top grasp (refused)
+  - {size: 0.055, mu: 0.3, mass: 0.3, cone: elliptic, impratio: 10.0}     # heavy + slippery: below the planning friction
