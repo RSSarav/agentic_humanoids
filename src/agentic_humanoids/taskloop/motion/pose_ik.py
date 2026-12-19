@@ -106,7 +106,7 @@ def arm_pose_ik(q0: Any, hand: str, tip: Any, p_tgt: Any, R_tgt: Any, *, starts:
     (pelvis frame); the other joints are those of ``q0`` (29). ``starts``: arm poses to start from (29-vectors; default
     ``q0``), plus ``n_random`` seeded random arm poses inside the limits. ``prefer`` (29; default ``q0``): among the
     converged solutions the closest to it in joint space is returned. ``w_rot`` weighs 1 rad against 1 m.
-    ``waist_yaw_max_rad`` > 0 also frees the waist yaw, within that much of ``q0``'s (the torso turns toward the grasp).
+    ``waist_yaw_max_rad`` > 0 also frees the waist yaw, up to that angle either way (the torso turns toward the grasp).
 
     Example: see the module docstring.
     """
@@ -116,8 +116,8 @@ def arm_pose_ik(q0: Any, hand: str, tip: Any, p_tgt: Any, R_tgt: Any, *, starts:
     ch = ArmChain(hand, np.asarray(tip, float), free_waist_yaw=waist_yaw_max_rad > 0)
     idx = ch.free_idx
     lo, hi = ch.lower + joint_margin_rad, ch.upper - joint_margin_rad
-    if waist_yaw_max_rad > 0:  # the waist is the last free variable
-        lo[-1], hi[-1] = max(lo[-1], q0[idx[-1]] - waist_yaw_max_rad), min(hi[-1], q0[idx[-1]] + waist_yaw_max_rad)
+    if waist_yaw_max_rad > 0:  # the waist is the last free variable: |yaw| <= the bound (or where it already is)
+        lo[-1], hi[-1] = max(lo[-1], min(-waist_yaw_max_rad, q0[idx[-1]])), min(hi[-1], max(waist_yaw_max_rad, q0[idx[-1]]))
     p, R = np.asarray(p_tgt, float).reshape(3), np.asarray(R_tgt, float).reshape(3, 3)
     S = [np.asarray(s, float).reshape(29)[idx] for s in (starts if starts else [q0])]
     if n_random > 0:
@@ -144,12 +144,11 @@ def arm_pose_ik(q0: Any, hand: str, tip: Any, p_tgt: Any, R_tgt: Any, *, starts:
 
 
 def line_ik(q_start: Any, hand: str, tip: Any, p_from: Any, p_to: Any, R_tgt: Any, n: int, *, joint_margin_rad: float = 0.05,
-            w_rot: float = 0.3, iters: int = 40, waist_yaw_max_rad: float = 0.0,
-            waist_yaw_ref: float | None = None) -> tuple[np.ndarray, np.ndarray, np.ndarray]:  # fmt: skip
+            w_rot: float = 0.3, iters: int = 120, waist_yaw_max_rad: float = 0.0) -> tuple[np.ndarray, np.ndarray, np.ndarray]:  # fmt: skip
     """``n`` arm poses along the straight hand path ``p_from`` -> ``p_to`` (pelvis frame, wrist rotation ``R_tgt``
     throughout, min-jerk spacing), the first one ``q_start`` (which must already be at ``p_from``), each warm-started
-    at the previous. ``waist_yaw_max_rad`` > 0: the waist yaw may move too, within that much of ``waist_yaw_ref``
-    (default ``q_start``'s). Returns ``(q (n, 29), position residual (n,) m, rotation residual (n,) deg)``.
+    at the previous. ``waist_yaw_max_rad`` > 0: the waist yaw may move too, up to that angle either way. Returns
+    ``(q (n, 29), position residual (n,) m, rotation residual (n,) deg)``.
 
     Example: see the module docstring.
     """
@@ -159,8 +158,8 @@ def line_ik(q_start: Any, hand: str, tip: Any, p_from: Any, p_to: Any, R_tgt: An
     ch = ArmChain(hand, np.asarray(tip, float), free_waist_yaw=waist_yaw_max_rad > 0)
     lo, hi = ch.lower + joint_margin_rad, ch.upper - joint_margin_rad
     if waist_yaw_max_rad > 0:
-        ref = float(q[ch.free_idx[-1]] if waist_yaw_ref is None else waist_yaw_ref)
-        lo[-1], hi[-1] = max(lo[-1], ref - waist_yaw_max_rad), min(hi[-1], ref + waist_yaw_max_rad)
+        w0 = float(q[ch.free_idx[-1]])
+        lo[-1], hi[-1] = max(lo[-1], min(-waist_yaw_max_rad, w0)), min(hi[-1], max(waist_yaw_max_rad, w0))
     a, b, R = np.asarray(p_from, float), np.asarray(p_to, float), np.asarray(R_tgt, float).reshape(3, 3)
     s = np.linspace(0.0, 1.0, max(int(n), 1))
     s = s**3 * (10 - 15 * s + 6 * s**2)

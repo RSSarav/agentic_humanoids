@@ -238,7 +238,7 @@ def _arm_trajectory(P: CanonicalMotion, c: int, hold: int, n_app: int, hand: str
     """Arm joints (T, 7; + the waist yaw as an 8th column when ``waist_yaw_max_rad`` > 0) of ``hand`` over the
     planted clip ``P`` so the hand point ``tip`` is ``approach_m`` short of ``goal`` (back along the wrist x) at frame
     ``c``, moves straight onto it over ``n_app`` frames and stays there to ``c + hold``: static pose IK at
-    the grasp (``pose_ik.arm_pose_ik``; the torso may turn up to ``waist_yaw_max_rad`` from the clip's waist yaw), the
+    the grasp (``pose_ik.arm_pose_ik``; the torso may turn up to ``waist_yaw_max_rad`` either way), the
     straight approach (``pose_ik.line_ik``), and DreamControl's own arm / waist motion blended onto those poses with
     the correction envelope (``motiongen.ik.correct.envelope``: 0 at the start of the reach, 1 at ``c``, back to 0
     over the stand-up). Returns ``(joints or None, report, reasons)``."""
@@ -276,7 +276,7 @@ def _arm_trajectory(P: CanonicalMotion, c: int, hold: int, n_app: int, hand: str
         best: tuple[float, float, int] | None = None
         for k, cand in enumerate(sol.candidates[: g.ik_approach_candidates]):  # the preferred grasp pose whose approach works
             line, ep, er = line_ik(cand, hand, tip, Rc.T @ (goal - pc), Rc.T @ (pre - pc), Rc.T @ R_palm, n_app + 1,
-                                   waist_yaw_max_rad=g.waist_yaw_max_rad, waist_yaw_ref=float(q[c, wy]), **kw)  # fmt: skip
+                                   waist_yaw_max_rad=g.waist_yaw_max_rad, **kw)  # fmt: skip
             if best is None or ep.max() < best[0]:
                 best = (float(ep.max()), float(er.max()), k)
             if ep.max() <= g.ik_tol_m and er.max() <= g.rot_tol_deg:
