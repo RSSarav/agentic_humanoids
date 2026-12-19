@@ -55,30 +55,37 @@ def palm_goal_pelvis(palm_goal_rb, held: HeldPose) -> np.ndarray:
 
 def ground_reach_limits(spec: DCMotionSpec, mc: MotionTrackConfig) -> list[str]:
     """Why a ``ground_reach`` grasp point cannot be reached (empty: within the MEASURED limits of
-    ``ground_reach.min/max_grasp_z_m``, ``min/max_forward_m``, ``max_lateral_m``; a left-hand grasp is the mirror of
-    the right-handed clip, so its limits are the same with y mirrored).
+    ``ground_reach.min/max_grasp_z_m``, ``min/max_forward_m``, ``min/max_lateral_m``; lateral = how far the point is to
+    the reaching hand's side: -y for the right hand, +y for the left, whose clip is the mirror image).
 
     Example:
         >>> mc = MotionTrackConfig()
-        >>> ground_reach_limits(DCMotionSpec(text="x", kind="ground_reach", target_rb=(0.35, -0.15, 0.30), hand="right"), mc)
+        >>> ground_reach_limits(DCMotionSpec(text="x", kind="ground_reach", target_rb=(0.40, -0.15, 0.33), hand="right"), mc)
         []
-        >>> ground_reach_limits(DCMotionSpec(text="x", kind="ground_reach", target_rb=(0.35, 0.15, 0.05), hand="left"), mc)[0][:44]
+        >>> ground_reach_limits(DCMotionSpec(text="x", kind="ground_reach", target_rb=(0.40, 0.15, 0.05), hand="left"), mc)[0][:44]
         'ground_reach: grasp z 0.05 m below min_grasp'
+        >>> ground_reach_limits(DCMotionSpec(text="x", kind="ground_reach", target_rb=(0.40, 0.15, 0.33), hand="right"), mc)[0][:52]
+        'ground_reach: grasp point 0.15 m to the left of the '
     """
     g = mc.ground_reach
     goal = spec.goal_rb()
     if goal is None:
         return ["ground_reach needs target_rb (the planned grasp point)"]
     x, y, z = goal
+    hand = spec.hand or g.arm
+    side = -y if hand == "right" else y
     out = []
     if z < g.min_grasp_z_m:
-        out.append(f"ground_reach: grasp z {z:.2f} m below min_grasp_z_m {g.min_grasp_z_m:g} (a lower object needs a table)")
+        out.append(f"ground_reach: grasp z {z:.2f} m below min_grasp_z_m {g.min_grasp_z_m:g} (the planted crouch does not reach "
+                   "lower: a lower object needs a support at least that high)")  # fmt: skip
     if z > g.max_grasp_z_m:
         out.append(f"ground_reach: grasp z {z:.2f} m above max_grasp_z_m {g.max_grasp_z_m:g} (a standing reach)")
     if not g.min_forward_m <= x <= g.max_forward_m:
         out.append(f"ground_reach: grasp x {x:.2f} m outside [{g.min_forward_m:g}, {g.max_forward_m:g}] (walk first)")
-    if abs(y) > g.max_lateral_m:
-        out.append(f"ground_reach: grasp y {y:.2f} m beyond max_lateral_m {g.max_lateral_m:g}")
+    if not g.min_lateral_m <= side <= g.max_lateral_m:
+        where = f"{-side:.2f} m to the {'left' if hand == 'right' else 'right'} of the" if side < 0 else f"{side:.2f} m to the {hand} of the"
+        out.append(f"ground_reach: grasp point {where} robot's middle, outside [{g.min_lateral_m:g}, {g.max_lateral_m:g}] m on the "
+                   f"{hand} hand's side (step sideways or use the other hand)")  # fmt: skip
     return out
 
 

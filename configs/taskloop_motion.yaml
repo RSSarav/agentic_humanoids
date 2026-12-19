@@ -158,24 +158,31 @@ ground_reach:                       # ground_reach / rise (taskloop.motion.groun
   dc_min_aim_x_m: 0.20              # the same gate refuses aim x 0.13 (z 0.25; 0.16 passes, measured 2026-12-18). The planting
                                     # drops DreamControl's walk-in, so a further aim only lengthens the walk it generates
   dc_aim_forward_m: 0.0             # DreamControl target this much further forward than the grasp point
-  max_ik_correction_m: 0.10         # the arm IK moves the palm at most this far from the balanced clip's palm
-                                    # (= real ground_pick.max_ik_correction_m)
-  ik_tol_m: 0.01                    # palm centre at the grasp point within this after the IK
-  rot_tol_deg: 20.0                 # palm orientation within this of the planned one (top: palm down)
-  w_rot_target: 30.0                # IK weight of the planned palm orientation at the grasp frame
+  max_ik_correction_m: 0.60         # the arm IK moves the hand point at most this far from where the balanced clip has it
+                                    # (README "Ground reach": measured numbers and why this is not real ground_pick's 0.10)
+  ik_tol_m: 0.005                   # hand point at the grasp point within this after the IK
+  rot_tol_deg: 10.0                 # wrist orientation within this of the planned one
+  ik_w_rot: 0.3                     # pose IK: 1 rad of orientation error weighs as this many metres
+  ik_iters: 150
+  ik_random_starts: 32              # seeded random arm poses tried besides the clip's / the standing / a forward reach
+  joint_margin_rad: 0.05            # the IK keeps the arm this far inside its hard joint limits
+  approach_m: 0.08                  # final straight approach along the fingers (wrist x) onto the grasp when the spec has
+                                    # no standoff_m (the grasp planner's standoff: its pre-shape is sized for coming in along x)
+  approach_s: 1.5                   # ... over this long on the robot
   balance_passes: 2                 # plant+balance -> IK -> (CoM outside? re-balance -> IK)
   max_foot_error_m: 0.005           # the planted feet stay at the stance within this (a clip whose crouch the legs cannot
                                     # follow with both feet down is refused)
   slow_down_factors: [2.0, 2.5, 3.0]   # tried in order until the joint / pelvis speed checks pass (adapter.timescale
                                     # accepts 1.0-3.0)
-  contact_hold_s: 1.5
+  contact_hold_s: 1.0               # the clip ends holding the grasp this long (the executor then holds its last frame)
   rise_reuse_tol_m: 0.10            # rise reuses the last ground_reach clip when the measured palm is this close to it
   payload_kg: 0.3                   # rise: object mass at the palm in the balance report (upper bound of the box)
-  min_grasp_z_m: 0.20               # feasibility limits of the grasp point (robot_base, palm centre); see the
-  max_grasp_z_m: 0.45               # taskloop README "Ground reach" for the measurement they come from
-  min_forward_m: 0.25
-  max_forward_m: 0.45
-  max_lateral_m: 0.30
+  min_grasp_z_m: 0.30               # feasibility limits of the grasp point (robot_base); lateral = distance to the reaching
+  max_grasp_z_m: 0.45               # hand's side (right hand: -y). MEASURED: taskloop/motion README "Ground reach"
+  min_forward_m: 0.30
+  max_forward_m: 0.50
+  min_lateral_m: 0.05
+  max_lateral_m: 0.25
 
 warmup:                             # Init's generation step (taskloop.motion.warm): API-1 up, then one throwaway reach so
   enabled: true                     # the one-time JAX compile (~86 s measured on the Legion) is done before the first task

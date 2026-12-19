@@ -92,7 +92,7 @@ class WholeBodyCfg(AHModel):
     displacement_tol_m: float = Field(default=0.15, gt=0.0)
     yaw_tol_deg: float = Field(default=20.0, gt=0.0)
     max_seed_tries: int = Field(default=3, ge=1)
-    kinds: list[str] = Field(default_factory=lambda: ["walk", "explore", "posture"])
+    kinds: list[str] = Field(default_factory=lambda: ["walk", "explore", "posture", "ground_reach", "rise"])
 
 
 class PlannerTurnCfg(AHModel):
@@ -286,8 +286,8 @@ class GroundReachCfg(AHModel):
     the object (``rise``), :mod:`agentic_humanoids.taskloop.motion.ground`.
 
     Example:
-        >>> g = GroundReachCfg(); g.skill, g.arm, g.max_ik_correction_m, g.slow_down_factors[0]
-        ('pick_ground', 'right', 0.1, 2.0)
+        >>> g = GroundReachCfg(); g.skill, g.arm, g.ik_tol_m, g.slow_down_factors[0]
+        ('pick_ground', 'right', 0.005, 2.0)
     """
 
     skill: str = "pick_ground"            # API-1 skill (template wrist_ground_pick)
@@ -296,23 +296,30 @@ class GroundReachCfg(AHModel):
     dc_min_aim_z_m: float = Field(default=0.25, ge=0.0)  # API-1's pick_ground reachability gate refuses lower aims
     dc_min_aim_x_m: float = Field(default=0.20, ge=0.0)  # ... and aims closer than ~0.13-0.16 m (z 0.25; measured)
     dc_aim_forward_m: float = Field(default=0.0)  # DreamControl target this much further forward than the grasp point
-    max_ik_correction_m: float = Field(default=0.10, gt=0.0)  # arm IK moves the palm at most this far from the clip's
-    ik_tol_m: float = Field(default=0.01, gt=0.0)  # palm point at the grasp point within this after the IK
-    rot_tol_deg: float = Field(default=20.0, gt=0.0)  # palm orientation within this of the planned one
-    w_rot_target: float = Field(default=30.0, gt=0.0)  # IK weight of the planned palm orientation at the grasp
+    max_ik_correction_m: float = Field(default=0.60, gt=0.0)  # arm IK moves the hand point at most this far from the clip's
+    ik_tol_m: float = Field(default=0.005, gt=0.0)  # hand point at the grasp point within this after the IK
+    rot_tol_deg: float = Field(default=10.0, gt=0.0)  # wrist orientation within this of the planned one
+    ik_w_rot: float = Field(default=0.3, gt=0.0)  # pose IK: 1 rad of orientation error weighs as this many metres
+    ik_iters: int = Field(default=150, ge=10)  # pose IK iterations per start
+    ik_random_starts: int = Field(default=32, ge=0)  # seeded random arm poses tried besides the clip's / standing / forward
+    joint_margin_rad: float = Field(default=0.05, ge=0.0)  # the IK keeps the arm this far inside its hard joint limits
+    approach_m: float = Field(default=0.08, ge=0.0)  # final straight approach along the fingers (wrist x) onto the grasp
+    approach_s: float = Field(default=1.5, gt=0.0, le=5.0)  # ... over this long on the robot
     balance_passes: int = Field(default=2, ge=1, le=4)  # re-balance after the arm IK (the arm moves the CoM)
     max_foot_error_m: float = Field(default=0.005, gt=0.0)  # planted feet stay at the stance within this, else refused
     slow_down_factors: list[float] = Field(default_factory=lambda: [2.0, 2.5, 3.0])  # tried in order until the
     #                                                                  joint-speed check passes (a slower clip, never a looser check)
-    contact_hold_s: float = Field(default=1.5, ge=0.0, le=5.0)  # ground_reach ends holding the grasp this long
+    contact_hold_s: float = Field(default=1.0, ge=0.0, le=5.0)  # ground_reach ends holding the grasp this long
     rise_reuse_tol_m: float = Field(default=0.10, gt=0.0)  # rise reuses the last ground_reach clip when the palm is this close
     payload_kg: float = Field(default=0.3, ge=0.0)  # rise: object mass added at the palm in the balance check (upper bound)
-    # feasibility (measured, scripts/taskloop/measure_ground_reach.py; README "Ground reach"): grasp point limits
-    min_grasp_z_m: float = 0.20
+    # feasibility (measured, scripts/taskloop/measure_ground_reach.py + ground_reach_envelope.py; README "Ground
+    # reach"): limits of the grasp point in robot_base; lateral = distance to the reaching hand's side (right: -y)
+    min_grasp_z_m: float = 0.30
     max_grasp_z_m: float = 0.45
-    min_forward_m: float = 0.25
-    max_forward_m: float = 0.45
-    max_lateral_m: float = 0.30
+    min_forward_m: float = 0.30
+    max_forward_m: float = 0.50
+    min_lateral_m: float = 0.05
+    max_lateral_m: float = 0.25
 
 
 class MotionTrackConfig(AHModel):

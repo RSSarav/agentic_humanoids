@@ -1,24 +1,28 @@
-"""Ground reach and rise: a live DreamControl ``pick_ground`` clip made playable with the feet planted, balanced,
-IK-corrected onto the PLANNED grasp (palm point + palm orientation), cut at the grasp; and the stand-up holding the
-object from the measured crouched pose.
+"""Ground reach and rise: a live DreamControl ``pick_ground`` clip made playable with the feet planted and balanced,
+its reaching arm solved onto the PLANNED grasp (hand point + wrist orientation), cut at the grasp; and the stand-up
+holding the object from the measured crouched pose.
 
 Why this way (docs/real_robot.md "Ground pick"): DreamControl's ground pick walks in, crouches, grasps and stands up in
 one clip. SONIC does not track where the pelvis ends up (0.22-0.37 m drift in the sim gate), and the clip is not
-balanced at its grasp (CoM past the toes). So the clip's steps are removed and its pelvis is moved over the feet
-(Shamak's ``real.planted.plant_feet`` + ``real.balance``), the reaching arm is re-solved (``motiongen.ik.correct``) so
-the Inspire palm point sits at the grasp point with the planned palm orientation, the CoM is re-balanced after the
-arm moved it (``balance_passes``), and the result is exported with the hard whole-body checks
+balanced at its grasp (CoM past the toes, heels up). So the clip's steps are removed and its pelvis is moved over the
+feet (Shamak's ``real.planted.plant_feet`` + ``real.balance``). That balanced crouch leaves DreamControl's hand
+between the knees (measured: hand point 0.02-0.15 m ahead of the feet, 0.33-0.52 m from a grasp point 0.25-0.50 m
+ahead, wrist 100-177 deg from a side pinch), so the arm is re-solved: a static pose IK of the grasp from that crouch
+(``pose_ik.arm_pose_ik``, multi-start, inside the joint limits), a straight final approach along the fingers
+(``pose_ik.line_ik``), and DreamControl's own arm motion blended onto them over the crouch. The CoM is re-balanced
+after the arm moved it (``balance_passes``), and the result is exported with the hard whole-body checks
 (``safety.whole_body``: joint speed, pelvis speed, crouch depth, floor clearance, CoM inside the feet). A clip that is
 too fast is slowed (``slow_down_factors``, tried in order); a threshold is never loosened.
 
-* ``ground_reach`` = the planted clip from standing to the grasp frame, held ``plant.grasp_hold_s`` (fingers close
-  there; the hand tool and the C3 / C4 gates decide the grasp).
-* ``rise`` = the same clip from the grasp frame to standing (DreamControl's own stand-up with the object; the arm
-  correction is carried through it), started from the measured crouched joints (feet planted, legs re-solved).
+* ``ground_reach`` = the planted clip from standing to the grasp: crouch, hand to the pre-grasp point, straight in,
+  held ``contact_hold_s`` (the hand tool closes the fingers after it; the C3 / C4 gates decide the grasp).
+* ``rise`` = the same clip from the grasp back to standing (DreamControl's own stand-up; the arm returns to its
+  motion over it), started from the measured crouched joints (feet planted, legs re-solved).
 
 Frames: ``robot_base`` = the stance the robot stands on when the motion starts (feet midpoint on the floor, x forward,
-z up), the same frame the planted clip is built in. The grasp point is where the Inspire PALM CENTRE goes
-(``configs/real/inspire_hand_model.yaml`` ``palm_centre_m``), not the object centre.
+z up), the same frame the planted clip is built in. The grasp point is where the hand point ``tip`` goes (wrist
+frame; the grasp plan's pinch centre, :func:`ground_spec_fields`; default the Inspire palm centre,
+``configs/real/inspire_hand_model.yaml`` ``palm_centre_m``), not the object centre unless the plan says so.
 
 Example (synthetic crouch clip, CPU, no DreamControl; the grasp point is a little off the clip's hand):
     >>> import numpy as np
@@ -26,8 +30,10 @@ Example (synthetic crouch clip, CPU, no DreamControl; the grasp point is a littl
     >>> m = demo_dc_clip()
     >>> p0, R = planted_pose(m, "right")        # where the planted clip's palm is at its grasp frame, and its wrist
     >>> plan = plan_ground_clip(m, p0 + [0.02, 0.0, -0.03], "right", R, GroundReachCfg())
-    >>> plan.report["ik_residual_m"] < 0.01, plan.report["min_com_margin_m"] > 0.02, plan.ok
+    >>> plan.report["ik_residual_m"] < 0.005, plan.report["min_com_margin_m"] > 0.02, plan.ok
     (True, True, True)
+    >>> plan.report["approach_m"], plan.contact_frame > plan.report["pregrasp_frame"]     # straight in over the last 8 cm
+    (0.08, True)
 """
 
 from __future__ import annotations
@@ -43,7 +49,7 @@ from agentic_humanoids.schemas.motion import Phase
 from agentic_humanoids.taskloop.motion.config import GroundReachCfg
 
 __all__ = ["wrist_rotation_rb", "mirror_clip", "planted_pose", "dc_aim_rb", "plan_ground_clip", "GroundPlan", "reach_part", "rise_part", "planted_palm",
-           "palm_pose_rb", "com_margin", "demo_dc_clip", "export_slowed", "HAND_MODEL"]  # fmt: skip
+           "palm_pose_rb", "com_margin", "demo_dc_clip", "export_slowed", "ground_spec_fields", "HAND_MODEL"]  # fmt: skip
 
 HAND_MODEL = "configs/real/inspire_hand_model.yaml"
 
@@ -52,6 +58,36 @@ def _palm_tip(hand: str, hand_model: str = HAND_MODEL) -> tuple[float, float, fl
     from agentic_humanoids.taskloop.motion.request import palm_offset_m
 
     return palm_offset_m(hand, hand_model)  # type: ignore[arg-type]
+
+
+def ground_spec_fields(plan: Any) -> dict[str, Any]:
+    """The ``DCMotionSpec`` fields of a ``ground_reach`` for a grasp plan (``taskloop.grasp_plan.GraspPlan``, read by
+    attribute): ``target_rb`` = its grasp point, ``hand``, ``wrist_rot_rb`` = the planned ``*_wrist_yaw_link``
+    orientation, ``grasp_tip_m`` = the hand point that goes to the grasp point, in the wrist frame
+    (``wrist_rot_rb^T (grasp_point_rb - wrist_pos_rb)``: the plan's measured pinch centre), ``standoff_m`` = the
+    straight final approach along the fingers, plus ``approach`` / ``palm_yaw_rad`` / ``approach_yaw_rad`` /
+    ``grasp_type``. Without these the generator puts the Inspire PALM CENTRE at ``target_rb`` (several cm from the
+    pinch centre) with an orientation rebuilt from ``approach`` / ``palm_yaw_rad``.
+
+    Example (a side pinch: fingers forward, closing axis to the right, wrist 0.195 m behind the box centre):
+        >>> from types import SimpleNamespace
+        >>> plan = SimpleNamespace(grasp_point_rb=(0.45, -0.12, 0.33), hand="right", approach="side", palm_yaw_rad=-1.5708,
+        ...                        approach_yaw_rad=0.0, standoff_m=0.08, grasp_type="pinch", wrist_pos_rb=(0.2547, -0.0714, 0.358),
+        ...                        wrist_rot_rb=[[1.0, 0.0, 0.0], [0.0, -1.0, 0.0], [0.0, 0.0, -1.0]])
+        >>> f = ground_spec_fields(plan); f["grasp_tip_m"], f["standoff_m"], f["wrist_rot_rb"][1]
+        ((0.1953, 0.0486, 0.028), 0.08, (0.0, -1.0, 0.0))
+    """
+    R = np.asarray(plan.wrist_rot_rb, float).reshape(3, 3)
+    gp = np.asarray(plan.grasp_point_rb, float)
+    tip = R.T @ (gp - np.asarray(plan.wrist_pos_rb, float))
+    out: dict[str, Any] = {"target_rb": tuple(float(v) for v in gp), "hand": str(plan.hand),
+                           "wrist_rot_rb": tuple(tuple(float(v) for v in row) for row in R),
+                           "grasp_tip_m": tuple(round(float(v), 5) for v in tip)}  # fmt: skip
+    for k in ("standoff_m", "approach", "palm_yaw_rad", "approach_yaw_rad", "grasp_type"):
+        v = getattr(plan, k, None)
+        if v is not None:
+            out[k] = v
+    return out
 
 
 def wrist_rotation_rb(approach: str, palm_yaw_rad: float, approach_yaw_rad: float = 0.0) -> np.ndarray:
@@ -82,8 +118,8 @@ def dc_aim_rb(grasp_rb: Any, hand: str, R_palm: np.ndarray, g: GroundReachCfg, d
     for the hand point ``tip`` (wrist frame; default the Inspire palm centre) at ``grasp_rb`` with wrist orientation
     ``R_palm``; raised to ``dc_min_aim_z_m`` and moved out to
     ``dc_min_aim_x_m`` (API-1's pick_ground gate) when inside them, with a note. The aim only conditions DreamControl:
-    the planting drops the clip's walk-in, and the palm IK + balance decide where the palm ends up (``plan_ground_clip``
-    reports how far that is from the clip's own palm, ``ik_delta_m``, capped by ``max_ik_correction_m``).
+    the planting drops the clip's walk-in, and the arm IK + balance decide where the hand ends up (``plan_ground_clip``
+    reports how far that is from the clip's own hand, ``ik_delta_m``, capped by ``max_ik_correction_m``).
 
     Example:
         >>> from agentic_humanoids.taskloop.motion.config import GroundReachCfg
@@ -196,84 +232,153 @@ def _rebalance(m: CanonicalMotion, hand: str, plant_cfg: Any, wm: float, wo: flo
     return m.copy(q=q.astype(np.float32), root_pos=rp, root_quat=rq), bal
 
 
+def _arm_trajectory(P: CanonicalMotion, c: int, hold: int, n_app: int, hand: str, tip: tuple[float, float, float], goal: np.ndarray,
+                    R_palm: np.ndarray, approach_m: float, g: GroundReachCfg, standing_q: Any) -> tuple[np.ndarray | None, dict[str, Any], list[str]]:  # fmt: skip
+    """Arm joints (T, 7) of ``hand`` over the planted clip ``P`` so the hand point ``tip`` is ``approach_m`` short of
+    ``goal`` (back along the wrist x) at frame ``c``, moves straight onto it over ``n_app`` frames and stays there to
+    ``c + hold``: static pose IK at the grasp (``pose_ik.arm_pose_ik``), the straight approach (``pose_ik.line_ik``),
+    and DreamControl's own arm motion blended onto those poses with the correction envelope
+    (``motiongen.ik.correct.envelope``: 0 at the start of the reach, 1 at ``c``, back to 0 over the stand-up).
+    Returns ``(arm or None, report, reasons)``."""
+    from agentic_humanoids.motiongen.ik.arm_chain import ArmChain
+    from agentic_humanoids.motiongen.ik.correct import envelope
+    from agentic_humanoids.taskloop.motion.pose_ik import arm_pose_ik, line_ik
+
+    ch = ArmChain(hand, np.asarray(tip, float))
+    idx = ch.free_idx
+    q = np.asarray(P.q, float)
+    T = len(q)
+    Rc, pc = quat_to_mat(np.asarray(P.root_quat[c], float)), np.asarray(P.root_pos[c], float)
+    qd = np.asarray(standing_q, float)
+    stand = q[c].copy()
+    stand[idx] = qd[idx]
+    fwd = q[c].copy()
+    fwd[idx] = np.clip([-0.8, -0.1 if hand == "right" else 0.1, 0.0, 0.3, 0.0, 0.0, 0.0], ch.lower, ch.upper)  # a forward reach: an IK start only
+    kw = {"joint_margin_rad": g.joint_margin_rad, "w_rot": g.ik_w_rot}
+    sol = arm_pose_ik(q[c], hand, tip, Rc.T @ (goal - pc), Rc.T @ R_palm, starts=[q[c], stand, fwd], prefer=stand, iters=g.ik_iters,
+                      n_random=g.ik_random_starts, pos_tol_m=g.ik_tol_m, rot_tol_deg=g.rot_tol_deg, **kw)  # fmt: skip
+    rep: dict[str, Any] = {"ik_starts_converged": sol.n_ok, "ik_starts": sol.n_starts, "ik_at_joint_limit": sol.at_limit,
+                           "ik_static_residual_m": round(sol.pos_res_m, 4), "ik_static_rot_deg": round(sol.rot_res_deg, 2)}  # fmt: skip
+    if not sol.ok:
+        return None, rep, [f"IK: the {hand} hand cannot reach the grasp with the planned orientation from this crouch: best miss "
+                           f"{sol.pos_res_m * 1000:.0f} mm, {sol.rot_res_deg:.0f} deg (limits {g.ik_tol_m * 1000:g} mm, {g.rot_tol_deg:g} deg; "
+                           f"0 of {sol.n_starts} IK starts converged)"]  # fmt: skip
+    q_g = sol.q[idx]
+    hold_arm = np.tile(q_g, (hold + 1, 1))  # frames c .. c + hold
+    q_pre = q_g
+    if n_app > 0 and approach_m > 0:
+        pre = goal - approach_m * R_palm[:, 0]
+        line, ep, er = line_ik(sol.q, hand, tip, Rc.T @ (goal - pc), Rc.T @ (pre - pc), Rc.T @ R_palm, n_app + 1, **kw)
+        rep.update({"approach_m": round(float(approach_m), 4), "approach_frames": int(n_app),
+                    "approach_residual_m": round(float(ep.max()), 4), "approach_rot_deg": round(float(er.max()), 2)})
+        if ep.max() > g.ik_tol_m or er.max() > g.rot_tol_deg:
+            return None, rep, [f"IK: the straight approach ({approach_m * 100:.0f} cm back along the fingers) leaves the arm's reach: "
+                               f"miss {ep.max() * 1000:.0f} mm, {er.max():.0f} deg"]  # fmt: skip
+        hold_arm[: n_app + 1] = line[::-1][:, idx]  # pre-grasp at c, the grasp at c + n_app
+        q_pre = line[-1][idx]
+    start = next((int(ph.start) for ph in P.phases if ph.name == "reach"), 1)
+    w = envelope(T, c, min(start, c - 1), 0, hold, max(1, T - (c + hold + 1)))[:, None]
+    arm0 = q[:, idx]
+    arm = arm0 + w * (q_pre - arm0[c])
+    arm[c : c + hold + 1] = hold_arm
+    arm[c + hold + 1 :] = arm0[c + hold + 1 :] + w[c + hold + 1 :] * (q_g - arm0[c + hold])
+    clipped = np.clip(arm, ch.lower, ch.upper)
+    rep["arm_limit_clip_rad"] = round(float(np.abs(clipped - arm).max()), 4)
+    return clipped, rep, []
+
+
 def plan_ground_clip(m_dc: CanonicalMotion, grasp_rb: Any, hand: str, R_palm: np.ndarray, g: GroundReachCfg, *,
                      time_scale: float = 2.0, hand_model: str = HAND_MODEL, plant_cfg: Any = None,
-                     tip: Any | None = None) -> GroundPlan:  # fmt: skip
-    """Plant + balance + arm IK (position and orientation) of a DreamControl ground-pick clip so the hand point ``tip``
-    (``*_wrist_yaw_link`` frame; default the Inspire palm centre; the grasp plan's pinch point) is at ``grasp_rb``
-    with the wrist orientation ``R_palm``. A left-hand plan needs a left-hand clip (``mirror_clip``).
+                     tip: Any | None = None, approach_m: float | None = None) -> GroundPlan:  # fmt: skip
+    """Plant + balance a DreamControl ground-pick clip and solve the reaching arm so the hand point ``tip``
+    (``*_wrist_yaw_link`` frame; default the Inspire palm centre; the grasp plan's pinch point) ends at ``grasp_rb``
+    with the wrist orientation ``R_palm``, arriving ``approach_m`` (default ``ground_reach.approach_m``; the grasp
+    plan's standoff) short of it and moving straight in along the fingers (wrist x). A left-hand plan needs a
+    left-hand clip (``mirror_clip``).
 
-    ``report``: ``ik_delta_m`` (how far the IK moved the palm from where the balanced clip had it), ``ik_residual_m``
-    (palm centre vs grasp point at the grasp frame), ``rot_err_deg`` (wrist vs planned orientation),
-    ``min_com_margin_m`` (with the hands' extra mass), ``min_pelvis_z_m``, ``max_foot_error_m``, ``balance`` (each pass).
-    ``ok`` only when the IK is within ``ik_tol_m`` / ``rot_tol_deg``, the correction within ``max_ik_correction_m`` and
-    the CoM inside the feet by ``safety.whole_body.min_com_support_margin_m``; never raises for a miss.
+    The pelvis, legs and timing are DreamControl's crouch (planted + balanced, ``real.planted``); the arm is
+    DreamControl's own motion blended onto a static pose IK of the grasp (``_arm_trajectory``) - the IK does the
+    reaching, because the balanced crouch leaves DreamControl's hand between the knees (README "Ground reach").
+
+    ``report``: ``ik_delta_m`` (how far the IK moves the hand point from where the balanced clip had it),
+    ``ik_residual_m`` / ``rot_err_deg`` (hand point and wrist vs the plan at the grasp frame, by FK on the result),
+    ``min_com_margin_m`` (with the hands' extra mass), ``min_pelvis_z_m``, ``max_foot_error_m``, ``balance`` (each
+    pass), ``contact_frame`` (first frame AT the grasp), ``pregrasp_frame``. ``ok`` only when the feet stay planted,
+    the IK is within ``ik_tol_m`` / ``rot_tol_deg``, the correction within ``max_ik_correction_m`` and the CoM inside
+    the feet by ``safety.whole_body.min_com_support_margin_m``; never raises for a miss.
 
     Example: see the module docstring.
     """
-    from agentic_humanoids.motiongen.ik.config import load_ik_config
-    from agentic_humanoids.motiongen.ik.correct import correct_motion
+    from agentic_humanoids.motiongen.ik.arm_chain import ArmChain
     from agentic_humanoids.real.config import load_real_config
-    from agentic_humanoids.real.planted import plant_feet
+    from agentic_humanoids.real.planted import _feet, plant_feet
 
     rc = load_real_config()
     w = rc.safety.whole_body
-    pc = plant_cfg or rc.ground_pick.plant
+    app = float(g.approach_m if approach_m is None else approach_m)
+    hold_s = g.contact_hold_s + (g.approach_s if app > 0 else 0.0)
+    pc = (plant_cfg or rc.ground_pick.plant).model_copy(update={"grasp_hold_s": hold_s})
     if not (m_dc.end_effector or "").startswith(hand):
         return GroundPlan(m_dc, int(m_dc.contact_frame or 0), int(m_dc.contact_frame or 0), False,
                           [f"clip reaches with {m_dc.end_effector}, grasp planned for the {hand} hand"])  # fmt: skip
-    P = plant_feet(m_dc, pc, rc.export.controller_default_q_mj, time_scale=time_scale, wrist_extra_mass_kg=w.wrist_extra_mass_kg,
+    qd = rc.export.controller_default_q_mj
+    P = plant_feet(m_dc, pc, qd, time_scale=time_scale, wrist_extra_mass_kg=w.wrist_extra_mass_kg,
                    wrist_extra_offset_m=w.wrist_extra_offset_m)  # fmt: skip
     c = int(P.contact_frame)
     hold = int(P.provenance["planted"]["grasp_hold_frames"])
-    n_after = P.num_frames - (c + hold + 1)
-    ikc = load_ik_config([f"ik.max_correction_m={g.max_ik_correction_m}", f"ik.hold_after_frames={hold + 1}",
-                          f"ik.ramp_out_frames={max(1, n_after)}"])  # fmt: skip
+    n_app = min(max(hold - 1, 0), int(round(g.approach_s * float(P.fps) / max(time_scale, 1e-6)))) if app > 0 else 0
     tip = tuple(float(v) for v in (tip if tip is not None else _palm_tip(hand, hand_model)))
     goal = np.asarray(grasp_rb, float)
     p_before, _ = palm_pose_rb(P, c, hand, hand_model, tip)
+    delta = float(np.linalg.norm(goal - p_before))
     rep: dict[str, Any] = {"grasp_rb": goal.round(4).tolist(), "palm_before_ik_rb": p_before.round(4).tolist(),
-                           "ik_delta_m": round(float(np.linalg.norm(goal - p_before)), 4), "balance": [P.provenance["planted"]["balance"]],
+                           "ik_delta_m": round(delta, 4), "balance": [P.provenance["planted"]["balance"]],
                            "planted": {k: v for k, v in P.provenance["planted"].items() if k != "balance"}}  # fmt: skip
     reasons: list[str] = []
-    for k in range(g.balance_passes):
-        Rc = quat_to_mat(np.asarray(P.root_quat[c], float))
-        tgt = Rc.T @ (goal - np.asarray(P.root_pos[c], float))
-        res = correct_motion(P, tgt, cfg=ikc, arm=hand, tip=tip, check_workspace=False, rot_target=Rc.T @ R_palm,
-                             w_rot_target=g.w_rot_target)  # fmt: skip
-        if res.error is not None and res.report.get("status") == "correction_rejected":
-            reasons.append(f"IK: palm {res.report.get('delta_m', 0):.3f} m from the grasp point > max_ik_correction_m "
-                           f"{g.max_ik_correction_m:g}")  # fmt: skip
+    idx = ArmChain(hand, np.asarray(tip, float)).free_idx
+    arm0 = np.asarray(P.q, float)[:, idx].copy()  # DreamControl's own arm motion (planted)
+    out = P
+    if delta > g.max_ik_correction_m:
+        reasons.append(f"IK: hand point {delta:.3f} m from the grasp point > max_ik_correction_m {g.max_ik_correction_m:g}")
+    for k in range(g.balance_passes if not reasons else 0):
+        arm, arep, why = _arm_trajectory(P, c, hold, n_app, hand, tip, goal, R_palm, app, g, qd)
+        rep.update(arep)
+        if arm is None:
+            reasons += why
             break
-        P = res.motion
-        marg = com_margin(P, hand=hand, hand_model=hand_model)
+        qn = np.array(P.q, float)
+        qn[:, idx] = arm
+        out = P.copy(q=qn.astype(np.float32), contact_frame=c + n_app)
+        marg = com_margin(out, hand=hand, hand_model=hand_model)
         if marg.min() >= w.min_com_support_margin_m or k == g.balance_passes - 1:
             break
-        P, bal = _rebalance(P, hand, pc, w.wrist_extra_mass_kg, w.wrist_extra_offset_m)
+        B, bal = _rebalance(out, hand, pc, w.wrist_extra_mass_kg, w.wrist_extra_offset_m)  # the reaching arm moved the CoM
         rep["balance"].append(bal)
-    p, Rw = palm_pose_rb(P, c, hand, hand_model, tip)
+        qb = np.array(B.q, float)
+        qb[:, idx] = arm0
+        P = B.copy(q=qb.astype(np.float32), contact_frame=c)
+    cg = int(out.contact_frame or c)
+    p, Rw = palm_pose_rb(out, cg, hand, hand_model, tip)
     resid = float(np.linalg.norm(p - goal))
     cosang = np.clip((np.trace(R_palm.T @ Rw) - 1.0) / 2.0, -1.0, 1.0)
     rot = float(np.degrees(np.arccos(cosang)))
-    marg = com_margin(P, hand=hand, hand_model=hand_model)
-    from agentic_humanoids.real.planted import _feet
-
-    fp, _ = _feet(np.asarray(P.q, float), np.asarray(P.root_pos, float), np.asarray(P.root_quat, float))
+    marg = com_margin(out, hand=hand, hand_model=hand_model)
+    fp, _ = _feet(np.asarray(out.q, float), np.asarray(out.root_pos, float), np.asarray(out.root_quat, float))
     foot_err = float(np.abs(fp - fp[:1]).max())
     rep.update({"ik_residual_m": round(resid, 4), "palm_rb": p.round(4).tolist(), "rot_err_deg": round(rot, 2),
-                "min_com_margin_m": round(float(marg.min()), 4), "com_margin_at_grasp_m": round(float(marg[c]), 4),
-                "min_pelvis_z_m": round(float(np.asarray(P.root_pos)[:, 2].min()), 4), "max_foot_error_m": round(foot_err, 5),
-                "contact_frame": c, "hold_frames": hold, "fps": float(P.fps), "tip_in_wrist_m": list(tip)})  # fmt: skip
+                "min_com_margin_m": round(float(marg.min()), 4), "com_margin_at_grasp_m": round(float(marg[cg]), 4),
+                "min_pelvis_z_m": round(float(np.asarray(out.root_pos)[:, 2].min()), 4), "max_foot_error_m": round(foot_err, 5),
+                "contact_frame": cg, "pregrasp_frame": c, "hold_frames": hold, "fps": float(out.fps), "tip_in_wrist_m": list(tip)})  # fmt: skip
     if foot_err > g.max_foot_error_m:
         reasons.append(f"planting: the feet move {foot_err * 1000:.0f} mm (> {g.max_foot_error_m * 1000:g} mm): the legs cannot "
                        "follow this clip's crouch with both feet at the stance")  # fmt: skip
-    if resid > g.ik_tol_m:
-        reasons.append(f"IK: palm misses the grasp point by {resid * 1000:.0f} mm (> {g.ik_tol_m * 1000:.0f} mm)")
-    if rot > g.rot_tol_deg:
-        reasons.append(f"IK: palm orientation {rot:.0f} deg from the planned one (> {g.rot_tol_deg:g} deg)")
+    if not reasons and resid > g.ik_tol_m:
+        reasons.append(f"IK: hand point misses the grasp point by {resid * 1000:.0f} mm (> {g.ik_tol_m * 1000:g} mm)")
+    if not reasons and rot > g.rot_tol_deg:
+        reasons.append(f"IK: wrist orientation {rot:.0f} deg from the planned one (> {g.rot_tol_deg:g} deg)")
     if marg.min() < w.min_com_support_margin_m:
         reasons.append(f"balance: CoM {marg.min():.3f} m inside the feet (< {w.min_com_support_margin_m})")
-    return GroundPlan(P, c, c + hold, not reasons, reasons, rep)
+    return GroundPlan(out, cg, c + hold, not reasons, reasons, rep)
 
 
 def _slice(m: CanonicalMotion, a: int, b: int, contact: int | None) -> CanonicalMotion:

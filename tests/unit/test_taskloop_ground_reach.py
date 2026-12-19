@@ -10,6 +10,7 @@ import asyncio
 from types import SimpleNamespace
 
 import numpy as np
+import pytest
 
 from agentic_humanoids.schemas import save_npz
 from agentic_humanoids.taskloop.config import TaskloopConfig
@@ -82,12 +83,36 @@ def test_plan_reaches_the_grasp_with_the_planned_wrist_orientation_and_stays_bal
     assert np.linalg.norm(palms - goal, axis=1).max() < g.ik_tol_m
 
 
-def test_plan_refuses_a_grasp_beyond_the_ik_correction_limit():
+def test_plan_refuses_a_grasp_the_arm_cannot_reach_and_says_by_how_much():
     m = demo_dc_clip()
     g = load_motion_config().ground_reach
     p0, R0 = planted_pose(m, "right")
-    plan = plan_ground_clip(m, p0 + [0.0, 0.0, -0.4], "right", R0, g)
-    assert not plan.ok and any("max_ik_correction_m" in r for r in plan.reasons)
+    plan = plan_ground_clip(m, p0 + [0.0, 0.0, -0.4], "right", R0, g)          # 0.4 m lower: below the crouched arm's reach
+    assert not plan.ok and "cannot reach the grasp" in plan.reasons[0] and plan.report["ik_static_residual_m"] > g.ik_tol_m
+    assert plan.report["ik_starts_converged"] == 0
+    capped = plan_ground_clip(m, p0 + [0.0, 0.0, -0.4], "right", R0, g.model_copy(update={"max_ik_correction_m": 0.10}))
+    assert not capped.ok and any("max_ik_correction_m" in r for r in capped.reasons)
+
+
+def test_plan_comes_in_straight_along_the_fingers_over_the_standoff():
+    m = demo_dc_clip()
+    g = load_motion_config().ground_reach
+    p0, R0 = planted_pose(m, "right", tip=TIP)
+    goal = p0 + [0.03, -0.02, -0.04]
+    plan = plan_ground_clip(m, goal, "right", R0, g, tip=TIP, approach_m=0.06)
+    assert plan.ok, plan.reasons
+    c0, c1 = plan.report["pregrasp_frame"], plan.contact_frame
+    assert c1 > c0 and plan.report["approach_m"] == 0.06
+    pts = np.array([palm_pose_rb(plan.motion, k, "right", tip=TIP)[0] for k in range(c0, c1 + 1)])
+    along = (pts - goal) @ R0[:, 0]                                          # position along the fingers (wrist x)
+    off = np.linalg.norm((pts - goal) - np.outer(along, R0[:, 0]), axis=1)   # distance from the approach line
+    assert abs(along[0] + 0.06) < g.ik_tol_m and abs(along[-1]) < g.ik_tol_m and off.max() < g.ik_tol_m
+    assert np.all(np.diff(along) > -1e-4)                                    # only ever toward the grasp
+    for k in range(c0, c1 + 1):                                              # the planned wrist orientation throughout
+        Rw = palm_pose_rb(plan.motion, k, "right", tip=TIP)[1]
+        assert np.degrees(np.arccos(np.clip((np.trace(R0.T @ Rw) - 1) / 2, -1, 1))) < g.rot_tol_deg
+    direct = plan_ground_clip(m, goal, "right", R0, g, tip=TIP, approach_m=0.0)
+    assert direct.ok and direct.contact_frame == direct.report["pregrasp_frame"]
 
 
 def test_plan_refuses_a_right_clip_for_the_left_hand_and_plans_its_mirror():
@@ -124,9 +149,29 @@ def test_rise_starts_at_the_measured_pose_and_ends_standing():
 def test_feasibility_limits():
     mc = load_motion_config()
     ok = DCMotionSpec(text="x", kind="ground_reach", target_rb=(0.35, -0.15, mc.ground_reach.min_grasp_z_m + 0.02), hand="right")
+    g = mc.ground_reach
+    ok = ok.model_copy(update={"target_rb": ((g.min_forward_m + g.max_forward_m) / 2, -(g.min_lateral_m + g.max_lateral_m) / 2,
+                                             g.min_grasp_z_m + 0.02)})  # fmt: skip
     assert ground_reach_limits(ok, mc) == []
-    floor = ok.model_copy(update={"target_rb": (0.35, -0.15, 0.05)})
-    assert "needs a table" in ground_reach_limits(floor, mc)[0]
+    floor = ok.model_copy(update={"target_rb": (ok.target_rb[0], ok.target_rb[1], 0.05)})
+    assert "min_grasp_z_m" in ground_reach_limits(floor, mc)[0] and "needs a support" in ground_reach_limits(floor, mc)[0]
+    wrong_side = ok.model_copy(update={"target_rb": (ok.target_rb[0], -ok.target_rb[1], ok.target_rb[2])})
+    assert "use the other hand" in ground_reach_limits(wrong_side, mc)[0]
+    assert ground_reach_limits(wrong_side.model_copy(update={"hand": "left"}), mc) == []   # the left hand's mirror
+
+
+def test_ground_spec_fields_carry_the_planned_pinch_point_and_wrist():
+    from types import SimpleNamespace
+
+    from agentic_humanoids.taskloop.motion.ground import ground_spec_fields
+
+    R = wrist_rotation_rb("side", -np.pi / 2, 0.0)
+    gp = np.array([0.45, -0.12, 0.33])
+    plan = SimpleNamespace(grasp_point_rb=tuple(gp), hand="right", approach="side", palm_yaw_rad=-np.pi / 2, approach_yaw_rad=0.0,
+                           standoff_m=0.08, grasp_type="pinch", wrist_pos_rb=tuple(gp - R @ np.array(TIP)), wrist_rot_rb=R.tolist())  # fmt: skip
+    spec = DCMotionSpec(text="x", kind="ground_reach", **ground_spec_fields(plan))
+    assert np.allclose(spec.grasp_tip_m, TIP, atol=1e-5) and np.allclose(spec.wrist_rot_rb, R) and spec.standoff_m == 0.08
+    assert spec.target_rb == tuple(gp) and spec.hand == "right" and spec.grasp_type == "pinch"
 
 
 def test_generator_ground_reach_then_rise(tmp_path):
@@ -175,3 +220,36 @@ def test_generator_refuses_rise_without_reach(tmp_path):
     g, _ = _gen(tmp_path)
     r = asyncio.run(g.generate(DCMotionSpec(text="x", kind="rise")))
     assert not r.ok and "no ground_reach clip" in r.checks.messages[0]
+
+
+def test_plan_refuses_a_clip_whose_planted_feet_move():
+    m = demo_dc_clip()
+    g = load_motion_config().ground_reach
+    p0, R0 = planted_pose(m, "right")
+    plan = plan_ground_clip(m, p0, "right", R0, g.model_copy(update={"max_foot_error_m": 1e-9}))  # nothing is that exact
+    assert not plan.ok and any(r.startswith("planting: the feet move") for r in plan.reasons)
+
+
+_TOY = """<mujoco><worldbody><geom name="floor" type="plane" size="2 2 .1"/>
+  <body name="pelvis" pos="0 0 0.6"><freejoint name="floating_base_joint"/><geom type="box" size=".1 .1 .05"/>
+    <body name="left_knee_link" pos="0 0 -.2"><joint name="left_knee_joint" axis="0 1 0"/>
+      <geom type="capsule" size=".03" fromto="0 0 0 0 0 -.2"/></body></body>
+  <body name="box" pos="0 0 0.6"><freejoint/><geom type="box" size=".05 .05 .05"/></body>
+</worldbody></mujoco>"""
+
+
+def test_kincheck_reports_floor_and_object_contacts_and_parks_objects_by_joint_id():
+    mujoco = pytest.importorskip("mujoco")
+    from agentic_humanoids.taskloop.motion.kincheck import kinematic_contacts
+
+    rp = np.array([[0.0, 0.0, 0.6], [0.0, 0.0, 0.3]])       # frame 1: the knee capsule goes 0.13 m into the floor
+    rq = np.tile([1.0, 0.0, 0.0, 0.0], (2, 1))
+    q = np.zeros((2, 1))
+    model = mujoco.MjModel.from_xml_string(_TOY)
+    r = kinematic_contacts(model, q, rp, rq, joint_names=["left_knee_joint"])
+    assert r["floor"]["frames"] == 1 and r["floor"]["bodies"] == ["left_knee_link"] and r["floor"]["max_penetration_m"] > 0.1
+    assert r["objects"]["frames"] >= 1                         # the unnamed box sits inside the pelvis
+    box_joint = next(i for i in range(model.njnt) if model.joint(i).name == "")
+    r = kinematic_contacts(mujoco.MjModel.from_xml_string(_TOY), q, rp, rq, joint_names=["left_knee_joint"],
+                           park={box_joint: [5.0, 5.0, 0.5, 1.0, 0.0, 0.0, 0.0]})  # fmt: skip
+    assert r["objects"]["frames"] == 0 and r["floor"]["frames"] == 1

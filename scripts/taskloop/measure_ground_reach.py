@@ -1,16 +1,18 @@
 #!/usr/bin/env python3
-"""Measure the planted ground reach over grasp heights and forward distances (taskloop README "Ground reach").
+"""Measure the planted ground reach over grasp heights and forward distances (taskloop/motion README "Ground reach").
 
 For each forward distance x and grasp height z (the grasp planner's pinch point, robot_base, y = --y; wrist orientation
-of its side pinch by default), a LIVE DreamControl ``pick_ground``
-clip is generated through API-1 (local server on this computer's GPU, trajgen env) for the aim of that grasp (raised
-to ``ground_reach.dc_min_aim_z_m`` when lower, so heights below it share one clip per x and seed), then planted +
-balanced + palm-IK'd (``taskloop.motion.ground.plan_ground_clip``) and exported with the hard whole-body checks
-(``export_slowed``). One JSON line per (x, z, seed) and a summary table go to ``--out``.
+of its side pinch by default), a LIVE DreamControl ``pick_ground`` clip is generated through API-1 (local server on
+this computer's GPU, trajgen env) for the aim of that grasp (raised to ``ground_reach.dc_min_aim_z_m`` / moved out to
+``dc_min_aim_x_m`` when inside them, so such points share one clip per seed), then planted + balanced, the arm solved
+onto the grasp (``taskloop.motion.ground.plan_ground_clip``) and the reach and the rise exported with the hard
+whole-body checks (``export_slowed``). One JSON line per (x, z, seed) and a summary table; ``results.json`` and the
+clips (``dc_*.npz`` as generated, ``planted_*.npz`` the full planted clip) go to ``--out``. ``--scene`` adds the
+kinematic MuJoCo floor / self-collision check of every planted clip that passes (``taskloop.motion.kincheck``).
 
-Run (Legion, from the repository root; the API-1 server is started on ``--port`` and stopped at the end):
+Run (Legion, from the repository root; the API-1 server is started on ``--port`` if nothing answers there):
     PYTHONPATH=src .envs/sonic/bin/python scripts/taskloop/measure_ground_reach.py --port 8775 \\
-        --heights 0.03 0.06 0.10 0.15 0.20 0.25 0.30 --forward 0.25 0.35 0.45 --seeds 0 1
+        --heights 0.03 0.06 0.10 0.15 0.20 0.25 0.30 0.35 --forward 0.30 0.40 0.50 --seeds 0 1
 """
 
 from __future__ import annotations
@@ -37,8 +39,12 @@ async def main() -> None:
     ap.add_argument("--tip", type=float, nargs=3, default=[0.1953, 0.0486, 0.028],
                     help="hand point at the grasp, wrist frame (default: the planner's measured right-hand pinch centre, "
                          "configs/sim/inspire_grasp_geometry.yaml on wave9/fp-grasp)")
-    ap.add_argument("--uncapped-ik", type=float, default=0.35,
-                    help="MEASUREMENT ONLY: also plan + export with this IK correction cap, to show what the 0.10 m cap refuses")
+    ap.add_argument("--clips", nargs="*", default=[], help="directories of earlier runs whose dc_aim*.npz clips are reused")
+    ap.add_argument("--clip-files", nargs="*", default=[],
+                    help="OFFLINE: plant these DreamControl pick_ground clips (.npz) for every grid point instead of generating "
+                         "(the aim only conditions DreamControl; the seed column is then the clip's index); no GPU, no API-1")
+    ap.add_argument("--scene", default=None, help="sim robot scene.xml: kinematic floor / self-collision check of passing clips")
+    ap.add_argument("--approach-m", type=float, default=None, help="final straight approach (default ground_reach.approach_m)")
     ap.add_argument("--out", default=None, help="output dir (default runs/taskloop/ground_reach_measure/<time>)")
     a = ap.parse_args()
 
@@ -58,8 +64,11 @@ async def main() -> None:
     out = Path(a.out) if a.out else repo_root() / "runs/taskloop/ground_reach_measure" / time.strftime("%Y%m%d_%H%M%S")
     out.mkdir(parents=True, exist_ok=True)
     held = PoseTracker.controller_default().held
-    be = make_backend(cfg, mc, {})
-    await be.ensure()
+    offline = [load_npz(f) for f in a.clip_files]
+    be = None if offline else make_backend(cfg, mc, {})
+    if be is not None:
+        await be.ensure()
+    seeds = list(range(len(offline))) if offline else a.seeds
     R = wrist_rotation_rb(a.approach, a.palm_yaw, a.approach_yaw)
     tip = tuple(a.tip)
     clips: dict[tuple, object] = {}
@@ -67,14 +76,21 @@ async def main() -> None:
     try:
         for x in a.forward:
             for z in a.heights:
-                for seed in a.seeds:
+                for seed in seeds:
                     grasp = np.array([x, a.y, z])
                     aim, notes = dc_aim_rb(grasp, g.arm, R, g, mc.reach.dc_tip_m, tip=tip)
                     key = (round(float(aim[0]), 3), round(float(aim[1]), 3), round(float(aim[2]), 3), seed)
                     row = {"x": x, "z": z, "seed": seed, "aim_rb": [round(float(v), 3) for v in aim], "notes": notes}
-                    saved = out / f"dc_aim{aim[0]:.2f}_{aim[1]:.2f}_{aim[2]:.2f}_s{seed}.npz"
-                    if key not in clips and saved.exists():  # a re-run reuses the clips already generated
-                        clips[key] = (load_npz(saved), None)
+                    name = f"dc_aim{aim[0]:.2f}_{aim[1]:.2f}_{aim[2]:.2f}_s{seed}.npz"
+                    saved = out / name
+                    have = next((Path(d) / name for d in [out, *a.clips] if (Path(d) / name).exists()), None)
+                    if offline:
+                        clips[key] = (offline[seed], None)
+                        row["clip"] = Path(a.clip_files[seed]).name
+                    elif key not in clips and have is not None:  # a re-run reuses the clips already generated
+                        clips[key] = (load_npz(have), None)
+                        if have != saved:
+                            save_npz(clips[key][0], saved)
                     if key not in clips:
                         req = MotionRequest(skill_id=g.skill, end_effector=f"{g.arm}_rubber_hand", seed=seed,
                                             num_candidates=mc.api1.num_candidates, timeout_s=cfg.generation.timeout_s,
@@ -103,55 +119,55 @@ async def main() -> None:
                     row["gen_s"] = gen_s
                     row["dc_contact_frame"] = int(m.contact_frame) if m.contact_frame is not None else None
                     row["dc_min_pelvis_z_m"] = round(float(np.asarray(m.root_pos)[:, 2].min()), 3)
-                    plan = await asyncio.to_thread(plan_ground_clip, m, grasp, g.arm, R, g, tip=tip)
+                    t0 = time.monotonic()
+                    plan = await asyncio.to_thread(plan_ground_clip, m, grasp, g.arm, R, g, tip=tip, approach_m=a.approach_m)
+                    row["plan_s"] = round(time.monotonic() - t0, 2)
                     row["plan_ok"], row["plan_reasons"] = plan.ok, plan.reasons
                     row.update({k: plan.report.get(k) for k in ("ik_delta_m", "ik_residual_m", "rot_err_deg", "min_com_margin_m",
                                                                 "com_margin_at_grasp_m", "min_pelvis_z_m", "max_foot_error_m",
-                                                                "palm_before_ik_rb")})  # fmt: skip
-                    if a.uncapped_ik > g.max_ik_correction_m:  # MEASUREMENT ONLY: how close the arm gets without the cap
-                        gu = g.model_copy(update={"max_ik_correction_m": a.uncapped_ik})
-                        pu = await asyncio.to_thread(plan_ground_clip, m, grasp, g.arm, R, gu, tip=tip)
-                        row["uncapped"] = {k: pu.report.get(k) for k in ("ik_residual_m", "rot_err_deg", "min_com_margin_m", "min_pelvis_z_m",
-                                                                         "palm_rb")}  # fmt: skip
-                        row["uncapped"]["reasons"] = pu.reasons
-                        exu, fu, _ = await asyncio.to_thread(export_slowed, reach_part(pu), held, "ground_reach", out / "motions_uncapped",
-                                                             f"x{x:.2f}_z{z:.2f}_s{seed}_uncapped", mc, writer="builtin")  # fmt: skip
-                        mu = exu.meta["metrics"]
-                        row["uncapped"].update({"export_ok": exu.checks.ok, "export_messages": exu.checks.messages, "slow_down": fu,
-                                                "peak_joint_speed_rad_s": exu.checks.peak_joint_speed_rad_s,
-                                                "min_body_floor_clearance_m": mu.get("min_body_floor_clearance_m"),
-                                                "min_com_support_margin_m": mu.get("min_com_support_margin_m")})  # fmt: skip
-                        save_npz(pu.motion, out / f"planted_uncapped_x{x:.2f}_z{z:.2f}_s{seed}.npz")
+                                                                "palm_before_ik_rb", "ik_static_residual_m", "ik_static_rot_deg",
+                                                                "ik_starts_converged", "ik_at_joint_limit", "approach_residual_m",
+                                                                "arm_limit_clip_rad")})  # fmt: skip
+                    row["balance_passes"] = len(plan.report.get("balance", []))
                     mid = f"x{x:.2f}_z{z:.2f}_s{seed}"
                     ex, f, sn = await asyncio.to_thread(export_slowed, reach_part(plan), held, "ground_reach", out / "motions", mid, mc,
                                                         writer="builtin")  # fmt: skip
                     met = ex.meta["metrics"]
                     row.update({"export_ok": ex.checks.ok, "export_messages": ex.checks.messages, "slow_down": f, "slow_notes": sn,
-                                "peak_joint_speed_rad_s": ex.checks.peak_joint_speed_rad_s,
+                                "peak_joint_speed_rad_s": ex.checks.peak_joint_speed_rad_s, "reach_duration_s": ex.meta["duration_s"],
                                 "export_metrics": {k: met.get(k) for k in met if isinstance(met.get(k), (int, float))}})  # fmt: skip
                     rise, rrep = rise_part(plan)
                     exr, fr, _ = await asyncio.to_thread(export_slowed, rise, PoseTracker(list(map(float, plan.motion.q[plan.hold_end]))).held,
                                                          "rise", out / "motions", mid + "_rise", mc, writer="builtin")  # fmt: skip
-                    row.update({"rise_export_ok": exr.checks.ok, "rise_messages": exr.checks.messages, "rise_slow_down": fr})
-                    row["ok"] = bool(plan.ok and ex.checks.ok)
+                    row.update({"rise_export_ok": exr.checks.ok, "rise_messages": exr.checks.messages, "rise_slow_down": fr,
+                                "rise_peak_joint_speed_rad_s": exr.checks.peak_joint_speed_rad_s, "rise_duration_s": exr.meta["duration_s"]})
+                    row["ok"] = bool(plan.ok and ex.checks.ok and exr.checks.ok)
                     save_npz(plan.motion, out / f"planted_{mid}.npz")
+                    if a.scene and row["ok"]:
+                        from agentic_humanoids.taskloop.motion.kincheck import check_motion_in_scene
+
+                        kc = await asyncio.to_thread(check_motion_in_scene, a.scene, plan.motion)
+                        row["kincheck"] = {mode: {c: {k: kc[mode][c][k] for k in ("frames", "max_penetration_m", "bodies", "pairs")}
+                                                  for c in ("floor", "self")} for mode in ("as_simulated", "all_pairs")}  # fmt: skip
                     rows.append(row)
                     print(json.dumps(row, default=float), flush=True)
     finally:
-        await be.close()
+        if be is not None:
+            await be.close()
         (out / "results.json").write_text(json.dumps(rows, indent=1, default=float))
-    print(f"\n{'x':>5} {'z':>5} {'seed':>4} {'ok':>3} {'ik_res_mm':>9} {'rot':>5} {'com_mm':>6} {'pelv_z':>6} {'speed':>5} {'slow':>4}"
-          f" | uncapped: {'res_mm':>6} {'rot':>4} {'exp':>3}  reasons")
+    print(f"\n{'x':>5} {'z':>5} {'seed':>4} {'ok':>3} {'delta':>5} {'res_mm':>6} {'rot':>4} {'com_mm':>6} {'pelv_z':>6} {'speed':>5} {'slow':>4} "
+          f"{'rise':>4} {'floor':>5} {'self':>5}  reasons")
     for r in rows:
         if r.get("stage") == "generate":
             print(f"{r['x']:5.2f} {r['z']:5.2f} {r['seed']:4d}  -- {r['error'][:80]}")
             continue
-        why = "; ".join(r["plan_reasons"] + r["export_messages"])[:150]
-        u = r.get("uncapped") or {}
-        print(f"{r['x']:5.2f} {r['z']:5.2f} {r['seed']:4d} {'Y' if r['ok'] else 'n':>3} {r['ik_residual_m'] * 1000:9.0f} "
-              f"{r['rot_err_deg']:5.0f} {r['min_com_margin_m'] * 1000:6.0f} {r['min_pelvis_z_m']:6.3f} "
-              f"{r['peak_joint_speed_rad_s']:5.2f} {r['slow_down']:4.1f} | {u.get('ik_residual_m', 0) * 1000:6.0f} "
-              f"{u.get('rot_err_deg', 0):4.0f} {'Y' if u.get('export_ok') else 'n':>3}  {why}")  # fmt: skip
+        why = "; ".join(r["plan_reasons"] + r["export_messages"] + ([] if r["rise_export_ok"] else ["rise: " + "; ".join(r["rise_messages"])]))[:170]
+        kc = (r.get("kincheck") or {}).get("all_pairs") or {}
+        fl = f"{kc['floor']['max_penetration_m'] * 1000:5.0f}" if kc else "    -"
+        sc = f"{kc['self']['max_penetration_m'] * 1000:5.0f}" if kc else "    -"
+        print(f"{r['x']:5.2f} {r['z']:5.2f} {r['seed']:4d} {'Y' if r['ok'] else 'n':>3} {r['ik_delta_m']:5.2f} {r['ik_residual_m'] * 1000:6.0f} "
+              f"{r['rot_err_deg']:4.0f} {r['min_com_margin_m'] * 1000:6.0f} {r['min_pelvis_z_m']:6.3f} {r['peak_joint_speed_rad_s']:5.2f} "
+              f"{r['slow_down']:4.1f} {r['rise_slow_down']:4.1f} {fl} {sc}  {why}")  # fmt: skip
     print(f"\nresults: {out / 'results.json'}")
 
 

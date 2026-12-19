@@ -338,9 +338,10 @@ class DreamControlGenerator:
 
     # ------------------------------------------------------------------------------------------------ ground reach / rise
     async def _ground_reach(self, mid: str, spec: DCMotionSpec) -> GeneratedMotion:
-        """Live DreamControl ``pick_ground`` for the planned grasp, planted + balanced + palm IK (position and
-        orientation), cut at the grasp hold, exported with the whole-body checks (:mod:`.ground`). Seeds are tried
-        (``whole_body.max_seed_tries``) until one clip passes everything; never raises."""
+        """Live DreamControl ``pick_ground`` for the planned grasp, planted + balanced, the arm solved onto the grasp
+        (hand point + wrist orientation, straight final approach of ``spec.standoff_m`` along the fingers), cut at the
+        grasp hold, exported with the whole-body checks (:mod:`.ground`). The clip ENDS AT ``target_rb``. Seeds are
+        tried (``whole_body.max_seed_tries``) until one clip passes everything; never raises."""
         from agentic_humanoids.motiongen.service.client import local_motion_path
         from agentic_humanoids.schemas import load_npz, save_npz
         from agentic_humanoids.schemas.api import MotionRequest
@@ -357,6 +358,9 @@ class DreamControlGenerator:
             R = wrist_rotation_rb(spec.approach or "side", float(spec.palm_yaw_rad or 0.0), float(spec.approach_yaw_rad or 0.0))
         tip = spec.grasp_tip_m
         aim, msgs = dc_aim_rb(goal, hand, R, g, self.mc.reach.dc_tip_m, self.cfg.generation.ik.hand_model, tip=tip)
+        if tip is None:
+            msgs.append("no grasp_tip_m: the Inspire palm centre goes to target_rb (a planned pinch needs the plan's pinch "
+                        "point and wrist orientation: taskloop.motion.ground.ground_spec_fields(plan))")  # fmt: skip
         mirrored = hand != g.arm  # DreamControl's ground pick is right-handed: a left grasp plays the mirrored clip
         if mirrored:
             msgs.append(f"{hand} hand: DreamControl generates the {g.arm}-hand mirror (aim y {aim[1]:+.3f} -> {-aim[1]:+.3f}); "
@@ -387,7 +391,7 @@ class DreamControlGenerator:
                 m = mirror_clip(m)
             f0 = g.slow_down_factors[0]
             plan = await asyncio.to_thread(plan_ground_clip, m, goal, hand, R, g, time_scale=f0,
-                                           hand_model=self.cfg.generation.ik.hand_model, tip=tip)  # fmt: skip
+                                           hand_model=self.cfg.generation.ik.hand_model, tip=tip, approach_m=spec.standoff_m)  # fmt: skip
             if not plan.ok:
                 msgs.append(f"seed {seed}: " + "; ".join(plan.reasons))
                 continue
