@@ -193,6 +193,13 @@ function dashboardOn(param, configured, hasScene, realPage) {
   return !!hasScene;
 }
 
+// What the page calls the robot of a hosts profile (AH_ROBOT_KIND): the sim profile's MuJoCo G1 is the "sim robot",
+// anything else the real one ("real robot"; short: "real G1" / "sim G1").
+function robotWord(kind, short) {
+  const sim = kind === "sim";
+  return short ? (sim ? "sim G1" : "real G1") : (sim ? "sim robot" : "real robot");
+}
+
 // The head-camera line of a perception call: what was located where, or why it was not (sensor_call event).
 function detectionLine(ev) {
   const v = ev.values || {}, ph = (ev.request && ev.request.phrase) || "";
@@ -304,7 +311,7 @@ function imuTilt(values) {
 
 const Helpers = { forceBars, imuTilt, fmtValue, callParts, callSignature, errorDetails, verdictOf, toCanvas, stateRowAt, yawOfWxyz, deciderLabel,
   perceivedToWorld, skillLabel, instructionOf, toolResultLine, fmtChars, STAGE_ORDER, mergeStage, closeRunningStages, sourceBadge, stageImageUrl,
-  sparkPoints, seriesPlots, overlayOps, sensorValueRows, sensorHeader, OVERLAY_KINDS, generationLine, dashboardOn, detectionLine };
+  sparkPoints, seriesPlots, overlayOps, sensorValueRows, sensorHeader, OVERLAY_KINDS, generationLine, dashboardOn, detectionLine, robotWord };
 if (typeof module !== "undefined" && module.exports) module.exports = Helpers;
 
 // ------------------------------------------------------------------------------------------------------- page
@@ -1159,12 +1166,12 @@ if (typeof document !== "undefined") (function page() {
       const body = await r.json();
       $("composer-error").textContent = body.message || body.error || ("soft stop failed (" + r.status + ")");
     };
-    b.textContent = "Mode: " + (h.real.dry_run ? "DRY RUN" : "REAL ROBOT");
+    b.textContent = "Mode: " + (h.real.dry_run ? "DRY RUN" : robotWord(S.run && S.run.robot_kind).toUpperCase());
     b.classList.toggle("real", !h.real.dry_run);
     b.disabled = ri.disabled = !!h.busy;
     b.onclick = async () => {
       const to = !h.real.dry_run;
-      if (!to && !confirm("Switch to the REAL ROBOT? The read-only init checks run now (no motion; motion still needs approval).")) return;
+      if (!to && !confirm("Switch to the " + robotWord(S.run && S.run.robot_kind).toUpperCase() + "? The read-only init checks run now (no motion; motion still needs approval).")) return;
       const r = await fetch("/api/mode", { method: "POST", headers: { "Content-Type": "application/json", "X-AH-UI": "1" }, body: JSON.stringify({ dry_run: to }) });
       const body = await r.json();
       if (!r.ok) { $("composer-error").textContent = body.error || ("switch failed (" + r.status + ")"); return; }
@@ -1521,7 +1528,7 @@ if (typeof document !== "undefined") (function page() {
     const j = h.job;
     if (!j) return "";
     const t = (j.t_end || nowServer()) - j.t_start;
-    return (j.gpu === null || j.gpu === undefined ? (h.real ? (h.real.dry_run ? "dry run" : "real G1") : "local") : "GPU " + j.gpu) + " · " + j.run_dir + " · " + j.state + (j.exit_code !== null && j.exit_code !== undefined ? " (exit " + j.exit_code + ")" : "") + " · " + Math.round(t) + " s";
+    return (j.gpu === null || j.gpu === undefined ? (h.real ? (h.real.dry_run ? "dry run" : robotWord(S.run && S.run.robot_kind, true)) : "local") : "GPU " + j.gpu) + " · " + j.run_dir + " · " + j.state + (j.exit_code !== null && j.exit_code !== undefined ? " (exit " + j.exit_code + ")" : "") + " · " + Math.round(t) + " s";
   }
   function showHarness(h) {
     S.harness = h;
@@ -1556,7 +1563,7 @@ if (typeof document !== "undefined") (function page() {
       $("chat-title").textContent = "Chat with the robot";
       $("chat-sub").textContent = "your commands, Claude's plan and reasoning, every sensor it reads and every step, in order";
       $("btn-start").textContent = "Send";
-      $("composer-note").textContent = (h.real.dry_run ? "DRY RUN (no robot): " : "Real G1: ") + "Claude plans from the head camera and the joint state; " +
+      $("composer-note").textContent = (h.real.dry_run ? "DRY RUN (no robot): " : robotWord(S.run && S.run.robot_kind, true).replace(/^./, c => c.toUpperCase()) + ": ") + "Claude plans from the head camera and the joint state; " +
         "each motion: perceive -> DreamControl -> checks" + (h.real.sim_gate ? " -> sim check (advisory)" : "") + " -> approval -> robot (" + h.real.execute + "). Approval mode pauses only before a motion goes to the robot.";
       const qa = $("quick-actions");
       qa.textContent = "";

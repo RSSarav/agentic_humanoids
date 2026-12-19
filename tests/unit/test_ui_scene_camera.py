@@ -160,16 +160,17 @@ def test_server_scene_routes_and_layout_key(tmp_path):
     cfg = load_ui_config()
     L = RealLauncher(cfg.real, root=tmp_path, dry_run=True)
     cam = Fake(b"\xff\xd8scene")
-    c = TestClient(create_app(cfg=cfg, harness=Harness(cfg, L), head_camera=ReplayHeadCamera([], fps=5.0), scene_camera=cam))
+    c = TestClient(create_app(cfg=cfg, harness=Harness(cfg, L), head_camera=ReplayHeadCamera([], fps=5.0), scene_camera=cam,
+                                robot_kind="sim"))
     r = c.get("/api/run").json()
-    assert r["scene_camera"]["source"].startswith("sim scene camera") and r["dashboard"] == "auto"
+    assert r["scene_camera"]["source"].startswith("sim scene camera") and r["dashboard"] == "auto" and r["robot_kind"] == "sim"
     assert c.get("/real/scene.jpg").content == b"\xff\xd8scene"
     assert c.get("/real/camera.jpg").content[:2] == b"\xff\xd8"  # the head camera route is unchanged
     cam.jpg = None
     assert c.get("/real/scene.jpg").status_code == 204
     # no scene camera (a real robot profile): no routes, no key
     c2 = TestClient(create_app(cfg=cfg, harness=Harness(cfg, L), head_camera=ReplayHeadCamera([], fps=5.0)))
-    assert "scene_camera" not in c2.get("/api/run").json() and c2.get("/real/scene.jpg").status_code == 404
+    assert "scene_camera" not in c2.get("/api/run").json() and "robot_kind" not in c2.get("/api/run").json() and c2.get("/real/scene.jpg").status_code == 404
 
 
 def test_page_has_the_scene_panel_and_keeps_every_panel():
@@ -188,11 +189,13 @@ def test_page_layout_and_detection_helpers_in_node():
     code = (f"const H = require({json.dumps(str(STATIC / 'app.js'))});"
             "console.log(JSON.stringify([H.dashboardOn(null, 'auto', true, true), H.dashboardOn(null, 'auto', false, true),"
             " H.dashboardOn('page', 'on', true, true), H.dashboardOn('dash', 'off', false, true), H.dashboardOn('dash', 'on', true, false),"
-            f" H.detectionLine({json.dumps(ev_ok)}), H.detectionLine({json.dumps(ev_bad)})]));")  # fmt: skip
+            f" H.detectionLine({json.dumps(ev_ok)}), H.detectionLine({json.dumps(ev_bad)}),"
+            " H.robotWord('sim'), H.robotWord('sim', true), H.robotWord(undefined), H.robotWord('real', true)]));")  # fmt: skip
     out = json.loads(subprocess.run(["node", "-e", code], capture_output=True, text=True, check=True).stdout)
     assert out[:5] == [True, False, False, True, False]
     assert out[5] == "perception: box at (0.64, 0.01, 0.12) m robot_base · conf 0.58 · owlv2"
     assert out[6] == "perception: box: not found: best candidate score 0.20 < 0.35"
+    assert out[7:] == ["sim robot", "sim G1", "real robot", "real G1"]  # the header / notes name the sim robot
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")

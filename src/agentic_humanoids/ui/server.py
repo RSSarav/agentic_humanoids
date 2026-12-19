@@ -462,14 +462,16 @@ def _nonneg(v: str | None, default: float) -> float | None:
 
 
 def create_app(run_dir: str | Path | None = None, cfg: UIConfig | None = None, *, live: bool = False,
-               harness: Any = None, head_camera: Any = None, perception: Any = None, scene_camera: Any = None) -> Any:  # fmt: skip
+               harness: Any = None, head_camera: Any = None, perception: Any = None, scene_camera: Any = None,
+               robot_kind: str | None = None) -> Any:  # fmt: skip
     """FastAPI app replaying ``run_dir``, or watching it while an episode writes it (``live=True``), or the chat page
     that starts runs itself (``harness``: a :class:`~agentic_humanoids.ui.harness.Harness`; ``run_dir`` unused). See
     the module docstring for the routes and the WebSocket protocol. ``head_camera`` (``real.head_camera``: any object
     with ``latest_jpeg()`` / ``describe()``) adds the continuous robot camera routes ``/real/camera.*``;
     ``perception`` (``real.ask.PerceptionService``) the ``/api/perception/*`` routes the runs call;
     ``scene_camera`` (:class:`~agentic_humanoids.ui.scene_camera.SceneCamera`, the sim profile only) the third-person
-    ``/real/scene.*`` routes.
+    ``/real/scene.*`` routes; ``robot_kind`` (the hosts profile's ``AH_ROBOT_KIND``, ``sim`` for the sim robot) goes to
+    ``/api/run`` so the page names the robot it drives.
 
     Example: see the module docstring.
     """
@@ -524,6 +526,8 @@ def create_app(run_dir: str | Path | None = None, cfg: UIConfig | None = None, *
             out["head_camera"] = head_camera.describe()
         if scene_camera is not None:
             out["scene_camera"] = scene_camera.describe()
+        if robot_kind:
+            out["robot_kind"] = robot_kind
         if harness is not None and getattr(cfg, "real", None) is not None and head_camera is not None:
             out["dashboard"] = cfg.real.dashboard
         return JSONResponse(out)

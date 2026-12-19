@@ -27,6 +27,7 @@ Example (the pure helper)::
 from __future__ import annotations
 
 import argparse
+import os
 import time
 from pathlib import Path
 
@@ -34,6 +35,19 @@ from pathlib import Path
 def shot_name(name: str, k: int) -> str:
     """File stem of the ``k``-th capture (example: module docstring)."""
     return f"{name}_{k:02d}"
+
+
+def parse_cpus(spec: str) -> set[int]:
+    """Cores of a ``taskset``-style list.
+
+    >>> sorted(parse_cpus("14-16,20"))
+    [14, 15, 16, 20]
+    """
+    out: set[int] = set()
+    for part in spec.split(","):
+        a, _, b = part.partition("-")
+        out.update(range(int(a), int(b or a) + 1))
+    return out
 
 
 def page_url(url: str, layout: str | None) -> str:
@@ -78,7 +92,11 @@ def main() -> None:  # noqa: C901 (one browser session)
     ap.add_argument("--layout", choices=["dash", "page"], default=None, help="?layout= of the page (default: the configured one)")
     ap.add_argument("--gl", default="swiftshader", help="Chromium --use-gl (swiftshader: CPU WebGL, works everywhere; egl: the GPU)")
     ap.add_argument("--eval", default=None, help="JavaScript run in the page after the action (scripted demos)")
+    ap.add_argument("--cpus", default=None, help="pin this recorder (browser + its video encoder) to these cores, e.g. 14-23, "
+                    "off the sim's (measured on the Legion: unpinned, the recorder pulled the sim from rtf 1.00 to ~0.92)")
     a = ap.parse_args()
+    if a.cpus:
+        os.sched_setaffinity(0, parse_cpus(a.cpus))  # the browser and ffmpeg inherit it
     import signal
 
     from playwright.sync_api import sync_playwright

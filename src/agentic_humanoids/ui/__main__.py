@@ -98,7 +98,8 @@ def main(argv: list[str] | None = None) -> int:
         from agentic_humanoids.ui.scene_camera import scene_camera_from_hosts
 
         scene = scene_camera_from_hosts(hosts, rc.camera_stale_s)  # the sim profile's third-person camera (None: real robot)
-        app = create_app(cfg=cfg, harness=Harness(cfg, launcher), head_camera=cam, perception=perception, scene_camera=scene)
+        app = create_app(cfg=cfg, harness=Harness(cfg, launcher), head_camera=cam, perception=perception, scene_camera=scene,
+                         robot_kind=(hosts.get("AH_ROBOT_KIND") or "").strip() or None)
         print(f"ui: real G1 page ({'DRY RUN: no robot, ' + cam.describe()['source'] + ' frames' if a.dry_run else 'head camera ' + cam.describe()['source']}; "
               f"after a ready plan: {'nothing sent' if a.dry_run else rc.execute}; perception {rc.ask.grounder if rc.ask.enabled else 'off'}"
               f"{' (loading in the background)' if perception is not None and rc.ask.preload else ''}"
